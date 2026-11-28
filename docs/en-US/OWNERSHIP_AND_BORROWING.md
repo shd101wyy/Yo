@@ -330,6 +330,11 @@ export(main);
 - A mismatch is an error, never a conversion (E0914): a bare `x` to a `&T`
   parameter, `&x` to a by-value one, `&x` to a `&mut T` one. The rule holds
   for `Copy` types too, so the marker always tells the truth.
+- A by-value parameter whose type is a reference takes the lend: a field
+  `r : &X` of a constructor, and a parameter typed by a type binder
+  (`v : T`, `Impl(Tr)`). There `&x` is an argument of type `&X`, so it makes
+  `T` `&X`: `id(&x)` lends `x`, and its result borrows `x` as long as it
+  lives. When another argument already made `T` a value type, `&x` is E0914.
 - No marker is written for a method receiver, a temporary, a literal, a
   closure literal, an operator operand, or a reference passed whole (`f(r)`
   with `r : &T`).
@@ -402,10 +407,13 @@ export(main);
 place. Binding a `&mut T` to a new name moves it: after `a := m` (or
 `(a : &mut T) = m`), `a` holds `m`'s borrow until `a`'s last use, and a later
 use of `m` is E0901. A tuple element, a generic `T` argument and a return
-move it too. To keep `m`, reborrow it: `a := &mut m.*` borrows the place for
-`a`'s life, and `m` is usable again after `a`'s last use. Passing a `&mut T`
-binding to a `&mut T` parameter reborrows it for the call and leaves the
-binding usable afterwards.
+move it too, and so does `a = m` on a reference binding `a`, which re-points
+`a` to the place `m` borrows. To keep `m`, reborrow it: `a := &mut m.*`
+borrows the place for `a`'s life, and `m` is usable again after `a`'s last
+use. A `&mut T` field is part of its holder, so `a := s.r` is E0901; its
+reborrow is `a := &mut s.r.*`, which freezes `s.r` and what it refers to while
+`a` lives. Passing a `&mut T` binding to a `&mut T` parameter reborrows it for
+the call and leaves the binding usable afterwards.
 
 ```yo
 main :: (fn() -> unit)({
