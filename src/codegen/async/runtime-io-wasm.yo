@@ -14,15 +14,14 @@
 //! two things:
 //! - How a timer wait blocks: WASI has `__wasi_poll_oneoff`, Emscripten has
 //!   `usleep`.
-//! - Which file operations are `-ENOSYS` stubs. Under `-sSTANDALONE_WASM`, a
-//!   libc call with no WASI preview1 counterpart becomes an
-//!   `env::__syscall_*` import that no WASI runtime defines. Those calls are
-//!   ftruncate, unlink/rmdir/unlinkat, rename/renameat, symlink/symlinkat, and
-//!   the readdir behind the `readdir` and `getdents` operations. The native
-//!   `IoVTable` names every operation, so one such import fails every
-//!   program that uses an `Io` at instantiation. Under
-//!   `__YO_WASI_STANDALONE` those operations return `-ENOSYS` without making
-//!   the call
+//! - How the file operations reach the host. Under `-sSTANDALONE_WASM`, a
+//!   libc call that an Emscripten release does not map onto WASI preview1
+//!   becomes an `env::__syscall_*` import that no WASI runtime defines, and
+//!   the set of mapped calls changes between releases. The native `IoVTable`
+//!   names every operation, so one such import stops every program that uses
+//!   an `Io` from instantiating. Under `__YO_WASI_STANDALONE` the
+//!   file-descriptor operations call their preview1 imports directly, and
+//!   every operation that takes a path or a directory stream is `-ENOSYS`
 //!   (issues/fixed/2026-11-29-wasm32-wasi-io-programs-fail-to-instantiate.md).
 //!
 //! Note on the target-info parameters:
@@ -600,6 +599,102 @@ static int __yo_io_wait(void) {
 }
 
 // --- File operations ---
+#ifdef __YO_WASI_STANDALONE
+// Standalone WASI. Each file descriptor operation calls its preview1 import
+// directly (<wasi/api.h> declares fd_read, fd_pread, fd_write, fd_pwrite,
+// fd_close, fd_sync, fd_datasync, fd_fdstat_get and fd_filestat_set_size
+// with import_module "wasi_snapshot_preview1"). No libc call sits in between,
+// because which libc calls an Emscripten release maps onto preview1 changes
+// between releases, and an unmapped one becomes an env::__syscall_* import
+// that no WASI runtime defines. The native IoVTable names every operation,
+// so one such import stops every Io program from instantiating
+// (issues/fixed/2026-11-29-wasm32-wasi-io-programs-fail-to-instantiate.md).
+// Every operation that takes a path is -ENOSYS: preview1 resolves a path
+// only against a preopened directory, and the -sSTANDALONE_WASM libc keeps no
+// preopen table.
+static bool __yo_wasi_fdstat(int32_t fd, __wasi_fdstat_t* st) {
+  return __wasi_fd_fdstat_get((__wasi_fd_t)fd, st) == __WASI_ERRNO_SUCCESS;
+}
+
+static bool __yo_wasi_is_regular(const __wasi_fdstat_t* st) {
+  return st->fs_filetype == __WASI_FILETYPE_REGULAR_FILE || st->fs_filetype == __WASI_FILETYPE_BLOCK_DEVICE;
+}
+
+static __yo_io_future_t* __yo_async_openat_start(int32_t dirfd, const char* path, int32_t flags, int32_t mode) {
+  (void)dirfd; (void)path; (void)flags; (void)mode; return __yo_wasm_io_completed(-ENOSYS);
+}
+
+static __yo_io_future_t* __yo_async_close_start(int32_t fd) {
+  return __yo_wasm_io_completed(-(int32_t)__wasi_fd_close((__wasi_fd_t)fd));
+}
+
+static __yo_io_future_t* __yo_async_read_start(int32_t fd, void* buffer, uint32_t size, uint64_t offset) {
+  // A regular file reads at the offset; a pipe or stdin reads at its cursor.
+  __wasi_iovec_t iov = { .buf = (uint8_t*)buffer, .buf_len = size };
+  __wasi_size_t n = 0;
+  __wasi_fdstat_t st;
+  __wasi_errno_t err;
+  if (offset != UINT64_MAX && __yo_wasi_fdstat(fd, &st) && __yo_wasi_is_regular(&st)) {
+    err = __wasi_fd_pread((__wasi_fd_t)fd, &iov, 1, (__wasi_filesize_t)offset, &n);
+  } else {
+    err = __wasi_fd_read((__wasi_fd_t)fd, &iov, 1, &n);
+  }
+  return __yo_wasm_io_completed(err ? -(int32_t)err : (int32_t)n);
+}
+
+static __yo_io_future_t* __yo_async_write_start(int32_t fd, const void* buffer, uint32_t size, uint64_t offset) {
+  // A regular file not opened for append writes at the offset.
+  __wasi_ciovec_t iov = { .buf = (const uint8_t*)buffer, .buf_len = size };
+  __wasi_size_t n = 0;
+  __wasi_fdstat_t st;
+  __wasi_errno_t err;
+  if (offset != UINT64_MAX && __yo_wasi_fdstat(fd, &st) && __yo_wasi_is_regular(&st) && !(st.fs_flags & __WASI_FDFLAGS_APPEND)) {
+    err = __wasi_fd_pwrite((__wasi_fd_t)fd, &iov, 1, (__wasi_filesize_t)offset, &n);
+  } else {
+    err = __wasi_fd_write((__wasi_fd_t)fd, &iov, 1, &n);
+  }
+  return __yo_wasm_io_completed(err ? -(int32_t)err : (int32_t)n);
+}
+
+static __yo_io_future_t* __yo_async_statx_start(int32_t dirfd, const char* path, int32_t flags, uint32_t mask, void* statxbuf) {
+  (void)dirfd; (void)path; (void)flags; (void)mask; (void)statxbuf; return __yo_wasm_io_completed(-ENOSYS);
+}
+
+static __yo_io_future_t* __yo_async_fsync_start(int32_t fd) {
+  return __yo_wasm_io_completed(-(int32_t)__wasi_fd_sync((__wasi_fd_t)fd));
+}
+
+static __yo_io_future_t* __yo_async_fdatasync_start(int32_t fd) {
+  return __yo_wasm_io_completed(-(int32_t)__wasi_fd_datasync((__wasi_fd_t)fd));
+}
+
+static __yo_io_future_t* __yo_async_ftruncate_start(int32_t fd, int64_t length) {
+  if (length < 0) {
+    return __yo_wasm_io_completed(-EINVAL);
+  }
+  return __yo_wasm_io_completed(-(int32_t)__wasi_fd_filestat_set_size((__wasi_fd_t)fd, (__wasi_filesize_t)length));
+}
+
+static __yo_io_future_t* __yo_async_mkdirat_start(int32_t dirfd, const char* path, int32_t mode) {
+  (void)dirfd; (void)path; (void)mode; return __yo_wasm_io_completed(-ENOSYS);
+}
+
+static __yo_io_future_t* __yo_async_unlinkat_start(int32_t dirfd, const char* path, int32_t flags) {
+  (void)dirfd; (void)path; (void)flags; return __yo_wasm_io_completed(-ENOSYS);
+}
+
+static __yo_io_future_t* __yo_async_renameat_start(int32_t olddirfd, const char* oldpath, int32_t newdirfd, const char* newpath) {
+  (void)olddirfd; (void)oldpath; (void)newdirfd; (void)newpath; return __yo_wasm_io_completed(-ENOSYS);
+}
+
+static __yo_io_future_t* __yo_async_symlinkat_start(const char* target, int32_t newdirfd, const char* linkpath) {
+  (void)target; (void)newdirfd; (void)linkpath; return __yo_wasm_io_completed(-ENOSYS);
+}
+
+static __yo_io_future_t* __yo_async_linkat_start(int32_t olddirfd, const char* oldpath, int32_t newdirfd, const char* newpath, int32_t flags) {
+  (void)olddirfd; (void)oldpath; (void)newdirfd; (void)newpath; (void)flags; return __yo_wasm_io_completed(-ENOSYS);
+}
+#else
 static __yo_io_future_t* __yo_async_openat_start(int32_t dirfd, const char* path, int32_t flags, int32_t mode) {
   int fd;
   if (dirfd == AT_FDCWD) {
@@ -683,16 +778,10 @@ static __yo_io_future_t* __yo_async_fdatasync_start(int32_t fd) {
   return __yo_async_fsync_start(fd);
 }
 
-#ifdef __YO_WASI_STANDALONE
-static __yo_io_future_t* __yo_async_ftruncate_start(int32_t fd, int64_t length) {
-  (void)fd; (void)length; return __yo_wasm_io_completed(-ENOSYS);
-}
-#else
 static __yo_io_future_t* __yo_async_ftruncate_start(int32_t fd, int64_t length) {
   int result = ftruncate(fd, (off_t)length);
   return __yo_wasm_io_completed((result < 0) ? -errno : 0);
 }
-#endif
 
 static __yo_io_future_t* __yo_async_mkdirat_start(int32_t dirfd, const char* path, int32_t mode) {
   int result;
@@ -704,11 +793,6 @@ static __yo_io_future_t* __yo_async_mkdirat_start(int32_t dirfd, const char* pat
   return __yo_wasm_io_completed((result < 0) ? -errno : 0);
 }
 
-#ifdef __YO_WASI_STANDALONE
-static __yo_io_future_t* __yo_async_unlinkat_start(int32_t dirfd, const char* path, int32_t flags) {
-  (void)dirfd; (void)path; (void)flags; return __yo_wasm_io_completed(-ENOSYS);
-}
-#else
 static __yo_io_future_t* __yo_async_unlinkat_start(int32_t dirfd, const char* path, int32_t flags) {
   int result;
   if (dirfd == AT_FDCWD) {
@@ -722,13 +806,7 @@ static __yo_io_future_t* __yo_async_unlinkat_start(int32_t dirfd, const char* pa
   }
   return __yo_wasm_io_completed((result < 0) ? -errno : 0);
 }
-#endif
 
-#ifdef __YO_WASI_STANDALONE
-static __yo_io_future_t* __yo_async_renameat_start(int32_t olddirfd, const char* oldpath, int32_t newdirfd, const char* newpath) {
-  (void)olddirfd; (void)oldpath; (void)newdirfd; (void)newpath; return __yo_wasm_io_completed(-ENOSYS);
-}
-#else
 static __yo_io_future_t* __yo_async_renameat_start(int32_t olddirfd, const char* oldpath, int32_t newdirfd, const char* newpath) {
   int result;
   if (olddirfd == AT_FDCWD && newdirfd == AT_FDCWD) {
@@ -738,13 +816,7 @@ static __yo_io_future_t* __yo_async_renameat_start(int32_t olddirfd, const char*
   }
   return __yo_wasm_io_completed((result < 0) ? -errno : 0);
 }
-#endif
 
-#ifdef __YO_WASI_STANDALONE
-static __yo_io_future_t* __yo_async_symlinkat_start(const char* target, int32_t newdirfd, const char* linkpath) {
-  (void)target; (void)newdirfd; (void)linkpath; return __yo_wasm_io_completed(-ENOSYS);
-}
-#else
 static __yo_io_future_t* __yo_async_symlinkat_start(const char* target, int32_t newdirfd, const char* linkpath) {
   int result;
   if (newdirfd == AT_FDCWD) {
@@ -754,7 +826,6 @@ static __yo_io_future_t* __yo_async_symlinkat_start(const char* target, int32_t 
   }
   return __yo_wasm_io_completed((result < 0) ? -errno : 0);
 }
-#endif
 
 static __yo_io_future_t* __yo_async_linkat_start(int32_t olddirfd, const char* oldpath, int32_t newdirfd, const char* newpath, int32_t flags) {
   int result;
@@ -765,6 +836,7 @@ static __yo_io_future_t* __yo_async_linkat_start(int32_t olddirfd, const char* o
   }
   return __yo_wasm_io_completed((result < 0) ? -errno : 0);
 }
+#endif
 
 // --- Socket operations (stub — no real sockets on WASM) ---
 static __yo_io_future_t* __yo_async_socket_start(int32_t domain, int32_t type, int32_t protocol) {
@@ -843,6 +915,29 @@ static __yo_io_future_t* __yo_async_getnameinfo_start(const uint8_t* addr, uint3
 }
 
 // --- Directory scanning ---
+#ifdef __YO_WASI_STANDALONE
+// Standalone WASI: every directory operation takes a path or a DIR stream,
+// so each is -ENOSYS (see the file operations above).
+static __yo_io_future_t* __yo_async_scandir_start(int32_t dirfd, const char* path) {
+  (void)dirfd; (void)path; return __yo_wasm_io_completed(-ENOSYS);
+}
+
+static __yo_io_future_t* __yo_async_opendir_start(const char* path) {
+  (void)path; return __yo_wasm_io_completed(-ENOSYS);
+}
+
+static __yo_io_future_t* __yo_async_readdir_start(void* dir, void* entries, size_t max_entries) {
+  (void)dir; (void)entries; (void)max_entries; return __yo_wasm_io_completed(-ENOSYS);
+}
+
+static __yo_io_future_t* __yo_async_closedir_start(void* dir) {
+  (void)dir; return __yo_wasm_io_completed(-ENOSYS);
+}
+
+static __yo_io_future_t* __yo_async_getdents_start(int32_t fd, void* buf, uint32_t buf_size) {
+  (void)fd; (void)buf; (void)buf_size; return __yo_wasm_io_completed(-ENOSYS);
+}
+#else
 static __yo_io_future_t* __yo_async_scandir_start(int32_t dirfd, const char* path) {
   int fd;
   if (dirfd == AT_FDCWD) {
@@ -858,28 +953,17 @@ static __yo_io_future_t* __yo_async_opendir_start(const char* path) {
   return __yo_wasm_io_completed(dir ? (int32_t)(intptr_t)dir : -errno);
 }
 
-#ifdef __YO_WASI_STANDALONE
-static __yo_io_future_t* __yo_async_readdir_start(void* dir, void* entries, size_t max_entries) {
-  (void)dir; (void)entries; (void)max_entries; return __yo_wasm_io_completed(-ENOSYS);
-}
-#else
 static __yo_io_future_t* __yo_async_readdir_start(void* dir, void* entries, size_t max_entries) {
   (void)entries; (void)max_entries;
   struct dirent* entry = readdir((DIR*)dir);
   return __yo_wasm_io_completed(entry ? 1 : 0);
 }
-#endif
 
 static __yo_io_future_t* __yo_async_closedir_start(void* dir) {
   int result = closedir((DIR*)dir);
   return __yo_wasm_io_completed((result < 0) ? -errno : 0);
 }
 
-#ifdef __YO_WASI_STANDALONE
-static __yo_io_future_t* __yo_async_getdents_start(int32_t fd, void* buf, uint32_t buf_size) {
-  (void)fd; (void)buf; (void)buf_size; return __yo_wasm_io_completed(-ENOSYS);
-}
-#else
 // Emulate getdents with readdir. The DIR* must PERSIST across calls for the
 // same fd (see the macOS emulation in runtime-io-common): readdir buffers
 // ahead through the offset the dup()'d fd SHARES with the caller's fd, so
