@@ -620,12 +620,12 @@ _index_std_dir :: (
       entries.get_cloned(ei),
       .Some(entry) => match(
         entry.file_type,
-        .Directory => dirs.push(entry.name.clone()),
+        .Directory => dirs.push(entry.file_name.clone()),
         .File => {
-          is_src := (entry.name.ends_with(String.from(".yo")) && !entry.name.ends_with(String.from(".test.yo")) && !entry.name.starts_with(String.from(".")));
+          is_src := (entry.file_name.ends_with(String.from(".yo")) && !entry.file_name.ends_with(String.from(".test.yo")) && !entry.file_name.starts_with(String.from(".")));
           if(is_src, {
-            files.push(entry.name.clone());
-            if(entry.name == "index.yo", {
+            files.push(entry.file_name.clone());
+            if(entry.file_name == "index.yo", {
               has_index = true;
             });
           });
@@ -730,17 +730,17 @@ _walk_check_dir :: (
       entries.get_cloned(i - usize(1)),
       .None => (),
       .Some(entry) => {
-        full := Path.new(dir.clone()).join(Path.new(entry.name.clone())).to_string();
+        full := Path.new(dir.clone()).join(Path.new(entry.file_name.clone())).to_string();
         match(
           entry.file_type,
           .Directory => {
             // Skip noisy infrastructure dirs.
             skip := cond(
-              (entry.name == "node_modules") => true,
-              (entry.name == "vendor") => true,
-              (entry.name == ".git") => true,
-              (entry.name == "vscode-extension") => true,
-              (entry.name == "outdated") => true,
+              (entry.file_name == "node_modules") => true,
+              (entry.file_name == "vendor") => true,
+              (entry.file_name == ".git") => true,
+              (entry.file_name == "vscode-extension") => true,
+              (entry.file_name == "outdated") => true,
               true => false
             );
             if(!skip, {
@@ -751,7 +751,7 @@ _walk_check_dir :: (
             // Skip dot-prefixed `.yo` files — auto-generated, not-yet-
             // cleaned-up test-batch artifacts (`.yo_test_batch_*.yo`), not
             // source.
-            if((entry.name.ends_with(String.from(".yo")) || entry.name.ends_with(String.from(".test.yo"))) && !entry.name.starts_with(String.from(".")), {
+            if((entry.file_name.ends_with(String.from(".yo")) || entry.file_name.ends_with(String.from(".test.yo"))) && !entry.file_name.starts_with(String.from(".")), {
               out.push(full);
             });
           },
@@ -3281,7 +3281,7 @@ _find_clang_asan_dll_path :: (fn(compiler : &String, io : Io) -> Option(String))
   ver_entries := io.await(read_dir(Path.new(clang_lib.clone()), io), IoExn(io : io, exn : inner_exn));
   (vei : usize) = usize(0);
   while(vei < ver_entries.len(), {
-    ve := match(ver_entries.get_cloned(vei), .Some(e) => Option(String).Some(e.name.clone()), .None => Option(String).None);
+    ve := match(ver_entries.get_cloned(vei), .Some(e) => Option(String).Some(e.file_name.clone()), .None => Option(String).None);
     vei = (vei + usize(1));
     match(
       ve,
@@ -6508,7 +6508,7 @@ _remove_dead_code_spills :: (fn(output : &String, io : Io) -> unit)({
     match(
       entries.get_cloned(ei),
       .Some(entry) => {
-        name := entry.name.clone();
+        name := entry.file_name.clone();
         if((name.len() > (prefix.len() + suffix.len())) && (name.starts_with(prefix.clone()) && name.ends_with(suffix.clone())), {
           digits := name.substring(prefix.len(), name.len() - suffix.len());
           (all_digits : bool) = true;
