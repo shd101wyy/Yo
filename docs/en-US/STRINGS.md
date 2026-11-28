@@ -216,7 +216,7 @@ environment variable, a program argument) goes through `to_cstr_checked()`. C
 ends a string at its first NUL, so `"/tmp/a\0/etc"` would otherwise act on
 `/tmp/a`. std's file system, network, environment and process APIs do this:
 such a path or name throws `IoError.InvalidInput` (`exists`, `is_file` and
-`is_dir` answer `false`, `env.get` answers `.None`), and never reaches the
+`is_dir` answer `false`, `env.var` answers `Err(VarError.NotPresent)`), and never reaches the
 prefix.
 
 ## Compile-time strings share the basis
