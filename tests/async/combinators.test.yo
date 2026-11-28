@@ -12,7 +12,7 @@ pragma(Pragma.AllowUnsafe);
 { Duration } :: import("std/time/duration");
 { sleep } :: import("std/sys/timer");
 { IoExn, Exception, Error } :: import("std/error");
-{ ToString } :: import("std/fmt");
+{ Display } :: import("std/fmt");
 { String } :: import("std/string");
 { RefCell } :: import("std/sync/refcell");
 { Channel } :: import("std/async/channel");
@@ -22,7 +22,7 @@ sleepy :: (fn(value : i32, ms : u64, io : Io) -> Impl(Future(i32, Io)))({
   v := Rc(i32).new(value);
   m := Rc(u64).new(ms);
   io.async((io : Io) => {
-    io.await(sleep(m.*), io);
+    io.await(sleep(m.*, io), io);
     return(v.*);
   })
 });
@@ -194,7 +194,7 @@ test("Test timeout in a loop against a long deadline", {
 // ---------------------------------------------------------------------------
 test("Test timeout distinguishes an aborted task from an elapsed deadline", {
   fut := io.async((io : Io) => {
-    io.await(sleep(u64(200)), io);
+    io.await(sleep(u64(200), io), io);
     return(i32(1));
   });
   h := io.spawn(fut, io);
@@ -232,7 +232,7 @@ test("Test two timeouts of join futures at one T", {
 test("Test timeout aborts on deadline", {
   ran := Rc.new(RefCell(bool).new(false));
   fut := io.async({ ran : Rc.clone(ran) }(io : Io) => {
-    io.await(sleep(u64(100)), io);
+    io.await(sleep(u64(100), io), io);
     ran.*.with_mut(cur => {
       cur.* = true;
     });
@@ -244,7 +244,7 @@ test("Test timeout aborts on deadline", {
     "an over-deadline task should report Elapsed, not a bare .None"
   );
   // Outlive the aborted task's timer so its completion fires the entry guard.
-  io.await(sleep(u64(120)), io);
+  io.await(sleep(u64(120), io), io);
   assert(!ran.*.with(cur => cur.*), "the timed-out body must not resume past its suspension point");
 });
 // ---------------------------------------------------------------------------
@@ -259,7 +259,7 @@ test("Test timeout aborts on deadline", {
 /// returns `value`.
 sleepy_flag :: (fn(value : i32, ms : u64, ran : Rc(RefCell(bool)), io : Io) -> Impl(Future(i32, Io)))(
   io.async({ value, ms, ran : Rc.clone(ran) }(io : Io) => {
-    io.await(sleep(ms), io);
+    io.await(sleep(ms, io), io);
     ran.*.with_mut(r => {
       r.* = true;
     });
@@ -276,7 +276,7 @@ test("Test race_first returns the fastest task's value", {
   r := io.await(race_first(handles, io), io);
   assert(match(r, .Some(v) => (v == i32(20)), .None => false), "the 1 ms task wins");
   // Both losers were aborted and joined: neither runs past its sleep.
-  io.await(sleep(u64(100)), io);
+  io.await(sleep(u64(100), io), io);
   assert(!ran0.*.with(r => r.*), "loser 0 was aborted, not left running");
   assert(!ran2.*.with(r => r.*), "loser 2 was aborted, not left running");
 });
@@ -293,7 +293,7 @@ test("Test any_first returns the first COMPLETED value and aborts the rest", {
   handles.push(io.spawn(sleepy(i32(2), u64(1), io), io));
   r := io.await(any_first(handles, io), io);
   assert(match(r, .Some(v) => (v == i32(2)), .None => false), "the fast task's value comes back");
-  io.await(sleep(u64(100)), io);
+  io.await(sleep(u64(100), io), io);
   assert(!ran0.*.with(r => r.*), "the loser was aborted");
 });
 test("Test any_first is None when every handle was aborted", {
@@ -441,7 +441,7 @@ test("Test any inside a task skips an aborted handle", {
 test("Test aborting the joining task leaves the joined task running", {
   done := Rc.new(RefCell(bool).new(false));
   worker := io.async({ done : Rc.clone(done) }(io : Io) => {
-    io.await(sleep(u64(20)), io);
+    io.await(sleep(u64(20), io), io);
     done.*.with_mut(cur => {
       cur.* = true;
     });
@@ -458,7 +458,7 @@ test("Test aborting the joining task leaves the joined task running", {
   r := jh.await(io);
   assert(match(r, .Some(_) => false, .None => true), "the joiner was aborted");
   // The aborted join dropped the handle, which detached the worker.
-  io.await(sleep(u64(60)), io);
+  io.await(sleep(u64(60), io), io);
   assert(done.*.with(cur => cur.*), "the joined task still ran to the end");
 });
 // ===========================================================================
@@ -610,9 +610,9 @@ test("Test a consumer generic over Stream", {
   assert(n3 == usize(2), "and it takes a combinator chain, not only a source");
   total := io.await(_sum_i32(Countdown(_n : i32(3)), io), io);
   assert(total == i32(6), "a concrete-Item consumer sums a source");
-  chained := io.await(_sum_i32(Countdown(_n : i32(3)).map(x => (x.* * i32(2))), io), io);
+  chained := io.await(_sum_i32(Countdown(_n : i32(3)).map(x => (x * i32(2))), io), io);
   assert(chained == i32(12), "and it accepts a combinator chain, not just a source");
-  all := _collect_all(Countdown(_n : i32(3)).map(x => (x.* * i32(2))), io);
+  all := _collect_all(Countdown(_n : i32(3)).map(x => (x * i32(2))), io);
   assert(all.len() == usize(3), "a generic-Item consumer collects a chain");
   assert(all(usize(0)) == i32(6), "and keeps the values");
 });
@@ -621,14 +621,14 @@ test("Test a consumer generic over Stream", {
 // different inner stream is its own type. They were interned as one C type
 // (incompatible pointer types in the emitted C), two deep and deeper.
 test("Test the same combinator repeated in one chain", {
-  two := io.await(Countdown(_n : i32(3)).map(x => (x.* + i32(1))).map(x => (x.* + i32(2))).collect(io), io);
+  two := io.await(Countdown(_n : i32(3)).map(x => (x + i32(1))).map(x => (x + i32(2))).collect(io), io);
   assert(two.len() == usize(3), "two maps keep every item");
   assert(two(usize(0)) == i32(6), "two maps: 3 + 1 + 2");
-  three := io.await(Countdown(_n : i32(3)).map(x => (x.* + i32(1))).map(x => (x.* + i32(2))).map(x => (x.* + i32(3))).collect(io), io);
+  three := io.await(Countdown(_n : i32(3)).map(x => (x + i32(1))).map(x => (x + i32(2))).map(x => (x + i32(3))).collect(io), io);
   assert(three(usize(0)) == i32(9), "three maps: 3 + 1 + 2 + 3");
-  four := io.await(Countdown(_n : i32(3)).map(x => (x.* + i32(1))).map(x => (x.* + i32(2))).map(x => (x.* + i32(3))).map(x => (x.* + i32(4))).collect(io), io);
+  four := io.await(Countdown(_n : i32(3)).map(x => (x + i32(1))).map(x => (x + i32(2))).map(x => (x + i32(3))).map(x => (x + i32(4))).collect(io), io);
   assert(four(usize(0)) == i32(13), "four maps: 3 + 1 + 2 + 3 + 4");
-  alt := io.await(Countdown(_n : i32(3)).map(x => (x.* * i32(2))).take(usize(2)).map(x => (x.* + i32(1))).collect(io), io);
+  alt := io.await(Countdown(_n : i32(3)).map(x => (x * i32(2))).take(usize(2)).map(x => (x + i32(1))).collect(io), io);
   assert(alt.len() == usize(2), "map, take, map: the take applies");
   assert(alt(usize(1)) == i32(5), "and the outer map sees the inner one's values: 2 * 2 + 1");
 });
@@ -636,7 +636,7 @@ test("Test the same combinator repeated in one chain", {
 // S4. Each combinator, awaited from inside a spawned task
 // ---------------------------------------------------------------------------
 test("Test Stream map inside a spawned task", {
-  got := _bounded(Countdown(_n : i32(3)).map(x => (x.* * i32(10))), io);
+  got := _bounded(Countdown(_n : i32(3)).map(x => (x * i32(10))), io);
   assert(got.len() == usize(3), "map is length-preserving");
   assert(got(usize(0)) == i32(30), "first mapped");
   assert(got(usize(2)) == i32(10), "last mapped");
@@ -654,7 +654,7 @@ test("Test Stream filter that keeps nothing", {
 test("Test Stream filter_map inside a spawned task", {
   got := _bounded(
     Countdown(_n : i32(5)).filter_map(
-      x => cond((x.* > i32(3)) => Option(i32).Some(x.* + i32(100)), true => Option(i32).None)
+      x => cond((x > i32(3)) => Option(i32).Some(x + i32(100)), true => Option(i32).None)
     ),
     io
   );
@@ -690,7 +690,7 @@ test("Test Stream skip past the end of the stream", {
 // ---------------------------------------------------------------------------
 test("Test a Stream combinator chain", {
   // 10..1 -> evens (10 8 6 4 2) -> +1 (11 9 7 5 3) -> first two.
-  got := _bounded(Countdown(_n : i32(10)).filter(x => ((x.* % i32(2)) == i32(0))).map(x => (x.* + i32(1))).take(usize(2)), io);
+  got := _bounded(Countdown(_n : i32(10)).filter(x => ((x.* % i32(2)) == i32(0))).map(x => (x + i32(1))).take(usize(2)), io);
   assert(got.len() == usize(2), "the chain yields two items");
   assert(got(usize(0)) == i32(11), "first");
   assert(got(usize(1)) == i32(9), "second");
@@ -705,7 +705,7 @@ test("Test Stream for_each from main", {
   h := Rc.clone(seen);
   io.await(
     Countdown(_n : i32(3)).for_each({ h }(x) => {
-      h.*.with_mut(l => l.push(x.*));
+      h.*.with_mut(l => l.push(x));
     }, io),
     io
   );
@@ -719,7 +719,7 @@ test("Test Stream for_each inside a spawned task", {
   // (issues/fixed/closure-argument-inside-an-io-async-body-loses-the-future-result-type.md).
   h := Rc.clone(seen);
   drain := Countdown(_n : i32(4)).for_each({ h }(x) => {
-    h.*.with_mut(l => l.push(x.*));
+    h.*.with_mut(l => l.push(x));
   }, io);
   r := io.await(timeout(drain, Duration.from_millis(i64(5000)), io), io);
   assert(r.is_ok(), "for_each finished inside the deadline");
@@ -936,7 +936,7 @@ test("Stream.for_each releases what its body closure captures", {
       Countdown(_n : i32(3)).for_each({ t, total : Rc.clone(total) }(x) => {
         k := t.n;
         total.*.with_mut(cur => {
-          cur.* = (cur.* + (x.* * k));
+          cur.* = (cur.* + (x * k));
         });
       }, io),
       io
@@ -973,9 +973,9 @@ impl(
   )
 );
 test("Test collect over chains of different shapes whose source holds an Rc", {
-  a := io.await(RcCountdown(_n : Rc.new(RefCell(i32).new(i32(4)))).map(x => (x.* * i32(10))).map(x => (x.* + i32(1))).collect(io), io);
+  a := io.await(RcCountdown(_n : Rc.new(RefCell(i32).new(i32(4)))).map(x => (x * i32(10))).map(x => (x + i32(1))).collect(io), io);
   b := io.await(RcCountdown(_n : Rc.new(RefCell(i32).new(i32(4)))).filter(x => (x.* > i32(1))).filter(x => (x.* < i32(4))).collect(io), io);
-  c := io.await(RcCountdown(_n : Rc.new(RefCell(i32).new(i32(4)))).map(x => (x.* * i32(10))).filter(x => (x.* > i32(20))).collect(io), io);
+  c := io.await(RcCountdown(_n : Rc.new(RefCell(i32).new(i32(4)))).map(x => (x * i32(10))).filter(x => (x.* > i32(20))).collect(io), io);
   assert(a.len() == usize(4), "map then map keeps every item");
   assert(a(usize(0)) == i32(41), "and applies both maps: 4 * 10 + 1");
   assert(b.len() == usize(2), "filter then filter keeps 3 and 2");
@@ -1026,7 +1026,7 @@ impl(
 _a4_bump_after :: (fn(c : &mut _A4Counter, ms : u64, io : Io) -> Impl(Future(i32, Io)))(
   io.async({ c : &mut c.*, ms }(io : Io) => {
     p := _A4Probe(k : i32(1));
-    io.await(sleep(ms), io);
+    io.await(sleep(ms, io), io);
     c.n = (c.n + p.k);
     c.n
   })
@@ -1034,7 +1034,7 @@ _a4_bump_after :: (fn(c : &mut _A4Counter, ms : u64, io : Io) -> Impl(Future(i32
 /// Sleeps `ms`, then reads the counter it borrows `&`.
 _a4_read_after :: (fn(c : &_A4Counter, ms : u64, io : Io) -> Impl(Future(i32, Io)))(
   io.async({ c : &c.*, ms }(io : Io) => {
-    io.await(sleep(ms), io);
+    io.await(sleep(ms, io), io);
     c.n
   })
 );
@@ -1339,7 +1339,7 @@ test("A4: timeout over a borrowing future that hits the deadline aborts and join
   assert(match(r, .Ok(_) => false, .Err(e) => match(e, .Elapsed => true, .Aborted => false)), "the deadline fired first");
   assert(g_a4_dropped == (before + i32(1)), "the aborted operand was joined and disposed before timeout resolved");
   c.n = (c.n + i32(10));
-  io.await(sleep(u64(350)), io);
+  io.await(sleep(u64(350), io), io);
   assert(c.n == i32(10), "the aborted operand never resumed to write through its borrow");
 });
 test("A4: select over two borrowing futures of disjoint places", {
@@ -1349,7 +1349,7 @@ test("A4: select over two borrowing futures of disjoint places", {
   s := io.await(select(_a4_bump_after(&mut a, u64(300), io), _a4_bump_after(&mut b, u64(1), io), io), io);
   assert(match(s, .Some(.Second(v)) => (v == i32(101)), _ => false), "the faster operand won");
   assert(g_a4_dropped == (before + i32(2)), "both operands were joined and disposed: the winner finished, the loser was aborted");
-  io.await(sleep(u64(350)), io);
+  io.await(sleep(u64(350), io), io);
   assert(a.n == i32(0), "the loser was aborted before its write");
   assert(b.n == i32(101), "the winner's write stands");
   // Two shared borrows of one place may overlap.
@@ -1368,7 +1368,7 @@ test("N3-1: select over two borrowing futures of disjoint fields of one struct",
   fb := _a4_read_after(&p.b, u64(300), io);
   s2 := io.await(select(fa, fb, io), io);
   assert(match(s2, .Some(.First(v)) => (v == i32(1)), _ => false), "two bound futures over disjoint fields");
-  io.await(sleep(u64(350)), io);
+  io.await(sleep(u64(350), io), io);
   assert(p.a.n == i32(1), "the first field took its write");
   assert(p.b.n == i32(101), "the second field kept the earlier write");
 });
@@ -1514,7 +1514,7 @@ _a4_bounded_k :: (fn(generic(S : Type), s : S, io : Io, where(S <: Stream(Item :
   io.await(_a4_with_k(s.collect(io), i32(0), io), io)
 );
 test("A4: one combinator over the futures of two streams' collect gets two specializations", {
-  a := _a4_bounded_k(Countdown(_n : i32(3)).map(x => (x.* * i32(10))), io);
+  a := _a4_bounded_k(Countdown(_n : i32(3)).map(x => (x * i32(10))), io);
   b := _a4_bounded_k(Countdown(_n : i32(4)).take(usize(2)), io);
   assert(a.len() == usize(3), "the mapped stream");
   assert(b.len() == usize(2), "the taken stream");
@@ -1536,7 +1536,7 @@ impl(
 );
 _ArSp :: trait(ar_sp : (fn(self : &Self) -> i32));
 impl(_ArObj, _ArSp(ar_sp : (fn(self : &Self) -> i32)(self.n)));
-impl(_ArObj, ToString(to_string : (fn(self : &Self) -> String)(String.from("ar"))));
+impl(_ArObj, Display(fmt : ((self, f) -> f.write(&String.from("ar")))));
 impl(_ArObj, Error());
 impl(_ArObj, Clone(clone : (fn(self : &Self) -> Self)(_ArObj(n : self.n))));
 _ar_leaf :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(io.async((e : Io) => n));
@@ -1567,7 +1567,7 @@ test("an AnyError thrown across an await is caught and its payload dropped once"
 _ar_holder :: (fn(io : Io) -> Impl(Future(i32, Io)))(
   io.async((io : Io) => {
     (b : Box(Dyn(_ArSp))) = dyn(Box.new(_ArObj(n : i32(7))));
-    io.await(sleep(u64(30)), io);
+    io.await(sleep(u64(30), io), io);
     b.*.ar_sp()
   })
 );
