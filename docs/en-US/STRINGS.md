@@ -430,16 +430,24 @@ Width is counted in CHARACTERS, and zero padding on a number goes between the
 sign or radix prefix and the digits (`${i32(-(42)):08}` is `-0000042`, not
 `000-0042`).
 
-Numbers accept every part: sign, radix and zero-fill as well as width, fill, alignment and
-truncation. Text, `bool`, `Option`, `Result`, `ArrayList` and the other std types that implement
-`Display` accept width, fill, alignment and truncation, through `Format`'s default member. A
-type of your own opts in with one line, since there is no blanket impl (see Coherence above):
+Numbers read the spec: sign, radix and zero fill as well as width, fill and alignment. Every other
+`Display` value (text, `bool`, `Option`, `Result`, `ArrayList`, a type of your own) is written as
+usual and then padded and truncated to the spec, so a type of your own needs only its `Display`:
 
 ```yo
 impl(Point, Display(fmt : ((self, f) -> f.write(&`(${self.x}, ${self.y})`))));
-impl(Point, Format());
 `[${Point(x : i32(1), y : i32(2)):>8}]` // "[  (1, 2)]"
 ```
+
+A `fmt` can read the spec itself with `f.spec()` and write under it with `f.pad(s)` (truncation,
+then width, left-aligned) or `f.pad_numeric(sign, prefix, digits)` (right-aligned; `0` fills
+between the prefix and the digits). Either one consumes the spec, so it is not applied again to
+the whole. `x.fmt(f)` passes the current spec on to `x`; `f.write(&x)` writes `x` under an empty
+spec.
+
+`${x:?}` writes `x`'s `Debug` render, and a spec before the `?` applies to it (`${p:>20?}`). A spec
+computed at run time goes through the formatter directly:
+`fr := f.spec_begin(spec); x.fmt(&mut f); f.spec_end(fr);`.
 
 The spec is separated from the expression by a colon with **no space before it**.
 A spaced colon is left alone, so an ordinary colon pair inside an interpolation
