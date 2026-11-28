@@ -151,7 +151,7 @@ pragma(Pragma.AllowUnsafe);
 { create_function_body_evaluation_context, hard_swallow_diagnostic, hard_swallow_diagnostic_in_generic_trial, forcing_depths, truncate_forcing_depths, publish_pending_member_phase_a, closure_literal_is_borrowed } :: import("../context.yo");
 { evaluated_body_contains_unwind } :: import("../../expr-traversal.yo");
 { get_all_some_types, type_is_control_bound, type_contains_rc_type, type_contains_some_type_deep, type_is_bitwise_copy, mark_fnmut_capture_struct } :: import("../../types/utils.yo");
-{ attach_temp_variable_to_expr, local_borrow_place_of, access_expr, LocalBorrowAccess, set_closure_writes_captures, BorrowCaptureOuter, note_borrow_capture_outer, apply_capture_store_joins, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, deref_rule_applies, reject_reference_without_deref, is_reference_deref_site, is_valid_variable_name, require_expr_not_consumed, transfer_value_into, reject_second_class_return, capture_place_crosses_cell, reject_bare_callable_result, projection_body_mismatch_message, reject_closure_literal_into_dyn_fn, place_require_mut, audit_copy_trait_enabled, future_view_error } :: import("../utils.yo");
+{ attach_temp_variable_to_expr, local_borrow_place_of, access_expr, LocalBorrowAccess, set_closure_writes_captures, BorrowCaptureOuter, note_borrow_capture_outer, apply_capture_store_joins, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, deref_rule_applies, reject_reference_without_deref, is_reference_deref_site, is_valid_variable_name, require_expr_not_consumed, transfer_value_into, reject_second_class_return, capture_place_crosses_cell, reject_bare_callable_result, projection_body_mismatch_message, reject_closure_literal_into_dyn_fn, place_require_mut, audit_copy_trait_enabled, future_view_error, set_expr_as_consumed } :: import("../utils.yo");
 { CaptureBorrow, register_capture_borrows, type_is_second_class, fn_param_is_ptr_borrow, reject_origin_carrying_signature } :: import("../../types/utils.yo");
 { OriginRootPlace, origin_of, variable_holder_roots, reference_binding_referents, binder_read_mark, binder_read_clear, reference_binding_read_type, variable_is_mut_borrow, note_reference_read } :: import("../utils.yo");
 { type_carries_origin, is_dyn_fn_slot, is_future_value_type } :: import("../../types/utils.yo");
@@ -1243,21 +1243,20 @@ _evaluate_capture_list :: (
       // entry's is, and the closure's capture borrows are the places `y`'s
       // origin names (R-CAP-2), so the closure outlives `y` the binding but
       // not what `y` refers to.
+      // A `&mut` reference is move-only (VERDICTS-76 row 20): the entry
+      // moves it into the closure, which writes through it, and a later use
+      // of the binding is E0901; `{ m : &mut m.* }` reborrows instead.
       rv := match(&ref_copy_var, .Some(v) => Rc.clone(v), .None => return(out));
-      if(match(&reference_binding_read_type(&rv), Rc(.Reference(_, rc_m, _)) => rc_m.*, _ => false), {
-        _cap_list_error(
-          ctx,
-          exn,
-          ast_expr_token(&init_e),
-          `\`${rv.*.name}\` is a \`&mut\` reference, and the by-value entry \`${label}\` would move it into the closure, which cannot take it. Reborrow it for the closure's life with \`{ ${label} : &mut ${rv.*.name}.* }\`.`
-        );
-      });
+      ref_is_mut := match(&reference_binding_read_type(&rv), Rc(.Reference(_, rc_m, _)) => rc_m.*, _ => false);
       saved_rexp := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);
       binder_read_mark(&init_e);
       ev_ref := evaluate_expression_raw(&init_e, env, ctx, exn);
       binder_read_clear();
       ctx.expected_type = saved_rexp;
       require_expr_not_consumed(&ev_ref, env, ctx, exn);
+      if(ref_is_mut, {
+        set_expr_as_consumed(&ev_ref, env, false, ctx, exn);
+      });
       ref_borrows := ArrayList(CaptureBorrow).new();
       _capture_origin_borrows(&label, &origin_of(&ev_ref, env, ctx), &name_tok, env, &mut ref_borrows);
       out.push(
@@ -1265,7 +1264,7 @@ _evaluate_capture_list :: (
           label : label,
           label_tok : name_tok,
           is_borrow : true,
-          is_mut : false,
+          is_mut : ref_is_mut,
           value_ty : variable_value_type(&rv),
           init : ev_ref.clone(),
           root_id : rv.*.id(),
