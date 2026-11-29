@@ -3,7 +3,7 @@
 **Severity:** S1 — memory unsafety from safe code: `{ xs }` with `xs : &ArrayList(i32)` gives the closure a shallow copy of the list header that shares the caller's buffer, and `yo check` treats that copy as writable. An element write lands in the caller's list through a `&`; a growing write frees the buffer the caller still reads (heap-use-after-free under ASan). No `AllowUnsafe`, no `unsafe`.
 
 - Filed: 2026-11-29. Found 2026-11-28 while auditing `plans/backlog/GENERATORS.md` (GitHub #2145, finding 3): a `gen` body is a capture-list closure, G7 assumes the capture rules, and §1's `flatten` captures a reference parameter this way.
-- Status: FIXED on branch `fix/capture-list-reference-copy` (2026-11-29); the confirmed cause, the fix and the test are the last three sections.
+- Status: FIXED on branch `fix/capture-list-reference-copy` (2026-11-29; code-final `a5cfb2e9b`); the confirmed cause, the fix, the test and the tree binary's verdicts are the last four sections.
 - Reproduces on the v0.2.80 seed (bundled std, and with a tree's std through `--std-path`) and on a stage 1 of develop `2381b8784`, built from the tree and run with its own std.
 - No duplicate. The nearest record is `issues/fixed/2026-11-08-a-shared-capture-is-typed-as-a-mut-reference-inside-the-closure-body.md`: a BORROW capture (`{ rx : &x }`) typed `&mut` in the body, fixed by recording the capture's written mode; its doc notes a write through it was still rejected. This one is a BY-VALUE capture of a reference-typed variable, which is neither a borrow capture nor marked. `issues/2026-11-14-the-inout-borrow-audit-labels-a-by-value-capture-list-entry-a-match-or-for-binding.md` is the audit-mode noun for the same binding kind, and its open question ("whether a decision-47 own copy should be listed at all") is where that binding's own-copy status is discussed.
 
@@ -64,7 +64,7 @@ Where to start: the capture binding in `src/evaluator/values/anonymous_function.
 
 ## Test
 
-The test lands with the fix, in `tests/closure_capture_list.test.yo`, where the 2026-11-08 fix pinned a capture's mode: the three reproducers as cases that expect E0908, and the six controls above, which must keep their E0908.
+The test lands with the fix, in `tests/closure-capture-list.test.yo`, where the 2026-11-08 fix pinned a capture's mode: the three reproducers as cases that expect E0908, and the six controls above, which must keep their E0908.
 
 ## Root cause (confirmed 2026-11-29)
 
@@ -88,6 +88,8 @@ The doors, each ACCEPTED by the seed where the plain function over `xs : &T` and
 | `match(&mut xs.*, …)` | `variable_is_imm_borrow`, the negation of `variable_is_mut_borrow` for an `is_ref` binding |
 | a bare `match(xs, .Circle(r) => { r.* = …; })` | `match.yo`'s `MATCH_MODE_MUT` |
 | E0926's text, "`xs` is a reference (`&mut ArrayList(i32)`)" | `reject_reference_without_deref` |
+| `&mut xs.*.n`, a field of the referent | nothing: A47's check returned early |
+| `takes_mut_field(&mut xs.*.n)` | the same |
 
 The same four were open for a copied local `&` borrow (`r := &xs;`, then `{ r }`) and in an `io.async` body. A field write, a whole write, an index write, a bare `&mut` argument and a direct `&mut self` method were already E0908: `_check_capture_borrow_write` and `_borrowed_root_walk` read `is_ref && !is_reassignable`.
 
@@ -101,5 +103,20 @@ The binding of a reference-copy entry records its kind (`mark_reference_capture_
 A copied `&mut` reference (`{ m }` of a local `m := &mut x`, VERDICTS-76 row 20) is unchanged: its binding stores `&mut`, so the predicate answers what its default did. A `&mut` parameter's reference is not copied: `{ m }` of `m : &mut T` stays rejected as a move out of a parameter.
 
 ## The test
+
+`tests/closure-capture-list.test.yo`: "a capture-list closure that copies a shared reference cannot lend `&mut` from it" (the three reproducers and an `io.async` body), "… the controls stay E0908" (the six controls), "… every `&mut` of it is E0908" (`match(&mut …)`, a bare `match`, a local `&` borrow as the source, a renamed entry, the E0926 text, `&mut xs.*.n`, and that field passed to a `&mut` parameter) and "… reads through a copied shared reference". The file's count went from 59 to 63 tests.
+
+Before the fix, on the seed v0.2.80, a run of the four new tests does not compile its batch (rc=1, 0 of 4 ran): the for-write case raises no error, so its `comptime_expect_error` fails. After it, the tree binary of `a5cfb2e9b` passes the whole file, 63/63. The cli-case `tests/cli-cases/capture-list-reference-copy-lends-mut-is-e0908` pins the code and the location of the first reproducer (`error[E0908]: Cannot assign to `x`: `x` is a `&` borrow, which is read-only.`, `--> main.yo:7:7`).
+
+## After the fix (the tree binary of `a5cfb2e9b`, 2026-11-29)
+
+Each reproducer is rejected by `yo check` and by `yo compile … --sanitize address --allocator system`; no binary is produced.
+
+- `for-write`: `error[E0908]: Cannot assign to `x`: `x` is a `&` borrow, which is read-only.` at `:7:7`. The closure's loop takes the shared cursor, as the plain function's does.
+- `header-copy` and `use-after-free`: `error[E0908]: Cannot lend `&mut` (a local `&mut` borrow) `xs`: it is a `&` capture (a copied shared reference), a read-only borrow.` at `:6:40`, with the help `to write what it refers to, take the reference `&mut` and capture a reborrow (`{ xs : &mut xs.* }`, the closure typed `FnMut(...)`), or clone the referent into a `mut` local and write that (`mut(q) := xs.*.clone();`)`. Both suggestions compile and run on the seed.
+
+Every door of the table above is E0908 under the tree binary: the loop; the reborrow, a local `&` borrow as the source and a renamed entry (`Cannot lend `&mut` (a local `&mut` borrow) `xs`: it is a `&` capture (a copied shared reference), a read-only borrow.`); `match(&mut xs.*, …)` (`Cannot match `&mut (o.(*))`: `o` is a `&` borrow, which is read-only.`); the bare `match` (`Cannot assign to `r`: `r` is a `&` borrow, which is read-only.`); the `io.async` body (`Cannot assign to `x`…`); `&mut xs.*.n` (`Cannot lend `&mut` (a local `&mut` borrow) `xs`: …`) and that field passed to a `&mut` parameter (`Cannot lend `&mut` (a `&mut` argument) `xs`: …`). The E0926 text names `(`&Ctr`)` now. The twins through a real borrow entry keep their messages (`it is the `&` capture `r : &xs``, A47), the six controls keep theirs, and a read-only walk over the copied reference in the closure still compiles.
+
+With the tree binary, `check ./src` passes 273/273 and `check ./std` 177/177: nothing in the compiler or in std writes through a copied shared reference.
 
 `tests/closure-capture-list.test.yo`: "a capture-list closure that copies a shared reference cannot lend `&mut` from it" (the three reproducers and an `io.async` body), "… the controls stay E0908" (the six controls), "… every `&mut` of it is E0908" (`match(&mut …)`, a bare `match`, a local `&` borrow as the source, a renamed entry, the E0926 text) and "… reads through a copied shared reference".
