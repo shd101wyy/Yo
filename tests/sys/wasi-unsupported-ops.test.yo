@@ -1,25 +1,46 @@
 // The native Io's table names every operation, so every program that uses an
-// `Io` links each one. On standalone WASI (`wasm32-wasip1`) the operations
-// whose libc call has no WASI preview1 counterpart (ftruncate, unlink/rmdir,
-// rename, symlink, directory reads) resolve to `-ENOSYS`
-// instead of importing an `env::__syscall_*` the runtime does not define: an
-// imported one made every `Io` program fail to instantiate
+// `Io` links each one. On standalone WASI (`wasm32-wasip1`) a libc call that
+// the toolchain's Emscripten does not map onto WASI preview1 becomes an
+// `env::__syscall_*` import no WASI runtime defines, and such an import stops
+// every `Io` program from instantiating. So the runtime's file-descriptor
+// operations call their preview1 imports directly, and every operation that
+// takes a path or a directory stream resolves to `-ENOSYS`
 // (issues/fixed/2026-11-29-wasm32-wasi-io-programs-fail-to-instantiate.md).
 pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
 { platform, Platform } :: import("std/process");
-{ ENOSYS } :: import("std/libc/errno");
+{ ENOSYS, EBADF, EINVAL } :: import("std/libc/errno");
 sys_file :: import("std/sys/file");
 sys_dir :: import("std/sys/dir");
-test("an Io program instantiates on standalone WASI and its unsupported operations are ENOSYS", {
+test("an Io program instantiates on standalone WASI and its path operations are ENOSYS", {
   if(platform == Platform.Wasi, {
+    nosys := (i32(0) - i32(ENOSYS));
     missing := (*u8)("/yo-wasi-unsupported-ops-missing");
     other := (*u8)("/yo-wasi-unsupported-ops-other");
-    assert(io.await(sys_file.ftruncate(i32(0), i64(0), io), io) == (i32(0) - i32(ENOSYS)), "ftruncate");
-    assert(io.await(sys_dir.unlink(i32(-100), missing, i32(0), io), io) == (i32(0) - i32(ENOSYS)), "unlink");
-    assert(io.await(sys_dir.rename(i32(-100), missing, i32(-100), other, io), io) == (i32(0) - i32(ENOSYS)), "rename");
-    assert(io.await(sys_dir.symlink(missing, i32(-100), other, io), io) == (i32(0) - i32(ENOSYS)), "symlink");
+    mut(stat_uninit) := MaybeUninit(Array(u8, usize(256))).new();
+    assert(io.await(sys_file.openat(i32(-100), missing, i32(0), i32(0), io), io) == nosys, "openat");
+    assert(io.await(sys_file.statx(i32(-100), missing, i32(0), u32(0), (*u8)(stat_uninit.as_ptr()), io), io) == nosys, "statx");
+    assert(io.await(sys_dir.mkdir(i32(-100), missing, i32(493), io), io) == nosys, "mkdir");
+    assert(io.await(sys_dir.unlink(i32(-100), missing, i32(0), io), io) == nosys, "unlink");
+    assert(io.await(sys_dir.rename(i32(-100), missing, i32(-100), other, io), io) == nosys, "rename");
+    assert(io.await(sys_dir.symlink(missing, i32(-100), other, io), io) == nosys, "symlink");
+    assert(io.await(sys_dir.link(i32(-100), missing, i32(-100), other, i32(0), io), io) == nosys, "link");
     mut(buf_uninit) := MaybeUninit(Array(u8, usize(64))).new();
-    assert(io.await(sys_dir.getdents(i32(0), (*u8)(buf_uninit.as_ptr()), u32(64), io), io) == (i32(0) - i32(ENOSYS)), "getdents");
+    assert(io.await(sys_dir.getdents(i32(0), (*u8)(buf_uninit.as_ptr()), u32(64), io), io) == nosys, "getdents");
+  });
+});
+test("the file-descriptor operations reach WASI preview1 on standalone WASI", {
+  if(platform == Platform.Wasi, {
+    badf := (i32(0) - i32(EBADF));
+    unused_fd := i32(999);
+    mut(buf_uninit) := MaybeUninit(Array(u8, usize(8))).new();
+    buf := (*u8)(buf_uninit.as_ptr());
+    assert(io.await(sys_file.read(unused_fd, buf, u32(8), u64(0), io), io) == badf, "read");
+    assert(io.await(sys_file.write(unused_fd, buf, u32(8), u64(0), io), io) == badf, "write");
+    assert(io.await(sys_file.fsync(unused_fd, io), io) == badf, "fsync");
+    assert(io.await(sys_file.fdatasync(unused_fd, io), io) == badf, "fdatasync");
+    assert(io.await(sys_file.ftruncate(unused_fd, i64(0), io), io) == badf, "ftruncate");
+    assert(io.await(sys_file.ftruncate(i32(1), i64(-1), io), io) == (i32(0) - i32(EINVAL)), "ftruncate to a negative length");
+    assert(io.await(sys_file.close(unused_fd, io), io) == badf, "close");
   });
 });

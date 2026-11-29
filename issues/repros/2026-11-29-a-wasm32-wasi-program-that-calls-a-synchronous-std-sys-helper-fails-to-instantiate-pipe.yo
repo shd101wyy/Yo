@@ -1,0 +1,21 @@
+// Repro: `std/sys/pipe`'s `pipe` is a synchronous helper whose wasm runtime is
+// a libc call. A wasm32-wasip1 program that calls it imports
+// `env::__syscall_pipe2`, which no WASI runtime defines.
+//
+//   yo compile issues/repros/2026-11-29-a-wasm32-wasi-program-that-calls-a-synchronous-std-sys-helper-fails-to-instantiate-pipe.yo --target wasm32-wasip1 -o /tmp/r
+//   wasmtime /tmp/r.wasm
+//
+//   error: failed to instantiate "/tmp/r.wasm"
+//   unknown import: `env::__syscall_pipe2` has not been defined
+//
+// issues/2026-11-29-a-wasm32-wasi-program-that-calls-a-synchronous-std-sys-helper-fails-to-instantiate.md
+pragma(Pragma.AllowUnsafe);
+{ println } :: import("std/fmt");
+pipe_io :: import("std/sys/pipe");
+main :: (fn() -> unit)({
+  mut(pipefd_uninit) := MaybeUninit(Array(i32, usize(2))).new();
+  pipefd := (*i32)(pipefd_uninit.as_ptr());
+  pr := pipe_io.pipe(pipefd);
+  println(`pipe = ${pr}`);
+});
+export(main);
