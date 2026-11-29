@@ -614,18 +614,24 @@ def sweep_file(path, make_lsp, dry_run, report):
                 s['kind'] = kind
                 swept.append(s)
             else:
+                s['other'] = True
                 left.append((s, '%s: %s' % (describe(t), t)))
         # Hover does not reach a template's `${..}` body, and a literal mirrors the call
         # next to it: both take the kind of a hovered code site with the same receiver
         # text — on the same line, or (a template body only) anywhere in the file when
-        # every hovered site of that receiver agrees. A literal keeps to its own line: a
-        # test's name is prose, not a mirror.
+        # every hovered site of that receiver agrees and no code site in the file has
+        # that receiver with another type (one name can be two locals in two tests). A
+        # literal keeps to its own line: a test's name is prose, not a mirror.
         same_line = {}
         in_file = {}
+        typed_otherwise = set()
         for s in swept:
             recv = s['recv'].strip()
             same_line.setdefault(line(s['start']), {}).setdefault(recv, set()).add(s['kind'])
             in_file.setdefault(recv, set()).add(s['kind'])
+        for s in sites:
+            if s.get('other'):
+                typed_otherwise.add(s['recv'].strip())
         for s in sites:
             if s['kind'] == 'comment' or (s['code'] and 'why' not in s):
                 continue
@@ -635,6 +641,9 @@ def sweep_file(path, make_lsp, dry_run, report):
                 continue
             kinds = same_line.get(line(s['start']), {}).get(recv, set())
             if s['code']:
+                if recv in typed_otherwise:
+                    left.append((s, 'a template body: a code site in this file has `%s` of another type' % recv))
+                    continue
                 kinds = in_file.get(recv, set())
             if len(kinds) == 1:
                 # A copy: the set is shared by every site of that receiver.
