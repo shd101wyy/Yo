@@ -21,9 +21,9 @@ assoc-type registry is keyed by (type, label) without the trait, so an `Item` th
 collection whose two element types differ (the reason `Elem` was chosen); it needs trait-keyed associated types first.
 S-2 is built (branch `wip/v0281-s2`, on S-1): row 9's additions, each with a test (`Ordering` derives and methods;
 `Ord.min`/`max` as provided trait methods; `Option.is_none_or`/`xor`/`insert`/`get_or_insert_with`, `Result.is_ok_and`/`is_err_and`;
-`ArrayList.as_slice`/`concat`, `ArrayList(String).join`/`concat`; the adapters `step_by`, `flatten`, `flat_map`, `find_map`, `reduce`,
+`ArrayList.as_slice`/`concat`; the adapters `step_by`, `flatten`, `flat_map`, `find_map`, `reduce`,
 `min_by_key`, `max_by_key`, `product` (with a new `One` trait, `sum`'s `Default` counterpart) and `partition`); `get_mut` on `ArrayList`,
-`Deque`, `HashMap`, `BTreeMap` and `OrderedMap`, `first_mut`/`last_mut`/`front_mut`/`back_mut`, `values_mut` on the three maps; and
+`Deque`, `HashMap`, `BTreeMap` and `OrderedMap`, `first_mut`/`last_mut`/`front_mut`/`back_mut`; and
 Q6's `Cell(T)` (`std/sync/cell`, Box-backed). `ArrayList.extend` takes any `IntoIterator` of `T` (an `ArrayList` argument is one, so no caller changed; the elements move one by one, where the list-only form was a `memcpy`). `flatten`/`flat_map` take `IntoIterator` items, so an iterator-returning closure (a `Range`) is rejected until
 `issues/blanket-into-iter-is-not-an-intoiterator-impl.md` is fixed. S-3 to S-6, L-1 and P-1 to P-4 are not started.
 

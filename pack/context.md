@@ -274,8 +274,8 @@ export(main);
 - `xs(i)` copies out a `Copy` element; `xs.get(i)` is the checked form
   (`Option`); a non-`Copy` element is cloned with `xs.get_cloned(i)` or
   borrowed with `r := xs.index(i)`. `xs.get_mut(i)`, `first_mut()` and
-  `last_mut()` (also `Deque`, `HashMap`, `BTreeMap`, `OrderedMap`; maps add
-  `values_mut()`) lend an element as `Option(&mut T)`.
+  `last_mut()` (also `Deque`, `HashMap`, `BTreeMap`, `OrderedMap`) lend an
+  element as `Option(&mut T)`.
 - Rejected:
 
 ```yo ignore
