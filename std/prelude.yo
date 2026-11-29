@@ -10134,6 +10134,25 @@ impl(
   })
 );
 impl(
+  generic(T : ?Sized),
+  Rc(T),
+  /// The number of `Rc` handles to the cell: Rust's `Rc::strong_count`.
+  /// Spelled `Rc.strong_count(&h)`, as `Rc.downgrade` is, so a payload
+  /// method of the same name stays reachable as `h.strong_count()`.
+  strong_count : (fn(self : &Self) -> usize)({
+    // SAFETY: an `Rc` handle is the address of its live cell.
+    cell := unsafe(unsafe.cast(self, *T));
+    __yo_rc_weak_strong_count((*void)(cell))
+  }),
+  /// The number of `Weak` handles to the cell: Rust's `Rc::weak_count`;
+  /// `usize.MAX` when the count saturated.
+  weak_count : (fn(self : &Self) -> usize)({
+    // SAFETY: an `Rc` handle is the address of its live cell.
+    cell := unsafe(unsafe.cast(self, *T));
+    __yo_rc_weak_weak_count((*void)(cell))
+  })
+);
+impl(
   generic(T : Type),
   Weak(T),
   /// A `Weak` that names no cell: `upgrade` is always `.None`. Rust's
@@ -10895,6 +10914,27 @@ impl(
     cell := unsafe(unsafe.cast(self, *T));
     __yo_arc_weak_retain((*void)(cell));
     ArcWeak(T)(.Some(cell))
+  })
+);
+impl(
+  generic(T : ?Sized),
+  where(T <: (Send, Sync)),
+  Arc(T),
+  /// The number of `Arc` handles to the cell: Rust's `Arc::strong_count`.
+  /// Spelled `Arc.strong_count(&h)`, as `Arc.downgrade` is. Another thread
+  /// may change the count at any time.
+  strong_count : (fn(self : &Self) -> usize)({
+    // SAFETY: an `Arc` handle is the address of its live cell.
+    cell := unsafe(unsafe.cast(self, *T));
+    __yo_arc_weak_strong_count((*void)(cell))
+  }),
+  /// The number of `ArcWeak` handles to the cell: Rust's
+  /// `Arc::weak_count`; `usize.MAX` when the count saturated. Another
+  /// thread may change the count at any time.
+  weak_count : (fn(self : &Self) -> usize)({
+    // SAFETY: an `Arc` handle is the address of its live cell.
+    cell := unsafe(unsafe.cast(self, *T));
+    __yo_arc_weak_weak_count((*void)(cell))
   })
 );
 impl(
