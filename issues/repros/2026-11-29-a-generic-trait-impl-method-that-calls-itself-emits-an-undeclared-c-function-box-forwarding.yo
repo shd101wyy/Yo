@@ -1,0 +1,49 @@
+// A forwarding impl whose method calls itself through its own receiver: `self.*` is the `Box(I)`,
+// so `self.*.next()` is this same `next` (the intended inner call is `self.*.*.next()`).
+{ println } :: import("std/fmt");
+
+Count :: struct(i : i32, n : i32);
+impl(
+  Count,
+  Iterator(
+    Item : i32,
+    next : (fn(self : &mut Self) -> Option(i32))(
+      cond(
+        (self.i >= self.n) => .None,
+        true => {
+          v := self.i;
+          self.i = (self.i + i32(1));
+          .Some(v)
+        }
+      )
+    )
+  )
+);
+
+impl(
+  generic(I : Type, A : Type),
+  where(I <: Iterator(Item := A)),
+  Box(I),
+  Iterator(
+    Item : A,
+    next : (fn(self : &mut Self) -> Option(A))(self.*.next())
+  )
+);
+
+main :: (fn() -> unit)({
+  mut(b) := Box.new(Count(i : i32(0), n : i32(3)));
+  mut(sum) := i32(0);
+  while(true, {
+    match(
+      b.next(),
+      .Some(v) => {
+        sum = (sum + v);
+      },
+      .None => {
+        break;
+      }
+    );
+  });
+  println(`${sum}`);
+});
+export(main);
