@@ -280,7 +280,7 @@ Rc :: (fn(comptime(V) : ?Sized) -> comptime(Type))(
 
 `Rc(T)` 按它的载荷比较、排序、哈希和渲染：`T` 实现了 `Eq`、`Ord`、`Hash`、
 `Display` 和 `Debug` 时它也随之实现，所以两个句柄的值相等时 `h1 == h2` 才为真，
-从不按地址比较，`${h}` 打印 `h` 所持有的值（[TRAITS.md](./TRAITS.md#dereference)
+从不按地址比较，`${h}` 打印 `h` 所持有的值（[TRAITS.md](./TRAITS.md#解引用)
 中的“句柄本身就是一个值”）。
 
 ### 使用示例
