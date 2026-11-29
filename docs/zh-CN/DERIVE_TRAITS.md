@@ -60,7 +60,7 @@ Point(i32(3), i32(4)).hash(hasher);
 combined := hasher.finish();
 ```
 
-（按派生的 `Eq`）相等的值喂入完全相同的字节，因此在任何 hasher 下哈希都相同。字段类型必须实现 `Hash`；浮点数刻意不实现。`Box(T)`、`Rc(T)` 或 `Arc(T)` 字段按它的载荷计算：`T` 实现了 `Eq`、`Ord` 和 `Hash` 时句柄也随之实现，`Debug` 按句柄持有的值渲染（[TRAITS.md](./TRAITS.md#dereference)）。
+（按派生的 `Eq`）相等的值喂入完全相同的字节，因此在任何 hasher 下哈希都相同。字段类型必须实现 `Hash`；浮点数刻意不实现。`Box(T)`、`Rc(T)` 或 `Arc(T)` 字段按它的载荷计算：`T` 实现了 `Eq`、`Ord` 和 `Hash` 时句柄也随之实现，`Debug` 按句柄持有的值渲染（[TRAITS.md](./TRAITS.md#解引用)）。
 
 ### Clone
 
