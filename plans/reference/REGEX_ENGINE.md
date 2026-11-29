@@ -161,9 +161,8 @@ String.match : (fn(self: Self, regex: Regex) -> Option(Match))
 // Match all against regex
 String.match_all : (fn(self: Self, regex: Regex) -> ArrayList(Match))
 
-// Replace first/all matches
+// Replace every match (D10: str::replace semantics; first-only is Regex.replace)
 String.replace : (fn(self: Self, regex: Regex, replacement: Self) -> Self)
-String.replace_all : (fn(self: Self, regex: Regex, replacement: Self) -> Self)
 
 // Search for match, return index
 String.search : (fn(self: Self, regex: Regex) -> Option(usize))
@@ -361,7 +360,7 @@ Phase 6 completed: Named groups, numeric backreferences (\1-\9), and named backr
 
 **Features**:
 
-- Overloaded `String.replace` / `String.replace_all` accepting `Regex`
+- `String.replace` accepting `Regex` through `Pattern` — every match (D10); `Regex.replace` / `Regex.replace_all` are the one-or-all spellings
 - `String.match` / `String.match_all` with `Regex`
 - `String.search` with `Regex`
 - `String.split` with `Regex`
@@ -677,7 +676,7 @@ Pattern: "\p{Letter}" (Phase 8)
 `hello world`.replace(Regex.new(`world`), `Yo`)
   ✓ returns `hello Yo`
 
-`a1b2c3`.replace_all(Regex.new(`\\d`), `X`)
+`a1b2c3`.replace(Regex.new(`\\d`), `X`)
   ✓ returns `aXbXcX`
 
 `a,b,,c`.split(Regex.new(`,`))

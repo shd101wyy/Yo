@@ -46,7 +46,7 @@ Arc = "Arc",
 interface ArcType extends Type {
   tag: TypeTag.Arc;
   childType: Type;       // The inner type being arc-wrapped
-  trait: TraitType;       // Contains ___dup (atomic), ___drop (atomic)
+  trait: TraitType;       // Contains ___drop (atomic); the retain is __yo_incr_rc_atomic
   env: Environment;
 }
 ```
@@ -213,7 +213,7 @@ Channel_i32_send(arc->value, 42);
 
 1. Handle `Arc(T)` as a type constructor — when evaluating `Arc`, create an ArcType with the given childType
 2. Handle `Arc(T)(value)` construction — create the Arc value, move inner value
-3. Register `___dup` and `___drop` trait functions using atomic operations
+3. Register `___drop` using atomic operations (`___dup` is since deleted with the dup glue — an `Arc` clone retains through `consume(__yo_incr_rc_atomic(..))`, `std/prelude.yo`)
 4. Add `__yo_arc_dispose` builtin function + evaluator handler
 5. Add `ArcType` to `SelfType` unions for code synthesis
 

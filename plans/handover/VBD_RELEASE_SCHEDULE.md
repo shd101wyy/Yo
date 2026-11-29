@@ -38,7 +38,7 @@ release is cut on the first develop battery that is green on the exact tip.
 | v0.2.78 | 2026-11-16 | `deref` Generation B; brace groups Generation B; decision 49 S2/G3 |
 | v0.2.79 | 2026-11-20 | Parser drop (`ref`/`atomic` are E0009); `str` unsized; kebab-case std modules |
 
-## 3. v0.2.80 — the claim release (in progress)
+## 3. v0.2.80 — the claim release (published 2026-11-26)
 
 **Forecast: around 2026-11-28 to 12-02** (best case ~11-26). The walls stay: P12 READY 12-04 12:00, Deref F1+F2
 READY 12-08 12:00, cut no later than 12-11 (latest 12-19).
@@ -70,7 +70,9 @@ test-7 S1s (#2051); an unwind releases a `_temp_`-named local (#2052); `slot.rep
 | Census | VERDICTS-70 row 2, the instrumented census (no PR) | — |
 
 A rider that is late moves to v0.2.81 rather than holding the cut. Claim (L) is written in the release notes once
-S3b-`str` PR B lands; claim (S) once test 7 passes on the tip.
+S3b-`str` PR B lands; claim (S) once test 7 passes on the tip. S3b-`str` PR B was late and §4 never listed it; the
+v0.2.81 coordinator moved it to v0.2.82 (§5) instead of adding a breaking change of about 400 sites on cut day, so
+claim (L) is not made in v0.2.81 either.
 
 ## 4. v0.2.81 — implicit dup deleted
 
@@ -139,6 +141,13 @@ Needs the v0.2.80 seed.
   [`ALLOCATION_FREE_ASYNC`](../backlog/ALLOCATION_FREE_ASYNC.md) AFA-0; [`SPEC_AND_PROOF`](../backlog/SPEC_AND_PROOF.md)
   PR 0, 1a and 1b; reserved builtin names if ready, else v0.2.82.
 
+**Outcome (2026-11-30).** Every row above is in the release, including the two that no lane had been staffed for
+until the cut day's scope audit: `Rc`/`Arc.strong_count` replaces `ref_count` (row 6) and VERDICTS-78 Q2. Also in:
+the compile-time check of a template's literal format spec (VERDICTS-78 to-file item 5) and the `wasm32-wasip1`
+fix. Still waiting for the v0.2.81 seed: the derive `Deref` arms and comptime-proj B
+([`SEED_VERSION_AUTOMATION`](../backlog/SEED_VERSION_AUTOMATION.md)). S-5 stays conditional; S3b-`str` PR B moves to
+v0.2.82.
+
 ## 5. v0.2.82 — implicit drop deleted; VBD closes
 
 Needs the v0.2.81 seed.
@@ -146,6 +155,9 @@ Needs the v0.2.81 seed.
 - **VERDICTS-70 row 15**, `drop_in_place` Generation B: the prelude's `drop_in_place` on the intrinsic, `Drop`
   impls for `Rc`/`Arc`, and `___drop`, `__yo_rc_own` and the builtin decrement arm deleted.
 - VERDICTS-78 Q3 PR 3: `append_to` and `Format` deleted.
+- S3b-`str` PR B: the value-`str` alias deleted, with the std and src sweep of value `str` spellings and the
+  `unsized_legacy_spellings` arms (claim (L); the late v0.2.80 rider, moved here from v0.2.81).
+- The pieces that waited for the v0.2.81 seed: the derive `Deref` arms (VERDICTS-73 §4) and comptime-proj B.
 - The last seed-gated renames.
 - IO-1c.
 

@@ -45,7 +45,7 @@ emits **byte-identical** C to a single-file-built one
   bootstrap gates and the portable-C distribution compare.
 - **Auto-N — LANDED**: `N = clamp(1, cap, emitted_bytes / MIN_CHUNK_BYTES)`
   resolved at chunk-assembly time from the REAL emitted bytes; cap is
-  `YO_JOBS` when usable, else `std/thread.get_hardware_threads()`.
+  `YO_JOBS` when usable, else `std/thread.available_parallelism()`.
   `MIN_CHUNK_BYTES = 4 MiB`, measured (a 410-line program emits 168 KB with
   a ~20% shared header — N=4 there is ~155% of the single-file C work, so
   the floor keeps it N=1).
@@ -118,7 +118,7 @@ emits **byte-identical** C to a single-file-built one
 |---|---|
 | Preprocessor/`#include`s, `__yo_tN` typedefs, FSM/GC structs | shared header verbatim |
 | `yo_id_N` prototypes (declarations.yo:660) + definitions (generation.yo:435) | drop `static inline ` → external; prototypes in the header |
-| RC helpers `___dup`/`___drop`/`___dispose`, `__yo_new_*` constructors | **stay `static inline` with BODIES in the shared header** (per-TU copies). They are the RC hot path (`__yo_decr_rc` history: 54% of a self-compile); their addresses are stored (`dispose_fn`) but never compared (verified: no fn-pointer `==` in the emit), so duplication is safe. `__yo_dispose_dispatch` must be externalized (header-inlined helpers call it from every TU). |
+| RC helpers `___drop`/`___dispose`, `__yo_new_*` constructors | **stay `static inline` with BODIES in the shared header** (per-TU copies). They are the RC hot path (`__yo_decr_rc` history: 54% of a self-compile); their addresses are stored (`dispose_fn`) but never compared (verified: no fn-pointer `==` in the emit), so duplication is safe. `__yo_dispose_dispatch` must be externalized (header-inlined helpers call it from every TU). |
 | Runtime functions (GC/sys/async/parallelism string literals) | definitions in **chunk 0** with `static` dequalified on the externally-referenced subset (allowlist, seeded from declarations.yo:298-309 + clang undefined-symbol errors); extern prototypes in the header |
 | Runtime-private `static _Thread_local` globals inside the runtime literals | unchanged — private to chunk 0 (the key simplification) |
 | Declarations-buffer globals: unwind buffers (gc_runtime.yo:149,154,280), argv shim (codegen_c.yo:368-375), module-level `g_*` vars (generation.yo:781) | `extern (_Thread_local)` in header + single definition in chunk 0 — read/written from every chunk; duplication would silently break unwind/args/state |
@@ -267,10 +267,10 @@ catches regressions in seconds is `tests/internal/chunk_assembly.test.yo`
 (synthetic-C unit test of every split rule, red-first verified — 40 s vs the
 ~15 min a chunked self-build costs).
 
-1. **Borrow primitives needed header routing.** `__yo_borrow_acquire` /
-   `_release` / `_assert_unborrowed` have no prototypes anywhere and are called
-   from every chunk (they are the per-container-access hot path), so they are
-   recorded as a header range in `generate_atomic_gc_runtime_functions`.
+1. **Borrow primitives needed header routing — since deleted.** The
+   `__yo_borrow_acquire` / `_release` / `_assert_unborrowed` externs (the
+   borrow-flag backstop) are gone — there is no runtime borrow flag — so this
+   linkage class no longer exists.
 2. **Residue functions need auto-generated prototypes** — the sys / async /
    parallelism / GC runtimes are emitted as big string literals carrying no
    prototypes, yet generated bodies call them across chunks. `assemble_chunks`

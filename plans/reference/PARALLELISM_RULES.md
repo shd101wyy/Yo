@@ -121,7 +121,7 @@ An expression whose ROOT binding is an atomic object (an `Arc`, a `Mutex`, any
 - the target of `=`, whether a field (`a.*.n = v`) or an index (`a.*(0) = v`) — always;
 - an argument bound to an `inout(...)` parameter (`bump2(a.*)`), or the receiver of a method
   whose `self` is `inout(self)` (`a.*.bump()`), **when the callee may write through that
-  parameter**. `inout` is also Yo's plain by-reference receiver (`ToString`, `Hash`,
+  parameter**. `inout` is also Yo's plain by-reference receiver (`Display`, `Hash`,
   `Sender.clone`), so the decision comes from the callee's per-parameter mutation mask
   (`src/evaluator/effects/mutation_summary.yo`: a field/index store, an RC decrement, a
   mutating callee, or anything unresolvable — a MAY-analysis), taken after the specialized
@@ -215,7 +215,7 @@ Rejected:
 ## D5 — `std/sync` primitives trap, never UB
 
 **Status:** LANDED 2026-09-26 (Phase 5): owner records in `Mutex(T)`, `RawMutex` and `Once`
-(`std/sync/{mutex,cond,once}.yo`); the pool's submission lock is process-wide (`std/thread.yo`).
+(`std/sync/{mutex,condvar,once}.yo`); the pool's submission lock is process-wide (`std/thread.yo`).
 
 Every lock records its owner thread (`__yo_thread_self()`). In every primitive, on every
 platform, the following are a panic with a message naming the API, never undefined behaviour
@@ -225,7 +225,7 @@ and never a platform-dependent difference:
 - `lock` by the thread that already holds it (self-relock);
 - `Cond.wait_with(m)` / `wait_timeout_with(m)` without holding `m`, or holding it more than
   once;
-- `Once.call` / `OnceCell.get_or_init` re-entered from its own initializer.
+- `Once.call_once` / `OnceLock.get_or_init` re-entered from its own initializer.
 
 Recursion on a Windows `CRITICAL_SECTION` is masked by the owner check so that observable
 behaviour is identical to POSIX.

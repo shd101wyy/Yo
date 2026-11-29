@@ -23,7 +23,7 @@ The current `Error` trait in `std/error.yo` has placeholder TODOs for `is` and `
 ```yo
 Error :: trait(
   (source : (fn(self : *Self) -> Option(Dyn(SelfTrait)))) ?= (self -> .None),
-  where(Self <: ToString)
+  where(Self <: Display)
 );
 ```
 
@@ -139,7 +139,7 @@ With `SelfTrait`:
 ```yo
 Error :: trait(
   (source : (fn(self : *Self) -> Option(Dyn(SelfTrait)))) ?= (self -> .None),
-  where(Self <: ToString)
+  where(Self <: Display)
 );
 
 AnyError :: Dyn(Error);
@@ -149,14 +149,14 @@ Usage example:
 
 ```yo
 IoError :: object(message : String);
-impl(IoError, ToString(to_string : (self -> self.*.message)));
+impl(IoError, Display(fmt : ((self, f) -> f.write(&self.*.message))));
 impl(IoError, Error()); // uses default source
 
 NetworkError :: object(
   message : String,
   cause : Option(AnyError)
 );
-impl(NetworkError, ToString(to_string : (self -> self.*.message)));
+impl(NetworkError, Display(fmt : ((self, f) -> f.write(&self.*.message))));
 impl(
   NetworkError,
   Error(
