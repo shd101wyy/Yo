@@ -19,7 +19,7 @@ pragma(Pragma.AllowUnsafe);
 /// `SEED_VERSION` carries the ref-spill fix.
 /// `HashMap(String, u8)` (1 use)
 _c_len_1 :: (fn(m : &HashMap(String, u8)) -> usize)(m.len());
-/// `HashSet(String)` (2 uses)
+/// `HashSet(String)` (3 uses)
 _c_len_2 :: (fn(s : &HashSet(String)) -> usize)(s.len());
 /// `HashMap(ExprId, AstExpr)` (2 uses)
 _c_len_3 :: (fn(m : &HashMap(ExprId, AstExpr)) -> usize)(m.len());
@@ -484,6 +484,153 @@ BK_IMM :: "__yo_imm";
 /// The call-site `&mut x` marker (decision 33): ONE prefix token, lexed by
 /// `tokenize` when `&` is directly followed by the word `mut`.
 BK_BORROW_MUT :: "&mut";
+/// The parse-time heads: `desugar_if_calls` rewrites `if(c, a, b)` into
+/// `cond(...)` and `for(xs, f)` into its loop before any evaluation, and
+/// `begin` blocks read `continue` as a statement like `return`/`break`.
+BK_IF :: "if";
+BK_FOR :: "for";
+BK_CONTINUE :: "continue";
+/// The call heads the compiler reaches by SPELLING before it looks at any
+/// binding, so a user binding of one could never be what a call `name(...)`
+/// reaches (E0407; issues/fixed/builtin-name-shadows-user-definition.md, the
+/// maintainer's decision of 2026-11-27):
+///
+/// - every identifier-spelled head of `_evaluate_expression`'s dispatch
+///   (src/evaluator/exprs/dispatch.yo) outside the `__yo_` namespace (that
+///   whole namespace is reserved by `is_yo_namespace_name`). Two arms are
+///   left out because they reach the binding: `assert` evaluates the ordinary
+///   call (only its ghost arguments are marked) and `exists` is the
+///   quantifier only in ghost context. `_` is the anonymous-record head and
+///   the wildcard, not a name;
+/// - the parse-time and statement heads (`if`, `for`, `return`, `break`,
+///   `continue`);
+/// - the two heads the mutation summary reads as pure structure, `clone` and
+///   `as` (src/evaluator/effects/mutation-summary.yo): a user function of
+///   either name would be summarized as mutating nothing.
+///
+/// Words that are keywords only in one position (`fn`, `ctl`, `unsafe_fn`,
+/// `Fn`, `FnMut`, `FnOnce`, `generic`, `given`, `where`, `comptime`, `own`,
+/// `sink`, `using`, `thread_local`, `export`) are not here: a call elsewhere
+/// reaches the binding. tests/internal/reserved-names.test.yo reads the
+/// dispatch and fails when one of its heads is missing from this list.
+builtin_call_head_names :: (fn() -> ArrayList(String))({
+  names := ArrayList(String).new();
+  // `_evaluate_expression`'s dispatch, in its order.
+  names.push(String.from(BF_RECUR));
+  names.push(String.from(BF_RUNTIME));
+  names.push(String.from(BK_EXTERN));
+  names.push(String.from(BK_C_INCLUDE));
+  names.push(String.from(BK_TEST));
+  names.push(String.from(BK_COND));
+  names.push(String.from(BK_MATCH));
+  names.push(String.from(BK_TUPLE));
+  names.push(String.from(BK_ARRAY_VAL));
+  names.push(String.from(BK_COMPTIME_LIST_VAL));
+  names.push(String.from(BK_DYN_LOWER));
+  names.push(String.from(BK_ATOMIC));
+  names.push(String.from(BK_REF));
+  names.push(String.from(BK_STRUCT));
+  names.push(String.from(BK_NEWTYPE));
+  names.push(String.from(BK_ENUM));
+  names.push(String.from(BK_UNION));
+  names.push(String.from(BK_BEGIN));
+  names.push(String.from(BK_TRAIT));
+  names.push(String.from(BK_IMPL_UPPER));
+  names.push(String.from(BK_IMPL_LOWER));
+  names.push(String.from(BF_TYPE_OF));
+  names.push(String.from(BF_SIZE_OF));
+  names.push(String.from(BF_UNSAFE));
+  names.push(String.from(BF_PRAGMA));
+  names.push(String.from(BF_REQUIRES));
+  names.push(String.from(BF_ENSURES));
+  names.push(String.from(BF_INVARIANT));
+  names.push(String.from(BF_DECREASES));
+  names.push(String.from(BF_ASSUMED));
+  names.push(String.from(BF_REFINE));
+  names.push(String.from(BF_GHOST));
+  names.push(String.from(BF_GHOST_FN));
+  names.push(String.from(BF_OLD));
+  names.push(String.from(BF_LAW));
+  names.push(String.from(BF_FORALL));
+  names.push(String.from(BF_SEQ_UNIT));
+  names.push(String.from(BF_SEQ_OF));
+  names.push(String.from(BF_PRODUCED));
+  names.push(String.from(BF_DISTINCT));
+  names.push(String.from(BF_SEQ_APPEND));
+  names.push(String.from(BF_SEQ_LEN));
+  names.push(String.from(BF_SEQ_NTH));
+  names.push(String.from(BF_STR_BYTES));
+  names.push(String.from(BF_MS_SINGLE));
+  names.push(String.from(BF_MS_ADD));
+  names.push(String.from(BF_MS_COUNT));
+  names.push(String.from(BF_MS_OF));
+  names.push(String.from(BF_SET_SINGLE));
+  names.push(String.from(BF_SET_ADD));
+  names.push(String.from(BF_SET_CONTAINS));
+  names.push(String.from(BF_ALIGN_OF));
+  names.push(String.from(BF_SIZE_OF_VAL));
+  names.push(String.from(BF_ALIGN_OF_VAL));
+  names.push(String.from(BF_UNSIZE));
+  names.push(String.from(BF_TYPE_ID));
+  names.push(String.from(BF_DOWNCAST));
+  names.push(String.from(BF_UPCAST));
+  names.push(String.from(BF_REF_COUNT));
+  names.push(String.from(BF_THE));
+  names.push(String.from(BK_IMPORT));
+  names.push(String.from(BF_ADDR_OF));
+  names.push(String.from(BK_TUPLE_TYPE));
+  names.push(String.from(BK_ARRAY));
+  names.push(String.from(BK_SLICE));
+  names.push(String.from(BK_COMPTIME_LIST_TYPE));
+  names.push(String.from(BK_FUTURE));
+  names.push(String.from(BK_CONCRETE));
+  names.push(String.from(BK_DYN_UPPER));
+  names.push(String.from(BF_COMPTIME_EXPECT_ERROR));
+  names.push(String.from(BF_COMPTIME_ASSERT));
+  names.push(String.from(BF_COMPTIME_FN));
+  names.push(String.from(BF_COMPTIME_PRINT));
+  names.push(String.from(BF_COMPTIME_READ_FILE));
+  names.push(String.from(BF_COMPTIME_JSON_PARSE));
+  names.push(String.from(BF_COMPTIME_TOML_PARSE));
+  names.push(String.from(BF_ASM));
+  names.push(String.from(BF_GLOBAL_ASM));
+  names.push(String.from(BF_MACRO_EXPAND));
+  names.push(String.from(BF_UNWIND));
+  names.push(String.from(BF_CONSUME));
+  names.push(String.from(BF_DROP));
+  names.push(String.from(BK_QUOTE));
+  names.push(String.from(BK_GENSYM));
+  names.push(String.from(BF_COMPTIME_EVAL));
+  names.push(String.from(BF_DERIVE_RULE));
+  names.push(String.from(BF_DERIVE));
+  names.push(String.from(BK_WHILE));
+  names.push(String.from(BF_VA_START));
+  // The parse-time and statement heads.
+  names.push(String.from(BK_IF));
+  names.push(String.from(BK_FOR));
+  names.push(String.from(BK_RETURN));
+  names.push(String.from(BK_BREAK));
+  names.push(String.from(BK_CONTINUE));
+  // The mutation summary's pure-structure heads.
+  names.push(String.from("clone"));
+  names.push(String.from("as"));
+  names
+});
+(g_builtin_call_heads : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+/// Is `name` one of `builtin_call_head_names`?
+is_builtin_call_head_name :: (fn(name : &String) -> bool)({
+  if(g_builtin_call_heads.with(_c_len_2) == usize(0), {
+    all := builtin_call_head_names();
+    (i : usize) = usize(0);
+    while(i < all.len(), {
+      head := all(i).clone();
+      g_builtin_call_heads.with_mut({ head }(s) => s.insert(head));
+      i = (i + usize(1));
+    });
+  });
+  key := name.clone();
+  g_builtin_call_heads.with(s => s.contains(&key))
+});
 /// A stable identifier for an AST expression node. Assigned during parsing.
 ExprId :: usize;
 /// An AST expression node. There are exactly two kinds:
@@ -953,13 +1100,14 @@ export(BF_RUNTIME, BF_UNWIND, BF_RECUR, BF_DOT);
 export(BF_SIZE_OF, BF_ALIGN_OF, BF_SIZE_OF_VAL, BF_ALIGN_OF_VAL, BF_UNSIZE, BF_SLICE_LEN, BF_SLICE_PTR, BF_SLICE_FROM_RAW_PARTS, BF_TYPE_OF, BF_TYPE_ID, BF_ADDR_OF, BK_MUT, BK_IMM, BK_BORROW_MUT);
 export(BK_COMPTIME, BK_GIVEN, BK_GENERIC, BK_COLON, BK_ASSIGN, BK_INIT_ASSIGN, BK_CONST, BK_COND, BK_MATCH, BK_THREAD_LOCAL);
 export(BK_WHILE, BK_RETURN, BK_BREAK, BK_TEST);
-export(BK_EXTERN, BK_C_INCLUDE, BK_IMPLEMENTS, BK_WHERE);
+export(BK_EXTERN, BK_C_INCLUDE, BK_IMPLEMENTS, BK_WHERE, BK_IF, BK_FOR, BK_CONTINUE);
+export(builtin_call_head_names, is_builtin_call_head_name);
 /// Append to `out` the name of every identifier in `e` that starts with `__yo_`
 /// and that the lexer did NOT make from source text (`TokenData.written`): the
 /// parser's template accumulators `__yo_tpl_N` and its `__yo_imm` / `__yo_mut`
 /// borrow heads. `yo test` prints an AST back to text for its batch program,
 /// and the batch's lexer takes every identifier for one a person wrote, so the
-/// runner declares these names in the batch (`reject_reserved_yo_binder`,
+/// runner declares these names in the batch (`reject_reserved_binder`,
 /// src/evaluator/memory-safety.yo).
 collect_minted_yo_names :: (fn(e : &AstExpr, out : &mut ArrayList(String)) -> unit)(
   match(
@@ -978,6 +1126,352 @@ collect_minted_yo_names :: (fn(e : &AstExpr, out : &mut ArrayList(String)) -> un
   )
 );
 export(make_err_expr, ast_expr_token, ast_expr_first_token, ast_expr_text, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call, ast_expr_is_atom_and_operator, ast_expr_is_infix_op_fn_call, ast_expr_to_string, collect_minted_yo_names);
+// ---------------------------------------------------------------------------
+// Atom roles (the LSP, and the E0407 rename repair)
+// ---------------------------------------------------------------------------
+/// Expression ids of the atoms that are member names or labels (see the
+/// header of src/lsp/hover.yo).
+AtomRoles :: struct(
+  members : HashSet(usize),
+  labels : HashSet(usize)
+);
+/// Callees whose `name : T` arguments INTRODUCE `name` as a binding —
+/// parameters and typed declarations. Every other call's colon pairs are
+/// labels (struct literals, labelled arguments, `impl` methods, `struct` /
+/// `enum` field declarations).
+_is_declaring_callee :: (fn(callee : &String) -> bool)(
+  (callee.* == "fn") || (callee.* == "unsafe_fn") || (callee.* == "ctl") ||
+    (callee.* == "Fn") || (callee.* == "FnMut") || (callee.* == "FnOnce") || (callee.* == "generic") || (callee.* == "given") ||
+      (callee.* == "=") || (callee.* == ":=") || (callee.* == "?=")
+);
+/// Mark the member position `a` of a `.` call: a bare atom (`p.x`, `.Red`)
+/// or a call whose callee is the member (`p.dist()`, `.Some(v)`) — the
+/// call's ARGUMENTS are ordinary expressions and are classified normally.
+_mark_member :: (fn(a : &AstExpr, roles : &mut AtomRoles) -> unit)({
+  match(
+    a,
+    Rc(.Atom(id, _)) => {
+      roles.members.insert(id.*);
+    },
+    Rc(.FnCall(_, func_box, Rc(cargs), _, _)) => {
+      match(
+        func_box,
+        Rc(.Atom(fid, _)) => {
+          roles.members.insert(fid.*);
+        },
+        Rc(.FnCall(_, _, _, _, _)) => _classify_roles(&func_box.*, roles)
+      );
+      (i : usize) = usize(0);
+      while(i < cargs.len(), {
+        match(
+          cargs.get_cloned(i),
+          .Some(ca) => _classify_roles(&ca, roles),
+          .None => ()
+        );
+        i = (i + usize(1));
+      });
+    }
+  );
+});
+_classify_roles :: (fn(e : &AstExpr, roles : &mut AtomRoles) -> unit)({
+  match(
+    e,
+    Rc(.Atom(_, _)) => (),
+    Rc(.FnCall(_, func_box, Rc(args), is_infix, _)) => {
+      callee := match(
+        func_box,
+        Rc(.Atom(_, _)) => ast_expr_text(&func_box.*).*.clone(),
+        Rc(.FnCall(_, _, _, _, _)) => String.new()
+      );
+      cond(
+        (callee == ".") => {
+          // infix `a.b`: args[0] is the receiver, the rest are members;
+          // prefix `.Variant`: every arg is a member.
+          (start : usize) = usize(0);
+          if(is_infix.*, {
+            match(
+              args.get_cloned(usize(0)),
+              .Some(receiver) => recur(&receiver, roles),
+              .None => ()
+            );
+            start = usize(1);
+          });
+          (i : usize) = start;
+          while(i < args.len(), {
+            match(
+              args.get_cloned(i),
+              .Some(a) => _mark_member(&a, roles),
+              .None => ()
+            );
+            i = (i + usize(1));
+          });
+        },
+        true => {
+          declaring := _is_declaring_callee(&callee);
+          recur(&func_box.*, roles);
+          (j : usize) = usize(0);
+          while(j < args.len(), {
+            match(
+              args.get_cloned(j),
+              .Some(a) => {
+                (handled : bool) = false;
+                if(!declaring, {
+                  match(
+                    Rc.clone(a),
+                    Rc(.FnCall(_, pair_fn, Rc(pair_args), pair_infix, _)) => {
+                      is_pair := (pair_infix && match(pair_fn, Rc(.Atom(_, pt)) => (pt.*.value.* == ":"), Rc(.FnCall(_, _, _, _, _)) => false));
+                      if(is_pair && (pair_args.len() == usize(2)), {
+                        handled = true;
+                        match(
+                          pair_args.get_cloned(usize(0)),
+                          .Some(lhs) => match(
+                            Rc.clone(lhs),
+                            Rc(.Atom(lid, _)) => {
+                              roles.labels.insert(lid);
+                            },
+                            Rc(.FnCall(_, _, _, _, _)) => recur(&lhs, roles)
+                          ),
+                          .None => ()
+                        );
+                        match(
+                          pair_args.get_cloned(usize(1)),
+                          .Some(rhs) => recur(&rhs, roles),
+                          .None => ()
+                        );
+                      });
+                    },
+                    Rc(.Atom(_, _)) => ()
+                  );
+                });
+                if(!handled, {
+                  recur(&a, roles);
+                });
+              },
+              .None => ()
+            );
+            j = (j + usize(1));
+          });
+        }
+      );
+    }
+  );
+});
+/// Classify every atom of the program (see the header of src/lsp/hover.yo).
+classify_atom_roles :: (fn(exprs : &ArrayList(AstExpr)) -> AtomRoles)({
+  roles := AtomRoles(members : HashSet(usize).new(), labels : HashSet(usize).new());
+  (i : usize) = usize(0);
+  while(i < exprs.len(), {
+    match(
+      exprs.get_cloned(i),
+      .Some(e) => _classify_roles(&e, &mut roles),
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  roles
+});
+/// True iff atom `id` is a member name or a label — not a variable
+/// reference.
+atom_is_member_or_label :: (fn(roles : &AtomRoles, id : usize) -> bool)(
+  roles.members.contains(&id) || roles.labels.contains(&id)
+);
+// ---------------------------------------------------------------------------
+// Syntactic scopes (the LSP's references, definition and rename, and the
+// E0407 rename repair, src/evaluator/memory-safety.yo)
+// ---------------------------------------------------------------------------
+/// An atom spelled like the target, with the declaration its syntactic
+/// scope gives it (`_scoped_atoms`), or none at the top level.
+_ScopedAtom :: struct(atom : AstExpr, scope : Option(Token));
+/// The atom spelled `name` that `e`, a declaring position, introduces: a
+/// parameter (`x`, `x : T`, `comptime(x) : T`, `(x : T) ?= d`), a pattern
+/// binding (`.Some(x)`, `{ x }`, `(x := p)`, `(p && (g))`'s `p`) or a binding's
+/// left-hand side (`x`, `mut(x)`, `{ x, y }`). Only the declaring side of a
+/// `:`, `=`, `?=` or guard is searched, never a type, a default or a guard,
+/// and never a `where(...)` clause.
+_decl_atom :: (fn(e : &AstExpr, name : &String) -> Option(Token))(
+  match(
+    e,
+    Rc(.Atom(_, t)) => if((t.*.*.value.* == name.*) && (t.*.*.kind == TokenKind.Identifier), Option(Token).Some(Rc.clone(t.*)), Option(Token).None),
+    Rc(.FnCall(_, _, Rc(args), _, _)) => cond(
+      ast_expr_is_fn_call_of(e, "where", Option(usize).None) => Option(Token).None,
+      (ast_expr_is_fn_call_of(e, ":", Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(e, "=", Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(e, "?=", Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(e, "&&", Option(usize).Some(usize(2)))) => recur(&args(usize(0)), name),
+      true => {
+        (found : Option(Token)) = Option(Token).None;
+        (k : usize) = usize(0);
+        while((k < args.len()) && found.is_none(), k = (k + usize(1)), {
+          found = recur(&args(k), name);
+        });
+        found
+      }
+    )
+  )
+);
+/// The parameter `name` of the fn literal application `e`
+/// (`(fn(params) -> R)(body)`, also `unsafe_fn` and `ctl`), or none.
+_fn_literal_decl :: (fn(e : &AstExpr, name : &String) -> Option(Token))(
+  match(
+    e,
+    Rc(.FnCall(_, callee, _, _, _)) => cond(
+      ast_expr_is_fn_call_of(&callee.*, "->", Option(usize).Some(usize(2))) => match(
+        callee,
+        Rc(.FnCall(_, _, Rc(ft_args), _, _)) => {
+          head := Rc.clone(ft_args(usize(0)));
+          cond(
+            (ast_expr_is_fn_call_of(&head, "fn", Option(usize).None) || ast_expr_is_fn_call_of(&head, "unsafe_fn", Option(usize).None) || ast_expr_is_fn_call_of(&head, "ctl", Option(usize).None)) => _decl_atom(&head, name),
+            true => Option(Token).None
+          )
+        },
+        Rc(.Atom(_, _)) => Option(Token).None
+      ),
+      true => Option(Token).None
+    ),
+    Rc(.Atom(_, _)) => Option(Token).None
+  )
+);
+/// The parameter `name` of a closure's parameter part `params`
+/// (`x`, `(x : T)`, `{ captures }(params)`, whose captures are skipped), or
+/// none.
+_closure_param_decl :: (fn(params : &AstExpr, name : &String) -> Option(Token))(
+  cond(
+    ast_expr_is_capture_list_params(params) => match(
+      params,
+      Rc(.FnCall(_, _, Rc(p_args), _, _)) => {
+        (found : Option(Token)) = Option(Token).None;
+        (k : usize) = usize(0);
+        while((k < p_args.len()) && found.is_none(), k = (k + usize(1)), {
+          found = _decl_atom(&p_args(k), name);
+        });
+        found
+      },
+      Rc(.Atom(_, _)) => Option(Token).None
+    ),
+    true => _decl_atom(params, name)
+  )
+);
+/// The declaration of `name` a statement of a block makes for the
+/// statements after it: `name := v`, `name :: v`, a destructuring
+/// `{ name } := v`, or a typed `(name : T) = v`. A plain `name = v` assigns.
+_stmt_decl :: (fn(stmt : &AstExpr, name : &String) -> Option(Token))(
+  match(
+    stmt,
+    Rc(.FnCall(_, _, Rc(s_args), _, _)) => cond(
+      (ast_expr_is_fn_call_of(stmt, ":=", Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(stmt, "::", Option(usize).Some(usize(2)))) => _decl_atom(&s_args(usize(0)), name),
+      (ast_expr_is_fn_call_of(stmt, "=", Option(usize).Some(usize(2))) && ast_expr_is_fn_call_of(&s_args(usize(0)), ":", Option(usize).Some(usize(2)))) => _decl_atom(&s_args(usize(0)), name),
+      true => Option(Token).None
+    ),
+    Rc(.Atom(_, _)) => Option(Token).None
+  )
+);
+/// Every atom spelled `name` under `e`, each with the declaration its
+/// syntactic scope gives it (`scope` at `e`): a fn literal's or a closure's
+/// parameter covers the literal, a `match` arm's pattern binding covers the
+/// arm, and a block's `name := v` covers its left-hand side and the
+/// statements after it. A `cond` arm's condition declares nothing. The LSP
+/// judges an atom the evaluator never reached by this scope (the header of src/lsp/references.yo).
+_scoped_atoms :: (fn(e : &AstExpr, name : &String, scope : &Option(Token), out : &mut ArrayList(_ScopedAtom)) -> unit)({
+  match(
+    e,
+    Rc(.Atom(_, tok)) => {
+      if(tok.*.*.value.* == name.*, {
+        out.push(_ScopedAtom(atom : e.clone(), scope : scope.clone()));
+      });
+    },
+    Rc(.FnCall(_, callee, Rc(args), _, _)) => {
+      if(ast_expr_is_fn_call_of(e, "begin", Option(usize).None), {
+        (cur : Option(Token)) = scope.clone();
+        (k : usize) = usize(0);
+        while(k < args.len(), k = (k + usize(1)), {
+          stmt := Rc.clone(args(k));
+          match(
+            _stmt_decl(&stmt, name),
+            .Some(d) => {
+              new_scope := Option(Token).Some(d);
+              match(
+                stmt,
+                Rc(.FnCall(_, s_callee, Rc(s_args), _, _)) => {
+                  recur(&s_callee, name, &cur, out);
+                  recur(&s_args(usize(0)), name, &new_scope, out);
+                  (j : usize) = usize(1);
+                  while(j < s_args.len(), j = (j + usize(1)), {
+                    recur(&s_args(j), name, &cur, out);
+                  });
+                },
+                Rc(.Atom(_, _)) => ()
+              );
+              cur = new_scope;
+            },
+            .None => recur(&stmt, name, &cur, out)
+          );
+        });
+        return(());
+      });
+      if(ast_expr_is_fn_call_of(e, "match", Option(usize).None) || ast_expr_is_fn_call_of(e, "cond", Option(usize).None), {
+        is_match := ast_expr_is_fn_call_of(e, "match", Option(usize).None);
+        recur(&callee.*, name, scope, out);
+        (k : usize) = usize(0);
+        while(k < args.len(), k = (k + usize(1)), {
+          arm := Rc.clone(args(k));
+          if(ast_expr_is_fn_call_of(&arm, "=>", Option(usize).Some(usize(2))), {
+            arm_scope := match(
+              if(is_match, match(Rc.clone(arm), Rc(.FnCall(_, _, Rc(arm_args), _, _)) => _decl_atom(&arm_args(usize(0)), name), Rc(.Atom(_, _)) => Option(Token).None), Option(Token).None),
+              .Some(d) => Option(Token).Some(d),
+              .None => scope.clone()
+            );
+            match(
+              arm,
+              Rc(.FnCall(_, arm_callee, Rc(arm_args), _, _)) => {
+                recur(&arm_callee, name, &arm_scope, out);
+                (j : usize) = usize(0);
+                while(j < arm_args.len(), j = (j + usize(1)), {
+                  recur(&arm_args(j), name, &arm_scope, out);
+                });
+              },
+              Rc(.Atom(_, _)) => ()
+            );
+          }, {
+            recur(&arm, name, scope, out);
+          });
+        });
+        return(());
+      });
+      own := cond(
+        ast_expr_is_fn_call_of(e, "=>", Option(usize).Some(usize(2))) => _closure_param_decl(&args(usize(0)), name),
+        true => _fn_literal_decl(e, name)
+      );
+      inner := match(own, .Some(d) => Option(Token).Some(Rc.clone(d)), .None => scope.clone());
+      recur(&callee.*, name, &inner, out);
+      (k : usize) = usize(0);
+      while(k < args.len(), k = (k + usize(1)), {
+        recur(&args(k), name, &inner, out);
+      });
+    }
+  );
+});
+/// The atoms spelled `name` in `exprs` with their syntactic scopes
+/// (`_scoped_atoms`).
+scoped_atoms_of :: (fn(exprs : &ArrayList(AstExpr), name : &String) -> ArrayList(_ScopedAtom))({
+  out := ArrayList(_ScopedAtom).new();
+  top := Option(Token).None;
+  (k : usize) = usize(0);
+  while(k < exprs.len(), k = (k + usize(1)), {
+    _scoped_atoms(&exprs(k), name, &top, &mut out);
+  });
+  out
+});
+/// The declaration the syntactic scope gives the atom at `target`'s
+/// position (`_scoped_atoms`), or none: what the LSP answers for an atom the
+/// evaluator never reached, in a deferred body.
+syntactic_decl_at :: (fn(exprs : &ArrayList(AstExpr), target : &Token) -> Option(Token))({
+  scoped := scoped_atoms_of(exprs, &target.*.*.value.*);
+  for(&scoped, sa => {
+    t := ast_expr_token(&sa.atom);
+    if((t.*.row == target.*.*.row) && (t.*.column == target.*.*.column), {
+      return(sa.scope.clone());
+    });
+  });
+  Option(Token).None
+});
+export(AtomRoles, classify_atom_roles, atom_is_member_or_label, scoped_atoms_of, syntactic_decl_at);
 // ---------------------------------------------------------------------------
 // Atom / FnCall predicate helpers
 // ---------------------------------------------------------------------------
@@ -1076,16 +1570,16 @@ ast_expr_is_old_mode_spelling :: (fn(e : &AstExpr) -> Option(String))(
 );
 /// The error for a deleted mode spelling (see `ast_expr_is_old_mode_spelling`):
 /// `old` is the word written. Raised with E0009.
-old_mode_spelling_message :: (fn(old : &String) -> String)(
+old_mode_spelling_message :: (fn(old_ : &String) -> String)(
   cond(
-    (old.* == "imm") => `\`imm(x)\` was deleted: a read-only borrow is spelled \`x : &T\` (a receiver \`self : &Self\`, a local one \`y := &place\`, the borrowed loop \`for(&xs, x => ...)\`) (plans/VALUES_BY_DEFAULT.md decision 42).`,
-    (old.* == "own") => `\`own(x)\` is spelled \`sink(x)\`: the \`own\` spelling was deleted (plans/VALUES_BY_DEFAULT.md V3b).`,
-    true => `\`${old}(x)\` was deleted: an exclusive borrow is spelled \`x : &mut T\` (a receiver \`self : &mut Self\`, a local one \`y := &mut place\`, the borrowed loop \`for(&mut xs, x => ...)\`) (plans/VALUES_BY_DEFAULT.md decision 42).`
+    (old_.* == "imm") => `\`imm(x)\` was deleted: a read-only borrow is spelled \`x : &T\` (a receiver \`self : &Self\`, a local one \`y := &place\`, the borrowed loop \`for(&xs, x => ...)\`) (plans/VALUES_BY_DEFAULT.md decision 42).`,
+    (old_.* == "own") => `\`own(x)\` is spelled \`sink(x)\`: the \`own\` spelling was deleted (plans/VALUES_BY_DEFAULT.md V3b).`,
+    true => `\`${old_}(x)\` was deleted: an exclusive borrow is spelled \`x : &mut T\` (a receiver \`self : &mut Self\`, a local one \`y := &mut place\`, the borrowed loop \`for(&mut xs, x => ...)\`) (plans/VALUES_BY_DEFAULT.md decision 42).`
   )
 );
 /// E0009 for the deleted mode spelling `old` written at `tok`.
-deleted_mode_spelling_error :: (fn(tok : &Token, old : &String) -> YoError)(
-  with_code(format_error_message(tok, old_mode_spelling_message(old)), E_DELETED_SPELLING)
+deleted_mode_spelling_error :: (fn(tok : &Token, old_ : &String) -> YoError)(
+  with_code(format_error_message(tok, old_mode_spelling_message(old_)), E_DELETED_SPELLING)
 );
 /// Throw E0009 when `e` is a deleted mode spelling (`imm(x)`, `mut(x)`,
 /// `inout(x)`, `own(x)`): every slot that holds a mode calls this on what it
@@ -1093,7 +1587,7 @@ deleted_mode_spelling_error :: (fn(tok : &Token, old : &String) -> YoError)(
 reject_old_mode_spelling :: (fn(e : &AstExpr, exn : Exception) -> unit)(
   match(
     ast_expr_is_old_mode_spelling(e),
-    .Some(old) => exn.throw(dyn(Box.new(deleted_mode_spelling_error(ast_expr_token(e), &old)))),
+    .Some(old_) => exn.throw(dyn(Box.new(deleted_mode_spelling_error(ast_expr_token(e), &old_)))),
     .None => ()
   )
 );
@@ -1928,7 +2422,7 @@ _is_borrow_spelling_target :: (fn(e : &AstExpr) -> bool)(
       _bs_is_infix_of(e, BK_ASSIGN) => (
         _bs_is_sigil(_bs_arg(e, usize(1))) && (_bs_is_name(_bs_arg(e, usize(0))) || (_bs_is_infix_of(_bs_arg(e, usize(0)), BK_COLON) && _bs_is_name(_bs_arg(_bs_arg(e, usize(0)), usize(0))) && (_bs_is_sigil(_bs_arg(_bs_arg(e, usize(0)), usize(1))) || _bs_is_origin_sigil(_bs_arg(_bs_arg(e, usize(0)), usize(1))))))
       ),
-      ast_expr_is_fn_call_of(e, "for", Option(usize).Some(usize(2))) => _bs_is_sigil(_bs_arg(e, usize(0))),
+      ast_expr_is_fn_call_of(e, BK_FOR, Option(usize).Some(usize(2))) => _bs_is_sigil(_bs_arg(e, usize(0))),
       true => false
     )
   )
@@ -2056,7 +2550,7 @@ _borrow_spelling_rewrite :: (fn(e : &AstExpr) -> Option(AstExpr))({
     .None => ()
   );
   // `for(&xs, …)` / `for(&mut xs, …)`: the borrowed `for`.
-  if(ast_expr_is_fn_call_of(e, "for", Option(usize).Some(usize(2))), {
+  if(ast_expr_is_fn_call_of(e, BK_FOR, Option(usize).Some(usize(2))), {
     fa := _bs_args(e);
     match(
       _borrow_sigil_of(match(fa.get_cloned(usize(0)), .Some(c) => c, .None => make_err_expr())),
@@ -2323,7 +2817,7 @@ _contains_desugar_target :: (fn(e : &AstExpr) -> bool)(
         return(false);
       });
       n_args := args.len();
-      if(ast_expr_is_fn_call_of(e, "if", .None) && ((n_args == usize(2)) || (n_args == usize(3))), {
+      if(ast_expr_is_fn_call_of(e, BK_IF, .None) && ((n_args == usize(2)) || (n_args == usize(3))), {
         return(true);
       });
       if(_is_extern_decl_call(e), {
@@ -2467,7 +2961,7 @@ for_desugar_site_of :: (fn(tok : &Token) -> Option(AstExpr))(
 export(for_desugar_site_of, is_for_desugar_target);
 /// A two-argument `for(...)` call: the desugar's target.
 is_for_desugar_target :: (fn(e : &AstExpr) -> bool)(
-  ast_expr_is_fn_call_of(e, "for", Option(usize).Some(usize(2)))
+  ast_expr_is_fn_call_of(e, BK_FOR, Option(usize).Some(usize(2)))
 );
 _fd_atom :: (fn(kind : TokenKind, value : &(str, static), at : &Token) -> AstExpr)(
   Rc.new(AstExprNode.Atom(alloc_global_expr_id(), _synth_desugar_tok(kind, value, at)))
@@ -2767,7 +3261,7 @@ desugar_if_calls :: (fn(e : &AstExpr) -> AstExpr)(
         return(recur(&_desugar_for_call(e)));
       });
       n_args := args.len();
-      if(ast_expr_is_fn_call_of(e, "if", .None) && ((n_args == usize(2)) || (n_args == usize(3))), {
+      if(ast_expr_is_fn_call_of(e, BK_IF, .None) && ((n_args == usize(2)) || (n_args == usize(3))), {
         cond_arg := match(args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
         then_opt := _unwrap_if_label(
           match(args.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr()),
