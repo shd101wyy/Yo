@@ -637,7 +637,8 @@ def sweep_file(path, make_lsp, dry_run, report):
             if s['code']:
                 kinds = in_file.get(recv, set())
             if len(kinds) == 1:
-                s['kind'] = kinds.pop()
+                # A copy: the set is shared by every site of that receiver.
+                s['kind'] = set(kinds).pop()
                 swept.append(s)
                 if s['code']:
                     left = [l for l in left if l[0] is not s]
