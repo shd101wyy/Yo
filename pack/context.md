@@ -447,6 +447,10 @@ export(main);
   imports `std/fmt`; a template gets that import from the parser.)
 - A cycle of strong handles leaks; put a `Weak` on the back edge
   (`Rc.downgrade(&h)`, `w.upgrade()`).
+- The count is read through the type, for a uniqueness check or a test:
+  `Rc.strong_count(&h)`, `Rc.weak_count(&h)` (`Arc.strong_count`, `Arc.weak_count`);
+  a `Weak` reads both as `w.strong_count()` / `w.weak_count()`. Only `Rc` and `Arc`
+  have a count: a value has none.
 - `Mutex(T)`, `RwLock(T)`, `WaitGroup`, the `Atomic*` types and the other
   `std/sync` types are move-only values. Share one across threads as
   `Arc(Mutex(T))`: give each thread its own `Arc.clone(&a)`, captured by

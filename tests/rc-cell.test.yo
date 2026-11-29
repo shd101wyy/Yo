@@ -2,7 +2,7 @@
 //! name (§6 V1 step 1; it was spelled `Box(T)` until Generation B): it has
 //! construction by `Rc.new(...)`, auto-dereference, patterns through
 //! the payload, `dyn` over the cell, a type built by a comptime function,
-//! `ref_count`, and `Clone`/`Eq`/`Hash`/`Default`. The compiler recognises the
+//! `strong_count`, and `Clone`/`Eq`/`Hash`/`Default`. The compiler recognises the
 //! cell by name (`shared_cell_names_at`, src/types/guards.yo), so each case
 //! below that looks through the cell failed before it learned `Rc`.
 pragma(Pragma.AllowUnsafe);
@@ -52,18 +52,18 @@ test("Box is the unique cell, a different type from Rc", {
     (r : Rc(i32)) = Box.new(i32(1));
   }, "Rc");
 });
-test("ref_count reads an Rc's count", {
+test("Rc.strong_count reads an Rc's count", {
   a := Rc.new(i32(5));
-  assert(ref_count(a) == usize(1), "a fresh cell has one owner");
+  assert(Rc.strong_count(&a) == usize(1), "a fresh cell has one owner");
   {
     a2 := Rc.clone(a);
     {
       a3 := a2;
-      assert(ref_count(a) == usize(2), "a copy in an inner scope shares the cell");
+      assert(Rc.strong_count(&a) == usize(2), "a copy in an inner scope shares the cell");
       assert(a3.* == i32(5), "the copy reads the same value");
     };
   };
-  assert(ref_count(a) == usize(1), "the copies released their count");
+  assert(Rc.strong_count(&a) == usize(1), "the copies released their count");
 });
 // Writes through the handle are E0919 (decision 46): the payload is
 // read-only through it.
@@ -136,7 +136,7 @@ test("Rc implements Clone as a second handle, and Eq, Hash and Default by payloa
   a := Rc.new(Key(k : i32(1)));
   b := Rc.clone(a);
   assert(a == b, "a clone is equal");
-  assert((ref_count(a) == usize(2)) && (ref_count(b) == usize(2)), "the clone is a second handle to the cell (decision 17)");
+  assert((Rc.strong_count(&a) == usize(2)) && (Rc.strong_count(&b) == usize(2)), "the clone is a second handle to the cell (decision 17)");
   c := Rc.new(Key(k : i32(2)));
   assert(!(a == c), "and compares by payload");
   mut(m) := HashMap(Rc(Key), i32).new();
@@ -250,8 +250,8 @@ test("an Rc of a fieldless enum matches and counts", {
   off := match(&b.*, .On => false, .Off => true);
   assert(on && off, "the variants distinguish in match");
   a2 := Rc.clone(a);
-  assert(ref_count(a) == usize(2), "the cell is counted");
-  assert(ref_count(a2) == ref_count(a), "both handles read one count");
+  assert(Rc.strong_count(&a) == usize(2), "the cell is counted");
+  assert(Rc.strong_count(&a2) == Rc.strong_count(&a), "both handles read one count");
 });
 (mut(g_enum_cell_disposed) : i32) = i32(0);
 _Guarded :: enum(GuardNone, GuardSome(label : String));
@@ -268,7 +268,7 @@ test("an enum with Drop in an Rc cell is disposed once, at the last handle", {
   {
     g := Rc.new(_Guarded.GuardSome(String.from("x")));
     alias := Rc.clone(g);
-    assert(ref_count(alias) == usize(2), "alias shares the cell");
+    assert(Rc.strong_count(&alias) == usize(2), "alias shares the cell");
   };
   assert((g_enum_cell_disposed - before) == i32(1), "Drop ran exactly once");
   {
@@ -343,8 +343,8 @@ test("derive(Eq) on an enum with an Rc(Self) payload compares structurally", {
 test("an Rc of an enum whose only payload is an Rc keeps its own count", {
   s := Rc.new(_Slot.Held(p : Rc.new(_SlotPayload(n : i32(7)))));
   alias := Rc.clone(s);
-  assert(ref_count(s) == usize(2), "the enum cell is shared by s and alias");
-  payload_rc := match(&alias.*, .Held(q) => ref_count(q.*), .Vacant => usize(0));
+  assert(Rc.strong_count(&s) == usize(2), "the enum cell is shared by s and alias");
+  payload_rc := match(&alias.*, .Held(q) => Rc.strong_count(&q.*), .Vacant => usize(0));
   assert(payload_rc == usize(1), "the payload has its own count: only the variant field holds it");
   n := match(&alias.*, .Held(q) => q.*.*.n, .Vacant => i32(0));
   assert(n == i32(7), "payload read through the alias");

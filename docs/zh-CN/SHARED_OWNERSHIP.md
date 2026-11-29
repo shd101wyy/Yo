@@ -58,12 +58,12 @@ std 的类型展示了方法的形态，每个方法只有一种形态：
 
 ### 读取计数
 
-内建函数 `ref_count(x)` 以 `usize` 返回 `x` 所持单元的句柄数；`Arc(T)` 以原子加载读取。对值类型（普通 `struct`、整数）它总是 `1`，在编译期已知。`Box` 没有计数，所以 `ref_count(b)` 是编译错误。计数用于唯一性检查（写时复制）和测试，不用于程序逻辑。
+`Rc.strong_count(&h)` 以 `usize` 返回 `h` 所持单元的 `Rc` 句柄数；`Arc.strong_count(&h)` 对 `Arc` 做同样的读取，是一次原子加载。`Rc.weak_count(&h)` 和 `Arc.weak_count(&h)` 返回单元的 `Weak` 句柄数。它们通过类型调用，与 `Rc.downgrade(&h)` 的写法一致，因此载荷自己的同名方法仍可写成 `h.strong_count()`。只有 `Rc` 和 `Arc` 有计数：值没有计数。计数用于唯一性检查（写时复制）和测试，不用于程序逻辑。
 
 ```yo
 a := Rc.new(i32(42));
 b := Rc.clone(a);
-assert(ref_count(b) == usize(2), "两个句柄，一个单元");
+assert(Rc.strong_count(&b) == usize(2), "两个句柄，一个单元");
 ```
 
 ### 显式分配器
@@ -208,8 +208,8 @@ assert(sum(&t) == 3);
   `b`；其他任何复制都是 E0901。`Box.clone(b)` 是深拷贝：一个持有载荷克隆的新单元，
   `b.clone()` 是同一个调用（`b.*.clone()` 是载荷自身的 `clone`）。`T` 实现 `Clone` 时
   `Box(T)` 才实现 `Clone`，所以装着仅可移动值的 `Box` 也是仅可移动的。
-- **一次释放。** 丢弃 `Box` 时会丢弃其载荷并释放单元。`ref_count(b)` 是编译错误：
-  它没有计数。
+- **一次释放。** 丢弃 `Box` 时会丢弃其载荷并释放单元。`Box` 没有计数：
+  没有可读取的东西。
 - **移出载荷。** `b.into_inner()` 消耗 `Box`、释放单元并返回载荷，因此仅可移动的载荷
   无需复制即可离开单元（`RefCell.into_inner` 和 `BufWriter.into_parts` 用的就是它）。
 - **`Eq`、`Ord`、`Hash` 和 `Default`** 比较、排序、哈希和构造的都是载荷，
@@ -238,7 +238,7 @@ Yo 提供了 `Rc`（用 `Rc.new` 构造）用于将值类型堆分配并自动�
 > ```yo
 > a := Rc.new(i32(42));
 > b := Rc.clone(a);          // 第二个句柄，而不是值的副本
-> assert(ref_count(a) == usize(2), "a 和 b 指向同一个值");
+> assert(Rc.strong_count(&a) == usize(2), "a 和 b 指向同一个值");
 > ```
 >
 > **第二个句柄要显式写出**：句柄是新的
@@ -257,7 +257,7 @@ Yo 提供了 `Rc`（用 `Rc.new` 构造）用于将值类型堆分配并自动�
 >
 > 实际影响：共享是隐式的；`Rc` 形成的环若不打破就会泄漏（Rust 的 `Box` 根本无法
 > 形成环；`Weak` 回边可以打破它，见 [Weak：不拥有的句柄](#weak不拥有的句柄)）；用
-> `ref_count(b)` / `Rc.try_unwrap` 来询问唯一性。
+> `Rc.strong_count(&b)` / `Rc.try_unwrap` 来询问唯一性。
 >
 > `Box` 是另一种类型：唯一所有、不计数的单元，类似 Rust 的 `Box<T>`
 > （[Box：唯一所有的单元](#box唯一所有的单元)）。
@@ -272,7 +272,7 @@ Rc :: (fn(comptime(V) : ?Sized) -> comptime(Type))(
 ```
 
 构造函数是 `Rc(T).new(value, (alloc : Option(Allocator)) ?= .None)`。它分配一个计数为 1
-的新单元；计数用 `ref_count(x)` 读取。`Rc.new(v)` 从实参推断 `T`，`Box.new(v)` 和
+的新单元；计数用 `Rc.strong_count(&h)` 读取。`Rc.new(v)` 从实参推断 `T`，`Box.new(v)` 和
 `Arc.new(v)` 也一样；实参不携带类型时（例如枚举简写 `.None`、闭包字面量）写出类型：
 `Rc(T).new(...)`。`alloc : .Some(a)` 把单元放到分配器 `a` 中；默认值 `.None` 把它放到
 全局分配器（[EXPLICIT_ALLOCATORS.md](./EXPLICIT_ALLOCATORS.md)）。`dyn(Rc.new(v))`
@@ -331,7 +331,7 @@ test("Rc reference counting", {
   // 三者都指向同一个 Rc
   assert(original.* == 42);
   assert(copy.* == 42); // 共享的！
-  assert(ref_count(another) == usize(3));
+  assert(Rc.strong_count(&another) == usize(3));
 
   // 变量离开作用域时引用计数递减
 });

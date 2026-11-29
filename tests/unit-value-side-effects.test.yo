@@ -21,9 +21,9 @@ test("A bound __yo_incr_rc still increments", {
   a := Rc.new(i32(5));
   cell := unsafe(unsafe.cast(&a, *void));
   _p := __yo_incr_rc(cell);
-  assert(ref_count(a) == usize(2), "the binding's increment ran");
+  assert(Rc.strong_count(&a) == usize(2), "the binding's increment ran");
   __yo_decr_rc(cell);
-  assert(ref_count(a) == usize(1), "balanced");
+  assert(Rc.strong_count(&a) == usize(1), "balanced");
 });
 
 test("A __yo_incr_rc assigned to a unit local still increments", {
@@ -31,7 +31,7 @@ test("A __yo_incr_rc assigned to a unit local still increments", {
   cell := unsafe(unsafe.cast(&a, *void));
   mut(m) := ();
   m = __yo_incr_rc(cell);
-  assert(ref_count(a) == usize(2), "the assignment's increment ran");
+  assert(Rc.strong_count(&a) == usize(2), "the assignment's increment ran");
   __yo_decr_rc(cell);
 });
 
@@ -39,7 +39,7 @@ test("A __yo_incr_rc tuple element still increments", {
   a := Rc.new(i32(5));
   cell := unsafe(unsafe.cast(&a, *void));
   t := (__yo_incr_rc(cell), i32(2));
-  assert(ref_count(a) == usize(2), "the element's increment ran");
+  assert(Rc.strong_count(&a) == usize(2), "the element's increment ran");
   assert(t.1 == i32(2), "the other element");
   __yo_decr_rc(cell);
 });
@@ -52,7 +52,7 @@ test("A __yo_incr_rc statement in a valued block still increments", {
     i32(5)
   };
   assert(x == i32(5), "the block's value");
-  assert(ref_count(a) == usize(2), "the block's increment ran");
+  assert(Rc.strong_count(&a) == usize(2), "the block's increment ran");
   __yo_decr_rc(cell);
 });
 
@@ -92,13 +92,13 @@ test("A bound consume of a call still runs the call", {
 test("A consume releasing a handle in a valued block still releases it", {
   a := Rc.new(i32(5));
   b := Rc.clone(&a);
-  assert(ref_count(a) == usize(2), "two handles");
+  assert(Rc.strong_count(&a) == usize(2), "two handles");
   x := {
     consume(b);
     i32(6)
   };
   assert(x == i32(6), "the block's value");
-  assert(ref_count(a) == usize(1), "the consume released its handle");
+  assert(Rc.strong_count(&a) == usize(1), "the consume released its handle");
 });
 
 test("An initializing assignment in a tuple element still stores", {

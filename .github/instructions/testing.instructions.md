@@ -259,8 +259,9 @@ Linux LeakSanitizer sees it. Make the leak observable inside the language:
   `assert` after the owning scope closes (`tests/rc.test.yo` `g_alias_disposed`, `tests/dyn.test.yo`
   `g_dyn_payload_disposed`, `tests/error.test.yo` `g_thrown_payload_disposed`). `comptime_assert`
   cannot read a runtime counter.
-- **`ref_count(x)`** reads a count, also through a field or an `Rc` deref
-  (`assert(ref_count(b.*) == 1, ...)`). `Rc.new(x)` builds a new cell; `ref_count` rejects a `Box`.
+- **A count read**: `Rc.strong_count(&h)` / `Arc.strong_count(&h)`, also through a field or a
+  deref (`assert(Rc.strong_count(&b.*) == 1, ...)`). `Rc.new(x)` builds a new cell. Only an `Rc`/`Arc`
+  handle has a count.
 
 If neither fits and the file's ONLY failure mode is the leak verdict, put
 `pragma(Pragma.NeedsLeakVerdict);` at the top: the runner then SKIPS the file, saying so, whenever no
