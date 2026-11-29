@@ -545,7 +545,7 @@ test("HashMap into_iter - a unique map moves its entries out", {
   mut(counts) := usize(0);
   mut(sum) := i32(0);
   for(_two_entry_rc_map(Rc(i32).new(10), Rc(i32).new(20)).into_iter(), e => {
-    counts = (counts + ref_count(e.value));
+    counts = (counts + Rc.strong_count(&e.value));
     sum = (sum + e.value.*);
   });
   assert(counts == usize(2), `each moved value has one owner: ${counts}`);
@@ -559,7 +559,7 @@ test("HashMap into_iter - a named local moves its entries out", {
   map.insert(i32(1), Rc(i32).new(10));
   mut(counts) := usize(0);
   for(map.into_iter(), e => {
-    counts = (counts + ref_count(e.value));
+    counts = (counts + Rc.strong_count(&e.value));
   });
   assert(counts == usize(1), `the moved value has one owner: ${counts}`);
 });
@@ -579,19 +579,19 @@ test("HashMap into_iter - a partial walk drops the entries it did not yield", {
   keep := Rc(i32).new(5);
   {
     mut(it) := _two_entry_rc_map(Rc.clone(keep), Rc.clone(keep)).into_iter();
-    assert(ref_count(keep) == usize(3));
+    assert(Rc.strong_count(&keep) == usize(3));
     first := it.next();
     assert(first.is_some());
-    assert(ref_count(keep) == usize(3), `the entry moved, it was not copied: ${ref_count(keep)}`);
+    assert(Rc.strong_count(&keep) == usize(3), `the entry moved, it was not copied: ${Rc.strong_count(&keep)}`);
   };
-  assert(ref_count(keep) == usize(1), `every entry dropped exactly once: ${ref_count(keep)}`);
+  assert(Rc.strong_count(&keep) == usize(1), `every entry dropped exactly once: ${ref_count(keep)}`);
 });
 /// B9: a by-value parameter is the map's one owner — the callee's walk moves
 /// the entries out with no copy and no shared handle left behind.
 _moved_map_owner_count :: (fn(m : HashMap(i32, Rc(i32))) -> usize)({
   mut(counts) := usize(0);
   for(m.into_iter(), e => {
-    counts = (counts + ref_count(e.value));
+    counts = (counts + Rc.strong_count(&e.value));
   });
   counts
 });
@@ -608,7 +608,7 @@ test("HashMap keys - the map's own keys move out, none cloned", {
   map.insert(Rc(i32).new(7), i32(1));
   mut(counts) := usize(0);
   for(map.keys(), k => {
-    counts = (counts + ref_count(k));
+    counts = (counts + Rc.strong_count(&k));
   });
   assert(counts == usize(1), `a moved key has one owner: ${counts}`);
 });
