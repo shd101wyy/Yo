@@ -60,12 +60,12 @@ std's types show the method shapes. Each method has exactly one:
 
 ### Reading the count
 
-The builtin `ref_count(x)` returns the number of handles to the cell `x` holds, as a `usize`; an `Arc(T)` is read with an atomic load. For a value type (a plain `struct`, an integer) it is always `1`, known at compile time. A `Box` has no count, so `ref_count(b)` is a compile error. The count is meant for uniqueness checks (copy-on-write) and tests, not for program logic.
+`Rc.strong_count(&h)` returns the number of `Rc` handles to the cell `h` holds, as a `usize`; `Arc.strong_count(&h)` is the same read for an `Arc`, an atomic load. `Rc.weak_count(&h)` and `Arc.weak_count(&h)` return the number of `Weak` handles to the cell. They are called through the type, as `Rc.downgrade(&h)` is, so a payload method of the same name stays reachable as `h.strong_count()`. Only `Rc` and `Arc` have a count: a value has none. The count is meant for uniqueness checks (copy-on-write) and tests, not for program logic.
 
 ```yo
 a := Rc.new(i32(42));
 b := Rc.clone(a);
-assert(ref_count(b) == usize(2), "two handles, one cell");
+assert(Rc.strong_count(&b) == usize(2), "two handles, one cell");
 ```
 
 ### Explicit Allocators
@@ -215,7 +215,7 @@ assert(sum(&t) == 3);
   (`b.*.clone()` is the payload's own `clone`). `Box(T)` implements `Clone` when `T`
   does, so a `Box` of a move-only value is move-only.
 - **One drop.** Dropping a `Box` drops its payload and frees the cell.
-  `ref_count(b)` is a compile error: there is no count.
+  A `Box` has no count: there is nothing to read.
 - **Moving the payload out.** `b.into_inner()` consumes the `Box`, frees the
   cell and returns the payload, so a move-only payload leaves the cell without
   a copy (`RefCell.into_inner` and `BufWriter.into_parts` use it).
@@ -251,7 +251,7 @@ Yo provides `Rc` (built with `Rc.new`) for heap-allocating value types with auto
 > ```yo
 > a := Rc.new(i32(42));
 > b := Rc.clone(a);          // a second handle, NOT a copy of the value
-> assert(ref_count(a) == usize(2), "a and b name the SAME value");
+> assert(Rc.strong_count(&a) == usize(2), "a and b name the SAME value");
 > ```
 >
 > **A second handle is spelled**:
@@ -275,7 +275,7 @@ Yo provides `Rc` (built with `Rc.new`) for heap-allocating value types with auto
 > What this means in practice: sharing is silent, an `Rc` cycle leaks unless
 > broken (Rust's `Box` cannot form one; a `Weak` back edge breaks it, see
 > [Weak: a Handle That Does Not Own](#weak-a-handle-that-does-not-own)), and
-> `ref_count(b)` / `Rc.try_unwrap` are how you ask about uniqueness.
+> `Rc.strong_count(&b)` / `Rc.try_unwrap` are how you ask about uniqueness.
 >
 > `Box` is a different type: the uniquely owned, uncounted cell, like Rust's
 > `Box<T>` ([Box: the Uniquely Owned Cell](#box-the-uniquely-owned-cell)).
@@ -290,7 +290,7 @@ Rc :: (fn(comptime(V) : ?Sized) -> comptime(Type))(
 ```
 
 The constructor is `Rc(T).new(value, (alloc : Option(Allocator)) ?= .None)`. It
-allocates a fresh cell whose count is 1; the count is read with `ref_count(x)`.
+allocates a fresh cell whose count is 1; the count is read with `Rc.strong_count(&h)`.
 `Rc.new(v)` infers `T` from the argument, as `Box.new(v)` and `Arc.new(v)` do;
 write the type, `Rc(T).new(...)`, when the argument does not carry it (an enum
 shorthand such as `.None`, a closure literal). `alloc : .Some(a)` places the cell
@@ -347,7 +347,7 @@ test("Rc reference counting", {
   // All three point to the same Rc
   assert(original.* == 42);
   assert(copy.* == 42); // Shared!
-  assert(ref_count(another) == usize(3));
+  assert(Rc.strong_count(&another) == usize(3));
 
   // RC decrements when variables go out of scope
 });

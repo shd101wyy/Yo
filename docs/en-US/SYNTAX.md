@@ -237,7 +237,7 @@ unsafe(unistd.close(fd));
 _ := unsafe(unistd.close(fd));
 ```
 
-`_ := expr` declares a throwaway binding that is dropped at scope end (`_` may repeat within a scope; `___` may not). Reserve it for the rare cases where the binding itself matters — e.g. a test that counts drops via `ref_count(...)`, or forcing the value-evaluation path that a compile-error fixture depends on.
+`_ := expr` declares a throwaway binding that is dropped at scope end (`_` may repeat within a scope; `___` may not). Reserve it for the rare cases where the binding itself matters — e.g. a test that reads a cell's handle count afterwards via `Rc.strong_count(&h)`, or forcing the value-evaluation path that a compile-error fixture depends on.
 
 ## Type inference
 

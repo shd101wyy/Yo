@@ -158,7 +158,7 @@ guards it; `plans/archive/FMT_PAREN_ELISION.md`). Write the bare forms directly.
   `align_of` `type_id` `addr_of` `runtime` `unwind` `recur` `consume` `unsafe` `pragma` `asm` `global_asm`
   `macro_expand` `va_start` `comptime_assert` `comptime_fn` `comptime_print` `comptime_eval`
   `comptime_read_file` `comptime_json_parse` `comptime_toml_parse` `requires` `ensures` `invariant`
-  `decreases` `assumed` `___drop` `dyn` `the` `as` `clone` `quote` `downcast` `upcast` `ref_count`
+  `decreases` `assumed` `___drop` `dyn` `the` `as` `clone` `quote` `downcast` `upcast`
   `begin` `tuple` `array` `mut` `__yo_cell` `__yo_atomic_cell`. `std/prelude.yo` is exempt.
 - **`__yo_` is the compiler's namespace** (VERDICTS-72): an `extern(...)` member of either ABI, or a
   `c_include(...)` member labelled with one, named `__yo_…` and declared outside the std tree is E0407;
@@ -174,7 +174,7 @@ guards it; `plans/archive/FMT_PAREN_ELISION.md`). Write the bare forms directly.
   identifiers. `Origin` is a reserved type name like `Type`.
 - `___` (discard) cannot be bound twice in one scope (no shadowing). Prefer the bare call `foo();` when
   the result is unused. Keep a discard binding only where it is load-bearing: drop/borrow fixtures that
-  count `ref_count(...)` or test the discard's scope-end drop, and compile-error fixtures whose diagnostic
+  count handles (`Rc.strong_count(&h)`) or test the discard's scope-end drop, and compile-error fixtures whose diagnostic
   fires only on the value-evaluation path a binding forces.
 
 ## Functions
