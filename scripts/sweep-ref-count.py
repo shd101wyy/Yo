@@ -799,7 +799,9 @@ def main():
             rel, n_swept, n_left, len(here) - n_swept - n_left, time.time() - t0), file=sys.stderr)
     out = open(a.report, 'w') if a.report else sys.stderr
     for rel, ln, what, recv, info in sorted(report):
-        print('%s:%d: %s: %s(%s) %s' % (rel, ln, what, NAME, recv, info), file=out)
+        # a name that starts no call is reported bare: `ref_count`, not `ref_count()`
+        site = NAME if info.startswith('the name in code') else '%s(%s)' % (NAME, recv)
+        print('%s:%d: %s: %s %s' % (rel, ln, what, site, info), file=out)
     if a.report:
         out.close()
     n_swept = sum(1 for r in report if r[2] == 'swept')
