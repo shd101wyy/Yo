@@ -195,6 +195,11 @@ Release bundles drop `std/**/*.test.yo`; in-file tests ship with their module as
 
 ### Test shapes that silently pass
 
+- **An in-process load reports only the definitions something reaches.** `mm_load_file` (the loader of
+  `_load_error`-style internal tests and of `diagnostics-registry-examples`) forces the `::` definitions a
+  use reaches; `yo check`, `yo compile` and `yo verify` force every one. A negative fixture or a registry
+  `bad` example whose erroneous definition nothing uses errors under the CLI and loads clean in the test, so
+  give it a user (a contracted function whose clause calls it, or a `main` that calls that function).
 - **A drop-on-escape regression test can be hidden by DEFINITION ORDER.** The escape-drop lists compare
   source tokens (`_variable_initialized_after_cleanup_point`), so a callee (awaited wrapper, fused site)
   defined ABOVE its caller can hide the drop. Define it BELOW the caller or in another file
