@@ -669,6 +669,21 @@ impl(
       .None => .None
     )
   }),
+  /// The value for `key` as a `&mut` place into the map, or `.None` when the
+  /// key is absent — Rust's `get_mut`. The map is frozen while the place is
+  /// live, so no `insert` or `remove` can invalidate it.
+  get_mut : (fn(self : &mut Self, key : &K) -> Option(&mut V))({
+    cond(
+      (self.capacity == usize(0)) => return(.None),
+      true => ()
+    );
+    hash := self._hash(key);
+    match(
+      Self._find_bucket(self, key, hash),
+      .Some(index) => .Some(self._value_at_mut(index)),
+      .None => .None
+    )
+  }),
   /// Pointer to the LIVE entry for `key`, or `.None` when the key is absent.
   ///
   /// The pointer aliases the map's own bucket array — the same storage
@@ -1704,6 +1719,43 @@ impl(
     into_iter : (fn(self : Self) -> HashMapCursor(K, V, p))(HashMapCursor(K, V, p)(_coll : self, _index : usize(0)))
   )
 );
+/// The write walk over a map's values (Rust's `hash_map::ValuesMut<'a, K, V>`):
+/// a `&mut(HashMap(K, V), p)` lend and a position, yielding each value as a
+/// `&mut(V, p)`. The map is frozen exclusively while the walk lives.
+HashMapValuesMut :: (fn(comptime(K) : Type, comptime(V) : Type, comptime(p) : Origin) -> comptime(Type))(
+  struct(
+    _coll : &mut(HashMap(K, V), p),
+    _index : usize
+  )
+);
+impl(
+  generic(K : Type, V : Type, p : Origin),
+  where(K <: (Eq(K), Hash)),
+  HashMapValuesMut(K, V, p),
+  Iterator(
+    Item : &mut(V, p),
+    next : (fn(self : &mut Self) -> Option(&mut(V, p)))({
+      at := self._coll._walk_from(self._index);
+      cond(
+        (at >= self._coll.capacity) => .None,
+        true => {
+          self._index = (at + usize(1));
+          .Some(&mut HashMap(K, V)._data_ptr(self._coll).add(at).*.value)
+        }
+      )
+    })
+  )
+);
+impl(
+  generic(K : Type, V : Type),
+  where(K <: (Eq(K), Hash)),
+  HashMap(K, V),
+  /// The values as `&mut` places, in the map's order (Rust's `values_mut`);
+  /// the keys stay read-only.
+  values_mut : (fn(self : &mut Self) -> HashMapValuesMut(K, V, self))(
+    HashMapValuesMut(K, V, self)(_coll : self, _index : usize(0))
+  )
+);
 /// The write walk over a `HashMap` (Rust's `hash_map::IterMut<'a, K, V>`): a `&mut(HashMap(K, V), p)` lend and a
 /// position, yielding each entry as `(&(K, p), &mut(V, p))`: the key is read-only
 /// (a written key would break the map's order), the value is writable. The map is
@@ -1753,5 +1805,6 @@ export(
   HashMapKeys,
   HashMapValues,
   HashMapCursor,
-  HashMapCursorMut
+  HashMapCursorMut,
+  HashMapValuesMut
 );

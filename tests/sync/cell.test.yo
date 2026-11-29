@@ -1,0 +1,103 @@
+// `Cell(T)` (std/sync/cell): a `Copy` value replaced through shared handles on
+// one thread, with no mark and no panic path
+// (issues/fixed/2026-10-23-should-yo-add-a-flagless-cell.md, STD_RUST_ALIGNMENT Q6).
+{ assert } :: import("std/assert");
+{ yield } :: import("std/async");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Cell } :: import("std/sync/cell");
+test("Cell.new, get, set", {
+  c := Cell(i32).new(i32(7));
+  assert(c.get() == i32(7), "new holds the value");
+  c.set(i32(8));
+  assert(c.get() == i32(8), "set stores");
+  assert(c.get() == i32(8), "get does not consume or change the value");
+});
+test("Cell.replace returns the old value", {
+  c := Cell(i32).new(i32(1));
+  old := c.replace(i32(2));
+  assert(old == i32(1), "the old value");
+  assert(c.get() == i32(2), "the new value");
+});
+test("Cell.take leaves the default", {
+  c := Cell(i32).new(i32(5));
+  taken := c.take();
+  assert(taken == i32(5), "the old value");
+  assert(c.get() == i32(0), "i32's default");
+  flag := Cell(bool).new(true);
+  assert(flag.take(), "the old flag");
+  assert(!flag.get(), "bool's default");
+});
+test("Cell holds bool, usize and a Copy struct", {
+  b := Cell(bool).new(false);
+  b.set(true);
+  assert(b.get(), "bool");
+  n := Cell(usize).new(usize(10));
+  n.set(n.get() + usize(1));
+  assert(n.get() == usize(11), "usize");
+  p := Cell(_CellPoint).new(_CellPoint(x : i32(1), y : i32(2)));
+  p.set(_CellPoint(x : i32(3), y : i32(4)));
+  got := p.get();
+  assert((got.x == i32(3)) && (got.y == i32(4)), "a Copy struct");
+});
+_CellPoint :: struct(x : i32, y : i32);
+derive(_CellPoint, Copy, Clone);
+test("a set through one Rc handle is seen through another", {
+  hits := Rc.new(Cell(i32).new(i32(0)));
+  other := Rc.clone(&hits);
+  other.*.set(other.*.get() + i32(1));
+  hits.*.set(hits.*.get() + i32(10));
+  assert(hits.*.get() == i32(11), "both writes landed in the one cell");
+  assert(other.*.get() == i32(11), "and both handles read it");
+});
+// The write-loss canary: a `&Self` receiver is passed as a C value copy, so a
+// cell whose state were inline would lose the write. The value lives behind
+// the cell's `Box`, so the owner sees a `set` made through a lent `&Cell`.
+_cell_bump :: (fn(c : &Cell(i32)) -> unit)({
+  c.set(c.get() + i32(1));
+});
+test("a set through a lent &Cell is visible to the owner", {
+  c := Cell(i32).new(i32(5));
+  _cell_bump(&c);
+  _cell_bump(&c);
+  assert(c.get() == i32(7), "the owner sees both writes");
+});
+// An unmarked `Cell` global lends freely: the cell never lends its value.
+(g_cell_counter : Cell(i32)) = Cell(i32).new(i32(0));
+_cell_global_bump :: (fn(c : &Cell(i32)) -> unit)({
+  c.set(c.get() + i32(1));
+});
+test("an unmarked Cell global is lent as &G and written through the lend", {
+  _cell_global_bump(&g_cell_counter);
+  _cell_global_bump(&g_cell_counter);
+  assert(g_cell_counter.get() == i32(2), "the global saw both writes");
+});
+test("a Cell counter shared by tasks across an await", {
+  counter := Rc.new(Cell(i32).new(i32(0)));
+  task1 := io.async({ counter : Rc.clone(&counter) }(io : Io) => {
+    counter.*.set(counter.*.get() + i32(1));
+    io.await(yield(io), io);
+    counter.*.set(counter.*.get() + i32(1));
+  });
+  task2 := io.async({ counter : Rc.clone(&counter) }(io : Io) => {
+    counter.*.set(counter.*.get() + i32(10));
+    io.await(yield(io), io);
+    counter.*.set(counter.*.get() + i32(10));
+  });
+  assert(counter.*.get() == i32(0), "tasks are lazy");
+  h1 := io.spawn(task1, io);
+  h2 := io.spawn(task2, io);
+  io.await(h1.join(io), io);
+  io.await(h2.join(io), io);
+  assert(counter.*.get() == i32(22), "both tasks wrote across the await");
+});
+test("a Cell is Send when T is, never Sync, so Arc of a Cell is rejected", {
+  comptime_assert(Type.impls(Cell(i32), Send), "Cell(i32) is Send");
+  comptime_assert(!Type.impls(Cell(i32), Sync), "Cell(i32) is not Sync");
+  comptime_expect_error(Arc(Cell(i32)), "Sync");
+  comptime_expect_error(Arc.new(Cell(i32).new(i32(0))), "Sync");
+});
+test("a Cell payload must be Copy", {
+  comptime_expect_error(Cell(String), "Copy");
+  comptime_expect_error(Cell(ArrayList(i32)), "Copy");
+});

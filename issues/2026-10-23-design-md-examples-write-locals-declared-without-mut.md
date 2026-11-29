@@ -4,7 +4,7 @@
 
 **Status:** OPEN — found 2026-10-23 while compiling the `RefCell` counter examples
 for the `replace_with` rewrite (step 0 of
-`issues/questions/2026-10-23-should-yo-add-a-flagless-cell.md`).
+`issues/fixed/2026-10-23-should-yo-add-a-flagless-cell.md`).
 
 ## What fails
 

@@ -605,6 +605,30 @@ impl(
       true => self.get(self._length - usize(1))
     )
   ),
+  /// The element at `index` as a `&mut` place into the list, or `.None` when
+  /// `index >= len()` — Rust's `get_mut`.
+  get_mut : (fn(self : &mut Self, index : usize) -> Option(&mut T))(
+    cond(
+      (index >= self._length) => .None,
+      true => .Some(&mut self(index))
+    )
+  ),
+  /// The first element as a `&mut` place, or `.None` when empty — Rust's
+  /// `first_mut`.
+  first_mut : (fn(self : &mut Self) -> Option(&mut T))(
+    self.get_mut(usize(0))
+  ),
+  /// The last element as a `&mut` place, or `.None` when empty — Rust's
+  /// `last_mut`.
+  last_mut : (fn(self : &mut Self) -> Option(&mut T))(
+    cond(
+      (self._length == usize(0)) => .None,
+      true => self.get_mut(self._length - usize(1))
+    )
+  ),
+  /// The elements as a `&[T]` that borrows the list — Rust's `as_slice`
+  /// (`&list.*`).
+  as_slice : (fn(self : &Self) -> &[T])(&self.*.*),
   /// Reserve room for `additional` MORE elements.
   ///
   /// Rust's spelling. `ensure_total_capacity` takes a TOTAL, which is the same
@@ -1997,25 +2021,36 @@ impl(
     );
     self.extend(kept);
   }),
-  /// Append every element of `other`, consuming it — Rust's
-  /// `Vec::extend(other)`. `extend_cloned(&other)` appends clones and keeps
-  /// `other`.
+  /// Append every element of `iterable`, consuming it — Rust's
+  /// `Vec::extend(iter)`. Takes anything that implements `IntoIterator` over
+  /// `T`: a list, a deque, a set's entries, a `BTreeMap`'s. The elements MOVE
+  /// out of the source one by one; `extend_cloned(&other)` appends clones and
+  /// keeps `other`.
   ///
-  /// `other` is the only owner of its buffer (B8), so the elements MOVE: one
-  /// `memcpy`, and the emptied list is freed.
-  extend : (fn(self : &mut Self, other : ArrayList(T)) -> unit)({
-    mut(src_list) := other;
-    match(
-      src_list._ptr,
-      .Some(src) => {
-        // SAFETY: `src_list` owns its buffer outright, and `self` is a
-        // different list. The elements move bitwise; `src_list` then owns
-        // none of them, so dropping it frees only the buffer.
-        self.extend_from_ptr(src, src_list._length);
-        src_list._length = usize(0);
-      },
-      .None => ()
-    );
+  /// An ITERATOR is not accepted, only something that yields one (the
+  /// blanket `into_iter` on `Iterator` is a method, not an `IntoIterator`
+  /// impl): feed a chain through `collect` first
+  /// (issues/blanket-into-iter-is-not-an-intoiterator-impl.md).
+  extend : (
+    fn(
+      generic(I : Type),
+      self : &mut Self,
+      sink(iterable) : I,
+      where(I <: IntoIterator(Item := T))
+    ) -> unit
+  )({
+    mut(it) := iterable.into_iter();
+    while(true, {
+      match(
+        it.next(),
+        .None => {
+          break;
+        },
+        .Some(item) => {
+          self.push(item);
+        }
+      );
+    });
   })
 );
 impl(
@@ -2145,6 +2180,20 @@ impl(
       true => self.get_cloned(self._length - usize(1))
     )
   )
+);
+/// Rust's `[Vec<T>]::concat`: the lists end to end, as one list of clones.
+impl(
+  generic(T : Type),
+  where(T <: Clone),
+  ArrayList(ArrayList(T)),
+  concat : (fn(self : &Self) -> ArrayList(T))({
+    mut(out) := ArrayList(T).new();
+    (mut(i) : usize) = usize(0);
+    while(i < self.len(), i = (i + usize(1)), {
+      out.extend_cloned(&self(i));
+    });
+    out
+  })
 );
 impl(
   generic(T : Type),

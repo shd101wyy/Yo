@@ -468,3 +468,35 @@ test("clone is a deep copy: the clone's writes never reach the source (B10)", {
   assert(m.contains_key(`a`), "the source never saw the removal");
   assert((c.len() == usize(2)) && (c.get(`b`).unwrap() == i32(20)), "the clone saw every write");
 });
+// ===== get_mut / values_mut (STD_RUST_ALIGNMENT row 9) =====
+test("OrderedMap.get_mut writes a value in place and is None for a missing key", {
+  mut(m) := OrderedMap(String, i32).new();
+  m.insert(`a`, i32(1));
+  m.insert(`b`, i32(2));
+  match(
+    m.get_mut(&`b`),
+    .Some(v) => {
+      v.* = (v.* + i32(40));
+    },
+    .None => {
+      assert(false, "key b is present");
+    }
+  );
+  assert(m.get(`b`).unwrap() == i32(42), "the write reached the map");
+  assert(m.get(`a`).unwrap() == i32(1), "other values are untouched");
+  assert(m.get_mut(&`z`).is_none(), "an absent key is None");
+});
+test("OrderedMap.values_mut visits the values in insertion order as &mut places", {
+  mut(m) := OrderedMap(String, i32).new();
+  m.insert(`c`, i32(30));
+  m.insert(`a`, i32(10));
+  m.insert(`b`, i32(20));
+  mut(n) := i32(0);
+  for(m.values_mut(), v => {
+    n = (n + i32(1));
+    v.* = (v.* + n);
+  });
+  assert(m.get(`c`).unwrap() == i32(31), "first inserted, first visit");
+  assert(m.get(`a`).unwrap() == i32(12), "second inserted, second visit");
+  assert(m.get(`b`).unwrap() == i32(23), "third inserted, third visit");
+});

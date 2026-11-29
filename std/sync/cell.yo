@@ -1,0 +1,78 @@
+//! `Cell(T)`: a `Copy` value replaced through shared handles, on one thread.
+//!
+//! Rust's `Cell<T>`: values go in and out by copy, and the cell never lends
+//! the value, so it keeps no borrow mark and has no panic path. A counter or a
+//! flag that several `Rc` handles, or several tasks of one thread, share is
+//! the common case; a payload that must be lent as `&T` or `&mut T`, or that
+//! is not `Copy`, is a `RefCell(T)`.
+//!
+//! ```yo
+//! { Cell } :: import("std/sync/cell");
+//! hits := Rc.new(Cell(i32).new(i32(0)));
+//! other := Rc.clone(hits); // a second handle to the same cell
+//! other.set(other.get() + i32(1));
+//! seen := hits.get(); // 1
+//! ```
+//!
+//! No method returns `&T` or passes `&T` to a closure: that is what makes the
+//! cell sound without a mark. The payload is `Copy` (`Cell(String)` is
+//! rejected at the type), so a `get` is a bit copy, a `set` runs no `Drop`,
+//! and no `Rc` cycle can run through a cell.
+//!
+//! ## Stability
+//!
+//! unstable: the value lives in a `Box` of its own (one allocation) until a
+//! `&T` receiver is passed by address (decision 43), as `RefCell`'s does.
+//! `issues/fixed/2026-10-23-should-yo-add-a-flagless-cell.md` records the
+//! decision.
+pragma(Pragma.AllowUnsafe);
+
+/// A `Copy` value that is read and replaced through shared handles on one
+/// thread — Rust's `Cell<T>`, `T <: Copy`.
+///
+/// - `get()` copies the value out; `set(v)` stores `v`; `replace(v)` stores
+///   `v` and returns the old value; `take()` stores `T`'s default and returns
+///   the old value.
+///
+/// A `Cell` is `Send` when `T` is and never `Sync`, so `Arc(Cell(T))` is
+/// rejected: across threads, use an atomic or a `Mutex(T)`.
+Cell :: (fn(comptime(T) : Type, where(T <: Copy)) -> comptime(Type))(
+  struct(
+    _slot : Box(T)
+  )
+);
+// A write through one handle is a plain store: two threads reaching one cell
+// would race on it. `Send` derives from `T` (the `Box` owns the slot).
+impl(generic(T : Type), where(T <: Copy), Cell(T), !Sync());
+
+impl(
+  generic(T : Type),
+  where(T <: Copy),
+  Cell(T),
+  /// A new cell holding `value`.
+  new : (fn(value : T) -> Self)(Self(_slot : Box.new(value))),
+  /// A copy of the value.
+  get : (fn(self : &Self) -> T)(__yo_ptr_read(addr_of(self._slot.*))),
+  /// Store `value`.
+  set : (fn(self : &Self, value : T) -> unit)({
+    // SAFETY: the slot is the cell's live `Box`, `T` is `Copy` (nothing to
+    // drop), and no reference to the value is ever handed out.
+    __yo_ptr_write(addr_of(self._slot.*), value);
+  }),
+  /// Store `value` and return the value it replaces — Rust's `replace`.
+  replace : (fn(self : &Self, value : T) -> T)({
+    p := addr_of(self._slot.*);
+    old := __yo_ptr_read(p);
+    __yo_ptr_write(p, value);
+    old
+  })
+);
+/// `take`, for a `T` with a default.
+impl(
+  generic(T : Type),
+  where(T <: (Copy, Default)),
+  Cell(T),
+  /// Store `T`'s default and return the value it replaces — Rust's `take`.
+  take : (fn(self : &Self) -> T)(self.replace((T <: Default).default()))
+);
+export(Cell);

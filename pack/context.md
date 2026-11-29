@@ -273,7 +273,9 @@ export(main);
   `for(&m, (k, v) => ...)`.
 - `xs(i)` copies out a `Copy` element; `xs.get(i)` is the checked form
   (`Option`); a non-`Copy` element is cloned with `xs.get_cloned(i)` or
-  borrowed with `r := xs.index(i)`.
+  borrowed with `r := xs.index(i)`. `xs.get_mut(i)`, `first_mut()` and
+  `last_mut()` (also `Deque`, `HashMap`, `BTreeMap`, `OrderedMap`; maps add
+  `values_mut()`) lend an element as `Option(&mut T)`.
 - Rejected:
 
 ```yo ignore
@@ -357,10 +359,15 @@ export(main);
   and `io.async` bodies).
 - Combinator closures take the item by value, as Rust's: `opt.map(v => …)`,
   `res.map_err(e => …)`, `it.map(x => …)`, `fold((acc, x) => …)`, `for_each`,
-  `any`, `all`, `position`, `filter_map`. `filter` (and `Option.inspect`)
-  lend it (`x : &A`). The `Option`/`Result` combinators consume their
-  receiver; `opt.as_ref().map(v => …)` borrows. `zip` and `enumerate` yield a
-  `Tuple` (`p.0`, `p.1`).
+  `any`, `all`, `position`, `filter_map`, `find_map`, `flat_map`, `reduce`,
+  `is_some_and`, `is_none_or`, `is_ok_and`, `is_err_and`. `filter`,
+  `min_by_key`, `max_by_key`, `partition` (and `Option.inspect`) lend it
+  (`x : &A`). The `Option`/`Result` combinators consume their receiver;
+  `opt.as_ref().map(v => …)` borrows. `zip` and `enumerate` yield a `Tuple`
+  (`p.0`, `p.1`). `step_by`, `flatten` (over `IntoIterator` items, so
+  collections, not iterators), `product` (`One`) and `a.max(b)`/`a.min(b)`
+  (every `Ord`) are Rust's; `Ordering` has `is_lt`/`is_le`/`is_gt`/`is_ge`/
+  `is_eq`/`is_ne`, `reverse`, `then` and `then_with`, and compares with `==`.
 - Only `=>` closures capture, and one cannot fill a bare `fn(...)` slot
   (E0605): take `Impl(Fn(...))`.
 
@@ -427,7 +434,9 @@ export(main);
   `std/sync` types are move-only values. Share one across threads as
   `Arc(Mutex(T))`: give each thread its own `Arc.clone(&a)`, captured by
   value; `a.*` names the `Mutex` (`a.*.with_lock(v => ...)`). `RefCell` is
-  single-threaded.
+  single-threaded. A `Copy` value several handles read and replace (a counter,
+  a flag) is a `Cell(T)` (`std/sync/cell`): `get`, `set`, `replace`, `take`; it
+  lends nothing, so it has no mark and no panic.
 - `Dyn(Trait)` lives behind `Box`, `Rc` or `&`: `dyn(Box.new(v))`.
 
 ```yo
@@ -598,7 +607,8 @@ name that does not resolve (E0401) gets a help line naming the Yo spelling.
 | `PartialEq`/`Eq`, `PartialOrd`/`Ord` | `Eq(T)`, `Ord(T)` |
 | `Not` | `LogicalNot`/`BitNot` |
 | `collect::<Vec<_>>()`, `parse::<i32>()`, `into()` | `it.collect(ArrayList(i32))`, `s.parse(i32)`, `x.into(i64)`: the type is an argument |
-| `m.lock()`, `c.borrow_mut()`, `Cell` | `m.with_lock(v => ..)`, `c.with_mut(v => ..)` on `RefCell`; no guards |
+| `m.lock()`, `c.borrow_mut()` | `m.with_lock(v => ..)`, `c.with_mut(v => ..)` on `RefCell`; no guards |
+| `Cell<T>` | `Cell(T)` (`std/sync/cell`), `T <: Copy`: `c.get()`, `c.set(v)` |
 | `thread::spawn`, `JoinHandle<T>` | `Thread(T).spawn((io : Io) => ..)`, `t.join()` |
 | `io::Result<T>` | `exn : Exception` and `io : Io`, `-> Impl(Future(T, IoExn))` |
 | `sync::Weak`, `atomic::Ordering` | `ArcWeak`, `MemoryOrder` |

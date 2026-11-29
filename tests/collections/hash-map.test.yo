@@ -1173,3 +1173,64 @@ test("keys_cloned and values_cloned list a borrowed map without consuming it", {
   });
   assert(m.is_empty() && (ks.len() == usize(3)), "the snapshot outlives the removes");
 });
+// ===== get_mut / values_mut (STD_RUST_ALIGNMENT row 9) =====
+test("HashMap.get_mut writes a value in place and is None for a missing key", {
+  mut(m) := HashMap(i32, i32).new();
+  assert(m.get_mut(&i32(1)).is_none(), "an empty map");
+  m.insert(i32(1), i32(10));
+  m.insert(i32(2), i32(20));
+  match(
+    m.get_mut(&i32(1)),
+    .Some(v) => {
+      v.* = (v.* + i32(1));
+    },
+    .None => {
+      assert(false, "key 1 is present");
+    }
+  );
+  assert(m.get(&i32(1)).unwrap() == i32(11), "the write reached the map");
+  assert(m.get(&i32(2)).unwrap() == i32(20), "other values are untouched");
+  assert(m.get_mut(&i32(9)).is_none(), "an absent key is None");
+});
+test("HashMap.get_mut writes a non-Copy value in place", {
+  mut(m) := HashMap(String, String).new();
+  m.insert(String.from("k"), String.from("v"));
+  match(
+    m.get_mut(&String.from("k")),
+    .Some(s) => {
+      s.push_str("!");
+    },
+    .None => ()
+  );
+  assert(m(String.from("k")) == "v!", "the String grew in the map");
+});
+test("HashMap.values_mut visits every value as a &mut place", {
+  mut(m) := HashMap(i32, i32).new();
+  mut(i) := i32(0);
+  while(i < i32(20), i = (i + i32(1)), {
+    m.insert(i, i);
+  });
+  for(m.values_mut(), v => {
+    v.* = (v.* * i32(2));
+  });
+  mut(ok) := true;
+  mut(j) := i32(0);
+  while(j < i32(20), j = (j + i32(1)), {
+    cond(
+      (m.get(&j).unwrap() != (j * i32(2))) => {
+        ok = false;
+      },
+      true => ()
+    );
+  });
+  assert(ok, "every value doubled");
+  assert(m.len() == usize(20), "no entry was added or lost");
+});
+test("HashMap.values_mut on an empty map yields nothing", {
+  mut(m) := HashMap(i32, i32).new();
+  mut(n) := usize(0);
+  for(m.values_mut(), _v => {
+    n = (n + usize(1));
+  });
+  assert(n == usize(0), "no values");
+});

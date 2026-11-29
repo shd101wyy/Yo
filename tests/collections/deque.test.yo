@@ -568,3 +568,53 @@ test("A cloned deque lives in its source's allocator; a plain deque's clone stay
   };
   assert(counts.live == usize(0), `the source and the clone released their rings: ${counts.live}`);
 });
+// ===== get_mut / front_mut / back_mut (STD_RUST_ALIGNMENT row 9) =====
+test("Deque.get_mut, front_mut and back_mut write elements in place", {
+  mut(d) := Deque(i32).new();
+  assert(d.front_mut().is_none() && d.back_mut().is_none() && d.get_mut(usize(0)).is_none(), "empty");
+  d.push_back(i32(2));
+  d.push_back(i32(3));
+  d.push_front(i32(1));
+  match(
+    d.front_mut(),
+    .Some(v) => {
+      v.* = i32(10);
+    },
+    .None => ()
+  );
+  match(
+    d.back_mut(),
+    .Some(v) => {
+      v.* = i32(30);
+    },
+    .None => ()
+  );
+  match(
+    d.get_mut(usize(1)),
+    .Some(v) => {
+      v.* = (v.* + i32(5));
+    },
+    .None => ()
+  );
+  assert(d(usize(0)) == i32(10), "front");
+  assert(d(usize(1)) == i32(7), "the middle, by logical index");
+  assert(d(usize(2)) == i32(30), "back");
+  assert(d.get_mut(usize(3)).is_none(), "out of range is None");
+});
+test("Deque.get_mut indexes through a wrapped ring", {
+  mut(d) := Deque(i32).new();
+  d.push_back(i32(1));
+  d.push_back(i32(2));
+  d.push_back(i32(3));
+  _ := d.pop_front();
+  d.push_back(i32(4));
+  match(
+    d.get_mut(usize(2)),
+    .Some(v) => {
+      v.* = i32(40);
+    },
+    .None => ()
+  );
+  assert(d(usize(2)) == i32(40), "the logical index 2 is the last pushed");
+  assert(d(usize(0)) == i32(2), "the front is untouched");
+});

@@ -279,6 +279,8 @@ Unlock is automatic — a private unlocker object releases the lock on both norm
 
 On one thread, the closure-scoped counterpart is `RefCell(T)` (`std/sync/refcell`): `with` and `with_mut` check exclusivity at run time and panic on a conflict instead of blocking. A `RefCell` is `Send` when `T` is and never `Sync`, so `Arc(RefCell(T))` is rejected: across threads, use `Arc(Mutex(T))`.
 
+For a `Copy` value (a counter, a flag) that is only read and replaced, `Cell(T)` (`std/sync/cell`) is lighter: `get`/`set`/`replace`/`take` copy the value in and out, nothing is lent, and nothing can panic. A `Cell` is `Send` when `T` is and never `Sync`, so `Arc(Cell(T))` is rejected too: across threads, use an atomic.
+
 ## Module-Level Globals
 
 A module-level runtime binding (`name := init` or `(name : T) = init` outside any function) is
