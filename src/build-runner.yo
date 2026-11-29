@@ -13,7 +13,7 @@ _(env : warm_dbg_env) :: import("std/env");
 { Exception, IoExn } :: import("std/error");
 { Path } :: import("std/path");
 { metadata } :: import("std/fs/metadata");
-{ cwd, chdir, current_exe } :: import("std/env");
+{ current_dir, set_current_dir, current_exe } :: import("std/env");
 // Imported under an alias: `args` collides with the `args` parameter/field used
 // throughout this file (`run_step.args`). Same rename form main.yo uses for `env`.
 { args : proc_args } :: import("std/env");
@@ -527,7 +527,7 @@ _link_store_trees :: (
 _names_a_symlink :: (fn(entries : &ArrayList(DirEntry), name : &String) -> bool)({
   (i : usize) = usize(0);
   while(i < entries.len(), {
-    if(entries(i).name == name.*, {
+    if(entries(i).file_name == name.*, {
       return(match(entries(i).file_type, .Symlink => true, _ => false));
     });
     i = (i + usize(1));
@@ -1164,7 +1164,7 @@ _read_dir_task :: (fn(dir : &String, io : Io) -> Impl(Future(ArrayList(DirEntry)
 _entry_is_dir :: (fn(entries : &ArrayList(DirEntry), name : &String) -> bool)({
   (i : usize) = usize(0);
   while(i < entries.len(), {
-    if(entries(i).name == name.*, {
+    if(entries(i).file_name == name.*, {
       return(match(entries(i).file_type, .Directory => true, _ => false));
     });
     i = (i + usize(1));
@@ -1231,8 +1231,8 @@ expand_workspace_members :: (
         names := ArrayList(String).new();
         (ei : usize) = usize(0);
         while(ei < entries.len(), {
-          if(match(entries(ei).file_type, .Directory => true, _ => false) && glob_match(leaf.clone(), entries(ei).name.clone()), {
-            names.push(entries(ei).name.clone());
+          if(match(entries(ei).file_type, .Directory => true, _ => false) && glob_match(leaf.clone(), entries(ei).file_name.clone()), {
+            names.push(entries(ei).file_name.clone());
           });
           ei = (ei + usize(1));
         });
@@ -1276,7 +1276,7 @@ _resolve_workspace_member :: (
   owned_package := package.clone();
   io.async((e : IoExn) => {
     name := match(&owned_package, .Some(n) => n.clone(), .None => return(Option(String).None));
-    cwd_str := match(cwd(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
+    cwd_str := match(current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
     root_manifest_path := match(
       find_manifest(cwd_str.clone()),
       .Some(p) => p.clone(),
@@ -1367,7 +1367,7 @@ _cache_collect_yo_files :: (
         match(
           entries.get_cloned(i),
           .Some(en) => {
-            names.push(en.name.clone());
+            names.push(en.file_name.clone());
           },
           .None => ()
         );
@@ -1473,7 +1473,7 @@ _compiler_identity :: (fn(io : Io) -> Impl(Future(String, IoExn)))(
     });
     md := e.io.await(metadata(Path.new(exe_path.clone()), e.io), e);
     mt := md.modified();
-    id := `${exe_path}:${md.size().to_string()}:${mt.secs.to_string()}.${mt.nanos.to_string()}`;
+    id := `${exe_path}:${md.len().to_string()}:${mt.secs.to_string()}.${mt.nanos.to_string()}`;
     g_compiler_identity = Option(String).Some(id.clone());
     id
   })
@@ -1989,7 +1989,7 @@ compile_artifact :: (
         // only work from the project root.
         d := shared_dirs(i).clone();
         abs_d := if(Path.new(d.clone()).is_absolute(), d.clone(), {
-          base := match(cwd(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
+          base := match(current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
           Path.new(&base).join(Path.new(d.clone())).normalize().to_string()
         });
         rpath_flags.push(`-Wl,-rpath,${abs_d}`);
@@ -2133,7 +2133,7 @@ compile_artifact :: (
     // silently lost its continuation (the cache-skip block after it never
     // ran) — issues/retired/async-await-nested-if-lost-continuation.md. The
     // unconditional exists()/read are harmless when the cache is disabled.
-    cache_enabled := match(proc_env.get(`YO_BUILD_NO_CACHE`), .Some(v) => (v != "1"), .None => true);
+    cache_enabled := match(proc_env.var(`YO_BUILD_NO_CACHE`), .Ok(v) => (v != "1"), .Err(_) => true);
     // The stamp is computed unconditionally (a top-level await on purpose —
     // see the comment above) and only USED when the cache is enabled; the
     // walk is exactly the work a cached build needs, and YO_BUILD_NO_CACHE
@@ -2339,11 +2339,11 @@ run_executable :: (
     // path is made absolute FIRST so the chdir cannot invalidate it.
     (abs_exe : String) = exe_path.to_string();
     if(!Path.new(abs_exe.clone()).is_absolute(), {
-      base := match(cwd(), .Ok(cb) => cb.to_string(), .Err(_) => String.from("."));
+      base := match(current_dir(), .Ok(cb) => cb.to_string(), .Err(_) => String.from("."));
       abs_exe = Path.new(&base).join(Path.new(abs_exe.clone())).to_string();
     });
-    prev_dir := match(cwd(), .Ok(pc) => pc.to_string(), .Err(_) => String.from("."));
-    _cd_in := chdir(Path.new(ctx.*.project_dir.clone()));
+    prev_dir := match(current_dir(), .Ok(pc) => pc.to_string(), .Err(_) => String.from("."));
+    _cd_in := set_current_dir(Path.new(ctx.*.project_dir.clone()));
     // wasm artifacts run through node on the emitted .js shim
     eff_ti_run := match(parse_target(effective_target.clone()), .Ok(t) => t, .Err(_) => host_target());
     cmd := if(is_target_wasm(&eff_ti_run), {
@@ -2365,7 +2365,7 @@ run_executable :: (
     // Streamed, not captured: the program the user asked to run must write
     // to the user's terminal. Capturing swallowed its output entirely.
     st := e.io.await(cmd.status(e.io), e);
-    _cd_back := chdir(Path.new(&prev_dir));
+    _cd_back := set_current_dir(Path.new(&prev_dir));
     if(st.success(), Result(unit, String).Ok(()), {
       code := st.code().unwrap_or(i32(-1));
       Result(unit, String).Err(`Executable exited with code ${code}`)

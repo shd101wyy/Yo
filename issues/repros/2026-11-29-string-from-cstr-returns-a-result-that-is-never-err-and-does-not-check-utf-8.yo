@@ -1,0 +1,27 @@
+// Reproducer for issues/2026-11-29-string-from-cstr-returns-a-result-that-is-never-err-and-does-not-check-utf-8.md
+pragma(Pragma.AllowUnsafe);
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+main :: (fn() -> unit)({
+  // "\xff\xfe" is not UTF-8; the C value is written byte by byte.
+  mut(raw_uninit) := MaybeUninit(Array(u8, usize(3))).new();
+  raw := (*u8)(raw_uninit.as_ptr());
+  raw.* = u8(255);
+  (raw.add(usize(1))).* = u8(254);
+  (raw.add(usize(2))).* = u8(0);
+  match(
+    String.from_cstr(raw),
+    .Ok(s) => println(`from_cstr: Ok, ${s.len().to_string()} bytes`),
+    .Err(_) => println(String.from("from_cstr: Err"))
+  );
+  mut(bytes) := ArrayList(u8).new();
+  bytes.push(u8(255));
+  bytes.push(u8(254));
+  match(
+    String.from_utf8(bytes),
+    .Ok(_) => println(String.from("from_utf8: Ok")),
+    .Err(_) => println(String.from("from_utf8: Err"))
+  );
+});
+export(main);
