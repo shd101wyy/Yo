@@ -37,6 +37,7 @@ import bisect
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -669,6 +670,12 @@ def main():
     ap.add_argument('--report', help='write the per-site report here (default: stderr)')
     ap.add_argument('paths', nargs='*', default=DEFAULT_PATHS, help='default: %s' % ' '.join(DEFAULT_PATHS))
     a = ap.parse_args()
+    # The compiler runs with each swept file's directory as its cwd, so `--yo` is resolved here,
+    # once, against the directory the sweep was started from.
+    yo = a.yo if os.sep in a.yo else (shutil.which(a.yo) or a.yo)
+    yo = os.path.abspath(yo)
+    if not os.access(yo, os.X_OK):
+        ap.error('--yo: not an executable file: %s' % yo)
     env = dict(os.environ)
     env['YO_STD'] = os.path.abspath(a.std_path or os.path.join(ROOT, 'std'))
     files = []
@@ -695,7 +702,7 @@ def main():
         t0 = time.time()
 
         def make_lsp(cwd=os.path.dirname(path)):
-            return LSP(a.yo, cwd, env)
+            return LSP(yo, cwd, env)
 
         here = []
         if sweep_file(path, make_lsp, a.dry_run, here):
