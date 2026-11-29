@@ -755,6 +755,14 @@ yo test ./tests/internal/parser.test.yo --parallel 1
   so e.g. every `check-watch.test.yo` test otherwise fails as `Memory leak detected:`; ASan crash
   detection stays armed), and `--compile-timeout-ms 2400000` on a busy machine (the default 600 s
   deadline fails the batch with `Yo compilation exceeded the configured time limit`).
+- **One `_load_error`-style load per test.** The helper's `clear_module_cache()` keeps the cached prelude env
+  and the registries while it drops every std module, so a std module imported a second time in the process is
+  evaluated against the first era's types: `Cannot unify incompatible struct types: "ArrayList(u8)" and
+  "ArrayList(u8)"` (`std/string/string.yo:138`;
+  `issues/2026-11-29-a-std-module-reimported-after-clear-module-cache-fails-to-unify.md`). Each test is its own
+  process, so one load per test is the fix; a test that must load many files preloads the prelude once and
+  calls `mm_invalidate_document(path)` per file (`diagnostics-registry-examples`). An in-process load evaluates
+  every top-level definition at its own position, so an erroneous `::` definition needs no user.
 - Build-system and CLI subsystems are tested here too (`build-runner`, `lock-file`, `resolver`,
   `manifest`, `toml-edit`, `target`, `fetch`, `install-command`, `cache`, `init`, `version`
   `.test.yo`); end-to-end CLI behaviour is in `tests/cli-cases/`.
