@@ -37,6 +37,7 @@ release is cut on the first develop battery that is green on the exact tip.
 | v0.2.77 | 2026-11-13 | Migrations retired except `deref`; decision 49 S1 |
 | v0.2.78 | 2026-11-16 | `deref` Generation B; brace groups Generation B; decision 49 S2/G3 |
 | v0.2.79 | 2026-11-20 | Parser drop (`ref`/`atomic` are E0009); `str` unsized; kebab-case std modules |
+| v0.2.81 | 2026-11-30 | Implicit dup deleted (VERDICTS-70 rows 7–14); `Rc.strong_count`/`Arc.strong_count` replace `ref_count`; owned destructuring consumes its source; `Deref` forwarding deleted; `Display`/`Debug` replace `ToString`, with `${x:spec}`; std's Rust alignment S-1–S-4 and S-6; IO-1b and the `wasm32-wasip1` fix; variant patterns; the spec/proof soundness rules; reserved binder names |
 
 ## 3. v0.2.80 — the claim release (published 2026-11-26)
 
