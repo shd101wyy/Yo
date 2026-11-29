@@ -379,7 +379,7 @@ r := Rc.new(String.from("yo"));
 插值可以在冒号后带一个格式说明符，语法与 Rust、Python 一致（不支持动态宽度与精度）：
 
 ```text
-spec  := [[fill]align][+][#][0][width][.precision][kind]
+spec  := [[fill]align][+][#][0][width][.precision][kind][?]
 align := "<" | ">" | "^"
 kind  := "x" | "X" | "b" | "o"
 ```
@@ -412,6 +412,8 @@ impl(Point, Display(fmt : ((self, f) -> f.write(&`(${self.x}, ${self.y})`))));
 `fmt` 也可以用 `f.spec()` 自行读取说明符，并用 `f.pad(s)`（先截断，再按宽度补齐，默认左对齐）或 `f.pad_numeric(sign, prefix, digits)`（默认右对齐；`0` 在前缀与数字之间补零）在其下写出。两者都会消耗说明符，因此它不会再作用于整体。`x.fmt(f)` 把当前说明符传给 `x`；`f.write(&x)` 在空说明符下写出 `x`。
 
 `${x:?}` 写出 `x` 的 `Debug` 表示，`?` 之前的说明符作用于它（`${p:>20?}`）。运行时计算出的说明符直接通过 formatter 使用：`fr := f.spec_begin(spec); x.fmt(&mut f); f.spec_end(fr);`。
+
+字面量说明符在编译期检查：不是上面文法的一个完整实例的说明符是错误（`E0931`），报错位置就在说明符处，并指出第一个不符合的字符以及那里期望的内容。运行时计算出的说明符不做检查——`spec_begin` 把它交给 `FormatSpec.parse`，后者保持完全，因此计算出的说明符中的笔误会降级而不是中止。
 
 说明符与表达式之间以冒号分隔，且**冒号前不能有空格**。带空格的冒号不会被拆分，因此插值中
 普通的冒号对保持原义；位于调用参数或字符串字面量内部的冒号——如 `${parts.join(":")}`
