@@ -32,8 +32,8 @@ main :: (fn(io : Io) -> unit)({
     )
   );
   match(
-    env.get(String.from("YO_FIXED_OOM_CHILD")),
-    .Some(_) => {
+    env.var(String.from("YO_FIXED_OOM_CHILD")),
+    .Ok(_) => {
       // Child: chain 65536 Nodes — far past the 64 KiB region — holding every
       // node alive via `next`, so only Node constructors allocate and the
       // panic that fires is __yo_alloc_fail's.
@@ -46,10 +46,10 @@ main :: (fn(io : Io) -> unit)({
       // Unreachable inside a 64 KiB heap; reaching it means the oracle broke.
       println(String.from("child-kept-allocating (BUG)"));
     },
-    .None => ()
+    .Err(_) => ()
   );
   // Parent: spawn the child, capture its output, print the panic line.
-  _s := env.set(String.from("YO_FIXED_OOM_CHILD"), String.from("1"));
+  _s := env.set_var(String.from("YO_FIXED_OOM_CHILD"), String.from("1"));
   argv := args();
   cmd := Command.new(&argv(usize(0)));
   out := io.await(cmd.output(io), IoExn(io : io, exn : exn));
