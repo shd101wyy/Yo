@@ -24,10 +24,13 @@ What it rewrites, under the given PATHs (default `tests src std`):
   - the mirror of such a code site in a string literal on the same line (an assert's
     message, `"ref_count(b1) == 2"`).
 
-Everything else it leaves and REPORTS (exit 1), because each needs a person: a value type (a
-value has no count: the assertion goes), a raw cell primitive or a newtype over one (the
-test reads the count through its own helper or method), a `Weak`, a `Box`, a comment, a
-test's name. Idempotent: a swept tree has no site to find, and it exits 0.
+Everything else it leaves and REPORTS, because each needs a person: a value type (a value has
+no count: the assertion goes), a raw cell primitive or a newtype over one (the test reads the
+count through its own helper or method), a `Weak`, a `Box`, a receiver the hover did not
+type. These fail the run (exit 1). A comment and prose in a literal (a test's name, an
+error message) are listed as notes and never fail it: the cell header's C field is still
+`ref_count`, and a record may cite the old builtin. Idempotent: a swept tree has no site
+left, and it exits 0.
 
 It rewrites no comment, never opens a file under plans/, issues/ or code-reviews/ (the
 records keep the old name), and never commits. No third-party dependencies.
@@ -418,11 +421,12 @@ def tuple_element(t, n):
 
 
 def kind_of(t):
-    """'rc', 'arc' or None: only an `Rc(..)` / `Arc(..)` receiver is mechanical."""
+    """'Rc', 'Arc' or None: only an `Rc(..)` / `Arc(..)` receiver is mechanical. The
+    kind is the type the method is called through."""
     if t.startswith('Rc(') and t.endswith(')'):
-        return 'rc'
+        return 'Rc'
     if t.startswith('Arc(') and t.endswith(')'):
-        return 'arc'
+        return 'Arc'
     return None
 
 
@@ -505,13 +509,13 @@ class Classifier:
         return self.text.startswith('&', k)
 
     def classify(self, site):
-        """(kind, type): kind 'rc' | 'arc' | None — only a counted handle is mechanical."""
+        """(kind, type): kind 'Rc' | 'Arc' | None — only a counted handle is mechanical."""
         primary, ops = split_postfix(site['recv'])
         base = site['lp'] + 1
         # `Rc.clone(x)` / `Arc.clone(x)` is a handle of the same kind
         if (primary[0] == 'id' and primary[1] in ('Rc', 'Arc') and len(ops) == 2
                 and ops[0][:2] == ('member', 'clone') and ops[1][0] == 'call'):
-            return 'rc' if primary[1] == 'Rc' else 'arc', '%s(..)' % primary[1]
+            return primary[1], '%s(..)' % primary[1]
         # A member's hover is its own type, however its base is spelled, so the walk
         # starts at the last member: `(p.add(0)).*.k` needs no type for `(p.add(0)).*`.
         start = max([i for i, op in enumerate(ops) if op[0] == 'member'], default=0)
@@ -574,7 +578,8 @@ class Classifier:
 # ---------------------------------------------------------------- the sweep
 def sweep_file(path, make_lsp, dry_run, report):
     """Sweep one file. Returns True when its text changed. Appends (line, what, receiver,
-    detail) to `report`: `what` is 'swept' (detail: rc | arc) or 'left' (detail: why)."""
+    detail) to `report`: `what` is 'swept' (detail: the call it became), 'left' (detail: why;
+    the run fails on one) or 'note' (a comment or prose: listed, never rewritten)."""
     text = open(path, encoding='utf-8').read()
 
     def line(off):
@@ -582,12 +587,12 @@ def sweep_file(path, make_lsp, dry_run, report):
 
     sites, code = site_spans(text)
     others = other_code_mentions(text, code, sites)
-    swept, left = [], []
+    swept, left, notes = [], [], []
     lsp = classifier = None
     try:
         for s in sites:
             if s['kind'] == 'comment':
-                left.append((s, 'a comment: rewritten by hand'))
+                notes.append((s, 'a comment: never rewritten'))
                 continue
             if not s['code']:
                 continue
@@ -626,7 +631,7 @@ def sweep_file(path, make_lsp, dry_run, report):
                 continue
             recv = s['recv'].strip()
             if not recv:
-                left.append((s, 'prose: the name with no receiver'))
+                notes.append((s, 'prose in a literal: never rewritten'))
                 continue
             kinds = same_line.get(line(s['start']), {}).get(recv, set())
             if s['code']:
@@ -652,9 +657,12 @@ def sweep_file(path, make_lsp, dry_run, report):
     for start, end, rep in sorted(edits, reverse=True):
         new = new[:start] + rep + new[end:]
     for s in sorted(swept, key=lambda s: s['start']):
-        report.append((line(s['start']), 'swept', s['recv'].strip()[:60], s['kind']))
+        report.append((line(s['start']), 'swept', s['recv'].strip()[:60],
+                       '%s.strong_count(&%s)' % (s['kind'], s['recv'].strip())))
     for s, why in left:
         report.append((line(s['start']), 'left', s['recv'].strip()[:60], why))
+    for s, why in notes:
+        report.append((line(s['start']), 'note', s['recv'].strip()[:60], why))
     for o in others:
         report.append((line(o), 'left', '', 'a mention in code that starts no call'))
     if new != text and not dry_run:
@@ -709,18 +717,19 @@ def main():
             changed.add(rel)
         report.extend((rel,) + r for r in here)
         n_swept = sum(1 for r in here if r[1] == 'swept')
-        print('%s: %d swept, %d left (%.0fs)' % (rel, n_swept, len(here) - n_swept, time.time() - t0),
-              file=sys.stderr)
+        n_left = sum(1 for r in here if r[1] == 'left')
+        print('%s: %d swept, %d left, %d noted (%.0fs)' % (
+            rel, n_swept, n_left, len(here) - n_swept - n_left, time.time() - t0), file=sys.stderr)
     out = open(a.report, 'w') if a.report else sys.stderr
     for rel, ln, what, recv, info in sorted(report):
         print('%s:%d: %s: %s(%s) %s' % (rel, ln, what, NAME, recv, info), file=out)
     if a.report:
         out.close()
     n_swept = sum(1 for r in report if r[2] == 'swept')
-    left = [r for r in report if r[2] != 'swept']
-    print('%s %d site(s) in %d file(s); %d site(s) left for hand editing%s' % (
+    left = [r for r in report if r[2] == 'left']
+    print('%s %d site(s) in %d file(s); %d site(s) left for hand editing; %d noted' % (
         'would sweep' if a.dry_run else 'swept', n_swept, len(changed), len(left),
-        '' if left else ''), file=sys.stderr)
+        len(report) - n_swept - len(left)), file=sys.stderr)
     if left:
         print('LEFT: ' + ', '.join(sorted(set(r[0] for r in left))), file=sys.stderr)
     return 1 if left else 0
