@@ -85,6 +85,8 @@ json :: import("std/encoding/json");
   E_ORIGIN_NAMES_ITSELF,
   E_REFERENCE_READ_WITHOUT_DEREF,
   E_BORROW_OF_NON_PLACE,
+  E_SPEC_CONTEXT_CALL,
+  E_GHOST_STATEMENT_FORM,
   E_COMPTIME_ARGUMENT,
   E_COMPTIME_OVERFLOW,
   E_COMPTIME_DIVISION_BY_ZERO,
@@ -681,8 +683,8 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "调用处的借用标记与形参的模式不符",
       "A named place is passed bare to a `&T` or `&mut T` parameter, or its `&`/`&mut` marker does not fit the parameter it is passed to.",
       "具名位置被裸传给 `&T` 或 `&mut T` 形参，或者它的 `&`/`&mut` 标记与所传给的形参不符。",
-      "The call site says what a call does to each argument (decision 33): a bare `x` passes it by value (it moves, or is copied when it is `Copy`), `&x` lends it read-only to a `&T` parameter and the caller keeps it, and `&mut x` lends it exclusively to a `&mut T` parameter, which may write it. So a named place (a variable, a field path such as `p.name`, an element such as `xs(i)`) passed to a `&T` parameter is written `&x`, and to a `&mut T` parameter `&mut x`, for every type, `Copy` included, as in Rust. A mismatch is an error, never a conversion: `&x` to a by-value parameter, `&x` to a `&mut T` one, `&mut x` to one that is not `&mut T`, and `&x` to a raw-pointer parameter (which takes `addr_of(x)`). Exempt: method receivers (`s.len()`), temporaries, literals and closure literals, operator operands (decision 34), and a borrow binding passed whole: a `&T`/`&mut T` parameter or a local borrow (`y := &place`) already holds a borrow and is passed bare, as Rust passes a `&T` binding bare (`&p` is accepted as a reborrow); and ghost code (a `requires`/`ensures`/`invariant` predicate, a `ghost_fn` body), which never moves or writes.",
-      "调用处写明调用对每个实参做什么（决策 33）：裸 `x` 按值传递（移动它，`Copy` 时复制），`&x` 把它只读借给 `&T` 形参且调用方保留它，`&mut x` 把它独占借给可以写它的 `&mut T` 形参。因此传给 `&T` 形参的具名位置（变量、`p.name` 这样的字段路径、`xs(i)` 这样的元素）写作 `&x`，传给 `&mut T` 形参写作 `&mut x`，对所有类型都如此，包括 `Copy` 类型，与 Rust 相同。不匹配是错误，而不是转换：`&x` 传给按值形参、`&x` 传给 `&mut T` 形参、`&mut x` 传给不是 `&mut T` 的形参，以及 `&x` 传给裸指针形参（它接受 `addr_of(x)`）。豁免：方法接收者（`s.len()`）、临时值、字面量和闭包字面量、运算符操作数（决策 34），以及整体传递的借用绑定：`&T`/`&mut T` 形参或局部借用（`y := &place`）本身已持有借用，裸传即可，正如 Rust 裸传 `&T` 绑定（`&p` 作为再借用也被接受）；以及幽灵代码（`requires`/`ensures`/`invariant` 谓词、`ghost_fn` 函数体），它从不移动或写入。",
+      "The call site says what a call does to each argument (decision 33): a bare `x` passes it by value (it moves, or is copied when it is `Copy`), `&x` lends it read-only to a `&T` parameter and the caller keeps it, and `&mut x` lends it exclusively to a `&mut T` parameter, which may write it. So a named place (a variable, a field path such as `p.name`, an element such as `xs(i)`) passed to a `&T` parameter is written `&x`, and to a `&mut T` parameter `&mut x`, for every type, `Copy` included, as in Rust. A by-value parameter whose type is a reference takes the lend too: a constructor's `&X` field, and a parameter typed by a type binder (`v : T`, `Impl(Tr)`), where `&x` is an argument of type `&X`, so `id(&x)` makes `T` `&X` and lends `x` as `r := &x; id(r)` does. A mismatch is an error, never a conversion: `&x` to a by-value parameter of a value type (a binder another argument already made `X` included), `&x` of a temporary (`&mk()`) to a by-value reference parameter, `&x` to a `&mut T` one, `&mut x` to one that is not `&mut T`, and `&x` to a raw-pointer parameter (which takes `addr_of(x)`). Exempt: method receivers (`s.len()`), temporaries, literals and closure literals, operator operands (decision 34), and a borrow binding passed whole: a `&T`/`&mut T` parameter or a local borrow (`y := &place`) already holds a borrow and is passed bare, as Rust passes a `&T` binding bare (`&p` is accepted as a reborrow); and ghost code (a `requires`/`ensures`/`invariant` predicate, a `ghost_fn` body), which never moves or writes.",
+      "调用处写明调用对每个实参做什么（决策 33）：裸 `x` 按值传递（移动它，`Copy` 时复制），`&x` 把它只读借给 `&T` 形参且调用方保留它，`&mut x` 把它独占借给可以写它的 `&mut T` 形参。因此传给 `&T` 形参的具名位置（变量、`p.name` 这样的字段路径、`xs(i)` 这样的元素）写作 `&x`，传给 `&mut T` 形参写作 `&mut x`，对所有类型都如此，包括 `Copy` 类型，与 Rust 相同。类型为引用的按值形参也接受借出：构造函数的 `&X` 字段，以及类型由类型绑定变量给出的形参（`v : T`、`Impl(Tr)`），在那里 `&x` 是类型为 `&X` 的实参，因此 `id(&x)` 使 `T` 为 `&X` 并借出 `x`，与 `r := &x; id(r)` 相同。不匹配是错误，而不是转换：`&x` 传给值类型的按值形参（包括已被另一个实参确定为 `X` 的绑定变量）、临时值的 `&x`（`&mk()`）传给按值的引用形参、`&x` 传给 `&mut T` 形参、`&mut x` 传给不是 `&mut T` 的形参，以及 `&x` 传给裸指针形参（它接受 `addr_of(x)`）。豁免：方法接收者（`s.len()`）、临时值、字面量和闭包字面量、运算符操作数（决策 34），以及整体传递的借用绑定：`&T`/`&mut T` 形参或局部借用（`y := &place`）本身已持有借用，裸传即可，正如 Rust 裸传 `&T` 绑定（`&p` 作为再借用也被接受）；以及幽灵代码（`requires`/`ensures`/`invariant` 谓词、`ghost_fn` 函数体），它从不移动或写入。",
       "{ String } :: import(\"std/string\");\nshow :: (fn(s : &String) -> usize)(s.len());\nmain :: (fn() -> unit)({\n  s := String.from(\"hi\");\n  _n := show(s);\n});\nexport(main);\n",
       "{ String } :: import(\"std/string\");\nshow :: (fn(s : &String) -> usize)(s.len());\nmain :: (fn() -> unit)({\n  s := String.from(\"hi\");\n  _n := show(&s);\n});\nexport(main);\n",
       "`show` borrows its parameter (`s : &String`), so the call lends `s` with `&s` and keeps it; a bare `s` would say the call takes it by value.",
@@ -852,6 +854,36 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "{ ArrayList } :: import(\"std/collections/array-list\");\nmain :: (fn() -> unit)({\n  mut(xs) := ArrayList(i32).new();\n  xs.push(i32(1));\n  r := xs.index(usize(0));\n  _n := r.*;\n});\nexport(main);\n",
       "`xs(i)` is an element the collection owns, not a place a local borrow can name; `xs.index(i)` borrows it and freezes `xs` while `r` lives.",
       "`xs(i)` 是集合拥有的元素，而不是局部借用可以命名的位置；`xs.index(i)` 借用它，并在 `r` 存活期间冻结 `xs`。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_SPEC_CONTEXT_CALL,
+      "a call that erased code cannot make",
+      "被擦除的代码不能进行的调用",
+      "A specification or a proof called a function with a contract, a specification called a lemma, or executable code called a lemma outside `ghost(...)`.",
+      "规约或证明调用了带契约的函数，规约调用了引理，或可执行代码在 `ghost(...)` 之外调用了引理。",
+      "Specifications (a `requires`, `ensures`, `invariant` or `decreases` clause, a value `ghost_fn` body, the right-hand side of `ghost(name := e)`, an `assert` in a verify-mode file) and proofs (a lemma body, a `ghost(...)` statement, a law's proof block) never run: they are erased, and a proved clause's run-time check is erased with them. A function with a contract is correct only for runs that return, because a function that never returns satisfies every `ensures`. Code that runs and reaches such a call never gets past it, but erased code that assumed its `ensures` would go on from a fact no run established. So a specification or a proof calls a `ghost_fn`, or a function with no contract (its body is its meaning). A law's clauses are the exception: a law states a claim about contracts, and nothing can cite a law. A lemma is a proof step: executable code calls it only as the statement `ghost(lemma(args));`, a proof calls it bare, and a specification cannot call it at all; a law cites one in its proof block, `law(fn-type, { lemma(args); })`.",
+      "规约（`requires`、`ensures`、`invariant` 或 `decreases` 子句、返回值的 `ghost_fn` 函数体、`ghost(name := e)` 的右侧、verify 模式文件中的 `assert`）与证明（引理体、`ghost(...)` 语句、law 的证明块）从不运行：它们会被擦除，已证明子句的运行时检查也随之擦除。带契约的函数只对能返回的运行才正确，因为永不返回的函数满足任何 `ensures`。运行中的代码到达这样的调用就不会越过它，而被擦除的代码若假设了它的 `ensures`，就会从一个没有任何运行确立过的事实继续推下去。因此规约或证明只调用 `ghost_fn`，或不带契约的函数（其函数体就是其含义）。law 的子句是例外：law 陈述的是关于契约的断言，且没有任何东西能引用 law。引理是证明步骤：可执行代码只能以语句 `ghost(lemma(args));` 调用它，证明中直接调用，规约则完全不能调用；law 在其证明块中引用引理，即 `law(fn-type, { lemma(args); })`。",
+      "next :: (fn(x : i32, requires(x < i32(100)), ensures(r == (x + i32(1)))) -> (r : i32))(x + i32(1));\ntwice :: (fn(x : i32, requires(x < i32(50)), ensures(r == next(next(x)))) -> (r : i32))(x + i32(2));\nmain :: (fn() -> unit)({\n  _t := twice(i32(1));\n});\nexport(main);\n",
+      "next :: (fn(x : i32) -> i32)(x + i32(1));\ntwice :: (fn(x : i32, requires(x < i32(50)), ensures(r == next(next(x)))) -> (r : i32))(x + i32(2));\nmain :: (fn() -> unit)({\n  _t := twice(i32(1));\n});\nexport(main);\n",
+      "With no contract, `next`'s body is its meaning, so the `ensures` may call it.",
+      "`next` 不带契约，其函数体就是其含义，因此 `ensures` 可以调用它。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_GHOST_STATEMENT_FORM,
+      "a `ghost(...)` statement of the wrong form",
+      "形式错误的 `ghost(...)` 语句",
+      "`ghost(...)` takes a ghost binding `ghost(name := e)` or a proof step, a lemma call `ghost(lemma(args))`, and appears only in executable code.",
+      "`ghost(...)` 接受幽灵绑定 `ghost(name := e)` 或证明步骤（引理调用 `ghost(lemma(args))`），且只出现在可执行代码中。",
+      "`ghost(...)` is the one door from executable code into proof, and codegen erases it. Its argument is a ghost binding, `ghost(name := e)`, which names a value that only specifications read, or a proof step, `ghost(lemma(args))`, which proves the lemma's `requires` and assumes its `ensures` from then on. Anything else would be walked by the verifier and never run: `ghost(xs.push(v))` would let the verifier prove a length the program never has. Inside a specification or a proof (a lemma body, a law's proof block) the code is already ghost, so a binding or a lemma call there is written without the wrapper.",
+      "`ghost(...)` 是从可执行代码进入证明的唯一入口，代码生成会擦除它。它的实参是幽灵绑定 `ghost(name := e)`（命名一个只有规约读取的值），或证明步骤 `ghost(lemma(args))`（证明引理的 `requires`，此后假设其 `ensures`）。其他任何东西都会被验证器遍历却从不运行：`ghost(xs.push(v))` 会让验证器证明一个程序从未有过的长度。在规约或证明内部（引理体、law 的证明块），代码本来就是幽灵的，因此那里的绑定或引理调用不加这层包装。",
+      "{ ArrayList } :: import(\"std/collections/array-list\");\nmain :: (fn() -> unit)({\n  mut(xs) := ArrayList(i32).new();\n  ghost(xs.push(i32(1)));\n  _n := xs.len();\n});\nexport(main);\n",
+      "{ ArrayList } :: import(\"std/collections/array-list\");\nmain :: (fn() -> unit)({\n  mut(xs) := ArrayList(i32).new();\n  xs.push(i32(1));\n  _n := xs.len();\n});\nexport(main);\n",
+      "The push is code that runs, so it is written without `ghost(...)`.",
+      "push 是会运行的代码，因此不加 `ghost(...)`。"
     )
   );
   out.push(

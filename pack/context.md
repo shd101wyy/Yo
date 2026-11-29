@@ -90,11 +90,22 @@ export(main);
 
 ```yo
 { assert } :: import("std/assert");
-{ ToString } :: import("std/fmt"); // brings the ToString derive rule
+{ Display, Debug, Formatter } :: import("std/fmt"); // Debug's derive rule is here
 { String } :: import("std/string");
 
 Point :: struct(x : i32, y : i32);
-derive(Point, Copy, Clone, Eq(Point), ToString);
+derive(Point, Copy, Clone, Eq(Point), Debug);
+// Display is written by hand: `fmt` writes into the Formatter.
+impl(
+  Point,
+  Display(
+    fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
+      f.write(&self.x);
+      f.write_str(",");
+      f.write(&self.y);
+    })
+  )
+);
 
 Norm :: trait(
   norm1 : (fn(self : &Self) -> i32)
@@ -109,7 +120,7 @@ impl(
 );
 
 // A generic function: T is inferred from the argument.
-describe :: (fn(generic(T : Type), x : &T, where(T <: ToString)) -> String)(
+describe :: (fn(generic(T : Type), x : &T, where(T <: Display)) -> String)(
   `<${x.to_string()}>`
 );
 
@@ -129,10 +140,11 @@ export(main);
   `Ord`'s `cmp` is a total order (a float NaN is greater than every number);
   code that needs a total order calls `cmp`, since `<` on floats is partial.
 - Derivable: `Copy` (with `Clone`), `Clone`, `Eq(T)`, `Ord(T)`, `Hash`,
-  `Default`, `ToString` and `Debug` (import `std/fmt` first), `Error` (import
-  `std/error`).
+  `Default`, `Debug` (import `std/fmt` first), `Error` (import `std/error`).
+  `Display` (what `println` and `${x}` use) is written by hand; its
+  `to_string()` and `Debug`'s `debug_string()` are provided.
 - `impl(...)` statements end with `;`. A generic impl:
-  `impl(generic(T : Type), where(T <: ToString), Box(T), ...)`.
+  `impl(generic(T : Type), where(T <: Display), ArrayList(T), ...)`.
 - `<:` is the bound operator, read *implements*: `where(T <: Tr)`, several
   `T <: (A, B)`, a function trait grouped `F <: (Fn(x : A) -> B)`. A name's `:`
   takes a type or a kind, never a trait: `where(T : Tr)` and
@@ -197,7 +209,9 @@ export(main);
 - **Parameters**: `x : T` by value (copy or move), `x : &T` read-only,
   `x : &mut T` exclusive. The call site repeats the sigil, `f(&x)`,
   `f(&mut x)` (a mismatch is E0914); receivers, temporaries and a reference
-  passed whole take none.
+  passed whole take none. At a by-value parameter typed by a type binder,
+  `&x` is a `&X` argument: `id(&x)` makes `T` `&X` and lends `x`, as
+  `r := &x; id(r)` does.
 - **`.*` names the referent**: `r.*` reads, `r.* = v` writes. Operators do not
   look through references (`n + 1` with `n : &i32` is E0926); fields, methods
   and indexing do (`r.x`, `r.len()`, `r(i)`).
@@ -205,8 +219,10 @@ export(main);
   its last use and freezes its place meanwhile: no write or move under `&`,
   no access at all except through it under `&mut` (E0911). Sibling fields
   borrow independently. `&T` is `Copy`; a `&mut T` moves: `a := m` hands
-  `m`'s borrow to `a` and a later use of `m` is E0901, while `a := &mut m.*`
-  reborrows and leaves `m` usable after `a`'s last use.
+  `m`'s borrow to `a` and a later use of `m` is E0901 (as do `a = m`, a
+  capture entry `{ m }` and a tuple element), while `a := &mut m.*` reborrows
+  and leaves `m` usable after `a`'s last use. A `&mut` field reborrows as
+  `&mut s.r.*` (`a := s.r` would be a partial move, E0901).
 - Writing through `&` is E0908. A later argument may read what an earlier one
   lends (`xs.push(xs.len())`) but not move or `&mut`-lend it; overlapping
   lends with a `&mut` (`s.push_string(&s)`) are E0910.
@@ -326,7 +342,7 @@ main :: (fn() -> unit)({
 
   mut(total) := i32(0);
   (i32(1) .. i32(3)).for_each({ &mut total }(x) => {
-    total.* = (total.* + x.*); // a &mut capture writes the caller's local
+    total.* = (total.* + x); // a &mut capture writes the caller's local
   });
   assert(total == i32(3), "1 + 2");
 });
@@ -339,6 +355,12 @@ export(main);
 - `Fn` reads its captures, `FnMut` writes them (call it through a `mut`
   binding or `&mut Impl(FnMut(...))`), `FnOnce` moves one out (`Thread.spawn`
   and `io.async` bodies).
+- Combinator closures take the item by value, as Rust's: `opt.map(v => …)`,
+  `res.map_err(e => …)`, `it.map(x => …)`, `fold((acc, x) => …)`, `for_each`,
+  `any`, `all`, `position`, `filter_map`. `filter` (and `Option.inspect`)
+  lend it (`x : &A`). The `Option`/`Result` combinators consume their
+  receiver; `opt.as_ref().map(v => …)` borrows. `zip` and `enumerate` yield a
+  `Tuple` (`p.0`, `p.1`).
 - Only `=>` closures capture, and one cannot fill a bare `fn(...)` slot
   (E0605): take `Impl(Fn(...))`.
 
@@ -346,7 +368,7 @@ export(main);
 
 - `"..."` is a reference to static UTF-8 bytes: a parameter takes
   `s : &str`; a function returning a literal is typed `-> str`. A backtick
-  literal is an owned `String` with `${expr}` interpolation (`ToString`).
+  literal is an owned `String` with `${expr}` interpolation (`Display`).
   `String` is a value (`mut(s)` to `push_str`, `.clone()` to copy); indices
   are byte offsets.
 - `Option(T)` (`.Some(v)` / `.None`) is absence; `Result(T, E)` is a
@@ -361,7 +383,7 @@ export(main);
 
 ```yo
 { assert } :: import("std/assert");
-{ ToString } :: import("std/fmt");
+{ Display } :: import("std/fmt"); // derive(Error) writes a Display impl
 { Error } :: import("std/error"); // brings the Error derive rule
 
 ParseError :: enum(Empty, BadDigit(at : usize));
@@ -480,6 +502,14 @@ export(main);
   async `Mutex` and channels too); a bundled future viewed as `Future(T)` is
   E0605. `Dyn(Future(...))` is E0614: keep different tasks as
   `ArrayList(JoinHandle(T))` (`io.spawn` each; `join_all`, `race`).
+- `io : Io` is a value, the event loop as `{ ctx, vtable }` (like
+  `Allocator`): `main`, a `Thread` and a pool task are handed their thread's
+  native one, a task body sees the one in its bundle. Everything that suspends
+  or submits takes it (`File.open`, `sleep`, `Park.new(io)`, `watch(p, opts,
+  io, exn)`, every `std/sys` operation as its last argument:
+  `io.await(IO_file.read(fd, buf, n, off, io), io)`); blocking calls do not
+  (`println`, `Instant.now`). Pass `io` on, never build one: `Io.native()`
+  needs `pragma(Pragma.AllowUnsafe)`.
 
 ```yo
 { assert } :: import("std/assert");
