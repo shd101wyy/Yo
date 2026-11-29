@@ -223,28 +223,37 @@ _advance_body_origin :: (fn(pos : _TemplateBodyOrigin, b : u8) -> _TemplateBodyO
 );
 /// The rune at RUNE INDEX `at` in `s`, as a one-rune String — the rune a
 /// malformed template spec's diagnostic names. `at` is always inside `s`:
-/// `FormatSpec.validate` stops before the end when it rejects.
+/// `FormatSpec.validate` stops before the end when it rejects. Cut with
+/// `char_indices` + `try_substring` (no rune-append call: the byte pair is
+/// exact for multibyte runes too).
 _spec_rune_at :: (fn(s : &String, at : usize) -> String)({
-  mut(out) := String.new();
-  {
-    mut(it) := s.clone().chars();
-    (mut(k) : usize) = usize(0);
-    while(true, {
-      match(
-        it.next(),
-        .None => {
+  mut(it) := s.clone().char_indices();
+  (mut(k) : usize) = usize(0);
+  (mut(start) : usize) = s.len();
+  (mut(end) : usize) = s.len();
+  while(true, {
+    match(
+      it.next(),
+      .None => {
+        break;
+      },
+      .Some(pair) => {
+        if(k == at, {
+          start = pair.0;
+        });
+        if(k == (at + usize(1)), {
+          end = pair.0;
           break;
-        },
-        .Some(r) => {
-          if(k == at, {
-            out.push_rune(r);
-          });
-          k = (k + usize(1));
-        }
-      );
-    });
-  };
-  out
+        });
+        k = (k + usize(1));
+      }
+    );
+  });
+  match(
+    s.try_substring(start, end),
+    .Some(sub) => sub,
+    .None => String.new()
+  )
 });
 /// The token a template spec's diagnostic anchors at: one at the spec's own
 /// file position, so the underline covers the spec and not the whole
