@@ -515,6 +515,7 @@ Nothing before the decision changes the compiler's language. Releases assume AFA
 
 - **Seed gating.** G-1 adds two builtin names and no prelude text. std writes `gen` one release after the compiler has it (G-4). G-0b needs no seed: `yield_now` is in v0.2.80's std.
 - **Order.** G-0b must land before G-1 reserves `yield`.
+- **The general body.** [`COROUTINES`](COROUTINES.md) §5 recommends that G-1 write the suspendable body once, for a resume type, a yield type and a return type, with `gen` as the `(unit, T, unit)` case: `yield` an expression, G6 over a set of origins that end at a suspension, the step emitter taking an argument list. It estimates 150–300 lines more in G-1 and a `coro` surface that is then a builtin name, a trait and diagnostics. Whether G-1 does so is the maintainer's decision on that plan; G-0c's model and corpus take the resume argument either way.
 
 **Found while probing (v0.2.80), filed with G-0a.** Probes are in `v97-probes/`; each doc has a reproducer under `issues/repros/` and its output under the v0.2.80 seed and a stage 1 of develop. They are general bugs, fixed whether or not generators are adopted.
 
@@ -538,7 +539,7 @@ No file in `std/`, `src/`, `tests/` or `docs/` spells `Impl(Iterator(` or `Dyn(I
 | The place form: a cold value started in the consumer's frame, borrows across a `yield` legal | A started generator would not be an `Iterator`; every adapter would need a twin. Reconsidered only on §9.3's evidence |
 | A function is a generator because its body contains `yield` (C#, Python, JavaScript) | The body changes the function's kind with nothing in the signature |
 | Push only: the body calls the consumer (Go's range-over-func) | No `next`: no `zip`, no `peekable`, no manual stepping; an early exit is a flag the author must test |
-| A resume value; Rust's `Coroutine`; Python's `send` | A coroutine with a protocol: the handler with a continuation that §0 excludes |
+| A resume value; Rust's `Coroutine`; Python's `send` | Not a `gen` body: `yield` takes no value back here. The two-way form is designed as a separate `coro` block in [`COROUTINES`](COROUTINES.md) (VERDICTS-98), not adopted; its scope section says why a resume value is an ordinary call's argument and not the handler with a continuation that §0 here excludes |
 | A completion value | A second consumer protocol beside `Iterator` |
 | A `yield_all` / `yield from` form | Sugar for `for(sub, v => yield(v));`; added only on eval evidence |
 | An explicit item type argument | The slot or the first `yield` already fixes it |
