@@ -624,6 +624,70 @@ impl(
     debug_string : (fn(self : &Self) -> String)(T.debug_string(self.*))
   )
 );
+// === Handles ===
+/// A handle (`Box(T)`, `Rc(T)`, `Arc(T)`) renders as its payload, sized or not:
+/// `.` never reads through a handle (E0623), so the traits whose meaning is
+/// the payload's value are declared impls of the handle's own type. Each
+/// method goes through the lent payload, `self.as_ref()`, and the `&T` impl
+/// above: the type-qualified `T.fmt(…)` has no member at `T := Dyn(…)`, and
+/// `self.*.fmt(f)` would select this impl again.
+impl(
+  generic(T : ?Sized),
+  where(T <: Display),
+  Box(T),
+  Display(
+    fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(self.as_ref().fmt(f)),
+    to_string : (fn(self : &Self) -> String)(self.as_ref().to_string()),
+    append_to : (fn(self : &Self, out : &mut String) -> unit)(self.as_ref().append_to(out))
+  )
+);
+impl(
+  generic(T : ?Sized),
+  where(T <: Display),
+  Rc(T),
+  Display(
+    fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(self.as_ref().fmt(f)),
+    to_string : (fn(self : &Self) -> String)(self.as_ref().to_string()),
+    append_to : (fn(self : &Self, out : &mut String) -> unit)(self.as_ref().append_to(out))
+  )
+);
+impl(
+  generic(T : ?Sized),
+  where(T <: Display),
+  Arc(T),
+  Display(
+    fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(self.as_ref().fmt(f)),
+    to_string : (fn(self : &Self) -> String)(self.as_ref().to_string()),
+    append_to : (fn(self : &Self, out : &mut String) -> unit)(self.as_ref().append_to(out))
+  )
+);
+impl(
+  generic(T : ?Sized),
+  where(T <: Debug),
+  Box(T),
+  Debug(
+    debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(self.as_ref().debug_fmt(f)),
+    debug_string : (fn(self : &Self) -> String)(self.as_ref().debug_string())
+  )
+);
+impl(
+  generic(T : ?Sized),
+  where(T <: Debug),
+  Rc(T),
+  Debug(
+    debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(self.as_ref().debug_fmt(f)),
+    debug_string : (fn(self : &Self) -> String)(self.as_ref().debug_string())
+  )
+);
+impl(
+  generic(T : ?Sized),
+  where(T <: Debug),
+  Arc(T),
+  Debug(
+    debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(self.as_ref().debug_fmt(f)),
+    debug_string : (fn(self : &Self) -> String)(self.as_ref().debug_string())
+  )
+);
 // === Unit ===
 /// `()` prints as "()". The `self : &Self` receiver of type unit is passed as
 /// a null pointer at the C level (see codegen _apply_ref_amp;
