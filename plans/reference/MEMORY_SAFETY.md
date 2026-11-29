@@ -759,7 +759,7 @@ The following sharp edges remain after the gates above. They were raised in revi
 
 ## Status
 
-**Phases A–F all landed.** User code is memory-safe by construction unless it explicitly declares `pragma(Pragma.AllowUnsafe);` at the top of the file. `ref(name) : T` parameters give in-place mutation without raw pointers. Hash, Clone, ToString, and Iterator traits all take `ref(self) : Self` (or `inout(self)` for stateful next()) instead of `(self : *(Self))` — user code calling `value.hash()`, `value.clone()`, `it.next()`, etc. works naturally with no manual `&(...)`. `yo unsafe-report` audits the unsafe surface across a project, classifying each `unsafe(...)` site by inner kind (extern-call / deref / arith / addr-of / other) and showing a top-callees summary.
+**Phases A–F all landed.** User code is memory-safe by construction unless it explicitly declares `pragma(Pragma.AllowUnsafe);` at the top of the file. `ref(name) : T` parameters give in-place mutation without raw pointers. Hash, Clone, Display, and Iterator traits all take `ref(self) : Self` (or `inout(self)` for stateful next()) instead of `(self : *(Self))` — user code calling `value.hash()`, `value.clone()`, `it.next()`, etc. works naturally with no manual `&(...)`. `yo unsafe-report` audits the unsafe surface across a project, classifying each `unsafe(...)` site by inner kind (extern-call / deref / arith / addr-of / other) and showing a top-callees summary.
 
 Resolved decisions:
 

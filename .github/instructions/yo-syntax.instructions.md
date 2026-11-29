@@ -384,7 +384,7 @@ Tagged :: (fn(comptime(T) : Type) -> comptime(Type))(
   `Mutex.new`).
 - A value moved in SOME arms of a `cond`/`match` is dropped at the end of the others (E0907 only for loop
   exits, or when a `match` pattern in the branch binds the same name). An assignment drops an explicit-copy
-  old value right after the store (`old := (x = y)` keeps it).
+  old value right after the store (`previous := (x = y)` keeps it).
 - Compiler-generated source (backtick templates) must spell `self : &Self` where it borrows.
 
 **Choosing a parameter shape:**

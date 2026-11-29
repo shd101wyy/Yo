@@ -6,8 +6,8 @@ The straightforward "always own" model is now fully implemented:
 
 **Rules:**
 
-1. **Assignments (`:=` and `=`)**: Always call `___dup` on RHS, `___drop` on old LHS ✅
-2. **Function parameters**: Borrow by default (no `own()` keyword), no `___dup` at call site ✅
+1. **Assignments (`:=` and `=`)**: `___drop` on the old LHS ✅ (Phase 1 also called `___dup` on the RHS; that glue is deleted — a retaining copy spells `consume(__yo_incr_rc(..))`, `std/prelude.yo`)
+2. **Function parameters**: Borrow by default (no `own()` keyword), no retain at the call site ✅
 3. **Parameters are not reassignable**: Prevent `param = value` (compile error) ✅
 4. **Parameters can be mutated**: Allow `param.field = value` (calls dup) ✅
 5. **`own()` parameters**: Move semantics ✅
@@ -23,10 +23,10 @@ fn process(p : Point) -> unit {
   p = Point(0, 0); // ❌ ERROR: Cannot reassign parameter
 }
 
-x := Point(3, 4);  // ___dup, x owns
-y := x;            // ___dup(x), y owns
+x := Point(3, 4);  // x owns
+y := x;            // y owns (Phase 1 dup'd; today no dup glue — an Rc/Arc clone retains via consume(__yo_incr_rc(..)))
 process(y);        // No dup (y is borrowed by process)
-z := y;            // ___dup(y), z owns
+z := y;            // z owns (no dup glue)
 
 // ___drop(z), ___drop(y), ___drop(x), ___drop(temp_vars...)
 ```
@@ -51,10 +51,10 @@ x := Point(3, 4); // x owns Point(3, 4)
 y := x; // y owns Point(3, 4), y.isOwningTheSameRcValueAs = x
 
 // Before optimization:
-// ___dup(x), ___drop(y), ___drop(x)
+// ___dup(x), ___drop(y), ___drop(x) — the ___dup glue this optimised away is deleted
 
 // After optimization:
-// ___dup(x) and ___drop(y) are paired and cancelled!
+// ___dup(x) and ___drop(y) are paired and cancelled! — moot now: no ___dup glue remains
 // Only ___drop(x) remains
 ```
 
