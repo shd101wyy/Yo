@@ -330,6 +330,11 @@ export(main);
 - A mismatch is an error, never a conversion (E0914): a bare `x` to a `&T`
   parameter, `&x` to a by-value one, `&x` to a `&mut T` one. The rule holds
   for `Copy` types too, so the marker always tells the truth.
+- A by-value parameter whose type is a reference takes the lend: a field
+  `r : &X` of a constructor, and a parameter typed by a type binder
+  (`v : T`, `Impl(Tr)`). There `&x` is an argument of type `&X`, so it makes
+  `T` `&X`: `id(&x)` lends `x`, and its result borrows `x` as long as it
+  lives. When another argument already made `T` a value type, `&x` is E0914.
 - No marker is written for a method receiver, a temporary, a literal, a
   closure literal, an operator operand, or a reference passed whole (`f(r)`
   with `r : &T`).
@@ -820,7 +825,7 @@ main :: (fn() -> unit)({
   mut(total) := i32(0);
   k := i32(10);
   (i32(1) .. i32(4)).for_each({ &mut total }(x) => {
-    total.* = (total.* + x.*); // writes the caller's total
+    total.* = (total.* + x); // writes the caller's total
   });
   (add : Impl(Fn(x : i32) -> i32)) = ({ k }(x : i32) => (x + k)); // k is copied in
   assert((total == i32(6)) && (add(i32(1)) == i32(11)), "1 + 2 + 3, and 1 + 10");
@@ -893,8 +898,9 @@ export(main);
 
 - std's non-escaping callbacks (`for_each`, `retain`, `RefCell.with`,
   `Mutex.with_lock`, the `Option` and `Result` combinators) take
-  `&mut Impl(FnMut(…))`. APIs a closure escapes into (`Thread.spawn`, the
-  `io.async` body) take an `FnOnce` by value.
+  `&mut Impl(FnMut(…))`, so they accept closures that hold references. APIs a
+  closure escapes into (`Thread.spawn`, the `io.async` body) take an `FnOnce`
+  by value.
 
 ## Heap and sharing
 

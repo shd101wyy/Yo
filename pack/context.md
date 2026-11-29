@@ -209,7 +209,9 @@ export(main);
 - **Parameters**: `x : T` by value (copy or move), `x : &T` read-only,
   `x : &mut T` exclusive. The call site repeats the sigil, `f(&x)`,
   `f(&mut x)` (a mismatch is E0914); receivers, temporaries and a reference
-  passed whole take none.
+  passed whole take none. At a by-value parameter typed by a type binder,
+  `&x` is a `&X` argument: `id(&x)` makes `T` `&X` and lends `x`, as
+  `r := &x; id(r)` does.
 - **`.*` names the referent**: `r.*` reads, `r.* = v` writes. Operators do not
   look through references (`n + 1` with `n : &i32` is E0926); fields, methods
   and indexing do (`r.x`, `r.len()`, `r(i)`).
@@ -340,7 +342,7 @@ main :: (fn() -> unit)({
 
   mut(total) := i32(0);
   (i32(1) .. i32(3)).for_each({ &mut total }(x) => {
-    total.* = (total.* + x.*); // a &mut capture writes the caller's local
+    total.* = (total.* + x); // a &mut capture writes the caller's local
   });
   assert(total == i32(3), "1 + 2");
 });
@@ -353,6 +355,12 @@ export(main);
 - `Fn` reads its captures, `FnMut` writes them (call it through a `mut`
   binding or `&mut Impl(FnMut(...))`), `FnOnce` moves one out (`Thread.spawn`
   and `io.async` bodies).
+- Combinator closures take the item by value, as Rust's: `opt.map(v => …)`,
+  `res.map_err(e => …)`, `it.map(x => …)`, `fold((acc, x) => …)`, `for_each`,
+  `any`, `all`, `position`, `filter_map`. `filter` (and `Option.inspect`)
+  lend it (`x : &A`). The `Option`/`Result` combinators consume their
+  receiver; `opt.as_ref().map(v => …)` borrows. `zip` and `enumerate` yield a
+  `Tuple` (`p.0`, `p.1`).
 - Only `=>` closures capture, and one cannot fill a bare `fn(...)` slot
   (E0605): take `Impl(Fn(...))`.
 

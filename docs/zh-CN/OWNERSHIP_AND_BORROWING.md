@@ -286,6 +286,10 @@ export(main);
 
 - 不匹配是错误，永远不会被转换（E0914）：裸的 `x` 传给 `&T` 参数、`&x` 传给按值参数、
   `&x` 传给 `&mut T` 参数。这条规则对 `Copy` 类型同样成立，所以标记总是说真话。
+- 类型为引用的按值参数接受借出：构造函数的字段 `r : &X`，以及类型由类型绑定变量给出的参数
+  （`v : T`、`Impl(Tr)`）。在这些位置，`&x` 是类型为 `&X` 的实参，因此它使 `T` 为 `&X`：
+  `id(&x)` 借出 `x`，其结果在存活期间一直借用 `x`。如果另一个实参已经使 `T` 成为值类型，
+  `&x` 是 E0914。
 - 以下情况不写标记：方法接收者、临时值、字面量、闭包字面量、运算符操作数，以及整体传递的引用
   （`r : &T` 时的 `f(r)`）。
 - `&x` 永远只是引用。裸指针是 `addr_of(x)`，用于不安全代码。
@@ -711,7 +715,7 @@ main :: (fn() -> unit)({
   mut(total) := i32(0);
   k := i32(10);
   (i32(1) .. i32(4)).for_each({ &mut total }(x) => {
-    total.* = (total.* + x.*); // 写调用方的 total
+    total.* = (total.* + x); // 写调用方的 total
   });
   (add : Impl(Fn(x : i32) -> i32)) = ({ k }(x : i32) => (x + k)); // k 被拷贝进来
   assert((total == i32(6)) && (add(i32(1)) == i32(11)), "1 + 2 + 3，以及 1 + 10");
@@ -774,8 +778,8 @@ export(main);
 ```
 
 - std 中不逃逸的回调（`for_each`、`retain`、`RefCell.with`、`Mutex.with_lock`、`Option` 与 `Result`
-  的组合子）接受 `&mut Impl(FnMut(…))`。闭包会逃逸进去的 API（`Thread.spawn`、`io.async` 的函数体）
-  按值接受 `FnOnce`。
+  的组合子）接受 `&mut Impl(FnMut(…))`，因此可以接受持有引用的闭包。闭包会逃逸进去的 API
+  （`Thread.spawn`、`io.async` 的函数体）按值接受 `FnOnce`。
 
 ## 堆与共享
 

@@ -23,6 +23,16 @@ The root cause is not yet pinned. The likely sources are:
 
 No per-function profile has been taken yet. The sampling profiler from #2148 (`alloc_sample.c`, `prof_analyze.py`) is the tool to use.
 
+## Where to look first (IO-1b lane's analysis, 2026-11-29; reasoned, not measured)
+
+- The vtable dispatch costs `check` nothing: codegen emits the table and its wrappers, and `check` never runs codegen.
+- IO-1b's evaluator-side source changes are small: the D6 check on a type receiver's static extern members, and `is_prelude_io_struct`.
+- The plausible cost is type-level work on a bigger `Io`:
+  - `Io` now points at a 50-field struct of function types (`IoVTable`), where before it had four builtin fields, and `Io` appears in every async signature in src and std.
+  - Any per-mention structural walk pays for those fields: type keys, compatibility, the copy/drop predicates, and the `Send`/`Sync` structure checks.
+  - Every std/sys body evaluates `io.vtable.*.<op>(io.ctx, …)`, and every std function above sys threads an extra `io` parameter.
+- First profile to take: with #2148's sampler, how often `type_key`, compatibility, and the copy/drop/`Send` predicates run on `Io`/`IoVTable`.
+
 ## Resolution
 
 Under the VBD rule, the baseline was raised to 5,537,718,364, the count CI measured at 7995dd202. Reclaiming the cost is post-VBD work, alongside the three follow-up sites #2148 found (`find_methods_from_generic_impls`, the `invariant_origin_names` walk, and `_collect_some_types_into`).
