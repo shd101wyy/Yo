@@ -117,11 +117,11 @@ TemplateString ::= '`' TemplateChar* '`'
 ;;   \` (literal backtick)   \$ (literal dollar — suppresses interpolation)
 ;; Interpolation ::= '${' Expression '}'
 ;;                | '${' Expression ':' FormatSpec '}'
-;; FormatSpec    ::= one or more of [0-9A-Za-z] or . < > ^ + - # * _ = ~
+;; FormatSpec    ::= one or more of [0-9A-Za-z] or . < > ^ + - # * _ = ~ ?
 ;; (no spaces, brackets or quotes — the spec walk can then never leave the
-;; interpolation). `${expr:spec}` calls `.format("<spec>")` instead of
-;; `.to_string()`, and a template with any spec auto-imports
-;; `std/fmt/format` instead of `std/fmt`.
+;; interpolation). `${expr:spec}` writes `expr` with `fmt` between the
+;; template formatter's `spec_begin("<spec>")` and `spec_end`; a spec ending
+;; in `?` writes it with `debug_fmt` under the spec before the `?`.
 
 CharLiteral ::= "'" (CharChar | EscapeSequence) "'"
 ;; The content must be exactly ONE character (or a backslash plus one
