@@ -439,7 +439,7 @@ Node :: struct(value : i32, children : ArrayList(usize), parent : Option(usize))
   `c.replace_with(v => (v + i32(1)))` (`RefCell`'s `replace`, `replace_with`,
   `take` and `into_inner`). Whether a flagless `Cell(T)` follows, on a
   compiler-known interior primitive (the proposed decision 49), is
-  `issues/questions/2026-10-23-should-yo-add-a-flagless-cell.md`.
+  `issues/fixed/2026-10-23-should-yo-add-a-flagless-cell.md`.
 - **`RefCell<T>` is `RefCell(T)`** (decision 41; `std/sync`, beside
   `Mutex(T)`). `Rc<RefCell<T>>` becomes `Rc(RefCell(T))`: the cell holds the
   shared and exclusive marks, `with(v => …)`/`with_mut(v => …)`

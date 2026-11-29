@@ -761,7 +761,7 @@ The owner prefix (PR 2) and the cell header (PR 4) are separate layout diffs, re
   - The constructor lowers to `__yo_new_<C>(__yo_alloc_scope_t, V)` through `__yo_rc_alloc_scoped`, so PR 2 updates that path.
   - The layout is exactly `ref(struct((*) : V))`, so PR 4's header change applies unchanged.
   - The runtime helpers take `cell : &C`, generically.
-- **Decision 49:** step 1 (the flagless `Cell` on this primitive, `issues/questions/2026-10-23-should-yo-add-a-flagless-cell.md`) is a separate PR after this one, and only if the maintainer accepts that question's recommendation.
+- **Decision 49:** step 1 (the flagless `Cell` on this primitive, `issues/fixed/2026-10-23-should-yo-add-a-flagless-cell.md`) is a separate PR after this one, and only if the maintainer accepts that question's recommendation.
 - **Seed:** this IS the Generation A, for V5.
 - **Gate:**
   - build; check; `tests/yo_cell.test.yo`;

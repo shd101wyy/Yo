@@ -4,7 +4,7 @@
 
 **Status:** FIXED 2026-10-23 (branch `fix/s1-rc-receiver-alive`) — found by the
 adversarial review of `RefCell.replace_with` (step 0 of
-`issues/questions/2026-10-23-should-yo-add-a-flagless-cell.md`, #1554).
+`issues/fixed/2026-10-23-should-yo-add-a-flagless-cell.md`, #1554).
 
 ## Reproducer
 
