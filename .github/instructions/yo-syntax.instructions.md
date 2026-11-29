@@ -403,7 +403,7 @@ Tagged :: (fn(comptime(T) : Type) -> comptime(Type))(
 - Trait declarations follow the dominant impl: a method that writes its receiver (`Hasher.write*`,
   `Iterator.next`, `Index`/`IndexMut`, `ComptimeIndex`, `log.Sink.write_line`) takes `self : &mut Self`; one
   that only reads it takes `self : &Self`, as in Rust: `Clone.clone`, `Display.fmt`, `Hash.hash`,
-  `Hasher.finish`, `Debug.debug_fmt`, `Format.format`, `ToJson.to_json`, `Error.source`, `Reader`,
+  `Hasher.finish`, `Debug.debug_fmt`, `ToJson.to_json`, `Error.source`, `Reader`,
   `Writer`.
 - `YO_AUDIT_INOUT_BORROW=1 yo check <path>` lists writes through a borrowed copy.
 
