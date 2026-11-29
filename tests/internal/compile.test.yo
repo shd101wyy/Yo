@@ -28,9 +28,9 @@ pragma(Pragma.SkipWasm32Wasi); // no process model in WASM
 { ArrayList } :: import("std/collections/array-list");
 { HashSet } :: import("std/collections/hash-set");
 { Exception, IoExn } :: import("std/error");
-{ args, env, cwd } :: import("std/env");
+{ args, env, current_dir } :: import("std/env");
 { exit } :: import("std/libc/stdlib");
-{ platform, Platform, pid } :: import("std/process");
+{ platform, Platform, id : process_id } :: import("std/process");
 { File, write_string, copy } :: import("std/fs/file");
 { create_dir_all, remove_file } :: import("std/fs/dir");
 { Path } :: import("std/path");
@@ -39,8 +39,8 @@ pragma(Pragma.SkipWasm32Wasi); // no process model in WASM
 
 test("the --sanitize address probe consults the chosen --c-compiler, not the system cc", {
   match(
-    env.get(`YO_FAKE_CC_MODE`),
-    .Some(_) => {
+    env.var(`YO_FAKE_CC_MODE`),
+    .Ok(_) => {
       // Child mode — the fake C compiler. One log line per invocation.
       cc_argv := args();
       (mut(saw_asan_flag) : bool) = false;
@@ -77,7 +77,7 @@ test("the --sanitize address probe consults the chosen --c-compiler, not the sys
       );
       unsafe(exit(int(0)));
     },
-    .None => ()
+    .Err(_) => ()
   );
   // Parent mode — drive `run_compile` with this batch binary (renamed to a
   // driver name) as the chosen C compiler. Everything lands under a `tmp*`
@@ -90,7 +90,7 @@ test("the --sanitize address probe consults the chosen --c-compiler, not the sys
       }
     )
   );
-  cwd_str := match(cwd(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
+  cwd_str := match(current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
   scratch := `${cwd_str}/tmp-asan-probe-it`;
   io.await(create_dir_all(Path.new(scratch.clone()), io), IoExn(io : io, exn : exn));
   log_path := `${scratch}/fake-cc.log`;
@@ -116,8 +116,8 @@ test("the --sanitize address probe consults the chosen --c-compiler, not the sys
     IoExn(io : io, exn : exn)
   );
   sep := if(platform == Platform.Windows, String.from(";"), String.from(":"));
-  cur_path := match(env.get(`PATH`), .Some(pv) => pv, .None => String.new());
-  _sp := env.set(String.from("PATH"), `${scratch}${sep}${cur_path}`);
+  cur_path := match(env.var(`PATH`), .Ok(pv) => pv, .Err(_) => String.new());
+  _sp := env.set_var(String.from("PATH"), `${scratch}${sep}${cur_path}`);
   mut(compile_argv) := ArrayList(String).new();
   compile_argv.push(String.from("yo"));
   compile_argv.push(String.from("compile"));
@@ -128,7 +128,7 @@ test("the --sanitize address probe consults the chosen --c-compiler, not the sys
   compile_argv.push(String.from("clang"));
   compile_argv.push(String.from("-o"));
   compile_argv.push(`${scratch}/fx-out.exe`);
-  _sv := env.set(String.from("YO_FAKE_CC_MODE"), String.from("1"));
+  _sv := env.set_var(String.from("YO_FAKE_CC_MODE"), String.from("1"));
   run_compile(&compile_argv, io, exn);
   log := String.from_bytes(read_file_sync(log_path.clone(), exn));
   assert(
@@ -180,7 +180,7 @@ test("a value enum's drop and dup are one function each, not a switch per site",
       }
     )
   );
-  cwd_str := match(cwd(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
+  cwd_str := match(current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
   scratch := `${cwd_str}/tmp-venum-drop-it`;
   io.await(create_dir_all(Path.new(scratch.clone()), io), IoExn(io : io, exn : exn));
   fixture := String.from(
@@ -238,7 +238,7 @@ test("a specialization reached through a call gets the hashed C name, not its ra
       }
     )
   );
-  cwd_str := match(cwd(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
+  cwd_str := match(current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
   scratch := `${cwd_str}/tmp-long-fn-name-it`;
   io.await(create_dir_all(Path.new(scratch.clone()), io), IoExn(io : io, exn : exn));
   fixture := String.from(
@@ -313,8 +313,8 @@ test("a code spill that is gone or holds other bytes fails the compile", {
       }
     )
   );
-  assert(code_spill_path_for(String.from("out/app")) == `out/app.${pid().to_string()}.yo-code-spill`, "the spill path carries this process's pid");
-  cwd_str := match(cwd(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
+  assert(code_spill_path_for(String.from("out/app")) == `out/app.${process_id().to_string()}.yo-code-spill`, "the spill path carries this process's pid");
+  cwd_str := match(current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
   scratch := `${cwd_str}/tmp-code-spill-check-it`;
   io.await(create_dir_all(Path.new(scratch.clone()), io), IoExn(io : io, exn : exn));
   spill := `${scratch}/app.spill`;
@@ -341,7 +341,7 @@ test("a compile splices only its own spill, by its byte count, and removes dead 
       }
     )
   );
-  cwd_str := match(cwd(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
+  cwd_str := match(current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
   scratch := `${cwd_str}/tmp-code-spill-own-it`;
   io.await(create_dir_all(Path.new(scratch.clone()), io), IoExn(io : io, exn : exn));
   fixture := String.from("{ println } :: import(\"std/fmt\");\nmain :: (fn() -> unit)({\n  println(\"hi\");\n});\nexport(main);\n");
@@ -349,7 +349,7 @@ test("a compile splices only its own spill, by its byte count, and removes dead 
   // The program is far too small to spill, so nothing may be spliced: not a
   // file at this compile's own (pid) path, nor one at the old shared path.
   planted := String.from("#error a spill this compile never wrote\n");
-  own := `${scratch}/fx.${pid().to_string()}.yo-code-spill`;
+  own := `${scratch}/fx.${process_id().to_string()}.yo-code-spill`;
   shared := `${scratch}/fx.yo-code-spill`;
   // No process has this pid: above Linux's pid_max ceiling (2^22) and
   // macOS's, and not a multiple of 4 as every Windows pid is.

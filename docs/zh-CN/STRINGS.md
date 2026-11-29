@@ -195,7 +195,7 @@ std 中暴露值内部所存字符串的 getter 返回它的借用（投影，`-
 `to_cstr_checked()`。C 在第一个 NUL 处结束字符串，所以 `"/tmp/a\0/etc"`
 否则会作用于 `/tmp/a`。std 的文件系统、网络、环境变量和进程 API 都这样做：这样的
 路径或名字会抛出 `IoError.InvalidInput`（`exists`、`is_file`、`is_dir` 返回
-`false`，`env.get` 返回 `.None`），永远不会落到前缀上。
+`false`，`env.var` 返回 `Err(VarError.NotPresent)`），永远不会落到前缀上。
 
 ## 编译期字符串共享同一基准
 
