@@ -36,8 +36,8 @@ Six lanes, at most four at once
   in v0.2.84, the compiler in v0.2.84–85, the mechanism out in v0.2.86.
   Generators ([`GENERATORS`](backlog/GENERATORS.md)): design landed; decision
   after AFA-7/E-5 (v0.2.88+); G-1 builds the general suspendable body.
-  Coroutines ([`COROUTINES`](backlog/COROUTINES.md)): `coro` design landed, not
-  adopted; decision at v0.2.90, the surface no earlier than v0.2.91.
+  Coroutines ([`COROUTINES`](backlog/COROUTINES.md)): `coro` adopted; C-1 after
+  G-3 (v0.2.90–91), gated on the typing model and on `gen` working.
 - **B. Runtime.** The `Io` interface
   ([`IO_INTERFACE_AND_STD_RUNTIME`](backlog/IO_INTERFACE_AND_STD_RUNTIME.md)),
   then allocation-free async ([`ALLOCATION_FREE_ASYNC`](backlog/ALLOCATION_FREE_ASYNC.md)),
