@@ -82,6 +82,8 @@ On standalone WASI the runtime defines `__YO_WASI_STANDALONE`. Under it, the set
 
 No libc file call is left in the WASI arm. A WASI `Io` program imports only `wasi_snapshot_preview1::*` under both Emscripten 4.0.12 and 6.0.6. The Emscripten target keeps the libc calls.
 
+The synchronous helpers are outside that arm and still call libc. A WASI program that calls one of them fails to instantiate the same way: `issues/2026-11-29-a-wasm32-wasi-program-that-calls-a-synchronous-std-sys-helper-fails-to-instantiate.md` (open).
+
 `docs/{en-US,zh-CN}/WASM.md` say which operations reach the host under WASI. They previously said that open, stat and `mkdir` work there, and that was false.
 
 ## Test
