@@ -68,7 +68,7 @@ pragma(Pragma.AllowUnsafe);
 { malloc : valve_malloc, free : valve_free } :: GlobalAllocator;
 { ArrayList } :: import("std/collections/array-list");
 { HashSet } :: import("std/collections/hash-set");
-{ AstExpr, ExprId, BK_IMPORT, BK_TEST, BK_CONST, BK_EXPORT, BF_DOT, ast_expr_is_fn_call_of, ast_expr_is_atom, ast_expr_is_atom_of, ast_expr_token, ast_expr_to_string, make_err_expr } :: import("./expr.yo");
+{ AstExpr, ExprId, BK_IMPORT, BK_TEST, BK_CONST, BK_EXPORT, BF_DOT, ast_expr_is_fn_call_of, ast_expr_is_atom, ast_expr_is_atom_of, ast_expr_token, ast_expr_to_string, make_err_expr, collect_minted_yo_names } :: import("./expr.yo");
 { ExprInfoTable, expr_info_table_new, print_spec_report_if_requested, ExprInfo } :: import("./expr-info.yo");
 { Token, TokenKind } :: import("./token.yo");
 { parse, Parser } :: import("./parser.yo");
@@ -1515,20 +1515,20 @@ _run_module_names :: (
   claimed := HashMap(String, String).new();
   (mut(ri) : usize) = usize(0);
   while(ri < ren_order.len(), ri = (ri + usize(1)), {
-    old := ren_order(ri).clone();
-    nm := ren.get_cloned(&old).unwrap();
-    sibling := `${_mn_parent(&old)}/${nm}`;
-    case_only := (_mn_base(&old).to_lowercase() == nm);
+    old_ := ren_order(ri).clone();
+    nm := ren.get_cloned(&old_).unwrap();
+    sibling := `${_mn_parent(&old_)}/${nm}`;
+    case_only := (_mn_base(&old_).to_lowercase() == nm);
     if(nm.is_empty(), {
-      conflicts.push(`fix: ${_mn_display(&old)} has no kebab-case spelling; rename it by hand`);
+      conflicts.push(`fix: ${_mn_display(&old_)} has no kebab-case spelling; rename it by hand`);
     }, if(!case_only && file_exists_sync(sibling.clone()), {
-      conflicts.push(`fix: ${_mn_display(&old)} cannot be renamed: ${_mn_display(&sibling)} already exists`);
+      conflicts.push(`fix: ${_mn_display(&old_)} cannot be renamed: ${_mn_display(&sibling)} already exists`);
     }));
     match(
       claimed.get_cloned(&sibling),
-      .Some(other) => conflicts.push(`fix: ${_mn_display(&old)} and ${_mn_display(&other)} both become ${_mn_display(&sibling)}`),
+      .Some(other) => conflicts.push(`fix: ${_mn_display(&old_)} and ${_mn_display(&other)} both become ${_mn_display(&sibling)}`),
       .None => {
-        claimed.insert(sibling.clone(), old.clone());
+        claimed.insert(sibling.clone(), old_.clone());
       }
     );
   });
@@ -1727,12 +1727,12 @@ _run_module_names :: (
   (mut(rk) : usize) = usize(0);
   (mut(n_dirs) : usize) = usize(0);
   while(rk < ren_order.len(), rk = (rk + usize(1)), {
-    old := ren_order(rk).clone();
+    old_ := ren_order(rk).clone();
     slash := if(ren_is_dir(rk), String.from("/"), String.new());
     if(ren_is_dir(rk), {
       n_dirs = (n_dirs + usize(1));
     });
-    map_lines.push(`fix: rename ${_mn_display(&old)}${slash} -> ${_mn_display(&_mn_new_path(&old, &ren))}${slash}`);
+    map_lines.push(`fix: rename ${_mn_display(&old_)}${slash} -> ${_mn_display(&_mn_new_path(&old_, &ren))}${slash}`);
   });
   map_lines.sort();
   (mut(pk) : usize) = usize(0);
@@ -1785,16 +1785,16 @@ _run_module_names :: (
     });
     (mut(rn) : usize) = usize(0);
     while(rn < order.len(), rn = (rn + usize(1)), {
-      old := order(rn).clone();
-      nm := ren.get_cloned(&old).unwrap();
-      dst := `${_mn_parent(&old)}/${nm}`;
-      if(_mn_base(&old).to_lowercase() == nm, {
+      old_ := order(rn).clone();
+      nm := ren.get_cloned(&old_).unwrap();
+      dst := `${_mn_parent(&old_)}/${nm}`;
+      if(_mn_base(&old_).to_lowercase() == nm, {
         // Two steps, so a case-insensitive filesystem sees a real move.
         tmp := `${dst}.yo-rename-tmp`;
-        io.await(rename(&Path.new(old.clone()), &Path.new(tmp.clone()), io), IoExn(io : io, exn : exn));
+        io.await(rename(&Path.new(old_.clone()), &Path.new(tmp.clone()), io), IoExn(io : io, exn : exn));
         io.await(rename(&Path.new(&tmp), &Path.new(&dst), io), IoExn(io : io, exn : exn));
       }, {
-        io.await(rename(&Path.new(old.clone()), &Path.new(&dst), io), IoExn(io : io, exn : exn));
+        io.await(rename(&Path.new(old_.clone()), &Path.new(&dst), io), IoExn(io : io, exn : exn));
       });
     });
     // Every rewritten import must reach the renamed file from the renamed
@@ -2026,6 +2026,9 @@ run_fix :: (
         });
       });
       pending := ArrayList(_PendingFix).new();
+      // One entry per repair (its first span), for the report and the count:
+      // a rename's `also_at` edits belong to the one repair.
+      announced := ArrayList(_PendingFix).new();
       (dj : usize) = usize(0);
       while(dj < diags.len(), {
         match(
@@ -2042,6 +2045,11 @@ run_fix :: (
                   description : r.description.clone()
                 )
               );
+              announced.push(_PendingFix(row : r.span.row, col : r.span.col, len : r.span.len, replacement : r.replacement.clone(), description : r.description.clone()));
+              // A rename's other edits (E0407): the uses of the binder.
+              for(&r.also_at, sp => {
+                pending.push(_PendingFix(row : sp.row, col : sp.col, len : sp.len, replacement : r.replacement.clone(), description : r.description.clone()));
+              });
             }),
             .None => ()
           ),
@@ -2050,9 +2058,9 @@ run_fix :: (
         dj = (dj + usize(1));
       });
       (pi : usize) = usize(0);
-      while(pi < pending.len(), {
+      while(pi < announced.len(), {
         match(
-          pending.get_cloned(pi),
+          announced.get_cloned(pi),
           .Some(p) => println(`fix: ${file}:${(p.row + usize(1)).to_string()}:${(p.col + usize(1)).to_string()}: ${p.description}`),
           .None => ()
         );
@@ -2078,7 +2086,7 @@ run_fix :: (
       if(!dry_run && (pending.len() > usize(0)), {
         n_applied := _apply_fixes_to_file(file.clone(), &mut pending, io, exn);
         if(n_applied > usize(0), {
-          total_applied = (total_applied + n_applied);
+          total_applied = (total_applied + announced.len());
           progress = true;
           // The bytes changed, so this module and everything that imported it
           // must leave the cache — and nothing else may. See the note at the
@@ -7648,6 +7656,9 @@ run_test :: (
     prog := batch_parser.get_program(exn);
     tests := ArrayList(TestDecl).new();
     non_test := ArrayList(String).new();
+    // The `__yo_` names the parser minted into the AST printed below, which
+    // the batch program declares (`reject_reserved_binder`).
+    minted_names := ArrayList(String).new();
     (pi : usize) = usize(0);
     while(pi < prog.len(), {
       e := match(prog.get_cloned(pi), .Some(x) => x, .None => make_err_expr());
@@ -7664,6 +7675,7 @@ run_test :: (
           tbody := match(extract_test_body(&e), .Some(b) => b, .None => make_err_expr());
           keep := match(&name_regex, .Some(nre) => nre.is_match(tname.clone()), .None => true);
           if(keep, {
+            collect_minted_yo_names(&tbody, &mut minted_names);
             tests.push(TestDecl(name : tname, body_src : ast_expr_to_string(&tbody)));
           });
         });
@@ -7672,6 +7684,7 @@ run_test :: (
         // batch defines and exports the `main` that runs the tests (in-file
         // tests in a module that is also a program — Rust binaries have them).
         if(!_is_main_definition(&e), {
+          collect_minted_yo_names(&e, &mut minted_names);
           match(
             _export_without_main(&e),
             .Some(stmt) => {
@@ -7728,7 +7741,7 @@ run_test :: (
           );
           ni = (ni + usize(1));
         });
-        prog_src.push_str("__yo_batch_env :: import(\"std/env\");\n");
+        prog_src.push_str("_yo_batch_env :: import(\"std/env\");\n");
         // `main` takes the calling thread's native `Io`: a test body awaits
         // through `io` from this sync context (`IoVTable.run_until`).
         prog_src.push_str("main :: (fn(io : Io) -> unit)({\n");
@@ -7737,14 +7750,14 @@ run_test :: (
         // lint quiet for the batches that never name it. `_`-prefixed names
         // are exempt from the lint.
         prog_src.push_str("  _yo_batch_io := io;\n");
-        prog_src.push_str("  match(__yo_batch_env.env.get(`YO_TEST_INDEX`),\n");
-        prog_src.push_str("    .Some(__yo_test_idx) => cond(\n");
+        prog_src.push_str("  match(_yo_batch_env.env.get(`YO_TEST_INDEX`),\n");
+        prog_src.push_str("    .Some(_yo_test_idx) => cond(\n");
         // Arms are numbered RELATIVE to the batch (0..n-1), so YO_TEST_INDEX below
         // is the within-batch index, not the file-wide one.
         (ti : usize) = batch_start;
         while(ti < batch_end, {
           t := match(tests.get_cloned(ti), .Some(x) => x, .None => TestDecl(name : String.from(""), body_src : String.from("()")));
-          prog_src.push_str("      (__yo_test_idx == `");
+          prog_src.push_str("      (_yo_test_idx == `");
           prog_src.push_string((ti - batch_start).to_string());
           prog_src.push_str("`) => { ");
           prog_src.push_string(t.body_src.clone());
@@ -7762,6 +7775,23 @@ run_test :: (
         prog_src.push_str("  );\n");
         prog_src.push_str("});\n");
         prog_src.push_str("export(main);\n");
+        // The batch's lexer takes every identifier for one a person wrote, so
+        // the names the parser minted into the printed AST (`__yo_tpl_N`, ...)
+        // are declared here, after the program so no line number moves.
+        prog_src.push_str("// yo-batch-minted:");
+        (mn_i : usize) = usize(0);
+        while(mn_i < minted_names.len(), {
+          match(
+            minted_names.get_cloned(mn_i),
+            .Some(mn) => {
+              prog_src.push_str(" ");
+              prog_src.push_string(&mn);
+            },
+            .None => ()
+          );
+          mn_i = (mn_i + usize(1));
+        });
+        prog_src.push_str(" \n");
         // Write the batch program NEXT TO the test file —
         // the batch must inherit the test file's relative-import base, so a
         // /tmp placement breaks every `import("./...")` in non-test content.

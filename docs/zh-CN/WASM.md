@@ -426,11 +426,11 @@ cd npm && node -e "require('.').transform('hello').then(console.log)"
   `out.html` + `out.js` + `out.wasm`，WASI 构建写出 `out.wasm`。无法识别的扩展名
   （如 `-o out.bin`）即使在 `--target wasm32-wasip1` 下也会得到 JavaScript，并在很久之后
   有程序试图执行它时才以 `permission denied` 失败。用 `file <artifact>` 检查（`issues/a-wasip1-build-with-an-unrecognized-output-extension-writes-javascript.md`）。
-- **wasm 产物不是可执行文件。** WASI 模块在 `wasmtime` 下运行，它默认拒绝一切访问：
-  用 `--dir` 逐个授权目录，用 `--env` 传入环境变量。Emscripten 胶水代码用 `node` 运行。
+- **wasm 产物不是可执行文件。** WASI 模块在 `wasmtime` 下运行，用 `--env` 传入环境变量。
+  Emscripten 胶水代码用 `node` 运行。
 - **WASI 与 POSIX 的 errno 值不同。** 使用 `std/libc/errno` 中的常量，或 `std/sys/errors`
   映射出的 `IoError`，不要硬编码数字。
-- **WASI 下部分文件操作返回 `ENOSYS`。** WASI preview1 中没有 WASI 构建可用的截断、删除、
-  重命名、符号链接或读目录调用，因此 `ftruncate`、`remove_file`/`remove_dir`、`rename`、`symlink`
-  和读目录（`read_dir`）在那里得到 `ENOSYS`。open、read、write、close、stat、`mkdir` 和
-  `fsync` 可用。Emscripten 目标支持全部操作。
+- **WASI 下只有对已打开文件描述符的操作会到达宿主。** 对描述符（stdin、stdout、stderr）的
+  `read`、`write`、`close`、`fsync`、`fdatasync` 和 `ftruncate` 直接调用 WASI preview1。
+  所有接受路径的操作（`open`、`stat`、`mkdir`、`remove_file`、`remove_dir`、`rename`、`link`、
+  `symlink`）和所有读目录操作（`read_dir`）都返回 `ENOSYS`。Emscripten 目标支持全部操作。

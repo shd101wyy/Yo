@@ -170,14 +170,11 @@ _classify_message :: (fn(error_message : &String) -> Option(String))({
   if(msg.contains(String.from("is private")), {
     return(_coded(E_PRIVATE_MEMBER));
   });
-  // A binder named by a reserved word: the three texts of
-  // `reserved_builtin_binding_message` (src/token.yo) and the `__yo_`
-  // namespace (`reserved_yo_name_message`, src/evaluator/memory-safety.yo).
-  if(msg.contains(String.from("names a builtin: every call with this name dispatches to the builtin")) ||
-    (
-      msg.starts_with(String.from("\"mut\" is reserved:")) ||
-        (msg.starts_with(String.from("\"Origin\" is reserved:")) || msg.contains(String.from("the compiler's namespace: a name there is a compiler builtin")))
-    ), {
+  // An `extern`/`c_include` member or a binder in the `__yo_` namespace
+  // (`reserved_yo_name_message`, src/evaluator/memory-safety.yo). A binder
+  // named by a reserved word carries its code from the raise site
+  // (`reject_reserved_binder`).
+  if(msg.contains(String.from("the compiler's namespace: a name there is a compiler builtin")), {
     return(_coded(E_RESERVED_NAME));
   });
   // No "not found" substring rule: E0401 is named by its raise sites
@@ -384,7 +381,7 @@ format_error_message_with_repair :: (
     d.help = Option(String).Some(match(help, .Some(hh) => hh.clone(), .None => String.new()));
   });
   d.repair = Option(Repair).Some(
-    Repair(span : _span_of_token(token), replacement : replacement.clone(), description : repair_description.clone())
+    Repair(span : _span_of_token(token), replacement : replacement.clone(), description : repair_description.clone(), also_at : ArrayList(Span).new())
   );
   _yo_error_of(&d)
 });
@@ -407,7 +404,29 @@ format_error_message_with_repair_at :: (
     d.help = Option(String).Some(match(help, .Some(hh) => hh.clone(), .None => String.new()));
   });
   d.repair = Option(Repair).Some(
-    Repair(span : span.clone(), replacement : replacement.clone(), description : repair_description.clone())
+    Repair(span : span.clone(), replacement : replacement.clone(), description : repair_description.clone(), also_at : ArrayList(Span).new())
+  );
+  _yo_error_of(&d)
+});
+/// Like `format_error_message_with_repair`, for a rename: `replacement`
+/// goes at the anchor token and at every span of `also_at` (the binder's
+/// uses), as one repair `yo fix` applies whole.
+format_error_message_with_rename :: (
+  fn(
+    token : &Token,
+    error_message : &String,
+    help : &Option(String),
+    replacement : &String,
+    repair_description : &String,
+    also_at : &ArrayList(Span)
+  ) -> YoError
+)({
+  d := _diagnostic_of_token(token, Severity.Error, error_message);
+  if(help.is_some(), {
+    d.help = Option(String).Some(match(help, .Some(hh) => hh.clone(), .None => String.new()));
+  });
+  d.repair = Option(Repair).Some(
+    Repair(span : _span_of_token(token), replacement : replacement.clone(), description : repair_description.clone(), also_at : also_at.clone())
   );
   _yo_error_of(&d)
 });
@@ -712,7 +731,7 @@ with_primary_repair_at_token :: (fn(err : &YoError, token : &Token, replacement 
     .Some(first) => {
       mut(primary) := first;
       primary.repair = Option(Repair).Some(
-        Repair(span : _span_of_token(token), replacement : replacement.clone(), description : description.clone())
+        Repair(span : _span_of_token(token), replacement : replacement.clone(), description : description.clone(), also_at : ArrayList(Span).new())
       );
       out.diagnostics(usize(0)) = primary;
     },
@@ -1005,7 +1024,7 @@ format_warning_messages :: (
 });
 export(TokenAndError, TokenAndWarning, YoError, ExitWith);
 export(yo_error_from_diagnostics, primary_diagnostic_path, primary_diagnostic_code, reanchor_primary_at, with_notes_at, with_code, with_code_carried, _with_primary_help, _with_primary_subject);
-export(format_error_message_with_repair, format_error_message_with_repair_at, with_primary_repair_at_token);
+export(format_error_message_with_repair, format_error_message_with_repair_at, with_primary_repair_at_token, format_error_message_with_rename);
 /// The swallowed cause WITHOUT the freshness guard and without clearing —
 /// for `yo fix`, which runs after a whole file's evaluation and wants the
 /// repair-bearing diagnostic even though the attempt counter has moved on.

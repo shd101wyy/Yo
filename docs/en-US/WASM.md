@@ -454,15 +454,14 @@ The native and the WASI build both print `HELLO_WASM`.
   much later as `permission denied` when something tries to execute it. Check
   with `file <artifact>`
   (`issues/a-wasip1-build-with-an-unrecognized-output-extension-writes-javascript.md`).
-- **A wasm artifact is not an executable.** Run WASI under `wasmtime`, which
-  denies everything by default: grant each directory with `--dir` and pass
-  environment variables with `--env`. Run Emscripten glue with `node`.
+- **A wasm artifact is not an executable.** Run WASI under `wasmtime`, and
+  pass environment variables with `--env`. Run Emscripten glue with `node`.
 - **errno values differ between WASI and POSIX.** Use the constants from
   `std/libc/errno`, or the `IoError` that `std/sys/errors` maps them to, never
   a hard-coded number.
-- **Some file operations are `ENOSYS` under WASI.** WASI preview1 has no
-  truncate, remove, rename, symlink or directory-read call that the WASI build
-  can reach. So `ftruncate`, `remove_file`/`remove_dir`, `rename`, `symlink` and
-  directory reads (`read_dir`) resolve to `ENOSYS` there. Open, read, write,
-  close, stat, `mkdir` and `fsync` work. The Emscripten target runs all of
-  them.
+- **Under WASI, only operations on an open file descriptor reach the host.**
+  `read`, `write`, `close`, `fsync`, `fdatasync` and `ftruncate` on a
+  descriptor (stdin, stdout, stderr) call WASI preview1 directly. Every
+  operation that takes a path (`open`, `stat`, `mkdir`, `remove_file`,
+  `remove_dir`, `rename`, `link`, `symlink`) and every directory read
+  (`read_dir`) resolves to `ENOSYS`. The Emscripten target runs all of them.
