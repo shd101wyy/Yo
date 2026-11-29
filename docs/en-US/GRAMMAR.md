@@ -122,6 +122,9 @@ TemplateString ::= '`' TemplateChar* '`'
 ;; interpolation). `${expr:spec}` writes `expr` with `fmt` between the
 ;; template formatter's `spec_begin("<spec>")` and `spec_end`; a spec ending
 ;; in `?` writes it with `debug_fmt` under the spec before the `?`.
+;; The peeled spec must then be exactly one instance of the format grammar
+;; [[fill]align][+][#][0][width][.precision][kind] (align < > ^, kind x X b o):
+;; it is checked at compile time, and a spec that does not fit is E0931.
 
 CharLiteral ::= "'" (CharChar | EscapeSequence) "'"
 ;; The content must be exactly ONE character (or a backslash plus one

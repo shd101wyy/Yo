@@ -449,6 +449,11 @@ spec.
 computed at run time goes through the formatter directly:
 `fr := f.spec_begin(spec); x.fmt(&mut f); f.spec_end(fr);`.
 
+A literal spec is checked at compile time: a spec that is not exactly one instance of the grammar
+above is an error (`E0931`) at the spec, naming the first rune that does not fit and what was
+expected there. A spec computed at run time is not checked — `spec_begin` hands it to
+`FormatSpec.parse`, which stays total, so a typo in a computed spec degrades instead of aborting.
+
 The spec is separated from the expression by a colon with **no space before it**.
 A spaced colon is left alone, so an ordinary colon pair inside an interpolation
 keeps its meaning, and a colon inside a call's arguments or inside a string

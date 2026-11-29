@@ -113,6 +113,9 @@ TemplateString ::= '`' TemplateChar* '`'
 ;; `${expr:spec}` 在模板 formatter 的 `spec_begin("<spec>")` 与 `spec_end`
 ;; 之间用 `fmt` 写入 `expr`；以 `?` 结尾的 spec 用 `debug_fmt` 写入，
 ;; 并使用 `?` 之前的 spec。
+;; 剥离出的 spec 还必须是格式文法
+;; [[fill]align][+][#][0][width][.precision][kind]（align 为 < > ^，kind 为
+;; x X b o）的一个完整实例：它在编译期检查，不符合的 spec 是 E0931。
 
 CharLiteral ::= "'" (CharChar | EscapeSequence) "'"
 ;; 内容必须恰好是一个字符（或反斜杠加一个字符）：'ab' 是词法错误。
