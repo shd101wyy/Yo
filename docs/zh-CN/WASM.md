@@ -430,3 +430,7 @@ cd npm && node -e "require('.').transform('hello').then(console.log)"
   用 `--dir` 逐个授权目录，用 `--env` 传入环境变量。Emscripten 胶水代码用 `node` 运行。
 - **WASI 与 POSIX 的 errno 值不同。** 使用 `std/libc/errno` 中的常量，或 `std/sys/errors`
   映射出的 `IoError`，不要硬编码数字。
+- **WASI 下部分文件操作返回 `ENOSYS`。** WASI preview1 中没有 WASI 构建可用的截断、删除、
+  重命名、符号链接或读目录调用，因此 `ftruncate`、`remove_file`/`remove_dir`、`rename`、`symlink`
+  和读目录（`read_dir`）在那里得到 `ENOSYS`。open、read、write、close、stat、`mkdir` 和
+  `fsync` 可用。Emscripten 目标支持全部操作。

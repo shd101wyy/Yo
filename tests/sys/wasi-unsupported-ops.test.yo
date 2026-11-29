@@ -1,0 +1,25 @@
+// The native Io's table names every operation, so every program that uses an
+// `Io` links each one. On standalone WASI (`wasm32-wasip1`) the operations
+// whose libc call has no WASI preview1 counterpart (ftruncate, unlink/rmdir,
+// rename, symlink, directory reads) resolve to `-ENOSYS`
+// instead of importing an `env::__syscall_*` the runtime does not define: an
+// imported one made every `Io` program fail to instantiate
+// (issues/fixed/2026-11-29-wasm32-wasi-io-programs-fail-to-instantiate.md).
+pragma(Pragma.AllowUnsafe);
+{ assert } :: import("std/assert");
+{ platform, Platform } :: import("std/process");
+{ ENOSYS } :: import("std/libc/errno");
+sys_file :: import("std/sys/file");
+sys_dir :: import("std/sys/dir");
+test("an Io program instantiates on standalone WASI and its unsupported operations are ENOSYS", {
+  if(platform == Platform.Wasi, {
+    missing := (*u8)("/yo-wasi-unsupported-ops-missing");
+    other := (*u8)("/yo-wasi-unsupported-ops-other");
+    assert(io.await(sys_file.ftruncate(i32(0), i64(0), io), io) == (i32(0) - i32(ENOSYS)), "ftruncate");
+    assert(io.await(sys_dir.unlink(i32(-100), missing, i32(0), io), io) == (i32(0) - i32(ENOSYS)), "unlink");
+    assert(io.await(sys_dir.rename(i32(-100), missing, i32(-100), other, io), io) == (i32(0) - i32(ENOSYS)), "rename");
+    assert(io.await(sys_dir.symlink(missing, i32(-100), other, io), io) == (i32(0) - i32(ENOSYS)), "symlink");
+    mut(buf_uninit) := MaybeUninit(Array(u8, usize(64))).new();
+    assert(io.await(sys_dir.getdents(i32(0), (*u8)(buf_uninit.as_ptr()), u32(64), io), io) == (i32(0) - i32(ENOSYS)), "getdents");
+  });
+});
