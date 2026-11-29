@@ -40,15 +40,13 @@ test("inout binding to a scalar local: write-through and read-through", {
   assert((y.* == i32(2)) && (copy == i32(9)), "`copy := y` copies the pointee");
   assert(x == i32(2), "the write through y landed in x (read after y's last use)");
 });
-test("inout binding to an RC local: mutate in place, reassign either side, counts balance", {
+test("inout binding to a String local: mutate in place, reassign either side", {
   mut(s) := String.from("a");
   r := &mut s;
   r.push_str("b");
   assert(r.* == "ab", "method call through the binding mutates the object");
-  assert(ref_count(r.*) == 1, "the binding holds no count of its own");
   r.* = String.from("q");
   assert(s == "q", "assigning through the binding replaced the root's value");
-  assert(ref_count(s) == 1, "old value dropped, new value owned once");
   s = String.from("z");
   r2 := &mut s;
   assert(r2.* == "z", "a fresh binding after the root's reassignment names the new value");
@@ -158,7 +156,6 @@ test("RC-typed object field through a binding: dup/drop balance", {
   assert(fs.* == "s0!", "mutate the field's object in place");
   fs.* = String.from("new");
   assert(h.s == "new", "replaced the field's value through the binding");
-  assert(ref_count(h.s) == 1, "the field owns its value exactly once");
 });
 test("the freeze is released on break and on early return", {
   mut(h) := Rec(s : String.from("b"), n : i32(0));
@@ -221,7 +218,6 @@ test("passing a clone of the binding to an own parameter; the root survives and 
   assert(n == usize(3), "callee saw the value");
   r.push_str("!");
   assert(s == "abc!", "root intact, binding usable after the own call (issues/fixed/inout-arg-to-own-param-moves-without-dup.md)");
-  assert(ref_count(s) == 1, "the callee released its copy; the root owns its value once");
 });
 test("moving the root after the binding's scope ended is fine", {
   mut(s) := String.from("ok");
@@ -239,8 +235,6 @@ test("a struct literal reading a borrowed root after the binding's last use copi
   h := Rec(s : s, n : i32(1));
   s = String.from("c");
   assert(h.s == "b", "the literal took the value the binding wrote");
-  assert(ref_count(h.s) == 1, "the literal's field owns its value once");
-  assert(ref_count(s) == 1, "the root owns its new value once");
 });
 // Reading the root into a literal while the binding is still used is E0911.
 comptime_expect_error(
@@ -304,7 +298,7 @@ comptime_expect_error(
   deref_place_rejected :: (fn() -> unit)({
     mut(xs) := ArrayList(i32).new();
     xs.push(i32(1));
-    mut(it) := xs.iter();
+    mut(it) := xs.iter_raw();
     match(
       it.next(),
       .Some(p) => {
@@ -322,7 +316,7 @@ comptime_expect_error(
   pointer_value_rejected :: (fn() -> unit)({
     mut(xs) := ArrayList(i32).new();
     xs.push(i32(1));
-    mut(it) := xs.iter();
+    mut(it) := xs.iter_raw();
     first := it.next();
     consume(first);
   })
@@ -425,5 +419,4 @@ test("reading a binding out before returning the copy is the way out (scalar, fi
   assert(ret_scalar() == i32(2), "the scalar copy is the pointee, never the pointer");
   assert(ret_struct() == i32(10), "a value-struct field binding copies the field value");
   assert(ret_rc() == "target!", "a String binding's read-out is a clone of the pointee");
-  assert(ref_count(ret_rc()) == 1, "the returned String is a value of its own");
 });

@@ -158,12 +158,12 @@ test("sort handles large shuffled input (heapsort, was O(n^2))", {
   assert(ordered, "2000 elements ascending");
   assert(list.len() == usize(2000), "length preserved");
 });
-test("sort_by orders by the supplied less", {
+test("sort_by orders by the supplied comparison", {
   mut(list) := ArrayList(i32).new();
   list.push(i32(3));
   list.push(i32(1));
   list.push(i32(2));
-  list.sort_by((a, b) => (a.* > b.*));
+  list.sort_by((a, b) => b.cmp(a));
   assert(list(usize(0)) == i32(3), "descending head");
   assert(list(usize(1)) == i32(2), "descending mid");
   assert(list(usize(2)) == i32(1), "descending tail");
@@ -221,7 +221,7 @@ test("sort and sort_by handle RC (String) elements", {
   list.sort();
   assert(list(usize(0)) == `apple`, "sorted head");
   assert(list(usize(3)) == `pear`, "sorted tail");
-  list.sort_by((a, b) => (b.* < a.*));
+  list.sort_by((a, b) => b.cmp(a));
   assert(list(usize(0)) == `pear`, "descending head");
   assert(list(usize(3)) == `apple`, "descending tail");
   assert(list.len() == usize(4), "no element lost");
@@ -234,7 +234,7 @@ test("retain over twenty thousand elements is one pass and leaves refcounts bala
   // one, and the final reject-all takes it back to the baseline. (A `String`
   // is a value since B8, so the witness is an `Rc(String)`.)
   shared := Rc.new(`keep-shared`.to_string());
-  base := ref_count(shared);
+  base := Rc.strong_count(&shared);
   mut(list) := ArrayList(Rc(String)).new();
   (mut(i) : i32) = i32(0);
   while(i < i32(20000), i = (i + i32(1)), {
@@ -247,15 +247,15 @@ test("retain over twenty thousand elements is one pass and leaves refcounts bala
       }
     );
   });
-  with_all := ref_count(shared);
+  with_all := Rc.strong_count(&shared);
   list.retain(v => v.*.*.starts_with(`keep`));
   assert(list.len() == usize(5000), "one in four kept");
   assert(list(usize(0)).*.starts_with(`keep-shared`), "head kept");
   assert(list(usize(4999)).*.starts_with(`keep-shared`), "tail kept");
-  assert(ref_count(shared) == with_all, "every surviving slot still holds exactly one reference");
+  assert(Rc.strong_count(&shared) == with_all, "every surviving slot still holds exactly one reference");
   list.retain(v => false);
   assert(list.len() == usize(0), "reject everything");
-  assert(ref_count(shared) == base, "all references released, none double-released");
+  assert(Rc.strong_count(&shared) == base, "all references released, none double-released");
 });
 // ===== D17: sort is STABLE; sort_unstable is the heapsort =====
 // plans/archive/STD_API_STABILIZATION.md D17. `sort` was heapsort under Rust's name,
@@ -270,7 +270,7 @@ test("sort_by is stable: equal keys keep their input order", {
     xs.push(_SortRec(key : (i % i32(2)), tag : i));
     i = (i + i32(1));
   });
-  xs.sort_by((a, b) => (a.key < b.key));
+  xs.sort_by((a, b) => a.key.cmp(&b.key));
   // Keys ascending, and within each key the tags stay in insertion order.
   mut(expect_tags) := ArrayList(i32).new();
   expect_tags.push(i32(0));
@@ -318,7 +318,7 @@ test("sort_unstable_by sorts by a supplied comparator", {
   us.push(i32(1));
   us.push(i32(9));
   us.push(i32(5));
-  us.sort_unstable_by((a, b) => (b.* < a.*));
+  us.sort_unstable_by((a, b) => b.cmp(a));
   assert(us(usize(0)) == i32(9), "descending head");
   assert(us(usize(2)) == i32(1), "descending tail");
 });
@@ -338,7 +338,7 @@ test("sort is stable across a larger run with many ties", {
     xs.push(_SortRec(key : (i % i32(4)), tag : i));
     i = (i + i32(1));
   });
-  xs.sort_by((a, b) => (a.key < b.key));
+  xs.sort_by((a, b) => a.key.cmp(&b.key));
   mut(ok) := true;
   mut(j) := usize(1);
   while(j < xs.len(), {

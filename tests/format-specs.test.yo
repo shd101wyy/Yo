@@ -1,49 +1,60 @@
 { assert } :: import("std/assert");
 { rune, String } :: import("std/string");
-{ Display, FormatSpec, Format } :: import("std/fmt");
-// D3.10 format specs — the `Format` protocol and the spec grammar
-// (plans/archive/STD_API_AUDIT.md). Width/fill/alignment/truncation come from one
-// blanket impl over `Display`; numerics add radix and sign-aware zero fill.
+{ ArrayList } :: import("std/collections/array-list");
+{ Display, Debug, Formatter, FormatSpec } :: import("std/fmt");
+// D3.10 format specs (plans/archive/STD_API_AUDIT.md): `${x:spec}` writes `x`
+// between `Formatter.spec_begin(spec)` and `spec_end`. Numbers read the spec
+// and add radix and sign-aware zero fill; every other `Display` value is
+// padded and truncated by `spec_end`.
+/// `v` written under a computed `spec`: what `${v:spec}` lowers to, for the
+/// specs a template cannot spell (an empty one, a non-ASCII fill).
+_spec :: (fn(generic(T : ?Sized), v : &T, spec : &str, where(T <: Display)) -> String)({
+  mut(f) := Formatter.new();
+  fr := f.spec_begin(spec);
+  v.fmt(&mut f);
+  f.spec_end(fr);
+  f.finish()
+});
 test("width, alignment and fill", {
-  assert(String.from("abc").format(">8") == `     abc`, "right align");
-  assert(String.from("ab").format("<6") == `ab    `, "left align");
-  assert(String.from("hi").format("^7") == `  hi   `, "center");
-  assert(String.from("xy").format("*>6") == `****xy`, "custom fill");
-  assert(String.from("abc").format("") == `abc`, "empty spec is identity");
+  assert(`${String.from("abc"):>8}` == `     abc`, "right align");
+  assert(`${String.from("ab"):<6}` == `ab    `, "left align");
+  assert(`${String.from("hi"):^7}` == `  hi   `, "center");
+  assert(`${String.from("xy"):*>6}` == `****xy`, "custom fill");
+  assert(_spec(&String.from("abc"), "") == `abc`, "empty spec is identity");
 });
 test("precision truncates text", {
-  assert(String.from("abcdefg").format(".3") == `abc`, "truncate to 3");
-  assert(String.from("ab").format(".5") == `ab`, "shorter than precision");
+  assert(`${String.from("abcdefg"):.3}` == `abc`, "truncate to 3");
+  assert(`${String.from("ab"):.5}` == `ab`, "shorter than precision");
 });
 test("integer radix and prefixes", {
-  assert(i32(255).format("x") == `ff`, "lowercase hex");
-  assert(i32(255).format("X") == `FF`, "uppercase hex");
-  assert(i32(255).format("#06x") == `0x00ff`, "alt hex, zero padded");
-  assert(u8(5).format("b") == `101`, "binary");
-  assert(i32(64).format("o") == `100`, "octal");
+  assert(`${i32(255):x}` == `ff`, "lowercase hex");
+  assert(`${i32(255):X}` == `FF`, "uppercase hex");
+  assert(`${i32(255):#06x}` == `0x00ff`, "alt hex, zero padded");
+  assert(`${u8(5):b}` == `101`, "binary");
+  assert(`${i32(64):o}` == `100`, "octal");
 });
 test("sign and zero padding", {
-  assert(i32(-42).format("08") == `-0000042`, "zero fill goes after the sign");
-  assert(i32(42).format("+") == `+42`, "explicit plus");
-  assert(i32(42).format(">6") == `    42`, "numbers right-align by default anyway");
+  assert(`${i32(-42):08}` == `-0000042`, "zero fill goes after the sign");
+  assert(`${i32(42):+}` == `+42`, "explicit plus");
+  assert(`${i32(42):>6}` == `    42`, "numbers right-align by default anyway");
 });
 test("i64.MIN has no magnitude overflow", {
   // The magnitude is computed as (~u64(n) + 1); unary minus would overflow.
-  assert(i64(-9223372036854775808).format("x") == `-8000000000000000`, "i64.MIN in hex");
+  assert(`${i64(-9223372036854775808):x}` == `-8000000000000000`, "i64.MIN in hex");
 });
 test("float precision", {
-  assert(f64(3.14159).format(".2") == `3.14`, "two decimals");
-  assert(f64(-3.14159).format(">10.3") == `    -3.142`, "width applies after precision");
+  assert(`${f64(3.14159):.2}` == `3.14`, "two decimals");
+  assert(`${f64(-3.14159):>10.3}` == `    -3.142`, "width applies after precision");
 });
 test("the blanket impl covers every Display type", {
   // Both in ONE body deliberately: this exact shape used to crash, because the
   // blanket's `inout(self)` lost its by-ref binding when the receiver folded to
   // a comptime constant — issues/fixed/specialized-inout-param-loses-ref-with-comptime-arg.md.
-  assert(true.format("^9") == `  true   `, "bool through the blanket");
-  assert(Option(i32).Some(i32(4)).format(">10") == `   Some(4)`, "inline Option receiver");
+  assert(`${true:^9}` == `  true   `, "bool through the blanket");
+  assert(`${Option(i32).Some(i32(4)):>10}` == `   Some(4)`, "inline Option receiver");
   o := Option(i32).Some(i32(4));
-  assert(o.format(">10") == `   Some(4)`, "named Option receiver");
-  assert(Result(i32, String).Ok(i32(1)).format(">8") == `   Ok(1)`, "inline Result receiver");
+  assert(`${o:>10}` == `   Some(4)`, "named Option receiver");
+  assert(`${Result(i32, String).Ok(i32(1)):>8}` == `   Ok(1)`, "inline Result receiver");
 });
 // D4 (plans/archive/STD_API_AUDIT_D4_PLAN.md §5.2 S2, §6.2). `width` is documented
 // "Minimum width in CHARACTERS" and `.N` on text is a truncation length in
@@ -53,41 +64,41 @@ test("the blanket impl covers every Display type", {
 // and `substring()` become byte-based.
 test("width counts CHARACTERS, not bytes", {
   // `中文` is 2 runes / 6 bytes: a byte-based width would emit no padding.
-  assert(String.from("中文").format(">4") == `  中文`, "3-byte runes right-aligned");
-  assert(String.from("中文").format("<4") == `中文  `, "3-byte runes left-aligned");
-  assert(String.from("中文").format("^6") == `  中文  `, "3-byte runes centred");
+  assert(`${String.from("中文"):>4}` == `  中文`, "3-byte runes right-aligned");
+  assert(`${String.from("中文"):<4}` == `中文  `, "3-byte runes left-aligned");
+  assert(`${String.from("中文"):^6}` == `  中文  `, "3-byte runes centred");
   // 1+2+3+4 bytes = 10 bytes, 4 runes.
-  assert(String.from("aé中𝄞").format(">6") == `  aé中𝄞`, "all four UTF-8 widths");
-  assert(String.from("aé中𝄞").format(">4") == `aé中𝄞`, "already at the width");
-  assert(String.from("aé中𝄞").format(">10") == `      aé中𝄞`, "byte length would give no padding");
-  assert(String.from("😀").format("*>3") == `**😀`, "astral rune with a custom fill");
+  assert(`${String.from("aé中𝄞"):>6}` == `  aé中𝄞`, "all four UTF-8 widths");
+  assert(`${String.from("aé中𝄞"):>4}` == `aé中𝄞`, "already at the width");
+  assert(`${String.from("aé中𝄞"):>10}` == `      aé中𝄞`, "byte length would give no padding");
+  assert(`${String.from("😀"):*>3}` == `**😀`, "astral rune with a custom fill");
 });
 test("a multibyte FILL character pads by runes too", {
-  assert(String.from("ab").format("中>5") == `中中中ab`, "three 3-byte fill runes");
-  assert(String.from("中").format("𝄞^5") == `𝄞𝄞中𝄞𝄞`, "4-byte fill around a 3-byte body");
+  assert(_spec(&String.from("ab"), "中>5") == `中中中ab`, "three 3-byte fill runes");
+  assert(_spec(&String.from("中"), "𝄞^5") == `𝄞𝄞中𝄞𝄞`, "4-byte fill around a 3-byte body");
 });
 test("precision truncates by CHARACTERS and never splits a rune", {
-  assert(String.from("中文字符串").format(".3") == `中文字`, "3 runes, not 3 bytes");
-  assert(String.from("aé中𝄞").format(".1") == `a`, "cut before the 2-byte rune");
-  assert(String.from("aé中𝄞").format(".2") == `aé`, "cut after the 2-byte rune");
-  assert(String.from("aé中𝄞").format(".3") == `aé中`, "cut after the 3-byte rune");
-  assert(String.from("aé中𝄞").format(".4") == `aé中𝄞`, "the whole string");
-  assert(String.from("aé中𝄞").format(".9") == `aé中𝄞`, "precision past the end is a no-op");
+  assert(`${String.from("中文字符串"):.3}` == `中文字`, "3 runes, not 3 bytes");
+  assert(`${String.from("aé中𝄞"):.1}` == `a`, "cut before the 2-byte rune");
+  assert(`${String.from("aé中𝄞"):.2}` == `aé`, "cut after the 2-byte rune");
+  assert(`${String.from("aé中𝄞"):.3}` == `aé中`, "cut after the 3-byte rune");
+  assert(`${String.from("aé中𝄞"):.4}` == `aé中𝄞`, "the whole string");
+  assert(`${String.from("aé中𝄞"):.9}` == `aé中𝄞`, "precision past the end is a no-op");
   // A byte cut at 2 would land inside 'é' and emit invalid UTF-8; the result
   // here is always re-decodable, which is what the assertion below checks.
-  assert(String.from("aé中𝄞").format(".2").len() == usize(3), "2 runes are 3 bytes");
-  assert(String.from("😀😀😀").format(".2") == `😀😀`, "astral runes");
+  assert(`${String.from("aé中𝄞"):.2}`.len() == usize(3), "2 runes are 3 bytes");
+  assert(`${String.from("😀😀😀"):.2}` == `😀😀`, "astral runes");
 });
 test("width and precision compose on multibyte text", {
-  assert(String.from("中文字符串").format(">6.3") == `   中文字`, "truncate then pad");
-  assert(String.from("aé中𝄞").format("<7.2") == `aé     `, "left-aligned after a rune cut");
-  assert(String.from("aé中𝄞").format("^8.3") == `  aé中   `, "centred after a rune cut");
+  assert(`${String.from("中文字符串"):>6.3}` == `   中文字`, "truncate then pad");
+  assert(`${String.from("aé中𝄞"):<7.2}` == `aé     `, "left-aligned after a rune cut");
+  assert(`${String.from("aé中𝄞"):^8.3}` == `  aé中   `, "centred after a rune cut");
 });
 test("numeric padding measures the sign, prefix and digits in characters", {
   // The ASCII shape first: zero fill goes between the sign/prefix and digits.
-  assert(i32(-42).format("08") == `-0000042`, "zero fill still goes after the sign");
-  assert(i32(255).format("#08x") == `0x0000ff`, "alt hex zero padded");
-  assert(String.from("中文").format("0>5") == `000中文`, "explicit align beats the zero flag");
+  assert(`${i32(-42):08}` == `-0000042`, "zero fill still goes after the sign");
+  assert(`${i32(255):#08x}` == `0x0000ff`, "alt hex zero padded");
+  assert(`${String.from("中文"):0>5}` == `000中文`, "explicit align beats the zero flag");
 });
 test("pad_numeric counts its sign, prefix and digits in RUNES", {
   // `String.format` routes a String body through `pad`, NEVER through
@@ -111,16 +122,177 @@ test("pad_numeric counts its sign, prefix and digits in RUNES", {
   assert(FormatSpec.parse("08").pad_numeric(`é`, `中`, `12`).chars().count() == usize(8), "eight runes wide");
   assert(FormatSpec.parse("08").pad_numeric(`é`, `中`, `12`).len() == usize(11), "eleven bytes, not eight");
 });
-// plans/reference/TRAIT_COHERENCE.md: `Format` has no blanket impl over
-// `Display` (it overlapped every numeric impl). A user type opts in with the
-// trait's default `format`, which pads `to_string()`.
+// A user `Display` type takes a spec with no opt-in: its `fmt` ignores the
+// spec, and `spec_end` pads what it wrote.
 _FmtPoint :: struct(x : i32, y : i32);
-derive(_FmtPoint, Copy, Clone);
+derive(_FmtPoint, Copy, Clone, Debug);
 impl(_FmtPoint, Display(fmt : ((self, f) -> f.write(&`(${self.x}, ${self.y})`))));
-impl(_FmtPoint, Format());
-test("a user Display type opts into Format with the default member", {
+test("a user Display type is padded by spec_end", {
   p := _FmtPoint(x : i32(1), y : i32(2));
-  assert(p.format(">8") == `  (1, 2)`, "right align through the default");
-  assert(`[${p:<7}]` == `[(1, 2) ]`, "template spec through the default");
-  assert(String.from("xy").format("*>4") == `**xy`, "String through the default");
+  assert(`${p:>8}` == `  (1, 2)`, "right align over the whole rendering");
+  assert(`[${p:<7}]` == `[(1, 2) ]`, "left align inside a longer template");
+  assert(`${p:.3}` == `(1,`, "truncation");
+  assert(`${String.from("xy"):*>4}` == `**xy`, "String");
 });
+// A `fmt` that reads the spec consumes it through `pad` or `pad_numeric`;
+// `spec_end` then leaves the text alone.
+_FmtCell :: struct(v : i32);
+impl(
+  _FmtCell,
+  Display(
+    fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
+      f.write_str("<");
+      cond(
+        (f.spec().width > usize(0)) => f.pad_numeric("", "#", "7"),
+        true => f.pad("seven")
+      );
+      f.write_str(">");
+    })
+  )
+);
+test("a fmt that reads the spec consumes it", {
+  c := _FmtCell(v : i32(7));
+  assert(`${c:6}` == `<    #7>`, "pad_numeric under the width, the brackets unpadded");
+  assert(`${c:06}` == `<#00007>`, "zero fill goes between the prefix and the digits");
+  assert(`${c:.3}` == `<sev>`, "pad truncates to the precision");
+  assert(`[${c}]` == `[<seven>]`, "an empty spec writes the text as is");
+});
+test("delegation passes the spec on; write gives the child an empty spec", {
+  // `Option`'s parts are written under an empty spec, so the spec pads the
+  // whole rendering rather than the payload.
+  assert(`${Option(i32).Some(i32(255)):>10x}` == ` Some(255)`, "the payload ignores the radix");
+  assert(`${Option(i32).Some(i32(4)):>10}` == `   Some(4)`, "the whole rendering is padded");
+  assert(`${ArrayList(i32).new():>4}` == `  []`, "an empty list");
+});
+test("${x:?} writes Debug; a spec before the ? applies to it", {
+  p := _FmtPoint(x : i32(1), y : i32(-2));
+  assert(`${p:?}` == `_FmtPoint(1, -2)`, "one part");
+  assert(`p = ${p:?}!` == `p = _FmtPoint(1, -2)!`, "inside a template");
+  assert(`[${p:>18?}]` == `[  _FmtPoint(1, -2)]`, "width over the whole derived render");
+  assert(`${i32(255):#x?}` == `0xff`, "a primitive's Debug is its Display under the spec");
+  assert(`${String.from("ab"):?}` == `ab`, "String's Debug");
+});
+// ─── The compile-time grammar check (E0931) and its one shared scan ─────────
+// A template's literal spec is checked at parse time against the grammar in
+// std/fmt/spec.yo's header (option 1 of
+// issues/fixed/2026-11-29-should-a-templates-format-spec-be-checked-at-compile-time.md).
+// `FormatSpec.validate` IS that check and `FormatSpec.parse` walks the same
+// scan (`_scan_spec`), so these tables pin both readers against drift: every
+// spec the grammar admits validates, and renders identically written as a
+// template (checked) or handed to `spec_begin` (parsed). The reject half
+// cannot be spelled in a `.test.yo` source — the file itself would fail to
+// parse — so it lives in tests/internal/parser.test.yo and the
+// template-spec-e0931 cli-case.
+test("every spec the grammar admits validates", {
+  // Derived from the grammar `[[fill]align][+][#][0][width][.precision][kind]`:
+  // each optional stage alone, each kind, and the stages combined in order.
+  // A multibyte FILL is one rune and fits the grammar; a template cannot
+  // SPELL it (the peel's character set is ASCII), so it reaches validate
+  // through this table only.
+  ok := ArrayList(String).new();
+  ok.push(String.new());
+  ok.push(`8`);
+  ok.push(`.2`);
+  ok.push(`<8`);
+  ok.push(`>8`);
+  ok.push(`^8`);
+  ok.push(`*>8`);
+  ok.push(`+`);
+  ok.push(`#`);
+  ok.push(`0`);
+  ok.push(`08`);
+  ok.push(`x`);
+  ok.push(`X`);
+  ok.push(`b`);
+  ok.push(`o`);
+  ok.push(`#08x`);
+  ok.push(`>10.3`);
+  ok.push(`<>`);
+  ok.push(`中>5`);
+  ok.push(`*<+#08.3x`);
+  (mut(i) : usize) = usize(0);
+  while(i < ok.len(), i = (i + usize(1)), {
+    s := match(
+      ok.get_cloned(i),
+      .Some(v) => v,
+      .None => String.new()
+    );
+    match(
+      FormatSpec.validate(&s),
+      .Some(bad) => {
+        println(`grammar-conforming spec rejected: '${s}' at rune ${bad.at.to_string()}`);
+        assert(false, "validate accepts what the grammar admits");
+      },
+      .None => ()
+    );
+  });
+});
+test("the malformed forms report the first rune that does not fit", {
+  // The four forms of the question doc plus the grammar's other refusals:
+  // a `-` fits nowhere, a lone `.` has no precision digits, a rune after
+  // the kind, a second align, a repeated flag.
+  bad := ArrayList(Tuple(String, usize)).new();
+  bad.push((`8z`, usize(1)));
+  bad.push((`xx`, usize(1)));
+  bad.push((`>8.2q`, usize(4)));
+  bad.push((`8d`, usize(1)));
+  bad.push((`-8`, usize(0)));
+  bad.push((`.`, usize(0)));
+  bad.push((`1.2.3`, usize(3)));
+  bad.push((`5x5`, usize(2)));
+  bad.push((`<><`, usize(2)));
+  bad.push((`++`, usize(1)));
+  (mut(i) : usize) = usize(0);
+  while(i < bad.len(), i = (i + usize(1)), {
+    row := match(
+      bad.get_cloned(i),
+      .Some(v) => v,
+      .None => (String.new(), usize(0))
+    );
+    s := row.0;
+    want := row.1;
+    match(
+      FormatSpec.validate(&s),
+      .Some(v) => {
+        if((v.at != want), {
+          println(`'${s}' reported rune ${v.at.to_string()}, expected ${want.to_string()}`);
+        });
+        assert((v.at == want), "the first bad rune is named");
+        assert((v.expected.len() > usize(0)), "what was expected is named");
+      },
+      .None => {
+        println(`'${s}' accepted by validate`);
+        assert(false, "validate rejects what the grammar refuses");
+      }
+    );
+  });
+});
+test("a computed spec handed to spec_begin stays total (no runtime check)", {
+  // The check is at parse time, for the spec a template SPELLS. A spec
+  // computed at run time is parsed total: what it does not recognise is
+  // ignored, so each malformed form renders exactly like its consumed
+  // prefix — the default spec.yo's stability note keeps.
+  n := i32(255);
+  assert(_spec(&n, "8z") == _spec(&n, "8"), "'8z' degrades to the width");
+  assert(_spec(&n, "xx") == _spec(&n, "x"), "'xx' degrades to one kind");
+  assert(_spec(&n, "8d") == _spec(&n, "8"), "'8d' degrades to the width");
+  assert(_spec(&n, ">8.2q") == _spec(&n, ">8.2"), "'>8.2q' degrades to the prefix");
+});
+test("the compile-time check and the run-time parse agree (the drift guard)", {
+  // For forms the grammar admits, the template spelling (checked at parse
+  // time through validate) and the computed spec (parsed at run time by the
+  // SAME scan) render identically: the two readers cannot have drifted.
+  n := i32(255);
+  pi := f64(3.14159);
+  s := String.from("ab");
+  assert(`${n:x}` == _spec(&n, "x"), "kind");
+  assert(`${n:#08x}` == _spec(&n, "#08x"), "flags, zero and kind");
+  assert(`${n:+}` == _spec(&n, "+"), "sign alone");
+  assert(`${n:#}` == _spec(&n, "#"), "alternate alone");
+  assert(`${pi:.2}` == _spec(&pi, ".2"), "precision alone");
+  assert(`${pi:>8.3}` == _spec(&pi, ">8.3"), "align, width and precision");
+  assert(`${s:*>6}` == _spec(&s, "*>6"), "fill and align");
+  assert(`${s:^7}` == _spec(&s, "^7"), "center");
+  assert(`${n:*<+#08.3x}` == _spec(&n, "*<+#08.3x"), "every stage in grammar order");
+});
+

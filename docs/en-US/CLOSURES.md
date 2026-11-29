@@ -116,7 +116,9 @@ count := i32(0);
   (a `&T` parameter, `self : &Self`, `y := &x`, a `match` or `for` binding)
   copies the reference, not the value it refers to: a `&T` is `Copy`, so `y`
   stays usable, and the closure's origin is what `y` refers to (`x`), not the
-  binding `y`. `{ q : &p.field }` projects and `{ m : &mut m.* }` reborrows a
+  binding `y`. The copy keeps the reference's mode: the body reads through a
+  copied `&T`, and writing what it refers to, or lending it `&mut`, is E0908.
+  `{ q : &p.field }` projects and `{ m : &mut m.* }` reborrows a
   `&mut T`; the by-value entry `{ m }` of a `&mut` binding moves the reference
   into the closure, which writes through it, and a later use of `m` is E0901. A closure that captures any value carrying an
   origin by value (a holder `h`, a reference copy) carries that origin: it
@@ -260,7 +262,7 @@ twice({ n : i32(10) }() => {
   that holds a `&mut` capture is `FnMut(...)` by its captures alone: every std non-escaping
   callback — call-repeatedly (`for_each`, `retain`, `sort_by`, the
   `with_lock` bodies) and call-once alike (the `Option`/`Result`
-  combinators, `RefCell.with`, `Once.call`, the `*_lazy` loggers) — takes
+  combinators, `RefCell.with`, `Once.call_once`, the `*_lazy` loggers) — takes
   `f : &mut Impl(FnMut(...))`, so the write goes through the capture's
   pointer at an `FnMut` slot instead. `Fn` survives only where the callback
   is shared, stored beyond the call, or called from another thread.

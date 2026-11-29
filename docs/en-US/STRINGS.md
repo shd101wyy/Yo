@@ -28,11 +28,11 @@ s := String.from("aé中𝄞");
 s.len(); // usize(10) — BYTES, O(1)
 s.chars().count(); // usize(4)  — runes, O(n)
 s.substring(usize(3), usize(6)); // "中" — byte range [3, 6)
-s.index_of(String.from("中")); // .Some(usize(3)) — a byte offset,
+s.find(String.from("中")); // .Some(usize(3)) — a byte offset,
 //   feed it straight back into substring
 ```
 
-`index_of`, `last_index_of`, the `s(a..b)` / `s(a..=b)` range sugar, and the
+`find`, `rfind`, the `s(a..b)` / `s(a..=b)` range sugar, and the
 optional positional arguments of `contains` / `starts_with` / `ends_with` all
 speak the same unit. So do the `Pattern` trait's methods.
 
@@ -70,7 +70,7 @@ loop over `at(i)` therefore visits continuation bytes — iterate runes with
 
 ## Search methods never panic — with one pinned exception
 
-`index_of` / `last_index_of` / `contains` / `starts_with` / `ends_with` do
+`find` / `rfind` / `contains` / `starts_with` / `ends_with` do
 not boundary-check their positional arguments, deliberately: UTF-8 is
 self-synchronizing, so a valid-UTF-8 needle can never match starting at a
 continuation byte. A mid-rune `from_index` / `position` cannot invent a hit;
@@ -79,10 +79,10 @@ methods return is a rune boundary.
 
 **The empty needle is the exception, and its behaviour is pinned:**
 
-- `index_of("", i)` returns `.Some(i)` **verbatim, unvalidated** — including
+- `find("", i)` returns `.Some(i)` **verbatim, unvalidated** — including
   an `i` inside a rune and an `i` past `len()`. (JavaScript's `indexOf("")`
   clamps to the length; this does not.)
-- `last_index_of("", i)` returns `len()` regardless of `i` (Rust's
+- `rfind("", i)` returns `len()` regardless of `i` (Rust's
   `rfind("")` shape), so it is the one case where the result can exceed the
   cap the caller asked for.
 
@@ -171,7 +171,7 @@ argument such as `ArrayList(str)`) means `&(str, static)`: a view of static byte
 
 ## Copies, clones and the byte list
 
-Every mutator (`push_str`, `push_string`, `push_byte`, `push_rune`,
+Every mutator (`push_str`, `push_string`, `push_byte`, `push`,
 `reserve`, `clear`, `truncate`, `insert_str`, `insert`, `remove`, `pop`)
 takes `self : &mut Self` and writes in place. A `String` owns its bytes: it is
 a value (`newtype(_bytes : ArrayList(u8))`), never shared. `t := s` MOVES the
@@ -216,7 +216,7 @@ environment variable, a program argument) goes through `to_cstr_checked()`. C
 ends a string at its first NUL, so `"/tmp/a\0/etc"` would otherwise act on
 `/tmp/a`. std's file system, network, environment and process APIs do this:
 such a path or name throws `IoError.InvalidInput` (`exists`, `is_file` and
-`is_dir` answer `false`, `env.get` answers `.None`), and never reaches the
+`is_dir` answer `false`, `env.var` answers `Err(VarError.NotPresent)`), and never reaches the
 prefix.
 
 ## Compile-time strings share the basis
@@ -247,7 +247,7 @@ Two comptime-specific points:
 
 - A byte loop bounds with `len()` and reads with `byte_at(i)` — the bases
   agree by construction now.
-- Whatever `index_of` returns goes straight back into `substring` (empty
+- Whatever `find` returns goes straight back into `substring` (empty
   needle aside — see above).
 - Never do arithmetic like "index + 1 rune" in bytes; use `char_indices()`
   or `ceil_char_boundary`.
@@ -267,7 +267,7 @@ s3 := (*u8)("Hi"); // Or use a pointer cast to get a C string pointer.
 ## String (Growable UTF-8 String)
 
 Heap-allocated, growable UTF-8 string — the same shape as Rust's `String`. It is
-NOT immutable: `push_str`, `push_string`, `push_byte`, `push_rune`, `reserve`,
+NOT immutable: `push_str`, `push_string`, `push_byte`, `push`, `reserve`,
 `clear`, `truncate`, `insert_str`, `insert`, `remove` and `pop` take
 `self : &mut Self` and mutate in place. Operators like `+` still produce a new string.
 
@@ -400,13 +400,20 @@ impl(
 
 `Debug` is the structural channel beside it: `derive(T, Debug)` writes `T(field1, field2)` through `debug_fmt`, and `debug_string()` returns that text.
 
+A handle renders as its payload: `Box(T)`, `Rc(T)` and `Arc(T)` implement `Display` and `Debug` over `T : ?Sized`, so `${err}` and `println(&err)` print the message of an `err : Box(Dyn(Error, Clone))`, `${b:?}` writes the structural render of what `b` holds, and a `where(T <: Display)` function takes a handle ([TRAITS.md](./TRAITS.md#dereference)).
+
+```yo
+r := Rc.new(String.from("yo"));
+`r = ${r}`; // "r = yo"
+```
+
 #### Format specifications — `${value:spec}`
 
 An interpolation may carry a format spec after a colon, using Rust's and Python's
 grammar (minus dynamic width/precision):
 
 ```text
-spec  := [[fill]align][+][#][0][width][.precision][kind]
+spec  := [[fill]align][+][#][0][width][.precision][kind][?]
 align := "<" | ">" | "^"
 kind  := "x" | "X" | "b" | "o"
 ```
@@ -430,16 +437,29 @@ Width is counted in CHARACTERS, and zero padding on a number goes between the
 sign or radix prefix and the digits (`${i32(-(42)):08}` is `-0000042`, not
 `000-0042`).
 
-Numbers accept every part: sign, radix and zero-fill as well as width, fill, alignment and
-truncation. Text, `bool`, `Option`, `Result`, `ArrayList` and the other std types that implement
-`Display` accept width, fill, alignment and truncation, through `Format`'s default member. A
-type of your own opts in with one line, since there is no blanket impl (see Coherence above):
+Numbers read the spec: sign, radix and zero fill as well as width, fill and alignment. Every other
+`Display` value (text, `bool`, `Option`, `Result`, `ArrayList`, a type of your own) is written as
+usual and then padded and truncated to the spec, so a type of your own needs only its `Display`:
 
 ```yo
 impl(Point, Display(fmt : ((self, f) -> f.write(&`(${self.x}, ${self.y})`))));
-impl(Point, Format());
 `[${Point(x : i32(1), y : i32(2)):>8}]` // "[  (1, 2)]"
 ```
+
+A `fmt` can read the spec itself with `f.spec()` and write under it with `f.pad(s)` (truncation,
+then width, left-aligned) or `f.pad_numeric(sign, prefix, digits)` (right-aligned; `0` fills
+between the prefix and the digits). Either one consumes the spec, so it is not applied again to
+the whole. `x.fmt(f)` passes the current spec on to `x`; `f.write(&x)` writes `x` under an empty
+spec.
+
+`${x:?}` writes `x`'s `Debug` render, and a spec before the `?` applies to it (`${p:>20?}`). A spec
+computed at run time goes through the formatter directly:
+`fr := f.spec_begin(spec); x.fmt(&mut f); f.spec_end(fr);`.
+
+A literal spec is checked at compile time: a spec that is not exactly one instance of the grammar
+above is an error (`E0931`) at the spec, naming the first rune that does not fit and what was
+expected there. A spec computed at run time is not checked — `spec_begin` hands it to
+`FormatSpec.parse`, which stays total, so a typo in a computed spec degrades instead of aborting.
 
 The spec is separated from the expression by a colon with **no space before it**.
 A spaced colon is left alone, so an ordinary colon pair inside an interpolation

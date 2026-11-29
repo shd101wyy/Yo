@@ -58,12 +58,12 @@ std 的类型展示了方法的形态，每个方法只有一种形态：
 
 ### 读取计数
 
-内建函数 `ref_count(x)` 以 `usize` 返回 `x` 所持单元的句柄数；`Arc(T)` 以原子加载读取。对值类型（普通 `struct`、整数）它总是 `1`，在编译期已知。`Box` 没有计数，所以 `ref_count(b)` 是编译错误。计数用于唯一性检查（写时复制）和测试，不用于程序逻辑。
+`Rc.strong_count(&h)` 以 `usize` 返回 `h` 所持单元的 `Rc` 句柄数；`Arc.strong_count(&h)` 对 `Arc` 做同样的读取，是一次原子加载。`Rc.weak_count(&h)` 和 `Arc.weak_count(&h)` 返回单元的 `Weak` 句柄数。它们通过类型调用，与 `Rc.downgrade(&h)` 的写法一致，因此载荷自己的同名方法仍可写成 `h.strong_count()`。只有 `Rc` 和 `Arc` 有计数：值没有计数。计数用于唯一性检查（写时复制）和测试，不用于程序逻辑。
 
 ```yo
 a := Rc.new(i32(42));
 b := Rc.clone(a);
-assert(ref_count(b) == usize(2), "两个句柄，一个单元");
+assert(Rc.strong_count(&b) == usize(2), "两个句柄，一个单元");
 ```
 
 ### 显式分配器
@@ -137,11 +137,11 @@ export(main);
 
 要把字段从一个仍然存活的持有者中移出，请使用 `std/mem`（即 Rust 的 `std::mem`）：`replace(&mut h.f, v)` 写入 `v` 并返回旧值，`take(&mut h.f)` 写入 `T` 的默认值（`where(T <: Default)`）并返回旧值，`swap(&mut a, &mut b)` 交换两个位置的值。它们都按位移动，因此只能移动的值既不会被复制，也不会被 drop 两次。它们位于独立的模块而不是 prelude 中，所以这些名字仍可用于你自己的定义：`{ replace, take, swap } :: import("std/mem");`。
 
-泛型函数在每次实例化时检查：`ArrayList(Fd).get(i)` 会把元素复制出来，所以这个实例化是 E0901，报告在调用处。集合元素改为按位置访问：`xs(i)` 原地读取元素，`xs.with(i, (v) => …)` 以 `&mut` 借用元素运行一段代码并返回其结果，`xs.take(i)` 把元素移出并留下 `T` 的默认值，`xs.swap(i, j)` 交换两个元素，`std/mem` 的 `replace(&mut xs(i), v)` 移入新值并移出旧值。每个会复制的访问器都有一个用于实现了 `Clone` 的元素的克隆版本：`ArrayList` 的 `get_cloned`、`first_cloned` 和 `last_cloned`；`Deque` 的 `get_cloned`、`front_cloned` 和 `back_cloned`；各种映射的 `get_cloned`，以及 `get_key_value_cloned`（`HashMap`）、`get_index_cloned`（`OrderedMap`）和 `first_entry_cloned`/`last_entry_cloned`（`BTreeMap`）；`PriorityQueue` 的 `peek_cloned`。`xs.extend(ys)` 会消耗 `ys`；`xs.extend_cloned(&ys)` 追加克隆并保留它。`Option` 和 `Result` 的 `unwrap`、`expect`、`unwrap_or`、`unwrap_or_else`、`unwrap_or_default`、`unwrap_err` 和 `expect_err` 会消耗接收者，因此 `make().unwrap()` 能把只能移动的载荷移出。
+泛型函数在每次实例化时检查：`ArrayList(Fd).get(i)` 会把元素复制出来，所以这个实例化是 E0901，报告在调用处。集合元素改为按位置访问：`xs(i)` 原地读取元素，`xs.with(i, (v) => …)` 以 `&mut` 借用元素运行一段代码并返回其结果，`xs.take(i)` 把元素移出并留下 `T` 的默认值，`xs.swap(i, j)` 交换两个元素，`std/mem` 的 `replace(&mut xs(i), v)` 移入新值并移出旧值。每个会复制的访问器都有一个用于实现了 `Clone` 的元素的克隆版本：`ArrayList` 的 `get_cloned`、`first_cloned` 和 `last_cloned`；`Deque` 的 `get_cloned`、`front_cloned` 和 `back_cloned`；各种映射的 `get_cloned`，以及 `get_key_value_cloned`（`HashMap`）、`get_index_cloned`（`OrderedMap`）和 `first_key_value_cloned`/`last_key_value_cloned`（`BTreeMap`）；`PriorityQueue` 的 `peek_cloned`。`xs.extend(ys)` 会消耗 `ys`；`xs.extend_cloned(&ys)` 追加克隆并保留它。`Option` 和 `Result` 的 `unwrap`、`expect`、`unwrap_or`、`unwrap_or_else`、`unwrap_or_default`、`unwrap_err` 和 `expect_err` 会消耗接收者，因此 `make().unwrap()` 能把只能移动的载荷移出。
 
 ### std 的资源是只能移动的
 
-`std/` 中的资源是只能移动的值：`File`、`TempDir`、`TempFile`、`Watcher`、`TcpStream`、`TcpListener`、`UdpSocket`、`UnixStream`、`UnixListener`、`TlsStream`、`HttpClient`、`Child` 及其管道句柄（`ChildStdin`、`ChildStdout`、`ChildStderr`）、`Thread`，以及拥有其中之一的 `BufReader`/`BufWriter`。每个都是状态存放在 `Box` 里的结构体，因此句柄可以移动，而 future 或运行时仍持有状态的地址。丢弃句柄即释放资源：描述符被关闭、临时文件被删除、监视被停止、线程被分离。`std/sync` 原语（`Mutex`、`RawMutex`、`RwLock`、`Cond`、`Barrier`、`Semaphore`、`WaitGroup`、`Once`、`OnceCell` 以及 `Atomic*` 类型）同样是只能移动的值，跨线程时以 `Arc(Mutex(T))` 的形式共享；`Channel(T)` 是持有队列 `Arc` 的值，`ch.clone()` 是该队列上的另一个句柄。
+`std/` 中的资源是只能移动的值：`File`、`TempDir`、`TempFile`、`Watcher`、`TcpStream`、`TcpListener`、`UdpSocket`、`UnixStream`、`UnixListener`、`TlsStream`、`HttpClient`、`Child` 及其管道句柄（`ChildStdin`、`ChildStdout`、`ChildStderr`）、`Thread`，以及拥有其中之一的 `BufReader`/`BufWriter`。每个都是状态存放在 `Box` 里的结构体，因此句柄可以移动，而 future 或运行时仍持有状态的地址。丢弃句柄即释放资源：描述符被关闭、临时文件被删除、监视被停止、线程被分离。`std/sync` 原语（`Mutex`、`RawMutex`、`RwLock`、`Condvar`、`Barrier`、`Semaphore`、`WaitGroup`、`Once`、`OnceLock` 以及 `Atomic*` 类型）同样是只能移动的值，跨线程时以 `Arc(Mutex(T))` 的形式共享；`Channel(T)` 是持有队列 `Arc` 的值，`ch.clone()` 是该队列上的另一个句柄。
 
 - **复制是 E0901。** `g := f` 移动文件，之后再使用 `f` 是 E0901（使用已移动的值）。把一个句柄存两次、或在两个闭包中捕获它，同样是 E0901。在这次改动之前，`File` 是引用句柄，副本共享它的描述符和位置。
 - **借出它。** 每个方法都取 `self : &Self`，所以 `f.read_to_string(io)` 借用 `f`。只使用资源的函数取 `&File`。
@@ -208,12 +208,13 @@ assert(sum(&t) == 3);
   `b`；其他任何复制都是 E0901。`Box.clone(b)` 是深拷贝：一个持有载荷克隆的新单元，
   `b.clone()` 是同一个调用（`b.*.clone()` 是载荷自身的 `clone`）。`T` 实现 `Clone` 时
   `Box(T)` 才实现 `Clone`，所以装着仅可移动值的 `Box` 也是仅可移动的。
-- **一次释放。** 丢弃 `Box` 时会丢弃其载荷并释放单元。`ref_count(b)` 是编译错误：
-  它没有计数。
+- **一次释放。** 丢弃 `Box` 时会丢弃其载荷并释放单元。`Box` 没有计数：
+  没有可读取的东西。
 - **移出载荷。** `b.into_inner()` 消耗 `Box`、释放单元并返回载荷，因此仅可移动的载荷
   无需复制即可离开单元（`RefCell.into_inner` 和 `BufWriter.into_parts` 用的就是它）。
-- **`Eq`、`Hash` 和 `Default`** 比较、哈希和构造的都是载荷。`T` 是 `Send`/`Sync`
-  时 `Box(T)` 才是。
+- **`Eq`、`Ord`、`Hash` 和 `Default`** 比较、排序、哈希和构造的都是载荷，
+  `Display` 和 `Debug` 渲染的也是载荷：两个载荷相等时 `b == other` 为真，`${b}`
+  打印 `b` 所持有的值。`T` 是 `Send`/`Sync` 时 `Box(T)` 才是。
 - **布局。** `Box` 值是一个指针，`Option(Box(T))` 也是一个指针（`NULL` 即
   `.None`）。全局单元就是载荷本身，与 Rust 一样占 `size_of(T)` 字节，零大小的载荷不分配任何内存。由 `alloc` 参数放置的单元在载荷前带有 16 字节的所有者前缀，记录放置它的分配器，句柄用指针的第 0 位标明这一点（每个单元至少按 16 字节对齐，所以这一位是空闲的）。`Box` 的载荷可以是非定长类型（`comptime(V) : ?Sized`）：`Box([T])` 或 `Box(Dyn(T))` 的句柄是两个字。
 - **分配器。** `Box.new(v, alloc : .Some(a))` 把单元放在 `a` 中；不传 `alloc` 时单元
@@ -237,7 +238,7 @@ Yo 提供了 `Rc`（用 `Rc.new` 构造）用于将值类型堆分配并自动�
 > ```yo
 > a := Rc.new(i32(42));
 > b := Rc.clone(a);          // 第二个句柄，而不是值的副本
-> assert(ref_count(a) == usize(2), "a 和 b 指向同一个值");
+> assert(Rc.strong_count(&a) == usize(2), "a 和 b 指向同一个值");
 > ```
 >
 > **第二个句柄要显式写出**：句柄是新的
@@ -256,7 +257,7 @@ Yo 提供了 `Rc`（用 `Rc.new` 构造）用于将值类型堆分配并自动�
 >
 > 实际影响：共享是隐式的；`Rc` 形成的环若不打破就会泄漏（Rust 的 `Box` 根本无法
 > 形成环；`Weak` 回边可以打破它，见 [Weak：不拥有的句柄](#weak不拥有的句柄)）；用
-> `ref_count(b)` / `Rc.try_unwrap` 来询问唯一性。
+> `Rc.strong_count(&b)` / `Rc.try_unwrap` 来询问唯一性。
 >
 > `Box` 是另一种类型：唯一所有、不计数的单元，类似 Rust 的 `Box<T>`
 > （[Box：唯一所有的单元](#box唯一所有的单元)）。
@@ -271,11 +272,16 @@ Rc :: (fn(comptime(V) : ?Sized) -> comptime(Type))(
 ```
 
 构造函数是 `Rc(T).new(value, (alloc : Option(Allocator)) ?= .None)`。它分配一个计数为 1
-的新单元；计数用 `ref_count(x)` 读取。`Rc.new(v)` 从实参推断 `T`，`Box.new(v)` 和
+的新单元；计数用 `Rc.strong_count(&h)` 读取。`Rc.new(v)` 从实参推断 `T`，`Box.new(v)` 和
 `Arc.new(v)` 也一样；实参不携带类型时（例如枚举简写 `.None`、闭包字面量）写出类型：
 `Rc(T).new(...)`。`alloc : .Some(a)` 把单元放到分配器 `a` 中；默认值 `.None` 把它放到
 全局分配器（[EXPLICIT_ALLOCATORS.md](./EXPLICIT_ALLOCATORS.md)）。`dyn(Rc.new(v))`
 在一个新的单元之上构造 `Rc(Dyn(Trait))`（[TRAIT_OBJECTS.md](./TRAIT_OBJECTS.md)）。
+
+`Rc(T)` 按它的载荷比较、排序、哈希和渲染：`T` 实现了 `Eq`、`Ord`、`Hash`、
+`Display` 和 `Debug` 时它也随之实现，所以两个句柄的值相等时 `h1 == h2` 才为真，
+从不按地址比较，`${h}` 打印 `h` 所持有的值（[TRAITS.md](./TRAITS.md#dereference)
+中的“句柄本身就是一个值”）。
 
 ### 使用示例
 
@@ -325,7 +331,7 @@ test("Rc reference counting", {
   // 三者都指向同一个 Rc
   assert(original.* == 42);
   assert(copy.* == 42); // 共享的！
-  assert(ref_count(another) == usize(3));
+  assert(Rc.strong_count(&another) == usize(3));
 
   // 变量离开作用域时引用计数递减
 });
@@ -343,6 +349,16 @@ test("Rc reference counting", {
   other := Rc.clone(log); // 指向同一个单元的第二个句柄
   other.*.replace_with(n => (n + i32(1)));
   assert(log.*.with(n => n) == i32(1), "seen through the first handle");
+  ```
+
+- **`Cell(T)`**（`std/sync/cell`，`T <: Copy`）是更轻量的入口，用于多个句柄读取并替换的 `Copy` 值，例如计数器或标志：`Rc(Cell(T))`。值按拷贝进出：`new(v)`、`get()`、`set(v)`、`replace(v)`（返回旧值）和 `take()`（要求 `T <: Default`，返回旧值）。它从不借出其中的值，因此没有标记，也没有 panic 路径；需要把值借出为 `&T` 或 `&mut T`，或者值不是 `Copy` 时，请使用 `RefCell`。`Cell` 在 `T` 是 `Send` 时是 `Send`，但永远不是 `Sync`，因此 `Arc(Cell(T))` 会被拒绝（跨线程请使用原子类型或 `Arc(Mutex(T))`）。
+
+  ```yo
+  { Cell } :: import("std/sync/cell");
+  hits := Rc.new(Cell(i32).new(i32(0)));
+  other := Rc.clone(&hits); // 指向同一个单元的第二个句柄
+  other.*.set(other.*.get() + i32(1));
+  assert(hits.*.get() == i32(1), "seen through the first handle");
   ```
 
 - **`Rc.make_mut(&mut h)`**（`T <: Clone`）是被写入的载荷：若另一个句柄共享该单元，`h` 先移到一个持有载荷克隆的新单元，因此其他句柄永远看不到这次写入。若 `h` 是唯一句柄，则就地写入。即 Rust 的 `Rc::make_mut`；克隆体现在名字里。

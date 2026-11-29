@@ -60,9 +60,9 @@ MIN_BUNDLE_VERSION :: "0.2.1";
 /// Computed lazily (env reads are runtime, not comptime).
 _github_repo :: (fn() -> String)(
   match(
-    env.get(`YO_REPO`),
-    .Some(r) => r,
-    .None => `shd101wyy/Yo`
+    env.var(`YO_REPO`),
+    .Ok(r) => r,
+    .Err(_) => `shd101wyy/Yo`
   )
 );
 _releases_api_url :: (fn() -> String)(`https://api.github.com/repos/${_github_repo()}/releases`);
@@ -77,10 +77,10 @@ _json_string_for_key :: (fn(json : &String, key : &String) -> Option(String))({
   pat1 := `"${key}":"`;
   pat2 := `"${key}": "`;
   start_opt := match(
-    json.index_of(&pat1),
+    json.find(&pat1),
     .Some(i) => Option(usize).Some(i + pat1.len()),
     .None => match(
-      json.index_of(&pat2),
+      json.find(&pat2),
       .Some(i) => Option(usize).Some(i + pat2.len()),
       .None => Option(usize).None
     )
@@ -91,7 +91,7 @@ _json_string_for_key :: (fn(json : &String, key : &String) -> Option(String))({
     .Some(start) => {
       rest := json.substring(start, json.len());
       match(
-        rest.index_of(String.from("\"")),
+        rest.find(String.from("\"")),
         .None => Option(String).None,
         .Some(end) => .Some(rest.substring(usize(0), end))
       )
@@ -392,11 +392,11 @@ _scan_versions_root :: (
         .None => (),
         .Some(entry) => {
           if(match(entry.file_type, .Directory => true, _ => false), {
-            entry_path := `${owned_versions_dir}/${entry.name}`;
+            entry_path := `${owned_versions_dir}/${entry.file_name}`;
             bin_exists := e.io.await(exists(Path.new(cached_binary_path(&entry_path)), e.io), e.io);
             // A version present in BOTH roots must appear once.
-            if(bin_exists && !_contains_version(&owned_known, entry.name.clone()) && !_contains_version(&found, entry.name.clone()), {
-              found.push(entry.name.clone());
+            if(bin_exists && !_contains_version(&owned_known, entry.file_name.clone()) && !_contains_version(&found, entry.file_name.clone()), {
+              found.push(entry.file_name.clone());
             });
           });
         }
@@ -737,7 +737,7 @@ download_version :: (
     entries := e.io.await(read_dir(Path.new(&tmp_path_str), e.io), e);
     (ei : usize) = usize(0);
     while((ei < entries.len()) && (found_root == false), {
-      cand := `${tmp_path_str}/${entries(ei).name}`;
+      cand := `${tmp_path_str}/${entries(ei).file_name}`;
       cand_bin := e.io.await(exists(Path.new(`${cand}/bin`), e.io), e.io);
       cand_std := e.io.await(exists(Path.new(`${cand}/std`), e.io), e.io);
       if(cand_bin && cand_std, {

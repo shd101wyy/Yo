@@ -60,12 +60,12 @@ std's types show the method shapes. Each method has exactly one:
 
 ### Reading the count
 
-The builtin `ref_count(x)` returns the number of handles to the cell `x` holds, as a `usize`; an `Arc(T)` is read with an atomic load. For a value type (a plain `struct`, an integer) it is always `1`, known at compile time. A `Box` has no count, so `ref_count(b)` is a compile error. The count is meant for uniqueness checks (copy-on-write) and tests, not for program logic.
+`Rc.strong_count(&h)` returns the number of `Rc` handles to the cell `h` holds, as a `usize`; `Arc.strong_count(&h)` is the same read for an `Arc`, an atomic load. `Rc.weak_count(&h)` and `Arc.weak_count(&h)` return the number of `Weak` handles to the cell. They are called through the type, as `Rc.downgrade(&h)` is, so a payload method of the same name stays reachable as `h.strong_count()`. Only `Rc` and `Arc` have a count: a value has none. The count is meant for uniqueness checks (copy-on-write) and tests, not for program logic.
 
 ```yo
 a := Rc.new(i32(42));
 b := Rc.clone(a);
-assert(ref_count(b) == usize(2), "two handles, one cell");
+assert(Rc.strong_count(&b) == usize(2), "two handles, one cell");
 ```
 
 ### Explicit Allocators
@@ -139,11 +139,11 @@ Every copy point moves a move-only value: `:=`, `=`, a `sink` argument, a field 
 
 To move a field out of a holder that stays alive, use `std/mem` (Rust's `std::mem`): `replace(&mut h.f, v)` stores `v` and returns the old value, `take(&mut h.f)` stores `T`'s default (`where(T <: Default)`) and returns the old value, and `swap(&mut a, &mut b)` exchanges two places. Each moves bitwise, so a move-only value is neither copied nor dropped twice. They live in their own module rather than the prelude, so the names stay free for your own definitions: `{ replace, take, swap } :: import("std/mem");`.
 
-A generic function is checked at each instantiation: `ArrayList(Fd).get(i)` copies an element out, so that instantiation is E0901, reported at the call. A collection element is reached by place instead: `xs(i)` reads it in place, `xs.with(i, (v) => …)` runs a body on it borrowed `&mut` and returns the body's result, `xs.take(i)` moves it out and leaves `T`'s default, `xs.swap(i, j)` exchanges two elements, and `replace(&mut xs(i), v)` from `std/mem` moves a new value in and the old one out. Each copying accessor has a cloning sibling for an element that implements `Clone`: `get_cloned`, `first_cloned` and `last_cloned` on `ArrayList`; `get_cloned`, `front_cloned` and `back_cloned` on `Deque`; `get_cloned` on the maps, with `get_key_value_cloned` (`HashMap`), `get_index_cloned` (`OrderedMap`) and `first_entry_cloned`/`last_entry_cloned` (`BTreeMap`); and `peek_cloned` on `PriorityQueue`. `xs.extend(ys)` consumes `ys`; `xs.extend_cloned(&ys)` appends clones and keeps it. `Option` and `Result`'s `unwrap`, `expect`, `unwrap_or`, `unwrap_or_else`, `unwrap_or_default`, `unwrap_err` and `expect_err` consume their receiver, so `make().unwrap()` moves a move-only payload out.
+A generic function is checked at each instantiation: `ArrayList(Fd).get(i)` copies an element out, so that instantiation is E0901, reported at the call. A collection element is reached by place instead: `xs(i)` reads it in place, `xs.with(i, (v) => …)` runs a body on it borrowed `&mut` and returns the body's result, `xs.take(i)` moves it out and leaves `T`'s default, `xs.swap(i, j)` exchanges two elements, and `replace(&mut xs(i), v)` from `std/mem` moves a new value in and the old one out. Each copying accessor has a cloning sibling for an element that implements `Clone`: `get_cloned`, `first_cloned` and `last_cloned` on `ArrayList`; `get_cloned`, `front_cloned` and `back_cloned` on `Deque`; `get_cloned` on the maps, with `get_key_value_cloned` (`HashMap`), `get_index_cloned` (`OrderedMap`) and `first_key_value_cloned`/`last_key_value_cloned` (`BTreeMap`); and `peek_cloned` on `PriorityQueue`. `xs.extend(ys)` consumes `ys`; `xs.extend_cloned(&ys)` appends clones and keeps it. `Option` and `Result`'s `unwrap`, `expect`, `unwrap_or`, `unwrap_or_else`, `unwrap_or_default`, `unwrap_err` and `expect_err` consume their receiver, so `make().unwrap()` moves a move-only payload out.
 
 ### std's resources are move-only
 
-The resources in `std/` are move-only values: `File`, `TempDir`, `TempFile`, `Watcher`, `TcpStream`, `TcpListener`, `UdpSocket`, `UnixStream`, `UnixListener`, `TlsStream`, `HttpClient`, `Child` and its pipe handles (`ChildStdin`, `ChildStdout`, `ChildStderr`), `Thread`, and a `BufReader`/`BufWriter` that owns one of them. Each is a struct whose state lives in a `Box`, so the handle can move while a future or the runtime holds the state's address. Dropping the handle releases the resource: the descriptor is closed, the temporary removed, the watch stopped, the thread detached. The `std/sync` primitives (`Mutex`, `RawMutex`, `RwLock`, `Cond`, `Barrier`, `Semaphore`, `WaitGroup`, `Once`, `OnceCell` and the `Atomic*` types) are move-only values the same way, shared across threads as `Arc(Mutex(T))`; `Channel(T)` is a value holding an `Arc` of its queue, and `ch.clone()` is another handle on it.
+The resources in `std/` are move-only values: `File`, `TempDir`, `TempFile`, `Watcher`, `TcpStream`, `TcpListener`, `UdpSocket`, `UnixStream`, `UnixListener`, `TlsStream`, `HttpClient`, `Child` and its pipe handles (`ChildStdin`, `ChildStdout`, `ChildStderr`), `Thread`, and a `BufReader`/`BufWriter` that owns one of them. Each is a struct whose state lives in a `Box`, so the handle can move while a future or the runtime holds the state's address. Dropping the handle releases the resource: the descriptor is closed, the temporary removed, the watch stopped, the thread detached. The `std/sync` primitives (`Mutex`, `RawMutex`, `RwLock`, `Condvar`, `Barrier`, `Semaphore`, `WaitGroup`, `Once`, `OnceLock` and the `Atomic*` types) are move-only values the same way, shared across threads as `Arc(Mutex(T))`; `Channel(T)` is a value holding an `Arc` of its queue, and `ch.clone()` is another handle on it.
 
 - **A copy is E0901.** `g := f` moves the file, and a use of `f` afterwards is E0901 (use of moved value). Storing one handle twice, or capturing it in two closures, is E0901 as well. Before this change a `File` was a reference handle, and a copy shared its descriptor and position.
 - **Lend it.** Every method takes `self : &Self`, so `f.read_to_string(io)` borrows `f`. A function that only uses a resource takes `&File`.
@@ -215,12 +215,14 @@ assert(sum(&t) == 3);
   (`b.*.clone()` is the payload's own `clone`). `Box(T)` implements `Clone` when `T`
   does, so a `Box` of a move-only value is move-only.
 - **One drop.** Dropping a `Box` drops its payload and frees the cell.
-  `ref_count(b)` is a compile error: there is no count.
+  A `Box` has no count: there is nothing to read.
 - **Moving the payload out.** `b.into_inner()` consumes the `Box`, frees the
   cell and returns the payload, so a move-only payload leaves the cell without
   a copy (`RefCell.into_inner` and `BufWriter.into_parts` use it).
-- **`Eq`, `Hash` and `Default`** compare, hash and build the payload.
-  `Box(T)` is `Send`/`Sync` exactly when `T` is.
+- **`Eq`, `Ord`, `Hash` and `Default`** compare, order, hash and build the
+  payload, and `Display` and `Debug` render it: `b == other` is true when
+  the two payloads are, and `${b}` prints what `b` holds. `Box(T)` is
+  `Send`/`Sync` exactly when `T` is.
 - **Layout.** The `Box` value is one pointer, and `Option(Box(T))` is one
   pointer too (`NULL` is `.None`). A global cell is the payload alone,
   `size_of(T)` bytes as in Rust, and a zero-sized payload allocates nothing.
@@ -251,7 +253,7 @@ Yo provides `Rc` (built with `Rc.new`) for heap-allocating value types with auto
 > ```yo
 > a := Rc.new(i32(42));
 > b := Rc.clone(a);          // a second handle, NOT a copy of the value
-> assert(ref_count(a) == usize(2), "a and b name the SAME value");
+> assert(Rc.strong_count(&a) == usize(2), "a and b name the SAME value");
 > ```
 >
 > **A second handle is spelled**:
@@ -275,7 +277,7 @@ Yo provides `Rc` (built with `Rc.new`) for heap-allocating value types with auto
 > What this means in practice: sharing is silent, an `Rc` cycle leaks unless
 > broken (Rust's `Box` cannot form one; a `Weak` back edge breaks it, see
 > [Weak: a Handle That Does Not Own](#weak-a-handle-that-does-not-own)), and
-> `ref_count(b)` / `Rc.try_unwrap` are how you ask about uniqueness.
+> `Rc.strong_count(&b)` / `Rc.try_unwrap` are how you ask about uniqueness.
 >
 > `Box` is a different type: the uniquely owned, uncounted cell, like Rust's
 > `Box<T>` ([Box: the Uniquely Owned Cell](#box-the-uniquely-owned-cell)).
@@ -290,13 +292,19 @@ Rc :: (fn(comptime(V) : ?Sized) -> comptime(Type))(
 ```
 
 The constructor is `Rc(T).new(value, (alloc : Option(Allocator)) ?= .None)`. It
-allocates a fresh cell whose count is 1; the count is read with `ref_count(x)`.
+allocates a fresh cell whose count is 1; the count is read with `Rc.strong_count(&h)`.
 `Rc.new(v)` infers `T` from the argument, as `Box.new(v)` and `Arc.new(v)` do;
 write the type, `Rc(T).new(...)`, when the argument does not carry it (an enum
 shorthand such as `.None`, a closure literal). `alloc : .Some(a)` places the cell
 in the allocator `a`; the default, `.None`, places it on the global allocator
 ([EXPLICIT_ALLOCATORS.md](./EXPLICIT_ALLOCATORS.md)). `dyn(Rc.new(v))` builds an `Rc(Dyn(Trait))`
 over a fresh cell ([TRAIT_OBJECTS.md](./TRAIT_OBJECTS.md)).
+
+`Rc(T)` compares, orders, hashes and renders by its payload: it implements
+`Eq`, `Ord`, `Hash`, `Display` and `Debug` when `T` does, so `h1 == h2` on
+two handles is true when their values are equal, never by address, and
+`${h}` prints what `h` holds ([TRAITS.md](./TRAITS.md#dereference), "A
+handle is a value in its own right").
 
 ### Usage Examples
 
@@ -347,7 +355,7 @@ test("Rc reference counting", {
   // All three point to the same Rc
   assert(original.* == 42);
   assert(copy.* == 42); // Shared!
-  assert(ref_count(another) == usize(3));
+  assert(Rc.strong_count(&another) == usize(3));
 
   // RC decrements when variables go out of scope
 });
@@ -384,6 +392,24 @@ A write through an `Rc` (`h.*.n = v`, `h.* = v`, `bump(&mut h.*.n)`,
   other := Rc.clone(log); // a second handle to the same cell
   other.*.replace_with(n => (n + i32(1)));
   assert(log.*.with(n => n) == i32(1), "seen through the first handle");
+  ```
+
+- **`Cell(T)`** (`std/sync/cell`, `T <: Copy`) is the lighter door for a
+  `Copy` value that several handles read and replace, a counter or a flag:
+  `Rc(Cell(T))`. Values go in and out by copy: `new(v)`, `get()`, `set(v)`,
+  `replace(v)` (returns the old value) and `take()` (`T <: Default`, returns
+  the old value). It never lends its value, so it keeps no mark and has no
+  panic path; for a value that must be lent as `&T` or `&mut T`, or that is
+  not `Copy`, use a `RefCell`. A `Cell` is `Send` when `T` is and never
+  `Sync`, so `Arc(Cell(T))` is rejected (use an atomic or an
+  `Arc(Mutex(T))` across threads).
+
+  ```yo
+  { Cell } :: import("std/sync/cell");
+  hits := Rc.new(Cell(i32).new(i32(0)));
+  other := Rc.clone(&hits); // a second handle to the same cell
+  other.*.set(other.*.get() + i32(1));
+  assert(hits.*.get() == i32(1), "seen through the first handle");
   ```
 
 - **`Rc.make_mut(&mut h)`** (`T <: Clone`) is the payload, written: when

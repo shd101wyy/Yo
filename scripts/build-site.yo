@@ -23,7 +23,7 @@ pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
-{ args, cwd } :: import("std/env");
+{ args, current_dir } :: import("std/env");
 { Path } :: import("std/path");
 { read_to_string, write_string, exists, copy } :: import("std/fs/file");
 { metadata } :: import("std/fs/metadata");
@@ -210,7 +210,7 @@ _inject_heading_ids :: (fn(html : String) -> String)({
       lvl := String.from_bytes(lvl_s);
       close := `</h${lvl}>`;
       match(
-        html.index_of(&close, i),
+        html.find(&close, i),
         .Some(end_i) => {
           // Both cut points sit on ASCII markers — boundary-safe.
           content := html.substring(i + usize(4), end_i);
@@ -267,7 +267,7 @@ _rewrite_attr :: (fn(html : String, attr : str, github_blob : String, is_src : b
   n := html.len();
   while(i < n, {
     match(
-      html.index_of(needle.clone(), i),
+      html.find(needle.clone(), i),
       .None => {
         out.push_string(html.substring(i, n));
         i = n;
@@ -275,7 +275,7 @@ _rewrite_attr :: (fn(html : String, attr : str, github_blob : String, is_src : b
       .Some(at) => {
         val_start := (at + needle.len());
         match(
-          html.index_of(String.from("\""), val_start),
+          html.find(String.from("\""), val_start),
           .None => {
             out.push_string(html.substring(i, n));
             i = n;
@@ -534,7 +534,7 @@ _remove_dir_recursive :: (fn(dir : String, ie : IoExn) -> unit)({
     match(
       entries.get_cloned(i),
       .Some(e) => {
-        child := `${dir}/${e.name}`;
+        child := `${dir}/${e.file_name}`;
         match(
           e.file_type,
           .Directory => recur(child, ie),
@@ -558,7 +558,7 @@ _dir_size_kb :: (fn(dir : String, ie : IoExn) -> u64)({
     match(
       entries.get_cloned(i),
       .Some(e) => {
-        child := `${dir}/${e.name}`;
+        child := `${dir}/${e.file_name}`;
         match(
           e.file_type,
           .Directory => {
@@ -568,7 +568,7 @@ _dir_size_kb :: (fn(dir : String, ie : IoExn) -> u64)({
             // Size from metadata — reading CONTENTS died on binary assets
             // (read_to_string validates UTF-8; the tree has PNGs).
             md := ie.io.await(metadata(Path.new(child.clone()), ie.io), ie);
-            total = (total + u64(md.size()));
+            total = (total + u64(md.len()));
           }
         );
       },
@@ -586,7 +586,7 @@ _inject_home_link :: (fn(file : String, home_href : str, ie : IoExn) -> unit)({
     marker := String.from("<div class=\"sidebar-header\">");
     link := `<a href="${home_href}" style="display:block;margin-bottom:8px;font-size:0.85em;color:var(--text-secondary);text-decoration:none;">← Home</a>`;
     match(
-      content.index_of(marker.clone()),
+      content.find(marker.clone()),
       .Some(at) => {
         mut(updated) := String.new();
         updated.push_string(content.substring(usize(0), at + marker.len()));
@@ -613,7 +613,7 @@ main :: (fn(io : Io) -> unit)({
   );
   ie := IoExn(io : io, exn : exn);
   root := match(
-    cwd(),
+    current_dir(),
     .Ok(p) => p.to_string(),
     .Err(e) => {
       exn.throw(dyn(Box.new(`build-site: cannot determine cwd: ${e}`)));
@@ -698,7 +698,7 @@ main :: (fn(io : Io) -> unit)({
   (mut(readme_html) : String) = markdown_to_html(readme_src.clone(), &opts);
   readme_html = _inject_heading_ids(readme_html.clone());
   // The generated-docs link points into the same site.
-  readme_html = readme_html.replace_all(
+  readme_html = readme_html.replace(
     String.from("href=\"https://shd101wyy.github.io/Yo/\""),
     String.from("href=\"std/index.html\"")
   );
@@ -766,8 +766,8 @@ main :: (fn(io : Io) -> unit)({
       match(
         entries.get_cloned(mi),
         .Some(e) => {
-          if(e.name.ends_with(".html"), {
-            _inject_home_link(`${module_dir}/${e.name}`, "../../index.html", ie);
+          if(e.file_name.ends_with(".html"), {
+            _inject_home_link(`${module_dir}/${e.file_name}`, "../../index.html", ie);
           });
         },
         .None => ()

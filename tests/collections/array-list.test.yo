@@ -3,6 +3,7 @@ pragma(Pragma.AllowUnsafe);
 { GlobalAllocator } :: import("std/allocator");
 { ArrayList } :: import("std/collections/array-list");
 { String } :: import("std/string");
+{ Deque } :: import("std/collections/deque");
 // ===== Construction Tests =====
 test("ArrayList.new creates empty list", {
   list := ArrayList(i32).new();
@@ -171,8 +172,7 @@ test("ArrayList.shrink_to_fit reduces capacity to match length", {
   list.push(i32(2));
   list.push(i32(3));
   assert(list.capacity() == usize(20));
-  result := list.shrink_to_fit();
-  assert(result.is_ok());
+  list.shrink_to_fit();
   assert(list.capacity() == usize(3));
   assert(list.len() == usize(3));
 });
@@ -180,7 +180,7 @@ test("ArrayList.shrink_to_fit preserves elements", {
   mut(list) := ArrayList(i32).with_capacity(usize(10));
   list.push(i32(100));
   list.push(i32(200));
-  assert(list.shrink_to_fit().is_ok(), "shrink");
+  list.shrink_to_fit();
   assert(list(usize(0)) == i32(100));
   assert(list(usize(1)) == i32(200));
 });
@@ -191,14 +191,12 @@ test("ArrayList.shrink_to_fit on full capacity does nothing", {
     list.push(i32(i));
   });
   capacity_before := list.capacity();
-  result := list.shrink_to_fit();
-  assert(result.is_ok());
+  list.shrink_to_fit();
   assert(list.capacity() == capacity_before);
 });
 test("ArrayList.shrink_to_fit on empty list", {
   mut(list) := ArrayList(i32).with_capacity(usize(10));
-  result := list.shrink_to_fit();
-  assert(result.is_ok());
+  list.shrink_to_fit();
   assert(list.capacity() == usize(0));
 });
 // ===== Remove / Drain / Iter Tests =====
@@ -296,13 +294,13 @@ test("ArrayList.drain end == length is allowed", {
   assert(drained(usize(0)) == i32(2));
   assert(list.len() == usize(1));
 });
-test("ArrayList.iter yields POINTERS and does not consume the list", {
+test("ArrayList.iter_raw yields POINTERS and does not consume the list", {
   mut(list) := ArrayList(i32).new();
   list.push(i32(1));
   list.push(i32(2));
   list.push(i32(3));
   mut(sum) := i32(0);
-  for(list.iter(), ptr => {
+  for(list.iter_raw(), ptr => {
     sum = (sum + ptr.*);
   });
   assert(sum == i32(6));
@@ -311,12 +309,12 @@ test("ArrayList.iter yields POINTERS and does not consume the list", {
   assert(list(usize(0)) == i32(1));
   assert(list(usize(2)) == i32(3));
 });
-test("ArrayList.iter pointers alias the buffer — writing through one mutates the list", {
+test("ArrayList.iter_raw pointers alias the buffer — writing through one mutates the list", {
   mut(list) := ArrayList(i32).new();
   list.push(i32(1));
   list.push(i32(2));
   list.push(i32(3));
-  for(list.iter(), ptr => {
+  for(list.iter_raw(), ptr => {
     ptr.* = (ptr.* * i32(10));
   });
   assert(list(usize(0)) == i32(10), "first doubled in place");
@@ -334,12 +332,12 @@ test("ArrayList.into_iter still yields VALUES", {
   });
   assert(sum == i32(9));
 });
-test("ArrayList.iter works on a list of RC strings", {
+test("ArrayList.iter_raw works on a list of RC strings", {
   mut(list) := ArrayList(String).new();
   list.push(String.from("a"));
   list.push(String.from("b"));
   mut(count) := usize(0);
-  for(list.iter(), ptr => {
+  for(list.iter_raw(), ptr => {
     assert(ptr.*.len() == usize(1));
     count = (count + usize(1));
   });
@@ -350,12 +348,12 @@ test("ArrayList.iter works on a list of RC strings", {
   assert(list(usize(0)) == String.from("a"));
   assert(list(usize(1)) == String.from("b"));
 });
-test("ArrayList.iter walks backwards through next_back", {
+test("ArrayList.iter_raw walks backwards through next_back", {
   mut(list) := ArrayList(i32).new();
   list.push(i32(1));
   list.push(i32(2));
   list.push(i32(3));
-  mut(it) := list.iter();
+  mut(it) := list.iter_raw();
   assert(it.next_back().unwrap().* == i32(3), "last first");
   assert(it.next().unwrap().* == i32(1), "then the front");
   assert(it.next_back().unwrap().* == i32(2), "then the middle");
@@ -801,8 +799,7 @@ test("ArrayList of String - shrink_to_fit preserves String elements", {
   mut(list) := ArrayList(String).with_capacity(usize(20));
   list.push(String.from("keep1"));
   list.push(String.from("keep2"));
-  result := list.shrink_to_fit();
-  assert(result.is_ok());
+  list.shrink_to_fit();
   assert(list.capacity() == usize(2));
   assert(list(usize(0)) == String.from("keep1"));
   assert(list(usize(1)) == String.from("keep2"));
@@ -1495,7 +1492,7 @@ test("shrink_to_fit on an empty list keeps its explicit allocator", {
     mut(list) := ArrayList(i32).new(alloc : .Some(a));
     list.push(i32(1));
     list.clear();
-    assert(list.shrink_to_fit().is_ok(), "shrink");
+    list.shrink_to_fit();
     assert(list.allocator().is_some(), "still in the explicit allocator");
     list.push(i32(2));
     assert(list.allocator().unwrap().same(a), "growth after the shrink stays in the explicit allocator");
@@ -1901,4 +1898,129 @@ test("sort of composite keys orders by the parts' cmp: Option, Reverse, a derive
   ks.sort();
   assert((ks(usize(0)).b == i32(1)) && (ks(usize(1)).b == i32(2)), "equal floats order by the next field");
   assert(_al_is_nan(ks(usize(2)).a), "the NaN key last");
+});
+test("ArrayList.iter lends each element and leaves the list usable", {
+  mut(list) := ArrayList(String).new();
+  list.push(`a`);
+  list.push(`bb`);
+  (mut(total) : usize) = usize(0);
+  for(list.iter(), s => {
+    total = (total + s.len());
+  });
+  assert((total == usize(3)) && (list.len() == usize(2)), "read through the lend");
+  assert(list.iter().count() == usize(2), "a second walk");
+});
+test("ArrayList.iter_mut writes each element in place", {
+  mut(list) := ArrayList(i32).new();
+  list.push(i32(1));
+  list.push(i32(2));
+  for(list.iter_mut(), x => {
+    x.* = (x.* * i32(10));
+  });
+  assert((list(usize(0)) == i32(10)) && (list(usize(1)) == i32(20)), "written in place");
+});
+// `xs.iter()` lends the list: a write while the iterator lives is E0911.
+comptime_expect_error(
+  _iter_freezes_the_list :: (fn() -> unit)({
+    mut(xs) := ArrayList(i32).new();
+    xs.push(i32(1));
+    it := xs.iter();
+    xs.push(i32(2));
+    _ := it.count();
+  })
+);
+// ===== get_mut / first_mut / last_mut / as_slice / concat (STD_RUST_ALIGNMENT row 9) =====
+test("ArrayList.get_mut writes an element in place", {
+  mut(list) := ArrayList(i32).new();
+  list.push(i32(1));
+  list.push(i32(2));
+  list.push(i32(3));
+  match(
+    list.get_mut(usize(1)),
+    .Some(v) => {
+      v.* = (v.* * i32(10));
+    },
+    .None => {
+      assert(false, "get_mut(1) should find an element");
+    }
+  );
+  assert(list(usize(1)) == i32(20), "the write reached the list");
+  assert((list(usize(0)) == i32(1)) && (list(usize(2)) == i32(3)), "the others are untouched");
+  assert(list.get_mut(usize(3)).is_none(), "out of range is None");
+});
+test("ArrayList.get_mut writes a non-Copy element in place", {
+  mut(list) := ArrayList(String).new();
+  list.push(String.from("a"));
+  match(
+    list.get_mut(usize(0)),
+    .Some(s) => {
+      s.push_str("b");
+    },
+    .None => {
+      assert(false, "get_mut(0) should find an element");
+    }
+  );
+  assert(list(usize(0)) == "ab", "the String grew in the list");
+});
+test("ArrayList.first_mut and last_mut write the ends and are None when empty", {
+  mut(list) := ArrayList(i32).new();
+  assert(list.first_mut().is_none() && list.last_mut().is_none(), "empty");
+  list.push(i32(1));
+  list.push(i32(2));
+  list.push(i32(3));
+  match(
+    list.first_mut(),
+    .Some(v) => {
+      v.* = i32(10);
+    },
+    .None => ()
+  );
+  match(
+    list.last_mut(),
+    .Some(v) => {
+      v.* = i32(30);
+    },
+    .None => ()
+  );
+  assert(list(usize(0)) == i32(10), "first");
+  assert(list(usize(1)) == i32(2), "middle untouched");
+  assert(list(usize(2)) == i32(30), "last");
+});
+test("ArrayList.as_slice lends the elements as a &[T]", {
+  mut(list) := ArrayList(i32).new();
+  list.push(i32(4));
+  list.push(i32(5));
+  view := list.as_slice();
+  assert(view.len() == usize(2), "the view has the list's length");
+  assert(view.contains(&i32(5)), "and its elements");
+  assert(!view.contains(&i32(6)), "and only its elements");
+  mut(empty) := ArrayList(i32).new();
+  assert(empty.as_slice().len() == usize(0), "an empty list has an empty view");
+});
+test("ArrayList(ArrayList(T)).concat joins the lists end to end", {
+  mut(a) := ArrayList(i32).new();
+  a.push(i32(1));
+  a.push(i32(2));
+  mut(b) := ArrayList(i32).new();
+  b.push(i32(3));
+  mut(rows) := ArrayList(ArrayList(i32)).new();
+  rows.push(a);
+  rows.push(ArrayList(i32).new());
+  rows.push(b);
+  flat := rows.concat();
+  assert(flat.len() == usize(3), "three elements");
+  assert((flat(usize(0)) == i32(1)) && (flat(usize(2)) == i32(3)), "in order");
+  assert(rows.len() == usize(3), "the source keeps its lists");
+});
+test("ArrayList.extend takes any IntoIterator of T and moves its elements in", {
+  mut(d) := Deque(i32).new();
+  d.push_back(i32(2));
+  d.push_back(i32(3));
+  mut(a) := ArrayList(i32).new();
+  a.push(i32(1));
+  a.extend(d);
+  assert(a.len() == usize(3), "all three");
+  assert((a(usize(1)) == i32(2)) && (a(usize(2)) == i32(3)), "in the deque's order");
+  a.extend([i32(5), i32(4)]);
+  assert((a.len() == usize(5)) && ((a(usize(3)) == i32(5)) && (a(usize(4)) == i32(4))), "an array's elements, in order");
 });

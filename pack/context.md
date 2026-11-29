@@ -271,9 +271,16 @@ export(main);
   writes in place (the body may not name `xs`), `for(xs, x => ...)` consumes
   `xs`; `for(xs.indices(), i => ...)` walks positions. Maps:
   `for(&m, (k, v) => ...)`.
+- `xs.iter()` / `xs.iter_mut()` lend (Rust's), `xs.into_iter()` consumes;
+  maps add `keys()`, `values()`, `values_mut()` and the consuming
+  `into_keys()` / `into_values()`. A snapshot of the keys is
+  `m.keys().cloned().collect(ArrayList(K))`. Map entries are `Tuple(K, V)`
+  (`kv.0`, `kv.1`).
 - `xs(i)` copies out a `Copy` element; `xs.get(i)` is the checked form
   (`Option`); a non-`Copy` element is cloned with `xs.get_cloned(i)` or
-  borrowed with `r := xs.index(i)`.
+  borrowed with `r := xs.index(i)`. `xs.get_mut(i)`, `first_mut()` and
+  `last_mut()` (also `Deque`, `HashMap`, `BTreeMap`, `OrderedMap`) lend an
+  element as `Option(&mut T)`.
 - Rejected:
 
 ```yo ignore
@@ -357,10 +364,15 @@ export(main);
   and `io.async` bodies).
 - Combinator closures take the item by value, as Rust's: `opt.map(v => …)`,
   `res.map_err(e => …)`, `it.map(x => …)`, `fold((acc, x) => …)`, `for_each`,
-  `any`, `all`, `position`, `filter_map`. `filter` (and `Option.inspect`)
-  lend it (`x : &A`). The `Option`/`Result` combinators consume their
-  receiver; `opt.as_ref().map(v => …)` borrows. `zip` and `enumerate` yield a
-  `Tuple` (`p.0`, `p.1`).
+  `any`, `all`, `position`, `filter_map`, `find_map`, `flat_map`, `reduce`,
+  `is_some_and`, `is_none_or`, `is_ok_and`, `is_err_and`. `filter`,
+  `min_by_key`, `max_by_key`, `partition` (and `Option.inspect`) lend it
+  (`x : &A`). The `Option`/`Result` combinators consume their receiver;
+  `opt.as_ref().map(v => …)` borrows. `zip` and `enumerate` yield a `Tuple`
+  (`p.0`, `p.1`). `step_by`, `flatten` (over `IntoIterator` items, so
+  collections, not iterators), `product` (`One`) and `a.max(b)`/`a.min(b)`
+  (every `Ord`) are Rust's; `Ordering` has `is_lt`/`is_le`/`is_gt`/`is_ge`/
+  `is_eq`/`is_ne`, `reverse`, `then` and `then_with`, and compares with `==`.
 - Only `=>` closures capture, and one cannot fill a bare `fn(...)` slot
   (E0605): take `Impl(Fn(...))`.
 
@@ -368,7 +380,11 @@ export(main);
 
 - `"..."` is a reference to static UTF-8 bytes: a parameter takes
   `s : &str`; a function returning a literal is typed `-> str`. A backtick
-  literal is an owned `String` with `${expr}` interpolation (`Display`).
+  literal is an owned `String` with `${expr}` interpolation (`Display`);
+  `${x:>8}`, `${n:#06x}`, `${f:.2}` take a Rust format spec — checked at
+  compile time against `[[fill]align][+][#][0][width][.precision][kind]`
+  (kind `x` `X` `b` `o`; anything else is `E0931`) — and `${x:?}`
+  (or `${x:>8?}`) writes `Debug`.
   `String` is a value (`mut(s)` to `push_str`, `.clone()` to copy); indices
   are byte offsets.
 - `Option(T)` (`.Some(v)` / `.None`) is absence; `Result(T, E)` is a
@@ -421,13 +437,27 @@ export(main);
   takes two stars, `b.*.*.x`. The payload is read-only (E0919): mutate
   through `RefCell(T)` (`h.*.with`, `h.*.with_mut`), `Rc.make_mut(&mut h)` or
   `Rc.get_mut(&mut h)`.
+- A handle is a value in its own right: std declares `Display`, `Debug`, `Eq`,
+  `Ord` and `Hash` for `Box(T)`, `Rc(T)` and `Arc(T)` over `T : ?Sized`. So
+  `${err}` and `println(&err)` print an `AnyError` (`Box(Dyn(Error, Clone))`),
+  `a == b` on two `Arc` handles compares payloads, a handle sorts, keys a
+  map and `cmp`s by payload, a `derive` over a handle field finds them, and a
+  second impl of one of these for a handle is E0612. (`Display`/`Debug` are
+  declared in `std/fmt/to_string.yo`: a module that calls `h.to_string()`
+  imports `std/fmt`; a template gets that import from the parser.)
 - A cycle of strong handles leaks; put a `Weak` on the back edge
   (`Rc.downgrade(&h)`, `w.upgrade()`).
+- The count is read through the type, for a uniqueness check or a test:
+  `Rc.strong_count(&h)`, `Rc.weak_count(&h)` (`Arc.strong_count`, `Arc.weak_count`);
+  a `Weak` reads both as `w.strong_count()` / `w.weak_count()`. Only `Rc` and `Arc`
+  have a count: a value has none.
 - `Mutex(T)`, `RwLock(T)`, `WaitGroup`, the `Atomic*` types and the other
   `std/sync` types are move-only values. Share one across threads as
   `Arc(Mutex(T))`: give each thread its own `Arc.clone(&a)`, captured by
   value; `a.*` names the `Mutex` (`a.*.with_lock(v => ...)`). `RefCell` is
-  single-threaded.
+  single-threaded. A `Copy` value several handles read and replace (a counter,
+  a flag) is a `Cell(T)` (`std/sync/cell`): `get`, `set`, `replace`, `take`; it
+  lends nothing, so it has no mark and no panic.
 - `Dyn(Trait)` lives behind `Box`, `Rc` or `&`: `dyn(Box.new(v))`.
 
 ```yo
@@ -598,7 +628,8 @@ name that does not resolve (E0401) gets a help line naming the Yo spelling.
 | `PartialEq`/`Eq`, `PartialOrd`/`Ord` | `Eq(T)`, `Ord(T)` |
 | `Not` | `LogicalNot`/`BitNot` |
 | `collect::<Vec<_>>()`, `parse::<i32>()`, `into()` | `it.collect(ArrayList(i32))`, `s.parse(i32)`, `x.into(i64)`: the type is an argument |
-| `m.lock()`, `c.borrow_mut()`, `Cell` | `m.with_lock(v => ..)`, `c.with_mut(v => ..)` on `RefCell`; no guards |
+| `m.lock()`, `c.borrow_mut()` | `m.with_lock(v => ..)`, `c.with_mut(v => ..)` on `RefCell`; no guards |
+| `Cell<T>` | `Cell(T)` (`std/sync/cell`), `T <: Copy`: `c.get()`, `c.set(v)` |
 | `thread::spawn`, `JoinHandle<T>` | `Thread(T).spawn((io : Io) => ..)`, `t.join()` |
 | `io::Result<T>` | `exn : Exception` and `io : Io`, `-> Impl(Future(T, IoExn))` |
 | `sync::Weak`, `atomic::Ordering` | `ArcWeak`, `MemoryOrder` |

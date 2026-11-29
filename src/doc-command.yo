@@ -15,7 +15,7 @@
 { metadata } :: import("std/fs/metadata");
 { read_dir, create_dir_all } :: import("std/fs/dir");
 { Command } :: import("std/process");
-{ cwd } :: import("std/env");
+{ current_dir } :: import("std/env");
 { Instant } :: import("std/time/instant");
 { tokenize } :: import("./lexer.yo");
 { TypeValue, SharedList, no_types, no_labels } :: import("./types/definitions.yo");
@@ -63,7 +63,7 @@ _resolve_path :: (fn(p : &String, exn : Exception) -> String)({
     return(path.normalize().to_string());
   });
   base := match(
-    cwd(),
+    current_dir(),
     .Ok(c) => c,
     .Err(e) => exn.throw(dyn(Box.new(`doc: cannot determine cwd: ${e.to_string()}`)))
   );
@@ -150,20 +150,20 @@ _collect_yo_files :: (
       .None => (),
       .Some(entry) => {
         skip := cond(
-          entry.name.starts_with(String.from(".")) => true,
-          (entry.name == "node_modules") => true,
-          (entry.name == "yo-out") => true,
-          (entry.name == "out") => true,
-          (entry.name == "tmp") => true,
+          entry.file_name.starts_with(String.from(".")) => true,
+          (entry.file_name == "node_modules") => true,
+          (entry.file_name == "yo-out") => true,
+          (entry.file_name == "out") => true,
+          (entry.file_name == "tmp") => true,
           true => false
         );
         if(!skip, {
-          full := Path.new(dir.clone()).join(Path.new(entry.name.clone())).to_string();
+          full := Path.new(dir.clone()).join(Path.new(entry.file_name.clone())).to_string();
           match(
             entry.file_type,
             .Directory => recur(&full, files, io, exn),
             .File => {
-              if(entry.name.ends_with(String.from(".yo")) && !entry.name.ends_with(String.from(".test.yo")), {
+              if(entry.file_name.ends_with(String.from(".yo")) && !entry.file_name.ends_with(String.from(".test.yo")), {
                 files.push(full);
               });
             },
@@ -217,7 +217,7 @@ _scan_quoted_value_after :: (fn(content : &String, marker : &String, connector :
   (done : bool) = false;
   while(!done, {
     idx := match(
-      content.index_of(marker, search_from),
+      content.find(marker, search_from),
       .Some(x) => x,
       .None => {
         done = true;
@@ -257,7 +257,7 @@ _scan_quoted_value_after :: (fn(content : &String, marker : &String, connector :
       if((j < content.len()) && (content.byte_at(j) == u8(34)), {
         j = (j + usize(1));
         end := match(
-          content.index_of(`"`, j),
+          content.find(`"`, j),
           .Some(e) => e,
           .None => {
             done = true;
@@ -545,7 +545,7 @@ run_doc :: (
     );
     exn.throw(
       dyn(
-        Box.new(`doc: ${degraded.len().to_string()} of ${modules.len().to_string()} module(s) failed to evaluate and would be documented from tokens only (no signatures, members untyped): ${String.from(", ").join(&names)}${more}. Pass --allow-token-only to accept token-only docs, or evaluate against the std tree these sources belong to (--std-path <dir>).`)
+        Box.new(`doc: ${degraded.len().to_string()} of ${modules.len().to_string()} module(s) failed to evaluate and would be documented from tokens only (no signatures, members untyped): ${names.join(String.from(", "))}${more}. Pass --allow-token-only to accept token-only docs, or evaluate against the std tree these sources belong to (--std-path <dir>).`)
       )
     );
   });

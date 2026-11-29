@@ -27,11 +27,11 @@ s := String.from("aé中𝄞");
 s.len(); // usize(10) —— 字节数，O(1)
 s.chars().count(); // usize(4)  —— rune 数量，O(n)
 s.substring(usize(3), usize(6)); // "中" —— 字节区间 [3, 6)
-s.index_of(String.from("中")); // .Some(usize(3)) —— 字节偏移，
+s.find(String.from("中")); // .Some(usize(3)) —— 字节偏移，
 //   可直接回喂给 substring
 ```
 
-`index_of`、`last_index_of`、`s(a..b)` / `s(a..=b)` 区间语法糖，以及
+`find`、`rfind`、`s(a..b)` / `s(a..=b)` 区间语法糖，以及
 `contains` / `starts_with` / `ends_with` 的可选位置参数，全部使用同一单位。
 `Pattern` trait 的各个方法也是。
 
@@ -66,7 +66,7 @@ s.substring(usize(0), usize(99)); // "aé中𝄞" —— 越界钳制
 
 ## 搜索方法从不 panic —— 但有一个被钉住的例外
 
-`index_of` / `last_index_of` / `contains` / `starts_with` / `ends_with` 有意
+`find` / `rfind` / `contains` / `starts_with` / `ends_with` 有意
 不对位置参数做边界检查：UTF-8 是自同步编码，合法 UTF-8 的 needle 不可能从
 续延字节处开始匹配。落在 rune 中间的 `from_index` / `position` 无法凭空制造
 命中，只会得到 `false` / `.None`。对非空 needle，这些方法返回的每个索引都是
@@ -74,10 +74,10 @@ rune 边界。
 
 **空 needle 是例外，其行为已被钉住：**
 
-- `index_of("", i)` **原样返回 `.Some(i)`，不做任何校验** —— 包括落在 rune
+- `find("", i)` **原样返回 `.Some(i)`，不做任何校验** —— 包括落在 rune
   内部的 `i` 和超过 `len()` 的 `i`。（JavaScript 的 `indexOf("")` 会钳制到
   长度；这里不钳制。）
-- `last_index_of("", i)` 无视 `i`，一律返回 `len()`（Rust `rfind("")` 的
+- `rfind("", i)` 无视 `i`，一律返回 `len()`（Rust `rfind("")` 的
   形状），因此这是结果可能超过调用者所给上限的唯一情形。
 
 超出末尾的偏移在下游是无害的，因为 `substring` 会钳制；但 rune 中间的偏移会
@@ -156,7 +156,7 @@ export(main);
 
 ## 副本、克隆与字节列表
 
-每个修改方法（`push_str`、`push_string`、`push_byte`、`push_rune`、`reserve`、
+每个修改方法（`push_str`、`push_string`、`push_byte`、`push`、`reserve`、
 `clear`、`truncate`、`insert_str`、`insert`、`remove`、`pop`）都接受
 `self : &mut Self` 并就地写入。`String` 独占自己的字节：它是一个值
 （`newtype(_bytes : ArrayList(u8))`），从不共享。`t := s` 会**移动**字符串，之后再使用
@@ -195,7 +195,7 @@ std 中暴露值内部所存字符串的 getter 返回它的借用（投影，`-
 `to_cstr_checked()`。C 在第一个 NUL 处结束字符串，所以 `"/tmp/a\0/etc"`
 否则会作用于 `/tmp/a`。std 的文件系统、网络、环境变量和进程 API 都这样做：这样的
 路径或名字会抛出 `IoError.InvalidInput`（`exists`、`is_file`、`is_dir` 返回
-`false`，`env.get` 返回 `.None`），永远不会落到前缀上。
+`false`，`env.var` 返回 `Err(VarError.NotPresent)`），永远不会落到前缀上。
 
 ## 编译期字符串共享同一基准
 
@@ -222,7 +222,7 @@ comptime_assert(s(3 .. 6) == "中"); // 字节区间
 ## 实用规则
 
 - 字节循环用 `len()` 做上界、用 `byte_at(i)` 读取 —— 两个基准现在天然一致。
-- `index_of` 返回什么就直接喂回 `substring`（空 needle 除外 —— 见上文）。
+- `find` 返回什么就直接喂回 `substring`（空 needle 除外 —— 见上文）。
 - 永远不要在字节上做"索引 + 1 个 rune"这类算术；用 `char_indices()` 或
   `ceil_char_boundary`。
 - 想表达"有多少个字符"时，写 `s.chars().count()`；想表达"缓冲区多大"时，写
@@ -240,7 +240,7 @@ s3 := (*u8)("Hi"); // 或使用指针类型转换获取 C 字符串指针。
 ## String（可增长字符串）
 
 堆分配的可增长 UTF-8 字符串，与 Rust 的 `String` 形态一致。它**不是**不可变的：
-`push_str`、`push_string`、`push_byte`、`push_rune`、`reserve`、`clear`、
+`push_str`、`push_string`、`push_byte`、`push`、`reserve`、`clear`、
 `truncate`、`insert_str`、`insert`、`remove` 和 `pop` 接受 `self : &mut Self`
 并就地修改；而 `+` 之类的运算符仍然产生新字符串。
 
@@ -367,12 +367,19 @@ impl(
 
 `Debug` 是与之并列的结构化通道：`derive(T, Debug)` 通过 `debug_fmt` 写出 `T(field1, field2)`，`debug_string()` 返回这段文本。
 
+句柄以它的载荷渲染：`Box(T)`、`Rc(T)` 和 `Arc(T)` 在 `T : ?Sized` 之上实现 `Display` 和 `Debug`，所以 `${err}` 和 `println(&err)` 打印 `err : Box(Dyn(Error, Clone))` 的消息，`${b:?}` 写出 `b` 所持有值的结构化表示，`where(T <: Display)` 函数也可以接受句柄（[TRAITS.md](./TRAITS.md#dereference)）。
+
+```yo
+r := Rc.new(String.from("yo"));
+`r = ${r}`; // "r = yo"
+```
+
 #### 格式说明符 —— `${value:spec}`
 
 插值可以在冒号后带一个格式说明符，语法与 Rust、Python 一致（不支持动态宽度与精度）：
 
 ```text
-spec  := [[fill]align][+][#][0][width][.precision][kind]
+spec  := [[fill]align][+][#][0][width][.precision][kind][?]
 align := "<" | ">" | "^"
 kind  := "x" | "X" | "b" | "o"
 ```
@@ -395,13 +402,18 @@ pi := f64(3.14159);
 宽度以**字符**计。数字补零时，零位于符号或进制前缀与数字之间——`${i32(-(42)):08}`
 得到 `-0000042`，而非 `000-0042`。
 
-数字支持全部部分：符号、进制与补零，以及宽度、填充、对齐与截断。文本、`bool`、`Option`、`Result`、`ArrayList` 以及其他实现了 `Display` 的 std 类型通过 `Format` 的默认成员支持宽度、填充、对齐与截断。由于没有一揽子 impl（见上文“一致性”），自定义类型用一行代码接入：
+数字会读取说明符：符号、进制与补零，以及宽度、填充与对齐。其他所有 `Display` 值（文本、`bool`、`Option`、`Result`、`ArrayList`、自定义类型）照常写出，再按说明符补齐与截断，因此自定义类型只需实现 `Display`：
 
 ```yo
 impl(Point, Display(fmt : ((self, f) -> f.write(&`(${self.x}, ${self.y})`))));
-impl(Point, Format());
 `[${Point(x : i32(1), y : i32(2)):>8}]` // "[  (1, 2)]"
 ```
+
+`fmt` 也可以用 `f.spec()` 自行读取说明符，并用 `f.pad(s)`（先截断，再按宽度补齐，默认左对齐）或 `f.pad_numeric(sign, prefix, digits)`（默认右对齐；`0` 在前缀与数字之间补零）在其下写出。两者都会消耗说明符，因此它不会再作用于整体。`x.fmt(f)` 把当前说明符传给 `x`；`f.write(&x)` 在空说明符下写出 `x`。
+
+`${x:?}` 写出 `x` 的 `Debug` 表示，`?` 之前的说明符作用于它（`${p:>20?}`）。运行时计算出的说明符直接通过 formatter 使用：`fr := f.spec_begin(spec); x.fmt(&mut f); f.spec_end(fr);`。
+
+字面量说明符在编译期检查：不是上面文法的一个完整实例的说明符是错误（`E0931`），报错位置就在说明符处，并指出第一个不符合的字符以及那里期望的内容。运行时计算出的说明符不做检查——`spec_begin` 把它交给 `FormatSpec.parse`，后者保持完全，因此计算出的说明符中的笔误会降级而不是中止。
 
 说明符与表达式之间以冒号分隔，且**冒号前不能有空格**。带空格的冒号不会被拆分，因此插值中
 普通的冒号对保持原义；位于调用参数或字符串字面量内部的冒号——如 `${parts.join(":")}`

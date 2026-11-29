@@ -11,7 +11,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { Path } :: import("std/path");
-{ cwd, env } :: import("std/env");
+{ current_dir, env } :: import("std/env");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
@@ -540,7 +540,7 @@ stable_id_module_path :: (fn(id : &String) -> Option(String))(
         match(segs.get_cloned(si), .Some(s) => head.push(s), .None => ());
         si = (si + usize(1));
       });
-      Option(String).Some(String.from(":").join(&head))
+      Option(String).Some(head.join(String.from(":")))
     },
     .None => Option(String).None
   )
@@ -1017,7 +1017,7 @@ export(str_lit_unquote_bytes);
 // Debug knobs (`YO_DEBUG_*`), read from the environment ONCE per name.
 // ---------------------------------------------------------------------------
 // The evaluator's hot paths (`synthesize`, identifier evaluation, parameter
-// matching) each guarded a probe with `env.get(\`YO_DEBUG_...\`)` — a `getenv`
+// matching) each guarded a probe with `env.var(\`YO_DEBUG_...\`)` — a `getenv`
 // per CALL, i.e. a locked linear scan of `environ` — and `__findenv_locked`
 // was 4.4% of `check src/main.yo`'s self time
 // (issues/fixed/check-self-time-is-two-linear-scans-was-self-bound-and-lookup-enum-cfid.md).
@@ -1030,7 +1030,7 @@ debug_knob :: (fn(name : &String) -> Option(String))(
     g_debug_knobs.with({ name : &name.* }(m) => m.get_cloned(name)),
     .Some(cached) => cached,
     .None => {
-      fresh := env.get(name);
+      fresh := env.var(name).ok();
       // Owned captures (`with_mut`'s callback is a sink parameter).
       name_key := name.clone();
       fresh_val := fresh.clone();
@@ -1336,7 +1336,7 @@ _parse_prefixed_int :: (fn(bytes : &String, start : usize, base : i64) -> Option
 /// beyond it (no integer type can hold that, and every caller treats `.None`
 /// as "not representable").
 parse_raw_int :: (fn(raw : &String) -> Option(i64))({
-  stripped := raw.replace_all(`_`, ``);
+  stripped := raw.replace(`_`, ``);
   cond(
     (stripped.starts_with(`0x`) || stripped.starts_with(`0X`)) =>
       _parse_prefixed_int(&stripped, usize(2), i64(16)),
@@ -1398,7 +1398,7 @@ export(
 canonical_module_path :: (fn(p : &String) -> String)({
   stripped := p.replace(String.from("file://"), String.new());
   abs := if(Path.new(stripped.clone()).is_absolute(), stripped, {
-    cwd_str := match(cwd(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
+    cwd_str := match(current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
     Path.new(&cwd_str).join(Path.new(&stripped)).to_string()
   });
   Path.new(&abs).normalize().to_string()
@@ -1416,7 +1416,7 @@ canonical_module_path :: (fn(p : &String) -> String)({
 /// See `issues/fixed/verify-report-fn-id-carries-file-scheme-absolute-path.md`.
 display_module_path :: (fn(p : &String) -> String)({
   canon := canonical_module_path(p);
-  cwd_str := match(cwd(), .Ok(c) => c.to_string(), .Err(_) => String.new());
+  cwd_str := match(current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.new());
   if(cwd_str.len() == usize(0), {
     return(canon);
   });

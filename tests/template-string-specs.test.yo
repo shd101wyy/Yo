@@ -2,13 +2,15 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 // D3.10 Stage 2 — the `${expr:spec}` template-string sugar
-// (plans/archive/STD_API_AUDIT.md). A spec'd interpolation lowers to
-// `expr.format("<spec>")` instead of `expr.to_string()`; the spec is peeled off
-// the right end of the interpolation text by a backward walk over a closed
-// character set that excludes `)`, `]`, `}`, quotes, comma and whitespace.
+// (plans/archive/STD_API_AUDIT.md). A spec'd interpolation is written between
+// `f.spec_begin("<spec>")` and `f.spec_end(..)` on the template's formatter;
+// the spec is peeled off the right end of the interpolation text by a backward
+// walk over a closed character set that excludes `)`, `]`, `}`, quotes, comma
+// and whitespace.
 //
 // NOTE this file deliberately does NOT import std/fmt — the parser's auto-import
-// is what has to supply `format`, and that is half of what is under test.
+// is what has to supply the formatter's impls, and that is half of what is
+// under test.
 test("width, alignment and fill through the sugar", {
   name := String.from("ada");
   assert(`[${name:>8}]` == `[     ada]`, "right align");
@@ -29,10 +31,7 @@ test("float precision through the sugar", {
   assert(`${pi:>8.3}` == `   3.142`, "width applies after precision");
 });
 test("spec'd and unspec'd interpolations coexist in one template", {
-  // The auto-import is gated on whether ANY spec appeared, so a file with a
-  // spec imports std/fmt/format rather than std/fmt/to_string. Plain
-  // `.to_string()` interpolations must keep working in that file: the import is
-  // evaluated for its impl registrations, and format.yo imports to_string.
+  // A spec'd part and a plain part are written into one formatter.
   who := String.from("ada");
   n := i32(7);
   big := i32(255);
@@ -68,8 +67,8 @@ test("a template nested inside an interpolation", {
   names.push(String.from("a"));
   names.push(String.from("b"));
   // The shape that found it: a separator written inline as a template.
-  assert(` <- ${`, `.join(&names)}` == ` <- a, b`, "join with an inline separator");
-  // A spec inside the nested template still selects the format import.
+  assert(` <- ${names.join(`, `)}` == ` <- a, b`, "join with an inline separator");
+  // A spec inside the nested template is written into the inner formatter.
   n := i32(7);
   assert(`[${`${n:>3}`}]` == `[  7]`, "spec inside a nested template");
 });
@@ -141,4 +140,27 @@ test("a backslash before an interpolation keeps both", {
   assert(`\\ ${n}` == "\\ 7", "a backslash, a space, the interpolation");
   assert(`\q${n}` == "\\q7", "an unknown escape keeps its backslash");
   assert(`a\\b` == "a\\b", "a backslash with no interpolation");
+});
+test("${x:?} writes the Debug render", {
+  n := i32(5);
+  assert(`${n:?}` == `5`, "a primitive");
+  assert(`[${n:>3?}]` == `[  5]`, "a width before the ?");
+  assert(`${String.from("ab"):?}|${true:?}` == `ab|true`, "two Debug parts");
+});
+// A template's literal spec is CHECKED at compile time against the grammar
+// `[[fill]align][+][#][0][width][.precision][kind]` (kind one of x, X, b, o;
+// E0931 otherwise). The reject half cannot appear in a `.test.yo` source —
+// a malformed spec would fail to PARSE this very file, so
+// `comptime_expect_error` (which needs its argument to parse) cannot carry
+// it: it lives in tests/internal/parser.test.yo (source strings) and in the
+// template-spec-e0931 cli-case (the rendered diagnostic). What this file
+// pins is the accept half: every form the grammar admits renders, including
+// the ones nothing else in the tree spells.
+test("every grammar-admitted spec form a template can spell renders", {
+  n := i32(255);
+  assert(`${n:#}` == `255`, "the alternate flag alone");
+  assert(`${n:0}` == `255`, "the zero flag alone");
+  assert(`${n:+x}` == `+ff`, "sign and kind");
+  assert(`${n:<>8}` == `<<<<<255`, "fill `<` with align `>`");
+  assert(`${n:*<+#08.3x}` == `+0xff***`, "every stage in grammar order");
 });

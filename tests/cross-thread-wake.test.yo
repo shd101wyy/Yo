@@ -27,7 +27,7 @@
 //! be: it belongs to the loop that created it.
 { assert } :: import("std/assert");
 { Park, yield_now } :: import("std/async/waker");
-{ Thread, get_thread_id, spawn_blocking } :: import("std/thread");
+{ Thread, thread_id, spawn_blocking } :: import("std/thread");
 { AtomicI32, AtomicUsize, MemoryOrder } :: import("std/sync/atomic");
 { Duration } :: import("std/time/duration");
 { sleep_blocking } :: import("std/time/sleep");
@@ -36,11 +36,11 @@ test("a waker fired from another OS thread resumes its task on the owning loop",
   w := p.waker();
   stamped := Arc.new(AtomicI32.new(i32(0)));
   resumed_on := Arc.new(AtomicUsize.new(usize(0)));
-  main_tid := get_thread_id();
+  main_tid := thread_id();
   h := io.spawn(
     io.async({ p, resumed_on : Arc.clone(resumed_on), stamped : Arc.clone(stamped) }(io : Io) => {
       io.await(p.wait(io), io);
-      resumed_on.*.store(get_thread_id(), MemoryOrder.Release);
+      resumed_on.*.store(thread_id(), MemoryOrder.Release);
       _a := stamped.*.fetch_add(i32(100), MemoryOrder.AcqRel);
       i32(0)
     }),
@@ -69,12 +69,12 @@ test("two parks woken from two different threads", {
   w1 := p1.waker();
   w2 := p2.waker();
   order := Arc.new(AtomicI32.new(i32(0)));
-  main_tid := get_thread_id();
+  main_tid := thread_id();
   both_on_main := Arc.new(AtomicI32.new(i32(0)));
   h1 := io.spawn(
     io.async({ p1, main_tid, both_on_main : Arc.clone(both_on_main), order : Arc.clone(order) }(io : Io) => {
       io.await(p1.wait(io), io);
-      if(get_thread_id() == main_tid, {
+      if(thread_id() == main_tid, {
         _x := both_on_main.*.fetch_add(i32(1), MemoryOrder.AcqRel);
       });
       _a := order.*.fetch_add(i32(1), MemoryOrder.AcqRel);
@@ -85,7 +85,7 @@ test("two parks woken from two different threads", {
   h2 := io.spawn(
     io.async({ p2, main_tid, both_on_main : Arc.clone(both_on_main), order : Arc.clone(order) }(io : Io) => {
       io.await(p2.wait(io), io);
-      if(get_thread_id() == main_tid, {
+      if(thread_id() == main_tid, {
         _y := both_on_main.*.fetch_add(i32(1), MemoryOrder.AcqRel);
       });
       _b := order.*.fetch_add(i32(10), MemoryOrder.AcqRel);

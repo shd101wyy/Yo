@@ -108,10 +108,14 @@ TemplateString ::= '`' TemplateChar* '`'
 ;;   \`（字面反引号）   \$（字面美元符 —— 抑制插值）
 ;; Interpolation ::= '${' Expression '}'
 ;;                | '${' Expression ':' FormatSpec '}'
-;; FormatSpec    ::= 一个或多个 [0-9A-Za-z] 或 . < > ^ + - # * _ = ~
+;; FormatSpec    ::= 一个或多个 [0-9A-Za-z] 或 . < > ^ + - # * _ = ~ ?
 ;; （不含空格、括号或引号 —— 这样 spec 回溯永远不会越出插值）。
-;; `${expr:spec}` 调用 `.format("<spec>")` 而不是 `.to_string()`；含 spec
-;; 的模板自动导入 `std/fmt/format` 而不是 `std/fmt`。
+;; `${expr:spec}` 在模板 formatter 的 `spec_begin("<spec>")` 与 `spec_end`
+;; 之间用 `fmt` 写入 `expr`；以 `?` 结尾的 spec 用 `debug_fmt` 写入，
+;; 并使用 `?` 之前的 spec。
+;; 剥离出的 spec 还必须是格式文法
+;; [[fill]align][+][#][0][width][.precision][kind]（align 为 < > ^，kind 为
+;; x X b o）的一个完整实例：它在编译期检查，不符合的 spec 是 E0931。
 
 CharLiteral ::= "'" (CharChar | EscapeSequence) "'"
 ;; 内容必须恰好是一个字符（或反斜杠加一个字符）：'ab' 是词法错误。

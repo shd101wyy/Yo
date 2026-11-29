@@ -186,7 +186,7 @@ guards it; `plans/archive/FMT_PAREN_ELISION.md`). Write the bare forms directly.
   `panic`, `assert`, `exists`, `imm` and `type` are ordinary identifiers. `Origin` is a reserved type name like `Type`.
 - `___` (discard) cannot be bound twice in one scope (no shadowing). Prefer the bare call `foo();` when
   the result is unused. Keep a discard binding only where it is load-bearing: drop/borrow fixtures that
-  count `ref_count(...)` or test the discard's scope-end drop, and compile-error fixtures whose diagnostic
+  count handles (`Rc.strong_count(&h)`) or test the discard's scope-end drop, and compile-error fixtures whose diagnostic
   fires only on the value-evaluation path a binding forces.
 
 ## Functions
@@ -403,7 +403,7 @@ Tagged :: (fn(comptime(T) : Type) -> comptime(Type))(
 - Trait declarations follow the dominant impl: a method that writes its receiver (`Hasher.write*`,
   `Iterator.next`, `Index`/`IndexMut`, `ComptimeIndex`, `log.Sink.write_line`) takes `self : &mut Self`; one
   that only reads it takes `self : &Self`, as in Rust: `Clone.clone`, `Display.fmt`, `Hash.hash`,
-  `Hasher.finish`, `Debug.debug_fmt`, `Format.format`, `ToJson.to_json`, `Error.source`, `Reader`,
+  `Hasher.finish`, `Debug.debug_fmt`, `ToJson.to_json`, `Error.source`, `Reader`,
   `Writer`.
 - `YO_AUDIT_INOUT_BORROW=1 yo check <path>` lists writes through a borrowed copy.
 
@@ -521,7 +521,7 @@ main :: (fn() -> unit)({
   `-> &(T, keep)` spelling). A body yielding a place from a parameter the origin does not name is E0923
   (from a local or by-value parameter E0912); an impl's result origin must lie within its trait method's
   (E0923); a `Dyn` call uses the trait's origin. A reference-returning method with a callback slot spells
-  its origin (`OnceCell.get_or_init : (fn(self : &Self, f : &mut Impl(FnMut() -> T)) -> &(T, self))`).
+  its origin (`OnceLock.get_or_init : (fn(self : &Self, f : &mut Impl(FnMut() -> T)) -> &(T, self))`).
 - `Fn(s : &T) -> &U` is a closure trait returning a reference (origin per call, never spelled; `-> &(U, o)`
   there is an error): filled by a named projection or a closure yielding `&place` from its own parameters
   (a captured place is E0923). A projection is callable through a `fn(...) -> &T` value, an
@@ -626,7 +626,7 @@ main :: (fn() -> unit)({
   `match(&self.next, .Some(b) => …)` binding) reads `x.*.*.value`; the idiomatic forms are the `Box(n)`
   pattern (`.Some(Box(n)) => n.total()`) and `x.as_ref().value`.
 - **`b.x` with `.` alone is E0623** (`E_MEMBER_BEHIND_DEREF`): its help spells the full chain and its
-  `yo fix` repair inserts the stars. `r(i)` on a handle is E0606 naming `r.*(i)`; `for(&r, …)` over a handle
+  `yo fix` repair inserts the stars. A handle's own value traits stay on `.`: `${h}`, `h.to_string()`, `h == h2`, `h.cmp(&h2)` and `h.hash(hasher)` are the handle's declared impls (by payload), never E0623. `r(i)` on a handle is E0606 naming `r.*(i)`; `for(&r, …)` over a handle
   is E0623 naming `for(&r.*, …)`. Operators and parameters never dereference (`r.* + 1`, `takes(&r.*)`). In
   a safe file a write through an `Arc` is still rejected (`a.*.n = v`, a `&mut self` method).
 - **Writes through an `Rc` payload are E0919** (decision 46): `h.*.push(x)`, `h.*(i).f = v`,
@@ -764,10 +764,11 @@ for(chain.map(f), y => println(&y)); // an iterator chain as the source
 ```
 
 - **Value form `for(coll, x => …)`**: `coll.into_iter()` (`self : Self`), so it CONSUMES `coll` (a later use
-  is E0901: use the read walk or `coll.clone()`). `chars`/`bytes`/`char_indices`/`lines`/`keys`/`values`/
-  `chunks`/`windows` consume their receiver too. `iter()` yields raw pointers (unsafe-capable code only).
+  is E0901: use the read walk or `coll.clone()`). `chars`/`bytes`/`char_indices`/`lines`/`into_keys`/`into_values`/
+  `chunks`/`windows` consume their receiver too. `iter()`/`iter_mut()` (`keys()`/`values()`/`values_mut()` on a map)
+  lend, like the read and write walks; `iter_raw()` yields raw pointers (unsafe-capable code only).
 - **Borrowed form `for(&mut coll, x => …)`** (decision 39): the value form over `(&mut coll).into_iter()`,
-  whose cursor (`ArrayListCursorMut(T, p)`, …) holds the `&mut(C, p)` lend; `x` is a `&mut(T, p)` item
+  whose cursor (`ArrayListIterMut(T, p)`, …) holds the `&mut(C, p)` lend; `x` is a `&mut(T, p)` item
   (`x.* = …`; struct fields write in place). The hidden iterator carries the `for` position
   (`for_desugar_site_of`), so the body may NOT name `coll` at all (E0911, Rust's `iter_mut` rule). `x` is
   second-class (`return(x)` is E0912; `v := x.*`). To read or grow a list while walking it, walk positions:
@@ -924,13 +925,13 @@ slot, is E0913. A closure literal takes the trait of its slot.
 - An `FnMut` closure (and `Dyn(FnMut(...))`) is move-only. A `Sync` slot (`Impl(Fn(...), Sync)`) rejects a
   closure that writes a `&mut` capture or its state.
 - Every std non-escaping callback takes `&mut Impl(FnMut(...))` (the `Option`/`Result` combinators,
-  `for_each`, `fold`, `RefCell.with`, `with_lock` bodies, `Once.call`, the `*_lazy` loggers): a closure that
+  `for_each`, `fold`, `RefCell.with`, `with_lock` bodies, `Once.call_once`, the `*_lazy` loggers): a closure that
   holds a reference cannot be moved into a by-value slot (E0909, even `Impl(FnOnce(...))`). `Fn` remains only
   where the callback is shared, stored, or called from another thread (`thread.spawn_blocking`'s `sink(cb)`,
   the http `handler`).
 - Combinator closures take the item by value, as Rust's (`opt.map(v => …)`, `it.map(x => …)`,
-  `fold((acc, x) => …)`, `for_each`, `any`, `all`, `position`, `filter_map`); `filter`, `find`,
-  `take_while`, `skip_while` and `Option.inspect` lend it (`&A`).
+  `fold((acc, x) => …)`, `for_each`, `any`, `all`, `position`, `filter_map`, `find_map`, `flat_map`, `reduce`);
+  `filter`, `find`, `take_while`, `skip_while`, `min_by_key`, `max_by_key`, `partition` and `Option.inspect` lend it (`&A`).
 
 ### Function-pointer slots
 
@@ -1136,7 +1137,7 @@ forced on the first lookup that would miss.
   (exactly four hex digits) and `\u{...}` (one to six, max 10FFFF, no surrogates) in both, a high+low
   `\uXXXX` pair combines (shared `scan_unicode_escape`, `src/utils.yo`; a malformed `\u` is a lex error).
   An unknown escape is silently literal; `\xNN` does not exist. Write a control byte with `push_byte`.
-- **Indexing is BYTE-based**: `len()` is the byte count (O(1)); `at`, `substring`, `s(a..b)`, `index_of` and
+- **Indexing is BYTE-based**: `len()` is the byte count (O(1)); `at`, `substring`, `s(a..b)`, `find` and
   every positional argument are byte offsets, at compile time and run time. `substring` panics inside a rune
   (`try_substring` does not); rune work goes through `chars()` / `char_indices()`, the rune count is
   `s.chars().count()` (`docs/en-US/STRINGS.md`).

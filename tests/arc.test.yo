@@ -132,7 +132,7 @@ test("arc alloc : .Some(a) places the cell in a, and the default does not", {
   {
     a := Arc.new(i32(5), alloc : .Some(heap));
     assert(counts.live == usize(1), `the cell is in the allocator: ${counts.live}`);
-    assert(ref_count(a) == usize(1), "ref_count never reports the allocator tag");
+    assert(Arc.strong_count(&a) == usize(1), "the count never reports the allocator tag");
     g := Arc.new(i32(6));
     assert(counts.live == usize(1), "a default arc is on the global allocator");
     assert((a.* + g.*) == i32(11), "the payloads");
@@ -232,7 +232,7 @@ test("Arc.make_mut clones a shared payload and writes a unique one in place", {
   Arc.make_mut(&mut b).a = i32(10);
   assert(a.*.a == i32(1), "the other handle does not see the write");
   assert(b.*.a == i32(10), "the write landed in b's own cell");
-  assert((ref_count(a) == 1) && (ref_count(b) == 1), "two cells, one handle each");
+  assert((Arc.strong_count(&a) == 1) && (Arc.strong_count(&b) == 1), "two cells, one handle each");
   Arc.make_mut(&mut a).b = i32(20);
   assert((a.*.b == i32(20)) && (b.*.b == i32(2)), "a was unique: written in place");
 });
@@ -246,7 +246,7 @@ test("Arc.get_mut on the only handle writes the payload in place", {
     .None => assert(false, "the only handle is unique")
   );
   assert(h.*.a == i32(10), "the write landed");
-  assert(ref_count(h) == 1, "no clone: still one handle");
+  assert(Arc.strong_count(&h) == 1, "no clone: still one handle");
 });
 test("Arc.get_mut is None while another handle or an ArcWeak shares the cell", {
   a := Arc.new(i32(5));
@@ -320,7 +320,7 @@ test("ArcWeak.upgrade on another thread is .Some while an Arc is alive, .None af
     assert(n == i32(7), "the worker upgrades while a is alive");
   });
   t.join();
-  assert(ref_count(a) == usize(1), "the worker's upgraded handle was dropped");
+  assert(Arc.strong_count(&a) == usize(1), "the worker's upgraded handle was dropped");
   assert(w.weak_count() == usize(1), "the worker's ArcWeak was dropped with its closure");
   consume(a);
   assert(w.upgrade().is_none(), "the last Arc is gone");
@@ -422,13 +422,13 @@ test("a locked Arc cell refuses ArcWeak.upgrade on another thread, and its weak 
   assert(!__yo_arc_lock_unique(cell), "a locked cell does not lock twice");
   a.*.a = i32(10);
   __yo_arc_unlock_unique(cell);
-  assert(ref_count(a) == usize(1), "the unlock gives the count of 1 back");
+  assert(Arc.strong_count(&a) == usize(1), "the unlock gives the count of 1 back");
   w3 := ArcWeak.clone(&w);
   t2 := Thread(i32).spawn({ w3 }(io) => match(w3.upgrade(), .Some(h) => h.*.a, .None => i32(0)));
   assert(t2.join() == i32(10), "after the unlock an upgrade on another thread sees the write made under the lock");
   h := w.upgrade();
   assert(!__yo_arc_lock_unique(cell), "a cell an upgraded handle shares does not lock");
-  assert(ref_count(a) == usize(2), "a failed lock leaves the count alone");
+  assert(Arc.strong_count(&a) == usize(2), "a failed lock leaves the count alone");
   consume(h);
 });
 test("a locked cell whose payload moved out goes to its ArcWeak handles as dead", {
@@ -564,13 +564,13 @@ test("an ArcWeak parent pointer in a recursive payload upgrades on another threa
 test("Arc.clone is a second handle, and an implicit copy whose source is used again is E0901", {
   a := Arc.new(i32(8));
   b := Arc.clone(a);
-  assert(ref_count(a) == usize(2), "two handles to one cell");
+  assert(Arc.strong_count(&a) == usize(2), "two handles to one cell");
   comptime_expect_error({
     c := a;
     a.* + c.*
   }, "Arc.clone(a)");
   d := b;
-  assert(ref_count(d) == usize(2), "the last use moved b: still two handles");
+  assert(Arc.strong_count(&d) == usize(2), "the last use moved b: still two handles");
 });
 _arc_str_len :: (fn(s : &String) -> usize)(s.len());
 test("Arc.as_ref lends the payload as a &T", {

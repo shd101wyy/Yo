@@ -90,6 +90,7 @@ pragma(Pragma.AllowUnsafe);
   mark_fn_capture_value_binding,
   mark_capture_list_value_binding,
   mark_fnmut_capture_value_binding,
+  mark_reference_capture_binding,
   synthetic_token,
   snapshot_env,
   get_variables_from_env,
@@ -662,8 +663,8 @@ _trial_eval_anon_body :: (
   // all-`// Failed to transpile` C body with no diagnostic anywhere
   // (issues/fixed/trait-default-awaiting-self-async-method-emits-hollow-fn.md).
   // The `[anon-trial]` gate is a module-level bool, not a per-trial
-  // `env.get()`: it runs once per closure definition (a self-compile hits it
-  // ~10^5 times) and `get` allocates an `Option(String)` every call. The
+  // `env.var()`: it runs once per closure definition (a self-compile hits it
+  // ~10^5 times) and `var` allocates a `Result(String, VarError)` every call. The
   // handler re-reads the env directly — it is a capture-free `->` (it cannot
   // close over a module-level RUNTIME binding either) and only runs on the
   // error path.
@@ -792,7 +793,7 @@ _check_anon_fn_captures :: (
 )({
   if(!is_closure, {
     (names : String) = String.new();
-    key_iter := caps.keys_cloned().into_iter();
+    key_iter := caps.keys().cloned().collect(ArrayList(String)).into_iter();
     (more : bool) = true;
     while(more, {
       match(
@@ -838,7 +839,7 @@ outcome after the guarded call instead (e.g. a result the handler unwinds past).
     });
     return(());
   });
-  key_iter2 := caps.keys_cloned().into_iter();
+  key_iter2 := caps.keys().cloned().collect(ArrayList(String)).into_iter();
   (more2 : bool) = true;
   while(more2, {
     match(
@@ -1892,7 +1893,10 @@ evaluate_anonymous_function_implementation :: (
                     note_borrow_capture_outer(cv.*.id(), bco.clone());
                     cap_borrow_ids.push(cv.*.id());
                   },
-                  .None => ()
+                  // An entry that copies a reference (`{ r }` of a reference
+                  // binding, R-CAP-1) names no outer place: the binding holds
+                  // the copied reference itself, in its own mode.
+                  .None => mark_reference_capture_binding(cv.*.id())
                 );
               }, if(!ce_owned, {
                 mark_fn_capture_value_binding(cv.*.id());
@@ -3097,7 +3101,7 @@ Result type: ${type_to_string(&decl_result_ty)}`
         // The list is exhaustive (decision 35): a read of any local outside
         // it is an error. Module-level items are never tracked as captures.
         .Some(ex_caps) => {
-          ex_it := ex_caps.keys_cloned().into_iter();
+          ex_it := ex_caps.keys().cloned().collect(ArrayList(String)).into_iter();
           (ex_more : bool) = true;
           while(ex_more, {
             match(
@@ -3406,7 +3410,7 @@ Result type: ${type_to_string(&decl_result_ty)}`
             match(
               &cvwv,
               .Some(icv) => {
-                ic_iter := icv.keys_cloned().into_iter();
+                ic_iter := icv.keys().cloned().collect(ArrayList(String)).into_iter();
                 (ic_more : bool) = true;
                 while(ic_more, {
                   match(

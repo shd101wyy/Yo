@@ -17,7 +17,7 @@
 { String } :: import("std/string");
 { println } :: import("std/fmt");
 { env } :: import("std/env");
-{ cwd } :: import("std/env");
+{ current_dir } :: import("std/env");
 { Path } :: import("std/path");
 { Exception, IoExn } :: import("std/error");
 { ArrayList } :: import("std/collections/array-list");
@@ -71,13 +71,13 @@ _url_to_dep_name :: (fn(url : &String) -> String)({
   });
   s2 := if(s.ends_with(String.from(".git")), s.substring(usize(0), s.len() - usize(4)), s);
   after_slash := match(
-    s2.last_index_of(String.from("/")),
+    s2.rfind(String.from("/")),
     .None => s2,
     .Some(idx) => s2.substring(idx + usize(1), s2.len())
   );
   // `git@host:user/repo` — the name is after the last `/`, or after `:`.
   match(
-    after_slash.last_index_of(String.from(":")),
+    after_slash.rfind(String.from(":")),
     .None => after_slash,
     .Some(idx) => after_slash.substring(idx + usize(1), after_slash.len())
   )
@@ -115,7 +115,7 @@ parse_package_specifier :: (fn(spec : &String) -> Result(ParsedPackage, String))
   (url_part : String) = spec.clone();
   (suffix : Option(String)) = Option(String).None;
   match(
-    spec.last_index_of(String.from("@")),
+    spec.rfind(String.from("@")),
     .None => (),
     .Some(idx) => {
       after := spec.substring(idx + usize(1), spec.len());
@@ -161,9 +161,9 @@ parse_package_specifier :: (fn(spec : &String) -> Result(ParsedPackage, String))
 /// before it changes directory, so that is the authority when present.
 _user_cwd :: (fn() -> String)(
   match(
-    env.get(String.from("YO_ORIGINAL_CWD")),
-    .Some(d) => d,
-    .None => match(cwd(), .Ok(p) => p.to_string(), .Err(_) => String.from("."))
+    env.var(String.from("YO_ORIGINAL_CWD")),
+    .Ok(d) => d,
+    .Err(_) => match(current_dir(), .Ok(p) => p.to_string(), .Err(_) => String.from("."))
   )
 );
 /// The manifest governing the user's cwd (the nearest `yo.toml` at or above

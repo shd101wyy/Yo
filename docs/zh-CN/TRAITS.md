@@ -598,7 +598,7 @@ b := s(usize(0)); // u8(72) — 该字节（'H'）；越界时 panic
 c := s.get_byte(usize(9)); // .None — 带检查的形式
 ```
 
-`s(i) = b` 是编译错误，并指出缺少 `IndexMut`：写入会改变所有共享该缓冲区的字符串，还可能留下非法的 UTF-8。Rust 的 `String` 同样没有可写的字节索引。如需字符级访问，请使用 `chars()` 迭代器。区间语法糖 `s(a..b)` 构建一个新字符串；它和其余所有字符串索引（`substring`、`index_of` 等）都是字节偏移 —— 完整契约见 [STRINGS.md](./STRINGS.md)。
+`s(i) = b` 是编译错误，并指出缺少 `IndexMut`：写入会改变所有共享该缓冲区的字符串，还可能留下非法的 UTF-8。Rust 的 `String` 同样没有可写的字节索引。如需字符级访问，请使用 `chars()` 迭代器。区间语法糖 `s(a..b)` 构建一个新字符串；它和其余所有字符串索引（`substring`、`find` 等）都是字节偏移 —— 完整契约见 [STRINGS.md](./STRINGS.md)。
 
 ### 错误处理
 
@@ -696,6 +696,32 @@ assert(b.*.norm1() == 9);
 - **`w.clone()` 是句柄自身的 `clone`**，在泛型函数体内外都一样：对 `Rc` 和
   `Arc` 得到第二个句柄，对 `Box` 得到一个新单元。`Rc.clone(w)` 是同一个调用，
   `w.*.clone()` 调用载荷的 `clone`。
+- **句柄本身就是一个值。** `.` 从不穿透句柄读取（E0623）；对于 `Box(T)`、`Rc(T)`
+  和 `Arc(T)`，std 在 `T : ?Sized` 之上实现了含义取决于载荷值的那些 trait：
+  `Display`、`Debug`、`Eq`、`Ord`、`Hash`。每一个都是以 `T` 为约束、显式声明的
+  impl。载荷的其他成员一律通过 `.*` 访问。因此 `${err}` 和 `println(&err)` 打印
+  `err : Box(Dyn(Error, Clone))` 的内容；两个 `Arc` 句柄在载荷相等时相等；句柄
+  的排序、作为 map 的键以及 `cmp` 都取决于它的载荷；为句柄再写一个这些 trait 的
+  impl 是 E0612：
+
+  ```yo
+  { assert } :: import("std/assert");
+  { Display, Formatter, println } :: import("std/fmt");
+  { Error } :: import("std/error");
+  Point :: struct(x : i32, y : i32);
+  impl(Point, Display(fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(f.write(&`(${self.x}, ${self.y})`))));
+  MathError :: enum(DivisionByZero);
+  derive(MathError, Error(.DivisionByZero => `Division by zero`), Clone);
+  main :: (fn() -> unit)({
+    p := Rc.new(Point(x : 3, y : 4));
+    println(`p = ${p}`); // p = (3, 4)：Rc 以它的载荷渲染
+    a := Arc.new(i32(2));
+    assert(((a == Arc.new(i32(2))) && (a < Arc.new(i32(3)))), "by payload");
+    (err : Box(Dyn(Error, Clone))) = dyn(Box.new(MathError.DivisionByZero));
+    println(`Error: ${err}`); // Error: Division by zero
+  });
+  export(main);
+  ```
 - **被调用位置。** `h.*.items(i)` 对载荷的 `items` 进行索引，`h.*.f(x)` 调用
   载荷中保存函数的字段。
 - **指向句柄的引用要写两个星号。** `x : &Box(Node)`，例如 `for(&xs, x => …)`

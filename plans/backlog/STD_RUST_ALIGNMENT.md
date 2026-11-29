@@ -19,7 +19,29 @@ consumers' `f : &mut F`): a closure that holds a reference is E0909 at any by-va
 `FnOnce` slot would reject `opt.inspect({ &mut seen }(v) => …)` and every closure reading a borrowed parameter. VERDICTS-93 confirms the lent slot for S-1; the by-value `FnOnce` slot is PR P-5, after P4-1. Q3's rider (`FromIterator.Elem` → `Item`) is not taken: the
 assoc-type registry is keyed by (type, label) without the trait, so an `Item` there would alias `IntoIterator.Item` on every
 collection whose two element types differ (the reason `Elem` was chosen); it needs trait-keyed associated types first.
-S-2 to S-6, L-1 and P-1 to P-4 are not started.
+S-2 is built (branch `wip/v0281-s2`, on S-1): row 9's additions, each with a test (`Ordering` derives and methods;
+`Ord.min`/`max` as provided trait methods; `Option.is_none_or`/`xor`/`insert`/`get_or_insert_with`, `Result.is_ok_and`/`is_err_and`;
+`ArrayList.as_slice`/`concat`; the adapters `step_by`, `flatten`, `flat_map`, `find_map`, `reduce`,
+`min_by_key`, `max_by_key`, `product` (with a new `One` trait, `sum`'s `Default` counterpart) and `partition`); `get_mut` on `ArrayList`,
+`Deque`, `HashMap`, `BTreeMap` and `OrderedMap`, `first_mut`/`last_mut`/`front_mut`/`back_mut`; and
+Q6's `Cell(T)` (`std/sync/cell`, Box-backed). `ArrayList.extend` takes any `IntoIterator` of `T` (an `ArrayList` argument is one, so no caller changed; the elements move one by one, where the list-only form was a `memcpy`). `flatten`/`flat_map` take `IntoIterator` items, so an iterator-returning closure (a `Range`) is rejected until
+`issues/blanket-into-iter-is-not-an-intoiterator-impl.md` is fixed.
+S-3 is built (branch `wip/v0281-s3`, on S-1): §3.5 for the collections (`iter()`/`iter_mut()` lend, `iter_raw()` is the raw
+walk, `into_keys`/`into_values` consume, `keys`/`values`/`values_mut` lend; the `XIntoIter`/`XIter`/`XIterMut`/`XRawIter`
+names), `keys_cloned`/`values_cloned`/`items_cloned` deleted, `MapEntry` → `Tuple` (`first_entry` → `first_key_value`),
+and `Iterator.cloned()`/`copied()` (moved here from S-2). Two defects it worked around are filed:
+`issues/2026-11-28-an-associated-type-binding-to-a-reference-type-is-read-as-a-local-borrow.md` (the prelude spells
+`Item := _RefTo(A)`) and `issues/2026-11-28-a-mut-reference-field-of-a-matched-tuple-is-rooted-in-the-arm-binding.md`.
+S-4a is built (branch `wip/v0281-s4a`, on S-3): §3.7's collections, strings and sync rows (`find`/`rfind`, `push(r)`,
+`items.join(sep)`/`concat` on `[String]` and `ArrayList(String)` (the tree has no auto-deref, so the list carries a forwarding
+pair), `sort_by`/`sort_unstable_by` with an `Ordering`, `Condvar`/`notify_one`/`notify_all` (module `std/sync/condvar`),
+`Once.call_once`, `OnceLock`, `recv -> Result(T, RecvError)` on `std/sync/channel`'s `Channel` and `Receiver`, the `HashSet`
+set operations `-> Self`, `shrink_to_fit -> unit`, `replace_first`/`replace_all` deleted). `std/async/channel` keeps its own
+`recv` shapes.
+S-4b is built (branch `wip/v0281-s4b`, on S-1): §3.7's env, thread, fs and process rows (`env.var -> Result(String, VarError)` with
+`VarError{NotPresent, NotUnicode}`, `set_var`, `remove_var`, `current_dir`, `set_current_dir`; `home_dir`/`config_dir`/`cache_dir -> Option(Path)`,
+`temp_dir -> Path`; `available_parallelism`, `thread_id`, `cpu_id`; `Metadata.len()`, the `DirEntry` field `file_name`, `process.id()` and
+`Child.id()` beside it). S-5, S-6, L-1 and P-1 to P-4 are not started.
 
 ## 1. Headline
 
@@ -115,7 +137,9 @@ One table in the compiler, read by E0401, E0610 and the module-not-found path, a
 
 | A model writes | Help |
 | --- | --- |
-| `Vec`, `vec![…]`, `VecDeque`, `BinaryHeap`, `PathBuf`, `char`, `Cell`, `MutexGuard` | `ArrayList` (`std/collections/array-list`), `ArrayList(T).from([…])`, `Deque`, `PriorityQueue`, `Path`, `rune`, `RefCell`, `m.with_lock(v => …)` |
+| `Vec`, `vec![…]`, `VecDeque`, `BinaryHeap`, `PathBuf`, `char`, `MutexGuard` | `ArrayList` (`std/collections/array-list`), `ArrayList(T).from([…])`, `Deque`, `PriorityQueue`, `Path`, `rune`, `m.with_lock(v => …)` |
+
+`Cell` is a Yo name since S-2 (`std/sync/cell`, `T <: Copy`), so it is not in the table: an unimported `Cell` gets the import line from E0401's generic path.
 | `import("std/collections")` and any std directory without an `index.yo` | the directory's modules, listed (the five directories of Q2 gain an `index.yo` in S-6) |
 | `x.sqrt()` and the other float methods; `assert`, `panic`, `println`, `String` unbound | the import line (Q3: no extended prelude, the hint names the import) |
 | `f(&s)` at a `&str` slot; `s.len()` through a handle | `s.as_str()`; `.*` (E0623, decided) |
@@ -133,7 +157,7 @@ One table in the compiler, read by E0401, E0610 and the module-not-found path, a
 | `Channel.recv -> Option(T)` but `Receiver.recv -> Result(T, TryRecvError)` (whose `.Empty` a blocking `recv` never returns) | both `recv -> Result(T, RecvError)`; `try_recv` keeps `TryRecvError`; `send -> Result(unit, T)` stays (the value comes back, which is what `SendError<T>` is for) | 0/7/67 |
 | `HashSet.union`/`intersection`/`difference`/`symmetric_difference -> Result(Self, HashSetError)`; `ArrayList.shrink_to_fit -> Result` | `-> Self`; `-> unit` (D9: an allocation failure panics) | few |
 | `replace_first`, `replace_all` ("deprecated aliases still exported") | deleted (`replacen(p, to, 1)`, `replace`) | few |
-| `Metadata.size()`, `DirEntry.name()`, `process.pid()` | `len()`, `file_name()`, `process.id()` | few |
+| `Metadata.size()`, the `DirEntry` field `name`, `process.pid()` | `len()`, the field `file_name` (a field, as its siblings are), `process.id()` (and `Child.id()` beside it) | few |
 
 ## 4. Class D: divergences to keep, and to print in the pack and `docs/` so models stop expecting the Rust form
 
@@ -166,8 +190,8 @@ Order inside a release is top to bottom. Every PR: `check ./src`, `check ./std`,
 | --- | --- | --- | --- | --- |
 | S-0 | v0.2.80 or v0.2.81 | compiler: the Rust-name table (§3.6); the E0601 `as_str()` repair once PR E is in; file the E0610 misattribution (§3.1) and the uncoded safe-code raw-pointer error (c32); a help line on E0601 for a literal at a `&String` slot (b1, b7) until P-2 removes the slot | nothing | cli-cases `explain`/`fix`; `diagnostics-registry` |
 | S-1 | **v0.2.81**, after VERDICTS-78 Q3 PR 1 (both edit the prelude and `std/fmt`) and after F1/F2 | §3.1 (item modes, consuming receivers, `as_ref`/`as_mut`; the callback slot stays `&mut Impl(FnMut(...))`, VERDICTS-93); row 12 (`From`/`Into`/`TryFrom`/`TryInto`, `from_iter_add` by value); `IterPair` → `Tuple` (row 10, first half) | v0.2.80 seed only for ordering | `option-result-combinators`, the iterator and `prelude` tests, `async/stream` (its own `map`/`filter`), `yo compile src/main.yo --skip-c-compiler`; `comptime_expect_error` pins for the E0913 move-out and for `r := opt.as_ref().filter(…)` (E0911), which P-5 flips |
-| S-2 | **v0.2.81** | row 9, all additive; `get_mut`/`first_mut`/`last_mut`/`values_mut` | S-1 (`Option(&T).cloned`) | each addition has a test |
-| S-3 | **v0.2.81** | §3.5 for collections; `MapEntry` → `Tuple` (row 10, second half) | S-1 | the collection tests, `tests/origins` corpus and model, `for`-desugar tests, `yo verify ./std/collections` |
+| S-2 | **v0.2.81** | row 9, all additive; `get_mut`/`first_mut`/`last_mut` (`values_mut` and `Iterator.cloned`/`copied` are in S-3) | S-1 (`Option(&T).cloned`) | each addition has a test |
+| S-3 | **v0.2.81** | §3.5 for collections, with `values_mut` and `Iterator.cloned`/`copied`; `MapEntry` → `Tuple` (row 10, second half) | S-1 | the collection tests, `tests/origins` corpus and model, `for`-desugar tests, `yo verify ./std/collections` |
 | S-4 | **v0.2.81** | §3.7, as two PRs: collections/strings/sync, then env/thread/fs/process | S-3 for `find` vs `position` | the renamed modules' tests; test-name strings rewritten (the D2 rule) |
 | S-5 | **v0.2.81 if PR E shipped in v0.2.80, else v0.2.82** | §3.2 stage 1, with `FromStr` and the string iterators | the seed that carries PR E and P12 | `string*`, `fmt`, `encoding/*` tests; callers change only at the `parse_*` (78 `src`), `FromString` (0/24/20) and `str.bytes(i)` (4/16/3) sites |
 | S-6 | **v0.2.81** | Q2: re-export-only `index.yo` modules for `std/collections`, `std/fs`, `std/time`, `std/sync` and `std/net`; `std/process/index.yo` already re-exports all of `std/process/command` (`Command` among it), a test pins `{ Command } :: import("std/process")`; `yo-design`'s "no catch-all `index.yo`" rule is amended in this PR to allow a re-export-only `index.yo`; the compiler's directory-import help (S-0) then applies to the directories that still have none | nothing | a test per `index.yo` (each name resolves through the barrel and through its module); `yo check ./std`; cli-diff; the load cost of a barrel measured on `yo check src/main.yo` (a barrel that costs more than noise keeps the rule and stays out) |
@@ -189,7 +213,7 @@ Why S-1 to S-4 go into v0.2.81 and not later: they are small (under 100 `src` si
 | Q3 | An extended prelude: `String`, `print`/`println`/`eprintln`, `assert`/`panic` bound without an import (the prelude module itself imports nothing) | Yes, as compiler auto-imports of those names, post-VBD; `ArrayList` and the float methods of `std/math` with them. Until then §3.6 names the import | 0.6 | Maintainer: rejected. Imports stay explicit and there is no extended prelude (explicit over implicit). A template string already yields a `String` whose methods need no import; naming `String` (`String.from`) needs one (E0401), and the Rust-name hints name the import |
 | Q4 | After §3.4, keep `get_cloned` as a convenience (decision 43's text) or delete it | Delete: the rewrite is textual, Rust has no such name, and D2 allows one name per operation | 0.7 | Coordinator: adopted (delete `get_cloned` after P-1) |
 | Q5 | §3.2 stage 2: views and a lazy `split`, or keep owned results for good | Views, with N2. The semantically exact types, no allocation, and the `.to_string()` a model appends keeps working. Owned results are more forgiving of Python-shaped code (`parts.len()`), which is the argument against | 0.65 | Coordinator: adopted (views, with N2) |
-| Q6 | `Cell(T)` (`issues/questions/2026-10-23-should-yo-add-a-flagless-cell.md`) | Add it for `T <: Copy`: `new`, `get`, `set`, `replace`, `take`. A counter in an `Rc` is the common case and `c.with(v => v.*)` is the surprise | 0.65 | Coordinator: adopted (`Cell(T)` for `T <: Copy`, v0.2.81 with S-2) |
+| Q6 | `Cell(T)` (`issues/fixed/2026-10-23-should-yo-add-a-flagless-cell.md`) | Add it for `T <: Copy`: `new`, `get`, `set`, `replace`, `take`. A counter in an `Rc` is the common case and `c.with(v => v.*)` is the surprise | 0.65 | Coordinator: adopted (`Cell(T)` for `T <: Copy`, v0.2.81 with S-2) |
 
 ## 7. Not verified
 

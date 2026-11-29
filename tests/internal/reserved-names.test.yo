@@ -21,11 +21,11 @@ _constants :: (fn() -> HashMap(String, String))({
   for(&_read("src/expr.yo").split("\n"), line => {
     if(line.starts_with("BF_") || line.starts_with("BK_"), {
       match(
-        line.index_of(" :: \""),
+        line.find(" :: \""),
         .Some(at) => {
           rest := line.substring(at + usize(5), line.len());
           match(
-            rest.index_of("\""),
+            rest.find("\""),
             .Some(q) => {
               out.insert(line.substring(usize(0), at), rest.substring(usize(0), q));
             },
@@ -57,22 +57,22 @@ _is_identifier :: (fn(s : &String) -> bool)({
 _dispatch_heads :: (fn() -> ArrayList(String))({
   consts := _constants();
   src := _read("src/evaluator/exprs/dispatch.yo");
-  start := match(src.index_of("\n_evaluate_expression :: ("), .Some(i) => i, .None => panic("no _evaluate_expression in dispatch.yo"));
-  end := match(src.index_of("\n_bridge_expr_info :: (", start), .Some(i) => i, .None => src.len());
+  start := match(src.find("\n_evaluate_expression :: ("), .Some(i) => i, .None => panic("no _evaluate_expression in dispatch.yo"));
+  end := match(src.find("\n_bridge_expr_info :: (", start), .Some(i) => i, .None => src.len());
   body := src.substring(start, end);
   needle := "ast_expr_is_fn_call_of(expr, ";
   mut(heads) := ArrayList(String).new();
   (mut(from) : usize) = usize(0);
   while(true, {
     at := match(
-      body.index_of(needle, from),
+      body.find(needle, from),
       .Some(i) => i,
       .None => {
         break;
       }
     );
     arg_start := (at + needle.len());
-    arg_end := match(body.index_of(",", arg_start), .Some(i) => i, .None => body.len());
+    arg_end := match(body.find(",", arg_start), .Some(i) => i, .None => body.len());
     arg := body.substring(arg_start, arg_end);
     value := if(arg.starts_with("\""), arg.substring(usize(1), arg.len() - usize(1)), match(consts.get_cloned(&arg), .Some(v) => v, .None => panic(`no constant ${arg} in src/expr.yo`)));
     if(_is_identifier(&value) && !value.starts_with("__yo_") && !heads.contains(&value), {

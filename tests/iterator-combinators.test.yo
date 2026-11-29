@@ -798,3 +798,113 @@ test("a tuple of reference match bindings holds the references", {
   z := (&xs).into_iter().zip((&ys).into_iter()).map(p => (p.0.len() + p.1.len())).collect(ArrayList(usize));
   assert(z(usize(0)) == usize(3), "zip of borrowed walks");
 });
+// --- step_by, flatten, flat_map, find_map, reduce, min_by_key, max_by_key,
+// product, partition (STD_RUST_ALIGNMENT row 9) -------------------------------
+test("iter.step_by yields the first element and every n-th after it", {
+  got := my_range(i32(0), i32(10)).step_by(usize(3)).collect(ArrayList(i32));
+  assert(got.len() == usize(4), "0, 3, 6, 9");
+  assert(got(usize(0)) == i32(0), "first");
+  assert(got(usize(1)) == i32(3), "second");
+  assert(got(usize(3)) == i32(9), "last");
+});
+test("iter.step_by(1) is the identity and a step past the end yields only the first", {
+  assert(my_range(i32(0), i32(5)).step_by(usize(1)).count() == usize(5), "every element");
+  assert(my_range(i32(0), i32(5)).step_by(usize(50)).count() == usize(1), "just the first");
+  assert(my_range(i32(0), i32(0)).step_by(usize(2)).count() == usize(0), "empty stays empty");
+});
+test("iter.flatten walks the elements of each collection", {
+  nested := ArrayList(ArrayList(i32)).new();
+  mut(a) := ArrayList(i32).new();
+  a.push(i32(1));
+  a.push(i32(2));
+  mut(empty) := ArrayList(i32).new();
+  mut(b) := ArrayList(i32).new();
+  b.push(i32(3));
+  mut(all) := nested;
+  all.push(a);
+  all.push(empty);
+  all.push(b);
+  got := all.into_iter().flatten().collect(ArrayList(i32));
+  assert(got.len() == usize(3), "an empty inner collection adds nothing");
+  assert(got(usize(0)) == i32(1), "1");
+  assert(got(usize(1)) == i32(2), "2");
+  assert(got(usize(2)) == i32(3), "3");
+});
+test("iter.flat_map maps each element to a collection and concatenates them", {
+  got := my_range(i32(1), i32(4)).flat_map(x => ArrayList(i32).from([x, (x * i32(10))])).collect(ArrayList(i32));
+  assert(got.len() == usize(6), "two per element");
+  assert(got(usize(0)) == i32(1), "1");
+  assert(got(usize(1)) == i32(10), "10");
+  assert(got(usize(4)) == i32(3), "3");
+  assert(got(usize(5)) == i32(30), "30");
+});
+test("iter.find_map returns the first Some and stops", {
+  mut(calls) := i32(0);
+  got := my_range(i32(1), i32(10)).find_map({ &mut calls }(x) => {
+    calls.* = (calls.* + i32(1));
+    cond((x > i32(3)) => Option(i32).Some(x * i32(2)), true => Option(i32).None)
+  });
+  assert(got == Option(i32).Some(i32(8)), "4 * 2");
+  assert(calls == i32(4), "stopped at the first hit");
+  none := my_range(i32(0), i32(3)).find_map(x => cond((x > i32(9)) => Option(i32).Some(x), true => Option(i32).None));
+  assert(none.is_none(), "no hit");
+});
+test("iter.reduce folds from the first element, and is None when empty", {
+  assert(my_range(i32(1), i32(5)).reduce((a, b) => (a + b)) == Option(i32).Some(i32(10)), "1+2+3+4");
+  assert(my_range(i32(7), i32(8)).reduce((a, b) => (a + b)) == Option(i32).Some(i32(7)), "one element");
+  assert(my_range(i32(3), i32(3)).reduce((a, b) => (a + b)).is_none(), "empty");
+});
+test("iter.min_by_key and max_by_key pick by the key, first/last of equals", {
+  mut(items) := ArrayList(i32).new();
+  items.push(i32(3));
+  items.push(i32(-5));
+  items.push(i32(1));
+  smallest_abs := items.clone().into_iter().min_by_key(x => x.*.abs());
+  assert(smallest_abs == Option(i32).Some(i32(1)), "|1| is smallest");
+  largest_abs := items.clone().into_iter().max_by_key(x => x.*.abs());
+  assert(largest_abs == Option(i32).Some(i32(-5)), "|-5| is largest");
+  mut(ties) := ArrayList(i32).new();
+  ties.push(i32(4));
+  ties.push(i32(3));
+  ties.push(i32(6));
+  ties.push(i32(1));
+  first_of_equal := ties.clone().into_iter().min_by_key(x => (x.* % i32(2)));
+  assert(first_of_equal == Option(i32).Some(i32(4)), "ties: min_by_key keeps the first");
+  last_of_equal := ties.clone().into_iter().max_by_key(x => (x.* % i32(2)));
+  assert(last_of_equal == Option(i32).Some(i32(1)), "ties: max_by_key keeps the last");
+  empty := my_range(i32(0), i32(0)).min_by_key(x => x.*);
+  assert(empty.is_none(), "empty");
+});
+test("iter.product multiplies, and an empty product is one", {
+  assert(my_range(i32(1), i32(6)).product() == i32(120), "5!");
+  assert(my_range(i32(3), i32(3)).product() == i32(1), "empty product");
+  mut(fs) := ArrayList(f64).new();
+  fs.push(f64(1.5));
+  fs.push(f64(4.0));
+  assert(fs.into_iter().product() == f64(6.0), "floats");
+});
+test("iter.partition splits by the predicate into two collections", {
+  (evens, odds) := my_range(i32(0), i32(7)).partition(ArrayList(i32), x => ((x.* % i32(2)) == i32(0)));
+  assert(evens.len() == usize(4), "0 2 4 6");
+  assert(odds.len() == usize(3), "1 3 5");
+  assert(evens(usize(3)) == i32(6), "order is kept");
+  assert(odds(usize(0)) == i32(1), "order is kept");
+});
+test("cloned() turns a walk over references into owned clones", {
+  mut(xs) := ArrayList(String).new();
+  xs.push(`a`);
+  xs.push(`bb`);
+  ys := xs.iter().cloned().collect(ArrayList(String));
+  assert((ys.len() == usize(2)) && (ys(usize(1)) == `bb`), "each element cloned in order");
+  xs.push(`ccc`);
+  assert((xs.len() == usize(3)) && (ys.len() == usize(2)), "the clones are independent of the list");
+});
+test("copied() turns a walk over references into copies", {
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(3));
+  xs.push(i32(4));
+  sum := xs.iter().copied().fold(i32(0), (acc, x) => (acc + x));
+  assert(sum == i32(7), "each element copied");
+  firsts := xs.iter().copied().filter(x => (x.* > i32(3))).collect(ArrayList(i32));
+  assert((firsts.len() == usize(1)) && (firsts(usize(0)) == i32(4)), "copied() chains with filter");
+});

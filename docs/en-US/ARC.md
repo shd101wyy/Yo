@@ -116,6 +116,22 @@ assert(a.* == b.*, "same shared value");
 assert(b.* == c.*, "same shared value");
 ```
 
+### Comparing, ordering and hashing
+
+`Arc(T)` is `Eq`, `Ord` and `Hash` by its payload, and `Display` and `Debug`
+like every handle ([TRAITS.md](./TRAITS.md#dereference)): `a == b` on two
+handles is true when their payloads are equal, whether they name one cell or
+two; `a.cmp(&b)` is the payloads' `cmp`; an `Arc` keys a `HashMap` or a
+`HashSet` by what it holds; and `${a}` prints the payload.
+
+```yo
+a := Arc.new(i32(42));
+b := Arc.new(i32(42));
+assert(a == b, "two cells, equal payloads");
+assert(a > Arc.new(i32(41)), "ordered by the payload");
+println(`${a}`); // 42
+```
+
 ### Cross-thread sharing
 
 ```yo
@@ -171,8 +187,8 @@ assert((a.* == i32(1)) && (b.* == i32(2)), "a is unchanged");
 
 ## Semantics
 
-- **Atomic RC**: `Arc` uses atomic increment/decrement operations, and `ref_count(a)` reads the
-  count with an atomic load ([SHARED_OWNERSHIP.md](./SHARED_OWNERSHIP.md#reading-the-count)).
+- **Atomic RC**: `Arc` uses atomic increment/decrement operations, and `Arc.strong_count(&a)` reads
+  the count with an atomic load ([SHARED_OWNERSHIP.md](./SHARED_OWNERSHIP.md#reading-the-count)).
 - **Shared ownership**: `Arc.clone(a)` shares the underlying allocation; an implicit copy of a
   handle whose source is used again is E0901.
 - **Borrowed deref**: `.*` gives borrowed access to the wrapped value.

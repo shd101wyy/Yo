@@ -4,7 +4,7 @@
 //! Note: The AST type is `AstExpr` (not `Expr`) to avoid conflict with the prelude's Expr type.
 pragma(Pragma.AllowUnsafe);
 { rune, String } :: import("std/string");
-{ StringBuilder } :: import("std/fmt");
+{ StringBuilder, FormatSpec } :: import("std/fmt");
 { Exception } :: import("std/error");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
@@ -12,8 +12,8 @@ pragma(Pragma.AllowUnsafe);
 { TokenKind, Token, find_matching_bracket, intern_token_str, empty_token_text, TokenData } :: import("./token.yo");
 { tokenize_shared, tokenize_span } :: import("./lexer.yo");
 { interpolation_body_end } :: import("./utils.yo");
-{ YoError, format_error_message, format_raw_error, format_error_message_with_repair_at } :: import("./error.yo");
-{ Span } :: import("./diagnostics.yo");
+{ YoError, format_error_message, format_raw_error, format_error_message_with_repair_at, format_error_message_with_help, with_code } :: import("./error.yo");
+{ Span, E_TEMPLATE_SPEC_INVALID } :: import("./diagnostics.yo");
 {
   AstExpr,
   AstExprNode,
@@ -221,6 +221,75 @@ _advance_body_origin :: (fn(pos : _TemplateBodyOrigin, b : u8) -> _TemplateBodyO
     true => _TemplateBodyOrigin(byte : (pos.byte + usize(1)), row : pos.row, col : pos.col, ch : pos.ch)
   )
 );
+/// The rune at RUNE INDEX `at` in `s`, as a one-rune String — the rune a
+/// malformed template spec's diagnostic names. `at` is always inside `s`:
+/// `FormatSpec.validate` stops before the end when it rejects. Cut with
+/// `char_indices` + `try_substring` (no rune-append call: the byte pair is
+/// exact for multibyte runes too).
+_spec_rune_at :: (fn(s : &String, at : usize) -> String)({
+  mut(it) := s.clone().char_indices();
+  (mut(k) : usize) = usize(0);
+  (mut(start) : usize) = s.len();
+  (mut(end) : usize) = s.len();
+  while(true, {
+    match(
+      it.next(),
+      .None => {
+        break;
+      },
+      .Some(pair) => {
+        if(k == at, {
+          start = pair.0;
+        });
+        if(k == (at + usize(1)), {
+          end = pair.0;
+          break;
+        });
+        k = (k + usize(1));
+      }
+    );
+  });
+  match(
+    s.try_substring(start, end),
+    .Some(sub) => sub,
+    .None => String.new()
+  )
+});
+/// The token a template spec's diagnostic anchors at: one at the spec's own
+/// file position, so the underline covers the spec and not the whole
+/// template; the template token itself when the interpolation body's origin
+/// is unknown (the shared sub-parse fallback).
+_spec_anchor_tok :: (
+  fn(outer : &Token, spec : &String, origin : &Option(_TemplateBodyOrigin), split : &_SpecSplit) -> Token
+)(
+  match(
+    origin.*,
+    .Some(o) => {
+      // The body is `expr_text : spec`, so the spec starts one byte past the
+      // expression text and the colon — walked byte by byte so the row and
+      // column stay honest across newlines and multibyte runes.
+      mut(pos) := o;
+      (bi : usize) = usize(0);
+      while(bi < split.expr_text.len(), bi = (bi + usize(1)), {
+        pos = _advance_body_origin(pos, split.expr_text.byte_at(bi));
+      });
+      pos = _advance_body_origin(pos, u8(0x3A));
+      Rc.new(
+        TokenData(
+          kind : TokenKind.StringLit,
+          value : Rc.new(spec.clone()),
+          row : u32(pos.row),
+          column : u32(pos.col),
+          character : u32(pos.ch),
+          byte_offset : u32(pos.byte),
+          module_path : Rc.clone(outer.*.*.module_path),
+          input : Rc.clone(outer.*.*.input)
+        )
+      )
+    },
+    .None => _template_syn_tok(outer, TokenKind.StringLit, spec)
+  )
+);
 /// What `_template_scan` reads off a template token's raw source.
 _TemplateScan :: struct(
   /// The file origin of every `${...}` body, in order.
@@ -282,10 +351,6 @@ Parser :: struct(
   tokens : ArrayList(Token),
   program : ArrayList(AstExpr),
   has_template_string : bool,
-  /// Did any interpolation carry a `:spec` suffix? Decides which fmt module the
-  /// auto-import pulls in, so a file with no specs keeps a byte-identical
-  /// import closure.
-  has_template_spec : bool,
   next_expr_id : usize,
   /// The bare brace groups parsed as field lists (`{ a, b }`, `{ x }`,
   /// `{}`), by node id, with whether a `,` separated them. A field list is a
@@ -313,7 +378,6 @@ impl(
       tokens : toks,
       program : ArrayList(AstExpr).new(),
       has_template_string : false,
-      has_template_spec : false,
       next_expr_id : usize(0),
       bare_groups : HashMap(usize, bool).new(),
       dotted_groups : HashSet(usize).new()
@@ -348,7 +412,6 @@ impl(
       tokens : toks,
       program : ArrayList(AstExpr).new(),
       has_template_string : false,
-      has_template_spec : false,
       next_expr_id : usize(0),
       bare_groups : HashMap(usize, bool).new(),
       dotted_groups : HashSet(usize).new()
@@ -624,7 +687,6 @@ impl(
     // (issues/fixed/2026-11-03-a-template-string-in-a-later-arm-skips-an-early-returns-drop-of-the-interpolated-local.md).
     dot_tok := _template_syn_tok(tok, TokenKind.Dot, &String.from("."));
     to_str_tok := _template_syn_tok(tok, TokenKind.Identifier, &String.from("to_string"));
-    fmt_tok := _template_syn_tok(tok, TokenKind.Identifier, &String.from("format"));
     // Helper: build `e.to_string()` — takes explicit params since local fns
     // can't capture outer values. The four synthetic sub-expressions need
     // UNIQUE expr ids (passed in via `id_*`): hardcoding `usize(0)` made
@@ -649,32 +711,6 @@ impl(
       (prop : AstExpr) = Rc.new(AstExprNode.FnCall(id_prop, Rc.new(AstExprNode.Atom(id_dot_atom, Rc.clone(d_tok.*))), Rc.new(prop_args), true, Rc.clone(d_tok.*)));
       Rc.new(AstExprNode.FnCall(id_outer, prop, Rc.new(ArrayList(AstExpr).new()), false, Rc.clone(outer_tok.*)))
     });
-    // Twin of `make_ts_call` for a spec'd interpolation: emits
-    // `e.format("<spec>")` instead of `e.to_string()`. The spec text can never
-    // contain a quote or a backslash — the peel's character set excludes both —
-    // so wrapping it in double quotes needs no escaping.
-    make_ts_spec_call :: (
-      fn(
-        e : &AstExpr,
-        d_tok : &Token,
-        fmt_tok : &Token,
-        outer_tok : &Token,
-        spec_tok : &Token,
-        id_fmt_atom : usize,
-        id_dot_atom : usize,
-        id_prop : usize,
-        id_spec_atom : usize,
-        id_outer : usize
-      ) -> AstExpr
-    )({
-      prop_args := ArrayList(AstExpr).new();
-      prop_args.push(Rc.clone(e.*));
-      prop_args.push(Rc.new(AstExprNode.Atom(id_fmt_atom, Rc.clone(fmt_tok.*))));
-      (prop : AstExpr) = Rc.new(AstExprNode.FnCall(id_prop, Rc.new(AstExprNode.Atom(id_dot_atom, Rc.clone(d_tok.*))), Rc.new(prop_args), true, Rc.clone(d_tok.*)));
-      outer_args := ArrayList(AstExpr).new();
-      outer_args.push(Rc.new(AstExprNode.Atom(id_spec_atom, Rc.clone(spec_tok.*))));
-      Rc.new(AstExprNode.FnCall(id_outer, prop, Rc.new(outer_args), false, Rc.clone(outer_tok.*)))
-    });
     // `${expr:spec}` (STD_API_AUDIT D3.10). The spec is peeled off the RIGHT
     // END by walking backward over a CLOSED character set that deliberately
     // excludes `)`, `]`, `}`, quotes, comma and whitespace — so the walk can
@@ -687,7 +723,7 @@ impl(
     // be whitespace. The last one is what preserves a spaced colon-pair
     // (`${a : b}` keeps its meaning) while `${x:>8}` splits.
     _is_spec_char :: (fn(c : rune) -> bool)(
-      ((c.char >= u32(0x30)) && (c.char <= u32(0x39))) || ((c.char >= u32(0x41)) && (c.char <= u32(0x5A))) || ((c.char >= u32(0x61)) && (c.char <= u32(0x7A))) || (c.char == u32(0x2E)) || (c.char == u32(0x3C)) || (c.char == u32(0x3E)) || (c.char == u32(0x5E)) || (c.char == u32(0x2B)) || (c.char == u32(0x2D)) || (c.char == u32(0x23)) || (c.char == u32(0x2A)) || (c.char == u32(0x5F)) || (c.char == u32(0x3D)) || (c.char == u32(0x7E))
+      ((c.char >= u32(0x30)) && (c.char <= u32(0x39))) || ((c.char >= u32(0x41)) && (c.char <= u32(0x5A))) || ((c.char >= u32(0x61)) && (c.char <= u32(0x7A))) || (c.char == u32(0x2E)) || (c.char == u32(0x3C)) || (c.char == u32(0x3E)) || (c.char == u32(0x5E)) || (c.char == u32(0x2B)) || (c.char == u32(0x2D)) || (c.char == u32(0x23)) || (c.char == u32(0x2A)) || (c.char == u32(0x5F)) || (c.char == u32(0x3D)) || (c.char == u32(0x7E)) || (c.char == u32(0x3F))
     );
     // `k` and `tn` are RUNE indices into `tc`, so the two cuts at the end are
     // resolved through the rune->byte map `char_indices()` gives rather than
@@ -751,28 +787,42 @@ impl(
       )
     });
     num_parts := part_content.len();
-    // A template of two or more parts builds ONE `String` through one
-    // `Formatter` (VERDICTS-78 Q3): a fresh local starts as the empty
-    // formatter (which allocates nothing), every part is written into it in
-    // order (`f.write_str("lit")`, `e.fmt(&mut f)`,
-    // `e.format("spec").fmt(&mut f)`), and the block yields its text:
+    // A template builds ONE `String` through one `Formatter` (VERDICTS-78
+    // Q3): a fresh local starts as the empty formatter (which allocates
+    // nothing), every part is written into it in order, and the block yields
+    // its text:
     //
     //   { mut(__yo_tpl_N) := "".formatter(); __yo_tpl_N.write_str("lit"); e.fmt(&mut __yo_tpl_N); __yo_tpl_N.finish() }
     //
     // so every interpolated part writes its text straight into the result
     // instead of being copied out through `to_string()` and joined with `+`.
+    // A part with a spec is written between the spec's frame:
+    //
+    //   `${e:>8}`   __yo_spec_M := __yo_tpl_N.spec_begin(">8"); e.fmt(&mut __yo_tpl_N); __yo_tpl_N.spec_end(__yo_spec_M);
+    //   `${e:?}`    e.debug_fmt(&mut __yo_tpl_N);
+    //   `${e:>8?}`  the frame around `e.debug_fmt(&mut __yo_tpl_N)`
+    //
     // The lowering names no type and no free function, only methods: a
     // spliced fragment (`parse_expr_from_code`) resolves it without an
-    // import. `N` is a fresh expression id, so a template nested in an
-    // interpolation never shadows its parent's local. A one-part template
-    // stays `p.to_string()` (or `p.format("spec")`) itself.
-    single_part := (num_parts == usize(1));
+    // import. `N` and `M` are fresh expression ids, so a template nested in
+    // an interpolation never shadows its parent's locals. A template that is
+    // one part with no spec stays `p.to_string()` itself.
+    single_part := (
+      (num_parts == usize(1)) && match(
+        part_is_expr.get(usize(0)),
+        .Some(true) => match(part_content.get_cloned(usize(0)), .Some(c) => (_peel_spec(&c).spec.len() == usize(0)), .None => true),
+        _ => true
+      )
+    );
     tpl_name_tok := _template_syn_tok(tok, TokenKind.Identifier, &`__yo_tpl_${self.alloc_id()}`);
     tpl_mut_tok := _template_syn_tok(tok, TokenKind.Identifier, &String.from("mut"));
     tpl_bind_tok := _template_syn_tok(tok, TokenKind.Operator, &String.from(":="));
     tpl_borrow_tok := _template_syn_tok(tok, TokenKind.Operator, &String.from(BK_BORROW_MUT));
     tpl_push_str_tok := _template_syn_tok(tok, TokenKind.Identifier, &String.from("write_str"));
     tpl_append_tok := _template_syn_tok(tok, TokenKind.Identifier, &String.from("fmt"));
+    tpl_debug_tok := _template_syn_tok(tok, TokenKind.Identifier, &String.from("debug_fmt"));
+    tpl_spec_begin_tok := _template_syn_tok(tok, TokenKind.Identifier, &String.from("spec_begin"));
+    tpl_spec_end_tok := _template_syn_tok(tok, TokenKind.Identifier, &String.from("spec_end"));
     tpl_formatter_tok := _template_syn_tok(tok, TokenKind.Identifier, &String.from("formatter"));
     tpl_finish_tok := _template_syn_tok(tok, TokenKind.Identifier, &String.from("finish"));
     tpl_stmts := ArrayList(AstExpr).new();
@@ -789,16 +839,16 @@ impl(
           // Peel a `:spec` suffix BEFORE parsing, so the spec text never reaches
           // the expression parser (D3.10).
           sp := _peel_spec(&content);
+          // The interpolation body's origin, kept for the spec check below.
+          body_origin := body_origins.get(expr_ordinal);
           // Parse the interpolated expression with a fresh sub-parser.
           // The sub-parse must NOT carry the auto-import (see
-          // `get_expression_program`); a `:spec` the inner source used has to
-          // reach THIS parser, because the enclosing module's import is the
-          // one that has to become `std/fmt/format`.
+          // `get_expression_program`).
           // Lexed IN PLACE in the file when the body's origin is known, so its
           // tokens (and every diagnostic about them) carry the real row and
           // column instead of `1:1` of the body text.
           sub_parser := match(
-            body_origins.get(expr_ordinal),
+            body_origin,
             .Some(o) => cond(
               (((o.byte + sp.expr_text.len()) <= tok.*.*.input.*.len()) && (tok.*.*.input.*.substring(o.byte, o.byte + sp.expr_text.len()) == sp.expr_text)) => Parser.new_span(
                 Rc.clone(tok.*.*.input),
@@ -816,9 +866,6 @@ impl(
           );
           expr_ordinal = (expr_ordinal + usize(1));
           (inner_prog : ArrayList(AstExpr)) = sub_parser.get_expression_program(exn);
-          if(sub_parser.has_template_spec, {
-            self.has_template_spec = true;
-          });
           if(inner_prog.len() == usize(0), {
             exn.throw(dyn(Box.new(make_parse_error(tok, `empty expression in template string interpolation`))));
           });
@@ -831,34 +878,64 @@ impl(
           );
           cond(
             (sp.spec.len() > usize(0)) => {
-              self.has_template_spec = true;
-              spec_tok := Rc.new(
-                TokenData(
-                  kind : TokenKind.StringLit,
-                  value : Rc.new(String.from("\"") + sp.spec.clone() + String.from("\"")),
-                  row : tok.*.*.row,
-                  column : tok.*.*.column,
-                  character : tok.*.*.character,
-                  byte_offset : tok.*.*.byte_offset,
-                  module_path : Rc.clone(tok.*.*.module_path),
-                  input : Rc.clone(tok.*.*.input)
-                )
+              // A trailing `?` selects `Debug`; what precedes it is the spec.
+              is_debug := sp.spec.ends_with("?");
+              spec_text := cond(
+                is_debug => sp.spec.substring(usize(0), sp.spec.len() - usize(1)),
+                true => sp.spec.clone()
               );
-              formatted := make_ts_spec_call(
-                &inner_expr,
-                &dot_tok,
-                &fmt_tok,
-                tok,
-                &spec_tok,
-                self.alloc_id(),
-                self.alloc_id(),
-                self.alloc_id(),
-                self.alloc_id(),
-                self.alloc_id()
+              // The spec is ALWAYS a literal through a template, so it is
+              // checked HERE, where it was written (option 1 of
+              // issues/fixed/2026-11-29-should-a-templates-format-spec-be-checked-at-compile-time.md):
+              // `FormatSpec.validate` walks the same scan `FormatSpec.parse`
+              // reads (std/fmt/spec.yo), so the grammar the compiler checks
+              // and the grammar the formatter reads cannot drift. A spec
+              // computed at run time reaches `spec_begin("…")` and is not
+              // checked.
+              match(
+                FormatSpec.validate(&spec_text),
+                .Some(bad) => {
+                  bad_rune := _spec_rune_at(&spec_text, bad.at);
+                  msg := `invalid format spec '${spec_text}' in a template string: '${bad_rune}' does not fit the spec grammar`;
+                  help := `expected ${bad.expected} at '${bad_rune}'`;
+                  anchor := _spec_anchor_tok(tok, &spec_text, &body_origin, &sp);
+                  exn.throw(
+                    dyn(
+                      Box.new(
+                        with_code(
+                          format_error_message_with_help(&anchor, &msg, Option(String).Some(help)),
+                          E_TEMPLATE_SPEC_INVALID
+                        )
+                      )
+                    )
+                  );
+                },
+                .None => ()
               );
+              write_tok := cond(is_debug => &tpl_debug_tok, true => &tpl_append_tok);
               cond(
-                single_part => formatted,
-                true => self._template_append_call(&formatted, &dot_tok, &tpl_append_tok, &tpl_borrow_tok, &tpl_name_tok, tok)
+                (spec_text.len() == usize(0)) => self._template_append_call(&inner_expr, &dot_tok, write_tok, &tpl_borrow_tok, &tpl_name_tok, tok),
+                true => {
+                  // `__yo_spec_M := __yo_tpl_N.spec_begin("spec")`. The spec
+                  // text can never contain a quote or a backslash (the peel's
+                  // character set excludes both), so it needs no escaping.
+                  spec_tok := _template_syn_tok(tok, TokenKind.StringLit, &(String.from("\"") + spec_text + String.from("\"")));
+                  frame_tok := _template_syn_tok(tok, TokenKind.Identifier, &`__yo_spec_${self.alloc_id()}`);
+                  begin_args := ArrayList(AstExpr).new();
+                  begin_args.push(Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(spec_tok))));
+                  (begin_recv : AstExpr) = Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(tpl_name_tok)));
+                  begin_call := self._template_method_call(begin_recv, &dot_tok, &tpl_spec_begin_tok, begin_args, tok);
+                  frame_bind_args := ArrayList(AstExpr).new();
+                  frame_bind_args.push(Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(frame_tok))));
+                  frame_bind_args.push(begin_call);
+                  tpl_stmts.push(Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(tpl_bind_tok))), Rc.new(frame_bind_args), true, Rc.clone(tpl_bind_tok))));
+                  tpl_stmts.push(self._template_append_call(&inner_expr, &dot_tok, write_tok, &tpl_borrow_tok, &tpl_name_tok, tok));
+                  // `__yo_tpl_N.spec_end(__yo_spec_M)`, the part's own statement.
+                  end_args := ArrayList(AstExpr).new();
+                  end_args.push(Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(frame_tok))));
+                  (end_recv : AstExpr) = Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(tpl_name_tok)));
+                  self._template_method_call(end_recv, &dot_tok, &tpl_spec_end_tok, end_args, tok)
+                }
               )
             },
             single_part => make_ts_call(&inner_expr, &dot_tok, &to_str_tok, tok, self.alloc_id(), self.alloc_id(), self.alloc_id(), self.alloc_id()),
@@ -2702,7 +2779,7 @@ impl(
       str_tok := Rc.new(
         TokenData(
           kind : TokenKind.StringLit,
-          value : Rc.new(if(self.has_template_spec, String.from("\"std/fmt/format\""), String.from("\"std/fmt\""))),
+          value : Rc.new(String.from("\"std/fmt\"")),
           row : u32(0),
           column : u32(0),
           character : u32(0),

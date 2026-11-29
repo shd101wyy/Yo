@@ -13,7 +13,7 @@ _(env : warm_dbg_env) :: import("std/env");
 { Exception, IoExn } :: import("std/error");
 { Path } :: import("std/path");
 { metadata } :: import("std/fs/metadata");
-{ cwd, chdir, current_exe } :: import("std/env");
+{ current_dir, set_current_dir, current_exe } :: import("std/env");
 // Imported under an alias: `args` collides with the `args` parameter/field used
 // throughout this file (`run_step.args`). Same rename form main.yo uses for `env`.
 { args : proc_args } :: import("std/env");
@@ -527,7 +527,7 @@ _link_store_trees :: (
 _names_a_symlink :: (fn(entries : &ArrayList(DirEntry), name : &String) -> bool)({
   (i : usize) = usize(0);
   while(i < entries.len(), {
-    if(entries(i).name == name.*, {
+    if(entries(i).file_name == name.*, {
       return(match(entries(i).file_type, .Symlink => true, _ => false));
     });
     i = (i + usize(1));
@@ -586,7 +586,7 @@ _record_package_import_lines :: (fn(package_dir : &String, lines : &ArrayList(St
 _namespaced_defines :: (fn(dep_name : &String, defines : &HashMap(String, String)) -> HashMap(String, String))({
   out := HashMap(String, String).new();
   prefix := dep_name.concat(String.from("."));
-  iter := defines.keys_cloned().into_iter();
+  iter := defines.keys().cloned().collect(ArrayList(String)).into_iter();
   more := true;
   while(more, {
     match(
@@ -756,7 +756,7 @@ _evaluate_dependency_builds :: (
         // A `-D<dep>.<opt>` the dependency does not declare is a typo too.
         dep_unknown := undeclared_options(&dep_reg);
         if(dep_unknown.len() > usize(0), {
-          dep_joined := `", "`.join(&dep_unknown);
+          dep_joined := dep_unknown.join(`", "`);
           e.exn.throw(
             dyn(
               Box.new(`Error: -D${r.dependency_name}."${dep_joined}" is not an option of dependency "${r.dependency_name}" (${build_file}).`)
@@ -1027,7 +1027,7 @@ build_dag_checked :: (
   visited := HashMap(String, bool).new();
   _walk_dag(registry, &mut nodes, &mut visited, root_step_name.clone(), missing);
   result := ArrayList(DAGNode).new();
-  iter := nodes.values();
+  iter := nodes.into_values();
   more := true;
   while(more, {
     match(
@@ -1164,7 +1164,7 @@ _read_dir_task :: (fn(dir : &String, io : Io) -> Impl(Future(ArrayList(DirEntry)
 _entry_is_dir :: (fn(entries : &ArrayList(DirEntry), name : &String) -> bool)({
   (i : usize) = usize(0);
   while(i < entries.len(), {
-    if(entries(i).name == name.*, {
+    if(entries(i).file_name == name.*, {
       return(match(entries(i).file_type, .Directory => true, _ => false));
     });
     i = (i + usize(1));
@@ -1195,7 +1195,7 @@ _entry_is_dir :: (fn(entries : &ArrayList(DirEntry), name : &String) -> bool)({
 _MemberSplit :: struct(parent : String, leaf : String);
 _split_member_pattern :: (fn(pattern : &String) -> _MemberSplit)(
   match(
-    pattern.last_index_of(String.from("/")),
+    pattern.rfind(String.from("/")),
     .Some(ix) => _MemberSplit(parent : pattern.substring(usize(0), ix), leaf : pattern.substring(ix + usize(1), pattern.len())),
     .None => _MemberSplit(parent : String.new(), leaf : pattern.clone())
   )
@@ -1231,8 +1231,8 @@ expand_workspace_members :: (
         names := ArrayList(String).new();
         (ei : usize) = usize(0);
         while(ei < entries.len(), {
-          if(match(entries(ei).file_type, .Directory => true, _ => false) && glob_match(leaf.clone(), entries(ei).name.clone()), {
-            names.push(entries(ei).name.clone());
+          if(match(entries(ei).file_type, .Directory => true, _ => false) && glob_match(leaf.clone(), entries(ei).file_name.clone()), {
+            names.push(entries(ei).file_name.clone());
           });
           ei = (ei + usize(1));
         });
@@ -1276,7 +1276,7 @@ _resolve_workspace_member :: (
   owned_package := package.clone();
   io.async((e : IoExn) => {
     name := match(&owned_package, .Some(n) => n.clone(), .None => return(Option(String).None));
-    cwd_str := match(cwd(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
+    cwd_str := match(current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
     root_manifest_path := match(
       find_manifest(cwd_str.clone()),
       .Some(p) => p.clone(),
@@ -1323,7 +1323,7 @@ _resolve_workspace_member :: (
     sep := String.from(", ");
     e.exn.throw(
       dyn(
-        Box.new(`-p ${name}: no workspace member is named that. Members of ${root_manifest_path}: ${sep.join(&available)}`)
+        Box.new(`-p ${name}: no workspace member is named that. Members of ${root_manifest_path}: ${available.join(&sep)}`)
       )
     );
     Option(String).None
@@ -1367,7 +1367,7 @@ _cache_collect_yo_files :: (
         match(
           entries.get_cloned(i),
           .Some(en) => {
-            names.push(en.name.clone());
+            names.push(en.file_name.clone());
           },
           .None => ()
         );
@@ -1473,7 +1473,7 @@ _compiler_identity :: (fn(io : Io) -> Impl(Future(String, IoExn)))(
     });
     md := e.io.await(metadata(Path.new(exe_path.clone()), e.io), e);
     mt := md.modified();
-    id := `${exe_path}:${md.size().to_string()}:${mt.secs.to_string()}.${mt.nanos.to_string()}`;
+    id := `${exe_path}:${md.len().to_string()}:${mt.secs.to_string()}.${mt.nanos.to_string()}`;
     g_compiler_identity = Option(String).Some(id.clone());
     id
   })
@@ -1583,7 +1583,7 @@ artifact_input_stamp :: (
     compiler_id := e.io.await(_compiler_identity(e.io), e);
     _stamp_push_str(&mut acc, `yo-binary ${compiler_id}`);
     sep := String.from(" ");
-    _stamp_push_str(&mut acc, `argv ${sep.join(&owned_argv)}`);
+    _stamp_push_str(&mut acc, `argv ${owned_argv.join(&sep)}`);
     // §5.4: every `build.env` read the build file made. The invoking shell is
     // an INPUT once a build file branches on it, so a changed variable must
     // rebuild rather than serve a stale artifact. Recorded as `name=value`
@@ -1856,7 +1856,7 @@ compile_artifact :: (
     import_lines := _package_import_lines(artifact.package_dir.clone());
     imports_path := `${output_path.to_string()}.imports`;
     nl := String.from("\n");
-    imports_text := if(import_lines.len() > usize(0), `${nl.join(&import_lines)}\n`, String.new());
+    imports_text := if(import_lines.len() > usize(0), `${import_lines.join(&nl)}\n`, String.new());
     e.io.await(_write_stamp(imports_path.clone(), imports_text.clone(), e.io), e);
     mut(cmd) := Command.new(_self_exe());
     cmd = cmd.arg(String.from("compile"));
@@ -1989,7 +1989,7 @@ compile_artifact :: (
         // only work from the project root.
         d := shared_dirs(i).clone();
         abs_d := if(Path.new(d.clone()).is_absolute(), d.clone(), {
-          base := match(cwd(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
+          base := match(current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
           Path.new(&base).join(Path.new(d.clone())).normalize().to_string()
         });
         rpath_flags.push(`-Wl,-rpath,${abs_d}`);
@@ -2120,7 +2120,7 @@ compile_artifact :: (
       i = (i + usize(1));
     });
     if(all_cflags.len() > usize(0), {
-      joined := ` `.join(&all_cflags);
+      joined := all_cflags.join(` `);
       cmd = cmd.arg(String.from("--cflags"));
       cmd = cmd.arg(&joined);
     });
@@ -2133,7 +2133,7 @@ compile_artifact :: (
     // silently lost its continuation (the cache-skip block after it never
     // ran) — issues/retired/async-await-nested-if-lost-continuation.md. The
     // unconditional exists()/read are harmless when the cache is disabled.
-    cache_enabled := match(proc_env.get(`YO_BUILD_NO_CACHE`), .Some(v) => (v != "1"), .None => true);
+    cache_enabled := match(proc_env.var(`YO_BUILD_NO_CACHE`), .Ok(v) => (v != "1"), .Err(_) => true);
     // The stamp is computed unconditionally (a top-level await on purpose —
     // see the comment above) and only USED when the cache is enabled; the
     // walk is exactly the work a cached build needs, and YO_BUILD_NO_CACHE
@@ -2339,11 +2339,11 @@ run_executable :: (
     // path is made absolute FIRST so the chdir cannot invalidate it.
     (abs_exe : String) = exe_path.to_string();
     if(!Path.new(abs_exe.clone()).is_absolute(), {
-      base := match(cwd(), .Ok(cb) => cb.to_string(), .Err(_) => String.from("."));
+      base := match(current_dir(), .Ok(cb) => cb.to_string(), .Err(_) => String.from("."));
       abs_exe = Path.new(&base).join(Path.new(abs_exe.clone())).to_string();
     });
-    prev_dir := match(cwd(), .Ok(pc) => pc.to_string(), .Err(_) => String.from("."));
-    _cd_in := chdir(Path.new(ctx.*.project_dir.clone()));
+    prev_dir := match(current_dir(), .Ok(pc) => pc.to_string(), .Err(_) => String.from("."));
+    _cd_in := set_current_dir(Path.new(ctx.*.project_dir.clone()));
     // wasm artifacts run through node on the emitted .js shim
     eff_ti_run := match(parse_target(effective_target.clone()), .Ok(t) => t, .Err(_) => host_target());
     cmd := if(is_target_wasm(&eff_ti_run), {
@@ -2365,7 +2365,7 @@ run_executable :: (
     // Streamed, not captured: the program the user asked to run must write
     // to the user's terminal. Capturing swallowed its output entirely.
     st := e.io.await(cmd.status(e.io), e);
-    _cd_back := chdir(Path.new(&prev_dir));
+    _cd_back := set_current_dir(Path.new(&prev_dir));
     if(st.success(), Result(unit, String).Ok(()), {
       code := st.code().unwrap_or(i32(-1));
       Result(unit, String).Err(`Executable exited with code ${code}`)
@@ -3039,7 +3039,7 @@ _plan_step :: (
   missing := ArrayList(String).new();
   dag := build_dag_checked(&ctx.registry, step_name.clone(), &mut missing);
   if(missing.len() > usize(0), {
-    joined := `", "`.join(&missing);
+    joined := missing.join(`", "`);
     exn.throw(
       dyn(
         Box.new(`Error: step "${step_name}" depends on "${joined}", which no artifact, test, run, doc or step defines.`)
@@ -3076,7 +3076,7 @@ _print_plan :: (fn(step_name : &String, dag : &ArrayList(DAGNode)) -> unit)({
     // issues/fixed/nested-template-in-an-interpolation-takes-the-auto-import.md,
     // and the SEED builds this file.
     sep := String.from(", ");
-    deps := if(node.depends_on.len() == usize(0), String.new(), ` <- ${sep.join(&node.depends_on)}`);
+    deps := if(node.depends_on.len() == usize(0), String.new(), ` <- ${node.depends_on.join(&sep)}`);
     println(`[dry-run]   ${kind_label} ${node.name}${deps}`);
     i = (i + usize(1));
   });
@@ -3145,7 +3145,7 @@ execute_step :: (
 /// declared, with its default and description, plus the value in force.
 print_options :: (fn(registry : &BuildRegistry) -> unit)({
   names := ArrayList(String).new();
-  iter := registry.declared_options.keys_cloned().into_iter();
+  iter := registry.declared_options.keys().cloned().collect(ArrayList(String)).into_iter();
   more := true;
   while(more, {
     match(
@@ -3183,7 +3183,7 @@ print_options :: (fn(registry : &BuildRegistry) -> unit)({
 /// in `-Dstrip=true` look like a build that ignored you (the plan's B4).
 undeclared_options :: (fn(registry : &BuildRegistry) -> ArrayList(String))({
   out := ArrayList(String).new();
-  iter := registry.cli_options.keys_cloned().into_iter();
+  iter := registry.cli_options.keys().cloned().collect(ArrayList(String)).into_iter();
   more := true;
   while(more, {
     match(
@@ -3383,7 +3383,7 @@ run_build :: (
     });
     unknown_opts := undeclared_options(&registry);
     if(unknown_opts.len() > usize(0), {
-      joined := `", "`.join(&unknown_opts);
+      joined := unknown_opts.join(`", "`);
       e.exn.throw(
         dyn(
           Box.new(`Error: -D"${joined}" is not an option of this build file. Run 'yo build --list-options' to see the ones it declares.`)

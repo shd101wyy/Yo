@@ -21,7 +21,7 @@
 { HashMap } :: import("std/collections/hash-map");
 json :: import("std/encoding/json");
 { JsonValue } :: import("std/encoding/json");
-{ env, current_exe, cwd } :: import("std/env");
+{ env, current_exe, current_dir } :: import("std/env");
 { exists, read, read_to_string } :: import("std/fs/file");
 { metadata } :: import("std/fs/metadata");
 { read_dir } :: import("std/fs/dir");
@@ -69,8 +69,8 @@ PACK_FILENAME :: "context.md";
 _find_bundled_context_pack :: (
   fn(io : Io, exn : Exception) -> Option(Path)
 )({
-  override := env.get(String.from("YO_CONTEXT_PACK"));
-  if(override.is_some(), {
+  override := env.var(String.from("YO_CONTEXT_PACK"));
+  if(override.is_ok(), {
     // AUTHORITATIVE pin: no fall-through when it names nothing.
     p := Path.new(override.unwrap_or(String.from(".")));
     pinned_file := p.join(Path.new(String.from(PACK_FILENAME)));
@@ -112,7 +112,7 @@ _lookup_starts :: (fn() -> ArrayList(Path))({
     }
   );
   match(
-    cwd(),
+    current_dir(),
     .Ok(p) => {
       starts.push(Path.new(p.to_string()));
     },
@@ -134,8 +134,8 @@ _DOCS_MARKER_B :: "INDEX.md";
 /// bundles ship `docs/en-US/` beside `std/` and `pack/`, so an installed
 /// toolchain finds the manuals of its own version.
 _find_bundled_docs :: (fn(io : Io, exn : Exception) -> Option(Path))({
-  override := env.get(String.from("YO_CONTEXT_DOCS"));
-  if(override.is_some(), {
+  override := env.var(String.from("YO_CONTEXT_DOCS"));
+  if(override.is_ok(), {
     p := Path.new(override.unwrap_or(String.from(".")));
     if(_is_dir(&p, io, exn), {
       return(Option(Path).Some(p));
@@ -301,7 +301,7 @@ _parse_context_query :: (
       step = usize(2);
     }, {
       match(
-        a.index_of(String.from("="), usize(0)),
+        a.find(String.from("="), usize(0)),
         .Some(eq) => {
           head := a.substring(usize(0), eq);
           if((head == "--search") || (head == "--path") || (head == "--format") || (head == "--doc"), {
@@ -399,10 +399,10 @@ _context_corpus_root :: (fn(explicit : &String, io : Io, exn : Exception) -> Str
 /// before it changes directory), else the process's.
 _user_cwd :: (fn() -> String)(
   match(
-    env.get(String.from("YO_ORIGINAL_CWD")),
-    .Some(d) => d,
-    .None => match(
-      cwd(),
+    env.var(String.from("YO_ORIGINAL_CWD")),
+    .Ok(d) => d,
+    .Err(_) => match(
+      current_dir(),
       .Ok(c) => c.to_string(),
       .Err(_) => String.from(".")
     )
@@ -1422,7 +1422,7 @@ _doc_names :: (fn(dir : &Path, io : Io, exn : Exception) -> ArrayList(String))({
   names := ArrayList(String).new();
   (i : usize) = usize(0);
   while(i < entries.len(), {
-    nm := entries(i).name.clone();
+    nm := entries(i).file_name.clone();
     i = (i + usize(1));
     if(nm.ends_with(`.md`) && (nm.len() > usize(3)), {
       names.push(nm.substring(usize(0), nm.len() - usize(3)));
@@ -1452,8 +1452,8 @@ _require_docs_dir :: (fn(io : Io, exn : Exception) -> Path)(
     .Some(d) => d,
     .None => {
       match(
-        env.get(String.from("YO_CONTEXT_DOCS")),
-        .Some(v) => _fail(
+        env.var(String.from("YO_CONTEXT_DOCS")),
+        .Ok(v) => _fail(
           _EXIT_USAGE,
           tr(
             `context: $YO_CONTEXT_DOCS='${v}' names no directory. No fallback is attempted for an explicit pin.`,
@@ -1461,7 +1461,7 @@ _require_docs_dir :: (fn(io : Io, exn : Exception) -> Path)(
           ),
           exn
         ),
-        .None => _fail(
+        .Err(_) => _fail(
           _EXIT_USAGE,
           tr(
             `context: could not locate the bundled manuals (looked for docs/en-US/ beside the executable, then beside the working directory). This is likely a packaging issue — please file a bug report.`,
@@ -1622,10 +1622,10 @@ run_context :: (
     .Some(p) => p,
     .None => {
       match(
-        env.get(String.from("YO_CONTEXT_PACK")),
+        env.var(String.from("YO_CONTEXT_PACK")),
         // An AUTHORITATIVE pin that names nothing: say which path was
         // rejected.
-        .Some(v) => _fail(
+        .Ok(v) => _fail(
           _EXIT_USAGE,
           tr(
             `context: $YO_CONTEXT_PACK='${v}' names no ${PACK_FILENAME} (a file, or a directory containing one). No fallback is attempted for an explicit pin.`,
@@ -1633,7 +1633,7 @@ run_context :: (
           ),
           exn
         ),
-        .None => _fail(
+        .Err(_) => _fail(
           _EXIT_USAGE,
           tr(
             `context: could not locate the bundled context pack (looked for pack/${PACK_FILENAME} beside the executable, then beside the working directory). This is likely a packaging issue — please file a bug report.`,

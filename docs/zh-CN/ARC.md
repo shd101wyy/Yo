@@ -98,6 +98,21 @@ assert(a.* == b.*, "same shared value");
 assert(b.* == c.*, "same shared value");
 ```
 
+### 比较、排序和哈希
+
+`Arc(T)` 按载荷实现 `Eq`、`Ord` 和 `Hash`，并像每个句柄一样实现 `Display` 和
+`Debug`（[TRAITS.md](./TRAITS.md#dereference)）：两个句柄的载荷相等时 `a == b`
+为真，无论它们指向同一个单元还是两个；`a.cmp(&b)` 就是载荷的 `cmp`；`Arc` 以它
+持有的值作为 `HashMap` 或 `HashSet` 的键；`${a}` 打印载荷。
+
+```yo
+a := Arc.new(i32(42));
+b := Arc.new(i32(42));
+assert(a == b, "两个单元，载荷相等");
+assert(a > Arc.new(i32(41)), "按载荷排序");
+println(`${a}`); // 42
+```
+
 ### 跨线程共享
 
 ```yo
@@ -140,7 +155,7 @@ assert((a.* == i32(1)) && (b.* == i32(2)), "a is unchanged");
 
 ## 语义
 
-- **原子引用计数**：`Arc` 使用原子递增/递减操作，`ref_count(a)` 以原子加载读取计数
+- **原子引用计数**：`Arc` 使用原子递增/递减操作，`Arc.strong_count(&a)` 以原子加载读取计数
   （[SHARED_OWNERSHIP.md](./SHARED_OWNERSHIP.md#读取计数)）。
 - **共享所有权**：`Arc.clone(a)` 共享底层分配；源值之后仍被使用的句柄隐式拷贝是 E0901。
 - **借用解引用**：`.*` 提供对内部值的借用访问。

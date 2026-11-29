@@ -29,7 +29,7 @@ pragma(Pragma.AllowUnsafe);
 { HashSet } :: import("std/collections/hash-set");
 { RefCell } :: import("std/sync/refcell");
 { hash_one } :: import("std/hash");
-{ cwd } :: import("std/env");
+{ current_dir } :: import("std/env");
 // `expr_info_paths_for_write` detects the SHARED empty PathCollection before a
 // push with the prelude's pointer-identity builtin `__yo_ptr_eq` (the same
 // direct call as env.yo / std/string/string.yo).
@@ -110,8 +110,8 @@ _sum_fid_rtcalls :: (fn(m : &HashMap(String, usize)) -> usize)({
 /// for the `.into_iter()` chains: a fn value generic over K re-spells K's
 /// bounds and the IntoIterator lookup fails on it (see refcell.yo's filler
 /// block for why these exist at all).
-_mm_count_keys :: (fn(m : &HashMap(String, usize)) -> ArrayList(String))(m.keys_cloned());
-_node_eval_keys :: (fn(m : &HashMap(usize, usize)) -> ArrayList(usize))(m.keys_cloned());
+_mm_count_keys :: (fn(m : &HashMap(String, usize)) -> ArrayList(String))(m.keys().cloned().collect(ArrayList(String)));
+_node_eval_keys :: (fn(m : &HashMap(usize, usize)) -> ArrayList(usize))(m.keys().cloned().collect(ArrayList(usize)));
 // ---------------------------------------------------------------------------
 // Path and PathCollection
 // ---------------------------------------------------------------------------
@@ -321,7 +321,7 @@ control_flow_to_string :: (fn(cf : ControlFlowFlags) -> String)({
   if(cf.continue_flag, {
     parts.push(String.from("continue"));
   });
-  String.from("+").join(&parts)
+  parts.join(String.from("+"))
 });
 // ---------------------------------------------------------------------------
 // ComptimeRef
@@ -1904,18 +1904,6 @@ expr_info_paths_for_write :: (fn(info : &ExprInfo) -> PathCollection)({
     unsafe(__yo_ptr_eq(&info.path_collection(), &g_empty_path_collection)) => {
       info.set_path_collection(path_collection_new());
     },
-    // Shared (`path_collection_of_name`, or aliased by another ExprInfo):
-    // write into a private deep copy.
-    (ref_count(info.path_collection()) > usize(1)) => {
-      fresh := path_collection_new();
-      shared := info.path_collection();
-      (i : usize) = usize(0);
-      while(i < shared.len(), {
-        match(shared.get(i), .Some(p) => fresh.push(p.clone()), .None => ());
-        i = (i + usize(1));
-      });
-      info.set_path_collection(fresh);
-    },
     true => ()
   );
   info.path_collection()
@@ -1924,7 +1912,9 @@ expr_info_paths_for_write :: (fn(info : &ExprInfo) -> PathCollection)({
 /// `name` (plans/backlog/CODEGEN_MEMORY_REDUCTION.md §3 lever 6): identifiers and the
 /// lhs of bindings and assignments each built a fresh one, and ~3 of every 4
 /// recorded collections were duplicates. Nothing writes a stored collection
-/// in place; `expr_info_paths_for_write` copies a shared one.
+/// in place; a stored collection is a private value (an `ArrayList`), and
+/// `expr_info_paths_for_write` swaps the shared EMPTY one for a private list
+/// before a push.
 /// Sharing is on only while one table holds the whole program (`compile`'s
 /// shared table): `check` gives each module a table that dies with it, and a
 /// process-wide map would outlive those (+20 MB on `check src/main.yo`).
@@ -2371,8 +2361,8 @@ _mg_canon :: (fn(module_path : &String) -> String)({
     // file:// spelling's shape below; a relative path takes the prepend.
     has_drive := ((p.len() > usize(2)) && (p.substring(usize(1), usize(2)) == String.from(":")));
     if(!has_drive, {
-      base := match(cwd(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
-      // cwd() is backslashed on Windows — normalize to match the file://
+      base := match(current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
+      // current_dir() is backslashed on Windows — normalize to match the file://
       // spelling's separators.
       base = base.replace(String.from("\\"), String.from("/"));
       p = `${base}/${p}`;

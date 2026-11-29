@@ -15,7 +15,7 @@ pragma(Pragma.AllowUnsafe);
 { rune, String } :: import("std/string");
 { Error, Exception, IoExn } :: import("std/error");
 { Format, StringBuilder, println, print, eprint, eprintln } :: import("std/fmt");
-{ args, cwd, current_exe, temp_dir } :: import("std/env");
+{ args, current_dir, current_exe, temp_dir } :: import("std/env");
 { stdout, stderr, fflush } :: import("std/libc/stdio");
 { env : proc_env } :: import("std/env");
 { CURRENT_YO_VERSION, read_yo_version } :: import("./version.yo");
@@ -37,7 +37,7 @@ pragma(Pragma.AllowUnsafe);
 { sleep_blocking } :: import("std/time/sleep");
 { Duration } :: import("std/time/duration");
 { Instant } :: import("std/time/instant");
-{ get_hardware_threads } :: import("std/thread");
+{ available_parallelism } :: import("std/thread");
 { supports_color, Stream } :: import("std/term");
 {
   profile_set_enabled,
@@ -61,7 +61,7 @@ pragma(Pragma.AllowUnsafe);
   profile_fn_std
 } :: import("./utils.yo");
 { Command, ExitStatus } :: import("std/process/command");
-{ platform, Platform, pid } :: import("std/process");
+{ platform, Platform, id : process_id } :: import("std/process");
 { exit } :: import("std/libc/stdlib");
 { environ, execve } :: import("std/libc/unistd");
 { GlobalAllocator } :: import("std/allocator");
@@ -549,7 +549,7 @@ collect_module_deps :: (
 /// Resolve a path for exclude comparison: make it absolute against the cwd,
 /// normalize separators to `/`, and fold `.`/`..` segments.
 _resolve_for_match :: (fn(p : &String) -> String)({
-  cwd_str := match(cwd(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
+  cwd_str := match(current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
   (joined : String) = p.clone();
   is_abs := (p.starts_with("/") || ((p.len() > usize(1)) && (p.byte_at(usize(1)) == u8(58))));
   if(!is_abs, {
@@ -620,12 +620,12 @@ _index_std_dir :: (
       entries.get_cloned(ei),
       .Some(entry) => match(
         entry.file_type,
-        .Directory => dirs.push(entry.name.clone()),
+        .Directory => dirs.push(entry.file_name.clone()),
         .File => {
-          is_src := (entry.name.ends_with(String.from(".yo")) && !entry.name.ends_with(String.from(".test.yo")) && !entry.name.starts_with(String.from(".")));
+          is_src := (entry.file_name.ends_with(String.from(".yo")) && !entry.file_name.ends_with(String.from(".test.yo")) && !entry.file_name.starts_with(String.from(".")));
           if(is_src, {
-            files.push(entry.name.clone());
-            if(entry.name == "index.yo", {
+            files.push(entry.file_name.clone());
+            if(entry.file_name == "index.yo", {
               has_index = true;
             });
           });
@@ -677,7 +677,7 @@ _index_std_dir :: (
         });
       });
       if(collecting && buf.contains(String.from(")")), {
-        close := match(buf.index_of(String.from(")")), .Some(k) => k, .None => buf.len());
+        close := match(buf.find(String.from(")")), .Some(k) => k, .None => buf.len());
         parts := buf.substring(usize(0), close).split(String.from(","));
         (pi : usize) = usize(0);
         while(pi < parts.len(), {
@@ -730,17 +730,17 @@ _walk_check_dir :: (
       entries.get_cloned(i - usize(1)),
       .None => (),
       .Some(entry) => {
-        full := Path.new(dir.clone()).join(Path.new(entry.name.clone())).to_string();
+        full := Path.new(dir.clone()).join(Path.new(entry.file_name.clone())).to_string();
         match(
           entry.file_type,
           .Directory => {
             // Skip noisy infrastructure dirs.
             skip := cond(
-              (entry.name == "node_modules") => true,
-              (entry.name == "vendor") => true,
-              (entry.name == ".git") => true,
-              (entry.name == "vscode-extension") => true,
-              (entry.name == "outdated") => true,
+              (entry.file_name == "node_modules") => true,
+              (entry.file_name == "vendor") => true,
+              (entry.file_name == ".git") => true,
+              (entry.file_name == "vscode-extension") => true,
+              (entry.file_name == "outdated") => true,
               true => false
             );
             if(!skip, {
@@ -751,7 +751,7 @@ _walk_check_dir :: (
             // Skip dot-prefixed `.yo` files — auto-generated, not-yet-
             // cleaned-up test-batch artifacts (`.yo_test_batch_*.yo`), not
             // source.
-            if((entry.name.ends_with(String.from(".yo")) || entry.name.ends_with(String.from(".test.yo"))) && !entry.name.starts_with(String.from(".")), {
+            if((entry.file_name.ends_with(String.from(".yo")) || entry.file_name.ends_with(String.from(".test.yo"))) && !entry.file_name.starts_with(String.from(".")), {
               out.push(full);
             });
           },
@@ -1009,7 +1009,7 @@ _splice_runes :: (
           out.push_string(replacement.clone());
         });
         if((i < col) || (i >= (col + len)), {
-          out.push_rune(r);
+          out.push(r);
         });
         i = (i + usize(1));
       },
@@ -1074,7 +1074,7 @@ _apply_fixes_to_file :: (
     );
     fi = (fi + usize(1));
   });
-  io.await(write_string(Path.new(path.clone()), String.from("\n").join(&lines), io), IoExn(io : io, exn : exn));
+  io.await(write_string(Path.new(path.clone()), lines.join(String.from("\n")), io), IoExn(io : io, exn : exn));
   applied
 });
 /// `parse`, or `.None` when the file does not parse.
@@ -1107,7 +1107,7 @@ _mn_display :: (fn(abs : &String) -> String)({
 /// The parent directory of a normalized absolute path.
 _mn_parent :: (fn(abs : &String) -> String)(
   match(
-    abs.last_index_of("/"),
+    abs.rfind("/"),
     .Some(k) => if(k == usize(0), String.from("/"), abs.substring(usize(0), k)),
     .None => String.from(".")
   )
@@ -1115,7 +1115,7 @@ _mn_parent :: (fn(abs : &String) -> String)(
 /// The last component of a normalized path.
 _mn_base :: (fn(abs : &String) -> String)(
   match(
-    abs.last_index_of("/"),
+    abs.rfind("/"),
     .Some(k) => abs.substring(k + usize(1), abs.len()),
     .None => abs.clone()
   )
@@ -1219,7 +1219,7 @@ _mn_text_at :: (fn(line : &String, col : usize, raw : &String) -> bool)({
       it.next(),
       .Some(r) => {
         if((i >= col) && (i < (col + want)), {
-          got.push_rune(r);
+          got.push(r);
         });
         i = (i + usize(1));
         go = (i < (col + want));
@@ -1330,7 +1330,7 @@ _mn_walk :: (
     out.push(new_seg);
     cur = next;
   });
-  if(changed, Option(String).Some(String.from("/").join(&out)), Option(String).None)
+  if(changed, Option(String).Some(out.join(String.from("/"))), Option(String).None)
 });
 /// The new spelling of the import path `spec` written in a file in
 /// `file_dir`, or `.None` when it reaches nothing the fix renames. The
@@ -1385,7 +1385,7 @@ _mn_modules_lines :: (fn(lines : &ArrayList(String)) -> ArrayList(_MnModLine))({
       continue;
     });
     eq := match(
-      line.index_of("="),
+      line.find("="),
       .Some(k) => k,
       .None => {
         continue;
@@ -1406,14 +1406,14 @@ _mn_modules_lines :: (fn(lines : &ArrayList(String)) -> ArrayList(_MnModLine))({
     });
     // The value: one `"…"` string without escapes.
     vq := match(
-      line.index_of("\"", eq),
+      line.find("\"", eq),
       .Some(k) => k,
       .None => {
         continue;
       }
     );
     ve := match(
-      line.index_of("\"", vq + usize(1)),
+      line.find("\"", vq + usize(1)),
       .Some(k) => k,
       .None => {
         continue;
@@ -1597,7 +1597,7 @@ _run_module_names :: (
         lines(en.row) = `${line.substring(usize(0), en.key_start)}${new_key}${line.substring(en.key_end, en.val_start)}${new_value}${line.substring(en.val_end, line.len())}`;
       });
     });
-    manifest_texts.push(if(changed, String.from("\n").join(&lines), String.new()));
+    manifest_texts.push(if(changed, lines.join(String.from("\n")), String.new()));
   });
   if(conflicts.len() > usize(0), {
     (mut(ck) : usize) = usize(0);
@@ -1683,7 +1683,7 @@ _run_module_names :: (
               );
             });
             if(cands.len() > usize(1), {
-              println(`fix: ${_mn_display(&file)}:${(lit.row + usize(1)).to_string()}:${(lit.col + usize(1)).to_string()}: import("${spec}") does not resolve and several modules match its kebab-case spelling (${String.from(", ").join(&cands)}); left as written`);
+              println(`fix: ${_mn_display(&file)}:${(lit.row + usize(1)).to_string()}:${(lit.col + usize(1)).to_string()}: import("${spec}") does not resolve and several modules match its kebab-case spelling (${cands.join(String.from(", "))}); left as written`);
             });
           });
           if(!reach.is_empty(), {
@@ -1994,7 +1994,7 @@ run_fix :: (
       file := match(files.get_cloned(fi), .Some(f) => f, .None => String.new());
       fi = (fi + usize(1));
       outcome := mm_load_file(file.clone(), std_path.clone(), false, io, exn);
-      fix_dbg := proc_env.get(`YO_DEBUG_FIX`).is_some();
+      fix_dbg := proc_env.var(`YO_DEBUG_FIX`).is_ok();
       if(outcome.ok, {
         if(fix_dbg, {
           eprintln(`[fix] ${file}: evaluated OK, nothing to repair`);
@@ -3256,8 +3256,8 @@ export(windows_path_with_dir_first);
 /// Put the ASan runtime DLL directory on this process's PATH (see
 /// `windows_path_with_dir_first`); children inherit it.
 _put_asan_dll_dir_on_path :: (fn(dll_dir : &String) -> unit)({
-  cur_path := match(proc_env.get(`PATH`), .Some(pv) => pv, .None => String.from(""));
-  _sv_path := proc_env.set(String.from("PATH"), windows_path_with_dir_first(&cur_path, dll_dir));
+  cur_path := match(proc_env.var(`PATH`), .Ok(pv) => pv, .Err(_) => String.from(""));
+  _sv_path := proc_env.set_var(String.from("PATH"), windows_path_with_dir_first(&cur_path, dll_dir));
 });
 /// Windows: the directory holding clang's ASan runtime DLL, to prepend to
 /// PATH before running ASan-instrumented test binaries (the DLL lives at
@@ -3289,7 +3289,7 @@ _find_clang_asan_dll_path :: (fn(compiler : &String, io : Io) -> Option(String))
   ver_entries := io.await(read_dir(Path.new(clang_lib.clone()), io), IoExn(io : io, exn : inner_exn));
   (vei : usize) = usize(0);
   while(vei < ver_entries.len(), {
-    ve := match(ver_entries.get_cloned(vei), .Some(e) => Option(String).Some(e.name.clone()), .None => Option(String).None);
+    ve := match(ver_entries.get_cloned(vei), .Some(e) => Option(String).Some(e.file_name.clone()), .None => Option(String).None);
     vei = (vei + usize(1));
     match(
       ve,
@@ -3600,7 +3600,7 @@ _cc_command :: (fn(program : &String, argv : &ArrayList(String)) -> Command)({
 /// a flag's arrival at the C compiler assertable from a log: a silently
 /// dropped `-fsanitize=…` is otherwise indistinguishable from a clean run.
 _print_cc_argv :: (fn(program : &String, argv : &ArrayList(String)) -> unit)(
-  println(`Compiling with: ${program} ${String.from(" ").join(argv)}`)
+  println(`Compiling with: ${program} ${argv.join(String.from(" "))}`)
 );
 /// Single-quote `s` for POSIX `sh`, escaping embedded single quotes as
 /// `'\''`. Flag values can carry user text (`-D`, `-I`, `--cflags`), so the
@@ -3671,8 +3671,8 @@ _compile_chunks_parallel :: (
   ) -> ArrayList(String)
 )({
   objs := ArrayList(String).new();
-  no_cache := (force_recompile || match(proc_env.get(`YO_BUILD_NO_CACHE`), .Some(v) => (v == "1"), .None => false));
-  flags_key := String.from(" ").join(flags);
+  no_cache := (force_recompile || match(proc_env.var(`YO_BUILD_NO_CACHE`), .Ok(v) => (v == "1"), .Err(_) => false));
+  flags_key := flags.join(String.from(" "));
   // Per-chunk decision: reuse the cached `.o`, or add a compile line.
   lines := ArrayList(String).new();
   stamps := ArrayList(String).new();
@@ -4106,10 +4106,10 @@ run_warm_selfcheck_compile :: (fn(argv : &ArrayList(String), io : Io, exn : Exce
   // Count "Failed to transpile" markers in the WARM emission.
   (ftt : usize) = usize(0);
   marker := String.from("Failed to transpile");
-  (scan : Option(usize)) = b.index_of(marker.clone());
+  (scan : Option(usize)) = b.find(marker.clone());
   while(scan.is_some(), {
     ftt = (ftt + usize(1));
-    scan = b.index_of(marker.clone(), match(scan, .Some(k) => (k + marker.len()), .None => usize(0)));
+    scan = b.find(marker.clone(), match(scan, .Some(k) => (k + marker.len()), .None => usize(0)));
   });
   eprintln(
     `warm-selfcheck: pass1=${pass1_ms}ms pass2=${pass2_ms}ms identical=${identical.to_string()} ftt_pass2=${ftt.to_string()} bytes_a=${a.len().to_string()} bytes_b=${b.len().to_string()}`
@@ -4257,7 +4257,7 @@ _cc_plan_parse :: (fn(text : &String, exn : Exception) -> CcPlan)({
     line := match(lines.get_cloned(li), .Some(l) => l, .None => String.new());
     li = (li + usize(1));
     match(
-      line.index_of(String.from(" ")),
+      line.find(String.from(" ")),
       .Some(sp) => {
         key := line.substring(usize(0), sp);
         val := _cc_plan_unescape(line.substring(sp + usize(1), line.len()));
@@ -4323,9 +4323,9 @@ _cc_plan_parse :: (fn(text : &String, exn : Exception) -> CcPlan)({
 /// other work the OS figure does not show, and what lets a test pin the cap.
 _physical_memory_mb :: (fn() -> usize)(
   match(
-    proc_env.get(String.from("YO_ASSUME_MEMORY_MB")),
-    .Some(v) => usize(v.parse_u64().unwrap_or(u64(0))),
-    .None => cond(
+    proc_env.var(String.from("YO_ASSUME_MEMORY_MB")),
+    .Ok(v) => usize(v.parse_u64().unwrap_or(u64(0))),
+    .Err(_) => cond(
       (platform == Platform.Macos) => _physical_memory_mb_darwin(),
       (platform == Platform.Windows) => _physical_memory_mb_windows(),
       true => _physical_memory_mb_linux()
@@ -4467,7 +4467,7 @@ _parse_cc_diagnostic_line :: (fn(line : &String) -> Option(Diagnostic))({
     match(
       sevs.get_cloned(mi),
       .Some(marker) => match(
-        line.index_of(marker.clone()),
+        line.find(marker.clone()),
         .Some(idx) => match(
           best_idx,
           .Some(bi) => if(idx < bi, {
@@ -4500,13 +4500,13 @@ _parse_cc_diagnostic_line :: (fn(line : &String) -> Option(Diagnostic))({
     .Some(idx) => {
       // `line[0..idx]` must end in `:<col>` after `:<row>`; strip both.
       prefix := line.substring(usize(0), idx);
-      c2 := prefix.last_index_of(String.from(":"));
+      c2 := prefix.rfind(String.from(":"));
       match(
         c2,
         .Some(ci) => {
           col_str := prefix.substring(ci + usize(1), prefix.len());
           head := prefix.substring(usize(0), ci);
-          c1 := head.last_index_of(String.from(":"));
+          c1 := head.rfind(String.from(":"));
           match(
             c1,
             .Some(ri) => {
@@ -4705,7 +4705,7 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io, exn : Exception) -> unit)({
 /// parent), under `--profile` (the phase table lives in this process), or with
 /// `YO_CC_IN_PROCESS=1`.
 _finish_cc_plan :: (fn(plan : &CcPlan, profile_json : &String, io : Io, exn : Exception) -> unit)({
-  may_exec := (g_compile_may_exec_cc && !(platform == Platform.Windows) && (!profile_enabled() && proc_env.get(String.from("YO_CC_IN_PROCESS")).is_none()));
+  may_exec := (g_compile_may_exec_cc && !(platform == Platform.Windows) && (!profile_enabled() && proc_env.var(String.from("YO_CC_IN_PROCESS")).is_err()));
   if(may_exec, {
     match(
       current_exe(),
@@ -5224,8 +5224,8 @@ run_compile :: (
   (chunk_auto_cap : usize) = usize(0);
   if(emit_chunks_auto, {
     match(
-      proc_env.get(String.from("YO_JOBS")),
-      .Some(v) => match(
+      proc_env.var(String.from("YO_JOBS")),
+      .Ok(v) => match(
         v.parse_u64(),
         .Some(n) => if(n > u64(0), {
           chunk_auto_cap = usize(n);
@@ -5236,10 +5236,10 @@ run_compile :: (
           eprintln(String.from("compile: YO_JOBS must be a positive integer; ignoring it"));
         }
       ),
-      .None => ()
+      .Err(_) => ()
     );
     if(chunk_auto_cap == usize(0), {
-      chunk_auto_cap = get_hardware_threads();
+      chunk_auto_cap = available_parallelism();
     });
   });
   // --jobs default: 8, or the auto cap (no point minting more chunks than
@@ -6272,7 +6272,7 @@ export(run_compile, code_spill_path_for, _check_code_spill, _copy_code_spill_int
 _collect_workspace_test_files :: (
   fn(excludes : &ArrayList(String), io : Io, exn : Exception) -> ArrayList(String)
 )({
-  cwd_str := match(cwd(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
+  cwd_str := match(current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
   root_path := match(
     find_manifest(cwd_str.clone()),
     .Some(p) => p,
@@ -6419,7 +6419,7 @@ _export_without_main :: (fn(e : &AstExpr) -> Option(String))({
   );
   cond(
     (kept.len() == usize(0)) => Option(String).None,
-    true => Option(String).Some(String.from("export(") + String.from(", ").join(&kept) + String.from(")"))
+    true => Option(String).Some(String.from("export(") + kept.join(String.from(", ")) + String.from(")"))
   )
 });
 /// One extracted `test("name", { body })` declaration (source-string form).
@@ -6470,7 +6470,7 @@ _current_rss_mb :: (fn() -> usize)(
 /// other then wrote its C without the spilled code
 /// (issues/fixed/2026-10-23-concurrent-compiles-of-one-output-share-the-code-spill-file.md).
 code_spill_path_for :: (fn(output : &String) -> String)(
-  `${output}.${pid().to_string()}.yo-code-spill`
+  `${output}.${process_id().to_string()}.yo-code-spill`
 );
 /// Whether no process `p` exists any more: `kill(p, 0)` fails with `ESRCH`
 /// (POSIX) or `EINVAL` (Windows, `OpenProcess` on an unused pid). Any other
@@ -6491,14 +6491,14 @@ _remove_dead_code_spills :: (fn(output : &String, io : Io) -> unit)({
   swallow := Exception(throw : (_err -> unwind(())));
   (cut : usize) = usize(0);
   match(
-    output.last_index_of("/"),
+    output.rfind("/"),
     .Some(i) => {
       cut = (i + usize(1));
     },
     .None => ()
   );
   match(
-    output.last_index_of("\\"),
+    output.rfind("\\"),
     .Some(i) => {
       if((i + usize(1)) > cut, {
         cut = (i + usize(1));
@@ -6516,7 +6516,7 @@ _remove_dead_code_spills :: (fn(output : &String, io : Io) -> unit)({
     match(
       entries.get_cloned(ei),
       .Some(entry) => {
-        name := entry.name.clone();
+        name := entry.file_name.clone();
         if((name.len() > (prefix.len() + suffix.len())) && (name.starts_with(prefix.clone()) && name.ends_with(suffix.clone())), {
           digits := name.substring(prefix.len(), name.len() - suffix.len());
           (all_digits : bool) = true;
@@ -7051,7 +7051,7 @@ run_test :: (
   // §7 step 3: YO_TEST_IN_PROCESS=1 opts the batch loop into in-process
   // compiles + the exec-restart RSS valve (see the gate note at the batch
   // site); the default is the proven child-process spawn.
-  (test_in_process : bool) = proc_env.get(`YO_TEST_IN_PROCESS`).is_some();
+  (test_in_process : bool) = proc_env.var(`YO_TEST_IN_PROCESS`).is_ok();
   (ai : usize) = usize(2);
   while(ai < argv.len(), {
     a := argv(ai).clone();
@@ -7164,7 +7164,7 @@ run_test :: (
       },
       (a == "--shard") => {
         spec := _arg_val_req(argv, ai, a.clone(), exn);
-        slash := spec.index_of(String.from("/"));
+        slash := spec.find(String.from("/"));
         if(slash.is_none(), {
           exn.throw(dyn(Box.new(`test: --shard expects <index>/<total>, got '${spec}'`)));
         });
@@ -7261,8 +7261,8 @@ run_test :: (
   // in-process compiles on. `--list` compiles nothing and keeps no workers.
   (fork_workers : usize) = usize(0);
   match(
-    proc_env.get(`YO_TEST_FORK`),
-    .Some(fw_raw) => match(
+    proc_env.var(`YO_TEST_FORK`),
+    .Ok(fw_raw) => match(
       fw_raw.parse_u64(),
       .Some(fw_n) => {
         fork_workers = usize(fw_n);
@@ -7271,7 +7271,7 @@ run_test :: (
         exn.throw(dyn(Box.new(`test: YO_TEST_FORK must be a worker count, got '${fw_raw}'`)));
       }
     ),
-    .None => ()
+    .Err(_) => ()
   );
   if((fork_workers > usize(0)) && !_test_fork_supported(), {
     if(human, {
@@ -7381,7 +7381,7 @@ run_test :: (
     true => String.from(".bin")
   );
   // Resolved once: wasmtime needs the cwd as an explicit --dir grant below.
-  run_cwd := match(cwd(), .Ok(dir) => dir.to_string(), .Err(_) => String.from("."));
+  run_cwd := match(current_dir(), .Ok(dir) => dir.to_string(), .Err(_) => String.from("."));
   if(wasm_target_kind != "", {
     wt_parsed := match(
       parse_target(wasm_target_kind.clone()),
@@ -7479,14 +7479,14 @@ run_test :: (
   // Same first-50-lines text scan as the wasm/Windows pre-scans above.
   // issues/fixed/leak-regression-tests-cannot-fail-in-ci-leak-verdicts-are-off-everywhere.md
   nlv_leak_verdict := match(
-    proc_env.get(`YO_TEST_LEAK_VERDICT`),
-    .Some(lv) => (lv != "0"),
-    .None => true
+    proc_env.var(`YO_TEST_LEAK_VERDICT`),
+    .Ok(lv) => (lv != "0"),
+    .Err(_) => true
   );
   nlv_san_choice := match(
-    proc_env.get(`YO_TEST_SANITIZE`),
-    .Some(sv) => sv,
-    .None => String.from("address")
+    proc_env.var(`YO_TEST_SANITIZE`),
+    .Ok(sv) => sv,
+    .Err(_) => String.from("address")
   );
   // Same `run_is_wasi` correction as the batch site's `use_asan`: emcc/WASI
   // legs link no ASan, so no leak verdict could ever fire there.
@@ -7575,10 +7575,10 @@ run_test :: (
   // (tests/internal/concurrent-test-runs.test.yo).
   // An RSS-valve exec-restart re-executes this block in the resumed process,
   // which keeps the SAME pid — the names stay consistent across the restart.
-  runner_pid := pid().to_string();
+  runner_pid := process_id().to_string();
   _sv_exe := match(
     current_exe(),
-    .Ok(exe) => proc_env.set(String.from("YO_EXE"), exe.to_string()),
+    .Ok(exe) => proc_env.set_var(String.from("YO_EXE"), exe.to_string()),
     .Err(_) => false
   );
   // YO_TEST_FORK state. `fork_warmed`: the first file has run in this
@@ -7750,8 +7750,8 @@ run_test :: (
         // lint quiet for the batches that never name it. `_`-prefixed names
         // are exempt from the lint.
         prog_src.push_str("  _yo_batch_io := io;\n");
-        prog_src.push_str("  match(_yo_batch_env.env.get(`YO_TEST_INDEX`),\n");
-        prog_src.push_str("    .Some(_yo_test_idx) => cond(\n");
+        prog_src.push_str("  match(_yo_batch_env.env.var(`YO_TEST_INDEX`),\n");
+        prog_src.push_str("    .Ok(_yo_test_idx) => cond(\n");
         // Arms are numbered RELATIVE to the batch (0..n-1), so YO_TEST_INDEX below
         // is the within-batch index, not the file-wide one.
         (ti : usize) = batch_start;
@@ -7771,7 +7771,7 @@ run_test :: (
         // (issues/fixed/an-emcc-test-batch-passes-without-running-a-test.md).
         prog_src.push_str("      true => __yo_panic(\"yo test: YO_TEST_INDEX names no test in this batch\")\n");
         prog_src.push_str("    ),\n");
-        prog_src.push_str("    .None => __yo_panic(\"yo test: YO_TEST_INDEX is not set (this runtime did not forward the environment), so no test ran\")\n");
+        prog_src.push_str("    .Err(_) => __yo_panic(\"yo test: YO_TEST_INDEX is not set (this runtime did not forward the environment), so no test ran\")\n");
         prog_src.push_str("  );\n");
         prog_src.push_str("});\n");
         prog_src.push_str("export(main);\n");
@@ -7796,7 +7796,7 @@ run_test :: (
         // the batch must inherit the test file's relative-import base, so a
         // /tmp placement breaks every `import("./...")` in non-test content.
         batch_dir := match(
-          file.last_index_of(`/`),
+          file.rfind(`/`),
           .Some(sidx) => file.substring(usize(0), sidx),
           .None => String.from(".")
         );
@@ -7987,9 +7987,9 @@ run_test :: (
         // MSVC and emcc take no sanitizer. The child compile owns the flag
         // mapping and the ASan-usability probe.
         san_choice := match(
-          proc_env.get(`YO_TEST_SANITIZE`),
-          .Some(sv) => sv,
-          .None => String.from("address")
+          proc_env.var(`YO_TEST_SANITIZE`),
+          .Ok(sv) => sv,
+          .Err(_) => String.from("address")
         );
         // `run_is_wasi` is part of the emcc test, not just the literal cc
         // string: the WASI leg selects its compiler with `--target wasm32-wasip1`
@@ -8073,31 +8073,31 @@ run_test :: (
         // debt (issues/self-hosted-emit-leaks-remaining-classes.md); the
         // default stays ON.
         leak_verdict := match(
-          proc_env.get(`YO_TEST_LEAK_VERDICT`),
-          .Some(lv) => (lv != "0"),
-          .None => true
+          proc_env.var(`YO_TEST_LEAK_VERDICT`),
+          .Ok(lv) => (lv != "0"),
+          .Err(_) => true
         );
         // The same flag stages the `--allocator debug` verdict off: the test
         // binary reads YO_DEBUG_ALLOC_VERDICT and, at 0, lists its live blocks
         // without failing the exit (src/codegen/c/allocator-debug.yo).
         debug_alloc_verdict := if(leak_verdict, String.from("1"), String.from("0"));
         if(test_allocator == "debug", {
-          _sv_dbg := proc_env.set(String.from("YO_DEBUG_ALLOC_VERDICT"), debug_alloc_verdict.clone());
+          _sv_dbg := proc_env.set_var(String.from("YO_DEBUG_ALLOC_VERDICT"), debug_alloc_verdict.clone());
         });
         (lsan_supp_file : String) = String.from("");
         if(use_asan, {
-          _sv_asan := proc_env.set(String.from("ASAN_OPTIONS"), if(leak_verdict, String.from("detect_leaks=1"), String.from("detect_leaks=0")));
+          _sv_asan := proc_env.set_var(String.from("ASAN_OPTIONS"), if(leak_verdict, String.from("detect_leaks=1"), String.from("detect_leaks=0")));
           // Every test child runs with the nested-event-loop guard ARMED: a blocking
           // await inside a task (C37) is a deterministic panic under `yo test`, while
           // ordinary programs stay relaxed until the compiler's own build scheduler is
           // made async — measured 2026-08-29: strict mode is clean here
           // (issues/retired/compiler-build-runner-nests-event-loop.md).
-          _sv_strict := proc_env.set(String.from("YO_ASYNC_STRICT"), String.from("1"));
+          _sv_strict := proc_env.set_var(String.from("YO_ASYNC_STRICT"), String.from("1"));
           // macOS: suppress the well-known system-library leak reports.
           if(is_target_macos(&host_ti), {
             lsan_supp_file = `${tmp_bin}.lsan_supp.txt`;
             io.await(write_string(Path.new(lsan_supp_file.clone()), String.from("leak:libobjc\nleak:libdyld\nleak:libxpc\nleak:libsystem_malloc\nleak:dyld"), io), IoExn(io : io, exn : exn));
-            _sv_lsan := proc_env.set(String.from("LSAN_OPTIONS"), `suppressions=${lsan_supp_file}`);
+            _sv_lsan := proc_env.set_var(String.from("LSAN_OPTIONS"), `suppressions=${lsan_supp_file}`);
           });
           // Windows + clang: the ASan runtime DLL directory must be on PATH.
           if(is_target_windows(&host_ti) && ((test_cc == "") || (test_cc == "cc") || (test_cc == "clang")), {
@@ -8113,9 +8113,9 @@ run_test :: (
         while((ri < batch_end) && (!bailed && !batch_failed), {
           t := match(tests.get_cloned(ri), .Some(x) => x, .None => TestDecl(name : String.from(""), body_src : String.from("()")));
           // std/env's portable wrapper, NOT raw libc setenv — Windows has no
-          // setenv (the v0.2.0 windows seed leg failed on it); env.set
+          // setenv (the v0.2.0 windows seed leg failed on it); env.set_var
           // branches to _putenv_s there.
-          _sv := proc_env.set(String.from("YO_TEST_INDEX"), (ri - batch_start).to_string());
+          _sv := proc_env.set_var(String.from("YO_TEST_INDEX"), (ri - batch_start).to_string());
           // Capture output (piped stdio) — the diagnostics on failure and
           // the LeakSanitizer verdict both need it; the old `.status()` run
           // streamed everything and left a bare `✗ name` undiagnosable.
@@ -8165,14 +8165,14 @@ run_test :: (
           // Older ASan runtimes: "detect_leaks is not supported" → retry once
           // without leak detection.
           if(use_asan && combined.contains("detect_leaks is not supported"), {
-            _sv_asan2 := proc_env.set(String.from("ASAN_OPTIONS"), String.from("detect_leaks=0"));
+            _sv_asan2 := proc_env.set_var(String.from("ASAN_OPTIONS"), String.from("detect_leaks=0"));
             tcmd2 := Command.new(tmp_bin.clone());
             tout2 := io.await(tcmd2.output(io), IoExn(io : io, exn : exn));
             combined = String.from_bytes(tout2.stdout.clone());
             combined.push_string(String.from_bytes(tout2.stderr.clone()));
             t_status = tout2.status.raw;
             t_exit = tout2.status.code();
-            _sv_asan3 := proc_env.set(String.from("ASAN_OPTIONS"), if(leak_verdict, String.from("detect_leaks=1"), String.from("detect_leaks=0")));
+            _sv_asan3 := proc_env.set_var(String.from("ASAN_OPTIONS"), if(leak_verdict, String.from("detect_leaks=1"), String.from("detect_leaks=0")));
           });
           // A leak is a FAILURE even at exit 0 —
           // unless staged off via YO_TEST_LEAK_VERDICT=0 (hoisted above,
@@ -8242,7 +8242,7 @@ run_test :: (
         // YO_KEEP_BATCH=1 skips the cleanup so a
         // failing batch's .yo/.c can be inspected — batch-only miscompiles
         // (the collections residuals) are unreproducible otherwise.
-        if(proc_env.get(`YO_KEEP_BATCH`).is_none(), {
+        if(proc_env.var(`YO_KEEP_BATCH`).is_err(), {
           // Tolerant removal (retry + warn), NOT a raw remove_file: Windows
           // holds a just-exited batch .exe for a few ms (process reaping /
           // Defender), and the raw throw aborted the whole suite — see
@@ -8274,13 +8274,13 @@ run_test :: (
     // the plan's "counter-triggered self-restart valve". Sharing resumes
     // from scratch in the child.
     max_rss_mb_restart := match(
-      proc_env.get(`YO_TEST_MAX_RSS_MB`),
-      .Some(v) => match(
+      proc_env.var(`YO_TEST_MAX_RSS_MB`),
+      .Ok(v) => match(
         v.parse_u64(),
         .Some(n) => usize(n),
         .None => usize(4096)
       ),
-      .None => usize(4096)
+      .Err(_) => usize(4096)
     );
     rss_at_boundary := _current_rss_mb();
     // The resume marker is the GLOBAL file index: this process's list was
@@ -8777,9 +8777,9 @@ run_fmt :: (
   // Resolve against the user's directory: YO_ORIGINAL_CWD when set, else
   // the cwd.
   fmt_cwd := match(
-    proc_env.get(`YO_ORIGINAL_CWD`),
-    .Some(oc) => oc,
-    .None => match(cwd(), .Ok(cp) => cp.to_string(), .Err(_) => String.from("."))
+    proc_env.var(`YO_ORIGINAL_CWD`),
+    .Ok(oc) => oc,
+    .Err(_) => match(current_dir(), .Ok(cp) => cp.to_string(), .Err(_) => String.from("."))
   );
   // Errors print the BARE message — no `yo: error:` prefix.
   fmt_exn := Exception(
@@ -9345,7 +9345,7 @@ run_build_cmd :: (
       (arg.starts_with(String.from("-D")) && (arg.len() > usize(2))) => {
         body := arg.substring(usize(2), arg.len());
         match(
-          body.index_of(String.from("=")),
+          body.find(String.from("=")),
           .Some(pos) => {
             defines.insert(body.substring(usize(0), pos), body.substring(pos + usize(1), body.len()));
           },
@@ -9725,9 +9725,9 @@ run_version_cmd :: (
     );
   });
   version_cwd := match(
-    proc_env.get(`YO_ORIGINAL_CWD`),
-    .Some(oc) => oc,
-    .None => match(cwd(), .Ok(cp) => cp.to_string(), .Err(_) => String.from("."))
+    proc_env.var(`YO_ORIGINAL_CWD`),
+    .Ok(oc) => oc,
+    .Err(_) => match(current_dir(), .Ok(cp) => cp.to_string(), .Err(_) => String.from("."))
   );
   if(action == "", {
     current := String.from(CURRENT_YO_VERSION);
@@ -11263,8 +11263,8 @@ main :: (fn(io : Io) -> unit)({
   // YO_ERROR_FORMAT env var (lower precedence). Set BEFORE anything can
   // render an error, so every edge agrees.
   (err_format : String) = String.from("");
-  env_fmt := proc_env.get(String.from("YO_ERROR_FORMAT"));
-  if(env_fmt.is_some(), {
+  env_fmt := proc_env.var(String.from("YO_ERROR_FORMAT"));
+  if(env_fmt.is_ok(), {
     err_format = env_fmt.unwrap_or(String.from(""));
   });
   raw_argv0 := args();
@@ -11306,8 +11306,8 @@ main :: (fn(io : Io) -> unit)({
   // (json, short) never color regardless; the human text embedded in json
   // payloads is rendered uncolored inside diagnostics.yo itself.
   (color_mode : String) = String.from("");
-  env_color := proc_env.get(String.from("YO_COLOR"));
-  if(env_color.is_some(), {
+  env_color := proc_env.var(String.from("YO_COLOR"));
+  if(env_color.is_ok(), {
     color_mode = env_color.unwrap_or(String.from(""));
   });
   argv1 := ArrayList(String).new();
@@ -11445,11 +11445,11 @@ main :: (fn(io : Io) -> unit)({
   // subcommand runs, a project pinning a DIFFERENT version re-dispatches to
   // that version's cached native binary. Skipped for `version` itself, for
   // --help/--version (handled above), and when already dispatched.
-  if((subcmd != "version") && (subcmd != "lsp") && match(proc_env.get(`YO_VERSION_DISPATCHED`), .Some(dv) => (dv != "1"), .None => true), {
+  if((subcmd != "version") && (subcmd != "lsp") && match(proc_env.var(`YO_VERSION_DISPATCHED`), .Ok(dv) => (dv != "1"), .Err(_) => true), {
     dispatch_cwd := match(
-      proc_env.get(`YO_ORIGINAL_CWD`),
-      .Some(oc) => oc,
-      .None => match(cwd(), .Ok(cp) => cp.to_string(), .Err(_) => String.from("."))
+      proc_env.var(`YO_ORIGINAL_CWD`),
+      .Ok(oc) => oc,
+      .Err(_) => match(current_dir(), .Ok(cp) => cp.to_string(), .Err(_) => String.from("."))
     );
     pin_exn := Exception(throw : (_pe -> unwind(())));
     pinned_opt := io.await(read_yo_version(Path.new(dispatch_cwd.clone()), io, pin_exn), IoExn(io : io, exn : pin_exn));
@@ -11462,8 +11462,8 @@ main :: (fn(io : Io) -> unit)({
         if(!bin_found, {
           exn.throw(dyn(Box.new(`Error: Cached Yo v${pinned_v} is missing its compiler binary at ${bin_path}`)));
         });
-        _e1 := proc_env.set(String.from("YO_VERSION_DISPATCHED"), String.from("1"));
-        _e2 := proc_env.set(String.from("YO_ORIGINAL_CWD"), dispatch_cwd.clone());
+        _e1 := proc_env.set_var(String.from("YO_VERSION_DISPATCHED"), String.from("1"));
+        _e2 := proc_env.set_var(String.from("YO_ORIGINAL_CWD"), dispatch_cwd.clone());
         mut(dcmd) := Command.new(bin_path.clone());
         (dai : usize) = usize(1);
         while(dai < argv.len(), {

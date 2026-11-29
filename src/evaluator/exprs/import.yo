@@ -33,7 +33,7 @@ pragma(Pragma.AllowUnsafe);
 { YoError, format_error_message, format_error_message_with_help, format_error_message_with_repair, take_error_diagnostics, note_diagnostic_of_token } :: import("../../error.yo");
 { Exception } :: import("std/error");
 { Path } :: import("std/path");
-{ cwd } :: import("std/env");
+{ current_dir : process_current_dir } :: import("std/env");
 { stat } :: import("std/libc/sys/stat");
 { GlobalAllocator } :: import("std/allocator");
 { evaluate_expression_raw } :: import("./expr.yo");
@@ -195,7 +195,7 @@ module_name_kebab :: (fn(name : &String) -> String)({
     });
     out_parts.push(String.from_bytes(kept));
   });
-  String.from(".").join(&out_parts)
+  out_parts.join(String.from("."))
 });
 // ---------------------------------------------------------------------------
 // Module path resolution (shared with main.yo's preload_module_tree)
@@ -261,7 +261,7 @@ resolve_module_path_ex :: (
   //    consulted, so rules 1–3 cannot be shadowed. The mapped root is
   //    absolute, so the rewritten path falls through rules 1–4 untouched.
   head := match(
-    module_path_to_import.index_of("/"),
+    module_path_to_import.find("/"),
     .Some(k) => module_path_to_import.substring(usize(0), k),
     .None => module_path_to_import.clone()
   );
@@ -318,7 +318,7 @@ resolve_module_path_ex :: (
   // 4. Non-relative, non-absolute paths: resolve relative to CWD.
   if(!Path.new(module_path_to_import.clone()).is_absolute(), {
     cwd_result := match(
-      cwd(),
+      process_current_dir(),
       .Ok(p) => p.to_string(),
       .Err(_) => String.from(".")
     );
@@ -383,7 +383,7 @@ renamed_module_candidates :: (
       });
       bit = (bit * usize(2));
     });
-    v := String.from("/").join(&variant);
+    v := variant.join(String.from("/"));
     match(
       resolve_module_path_ex(v.clone(), current_dir.clone(), std_path.clone(), true),
       .Found(p) => if(_file_exists_sync(&p.replace(String.from("file://"), String.new())) && !reached.contains(&p), {
@@ -431,7 +431,7 @@ _throw_module_not_found :: (
           format_error_message_with_help(
             ast_expr_token(module_arg),
             msg,
-            &Option(String).Some(`module file and directory names are kebab-case; these modules match: ${String.from(", ").join(&cands)}`)
+            &Option(String).Some(`module file and directory names are kebab-case; these modules match: ${cands.join(String.from(", "))}`)
           )
         )
       )
@@ -453,7 +453,7 @@ _throw_module_not_found :: (
           format_error_message_with_help(
             ast_expr_token(module_arg),
             msg,
-            &Option(String).Some(`"${module_path_to_import}" is a directory of modules, not a module; import one of them: ${String.from(", ").join(&std_dir_modules)}`)
+            &Option(String).Some(`"${module_path_to_import}" is a directory of modules, not a module; import one of them: ${std_dir_modules.join(String.from(", "))}`)
           )
         )
       )
