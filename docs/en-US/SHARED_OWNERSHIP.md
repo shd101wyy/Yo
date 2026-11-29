@@ -219,8 +219,10 @@ assert(sum(&t) == 3);
 - **Moving the payload out.** `b.into_inner()` consumes the `Box`, frees the
   cell and returns the payload, so a move-only payload leaves the cell without
   a copy (`RefCell.into_inner` and `BufWriter.into_parts` use it).
-- **`Eq`, `Hash` and `Default`** compare, hash and build the payload.
-  `Box(T)` is `Send`/`Sync` exactly when `T` is.
+- **`Eq`, `Ord`, `Hash` and `Default`** compare, order, hash and build the
+  payload, and `Display` and `Debug` render it: `b == other` is true when
+  the two payloads are, and `${b}` prints what `b` holds. `Box(T)` is
+  `Send`/`Sync` exactly when `T` is.
 - **Layout.** The `Box` value is one pointer, and `Option(Box(T))` is one
   pointer too (`NULL` is `.None`). A global cell is the payload alone,
   `size_of(T)` bytes as in Rust, and a zero-sized payload allocates nothing.
@@ -297,6 +299,12 @@ shorthand such as `.None`, a closure literal). `alloc : .Some(a)` places the cel
 in the allocator `a`; the default, `.None`, places it on the global allocator
 ([EXPLICIT_ALLOCATORS.md](./EXPLICIT_ALLOCATORS.md)). `dyn(Rc.new(v))` builds an `Rc(Dyn(Trait))`
 over a fresh cell ([TRAIT_OBJECTS.md](./TRAIT_OBJECTS.md)).
+
+`Rc(T)` compares, orders, hashes and renders by its payload: it implements
+`Eq`, `Ord`, `Hash`, `Display` and `Debug` when `T` does, so `h1 == h2` on
+two handles is true when their values are equal, never by address, and
+`${h}` prints what `h` holds ([TRAITS.md](./TRAITS.md#dereference), "A
+handle is a value in its own right").
 
 ### Usage Examples
 

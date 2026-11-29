@@ -60,7 +60,7 @@ Point(i32(3), i32(4)).hash(hasher);
 combined := hasher.finish();
 ```
 
-Equal values (by the derived `Eq`) feed identical bytes, so they hash alike under every hasher. Field types must implement `Hash`; floats deliberately do not.
+Equal values (by the derived `Eq`) feed identical bytes, so they hash alike under every hasher. Field types must implement `Hash`; floats deliberately do not. A `Box(T)`, `Rc(T)` or `Arc(T)` field counts as its payload: each handle implements `Eq`, `Ord` and `Hash` when `T` does, and `Debug` renders it by what it holds ([TRAITS.md](./TRAITS.md#dereference)).
 
 ### Clone
 

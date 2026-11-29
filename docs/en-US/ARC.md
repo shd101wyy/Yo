@@ -116,6 +116,22 @@ assert(a.* == b.*, "same shared value");
 assert(b.* == c.*, "same shared value");
 ```
 
+### Comparing, ordering and hashing
+
+`Arc(T)` is `Eq`, `Ord` and `Hash` by its payload, and `Display` and `Debug`
+like every handle ([TRAITS.md](./TRAITS.md#dereference)): `a == b` on two
+handles is true when their payloads are equal, whether they name one cell or
+two; `a.cmp(&b)` is the payloads' `cmp`; an `Arc` keys a `HashMap` or a
+`HashSet` by what it holds; and `${a}` prints the payload.
+
+```yo
+a := Arc.new(i32(42));
+b := Arc.new(i32(42));
+assert(a == b, "two cells, equal payloads");
+assert(a > Arc.new(i32(41)), "ordered by the payload");
+println(`${a}`); // 42
+```
+
 ### Cross-thread sharing
 
 ```yo
