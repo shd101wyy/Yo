@@ -49,7 +49,7 @@
 //!   tx.send(i32(1));
 //! }; // last sender dropped -> closed
 //! rx.recv().unwrap(); // 1
-//! rx.recv(); // .Err(Disconnected)
+//! rx.recv(); // .Err(RecvError())
 //! ```
 //!
 //! ## Producers on other threads
@@ -67,7 +67,7 @@
 //!   w.join();
 //! };
 //! rx.recv().unwrap(); // 7
-//! rx.recv(); // .Err(Disconnected)
+//! rx.recv(); // .Err(RecvError())
 //! ```
 //!
 //! This did NOT work before 2026-09-11: a spawn closure's captures were never
@@ -105,11 +105,29 @@ pragma(Pragma.AllowUnsafe);
 { GlobalAllocator } :: import("../allocator");
 { malloc, free } :: GlobalAllocator;
 { Mutex } :: import("./mutex");
-{ Cond } :: import("./cond");
+{ Condvar } :: import("./condvar");
 { AtomicBool, AtomicUsize, MemoryOrder } :: import("./atomic");
 { assert } :: import("../assert");
 { Display } :: import("../fmt/to_string.yo");
 { String } :: import("../string");
+/// Why a blocking `recv` returned without a value — Rust's `RecvError`: the
+/// channel is closed and drained, so no value will ever arrive.
+RecvError :: struct();
+derive(RecvError, Copy, Clone);
+export(RecvError);
+impl(
+  RecvError,
+  Display(
+    fmt : ((self, f) -> f.write(&String.from("receiving on a closed channel")))
+  )
+);
+impl(
+  RecvError,
+  Eq(RecvError)(
+    (==) : ((lhs, rhs) -> true),
+    (!=) : ((lhs, rhs) -> false)
+  )
+);
 /// Why a non-blocking receive came back empty-handed — Rust's
 /// `TryRecvError`.
 ///
@@ -158,8 +176,8 @@ _ChannelState :: (fn(comptime(T) : Type) -> comptime(Type))(
     _len : AtomicUsize,
     _capacity : usize,
     _mutex : Mutex(bool),
-    _not_empty : Cond,
-    _not_full : Cond,
+    _not_empty : Condvar,
+    _not_full : Condvar,
     _closed : AtomicBool,
     /// How many live `Sender(T)` handles share this queue. Zero for a
     /// `Channel` created with `new` and used directly: nothing counts
@@ -255,8 +273,8 @@ impl(
             _len : AtomicUsize.new(usize(0)),
             _capacity : capacity,
             _mutex : Mutex(bool).new(false),
-            _not_empty : Cond.new(),
-            _not_full : Cond.new(),
+            _not_empty : Condvar.new(),
+            _not_full : Condvar.new(),
             _closed : AtomicBool.new(false),
             _senders : AtomicUsize.new(usize(0)),
             _recv_dropped : AtomicBool.new(false)
@@ -301,14 +319,14 @@ impl(
     // without copying `value`, which a move-only `T` forbids.
     __yo_ptr_write(self._ring().add(tail), value);
     self._shared.*._len.store(current_len + usize(1), MemoryOrder.Release);
-    self._shared.*._not_empty.signal();
+    self._shared.*._not_empty.notify_one();
     self._shared.*._mutex._raw_unlock();
     return(.Ok(()));
   }),
-  /// Receive a value from the channel.
-  /// Blocks if the channel is empty until a value is available.
-  /// Returns .Some(value) on success, .None if the channel is closed and empty.
-  recv : (fn(self : &Self) -> Option(T))({
+  /// Receive a value from the channel — Rust's `Receiver::recv`.
+  /// Blocks while the channel is empty and open. `.Err(RecvError)` once it is
+  /// closed and drained; values queued before the close are handed out first.
+  recv : (fn(self : &Self) -> Result(T, RecvError))({
     self._shared.*._mutex._raw_lock();
     // Wait while buffer is empty and channel is not closed
     while((self._shared.*._len.load(MemoryOrder.Relaxed) == usize(0))
@@ -318,7 +336,7 @@ impl(
     cond(
       (self._shared.*._len.load(MemoryOrder.Relaxed) == usize(0)) => {
         self._shared.*._mutex._raw_unlock();
-        return(.None);
+        return(.Err(RecvError()));
       },
       true => ()
     );
@@ -329,9 +347,9 @@ impl(
     (val : T) = __yo_ptr_read(self._ring().add(self._shared.*._head));
     unsafe(consume(self._st().*._head = ((self._shared.*._head + usize(1)) % self._shared.*._capacity)));
     self._shared.*._len.store(self._shared.*._len.load(MemoryOrder.Relaxed) - usize(1), MemoryOrder.Release);
-    self._shared.*._not_full.signal();
+    self._shared.*._not_full.notify_one();
     self._shared.*._mutex._raw_unlock();
-    return(.Some(val));
+    return(.Ok(val));
   }),
   /// Try to send a value without blocking.
   /// Returns .Ok(()) if sent, .Err(value) if full or closed — the failed
@@ -358,7 +376,7 @@ impl(
     // without copying `value`, which a move-only `T` forbids.
     __yo_ptr_write(self._ring().add(tail), value);
     self._shared.*._len.store(current_len + usize(1), MemoryOrder.Release);
-    self._shared.*._not_empty.signal();
+    self._shared.*._not_empty.notify_one();
     self._shared.*._mutex._raw_unlock();
     return(.Ok(()));
   }),
@@ -389,7 +407,7 @@ impl(
     (val : T) = __yo_ptr_read(self._ring().add(self._shared.*._head));
     unsafe(consume(self._st().*._head = ((self._shared.*._head + usize(1)) % self._shared.*._capacity)));
     self._shared.*._len.store(self._shared.*._len.load(MemoryOrder.Relaxed) - usize(1), MemoryOrder.Release);
-    self._shared.*._not_full.signal();
+    self._shared.*._not_full.notify_one();
     self._shared.*._mutex._raw_unlock();
     return(Result(T, TryRecvError).Ok(val));
   }),
@@ -399,8 +417,8 @@ impl(
   close : (fn(self : &Self) -> unit)({
     self._shared.*._mutex._raw_lock();
     self._shared.*._closed.store(true, MemoryOrder.Release);
-    self._shared.*._not_empty.broadcast();
-    self._shared.*._not_full.broadcast();
+    self._shared.*._not_empty.notify_all();
+    self._shared.*._not_full.notify_all();
     self._shared.*._mutex._raw_unlock();
   }),
   /// Record that this queue's `Receiver` handle is gone: every further
@@ -414,7 +432,7 @@ impl(
   _mark_receiver_dropped : (fn(self : &Self) -> unit)({
     self._shared.*._mutex._raw_lock();
     self._shared.*._recv_dropped.store(true, MemoryOrder.Release);
-    self._shared.*._not_full.broadcast();
+    self._shared.*._not_full.notify_all();
     self._shared.*._mutex._raw_unlock();
   }),
   // The queue in the `Arc`: `_head` is written through it, under `_mutex`
@@ -579,21 +597,14 @@ impl(
   ),
   /// Receive the oldest value, blocking while the channel is empty.
   ///
-  /// `.Err(TryRecvError.Disconnected)` once the channel is closed AND
-  /// drained — which happens on its own when the last `Sender` is dropped.
-  /// It is the same `TryRecvError` `try_recv` reports rather than a second
-  /// error type, and `Empty` is impossible here: a blocking receive that
-  /// found the channel empty and open would have kept waiting.
+  /// `.Err(RecvError)` once the channel is closed AND drained — which happens
+  /// on its own when the last `Sender` is dropped.
   ///
   /// Values already queued when the last sender went away are still handed
   /// out, one per call, BEFORE the disconnect is reported — closing a channel
   /// must not lose what it already accepted (Rust guarantees the same).
-  recv : (fn(self : &Self) -> Result(T, TryRecvError))(
-    match(
-      self._ch.recv(),
-      .Some(v) => Result(T, TryRecvError).Ok(v),
-      .None => Result(T, TryRecvError).Err(TryRecvError.Disconnected)
-    )
+  recv : (fn(self : &Self) -> Result(T, RecvError))(
+    self._ch.recv()
   ),
   /// Receive without blocking: `.Ok(value)`, `Empty` while the channel is
   /// open but has nothing buffered, `Disconnected` once it is closed and
