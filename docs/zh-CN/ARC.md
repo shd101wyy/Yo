@@ -101,7 +101,7 @@ assert(b.* == c.*, "same shared value");
 ### 比较、排序和哈希
 
 `Arc(T)` 按载荷实现 `Eq`、`Ord` 和 `Hash`，并像每个句柄一样实现 `Display` 和
-`Debug`（[TRAITS.md](./TRAITS.md#dereference)）：两个句柄的载荷相等时 `a == b`
+`Debug`（[TRAITS.md](./TRAITS.md#解引用)）：两个句柄的载荷相等时 `a == b`
 为真，无论它们指向同一个单元还是两个；`a.cmp(&b)` 就是载荷的 `cmp`；`Arc` 以它
 持有的值作为 `HashMap` 或 `HashSet` 的键；`${a}` 打印载荷。
 
