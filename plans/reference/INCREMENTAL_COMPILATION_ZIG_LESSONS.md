@@ -322,9 +322,9 @@ later phases may change on these numbers; the phases themselves do not.
 **LANDED 2026-09-10.** `--emit-chunks auto` resolves
 `N = clamp(1, cap, emitted_bytes / MIN_CHUNK_BYTES)` from the REAL emitted
 size at chunk-assembly time (`compile_module`, `src/codegen/codegen_c.yo`);
-`cap` is `YO_JOBS` when usable, else `std/thread.get_hardware_threads()`
-(the cross-platform runtime shim that already existed — the plan's
-"missing primitive" was `available_parallelism`; the existing API serves).
+`cap` is `YO_JOBS` when usable, else `std/thread.available_parallelism()`
+(the cross-platform runtime shim that already existed, spelled
+`get_hardware_threads()` until it took Rust's name).
 `MIN_CHUNK_BYTES = 4 MiB`, measured: a 410-line program emits 168 KB whose
 shared header is ~20%, so N=4 there costs ~155% of the single-file C work —
 every such program stays N=1. `--jobs` now defaults to the auto cap when

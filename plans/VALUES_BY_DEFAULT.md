@@ -712,7 +712,7 @@ cannot be copied.
     `__yo_atomic_cell(comptime_int)` are rejected at the type ("exists only
     at compile time"); a generic payload is checked at its instantiation.
     The names `__yo_cell` and `__yo_atomic_cell` are reserved for bindings
-    (`is_reserved_builtin_binding_name`), the only reserved `__yo` names.
+    (`is_reserved_binding_name`), the only reserved `__yo` names.
   - **The constructor is `__yo_cell(V)(v, alloc)`,** with `v : V` moved in
     and `alloc : Option(Allocator)`, both positional, both required (no
     default: the primitive is spelled explicitly, and its wrappers own the
@@ -3292,14 +3292,14 @@ and in git, not a silent edit.
         `inspect`;
       - `Result`: `map`, `map_err`, `and_then`, `or_else`, `map_or`,
         `map_or_else`, `unwrap_or_else`, `inspect`, `inspect_err`;
-      - `Once.call`, `OnceCell.get_or_init`, the `*_lazy` loggers,
+      - `Once.call_once`, `OnceLock.get_or_init`, the `*_lazy` loggers,
         `RefCell.with`/`replace_with`, `HashMap.get_or_insert_with`,
         `HashMapEntry.or_insert_with`, the `with_lock`/`try_with_lock`
         bodies, the Iterator and stream adapters.
 
       One exception to the by-reference slot's default result origin
       (2026-11-07; decided 2026-11-08 by VERDICTS-35, landed 2026-11-11 by
-      VERDICTS-53): `OnceCell.get_or_init` returns `&T` into the cell, and
+      VERDICTS-53): `OnceLock.get_or_init` returns `&T` into the cell, and
       its signature is Q1's slot with the result origin spelled,
       `(fn(self : &Self, f : &mut Impl(FnMut() -> T)) -> &(T, self))`.
       Until v0.2.77 it took `f : Impl(FnMut() -> T)` by value, because the
@@ -3725,7 +3725,7 @@ and in git, not a silent edit.
       root (decision 39). `indices()` remains for a cursor that must survive a
       mutation of its container.
     - **Pointer-yielding iterators** stay only beside `ptr()` inside
-      `pragma(Pragma.AllowUnsafe)` std files (the `HashMapIterPtr` shape);
+      `pragma(Pragma.AllowUnsafe)` std files (the `HashMapRawIter` shape);
       they are not part of the ordinary iteration story.
     - **Perf note.** Index re-derivation and `next` cost one bounds check
       per step where the verifier cannot elide it (CODEGEN_PERFORMANCE
@@ -3769,7 +3769,7 @@ and in git, not a silent edit.
         bucket), `BTreeMap` (its entry array) and `OrderedMap` (its order
         list), and the current node for `LinkedList` (a `ref` graph until
         B11 gives it raw-pointer nodes). A map's element is its
-        `MapEntry(K, V)`: the map form copies the key and borrows the value.
+        `Tuple(K, V)`: the map form copies the key and borrows the value.
         No copy of the container is made, and every step re-derives the
         element from the container, so a step past a shrink is the bounds
         panic, never a read of a freed buffer.
@@ -4026,7 +4026,7 @@ and in git, not a silent edit.
         **Sizing the sweep (2026-10-10, the VBD implementer):** decision
         43's Generation A ships the prelude's blanket operator impls over
         references, Rust's shape (`impl(generic(T), &T, Eq)` delegating to
-        `T`'s, likewise `Ord`, `Hash`, `ToString`, and the arithmetic traits
+        `T`'s, likewise `Ord`, `Hash`, `Display`, and the arithmetic traits
         for `Copy` `T`), so `a == b`, `a < b` and `n + 1` on references
         compile by dispatch — no auto-deref, no `.*` — and a census knob
         counts what is left. The `.*` sweep then touches only bare
@@ -5049,7 +5049,7 @@ and in git, not a silent edit.
       `drop_in_place`, `size_of_val`, `align_of_val`), `Deref`,
       `allocator`, `Clone`/`Eq`/`Ord`/`Hash`/`Send`/`Sync`, `get_mut`,
       `make_mut`, `downgrade`/`upgrade`, `ref_count` are `?Sized`. The
-      blanket `&T` impls of `Eq`/`Ord`/`Hash`/`ToString`, `&T : Send ⇔ T
+      blanket `&T` impls of `Eq`/`Ord`/`Hash`/`Display`, `&T : Send ⇔ T
       <: Sync`, `&mut T : Send ⇔ T <: Send` are `?Sized`.
       `drop_in_place :: fn(generic(T : ?Sized), p : *T)`. New builtins:
       `size_of_val`, `align_of_val`, `unsize`. `[T]`'s impls (`len`,
@@ -6012,7 +6012,7 @@ lands after V1 step 2, because its resource cells are the unique `Box`
   `Watcher`, the sockets, `TlsStream`, `HttpClient`, `Child*`, `Thread`)
   are their own step at v0.2.70, after V2b's flips. Every `atomic(...)`
   type (`Mutex`, `RawMutex`, `RwLock`, `Cond`, `Barrier`, `Semaphore`,
-  `WaitGroup`, `Once`, `OnceCell`, `ThreadPool`, the `std/sync`
+  `WaitGroup`, `Once`, `OnceLock`, `ThreadPool`, the `std/sync`
   `Channel`/`Sender`/`Receiver`, the `Atomic*` types) rides V5 Generation A
   onto `__yo_atomic_cell`, so it is rewritten once.
   - **As built (2026-10-23, branch `feat/v3-std-cell-free-resources`):**
@@ -6966,8 +6966,8 @@ is `Arc(Mutex(T))`, `clone()` or `&mut`, and the error says which.
 - **The sweep:** `derive(T, Copy, Clone)` on about 165 named types in `src/`,
   `std/` and `tests/`, driven by the audit's `needs=` list. Generic types get
   a conditional pair, `derive(generic(T : Type), where(T <: Clone), G(T),
-  Clone)` and the same under `T <: Copy` (`Range`, `Reverse`, `IterPair`,
-  `MapEntry`, and test types). A derive is an ordered statement, so the
+  Clone)` and the same under `T <: Copy` (`Range`, `Reverse`, the iterator
+  adapters, and test types). A derive is an ordered statement, so the
   prelude types declared above the derive rules (`Pragma`, `Allocator`,
   `Ordering`, `Range`, `Reverse`) take theirs after `Result`'s `Copy` impl;
   `Allocator.ctx` is a `?*void`, whose clone needs `Option`'s `Clone` impl
@@ -8483,7 +8483,7 @@ heavy run, the command is given in item 2.
              As built (D10, landed ahead of B8 on 2026-10-30): a template of
              two or more parts builds one `String`, a literal part through
              `push_str` and an interpolated one through
-             `ToString.append_to(self, out : &mut String)`, which `String`
+             `Display.append_to(self, out : &mut String)`, which `String`
              and `str` override to append by borrow; only a one-part
              template still calls `to_string`.
            - `json.yo:561` and `toml.yo:463`: the parsers hold their input
@@ -8962,7 +8962,7 @@ heavy run, the command is given in item 2.
          `root_cause` returns `&AnyError`, `error_chain` lends, `Context`
          drops `derive(Clone)` and `downcast`/`is` borrow a link. The
          `compile-io-async-body-swallowed-error` golden reverts to
-         `dyn(ToString + Error)`. The std error types' `derive(Clone)` stays.
+         `dyn(Display + Error)`. The std error types' `derive(Clone)` stays.
      - A `mut` global holding a `Dyn` can be neither lent (E0916) nor copied
        (E0901), so std/log's sink and two src globals (`g_codegen_error`,
        `g_walk_abort`) became unmarked `RefCell` cells. `std/log.set_sink`
@@ -9083,7 +9083,7 @@ heavy run, the command is given in item 2.
         std-internal, so that a user collection can be a source too
         (`issues/retired/borrowed-for-over-user-defined-collections.md`,
         option 2). The maps' element is the entry: one `walk_elem`
-        projection to the `MapEntry(K, V)`, not separate key and value
+        projection to the `Tuple(K, V)`, not separate key and value
         projections. `LinkedList`'s cursor is its current `ref` node until
         B11 moves the nodes to raw pointers.
       - **Amendment (2026-10-24): `LinkedList` removed rather than

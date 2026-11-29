@@ -68,9 +68,9 @@ Every duplicate the rule finds in the tree is fixed in the same change:
 - `std/fmt/format.yo` had concrete `Format` impls for the eighteen numeric types AND a blanket
   `impl(generic(T), where(T <: ToString), T, Format(...))` documented as "a concrete impl above
   always wins" — specialization by registration order, exactly what rule 3 forbids. `Format` now
-  requires `Self <: ToString` and carries a DEFAULT `format` (width, fill, alignment and
+  requires `Self <: Display` and carries a DEFAULT `format` (width, fill, alignment and
   truncation over `to_string()`); the numeric impls keep their bodies, every other std
-  `ToString` type has a one-line `impl(X, Format())`, and a user type opts in the same way. This
+  `Display` type has a one-line `impl(X, Format())`, and a user type opts in the same way. This
   is Rust's model (`Display` is implemented per type). A negated bound
   (`where(T <: ToString, T <: !(Numeric))`) was considered and rejected: generic impls do not
   accept negated bounds today, and even with them a user `ToString` type could never give its own
