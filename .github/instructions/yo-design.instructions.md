@@ -11,7 +11,7 @@ Spelling (what parses) lives in `yo-syntax.instructions.md`; this file holds sem
 
 - Lowercase for value types (non-reference-counted): `rune`, `i32`, `u32`, `bool`.
 - Use `struct(...)` for value types; `newtype(...)` when the type has a single field (`FilePermission :: newtype(mode : u32)`).
-- Shared ownership is `Rc(S)` (`Rc(RefCell(S))` when handles mutate the payload), atomic shared ownership `Arc(S)`. A single-owner record is a plain `struct(...)` with `self : &mut Self` mutators. The `ref(...)` / `atomic(...)` declaration forms are deleted (E0009).
+- Shared ownership is `Rc(S)` (`Rc(RefCell(S))` when handles mutate the payload, `Rc(Cell(T))` for a `Copy` one that is only read and replaced), atomic shared ownership `Arc(S)`. A single-owner record is a plain `struct(...)` with `self : &mut Self` mutators. The `ref(...)` / `atomic(...)` declaration forms are deleted (E0009).
 - Imported source-file namespaces are structs. Do not introduce `module(...)`, `Module` or `SelfModule` syntax; use `struct(...)`, `Type` and `Self`.
 - Inside a type's own definition and its `impl`s, name it `Self` (the name is not bound yet); see yo-syntax "Functions".
 
@@ -406,10 +406,10 @@ do_map :: (
 
 `Option(T)` and `Result(T, E)` provide Rust's combinators with Rust's item shapes: each consumes its receiver; the callback is lent, `f : &mut Impl(FnMut(...))`, so it may hold references (a reference-holding closure cannot be moved into a by-value slot, E0909); the generic parameter is inferred, and `a => expr` lambdas infer their parameter types.
 
-- **Option**: `map`, `and_then`, `filter`, `or_else`, `flatten`, `map_or`, `map_or_else`, `ok_or`, `ok_or_else`, `and`, `or`, `unwrap_or_else`, `is_some_and`, `inspect`, `zip` (a `Tuple`), `as_ref`, `as_mut`
-- **Result**: `map`, `map_err`, `and_then`, `or_else`, `and`, `or`, `ok`, `err`, `map_or`, `map_or_else`, `unwrap_or_else`, `inspect`, `inspect_err`
+- **Option**: `map`, `and_then`, `filter`, `or_else`, `flatten`, `map_or`, `map_or_else`, `ok_or`, `ok_or_else`, `and`, `or`, `unwrap_or_else`, `is_some_and`, `is_none_or`, `xor`, `inspect`, `zip` (a `Tuple`), `as_ref`, `as_mut`, `insert` and `get_or_insert_with` (a `&mut` place into the option)
+- **Result**: `map`, `map_err`, `and_then`, `or_else`, `and`, `or`, `ok`, `err`, `map_or`, `map_or_else`, `unwrap_or_else`, `inspect`, `inspect_err`, `is_ok_and`, `is_err_and`
 - The closure gets the payload by value (`a : T`); `filter`, `inspect` and `inspect_err` lend it (`a : &T`). The borrowing form is `opt.as_ref().map(a => …)`, where `a : &T`.
-- `Iterator` does the same per item: `map`, `for_each`, `fold` (accumulator and item), `any`, `all`, `position` and `filter_map` take the item by value; `filter`, `find`, `take_while` and `skip_while` lend it. Over a borrowed walk (`(&xs).into_iter()`) the item is `&T`, so `map(x => (x.* * 2))` is Rust's `|x| *x * 2`. `enumerate` and `zip` yield `Tuple(A, B)` (`p.0`, `p.1`).
+- `Iterator` does the same per item: `map`, `for_each`, `fold` (accumulator and item), `any`, `all`, `position`, `filter_map`, `find_map`, `flat_map` and `reduce` take the item by value; `filter`, `find`, `take_while`, `skip_while`, `min_by_key`, `max_by_key` and `partition` lend it. `step_by`, `flatten` (items are `IntoIterator`s, so collections: the blanket `into_iter` is a method, not an impl, `issues/blanket-into-iter-is-not-an-intoiterator-impl.md`) and `product` (`A <: (Mul(A), One)`, as `sum` seeds from `Default`) are Rust's. Over a borrowed walk (`(&xs).into_iter()`) the item is `&T`, so `map(x => (x.* * 2))` is Rust's `|x| *x * 2`. `enumerate` and `zip` yield `Tuple(A, B)` (`p.0`, `p.1`).
 - `From.from(value : Source)`, `Into.into(self : Self, T)`, `TryFrom`/`TryInto` and `FromIterator.from_iter_add(acc, item : Self.Elem)` take their input by value.
 
 ```yo
@@ -498,7 +498,8 @@ Decided in `plans/archive/STD_API_AUDIT.md` D2: one name per concept across the 
 | `PartialEq`/`Eq`, `PartialOrd`/`Ord` | `Eq(T)`, `Ord(T)` | floats carry a total `cmp`; no split. Code that needs a total order calls `cmp`; the operators are partial on floats |
 | `Not` | `LogicalNot`/`BitNot` | two operators where Rust has one; `!` is `LogicalNot`, on `bool` only (`x == 0` tests a number), `~` is `BitNot` |
 | `collect::<T>()`, `parse::<T>()`, `into()` | `collect(T)`, `parse(T)`, `into(T)` | the type is an argument: Yo does not infer from the result type |
-| `lock()`, `borrow()`/`borrow_mut()`, `Cell` | `with_lock(v => ..)`, `with_read`/`with_write`, `with`/`with_mut` | closure-scoped access; a guard cannot have `g.*` outside the prelude (E0622); no poisoning |
+| `lock()`, `borrow()`/`borrow_mut()` | `with_lock(v => ..)`, `with_read`/`with_write`, `with`/`with_mut` | closure-scoped access; a guard cannot have `g.*` outside the prelude (E0622); no poisoning |
+| `Cell<T>` | `Cell(T)` (`std/sync/cell`, `T <: Copy`): `get`, `set`, `replace`, `take` | copy in, copy out: nothing is lent, so there is no mark and no panic; `!Sync` |
 | `io::Result<T>`, blocking calls, `thread::spawn`, `JoinHandle<T>` | `exn : Exception`, `io : Io`, `-> Impl(Future(T, IoExn))`, `Thread(T).spawn((io : Io) => ..)`, `join() -> T` | effects and the `Io` interface |
 | `sync::Weak`, `atomic::Ordering` | `ArcWeak`, `MemoryOrder` | one flat prelude namespace: `Weak` and `Ordering` are taken |
 | `Duration` over `u64`/`u128` | `Duration` over `i64`; `as_millis() -> i64` | no 128-bit integers; a negative span is representable |

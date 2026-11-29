@@ -3,7 +3,7 @@
 **Severity:** S3 — a valid program is rejected inside std (E0901 with a note into `std/sync/refcell.yo`); the payload can still be taken out with `take()` or `replace(v)`, which move it bitwise.
 
 **Status:** FIXED 2026-10-30 on `vbd/b8-arraylist-string-flip` (B8 makes `String` and `ArrayList` move-only, so `RefCell(String).into_inner()` hit this). Found 2026-10-23 while adding `RefCell.into_inner`
-(step 0 of `issues/questions/2026-10-23-should-yo-add-a-flagless-cell.md`).
+(step 0 of `issues/fixed/2026-10-23-should-yo-add-a-flagless-cell.md`).
 
 ## Reproducer
 

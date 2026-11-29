@@ -409,3 +409,60 @@ test("E0909 on a &mut capture names a lending parameter, not a clone", {
     "a copy (`.clone()`) would take the writes away from `seen`"
   );
 });
+// === Option.is_none_or, xor, insert, get_or_insert_with (STD_RUST_ALIGNMENT row 9) ===
+test("Option.is_none_or is true on None and tests the value on Some", {
+  none_val := Option(i32).None;
+  assert(none_val.is_none_or(x => (x > i32(5))), "None is vacuously true");
+  assert(Option(i32).Some(i32(9)).is_none_or(x => (x > i32(5))), "Some that passes");
+  assert(!Option(i32).Some(i32(1)).is_none_or(x => (x > i32(5))), "Some that fails");
+});
+test("Option.xor is Some only when exactly one side is", {
+  some_a := Option(i32).Some(i32(1));
+  some_b := Option(i32).Some(i32(2));
+  none_val := Option(i32).None;
+  assert(some_a.xor(none_val) == Option(i32).Some(i32(1)), "Some xor None");
+  assert(none_val.xor(some_b) == Option(i32).Some(i32(2)), "None xor Some");
+  assert(some_a.xor(some_b).is_none(), "Some xor Some");
+  assert(none_val.xor(none_val).is_none(), "None xor None");
+});
+test("Option.xor moves a non-Copy payload", {
+  a := Option(String).Some(String.from("left"));
+  r := a.xor(Option(String).None);
+  assert(r.unwrap() == "left", "the payload came through");
+});
+test("Option.insert stores the value and lends it as a &mut place", {
+  mut(slot) := Option(i32).None;
+  place := slot.insert(i32(4));
+  place.* = (place.* + i32(1));
+  assert(slot == Option(i32).Some(i32(5)), "the write reached the option");
+  again := slot.insert(i32(40));
+  assert(again.* == i32(40), "insert replaces a Some");
+  assert(slot == Option(i32).Some(i32(40)), "and the option holds the new value");
+});
+test("Option.get_or_insert_with calls f only when None", {
+  mut(calls) := i32(0);
+  mut(slot) := Option(i32).None;
+  first := slot.get_or_insert_with({ &mut calls }() => {
+    calls.* = (calls.* + i32(1));
+    i32(9)
+  });
+  first.* = (first.* + i32(1));
+  assert(slot == Option(i32).Some(i32(10)), "inserted, then written through the place");
+  second := slot.get_or_insert_with({ &mut calls }() => {
+    calls.* = (calls.* + i32(1));
+    i32(99)
+  });
+  assert(second.* == i32(10), "a Some keeps its value");
+  assert(calls == i32(1), "f ran once");
+});
+// === Result.is_ok_and, is_err_and ===
+test("Result.is_ok_and tests the Ok value", {
+  assert(Result(i32, String).Ok(i32(3)).is_ok_and(x => (x > i32(2))), "Ok that passes");
+  assert(!Result(i32, String).Ok(i32(3)).is_ok_and(x => (x > i32(5))), "Ok that fails");
+  assert(!Result(i32, String).Err(String.from("boom")).is_ok_and(x => (x > i32(0))), "Err is never ok_and");
+});
+test("Result.is_err_and tests the Err value", {
+  assert(Result(i32, String).Err(String.from("boom")).is_err_and(e => (e.len() == usize(4))), "Err that passes");
+  assert(!Result(i32, String).Err(String.from("boom")).is_err_and(e => (e.len() == usize(9))), "Err that fails");
+  assert(!Result(i32, String).Ok(i32(3)).is_err_and(e => (e.len() == usize(4))), "Ok is never err_and");
+});

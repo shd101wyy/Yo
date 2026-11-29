@@ -2,7 +2,17 @@
 
 **Kind:** design question — an open decision, not a defect.
 
-**Status:** open. Filed 2026-10-23 from the maintainer's question "We have
+**Status:** answered 2026-11-28; closed with `Cell(T)` landing (STD_RUST_ALIGNMENT PR S-2).
+**Verdict (STD_RUST_ALIGNMENT Q6, adopted 2026-11-25 by the coordinator):** yes to a flagless `Cell(T)` for
+`T <: Copy`, with `new`, `get`, `set`, `replace` and `take`. It shipped as option 1 of the options below,
+Box-backed in `std/sync/cell.yo`, ahead of the interior primitive of option 3: the question's own "Reopen"
+clause (a profile showing `RefCell` marks) was not the trigger. The payload is bounded `Copy` at the type
+(`Cell(String)` is rejected), which is what keeps a hand-built interior type to a `Copy` payload: a `Drop`
+re-entry, an `Rc` cycle through the cell and a lent `&T` are all impossible, so no marker predicate is needed
+for it. `Cell` is `!Sync` and `Send` when `T` is. `get_mut` and `update` are not provided. The compiler-known
+interior primitive (option 3, decision 49) remains the plan for moving `RefCell` and `Cell` inline.
+
+Filed 2026-10-23 from the maintainer's question "We have
 added `RefCell` to Yo. Should we also add `Cell`, like Rust's `Cell`?".
 Evidence read on origin/develop 4b96ec5e9 (after B5, #1551). Probes ran on
 the seed v0.2.68 with `--std-path` pointed at that tree's std.

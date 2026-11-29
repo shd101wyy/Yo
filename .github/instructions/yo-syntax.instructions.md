@@ -930,8 +930,8 @@ slot, is E0913. A closure literal takes the trait of its slot.
   where the callback is shared, stored, or called from another thread (`thread.spawn_blocking`'s `sink(cb)`,
   the http `handler`).
 - Combinator closures take the item by value, as Rust's (`opt.map(v => …)`, `it.map(x => …)`,
-  `fold((acc, x) => …)`, `for_each`, `any`, `all`, `position`, `filter_map`); `filter`, `find`,
-  `take_while`, `skip_while` and `Option.inspect` lend it (`&A`).
+  `fold((acc, x) => …)`, `for_each`, `any`, `all`, `position`, `filter_map`, `find_map`, `flat_map`, `reduce`);
+  `filter`, `find`, `take_while`, `skip_while`, `min_by_key`, `max_by_key`, `partition` and `Option.inspect` lend it (`&A`).
 
 ### Function-pointer slots
 

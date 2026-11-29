@@ -845,6 +845,26 @@ Ord :: (
             true => Ordering.Greater
           )
       ),
+    /// The larger of `self` and `other`; `other` when they are equal, as
+    /// Rust's `Ord::max`. For an `Ord(Self)` type: `other` is a `Self`.
+    (max : (fn(self : Self, other : Self) -> Self)) ?=
+      (
+        (self, other) ->
+          cond(
+            Self.(<)(&other, &self) => self,
+            true => other
+          )
+      ),
+    /// The smaller of `self` and `other`; `self` when they are equal, as
+    /// Rust's `Ord::min`.
+    (min : (fn(self : Self, other : Self) -> Self)) ?=
+      (
+        (self, other) ->
+          cond(
+            Self.(<)(&other, &self) => other,
+            true => self
+          )
+      ),
     where(Self <: Eq(Rhs))
   )
 );
@@ -1110,6 +1130,25 @@ impl(isize, Default(default : (fn() -> Self)(isize(0))));
 impl(usize, Default(default : (fn() -> Self)(usize(0))));
 impl(f32, Default(default : (fn() -> Self)(f32(0.0))));
 impl(f64, Default(default : (fn() -> Self)(f64(0.0))));
+/// The multiplicative identity: `Iterator.product`'s seed, as `Default` (zero)
+/// is `sum`'s.
+One :: trait(
+  /// `1` of the type.
+  one : (fn() -> Self)
+);
+export(One);
+impl(i8, One(one : (fn() -> Self)(i8(1))));
+impl(i16, One(one : (fn() -> Self)(i16(1))));
+impl(i32, One(one : (fn() -> Self)(i32(1))));
+impl(i64, One(one : (fn() -> Self)(i64(1))));
+impl(u8, One(one : (fn() -> Self)(u8(1))));
+impl(u16, One(one : (fn() -> Self)(u16(1))));
+impl(u32, One(one : (fn() -> Self)(u32(1))));
+impl(u64, One(one : (fn() -> Self)(u64(1))));
+impl(isize, One(one : (fn() -> Self)(isize(1))));
+impl(usize, One(one : (fn() -> Self)(usize(1))));
+impl(f32, One(one : (fn() -> Self)(f32(1.0))));
+impl(f64, One(one : (fn() -> Self)(f64(1.0))));
 /// ComptimeToString trait — compile-time string conversion.
 ComptimeToString :: trait(
   to_comptime_string : (fn(comptime(self) : Self) -> comptime(comptime_str)),
@@ -3822,6 +3861,24 @@ impl(
           true => Ordering.Greater
         )
       }
+    ),
+    // Rust's `f32::max` and `min`: a NaN operand is ignored, only two NaNs give
+    // NaN. Not the provided methods, which compare with `<` alone.
+    max : (
+      (self, other) -> cond(
+        not(self == self) => other,
+        not(other == other) => self,
+        (self < other) => other,
+        true => self
+      )
+    ),
+    min : (
+      (self, other) -> cond(
+        not(self == self) => other,
+        not(other == other) => self,
+        (other < self) => other,
+        true => self
+      )
     )
   )
 );
@@ -4004,6 +4061,24 @@ impl(
           true => Ordering.Greater
         )
       }
+    ),
+    // Rust's `f64::max` and `min`: a NaN operand is ignored, only two NaNs give
+    // NaN. Not the provided methods, which compare with `<` alone.
+    max : (
+      (self, other) -> cond(
+        not(self == self) => other,
+        not(other == other) => self,
+        (self < other) => other,
+        true => self
+      )
+    ),
+    min : (
+      (self, other) -> cond(
+        not(self == self) => other,
+        not(other == other) => self,
+        (other < self) => other,
+        true => self
+      )
     )
   )
 );
@@ -8364,6 +8439,32 @@ impl(
       .None => false
     )
   ),
+  /// Return `true` if `None`, or `Some` and the predicate holds for the value —
+  /// Rust's `is_none_or`.
+  is_none_or : (fn(self : Self, f : &mut Impl(FnMut(a : T) -> bool)) -> bool)(
+    match(
+      self,
+      .Some(value) => f(value),
+      .None => true
+    )
+  ),
+  /// `Some` if exactly one of `self` and `optb` is `Some`, otherwise `None` —
+  /// Rust's `xor`.
+  xor : (fn(self : Self, optb : Option(T)) -> Option(T))(
+    match(
+      self,
+      .Some(value) => match(
+        optb,
+        .Some(other) => {
+          drop(value);
+          drop(other);
+          Option(T).None
+        },
+        .None => Option(T).Some(value)
+      ),
+      .None => optb
+    )
+  ),
   /// Call `f` with the contained value (if `Some`), then return the option.
   inspect : (fn(self : Self, f : &mut Impl(FnMut(a : &T) -> unit)) -> Option(T))(
     match(
@@ -8402,6 +8503,31 @@ impl(
 impl(
   generic(T : Type),
   Option(T),
+  /// Store `Some(value)` (dropping what the option held) and return the new
+  /// payload as a `&mut` place into the option — Rust's `insert`.
+  insert : (fn(self : &mut Self, value : T) -> &mut(T, self))({
+    self.* = Option(T).Some(value);
+    match(
+      self,
+      .Some(slot) => slot,
+      .None => __yo_panic("Option.insert: unreachable")
+    )
+  }),
+  /// The payload as a `&mut` place into the option, storing `f()`'s result
+  /// first when it is `None` — Rust's `get_or_insert_with`.
+  get_or_insert_with : (fn(self : &mut Self, f : &mut Impl(FnMut() -> T)) -> &mut(T, self))({
+    cond(
+      self.is_none() => {
+        self.* = Option(T).Some(f());
+      },
+      true => ()
+    );
+    match(
+      self,
+      .Some(slot) => slot,
+      .None => __yo_panic("Option.get_or_insert_with: unreachable")
+    )
+  }),
   /// Take the value out of the option, leaving `None` in its place.
   take : (fn(self : &mut Self) -> Option(T))({
     // A bitwise move out and in: a move-only payload is never copied.
@@ -9380,6 +9506,24 @@ impl(
       .Err(error) => Result(OkType, ErrorType).Err(error)
     )
   ),
+  /// Return `true` if `Ok` and the predicate holds for the value — Rust's
+  /// `is_ok_and`.
+  is_ok_and : (fn(self : Self, f : &mut Impl(FnMut(a : OkType) -> bool)) -> bool)(
+    match(
+      self,
+      .Ok(value) => f(value),
+      .Err(_) => false
+    )
+  ),
+  /// Return `true` if `Err` and the predicate holds for the error — Rust's
+  /// `is_err_and`.
+  is_err_and : (fn(self : Self, f : &mut Impl(FnMut(a : ErrorType) -> bool)) -> bool)(
+    match(
+      self,
+      .Ok(_) => false,
+      .Err(error) => f(error)
+    )
+  ),
   /// Call `f` with the `Err` value (if any), then return the result.
   inspect_err : (fn(self : Self, f : &mut Impl(FnMut(a : &ErrorType) -> unit)) -> Result(OkType, ErrorType))(
     match(
@@ -9667,6 +9811,35 @@ derive(Pragma, Copy, Clone);
 derive(AllocatorVTable, Copy, Clone);
 derive(Allocator, Copy, Clone);
 derive(Ordering, Copy, Clone);
+derive(Ordering, Eq(Ordering), Ord(Ordering), Hash);
+impl(
+  Ordering,
+  /// `true` when `Equal`.
+  is_eq : (fn(self : &Self) -> bool)(match(self.*, .Equal => true, _ => false)),
+  /// `true` when not `Equal`.
+  is_ne : (fn(self : &Self) -> bool)(match(self.*, .Equal => false, _ => true)),
+  /// `true` when `Less`.
+  is_lt : (fn(self : &Self) -> bool)(match(self.*, .Less => true, _ => false)),
+  /// `true` when `Less` or `Equal`.
+  is_le : (fn(self : &Self) -> bool)(match(self.*, .Greater => false, _ => true)),
+  /// `true` when `Greater`.
+  is_gt : (fn(self : &Self) -> bool)(match(self.*, .Greater => true, _ => false)),
+  /// `true` when `Greater` or `Equal`.
+  is_ge : (fn(self : &Self) -> bool)(match(self.*, .Less => false, _ => true)),
+  /// `Less` becomes `Greater` and the reverse; `Equal` stays.
+  reverse : (fn(self : &Self) -> Ordering)(
+    match(self.*, .Less => Ordering.Greater, .Equal => Ordering.Equal, .Greater => Ordering.Less)
+  ),
+  /// `self` unless it is `Equal`, otherwise `other` — the second key of a
+  /// lexicographic comparison, Rust's `then`.
+  then : (fn(self : &Self, other : Ordering) -> Ordering)(
+    match(self.*, .Equal => other, _ => self.*)
+  ),
+  /// `then`, computing the second key only when `self` is `Equal`.
+  then_with : (fn(self : &Self, f : &mut Impl(FnMut() -> Ordering)) -> Ordering)(
+    match(self.*, .Equal => f(), _ => self.*)
+  )
+);
 derive(generic(T : Type), where(T <: Clone), Range(T), Clone);
 derive(generic(T : Type), where(T <: Copy), Range(T), Copy);
 derive(generic(T : Type), where(T <: Clone), RangeInclusive(T), Clone);
@@ -11956,6 +12129,103 @@ impl(
 );
 export(IterRev);
 // ---------------------------------------------------------------------------
+// IterStepBy
+// ---------------------------------------------------------------------------
+/// Lazy iterator that yields the first element of the source, then every
+/// `_step`-th element after it.
+///
+/// Created by calling `.step_by(n)` on any iterator.
+IterStepBy :: (fn(comptime(I) : Type) -> comptime(Type))(
+  struct(_inner : I, _step : usize, _first : bool)
+);
+derive(generic(I : Type), where(I <: Clone), IterStepBy(I), Clone);
+derive(generic(I : Type), where(I <: Copy), IterStepBy(I), Copy);
+impl(
+  generic(I : Type, A : Type),
+  where(I <: Iterator(Item := A)),
+  IterStepBy(I),
+  Iterator(
+    Item : A,
+    next : (fn(self : &mut Self) -> Option(A))(
+      cond(
+        self._first => {
+          self._first = false;
+          self._inner.next()
+        },
+        true => {
+          mut(skipped) := usize(1);
+          while(skipped < self._step, {
+            match(
+              self._inner.next(),
+              .None => {
+                return(.None);
+              },
+              .Some(_) => {
+                skipped = (skipped + usize(1));
+              }
+            );
+          });
+          self._inner.next()
+        }
+      )
+    )
+  )
+);
+export(IterStepBy);
+// ---------------------------------------------------------------------------
+// IterFlatten
+// ---------------------------------------------------------------------------
+/// Lazy iterator that yields every element of every `IntoIterator` the source
+/// yields, one after the other. `U` is the source's element type, `I` the
+/// source.
+///
+/// Created by calling `.flatten()` on an iterator of collections, or
+/// `.flat_map(f)` (a `map` followed by `flatten`).
+IterFlatten :: (fn(comptime(I) : Type, comptime(J) : Type) -> comptime(Type))(
+  struct(_inner : I, _front : Option(J))
+);
+impl(
+  generic(I : Type, U : Type, B : Type, J : Type),
+  where(I <: Iterator(Item := U), U <: IntoIterator(Item := B, IntoIter := J), J <: Iterator(Item := B)),
+  IterFlatten(I, J),
+  Iterator(
+    Item : B,
+    next : (fn(self : &mut Self) -> Option(B))({
+      (mut(result) : Option(B)) = .None;
+      while(true, {
+        match(
+          self._front.as_mut(),
+          .Some(front) => {
+            match(
+              front.next(),
+              .Some(item) => {
+                result = .Some(item);
+                break;
+              },
+              .None => {
+                self._front = .None;
+              }
+            );
+          },
+          .None => {
+            match(
+              self._inner.next(),
+              .None => {
+                break;
+              },
+              .Some(inner) => {
+                self._front = .Some(inner.into_iter());
+              }
+            );
+          }
+        );
+      });
+      result
+    })
+  )
+);
+export(IterFlatten);
+// ---------------------------------------------------------------------------
 // Range iteration (plans/archive/STD_API_AUDIT.md D3.5): `for(0..10, (i) => ...)`
 // and every iterator combinator work on integer ranges. Per-type impls —
 // a generic impl would need a `Step` notion (a generic "one") the prelude
@@ -13431,6 +13701,248 @@ impl(
       );
     });
     out
+  })
+);
+/// More iterator adapters and consumers, as Rust's.
+impl(
+  generic(I : Type),
+  where(I <: Iterator),
+  I,
+  /// Yield the first element, then every `n`-th one after it, producing an
+  /// `IterStepBy`. Panics when `n` is zero.
+  step_by : (
+    fn(
+      generic(A : Type),
+      sink(self) : Self,
+      n : usize,
+      where(Self <: Iterator(Item := A))
+    ) -> IterStepBy(Self)
+  )({
+    if(n == usize(0), {
+      __yo_panic("step_by: the step must not be zero");
+    });
+    IterStepBy(Self)(_inner : self, _step : n, _first : true)
+  }),
+  /// Map each element to an `IntoIterator` with `f` and yield all their
+  /// elements in turn, producing an `IterFlatten`.
+  flat_map : (
+    fn(
+      generic(A : Type, U : Type, F : Type, B : Type, J : Type),
+      sink(self) : Self,
+      sink(f) : F,
+      where(Self <: Iterator(Item := A), F <: (FnMut(item : A) -> U), U <: IntoIterator(Item := B, IntoIter := J))
+    ) -> IterFlatten(IterMap(Self, U, F), J)
+  )(
+    IterFlatten(IterMap(Self, U, F), J)(_inner : IterMap(Self, U, F)(_inner : self, _f : f), _front : .None)
+  ),
+  /// Yield the elements of each element, which is an `IntoIterator`, producing
+  /// an `IterFlatten`.
+  flatten : (
+    fn(
+      generic(A : Type, B : Type, J : Type),
+      sink(self) : Self,
+      where(Self <: Iterator(Item := A), A <: IntoIterator(Item := B, IntoIter := J))
+    ) -> IterFlatten(Self, J)
+  )(
+    IterFlatten(Self, J)(_inner : self, _front : .None)
+  ),
+  /// Apply `f` to each element until it returns `Some`, and return that
+  /// value — `find` that maps. Short-circuits.
+  find_map : (
+    fn(
+      generic(A : Type, B : Type, F : Type),
+      sink(self) : Self,
+      f : &mut F,
+      where(Self <: Iterator(Item := A), F <: (FnMut(item : A) -> Option(B)))
+    ) -> Option(B)
+  )({
+    (mut(found) : Option(B)) = .None;
+    mut(iter) := self;
+    while(true, {
+      match(
+        iter.next(),
+        .None => {
+          break;
+        },
+        .Some(item) => {
+          match(
+            (f)(item),
+            .Some(mapped) => {
+              found = .Some(mapped);
+              break;
+            },
+            .None => ()
+          );
+        }
+      );
+    });
+    found
+  }),
+  /// Fold the elements with `f`, starting from the first one; `None` when the
+  /// iterator is empty.
+  reduce : (
+    fn(
+      generic(A : Type, F : Type),
+      sink(self) : Self,
+      f : &mut F,
+      where(Self <: Iterator(Item := A), F <: (FnMut(acc : A, item : A) -> A))
+    ) -> Option(A)
+  )({
+    mut(iter) := self;
+    match(
+      iter.next(),
+      .None => Option(A).None,
+      .Some(first) => {
+        mut(acc) := first;
+        while(true, {
+          match(
+            iter.next(),
+            .None => {
+              break;
+            },
+            .Some(item) => {
+              acc = (f)(acc, item);
+            }
+          );
+        });
+        Option(A).Some(acc)
+      }
+    )
+  }),
+  /// The element whose key `f` returns is smallest (the first of equals), or
+  /// `None` when empty.
+  min_by_key : (
+    fn(
+      generic(A : Type, K : Type, F : Type),
+      sink(self) : Self,
+      f : &mut F,
+      where(Self <: Iterator(Item := A), F <: (FnMut(item : &A) -> K), K <: Ord(K))
+    ) -> Option(A)
+  )({
+    (mut(best) : Option(A)) = .None;
+    (mut(best_key) : Option(K)) = .None;
+    mut(iter) := self;
+    while(true, {
+      match(
+        iter.next(),
+        .None => {
+          break;
+        },
+        .Some(item) => {
+          key := (f)(&item);
+          replace := match(
+            best_key.as_ref(),
+            .None => true,
+            .Some(b) => (key < b.*)
+          );
+          cond(
+            replace => {
+              best = .Some(item);
+              best_key = .Some(key);
+            },
+            true => ()
+          );
+        }
+      );
+    });
+    best
+  }),
+  /// The element whose key `f` returns is largest (the last of equals), or
+  /// `None` when empty.
+  max_by_key : (
+    fn(
+      generic(A : Type, K : Type, F : Type),
+      sink(self) : Self,
+      f : &mut F,
+      where(Self <: Iterator(Item := A), F <: (FnMut(item : &A) -> K), K <: Ord(K))
+    ) -> Option(A)
+  )({
+    (mut(best) : Option(A)) = .None;
+    (mut(best_key) : Option(K)) = .None;
+    mut(iter) := self;
+    while(true, {
+      match(
+        iter.next(),
+        .None => {
+          break;
+        },
+        .Some(item) => {
+          key := (f)(&item);
+          replace := match(
+            best_key.as_ref(),
+            .None => true,
+            .Some(b) => !(key < b.*)
+          );
+          cond(
+            replace => {
+              best = .Some(item);
+              best_key = .Some(key);
+            },
+            true => ()
+          );
+        }
+      );
+    });
+    best
+  }),
+  /// Multiply all elements, starting from the element type's `One`; `1` when
+  /// empty.
+  product : (
+    fn(
+      generic(A : Type),
+      sink(self) : Self,
+      where(Self <: Iterator(Item := A), A <: (Mul(A), One))
+    ) -> A
+  )({
+    (mut(acc) : A) = (A <: One).one();
+    mut(iter) := self;
+    while(true, {
+      match(
+        iter.next(),
+        .None => {
+          break;
+        },
+        .Some(item) => {
+          acc = (acc * item);
+        }
+      );
+    });
+    acc
+  }),
+  /// Split the elements into two collections of type `C` (chosen by type
+  /// argument, as `collect`'s is): the first holds those for which `pred`
+  /// returns `true`, the second the rest.
+  partition : (
+    fn(
+      generic(A : Type, F : Type),
+      sink(self) : Self,
+      comptime(C) : Type,
+      pred : &mut F,
+      where(Self <: Iterator(Item := A), F <: (FnMut(item : &A) -> bool), C <: FromIterator)
+    ) -> Tuple(C, C)
+  )({
+    (mut(yes) : C) = (C <: FromIterator).from_iter_new();
+    (mut(no) : C) = (C <: FromIterator).from_iter_new();
+    mut(iter) := self;
+    while(true, {
+      match(
+        iter.next(),
+        .None => {
+          break;
+        },
+        .Some(item) => {
+          cond(
+            (pred)(&item) => {
+              yes = (C <: FromIterator).from_iter_add(yes, item);
+            },
+            true => {
+              no = (C <: FromIterator).from_iter_add(no, item);
+            }
+          );
+        }
+      );
+    });
+    (yes, no)
   })
 );
 /// Blanket `rev` — added to every type implementing `DoubleEndedIterator`.
