@@ -1,0 +1,122 @@
+// `Ordering`'s derived traits and methods, and `Ord`'s `min`/`max`
+// (plans/backlog/STD_RUST_ALIGNMENT.md §2 row 9).
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ DefaultHasher } :: import("std/hash");
+test("a cmp result compares with ==, as Rust's", {
+  a := i32(1);
+  b := i32(2);
+  assert(a.cmp(&b) == Ordering.Less, "1 < 2");
+  assert(b.cmp(&a) == Ordering.Greater, "2 > 1");
+  assert(a.cmp(&a) == Ordering.Equal, "1 == 1");
+  assert(a.cmp(&b) != Ordering.Equal, "1 != 2 by cmp");
+});
+test("Ordering is Ord: Less < Equal < Greater", {
+  assert(Ordering.Less < Ordering.Equal, "Less < Equal");
+  assert(Ordering.Equal < Ordering.Greater, "Equal < Greater");
+  assert(Ordering.Greater > Ordering.Less, "Greater > Less");
+  assert(Ordering.Less.cmp(&Ordering.Greater) == Ordering.Less, "cmp on Ordering");
+});
+test("Ordering is Hash: equal values hash alike, distinct ones apart", {
+  mut(h1) := DefaultHasher.new();
+  mut(h2) := DefaultHasher.new();
+  mut(h3) := DefaultHasher.new();
+  Ordering.Less.hash(&mut h1);
+  Ordering.Less.hash(&mut h2);
+  Ordering.Greater.hash(&mut h3);
+  assert(h1.finish() == h2.finish(), "same variant, same hash");
+  assert(h1.finish() != h3.finish(), "different variant, different hash");
+});
+test("Ordering.is_* predicates", {
+  assert(Ordering.Less.is_lt() && Ordering.Less.is_le() && Ordering.Less.is_ne(), "Less");
+  assert(!Ordering.Less.is_gt() && !Ordering.Less.is_ge() && !Ordering.Less.is_eq(), "Less is not");
+  assert(Ordering.Equal.is_eq() && Ordering.Equal.is_le() && Ordering.Equal.is_ge(), "Equal");
+  assert(!Ordering.Equal.is_lt() && !Ordering.Equal.is_gt() && !Ordering.Equal.is_ne(), "Equal is not");
+  assert(Ordering.Greater.is_gt() && Ordering.Greater.is_ge() && Ordering.Greater.is_ne(), "Greater");
+  assert(!Ordering.Greater.is_lt() && !Ordering.Greater.is_le() && !Ordering.Greater.is_eq(), "Greater is not");
+});
+test("Ordering.reverse swaps Less and Greater", {
+  assert(Ordering.Less.reverse() == Ordering.Greater, "Less");
+  assert(Ordering.Greater.reverse() == Ordering.Less, "Greater");
+  assert(Ordering.Equal.reverse() == Ordering.Equal, "Equal");
+});
+test("Ordering.then keeps a decided order and defers on Equal", {
+  assert(Ordering.Less.then(Ordering.Greater) == Ordering.Less, "Less wins");
+  assert(Ordering.Greater.then(Ordering.Less) == Ordering.Greater, "Greater wins");
+  assert(Ordering.Equal.then(Ordering.Less) == Ordering.Less, "Equal defers");
+  assert(Ordering.Equal.then(Ordering.Equal) == Ordering.Equal, "still Equal");
+});
+test("Ordering.then_with runs its closure only on Equal", {
+  mut(calls) := i32(0);
+  decided := Ordering.Less.then_with({ &mut calls }() => {
+    calls.* = (calls.* + i32(1));
+    Ordering.Greater
+  });
+  assert(decided == Ordering.Less, "a decided order stays");
+  assert(calls == i32(0), "the closure did not run");
+  deferred := Ordering.Equal.then_with({ &mut calls }() => {
+    calls.* = (calls.* + i32(1));
+    Ordering.Greater
+  });
+  assert(deferred == Ordering.Greater, "Equal takes the closure's result");
+  assert(calls == i32(1), "the closure ran once");
+});
+test("a lexicographic compare chains then_with", {
+  a_name := String.from("ada");
+  b_name := String.from("ada");
+  r := a_name.cmp(&b_name).then_with(() => i32(2).cmp(&i32(1)));
+  assert(r == Ordering.Greater, "equal names, the second key decides");
+});
+test("Ord.max and Ord.min on integers", {
+  assert(i32(3).max(i32(7)) == i32(7), "max");
+  assert(i32(3).min(i32(7)) == i32(3), "min");
+  assert(i32(-3).max(i32(-7)) == i32(-3), "max of negatives");
+  assert(u8(200).min(u8(100)) == u8(100), "min of unsigned");
+});
+test("Ord.max and Ord.min on a non-Copy type consume both operands", {
+  a := String.from("apple");
+  b := String.from("pear");
+  assert(a.max(b) == "pear", "max of strings");
+  c := String.from("apple");
+  d := String.from("pear");
+  assert(c.min(d) == "apple", "min of strings");
+});
+// Rust's tie rule: `max` returns the second operand, `min` the first.
+_Keyed :: struct(key : i32, tag : i32);
+impl(_Keyed, Eq(_Keyed)((==) : (fn(lhs : &Self, rhs : &Self) -> bool)(lhs.key == rhs.key)));
+impl(
+  _Keyed,
+  Ord(_Keyed)(
+    (<) : (fn(lhs : &Self, rhs : &Self) -> bool)(lhs.key < rhs.key),
+    (<=) : (fn(lhs : &Self, rhs : &Self) -> bool)(lhs.key <= rhs.key),
+    (>) : (fn(lhs : &Self, rhs : &Self) -> bool)(lhs.key > rhs.key),
+    (>=) : (fn(lhs : &Self, rhs : &Self) -> bool)(lhs.key >= rhs.key)
+  )
+);
+test("on equal keys max returns the second operand and min the first", {
+  assert(_Keyed(key : i32(1), tag : i32(10)).max(_Keyed(key : i32(1), tag : i32(20))).tag == i32(20), "max ties to other");
+  assert(_Keyed(key : i32(1), tag : i32(10)).min(_Keyed(key : i32(1), tag : i32(20))).tag == i32(10), "min ties to self");
+});
+// A float's `max` and `min` are Rust's `f64::max`/`min`: a NaN operand is
+// ignored, so the answer does not depend on whether `std/math` (which has the
+// same pair as inherent methods) is imported.
+test("Ord.max and Ord.min on f64 ignore a NaN operand", {
+  zero := runtime(f64(0.0));
+  (nan : f64) = (zero / zero);
+  one := runtime(f64(1.0));
+  assert(one.max(nan) == one, "max with a NaN argument");
+  assert(nan.max(one) == one, "max with a NaN receiver");
+  assert(one.min(nan) == one, "min with a NaN argument");
+  assert(nan.min(one) == one, "min with a NaN receiver");
+  assert(one.max(f64(2.0)) == f64(2.0), "max of two numbers");
+  assert(one.min(f64(2.0)) == one, "min of two numbers");
+  assert(nan.max(nan) != nan.max(nan), "two NaNs give NaN");
+});
+test("Ord.max and Ord.min on f32 ignore a NaN operand", {
+  zero := runtime(f32(0.0));
+  (nan : f32) = (zero / zero);
+  one := runtime(f32(1.0));
+  assert(one.max(nan) == one, "max with a NaN argument");
+  assert(nan.min(one) == one, "min with a NaN receiver");
+  assert(one.max(f32(2.0)) == f32(2.0), "max of two numbers");
+});

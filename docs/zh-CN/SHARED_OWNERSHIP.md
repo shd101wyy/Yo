@@ -351,6 +351,16 @@ test("Rc reference counting", {
   assert(log.*.with(n => n) == i32(1), "seen through the first handle");
   ```
 
+- **`Cell(T)`**（`std/sync/cell`，`T <: Copy`）是更轻量的入口，用于多个句柄读取并替换的 `Copy` 值，例如计数器或标志：`Rc(Cell(T))`。值按拷贝进出：`new(v)`、`get()`、`set(v)`、`replace(v)`（返回旧值）和 `take()`（要求 `T <: Default`，返回旧值）。它从不借出其中的值，因此没有标记，也没有 panic 路径；需要把值借出为 `&T` 或 `&mut T`，或者值不是 `Copy` 时，请使用 `RefCell`。`Cell` 在 `T` 是 `Send` 时是 `Send`，但永远不是 `Sync`，因此 `Arc(Cell(T))` 会被拒绝（跨线程请使用原子类型或 `Arc(Mutex(T))`）。
+
+  ```yo
+  { Cell } :: import("std/sync/cell");
+  hits := Rc.new(Cell(i32).new(i32(0)));
+  other := Rc.clone(&hits); // 指向同一个单元的第二个句柄
+  other.*.set(other.*.get() + i32(1));
+  assert(hits.*.get() == i32(1), "seen through the first handle");
+  ```
+
 - **`Rc.make_mut(&mut h)`**（`T <: Clone`）是被写入的载荷：若另一个句柄共享该单元，`h` 先移到一个持有载荷克隆的新单元，因此其他句柄永远看不到这次写入。若 `h` 是唯一句柄，则就地写入。即 Rust 的 `Rc::make_mut`；克隆体现在名字里。
 
   ```yo

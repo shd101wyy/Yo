@@ -3,6 +3,7 @@ pragma(Pragma.AllowUnsafe);
 { GlobalAllocator } :: import("std/allocator");
 { ArrayList } :: import("std/collections/array-list");
 { String } :: import("std/string");
+{ Deque } :: import("std/collections/deque");
 // ===== Construction Tests =====
 test("ArrayList.new creates empty list", {
   list := ArrayList(i32).new();
@@ -1928,3 +1929,98 @@ comptime_expect_error(
     _ := it.count();
   })
 );
+// ===== get_mut / first_mut / last_mut / as_slice / concat (STD_RUST_ALIGNMENT row 9) =====
+test("ArrayList.get_mut writes an element in place", {
+  mut(list) := ArrayList(i32).new();
+  list.push(i32(1));
+  list.push(i32(2));
+  list.push(i32(3));
+  match(
+    list.get_mut(usize(1)),
+    .Some(v) => {
+      v.* = (v.* * i32(10));
+    },
+    .None => {
+      assert(false, "get_mut(1) should find an element");
+    }
+  );
+  assert(list(usize(1)) == i32(20), "the write reached the list");
+  assert((list(usize(0)) == i32(1)) && (list(usize(2)) == i32(3)), "the others are untouched");
+  assert(list.get_mut(usize(3)).is_none(), "out of range is None");
+});
+test("ArrayList.get_mut writes a non-Copy element in place", {
+  mut(list) := ArrayList(String).new();
+  list.push(String.from("a"));
+  match(
+    list.get_mut(usize(0)),
+    .Some(s) => {
+      s.push_str("b");
+    },
+    .None => {
+      assert(false, "get_mut(0) should find an element");
+    }
+  );
+  assert(list(usize(0)) == "ab", "the String grew in the list");
+});
+test("ArrayList.first_mut and last_mut write the ends and are None when empty", {
+  mut(list) := ArrayList(i32).new();
+  assert(list.first_mut().is_none() && list.last_mut().is_none(), "empty");
+  list.push(i32(1));
+  list.push(i32(2));
+  list.push(i32(3));
+  match(
+    list.first_mut(),
+    .Some(v) => {
+      v.* = i32(10);
+    },
+    .None => ()
+  );
+  match(
+    list.last_mut(),
+    .Some(v) => {
+      v.* = i32(30);
+    },
+    .None => ()
+  );
+  assert(list(usize(0)) == i32(10), "first");
+  assert(list(usize(1)) == i32(2), "middle untouched");
+  assert(list(usize(2)) == i32(30), "last");
+});
+test("ArrayList.as_slice lends the elements as a &[T]", {
+  mut(list) := ArrayList(i32).new();
+  list.push(i32(4));
+  list.push(i32(5));
+  view := list.as_slice();
+  assert(view.len() == usize(2), "the view has the list's length");
+  assert(view.contains(&i32(5)), "and its elements");
+  assert(!view.contains(&i32(6)), "and only its elements");
+  mut(empty) := ArrayList(i32).new();
+  assert(empty.as_slice().len() == usize(0), "an empty list has an empty view");
+});
+test("ArrayList(ArrayList(T)).concat joins the lists end to end", {
+  mut(a) := ArrayList(i32).new();
+  a.push(i32(1));
+  a.push(i32(2));
+  mut(b) := ArrayList(i32).new();
+  b.push(i32(3));
+  mut(rows) := ArrayList(ArrayList(i32)).new();
+  rows.push(a);
+  rows.push(ArrayList(i32).new());
+  rows.push(b);
+  flat := rows.concat();
+  assert(flat.len() == usize(3), "three elements");
+  assert((flat(usize(0)) == i32(1)) && (flat(usize(2)) == i32(3)), "in order");
+  assert(rows.len() == usize(3), "the source keeps its lists");
+});
+test("ArrayList.extend takes any IntoIterator of T and moves its elements in", {
+  mut(d) := Deque(i32).new();
+  d.push_back(i32(2));
+  d.push_back(i32(3));
+  mut(a) := ArrayList(i32).new();
+  a.push(i32(1));
+  a.extend(d);
+  assert(a.len() == usize(3), "all three");
+  assert((a(usize(1)) == i32(2)) && (a(usize(2)) == i32(3)), "in the deque's order");
+  a.extend([i32(5), i32(4)]);
+  assert((a.len() == usize(5)) && ((a(usize(3)) == i32(5)) && (a(usize(4)) == i32(4))), "an array's elements, in order");
+});

@@ -394,6 +394,24 @@ A write through an `Rc` (`h.*.n = v`, `h.* = v`, `bump(&mut h.*.n)`,
   assert(log.*.with(n => n) == i32(1), "seen through the first handle");
   ```
 
+- **`Cell(T)`** (`std/sync/cell`, `T <: Copy`) is the lighter door for a
+  `Copy` value that several handles read and replace, a counter or a flag:
+  `Rc(Cell(T))`. Values go in and out by copy: `new(v)`, `get()`, `set(v)`,
+  `replace(v)` (returns the old value) and `take()` (`T <: Default`, returns
+  the old value). It never lends its value, so it keeps no mark and has no
+  panic path; for a value that must be lent as `&T` or `&mut T`, or that is
+  not `Copy`, use a `RefCell`. A `Cell` is `Send` when `T` is and never
+  `Sync`, so `Arc(Cell(T))` is rejected (use an atomic or an
+  `Arc(Mutex(T))` across threads).
+
+  ```yo
+  { Cell } :: import("std/sync/cell");
+  hits := Rc.new(Cell(i32).new(i32(0)));
+  other := Rc.clone(&hits); // a second handle to the same cell
+  other.*.set(other.*.get() + i32(1));
+  assert(hits.*.get() == i32(1), "seen through the first handle");
+  ```
+
 - **`Rc.make_mut(&mut h)`** (`T <: Clone`) is the payload, written: when
   another handle shares the cell, `h` first moves to a fresh cell holding a
   clone of the payload, so the other handles never see the write. On the

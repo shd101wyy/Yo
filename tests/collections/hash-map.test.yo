@@ -1196,3 +1196,34 @@ test("values_mut and iter_mut write the values in place; iter lends each pair", 
   assert(sum == i32(35), "11 + 1 and 21 + 2");
   assert(m.values().copied().fold(i32(0), (acc, v) => (acc + v)) == i32(35), "values().copied() reads the same");
 });
+// ===== get_mut (STD_RUST_ALIGNMENT row 9) =====
+test("HashMap.get_mut writes a value in place and is None for a missing key", {
+  mut(m) := HashMap(i32, i32).new();
+  assert(m.get_mut(&i32(1)).is_none(), "an empty map");
+  m.insert(i32(1), i32(10));
+  m.insert(i32(2), i32(20));
+  match(
+    m.get_mut(&i32(1)),
+    .Some(v) => {
+      v.* = (v.* + i32(1));
+    },
+    .None => {
+      assert(false, "key 1 is present");
+    }
+  );
+  assert(m.get(&i32(1)).unwrap() == i32(11), "the write reached the map");
+  assert(m.get(&i32(2)).unwrap() == i32(20), "other values are untouched");
+  assert(m.get_mut(&i32(9)).is_none(), "an absent key is None");
+});
+test("HashMap.get_mut writes a non-Copy value in place", {
+  mut(m) := HashMap(String, String).new();
+  m.insert(String.from("k"), String.from("v"));
+  match(
+    m.get_mut(&String.from("k")),
+    .Some(s) => {
+      s.push_str("!");
+    },
+    .None => ()
+  );
+  assert(m(String.from("k")) == "v!", "the String grew in the map");
+});
