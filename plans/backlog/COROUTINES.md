@@ -1,6 +1,6 @@
 # Coroutines: a `coro` block, the `gen` block with a parameter, whose value implements `Coroutine(R)`
 
-**Status: BACKLOG, design ready (VERDICTS-98, 2026-11-29); the `coro` surface is not adopted.** Designed by VERDICTS-98 (Fable 5.2) at the maintainer's request for Rust-like stackless coroutines with values flowing both ways, and for a `coro(...)` builtin that mirrors `gen(...)`. Nothing is built. The maintainer adopted §11's option (b) on 2026-11-29: [`GENERATORS`](GENERATORS.md) G-1 builds the general suspendable body (GENERATORS.md §6, "The general body"). The `coro` surface itself is not adopted; it is decided at v0.2.90 on §9's entry condition and lands no earlier than v0.2.91.
+**Status: BACKLOG, adopted 2026-11-29 (VERDICTS-98); nothing is built.** Designed by VERDICTS-98 (Fable 5.2) at the maintainer's request for Rust-like stackless coroutines with values flowing both ways, and for a `coro(...)` builtin that mirrors `gen(...)`. The maintainer adopted it on 2026-11-29 in two steps: §11's option (b), so [`GENERATORS`](GENERATORS.md) G-1 builds the general suspendable body (GENERATORS.md §6, "The general body"), and then the `coro` surface itself. C-1 follows G-3 (v0.2.90–91). Only §9's two hard gates can stop it: the executable model's verdict on the rules, and the shared body working for `gen`. C-1 builds on G-1's general body; if the generators decision at v0.2.88 does not adopt `gen`, that body is still built, as C-1's base.
 
 The fact base is `origin/develop` `821253424` and the released v0.2.80. The reasoning, the measurements, the ranked options and the full probe table are in the coordinator's `VERDICTS-98.md`; its probes, C model and sketches are the `v98-probes/` directory beside it. Probe names below (`p04`, `t4`, …) are files there. *Judgment* marks an assessment.
 
@@ -362,7 +362,7 @@ The frame is 24 bytes for hw and co, and 32 plus a heap queue for gq. A running 
 
 ### What G-1 builds
 
-Adopted 2026-11-29 (option (b), §11) and moved to [`GENERATORS`](GENERATORS.md) §6, "The general body": G-1 writes the suspendable body once, for a resume type, a yield type and a return type, and `gen` is its `(unit, Y, unit)` case. The `coro` surface is not adopted by this; it waits for §9.
+Adopted 2026-11-29 (option (b), §11) and moved to [`GENERATORS`](GENERATORS.md) §6, "The general body": G-1 writes the suspendable body once, for a resume type, a yield type and a return type, and `gen` is its `(unit, Y, unit)` case. The `coro` surface, adopted the same day, is C-1 (§10).
 
 *Judgment*: 150–300 lines more in G-1, and C-1 shrinks from an L to an M. Not measured.
 
@@ -494,7 +494,7 @@ Positive rows:
 | `coro-nested` | A coroutine that owns and resumes another, by value | runs | C12 | — |
 | `gen-unchanged` | Every row of GENERATORS.md §9.1 | the same verdicts | G1–G15 | — |
 
-## 9. The entry condition
+## 9. The gates
 
 **The case.** VERDICTS-98 §6 writes four programs out.
 
@@ -509,16 +509,16 @@ Positive rows:
 
 **The costs.** One more reserved word; a second consumer protocol beside `Iterator` that no adapter covers; one new soundness rule in the checker and the model; docs in two languages and a pack entry; CV-1 close behind; a feature name whose prior, for a model, is mostly async (VERDICTS-98 §10 found no study of models writing two-way coroutines, and no pilot was possible without a build).
 
-**The evidence the decision waits for**, produced by C-0b:
+**The gates and the evidence**, produced by C-0b and G-4. Rows 1 and 4 are gates: C-1 does not merge until each holds. Rows 2 and 3 shape C-1 to C-5's scope (the docs' examples, the diagnostics, whether delegation (Q6) comes early); they do not decide whether `coro` ships.
 
-| | Evidence | Reads as |
-| --- | --- | --- |
-| 1 | The executable model accepts §8's positive rows and rejects its negative rows, and the ablation of C16 turns each negative row into a dangling read | The rules are right; without this, no C-1 |
-| 2 | A census of hand-written resumable machines (a state tag plus a step method) in `std` and the example repositories | Demand. Several: toward shipping. One: toward keeping §11's rejection |
-| 3 | An eval arm: the same push tasks (a framed decoder, a handshake, a tick-driven controller) written as a state struct and as a `coro`, on a G-1 branch build, graded on first-attempt compile and on behaviour, with the consumer loop graded separately | Whether models write the feature better than what it replaces. The consumer side is where errors are expected |
-| 4 | G-4's results for `gen` | Whether the shared body, its diagnostics and its repairs work for models at all |
+| | Evidence | Kind | Reads as |
+| --- | --- | --- | --- |
+| 1 | The executable model accepts §8's positive rows and rejects its negative rows, and the ablation of C16 turns each negative row into a dangling read | **Gate** | The rules are right; without this, no C-1. If C16 alone fails, v1 ships with owned resume arguments only and the borrowed form waits for a sound rule |
+| 2 | A census of hand-written resumable machines (a state tag plus a step method) in `std` and the example repositories | Scope | Demand: which machines C-4 converts and which the docs show |
+| 3 | An eval arm: the same push tasks (a framed decoder, a handshake, a tick-driven controller) written as a state struct and as a `coro`, on a G-1 branch build, graded on first-attempt compile and on behaviour, with the consumer loop graded separately | Scope | Where models go wrong, so the diagnostics, the `yo explain` pages and the pack target it. The consumer side is where errors are expected |
+| 4 | G-4's results for `gen` | **Gate** | Whether the shared body, its diagnostics and its repairs work for models at all |
 
-The thresholds are the maintainer's (Q1).
+Q1 is answered by this split: the gates are pass or fail, and rows 2 and 3 carry no threshold.
 
 ## 10. The PRs
 
@@ -527,8 +527,7 @@ The thresholds are the maintainer's (Q1).
 | **C-0a** | now | no | This plan; §7's four findings filed; GENERATORS.md §10 and §11, the plan index and the roadmap point here | S | refs check; fmt |
 | **C-0b** | v0.2.83–87, with G-0c | no | The typing model and corpus take the resume argument; §8's rows in `today` mode; the C16 ablation; the C model's table as a benchmark; §9's census script; the eval arm's tasks | M | the corpus in `today` mode |
 | **G-1** | v0.2.88–89 | A | Builds the general body (GENERATORS.md §6, "The general body") | — | — |
-| **The decision** | v0.2.90 | — | The maintainer, on §9, with G-4's results | — | — |
-| **C-1** | v0.2.91 at the earliest | A | `coro` reserved; `Coroutine` and `CoroutineState` in the prelude; C1–C13 and C16; the lowering; the diagnostics; CV-0; `tests/coroutines.test.yo` | M | the corpus in `target` mode; ASan; an emit-diff of `src/main.yo` with no change |
+| **C-1** | after G-3, v0.2.90–91 | A | `coro` reserved; `Coroutine` and `CoroutineState` in the prelude; C1–C13 and C16; the lowering; the diagnostics; CV-0; `tests/coroutines.test.yo` | M | §9's gates; the corpus in `target` mode; ASan; an emit-diff of `src/main.yo` with no change |
 | **C-2** | after C-1 | A | `Box(C) <: Coroutine(R)` forwarding; the `Dyn` form; C12's `yo fix` repair; the benchmarks | M | §5's table on a real build |
 | **C-3** | with or right after C-1 | A | C14; CV-1 (lane E) | M | contract fixtures |
 | **C-4** | one release after C-1 | B | Docs in both languages; the pack; `yo explain`; the iterator adapter if a use exists; `std/http/wire.yo` | M | develop's battery |
@@ -543,7 +542,7 @@ Ranked options (VERDICTS-98 §8; *Judgment*):
 
 | | Option | Confidence it is right |
 | --- | --- | --- |
-| **(b)** | **G-1 builds the general body; the `coro` surface lands later behind §9. Adopted 2026-11-29** | **60%** |
+| **(b)** | **G-1 builds the general body; the `coro` surface lands later behind §9's gates. Adopted 2026-11-29, with the surface** | **60%** |
 | (c) | Keep GENERATORS.md §11's rejection | 22% |
 | (a) | Ship `coro` with generators in G-1 | 13% |
 | | Another surface | 5% |
@@ -567,7 +566,7 @@ Open questions:
 
 | | Question | Position |
 | --- | --- | --- |
-| **Q1** | §9's thresholds | The maintainer sets them before C-0b runs the eval |
+| **Q1** | §9's thresholds | Answered 2026-11-29: rows 1 and 4 are pass-or-fail gates; rows 2 and 3 shape scope and carry no threshold |
 | **Q2** | The spelling of a parameterised trait with bindings | Keep one: `Tr(args)(Assoc := T)`. E0603 on the one-application form gains a help line that names it |
 | **Q3** | Naming an `Impl` result type, so that a struct field can hold a coroutine unboxed | One question with GENERATORS Q3 and ALLOCATION_FREE_ASYNC Q7. It weighs more here: a protocol object usually lives in a connection struct. Until then, the box |
 | **Q4** | A `coro` parameter that spells an origin (the fixed-origin reading: the argument may be kept across resumes, and the consumer's lend lasts as long as the coroutine) | Reserved, an error in v1. Sound in principle and expressible by hand today; blocked by §7's S1, and its rows must be in the model first |
