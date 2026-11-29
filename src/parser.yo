@@ -4,7 +4,7 @@
 //! Note: The AST type is `AstExpr` (not `Expr`) to avoid conflict with the prelude's Expr type.
 pragma(Pragma.AllowUnsafe);
 { rune, String } :: import("std/string");
-{ StringBuilder } :: import("std/fmt");
+{ StringBuilder, FormatSpec } :: import("std/fmt");
 { Exception } :: import("std/error");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
@@ -12,8 +12,8 @@ pragma(Pragma.AllowUnsafe);
 { TokenKind, Token, find_matching_bracket, intern_token_str, empty_token_text, TokenData } :: import("./token.yo");
 { tokenize_shared, tokenize_span } :: import("./lexer.yo");
 { interpolation_body_end } :: import("./utils.yo");
-{ YoError, format_error_message, format_raw_error, format_error_message_with_repair_at } :: import("./error.yo");
-{ Span } :: import("./diagnostics.yo");
+{ YoError, format_error_message, format_raw_error, format_error_message_with_repair_at, format_error_message_with_help, with_code } :: import("./error.yo");
+{ Span, E_TEMPLATE_SPEC_INVALID } :: import("./diagnostics.yo");
 {
   AstExpr,
   AstExprNode,
@@ -219,6 +219,75 @@ _advance_body_origin :: (fn(pos : _TemplateBodyOrigin, b : u8) -> _TemplateBodyO
     (b == u8(0x0A)) => _TemplateBodyOrigin(byte : (pos.byte + usize(1)), row : (pos.row + usize(1)), col : usize(0), ch : (pos.ch + usize(1))),
     ((b & u8(0xC0)) != u8(0x80)) => _TemplateBodyOrigin(byte : (pos.byte + usize(1)), row : pos.row, col : (pos.col + usize(1)), ch : (pos.ch + usize(1))),
     true => _TemplateBodyOrigin(byte : (pos.byte + usize(1)), row : pos.row, col : pos.col, ch : pos.ch)
+  )
+);
+/// The rune at RUNE INDEX `at` in `s`, as a one-rune String — the rune a
+/// malformed template spec's diagnostic names. `at` is always inside `s`:
+/// `FormatSpec.validate` stops before the end when it rejects. Cut with
+/// `char_indices` + `try_substring` (no rune-append call: the byte pair is
+/// exact for multibyte runes too).
+_spec_rune_at :: (fn(s : &String, at : usize) -> String)({
+  mut(it) := s.clone().char_indices();
+  (mut(k) : usize) = usize(0);
+  (mut(start) : usize) = s.len();
+  (mut(end) : usize) = s.len();
+  while(true, {
+    match(
+      it.next(),
+      .None => {
+        break;
+      },
+      .Some(pair) => {
+        if(k == at, {
+          start = pair.0;
+        });
+        if(k == (at + usize(1)), {
+          end = pair.0;
+          break;
+        });
+        k = (k + usize(1));
+      }
+    );
+  });
+  match(
+    s.try_substring(start, end),
+    .Some(sub) => sub,
+    .None => String.new()
+  )
+});
+/// The token a template spec's diagnostic anchors at: one at the spec's own
+/// file position, so the underline covers the spec and not the whole
+/// template; the template token itself when the interpolation body's origin
+/// is unknown (the shared sub-parse fallback).
+_spec_anchor_tok :: (
+  fn(outer : &Token, spec : &String, origin : &Option(_TemplateBodyOrigin), split : &_SpecSplit) -> Token
+)(
+  match(
+    origin.*,
+    .Some(o) => {
+      // The body is `expr_text : spec`, so the spec starts one byte past the
+      // expression text and the colon — walked byte by byte so the row and
+      // column stay honest across newlines and multibyte runes.
+      mut(pos) := o;
+      (bi : usize) = usize(0);
+      while(bi < split.expr_text.len(), bi = (bi + usize(1)), {
+        pos = _advance_body_origin(pos, split.expr_text.byte_at(bi));
+      });
+      pos = _advance_body_origin(pos, u8(0x3A));
+      Rc.new(
+        TokenData(
+          kind : TokenKind.StringLit,
+          value : Rc.new(spec.clone()),
+          row : u32(pos.row),
+          column : u32(pos.col),
+          character : u32(pos.ch),
+          byte_offset : u32(pos.byte),
+          module_path : Rc.clone(outer.*.*.module_path),
+          input : Rc.clone(outer.*.*.input)
+        )
+      )
+    },
+    .None => _template_syn_tok(outer, TokenKind.StringLit, spec)
   )
 );
 /// What `_template_scan` reads off a template token's raw source.
@@ -770,6 +839,8 @@ impl(
           // Peel a `:spec` suffix BEFORE parsing, so the spec text never reaches
           // the expression parser (D3.10).
           sp := _peel_spec(&content);
+          // The interpolation body's origin, kept for the spec check below.
+          body_origin := body_origins.get(expr_ordinal);
           // Parse the interpolated expression with a fresh sub-parser.
           // The sub-parse must NOT carry the auto-import (see
           // `get_expression_program`).
@@ -777,7 +848,7 @@ impl(
           // tokens (and every diagnostic about them) carry the real row and
           // column instead of `1:1` of the body text.
           sub_parser := match(
-            body_origins.get(expr_ordinal),
+            body_origin,
             .Some(o) => cond(
               (((o.byte + sp.expr_text.len()) <= tok.*.*.input.*.len()) && (tok.*.*.input.*.substring(o.byte, o.byte + sp.expr_text.len()) == sp.expr_text)) => Parser.new_span(
                 Rc.clone(tok.*.*.input),
@@ -812,6 +883,34 @@ impl(
               spec_text := cond(
                 is_debug => sp.spec.substring(usize(0), sp.spec.len() - usize(1)),
                 true => sp.spec.clone()
+              );
+              // The spec is ALWAYS a literal through a template, so it is
+              // checked HERE, where it was written (option 1 of
+              // issues/fixed/2026-11-29-should-a-templates-format-spec-be-checked-at-compile-time.md):
+              // `FormatSpec.validate` walks the same scan `FormatSpec.parse`
+              // reads (std/fmt/spec.yo), so the grammar the compiler checks
+              // and the grammar the formatter reads cannot drift. A spec
+              // computed at run time reaches `spec_begin("…")` and is not
+              // checked.
+              match(
+                FormatSpec.validate(&spec_text),
+                .Some(bad) => {
+                  bad_rune := _spec_rune_at(&spec_text, bad.at);
+                  msg := `invalid format spec '${spec_text}' in a template string: '${bad_rune}' does not fit the spec grammar`;
+                  help := `expected ${bad.expected} at '${bad_rune}'`;
+                  anchor := _spec_anchor_tok(tok, &spec_text, &body_origin, &sp);
+                  exn.throw(
+                    dyn(
+                      Box.new(
+                        with_code(
+                          format_error_message_with_help(&anchor, &msg, Option(String).Some(help)),
+                          E_TEMPLATE_SPEC_INVALID
+                        )
+                      )
+                    )
+                  );
+                },
+                .None => ()
               );
               write_tok := cond(is_debug => &tpl_debug_tok, true => &tpl_append_tok);
               cond(
