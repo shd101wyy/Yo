@@ -936,6 +936,85 @@ test("A spec'd part is written in a spec frame; a trailing ? selects Debug", {
   assert(wide.contains(`spec_begin)(">8")`), `the spec before ? opens a frame: ${wide}`);
   assert(wide.contains(`(x.debug_fmt)(`), `and the part is written by debug_fmt: ${wide}`);
 });
+// ─── A template's literal spec is checked at compile time (E0931) ───────────
+// Through a template the spec is ALWAYS a literal, so the parser validates it
+// against std/fmt/spec.yo's grammar where it was written
+// (issues/fixed/2026-11-29-should-a-templates-format-spec-be-checked-at-compile-time.md,
+// option 1): `FormatSpec.validate` walks the same scan `FormatSpec.parse`
+// reads. The malformed half cannot live in a `.test.yo` source (the file
+// itself would fail to parse), so the rejection is asserted here, on source
+// STRINGS, plus pinned end-to-end by the template-spec-e0931 cli-case; the
+// valid half is in tests/format-specs.test.yo and
+// tests/template-string-specs.test.yo.
+/// `src` must be rejected with E0931: the code, the named first bad rune,
+/// the help's expected-phrase, and an anchor on row 2 (the spec's own span,
+/// not the whole template). The thrown text comes from `_parse_error_text`,
+/// defined with the E0003 rows below.
+_expect_e0931 :: (fn(src : &String, bad_rune : str) -> unit)({
+  s := _parse_error_text(src);
+  if(!s.contains(`error[E0931]`), {
+    println(`expected E0931, got: ${s}`);
+  });
+  assert(s.contains(`error[E0931]`), "a malformed template spec is E0931");
+  assert(s.contains(`'${bad_rune}' does not fit the spec grammar`), `the diagnostic names the first bad rune: ${s}`);
+  assert(s.contains(`--> test.yo:2:`), `the anchor is the spec's own row: ${s}`);
+  assert(s.contains(`help: expected `), `the help names what was expected there: ${s}`);
+});
+test("A malformed template spec is rejected at the spec's span (E0931)", {
+  // The four forms of the question doc, each silently degraded before the
+  // check existed: `8z` plain width 8, `xx` hex, `>8.2q` dropping `.2q`,
+  // `8d` dropping the `d`.
+  _expect_e0931(&String.from("x := 1;\ny := `${n:8z}`;"), "z");
+  _expect_e0931(&String.from("x := 1;\ny := `${n:xx}`;"), "x");
+  _expect_e0931(&String.from("x := 1;\ny := `${n:>8.2q}`;"), "q");
+  _expect_e0931(&String.from("x := 1;\ny := `${n:8d}`;"), "d");
+});
+test("More malformed specs: what the grammar does not admit", {
+  // A `-` fits nowhere; a lone `.` has no precision digits; a rune after
+  // the kind; a second align; a repeated flag; and the same forms through
+  // the Debug `?`.
+  _expect_e0931(&String.from("x := 1;\ny := `${n:-8}`;"), "-");
+  _expect_e0931(&String.from("x := 1;\ny := `${n:.}`;"), ".");
+  _expect_e0931(&String.from("x := 1;\ny := `${n:5x5}`;"), "5");
+  _expect_e0931(&String.from("x := 1;\ny := `${n:<><}`;"), "<");
+  _expect_e0931(&String.from("x := 1;\ny := `${n:++}`;"), "+");
+  _expect_e0931(&String.from("x := 1;\ny := `${n:8z?}`;"), "z");
+  _expect_e0931(&String.from("x := 1;\ny := `${n:>8.2q?}`;"), "q");
+});
+test("Every spec form the grammar admits still parses exactly as before", {
+  exn := Exception(
+    throw : (
+      err -> {
+        panic("unexpected parse error in a template string");
+      }
+    )
+  );
+  cut :: (fn(got : String, spec : str) -> bool)(got.contains(`spec_begin)("${spec}")`));
+  // width, precision alone, each align, fill+align, `+`, `#`, `0`, each
+  // kind, and the stages combined in grammar order.
+  assert(cut(_parse_ts("${x:8}", exn), "8"), "width");
+  assert(cut(_parse_ts("${x:.2}", exn), ".2"), "precision alone");
+  assert(cut(_parse_ts("${x:<8}", exn), "<8"), "left");
+  assert(cut(_parse_ts("${x:>8}", exn), ">8"), "right");
+  assert(cut(_parse_ts("${x:^8}", exn), "^8"), "center");
+  assert(cut(_parse_ts("${x:*>8}", exn), "*>8"), "fill and align");
+  assert(cut(_parse_ts("${x:+}", exn), "+"), "sign alone");
+  assert(cut(_parse_ts("${x:#}", exn), "#"), "alternate alone");
+  assert(cut(_parse_ts("${x:0}", exn), "0"), "zero alone");
+  assert(cut(_parse_ts("${x:x}", exn), "x"), "hex");
+  assert(cut(_parse_ts("${x:X}", exn), "X"), "upper hex");
+  assert(cut(_parse_ts("${x:b}", exn), "b"), "binary");
+  assert(cut(_parse_ts("${x:o}", exn), "o"), "octal");
+  assert(cut(_parse_ts("${x:*<+#08.3x}", exn), "*<+#08.3x"), "every stage in order");
+  assert(cut(_parse_ts("${x:*<+#08.3x?}", exn), "*<+#08.3x"), "every stage before the Debug ?");
+  assert(cut(_parse_ts("${x:<>}", exn), "<>"), "fill `<` with align `>`");
+  // The two shapes that must keep parsing EXACTLY as on the base: no spec
+  // at all, and the empty spec through a bare `?`.
+  assert_str_eq(_parse_ts("${x}", exn), `(x.to_string)()`, "no spec at all");
+  dbg := _parse_ts("${x:?}", exn);
+  assert(dbg.contains(`(x.debug_fmt)(`), `a bare ? is still debug_fmt: ${dbg}`);
+  assert(!dbg.contains(`spec_begin`), `a bare ? opens no frame: ${dbg}`);
+});
 test("Reject adjacent different operators without parentheses", {
   // The parse-time rejection of `1 + 2 * 3` had NO test at all: the header
   // of tests/operator-grouping.test.yo pointed at a parser-level test in
@@ -1026,7 +1105,7 @@ _parse_error_repair :: (fn(src : &String) -> String)({
 /// `src` is E0010 written out as `written`, repaired by `repair`.
 _expect_e0010 :: (fn(src : String, written : String, repair : String) -> unit)({
   s := _parse_error_text(&src);
-  if(!(s.contains("E0010") && s.contains(`Yo has no compound assignment`) && s.contains(`Write the assignment out: \`${written}\``)), {
+  if(!(s.contains("E0010") && s.contains(`Yo has no compound assignment`) && s.contains(`Write the assignment out: `${written}``)), {
     println(`E0010 mismatch for ${src}: ${s}`);
     assert(false, "expected E0010 naming the written-out assignment");
   });
