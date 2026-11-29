@@ -113,6 +113,7 @@ pragma(Pragma.AllowUnsafe);
   is_fn_capture_value_binding,
   is_capture_list_value_binding,
   is_fnmut_capture_value_binding,
+  is_reference_capture_binding,
   is_macro_pattern_binding,
   is_fnonce_capture_frame,
   is_closure_param_frame,
@@ -1736,22 +1737,35 @@ reject_implicit_capture_write :: (fn(v : &Variable, tok : &Token, how : &String,
 });
 /// Audit A47: a write of the binding `v` at `tok` (`how`: "call the
 /// `FnMut(...)` closure", a `&mut` lend, a field store) where `v` is a `&`
-/// capture-list entry (`{ r : &f }`, `variable_slot_type` a shared
-/// reference): E0908, as through a local `&` borrow or a `&T` parameter.
+/// capture-list entry (`{ r : &f }`, or `{ r }` of a shared reference binding;
+/// `variable_slot_type` a shared reference): E0908, as through a local `&`
+/// borrow or a `&T` parameter.
 reject_write_through_shared_capture :: (fn(v : &Variable, tok : &Token, how : &String, ctx : &EvalContext, exn : Exception) -> unit)({
-  if(!v.*.*.is_ref() || borrow_capture_outer(v.*.*.id()).is_none(), {
+  bco := borrow_capture_outer(v.*.*.id());
+  // A `&` entry is a borrow, which records the place it borrows, or a copied
+  // shared reference (R-CAP-1), which has no outer place.
+  if(!v.*.*.is_ref() || (bco.is_none() && !is_reference_capture_binding(v.*.*.id())), {
     return(());
   });
   if(!match(variable_slot_type(v), Rc(.Reference(_, rs_mut, _)) => !rs_mut, _ => false), {
     return(());
   });
-  bco := match(borrow_capture_outer(v.*.*.id()), .Some(b) => b, .None => return(()));
   raise_flow_violation(
     with_code(
       format_error_message_with_help(
         tok,
-        `Cannot ${how} \`${v.*.*.name}\`: it is the \`&\` capture \`${bco.text}\`, a read-only borrow.`,
-        Option(String).Some(`capture it with \`&mut\` (\`{ ${v.*.*.name} : &mut ${bco.place.text} }\`) and type the closure \`FnMut(...)\``)
+        match(
+          bco.clone(),
+          .Some(b) => `Cannot ${how} \`${v.*.*.name}\`: it is the \`&\` capture \`${b.text}\`, a read-only borrow.`,
+          .None => `Cannot ${how} \`${v.*.*.name}\`: it is a \`&\` capture (a copied shared reference), a read-only borrow.`
+        ),
+        Option(String).Some(
+          match(
+            bco,
+            .Some(b) => `capture it with \`&mut\` (\`{ ${v.*.*.name} : &mut ${b.place.text} }\`) and type the closure \`FnMut(...)\``,
+            .None => `write a local copy (\`q := ${v.*.*.name}.*;\`), or capture a reborrow of a \`&mut\` reference instead (\`{ ${v.*.*.name} : &mut ${v.*.*.name}.* }\`)`
+          )
+        )
       ),
       E_WRITE_THROUGH_BORROW
     ),
@@ -7640,9 +7654,15 @@ variable_is_mut_borrow :: (fn(v : &Variable) -> bool)(
   v.*.*.is_ref() && !v.*.*.is_imm_borrow() && !v.*.*.is_borrow_match_binding() && match(
     local_borrow_info_of_variable(v),
     .Some(info) => info.is_mut,
-    // A capture-list borrow entry has the mode written in its entry
-    // (`{ r : &f }` is a `&` borrow, A47).
-    .None => match(borrow_capture_outer(v.*.*.id()), .Some(bco) => bco.is_mut, .None => true)
+    // A capture-list entry has the mode written in its entry: a borrow's
+    // (`{ r : &f }` is a `&` borrow, A47) in its outer record, and a copied
+    // reference's (`{ r }` of a reference binding, R-CAP-1) in the reference
+    // the binding stores, as a `&mut` parameter's binding stores `&mut`.
+    .None => match(
+      borrow_capture_outer(v.*.*.id()),
+      .Some(bco) => bco.is_mut,
+      .None => cond(is_reference_capture_binding(v.*.*.id()), t_slot_is_mut_ref(&variable_slot_type(v)), true)
+    )
   )
 );
 /// A binding that holds an `imm` borrow: an `imm` parameter, an `imm(y) :=`
