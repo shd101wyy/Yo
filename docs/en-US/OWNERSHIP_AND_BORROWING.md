@@ -218,7 +218,7 @@ runs a `Drop` impl, or decrements an `Rc`/`Arc` count.
 - **Early exit.** `return`, `break` and `unwind` drop what the exited scopes
   still own.
 - **Reassignment.** `x = v` drops the old value of `x` right after the store.
-  `old := (x = v)` keeps it instead.
+  `previous := (x = v)` keeps it instead.
 - **Moved in some arms.** A value moved in some arms of a `cond` or `match`
   is dropped at the end of the others, so it is gone on every path. There is
   no run-time drop flag.
