@@ -305,6 +305,18 @@ yield_5_7:
 | Readable C | Confined to `gen` bodies, with `#line`, one label per `yield` named by its position, fields named after the locals |
 | Frame size | Every crossing local has its own field at first; overlapping disjoint live ranges is a later optimisation shared with AFA |
 
+### The general body
+
+Adopted 2026-11-29 ([`COROUTINES`](COROUTINES.md) option (b)). G-1 writes the suspendable body once, so that a `coro` surface, if §9 of that plan adopts it, adds a builtin name, a trait and diagnostics rather than reopening the body checker, the liveness rule and the step emitter:
+
+1. **One body kind with three type parameters**, `resume_type`, `yield_type`, `return_type`; `gen` instantiates them at `(unit, Y, unit)`.
+2. **`yield` is an expression** of type `resume_type`. AFA already hoists a value-producing suspension out of an expression for `io.await`.
+3. **G6 is written over a set of origins that end at a suspension.** For `gen` the set is the frame; `coro` adds the per-resume origin.
+4. **The step emitter takes** an argument list (empty for `gen`), the arm after completion, and the completion constructor.
+5. **G-0c's executable model and corpus take the resume argument from the start**, so COROUTINES.md §8's rows run in `today` mode against the hand-written twins before any compiler work.
+
+No `coro` syntax, trait or diagnostic is part of G-1.
+
 ### The model's numbers
 
 `v97-probes/model/m2_gen.c` (VERDICTS-97 §5.3): each workload as a hand-written iterator and as the lowering above, gcc 14.3 and clang 21.1 at `-O2`, with `next` free to inline and forced out of line. A model written by hand, not compiler output; ratios of generator to hand-written:
@@ -503,10 +515,10 @@ Nothing before the decision changes the compiler's language. Releases assume AFA
 | --- | --- | --- | --- | --- | --- |
 | **G-0a** | now | no | This plan; the four findings below filed | S | refs check; fmt |
 | **G-0b** | any time | no | Delete `std/async`'s `yield` (it duplicates `yield_now`); sweep `tests/` (569 lines), `docs/` (54) and the pack (1) | S, mechanical | develop's battery; cli-diff |
-| **G-0c** | v0.2.83–87, as filler | no | §9.1's model and corpus; §9.2's C model; §9.3's stage E-a; §9.4's fixtures; §12's census script | M | the corpus in `today` mode |
+| **G-0c** | v0.2.83–87, as filler | no | §9.1's model and corpus, taking the resume argument (§6, "The general body"); §9.2's C model; §9.3's stage E-a; §9.4's fixtures; §12's census script | M | the corpus in `today` mode |
 | **G-0d** | before G-1 | no | Fix the two blockers below | S–M each | their probes as tests |
 | **The decision** | v0.2.88 | — | The maintainer, on §9. E-b needs a build of G-1, so G-1 is written as a draft PR before the decision and merged after it | — | — |
-| **G-1** | v0.2.88–89 | A | `gen` and `yield` reserved; G1–G11 and G13, with G12's detection (without it a recursive generator's embedding is infinite; only its repair waits for G-2); the lowering on AFA's frame code; the drop walk; the diagnostics; `tests/generators.test.yo` | L | the corpus in `target` mode; ASan; an emit-diff of `src/main.yo` with no change |
+| **G-1** | v0.2.88–89 | A | `gen` and `yield` reserved; the general body (§6); G1–G11 and G13, with G12's detection (without it a recursive generator's embedding is infinite; only its repair waits for G-2); the lowering on AFA's frame code; the drop walk; the diagnostics; `tests/generators.test.yo` | L | the corpus in `target` mode; ASan; an emit-diff of `src/main.yo` with no change |
 | **G-2** | v0.2.89 | A | G12's `yo fix` repair; `Box(I) <: Iterator`; the benchmarks | M | §9.2's table |
 | **G-3** | v0.2.89–90 | A | G14 (`try`); G15 stage 1 in the verifier and the run-time asserts (lane E) | M | §9.4's fixtures |
 | **G-4** | v0.2.90 | B | std converts §8's four; docs in both languages; the pack; `yo explain` for the new codes | M | develop's battery; `markdown-yo` rebuilt |
@@ -515,7 +527,7 @@ Nothing before the decision changes the compiler's language. Releases assume AFA
 
 - **Seed gating.** G-1 adds two builtin names and no prelude text. std writes `gen` one release after the compiler has it (G-4). G-0b needs no seed: `yield_now` is in v0.2.80's std.
 - **Order.** G-0b must land before G-1 reserves `yield`.
-- **The general body.** [`COROUTINES`](COROUTINES.md) §5 recommends that G-1 write the suspendable body once, for a resume type, a yield type and a return type, with `gen` as the `(unit, T, unit)` case: `yield` an expression, G6 over a set of origins that end at a suspension, the step emitter taking an argument list. It estimates 150–300 lines more in G-1 and a `coro` surface that is then a builtin name, a trait and diagnostics. Whether G-1 does so is the maintainer's decision on that plan; G-0c's model and corpus take the resume argument either way.
+- **The general body.** Adopted 2026-11-29: G-1 builds §6's general body, with `gen` as its `(unit, T, unit)` case ([`COROUTINES`](COROUTINES.md) option (b), estimated 150–300 lines more in G-1). The `coro` surface is not adopted; it is decided at v0.2.90.
 
 **Found while probing (v0.2.80), filed with G-0a.** Probes are in `v97-probes/`; each doc has a reproducer under `issues/repros/` and its output under the v0.2.80 seed and a stage 1 of develop. They are general bugs, fixed whether or not generators are adopted.
 
