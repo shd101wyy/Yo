@@ -179,6 +179,7 @@ test("capture list: a closure literal argument with a capture list", {
 // A capture entry of a reference binding copies the reference (VERDICTS-44)
 // ---------------------------------------------------------------------------
 _ClNamed :: struct(s : String);
+_ClShape :: enum(Circle(r : i32), Square(s : i32));
 _cl_len_via_capture :: (fn(p : &_ClNamed) -> usize)({
   (h : Impl(Fn() -> usize)) = ({ p }() => p.s.len());
   h()
@@ -1014,4 +1015,195 @@ test("a call result over a reference capture reaches the slot through a `&mut` c
     });
     _ := h;
   }, "per-call parameter");
+});
+// issues/fixed/2026-11-29-a-capture-list-closure-copies-the-referent-of-a-shared-reference-it-captures-by-value.md:
+// `{ xs }` of `xs : &ArrayList(i32)` copies the reference (R-CAP-1): the closure
+// holds a pointer to what `xs` refers to, and the body's binding stores `&T`.
+// The access checks read that binding as a `&mut` capture (both readers of a
+// capture's mode looked for a borrow entry's outer place, which a reference
+// copy does not have), so a `&mut` was derived from a shared reference: the
+// element write reached the caller's list, and a growing write freed the
+// buffer the caller still reads. Each is E0908.
+test("a capture-list closure that copies a shared reference cannot lend `&mut` from it", {
+  // The loop takes the mutable cursor (`ArrayListCursorMut`).
+  comptime_expect_error(
+    (fn(xs : &ArrayList(i32)) -> unit)({
+      (f : Impl(Fn() -> unit)) = ({ xs }() => {
+        for(xs, x => {
+          x.* = i32(99);
+        });
+      });
+      f();
+    }),
+    "Cannot assign to `x`: `x` is a `&` borrow, which is read-only."
+  );
+  // An explicit `&mut` of the referent: over a list with spare capacity (the
+  // header write is lost to the caller) and over one without (the push
+  // reallocates and frees the caller's buffer).
+  comptime_expect_error(
+    (fn(xs : &ArrayList(i32)) -> unit)({
+      (f : Impl(Fn() -> unit)) = ({ xs }() => {
+        (m : &mut ArrayList(i32)) = &mut xs.*;
+        m.push(i32(7));
+      });
+      f()
+    }),
+    "a `&` capture (a copied shared reference)"
+  );
+  // An `io.async` body is a capture-list closure too.
+  comptime_expect_error(
+    (fn(io : Io, xs : &ArrayList(i32)) -> Impl(Future(unit, Io)))(
+      io.async({ xs }(io : Io) => {
+        for(xs, x => {
+          x.* = i32(99);
+        });
+      })
+    ),
+    "Cannot assign to `x`: `x` is a `&` borrow, which is read-only."
+  );
+});
+test("a capture-list closure that copies a shared reference: the controls stay E0908", {
+  // The same loop in a plain function body.
+  comptime_expect_error(
+    (fn(xs : &ArrayList(i32)) -> unit)({
+      for(xs, x => {
+        x.* = i32(99);
+      });
+    }),
+    "Cannot assign to `x`: `x` is a `&` borrow, which is read-only."
+  );
+  // A copy of the reference, then `&mut` of its referent, in a plain function.
+  comptime_expect_error(
+    (fn(xs : &ArrayList(i32)) -> unit)({
+      mut(r) := xs;
+      (m : &mut ArrayList(i32)) = &mut r.*;
+      m.push(i32(7));
+    }),
+    "Cannot borrow `r` with `&mut`: `r` is a `&` borrow, which is read-only."
+  );
+  // A copy of the reference, then a writing method, in a plain function.
+  comptime_expect_error(
+    (fn(xs : &ArrayList(i32)) -> unit)({
+      v := xs;
+      v.push(i32(7));
+    }),
+    "Cannot call a method that writes its receiver on `v`: `v` is a `&` borrow, which is read-only."
+  );
+  // An implicit capture.
+  comptime_expect_error(
+    (fn(xs : &ArrayList(i32)) -> unit)({
+      (f : Impl(Fn() -> unit)) = (() => {
+        for(xs, x => {
+          x.* = i32(99);
+        });
+      });
+      f();
+    }),
+    "Cannot assign to `x`: `x` is a `&` borrow, which is read-only."
+  );
+  // The capture-list closure, the loop over a shared lend.
+  comptime_expect_error(
+    (fn(xs : &ArrayList(i32)) -> unit)({
+      (f : Impl(Fn() -> unit)) = ({ xs }() => {
+        for(&xs.*, x => {
+          x.* = i32(99);
+        });
+      });
+      f();
+    }),
+    "Cannot assign to `x`: `x` is a `&` borrow, which is read-only."
+  );
+  // The capture-list closure, a writing method on the capture: `Fn` and `FnMut`.
+  comptime_expect_error(
+    (fn(xs : &ArrayList(i32)) -> unit)({
+      (f : Impl(Fn() -> unit)) = ({ xs }() => {
+        xs.push(i32(99));
+      });
+      f();
+    }),
+    "Cannot pass `xs` as the `self : &mut Self` receiver"
+  );
+  comptime_expect_error(
+    (fn(xs : &ArrayList(i32)) -> unit)({
+      (mut(f) : Impl(FnMut() -> unit)) = ({ xs }() => {
+        xs.push(i32(99));
+      });
+      f();
+    }),
+    "Cannot pass `xs` as the `self : &mut Self` receiver"
+  );
+});
+test("a capture-list closure that copies a shared reference: every `&mut` of it is E0908", {
+  // `match(&mut …)` of the referent.
+  comptime_expect_error(
+    (fn(o : &Option(i32)) -> unit)({
+      (f : Impl(Fn() -> unit)) = ({ o }() => {
+        match(&mut o.*, .Some(r) => {
+          r.* = i32(9);
+        }, .None => ());
+      });
+      f();
+    }),
+    "`o` is a `&` borrow, which is read-only."
+  );
+  // A bare `match` binds its arm read-only, as over a `&T` parameter.
+  comptime_expect_error(
+    (fn(v : &_ClShape) -> unit)({
+      (f : Impl(Fn() -> unit)) = ({ v }() => {
+        match(v, .Circle(r) => {
+          r.* = i32(99);
+        }, .Square(s) => ());
+      });
+      f();
+    }),
+    "Cannot assign to `r`: `r` is a `&` borrow, which is read-only."
+  );
+  // The copied reference is a local `&` borrow, not a parameter.
+  comptime_expect_error(
+    (fn() -> unit)({
+      mut(xs) := ArrayList(i32).from([i32(1)]);
+      r := &xs;
+      (f : Impl(Fn() -> unit)) = ({ r }() => {
+        (m : &mut ArrayList(i32)) = &mut r.*;
+        m.push(i32(7));
+      });
+      f();
+    }),
+    "a `&` capture (a copied shared reference)"
+  );
+  // The entry renames the reference.
+  comptime_expect_error(
+    (fn(xs : &ArrayList(i32)) -> unit)({
+      (f : Impl(Fn() -> unit)) = ({ c : xs }() => {
+        (m : &mut ArrayList(i32)) = &mut c.*;
+        m.push(i32(7));
+      });
+      f();
+    }),
+    "a `&` capture (a copied shared reference)"
+  );
+  // The binding reads as the shared reference it is (E0926 names the type).
+  comptime_expect_error(
+    (fn(xs : &ArrayList(i32)) -> unit)({
+      (f : Impl(Fn() -> unit)) = ({ xs }() => {
+        (c : ArrayList(i32)) = xs;
+      });
+      f();
+    }),
+    "is a reference (`&ArrayList(i32)`)"
+  );
+});
+_cl_read_first :: (fn(xs : &ArrayList(i32)) -> i32)({
+  (f : Impl(Fn() -> i32)) = ({ xs }() => xs(usize(0)));
+  f()
+});
+_cl_read_len :: (fn(xs : &ArrayList(i32)) -> usize)({
+  (f : Impl(Fn() -> usize)) = ({ c : xs }() => c.len());
+  f()
+});
+test("a capture-list closure reads through a copied shared reference", {
+  xs := ArrayList(i32).from([i32(1), i32(5), i32(2)]);
+  assert(_cl_read_first(&xs) == i32(1), "`{ xs }` reads the caller's first element");
+  assert(_cl_read_len(&xs) == usize(3), "`{ c : xs }` renames the copied reference");
+  assert(xs(usize(2)) == i32(2), "the caller's list is untouched");
 });
