@@ -48,15 +48,7 @@ Point :: struct(x : i32, y : i32);
 derive(Point, Copy, Clone);
 Wrapper :: struct(v : Rc(i32));
 derive(Wrapper, Clone);
-test("Test 'ref_count' function", {
-  // Value type
-  {
-    p1 := Point(3, 4);
-    assert(ref_count(p1) == 1, "ref_count(p1) == 1");
-    p2 := p1;
-    assert(ref_count(p1) == 1, "ref_count(p1) == 1"); // Should be no change.
-    assert(ref_count(p2) == 1, "ref_count(p2) == 1");
-  };
+test("Rc.strong_count counts a cell's handles", {
   // Reference type
   {
     b1 := Rc(i32).new(3);
@@ -77,14 +69,11 @@ test("Test 'ref_count' function", {
       assert(Rc.strong_count(&b2) == 2, "Rc.strong_count(&b2) == 2");
     }
   };
-  // Value type containing reference type
+  // A value holding a handle: the handle is counted, the value is not
   {
     w1 := Wrapper(Rc(i32).new(5));
-    assert(ref_count(w1) == 1, "ref_count(w1) == 1");
     assert(Rc.strong_count(&w1.v) == 1, "Rc.strong_count(&w1.v) == 1");
     w2 := w1.clone();
-    assert(ref_count(w1) == 1, "ref_count(w1) == 1"); // Should be no change.
-    assert(ref_count(w2) == 1, "ref_count(w2) == 1");
     assert(Rc.strong_count(&w1.v) == 2, "Rc.strong_count(&w1.v) == 2"); // The clone holds a second handle.
     assert(Rc.strong_count(&w2.v) == 2, "Rc.strong_count(&w2.v) == 2");
   };
@@ -427,8 +416,6 @@ test("Test early return of reassigned RC variable does not leak", {
   parts.push("world");
   s := build_string(&parts);
   assert(s.len() == usize(11), "result should be 'hello world' (11 chars)");
-  // If the RC is wrong (leak), ASAN will report it.
-  assert(ref_count(s) == 1, "ref_count(s) should be 1 after early return");
 });
 test("Returning an OWNED RC local from inside a branch is not double-dropped", {
   // The `return(out)` below dups `out` for the caller (rc 1 -> 2) and the
@@ -450,12 +437,10 @@ test("Returning an OWNED RC local from inside a branch is not double-dropped", {
   a := build(true);
   assert(a.len() == usize(1), "early-return branch should yield 1 element");
   assert(a(usize(0)) == i32(7), "the surviving element should be 7");
-  assert(ref_count(a) == 1, "ref_count(a) should be 1 — dup for the caller, one release of the local");
   b := build(false);
   assert(b.len() == usize(2), "fallthrough should yield 2 elements");
   assert(b(usize(0)) == i32(2), "b(0) should be 2");
   assert(b(usize(1)) == i32(3), "b(1) should be 3");
-  assert(ref_count(b) == 1, "ref_count(b) should be 1");
 });
 // Regression canary for the M3 early-return-drop attachment
 // (issues/yo-self-compile-performance-rc-string-eq.md, "UNSOUND idea" +
@@ -542,7 +527,7 @@ test("a moved-out local is dropped on a return hidden in an if or match arm", {
 // tests/internal/context.test.yo, where `EvalValue.UnitVal` is passed inline to
 // create_function_body_evaluation_context.
 //
-// The `ref_count()` assertions are the deterministic gate. The argument temp is
+// The count assertions are the deterministic gate. The argument temp is
 // released at `mk_*`'s scope end, so a caller reading the retained field
 // afterwards sees rc == 1 when the release happened and rc == 2 when it leaked.
 // That holds on every platform, unlike LeakSanitizer (Linux only) or macOS
@@ -721,7 +706,7 @@ lend_count_of :: (fn(borrowed : &Rc(i32)) -> usize)(
   Rc.strong_count(&borrowed.*)
 );
 lend_count_of_generic :: (fn(generic(T : Type), borrowed : &T) -> usize)(
-  ref_count(borrowed.*)
+  Rc.strong_count(&borrowed.*)
 );
 test("a place lent to a call takes no count", {
   w := AliasWrap(b : Rc.new(i32(42)));
@@ -730,6 +715,43 @@ test("a place lent to a call takes no count", {
   assert(lend_count_of(&w.b) == 2, "a non-generic callee sees rc 2");
   assert(lend_count_of_generic(&w.b) == 2, "a generic callee sees rc 2");
   assert(Rc.strong_count(&b0) == 2, "rc 2 after both calls");
+});
+// VERDICTS-70 row 6: a count is read through the type, `Rc.strong_count(&h)` /
+// `Arc.strong_count(&h)` as `Rc.downgrade(&h)` is, on every place a handle
+// lives: a local, a field, a tuple element, an array element. The reading
+// lends the place nothing (row 11), and a `Weak` reads the same cell, so every
+// reading agrees on every place.
+_CountArcPair :: struct(a : Arc(i32), b : Arc(i32));
+test("Rc.strong_count and Arc.strong_count read a handle in every place", {
+  holder := AliasWrap(b : Rc.new(i32(1)));
+  pair := (Rc.new(i32(2)), Rc(i32).new(3));
+  arr := [Rc.new(i32(4)), Rc(i32).new(5)];
+  arcs := _CountArcPair(a : Arc.new(i32(1)));
+  arc_pair := (Arc.new(i32(2)), Arc.new(i32(3)));
+  arc_arr := [Arc.new(i32(4)), Arc.new(i32(5))];
+  weak_rc := Rc.downgrade(&holder.b);
+  weak_arc := Arc.downgrade(&arcs.a);
+  assert(Rc.strong_count(&holder.b) == usize(1), "a field");
+  assert(Rc.strong_count(&pair.0) == usize(1), "a tuple element");
+  assert(Rc.strong_count(&arr(usize(1))) == usize(1), "an array element");
+  assert(Arc.strong_count(&arcs.a) == usize(1), "an Arc field");
+  assert(Arc.strong_count(&arc_pair.0) == usize(1), "an Arc tuple element");
+  assert(Arc.strong_count(&arc_arr(usize(1))) == usize(1), "an Arc array element");
+  assert((weak_rc.strong_count() == usize(1)) && (weak_arc.strong_count() == usize(1)), "the Weak handles read the same counts");
+  b := Rc.clone(&pair.0);
+  a := Arc.clone(&arcs.a);
+  assert(Rc.strong_count(&holder.b) == usize(1), "the field is untouched");
+  assert(Rc.strong_count(&pair.0) == usize(2), "a tuple element, two handles");
+  assert(Rc.strong_count(&b) == usize(2), "the clone reads the same");
+  assert(Arc.strong_count(&arcs.a) == usize(2), "an Arc field, two handles");
+  assert(Arc.strong_count(&a) == usize(2), "the Arc clone reads the same");
+  assert((weak_rc.strong_count() == usize(1)) && (weak_arc.strong_count() == usize(2)), "the Weak handles follow");
+});
+// A value has no count (VERDICTS-70 row 6): only `Rc` and `Arc` read one, and
+// the receiver's type says which, so a value in their place is a type error.
+test("a value has no count", {
+  comptime_expect_error(Rc.strong_count(&Point(1, 2)), "not an instance of `Rc`");
+  comptime_expect_error(Arc.strong_count(&AliasWrap(b : Rc.new(i32(1)))), "not an instance of `Arc`");
 });
 // Regression (issues/fixed/array-of-rc-constructor-emits-invalid-c.md): the
 // `Array(T, N)(...)` CONSTRUCTOR used to manufacture UnknownValue placeholders
@@ -1576,7 +1598,7 @@ _cow_local_copy :: (fn(w : &_CowLike) -> usize)({
   q := w.clone();
   Rc.strong_count(&q.b)
 });
-test("ref_count: copies of a value holding RC data are counted in every position (COW S2)", {
+test("Rc.strong_count: copies of a value holding a handle are counted in every position (COW S2)", {
   w := _CowLike(b : Rc.new(i32(7)), n : i32(1));
   assert(Rc.strong_count(&w.b) == usize(1), "alone");
   {
@@ -1682,13 +1704,10 @@ test("a plain call with an own parameter still retains a field argument", {
   };
   assert(g_own_m_disposed == (before + i32(1)), `released exactly once, got ${(g_own_m_disposed - before).to_string()}`);
 });
-// `ref_count(x)` reads the count of the cell `x` holds, in every shape
-// (plans/VALUES_BY_DEFAULT.md V1 step 0): 1 for a value, the live count for
-// an `Rc`, an `Arc` (read atomically) and a collection handle.
-test("ref_count(x) reads the count of every cell shape", {
-  // A value: 1, at compile time.
-  p := Point(1, 2);
-  assert(ref_count(p) == usize(1), "ref_count(p) == 1");
+// `Rc.strong_count(&x)` / `Arc.strong_count(&x)` read the count of the cell
+// `x` holds, in every shape: the live count for an `Rc` and for an `Arc` (read
+// atomically). A value has no count (plans/VALUES_BY_DEFAULT.md).
+test("Rc.strong_count and Arc.strong_count read the count of every cell shape", {
   // Rc
   b1 := Rc(i32).new(3);
   {
@@ -1711,26 +1730,6 @@ test("ref_count(x) reads the count of every cell shape", {
     };
   };
   assert(Arc.strong_count(&a1) == usize(1), "Arc.strong_count(&a1) == 1");
-  // ArrayList: a value since B8, so 1 like any value; a clone is its own list.
-  mut(l1) := ArrayList(i32).new();
-  l1.push(i32(1));
-  {
-    l2 := l1.clone();
-    {
-      l3 := l2;
-      assert(ref_count(l1) == usize(1), "ref_count(l1) == 1");
-      assert(ref_count(l3) == usize(1), "ref_count(l3) == 1");
-    };
-  };
-  assert(ref_count(l1) == usize(1), "ref_count(l1) == 1");
-});
-test("ref_count is a reserved builtin name", {
-  // Reserved once markdown-yo v0.0.10 renamed its local `ref_count`
-  // (VALUES_BY_DEFAULT V1 step 0b): a binding would be silently hijacked by
-  // the count builtin at every call.
-  comptime_expect_error(ref_count := 1, "names a builtin");
-  comptime_expect_error((ref_count : i32) = 3, "names a builtin");
-  comptime_expect_error(ref_count :: (fn(x : i32) -> usize)(usize(0)), "names a builtin");
 });
 // A newtype built from a value someone else still owns — a field projection
 // (`Self(b : self.b)`) or a local that stays live (`x := self.b; Self(b : x)`) —
@@ -1820,7 +1819,7 @@ test("a newtype over an Option, a newtype or a tuple retains a field payload", {
   {
     mut(o) := _NtOpt(b : .Some(Rc.new(_NtBoxVal(tag : i32(7)))));
     o2 := o.from_field();
-    assert(match(&o.b, .Some(x) => (ref_count(x.*) == usize(2)), .None => false), "Option payload shared by both");
+    assert(match(&o.b, .Some(x) => (Rc.strong_count(&x.*) == usize(2)), .None => false), "Option payload shared by both");
     mut(n) := _NtW(v : _NtV(b : Rc.new(_NtBoxVal(tag : i32(8)))));
     n2 := n.from_field();
     assert(Rc.strong_count(&n.v.b) == usize(2), `nested newtype: got ${Rc.strong_count(&n.v.b).to_string()}`);
@@ -2054,7 +2053,7 @@ test("unique Box: Eq, Hash and Default by payload; no count", {
   assert(m.len() == usize(1), "one entry left");
   (z : Box(i32)) = (Box(i32) <: Default).default();
   assert(z.* == i32(0), "the default box holds the payload's default");
-  comptime_expect_error(ref_count(a), "a uniquely owned cell with no count");
+  comptime_expect_error(Rc.strong_count(&a), "not an instance of `Rc`");
 });
 test("unique Box: Option(Box(T)) is one pointer", {
   comptime_assert(size_of(Option(Box(UBoxPoint))) == size_of(*u8), "the NULL niche");
@@ -2617,7 +2616,7 @@ test("rc alloc : .Some(a) places the cell in a, and the default does not", {
   {
     a := Rc.new(i32(5), alloc : .Some(heap));
     assert(counts.live == usize(1), `the cell is in the allocator: ${counts.live}`);
-    assert(Rc.strong_count(&a) == usize(1), "ref_count never reports the allocator tag");
+    assert(Rc.strong_count(&a) == usize(1), "the count never reports the allocator tag");
     g := Rc.new(i32(6));
     assert(counts.live == usize(1), "a default rc is on the global allocator");
     assert((a.* + g.*) == i32(11), "the payloads");

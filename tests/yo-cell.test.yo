@@ -13,7 +13,9 @@ pragma(Pragma.AllowUnsafe);
 { Thread } :: import("std/thread");
 // A cell needs a drop (its release), so it copies only explicitly: a second
 // handle is a new count, retained and owned as `Rc.clone` does it
-// (`_cell_share`); a bare `d := c` moves it.
+// (`_cell_share`); a bare `d := c` moves it. Its count is read as
+// `Rc.strong_count(&h)` reads it: the runtime extern over the cell's header
+// (`_cell_count`).
 _cell_share :: (fn(generic(V : Type), c : &__yo_cell(V)) -> __yo_cell(V))({
   // SAFETY: a cell handle is the address of its live cell. The increment is
   // the count of the handle built here, which owns it (`__yo_rc_own`).
@@ -26,6 +28,14 @@ _atomic_cell_share :: (fn(generic(V : Type), c : &__yo_atomic_cell(V)) -> __yo_a
   cell := unsafe(unsafe.cast(c, *V));
   consume(__yo_incr_rc_atomic((*void)(cell)));
   __yo_rc_own(unsafe(unsafe.cast(&cell, __yo_atomic_cell(V))))
+});
+_cell_count :: (fn(generic(V : Type), c : &__yo_cell(V)) -> usize)({
+  cell := unsafe(unsafe.cast(c, *V));
+  __yo_rc_weak_strong_count((*void)(cell))
+});
+_atomic_cell_count :: (fn(generic(V : Type), c : &__yo_atomic_cell(V)) -> usize)({
+  cell := unsafe(unsafe.cast(c, *V));
+  __yo_arc_weak_strong_count((*void)(cell))
 });
 test("a cell holds its payload, and a second handle shares it", {
   c := __yo_cell(i32)(i32(5), .None);
@@ -41,14 +51,14 @@ test("a cell holds its payload, and a second handle shares it", {
 // A value holding the cell needs a drop too: it moves, and a copy is built
 // from a second handle.
 _CellHolder :: struct(h : __yo_cell(i32), n : i32);
-test("ref_count counts the handles of a cell", {
+test("a cell counts its handles", {
   w := _CellHolder(h : __yo_cell(i32)(i32(1), .None), n : i32(0));
-  assert(ref_count(w.h) == usize(1), "a fresh cell has one handle");
+  assert(_cell_count(&w.h) == usize(1), "a fresh cell has one handle");
   {
     w2 := _CellHolder(h : _cell_share(&w.h), n : w.n);
-    assert((ref_count(w.h) == usize(2)) && (ref_count(w2.h) == usize(2)), "a nested-scope copy counts");
+    assert((_cell_count(&w.h) == usize(2)) && (_cell_count(&w2.h) == usize(2)), "a nested-scope copy counts");
   };
-  assert(ref_count(w.h) == usize(1), "the nested copy released its count");
+  assert(_cell_count(&w.h) == usize(1), "the nested copy released its count");
 });
 // The binding moves a cell, and a value holding one: a read after it is
 // E0901 (VERDICTS-70 row 9: a value that needs a drop is not implicitly
@@ -117,7 +127,7 @@ test("the last handle's release drops the payload once", {
     d := _cell_share(&c);
     {
       e := d;
-      assert(ref_count(e) >= usize(1), "a live handle");
+      assert(_cell_count(&e) >= usize(1), "a live handle");
     };
     assert(drops == usize(0), "handles are alive");
     assert(c.*.p == addr_of(drops), "the payload is intact");
@@ -132,7 +142,7 @@ test("an atomic cell is counted atomically and shared across a thread", {
   });
   t.join();
   assert(shared.* == i32(42), "the owner still reads it");
-  assert(ref_count(shared) == usize(1), "the worker's handle was released");
+  assert(_atomic_cell_count(&shared) == usize(1), "the worker's handle was released");
 });
 // --- The allocator argument ---
 // A counting allocator: forwards to the global allocator and counts the
@@ -175,7 +185,7 @@ test("alloc : .Some(a) places the cell in a, and .None is global", {
   {
     a := __yo_cell(i32)(i32(5), .Some(heap));
     assert(counts.live == usize(1), `the cell is in the allocator: ${counts.live}`);
-    assert(ref_count(a) == usize(1), "ref_count never reports the allocator tag");
+    assert(_cell_count(&a) == usize(1), "the count never reports the allocator tag");
     g := __yo_cell(i32)(i32(6), .None);
     assert(counts.live == usize(1), "a .None cell is on the global allocator");
     s := __yo_atomic_cell(i32)(i32(7), .None);
@@ -231,7 +241,7 @@ test("a wrapper over the cell: generic construction with the allocator, copy, co
     assert(counts.live == usize(1), "the wrapper's cell is in the allocator");
     v := _WrapRc(i32)(_cell : _cell_share(&w._cell));
     assert(v._cell.* == i32(11), "the payload through the copy");
-    assert(ref_count(w._cell) == usize(2), `the copy shares the cell: ${ref_count(w._cell)}`);
+    assert(_cell_count(&w._cell) == usize(2), `the copy shares the cell: ${_cell_count(&w._cell)}`);
     s := _wrap_rc(String.from("text"));
     assert(s._cell.* == String.from("text"), "a String payload on the global allocator");
   };
@@ -240,7 +250,7 @@ test("a wrapper over the cell: generic construction with the allocator, copy, co
 test("the payload moves out of the only handle (V5's try_unwrap)", {
   drops := usize(0);
   c := __yo_cell(_CellDropCount)(_CellDropCount(p : addr_of(drops)), .None);
-  assert(ref_count(c) == usize(1), "the only handle");
+  assert(_cell_count(&c) == usize(1), "the only handle");
   payload := __yo_ptr_read(addr_of(c.*));
   __yo_rc_forget_payload(&c);
   assert(payload.p == addr_of(drops), "the payload moved out");

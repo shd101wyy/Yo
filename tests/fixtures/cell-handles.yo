@@ -2,8 +2,9 @@
 //! gives `Rc` and `Arc` (plans/VALUES_BY_DEFAULT.md §3.5, "V5's seed
 //! predicates"). The compiler recognizes the shape by structure
 //! (`cell_handle_view`, decision D1), so these test-local wrappers get the
-//! prelude cells' semantics without std: `h.*`, `ref_count`, the `Option`
-//! niche, the read-only payload (E0919, D3), `dyn` and auto-dereference.
+//! prelude cells' semantics without std: `h.*`, the `Option` niche, the
+//! read-only payload (E0919, D3), `dyn` and auto-dereference. The count is
+//! the wrapper's own `strong_count` / `weak_count`, read as the prelude's are.
 //! Only an unsafe-capable file can spell the field type; a safe file names
 //! the wrappers (tests/cell-handles.test.yo).
 pragma(Pragma.AllowUnsafe);
@@ -46,6 +47,36 @@ impl(
       __yo_rc_own(unsafe(unsafe.cast(&cell, TArc(T))))
     })
   )
+);
+// The counts, as the prelude's `Rc.strong_count` / `Arc.strong_count` read
+// them: the runtime extern over the cell's header.
+impl(
+  generic(T : ?Sized),
+  TRc(T),
+  strong_count : (fn(self : &Self) -> usize)({
+    // SAFETY: a handle is the address of its live cell.
+    cell := unsafe(unsafe.cast(self, *T));
+    __yo_rc_weak_strong_count((*void)(cell))
+  }),
+  weak_count : (fn(self : &Self) -> usize)({
+    // SAFETY: a handle is the address of its live cell.
+    cell := unsafe(unsafe.cast(self, *T));
+    __yo_rc_weak_weak_count((*void)(cell))
+  })
+);
+impl(
+  generic(T : ?Sized),
+  TArc(T),
+  strong_count : (fn(self : &Self) -> usize)({
+    // SAFETY: a handle is the address of its live cell.
+    cell := unsafe(unsafe.cast(self, *T));
+    __yo_arc_weak_strong_count((*void)(cell))
+  }),
+  weak_count : (fn(self : &Self) -> usize)({
+    // SAFETY: a handle is the address of its live cell.
+    cell := unsafe(unsafe.cast(self, *T));
+    __yo_arc_weak_weak_count((*void)(cell))
+  })
 );
 /// Replaces the handle's cell: a write to the handle's own field `_cell`, not
 /// through the handle (V5's `make_mut` writes it), so it is not E0919, and

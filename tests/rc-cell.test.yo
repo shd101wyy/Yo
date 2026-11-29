@@ -2,7 +2,7 @@
 //! name (§6 V1 step 1; it was spelled `Box(T)` until Generation B): it has
 //! construction by `Rc.new(...)`, auto-dereference, patterns through
 //! the payload, `dyn` over the cell, a type built by a comptime function,
-//! `ref_count`, and `Clone`/`Eq`/`Hash`/`Default`. The compiler recognises the
+//! `strong_count`, and `Clone`/`Eq`/`Hash`/`Default`. The compiler recognises the
 //! cell by name (`shared_cell_names_at`, src/types/guards.yo), so each case
 //! below that looks through the cell failed before it learned `Rc`.
 pragma(Pragma.AllowUnsafe);
@@ -52,7 +52,7 @@ test("Box is the unique cell, a different type from Rc", {
     (r : Rc(i32)) = Box.new(i32(1));
   }, "Rc");
 });
-test("ref_count reads an Rc's count", {
+test("Rc.strong_count reads an Rc's count", {
   a := Rc.new(i32(5));
   assert(Rc.strong_count(&a) == usize(1), "a fresh cell has one owner");
   {
@@ -344,7 +344,7 @@ test("an Rc of an enum whose only payload is an Rc keeps its own count", {
   s := Rc.new(_Slot.Held(p : Rc.new(_SlotPayload(n : i32(7)))));
   alias := Rc.clone(s);
   assert(Rc.strong_count(&s) == usize(2), "the enum cell is shared by s and alias");
-  payload_rc := match(&alias.*, .Held(q) => ref_count(q.*), .Vacant => usize(0));
+  payload_rc := match(&alias.*, .Held(q) => Rc.strong_count(&q.*), .Vacant => usize(0));
   assert(payload_rc == usize(1), "the payload has its own count: only the variant field holds it");
   n := match(&alias.*, .Held(q) => q.*.*.n, .Vacant => i32(0));
   assert(n == i32(7), "payload read through the alias");

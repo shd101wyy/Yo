@@ -1904,18 +1904,6 @@ expr_info_paths_for_write :: (fn(info : &ExprInfo) -> PathCollection)({
     unsafe(__yo_ptr_eq(&info.path_collection(), &g_empty_path_collection)) => {
       info.set_path_collection(path_collection_new());
     },
-    // Shared (`path_collection_of_name`, or aliased by another ExprInfo):
-    // write into a private deep copy.
-    (ref_count(info.path_collection()) > usize(1)) => {
-      fresh := path_collection_new();
-      shared := info.path_collection();
-      (i : usize) = usize(0);
-      while(i < shared.len(), {
-        match(shared.get(i), .Some(p) => fresh.push(p.clone()), .None => ());
-        i = (i + usize(1));
-      });
-      info.set_path_collection(fresh);
-    },
     true => ()
   );
   info.path_collection()
@@ -1924,7 +1912,9 @@ expr_info_paths_for_write :: (fn(info : &ExprInfo) -> PathCollection)({
 /// `name` (plans/backlog/CODEGEN_MEMORY_REDUCTION.md §3 lever 6): identifiers and the
 /// lhs of bindings and assignments each built a fresh one, and ~3 of every 4
 /// recorded collections were duplicates. Nothing writes a stored collection
-/// in place; `expr_info_paths_for_write` copies a shared one.
+/// in place; a stored collection is a private value (an `ArrayList`), and
+/// `expr_info_paths_for_write` swaps the shared EMPTY one for a private list
+/// before a push.
 /// Sharing is on only while one table holds the whole program (`compile`'s
 /// shared table): `check` gives each module a table that dies with it, and a
 /// process-wide map would outlive those (+20 MB on `check src/main.yo`).

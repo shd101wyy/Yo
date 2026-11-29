@@ -63,7 +63,7 @@ test("the handle's own field is not behind it: replacing the cell is no write th
   treset(&mut h, i32(5));
   assert(h.* == i32(5), "the new cell");
   assert(g.* == i32(1), "the old cell lives on in the other handle");
-  assert((ref_count(g) == usize(1)) && (ref_count(h) == usize(1)), "each cell has one handle");
+  assert((TRc.strong_count(&g) == usize(1)) && (TRc.strong_count(&h) == usize(1)), "each cell has one handle");
 });
 _HoldsArc :: struct(a : TArc(_P));
 test("a `&mut` match scrutinee through a cell handle is E0919 / D3: the arms may write it", {
@@ -115,17 +115,17 @@ test("S11/S12: a write through an atomic cell handle is D3 in safe code", {
 // element, as for an `Rc` (tests/rc.test.yo, "tmp and y(0) should share
 // RC=2"); a copy whose source lives on in the same scope shares its count
 // instead (the next test).
-test("S19: ref_count counts the handles, not the constant 1", {
+test("S19: a handle's strong_count counts the handles, not the constant 1", {
   h := trc(i32(1));
-  assert(ref_count(h) == usize(1), "one handle");
+  assert(TRc.strong_count(&h) == usize(1), "one handle");
   hs := [h,];
   g := TRc.clone(hs(usize(0)));
-  assert(ref_count(g) == usize(2), `two handles: ${ref_count(g)}`);
+  assert(TRc.strong_count(&g) == usize(2), `two handles: ${TRc.strong_count(&g)}`);
   assert(g.* == i32(1), "the copy reads the payload");
   a := tarc(i32(2));
   xs := [a,];
   b := TArc.clone(xs(usize(0)));
-  assert(ref_count(b) == usize(2), `two atomic handles: ${Arc.strong_count(&b)}`);
+  assert(TArc.strong_count(&b) == usize(2), `two atomic handles: ${TArc.strong_count(&b)}`);
   assert(b.* == i32(2), "the copy");
 });
 // A handle's copy counts as an `Rc`'s does: a handle is one cell pointer in
@@ -135,27 +135,26 @@ test("a handle's copy counts as an Rc's does", {
   g2 := TRc.clone(g);
   r := Rc.new(i32(1));
   r2 := Rc.clone(r);
-  assert(ref_count(g) == Rc.strong_count(&r), `the handle counts as the Rc does: ${ref_count(g)} vs ${Rc.strong_count(&r)}`);
+  assert(TRc.strong_count(&g) == Rc.strong_count(&r), `the handle counts as the Rc does: ${TRc.strong_count(&g)} vs ${Rc.strong_count(&r)}`);
   assert((g.* + g2.*) == (r.* + r2.*), "both copies are used after");
   a := tarc(i32(2));
   a2 := TArc.clone(a);
   b := Arc.new(i32(2));
   b2 := Arc.clone(b);
-  assert(ref_count(a) == Arc.strong_count(&b), `the atomic handle counts as the Arc does: ${ref_count(a)} vs ${ref_count(b)}`);
+  assert(TArc.strong_count(&a) == Arc.strong_count(&b), `the atomic handle counts as the Arc does: ${TArc.strong_count(&a)} vs ${Arc.strong_count(&b)}`);
   assert((a.* + a2.*) == (b.* + b2.*), "both atomic copies are used after");
 });
 test("an atomic cell handle is shared with another thread", {
   a := tarc(_Sq(s : i32(7)));
   t := Thread(i32).spawn({ a : TArc.clone(a) }(io) => a.*.s);
   assert(t.join() == i32(7), "the worker read the payload");
-  assert(ref_count(a) == usize(1), `the worker's handle was released: ${ref_count(a)}`);
+  assert(TArc.strong_count(&a) == usize(1), `the worker's handle was released: ${TArc.strong_count(&a)}`);
 });
 test("D3: a struct over an atomic cell is not a handle", {
   // It needs a drop (its cell's release), so it copies only explicitly: the
   // binding moves it.
   l := tlocked(i32(1));
   m := l;
-  assert(ref_count(m) == usize(1), "a value struct is not counted, whatever it holds");
   comptime_expect_error(l.*, "use of moved value");
   // A value struct has no `.*`: E0621 (VERDICTS-41 Q1).
   comptime_expect_error(m.*, "a value: `.*` reads through a reference");
@@ -176,10 +175,10 @@ test("S13: a borrow of a place in a handle's payload pins the cell", {
   h := trc(_p(i32(2)));
   {
     x := &h.*.x;
-    assert(ref_count(h) == usize(2), `the borrow's pin holds the cell: ${ref_count(h)}`);
+    assert(TRc.strong_count(&h) == usize(2), `the borrow's pin holds the cell: ${TRc.strong_count(&h)}`);
     assert(x.* == i32(2), "read through the borrow");
   };
-  assert(ref_count(h) == usize(1), "the pin was released at the borrow's scope end");
+  assert(TRc.strong_count(&h) == usize(1), "the pin was released at the borrow's scope end");
 });
 _Area :: trait(area : (fn(self : &Self) -> i32));
 _Sq :: struct(s : i32);

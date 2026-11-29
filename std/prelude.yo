@@ -9850,7 +9850,8 @@ Rc :: (fn(comptime(V) : ?Sized, where(V <: Escapable)) -> comptime(Type))(
 impl(
   generic(V : Type),
   Rc(V),
-  /// Move `value` into a fresh reference-counted cell whose `ref_count` is 1.
+  /// Move `value` into a fresh reference-counted cell with one handle
+  /// (`Rc.strong_count(&h) == 1`).
   /// `alloc : .Some(a)` places the cell in `a`; the default, `.None`, places
   /// it on the global allocator. The last handle's drop frees the cell through
   /// that allocator. Panics when the allocator is out of memory. As with
@@ -9858,7 +9859,7 @@ impl(
   ///
   /// ```yo
   /// a := Rc(i32).new(i32(42));
-  /// assert(ref_count(a) == usize(1), "a fresh cell has one owner");
+  /// assert(Rc.strong_count(&a) == usize(1), "a fresh cell has one owner");
   /// ```
   new : (fn(sink(value) : V, (alloc : Option(Allocator)) ?= .None) -> Rc(V))({
     // The result is written `Rc(T)`, not `Self`: a specialization evaluates a
@@ -9954,7 +9955,7 @@ extern(
   /// The cell of `cell`, an `Rc` or `Arc` handle whose payload was moved out
   /// bitwise, stops owning the payload: releasing the cell then frees it
   /// without dropping the payload. The caller holds the only reference
-  /// (`ref_count(cell) == 1`).
+  /// (`Rc.strong_count(&cell) == 1`).
   __yo_rc_forget_payload :
     (fn(generic(C : Type), cell : &C) -> unit)
 );
@@ -9976,7 +9977,7 @@ impl(
   /// ```
   try_unwrap : (fn(sink(self) : Self) -> Result(T, Self))(
     cond(
-      (ref_count(self) == usize(1)) => {
+      (Rc.strong_count(&self) == usize(1)) => {
         // SAFETY: `self` is the cell's only reference, so nothing else reads
         // the payload; it is moved out bitwise, and the cell, released with
         // `self`, no longer drops it.
@@ -10013,7 +10014,7 @@ impl(
     // SAFETY: an `Rc` handle is the address of its live cell.
     cell := unsafe(unsafe.cast(self, *T));
     cond(
-      ((ref_count(self.*) == usize(1)) && (__yo_rc_weak_weak_count((*void)(cell)) == usize(0))) => .Some(Rc._payload_mut(self)),
+      ((__yo_rc_weak_strong_count((*void)(cell)) == usize(1)) && (__yo_rc_weak_weak_count((*void)(cell)) == usize(0))) => .Some(Rc._payload_mut(self)),
       true => .None
     )
   }),
@@ -10045,7 +10046,7 @@ impl(
     // SAFETY: an `Rc` handle is the address of its live cell.
     cell := unsafe(unsafe.cast(self, *T));
     cond(
-      (ref_count(self.*) != usize(1)) => {
+      (__yo_rc_weak_strong_count((*void)(cell)) != usize(1)) => {
         self.* = Rc.new(unsafe(self._cell.*).clone());
       },
       (__yo_rc_weak_weak_count((*void)(cell)) != usize(0)) => {
@@ -10239,8 +10240,8 @@ export(Weak);
 /// E0616: the payload has a `clone` of its own). Dropping the box drops its
 /// payload and frees the cell. `Box(T)` is move-only when `T` is (no `Clone`).
 /// `w.*` names the payload, and `w.field` / `w.method()` reach it through
-/// auto-dereference (`Deref`). Sharing is `Rc`; a `Box` is never counted, so
-/// `ref_count` rejects it.
+/// auto-dereference (`Deref`). Sharing is `Rc`; a `Box` is never counted: only
+/// `Rc` and `Arc` have a `strong_count`.
 ///
 /// The cell is the payload and nothing else: a global `Box(T)` allocates
 /// exactly `size_of(T)` bytes, as Rust's does, and a zero-sized payload
@@ -10653,7 +10654,7 @@ impl(
   generic(V : Type),
   Arc(V),
   /// Move `value` into a new atomically counted cell, returning a handle
-  /// whose `ref_count` is 1. `alloc : .Some(a)` places the cell in `a`; the
+  /// with one handle. `alloc : .Some(a)` places the cell in `a`; the
   /// default, `.None`, places it on the global allocator. The last handle's
   /// drop, on whichever thread, frees the cell through that allocator. Panics
   /// when the allocator is out of memory. As with `Box.new`, the cell calls
