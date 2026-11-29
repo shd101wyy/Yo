@@ -14,7 +14,7 @@ Related: [`CAPABILITIES_AND_HANDLERS`](../archive/CAPABILITIES_AND_HANDLERS.md) 
 
 - **The accepted cost** is the absence of effect polymorphism ("colouring"): the sync, async and fallible variants of a combinator are written separately.
 - **What would reopen it:** that bridging duplication keeps growing in std after E-3 and AFA. §12 makes it measurable.
-- **What this means for the design.** No continuation is a value. `yield` takes no value back. No function is suspendable because of a parameter. A sync generator is an `Iterator` and an async one would be a `Stream`, so generators add no colour of their own.
+- **What this means for the design.** No continuation is a value. In a `gen` body `yield` takes no value back (its resume type is `unit`; a `coro` body's `yield` evaluates to the resume argument, [`COROUTINES`](COROUTINES.md)). No function is suspendable because of a parameter. A sync generator is an `Iterator` and an async one would be a `Stream`, so generators add no colour of their own.
 
 ## 1. The design
 
@@ -527,7 +527,7 @@ Nothing before the decision changes the compiler's language. Releases assume AFA
 
 - **Seed gating.** G-1 adds two builtin names and no prelude text. std writes `gen` one release after the compiler has it (G-4). G-0b needs no seed: `yield_now` is in v0.2.80's std.
 - **Order.** G-0b must land before G-1 reserves `yield`.
-- **The general body.** Adopted 2026-11-29: G-1 builds §6's general body, with `gen` as its `(unit, T, unit)` case ([`COROUTINES`](COROUTINES.md) option (b), estimated 150–300 lines more in G-1). The `coro` surface is not adopted; it is decided at v0.2.90.
+- **The general body.** Adopted 2026-11-29: G-1 builds §6's general body, with `gen` as its `(unit, T, unit)` case ([`COROUTINES`](COROUTINES.md) option (b), estimated 150–300 lines more in G-1). The `coro` surface is adopted too and is COROUTINES.md's C-1, after G-3.
 
 **Found while probing (v0.2.80), filed with G-0a.** Probes are in `v97-probes/`; each doc has a reproducer under `issues/repros/` and its output under the v0.2.80 seed and a stage 1 of develop. They are general bugs, fixed whether or not generators are adopted.
 
@@ -551,7 +551,7 @@ No file in `std/`, `src/`, `tests/` or `docs/` spells `Impl(Iterator(` or `Dyn(I
 | The place form: a cold value started in the consumer's frame, borrows across a `yield` legal | A started generator would not be an `Iterator`; every adapter would need a twin. Reconsidered only on §9.3's evidence |
 | A function is a generator because its body contains `yield` (C#, Python, JavaScript) | The body changes the function's kind with nothing in the signature |
 | Push only: the body calls the consumer (Go's range-over-func) | No `next`: no `zip`, no `peekable`, no manual stepping; an early exit is a flag the author must test |
-| A resume value; Rust's `Coroutine`; Python's `send` | Not a `gen` body: `yield` takes no value back here. The two-way form is designed as a separate `coro` block in [`COROUTINES`](COROUTINES.md) (VERDICTS-98), not adopted; its scope section says why a resume value is an ordinary call's argument and not the handler with a continuation that §0 here excludes |
+| A resume value; Rust's `Coroutine`; Python's `send` | Not a `gen` body: `yield` takes no value back here. The two-way form is a separate `coro` block in [`COROUTINES`](COROUTINES.md) (VERDICTS-98, adopted 2026-11-29); its scope section says why a resume value is an ordinary call's argument and not the handler with a continuation that §0 here excludes |
 | A completion value | A second consumer protocol beside `Iterator` |
 | A `yield_all` / `yield from` form | Sugar for `for(sub, v => yield(v));`; added only on eval evidence |
 | An explicit item type argument | The slot or the first `yield` already fixes it |
