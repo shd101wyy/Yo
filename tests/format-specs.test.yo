@@ -189,7 +189,7 @@ test("every spec the grammar admits validates", {
   // A multibyte FILL is one rune and fits the grammar; a template cannot
   // SPELL it (the peel's character set is ASCII), so it reaches validate
   // through this table only.
-  ok := ArrayList(String).new();
+  mut(ok) := ArrayList(String).new();
   ok.push(String.new());
   ok.push(`8`);
   ok.push(`.2`);
@@ -219,10 +219,7 @@ test("every spec the grammar admits validates", {
     );
     match(
       FormatSpec.validate(&s),
-      .Some(bad) => {
-        println(`grammar-conforming spec rejected: '${s}' at rune ${bad.at.to_string()}`);
-        assert(false, "validate accepts what the grammar admits");
-      },
+      .Some(bad) => assert(false, `grammar-conforming spec rejected: '${s}' at rune ${bad.at.to_string()}`),
       .None => ()
     );
   });
@@ -231,7 +228,7 @@ test("the malformed forms report the first rune that does not fit", {
   // The four forms of the question doc plus the grammar's other refusals:
   // a `-` fits nowhere, a lone `.` has no precision digits, a rune after
   // the kind, a second align, a repeated flag.
-  bad := ArrayList(Tuple(String, usize)).new();
+  mut(bad) := ArrayList(Tuple(String, usize)).new();
   bad.push((`8z`, usize(1)));
   bad.push((`xx`, usize(1)));
   bad.push((`>8.2q`, usize(4)));
@@ -244,26 +241,18 @@ test("the malformed forms report the first rune that does not fit", {
   bad.push((`++`, usize(1)));
   (mut(i) : usize) = usize(0);
   while(i < bad.len(), i = (i + usize(1)), {
-    row := match(
+    (s, want) := match(
       bad.get_cloned(i),
       .Some(v) => v,
       .None => (String.new(), usize(0))
     );
-    s := row.0;
-    want := row.1;
     match(
       FormatSpec.validate(&s),
       .Some(v) => {
-        if((v.at != want), {
-          println(`'${s}' reported rune ${v.at.to_string()}, expected ${want.to_string()}`);
-        });
-        assert((v.at == want), "the first bad rune is named");
+        assert((v.at == want), `'${s}' reported rune ${v.at.to_string()}, expected ${want.to_string()}`);
         assert((v.expected.len() > usize(0)), "what was expected is named");
       },
-      .None => {
-        println(`'${s}' accepted by validate`);
-        assert(false, "validate rejects what the grammar refuses");
-      }
+      .None => assert(false, `'${s}' accepted by validate`)
     );
   });
 });
@@ -295,4 +284,3 @@ test("the compile-time check and the run-time parse agree (the drift guard)", {
   assert(`${s:^7}` == _spec(&s, "^7"), "center");
   assert(`${n:*<+#08.3x}` == _spec(&n, "*<+#08.3x"), "every stage in grammar order");
 });
-
