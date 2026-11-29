@@ -830,8 +830,9 @@ test("Parse colon : with multi-line parenthesized -> RHS in struct field", {
 // mangled expression text or a mangled spec.
 //
 // The parse of a template string yields two top-level exprs: the injected
-// `import("std/fmt/format")` and the rendering call, whose printed form
-// (`(<expr>.format)("<spec>")`) shows exactly where the peel cut.
+// `import("std/fmt")` and the formatter block, whose printed form holds
+// `spec_begin)("<spec>")` and `(<expr>.fmt)`, showing exactly where the peel
+// cut.
 _ts :: (fn(inner : str) -> String)({
   mut(sb) := StringBuilder.new();
   sb.write_byte(u8(96));
@@ -860,11 +861,14 @@ test("Peel a format spec off a MULTIBYTE template expression", {
       }
     )
   );
-  assert_str_eq(_parse_ts("${x:>8}", exn), `(x.format)(">8")`, "ASCII control case");
-  assert_str_eq(_parse_ts("${名前:>8}", exn), `(名前.format)(">8")`, "3-byte runes before the colon");
-  assert_str_eq(_parse_ts("${名前:.2}", exn), `(名前.format)(".2")`, "precision spec after 3-byte runes");
-  assert_str_eq(_parse_ts("${é:#08x}", exn), `(é.format)("#08x")`, "2-byte rune before the colon");
-  assert_str_eq(_parse_ts("${a.名前:^10.4}", exn), `((a.名前).format)("^10.4")`, "dotted path with a multibyte segment");
+  cut :: (fn(got : String, expr : str, spec : str) -> bool)(
+    got.contains(`spec_begin)("${spec}")`) && got.contains(`(${expr}.fmt)(`)
+  );
+  assert(cut(_parse_ts("${x:>8}", exn), "x", ">8"), "ASCII control case");
+  assert(cut(_parse_ts("${名前:>8}", exn), "名前", ">8"), "3-byte runes before the colon");
+  assert(cut(_parse_ts("${名前:.2}", exn), "名前", ".2"), "precision spec after 3-byte runes");
+  assert(cut(_parse_ts("${é:#08x}", exn), "é", "#08x"), "2-byte rune before the colon");
+  assert(cut(_parse_ts("${a.名前:^10.4}", exn), "(a.名前)", "^10.4"), "dotted path with a multibyte segment");
 });
 test("A spaced colon-pair stays a colon-pair with multibyte content", {
   exn := Exception(
@@ -892,7 +896,9 @@ test("Peeling survives multibyte literal text around the interpolation", {
   got := _parse_ts("中${名前:>8}文", exn);
   assert(got.contains(`("".formatter)()`), `the formatter starts empty: ${got}`);
   assert(got.contains(`write_str)("中")`), `the first literal part is written from its bytes: ${got}`);
-  assert(got.contains(`(名前.format)(">8").fmt)`), `the spec'd part writes its format() result: ${got}`);
+  assert(got.contains(`spec_begin)(">8")`), `the spec'd part opens its frame: ${got}`);
+  assert(got.contains(`(名前.fmt)(`), `the spec'd part is written by its fmt: ${got}`);
+  assert(got.contains(`spec_end)(`), `the spec'd part closes its frame: ${got}`);
   assert(got.contains(`write_str)("文")`), `the last literal part is written from its bytes: ${got}`);
 });
 test("A template lowers to to_string for one part, to a Formatter for several", {
@@ -911,6 +917,24 @@ test("A template lowers to to_string for one part, to a Formatter for several", 
   assert(got.contains(`(x.fmt)(`), `an interpolated part is written by its fmt: ${got}`);
   assert(got.contains(`finish)()`), `the block yields the formatter's finish(): ${got}`);
   assert(!got.contains(`append_to`), `nothing is appended through append_to: ${got}`);
+});
+test("A spec'd part is written in a spec frame; a trailing ? selects Debug", {
+  exn := Exception(
+    throw : (
+      err -> {
+        panic("unexpected parse error in a template string");
+      }
+    )
+  );
+  one := _parse_ts("${x:>8}", exn);
+  assert(one.contains(`("".formatter)()`), `a one-part spec'd template is a formatter block too: ${one}`);
+  assert(!one.contains(`format)`), `no part goes through Format.format: ${one}`);
+  dbg := _parse_ts("${x:?}", exn);
+  assert(dbg.contains(`(x.debug_fmt)(`), `?: the part is written by debug_fmt: ${dbg}`);
+  assert(!dbg.contains(`spec_begin`), `a bare ? opens no frame: ${dbg}`);
+  wide := _parse_ts("a${x:>8?}", exn);
+  assert(wide.contains(`spec_begin)(">8")`), `the spec before ? opens a frame: ${wide}`);
+  assert(wide.contains(`(x.debug_fmt)(`), `and the part is written by debug_fmt: ${wide}`);
 });
 test("Reject adjacent different operators without parentheses", {
   // The parse-time rejection of `1 + 2 * 3` had NO test at all: the header
