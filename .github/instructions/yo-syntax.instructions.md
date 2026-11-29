@@ -186,7 +186,7 @@ guards it; `plans/archive/FMT_PAREN_ELISION.md`). Write the bare forms directly.
   `panic`, `assert`, `exists`, `imm` and `type` are ordinary identifiers. `Origin` is a reserved type name like `Type`.
 - `___` (discard) cannot be bound twice in one scope (no shadowing). Prefer the bare call `foo();` when
   the result is unused. Keep a discard binding only where it is load-bearing: drop/borrow fixtures that
-  count `ref_count(...)` or test the discard's scope-end drop, and compile-error fixtures whose diagnostic
+  count handles (`Rc.strong_count(&h)`) or test the discard's scope-end drop, and compile-error fixtures whose diagnostic
   fires only on the value-evaluation path a binding forces.
 
 ## Functions
