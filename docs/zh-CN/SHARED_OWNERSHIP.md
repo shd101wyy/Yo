@@ -212,8 +212,9 @@ assert(sum(&t) == 3);
   它没有计数。
 - **移出载荷。** `b.into_inner()` 消耗 `Box`、释放单元并返回载荷，因此仅可移动的载荷
   无需复制即可离开单元（`RefCell.into_inner` 和 `BufWriter.into_parts` 用的就是它）。
-- **`Eq`、`Hash` 和 `Default`** 比较、哈希和构造的都是载荷。`T` 是 `Send`/`Sync`
-  时 `Box(T)` 才是。
+- **`Eq`、`Ord`、`Hash` 和 `Default`** 比较、排序、哈希和构造的都是载荷，
+  `Display` 和 `Debug` 渲染的也是载荷：两个载荷相等时 `b == other` 为真，`${b}`
+  打印 `b` 所持有的值。`T` 是 `Send`/`Sync` 时 `Box(T)` 才是。
 - **布局。** `Box` 值是一个指针，`Option(Box(T))` 也是一个指针（`NULL` 即
   `.None`）。全局单元就是载荷本身，与 Rust 一样占 `size_of(T)` 字节，零大小的载荷不分配任何内存。由 `alloc` 参数放置的单元在载荷前带有 16 字节的所有者前缀，记录放置它的分配器，句柄用指针的第 0 位标明这一点（每个单元至少按 16 字节对齐，所以这一位是空闲的）。`Box` 的载荷可以是非定长类型（`comptime(V) : ?Sized`）：`Box([T])` 或 `Box(Dyn(T))` 的句柄是两个字。
 - **分配器。** `Box.new(v, alloc : .Some(a))` 把单元放在 `a` 中；不传 `alloc` 时单元
@@ -276,6 +277,11 @@ Rc :: (fn(comptime(V) : ?Sized) -> comptime(Type))(
 `Rc(T).new(...)`。`alloc : .Some(a)` 把单元放到分配器 `a` 中；默认值 `.None` 把它放到
 全局分配器（[EXPLICIT_ALLOCATORS.md](./EXPLICIT_ALLOCATORS.md)）。`dyn(Rc.new(v))`
 在一个新的单元之上构造 `Rc(Dyn(Trait))`（[TRAIT_OBJECTS.md](./TRAIT_OBJECTS.md)）。
+
+`Rc(T)` 按它的载荷比较、排序、哈希和渲染：`T` 实现了 `Eq`、`Ord`、`Hash`、
+`Display` 和 `Debug` 时它也随之实现，所以两个句柄的值相等时 `h1 == h2` 才为真，
+从不按地址比较，`${h}` 打印 `h` 所持有的值（[TRAITS.md](./TRAITS.md#解引用)
+中的“句柄本身就是一个值”）。
 
 ### 使用示例
 
