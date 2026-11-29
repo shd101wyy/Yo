@@ -413,7 +413,7 @@ An interpolation may carry a format spec after a colon, using Rust's and Python'
 grammar (minus dynamic width/precision):
 
 ```text
-spec  := [[fill]align][+][#][0][width][.precision][kind]
+spec  := [[fill]align][+][#][0][width][.precision][kind][?]
 align := "<" | ">" | "^"
 kind  := "x" | "X" | "b" | "o"
 ```
