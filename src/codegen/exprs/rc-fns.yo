@@ -1,7 +1,7 @@
 //! Reference-counting builtin emitters.
 //!
-//! The `__yo_*_rc` / `___drop` / element-wise / dyn / sometype / `ref_count`
-//! builtins. Element drops and `___drop` route through the drop_dup layer
+//! The `__yo_*_rc` / `___drop` / element-wise / dyn / sometype builtins.
+//! Element drops and `___drop` route through the drop_dup layer
 //! (get_drop_function_for_type + generate_drop_code_for_value).
 //!
 //! KNOWN LIMITATION: SomeType.resolvedConcreteType (Gap 6) — SomeT
@@ -18,7 +18,7 @@
 { EvalValue } :: import("../../value.yo");
 { TypeValue, TypeValueNode, t_refine_inner } :: import("../../types/definitions.yo");
 { type_is_sized } :: import("../../types/utils.yo");
-{ is_array_type, is_atomically_counted_rc_type, is_rc_type, is_some_type, is_tuple_type, cell_handle_view, is_atomic_counted_handle_type, is_dyn_cell_type } :: import("../../types/guards.yo");
+{ is_array_type, is_some_type, is_tuple_type } :: import("../../types/guards.yo");
 { type_implements_future } :: import("../../evaluator/trait-checking.yo");
 { parse_raw_int } :: import("../../utils.yo");
 { FunctionGenerationContext, sm_owns_fnonce_captures, sm_lowering_set_rc_operand, shadow_bindings_of } :: import("../functions/context.yo");
@@ -475,48 +475,4 @@ generate_yo_sometype_drop :: (fn(expr : &AstExpr, indent : &String, context : &m
     .None => codegen_fatal_expr(String.from("__yo_sometype_drop requires exactly 1 argument"))
   )
 );
-/// `ref_count(<value>)` → the value's reference count (or 1 for value types).
-generate_ref_count_call :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
-  arg_expr := match(_arg(expr, usize(0)), .Some(a) => a, .None => return(codegen_fatal_expr(String.from("ref_count requires exactly 1 argument"))));
-  arg_type := _ty(&arg_expr, context);
-  arg_code := _call_generate_expr(&arg_expr, indent.clone(), context);
-  // A cell handle (`cell_handle_view`) is counted by its cell, and its C
-  // value is the cell pointer, so the header read is the same — EXCEPT the
-  // dyn cell (decision 49 S2): its C value is the fat pair, and the counted
-  // block hangs off `.data`.
-  rc_dt := match(
-    t_refine_inner(&arg_type),
-    Rc(.Reference(rc_rp, _, _)) => Rc.clone(rc_rp),
-    _ => Rc.clone(arg_type)
-  );
-  rc_dyn_cell := (is_dyn_cell_type(&rc_dt) || match(cell_handle_view(&rc_dt), .Some(rhv) => is_dyn_cell_type(&rhv.cell), .None => false));
-  (count_code : String) = if(rc_dyn_cell, `(${arg_code}).data`, arg_code.clone());
-  if(
-    is_rc_type(&arg_type) || cell_handle_view(&arg_type).is_some(),
-    // Every handle whose count the RC ops update atomically (an atomic
-    // struct, an atomic enum, an atomic cell handle) is read atomically too.
-    if(is_atomically_counted_rc_type(&arg_type) || is_atomic_counted_handle_type(&arg_type), {
-      // `_Atomic uint32_t*`, NOT `size_t*`: `ref_count` is a `uint32_t` at offset 0
-      // of `__yo_ref_header_t` (followed by `type_id` and `borrow_count`), so an
-      // 8-byte atomic load reads those two fields into the high bits AND is only
-      // 4-byte aligned. clang then cannot inline a lock-free 8-byte atomic and
-      // emits an out-of-line `__atomic_load_8`, which is undefined at link time on
-      // Linux (libatomic is not linked) — the tier-1 `imm_string` failure. On macOS
-      // it linked and merely read garbage in the high bits, so every
-      // `ref_count(self) == 1` copy-on-write check in `std/imm/*` silently went false.
-      // Masked: the top bit is the explicit-allocator tag, not a count
-      // (plans/archive/EXPLICIT_ALLOCATORS.md §3.4).
-      out := String.from("(atomic_load_explicit((_Atomic uint32_t*)&((__yo_rc_prefix_t*)(");
-      out.push_string(&count_code);
-      out.push_str("))->ref_count, memory_order_acquire) & __YO_RC_COUNT)");
-      out
-    }, {
-      out := String.from("(((__yo_rc_prefix_t*)(");
-      out.push_string(&count_code);
-      out.push_str("))->ref_count & __YO_RC_COUNT)");
-      out
-    }),
-    String.from("1")
-  )
-});
-export(generate_yo_decr_rc, generate_yo_incr_rc, generate_yo_decr_rc_atomic, generate_yo_incr_rc_atomic, generate_yo_rc_own, generate_yo_rc_forget_payload, generate_yo_dyn_drop, generate_drop, generate_drop_of_operand, generate_yo_drop_array_element, generate_yo_drop_tuple_element, generate_yo_sometype_drop, generate_ref_count_call);
+export(generate_yo_decr_rc, generate_yo_incr_rc, generate_yo_decr_rc_atomic, generate_yo_incr_rc_atomic, generate_yo_rc_own, generate_yo_rc_forget_payload, generate_yo_dyn_drop, generate_drop, generate_drop_of_operand, generate_yo_drop_array_element, generate_yo_drop_tuple_element, generate_yo_sometype_drop);
