@@ -1,0 +1,49 @@
+// A generic trait impl whose method calls itself (a terminating recursion). Expected output: 2.
+{ println } :: import("std/fmt");
+
+Count :: struct(i : i32, n : i32);
+impl(
+  Count,
+  Iterator(
+    Item : i32,
+    next : (fn(self : &mut Self) -> Option(i32))(
+      cond(
+        (self.i >= self.n) => .None,
+        true => {
+          v := self.i;
+          self.i = (self.i + i32(1));
+          .Some(v)
+        }
+      )
+    )
+  )
+);
+
+Skip :: (fn(comptime(I) : Type) -> comptime(Type))(
+  struct(inner : I, skip : i32)
+);
+
+impl(
+  generic(I : Type, A : Type),
+  where(I <: Iterator(Item := A)),
+  Skip(I),
+  Iterator(
+    Item : A,
+    next : (fn(self : &mut Self) -> Option(A))(
+      cond(
+        (self.skip > i32(0)) => {
+          self.skip = (self.skip - i32(1));
+          _ := self.inner.next();
+          self.next()
+        },
+        true => self.inner.next()
+      )
+    )
+  )
+);
+
+main :: (fn() -> unit)({
+  mut(s) := Skip(Count)(inner : Count(i : i32(0), n : i32(5)), skip : i32(2));
+  match(s.next(), .Some(v) => println(`${v}`), .None => println(`none`));
+});
+export(main);
