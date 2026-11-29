@@ -48,45 +48,34 @@ Point :: struct(x : i32, y : i32);
 derive(Point, Copy, Clone);
 Wrapper :: struct(v : Rc(i32));
 derive(Wrapper, Clone);
-test("Test 'ref_count' function", {
-  // Value type
-  {
-    p1 := Point(3, 4);
-    assert(ref_count(p1) == 1, "ref_count(p1) == 1");
-    p2 := p1;
-    assert(ref_count(p1) == 1, "ref_count(p1) == 1"); // Should be no change.
-    assert(ref_count(p2) == 1, "ref_count(p2) == 1");
-  };
+test("Rc.strong_count counts a cell's handles", {
   // Reference type
   {
     b1 := Rc(i32).new(3);
-    assert(ref_count(b1) == 1, "ref_count(b1) == 1");
+    assert(Rc.strong_count(&b1) == 1, "Rc.strong_count(&b1) == 1");
     {
       // Decision 17: `Rc.clone` makes a second handle (no dup/drop
       // cancellation joins the two).
       b2 := Rc.clone(b1);
-      assert(ref_count(b1) == 2, "ref_count(b1) == 2");
-      assert(ref_count(b2) == 2, "ref_count(b2) == 2");
+      assert(Rc.strong_count(&b1) == 2, "Rc.strong_count(&b1) == 2");
+      assert(Rc.strong_count(&b2) == 2, "Rc.strong_count(&b2) == 2");
       {
         b3 := Rc.clone(b2);
-        assert(ref_count(b1) == 3, "ref_count(b1) == 3");
-        assert(ref_count(b2) == 3, "ref_count(b2) == 3");
-        assert(ref_count(b3) == 3, "ref_count(b3) == 3");
+        assert(Rc.strong_count(&b1) == 3, "Rc.strong_count(&b1) == 3");
+        assert(Rc.strong_count(&b2) == 3, "Rc.strong_count(&b2) == 3");
+        assert(Rc.strong_count(&b3) == 3, "Rc.strong_count(&b3) == 3");
       };
-      assert(ref_count(b1) == 2, "ref_count(b1) == 2");
-      assert(ref_count(b2) == 2, "ref_count(b2) == 2");
+      assert(Rc.strong_count(&b1) == 2, "Rc.strong_count(&b1) == 2");
+      assert(Rc.strong_count(&b2) == 2, "Rc.strong_count(&b2) == 2");
     }
   };
-  // Value type containing reference type
+  // A value holding a handle: the handle is counted, the value is not
   {
     w1 := Wrapper(Rc(i32).new(5));
-    assert(ref_count(w1) == 1, "ref_count(w1) == 1");
-    assert(ref_count(w1.v) == 1, "ref_count(w1.v) == 1");
+    assert(Rc.strong_count(&w1.v) == 1, "Rc.strong_count(&w1.v) == 1");
     w2 := w1.clone();
-    assert(ref_count(w1) == 1, "ref_count(w1) == 1"); // Should be no change.
-    assert(ref_count(w2) == 1, "ref_count(w2) == 1");
-    assert(ref_count(w1.v) == 2, "ref_count(w1.v) == 2"); // The clone holds a second handle.
-    assert(ref_count(w2.v) == 2, "ref_count(w2.v) == 2");
+    assert(Rc.strong_count(&w1.v) == 2, "Rc.strong_count(&w1.v) == 2"); // The clone holds a second handle.
+    assert(Rc.strong_count(&w2.v) == 2, "Rc.strong_count(&w2.v) == 2");
   };
 });
 test("Test explicit return and implicit return", {
@@ -235,8 +224,8 @@ test("Test array index access - no RC leak for inline use", {
     tmp := Rc.clone(y(0));
     assert(tmp.* == 7, "assigned y(0) should work");
     // Decision 17: x, y(0) and tmp are three handles to one cell.
-    assert(ref_count(tmp) == 3, "tmp, y(0) and x share RC=3");
-    assert(ref_count(x) == 3, "x and y(0) are the same allocation");
+    assert(Rc.strong_count(&tmp) == 3, "tmp, y(0) and x share RC=3");
+    assert(Rc.strong_count(&x) == 3, "x and y(0) are the same allocation");
   };
   // Multi-element array with inline access
   {
@@ -427,8 +416,6 @@ test("Test early return of reassigned RC variable does not leak", {
   parts.push("world");
   s := build_string(&parts);
   assert(s.len() == usize(11), "result should be 'hello world' (11 chars)");
-  // If the RC is wrong (leak), ASAN will report it.
-  assert(ref_count(s) == 1, "ref_count(s) should be 1 after early return");
 });
 test("Returning an OWNED RC local from inside a branch is not double-dropped", {
   // The `return(out)` below dups `out` for the caller (rc 1 -> 2) and the
@@ -450,12 +437,10 @@ test("Returning an OWNED RC local from inside a branch is not double-dropped", {
   a := build(true);
   assert(a.len() == usize(1), "early-return branch should yield 1 element");
   assert(a(usize(0)) == i32(7), "the surviving element should be 7");
-  assert(ref_count(a) == 1, "ref_count(a) should be 1 — dup for the caller, one release of the local");
   b := build(false);
   assert(b.len() == usize(2), "fallthrough should yield 2 elements");
   assert(b(usize(0)) == i32(2), "b(0) should be 2");
   assert(b(usize(1)) == i32(3), "b(1) should be 3");
-  assert(ref_count(b) == 1, "ref_count(b) should be 1");
 });
 // Regression canary for the M3 early-return-drop attachment
 // (issues/yo-self-compile-performance-rc-string-eq.md, "UNSOUND idea" +
@@ -542,7 +527,7 @@ test("a moved-out local is dropped on a return hidden in an if or match arm", {
 // tests/internal/context.test.yo, where `EvalValue.UnitVal` is passed inline to
 // create_function_body_evaluation_context.
 //
-// The `ref_count()` assertions are the deterministic gate. The argument temp is
+// The count assertions are the deterministic gate. The argument temp is
 // released at `mk_*`'s scope end, so a caller reading the retained field
 // afterwards sees rc == 1 when the release happened and rc == 2 when it leaked.
 // That holds on every platform, unlike LeakSanitizer (Linux only) or macOS
@@ -565,13 +550,13 @@ test("An inline Rc argument temp is released by the caller of a bare-tail body",
   mk_unit :: (fn() -> Held)(keep(&Rc.new(Val.UnitVal)));
   mk_payload :: (fn() -> Held)(keep(&Rc.new(Val.IntVal(v : i32(7)))));
   u := mk_unit();
-  assert(ref_count(u.v) == 1, "payload-free variant: the caller must release its argument temp");
+  assert(Rc.strong_count(&u.v) == 1, "payload-free variant: the caller must release its argument temp");
   p := mk_payload();
-  assert(ref_count(p.v) == 1, "payload-carrying variant: unchanged");
+  assert(Rc.strong_count(&p.v) == 1, "payload-carrying variant: unchanged");
   a := Rc.new(Val.UnitVal);
-  assert(ref_count(a) == 1, "binding a fresh cell owns exactly one reference");
+  assert(Rc.strong_count(&a) == 1, "binding a fresh cell owns exactly one reference");
   h := Held(v : Rc.new(Val.UnitVal));
-  assert(ref_count(h.v) == 1, "struct-literal field takes the fresh cell by move");
+  assert(Rc.strong_count(&h.v) == 1, "struct-literal field takes the fresh cell by move");
 });
 test("An inline Rc in non-argument positions does not leak", {
   Val :: enum(UnitVal, IntVal(v : i32));
@@ -630,7 +615,7 @@ test("Conditional move into a struct field balances both paths", {
   taken := g_cond_move_seen.with(xs => Rc.clone(&xs(usize(0))));
   skipped := g_cond_move_seen.with(xs => Rc.clone(&xs(usize(1))));
   assert(
-    ref_count(taken) == ref_count(skipped),
+    Rc.strong_count(&taken) == Rc.strong_count(&skipped),
     "skipped-branch call must not retain an extra reference"
   );
 });
@@ -709,7 +694,7 @@ test("Bare discard-statement fn body compiles and drops the discarded value", {
   // the discarded value kept a 3rd ref (and, under the self-hosted compiler,
   // this file did not even compile — `use of undeclared identifier '___'`).
   assert(
-    ref_count(survivor) == 2,
+    Rc.strong_count(&survivor) == 2,
     "discarded value must be dropped (rc 2, not 3)"
   );
 });
@@ -718,18 +703,55 @@ test("Bare discard-statement fn body compiles and drops the discarded value", {
 // generic callee both see the count the caller's handles make (w.b + b0).
 AliasWrap :: struct(b : Rc(i32));
 lend_count_of :: (fn(borrowed : &Rc(i32)) -> usize)(
-  ref_count(borrowed.*)
+  Rc.strong_count(&borrowed.*)
 );
 lend_count_of_generic :: (fn(generic(T : Type), borrowed : &T) -> usize)(
-  ref_count(borrowed.*)
+  Rc.strong_count(&borrowed.*)
 );
 test("a place lent to a call takes no count", {
   w := AliasWrap(b : Rc.new(i32(42)));
   b0 := Rc.clone(w.b);
-  assert(ref_count(b0) == 2, "w.b + b0 before the calls");
+  assert(Rc.strong_count(&b0) == 2, "w.b + b0 before the calls");
   assert(lend_count_of(&w.b) == 2, "a non-generic callee sees rc 2");
   assert(lend_count_of_generic(&w.b) == 2, "a generic callee sees rc 2");
-  assert(ref_count(b0) == 2, "rc 2 after both calls");
+  assert(Rc.strong_count(&b0) == 2, "rc 2 after both calls");
+});
+// VERDICTS-70 row 6: a count is read through the type, `Rc.strong_count(&h)` /
+// `Arc.strong_count(&h)` as `Rc.downgrade(&h)` is, on every place a handle
+// lives: a local, a field, a tuple element, an array element. The reading
+// lends the place nothing (row 11), and a `Weak` reads the same cell, so every
+// reading agrees on every place.
+_CountArcPair :: struct(a : Arc(i32), b : Arc(i32));
+test("Rc.strong_count and Arc.strong_count read a handle in every place", {
+  holder := AliasWrap(b : Rc.new(i32(1)));
+  pair := (Rc.new(i32(2)), Rc(i32).new(3));
+  arr := [Rc.new(i32(4)), Rc(i32).new(5)];
+  arcs := _CountArcPair(a : Arc.new(i32(1)));
+  arc_pair := (Arc.new(i32(2)), Arc.new(i32(3)));
+  arc_arr := [Arc.new(i32(4)), Arc.new(i32(5))];
+  weak_rc := Rc.downgrade(&holder.b);
+  weak_arc := Arc.downgrade(&arcs.a);
+  assert(Rc.strong_count(&holder.b) == usize(1), "a field");
+  assert(Rc.strong_count(&pair.0) == usize(1), "a tuple element");
+  assert(Rc.strong_count(&arr(usize(1))) == usize(1), "an array element");
+  assert(Arc.strong_count(&arcs.a) == usize(1), "an Arc field");
+  assert(Arc.strong_count(&arc_pair.0) == usize(1), "an Arc tuple element");
+  assert(Arc.strong_count(&arc_arr(usize(1))) == usize(1), "an Arc array element");
+  assert((weak_rc.strong_count() == usize(1)) && (weak_arc.strong_count() == usize(1)), "the Weak handles read the same counts");
+  b := Rc.clone(&pair.0);
+  a := Arc.clone(&arcs.a);
+  assert(Rc.strong_count(&holder.b) == usize(1), "the field is untouched");
+  assert(Rc.strong_count(&pair.0) == usize(2), "a tuple element, two handles");
+  assert(Rc.strong_count(&b) == usize(2), "the clone reads the same");
+  assert(Arc.strong_count(&arcs.a) == usize(2), "an Arc field, two handles");
+  assert(Arc.strong_count(&a) == usize(2), "the Arc clone reads the same");
+  assert((weak_rc.strong_count() == usize(1)) && (weak_arc.strong_count() == usize(2)), "the Weak handles follow");
+});
+// A value has no count (VERDICTS-70 row 6): only `Rc` and `Arc` read one, and
+// the receiver's type says which, so a value in their place is a type error.
+test("a value has no count", {
+  comptime_expect_error(Rc.strong_count(&Point(1, 2)), "not an instance of `Rc`");
+  comptime_expect_error(Arc.strong_count(&AliasWrap(b : Rc.new(i32(1)))), "not an instance of `Arc`");
 });
 // Regression (issues/fixed/array-of-rc-constructor-emits-invalid-c.md): the
 // `Array(T, N)(...)` CONSTRUCTOR used to manufacture UnknownValue placeholders
@@ -747,7 +769,7 @@ test("arrays of RC elements build at runtime, constructor and literal alike", {
   assert(ctor(0).* == i32(42), "constructor element 0");
   assert(ctor(1).* == i32(7), "constructor element 1");
   // The two forms must not diverge in ownership either.
-  assert(ref_count(b1) == ref_count(b2), "constructor and literal agree on element rc");
+  assert(Rc.strong_count(&b1) == Rc.strong_count(&b2), "constructor and literal agree on element rc");
   // A fully compile-time array still folds to a constant.
   c :: Array(i32, 3)(1, 2, 3);
   assert(c(2) == 3, "comptime array still folds");
@@ -823,7 +845,7 @@ test("reassigning after aliasing disposes both objects exactly once", {
 test("box takes ownership of its argument without retaining an extra reference", {
   h := Rc(i32).new(7);
   b := Rc.new(h);
-  assert(ref_count(b.*) == 1, "the box holds the only reference to its value");
+  assert(Rc.strong_count(&b.*) == 1, "the box holds the only reference to its value");
 });
 // The class is wider than `box`: EVERY `own` parameter of a generic function
 // leaked, whatever the body did with it. `own_ident` below already failed the
@@ -895,8 +917,8 @@ test("alias survives a reassignment of its base inside a nested block", {
   };
   assert(_alias_n(&h2) == i32(7), "the alias still names the original object");
   assert(_alias_n(&h) == i32(100), "the base names the replacement");
-  assert(ref_count(h2) == 1, "the original is owned by the alias alone");
-  assert(ref_count(h) == 1, "the replacement is owned by the base alone");
+  assert(Rc.strong_count(&h2) == 1, "the original is owned by the alias alone");
+  assert(Rc.strong_count(&h) == 1, "the replacement is owned by the base alone");
 });
 test("alias made inside a nested block, base reassigned there, base used after", {
   mut(h) := _alias_holder(i32(1));
@@ -907,7 +929,7 @@ test("alias made inside a nested block, base reassigned there, base used after",
     assert(_alias_n(&h2) == i32(9), "inner alias reads the original");
   };
   assert(_alias_n(&h) == i32(100), "outer base reads the replacement");
-  assert(ref_count(h) == 1, "one owner");
+  assert(Rc.strong_count(&h) == 1, "one owner");
 });
 // Same optimizer, the two sibling shapes (issues/fixed/alias-elision-base-reassigned-in-nested-block-uaf.md):
 // reassigning the ALIAS dropped a value the alias never owned (its
@@ -986,7 +1008,7 @@ test("an alias lent &mut to a call that replaces it leaves the base its object",
     _lend_replace(&mut b, i32(10));
     assert(a.*.tag == i32(1), "a still names the original");
     assert(b.*.tag == i32(10), "b names the replacement");
-    assert(ref_count(a) == 1, "the original is a's alone");
+    assert(Rc.strong_count(&a) == 1, "the original is a's alone");
   };
   assert(g_lend_dropped_tags == (before + i32(11)), `each object dropped once, got ${(g_lend_dropped_tags - before).to_string()}`);
 });
@@ -1297,11 +1319,11 @@ test("a match/cond argument arm that returns a borrowed value does not over-rele
     assert(at_pick_match(false, &keep) == i32(9), "borrowed arm (match) reads the caller's value");
     assert(at_pick_cond(false, &keep) == i32(9), "borrowed arm (cond) reads the caller's value");
     assert(g_at_disposed == before, "the caller's value is still alive");
-    assert(ref_count(keep) == 1, "and holds exactly its own reference");
+    assert(Rc.strong_count(&keep) == 1, "and holds exactly its own reference");
     assert(at_pick_match(true, &keep) == i32(1), "fresh arm (match)");
     assert(at_pick_cond(true, &keep) == i32(2), "fresh arm (cond)");
     assert(g_at_disposed == (before + i32(2)), "each fresh arm result is disposed once");
-    assert(ref_count(keep) == 1, "the kept value is untouched by the fresh arms");
+    assert(Rc.strong_count(&keep) == 1, "the kept value is untouched by the fresh arms");
   };
   assert(g_at_disposed == (before + i32(3)), "the caller's value is disposed once, at its scope end");
 });
@@ -1371,7 +1393,7 @@ test("a block that yields an outer local or is bound does not over-release", {
       assert(at_block_of_param(&keep) == i32(23), "a block that yields a borrowed parameter");
     };
     assert(g_at_disposed == before, "the outer local is still alive");
-    assert(ref_count(keep) == 1, "every block's share of it is released at its scope end");
+    assert(Rc.strong_count(&keep) == 1, "every block's share of it is released at its scope end");
   };
   assert(g_at_disposed == (before + i32(1)), "the outer local is released once, at its scope end");
   {
@@ -1569,31 +1591,31 @@ derive(_CowLike, Clone);
 _cow_task :: (fn(w : &_CowLike, io : Io) -> Impl(Future(usize, Io)))(
   io.async({ w : w.clone() }(io : Io) => {
     io.await(yield(io), io);
-    ref_count(w.b)
+    Rc.strong_count(&w.b)
   })
 );
 _cow_local_copy :: (fn(w : &_CowLike) -> usize)({
   q := w.clone();
-  ref_count(q.b)
+  Rc.strong_count(&q.b)
 });
-test("ref_count: copies of a value holding RC data are counted in every position (COW S2)", {
+test("Rc.strong_count: copies of a value holding a handle are counted in every position (COW S2)", {
   w := _CowLike(b : Rc.new(i32(7)), n : i32(1));
-  assert(ref_count(w.b) == usize(1), "alone");
+  assert(Rc.strong_count(&w.b) == usize(1), "alone");
   {
     w2 := w.clone();
-    assert((ref_count(w.b) == usize(2)) && (ref_count(w2.b) == usize(2)), "a nested-scope copy counts");
+    assert((Rc.strong_count(&w.b) == usize(2)) && (Rc.strong_count(&w2.b) == usize(2)), "a nested-scope copy counts");
   };
-  assert(ref_count(w.b) == usize(1), "the nested copy released its count");
+  assert(Rc.strong_count(&w.b) == usize(1), "the nested copy released its count");
   w3 := w.clone();
-  assert(ref_count(w.b) == usize(2), "a same-scope copy counts");
+  assert(Rc.strong_count(&w.b) == usize(2), "a same-scope copy counts");
   assert(_cow_local_copy(&w) >= usize(3), "a callee's local copy of a parameter counts");
   mut(h) := ArrayList(_CowLike).new();
   h.push(w.clone());
-  assert(ref_count(w.b) >= usize(3), "a list element counts");
-  (f : Impl(Fn() -> usize)) = ({ w : w.clone() }() => ref_count(w.b));
+  assert(Rc.strong_count(&w.b) >= usize(3), "a list element counts");
+  (f : Impl(Fn() -> usize)) = ({ w : w.clone() }() => Rc.strong_count(&w.b));
   assert(f() >= usize(4), "a closure capture counts");
   task := _cow_task(&w, io);
-  assert(ref_count(w.b) >= usize(5), "an async task slot counts");
+  assert(Rc.strong_count(&w.b) >= usize(5), "an async task slot counts");
   assert(io.await(task, io) >= usize(5), "and the task sees a shared count");
   assert((w3.n == i32(1)) && (h.len() == usize(1)), "all copies stay live to here");
 });
@@ -1633,7 +1655,7 @@ test("Type.method with an own parameter retains a borrowed parameter's field", {
   {
     w := _OwnMWrap(m : Rc.new(_OwnMVal(tag : i32(1))), n : i32(1));
     h := _own_m_param_field(&w);
-    assert(ref_count(w.m) == usize(2), `the holder and the caller each hold one, got ${ref_count(w.m).to_string()}`);
+    assert(Rc.strong_count(&w.m) == usize(2), `the holder and the caller each hold one, got ${Rc.strong_count(&w.m).to_string()}`);
     assert((h.b.*.tag == i32(1)) && (g_own_m_disposed == before), "still live in both");
   };
   assert(g_own_m_disposed == (before + i32(1)), `released exactly once, got ${(g_own_m_disposed - before).to_string()}`);
@@ -1643,7 +1665,7 @@ test("Type.method with an own parameter retains a local's field", {
   {
     out := _OwnMWrap(m : Rc.new(_OwnMVal(tag : i32(2))), n : i32(0));
     h := _OwnMHolder.make(Rc.clone(&out.m));
-    assert(ref_count(out.m) == usize(2), `the holder and the local each hold one, got ${ref_count(out.m).to_string()}`);
+    assert(Rc.strong_count(&out.m) == usize(2), `the holder and the local each hold one, got ${Rc.strong_count(&out.m).to_string()}`);
     assert(h.b.*.tag == i32(2), "the holder reads it");
   };
   assert(g_own_m_disposed == (before + i32(1)), `released exactly once, got ${(g_own_m_disposed - before).to_string()}`);
@@ -1653,10 +1675,10 @@ test("Type.method with an own parameter retains a nested field and a borrowed pa
   {
     o := _OwnMOuter(w : _OwnMWrap(m : Rc.new(_OwnMVal(tag : i32(3))), n : i32(0)));
     h := _own_m_nested_field(&o);
-    assert(ref_count(o.w.m) == usize(2), `nested field: got ${ref_count(o.w.m).to_string()}`);
+    assert(Rc.strong_count(&o.w.m) == usize(2), `nested field: got ${Rc.strong_count(&o.w.m).to_string()}`);
     m := Rc.new(_OwnMVal(tag : i32(4)));
     h2 := _own_m_param(&m);
-    assert(ref_count(m) == usize(2), `borrowed parameter: got ${ref_count(m).to_string()}`);
+    assert(Rc.strong_count(&m) == usize(2), `borrowed parameter: got ${Rc.strong_count(&m).to_string()}`);
     assert((h.b.*.tag + h2.b.*.tag) == i32(7), "both holders read their box");
   };
   assert(g_own_m_disposed == (before + i32(2)), `each box released exactly once, got ${(g_own_m_disposed - before).to_string()}`);
@@ -1667,7 +1689,7 @@ test("recv.method with an own parameter retains a field argument", {
     w := _OwnMWrap(m : Rc.new(_OwnMVal(tag : i32(5))), n : i32(0));
     holder := _OwnMHolder(b : Rc.new(_OwnMVal(tag : i32(6))));
     assert(holder.adopt(Rc.clone(&w.m)) == i32(5), "the callee read its copy");
-    assert(ref_count(w.m) == usize(1), `the callee released only its own copy, got ${ref_count(w.m).to_string()}`);
+    assert(Rc.strong_count(&w.m) == usize(1), `the callee released only its own copy, got ${Rc.strong_count(&w.m).to_string()}`);
     assert(g_own_m_disposed == before, "nothing released early");
   };
   assert(g_own_m_disposed == (before + i32(2)), `each box released exactly once, got ${(g_own_m_disposed - before).to_string()}`);
@@ -1677,60 +1699,37 @@ test("a plain call with an own parameter still retains a field argument", {
   {
     w := _OwnMWrap(m : Rc.new(_OwnMVal(tag : i32(8))), n : i32(0));
     h := _own_m_plain_field(&w);
-    assert(ref_count(w.m) == usize(2), `got ${ref_count(w.m).to_string()}`);
+    assert(Rc.strong_count(&w.m) == usize(2), `got ${Rc.strong_count(&w.m).to_string()}`);
     assert(h.b.*.tag == i32(8), "the holder reads it");
   };
   assert(g_own_m_disposed == (before + i32(1)), `released exactly once, got ${(g_own_m_disposed - before).to_string()}`);
 });
-// `ref_count(x)` reads the count of the cell `x` holds, in every shape
-// (plans/VALUES_BY_DEFAULT.md V1 step 0): 1 for a value, the live count for
-// an `Rc`, an `Arc` (read atomically) and a collection handle.
-test("ref_count(x) reads the count of every cell shape", {
-  // A value: 1, at compile time.
-  p := Point(1, 2);
-  assert(ref_count(p) == usize(1), "ref_count(p) == 1");
+// `Rc.strong_count(&x)` / `Arc.strong_count(&x)` read the count of the cell
+// `x` holds, in every shape: the live count for an `Rc` and for an `Arc` (read
+// atomically). A value has no count (plans/VALUES_BY_DEFAULT.md).
+test("Rc.strong_count and Arc.strong_count read the count of every cell shape", {
   // Rc
   b1 := Rc(i32).new(3);
   {
     b2 := Rc.clone(b1);
     {
       b3 := b2;
-      assert(ref_count(b1) == usize(2), "ref_count(b1) == 2");
-      assert(ref_count(b3) == usize(2), "ref_count(b3) == 2");
+      assert(Rc.strong_count(&b1) == usize(2), "Rc.strong_count(&b1) == 2");
+      assert(Rc.strong_count(&b3) == usize(2), "Rc.strong_count(&b3) == 2");
     };
   };
-  assert(ref_count(b1) == usize(1), "ref_count(b1) == 1");
+  assert(Rc.strong_count(&b1) == usize(1), "Rc.strong_count(&b1) == 1");
   // Arc: an atomic count, read atomically.
   a1 := Arc.new(i32(42));
   {
     a2 := Arc.clone(a1);
     {
       a3 := a2;
-      assert(ref_count(a1) == usize(2), "ref_count(a1) == 2");
-      assert(ref_count(a3) == usize(2), "ref_count(a3) == 2");
+      assert(Arc.strong_count(&a1) == usize(2), "Arc.strong_count(&a1) == 2");
+      assert(Arc.strong_count(&a3) == usize(2), "Arc.strong_count(&a3) == 2");
     };
   };
-  assert(ref_count(a1) == usize(1), "ref_count(a1) == 1");
-  // ArrayList: a value since B8, so 1 like any value; a clone is its own list.
-  mut(l1) := ArrayList(i32).new();
-  l1.push(i32(1));
-  {
-    l2 := l1.clone();
-    {
-      l3 := l2;
-      assert(ref_count(l1) == usize(1), "ref_count(l1) == 1");
-      assert(ref_count(l3) == usize(1), "ref_count(l3) == 1");
-    };
-  };
-  assert(ref_count(l1) == usize(1), "ref_count(l1) == 1");
-});
-test("ref_count is a reserved builtin name", {
-  // Reserved once markdown-yo v0.0.10 renamed its local `ref_count`
-  // (VALUES_BY_DEFAULT V1 step 0b): a binding would be silently hijacked by
-  // the count builtin at every call.
-  comptime_expect_error(ref_count := 1, "names a builtin");
-  comptime_expect_error((ref_count : i32) = 3, "names a builtin");
-  comptime_expect_error(ref_count :: (fn(x : i32) -> usize)(usize(0)), "names a builtin");
+  assert(Arc.strong_count(&a1) == usize(1), "Arc.strong_count(&a1) == 1");
 });
 // A newtype built from a value someone else still owns — a field projection
 // (`Self(b : self.b)`) or a local that stays live (`x := self.b; Self(b : x)`) —
@@ -1781,11 +1780,11 @@ test("a newtype built from a field or a live local retains its payload", {
   {
     mut(s) := _NtV(b : Rc.new(_NtBoxVal(tag : i32(1))));
     t := s.from_field();
-    assert(ref_count(s.b) == usize(2), `field projection (inout self): got ${ref_count(s.b).to_string()}`);
+    assert(Rc.strong_count(&s.b) == usize(2), `field projection (inout self): got ${Rc.strong_count(&s.b).to_string()}`);
     u := s.from_field_val();
-    assert(ref_count(s.b) == usize(3), `field projection (by-value self): got ${ref_count(s.b).to_string()}`);
+    assert(Rc.strong_count(&s.b) == usize(3), `field projection (by-value self): got ${Rc.strong_count(&s.b).to_string()}`);
     w := s.from_local();
-    assert(ref_count(s.b) == usize(4), `live local: got ${ref_count(s.b).to_string()}`);
+    assert(Rc.strong_count(&s.b) == usize(4), `live local: got ${Rc.strong_count(&s.b).to_string()}`);
     assert(((t.b.*.tag + u.b.*.tag + w.b.*.tag) == i32(3)) && (g_nt_disposed == before), "every copy reads the live box");
   };
   assert(g_nt_disposed == (before + i32(1)), `released exactly once, got ${(g_nt_disposed - before).to_string()}`);
@@ -1795,10 +1794,10 @@ test("a newtype built from a parameter or a parameter's field retains it", {
   {
     b := Rc.new(_NtBoxVal(tag : i32(2)));
     v := _nt_from_param(&b);
-    assert(ref_count(b) == usize(2), `parameter: got ${ref_count(b).to_string()}`);
+    assert(Rc.strong_count(&b) == usize(2), `parameter: got ${Rc.strong_count(&b).to_string()}`);
     h := _NtHolder(v : _NtV(b : Rc.new(_NtBoxVal(tag : i32(3)))));
     hv := _nt_from_holder(&h);
-    assert(ref_count(h.v.b) == usize(2), `nested field of a parameter: got ${ref_count(h.v.b).to_string()}`);
+    assert(Rc.strong_count(&h.v.b) == usize(2), `nested field of a parameter: got ${Rc.strong_count(&h.v.b).to_string()}`);
     assert(((v.b.*.tag + hv.b.*.tag) == i32(5)) && (g_nt_disposed == before), "both read their box");
   };
   assert(g_nt_disposed == (before + i32(2)), `each box released exactly once, got ${(g_nt_disposed - before).to_string()}`);
@@ -1807,11 +1806,11 @@ test("a newtype that takes over its payload adds no reference", {
   before := g_nt_disposed;
   {
     f := _nt_from_fresh(i32(4));
-    assert(ref_count(f.b) == usize(1), `moved fresh local: got ${ref_count(f.b).to_string()}`);
+    assert(Rc.strong_count(&f.b) == usize(1), `moved fresh local: got ${Rc.strong_count(&f.b).to_string()}`);
     c := _nt_from_call(i32(5));
-    assert(ref_count(c.b) == usize(1), `call result: got ${ref_count(c.b).to_string()}`);
+    assert(Rc.strong_count(&c.b) == usize(1), `call result: got ${Rc.strong_count(&c.b).to_string()}`);
     n := _NtV(b : Rc.new(_NtBoxVal(tag : i32(6))));
-    assert(ref_count(n.b) == usize(1), `constructor argument: got ${ref_count(n.b).to_string()}`);
+    assert(Rc.strong_count(&n.b) == usize(1), `constructor argument: got ${Rc.strong_count(&n.b).to_string()}`);
   };
   assert(g_nt_disposed == (before + i32(3)), `each box released exactly once, got ${(g_nt_disposed - before).to_string()}`);
 });
@@ -1820,13 +1819,13 @@ test("a newtype over an Option, a newtype or a tuple retains a field payload", {
   {
     mut(o) := _NtOpt(b : .Some(Rc.new(_NtBoxVal(tag : i32(7)))));
     o2 := o.from_field();
-    assert(match(&o.b, .Some(x) => (ref_count(x.*) == usize(2)), .None => false), "Option payload shared by both");
+    assert(match(&o.b, .Some(x) => (Rc.strong_count(&x.*) == usize(2)), .None => false), "Option payload shared by both");
     mut(n) := _NtW(v : _NtV(b : Rc.new(_NtBoxVal(tag : i32(8)))));
     n2 := n.from_field();
-    assert(ref_count(n.v.b) == usize(2), `nested newtype: got ${ref_count(n.v.b).to_string()}`);
+    assert(Rc.strong_count(&n.v.b) == usize(2), `nested newtype: got ${Rc.strong_count(&n.v.b).to_string()}`);
     mut(p) := _NtPair(p : (Rc.new(_NtBoxVal(tag : i32(9))), i32(0)));
     p2 := p.from_field();
-    assert(ref_count(p.p.0) == usize(2), `tuple payload: got ${ref_count(p.p.0).to_string()}`);
+    assert(Rc.strong_count(&p.p.0) == usize(2), `tuple payload: got ${Rc.strong_count(&p.p.0).to_string()}`);
     o2_tag := match(&o2.b, .Some(x) => x.*.*.tag, .None => i32(0));
     assert((o2_tag + n2.v.b.*.tag + p2.p.0.*.tag) == i32(24), "every copy reads its box");
   };
@@ -2054,7 +2053,7 @@ test("unique Box: Eq, Hash and Default by payload; no count", {
   assert(m.len() == usize(1), "one entry left");
   (z : Box(i32)) = (Box(i32) <: Default).default();
   assert(z.* == i32(0), "the default box holds the payload's default");
-  comptime_expect_error(ref_count(a), "a uniquely owned cell with no count");
+  comptime_expect_error(Rc.strong_count(&a), "not an instance of `Rc`");
 });
 test("unique Box: Option(Box(T)) is one pointer", {
   comptime_assert(size_of(Option(Box(UBoxPoint))) == size_of(*u8), "the NULL niche");
@@ -2291,7 +2290,7 @@ test("Rc.try_unwrap on a shared handle returns the handle", {
       },
       .Err(h) => h
     );
-    assert(ref_count(a) == 2, "the handle came back with its count");
+    assert(Rc.strong_count(&a) == 2, "the handle came back with its count");
     assert(back.*.tag == i32(7), "the handle names the same payload");
     assert(g_door_dropped == before, "nothing was dropped");
   };
@@ -2305,7 +2304,7 @@ test("Rc.make_mut on the only handle writes the payload in place", {
   assert(h.*.x == i32(2), "the write landed");
   assert(h.*.label == "ab", "the receiver write landed");
   assert(addr_of(h.*) == before, "no clone: the same cell");
-  assert(ref_count(h) == 1, "still the only handle");
+  assert(Rc.strong_count(&h) == 1, "still the only handle");
 });
 test("Rc.make_mut on a shared handle clones the payload first", {
   a := Rc.new(_DoorPoint(x : i32(1), label : String.from("a")));
@@ -2313,8 +2312,8 @@ test("Rc.make_mut on a shared handle clones the payload first", {
   Rc.make_mut(&mut b).x = i32(9);
   assert(a.*.x == i32(1), "the other handle does not see the write");
   assert(b.*.x == i32(9), "the write landed in b's own cell");
-  assert(ref_count(a) == 1, "a is alone in the old cell");
-  assert(ref_count(b) == 1, "b is alone in the new cell");
+  assert(Rc.strong_count(&a) == 1, "a is alone in the old cell");
+  assert(Rc.strong_count(&b) == 1, "b is alone in the new cell");
   Rc.make_mut(&mut b).x = i32(10);
   assert((a.*.x == i32(1)) && (b.*.x == i32(10)), "b is unique now: written in place");
 });
@@ -2337,7 +2336,7 @@ test("Rc.get_mut on a shared handle is None and changes nothing", {
   a := Rc.new(_DoorToken(tag : i32(3)));
   b := Rc.clone(a);
   assert(Rc.get_mut(&mut b).is_none(), "another Rc shares the cell");
-  assert(ref_count(a) == 2, "nothing moved or cloned");
+  assert(Rc.strong_count(&a) == 2, "nothing moved or cloned");
   w := Rc.downgrade(&a);
   consume(b);
   assert(Rc.get_mut(&mut a).is_none(), "a Weak shares the cell");
@@ -2617,7 +2616,7 @@ test("rc alloc : .Some(a) places the cell in a, and the default does not", {
   {
     a := Rc.new(i32(5), alloc : .Some(heap));
     assert(counts.live == usize(1), `the cell is in the allocator: ${counts.live}`);
-    assert(ref_count(a) == usize(1), "ref_count never reports the allocator tag");
+    assert(Rc.strong_count(&a) == usize(1), "the count never reports the allocator tag");
     g := Rc.new(i32(6));
     assert(counts.live == usize(1), "a default rc is on the global allocator");
     assert((a.* + g.*) == i32(11), "the payloads");
@@ -2631,7 +2630,7 @@ test("rc alloc : .Some(a) shared by several handles is released into a once, and
     shared := Rc.new(i32(42), alloc : .Some(heap));
     mut(holder) := ArrayList(Rc(i32)).new();
     holder.push(Rc.clone(shared));
-    assert(ref_count(shared) == usize(2), "two handles, one cell");
+    assert(Rc.strong_count(&shared) == usize(2), "two handles, one cell");
     assert(counts.live == usize(1), "one cell, two handles");
     assert(holder.get_cloned(usize(0)).unwrap().* == i32(42), "the held handle reads the placed cell");
   };
@@ -2699,20 +2698,20 @@ test("a compile-time-collapsed cond dups the borrowed handle it returns", {
   r := Rc.new(_CondBoxInner(n : i32(5)));
   {
     a := _cond_ct_after_false(&r);
-    assert(ref_count(r) == usize(2), "false => q, true => q: the result holds its own count");
+    assert(Rc.strong_count(&r) == usize(2), "false => q, true => q: the result holds its own count");
     b := _cond_ct_only_true(&r);
-    assert(ref_count(r) == usize(3), "cond(true => q)");
+    assert(Rc.strong_count(&r) == usize(3), "cond(true => q)");
     c := _cond_ct_folded(&r);
-    assert(ref_count(r) == usize(4), "a folded-false condition before true => q");
+    assert(Rc.strong_count(&r) == usize(4), "a folded-false condition before true => q");
     d := _cond_ct_runtime(false, &r);
-    assert(ref_count(r) == usize(5), "the runtime cond, the control");
+    assert(Rc.strong_count(&r) == usize(5), "the runtime cond, the control");
     e := _cond_ct_deref(addr_of(r));
-    assert(ref_count(r) == usize(6), "a raw-pointer read p.*");
+    assert(Rc.strong_count(&r) == usize(6), "a raw-pointer read p.*");
     f := _cond_ct_read(addr_of(r));
-    assert(ref_count(r) == usize(7), "a generic accessor on Type.impls(T, Copy)");
+    assert(Rc.strong_count(&r) == usize(7), "a generic accessor on Type.impls(T, Copy)");
     assert((a.*.n + b.*.n + (c.*.n + d.*.n) + (e.*.n + f.*.n)) == i32(30), "every copy reads the shared object");
   };
-  assert(ref_count(r) == usize(1), "each copy released its own count");
+  assert(Rc.strong_count(&r) == usize(1), "each copy released its own count");
   x := i32(9);
   assert(_cond_ct_read(addr_of(x)) == i32(9), "the generic accessor at a Copy type takes the first arm");
 });
@@ -2722,7 +2721,7 @@ test("a compile-time-collapsed cond in a binding dups the local it names", {
     false => Rc.clone(r),
     true => Rc.clone(r)
   );
-  assert(ref_count(r) == usize(2), "x and r each hold a count");
+  assert(Rc.strong_count(&r) == usize(2), "x and r each hold a count");
   assert((x.*.n + r.*.n) == i32(12), "both read the object");
 });
 // More collapsed shapes: a nested collapse (in a runtime arm too), the `if`
@@ -2751,22 +2750,22 @@ test("a compile-time-collapsed cond dups through nesting, if, fields, arguments 
   r := Rc.new(_CondBoxInner(n : i32(2)));
   {
     a := _cond_ct_nested(&r);
-    assert(ref_count(r) == usize(2), "cond(true => cond(true => q))");
+    assert(Rc.strong_count(&r) == usize(2), "cond(true => cond(true => q))");
     b := _cond_ct_nested_in_runtime(true, &r);
-    assert(ref_count(r) == usize(3), "a collapsed cond inside a runtime arm");
+    assert(Rc.strong_count(&r) == usize(3), "a collapsed cond inside a runtime arm");
     c := _cond_ct_if(&r);
-    assert(ref_count(r) == usize(4), "if(true, q, q)");
+    assert(Rc.strong_count(&r) == usize(4), "if(true, q, q)");
     h := _CondCtHolder(r : Rc.clone(r), k : i32(1));
-    assert(ref_count(r) == usize(5), "the holder's copy");
+    assert(Rc.strong_count(&r) == usize(5), "the holder's copy");
     d := _cond_ct_field(&h);
-    assert(ref_count(r) == usize(6), "a borrowed struct's field");
+    assert(Rc.strong_count(&r) == usize(6), "a borrowed struct's field");
     t := _cond_ct_take(cond(true => Rc.clone(r)));
-    assert(ref_count(r) == usize(6), "a call argument: the callee released its own count");
+    assert(Rc.strong_count(&r) == usize(6), "a call argument: the callee released its own count");
     e := io.await(_cond_ct_async(Rc.clone(r), io), io);
-    assert(ref_count(r) == usize(7), "an async body after an await");
+    assert(Rc.strong_count(&r) == usize(7), "an async body after an await");
     assert((a.*.n + b.*.n + (c.*.n + d.*.n) + (e.*.n + t)) == i32(12), "every copy reads the shared object");
   };
-  assert(ref_count(r) == usize(1), "each copy released its own count");
+  assert(Rc.strong_count(&r) == usize(1), "each copy released its own count");
 });
 // A collapsed cond whose arm is `return(x)` moves the returned value out
 // (issues/fixed/2026-10-23-a-compile-time-collapsed-cond-arm-return-releases-the-returned-value.md).
@@ -2795,18 +2794,18 @@ test("a compile-time-collapsed cond's return arm keeps the returned value alive"
   r := Rc.new(_CondBoxInner(n : i32(3)));
   {
     a := _cond_ct_return_then_tail(&r);
-    assert(ref_count(r) == usize(2), "cond(true => return(q)); q");
+    assert(Rc.strong_count(&r) == usize(2), "cond(true => return(q)); q");
     b := _cond_ct_return_before_runtime_arm(false, &r);
-    assert(ref_count(r) == usize(3), "true => return(q), k => ()");
+    assert(Rc.strong_count(&r) == usize(3), "true => return(q), k => ()");
     c := _cond_ct_return_body(&r);
-    assert(ref_count(r) == usize(4), "the whole body is the collapsed cond");
+    assert(Rc.strong_count(&r) == usize(4), "the whole body is the collapsed cond");
     d := _cond_ct_return_after_local(&r);
-    assert(ref_count(r) == usize(5), "a local released before the return");
+    assert(Rc.strong_count(&r) == usize(5), "a local released before the return");
     o := _cond_ct_return_owned(&r);
-    assert(ref_count(o) == usize(1), "an owned return value is the caller's");
+    assert(Rc.strong_count(&o) == usize(1), "an owned return value is the caller's");
     assert((a.*.n + b.*.n + (c.*.n + d.*.n) + o.*.n) == i32(16), "every result reads its object");
   };
-  assert(ref_count(r) == usize(1), "each copy released its own count");
+  assert(Rc.strong_count(&r) == usize(1), "each copy released its own count");
 });
 // The same collapse in an `io.async` body after an await, where the body
 // owns a local that the return arm releases.
@@ -2822,10 +2821,10 @@ test("a compile-time-collapsed cond's return arm in an async body releases the b
   r := Rc.new(_CondBoxInner(n : i32(4)));
   {
     a := io.await(_cond_ct_async_return(Rc.clone(r), io), io);
-    assert(ref_count(r) == usize(2), "an async body's return arm after an await");
+    assert(Rc.strong_count(&r) == usize(2), "an async body's return arm after an await");
     assert(a.*.n == i32(4), "the returned handle reads its object");
   };
-  assert(ref_count(r) == usize(1), "the async result released its count");
+  assert(Rc.strong_count(&r) == usize(1), "the async result released its count");
 });
 // `break` and `continue` arms collapse the same way (the arm's control flow
 // consumes its body temp), after a collapsed value in the same loop body.
@@ -2853,9 +2852,9 @@ _cond_ct_for_continue :: (fn(q : &_CondCtBox) -> i32)({
 test("a compile-time-collapsed cond's break and continue arms after a collapsed value in a loop body", {
   r := Rc.new(_CondBoxInner(n : i32(4)));
   assert(_cond_ct_loop_break(&r) == i32(4), "a collapsed value, then a collapsed break");
-  assert(ref_count(r) == usize(1), "the loop body's copy released its count");
+  assert(Rc.strong_count(&r) == usize(1), "the loop body's copy released its count");
   assert(_cond_ct_for_continue(&r) == i32(12), "a collapsed value, then a collapsed continue");
-  assert(ref_count(r) == usize(1), "the for body's copies released their counts");
+  assert(Rc.strong_count(&r) == usize(1), "the for body's copies released their counts");
 });
 // A wrapper awaited twice by one task is fused at both await sites: its body,
 // with the collapsed conds, is emitted twice in sibling C blocks.
@@ -2880,7 +2879,7 @@ _cond_ct_fused_twice :: (fn(sink(q) : _CondCtBox, io : Io) -> Impl(Future(i32, I
 test("a compile-time-collapsed cond in a wrapper awaited twice by one task", {
   r := Rc.new(_CondBoxInner(n : i32(5)));
   assert(io.await(_cond_ct_fused_twice(Rc.clone(r), io), io) == i32(20), "each await reads the handle twice");
-  assert(ref_count(r) == usize(1), "every collapsed copy released its count");
+  assert(Rc.strong_count(&r) == usize(1), "every collapsed copy released its count");
 });
 // A `&Self` receiver reached through an `Rc`/`Arc` payload, with a closure
 // argument. When the closure names the handle's container itself, the call
@@ -3277,10 +3276,10 @@ test("a named tuple copied into a tuple literal keeps every counted field", {
     x1 := (Rc.new(_TupCopyInner(v : i32(1))), Rc.new(_TupCopyInner(v : i32(2))));
     x2 := ((Rc.clone(x1.0), Rc.clone(x1.1)), i32(0));
     assert((x2.0.0.*.v == i32(1)) && (x2.0.1.*.v == i32(2)), "both fields of the copy");
-    assert((ref_count(x1.0) == usize(2)) && (ref_count(x1.1) == usize(2)), "each cell has two handles");
+    assert((Rc.strong_count(&x1.0) == usize(2)) && (Rc.strong_count(&x1.1) == usize(2)), "each cell has two handles");
     assert((x1.0.*.v + x1.1.*.v) == i32(3), "the source is intact");
     x3 := (x1, i32(1));
-    assert((ref_count(x3.0.0) == usize(2)) && ((x3.0.0.*.v + x3.0.1.*.v) == i32(3)), "a moved tuple keeps its counts");
+    assert((Rc.strong_count(&x3.0.0) == usize(2)) && ((x3.0.0.*.v + x3.0.1.*.v) == i32(3)), "a moved tuple keeps its counts");
   };
   assert(g_tup_copy_drops == (before + i32(3)), `each cell dropped once, got ${(g_tup_copy_drops - before).to_string()}`);
 });
@@ -3289,11 +3288,11 @@ test("a tuple holding one cell twice, copied into a tuple literal, drops it once
   {
     x0 := Rc.new(_TupCopyInner(v : i32(4)));
     x1 := (Rc.clone(x0), x0);
-    assert(ref_count(x1.0) == usize(2), "one cell, two handles");
+    assert(Rc.strong_count(&x1.0) == usize(2), "one cell, two handles");
     x2 := (x1, i32(0));
     assert((x2.0.0.*.v + x2.0.1.*.v) == i32(8), "both fields of the moved tuple");
     x3 := ((Rc.clone(x2.0.0), Rc.clone(x2.0.1)), i32(1));
-    assert(ref_count(x3.0.0) == usize(4), "the copy adds a handle per field");
+    assert(Rc.strong_count(&x3.0.0) == usize(4), "the copy adds a handle per field");
   };
   assert(g_tup_copy_drops == (before + i32(4)), `the cell dropped once, got ${(g_tup_copy_drops - before).to_string()}`);
 });
@@ -3304,7 +3303,7 @@ test("a named tuple copied into an array literal keeps every counted field", {
     y1 := (Rc.clone(x1.0), Rc.clone(x1.1));
     a := [(Rc.clone(x1.0), Rc.clone(x1.1)), y1];
     assert((a(usize(0)).0.*.v + a(usize(1)).1.*.v) == i32(3), "fields of both copies");
-    assert(ref_count(x1.0) == usize(3), "the source and two array elements");
+    assert(Rc.strong_count(&x1.0) == usize(3), "the source and two array elements");
     assert((x1.0.*.v + x1.1.*.v) == i32(3), "the source is intact");
   };
   assert(g_tup_copy_drops == (before + i32(3)), `each cell dropped once, got ${(g_tup_copy_drops - before).to_string()}`);
@@ -3314,7 +3313,7 @@ test("a named tuple passed to recur keeps every counted field", {
   {
     x1 := (Rc.new(_TupCopyInner(v : i32(5))), Rc.new(_TupCopyInner(v : i32(6))));
     assert(_tup_copy_sum((Rc.clone(x1.0), Rc.clone(x1.1)), i32(3)) == i32(11), "recur saw both fields");
-    assert((ref_count(x1.0) == usize(1)) && (ref_count(x1.1) == usize(1)), "recur released the copy's handles");
+    assert((Rc.strong_count(&x1.0) == usize(1)) && (Rc.strong_count(&x1.1) == usize(1)), "recur released the copy's handles");
     assert(_tup_copy_sum(x1, i32(2)) == i32(11), "the moved source, through recur");
   };
   assert(g_tup_copy_drops == (before + i32(11)), `each cell dropped once, got ${(g_tup_copy_drops - before).to_string()}`);
@@ -3332,7 +3331,7 @@ test("a named tuple copied as a block's last expression in a cond arm keeps ever
       true => (Rc.clone(x1.0), Rc.clone(x1.1))
     );
     assert((y.0.*.v + y.1.*.v) == i32(3), "both fields of the copy");
-    assert(ref_count(x1.0) == usize(2), "the arm's copy holds one handle per field");
+    assert(Rc.strong_count(&x1.0) == usize(2), "the arm's copy holds one handle per field");
     z := cond(
       c => {
         _k := i32(2);
@@ -3351,9 +3350,9 @@ test("a closure capturing a named tuple retains it", {
     {
       (f : Impl(Fn() -> i32)) = ({ c1 : (Rc.clone(x1.0), Rc.clone(x1.1)) }() => (c1.0.*.v + c1.1.*.v));
       assert(f() == i32(3), "the closure reads both fields");
-      assert(ref_count(x1.0) == usize(2), "the capture retains each cell");
+      assert(Rc.strong_count(&x1.0) == usize(2), "the capture retains each cell");
     };
-    assert(ref_count(x1.0) == usize(1), "the closure released its handles");
+    assert(Rc.strong_count(&x1.0) == usize(1), "the closure released its handles");
     assert((x1.0.*.v + x1.1.*.v) == i32(3), "the source outlives the closure");
   };
   assert(g_tup_copy_drops == (before + i32(3)), `each cell dropped once, got ${(g_tup_copy_drops - before).to_string()}`);
@@ -3369,9 +3368,9 @@ test("a closure capturing a nested tuple and an array retains every cell", {
         c2 : [Rc.clone(a(usize(0))), Rc.clone(a(usize(1)))]
       }() => (c1.0.0.*.v + c1.0.1.*.v + c1.1.*.v + (c2(usize(0)).*.v + c2(usize(1)).*.v)));
       assert(f() == i32(31), "the closure reads every field");
-      assert((ref_count(x1.0.0) == usize(2)) && (ref_count(a(usize(1))) == usize(2)), "the captures retain every cell");
+      assert((Rc.strong_count(&x1.0.0) == usize(2)) && (Rc.strong_count(&a(usize(1))) == usize(2)), "the captures retain every cell");
     };
-    assert((ref_count(x1.0.0) == usize(1)) && (ref_count(a(usize(1))) == usize(1)), "the closure released its handles");
+    assert((Rc.strong_count(&x1.0.0) == usize(1)) && (Rc.strong_count(&a(usize(1))) == usize(1)), "the closure released its handles");
     assert((x1.1.*.v + a(usize(1)).*.v) == i32(20), "the sources outlive the closure");
   };
   assert(g_tup_copy_drops == (before + i32(31)), `each cell dropped once, got ${(g_tup_copy_drops - before).to_string()}`);
@@ -3501,7 +3500,7 @@ test("Weak.upgrade is .Some while an Rc is alive and .None after the last one", 
   w := Rc.downgrade(&a);
   assert(w.strong_count() == usize(1), "one strong handle");
   assert(w.weak_count() == usize(1), "one weak handle");
-  assert(ref_count(a) == usize(1), "downgrade does not raise the strong count");
+  assert(Rc.strong_count(&a) == usize(1), "downgrade does not raise the strong count");
   // The block ends the scrutinee temporary's life, and with it the
   // upgraded handle's.
   {
@@ -3509,12 +3508,12 @@ test("Weak.upgrade is .Some while an Rc is alive and .None after the last one", 
       w.upgrade(),
       .Some(b) => {
         assert(b.* == i32(7), "the upgraded handle reads the payload");
-        assert(ref_count(a) == usize(2), "the upgraded handle is a second strong one");
+        assert(Rc.strong_count(&a) == usize(2), "the upgraded handle is a second strong one");
       },
       .None => assert(false, "upgrade while a is alive")
     );
   };
-  assert(ref_count(a) == usize(1), "the upgraded handle was dropped");
+  assert(Rc.strong_count(&a) == usize(1), "the upgraded handle was dropped");
   consume(a);
   assert(w.upgrade().is_none(), "the last Rc is gone");
   assert(w.strong_count() == usize(0), "no strong handle");
@@ -3544,7 +3543,7 @@ test("Weak.clone and drop move the weak count", {
     assert(w3.upgrade().is_some(), "a second downgrade upgrades");
   };
   assert(w1.weak_count() == usize(1), "the inner handles were dropped");
-  assert(ref_count(a) == usize(1), "weak handles never held a strong count");
+  assert(Rc.strong_count(&a) == usize(1), "weak handles never held a strong count");
 });
 test("the last Rc drops the payload, and the last Weak frees the cell", {
   counts := _counts();
@@ -3755,24 +3754,24 @@ _v2c_some :: (fn() -> Option(Rc(i32)))(.Some(Rc.new(i32(5))));
 test("Rc.clone is a second handle to the same cell, whatever the payload", {
   a := Rc.new(i32(1));
   b := Rc.clone(a);
-  assert(ref_count(a) == usize(2), "two handles");
+  assert(Rc.strong_count(&a) == usize(2), "two handles");
   assert(b.* == a.*, "one value");
   c := Rc.new(_V2cBare(h : Rc.new(i32(2))));
   d := Rc.clone(c);
-  assert(ref_count(c) == usize(2), "a payload that is not Clone shares its cell too");
+  assert(Rc.strong_count(&c) == usize(2), "a payload that is not Clone shares its cell too");
   assert(d.*.h.* == i32(2), "through the second handle");
   // A call's temporary lives to the end of its block.
   {
-    assert(ref_count(_v2c_keep(&a)) == usize(3), "a clone of a borrowed handle");
+    assert(Rc.strong_count(&_v2c_keep(&a)) == usize(3), "a clone of a borrowed handle");
   };
-  assert(ref_count(a) == usize(2), "the temporary clone is released with its block");
+  assert(Rc.strong_count(&a) == usize(2), "the temporary clone is released with its block");
 });
 test("a handle's last use moves it, and a copy whose source is used again is E0901", {
   a := Rc.new(i32(1));
   assert(_v2c_peek(&a) == i32(1), "a `&Rc(T)` parameter borrows the handle");
   assert(_v2c_take(Rc.clone(a)) == i32(1), "a clone into a by-value parameter");
   b := a;
-  assert(ref_count(b) == usize(1), "the last use moved the handle: no second count");
+  assert(Rc.strong_count(&b) == usize(1), "the last use moved the handle: no second count");
   comptime_expect_error(a.*, "use of moved value");
   c := Rc.new(i32(2));
   comptime_expect_error({
@@ -3785,12 +3784,12 @@ test("a handle copied out of a borrow, a field or a module-level binding is E090
   comptime_expect_error((fn(n : &_V2cNode) -> Rc(i32))(n.label), "Rc.clone(...)");
   n := _V2cNode(label : Rc.new(i32(3)), weight : i32(1));
   l := Rc.clone(n.label);
-  assert(ref_count(l) == usize(2), "a field's handle, cloned");
+  assert(Rc.strong_count(&l) == usize(2), "a field's handle, cloned");
 });
 test("a value holding a handle copies with .clone(), which clones each handle", {
   n := _V2cNode(label : Rc.new(i32(3)), weight : i32(1));
   m := n.clone();
-  assert(ref_count(n.label) == usize(2), "the derived clone took a second handle");
+  assert(Rc.strong_count(&n.label) == usize(2), "the derived clone took a second handle");
   assert(m.weight == n.weight, "the plain field is copied");
   comptime_expect_error({
     k := n;
@@ -3809,7 +3808,7 @@ test("a closure takes a second handle in its capture list", {
   a := Rc.new(i32(6));
   (f : Impl(Fn() -> i32)) = ({ a : Rc.clone(a) }() => a.*);
   assert(f() == a.*, "the closure and the caller each hold a handle");
-  assert(ref_count(a) == usize(2), "the capture is a second handle");
+  assert(Rc.strong_count(&a) == usize(2), "the capture is a second handle");
   (g : Impl(Fn() -> i32)) = (() => a.*);
   assert(g() == i32(6), "an implicit capture moves the handle in");
   comptime_expect_error(a.*, "use of moved value");
@@ -3819,9 +3818,9 @@ test("a generic body copies a handle that is its T implicitly", {
   xs.push(Rc.new(i32(7)));
   h := _v2c_first(&xs);
   assert(h.* == i32(7), "ArrayList(Rc(T)).get copies through T");
-  assert(ref_count(h) == usize(2), "the list and the caller each hold a handle");
+  assert(Rc.strong_count(&h) == usize(2), "the list and the caller each hold a handle");
   o := match(_v2c_some(), .Some(v) => v, .None => Rc.new(i32(0)));
-  assert(ref_count(o) == usize(1), "a match binding of a temporary moves");
+  assert(Rc.strong_count(&o) == usize(1), "a match binding of a temporary moves");
 });
 // A `Weak` is not an edge (plans/archive/WEAK_AND_UNCOLLECTED_RC.md §3.4): a
 // cycle closed through one frees itself by reference counting, and so does
@@ -3899,7 +3898,7 @@ test("as_ref lends the payload of an Rc and a Box as a &T", {
   p := h.as_ref();
   c := p.clone();
   assert(c == String.from("yo!"), "a bound as_ref clones the payload");
-  assert(ref_count(h) == usize(1), "cloning the payload leaves the handle's count alone");
+  assert(Rc.strong_count(&h) == usize(1), "cloning the payload leaves the handle's count alone");
 });
 test("Rc's Eq and Hash read the payload, and make_mut copies on write", {
   a := Rc.new(String.from("x"));
@@ -3912,7 +3911,7 @@ test("Rc's Eq and Hash read the payload, and make_mut copies on write", {
   m2 := Rc.clone(m);
   Rc.make_mut(&mut m) = i32(6);
   assert((m.* == i32(6)) && (m2.* == i32(5)), "a shared cell is copied before the write");
-  assert((ref_count(m) == usize(1)) && (ref_count(m2) == usize(1)), "each handle owns its own cell");
+  assert((Rc.strong_count(&m) == usize(1)) && (Rc.strong_count(&m2) == usize(1)), "each handle owns its own cell");
   Rc.make_mut(&mut m) = i32(7);
   assert(m.* == i32(7), "a unique cell is written in place");
 });

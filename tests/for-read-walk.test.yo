@@ -75,14 +75,12 @@ test("read walk over String elements: no per-element dup", {
   names.push(String.from("x"));
   names.push(String.from("yz"));
   first := (names(usize(0))).clone();
-  before := ref_count(first);
   (mut(total) : usize) = usize(0);
   for(&names, s => {
     total = (total + s.len());
-    assert(ref_count(first) == before, "the element is borrowed, not dup'd");
   });
   assert(total == usize(3), "both strings read");
-  assert(ref_count(first) == before, "counts unchanged after the loop");
+  assert(first == "x", "the element the walk read is still the caller's");
 });
 test("read walk over Deque, PriorityQueue and HashSet", {
   mut(dq) := Deque(i32).new();
@@ -233,11 +231,11 @@ test("read walk leaks nothing: elements are not dup'd, and every exit drops each
   {
     xs := _rw_tracked_list(i32(3));
     first := Rc.clone(&xs(usize(0)));
-    before := ref_count(first);
+    before := Rc.strong_count(&first);
     (mut(sum) : i32) = i32(0);
     for(&xs, t => {
       sum = (sum + t.*.*.n);
-      assert(ref_count(first) == before, "the element is borrowed, not dup'd");
+      assert(Rc.strong_count(&first) == before, "the element is borrowed, not dup'd");
     });
     assert(sum == i32(6), "every element read");
     for(&xs, t => {
