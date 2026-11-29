@@ -1,6 +1,6 @@
 # Coroutines: a `coro` block, the `gen` block with a parameter, whose value implements `Coroutine(R)`
 
-**Status: BACKLOG, design ready (VERDICTS-98, 2026-11-29); not adopted.** Designed by VERDICTS-98 (Fable 5.2) at the maintainer's request for Rust-like stackless coroutines with values flowing both ways, and for a `coro(...)` builtin that mirrors `gen(...)`. Nothing is built. The recommendation is §10's: [`GENERATORS`](GENERATORS.md) G-1 builds the general suspendable body, and the `coro` surface is decided at v0.2.90 on §9's entry condition and lands no earlier than v0.2.91. Adopting that recommendation is the maintainer's.
+**Status: BACKLOG, design ready (VERDICTS-98, 2026-11-29); the `coro` surface is not adopted.** Designed by VERDICTS-98 (Fable 5.2) at the maintainer's request for Rust-like stackless coroutines with values flowing both ways, and for a `coro(...)` builtin that mirrors `gen(...)`. Nothing is built. The maintainer adopted §11's option (b) on 2026-11-29: [`GENERATORS`](GENERATORS.md) G-1 builds the general suspendable body (GENERATORS.md §6, "The general body"). The `coro` surface itself is not adopted; it is decided at v0.2.90 on §9's entry condition and lands no earlier than v0.2.91.
 
 The fact base is `origin/develop` `821253424` and the released v0.2.80. The reasoning, the measurements, the ranked options and the full probe table are in the coordinator's `VERDICTS-98.md`; its probes, C model and sketches are the `v98-probes/` directory beside it. Probe names below (`p04`, `t4`, …) are files there. *Judgment* marks an assessment.
 
@@ -293,7 +293,7 @@ The argument is relative to O1–O10 as designed, and it is what C-0b's executab
 
 ## 4. `gen` and `coro`
 
-A `gen` body is the `R = unit`, `Return = unit` `coro` body: one kind of body, one set of rules, one meaning of `yield`, one lowering, and one implementation in the compiler (§5). The two builtins build different values.
+A `gen` body is the `R = unit`, `Return = unit` `coro` body: one kind of body, one set of rules, one meaning of `yield`, one lowering, and one implementation in the compiler ([`GENERATORS`](GENERATORS.md) §6, "The general body"). The two builtins build different values.
 
 | | `gen` value | `coro` value |
 | --- | --- | --- |
@@ -362,13 +362,7 @@ The frame is 24 bytes for hw and co, and 32 plus a heap queue for gq. A running 
 
 ### What G-1 builds
 
-G-1 writes the suspendable body once. If it writes it for `(R, Y, T) = (unit, Y, unit)` only, C-1 reopens the body checker, the liveness rule and the step emitter. Under this plan's recommendation G-1 writes the general body:
-
-1. **One body kind with three type parameters**, `resume_type`, `yield_type`, `return_type`; `gen` instantiates them at `(unit, Y, unit)`.
-2. **`yield` is an expression** of type `resume_type`. AFA already hoists a value-producing suspension out of an expression for `io.await`.
-3. **G6 is written over a set of origins that end at a suspension.** For `gen` the set is the frame; `coro` adds the per-resume origin.
-4. **The step emitter takes** an argument list (empty for `gen`), the arm after completion, and the completion constructor.
-5. **G-0c's executable model and corpus take the resume argument from the start**, so §8's rows run in `today` mode against the hand-written twins before any compiler work.
+Adopted 2026-11-29 (option (b), §11) and moved to [`GENERATORS`](GENERATORS.md) §6, "The general body": G-1 writes the suspendable body once, for a resume type, a yield type and a return type, and `gen` is its `(unit, Y, unit)` case. The `coro` surface is not adopted by this; it waits for §9.
 
 *Judgment*: 150–300 lines more in G-1, and C-1 shrinks from an L to an M. Not measured.
 
@@ -532,7 +526,7 @@ The thresholds are the maintainer's (Q1).
 | --- | --- | --- | --- | --- | --- |
 | **C-0a** | now | no | This plan; §7's four findings filed; GENERATORS.md §10 and §11, the plan index and the roadmap point here | S | refs check; fmt |
 | **C-0b** | v0.2.83–87, with G-0c | no | The typing model and corpus take the resume argument; §8's rows in `today` mode; the C16 ablation; the C model's table as a benchmark; §9's census script; the eval arm's tasks | M | the corpus in `today` mode |
-| **G-1** | v0.2.88–89 | A | Builds §5's general body (GENERATORS.md §10) | — | — |
+| **G-1** | v0.2.88–89 | A | Builds the general body (GENERATORS.md §6, "The general body") | — | — |
 | **The decision** | v0.2.90 | — | The maintainer, on §9, with G-4's results | — | — |
 | **C-1** | v0.2.91 at the earliest | A | `coro` reserved; `Coroutine` and `CoroutineState` in the prelude; C1–C13 and C16; the lowering; the diagnostics; CV-0; `tests/coroutines.test.yo` | M | the corpus in `target` mode; ASan; an emit-diff of `src/main.yo` with no change |
 | **C-2** | after C-1 | A | `Box(C) <: Coroutine(R)` forwarding; the `Dyn` form; C12's `yo fix` repair; the benchmarks | M | §5's table on a real build |
@@ -549,7 +543,7 @@ Ranked options (VERDICTS-98 §8; *Judgment*):
 
 | | Option | Confidence it is right |
 | --- | --- | --- |
-| **(b)** | **G-1 builds the general body; the `coro` surface lands later behind §9** | **60%** |
+| **(b)** | **G-1 builds the general body; the `coro` surface lands later behind §9. Adopted 2026-11-29** | **60%** |
 | (c) | Keep GENERATORS.md §11's rejection | 22% |
 | (a) | Ship `coro` with generators in G-1 | 13% |
 | | Another surface | 5% |
