@@ -19,7 +19,10 @@ consumers' `f : &mut F`): a closure that holds a reference is E0909 at any by-va
 `FnOnce` slot would reject `opt.inspect({ &mut seen }(v) => …)` and every closure reading a borrowed parameter. VERDICTS-93 confirms the lent slot for S-1; the by-value `FnOnce` slot is PR P-5, after P4-1. Q3's rider (`FromIterator.Elem` → `Item`) is not taken: the
 assoc-type registry is keyed by (type, label) without the trait, so an `Item` there would alias `IntoIterator.Item` on every
 collection whose two element types differ (the reason `Elem` was chosen); it needs trait-keyed associated types first.
-S-2 to S-6, L-1 and P-1 to P-4 are not started.
+S-4b is built (branch `wip/v0281-s4b`, on S-1): §3.7's env, thread, fs and process rows (`env.var -> Result(String, VarError)` with
+`VarError{NotPresent, NotUnicode}`, `set_var`, `remove_var`, `current_dir`, `set_current_dir`; `home_dir`/`config_dir`/`cache_dir -> Option(Path)`,
+`temp_dir -> Path`; `available_parallelism`, `thread_id`, `cpu_id`; `Metadata.len()`, the `DirEntry` field `file_name`, `process.id()` and
+`Child.id()` beside it). S-2, S-3 and S-4a are built on their own branches; S-5, S-6, L-1 and P-1 to P-4 are not started.
 
 ## 1. Headline
 
@@ -133,7 +136,7 @@ One table in the compiler, read by E0401, E0610 and the module-not-found path, a
 | `Channel.recv -> Option(T)` but `Receiver.recv -> Result(T, TryRecvError)` (whose `.Empty` a blocking `recv` never returns) | both `recv -> Result(T, RecvError)`; `try_recv` keeps `TryRecvError`; `send -> Result(unit, T)` stays (the value comes back, which is what `SendError<T>` is for) | 0/7/67 |
 | `HashSet.union`/`intersection`/`difference`/`symmetric_difference -> Result(Self, HashSetError)`; `ArrayList.shrink_to_fit -> Result` | `-> Self`; `-> unit` (D9: an allocation failure panics) | few |
 | `replace_first`, `replace_all` ("deprecated aliases still exported") | deleted (`replacen(p, to, 1)`, `replace`) | few |
-| `Metadata.size()`, `DirEntry.name()`, `process.pid()` | `len()`, `file_name()`, `process.id()` | few |
+| `Metadata.size()`, the `DirEntry` field `name`, `process.pid()` | `len()`, the field `file_name` (a field, as its siblings are), `process.id()` (and `Child.id()` beside it) | few |
 
 ## 4. Class D: divergences to keep, and to print in the pack and `docs/` so models stop expecting the Rust form
 
