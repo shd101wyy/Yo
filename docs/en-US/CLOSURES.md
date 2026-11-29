@@ -190,9 +190,11 @@ run_once(add); // an `Fn` serves for one call
   `FnOnce` closure passed where `Fn(...)` or `FnMut(...)` is required is E0913.
 - **Only an API the closure escapes into can call it once.** Take it by value,
   `sink(f) : Impl(FnOnce(...))`; calling an `FnOnce` closure through a
-  borrowed parameter is E0901. A non-escaping callback keeps
-  `f : &Impl(Fn(...))`. Like every owned value, a `sink` closure called on
-  some arms of a `cond`/`match` is dropped, uncalled, at the end of the others.
+  borrowed parameter is E0901. A closure that holds a reference cannot be
+  moved into a by-value parameter (E0909), so a non-escaping callback is lent,
+  `f : &mut Impl(FnMut(...))`. Like every owned value, a `sink` closure called
+  on some arms of a `cond`/`match` is dropped, uncalled, at the end of the
+  others.
 - **Moving a capture out needs `FnOnce` and a capture list.** Against
   `Fn(...)`, whose call borrows the captures so the closure can run again, a
   move out is E0913 at the moving line. An implicit capture

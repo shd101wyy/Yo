@@ -158,7 +158,7 @@ guards it; `plans/archive/FMT_PAREN_ELISION.md`). Write the bare forms directly.
   `align_of` `type_id` `addr_of` `runtime` `unwind` `recur` `consume` `unsafe` `pragma` `asm` `global_asm`
   `macro_expand` `va_start` `comptime_assert` `comptime_fn` `comptime_print` `comptime_eval`
   `comptime_read_file` `comptime_json_parse` `comptime_toml_parse` `requires` `ensures` `invariant`
-  `decreases` `assumed` `___drop` `___dup` `dyn` `the` `as` `clone` `quote` `downcast` `upcast` `ref_count`
+  `decreases` `assumed` `___drop` `dyn` `the` `as` `clone` `quote` `downcast` `upcast` `ref_count`
   `begin` `tuple` `array` `mut` `__yo_cell` `__yo_atomic_cell`. `std/prelude.yo` is exempt.
 - **`__yo_` is the compiler's namespace** (VERDICTS-72): outside the std tree, E0407 rejects every binder a person
   wrote with a name that starts with `__yo_`, and `pragma(Pragma.AllowUnsafe)` does not unlock it (`src/`,
@@ -865,8 +865,8 @@ main :: (fn() -> unit)({
 ```yo
 main :: (fn() -> unit)({
   mut(total) := i32(0);
-  (i32(1) .. i32(4)).for_each({ &mut total }(x : &i32) => {
-    total.* = (total.* + x.*);
+  (i32(1) .. i32(4)).for_each({ &mut total }(x : i32) => {
+    total.* = (total.* + x);
   });
   k := i32(1);
   w := i32(2);
@@ -918,9 +918,13 @@ slot, is E0913. A closure literal takes the trait of its slot.
 - An `FnMut` closure (and `Dyn(FnMut(...))`) is move-only. A `Sync` slot (`Impl(Fn(...), Sync)`) rejects a
   closure that writes a `&mut` capture or its state.
 - Every std non-escaping callback takes `&mut Impl(FnMut(...))` (the `Option`/`Result` combinators,
-  `RefCell.with`, `with_lock` bodies, `Once.call`, the `*_lazy` loggers). `Fn` remains only where the
-  callback is shared, stored, or called from another thread (`thread.spawn_blocking`'s `sink(cb)`, the http
-  `handler`).
+  `for_each`, `fold`, `RefCell.with`, `with_lock` bodies, `Once.call`, the `*_lazy` loggers): a closure that
+  holds a reference cannot be moved into a by-value slot (E0909, even `Impl(FnOnce(...))`). `Fn` remains only
+  where the callback is shared, stored, or called from another thread (`thread.spawn_blocking`'s `sink(cb)`,
+  the http `handler`).
+- Combinator closures take the item by value, as Rust's (`opt.map(v => …)`, `it.map(x => …)`,
+  `fold((acc, x) => …)`, `for_each`, `any`, `all`, `position`, `filter_map`); `filter`, `find`,
+  `take_while`, `skip_while` and `Option.inspect` lend it (`&A`).
 
 ### Function-pointer slots
 
