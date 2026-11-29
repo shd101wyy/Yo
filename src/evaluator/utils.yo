@@ -604,7 +604,7 @@ trait_constructor_params_of :: (fn(value : &Option(EvalValue), ty : &TypeValue) 
 );
 /// `Eq(Rhs)` for the trait constructor `name` with parameters `params`.
 trait_constructor_spelling :: (fn(name : &String, params : &ArrayList(String)) -> String)(
-  `${name}(${String.from(", ").join(params)})`
+  `${name}(${params.join(String.from(", "))})`
 );
 /// E0603 at a bound whose right side is a trait constructor given no
 /// arguments: `T <: Eq` is `T <: Eq(T)` (VERDICTS-84 §4). The example
@@ -621,7 +621,7 @@ bare_trait_constructor_bound_error :: (fn(tok : &Token, lhs : &String, name : &S
   with_code(
     format_error_message(
       tok,
-      `\`${name}\` takes ${count}, \`${trait_constructor_spelling(name, params)}\`, and none was given: a bound names the trait applied, as in \`${lhs} <: ${name}(${String.from(", ").join(&args)})\`.`
+      `\`${name}\` takes ${count}, \`${trait_constructor_spelling(name, params)}\`, and none was given: a bound names the trait applied, as in \`${lhs} <: ${name}(${args.join(String.from(", "))})\`.`
     ),
     E_ARGUMENT_COUNT_MISMATCH
   )
@@ -1081,7 +1081,7 @@ expect_expr_to_have_been_evaluated :: (
 /// user's declaration is called.
 _copy_derive_target :: (fn(ty : &TypeValue) -> String)({
   shown := type_to_string(ty);
-  match(shown.index_of(`(`), .Some(p) => shown.substring(usize(0), p), .None => shown)
+  match(shown.find(`(`), .Some(p) => shown.substring(usize(0), p), .None => shown)
 });
 /// The E0901 note for a value named `name` of a type that is not implicitly
 /// copyable (`type_requires_explicit_copy`): for a move-only type, why it is
@@ -3801,7 +3801,7 @@ _rc_clone_spelling :: (fn(ty : &TypeValue) -> String)({
   // The constructor as the type is written (`TRc(i32)` -> `TRc`): a newtype
   // handle's stamped `name` may be empty, its display is not.
   shown := type_to_string(&inner);
-  ctor := match(shown.index_of(&String.from("(")), .Some(i) => shown.substring(usize(0), i), .None => shown.clone());
+  ctor := match(shown.find(&String.from("(")), .Some(i) => shown.substring(usize(0), i), .None => shown.clone());
   plain_ctor := (!ctor.is_empty() && !ctor.contains(&String.from(" ")) && !ctor.contains(&String.from("<")));
   cond(
     is_counted_handle_value_type(&inner) => cond(
@@ -3940,7 +3940,7 @@ audit_record_copy_trait :: (
     true => text
   );
   first := match(needs.get_cloned(usize(0)), .Some(n) => n, .None => String.new());
-  line := `${display_module_path(&site_tok.*.*.module_path.*)}:${(site_tok.*.*.row + u32(1)).to_string()}:${(site_tok.*.*.column + u32(1)).to_string()} [copy-trait] ${first} ${type_to_string(ty).replace(" ", String.from(""))} ${copy_path} source=${kind} needs=${String.from(",").join(&needs)} \`${shown_text.replace("\n", String.from(" "))}\``;
+  line := `${display_module_path(&site_tok.*.*.module_path.*)}:${(site_tok.*.*.row + u32(1)).to_string()}:${(site_tok.*.*.column + u32(1)).to_string()} [copy-trait] ${first} ${type_to_string(ty).replace(" ", String.from(""))} ${copy_path} source=${kind} needs=${needs.join(String.from(","))} \`${shown_text.replace("\n", String.from(" "))}\``;
   match(
     pending_id,
     .Some(vid) => {
@@ -6148,7 +6148,7 @@ parse_raw_float :: (fn(raw : &String) -> Option(f64))({
   // loops, but C `atof` stops at the first `_` — strip them the way
   // `parse_raw_int` does (src/utils.yo), or `1_000.5` parses as `1.0`
   // (issues/fixed/an-underscore-in-a-float-literal-silently-truncates-the-value.md).
-  stripped := raw.replace_all(`_`, ``);
+  stripped := raw.replace(`_`, ``);
   cs := stripped.to_cstr();
   match(
     cs.ptr(),
@@ -11551,7 +11551,7 @@ is_rigid_origin_name :: (fn(n : &String) -> bool)(n.contains("#"));
 /// `s`'s pointee", "the origin inside `x`" (VERDICTS-37 Q1 (a)).
 origin_name_phrase :: (fn(n : &String) -> String)(
   match(
-    n.index_of("#"),
+    n.find("#"),
     .Some(hi) => {
       p := n.substring(usize(0), hi);
       rest := n.substring((hi + usize(1)), n.len());
@@ -11884,7 +11884,7 @@ _join_comma :: (fn(parts : &ArrayList(String)) -> String)({
 });
 /// The parameter a rigid origin name was minted for (`s#1` → `s`).
 _rigid_origin_param :: (fn(n : &String) -> String)(
-  match(n.index_of("#"), .Some(hi) => n.substring(usize(0), hi), .None => n.clone())
+  match(n.find("#"), .Some(hi) => n.substring(usize(0), hi), .None => n.clone())
 );
 /// `ty` rendered with every origin in `targets` spelled `p`, the other rigid
 /// ones elided again, and the user's spelled ones kept: the declared type of
@@ -11951,7 +11951,7 @@ _spell_shared_origin_ctor :: (fn(ty : &TypeValue, tas : &SharedList(TypeValue), 
   if(tas.len() == usize(0), {
     return(shown);
   });
-  base := match(shown.index_of("("), .Some(pi) => shown.substring(usize(0), pi), .None => shown.clone());
+  base := match(shown.find("("), .Some(pi) => shown.substring(usize(0), pi), .None => shown.clone());
   parts := ArrayList(String).new();
   (ti : usize) = usize(0);
   while(ti < tas.len(), {
