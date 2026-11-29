@@ -626,7 +626,7 @@ main :: (fn() -> unit)({
   `match(&self.next, .Some(b) => …)` binding) reads `x.*.*.value`; the idiomatic forms are the `Box(n)`
   pattern (`.Some(Box(n)) => n.total()`) and `x.as_ref().value`.
 - **`b.x` with `.` alone is E0623** (`E_MEMBER_BEHIND_DEREF`): its help spells the full chain and its
-  `yo fix` repair inserts the stars. `r(i)` on a handle is E0606 naming `r.*(i)`; `for(&r, …)` over a handle
+  `yo fix` repair inserts the stars. A handle's own value traits stay on `.`: `${h}`, `h.to_string()`, `h == h2`, `h.cmp(&h2)` and `h.hash(hasher)` are the handle's declared impls (by payload), never E0623. `r(i)` on a handle is E0606 naming `r.*(i)`; `for(&r, …)` over a handle
   is E0623 naming `for(&r.*, …)`. Operators and parameters never dereference (`r.* + 1`, `takes(&r.*)`). In
   a safe file a write through an `Arc` is still rejected (`a.*.n = v`, a `&mut self` method).
 - **Writes through an `Rc` payload are E0919** (decision 46): `h.*.push(x)`, `h.*(i).f = v`,

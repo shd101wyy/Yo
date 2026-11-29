@@ -1,11 +1,15 @@
 // `Display`, `Debug` and `Formatter` (VERDICTS-78 Q3): a value renders by
 // writing into a `Formatter`; `to_string` and `debug_string` are the provided
 // methods that run one, and a template of several parts is one formatter.
+// A handle (`Box`, `Rc`, `Arc`) renders as its payload through impls declared
+// for the handle's own type (VERDICTS-78 Q2); `.` itself never reads through
+// a handle.
 { assert } :: import("std/assert");
 { String, rune } :: import("std/string");
-{ Display, Debug, Formatter } :: import("std/fmt");
+{ Display, Debug, Formatter, println } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { Error, AnyError } :: import("std/error");
+{ hash_one } :: import("std/hash");
 _FdPoint :: struct(x : i32, y : i32);
 impl(
   _FdPoint,
@@ -106,4 +110,100 @@ _FdBad :: struct(n : i32);
 test("ToString is not a trait; a fmt that yields a value is a type error", {
   comptime_expect_error(impl(_FdBad, ToString(to_string : (self -> String.from("x")))), "ToString");
   comptime_expect_error(impl(_FdBad, Display(fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(Result(i32, i32).Ok(i32(1))))));
+});
+// === Handles (VERDICTS-78 Q2) ===
+// `Ordering` has no `Eq` on this tree: its three values are read through a
+// `match`, as the handle rows below read a `cmp`.
+_fd_ord :: (fn(o : Ordering) -> i32)(match(o, .Less => i32(-1), .Equal => i32(0), .Greater => i32(1)));
+test("a handle renders as its payload: Box, Rc and Arc of a sized value", {
+  b := Box.new(i32(7));
+  r := Rc.new(String.from("rc"));
+  a := Arc.new(_FdPoint(x : i32(1), y : i32(2)));
+  assert(`[${b}|${r}|${a}]` == "[7|rc|(1, 2)]", "a part of a template, through fmt");
+  assert(`${b}` == "7", "a one-part template, through to_string");
+  assert(((b.to_string() == "7") && (r.to_string() == "rc") && (a.to_string() == "(1, 2)")), "to_string");
+  assert(_fd_show(&b) == "7", "where(T <: Display) at T := Box(i32)");
+  assert(_fd_show(&r) == "rc", "where(T <: Display) at T := Rc(String)");
+  assert(_fd_show(&a) == "(1, 2)", "where(T <: Display) at T := Arc(_FdPoint)");
+  assert(`[${b:>4}|${a:>8}]` == "[   7|  (1, 2)]", "a spec reaches the payload");
+  rb := &b;
+  assert((`<${rb}>` == "<7>") && (rb.to_string() == "7"), "a reference to a handle");
+  assert(rb.debug_string() == "7", "Debug through a reference to a handle");
+  mut(f) := Formatter.new();
+  f.write(&b);
+  f.write_str("/");
+  f.write_debug(&a);
+  assert(f.finish() == "7/_FdPoint(1, 2)", "Formatter.write and write_debug on a handle");
+  println(&b);
+});
+test("a handle is Debug by its payload", {
+  b := Box.new(i32(7));
+  r := Rc.new(_FdPoint(x : i32(3), y : i32(4)));
+  a := Arc.new(i32(9));
+  assert(`[${b:?}|${r:?}|${a:>6?}]` == "[7|_FdPoint(3, 4)|     9]", "the payload's structural render");
+  assert(r.debug_string() == "_FdPoint(3, 4)", "debug_string");
+});
+test("a handle of a ?Sized payload renders through the vtable", {
+  (d : Box(Dyn(Display, Debug))) = dyn(Box.new(_FdPoint(x : i32(5), y : i32(6))));
+  (dr : Rc(Dyn(Display, Debug))) = dyn(Rc.new(_FdPoint(x : i32(7), y : i32(8))));
+  (da : Arc(Dyn(Display, Debug, Send, Sync))) = dyn(Arc.new(_FdPoint(x : i32(9), y : i32(10))));
+  assert(`[${d}|${dr}|${da}]` == "[(5, 6)|(7, 8)|(9, 10)]", "Display over T : ?Sized");
+  assert(`[${d:?}|${dr:?}|${da:?}]` == "[_FdPoint(5, 6)|_FdPoint(7, 8)|_FdPoint(9, 10)]", "Debug over T : ?Sized");
+  assert(_fd_show(&d) == "(5, 6)", "where(T <: Display) at T := Box(Dyn(Display, Debug))");
+  assert(_fd_show(&dr) == "(7, 8)", "where(T <: Display) at T := Rc(Dyn(Display, Debug))");
+  assert(_fd_show(&da) == "(9, 10)", "where(T <: Display) at T := Arc(Dyn(Display, Debug, Send, Sync))");
+  assert(`[${d:>8}]` == "[  (5, 6)]", "a spec through the handle, into the vtable");
+  println(&d);
+});
+test("an AnyError renders through its handle", {
+  (err : AnyError) = dyn(Box.new(_FdErr.Missing(name : String.from("x"))));
+  assert(`error: ${err}` == "error: missing x", "a template part");
+  assert(err.to_string() == "missing x", "to_string");
+  assert(_fd_show(&err) == "missing x", "through where(T <: Display)");
+  println(&err);
+});
+test("Arc is Eq and Hash by its payload; Box, Rc and Arc are Ord by it", {
+  a1 := Arc.new(i32(3));
+  a2 := Arc.new(i32(3));
+  a3 := Arc.new(i32(4));
+  assert(((a1 == a2) && (a1 != a3)), "Arc: two cells, equal payloads");
+  assert(((a1 < a3) && (a1 <= a2) && (a3 > a1) && (a2 >= a1)), "Arc: the operators");
+  assert(((_fd_ord(a1.cmp(&a2)) == 0) && (_fd_ord(a1.cmp(&a3)) == -1) && (_fd_ord(a3.cmp(&a1)) == 1)), "Arc: cmp");
+  assert((hash_one(&a1) == hash_one(&a2)), "Arc: equal payloads hash alike");
+  b1 := Box.new(i32(3));
+  b2 := Box.new(i32(4));
+  assert(((b1 < b2) && (_fd_ord(b1.cmp(&b2)) == -1) && (b2 >= b1) && !(b1 > b2)), "Box: Ord");
+  r1 := Rc.new(String.from("a"));
+  r2 := Rc.new(String.from("b"));
+  assert(((r1 < r2) && (_fd_ord(r2.cmp(&r1)) == 1) && (r2 > r1) && (r1 <= r2)), "Rc: Ord");
+  // `cmp` is the payload's total order: NaN compares to nothing and sorts
+  // above everything.
+  z := f64(0.0);
+  n := Rc.new(z / z);
+  o := Rc.new(f64(1.0));
+  assert((!(n < o) && !(n > o) && (_fd_ord(n.cmp(&o)) == 1) && (_fd_ord(o.cmp(&n)) == -1)), "a float's cmp through the handle");
+});
+_FdHolder :: struct(b : Box(String), a : Arc(i32));
+derive(_FdHolder, Eq(_FdHolder), Ord(_FdHolder), Hash, Debug);
+test("a derive reads a handle field through the handle's impls", {
+  h1 := _FdHolder(b : Box.new(String.from("hi")), a : Arc.new(i32(3)));
+  h2 := _FdHolder(b : Box.new(String.from("hi")), a : Arc.new(i32(3)));
+  h3 := _FdHolder(b : Box.new(String.from("hi")), a : Arc.new(i32(4)));
+  h4 := _FdHolder(b : Box.new(String.from("ij")), a : Arc.new(i32(3)));
+  assert(((h1 == h2) && (h1 != h3) && (h1 != h4)), "derive(Eq)");
+  assert(((h1 <= h2) && (h1 < h3) && (h4 > h1) && (_fd_ord(h1.cmp(&h2)) == 0) && (_fd_ord(h3.cmp(&h1)) == 1)), "derive(Ord)");
+  assert((hash_one(&h1) == hash_one(&h2)), "derive(Hash)");
+  assert(h1.debug_string() == "_FdHolder(hi, 3)", "derive(Debug)");
+});
+test("a second impl of a handle's value trait is E0612; `.` still never reads through a handle", {
+  comptime_expect_error(impl(Rc(i32), Display(fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(f.write_str("x")))), "is already implemented for type \"Rc(i32)\"");
+  comptime_expect_error(impl(Box(i32), Debug(debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(f.write_str("x")))), "is already implemented for type \"Box(i32)\"");
+  comptime_expect_error(impl(Arc(i32), Eq(Arc(i32))((==) : ((lhs, rhs) -> false))), "is already implemented for type \"Arc(i32)\"");
+  comptime_expect_error(impl(Arc(i32), Hash(hash : (fn(generic(H : Type), self : &Self, hasher : &mut H, where(H <: Hasher)) -> unit)())), "is already implemented for type \"Arc(i32)\"");
+  comptime_expect_error(impl(Box(i32), Ord(Box(i32))((<) : ((lhs, rhs) -> false), (<=) : ((lhs, rhs) -> false), (>) : ((lhs, rhs) -> true), (>=) : ((lhs, rhs) -> true))), "is already implemented for type \"Box(i32)\"");
+  r := Rc.new(String.from("len"));
+  comptime_expect_error(r.len(), "`.` does not read through a handle.");
+  comptime_expect_error(r.len(), "write `r.*.len(...)`");
+  // The handle's own members are reached with `.`: `to_string` is one now.
+  assert(((r.to_string() == "len") && (ref_count(r) == usize(1))), "the handle's to_string");
 });

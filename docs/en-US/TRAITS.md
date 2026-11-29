@@ -715,6 +715,34 @@ assert(b.*.norm1() == 9);
 - **`w.clone()` is the handle's own `clone`**, in and out of a generic body:
   a second handle for `Rc` and `Arc`, a new cell for `Box`. `Rc.clone(w)` is
   the same call, and `w.*.clone()` is the payload's.
+- **A handle is a value in its own right.** `.` never reads through a handle
+  (E0623), and std implements for `Box(T)`, `Rc(T)` and `Arc(T)`, over
+  `T : ?Sized`, the traits whose meaning is the payload's value: `Display`,
+  `Debug`, `Eq`, `Ord`, `Hash`. Each is a declared impl bounded on `T`.
+  Every other member of the payload is reached through `.*`. So `${err}` and
+  `println(&err)` print an `err : Box(Dyn(Error, Clone))`, two `Arc` handles
+  are equal when their payloads are, a handle sorts, keys a map and `cmp`s as
+  its payload does, and a second impl of one of these traits for a handle is
+  E0612:
+
+  ```yo
+  { assert } :: import("std/assert");
+  { Display, Formatter, println } :: import("std/fmt");
+  { Error } :: import("std/error");
+  Point :: struct(x : i32, y : i32);
+  impl(Point, Display(fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(f.write(&`(${self.x}, ${self.y})`))));
+  MathError :: enum(DivisionByZero);
+  derive(MathError, Error(.DivisionByZero => `Division by zero`), Clone);
+  main :: (fn() -> unit)({
+    p := Rc.new(Point(x : 3, y : 4));
+    println(`p = ${p}`); // p = (3, 4): the Rc renders as its payload
+    a := Arc.new(i32(2));
+    assert(((a == Arc.new(i32(2))) && (a < Arc.new(i32(3)))), "by payload");
+    (err : Box(Dyn(Error, Clone))) = dyn(Box.new(MathError.DivisionByZero));
+    println(`Error: ${err}`); // Error: Division by zero
+  });
+  export(main);
+  ```
 - **Callee position.** `h.*.items(i)` indexes the payload's `items`, and
   `h.*.f(x)` calls a payload field that holds a function.
 - **A reference to a handle takes two stars.** `x : &Box(Node)`, such as a
