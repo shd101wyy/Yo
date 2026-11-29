@@ -9,15 +9,19 @@ type spelled at the call, so the rewrite is type-directed: at an `Rc`-typed plac
 becomes `Rc.strong_count(&x)`, at an `Arc`-typed one `Arc.strong_count(&x)`.
 
 The receiver's type comes from the compiler: `<yo> lsp` hover on the receiver's last member
-token (or on its head for an index, a call or a deref). Run it with a `yo` that can evaluate
-the tree — a tree-built stage 1, which on Linux runs inside `nix develop`:
+token (or on its head for an index, a call or a deref). Run it with a `yo` that still has the
+builtin — a released one, the seed on PATH — because it evaluates every site to type its
+receiver. A compiler built from the swept tree no longer knows `ref_count`, so there a site
+after the first error of its block has no hover and is reported left.
 
-    nix develop . --command bash -c \\
-        'python3 scripts/sweep-ref-count.py --yo yo-out/x86_64-unknown-linux-gnu/bin/yo'
+    python3 scripts/sweep-ref-count.py            # --yo <path> to name the compiler
 
 What it rewrites, under the given PATHs (default `tests src std`):
 
-  - a CODE site `ref_count(x)` whose receiver is `Rc(..)` or `Arc(..)`: the method call;
+  - a CODE site `ref_count(x)` whose receiver is `Rc(..)` or `Arc(..)`: the method call. A
+    receiver that opens with a parenthesized primary and goes on after it takes the borrow
+    around the whole of it (`&((p).* .k)`, not `&(p).* .k`); a name bound as a reference
+    (`r : &Rc(T)`, `r := &h`) is reached through it (`&r.*`);
   - a site inside a template's `${..}` body (hover does not reach one) whose receiver text
     is a hovered code site's: on the same line, or anywhere in the file when every hovered
     site of that receiver agrees;
@@ -27,10 +31,12 @@ What it rewrites, under the given PATHs (default `tests src std`):
 Everything else it leaves and REPORTS, because each needs a person: a value type (a value has
 no count: the assertion goes), a raw cell primitive or a newtype over one (the test reads the
 count through its own helper or method), a `Weak`, a `Box`, a receiver the hover did not
-type. These fail the run (exit 1). A comment and prose in a literal (a test's name, an
-error message) are listed as notes and never fail it: the cell header's C field is still
-`ref_count`, and a record may cite the old builtin. Idempotent: a swept tree has no site
-left, and it exits 0.
+type, and a receiver that is a `match` arm's or a destructuring's binding (borrowed or owned
+as its scrutinee is, which the hover does not say). These fail the run (exit 1). A comment,
+prose in a literal (a test's name, an error message) and the name in code where it starts no
+call (a payload's field: the name is free now) are listed as notes and never fail it: the
+cell header's C field is still `ref_count`, and a record may cite the old builtin.
+Idempotent: a swept tree has no site left, and it exits 0.
 
 It rewrites no comment, never opens a file under plans/, issues/ or code-reviews/ (the
 records keep the old name), and never commits. No third-party dependencies.
@@ -225,7 +231,7 @@ def site_spans(text):
 
 
 def other_code_mentions(text, code, sites):
-    """`ref_count` in code that starts no call (a binding, a value): its offsets."""
+    """`ref_count` in code that starts no call (a field, a binding): its offsets."""
     taken = set(s['start'] for s in sites)
     out = []
     for m in re.finditer(r'(?<![\w.])' + NAME + r'(?![\w])', text):
@@ -486,6 +492,12 @@ class Classifier:
     def declared_as_reference(self, off):
         """Whether the binding at `off` is a reference (`x : &T`, `x := &t`): the hover
         shows a reference binding's POINTEE, so a `.*` needs this. None when unclear."""
+        return {'ref': True, 'owned': False}.get(self.binding_kind(off))
+
+    def binding_kind(self, off):
+        """How the binding at `off` is declared: 'ref' (`x : &T`, `x := &t`), 'owned' (`x : T`,
+        `x := t`, `mut(x) := t`), 'pattern' (a `match` arm's or a destructuring's binding,
+        which is borrowed or owned as its scrutinee is), or None without a declaration."""
         li, col = self.pos(off)
         d = self.lsp.definition(self.path, li, col)
         if not d:
@@ -494,24 +506,43 @@ class Classifier:
         m = IDENT.match(self.text, i)
         if not m:
             return None
-        j = m.end()
-        while j < len(self.text) and self.text[j] in ' \t\n':
-            j += 1
-        if self.text.startswith(':=', j):        # `r := &x`: a reference binding
-            return self._starts_with_borrow(j + 2)
+        j = self._skip_ws(m.end())
+        if self.text.startswith(':=', j):         # `r := &x`: a reference binding
+            k = i
+            while k > 0 and self.text[k - 1] in ' \t\n':
+                k -= 1
+            # `(x := p)` names a sub-pattern, unless it is `mut(x) := e`
+            if k and self.text[k - 1] == '(' and not self.text[:k - 1].endswith('mut'):
+                return 'pattern'
+            return 'ref' if self._starts_with_borrow(j + 2) else 'owned'
         if self.text.startswith(':', j):          # `r : &T`
-            return self._starts_with_borrow(j + 1)
-        return None
+            return 'ref' if self._starts_with_borrow(j + 1) else 'owned'
+        if self.text[j:j + 1] == ')':              # `mut(x) := e`, `(x : T) = e`
+            j = self._skip_ws(j + 1)
+            if self.text.startswith(':=', j):
+                return 'ref' if self._starts_with_borrow(j + 2) else 'owned'
+            if self.text.startswith('=', j):
+                k = m.end()
+                while k < len(self.text) and self.text[k] not in ':)':
+                    k += 1
+                return 'ref' if self._starts_with_borrow(k + 1) else 'owned'
+        return 'pattern'
 
-    def _starts_with_borrow(self, k):
+    def _skip_ws(self, k):
         while k < len(self.text) and self.text[k] in ' \t\n':
             k += 1
-        return self.text.startswith('&', k)
+        return k
+
+    def _starts_with_borrow(self, k):
+        return self.text.startswith('&', self._skip_ws(k))
 
     def classify(self, site):
-        """(kind, type): kind 'Rc' | 'Arc' | None — only a counted handle is mechanical."""
+        """(kind, type): kind 'Rc' | 'Arc' | None — only a counted handle is mechanical.
+        A bare name sets site['through_borrow'] when it is bound as a reference: the
+        borrow of the call then reaches the handle through it (`&r.*`)."""
         primary, ops = split_postfix(site['recv'])
         base = site['lp'] + 1
+        site['through_borrow'] = False
         # `Rc.clone(x)` / `Arc.clone(x)` is a handle of the same kind
         if (primary[0] == 'id' and primary[1] in ('Rc', 'Arc') and len(ops) == 2
                 and ops[0][:2] == ('member', 'clone') and ops[1][0] == 'call'):
@@ -572,7 +603,24 @@ class Classifier:
             t = self.hover(base + primary[2])
             if t is None:
                 raise Unknown('no hover for `%s`' % primary[1])
+            if kind_of(t):
+                # The hover shows a reference binding's pointee, so the declaration says
+                # whether the name IS the handle or a borrow of it.
+                how = self.binding_kind(base + primary[2])
+                if how == 'pattern':
+                    raise Unknown('a pattern binding `%s`: borrowed or owned as its scrutinee is' % primary[1])
+                site['through_borrow'] = (how == 'ref')
         return kind_of(t), t
+
+
+def parenthesized_receiver(text, s, code):
+    """True when the receiver of site `s` starts with `(` and has more after the
+    matching `)` (brackets inside a literal do not count: `code` is the lexer's)."""
+    i = s['lp'] + 1
+    if i >= len(text) or text[i] != '(':
+        return False
+    j = match_close(text, i, code)
+    return j >= 0 and text[j + 1:s['rp']].strip() != ''
 
 
 # ---------------------------------------------------------------- the sweep
@@ -645,6 +693,16 @@ def sweep_file(path, make_lsp, dry_run, report):
                     left.append((s, 'a template body: a code site in this file has `%s` of another type' % recv))
                     continue
                 kinds = in_file.get(recv, set())
+            if len(kinds) == 1 and classifier is not None:
+                # One name can be another binding here: its own declaration says whether the
+                # borrow reaches the handle through a reference, or whether it is a pattern's.
+                primary, ops = split_postfix(recv)
+                how = (classifier.binding_kind(s['lp'] + 1 + primary[2])
+                       if primary[0] == 'id' and not ops else None)
+                if how == 'pattern':
+                    left.append((s, 'a pattern binding `%s`: borrowed or owned as its scrutinee is' % recv))
+                    continue
+                s['through_borrow'] = (how == 'ref')
             if len(kinds) == 1:
                 # A copy: the set is shared by every site of that receiver.
                 s['kind'] = set(kinds).pop()
@@ -660,21 +718,30 @@ def sweep_file(path, make_lsp, dry_run, report):
             lsp.close()
     edits = []
     for s in swept:
-        # `ref_count(x)` -> `Rc.strong_count(&x)`: the name, then the borrow
+        # `ref_count(x)` -> `Rc.strong_count(&x)`: the name, then the borrow. A
+        # receiver that opens with a parenthesized primary and goes on after it
+        # (`(p).*`) takes the borrow around the whole of it: `&(p).*` is the
+        # dereference of a borrow, not a borrow.
+        whole = parenthesized_receiver(text, s, code)
         edits.append((s['start'], s['start'] + len(NAME), '%s.strong_count' % s['kind']))
-        edits.append((s['lp'] + 1, s['lp'] + 1, '&'))
+        edits.append((s['lp'] + 1, s['lp'] + 1, '&(' if whole else '&'))
+        if whole:
+            edits.append((s['rp'], s['rp'], ')'))
+        if s.get('through_borrow'):            # `r` is a borrow of the handle: `&r.*`
+            edits.append((s['lp'] + 1 + len(s['recv'].rstrip()), s['lp'] + 1 + len(s['recv'].rstrip()), '.*'))
     new = text
     for start, end, rep in sorted(edits, reverse=True):
         new = new[:start] + rep + new[end:]
     for s in sorted(swept, key=lambda s: s['start']):
         report.append((line(s['start']), 'swept', s['recv'].strip()[:60],
-                       '%s.strong_count(&%s)' % (s['kind'], s['recv'].strip())))
+                       '%s.strong_count(&%s%s)' % (s['kind'], s['recv'].strip(),
+                                                   '.*' if s.get('through_borrow') else '')))
     for s, why in left:
         report.append((line(s['start']), 'left', s['recv'].strip()[:60], why))
     for s, why in notes:
         report.append((line(s['start']), 'note', s['recv'].strip()[:60], why))
     for o in others:
-        report.append((line(o), 'left', '', 'a mention in code that starts no call'))
+        report.append((line(o), 'note', '', 'the name in code, starting no call'))
     if new != text and not dry_run:
         open(path, 'w', encoding='utf-8').write(new)
     return new != text
@@ -682,7 +749,7 @@ def sweep_file(path, make_lsp, dry_run, report):
 
 def main():
     ap = argparse.ArgumentParser(description='Regenerate the ref_count -> strong_count sweep.')
-    ap.add_argument('--yo', default='yo', help='a `yo` that evaluates the tree (default: `yo` on PATH)')
+    ap.add_argument('--yo', default='yo', help='a released `yo`, which still has the builtin (default: `yo` on PATH)')
     ap.add_argument('--std-path', help="the tree's std (default: <repo>/std)")
     ap.add_argument('--dry-run', '-n', action='store_true', help='report only; write nothing')
     ap.add_argument('--report', help='write the per-site report here (default: stderr)')
@@ -732,7 +799,9 @@ def main():
             rel, n_swept, n_left, len(here) - n_swept - n_left, time.time() - t0), file=sys.stderr)
     out = open(a.report, 'w') if a.report else sys.stderr
     for rel, ln, what, recv, info in sorted(report):
-        print('%s:%d: %s: %s(%s) %s' % (rel, ln, what, NAME, recv, info), file=out)
+        # a name that starts no call is reported bare: `ref_count`, not `ref_count()`
+        site = NAME if info.startswith('the name in code') else '%s(%s)' % (NAME, recv)
+        print('%s:%d: %s: %s %s' % (rel, ln, what, site, info), file=out)
     if a.report:
         out.close()
     n_swept = sum(1 for r in report if r[2] == 'swept')
