@@ -120,7 +120,7 @@ Mirror `object` (`ref(struct)`) semantics, lifted to enums:
 - **Recursive construction (replaces the self-shell):** allocate the handle, then
   set its recursive field(s) to the same handle / a forward handle — the patch
   mutates in place. No value-copy shell, no `__self_shell` placeholder.
-- **Equality / derived traits:** `derive(Eq/Clone/ToString)` traverse the variant
+- **Equality / derived traits:** `derive(Eq/Clone/Debug)` traverse the variant
   fields structurally (same as objects), **not** by pointer identity.
 - **Effect-row / TypeValue parity:** Phase 4 rephrases the bootstrap's recursive
   enums to `ref(enum)`; their construction/cloning then mirrors TS objects.
@@ -137,7 +137,7 @@ with the design owner):
   fields + scan/collect hooks for cyclic ref-enums.
 - **`atomic(ref(…))`:** cycles are **disallowed** (the existing restriction for
   atomic objects). Extend that prohibition/check to `atomic(ref(enum(…)))`.
-- **Derived-trait termination:** derived `Clone`/`Eq`/`ToString` over a *cyclic*
+- **Derived-trait termination:** derived `Clone`/`Eq`/`Debug` over a *cyclic*
   ref-enum must not infinitely recurse (the collector reclaims memory, not
   traversal termination). Reuse the existing cycle-guard pattern (cf. the
   `TraitT` clone cycle guard, task #20 / `yo-self-substitute-cycle-guard`) for
@@ -230,7 +230,7 @@ with the design owner):
   removal (`comptime_expect_error`).
 - `ref(enum(…))`: heap identity/sharing; `match` borrows (re-match works);
   in-place variant reassignment observed through another handle; recursive enum
-  built + a cycle formed and **collected** (ASan-clean); `derive(Eq/Clone/ToString)`
+  built + a cycle formed and **collected** (ASan-clean); `derive(Eq/Clone/Debug)`
   structural + cycle-guarded.
 - `atomic(ref(enum(…)))`: cross-thread share; a cycle is **rejected** at
   compile time (`comptime_expect_error`).
@@ -246,7 +246,7 @@ with the design owner):
   runtime change — validate with ASan + the QuickJS-style collector's existing
   tests.
 - **Derived-trait termination on cyclic ref-enums:** must reuse cycle guards;
-  otherwise `Clone`/`Eq`/`ToString` infinite-loop on graphs.
+  otherwise `Clone`/`Eq`/`Debug` infinite-loop on graphs.
 - **Bootstrap rephrase (Phase 4):** changing `TypeValue`'s value/reference nature
   touches comparison, cloning, and the interning registry — done last, after the
   language feature is solid in both compilers, so the self-host fixpoint isn't

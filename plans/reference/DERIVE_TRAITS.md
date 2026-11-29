@@ -12,7 +12,7 @@ TypeTag (type reflection enum) complete: 48 tests in `tests/derive.test.yo`.
 
 ### Phase 1 — What's implemented:
 
-1. **Built-in derives** for 5 traits: Eq, Hash, Clone, Ord, ToString (structs + enums)
+1. **Built-in derives** for 5 traits: Eq, Hash, Clone, Ord, Debug (structs + enums)
 2. **Explicit trait args**: `derive(Point, Eq(Point))` and bare `derive(Point, Eq)` both work
 3. **Variadic comptime parameters**: `...(comptime(name) : ComptimeList(T))` syntax
 4. **Type reflection builtins**: 12 `__yo_type_*` builtins for compile-time type introspection
@@ -412,7 +412,7 @@ derive(Point, MyEq(Point));  // derive rule comes with the import
 When `derive(Point, SomeTrait(args...))` processes a trait argument:
 
 1. **Registered derive rule** — Check if the trait's `FunctionValue` or `TraitType` has a `deriveRule`. If yes, call it as a comptime function: pass `T` as comptime Type, `ctx` as DeriveContext, and `args` as `ComptimeList(Expr)`. Evaluate the returned Expr.
-2. **Built-in derive** — Fall back to the hardcoded 5 (Eq, Hash, Clone, Ord, ToString).
+2. **Built-in derive** — Fall back to the hardcoded 5 (Eq, Hash, Clone, Ord, Debug).
 3. **Comptime function** — If the argument is a bare comptime function (not a trait), call it as a user-defined derive (existing behavior).
 4. **Error** — "Trait 'X' does not have a derive rule."
 
@@ -709,12 +709,12 @@ Update `docs/en-US/DERIVE_TRAITS.md` and `docs/zh-CN/DERIVE_TRAITS.md`.
 ```yo
 // Basic derive — traits passed explicitly as trait values:
 Point :: struct(x : i32, y : i32);
-derive(Point, Eq(Point), Ord(Point), Hash, Clone, ToString);
+derive(Point, Eq(Point), Ord(Point), Hash, Clone, Debug);
 
 // Eq and Ord take a type parameter (the Rhs type):
 derive(Point, Eq(Point)); // Eq(Point) returns TraitType
 
-// Hash, Clone, ToString are already traits (no params):
+// Hash, Clone, Debug are already traits (no params):
 derive(Point, Hash); // Hash is TraitType directly
 
 // Generic type with forall/where (same positions as impl):
@@ -750,7 +750,7 @@ This is consistent with how `impl` works: `impl(Point, Eq(Point)(...))`.
 
 - `"Eq"` → `generateStructEq` / `generateEnumEq`
 - `"Ord"` → `generateStructOrd` / `generateEnumOrd`
-- `"Hash"`, `"Clone"`, `"ToString"` → corresponding generators
+- `"Hash"`, `"Clone"`, `"Debug"` → corresponding generators
 
 For traits without a built-in derive AND that are not comptime functions, derive reports an error: `"Trait 'X' does not have a built-in derive. Provide a derive function instead."`
 
@@ -904,11 +904,11 @@ For enums: compare discriminant first, then field-wise for each variant.
 
 **Precondition**: All fields must implement `Ord(FieldType)` and `Eq(FieldType)`.
 
-### 5. `ToString`
+### 5. `Debug`
 
-**Strategy**: Format as `TypeName(field1, field2, ...)` using String concatenation.
+**Strategy**: Format as `TypeName(field1, field2, ...)` — an enum as `TypeName.Variant(...)` — by writing each field's `debug_fmt` into one shared `Formatter` (`__derive_debug`, `std/fmt/to_string.yo`).
 
-**Precondition**: All fields must implement `ToString`.
+**Precondition**: All fields must implement `Debug`.
 
 ## Implementation Plan
 
@@ -1273,4 +1273,4 @@ Delegates all trait operations to the wrapped inner type.
 - `src/evaluator/types/utils.ts:149` — `parseAndEvaluateExprCode` pattern
 - `src/evaluator/values/impl.ts:2170-2227` — impl forall/where detection
 - `std/prelude.yo:588-698` — Eq, Ord, Hash, Clone trait definitions
-- `std/fmt/to_string.yo:14-16` — ToString trait definition
+- `std/fmt/to_string.yo:102,130` — `Display` / `Debug` trait definitions
