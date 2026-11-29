@@ -1012,9 +1012,10 @@ as a value (`ArrayList(i32).new`) is not emitted yet
   `A = i32`.
 - `where(I <: Iterator(Item := A))` binds `A` from the argument's impl; `J` in `F <: (Fn(item : A) -> J)`
   comes from the closure's body; `Dyn(Fn(x : A) -> B)` parameters infer `A`/`B` too.
-- **Associated-type bindings work only on BARE trait names**: `where(Self <: Iterator(Item := A))` is fine;
-  `where(T <: Add(T, Output := T))` is E0603 (`Add(Rhs)` is a trait constructor). Use the plain bound
-  (`where(T <: (Add(T), Default))`) and let specialization resolve `Output`.
+- **An associated-type binding on a parameterised trait is written after the application**:
+  `where(Self <: Iterator(Item := A))` binds on a bare trait name; for a trait constructor, apply, then bind:
+  `where(T <: Add(T)(Output := T))`. One application, `where(T <: Add(T, Output := T))`, is E0603 (`Add(Rhs)`
+  takes one argument). The plain bound (`where(T <: (Add(T), Default))`) lets specialization resolve `Output`.
 
 ### Calling a method through its type: `T.m(x)`
 
