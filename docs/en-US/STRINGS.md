@@ -413,7 +413,7 @@ An interpolation may carry a format spec after a colon, using Rust's and Python'
 grammar (minus dynamic width/precision):
 
 ```text
-spec  := [[fill]align][+][#][0][width][.precision][kind]
+spec  := [[fill]align][+][#][0][width][.precision][kind][?]
 align := "<" | ">" | "^"
 kind  := "x" | "X" | "b" | "o"
 ```
@@ -455,6 +455,11 @@ spec.
 `${x:?}` writes `x`'s `Debug` render, and a spec before the `?` applies to it (`${p:>20?}`). A spec
 computed at run time goes through the formatter directly:
 `fr := f.spec_begin(spec); x.fmt(&mut f); f.spec_end(fr);`.
+
+A literal spec is checked at compile time: a spec that is not exactly one instance of the grammar
+above is an error (`E0931`) at the spec, naming the first rune that does not fit and what was
+expected there. A spec computed at run time is not checked — `spec_begin` hands it to
+`FormatSpec.parse`, which stays total, so a typo in a computed spec degrades instead of aborting.
 
 The spec is separated from the expression by a colon with **no space before it**.
 A spaced colon is left alone, so an ordinary colon pair inside an interpolation

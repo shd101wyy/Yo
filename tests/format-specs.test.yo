@@ -172,3 +172,127 @@ test("${x:?} writes Debug; a spec before the ? applies to it", {
   assert(`${i32(255):#x?}` == `0xff`, "a primitive's Debug is its Display under the spec");
   assert(`${String.from("ab"):?}` == `ab`, "String's Debug");
 });
+// ─── The compile-time grammar check (E0931) and its one shared scan ─────────
+// A template's literal spec is checked at parse time against the grammar in
+// std/fmt/spec.yo's header (option 1 of
+// issues/fixed/2026-11-29-should-a-templates-format-spec-be-checked-at-compile-time.md).
+// `FormatSpec.validate` IS that check and `FormatSpec.parse` walks the same
+// scan (`_scan_spec`), so these tables pin both readers against drift: every
+// spec the grammar admits validates, and renders identically written as a
+// template (checked) or handed to `spec_begin` (parsed). The reject half
+// cannot be spelled in a `.test.yo` source — the file itself would fail to
+// parse — so it lives in tests/internal/parser.test.yo and the
+// template-spec-e0931 cli-case.
+test("every spec the grammar admits validates", {
+  // Derived from the grammar `[[fill]align][+][#][0][width][.precision][kind]`:
+  // each optional stage alone, each kind, and the stages combined in order.
+  // A multibyte FILL is one rune and fits the grammar; a template cannot
+  // SPELL it (the peel's character set is ASCII), so it reaches validate
+  // through this table only.
+  ok := ArrayList(String).new();
+  ok.push(String.new());
+  ok.push(`8`);
+  ok.push(`.2`);
+  ok.push(`<8`);
+  ok.push(`>8`);
+  ok.push(`^8`);
+  ok.push(`*>8`);
+  ok.push(`+`);
+  ok.push(`#`);
+  ok.push(`0`);
+  ok.push(`08`);
+  ok.push(`x`);
+  ok.push(`X`);
+  ok.push(`b`);
+  ok.push(`o`);
+  ok.push(`#08x`);
+  ok.push(`>10.3`);
+  ok.push(`<>`);
+  ok.push(`中>5`);
+  ok.push(`*<+#08.3x`);
+  (mut(i) : usize) = usize(0);
+  while(i < ok.len(), i = (i + usize(1)), {
+    s := match(
+      ok.get_cloned(i),
+      .Some(v) => v,
+      .None => String.new()
+    );
+    match(
+      FormatSpec.validate(&s),
+      .Some(bad) => {
+        println(`grammar-conforming spec rejected: '${s}' at rune ${bad.at.to_string()}`);
+        assert(false, "validate accepts what the grammar admits");
+      },
+      .None => ()
+    );
+  });
+});
+test("the malformed forms report the first rune that does not fit", {
+  // The four forms of the question doc plus the grammar's other refusals:
+  // a `-` fits nowhere, a lone `.` has no precision digits, a rune after
+  // the kind, a second align, a repeated flag.
+  bad := ArrayList(Tuple(String, usize)).new();
+  bad.push((`8z`, usize(1)));
+  bad.push((`xx`, usize(1)));
+  bad.push((`>8.2q`, usize(4)));
+  bad.push((`8d`, usize(1)));
+  bad.push((`-8`, usize(0)));
+  bad.push((`.`, usize(0)));
+  bad.push((`1.2.3`, usize(3)));
+  bad.push((`5x5`, usize(2)));
+  bad.push((`<><`, usize(2)));
+  bad.push((`++`, usize(1)));
+  (mut(i) : usize) = usize(0);
+  while(i < bad.len(), i = (i + usize(1)), {
+    row := match(
+      bad.get_cloned(i),
+      .Some(v) => v,
+      .None => (String.new(), usize(0))
+    );
+    s := row.0;
+    want := row.1;
+    match(
+      FormatSpec.validate(&s),
+      .Some(v) => {
+        if((v.at != want), {
+          println(`'${s}' reported rune ${v.at.to_string()}, expected ${want.to_string()}`);
+        });
+        assert((v.at == want), "the first bad rune is named");
+        assert((v.expected.len() > usize(0)), "what was expected is named");
+      },
+      .None => {
+        println(`'${s}' accepted by validate`);
+        assert(false, "validate rejects what the grammar refuses");
+      }
+    );
+  });
+});
+test("a computed spec handed to spec_begin stays total (no runtime check)", {
+  // The check is at parse time, for the spec a template SPELLS. A spec
+  // computed at run time is parsed total: what it does not recognise is
+  // ignored, so each malformed form renders exactly like its consumed
+  // prefix — the default spec.yo's stability note keeps.
+  n := i32(255);
+  assert(_spec(&n, "8z") == _spec(&n, "8"), "'8z' degrades to the width");
+  assert(_spec(&n, "xx") == _spec(&n, "x"), "'xx' degrades to one kind");
+  assert(_spec(&n, "8d") == _spec(&n, "8"), "'8d' degrades to the width");
+  assert(_spec(&n, ">8.2q") == _spec(&n, ">8.2"), "'>8.2q' degrades to the prefix");
+});
+test("the compile-time check and the run-time parse agree (the drift guard)", {
+  // For forms the grammar admits, the template spelling (checked at parse
+  // time through validate) and the computed spec (parsed at run time by the
+  // SAME scan) render identically: the two readers cannot have drifted.
+  n := i32(255);
+  pi := f64(3.14159);
+  s := String.from("ab");
+  assert(`${n:x}` == _spec(&n, "x"), "kind");
+  assert(`${n:#08x}` == _spec(&n, "#08x"), "flags, zero and kind");
+  assert(`${n:+}` == _spec(&n, "+"), "sign alone");
+  assert(`${n:#}` == _spec(&n, "#"), "alternate alone");
+  assert(`${pi:.2}` == _spec(&pi, ".2"), "precision alone");
+  assert(`${pi:>8.3}` == _spec(&pi, ">8.3"), "align, width and precision");
+  assert(`${s:*>6}` == _spec(&s, "*>6"), "fill and align");
+  assert(`${s:^7}` == _spec(&s, "^7"), "center");
+  assert(`${n:*<+#08.3x}` == _spec(&n, "*<+#08.3x"), "every stage in grammar order");
+});
+

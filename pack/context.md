@@ -381,7 +381,9 @@ export(main);
 - `"..."` is a reference to static UTF-8 bytes: a parameter takes
   `s : &str`; a function returning a literal is typed `-> str`. A backtick
   literal is an owned `String` with `${expr}` interpolation (`Display`);
-  `${x:>8}`, `${n:#06x}`, `${f:.2}` take a Rust format spec, and `${x:?}`
+  `${x:>8}`, `${n:#06x}`, `${f:.2}` take a Rust format spec — checked at
+  compile time against `[[fill]align][+][#][0][width][.precision][kind]`
+  (kind `x` `X` `b` `o`; anything else is `E0931`) — and `${x:?}`
   (or `${x:>8?}`) writes `Debug`.
   `String` is a value (`mut(s)` to `push_str`, `.clone()` to copy); indices
   are byte offsets.
