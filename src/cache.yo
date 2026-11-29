@@ -40,24 +40,22 @@
 ///   2. `$XDG_CACHE_HOME/yo`
 ///   3. Platform default — `%LOCALAPPDATA%\yo\cache` (Windows) or `~/.cache/yo`
 get_global_cache_dir :: (fn() -> String)({
-  yo_cache_env := env.get(String.from("YO_CACHE_DIR"));
   match(
-    yo_cache_env,
-    .Some(d) => d,
-    .None => {
-      xdg := env.get(String.from("XDG_CACHE_HOME"));
+    env.var(String.from("YO_CACHE_DIR")),
+    .Ok(d) => d,
+    .Err(_) => {
       match(
-        xdg,
-        .Some(d) => d.concat(String.from("/yo")),
-        .None =>
+        env.var(String.from("XDG_CACHE_HOME")),
+        .Ok(d) => d.concat(String.from("/yo")),
+        .Err(_) =>
           cond(
             (platform == Platform.Windows) => {
               local_app_data := match(
-                env.get(String.from("LOCALAPPDATA")),
-                .Some(p) => p,
-                .None => match(
+                env.var(String.from("LOCALAPPDATA")),
+                .Ok(p) => p,
+                .Err(_) => match(
                   home_dir(),
-                  .Some(h) => h.concat(String.from("/AppData/Local")),
+                  .Some(h) => h.to_string().concat(String.from("/AppData/Local")),
                   .None => String.from("C:/Users/Default/AppData/Local")
                 )
               );
@@ -65,7 +63,7 @@ get_global_cache_dir :: (fn() -> String)({
             },
             true => match(
               home_dir(),
-              .Some(h) => h.concat(String.from("/.cache/yo")),
+              .Some(h) => h.to_string().concat(String.from("/.cache/yo")),
               .None => String.from("~/.cache/yo")
             )
           )

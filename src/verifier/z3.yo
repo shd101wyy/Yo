@@ -71,20 +71,18 @@ z3_host_asset_stem :: (fn() -> String)({
 /// The global Yo cache root, mirroring `src/cache.yo`'s resolution order
 /// (`YO_CACHE_DIR` → `XDG_CACHE_HOME/yo` → `~/.cache/yo`).
 _yo_cache_root :: (fn() -> String)({
-  yo_cache_env := env.get(String.from("YO_CACHE_DIR"));
   match(
-    yo_cache_env,
-    .Some(d) => d,
-    .None => {
-      xdg := env.get(String.from("XDG_CACHE_HOME"));
+    env.var(String.from("YO_CACHE_DIR")),
+    .Ok(d) => d,
+    .Err(_) => {
       match(
-        xdg,
-        .Some(d) => d.concat(String.from("/yo")),
-        .None => {
+        env.var(String.from("XDG_CACHE_HOME")),
+        .Ok(d) => d.concat(String.from("/yo")),
+        .Err(_) => {
           home := home_dir();
           match(
             home,
-            .Some(h) => h.concat(String.from("/.cache/yo")),
+            .Some(h) => h.to_string().concat(String.from("/.cache/yo")),
             .None => String.from(".yo-cache")
           )
         }
@@ -244,11 +242,10 @@ _z3_temp_path :: (fn(ext : &String) -> String)({
 /// Discovery order (plan §"Acquisition"): `YO_Z3_PATH` env override → the
 /// pinned install in the cache. `.None` when neither exists.
 discover_z3 :: (fn() -> Option(String))({
-  override := env.get(String.from("YO_Z3_PATH"));
   match(
-    override,
-    .Some(p) => Option(String).Some(p),
-    .None => {
+    env.var(String.from("YO_Z3_PATH")),
+    .Ok(p) => Option(String).Some(p),
+    .Err(_) => {
       cached := z3_binary_path();
       if(
         _z3_exists_sync(cached.clone()),
