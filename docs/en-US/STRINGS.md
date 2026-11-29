@@ -400,6 +400,13 @@ impl(
 
 `Debug` is the structural channel beside it: `derive(T, Debug)` writes `T(field1, field2)` through `debug_fmt`, and `debug_string()` returns that text.
 
+A handle renders as its payload: `Box(T)`, `Rc(T)` and `Arc(T)` implement `Display` and `Debug` over `T : ?Sized`, so `${err}` and `println(&err)` print the message of an `err : Box(Dyn(Error, Clone))`, `${b:?}` writes the structural render of what `b` holds, and a `where(T <: Display)` function takes a handle ([TRAITS.md](./TRAITS.md#dereference)).
+
+```yo
+r := Rc.new(String.from("yo"));
+`r = ${r}`; // "r = yo"
+```
+
 #### Format specifications — `${value:spec}`
 
 An interpolation may carry a format spec after a colon, using Rust's and Python's

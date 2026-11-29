@@ -9895,6 +9895,20 @@ impl(
     (==) : ((lhs, rhs) -> unsafe(lhs._cell.* == rhs._cell.*))
   )
 );
+/// `Ord` — the payload's order, operators and `cmp` alike (a float's total
+/// `cmp` stays its own through the handle).
+impl(
+  generic(T : ?Sized),
+  where(T <: Ord(T)),
+  Rc(T),
+  Ord(Rc(T))(
+    (<) : ((lhs, rhs) -> unsafe(lhs._cell.* < rhs._cell.*)),
+    (<=) : ((lhs, rhs) -> unsafe(lhs._cell.* <= rhs._cell.*)),
+    (>) : ((lhs, rhs) -> unsafe(lhs._cell.* > rhs._cell.*)),
+    (>=) : ((lhs, rhs) -> unsafe(lhs._cell.* >= rhs._cell.*)),
+    cmp : ((lhs, rhs) -> unsafe(lhs._cell.*).cmp(unsafe(rhs._cell.*)))
+  )
+);
 /// `Clone` — a second handle to the same cell, as Rust's `Rc::clone`: a
 /// count bump, whatever the payload is (plans/VALUES_BY_DEFAULT.md decision
 /// 17). A copy of a handle is a new owner, so it is spelled where it is made,
@@ -10568,6 +10582,20 @@ impl(
     (==) : ((lhs, rhs) -> unsafe(Box(T)._payload(lhs).* == Box(T)._payload(rhs).*))
   )
 );
+/// `Ord` — the payload's order, operators and `cmp` alike (a float's total
+/// `cmp` stays its own through the handle).
+impl(
+  generic(T : ?Sized),
+  where(T <: Ord(T)),
+  Box(T),
+  Ord(Box(T))(
+    (<) : ((lhs, rhs) -> unsafe(Box(T)._payload(lhs).* < Box(T)._payload(rhs).*)),
+    (<=) : ((lhs, rhs) -> unsafe(Box(T)._payload(lhs).* <= Box(T)._payload(rhs).*)),
+    (>) : ((lhs, rhs) -> unsafe(Box(T)._payload(lhs).* > Box(T)._payload(rhs).*)),
+    (>=) : ((lhs, rhs) -> unsafe(Box(T)._payload(lhs).* >= Box(T)._payload(rhs).*)),
+    cmp : ((lhs, rhs) -> unsafe(Box(T)._payload(lhs).*).cmp(unsafe(Box(T)._payload(rhs).*)))
+  )
+);
 /// `Default` — a cell holding `T`'s default.
 impl(
   generic(T : Type),
@@ -10698,6 +10726,42 @@ impl(
   where(T <: (Send, Sync)),
   Arc(T),
   as_ref : (fn(self : &Self) -> &T)(unsafe(addr_of(self._cell.*)))
+);
+/// `Hash` — the payload's hash, so an `Arc` keys a map or a set by what it
+/// holds.
+impl(
+  generic(T : ?Sized),
+  where(T <: (Send, Sync, Hash)),
+  Arc(T),
+  Hash(
+    hash : (fn(generic(H : Type), self : &Self, hasher : &mut H, where(H <: Hasher)) -> unit)(unsafe(self._cell.*).hash(hasher))
+  )
+);
+/// `Eq` — two handles are equal when their payloads are, never by address.
+impl(
+  generic(T : ?Sized),
+  where(T <: (Send, Sync, Eq(T))),
+  Arc(T),
+  Eq(Arc(T))(
+    // SAFETY: an Arc always holds a non-null pointer to its counted cell; the
+    // deref is sound for as long as either operand is alive, which covers the
+    // duration of this comparison.
+    (==) : ((lhs, rhs) -> unsafe(lhs._cell.* == rhs._cell.*))
+  )
+);
+/// `Ord` — the payload's order, operators and `cmp` alike (a float's total
+/// `cmp` stays its own through the handle).
+impl(
+  generic(T : ?Sized),
+  where(T <: (Send, Sync, Ord(T))),
+  Arc(T),
+  Ord(Arc(T))(
+    (<) : ((lhs, rhs) -> unsafe(lhs._cell.* < rhs._cell.*)),
+    (<=) : ((lhs, rhs) -> unsafe(lhs._cell.* <= rhs._cell.*)),
+    (>) : ((lhs, rhs) -> unsafe(lhs._cell.* > rhs._cell.*)),
+    (>=) : ((lhs, rhs) -> unsafe(lhs._cell.* >= rhs._cell.*)),
+    cmp : ((lhs, rhs) -> unsafe(lhs._cell.*).cmp(unsafe(rhs._cell.*)))
+  )
 );
 // The uniqueness lock behind `Arc.try_unwrap` and `Arc.make_mut`: Rust's
 // CAS of the strong count from 1 to 0, which an `ArcWeak.upgrade` on another
