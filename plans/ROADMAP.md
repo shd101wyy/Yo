@@ -1,6 +1,6 @@
 # Yo Roadmap
 
-**Updated 2026-11-28.** One line per item. The linked doc holds the detail,
+**Updated 2026-11-29.** One line per item. The linked doc holds the detail,
 the status and the history. A PR that lands, starts, slips or adds an item
 updates its line here in the same PR.
 
@@ -36,6 +36,8 @@ Six lanes, at most four at once
   in v0.2.84, the compiler in v0.2.84–85, the mechanism out in v0.2.86.
   Generators ([`GENERATORS`](backlog/GENERATORS.md)): design landed; decision
   after AFA-7/E-5 (v0.2.88+).
+  Coroutines ([`COROUTINES`](backlog/COROUTINES.md)): `coro` design landed, not
+  adopted; decision at v0.2.90, the surface no earlier than v0.2.91.
 - **B. Runtime.** The `Io` interface
   ([`IO_INTERFACE_AND_STD_RUNTIME`](backlog/IO_INTERFACE_AND_STD_RUNTIME.md)),
   then allocation-free async ([`ALLOCATION_FREE_ASYNC`](backlog/ALLOCATION_FREE_ASYNC.md)),
