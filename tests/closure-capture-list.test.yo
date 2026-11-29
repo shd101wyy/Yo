@@ -180,6 +180,10 @@ test("capture list: a closure literal argument with a capture list", {
 // ---------------------------------------------------------------------------
 _ClNamed :: struct(s : String);
 _ClShape :: enum(Circle(r : i32), Square(s : i32));
+_ClCtr :: struct(n : i32);
+_cl_take_mut :: (fn(n : &mut i32) -> unit)({
+  n.* = i32(5);
+});
 _cl_len_via_capture :: (fn(p : &_ClNamed) -> usize)({
   (h : Impl(Fn() -> usize)) = ({ p }() => p.s.len());
   h()
@@ -1171,7 +1175,7 @@ test("a capture-list closure that copies a shared reference: every `&mut` of it 
   // The copied reference is a local `&` borrow, not a parameter.
   comptime_expect_error(
     (fn() -> unit)({
-      mut(xs) := ArrayList(i32).from([i32(1)]);
+      mut(xs) := ArrayList(i32).from([i32(1),]);
       r := &xs;
       (f : Impl(Fn() -> unit)) = ({ r }() => {
         (m : &mut ArrayList(i32)) = &mut r.*;
@@ -1201,6 +1205,26 @@ test("a capture-list closure that copies a shared reference: every `&mut` of it 
       f();
     }),
     "is a reference (`&ArrayList(i32)`)"
+  );
+  // A `&mut` of a field of the referent, and such a field passed to a `&mut` parameter.
+  comptime_expect_error(
+    (fn(c : &_ClCtr) -> unit)({
+      (f : Impl(Fn() -> unit)) = ({ c }() => {
+        (m : &mut i32) = &mut c.*.n;
+        m.* = i32(5);
+      });
+      f();
+    }),
+    "a `&` capture (a copied shared reference)"
+  );
+  comptime_expect_error(
+    (fn(c : &_ClCtr) -> unit)({
+      (f : Impl(Fn() -> unit)) = ({ c }() => {
+        _cl_take_mut(&mut c.*.n);
+      });
+      f();
+    }),
+    "a `&` capture (a copied shared reference)"
   );
 });
 _cl_read_first :: (fn(xs : &ArrayList(i32)) -> i32)({
