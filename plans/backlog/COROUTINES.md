@@ -426,7 +426,7 @@ Filed with this plan. Each doc has a reproducer under `issues/repros/` and its o
 | --- | --- | --- |
 | [`issues/2026-11-28-an-impl-iterator-result-is-not-a-for-source-and-its-next-emits-invalid-c.md`](../../issues/2026-11-28-an-impl-iterator-result-is-not-a-for-source-and-its-next-emits-invalid-c.md) | A result typed `Impl(Coroutine(i64)(Yield := i64, Return := i64))` leaves `Yield` abstract: E0610, no method `fmt` on `Yield` (`p02e`) | C-1 |
 | [`issues/2026-11-28-a-box-dyn-iterator-next-emits-invalid-c.md`](../../issues/2026-11-28-a-box-dyn-iterator-next-emits-invalid-c.md) | `Box(Dyn(Coroutine(i64)(Yield := i64, Return := i64)))` is E0610 on `Yield` (`p08a`); `&mut Dyn(Coroutine(i64))` passes `check` and the thunk is invalid C (`p08b`) | C-2 |
-| [`issues/2026-11-29-a-capture-list-closure-copies-the-referent-of-a-shared-reference-it-captures-by-value.md`](../../issues/2026-11-29-a-capture-list-closure-copies-the-referent-of-a-shared-reference-it-captures-by-value.md) | C7's capture rule is G7's | C-1 |
+| [`issues/fixed/2026-11-29-a-capture-list-closure-copies-the-referent-of-a-shared-reference-it-captures-by-value.md`](../../issues/fixed/2026-11-29-a-capture-list-closure-copies-the-referent-of-a-shared-reference-it-captures-by-value.md) | C7's capture rule is G7's | C-1 |
 
 **As-built facts the design rests on** (both binaries):
 
