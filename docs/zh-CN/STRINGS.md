@@ -367,6 +367,13 @@ impl(
 
 `Debug` 是与之并列的结构化通道：`derive(T, Debug)` 通过 `debug_fmt` 写出 `T(field1, field2)`，`debug_string()` 返回这段文本。
 
+句柄以它的载荷渲染：`Box(T)`、`Rc(T)` 和 `Arc(T)` 在 `T : ?Sized` 之上实现 `Display` 和 `Debug`，所以 `${err}` 和 `println(&err)` 打印 `err : Box(Dyn(Error, Clone))` 的消息，`${b:?}` 写出 `b` 所持有值的结构化表示，`where(T <: Display)` 函数也可以接受句柄（[TRAITS.md](./TRAITS.md#dereference)）。
+
+```yo
+r := Rc.new(String.from("yo"));
+`r = ${r}`; // "r = yo"
+```
+
 #### 格式说明符 —— `${value:spec}`
 
 插值可以在冒号后带一个格式说明符，语法与 Rust、Python 一致（不支持动态宽度与精度）：
