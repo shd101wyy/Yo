@@ -348,7 +348,7 @@ Tagged :: (fn(comptime(T) : Type) -> comptime(Type))(
 | `x : &T`, `self : &Self` | read-only borrow | writing it is E0908 |
 | `x : &mut T`, `self : &mut Self` | exclusive borrow | |
 | `comptime(x) : &T`, `comptime(x) : &mut T` | compile-time borrow | the binding time wraps the name, the mode prefixes the type; erased at run time |
-| `f(&x)` | lends `x` to a `&T` param, a generic one included | to a by-value param: E0914 naming `x` / `x.clone()`; to `*(T)`: naming `addr_of(x)`; to `&mut T`: naming `&mut x` |
+| `f(&x)` | lends `x` to a `&T` param, a generic one included, and to a by-value param whose type is a reference: a `&X` field, a binder the call solved to `&X`, or a binder nothing solved yet, which the lend makes `&X` (`id(&x)` is `T := &X`, VERDICTS-90) | to a by-value param of a value type (a binder another argument made `X` included): E0914 naming `x` / `x.clone()`; a temporary (`&mk()`) at a reference slot: E0914; to `*(T)`: naming `addr_of(x)`; to `&mut T`: naming `&mut x` |
 | `f(&mut x)`, `f(&mut s.items)` | lends the place to a `&mut T` param | `&mut` is one prefix token; to any other param it is an error |
 | `f(x)`, `x` a named place, param `&T`/`&mut T` | E0914 naming `&x` / `&mut x` | required for every type, `Copy` too. Exempt: receivers, temporaries/literals/closures, operator operands, a reference binding passed whole (`f(r)`), `::` constants and function names, ghost code |
 | `addr_of(x)` | raw-pointer address-of → `*(T)` | unsafe-capable files only (see "unsafe") |
@@ -390,8 +390,8 @@ Tagged :: (fn(comptime(T) : Type) -> comptime(Type))(
   `&obj` / `&mut obj`, never `addr_of(obj)`.
 - Trait declarations follow the dominant impl: a method that writes its receiver (`Hasher.write*`,
   `Iterator.next`, `Index`/`IndexMut`, `ComptimeIndex`, `log.Sink.write_line`) takes `self : &mut Self`; one
-  that only reads it takes `self : &Self`, as in Rust: `Clone.clone`, `ToString.to_string`, `Hash.hash`,
-  `Hasher.finish`, `Debug.debug_string`, `Format.format`, `ToJson.to_json`, `Error.source`, `Reader`,
+  that only reads it takes `self : &Self`, as in Rust: `Clone.clone`, `Display.fmt`, `Hash.hash`,
+  `Hasher.finish`, `Debug.debug_fmt`, `Format.format`, `ToJson.to_json`, `Error.source`, `Reader`,
   `Writer`.
 - `YO_AUDIT_INOUT_BORROW=1 yo check <path>` lists writes through a borrowed copy.
 
@@ -859,8 +859,8 @@ main :: (fn() -> unit)({
 ```yo
 main :: (fn() -> unit)({
   mut(total) := i32(0);
-  (i32(1) .. i32(4)).for_each({ &mut total }(x : &i32) => {
-    total.* = (total.* + x.*);
+  (i32(1) .. i32(4)).for_each({ &mut total }(x : i32) => {
+    total.* = (total.* + x);
   });
   k := i32(1);
   w := i32(2);
@@ -912,9 +912,13 @@ slot, is E0913. A closure literal takes the trait of its slot.
 - An `FnMut` closure (and `Dyn(FnMut(...))`) is move-only. A `Sync` slot (`Impl(Fn(...), Sync)`) rejects a
   closure that writes a `&mut` capture or its state.
 - Every std non-escaping callback takes `&mut Impl(FnMut(...))` (the `Option`/`Result` combinators,
-  `RefCell.with`, `with_lock` bodies, `Once.call`, the `*_lazy` loggers). `Fn` remains only where the
-  callback is shared, stored, or called from another thread (`thread.spawn_blocking`'s `sink(cb)`, the http
-  `handler`).
+  `for_each`, `fold`, `RefCell.with`, `with_lock` bodies, `Once.call`, the `*_lazy` loggers): a closure that
+  holds a reference cannot be moved into a by-value slot (E0909, even `Impl(FnOnce(...))`). `Fn` remains only
+  where the callback is shared, stored, or called from another thread (`thread.spawn_blocking`'s `sink(cb)`,
+  the http `handler`).
+- Combinator closures take the item by value, as Rust's (`opt.map(v => …)`, `it.map(x => …)`,
+  `fold((acc, x) => …)`, `for_each`, `any`, `all`, `position`, `filter_map`); `filter`, `find`,
+  `take_while`, `skip_while` and `Option.inspect` lend it (`&A`).
 
 ### Function-pointer slots
 
@@ -1045,9 +1049,10 @@ result :: add1(i32(2)); // 3
 
 ### Derives
 
-- The prelude registers derive rules for `Eq`, `Hash`, `Clone`, `Ord`, `Default` only. `derive(X, ToString)`
-  needs `{ ToString } :: import("std/fmt");` first (rule in `std/fmt/to_string.yo`), `derive(X, Error(...))`
-  `std/error`; otherwise "derive: trait 'ToString' does not have a derive rule".
+- The prelude registers derive rules for `Eq`, `Hash`, `Clone`, `Ord`, `Default` only. `derive(X, Debug)`
+  needs `{ Debug } :: import("std/fmt");` first (rule in `std/fmt/to_string.yo`), `derive(X, Error(...))`
+  `std/error`; otherwise "derive: trait 'Debug' does not have a derive rule". `Display` has no derive rule:
+  write `impl(X, Display(fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(...)))`.
 - A top-level `derive(T, …)` is order-independent like `impl(T, …)`.
 
 ## Modules
@@ -1075,7 +1080,7 @@ node_module :: import("./node.yo"); // whole module
 - **A bare `import("std/fmt");` binds no names**: it registers the module's impls and derive rules, but
   `eprintln` still needs `{ eprintln } :: import("std/fmt");` (E0401).
 - `assert`/`panic` come from `std/assert` (`{ assert, panic } :: import("std/assert");`). Messages take any
-  `ToString` (template strings included); `assert(cond)` has a default message. The diverging builtin for
+  `Display` (template strings included); `assert(cond)` has a default message. The diverging builtin for
   value-position arms is `__yo_panic("str only")`. Its message is a literal, a `&str` parameter or a local:
   a method call in the argument (`__yo_panic(m.unwrap_or("x"))`) is E0601 against the arm's type, so bind
   it first (`issues/2026-11-24-yo-panic-with-a-method-call-message-reports-a-unify-error-against-the-arm-type.md`).
@@ -1297,9 +1302,13 @@ while(i < n, {
 });
 ```
 
-- `ghost(name := expr)` is a spec-only binding; `ghost_fn(fn_value)` declares a spec-only function — separate
-  builtins (never `ghost(some_fn)`):
-  `permutation :: ghost_fn((fn(a : ArrayList(i32), b : ArrayList(i32)) -> bool)( /* ... */));`
+- `ghost(name := expr)` is a spec-only binding and `ghost(lemma(args));` a proof step — nothing else goes in
+  `ghost(...)` (E0929), and never inside a clause, a `ghost_fn` body or a law's proof block, which are ghost
+  already. `ghost_fn(fn-literal)` declares a spec-only function (a lemma when it returns `unit` with an
+  `ensures`): `permutation :: ghost_fn((fn(a : ArrayList(i32), b : ArrayList(i32)) -> bool)( /* ... */));`
+- Erased code (clauses, ghost bindings, `ghost_fn` bodies, proof steps) never calls a function with a contract,
+  and a clause never calls a lemma (E0928); a law's clauses may call contracted functions, and a law cites a
+  lemma in its proof block: `law(fn(..., ensures(q)) -> unit, { lemma(args); })`.
 - Pragmas: `pragma(Pragma.NoContracts);` erases all clauses; `pragma(Pragma.Verify);` proves them (a
   refutation is a compile error); `pragma(Pragma.VerifyOrAssert);` proves and falls back to the run-time
   assert when the solver budget runs out.
