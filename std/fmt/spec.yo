@@ -24,9 +24,17 @@
 //! format spec describes a COLUMN, and D4's byte basis would have made
 //! accented rows come out ragged.
 //!
+//! Through a template, `` `${value:spec}` ``, the spec is ALWAYS a literal,
+//! and the parser checks it against this grammar where it was written: a spec
+//! that is not exactly one instance of it is a compile-time error (E0931)
+//! naming the first rune that does not fit. `validate` is that check, and
+//! `parse` walks the same scan (`_scan_spec`) — one grammar, two readers, no
+//! drift. A spec computed at run time reaches `spec_begin("…")` and is NOT
+//! checked: `parse` stays total for it.
+//!
 //! ## Stability
 //!
-//! unstable — two shapes are still open, and both are breaking to change.
+//! unstable — one shape is still open, and it is breaking to change.
 //!
 //! The grammar is missing Rust's DYNAMIC width and precision (`{:w$}`,
 //! `{:.p$}`), as the module header says. Yo has no format macro to collect the
@@ -34,12 +42,12 @@
 //! (`spec.with_width(n)`? a second `pad` overload?) rather than extending the
 //! parse table.
 //!
-//! And `parse` is TOTAL: it never reports a bad spec, it ignores what it does
-//! not recognise, so `"{:.2x"` degrades silently to something a caller did not
-//! ask for. That is the right default for interpolation — a typo in a log line
-//! should not abort the program — but it also means a spec typo is invisible
-//! forever, and giving `parse` a `Result` later is breaking. Freezing waits on
-//! deciding both, not on a release count.
+//! `parse` is TOTAL for a spec computed at run time: it never reports a bad
+//! spec, it ignores what it does not recognise, so a typo handed to
+//! `spec_begin` degrades silently instead of aborting a log line. A template's
+//! LITERAL spec no longer shares that silence — the parser rejects it at
+//! compile time through `validate` — so the "a spec typo is invisible forever"
+//! cost is closed where the typo was written, and `parse` keeps its shape.
 { ArrayList } :: import("../collections/array-list");
 { rune, String, Alignment } :: import("../string");
 /// A parsed format specification. Produced by `parse`, never written by hand —
@@ -63,8 +71,21 @@ FormatSpec :: struct(
   kind : rune
 );
 derive(FormatSpec, Copy, Clone);
+/// Where `validate` stopped: the RUNE INDEX of the first rune that does not
+/// fit the grammar, and what the grammar expected at that point.
+SpecInvalid :: struct(
+  at : usize,
+  expected : String
+);
+derive(SpecInvalid, Clone);
 _is_align_char :: (fn(c : rune) -> bool)(
   (c.char == u32(0x3C)) || (c.char == u32(0x3E)) || (c.char == u32(0x5E))
+);
+/// The grammar's whole kind set (the module header): the four radix
+/// selectors. Nothing else may sit in a spec's last slot, so `d`, `q` or a
+/// second `x` stop the scan rather than becoming the kind.
+_is_kind_char :: (fn(c : rune) -> bool)(
+  (c.char == u32(0x78)) || (c.char == u32(0x58)) || (c.char == u32(0x62)) || (c.char == u32(0x6F))
 );
 _align_of :: (fn(c : rune) -> Alignment)(
   cond(
@@ -114,6 +135,174 @@ _rune_count :: (fn(s : &String) -> usize)({
     });
   });
   count
+});
+/// `s` as a rune list — the index base of every position `_scan_spec` walks
+/// and `validate` reports.
+_spec_runes :: (fn(s : &String) -> ArrayList(rune))({
+  mut(chars) := ArrayList(rune).new();
+  {
+    mut(it) := s.clone().chars();
+    while(true, {
+      match(
+        it.next(),
+        .None => {
+          break;
+        },
+        .Some(c) => {
+          chars.push(c);
+        }
+      );
+    });
+  };
+  chars
+});
+/// Where `_scan_spec` stopped: the rune index it stopped AT, and how many
+/// grammar stages completed before that (1 `[[fill]align]`, 2 a bare
+/// `align`, 3 `[+]`, 4 `[#]`, 5 `[0]`, 6 `[width]`, 7 `[.precision]`,
+/// 8 `[kind]`) — the stage count is what names the continuation, which is
+/// what a diagnostic reports as expected at the stop.
+_ScanStop :: struct(
+  at : usize,
+  stage : usize
+);
+derive(_ScanStop, Copy, Clone);
+/// Walk the module header's grammar over `chars` left to right, filling
+/// `out` with what it recognises. ONE walk, TWO readers: `parse` ignores
+/// everything from the stop on (it is total), and `validate` rejects a spec
+/// that stopped before its end — so the grammar the compiler checks a
+/// template's literal spec against and the grammar the formatter reads
+/// cannot drift apart.
+_scan_spec :: (fn(chars : &ArrayList(rune), out : &mut FormatSpec) -> _ScanStop)({
+  n := chars.len();
+  (mut(i) : usize) = usize(0);
+  (mut(stage) : usize) = usize(0);
+  // [[fill]align] — a fill character is only recognised when an alignment
+  // follows it, which is what lets `08` mean zero-pad rather than fill `0`.
+  if((i + usize(1)) < n, {
+    c1 := chars(i + usize(1));
+    if(_is_align_char(c1), {
+      out.fill = chars(i);
+      out.align = Option(Alignment).Some(_align_of(c1));
+      i = (i + usize(2));
+      stage = usize(1);
+    });
+  });
+  if(i < n, {
+    if(out.align.is_none(), {
+      c0 := chars(i);
+      if(_is_align_char(c0), {
+        out.align = Option(Alignment).Some(_align_of(c0));
+        i = (i + usize(1));
+        stage = usize(2);
+      });
+    });
+  });
+  // [+]
+  if(i < n, {
+    if(chars(i).char == u32(0x2B), {
+      out.plus = true;
+      i = (i + usize(1));
+      stage = usize(3);
+    });
+  });
+  // [#]
+  if(i < n, {
+    if(chars(i).char == u32(0x23), {
+      out.alt = true;
+      i = (i + usize(1));
+      stage = usize(4);
+    });
+  });
+  // [0] — zero padding, distinct from a width that merely starts with 0.
+  if(i < n, {
+    if(chars(i).char == u32(0x30), {
+      out.zero = true;
+      i = (i + usize(1));
+      stage = usize(5);
+    });
+  });
+  // [width]
+  (width_start : usize) = i;
+  while((i < n) && _is_digit(chars(i)), {
+    out.width = ((out.width * usize(10)) + usize(u32(chars(i).char - u32(0x30))));
+    i = (i + usize(1));
+  });
+  if(i > width_start, {
+    stage = usize(6);
+  });
+  // [.precision] — a dot only counts when at least one digit follows it, so
+  // a lone `.` stops the scan instead of reading as precision 0.
+  if((i < n) && (chars(i).char == u32(0x2E)), {
+    if(((i + usize(1)) < n) && _is_digit(chars(i + usize(1))), {
+      i = (i + usize(1));
+      (mut(p) : usize) = usize(0);
+      while((i < n) && _is_digit(chars(i)), {
+        p = ((p * usize(10)) + usize(u32(chars(i).char - u32(0x30))));
+        i = (i + usize(1));
+      });
+      out.precision = Option(usize).Some(p);
+      stage = usize(7);
+    });
+  });
+  // [kind] — one of the four radix selectors, never any other rune.
+  if(i < n, {
+    k := chars(i);
+    if(_is_kind_char(k), {
+      out.kind = k;
+      i = (i + usize(1));
+      stage = usize(8);
+    });
+  });
+  _ScanStop(at : i, stage : stage)
+});
+/// What may follow once `stage` stages of the grammar completed — the phrase
+/// a diagnostic reports as expected at the rune that stopped the scan.
+_expected_from_stage :: (fn(stage : usize) -> String)({
+  mut(parts) := ArrayList(String).new();
+  if(stage == usize(0), {
+    parts.push(String.from("a fill rune and its alignment (`<`, `>` or `^`), or a bare alignment"));
+  });
+  if(stage < usize(3), {
+    parts.push(String.from("`+`"));
+  });
+  if(stage < usize(4), {
+    parts.push(String.from("`#`"));
+  });
+  if(stage < usize(5), {
+    parts.push(String.from("`0`"));
+  });
+  if(stage < usize(6), {
+    parts.push(String.from("a width"));
+  });
+  if(stage < usize(7), {
+    parts.push(String.from("`.` followed by precision digits"));
+  });
+  if(stage < usize(8), {
+    parts.push(String.from("a kind (`x`, `X`, `b` or `o`)"));
+  });
+  parts.push(String.from("the end of the spec"));
+  mut(out) := String.new();
+  (mut(k) : usize) = usize(0);
+  while(k < parts.len(), k = (k + usize(1)), {
+    if((k + usize(1)) == parts.len(), {
+      // The last part ("the end of the spec") joins with "or" when anything
+      // precedes it, and stands alone when it is the whole phrase.
+      if(k > usize(0), {
+        out.push_str(" or ");
+      });
+    }, {
+      if(k > usize(0), {
+        out.push_str(", ");
+      });
+    });
+    p := match(
+      parts.get_cloned(k),
+      .Some(s) => s,
+      .None => String.new()
+    );
+    out.push_string(&p);
+  });
+  out
 });
 /// Write `text` into `out` under width/fill/alignment. Deliberately does NOT
 /// truncate: `precision` means decimal places for numbers and a truncation
@@ -167,89 +356,32 @@ impl(
   ),
   /// Parse a spec. TOTAL: anything unrecognised is ignored rather than
   /// rejected, so a malformed spec degrades to plain `to_string()` output
-  /// instead of failing at runtime.
+  /// instead of failing at runtime. The grammar it reads is `_scan_spec` —
+  /// the same walk `validate` rejects a bad literal spec with.
   parse : (fn(s : &str) -> Self)({
     (mut(out) : Self) = Self.empty();
-    mut(chars) := ArrayList(rune).new();
-    {
-      text := String.from(s);
-      mut(it) := text.chars();
-      while(true, {
-        match(
-          it.next(),
-          .None => {
-            break;
-          },
-          .Some(c) => {
-            chars.push(c);
-          }
-        );
-      });
-    };
-    n := chars.len();
-    (mut(i) : usize) = usize(0);
-    // [[fill]align] — a fill character is only recognised when an alignment
-    // follows it, which is what lets `08` mean zero-pad rather than fill `0`.
-    if((i + usize(1)) < n, {
-      c1 := chars(i + usize(1));
-      if(_is_align_char(c1), {
-        out.fill = chars(i);
-        out.align = Option(Alignment).Some(_align_of(c1));
-        i = (i + usize(2));
-      });
-    });
-    if(i < n, {
-      if(out.align.is_none(), {
-        c0 := chars(i);
-        if(_is_align_char(c0), {
-          out.align = Option(Alignment).Some(_align_of(c0));
-          i = (i + usize(1));
-        });
-      });
-    });
-    // [+]
-    if(i < n, {
-      if(chars(i).char == u32(0x2B), {
-        out.plus = true;
-        i = (i + usize(1));
-      });
-    });
-    // [#]
-    if(i < n, {
-      if(chars(i).char == u32(0x23), {
-        out.alt = true;
-        i = (i + usize(1));
-      });
-    });
-    // [0] — zero padding, distinct from a width that merely starts with 0.
-    if(i < n, {
-      if(chars(i).char == u32(0x30), {
-        out.zero = true;
-        i = (i + usize(1));
-      });
-    });
-    // [width]
-    while((i < n) && _is_digit(chars(i)), {
-      out.width = ((out.width * usize(10)) + usize(u32(chars(i).char - u32(0x30))));
-      i = (i + usize(1));
-    });
-    // [.precision]
-    if(i < n, {
-      if(chars(i).char == u32(0x2E), {
-        i = (i + usize(1));
-        (mut(p) : usize) = usize(0);
-        while((i < n) && _is_digit(chars(i)), {
-          p = ((p * usize(10)) + usize(u32(chars(i).char - u32(0x30))));
-          i = (i + usize(1));
-        });
-        out.precision = Option(usize).Some(p);
-      });
-    });
-    // [kind]
-    if(i < n, {
-      out.kind = chars(i);
-    });
+    text := String.from(s);
+    chars := _spec_runes(&text);
+    _scan_spec(&chars, &mut out);
     out
+  }),
+  /// The compile-time half of the grammar: `.None` when `s` is exactly one
+  /// instance of the module header's grammar, else the first rune that does
+  /// not fit and what the grammar expected there. The parser calls this on a
+  /// template's LITERAL spec (`` `${x:spec}` ``), where the spec was
+  /// written; a spec computed at run time goes to `parse` (through
+  /// `spec_begin`), which stays total.
+  validate : (fn(s : &String) -> Option(SpecInvalid))({
+    chars := _spec_runes(s);
+    (mut(sink) : Self) = Self.empty();
+    stop := _scan_spec(&chars, &mut sink);
+    cond(
+      (stop.at == chars.len()) => Option(SpecInvalid).None,
+      true =>
+        Option(SpecInvalid).Some(
+          SpecInvalid(at : stop.at, expected : _expected_from_stage(stop.stage))
+        )
+    )
   }),
   /// Whether this spec changes nothing a value writes: no width, sign,
   /// alternate form, zero fill, precision or radix. A `fmt` that reads the
@@ -320,3 +452,4 @@ impl(
   })
 );
 export(FormatSpec);
+export(SpecInvalid);

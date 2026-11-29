@@ -87,6 +87,7 @@ json :: import("std/encoding/json");
   E_BORROW_OF_NON_PLACE,
   E_SPEC_CONTEXT_CALL,
   E_GHOST_STATEMENT_FORM,
+  E_TEMPLATE_SPEC_INVALID,
   E_COMPTIME_ARGUMENT,
   E_COMPTIME_OVERFLOW,
   E_COMPTIME_DIVISION_BY_ZERO,
@@ -884,6 +885,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "{ ArrayList } :: import(\"std/collections/array-list\");\nmain :: (fn() -> unit)({\n  mut(xs) := ArrayList(i32).new();\n  xs.push(i32(1));\n  _n := xs.len();\n});\nexport(main);\n",
       "The push is code that runs, so it is written without `ghost(...)`.",
       "push 是会运行的代码，因此不加 `ghost(...)`。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_TEMPLATE_SPEC_INVALID,
+      "a template's format spec does not fit the spec grammar",
+      "模板的格式说明符不符合文法",
+      "A `${x:spec}` interpolation's spec is not one instance of the format spec grammar; the diagnostic names the first rune that does not fit.",
+      "`${x:spec}` 插值的说明符不是格式说明符文法的一个实例；诊断会指出第一个不符合的字符。",
+      "Through a template the spec is always a LITERAL, so the compiler checks it where it was written: `[[fill]align][+][#][0][width][.precision][kind]`, with `align` one of `<`, `>`, `^`, `kind` one of `x`, `X`, `b`, `o`, and a fill rune counting as a fill only when an alignment follows it (which is why `08` means zero-padding, not fill `0`). Anything else — a `d` or a second `x`, a `-`, a `.` with no digits — is rejected at the spec, naming the rune and what was expected there. A spec computed at run time is not checked: it goes through the formatter directly, `fr := f.spec_begin(spec); x.fmt(&mut f); f.spec_end(fr);`, and the parse stays total so a typo in a computed spec degrades instead of aborting. Fix the spec to what the grammar spells: `${n:#08x}` for alternate-form zero-padded hex, `${pi:>8.3}` for a right-aligned width with precision.",
+      "经由模板时说明符总是字面量，因此编译器在书写处检查它：`[[fill]align][+][#][0][width][.precision][kind]`，其中 `align` 是 `<`、`>`、`^` 之一，`kind` 是 `x`、`X`、`b`、`o` 之一，填充字符只有后面紧跟对齐符时才算填充（因此 `08` 表示零填充而不是填充字符 `0`）。其他任何写法 —— `d` 或第二个 `x`、`-`、没有数字的 `.` —— 都会在说明符处被拒绝，并指出该字符以及那里期望的内容。运行时计算的说明符不做检查：它直接经由格式化器，`fr := f.spec_begin(spec); x.fmt(&mut f); f.spec_end(fr);`，解析保持完全，因此计算出的说明符中的笔误会降级而不是中止。请把说明符改成文法允许的写法：`${n:#08x}` 是替代形式的零填充十六进制，`${pi:>8.3}` 是带精度的右对齐宽度。",
+      "{ println } :: import(\"std/fmt\");\nmain :: (fn() -> unit)({\n  n := i32(255);\n  println(`${n:8z}`);\n});\nexport(main);\n",
+      "{ println } :: import(\"std/fmt\");\nmain :: (fn() -> unit)({\n  n := i32(255);\n  println(`${n:#08x}`);\n});\nexport(main);\n",
+      "`z` fits nowhere in the grammar: after the width `8` only `.precision`, a kind or the end of the spec may follow.",
+      "`z` 在文法中没有位置：宽度 `8` 之后只能跟 `.precision`、kind 或说明符的结尾。"
     )
   );
   out.push(
