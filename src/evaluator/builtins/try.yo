@@ -178,18 +178,20 @@ _last_token_in :: (fn(e : &AstExpr, at : &Token) -> Token)({
   );
   best
 });
-/// A token `steps` characters past the end of `last`, carrying the text
-/// `value`. Not written by a person (`written` stays false).
-_token_after :: (fn(last : &Token, steps : u32, value : &String) -> Token)({
+/// A token at the end of `last` (its start plus its text's width), carrying
+/// the text `value`. It lies within the `try(...)` call `last` is the
+/// operand's last token of: at most at its closing parenthesis. Not written
+/// by a person (`written` stays false).
+_token_after :: (fn(last : &Token, value : &String) -> Token)({
   width := u32(last.*.*.value.*.len());
   Rc.new(
     TokenData(
       kind : last.*.*.kind,
       value : Rc.new(value.clone()),
       row : last.*.*.row,
-      column : (last.*.*.column + width + steps),
-      character : (last.*.*.character + width + steps),
-      byte_offset : (last.*.*.byte_offset + width + steps),
+      column : (last.*.*.column + width),
+      character : (last.*.*.character + width),
+      byte_offset : (last.*.*.byte_offset + width),
       module_path : Rc.clone(last.*.*.module_path),
       input : Rc.clone(last.*.*.input)
     )
@@ -316,7 +318,7 @@ evaluate_try :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext,
       hole := `__yo_try_operand_${ks}`;
       template := generate_expr_from_code(&`{ ${subject} := ${hole}; ${BF_TRY_MATCH}(${subject}) }`, exn);
       // Every synthesized node sits just past the operand's last token.
-      at := _token_after(&_last_token_in(&op, &tok), u32(0), &String.from("try"));
+      at := _token_after(&_last_token_in(&op, &tok), &String.from("try"));
       mut(ids) := HashMap(ExprId, ExprId).new();
       built := _place_template(&template, &at, &hole, &Option(AstExpr).Some(Rc.clone(op)), &mut ids);
       g_try_expansions.with_mut({ call_id, built : Rc.clone(built) }(m) => m.insert(call_id, built));
@@ -439,9 +441,11 @@ evaluate_try_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCo
     .Some(built) => built,
     .None => {
       template := generate_expr_from_code(&code, exn);
-      // After the subject's binding, in source order (`evaluate_try`'s note).
-      arg_tok := match(&subject_atom, .Some(sa) => ast_expr_token(sa), .None => Rc.clone(tok));
-      at := _token_after(&arg_tok, u32(1), &String.from("match"));
+      // At the subject's position, the end of the operand (`evaluate_try`'s
+      // note). Every node of one `try` shares it: a later position could
+      // pass the call's closing parenthesis and order the `return` after a
+      // move written in the next statement.
+      at := match(&subject_atom, .Some(sa) => ast_expr_token(sa), .None => Rc.clone(tok));
       mut(ids) := HashMap(ExprId, ExprId).new();
       placed := _place_template(&template, &at, &String.new(), &Option(AstExpr).None, &mut ids);
       // In a body with an `ensures`, the `return` checks it (E-0b).
