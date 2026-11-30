@@ -160,7 +160,7 @@ Needs the v0.2.81 seed.
 - S3b-`str` PR B: the value-`str` alias deleted, with the std and src sweep of value `str` spellings and the
   `unsized_legacy_spellings` arms (claim (L); the late v0.2.80 rider, moved here from v0.2.81).
 - The pieces that waited for the v0.2.81 seed: the derive `Deref` arms (VERDICTS-73 §4) and comptime-proj B.
-- The last seed-gated renames (`std/fmt/to_string.yo` → `to-string.yo` landed; the renames row 14 deferred for the drop
+- The last seed-gated renames (`std/fmt/to_string.yo` → `display.yo` landed; the renames row 14 deferred for the drop
   work remain).
 - IO-1c.
 
