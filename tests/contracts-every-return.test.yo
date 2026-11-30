@@ -7,8 +7,23 @@
 //! Here the same shapes keep their contracts and run, and `v01`–`v03` are
 //! rejected. F10 (a bare variant at a block tail under an `ensures`) is here
 //! too: the wrapper binds the body at the declared result type.
+pragma(Pragma.AllowMacroDef);
 { assert } :: import("std/assert");
 { ArrayList } :: import("std/collections");
+
+/// `if(c, { return(v); })` as a macro: the expansion's `return` leaves the
+/// function the macro is called in.
+_return_if :: (fn(quote(c) : Expr, quote(v) : Expr) -> unquote(Expr))(
+  quote(
+    if(unquote(c), {
+      return(unquote(v));
+    })
+  )
+);
+/// A handler literal that unwinds with `v`, as a macro.
+_unwinding_handler :: (fn(quote(v) : Expr) -> unquote(Expr))(
+  quote((code -> unwind(unquote(v))))
+);
 
 test("an early return that keeps the ensures passes its check (v11's shape)", {
   clamp_early :: (fn(x : i32, ensures(r <= i32(10))) -> (r : i32))({
@@ -184,4 +199,58 @@ test("a handler that unwinds out of a helper without an ensures is accepted", {
   clamp :: (fn(x : i32, ensures(r <= i32(10))) -> (r : i32))(clamp_raw(x));
   assert(clamp(i32(50)) == i32(10), "the helper's unwind, then the check");
   assert(clamp(i32(4)) == i32(4), "the plain path");
+});
+
+test("a return from a macro expansion is checked like one written in the body", {
+  clamp_m :: (fn(x : i32, ensures(r <= i32(10))) -> (r : i32))({
+    _return_if(x > i32(10), i32(10));
+    x
+  });
+  assert(clamp_m(i32(50)) == i32(10), "the expansion's return");
+  assert(clamp_m(i32(2)) == i32(2), "the tail");
+});
+
+test("E0932 for a block-bodied handler and an unwind under match", {
+  comptime_expect_error({
+    Raise :: (ctl(code : i32) -> i32);
+    leaf :: (fn(x : i32, h : Raise) -> i32)(cond((x > i32(10)) => h(x), true => x));
+    clamp :: (fn(x : i32, ensures(r <= i32(10))) -> (r : i32))({
+      (h : Raise) = (code -> {
+        c := (code + i32(1));
+        match(
+          c,
+          i32(0) => i32(0),
+          _ => unwind(c)
+        )
+      });
+      leaf(x, h)
+    });
+    _c := clamp(i32(50));
+  }, "installs a handler that unwinds out of it");
+});
+
+test("E0932 for a handler that comes from a macro expansion", {
+  comptime_expect_error({
+    Raise :: (ctl(code : i32) -> i32);
+    leaf :: (fn(x : i32, h : Raise) -> i32)(cond((x > i32(10)) => h(x), true => x));
+    clamp :: (fn(x : i32, ensures(r <= i32(10))) -> (r : i32))({
+      (h : Raise) = _unwinding_handler(i32(99));
+      leaf(x, h)
+    });
+    _c := clamp(i32(50));
+  }, "this macro's expansion installs a handler that unwinds out of it");
+});
+
+test("a handler two literals deep unwinds out of the inner function and is accepted", {
+  Raise :: (ctl(code : i32) -> i32);
+  leaf :: (fn(x : i32, h : Raise) -> i32)(cond((x > i32(10)) => h(x), true => x));
+  outer :: (fn(x : i32, ensures(r <= i32(10))) -> (r : i32))({
+    inner := (fn(y : i32) -> i32)({
+      (h : Raise) = (code -> unwind(i32(10)));
+      leaf(y, h)
+    });
+    inner(x)
+  });
+  assert(outer(i32(50)) == i32(10), "the inner function's unwind");
+  assert(outer(i32(3)) == i32(3), "the plain path");
 });
