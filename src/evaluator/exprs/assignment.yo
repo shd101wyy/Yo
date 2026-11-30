@@ -55,7 +55,8 @@ pragma(Pragma.AllowUnsafe);
   make_variable,
   variable_value_type,
   variable_slot_type,
-  variable_move_note
+  variable_move_note,
+  is_shared_reborrow_binding
 } :: import("../../env.yo");
 { Token } :: import("../../token.yo");
 { EvalContext, ExpectedTypeCtx, CaptureUsage, track_variable_usage, call_rerun_pending_def_evals, fn_ctx_returns_comptime } :: import("../context.yo");
@@ -193,7 +194,9 @@ pragma(Pragma.AllowUnsafe);
   reference_field_store_clear,
   reject_reference_field_value_store,
   lend_place_reference_type,
-  future_view_error
+  future_view_error,
+  shared_reborrow_binding_reason,
+  shared_reborrow_binding_help
 } :: import("../utils.yo");
 { parse_raw_int, debug_knob } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
@@ -598,11 +601,13 @@ _check_capture_borrow_write :: (fn(lhs : &AstExpr, tok : &Token, env : &Environm
             format_error_message_with_help(
               tok,
               cond(
+                is_shared_reborrow_binding(rv.*.id()) => `Cannot write through \`${rv.*.name}\`: ${shared_reborrow_binding_reason(&rv.*.name)}.`,
                 ref_payload_source(rv.*.id()).is_some() => `Cannot write through \`${rv.*.name}\`: it binds a \`&T\` payload, a read-only borrow of the place the reference names.`,
                 true => `Cannot write through \`${rv.*.name}\`: it is a \`&\` capture, a read-only borrow of the place the closure was given.`
               ),
               Option(String).Some(
                 cond(
+                  is_shared_reborrow_binding(rv.*.id()) => shared_reborrow_binding_help(),
                   ref_payload_source(rv.*.id()).is_some() => String.from("produce a `&mut T` payload to write the place, or write a local copy"),
                   true => `capture it \`${rv.*.name} : &mut ...\` to write the place (a non-escaping closure only), or write a local copy`
                 )
@@ -990,7 +995,10 @@ require_no_inout_write_through_borrow :: (
                 root_type : type_to_string(&arg_ty),
                 global : Option(Variable).None,
                 borrow_error : Option(String).Some(
-                  `Cannot pass \`${_place_source_text(&arg)}\` as ${target}: \`${bv.*.name}\` is ${what}, which borrows its value, and holds data (${type_to_string(&arg_ty)}) that its owner still holds. The callee writes it, and the write would land in the borrowed copy alone. To change it, ${_write_through_borrow_fix(&bv)}.`
+                  cond(
+                    is_shared_reborrow_binding(bv.*.id()) => `Cannot pass \`${_place_source_text(&arg)}\` as ${target}: ${shared_reborrow_binding_reason(&bv.*.name)}, and the callee writes it. To change it, ${shared_reborrow_binding_help()}.`,
+                    true => `Cannot pass \`${_place_source_text(&arg)}\` as ${target}: \`${bv.*.name}\` is ${what}, which borrows its value, and holds data (${type_to_string(&arg_ty)}) that its owner still holds. The callee writes it, and the write would land in the borrowed copy alone. To change it, ${_write_through_borrow_fix(&bv)}.`
+                  )
                 )
               )
             );
@@ -2707,8 +2715,16 @@ Bound type: ${type_to_string(&variable_value_type(&mcb_v))}`
           with_code(
             format_error_message_with_help(
               ast_expr_token(&lhs_resolved),
-              `Cannot assign to \`${variable_name}\`: \`${variable_name}\` is a \`&\` borrow, which is read-only.`,
-              Option(String).Some(`take \`${variable_name} : &mut T\` (or bind \`&mut\`) to write through it, or copy the value into a local and write the copy`)
+              cond(
+                is_shared_reborrow_binding(variable.*.id()) => `Cannot assign to \`${variable_name}\`: ${shared_reborrow_binding_reason(&variable_name)}.`,
+                true => `Cannot assign to \`${variable_name}\`: \`${variable_name}\` is a \`&\` borrow, which is read-only.`
+              ),
+              Option(String).Some(
+                cond(
+                  is_shared_reborrow_binding(variable.*.id()) => shared_reborrow_binding_help(),
+                  true => `take \`${variable_name} : &mut T\` (or bind \`&mut\`) to write through it, or copy the value into a local and write the copy`
+                )
+              )
             ),
             E_WRITE_THROUGH_BORROW
           ),

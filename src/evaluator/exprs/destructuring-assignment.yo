@@ -25,7 +25,7 @@ pragma(Pragma.AllowUnsafe);
   alloc_global_expr_id
 } :: import("../../expr.yo");
 { is_union_member_read_capable, union_member_read_error_message, reject_reserved_binder } :: import("../memory-safety.yo");
-{ Environment, Variable, add_variable_to_env, get_variables_from_env, variable_set_is_ref, variable_set_is_imm_borrow } :: import("../../env.yo");
+{ Environment, Variable, add_variable_to_env, get_variables_from_env, variable_set_is_ref, variable_set_is_imm_borrow, mark_shared_reborrow_binding } :: import("../../env.yo");
 { Token, TokenKind, TokenData } :: import("../../token.yo");
 { raise_flow_violation } :: import("../../types/flowability.yo");
 { EvalContext, record_module_member_read, sns_module_of } :: import("../context.yo");
@@ -710,6 +710,9 @@ handle_member_destructuring :: (
                       // A writable reference binding is the reassignable
                       // `is_ref` one (`r := &mut x`), as a `match` payload's.
                       added_var.*.set_is_reassignable(re_is_mut);
+                      if(!re_is_mut && t_slot_is_mut_ref(&rhs_field_type), {
+                        mark_shared_reborrow_binding(added_var.*.id());
+                      });
                     },
                     .None => ()
                   );

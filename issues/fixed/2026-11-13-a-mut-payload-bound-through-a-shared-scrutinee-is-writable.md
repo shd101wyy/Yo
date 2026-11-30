@@ -13,7 +13,7 @@ clone", which stays open here.
 
 ## Reproducers
 
-`issues/repros/2026-11-13-a-mut-payload-bound-through-a-shared-scrutinee-is-writable.yo` (negative, expects E0908):
+`tests/origins/unsound/match-shared-scrutinee-mut-payload-write.yo` (negative, expects E0908; filed under `issues/repros/`):
 
 ```yo
 { println } :: import("std/fmt");
@@ -43,7 +43,7 @@ $ yo compile repro.yo -o t && ./t
 OUT: 5
 ```
 
-`…-derive.yo` (negative, E0908) is `derive(E, Clone)` over `V(r : &mut Box(X))`. A write through the clone's payload
+`tests/origins/unsound/match-shared-scrutinee-mut-payload-derive-clone.yo` (negative, E0908) is `derive(E, Clone)` over `V(r : &mut Box(X))`. A write through the clone's payload
 is seen through the original, `OUT: 1`: two holders write one exclusive loan.
 
 The same write through a STRUCT's `&mut` field reached through `&` is E0908 already: `m.r.n = …` with `m : &M`.
