@@ -1124,9 +1124,9 @@ forced on the first lookup that would miss.
 
 ## Strings
 
-- `"hello"` is `str` (the builtin view of static bytes) at run time and `comptime_str` at compile time.
-  `comptime_str` does not convert to `str` in a return: use `str.from_raw_parts((*u8)("..."), usize(N))`.
-- **A `"..."` literal is never a `String`**: it widens to `str`, `*(u8)` and `*(char)` only, so passing one
+- `"hello"` is `&(str, static)` (a view of static bytes) at run time and `comptime_str` at compile time; a
+  `comptime_str` returned from a `-> &(str, static)` function becomes that view.
+- **A `"..."` literal is never a `String`**: it widens to `&str`, `*(u8)` and `*(char)` only, so passing one
   to a `String` parameter is E0601 (likewise `1.5` to an integer). Write `` `hello` `` (preferred) or
   `String.from("hello")`.
 - `(*u8)("literal")` is valid; only pointer-to-pointer and `comptime_str`-to-pointer casts exist
