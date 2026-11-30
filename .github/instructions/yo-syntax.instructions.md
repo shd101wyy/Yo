@@ -570,7 +570,7 @@ main :: (fn() -> unit)({
 ### `Copy` (decision 36)
 
 - `Copy :: trait(id := "Copy", where(Self <: Clone))` requires `Clone`. Integers, floats, `bool`, `char`, the
-  C number types, `unit`, `str` and `*(T)` are `Copy`; `Option(T)`/`Result(T, E)` under `where(T <: Copy)`.
+  C number types, `unit`, `&T` and `*(T)` are `Copy`; `Option(T)`/`Result(T, E)` under `where(T <: Copy)`.
 - Opt in with `derive(T, Copy, Clone)` (also for function-local types), or `impl(T, Copy())` beside a
   `Clone` impl. Generic: `derive(generic(T : Type), where(T <: Clone), Pair(T), Clone)` plus
   `derive(generic(T : Type), where(T <: Copy), Pair(T), Copy)`. `derive(T, Copy)` alone is an error naming
@@ -1124,9 +1124,9 @@ forced on the first lookup that would miss.
 
 ## Strings
 
-- `"hello"` is `str` (the builtin view of static bytes) at run time and `comptime_str` at compile time.
-  `comptime_str` does not convert to `str` in a return: use `str.from_raw_parts((*u8)("..."), usize(N))`.
-- **A `"..."` literal is never a `String`**: it widens to `str`, `*(u8)` and `*(char)` only, so passing one
+- `"hello"` is `&(str, static)` (a view of static bytes) at run time and `comptime_str` at compile time; a
+  `comptime_str` returned from a `-> &(str, static)` function becomes that view.
+- **A `"..."` literal is never a `String`**: it widens to `&str`, `*(u8)` and `*(char)` only, so passing one
   to a `String` parameter is E0601 (likewise `1.5` to an integer). Write `` `hello` `` (preferred) or
   `String.from("hello")`.
 - `(*u8)("literal")` is valid; only pointer-to-pointer and `comptime_str`-to-pointer casts exist

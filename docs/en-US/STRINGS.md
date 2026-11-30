@@ -411,7 +411,7 @@ greeting := `Hello, ${name}!, age: ${age}`;
 
 A template of two or more parts is one `Formatter`: each literal part is written with `write_str`, each interpolated part by its own `Display.fmt(self, f : &mut Formatter)`, and the template's value is the formatter's `finish()`. Every part writes its text straight into the one result, so a `String` part is never copied first. A one-part template (`${s}`) is `s.to_string()`, `Display`'s provided method, which runs `fmt` into a fresh formatter (`String` and `str` override it to copy their bytes).
 
-A type of your own becomes printable and interpolable by implementing `Display`. Its `fmt` writes into the formatter with `write_str` (a `str`), `write_rune`, `write` (any `Display` value) and `write_debug` (any `Debug` value):
+A type of your own becomes printable and interpolable by implementing `Display`. Its `fmt` writes into the formatter with `write_str` (a `&str`), `write_rune`, `write` (any `Display` value) and `write_debug` (any `Debug` value):
 
 ```yo
 { Display, Formatter } :: import("std/fmt");
