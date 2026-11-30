@@ -291,6 +291,36 @@ impl(
       )
     )
   }),
+  /// The string's bytes as a `&str` borrowed from the string — Rust's
+  /// `as_str`. Nothing is copied: the view names the string's buffer, so the
+  /// string cannot be changed, moved or dropped while the view is live.
+  /// `&s.*` is the same view (`String`'s `Deref`).
+  as_str : (fn(self : &Self) -> &str)(
+    &self._str_view(usize(0), self._bytes.len())
+  ),
+  // The bytes in `[start, end)` as a `&str` borrowed from the string, with
+  // `substring`'s boundary policy: an endpoint past `len()` clamps to it, a
+  // start past the end gives the empty view, and an endpoint inside a rune
+  // panics (the view would not be UTF-8).
+  _str_view : (fn(self : &Self, start : usize, end : usize) -> &str)({
+    total := self._bytes.len();
+    e := cond((end > total) => total, true => end);
+    st := cond((start > e) => e, true => start);
+    if(!self.is_char_boundary(st), {
+      __yo_panic("String range: start is not on a UTF-8 character boundary");
+    });
+    if(!self.is_char_boundary(e), {
+      __yo_panic("String range: end is not on a UTF-8 character boundary");
+    });
+    base := match(self._bytes.ptr(), .Some(p) => p, .None => "".ptr());
+    // SAFETY: `[st, e)` lies inside the string's initialized bytes (an empty
+    // string has no buffer and reads the empty literal's), and both ends are
+    // rune boundaries. The intrinsic types the view `static`; the result's
+    // origin is `self`'s (the elided origin of `-> &str`), so a caller
+    // cannot keep it past the string's borrow.
+    view := unsafe(__yo_str_from_raw_parts(base.add(st), e - st));
+    addr_of(view.*)
+  }),
   /// Decode the rune that STARTS at byte offset `index`.
   ///
   /// **BYTE basis** (`plans/archive/STD_API_AUDIT_D4_PLAN.md` D4 PR 3 — this took a
@@ -383,21 +413,6 @@ impl(
       .None => __yo_panic("String.byte_at: index out of bounds")
     )
   }),
-  /// Owned copy of the BYTES in `[r.start, r.end)` — `s(a..b)` lowers to this.
-  ///
-  /// Same contract as `substring`, including the boundary policy: an endpoint
-  /// inside a rune panics.
-  slice_copy : (fn(self : &Self, r : Range(usize)) -> Self)(
-    self.substring(r.start, r.end)
-  ),
-  /// Inclusive-range companion (`s(a..=b)`) — BYTE offsets, `r.end` included.
-  ///
-  /// Because `r.end` is the LAST byte kept, it must be the last byte of a
-  /// rune for `r.end + 1` to land on a boundary; otherwise this panics like
-  /// `substring`.
-  slice_copy_inclusive : (fn(self : &Self, r : RangeInclusive(usize)) -> Self)(
-    self.substring(r.start, r.end + usize(1))
-  ),
   /// Owned copy of the bytes in `[start, end)`.
   ///
   /// **BYTE basis** (`plans/archive/STD_API_AUDIT_D4_PLAN.md` D4 PR 3 — these were
@@ -1035,6 +1050,42 @@ impl(
       }
     )
   })
+);
+/// Defines `s.*`, the string's bytes as a `str`: `&s.*` lends them as a
+/// `&str` (the same view as `s.as_str()`), and `s.*.m()` calls a `str` method
+/// on them. The view borrows the string, so a write to it is rejected while
+/// the view is live (E0911).
+impl(
+  String,
+  Deref(
+    Target : str,
+    deref : (fn(self : &Self) -> &Self.Target)(&self.as_str())
+  )
+);
+/// A range of a `String` is the `str` place over those bytes (byte offsets):
+/// `&s(a .. b)` lends it as a `&str` borrowed from the string, and nothing is
+/// copied. `substring`'s boundary policy applies: an end past `len()` clamps
+/// to it, a start past the end gives the empty string, and an endpoint inside
+/// a rune panics. The owned copy is `s.substring(a, b)`.
+impl(
+  String,
+  Index(Range(usize))(
+    Output : str,
+    index : (fn(self : &Self, r : Range(usize)) -> &Self.Output)(
+      &self._str_view(r.start, r.end)
+    )
+  )
+);
+/// `&s(a ..= b)`: the `str` place over the bytes `a` through `b`, `b`
+/// included; `b` must be the last byte of a rune.
+impl(
+  String,
+  Index(RangeInclusive(usize))(
+    Output : str,
+    index : (fn(self : &Self, r : RangeInclusive(usize)) -> &Self.Output)(
+      &self._str_view(r.start, r.end + usize(1))
+    )
+  )
 );
 /// Add trait implementation — concatenate two strings with `+`.
 impl(
