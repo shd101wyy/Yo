@@ -39,6 +39,11 @@
   BK_BEGIN,
   BK_TUPLE,
   BK_FN,
+  BK_CTL,
+  BK_UNSAFE_FN,
+  BK_FN_TRAIT,
+  BK_FN_ONCE_TRAIT,
+  BK_FN_MUT_TRAIT,
   BF_COMPTIME_ASSERT,
   BF_PANIC,
   BF_RUNTIME,
@@ -47,6 +52,12 @@
   BK_RETURN,
   BK_BREAK,
   BK_ASSIGN,
+  BK_COLON,
+  BK_MATCH,
+  BK_QUOTE,
+  BF_UNWIND,
+  ast_expr_is_atom_of,
+  is_function_boundary_arrow,
   BF_ADDRESS_OF,
   BK_BORROW_MUT,
   alloc_global_expr_id,
@@ -81,7 +92,7 @@
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
 { format_error_message, format_eval_failure, with_code } :: import("../../error.yo");
-{ E_SPEC_CONTEXT_CALL, E_GHOST_STATEMENT_FORM, E_GHOST_FN_FORM } :: import("../../diagnostics.yo");
+{ E_SPEC_CONTEXT_CALL, E_GHOST_STATEMENT_FORM, E_GHOST_FN_FORM, E_ENSURES_ON_UNWINDING_INSTALLER } :: import("../../diagnostics.yo");
 { display_module_path, canonical_module_path, debug_knob } :: import("../../utils.yo");
 { Exception } :: import("std/error");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
@@ -1620,19 +1631,14 @@ evaluate_old :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext,
 // Lowering shape (all four combinations):
 //   no contracts     -> <body> (unchanged)
 //   requires only    -> { assert(R1); ...; <body> }
-//   ensures only     -> { <ret> := (<body>); assert(E1); ...; <ret> }
-//   both             -> { assert(R1); ...; <ret> := (<body>); assert(E1); ...; <ret> }
+//   ensures only     -> { (<ret> : T) = (<body'>); assert(E1); ...; <ret> }
+//   both             -> { assert(R1); ...; (<ret> : T) = (<body'>); assert(E1); ...; <ret> }
 //
-// `<ret>` is the signature's labeled return `-> (name : T)` when present
-// (Phase V1, decision D3), else the unspeakable internal name below.
+// `<ret>` is an unspeakable `__yo_contract_ret_K`, one per exit, and the
+// predicates name it where they name the signature's labeled return
+// `-> (name : T)` (Phase V1, decision D3). `<body'>` is the body with every
+// `return(v)` checked the same way (ERRORS_AS_VALUES E-0b, `_checked_exit`).
 // ---------------------------------------------------------------------------
-/// The internal name the wrapper threads the return value under when the
-/// return is UNLABELED — deliberately unspeakable so predicates cannot
-/// reference it. Phase V1 (decision D3,
-/// plans/backlog/FORMAL_VERIFICATION.md) removed the Phase-0 magic `result`
-/// identifier: a post-condition names the return value through the labeled
-/// return. Replaces `RESULT_IDENTIFIER`.
-__YO_CONTRACT_RESULT :: "__yo_contract_result";
 /// Phase V1: record the node ids of every identifier atom inside a spliced
 /// `ensures(...)` predicate of an UNLABELED-return function, so the ordinary
 /// `Variable "x" not found.` error at identifier resolution can append the
@@ -3202,6 +3208,62 @@ _implies_assert :: (fn(a : &AstExpr, b : &AstExpr, tok : &Token) -> AstExpr)({
     )
   )
 });
+/// The `verify+` strip pass over the `ensures` asserts a checked
+/// `return({ (v : T) = e; assert(E1); ...; v })` carries (E-0b): `proved[i]`
+/// is the verdict of the block's i-th assert. Does not cross a nested
+/// function or closure literal. Returns the number stripped.
+_strip_return_site_asserts :: (fn(e : &AstExpr, proved : &ArrayList(bool)) -> usize)(
+  match(
+    e,
+    Rc(.Atom(_, _)) => usize(0),
+    Rc(.FnCall(_, sr_f, Rc(sr_args), _, _)) => {
+      if(_is_function_literal(e), {
+        return(usize(0));
+      });
+      (stripped : usize) = recur(&sr_f.*, proved);
+      is_checked_return := (ast_expr_is_fn_call_of(e, BK_RETURN, Option(usize).Some(usize(1))) && match(sr_args.get_cloned(usize(0)), .Some(rb) => ast_expr_is_fn_call_of(&rb, BK_BEGIN, Option(usize).None), .None => false));
+      if(is_checked_return, {
+        block_args := match(sr_args.get_cloned(usize(0)), .Some(Rc(.FnCall(_, _, Rc(ba), _, _))) => ba.clone(), _ => ArrayList(AstExpr).new());
+        (ens_idx : usize) = usize(0);
+        (bi : usize) = usize(0);
+        while(bi < block_args.len(), {
+          st := Rc.clone(block_args(bi));
+          if(_is_contract_assert_call(&st, String.from("ensures failed:")), {
+            proved_here := match(proved.get(ens_idx), .Some(p) => p, .None => false);
+            ens_idx = (ens_idx + usize(1));
+            if(proved_here && !is_stripped_statement(ast_expr_id(&st)), {
+              note_stripped_statement(ast_expr_id(&st));
+              stripped = (stripped + usize(1));
+            });
+          }, {
+            stripped = (stripped + recur(&st, proved));
+          });
+          bi = (bi + usize(1));
+        });
+        return(stripped);
+      });
+      in_branch := (ast_expr_is_fn_call_of(e, BK_COND, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_MATCH, Option(usize).None));
+      (k : usize) = usize(0);
+      while(k < sr_args.len(), {
+        a := Rc.clone(sr_args(k));
+        if(in_branch && ast_expr_is_fn_call_of(&a, "=>", Option(usize).Some(usize(2))), {
+          // An arm is a branch of this body, not a literal.
+          arm_items := match(&a, Rc(.FnCall(_, _, Rc(aa), _, _)) => aa.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+          (j : usize) = usize(0);
+          while(j < arm_items.len(), {
+            arm_item := Rc.clone(arm_items(j));
+            stripped = (stripped + recur(&arm_item, proved));
+            j = (j + usize(1));
+          });
+        }, {
+          stripped = (stripped + recur(&a, proved));
+        });
+        k = (k + usize(1));
+      });
+      stripped
+    }
+  )
+);
 /// The `verify+` strip pass (plan task 6): leave out of the emitted code
 /// the spliced `ensures failed` asserts of a wrapped function body whose
 /// corresponding obligation PROVED (the runtime check is dead weight —
@@ -3245,6 +3307,10 @@ strip_proved_ensures_asserts :: (
                     note_stripped_statement(ast_expr_id(&arg));
                     stripped = (stripped + usize(1));
                   });
+                }, {
+                  // The same asserts at each `return(...)` (E-0b), in the
+                  // same order.
+                  stripped = (stripped + _strip_return_site_asserts(&arg, proved));
                 });
               },
               .None => ()
@@ -3506,12 +3572,443 @@ requires_enforced_flags :: (fn(reqs : &ArrayList(AstExpr), in_ghost_fn : bool, t
   });
   out
 });
+// ---------------------------------------------------------------------------
+// ERRORS_AS_VALUES E-0b: a contracted body leaves through its tail value and
+// through every `return(...)` that belongs to it, and each exit owes the
+// `ensures`. The tail is checked by the wrapper's binding; each `return(v)`
+// becomes `return({ (__yo_contract_ret_K : T) = v; assert(E1); ...; __yo_contract_ret_K })`.
+// ---------------------------------------------------------------------------
+/// A function or closure literal, whose `return`s and `unwind`s are its own:
+/// `x => e`, `x -> e` (`is_function_boundary_arrow`), and an applied literal
+/// `(fn(...) -> R)(body)`, whose callee is the infix `->` over the head
+/// `fn(...)` (also `ctl`, `unsafe_fn`, `Fn`, `FnMut`, `FnOnce`).
+_is_function_literal :: (fn(e : &AstExpr) -> bool)(
+  is_function_boundary_arrow(e) || match(
+    e,
+    Rc(.FnCall(_, lit_f, _, _, _)) => (
+      ast_expr_is_fn_call_of(&lit_f.*, "->", Option(usize).Some(usize(2))) && match(
+        &lit_f.*,
+        Rc(.FnCall(_, _, Rc(lit_fa), _, _)) => match(
+          lit_fa.get_cloned(usize(0)),
+          .Some(Rc(.FnCall(_, Rc(.Atom(_, lit_ht)), _, _, _))) => {
+            hv := lit_ht.*.value.*.clone();
+            (hv == BK_FN) || (hv == BK_CTL) || (hv == BK_UNSAFE_FN) || (hv == BK_FN_TRAIT) || (hv == BK_FN_ONCE_TRAIT) || (hv == BK_FN_MUT_TRAIT)
+          },
+          _ => false
+        ),
+        Rc(.Atom(_, _)) => false
+      )
+    ),
+    Rc(.Atom(_, _)) => false
+  )
+);
+/// What one `return(...)` of a contracted body checks.
+_ReturnEnsures :: struct(
+  /// The spliced predicates after the `old(...)` hoist; each return site
+  /// checks a fresh-id copy.
+  preds : ArrayList(AstExpr),
+  /// The predicates as written, for the assert messages.
+  written : ArrayList(AstExpr),
+  return_label : Option(String),
+  /// The declared result type: the returned value is bound at it, so it is
+  /// inferred against the result as `return(v)` infers it. `.None`: an
+  /// untyped binding (a compile-time function, a reference result).
+  result_type : Option(AstExpr),
+  is_comptime_fn : bool,
+  returns_unit : bool,
+  bind_op : String
+);
+derive(_ReturnEnsures, Clone);
+/// A call in the body of a function with an `ensures`, recorded so that a
+/// macro expanded there is held to the same rules as the body
+/// (`check_contracted_macro_expansion`): `depth` is the call's
+/// function-literal depth in the body, and `returns` what a `return(...)` of
+/// the expansion checks (only at depth 0, only when the `ensures` is asserted
+/// at run time).
+_ContractedSite :: struct(
+  depth : usize,
+  returns : Option(_ReturnEnsures)
+);
+derive(_ContractedSite, Clone);
+/// The recorded calls. A call written in the body is keyed by its token,
+/// which a generic body's per-specialization fresh-id clone keeps; a call
+/// inside a macro expansion by its node id, because the expansion's tokens
+/// are the macro definition's, shared by every expansion of it.
+(g_contracted_call_sites : RefCell(HashMap(String, _ContractedSite))) = RefCell(HashMap(String, _ContractedSite)).new(HashMap(String, _ContractedSite).new());
+_site_key :: (fn(e : &AstExpr, by_id : bool) -> String)(
+  if(by_id, `id:${ast_expr_id(e).to_string()}`, {
+    t := ast_expr_token(e);
+    `tok:${t.*.module_path.*}:${t.*.byte_offset.to_string()}:${t.*.row.to_string()}:${t.*.column.to_string()}`
+  })
+);
+_record_contracted_site :: (fn(e : &AstExpr, by_id : bool, depth : usize, returns : Option(_ReturnEnsures)) -> unit)({
+  key := _site_key(e, by_id);
+  site := _ContractedSite(depth : depth, returns : returns);
+  g_contracted_call_sites.with_mut({ key, site }(m) => m.insert(key.clone(), site.clone()));
+  ();
+});
+_contracted_site_of :: (fn(call : &AstExpr) -> Option(_ContractedSite))({
+  id_key := _site_key(call, true);
+  match(
+    g_contracted_call_sites.with({ id_key : &id_key }(m) => m.get_cloned(id_key.clone())),
+    .Some(site) => Option(_ContractedSite).Some(site),
+    .None => {
+      tok_key := _site_key(call, false);
+      g_contracted_call_sites.with({ tok_key : &tok_key }(m) => m.get_cloned(tok_key.clone()))
+    }
+  )
+});
+/// Monotonic counter for the per-`return` value names, unique within one
+/// wrapped body like the `old(...)` snapshot names.
+(mut(g_contract_ret_counter) : usize) = usize(0);
+/// The binding the wrapper threads a returned value under: `(name : T) = v`
+/// when the result type is known, so `v` is inferred against it (a bare
+/// variant at a block's tail, `.Ok(x)`, needs it), else `name := v`
+/// (`name :: v` in a compile-time function).
+_build_result_binding :: (
+  fn(name : &String, result_type : &Option(AstExpr), value : &AstExpr, src_tok : &Token, op : &String) -> AstExpr
+)(
+  match(
+    result_type,
+    .Some(t) => {
+      lhs := Rc.new(
+        AstExprNode.FnCall(
+          alloc_global_expr_id(),
+          _synth_atom(String.from(BK_COLON), TokenKind.Identifier, src_tok.clone()),
+          Rc.new(single2(_synth_atom(name, TokenKind.Identifier, src_tok.clone()), clone_expr_fresh_ids(Rc.clone(t)))),
+          true,
+          src_tok.clone()
+        )
+      );
+      Rc.new(
+        AstExprNode.FnCall(
+          alloc_global_expr_id(),
+          _synth_atom(String.from(BK_ASSIGN), TokenKind.Identifier, src_tok.clone()),
+          Rc.new(single2(&lhs, value)),
+          true,
+          src_tok.clone()
+        )
+      )
+    },
+    .None => _build_binding(name, value, src_tok, op)
+  )
+);
+/// `e` with every reference to the return label `label` renamed to `to`: a
+/// return site binds its value under its own name, because the body may bind
+/// the label's name itself. A member name (`x.label`) is not a reference.
+_rename_result_label :: (fn(e : &AstExpr, label : &String, to : &String) -> AstExpr)(
+  match(
+    e,
+    Rc(.Atom(_, tok)) => cond(
+      ((tok.*.*.kind == TokenKind.Identifier) && (tok.*.*.value.* == label.*)) => _synth_atom(to, TokenKind.Identifier, tok.clone()),
+      true => Rc.clone(e.*)
+    ),
+    Rc(.FnCall(rl_id, rl_f, Rc(rl_args), rl_infix, rl_tok)) => {
+      is_member := ast_expr_is_fn_call_of(e, ".", Option(usize).Some(usize(2)));
+      new_args := ArrayList(AstExpr).new();
+      (k : usize) = usize(0);
+      while(k < rl_args.len(), {
+        a := Rc.clone(rl_args(k));
+        new_args.push(if(is_member && (k == usize(1)), a, recur(&a, label, to)));
+        k = (k + usize(1));
+      });
+      Rc.new(AstExprNode.FnCall(rl_id.*, recur(&rl_f.*, label, to), Rc.new(new_args), rl_infix.*, Rc.clone(rl_tok.*)))
+    }
+  )
+);
+/// The statements of one checked exit with the value `value` (`.None`: a
+/// `unit` exit with no value): `(__yo_contract_ret_K : T) = value`, the
+/// `ensures` asserts with the return label renamed to `__yo_contract_ret_K`,
+/// then `__yo_contract_ret_K`. A `unit` exit runs `value`, the asserts, then
+/// `()`. Each exit binds its own name, because the body may bind the label's
+/// name itself and a typed binding is declared before its value runs.
+_checked_exit :: (fn(value : Option(AstExpr), tok : &Token, s : &_ReturnEnsures) -> ArrayList(AstExpr))({
+  n := g_contract_ret_counter;
+  g_contract_ret_counter = (n + usize(1));
+  value_name := `__yo_contract_ret_${n.to_string()}`;
+  stmts := ArrayList(AstExpr).new();
+  match(
+    value,
+    .Some(a) => {
+      if(s.returns_unit, {
+        stmts.push(a);
+      }, {
+        stmts.push(_build_result_binding(&value_name, &s.result_type, &a, tok.clone(), &s.bind_op));
+      });
+    },
+    .None => ()
+  );
+  (i : usize) = usize(0);
+  while(i < s.preds.len(), {
+    fresh := clone_expr_fresh_ids(Rc.clone(s.preds(i)));
+    pred := match(
+      &s.return_label,
+      .Some(label) => if(s.returns_unit, fresh, _rename_result_label(&fresh, label.clone(), &value_name)),
+      .None => fresh
+    );
+    _note_spliced_clause_calls(&pred);
+    if(s.return_label.is_none(), {
+      // An unbound name in an unlabeled function's predicate gets the
+      // label-the-return hint.
+      _note_unlabeled_ensures_atoms(&pred);
+    });
+    // The message shows the predicate as written (`old(...)` included).
+    stmts.push(_build_assert_call(&pred, &s.written(i), String.from("ensures failed"), s.is_comptime_fn));
+    i = (i + usize(1));
+  });
+  if(s.returns_unit, {
+    stmts.push(
+      Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), _synth_atom(String.from(BK_TUPLE), TokenKind.Identifier, tok.clone()), Rc.new(ArrayList(AstExpr).new()), false, tok.clone()))
+    );
+  }, {
+    stmts.push(_synth_atom(&value_name, TokenKind.Identifier, tok.clone()));
+  });
+  stmts
+});
+/// The checked form of one `return` (`ret`, the atom or the call) whose
+/// argument, already rewritten, is `arg`: `return({ <_checked_exit> })`. The
+/// new call keeps `ret`'s node id and the argument keeps its own, so a walk
+/// of the unwrapped body (the verifier's) reads the ExprInfo the evaluation
+/// of the checked body stamps.
+_checked_return :: (fn(ret : &AstExpr, arg : Option(AstExpr), s : &_ReturnEnsures) -> AstExpr)({
+  tok := ast_expr_token(ret);
+  if(!s.returns_unit && arg.is_none(), {
+    // A bare `return` in a function with a value: the evaluator rejects it
+    // as written.
+    return(Rc.clone(ret.*));
+  });
+  block := Rc.new(
+    AstExprNode.FnCall(
+      alloc_global_expr_id(),
+      _synth_atom(String.from(BK_BEGIN), TokenKind.Identifier, tok.clone()),
+      Rc.new(_checked_exit(arg, tok.clone(), s)),
+      false,
+      tok.clone()
+    )
+  );
+  head := match(
+    ret,
+    Rc(.FnCall(_, rh, _, _, _)) => Rc.clone(rh.*),
+    Rc(.Atom(_, _)) => Rc.clone(ret.*)
+  );
+  Rc.new(AstExprNode.FnCall(ast_expr_id(ret), head, Rc.new(single1(&block)), false, tok.clone()))
+});
+/// `e` with every `return(...)` that leaves the contracted function checked
+/// (`_checked_return`); `.None` when `e` has none. A nested function or
+/// closure literal (an `io.async` body included) has its own returns, and a
+/// `quote(...)` is data; a `cond`/`match` arm is a branch of this body.
+/// Rebuilt nodes keep their ids.
+_check_returns_in :: (fn(e : &AstExpr, s : &_ReturnEnsures, by_id : bool) -> Option(AstExpr))(
+  cond(
+    ast_expr_is_atom_of(e, BK_RETURN) => Option(AstExpr).Some(_checked_return(e, Option(AstExpr).None, s)),
+    ast_expr_is_fn_call_of(e, BK_RETURN, Option(usize).None) => {
+      arg := match(
+        e,
+        Rc(.FnCall(_, _, Rc(ra), _, _)) => ra.get_cloned(usize(0)),
+        Rc(.Atom(_, _)) => Option(AstExpr).None
+      );
+      checked_arg := match(
+        arg,
+        .Some(a) => Option(AstExpr).Some(match(recur(&a, s, by_id), .Some(ra2) => ra2, .None => a)),
+        .None => Option(AstExpr).None
+      );
+      Option(AstExpr).Some(_checked_return(e, checked_arg, s))
+    },
+    _is_function_literal(e) => Option(AstExpr).None,
+    ast_expr_is_fn_call_of(e, BK_QUOTE, Option(usize).None) => Option(AstExpr).None,
+    true => match(
+      e,
+      Rc(.FnCall(cr_id, cr_f, Rc(cr_args), cr_infix, cr_tok)) => {
+        // A macro expanded here returns from this function too.
+        _record_contracted_site(e, by_id, usize(0), Option(_ReturnEnsures).Some(s.clone()));
+        in_branch := (ast_expr_is_fn_call_of(e, BK_COND, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_MATCH, Option(usize).None));
+        (changed : bool) = false;
+        new_f := match(
+          recur(&cr_f.*, s, by_id),
+          .Some(nf) => {
+            changed = true;
+            nf
+          },
+          .None => Rc.clone(cr_f.*)
+        );
+        new_args := ArrayList(AstExpr).new();
+        (k : usize) = usize(0);
+        while(k < cr_args.len(), {
+          a := Rc.clone(cr_args(k));
+          if(in_branch && ast_expr_is_fn_call_of(&a, "=>", Option(usize).Some(usize(2))), {
+            // An arm: its condition or pattern, then its body.
+            (arm_changed : bool) = false;
+            arm_parts := ArrayList(AstExpr).new();
+            arm_items := match(&a, Rc(.FnCall(_, _, Rc(aa), _, _)) => aa.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+            (j : usize) = usize(0);
+            while(j < arm_items.len(), {
+              part := Rc.clone(arm_items(j));
+              match(
+                recur(&part, s, by_id),
+                .Some(np) => {
+                  arm_changed = true;
+                  arm_parts.push(np);
+                },
+                .None => {
+                  arm_parts.push(part);
+                }
+              );
+              j = (j + usize(1));
+            });
+            if(arm_changed, {
+              changed = true;
+              new_args.push(
+                match(
+                  &a,
+                  Rc(.FnCall(am_id, am_f, _, am_infix, am_tok)) => Rc.new(AstExprNode.FnCall(am_id.*, Rc.clone(am_f.*), Rc.new(arm_parts), am_infix.*, Rc.clone(am_tok.*))),
+                  Rc(.Atom(_, _)) => Rc.clone(a)
+                )
+              );
+            }, {
+              new_args.push(a);
+            });
+          }, {
+            match(
+              recur(&a, s, by_id),
+              .Some(na) => {
+                changed = true;
+                new_args.push(na);
+              },
+              .None => {
+                new_args.push(a);
+              }
+            );
+          });
+          k = (k + usize(1));
+        });
+        if(changed, Option(AstExpr).Some(Rc.new(AstExprNode.FnCall(cr_id.*, new_f, Rc.new(new_args), cr_infix.*, Rc.clone(cr_tok.*)))), Option(AstExpr).None)
+      },
+      Rc(.Atom(_, _)) => Option(AstExpr).None
+    )
+  )
+);
+/// The first `unwind(...)` in `e` that may leave the function whose body is
+/// at function-literal depth 0, with `depth` the literal depth of `e`.
+/// `unwind` exits the function enclosing the innermost closure or function
+/// literal around it (`UNWIND_WITHOUT_ENCLOSING_FN`): one literal deep it
+/// leaves this function, which is what a handler installed here does. Depth 0
+/// counts too, an over-approximation: the walk is lexical and every miss is a
+/// skipped `ensures`. A `cond`/`match` arm is not a literal, and a
+/// `quote(...)` is data. Each call it passes at depth 0 or 1 is recorded
+/// (`_record_contracted_site`) for a macro expanded there.
+_unwind_leaving_body :: (fn(e : &AstExpr, depth : usize, by_id : bool) -> Option(AstExpr))(
+  match(
+    e,
+    Rc(.Atom(_, _)) => Option(AstExpr).None,
+    Rc(.FnCall(_, uw_f, Rc(uw_args), _, _)) => {
+      if(ast_expr_is_fn_call_of(e, BF_UNWIND, Option(usize).None), {
+        return(Option(AstExpr).Some(Rc.clone(e.*)));
+      });
+      if(ast_expr_is_fn_call_of(e, BK_QUOTE, Option(usize).None), {
+        return(Option(AstExpr).None);
+      });
+      // A literal: its body is one level deeper. Past depth 1 an `unwind`
+      // leaves an inner literal, never this function.
+      is_literal := _is_function_literal(e);
+      inner := if(is_literal, depth + usize(1), depth);
+      if(inner > usize(1), {
+        return(Option(AstExpr).None);
+      });
+      if(!is_literal, {
+        _record_contracted_site(e, by_id, depth, Option(_ReturnEnsures).None);
+        // The callee of `(fn(...) -> T)(body)` is the literal's signature.
+        match(
+          recur(&uw_f.*, depth, by_id),
+          .Some(found) => return(Option(AstExpr).Some(found)),
+          .None => ()
+        );
+      });
+      in_branch := (ast_expr_is_fn_call_of(e, BK_COND, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_MATCH, Option(usize).None));
+      (k : usize) = usize(0);
+      while(k < uw_args.len(), {
+        a := Rc.clone(uw_args(k));
+        found_in := if(in_branch && ast_expr_is_fn_call_of(&a, "=>", Option(usize).Some(usize(2))), {
+          arm_items := match(&a, Rc(.FnCall(_, _, Rc(aa), _, _)) => aa.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
+          (arm_found : Option(AstExpr)) = Option(AstExpr).None;
+          (j : usize) = usize(0);
+          while((j < arm_items.len()) && arm_found.is_none(), {
+            arm_item := Rc.clone(arm_items(j));
+            arm_found = recur(&arm_item, depth, by_id);
+            j = (j + usize(1));
+          });
+          arm_found
+        }, recur(&a, inner, by_id));
+        if(found_in.is_some(), {
+          return(found_in);
+        });
+        k = (k + usize(1));
+      });
+      Option(AstExpr).None
+    }
+  )
+);
+_throw_ensures_on_unwinding_installer :: (fn(at : &Token, through_macro : bool, exn : Exception) -> unit)({
+  what := if(through_macro, String.from("This function has an `ensures(...)`, and this macro's expansion installs a handler that unwinds out of it"), String.from("This function has an `ensures(...)` and installs a handler that unwinds out of it"));
+  exn.throw(
+    dyn(
+      Box.new(
+        with_code(
+          format_error_message(
+            at,
+            `${what}: \`unwind(...)\` makes its argument the function's result without checking the postcondition. Move the handler and the calls that use it into a helper function without an \`ensures\`, and call the helper from this one: the \`ensures\` is then checked on the value the helper returns.`
+          ),
+          E_ENSURES_ON_UNWINDING_INSTALLER
+        )
+      )
+    )
+  );
+});
+/// ERRORS_AS_VALUES E-0b: a function with an `ensures(...)` may not install
+/// a handler that unwinds out of it (E0932). `unwind(v)` makes `v` the
+/// function's result without the postcondition's check, at run time and in
+/// the verifier alike, so the contract would be a claim nothing upholds.
+/// Any `ensures`, in every mode.
+reject_ensures_on_unwinding_installer :: (fn(body : &AstExpr, ensures_exprs : &ArrayList(AstExpr), exn : Exception) -> unit)({
+  if(ensures_exprs.len() == usize(0), {
+    return(());
+  });
+  match(
+    _unwind_leaving_body(body, usize(0), false),
+    .Some(uw) => {
+      _throw_ensures_on_unwinding_installer(ast_expr_token(&uw), false, exn);
+    },
+    .None => ()
+  );
+});
+/// A macro expanded in the body of a function with an `ensures` is held to
+/// the body's rules (E-0b): an `unwind` its expansion puts one literal deep is
+/// E0932 at the call, and each `return(...)` of the expansion that leaves the
+/// function checks the `ensures`. `expansion` is returned rewritten.
+check_contracted_macro_expansion :: (fn(call : &AstExpr, expansion : AstExpr, exn : Exception) -> AstExpr)(
+  match(
+    _contracted_site_of(call),
+    .None => expansion,
+    .Some(site) => {
+      if(_unwind_leaving_body(&expansion, site.depth, true).is_some(), {
+        _throw_ensures_on_unwinding_installer(ast_expr_token(call), true, exn);
+      });
+      match(
+        &site.returns,
+        .Some(spec) => if(site.depth == usize(0), match(_check_returns_in(&expansion, spec.clone(), true), .Some(checked) => checked, .None => expansion), expansion),
+        .None => expansion
+      )
+    }
+  )
+);
 wrap_function_body_with_contracts :: (
   fn(
     body : &AstExpr,
     requires_exprs : &ArrayList(AstExpr),
     ensures_exprs : &ArrayList(AstExpr),
     return_label : &Option(String),
+    /// The declared result type (`T` of `-> T` or `-> (r : T)`): the body and
+    /// every returned value are bound at it. `.None` for a reference result.
+    result_type : &Option(AstExpr),
     is_comptime_fn : bool,
     returns_unit : bool,
     /// The literal is a `ghost_fn`'s: it never runs, so no mode splices
@@ -3595,13 +4092,6 @@ wrap_function_body_with_contracts :: (
     return(Rc.clone(body.*));
   });
   bind_op := cond(is_comptime_fn => String.from("::"), true => String.from(":="));
-  // Phase V1 (decision D3): the binding the wrapper threads the return value
-  // under — the user's label when present, else the unspeakable internal name.
-  ret_name := match(
-    return_label,
-    .Some(label) => label.clone(),
-    .None => String.from(__YO_CONTRACT_RESULT)
-  );
   // requires asserts. `clone_expr_fresh_ids` gives each spliced predicate its
   // own node ids: ExprInfo is keyed by node id (expr.yo:307-313), so
   // reusing the signature's nodes would alias table entries across
@@ -3668,32 +4158,17 @@ wrap_function_body_with_contracts :: (
   });
   // Ensures present: hoist `old(...)` snapshots, then build the wrapped body.
   snapshots := ArrayList(AstExpr).new();
-  ensures_asserts := ArrayList(AstExpr).new();
+  // Each exit checks a fresh-id copy of the hoisted predicates
+  // (`_checked_exit`); the messages show them as written.
+  hoisted_preds := ArrayList(AstExpr).new();
+  written_preds := ArrayList(AstExpr).new();
   (ei : usize) = usize(0);
   while(ei < splice_ensures.len(), {
     match(
       splice_ensures.get_cloned(ei),
       .Some(p) => {
-        // The hoist rebuilds the predicate's nodes, so its calls are recorded
-        // on the result (and the `old(...)` snapshots after the loop).
-        rewritten := _hoist_old_in(clone_expr_fresh_ids(p.clone()), &mut snapshots, bind_op.clone());
-        _note_spliced_clause_calls(&rewritten);
-        if(return_label.is_none(), {
-          // Phase V1: unlabeled return — register the spliced predicate's
-          // atom ids so an unbound-name failure can carry the
-          // label-the-return hint. (Unit returns never reach here with a
-          // label reference; that case is rejected at signature evaluation.)
-          _note_unlabeled_ensures_atoms(&rewritten);
-        });
-        // label_pred is the ORIGINAL predicate (still shows `old(...)`).
-        ensures_asserts.push(
-          _build_assert_call(
-            &rewritten,
-            &p,
-            String.from("ensures failed"),
-            is_comptime_fn
-          )
-        );
+        hoisted_preds.push(_hoist_old_in(clone_expr_fresh_ids(p.clone()), &mut snapshots, bind_op.clone()));
+        written_preds.push(p.clone());
       },
       .None => ()
     );
@@ -3733,36 +4208,27 @@ wrap_function_body_with_contracts :: (
     );
     qi = (qi + usize(1));
   });
-  if(returns_unit, {
-    // Unit return: the return value is not nameable and
-    // `void result = ...` is invalid C. Run the body as a statement, then
-    // the ensures asserts.
-    out_args.push(Rc.clone(body.*));
-  }, {
-    out_args.push(
-      _build_binding(
-        ret_name.clone(),
-        body,
-        body_tok.clone(),
-        bind_op.clone()
-      )
-    );
-  });
-  (fi : usize) = usize(0);
-  while(fi < ensures_asserts.len(), {
-    match(
-      ensures_asserts.get_cloned(fi),
-      .Some(a) => {
-        out_args.push(a);
-      },
-      .None => ()
-    );
-    fi = (fi + usize(1));
-  });
-  if(!returns_unit, {
-    out_args.push(
-      _synth_atom(ret_name.clone(), TokenKind.Identifier, body_tok.clone())
-    );
+  // The body's value and every `return(...)` of the body are checked
+  // (E-0b). A compile-time function's binding stays untyped: `(x : T) :: v`
+  // is not a binding form.
+  binding_type := cond(is_comptime_fn => Option(AstExpr).None, true => result_type.clone());
+  return_checks := _ReturnEnsures(
+    preds : hoisted_preds,
+    written : written_preds,
+    return_label : return_label.clone(),
+    result_type : binding_type.clone(),
+    is_comptime_fn : is_comptime_fn,
+    returns_unit : returns_unit,
+    bind_op : bind_op.clone()
+  );
+  checked_body := match(_check_returns_in(body, &return_checks, false), .Some(cb) => cb, .None => Rc.clone(body.*));
+  // The tail is an exit like a `return`: a unit body runs as a statement
+  // (`void result = ...` is invalid C), a value is bound and checked.
+  tail_stmts := _checked_exit(Option(AstExpr).Some(checked_body), body_tok.clone(), &return_checks);
+  (ti : usize) = usize(0);
+  while(ti < tail_stmts.len(), {
+    out_args.push(Rc.clone(tail_stmts(ti)));
+    ti = (ti + usize(1));
   });
   Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), begin_atom, Rc.new(out_args), false, body_tok.clone()))
 });
@@ -4086,7 +4552,7 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext,
   Rc.clone(expr.*)
 });
 export(evaluate_law, evaluate_ghost_fn, evaluate_old, evaluate_forall, evaluate_exists, evaluate_implies);
-export(wrap_function_body_with_contracts, _is_contract_assert_call);
+export(wrap_function_body_with_contracts, reject_ensures_on_unwinding_installer, check_contracted_macro_expansion, _is_contract_assert_call);
 export(
   VerifyTask,
   set_verify_mode_override,

@@ -576,6 +576,16 @@ assert: one that quantifies, uses `==>` or a std/spec ghost collection
 (`seq_*`, `seq_of`, `ms_*`, `set_*`, `str_bytes`), uses `distinct`, or calls
 a `ghost_fn`. Nothing is spliced into a `ghost_fn`, which never runs.
 
+A run-time `ensures` is checked on every exit: on the body's value and on
+each `return(...)` that leaves the function (a `return` inside a nested
+function or closure literal leaves that literal and is not one of them).
+A function with an `ensures` may not install a handler whose `unwind(...)`
+leaves it, error `E0932`: the unwound value would reach the caller
+unchecked, by the assert and by the verifier alike. Install the handler in a
+helper function without an `ensures` and call the helper; the `ensures` is
+then checked on the value the helper returns. A `return(...)` or a handler
+that a macro expansion puts in the body counts as written there.
+
 `yo verify <path>` defaults its target set to `verify` mode; a
 `--verify-mode runtime|verify|verify+` flag overrides, and a file's own
 pragma is the source of truth when present. Mode effects apply only to

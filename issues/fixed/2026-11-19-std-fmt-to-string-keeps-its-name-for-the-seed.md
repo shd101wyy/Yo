@@ -68,3 +68,10 @@ Every other module in that closure is template-free (measured over the 18 files 
 
 **v0.2.80:** `yo fix std src tests scripts --module-names` renames `to_string.yo` to `to-string.yo` along with every
 import of it. Then drop step 2b of `scripts/kebab-part-c.sh`, or retire the script, since the rename is done.
+
+## Resolution (2026-11-30, v0.2.82)
+
+Done as the verdict said. The v0.2.79 parser injects `import("std/fmt")`, so no released compiler names the file; the
+v0.2.81 seed is the first one whose own std never reaches `std/fmt/to_string.yo` by path. `std/fmt/to_string.yo` is now
+`std/fmt/to-string.yo` and every import of it, the comments, the docs, the pack and the scripts that spelled the path
+follow. Step 2b of `scripts/kebab-part-c.sh` (the move back) is deleted. No forwarder, no old name.
