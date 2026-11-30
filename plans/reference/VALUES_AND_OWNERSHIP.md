@@ -64,12 +64,6 @@ There are three kinds of type:
   `&` or `&mut` places. A scrutinee that is itself a `&`/`&mut` binding is matched through it. A `Copy` scrutinee is
   copied.
 
-### Clone elision
-
-<!-- LATE: decision 27 — carry only what the witness run shows. If no clone elision and no redundant-clone lint exist,
-this subsection becomes one line in §10's "deliberately absent" table ("the compiler never elides a written
-`.clone()`"), and decision 27's index row says "not in force". -->
-
 ### Drops
 
 - **The drop schedule.** A value is dropped once, where its owner's life ends: at the end of its scope, on an early exit
@@ -159,8 +153,10 @@ merged row 15 PR and re-run the witnesses on the code-final binary. -->
 ## 4. References and origins
 
 - **`&T` and `&mut T` are types** (decision 43), parameterized by an origin: `&(T, p)` and `&mut(T, p)`, where `p` is a
-  named set of places (`generic(p : Origin)`). A reference, and any type containing one, stands anywhere its origin's
-  places are in scope, storage included. Origins are explicit in signatures and type declarations and elided only to
+  named set of places (`generic(p : Origin)`). A reference, and any type containing one, stands where its origin's
+  places are in scope: in a local, a parameter, a result, a struct field, a tuple, an `Option` payload. A reference as a
+  collection element or a cell payload (`ArrayList(&T)`, `Box(&T)`) is E0909 today; that is open parity work
+  (BORROW_CHECKER_COMPLETENESS). Origins are explicit in signatures and type declarations and elided only to
   defaults the checker verifies. There are no region lifetimes. The calculus is REFERENCES_AND_ORIGINS O1–O10.
 - **The freeze model.** While a `&` reference is live, its places are neither written nor moved; while a `&mut` is live,
   they are not accessed except through it. A conflict with a local borrow is E0911; a reference that would outlive its
@@ -179,22 +175,24 @@ merged row 15 PR and re-run the witnesses on the code-final binary. -->
   is exclusively borrowed.
 - **`.` reads through references, and `.*` is the only dereference** (VERDICTS-73, VERDICTS-75):
   - `r.x`, `r.m()` and `r(i)` read through a `&`/`&mut` reference `r`: a reference has no members of its own.
-  - `.` never forwards through an owner or a handle. A payload member of `b : Box(P)` is `b.*.x`; of `r : Rc(P)`,
-    `r.*.m()`. A member of the handle itself is the handle's: `Rc.clone(&r)` and `r.clone()` are the same call.
+  - `.` never forwards through an owner or a handle: a payload member read with `.` alone is E0623. A payload member
+    of `b : Box(P)` is `b.*.x`; of `r : Rc(P)`, `r.*.m()`. A member of the handle itself is the handle's:
+    `r.clone()` is `Rc.clone(&r)`, and the payload's is `r.*.clone()`.
   - `x.*` on a type with a `Deref` impl is the place its `deref` projection yields; a write through it uses `DerefMut`.
   - A whole-value read of a reference in value position is spelled `r.*` (E0926 names it).
 - **Iteration** (decision 39): `for(&xs, x => …)` walks a container by shared borrow and `for(&mut xs, x => …)` by
-  exclusive borrow; the element's mode follows the sigil on the source. `for(xs, …)` consumes `xs`.
-  <!-- LATE (witness): the borrowing-iterator half of decision 39 (an iterator type carrying its source's origin) is
-  carried only as the witness run shows it; pointer iterators are unsafe-gated. -->
+  exclusive borrow; the element's mode follows the sigil on the source, and each element is re-derived through the
+  place. A borrowing iterator carries its source's origin (`iter : fn(self : &Self) -> ArrayListIter(T, self)`,
+  `iter_mut` likewise), so the source is frozen while the iterator lives (E0911). `into_iter(self)` consumes the
+  source, and `indices()` yields positions with no borrow.
 - **No `Pin`** (decision 40). Heap storage never relocates: a `Box`/`Rc`/`Arc` cell, a `String` or collection buffer
   and a started state machine keep their address from allocation to free, and moving their owner moves the pointer. An
   inline value (a struct, enum, tuple or array in a local, field or element) is relocated by a move, which no live
   reference can observe because a moved-from place has no live loans.
-- **The borrow checker is complete by construction** (decision 50). Every expression of an origin-carrying type has one
-  origin (`ExprInfo.origin`), and five functions (`origin_of`, `bind`, `access`, `lend_through`, `return_check`) are the
-  only registrar, checker, substitution and return points. The gates and the parity list are
-  BORROW_CHECKER_COMPLETENESS's.
+- **The borrow checker's architecture** (decision 50). Every expression of an origin-carrying type has one origin
+  (`ExprInfo.origin`), and five functions (`origin_of`, `bind`, `access`, `lend_through`, `return_check`) are the only
+  registrar, checker, substitution and return points. Rust-parity expressiveness is the goal, not yet the state: the
+  origins corpus's `target` set records the rows still missing, and BORROW_CHECKER_COMPLETENESS lists them.
 
 ## 5. Owners and sharing
 
@@ -260,10 +258,11 @@ merged row 15 PR and re-run the witnesses on the code-final binary. -->
   - **E.** A borrow capture is never `Send`. A closure's `Sync` is structural over its captures: a `&mut` capture is
     never `Sync`, and a `&` capture of `T` is `Sync` iff `T <: Sync`.
 - **`Dyn(Trait)` is an unsized type** (decisions 7, 44 as amended by 49). Its pointer decides the ownership:
-  `Box(Dyn(Trait))` is the owned trait object, `Rc(Dyn(Trait))` a shared one in one allocation, and `&Dyn(Trait)` a
-  borrowed one. `dyn(p)` is the spelled unsizing of a pointer (`dyn(Box.new(v))`, `dyn(&v)`). A `Box(Dyn(Trait))` is
-  explicit-copy when the trait provides `Clone` through a `clone` slot, and move-only otherwise.
-  <!-- LATE (witness): decision 44's borrowed form — confirm `&Dyn(Trait)` from `dyn(&v)` on the code-final binary. -->
+  `Box(Dyn(Trait))` is the owned trait object, `Rc(Dyn(Trait))` a shared one, and `&Dyn(Trait)` a
+  borrowed one. `dyn(p)` is the spelled unsizing of a pointer (`dyn(Box.new(v))`, `dyn(&v)`). The object a box owns is
+  lent as `&b.*` (`&b` is a `&Box(Dyn(Trait))`, E0601 at a `&Dyn` slot), and a bare `Dyn(Trait)` by value is E0619.
+  A `Box(Dyn(Trait))` is explicit-copy when the trait provides `Clone` through a `clone` slot, and move-only
+  otherwise.
 
 ## 7. Threads and async
 
@@ -276,11 +275,13 @@ merged row 15 PR and re-run the witnesses on the code-final binary. -->
   is spawned onto another thread.
 - **A1. A future is a move-only value** (decision 13). `io.await(f)` and `io.spawn(f)` consume `f`, and `io.state(f)`
   borrows it. `io.await` moves the result out, so a move-only result works. A future is awaited once.
-- **A2. A future may borrow, and is then second-class** (decision 14). A future borrows when its body captures a
-  `&`/`&mut` parameter of a non-`Copy` type. A borrowing future may appear as the direct operand of `io.await`, as the
-  operand of `timeout` or a two-way `select` (whose own future then borrows too), or as a return value whose borrowed
-  places are rooted at the returning function's own reference parameters. It cannot be bound to a local, stored,
-  captured or spawned (E0909). A `&` borrow it holds may cross only `Arc` derefs; a `&mut` borrow may cross no handle.
+- **A2. A future may borrow, and is then restricted** (decision 14). A future borrows when its body captures a
+  `&`/`&mut` parameter of a non-`Copy` type (or a borrow in its capture list). A borrowing future is awaited directly
+  or through `timeout` or a two-way `select` (whose own future then borrows too), and is returned only when every place
+  it borrows is rooted at the returning function's own reference parameters. Bound to a local, it freezes what it
+  borrows until its last use (decision 43). It is never spawned or carried out of its lender's scope, a `match` arm
+  cannot bind it, `_ :=` cannot discard it, and its `io.await` bundle is a place. A `&` borrow it holds may cross an
+  `Rc`/`Arc` deref; a `&mut` borrow may not.
 - **A3. `JoinHandle(T)` is a move-only value** over a type-erased future pointer, with a `Drop` that releases the task.
   A dropped handle detaches its task. `join(self, io)` and `timeout(handle, …)` consume the handle; `state`,
   `is_finished` and `abort` borrow it.
@@ -326,8 +327,9 @@ selects the `Eq(&str)` twins or stays an operator arm (an open issue). -->
 - **What the compiler knows about ownership** is three things: a move, a destructor call where an owner's life ends, and
   how to derive drop glue from a type's fields. It inserts no reference-count operation anywhere: `Rc`/`Arc` count in
   their `Clone` and `Drop` impls, which are ordinary prelude code over the cell's runtime externs (VERDICTS-70).
-  <!-- LATE (row 15): the internal destructor builtin (`__yo_drop`) and its gate (compiler-synthesized code only), and
-  the drop-glue label in emitted C. -->
+  <!-- LATE (row 15): confirm "inserts no reference-count operation" on the code-final binary (on develop 0eace61eb
+  `drop_in_place`'s body is still `___drop` and `type_contains_rc_type` is still in src/); the internal destructor
+  builtin (`__yo_drop`) and its gate (compiler-synthesized code only); the drop-glue label in emitted C. -->
 - **The compiler's own trees choose their children by sharing** (decision 21): a tree whose subtrees are shared or
   substituted (`TypeValue`, `AstExpr`, the verifier's `VcTerm`) takes `Rc` children; a tree built once and consumed
   takes `Box`; a type with no direct `Self` child is a plain value.
@@ -347,6 +349,7 @@ selects the `Eq(&str)` twins or stays an operator arm (an open issue). -->
 | region lifetimes | origins: named sets of places (decision 43) |
 | a `static` keyword | where a binding is declared (decision 47) |
 | an explicit destructor call | `drop(x)` (decision 45) |
+| clone elision, a redundant-clone lint | the compiler never removes a written `.clone()` (decision 27 is not in force) |
 | a user-spellable destructor builtin | `drop(x)`; `unsafe(drop_in_place(p))` <!-- LATE (row 15) --> |
 
 **Claims.** <!-- LATE: one paragraph each. (L), the language claim: "The values-by-default language migration is
@@ -372,7 +375,7 @@ record their status. -->
 | 11 | superseded: `Rc.new`, `Rc.strong_count` (VERDICTS-70) | §5 |
 | 12 | a clone allocates through its source's owner (the scope half is reversed) | §5 |
 | 13 | A1: a future is move-only | §7 |
-| 14 | A2: a borrowing future is second-class | §7 |
+| 14 | A2: a borrowing future is restricted | §7 |
 | 15 | superseded by 30 | — |
 | 16 | only `Copy` types copy implicitly | §1 |
 | 17 | copying `Rc`/`Arc` is `.clone()` | §1 |
@@ -385,19 +388,19 @@ record their status. -->
 | 24 | projections | §4 |
 | 25 | re-pointing a reference binding | §4 |
 | 26 | `match` consumes; `match(&x, …)` borrows | §2 |
-| 27 | <!-- LATE (witness): clone elision — in force or not --> | §2 |
+| 27 | not in force: no clone is elided and there is no redundant-clone lint | §10 |
 | 28 | call arguments are exclusive | §3 |
 | 29 | superseded by 30 | — |
 | 30 | parameters by value; `&T`, `&mut T`, `sink(x)` | §3 |
 | 31 | a pattern spells the wrapper | §5 |
-| 32 | superseded by VERDICTS-73: `.` does not forward, so a handle and its payload cannot clash | §4 |
+| 32 | restated by VERDICTS-73: `.` does not forward (E0623), so a handle and its payload cannot clash | §4 |
 | 33 | call-site borrow markers; receiver auto-borrow | §3 |
 | 34 | operator operand modes | §3 |
 | 35 | capture lists | §6 |
 | 36 | `Copy` is a trait | §1 |
 | 37 | `Fn`, `FnMut`, `FnOnce` | §6 |
 | 38 | closure soundness A–E | §6 |
-| 39 | the borrowed `for` <!-- LATE (witness): iterators --> | §4 |
+| 39 | the borrowed `for`; iterators carry their source's origin | §4 |
 | 40 | no `Pin` | §4 |
 | 41 | `RefCell(T)` | §5 |
 | 42 | `&T`/`&mut T` in every slot | §3 |
@@ -408,9 +411,9 @@ record their status. -->
 | 47 | immutable bindings, `mut(...)`, Zig statics | §3 |
 | 48 | no collector; `Weak`/`ArcWeak` | §2, §5 |
 | 49 | `Sized`, unsized types, spelled unsizing | §8 |
-| 50 | the borrow checker's architecture | §4 |
+| 50 | the borrow checker's architecture; parity is open work | §4 |
 | A1 | a future is move-only | §7 |
-| A2 | a borrowing future is second-class | §7 |
+| A2 | a borrowing future is restricted | §7 |
 | A3 | `JoinHandle(T)` | §7 |
 | A4 | combinators | §7 |
 | A5 | wakers, channels, mutexes | §7 |
