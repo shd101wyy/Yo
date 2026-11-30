@@ -84,7 +84,7 @@ verify: 3 ok, 0 assumed, 0 outside-subset, 0 unproven, 0 refuted, 3 solver-error
 
 Notes on the reproducer:
 
-- VERDICTS-96's probe `v06b` writes the bodies with bare variants and leaves `Odd` move-only. `yo check` rejects that form for two other reasons: a bare variant in a `cond` or `match` arm under an `ensures` is `issues/2026-11-28-a-bare-variant-at-a-block-tail-is-not-inferred-when-the-function-has-an-ensures.md` (F10), and `match(result, …)` in an `ensures` consumes a move-only `result`, which is E0901 by decision 26 (`match(&result, …)` with `q.*` is the borrowing form). This reproducer names the `Result` type and derives `Copy` so that only the solver error is left. `yo verify` reports the same three solver errors on `v06b` as written.
+- VERDICTS-96's probe `v06b` writes the bodies with bare variants and leaves `Odd` move-only. `yo check` rejects that form for two other reasons: a bare variant in a `cond` or `match` arm under an `ensures` is `issues/fixed/2026-11-28-a-bare-variant-at-a-block-tail-is-not-inferred-when-the-function-has-an-ensures.md` (F10), and `match(result, …)` in an `ensures` consumes a move-only `result`, which is E0901 by decision 26 (`match(&result, …)` with `q.*` is the borrowing form). This reproducer names the `Result` type and derives `Copy` so that only the solver error is left. `yo verify` reports the same three solver errors on `v06b` as written.
 - Naming the variant through the enum, `Result(i32, Odd).Err(Odd.Odd)` in `half_e`, is a subset error instead: "cannot verify: unbound runtime name 'Odd'". The inferred `.Odd` proves.
 
 ## Root cause

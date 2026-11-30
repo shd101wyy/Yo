@@ -3,7 +3,7 @@
 **Severity:** S2 — a valid program is rejected: in a function with an `ensures`, a bare variant (`.Ok(...)`) at the tail of a block body, or in an arm of a `cond` or `match` body, is "Failed to infer enum variant type". Without the `ensures` it is accepted, and `yo verify` accepts the same function.
 
 - Filed: 2026-11-28, finding F10 of VERDICTS-96 (Fable 5.2, §9), with its probes `v10`, `v10b` and `v10c`.
-- Status: open. The test lands with E-0b of [`plans/backlog/ERRORS_AS_VALUES.md`](../plans/backlog/ERRORS_AS_VALUES.md) (v0.2.82), which rewrites the same contract wrapper.
+- Status: fixed 2026-11-30 by E-0b of [`plans/backlog/ERRORS_AS_VALUES.md`](../../plans/backlog/ERRORS_AS_VALUES.md) (v0.2.82), which rewrites the same contract wrapper.
 
 ## Reproducer
 
@@ -50,8 +50,8 @@ Inferred from the lowering and from `yo verify` accepting the file, not traced i
 
 ## Fix
 
-E-0b rewrites the wrapper to assert the `ensures` on every `return(...)` (`issues/2026-11-28-a-run-time-ensures-is-skipped-by-an-early-return-or-an-unwind.md`). The rewritten wrapper evaluates the body against the declared result type.
+The root cause held: `<ret> := (<body>)` gave the body no expected type. E-0b's wrapper binds the body at the declared result type, `(<ret> : T) = (<body>)` (`_build_result_binding` in `src/evaluator/builtins/contracts.yo`, `T` from the signature's registered return-type expression), and binds each checked `return(v)`'s value the same way, so a bare variant at a block's tail, in a `cond` or `match` arm, or in `return(.Err(e))` is inferred against the result as it is without an `ensures`. A compile-time function keeps the untyped `::` binding (`(x : T) :: v` is not a binding form), and so does a reference result, whose body yields the place's address. The fix of the companion F8: `issues/fixed/2026-11-28-a-run-time-ensures-is-skipped-by-an-early-return-or-an-unwind.md`.
 
 ## Test
 
-None in this filing: the bug is open with no fix. The test lands with E-0b: this reproducer and the `cond` form as cases that `yo check` accepts and run.
+`tests/contracts-every-return.test.yo`, "F10: a bare variant at a block tail or in a cond arm under an ensures is inferred" (this reproducer and the `cond` form, run) and the `v09` case (`.Err(e) => return(.Err(e))` and a bare `.Ok(...)` tail).

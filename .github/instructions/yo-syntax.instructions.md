@@ -173,7 +173,7 @@ guards it; `plans/archive/FMT_PAREN_ELISION.md`). Write the bare forms directly.
   (closure parameters included), a pattern or destructuring binding, an import rename
   (`reject_reserved_binder`, `src/evaluator/memory-safety.yo`). A binder is judged by `TokenData.written`, the
   lexer's mark on an identifier it made from source text: the compiler mints `__yo_tpl_N`, `__yo_self`,
-  `__yo_pat_s` and `__yo_contract_result` into user modules under the user's path, and a minted token is never
+  `__yo_pat_s` and `__yo_contract_ret_K` into user modules under the user's path, and a minted token is never
   rejected (no list of minted names). A program the compiler synthesizes and lexes itself is
   exempt (`auto-generated://`); the test runner's batch program prints each test's AST back to text, so it
   names the `__yo_` identifiers the parser minted into it (`__yo_tpl_N`) in a last line,
