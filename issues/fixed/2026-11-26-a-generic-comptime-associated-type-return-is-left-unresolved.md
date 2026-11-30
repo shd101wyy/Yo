@@ -2,7 +2,7 @@
 
 **Severity:** S2 — a valid generic comptime function cannot be used. Its result has the unresolved type `Output`, so any use is E0610 (or E1301 at a conversion), while the runtime spelling `-> T.Output` works.
 
-**Status:** fixed (lane v81-comptime-proj, `wip/v0281-comptime-proj`): the CTFE arm of `evaluate_function_call` re-evaluates the declared return-type expression in the bound call env, as the runtime arm does (`_rre_reevaluate_return_type`, `src/evaluator/calls/function.yo`). Test: `tests/comptime-projection-return.test.yo`. The prelude's comptime `(-)` and `(~)` dispatchers take `comptime(_Self.Output)` in a Generation B follow-up (`wip/v0281-comptime-proj-genb`): stage 1 is built by the seed, whose evaluator still has this bug, so the flip lands once `SEED_VERSION` carries this fix.
+**Status:** fixed (lane v81-comptime-proj, `wip/v0281-comptime-proj`): the CTFE arm of `evaluate_function_call` re-evaluates the declared return-type expression in the bound call env, as the runtime arm does (`_rre_reevaluate_return_type`, `src/evaluator/calls/function.yo`). Test: `tests/comptime-projection-return.test.yo`. The prelude's comptime `(-)` and `(~)` dispatchers take `comptime(_Self.Output)` since v0.2.82 (Generation B, `SEED_VERSION` v0.2.81): stage 1 is built by the seed, whose evaluator had this bug until v0.2.81.
 
 **Found:** 2026-11-26, lane v81-v87-ad (VERDICTS-87 PR D). The fix for `issues/fixed/2026-11-26-negate-and-bitnot-output-are-ignored-by-the-unary-dispatchers.md` gave the prelude's comptime dispatchers `-> comptime(_Self.Output)`, and stage 1 then failed to build: `f64(-1.0e400)` in `std/math.yo` (`f64.NEG_INFINITY`) became `double.__yo_v_NEG_INFINITY` in the emitted C, which clang rejects ("expected expression").
 **Measured:** stage 1 of `wip/v0281-v87a` (yo 0.2.79 + develop `77af20c87` + VERDICTS-87 PR A), with that branch's std.
@@ -42,7 +42,7 @@ The binary-operator route's patch (~12006, "Resolve an associated-type return (`
 
 ## The prelude's comptime dispatchers (Generation B)
 
-Until the seed carried this fix, the prelude's `comptime_neg` and `comptime_bit_not` (the `(-)` and `(~)` dispatchers) kept `-> comptime(_Self)`: CI builds stage 1 with the seed, whose evaluator had this bug. They return `comptime(_Self.Output)` since `wip/v0281-comptime-proj-genb`; its test, "comptime - and ~ return the trait's Output" in `tests/comptime-projection-return.test.yo`, covers a user `Output` that is not `Self` and `f64(-1.0e400) == f64.NEG_INFINITY`.
+Until the seed carried this fix, the prelude's `comptime_neg` and `comptime_bit_not` (the `(-)` and `(~)` dispatchers) kept `-> comptime(_Self)`: CI builds stage 1 with the seed, whose evaluator had this bug. They return `comptime(_Self.Output)` since v0.2.82; the test, "comptime - and ~ return the trait's Output" in `tests/comptime-projection-return.test.yo`, covers a user `Output` that is not `Self` and `f64(-1.0e400) == f64.NEG_INFINITY`.
 
 ## Test
 
