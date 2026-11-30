@@ -1599,7 +1599,9 @@ collect_dispose_methods :: (
     // ("call to undeclared function 'yo_id_XXXX'"). Filter with the deep
     // predicate here so no `___dispose` is registered for a body that will
     // never be emitted.
-    if((is_reference_struct_type(&entry.ty) || (is_reference_enum_type(&entry.ty) || (is_value_nominal_type(&entry.ty) && type_is_move_only(&entry.ty)))) && !type_contains_some_type_deep(&entry.ty), {
+    // A cell handle (`Rc`, `Arc`) is not move-only, yet its `Drop` impl is
+    // its release: its dispose is registered like a move-only value's.
+    if((is_reference_struct_type(&entry.ty) || (is_reference_enum_type(&entry.ty) || (is_value_nominal_type(&entry.ty) && (type_is_move_only(&entry.ty) || cell_handle_view(&entry.ty).is_some())))) && !type_contains_some_type_deep(&entry.ty), {
       // An interim `__yo_cell(Dyn)` (VERDICTS-61 decision 1) is released by
       // its handle's `Drop` (`Rc`'s, `Arc`'s), whose decrement frees the
       // counted block the vtable's payload lives in, never through a

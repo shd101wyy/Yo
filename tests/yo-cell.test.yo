@@ -115,8 +115,8 @@ test("a bare copy of a cell, or of a value holding one, moves it", {
   }, "use of moved value");
 });
 // E0901's help names the copy the type has: a raw cell has no `clone`, and
-// its second handle is a retained count; a value holding one has no `Clone`
-// either
+// its second handle is a retained count; a value holding one releases it in
+// its `Drop`, so it is move-only
 // (issues/fixed/2026-11-26-e0901-help-on-a-raw-cell-suggests-a-clone-it-does-not-have.md).
 test("E0901 on a moved cell names the copy it has, not a `.clone()`", {
   comptime_expect_error({
@@ -128,7 +128,7 @@ test("E0901 on a moved cell names the copy it has, not a `.clone()`", {
     w := _CellHolder(h : __yo_cell(i32)(i32(1), .None), n : i32(0));
     w2 := w;
     w3 := w;
-  }, "is not `Clone`, so it moves");
+  }, "`w` is move-only (`_CellHolder` implements Drop)");
 });
 _read_cell :: (fn(c : &__yo_cell(i32)) -> i32)(c.*.*);
 test("__yo_cell(V) is one type wherever it is spelled", {
@@ -393,6 +393,16 @@ test("__yo_cell and __yo_atomic_cell are reserved builtin names", {
 // cell's shared payload, not in the borrowed value
 // (issues/fixed/2026-11-05-a-cell-write-through-a-projection-s-self-is-e0908.md).
 _Lazy :: struct(h : __yo_cell(i32));
+impl(
+  _Lazy,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      // SAFETY: the struct owns one count on its live cell.
+      cell := unsafe(unsafe.cast(&self.h, *i32));
+      __yo_decr_rc((*void)(cell));
+    })
+  )
+);
 impl(
   _Lazy,
   get_or_set : (fn(self : &Self, v : i32) -> &i32)({
