@@ -903,29 +903,6 @@ is_c_compatible_type :: (fn(t : &TypeValue) -> bool)(
 // ---------------------------------------------------------------------------
 // Function genericity guards
 // ---------------------------------------------------------------------------
-/// True when `t` is a future `SomeT` whose resolution is known, a concrete
-/// future: `IoFuture` is `Impl(Concrete(__yo_io_future_t), Future(i32))`.
-_is_resolved_future_some_type :: (fn(t : &TypeValue) -> bool)(
-  match(
-    t,
-    Rc(.SomeT({ bounds : rf_bnd, resolution : rf_res })) => if(rf_res.is_none(), false, {
-      rf_req := rf_bnd.required();
-      (rf_found : bool) = false;
-      (rf_i : usize) = usize(0);
-      while((rf_i < rf_req.len()) && !rf_found, rf_i = (rf_i + usize(1)), {
-        match(
-          rf_req.get_cloned(rf_i),
-          .Some(rf_rt) => if(is_future_trait_type(&rf_rt), {
-            rf_found = true;
-          }),
-          .None => ()
-        );
-      });
-      rf_found
-    }),
-    _ => false
-  )
-);
 /// Check if a function type has generic parameters requiring specialization:
 /// detects generic parameters and implicit (using/effect) parameters from the
 /// TypeValue.Func variant fields.
@@ -933,8 +910,34 @@ _is_resolved_future_some_type :: (fn(t : &TypeValue) -> bool)(
 /// Every `Impl(Trait)` parameter is generic, `Impl(Future(T, E))` included:
 /// a by-value future parameter is specialized per concrete future, so each
 /// `io.async` instance reaches the callee as its own type
-/// (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, AFA-1). A resolved future
-/// (`IoFuture`) is concrete.
+/// (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, AFA-1). A resolved future is
+/// concrete: `IoFuture` is `Impl(Concrete(__yo_io_future_t), Future(i32))`.
+///
+/// Helper for both generic guards: true iff the SomeT's required traits
+/// contain a `FutureTraitT`. Kept local so this foundational module does not
+/// import the evaluator's trait_checking.
+_some_type_implements_future :: (fn(t : &TypeValue) -> bool)(
+  match(
+    t,
+    Rc(.SomeT({ bounds : sf_rtts_bnd })) => {
+      sf_rtts := sf_rtts_bnd.required();
+      (sf_found : bool) = false;
+      (sf_i : usize) = usize(0);
+      while((sf_i < sf_rtts.len()) && !sf_found, {
+        match(
+          sf_rtts.get_cloned(sf_i),
+          .Some(sf_rt) => if(is_future_trait_type(&sf_rt), {
+            sf_found = true;
+          }),
+          .None => ()
+        );
+        sf_i = (sf_i + usize(1));
+      });
+      sf_found
+    },
+    _ => false
+  )
+);
 is_function_type_generic :: (fn(t : &TypeValue) -> bool)(
   match(
     t,
@@ -952,7 +955,7 @@ is_function_type_generic :: (fn(t : &TypeValue) -> bool)(
               slot_pointee_at(&pts.*, i),
               .Some(pt) => match(
                 &pt,
-                Rc(.SomeT(name : _)) => if(!_is_resolved_future_some_type(&pt), {
+                Rc(.SomeT({ resolution : g_res })) => if(!(_some_type_implements_future(&pt) && g_res.is_some()), {
                   found = true;
                 }),
                 _ => ()
@@ -992,11 +995,17 @@ is_function_type_hard_generic :: (fn(t : &TypeValue) -> bool)(
               slot_pointee_at(&pts.*, i),
               .Some(pt) => match(
                 &pt,
-                // A resolution travels on the value (`SomeT.resolution`,
-                // Phase 3 step 7 part 2).
-                Rc(.SomeT({ resolution : hg_res })) => if(hg_res.is_none(), {
-                  found = true;
-                }),
+                Rc(.SomeT({ resolution : hg_res })) => {
+                  // Future-implementing SomeT params are exempt:
+                  // they
+                  // lower to the future-trait struct pointer, so the
+                  // unspecialized form IS valid C. A resolution travels on
+                  // the value (`SomeT.resolution`, Phase 3 step 7 part 2) —
+                  // the id-keyed registry this once consulted is retired.
+                  if(!_some_type_implements_future(&pt) && hg_res.is_none(), {
+                    found = true;
+                  });
+                },
                 // A `comptime(K) : Type` param (the type UNIVERSE) can never
                 // be a runtime C parameter — the prototype renders
                 // `// Unknown type: Type K` ("invalid storage class
