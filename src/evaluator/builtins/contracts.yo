@@ -3741,7 +3741,7 @@ _checked_exit :: (fn(value : Option(AstExpr), tok : &Token, s : &_ReturnEnsures)
     fresh := clone_expr_fresh_ids(Rc.clone(s.preds(i)));
     pred := match(
       &s.return_label,
-      .Some(label) => if(s.returns_unit, fresh, _rename_result_label(&fresh, label, &value_name)),
+      .Some(label) => if(s.returns_unit, fresh, _rename_result_label(&fresh, label.clone(), &value_name)),
       .None => fresh
     );
     _note_spliced_clause_calls(&pred);
@@ -3779,7 +3779,7 @@ _checked_return :: (fn(ret : &AstExpr, arg : Option(AstExpr), s : &_ReturnEnsure
     AstExprNode.FnCall(
       alloc_global_expr_id(),
       _synth_atom(String.from(BK_BEGIN), TokenKind.Identifier, tok.clone()),
-      Rc.new(_checked_exit(arg, tok, s)),
+      Rc.new(_checked_exit(arg, tok.clone(), s)),
       false,
       tok.clone()
     )
@@ -3992,7 +3992,7 @@ check_contracted_macro_expansion :: (fn(call : &AstExpr, expansion : AstExpr, ex
       });
       match(
         &site.returns,
-        .Some(spec) => if(site.depth == usize(0), match(_check_returns_in(&expansion, spec, true), .Some(checked) => checked, .None => expansion), expansion),
+        .Some(spec) => if(site.depth == usize(0), match(_check_returns_in(&expansion, spec.clone(), true), .Some(checked) => checked, .None => expansion), expansion),
         .None => expansion
       )
     }
@@ -4222,7 +4222,7 @@ wrap_function_body_with_contracts :: (
   checked_body := match(_check_returns_in(body, &return_checks, false), .Some(cb) => cb, .None => Rc.clone(body.*));
   // The tail is an exit like a `return`: a unit body runs as a statement
   // (`void result = ...` is invalid C), a value is bound and checked.
-  tail_stmts := _checked_exit(Option(AstExpr).Some(checked_body), body_tok, &return_checks);
+  tail_stmts := _checked_exit(Option(AstExpr).Some(checked_body), body_tok.clone(), &return_checks);
   (ti : usize) = usize(0);
   while(ti < tail_stmts.len(), {
     out_args.push(Rc.clone(tail_stmts(ti)));
