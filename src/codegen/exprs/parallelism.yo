@@ -9,7 +9,7 @@
 //! (`own(cb)` on the externs), so the heap copy INHERITS the call-site struct's
 //! references — the spawn is a move, and the wrapper is the single releaser:
 //! one `__yo_decr_rc` per captured reference, plus the move-only content's
-//! `___dispose` calls (`_emit_capture_dispose_lines`).
+//! drop-glue calls (`_emit_capture_dispose_lines`).
 //!
 //! The closure C function is resolved from the cb arg's `closure_function_value`
 //! ExprInfo and the capture struct from `capture_type` (like `async.yo`).
@@ -34,7 +34,6 @@
 { resolve_some_type_to_concrete } :: import("./closures.yo");
 { expr_info_closure_function_value, expr_info_capture_type } :: import("../../expr-info.yo");
 {
-  get_drop_function_for_type,
   get_dispose_function_for_type,
   dispose_call_on_value,
   generate_drop_code_for_value
@@ -161,7 +160,7 @@ _emit_capture_dispose_lines :: (
       },
       .None => ()
     );
-    // No synthesized `___dispose` (no user `Drop` on this nominal): the
+    // No drop glue (no user `Drop` on this nominal): the
     // move-only values are its FIELDS — fall through to the aggregate walks.
   });
   match(
@@ -302,13 +301,12 @@ _emit_capture_dispose_lines :: (
     _ => ()
   );
 });
-/// Emit the per-field RC release for a capture struct that has NO synthesized
-/// `___drop`, as DECLARATION lines inside the spawn wrapper.
+/// Emit the per-field RC release for a capture struct, as DECLARATION lines
+/// inside the spawn wrapper.
 ///
-/// This is the leak fix. The wrapper's drop was emitted only when
-/// `get_drop_function_for_type` resolved a `___drop` C function, and the
-/// self-hosted compiler synthesizes none for an ANONYMOUS closure-capture
-/// struct — so both the call-site dup and the wrapper drop took their `.None`
+/// This is the leak fix. The wrapper's drop was emitted only when a per-type
+/// drop function resolved, and the self-hosted compiler synthesizes none for
+/// an ANONYMOUS closure-capture struct — so both the call-site dup and the wrapper drop took their `.None`
 /// arms and the wrapper degenerated to "call the closure, free the memory".
 /// The `+1` taken when the capture struct is constructed at the call site then
 /// had no matching decrement anywhere, and every spawned closure leaked one
@@ -445,25 +443,12 @@ _generate_spawn_wrapper :: (fn(closure_fn_c_name : &String, capture_struct_c_nam
     context.base.emitter.emit_declaration_string_line(String.from("}"));
     return(wrapper_name);
   });
-  match(
-    get_drop_function_for_type(capture_type, context),
-    .Some(drop_fn) => {
-      mut(drop_line) := String.from("  ");
-      drop_line.push_string(&drop_fn);
-      drop_line.push_str("(*(");
-      drop_line.push_string(capture_struct_c_name.clone());
-      drop_line.push_str("*)closure);");
-      context.base.emitter.emit_declaration_string_line(&drop_line);
-    },
-    // No synthesized `___drop` — walk the fields instead. Taking this arm as a
-    // no-op is what leaked every spawned closure's captures.
-    .None => {
-      mut(target) := String.from("*(");
-      target.push_string(capture_struct_c_name.clone());
-      target.push_str("*)closure");
-      _emit_capture_drop_lines(&target, capture_type, context);
-    }
-  );
+  // Walk the capture fields. Dropping nothing here is what leaked every
+  // spawned closure's captures.
+  mut(target) := String.from("*(");
+  target.push_string(capture_struct_c_name.clone());
+  target.push_str("*)closure");
+  _emit_capture_drop_lines(&target, capture_type, context);
   context.base.emitter.emit_declaration_string_line(String.from("  __yo_free(closure);"));
   context.base.emitter.emit_declaration_string_line(String.from("}"));
   wrapper_name

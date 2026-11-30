@@ -20,19 +20,20 @@
 { is_boxed_type, is_fn_trait_type, is_function_type, is_void_type, is_pointer_type, is_some_type, is_atomic_reference_struct_type, is_atomic_reference_enum_type, is_reference_struct_type, cell_handle_view, is_atomic_counted_handle_type, is_cell_primitive_type } :: import("../../types/guards.yo");
 { FunctionGenerationContext } :: import("./context.yo");
 { DynImplEntry, type_key, get_type_string, dyn_slot_param_abi_string, dyn_slot_result_abi_string, dyn_concrete_func_type, dyn_concrete_c_name, dyn_impl_key_suffix, sanitize_for_c_identifier, ImplClosureCallInfo, CodegenFunctionEntry, erased_future_result_type_string } :: import("../utils/index.yo");
-{ get_drop_function_for_type, generate_drop_code_for_value } :: import("../exprs/drop-dup.yo");
+{ generate_drop_code_for_value } :: import("../exprs/drop-dup.yo");
+{ DROP_GLUE_METHOD_LABEL } :: import("../../expr.yo");
 { dyn_impl_clone_fid, clone_fn_takes_self_by_ptr } :: import("../exprs/downcast.yo");
 { type_contains_rc_cell_or_move_only, dyn_member_is_method, dyn_member_unsafe_reason, is_destructor_trait_member, fn_abi_param_is_ptr, dyn_type_lists_clone } :: import("../../types/utils.yo");
 /// func_id of a FuncVal EvalValue (same as collection.yo's _func_val_id).
 _func_val_id :: (fn(v : &EvalValue) -> String)(
   match(v, Rc(.FuncVal(__fvd1, _)) => __fvd1.*.*.func_id.clone(), _ => String.from(""))
 );
-/// True for the reserved dyn-method labels (___drop/___dispose), and
-/// for the destructor trait's own method (`drop` of the prelude `Drop`,
-/// decision 45), which the box's `___dispose` runs. A method of another trait
-/// named `drop` keeps its slot.
+/// True for the drop-glue label (`DROP_GLUE_METHOD_LABEL`), and for the
+/// destructor trait's own method (`drop` of the prelude `Drop`, decision 45),
+/// which the box's drop glue runs. A method of another trait named `drop`
+/// keeps its slot.
 _is_reserved_dyn_label :: (fn(label : &String, trait_ty : Option(TypeValue)) -> bool)(
-  (label.* == "___drop") || (label.* == "___dispose") || match(trait_ty, .Some(t) => is_destructor_trait_member(&t, label), .None => false)
+  (label.* == DROP_GLUE_METHOD_LABEL) || match(trait_ty, .Some(t) => is_destructor_trait_member(&t, label), .None => false)
 );
 /// The heap object a Dyn's data pointer points at: a cell handle's cell
 /// (`cell_handle_view`; the handle is a C-transparent newtype, so its value
@@ -89,8 +90,7 @@ generate_dyn_drop :: (fn(context : &mut FunctionGenerationContext) -> unit)({
   });
 });
 /// Generate box constructor + dispose functions for dyn impls. The
-/// concrete type's drop fn resolves via get_drop_function_for_type (the
-/// type-method registry).
+/// concrete payload is torn down by `generate_drop_code_for_value`.
 /// The receiver a dyn wrapper passes to the impl for a payload of C type
 /// `pay_c` at `self_ptr` (decision 49's payload convention: the data word
 /// points at the payload). A `unit` payload (`void`) is zero-sized: by value
@@ -166,41 +166,31 @@ generate_dyn_box_functions :: (fn(context : &mut FunctionGenerationContext) -> u
           context.base.emitter.emit_line("");
           context.base.emitter.emit_string_line(`static void __yo_dispose_${box_name}(void* ptr) {`);
           context.base.emitter.emit_string_line(`  ${box_name}* box = (${box_name}*)ptr;`);
-          // Release the boxed value. `get_drop_function_for_type` only finds a
-          // USER `___drop` METHOD; most types (String, a value enum with RC
-          // payloads, a tuple, an array, a value struct) are torn down
-          // STRUCTURALLY, so a bare `.None => ()` arm emitted an EMPTY dispose
-          // body and silently un-dropped every one of them — the
-          // `true => ""` / silent-fallback class in the drop lowerings. Fall
-          // back to the structural teardown, and look BOTH up through the
-          // RESOLVED concrete (`dyn_concrete_res`), the same type the box
-          // typedef and constructor above use: a concrete that arrives as a
-          // `SomeT` missed the registry lookup even when a user `___drop`
-          // existed. Only `box->value` is touched — the `__yo_ref_header_t` at
-          // the head of the box is the allocator's, not the payload's.
-          match(
-            get_drop_function_for_type(dyn_concrete_res.clone(), context),
-            .Some(drop_c) => context.base.emitter.emit_string_line(`  ${drop_c}(box->value);`),
-            .None => {
-              // `generate_drop_code_for_value` emits the multi-line shapes
-              // (arrays, tuples, value enums/structs) straight through the
-              // emitter and returns "", so "returned nothing" alone does not
-              // mean "dropped nothing" — the emitted-byte delta does.
-              before_len := context.base.emitter.code.len();
-              dc := generate_drop_code_for_value(String.from("box->value"), dyn_concrete_res.clone(), context);
-              if(dc.len() > usize(0), {
-                context.base.emitter.emit_string_line(`  ${dc};`);
-              }, {
-                // Nothing returned AND nothing emitted, for a payload that
-                // carries RC state: leave a greppable marker instead of a
-                // silent no-op — the silent no-op is the class that hid this
-                // bug for the whole life of the emitter.
-                if((context.base.emitter.code.len() == before_len) && type_contains_rc_cell_or_move_only(dyn_concrete_res.clone()), {
-                  context.base.emitter.emit_string_line(`  /* __yo_MISSING_DROP: no drop lowering for ${concrete_c} */`);
-                });
-              });
-            }
-          );
+          // Release the boxed value structurally (String, a value enum with
+          // RC payloads, a tuple, an array, a value struct, a `Drop` type's
+          // glue): an EMPTY dispose body silently un-dropped every one of
+          // them — the `true => ""` / silent-fallback class in the drop
+          // lowerings. The teardown reads the RESOLVED concrete
+          // (`dyn_concrete_res`), the same type the box typedef and
+          // constructor above use. Only `box->value` is touched — the
+          // `__yo_ref_header_t` at the head of the box is the allocator's,
+          // not the payload's. `generate_drop_code_for_value` emits the
+          // multi-line shapes (arrays, tuples, value enums/structs) straight
+          // through the emitter and returns "", so "returned nothing" alone
+          // does not mean "dropped nothing" — the emitted-byte delta does.
+          before_len := context.base.emitter.code.len();
+          dc := generate_drop_code_for_value(String.from("box->value"), dyn_concrete_res.clone(), context);
+          if(dc.len() > usize(0), {
+            context.base.emitter.emit_string_line(`  ${dc};`);
+          }, {
+            // Nothing returned AND nothing emitted, for a payload that
+            // carries RC state: leave a greppable marker instead of a
+            // silent no-op — the silent no-op is the class that hid this
+            // bug for the whole life of the emitter.
+            if((context.base.emitter.code.len() == before_len) && type_contains_rc_cell_or_move_only(dyn_concrete_res.clone()), {
+              context.base.emitter.emit_string_line(`  /* __yo_MISSING_DROP: no drop lowering for ${concrete_c} */`);
+            });
+          });
           context.base.emitter.emit_line("}");
           context.base.emitter.emit_line("");
         });
@@ -262,21 +252,15 @@ generate_dyn_slot_functions :: (fn(context : &mut FunctionGenerationContext) -> 
           context.base.emitter.emit_line("  (void)self_ptr;");
         }, {
           _emit_payload_address(&entry, &vs, context);
-          match(
-            get_drop_function_for_type(res.clone(), context),
-            .Some(drop_c) => context.base.emitter.emit_string_line(`  ${drop_c}(*pp);`),
-            .None => {
-              before_len := context.base.emitter.code.len();
-              dc := generate_drop_code_for_value(String.from("(*pp)"), res.clone(), context);
-              if(dc.len() > usize(0), {
-                context.base.emitter.emit_string_line(`  ${dc};`);
-              }, {
-                if((context.base.emitter.code.len() == before_len) && type_contains_rc_cell_or_move_only(res.clone()), {
-                  context.base.emitter.emit_string_line(`  /* __yo_MISSING_DROP: no drop lowering for ${vs.clone()} */`);
-                });
-              });
-            }
-          );
+          before_len := context.base.emitter.code.len();
+          dc := generate_drop_code_for_value(String.from("(*pp)"), res.clone(), context);
+          if(dc.len() > usize(0), {
+            context.base.emitter.emit_string_line(`  ${dc};`);
+          }, {
+            if((context.base.emitter.code.len() == before_len) && type_contains_rc_cell_or_move_only(res.clone()), {
+              context.base.emitter.emit_string_line(`  /* __yo_MISSING_DROP: no drop lowering for ${vs.clone()} */`);
+            });
+          });
         });
         context.base.emitter.emit_line("}");
         context.base.emitter.emit_line("");

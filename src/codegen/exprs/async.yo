@@ -59,7 +59,7 @@
   extract_future_trait_from_type,
   type_implements_future
 } :: import("../../evaluator/trait-checking.yo");
-{ get_drop_function_for_type, generate_drop_code_for_value, generate_deferred_drop_expressions } :: import("./drop-dup.yo");
+{ generate_drop_code_for_value, generate_deferred_drop_expressions } :: import("./drop-dup.yo");
 { Emitter } :: import("../../emitter.yo");
 { generate_atom, _generate_sm_atom } :: import("./atom.yo");
 { _call_generate_expr } :: import("./dispatch.yo");
@@ -1117,10 +1117,8 @@ emit_deferred_async_block_struct_definitions :: (fn(context : &mut FunctionGener
     ei = (ei + usize(1));
   });
 });
-/// The INLINE drop line for a value with drop glue that has no synthesized
-/// `___drop` function — a String, an Option, a value struct or an enum with an
-/// RC payload; synthesized helpers are the exception, so this is the ordinary
-/// case. The general generator may emit helper statements of its own (a
+/// The INLINE drop line for a value with drop glue — a String, an Option, a
+/// value struct or an enum with an RC payload. The general generator may emit helper statements of its own (a
 /// tuple/array walk), so it runs against a scratch emitter and everything it
 /// produced comes back as the line, in order. Without this an aborted task
 /// never dropped its String locals
@@ -1160,16 +1158,8 @@ _inline_rc_field_drop_line :: (fn(field_ref : &String, field_type : &TypeValue, 
 _rc_field_drop_line :: (fn(field_ref : &String, field_type : &TypeValue, indent : &String, context : &mut FunctionGenerationContext) -> Option(String))(
   cond(
     is_dyn_type(field_type) => Option(String).Some(`${indent.clone()}__yo_dyn_release((void*)(${field_ref.clone()}).data, (const void*)(${field_ref.clone()}).vtable);`),
-    (is_some_type(field_type) && is_rc_type(field_type)) => match(
-      get_drop_function_for_type(field_type, context),
-      .Some(drop_fn) => Option(String).Some(`${indent.clone()}if (${field_ref.clone()} != NULL) { ${drop_fn}(${field_ref.clone()}); }`),
-      .None => Option(String).Some(`${indent.clone()}if (${field_ref.clone()} != NULL) { __yo_decr_rc((void*)${field_ref.clone()}); }`)
-    ),
-    type_contains_rc_cell_or_move_only(field_type) => match(
-      get_drop_function_for_type(field_type, context),
-      .Some(drop_fn) => Option(String).Some(`${indent.clone()}${drop_fn}(${field_ref.clone()});`),
-      .None => _inline_rc_field_drop_line(field_ref, field_type, indent, context)
-    ),
+    (is_some_type(field_type) && is_rc_type(field_type)) => Option(String).Some(`${indent.clone()}if (${field_ref.clone()} != NULL) { __yo_decr_rc((void*)${field_ref.clone()}); }`),
+    type_contains_rc_cell_or_move_only(field_type) => _inline_rc_field_drop_line(field_ref, field_type, indent, context),
     true => Option(String).None
   )
 );
@@ -1240,8 +1230,7 @@ _capture_struct_fields :: (fn(capture_type : &TypeValue) -> ArrayList(TypeField)
   });
   out
 });
-/// Inline RC-field drops for a capture struct whose `___drop` function was not
-/// generated (e.g. it holds unresolved SomeType fields).
+/// Inline RC-field drops for a capture struct, one field at a time.
 _emit_inline_capture_field_drops :: (fn(capture_type : &TypeValue, context : &mut FunctionGenerationContext) -> unit)({
   struct_id := match(capture_type, Rc(.Struct({ id : sid })) => sid.clone(), _ => String.from(""));
   fields := _capture_struct_fields(capture_type);
@@ -1260,8 +1249,7 @@ _emit_inline_capture_field_drops :: (fn(capture_type : &TypeValue, context : &mu
         match(
           _rc_field_drop_line(field_ref.clone(), &field.ty, String.from("  "), context),
           .Some(line) => context.base.emitter.emit_string_line(&line),
-          // No `___drop` function and not a plain pointer (an Option/String/
-          // struct-shaped capture): the general inline generator — the same
+          // Not a plain pointer (an Option/String/struct-shaped capture): the general inline generator — the same
           // one the result field uses. Returning nothing here is what left
           // every state machine's captured values unreleased
           // (issues/fixed/io-async-closure-captures-never-released.md).
@@ -1416,14 +1404,7 @@ generate_async_block_state_dispose_function :: (
       if(!_capture_type_entry_exists(&cap_ty.*, context), {
         codegen_fatal(String.from("the capture struct type of an async block is not registered, so its captures cannot be released"));
       }, {
-        match(
-          get_drop_function_for_type(&cap_ty.*, context),
-          .Some(drop_fn) => if(_owned_capture_fields(&cap_ty.*).len() > usize(0), _emit_inline_capture_field_drops(&cap_ty.*, context), {
-            context.base.emitter.emit_line("  ASYNC_DEBUG(\"  Dropping capture struct\\n\");");
-            context.base.emitter.emit_string_line(`  ${drop_fn}(sm->__capture);`);
-          }),
-          .None => _emit_inline_capture_field_drops(&cap_ty.*, context)
-        );
+        _emit_inline_capture_field_drops(&cap_ty.*, context);
       });
     }),
     .None => ()
@@ -1435,23 +1416,15 @@ generate_async_block_state_dispose_function :: (
     context.base.emitter.emit_line("  int final_state = sm->state;");
     context.base.emitter.emit_line("  if (final_state == -1) {");
     context.base.emitter.emit_line("    ASYNC_DEBUG(\"  Dropping result field\\n\");");
-    match(
-      get_drop_function_for_type(result_type, context),
-      .Some(drop_fn) => context.base.emitter.emit_string_line(`    ${drop_fn}(sm->result);`),
-      // INLINE drop, not a warning comment. No ___drop methods are synthesized
-      // (see drop-dup.yo), so `.None` is the ONLY path here — the
-      // old warning meant every state machine whose RC result was completed
-      // never dropped its owned result reference: the awaiter's copy is a
-      // DUP, so the future's own count leaked the value (Dispose of an
-      // async-produced object never ran —
-      // issues/fixed/async-future-result-never-dropped.md).
-      .None => {
-        drop_code := generate_drop_code_for_value(String.from("sm->result"), result_type, context);
-        if(drop_code.len() > usize(0), {
-          context.base.emitter.emit_string_line(`    ${drop_code};`);
-        });
-      }
-    );
+    // INLINE drop, not a warning comment: the old warning meant every state
+    // machine whose RC result was completed never dropped its owned result
+    // reference: the awaiter's copy is a DUP, so the future's own count
+    // leaked the value (Dispose of an async-produced object never ran —
+    // issues/fixed/async-future-result-never-dropped.md).
+    drop_code := generate_drop_code_for_value(String.from("sm->result"), result_type, context);
+    if(drop_code.len() > usize(0), {
+      context.base.emitter.emit_string_line(`    ${drop_code};`);
+    });
     context.base.emitter.emit_line("  }");
   });
   context.base.emitter.emit_line("");
@@ -3930,12 +3903,8 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
   context.base.emitter.emit_declaration_line("}");
   context.base.emitter.emit_declaration_line("");
   // Dispose function.
-  capture_drop_fn := match(&eff_capture_type, .Some(cap_ty) => if(type_contains_rc_cell_or_move_only(&cap_ty.*), get_drop_function_for_type(&cap_ty.*, context), Option(String).None), .None => Option(String).None);
-  result_drop_fn := get_drop_function_for_type(&result_type, context);
-  // INLINE result-drop fallback: no ___drop methods are synthesized (see
-  // drop-dup.yo), so `result_drop_fn` is `.None` for every RC result type —
-  // the dispose used to come out EMPTY and the future's owned result
-  // reference leaked (awaiters only ever DUP it out): Dispose of an object
+  // INLINE result drop: the dispose used to come out EMPTY and the future's
+  // owned result reference leaked (awaiters only ever DUP it out): Dispose of an object
   // produced inside io.async never ran
   // (issues/fixed/async-future-result-never-dropped.md). The inline generator
   // side-emits multi-line code (enum switches, array loops) into
@@ -3943,111 +3912,93 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
   // buffer — capture the side lines through a temp emitter and re-emit them.
   (result_inline_side : String) = String.from("");
   (result_inline_stmt : String) = String.from("");
-  if(match(&result_drop_fn, .Some(_) => false, .None => true) && (!is_unit_type(&result_type) && type_contains_rc_cell_or_move_only(&result_type)), {
+  if(!is_unit_type(&result_type) && type_contains_rc_cell_or_move_only(&result_type), {
     saved_em := replace(&mut context.base.emitter, Emitter.new());
     result_inline_stmt = generate_drop_code_for_value(String.from("sm->result"), &result_type, context);
     mut(temp_em) := replace(&mut context.base.emitter, saved_em);
     result_inline_side = temp_em.print();
   });
   has_result_inline := ((result_inline_stmt.len() > usize(0)) || (result_inline_side.trim().len() > usize(0)));
-  // Inline capture drops (no `___drop` fn is ever synthesized for a capture
-  // struct): one statement per RC-bearing field, through the same inline
+  // Inline capture drops: one statement per RC-bearing field, through the same inline
   // generator, side lines captured the same way. The future OWNS its capture
   // (the closure's capture temp is installed below), so this runs in
   // every state (issues/fixed/io-async-closure-captures-never-released.md).
   (capture_inline_lines : ArrayList(String)) = ArrayList(String).new();
-  if(match(&capture_drop_fn, .Some(_) => false, .None => true), {
-    match(
-      &eff_capture_type,
-      .Some(cap_ty) => if(type_contains_rc_cell_or_move_only(&cap_ty.*), {
-        cap_struct_id := match(cap_ty, Rc(.Struct({ id : sid })) => sid.clone(), _ => String.from(""));
-        cap_fields := match(get_struct_fields(&cap_struct_id), .Some(fs) => fs, _ => ArrayList(TypeField).new());
-        (cfi : usize) = usize(0);
-        while(cfi < cap_fields.len(), {
-          match(
-            cap_fields.get_cloned(cfi),
-            .Some(cf) => if(!cf.is_effect_param && type_contains_rc_cell_or_move_only(&cf.ty), {
-              cap_saved := replace(&mut context.base.emitter, Emitter.new());
-              cap_stmt := generate_drop_code_for_value(`sm->__capture.${sanitize_for_c_identifier(cf.label.clone(), false)}`, &cf.ty, context);
-              mut(cap_em) := replace(&mut context.base.emitter, cap_saved);
-              cap_side := cap_em.print().split("\n");
-              (csi : usize) = usize(0);
-              while(csi < cap_side.len(), {
-                cs_line := match(cap_side.get_cloned(csi), .Some(l) => l.trim(), .None => String.from(""));
-                if(cs_line.len() > usize(0), {
-                  capture_inline_lines.push(cs_line);
-                });
-                csi = (csi + usize(1));
+  match(
+    &eff_capture_type,
+    .Some(cap_ty) => if(type_contains_rc_cell_or_move_only(&cap_ty.*), {
+      cap_struct_id := match(cap_ty, Rc(.Struct({ id : sid })) => sid.clone(), _ => String.from(""));
+      cap_fields := match(get_struct_fields(&cap_struct_id), .Some(fs) => fs, _ => ArrayList(TypeField).new());
+      (cfi : usize) = usize(0);
+      while(cfi < cap_fields.len(), {
+        match(
+          cap_fields.get_cloned(cfi),
+          .Some(cf) => if(!cf.is_effect_param && type_contains_rc_cell_or_move_only(&cf.ty), {
+            cap_saved := replace(&mut context.base.emitter, Emitter.new());
+            cap_stmt := generate_drop_code_for_value(`sm->__capture.${sanitize_for_c_identifier(cf.label.clone(), false)}`, &cf.ty, context);
+            mut(cap_em) := replace(&mut context.base.emitter, cap_saved);
+            cap_side := cap_em.print().split("\n");
+            (csi : usize) = usize(0);
+            while(csi < cap_side.len(), {
+              cs_line := match(cap_side.get_cloned(csi), .Some(l) => l.trim(), .None => String.from(""));
+              if(cs_line.len() > usize(0), {
+                capture_inline_lines.push(cs_line);
               });
-              if(cap_stmt.len() > usize(0), {
-                capture_inline_lines.push(`${cap_stmt};`);
-              });
-            }),
-            .None => ()
-          );
-          cfi = (cfi + usize(1));
-        });
-      }),
-      .None => ()
-    );
-  });
+              csi = (csi + usize(1));
+            });
+            if(cap_stmt.len() > usize(0), {
+              capture_inline_lines.push(`${cap_stmt};`);
+            });
+          }),
+          .None => ()
+        );
+        cfi = (cfi + usize(1));
+      });
+    }),
+    .None => ()
+  );
   has_capture_inline := (capture_inline_lines.len() > usize(0));
   context.base.emitter.emit_declaration_string_line(`void ${dispose_function_name.clone()}(void* ptr) {`);
   // Its last reference is gone: an effect-unwind abort nobody observed is
   // reported now (gc-runtime.yo, emit_task_abort_registry).
   context.base.emitter.emit_declaration_line("  __yo_task_abort_released(ptr);");
-  has_drop := (match(&capture_drop_fn, .Some(_) => true, .None => false) || match(&result_drop_fn, .Some(_) => true, .None => false) || has_result_inline || has_capture_inline);
+  has_drop := (has_result_inline || has_capture_inline);
   if(has_drop, {
     context.base.emitter.emit_declaration_string_line(`  ${struct_name.clone()}* sm = (${struct_name.clone()}*)ptr;`);
     // A capture list the closure owns (decision 37): once the body has run it
     // dropped or moved every capture itself (a sync future's body runs to its
     // end in one resume), so the future drops them only while still cold.
     owns_caps := match(&eff_capture_type, .Some(oct) => (_owned_capture_fields(&oct.*).len() > usize(0)), .None => false);
-    if(owns_caps && (match(&capture_drop_fn, .Some(_) => true, .None => false) || has_capture_inline), {
+    if(owns_caps && has_capture_inline, {
       context.base.emitter.emit_declaration_line("  if (sm->state == 0) {  // never ran: its body did not take the capture list");
     });
-    match(
-      &capture_drop_fn,
-      .Some(drop_fn) => {
-        context.base.emitter.emit_declaration_line("  // Drop captured variables (future owns its references)");
-        context.base.emitter.emit_declaration_string_line(`  ${drop_fn}(sm->__capture);`);
-      },
-      .None => if(has_capture_inline, {
-        context.base.emitter.emit_declaration_line("  // Drop captured variables (future owns its references)");
-        (cli2 : usize) = usize(0);
-        while(cli2 < capture_inline_lines.len(), {
-          match(capture_inline_lines.get_cloned(cli2), .Some(l) => context.base.emitter.emit_declaration_string_line(`  ${l}`), .None => ());
-          cli2 = (cli2 + usize(1));
-        });
-      })
-    );
-    if(owns_caps && (match(capture_drop_fn, .Some(_) => true, .None => false) || has_capture_inline), {
+    if(has_capture_inline, {
+      context.base.emitter.emit_declaration_line("  // Drop captured variables (future owns its references)");
+      (cli2 : usize) = usize(0);
+      while(cli2 < capture_inline_lines.len(), {
+        match(capture_inline_lines.get_cloned(cli2), .Some(l) => context.base.emitter.emit_declaration_string_line(`  ${l}`), .None => ());
+        cli2 = (cli2 + usize(1));
+      });
+    });
+    if(owns_caps && has_capture_inline, {
       context.base.emitter.emit_declaration_line("  }");
     });
-    match(
-      result_drop_fn,
-      .Some(drop_fn) => {
-        context.base.emitter.emit_declaration_line("  if (sm->state == -1) {");
-        context.base.emitter.emit_declaration_string_line(`    ${drop_fn}(sm->result);`);
-        context.base.emitter.emit_declaration_line("  }");
-      },
-      .None => if(has_result_inline, {
-        context.base.emitter.emit_declaration_line("  if (sm->state == -1) {");
-        side_lines := result_inline_side.split("\n");
-        (sli : usize) = usize(0);
-        while(sli < side_lines.len(), {
-          sline := match(side_lines.get_cloned(sli), .Some(l) => l.trim(), .None => String.from(""));
-          if(sline.len() > usize(0), {
-            context.base.emitter.emit_declaration_string_line(`    ${sline}`);
-          });
-          sli = (sli + usize(1));
+    if(has_result_inline, {
+      context.base.emitter.emit_declaration_line("  if (sm->state == -1) {");
+      side_lines := result_inline_side.split("\n");
+      (sli : usize) = usize(0);
+      while(sli < side_lines.len(), {
+        sline := match(side_lines.get_cloned(sli), .Some(l) => l.trim(), .None => String.from(""));
+        if(sline.len() > usize(0), {
+          context.base.emitter.emit_declaration_string_line(`    ${sline}`);
         });
-        if(result_inline_stmt.len() > usize(0), {
-          context.base.emitter.emit_declaration_string_line(`    ${result_inline_stmt};`);
-        });
-        context.base.emitter.emit_declaration_line("  }");
-      })
-    );
+        sli = (sli + usize(1));
+      });
+      if(result_inline_stmt.len() > usize(0), {
+        context.base.emitter.emit_declaration_string_line(`    ${result_inline_stmt};`);
+      });
+      context.base.emitter.emit_declaration_line("  }");
+    });
   });
   context.base.emitter.emit_declaration_line("}");
   context.base.emitter.emit_declaration_line("");
