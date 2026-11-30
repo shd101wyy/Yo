@@ -116,7 +116,7 @@
 { Token, TokenKind, TokenData, is_reserved_operator_name } :: import("../../token.yo");
 { type_implements_comptime, type_implements_runtime_full, deref_target_type, is_deref_handle } :: import("../trait-checking.yo");
 { evaluate_expression_raw } :: import("./expr.yo");
-{ reject_dyn_place_by_value, is_valid_variable_name, in_compile_time_fn_body, note_second_class_binding, reject_malformed_mut_marker, place_require_mut, binding_require_mut, reject_write_through_rc, handle_payload_is_read_only, deref_reads_through_pointee, audit_copy_trait_enabled, _static_module_level, _static_origin_reject } :: import("../utils.yo");
+{ reject_dyn_place_by_value, is_valid_variable_name, in_compile_time_fn_body, note_second_class_binding, reject_malformed_mut_marker, place_require_mut, binding_require_mut, place_root_binding, place_root_require_writable, reject_write_through_rc, handle_payload_is_read_only, deref_reads_through_pointee, audit_copy_trait_enabled, _static_module_level, _static_origin_reject } :: import("../utils.yo");
 { is_mut_binding, is_thread_local_binding, owner_deref_object, ast_rewritten_node } :: import("../../expr.yo");
 { throw_rhs_contains_control_flow_expression_error, shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param, throw_if_mut_lend_through_atomic_object } :: import("./assignment.yo");
 {
@@ -557,9 +557,17 @@ _evaluate_inout_local_binding :: (
     });
   });
   // Decision 47 step 2: `y := &mut place` lends the place exclusively, so the
-  // binding at its root needs `mut(name)`.
-  if(is_mut && !place_has_deref, {
-    place_require_mut(&evaluated_rhs, ast_expr_token(rhs), &String.from("lend `&mut` (a local `&mut` borrow)"), true, true, env, ctx, exn);
+  // binding at its root needs `mut(name)`. A place through a dereference in
+  // privileged code has no such binding (its root is the pointer), but the
+  // memory-safety rules still judge its root: `&mut r.*` of a `&` reference
+  // binding is E0908 there too (A47).
+  if(is_mut, {
+    mut_lend_what := String.from("lend `&mut` (a local `&mut` borrow)");
+    if(place_has_deref, {
+      place_root_require_writable(&place_root_binding(&evaluated_rhs, env, ctx), ast_expr_token(rhs), &mut_lend_what, env, ctx, exn);
+    }, {
+      place_require_mut(&evaluated_rhs, ast_expr_token(rhs), &mut_lend_what, true, true, env, ctx, exn);
+    });
   });
   // `Type.member` is a namespace access, not storage.
   root_is_type := match(
