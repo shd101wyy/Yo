@@ -804,6 +804,10 @@ export(main);
   matched by value (no partial moves): write `match(&x.f, …)`.
 - `match(&r, …)` on a reference `r` is E0926: the marker is redundant, write
   `match(r, …)`.
+- A `&mut` payload reached through a `&` scrutinee (`match(&x, …)`, a `&T`
+  reference matched bare) binds as a `&` reference to its referent: writing
+  through it, or storing it in a `&mut` slot, is E0908. A borrowing
+  destructuring through a `&` source binds a `&mut` field the same way.
 
 ## Closures
 

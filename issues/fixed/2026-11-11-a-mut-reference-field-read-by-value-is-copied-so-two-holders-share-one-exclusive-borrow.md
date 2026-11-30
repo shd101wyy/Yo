@@ -122,7 +122,7 @@ The two rules the Expected section states (lane c8e, VERDICTS-58 #18). A `&mut` 
 
 Not fixed here: the enum row. A `&mut` payload bound by a `match` over a `&E` is still a writable `&mut`, so
 `derive(Clone)` over such an enum is still accepted. It is
-`issues/2026-11-13-a-mut-payload-bound-through-a-shared-scrutinee-is-writable.md` (S1, open). The cause is the
+`issues/fixed/2026-11-13-a-mut-payload-bound-through-a-shared-scrutinee-is-writable.md` (S1, fixed 2026-11-30). The cause is the
 pattern binding, which is its own variable with no path back to the `&` root.
 
 Tests:

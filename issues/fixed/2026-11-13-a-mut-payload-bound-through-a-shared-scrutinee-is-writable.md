@@ -13,7 +13,7 @@ clone", which stays open here.
 
 ## Reproducers
 
-`issues/repros/2026-11-13-a-mut-payload-bound-through-a-shared-scrutinee-is-writable.yo` (negative, expects E0908):
+`tests/origins/unsound/match-shared-scrutinee-mut-payload-write.yo` (negative, expects E0908; filed under `issues/repros/`):
 
 ```yo
 { println } :: import("std/fmt");
@@ -43,7 +43,7 @@ $ yo compile repro.yo -o t && ./t
 OUT: 5
 ```
 
-`…-derive.yo` (negative, E0908) is `derive(E, Clone)` over `V(r : &mut Box(X))`. A write through the clone's payload
+`tests/origins/unsound/match-shared-scrutinee-mut-payload-derive-clone.yo` (negative, E0908) is `derive(E, Clone)` over `V(r : &mut Box(X))`. A write through the clone's payload
 is seen through the original, `OUT: 1`: two holders write one exclusive loan.
 
 The same write through a STRUCT's `&mut` field reached through `&` is E0908 already: `m.r.n = …` with `m : &M`.
@@ -67,3 +67,32 @@ Through a shared scrutinee a `&mut` payload binds as a `&` reborrow, as a `&mut`
 
 With the fix, both programs move to `tests/origins/unsound/` as G-B rows (E0908), and
 `tests/origin_holder_derive.test.yo` gains the enum `derive(Clone)` rejection beside the struct one.
+
+## Fix
+
+Fixed 2026-11-30 (lane v82-s1-scrutinee, branch `v0282/s1-shared-scrutinee`).
+
+The root cause, traced: `evaluate_match` (`src/evaluator/exprs/match.yo`) gives a reference payload binding the
+mode written in the payload's type (`ref_payload`, from `b.ty`'s `Reference` flag) whatever the scrutinee's mode.
+A `&mut` payload became an `is_ref`, reassignable, not `is_imm_borrow` binding, so `variable_is_mut_borrow` read it
+as `&mut`: the write check, the `&mut` lend and the constructor's `&mut` field all accepted it. The hypothesis above
+was close: no walk reached the `&` scrutinee, because the binding itself claimed `&mut`. The by-name `{ r } := h`
+destructuring (`handle_member_destructuring`) had the same rule.
+
+- A match whose bindings point into a borrowed scrutinee (`ref_binds`: `match(&x, …)`, a `&T` parameter or `&`
+  reference binding matched bare) binds a `&mut` payload as `&` (`is_imm_borrow`, its slot `&T`), and its loan on
+  the places the scrutinee's references name is shared. A `&mut` match keeps its place binding of the payload slot;
+  a consuming match keeps the payload `&mut`.
+- A borrowing destructuring whose source is not a `&mut` borrow binds a `&mut` element the same way.
+- The bindings are marked (`mark_shared_reborrow_binding`, `src/env.yo`), and the E0908s for a write through one, a
+  `r.* = v`, a pass to a `&mut` parameter, and a store in a `&mut` field (`src/evaluator/calls/type.yo`, which
+  was E0601 before) say that the binding is a `&` reborrow of a `&mut` reached through `&`. `derive(Clone)` over an
+  enum with a `&mut` payload fails at the derive with that E0908.
+
+Census: `check ./src` and `check ./std` with the fix found no arm in the compiler or the standard library that
+writes or stores such a binding.
+
+Tests: `tests/ref-payload-binding.test.yo` (the rejected writes, lend, store and destructuring; a `&mut` scrutinee,
+a consuming match and a `&mut` destructuring still write), `tests/origin-holder-derive.test.yo` (the enum clone
+written out), and the G-B rows `tests/origins/unsound/match-shared-scrutinee-mut-payload-write.yo`
+(with its `-pos` twin) and `tests/origins/unsound/match-shared-scrutinee-mut-payload-derive-clone.yo` (the derive).
