@@ -100,7 +100,7 @@ Coroutine :: (fn(comptime(R) : Type) -> comptime(Trait))(
 
 ## 2. The rules
 
-C1–C15 mirror G1–G15 number for number; each row says only what differs. C16 has no generator counterpart. Codes E0930–E0935 are proposals for one family shared by `gen` and `coro` (below); a rule that is an instance of an existing rule keeps the existing code.
+C1–C15 mirror G1–G15 number for number; each row says only what differs. C16 has no generator counterpart. Codes E0930–E0935 are proposals for one family shared by `gen` and `coro` (below; the family is renumbered from E0933 when it lands); a rule that is an instance of an existing rule keeps the existing code.
 
 | Rule | Statement | Rejected as | Why accepted programs are safe |
 | --- | --- | --- | --- |
@@ -161,7 +161,7 @@ run :: (fn() -> unit)({
 
 ### Diagnostics
 
-One family for the suspendable body, shared by both words. The numbers are proposals (the last code in use is E0929); the registry assigns them in G-1. Each `yo explain` page covers `gen` and `coro` in one text with one example per word.
+One family for the suspendable body, shared by both words. The numbers are proposals, written before E0930–E0932 were taken (`E_GHOST_FN_FORM`, `E_TEMPLATE_SPEC_INVALID`, `E_ENSURES_ON_UNWINDING_INSTALLER`): the family starts at E0933, so the six codes below shift by three (E0930 becomes E0933, …, E0935 becomes E0938), and the registry assigns them in G-1. Each `yo explain` page covers `gen` and `coro` in one text with one example per word.
 
 | Code | Rules | Says |
 | --- | --- | --- |
