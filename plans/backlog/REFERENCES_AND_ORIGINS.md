@@ -541,10 +541,11 @@ both.push(&z);                                  // error naming {x, y} and {z}; 
   last use. The declared union itself freezes nothing — otherwise
   `both.push(&mut x)` would conflict with `both`'s own exclusive hold over
   `x` and no `&mut` could ever be pushed. What the caller knows AFTER
-  lending the container `&mut` to a callee — the declared bound at a
-  spelled position, the solved set at a flow-inferred one, so
+  lending the container `&mut` to a callee — its flow set joins the
+  solved set, at a spelled position and a flow-inferred one alike, so
   `fill(&mut both, &mut y)` puts `y` into `both`'s live set — is §7's N0
-  finding "A local's flow set after a `&mut` lend" (2026-10-21).
+  finding "A local's flow set after a `&mut` lend" (2026-10-21; the
+  spelled half built 2026-11-30).
 - Growth and reallocation are irrelevant to soundness: the elements are
   pointers and their roots are frozen (`&`) or exclusively borrowed
   (`&mut`) from entry to the container's last use (the elements never move
@@ -1170,11 +1171,24 @@ rows that pin it.
   assumes when it receives a container through `&mut` (the whole declared
   union). It does not say what the caller knows afterwards. Position: the
   callee may have written anything its parameter type allows. So the
-  caller's flow set becomes the declared bound at a spelled position and
-  the solved set at a flow-inferred one. Without this rule, a callee that
+  caller's flow set joins the solved set: what the call's other arguments
+  over the same origin parameters carry. Without this rule, a callee that
   pushes `&x` through `&mut out` leaves `out`'s set empty, and a later
   write of `x` passes. The ablation tests show this is the rule
   `store-widen-mut-pointee` rests on once O3-3 is switched off.
+  Built for a flow-inferred holder 2026-11-07 (O-2's `lend_through`) and
+  for a spelled one 2026-11-30
+  (`issues/fixed/2026-11-29-a-spelled-origin-holder-lent-mut-to-a-callee-that-stores-does-not-freeze-the-lent-place.md`).
+  This position first said "the declared bound at a spelled position".
+  The solved set replaces it there too: the callee is generic over the
+  origin, so the arguments that carry it are all it can store
+  (parametricity), and step 2 of the call rule keeps them inside the
+  declared bound (E0923). The bound would freeze the whole place on every
+  `&mut` lend, a lend to a method that stores nothing included. The join
+  GENs and never kills: the callee may store conditionally, or into one
+  member of several, and then the holder still holds what it held
+  (`issues/fixed/2026-11-30-a-mut-lend-write-back-drops-what-the-holder-held-before-the-call.md`).
+  G-B rows `spelled-holder-*-store`, `lend-write-back-*`.
 - **A `&mut` capture of a flow-inferred container.** A closure literal
   (or an `io.async` body) that captures `out` `&mut` and pushes into it is
   invisible to the caller's flow inference, because the push runs inside
