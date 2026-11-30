@@ -767,7 +767,8 @@ derive(AwaitGraphNode, Clone);
 (g_ag_instance_of : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
 /// The instances, by key.
 (g_ag_nodes : RefCell(HashMap(String, AwaitGraphNode))) = RefCell(HashMap(String, AwaitGraphNode)).new(HashMap(String, AwaitGraphNode).new());
-/// Every evaluated `io.await`, inside a task's body or not.
+/// Every evaluated `io.await`, inside a task's body or not, recorded while
+/// `YO_DEBUG_AWAIT_GRAPH` is set.
 (g_ag_awaits : RefCell(ArrayList(AwaitGraphSite))) = RefCell(ArrayList(AwaitGraphSite)).new(ArrayList(AwaitGraphSite).new());
 /// Start recording the awaits of an `io.async` body. Returns the depth to
 /// hand back to `await_graph_leave_async`.
@@ -802,7 +803,10 @@ await_graph_leave_async :: (fn(depth : usize, expr_id : usize) -> unit)({
 await_graph_note_await :: (fn(site : &String, operand : &TypeValue) -> unit)({
   entry := AwaitGraphSite(site : site.clone(), operand : Rc.clone(operand));
   frame_entry := entry.clone();
-  g_ag_awaits.with_mut({ entry }(xs) => xs.push(entry));
+  // Only the report reads the list of every await.
+  if(debug_knob(`YO_DEBUG_AWAIT_GRAPH`).is_some(), {
+    g_ag_awaits.with_mut({ entry }(xs) => xs.push(entry));
+  });
   g_ag_frames.with_mut({ frame_entry }(fs) => match(
     fs.pop(),
     .Some(top) => {
@@ -1060,7 +1064,7 @@ print_await_graph_if_requested :: (fn() -> unit)({
       line.push_str(if(si == usize(0), " ", " -> "));
       line.push_string(&site);
     });
-    eprintln(line);
+    eprintln(&line);
   });
   if(list_sites, {
     for(&all_kinds, (s, k) => {
