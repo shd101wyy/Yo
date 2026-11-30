@@ -34,6 +34,7 @@ Detailed instructions live in `.github/instructions/`. Read the relevant file be
 | `BK_SUBTYPE_OF`, `src/evaluator/exprs/subtype-of.yo`, `evaluate_subtype_of`                               | `BK_IMPLEMENTS`, `src/evaluator/exprs/implements.yo`, `evaluate_implements` (`<:` is the bound operator, read *implements*; VERDICTS-85) |
 | `phase6*` tests; `macro_expansion`, `macro_registry`, `macro_def_*`, `try_macro_assign` tests            | `quote-macro-eval`, `ast-reflection`, `macro-helpers`; the rest were deleted with the user-macro fixtures |
 | `ref_count(x)`                                                                                           | `Rc.strong_count(&x)` or `Arc.strong_count(&x)` by the receiver's type; a value has no count            |
+| a bare `VERDICTS-N`, `~/Workspace/Yo-wt/v0273/fable/VERDICTS-N.md` | `plans/verdicts/VERDICTS-N.md` (some numbers carry a suffix, e.g. `VERDICTS-61-d49-flip-scope.md`; `ls plans/verdicts/VERDICTS-N*`) |
 
 ---
 

@@ -70,7 +70,7 @@ VERDICTS-78 Q2 is the design answer: the traits whose meaning is the payload's v
 
 `impl(generic(T : ?Sized), where(T <: Debug), Box(T) | Rc(T) | Arc(T), Debug(…))` in `std/fmt/to_string.yo`, and `Ord` for the three plus `Eq` and `Hash` for `Arc(T)` in the prelude. A derived body's `self.f.debug_fmt(f)`, `lhs.f == rhs.f` and `lhs.f.cmp(&rhs.f)` now resolve on the handle and act on the payload. The derives themselves are unchanged.
 
-`derive(Clone)` and `derive(Hash)` already had a `Deref` arm (`(type_of(self.f) <: Hash).hash(&self.f, hasher)`, `(type_of(self.f) <: Clone).clone(&self.f)`), which reaches the same impls by the bound instead of by member lookup; they needed the handle's `Hash` all the same, so `derive(Hash)` over an `Arc` field was failing too.
+`derive(Clone)` and `derive(Hash)` already had a `Deref` arm (`(type_of(self.f) <: Hash).hash(&self.f, hasher)`, `(type_of(self.f) <: Clone).clone(&self.f)`), which reaches the same impls by the bound instead of by member lookup; they needed the handle's `Hash` all the same, so `derive(Hash)` over an `Arc` field was failing too. (Both arms were deleted in v0.2.82: the derive now spells `self.f.clone()` / `self.f.hash(hasher)` for these fields, as for any other.)
 
 ## Test
 
