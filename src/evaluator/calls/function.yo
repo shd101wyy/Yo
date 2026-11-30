@@ -80,7 +80,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../../env.yo");
 { some_t_bounds, t_static_str_ref, TypeValue, TypeValueNode, FuncMeta, t_refine_inner, shared_list, no_types, no_labels, no_levels, SharedList, no_flags, slot_pointee_at, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_reference, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, t_slot_is_borrow, fn_param_slots, is_origin_kind, t_origin_kind, t_origin_named, t_origin_spelled_names, fn_result_slot } :: import("../../types/definitions.yo");
 { get_func_param_defaults, get_func_param_default_exprs, default_param_eval_env, get_func_param_comptime, register_func_param_comptime, is_param_quoted, is_macro_fn, macro_return_is_unquote, evaluate_function_return_type_again, get_func_return_type_expr, get_func_variadic_param, get_func_param_type_exprs, get_func_where_clause_exprs, evaluate_function_parameter_type_again, _collect_type_arg_somes, _resolve_some_types_deep, collect_wrapper_trait_somes, evaluate_origin_argument } :: import("../types/function.yo");
-{ is_io_async_call, is_io_await_call, is_io_state_call, is_io_spawn_call, is_join_handle_await_call, IO_BUILTIN_NONE, await_graph_enter_async, await_graph_leave_async, await_graph_note_await, await_graph_note_instance } :: import("../async/await-analysis.yo");
+{ is_io_async_call, is_io_await_call, is_io_state_call, is_io_spawn_call, is_join_handle_await_call, IO_BUILTIN_NONE, await_graph_enter_async, await_graph_leave_async, await_graph_note_await, await_graph_note_instance, await_graph_note_function } :: import("../async/await-analysis.yo");
 { Substitution, subst_new, subst_add, substitute } :: import("../../types/substitution.yo");
 { t_unit, t_type, t_usize, t_comptime_int, t_type_app, t_expr_t, generate_some_type_id, resolve_enum_shell, resolve_struct_shell, UNFRAMED_BINDER_LEVEL, t_with_resolution, enum_phantom_positions } :: import("../../types/creators.yo");
 { Token, TokenKind, string_is_operator, intern_token_str, TokenData } :: import("../../token.yo");
@@ -4327,11 +4327,14 @@ _note_await_graph :: (fn(expr : &AstExpr, ret_ty : &TypeValue, args : &ArrayList
   cond(
     is_io_await_call(expr) => match(
       args.get_cloned(usize(0)),
-      .Some(fut) => match(
-        expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&_unlabeled_argument(&fut))),
-        .Some(fi) => await_graph_note_await(&site, &fi.ty()),
-        .None => ()
-      ),
+      .Some(fut_arg) => {
+        fut := _unlabeled_argument(&fut_arg);
+        match(
+          expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&fut)),
+          .Some(fi) => await_graph_note_await(&site, &fi.ty(), &_await_operand_callee(&fut, ctx)),
+          .None => ()
+        );
+      },
       .None => ()
     ),
     is_io_async_call(expr) => match(
@@ -4362,6 +4365,26 @@ _note_await_graph :: (fn(expr : &AstExpr, ret_ty : &TypeValue, args : &ArrayList
     true => ()
   );
 });
+/// The function a future operand is the result of: a method call's resolved
+/// method, or a direct call's callee; `""` when the operand is not a call.
+_await_operand_callee :: (fn(fut : &AstExpr, ctx : &EvalContext) -> String)(
+  match(
+    fut,
+    Rc(.FnCall(_, f, _, _, _)) => match(
+      lookup_method_callee_value(ast_expr_id(fut)),
+      .Some(Rc(.FuncVal(mfv, _))) => mfv.*.func_id.clone(),
+      _ => {
+        callee := Rc.clone(f.*);
+        match(
+          expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&callee)),
+          .Some(ci) => match(ci.value(), .Some(Rc(.FuncVal(cfv, _))) => cfv.*.func_id.clone(), _ => String.new()),
+          .None => String.new()
+        )
+      }
+    ),
+    _ => String.new()
+  )
+);
 /// §3.13 A6: `io.spawn` and a cold `io.await` copy the effect bundle into the
 /// future bitwise, since one bundle starts many futures. A field that is not
 /// implicitly copyable (move-only, or plain data without `Copy`) would be
@@ -9399,6 +9422,7 @@ _evaluate_funcval_runtime_call :: (
             },
             .None => ()
           );
+          await_graph_note_function(func_id_fv, &rc_conc);
           resolved_ret = t_with_resolution(&resolved_ret, &rc_conc);
         },
         .None => ()
@@ -9865,6 +9889,7 @@ _evaluate_funcval_runtime_call :: (
               .None => ()
             );
             if(!is_unit_type(&rb_conc), {
+              await_graph_note_function(func_id_fv, &rb_conc);
               resolved_ret = t_with_resolution(&resolved_ret, &rb_conc);
               out_rt.set_ty(Rc.clone(resolved_ret));
               out_rt.set_value(Option(EvalValue).Some(_call_result_unknown(&resolved_ret, env)));
@@ -16745,6 +16770,7 @@ Fix: wrap the call:
                       .None => ()
                     );
                     if(!is_unit_type(&m_conc), {
+                      await_graph_note_function(&m_bfvd.*.func_id, &m_conc);
                       m_out_ty = t_with_resolution(&m_out_ty, &m_conc);
                     });
                   },

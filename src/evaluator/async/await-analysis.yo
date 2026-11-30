@@ -749,9 +749,10 @@ get_closure_await_analysis :: (fn(func_id : &String) -> Option(AwaitAnalysisResu
 // ---------------------------------------------------------------------------
 // The await graph (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, §3; AFA-1)
 // ---------------------------------------------------------------------------
-/// One evaluated `io.await`: its source position and the type of the future
-/// it awaits.
-AwaitGraphSite :: struct(site : String, operand : TypeValue);
+/// One evaluated `io.await`: its source position, the type of the future it
+/// awaits and, when that future is the result of a call, the called
+/// function's id (`""` otherwise).
+AwaitGraphSite :: struct(site : String, operand : TypeValue, callee : String);
 derive(AwaitGraphSite, Clone);
 /// One `io.async` instance: the position of its `io.async` call and every
 /// await evaluated in its body, one entry per evaluation (a body evaluated
@@ -767,6 +768,11 @@ derive(AwaitGraphNode, Clone);
 (g_ag_instance_of : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
 /// The instances, by key.
 (g_ag_nodes : RefCell(HashMap(String, AwaitGraphNode))) = RefCell(HashMap(String, AwaitGraphNode)).new(HashMap(String, AwaitGraphNode).new());
+/// The body type of each function a call has read it from, by function id:
+/// the future a call of the function returns. An await of a call made while
+/// the callee's body is still being evaluated (a recursion) has no resolved
+/// type of its own; its callee names the instance.
+(g_ag_fn_body : RefCell(HashMap(String, TypeValue))) = RefCell(HashMap(String, TypeValue)).new(HashMap(String, TypeValue).new());
 /// Every evaluated `io.await`, inside a task's body or not, recorded while
 /// `YO_DEBUG_AWAIT_GRAPH` is set.
 (g_ag_awaits : RefCell(ArrayList(AwaitGraphSite))) = RefCell(ArrayList(AwaitGraphSite)).new(ArrayList(AwaitGraphSite).new());
@@ -799,9 +805,9 @@ await_graph_leave_async :: (fn(depth : usize, expr_id : usize) -> unit)({
   });
 });
 /// Record one evaluated `io.await` at `site` awaiting a future of type
-/// `operand`.
-await_graph_note_await :: (fn(site : &String, operand : &TypeValue) -> unit)({
-  entry := AwaitGraphSite(site : site.clone(), operand : Rc.clone(operand));
+/// `operand`, the result of a call of `callee` (`""` when it is not a call).
+await_graph_note_await :: (fn(site : &String, operand : &TypeValue, callee : &String) -> unit)({
+  entry := AwaitGraphSite(site : site.clone(), operand : Rc.clone(operand), callee : callee.clone());
   frame_entry := entry.clone();
   // Only the report reads the list of every await.
   if(debug_knob(`YO_DEBUG_AWAIT_GRAPH`).is_some(), {
@@ -858,14 +864,37 @@ await_graph_instance_of :: (fn(t : &TypeValue) -> Option(String))({
   });
   Option(String).None
 });
-/// What an awaited future of type `t` is: 0 an `io.async` instance (a static
-/// child), 1 an I/O operation (its resolution is an extern C future), 2
-/// anything else (erased, or not resolved).
-_ag_operand_kind :: (fn(t : &TypeValue) -> u8)({
-  if(await_graph_instance_of(t).is_some(), {
+/// Record that a call of the function `func_id` returns a future of type
+/// `body_ty` (its body's type).
+await_graph_note_function :: (fn(func_id : &String, body_ty : &TypeValue) -> unit)({
+  fid := func_id.clone();
+  bt := Rc.clone(body_ty);
+  g_ag_fn_body.with_mut({ fid, bt }(m) => m.insert(fid, bt));
+});
+/// The instance an await awaits: its operand's, or else its callee's.
+_ag_site_instance :: (fn(a : &AwaitGraphSite) -> Option(String))(
+  match(
+    await_graph_instance_of(&a.operand),
+    .Some(k) => Option(String).Some(k),
+    .None => if(
+      a.callee.len() == usize(0),
+      Option(String).None,
+      match(
+        g_ag_fn_body.with({ f : &a.callee }(m) => m.get_cloned(f.clone())),
+        .Some(bt) => await_graph_instance_of(&bt),
+        .None => Option(String).None
+      )
+    )
+  )
+);
+/// What an await awaits: 0 an `io.async` instance (a static child), 1 an I/O
+/// operation (its resolution is an extern C future), 2 anything else (erased,
+/// or not resolved).
+_ag_operand_kind :: (fn(a : &AwaitGraphSite) -> u8)({
+  if(_ag_site_instance(a).is_some(), {
     return(u8(0));
   });
-  (cur : TypeValue) = Rc.clone(t);
+  (cur : TypeValue) = Rc.clone(a.operand);
   (hops : usize) = usize(0);
   while(hops < usize(64), hops = (hops + usize(1)), {
     match(
@@ -886,7 +915,7 @@ _ag_site_kinds :: (fn(sites : &ArrayList(AwaitGraphSite), kinds : &mut HashMap(S
   (i : usize) = usize(0);
   while(i < sites.len(), i = (i + usize(1)), {
     a := sites(i).clone();
-    k := _ag_operand_kind(&a.operand);
+    k := _ag_operand_kind(&a);
     prev := kinds.get_cloned(a.site.clone());
     better := match(prev, .Some(p) => (k < p), .None => true);
     if(better, {
@@ -904,7 +933,7 @@ _ag_edges :: (fn(nodes : &HashMap(String, AwaitGraphNode)) -> HashMap(String, Ar
     (i : usize) = usize(0);
     while(i < n.awaits.len(), i = (i + usize(1)), {
       match(
-        await_graph_instance_of(&n.awaits(i).operand),
+        _ag_site_instance(&n.awaits(i)),
         .Some(child) => if(!seen.contains(child.clone()), {
           seen.insert(child.clone());
           out.push(child);
@@ -1089,6 +1118,7 @@ export(
   await_graph_leave_async,
   await_graph_note_await,
   await_graph_note_instance,
+  await_graph_note_function,
   await_graph_instance_of,
   await_graph_cycles,
   print_await_graph_if_requested,
