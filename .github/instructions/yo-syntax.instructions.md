@@ -1064,7 +1064,7 @@ result :: add1(i32(2)); // 3
 ### Derives
 
 - The prelude registers derive rules for `Eq`, `Hash`, `Clone`, `Ord`, `Default` only. `derive(X, Debug)`
-  needs `{ Debug } :: import("std/fmt");` first (rule in `std/fmt/to-string.yo`), `derive(X, Error(...))`
+  needs `{ Debug } :: import("std/fmt");` first (rule in `std/fmt/display.yo`), `derive(X, Error(...))`
   `std/error`; otherwise "derive: trait 'Debug' does not have a derive rule". `Display` has no derive rule:
   write `impl(X, Display(fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(...)))`.
 - A top-level `derive(T, …)` is order-independent like `impl(T, …)`.
