@@ -8812,6 +8812,34 @@ local_borrow_register :: (
     );
     qi = (qi + usize(1));
   });
+  // The flow-set twin of the transitive freeze: what the borrowed holder
+  // (and each parent, and each holder a parent borrows) holds through its
+  // `=` joins, field writes and `&mut` lend write-backs is reached through
+  // this borrow, so those entries stay live as long as it does
+  // (issues/fixed/2026-11-30-a-borrow-of-a-holder-does-not-carry-the-loans-it-joined-after-its-binding.md).
+  if(!place.module_root, {
+    _lb_extend_holder_joins(&place.root_name, &place.root_decl, &start, &end, &last_use);
+  });
+  (pj : usize) = usize(0);
+  while(pj < parents.len(), pj = (pj + usize(1)), {
+    match(
+      parents.get_cloned(pj),
+      .Some(pp) => {
+        _lb_extend_holder_joins(&pp.name, &pp.decl, &start, &end, &last_use);
+        (pk : usize) = usize(0);
+        while(pk < pp.places.len(), pk = (pk + usize(1)), {
+          match(
+            pp.places.get_cloned(pk),
+            .Some(ppl) => if(!ppl.module_root, {
+              _lb_extend_holder_joins(&ppl.root_name, &ppl.root_decl, &start, &end, &last_use);
+            }),
+            .None => ()
+          );
+        });
+      },
+      .None => ()
+    );
+  });
   g_local_borrows.with_mut({ &info }(xs) => xs.push(info.clone()));
   info
 });
@@ -10985,6 +11013,48 @@ _holder_roots_of_name :: (fn(h_name : String, h_tok : &Token, out : &mut ArrayLi
     );
   });
 });
+/// The places the holder `name` (declared at `decl`) holds through its flow
+/// set at `at`: its join entries not ended before `at` (an entry a later
+/// whole-holder assignment ended, `_lb_join_root_end`, no longer holds).
+_holder_live_join_roots_into :: (fn(name : &String, decl : &Token, at : &Token, out : &mut ArrayList(OriginRootPlace)) -> unit)({
+  (j : usize) = g_local_borrow_joins.with(_c_len_5);
+  while(j > usize(0), {
+    j = (j - usize(1));
+    match(
+      g_local_borrow_joins.with(xs => xs.get_cloned(j)),
+      .Some(jinfo) => if(_lb_same_decl(jinfo.name.clone(), &jinfo.decl, name.clone(), decl) && !_lb_tok_after(at, &jinfo.end), {
+        (pj : usize) = usize(0);
+        while(pj < jinfo.places.len(), pj = (pj + usize(1)), {
+          match(jinfo.places.get_cloned(pj), .Some(jp) => _origin_push(OriginRootPlace(place : jp, is_mut : jinfo.is_mut), out), .None => ());
+        });
+      }),
+      .None => ()
+    );
+  });
+});
+/// Every join entry of the holder `name` (declared at `decl`) that still
+/// holds at `at` stays live through `end` and `last_use` (a borrow of the
+/// holder registered at `at` and live to there reaches what it holds; the
+/// flow-set twin of `local_borrow_register`'s transitive freeze).
+_lb_extend_holder_joins :: (fn(name : &String, decl : &Token, at : &Token, end : &Token, last_use : &Token) -> unit)({
+  name_own := name.clone();
+  g_local_borrow_joins.with_mut({ decl : &decl.*, &name_own, at : &at.*, end : &end.*, last_use : &last_use.* }(xs) => {
+    (j : usize) = xs.len();
+    while(j > usize(0), {
+      j = (j - usize(1));
+      mut(info) := xs(j).clone();
+      if(_lb_same_decl(info.name.clone(), &info.decl, name_own.clone(), decl) && !_lb_tok_after(at, &info.end), {
+        if(_lb_tok_after(end, &info.end), {
+          info.end = end.clone();
+        });
+        if(_lb_tok_after(last_use, &info.last_use), {
+          info.last_use = last_use.clone();
+        });
+        xs(j) = info;
+      });
+    });
+  });
+});
 /// The frozen places of the binding named `name` declared at `decl`
 /// (`_holder_roots_into` by name, for the `=` join's dedup). The lookup is
 /// by name and module: `decl` may be a USAGE token (R-READ reads the atom
@@ -12555,7 +12625,7 @@ derive(CaptureStoreJoin, Clone);
 /// closure record or the future: a body-local root (audit A50,
 /// issues/fixed/2026-11-11-a-body-may-store-a-reference-to-its-own-by-value-capture-through-a-mut-capture.md).
 _capture_store :: (fn(variable : &Variable, bco : &BorrowCaptureOuter, roots : &ArrayList(OriginRootPlace), at : &Token, env : &Environment, ctx : &EvalContext, exn : Exception) -> unit)({
-  ground := _origin_ground_roots(roots, env);
+  ground := _origin_ground_roots(roots, at, env);
   outer_roots := ArrayList(OriginRootPlace).new();
   (gi : usize) = usize(0);
   while(gi < ground.len(), {
@@ -12620,7 +12690,7 @@ _capture_store :: (fn(variable : &Variable, bco : &BorrowCaptureOuter, roots : &
 /// capture are frozen while the closure lives, which outlives its state, and
 /// a module-level binding outlives both: those pass, with nothing to join.
 _capture_state_store :: (fn(variable : &Variable, roots : &ArrayList(OriginRootPlace), at : &Token, env : &Environment, ctx : &EvalContext, exn : Exception) -> unit)({
-  ground := _origin_ground_roots(roots, env);
+  ground := _origin_ground_roots(roots, at, env);
   (gi : usize) = usize(0);
   while(gi < ground.len(), {
     match(
@@ -13025,6 +13095,13 @@ bind_join_roots_for :: (fn(variable : &Variable, roots : &ArrayList(OriginRootPl
     .Some(s) => local_borrow_range_of(&s.stmt, variable.*.*.name.clone(), &v_tok, to_scope_end : holder_drops),
     .None => LocalBorrowRange(last_use : Rc.clone(v_tok), end : at.clone(), has_repoint : false)
   );
+  // The roots as GROUND places: a root rooted at a registered borrow (the
+  // hidden `for` local, a projection binding) resolves to the places IT
+  // borrows — the parent chain dies with the joining block's truncation, so
+  // the join entry carries the ground places itself. Grounded before the
+  // KILL: a root at the holder itself (`h = pick(&h, &y)`) reads what the
+  // holder held before this assignment.
+  ground := _origin_ground_roots(roots, at, env);
   // KILL + GEN (§7): the assignment REPLACED the holder's value, so its
   // flow set is the new value's, never the union with the old one. A
   // capture store joined at its literal only GENs: the closure may never
@@ -13032,11 +13109,6 @@ bind_join_roots_for :: (fn(variable : &Variable, roots : &ArrayList(OriginRootPl
   if(kill, {
     local_borrow_joins_clear(variable.*.*.name.clone(), &v_tok);
   });
-  // The roots as GROUND places: a root rooted at a registered borrow (the
-  // hidden `for` local, a projection binding) resolves to the places IT
-  // borrows — the parent chain dies with the joining block's truncation, so
-  // the join entry carries the ground places itself.
-  ground := _origin_ground_roots(roots, env);
   // A desugared `for`'s HIDDEN locals (the cursor, the guard) are
   // gensym'd: no user code can reach them, so a root left AT one by the
   // elided-result over-approximation (a cursor method's `&cur` argument)
@@ -13554,14 +13626,15 @@ local_borrow_loop_end :: (fn(depth : usize, loop_expr : &AstExpr, head : &ArrayL
     ei = (ei + usize(1));
   });
 });
-/// The GROUND places behind join `roots` (see `bind_join_roots_for`).
-_origin_ground_roots :: (fn(roots : &ArrayList(OriginRootPlace), env : &Environment) -> ArrayList(OriginRootPlace))({
+/// The GROUND places behind join `roots` (see `bind_join_roots_for`), as
+/// the join at `at` reads them.
+_origin_ground_roots :: (fn(roots : &ArrayList(OriginRootPlace), at : &Token, env : &Environment) -> ArrayList(OriginRootPlace))({
   out := ArrayList(OriginRootPlace).new();
   (ri : usize) = usize(0);
   while(ri < roots.len(), {
     match(
       roots.get_cloned(ri),
-      .Some(root) => _origin_ground_root(root.clone(), &mut out, u32(0), env),
+      .Some(root) => _origin_ground_root(root.clone(), &mut out, u32(0), at, env),
       .None => ()
     );
     ri = (ri + usize(1));
@@ -13570,7 +13643,11 @@ _origin_ground_roots :: (fn(roots : &ArrayList(OriginRootPlace), env : &Environm
 });
 /// One join root: itself when its place roots at a plain binding, else the
 /// GROUND places of the borrow entries its root names (transitively, the
-/// freeze mode the join's value carries).
+/// freeze mode the join's value carries). A root's entries are its
+/// binding's and its flow set's (the `=` joins, field writes and `&mut`
+/// lend write-backs that hold at `at`): what the root holds is what the
+/// joined value may carry out of it
+/// (issues/fixed/2026-11-30-a-borrow-of-a-holder-does-not-carry-the-loans-it-joined-after-its-binding.md).
 ///
 /// Only a root REACHED THROUGH a reference is replaced by its entries: a
 /// reference binding (a local borrow, a projection binding) or a desugared
@@ -13580,13 +13657,14 @@ _origin_ground_roots :: (fn(roots : &ArrayList(OriginRootPlace), env : &Environm
 /// it to the entries alone lost the lend, so a holder storing a lend of its
 /// own field was not frozen by it (A27,
 /// issues/fixed/2026-11-11-a-lend-of-a-holders-own-field-stored-into-the-holder-is-recorded-as-the-holders-earlier-loans.md).
-_origin_ground_root :: (fn(root : OriginRootPlace, out : &mut ArrayList(OriginRootPlace), depth : u32, env : &Environment) -> unit)({
+_origin_ground_root :: (fn(root : OriginRootPlace, out : &mut ArrayList(OriginRootPlace), depth : u32, at : &Token, env : &Environment) -> unit)({
   if(depth > u32(8), {
     _origin_push(root, out);
     return(());
   });
   entries := ArrayList(OriginRootPlace).new();
   _holder_roots_named_into(root.place.root_name.clone(), &root.place.root_decl, &mut entries);
+  _holder_live_join_roots_into(&root.place.root_name, &root.place.root_decl, at, &mut entries);
   if(entries.len() == usize(0), {
     _origin_push(root, out);
     return(());
@@ -13603,7 +13681,7 @@ _origin_ground_root :: (fn(root : OriginRootPlace, out : &mut ArrayList(OriginRo
   while(ei < entries.len(), {
     match(
       entries.get_cloned(ei),
-      .Some(er) => _origin_ground_root(OriginRootPlace(place : er.place.clone(), is_mut : root.is_mut), out, (depth + u32(1)), env),
+      .Some(er) => _origin_ground_root(OriginRootPlace(place : er.place.clone(), is_mut : root.is_mut), out, (depth + u32(1)), at, env),
       .None => ()
     );
     ei = (ei + usize(1));
