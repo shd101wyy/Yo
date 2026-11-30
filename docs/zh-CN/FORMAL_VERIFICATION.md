@@ -305,9 +305,12 @@ copy :: (fn(xs : ArrayList(i32), ensures(seq_of(r) == seq_of(xs))) -> (r : Array
 { ArrayList } :: import("std/collections/array-list");
 
 append_all :: (
-  fn(src : &ArrayList(i32), dst : &mut ArrayList(i32),
-     requires(distinct(src.*, dst.*), (dst.len() + src.len()) >= dst.len()),
-     ensures(dst.len() == (old(dst.len()) + src.len()))) -> unit
+  fn(
+    src : &ArrayList(i32),
+    dst : &mut ArrayList(i32),
+    requires(distinct(src.*, dst.*), (dst.len() + src.len()) >= dst.len()),
+    ensures(dst.len() == (old(dst.len()) + src.len()))
+  ) -> unit
 )({
   mut(j) := usize(0);
   while(j < src.len(), {

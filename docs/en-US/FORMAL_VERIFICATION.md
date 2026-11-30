@@ -380,9 +380,12 @@ parameter is written with its star:
 { ArrayList } :: import("std/collections/array-list");
 
 append_all :: (
-  fn(src : &ArrayList(i32), dst : &mut ArrayList(i32),
-     requires(distinct(src.*, dst.*), (dst.len() + src.len()) >= dst.len()),
-     ensures(dst.len() == (old(dst.len()) + src.len()))) -> unit
+  fn(
+    src : &ArrayList(i32),
+    dst : &mut ArrayList(i32),
+    requires(distinct(src.*, dst.*), (dst.len() + src.len()) >= dst.len()),
+    ensures(dst.len() == (old(dst.len()) + src.len()))
+  ) -> unit
 )({
   mut(j) := usize(0);
   while(j < src.len(), {
