@@ -13,6 +13,7 @@ doc.
 | `reference/` | **Landed designs and decisions**: shipped, still true, authoritative.                         |
 | `backlog/`   | **Backlog**: written but not started, or explicitly parked.                                   |
 | `archive/`   | **Closed**: finished campaigns, rejected proposals, superseded handovers, each with a banner. |
+| `verdicts/`  | **Rulings**: the binding design verdicts `VERDICTS-1`…`VERDICTS-98`, published as written; each file's H1 is its index. The fact-base paths they cite under `~/Workspace/Yo-wt/` are not in the repo. |
 
 ## Active
 
