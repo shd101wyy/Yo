@@ -35,7 +35,8 @@
   BF_DOT,
   BK_COLON,
   BK_BORROW_MUT,
-  ast_expr_strip_borrow_marker
+  ast_expr_strip_borrow_marker,
+  DROP_GLUE_METHOD_LABEL
 } :: import("../../expr.yo");
 { get_variables_from_env, Environment, Variable, variable_value_type } :: import("../../env.yo");
 { Token } :: import("../../token.yo");
@@ -59,7 +60,7 @@
 { TypeValue, no_labels, SharedList, no_types, slot_pointee_at, t_slot_is_mut_ref, fn_param_mut_ref_flags } :: import("../../types/definitions.yo");
 { get_func_type, is_control_fn, is_closure_fn } :: import("../../function-value.yo");
 { is_function_type, is_pointer_type, is_reference_struct_type, is_atomic_reference_struct_type, is_reference_enum_type, cell_handle_view, is_atomic_counted_handle_type, is_prelude_allocator_struct, is_prelude_io_struct } :: import("../../types/guards.yo");
-{ type_contains_rc_type } :: import("../../types/utils.yo");
+{ type_needs_drop } :: import("../../types/utils.yo");
 { resolve_enum_shell, resolve_struct_shell } :: import("../../types/creators.yo");
 { is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
 { type_implements_trait_bool } :: import("../trait-checking.yo");
@@ -104,7 +105,7 @@ _ms_head_is_safe_recurse :: (fn(h : &String) -> bool)(
 /// Compiler-generated drops (`__yo_drop`) never reach this walk: they live in
 /// ExprInfo side-channels, not as AST children.
 _ms_head_is_rc_decrement :: (fn(h : &String) -> bool)(
-  (h.* == "__yo_drop_in_place") || (h.* == "___dispose") || (h.* == "drop") || (h.* == "__yo_decr_rc") || (h.* == "__yo_decr_rc_atomic") || (h.* == "__yo_dyn_drop") || (h.* == "__yo_sometype_drop") || (h.* == "__yo_drop_array_element") || (h.* == "__yo_drop_tuple_element")
+  (h.* == "__yo_drop_in_place") || (h.* == DROP_GLUE_METHOD_LABEL) || (h.* == "drop") || (h.* == "__yo_decr_rc") || (h.* == "__yo_decr_rc_atomic") || (h.* == "__yo_dyn_drop") || (h.* == "__yo_sometype_drop") || (h.* == "__yo_drop_array_element") || (h.* == "__yo_drop_tuple_element")
 );
 /// Primitive builtin heads that are pure computations, reads, comptime-only
 /// reflection, or process aborts. Deliberately NOT safe: __yo_ptr_set,
@@ -471,7 +472,7 @@ param_mutation_mask_is_empty :: (fn(m : &ParamMutationMask) -> bool)({
   true
 });
 /// Does a value of this type contain a raw pointer (which may point into
-/// parameter storage)? Same shape as `_type_contains_rc_inner`.
+/// parameter storage)? Same shape as `_type_needs_drop_inner`.
 ///
 /// The prelude's `Allocator` does not count: its two words are the
 /// allocator's private state and its immortal vtable, never Yo storage a
@@ -575,7 +576,7 @@ _msp_type_contains_pointer_inner :: (fn(ty_in : &TypeValue, depth : u32) -> bool
 /// Can a value of this type root storage at all? Inert types (integers,
 /// bools, `str`, `Type`, functions) cannot.
 _msp_type_may_root :: (fn(ty : &TypeValue) -> bool)(
-  type_contains_rc_type(ty) || _msp_type_contains_pointer_inner(ty, u32(0))
+  type_needs_drop(ty) || _msp_type_contains_pointer_inner(ty, u32(0))
 );
 _msp_labels :: (fn(fid : &String) -> SharedList(String))(
   match(get_func_type(fid), Rc(.Func({ meta : m })) => Rc.clone(m.*.param_labels), _ => no_labels())
@@ -1523,7 +1524,7 @@ impl(
       },
       _ => ()
     );
-    value_is_rc := match(&info_opt, .Some(i2) => type_contains_rc_type(&i2.ty()), .None => true);
+    value_is_rc := match(&info_opt, .Some(i2) => type_needs_drop(&i2.ty()), .None => true);
     value_is_ptr := match(&info_opt, .Some(i3) => is_pointer_type(&i3.ty()), .None => false);
     // Field read or deref: contents of the base.
     if((head == ".") && (args.len() == usize(2)), {
@@ -2237,7 +2238,7 @@ impl(
                       match(
                         names.get_cloned(ni),
                         .Some(n) => {
-                          hop_is_rc := match(_msp_type_of_name_in(&body, n.clone(), &ctx.table), .Some(nt) => type_contains_rc_type(&nt), .None => true);
+                          hop_is_rc := match(_msp_type_of_name_in(&body, n.clone(), &ctx.table), .Some(nt) => type_needs_drop(&nt), .None => true);
                           _msp_def(ctx, n.clone(), _msp_extract(sr, hop_is_rc));
                         },
                         .None => ()

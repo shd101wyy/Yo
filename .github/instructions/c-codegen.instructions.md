@@ -186,7 +186,7 @@ The runtime helpers are `static inline`, emitted into every file (`src/codegen/f
 
 There is no runtime borrow flag: a cell header's 16-bit word is the `Weak` count alone, and no emitted call acquires, releases or asserts a borrow. Aliasing is rejected statically (E0901, E0910, E0913) or checked by `RefCell`.
 
-At count zero, `__yo_dispose_dispatch` switches on the type id to the payload's `___dispose`, then frees the cell. A type id of 0 frees without a dispose, so a payload whose constructor stamps no id leaks its fields (`debugging.instructions.md`, "Leaks").
+At count zero, `__yo_dispose_dispatch` switches on the type id to the payload's drop glue, then frees the cell. A type id of 0 frees without a dispose, so a payload whose constructor stamps no id leaks its fields (`debugging.instructions.md`, "Leaks").
 
 Explicit allocators (`plans/reference/EXPLICIT_ALLOCATORS.md`):
 
@@ -224,9 +224,9 @@ The cell header and runtime helpers: "RC headers: one layout" above.
 
 ### Drop glue
 
-Per type the compiler derives `___drop` / `___dispose`: a drop releases what the value owns, a dispose runs the payload's `Drop` and then drops its fields (`_synthesize_and_register_dispose`, `src/codegen/functions/collection.yo`). `generate_drop_code_for_value` (`src/codegen/exprs/drop-dup.yo`) lowers a drop by kind:
+Per type the compiler derives a drop glue, the method labelled `__yo_drop_glue` (`DROP_GLUE_METHOD_LABEL`, `src/expr.yo`): it runs the payload's `Drop` and then drops its fields (`_synthesize_and_register_dispose`, `src/codegen/functions/collection.yo`). The label lives only in the method registry; the glue's C name is a `yo_id_…` like any function's. `generate_drop_code_for_value` (`src/codegen/exprs/drop-dup.yo`) lowers a drop by kind:
 
-- a value owning a buffer or with a `Drop` impl (`String`, `ArrayList`, `Box`, `Rc`, `Arc`, a user `Drop` type): its `___dispose`, then its fields inline. `Rc`'s and `Arc`'s `Drop` impls decrement the cell (VERDICTS-70 row 15);
+- a value owning a buffer or with a `Drop` impl (`String`, `ArrayList`, `Box`, `Rc`, `Arc`, a user `Drop` type): its drop glue, then its fields inline. `Rc`'s and `Arc`'s `Drop` impls decrement the cell (VERDICTS-70 row 15);
 - a cell primitive (`__yo_cell(V)`, `__yo_atomic_cell(V)`): nothing. It is inert storage; the handle over it releases it in its own `Drop`;
 - a value aggregate holding handles: walk its fields, inline or through `__yo_venum_drop_<T>`;
 - a `Dyn`: release through its vtable.
@@ -253,10 +253,10 @@ A VALUE literal with RC-typed fields passed straight to a call (a tuple `(i32(1)
 
 ### Move-only values ride the RC machinery
 
-A move-only value type (a value `struct`/`enum`/`newtype` with a `Drop` impl, or an aggregate holding one; `type_is_move_only`, `src/types/utils.yo`) makes `type_contains_rc_type` true: owning temps, scope-end drops and flow joins like an RC value. `transfer_value_into` moves every value that is not implicitly copyable (`type_requires_explicit_copy`; `transfer_explicit_copy_value`, `src/evaluator/utils.yo`) or rejects the copy (E0901); a closure capture consumes it.
+A move-only value type (a value `struct`/`enum`/`newtype` with a `Drop` impl, or an aggregate holding one; `type_is_move_only`, `src/types/utils.yo`) makes `type_needs_drop` true: owning temps, scope-end drops and flow joins like an RC value. `transfer_value_into` moves every value that is not implicitly copyable (`type_requires_explicit_copy`; `transfer_explicit_copy_value`, `src/evaluator/utils.yo`) or rejects the copy (E0901); a closure capture consumes it.
 
-- Its drop (`generate_drop_code_for_value`) calls the type's `___dispose` first, then drops fields inline. For a `Drop` impl the `___dispose` is a synthesized `(Self <: Drop).drop(self)` (`_destructor_method_name`, registered by `collect_dispose_methods` → `_synthesize_and_register_value_dispose`); its source is `auto-generated://`, the one caller E0915 (explicit destructor call) exempts.
-- Over a `Drop` impl `___dispose` takes `self : &mut Self` (a C pointer): `dispose_call_on_value` emits `X(&(value))` so the destructor's writes reach the storage the field drops read; a reference type's header goes through `dispose_fn_thunk`, which passes the address of a local holding the handle (`dispose_function_takes_pointer` decides; a `___dispose` with no user destructor keeps the by-value ABI).
+- Its drop (`generate_drop_code_for_value`) calls the type's drop glue first, then drops fields inline. For a `Drop` impl the drop glue is a synthesized `(Self <: Drop).drop(self)` (`_destructor_method_name`, registered by `collect_dispose_methods` → `_synthesize_and_register_value_dispose`); its source is `auto-generated://`, the one caller E0915 (explicit destructor call) exempts.
+- Over a `Drop` impl the drop glue takes `self : &mut Self` (a C pointer): `dispose_call_on_value` emits `X(&(value))` so the destructor's writes reach the storage the field drops read; a reference type's header goes through `dispose_fn_thunk`, which passes the address of a local holding the handle (`dispose_function_takes_pointer` decides; a drop glue with no user destructor keeps the by-value ABI).
 
 ### A capture's reference is taken once, by whoever decided it
 
