@@ -116,7 +116,7 @@
 { Token, TokenKind, TokenData, is_reserved_operator_name } :: import("../../token.yo");
 { type_implements_comptime, type_implements_runtime_full, deref_target_type, is_deref_handle } :: import("../trait-checking.yo");
 { evaluate_expression_raw } :: import("./expr.yo");
-{ reject_dyn_place_by_value, is_valid_variable_name, in_compile_time_fn_body, note_second_class_binding, reject_malformed_mut_marker, place_require_mut, binding_require_mut, place_root_binding, place_root_require_writable, reject_write_through_rc, handle_payload_is_read_only, deref_reads_through_pointee, audit_copy_trait_enabled, _static_module_level, _static_origin_reject } :: import("../utils.yo");
+{ reject_dyn_place_by_value, is_valid_variable_name, in_compile_time_fn_body, note_second_class_binding, reject_malformed_mut_marker, place_require_mut, binding_require_mut, place_root_binding, place_root_require_writable, reject_write_through_rc, handle_payload_is_read_only, deref_reads_through_pointee, audit_copy_trait_enabled, _static_module_level, _static_origin_reject, _static_value_offense } :: import("../utils.yo");
 { is_mut_binding, is_thread_local_binding, owner_deref_object, ast_rewritten_node } :: import("../../expr.yo");
 { throw_rhs_contains_control_flow_expression_error, shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param, throw_if_mut_lend_through_atomic_object } :: import("./assignment.yo");
 {
@@ -720,9 +720,11 @@ _evaluate_inout_local_binding :: (
   // The annotation's origin: the binding's declared set, which must hold the
   // lent place's root (E0923 otherwise). Without one the set is elided and
   // flow-inferred.
-  root_var_list := ArrayList(Variable).new();
-  root_var_list.push(root_var.clone());
-  declared_origin := _annotation_declared_origin(&annotation_origin, &root_var_list, &place_type, is_mut, &var_name, &`${sig}${local_borrow_place_text(rhs)}`, rhs, env, ctx, exn);
+  // `&G` of an immutable module-level binding is the one static place.
+  root_static_offense := if(_static_module_level(&root_var), Option(String).None, Option(String).Some(root_var.*.name.clone()));
+  root_name_list := ArrayList(String).new();
+  root_name_list.push(root_var.*.name.clone());
+  declared_origin := _annotation_declared_origin(&annotation_origin, &root_static_offense, &root_name_list, &place_type, is_mut, &var_name, &`${sig}${local_borrow_place_text(rhs)}`, rhs, ctx, exn);
   // The reborrow-through-a-field join below (row 12) reads the binding too.
   fd_bound_opt := bound_opt.clone();
   match(
@@ -944,21 +946,21 @@ _reject_chain_block_local_roots :: (fn(rhs : &AstExpr, var_name : &String, env :
 });
 /// The origin an annotated local borrow declares (`(y : &(T, o)) = &place`,
 /// `(y : &(T, o)) = &w.*`, `(y : &(T, o)) = &w(a .. b)`), checked against
-/// the places the lend borrows (plans/backlog/BORROW_CHECKER_COMPLETENESS.md
-/// §7 P3): the empty origin (`static`, `()`) holds only an immutable
-/// module-level root (VERDICTS-74 rules 2 and 3, E0923); a named origin
-/// holds each root by name. `.None` without an annotation: the set is
-/// elided and flow-inferred.
+/// what the lend borrows (plans/backlog/BORROW_CHECKER_COMPLETENESS.md §7
+/// P3): the empty origin (`static`, `()`) holds only a static value
+/// (VERDICTS-74 rules 2 and 3, E0923; `static_offense` names what the value
+/// holds that is not static); a named origin holds each root by name.
+/// `.None` without an annotation: the set is elided and flow-inferred.
 _annotation_declared_origin :: (
   fn(
     annotation_origin : &Option(Tuple(AstExpr, ArrayList(String))),
-    roots : &ArrayList(Variable),
+    static_offense : &Option(String),
+    root_names : &ArrayList(String),
     place_type : &TypeValue,
     is_mut : bool,
     var_name : &String,
     lent_text : &String,
     rhs : &AstExpr,
-    env : &Environment,
     ctx : &EvalContext,
     exn : Exception
   ) -> Option(TypeValue)
@@ -968,22 +970,22 @@ _annotation_declared_origin :: (
     .Some(ao) => {
       ao_names := ao.1.clone();
       if(ao_names.len() == usize(0), {
-        for(roots, rv => {
-          if(!_static_module_level(rv), {
-            _static_origin_reject(var_name, &t_reference_with_origin(place_type, is_mut, &t_origin_static()), &rv.*.*.name, &ast_expr_token(rhs), ctx, exn);
-          });
-        });
+        match(
+          static_offense,
+          .Some(what) => _static_origin_reject(var_name, &t_reference_with_origin(place_type, is_mut, &t_origin_static()), what, &ast_expr_token(rhs), ctx, exn),
+          .None => ()
+        );
         Option(TypeValue).Some(t_origin_static())
       }, {
-        for(roots, rv => {
-          if(!ao_names.contains(&rv.*.*.name), {
+        for(root_names, rn => {
+          if(!ao_names.contains(rn), {
             exn.throw(
               dyn(
                 Box.new(
                   with_code(
                     format_error_message(
                       ast_expr_token(rhs),
-                      `\`${lent_text.*}\` lends \`${rv.*.*.name}\`, outside the declared origin \`${ast_expr_to_string(&ao.0)}\` of \`${var_name.*}\`.`
+                      `\`${lent_text.*}\` lends \`${rn.*}\`, outside the declared origin \`${ast_expr_to_string(&ao.0)}\` of \`${var_name.*}\`.`
                     ),
                     E_ORIGIN_MISMATCH
                   )
@@ -1288,7 +1290,11 @@ _bind_projection_result :: (
       pi = (pi + usize(1));
     });
   });
-  declared_origin := _annotation_declared_origin(&annotation_origin, &root_vars, &place_type, is_mut, &var_name, &`${sig}${call_text}`, rhs, env, ctx, exn);
+  // The projection's result holds what its roots hold: a range of a
+  // `&(str, static)` binding is static (VERDICTS-74 rule 3), one of a
+  // `String` local holds the local.
+  projection_static_offense := if(annotation_origin.is_some(), _static_value_offense(rhs, env, ctx), Option(String).None);
+  declared_origin := _annotation_declared_origin(&annotation_origin, &projection_static_offense, &root_names, &place_type, is_mut, &var_name, &`${sig}${call_text}`, rhs, ctx, exn);
   bound_opt := add_variable_to_env(env, var_name.clone(), &place_type, Option(EvalValue).None, false, true, false, false, &name_tok);
   match(
     bound_opt,
