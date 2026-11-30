@@ -93,16 +93,18 @@ _shape_of :: (fn(t : &TypeValue) -> _TryShape)({
   r := _resolved(t);
   match(
     &r,
-    Rc(.EnumT({ name : en, variant_names : vns, variant_fields : vfs })) => {
+    Rc(.EnumT({ variant_names : vns, variant_fields : vfs })) => {
+      // An instantiation renders as its constructor call (`Result(i32, E)`).
+      shown := type_to_string(&r);
       first := match(vns.get_cloned(usize(0)), .Some(n) => n, .None => String.new());
       second := match(vns.get_cloned(usize(1)), .Some(n) => n, .None => String.new());
       cond(
-        ((en.* == "Result") && (vns.len() == usize(2)) && (first == "Ok") && (second == "Err")) => match(
+        (shown.starts_with("Result(") && (vns.len() == usize(2)) && (first == "Ok") && (second == "Err")) => match(
           vfs.get(usize(1)),
           .Some(err_fields) => match(err_fields.get(usize(0)), .Some(et) => _TryShape.OnResult(error : et), .None => _TryShape.Other),
           .None => _TryShape.Other
         ),
-        ((en.* == "Option") && (vns.len() == usize(2)) && (first == "None") && (second == "Some")) => _TryShape.OnOption,
+        (shown.starts_with("Option(") && (vns.len() == usize(2)) && (first == "None") && (second == "Some")) => _TryShape.OnOption,
         true => _TryShape.Other
       )
     },
