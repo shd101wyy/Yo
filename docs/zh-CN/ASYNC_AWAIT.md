@@ -404,7 +404,7 @@ export(main);
 
 ### 借用的 Future
 
-`io.async` 的函数体可以借用而不是拥有：在捕获列表里写出借用（`{ &x }`、`{ &mut x }`）。这样得到的 Future 是**二等值**（`plans/VALUES_BY_DEFAULT.md` §3.13 A2），与借用的闭包一样：
+`io.async` 的函数体可以借用而不是拥有：在捕获列表里写出借用（`{ &x }`、`{ &mut x }`）。这样得到的 Future 是**二等值**，与借用的闭包一样：
 
 - 它可以在创建处被 await，作为 `io.await` 的操作数（直接作为操作数，或作为 `if`/`cond`/`match` 分支的值、块的末尾表达式）；
 - 它可以作为组合器的操作数，即按值参数和结果都是 Future 的泛型函数（`both(a, b, io)`，参数类型为 `Impl(Future(A, Io))` 和 `Impl(Future(B, Io))`）：组合器自己的 Future 随之借用其操作数所借用的位置，并同样遵守这些规则。操作数可以是已绑定的 Future：`s := select(f, g, io)` 会把 `f` 冻结的位置一直冻结到 `s` 的最后一次使用。同一调用的两个操作数在任一方为 `&mut` 时不能借出重叠的位置（E0910，决定 38 B）；对同一位置的两个 `&` 借用是允许的。结果不是 Future 的函数的按值 Future 参数，以及非泛型函数的按值 Future 参数（其函数体只在定义处检查一次，其 Future 无法携带操作数的借用），仍然拒绝它（E0909）。泛型组合器可以返回其操作数的值：仅通过 `Impl(Future(T, E))` 参数绑定的 `T` 会在调用的特化处解析，因此 `io.async({ op }(io : Io) => io.await(op, io))` 会以操作数自己的 `T` 交回其结果（`issues/fixed/2026-10-16-awaiting-a-future-parameter-typed-by-a-generic-binder-emits-a-void-pointer-result.md`）。`std/async` 的 `timeout` 和 `select` 就是这样的组合器（见[借用的 Future 上的超时与 select](#借用的-future-上的超时与-select)）；
@@ -832,7 +832,7 @@ main :: (fn(io : Io) -> unit)({
 export(main);
 ```
 
-`join` 会消耗句柄（`plans/VALUES_BY_DEFAULT.md` §3.13 A3）：结果从任务中移出，对已完成
+`join` 会消耗句柄：结果从任务中移出，对已完成
 任务的 `join` 会立即解析。`join_all`、`race_first` 和 `any_first` 同样消耗它们的句柄。`race` 和 `any` 按值接收列表，并连同下标一起把它交还：`(index, handles)`，
 因此失败者仍然可以被 abort 或 join：
 
@@ -853,7 +853,7 @@ while(i < rest.len(), i = (i + usize(1)), {
 ### 借用的 Future 上的超时与 select
 
 `timeout(fut, d, io)` 和二路 `select(a, b, io)` 接收的是 Future 而不是句柄
-（`plans/VALUES_BY_DEFAULT.md` §3.13 A4；对应 Tokio 的 `time::timeout` 和 `select!`）：
+（对应 Tokio 的 `time::timeout` 和 `select!`）：
 
 - `timeout` 的结果是 `Ok(v)`；截止时间先到时是 `Err(TimeoutError.Elapsed)`；操作数自己被中止时是
   `Err(TimeoutError.Aborted)`；
@@ -1122,7 +1122,7 @@ struct async_block_state_t {
 `Impl(Future(T))` 类型使用 `__yo_sometype_drop`，它调用 `__yo_decr_rc`：
 
 ```c
-void fn_id12345___drop(async_block_state_t* self) {
+void yo_id_12345(async_block_state_t* self) {  // future 的 drop
   if (self != NULL) { __yo_decr_rc((void*)self); };
 }
 ```

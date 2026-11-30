@@ -21,7 +21,7 @@
 { register_func_type } :: import("../../src/function-value.yo");
 { function_param_mutation_mask, param_mutation_mask_is_empty } :: import("../../src/evaluator/effects/mutation-summary.yo");
 
-_tok :: (fn(v : str) -> Token)(
+_tok :: (fn(v : &(str, static)) -> Token)(
   Rc.new(
     TokenData(
       kind : TokenKind.Identifier,
@@ -35,7 +35,7 @@ _tok :: (fn(v : str) -> Token)(
   )
 );
 /// Register `fn(<labels> : i32 ...) -> unit` under `fid`.
-_register :: (fn(fid : str, label0 : str, label1 : str) -> unit)({
+_register :: (fn(fid : &(str, static), label0 : &(str, static), label1 : &(str, static)) -> unit)({
   mut(labels) := ArrayList(String).new();
   labels.push(String.from(label0));
   labels.push(String.from(label1));
@@ -45,9 +45,9 @@ _register :: (fn(fid : str, label0 : str, label1 : str) -> unit)({
   register_func_type(String.from(fid), t_func_simple(labels, tys, t_unit()));
 });
 /// `<name>` with node id `id`.
-_atom :: (fn(name : str, id : usize) -> AstExpr)(Rc.new(AstExprNode.Atom(id, _tok(name))));
+_atom :: (fn(name : &(str, static), id : usize) -> AstExpr)(Rc.new(AstExprNode.Atom(id, _tok(name))));
 /// `<head>(<args>)` with node id `id` (its head atom takes `id + 1`).
-_call :: (fn(head : str, args : ArrayList(AstExpr), id : usize) -> AstExpr)(
+_call :: (fn(head : &(str, static), args : ArrayList(AstExpr), id : usize) -> AstExpr)(
   Rc.new(AstExprNode.FnCall(id, _atom(head, id + usize(1)), Rc.new(args), false, _tok(head)))
 );
 _one :: (fn(a : AstExpr) -> ArrayList(AstExpr))({
@@ -64,7 +64,7 @@ _two :: (fn(a : AstExpr, b : AstExpr) -> ArrayList(AstExpr))({
 /// The prelude's clone body over parameter `read`, ending in
 /// `<tail_type>.from_raw(cell)`:
 /// `{ cell := unsafe(unsafe.cast(<read>, T)); consume(__yo_incr_rc(cell)); <tail_type>.from_raw(cell) }`.
-_share_body :: (fn(read : str, tail_type : str, id : usize) -> AstExpr)({
+_share_body :: (fn(read : &(str, static), tail_type : &(str, static), id : usize) -> AstExpr)({
   cast := _call("cast", _two(_atom(read, id + usize(10)), _atom("T", id + usize(11))), id + usize(12));
   bind := _call(":=", _two(_atom("cell", id + usize(20)), _call("unsafe", _one(cast), id + usize(21))), id + usize(23));
   count := _call("consume", _one(_call("__yo_incr_rc", _one(_atom("cell", id + usize(30))), id + usize(31))), id + usize(33));

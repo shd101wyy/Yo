@@ -96,7 +96,7 @@
   prohibit_void_type,
   type_requires_comptime_modifier,
   type_prohibits_comptime_modifier,
-  type_contains_rc_type,
+  type_needs_drop,
   type_is_control_bound,
   get_all_some_types,
   dyn_upcast_note,
@@ -950,7 +950,7 @@ _chain_block_local_root :: (fn(rhs : &AstExpr, roots : &ArrayList(OriginRootPlac
   Option(String).None
 });
 _chain_block_local_error :: (fn(rhs : &AstExpr, root_name : &String, var_name : &String) -> YoError)(
-  with_code(format_error_message_with_help(ast_expr_token(rhs), `Cannot end this block while its result borrows \`${root_name}\`: \`${root_name}\` is a local of the block and is dropped here, and \`${var_name}\` would read through it afterwards (decision 43; Rust's E0597).`, Option(String).Some(`declare \`${root_name}\` before the block, or read the value out of it inside the block (a \`.*\` read of the result copies it)`)), E_LOCAL_BORROW_CONFLICT)
+  with_code(format_error_message_with_help(ast_expr_token(rhs), `Cannot end this block while its result borrows \`${root_name}\`: \`${root_name}\` is a local of the block and is dropped here, and \`${var_name}\` would read through it afterwards (Rust's E0597).`, Option(String).Some(`declare \`${root_name}\` before the block, or read the value out of it inside the block (a \`.*\` read of the result copies it)`)), E_LOCAL_BORROW_CONFLICT)
 );
 /// A12 at a block or arm tail (plans/backlog/OWNERSHIP_BORROWING_ORIGINS_AUDIT.md
 /// §3; VERDICTS-58 decision 12): a `begin`/`cond`/`match` initializer whose
@@ -1019,7 +1019,7 @@ _bind_projection_result :: (
         Box.new(
           format_error_message(
             &name_tok,
-            `\`${call_text}\` is a projection's result, a \`${sig}T\` borrow of runtime storage (decision 24): bind it with \`${var_name} := ...\` inside a function body, or copy the value out with \`(${var_name} : T) = ...\`.`
+            `\`${call_text}\` is a projection's result, a \`${sig}T\` borrow of runtime storage: bind it with \`${var_name} := ...\` inside a function body, or copy the value out with \`(${var_name} : T) = ...\`.`
           )
         )
       )
@@ -1096,7 +1096,7 @@ _bind_projection_result :: (
     while(cr_i < chain_roots.len(), cr_i = (cr_i + usize(1)), {
       cr := chain_roots(cr_i).clone();
       if(cr.place.root_name == ORIGIN_TEMPORARY_ROOT, {
-        exn.throw(dyn(Box.new(with_code(format_error_message_with_help(ast_expr_token(rhs), `Cannot bind \`${var_name}\` to this result: it holds a reference into \`${cr.place.text}\`, a temporary that ends with this statement, while \`${var_name}\` lives on (decision 43, plans/backlog/BORROW_CHECKER_COMPLETENESS.md §3 R-TEMP).`, Option(String).Some(`bind \`${cr.place.text}\` to a local first and lend the local`)), E_LOCAL_BORROW_CONFLICT))));
+        exn.throw(dyn(Box.new(with_code(format_error_message_with_help(ast_expr_token(rhs), `Cannot bind \`${var_name}\` to this result: it holds a reference into \`${cr.place.text}\`, a temporary that ends with this statement, while \`${var_name}\` lives on.`, Option(String).Some(`bind \`${cr.place.text}\` to a local first and lend the local`)), E_LOCAL_BORROW_CONFLICT))));
       });
       if(!is_mut || cr.is_mut, {
         match(get_variables_from_env(env, cr.place.root_name.clone()).last_cloned(), .Some(rv) => root_vars.push(rv), .None => ());
@@ -1144,7 +1144,7 @@ _bind_projection_result :: (
       (cri : usize) = usize(0);
       while(cri < cr_roots.len(), cri = (cri + usize(1)), {
         if(cr_roots(cri).place.root_name == ORIGIN_TEMPORARY_ROOT, {
-          exn.throw(dyn(Box.new(with_code(format_error_message_with_help(ast_expr_token(&root.arg), `Cannot bind \`${var_name}\` to \`${call_text}\`: it holds a reference into \`${cr_roots(cri).place.text}\`, a temporary that ends with this statement, while \`${var_name}\` lives on (decision 43, plans/backlog/BORROW_CHECKER_COMPLETENESS.md §3 R-TEMP).`, Option(String).Some(`bind \`${cr_roots(cri).place.text}\` to a local first and lend the local`)), E_LOCAL_BORROW_CONFLICT))));
+          exn.throw(dyn(Box.new(with_code(format_error_message_with_help(ast_expr_token(&root.arg), `Cannot bind \`${var_name}\` to \`${call_text}\`: it holds a reference into \`${cr_roots(cri).place.text}\`, a temporary that ends with this statement, while \`${var_name}\` lives on.`, Option(String).Some(`bind \`${cr_roots(cri).place.text}\` to a local first and lend the local`)), E_LOCAL_BORROW_CONFLICT))));
         });
       });
       if(cr_roots.len() > usize(0), {
@@ -1518,7 +1518,7 @@ evaluate_local_borrow_repoint :: (fn(expr : &AstExpr, env_in : &Environment, ctx
           Box.new(
             format_error_message(
               ast_expr_token(&rhs),
-              `Cannot re-point \`${name}\` to \`${local_borrow_place_text(&rhs)}\`: it is not a field path. A re-point to the place a call or an index yields is not yet admitted (P1b, plans/backlog/BORROW_CHECKER_COMPLETENESS.md §4). ${not_reached}`
+              `Cannot re-point \`${name}\` to \`${local_borrow_place_text(&rhs)}\`: it is not a field path. A re-point to the place a call or an index yields is not yet admitted. ${not_reached}`
             )
           )
         )
@@ -1571,7 +1571,7 @@ evaluate_local_borrow_repoint :: (fn(expr : &AstExpr, env_in : &Environment, ctx
   match(
     _repoint_unadmitted_star(&hops, &root_var, &env, ctx),
     .Some(bad_star) => {
-      exn.throw(dyn(Box.new(format_error_message(ast_expr_token(&bad_star), `Cannot re-point \`${name}\` through a pointer dereference ('p.*'): a re-point to a place behind a dereference is not yet admitted (P1b, plans/backlog/BORROW_CHECKER_COMPLETENESS.md §4). ${not_reached}`))));
+      exn.throw(dyn(Box.new(format_error_message(ast_expr_token(&bad_star), `Cannot re-point \`${name}\` through a pointer dereference ('p.*'): a re-point to a place behind a dereference is not yet admitted. ${not_reached}`))));
     },
     .None => ()
   );
@@ -1894,7 +1894,7 @@ _lending_destructure_source :: (fn(rhs : &AstExpr, env : &Environment, ctx : &Ev
     ast_expr_is_fn_call_of(rhs, BK_BORROW_MUT, Option(usize).Some(usize(1))) => Option(_LendSource).Some(_LendSource(place : ast_expr_strip_borrow_marker(rhs), is_mut : true, is_sigil : true)),
     ast_expr_is_fn_call_of(rhs, BF_ADDRESS_OF, Option(usize).Some(usize(1))) => Option(_LendSource).Some(_LendSource(place : ast_expr_strip_borrow_marker(rhs), is_mut : false, is_sigil : true)),
     // Compiler-synthesized code keeps the old reading of a bare reference
-    // binding (its value, `deref_rule_applies`): the derived `___dispose`'s
+    // binding (its value, `deref_rule_applies`): the derived `__yo_drop_glue`'s
     // `{ f : a } := self` destructures the referent.
     (ast_expr_is_atom(rhs) && deref_rule_applies(ast_expr_token(rhs), ctx)) => match(
       get_variables_from_env(env, ast_expr_token(rhs).*.value.*.clone()).last_cloned(),
@@ -2303,7 +2303,7 @@ evaluate_initialization_assignment :: (
               no_origin_position_error(
                 &rhs_info.ty(),
                 &String.from("A module-level binding"),
-                &String.from("no frame owns the places it would borrow, so it may hold no reference (§7, module-level origins)."),
+                &String.from("no frame owns the places it would borrow, so it may hold no reference."),
                 &String.from("hold the value itself, or bind the reference in the function that owns the place"),
                 ast_expr_token(&rhs)
               )
@@ -2427,7 +2427,7 @@ Bound type: ${type_to_string(&rhs_info.ty())}`
           Box.new(
             format_error_message(
               &res_tok,
-              `Operator "${res_tok.*.value.*}" is reserved and cannot be bound or overloaded (plans/reference/OPERATOR_SET_AND_PRECEDENCE.md).`
+              `Operator "${res_tok.*.value.*}" is reserved and cannot be bound or overloaded.`
             )
           )
         )
@@ -2841,7 +2841,7 @@ Use \`::\` for compile-time definitions inside impl.`
         );
         pb.*.set_is_compile_time_only(effective_is_compile_time_only.clone());
         pb.*.set_is_reassignable(!is_implicit);
-        pb.*.set_is_owning_the_rc_value(type_contains_rc_type(&final_lhs_type));
+        pb.*.set_is_owning_the_rc_value(type_needs_drop(&final_lhs_type));
         pb.*.set_is_implicit(is_implicit.clone());
         // No token write: the pre-binding (`resolve_pending_definition`,
         // context.yo) declared `pb` at `ast_expr_token` of this definition's
@@ -2863,7 +2863,7 @@ Use \`::\` for compile-time definitions inside impl.`
         effective_is_compile_time_only,
         !is_implicit,
         // is_reassignable
-        type_contains_rc_type(&final_lhs_type),
+        type_needs_drop(&final_lhs_type),
         // is_owning_the_rc_value (stub: always false)
         is_implicit,
         &actual_lhs_tok
@@ -2922,7 +2922,7 @@ Use \`::\` for compile-time definitions inside impl.`
               )
             );
           });
-          if(type_contains_rc_type(&final_lhs_type), {
+          if(type_needs_drop(&final_lhs_type), {
             exn.throw(
               dyn(
                 Box.new(

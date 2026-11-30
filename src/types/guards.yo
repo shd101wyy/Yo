@@ -384,10 +384,13 @@ is_str_type :: (fn(t : &TypeValue) -> bool)(
     _ => false
   )
 );
-/// `t` is a shared reference to `str` (`&str`, `&(str, static)`), the legacy
-/// value `str` (decision 49, `unsized_legacy_spellings`): a binding or field
-/// of this type is read as the reference itself in every position, as the
-/// value `str` it stands for was, until S3b.
+/// `t` is the unsized `str` itself (decision 49), not a reference to it: the
+/// place a `&str` slot lends, and the pointee of `&str`.
+is_unsized_str_type :: (fn(t : &TypeValue) -> bool)(match(t_refine_inner(t), Rc(.Str) => true, _ => false));
+/// `t` is a shared reference to `str` (`&str`, `&(str, static)`): a binding
+/// or field of this type is read as the reference itself in a value position.
+/// That is the R1 read rule (VERDICTS-23 R1, VERDICTS-76: `&T` is `Copy`),
+/// complete only for `&str` so far (issues/2026-11-30-the-reference-is-copy-read-rule-is-complete-only-for-str.md).
 is_str_reference_type :: (fn(t : &TypeValue) -> bool)(
   match(
     t_refine_inner(t),
@@ -398,8 +401,8 @@ is_str_reference_type :: (fn(t : &TypeValue) -> bool)(
 );
 /// The unsized `str` a shared `&str` / `&(str, static)` (or a by-value slot
 /// holding one) selects as — `is_str_reference_type`'s pointee — or `.None`
-/// when `t` is not one. The Q-B legacy operator arm
-/// (`unsized_legacy_spellings`, VERDICTS-62 decision 5) rewrites an infix
+/// when `t` is not one. The Q-B operator arm (VERDICTS-62 decision 5)
+/// rewrites an infix
 /// operator's `&str` receiver to it; `&mut str` and every other pointee stay
 /// `.None`.
 str_reference_pointee :: (fn(t : &TypeValue) -> Option(TypeValue))(
@@ -1291,6 +1294,7 @@ export(
   is_atomic_reference_enum_type,
   is_newtype_type,
   is_str_type,
+  is_unsized_str_type,
   is_str_reference_type,
   str_reference_pointee,
   is_box_type,
