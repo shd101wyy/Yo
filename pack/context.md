@@ -448,7 +448,7 @@ export(main);
   `a == b` on two `Arc` handles compares payloads, a handle sorts, keys a
   map and `cmp`s by payload, a `derive` over a handle field finds them, and a
   second impl of one of these for a handle is E0612. (`Display`/`Debug` are
-  declared in `std/fmt/to-string.yo`: a module that calls `h.to_string()`
+  declared in `std/fmt/display.yo`: a module that calls `h.to_string()`
   imports `std/fmt`; a template gets that import from the parser.)
 - A cycle of strong handles leaks; put a `Weak` on the back edge
   (`Rc.downgrade(&h)`, `w.upgrade()`).

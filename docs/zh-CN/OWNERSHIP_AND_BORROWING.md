@@ -51,7 +51,7 @@ export(main);
 
 | 类别 | 哪些类型 | `x` 之后还会被使用时的 `y := x` |
 | --- | --- | --- |
-| **`Copy`** | 整数、浮点数、`bool`、`char`、`unit`、`str`、`&T`、函数指针；带 `derive(T, Copy, Clone)` 的 struct、enum 或 newtype；各部分都是 `Copy` 的元组、数组和记录 | 按位拷贝 |
+| **`Copy`** | 整数、浮点数、`bool`、`char`、`unit`、`&T`、函数指针；带 `derive(T, Copy, Clone)` 的 struct、enum 或 newtype；各部分都是 `Copy` 的元组、数组和记录 | 按位拷贝 |
 | **显式拷贝** | 实现了 `Clone` 但没有实现 `Copy`：`String`、各种集合、`Box(T)`、`Rc(T)` 与 `Arc(T)` 句柄，以及包含它们的类型 | E0901；写 `x.clone()` |
 | **只能移动** | 既没有实现 `Copy` 也没有实现 `Clone`，或实现了 `Drop`：上面的 `Token`、文件、锁、线程句柄，以及持有它们的任何类型 | E0901；没有拷贝 |
 
@@ -1006,4 +1006,3 @@ export(main);
 - [TRAITS.md](./TRAITS.md#index-特征)：投影与 `xs(i)`。
 - [WEAK.md](./WEAK.md)、[ARC.md](./ARC.md)、[TRAIT_OBJECTS.md](./TRAIT_OBJECTS.md)。
 - [ERROR_DIAGNOSTICS.md](./ERROR_DIAGNOSTICS.md)：所有诊断代码。
-- 设计记录：`plans/VALUES_BY_DEFAULT.md`（模型及其决策）与 `plans/backlog/REFERENCES_AND_ORIGINS.md`（来源）。

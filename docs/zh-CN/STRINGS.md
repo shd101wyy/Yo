@@ -412,7 +412,7 @@ greeting := `Hello, ${name}!, age: ${age}`;
 
 含两个或更多部分的模板就是一个 `Formatter`：字面量部分用 `write_str` 写入，插值部分由它自己的 `Display.fmt(self, f : &mut Formatter)` 写入，模板的值是该 formatter 的 `finish()`。每个部分都把文本直接写进同一个结果，因此 `String` 部分不会先被复制一次。只有一个部分的模板（`${s}`）就是 `s.to_string()`，即 `Display` 的默认（provided）方法：它在一个新的 formatter 中运行 `fmt`（`String` 和 `str` 重写了它，直接复制自己的字节）。
 
-自定义类型实现 `Display` 后即可被打印和插值。它的 `fmt` 用 `write_str`（一个 `str`）、`write_rune`、`write`（任意 `Display` 值）和 `write_debug`（任意 `Debug` 值）写入 formatter：
+自定义类型实现 `Display` 后即可被打印和插值。它的 `fmt` 用 `write_str`（一个 `&str`）、`write_rune`、`write`（任意 `Display` 值）和 `write_debug`（任意 `Debug` 值）写入 formatter：
 
 ```yo
 { Display, Formatter } :: import("std/fmt");

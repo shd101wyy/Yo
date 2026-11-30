@@ -676,8 +676,8 @@ _reject_explicit_destructor_call :: (fn(callee : &AstExpr, call_args : Option(Ar
   );
   repair := match(value_s, .Some(v) => `drop(${v})`, .None => String.from("drop(x) on the value"));
   (message : String) = cond(
-    is_call => `Explicit call of the destructor "${name}": ${found} runs it automatically, exactly once, when the value's owner drops it or the last Rc/Arc reference to it goes away, so a call by hand would run it twice (plans/VALUES_BY_DEFAULT.md decision 45).`,
-    true => `The destructor "${name}" is read as a value: ${found} runs it automatically, exactly once, when the value's owner drops it or the last Rc/Arc reference to it goes away, so a call through the value would run it twice (plans/VALUES_BY_DEFAULT.md decision 45).`
+    is_call => `Explicit call of the destructor "${name}": ${found} runs it automatically, exactly once, when the value's owner drops it or the last Rc/Arc reference to it goes away, so a call by hand would run it twice.`,
+    true => `The destructor "${name}" is read as a value: ${found} runs it automatically, exactly once, when the value's owner drops it or the last Rc/Arc reference to it goes away, so a call through the value would run it twice.`
   );
   exn.throw(
     dyn(
@@ -932,7 +932,7 @@ _reject_class1_panic_method_call :: (
       format_error_message_with_help(
         &c1_name_tok,
         `\`${c1_name_tok.*.value.*}\` on an Option/Result discards the failure case, and calling it would abort the program.`,
-        Option(String).Some(String.from("handle the failure: match on .Some/.None (or .Ok/.Err), unwrap_or(...) a default, unwrap_or_else(...) compute one, or propagate the Option/Result. tests/*.test.yo and pragma(Pragma.AllowUnsafe) files are exempt (safe-mode rule D7)."))
+        Option(String).Some(String.from("handle the failure: match on .Some/.None (or .Ok/.Err), unwrap_or(...) a default, unwrap_or_else(...) compute one, or propagate the Option/Result. tests/*.test.yo and pragma(Pragma.AllowUnsafe) files are exempt (safe mode)."))
       ),
       ctx,
       exn
@@ -4335,7 +4335,7 @@ _check_bundle_fields_copy :: (fn(expr : &AstExpr, args : &ArrayList(AstExpr), ct
             with_code(
               format_error_message_with_help(
                 ast_expr_token(&bundle),
-                `The effect bundle's field \`${label}\` (\`${type_to_string(&fty)}\`) is not implicitly copyable, and \`${if(is_io_spawn_call(expr), "io.spawn", "io.await")}\` copies the bundle into the future it starts (one bundle starts many futures, plans/VALUES_BY_DEFAULT.md §3.13 A6).`,
+                `The effect bundle's field \`${label}\` (\`${type_to_string(&fty)}\`) is not implicitly copyable, and \`${if(is_io_spawn_call(expr), "io.spawn", "io.await")}\` copies the bundle into the future it starts (one bundle starts many futures).`,
                 Option(String).Some(`a bundle holds no owned value: pass shared state to the task through its capture list (\`io.async({ st : Rc.clone(st) }(e : Io) => ...)\`), or to a handler as an argument of the effect call`)
               ),
               E_USE_OF_MOVED_VALUE
@@ -4408,7 +4408,7 @@ _check_awaited_future :: (fn(args : &ArrayList(AstExpr), ctx : &EvalContext, exn
       with_code(
         format_error_message_with_help(
           ast_expr_token(&bundle),
-          `The effect bundle of this \`io.await\` is evaluated after its future is made, and the future borrows \`${capture_borrow_place_string(&b0)}\` until the await completes: a bundle that runs code could move, overwrite or lend \`&mut\` that place first. With a borrowing future the bundle must be a place (\`io\`, \`self.io\`) (plans/VALUES_BY_DEFAULT.md §3.13 A2).`,
+          `The effect bundle of this \`io.await\` is evaluated after its future is made, and the future borrows \`${capture_borrow_place_string(&b0)}\` until the await completes: a bundle that runs code could move, overwrite or lend \`&mut\` that place first. With a borrowing future the bundle must be a place (\`io\`, \`self.io\`).`,
           Option(String).Some(String.from("compute the bundle before the statement (`b := ...; io.await(f(&x, io), b)`)"))
         ),
         E_BORROW_CONFLICT
@@ -5053,7 +5053,7 @@ _reject_future_operand_overlap :: (fn(a : &_FutureLend, b : &_FutureLend, ctx : 
     with_code(
       format_error_message_with_help(
         ast_expr_token(&mut_side.via),
-        `\`${ast_expr_to_string(&mut_side.via)}\` lends \`${_lent_place_string(&mut_side.place)}\` \`&mut\` to the future this call makes, and \`${ast_expr_to_string(&other.via)}\` in the same call lends \`${_lent_place_string(&other.place)}\`, which overlaps it: a borrowing future that carries a \`&mut\` borrow is lent exclusively, so two operands of one combinator may not reach one place with an exclusive side (decision 38 B, plans/VALUES_BY_DEFAULT.md §3.13 A4).`,
+        `\`${ast_expr_to_string(&mut_side.via)}\` lends \`${_lent_place_string(&mut_side.place)}\` \`&mut\` to the future this call makes, and \`${ast_expr_to_string(&other.via)}\` in the same call lends \`${_lent_place_string(&other.place)}\`, which overlaps it: a borrowing future that carries a \`&mut\` borrow is lent exclusively, so two operands of one combinator may not reach one place with an exclusive side.`,
         Option(String).Some(String.from("await the two futures one after the other, or lend them disjoint places"))
       ),
       E_BORROW_CONFLICT
@@ -5120,7 +5120,7 @@ _reject_global_lend_to_future :: (fn(place : &AstExpr, ctx : &EvalContext, exn :
     with_code(
       format_error_message_with_help(
         ast_expr_token(place),
-        `This future borrows \`${ast_expr_to_string(place)}\` across its suspension, and \`${gv.*.name}\` is a mutable module-level binding (\`mut(${gv.*.name})\`, a static or a \`thread_local\`): any task on this thread can reassign or write it while this one waits, so the future could read a value that was already released (plans/VALUES_BY_DEFAULT.md §3.13 A2, decision 38 D).`,
+        `This future borrows \`${ast_expr_to_string(place)}\` across its suspension, and \`${gv.*.name}\` is a mutable module-level binding (\`mut(${gv.*.name})\`, a static or a \`thread_local\`): any task on this thread can reassign or write it while this one waits, so the future could read a value that was already released.`,
         Option(String).Some(`lend a local copy (\`v := ...; io.await(f(&v, io), io)\`), or read \`${gv.*.name}\` by name inside the future at each use`)
       ),
       E_BORROW_ESCAPES
@@ -5354,7 +5354,7 @@ _reject_lent_place_conflict :: (fn(at : &AstExpr, what : &String, lp : &_LentPla
     with_code(
       format_error_message_with_help(
         ast_expr_token(at),
-        `This ${what} \`${ast_expr_to_string(&lp.root)}\`, which an earlier argument of the same call lends to the future the call makes (\`${ast_expr_to_string(lent_arg)}\`): the future holds that borrow from the moment the argument is evaluated until it is awaited, so the place cannot be moved, overwritten or lent \`&mut\` in between (plans/VALUES_BY_DEFAULT.md §3.13 A2).`,
+        `This ${what} \`${ast_expr_to_string(&lp.root)}\`, which an earlier argument of the same call lends to the future the call makes (\`${ast_expr_to_string(lent_arg)}\`): the future holds that borrow from the moment the argument is evaluated until it is awaited, so the place cannot be moved, overwritten or lent \`&mut\` in between.`,
         Option(String).Some(String.from("compute the argument before the statement (`k := ...; io.await(f(&mut x, k, io), io)`)"))
       ),
       E_BORROW_CONFLICT
@@ -5472,7 +5472,7 @@ _check_call_value_root_overlap :: (fn(lends : &ArrayList(_CallLend), env : &Envi
                   with_code(
                     format_error_message_with_help(
                       ast_expr_token(&at),
-                      `This call lends \`${pi.text}\` exclusively (${li_lend.form}) and also lends \`${pj.text}\` (${lj_lend.form}), which overlaps it: a \`&mut\` argument may not overlap another argument rooted at the same value, since the callee would write the place while it reads it (decision 28's value-root rule, plans/VALUES_BY_DEFAULT.md).`,
+                      `This call lends \`${pi.text}\` exclusively (${li_lend.form}) and also lends \`${pj.text}\` (${lj_lend.form}), which overlaps it: a \`&mut\` argument may not overlap another argument rooted at the same value, since the callee would write the place while it reads it.`,
                       Option(String).Some(String.from("copy one side into a new local with `.clone()` before the call and pass the copy, or split the call"))
                     ),
                     E_BORROW_CONFLICT
@@ -5530,7 +5530,7 @@ check_tuple_element_lends :: (fn(elements : &ArrayList(AstExpr), env : &Environm
                 with_code(
                   format_error_message_with_help(
                     ast_expr_token(&moved_atom),
-                    `This tuple literal's element moves \`${root}\`, which an earlier element of the same literal lends (\`${ast_expr_to_string(&lent_i)}\`): the tuple holds that borrow from the moment its element is evaluated, so a later element would drop the place it still points into (decision 28's argument exclusivity, plans/VALUES_BY_DEFAULT.md).`,
+                    `This tuple literal's element moves \`${root}\`, which an earlier element of the same literal lends (\`${ast_expr_to_string(&lent_i)}\`): the tuple holds that borrow from the moment its element is evaluated, so a later element would drop the place it still points into.`,
                     Option(String).Some(String.from("compute the moving element before the tuple (`b := x; t := (&x, b)`), or lend and move different places"))
                   ),
                   E_BORROW_CONFLICT
@@ -5556,7 +5556,7 @@ check_tuple_element_lends :: (fn(elements : &ArrayList(AstExpr), env : &Environm
                     with_code(
                       format_error_message_with_help(
                         ast_expr_token(&at),
-                        `This tuple literal's element reads or lends \`${root}\`, which an earlier element of the same literal lends \`&mut\` (\`${ast_expr_to_string(&lent_i)}\`): the tuple holds that exclusive borrow from the moment its element is evaluated, so no other element may reach the place, or a write through the \`&mut\` would change what the other element read or points into (decision 28's argument exclusivity, plans/VALUES_BY_DEFAULT.md).`,
+                        `This tuple literal's element reads or lends \`${root}\`, which an earlier element of the same literal lends \`&mut\` (\`${ast_expr_to_string(&lent_i)}\`): the tuple holds that exclusive borrow from the moment its element is evaluated, so no other element may reach the place, or a write through the \`&mut\` would change what the other element read or points into.`,
                         Option(String).Some(String.from("compute the later element before the tuple (`k := ...; t := (&mut x, k)`), or lend different places"))
                       ),
                       E_BORROW_CONFLICT
@@ -5575,7 +5575,7 @@ check_tuple_element_lends :: (fn(elements : &ArrayList(AstExpr), env : &Environm
                   with_code(
                     format_error_message_with_help(
                       ast_expr_token(&hit.0),
-                      `This tuple literal's element ${hit.1} \`${root}\`, which an earlier element of the same literal lends (\`${ast_expr_to_string(&lent_i)}\`): the tuple holds that borrow from the moment its element is evaluated, so it would hold a reference to a place a later element replaced, or one two borrows reach at once (decision 28's argument exclusivity, plans/VALUES_BY_DEFAULT.md).`,
+                      `This tuple literal's element ${hit.1} \`${root}\`, which an earlier element of the same literal lends (\`${ast_expr_to_string(&lent_i)}\`): the tuple holds that borrow from the moment its element is evaluated, so it would hold a reference to a place a later element replaced, or one two borrows reach at once.`,
                       Option(String).Some(String.from("compute the later element before the tuple (`k := ...; t := (&x, k)`), or lend and move different places"))
                     ),
                     E_BORROW_CONFLICT
@@ -5652,7 +5652,7 @@ _check_call_cell_root_overlap :: (fn(lends : &ArrayList(_CallLend), env : &Envir
                       with_code(
                         format_error_message_with_help(
                           ast_expr_token(&at),
-                          `This call lends \`${pi.text}\` exclusively (${li_lend.form}) and also lends \`${pj.text}\` (${lj_lend.form}), and both root at the reference cell \`${pi.cell_text}\`: a \`&\` argument of a place below a reference cell is a bitwise copy of that place taken at the call, so the callee would write the cell's storage through the \`&mut\` side while the copy still points into it (decision 43's ref-cell extension of decision 28's value-root rule, plans/VALUES_BY_DEFAULT.md).`,
+                          `This call lends \`${pi.text}\` exclusively (${li_lend.form}) and also lends \`${pj.text}\` (${lj_lend.form}), and both root at the reference cell \`${pi.cell_text}\`: a \`&\` argument of a place below a reference cell is a bitwise copy of that place taken at the call, so the callee would write the cell's storage through the \`&mut\` side while the copy still points into it.`,
                           Option(String).Some(String.from("copy one side into a new local with `.clone()` before the call and pass the copy, or split the call"))
                         ),
                         E_BORROW_CONFLICT
@@ -6176,7 +6176,7 @@ _reject_value_loan_access :: (fn(at : &AstExpr, what : &String, l : &_ArgValueLo
     with_code(
       format_error_message_with_help(
         ast_expr_token(at),
-        `This argument ${what} \`${l.entry.place.text}\`, which the value of an earlier argument of the same call borrows with \`${if(l.entry.is_mut, "&mut", "&")}\` (\`${ast_expr_to_string(&l.arg)}\`): an argument's value is a loan the call holds from its evaluation until the call returns, so the callee would receive that borrow beside an access that breaks it (O3 step 2, plans/backlog/REFERENCES_AND_ORIGINS.md; decision 28's argument exclusivity).`,
+        `This argument ${what} \`${l.entry.place.text}\`, which the value of an earlier argument of the same call borrows with \`${if(l.entry.is_mut, "&mut", "&")}\` (\`${ast_expr_to_string(&l.arg)}\`): an argument's value is a loan the call holds from its evaluation until the call returns, so the callee would receive that borrow beside an access that breaks it.`,
         Option(String).Some(String.from("bind the earlier argument to a local before the call and compute the later one from it, or split the call"))
       ),
       E_BORROW_CONFLICT
@@ -6249,7 +6249,7 @@ _check_call_value_loans :: (fn(call : &AstExpr, lends : &ArrayList(_CallLend), e
                 with_code(
                   format_error_message_with_help(
                     ast_expr_token(&at),
-                    `This call lends \`${kp.text}\` exclusively (${k.form}) while the value of another argument, \`${ast_expr_to_string(&l.arg)}\`, carries a \`${if(l.entry.is_mut, "&mut", "&")}\` loan of \`${l.entry.place.text}\` into it: an argument's value is a loan the call holds from its evaluation until the call returns, so the callee would write the place while it holds a reference into it (O3 step 2, plans/backlog/REFERENCES_AND_ORIGINS.md; decision 28's two-phase point).`,
+                    `This call lends \`${kp.text}\` exclusively (${k.form}) while the value of another argument, \`${ast_expr_to_string(&l.arg)}\`, carries a \`${if(l.entry.is_mut, "&mut", "&")}\` loan of \`${l.entry.place.text}\` into it: an argument's value is a loan the call holds from its evaluation until the call returns, so the callee would write the place while it holds a reference into it.`,
                     Option(String).Some(String.from("copy what the callee needs out of the borrowed place into a local first (`.clone()`), or split the call"))
                   ),
                   E_BORROW_CONFLICT
@@ -6409,7 +6409,7 @@ _judge_global_lend :: (fn(call : &AstExpr, l : &_CallLend, gv : &Variable, env :
       with_code(
         format_error_message_with_help(
           &at,
-          `Cannot lend \`${place_text}\` to \`${callee_text}\` (${l.form}): \`${gv.*.*.name}\` is declared \`mut(${gv.*.*.name})\`, a mutable module-level binding, which has no run-time borrow flag. Any function can write it by name, and so can another task while the callee awaits, so the callee could read a value that was already released while it still holds the borrow (plans/VALUES_BY_DEFAULT.md decision 18 rule 3, decision 47).`,
+          `Cannot lend \`${place_text}\` to \`${callee_text}\` (${l.form}): \`${gv.*.*.name}\` is declared \`mut(${gv.*.*.name})\`, a mutable module-level binding, which has no run-time borrow flag. Any function can write it by name, and so can another task while the callee awaits, so the callee could read a value that was already released while it still holds the borrow.`,
           Option(String).Some(
             `copy it into a local, lend the local and write it back after the call (\`v := ${gv.*.*.name}; f(&mut v); ${gv.*.*.name} = v;\`; a \`String\` or a collection is copied out with \`v := ${gv.*.*.name}.clone()\`, since a \`clone()\` whose \`Clone\` is derived or std's may lend it), or keep \`${gv.*.*.name}\` immutable (no \`mut\`) and hold the changing state in an atomic or a \`Mutex(T)\`, which an unmarked global may lend`
           )
@@ -6527,7 +6527,7 @@ _check_call_lent_place :: (
           with_code(
             format_error_message_with_help(
               ast_expr_token(&hit.0),
-              `This argument ${hit.1} \`${root}\`, which an earlier argument of the same call lends to it (\`${ast_expr_to_string(lent_arg)}\`): the borrow starts when that argument is evaluated and lasts until the call returns, so the callee would read a place a later argument replaced, or one two borrows reach at once (decision 28's argument exclusivity, plans/VALUES_BY_DEFAULT.md).`,
+              `This argument ${hit.1} \`${root}\`, which an earlier argument of the same call lends to it (\`${ast_expr_to_string(lent_arg)}\`): the borrow starts when that argument is evaluated and lasts until the call returns, so the callee would read a place a later argument replaced, or one two borrows reach at once.`,
               Option(String).Some(String.from("compute the later argument before the call (`k := ...; f(&mut x, k)`)"))
             ),
             E_BORROW_CONFLICT
@@ -6644,7 +6644,7 @@ _check_lent_place_not_moved :: (fn(moved_atom : &AstExpr, lp : &_LentPlace, lent
     with_code(
       format_error_message_with_help(
         ast_expr_token(moved_atom),
-        `This argument moves \`${root}\`, which an earlier argument of the same call lends to it (\`${ast_expr_to_string(lent_arg)}\`): the arguments are evaluated in order, so the callee would read and write a place whose value was already moved out and dropped (decision 28's argument exclusivity, plans/VALUES_BY_DEFAULT.md).`,
+        `This argument moves \`${root}\`, which an earlier argument of the same call lends to it (\`${ast_expr_to_string(lent_arg)}\`): the arguments are evaluated in order, so the callee would read and write a place whose value was already moved out and dropped.`,
         Option(String).Some(`move a copy instead (\`${root}.clone()\`), or split the call so the move comes after it`)
       ),
       E_BORROW_CONFLICT
@@ -6695,12 +6695,12 @@ _reject_cell_lend_to_future :: (fn(place : &AstExpr, label : &String, mut_throug
         mut_through_read_only,
         format_error_message_with_help(
           ast_expr_token(place),
-          `This future borrows \`${ast_expr_to_string(place)}\` mutably across its suspension, through an \`Rc\` or an \`Arc\`: the payload of either is shared by every handle, so it is read-only through the handle (E0919 for an \`Rc\`, decision 46; D3 for an \`Arc\`), and an exclusive borrow of it cannot exist (plans/VALUES_BY_DEFAULT.md §3.13 A2).`,
+          `This future borrows \`${ast_expr_to_string(place)}\` mutably across its suspension, through an \`Rc\` or an \`Arc\`: the payload of either is shared by every handle, so it is read-only through the handle (E0919 for an \`Rc\`), and an exclusive borrow of it cannot exist.`,
           Option(String).Some(`put the state the future mutates in a \`Mutex\` inside the handle (\`Rc(Mutex(T))\` or \`Arc(Mutex(T))\`, whose \`lock\` takes \`&self\`), or own the value in the task`)
         ),
         format_error_message_with_help(
           ast_expr_token(place),
-          `This future borrows \`${ast_expr_to_string(place)}\` across its suspension, and that place lives in a shared mutable cell (any \`ref\` object, a pointer dereference, or a buffer reached by an index): no run-time borrow mark is held while the task waits, so a write through another handle would go unseen (plans/VALUES_BY_DEFAULT.md §3.13 A2, decision 38 D).`,
+          `This future borrows \`${ast_expr_to_string(place)}\` across its suspension, and that place lives in a shared mutable cell (any \`ref\` object, a pointer dereference, or a buffer reached by an index): no run-time borrow mark is held while the task waits, so a write through another handle would go unseen.`,
           Option(String).Some(`pass the handle and derive the place inside the future (\`${label} : &Rc(...)\`, reading \`${label}.*.field\` at each use), share it as \`Rc(T)\` or \`Arc(T)\` (a shared borrow through either may cross a suspension), or own the value in the task`)
         )
       ),
@@ -11365,11 +11365,11 @@ lend_through :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalContext, exn
                                 with_code(
                                   format_error_message_with_help(
                                     ast_expr_token(&arg),
-                                    `\`${_lend_text(&arg)}\` carries ${origin_name_phrase(&a_name)}, outside ${_origin_set_phrase(&bound)}: the origin \`${n}\` is fixed to ${_origin_set_phrase(&bound)} by \`${_lend_text(&by_arg)}\`, and an origin reached through a \`&mut\` pointee is invariant (decision 43, plans/backlog/REFERENCES_AND_ORIGINS.md O3 step 3): widening it would let the \`&mut\` argument hold a reference past ${_origin_scope_phrase(&a_name)}.`,
+                                    `\`${_lend_text(&arg)}\` carries ${origin_name_phrase(&a_name)}, outside ${_origin_set_phrase(&bound)}: the origin \`${n}\` is fixed to ${_origin_set_phrase(&bound)} by \`${_lend_text(&by_arg)}\`, and an origin reached through a \`&mut\` pointee is invariant: widening it would let the \`&mut\` argument hold a reference past ${_origin_scope_phrase(&a_name)}.`,
                                     Option(String).Some(
                                       if(
                                         is_rigid_origin_name(&a_name) || _origin_set_is_rigid(&bound),
-                                        String.from("each elided `&` in a parameter type is its own origin (decision 43 O2): declare one origin parameter `generic(p : Origin)` on this function and spell it in both parameter types, or pass a reference the `&mut` argument may hold"),
+                                        String.from("each elided `&` in a parameter type is its own origin: declare one origin parameter `generic(p : Origin)` on this function and spell it in both parameter types, or pass a reference the `&mut` argument may hold"),
                                         `declare the \`&mut\` argument's type over \`${a_name}\` too (a union, \`(${_origin_names_text(&bound)}, ${a_name})\`), or pass a reference into \`${_origin_names_text(&bound)}\``
                                       )
                                     )
