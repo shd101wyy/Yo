@@ -98,7 +98,7 @@
 { has_any_control_flow, ExprInfo, lookup_macro_expansion, expr_info_index_method_type, expr_info_index_method_value, expr_info_index_trait_ptr_type, expr_info_is_index_trait_address_of, expr_info_macro_expansion, scope_variables } :: import("../../expr-info.yo");
 { is_func_val, is_unknown_val, is_struct_val, is_enum_val, EvalValue } :: import("../../value.yo");
 { is_unit_type, is_primitive_type, is_pointer_type, is_array_type, is_never_type, is_void_type } :: import("../../types/guards.yo");
-{ TypeValue, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
+{ t_slot_pointee } :: import("../../types/definitions.yo");
 { FunctionGenerationContext } :: import("../functions/context.yo");
 { set_generate_expr_fn, _call_generate_expr, call_projection_mode, unsized_lend_pair_code } :: import("./dispatch.yo");
 { type_is_sized } :: import("../../types/utils.yo");
@@ -450,13 +450,16 @@ _index_method_call_by_name :: (fn(method_value : &EvalValue, recv_arg : &String,
     .None => String.from("/* Error: Index method not found in function registry */")
   )
 });
-/// The C of an index method's receiver argument: `&callee`, or the fat pair
-/// of an unsized receiver (`ty` the unsized place, or a reference to one).
-_index_receiver_lend :: (fn(ty : &TypeValue, callee_code : &String) -> String)(
-  cond(
-    !type_is_sized(ty) => unsized_lend_pair_code(callee_code),
-    (t_slot_is_borrow(ty) && !type_is_sized(&t_slot_pointee(ty))) => callee_code.clone(),
-    true => `&${callee_code.clone()}`
+/// The index method `ei` dispatches to takes an UNSIZED `Self` (`str`'s
+/// range projection, decision 49): its `self : &Self` is the fat pair, so the
+/// receiver is passed as that pair — its place `(*F)` folds back to `F`, and
+/// a `&str` value (a literal's binding, a by-value `&(str, static)` slot) is
+/// the pair already — never as `&recv`.
+_index_self_is_unsized :: (fn(ei : &ExprInfo) -> bool)(
+  match(
+    expr_info_index_method_type(ei),
+    .Some(Rc(.Func({ param_types : ius_pts }))) => match(ius_pts.get(usize(0)), .Some(ius_p0) => !type_is_sized(&t_slot_pointee(&ius_p0)), .None => false),
+    _ => false
   )
 );
 /// Generate C for Index-trait dispatch: `value(i)` → `*index_fn(&value, i)`.
@@ -517,7 +520,7 @@ _generate_index_trait_call :: (fn(expr : &AstExpr, ei : &ExprInfo, indent : &Str
   // unsized receiver (`s(a .. b)` on a `str`, decision 49) is lent as its fat
   // pair: the place `(*F)` folds back to `F`, and a `&str` value (a literal's
   // binding, a call result) is the pair already.
-  recv_arg := match(context.base.get_expr_info(&callee), .Some(rcei) => _index_receiver_lend(&rcei.ty(), &callee_code), .None => `&${callee_code.clone()}`);
+  recv_arg := if(_index_self_is_unsized(ei), unsized_lend_pair_code(&callee_code), `&${callee_code.clone()}`);
   // 5b container bounds elision
   // (plans/archive/SAFE_MODE_5B_CONTAINER_BOUNDS_ELISION.md): a subscript
   // with an `IndexUnchecked` twin (recorded only in verify-mode target

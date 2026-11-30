@@ -2,14 +2,17 @@
 // The positive control of static-str-param-copy-returned and
 // static-str-param-into-static-field: a range of a static `str` is static
 // (VERDICTS-74 rule 3, a projection whose result origin links only static
-// arguments), so it fills a `&(str, static)` result and field.
+// arguments), so it fills a `&(str, static)` field and typed local, whether
+// the receiver is a static parameter or a local holding a literal.
 { println } :: import("std/fmt");
 H :: struct(name : &(str, static));
-head :: (fn(s : &(str, static)) -> &(str, static))(&s(usize(0) .. usize(3)));
+head :: (fn(s : &(str, static)) -> H)(H(name : &s(usize(0) .. usize(3))));
 main :: (fn() -> unit)({
-  h := H(name : head("abcdef"));
-  (t : &(str, static)) = &"literal"(usize(0) ..= usize(2));
-  println(`OUT: ${h.name.len().to_string()} ${t.len().to_string()}`);
+  h := head("abcdef");
+  lit := "literal";
+  (t : &(str, static)) = &lit(usize(0) ..= usize(2));
+  g := H(name : &lit(usize(3) .. usize(7)));
+  println(`OUT: ${h.name.len().to_string()} ${t.len().to_string()} ${g.name.len().to_string()}`);
   ()
 });
 export(main);
