@@ -74,3 +74,23 @@ Both readers of audit A47 should take a loan-less reference binding's mode from 
 ## Test
 
 With the fix: the three shapes above give E0908 with the `pragma` as they do without it; the reproducer prints no `[variable-ty]` line, and `YO_AUDIT_VARIABLE_TY=1 yo check ./std --std-path ./std` prints none; `check ./std` and `check ./src` stay green, which is also how the fix would surface any of std's 40 such bindings that writes through a shared one; a `tests/internal` case asserts that `variable_is_mut_borrow` is false for such a binding.
+
+## Fix
+
+Fixed 2026-11-30 by the v0.2.82 `allowunsafe` lane (branch `v0282/allowunsafe-deref-borrow`), along the fix direction above, in `src/evaluator/utils.yo` and `src/evaluator/exprs/initialization-assignment.yo`:
+
+- `variable_is_mut_borrow`'s last arm reads a loan-less reference binding's mode from its slot (`variable_slot_type`) whenever the slot holds a reference, and keeps the default `true` only for a slot that is not one. That arm used to read the slot only for a capture-list entry that copies a reference (`is_reference_capture_binding`); it now covers every loan-less binding, so the predicate no longer reads that mark (the mark stays, to word the capture's E0908). The loop's cursor (`_receiver_reference_mode`) and `match`'s modes follow: the first and third shapes are E0908.
+- Audit A47's reader, renamed `reject_write_through_shared_reference_binding` (from `reject_write_through_shared_capture`), takes any `is_ref` binding that no loan record judges (not a `&T` parameter, not a `&` match binding) with a shared slot as a `&` borrow; a local borrow gets the local wording, `` `r` is a `&` borrow, which is read-only.``
+- A `y := &mut place` binding whose place goes through a dereference in a privileged file still skips decision 47's `mut(name)` rule (its root is the pointer), but now runs the memory-safety half of `place_require_mut` on its root (`place_root_require_writable`: A46 and A47). That is the second shape: `&mut r.*` of the loan-less `&` binding `r`.
+
+On the tree binary, the three shapes give:
+
+```text
+error[E0908]: Cannot assign to `x`: `x` is a `&` borrow, which is read-only.
+error[E0908]: Cannot lend `&mut` (a local `&mut` borrow) `r`: `r` is a `&` borrow, which is read-only.
+error[E0908]: Cannot match `&mut (r.(*))`: `r` is a `&` borrow, which is read-only.
+```
+
+Tests: `tests/deref-explicit-unsafe.test.yo` (an unsafe-capable file) has the three shapes as E0908 cases, and a run-time control in which a `&` deref borrow reads and a `&mut` one (`r := &mut xs.*`) loops, lends `&mut r.*` and pushes into the caller's list; `tests/internal/initialization-assignment.test.yo` asserts that `variable_is_mut_borrow` is false (and `variable_is_imm_borrow` true) for a loan-less `is_ref` binding whose slot is `&`, and true for one whose slot is `&mut`.
+
+Safe code: outside unsafe-capable files a local borrow always registers a loan, and the only loan-less reference bindings are capture-list entries, which already read their mode from the entry; no safe-code shape changed verdict. A sibling in the same family but a different check was found while confirming this: `issues/2026-11-30-in-an-allowunsafe-file-a-mut-borrow-through-a-shared-reference-field-is-accepted.md` (`&mut h.r.*` through a `&` reference field in a privileged file), filed open.
