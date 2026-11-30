@@ -1,0 +1,27 @@
+// expect: E0911
+// A callee that may not store: the second `set` stores nothing (`go` is false), so `r` still points into `bs`, and
+// growing `bs` while `r` is live is E0911 (the write-back never KILLs what the holder held before the call;
+// issues/fixed/2026-11-30-a-mut-lend-write-back-drops-what-the-holder-held-before-the-call.md).
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+set :: (fn(generic(p : Origin), dst : &mut&(i64, p), v : &(i64, p), go : bool) -> unit)({
+  if(go, {
+    dst.* = v;
+  });
+});
+main :: (fn() -> unit)({
+  a := i64(1);
+  mut(bs) := ArrayList(i64).new();
+  bs.push(i64(2));
+  c := i64(3);
+  mut(r) := &a;
+  set(&mut r, &bs(usize(0)), true);
+  set(&mut r, &c, false);
+  mut(i) := i64(0);
+  while(i < i64(4096), {
+    bs.push(i);
+    i = (i + i64(1));
+  });
+  println(`${r.*}`);
+});
+export(main);
