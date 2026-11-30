@@ -183,31 +183,29 @@ comptime_expect_error({
   xs.push(i32(1));
   xs.index_unchecked_mut(usize(5))
 });
-// `___drop(place)` runs a place's destructor without moving it out. On a
-// field nothing marks the place dead, so the read below was a heap
-// use-after-free that `yo check` accepted. The builtin now needs an
-// unsafe-capable file, as Rust's `ptr::drop_in_place` is an `unsafe fn`;
-// tests/unsafe.test.yo covers the accepted direction.
-// issues/fixed/2026-10-21-the-drop-builtin-is-callable-outside-unsafe.md
+// `__yo_drop(place)`, the compiler's own drop, runs a place's destructor
+// without moving it out. On a field nothing marks the place dead, so the read
+// below would be a heap use-after-free
+// (issues/fixed/2026-10-21-the-drop-builtin-is-callable-outside-unsafe.md).
+// No source file spells it, an unsafe-capable one included
+// (tests/unsafe.test.yo): safe code ends a value with `drop(x)`.
 DropGateHolder :: struct(xs : ArrayList(i32));
 // Each case is a block inside a test body, so `h` is a local: at module
 // level it would be a global, whose field cannot be lent (a different error).
-test("___drop and the RC-release builtins are rejected in safe code", {
+test("__yo_drop and the RC-release builtins are rejected in safe code", {
   comptime_expect_error({
     mut(h) := DropGateHolder(xs : ArrayList(i32).new());
     h.xs.push(i32(1));
-    ___drop(h.xs);
+    __yo_drop(h.xs);
     h.xs.len()
-  }, "'___drop(...)' is not available in safe code");
-  // On a named local `___drop(xs)` moved `xs`, so the hole did not open there,
-  // but the builtin is gated whatever its argument: safe code ends a value with
-  // `drop(xs)`.
+  }, "'__yo_drop(...)' is the compiler's own drop");
+  // `___drop` is not a builtin: the name is unbound.
   comptime_expect_error({
     xs := ArrayList(i32).new();
     ___drop(xs);
-  }, "'___drop(...)' is not available in safe code");
-  // The RC-release builtins destroy their argument in place the same way, so
-  // they are gated with `___drop`: `__yo_decr_rc(h.xs)` freed the field's buffer
+  }, "Variable \"___drop\" not found");
+  // The RC-release builtins destroy their argument in place, so they need an
+  // unsafe-capable file: `__yo_decr_rc(h.xs)` freed the field's buffer
   // and the read after it was a heap use-after-free that `yo check` accepted.
   // issues/fixed/2026-10-22-the-rc-release-builtins-are-callable-outside-unsafe.md
   comptime_expect_error({
@@ -249,17 +247,11 @@ test("___drop and the RC-release builtins are rejected in safe code", {
   }, "'__yo_sometype_drop(...)' is not available in safe code");
 });
 // The builtins that add an owner or a count the compiler does not record are
-// gated the same way: `b := __yo_rc_own(a)` made `b` a second owner of `a`'s
-// cell with one count (a heap use-after-free), `__yo_capture_field(f, 0)` a
-// second owner of the captured `String` (a double free); the `incr` forms
-// leak. Safe code shares with `Rc.clone(h)` or `x.clone()`.
+// gated the same way: `__yo_capture_field(f, 0)` made a second owner of the
+// captured `String` (a double free); the `incr` forms leak. Safe code shares
+// with `Rc.clone(h)` or `x.clone()`.
 // issues/fixed/2026-11-21-the-rc-ownership-builtins-are-callable-outside-unsafe.md
 test("the RC-ownership builtins are rejected in safe code", {
-  comptime_expect_error({
-    a := Rc.new(i32(5));
-    b := __yo_rc_own(a);
-    Rc.strong_count(&b)
-  }, "'__yo_rc_own(...)' is not available in safe code");
   comptime_expect_error({
     s := String.from("captured");
     (f : Impl(Fn() -> usize)) = ({ s }() => s.len());

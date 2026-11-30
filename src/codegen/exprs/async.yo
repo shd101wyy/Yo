@@ -35,8 +35,6 @@
   is_unit_type,
   is_some_type,
   is_dyn_type,
-  is_atomic_reference_struct_type,
-  is_reference_struct_type,
   is_rc_type
 } :: import("../../types/guards.yo");
 { type_contains_rc_cell_or_move_only, capture_struct_borrows, type_requires_explicit_copy, fn_abi_param_is_ptr } :: import("../../types/utils.yo");
@@ -1162,8 +1160,7 @@ _inline_rc_field_drop_line :: (fn(field_ref : &String, field_type : &TypeValue, 
 _rc_field_drop_line :: (fn(field_ref : &String, field_type : &TypeValue, indent : &String, context : &mut FunctionGenerationContext) -> Option(String))(
   cond(
     is_dyn_type(field_type) => Option(String).Some(`${indent.clone()}__yo_dyn_release((void*)(${field_ref.clone()}).data, (const void*)(${field_ref.clone()}).vtable);`),
-    is_atomic_reference_struct_type(field_type) => Option(String).Some(`${indent.clone()}if (${field_ref.clone()} != NULL) { __yo_decr_rc_atomic((void*)${field_ref.clone()}); }`),
-    (is_reference_struct_type(field_type) || (is_some_type(field_type) && is_rc_type(field_type))) => match(
+    (is_some_type(field_type) && is_rc_type(field_type)) => match(
       get_drop_function_for_type(field_type, context),
       .Some(drop_fn) => Option(String).Some(`${indent.clone()}if (${field_ref.clone()} != NULL) { ${drop_fn}(${field_ref.clone()}); }`),
       .None => Option(String).Some(`${indent.clone()}if (${field_ref.clone()} != NULL) { __yo_decr_rc((void*)${field_ref.clone()}); }`)
