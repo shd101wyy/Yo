@@ -383,11 +383,16 @@ evaluate_ghost :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContex
               .Some(r0) => r0,
               .None => make_err_expr()
             );
-            // The RHS is a specification (quantifiers are legal in it).
+            // The RHS is a specification (quantifiers are legal in it), or a
+            // lemma call whose ghost value the binding names: that call is a
+            // proof step (SPEC_AND_PROOF.md §3.2, `check_spec_context_call`).
             prev_ghost := ctx.spec_context;
+            prev_binding := ctx.ghost_binding_call;
             ctx.spec_context = SpecContext.Spec;
+            ctx.ghost_binding_call = Option(ExprId).Some(ast_expr_id(&rhs));
             evaluated := evaluate_expression_raw(&rhs, env, ctx, exn);
             ctx.spec_context = prev_ghost;
+            ctx.ghost_binding_call = prev_binding;
             r_info := match(
               expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
               .Some(ri) => ri,
@@ -739,8 +744,9 @@ check_proof_block_form :: (fn(body : &AstExpr, exn : Exception) -> unit)({
 /// `ensures`, no `assumed()`, a value (not `unit`), and a body with a value on
 /// every path
 /// (issues/fixed/2026-11-27-a-spec-ghost-fn-with-a-panic-arm-proves-anything.md).
-/// A `lemma` returns `unit`, claims an `ensures`, and its body ends normally;
-/// an axiom (an `assumed()` lemma) has the body `()`.
+/// A `lemma` returns `unit` or a labelled ghost value (`-> (k : T)`, which
+/// its `ensures` names), claims an `ensures`, and its body ends normally; an
+/// axiom (an `assumed()` lemma) has the body `()`.
 _check_erased_fn_form :: (fn(literal : &AstExpr, is_lemma : bool, exn : Exception) -> unit)({
   ft := match(
     literal,
@@ -783,10 +789,13 @@ _check_erased_fn_form :: (fn(literal : &AstExpr, is_lemma : bool, exn : Exceptio
     pi = (pi + usize(1));
   });
   if(is_lemma, {
-    if(!returns_unit, {
+    // A lemma's value is ghost, and the caller learns it only through the
+    // `ensures`, which names it by its label (SPEC_AND_PROOF.md §3.2).
+    returns_labelled := ast_expr_is_fn_call_of(&result, BK_COLON, Option(usize).Some(usize(2)));
+    if(!returns_unit && !returns_labelled, {
       _throw_erased_fn_form(
         &result,
-        String.from("a lemma returns 'unit': what it proves is its 'ensures'. A function whose value a specification reads is a 'logic' function"),
+        String.from("a lemma returns 'unit' or a labelled ghost value '-> (k : T)': what it proves is its 'ensures', which names the value by its label. A function whose value a specification reads is a 'logic' function"),
         exn
       );
     });
@@ -911,10 +920,13 @@ check_spec_context_call :: (fn(func_id : &String, callee_body : ExprId, call : &
   });
   call_id := ast_expr_id(call);
   in_spliced_clause := g_spliced_clause_call_ids.with({ call_id }(s) => s.contains(&call_id));
+  // `ghost(k := lemma(args))`: the lemma call that is a ghost binding's whole
+  // right-hand side is a proof step, and the binding names its value.
+  is_binding_step := (is_lemma && match(ctx.ghost_binding_call, .Some(bid) => (bid == call_id), .None => false));
   call_context := match(
     ctx.spec_context,
     .Exec => cond(in_spliced_clause => SpecContext.Spec, true => SpecContext.Exec),
-    .Spec => SpecContext.Spec,
+    .Spec => cond(is_binding_step => SpecContext.Proof, true => SpecContext.Spec),
     .Proof => SpecContext.Proof
   );
   match(

@@ -304,9 +304,24 @@ body's own guards.
 
 A lemma's body is a proof, and a proof ends normally on every path: `panic`
 and an early `return` are `E0930` (an impossible case is `assert(false)`), and
-each `while` in it needs `decreases(...)`. A lemma returns `unit` and must
-claim something, so it has an `ensures`. An axiom is a lemma marked
-`assumed()`, and its body is `()`. A verification report names each form by
+each `while` in it needs `decreases(...)`. A lemma must claim something, so it
+has an `ensures`. An axiom is a lemma marked `assumed()`, and its body is `()`.
+
+A lemma returns `unit`, or what it found: a labelled ghost value, which its
+`ensures` names. A use binds the value, `ghost(k := half_witness(x));`, proves
+the lemma's `requires` and learns its `ensures` about `k`:
+
+```yo
+half_witness :: lemma(
+  (fn(x : u32, requires((x % u32(2)) == u32(0)), ensures((k + k) == x)) -> (k : u32))(x / u32(2))
+);
+```
+
+A lemma never runs, so it has no run-time fallback. In `verify+`, an unproven
+function keeps its run-time assert; an unproven lemma leaves nothing behind.
+So a proof whose path carries the `ensures` of a lemma the run did not prove is
+capped at `unproven` ("rests on the lemma …"), and the function keeps its own
+run-time assert; in `verify` the run fails. A verification report names each form by
 its id: `fn@<file>:<row>`, `lemma@<file>:<row>`, and `logic@<file>:<row>` for a
 recursive logic function.
 

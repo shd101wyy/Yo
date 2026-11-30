@@ -947,6 +947,11 @@ verify_and_strip_tasks :: (
   register_recursion_cliques(tasks);
   // The call-site frame classifies a verify-mode callee by its task's body.
   register_frame_tasks(tasks);
+  // The `verify+` reports whose proved `ensures` asserts the strip pass
+  // removes, as (report index, task index): it runs after
+  // `_cap_on_unproven_lemmas`, which can take a proof away.
+  strip_reports := ArrayList(usize).new();
+  strip_tasks := ArrayList(usize).new();
   // S2: a callee's report id, for the probes and `assumes` to name it.
   task_ids := HashMap(String, String).new();
   for(&tasks, t => {
@@ -1099,14 +1104,14 @@ verify_and_strip_tasks :: (
               (worst == usize(1)) => String.from("unproven"),
               true => String.from("ok")
             );
-            // verify+ strip pass: `ensures#N` obligations that PROVED have
-            // their spliced asserts removed from the function body. A
+            // verify+ strip pass, below: `ensures#N` obligations that PROVED
+            // have their spliced asserts removed from the function body. A
             // REFUTED function never reaches here (it is a compile error at
             // the caller); unproven and infeasible ones keep their asserts
             // (the fallback).
             if(t.mode == "verify+", {
-              strip_proved_ensures_asserts(&t.func_val, _proved_ensures(&obligations));
-              ()
+              strip_reports.push(reports.len());
+              strip_tasks.push(ti);
             });
             reports.push(
               VerifyFnReport(
@@ -1129,7 +1134,99 @@ verify_and_strip_tasks :: (
     ti = (ti + usize(1));
   });
   _fill_assumes(&mut reports, &task_ids);
+  _cap_on_unproven_lemmas(&mut reports);
+  (si : usize) = usize(0);
+  while(si < strip_reports.len(), {
+    match(
+      tasks.get_cloned(strip_tasks(si)),
+      .Some(st) => {
+        strip_proved_ensures_asserts(&st.func_val, _proved_ensures(&reports(strip_reports(si)).obligations));
+        ()
+      },
+      .None => ()
+    );
+    si = (si + usize(1));
+  });
   reports
+});
+/// A lemma has no run-time fallback: it never runs, so when its proof does
+/// not hold no assert stays behind it (plans/backlog/SPEC_AND_PROOF.md §4.3).
+/// A proved obligation whose path carries the `ensures` of a lemma this run
+/// did not prove (`VerifyFnObligation.uses`) is therefore capped at
+/// `Unproven`, and its function's `ok` at `unproven`: in `verify+` its
+/// run-time assert stays, and in `verify` the run fails. A lemma capped this
+/// way caps its own citers in turn, to a fixpoint. An `assumed()` lemma (an
+/// axiom) is trusted and caps nothing. By syntactic reachability, as
+/// `assumes` is: an obligation whose path holds the fact without its proof
+/// needing it is capped too.
+_cap_on_unproven_lemmas :: (fn(reports : &mut ArrayList(VerifyFnReport)) -> unit)({
+  index_of := HashMap(String, usize).new();
+  (ri : usize) = usize(0);
+  while(ri < reports.len(), {
+    _ := index_of.insert(reports(ri).func_id.clone(), ri);
+    ri = (ri + usize(1));
+  });
+  (changed : bool) = true;
+  while(changed, {
+    changed = false;
+    (rj : usize) = usize(0);
+    while(rj < reports.len(), {
+      rp_j := reports.get_cloned(rj).unwrap();
+      (capped : bool) = false;
+      obligations := ArrayList(VerifyFnObligation).new();
+      (oi : usize) = usize(0);
+      while(oi < rp_j.obligations.len(), {
+        mut(obl) := rp_j.obligations.get_cloned(oi).unwrap();
+        proved := match(&obl.verdict, .Proved(_) => true, _ => false);
+        lemma_id := if(proved, _unproven_lemma_on_path(&obl.uses, rj, reports, &index_of), Option(String).None);
+        match(
+          lemma_id,
+          .Some(lid) => {
+            obl.verdict = VerifyVerdict.Unproven(`rests on the lemma ${lid}, which is not proved: a lemma never runs, so no assert stands behind it`);
+            capped = true;
+          },
+          .None => ()
+        );
+        obligations.push(obl);
+        oi = (oi + usize(1));
+      });
+      if(capped, {
+        reports(rj).obligations = obligations;
+        if(rp_j.outcome == "ok", {
+          reports(rj).outcome = String.from("unproven");
+        });
+        changed = true;
+      });
+      rj = (rj + usize(1));
+    });
+  });
+  ()
+});
+/// The report id of a lemma among `uses` (callee FuncVal ids) that this run
+/// verified and did not prove, other than report `self_index` itself.
+_unproven_lemma_on_path :: (
+  fn(uses : &ArrayList(String), self_index : usize, reports : &ArrayList(VerifyFnReport), index_of : &HashMap(String, usize)) -> Option(String)
+)({
+  (ui : usize) = usize(0);
+  while(ui < uses.len(), {
+    u := uses.get_cloned(ui).unwrap();
+    if(is_lemma_fn(&u), {
+      base := match(specialized_base_of(u.clone()), .Some(b) => b, .None => u.clone());
+      target := match(index_of.get_cloned(&u), .Some(k) => Option(usize).Some(k), .None => index_of.get_cloned(&base));
+      match(
+        target,
+        .Some(k) => {
+          lemma_rp := reports.get_cloned(k).unwrap();
+          if((k != self_index) && (lemma_rp.outcome != "ok") && (lemma_rp.outcome != "assumed"), {
+            return(Option(String).Some(lemma_rp.fn_id.clone()));
+          });
+        },
+        .None => ()
+      );
+    });
+    ui = (ui + usize(1));
+  });
+  Option(String).None
 });
 /// One obligation through the pipeline. A pre-resolved (constant-folded)
 /// one skips the solver: the verdict came from folding, which is a proof.

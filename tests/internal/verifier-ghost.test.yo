@@ -376,9 +376,56 @@ test("a logic function that returns unit is E0930 — a claim is a lemma", {
   assert(msg.contains(String.from("E0930")) && msg.contains(String.from("a claim is a 'lemma'")), `a unit logic function, got: ${msg}`);
 });
 
-test("a lemma that returns a value is E0930 — its claim is its ensures", {
+test("a lemma that returns an unlabelled value is E0930 — its ensures names the value", {
   msg := _load_error(String.from("./tests/spec/fixtures/negative/lemma-returns-value.yo"), io);
-  assert(msg.contains(String.from("E0930")) && msg.contains(String.from("a lemma returns 'unit'")), `a lemma with a value, got: ${msg}`);
+  assert(msg.contains(String.from("E0930")) && msg.contains(String.from("a labelled ghost value")), `a lemma with an unlabelled value, got: ${msg}`);
+});
+
+test("a lemma returns a labelled ghost value, and a use learns its ensures about it (p20)", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _load_reports(String.from("./tests/spec/fixtures/valid/lemma-witness.yo"), io, true);
+  assert(reports.len() == usize(2), `the lemma and its use, got: [${_reports_dump(&reports)}]`);
+  assert(_first(&reports).fn_id.starts_with("lemma@"), `the lemma reports as lemma@, got: [${_reports_dump(&reports)}]`);
+  (mut(i) : usize) = usize(0);
+  while(i < reports.len(), {
+    assert(reports.get_cloned(i).unwrap().outcome == "ok", `every task proves, got: [${_reports_dump(&reports)}]`);
+    i = (i + usize(1));
+  });
+});
+
+test("verify+: a proof that rests on an unproven lemma is capped at unproven (p24)", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _load_reports(String.from("./tests/spec/fixtures/negative/verifyplus-unproven-lemma-caps.yo"), io, true);
+  (mut(lemma_unproven) : bool) = false;
+  (mut(caller_capped) : bool) = false;
+  (mut(i) : usize) = usize(0);
+  while(i < reports.len(), {
+    rp := reports.get_cloned(i).unwrap();
+    if(rp.fn_id.starts_with("lemma@") && (rp.outcome == "unproven"), {
+      lemma_unproven = true;
+    });
+    if(rp.fn_id.starts_with("fn@"), {
+      assert(rp.outcome == "unproven", `the caller is capped at unproven, got: [${_reports_dump(&reports)}]`);
+      (mut(j) : usize) = usize(0);
+      while(j < rp.obligations.len(), {
+        match(
+          &rp.obligations(j).verdict,
+          .Unproven(reason) => if(reason.contains(String.from("rests on the lemma lemma@")), {
+            caller_capped = true;
+          }),
+          _ => ()
+        );
+        j = (j + usize(1));
+      });
+    });
+    i = (i + usize(1));
+  });
+  assert(lemma_unproven, `count_is_n needs induction and stays unproven, got: [${_reports_dump(&reports)}]`);
+  assert(caller_capped, `the caller's ensures names the lemma it rests on, got: [${_reports_dump(&reports)}]`);
 });
 
 test("ghost_fn outside std is E0933, naming the form by its shape", {
