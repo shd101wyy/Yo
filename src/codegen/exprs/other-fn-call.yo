@@ -3,7 +3,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { HashSet } :: import("std/collections/hash-set");
 { AstExpr, ExprId, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_is_address_of_call, ast_expr_token, ast_expr_text, ast_expr_to_string, ast_expr_id, make_err_expr, BF_DOT, BK_BORROW_MUT, ast_rewritten_node } :: import("../../expr.yo");
-{ lookup_method_callee_value, ExprInfo, new_expr_info, expr_info_effect_analysis, scope_variables, scope_release_note_hard, lookup_macro_expansion, expr_info_converted_runtime_type, expr_info_capture_type, expr_info_is_anonymous_function_definition, is_dyn_clone_into_witness, is_reference_self_place } :: import("../../expr-info.yo");
+{ lookup_method_callee_value, ExprInfo, new_expr_info, scope_variables, scope_release_note_hard, lookup_macro_expansion, expr_info_converted_runtime_type, expr_info_capture_type, expr_info_is_anonymous_function_definition, is_dyn_clone_into_witness, is_reference_self_place } :: import("../../expr-info.yo");
 { EvalValue, is_func_val, is_unknown_val, is_struct_val, is_enum_val } :: import("../../value.yo");
 { get_type_trait_methods_by_name, type_id_or_empty } :: import("../../evaluator/values/type-trait-methods.yo");
 { get_func_type, is_control_fn, is_effect_record_member, is_io_async_sm_closure, get_closure_capture_info } :: import("../../function-value.yo");
@@ -1701,8 +1701,8 @@ _generate_runtime_enum_construct :: (
 _func_val_id :: (fn(v : &EvalValue) -> String)(match(v, Rc(.FuncVal(__fvd2, _)) => __fvd2.*.*.func_id.clone(), _ => String.new()));
 /// Whether a call to this callee might trigger an effect escape (it directly is
 /// a control/effect-record fn, its resolved type is `ctl(...)`, it has a
-/// fn-typed / ctl-bound param a handler may be threaded through, its body has
-/// effects, or it is a DIRECT call through an atom
+/// fn-typed / ctl-bound param a handler may be threaded through, or it is a
+/// DIRECT call through an atom
 /// whose type is a function type). That atom fallback
 /// (`is_function_type(function_type) && callee_is_atom`) is
 /// LOAD-BEARING: every such call is bracketed
@@ -1712,15 +1712,10 @@ _func_val_id :: (fn(v : &EvalValue) -> String)(match(v, Rc(.FuncVal(__fvd2, _)) 
 /// throws (`unwind(<literal>)` has no call and really unwinds). The evaluator's
 /// def-time trial-eval swallow-and-continue behavior depends on reproducing
 /// this exactly (issues/fixed/yo-self-stage2-dyn-closure-divergence.md).
-_call_may_unwind :: (fn(func_ei_value : &Option(EvalValue), function_type : &TypeValue, param_types : &ArrayList(TypeValue), callee_is_atom : bool, context : &FunctionGenerationContext) -> bool)({
+_call_may_unwind :: (fn(func_ei_value : &Option(EvalValue), function_type : &TypeValue, param_types : &ArrayList(TypeValue), callee_is_atom : bool) -> bool)({
   fid_is_control := match(func_ei_value, .Some(v) => if(is_func_val(&v.*), is_control_fn(_func_val_id(&v.*)), false), .None => false);
   fid_is_effect_member := match(func_ei_value, .Some(v) => if(is_func_val(&v.*), is_effect_record_member(_func_val_id(&v.*)), false), .None => false);
   ft_is_control := match(function_type, Rc(.Func({ meta : __fm2 })) => __fm2.*.*.is_control, _ => false);
-  body_has_effects := match(
-    func_ei_value,
-    .Some(v) => match(v, Rc(.FuncVal(__fvd3, _)) => match(context.base.get_expr_info(&__fvd3.*.*.body), .Some(bei) => match(expr_info_effect_analysis(&bei), .Some(ea) => ea.has_effects, .None => false), .None => false), _ => false),
-    .None => false
-  );
   (mut(param_fn_or_ctl) : bool) = false;
   npt := param_types.len();
   (mut(pi) : usize) = usize(0);
@@ -1734,7 +1729,7 @@ _call_may_unwind :: (fn(func_ei_value : &Option(EvalValue), function_type : &Typ
     );
     pi = (pi + usize(1));
   });
-  fid_is_control || fid_is_effect_member || ft_is_control || body_has_effects || param_fn_or_ctl
+  fid_is_control || fid_is_effect_member || ft_is_control || param_fn_or_ctl
   || (is_function_type(function_type) && callee_is_atom)
 });
 /// Whether the call site is the handler-installation point (where the unwound
@@ -2330,7 +2325,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
             // issues/retired/yo-self-stage2-unwind-check-coverage.md).
             // Method dispatch: the callee is a property access, not an atom,
             // so the atom fallback in _call_may_unwind is false here.
-            cm_may_unwind := _call_may_unwind(&method_fv, &cm_mft, &cm_ptypes.*.items, false, context);
+            cm_may_unwind := _call_may_unwind(&method_fv, &cm_mft, &cm_ptypes.*.items, false);
             // The installation test reads its env whole. A type-qualified call
             // (`Q.make(k, raise)`) records no method callee, so the scope
             // release keeps the env of the DOT callee (its FuncVal installs),
@@ -2483,7 +2478,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
             rm_call.push_str("(");
             rm_call.push_string(_join_args(&rm_args));
             rm_call.push_str(")");
-            rm_may_unwind := _call_may_unwind(Option(EvalValue).Some(Rc.clone(rmv)), &rm_mft, &rm_ptypes.*.items, false, context);
+            rm_may_unwind := _call_may_unwind(Option(EvalValue).Some(Rc.clone(rmv)), &rm_mft, &rm_ptypes.*.items, false);
             rm_install_ei := new_expr_info(&ei.env(), &rm_mft);
             rm_install_ei.set_value(Option(EvalValue).Some(rmv));
             rm_is_install := _call_is_handler_installation(ast_expr_id(expr), &rm_install_ei, &rm_mft, &rm_ptypes.*.items, &rm_runtime, context, Option(String).None);
@@ -3133,7 +3128,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
   // `emit_effect_unwind_check` is emitted after it: at the install frame the
   // unwound value is extracted + returned; elsewhere the escape propagates.
   ou_callee_atom := match(expr, Rc(.FnCall(_, __ouf, _, _, _)) => ast_expr_is_atom(&__ouf.*), _ => false);
-  ou_may_unwind := _call_may_unwind(&func_ei.value(), &function_type, &param_types.*.items, ou_callee_atom, context);
+  ou_may_unwind := _call_may_unwind(&func_ei.value(), &function_type, &param_types.*.items, ou_callee_atom);
   ou_callee_name := match(
     expr,
     Rc(.FnCall(_, __ouf2, _, _, _)) => if(ast_expr_is_atom(&__ouf2.*), Option(String).Some(ast_expr_text(&__ouf2.*).*.clone()), Option(String).None),
@@ -3162,7 +3157,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
           // to the statement-level FTT comment instead — honest hollow
           // markers, valid C. io.async SM closures are exempt (they are
           // called through the FSM resume path, not here).
-          if(should_skip_function_codegen(fid.clone(), c_func_name.clone(), &fv, &context.base) && !is_io_async_sm_closure(fid.clone()), {
+          if(should_skip_function_codegen(fid.clone(), c_func_name.clone(), &fv) && !is_io_async_sm_closure(fid.clone()), {
             return(Option(String).Some(`// Failed to transpile ${ast_expr_to_string(expr)}`));
           });
           casted := _per_arg_cast(args_list.clone(), &param_types.*.items, &abi_is_ptr, context);
