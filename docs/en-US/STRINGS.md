@@ -6,7 +6,7 @@ ordinary code and at compile time:
 
 | type | `len()` | slicing | element access |
 | --- | --- | --- | --- |
-| `String` (`std/string`) | bytes, O(1) | `substring(a, b)` — bytes | `byte_at(i)` → `u8`, `get_byte(i)` → `Option(u8)`, `at(i)` → `Option(rune)` |
+| `String` (`std/string`) | bytes, O(1) | `&s(a..b)` — a `&str` borrowed from `s`; `substring(a, b)` — an owned copy | `byte_at(i)` → `u8`, `get_byte(i)` → `Option(u8)`, `at(i)` → `Option(rune)` |
 | `&str` (prelude; string literals are `&(str, static)`) | bytes | `&s(a..b)` — a `&str` over the same bytes | `bytes(i)` → `u8` (aborts out of range) |
 | `StringBuilder` (`std/string`) | bytes | — | — |
 | `comptime_str` (compile time) | bytes | `slice(a, b)` / `s(a..b)` — bytes | `s(i)` → 1-rune `comptime_str` |
@@ -32,13 +32,13 @@ s.find(String.from("中")); // .Some(usize(3)) — a byte offset,
 //   feed it straight back into substring
 ```
 
-`find`, `rfind`, the `s(a..b)` / `s(a..=b)` range sugar, and the
+`find`, `rfind`, a range `s(a..b)` / `s(a..=b)`, and the
 optional positional arguments of `contains` / `starts_with` / `ends_with` all
 speak the same unit. So do the `Pattern` trait's methods.
 
 ## Boundary policy
 
-Stated once, on `substring`, and it applies to the `s(a..b)` sugar too:
+Stated once, on `substring`, and it applies to a range `s(a..b)` too:
 
 - **Out-of-range CLAMPS.** An endpoint past `len()` is pulled back to `len()`,
   and `start >= end` yields the empty string. This clamp is intended, tested
@@ -130,8 +130,9 @@ into the UTF-8 buffer, no boundary requirement — and panics past the end.
 
 `s(i)` reads the same byte: `String` implements `Index(usize)` with
 `Output : u8` and no `IndexMut`. `s(i) = b` is a compile error: a byte write
-could leave invalid UTF-8 behind. The
-range sugar `s(a..b)` builds a new string.
+could leave invalid UTF-8 behind. A
+range `s(a..b)` is the `str` place over those bytes, not a copy
+([`String` as a `str`](#string-as-a-str)).
 
 ```yo
 { String } :: import("std/string");
@@ -139,7 +140,7 @@ range sugar `s(a..b)` builds a new string.
 s := String.from("aé中");
 s.byte_at(usize(0)); // u8(97)
 s.get_byte(usize(9)); // .None — past the end
-s(usize(1) .. usize(3)); // "é" — a new String
+s.substring(usize(1), usize(3)); // "é" — a new String
 ```
 
 ## `str` and `&str`
@@ -201,6 +202,48 @@ export(main);
 
 Comparing a `&str` with a `String` or a `str` (`name == "lit"`,
 `"lit" == name`) works in both directions.
+
+## `String` as a `str`
+
+A `String` lends its bytes as a `&str` without copying them: `s.as_str()`,
+`&s.*` (`String` implements `Deref` with `Target : str`) and a range
+`&s(a..b)` / `&s(a..=b)`. `s.*.m()` calls a `str` method on the bytes. A range
+follows the boundary policy above: an end past `len()` clamps, and an endpoint
+inside a rune panics.
+
+The view borrows the string. While it is live the string is frozen: a write
+such as `push_str`, a move or a `drop` is E0911. A function returns it as a
+`&str` borrowed from its `&String` parameter. It is never `&(str, static)`: a
+field, a result, a typed local or a collection element of that type rejects it
+(E0923). To keep the text after the string is gone, copy it out with
+`s.substring(a, b)` or `String.from(v)`.
+
+```yo
+{ String } :: import("std/string");
+
+head :: (fn(s : &String, n : usize) -> &str)(&s(usize(0) .. n));
+count :: (fn(v : &str) -> usize)(v.len());
+
+main :: (fn() -> unit)({
+  s := String.from("hello world");
+  owned := s.substring(usize(6), usize(11)); // "world", an independent String
+  _ := (count(s.as_str()), count(&s.*), s.*.len(), head(&s, usize(5)) == "hello", owned.len());
+});
+export(main);
+```
+
+```yo expect=E0923
+{ String } :: import("std/string");
+
+Named :: struct(name : &(str, static));
+
+main :: (fn() -> unit)({
+  s := String.from("hello");
+  n := Named(name : s.as_str()); // the view borrows `s`: not static
+  _ := n.name.len();
+});
+export(main);
+```
 
 ## Copies, clones and the byte list
 

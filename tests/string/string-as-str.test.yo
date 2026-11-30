@@ -1,0 +1,122 @@
+// `String`'s `str` view (S3b-`str` PR E, VERDICTS-74): `s.as_str()`, `&s.*`
+// (`impl(String, Deref(Target : str))`) and a range `&s(a .. b)` lend the
+// string's own bytes as a `&str`. Each borrows the string: the view freezes
+// it while live, never outlives it, and is never `static`. The suite runs
+// under AddressSanitizer, so a view that read freed bytes would fail here.
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+_sas_count :: (fn(s : &str) -> usize)(s.len());
+_sas_head :: (fn(s : &String, n : usize) -> &str)(&s(usize(0) .. n));
+_sas_whole :: (fn(s : &String) -> &str)(s.as_str());
+test("as_str and &s.* lend the string's bytes as a &str", {
+  s := String.from("héllo");
+  v := s.as_str();
+  assert((v.len() == usize(6)) && (v == "héllo"), "as_str is the whole string");
+  w := &s.*;
+  assert(w == "héllo", "&s.* is the same view");
+  assert(s.*.len() == usize(6), "a str method through .*");
+  assert(_sas_count(s.as_str()) == usize(6), "as_str into a &str parameter");
+  assert(_sas_count(&s.*) == usize(6), "&s.* into a &str parameter");
+  assert(_sas_whole(&s) == "héllo", "as_str returned through a &String parameter");
+  e := String.new();
+  assert((e.as_str().len() == usize(0)) && (e.as_str() == ""), "an empty string has no buffer and an empty view");
+});
+test("a String range is a &str place borrowed from the string", {
+  s := String.from("aé中𝄞");
+  r := &s(usize(0) .. usize(3));
+  assert(r == "aé", "a range bound as a &str");
+  assert(_sas_head(&s, usize(3)) == "aé", "a range returned through a &String parameter");
+  assert(_sas_count(&s(usize(3) .. usize(6))) == usize(3), "a range into a &str parameter");
+  copy := String.from(&s(usize(3) .. usize(6)));
+  assert(copy == String.from("中"), "String.from copies a range out");
+  assert(s.substring(usize(3), usize(6)) == copy, "substring is the owned copy");
+});
+test("a view reads the string's current bytes after a write ends its borrow", {
+  mut(s) := String.from("abc");
+  assert(s.as_str() == "abc", "before");
+  s.push_str("def");
+  assert(s.as_str() == "abcdef", "after a reallocation");
+  mut(xs) := ArrayList(String).new();
+  xs.push(String.from("first"));
+  assert(xs(usize(0)).as_str() == "first", "a view of a String in a list");
+});
+// The view is not static: no `&(str, static)` slot takes it (VERDICTS-74
+// rule 2, E0923), and the string is frozen while the view lives (E0911).
+comptime_expect_error(
+  _sas_as_str_returned_static :: (fn(s : &String) -> &(str, static))(s.as_str()),
+  "declared over the empty origin `static`"
+);
+_SasHolder :: struct(name : &(str, static));
+comptime_expect_error(
+  _sas_as_str_into_static_field :: (fn() -> unit)({
+    s := String.from("abc");
+    _h := _SasHolder(name : s.as_str());
+  }),
+  "declared over the empty origin `static`"
+);
+_sas_keep :: (fn(p : &(str, static)) -> _SasHolder)(_SasHolder(name : p));
+comptime_expect_error(
+  _sas_deref_into_static_param :: (fn() -> unit)({
+    s := String.from("abc");
+    _h := _sas_keep(&s.*);
+  }),
+  "declared over the empty origin `static`"
+);
+comptime_expect_error(
+  _sas_range_into_static_param :: (fn() -> unit)({
+    s := String.from("abc");
+    _h := _sas_keep(&s(usize(0) .. usize(2)));
+  }),
+  "declared over the empty origin `static`"
+);
+comptime_expect_error(
+  _sas_deref_typed_static_local :: (fn() -> unit)({
+    s := String.from("abc");
+    (l : &(str, static)) = &s.*;
+    _n := l.len();
+  }),
+  "declared over the empty origin `static`"
+);
+comptime_expect_error(
+  _sas_range_typed_static_local :: (fn() -> unit)({
+    s := String.from("abc");
+    (l : &(str, static)) = &s(usize(0) .. usize(2));
+    _n := l.len();
+  }),
+  "declared over the empty origin `static`"
+);
+comptime_expect_error(
+  _sas_as_str_into_static_list :: (fn() -> unit)({
+    s := String.from("abc");
+    mut(xs) := ArrayList(&(str, static)).new();
+    v := s.as_str();
+    xs.push(v);
+  }),
+  "declared over the empty origin `static`"
+);
+comptime_expect_error(
+  _sas_drop_while_viewed :: (fn() -> unit)({
+    s := String.from("abc");
+    v := s.as_str();
+    drop(s);
+    _n := v.len();
+  }),
+  "is still live"
+);
+comptime_expect_error(
+  _sas_write_while_viewed :: (fn() -> unit)({
+    mut(s) := String.from("abc");
+    v := &s.*;
+    s.push_str("def");
+    _n := v.len();
+  }),
+  "is still live"
+);
+comptime_expect_error(
+  _sas_range_of_a_local_returned :: (fn() -> &str)({
+    s := String.from("abc");
+    &s(usize(0) .. usize(2))
+  }),
+  "is a local"
+);
