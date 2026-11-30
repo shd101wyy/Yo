@@ -12892,9 +12892,8 @@ deref_chain_depth :: (fn(e : &AstExpr) -> usize)(
   )
 );
 /// One holder of a `&mut` re-borrow chain (`reference_reborrow_chain`): the
-/// binding, how many links below the chain's start it is, and whether the
-/// chain ends at it (no link leaves it).
-ReborrowLink :: struct(holder : Variable, depth : usize, is_end : bool);
+/// binding, and how many links below the chain's start it is.
+ReborrowLink :: struct(holder : Variable, depth : usize);
 derive(ReborrowLink, Clone);
 /// The `&mut` re-borrow chain a binding starts (A28 at any depth,
 /// plans/backlog/BORROW_CHECKER_COMPLETENESS.md §7 P3). A link is a local
@@ -12911,12 +12910,10 @@ derive(ReborrowLink, Clone);
 reference_reborrow_chain :: (fn(start : &Variable, max_links : usize, env : &Environment) -> ArrayList(ReborrowLink))({
   holders := ArrayList(Variable).new();
   depths := ArrayList(usize).new();
-  ends := ArrayList(bool).new();
   holders.push(start.clone());
   depths.push(usize(0));
   (i : usize) = usize(0);
   while(i < holders.len(), {
-    (linked : bool) = false;
     match(
       holders.get_cloned(i),
       .Some(cur) => {
@@ -12931,7 +12928,6 @@ reference_reborrow_chain :: (fn(start : &Variable, max_links : usize, env : &Env
               match(
                 get_variables_from_env(env, pl.root_name.clone()).last_cloned(),
                 .Some(nv) => if(variable_is_reference_binding(&nv) && (nv.*.name != cur.*.name), {
-                  linked = true;
                   (seen : bool) = false;
                   (si : usize) = usize(0);
                   while(si < holders.len(), {
@@ -12954,7 +12950,6 @@ reference_reborrow_chain :: (fn(start : &Variable, max_links : usize, env : &Env
       },
       .None => ()
     );
-    ends.push(!linked);
     i = (i + usize(1));
   });
   out := ArrayList(ReborrowLink).new();
@@ -12962,7 +12957,7 @@ reference_reborrow_chain :: (fn(start : &Variable, max_links : usize, env : &Env
   while(oi < holders.len(), {
     match(
       holders.get_cloned(oi),
-      .Some(oh) => out.push(ReborrowLink(holder : oh, depth : match(depths.get_cloned(oi), .Some(x) => x, .None => usize(0)), is_end : match(ends.get_cloned(oi), .Some(x) => x, .None => true))),
+      .Some(oh) => out.push(ReborrowLink(holder : oh, depth : match(depths.get_cloned(oi), .Some(x) => x, .None => usize(0)))),
       .None => ()
     );
     oi = (oi + usize(1));
