@@ -165,7 +165,7 @@ Needs the v0.2.81 seed.
   (V0282-VERDICTS Q-A2): `str`'s `slice_copy` pair becomes the `&str` range projection; the `&str` read rule and
   the Q-B operator arm stay under open issues (VBD_V0279_RETIREMENTS_AND_CLAIM R9).
 - The pieces that waited for the v0.2.81 seed: the derive `Deref` arms (VERDICTS-73 §4) and comptime-proj B.
-- The last seed-gated renames (`std/fmt/to_string.yo` → `to-string.yo` landed; the renames row 14 deferred for the drop
+- The last seed-gated renames (`std/fmt/to_string.yo` → `display.yo` landed; the renames row 14 deferred for the drop
   work remain).
 - IO-1c.
 
