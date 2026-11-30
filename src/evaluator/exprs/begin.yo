@@ -710,6 +710,9 @@ _attach_if_cleanup_needs_drop :: (fn(expr : &AstExpr, cleanup_point : &Token, va
       // against a body token (AGENTS.md: never compare the two spellings).
       init_ok := (latest.*.is_parameter() || _m3_token_is_at_or_before(init_tok, cleanup_point));
       before_move := match(consumed, .Some(ct) => _m3_token_is_before(cleanup_point, &ct.*), .None => true);
+      if(debug_knob(`YO_DEBUG_TRYDBG`).is_some(), {
+        eprintln(`[trydbg] attach id=${ast_expr_id(expr).to_string()} var=${variable.*.*.name} init_ok=${init_ok.to_string()} before_move=${before_move.to_string()} init=${init_tok.*.*.character.to_string()} cp=${cleanup_point.*.*.character.to_string()}`);
+      });
       if(init_ok && before_move, {
         existing := match(expr_info_early_return_only_deferred_drop_expressions(&ei), .Some(l) => l, .None => ArrayList(AstExpr).new());
         (found : bool) = false;
@@ -751,6 +754,9 @@ _m3_attach_to_returns :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : 
     expr,
     Rc(.FnCall(_, func, Rc(args), _, _)) => {
       if(ast_expr_is_fn_call_of(expr, BK_RETURN, Option(usize).None) || ast_expr_is_fn_call_of(expr, BF_UNWIND, Option(usize).None), {
+        if(debug_knob(`YO_DEBUG_TRYDBG`).is_some(), {
+          eprintln(`[trydbg] m3 return id=${ast_expr_id(expr).to_string()} ch=${ast_expr_token(expr).*.character.to_string()} var=${variable.*.*.name} moved=${variable_moved_at_cleanup_point(variable, _m3_last_comparable_token_in_expr(expr, ast_expr_token(expr)), true).to_string()}`);
+        });
         // `consumed_at_token` is the variable's LAST move. A move the flow log
         // undid — made earlier inside the arm this return sits in, e.g. by the
         // return's own `sink(b)` — already released the value on this path,
