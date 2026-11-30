@@ -40,7 +40,7 @@ yo build                   # a project: build.yo + yo.toml (yo init creates both
 ```yo
 { assert } :: import("std/assert");
 
-grade :: (fn(s : i32) -> str)(
+grade :: (fn(s : i32) -> &(str, static))(
   cond(
     (s >= i32(90)) => "A",
     (s >= i32(60)) => "B",
@@ -324,7 +324,8 @@ export(main);
 
 - A match takes its scrutinee like a parameter: an owned non-`Copy` value is
   consumed, `match(&x, ...)` borrows, `match(&mut x, ...)` binds writable
-  places (`v.* = ...`), a reference scrutinee binds references.
+  places (`v.* = ...`), a reference scrutinee binds references. Through a `&`
+  scrutinee a `&mut` payload binds as `&`: a write through it is E0908.
 - Forms: literals, `_`, bindings, nested variants, or-patterns `(a | b)`,
   ranges `(0 .. 10)` / `(0 ..= 9)`, guards `(p && (cond))`, `(whole := p)`,
   tuples, struct patterns, `Rc(p)`, `Box(p)`.
@@ -378,8 +379,10 @@ export(main);
 
 ## Strings, Option, Result, errors
 
-- `"..."` is a reference to static UTF-8 bytes: a parameter takes
-  `s : &str`; a function returning a literal is typed `-> str`. A backtick
+- `"..."` is a reference to static UTF-8 bytes, `&(str, static)`: a
+  parameter takes `s : &str`; a function, field or element that keeps a
+  literal is typed `&(str, static)` (a bare `str` there is E0619);
+  `&s(a .. b)` is a `&str` over a byte range of `s`. A backtick
   literal is an owned `String` with `${expr}` interpolation (`Display`);
   `${x:>8}`, `${n:#06x}`, `${f:.2}` take a Rust format spec — checked at
   compile time against `[[fill]align][+][#][0][width][.precision][kind]`

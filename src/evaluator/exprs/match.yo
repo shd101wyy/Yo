@@ -61,7 +61,7 @@ pragma(Pragma.AllowUnsafe);
 { expr_info_set_origin, OriginRootPlace } :: import("../../expr-info.yo");
 { Environment, Variable, pop_env_frame, snapshot_env, env_adopt, variable_set_is_ref, variable_set_is_imm_borrow, variable_set_is_borrow_match_binding, variable_set_reference_mut } :: import("../../env.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
-{ add_variable_to_env, get_variables_from_env, find_variable_in_env, variable_set_inout_borrow_root_id, mark_macro_pattern_binding } :: import("../../env.yo");
+{ add_variable_to_env, get_variables_from_env, find_variable_in_env, variable_set_inout_borrow_root_id, mark_macro_pattern_binding, mark_shared_reborrow_binding } :: import("../../env.yo");
 { EvalContext, ExpectedTypeCtx, fn_ctx_returns_comptime, call_is_index_place } :: import("../context.yo");
 {
   EvalValue,
@@ -1639,16 +1639,24 @@ evaluate_match :: (
       // flag).
       // A `mut` match's place binding of a reference payload stays the
       // payload slot itself (re-pointing it is decision 25's).
-      // A legacy value `str` payload (`.Some(s)` over an `Option(str)`, a
-      // `&(str, static)`, decision 49, VERDICTS-62 decision 1) is the static
-      // view it is: a by-value binding that copies the reference, as
-      // `s := "abc"` and a `s : str` parameter do. It borrows nothing, so it
+      // A `&(str, static)` payload (`.Some(s)` over an
+      // `Option(&(str, static))`, decision 49) is the static view it is: a
+      // by-value binding that copies the reference, as `s := "abc"` and a
+      // `s : &(str, static)` parameter do. It borrows nothing, so it
       // is neither a reference binding to an unsized place nor a pointer into
       // the scrutinee.
       p_view := (!b_ct_known && !mut_places && is_static_view_slot(&b.ty));
+      // Through a `&` scrutinee (`ref_binds`: `match(&x, …)`, a `&T`
+      // parameter or a `&` reference binding matched bare) a `&mut` payload
+      // is reached through a shared borrow, so it binds as the `&` reborrow
+      // `&r.*`, as a `&mut` field read through a `&` path does
+      // (REFERENCES_AND_ORIGINS.md O3, "Reborrows"): a write through it, or
+      // a store of it in a `&mut` slot, would be a second exclusive loan of
+      // its referent
+      // (issues/fixed/2026-11-13-a-mut-payload-bound-through-a-shared-scrutinee-is-writable.md).
       (ref_payload : Option(bool)) = cond(
         (b_ct_known || (mut_places || p_view)) => Option(bool).None,
-        true => match(&b.ty, Rc(.Reference(_, rp_mut, _)) => Option(bool).Some(rp_mut.*), _ => Option(bool).None)
+        true => match(&b.ty, Rc(.Reference(_, rp_mut, _)) => Option(bool).Some(rp_mut.* && !ref_binds), _ => Option(bool).None)
       );
       bind_ty := match(&ref_payload, .Some(_) => t_slot_pointee(&b.ty), .None => Rc.clone(b.ty));
       _added := add_variable_to_env(
@@ -1674,6 +1682,9 @@ evaluate_match :: (
             // is E0908).
             rp_var.*.*.set_is_reassignable(rp_is_mut);
             note_ref_payload_source(rp_var.*.*.id(), &scrutinee_expr);
+            if(!rp_is_mut && match(&b.ty, Rc(.Reference(_, rs_mut, _)) => rs_mut.*, _ => false), {
+              mark_shared_reborrow_binding(rp_var.*.*.id());
+            });
           },
           .None => ()
         ),

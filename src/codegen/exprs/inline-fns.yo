@@ -75,7 +75,7 @@ _a :: (fn(args : &ArrayList(String), i : usize) -> String)(
   match(args.get_cloned(i), .Some(s) => s, .None => String.from(""))
 );
 /// `((a) <op> (b))`.
-_binop :: (fn(args : &ArrayList(String), op : str) -> String)({
+_binop :: (fn(args : &ArrayList(String), op : &(str, static)) -> String)({
   // DEGRADED render when an operand failed to transpile (empty or an FTT
   // comment — its ExprInfo was dropped by an eval throw inside a discarded
   // definition, e.g. a dyn'd closure body over an unresolved capture).
@@ -96,7 +96,7 @@ _binop :: (fn(args : &ArrayList(String), op : str) -> String)({
   out
 });
 /// `<fn>((a), (b))` — a two-argument C call, with `_binop`'s degraded render.
-_callop2 :: (fn(args : &ArrayList(String), fname : str) -> String)({
+_callop2 :: (fn(args : &ArrayList(String), fname : &(str, static)) -> String)({
   lhs := _a(args, usize(0));
   rhs := _a(args, usize(1));
   if((lhs.len() == usize(0)) || (rhs.len() == usize(0)) || lhs.starts_with("// Failed to transpile") || rhs.starts_with("// Failed to transpile"), {
@@ -117,7 +117,7 @@ _callop2 :: (fn(args : &ArrayList(String), fname : str) -> String)({
 /// MIN/-1 (both C UB, both SIGFPE on x86); unsigned guards divisor-zero.
 /// The MIN constant is spelled per width — `(-2147483647 - 1)`-style, never
 /// `1 << 63` — and isize follows the target (32-bit on wasm32).
-_div_checked_expr :: (fn(args : &ArrayList(String), expr : &AstExpr, context : &FunctionGenerationContext, op : str) -> String)({
+_div_checked_expr :: (fn(args : &ArrayList(String), expr : &AstExpr, context : &FunctionGenerationContext, op : &(str, static)) -> String)({
   ty := ei_ty(expr, context);
   a := _a(args, usize(0));
   b := _a(args, usize(1));
@@ -164,7 +164,7 @@ _div_checked_expr :: (fn(args : &ArrayList(String), expr : &AstExpr, context : &
 /// operands. The bare `(a + b)` this replaced was never narrowed, so under C's
 /// integer promotion `u8(250).wrapping_add(u8(10))` compared as 260
 /// (issues/fixed/wrapping-methods-shadowed-by-a-loop-based-duplicate.md).
-_wrap_binop :: (fn(args : &ArrayList(String), expr : &AstExpr, context : &mut FunctionGenerationContext, op : str) -> String)({
+_wrap_binop :: (fn(args : &ArrayList(String), expr : &AstExpr, context : &mut FunctionGenerationContext, op : &(str, static)) -> String)({
   raw := _binop(args, op);
   if(raw.starts_with("// Failed to transpile"), {
     return(raw);
@@ -176,7 +176,7 @@ _wrap_binop :: (fn(args : &ArrayList(String), expr : &AstExpr, context : &mut Fu
   ct := get_type_string(&ty, &mut context.base);
   `((${ct})((unsigned long long)(${_a(args, usize(0))}) ${op} (unsigned long long)(${_a(args, usize(1))})))`
 });
-_arith_checked_expr :: (fn(args : &ArrayList(String), expr : &AstExpr, context : &mut FunctionGenerationContext, op : str) -> String)({
+_arith_checked_expr :: (fn(args : &ArrayList(String), expr : &AstExpr, context : &mut FunctionGenerationContext, op : &(str, static)) -> String)({
   ty := ei_ty(expr, context);
   a := _a(args, usize(0));
   b := _a(args, usize(1));
@@ -267,7 +267,7 @@ _neg_checked_expr :: (fn(args : &ArrayList(String), expr : &AstExpr, context : &
 /// Safe mode Phase 3b (§6): a shift count >= the operand's bit width is C UB.
 /// The count is guarded per the type's width (target-aware for isize/usize);
 /// a bare-decimal count in range folds to the plain shift.
-_shift_checked_expr :: (fn(args : &ArrayList(String), expr : &AstExpr, context : &FunctionGenerationContext, op : str) -> String)({
+_shift_checked_expr :: (fn(args : &ArrayList(String), expr : &AstExpr, context : &FunctionGenerationContext, op : &(str, static)) -> String)({
   ty := ei_ty(expr, context);
   a := _a(args, usize(0));
   b := _a(args, usize(1));
@@ -369,7 +369,7 @@ _mod_op :: (fn(args : &ArrayList(String), expr : &AstExpr, context : &FunctionGe
   )
 });
 /// `(<op>(a))` — prefix unary.
-_unop :: (fn(args : &ArrayList(String), op : str) -> String)({
+_unop :: (fn(args : &ArrayList(String), op : &(str, static)) -> String)({
   out := String.from("(");
   out.push_str(op);
   out.push_str("(");
@@ -417,7 +417,7 @@ _unary_operand_c_type :: (fn(expr : &AstExpr, context : &mut FunctionGenerationC
 ///
 /// `!` does NOT come through here: its result is `bool`, which has no narrower
 /// representation to be promoted out of.
-_unop_narrowed :: (fn(args : &ArrayList(String), op : str, expr : &AstExpr, context : &mut FunctionGenerationContext) -> String)({
+_unop_narrowed :: (fn(args : &ArrayList(String), op : &(str, static), expr : &AstExpr, context : &mut FunctionGenerationContext) -> String)({
   inner := _a(args, usize(0));
   // Same degraded-render guard as `_binop`: `(~())` is invalid C and would
   // break the whole batch rather than this one expression.
@@ -435,7 +435,7 @@ _unop_narrowed :: (fn(args : &ArrayList(String), op : str, expr : &AstExpr, cont
   )
 });
 /// `(a <op> b)` — pointer-style binary (no inner parens).
-_ptr_binop :: (fn(args : &ArrayList(String), op : str) -> String)({
+_ptr_binop :: (fn(args : &ArrayList(String), op : &(str, static)) -> String)({
   out := String.from("(");
   out.push_string(_a(args, usize(0)));
   out.push_str(" ");

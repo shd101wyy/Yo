@@ -75,20 +75,8 @@ _first_future_effect :: (fn(ft : &TypeValue) -> Option(_FutureEffect))(
     _ => Option(_FutureEffect).None
   )
 );
-/// Resolve a function-type effect field from scope (caller evidence params, then
-/// SM capture variables).
+/// Resolve a function-type effect field from the SM capture variables.
 resolve_effect_field_from_scope :: (fn(field_label : &String, context : &FunctionGenerationContext) -> Option(String))({
-  match(
-    &context.current_evidence_params,
-    .Some(eps) => {
-      for(&eps, (_k, e_val) => {
-        if(e_val.field_label == field_label.*, {
-          return(Option(String).Some(e_val.c_param_name.clone()));
-        });
-      });
-    },
-    .None => ()
-  );
   match(
     &context.state_machine_variables,
     .Some(svs) => {
@@ -162,8 +150,7 @@ resolve_evidence_field_from_given_bindings :: (fn(field_label : &String, context
   Option(String).None
 });
 /// Inject struct-record effect fields (e.g. Exception.throw) into a Future's
-/// capture struct. Resolves each fn field from SM captures, caller evidence
-/// params, or `given` bindings.
+/// capture struct. Resolves each fn field from SM captures or `given` bindings.
 emit_effect_record_injection :: (fn(source_namespace_type : &TypeValue, future_type : &TypeValue, future_var : &String, indent : &String, context : &mut FunctionGenerationContext, expr : &AstExpr) -> unit)({
   field_labels := match(source_namespace_type, Rc(.Struct({ field_labels : fl })) => Rc.clone(fl), _ => no_labels());
   field_types := match(source_namespace_type, Rc(.Struct({ field_types : ft })) => Rc.clone(ft), _ => no_types());
@@ -189,21 +176,6 @@ emit_effect_record_injection :: (fn(source_namespace_type : &TypeValue, future_t
         },
         .None => ()
       );
-      // Caller evidence params (transitive forwarding).
-      if(member_code.is_none(), {
-        match(
-          &context.current_evidence_params,
-          .Some(eps) => {
-            for(&eps, (_k, e_val) => {
-              if(e_val.field_label == flbl, {
-                member_code = Option(String).Some(e_val.c_param_name.clone());
-                break;
-              });
-            });
-          },
-          .None => ()
-        );
-      });
       // `given` bindings in the call environment.
       if(member_code.is_none(), {
         member_code = resolve_evidence_field_from_given_bindings(flbl.clone(), context, expr);
@@ -337,7 +309,7 @@ io_vtable_lowering_code :: (fn(io_expr : &Option(AstExpr), indent : &String, con
 /// `io_code`'s table entry `entry` called on the future `fut_code`
 /// (`io_vtable_future_call`); `io_expr` is the `Io` expression whose type
 /// `io_vtable_lowering_code` accepted.
-io_vtable_entry_statement :: (fn(io_expr : &Option(AstExpr), io_code : &String, entry : str, fut_code : &String, context : &mut FunctionGenerationContext) -> String)({
+io_vtable_entry_statement :: (fn(io_expr : &Option(AstExpr), io_code : &String, entry : &(str, static), fut_code : &String, context : &mut FunctionGenerationContext) -> String)({
   io_ty := match(io_expr, .Some(e) => match(context.base.get_expr_info(e), .Some(ei) => Rc.clone(ei.ty()), .None => return(String.new())), .None => return(String.new()));
   `${io_vtable_future_call(io_code, &io_ty, entry, fut_code)};`
 });
