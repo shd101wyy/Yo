@@ -102,6 +102,13 @@ Hardening (branch `ci/release-tail-hardening`): bump moved to its own
 lever added, v0.2.14→v0.2.15 pins bumped manually via PR. Remaining USER
 ACTION: add the Workflows permission to `RELEASE_PAT`.
 
+## Seed-gated follow-up (2026-11-28): `derive(Clone)` and `derive(Hash)` drop their four `Deref` arms (VERDICTS-73 §4)
+
+Measured on a branch rebased onto develop d014c8bdd (F2, #2132): `yo build --std-path ./std` with the v0.2.80 seed fails with E0616 deriving `Clone` on `Regex` (`std/regex/index.yo:67`, a `self._group_names.clone()` on an `Rc(ArrayList(GroupNameEntry))` field). The error is raised by stage 1, which the seed compiles while it evaluates the tree's prelude, and the seed still carries decision 32's wrapper/payload clash rule; the tree compiler no longer does (`_reject_wrapper_payload_clash` has no caller after F2).
+
+- **Generation A (F2, #2132, v0.2.81):** the clash rule is not called; a `Deref` wrapper's members are not forwarded to its payload.
+- **Generation B DONE (v0.2.82, with `SEED_VERSION` at v0.2.81):** the four `Type.impls(..., Deref)` arms are gone from `__derive_clone` and `__derive_hash` in `std/prelude.yo` (+2/-16); a `Deref`-owner field is cloned and hashed as `self.f.clone()` / `self.f.hash(hasher)` like any other field.
+
 ## Seed-gated follow-up (2026-11-13): decision 49 S2's two prelude spellings the v0.2.77 seed cannot read
 
 Measured on the S2 draft (`vbd/d49-s2`) with the installed v0.2.77 seed,
@@ -130,6 +137,13 @@ Measured on the S2 draft (`vbd/d49-s2`) with the installed v0.2.77 seed,
   projection, VERDICTS-63; Generation A v0.2.79).
   **Generation B:** the std impls, at `SEED_VERSION` >= v0.2.79 (v0.2.80). `Array(T, N)`'s impl
   lives in the prelude and is not seed-gated.
+
+## Seed-gated follow-up (2026-11-26): the prelude's comptime `(-)` and `(~)` dispatchers return `comptime(_Self.Output)` — DONE 2026-11-30
+
+Measured with the v0.2.80 seed as stage 0 on a std with the flip: the stage-1 C compile fails (`std/math.yo`'s `f64(-1.0e400)` is emitted as `double.__yo_v_NEG_INFINITY`; clang: "expected expression"), because the seed's evaluator returns a generic function's `comptime(T.Output)` as the bare `Output` (`issues/fixed/2026-11-26-a-generic-comptime-associated-type-return-is-left-unresolved.md`).
+
+- **Generation A (#2116, v0.2.81):** the CTFE call arm re-evaluates the declared return-type expression (`_rre_reevaluate_return_type`, `src/evaluator/calls/function.yo`); the comptime dispatchers keep `comptime(_Self)`.
+- **Generation B DONE (v0.2.82, with `SEED_VERSION` at v0.2.81):** `comptime_neg` and `comptime_bit_not` in `std/prelude.yo` return `comptime(_Self.Output)`, as the runtime `neg` and `bit_not` do; a `ComptimeNeg`/`ComptimeBitNot` impl whose `Output` is not `Self` works (`tests/comptime-projection-return.test.yo`).
 
 ## Seed-gated follow-up (2026-11-02): the json `insert` moves its old value out
 
@@ -931,6 +945,11 @@ and both `drain` arms, `HashMap.retain`/`clear`/`Drop`, `Deque`'s `Drop`.
 no longer drop in place: #1584 made them move the value out with
 `__yo_ptr_read`. `___drop` now appears in `std/` only inside
 `drop_in_place` itself.
+
+VERDICTS-70 row 15 (v0.2.82, on the v0.2.81 seed) put `drop_in_place`'s body
+on the `__yo_drop_in_place` intrinsic and deleted `___drop` as a spellable
+builtin: the compiler's own drop is `__yo_drop`, accepted only in code the
+compiler synthesizes.
 
 ## Seed-gated follow-up (2026-10-17): a generic derive over a container of its parameter
 

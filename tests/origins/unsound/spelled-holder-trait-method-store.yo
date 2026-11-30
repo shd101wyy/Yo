@@ -1,0 +1,43 @@
+// expect: E0911
+// The trait-method form: an impl of `Sink(&(i64, p))` on `Keep(p)` stores its fixed-origin argument; growing
+// `xs` while `c` is live is E0911.
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+Keep :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(kept : Option(&(i64, p))));
+impl(
+  generic(p : Origin),
+  Keep(p),
+  put : (fn(self : &mut Self, v : &(i64, p)) -> unit)({
+    self.kept = .Some(v);
+  }),
+  reset : (fn(self : &mut Self) -> unit)({
+    self.kept = .None;
+  }),
+  get : (fn(self : &Self) -> i64)(match(self.kept, .Some(r) => r.*, .None => i64(-1)))
+);
+grow :: (fn(xs : &mut ArrayList(i64)) -> unit)({
+  mut(i) := i64(0);
+  while(i < i64(4096), {
+    xs.push(i);
+    i = (i + i64(1));
+  });
+});
+Sink :: (fn(comptime(R) : Type) -> comptime(Trait))(trait(take : (fn(self : &mut Self, arg : R) -> unit)));
+impl(
+  generic(p : Origin),
+  Keep(p),
+  Sink(&(i64, p))(
+    take : (fn(self : &mut Self, arg : &(i64, p)) -> unit)({
+      self.kept = .Some(arg);
+    })
+  )
+);
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(i64).new();
+  xs.push(i64(7));
+  mut(c) := Keep(xs)(kept : .None);
+  c.take(&xs(usize(0)));
+  grow(&mut xs);
+  println(`${c.get()}`);
+});
+export(main);

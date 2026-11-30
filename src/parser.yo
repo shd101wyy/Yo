@@ -46,7 +46,9 @@ pragma(Pragma.AllowUnsafe);
   ast_expr_is_infix_op_fn_call,
   ast_expr_token,
   desugar_program_if_calls,
-  note_brace_block
+  note_brace_block,
+  synthesized_drop_code,
+  COMPTIME_STRING_CODE_PATH
 } :: import("./expr.yo");
 /// Result of parsing one expression: the expression and the next token index.
 ParseResult :: struct(
@@ -2751,7 +2753,7 @@ impl(
   /// interpolation is parsed by a fresh sub-parser that then takes the first
   /// expression, so with the import prepended a NESTED template — `` `x${`y`}z` ``
   /// — took the import as its expression and emitted
-  /// `import("std/fmt/to_string").to_string()`, which fails as
+  /// `import("std/fmt/to-string").to_string()`, which fails as
   /// `Module field "to_string" not found in module type`
   /// (issues/fixed/nested-template-in-an-interpolation-takes-the-auto-import.md).
   get_expression_program : (fn(self : &mut Self, exn : Exception) -> ArrayList(AstExpr))({
@@ -2773,9 +2775,9 @@ impl(
         )
       );
       // The injected path names the `std/fmt` package, not the file that
-      // defines `Display` (`std/fmt/to_string.yo`), so a std file rename never
+      // defines `Display` (`std/fmt/to-string.yo`), so a std file rename never
       // reaches this string or a seed's copy of it (kebab-case Part C,
-      // issues/questions/2026-11-19-std-fmt-to-string-keeps-its-name-for-the-seed.md).
+      // issues/fixed/2026-11-19-std-fmt-to-string-keeps-its-name-for-the-seed.md).
       str_tok := Rc.new(
         TokenData(
           kind : TokenKind.StringLit,
@@ -2852,7 +2854,7 @@ parse :: (
 /// fragment is evaluated in the splice site's scope instead, and the
 /// `.to_string()` the desugaring emits is a METHOD call that resolves through
 /// the receiver's type — `impl(str, Display(...))`, registered once by
-/// whichever module loaded `std/fmt/to_string`, which is necessarily loaded
+/// whichever module loaded `std/fmt/to-string`, which is necessarily loaded
 /// wherever a template literal is being built.
 ///
 /// Folding them into a `begin` instead was tried and reverted: the import is
@@ -2869,9 +2871,22 @@ generate_expr_from_code :: (
     code : &String,
     exn : Exception
   ) -> AstExpr
-)({
-  module_path := `auto-generated://\n// === START auto-generated code ===\n${code}\n// === END auto-generated code ===\n`;
-  exprs := parse(code.clone(), &module_path, exn);
+)(
+  _generate_expr_at(code, &_generated_code_module_path("auto-generated://", code), exn)
+);
+/// `generate_expr_from_code` for a code string the user wrote
+/// (`s.to_expr()`): parsed under `COMPTIME_STRING_CODE_PATH`, so it is not
+/// compiler-synthesized code.
+generate_expr_from_comptime_string :: (fn(code : &String, exn : Exception) -> AstExpr)(
+  _generate_expr_at(code, &_generated_code_module_path(COMPTIME_STRING_CODE_PATH, code), exn)
+);
+/// The pseudo-path of generated code: `scheme`, then the code itself, which
+/// is what a diagnostic inside it quotes.
+_generated_code_module_path :: (fn(scheme : &(str, static), code : &String) -> String)(
+  `${scheme}\n// === START auto-generated code ===\n${code}\n// === END auto-generated code ===\n`
+);
+_generate_expr_at :: (fn(code : &String, module_path : &String, exn : Exception) -> AstExpr)({
+  exprs := parse(code.clone(), module_path, exn);
   n := exprs.len();
   cond(
     (n == usize(1)) => match(
@@ -2918,10 +2933,20 @@ generate_exprs_from_code :: (
     code : &String,
     exn : Exception
   ) -> ArrayList(AstExpr)
-)({
-  module_path := `auto-generated://\n// === START auto-generated code ===\n${code}\n// === END auto-generated code ===\n`;
-  parse(code.clone(), &module_path, exn)
-});
+)(
+  parse(code.clone(), &_generated_code_module_path("auto-generated://", code), exn)
+);
+/// `generate_exprs_from_code` for a code string the user wrote
+/// (`comptime_eval(s)`), as `generate_expr_from_comptime_string`.
+generate_exprs_from_comptime_string :: (fn(code : &String, exn : Exception) -> ArrayList(AstExpr))(
+  parse(code.clone(), &_generated_code_module_path(COMPTIME_STRING_CODE_PATH, code), exn)
+);
 export(ParseResult, FnArgsResult, Parser, parse);
 export(extract_source_line, make_parse_error, make_parse_error_raw);
-export(generate_expr_from_code, generate_exprs_from_code);
+/// The compiler's drop of the variable `name` (`__yo_drop(name)`), parsed
+/// as `auto-generated://` code: every drop the evaluator schedules is built
+/// here, and only such code may spell the builtin (`evaluate_drop`).
+synthesized_drop_expr :: (fn(name : &String, exn : Exception) -> AstExpr)(
+  generate_expr_from_code(&synthesized_drop_code(name), exn)
+);
+export(generate_expr_from_code, generate_exprs_from_code, generate_expr_from_comptime_string, generate_exprs_from_comptime_string, synthesized_drop_expr);

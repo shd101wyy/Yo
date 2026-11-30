@@ -64,7 +64,7 @@ Each of the following is a compile error in a file without `pragma(Pragma.AllowU
 | `extern(...)` / `c_include(...)` declaration                 | "extern FFI declarations are not available in safe code"                         | Call a stdlib wrapper (e.g., `std/sys`, `std/fs`)                                                  |
 | Pointer arithmetic (`.add(n)`, `.sub(n)`, `.offset_from(q)`) | "pointer arithmetic requires raw pointers, which are not available in safe code" | Indexing on `ArrayList(T)` / `Array(T, N)`                                                         |
 | `consume(p.* = v)` on a pointer                              | "`consume` on a pointer deref requires raw pointers"                             | Use `:=` for ownership transfer of safe types                                                      |
-| `___drop(place)`, the in-place destructor builtin            | "`___drop(...)` is not available in safe code"                                   | `drop(x)` ends a value early: it moves `x` in, so a later use is an error. Destroying a slot owned through a raw pointer is `drop_in_place(p)`, under the pragma |
+| `__yo_drop_in_place(p)`, the in-place destructor intrinsic   | "`__yo_drop_in_place(...)` is not available in safe code"                        | `drop(x)` ends a value early: it moves `x` in, so a later use is an error. Destroying a slot owned through a raw pointer is `drop_in_place(p)`, under the pragma |
 | Reading a `union(...)` member (`u.x`, `{ x } := u`)           | "Reading union member `x` of `U` requires `pragma(Pragma.AllowUnsafe);` in this file" | an `enum` with `match`: a union does not record which member was written, and reading another member's bytes as a `bool`, enum or reference is UB. Constructing a union and writing a member stay legal |
 
 The principle: **anything that could let a user write UB is gated.** If the user can't construct a raw pointer, they can't dereference one — full stop.
@@ -270,7 +270,7 @@ destroy_one :: (fn(slot : *String) -> unit)({
 });
 ```
 
-Its body is the `___drop(place)` builtin, which std keeps internal. Like a dereference, `___drop` is a compile error in a file without the pragma: on a field (`___drop(h.xs)`) it would leave the field readable after its buffer is freed.
+Its body is the intrinsic `__yo_drop_in_place(p)`, which std keeps internal. Like a dereference, it is a compile error in a file without the pragma: on a field (`__yo_drop_in_place(addr_of(h.xs))`) it would leave the field readable after its buffer is freed. The drop the compiler inserts where an owner's life ends has no source spelling at all.
 
 ## `// SAFETY:` Comments
 

@@ -43,7 +43,7 @@ pragma(Pragma.AllowUnsafe);
 { TypeValue, TypeValueNode, no_types, no_labels, no_type_lists, SharedList, t_slot_pointee, t_slot_is_mut_ref } :: import("../../types/definitions.yo");
 { is_tuple_type, is_struct_type, is_union_type, is_module_type, is_enum_type, get_adopted_extern_c_type, type_decl_module } :: import("../../types/guards.yo");
 { private_member_blocked, generate_new_temp_variable_name } :: import("../../utils.yo");
-{ generate_expr_from_code } :: import("../../parser.yo");
+{ synthesized_drop_expr } :: import("../../parser.yo");
 { evaluate_expression_raw } :: import("./expr.yo");
 { type_to_string } :: import("../../types/string.yo");
 { format_error_message, format_error_message_with_help, format_error_messages, TokenAndError, with_code } :: import("../../error.yo");
@@ -61,7 +61,7 @@ pragma(Pragma.AllowUnsafe);
 DestructuringResult :: struct(
   env : Environment,
   runtime_destructurings : Option(ArrayList(RuntimeDestructuring)),
-  /// A consuming destructuring's `___drop` of each part no name binds (a
+  /// A consuming destructuring's `__yo_drop` of each part no name binds (a
   /// `_` or a field the pattern leaves out), run right after the binds.
   entry_drops : ArrayList(AstExpr),
   /// A lending destructuring's name atoms, one per entry of
@@ -789,7 +789,7 @@ handle_member_destructuring :: (
           add_variable_to_env(env, hname.clone(), &fty, Option(EvalValue).None, false, false, true, false, ast_expr_token(&hatom)),
           .Some(hv) => {
             expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&hatom), new_expr_info(env, &fty));
-            entry_drops.push(evaluate_expression_raw(generate_expr_from_code(`___drop(${hname})`, exn), env, ctx, exn));
+            entry_drops.push(evaluate_expression_raw(synthesized_drop_expr(&hname, exn), env, ctx, exn));
             hv.*.set_consumed_at_token(Option(Token).Some(Rc.clone(ltok)));
           },
           .None => ()

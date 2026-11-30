@@ -512,7 +512,7 @@ ExprInfoData :: struct(
   runtime_arg_exprs_in_order : Option(ArrayList(AstExpr)),
   /// Control-flow flags (return, unwind, break, continue).
   control_flow : Option(ControlFlowFlags),
-  /// `___drop` call expressions for variables needing cleanup at scope exit.
+  /// `__yo_drop` call expressions for variables needing cleanup at scope exit.
   deferred_drop_expressions : Option(ArrayList(AstExpr)),
   /// Root object type in a property-access chain (used for mutability analysis).
   // INLINE ON PURPOSE, and it must stay that way: a measured self-emit calls
@@ -1488,7 +1488,7 @@ _scope_log :: (fn(id : ExprId, info : &ExprInfo) -> unit)(
     });
   })
 );
-/// The target atom of a deferred drop: `___drop(x)`
+/// The target atom of a deferred drop: `__yo_drop(x)`
 /// (first argument) or `(x.___drop)()` (the receiver).
 _drop_target_atom_of :: (fn(d : &AstExpr) -> Option(AstExpr))(
   match(
@@ -2095,7 +2095,7 @@ lookup_io_builtin_call :: (fn(call_id : ExprId) -> Option(String))(
 // method FuncVal, keyed by the CALL expr id, so codegen can emit
 // `<specialized_c_name>(args)`.
 // (`g_method_callee_values` is declared above the scope-release block, which reads it.)
-/// Assignment statement `=` node id → the `___drop(old-value temp)` to emit
+/// Assignment statement `=` node id → the `__yo_drop(old-value temp)` to emit
 /// right after its store: the statement's value (the old value) is unused and
 /// explicit-copy, so it is dropped at the assignment, as Rust drops it
 /// (`record_immediate_old_value_drop`, evaluator/exprs/begin.yo).
@@ -2109,7 +2109,7 @@ record_immediate_old_value_drop :: (fn(assign_id : ExprId, drop_expr : &AstExpr)
 lookup_immediate_old_value_drop :: (fn(assign_id : ExprId) -> Option(AstExpr))(
   g_immediate_old_value_drops.with(m => m.get_cloned(&assign_id))
 );
-/// Operand node id of `&&` / `||` → the `___drop(name)`s of the values that
+/// Operand node id of `&&` / `||` → the `__yo_drop(name)`s of the values that
 /// operand moves, which codegen emits on the path that SKIPS the operand
 /// (`drop_moves_of_skippable_operand`, evaluator/utils.yo;
 /// `_close_short_circuit_if`, codegen/exprs/and-or.yo). A side table rather
@@ -3399,7 +3399,7 @@ mark_reference_self_place :: (fn(id : usize) -> unit)({
   _m := g_reference_self_place_ids.with_mut(s => s.insert(id));
 });
 is_reference_self_place :: (fn(id : usize) -> bool)((g_reference_self_place_ids.with(_vh_usize_set_len) > usize(0)) && g_reference_self_place_ids.with(s => s.contains(&id)));
-/// The `___drop(name)` nodes the function-body drop pass schedules for an
+/// The `__yo_drop(name)` nodes the function-body drop pass schedules for an
 /// `FnOnce` closure's capture frame (decision 37): codegen skips every other
 /// drop of a capture name inside a closure body, because the closure owns its
 /// captures, but these the body owns.
@@ -3408,7 +3408,7 @@ mark_fnonce_capture_drop :: (fn(id : usize) -> unit)({
   _m := g_fnonce_capture_drop_ids.with_mut(s => s.insert(id));
 });
 is_fnonce_capture_drop :: (fn(id : usize) -> bool)(g_fnonce_capture_drop_ids.with(s => s.contains(&id)));
-/// The `___drop(<callee>)` nodes released right after an `FnOnce(...)` call
+/// The `__yo_drop(<callee>)` nodes released right after an `FnOnce(...)` call
 /// whose callee does not own its captures (an `Fn` closure in an `FnOnce`
 /// slot; `_record_fnonce_callee_release`, calls/function.yo). They are neither
 /// a parameter's scope-end drop nor a capture's: emitted at the post-call

@@ -173,7 +173,7 @@ guards it; `plans/archive/FMT_PAREN_ELISION.md`). Write the bare forms directly.
   (closure parameters included), a pattern or destructuring binding, an import rename
   (`reject_reserved_binder`, `src/evaluator/memory-safety.yo`). A binder is judged by `TokenData.written`, the
   lexer's mark on an identifier it made from source text: the compiler mints `__yo_tpl_N`, `__yo_self`,
-  `__yo_pat_s` and `__yo_contract_result` into user modules under the user's path, and a minted token is never
+  `__yo_pat_s` and `__yo_contract_ret_K` into user modules under the user's path, and a minted token is never
   rejected (no list of minted names). A program the compiler synthesizes and lexes itself is
   exempt (`auto-generated://`); the test runner's batch program prints each test's AST back to text, so it
   names the `__yo_` identifiers the parser minted into it (`__yo_tpl_N`) in a last line,
@@ -1064,7 +1064,7 @@ result :: add1(i32(2)); // 3
 ### Derives
 
 - The prelude registers derive rules for `Eq`, `Hash`, `Clone`, `Ord`, `Default` only. `derive(X, Debug)`
-  needs `{ Debug } :: import("std/fmt");` first (rule in `std/fmt/to_string.yo`), `derive(X, Error(...))`
+  needs `{ Debug } :: import("std/fmt");` first (rule in `std/fmt/to-string.yo`), `derive(X, Error(...))`
   `std/error`; otherwise "derive: trait 'Debug' does not have a derive rule". `Display` has no derive rule:
   write `impl(X, Display(fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(...)))`.
 - A top-level `derive(T, …)` is order-independent like `impl(T, …)`.
@@ -1190,8 +1190,8 @@ q := (x + i32(1)); // runtime add: ABORTS (use x.wrapping_add(i32(1)) to wrap)
   - pointer arithmetic `p.add(n)`, `p.sub(n)` (offset by `usize` elements), `p.offset_from(q)` (→ `isize`);
   - `consume(p.* = v)` (deref-and-init);
   - `drop_in_place(p)` (prelude, `p : *(T)`): the slot is dead afterwards; re-initialize it with
-    `consume(p.* = v)` or free it. Its body's `___drop(place)` builtin is an error in a file without the
-    pragma, even inside a pragma'd caller's `unsafe(...)`;
+    `consume(p.* = v)` or free it. Its body's `__yo_drop_in_place(p)` intrinsic is an error in a file
+    without the pragma, even inside a pragma'd caller's `unsafe(...)`;
   - every `extern "c"` call site (required).
 - Safe without a wrap: `addr_of(x)`, passing/storing/returning pointers, pointer comparison (`==`, `<`, …:
   address identity), pointer-type casts (`(*u8)(p)`), and `asm(...)` / `extern(...)` / `c_include(...)`
