@@ -128,7 +128,7 @@ pragma(Pragma.AllowUnsafe);
 { type_id_or_empty, get_type_trait_methods_by_name, get_assoc_type_entries, MethodEntry } :: import("../values/type-trait-methods.yo");
 { evaluate_comptime_fn_call, resolve_recursive_type_ref, canonicalize_instantiation_via_ctfe_memo } :: import("./comptime-fn.yo");
 { evaluate_expression, evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ generate_expr_from_code } :: import("../../parser.yo");
+{ generate_expr_from_code, synthesized_drop_expr } :: import("../../parser.yo");
 { evaluate_begin_expression } :: import("../exprs/begin.yo");
 { try_to_implement_function_by_function_type } :: import("./function-type.yo");
 { try_to_implement_closure_by_fn_module_type } :: import("./closure-type.yo");
@@ -11892,7 +11892,7 @@ _record_fnonce_callee_release :: (fn(call : &AstExpr, name : &String, env : &Env
     .Some(bv) => match(unique_box_payload_type(&variable_value_type(&bv)), .Some(bp) => is_dyn_type(&bp), .None => false),
     .None => false
   );
-  drop_expr := generate_expr_from_code(if(callee_is_box_dyn, `${name}._free_consumed()`, `___drop(${name})`), exn);
+  drop_expr := if(callee_is_box_dyn, generate_expr_from_code(`${name}._free_consumed()`, exn), synthesized_drop_expr(name, exn));
   // The release is a statement of its own: the enclosing call's expected
   // result type does not flow into it.
   saved_rel_et := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);

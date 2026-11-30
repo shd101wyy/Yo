@@ -3,8 +3,10 @@
 //! `get_drop_function_for_type` resolves a type's `___drop` C function through
 //! the type-trait-method REGISTRY (`evaluator/values/type-trait-methods.yo`).
 //!
-//! `generate_drop_code_for_value` recurses through arrays/tuples and emits RC
-//! decr (or the type's drop fn) for object/dyn/struct/enum values.
+//! `generate_drop_code_for_value` recurses through arrays/tuples and emits the
+//! type's dispose (its `Drop`, then its fields) for struct/enum values and a
+//! vtable release for a `Dyn`. A cell primitive has no glue of its own: the
+//! handle over it (`Rc`, `Arc`) releases it in its `Drop` impl.
 //! `generate_deferred_drop_expressions` emits the evaluator-deferred drops
 //! (closure-capture + short-circuit-handled skips).
 //! `counted_handle_retain_code` is the one retain the compiler emits on its
@@ -15,10 +17,10 @@
 //! For the monomorphized corpus the value type is already concrete, so this is
 //! a no-op; unresolved-SomeT params (Phase-3 generics) need Gap-6 resolution.
 { String } :: import("std/string");
-{ AstExpr, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_text, ast_expr_id, ast_expr_to_string, BF_DROP, BF_DOT } :: import("../../expr.yo");
+{ AstExpr, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_text, ast_expr_id, ast_expr_to_string, BF_DROP, DROP_GLUE_METHOD_LABEL, BF_DOT } :: import("../../expr.yo");
 { EvalValue } :: import("../../value.yo");
 { TypeValue, no_types, no_labels, slot_pointee_at } :: import("../../types/definitions.yo");
-{ is_array_type, is_tuple_type, is_dyn_type, is_atomic_reference_struct_type, is_reference_struct_type, is_atomic_reference_enum_type, is_reference_enum_type, is_struct_type, is_enum_type, is_some_type, is_newtype_type, is_unique_box_type, is_dyn_cell_type, is_counted_handle_type, is_atomic_counted_handle_type, cell_handle_view } :: import("../../types/guards.yo");
+{ is_array_type, is_tuple_type, is_dyn_type, is_atomic_reference_enum_type, is_reference_enum_type, is_struct_type, is_enum_type, is_some_type, is_newtype_type, is_unique_box_type, is_cell_primitive_type, is_counted_handle_type, is_atomic_counted_handle_type, cell_handle_view } :: import("../../types/guards.yo");
 { type_contains_rc_cell_or_move_only, is_bound_closure_identity, resolve_cell_chain, is_closure_capture_struct, is_value_nominal_type, fn_abi_param_is_ptr } :: import("../../types/utils.yo");
 { type_implements_future } :: import("../../evaluator/trait-checking.yo");
 { debug_knob } :: import("../../utils.yo");
@@ -46,7 +48,7 @@ _method_c_name :: (fn(type : &TypeValue, method_name : str, context : &FunctionG
 });
 /// The C name of `type`'s `___drop` function, if any.
 get_drop_function_for_type :: (fn(type : &TypeValue, context : &FunctionGenerationContext) -> Option(String))(
-  _method_c_name(type, BF_DROP, context)
+  _method_c_name(type, DROP_GLUE_METHOD_LABEL, context)
 );
 /// The C name of `type`'s `___dispose` function, if any. Used by the
 /// object-constructor emitter to stamp the dispose function onto the RC header.
@@ -297,13 +299,6 @@ generate_drop_code_for_value :: (fn(value_code : &String, value_type : &TypeValu
       get_dispose_function_for_type(&concrete_type, context),
       .Some(vd_fn) => {
         context.base.emitter.emit_string_line(dispose_call_on_value(&vd_fn, value_code, &concrete_type));
-        // A cell handle with a `Drop` impl releases its cell there, as
-        // `Box`'s frees its block (VERDICTS-70 Q1.4): its drop is the impl
-        // alone. The builtin decrement through its `_cell` field would
-        // release the cell a second time.
-        if(cell_handle_view(&concrete_type).is_some() && dispose_function_takes_pointer(&concrete_type), {
-          return(String.new());
-        });
       },
       .None => ()
     );
@@ -377,10 +372,14 @@ generate_drop_code_for_value :: (fn(value_code : &String, value_type : &TypeValu
       },
       _ => String.from("")
     ),
+    // A cell primitive (`__yo_cell(V)`, `__yo_atomic_cell(V)`) is inert
+    // storage: the handle over it releases it in its own `Drop`, as `Rc`'s
+    // and `Arc`'s impls do and as `Box`'s frees its block (VERDICTS-70 Q1,
+    // amendment 4). A wrapper over a raw cell writes that impl itself.
+    is_cell_primitive_type(&concrete_type) => String.new(),
     // Through the vtable: the payload's own RC functions
-    // (`__yo_dyn_release`, functions/gc-runtime.yo). The cell of an
-    // `Rc(Dyn(T))` is such a fat pointer (decision 49 S2).
-    (is_dyn_type(&concrete_type) || is_dyn_cell_type(&concrete_type)) => {
+    // (`__yo_dyn_release`, functions/gc-runtime.yo).
+    is_dyn_type(&concrete_type) => {
       mut(out) := String.from("__yo_dyn_release((void*)(");
       out.push_string(value_code.clone());
       out.push_str(").data, (const void*)(");
@@ -388,22 +387,8 @@ generate_drop_code_for_value :: (fn(value_code : &String, value_type : &TypeValu
       out.push_str(").vtable)");
       out
     },
-    is_atomic_reference_struct_type(&concrete_type) => {
-      mut(out) := String.from("__yo_decr_rc_atomic((void*)(");
-      out.push_string(value_code.clone());
-      out.push_str("))");
-      out
-    },
-    is_reference_struct_type(&concrete_type) => {
-      mut(out) := String.from("__yo_decr_rc((void*)(");
-      out.push_string(value_code.clone());
-      out.push_str("))");
-      out
-    },
     // Reference-semantics enums (`ref(enum(…))`) are RC handles — decrement the
-    // ref-count directly, exactly like reference-semantics structs above (trait
-    // methods live in a side-registry, not on the type, so RC lowers the
-    // same direct way it already does for ref-structs — identical effect.)
+    // ref-count directly.
     is_atomic_reference_enum_type(&concrete_type) => {
       mut(out) := String.from("__yo_decr_rc_atomic((void*)(");
       out.push_string(value_code.clone());
@@ -426,9 +411,10 @@ generate_drop_code_for_value :: (fn(value_code : &String, value_type : &TypeValu
     is_enum_type(&concrete_type) => match(
       can_optimize_as_nullable_pointer(&concrete_type),
       // Nullable-pointer enum: the value IS the inner pointer (NULL = the empty variant).
-      .Some(inner) => if(is_unique_box_type(&inner), {
-        // `Option(Box(T))`: the box's drop is emitted as statements (its
-        // dispose), so the NULL test brackets them.
+      .Some(inner) => if(is_unique_box_type(&inner) || cell_handle_view(&inner).is_some(), {
+        // `Option(Box(T))`, `Option(Rc(T))`: the handle's drop is emitted as
+        // statements (its dispose, which runs its `Drop`), so the NULL test
+        // brackets them.
         context.base.emitter.emit_string_line(`if ((${value_code.clone()}) != NULL) {`);
         box_drop := recur(value_code.clone(), &inner, context);
         if(box_drop.len() > usize(0), {
@@ -538,7 +524,7 @@ _dd_drop_target_atom :: (fn(drop_expr : &AstExpr) -> Option(AstExpr))(
       match(
         func,
         Rc(.FnCall(_, _, Rc(fargs), _, _)) => if(ast_expr_is_fn_call_of(&func.*, BF_DOT, Option(usize).Some(usize(2))), {
-          a1_is_drop := match(fargs.get_cloned(usize(1)), .Some(a1) => if(ast_expr_is_atom(&a1), ast_expr_token(&a1).*.value.* == BF_DROP, false), .None => false);
+          a1_is_drop := match(fargs.get_cloned(usize(1)), .Some(a1) => if(ast_expr_is_atom(&a1), ast_expr_token(&a1).*.value.* == DROP_GLUE_METHOD_LABEL, false), .None => false);
           if(a1_is_drop, match(fargs.get_cloned(usize(0)), .Some(a0) => if(ast_expr_is_atom(&a0), Option(AstExpr).Some(a0), Option(AstExpr).None), .None => Option(AstExpr).None), Option(AstExpr).None)
         }, Option(AstExpr).None),
         Rc(.Atom(_, _)) => Option(AstExpr).None

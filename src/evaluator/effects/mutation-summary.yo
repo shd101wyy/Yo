@@ -98,13 +98,13 @@ _ms_head_is_safe_recurse :: (fn(h : &String) -> bool)(
 /// RC storage — including the container-held reference a borrowed projection
 /// depends on — so a callee containing one MAY invalidate the borrow.
 ///
-/// These are user-reachable (`___drop(x)` appears in tests/basic.test.yo), and
-/// a call to one on a projection (`___drop(w.b)`) is a real invalidation the
-/// assignment rule does not see. Compiler-generated drops never reach this
-/// walk: they live in ExprInfo side-channels, not as AST children, and each
-/// is balanced against a generated dup.
+/// An unsafe-capable file can call these on a projection
+/// (`__yo_drop_in_place(addr_of(w.b))`, the body of the prelude's
+/// `drop_in_place`), a real invalidation the assignment rule does not see.
+/// Compiler-generated drops (`__yo_drop`) never reach this walk: they live in
+/// ExprInfo side-channels, not as AST children.
 _ms_head_is_rc_decrement :: (fn(h : &String) -> bool)(
-  (h.* == "___drop") || (h.* == "___dispose") || (h.* == "drop") || (h.* == "__yo_decr_rc") || (h.* == "__yo_decr_rc_atomic") || (h.* == "__yo_dyn_drop") || (h.* == "__yo_sometype_drop") || (h.* == "__yo_drop_array_element") || (h.* == "__yo_drop_tuple_element")
+  (h.* == "__yo_drop_in_place") || (h.* == "___dispose") || (h.* == "drop") || (h.* == "__yo_decr_rc") || (h.* == "__yo_decr_rc_atomic") || (h.* == "__yo_dyn_drop") || (h.* == "__yo_sometype_drop") || (h.* == "__yo_drop_array_element") || (h.* == "__yo_drop_tuple_element")
 );
 /// Primitive builtin heads that are pure computations, reads, comptime-only
 /// reflection, or process aborts. Deliberately NOT safe: __yo_ptr_set,
@@ -114,7 +114,7 @@ _ms_head_is_pure_builtin :: (fn(h : &String) -> bool)({
   if(h.starts_with("__yo_op_") || h.starts_with("__yo_comptime_") || h.starts_with("__yo_expr_") || h.starts_with("__yo_type_"), {
     return(true);
   });
-  (h.* == "__yo_as") || (h.* == "__yo_ptr_add") || (h.* == "__yo_ptr_sub") || (h.* == "__yo_ptr_diff") || (h.* == "__yo_ptr_eq") || (h.* == "__yo_ptr_neq") || (h.* == "__yo_ptr_lt") || (h.* == "__yo_ptr_lte") || (h.* == "__yo_ptr_gt") || (h.* == "__yo_ptr_gte") || (h.* == "__yo_ptr_deref") || (h.* == "__yo_ptr_read") || (h.* == "__yo_str_from_raw_parts") || (h.* == "__yo_str_len") || (h.* == "__yo_str_ptr") || (h.* == "__yo_str_byte") || (h.* == "__yo_array_index") || (h.* == "__yo_panic") || (h.* == "size_of") || (h.* == "align_of") || (h.* == "type_id") || (h.* == "type_of") || (h.* == "downcast") || (h.* == "upcast") || (h.* == "__yo_noop") || (h.* == "__yo_return_self") || (h.* == "__yo_incr_rc") || (h.* == "__yo_rc_own") || (h.* == "__yo_rc_forget_payload") || (h.* == "__yo_capture_field")
+  (h.* == "__yo_as") || (h.* == "__yo_ptr_add") || (h.* == "__yo_ptr_sub") || (h.* == "__yo_ptr_diff") || (h.* == "__yo_ptr_eq") || (h.* == "__yo_ptr_neq") || (h.* == "__yo_ptr_lt") || (h.* == "__yo_ptr_lte") || (h.* == "__yo_ptr_gt") || (h.* == "__yo_ptr_gte") || (h.* == "__yo_ptr_deref") || (h.* == "__yo_ptr_read") || (h.* == "__yo_str_from_raw_parts") || (h.* == "__yo_str_len") || (h.* == "__yo_str_ptr") || (h.* == "__yo_str_byte") || (h.* == "__yo_array_index") || (h.* == "__yo_panic") || (h.* == "size_of") || (h.* == "align_of") || (h.* == "type_id") || (h.* == "type_of") || (h.* == "downcast") || (h.* == "upcast") || (h.* == "__yo_noop") || (h.* == "__yo_return_self") || (h.* == "__yo_incr_rc") || (h.* == "__yo_rc_forget_payload") || (h.* == "__yo_capture_field")
 });
 /// Extern non-runtime C names that free memory Yo values may live in.
 _ms_extern_is_freeing :: (fn(h : &String) -> bool)(
@@ -214,14 +214,15 @@ _ms_call_arg :: (fn(e : &AstExpr, n : usize) -> Option(AstExpr))(
 /// {
 ///   cell := unsafe(unsafe.cast(self, *T));
 ///   consume(__yo_incr_rc((*void)(cell)));
-///   __yo_rc_own(unsafe(unsafe.cast(&cell, Rc(T))))
+///   Self.from_raw(cell)
 /// }
 /// ```
 ///
 /// The shape is the meaning: the cell is read from the first parameter, one
-/// count is taken on it, and the result is an owned handle to that cell. The
-/// count builtins and `__yo_rc_own` are spellable only in unsafe-capable
-/// files. Its summary needs no walk: it writes nothing, and its result is the
+/// count is taken on it, and the result is the handle `from_raw` builds over
+/// that cell, owning the count (`Rc.from_raw`/`Arc.from_raw` read the
+/// pointer's bytes as the handle). The count builtins and a `*T` argument
+/// are spellable only in unsafe-capable files. Its summary needs no walk: it writes nothing, and its result is the
 /// first argument's cell. Answering from the body's shape matters because
 /// a specialization's body can have no ExprInfo in the table a caller is
 /// summarized against, and that conservative answer is never memoized and
@@ -244,8 +245,28 @@ _ms_body_shares_first_param_cell :: (fn(fid : &String, body : &AstExpr) -> bool)
   // `consume(__yo_incr_rc(...))` / `consume(__yo_incr_rc_atomic(...))`
   (count : Option(AstExpr)) = match(_ms_call_arg(&incr, usize(0)), .Some(c) => if(ast_expr_is_fn_call_of(&incr, "consume", Option(usize).Some(usize(1))), Option(AstExpr).Some(c), Option(AstExpr).None), .None => Option(AstExpr).None);
   counts_once := match(count, .Some(c) => (ast_expr_is_fn_call_of(&c, "__yo_incr_rc", Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(&c, "__yo_incr_rc_atomic", Option(usize).Some(usize(1)))), .None => false);
-  ast_expr_is_fn_call_of(&bind, ":=", Option(usize).Some(usize(2))) && !cell_name.is_empty() && cast_reads_p0 && counts_once && ast_expr_is_fn_call_of(&tail, "__yo_rc_own", Option(usize).Some(usize(1)))
+  ast_expr_is_fn_call_of(&bind, ":=", Option(usize).Some(usize(2))) && !cell_name.is_empty() && cast_reads_p0 && counts_once && _ms_is_self_from_raw_of(&tail, &cell_name)
 });
+/// Is `e` the call `Self.from_raw(<cell_name>)`?
+_ms_is_self_from_raw_of :: (fn(e : &AstExpr, cell_name : &String) -> bool)(
+  match(
+    e,
+    Rc(.FnCall(_, func, Rc(args), _, _)) => (args.len() == usize(1)) && match(
+      args.get_cloned(usize(0)),
+      .Some(a) => (ast_expr_is_atom(&a) && (ast_expr_text(&a).* == cell_name.*)),
+      .None => false
+    ) && ast_expr_is_fn_call_of(&func, ".", Option(usize).Some(usize(2))) && match(
+      _ms_call_arg(&func, usize(0)),
+      .Some(recv) => (ast_expr_is_atom(&recv) && (ast_expr_text(&recv).* == "Self")),
+      .None => false
+    ) && match(
+      _ms_call_arg(&func, usize(1)),
+      .Some(member) => (ast_expr_is_atom(&member) && (ast_expr_text(&member).* == "from_raw")),
+      .None => false
+    ),
+    _ => false
+  )
+);
 /// Namespace struct for the call helpers the parameter-storage walk
 /// (`_MsP`) reads.
 _MsW :: struct(_d : i32);

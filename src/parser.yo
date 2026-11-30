@@ -46,7 +46,8 @@ pragma(Pragma.AllowUnsafe);
   ast_expr_is_infix_op_fn_call,
   ast_expr_token,
   desugar_program_if_calls,
-  note_brace_block
+  note_brace_block,
+  synthesized_drop_code
 } :: import("./expr.yo");
 /// Result of parsing one expression: the expression and the next token index.
 ParseResult :: struct(
@@ -2924,4 +2925,10 @@ generate_exprs_from_code :: (
 });
 export(ParseResult, FnArgsResult, Parser, parse);
 export(extract_source_line, make_parse_error, make_parse_error_raw);
-export(generate_expr_from_code, generate_exprs_from_code);
+/// The compiler's drop of the variable `name` (`__yo_drop(name)`), parsed
+/// as `auto-generated://` code: every drop the evaluator schedules is built
+/// here, and only such code may spell the builtin (`evaluate_drop`).
+synthesized_drop_expr :: (fn(name : &String, exn : Exception) -> AstExpr)(
+  generate_expr_from_code(&synthesized_drop_code(name), exn)
+);
+export(generate_expr_from_code, generate_exprs_from_code, synthesized_drop_expr);

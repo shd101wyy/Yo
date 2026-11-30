@@ -93,7 +93,7 @@ pragma(Pragma.AllowUnsafe);
 { type_representation_contains_raw_ptr, type_contains_rc_type, type_requires_explicit_copy, type_is_second_class, is_future_value_type, type_carries_origin } :: import("../../types/utils.yo");
 { is_temp_variable_name, is_any_temp_variable_name, debug_knob } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
-{ generate_expr_from_code } :: import("../../parser.yo");
+{ synthesized_drop_expr } :: import("../../parser.yo");
 { is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
 { format_error_message, format_error_message_with_help, format_error_messages, TokenAndError, with_code } :: import("../../error.yo");
 { Severity, Diagnostic, Span, warnings_enabled, emit_warning, E_DISCARDED_MUST_USE } :: import("../../diagnostics.yo");
@@ -592,7 +592,7 @@ _drop_unused_old_value_now :: (fn(stmt : &AstExpr, env : &Environment, ctx : &mu
       .Some(tname) => match(
         get_variables_from_env(env, tname.clone()).last_cloned(),
         .Some(tv) => if(tv.*.is_owning_the_rc_value() && tv.*.consumed_at_token().is_none() && type_requires_explicit_copy(&variable_value_type(&tv)), {
-          drop_expr := generate_expr_from_code(`${BF_DROP}(${tname})`, exn);
+          drop_expr := synthesized_drop_expr(tname, exn);
           evaluated := evaluate_expression_raw(&drop_expr, env, ctx, exn);
           tv.*.set_consumed_at_token(Option(Token).Some(ast_expr_token(stmt)));
           record_immediate_old_value_drop(ast_expr_id(stmt), &evaluated);
@@ -1424,8 +1424,7 @@ _schedule_scope_end_drops :: (
     match(
       to_drop.get_cloned(di),
       .Some(v) => {
-        drop_code := `___drop(${v.*.name})`;
-        drop_expr := generate_expr_from_code(&drop_code, exn);
+        drop_expr := synthesized_drop_expr(&v.*.name, exn);
         evaluated := evaluate_expression_raw(&drop_expr, env, ctx, exn);
         deferred.push(evaluated);
       },
@@ -2943,7 +2942,7 @@ _evaluate_begin_expression_impl :: (
             match(
               cap_fr.variable_at(cci),
               .Some(cv) => if(cv.*.consumed_at_token().is_some() && cv.*.is_owning_the_rc_value() && _variable_can_need_drop_ignoring_consumed(&cv), {
-                c_drop := evaluate_expression_raw(generate_expr_from_code(`___drop(${cv.*.name})`, exn), &env, ctx, exn);
+                c_drop := evaluate_expression_raw(synthesized_drop_expr(&cv.*.name, exn), &env, ctx, exn);
                 mark_fnonce_capture_drop(ast_expr_id(&c_drop));
                 consumed_escape_drops.push(Rc.clone(c_drop));
                 (cdai : usize) = usize(0);
@@ -3010,8 +3009,7 @@ _evaluate_begin_expression_impl :: (
               .None => false
             );
             if(eligible && init_ok, {
-              drop_code := `___drop(${ev.*.name})`;
-              drop_expr := generate_expr_from_code(&drop_code, exn);
+              drop_expr := synthesized_drop_expr(&ev.*.name, exn);
               evaluated := evaluate_expression_raw(&drop_expr, &env, ctx, exn);
               consumed_escape_drops.push(Rc.clone(evaluated));
               _m3_note_arg_move_region_in(&begin_args, &ev, ctx);
@@ -3056,8 +3054,7 @@ _evaluate_begin_expression_impl :: (
             .Some(pev) => {
               p_eligible := (pev.*.is_parameter() && (pev.*.consumed_at_token().is_some() && (pev.*.initialized_at_token().is_some() && (!_variable_is_captured_by_current_function(&pev, ctx) && _variable_can_need_drop_ignoring_consumed(&pev)))));
               if(p_eligible, {
-                p_drop_code := `___drop(${pev.*.name})`;
-                p_drop_expr := generate_expr_from_code(&p_drop_code, exn);
+                p_drop_expr := synthesized_drop_expr(&pev.*.name, exn);
                 p_evaluated := evaluate_expression_raw(&p_drop_expr, &env, ctx, exn);
                 consumed_escape_drops.push(Rc.clone(p_evaluated));
                 _m3_note_arg_move_region_in(&begin_args, &pev, ctx);
@@ -3322,7 +3319,7 @@ attach_consumed_binding_exit_drops :: (fn(body : &AstExpr, v : &Variable, env : 
   if(v.*.*.consumed_at_token().is_none() || v.*.*.initialized_at_token().is_none() || !_variable_can_need_drop_ignoring_consumed(v), {
     return(());
   });
-  evaluated := evaluate_expression_raw(generate_expr_from_code(`___drop(${v.*.*.name})`, exn), env, ctx, exn);
+  evaluated := evaluate_expression_raw(synthesized_drop_expr(&v.*.*.name, exn), env, ctx, exn);
   _attach_early_return_only_drop_to_returns(body, v, &evaluated, ctx);
   _attach_consumed_drop_to_loop_exits(body, v, &evaluated, ctx);
   match(

@@ -27,7 +27,6 @@ pragma(Pragma.AllowUnsafe);
   ast_expr_is_capture_list_params,
   ast_expr_to_string,
   make_err_expr,
-  BF_DROP,
   BF_DOT,
   BK_BEGIN,
   BK_COND,
@@ -159,7 +158,7 @@ pragma(Pragma.AllowUnsafe);
 // The scope-end drops build + evaluate `___drop(name)` calls.
 // `parser.yo` is upstream (no cycle); `exprs/expr.yo` is the cycle-free
 // late-binding dispatcher (it imports neither utils.yo nor any handler).
-{ generate_expr_from_code } :: import("../parser.yo");
+{ synthesized_drop_expr } :: import("../parser.yo");
 { evaluate_expression_raw } :: import("./exprs/expr.yo");
 { panic, assert } :: import("std/assert");
 { RefCell } :: import("std/sync/refcell");
@@ -1114,7 +1113,7 @@ move_only_help :: (fn(name : &String, ty : &TypeValue) -> Option(String))(
         // A raw cell handle has no `clone`: its second handle is the
         // retained count `Rc.clone` makes.
         (type_requires_explicit_copy(ty) && is_cell_primitive_type(ty)) => Option(String).Some(
-          `\`${name}\` is a raw cell handle, which has no \`clone\`: a second handle is a new count on the cell, retained with \`__yo_incr_rc\` (\`__yo_incr_rc_atomic\` for an atomic cell) and owned with \`__yo_rc_own\`, as the prelude's \`Rc.clone\` does. Or move it (\`sink(${name})\`), or lend it with \`&${name}\`.`
+          `\`${name}\` is a raw cell handle, which has no \`clone\`: a second handle is a new count on the cell, retained with \`__yo_incr_rc\` (\`__yo_incr_rc_atomic\` for an atomic cell) and owned by the handle a wrapper builds over it, as the prelude's \`Rc.clone\` does with \`Rc.from_raw\`. Or move it (\`sink(${name})\`), or lend it with \`&${name}\`.`
         ),
         (type_requires_explicit_copy(ty) && type_lacks_clone(ty)) => Option(String).Some(
           `\`${name}\` has type \`${type_to_string(ty)}\`, which owns what it holds and is not \`Clone\`, so it moves: give the type a \`Clone\` impl to copy it with \`${name}.clone()\`, move it (\`sink(${name})\`), or lend it to a \`&mut T\` parameter. A \`&T\` parameter borrows it without a copy (the call lends it with \`&${name}\`).`
@@ -5038,7 +5037,7 @@ _drop_in_arms_that_keep :: (
         .Some(body) => match(
           expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&body)),
           .Some(bi) => {
-            drop_expr := generate_expr_from_code(`${BF_DROP}(${v.*.*.name})`, exn);
+            drop_expr := synthesized_drop_expr(&v.*.*.name, exn);
             evaluated := evaluate_expression_raw(&drop_expr, env, ctx, exn);
             if(own_capture, {
               mark_fnonce_capture_drop(ast_expr_id(&evaluated));
@@ -5103,7 +5102,7 @@ drop_moves_of_skippable_operand :: (
           // an unmoved local is (`_drop_in_arms_that_keep`).
           moved_at := v.*.consumed_at_token();
           v.*.set_consumed_at_token(Option(Token).None);
-          drop_expr := generate_expr_from_code(`${BF_DROP}(${v.*.name})`, exn);
+          drop_expr := synthesized_drop_expr(&v.*.name, exn);
           sc_drop := evaluate_expression_raw(&drop_expr, env, ctx, exn);
           // An `FnOnce` closure's own capture: tagged as `_drop_in_arms_that_keep` does.
           if(is_own_fnonce_capture(&v, env, ctx), {

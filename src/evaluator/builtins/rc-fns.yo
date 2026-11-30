@@ -15,8 +15,7 @@ pragma(Pragma.AllowUnsafe);
   BF_YO_DROP_ARRAY_ELEMENT,
   BF_YO_DROP_TUPLE_ELEMENT,
   BF_YO_INCR_RC,
-  BF_YO_INCR_RC_ATOMIC,
-  BF_YO_RC_OWN
+  BF_YO_INCR_RC_ATOMIC
 } :: import("../../expr.yo");
 { TypeValue, TypeValueNode, shared_list, no_types, SharedList } :: import("../../types/definitions.yo");
 { t_unit } :: import("../../types/creators.yo");
@@ -128,8 +127,8 @@ _require_destroying_builtin_capable :: (fn(builtin : &(str, static), expr : &Ast
     exn.throw(dyn(Box.new(format_error_message(&tok, destroying_builtin_error_message(&name, &place)))));
   });
 });
-/// Reject a builtin that adds an owner or a count the compiler does not
-/// record (`__yo_rc_own`, `__yo_incr_rc`, `__yo_incr_rc_atomic`) outside an
+/// Reject a builtin that adds a count the compiler does not record
+/// (`__yo_incr_rc`, `__yo_incr_rc_atomic`) outside an
 /// unsafe-capable file: the value is then freed twice or leaked
 /// (`ownership_builtin_error_message`).
 _require_ownership_builtin_capable :: (fn(builtin : &(str, static), expr : &AstExpr, exn : Exception) -> unit)({
@@ -249,24 +248,6 @@ evaluate_yo_some_type_drop :: (
   Rc.clone(expr.*)
 });
 // ---------------------------------------------------------------------------
-// 1-arg -> arg type (rc_own passes ownership to caller, no comptime value)
-// ---------------------------------------------------------------------------
-evaluate_yo_rc_own :: (
-  fn(
-    expr : &AstExpr,
-    env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
-)({
-  _require_ownership_builtin_capable(BF_YO_RC_OWN, expr, exn);
-  info := _eval_arg("evaluate_yo_rc_own", expr, env, ctx, usize(0), exn);
-  out := new_expr_info(&info.env(), &info.ty());
-  out.set_value(.None);
-  expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out);
-  Rc.clone(expr.*)
-});
-// ---------------------------------------------------------------------------
 // 2-arg -> unit functions
 // ---------------------------------------------------------------------------
 evaluate_yo_drop_array_element :: (
@@ -312,6 +293,5 @@ export(
   evaluate_yo_dyn_vtable_drop,
   evaluate_yo_incr_rc,
   evaluate_yo_incr_rc_atomic,
-  evaluate_yo_rc_own,
   evaluate_yo_some_type_drop
 );

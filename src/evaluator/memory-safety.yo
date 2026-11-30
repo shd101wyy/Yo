@@ -24,7 +24,7 @@ pragma(Pragma.AllowUnsafe);
 { format_error_message_with_help, format_error_message_with_rename, with_code } :: import("../error.yo");
 { E_RESERVED_NAME, Span } :: import("../diagnostics.yo");
 { parse } :: import("../parser.yo");
-{ AstExpr, ast_expr_id, ast_expr_token, ast_expr_is_fn_call_of, BK_ANON_STRUCT, BK_EXPORT, is_builtin_call_head_name, classify_atom_roles, atom_is_member_or_label, scoped_atoms_of } :: import("../expr.yo");
+{ AstExpr, ast_expr_id, ast_expr_token, ast_expr_is_fn_call_of, BK_ANON_STRUCT, BK_EXPORT, is_builtin_call_head_name, classify_atom_roles, atom_is_member_or_label, scoped_atoms_of, BF_DROP } :: import("../expr.yo");
 { HashSet } :: import("std/collections/hash-set");
 { builtin_type_keyword, is_env_first_c_type_name } :: import("../types/creators.yo");
 { Exception } :: import("std/error");
@@ -186,10 +186,20 @@ destroying_builtin_error_message :: (fn(builtin : &String, place : &String) -> S
 
 To end a value early, call 'drop(x)': it moves 'x' in, and a later use is an error. A file that destroys a slot it owns through a raw pointer declares 'pragma(Pragma.AllowUnsafe);' and calls 'unsafe(drop_in_place(p))'.`
 );
+/// The diagnostic `__yo_drop(...)` raises in any code the compiler did not
+/// synthesize. It is the compiler's own scope-end drop
+/// (`synthesized_drop_code`): no source file spells it, `AllowUnsafe` files
+/// and std included, so the message names the two ways source code ends a
+/// value.
+internal_drop_error_message :: (fn(place : &String) -> String)(
+  `'${BF_DROP}(...)' is the compiler's own drop and cannot be written in source code: it would destroy '${place}' in place and leave it usable.
+
+To end a value early, call 'drop(x)': it moves 'x' in, and a later use is an error. A file that destroys a slot it owns through a raw pointer declares 'pragma(Pragma.AllowUnsafe);' and calls 'unsafe(drop_in_place(p))'.`
+);
 /// The diagnostic the ownership-accounting builtins raise outside an
-/// unsafe-capable file: `__yo_rc_own`, `__yo_capture_field`, `__yo_incr_rc`
-/// and `__yo_incr_rc_atomic` add an owner (or a count) the compiler does not
-/// record, so the value is freed twice or leaked: `b := __yo_rc_own(a)` was a heap use-after-free in a safe file.
+/// unsafe-capable file: `__yo_capture_field`, `__yo_incr_rc` and
+/// `__yo_incr_rc_atomic` add an owner (or a count) the compiler does not
+/// record, so the value is freed twice or leaked.
 /// They share the destroying builtins' gate
 /// (`is_destroying_builtin_call_capable`); the compiler's own uses are
 /// parsed from `auto-generated://` code or written in the prelude, which
@@ -751,6 +761,7 @@ export(
   union_member_read_error_message,
   is_destroying_builtin_call_capable,
   destroying_builtin_error_message,
+  internal_drop_error_message,
   ownership_builtin_error_message,
   is_class1_panic_method_name,
   is_class1_panic_receiver_type,
