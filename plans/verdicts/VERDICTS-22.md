@@ -1,0 +1,30 @@
+# VERDICTS-22 — V5 part B: the RSS cost of `RefCell` for the env family and `ExprInfo`
+
+**Binding, 2026-11-05.** Read against develop `68b45b81d`, VERDICTS-18 §C, VERDICTS-20 and `~/Workspace/Yo-wt/vbd-logs/v5-part-b/rss-question.md`.
+
+## 1. Why the slot is boxed; when an inline slot is sound
+
+The Box is a stand-in for Rust's `!Freeze`. A `&T` parameter is lowered **by value** in C unless the result may point into it (`fn_param_is_ptr_borrow`, `src/types/utils.yo:4307-4330`; `param_is_ref := fn_abi_param_is_ptr(...)`, `src/codegen/functions/declarations.yo:132`; "a `&T` parameter, which C receives by value", `utils.yo:475`). So `with(self : &Self, ...)` gets a bitwise copy of the `RefCell`. With an inline slot, `addr_of(self._slot)` is the callee's copy: the mark write vanishes at return (nested `with_mut` would not panic) and `with_mut`'s `body(&mut slot._value)` writes the copy — lost; for a move-only payload a reallocation in the body leaves the original dangling. The Box makes every copy point at the one slot (`refcell.yo:33-35`). The plan names the exit: "a `&Self` receiver is lowered by value today; decision 43 moves it inline" (`plans/VALUES_BY_DEFAULT.md:9440-9442`).
+
+E0919 is not the issue: it governs writes *through* the `Rc`; the loss is at the `&Self` copy. An inline slot is sound exactly when every materialization of a `&T` whose `T` holds a cell inline (not behind `Rc`/`Arc`/`Box`/a raw pointer) is an address: the call ABI (both the `Func` and `FnTraitT` arms of the predicate), the three parameter binders (`helper.yo:1727`, `anonymous_function.yo:1914`, `bind_parameter` via `function.yo:11885`), and N3's borrowed-`for` element. Capture-list borrows are already pointers (`utils.yo:456-461`); `match` payloads read through the referent since #1771. Then `addr_of(self._slot._borrow)` is the caller's place and `_RefCellRelease` (`refcell.yo:72-85`) stays correct. `Mutex`/`OnceCell` need nothing: they sit on `__yo_atomic_cell`, a pointer handle (`mutex.yo:92`, `once.yo:158`).
+
+## 2. The size of (a), and the seed gate
+
+- **Gen A (compiler):** a `type_holds_inline_cell` walk over the monomorphized type, driven by a prelude-known marker on `RefCell` (`impl(generic(T), RefCell(T), InteriorMutable())` beside the `!Sync()` at `refcell.yo:68`), OR-ed into `fn_param_is_ptr_borrow`. All eight ABI readers go through that one predicate; the blast radius is the #1773 class (a binder taking a value where the ABI passes a pointer). One PR, 2–3 days, plus one fix-forward; the N3 `for` element is audited by hand. The boxed `RefCell` is correct under both ABIs, so the fixpoint holds through Gen A.
+- **Gen B (std):** `_slot : _RefCellSlot(T)` inline, `slot := addr_of(self._slot)`, `into_inner` loses its `Box.into_inner`; `refcell.yo:28-35` and the plan's L9440 note rewritten. Half a day. `tests/sync/refcell.test.yo` is the canary: through **two** handles, a `with_mut` write is observed and nested `with_mut` panics.
+- **Seed gating: a hard Gen A/Gen B split.** Stage 1 is the seed compiling the tree std; a by-value seed plus an inline slot miscompiles the compiler's own `ExprInfoTable` (`Rc(RefCell(HashMap(...)))`, `src/expr_info.yo:988`) and the 29 `Rc(RefCell(` sites in src. No compiler-version guard exists in std and none is added. v0.2.75 cuts 2026-11-06/07 without Gen A, so Gen A rides v0.2.76 and Gen B v0.2.77 at the earliest. **(a) cannot land whole in v0.2.76.**
+
+## 3. Verdict: (a) in two generations, with (c) as a one-release bridge — not (d)
+
+1. **v0.2.76 migrates the env family and `ExprInfo` now, in their final shape, on the boxed `RefCell`.** `Variable`: shape 2, `Rc(VariableData{id, name, frame_level, token; live : RefCell(VariableLive)})`, no bool in the read-only part, the 15 bools last in `VariableLive`: the later inline layout is 232 B + 24 B header, inside the 256 B bin (`m_flat8`; `m_inline` crossed a bin only because its read-only part carried a bool too). `Environment`/`Frame`/`FrameNameIndex`/`WhereClauseConstraints`: `Rc(RefCell(whole))`. `ExprInfo`: `Rc(RefCell(ExprInfo))` whole, `ExprInfoRare` a value inside, one `expr_info_set_value(&info, v)` helper for the 323 `info.value =` sites; `ty`/`env`/`path_collection` are written (4/2/3 sites), so no read-only split pays.
+2. **Gen A lands in the same release**, after the migration PR; the two are independent.
+3. **v0.2.77's first PR is Gen B.** It changes no src line; RSS returns by itself.
+4. **The ABBA gate is amended for the S batch, once:** wall time stays ≤ 3 % (a time miss is a shape or accessor problem, fixed in the batch, never a reason to keep `ref`); RSS is bounded at +25 % of 1.73 GB for `check ./src`, and the PR reports the self-emit peak (4.26 GB today) and the largest `tests/internal` file's peak. **Gen B's PR must bring `check ./src` RSS within 3 % of the pre-part-B baseline**; otherwise the shape is wrong and is fixed there. The classification doc and §V5 record the waiver with both numbers.
+5. **Fallback, only if the self-emit peak would not fit the smallest CI runner:** (d) for `Variable` alone (8 M objects, the whole +250 MB); `ExprInfo` (+100 MB) migrates regardless.
+
+Why not (d): it chains `ref` removal behind three serialized PRs in v0.2.77 (Gen B → the hardest eight declarations → the parser drop), the monolith §5f decision 29 avoided, and a Gen A slip then blocks the parser drop. Here the `ref` work and the ABI work are decoupled: a Gen A slip costs one release of RSS. Why not (b): 490 write sites and the `source_variable`/capture-slice aliasing are not a 2026-11-10 job; table-owned `ExprInfo` stays the post-VBD target. Why no new primitive: a fused counted cell is a second spelling beside `Rc(RefCell(T))` (decision 46; `REFERENCES_AND_ORIGINS.md:857`), and bitflags or `Cell` copy-in/out hit the same by-value `&Self` wall.
+
+## 4. If it slips
+
+- Gen A misses v0.2.76 → Gen B moves to v0.2.78; v0.2.77 ships with the bridge in place. The parser drop is unaffected: src is `ref`-free from v0.2.76.
+- The migration PR misses v0.2.76 → v0.2.76 is not cut without it (§5f decision 29); only the §3.5 fallback may keep `ref`, and then the parser drop waits for it.
