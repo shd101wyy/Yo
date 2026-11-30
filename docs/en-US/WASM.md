@@ -54,7 +54,7 @@ JavaScript calls into; use WASI for a standalone program with a `main`.
 
 ### Exported functions
 
-A WebAssembly module talks to JavaScript through plain C functions. Yo's `str`,
+A WebAssembly module talks to JavaScript through plain C functions. Yo's `&str`,
 `String`, `ArrayList` and every other managed type stay inside the module: the
 boundary carries only integers, floats and raw pointers.
 
@@ -167,15 +167,16 @@ export(wasm_alloc, wasm_free, transform);
 on failure, and `free(.None)` does nothing. `wasm_free` taking `?*u8` means
 JavaScript may pass `0` safely.
 
-### Borrowing the input as a `str`
+### Borrowing the input as a `&str`
 
-`str.from_raw_parts(ptr, len)` wraps the caller's bytes in a `str` without
-copying, so a function can use the `str` API on them. The view is only as
-valid as the buffer behind it: use it during the call, and copy it
+`str.from_raw_parts(ptr, len)` wraps the caller's bytes in a string view,
+`&(str, static)`, without copying, so a function can use the `str` API on
+them. The type claims static bytes, so the view is only as valid as the
+buffer behind it: use it during the call, and copy it
 (`String.from(view)`) if anything must outlive the call.
 
 ```yo
-//! Borrow the caller's bytes as a `str` for the length of one call.
+//! Borrow the caller's bytes as a `&str` for the length of one call.
 pragma(Pragma.AllowUnsafe);
 
 /// Count the bytes equal to `needle` in the `input_len` bytes at `input_ptr`.

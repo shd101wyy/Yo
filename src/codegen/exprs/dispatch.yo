@@ -12,7 +12,7 @@
 //! at init.
 { String } :: import("std/string");
 { AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_token, ast_rewritten_view } :: import("../../expr.yo");
-{ expr_info_index_trait_ptr_type, lookup_method_callee_type, unsize_reference_mode, is_chain_ref_binding_leaf } :: import("../../expr-info.yo");
+{ ExprInfo, expr_info_index_method_type, expr_info_index_trait_ptr_type, lookup_method_callee_type, unsize_reference_mode, is_chain_ref_binding_leaf } :: import("../../expr-info.yo");
 { TypeValue, fn_result_is_ref, fn_result_is_mut_ref, t_slot_is_borrow, t_slot_pointee } :: import("../../types/definitions.yo");
 { is_function_type } :: import("../../types/guards.yo");
 { fn_trait_call_func_type, type_is_sized } :: import("../../types/utils.yo");
@@ -124,4 +124,19 @@ unsized_lend_pair_code :: (fn(code : &String) -> String)({
   code.substring(usize(2), n - usize(1))
 });
 export(unsized_lend_pair_code);
+/// The C of an index method's receiver argument (`value(i)`, `&value(i)`):
+/// `&callee`, since the method's `self : &Self` lowers to a `Self*`; or, when
+/// the method `ei` dispatches to takes an UNSIZED `Self` (`str`'s range
+/// projection, decision 49), the fat pair: its place `(*F)` folds back to
+/// `F`, and a `&str` value (a literal's binding, a by-value `&(str, static)`
+/// slot) is the pair already.
+index_receiver_code :: (fn(ei : &ExprInfo, callee_code : &String) -> String)({
+  self_is_unsized := match(
+    expr_info_index_method_type(ei),
+    .Some(Rc(.Func({ param_types : irc_pts }))) => match(irc_pts.get(usize(0)), .Some(irc_p0) => !type_is_sized(&t_slot_pointee(&irc_p0)), .None => false),
+    _ => false
+  );
+  if(self_is_unsized, unsized_lend_pair_code(callee_code), `&${callee_code.clone()}`)
+});
+export(index_receiver_code);
 export(GenerateExprFn, set_generate_expr_fn, _call_generate_expr, call_projection_mode, chain_leaf_pointer_code);

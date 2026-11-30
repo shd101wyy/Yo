@@ -6611,14 +6611,14 @@ test("nested bare block with an await as a top-level statement of the body compi
 // issues/fixed/io-await-of-a-string-literal-task-rejects-its-str-destination.md:
 // the task's output is the literal's `comptime_str`, and a `str` destination
 // lowers it. `io.await` as a fn's tail and in a typed binding both have one.
-_await_literal_tail :: (fn(io : Io) -> str)({
+_await_literal_tail :: (fn(io : Io) -> &(str, static))({
   task := io.async((io : Io) => "hello async");
   io.await(task, io)
 });
 test("Test io.await of a string-literal task into a str destination", {
   assert(_await_literal_tail(io) == "hello async", "tail position");
   task := io.async((io : Io) => "bound");
-  (s : str) = io.await(task, io);
+  (s : &(str, static)) = io.await(task, io);
   assert(s == "bound", "typed binding");
 });
 // ---------------------------------------------------------------------------
@@ -8313,7 +8313,7 @@ test("a slot local lent &mut beside a separate & list in an io.async body", {
       io.await(yield(io), io);
       _alias_clobber(&mut xs, &xs)
     }),
-    "decision 28's value-root rule"
+    "may not overlap another argument rooted at the same value"
   );
   before := g_alias_disposed;
   n := io.await(_alias_clobber_in_task(io), io);

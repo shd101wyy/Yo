@@ -13,7 +13,7 @@
 - [ ] `yo fmt` on every modified `.yo` file
 - [ ] New/changed behavior has a test that failed before and passes after; bugs carry an `issues/` entry with a `**Severity:**` verdict
 - [ ] Docs updated in both `docs/en-US/` and `docs/zh-CN/`
-- [ ] If this PR lands a plan phase, it updates that plan's status/Progress header (`plans/VALUES_BY_DEFAULT.md`'s "Landed" / "In progress" lines) in the same PR
+- [ ] If this PR lands a plan phase, it updates that plan's status header and the `plans/ROADMAP.md` line in the same PR
 
 ## LLM attribution
 
