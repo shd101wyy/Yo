@@ -1003,4 +1003,3 @@ export(main);
 - [TRAITS.md](./TRAITS.md#index-特征)：投影与 `xs(i)`。
 - [WEAK.md](./WEAK.md)、[ARC.md](./ARC.md)、[TRAIT_OBJECTS.md](./TRAIT_OBJECTS.md)。
 - [ERROR_DIAGNOSTICS.md](./ERROR_DIAGNOSTICS.md)：所有诊断代码。
-- 设计记录：`plans/VALUES_BY_DEFAULT.md`（模型及其决策）与 `plans/backlog/REFERENCES_AND_ORIGINS.md`（来源）。

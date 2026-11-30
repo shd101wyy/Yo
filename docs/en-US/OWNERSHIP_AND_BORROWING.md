@@ -1149,5 +1149,3 @@ Run tests under `--sanitize address` when a change leans on the borrow rules.
 - [TRAITS.md](./TRAITS.md#index-trait): projections and `xs(i)`.
 - [WEAK.md](./WEAK.md), [ARC.md](./ARC.md), [TRAIT_OBJECTS.md](./TRAIT_OBJECTS.md).
 - [ERROR_DIAGNOSTICS.md](./ERROR_DIAGNOSTICS.md): every diagnostic code.
-- The design records: `plans/VALUES_BY_DEFAULT.md` (the model and its
-  decisions) and `plans/backlog/REFERENCES_AND_ORIGINS.md` (origins).
