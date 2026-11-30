@@ -4,7 +4,8 @@
 //!
 //! Handles `value(arg)` calls dispatched via the Index trait.
 //! For comptime arrays/strings: performs compile-time element indexing
-//! (range slicing falls through to the runtime slice_copy rewrite).
+//! (a runtime range of a `String` or a collection falls through to the
+//! slice_copy rewrite; a `str` range is `str`'s `Index(Range(usize))`).
 //! For runtime values: looks up the index method and returns UnknownVal.
 //!
 //! Phase 3u simplifications:
@@ -63,6 +64,7 @@ pragma(Pragma.AllowUnsafe);
   unmark_node_preevaluated
 } :: import("../../expr-info.yo");
 { type_implements_trait_bool } :: import("../trait-checking.yo");
+{ type_is_sized } :: import("../../types/utils.yo");
 { note_projection_call_deref } :: import("../exprs/property-access.yo");
 { format_error_message, format_error_message_with_help, format_eval_failure, with_code } :: import("../../error.yo");
 { E_WRITE_THROUGH_BORROW } :: import("../../diagnostics.yo");
@@ -459,6 +461,18 @@ _find_all_index_methods :: (
       );
       ri = (ri + usize(1));
     });
+  });
+  // A reference VALUE to an unsized place (`s := "lit"`, a `&str` call
+  // result) indexes the place it refers to: `s(a .. b)` is `str`'s range
+  // projection, as a `&str` parameter's read-through place is.
+  if(result.len() == usize(0), {
+    match(
+      t_refine_inner(concrete_type),
+      Rc(.Reference({ pointee : up })) => if(!type_is_sized(&up), {
+        return(_find_all_index_methods(&up, env, method_name));
+      }),
+      _ => ()
+    );
   });
   result
 });

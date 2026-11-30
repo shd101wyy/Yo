@@ -7,7 +7,7 @@ Go 的模型相同。这条规则贯穿日常代码里会遇到的所有字符�
 | 类型 | `len()` | 切片 | 元素访问 |
 | --- | --- | --- | --- |
 | `String`（`std/string`） | 字节数，O(1) | `substring(a, b)` —— 字节 | `byte_at(i)` → `u8`，`get_byte(i)` → `Option(u8)`，`at(i)` → `Option(rune)` |
-| `&str`（prelude；字符串字面量为 `&(str, static)`） | 字节数 | `s(a..b)` —— 零拷贝字节窗口 | `bytes(i)` → `u8`（越界即中止） |
+| `&str`（prelude；字符串字面量为 `&(str, static)`） | 字节数 | `&s(a..b)` —— 指向同一段字节的 `&str` | `bytes(i)` → `u8`（越界即中止） |
 | `StringBuilder`（`std/string`） | 字节数 | — | — |
 | `comptime_str`（编译期） | 字节数 | `slice(a, b)` / `s(a..b)` —— 字节 | `s(i)` → 单 rune 的 `comptime_str` |
 
@@ -150,8 +150,37 @@ export(main);
 `&str` 参数接收其实参所指向的 `str`，就像 `(x : &T)` 接收一个 `T`：字面量、`&str`
 绑定或字段、`impl(str, ...)` 方法的接收者都可以直接传入。闭包按值捕获 `&str` 绑定（`{ s }`）时捕获的是该引用。
 
-**值写法。** 在持有值的位置（按值参数、返回值、带类型的局部变量、结构体字段、数组元素、类型实参如
-`ArrayList(str)`）写出的 `str` 表示 `&(str, static)`：静态字节的视图。
+`str` 没有值写法。在持有值的位置（按值参数、返回值、带类型的局部变量、结构体字段、数组元素、类型实参如
+`ArrayList(str)`）写出的 `str` 是错误 E0619。读取字符串的参数写 `&str`；保存字符串字面量的返回值、字段或集合元素
+要写明这一点：`&(str, static)`，即静态字节的视图。
+
+```yo
+Named :: struct(name : &(str, static));
+
+greeting :: (fn(formal : bool) -> &(str, static))(cond(formal => "Good day", true => "Hi"));
+
+main :: (fn() -> unit)({
+  n := Named(name : greeting(false));
+  _ := n.name.len();
+});
+export(main);
+```
+
+`str` 的区间是覆盖同一段字节的 `str` 位置，因此 `&s(a..b)` 是带有 `s` 的来源的 `&str`：字面量的区间是
+`&(str, static)`，借来的 `&str` 的区间借用 `s` 所借用的东西。边界是字节偏移；超过 `len()` 的终点被截到
+`len()`，起点超过终点时得到空字符串。
+
+```yo
+first_two :: (fn(s : &str) -> &str)(&s(usize(0) .. usize(2)));
+
+main :: (fn() -> unit)({
+  s := "hi there";
+  (hi : &(str, static)) = &s(usize(0) .. usize(2));
+  _ := (first_two("hello"), hi.len(), s(usize(3) .. usize(8)) == "there");
+});
+export(main);
+```
+
 `&str` 与 `String` 或 `str` 的比较（`name == "lit"`、`"lit" == name`）两个方向都可用。
 
 ## 副本、克隆与字节列表
@@ -229,10 +258,10 @@ comptime_assert(s(3 .. 6) == "中"); // 字节区间
   `s.len()`。
 - `Content-Length` 这类协议字段数的是字节；如今 `len()` 默认就是正确答案。
 
-## 字符串字面量作为 `str` 或 C 字符串指针
+## 字符串字面量作为 `&str` 或 C 字符串指针
 
 ```yo
-s := "Hello"; // s : str —— 字符串字面量就是内建的静态字符串视图 `str`。
+s := "Hello"; // s : &(str, static) —— 字符串字面量是静态字节的视图。
 (s2 : *u8) = "Hi"; // 可以显式声明一个 C 字符串指针。
 s3 := (*u8)("Hi"); // 或使用指针类型转换获取 C 字符串指针。
 ```
@@ -345,7 +374,7 @@ greeting := `Hello, ${name}!, age: ${age}`;
 
 含两个或更多部分的模板就是一个 `Formatter`：字面量部分用 `write_str` 写入，插值部分由它自己的 `Display.fmt(self, f : &mut Formatter)` 写入，模板的值是该 formatter 的 `finish()`。每个部分都把文本直接写进同一个结果，因此 `String` 部分不会先被复制一次。只有一个部分的模板（`${s}`）就是 `s.to_string()`，即 `Display` 的默认（provided）方法：它在一个新的 formatter 中运行 `fmt`（`String` 和 `str` 重写了它，直接复制自己的字节）。
 
-自定义类型实现 `Display` 后即可被打印和插值。它的 `fmt` 用 `write_str`（一个 `str`）、`write_rune`、`write`（任意 `Display` 值）和 `write_debug`（任意 `Debug` 值）写入 formatter：
+自定义类型实现 `Display` 后即可被打印和插值。它的 `fmt` 用 `write_str`（一个 `&str`）、`write_rune`、`write`（任意 `Display` 值）和 `write_debug`（任意 `Debug` 值）写入 formatter：
 
 ```yo
 { Display, Formatter } :: import("std/fmt");

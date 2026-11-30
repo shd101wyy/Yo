@@ -426,7 +426,7 @@ through a channel.
 
 An `io.async` body may borrow instead of owning: name the borrow in its
 capture list (`{ &x }`, `{ &mut x }`). The Future it makes is then
-**second-class** (§3.13 A2 of `plans/VALUES_BY_DEFAULT.md`), like a closure
+**second-class**, like a closure
 that borrows:
 
 - it may be awaited where it is made, as the operand of `io.await` (directly, or
@@ -954,7 +954,7 @@ main :: (fn(io : Io) -> unit)({
 export(main);
 ```
 
-Joining consumes the handle (§3.13 A3 of `plans/VALUES_BY_DEFAULT.md`): the
+Joining consumes the handle: the
 result moves out of the task, and a `join` of a finished task resolves at
 once. `join_all`, `race_first` and `any_first` consume their handles too. `race` and `any` take the list by value and hand it back with
 the index, `(index, handles)`, so the losers can still be aborted or joined:
@@ -976,8 +976,7 @@ add several tasks to one wait.
 ### Timeouts and select over borrowing Futures
 
 `timeout(fut, d, io)` and the two-way `select(a, b, io)` take Futures, not
-handles (§3.13 A4 of `plans/VALUES_BY_DEFAULT.md`; Tokio's `time::timeout` and
-`select!`):
+handles (Tokio's `time::timeout` and `select!`):
 
 - `timeout` resolves to `Ok(v)`, `Err(TimeoutError.Elapsed)` when the deadline
   fires first, or `Err(TimeoutError.Aborted)` when the operand was aborted on

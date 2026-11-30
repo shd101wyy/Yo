@@ -50,7 +50,7 @@ $ node app.js
 
 ### 导出函数
 
-WebAssembly 模块通过普通的 C 函数与 JavaScript 交互。Yo 的 `str`、`String`、`ArrayList`
+WebAssembly 模块通过普通的 C 函数与 JavaScript 交互。Yo 的 `&str`、`String`、`ArrayList`
 以及其他所有托管类型都留在模块内部：边界上只传整数、浮点数和裸指针。
 
 - **JavaScript 调用的每个函数都要 `export(...)`。** 导出的函数在生成的 C 代码中保留原名，
@@ -155,14 +155,14 @@ export(wasm_alloc, wasm_free, transform);
 `GlobalAllocator.malloc` 和 `.free` 使用 `?*void`：`malloc` 失败时返回 `.None`，
 `free(.None)` 什么也不做。`wasm_free` 接受 `?*u8`，因此 JavaScript 可以安全地传入 `0`。
 
-### 把输入借用为 `str`
+### 把输入借用为 `&str`
 
-`str.from_raw_parts(ptr, len)` 不拷贝地把调用方的字节包装成 `str`，函数便可以对其使用
-`str` 的 API。这个视图的有效期取决于背后的缓冲区：只在调用期间使用；若有内容需要活过本次调用，
+`str.from_raw_parts(ptr, len)` 不拷贝地把调用方的字节包装成字符串视图 `&(str, static)`，函数便可以对其使用
+`str` 的 API。这个类型声称字节是静态的，因此视图的有效期取决于背后的缓冲区：只在调用期间使用；若有内容需要活过本次调用，
 就拷贝一份（`String.from(view)`）。
 
 ```yo
-//! 在一次调用期间把调用方的字节借用为 `str`。
+//! 在一次调用期间把调用方的字节借用为 `&str`。
 pragma(Pragma.AllowUnsafe);
 
 /// 统计 `input_ptr` 处 `input_len` 个字节中等于 `needle` 的字节数。
