@@ -1936,14 +1936,17 @@ is_value_nominal_type :: (fn(ty_in : &TypeValue) -> bool)({
   )
 });
 /// The trait through which `ty` (already shell-resolved), a value nominal
-/// type, declares move-only itself, or `""` (see `MoveOnlyNominalFn`).
+/// type, declares move-only itself, or `""` (see `MoveOnlyNominalFn`). A
+/// cell handle (`Rc`, `Arc`, `cell_handle_view`) never does: it releases its
+/// cell in its `Drop` impl, yet its copies share one cell, so it is a counted
+/// handle, copied explicitly (decision 17), not a move-only value (§3.4).
 _nominal_move_only_trait :: (fn(ty : &TypeValue) -> String)(
   cond(
     !g_move_only_possible => String.new(),
     true => match(
       g_move_only_nominal_fn,
       .None => String.new(),
-      .Some(f) => if(is_value_nominal_type(ty), f(ty), String.new())
+      .Some(f) => if(is_value_nominal_type(ty) && cell_handle_view(ty).is_none(), f(ty), String.new())
     )
   )
 );

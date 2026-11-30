@@ -34,7 +34,6 @@
   BF_YO_DECR_RC,
   BF_YO_DROP_IN_PLACE,
   BF_YO_INCR_RC,
-  BF_YO_RC_OWN,
   BF_YO_RC_FORGET_PAYLOAD,
   BF_YO_DROP_ARRAY_ELEMENT,
   BF_YO_DROP_TUPLE_ELEMENT,
@@ -103,7 +102,7 @@
 { set_generate_expr_fn, _call_generate_expr, call_projection_mode, index_receiver_code } :: import("./dispatch.yo");
 { is_builtin_yo_inline_function, codegen_fatal_expr } :: import("../constants.yo");
 { generate_atom } :: import("./atom.yo");
-{ generate_yo_drop_in_place, generate_yo_decr_rc, generate_yo_incr_rc, generate_yo_rc_own, generate_yo_rc_forget_payload, generate_yo_decr_rc_atomic, generate_yo_incr_rc_atomic, generate_yo_dyn_drop, generate_drop, generate_yo_drop_array_element, generate_yo_drop_tuple_element, generate_yo_sometype_drop } :: import("./rc-fns.yo");
+{ generate_yo_drop_in_place, generate_yo_decr_rc, generate_yo_incr_rc, generate_yo_rc_forget_payload, generate_yo_decr_rc_atomic, generate_yo_incr_rc_atomic, generate_yo_dyn_drop, generate_drop, generate_yo_drop_array_element, generate_yo_drop_tuple_element, generate_yo_sometype_drop } :: import("./rc-fns.yo");
 { generate_panic } :: import("./panic.yo");
 { generate_asm, generate_global_asm } :: import("./asm.yo");
 { generate_dyn_call } :: import("./dyn.yo");
@@ -746,10 +745,10 @@ generate_func_call :: (fn(expr : &AstExpr, indent : &String, context : &mut Func
       return(out);
     }
   );
-  // The `___drop` builtin is lowered by its dedicated generator
+  // The `__yo_drop` builtin is lowered by its dedicated generator
   // (generate_drop), which resolves the operation from the value's TYPE and is
   // authoritative — it must never be diverted through a macro_expansion.
-  // `(___drop)(x)` stays a builtin call all the way to codegen
+  // `__yo_drop(x)` stays a builtin call all the way to codegen
   // (see the stub note in evaluator/builtins/drop.yo). Because the
   // builtin expr survives here, a stale id-keyed side-table entry (from a colliding
   // expr id) could otherwise mis-route it and double-emit `f(x)(x)`. Route it first.
@@ -774,7 +773,6 @@ generate_func_call :: (fn(expr : &AstExpr, indent : &String, context : &mut Func
   if(ast_expr_is_fn_call_of(expr, BF_YO_DROP_IN_PLACE, Option(usize).None), return(generate_yo_drop_in_place(expr, indent.clone(), context)));
   if(ast_expr_is_fn_call_of(expr, BF_YO_DECR_RC, Option(usize).None), return(generate_yo_decr_rc(expr, indent.clone(), context)));
   if(ast_expr_is_fn_call_of(expr, BF_YO_INCR_RC, Option(usize).None), return(generate_yo_incr_rc(expr, indent.clone(), context)));
-  if(ast_expr_is_fn_call_of(expr, BF_YO_RC_OWN, Option(usize).None), return(generate_yo_rc_own(expr, indent.clone(), context)));
   if(ast_expr_is_fn_call_of(expr, BF_YO_RC_FORGET_PAYLOAD, Option(usize).None), return(generate_yo_rc_forget_payload(expr, indent.clone(), context)));
   if(ast_expr_is_fn_call_of(expr, BF_YO_DROP_ARRAY_ELEMENT, Option(usize).None), return(generate_yo_drop_array_element(expr, indent.clone(), context)));
   if(ast_expr_is_fn_call_of(expr, BF_YO_DROP_TUPLE_ELEMENT, Option(usize).None), return(generate_yo_drop_tuple_element(expr, indent.clone(), context)));

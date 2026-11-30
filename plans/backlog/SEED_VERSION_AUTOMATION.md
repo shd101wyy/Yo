@@ -957,6 +957,11 @@ no longer drop in place: #1584 made them move the value out with
 `__yo_ptr_read`. `___drop` now appears in `std/` only inside
 `drop_in_place` itself.
 
+VERDICTS-70 row 15 (v0.2.82, on the v0.2.81 seed) put `drop_in_place`'s body
+on the `__yo_drop_in_place` intrinsic and deleted `___drop` as a spellable
+builtin: the compiler's own drop is `__yo_drop`, accepted only in code the
+compiler synthesizes.
+
 ## Seed-gated follow-up (2026-10-17): a generic derive over a container of its parameter
 
 `derive(generic(A : Type), where(A <: Clone), T(A), Clone)` failed with

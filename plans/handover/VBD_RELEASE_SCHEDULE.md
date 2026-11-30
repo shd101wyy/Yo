@@ -154,7 +154,10 @@ v0.2.82.
 Needs the v0.2.81 seed.
 
 - **VERDICTS-70 row 15**, `drop_in_place` Generation B: the prelude's `drop_in_place` on the intrinsic, `Drop`
-  impls for `Rc`/`Arc`, and `___drop`, `__yo_rc_own` and the builtin decrement arm deleted.
+  impls for `Rc`/`Arc`, and `___drop`, `__yo_rc_own` and the builtin decrement arm deleted. **Landed** (lane row15,
+  branch `v0282/row15-drop-gen-b`): `___drop` is the compiler-only `__yo_drop` (Fable Q15a), `__yo_rc_own` gave way to
+  `Rc.from_raw`/`Arc.from_raw` (Q15b), the cell primitive has no drop glue, and the tests were rewritten by intent (Q15c).
+  Row 14's deferred "needs drop" renames follow on `v0282/needs-drop-renames`.
 - VERDICTS-78 Q3 PR 3: `append_to` and `Format` deleted (landed: `Display` lost its provided `append_to`, `std/fmt/format.yo`
   and the `Format` export are gone, `${x:spec}` is the one spelling).
 - S3b-`str` PR B: the value-`str` alias deleted, with the std and src sweep of value `str` spellings and the

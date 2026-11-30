@@ -27,7 +27,6 @@ pragma(Pragma.AllowUnsafe);
   ast_expr_is_capture_list_params,
   ast_expr_to_string,
   make_err_expr,
-  BF_DROP,
   BF_DOT,
   BK_BEGIN,
   BK_COND,
@@ -156,10 +155,10 @@ pragma(Pragma.AllowUnsafe);
 { type_is_bitwise_copy, type_contains_rc_type, type_contains_rc_cell_or_move_only, type_is_move_only, type_requires_explicit_copy, type_holds_counted_handle, type_lacks_clone, move_only_reason, CaptureBorrow, collect_type_borrows, type_is_second_class, capture_borrow_place_string, capture_borrows_exist, type_first_mut_borrow, is_bound_closure_identity, is_closure_capture_struct, resolve_cell_chain, is_future_value_type, is_bare_callable_into_dyn_fn, type_holds_dyn_by_value, dyn_type_lists_clone, fn_trait_call_func_type, type_carries_origin, nominal_has_hidden_origin, type_reaches_user_drop, type_nominal_drop_uses_roots, note_origin_types_exist, type_is_typed_fnmut_closure, capture_struct_is_fnmut, future_unreturnable_borrow, future_origin_names, get_all_some_types, type_is_sized, type_spells_checked_static } :: import("../types/utils.yo");
 { expr_info_table_set, is_mut_global, is_thread_local, lookup_macro_expansion, is_reference_self_place, unsize_reference_mode, mark_fnonce_capture_drop } :: import("../expr-info.yo");
 { is_global_mut_rule_exempt } :: import("./memory-safety.yo");
-// The scope-end drops build + evaluate `___drop(name)` calls.
+// The scope-end drops build + evaluate `__yo_drop(name)` calls.
 // `parser.yo` is upstream (no cycle); `exprs/expr.yo` is the cycle-free
 // late-binding dispatcher (it imports neither utils.yo nor any handler).
-{ generate_expr_from_code } :: import("../parser.yo");
+{ synthesized_drop_expr } :: import("../parser.yo");
 { evaluate_expression_raw } :: import("./exprs/expr.yo");
 { panic, assert } :: import("std/assert");
 { RefCell } :: import("std/sync/refcell");
@@ -1114,7 +1113,7 @@ move_only_help :: (fn(name : &String, ty : &TypeValue) -> Option(String))(
         // A raw cell handle has no `clone`: its second handle is the
         // retained count `Rc.clone` makes.
         (type_requires_explicit_copy(ty) && is_cell_primitive_type(ty)) => Option(String).Some(
-          `\`${name}\` is a raw cell handle, which has no \`clone\`: a second handle is a new count on the cell, retained with \`__yo_incr_rc\` (\`__yo_incr_rc_atomic\` for an atomic cell) and owned with \`__yo_rc_own\`, as the prelude's \`Rc.clone\` does. Or move it (\`sink(${name})\`), or lend it with \`&${name}\`.`
+          `\`${name}\` is a raw cell handle, which has no \`clone\`: a second handle is a new count on the cell, retained with \`__yo_incr_rc\` (\`__yo_incr_rc_atomic\` for an atomic cell) and owned by the handle a wrapper builds over it, as the prelude's \`Rc.clone\` does with \`Rc.from_raw\`. Or move it (\`sink(${name})\`), or lend it with \`&${name}\`.`
         ),
         (type_requires_explicit_copy(ty) && type_lacks_clone(ty)) => Option(String).Some(
           `\`${name}\` has type \`${type_to_string(ty)}\`, which owns what it holds and is not \`Clone\`, so it moves: give the type a \`Clone\` impl to copy it with \`${name}.clone()\`, move it (\`sink(${name})\`), or lend it to a \`&mut T\` parameter. A \`&T\` parameter borrows it without a copy (the call lends it with \`&${name}\`).`
@@ -2732,7 +2731,7 @@ access_variable :: (fn(v : &Variable, kind : &LocalBorrowAccess, tok : &Token, e
   capture_freeze_access(v, kind, tok, env, ctx, exn);
 });
 /// The move of the binding `v` at `tok` (a by-value argument, `consume(v)`,
-/// the `___drop` builtin): `access_variable` with `Move`. Code the compiler
+/// the `__yo_drop` builtin): `access_variable` with `Move`. Code the compiler
 /// generates (`auto-generated://`: scope-end drops, desugared moves) is
 /// judged against the local borrows only — its moves are the closure's own
 /// teardown, not a user's access of a place a capture freezes.
@@ -4936,7 +4935,7 @@ _first_some_token :: (fn(toks : &ArrayList(Option(Token))) -> Option(Token))({
   Option(Token).None
 });
 /// A value moved in some arms of a `cond`/`match` and kept in others: attach
-/// `___drop(name)` to the end of each arm that keeps it (the arm body's
+/// `__yo_drop(name)` to the end of each arm that keeps it (the arm body's
 /// deferred drops, which codegen emits inside the arm, after its value).
 /// Where the arms meet, the value is then moved or dropped on every path, so
 /// the caller marks it consumed. True when the drops are attached, or when
@@ -5054,7 +5053,7 @@ _drop_in_arms_that_keep :: (
         .Some(body) => match(
           expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&body)),
           .Some(bi) => {
-            drop_expr := generate_expr_from_code(`${BF_DROP}(${v.*.*.name})`, exn);
+            drop_expr := synthesized_drop_expr(&v.*.*.name, exn);
             evaluated := evaluate_expression_raw(&drop_expr, env, ctx, exn);
             if(own_capture, {
               mark_fnonce_capture_drop(ast_expr_id(&evaluated));
@@ -5087,7 +5086,7 @@ _drop_in_arms_that_keep :: (
 /// that operand lets it, so a value it moves is moved on that path only: the
 /// path that skips the operand still owns the value. That path gets the drop,
 /// as a `cond` arm that keeps a value its sibling moved does
-/// (`_drop_in_arms_that_keep`): `___drop(name)` is recorded for the operand
+/// (`_drop_in_arms_that_keep`): `__yo_drop(name)` is recorded for the operand
 /// (`record_skipped_operand_drops`), and codegen emits it in the `else` of the
 /// `if` that guards the operand (`generate_op_and` / `generate_op_or`).
 /// Where the operator ends the value is moved or dropped on every path, so it
@@ -5119,7 +5118,7 @@ drop_moves_of_skippable_operand :: (
           // an unmoved local is (`_drop_in_arms_that_keep`).
           moved_at := v.*.consumed_at_token();
           v.*.set_consumed_at_token(Option(Token).None);
-          drop_expr := generate_expr_from_code(`${BF_DROP}(${v.*.name})`, exn);
+          drop_expr := synthesized_drop_expr(&v.*.name, exn);
           sc_drop := evaluate_expression_raw(&drop_expr, env, ctx, exn);
           // An `FnOnce` closure's own capture: tagged as `_drop_in_arms_that_keep` does.
           if(is_own_fnonce_capture(&v, env, ctx), {
