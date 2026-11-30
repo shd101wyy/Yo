@@ -1101,13 +1101,13 @@ move_only_help :: (fn(name : &String, ty : &TypeValue) -> Option(String))(
       .None => cond(
         (type_holds_dyn_by_value(ty) || _is_box_of_dyn(ty)) => Option(String).Some(_dyn_copy_note(name, ty)),
         (type_requires_explicit_copy(ty) && _is_closure_type(ty)) => Option(String).Some(
-          `\`${name}\` is a closure, and a closure is \`Copy\` exactly when every by-value capture is (plans/VALUES_BY_DEFAULT.md decision 36): ${_closure_copy_remedy(ty, name.clone())}`
+          `\`${name}\` is a closure, and a closure is \`Copy\` exactly when every by-value capture is: ${_closure_copy_remedy(ty, name.clone())}`
         ),
         (type_requires_explicit_copy(ty) && !type_contains_rc_cell_or_move_only(ty) && type_lacks_clone(ty)) => Option(String).Some(
-          `\`${name}\` has type \`${type_to_string(ty)}\`, which is neither \`Copy\` nor \`Clone\`, so it is move-only (plans/VALUES_BY_DEFAULT.md decision 36): give the type \`derive(${_copy_derive_target(ty)}, Copy, Clone)\` to copy it implicitly, or move it (\`sink(${name})\`).`
+          `\`${name}\` has type \`${type_to_string(ty)}\`, which is neither \`Copy\` nor \`Clone\`, so it is move-only: give the type \`derive(${_copy_derive_target(ty)}, Copy, Clone)\` to copy it implicitly, or move it (\`sink(${name})\`).`
         ),
         (type_requires_explicit_copy(ty) && !type_contains_rc_cell_or_move_only(ty)) => Option(String).Some(
-          `\`${name}\` has type \`${type_to_string(ty)}\`, which is not \`Copy\` (plans/VALUES_BY_DEFAULT.md decision 36): give the type \`derive(${_copy_derive_target(ty)}, Copy, Clone)\` to copy it implicitly, write \`${name}.clone()\` for a copy, or move it (\`sink(${name})\`).`
+          `\`${name}\` has type \`${type_to_string(ty)}\`, which is not \`Copy\`: give the type \`derive(${_copy_derive_target(ty)}, Copy, Clone)\` to copy it implicitly, write \`${name}.clone()\` for a copy, or move it (\`sink(${name})\`).`
         ),
         type_holds_counted_handle(ty) => Option(String).Some(_counted_handle_help(name, ty)),
         // A raw cell handle has no `clone`: its second handle is the
@@ -1139,8 +1139,8 @@ _is_box_of_dyn :: (fn(ty : &TypeValue) -> bool)(match(unique_box_payload_type(ty
 /// `Dyn` is move-only, and sharing one payload is `Rc(Dyn(...))`.
 _dyn_copy_note :: (fn(name : &String, ty : &TypeValue) -> String)(
   cond(
-    type_lacks_clone(ty) => `\`${name}\` holds a \`Dyn\`, which owns its payload alone (plans/VALUES_BY_DEFAULT.md decision 7) and copies only with \`Clone\` in its trait list, so \`${type_to_string(ty)}\` is move-only: move it (\`sink(${name})\`), lend it with \`&\`, list \`Clone\` in the \`Dyn\` (\`Dyn(Trait, Clone)\`) to copy it with \`.clone()\`, or share one payload through \`Rc(Dyn(...))\`.`,
-    true => `\`${name}\` holds a \`Dyn\`, which owns its payload alone (plans/VALUES_BY_DEFAULT.md decision 7): write \`${name}.clone()\` for an independent copy, move it (\`sink(${name})\`), lend it with \`&\`, or share one payload through \`Rc(Dyn(...))\`.`
+    type_lacks_clone(ty) => `\`${name}\` holds a \`Dyn\`, which owns its payload alone and copies only with \`Clone\` in its trait list, so \`${type_to_string(ty)}\` is move-only: move it (\`sink(${name})\`), lend it with \`&\`, list \`Clone\` in the \`Dyn\` (\`Dyn(Trait, Clone)\`) to copy it with \`.clone()\`, or share one payload through \`Rc(Dyn(...))\`.`,
+    true => `\`${name}\` holds a \`Dyn\`, which owns its payload alone: write \`${name}.clone()\` for an independent copy, move it (\`sink(${name})\`), lend it with \`&\`, or share one payload through \`Rc(Dyn(...))\`.`
   )
 );
 /// A closure's type: its identity, or its capture record.
@@ -1174,17 +1174,17 @@ _counted_handle_ctor :: (fn(ty : &TypeValue) -> String)(cond(is_arc_type(&t_refi
 /// `Arc.clone(h)`, or the `.clone()` of a value holding one.
 _counted_handle_help :: (fn(name : &String, ty : &TypeValue) -> String)(
   cond(
-    is_counted_handle_value_type(&t_refine_inner(ty)) => `\`${name}\` is a counted handle (\`${type_to_string(ty)}\`), and a copy of a handle is a new owner, so it is spelled where it is made (plans/VALUES_BY_DEFAULT.md decision 17): write \`${_counted_handle_ctor(ty)}.clone(${name})\` for a second handle, move it (its last use moves it), or lend it with \`&${name}\` to a \`&T\` parameter.`,
-    type_lacks_clone(ty) => `\`${name}\` has type \`${type_to_string(ty)}\`, which holds a counted handle (\`Rc\`/\`Arc\`), so it is copied only explicitly (plans/VALUES_BY_DEFAULT.md decision 17), and it is not \`Clone\`: give it \`derive(${_copy_derive_target(ty)}, Clone)\`, whose clone copies each handle, or move it (\`sink(${name})\`).`,
-    true => `\`${name}\` has type \`${type_to_string(ty)}\`, which holds a counted handle (\`Rc\`/\`Arc\`), so it is copied only explicitly (plans/VALUES_BY_DEFAULT.md decision 17): write \`${name}.clone()\` for a copy (it copies each handle), move it (\`sink(${name})\`), or lend it with \`&${name}\` to a \`&T\` parameter.`
+    is_counted_handle_value_type(&t_refine_inner(ty)) => `\`${name}\` is a counted handle (\`${type_to_string(ty)}\`), and a copy of a handle is a new owner, so it is spelled where it is made: write \`${_counted_handle_ctor(ty)}.clone(${name})\` for a second handle, move it (its last use moves it), or lend it with \`&${name}\` to a \`&T\` parameter.`,
+    type_lacks_clone(ty) => `\`${name}\` has type \`${type_to_string(ty)}\`, which holds a counted handle (\`Rc\`/\`Arc\`), so it is copied only explicitly, and it is not \`Clone\`: give it \`derive(${_copy_derive_target(ty)}, Clone)\`, whose clone copies each handle, or move it (\`sink(${name})\`).`,
+    true => `\`${name}\` has type \`${type_to_string(ty)}\`, which holds a counted handle (\`Rc\`/\`Arc\`), so it is copied only explicitly: write \`${name}.clone()\` for a copy (it copies each handle), move it (\`sink(${name})\`), or lend it with \`&${name}\` to a \`&T\` parameter.`
   )
 );
 /// `_counted_handle_help` for a value with no name of its own.
 _counted_handle_type_help :: (fn(ty : &TypeValue) -> String)(
   cond(
-    is_counted_handle_value_type(&t_refine_inner(ty)) => `\`${type_to_string(ty)}\` is a counted handle, and a copy of a handle is a new owner, so it is spelled where it is made (plans/VALUES_BY_DEFAULT.md decision 17): wrap the place in \`${_counted_handle_ctor(ty)}.clone(...)\` for a second handle, lend it to a \`&T\` parameter, or move its whole owner.`,
-    type_lacks_clone(ty) => `\`${type_to_string(ty)}\` holds a counted handle (\`Rc\`/\`Arc\`), so it is copied only explicitly (plans/VALUES_BY_DEFAULT.md decision 17), and it is not \`Clone\`: give it \`derive(${_copy_derive_target(ty)}, Clone)\`, lend it to a \`&T\` parameter, or move its whole owner.`,
-    true => `\`${type_to_string(ty)}\` holds a counted handle (\`Rc\`/\`Arc\`), so it is copied only explicitly (plans/VALUES_BY_DEFAULT.md decision 17): call \`.clone()\` on it for a copy (it copies each handle), lend it to a \`&T\` parameter, or move its whole owner.`
+    is_counted_handle_value_type(&t_refine_inner(ty)) => `\`${type_to_string(ty)}\` is a counted handle, and a copy of a handle is a new owner, so it is spelled where it is made: wrap the place in \`${_counted_handle_ctor(ty)}.clone(...)\` for a second handle, lend it to a \`&T\` parameter, or move its whole owner.`,
+    type_lacks_clone(ty) => `\`${type_to_string(ty)}\` holds a counted handle (\`Rc\`/\`Arc\`), so it is copied only explicitly, and it is not \`Clone\`: give it \`derive(${_copy_derive_target(ty)}, Clone)\`, lend it to a \`&T\` parameter, or move its whole owner.`,
+    true => `\`${type_to_string(ty)}\` holds a counted handle (\`Rc\`/\`Arc\`), so it is copied only explicitly: call \`.clone()\` on it for a copy (it copies each handle), lend it to a \`&T\` parameter, or move its whole owner.`
   )
 );
 /// The E0901 note for a value that has no name of its own (a field, an
@@ -1199,13 +1199,13 @@ move_only_type_help :: (fn(ty : &TypeValue) -> Option(String))(
     .None => cond(
       type_holds_dyn_by_value(ty) => Option(String).Some(_dyn_copy_note(String.from("the value"), ty)),
       (type_requires_explicit_copy(ty) && _is_closure_type(ty)) => Option(String).Some(
-        `\`${type_to_string_for_message(ty)}\` is a closure, and a closure is \`Copy\` exactly when every by-value capture is (plans/VALUES_BY_DEFAULT.md decision 36): ${_closure_copy_remedy(ty, String.from("the closure"))}`
+        `\`${type_to_string_for_message(ty)}\` is a closure, and a closure is \`Copy\` exactly when every by-value capture is: ${_closure_copy_remedy(ty, String.from("the closure"))}`
       ),
       (type_requires_explicit_copy(ty) && !type_contains_rc_cell_or_move_only(ty) && type_lacks_clone(ty)) => Option(String).Some(
-        `\`${type_to_string_for_message(ty)}\` is neither \`Copy\` nor \`Clone\`, so it is move-only (plans/VALUES_BY_DEFAULT.md decision 36): give it \`derive(${_copy_derive_target(ty)}, Copy, Clone)\` to copy it implicitly, or move its whole owner.`
+        `\`${type_to_string_for_message(ty)}\` is neither \`Copy\` nor \`Clone\`, so it is move-only: give it \`derive(${_copy_derive_target(ty)}, Copy, Clone)\` to copy it implicitly, or move its whole owner.`
       ),
       (type_requires_explicit_copy(ty) && !type_contains_rc_cell_or_move_only(ty)) => Option(String).Some(
-        `\`${type_to_string_for_message(ty)}\` is not \`Copy\` (plans/VALUES_BY_DEFAULT.md decision 36): give it \`derive(${_copy_derive_target(ty)}, Copy, Clone)\` to copy it implicitly, call \`.clone()\` on it for a copy, or move its whole owner.`
+        `\`${type_to_string_for_message(ty)}\` is not \`Copy\`: give it \`derive(${_copy_derive_target(ty)}, Copy, Clone)\` to copy it implicitly, call \`.clone()\` on it for a copy, or move its whole owner.`
       ),
       type_holds_counted_handle(ty) => Option(String).Some(_counted_handle_type_help(ty)),
       type_requires_explicit_copy(ty) => Option(String).Some(
@@ -1263,7 +1263,7 @@ use_of_moved_value_error :: (fn(name : &String, ty : &TypeValue, use_tok : &Toke
 moved_value_help :: (fn(name : &String, ty : &TypeValue, moved_tok : &Token) -> Option(String))(
   cond(
     consuming_match_scrutinee_at(moved_tok) => Option(String).Some(
-      `a \`match\` consumes an owned scrutinee (plans/VALUES_BY_DEFAULT.md decision 26): match through a borrow to keep using \`${name}\`, \`match(&${name}, …)\`, or \`match(&mut ${name}, …)\` to write through the bindings`
+      `a \`match\` consumes an owned scrutinee: match through a borrow to keep using \`${name}\`, \`match(&${name}, …)\`, or \`match(&mut ${name}, …)\` to write through the bindings`
     ),
     consuming_destructure_source_at(moved_tok) => Option(String).Some(
       `a destructuring consumes an owned source, as a \`match\` does: destructure a borrow to keep using \`${name}\`, \`{ … } := &${name}\`, or \`{ … } := &mut ${name}\` to write through the names`
@@ -1875,7 +1875,7 @@ transfer_explicit_copy_value :: (fn(rhs : &AstExpr, ei : &ExprInfo, variable_nam
           _throw_explicit_copy_violation(rhs, &ei.ty(), &what, ctx, exn);
         });
       },
-      v.*.is_module_level() => _throw_explicit_copy_violation(rhs, &ei.ty(), String.from("it is a module-level binding, which lives for the whole program and is never moved. Copy it with `.clone()`, or lend it with `&` (a call may borrow a module-level binding only while nothing writes it, plans/VALUES_BY_DEFAULT.md decision 18 rule 3)."), ctx, exn),
+      v.*.is_module_level() => _throw_explicit_copy_violation(rhs, &ei.ty(), String.from("it is a module-level binding, which lives for the whole program and is never moved. Copy it with `.clone()`, or lend it with `&` (a call may borrow a module-level binding only while nothing writes it)."), ctx, exn),
       moves_reference_itself(rhs, &ei.ty(), &v) => set_expr_as_consumed(rhs, &ei.env(), false, ctx, exn),
       (v.*.is_ref() && !v.*.is_borrow_match_binding()) => _throw_explicit_copy_violation(rhs, &ei.ty(), String.from("it is a `&mut` borrow, which names storage the caller owns. Lend it on with `&mut`, or move the caller's value."), ctx, exn),
       is_fn_capture_value_binding(v.*.id()) => _throw_fn_closure_moves_capture(rhs, &ei.ty(), v.*.id(), ctx, exn),
@@ -2014,7 +2014,7 @@ _bare_callable_into_dyn_fn :: (
   bc_tok := _written_leftmost_token(value);
   bc_text := ast_expr_to_string(value);
   bc_spelled := _dyn_fn_erasure_of(slot_ty, &bc_text);
-  bc_msg := `A callable flows bare into ${site} of type \`${type_to_string(slot_ty)}\`: \`${bc_text}\` ${given}, and a value becomes a \`Dyn\` only where the program says so (plans/VALUES_BY_DEFAULT.md decision 44). Write \`${bc_spelled}\`, which moves the callable behind the pointer the slot takes. An \`Impl(Fn(...))\` slot takes the closure as it is.`;
+  bc_msg := `A callable flows bare into ${site} of type \`${type_to_string(slot_ty)}\`: \`${bc_text}\` ${given}, and a value becomes a \`Dyn\` only where the program says so. Write \`${bc_spelled}\`, which moves the callable behind the pointer the slot takes. An \`Impl(Fn(...))\` slot takes the closure as it is.`;
   bc_help := Option(String).Some(`write \`${bc_spelled}\``);
   bc_err := match(
     value,
@@ -2305,7 +2305,7 @@ reject_write_through_rc :: (fn(place : &AstExpr, kind : &(str, static), param_ty
         with_code(
           format_error_message_with_help(
             ast_expr_token(place),
-            `Cannot ${what}: it is in the payload of the \`Rc\` handle \`${h_text}\` (\`${h_ty}\`), and an \`Rc\`'s payload is shared, so it is read-only through the handle, as Rust's (plans/VALUES_BY_DEFAULT.md decision 46). Another handle to the same cell would see the write, and a borrow of the payload held elsewhere would change under it.`,
+            `Cannot ${what}: it is in the payload of the \`Rc\` handle \`${h_text}\` (\`${h_ty}\`), and an \`Rc\`'s payload is shared, so it is read-only through the handle, as Rust's. Another handle to the same cell would see the write, and a borrow of the payload held elsewhere would change under it.`,
             Option(String).Some(`mutate through a door: keep the payload in a \`RefCell\` (\`Rc(RefCell(T))\`, then \`${h_text}.with_mut(v => ...)\`, std/sync/refcell), call \`Rc.get_mut(&mut ${h_text})\` (\`.Some\` only when no other handle shares the cell; it never clones) or \`Rc.make_mut(&mut ${h_text})\` (it clones the payload when the cell is shared; \`T <: Clone\`), take the payload out of the only handle with \`Rc.try_unwrap(${h_text})\`, own the value uniquely (a plain value or a \`Box(T)\`) instead of sharing it, or, across threads, use \`Arc(Mutex(T))\` or atomics`)
           ),
           E_RC_PAYLOAD_WRITE
@@ -2338,7 +2338,7 @@ reject_second_class_return :: (fn(ty : &TypeValue, tok : &Token, env : &Environm
         with_code(
           format_error_message_with_help(
             tok,
-            `This future borrows the \`&\` parameter \`${b.root_name}\` through a closure it captures (${_capture_borrow_note(&b)}), so it cannot be returned: C passes \`${b.root_name}\` by value, in the frame that returns, and a returned future keeps its own copy of a \`&\` parameter only when its own capture list borrows it (plans/VALUES_BY_DEFAULT.md §3.13 A2).`,
+            `This future borrows the \`&\` parameter \`${b.root_name}\` through a closure it captures (${_capture_borrow_note(&b)}), so it cannot be returned: C passes \`${b.root_name}\` by value, in the frame that returns, and a returned future keeps its own copy of a \`&\` parameter only when its own capture list borrows it.`,
             Option(String).Some(`borrow the parameter in the \`io.async\` body's own capture list (\`io.async({ ${b.root_name} : &${b.root_name}.* }(io : Io) => ...)\`) and read it there, or await the future inside this function`)
           ),
           E_BORROW_ESCAPES
@@ -2432,7 +2432,7 @@ note_second_class_binding :: (
         with_code(
           format_error_message_with_help(
             tok,
-            `A borrowing future cannot be discarded with \`_ := ...\`: it borrows ${_capture_borrow_note(&b0)}, so it is second-class (plans/VALUES_BY_DEFAULT.md §3.13 A2) and is awaited where it is made.`,
+            `A borrowing future cannot be discarded with \`_ := ...\`: it borrows ${_capture_borrow_note(&b0)}, so it is second-class and is awaited where it is made.`,
             Option(String).Some(String.from("await it (`io.await(f(&mut x, io), io)`); a future that is never awaited never runs"))
           ),
           E_BORROW_ESCAPES
@@ -2457,7 +2457,7 @@ note_second_class_binding :: (
       with_code(
         format_error_message_with_help(
           tok,
-          `\`${holder.*.*.name}\` would hold a borrowing future: it borrows ${_capture_borrow_note(&b0)}, so it is second-class (plans/VALUES_BY_DEFAULT.md §3.13 A2) and cannot be bound to a local.`,
+          `\`${holder.*.*.name}\` would hold a borrowing future: it borrows ${_capture_borrow_note(&b0)}, so it is second-class and cannot be bound to a local.`,
           Option(String).Some(String.from("await the future where it is made (`io.await(f(&mut x, io), io)`), or capture the value by value so the future owns it"))
         ),
         E_BORROW_ESCAPES
@@ -2947,7 +2947,7 @@ require_capture_borrow_exclusivity :: (
                     format_error_message_with_help(
                       ast_expr_token(&arg_i),
                       `\`${ast_expr_to_string(&arg_i)}\` is lent exclusively to this call (it is a \`&mut\` argument, or it holds a \`&mut\` capture), and it reaches ${pa.text}, which \`${ast_expr_to_string(&arg_j)}\` in the same call also reaches (${pb.text}): the callee could reach one place through both.`,
-                      Option(String).Some(String.from("split the call, or pass the place through the closure alone (call arguments are exclusive, decisions 28 and 38 B)"))
+                      Option(String).Some(String.from("split the call, or pass the place through the closure alone (call arguments are exclusive)"))
                     ),
                     E_BORROW_CONFLICT
                   ),
@@ -3204,7 +3204,7 @@ _global_handle_conflict :: (fn(gv : &Variable, l : &GlobalHandleLend, what : &St
     with_code(
       format_error_message_with_help(
         &l.at,
-        `Cannot lend ${l.text}: it is a place inside the storage the module-level handle \`${gv.*.*.name}\` points to, and ${what} at ${loc}. A module-level binding has no run-time borrow flag and any function can reach it by name, so that write could replace or reallocate the storage while the callee still holds the borrow, and the callee would read freed memory (plans/VALUES_BY_DEFAULT.md decision 18 rule 3, decision 47).`,
+        `Cannot lend ${l.text}: it is a place inside the storage the module-level handle \`${gv.*.*.name}\` points to, and ${what} at ${loc}. A module-level binding has no run-time borrow flag and any function can reach it by name, so that write could replace or reallocate the storage while the callee still holds the borrow, and the callee would read freed memory.`,
         Option(String).Some(String.from("copy the value out into a local and lend the local (`v := G(i).clone(); f(&v)`), or lend the handle itself (`f(&G)`) and index inside the callee"))
       ),
       E_GLOBAL_LENT_TO_CALL
@@ -3335,7 +3335,7 @@ global_require_mut :: (fn(gv : &Variable, tok : &Token, how : &String, ctx : &Ev
   entries.push(
     TokenAndError(
       token : Rc.clone(tok.*),
-      error_message : `Cannot ${how} \`${gv.*.*.name}\`: it is a module-level binding declared without \`mut\`, so it is immutable, as a Rust \`static\` is (plans/VALUES_BY_DEFAULT.md decision 47).`
+      error_message : `Cannot ${how} \`${gv.*.*.name}\`: it is a module-level binding declared without \`mut\`, so it is immutable, as a Rust \`static\` is.`
     )
   );
   entries.push(TokenAndError(token : Rc.clone(gv.*.*.token), error_message : `\`${gv.*.*.name}\` is declared here; write \`mut(${gv.*.*.name})\` to make it mutable:`));
@@ -3428,7 +3428,7 @@ reject_malformed_mut_marker :: (fn(holder : &AstExpr, idx : usize, exn : Excepti
       .Some(arg) => if(ast_expr_is_fn_call_of(&arg, "mut", Option(usize).Some(usize(1))), {
         name := match(Rc.clone(arg), Rc(.FnCall(_, _, Rc(ma), _, _)) => match(ma.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr()), Rc(.Atom(_, _)) => make_err_expr());
         if(!ast_expr_is_atom(&name) || (ast_expr_token(&name).*.kind != TokenKind.Identifier), {
-          exn.throw(dyn(Box.new(format_error_message(ast_expr_token(&arg), `"mut" takes the binding's NAME: write \`mut(name) := init\`, \`(mut(name) : T) = init\`, \`.Some(mut(name))\` in a pattern or \`{ a, mut(name) }\` in a destructuring; got \`${ast_expr_to_string(&arg)}\` (plans/VALUES_BY_DEFAULT.md decision 47).`))));
+          exn.throw(dyn(Box.new(format_error_message(ast_expr_token(&arg), `"mut" takes the binding's NAME: write \`mut(name) := init\`, \`(mut(name) : T) = init\`, \`.Some(mut(name))\` in a pattern or \`{ a, mut(name) }\` in a destructuring; got \`${ast_expr_to_string(&arg)}\`.`))));
         });
       }),
       .None => ()
@@ -3517,7 +3517,7 @@ binding_require_mut :: (fn(v : &Variable, tok : &Token, how : &String, ctx : &Ev
       is_macro_elem => "a binding a macro introduces (a `for` element), and such a binding",
       true => "a capture-list entry, and a capture-list entry"
     );
-    entries.push(TokenAndError(token : Rc.clone(tok.*), error_message : `Cannot ${how} \`${name}\`: it is ${what_p} is immutable (plans/VALUES_BY_DEFAULT.md decision 47).`));
+    entries.push(TokenAndError(token : Rc.clone(tok.*), error_message : `Cannot ${how} \`${name}\`: it is ${what_p} is immutable.`));
     help = if(
       is_macro_elem,
       `rebind it to a mutable local and write that (\`mut(${name}_m) := ${name};\`), or loop with \`for(&mut coll, ${name} => ...)\` to write each element in place`,
@@ -3532,7 +3532,7 @@ binding_require_mut :: (fn(v : &Variable, tok : &Token, how : &String, ctx : &Ev
       !v.*.*.is_reassignable() => "a pattern binding declared without `mut`",
       true => "a binding declared without `mut`"
     );
-    entries.push(TokenAndError(token : Rc.clone(tok.*), error_message : `Cannot ${how} \`${name}\`: it is ${what}, so it is immutable (plans/VALUES_BY_DEFAULT.md decision 47).`));
+    entries.push(TokenAndError(token : Rc.clone(tok.*), error_message : `Cannot ${how} \`${name}\`: it is ${what}, so it is immutable.`));
     entries.push(TokenAndError(token : Rc.clone(v.*.*.token), error_message : `\`${name}\` is declared here; write \`mut(${name})\` to make it mutable:`));
     help = if(
       v.*.*.is_compile_time_only(),
@@ -6285,7 +6285,7 @@ reject_dyn_place_by_value :: (fn(id : usize, position : &String, tok : &Token, e
           with_code(
             format_error_message_with_help(
               tok,
-              `A \`Dyn(...)\` place is not \`Sized\`: ${position} needs a size, and the value a \`Box(Dyn(...))\` owns lives only behind a pointer (plans/VALUES_BY_DEFAULT.md decision 49).`,
+              `A \`Dyn(...)\` place is not \`Sized\`: ${position} needs a size, and the value a \`Box(Dyn(...))\` owns lives only behind a pointer.`,
               Option(String).Some(String.from("lend it: `&b.*` or `&mut b.*`, or call a method through `b.*`; move the whole box (`b`) to move the object"))
             ),
             E_UNSIZED_BY_VALUE
@@ -6359,7 +6359,7 @@ legacy_box_dyn_lend :: (fn(expected : &TypeValue, given : &TypeValue, arg : &Ast
     with_code(
       format_error_message_with_help(
         tok,
-        `${position} takes \`${lb_sig}${type_to_string(&lb_e)}\`, and \`${lb_shown}\` is the box \`${type_to_string(&lb_g)}\`: nothing coerces a box, or a reference to one, into a reference to the object it owns (plans/VALUES_BY_DEFAULT.md decision 49).`,
+        `${position} takes \`${lb_sig}${type_to_string(&lb_e)}\`, and \`${lb_shown}\` is the box \`${type_to_string(&lb_g)}\`: nothing coerces a box, or a reference to one, into a reference to the object it owns.`,
         Option(String).Some(lb_help)
       ),
       E_INCOMPATIBLE_TYPES
@@ -7821,7 +7821,7 @@ _lb_raise_conflict :: (
           entries.push(
             TokenAndError(
               token : Rc.clone(info.decl),
-              error_message : `\`${info.name}\` is the result of \`${eo.call_text}\`, whose result origin is elided, so it borrows every reference argument (decision 43, O2) — \`${frozen_label}\` = \`${ftext}\` among them. If the result points only into ${if(keep.len() > usize(0), `\`${keep}\``, String.from("the other parameters"))}, spell that in the callee's signature, \`-> &(T, ${if(keep.len() > usize(0), keep, String.from("..."))})\`, which releases \`${ftext}\`:`
+              error_message : `\`${info.name}\` is the result of \`${eo.call_text}\`, whose result origin is elided, so it borrows every reference argument — \`${frozen_label}\` = \`${ftext}\` among them. If the result points only into ${if(keep.len() > usize(0), `\`${keep}\``, String.from("the other parameters"))}, spell that in the callee's signature, \`-> &(T, ${if(keep.len() > usize(0), keep, String.from("..."))})\`, which releases \`${ftext}\`:`
             )
           );
           ek = eo.roots.len();
@@ -9075,7 +9075,7 @@ projection_body_mismatch_message :: (fn(result_ty : &TypeValue, is_mut : bool, b
     ` The body forwards another projection: a \`${sigil}${type_to_string(result_ty)}\` result lends it at the call site — write \`${sigil}${_bare_projection_tail_text(body)}\`.`,
     String.new()
   );
-  `This function returns \`${sigil}${type_to_string(result_ty)}\`, a projection (decision 24): its result is a reference: a place of type \`${type_to_string(result_ty)}\` written \`${sigil}place\`, or a reference binding (\`x\` for \`x : ${sigil}${type_to_string(result_ty)}\`), and this body has type \`${type_to_string(body_ty)}\`.${fwd}`
+  `This function returns \`${sigil}${type_to_string(result_ty)}\`, a projection: its result is a reference: a place of type \`${type_to_string(result_ty)}\` written \`${sigil}place\`, or a reference binding (\`x\` for \`x : ${sigil}${type_to_string(result_ty)}\`), and this body has type \`${type_to_string(body_ty)}\`.${fwd}`
 });
 /// The function type of the call `e`'s callee: its callee node's type, or,
 /// for a method resolved by the receiver-method dispatch (a generic impl's
@@ -10526,8 +10526,8 @@ _reject_lost_root :: (fn(holder : &String, lr : &OriginRootPlace, at : &Token, c
     with_code(
       format_error_message_with_help(
         at,
-        `Cannot keep this value in \`${holder}\`: its origin names \`${lr.place.text}\`, which is not in scope where the origin is computed, so the checker cannot tell what the value borrows (G-E's "empty is not a default", plans/backlog/BORROW_CHECKER_COMPLETENESS.md §6; this is a checker gap, not a verdict on the program).`,
-        Option(String).Some(`bind the borrowed value inside \`${lr.place.text}\`'s scope, or report the shape: the position that computed this origin needs R-ARM's in-scope rule`)
+        `Cannot keep this value in \`${holder}\`: its origin names \`${lr.place.text}\`, which is not in scope where the origin is computed, so the checker cannot tell what the value borrows (this is a checker gap, not a verdict on the program).`,
+        Option(String).Some(`bind the borrowed value inside \`${lr.place.text}\`'s scope, or report the shape: the position that computed this origin is not handled by the checker yet`)
       ),
       E_ORIGIN_MISMATCH
     ),
@@ -10553,7 +10553,7 @@ _reject_temporary_root :: (fn(holder : &String, tmp : &OriginRootPlace, rhs_text
     with_code(
       format_error_message_with_help(
         at,
-        `${head} that ends with this statement, while \`${holder}\` lives on (decision 43, plans/backlog/BORROW_CHECKER_COMPLETENESS.md §3 R-TEMP).`,
+        `${head} that ends with this statement, while \`${holder}\` lives on.`,
         Option(String).Some(`bind \`${tmp.place.text}\` to a local first and lend the local`)
       ),
       E_LOCAL_BORROW_CONFLICT
@@ -10571,7 +10571,7 @@ _reject_scoped_root :: (fn(holder : &String, sc : &OriginRootPlace, rhs_text : &
     with_code(
       format_error_message_with_help(
         at,
-        `${head}: the value holds a reference to \`${sc.place.text}\`, a binding of the block or \`match\` arm that produced it, and \`${sc.place.text}\`'s scope ends with that block or arm, while \`${holder}\` lives on, so the reference would outlive the storage it points into (decision 43, plans/backlog/BORROW_CHECKER_COMPLETENESS.md §3 R-ARM).`,
+        `${head}: the value holds a reference to \`${sc.place.text}\`, a binding of the block or \`match\` arm that produced it, and \`${sc.place.text}\`'s scope ends with that block or arm, while \`${holder}\` lives on, so the reference would outlive the storage it points into.`,
         Option(String).Some(`declare \`${sc.place.text}\` before the block, or read what \`${holder}\` needs out of it inside the block`)
       ),
       E_LOCAL_BORROW_CONFLICT
@@ -12043,7 +12043,7 @@ _bind_join_reject :: (fn(variable : &Variable, holder_is_param : bool, holder_ty
       with_code(
         format_error_message_with_help(
           ast_expr_token(value),
-          `Cannot store a reference to the local \`${root_name}\` through \`${variable.*.*.name}\`: \`${variable.*.*.name}\`'s pointee belongs to the caller and outlives this call, while the origin names a local of this function, whose storage ends with the body (decision 43, plans/backlog/REFERENCES_AND_ORIGINS.md O2; plans/backlog/BORROW_CHECKER_COMPLETENESS.md §3).`,
+          `Cannot store a reference to the local \`${root_name}\` through \`${variable.*.*.name}\`: \`${variable.*.*.name}\`'s pointee belongs to the caller and outlives this call, while the origin names a local of this function, whose storage ends with the body.`,
           Option(String).Some(`store an owned value instead, or a reference the caller passed in`)
         ),
         E_LOCAL_BORROW_ESCAPES
@@ -12059,7 +12059,7 @@ _bind_join_reject :: (fn(variable : &Variable, holder_is_param : bool, holder_ty
         with_code(
           format_error_message_with_help(
             ast_expr_token(value),
-            `Cannot store \`${ast_expr_to_string(value)}\` through \`${variable.*.*.name}\`: the value holds ${origin_name_phrase(v_name)}, and \`${variable.*.*.name}\` points only into ${holder_text}; each elided \`&\` in a parameter type is its own origin, which nothing relates to the others (decision 43, plans/backlog/REFERENCES_AND_ORIGINS.md O2), so the stored reference could outlive what it points into.`,
+            `Cannot store \`${ast_expr_to_string(value)}\` through \`${variable.*.*.name}\`: the value holds ${origin_name_phrase(v_name)}, and \`${variable.*.*.name}\` points only into ${holder_text}; each elided \`&\` in a parameter type is its own origin, which nothing relates to the others, so the stored reference could outlive what it points into.`,
             Option(String).Some(repair)
           ),
           E_ORIGIN_MISMATCH
@@ -12072,7 +12072,7 @@ _bind_join_reject :: (fn(variable : &Variable, holder_is_param : bool, holder_ty
       with_code(
         format_error_message_with_help(
           ast_expr_token(value),
-          `Cannot assign a value holding origin \`${v_name}\` to \`${variable.*.*.name}\`: its type is declared over \`${type_to_string(holder_ty)}\`, whose origin does not name \`${v_name}\`, and a holder points only into the places its origin lists (decision 43, plans/backlog/REFERENCES_AND_ORIGINS.md O3).`,
+          `Cannot assign a value holding origin \`${v_name}\` to \`${variable.*.*.name}\`: its type is declared over \`${type_to_string(holder_ty)}\`, whose origin does not name \`${v_name}\`, and a holder points only into the places its origin lists.`,
           Option(String).Some(`declare the holder over \`${v_name}\` too (a union), or assign a value that does not hold it`)
         ),
         E_ORIGIN_MISMATCH
@@ -12364,7 +12364,7 @@ _static_origin_reject :: (fn(holder : &String, holder_ty : &TypeValue, what : &S
     with_code(
       format_error_message_with_help(
         at,
-        `Cannot keep this value in \`${holder}\`: its type is declared over the empty origin \`static\` (\`${type_to_string(holder_ty)}\`), which holds only values that borrow no place, and the value holds \`${what}\` (decision 49; plans/backlog/REFERENCES_AND_ORIGINS.md O3).`,
+        `Cannot keep this value in \`${holder}\`: its type is declared over the empty origin \`static\` (\`${type_to_string(holder_ty)}\`), which holds only values that borrow no place, and the value holds \`${what}\`.`,
         Option(String).Some(`declare the holder over the place it points into (\`&(T, (${what}, …))\`), or store a static value: a literal, a read of a \`static\`-typed place, \`&G\` of an immutable module-level binding`)
       ),
       E_ORIGIN_MISMATCH
@@ -12414,8 +12414,8 @@ _capture_store_param_origins :: (fn(variable : &Variable, holder_names : &ArrayL
             ast_expr_token(value),
             match(
               &through,
-              .Some(bco) => `Cannot store \`${ast_expr_to_string(value)}\` into \`${bco.place.text}\` through the capture \`${bco.text}\`: the value holds ${origin_name_phrase(&n)}, an origin of this literal's per-call parameter \`${param}\`, \`${bco.place.text}\` outlives the call, and a per-call origin cannot be named outside the literal (decision 43, plans/backlog/REFERENCES_AND_ORIGINS.md O2).`,
-              .None => `Cannot store \`${ast_expr_to_string(value)}\` into \`${variable.*.*.name}\`: \`${variable.*.*.name}\` is a by-value capture of this \`FnMut\` closure, kept in the closure across calls, and the value holds ${origin_name_phrase(&n)}, an origin of the literal's per-call parameter \`${param}\`, which a later call cannot name (decision 43, plans/backlog/REFERENCES_AND_ORIGINS.md O2, O7).`
+              .Some(bco) => `Cannot store \`${ast_expr_to_string(value)}\` into \`${bco.place.text}\` through the capture \`${bco.text}\`: the value holds ${origin_name_phrase(&n)}, an origin of this literal's per-call parameter \`${param}\`, \`${bco.place.text}\` outlives the call, and a per-call origin cannot be named outside the literal.`,
+              .None => `Cannot store \`${ast_expr_to_string(value)}\` into \`${variable.*.*.name}\`: \`${variable.*.*.name}\` is a by-value capture of this \`FnMut\` closure, kept in the closure across calls, and the value holds ${origin_name_phrase(&n)}, an origin of the literal's per-call parameter \`${param}\`, which a later call cannot name.`
             ),
             Option(String).Some(`store an owned value, or declare one origin on the enclosing function's \`generic(p : Origin)\` and spell it in both the slot type and the holder's type`)
           ),
@@ -12568,7 +12568,7 @@ _capture_store :: (fn(variable : &Variable, bco : &BorrowCaptureOuter, roots : &
               with_code(
                 format_error_message_with_help(
                   at,
-                  `Cannot store a value holding \`${rv.*.name}\` into \`${bco.place.text}\` through the capture \`${bco.text}\`: \`${rv.*.name}\`'s origin is this literal's per-call parameter, \`${bco.place.text}\` outlives the call, and a per-call origin cannot be named outside the literal (decision 43, plans/backlog/REFERENCES_AND_ORIGINS.md O2).`,
+                  `Cannot store a value holding \`${rv.*.name}\` into \`${bco.place.text}\` through the capture \`${bco.text}\`: \`${rv.*.name}\`'s origin is this literal's per-call parameter, \`${bco.place.text}\` outlives the call, and a per-call origin cannot be named outside the literal.`,
                   Option(String).Some(`store an owned value (\`${rv.*.name}.*.clone()\`), or make the holder a parameter of the literal and share one origin on the slot type (\`Fn(${rv.*.name} : &(T, p), s : &mut Option(&(T, p)))\`)`)
                 ),
                 E_ORIGIN_MISMATCH
@@ -12584,7 +12584,7 @@ _capture_store :: (fn(variable : &Variable, bco : &BorrowCaptureOuter, roots : &
                 with_code(
                   format_error_message_with_help(
                     at,
-                    `Cannot store a reference to \`${gr.place.text}\` into \`${bco.place.text}\` through the capture \`${bco.text}\`: the origin names ${if(is_capture_list_value_binding(rv.*.id()), "a by-value capture of this literal, stored in the closure or future that", "a local of this literal's body, whose storage")} ends with it, while \`${bco.place.text}\` outlives it (decision 43, plans/backlog/REFERENCES_AND_ORIGINS.md O2; plans/backlog/BORROW_CHECKER_COMPLETENESS.md §3).`,
+                    `Cannot store a reference to \`${gr.place.text}\` into \`${bco.place.text}\` through the capture \`${bco.text}\`: the origin names ${if(is_capture_list_value_binding(rv.*.id()), "a by-value capture of this literal, stored in the closure or future that", "a local of this literal's body, whose storage")} ends with it, while \`${bco.place.text}\` outlives it.`,
                     Option(String).Some(`store an owned value, or a reference to a place the literal borrows through its capture list`)
                   ),
                   E_LOCAL_BORROW_ESCAPES
@@ -12636,7 +12636,7 @@ _capture_state_store :: (fn(variable : &Variable, roots : &ArrayList(OriginRootP
               with_code(
                 format_error_message_with_help(
                   at,
-                  `Cannot store a value holding \`${rv.*.name}\` into \`${variable.*.*.name}\`: \`${variable.*.*.name}\` is a by-value capture of this \`FnMut\` closure, kept in the closure across calls, and \`${rv.*.name}\`'s origin is the literal's per-call parameter, which a later call cannot name (decision 43, plans/backlog/REFERENCES_AND_ORIGINS.md O2, O7).`,
+                  `Cannot store a value holding \`${rv.*.name}\` into \`${variable.*.*.name}\`: \`${variable.*.*.name}\` is a by-value capture of this \`FnMut\` closure, kept in the closure across calls, and \`${rv.*.name}\`'s origin is the literal's per-call parameter, which a later call cannot name.`,
                   Option(String).Some(`store an owned value (\`${rv.*.name}.*.clone()\`, \`Rc.clone(${rv.*.name})\`), or keep the state outside the closure and capture it with \`&mut\``)
                 ),
                 E_ORIGIN_MISMATCH
@@ -12659,7 +12659,7 @@ _raise_capture_state_local :: (fn(variable : &Variable, place_text : &String, wh
     with_code(
       format_error_message_with_help(
         at,
-        `Cannot store a reference to \`${place_text}\` into \`${variable.*.*.name}\`: \`${variable.*.*.name}\` is a by-value capture of this \`FnMut\` closure, kept in the closure across calls, and the origin names ${what} (decision 43, plans/backlog/REFERENCES_AND_ORIGINS.md O2, O7).`,
+        `Cannot store a reference to \`${place_text}\` into \`${variable.*.*.name}\`: \`${variable.*.*.name}\` is a by-value capture of this \`FnMut\` closure, kept in the closure across calls, and the origin names ${what}.`,
         Option(String).Some(`store an owned value, or a reference to a place the literal borrows through its capture list`)
       ),
       E_LOCAL_BORROW_ESCAPES
@@ -13092,7 +13092,7 @@ bind_join_roots_for :: (fn(variable : &Variable, roots : &ArrayList(OriginRootPl
                   with_code(
                     format_error_message_with_help(
                       at,
-                      `Cannot store a reference to \`${gr.place.root_name}\` in \`${variable.*.*.name}\` here: \`${gr.place.root_name}\`'s scope ends with its block, while \`${variable.*.*.name}\` ${live_to}, so the reference would outlive the storage it points into (decision 43, plans/backlog/REFERENCES_AND_ORIGINS.md O3; plans/backlog/BORROW_CHECKER_COMPLETENESS.md §7).`,
+                      `Cannot store a reference to \`${gr.place.root_name}\` in \`${variable.*.*.name}\` here: \`${gr.place.root_name}\`'s scope ends with its block, while \`${variable.*.*.name}\` ${live_to}, so the reference would outlive the storage it points into.`,
                       Option(String).Some(`bind what \`${variable.*.*.name}\` holds inside \`${gr.place.root_name}\`'s block (and end its use there), or point it at a place that outlives it`)
                     ),
                     E_LOCAL_BORROW_CONFLICT
@@ -13109,7 +13109,7 @@ bind_join_roots_for :: (fn(variable : &Variable, roots : &ArrayList(OriginRootPl
                     with_code(
                       format_error_message_with_help(
                         at,
-                        `Cannot store a reference to \`${gr.place.root_name}\` in \`${variable.*.*.name}\` here: \`${variable.*.*.name}\`'s type \`${type_to_string(&variable_value_type(variable))}\` reaches a \`Drop\` that may read \`${gr.place.root_name}\`, and \`${gr.place.root_name}\`, declared after \`${variable.*.*.name}\`, is dropped first (bindings drop in reverse declaration order), so that \`drop\` would read storage that is gone (decision 43, plans/backlog/REFERENCES_AND_ORIGINS.md O3, "Drops that use no root").`,
+                        `Cannot store a reference to \`${gr.place.root_name}\` in \`${variable.*.*.name}\` here: \`${variable.*.*.name}\`'s type \`${type_to_string(&variable_value_type(variable))}\` reaches a \`Drop\` that may read \`${gr.place.root_name}\`, and \`${gr.place.root_name}\`, declared after \`${variable.*.*.name}\`, is dropped first (bindings drop in reverse declaration order), so that \`drop\` would read storage that is gone.`,
                         Option(String).Some(`declare \`${gr.place.root_name}\` before \`${variable.*.*.name}\``)
                       ),
                       E_LOCAL_BORROW_CONFLICT
@@ -13512,7 +13512,7 @@ local_borrow_loop_end :: (fn(depth : usize, loop_expr : &AstExpr, head : &ArrayL
               with_code(
                 format_error_message_with_help(
                   &gen_tok,
-                  `Cannot store a reference to \`${fp.root_name}\` in \`${e.name}\` here: \`${fp.root_name}\` is declared inside the loop, so each iteration drops it at the end of the body, while \`${e.name}\` is read at the next iteration before it is reassigned, so the reference would outlive the storage it points into (decision 43, plans/backlog/REFERENCES_AND_ORIGINS.md O3; plans/backlog/BORROW_CHECKER_COMPLETENESS.md §3, the loop back edge).`,
+                  `Cannot store a reference to \`${fp.root_name}\` in \`${e.name}\` here: \`${fp.root_name}\` is declared inside the loop, so each iteration drops it at the end of the body, while \`${e.name}\` is read at the next iteration before it is reassigned, so the reference would outlive the storage it points into.`,
                   Option(String).Some(`reassign \`${e.name}\` before the end of the body (\`${e.name} = .None\`), or declare \`${fp.root_name}\` before the loop`)
                 ),
                 E_LOCAL_BORROW_CONFLICT
@@ -13924,7 +13924,7 @@ return_check :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, exn : 
                 with_code(
                   format_error_message_with_help(
                     ast_expr_token(e),
-                    `Cannot return a value holding \`${_lb_place_text(&roots(oi).place)}\`: the origin names the by-value parameter \`${rv.*.name}\`, whose place is the callee's own frame, which the call ends, so no reference into it outlives the call (decision 43, plans/backlog/REFERENCES_AND_ORIGINS.md O3).`,
+                    `Cannot return a value holding \`${_lb_place_text(&roots(oi).place)}\`: the origin names the by-value parameter \`${rv.*.name}\`, whose place is the callee's own frame, which the call ends, so no reference into it outlives the call.`,
                     Option(String).Some(`take it by reference, \`${rv.*.name} : &T\`, and name it in the result's origin, or return an owned value`)
                   ),
                   E_LOCAL_BORROW_ESCAPES
@@ -13946,7 +13946,7 @@ return_check :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, exn : 
                         with_code(
                           format_error_message_with_help(
                             ast_expr_token(e),
-                            `Cannot return a value holding \`${_lb_place_text(&roots(oi).place)}\`: the result is declared \`${type_to_string(&fn_result_slot(&cr_t.*))}\`, whose origin does not name \`${rv.*.name}\`, and a result points only into the places its origin lists (decision 43, plans/backlog/REFERENCES_AND_ORIGINS.md O3).`,
+                            `Cannot return a value holding \`${_lb_place_text(&roots(oi).place)}\`: the result is declared \`${type_to_string(&fn_result_slot(&cr_t.*))}\`, whose origin does not name \`${rv.*.name}\`, and a result points only into the places its origin lists.`,
                             Option(String).Some(`build the result over a place the declared origin names, or name \`${rv.*.name}\` in the result's origin`)
                           ),
                           E_ORIGIN_MISMATCH
@@ -13967,7 +13967,7 @@ return_check :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, exn : 
                 with_code(
                   format_error_message_with_help(
                     ast_expr_token(e),
-                    `Cannot return a value holding \`${_lb_place_text(&roots(oi).place)}\`: the result is declared over the empty origin \`static\`, which holds only values that borrow no place, and the value holds \`${rv.*.name}\` (decision 49; plans/backlog/REFERENCES_AND_ORIGINS.md O3).`,
+                    `Cannot return a value holding \`${_lb_place_text(&roots(oi).place)}\`: the result is declared over the empty origin \`static\`, which holds only values that borrow no place, and the value holds \`${rv.*.name}\`.`,
                     Option(String).Some(`return a static value (a literal, a read of a \`static\`-typed place, \`&G\` of an immutable module-level binding), or spell the place the result points into, \`-> &(T, ${rv.*.name})\``)
                   ),
                   E_ORIGIN_MISMATCH
@@ -13981,7 +13981,7 @@ return_check :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, exn : 
               with_code(
                 format_error_message_with_help(
                   ast_expr_token(e),
-                  `Cannot return a value holding \`${_lb_place_text(&roots(oi).place)}\`: the origin names a local of this function, and a result may name only origin parameters or reference-typed parameters' places (decision 43, plans/backlog/REFERENCES_AND_ORIGINS.md O3).`,
+                  `Cannot return a value holding \`${_lb_place_text(&roots(oi).place)}\`: the origin names a local of this function, and a result may name only origin parameters or reference-typed parameters' places.`,
                   Option(String).Some(String.from("build the result over a parameter's place, or return an owned value"))
                 ),
                 E_LOCAL_BORROW_ESCAPES
@@ -13999,7 +13999,7 @@ return_check :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, exn : 
               with_code(
                 format_error_message_with_help(
                   ast_expr_token(e),
-                  `Cannot return a value holding \`${roots(oi).place.text}\`: the origin names a local of this function (a binding of the block or \`match\` arm that produced the value), and a result may name only origin parameters or reference-typed parameters' places (decision 43, plans/backlog/REFERENCES_AND_ORIGINS.md O3).`,
+                  `Cannot return a value holding \`${roots(oi).place.text}\`: the origin names a local of this function (a binding of the block or \`match\` arm that produced the value), and a result may name only origin parameters or reference-typed parameters' places.`,
                   Option(String).Some(String.from("build the result over a parameter's place, or return an owned value"))
                 ),
                 E_LOCAL_BORROW_ESCAPES
@@ -14012,7 +14012,7 @@ return_check :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, exn : 
               with_code(
                 format_error_message_with_help(
                   ast_expr_token(e),
-                  `Cannot return a value holding a reference into \`${roots(oi).place.text}\`: it is a temporary of this statement, dropped before the caller reads the result (decision 43, plans/backlog/BORROW_CHECKER_COMPLETENESS.md §3 R-TEMP).`,
+                  `Cannot return a value holding a reference into \`${roots(oi).place.text}\`: it is a temporary of this statement, dropped before the caller reads the result.`,
                   Option(String).Some(String.from("build the result over a parameter's place, or return an owned value"))
                 ),
                 E_LOCAL_BORROW_ESCAPES
@@ -14170,7 +14170,7 @@ _return_check_invariant_origins :: (fn(e : &AstExpr, result : &TypeValue, value 
             with_code(
               format_error_message_with_help(
                 ast_expr_token(e),
-                `Cannot return this value as \`${type_to_string(result)}\`: its origin \`${_origin_list_text(&vn)}\` sits under a \`&mut\` pointee, where the declared result spells \`${_origin_list_text(&rn)}\`. An origin reached through a \`&mut\` pointee is invariant (decision 43, plans/backlog/REFERENCES_AND_ORIGINS.md O3 step 3): a result that changed it would let the caller store, through the \`&mut\`, a reference the place it points into was never typed to hold.`,
+                `Cannot return this value as \`${type_to_string(result)}\`: its origin \`${_origin_list_text(&vn)}\` sits under a \`&mut\` pointee, where the declared result spells \`${_origin_list_text(&rn)}\`. An origin reached through a \`&mut\` pointee is invariant: a result that changed it would let the caller store, through the \`&mut\`, a reference the place it points into was never typed to hold.`,
                 Option(String).Some(`declare the result over exactly \`${_origin_list_text(&vn)}\` at that position, or build a new value over the wider origin instead of converting this one`)
               ),
               E_ORIGIN_MISMATCH
