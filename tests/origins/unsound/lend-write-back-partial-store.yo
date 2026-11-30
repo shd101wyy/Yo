@@ -1,0 +1,25 @@
+// expect: E0911
+// A `&mut` lend's write-back GENs and never KILLs: `put_b` stores into the tuple's second slot only, so `c` still
+// holds the field write's `xs(usize(0))` after the call, and growing `xs` while `c` is live is E0911
+// (issues/fixed/2026-11-30-a-mut-lend-write-back-drops-what-the-holder-held-before-the-call.md).
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+put_b :: (fn(generic(p : Origin), dst : &mut Tuple(Option(&(i64, p)), Option(&(i64, p))), v : &(i64, p)) -> unit)({
+  dst.1 = .Some(v);
+});
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(i64).new();
+  xs.push(i64(7));
+  mut(ys) := ArrayList(i64).new();
+  ys.push(i64(8));
+  mut(c) := (Option(&i64).None, Option(&i64).None);
+  c.0 = .Some(&xs(usize(0)));
+  put_b(&mut c, &ys(usize(0)));
+  mut(i) := i64(0);
+  while(i < i64(4096), {
+    xs.push(i);
+    i = (i + i64(1));
+  });
+  println(`${match(c.0, .Some(r) => r.*, .None => i64(-1))}`);
+});
+export(main);

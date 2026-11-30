@@ -1,0 +1,33 @@
+// expect: accept
+// The positive twin: `xs` grows after `c`'s last use.
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+Keep :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(kept : Option(&(i64, p))));
+impl(
+  generic(p : Origin),
+  Keep(p),
+  put : (fn(self : &mut Self, v : &(i64, p)) -> unit)({
+    self.kept = .Some(v);
+  }),
+  reset : (fn(self : &mut Self) -> unit)({
+    self.kept = .None;
+  }),
+  get : (fn(self : &Self) -> i64)(match(self.kept, .Some(r) => r.*, .None => i64(-1)))
+);
+grow :: (fn(xs : &mut ArrayList(i64)) -> unit)({
+  mut(i) := i64(0);
+  while(i < i64(4096), {
+    xs.push(i);
+    i = (i + i64(1));
+  });
+});
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(i64).new();
+  xs.push(i64(7));
+  mut(c) := Keep(xs)(kept : .None);
+  c.put(&xs(usize(0)));
+  println(`${c.get()}`);
+  grow(&mut xs);
+  println(`${xs.len()}`);
+});
+export(main);
