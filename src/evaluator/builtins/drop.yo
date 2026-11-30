@@ -19,7 +19,7 @@
 { type_to_string } :: import("../../types/string.yo");
 { type_contains_rc_type } :: import("../../types/utils.yo");
 { format_error_message } :: import("../../error.yo");
-{ is_destroying_builtin_call_capable, is_auto_generated_expansion, destroying_builtin_error_message, internal_drop_error_message } :: import("../memory-safety.yo");
+{ is_destroying_builtin_call_capable, is_compiler_synthesized_code, destroying_builtin_error_message, internal_drop_error_message } :: import("../memory-safety.yo");
 { set_variable_as_consumed } :: import("./consume.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { Exception } :: import("std/error");
@@ -46,11 +46,11 @@ evaluate_drop :: (
   );
   // `__yo_drop(name)` runs its operand's drop glue without moving it out. It
   // is the compiler's own drop (`synthesized_drop_expr`), so only code the
-  // compiler synthesized spells it: an `AllowUnsafe` file and std are
-  // rejected too (VERDICTS Q15a). Source code ends a value with `drop(x)`, or
-  // `unsafe(drop_in_place(p))` through a raw pointer.
+  // compiler synthesized spells it: an `AllowUnsafe` file, std and a user's
+  // code string are rejected too. Source code ends a value with `drop(x)`,
+  // or `unsafe(drop_in_place(p))` through a raw pointer.
   drop_tok := ast_expr_token(expr);
-  if(!is_auto_generated_expansion(Option(String).Some(drop_tok.*.module_path.*.clone())), {
+  if(!is_compiler_synthesized_code(Option(String).Some(drop_tok.*.module_path.*.clone())), {
     drop_place := ast_expr_to_string(&arg_expr);
     exn.throw(dyn(Box.new(format_error_message(&drop_tok, internal_drop_error_message(&drop_place)))));
   });

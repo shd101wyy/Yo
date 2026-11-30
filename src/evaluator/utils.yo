@@ -155,7 +155,7 @@ pragma(Pragma.AllowUnsafe);
 { type_is_bitwise_copy, type_contains_rc_type, type_contains_rc_cell_or_move_only, type_is_move_only, type_requires_explicit_copy, type_holds_counted_handle, type_lacks_clone, move_only_reason, CaptureBorrow, collect_type_borrows, type_is_second_class, capture_borrow_place_string, capture_borrows_exist, type_first_mut_borrow, is_bound_closure_identity, is_closure_capture_struct, resolve_cell_chain, is_future_value_type, is_bare_callable_into_dyn_fn, type_holds_dyn_by_value, dyn_type_lists_clone, fn_trait_call_func_type, type_carries_origin, nominal_has_hidden_origin, type_reaches_user_drop, type_nominal_drop_uses_roots, note_origin_types_exist, type_is_typed_fnmut_closure, capture_struct_is_fnmut, future_unreturnable_borrow, future_origin_names, get_all_some_types, is_legacy_value_str, legacy_value_str, type_is_sized, type_spells_checked_static } :: import("../types/utils.yo");
 { expr_info_table_set, is_mut_global, is_thread_local, lookup_macro_expansion, is_reference_self_place, unsize_reference_mode, mark_fnonce_capture_drop } :: import("../expr-info.yo");
 { is_global_mut_rule_exempt } :: import("./memory-safety.yo");
-// The scope-end drops build + evaluate `___drop(name)` calls.
+// The scope-end drops build + evaluate `__yo_drop(name)` calls.
 // `parser.yo` is upstream (no cycle); `exprs/expr.yo` is the cycle-free
 // late-binding dispatcher (it imports neither utils.yo nor any handler).
 { synthesized_drop_expr } :: import("../parser.yo");
@@ -2720,7 +2720,7 @@ access_variable :: (fn(v : &Variable, kind : &LocalBorrowAccess, tok : &Token, e
   capture_freeze_access(v, kind, tok, env, ctx, exn);
 });
 /// The move of the binding `v` at `tok` (a by-value argument, `consume(v)`,
-/// the `___drop` builtin): `access_variable` with `Move`. Code the compiler
+/// the `__yo_drop` builtin): `access_variable` with `Move`. Code the compiler
 /// generates (`auto-generated://`: scope-end drops, desugared moves) is
 /// judged against the local borrows only — its moves are the closure's own
 /// teardown, not a user's access of a place a capture freezes.
@@ -4919,7 +4919,7 @@ _first_some_token :: (fn(toks : &ArrayList(Option(Token))) -> Option(Token))({
   Option(Token).None
 });
 /// A value moved in some arms of a `cond`/`match` and kept in others: attach
-/// `___drop(name)` to the end of each arm that keeps it (the arm body's
+/// `__yo_drop(name)` to the end of each arm that keeps it (the arm body's
 /// deferred drops, which codegen emits inside the arm, after its value).
 /// Where the arms meet, the value is then moved or dropped on every path, so
 /// the caller marks it consumed. True when the drops are attached, or when
@@ -5070,7 +5070,7 @@ _drop_in_arms_that_keep :: (
 /// that operand lets it, so a value it moves is moved on that path only: the
 /// path that skips the operand still owns the value. That path gets the drop,
 /// as a `cond` arm that keeps a value its sibling moved does
-/// (`_drop_in_arms_that_keep`): `___drop(name)` is recorded for the operand
+/// (`_drop_in_arms_that_keep`): `__yo_drop(name)` is recorded for the operand
 /// (`record_skipped_operand_drops`), and codegen emits it in the `else` of the
 /// `if` that guards the operand (`generate_op_and` / `generate_op_or`).
 /// Where the operator ends the value is moved or dropped on every path, so it

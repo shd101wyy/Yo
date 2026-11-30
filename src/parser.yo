@@ -47,7 +47,8 @@ pragma(Pragma.AllowUnsafe);
   ast_expr_token,
   desugar_program_if_calls,
   note_brace_block,
-  synthesized_drop_code
+  synthesized_drop_code,
+  COMPTIME_STRING_CODE_PATH
 } :: import("./expr.yo");
 /// Result of parsing one expression: the expression and the next token index.
 ParseResult :: struct(
@@ -2870,9 +2871,22 @@ generate_expr_from_code :: (
     code : &String,
     exn : Exception
   ) -> AstExpr
-)({
-  module_path := `auto-generated://\n// === START auto-generated code ===\n${code}\n// === END auto-generated code ===\n`;
-  exprs := parse(code.clone(), &module_path, exn);
+)(
+  _generate_expr_at(code, &_generated_code_module_path("auto-generated://", code), exn)
+);
+/// `generate_expr_from_code` for a code string the user wrote
+/// (`s.to_expr()`): parsed under `COMPTIME_STRING_CODE_PATH`, so it is not
+/// compiler-synthesized code.
+generate_expr_from_comptime_string :: (fn(code : &String, exn : Exception) -> AstExpr)(
+  _generate_expr_at(code, &_generated_code_module_path(COMPTIME_STRING_CODE_PATH, code), exn)
+);
+/// The pseudo-path of generated code: `scheme`, then the code itself, which
+/// is what a diagnostic inside it quotes.
+_generated_code_module_path :: (fn(scheme : &(str, static), code : &String) -> String)(
+  `${scheme}\n// === START auto-generated code ===\n${code}\n// === END auto-generated code ===\n`
+);
+_generate_expr_at :: (fn(code : &String, module_path : &String, exn : Exception) -> AstExpr)({
+  exprs := parse(code.clone(), module_path, exn);
   n := exprs.len();
   cond(
     (n == usize(1)) => match(
@@ -2919,10 +2933,14 @@ generate_exprs_from_code :: (
     code : &String,
     exn : Exception
   ) -> ArrayList(AstExpr)
-)({
-  module_path := `auto-generated://\n// === START auto-generated code ===\n${code}\n// === END auto-generated code ===\n`;
-  parse(code.clone(), &module_path, exn)
-});
+)(
+  parse(code.clone(), &_generated_code_module_path("auto-generated://", code), exn)
+);
+/// `generate_exprs_from_code` for a code string the user wrote
+/// (`comptime_eval(s)`), as `generate_expr_from_comptime_string`.
+generate_exprs_from_comptime_string :: (fn(code : &String, exn : Exception) -> ArrayList(AstExpr))(
+  parse(code.clone(), &_generated_code_module_path(COMPTIME_STRING_CODE_PATH, code), exn)
+);
 export(ParseResult, FnArgsResult, Parser, parse);
 export(extract_source_line, make_parse_error, make_parse_error_raw);
 /// The compiler's drop of the variable `name` (`__yo_drop(name)`), parsed
@@ -2931,4 +2949,4 @@ export(extract_source_line, make_parse_error, make_parse_error_raw);
 synthesized_drop_expr :: (fn(name : &String, exn : Exception) -> AstExpr)(
   generate_expr_from_code(&synthesized_drop_code(name), exn)
 );
-export(generate_expr_from_code, generate_exprs_from_code, synthesized_drop_expr);
+export(generate_expr_from_code, generate_exprs_from_code, generate_expr_from_comptime_string, generate_exprs_from_comptime_string, synthesized_drop_expr);

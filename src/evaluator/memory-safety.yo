@@ -24,7 +24,7 @@ pragma(Pragma.AllowUnsafe);
 { format_error_message_with_help, format_error_message_with_rename, with_code } :: import("../error.yo");
 { E_RESERVED_NAME, Span } :: import("../diagnostics.yo");
 { parse } :: import("../parser.yo");
-{ AstExpr, ast_expr_id, ast_expr_token, ast_expr_is_fn_call_of, BK_ANON_STRUCT, BK_EXPORT, is_builtin_call_head_name, classify_atom_roles, atom_is_member_or_label, scoped_atoms_of, BF_DROP } :: import("../expr.yo");
+{ AstExpr, ast_expr_id, ast_expr_token, ast_expr_is_fn_call_of, BK_ANON_STRUCT, BK_EXPORT, is_builtin_call_head_name, classify_atom_roles, atom_is_member_or_label, scoped_atoms_of, BF_DROP, COMPTIME_STRING_CODE_PATH } :: import("../expr.yo");
 { HashSet } :: import("std/collections/hash-set");
 { builtin_type_keyword, is_env_first_c_type_name } :: import("../types/creators.yo");
 { Exception } :: import("std/error");
@@ -164,17 +164,16 @@ union_member_read_error_message :: (fn(member : &String, union_type : &String) -
 A union does not record which member was written last, so this read may reinterpret another member's bytes, which is undefined behavior for a \`bool\`, an enum or a reference. For a checked sum type use an \`enum\` and \`match\` on its variants.`
 );
 /// May code at `module_path` call a builtin that destroys a place in place:
-/// `___drop`, or an RC release (`__yo_decr_rc`, `__yo_decr_rc_atomic`,
+/// `__yo_drop_in_place`, or an RC release (`__yo_decr_rc`, `__yo_decr_rc_atomic`,
 /// `__yo_dyn_drop`, `__yo_sometype_drop`, `__yo_drop_array_element`,
 /// `__yo_drop_tuple_element`)? None of them moves the place out, so on a field
-/// (`___drop(h.xs)`) the place stays readable after its storage is freed: a
+/// (`__yo_decr_rc(h.xs)`) the place stays readable after its storage is freed: a
 /// use-after-free safe code could write. They are gated like a raw-pointer
 /// dereference, except that only the FILE the call is written in counts: an
 /// enclosing `unsafe(...)` region does not, because a generic body is
 /// evaluated at its call site, so a pragma'd caller's `unsafe(generic_fn(...))`
-/// would otherwise admit a destroying call written in a safe file. The drops
-/// the compiler synthesizes are parsed from `auto-generated://` code, which
-/// the file check admits. See
+/// would otherwise admit a destroying call written in a safe file.
+/// `auto-generated://` code, which the compiler writes, is admitted. See
 /// issues/fixed/2026-10-21-the-drop-builtin-is-callable-outside-unsafe.md.
 is_destroying_builtin_call_capable :: (fn(module_path : &Option(String)) -> bool)(
   is_implicitly_unsafe_capable_file(module_path)
@@ -218,6 +217,14 @@ is_auto_generated_expansion :: (fn(module_path : &Option(String)) -> bool)(
     .None => false,
     .Some(mp) => mp.starts_with(String.from("auto-generated://"))
   )
+);
+/// Is this module path code the compiler synthesized itself:
+/// `auto-generated://` code no user string supplied? A user's code string
+/// (`comptime_eval(s)`, `s.to_expr()`, a derive rule's output built from one)
+/// is parsed under `COMPTIME_STRING_CODE_PATH`. Only compiler-synthesized
+/// code spells `__yo_drop` (`evaluate_drop`).
+is_compiler_synthesized_code :: (fn(module_path : &Option(String)) -> bool)(
+  is_auto_generated_expansion(module_path) && match(module_path, .Some(mp) => !mp.starts_with(COMPTIME_STRING_CODE_PATH), .None => false)
 );
 /// Is the module path permitted to DEFINE macros (`quote(...)` parameters
 /// / `unquote(...)` return types)? True if the file declared
@@ -752,6 +759,7 @@ export(
   _clear_pragma_for_module,
   is_implicitly_unsafe_capable_file,
   is_auto_generated_expansion,
+  is_compiler_synthesized_code,
   is_macro_def_capable_file,
   is_global_mut_rule_exempt,
   is_pointer_value_capable_file,

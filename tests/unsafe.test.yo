@@ -89,9 +89,10 @@ test("unsafe(match(...)) wraps a match", {
   assert(v == i32(77), "match inside unsafe");
 });
 
-// `___drop(place)` and `drop_in_place(p)` run a destructor in place, without
-// moving the value out. Both need an unsafe-capable file: in safe code
-// `___drop(h.xs)` left a field readable after its buffer was freed
+// `drop_in_place(p)` and its intrinsic `__yo_drop_in_place(p)` run a
+// destructor in place, without moving the value out. Both need an
+// unsafe-capable file: in safe code an in-place drop of `h.xs` left the field
+// readable after its buffer was freed
 // (issues/fixed/2026-10-21-the-drop-builtin-is-callable-outside-unsafe.md;
 // the rejection is pinned in tests/safe-code-structural-gates.test.yo).
 { malloc, free } :: import("std/libc/stdlib.yo");
@@ -107,14 +108,14 @@ impl(
 );
 TrackedHolder :: struct(t : Tracked);
 
-test("unsafe(___drop(h.t)) runs a field's destructor in place", {
+test("unsafe(drop_in_place(p)) runs a field's destructor in place", {
   DROPPED_IDS = i32(0);
   mut(h) := TrackedHolder(t : Tracked(id : i32(5)));
-  unsafe(___drop(h.t));
+  slot := addr_of(h.t);
+  unsafe(drop_in_place(slot));
   assert(DROPPED_IDS == i32(5), "the field's destructor ran once");
   // The slot is dead now: initialize it again without dropping it, so the
   // holder's own drop at scope end destroys the new value.
-  slot := addr_of(h.t);
   unsafe(consume(slot.* = Tracked(id : i32(100))));
 });
 
@@ -143,16 +144,16 @@ test("__yo_drop_in_place(p) destroys the value a raw pointer owns, once", {
   comptime_expect_error(unsafe(__yo_drop_in_place(i32(1))), "takes a raw pointer");
 });
 
-// The gate asks where `___drop` is WRITTEN, not whether the call runs under
-// `unsafe(...)`: a generic body is evaluated at its call site, so wrapping a
-// call into a safe file's generic function must not admit the `___drop` that
-// file contains.
+// The gate asks where `__yo_drop_in_place` is WRITTEN, not whether the call
+// runs under `unsafe(...)`: a generic body is evaluated at its call site, so
+// wrapping a call into a safe file's generic function must not admit the
+// in-place drop that file contains.
 { destroy_field_then_read } :: import("./fixtures/drop-gate-generic.yo");
-test("unsafe(...) around a call does not admit ___drop written in a safe file", {
+test("unsafe(...) around a call does not admit __yo_drop_in_place written in a safe file", {
   comptime_expect_error({
     n := unsafe(destroy_field_then_read(i32(0)));
     n
-  }, "'___drop(...)' is not available in safe code");
+  }, "'__yo_drop_in_place(...)' is not available in safe code");
 });
 
 test("drop_in_place releases what the pointee owns", {

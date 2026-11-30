@@ -243,7 +243,7 @@ _name_matches_opt :: (fn(name : &String, opt : &Option(String)) -> bool)(
 /// channel that isolated the DCE'd-tail leak
 /// (issues/fixed/local-binding-of-an-indexed-read-never-releases-its-element.md).
 (g_debug_scope_drops : bool) = debug_knob(`YO_DEBUG_SCOPE_DROPS`).is_some();
-/// M1 (plans/archive/YO_SELF_NAMED_LOCAL_DROPS.md): schedule scope-end `___drop` expressions
+/// M1 (plans/archive/YO_SELF_NAMED_LOCAL_DROPS.md): schedule scope-end `__yo_drop` expressions
 /// for owning named-local bindings declared in `frame`, so a begin block's owning
 /// locals are reclaimed at scope exit (previously NO scope-end drops were
 /// emitted for named locals — every one leaked).
@@ -254,7 +254,7 @@ _name_matches_opt :: (fn(name : &String, opt : &Option(String)) -> bool)(
 /// locals would double-free / UAF. Skipping keeps those blocks at their current
 /// (balanced-leak) behavior. Excludes consumed / borrowed (`inout`) / module-level /
 /// generic (`SomeType`) vars and the block's result-temp / returned bare-local (moved
-/// out). The `___drop(name)` exprs are built inline (the builder in calls/helper.yo
+/// out). The `__yo_drop(name)` exprs are built inline (the builder in calls/helper.yo
 /// cannot be imported — begin.yo <-> helper.yo would be a mutual destructuring cycle).
 // ---------------------------------------------------------------------------
 // M3 (early-return-only drops) — evaluator-local token-order primitives + var
@@ -1316,7 +1316,7 @@ _evaluating_fnonce_closure_body :: (fn(ctx : &EvalContext) -> bool)(
 /// Any owning local
 /// whose type CONTAINS an RC-managed type needs a scope-end drop —
 /// including value-structs with RC fields (e.g. the Tuple(K, V) locals in
-/// HashMap.insert's try_insert; their ___drop decrements the field). The earlier "M1"
+/// HashMap.insert's try_insert; their __yo_drop decrements the field). The earlier "M1"
 /// narrowing to direct ref-struct/ref-enum handles under-dropped those
 /// locals: the compound-literal dup + dup-on-store then over-counted
 /// every store by +1 and cycle collection never reclaimed HashMap
@@ -1408,7 +1408,7 @@ _schedule_scope_end_drops :: (
   if(to_drop.len() == usize(0), {
     return(Option(ArrayList(AstExpr)).None);
   });
-  // Build + evaluate `___drop(name)` per var — the proven eval-side builder is
+  // Build + evaluate `__yo_drop(name)` per var — the proven eval-side builder is
   // calls/helper.yo:234.
   deferred := ArrayList(AstExpr).new();
   // REVERSE declaration order — last declared is dropped FIRST ("Return in
@@ -2842,7 +2842,7 @@ _evaluate_begin_expression_impl :: (
     });
   });
   // M1: schedule scope-end RC drops for this frame's owning named locals BEFORE the
-  // frame is popped (the `___drop(name)` exprs are evaluated against `env` while the
+  // frame is popped (the `__yo_drop(name)` exprs are evaluated against `env` while the
   // names are still in scope). See _schedule_scope_end_drops + plans/archive/YO_SELF_NAMED_LOCAL_DROPS.md.
   (scope_end_drops : Option(ArrayList(AstExpr))) = match(
     &current_frame_opt,
@@ -2960,7 +2960,7 @@ _evaluate_begin_expression_impl :: (
       );
     });
   });
-  // M3 driver: attach early-return-only `___drop`s for CONSUMED (moved-out) owning
+  // M3 driver: attach early-return-only `__yo_drop`s for CONSUMED (moved-out) owning
   // locals to each return/unwind preceding consumption, and to each
   // break/continue that leaves this block before it. Runs
   // before pop_frame. Consumed vars are disjoint from the scope-end drop set.

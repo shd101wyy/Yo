@@ -307,7 +307,7 @@ generate_drop_code_for_value :: (fn(value_code : &String, value_type : &TypeValu
     // Impl(Future(…)) SomeT — a heap-backed, ref-counted state machine handle:
     // decrement its refcount (NULL-checked; the SM frees itself at 0).
     // evaluate_drop keeps the
-    // generic `___drop(x)` (no synthesized SomeType methods), so the Future arm
+    // generic `__yo_drop(x)` (no synthesized SomeType methods), so the Future arm
     // must live here — without it a sync-await's future temp fell through to the
     // `true => ""` no-op and its deferred drop was silently skipped everywhere
     // (the 96-byte sync_fut_t leak per io.await outside a state machine).
@@ -401,13 +401,9 @@ generate_drop_code_for_value :: (fn(value_code : &String, value_type : &TypeValu
       out.push_str("))");
       out
     },
-    // Value enum carrying RC fields: drop the active variant's RC fields. RC
-    // operations lower directly rather than via a side-registry method (same
-    // rationale as the reference-enum branch above; registering a ___drop method
-    // instead makes
-    // `(___drop)(x)` resolve via method dispatch, which mis-lowers). The tagged
-    // representation's per-variant walk is a codegen-synthesized C function per
-    // enum type (`_value_enum_rc_fn`), called at each site.
+    // Value enum carrying RC fields: drop the active variant's RC fields. The
+    // tagged representation's per-variant walk is a codegen-synthesized C
+    // function per enum type (`_value_enum_rc_fn`), called at each site.
     is_enum_type(&concrete_type) => match(
       can_optimize_as_nullable_pointer(&concrete_type),
       // Nullable-pointer enum: the value IS the inner pointer (NULL = the empty variant).
@@ -513,7 +509,7 @@ counted_handle_retain_code :: (fn(value_code : &String, handle_type : &TypeValue
   incr := if(is_atomic_counted_handle_type(handle_type), "__yo_incr_rc_atomic", "__yo_incr_rc");
   `((${get_type_string(handle_type, &mut context.base)})${incr}((void*)(${value_code.*})))`
 });
-/// The `___drop(name)` / `(name.___drop)()` target ATOM node (mirror of
+/// The `__yo_drop(name)` / `(name.___drop)()` target ATOM node (mirror of
 /// return.yo's private `_drop_target_atom`; duplicated to avoid a
 /// drop_dup -> return import cycle).
 _dd_drop_target_atom :: (fn(drop_expr : &AstExpr) -> Option(AstExpr))(
@@ -534,7 +530,7 @@ _dd_drop_target_atom :: (fn(drop_expr : &AstExpr) -> Option(AstExpr))(
     Rc(.Atom(_, _)) => Option(AstExpr).None
   )
 );
-/// True when a deferred `___drop` targets a function PARAMETER (the target
+/// True when a deferred `__yo_drop` targets a function PARAMETER (the target
 /// atom's innermost env binding carries `is_parameter`). Param drops are
 /// FUNCTION-scope drops (the own-param scope-end release the evaluator merges
 /// onto the fn-body node, begin.yo's params-frame pass) — only function-level
