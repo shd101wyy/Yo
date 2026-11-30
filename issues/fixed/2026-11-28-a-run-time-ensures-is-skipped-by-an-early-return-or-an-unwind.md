@@ -3,7 +3,7 @@
 **Severity:** S1 — a false proof: a function whose `ensures` is checked at run time returns a value that breaks it, through an early `return(v)` or a handler's `unwind(v)`, and no assert fires. A `Pragma.Verify` caller assumes that contract, proves a divisor nonzero from it, and the proved division fails at run time.
 
 - Filed: 2026-11-28, finding F8 of VERDICTS-96 (Fable 5.2, §9), with its probes `v01`, `v09`, `v11` and `v12`.
-- Status: open. The test lands with E-0b of [`plans/backlog/ERRORS_AS_VALUES.md`](../plans/backlog/ERRORS_AS_VALUES.md) (v0.2.82), which fixes the `return` half; the `unwind` half is closed by E-0b's rule and then by E-5, which deletes `unwind`.
+- Status: fixed 2026-11-30 by E-0b of [`plans/backlog/ERRORS_AS_VALUES.md`](../../plans/backlog/ERRORS_AS_VALUES.md) (v0.2.82): the `return` half is checked, the `unwind` half is E0932; E-5 deletes `unwind`.
 - Related: the verifier side of an early return was fixed in `issues/fixed/2026-10-23-the-verifier-walk-ignores-an-early-return.md`; the run-time side was not.
 
 ## Reproducer
@@ -63,8 +63,15 @@ The two halves have different repairs (VERDICTS-96 §2.2):
 
 ## Fix
 
-E-0b (v0.2.82, lane E): a contracted body's `ensures` is asserted on every `return(...)`, and an `ensures` on a function that installs an unwinding handler is a compile error. E-5 deletes `unwind`.
+E-0b (v0.2.82, lane E), in `src/evaluator/builtins/contracts.yo`:
+
+- **Every `return(...)` is checked.** `wrap_function_body_with_contracts` rewrites each `return(v)` that leaves the contracted function (`_check_returns_in`: not inside a nested function or closure literal, an `io.async` body or a `quote(...)`; `cond`/`match` arms and the desugared `for` loop are walked) into `return({ (__yo_contract_ret_K : T) = v; assert(E1); ...; __yo_contract_ret_K })`, with the return label renamed to the site's own name in each predicate (the body may bind the label's name) and the `old(...)` snapshots shared with the tail. In a `unit` function `return(v)` becomes `return({ v; assert(E1); ...; () })`. The rebuilt nodes keep their ids, so the verifier's walk of the unwrapped body reads the ExprInfo of the checked one, and `verify+`'s strip pass (`strip_proved_ensures_asserts`) strips a proved clause's asserts at every return site too.
+- **An `ensures` on a function that installs an unwinding handler is E0932**, at the `unwind`: any `ensures`, in every mode, for an `unwind(...)` at function-literal depth 0 or 1 in the body (`reject_ensures_on_unwinding_installer`, called from `calls/function-type.yo` before the wrap). Depth 1 is the handler the function installs; depth 0 over-approximates (VERDICTS Q-E0b).
+- **Macro expansions follow the body's rules.** The walks record each call of a contracted body with its literal depth; when a user macro expands at one (`calls/function.yo`), `check_contracted_macro_expansion` reports E0932 at the call for an unwinding handler in the expansion and checks the expansion's `return(...)`s.
+
+`early-return.yo` now stops with `ensures failed: r <= i32(10)`, `result-early-return.yo` prints `pass(5) ok 6` and stops at `pass(500)`, `unwind.yo` and the two lib files of VERDICTS-96 `v02`/`v03` are E0932, and `verified-caller/`'s `nonzero(0)` stops at its `ensures` before the division.
 
 ## Test
 
-None in this filing: the bug is open with no fix. The test lands with E-0b: the four programs as run-time tests (each stops with `ensures failed`), and `verified-caller/` with `unwind.yo`'s installer as the new error.
+- `tests/contracts-every-return.test.yo`: the kept-contract runs of `v09`, `v11` and `v12`'s shapes; a `return` in a `for` body, in a `match` arm, after the body binds the label's name, under a member named like the label, in a `unit` function with `old(...)`, and in a nested function (not the outer function's); a macro's `return`; E0932 for `v01`, for `v02`/`v03`'s handler, a block-bodied handler with `unwind` under `match`, and a handler from a macro expansion; a handler two literals deep and one in a helper without an `ensures`, accepted.
+- cli-cases `contracts-runtime-early-return` (`v11`), `contracts-runtime-result-early-return` (`v09`), `contracts-runtime-early-return-callee` (`v12`, with a run-time-mode caller: a `Pragma.Verify` caller needs Z3, which cli-cases do not have; the callee's run-time assert is the fix either way), `contracts-runtime-macro-early-return`: each stops at `ensures failed`. `contracts-ensures-unwinding-installer` (`v01`): `yo check` reports E0932.

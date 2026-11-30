@@ -44,7 +44,7 @@ behind it.
    `Pragma.Verify` caller proves an index and a divisor from the contract of a
    function whose handler unwinds a value that breaks it, and the proved check
    fails at run time. That is F8, a false proof
-   (`issues/2026-11-28-a-run-time-ensures-is-skipped-by-an-early-return-or-an-unwind.md`).
+   (`issues/fixed/2026-11-28-a-run-time-ensures-is-skipped-by-an-early-return-or-an-unwind.md`).
    The `Result` twin (`v04`) puts the failure in the value the `ensures`
    already describes: a wrong recovery is refuted with the counter-example
    `Err(11)` and the right one proves. VERDICTS-94's pair `p09`/`p09b` shows
@@ -293,9 +293,9 @@ converts; E-5 starts when they are 0 in `src/` and `std/`.
 
 Filed with this plan:
 
-- F8 (S1): `issues/2026-11-28-a-run-time-ensures-is-skipped-by-an-early-return-or-an-unwind.md`;
+- F8 (S1): `issues/fixed/2026-11-28-a-run-time-ensures-is-skipped-by-an-early-return-or-an-unwind.md`;
 - F9 (S2): `issues/2026-11-28-a-verified-function-that-passes-on-a-callees-result-with-a-user-error-enum-gets-a-solver-error.md`;
-- F10 (S2): `issues/2026-11-28-a-bare-variant-at-a-block-tail-is-not-inferred-when-the-function-has-an-ensures.md`;
+- F10 (S2): `issues/fixed/2026-11-28-a-bare-variant-at-a-block-tail-is-not-inferred-when-the-function-has-an-ensures.md`;
 - E-6: `issues/questions/2026-11-28-does-future-keep-an-effect-row.md`;
 - generators: `issues/questions/2026-11-28-generators-on-frames.md`; the design is [`GENERATORS`](GENERATORS.md) (VERDICTS-97).
 
