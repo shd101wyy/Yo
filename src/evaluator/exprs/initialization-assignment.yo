@@ -116,7 +116,7 @@
 { Token, TokenKind, TokenData, is_reserved_operator_name } :: import("../../token.yo");
 { type_implements_comptime, type_implements_runtime_full, deref_target_type, is_deref_handle } :: import("../trait-checking.yo");
 { evaluate_expression_raw } :: import("./expr.yo");
-{ reject_dyn_place_by_value, is_valid_variable_name, in_compile_time_fn_body, note_second_class_binding, reject_malformed_mut_marker, place_require_mut, binding_require_mut, place_root_binding, place_root_require_writable, reject_write_through_rc, handle_payload_is_read_only, deref_reads_through_pointee, audit_copy_trait_enabled, _static_module_level, _static_origin_reject, _static_value_offense } :: import("../utils.yo");
+{ reject_dyn_place_by_value, is_valid_variable_name, in_compile_time_fn_body, note_second_class_binding, reject_malformed_mut_marker, place_require_mut, binding_require_mut, place_root_binding, place_root_require_writable, reject_write_through_rc, handle_payload_is_read_only, deref_reads_through_pointee, audit_copy_trait_enabled, _static_module_level, _static_origin_reject, _static_value_offense, _static_lend_offense } :: import("../utils.yo");
 { is_mut_binding, is_thread_local_binding, owner_deref_object, ast_rewritten_node } :: import("../../expr.yo");
 { throw_rhs_contains_control_flow_expression_error, shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param, throw_if_mut_lend_through_atomic_object } :: import("./assignment.yo");
 {
@@ -1290,10 +1290,15 @@ _bind_projection_result :: (
       pi = (pi + usize(1));
     });
   });
-  // The projection's result holds what its roots hold: a range of a
-  // `&(str, static)` binding is static (VERDICTS-74 rule 3), one of a
-  // `String` local holds the local.
-  projection_static_offense := if(annotation_origin.is_some(), _static_value_offense(rhs, env, ctx), Option(String).None);
+  // The projection's result holds what its roots hold: a range view lends
+  // its receiver's place, so a range of a `&(str, static)` binding is static
+  // (VERDICTS-74 rule 3) and one of a `String` local holds the local; an
+  // owner's `w.deref()` holds what R-CALL gives it.
+  projection_static_offense := match(
+    annotation_origin,
+    .Some(_) => match(view_lhs_id, .Some(_) => _static_lend_offense(rhs, env, ctx), .None => _static_value_offense(rhs, env, ctx)),
+    .None => Option(String).None
+  );
   declared_origin := _annotation_declared_origin(&annotation_origin, &projection_static_offense, &root_names, &place_type, is_mut, &var_name, &`${sig}${call_text}`, rhs, ctx, exn);
   bound_opt := add_variable_to_env(env, var_name.clone(), &place_type, Option(EvalValue).None, false, true, false, false, &name_tok);
   match(
