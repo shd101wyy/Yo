@@ -1646,9 +1646,17 @@ evaluate_match :: (
       // is neither a reference binding to an unsized place nor a pointer into
       // the scrutinee.
       p_view := (!b_ct_known && !mut_places && is_static_view_slot(&b.ty));
+      // Through a `&` scrutinee (`ref_binds`: `match(&x, …)`, a `&T`
+      // parameter or a `&` reference binding matched bare) a `&mut` payload
+      // is reached through a shared borrow, so it binds as the `&` reborrow
+      // `&r.*`, as a `&mut` field read through a `&` path does
+      // (REFERENCES_AND_ORIGINS.md O3, "Reborrows"): a write through it, or
+      // a store of it in a `&mut` slot, would be a second exclusive loan of
+      // its referent
+      // (issues/fixed/2026-11-13-a-mut-payload-bound-through-a-shared-scrutinee-is-writable.md).
       (ref_payload : Option(bool)) = cond(
         (b_ct_known || (mut_places || p_view)) => Option(bool).None,
-        true => match(&b.ty, Rc(.Reference(_, rp_mut, _)) => Option(bool).Some(rp_mut.*), _ => Option(bool).None)
+        true => match(&b.ty, Rc(.Reference(_, rp_mut, _)) => Option(bool).Some(rp_mut.* && !ref_binds), _ => Option(bool).None)
       );
       bind_ty := match(&ref_payload, .Some(_) => t_slot_pointee(&b.ty), .None => Rc.clone(b.ty));
       _added := add_variable_to_env(
