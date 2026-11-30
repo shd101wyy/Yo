@@ -42,7 +42,7 @@ pragma(Pragma.AllowUnsafe);
   note_mut_lend_value
 } :: import("../../expr-info.yo");
 { comptime_numeric_slot_type } :: import("../values/integer.yo");
-{ Environment, Variable, env_adopt } :: import("../../env.yo");
+{ Environment, Variable, env_adopt, get_variables_from_env, is_shared_reborrow_binding } :: import("../../env.yo");
 { TypeValue, t_slot_is_mut_ref, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { lend_needs_place_error } :: import("./helper.yo");
 { is_comptime_string_type } :: import("../../types/guards.yo");
@@ -56,11 +56,11 @@ pragma(Pragma.AllowUnsafe);
 { is_std_module_path } :: import("../memory-safety.yo");
 { EvalValue, value_to_string } :: import("../../value.yo");
 { TypeField } :: import("../types/field.yo");
-{ transfer_value_into, reject_second_class_escape, reject_bare_callable_into_dyn_fn, is_reference_read, lend_place_reference_type, local_borrows_active, loans_active, local_borrow_place_of, access_place, LocalBorrowAccess, local_borrow_place_text, local_borrow_require_writable, local_borrow_root_is_shared_reference, legacy_box_dyn_lend } :: import("../utils.yo");
+{ transfer_value_into, reject_second_class_escape, reject_bare_callable_into_dyn_fn, is_reference_read, lend_place_reference_type, local_borrows_active, loans_active, local_borrow_place_of, access_place, LocalBorrowAccess, local_borrow_place_text, local_borrow_require_writable, local_borrow_root_is_shared_reference, legacy_box_dyn_lend, shared_reborrow_binding_reason, shared_reborrow_binding_help } :: import("../utils.yo");
 { shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param } :: import("../exprs/assignment.yo");
 { evaluate_expression, evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ format_error_message, with_code } :: import("../../error.yo");
-{ E_INCOMPATIBLE_TYPES, E_ARGUMENT_COUNT_MISMATCH, E_BORROW_MARKER_MISMATCH } :: import("../../diagnostics.yo");
+{ format_error_message, format_error_message_with_help, with_code } :: import("../../error.yo");
+{ E_INCOMPATIBLE_TYPES, E_ARGUMENT_COUNT_MISMATCH, E_BORROW_MARKER_MISMATCH, E_WRITE_THROUGH_BORROW } :: import("../../diagnostics.yo");
 { Exception } :: import("std/error");
 { debug_knob } :: import("../../utils.yo");
 /// Approximation for `isComptimeOnlyType` (Phase 2 — full version deferred).
@@ -434,6 +434,31 @@ try_to_call_type_with_arguments :: (
           .None => ()
         );
       });
+    });
+    // A `&mut` reference bound through a `&` borrow (`match(e, .V(r) => …)`
+    // with `e : &E`; `derive(Clone)` over a `&mut` payload) is a `&`
+    // reborrow: it cannot fill a `&mut` field (E0908, as the `&mut` field
+    // read through `&` above)
+    // (issues/fixed/2026-11-13-a-mut-payload-bound-through-a-shared-scrutinee-is-writable.md).
+    if(t_slot_is_mut_ref(&member_element.ty) && ast_expr_is_atom(&evaluated_arg) && is_reference_read(ast_expr_id(&evaluated_arg)), {
+      match(
+        get_variables_from_env(&env, ast_expr_token(&evaluated_arg).*.value.*.clone()).last_cloned(),
+        .Some(srb_v) => if(is_shared_reborrow_binding(srb_v.*.id()), {
+          raise_flow_violation(
+            with_code(
+              format_error_message_with_help(
+                ast_expr_token(&actual_arg_expr),
+                `Cannot store \`${srb_v.*.name}\` in the \`&mut\` field \`${member_element.label}\`: ${shared_reborrow_binding_reason(&srb_v.*.name)}.`,
+                Option(String).Some(shared_reborrow_binding_help())
+              ),
+              E_WRITE_THROUGH_BORROW
+            ),
+            ctx,
+            exn
+          );
+        }),
+        .None => ()
+      );
     });
     if(t9w_made_mut && loans_active(), {
       match(

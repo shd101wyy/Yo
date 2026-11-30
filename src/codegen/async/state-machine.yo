@@ -26,7 +26,6 @@
 { type_contains_rc_cell_or_move_only, fn_abi_param_is_ptr } :: import("../../types/utils.yo");
 {
   FunctionGenerationContext,
-  EvidenceParameter,
   InAsyncStateMachine,
   InlineSmLowering,
   InlineSuspension,
@@ -1052,23 +1051,12 @@ emit_future_effect_injection_line :: (
   context.base.emitter.emit_string_line(`${indent}${future_access}->__capture.${sanitize_for_c_identifier(field_label.clone(), false)} = (void*)${member_code};`);
 });
 /// Resolve the C code for an effect-handler field from the surrounding
-/// state-machine scope: a caller evidence param (`current_evidence_params`) wins,
-/// else an outer captured variable (`sm->__capture.<label>`), else `.None`.
+/// state-machine scope: an outer captured variable (`sm->__capture.<label>`),
+/// else `.None`.
 resolve_effect_field_from_sm_scope :: (
   fn(field_label : &String, context : &FunctionGenerationContext, _expr : &AstExpr) -> Option(String)
 )({
   _expr.*;
-  match(
-    &context.current_evidence_params,
-    .Some(eps) => {
-      for(&eps, (_k, ep) => {
-        if(ep.field_label == field_label.*, {
-          return(Option(String).Some(ep.c_param_name.clone()));
-        });
-      });
-    },
-    .None => ()
-  );
   match(
     &context.state_machine_variables,
     .Some(svm) => {
@@ -1192,7 +1180,7 @@ find_bundle_field_name :: (
 });
 /// Inject each function-typed member of a struct/source-namespace effect bundle
 /// into the awaited future (resolving the member's C code from SM captures /
-/// the using-arg value / evidence params / env given-bindings), via the generic
+/// the using-arg value / env given-bindings), via the generic
 /// vtable or a direct capture store.
 emit_effect_record_injection_for_sm :: (
   fn(
@@ -1267,22 +1255,7 @@ emit_effect_record_injection_for_sm :: (
           .None => ()
         );
       });
-      // 3. Caller evidence params.
-      if(member_code.is_none(), {
-        match(
-          &context.current_evidence_params,
-          .Some(eps) => {
-            for(&eps, (_k, ep) => {
-              if(ep.field_label == flabel, {
-                member_code = Option(String).Some(ep.c_param_name.clone());
-                break;
-              });
-            });
-          },
-          .None => ()
-        );
-      });
-      // 4. Given bindings in the call environment (innermost-first).
+      // 3. Given bindings in the call environment (innermost-first).
       if(member_code.is_none(), {
         match(
           context.base.get_expr_info(expr),

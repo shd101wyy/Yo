@@ -2228,7 +2228,6 @@ evaluate_initialization_assignment :: (
   // Evaluate the rhs expression.
   // Save/restore context fields that are locally overridden.
   old_expected_type := ctx.expected_type.clone();
-  old_is_inside_given_handler := ctx.is_inside_given_handler;
   // A bare `.Variant(…)` right-hand side — or an `io.async(…)` call whose
   // future the local returns (the call-side machinery unwraps the function's
   // `Impl(Future(T, E))` result and pre-binds `T`, giving the closure's
@@ -2242,9 +2241,6 @@ evaluate_initialization_assignment :: (
     (variant_hint.is_some() && (_rhs_is_bare_variant_literal(&rhs) || is_io_async_call(&rhs))) => variant_hint,
     true => Option(ExpectedTypeCtx).None
   );
-  if(is_implicit, {
-    ctx.is_inside_given_handler = true;
-  });
   // Use the exn-threading (raw) evaluator so a compile error in the rhs
   // propagates to the caller's handler instead of being caught, printed,
   // and swallowed by the non-raw `_evaluate_expression_wrapper` (which then
@@ -2265,7 +2261,6 @@ evaluate_initialization_assignment :: (
     match(&chain_leaves, .Some(cl_leaves) => chain_ref_leaf_forget(ast_expr_token(&cl_leaves(cl_j))), .None => ());
   });
   ctx.expected_type = old_expected_type.clone();
-  ctx.is_inside_given_handler = old_is_inside_given_handler;
   // Update env from the evaluated rhs.
   rhs_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&rhs));
   match(

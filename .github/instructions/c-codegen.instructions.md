@@ -345,7 +345,7 @@ The semantics (`return` resumes, `unwind` discards) are in AGENTS.md; the design
 
 - `exn : Exception` adds a C parameter `void (*throw)(AnyError)`; `raise_mod : Raise` with `Raise :: struct(raise : (fn(msg: String) -> i32))` adds `int32_t (*raise)(__yo_string)`. The body calls the operation through the pointer.
 - Call sites pass: in sync code, the handler address from `exn := Exception(throw: handler_fn)`; in an async SM, `sm->__capture.throw` from the Future's capture struct; transitively, the caller's own evidence parameter. This is what crosses sync/async boundaries (issues/fixed/sync-effect-inlining-inside-async-context.md); a `ctl` handler called directly is inlined at the call site (`is_control_fn`, `functions/collection.yo`).
-- There is no codegen effect pre-pass: `ExprInfo.effect_analysis` is never written in a self-emit (see the rare-field note in `src/expr-info.yo`), so effect codegen is driven by the evidence parameters collected at declaration time (`collect_evidence_from_record` / `get_evidence_parameters`, `src/codegen/functions/declarations.yo`).
+- There is no codegen effect pre-pass and no hidden evidence parameter: a handler reaches a function only through a declared parameter of an effect-record or function type, which lowers like any other parameter.
 - **Forall function-type effects** (`Raise :: ctl(generic(T), msg: String) -> T`): handlers from local `(raise : Raise) = ((msg) -> { ... })` bindings are marked effect-record members (`src/evaluator/exprs/initialization-assignment.yo`; predicate `is_effect_record_member`, `src/function-value.yo`), so their C body is emitted despite generic parameters (erased at runtime). They are included in async capture structs as `void*` and cast at each call site (`src/evaluator/values/anonymous-function.yo`). `io.await`/`io.spawn` injection writes the handler pointer for struct-record and generic function-type effects alike (`emit_effect_injection_for_await`, `src/codegen/exprs/await.yo`).
 
 ### Thread-local unwind flag
@@ -365,12 +365,12 @@ Destructors are ordinary code, and every may-unwind call in one clears the flag 
 
 ### Escape detection in sync_fut_t resume functions
 
-A `sync_fut_t` (a future with no await points) with evidence parameters checks the flag after calling its closure:
+A `sync_fut_t` (a future with no await points) whose closure takes runtime parameters (`closure_param_args`, `src/codegen/exprs/async.yo`) checks the flag after calling its closure:
 
 ```c
 void resume(void* ptr) {
   sync_fut_t* sm = (sync_fut_t*)ptr;
-  sm->result = closure(&sm->__capture, ...evidence_args...);
+  sm->result = closure(&sm->__capture, ...param_args...);
   if (__yo_effect_escaped) {
     __yo_effect_escaped = 0;
     sm->state = -2;  // Aborted
@@ -396,7 +396,7 @@ When an `io.await` sees an aborted Future (state == -2):
 ### Which effect functions get emitted
 
 - **Effect-record handlers get real bodies.** A lambda bound to `throw : ctl(generic(ResumeType), ...) -> ResumeType` would normally defer evaluation (`should_defer_body` in `src/evaluator/values/anonymous-function.yo`, `should_defer_ft`), but its address is stored as `void*` in the record's capture struct (`emit_effect_record_injection`, `src/codegen/exprs/await.yo`). `ctl_force` in `evaluate_anonymous_function_implementation` clears `should_defer_body` for every `ctl` handler so the body is evaluated at definition time and emitted. A handler body that fails to evaluate is a MISCOMPILE: it is emitted as an `abort()` stub, and the stub's `__attribute__((error(...)))` never fires through a function pointer. Every function-body trial must go through `evaluate_begin_expression` (`return` is only recognized as a BEGIN statement; issues/fixed/resumable-exception-bare-return-handler-body-aborts.md).
-- **Skips must let evidence-bearing functions through.** `should_skip_function_codegen` (`src/codegen/functions/declarations.yo`) exempts effect-record members and functions with evidence parameters (`has_evidence`) from the hard-generic skip: evidence parameters may trace back to a comptime `generic(...)` binding yet are plain C function pointers. A specialization inherits `value.type` from its generic, so it can answer `is_function_type_hard_generic == true` while being concrete at the C ABI; a skip must not drop it. In `functions/collection.yo` the `expr_contains_unknown_value` skip applies only while a parameter is still a SomeType (`_func_has_some_param`).
+- **Skips must let effect-record members through.** `should_skip_function_codegen` (`src/codegen/functions/declarations.yo`) exempts effect-record members from the hard-generic skip: their generic parameters may trace back to a comptime `generic(...)` binding yet are plain C function pointers. A specialization inherits `value.type` from its generic, so it can answer `is_function_type_hard_generic == true` while being concrete at the C ABI; a skip must not drop it. In `functions/collection.yo` the `expr_contains_unknown_value` skip applies only while a parameter is still a SomeType (`_func_has_some_param`).
 - **Probe "still generic" with `type_contains_some_type_for_codegen_param`** (`src/evaluator/trait-checking.yo`), never the strict `type_contains_some_type`: a `Function`-typed struct field (an effect-record handler) is an erased fn pointer, so its inner generic does not make the struct still-generic.
 
 ### Effect member return types and casts
@@ -421,8 +421,8 @@ Effect handler functions (struct-record and fn-type) are compiled as standalone 
 
 **`emit_io_spawn_effect_injection`** (`src/codegen/exprs/await.yo`; the `io.await` sibling is `emit_effect_injection_for_await`) resolves each handler pointer in order:
 
-- Struct-record effects (e.g. `Io`), per function field: SM capture variables (`sm->__capture.<field>`); struct value fields (the evaluator's concrete value); the caller's evidence params; locally installed handler bindings.
-- Function effects (e.g. `Raise`), generic ones included (NOT skipped; they are `void*` at runtime): the caller's evidence params; SM capture variables; the bound handler's function value; fallback `generate_expr` on the handler argument.
+- Struct-record effects (e.g. `Io`), per function field: SM capture variables (`sm->__capture.<field>`); struct value fields (the evaluator's concrete value); locally installed handler bindings.
+- Function effects (e.g. `Raise`), generic ones included (NOT skipped; they are `void*` at runtime): SM capture variables; the bound handler's function value; fallback `generate_expr` on the handler argument.
 
 **`handle.await(io)`** (`generate_join_handle_await`, `src/codegen/exprs/await.yo`) reads the handle's `__future`, casts it to an inline struct of `__YO_FUTURE_PREFIX` + `result`, and polls `while (state != -1 && state != -2) { __yo_async_poll_step(); }`. On completion it moves the result out as `Option(T).Some` and marks the future `-3` (result taken); on abort it clears `__yo_effect_escaped` and yields `.None` (`__yo_task_abort_observed`). It consumes the handle: it releases the handle's reference (`__yo_join_handle_release_raw`), and the evaluator marks the handle moved, so no scope-end `Drop` follows. For `Option(unit)` the `.Some` variant has no data field, only the tag.
 
