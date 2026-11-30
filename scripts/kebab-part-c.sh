@@ -14,8 +14,6 @@
 #      rewrites the imports, `[modules]` entries and `build.yo` roots that
 #      resolve to them. cli-case fixtures and the origins corpus keep their
 #      names; their imports are rewritten.
-#   2b. `std/fmt/to_string.yo` goes back to its name: the seed's template-literal
-#      desugar imports it by that path (the seed hold-back, below).
 #   3. A textual sweep applies the printed rename map to what the tool cannot
 #      see: comments, string literals holding a path, Markdown outside plans/
 #      and issues/, workflows, shell scripts, known-failing.tsv, cli-case
@@ -65,22 +63,7 @@ git grep -l -E '/_expr\.yo"' -- src tests | xargs -r sed -i -E 's#/_expr\.yo"#/d
 # ── 2. The tool ─────────────────────────────────────────────────────────────
 "$YO" --std-path ./std fix src std tests scripts build.yo --module-names | tee "$MAP.tool"
 
-# ── 2b. The seed hold-back ──────────────────────────────────────────────────
-# `std/fmt/to_string.yo` keeps its name in v0.2.79: the v0.2.78 seed's parser
-# desugars every template literal with an injected `import("std/fmt/to_string")`,
-# so the seed cannot build a tree without that file. Its contents and its own
-# imports are migrated; only the name and the strings naming it go back. This
-# tree's parser injects `import("std/fmt")` instead (src/parser.yo
-# `get_program`), so v0.2.80, built by the v0.2.79 seed, renames the file with
-# `yo fix std src tests --module-names` and no forwarder
-# (issues/questions/2026-11-19-std-fmt-to-string-keeps-its-name-for-the-seed.md).
-if [ -f std/fmt/to-string.yo ] && [ ! -e std/fmt/to_string.yo ]; then
-  mv std/fmt/to-string.yo std/fmt/to_string.yo
-  # Plain grep: the renamed files are not in the index yet.
-  grep -rlE --include='*.yo' 'fmt/to-string(\.yo)?"|"\./to-string(\.yo)?"' std src tests scripts \
-    | xargs -r sed -i -E 's#fmt/to-string(\.yo)?"#fmt/to_string\1"#g; s#"\./to-string(\.yo)?"#"./to_string\1"#g'
-fi
-grep '^fix: rename ' "$MAP.tool" | grep -v '^fix: rename std/fmt/to_string\.yo ' | cat "$MAP.pre" - > "$MAP"
+grep '^fix: rename ' "$MAP.tool" | cat "$MAP.pre" - > "$MAP"
 
 # ── 3. The textual sweep ────────────────────────────────────────────────────
 # Stage the renames first: the sweep walks `git ls-files`.
