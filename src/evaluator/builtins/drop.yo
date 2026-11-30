@@ -1,9 +1,6 @@
-//! evaluator/builtins/drop — implements evaluate_drop.
-//!
-//! NOTE: The RC-owning paths (tuple drop, array drop, struct ___drop()) require
-//! `type_contains_rc_type` to return true and `generate_expr_from_code` to exist.
-//! Since `type_contains_rc_type` is currently a stub returning `false`, those
-//! paths are unreachable and only the simple (non-RC) path is implemented here.
+//! evaluator/builtins/drop — the compiler's drop `__yo_drop(name)`
+//! (`evaluate_drop`) and `drop_in_place`'s intrinsic `__yo_drop_in_place(p)`
+//! (`evaluate_yo_drop_in_place`).
 { String } :: import("std/string");
 { AstExpr, ast_expr_token, ast_expr_id, ast_expr_to_string, BF_DROP, BF_YO_DROP_IN_PLACE } :: import("../../expr.yo");
 {
@@ -22,7 +19,7 @@
 { type_to_string } :: import("../../types/string.yo");
 { type_contains_rc_type } :: import("../../types/utils.yo");
 { format_error_message } :: import("../../error.yo");
-{ is_destroying_builtin_call_capable, destroying_builtin_error_message } :: import("../memory-safety.yo");
+{ is_destroying_builtin_call_capable, is_compiler_synthesized_code, destroying_builtin_error_message, internal_drop_error_message } :: import("../memory-safety.yo");
 { set_variable_as_consumed } :: import("./consume.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { Exception } :: import("std/error");
@@ -47,14 +44,15 @@ evaluate_drop :: (
       return(Rc.clone(expr.*));
     }
   );
-  // Memory-safety gate, the same as a raw-pointer dereference: `___drop(place)`
-  // runs the place's drop glue without moving it out. It is the std-internal
-  // primitive behind `drop_in_place`, Rust's unsafe `ptr::drop_in_place`.
+  // `__yo_drop(name)` runs its operand's drop glue without moving it out. It
+  // is the compiler's own drop (`synthesized_drop_expr`), so only code the
+  // compiler synthesized spells it: an `AllowUnsafe` file, std and a user's
+  // code string are rejected too. Source code ends a value with `drop(x)`,
+  // or `unsafe(drop_in_place(p))` through a raw pointer.
   drop_tok := ast_expr_token(expr);
-  if(!is_destroying_builtin_call_capable(Option(String).Some(drop_tok.*.module_path.*.clone())), {
-    drop_name := String.from(BF_DROP);
+  if(!is_compiler_synthesized_code(Option(String).Some(drop_tok.*.module_path.*.clone())), {
     drop_place := ast_expr_to_string(&arg_expr);
-    exn.throw(dyn(Box.new(format_error_message(&drop_tok, destroying_builtin_error_message(&drop_name, &drop_place)))));
+    exn.throw(dyn(Box.new(format_error_message(&drop_tok, internal_drop_error_message(&drop_place)))));
   });
   eval_arg := evaluate_expression_raw(&arg_expr, env, ctx, exn);
   arg_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_arg));
@@ -67,7 +65,7 @@ evaluate_drop :: (
           Box.new(
             format_error_message(
               ast_expr_token(&arg_expr),
-              String.from("___drop: failed to evaluate the argument expression.")
+              `${BF_DROP}: failed to evaluate the argument expression.`
             )
           )
         )
@@ -112,7 +110,7 @@ evaluate_drop :: (
 /// Evaluate `__yo_drop_in_place(p)`: `drop_in_place`'s intrinsic, Rust's
 /// `ptr::drop_in_place`. It runs the drop glue of the value `p : *T`
 /// addresses and leaves its bytes in place, so the caller must not use the
-/// value again. Gated like `___drop`: only an unsafe-capable file calls it.
+/// value again. Only an unsafe-capable file calls it.
 evaluate_yo_drop_in_place :: (
   fn(
     expr : &AstExpr,

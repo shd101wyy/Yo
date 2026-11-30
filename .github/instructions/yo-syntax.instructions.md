@@ -1190,8 +1190,8 @@ q := (x + i32(1)); // runtime add: ABORTS (use x.wrapping_add(i32(1)) to wrap)
   - pointer arithmetic `p.add(n)`, `p.sub(n)` (offset by `usize` elements), `p.offset_from(q)` (→ `isize`);
   - `consume(p.* = v)` (deref-and-init);
   - `drop_in_place(p)` (prelude, `p : *(T)`): the slot is dead afterwards; re-initialize it with
-    `consume(p.* = v)` or free it. Its body's `___drop(place)` builtin is an error in a file without the
-    pragma, even inside a pragma'd caller's `unsafe(...)`;
+    `consume(p.* = v)` or free it. Its body's `__yo_drop_in_place(p)` intrinsic is an error in a file
+    without the pragma, even inside a pragma'd caller's `unsafe(...)`;
   - every `extern "c"` call site (required).
 - Safe without a wrap: `addr_of(x)`, passing/storing/returning pointers, pointer comparison (`==`, `<`, …:
   address identity), pointer-type casts (`(*u8)(p)`), and `asm(...)` / `extern(...)` / `c_include(...)`

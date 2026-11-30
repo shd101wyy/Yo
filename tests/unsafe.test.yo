@@ -1,4 +1,5 @@
 pragma(Pragma.AllowUnsafe);
+pragma(Pragma.AllowMacroDef); // the macro that expands to `__yo_drop` below
 { assert, panic } :: import("std/assert");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
@@ -89,9 +90,10 @@ test("unsafe(match(...)) wraps a match", {
   assert(v == i32(77), "match inside unsafe");
 });
 
-// `___drop(place)` and `drop_in_place(p)` run a destructor in place, without
-// moving the value out. Both need an unsafe-capable file: in safe code
-// `___drop(h.xs)` left a field readable after its buffer was freed
+// `drop_in_place(p)` and its intrinsic `__yo_drop_in_place(p)` run a
+// destructor in place, without moving the value out. Both need an
+// unsafe-capable file: in safe code an in-place drop of `h.xs` left the field
+// readable after its buffer was freed
 // (issues/fixed/2026-10-21-the-drop-builtin-is-callable-outside-unsafe.md;
 // the rejection is pinned in tests/safe-code-structural-gates.test.yo).
 { malloc, free } :: import("std/libc/stdlib.yo");
@@ -107,14 +109,14 @@ impl(
 );
 TrackedHolder :: struct(t : Tracked);
 
-test("unsafe(___drop(h.t)) runs a field's destructor in place", {
+test("unsafe(drop_in_place(p)) runs a field's destructor in place", {
   DROPPED_IDS = i32(0);
   mut(h) := TrackedHolder(t : Tracked(id : i32(5)));
-  unsafe(___drop(h.t));
+  slot := addr_of(h.t);
+  unsafe(drop_in_place(slot));
   assert(DROPPED_IDS == i32(5), "the field's destructor ran once");
   // The slot is dead now: initialize it again without dropping it, so the
   // holder's own drop at scope end destroys the new value.
-  slot := addr_of(h.t);
   unsafe(consume(slot.* = Tracked(id : i32(100))));
 });
 
@@ -143,16 +145,47 @@ test("__yo_drop_in_place(p) destroys the value a raw pointer owns, once", {
   comptime_expect_error(unsafe(__yo_drop_in_place(i32(1))), "takes a raw pointer");
 });
 
-// The gate asks where `___drop` is WRITTEN, not whether the call runs under
-// `unsafe(...)`: a generic body is evaluated at its call site, so wrapping a
-// call into a safe file's generic function must not admit the `___drop` that
-// file contains.
+// The gate asks where `__yo_drop_in_place` is WRITTEN, not whether the call
+// runs under `unsafe(...)`: a generic body is evaluated at its call site, so
+// wrapping a call into a safe file's generic function must not admit the
+// in-place drop that file contains.
 { destroy_field_then_read } :: import("./fixtures/drop-gate-generic.yo");
-test("unsafe(...) around a call does not admit ___drop written in a safe file", {
+test("unsafe(...) around a call does not admit __yo_drop_in_place written in a safe file", {
   comptime_expect_error({
     n := unsafe(destroy_field_then_read(i32(0)));
     n
-  }, "'___drop(...)' is not available in safe code");
+  }, "'__yo_drop_in_place(...)' is not available in safe code");
+});
+
+// `__yo_drop(x)` is the compiler's own drop (VERDICTS-70 row 15). Only code
+// the compiler synthesizes spells it: not an unsafe-capable file like this
+// one, not a macro expanding to it, not a derive rule whose output parses a
+// code string. Source code ends a value with `drop(x)`, and destroys a slot
+// it owns through a raw pointer with `unsafe(drop_in_place(p))`.
+_drop_spelled_by_macro :: (fn(quote(x) : Expr) -> unquote(Expr))(
+  return(quote(__yo_drop(unquote(x))))
+);
+_DropSpelled :: trait(spell : (fn(self : &Self) -> unit));
+__derive_drop_spelled :: (fn(comptime(T) : Type, comptime(ctx) : DeriveContext, comptime(tp) : ComptimeList(Expr)) -> comptime(Expr))({
+  src :: "__yo_drop(self)";
+  ctx.make_impl(quote(_DropSpelled(spell : (self -> unquote(src.to_expr())))))
+});
+derive_rule(_DropSpelled, __derive_drop_spelled);
+_DropSpelledPt :: struct(x : i32);
+test("__yo_drop is not spellable in an unsafe-capable file or through an expansion", {
+  comptime_expect_error({
+    xs := ArrayList(i32).new();
+    __yo_drop(xs);
+  }, "'__yo_drop(...)' is the compiler's own drop");
+  comptime_expect_error({
+    xs := ArrayList(i32).new();
+    _drop_spelled_by_macro(xs);
+  }, "'__yo_drop(...)' is the compiler's own drop");
+  comptime_expect_error({
+    derive(_DropSpelledPt, _DropSpelled);
+    p := _DropSpelledPt(x : i32(1));
+    p.spell()
+  }, "'__yo_drop(...)' is the compiler's own drop");
 });
 
 test("drop_in_place releases what the pointee owns", {

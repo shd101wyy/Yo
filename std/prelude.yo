@@ -315,7 +315,7 @@ export(drop);
 /// needs `pragma(Pragma.AllowUnsafe)`; safe code ends a value with `drop(x)`.
 drop_in_place :: (fn(generic(T : ?Sized), p : *T) -> unit)(
   // SAFETY: the caller owns the live value at `p` and gives it up here.
-  unsafe(___drop(p.*))
+  unsafe(__yo_drop_in_place(p))
 );
 export(drop_in_place);
 // === Explicit allocators ===
@@ -690,16 +690,12 @@ export(not, !);
       where(_Self <: BitNot)
     ) -> _Self.Output
   )(self.(~)());
-  // `comptime(_Self)` until the seed carries the fix for a generic function's
-  // `comptime(T.Output)` return coming back as the bare `Output`
-  // (issues/fixed/2026-11-26-a-generic-comptime-associated-type-return-is-left-unresolved.md).
-  // Every `ComptimeNeg` and `ComptimeBitNot` impl in the prelude has `Output = Self`.
   comptime_bit_not :: (
     fn(
       generic(_Self : Type),
       comptime(self) : _Self,
       where(_Self <: (Comptime, ComptimeBitNot))
-    ) -> comptime(_Self)
+    ) -> comptime(_Self.Output)
   )(self.(~)());
   Call :: (bit_not, comptime_bit_not);
   export(Call);
@@ -715,16 +711,12 @@ export(~);
   )({
     return(self.neg());
   });
-  // `comptime(_Self)` until the seed carries the fix for a generic function's
-  // `comptime(T.Output)` return coming back as the bare `Output`
-  // (issues/fixed/2026-11-26-a-generic-comptime-associated-type-return-is-left-unresolved.md).
-  // Every `ComptimeNeg` and `ComptimeBitNot` impl in the prelude has `Output = Self`.
   comptime_neg :: (
     fn(
       generic(_Self : Type),
       comptime(self) : _Self,
       where(_Self <: (Comptime, ComptimeNeg))
-    ) -> comptime(_Self)
+    ) -> comptime(_Self.Output)
   )({
     return(self.neg());
   });
@@ -10081,11 +10073,40 @@ impl(
   Clone(
     clone : (fn(self : &Self) -> Self)({
       // SAFETY: an `Rc` handle is the address of its live cell. The
-      // increment is the count of the handle built here, which owns it
-      // (`__yo_rc_own`: no second one).
+      // increment is the count `from_raw` hands to the new handle.
       cell := unsafe(unsafe.cast(self, *T));
       consume(__yo_incr_rc((*void)(cell)));
-      __yo_rc_own(unsafe(unsafe.cast(&cell, Rc(T))))
+      Self.from_raw(cell)
+    })
+  )
+);
+impl(
+  generic(T : ?Sized),
+  Rc(T),
+  /// The handle to the cell `p` addresses, taking over one of its strong
+  /// counts: Rust's `Rc::from_raw`. `p` is the address of a live `Rc` cell
+  /// (what `unsafe.cast(&h, *T)` reads from a handle `h`), and the caller
+  /// gives up one count it holds on that cell: the handle returned releases
+  /// it when it is dropped. Taking `*T`, it is called only from a
+  /// `pragma(Pragma.AllowUnsafe)` file.
+  from_raw : (fn(p : *T) -> Self)(
+    // SAFETY: an `Rc` handle is its cell's address, so the handle's bytes
+    // are `p`'s.
+    unsafe(__yo_ptr_read((*Self)(addr_of(p))))
+  )
+);
+/// `Drop` — one handle fewer: Rust's `Drop for Rc`. The handle releases its
+/// strong count; the last one drops the payload and, once no `Weak` names the
+/// cell, frees it. A zeroed handle (a task slot never stored) names no cell,
+/// and dropping it releases nothing.
+impl(
+  generic(T : ?Sized),
+  Rc(T),
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      // SAFETY: the handle owns one count on its live cell, released here.
+      cell := unsafe(unsafe.cast(self, *T));
+      __yo_decr_rc((*void)(cell));
     })
   )
 );
@@ -10337,9 +10358,9 @@ impl(
     match(
       self._cell,
       .Some(cell) => cond(
-        // SAFETY: the upgrade raised the strong count for the handle built
-        // here, which owns that count (`__yo_rc_own`: no second one).
-        __yo_rc_weak_upgrade((*void)(cell)) => .Some(__yo_rc_own(unsafe(unsafe.cast(&cell, Rc(T))))),
+        // SAFETY: the upgrade raised the strong count `from_raw` hands to
+        // the new handle.
+        __yo_rc_weak_upgrade((*void)(cell)) => .Some(Rc.from_raw(cell)),
         true => .None
       ),
       .None => .None
@@ -10879,11 +10900,41 @@ impl(
   Clone(
     clone : (fn(self : &Self) -> Self)({
       // SAFETY: an `Arc` handle is the address of its live cell. The atomic
-      // increment is the count of the handle built here, which owns it
-      // (`__yo_rc_own`: no second one).
+      // increment is the count `from_raw` hands to the new handle.
       cell := unsafe(unsafe.cast(self, *T));
       consume(__yo_incr_rc_atomic((*void)(cell)));
-      __yo_rc_own(unsafe(unsafe.cast(&cell, Arc(T))))
+      Self.from_raw(cell)
+    })
+  )
+);
+impl(
+  generic(T : ?Sized),
+  where(T <: (Send, Sync)),
+  Arc(T),
+  /// The handle to the cell `p` addresses, taking over one of its strong
+  /// counts: Rust's `Arc::from_raw`. `p` is the address of a live `Arc`
+  /// cell, and the caller gives up one count it holds on that cell, as for
+  /// `Rc.from_raw`. Taking `*T`, it is called only from a
+  /// `pragma(Pragma.AllowUnsafe)` file.
+  from_raw : (fn(p : *T) -> Self)(
+    // SAFETY: an `Arc` handle is its cell's address, so the handle's bytes
+    // are `p`'s.
+    unsafe(__yo_ptr_read((*Self)(addr_of(p))))
+  )
+);
+/// `Drop` — one handle fewer, on any thread: Rust's `Drop for Arc`. The
+/// handle releases its strong count atomically; the last one drops the
+/// payload and, once no `ArcWeak` names the cell, frees it. A zeroed handle
+/// names no cell, and dropping it releases nothing.
+impl(
+  generic(T : ?Sized),
+  where(T <: (Send, Sync)),
+  Arc(T),
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      // SAFETY: the handle owns one count on its live cell, released here.
+      cell := unsafe(unsafe.cast(self, *T));
+      __yo_decr_rc_atomic((*void)(cell));
     })
   )
 );
@@ -11173,9 +11224,9 @@ impl(
     match(
       self._cell,
       .Some(cell) => cond(
-        // SAFETY: the upgrade raised the strong count for the handle built
-        // here, which owns that count (`__yo_rc_own`: no second one).
-        __yo_arc_weak_upgrade((*void)(cell)) => .Some(__yo_rc_own(unsafe(unsafe.cast(&cell, Arc(T))))),
+        // SAFETY: the upgrade raised the strong count `from_raw` hands to
+        // the new handle.
+        __yo_arc_weak_upgrade((*void)(cell)) => .Some(Arc.from_raw(cell)),
         true => .None
       ),
       .None => .None

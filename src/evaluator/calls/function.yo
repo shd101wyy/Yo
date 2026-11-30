@@ -128,7 +128,7 @@ pragma(Pragma.AllowUnsafe);
 { type_id_or_empty, get_type_trait_methods_by_name, get_assoc_type_entries, MethodEntry } :: import("../values/type-trait-methods.yo");
 { evaluate_comptime_fn_call, resolve_recursive_type_ref, canonicalize_instantiation_via_ctfe_memo } :: import("./comptime-fn.yo");
 { evaluate_expression, evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ generate_expr_from_code } :: import("../../parser.yo");
+{ generate_expr_from_code, synthesized_drop_expr } :: import("../../parser.yo");
 { evaluate_begin_expression } :: import("../exprs/begin.yo");
 { try_to_implement_function_by_function_type } :: import("./function-type.yo");
 { try_to_implement_closure_by_fn_module_type } :: import("./closure-type.yo");
@@ -2907,7 +2907,7 @@ _instance_dot_receiver_self_type :: (
 /// receiver as this call's result type: `children.add(usize(i))` (the
 /// pointer-arithmetic `add : fn(self : Self, …) -> Self`) typed as the
 /// enclosing Drop impl's ref-struct instead of `*(MapNode(K, V))`, so the
-/// following `.*` deref had no pointer and the ___drop def-eval failed
+/// following `.*` deref had no pointer and the __yo_drop def-eval failed
 /// (std/imm/map.yo — surfaced by the fatal-re-raise fix in
 /// issues/fixed/yo-self-check-misses-undefined-variable.md). Static TypeVal
 /// receivers reuse `_static_dot_receiver_self_type`; instance receivers use
@@ -11168,15 +11168,15 @@ _field_path_root :: (fn(e : &AstExpr) -> Option(AstExpr))({
   });
   if(ast_expr_is_atom(&cur), Option(AstExpr).Some(cur), Option(AstExpr).None)
 });
-/// `lend_through` step 3's write-back into one holder: a flow-inferred
-/// holder joins the solved set (`bind_join_roots_for`, KILL when the store
-/// replaced its value); a parameter of the body being evaluated has its
+/// `lend_through` step 3's write-back into one holder: a local holder,
+/// flow-inferred or spelled, joins the solved set (`bind_join_roots_for`,
+/// GEN only: the callee may not have replaced what it held); a parameter of the body being evaluated has its
 /// origins declared, rigid where elided (O-3), so each stored argument is
 /// judged as the store `holder.* = arg` through it would be
 /// (`place_write_join`'s subset checks: E0923 for another parameter's
 /// origin, E0912 for a body local), then joined.
 _lend_write_back_into :: (
-  fn(holder : &Variable, solved : &ArrayList(OriginRootPlace), stored : &ArrayList(AstExpr), kill : bool, at : &Token, env : &Environment, ctx : &EvalContext, exn : Exception) -> unit
+  fn(holder : &Variable, solved : &ArrayList(OriginRootPlace), stored : &ArrayList(AstExpr), at : &Token, env : &Environment, ctx : &EvalContext, exn : Exception) -> unit
 )({
   if(param_declared_origin_slot(holder, env, ctx).is_some(), {
     (si : usize) = usize(0);
@@ -11188,7 +11188,7 @@ _lend_write_back_into :: (
   if(solved.len() == usize(0), {
     return(());
   });
-  bind_join_roots_for(holder, solved, at, env, ctx, exn, kill : kill);
+  bind_join_roots_for(holder, solved, at, env, ctx, exn, kill : false);
 });
 /// O-2's `lend_through` (plans/backlog/BORROW_CHECKER_COMPLETENESS.md §3):
 /// the one place O3 step 1's substitution and step 3's exact unification are
@@ -11430,12 +11430,18 @@ lend_through :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalContext, exn
       bi = (bi + usize(1));
     });
   });
-  // 3. The flow write-back (§7 "A local's flow set after a `&mut` lend"): a
-  // `&mut`-lent holder whose pointee's origin parameters the argument does
-  // not spell (an elided or flow-inferred position) is an inference
-  // variable — the callee may store anything its parameter type allows, so
-  // the holder's set after the call joins what the call's other arguments
-  // (whose parameters name the same origin parameters) carry.
+  // 3. The flow write-back (§7 "A local's flow set after a `&mut` lend"): the
+  // callee may store anything its parameter type allows through a `&mut`, so
+  // a lent holder's set after the call joins what the call's other arguments
+  // (whose parameters name the same origin parameters) carry. A holder whose
+  // pointee's origin parameters the argument does not spell (an elided or
+  // flow-inferred position) is an inference variable; a holder that spells
+  // them (`c : Keep(xs)`) has them fixed by step 1, and step 2 has checked
+  // that what it may store stays within that declared bound, but its flow
+  // set still answers only for what it holds: the same join, so the places
+  // the stored arguments borrow are frozen while it is live. The join never
+  // KILLs: the callee may store conditionally, or into one of several
+  // fields, and then the holder still holds what it held.
   if(ctx.is_evaluating_function_body_or_async_block.is_some(), {
     (wi : usize) = usize(0);
     while(wi < op_args.len(), {
@@ -11476,8 +11482,6 @@ lend_through :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalContext, exn
             origin_param_names_of(&t_slot_pointee(&w_slot), &mut w_names, u32(0));
             w_tvars := ArrayList(String).new();
             type_var_ids_of(&t_slot_pointee(&w_slot), &mut w_tvars, u32(0), true);
-            // Only the flow case: every named parameter the argument spelled
-            // is already fixed exactly by step 1.
             (unfixed : bool) = (w_tvars.len() > usize(0));
             // A specialized method of a generic container (`Stack(T).push(self
             // : &mut Self, v : T)` at `T := H`, `H` a holder whose origin is
@@ -11512,7 +11516,10 @@ lend_through :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalContext, exn
             // arguments whose type occurs among the pointee's type arguments
             // are the candidates too.
             w_holder_is_param := (ast_expr_is_atom(&w_holder_atom) && match(get_variables_from_env(env, ast_expr_token(&w_holder_atom).*.value.*.clone()).last_cloned(), .Some(whp) => param_declared_origin_slot(&whp, env, ctx).is_some(), .None => false));
-            if(unfixed || w_holder_is_param, {
+            // A spelled holder: step 1 fixed every origin parameter its
+            // pointee names, and the callee may still store through them.
+            (spelled : bool) = (w_names.len() > usize(0));
+            if(unfixed || (spelled || w_holder_is_param), {
               w_pointees := ArrayList(TypeValue).new();
               w_pointees.push(t_slot_pointee(&w_slot));
               stored := ArrayList(AstExpr).new();
@@ -11525,9 +11532,6 @@ lend_through :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalContext, exn
               // the binding the chain ends at (`r`), and every holder on the way
               // names the same invariant origin, so each one's set widens: a read
               // of `rp.*.*` after the referent dies is the same use-after-free.
-              // Only the end is KILLed (the store replaced its value), and only
-              // when the chain has one end; the holders above it still point
-              // where they pointed.
               if((solved.len() > usize(0)) && w_projection, {
                 flow_write_back_through(&origin_of(&w_node, env, ctx), &String.new(), &solved, ast_expr_token(&w_arg), env, ctx, exn);
               });
@@ -11536,14 +11540,6 @@ lend_through :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalContext, exn
                   get_variables_from_env(env, ast_expr_token(&w_holder_atom).*.value.*.clone()).last_cloned(),
                   .Some(hv) => {
                     chain := reference_reborrow_chain(&hv, usize(64), env);
-                    (n_ends : usize) = usize(0);
-                    (ci : usize) = usize(0);
-                    while(ci < chain.len(), {
-                      if(match(chain.get_cloned(ci), .Some(cl) => cl.is_end, .None => false), {
-                        n_ends = (n_ends + usize(1));
-                      });
-                      ci = (ci + usize(1));
-                    });
                     (hi : usize) = usize(0);
                     while(hi < chain.len(), {
                       match(
@@ -11554,7 +11550,7 @@ lend_through :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalContext, exn
                             if(debug_knob(`YO_DEBUG_N2B`).is_some(), {
                               eprintln(`[n2b] write-back ${hh.*.name} (chain depth ${link.depth.to_string()}): roots=[${n2b_roots_text(&solved)}] at ${ast_expr_token(&w_arg).*.module_path.*.clone()}:${(ast_expr_token(&w_arg).*.row + u32(1)).to_string()}`);
                             });
-                            _lend_write_back_into(&hh, &solved, &stored, (link.is_end && (n_ends == usize(1)) && w_field_root.is_none()), ast_expr_token(&w_arg), env, ctx, exn);
+                            _lend_write_back_into(&hh, &solved, &stored, ast_expr_token(&w_arg), env, ctx, exn);
                             // A local `&mut` borrow of a holder (`sp := &mut
                             // slot`): the store lands in the holder (A25).
                             if(local_mut_borrow_of_holder(&hh), {
@@ -11609,7 +11605,7 @@ lend_through :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalContext, exn
                 n_unfixed = true;
               });
             });
-            if(n_unfixed, {
+            if(n_unfixed || (n_names.len() > usize(0)), {
               n_stored := ArrayList(AstExpr).new();
               n_solved := _lend_through_solve(&op_args, &slots, wi, &n_names, &n_tvars, n_by_type_argument, &n_pts, &mut n_stored, env, ctx);
               if(debug_knob(`YO_DEBUG_N2B`).is_some(), {
@@ -11623,7 +11619,7 @@ lend_through :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalContext, exn
                     match(
                       get_variables_from_env(env, n_targets(nt).place.root_name.clone()).last_cloned(),
                       .Some(ntv) => if(!ntv.*.is_module_level() && !ntv.*.is_compile_time_only(), {
-                        _lend_write_back_into(&ntv, &n_solved, &n_stored, false, ast_expr_token(&n_arg), env, ctx, exn);
+                        _lend_write_back_into(&ntv, &n_solved, &n_stored, ast_expr_token(&n_arg), env, ctx, exn);
                       }),
                       .None => ()
                     );
@@ -11839,7 +11835,7 @@ _local_borrow_note_call_site :: (fn(call : &AstExpr, call_tok : &Token, ctx : &E
 /// a body whose drop pass ran without the move scheduled a drop of the
 /// consumed closure.
 /// Calls whose `FnOnce` callee must be released once after the call
-/// (call expr id → its evaluated `___drop(<callee>)`). An `FnOnce(...)` call consumes its callee, so
+/// (call expr id → its evaluated `__yo_drop(<callee>)`). An `FnOnce(...)` call consumes its callee, so
 /// the callee's binding is never dropped at scope end. A closure whose body
 /// OWNS its captures (`FnOnce(...)` with a capture list) has dropped them by
 /// the time the call returns, but an `Fn` closure called through an
@@ -11866,7 +11862,7 @@ _fnonce_callee_releases_itself :: (fn(callee_info : &ExprInfo) -> bool)({
   resolved := match(&callee_info.ty(), Rc(.SomeT({ resolution : sr })) => match(sr, .Some(c) => Rc.clone(c), .None => Rc.clone(callee_info.ty())), _ => Rc.clone(callee_info.ty()));
   match(resolved, Rc(.Struct({ id : cs_id })) => is_fnonce_capture_struct(&cs_id), _ => false)
 });
-/// Record `___drop(<name>)` as the release to run after `call`. The drop is
+/// Record `__yo_drop(<name>)` as the release to run after `call`. The drop is
 /// built and evaluated BEFORE the callee is consumed (evaluating it afterwards
 /// would read a moved value), exactly as the call machinery's own post-call
 /// drops are (`generate_deferred_drop_expressions`, calls/helper.yo).
@@ -11892,7 +11888,7 @@ _record_fnonce_callee_release :: (fn(call : &AstExpr, name : &String, env : &Env
     .Some(bv) => match(unique_box_payload_type(&variable_value_type(&bv)), .Some(bp) => is_dyn_type(&bp), .None => false),
     .None => false
   );
-  drop_expr := generate_expr_from_code(if(callee_is_box_dyn, `${name}._free_consumed()`, `___drop(${name})`), exn);
+  drop_expr := if(callee_is_box_dyn, generate_expr_from_code(`${name}._free_consumed()`, exn), synthesized_drop_expr(name, exn));
   // The release is a statement of its own: the enclosing call's expected
   // result type does not flow into it.
   saved_rel_et := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);
