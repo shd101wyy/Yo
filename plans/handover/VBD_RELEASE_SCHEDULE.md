@@ -157,7 +157,9 @@ Needs the v0.2.81 seed.
   impls for `Rc`/`Arc`, and `___drop`, `__yo_rc_own` and the builtin decrement arm deleted.
 - VERDICTS-78 Q3 PR 3: `append_to` and `Format` deleted.
 - S3b-`str` PR B: the value-`str` alias deleted, with the std and src sweep of value `str` spellings and the
-  `unsized_legacy_spellings` arms (claim (L); the late v0.2.80 rider, moved here from v0.2.81).
+  `unsized_legacy_spellings` arms (claim (L); the late v0.2.80 rider, moved here from v0.2.81). As built
+  (V0282-VERDICTS Q-A2): `str`'s `slice_copy` pair becomes the `&str` range projection; the `&str` read rule and
+  the Q-B operator arm stay under open issues (VBD_V0279_RETIREMENTS_AND_CLAIM R9).
 - The pieces that waited for the v0.2.81 seed: the derive `Deref` arms (VERDICTS-73 §4) and comptime-proj B.
 - The last seed-gated renames.
 - IO-1c.

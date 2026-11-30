@@ -102,6 +102,17 @@ Hardening (branch `ci/release-tail-hardening`): bump moved to its own
 lever added, v0.2.14→v0.2.15 pins bumped manually via PR. Remaining USER
 ACTION: add the Workflows permission to `RELEASE_PAT`.
 
+## Seed-gated follow-up (2026-11-30): `str`'s `Clone`/`Copy` impls and the `str` range in `src/`
+
+**Generation A (S3b-`str` PR B):** the value-`str` alias is deleted and `str` is unsized, so
+`impl(str, Clone)` and `impl(str, Copy())` in `std/prelude.yo` never run (a `&str` copies as every `&T`
+does). The v0.2.81 seed still types a string constant as a value `str` and asks for both, so they stay.
+The seed also cannot emit `str`'s new `Index(Range(usize))` projection (it passes `&recv` to the index
+method), so neither `src/` nor the std code a stage 1 compiles slices a `str` with `s(a .. b)`.
+
+**Generation B (once `SEED_VERSION` carries PR B):** delete the two impls and their comment, and
+`tests/copy-trait.test.yo`'s `Type.impls(str, Copy)` / `Type.impls(str, Clone)` rows flip to `false`.
+
 ## Seed-gated follow-up (2026-11-13): decision 49 S2's two prelude spellings the v0.2.77 seed cannot read
 
 Measured on the S2 draft (`vbd/d49-s2`) with the installed v0.2.77 seed,
