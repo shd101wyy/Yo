@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-# Layout-stable free-site catcher for the ExprInfo read-after-free.
+# Layout-stable free-site catcher for an AstExpr read-after-free.
 # Records a backtrace at EVERY free (no quarantine, no reuse tricks -> heap
 # layout is byte-identical, so the corruption manifests exactly as in the
-# uninstrumented build). In __yo_gc_mark_gray, validates s->traverse_fn via
-# dladdr; on a corrupt (freed+reused) node, dumps that node's recorded free
-# backtrace = the premature-free / over-release site.
+# uninstrumented build). In `ast_expr_is_fn_call_of`, a freed+reused callee
+# Atom (one with a NULL token) dumps that node's recorded free backtrace =
+# the premature-free / over-release site.
+#
+# Usage: python3 scripts/rc-free-site-catcher.py /tmp/stage2.c /tmp/stage2-fr.c
 import os
 import sys
 import re
@@ -29,7 +31,6 @@ src = open(sys.argv[1]).read()
 infra = r'''
 // ===== layout-stable free-site recorder =====
 #include <execinfo.h>
-#include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/mman.h>
@@ -78,14 +79,10 @@ static void __fr_dump(void* p){
   fprintf(stderr,"[FR] %p not found in free table (never freed?)\n", p);
 }
 static inline void __fr_free(void* p){ __fr_record(p); free(p); }
-static inline int __fr_valid_code(void* fn){
-  if(!fn) return 1;               // NULL traverse_fn is legal (leaf)
-  Dl_info info; return dladdr(fn, &info) != 0 && info.dli_sname != NULL;
-}
 static void __fr_report_corrupt(void* s){
-  fprintf(stderr,"[FR] ===== CORRUPT GC NODE (read-after-free) =====\n");
-  fprintf(stderr,"[FR] node %p has invalid traverse_fn (freed+reused)\n", s);
-  fprintf(stderr,"[FR] GC use site:\n");
+  fprintf(stderr,"[FR] ===== CORRUPT AST NODE (read-after-free) =====\n");
+  fprintf(stderr,"[FR] node %p is a freed+reused Atom (NULL token)\n", s);
+  fprintf(stderr,"[FR] use site:\n");
   void* bt[24]; int n=backtrace(bt,24); backtrace_symbols_fd(bt,n,2);
   __fr_dump(s);
   fprintf(stderr,"[FR] =============================================\n");
@@ -106,35 +103,22 @@ src = src.replace(anchor, anchor + infra, 1)
 assert '#define __yo_free free\n' in src
 src = src.replace('#define __yo_free free\n', '#define __yo_free __fr_free\n', 1)
 
-# add validity check in the FIRST __yo_gc_mark_gray (line ~17131)
-mg = '''static void __yo_gc_mark_gray(__yo_ref_header_t* s) {
-  if (s->gc_mark == __YO_GC_TRIAL_DELETED) return;
-  s->gc_mark = __YO_GC_TRIAL_DELETED;
-  if (s->traverse_fn) s->traverse_fn(s, __yo_gc_mark_gray_visitor);
-}'''
-mg_new = '''static void __yo_gc_mark_gray(__yo_ref_header_t* s) {
-  if (!__fr_valid_code((void*)s->traverse_fn)) __fr_report_corrupt((void*)s);
-  if (s->gc_mark == __YO_GC_TRIAL_DELETED) return;
-  s->gc_mark = __YO_GC_TRIAL_DELETED;
-  if (s->traverse_fn) s->traverse_fn(s, __yo_gc_mark_gray_visitor);
-}'''
-assert mg in src, "mark_gray body not found verbatim"
-src = src.replace(mg, mg_new, 1)
-
-
 # walk-path check: ast_expr_is_fn_call_of dereferences a FnCall's callee Atom
 # token; a freed+reused callee has a NULL token. Inject a precise check (a valid
 # Atom callee ALWAYS has a token, so no reuse false-positive) that dumps the
 # callee's recorded free backtrace.
-m = re.search(r'static inline bool yo_id_\d+\(__yo_t26\* e, __yo_str func_name, __yo_t63 arg_count\) \{\n', src)
-if m:
-    ins = ('  if (e && e->tag == __YO_T26_FNCALL) { __yo_t26* __fr_fb = e->data.FnCall.func;'
-           ' if (__fr_fb && __fr_fb->tag == __YO_T26_ATOM && __fr_fb->data.Atom.token == NULL)'
-           ' __fr_report_corrupt((void*)__fr_fb); }\n')
-    src = src[:m.end()] + ins + src[m.end():]
-    print("walk-path check injected")
-else:
-    print("WARN: ast_expr_is_fn_call_of signature not found")
+# The AST node is an `Rc(AstExpr)` cell: its enum lives in the cell's `_u42_`
+# payload, and the tag/type names are content hashes, read off the
+# definition's own body.
+m = re.search(r'static inline bool yo_id_\d+\((__yo_t_\d+) __yo_v_e, __yo_str __yo_v_func_name, __yo_t_\d+ __yo_v_arg_count\) \{\n', src)
+tag = re.search(r'== (__YO_T_\d+)_ATOM\)', src[m.end():m.end() + 2000]) if m else None
+assert m and tag, "ast_expr_is_fn_call_of definition not found"
+node_t, pfx = m.group(1), tag.group(1)
+ins = ('  if (__yo_v_e && (__yo_v_e->_u42_).tag == %s_FNCALL) { %s __fr_fb = __yo_v_e->_u42_.data.__yo_v_FnCall.__yo_v_func;'
+       ' if (__fr_fb && (__fr_fb->_u42_).tag == %s_ATOM && __fr_fb->_u42_.data.__yo_v_Atom.__yo_v_token == NULL)'
+       ' __fr_report_corrupt((void*)__fr_fb); }\n') % (pfx, node_t, pfx)
+src = src[:m.end()] + ins + src[m.end():]
+print("walk-path check injected")
 
 Path(_no_traversal(sys.argv[2])).write_text(src)
 print("instrumented ->", sys.argv[2])

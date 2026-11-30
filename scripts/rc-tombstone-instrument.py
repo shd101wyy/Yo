@@ -123,12 +123,13 @@ src = src.replace(old_decr, new_decr, 1)
 
 j = src.index(new_decr)
 # Bound the decr body by the start of the incr function so a fixed window
-# cannot bleed into a following function's __yo_free(ptr) (the decr->incr gap
-# shrinks as the emitted fast/tracked paths evolve).
+# cannot bleed into a following function's free. The last release frees the
+# cell through `__yo_rc_free(ptr)` (after the payload's dispose, when the
+# type-tag dispatch does not keep a pooled state machine's memory).
 body_end = src.index('static inline void* __yo_incr_rc(void* ptr) {', j)
 seg = src[j:body_end]
-assert seg.count('__yo_free(ptr);') == 2
-seg = seg.replace('__yo_free(ptr);', '__yo_ts_free(ptr);', 2)
+assert seg.count('__yo_rc_free(ptr);') == 1
+seg = seg.replace('__yo_rc_free(ptr);', '__yo_ts_free(ptr);', 1)
 src = src[:j] + seg + src[body_end:]
 
 old_incr = '''static inline void* __yo_incr_rc(void* ptr) {
