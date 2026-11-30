@@ -86,7 +86,7 @@ pragma(Pragma.AllowUnsafe);
 { Token, TokenKind, string_is_operator, intern_token_str, TokenData } :: import("../../token.yo");
 { EvalValue, EvalValueNode, FuncValData, type_of_eval_value, is_type_val, is_unknown_val, is_func_val, is_module_val, create_runtime_unknown_val_with_name, lookup_enum_cfid, shared_values, value_cell_new } :: import("../../value.yo");
 { stable_module_id, stable_func_id, private_member_blocked, debug_knob, parse_raw_int, is_temp_variable_name } :: import("../../utils.yo");
-{ type_key } :: import("../../types/type-key.yo");
+{ type_key, stable_type_identity } :: import("../../types/type-key.yo");
 { record_await_fusion_candidate } :: import("../../expr-traversal.yo");
 { attach_temp_variable_to_expr, projection_call_mode_of, deref_exempt_mark, deref_exempt_clear, binder_read_mark, binder_read_clear, consume_called_fnonce_closure, set_expr_as_consumed, transfer_value_into, reject_second_class_escape, reject_write_through_rc, place_cell_hops, PlaceCellHops, handle_payload_is_read_only, require_capture_borrow_exclusivity, local_borrows_active, local_borrow_place_of, local_borrow_value_place_of, local_borrow_places_overlap, LocalBorrowPlace, CellRootedPlace, cell_rooted_place_of, cell_rooted_same_cell, cell_rooted_places_overlap, local_borrow_note_runtime_call, local_borrow_enter_macro_site, local_borrow_leave_macro_site, local_borrow_is_macro_await, local_borrow_is_scalar_type, variable_is_borrow_parameter, variable_id_in_scope, reject_bare_callable_into_dyn_fn, global_lend_audit_enabled, global_lend_audit_print, global_lend_location, global_lend_key, variable_is_reference_binding, variable_is_mut_borrow, global_place_path, GlobalHandleLend, global_note_handle_mutcall, global_note_handle_lend, global_require_mut, variable_is_future_operand_parameter, place_require_mut, local_borrow_write_expr, origin_of, bind_join_roots_for, place_write_join, invariant_origin_names, origin_param_names_of, param_declared_origin_slot, is_rigid_origin_name, origin_name_phrase, OriginRootPlace, check_capture_freeze_access, reference_field_read_mode, is_reference_field_read, reference_field_read_type, deref_operand_is_raw_pointer, local_borrow_place_text, FutureRoot, note_future_roots, future_roots_of, fn_future_result_origins, holder_future_roots, is_reference_read, n2b_roots_text, deref_rule_applies, is_reference_deref_site, note_binder_value_read, forget_binder_value_read, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, fn_value_definition, type_var_ids_of, deref_chain_atom, reference_reborrow_chain, call_activation_token, projection_call_root_args, ProjectionRootArg, flow_write_back_through, local_mut_borrow_of_holder, expr_is_mut_reference_value, variable_holder_roots, legacy_box_dyn_lend, is_computed_reference_operand, _static_origin_reject, _static_value_offense } :: import("../utils.yo");
 {
@@ -4320,7 +4320,10 @@ _note_io_builtin_call :: (fn(expr : &AstExpr, ret_ty : &TypeValue, args : &Array
 /// again, a def-time trial, a re-evaluated clone), different for two
 /// specializations whose captures or output differ. The SomeT id of the
 /// result type is per evaluation, and every future of the instance carries it
-/// or resolves to it.
+/// or resolves to it. The types are rendered by `stable_type_identity`, which
+/// reads no registry: `type_key` records a struct's first key as it renders
+/// it, and a render made here, mid-evaluation, changed the keys codegen later
+/// read (a call in `main` was emitted as a `// Failed to transpile` stub).
 _note_await_graph :: (fn(expr : &AstExpr, ret_ty : &TypeValue, args : &ArrayList(AstExpr), ctx : &EvalContext) -> unit)({
   tok := ast_expr_token(expr);
   site := `${tok.*.module_path.*}:${tok.*.row.to_string()}:${tok.*.column.to_string()}`;
@@ -4346,7 +4349,7 @@ _note_await_graph :: (fn(expr : &AstExpr, ret_ty : &TypeValue, args : &ArrayList
             expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&_unlabeled_argument(&body))),
             .Some(bi) => match(
               bi.value(),
-              .Some(Rc(.FuncVal(bfv, _))) => match(get_closure_capture_info(&bfv.*.func_id), .Some(cci) => type_key(&cci.capture_type), .None => String.new()),
+              .Some(Rc(.FuncVal(bfv, _))) => match(get_closure_capture_info(&bfv.*.func_id), .Some(cci) => stable_type_identity(&cci.capture_type), .None => String.new()),
               _ => String.new()
             ),
             .None => String.new()
@@ -4355,7 +4358,7 @@ _note_await_graph :: (fn(expr : &AstExpr, ret_ty : &TypeValue, args : &ArrayList
         );
         out_key := match(
           extract_future_trait_from_type(ret_ty),
-          .Some(Rc(.FutureTraitT({ output : o }))) => match(some_resolution(&o), .Some(r) => type_key(&r), .None => type_key(&o)),
+          .Some(Rc(.FutureTraitT({ output : o }))) => match(some_resolution(&o), .Some(r) => stable_type_identity(&r), .None => stable_type_identity(&o)),
           _ => String.new()
         );
         await_graph_note_instance(&rid.*, &`${site}|${cap_key}|${out_key}`, &site, ast_expr_id(expr));
@@ -7230,7 +7233,7 @@ _func_type_has_closure_or_future_param :: (fn(ft : &TypeValue) -> bool)(
         match(
           slot_pointee_at(&param_types.*, i),
           .Some(pt) => if(is_some_type(pt.clone()), {
-            if(extract_fn_trait_from_type(&pt).is_some() || extract_future_trait_from_type(&pt).is_some(), {
+            if(extract_fn_trait_from_type(&pt).is_some() || (extract_future_trait_from_type(&pt).is_some() && some_resolution(&pt).is_none()), {
               found = true;
             });
           }),

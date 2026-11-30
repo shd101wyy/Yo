@@ -903,6 +903,29 @@ is_c_compatible_type :: (fn(t : &TypeValue) -> bool)(
 // ---------------------------------------------------------------------------
 // Function genericity guards
 // ---------------------------------------------------------------------------
+/// True when `t` is a future `SomeT` whose resolution is known, a concrete
+/// future: `IoFuture` is `Impl(Concrete(__yo_io_future_t), Future(i32))`.
+_is_resolved_future_some_type :: (fn(t : &TypeValue) -> bool)(
+  match(
+    t,
+    Rc(.SomeT({ bounds : rf_bnd, resolution : rf_res })) => if(rf_res.is_none(), false, {
+      rf_req := rf_bnd.required();
+      (rf_found : bool) = false;
+      (rf_i : usize) = usize(0);
+      while((rf_i < rf_req.len()) && !rf_found, rf_i = (rf_i + usize(1)), {
+        match(
+          rf_req.get_cloned(rf_i),
+          .Some(rf_rt) => if(is_future_trait_type(&rf_rt), {
+            rf_found = true;
+          }),
+          .None => ()
+        );
+      });
+      rf_found
+    }),
+    _ => false
+  )
+);
 /// Check if a function type has generic parameters requiring specialization:
 /// detects generic parameters and implicit (using/effect) parameters from the
 /// TypeValue.Func variant fields.
@@ -910,7 +933,8 @@ is_c_compatible_type :: (fn(t : &TypeValue) -> bool)(
 /// Every `Impl(Trait)` parameter is generic, `Impl(Future(T, E))` included:
 /// a by-value future parameter is specialized per concrete future, so each
 /// `io.async` instance reaches the callee as its own type
-/// (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, AFA-1).
+/// (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, AFA-1). A resolved future
+/// (`IoFuture`) is concrete.
 is_function_type_generic :: (fn(t : &TypeValue) -> bool)(
   match(
     t,
@@ -918,7 +942,7 @@ is_function_type_generic :: (fn(t : &TypeValue) -> bool)(
       cond(
         (__fm1.*.*.forall_labels.len() > usize(0)) => true,
         (__fm1.*.*.implicit_labels.len() > usize(0)) => true,
-        // Check if any param is SomeT.
+        // Check if any param is SomeT (a resolved future is concrete).
         true => {
           found := false;
           i := usize(0);
@@ -928,9 +952,9 @@ is_function_type_generic :: (fn(t : &TypeValue) -> bool)(
               slot_pointee_at(&pts.*, i),
               .Some(pt) => match(
                 &pt,
-                Rc(.SomeT(name : _)) => {
+                Rc(.SomeT(name : _)) => if(!_is_resolved_future_some_type(&pt), {
                   found = true;
-                },
+                }),
                 _ => ()
               ),
               .None => ()
