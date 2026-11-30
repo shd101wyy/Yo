@@ -1,0 +1,107 @@
+//! Regression tests: a `return` inside a function defined in another
+//! function's body releases only the nested function's own values. Before the
+//! fix the early-return drop walk of the enclosing body did not stop at a
+//! definition written with a result type (`(fn(xs : T) -> R)(body)`): it
+//! attached the enclosing `xs`'s drop to the nested `return`, and there `xs`
+//! named the nested function's parameter, which the `for` had already moved
+//! into its iterator, so the list was freed twice
+//! (issues/fixed/2026-11-30-a-nested-function-that-returns-from-inside-a-for-over-its-owned-parameter-double-frees-it.md).
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections");
+(mut(g_nfr_dropped) : i32) = i32(0);
+NfrItem :: struct(n : i32, s : String);
+impl(
+  NfrItem,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_nfr_dropped = (g_nfr_dropped + i32(1));
+    })
+  )
+);
+_nfr_items :: (fn() -> ArrayList(NfrItem))({
+  mut(xs) := ArrayList(NfrItem).new();
+  xs.push(NfrItem(n : i32(50), s : String.from("fifty")));
+  xs.push(NfrItem(n : i32(7), s : String.from("seven")));
+  xs.push(NfrItem(n : i32(3), s : String.from("three")));
+  xs
+});
+_nfr_first_small :: (fn(xs : ArrayList(NfrItem)) -> i32)({
+  for(xs, x => {
+    if(x.n <= i32(10), {
+      return(x.n);
+    });
+  });
+  i32(0)
+});
+
+test("A nested function returning from inside a for over its owned parameter drops each item once", {
+  g_nfr_dropped = i32(0);
+  first_small :: (fn(xs : ArrayList(NfrItem)) -> i32)({
+    for(xs, x => {
+      if(x.n <= i32(10), {
+        return(x.n);
+      });
+    });
+    i32(0)
+  });
+  xs := _nfr_items();
+  assert(first_small(xs) == i32(7), "the loop's return");
+  assert(g_nfr_dropped == i32(3), "each of the three items is dropped once");
+});
+
+test("A nested function's parameter named like an earlier enclosing local is dropped once", {
+  g_nfr_dropped = i32(0);
+  xs := _nfr_items();
+  first_small :: (fn(xs : ArrayList(NfrItem)) -> i32)({
+    for(xs, x => {
+      if(x.n <= i32(10), {
+        return(x.n);
+      });
+    });
+    i32(0)
+  });
+  assert(first_small(_nfr_items()) == i32(7), "the loop's return");
+  assert(g_nfr_dropped == i32(3), "the argument's three items are dropped once");
+  assert(first_small(xs) == i32(7), "the enclosing list, moved after the definition");
+  assert(g_nfr_dropped == i32(6), "the enclosing list's three items are dropped once");
+});
+
+test("A module-level function returning from inside a for over its owned parameter drops each item once", {
+  g_nfr_dropped = i32(0);
+  xs := _nfr_items();
+  assert(_nfr_first_small(xs) == i32(7), "the loop's return");
+  assert(g_nfr_dropped == i32(3), "each of the three items is dropped once");
+});
+
+test("A nested function returning from a match arm inside a for drops each item once", {
+  g_nfr_dropped = i32(0);
+  first_small :: (fn(xs : ArrayList(NfrItem)) -> i32)({
+    for(xs, x => {
+      match(
+        x.n <= i32(10),
+        true => return(x.n),
+        false => ()
+      );
+    });
+    i32(0)
+  });
+  xs := _nfr_items();
+  assert(first_small(xs) == i32(7), "the match arm's return");
+  assert(g_nfr_dropped == i32(3), "each of the three items is dropped once");
+});
+
+test("A nested function that never returns early still drops each item once", {
+  g_nfr_dropped = i32(0);
+  first_small :: (fn(xs : ArrayList(NfrItem)) -> i32)({
+    for(xs, x => {
+      if(x.n <= i32(1), {
+        return(x.n);
+      });
+    });
+    i32(0)
+  });
+  xs := _nfr_items();
+  assert(first_small(xs) == i32(0), "no item is small enough");
+  assert(g_nfr_dropped == i32(3), "each of the three items is dropped once");
+});
