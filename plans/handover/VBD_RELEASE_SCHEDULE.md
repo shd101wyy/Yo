@@ -158,11 +158,13 @@ Needs the v0.2.81 seed.
   branch `v0282/row15-drop-gen-b`): `___drop` is the compiler-only `__yo_drop` (Fable Q15a), `__yo_rc_own` gave way to
   `Rc.from_raw`/`Arc.from_raw` (Q15b), the cell primitive has no drop glue, and the tests were rewritten by intent (Q15c).
   Row 14's deferred "needs drop" renames follow on `v0282/needs-drop-renames`.
-- VERDICTS-78 Q3 PR 3: `append_to` and `Format` deleted.
+- VERDICTS-78 Q3 PR 3: `append_to` and `Format` deleted (landed: `Display` lost its provided `append_to`, `std/fmt/format.yo`
+  and the `Format` export are gone, `${x:spec}` is the one spelling).
 - S3b-`str` PR B: the value-`str` alias deleted, with the std and src sweep of value `str` spellings and the
   `unsized_legacy_spellings` arms (claim (L); the late v0.2.80 rider, moved here from v0.2.81).
 - The pieces that waited for the v0.2.81 seed: the derive `Deref` arms (VERDICTS-73 §4) and comptime-proj B.
-- The last seed-gated renames.
+- The last seed-gated renames (`std/fmt/to_string.yo` → `to-string.yo` landed; the renames row 14 deferred for the drop
+  work remain).
 - IO-1c.
 
 ## 6. After VBD

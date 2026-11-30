@@ -57,6 +57,7 @@ pragma(Pragma.AllowUnsafe);
 { comptime_int_value_misfit } :: import("../values/integer.yo");
 {
   wrap_function_body_with_contracts,
+  reject_ensures_on_unwinding_installer,
   requires_is_runtime_checkable,
   ensures_is_runtime_checkable,
   requires_enforced_flags,
@@ -1394,11 +1395,17 @@ Result type: ${type_to_string(&result_box)}`
         ck_ensures_checkable.push(ensures_is_runtime_checkable(&ck_ensures(cke_i), &ctx.expr_info_table));
         cke_i = (cke_i + usize(1));
       });
+      // ERRORS_AS_VALUES E-0b: an `ensures` is a claim about every exit, and
+      // a handler that unwinds out of this function exits it unchecked.
+      reject_ensures_on_unwinding_installer(&body_expr_raw, &ck_ensures, exn);
       body_expr := wrap_function_body_with_contracts(
         &body_expr_raw,
         &ck_requires,
         &ck_ensures,
         get_func_return_label(contract_key.clone()),
+        // A reference result's body yields the place's address
+        // (`rewrite_projection_tails`), not a `T`: its values stay untyped.
+        if(result_is_ref, Option(AstExpr).None, get_func_return_type_expr(contract_key.clone())),
         result_is_comptime_only,
         is_unit_type(&result_box),
         in_ghost_context(ctx),
@@ -2527,7 +2534,7 @@ Result type: ${type_to_string(&result_box)}`
             // A `comptime(x)` VALUE parameter (not a `comptime(T) : Type`
             // binder) makes the body depend on the call's value too — a
             // comptime `str` forwards into a `*(char)` extern parameter only
-            // as the literal it is at the call (std/fmt/to_string.yo's
+            // as the literal it is at the call (std/fmt/to-string.yo's
             // `_snprintf_to_string`) — so such a body waits for its calls,
             // exactly as a closure with one does (values/anonymous-function.yo).
             (dg_has_ct_value : bool) = false;

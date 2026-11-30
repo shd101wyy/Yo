@@ -6,7 +6,7 @@ for algebraic effect." The plan is VERDICTS-94's E-0a to E-5 with VERDICTS-96
 §6's five amendments. It supersedes
 [`CAPABILITIES_AND_HANDLERS`](../archive/CAPABILITIES_AND_HANDLERS.md)
 (VERDICTS-95's "keep and make correct", adopted and superseded on the same
-day). E-0a, the adoption PR that wrote this plan, is the only step done. The
+day). E-0a, the adoption PR that wrote this plan, and E-0b (v0.2.82) are done. The
 verdicts and their probes are in the coordinator's directory
 (`VERDICTS-94.md`, `VERDICTS-95.md`, `VERDICTS-96.md`; `v94-probes/`,
 `v95-probes/`, `v96-probes/`); the fact base is `origin/develop` `06c6306f3`
@@ -44,7 +44,7 @@ behind it.
    `Pragma.Verify` caller proves an index and a divisor from the contract of a
    function whose handler unwinds a value that breaks it, and the proved check
    fails at run time. That is F8, a false proof
-   (`issues/2026-11-28-a-run-time-ensures-is-skipped-by-an-early-return-or-an-unwind.md`).
+   (`issues/fixed/2026-11-28-a-run-time-ensures-is-skipped-by-an-early-return-or-an-unwind.md`).
    The `Result` twin (`v04`) puts the failure in the value the `ensures`
    already describes: a wrong recovery is refuted with the counter-example
    `Err(11)` and the right one proves. VERDICTS-94's pair `p09`/`p09b` shows
@@ -207,7 +207,7 @@ VERDICTS-94 §7's E-0a to E-5 stand, with VERDICTS-96 §6's five amendments:
 | **E-0a** | v0.2.81 | no | This plan, the edits of VERDICTS-96 §8, F8–F10 filed. Markdown and `issues/` only | S | refs check; fmt |
 | PR A | v0.2.81 | no | VERDICTS-89 PR A (E0627) as it stands: the last mechanism fix | — | its own |
 | PR B | — | no | VERDICTS-89 PR B: closed 2026-11-28 by maintainer decision, without merging (the fall-through it rejects goes with `ctl` at E-5; `issues/2026-11-27-a-generic-resume-handler-that-falls-through-aborts-the-process-with-no-message.md` stays open until then) | — | — |
-| **E-0b** | v0.2.82 | no | A contracted body's `ensures` is asserted on every `return(...)`; an `ensures` on a function that installs an unwinding handler is an error. F8, F10 | S–M, lane E | VERDICTS-96 `v01`–`v03`, `v09`, `v11`, `v12` as fixtures |
+| **E-0b** | v0.2.82 | no | **Landed.** A contracted body's `ensures` is asserted on every `return(...)`; an `ensures` on a function that installs an unwinding handler is an error (E0932, at the `unwind` one function literal deep). F8, F10 | S–M, lane E | VERDICTS-96 `v01`–`v03`, `v09`, `v11`, `v12` as fixtures (`tests/contracts-every-return.test.yo`, the `contracts-runtime-*early-return*` and `contracts-ensures-unwinding-installer` cli-cases) |
 | **E-0c** | v0.2.82 | no | Delete the dead effect code (about 1,200 lines: `effect-analysis.yo` and its types, `get_evidence_parameters`, `_module_type_contains_ctl_field`, three write-only context fields) | S | emit-diff identity |
 | **E-1** | v0.2.83 | A | L-1, the `try(expr)` builtin, with VERDICTS-94 §6's additions: inside a closure or an `io.async` body it returns from that body; `try` on `Option`; the error conversion through `From` by value | M | L-1's |
 | **E-1v** | v0.2.83–84 | no | Verifier: an early `return` (and so `try`) is an exit path that owes the `ensures`; F9; `dyn(Box.new(e))` at an `AnyError` slot is an opaque value | M, lane E | VERDICTS-96 `v04`–`v07` as `tests/spec` fixtures; a contracted function using `try` proves |
@@ -293,9 +293,9 @@ converts; E-5 starts when they are 0 in `src/` and `std/`.
 
 Filed with this plan:
 
-- F8 (S1): `issues/2026-11-28-a-run-time-ensures-is-skipped-by-an-early-return-or-an-unwind.md`;
+- F8 (S1): `issues/fixed/2026-11-28-a-run-time-ensures-is-skipped-by-an-early-return-or-an-unwind.md`;
 - F9 (S2): `issues/2026-11-28-a-verified-function-that-passes-on-a-callees-result-with-a-user-error-enum-gets-a-solver-error.md`;
-- F10 (S2): `issues/2026-11-28-a-bare-variant-at-a-block-tail-is-not-inferred-when-the-function-has-an-ensures.md`;
+- F10 (S2): `issues/fixed/2026-11-28-a-bare-variant-at-a-block-tail-is-not-inferred-when-the-function-has-an-ensures.md`;
 - E-6: `issues/questions/2026-11-28-does-future-keep-an-effect-row.md`;
 - generators: `issues/questions/2026-11-28-generators-on-frames.md`; the design is [`GENERATORS`](GENERATORS.md) (VERDICTS-97).
 

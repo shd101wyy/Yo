@@ -1719,7 +1719,7 @@ _current_closure_fid :: (fn(ctx : &EvalContext) -> String)(
 reject_implicit_capture_write :: (fn(v : &Variable, tok : &Token, how : &String, env : &Environment, ctx : &EvalContext, exn : Exception) -> unit)({
   // A capture-list entry is not implicit: a by-value entry is written under
   // decision 47 (writable in an `FnMut` closure, E0917 otherwise), a borrow
-  // entry through its mode (`reject_write_through_shared_capture`). An
+  // entry through its mode (`reject_write_through_shared_reference_binding`). An
   // implicitly captured reference binding is written through, not written.
   if(!_is_implicit_closure_capture(v, env, ctx) || v.*.*.is_ref() || is_capture_list_value_binding(v.*.*.id()), {
     return(());
@@ -1744,14 +1744,19 @@ reject_implicit_capture_write :: (fn(v : &Variable, tok : &Token, how : &String,
 });
 /// Audit A47: a write of the binding `v` at `tok` (`how`: "call the
 /// `FnMut(...)` closure", a `&mut` lend, a field store) where `v` is a `&`
-/// capture-list entry (`{ r : &f }`, or `{ r }` of a shared reference binding;
-/// `variable_slot_type` a shared reference): E0908, as through a local `&`
-/// borrow or a `&T` parameter.
-reject_write_through_shared_capture :: (fn(v : &Variable, tok : &Token, how : &String, ctx : &EvalContext, exn : Exception) -> unit)({
+/// reference binding no loan record judges: a `&` capture-list entry
+/// (`{ r : &f }`, or `{ r }` of a shared reference binding), or a local `&`
+/// borrow that registered no loan (`r := &xs.*` in an unsafe-capable file,
+/// whose place goes through a dereference); `variable_slot_type` a shared
+/// reference. E0908, as through a local `&` borrow or a `&T` parameter.
+reject_write_through_shared_reference_binding :: (fn(v : &Variable, tok : &Token, how : &String, ctx : &EvalContext, exn : Exception) -> unit)({
   bco := borrow_capture_outer(v.*.*.id());
-  // A `&` entry is a borrow, which records the place it borrows, or a copied
-  // shared reference (R-CAP-1), which has no outer place.
-  if(!v.*.*.is_ref() || (bco.is_none() && !is_reference_capture_binding(v.*.*.id())), {
+  // A `&` capture entry is a borrow, which records the place it borrows, or
+  // a copied shared reference (R-CAP-1), which has no outer place and no
+  // loan. A local borrow with a loan is judged by its record
+  // (`local_borrow_require_writable`); `&T` parameters and `&` match
+  // bindings (`is_imm_borrow`, `is_borrow_match_binding`) by their own rules.
+  if(!v.*.*.is_ref() || v.*.*.is_imm_borrow() || v.*.*.is_borrow_match_binding() || (bco.is_none() && local_borrow_info_of_variable(v).is_some()), {
     return(());
   });
   if(!match(variable_slot_type(v), Rc(.Reference(_, rs_mut, _)) => !rs_mut, _ => false), {
@@ -1764,13 +1769,19 @@ reject_write_through_shared_capture :: (fn(v : &Variable, tok : &Token, how : &S
         match(
           bco.clone(),
           .Some(b) => `Cannot ${how} \`${v.*.*.name}\`: it is the \`&\` capture \`${b.text}\`, a read-only borrow.`,
-          .None => `Cannot ${how} \`${v.*.*.name}\`: it is a \`&\` capture (a copied shared reference), a read-only borrow.`
+          .None => cond(
+            is_reference_capture_binding(v.*.*.id()) => `Cannot ${how} \`${v.*.*.name}\`: it is a \`&\` capture (a copied shared reference), a read-only borrow.`,
+            true => `Cannot ${how} \`${v.*.*.name}\`: \`${v.*.*.name}\` is a \`&\` borrow, which is read-only.`
+          )
         ),
         Option(String).Some(
           match(
             bco,
             .Some(b) => `capture it with \`&mut\` (\`{ ${v.*.*.name} : &mut ${b.place.text} }\`) and type the closure \`FnMut(...)\``,
-            .None => `to write what it refers to, take the reference \`&mut\` and capture a reborrow (\`{ ${v.*.*.name} : &mut ${v.*.*.name}.* }\`, the closure typed \`FnMut(...)\`), or clone the referent into a \`mut\` local and write that (\`mut(q) := ${v.*.*.name}.*.clone();\`)`
+            .None => cond(
+              is_reference_capture_binding(v.*.*.id()) => `to write what it refers to, take the reference \`&mut\` and capture a reborrow (\`{ ${v.*.*.name} : &mut ${v.*.*.name}.* }\`, the closure typed \`FnMut(...)\`), or clone the referent into a \`mut\` local and write that (\`mut(q) := ${v.*.*.name}.*.clone();\`)`,
+              true => `declare it \`${v.*.*.name} := &mut ...\` to write through it, or copy the value into a local (\`v := ${v.*.*.name}.*;\`) and write the copy`
+            )
           )
         )
       ),
@@ -3650,6 +3661,21 @@ reject_write_through_shared_reference_field :: (fn(place : &AstExpr, tok : &Toke
     cur = ast_rewritten_node(&rw_next);
   });
 });
+/// Memory safety, not decision 47's marker, so every tree and every place,
+/// one through a dereference in an unsafe-capable file included: the write
+/// at `tok` of a place rooted at `root` (`place_root_binding`) is not a
+/// write of an implicit capture the closure may not write (A46), nor a write
+/// through a `&` reference binding no loan record judges (A47).
+place_root_require_writable :: (fn(root : &Option(Variable), tok : &Token, how : &String, env : &Environment, ctx : &EvalContext, exn : Exception) -> unit)(
+  match(
+    root,
+    .Some(wv) => {
+      reject_implicit_capture_write(wv, tok, how, env, ctx, exn);
+      reject_write_through_shared_reference_binding(wv, tok, how, ctx, exn);
+    },
+    .None => ()
+  )
+);
 /// Decision 47 step 2: the place `place` (`x`, `x.f`, `x(i)`) is written at
 /// `tok`, by a field or element store, an exclusive lend or a `&mut self`
 /// call. The binding at its root is written unless the place reaches its
@@ -3663,17 +3689,7 @@ reject_write_through_shared_reference_field :: (fn(place : &AstExpr, tok : &Toke
 place_require_mut :: (fn(place : &AstExpr, tok : &Token, how : &String, handle_ok : bool, lent_by_marker : bool, env : &Environment, ctx : &EvalContext, exn : Exception) -> unit)({
   reject_write_through_shared_reference_field(place, tok, lent_by_marker, ctx, exn);
   root := place_root_binding(place, env, ctx);
-  // Memory safety, not decision 47's marker, so every tree: a write of an
-  // implicit capture where the closure may not write it (A46), and a write
-  // through a `&` capture-list entry (A47).
-  match(
-    &root,
-    .Some(wv) => {
-      reject_implicit_capture_write(wv, tok, how, env, ctx, exn);
-      reject_write_through_shared_capture(wv, tok, how, ctx, exn);
-    },
-    .None => ()
-  );
+  place_root_require_writable(&root, tok, how, env, ctx, exn);
   if(!g_audit_mut_bindings && !global_mut_rule_applies(tok, ctx), {
     return(());
   });
@@ -6365,7 +6381,7 @@ export(ImplicitCopyPending, audit_note_match_binding, audit_take_implicit_copy_p
 export(attach_temp_variable_to_expr);
 export(variable_is_borrow_parameter, variable_is_future_operand_parameter, variable_id_in_scope);
 export(capture_place_crosses_cell, is_cell_handle_deref_step, place_rc_handle, reject_write_through_rc, place_cell_hops, PlaceCellHops, handle_payload_is_read_only, reject_bare_callable_into_dyn_fn, reject_closure_literal_into_dyn_fn, reject_bare_callable_result, reject_second_class_escape, reject_second_class_return, note_second_class_binding, reject_second_class_result_outliving, check_capture_freeze_access, require_capture_borrow_exclusivity);
-export(set_closure_writes_captures, reject_implicit_capture_write, reject_write_through_shared_capture, reference_binding_referents);
+export(set_closure_writes_captures, reject_implicit_capture_write, reject_write_through_shared_reference_binding, reference_binding_referents);
 export(CaptureFreezeConflict, local_borrow_root_variable, capture_freeze_conflict, raise_capture_freeze_conflict, capture_freeze_access_at, capture_freeze_access, capture_freezes_active, loans_active, access_place, access_variable, access_move, access_expr);
 export(doc_comment_lookup_key_from_token);
 export(_last_token_of, future_view_error);
@@ -7661,14 +7677,20 @@ variable_is_mut_borrow :: (fn(v : &Variable) -> bool)(
   v.*.*.is_ref() && !v.*.*.is_imm_borrow() && !v.*.*.is_borrow_match_binding() && match(
     local_borrow_info_of_variable(v),
     .Some(info) => info.is_mut,
-    // A capture-list entry has the mode written in its entry: a borrow's
-    // (`{ r : &f }` is a `&` borrow, A47) in its outer record, and a copied
-    // reference's (`{ r }` of a reference binding, R-CAP-1) in the reference
-    // the binding stores, as a `&mut` parameter's binding stores `&mut`.
+    // A borrow capture-list entry (`{ r : &f }` is a `&` borrow, A47) has
+    // the mode written in its outer record. Any other binding without a loan
+    // keeps its mode in the reference it stores, as a `&mut` parameter's
+    // binding stores `&mut`: a copied reference capture (`{ r }` of a
+    // reference binding, R-CAP-1), and a local borrow whose place goes
+    // through a dereference in an unsafe-capable file (`r := &xs.*`, which
+    // registers no loan). Only a slot that is not a reference reads `&mut`.
     .None => match(
       borrow_capture_outer(v.*.*.id()),
       .Some(bco) => bco.is_mut,
-      .None => cond(is_reference_capture_binding(v.*.*.id()) => t_slot_is_mut_ref(&variable_slot_type(v)), true => true)
+      .None => {
+        vmb_slot := variable_slot_type(v);
+        cond(t_slot_is_borrow(&vmb_slot) => t_slot_is_mut_ref(&vmb_slot), true => true)
+      }
     )
   )
 );
@@ -14772,4 +14794,4 @@ export(
 );
 export(global_lend_audit_enabled, global_lend_audit_print, global_lend_location, global_lend_key);
 export(GlobalPlacePath, global_place_path, GlobalHandleLend, global_note_handle_mutcall, global_note_handle_write, global_note_handle_lend, global_mut_rule_applies, global_require_mut);
-export(judge_capture_fnmut_at_fn_slot, mut_binding_audit_enabled, reject_malformed_mut_marker, reject_malformed_pattern_mut_markers, binding_require_mut, place_require_mut);
+export(judge_capture_fnmut_at_fn_slot, mut_binding_audit_enabled, reject_malformed_mut_marker, reject_malformed_pattern_mut_markers, binding_require_mut, place_require_mut, place_root_binding, place_root_require_writable);

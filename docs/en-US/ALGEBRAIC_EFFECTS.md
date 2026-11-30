@@ -362,6 +362,13 @@ locally installed.
     `&R` fallback is resumed from with `.clone()`. `ResumableException(T)`
     in `std/error.yo` has this shape.
 
+11. **No `ensures` on a function a handler unwinds out of.** An
+    `unwind(value)` makes `value` the installing function's result without
+    passing the function's `ensures` check, so a function with an
+    `ensures(...)` may not install a handler that unwinds out of it
+    (E0932). Install the handler in a helper without an `ensures` and call
+    the helper from the contracted function.
+
 ### Worked example
 
 ```yo

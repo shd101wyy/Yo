@@ -23,7 +23,7 @@ Detailed instructions live in `.github/instructions/`. Read the relevant file be
 | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
 | `src/**.ts`, `bun`, `package.json`, `./yo-cli <args>`                                                    | the retired TypeScript compiler (git tag `src-attic-final`); `src/**.yo` is the compiler; `yo <args>`    |
 | `yo-self/`, `yo-self/tests/`, `src/tests/fixme.yo`                                                       | `src/`, `tests/internal/`, `tmp/fixme.yo`                                                               |
-| snake_case module files/dirs (`array_list`, `expr_info.yo`, `tests/foo_bar.test.yo`)                     | kebab-case (`array-list`, `expr-info.yo`, `tests/foo-bar.test.yo`); identifiers unchanged (`array_list :: import("std/collections/array-list")`). `exprs/_expr.yo` → `exprs/dispatch.yo`, `_fsm.yo` → `fsm.yo`; `std/fmt/to_string.yo` is still snake_case |
+| snake_case module files/dirs (`array_list`, `expr_info.yo`, `tests/foo_bar.test.yo`)                     | kebab-case (`array-list`, `expr-info.yo`, `tests/foo-bar.test.yo`); identifiers unchanged (`array_list :: import("std/collections/array-list")`). `exprs/_expr.yo` → `exprs/dispatch.yo`, `_fsm.yo` → `fsm.yo`; `std/fmt/to_string.yo` → `std/fmt/to-string.yo` |
 | `markdown_yo`, `raylib_yo`, `tetris_yo`, `markdown_it_yo`, `http_server_demo_yo`, `yo_http_benchmark`    | the kebab-case package/repo names (`markdown-yo`, …); the path `vendor/markdown_yo` (a retired submodule) keeps its spelling |
 | `open(...)`                                                                                              | `{ ... } :: import("m")`, `{ a, b } :: SomeModule`, `{ x, y } := s` (`plans/reference/REMOVE_OPEN_BUILTIN.md`) |
 | `imm(x) : T`, `mut(x) : T`, `inout(x) : T`, `imm(self)`, `-> imm(T)`, `for(xs, inout(x) => …)`           | `x : &T`, `x : &mut T`, `self : &Self`, `-> &T`, `for(&mut xs, x => …)` (decision 42; a mode word is now E0009) |
@@ -34,6 +34,7 @@ Detailed instructions live in `.github/instructions/`. Read the relevant file be
 | `BK_SUBTYPE_OF`, `src/evaluator/exprs/subtype-of.yo`, `evaluate_subtype_of`                               | `BK_IMPLEMENTS`, `src/evaluator/exprs/implements.yo`, `evaluate_implements` (`<:` is the bound operator, read *implements*; VERDICTS-85) |
 | `phase6*` tests; `macro_expansion`, `macro_registry`, `macro_def_*`, `try_macro_assign` tests            | `quote-macro-eval`, `ast-reflection`, `macro-helpers`; the rest were deleted with the user-macro fixtures |
 | `ref_count(x)`                                                                                           | `Rc.strong_count(&x)` or `Arc.strong_count(&x)` by the receiver's type; a value has no count            |
+| a bare `VERDICTS-N`, `~/Workspace/Yo-wt/v0273/fable/VERDICTS-N.md` | `plans/verdicts/VERDICTS-N.md` (some numbers carry a suffix, e.g. `VERDICTS-61-d49-flip-scope.md`; `ls plans/verdicts/VERDICTS-N*`) |
 
 ---
 

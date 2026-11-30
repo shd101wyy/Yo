@@ -1,0 +1,1073 @@
+//! `Display`, `Debug` and `Formatter` — the two rendering channels, the sink
+//! they write into, and their impls for every primitive.
+//!
+//! `Display` is the USER-FACING text: what `println`, `print` and `${...}`
+//! interpolation call, and what an error type's message is written by hand
+//! for. `Debug` is the STRUCTURAL render: what `derive(Debug)` emits, variant
+//! name and fields included. Both write into a `Formatter`, which owns the
+//! `String` being built, so a value nested in another one writes its text
+//! straight into the outer result instead of building a `String` of its own.
+//!
+//! ```yo
+//! { Display, Formatter } :: import("std/fmt");
+//! Point :: struct(x : i32, y : i32);
+//! impl(
+//!   Point,
+//!   Display(
+//!     fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
+//!       f.write_str("(");
+//!       f.write(&self.x);
+//!       f.write_str(", ");
+//!       f.write(&self.y);
+//!       f.write_str(")");
+//!     })
+//!   )
+//! );
+//! ```
+//!
+//! `x.to_string()` is `Display`'s provided method: a fresh `Formatter`, then
+//! `x.fmt`, then the result. `String` and `str` override it to copy their
+//! bytes. `x.debug_string()` is `Debug`'s twin.
+//!
+//! A handle (`Box(T)`, `Rc(T)`, `Arc(T)`) renders as its payload: the three
+//! implement `Display` and `Debug` over `T : ?Sized`, so `${err}` and
+//! `println(&err)` print an `err : Box(Dyn(Error, Clone))` with no `.*`, and
+//! a `where(T <: Display)` function takes a handle. Those impls are declared
+//! here because the prelude cannot import this module.
+//!
+//! Numbers go through one shared `_snprintf_into` (a comptime format literal,
+//! a 32-byte stack buffer) rather than a hand-rolled digit loop, so all
+//! eighteen numeric impls share one body, and each writes its digits into the
+//! formatter without an intermediate `String`. Under a non-empty spec
+//! (`${n:#06x}`, `${x:+.2}`) a number writes its sign, radix prefix and
+//! digits through `Formatter.pad_numeric` instead.
+//!
+//! ## Stability
+//!
+//! unstable, for one named reason rather than a release count: `f64` / `f32`
+//! rendering is not yet portable. A finite value is the host C library's `%g`
+//! output, so its exact digits are whatever that library prints.
+//!
+//! This module holds no template literal. A module that holds one gets an
+//! `import("std/fmt")` from the parser, and `std/fmt` imports this module, so
+//! a template here would be an import cycle that leaves `Display` unbound
+//! while `std/fmt` destructures it. The impls below write their text with
+//! `write_str` and `write`, which is what a template lowers to.
+pragma(Pragma.AllowUnsafe);
+{ String, rune, Alignment, StringBuilder, ParseIntError, ParseFloatError, ParseBoolError } :: import("../string");
+{ FormatSpec } :: import("./spec.yo");
+{ snprintf } :: import("../libc/stdio");
+{ ArrayList } :: import("../collections/array-list");
+utf8 :: import("../encoding/utf8");
+// `isnan`/`isinf` come straight from libc rather than via `std/math`: that
+// module registers METHODS on f64/f32 and importing it here would be a cycle
+// for a two-predicate need.
+{ isnan : _c_isnan, isinf : _c_isinf } :: import("../libc/math.yo");
+/// The sink a `Display` or `Debug` impl writes into: it owns the `String`
+/// being built and the format spec the value is written under.
+/// `Formatter.new()` starts empty, `finish()` hands the text back.
+///
+/// A template of two or more parts is one formatter: each literal part is a
+/// `write_str`, each interpolated part an `e.fmt(&mut f)`, and the template's
+/// value is `f.finish()`. A part with a spec, `${e:>8}`, is written between
+/// `spec_begin(">8")` and `spec_end`.
+///
+/// The spec reaches the value being written: `x.fmt(f)` passes it on, as a
+/// delegating impl does, and `f.write(&x)` writes `x` under an empty spec.
+/// A `fmt` that reads `spec()` consumes it through `pad` or `pad_numeric`;
+/// otherwise `spec_end` pads everything written since `spec_begin`, so width,
+/// fill, alignment and truncation apply to every `Display` type.
+Formatter :: struct(_out : String, _spec : FormatSpec);
+/// What `spec_begin` saves and `spec_end` restores: where the spec'd text
+/// starts, and the spec that was current before it.
+SpecFrame :: struct(_start : usize, _saved : FormatSpec);
+derive(SpecFrame, Copy, Clone);
+impl(
+  Formatter,
+  /// An empty formatter under an empty spec. Allocates nothing until the
+  /// first write.
+  new : (fn() -> Self)(Self(_out : String.new(), _spec : FormatSpec.empty())),
+  /// A formatter that continues `out`: what is written is appended to it.
+  from : (fn(sink(out) : String) -> Self)(Self(_out : out, _spec : FormatSpec.empty())),
+  /// The text written so far, moved out.
+  finish : (fn(sink(self) : Self) -> String)(
+    match(
+      self,
+      Formatter(_out : o, _spec : _) => o
+    )
+  ),
+  /// Append the bytes of `s`.
+  write_str : (fn(self : &mut Self, s : &str) -> unit)(self._out.push_str(s)),
+  /// Append the UTF-8 encoding of `r`.
+  write_rune : (fn(self : &mut Self, r : rune) -> unit)(self._out.push(r)),
+  /// Append `v`'s `Display` text, written under an empty spec.
+  write : (fn(generic(T : ?Sized), self : &mut Self, v : &T, where(T <: Display)) -> unit)({
+    saved := self._spec;
+    self._spec = FormatSpec.empty();
+    T.fmt(v, self);
+    self._spec = saved;
+  }),
+  /// Append `v`'s `Debug` text, written under an empty spec.
+  write_debug : (fn(generic(T : ?Sized), self : &mut Self, v : &T, where(T <: Debug)) -> unit)({
+    saved := self._spec;
+    self._spec = FormatSpec.empty();
+    T.debug_fmt(v, self);
+    self._spec = saved;
+  }),
+  /// The spec the current value is written under: width, fill, alignment,
+  /// sign, alternate form, precision and radix. Empty outside a `${e:spec}`.
+  spec : (fn(self : &Self) -> &FormatSpec)(&self._spec),
+  /// Write `s` under the current spec (truncated to its precision, padded to
+  /// its width, left-aligned by default) and consume the spec.
+  pad : (fn(self : &mut Self, s : &str) -> unit)({
+    sp := self._spec;
+    self._spec = FormatSpec.empty();
+    cond(
+      ((sp.width == usize(0)) && sp.precision.is_none()) => self._out.push_str(s),
+      true => sp.pad_into(&mut self._out, &String.from(s), Alignment.Left)
+    );
+  }),
+  /// Write a number's `sign`, radix `prefix` and `digits` under the current
+  /// spec (right-aligned by default; with `0`, zeros go between the prefix
+  /// and the digits) and consume the spec.
+  pad_numeric : (fn(self : &mut Self, sign : &str, prefix : &str, digits : &str) -> unit)(
+    self._pad_numeric_strings(&String.from(sign), &String.from(prefix), &String.from(digits))
+  ),
+  _pad_numeric_strings : (fn(self : &mut Self, sign : &String, prefix : &String, digits : &String) -> unit)({
+    sp := self._spec;
+    self._spec = FormatSpec.empty();
+    sp.pad_numeric_into(&mut self._out, sign, prefix, digits);
+  }),
+  /// Make `spec` (the text after the colon of `${e:spec}`) the current spec,
+  /// and mark where the value's text starts. Pair it with `spec_end`.
+  spec_begin : (fn(self : &mut Self, spec : &str) -> SpecFrame)({
+    frame := SpecFrame(_start : self._out.len(), _saved : self._spec);
+    self._spec = cond(
+      (spec.len() == usize(0)) => FormatSpec.empty(),
+      true => FormatSpec.parse(spec)
+    );
+    frame
+  }),
+  /// Close a `spec_begin`: when the value's `fmt` did not consume the spec,
+  /// pad the text it wrote, left-aligned by default; then restore the spec
+  /// that was current before.
+  spec_end : (fn(self : &mut Self, frame : SpecFrame) -> unit)({
+    sp := self._spec;
+    self._spec = frame._saved;
+    cond(
+      ((sp.width == usize(0)) && sp.precision.is_none()) => (),
+      true => {
+        body := self._out.substring(frame._start, self._out.len());
+        self._out.truncate(frame._start);
+        sp.pad_into(&mut self._out, &body, Alignment.Left);
+      }
+    );
+  })
+);
+export(Formatter, SpecFrame);
+/// `"".formatter()` — a formatter that starts with these bytes. A template of
+/// two or more parts lowers to it: the lowering names only methods, so a
+/// template spliced into another module's scope needs no import.
+impl(
+  str,
+  formatter : (fn(self : &Self) -> Formatter)(Formatter(_out : String.from(self), _spec : FormatSpec.empty()))
+);
+/// Rendering a value as the text a USER should read: what `println`, `print`
+/// and `${...}` interpolation call.
+Display :: trait(
+  /// Write `self`'s user-facing text into `f`.
+  fmt : (fn(self : &Self, f : &mut Formatter) -> unit),
+  /// `self`'s text as a new `String`: a fresh `Formatter`, then `fmt`.
+  (to_string : (fn(self : &Self) -> String)) ?=
+    (
+      self -> {
+        mut(f) := Formatter.new();
+        self.fmt(&mut f);
+        f.finish()
+      }
+    )
+);
+export(Display);
+/// The STRUCTURAL render of a value: type or variant name plus fields, the
+/// shape `derive(Debug)` emits. Meant for logs, assertion failures and
+/// inspection, never for text a user reads.
+///
+/// ```yo
+/// MyError :: enum(NotFound(path : String));
+/// derive(MyError, Debug); // "MyError.NotFound(/tmp/x)" — structural
+/// ```
+///
+/// There is deliberately NO blanket `impl(T <: Display) Debug for T`: it
+/// would give any type with a hand-written message a `debug_string` that
+/// returns that MESSAGE rather than a structural render.
+Debug :: trait(
+  /// Write `self`'s structural render into `f`.
+  debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit),
+  /// `self`'s structural render as a new `String`.
+  (debug_string : (fn(self : &Self) -> String)) ?=
+    (
+      self -> {
+        mut(f) := Formatter.new();
+        self.debug_fmt(&mut f);
+        f.finish()
+      }
+    )
+);
+export(Debug);
+/// The one shared body behind every numeric `Display` impl. `fmt` is a
+/// `comptime_str` parameter, so it forwards into the extern call as a literal.
+/// 32 bytes covers every `%g`-family rendering (compact, exponent form) and
+/// every 64-bit integer; the digits go into `f` without a `String` of their own.
+_SNPRINTF_BUFFER_SIZE :: usize(32);
+_snprintf_into :: (fn(comptime(fmt) : comptime_str, comptime(T) : Type, v : &T, f : &mut Formatter) -> unit)({
+  buffer := Array(u8, _SNPRINTF_BUFFER_SIZE).fill(0);
+  buffer_ptr := addr_of(buffer(0));
+  n := unsafe(snprintf((*char)(buffer_ptr), _SNPRINTF_BUFFER_SIZE, fmt, v.*));
+  len := cond(
+    (n < int(0)) => usize(0),
+    (usize(n) >= _SNPRINTF_BUFFER_SIZE) => (_SNPRINTF_BUFFER_SIZE - usize(1)),
+    true => usize(n)
+  );
+  f.write_str(str.from_raw_parts(buffer_ptr, len));
+});
+// === Numbers under a spec ===
+// A number reads the spec it is written under (`${n:#06x}`, `${x:+.2}`) and
+// consumes it through `pad_numeric`: sign, radix prefix, zero fill between
+// them and the digits, then width. Under an empty spec it takes the plain
+// `_snprintf_into` path above.
+_DIGITS_LOWER :: "0123456789abcdef";
+_DIGITS_UPPER :: "0123456789ABCDEF";
+/// Render `mag` in `radix`, without sign or prefix. `radix` is 2, 8, 10 or 16.
+_to_radix :: (fn(mag : u64, radix : u64, upper : bool) -> String)(
+  cond(
+    (mag == u64(0)) => String.from("0"),
+    true => {
+      alpha := if(upper, _DIGITS_UPPER, _DIGITS_LOWER);
+      bytes := String.from(alpha);
+      mut(tmp) := ArrayList(u8).new();
+      (mut(m) : u64) = mag;
+      while(m > u64(0), {
+        d := usize(m % radix);
+        tmp.push(bytes.byte_at(d));
+        m = (m / radix);
+      });
+      mut(sb) := StringBuilder.new();
+      (mut(i) : usize) = tmp.len();
+      while(i > usize(0), {
+        i = (i - usize(1));
+        sb.write_byte(tmp(i));
+      });
+      sb.to_string()
+    }
+  )
+);
+/// The radix a spec's `kind` selects, or 10 when it selects none.
+_radix_of :: (fn(kind : rune) -> u64)(
+  cond(
+    ((kind.char == u32(0x78)) || (kind.char == u32(0x58))) => u64(16),
+    (kind.char == u32(0x62)) => u64(2),
+    (kind.char == u32(0x6F)) => u64(8),
+    true => u64(10)
+  )
+);
+/// The `#` prefix for a radix.
+_prefix_of :: (fn(radix : u64, alt : bool) -> String)(
+  cond(
+    !alt => String.new(),
+    (radix == u64(16)) => String.from("0x"),
+    (radix == u64(2)) => String.from("0b"),
+    (radix == u64(8)) => String.from("0o"),
+    true => String.new()
+  )
+);
+/// The sign a spec writes in front of a number.
+_sign_of :: (fn(neg : bool, plus : bool) -> String)(
+  cond(
+    neg => String.from("-"),
+    plus => String.from("+"),
+    true => String.new()
+  )
+);
+/// Every integer under a non-empty spec: `neg` and `mag` are the
+/// sign-magnitude split the caller computed in its own width.
+_fmt_int_spec :: (fn(f : &mut Formatter, neg : bool, mag : u64) -> unit)({
+  s := f._spec;
+  radix := _radix_of(s.kind);
+  digits := _to_radix(mag, radix, s.kind.char == u32(0x58));
+  f._pad_numeric_strings(&_sign_of(neg, s.plus), &_prefix_of(radix, s.alt), &digits);
+});
+/// `f64` and `f32` under a non-empty spec: `.N` is that many decimal places.
+_fmt_f64_spec :: (fn(v : f64, f : &mut Formatter) -> unit)({
+  s := f._spec;
+  neg := (v < f64(0.0));
+  body := match(
+    s.precision,
+    .Some(p) => {
+      mut(sb) := StringBuilder.new();
+      sb.write_f64(if(neg, -v, v), i32(p));
+      sb.to_string()
+    },
+    .None => {
+      // The plain `%g` rendering of the magnitude, as `f64`'s own `fmt`
+      // writes it under an empty spec.
+      a := if(neg, -v, v);
+      mut(g) := Formatter.new();
+      match(
+        _non_finite_str(a),
+        .Some(t) => g.write_str(t),
+        .None => _snprintf_into("%g", f64, &a, &mut g)
+      );
+      g.finish()
+    }
+  );
+  f._pad_numeric_strings(&_sign_of(neg, s.plus), &String.new(), &body);
+});
+// === Signed Integer Implementations ===
+impl(
+  i8,
+  Display(
+    fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(
+      cond(
+        f._spec.is_empty() => _snprintf_into("%hhd", i8, self, f),
+        (self.* < i8(0)) => _fmt_int_spec(f, true, ~u64(self.*) + u64(1)),
+        true => _fmt_int_spec(f, false, u64(self.*))
+      )
+    )
+  )
+);
+impl(
+  i16,
+  Display(
+    fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(
+      cond(
+        f._spec.is_empty() => _snprintf_into("%hd", i16, self, f),
+        (self.* < i16(0)) => _fmt_int_spec(f, true, ~u64(self.*) + u64(1)),
+        true => _fmt_int_spec(f, false, u64(self.*))
+      )
+    )
+  )
+);
+impl(
+  i32,
+  Display(
+    fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(
+      cond(
+        f._spec.is_empty() => _snprintf_into("%d", i32, self, f),
+        (self.* < i32(0)) => _fmt_int_spec(f, true, ~u64(self.*) + u64(1)),
+        true => _fmt_int_spec(f, false, u64(self.*))
+      )
+    )
+  )
+);
+impl(
+  i64,
+  Display(
+    fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(
+      cond(
+        f._spec.is_empty() => _snprintf_into("%lld", i64, self, f),
+        (self.* < i64(0)) => _fmt_int_spec(f, true, ~u64(self.*) + u64(1)),
+        true => _fmt_int_spec(f, false, u64(self.*))
+      )
+    )
+  )
+);
+impl(
+  isize,
+  Display(
+    fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(
+      cond(
+        f._spec.is_empty() => _snprintf_into("%zd", isize, self, f),
+        (self.* < isize(0)) => _fmt_int_spec(f, true, ~u64(self.*) + u64(1)),
+        true => _fmt_int_spec(f, false, u64(self.*))
+      )
+    )
+  )
+);
+// === Unsigned Integer Implementations ===
+impl(
+  u8,
+  Display(
+    fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(
+      cond(
+        f._spec.is_empty() => _snprintf_into("%hhu", u8, self, f),
+        true => _fmt_int_spec(f, false, u64(self.*))
+      )
+    )
+  )
+);
+impl(
+  u16,
+  Display(
+    fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(
+      cond(
+        f._spec.is_empty() => _snprintf_into("%hu", u16, self, f),
+        true => _fmt_int_spec(f, false, u64(self.*))
+      )
+    )
+  )
+);
+impl(
+  u32,
+  Display(
+    fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(
+      cond(
+        f._spec.is_empty() => _snprintf_into("%u", u32, self, f),
+        true => _fmt_int_spec(f, false, u64(self.*))
+      )
+    )
+  )
+);
+impl(
+  u64,
+  Display(
+    fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(
+      cond(
+        f._spec.is_empty() => _snprintf_into("%llu", u64, self, f),
+        true => _fmt_int_spec(f, false, u64(self.*))
+      )
+    )
+  )
+);
+impl(
+  usize,
+  Display(
+    fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(
+      cond(
+        f._spec.is_empty() => _snprintf_into("%zu", usize, self, f),
+        true => _fmt_int_spec(f, false, u64(self.*))
+      )
+    )
+  )
+);
+// === Floating Point Implementations ===
+/// The platform-independent spelling of a non-finite double, or `.None` when
+/// `v` is finite and `%g` should render it.
+///
+/// `%g` hands back whatever the host C library spells: `nan` or `-nan` on
+/// glibc / Apple libc / musl, and `-nan(ind)` or `nan(snan)` on the MS CRT. So
+/// the same program logged a different token on Windows, JSON-encoded a
+/// different token, and compared differently against a fixture — silently, and
+/// with no way for a caller to normalise without knowing every spelling
+/// (issues/fixed/float-to-string-is-platform-dependent-for-non-finite-values.md).
+///
+/// It had already produced one compiler bug: codegen's non-finite match tested
+/// the raw string against `"nan"` / `"-nan"` and emitted `-nan(ind).0` — not
+/// valid C — on Windows.
+///
+/// The spellings are Rust's `Display for f64`: `NaN`, `inf`, `-inf`. Rust
+/// implements this itself rather than delegating to the C library, for exactly
+/// this reason. Note `inf` / `-inf` already matched on POSIX; `NaN` is the one
+/// that changes there, and Windows is normalised on all three.
+_non_finite_str :: (fn(v : f64) -> Option(&(str, static)))(
+  cond(
+    // NaN first: it is the only value that is neither finite nor comparable,
+    // and `isinf` is false for it.
+    (unsafe(_c_isnan(v)) != int(0)) => Option(&(str, static)).Some("NaN"),
+    (unsafe(_c_isinf(v)) != int(0)) => cond(
+      // A negative infinity compares below every finite double, so a plain
+      // sign test is enough and needs no `signbit`.
+      (v < f64(0.0)) => Option(&(str, static)).Some("-inf"),
+      true => Option(&(str, static)).Some("inf")
+    ),
+    true => Option(&(str, static)).None
+  )
+);
+impl(
+  f32,
+  // %g: general format, trailing zeros removed (widened to f64 for varargs)
+  Display(
+    fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(
+      cond(
+        f._spec.is_empty() => match(
+          _non_finite_str(f64(self.*)),
+          .Some(t) => f.write_str(t),
+          .None => _snprintf_into("%g", f64, f64(self.*), f)
+        ),
+        true => _fmt_f64_spec(f64(self.*), f)
+      )
+    )
+  )
+);
+impl(
+  f64,
+  // %g: general format, trailing zeros removed
+  Display(
+    fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(
+      cond(
+        f._spec.is_empty() => match(
+          _non_finite_str(self.*),
+          .Some(t) => f.write_str(t),
+          .None => _snprintf_into("%g", f64, self, f)
+        ),
+        true => _fmt_f64_spec(self.*, f)
+      )
+    )
+  )
+);
+// === C-interop Integer Implementations (plans/archive/STD_API_AUDIT.md D3.8) ===
+impl(
+  int,
+  Display(fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(_snprintf_into("%d", int, self, f)))
+);
+impl(
+  uint,
+  Display(fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(_snprintf_into("%u", uint, self, f)))
+);
+impl(
+  short,
+  Display(fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(_snprintf_into("%hd", short, self, f)))
+);
+impl(
+  ushort,
+  Display(fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(_snprintf_into("%hu", ushort, self, f)))
+);
+impl(
+  long,
+  Display(fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(_snprintf_into("%ld", long, self, f)))
+);
+impl(
+  ulong,
+  Display(fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(_snprintf_into("%lu", ulong, self, f)))
+);
+impl(
+  longlong,
+  Display(fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(_snprintf_into("%lld", longlong, self, f)))
+);
+impl(
+  ulonglong,
+  Display(fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(_snprintf_into("%llu", ulonglong, self, f)))
+);
+// Buffer size for long double conversion: scientific notation can be long.
+_FLOAT_BUFFER_SIZE :: usize(64);
+impl(
+  longdouble,
+  Display(
+    fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
+      buffer := Array(u8, _FLOAT_BUFFER_SIZE).fill(0);
+      buffer_ptr := addr_of(buffer(0));
+      // Use %Lg for general format (removes trailing zeros)
+      n := unsafe(snprintf((*char)(buffer_ptr), _FLOAT_BUFFER_SIZE, "%Lg", self.*));
+      len := cond(
+        (n < int(0)) => usize(0),
+        (usize(n) >= _FLOAT_BUFFER_SIZE) => (_FLOAT_BUFFER_SIZE - usize(1)),
+        true => usize(n)
+      );
+      f.write_str(str.from_raw_parts(buffer_ptr, len));
+    })
+  )
+);
+// === Boolean Implementation ===
+impl(
+  bool,
+  Display(
+    fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(
+      cond(
+        self.* => f.write_str("true"),
+        true => f.write_str("false")
+      )
+    )
+  )
+);
+// === Char Implementation ===
+impl(
+  char,
+  // A C `char` is one byte, written as that byte; NUL writes nothing.
+  Display(
+    fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(
+      cond(
+        (u8(self.*) == u8(0)) => (),
+        true => f._out.push_byte(u8(self.*))
+      )
+    )
+  )
+);
+// === String Implementation ===
+impl(
+  String,
+  Display(
+    fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(f._out.push_string(self)),
+    // An owned result of a borrowed receiver is a copy (B8,
+    // plans/VALUES_BY_DEFAULT.md): `String` owns its buffer.
+    to_string : (fn(self : &Self) -> String)(self.clone())
+  )
+);
+// === str Implementation ===
+impl(
+  str,
+  Display(
+    fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(f.write_str(self)),
+    // `String.from` and `push_str` take `&str` and copy the bytes.
+    to_string : (fn(self : &Self) -> String)(String.from(self))
+  )
+);
+// === A shared reference ===
+/// `Display` over a shared reference: a reference renders as its referent, so
+/// `${r}` and a generic `show(v : &T)` at `T := &U` print the value, never an
+/// address. Every method is forwarded, so a `&String` is still copied once by
+/// `to_string`. The bodies are the type-qualified calls, never
+/// `self.*.fmt(f)`, whose probe would select this impl again (VERDICTS-49).
+impl(
+  generic(T : Type),
+  where(T <: Display),
+  &T,
+  Display(
+    fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(T.fmt(self.*, f)),
+    to_string : (fn(self : &Self) -> String)(T.to_string(self.*))
+  )
+);
+/// `Debug` over a shared reference: the referent's structural render.
+impl(
+  generic(T : Type),
+  where(T <: Debug),
+  &T,
+  Debug(
+    debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(T.debug_fmt(self.*, f)),
+    debug_string : (fn(self : &Self) -> String)(T.debug_string(self.*))
+  )
+);
+// === Handles ===
+/// A handle (`Box(T)`, `Rc(T)`, `Arc(T)`) renders as its payload, sized or not:
+/// `.` never reads through a handle (E0623), so the traits whose meaning is
+/// the payload's value are declared impls of the handle's own type. Each
+/// method goes through the lent payload, `self.as_ref()`, and the `&T` impl
+/// above: the type-qualified `T.fmt(…)` has no member at `T := Dyn(…)`, and
+/// `self.*.fmt(f)` would select this impl again.
+impl(
+  generic(T : ?Sized),
+  where(T <: Display),
+  Box(T),
+  Display(
+    fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(self.as_ref().fmt(f)),
+    to_string : (fn(self : &Self) -> String)(self.as_ref().to_string())
+  )
+);
+impl(
+  generic(T : ?Sized),
+  where(T <: Display),
+  Rc(T),
+  Display(
+    fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(self.as_ref().fmt(f)),
+    to_string : (fn(self : &Self) -> String)(self.as_ref().to_string())
+  )
+);
+impl(
+  generic(T : ?Sized),
+  where(T <: Display),
+  Arc(T),
+  Display(
+    fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(self.as_ref().fmt(f)),
+    to_string : (fn(self : &Self) -> String)(self.as_ref().to_string())
+  )
+);
+impl(
+  generic(T : ?Sized),
+  where(T <: Debug),
+  Box(T),
+  Debug(
+    debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(self.as_ref().debug_fmt(f)),
+    debug_string : (fn(self : &Self) -> String)(self.as_ref().debug_string())
+  )
+);
+impl(
+  generic(T : ?Sized),
+  where(T <: Debug),
+  Rc(T),
+  Debug(
+    debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(self.as_ref().debug_fmt(f)),
+    debug_string : (fn(self : &Self) -> String)(self.as_ref().debug_string())
+  )
+);
+impl(
+  generic(T : ?Sized),
+  where(T <: Debug),
+  Arc(T),
+  Debug(
+    debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(self.as_ref().debug_fmt(f)),
+    debug_string : (fn(self : &Self) -> String)(self.as_ref().debug_string())
+  )
+);
+// === Unit ===
+/// `()` prints as "()". The `self : &Self` receiver of type unit is passed as
+/// a null pointer at the C level (see codegen _apply_ref_amp;
+/// issues/fixed/inout-unit-receiver-void-ref-spill.md).
+impl(
+  unit,
+  Display(fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(f.write_str("()")))
+);
+// === rune Implementation ===
+impl(
+  rune,
+  // One shared encoder (std/encoding/utf8). `self.char` is a raw u32, so the
+  // lossy entry point is the right one: a `rune` built by hand around a
+  // surrogate renders as U+FFFD rather than emitting CESU-8.
+  Display(
+    fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
+      mut(out) := ArrayList(u8).with_capacity(usize(4));
+      utf8.encode_lossy_into(self.char, &mut out);
+      n := out.len();
+      (mut(i) : usize) = usize(0);
+      while(i < n, {
+        f._out.push_byte(out(i));
+        i = (i + usize(1));
+      });
+    })
+  )
+);
+// === Option / Result Implementations (plans/archive/STD_API_AUDIT.md D3.7) ===
+// A composite writes its parts between `spec_begin("")` and `spec_end`: each
+// part is written under an empty spec, and the spec the composite itself is
+// written under pads the whole rendering (`${opt:>10}` is `   Some(5)`).
+/// `Option(T)` prints as `Some(<value>)` / `None`, so `println(opt)` and
+/// `${opt}` in template strings compile.
+impl(
+  generic(T : Type),
+  where(T <: Display),
+  Option(T),
+  Display(
+    fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
+      fr := f.spec_begin("");
+      match(
+        self,
+        .Some(value) => {
+          f.write_str("Some(");
+          T.fmt(value, f);
+          f.write_str(")");
+        },
+        .None => f.write_str("None")
+      );
+      f.spec_end(fr);
+    })
+  )
+);
+/// `Result(T, E)` prints as `Ok(<value>)` / `Err(<error>)`.
+impl(
+  generic(T : Type, E : Type),
+  where(T <: Display, E <: Display),
+  Result(T, E),
+  Display(
+    fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
+      fr := f.spec_begin("");
+      match(
+        self,
+        .Ok(value) => {
+          f.write_str("Ok(");
+          T.fmt(value, f);
+          f.write_str(")");
+        },
+        .Err(error) => {
+          f.write_str("Err(");
+          E.fmt(error, f);
+          f.write_str(")");
+        }
+      );
+      f.spec_end(fr);
+    })
+  )
+);
+// === Container Implementations (plans/archive/STD_API_AUDIT.md D3.8) ===
+/// `ArrayList(T)` prints as `[a, b, c]`, so `println(list)` compiles.
+impl(
+  generic(T : Type),
+  where(T <: Display),
+  ArrayList(T),
+  Display(
+    fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
+      fr := f.spec_begin("");
+      f.write_str("[");
+      (mut(i) : usize) = usize(0);
+      n := self.len();
+      while(i < n, {
+        cond(
+          (i > usize(0)) => {
+            f.write_str(", ");
+          },
+          true => ()
+        );
+        T.fmt(&self(i), f);
+        i = (i + usize(1));
+      });
+      f.write_str("]");
+      f.spec_end(fr);
+    })
+  )
+);
+/// `Array(T, N)` prints as `[a, b, c]`.
+impl(
+  generic(T : Type, N : usize),
+  where(T <: Display),
+  Array(T, N),
+  Display(
+    fmt : (fn(self : &Self, f : &mut Formatter) -> unit)({
+      fr := f.spec_begin("");
+      f.write_str("[");
+      (mut(i) : usize) = usize(0);
+      while(i < N, {
+        cond(
+          (i > usize(0)) => {
+            f.write_str(", ");
+          },
+          true => ()
+        );
+        T.fmt(&self(i), f);
+        i = (i + usize(1));
+      });
+      f.write_str("]");
+      f.spec_end(fr);
+    })
+  )
+);
+/// The D12 parse errors live in `std/string` (below this module, so they
+/// cannot name `Display` themselves); their renderings live here, the same
+/// split `impl(String, Error())` uses one layer up.
+impl(
+  ParseIntError,
+  Display(
+    fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(
+      match(
+        self,
+        .Empty => f.write_str("cannot parse integer from empty string"),
+        .InvalidDigit => f.write_str("invalid digit found in string"),
+        .PosOverflow => f.write_str("number too large to fit in target type"),
+        .NegOverflow => f.write_str("number too small to fit in target type"),
+        .InvalidRadix => f.write_str("radix must be between 2 and 36")
+      )
+    )
+  )
+);
+impl(
+  ParseFloatError,
+  Display(
+    fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(
+      match(
+        self,
+        .Empty => f.write_str("cannot parse float from empty string"),
+        .Invalid => f.write_str("invalid float literal")
+      )
+    )
+  )
+);
+impl(
+  ParseBoolError,
+  Display(fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(f.write_str("provided string was not `true` or `false`")))
+);
+// ============================================================================
+// Debug for the primitives: structural and display coincide here.
+// ============================================================================
+/// `Debug` for `i8` — a primitive renders the same either way.
+impl(
+  i8,
+  Debug(debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(self.fmt(f)))
+);
+/// `Debug` for `i16` — a primitive renders the same either way.
+impl(
+  i16,
+  Debug(debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(self.fmt(f)))
+);
+/// `Debug` for `i32` — a primitive renders the same either way.
+impl(
+  i32,
+  Debug(debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(self.fmt(f)))
+);
+/// `Debug` for `i64` — a primitive renders the same either way.
+impl(
+  i64,
+  Debug(debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(self.fmt(f)))
+);
+/// `Debug` for `u8` — a primitive renders the same either way.
+impl(
+  u8,
+  Debug(debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(self.fmt(f)))
+);
+/// `Debug` for `u16` — a primitive renders the same either way.
+impl(
+  u16,
+  Debug(debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(self.fmt(f)))
+);
+/// `Debug` for `u32` — a primitive renders the same either way.
+impl(
+  u32,
+  Debug(debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(self.fmt(f)))
+);
+/// `Debug` for `u64` — a primitive renders the same either way.
+impl(
+  u64,
+  Debug(debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(self.fmt(f)))
+);
+/// `Debug` for `usize` — a primitive renders the same either way.
+impl(
+  usize,
+  Debug(debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(self.fmt(f)))
+);
+/// `Debug` for `isize` — a primitive renders the same either way.
+impl(
+  isize,
+  Debug(debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(self.fmt(f)))
+);
+/// `Debug` for `f32` — a primitive renders the same either way.
+impl(
+  f32,
+  Debug(debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(self.fmt(f)))
+);
+/// `Debug` for `f64` — a primitive renders the same either way.
+impl(
+  f64,
+  Debug(debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(self.fmt(f)))
+);
+/// `Debug` for `bool` — a primitive renders the same either way.
+impl(
+  bool,
+  Debug(debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(self.fmt(f)))
+);
+/// `Debug` for `char` — a primitive renders the same either way.
+impl(
+  char,
+  Debug(debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(self.fmt(f)))
+);
+/// `Debug` for `rune` — a primitive renders the same either way.
+impl(
+  rune,
+  Debug(debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(self.fmt(f)))
+);
+/// `Debug` for `str` — a primitive renders the same either way.
+impl(
+  str,
+  Debug(debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(self.fmt(f)))
+);
+/// `Debug` for `String` — a primitive renders the same either way.
+impl(
+  String,
+  Debug(debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(self.fmt(f)))
+);
+/// `Debug` for `unit` — a primitive renders the same either way.
+impl(
+  unit,
+  Debug(debug_fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(self.fmt(f)))
+);
+// --- derive_rule for Debug ---
+// Local helpers (not exported from prelude, so defined locally)
+__ts_s2 :: (fn(comptime(a) : comptime_str, comptime(b) : comptime_str) -> comptime(comptime_str))(a + b);
+__ts_s3 :: (fn(comptime(a) : comptime_str, comptime(b) : comptime_str, comptime(c) : comptime_str) -> comptime(comptime_str))(
+  a + b + c
+);
+__ts_s4 :: (fn(comptime(a) : comptime_str, comptime(b) : comptime_str, comptime(c) : comptime_str, comptime(d) : comptime_str) -> comptime(comptime_str))(
+  a + b + c + d
+);
+__ts_s5 :: (fn(comptime(a) : comptime_str, comptime(b) : comptime_str, comptime(c) : comptime_str, comptime(d) : comptime_str, comptime(e) : comptime_str) -> comptime(comptime_str))(
+  a + b + c + d + e
+);
+__ts_fold_range :: (
+  fn(
+    comptime(n) : usize,
+    comptime(init) : comptime_str,
+    comptime(f) : (fn(comptime(acc) : comptime_str, comptime(i) : usize) -> comptime(comptime_str))
+  ) -> comptime(comptime_str)
+)(
+  cond(
+    (n == usize(0)) => init,
+    (n == usize(1)) => f(init, usize(0)),
+    true => f(recur(n - usize(1), init, f), n - usize(1))
+  )
+);
+/// The `debug_fmt` body `derive(Debug)` emits, as comptime source:
+/// `TypeName(field1, field2, …)` for a struct, `TypeName.Variant(…)` for an
+/// enum, each field written through its own `Debug`.
+///
+/// INVARIANT — the emitted source must contain NO free identifier.
+/// The caller splices it through `.to_expr()`, which re-parses it, so every
+/// name in it resolves in the DERIVING file's scope, not in this module's.
+/// The body therefore calls only methods (`f.write_str`, each field's own
+/// `debug_fmt(f)`), with `str` literals, all resolved by type,
+/// never by scope (issues/fixed/derive-tostring-debug-body-is-unhygienic-and-aborts.md).
+/// `self`, `f`, the `__v_*` arm bindings, the `__yo_fr` frame (the fields are
+/// written under an empty spec, so `${x:>20?}` pads the whole render) and the
+/// `.`-prefixed variant tags are the only other names, and all are bound at
+/// the splice site.
+/// Regression test: tests/cli-cases/derive-render-without-string-import.
+__derive_debug_body :: (fn(comptime(T) : Type) -> comptime(comptime_str))({
+  type_name :: Type.to_comptime_string(T);
+  info :: Type.get_info(T);
+  cond(
+    info.is_struct() => {
+      fields :: Type.get_struct_fields(T);
+      cond(
+        (fields.len() == 0) => __ts_s3("f.write_str(\"", type_name, "()\")"),
+        true => {
+          body :: __ts_fold_range(
+            fields.len(),
+            __ts_s3("{ __yo_fr := f.spec_begin(\"\"); f.write_str(\"", type_name, "(\");"),
+            (fn(comptime(a) : comptime_str, comptime(fi) : usize) -> comptime(comptime_str))({
+              fname :: fields.get(fi).name;
+              with_sep :: cond(
+                (fi == 0) => a,
+                true => __ts_s2(a, " f.write_str(\", \");")
+              );
+              __ts_s4(with_sep, " self.", fname, ".debug_fmt(f);")
+            })
+          );
+          __ts_s2(body, " f.write_str(\")\"); f.spec_end(__yo_fr) }")
+        }
+      )
+    },
+    info.is_enum() => {
+      variants :: Type.get_enum_variants(T);
+      vc :: variants.len();
+      branches :: __ts_fold_range(
+        vc,
+        "",
+        (fn(comptime(acc) : comptime_str, comptime(vi) : usize) -> comptime(comptime_str))({
+          v :: variants.get(vi);
+          branch :: cond(
+            (v.fields.len() == 0) =>
+              __ts_s5(".", v.name, " => f.write_str(\"", type_name, __ts_s3(".", v.name, "\")")),
+            true => {
+              bindings :: __ts_fold_range(
+                v.fields.len(),
+                "",
+                (fn(comptime(a) : comptime_str, comptime(fi) : usize) -> comptime(comptime_str))({
+                  fname :: v.fields.get(fi).name;
+                  cond(
+                    (a == "") => __ts_s2("__v_", fname),
+                    true => __ts_s3(a, ", __v_", fname)
+                  )
+                })
+              );
+              body :: __ts_fold_range(
+                v.fields.len(),
+                __ts_s5("{ __yo_fr := f.spec_begin(\"\"); f.write_str(\"", type_name, ".", v.name, "(\");"),
+                (fn(comptime(a) : comptime_str, comptime(fi) : usize) -> comptime(comptime_str))({
+                  fname :: v.fields.get(fi).name;
+                  with_sep :: cond(
+                    (fi == 0) => a,
+                    true => __ts_s2(a, " f.write_str(\", \");")
+                  );
+                  __ts_s4(with_sep, " __v_", fname, ".debug_fmt(f);")
+                })
+              );
+              full_body :: __ts_s2(body, " f.write_str(\")\"); f.spec_end(__yo_fr) }");
+              __ts_s4(".", v.name, __ts_s3("(", bindings, ") => "), full_body)
+            }
+          );
+          cond(
+            (acc == "") => branch,
+            true => __ts_s3(acc, ",\n    ", branch)
+          )
+        })
+      );
+      __ts_s3("match(self,\n    ", branches, "\n  )")
+    },
+    true => __ts_s3("f.write_str(\"", type_name, "\")")
+  )
+});
+/// `derive(Debug)` — the structural render, as a `debug_fmt` that writes each
+/// part into the formatter.
+__derive_debug :: (fn(comptime(T) : Type, comptime(ctx) : DeriveContext, comptime(trait_params) : ComptimeList(Expr)) -> comptime(Expr))({
+  body :: __derive_debug_body(T);
+  ctx.make_impl(
+    quote(
+      Debug(
+        debug_fmt : ((self, f) -> unquote(body.to_expr()))
+      )
+    )
+  )
+});
+derive_rule(Debug, __derive_debug);

@@ -323,6 +323,12 @@ result := io.await(fut, e.io);
     fallback 则用 `.clone()` 恢复。`std/error.yo` 中的
     `ResumableException(T)` 就是这种形式。
 
+11. **处理器会 unwind 出去的函数不能带 `ensures`。** `unwind(value)` 让
+    `value` 成为安装处理器的函数的结果，而不经过该函数的 `ensures` 检查，
+    因此带 `ensures(...)` 的函数不能安装会 unwind 出该函数的处理器
+    （E0932）。请在一个不带 `ensures` 的辅助函数中安装处理器，再从带契约
+    的函数调用该辅助函数。
+
 ### 完整示例
 
 ```yo

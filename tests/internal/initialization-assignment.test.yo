@@ -20,7 +20,8 @@ import("std/fmt");
   make_err_expr
 } :: import("../../src/expr.yo");
 { ExprInfo, new_expr_info, expr_info_table_set, expr_info_table_get } :: import("../../src/expr-info.yo");
-{ Environment, Variable, add_variable_to_env, new_environment } :: import("../../src/env.yo");
+{ Environment, Variable, add_variable_to_env, new_environment, variable_set_is_ref, variable_set_reference_mut } :: import("../../src/env.yo");
+{ variable_is_mut_borrow, variable_is_imm_borrow } :: import("../../src/evaluator/utils.yo");
 { EvalContext, eval_context_new } :: import("../../src/evaluator/context.yo");
 { EvalValue, EvalValueNode } :: import("../../src/value.yo");
 { TypeValue } :: import("../../src/types/definitions.yo");
@@ -253,3 +254,28 @@ test("init_assign: rhs renames to temp var", {
 // (Phase 2w limitation). The TS evaluator throws "Variable X is already
 // defined here" inside addVariableToEnv. This will be added once env.yo
 // gains exception-throwing support in add_variable_to_env.
+// A local borrow whose place goes through a dereference in an unsafe-capable
+// file (`r := &xs.*`) registers no loan: its mode is the one the binding site
+// stored in its slot, `&` or `&mut`
+// (issues/fixed/2026-11-29-in-an-allowunsafe-file-a-local-borrow-of-a-place-behind-a-dereference-is-read-as-a-mut-borrow-by-variable-is-mut-borrow.md).
+test("variable_is_mut_borrow: a loan-less reference binding reads its slot's mode", {
+  (env : Environment) = new_environment(Rc.new(String.from("test")));
+  env.push_frame(false);
+  shared := match(
+    add_variable_to_env(&env, &String.from("r"), &t_i32(), &Option(EvalValue).None, false, true, false, false, &mk_token(TokenKind.Identifier, "r")),
+    .Some(v) => v,
+    .None => panic("add_variable_to_env failed")
+  );
+  variable_set_is_ref(&shared, true);
+  variable_set_reference_mut(&shared, false);
+  assert(!variable_is_mut_borrow(&shared), "a `&` slot is not a `&mut` borrow");
+  assert(variable_is_imm_borrow(&shared), "a `&` slot is a read-only borrow");
+  exclusive := match(
+    add_variable_to_env(&env, &String.from("w"), &t_i32(), &Option(EvalValue).None, false, true, false, false, &mk_token(TokenKind.Identifier, "w")),
+    .Some(v) => v,
+    .None => panic("add_variable_to_env failed")
+  );
+  variable_set_is_ref(&exclusive, true);
+  variable_set_reference_mut(&exclusive, true);
+  assert(variable_is_mut_borrow(&exclusive), "a `&mut` slot is a `&mut` borrow");
+});
