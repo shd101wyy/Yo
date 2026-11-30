@@ -1,6 +1,6 @@
 # The macos-26-intel test runner repeatedly loses communication during "Run tests"
 
-**Severity:** S3 (CI infrastructure): no compiler defect, but each occurrence turns a develop battery red and costs a rerun of a leg that takes 45–90 minutes.
+**Severity:** S2 (CI infrastructure, raised from S3 on 2026-11-30): no compiler defect, but it now reds the release gate (`native.yml`) on three develop batteries in a row, and each occurrence costs a rerun of a leg that takes 60–125 minutes.
 
 **Status:** open. Filed 2026-11-05 by the fix-forward agent after the third battery in four days lost a `test (macos-26-intel)` shard this way.
 
@@ -190,3 +190,30 @@ As landed, the sampler therefore cannot answer recommendation 2 for any loss tha
 ### Recommendation
 
 Option 1, as a one-battery experiment with the interval at 10 minutes: it costs one short `::notice::` line per interval, it is the only route found by which the data can survive a loss, and the same line can be added to the Windows leg if the experiment works. If the next loss shows no sampler annotation on the lost job, take option 2 and stop investing in sampling; the pattern (both OSes, no failed step, no log) then needs a report to GitHub Support with the run and job ids in this document. The CI change is a maintainer decision and is not part of this documentation batch.
+
+## Update 2026-11-30: three native.yml batteries in a row, ours or the platform's
+
+Three consecutive finished `native.yml` batteries on develop each lost one `test (macos-26-intel)` shard with the same annotation ("The hosted runner lost communication with the server...") and no log (`gh api repos/shd101wyy/Yo/actions/jobs/<id>/logs` is HTTP 404 for all three, `--allow-escape-sequences` or not):
+
+| Date | Run (sha) | Job | Shard | Step it was in | Ran for |
+| --- | --- | --- | --- | --- | --- |
+| 2026-11-30 | 46325360332 (0eace61eb, the v0.2.81 tip) | 141562957735 | 0/3 | Compile the suite compiler natively (still `in_progress`, normally 5-9 min) | 49 min |
+| 2026-11-30 | 46349825810 (e2909c05e) | 141639032440 | 1/3 | Run tests (started 05:09Z) | 79 min |
+| 2026-11-30 | 46369505041 (ea6de8063) | 141706353593 | 1/3 | Run tests (started 07:57Z) | 99 min |
+
+A fourth loss precedes them: 46159889079 (2026-11-28), job 141049528884, shard 2/3, 66 min. Of the 50 non-cancelled macos-26-intel jobs of the last 60 `native.yml` runs (2026-11-28 to 2026-11-30), 4 were lost (8%, against 5% over 2026-10-25 to 2026-11-11 above) and 5 more failed on real test failures (exit code 1, fixed forward). The 38 non-cancelled `macos-latest` (arm64) jobs of the same runs have no loss (4 failed on the same real test failures).
+
+### Verdict: the platform, not our tests
+
+- **Nothing of ours differs between green and red.** The last green intel battery (46284560977 on 639163e54) and the first red one (46325360332 on 0eace61eb) are separated by `git diff 639163e54..0eace61eb`: no file under `tests/` or `scripts/`, the `SEED_VERSION` pin in six workflows, the `CURRENT_YO_VERSION` string in `src/version.yo`, and comment-only edits elsewhere in `src/`. The shard assignment (`--shard i/3`, striping the sorted test list) is therefore identical, and shard 0 passed on 639163e54 and was lost on 0eace61eb inside the compile step, before it ran any file.
+- **One loss is in the compile step again.** Job 141562957735 died inside "Compile the suite compiler natively", one single-threaded `clang -O2` of the cross-emitted C that starts 40 s after checkout and runs before any test file: the fifth such loss (11-04, 11-08, 11-10, 11-24 above). A test cannot starve that step.
+- **The other two are not a growth in memory.** The sampler (`scripts/ci-vm-sampler.sh`) is readable in a job that completes: in the green shard 2/3 of 46369505041 (job 141706353658, 73 min, 144 "Run tests" samples), `df -h /` stays at 12 GiB used of 325 GiB, free plus speculative memory never drops below 2.9 GiB (active at most 5.6 GiB), the process count stays within 491-508, and the VM has no swap configured (`vm.swapusage: total = 0.00M`). Those lines are exactly what is lost with a lost job (404), so the three failures above have no samples. Earlier measurement: a test file peaks at 1.04 GB, one `clang -O2` of the compiler C at 1.88 GB, against 14 GB.
+- **No public GitHub report names this runner.** The incident feed (`githubstatus.com/api/v2/incidents.json`) has one Actions incident in the window (2026-11-29 03:22Z, minor), before all four losses; `actions/runner-images` has no open issue for macos-26-intel runner loss (the nearest is #15265, an arm64 data-volume I/O error under compile load, a different symptom and image). That is not evidence of health: it means this repository is the only one documenting it.
+- **Durations are noisy, not rising on our side.** The same shard takes 59-133 min between batteries with identical file lists (shard 0 of 46369505041 needed 125 min for "Run tests" alone, against 75-109 min on the green batteries before). A longer job is exposed longer, but the compile-step losses show the VM also dies when the job is short.
+
+### What to do
+
+1. **Release gate.** A lost intel shard on a release-candidate tip gets `gh run rerun <run-id> --failed` (rerun only after the run has completed; GitHub refuses a rerun of a run still in progress). The rule of the 2026-11-11 update stands: a second loss of the same shard in the same step on the same tip is investigated, a different shard or step is infrastructure. Today's three losses are three different run/shard/step combinations, so they count as infrastructure.
+2. **Do not change the matrix on this evidence**: sharding finer was ruled out on 2026-11-25 (the account's five-slot macOS cap), the loss does not follow our files, and `macos-latest` would drop x86_64 macOS coverage.
+3. **Automating the rerun is a CI decision, not made here.** `gh run rerun` needs a completed run, so it has to be a separate `workflow_run` workflow on develop that reads the failed jobs' annotations ("lost communication", via `gh api repos/shd101wyy/Yo/check-runs/<job-id>/annotations`), reruns once (`run_attempt == 1`) and leaves every other failure red. Such a workflow only runs from the default branch, so it cannot be tried on a lane branch; it would need one develop merge and one lost-runner battery to see it work.
+4. **If the rate stays at 5-8% per job**, report the run and job ids above (and the 24 + 2 of the earlier tables) to GitHub Support: the pattern (no failed step, no log, repeated on one image, in the compile step too) is theirs to explain.
