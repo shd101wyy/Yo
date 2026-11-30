@@ -3,7 +3,7 @@
 **Severity:** S3 — the duplicate check compares each ROOT doc's name against `fixed/`, `retired/` and `questions/` only; a doc copied from `questions/` into `fixed/` without deleting the original passes the gate (rc=0, "no duplicated docs"), so a decided question keeps its "(OPEN-DESIGN)" copy in the pile of open decisions.
 
 - Filed: 2026-11-30, by the v0.2.81 release coordinator, from the claim check of #2175. That branch added `issues/fixed/2026-11-29-should-a-templates-format-spec-be-checked-at-compile-time.md` with its `## Decision` and did not delete the `questions/` copy; the integration chain and the coordinator's own run of the gate both read rc=0. The copy is deleted by the PR that files this doc.
-- Status: open.
+- Status: FIXED (v0.2.82). CHECK 1 of `scripts/check-issue-refs.sh` collects every basename under `issues/`, `issues/fixed/`, `issues/retired/` and `issues/questions/` and reports each one that occurs in two or more of them, root or not (the separate fixed/-vs-retired/ loop is gone: the one rule covers it).
 - No duplicate: no doc under `issues/` mentions a pair of one basename under `fixed/` and `questions/`.
 
 ## Reproducer
@@ -22,4 +22,4 @@ Expected: one `DUPLICATE: 2026-11-29-should-a-templates-format-spec-be-checked-a
 
 ## Test
 
-Lands with the fix: in a scratch copy of the tree, two files of one basename under `issues/fixed/` and `issues/questions/`, expecting the `DUPLICATE` line and rc=1; a root-and-`fixed/` pair (today's case), a root-and-`questions/` pair and an unrelated pair keep today's verdicts.
+`bash scripts/check-issue-refs-test.sh` (CI's tree-hygiene job runs it before the real gate): in a scratch copy of the tree, two files of one basename under `issues/fixed/` and `issues/questions/`, expecting the `DUPLICATE` line and rc=1; a root-and-`fixed/` pair (today's case), a root-and-`questions/` pair and an unrelated pair keep today's verdicts.

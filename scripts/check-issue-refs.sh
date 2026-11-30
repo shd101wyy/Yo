@@ -44,17 +44,28 @@ fail=0
 # sitting in root" reads as a stale CITATION, and for these the citation was
 # right -- there were two files.
 # ---------------------------------------------------------------------------
-for f in issues/*.md; do
-  b=$(basename "$f")
-  [ "$b" = "README.md" ] || [ "$b" = "TRIAGE.md" ] && continue
-  for d in fixed retired questions; do
-    if [ -f "issues/$d/$b" ]; then
-      printf 'DUPLICATE: %s exists in BOTH issues/ and issues/%s/\n' "$b" "$d"
-      printf '    the open count is wrong until one copy is removed; compare them before deleting\n'
-      fail=1
-    fi
+# Every basename is looked up in all four places, so a pair that does not
+# involve the root (fixed/ + questions/, fixed/ + retired/, retired/ +
+# questions/) is seen as well as root + one of them. Added 2026-11-30: a decided
+# question was COPIED into fixed/ with its questions/ original left behind, and
+# a root-only comparison passed it (issues/fixed/2026-11-30-check-issue-refs-
+# misses-a-doc-duplicated-between-fixed-and-questions.md).
+dup_places=""
+for d in "" fixed retired questions; do
+  for f in issues/${d:+$d/}*.md; do
+    [ -f "$f" ] || continue
+    b=$(basename "$f")
+    [ -z "$d" ] && { [ "$b" = "README.md" ] || [ "$b" = "TRIAGE.md" ]; } && continue
+    dup_places="$dup_places$b ${d:-root}"$'\n'
   done
 done
+while IFS= read -r b; do
+  [ -n "$b" ] || continue
+  where=$(printf '%s' "$dup_places" | awk -v b="$b" '$1 == b { printf "%s%s", (n++ ? ", " : ""), ($2 == "root" ? "issues/" : "issues/" $2 "/") }')
+  printf 'DUPLICATE: %s exists in more than one place: %s\n' "$b" "$where"
+  printf '    the open count is wrong until one copy is removed; compare them before deleting\n'
+  fail=1
+done < <(printf '%s' "$dup_places" | awk 'NF { n[$1]++ } END { for (b in n) if (n[b] > 1) print b }' | sort)
 # A doc filed under fixed/ or retired/ whose status line still reads a BARE
 # "OPEN" is either a stale header or a live bug hiding in the closed pile --
 # both worth a look, and invisible to every other check here. 18 were found on
@@ -77,13 +88,6 @@ for f in issues/fixed/*.md issues/retired/*.md; do
       fail=1
       ;;
   esac
-done
-for f in issues/fixed/*.md; do
-  b=$(basename "$f")
-  if [ -f "issues/retired/$b" ]; then
-    printf 'DUPLICATE: %s exists in BOTH issues/fixed/ and issues/retired/\n' "$b"
-    fail=1
-  fi
 done
 
 # ---------------------------------------------------------------------------
