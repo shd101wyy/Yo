@@ -102,6 +102,17 @@ Hardening (branch `ci/release-tail-hardening`): bump moved to its own
 lever added, v0.2.14→v0.2.15 pins bumped manually via PR. Remaining USER
 ACTION: add the Workflows permission to `RELEASE_PAT`.
 
+## Seed-gated follow-up (2026-11-30): `str`'s `Clone`/`Copy` impls and the `str` range in `src/`
+
+**Generation A (S3b-`str` PR B):** the value-`str` alias is deleted and `str` is unsized, so
+`impl(str, Clone)` and `impl(str, Copy())` in `std/prelude.yo` never run (a `&str` copies as every `&T`
+does). The v0.2.81 seed still types a string constant as a value `str` and asks for both, so they stay.
+The seed also cannot emit `str`'s new `Index(Range(usize))` projection (it passes `&recv` to the index
+method), so neither `src/` nor the std code a stage 1 compiles slices a `str` with `s(a .. b)`.
+
+**Generation B (once `SEED_VERSION` carries PR B):** delete the two impls and their comment, and
+`tests/copy-trait.test.yo`'s `Type.impls(str, Copy)` / `Type.impls(str, Clone)` rows flip to `false`.
+
 ## Seed-gated follow-up (2026-11-28): `derive(Clone)` and `derive(Hash)` drop their four `Deref` arms (VERDICTS-73 §4)
 
 Measured on a branch rebased onto develop d014c8bdd (F2, #2132): `yo build --std-path ./std` with the v0.2.80 seed fails with E0616 deriving `Clone` on `Regex` (`std/regex/index.yo:67`, a `self._group_names.clone()` on an `Rc(ArrayList(GroupNameEntry))` field). The error is raised by stage 1, which the seed compiles while it evaluates the tree's prelude, and the seed still carries decision 32's wrapper/payload clash rule; the tree compiler no longer does (`_reject_wrapper_payload_clash` has no caller after F2).

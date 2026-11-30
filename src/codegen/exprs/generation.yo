@@ -99,7 +99,7 @@
 { is_unit_type, is_primitive_type, is_pointer_type, is_array_type, is_never_type, is_void_type } :: import("../../types/guards.yo");
 { t_slot_pointee } :: import("../../types/definitions.yo");
 { FunctionGenerationContext } :: import("../functions/context.yo");
-{ set_generate_expr_fn, _call_generate_expr, call_projection_mode } :: import("./dispatch.yo");
+{ set_generate_expr_fn, _call_generate_expr, call_projection_mode, index_receiver_code } :: import("./dispatch.yo");
 { is_builtin_yo_inline_function, codegen_fatal_expr } :: import("../constants.yo");
 { generate_atom } :: import("./atom.yo");
 { generate_yo_drop_in_place, generate_yo_decr_rc, generate_yo_incr_rc, generate_yo_rc_forget_payload, generate_yo_decr_rc_atomic, generate_yo_incr_rc_atomic, generate_yo_dyn_drop, generate_drop, generate_yo_drop_array_element, generate_yo_drop_tuple_element, generate_yo_sometype_drop } :: import("./rc-fns.yo");
@@ -353,7 +353,7 @@ _passthrough_first_arg :: (fn(expr : &AstExpr, indent : &String, context : &mut 
   match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get_cloned(usize(0)), .Some(inner) => _call_generate_expr(&inner, indent.clone(), context), .None => String.from("")), Rc(.Atom(_, _)) => String.from(""))
 );
 /// The function-value of an anon-fn/closure node → its comptime C reference.
-_anon_fn_value :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext, err : str) -> String)(
+_anon_fn_value :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext, err : &(str, static)) -> String)(
   match(context.base.get_expr_info(expr), .Some(ei) => match(ei.value(), .Some(v) => if(is_func_val(&v), generate_comptime_value(&v, &ei.ty(), &mut context.base), codegen_fatal_expr(String.from(err))), .None => codegen_fatal_expr(String.from(err))), .None => codegen_fatal_expr(String.from(err)))
 );
 /// `io.spawn(future)` — start a cold Future and return a JoinHandle (non-owning
@@ -502,9 +502,11 @@ _generate_index_trait_call :: (fn(expr : &AstExpr, ei : &ExprInfo, indent : &Str
   // The receiver argument is its address (`&callee`): the specialized index
   // method's `self : &mut Self` lowers to a `Self*` C param (for an RC object
   // type Self, a `Self*` is a pointer-to-handle), and the method body
-  // dereferences it via the param's is_ref flag (`(*self)->field`). Always
-  // pass `&callee` here.
-  recv_arg := `&${callee_code.clone()}`;
+  // dereferences it via the param's is_ref flag (`(*self)->field`). An
+  // unsized receiver (`s(a .. b)` on a `str`, decision 49) is lent as its fat
+  // pair: the place `(*F)` folds back to `F`, and a `&str` value (a literal's
+  // binding, a call result) is the pair already.
+  recv_arg := index_receiver_code(ei, &callee_code);
   // 5b container bounds elision
   // (plans/archive/SAFE_MODE_5B_CONTAINER_BOUNDS_ELISION.md): a subscript
   // with an `IndexUnchecked` twin (recorded only in verify-mode target
