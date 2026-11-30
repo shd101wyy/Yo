@@ -8,7 +8,7 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashSet } :: import("std/collections/hash-set");
-{ AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_text, BF_DROP, BF_DOT, BF_UNWIND, BK_RETURN } :: import("../../expr.yo");
+{ AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_text, BF_DROP, DROP_GLUE_METHOD_LABEL, BF_DOT, BF_UNWIND, BK_RETURN } :: import("../../expr.yo");
 { Token } :: import("../../token.yo");
 { Variable, Environment, variable_moved_at_cleanup_point, get_variables_from_env } :: import("../../env.yo");
 { is_unit_type, is_some_type } :: import("../../types/guards.yo");
@@ -27,7 +27,7 @@
 { is_any_temp_variable_name } :: import("../../utils.yo");
 { declare_c_var_name, get_type_string, pointer_c_type_string, is_self_named_atom, get_variable_name_for_codegen, get_variable_name_for_codegen_at, get_deferred_drop_target_atom_name, is_deferred_drop_for_closure_capture, sanitize_for_c_identifier, scope_stack_contains, fresh_local_name } :: import("../utils/index.yo");
 { codegen_fatal_expr } :: import("../constants.yo");
-/// The atom a `___drop(x)` / `x.___drop()` drop expression targets.
+/// The atom a `__yo_drop(x)` / `x.___drop()` drop expression targets.
 _drop_target_atom :: (fn(drop_expr : &AstExpr) -> Option(AstExpr))(
   match(
     drop_expr,
@@ -36,7 +36,7 @@ _drop_target_atom :: (fn(drop_expr : &AstExpr) -> Option(AstExpr))(
       match(
         func,
         Rc(.FnCall(_, _, Rc(fargs), _, _)) => if(ast_expr_is_fn_call_of(&func.*, BF_DOT, Option(usize).Some(usize(2))), {
-          a1_is_drop := match(fargs.get_cloned(usize(1)), .Some(a1) => if(ast_expr_is_atom(&a1), ast_expr_token(&a1).*.value.* == BF_DROP, false), .None => false);
+          a1_is_drop := match(fargs.get_cloned(usize(1)), .Some(a1) => if(ast_expr_is_atom(&a1), ast_expr_token(&a1).*.value.* == DROP_GLUE_METHOD_LABEL, false), .None => false);
           if(a1_is_drop, match(fargs.get_cloned(usize(0)), .Some(a0) => if(ast_expr_is_atom(&a0), Option(AstExpr).Some(a0), Option(AstExpr).None), .None => Option(AstExpr).None), Option(AstExpr).None)
         }, Option(AstExpr).None),
         Rc(.Atom(_, _)) => Option(AstExpr).None
@@ -1464,8 +1464,7 @@ generate_unwind :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
         generate_consumed_var_drops_for_escape(indent.clone(), context, expr, true, Option(HashSet(String)).Some(released_by_unwind), Option(String).None);
       });
       _reraise_escape_after_drops(indent.clone(), context, drops_from);
-      has_evidence := match(&context.current_evidence_params, .Some(ep) => (ep.len() > usize(0)), .None => false);
-      if(context.is_effect_record_member_function || has_evidence, {
+      if(context.is_effect_record_member_function, {
         match(
           &context.current_function_type,
           .Some(_) => {

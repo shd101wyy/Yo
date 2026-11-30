@@ -25,7 +25,7 @@ pragma(Pragma.AllowUnsafe);
   alloc_global_expr_id
 } :: import("../../expr.yo");
 { is_union_member_read_capable, union_member_read_error_message, reject_reserved_binder } :: import("../memory-safety.yo");
-{ Environment, Variable, add_variable_to_env, get_variables_from_env, variable_set_is_ref, variable_set_is_imm_borrow } :: import("../../env.yo");
+{ Environment, Variable, add_variable_to_env, get_variables_from_env, variable_set_is_ref, variable_set_is_imm_borrow, mark_shared_reborrow_binding } :: import("../../env.yo");
 { Token, TokenKind, TokenData } :: import("../../token.yo");
 { raise_flow_violation } :: import("../../types/flowability.yo");
 { EvalContext, record_module_member_read, sns_module_of } :: import("../context.yo");
@@ -40,16 +40,16 @@ pragma(Pragma.AllowUnsafe);
   is_extern_c_global,
   register_extern_c_global_alias
 } :: import("../../expr-info.yo");
-{ TypeValue, TypeValueNode, no_types, no_labels, no_type_lists, SharedList, t_slot_pointee } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, no_types, no_labels, no_type_lists, SharedList, t_slot_pointee, t_slot_is_mut_ref } :: import("../../types/definitions.yo");
 { is_tuple_type, is_struct_type, is_union_type, is_module_type, is_enum_type, get_adopted_extern_c_type, type_decl_module } :: import("../../types/guards.yo");
 { private_member_blocked, generate_new_temp_variable_name } :: import("../../utils.yo");
-{ generate_expr_from_code } :: import("../../parser.yo");
+{ synthesized_drop_expr } :: import("../../parser.yo");
 { evaluate_expression_raw } :: import("./expr.yo");
 { type_to_string } :: import("../../types/string.yo");
 { format_error_message, format_error_message_with_help, format_error_messages, TokenAndError, with_code } :: import("../../error.yo");
 { E_USE_OF_MOVED_VALUE } :: import("../../diagnostics.yo");
 { unknown_field_message, unknown_field_code, type_contains_rc_cell_or_move_only } :: import("../../types/utils.yo");
-{ is_valid_variable_name, reject_malformed_mut_marker } :: import("../utils.yo");
+{ is_valid_variable_name, reject_malformed_mut_marker, variable_is_mut_borrow } :: import("../utils.yo");
 { is_mut_binding } :: import("../../expr.yo");
 { clone_value } :: import("../values/clone-value.yo");
 { Exception } :: import("std/error");
@@ -61,7 +61,7 @@ pragma(Pragma.AllowUnsafe);
 DestructuringResult :: struct(
   env : Environment,
   runtime_destructurings : Option(ArrayList(RuntimeDestructuring)),
-  /// A consuming destructuring's `___drop` of each part no name binds (a
+  /// A consuming destructuring's `__yo_drop` of each part no name binds (a
   /// `_` or a field the pattern leaves out), run right after the binds.
   entry_drops : ArrayList(AstExpr),
   /// A lending destructuring's name atoms, one per entry of
@@ -277,6 +277,7 @@ handle_member_destructuring :: (
     is_destructuring_atom_variable : bool,
     consumes : bool,
     lends : bool,
+    through_shared : bool,
     exn : Exception
   ) -> DestructuringResult
 )({
@@ -677,7 +678,9 @@ handle_member_destructuring :: (
               // through it.
               (ref_elem : Option(bool)) = cond(
                 is_compile_time_only => Option(bool).None,
-                true => match(&rhs_field_type, Rc(.Reference(_, re_mut, _)) => Option(bool).Some(re_mut.*), _ => Option(bool).None)
+                // Through a `&` source a `&mut` element is the `&`
+                // reborrow, as a `match` payload through a `&` scrutinee.
+                true => match(&rhs_field_type, Rc(.Reference(_, re_mut, _)) => Option(bool).Some(re_mut.* && !through_shared), _ => Option(bool).None)
               );
               bind_field_type := match(&ref_elem, .Some(_) => t_slot_pointee(&rhs_field_type), .None => Rc.clone(rhs_field_type));
               added_var_opt := add_variable_to_env(
@@ -707,6 +710,9 @@ handle_member_destructuring :: (
                       // A writable reference binding is the reassignable
                       // `is_ref` one (`r := &mut x`), as a `match` payload's.
                       added_var.*.set_is_reassignable(re_is_mut);
+                      if(!re_is_mut && t_slot_is_mut_ref(&rhs_field_type), {
+                        mark_shared_reborrow_binding(added_var.*.id());
+                      });
                     },
                     .None => ()
                   );
@@ -783,7 +789,7 @@ handle_member_destructuring :: (
           add_variable_to_env(env, hname.clone(), &fty, Option(EvalValue).None, false, false, true, false, ast_expr_token(&hatom)),
           .Some(hv) => {
             expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&hatom), new_expr_info(env, &fty));
-            entry_drops.push(evaluate_expression_raw(generate_expr_from_code(`___drop(${hname})`, exn), env, ctx, exn));
+            entry_drops.push(evaluate_expression_raw(synthesized_drop_expr(&hname, exn), env, ctx, exn));
             hv.*.set_consumed_at_token(Option(Token).Some(Rc.clone(ltok)));
           },
           .None => ()
@@ -848,6 +854,14 @@ destructure_type :: (
 )({
   rhs_type := Rc.clone(rhs_type_in.*);
   is_rhs_atom := ast_expr_is_atom(rhs);
+  // A borrowing destructuring (neither consuming nor lending) reads its
+  // source through a borrow; unless that borrow is `&mut` (a `&mut` binding,
+  // a `&mut` reference value) it is shared, and a `&mut` element binds as a
+  // `&` reborrow
+  // (issues/fixed/2026-11-13-a-mut-payload-bound-through-a-shared-scrutinee-is-writable.md).
+  through_shared := (
+    !consumes && !lends && !is_compile_time_only && !t_slot_is_mut_ref(rhs_type_in) && !(is_rhs_atom && match(get_variables_from_env(env, ast_expr_token(rhs).*.value.*.clone()).last_cloned(), .Some(sv) => variable_is_mut_borrow(&sv), .None => false))
+  );
   // -------------------------------------------------------------------
   // Struct / union / module destructuring
   // -------------------------------------------------------------------
@@ -884,6 +898,7 @@ destructure_type :: (
         is_rhs_atom,
         consumes,
         lends,
+        through_shared,
         exn
       )
     );
@@ -911,6 +926,7 @@ destructure_type :: (
         is_rhs_atom,
         consumes,
         lends,
+        through_shared,
         exn
       )
     );
@@ -996,6 +1012,7 @@ destructure_type :: (
         is_rhs_atom,
         consumes,
         lends,
+        through_shared,
         exn
       )
     );

@@ -87,6 +87,7 @@ get_uses_tls :: (fn() -> bool)(g_uses_tls);
   ast_expr_is_address_of_call,
   BF_UNSAFE,
   BF_DROP,
+  DROP_GLUE_METHOD_LABEL,
   BF_DOT,
   BK_BEGIN,
   BF_YO_AS,
@@ -2214,8 +2215,8 @@ get_variable_name_for_codegen_at :: (fn(key : ExprId, variable_name : &String, e
 );
 /// Extract the target atom name from a deferred drop expression.
 ///   Form A: `varName.drop()` (method-call syntax).
-///   Form B: `___drop(varName)`.
-/// The target atom of a deferred drop: `(x.___drop)()` or `___drop(x)`.
+///   Form B: `__yo_drop(varName)`.
+/// The target atom of a deferred drop: `(x.___drop)()` or `__yo_drop(x)`.
 get_deferred_drop_target_atom :: (fn(drop_expr : &AstExpr) -> Option(AstExpr))(
   match(
     drop_expr,
@@ -2225,7 +2226,7 @@ get_deferred_drop_target_atom :: (fn(drop_expr : &AstExpr) -> Option(AstExpr))(
         match(
           func_box,
           Rc(.FnCall(_, _, Rc(dot_args), _, _)) => if(ast_expr_is_fn_call_of(&func_box.*, BF_DOT, .Some(usize(2))), {
-            second_is_drop := match(dot_args.get_cloned(usize(1)), .Some(a) => match(a, Rc(.Atom(_, tok)) => (tok.*.value.* == BF_DROP), Rc(.FnCall(_, _, _, _, _)) => false), .None => false);
+            second_is_drop := match(dot_args.get_cloned(usize(1)), .Some(a) => match(a, Rc(.Atom(_, tok)) => (tok.*.value.* == DROP_GLUE_METHOD_LABEL), Rc(.FnCall(_, _, _, _, _)) => false), .None => false);
             if(second_is_drop, {
               match(
                 dot_args.get_cloned(usize(0)),
@@ -2278,7 +2279,7 @@ get_deferred_drop_target_atom_name :: (fn(drop_expr : &AstExpr) -> Option(String
             if(ast_expr_is_fn_call_of(&func_box.*, BF_DOT, .Some(usize(2))), {
               second_is_drop := match(
                 dot_args.get_cloned(usize(1)),
-                .Some(a) => match(a, Rc(.Atom(_, tok)) => (tok.*.value.* == BF_DROP), Rc(.FnCall(_, _, _, _, _)) => false),
+                .Some(a) => match(a, Rc(.Atom(_, tok)) => (tok.*.value.* == DROP_GLUE_METHOD_LABEL), Rc(.FnCall(_, _, _, _, _)) => false),
                 .None => false
               );
               first_is_atom := match(dot_args.get_cloned(usize(0)), .Some(a) => ast_expr_is_atom(&a), .None => false);
@@ -2290,7 +2291,7 @@ get_deferred_drop_target_atom_name :: (fn(drop_expr : &AstExpr) -> Option(String
           Rc(.Atom(_, _)) => ()
         );
       });
-      // Form B: ___drop(varName).
+      // Form B: __yo_drop(varName).
       if(ast_expr_is_fn_call_of(drop_expr, BF_DROP, .None) && (args.len() >= usize(1)), {
         match(
           args.get_cloned(usize(0)),

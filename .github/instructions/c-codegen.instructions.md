@@ -208,7 +208,7 @@ Explicit allocators (`plans/reference/EXPLICIT_ALLOCATORS.md`):
 - **A tail struct's `[T]` field is a C flexible array member** (`E items[];`). Other fields are read through the fat pointer's `ptr`, the tail through a fat pointer with the outer `len`. The declaration-order walk (`src/codegen/types/generation.yo`) orders the struct after `E`.
 - **`unsize(&a)` is a projection call**: its ExprInfo type is the unsized place, its mode in `unsize_reference_mode` (`src/expr-info.yo`), so `call_projection_mode` and the evaluator's `projection_call_mode_of` treat it like a function returning `&T`. Never give a call's ExprInfo a reference type for a reference it yields (a generic `&T` would bind `T` to the reference).
 - **`size_of_val`** of a tail struct is `round_up(offsetof(tail) + len * sizeof(E), alignment)`; of `[E]`, `len * sizeof(E)`.
-- **`___drop` of an unsized place** (`_emit_unsized_place_drop`, `src/codegen/exprs/rc-fns.yo`) drops a tail struct's fields, then loops over the elements; the loop variables are declared before the element drop is emitted (its code names them).
+- **`drop_in_place` of an unsized place** (`_emit_unsized_place_drop`, `src/codegen/exprs/rc-fns.yo`) drops a tail struct's fields, then loops over the elements; the loop variables are declared before the element drop is emitted (its code names them).
 
 ## Emission rules that sanitizers enforce
 
@@ -226,8 +226,8 @@ The cell header and runtime helpers: "RC headers: one layout" above.
 
 Per type the compiler derives `___drop` / `___dispose`: a drop releases what the value owns, a dispose runs the payload's `Drop` and then drops its fields (`_synthesize_and_register_dispose`, `src/codegen/functions/collection.yo`). `generate_drop_code_for_value` (`src/codegen/exprs/drop-dup.yo`) lowers a drop by kind:
 
-- a value owning a buffer or with a `Drop` impl (`String`, `ArrayList`, `Box`, a user `Drop` type): its `___dispose`, then its fields inline;
-- an `Rc`/`Arc` handle: decrement its cell;
+- a value owning a buffer or with a `Drop` impl (`String`, `ArrayList`, `Box`, `Rc`, `Arc`, a user `Drop` type): its `___dispose`, then its fields inline. `Rc`'s and `Arc`'s `Drop` impls decrement the cell (VERDICTS-70 row 15);
+- a cell primitive (`__yo_cell(V)`, `__yo_atomic_cell(V)`): nothing. It is inert storage; the handle over it releases it in its own `Drop`;
 - a value aggregate holding handles: walk its fields, inline or through `__yo_venum_drop_<T>`;
 - a `Dyn`: release through its vtable.
 
@@ -241,7 +241,7 @@ The evaluator places each drop; codegen emits it there:
 
 ### Where a count is taken
 
-A new count is a second owner of counted data. `Rc.clone(h)` / `Arc.clone(h)` take it in the prelude: the statement `consume(__yo_incr_rc(cell))` (`__yo_incr_rc_atomic` for `Arc`) retains the cell, and `__yo_rc_own(...)` marks the handle built from it as owning that count. The compiler takes one count on its own: a borrow pin (decision 25), which holds the cell a borrow reaches its place through (`counted_handle_retain_code`, `src/codegen/exprs/drop-dup.yo`). There is no dup glue: no `___dup`, no per-type copy function. A `downcast` that copies an owning payload out of a `Dyn` calls the payload's `clone` from the `Dyn`'s `Clone` evidence, which the evaluator requires (`evaluate_downcast`). A place lent to a call takes no count: a `&` argument borrows it, and the checker keeps its owner alive for the call (E0910, E0911, E0913, E0916; an `Rc`/`Arc` payload is read-only through the handle, decision 46). No implicit copy takes a count: every store (`transfer_value_into`, `src/evaluator/utils.yo`) moves a value that needs a drop (`type_needs_drop_glue` is part of `type_requires_explicit_copy`) or rejects the copy (E0901), and copies any other value bitwise. A type that still mentions an open type variable is judged at its instantiation. A last-use move has no count traffic; plain data copies without a count; a `Box` moves and is never counted.
+A new count is a second owner of counted data. `Rc.clone(h)` / `Arc.clone(h)` take it in the prelude: the statement `consume(__yo_incr_rc(cell))` (`__yo_incr_rc_atomic` for `Arc`) retains the cell, and `Self.from_raw(cell)` reads the handle that owns that count (`Rc.from_raw`, a `__yo_ptr_read` of the cell's address). The release is the handle's `Drop` impl: codegen emits no decrement of its own for a handle. The compiler takes one count on its own: a borrow pin (decision 25), which holds the cell a borrow reaches its place through (`counted_handle_retain_code`, `src/codegen/exprs/drop-dup.yo`). There is no dup glue: no `___dup`, no per-type copy function. A `downcast` that copies an owning payload out of a `Dyn` calls the payload's `clone` from the `Dyn`'s `Clone` evidence, which the evaluator requires (`evaluate_downcast`). A place lent to a call takes no count: a `&` argument borrows it, and the checker keeps its owner alive for the call (E0910, E0911, E0913, E0916; an `Rc`/`Arc` payload is read-only through the handle, decision 46). No implicit copy takes a count: every store (`transfer_value_into`, `src/evaluator/utils.yo`) moves a value that needs a drop (`type_needs_drop_glue` is part of `type_requires_explicit_copy`) or rejects the copy (E0901), and copies any other value bitwise. A type that still mentions an open type variable is judged at its instantiation. A last-use move has no count traffic; plain data copies without a count; a `Box` moves and is never counted.
 
 ### Where a count is read
 
@@ -266,7 +266,7 @@ A move-only value type (a value `struct`/`enum`/`newtype` with a `Drop` impl, or
 
 ### A hand-written C declaration must be registered, or its drops vanish
 
-`generate_deferred_drop_expressions` (`src/codegen/exprs/drop-dup.yo`) silently skips a `___drop` whose target is not in `declared_c_var_names` (the guard for elided declarations). `get_variable_type_string` records every name it declares; a site that writes its own `get_type_string(t) + " " + name + ";"` must call `context.base.declared_c_var_names.insert(name)` itself. When a scheduled drop is "missing" from the C, check this set before the evaluator.
+`generate_deferred_drop_expressions` (`src/codegen/exprs/drop-dup.yo`) silently skips a `__yo_drop` whose target is not in `declared_c_var_names` (the guard for elided declarations). `get_variable_type_string` records every name it declares; a site that writes its own `get_type_string(t) + " " + name + ";"` must call `context.base.declared_c_var_names.insert(name)` itself. When a scheduled drop is "missing" from the C, check this set before the evaluator.
 
 - **Release timing** (for leak tests): statement temps are released at SCOPE end, except a temp the statement LENDS (`&temp` call arguments, a borrowed `match` scrutinee), dropped right after its statement (`_flush_stmt_lent_temp_drops`, `src/codegen/exprs/begin.yo`). The old-value save of a FIELD reassignment (`k.next = .None`) is released at the enclosing scope's end, so a `Drop` counter read later in the same scope still sees the old handle alive: clear the field inside its own function.
 - **An emitter whose expression carries an owning result temp declares that temp itself** (`attach_temp_variable_to_expr(expr, true, …)` in the evaluator) and returns its name. Calls, tuples, arrays, `dyn()`, `match`, `cond`, `downcast` and `upcast` do; a single-expression emitter uses `bind_owning_result_temp` (`exprs/other-fn-call.yo`). A binding, a by-value argument and `&` re-declare an operand that is not already its temp; a `&self` receiver and a discarded statement do not. Check a new producer by comparing `x := e`, `e.m()` (a `&self` method) and `e;` under `--sanitize address`.
@@ -306,7 +306,7 @@ A minted temp that has a `sm->var_<id>` slot has its deferred drop rendered agai
 
 ### An arm emitter must emit the rendered code of a unit arm
 
-Some generators RETURN their statement instead of emitting it (`___drop(x)` renders `__yo_decr_rc(x)`). An arm emitter that assigns value arms to the result temp and emits NOTHING for a unit arm loses the statement (it emptied `HashMap._resize`'s release loop). An unassigned unit arm's non-empty code goes out as `code;` (a bare temp name excepted): `_emit_unassigned_arm_code` in `cond.yo`, `_emit_case_body_no_break` in `match.yo`. A suspiciously empty C body (an `if` with two empty branches, a loop that only computes a pointer) is this class.
+Some generators RETURN their statement instead of emitting it (`__yo_drop(x)` of a value enum renders `__yo_venum_drop_<T>(&x)`). An arm emitter that assigns value arms to the result temp and emits NOTHING for a unit arm loses the statement (it emptied `HashMap._resize`'s release loop). An unassigned unit arm's non-empty code goes out as `code;` (a bare temp name excepted): `_emit_unassigned_arm_code` in `cond.yo`, `_emit_case_body_no_break` in `match.yo`. A suspiciously empty C body (an `if` with two empty branches, a loop that only computes a pointer) is this class.
 
 ### A function returning a reference: cond arms
 
@@ -345,7 +345,7 @@ The semantics (`return` resumes, `unwind` discards) are in AGENTS.md; the design
 
 - `exn : Exception` adds a C parameter `void (*throw)(AnyError)`; `raise_mod : Raise` with `Raise :: struct(raise : (fn(msg: String) -> i32))` adds `int32_t (*raise)(__yo_string)`. The body calls the operation through the pointer.
 - Call sites pass: in sync code, the handler address from `exn := Exception(throw: handler_fn)`; in an async SM, `sm->__capture.throw` from the Future's capture struct; transitively, the caller's own evidence parameter. This is what crosses sync/async boundaries (issues/fixed/sync-effect-inlining-inside-async-context.md); a `ctl` handler called directly is inlined at the call site (`is_control_fn`, `functions/collection.yo`).
-- There is no codegen effect pre-pass: `ExprInfo.effect_analysis` is never written in a self-emit (see the rare-field note in `src/expr-info.yo`), so effect codegen is driven by the evidence parameters collected at declaration time (`collect_evidence_from_record` / `get_evidence_parameters`, `src/codegen/functions/declarations.yo`).
+- There is no codegen effect pre-pass and no hidden evidence parameter: a handler reaches a function only through a declared parameter of an effect-record or function type, which lowers like any other parameter.
 - **Forall function-type effects** (`Raise :: ctl(generic(T), msg: String) -> T`): handlers from local `(raise : Raise) = ((msg) -> { ... })` bindings are marked effect-record members (`src/evaluator/exprs/initialization-assignment.yo`; predicate `is_effect_record_member`, `src/function-value.yo`), so their C body is emitted despite generic parameters (erased at runtime). They are included in async capture structs as `void*` and cast at each call site (`src/evaluator/values/anonymous-function.yo`). `io.await`/`io.spawn` injection writes the handler pointer for struct-record and generic function-type effects alike (`emit_effect_injection_for_await`, `src/codegen/exprs/await.yo`).
 
 ### Thread-local unwind flag
@@ -365,12 +365,12 @@ Destructors are ordinary code, and every may-unwind call in one clears the flag 
 
 ### Escape detection in sync_fut_t resume functions
 
-A `sync_fut_t` (a future with no await points) with evidence parameters checks the flag after calling its closure:
+A `sync_fut_t` (a future with no await points) whose closure takes runtime parameters (`closure_param_args`, `src/codegen/exprs/async.yo`) checks the flag after calling its closure:
 
 ```c
 void resume(void* ptr) {
   sync_fut_t* sm = (sync_fut_t*)ptr;
-  sm->result = closure(&sm->__capture, ...evidence_args...);
+  sm->result = closure(&sm->__capture, ...param_args...);
   if (__yo_effect_escaped) {
     __yo_effect_escaped = 0;
     sm->state = -2;  // Aborted
@@ -396,7 +396,7 @@ When an `io.await` sees an aborted Future (state == -2):
 ### Which effect functions get emitted
 
 - **Effect-record handlers get real bodies.** A lambda bound to `throw : ctl(generic(ResumeType), ...) -> ResumeType` would normally defer evaluation (`should_defer_body` in `src/evaluator/values/anonymous-function.yo`, `should_defer_ft`), but its address is stored as `void*` in the record's capture struct (`emit_effect_record_injection`, `src/codegen/exprs/await.yo`). `ctl_force` in `evaluate_anonymous_function_implementation` clears `should_defer_body` for every `ctl` handler so the body is evaluated at definition time and emitted. A handler body that fails to evaluate is a MISCOMPILE: it is emitted as an `abort()` stub, and the stub's `__attribute__((error(...)))` never fires through a function pointer. Every function-body trial must go through `evaluate_begin_expression` (`return` is only recognized as a BEGIN statement; issues/fixed/resumable-exception-bare-return-handler-body-aborts.md).
-- **Skips must let evidence-bearing functions through.** `should_skip_function_codegen` (`src/codegen/functions/declarations.yo`) exempts effect-record members and functions with evidence parameters (`has_evidence`) from the hard-generic skip: evidence parameters may trace back to a comptime `generic(...)` binding yet are plain C function pointers. A specialization inherits `value.type` from its generic, so it can answer `is_function_type_hard_generic == true` while being concrete at the C ABI; a skip must not drop it. In `functions/collection.yo` the `expr_contains_unknown_value` skip applies only while a parameter is still a SomeType (`_func_has_some_param`).
+- **Skips must let effect-record members through.** `should_skip_function_codegen` (`src/codegen/functions/declarations.yo`) exempts effect-record members from the hard-generic skip: their generic parameters may trace back to a comptime `generic(...)` binding yet are plain C function pointers. A specialization inherits `value.type` from its generic, so it can answer `is_function_type_hard_generic == true` while being concrete at the C ABI; a skip must not drop it. In `functions/collection.yo` the `expr_contains_unknown_value` skip applies only while a parameter is still a SomeType (`_func_has_some_param`).
 - **Probe "still generic" with `type_contains_some_type_for_codegen_param`** (`src/evaluator/trait-checking.yo`), never the strict `type_contains_some_type`: a `Function`-typed struct field (an effect-record handler) is an erased fn pointer, so its inner generic does not make the struct still-generic.
 
 ### Effect member return types and casts
@@ -421,8 +421,8 @@ Effect handler functions (struct-record and fn-type) are compiled as standalone 
 
 **`emit_io_spawn_effect_injection`** (`src/codegen/exprs/await.yo`; the `io.await` sibling is `emit_effect_injection_for_await`) resolves each handler pointer in order:
 
-- Struct-record effects (e.g. `Io`), per function field: SM capture variables (`sm->__capture.<field>`); struct value fields (the evaluator's concrete value); the caller's evidence params; locally installed handler bindings.
-- Function effects (e.g. `Raise`), generic ones included (NOT skipped; they are `void*` at runtime): the caller's evidence params; SM capture variables; the bound handler's function value; fallback `generate_expr` on the handler argument.
+- Struct-record effects (e.g. `Io`), per function field: SM capture variables (`sm->__capture.<field>`); struct value fields (the evaluator's concrete value); locally installed handler bindings.
+- Function effects (e.g. `Raise`), generic ones included (NOT skipped; they are `void*` at runtime): SM capture variables; the bound handler's function value; fallback `generate_expr` on the handler argument.
 
 **`handle.await(io)`** (`generate_join_handle_await`, `src/codegen/exprs/await.yo`) reads the handle's `__future`, casts it to an inline struct of `__YO_FUTURE_PREFIX` + `result`, and polls `while (state != -1 && state != -2) { __yo_async_poll_step(); }`. On completion it moves the result out as `Option(T).Some` and marks the future `-3` (result taken); on abort it clears `__yo_effect_escaped` and yields `.None` (`__yo_task_abort_observed`). It consumes the handle: it releases the handle's reference (`__yo_join_handle_release_raw`), and the evaluator marks the handle moved, so no scope-end `Drop` follows. For `Option(unit)` the `.Some` variant has no data field, only the tag.
 

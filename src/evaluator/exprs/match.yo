@@ -61,7 +61,7 @@ pragma(Pragma.AllowUnsafe);
 { expr_info_set_origin, OriginRootPlace } :: import("../../expr-info.yo");
 { Environment, Variable, pop_env_frame, snapshot_env, env_adopt, variable_set_is_ref, variable_set_is_imm_borrow, variable_set_is_borrow_match_binding, variable_set_reference_mut } :: import("../../env.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
-{ add_variable_to_env, get_variables_from_env, find_variable_in_env, variable_set_inout_borrow_root_id, mark_macro_pattern_binding } :: import("../../env.yo");
+{ add_variable_to_env, get_variables_from_env, find_variable_in_env, variable_set_inout_borrow_root_id, mark_macro_pattern_binding, mark_shared_reborrow_binding } :: import("../../env.yo");
 { EvalContext, ExpectedTypeCtx, fn_ctx_returns_comptime, call_is_index_place } :: import("../context.yo");
 {
   EvalValue,
@@ -94,7 +94,7 @@ pragma(Pragma.AllowUnsafe);
 { type_implements_dispose } :: import("../trait-checking.yo");
 { with_code } :: import("../../error.yo");
 { generate_new_temp_variable_name, is_temp_variable_name, canonical_module_path } :: import("../../utils.yo");
-{ generate_expr_from_code } :: import("../../parser.yo");
+{ synthesized_drop_expr } :: import("../../parser.yo");
 { is_mut_binding, for_desugar_site_of, ast_rewritten_node } :: import("../../expr.yo");
 { convert_comptime_type_to_runtime_type } :: import("../../types/env-lookup.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
@@ -158,7 +158,7 @@ _c_len_1 :: (fn(xs : &ArrayList(AnyError)) -> usize)(xs.len());
 /// A place is already owned by the enclosing scope for the whole duration of
 /// the match, so — exactly like the Atom case — it must NOT be wrapped in an
 /// implicit begin() scope: that materializes an owning temp copy (a retain
-/// before the switch and a `___drop` after it) on every single match. Matching
+/// before the switch and a `__yo_drop` after it) on every single match. Matching
 /// on a field is the hottest shape in a self-compile (`String ==` alone was
 /// 33% of all decr_rc traffic) and the pair is pure overhead there — the arms
 /// only borrow the payload.
@@ -1646,9 +1646,17 @@ evaluate_match :: (
       // is neither a reference binding to an unsized place nor a pointer into
       // the scrutinee.
       p_view := (!b_ct_known && !mut_places && is_static_view_slot(&b.ty));
+      // Through a `&` scrutinee (`ref_binds`: `match(&x, …)`, a `&T`
+      // parameter or a `&` reference binding matched bare) a `&mut` payload
+      // is reached through a shared borrow, so it binds as the `&` reborrow
+      // `&r.*`, as a `&mut` field read through a `&` path does
+      // (REFERENCES_AND_ORIGINS.md O3, "Reborrows"): a write through it, or
+      // a store of it in a `&mut` slot, would be a second exclusive loan of
+      // its referent
+      // (issues/fixed/2026-11-13-a-mut-payload-bound-through-a-shared-scrutinee-is-writable.md).
       (ref_payload : Option(bool)) = cond(
         (b_ct_known || (mut_places || p_view)) => Option(bool).None,
-        true => match(&b.ty, Rc(.Reference(_, rp_mut, _)) => Option(bool).Some(rp_mut.*), _ => Option(bool).None)
+        true => match(&b.ty, Rc(.Reference(_, rp_mut, _)) => Option(bool).Some(rp_mut.* && !ref_binds), _ => Option(bool).None)
       );
       bind_ty := match(&ref_payload, .Some(_) => t_slot_pointee(&b.ty), .None => Rc.clone(b.ty));
       _added := add_variable_to_env(
@@ -1674,6 +1682,9 @@ evaluate_match :: (
             // is E0908).
             rp_var.*.*.set_is_reassignable(rp_is_mut);
             note_ref_payload_source(rp_var.*.*.id(), &scrutinee_expr);
+            if(!rp_is_mut && match(&b.ty, Rc(.Reference(_, rs_mut, _)) => rs_mut.*, _ => false), {
+              mark_shared_reborrow_binding(rp_var.*.*.id());
+            });
           },
           .None => ()
         ),
@@ -2076,7 +2087,7 @@ evaluate_match :: (
             unbound_vars.get_cloned(ui0),
             .Some(uv) => {
               uv.*.set_is_owning_the_rc_value(true);
-              entry_drops.push(evaluate_expression_raw(generate_expr_from_code(`___drop(${uv.*.name})`, exn), &env, ctx, exn));
+              entry_drops.push(evaluate_expression_raw(synthesized_drop_expr(&uv.*.name, exn), &env, ctx, exn));
               uv.*.set_consumed_at_token(Option(Token).Some(ast_expr_token(&arm_expr)));
             },
             .None => ()

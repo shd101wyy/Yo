@@ -1,0 +1,22 @@
+// expect: accept
+// Positive twin of match-shared-scrutinee-mut-payload-write: `poke` borrows `e` exclusively, so the arm's
+// place binding of the `&mut` payload writes through it.
+{ println } :: import("std/fmt");
+X :: struct(n : i32);
+E :: enum(V(r : &mut X), Z);
+poke :: (fn(e : &mut E) -> unit)(
+  match(
+    e,
+    .V(r) => {
+      r.*.*.n = i32(5);
+    },
+    .Z => ()
+  )
+);
+main :: (fn() -> unit)({
+  mut(x) := X(n : i32(1));
+  mut(e) := E.V(r : &mut x);
+  poke(&mut e);
+  println(`OUT: ${match(e, .V(r) => r.n, .Z => i32(0)).to_string()}`);
+});
+export(main);

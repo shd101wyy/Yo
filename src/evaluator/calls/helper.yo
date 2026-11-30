@@ -9,9 +9,7 @@
 //!
 //! Also in this file:
 //!   * `extract_function_value` — extract FuncVal from EvalValue
-//!   * `_module_type_contains_ctl_field` — control-fn detection via the
-//!     global registry (FuncVal carries no control flag)
-//!   * `generate_deferred_drop_expressions` — generates ___drop calls for RC vars
+//!   * `generate_deferred_drop_expressions` — generates __yo_drop calls for RC vars
 //!   * `validate_function_return_type` — checks return type SomeTs are resolvable
 //!
 //! Note: the full `get_variables_needing_drop` lives at
@@ -242,7 +240,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../types/function.yo");
 { evaluate_begin_expression } :: import("../exprs/begin.yo");
 { D3PendingInout, d3_record_inout_place, d3_check_pending, d3_check_pending_unresolved_callee, require_no_inout_write_through_borrow } :: import("../exprs/assignment.yo");
-{ generate_expr_from_code } :: import("../../parser.yo");
+{ synthesized_drop_expr } :: import("../../parser.yo");
 { format_error_message, format_error_message_with_help, with_code, YoError, note_diagnostic_of_token } :: import("../../error.yo");
 { is_std_module_path, is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
 { E_ARGUMENT_LABEL_MISMATCH, E_CLOSURE_TRAIT_TOO_WEAK, E_BORROW_MARKER_MISMATCH, E_INCOMPATIBLE_TYPES, Diagnostic } :: import("../../diagnostics.yo");
@@ -298,88 +296,13 @@ extract_function_value :: (fn(value : &Option(EvalValue)) -> Option(EvalValue))(
     )
   )
 );
-// ---------------------------------------------------------------------------
-// _module_type_contains_ctl_field
-// ---------------------------------------------------------------------------
-/// Return true if any field of `module_type` is a "control function"
-/// (one that uses `unwind` to control the continuation).
-///
-/// Uses the global control-function registry since FuncVal carries no
-/// control-function flag.
-_module_type_contains_ctl_field :: (
-  fn(
-    module_type : &TypeValue,
-    module_val : &Option(EvalValue)
-  ) -> bool
-)(
-  match(
-    module_type,
-    Rc(.Struct({ field_labels : field_labels, field_types : field_types, is_source_namespace : m_sns })) => cond(
-      !m_sns.* => false,
-      true => {
-        n := field_types.len();
-        (fi : usize) = usize(0);
-        (found : bool) = false;
-        while((fi < n) && !found, {
-          field_ty := match(field_types.get(fi), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-          (field_val_opt : Option(EvalValue)) = match(
-            module_val,
-            .None => Option(EvalValue).None,
-            .Some(mv) => match(
-              mv,
-              Rc(.StructVal(_, _, vals)) => match(
-                vals.get(fi),
-                .Some(v) => Option(EvalValue).Some(v),
-                .None => Option(EvalValue).None
-              ),
-              _ => Option(EvalValue).None
-            )
-          );
-          // Check if field is a Func type and value is a control function
-          is_func_field := match(&field_ty, Rc(.Func({ result : _ })) => true, _ => false);
-          if(is_func_field, {
-            match(
-              field_val_opt.clone(),
-              .Some(Rc(.FuncVal(__fvd1, _))) => {
-                if(is_control_fn(__fvd1.*.func_id.clone()), {
-                  found = true;
-                });
-              },
-              .Some(_) => (),
-              .None => ()
-            );
-          });
-          // Recurse into nested module fields
-          is_module_field := match(&field_ty, Rc(.Struct({ is_source_namespace : f_sns })) => f_sns.*, _ => false);
-          if(is_module_field && !found, {
-            (inner_module_val_opt : Option(EvalValue)) = match(
-              field_val_opt,
-              .None => Option(EvalValue).None,
-              .Some(fv) => match(
-                Rc.clone(fv),
-                Rc(.StructVal(_, _, _)) => Option(EvalValue).Some(Rc.clone(fv)),
-                _ => Option(EvalValue).None
-              )
-            );
-            if(recur(&field_ty, &inner_module_val_opt), {
-              found = true;
-            });
-          });
-          fi = (fi + usize(1));
-        });
-        found
-      }
-    ),
-    _ => false
-  )
-);
 // `get_variables_needing_drop` lives at
 // `src/env.yo:get_variables_needing_drop` (moved there when the
 // env.yo ↔ types/utils.yo import cycle was broken).
 // ---------------------------------------------------------------------------
 // generate_deferred_drop_expressions
 // ---------------------------------------------------------------------------
-/// Generate `___drop(varName)` expressions for variables that need RC cleanup.
+/// Generate `__yo_drop(varName)` expressions for variables that need RC cleanup.
 ///
 /// Returns `None` (no variables qualify with the current stub for
 /// `type_contains_rc_type`).
@@ -403,9 +326,7 @@ generate_deferred_drop_expressions :: (
     match(
       variables_to_drop.get_cloned(i),
       .Some(variable) => {
-        // Build the drop expression: ___drop(varName)
-        drop_code := `___drop(${variable.*.name})`;
-        drop_expr := generate_expr_from_code(drop_code.clone(), exn);
+        drop_expr := synthesized_drop_expr(&variable.*.name, exn);
         evaluated := evaluate_expression_raw(&drop_expr, &cur_env, ctx, exn);
         // Phase 3: env update from ExprInfo is skipped; cur_env stays unchanged.
         evaluated;
@@ -9715,7 +9636,7 @@ try_to_call_function_with_arguments :: (
                 // Self` under the ENCLOSING impl's Self and adopted it
                 // (SomeT-free) as the call result — `children.add(usize(i))`
                 // typed as the outer Drop receiver, so the following `.*`
-                // deref had no pointer and ___drop failed def-eval
+                // deref had no pointer and __yo_drop failed def-eval
                 // (std/imm/map.yo; issues/fixed/yo-self-rre-adopts-enclosing-impl-self.md).
                 rte9_prev_self := ctx.self_type.clone();
                 {

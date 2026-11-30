@@ -58,7 +58,6 @@ pragma(Pragma.AllowUnsafe);
 { Token } :: import("./token.yo");
 { record_owned_expr_id } :: import("./evaluator/values/type-trait-methods.yo");
 { AwaitAnalysisResult } :: import("./evaluator/async/await-analysis-types.yo");
-{ EffectAnalysisResult } :: import("./evaluator/effects/effect-analysis-types.yo");
 { debug_knob } :: import("./utils.yo");
 { Diagnostic } :: import("./diagnostics.yo");
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
@@ -376,17 +375,17 @@ derive(RuntimeDestructuring, Clone);
 ///
 /// WHY: an `ExprInfo` reserves inline space for EVERY optional field whether or
 /// not it is set, and a self-emit keeps millions of them alive (3.35 M measured).
-/// These twelve fields cost 168 of `sizeof(ExprInfo)`'s original
-/// 624 bytes while being set on almost nothing — five of them
-/// (`closure_function_value`, `consumed_variable_drop_expressions`,
-/// `effect_analysis`, `await_analysis`, `async_stack_size`) are never written at
-/// all in a self-emit — `async_stack_size` is dead outright.
+/// The twelve fields first hoisted here cost 168 of `sizeof(ExprInfo)`'s
+/// original 624 bytes while being set on almost nothing — four of the eleven
+/// left (`closure_function_value`, `consumed_variable_drop_expressions`,
+/// `await_analysis`, `async_stack_size`) are never written at all in a
+/// self-emit — `async_stack_size` is dead outright.
 ///
 /// A GROUP ONLY PAYS IF IT IS ALMOST NEVER ALLOCATED — the header alone is 56 B.
 /// Measured setter calls per self-emit for the members are: converted_runtime_type
 /// 222,334 · case_executed 39,443 · runtime_destructurings 3,074 ·
 /// dyn_call_trait_values 1,066 · async_state_machine_struct_name 28 ·
-/// primitive_pattern_values 4 · is_primitive_match 2 · the other five 0.
+/// primitive_pattern_values 4 · is_primitive_match 2 · the other four 0.
 /// `origin_type` (3,073,159 calls) was in here first and made 52% of all
 /// ExprInfos allocate a group — 446 MB — which cancelled the saving; it is inline
 /// now. Before adding a field here, profile its setter
@@ -460,8 +459,6 @@ ExprInfoRare :: (
     async_state_machine_struct_name : Option(String),
     /// Await-analysis result for async block expressions.
     await_analysis : Option(AwaitAnalysisResult),
-    /// Effect-analysis result for effectful function calls.
-    effect_analysis : Option(EffectAnalysisResult),
     /// FunctionValue implementing the closure body.
     closure_function_value : Option(EvalValue),
     doc_comment : Option(String),
@@ -512,7 +509,7 @@ ExprInfoData :: struct(
   runtime_arg_exprs_in_order : Option(ArrayList(AstExpr)),
   /// Control-flow flags (return, unwind, break, continue).
   control_flow : Option(ControlFlowFlags),
-  /// `___drop` call expressions for variables needing cleanup at scope exit.
+  /// `__yo_drop` call expressions for variables needing cleanup at scope exit.
   deferred_drop_expressions : Option(ArrayList(AstExpr)),
   /// Root object type in a property-access chain (used for mutability analysis).
   // INLINE ON PURPOSE, and it must stay that way: a measured self-emit calls
@@ -1025,7 +1022,6 @@ _fresh_expr_info_rare :: (fn() -> ExprInfoRare)(
     async_stack_size : Option(AstExpr).None,
     async_state_machine_struct_name : Option(String).None,
     await_analysis : Option(AwaitAnalysisResult).None,
-    effect_analysis : Option(EffectAnalysisResult).None,
     closure_function_value : Option(EvalValue).None,
     doc_comment : Option(String).None,
     capture_type : Option(TypeValue).None,
@@ -1229,23 +1225,6 @@ expr_info_set_await_analysis :: (
 )({
   mut(r) := _expr_info_rare_take(info);
   r.await_analysis = v.clone();
-  _expr_info_rare_put(info, r);
-});
-_vh_expr_info_effect_analysis :: (fn(d : &ExprInfoData) -> Option(EffectAnalysisResult))(
-  match(
-    &d.rare,
-    .Some(r) => r.*.*.effect_analysis.clone(),
-    .None => Option(EffectAnalysisResult).None
-  )
-);
-expr_info_effect_analysis :: (fn(info : &ExprInfo) -> Option(EffectAnalysisResult))(
-  info.*.*.with(_vh_expr_info_effect_analysis)
-);
-expr_info_set_effect_analysis :: (
-  fn(info : &ExprInfo, v : &Option(EffectAnalysisResult)) -> unit
-)({
-  mut(r) := _expr_info_rare_take(info);
-  r.effect_analysis = v.clone();
   _expr_info_rare_put(info, r);
 });
 _vh_expr_info_closure_function_value :: (fn(d : &ExprInfoData) -> Option(EvalValue))(
@@ -1488,7 +1467,7 @@ _scope_log :: (fn(id : ExprId, info : &ExprInfo) -> unit)(
     });
   })
 );
-/// The target atom of a deferred drop: `___drop(x)`
+/// The target atom of a deferred drop: `__yo_drop(x)`
 /// (first argument) or `(x.___drop)()` (the receiver).
 _drop_target_atom_of :: (fn(d : &AstExpr) -> Option(AstExpr))(
   match(
@@ -2095,7 +2074,7 @@ lookup_io_builtin_call :: (fn(call_id : ExprId) -> Option(String))(
 // method FuncVal, keyed by the CALL expr id, so codegen can emit
 // `<specialized_c_name>(args)`.
 // (`g_method_callee_values` is declared above the scope-release block, which reads it.)
-/// Assignment statement `=` node id → the `___drop(old-value temp)` to emit
+/// Assignment statement `=` node id → the `__yo_drop(old-value temp)` to emit
 /// right after its store: the statement's value (the old value) is unused and
 /// explicit-copy, so it is dropped at the assignment, as Rust drops it
 /// (`record_immediate_old_value_drop`, evaluator/exprs/begin.yo).
@@ -2109,7 +2088,7 @@ record_immediate_old_value_drop :: (fn(assign_id : ExprId, drop_expr : &AstExpr)
 lookup_immediate_old_value_drop :: (fn(assign_id : ExprId) -> Option(AstExpr))(
   g_immediate_old_value_drops.with(m => m.get_cloned(&assign_id))
 );
-/// Operand node id of `&&` / `||` → the `___drop(name)`s of the values that
+/// Operand node id of `&&` / `||` → the `__yo_drop(name)`s of the values that
 /// operand moves, which codegen emits on the path that SKIPS the operand
 /// (`drop_moves_of_skippable_operand`, evaluator/utils.yo;
 /// `_close_short_circuit_if`, codegen/exprs/and-or.yo). A side table rather
@@ -3284,7 +3263,6 @@ export(
   expr_info_set_async_state_machine_struct_name
 );
 export(expr_info_await_analysis, expr_info_set_await_analysis);
-export(expr_info_effect_analysis, expr_info_set_effect_analysis);
 export(expr_info_closure_function_value, expr_info_set_closure_function_value);
 export(ExprInfoTable, expr_info_table_new, expr_info_table_set, expr_info_table_get, codegen_read_log_set, codegen_read_keys, expr_info_table_retain_keys);
 export(record_method_callee_type, lookup_method_callee_type, record_generic_callee_type, lookup_generic_callee_type);
@@ -3399,7 +3377,7 @@ mark_reference_self_place :: (fn(id : usize) -> unit)({
   _m := g_reference_self_place_ids.with_mut(s => s.insert(id));
 });
 is_reference_self_place :: (fn(id : usize) -> bool)((g_reference_self_place_ids.with(_vh_usize_set_len) > usize(0)) && g_reference_self_place_ids.with(s => s.contains(&id)));
-/// The `___drop(name)` nodes the function-body drop pass schedules for an
+/// The `__yo_drop(name)` nodes the function-body drop pass schedules for an
 /// `FnOnce` closure's capture frame (decision 37): codegen skips every other
 /// drop of a capture name inside a closure body, because the closure owns its
 /// captures, but these the body owns.
@@ -3408,7 +3386,7 @@ mark_fnonce_capture_drop :: (fn(id : usize) -> unit)({
   _m := g_fnonce_capture_drop_ids.with_mut(s => s.insert(id));
 });
 is_fnonce_capture_drop :: (fn(id : usize) -> bool)(g_fnonce_capture_drop_ids.with(s => s.contains(&id)));
-/// The `___drop(<callee>)` nodes released right after an `FnOnce(...)` call
+/// The `__yo_drop(<callee>)` nodes released right after an `FnOnce(...)` call
 /// whose callee does not own its captures (an `Fn` closure in an `FnOnce`
 /// slot; `_record_fnonce_callee_release`, calls/function.yo). They are neither
 /// a parameter's scope-end drop nor a capture's: emitted at the post-call
