@@ -161,8 +161,7 @@ guards it; `plans/archive/FMT_PAREN_ELISION.md`). Write the bare forms directly.
   dispatch except `assert`/`exists`/`_`, plus `if` `for` `return` `break` `continue` `clone` `as`;
   `tests/internal/reserved-names.test.yo` fails when a dispatch arm is missing), the builtin type names
   identifier resolution answers first (`builtin_type_keyword` minus `is_env_first_c_type_name`,
-  `src/types/creators.yo`), `mut`, and `logic`/`lemma` (`is_reserved_ahead_name`, reserved ahead of
-  SPEC_AND_PROOF PR 2). The C interop type names (`int`, `short`, `char`, …) stay bindable: a local shadows
+  `src/types/creators.yo`) and `mut`. The C interop type names (`int`, `short`, `char`, …) stay bindable: a local shadows
   the type. The repair renames the binder and every use its syntactic scope gives it (`scoped_atoms_of`,
   `src/expr.yo`) to `name_`, one `Repair` with `also_at` spans; there is none when a use heads a call, is a
   brace pun, the binder is an exported top-level name or a type name, or `name_` is taken.

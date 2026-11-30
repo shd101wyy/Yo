@@ -3,7 +3,7 @@
 //! Part of Phase 0 of plans/backlog/FORMAL_VERIFICATION.md. Implemented here:
 //! the expression-position
 //! handlers for `requires` / `ensures` / `invariant` / `ghost` (no-op markers
-//! that evaluate their args and return `unit`) and `ghost_fn` / `old`
+//! that evaluate their args and return `unit`) and `logic` / `lemma` / `old`
 //! (transparent pass-throughs).
 //!
 //! Also here: `wrap_function_body_with_contracts` — the signature→assert
@@ -31,6 +31,8 @@
   BF_ASSUMED,
   BF_LAW,
   BF_GHOST,
+  BF_LOGIC,
+  BF_LEMMA,
   BF_GHOST_FN,
   BF_OLD,
   BF_FORALL,
@@ -67,13 +69,13 @@
 { ExprInfo, ExprInfoTable, new_expr_info, expr_info_table_get, expr_info_table_set }
 :: import("../../expr-info.yo");
 { snapshot_env, Environment, add_variable_to_env, variable_set_is_ref, variable_set_is_imm_borrow } :: import("../../env.yo");
-{ EvalContext, SpecContext, in_ghost_context, note_unlabeled_ensures_atom, is_module_ghost_fn_def } :: import("../context.yo");
+{ EvalContext, SpecContext, in_ghost_context, note_unlabeled_ensures_atom, is_module_erased_fn_def } :: import("../context.yo");
 { EvalValue, EvalValueNode, create_unknown_val } :: import("../../value.yo");
 { TypeValue, TypeValueNode, t_refine_inner, slot_pointee_at, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref } :: import("../../types/definitions.yo");
 { get_func_type } :: import("../../function-value.yo");
 { t_type, t_unit, t_bool, t_i64, t_u8 } :: import("../../types/creators.yo");
 { Token, TokenKind, TokenData } :: import("../../token.yo");
-{ file_has_pragma } :: import("../memory-safety.yo");
+{ file_has_pragma, is_std_module_path } :: import("../memory-safety.yo");
 { hook_register_refine_annotation } :: import("../values/type-trait-methods.yo");
 { ArrayList } :: import("std/collections/array-list");
 // V6 task 1: the trait-method contract tables (inheritance + variance).
@@ -91,8 +93,8 @@
 } :: import("../values/type-trait-methods.yo");
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
-{ format_error_message, format_eval_failure, with_code } :: import("../../error.yo");
-{ E_SPEC_CONTEXT_CALL, E_GHOST_STATEMENT_FORM, E_GHOST_FN_FORM, E_ENSURES_ON_UNWINDING_INSTALLER } :: import("../../diagnostics.yo");
+{ format_error_message, format_error_message_with_repair, format_eval_failure, with_code } :: import("../../error.yo");
+{ E_SPEC_CONTEXT_CALL, E_GHOST_STATEMENT_FORM, E_LOGIC_LEMMA_FORM, E_ENSURES_ON_UNWINDING_INSTALLER, E_GHOST_FN_OUTSIDE_STD } :: import("../../diagnostics.yo");
 { display_module_path, canonical_module_path, debug_knob } :: import("../../utils.yo");
 { Exception } :: import("std/error");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
@@ -180,24 +182,24 @@ _evaluate_contract_marker :: (
 /// (evaluate_ghost and friends) read `_is_verify_target`, and importers
 /// can force those lazily before line 900 evaluates.
 (g_verify_target_paths : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
-/// The `ghost_fn`s that are lemmas (SPEC_AND_PROOF.md §8, PR 1a): written by
-/// `evaluate_ghost_fn` from `_ghost_fn_literal_is_lemma`, read by
-/// `ghost_fn_is_lemma`, which both the evaluator's call rules and the
+/// The lemmas, by func_id (SPEC_AND_PROOF.md §3.2): written by `evaluate_lemma`,
+/// read by `is_lemma_fn`, which both the evaluator's call rules and the
 /// verifier's walk ask. Declared EARLY: `evaluate_ghost` reads it, and a
 /// runtime global must be bound before the first definition that reaches it.
-(g_ghost_fn_lemma_ids : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
-/// The bodies of the `ghost_fn` literals being defined right now, by the body's
-/// node id. A recursive `ghost_fn` calls itself while its own body is
-/// evaluated, before `evaluate_ghost_fn` registers its func_id, so the call
-/// rules recognize that callee by the body its FuncVal carries.
-(g_ghost_fn_bodies_in_definition : RefCell(HashSet(ExprId))) = RefCell(HashSet(ExprId)).new(HashSet(ExprId).new());
+(g_lemma_ids : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+/// The bodies of the `logic` and `lemma` literals being defined right now, by
+/// the body's node id, each with whether it is a lemma. A recursive one calls
+/// itself while its own body is evaluated, before its func_id is registered,
+/// so the call rules recognize that callee by the body its FuncVal carries,
+/// and the verify task registered for the literal takes its report id here.
+(g_erased_fn_bodies_in_definition : RefCell(HashMap(ExprId, bool))) = RefCell(HashMap(ExprId, bool)).new(HashMap(ExprId, bool).new());
 /// The call nodes inside the `requires`/`ensures` predicates that
 /// `wrap_function_body_with_contracts` splices into a body as run-time asserts.
 /// The splice is evaluated as executable code, but each predicate is still a
 /// specification (SPEC_AND_PROOF.md §4.1), so `check_spec_context_call` holds
 /// these calls to the specification rules in every mode.
 (g_spliced_clause_call_ids : RefCell(HashSet(ExprId))) = RefCell(HashSet(ExprId)).new(HashSet(ExprId).new());
-/// `specialized_base_of`'s table (declared here, early: the ghost-fn call rules
+/// `specialized_base_of`'s table (declared here, early: the erased-fn call rules
 /// above its accessors reach it).
 (g_specialized_base : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
 /// Declared HERE, above `set_verify_target_paths`, which resets it (a runtime
@@ -333,7 +335,7 @@ BF_SET_CONTAINS :: "set_contains";
 /// `is_ghost_binding_name`) was removed by the FV audit when it turned
 /// the gate into a cross-module false rejection.
 /// `ghost(...)` — V5 task 3 slice 2: `ghost(name := e)` BINDS the name
-/// for spec use ONLY (contract clauses, ghost code, ghost_fn bodies, and —
+/// for spec use ONLY (contract clauses, ghost code, `logic` and `lemma` bodies, and —
 /// in VERIFICATION targets — assert predicates) in EVERY mode: the binding
 /// never reaches codegen, and ordinary code reading it gets the escape
 /// error (identifer-and-operator.yo's ghost-name check). Without this, a
@@ -465,7 +467,7 @@ _evaluate_ghost_proof_step :: (fn(expr : &AstExpr, env : &Environment, ctx : &mu
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&f.*)),
       .Some(fi) => match(
         fi.value(),
-        .Some(Rc(.FuncVal(gfvd, _))) => ghost_fn_is_lemma(gfvd.*.func_id.clone()),
+        .Some(Rc(.FuncVal(gfvd, _))) => is_lemma_fn(gfvd.*.func_id.clone()),
         .Some(_) => false,
         .None => false
       ),
@@ -501,7 +503,7 @@ _throw_ghost_statement_form :: (fn(at : &AstExpr, exn : Exception) -> unit)({
     )
   );
 });
-/// Shared transparent pass-through for `ghost_fn(inner)` / `old(inner)`:
+/// Shared transparent pass-through for `logic(inner)` / `lemma(inner)` / `old(inner)`:
 /// evaluate the single inner argument and propagate its ExprInfo to the outer
 /// call.
 _evaluate_transparent_unary :: (
@@ -538,21 +540,21 @@ _evaluate_transparent_unary :: (
   );
   Rc.clone(expr.*)
 });
-/// V5 task 3: the ghost-fn registry. `ghost_fn(...)` registers the wrapped
-/// function's func_id here; function.yo's call arm rejects calls to these
-/// from non-ghost context (a ghost_fn has no runtime semantics).
-(g_ghost_fn_ids : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
-register_ghost_fn :: (fn(func_id : &String) -> unit)({
+/// The erased-function registry: `logic(...)` and `lemma(...)` register the
+/// wrapped function's func_id here, and the call rules (`check_spec_context_call`)
+/// reject a call to one from executable code: neither ever runs.
+(g_erased_fn_ids : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+register_erased_fn :: (fn(func_id : &String) -> unit)({
   func_id_owned := func_id.clone();
-  g_ghost_fn_ids.with_mut({ func_id_owned }(s) => s.insert(func_id_owned.clone()));
+  g_erased_fn_ids.with_mut({ func_id_owned }(s) => s.insert(func_id_owned.clone()));
   ()
 });
-is_ghost_fn :: (fn(func_id : &String) -> bool)(
-  g_ghost_fn_ids.with({ func_id : &func_id.* }(s) => s.contains(func_id))
+/// Whether `func_id` is a `logic` function or a `lemma`.
+is_erased_fn :: (fn(func_id : &String) -> bool)(
+  g_erased_fn_ids.with({ func_id : &func_id.* }(s) => s.contains(func_id))
 );
-/// Whether `func_id` (or the generic it specializes) is a lemma: a `ghost_fn`
-/// that returns `unit` and carries an `ensures`.
-ghost_fn_is_lemma :: (fn(func_id : &String) -> bool)(
+/// Whether `func_id` (or the generic it specializes) is a `lemma`.
+is_lemma_fn :: (fn(func_id : &String) -> bool)(
   cond(
     _is_lemma_id(func_id) => true,
     true => match(
@@ -563,23 +565,68 @@ ghost_fn_is_lemma :: (fn(func_id : &String) -> bool)(
   )
 );
 _is_lemma_id :: (fn(func_id : &String) -> bool)(
-  g_ghost_fn_lemma_ids.with({ func_id : &func_id.* }(s) => s.contains(func_id))
+  g_lemma_ids.with({ func_id : &func_id.* }(s) => s.contains(func_id))
 );
-/// Whether `func_id` (or the generic it specializes) is a `ghost_fn`.
-_is_ghost_fn_or_base :: (fn(func_id : &String) -> bool)(
+/// Whether `func_id` (or the generic it specializes) is a `logic` function or
+/// a `lemma`.
+_is_erased_fn_or_base :: (fn(func_id : &String) -> bool)(
   cond(
-    is_ghost_fn(func_id) => true,
+    is_erased_fn(func_id) => true,
     true => match(
       specialized_base_of(func_id.clone()),
-      .Some(b) => is_ghost_fn(&b),
+      .Some(b) => is_erased_fn(&b),
       .None => false
     )
   )
 );
-/// The shape that tells a lemma from a logic function today: the literal
-/// `(fn(..., ensures(...), ...) -> unit)(body)`. `.None` when the argument is
-/// not a function literal written out in place.
-_ghost_fn_literal_is_lemma :: (fn(literal : &AstExpr) -> Option(bool))({
+/// The head of the report id of the function literal whose body is `body_id`
+/// (SPEC_AND_PROOF.md §4.3): `lemma` or `logic` while that literal is the
+/// argument of a `lemma(...)` or a `logic(...)` being defined, `fn` otherwise.
+erased_fn_report_head :: (fn(body_id : ExprId) -> String)(
+  match(
+    g_erased_fn_bodies_in_definition.with({ body_id }(m) => m.get(&body_id)),
+    .Some(is_lemma) => cond(is_lemma => String.from(BF_LEMMA), true => String.from(BF_LOGIC)),
+    .None => String.from("fn")
+  )
+);
+/// The shape of a `ghost_fn` literal, which names the form it is written as
+/// (E0933's repair): `(fn(..., ensures(...), ...) -> unit)(body)` is a lemma,
+/// any other literal a logic function. `.None` when the argument is not a
+/// function literal written out in place.
+_ghost_fn_shape_is_lemma :: (fn(literal : &AstExpr) -> Option(bool))({
+  match(
+    _literal_fn_type(literal),
+    .Some(ft) => {
+      ft_args := match(
+        &ft,
+        Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(),
+        Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+      );
+      fn_head := match(ft_args.get_cloned(usize(0)), .Some(x_) => x_, .None => make_err_expr());
+      result := match(ft_args.get_cloned(usize(1)), .Some(x_) => x_, .None => make_err_expr());
+      returns_unit := (ast_expr_is_atom(&result) && (ast_expr_text(&result).* == "unit"));
+      params := match(
+        &fn_head,
+        Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(),
+        Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+      );
+      (has_ensures : bool) = false;
+      (pi : usize) = usize(0);
+      while(pi < params.len(), {
+        param := match(params.get_cloned(pi), .Some(x_) => x_, .None => make_err_expr());
+        if(ast_expr_is_fn_call_of(&param, BF_ENSURES, Option(usize).None), {
+          has_ensures = true;
+        });
+        pi = (pi + usize(1));
+      });
+      Option(bool).Some(returns_unit && has_ensures)
+    },
+    .None => Option(bool).None
+  )
+});
+/// The function type of a literal written out in place, `(fn(...) -> R)(body)`;
+/// `.None` for anything else.
+_literal_fn_type :: (fn(literal : &AstExpr) -> Option(AstExpr))({
   fn_type := match(
     literal,
     Rc(.FnCall(_, f, _, _, _)) => Option(AstExpr).Some(Rc.clone(f.*)),
@@ -592,11 +639,11 @@ _ghost_fn_literal_is_lemma :: (fn(literal : &AstExpr) -> Option(bool))({
     Rc(.Atom(_, _)) => usize(0)
   );
   if(arg_count != usize(1), {
-    return(Option(bool).None);
+    return(Option(AstExpr).None);
   });
   ft := match(fn_type, .Some(x_) => x_, .None => make_err_expr());
   if(!ast_expr_is_fn_call_of(&ft, "->", Option(usize).Some(usize(2))), {
-    return(Option(bool).None);
+    return(Option(AstExpr).None);
   });
   ft_args := match(
     &ft,
@@ -605,28 +652,12 @@ _ghost_fn_literal_is_lemma :: (fn(literal : &AstExpr) -> Option(bool))({
   );
   fn_head := match(ft_args.get_cloned(usize(0)), .Some(x_) => x_, .None => make_err_expr());
   if(!ast_expr_is_fn_call_of(&fn_head, BK_FN, Option(usize).None), {
-    return(Option(bool).None);
+    return(Option(AstExpr).None);
   });
-  result := match(ft_args.get_cloned(usize(1)), .Some(x_) => x_, .None => make_err_expr());
-  returns_unit := (ast_expr_is_atom(&result) && (ast_expr_text(&result).* == "unit"));
-  params := match(
-    &fn_head,
-    Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(),
-    Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
-  );
-  (has_ensures : bool) = false;
-  (pi : usize) = usize(0);
-  while(pi < params.len(), {
-    param := match(params.get_cloned(pi), .Some(x_) => x_, .None => make_err_expr());
-    if(ast_expr_is_fn_call_of(&param, BF_ENSURES, Option(usize).None), {
-      has_ensures = true;
-    });
-    pi = (pi + usize(1));
-  });
-  Option(bool).Some(returns_unit && has_ensures)
+  Option(AstExpr).Some(ft)
 });
-_throw_ghost_fn_form :: (fn(at : &AstExpr, message : String, exn : Exception) -> unit)({
-  exn.throw(dyn(Box.new(with_code(format_error_message(ast_expr_token(at), &message), E_GHOST_FN_FORM))));
+_throw_erased_fn_form :: (fn(at : &AstExpr, message : String, exn : Exception) -> unit)({
+  exn.throw(dyn(Box.new(with_code(format_error_message(ast_expr_token(at), &message), E_LOGIC_LEMMA_FORM))));
 });
 /// The first call in `e` (callee included, nested arguments included) whose
 /// head is one of `names`.
@@ -671,7 +702,7 @@ _proof_forbidden_calls :: (fn() -> ArrayList(String))({
   out.push(String.from(BK_RETURN));
   out
 });
-/// What a logic function's body may not hold: it is one expression with a
+/// What a `logic` function's body may not hold: it is one expression with a
 /// value on every path (SPEC_AND_PROOF.md §4.3).
 _spec_forbidden_calls :: (fn() -> ArrayList(String))({
   out := _proof_forbidden_calls();
@@ -692,7 +723,7 @@ check_proof_block_form :: (fn(body : &AstExpr, exn : Exception) -> unit)({
   match(
     _first_call_named(body, &forbidden),
     .Some(hit) => {
-      _throw_ghost_fn_form(
+      _throw_erased_fn_form(
         &hit,
         `a proof ends normally on every path, so '${_callee_text(&hit)}(...)' is not allowed in it; for a case that cannot happen, write 'assert(false)'`,
         exn
@@ -701,15 +732,16 @@ check_proof_block_form :: (fn(body : &AstExpr, exn : Exception) -> unit)({
     .None => ()
   );
 });
-/// The form rules of a `ghost_fn` (SPEC_AND_PROOF.md §4.3), by today's
-/// shape. A logic function is total: no `requires` (its termination and its
+/// The form rules of a `logic` function and a `lemma` (SPEC_AND_PROOF.md
+/// §4.3). A `logic` function is total: no `requires` (its termination and its
 /// definitional axiom may not lean on a precondition nobody checks,
 /// issues/fixed/2026-11-27-a-recursive-ghost-fn-axiom-is-inconsistent.md), no
-/// `ensures`, no `assumed()`, and a body with a value on every path
+/// `ensures`, no `assumed()`, a value (not `unit`), and a body with a value on
+/// every path
 /// (issues/fixed/2026-11-27-a-spec-ghost-fn-with-a-panic-arm-proves-anything.md).
-/// A lemma's body ends normally; an axiom (an `assumed()` lemma) has the body
-/// `()`.
-_check_ghost_fn_form :: (fn(literal : &AstExpr, is_lemma : bool, exn : Exception) -> unit)({
+/// A `lemma` returns `unit`, claims an `ensures`, and its body ends normally;
+/// an axiom (an `assumed()` lemma) has the body `()`.
+_check_erased_fn_form :: (fn(literal : &AstExpr, is_lemma : bool, exn : Exception) -> unit)({
   ft := match(
     literal,
     Rc(.FnCall(_, f, _, _, _)) => Rc.clone(f.*),
@@ -727,6 +759,7 @@ _check_ghost_fn_form :: (fn(literal : &AstExpr, is_lemma : bool, exn : Exception
   );
   fn_head := match(ft_args.get_cloned(usize(0)), .Some(x_) => x_, .None => make_err_expr());
   result := match(ft_args.get_cloned(usize(1)), .Some(x_) => x_, .None => make_err_expr());
+  returns_unit := (ast_expr_is_atom(&result) && (ast_expr_text(&result).* == "unit"));
   params := match(
     &fn_head,
     Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(),
@@ -750,6 +783,20 @@ _check_ghost_fn_form :: (fn(literal : &AstExpr, is_lemma : bool, exn : Exception
     pi = (pi + usize(1));
   });
   if(is_lemma, {
+    if(!returns_unit, {
+      _throw_erased_fn_form(
+        &result,
+        String.from("a lemma returns 'unit': what it proves is its 'ensures'. A function whose value a specification reads is a 'logic' function"),
+        exn
+      );
+    });
+    if(ensures_at.is_none(), {
+      _throw_erased_fn_form(
+        literal,
+        String.from("a lemma must claim something: add an 'ensures(...)'"),
+        exn
+      );
+    });
     match(
       &assumed_at,
       .Some(aa) => {
@@ -759,7 +806,7 @@ _check_ghost_fn_form :: (fn(literal : &AstExpr, is_lemma : bool, exn : Exception
           Rc(.FnCall(_, bf, Rc(ba), _, _)) => ((ast_expr_text(&bf.*).* == BK_TUPLE) && (ba.len() == usize(0)))
         );
         if(!body_is_unit, {
-          _throw_ghost_fn_form(aa, String.from("an axiom has no proof: an 'assumed()' lemma's body is '()'"), exn);
+          _throw_erased_fn_form(aa, String.from("an axiom has no proof: an 'assumed()' lemma's body is '()'"), exn);
         });
       },
       .None => ()
@@ -767,19 +814,19 @@ _check_ghost_fn_form :: (fn(literal : &AstExpr, is_lemma : bool, exn : Exception
     check_proof_block_form(&body, exn);
     return(());
   });
-  if(ast_expr_is_atom(&result) && (ast_expr_text(&result).* == "unit"), {
-    _throw_ghost_fn_form(
+  if(returns_unit, {
+    _throw_erased_fn_form(
       literal,
-      String.from("a ghost_fn that returns 'unit' is a lemma, and a lemma must claim something: add an 'ensures(...)'; a logic function returns a value"),
+      String.from("a 'logic' function has a value, and this one returns 'unit'; a claim is a 'lemma', which returns 'unit' and carries an 'ensures(...)'"),
       exn
     );
   });
   match(
     &requires_at,
     .Some(ra) => {
-      _throw_ghost_fn_form(
+      _throw_erased_fn_form(
         ra,
-        String.from("a logic function (a ghost_fn that returns a value) is total and has no precondition: guard its body with 'cond(...)', or state the condition where it is used"),
+        String.from("a 'logic' function is total and has no precondition: guard its body with 'cond(...)', or state the condition where it is used"),
         exn
       );
     },
@@ -788,9 +835,9 @@ _check_ghost_fn_form :: (fn(literal : &AstExpr, is_lemma : bool, exn : Exception
   match(
     &ensures_at,
     .Some(ea) => {
-      _throw_ghost_fn_form(
+      _throw_erased_fn_form(
         ea,
-        String.from("a logic function (a ghost_fn that returns a value) has no post-condition: its body is its meaning. State the property as a lemma, a ghost_fn that returns 'unit' with an 'ensures'"),
+        String.from("a 'logic' function has no post-condition: its body is its meaning. State the property as a 'lemma'"),
         exn
       );
     },
@@ -799,7 +846,7 @@ _check_ghost_fn_form :: (fn(literal : &AstExpr, is_lemma : bool, exn : Exception
   match(
     &assumed_at,
     .Some(sa) => {
-      _throw_ghost_fn_form(sa, String.from("a logic function has nothing to assume: its body is its meaning"), exn);
+      _throw_erased_fn_form(sa, String.from("a 'logic' function has nothing to assume: its body is its meaning"), exn);
     },
     .None => ()
   );
@@ -807,9 +854,9 @@ _check_ghost_fn_form :: (fn(literal : &AstExpr, is_lemma : bool, exn : Exception
   match(
     _first_call_named(&body, &spec_forbidden),
     .Some(hit) => {
-      _throw_ghost_fn_form(
+      _throw_erased_fn_form(
         &hit,
-        `a logic function's body is one expression with a value on every path, so '${_callee_text(&hit)}(...)' is not allowed in it`,
+        `a 'logic' function's body is one expression with a value on every path, so '${_callee_text(&hit)}(...)' is not allowed in it`,
         exn
       );
     },
@@ -842,7 +889,7 @@ _throw_spec_context_call :: (fn(call : &AstExpr, message : String, exn : Excepti
 /// call reaches its callee:
 ///
 /// | callee            | exec                  | spec                  | proof |
-/// | spec `ghost_fn`   | no                    | yes                   | yes   |
+/// | `logic`           | no                    | yes                   | yes   |
 /// | lemma             | only as `ghost(...)`  | no                    | yes   |
 /// | contracted fn     | yes                   | no (a law's clauses: yes) | no |
 ///
@@ -855,10 +902,9 @@ _throw_spec_context_call :: (fn(call : &AstExpr, message : String, exn : Excepti
 /// be a lemma.
 check_spec_context_call :: (fn(func_id : &String, callee_body : ExprId, call : &AstExpr, ctx : &mut EvalContext, exn : Exception) -> unit)({
   is_statement := match(ctx.ghost_statement_call, .Some(sid) => (sid == ast_expr_id(call)), .None => false);
-  is_ghost := (
-    _is_ghost_fn_or_base(func_id) || g_ghost_fn_bodies_in_definition.with({ callee_body }(s) => s.contains(&callee_body))
-  );
-  is_lemma := (is_ghost && ghost_fn_is_lemma(func_id));
+  in_definition := g_erased_fn_bodies_in_definition.with({ callee_body }(m) => m.get(&callee_body));
+  is_ghost := (_is_erased_fn_or_base(func_id) || in_definition.is_some());
+  is_lemma := (is_lemma_fn(func_id) || match(in_definition, .Some(b) => b, .None => false));
   name := _callee_text(call);
   if(is_statement && !is_lemma, {
     _throw_ghost_statement_form(call, exn);
@@ -884,7 +930,7 @@ check_spec_context_call :: (fn(func_id : &String, callee_body : ExprId, call : &
       if(is_ghost, {
         _throw_spec_context_call(
           call,
-          String.from("a ghost_fn is callable only from ghost context (contract clauses, ghost(...) bindings, ghost_fn bodies) — it has no runtime semantics"),
+          `'${name}' is a 'logic' function, which never runs: only a specification or a proof may call it (a contract clause, the right-hand side of 'ghost(name := e)', a 'logic' function or 'lemma' body)`,
           exn
         );
       });
@@ -900,7 +946,7 @@ check_spec_context_call :: (fn(func_id : &String, callee_body : ExprId, call : &
       if(!is_ghost && !ctx.is_law_clause && _has_contract(func_id), {
         _throw_spec_context_call(
           call,
-          `'${name}' has a contract, so its body is not its meaning, and a specification cannot call it: the contract holds only for runs that return, and nothing runs a specification. Use a ghost_fn, or remove the contract; a law can state claims about '${name}'`,
+          `'${name}' has a contract, so its body is not its meaning, and a specification cannot call it: the contract holds only for runs that return, and nothing runs a specification. Use a 'logic' function, or remove the contract; a law can state claims about '${name}'`,
           exn
         );
       });
@@ -909,36 +955,36 @@ check_spec_context_call :: (fn(func_id : &String, callee_body : ExprId, call : &
       if(!is_ghost && _has_contract(func_id), {
         _throw_spec_context_call(
           call,
-          `'${name}' has a contract, so its body is not its meaning, and a proof cannot call it: the contract holds only for runs that return, and nothing runs a proof. Use a ghost_fn, or remove the contract`,
+          `'${name}' has a contract, so its body is not its meaning, and a proof cannot call it: the contract holds only for runs that return, and nothing runs a proof. Use a 'logic' function, or remove the contract`,
           exn
         );
       });
     }
   );
 });
-/// V6 task 3: the ghost-fn DEF registry — `func_id → (params, body)` for
-/// every registered ghost_fn. The refinement machinery reads it: a
-/// `refine(T, p)` predicate is a ghost_fn VALUE whose func_id rides the
-/// annotation registry (types/function.yo), and the verifier's walk
+/// V6 task 3: the erased-function DEF registry — `func_id → (params, body)`
+/// for every `logic` function and `lemma`. The refinement machinery reads
+/// it: a `refine(T, p)` predicate is a `logic` function VALUE whose func_id
+/// rides the annotation registry (types/function.yo), and the verifier's walk
 /// inlines `p(x)` from HERE (type-level refinements have no call node
-/// for the ExprInfo-based inliner to read). Written by evaluate_ghost_fn
-/// next to register_ghost_fn.
-GhostFnDef :: struct(
+/// for the ExprInfo-based inliner to read). Written by `_evaluate_erased_fn`
+/// next to `register_erased_fn`.
+ErasedFnDef :: struct(
   params : ArrayList(String),
   body : AstExpr
 );
-derive(GhostFnDef, Clone);
-(g_ghost_fn_defs : RefCell(HashMap(String, GhostFnDef))) = RefCell(HashMap(String, GhostFnDef)).new(HashMap(String, GhostFnDef).new());
-register_ghost_fn_def :: (fn(func_id : &String, params : &ArrayList(String), body : &AstExpr) -> unit)({
+derive(ErasedFnDef, Clone);
+(g_erased_fn_defs : RefCell(HashMap(String, ErasedFnDef))) = RefCell(HashMap(String, ErasedFnDef)).new(HashMap(String, ErasedFnDef).new());
+register_erased_fn_def :: (fn(func_id : &String, params : &ArrayList(String), body : &AstExpr) -> unit)({
   func_id_owned := func_id.clone();
   params_owned := params.clone();
   // Owned capture (`with_mut`'s callback is a sink parameter).
   gfd_body := body.clone();
-  g_ghost_fn_defs.with_mut({ func_id_owned, params_owned, gfd_body }(m) => m.insert(func_id_owned.clone(), GhostFnDef(params : params_owned, body : gfd_body)));
+  g_erased_fn_defs.with_mut({ func_id_owned, params_owned, gfd_body }(m) => m.insert(func_id_owned.clone(), ErasedFnDef(params : params_owned, body : gfd_body)));
   ()
 });
-ghost_fn_def_of :: (fn(func_id : &String) -> Option(GhostFnDef))(
-  g_ghost_fn_defs.with({ func_id : &func_id.* }(m) => m.get_cloned(func_id))
+erased_fn_def_of :: (fn(func_id : &String) -> Option(ErasedFnDef))(
+  g_erased_fn_defs.with({ func_id : &func_id.* }(m) => m.get_cloned(func_id))
 );
 /// The refinement CHAIN registry: an outer predicate's func_id → the
 /// predicates of the refinement it wraps (outermost inner first —
@@ -960,7 +1006,7 @@ refine_pred_chain_of :: (fn(outer_fid : &String) -> ArrayList(String))(
   )
 );
 /// V6 task 3 (FORMAL_VERIFICATION.md §7): `refine(T, p)` — the refinement
-/// annotation. `T` is a type, `p` a one-parameter ghost_fn VALUE (the
+/// annotation. `T` is a type, `p` a one-parameter `logic` function VALUE (the
 /// plan's predicate-as-value). The annotation evaluates to `T` (the
 /// erasure rule: no new TypeValue variant, so bindings, dispatch, codegen
 /// and sizes see the plain type with zero runtime cost) while `p`'s
@@ -986,7 +1032,7 @@ evaluate_refine :: (
         Box.new(
           format_error_message(
             ast_expr_token(expr),
-            `'refine(...)' takes one or two arguments — refine(T) (a bare alias) or refine(T, p) with p a one-parameter ghost_fn — got ${args.len().to_string()}:
+            `'refine(...)' takes one or two arguments — refine(T) (a bare alias) or refine(T, p) with p a one-parameter 'logic' function — got ${args.len().to_string()}:
 ${ast_expr_to_string(expr)}`
           )
         )
@@ -1020,13 +1066,13 @@ ${ast_expr_to_string(expr)}`
               Rc(.FuncVal(fvd, _)) => {
                 if((ai == usize(1)) && (fvd.*.params.len() == usize(1)), {
                   pred_fid = fvd.*.func_id.clone();
-                  if(!is_ghost_fn(pred_fid.clone()), {
+                  if(!is_erased_fn(pred_fid.clone()) || is_lemma_fn(pred_fid.clone()), {
                     exn.throw(
                       dyn(
                         Box.new(
                           format_error_message(
                             ast_expr_token(&arg),
-                            String.from("the refinement predicate must be a ghost_fn value — write refine(T, ghost_fn((fn(x : T) -> bool)(...))). Plain functions have runtime semantics, which a type-level predicate must not.")
+                            String.from("the refinement predicate must be a 'logic' function — write refine(T, logic((fn(x : T) -> bool)(...))). Plain functions have runtime semantics, which a type-level predicate must not.")
                           )
                         )
                       )
@@ -1119,100 +1165,142 @@ ${ast_expr_to_string(expr)}`
   Rc.clone(expr.*)
 });
 
-/// `ghost_fn(f)` — marks a function value ghost-only. V5 task 3: the
-/// wrapped function is REGISTERED as ghost (calls from non-ghost context
-/// are a compile error — function.yo's FuncVal arm checks the registry);
-/// the marker itself stays a transparent pass-through.
+/// `logic((fn(...) -> T)(body))` (SPEC_AND_PROOF.md §3.1): a total function
+/// used in specifications. Its body is a specification (§4.1).
+evaluate_logic :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)(
+  _evaluate_erased_fn(expr, String.from(BF_LOGIC), false, env, ctx, exn)
+);
+/// `lemma((fn(..., requires(...), ensures(...)) -> unit)(body))`
+/// (SPEC_AND_PROOF.md §3.2): a claim with its proof. Its body is a proof
+/// (§4.1), and a use is the statement `ghost(name(args));`.
+evaluate_lemma :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)(
+  _evaluate_erased_fn(expr, String.from(BF_LEMMA), true, env, ctx, exn)
+);
+/// `ghost_fn(f)`, seed gating Generation A (SPEC_AND_PROOF.md §7): a module
+/// under the resolved std root reads it as `logic`, so `std/spec` means the
+/// same under the seed and under the tree. Anywhere else it is E0933, whose
+/// repair renames the head by the literal's shape.
 evaluate_ghost_fn :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)({
-  if(!ast_expr_is_fn_call_of(expr, BF_GHOST_FN, .Some(usize(1))), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `'ghost_fn(...)' takes exactly one argument, got:\n${ast_expr_to_string(expr)}`
-          )
-        )
-      )
-    );
+  head := match(
+    expr,
+    Rc(.FnCall(_, f, _, _, _)) => Rc.clone(f.*),
+    Rc(.Atom(_, _)) => Rc.clone(expr.*)
+  );
+  head_tok := ast_expr_token(&head);
+  if(is_std_module_path(&head_tok.*.module_path.*, &ctx.std_path), {
+    return(_evaluate_erased_fn(expr, String.from(BF_LOGIC), false, env, ctx, exn));
   });
-  // A ghost_fn's body IS ghost (V5): quantifier builtins are well-formed
-  // there. A lemma's body is a proof, a logic function's a specification
-  // (SPEC_AND_PROOF.md §4.1): the shape says which.
   literal := match(
     expr,
     Rc(.FnCall(_, _, Rc(la), _, _)) => match(la.get_cloned(usize(0)), .Some(x_) => x_, .None => make_err_expr()),
     Rc(.Atom(_, _)) => make_err_expr()
   );
-  is_lemma := match(
-    _ghost_fn_literal_is_lemma(&literal),
-    .Some(b) => b,
-    .None => {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              `'ghost_fn(...)' takes a function literal written out in place, '(fn(x : T) -> R)(body)', got:\n${ast_expr_to_string(expr)}`
-            )
+  is_lemma := match(_ghost_fn_shape_is_lemma(&literal), .Some(b) => b, .None => false);
+  form := cond(is_lemma => String.from(BF_LEMMA), true => String.from(BF_LOGIC));
+  what := cond(
+    is_lemma => "this one returns 'unit' and carries an 'ensures', so it is a 'lemma'",
+    true => "this one is a 'logic' function"
+  );
+  exn.throw(
+    dyn(
+      Box.new(
+        with_code(
+          format_error_message_with_repair(
+            &head_tok,
+            &`'ghost_fn' is not a builtin: a function used in specifications is 'logic(...)', and a claim with its proof is 'lemma(...)'; ${what}`,
+            &Option(String).Some(`write '${form}(...)'`),
+            &form,
+            &`rename 'ghost_fn' to '${form}'`
+          ),
+          E_GHOST_FN_OUTSIDE_STD
+        )
+      )
+    )
+  );
+  Rc.clone(expr.*)
+});
+/// `logic(f)` and `lemma(f)`: check the literal's form, evaluate it with its
+/// body in the form's context (a specification or a proof), and register the
+/// function as erased: every later call from executable code is an error,
+/// and the wrapper itself is a transparent pass-through.
+_evaluate_erased_fn :: (
+  fn(expr : &AstExpr, head : String, is_lemma : bool, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr
+)({
+  arg_count := match(
+    expr,
+    Rc(.FnCall(_, _, Rc(la), _, _)) => la.len(),
+    Rc(.Atom(_, _)) => usize(0)
+  );
+  if(arg_count != usize(1), {
+    exn.throw(
+      dyn(
+        Box.new(
+          format_error_message(
+            ast_expr_token(expr),
+            `'${head}(...)' takes exactly one argument, got:\n${ast_expr_to_string(expr)}`
           )
         )
-      );
-      false
-    }
+      )
+    );
+  });
+  literal := match(
+    expr,
+    Rc(.FnCall(_, _, Rc(la), _, _)) => match(la.get_cloned(usize(0)), .Some(x_) => x_, .None => make_err_expr()),
+    Rc(.Atom(_, _)) => make_err_expr()
   );
-  _check_ghost_fn_form(&literal, is_lemma, exn);
+  if(_literal_fn_type(&literal).is_none(), {
+    exn.throw(
+      dyn(
+        Box.new(
+          format_error_message(
+            ast_expr_token(expr),
+            `'${head}(...)' takes a function literal written out in place, '(fn(x : T) -> R)(body)', got:\n${ast_expr_to_string(expr)}`
+          )
+        )
+      )
+    );
+  });
+  _check_erased_fn_form(&literal, is_lemma, exn);
   body_id := match(
     &literal,
     Rc(.FnCall(_, _, Rc(lb), _, _)) => match(lb.get_cloned(usize(0)), .Some(b) => ast_expr_id(&b), .None => ast_expr_id(&literal)),
     Rc(.Atom(_, _)) => ast_expr_id(&literal)
   );
-  inserted := g_ghost_fn_bodies_in_definition.with_mut({ body_id }(s) => s.insert(body_id));
+  inserted := g_erased_fn_bodies_in_definition.with_mut({ body_id, is_lemma }(m) => m.insert(body_id, is_lemma).is_none());
   prev_ghost := ctx.spec_context;
   ctx.spec_context = cond(is_lemma => SpecContext.Proof, true => SpecContext.Spec);
   out := _evaluate_transparent_unary(expr, env, ctx, exn);
   ctx.spec_context = prev_ghost;
   if(inserted, {
-    _ := g_ghost_fn_bodies_in_definition.with_mut({ body_id }(s) => s.remove(&body_id));
+    _ := g_erased_fn_bodies_in_definition.with_mut({ body_id }(m) => m.remove(&body_id));
   });
-  // Register the wrapped function as ghost: its func_id goes into the
-  // ghost-fn registry so every later CALL from non-ghost context errors.
-  args := match(
-    expr,
-    Rc(.FnCall(_, _, a, _, _)) => Rc.clone(a).*.clone(),
-    Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
-  );
+  // Register the wrapped function: its func_id goes into the erased-function
+  // registry so every later CALL from executable code errors.
   match(
-    args.get_cloned(usize(0)),
-    .Some(inner) => {
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&literal)),
+    .Some(ii) => {
       match(
-        expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&inner)),
-        .Some(ii) => {
+        ii.value(),
+        .Some(gv) => {
           match(
-            ii.value(),
-            .Some(gv) => {
-              match(
-                gv,
-                Rc(.FuncVal(gfvd, _)) => {
-                  register_ghost_fn(gfvd.*.func_id.clone());
-                  if(is_lemma, {
-                    lemma_id := gfvd.*.func_id.clone();
-                    g_ghost_fn_lemma_ids.with_mut({ lemma_id }(ls) => ls.insert(lemma_id.clone()));
-                  });
-                  // V6 task 3: record the def so type-level refinement
-                  // predicates can be INLINED by the verifier's walk (the
-                  // predicate rides its func_id on TypeValue.RefineT — no
-                  // call node exists for the ExprInfo-based inliner).
-                  register_ghost_fn_def(
-                    gfvd.*.func_id.clone(),
-                    gfvd.*.params.clone(),
-                    gfvd.*.body.clone()
-                  );
-                },
-                _ => ()
+            gv,
+            Rc(.FuncVal(gfvd, _)) => {
+              register_erased_fn(gfvd.*.func_id.clone());
+              if(is_lemma, {
+                lemma_id := gfvd.*.func_id.clone();
+                g_lemma_ids.with_mut({ lemma_id }(ls) => ls.insert(lemma_id.clone()));
+              });
+              // V6 task 3: record the def so type-level refinement
+              // predicates can be INLINED by the verifier's walk (the
+              // predicate rides its func_id on TypeValue.RefineT — no
+              // call node exists for the ExprInfo-based inliner).
+              register_erased_fn_def(
+                gfvd.*.func_id.clone(),
+                gfvd.*.params.clone(),
+                gfvd.*.body.clone()
               );
             },
-            .None => ()
+            _ => ()
           );
         },
         .None => ()
@@ -1368,7 +1456,7 @@ _reject_not_ghost_context :: (fn(expr : &AstExpr, ctx : &EvalContext, exn : Exce
         Box.new(
           format_error_message(
             ast_expr_token(expr),
-            String.from("ghost-only builtin (legal only inside contract clauses, ghost(...) bindings, and ghost_fn bodies — it has no runtime semantics; plans/backlog/FORMAL_VERIFICATION.md §6)")
+            String.from("ghost-only builtin (legal only inside contract clauses, ghost(...) bindings, and 'logic' and 'lemma' bodies — it has no runtime semantics; plans/backlog/FORMAL_VERIFICATION.md §6)")
           )
         )
       )
@@ -2037,7 +2125,7 @@ VerifyTask :: struct(
   (body_abstract : bool) ?= false,
   /// Per `requires_exprs` entry: whether a runtime entry assert enforces
   /// it (always in `verify+`; in `verify`, only a runtime-checkable one
-  /// outside a `ghost_fn`). An unenforced requires is an assumption a
+  /// outside a `logic` function or a `lemma`). An unenforced requires is an assumption a
   /// caller the verifier never walks can break, so no guard may be elided
   /// on it (plans/backlog/SAFE_MODE_5B_VERIFIED_GUARD_ELISION.md §5.1 rule 3).
   /// Empty = none enforced.
@@ -3493,17 +3581,18 @@ _guard_body_is :: (fn(body : &AstExpr, prefix : &String) -> bool)(
 );
 /// Can `pred` be evaluated at runtime? Not when it mentions a verification-only
 /// construct: `old(...)`, `ghost(...)`, a ghost-only builtin
-/// (`_is_ghost_only_builtin`), or a call to a `ghost_fn`.
-/// A `ghost_fn` has no runtime body. The side-table predicate nodes carry no
-/// ExprInfo (it lands on evaluated clones), so a callee is recognized as ghost
-/// by its module-level `name :: ghost_fn(...)` definition
-/// (`is_module_ghost_fn_def`), or by a FuncVal value when a node has one.
+/// (`_is_ghost_only_builtin`), or a call to a `logic` function or a `lemma`.
+/// Neither has a runtime body. The side-table predicate nodes carry no
+/// ExprInfo (it lands on evaluated clones), so a callee is recognized as
+/// erased by its module-level `name :: logic(...)` or `name :: lemma(...)`
+/// definition (`is_module_erased_fn_def`), or by a FuncVal value when a node
+/// has one.
 requires_is_runtime_checkable :: (fn(pred : &AstExpr, table : &ExprInfoTable) -> bool)(
   _contract_clause_runs(pred, table, false)
 );
 /// An `ensures` clause that can run as an assert after the body: the
 /// `requires` rule, except that `old(...)` is allowed (the splice snapshots
-/// it at entry). A clause that quantifies or calls a `ghost_fn` is
+/// it at entry). A clause that quantifies or calls a `logic` function is
 /// proof-only: splicing it would put a ghost-only builtin into runtime code.
 ensures_is_runtime_checkable :: (fn(pred : &AstExpr, table : &ExprInfoTable) -> bool)(
   _contract_clause_runs(pred, table, true)
@@ -3520,7 +3609,7 @@ _contract_clause_runs :: (fn(pred : &AstExpr, table : &ExprInfoTable, allow_old 
       expr_info_table_get(table, ast_expr_id(pred)),
       .Some(ai) => match(
         ai.value(),
-        .Some(Rc(.FuncVal(afv, _))) => !is_ghost_fn(afv.*.func_id.clone()),
+        .Some(Rc(.FuncVal(afv, _))) => !is_erased_fn(afv.*.func_id.clone()),
         _ => true
       ),
       .None => true
@@ -3531,8 +3620,9 @@ _contract_clause_runs :: (fn(pred : &AstExpr, table : &ExprInfoTable, allow_old 
         if(((hn == BF_OLD) && !allow_old) || (hn == BF_GHOST) || _is_ghost_only_builtin(&hn), {
           return(false);
         });
-        // A ghost fn defined anywhere in this module, forced yet or not.
-        if(is_module_ghost_fn_def(&ast_expr_token(&head.*).*.module_path.*, hn.clone()), {
+        // A `logic` function or a `lemma` defined anywhere in this module,
+        // forced yet or not.
+        if(is_module_erased_fn_def(&ast_expr_token(&head.*).*.module_path.*, hn.clone()), {
           return(false);
         });
       });
@@ -3556,15 +3646,15 @@ _contract_clause_runs :: (fn(pred : &AstExpr, table : &ExprInfoTable, allow_old 
 );
 /// `VerifyTask.requires_enforced` for a task's requires, mirroring what
 /// `wrap_function_body_with_contracts` splices: in every mode a
-/// runtime-checkable requires is asserted at entry, and nothing in a
-/// `ghost_fn`.
-requires_enforced_flags :: (fn(reqs : &ArrayList(AstExpr), in_ghost_fn : bool, table : &ExprInfoTable) -> ArrayList(bool))({
+/// runtime-checkable requires is asserted at entry, and nothing in erased
+/// code (a `logic` function or a `lemma`).
+requires_enforced_flags :: (fn(reqs : &ArrayList(AstExpr), in_erased_fn : bool, table : &ExprInfoTable) -> ArrayList(bool))({
   out := ArrayList(bool).new();
   (i : usize) = usize(0);
   while(i < reqs.len(), {
     out.push(
       cond(
-        in_ghost_fn => false,
+        in_erased_fn => false,
         true => match(reqs.get_cloned(i), .Some(p) => requires_is_runtime_checkable(&p, table), .None => false)
       )
     );
@@ -4011,28 +4101,30 @@ wrap_function_body_with_contracts :: (
     result_type : &Option(AstExpr),
     is_comptime_fn : bool,
     returns_unit : bool,
-    /// The literal is a `ghost_fn`'s: it never runs, so no mode splices
-    /// anything into it.
-    in_ghost_fn : bool,
+    /// The literal is a `logic` function's or a `lemma`'s: it never runs, so
+    /// no mode splices anything into it.
+    in_erased_fn : bool,
     /// Per `requires_exprs` entry: whether its predicate can run
     /// (`requires_is_runtime_checkable`). Only those are ever spliced.
     requires_checkable : &ArrayList(bool),
     /// Per `ensures_exprs` entry: whether its predicate can run
     /// (`ensures_is_runtime_checkable`). Only those are ever spliced: a
-    /// quantified or ghost_fn clause is proof-only in every mode.
+    /// quantified clause or one that calls a `logic` function is proof-only in
+    /// every mode.
     ensures_checkable : &ArrayList(bool)
   ) -> AstExpr
 )({
   if((requires_exprs.len() == usize(0)) && (ensures_exprs.len() == usize(0)), {
     return(Rc.clone(body.*));
   });
-  // A `ghost_fn` never runs: there is nothing to assert in it, in any mode.
-  if(in_ghost_fn, {
+  // A `logic` function or a `lemma` never runs: there is nothing to assert
+  // in it, in any mode.
+  if(in_erased_fn, {
     return(Rc.clone(body.*));
   });
   body_tok := ast_expr_token(body);
   // Only a clause that can run is spliced, in every mode. One that
-  // quantifies, uses a ghost-only builtin or calls a `ghost_fn` is
+  // quantifies, uses a ghost-only builtin or calls a `logic` function is
   // proof-only: splicing it would put ghost-only code into the runtime body.
   // A proof-only `requires` is then unchecked for a caller the verifier
   // never walks, the same as a `refine`.
@@ -4551,7 +4643,7 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext,
   );
   Rc.clone(expr.*)
 });
-export(evaluate_law, evaluate_ghost_fn, evaluate_old, evaluate_forall, evaluate_exists, evaluate_implies);
+export(evaluate_law, evaluate_logic, evaluate_lemma, evaluate_ghost_fn, evaluate_old, evaluate_forall, evaluate_exists, evaluate_implies);
 export(wrap_function_body_with_contracts, reject_ensures_on_unwinding_installer, check_contracted_macro_expansion, _is_contract_assert_call);
 export(
   VerifyTask,
@@ -4572,10 +4664,11 @@ export(
   register_impl_variance_task,
   record_verify_task_def_eval_failure,
   verify_task_def_eval_failure,
-  register_ghost_fn,
-  ghost_fn_def_of,
-  is_ghost_fn,
-  ghost_fn_is_lemma,
+  register_erased_fn,
+  erased_fn_def_of,
+  is_erased_fn,
+  is_lemma_fn,
+  erased_fn_report_head,
   check_spec_context_call,
   requires_is_runtime_checkable,
   ensures_is_runtime_checkable,
