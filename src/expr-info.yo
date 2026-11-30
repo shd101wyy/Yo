@@ -2029,32 +2029,15 @@ lookup_generic_callee_type :: (fn(call_id : ExprId) -> Option(TypeValue))(
   g_generic_callee_types.with(m => m.get_cloned(&call_id))
 );
 // ---------------------------------------------------------------------------
-// Io-builtin marker side-tables.
+// Io-builtin marker side-table.
 //
-// The Io effect record's builtin members need an io-builtin marker reachable
-// from ANY receiver of type Io (`my_io.await`). TypeValues are copied, not
-// shared, so the marker cannot ride on the shared struct field type; the
-// propagation is modelled as two side-tables:
-//   * construction time: (struct id, field label) → marker, recorded when a
-//     ctor arg's Func type carries an io-builtin `extern_name`;
-//   * call time: call expr id → marker, resolved at the evaluate_function_call
-//     dispatch choke point (callee extern_name directly, or dot-access
-//     receiver struct-id + field lookup in the first table);
-// and the await-analysis classifiers read the second table. Plain Strings
-// only — no TypeValue refs held across module boundaries.
+// A call whose callee is an io builtin (`io.await`, `io.spawn`, …, bound as
+// the prelude `Io`'s methods; `h.await` bound to `__yo_join_handle_await`)
+// records its marker here, call expr id → marker, resolved at the
+// evaluate_function_call dispatch choke point from the callee type's own
+// `extern_name`. The await-analysis classifiers read it. Plain Strings only —
+// no TypeValue refs held across module boundaries.
 // ---------------------------------------------------------------------------
-(g_io_builtin_struct_fields : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
-/// Record that `struct_id`.`field_label` holds an io-builtin function.
-record_io_builtin_struct_field :: (fn(struct_id : &String, field_label : &String, marker : &String) -> unit)({
-  field_label_owned := field_label.clone();
-  marker_owned := marker.clone();
-  g_io_builtin_struct_fields.with_mut({ field_label_owned, marker_owned, struct_id : struct_id.clone() }(m) => m.insert(`${struct_id}\n${field_label_owned}`, marker_owned));
-  ()
-});
-/// Look up the io-builtin marker for `struct_id`.`field_label`, if any.
-lookup_io_builtin_struct_field :: (fn(struct_id : &String, field_label : &String) -> Option(String))(
-  g_io_builtin_struct_fields.with({ struct_id : &struct_id.*, field_label : &field_label.* }(m) => m.get_cloned(`${struct_id}\n${field_label}`))
-);
 (g_io_builtin_calls : RefCell(HashMap(ExprId, String))) = RefCell(HashMap(ExprId, String)).new(HashMap(ExprId, String).new());
 /// Record the io-builtin marker for a call expr id.
 record_io_builtin_call :: (fn(call_id : ExprId, marker : &String) -> unit)({
@@ -3266,7 +3249,7 @@ export(expr_info_await_analysis, expr_info_set_await_analysis);
 export(expr_info_closure_function_value, expr_info_set_closure_function_value);
 export(ExprInfoTable, expr_info_table_new, expr_info_table_set, expr_info_table_get, codegen_read_log_set, codegen_read_keys, expr_info_table_retain_keys);
 export(record_method_callee_type, lookup_method_callee_type, record_generic_callee_type, lookup_generic_callee_type);
-export(record_io_builtin_struct_field, lookup_io_builtin_struct_field, record_io_builtin_call, lookup_io_builtin_call);
+export(record_io_builtin_call, lookup_io_builtin_call);
 export(record_method_callee_value, lookup_method_callee_value, record_local_borrow_step_pin, lookup_local_borrow_step_pin, record_immediate_old_value_drop, lookup_immediate_old_value_drop, record_skipped_operand_drops, clear_skipped_operand_drops, lookup_skipped_operand_drops, note_lent_temporary, lent_temp_token_key, is_lent_temp_token, note_chain_ref_binding, note_chain_ref_leaves, is_chain_ref_binding, is_chain_ref_binding_leaf, record_consume_release, is_consume_release);
 export(register_extern_c_global, is_extern_c_global, get_extern_c_global_types);
 export(register_extern_c_global_alias, extern_c_global_c_name, register_extern_c_module_id, is_extern_c_module_id);

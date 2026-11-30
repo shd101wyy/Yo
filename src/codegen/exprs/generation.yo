@@ -153,7 +153,6 @@
   is_io_spawn_call,
   is_join_handle_await_call
 } :: import("../../evaluator/async/await-analysis.yo");
-{ is_io_future_type } :: import("../async/state-machine.yo");
 { panic, assert } :: import("std/assert");
 { replace } :: import("std/mem");
 /// The callee name of a FnCall (empty for an Atom).
@@ -373,37 +372,20 @@ _generate_io_spawn :: (fn(expr : &AstExpr, indent : &String, context : &mut Func
   // (issues/retired/yo-self-async-emission-cluster.md item 1).
   spawn_suffix := if(name_suffix.len() > usize(0), name_suffix.clone(), `expr_${ast_expr_id(expr).to_string()}`);
   spawn_var := `__spawn_future_${spawn_suffix.clone()}`;
-  spawn_state_var := `__spawn_state_${spawn_suffix.clone()}`;
   context.base.emitter.emit_string_line(`${indent.clone()}// io.spawn — start cold Future, return JoinHandle`);
   context.base.emitter.emit_string_line(`${indent.clone()}${future_type_name} ${spawn_var.clone()} = ${future_code};`);
-  context.base.emitter.emit_string_line(`${indent.clone()}int ${spawn_state_var.clone()} = ${spawn_var.clone()}->state;`);
-  // An already-aborted future is not started (only a cold one is); its handle
-  // reads `.None` like any aborted task's (plans/archive/ASYNC_IO_API_AUDIT.md A2).
+  // An already-aborted future is not started (the table's `spawn` starts only
+  // a cold one); its handle reads `.None` like any aborted task's
+  // (plans/archive/ASYNC_IO_API_AUDIT.md A2).
   // This used to be a panic, "attempted to spawn an aborted Future".
   // Inject the bundle into the future's SM before cold-starting it (a cold
   // future only: see emit_io_spawn_effect_injection).
   emit_io_spawn_effect_injection(expr, spawn_var.clone(), indent.clone(), context);
-  // An interface-shaped Io starts the task through its table's `spawn`
-  // (plans/backlog/IO_INTERFACE_AND_STD_RUNTIME.md §2.1); the four-field Io
-  // keeps the inline cold start.
+  // The task starts through the `Io`'s table entry `spawn`
+  // (plans/backlog/IO_INTERFACE_AND_STD_RUNTIME.md §2.1).
   spawn_io_expr := io_call_receiver(expr);
-  match(
-    io_vtable_lowering_code(&spawn_io_expr, indent, context),
-    .Some(io_code) => {
-      context.base.emitter.emit_string_line(`${indent.clone()}${io_vtable_entry_statement(&spawn_io_expr, &io_code, "spawn", &spawn_var, context)}`);
-    },
-    .None => {
-      is_io_future := match(context.base.get_expr_info(&future_arg), .Some(ei) => is_io_future_type(&ei.ty()), .None => false);
-      if(!is_io_future, {
-        context.base.emitter.emit_string_line(`${indent.clone()}if (${spawn_state_var.clone()} == 0 && ${spawn_var.clone()}->vt && ${spawn_var.clone()}->vt->resume) {`);
-        context.base.emitter.emit_string_line(`${indent.clone()}  __yo_incr_rc((void*)${spawn_var.clone()});`);
-        context.base.emitter.emit_string_line(`${indent.clone()}  __YO_ASYNC_STAT(__YO_AS_CELL_STARTS);`);
-        context.base.emitter.emit_string_line(`${indent.clone()}  __YO_ASYNC_STAT(__YO_AS_SPAWNS);`);
-        context.base.emitter.emit_string_line(`${indent.clone()}  ${spawn_var.clone()}->vt->resume((void*)${spawn_var.clone()});`);
-        context.base.emitter.emit_string_line(`${indent.clone()}}`);
-      });
-    }
-  );
+  spawn_io_code := io_vtable_lowering_code(&spawn_io_expr, indent, context);
+  context.base.emitter.emit_string_line(`${indent.clone()}${io_vtable_entry_statement(&spawn_io_expr, &spawn_io_code, "spawn", &spawn_var, context)}`);
   // OWNERSHIP. `io.spawn` consumes its future (decision 13, §3.13 A1): the
   // caller's reference moves into the handle, which keeps the task and its
   // result alive and releases it in its Drop — a dropped, never-awaited

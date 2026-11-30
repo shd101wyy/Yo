@@ -115,3 +115,21 @@ test("io.spawn and a sync await go through the receiver's table, and forward the
   assert(v == i32(2), "the awaited task's result");
   assert(h.await(io) == Option(i32).Some(i32(5)), "the forwarded task ran to completion");
 });
+/// A sync-context await from a plain function, whose receiver is a field of
+/// the bundle it hands the task.
+_sync_await_through_field :: (fn(fake : Io) -> i32)({
+  exn := Exception(throw : (err -> unwind(i32(-1))));
+  b := IoExn(io : fake, exn : exn);
+  b.io.await(b.io.async((e : IoExn) => i32(7)), b)
+});
+test("a sync await through a field receiver and JoinHandle.await call the handed Io's run_until", {
+  mut(c) := _counted(io);
+  mut(vt) := _counted_table(io);
+  fake := _decorated(addr_of(c), addr_of(vt));
+  assert(_sync_await_through_field(fake) == i32(7), "the field receiver's await");
+  assert(c.runs == i32(1), `the field receiver's table drove the loop: ${c.runs}`);
+  h := io.spawn(io.async((io : Io) => i32(3)), io);
+  assert(c.spawns == i32(0), "a spawn on the native Io does not reach the decorator");
+  assert(h.await(fake) == Option(i32).Some(i32(3)), "the task's result");
+  assert(c.runs == i32(2), `JoinHandle.await drove the loop through the Io it was handed: ${c.runs}`);
+});
