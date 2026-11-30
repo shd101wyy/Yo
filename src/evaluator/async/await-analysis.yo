@@ -29,12 +29,15 @@ pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
+{ HashSet } :: import("std/collections/hash-set");
 { RefCell } :: import("std/sync/refcell");
+{ eprintln } :: import("std/fmt");
+{ type_to_string } :: import("../../types/string.yo");
 { TokenKind } :: import("../../token.yo");
 { AstExpr, ast_expr_token, ast_expr_id, ast_expr_is_fn_call, ast_expr_is_fn_call_of, BK_BEGIN, ast_call_args_unmarked } :: import("../../expr.yo");
 { ExprInfo, ExprInfoTable, expr_info_table_get, lookup_io_builtin_call, lookup_macro_expansion, scope_variables, some_resolution } :: import("../../expr-info.yo");
 { TypeValue } :: import("../../types/definitions.yo");
-{ codegen_tables_enabled } :: import("../../utils.yo");
+{ codegen_tables_enabled, debug_knob } :: import("../../utils.yo");
 { Variable, Environment, get_variables_from_env } :: import("../../env.yo");
 {
   SuspensionPoint,
@@ -743,11 +746,348 @@ register_closure_await_analysis :: (fn(func_id : &String, result : &AwaitAnalysi
 get_closure_await_analysis :: (fn(func_id : &String) -> Option(AwaitAnalysisResult))(
   g_closure_await_analysis.with({ func_id : &func_id.* }(m) => m.get_cloned(func_id.clone()))
 );
+// ---------------------------------------------------------------------------
+// The await graph (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, §3; AFA-1)
+// ---------------------------------------------------------------------------
+/// One evaluated `io.await`: its source position and the type of the future
+/// it awaits.
+AwaitGraphSite :: struct(site : String, operand : TypeValue);
+derive(AwaitGraphSite, Clone);
+/// One `io.async` instance: the position of its `io.async` call and every
+/// await evaluated in its body, one entry per evaluation (a body evaluated
+/// more than once records each of its awaits more than once).
+AwaitGraphNode :: struct(site : String, awaits : ArrayList(AwaitGraphSite));
+derive(AwaitGraphNode, Clone);
+/// The await lists of the `io.async` bodies being evaluated, innermost last.
+(g_ag_frames : RefCell(ArrayList(ArrayList(AwaitGraphSite)))) = RefCell(ArrayList(ArrayList(AwaitGraphSite))).new(ArrayList(ArrayList(AwaitGraphSite)).new());
+/// A finished body's awaits, by its `io.async` call's expression id, until
+/// the call's result type names the instance (`await_graph_note_instance`).
+(g_ag_pending : RefCell(HashMap(usize, ArrayList(AwaitGraphSite)))) = RefCell(HashMap(usize, ArrayList(AwaitGraphSite))).new(HashMap(usize, ArrayList(AwaitGraphSite)).new());
+/// The instance key of each `io.async` result type, by its SomeT id.
+(g_ag_instance_of : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
+/// The instances, by key.
+(g_ag_nodes : RefCell(HashMap(String, AwaitGraphNode))) = RefCell(HashMap(String, AwaitGraphNode)).new(HashMap(String, AwaitGraphNode).new());
+/// Every evaluated `io.await`, inside a task's body or not.
+(g_ag_awaits : RefCell(ArrayList(AwaitGraphSite))) = RefCell(ArrayList(AwaitGraphSite)).new(ArrayList(AwaitGraphSite).new());
+/// Start recording the awaits of an `io.async` body. Returns the depth to
+/// hand back to `await_graph_leave_async`.
+await_graph_enter_async :: (fn() -> usize)(
+  g_ag_frames.with_mut(fs => {
+    depth := fs.len();
+    fs.push(ArrayList(AwaitGraphSite).new());
+    depth
+  })
+);
+/// Stop recording the body entered at `depth` (a frame an unwind left above
+/// it is dropped with it) and keep its awaits for the call `expr_id`.
+await_graph_leave_async :: (fn(depth : usize, expr_id : usize) -> unit)({
+  done := g_ag_frames.with_mut({ depth }(fs) => {
+    out := ArrayList(AwaitGraphSite).new();
+    if(depth < fs.len(), {
+      out = fs(depth).clone();
+      fs.truncate(depth);
+    });
+    out
+  });
+  if(done.len() > usize(0), {
+    g_ag_pending.with_mut({ expr_id, done }(m) => {
+      merged := match(m.remove(&expr_id), .Some(prev) => prev, .None => ArrayList(AwaitGraphSite).new());
+      merged.extend(done);
+      m.insert(expr_id, merged);
+    });
+  });
+});
+/// Record one evaluated `io.await` at `site` awaiting a future of type
+/// `operand`.
+await_graph_note_await :: (fn(site : &String, operand : &TypeValue) -> unit)({
+  entry := AwaitGraphSite(site : site.clone(), operand : Rc.clone(operand));
+  frame_entry := entry.clone();
+  g_ag_awaits.with_mut({ entry }(xs) => xs.push(entry));
+  g_ag_frames.with_mut({ frame_entry }(fs) => match(
+    fs.pop(),
+    .Some(top) => {
+      top.push(frame_entry);
+      fs.push(top);
+    },
+    .None => ()
+  ));
+});
+/// Record the `io.async` call `expr_id` at `site`, whose result type is the
+/// SomeT `some_id`, as the instance `key`. The key is the same for every
+/// evaluation of one instance (the caller builds it from the site, the
+/// capture struct and the output), so re-evaluations merge into one node.
+await_graph_note_instance :: (fn(some_id : &String, key : &String, site : &String, expr_id : usize) -> unit)({
+  awaits := g_ag_pending.with_mut({ expr_id }(m) => match(m.remove(&expr_id), .Some(a) => a, .None => ArrayList(AwaitGraphSite).new()));
+  some_owned := some_id.clone();
+  key_owned := key.clone();
+  g_ag_instance_of.with_mut({ some_owned, key_owned }(m) => m.insert(some_owned, key_owned));
+  node_key := key.clone();
+  node_site := site.clone();
+  g_ag_nodes.with_mut({ node_key, node_site, awaits }(m) => {
+    node := match(m.remove(&node_key), .Some(n) => n, .None => AwaitGraphNode(site : node_site, awaits : ArrayList(AwaitGraphSite).new()));
+    node.awaits.extend(awaits);
+    m.insert(node_key, node);
+  });
+});
+/// The instance a future of type `t` is, following its resolution chain:
+/// `.Some(key)` when the chain reaches an `io.async` result type.
+await_graph_instance_of :: (fn(t : &TypeValue) -> Option(String))({
+  (cur : TypeValue) = Rc.clone(t);
+  (hops : usize) = usize(0);
+  while(hops < usize(64), hops = (hops + usize(1)), {
+    match(
+      &cur,
+      Rc(.SomeT({ id : sid })) => match(
+        g_ag_instance_of.with({ sid : &sid.* }(m) => m.get_cloned(sid.clone())),
+        .Some(k) => return(Option(String).Some(k)),
+        .None => ()
+      ),
+      _ => ()
+    );
+    match(
+      some_resolution(&cur),
+      .Some(next) => {
+        cur = next;
+      },
+      .None => return(Option(String).None)
+    );
+  });
+  Option(String).None
+});
+/// What an awaited future of type `t` is: 0 an `io.async` instance (a static
+/// child), 1 an I/O operation (its resolution is an extern C future), 2
+/// anything else (erased, or not resolved).
+_ag_operand_kind :: (fn(t : &TypeValue) -> u8)({
+  if(await_graph_instance_of(t).is_some(), {
+    return(u8(0));
+  });
+  (cur : TypeValue) = Rc.clone(t);
+  (hops : usize) = usize(0);
+  while(hops < usize(64), hops = (hops + usize(1)), {
+    match(
+      some_resolution(&cur),
+      .Some(Rc(.ExternOpaqueT(_, _))) => return(u8(1)),
+      .Some(next) => {
+        cur = next;
+      },
+      .None => return(u8(2))
+    );
+  });
+  u8(2)
+});
+/// The best kind recorded for each await site of `sites` (a site evaluated
+/// more than once is static when any evaluation saw a static child), with
+/// one operand type per site for the listing.
+_ag_site_kinds :: (fn(sites : &ArrayList(AwaitGraphSite), kinds : &mut HashMap(String, u8), operands : &mut HashMap(String, TypeValue)) -> unit)({
+  (i : usize) = usize(0);
+  while(i < sites.len(), i = (i + usize(1)), {
+    a := sites(i).clone();
+    k := _ag_operand_kind(&a.operand);
+    prev := kinds.get_cloned(a.site.clone());
+    better := match(prev, .Some(p) => (k < p), .None => true);
+    if(better, {
+      kinds.insert(a.site.clone(), k);
+      operands.insert(a.site.clone(), Rc.clone(a.operand));
+    });
+  });
+});
+/// The static children of each instance, deduplicated.
+_ag_edges :: (fn(nodes : &HashMap(String, AwaitGraphNode)) -> HashMap(String, ArrayList(String)))({
+  edges := HashMap(String, ArrayList(String)).new();
+  for(nodes, (k, n) => {
+    seen := HashSet(String).new();
+    out := ArrayList(String).new();
+    (i : usize) = usize(0);
+    while(i < n.awaits.len(), i = (i + usize(1)), {
+      match(
+        await_graph_instance_of(&n.awaits(i).operand),
+        .Some(child) => if(!seen.contains(child.clone()), {
+          seen.insert(child.clone());
+          out.push(child);
+        }),
+        .None => ()
+      );
+    });
+    edges.insert(k.clone(), out);
+  });
+  edges
+});
+/// Tarjan's strongly connected components over the await graph.
+_AgTarjan :: struct(
+  index_of : HashMap(String, usize),
+  low_of : HashMap(String, usize),
+  on_stack : HashSet(String),
+  stack : ArrayList(String),
+  next_index : usize,
+  sccs : ArrayList(ArrayList(String))
+);
+_ag_strongconnect :: (fn(v : &String, edges : &HashMap(String, ArrayList(String)), st : &mut _AgTarjan) -> unit)({
+  st.index_of.insert(v.clone(), st.next_index);
+  st.low_of.insert(v.clone(), st.next_index);
+  st.next_index = (st.next_index + usize(1));
+  st.stack.push(v.clone());
+  st.on_stack.insert(v.clone());
+  children := match(edges.get_cloned(v.clone()), .Some(c) => c, .None => ArrayList(String).new());
+  (i : usize) = usize(0);
+  while(i < children.len(), i = (i + usize(1)), {
+    w := children(i).clone();
+    match(
+      st.index_of.get_cloned(w.clone()),
+      .None => {
+        _ag_strongconnect(&w, edges, st);
+        wl := match(st.low_of.get_cloned(w.clone()), .Some(x) => x, .None => usize(0));
+        vl := match(st.low_of.get_cloned(v.clone()), .Some(x) => x, .None => usize(0));
+        if(wl < vl, {
+          st.low_of.insert(v.clone(), wl);
+        });
+      },
+      .Some(wi) => if(st.on_stack.contains(w.clone()), {
+        vl := match(st.low_of.get_cloned(v.clone()), .Some(x) => x, .None => usize(0));
+        if(wi < vl, {
+          st.low_of.insert(v.clone(), wi);
+        });
+      })
+    );
+  });
+  vi := match(st.index_of.get_cloned(v.clone()), .Some(x) => x, .None => usize(0));
+  vl := match(st.low_of.get_cloned(v.clone()), .Some(x) => x, .None => usize(0));
+  if(vi == vl, {
+    scc := ArrayList(String).new();
+    (more : bool) = true;
+    while(more && (st.stack.len() > usize(0)), {
+      w := st.stack(st.stack.len() - usize(1)).clone();
+      st.stack.truncate(st.stack.len() - usize(1));
+      _ := st.on_stack.remove(&w);
+      more = (w != v.*);
+      scc.push(w);
+    });
+    st.sccs.push(scc);
+  });
+});
+/// The cycles of the await graph: each strongly connected component of more
+/// than one instance, or one instance that awaits itself (recursion). A cycle
+/// is the one shape a frame cannot embed (§2, rejection 1).
+await_graph_cycles :: (fn() -> ArrayList(ArrayList(String)))({
+  nodes := g_ag_nodes.with(m => m.clone());
+  edges := _ag_edges(&nodes);
+  st := _AgTarjan(
+    index_of : HashMap(String, usize).new(),
+    low_of : HashMap(String, usize).new(),
+    on_stack : HashSet(String).new(),
+    stack : ArrayList(String).new(),
+    next_index : usize(0),
+    sccs : ArrayList(ArrayList(String)).new()
+  );
+  keys := nodes.keys().cloned().collect(ArrayList(String));
+  (i : usize) = usize(0);
+  while(i < keys.len(), i = (i + usize(1)), {
+    k := keys(i).clone();
+    if(!st.index_of.contains_key(&k), {
+      _ag_strongconnect(&k, &edges, &mut st);
+    });
+  });
+  out := ArrayList(ArrayList(String)).new();
+  (j : usize) = usize(0);
+  while(j < st.sccs.len(), j = (j + usize(1)), {
+    scc := st.sccs(j).clone();
+    self_loop := ((scc.len() == usize(1)) && match(edges.get_cloned(scc(usize(0)).clone()), .Some(cs) => cs.contains(&scc(usize(0))), .None => false));
+    if((scc.len() > usize(1)) || self_loop, {
+      out.push(scc);
+    });
+  });
+  out
+});
+/// `part` of `whole` as a percentage with one decimal.
+_ag_percent :: (fn(part : usize, whole : usize) -> String)(
+  if(whole == usize(0), String.from("0.0%"), {
+    permille := ((part * usize(1000)) / whole);
+    `${(permille / usize(10)).to_string()}.${(permille % usize(10)).to_string()}%`
+  })
+);
+/// `YO_DEBUG_AWAIT_GRAPH=1`: print the await graph's summary on stderr when a
+/// command ends (`check`, `compile`, …). Each await site counts once (a body evaluated more
+/// than once counts its sites once): `static` awaits an `io.async` instance
+/// whose type the evaluator knows, `io` an I/O operation, `other` an erased or
+/// unresolved future. `task_awaits` are the awaits in `io.async` bodies,
+/// `sync_awaits` the rest. Then one line per cycle. With
+/// `YO_DEBUG_AWAIT_GRAPH=2` every await site that is not static is listed with
+/// its operand type.
+print_await_graph_if_requested :: (fn() -> unit)({
+  list_sites := match(debug_knob(`YO_DEBUG_AWAIT_GRAPH`), .Some(v) => (v == "2"), .None => return(()));
+  nodes := g_ag_nodes.with(m => m.clone());
+  task_kinds := HashMap(String, u8).new();
+  task_ops := HashMap(String, TypeValue).new();
+  for(&nodes, (_k, n) => {
+    _ag_site_kinds(&n.awaits, &mut task_kinds, &mut task_ops);
+  });
+  all := g_ag_awaits.with(xs => xs.clone());
+  all_kinds := HashMap(String, u8).new();
+  all_ops := HashMap(String, TypeValue).new();
+  _ag_site_kinds(&all, &mut all_kinds, &mut all_ops);
+  // Per kind (static, io, other): the task awaits, then the sync ones.
+  t_counts := ArrayList(usize).new();
+  s_counts := ArrayList(usize).new();
+  (z : usize) = usize(0);
+  while(z < usize(3), z = (z + usize(1)), {
+    t_counts.push(usize(0));
+    s_counts.push(usize(0));
+  });
+  for(&all_kinds, (s, k) => {
+    ki := usize(k.*);
+    match(
+      task_kinds.get_cloned(s.clone()),
+      .Some(tk) => {
+        t_counts(usize(tk)) = (t_counts(usize(tk)) + usize(1));
+      },
+      .None => {
+        s_counts(ki) = (s_counts(ki) + usize(1));
+      }
+    );
+  });
+  t_total := ((t_counts(usize(0)) + t_counts(usize(1))) + t_counts(usize(2)));
+  s_total := ((s_counts(usize(0)) + s_counts(usize(1))) + s_counts(usize(2)));
+  cycles := await_graph_cycles();
+  eprintln(
+    `yo: await-graph instances=${nodes.len().to_string()} task_awaits=${t_total.to_string()} static=${t_counts(usize(0)).to_string()} (${_ag_percent(t_counts(usize(0)), t_total)}) io=${t_counts(usize(1)).to_string()} other=${t_counts(usize(2)).to_string()} sync_awaits=${s_total.to_string()} static=${s_counts(usize(0)).to_string()} (${_ag_percent(s_counts(usize(0)), s_total)}) io=${s_counts(usize(1)).to_string()} other=${s_counts(usize(2)).to_string()} cycles=${cycles.len().to_string()}`
+  );
+  (ci : usize) = usize(0);
+  while(ci < cycles.len(), ci = (ci + usize(1)), {
+    scc := cycles(ci).clone();
+    line := String.from("yo: await-graph cycle:");
+    (si : usize) = usize(0);
+    while(si < scc.len(), si = (si + usize(1)), {
+      site := match(nodes.get_cloned(scc(si).clone()), .Some(n) => n.site.clone(), .None => scc(si).clone());
+      line.push_str(if(si == usize(0), " ", " -> "));
+      line.push_string(&site);
+    });
+    eprintln(line);
+  });
+  if(list_sites, {
+    for(&all_kinds, (s, k) => {
+      if(k.* != u8(0), {
+        where := if(task_kinds.contains_key(s), "task", "sync");
+        what := if(k.* == u8(1), "io", "other");
+        op := match(all_ops.get_cloned(s.clone()), .Some(t) => type_to_string(&t), .None => String.from("?"));
+        eprintln(`yo: await-graph ${where} ${what} ${s.clone()}: ${op}`);
+      });
+    });
+  });
+});
 export(
   // Types (re-exported for convenience — canonical home is await-analysis-types.yo)
   AwaitPointExtra,
   register_closure_await_analysis,
   get_closure_await_analysis,
+  // The await graph (AFA-1)
+  AwaitGraphSite,
+  AwaitGraphNode,
+  await_graph_enter_async,
+  await_graph_leave_async,
+  await_graph_note_await,
+  await_graph_note_instance,
+  await_graph_instance_of,
+  await_graph_cycles,
+  print_await_graph_if_requested,
   // Future-trait helpers
   extract_future_trait_from_type,
   type_implements_future,

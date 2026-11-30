@@ -80,7 +80,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../../env.yo");
 { some_t_bounds, t_static_str_ref, TypeValue, TypeValueNode, FuncMeta, t_refine_inner, shared_list, no_types, no_labels, no_levels, SharedList, no_flags, slot_pointee_at, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_reference, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, t_slot_is_borrow, fn_param_slots, is_origin_kind, t_origin_kind, t_origin_named, t_origin_spelled_names, fn_result_slot } :: import("../../types/definitions.yo");
 { get_func_param_defaults, get_func_param_default_exprs, default_param_eval_env, get_func_param_comptime, register_func_param_comptime, is_param_quoted, is_macro_fn, macro_return_is_unquote, evaluate_function_return_type_again, get_func_return_type_expr, get_func_variadic_param, get_func_param_type_exprs, get_func_where_clause_exprs, evaluate_function_parameter_type_again, _collect_type_arg_somes, _resolve_some_types_deep, collect_wrapper_trait_somes, evaluate_origin_argument } :: import("../types/function.yo");
-{ is_io_async_call, is_io_await_call, is_io_state_call, is_io_spawn_call, is_join_handle_await_call, IO_BUILTIN_NONE } :: import("../async/await-analysis.yo");
+{ is_io_async_call, is_io_await_call, is_io_state_call, is_io_spawn_call, is_join_handle_await_call, IO_BUILTIN_NONE, await_graph_enter_async, await_graph_leave_async, await_graph_note_await, await_graph_note_instance } :: import("../async/await-analysis.yo");
 { Substitution, subst_new, subst_add, substitute } :: import("../../types/substitution.yo");
 { t_unit, t_type, t_usize, t_comptime_int, t_type_app, t_expr_t, generate_some_type_id, resolve_enum_shell, resolve_struct_shell, UNFRAMED_BINDER_LEVEL, t_with_resolution, enum_phantom_positions } :: import("../../types/creators.yo");
 { Token, TokenKind, string_is_operator, intern_token_str, TokenData } :: import("../../token.yo");
@@ -141,6 +141,7 @@ pragma(Pragma.AllowUnsafe);
   impl_param_unmet_trait,
   impl_argument_unmet_trait_message,
   type_implements_future,
+  extract_future_trait_from_type,
   resolve_assoc_type_for_target,
   deref_target_type,
   copy_structural_parts,
@@ -4296,6 +4297,7 @@ _stamp_future_origin :: (fn(t : &TypeValue, names : &ArrayList(String)) -> TypeV
 /// copy into the future (A6, `_check_bundle_fields_copy`).
 _note_io_builtin_call :: (fn(expr : &AstExpr, ret_ty : &TypeValue, args : &ArrayList(AstExpr), env : &Environment, ctx : &EvalContext, exn : Exception) -> ArrayList(String))({
   _check_bundle_fields_copy(expr, args, ctx, exn);
+  _note_await_graph(expr, ret_ty, args, ctx);
   if(!capture_borrows_exist(), {
     return(ArrayList(String).new());
   });
@@ -4307,6 +4309,58 @@ _note_io_builtin_call :: (fn(expr : &AstExpr, ret_ty : &TypeValue, args : &Array
     },
     true => ArrayList(String).new()
   )
+});
+/// The await graph (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, AFA-1): an
+/// `io.async` call is an instance, an `io.await` an edge from the body it is
+/// evaluated in to the future it awaits (`await_graph_*`,
+/// src/evaluator/async/await-analysis.yo).
+///
+/// An instance's key is its call's position, its capture struct and its
+/// output: the same for every evaluation of one instance (a body evaluated
+/// again, a def-time trial, a re-evaluated clone), different for two
+/// specializations whose captures or output differ. The SomeT id of the
+/// result type is per evaluation, and every future of the instance carries it
+/// or resolves to it.
+_note_await_graph :: (fn(expr : &AstExpr, ret_ty : &TypeValue, args : &ArrayList(AstExpr), ctx : &EvalContext) -> unit)({
+  tok := ast_expr_token(expr);
+  site := `${tok.*.module_path.*}:${tok.*.row.to_string()}:${tok.*.column.to_string()}`;
+  cond(
+    is_io_await_call(expr) => match(
+      args.get_cloned(usize(0)),
+      .Some(fut) => match(
+        expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&_unlabeled_argument(&fut))),
+        .Some(fi) => await_graph_note_await(&site, &fi.ty()),
+        .None => ()
+      ),
+      .None => ()
+    ),
+    is_io_async_call(expr) => match(
+      ret_ty,
+      Rc(.SomeT({ id : rid })) => {
+        cap_key := match(
+          args.get_cloned(usize(0)),
+          .Some(body) => match(
+            expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&_unlabeled_argument(&body))),
+            .Some(bi) => match(
+              bi.value(),
+              .Some(Rc(.FuncVal(bfv, _))) => match(get_closure_capture_info(&bfv.*.func_id), .Some(cci) => type_key(&cci.capture_type), .None => String.new()),
+              _ => String.new()
+            ),
+            .None => String.new()
+          ),
+          .None => String.new()
+        );
+        out_key := match(
+          extract_future_trait_from_type(ret_ty),
+          .Some(Rc(.FutureTraitT({ output : o }))) => match(some_resolution(&o.*), .Some(r) => type_key(&r), .None => type_key(&o.*)),
+          _ => String.new()
+        );
+        await_graph_note_instance(&rid.*, &`${site}|${cap_key}|${out_key}`, &site, ast_expr_id(expr));
+      },
+      _ => ()
+    ),
+    true => ()
+  );
 });
 /// §3.13 A6: `io.spawn` and a cold `io.await` copy the effect bundle into the
 /// future bitwise, since one bundle starts many futures. A field that is not
@@ -7133,13 +7187,16 @@ _freshen_generic_closure_callee :: (
   )
 });
 /// True if this function type has a regular parameter that is a SomeType
-/// wrapping an Fn trait (a closure param, e.g. `cb : Impl(Fn(...), Send)`).
+/// wrapping an Fn trait (a closure param, e.g. `cb : Impl(Fn(...), Send)`) or
+/// the Future trait (a future param, `f : Impl(Future(T, E))`).
 /// Used to NARROW the non-generic specialization trigger: only closure-param
-/// soft-generic functions (Thread.spawn / io.async-style) are specialized for
-/// codegen so the closure param lowers to its concrete capture struct. Routing
-/// EVERY soft-generic function through create_specialized_function_inline
-/// (which lacks full effects analysis) crashed `check ./std`.
-_func_type_has_closure_param :: (fn(ft : &TypeValue) -> bool)(
+/// and future-param soft-generic functions (Thread.spawn / io.async-style) are
+/// specialized for codegen so the param lowers to its concrete capture struct
+/// or `io.async` instance (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, AFA-1).
+/// Routing EVERY soft-generic function through
+/// create_specialized_function_inline (which lacks full effects analysis)
+/// crashed `check ./std`.
+_func_type_has_closure_or_future_param :: (fn(ft : &TypeValue) -> bool)(
   match(
     ft,
     Rc(.Func({ param_types })) => {
@@ -7150,13 +7207,9 @@ _func_type_has_closure_param :: (fn(ft : &TypeValue) -> bool)(
         match(
           slot_pointee_at(&param_types.*, i),
           .Some(pt) => if(is_some_type(pt.clone()), {
-            match(
-              extract_fn_trait_from_type(&pt),
-              .Some(_) => {
-                found = true;
-              },
-              .None => ()
-            );
+            if(extract_fn_trait_from_type(&pt).is_some() || extract_future_trait_from_type(&pt).is_some(), {
+              found = true;
+            });
           }),
           .None => ()
         );
@@ -9421,7 +9474,7 @@ _evaluate_funcval_runtime_call :: (
     .Some(spec_ft) => cond(
       !is_function_type_generic(&spec_ft.*) => false,
       is_control_fn(func_id_fv.clone()) => false,
-      _func_type_has_closure_param(&spec_ft.*) => true,
+      _func_type_has_closure_or_future_param(&spec_ft.*) => true,
       true => {
         (ou_sg_all_concrete : bool) = true;
         ou_sg_pts := match(spec_ft, Rc(.Func({ param_types : ou_sg_p })) => Rc.clone(ou_sg_p), _ => no_types());
@@ -14139,8 +14192,10 @@ Fix: wrap the call:
         // detected structurally). Restored
         // after the arg loop.
         prev_io_async_ctx := ctx.is_inside_io_async_call;
+        (ag_depth : Option(usize)) = Option(usize).None;
         if(is_io_async_call(expr), {
           ctx.is_inside_io_async_call = true;
+          ag_depth = .Some(await_graph_enter_async());
         });
         runtime_arg_exprs := ArrayList(AstExpr).new();
         // Per-param comptime flags: an explicit `comptime(K) : Type` arg is NOT
@@ -14779,6 +14834,7 @@ Fix: wrap the call:
           runtime_arg_exprs = _fv_restore_order_exprs(&runtime_arg_exprs, &fv_rt_idx);
         });
         ctx.is_inside_io_async_call = prev_io_async_ctx;
+        match(ag_depth, .Some(d) => await_graph_leave_async(d, ast_expr_id(expr)), .None => ());
         // ----------------------------------------------------------------
         // Omitted-default splice: clone + evaluate the default-value
         // EXPRESSION of each omitted trailing regular param and splice the
