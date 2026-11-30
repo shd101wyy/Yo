@@ -208,7 +208,7 @@ Explicit allocators (`plans/reference/EXPLICIT_ALLOCATORS.md`):
 - **A tail struct's `[T]` field is a C flexible array member** (`E items[];`). Other fields are read through the fat pointer's `ptr`, the tail through a fat pointer with the outer `len`. The declaration-order walk (`src/codegen/types/generation.yo`) orders the struct after `E`.
 - **`unsize(&a)` is a projection call**: its ExprInfo type is the unsized place, its mode in `unsize_reference_mode` (`src/expr-info.yo`), so `call_projection_mode` and the evaluator's `projection_call_mode_of` treat it like a function returning `&T`. Never give a call's ExprInfo a reference type for a reference it yields (a generic `&T` would bind `T` to the reference).
 - **`size_of_val`** of a tail struct is `round_up(offsetof(tail) + len * sizeof(E), alignment)`; of `[E]`, `len * sizeof(E)`.
-- **`___drop` of an unsized place** (`_emit_unsized_place_drop`, `src/codegen/exprs/rc-fns.yo`) drops a tail struct's fields, then loops over the elements; the loop variables are declared before the element drop is emitted (its code names them).
+- **`drop_in_place` of an unsized place** (`_emit_unsized_place_drop`, `src/codegen/exprs/rc-fns.yo`) drops a tail struct's fields, then loops over the elements; the loop variables are declared before the element drop is emitted (its code names them).
 
 ## Emission rules that sanitizers enforce
 
@@ -226,8 +226,8 @@ The cell header and runtime helpers: "RC headers: one layout" above.
 
 Per type the compiler derives `___drop` / `___dispose`: a drop releases what the value owns, a dispose runs the payload's `Drop` and then drops its fields (`_synthesize_and_register_dispose`, `src/codegen/functions/collection.yo`). `generate_drop_code_for_value` (`src/codegen/exprs/drop-dup.yo`) lowers a drop by kind:
 
-- a value owning a buffer or with a `Drop` impl (`String`, `ArrayList`, `Box`, a user `Drop` type): its `___dispose`, then its fields inline;
-- an `Rc`/`Arc` handle: decrement its cell;
+- a value owning a buffer or with a `Drop` impl (`String`, `ArrayList`, `Box`, `Rc`, `Arc`, a user `Drop` type): its `___dispose`, then its fields inline. `Rc`'s and `Arc`'s `Drop` impls decrement the cell (VERDICTS-70 row 15);
+- a cell primitive (`__yo_cell(V)`, `__yo_atomic_cell(V)`): nothing. It is inert storage; the handle over it releases it in its own `Drop`;
 - a value aggregate holding handles: walk its fields, inline or through `__yo_venum_drop_<T>`;
 - a `Dyn`: release through its vtable.
 
@@ -241,7 +241,7 @@ The evaluator places each drop; codegen emits it there:
 
 ### Where a count is taken
 
-A new count is a second owner of counted data. `Rc.clone(h)` / `Arc.clone(h)` take it in the prelude: the statement `consume(__yo_incr_rc(cell))` (`__yo_incr_rc_atomic` for `Arc`) retains the cell, and `__yo_rc_own(...)` marks the handle built from it as owning that count. The compiler takes one count on its own: a borrow pin (decision 25), which holds the cell a borrow reaches its place through (`counted_handle_retain_code`, `src/codegen/exprs/drop-dup.yo`). There is no dup glue: no `___dup`, no per-type copy function. A `downcast` that copies an owning payload out of a `Dyn` calls the payload's `clone` from the `Dyn`'s `Clone` evidence, which the evaluator requires (`evaluate_downcast`). A place lent to a call takes no count: a `&` argument borrows it, and the checker keeps its owner alive for the call (E0910, E0911, E0913, E0916; an `Rc`/`Arc` payload is read-only through the handle, decision 46). No implicit copy takes a count: every store (`transfer_value_into`, `src/evaluator/utils.yo`) moves a value that needs a drop (`type_needs_drop_glue` is part of `type_requires_explicit_copy`) or rejects the copy (E0901), and copies any other value bitwise. A type that still mentions an open type variable is judged at its instantiation. A last-use move has no count traffic; plain data copies without a count; a `Box` moves and is never counted.
+A new count is a second owner of counted data. `Rc.clone(h)` / `Arc.clone(h)` take it in the prelude: the statement `consume(__yo_incr_rc(cell))` (`__yo_incr_rc_atomic` for `Arc`) retains the cell, and `Self.from_raw(cell)` reads the handle that owns that count (`Rc.from_raw`, a `__yo_ptr_read` of the cell's address). The release is the handle's `Drop` impl: codegen emits no decrement of its own for a handle. The compiler takes one count on its own: a borrow pin (decision 25), which holds the cell a borrow reaches its place through (`counted_handle_retain_code`, `src/codegen/exprs/drop-dup.yo`). There is no dup glue: no `___dup`, no per-type copy function. A `downcast` that copies an owning payload out of a `Dyn` calls the payload's `clone` from the `Dyn`'s `Clone` evidence, which the evaluator requires (`evaluate_downcast`). A place lent to a call takes no count: a `&` argument borrows it, and the checker keeps its owner alive for the call (E0910, E0911, E0913, E0916; an `Rc`/`Arc` payload is read-only through the handle, decision 46). No implicit copy takes a count: every store (`transfer_value_into`, `src/evaluator/utils.yo`) moves a value that needs a drop (`type_needs_drop_glue` is part of `type_requires_explicit_copy`) or rejects the copy (E0901), and copies any other value bitwise. A type that still mentions an open type variable is judged at its instantiation. A last-use move has no count traffic; plain data copies without a count; a `Box` moves and is never counted.
 
 ### Where a count is read
 
@@ -266,7 +266,7 @@ A move-only value type (a value `struct`/`enum`/`newtype` with a `Drop` impl, or
 
 ### A hand-written C declaration must be registered, or its drops vanish
 
-`generate_deferred_drop_expressions` (`src/codegen/exprs/drop-dup.yo`) silently skips a `___drop` whose target is not in `declared_c_var_names` (the guard for elided declarations). `get_variable_type_string` records every name it declares; a site that writes its own `get_type_string(t) + " " + name + ";"` must call `context.base.declared_c_var_names.insert(name)` itself. When a scheduled drop is "missing" from the C, check this set before the evaluator.
+`generate_deferred_drop_expressions` (`src/codegen/exprs/drop-dup.yo`) silently skips a `__yo_drop` whose target is not in `declared_c_var_names` (the guard for elided declarations). `get_variable_type_string` records every name it declares; a site that writes its own `get_type_string(t) + " " + name + ";"` must call `context.base.declared_c_var_names.insert(name)` itself. When a scheduled drop is "missing" from the C, check this set before the evaluator.
 
 - **Release timing** (for leak tests): statement temps are released at SCOPE end, except a temp the statement LENDS (`&temp` call arguments, a borrowed `match` scrutinee), dropped right after its statement (`_flush_stmt_lent_temp_drops`, `src/codegen/exprs/begin.yo`). The old-value save of a FIELD reassignment (`k.next = .None`) is released at the enclosing scope's end, so a `Drop` counter read later in the same scope still sees the old handle alive: clear the field inside its own function.
 - **An emitter whose expression carries an owning result temp declares that temp itself** (`attach_temp_variable_to_expr(expr, true, …)` in the evaluator) and returns its name. Calls, tuples, arrays, `dyn()`, `match`, `cond`, `downcast` and `upcast` do; a single-expression emitter uses `bind_owning_result_temp` (`exprs/other-fn-call.yo`). A binding, a by-value argument and `&` re-declare an operand that is not already its temp; a `&self` receiver and a discarded statement do not. Check a new producer by comparing `x := e`, `e.m()` (a `&self` method) and `e;` under `--sanitize address`.
@@ -306,7 +306,7 @@ A minted temp that has a `sm->var_<id>` slot has its deferred drop rendered agai
 
 ### An arm emitter must emit the rendered code of a unit arm
 
-Some generators RETURN their statement instead of emitting it (`___drop(x)` renders `__yo_decr_rc(x)`). An arm emitter that assigns value arms to the result temp and emits NOTHING for a unit arm loses the statement (it emptied `HashMap._resize`'s release loop). An unassigned unit arm's non-empty code goes out as `code;` (a bare temp name excepted): `_emit_unassigned_arm_code` in `cond.yo`, `_emit_case_body_no_break` in `match.yo`. A suspiciously empty C body (an `if` with two empty branches, a loop that only computes a pointer) is this class.
+Some generators RETURN their statement instead of emitting it (`__yo_drop(x)` of a value enum renders `__yo_venum_drop_<T>(&x)`). An arm emitter that assigns value arms to the result temp and emits NOTHING for a unit arm loses the statement (it emptied `HashMap._resize`'s release loop). An unassigned unit arm's non-empty code goes out as `code;` (a bare temp name excepted): `_emit_unassigned_arm_code` in `cond.yo`, `_emit_case_body_no_break` in `match.yo`. A suspiciously empty C body (an `if` with two empty branches, a loop that only computes a pointer) is this class.
 
 ### A function returning a reference: cond arms
 

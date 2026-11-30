@@ -361,6 +361,8 @@ test("Rc reference counting", {
 });
 ```
 
+The count lives in `Rc`'s own impls, as in Rust: `Clone` takes one count and `Drop` releases one, the last release dropping the payload. `Arc` does the same atomically. Code that holds a count on a cell through a raw pointer turns it back into a handle with `Rc.from_raw(p)` / `Arc.from_raw(p)`, Rust's `Rc::from_raw`: `p : *T` is the cell's address, and the handle takes over the count. Taking a raw pointer, they are called only from a `pragma(Pragma.AllowUnsafe)` file.
+
 ### Mutating a Shared Payload: `RefCell`, `Rc.get_mut`, `Rc.make_mut`, `Rc.try_unwrap`
 
 An `Rc`'s payload is shared, so it is **read-only through the handle**, as
