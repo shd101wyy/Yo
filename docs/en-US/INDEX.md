@@ -45,7 +45,7 @@ any page named here; `yo context --docs` lists them.
   safety, `downcast`/`upcast` and existential types.
 - [ADVANCED_TYPES](./ADVANCED_TYPES.md): higher-kinded types, GADTs and
   typestate.
-- [ERROR_HANDLING](./ERROR_HANDLING.md): `Result`, `Error`/`AnyError`,
+- [ERROR_HANDLING](./ERROR_HANDLING.md): `Result` and `try`, `Error`/`AnyError`,
   `Exception` and `ResumableException`.
 - [MODULES](./MODULES.md): `import`/`export`, module-level bindings and
   order-independent definitions.
