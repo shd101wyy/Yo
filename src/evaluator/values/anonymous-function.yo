@@ -637,7 +637,7 @@ _closure_result_origin_check :: (fn(ft : &TypeValue, labels : &ArrayList(String)
               with_code(
                 format_error_message_with_help(
                   ast_expr_token(body),
-                  `The closure's result points into its parameter \`${rn}\`, but the slot it is typed against declares its result \`${type_to_string(&fn_result_slot(ft))}\`, whose origin does not name that parameter. The slot's type is what its callers free their arguments by, so the result may point only into the places its origin lists (decision 43, plans/backlog/REFERENCES_AND_ORIGINS.md O2, O7).`,
+                  `The closure's result points into its parameter \`${rn}\`, but the slot it is typed against declares its result \`${type_to_string(&fn_result_slot(ft))}\`, whose origin does not name that parameter. The slot's type is what its callers free their arguments by, so the result may point only into the places its origin lists.`,
                   Option(String).Some(String.from("return a value built over a parameter the slot's result origin names, or an owned value"))
                 ),
                 E_ORIGIN_MISMATCH
@@ -1107,7 +1107,7 @@ _evaluate_capture_list :: (
         }
       );
       if(root_var.*.is_module_level(), {
-        _cap_list_error(ctx, exn, &root_tok, `A borrow capture cannot name the module-level binding \`${root_tok.*.value.*}\`: a module-level place has no owner the closure's borrow could be checked against (decision 18, rule 3). Read it inside the body, or capture a copy: \`${label} : ${ast_expr_to_string(&place_e)}\`.`);
+        _cap_list_error(ctx, exn, &root_tok, `A borrow capture cannot name the module-level binding \`${root_tok.*.value.*}\`: a module-level place has no owner the closure's borrow could be checked against. Read it inside the body, or capture a copy: \`${label} : ${ast_expr_to_string(&place_e)}\`.`);
       });
       if(root_var.*.is_compile_time_only(), {
         _cap_list_error(ctx, exn, &root_tok, `A borrow capture cannot name \`${root_tok.*.value.*}\`: it is a compile-time value with no runtime storage.`);
@@ -1160,14 +1160,14 @@ _evaluate_capture_list :: (
           ctx,
           exn,
           ast_expr_token(&place_e),
-          `A borrow capture cannot reach through an \`Rc\`/\`Arc\` (or any \`ref\` object or pointer dereference): \`${ast_expr_to_string(&place_e)}\` lives in a shared cell, and a closure, which may be copied, cannot hold the cell's run-time borrow mark (decision 38 D). Capture the handle and re-derive the place on each call: \`{ &${root_tok.*.value.*} }(...) => ${ast_expr_to_string(&place_e)}...\`.`
+          `A borrow capture cannot reach through an \`Rc\`/\`Arc\` (or any \`ref\` object or pointer dereference): \`${ast_expr_to_string(&place_e)}\` lives in a shared cell, and a closure, which may be copied, cannot hold the cell's run-time borrow mark. Capture the handle and re-derive the place on each call: \`{ &${root_tok.*.value.*} }(...) => ${ast_expr_to_string(&place_e)}...\`.`
         );
       });
       // §3.13 A2: a future keeps its own copy of a `&T` parameter it borrows
       // (C receives the parameter by value, in the frame the future may
       // outlive), so it borrows the parameter whole, not a place inside it.
       if(ctx.is_inside_io_async_call && root_var.*.is_imm_borrow() && (fields.len() > usize(0)), {
-        _cap_list_error(ctx, exn, ast_expr_token(&place_e), `An \`io.async\` body borrows a \`&\` parameter whole: \`${ast_expr_to_string(&place_e)}\` is a place inside the parameter \`${root_tok.*.value.*}\`, which the future copies when it is made (plans/VALUES_BY_DEFAULT.md §3.13 A2). Borrow what the parameter refers to whole, \`{ ${root_tok.*.value.*} : &${root_tok.*.value.*}.* }\`, and read \`${ast_expr_to_string(&place_e)}\` in the body.`);
+        _cap_list_error(ctx, exn, ast_expr_token(&place_e), `An \`io.async\` body borrows a \`&\` parameter whole: \`${ast_expr_to_string(&place_e)}\` is a place inside the parameter \`${root_tok.*.value.*}\`, which the future copies when it is made. Borrow what the parameter refers to whole, \`{ ${root_tok.*.value.*} : &${root_tok.*.value.*}.* }\`, and read \`${ast_expr_to_string(&place_e)}\` in the body.`);
       });
       if(is_mut, {
         // Decision 38 D: a `mut` capture's place must be writable.
