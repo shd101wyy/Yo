@@ -84,8 +84,8 @@ test("slice_copy takes its receiver by value: the view it returns is static only
   // A `self : &Self` receiver let `slice_copy` build a static view from a
   // reference that need not point at static bytes
   // (issues/fixed/2026-11-14-str-slice-copy-builds-a-static-view-from-a-borrowed-receiver.md).
-  (f : (fn(s : str, r : &Range(usize)) -> str)) = str.slice_copy;
-  (g : (fn(s : str, r : &RangeInclusive(usize)) -> str)) = str.slice_copy_inclusive;
+  (f : (fn(s : &(str, static), r : &Range(usize)) -> &(str, static))) = str.slice_copy;
+  (g : (fn(s : &(str, static), r : &RangeInclusive(usize)) -> &(str, static))) = str.slice_copy_inclusive;
   s := "hello";
   t := f(s, &(usize(1) .. usize(3)));
   u := g(s, &(usize(1) ..= usize(3)));
@@ -118,14 +118,14 @@ test("a closure captures a &str binding by value", {
 // its `&str` parameter, or a local copy of a `str` parameter, as the
 // `&(str, static)` value it is; a literal at a by-value binder is that value
 // (issues/fixed/2026-11-16-a-string-literal-in-a-str-field-is-lent-as-a-place.md).
-_StrHolder :: struct(name : str);
-_StrTagged :: enum(Tag(name : str), Empty);
-_str_id :: (fn(s : &str) -> str)(s);
-_str_copy :: (fn(a : str) -> str)({
+_StrHolder :: struct(name : &(str, static));
+_StrTagged :: enum(Tag(name : &(str, static)), Empty);
+_str_id :: (fn(s : &str) -> &(str, static))(s);
+_str_copy :: (fn(a : &(str, static)) -> &(str, static))({
   r := a;
   r
 });
-_str_pick :: (fn(a : str, b : str, c : bool) -> str)({
+_str_pick :: (fn(a : &(str, static), b : &(str, static), c : bool) -> &(str, static))({
   x := cond(c => a, true => b);
   x
 });
@@ -151,7 +151,7 @@ test("a string literal fills a str field and payload, and a -> str function retu
 // `&(str, static)` value it is: a copy, which a local may take and an arm may
 // yield, whatever the match's mode
 // (issues/fixed/2026-11-16-a-str-payload-binding-is-a-reference-to-an-unsized-place.md).
-_str_or :: (fn(o : Option(str), d : str) -> str)(
+_str_or :: (fn(o : Option(&(str, static)), d : &(str, static)) -> &(str, static))(
   match(
     o,
     .Some(s) => {
@@ -161,11 +161,11 @@ _str_or :: (fn(o : Option(str), d : str) -> str)(
     .None => d
   )
 );
-_str_first :: (fn(xs : &ArrayList(str)) -> str)({
+_str_first :: (fn(xs : &ArrayList(&(str, static))) -> &(str, static))({
   v := match(xs.get(usize(0)), .Some(s) => s, .None => "~");
   v
 });
-_str_ref_or :: (fn(o : &Option(str)) -> usize)(
+_str_ref_or :: (fn(o : &Option(&(str, static))) -> usize)(
   match(
     o,
     .Some(s) => {
@@ -178,10 +178,10 @@ _str_ref_or :: (fn(o : &Option(str)) -> usize)(
 // A `str` element read through a raw pointer (`p.*` over a `*(&(str, static))`) is the
 // `&(str, static)` value itself, which a payload or a field stores as is
 // (ArrayList(str).get's `.Some((_ptr.add(index)).*)` emitted the address).
-_str_at :: (fn(p : *&(str, static), i : usize) -> Option(str))(.Some((p.add(i)).*));
+_str_at :: (fn(p : *&(str, static), i : usize) -> Option(&(str, static)))(.Some((p.add(i)).*));
 _str_holder_at :: (fn(p : *&(str, static), i : usize) -> _StrHolder)(_StrHolder(name : (p.add(i)).*));
 test("a str read through a raw pointer fills a payload and a field", {
-  mut(xs) := ArrayList(str).new();
+  mut(xs) := ArrayList(&(str, static)).new();
   xs.push("ab");
   xs.push("cde");
   match(
@@ -195,11 +195,11 @@ test("a str read through a raw pointer fills a payload and a field", {
   assert(match(xs.get(usize(1)), .Some(s) => (s.len() == usize(3)), .None => false), "get yields the element");
 });
 test("a str payload binds the &(str, static) value", {
-  assert((_str_or(Option(str).Some("abc"), "d") == "abc") && (_str_or(Option(str).None, "d") == "d"), "a local copy of a consumed payload is the arm's result");
-  mut(xs) := ArrayList(str).new();
+  assert((_str_or(Option(&(str, static)).Some("abc"), "d") == "abc") && (_str_or(Option(&(str, static)).None, "d") == "d"), "a local copy of a consumed payload is the arm's result");
+  mut(xs) := ArrayList(&(str, static)).new();
   assert(_str_first(&xs) == "~", "the default arm");
   xs.push("hi");
   assert(_str_first(&xs) == "hi", "a payload yielded by an arm");
-  o := Option(str).Some("four");
+  o := Option(&(str, static)).Some("four");
   assert(_str_ref_or(&o) == usize(4), "a local copy of a borrowed match's payload");
 });

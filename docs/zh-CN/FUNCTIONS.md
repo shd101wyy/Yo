@@ -120,7 +120,7 @@ add(y : 4, x : 3); // 错误：命名参数必须按顺序（x 在 y 之前）
 `never` 是不会正常结束的表达式的类型：`__yo_panic(...)`，或调用一个声明为 `-> never` 的函数。它可以流入任何类型，因此一个发散的分支适配其他分支产生的任何类型；除 `never` 本身外，没有类型能流入 `never`：
 
 ```yo
-die :: (fn(msg : str) -> never)(__yo_panic(msg));
+die :: (fn(msg : &str) -> never)(__yo_panic(msg));
 
 pick :: (fn(flag : bool) -> i64)({
   x := cond(flag => i32(3), true => die("unreachable")); // x : i32
@@ -159,7 +159,7 @@ create_user(name : `Bob`, age : i32(30)); // 显式指定 age
 如果自然的默认值需要运行时计算，就把默认值设为 `.None`，在函数体里再决定。这样省略的参数读作“未提供”，而不是某个哨兵值：
 
 ```yo
-greet :: (fn(name : str, (greeting : Option(String)) ?= .None) -> String)(
+greet :: (fn(name : &str, (greeting : Option(String)) ?= .None) -> String)(
   match(
     greeting,
     .Some(g) => `${g}, ${name}`,
@@ -267,10 +267,10 @@ Iterator: its associated type Item is String, not i32.`
 // Result 的 kind 是：(Type, Type) -> Type
 // 偏应用固定一个参数：
 IntResult :: Result(_, i32); // kind: Type -> Type
-StrOkResult :: Result(str, _); // kind: Type -> Type
+StrOkResult :: Result(&(str, static), _); // kind: Type -> Type
 // 像任何类型构造器一样使用：
 (r : IntResult(bool)) = .Ok(true); // = Result(bool, i32)
-(r2 : StrOkResult(i32)) = .Err(i32(404)); // = Result(str, i32)
+(r2 : StrOkResult(i32)) = .Err(i32(404)); // = Result(&(str, static), i32)
 ```
 
 偏应用**仅**适用于编译期函数（返回类型为 `comptime` 的函数），不能用于运行时函数。

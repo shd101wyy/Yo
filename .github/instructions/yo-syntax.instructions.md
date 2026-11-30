@@ -688,7 +688,7 @@ infix pattern needs its own parentheses.
 Shape :: enum(
   Circle(radius : i32),
   Rectangle(width : i32, height : i32),
-  Triangle(base : i32, height : i32, label : str)
+  Triangle(base : i32, height : i32, label : &(str, static))
 );
 
 area :: (fn(s : Shape) -> i32)(

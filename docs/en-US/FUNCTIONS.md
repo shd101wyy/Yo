@@ -121,7 +121,7 @@ add(y : 4, x : 3); // Error: Named arguments must be in order (x before y)
 `never` is the type of an expression that does not complete: `__yo_panic(...)`, or a call to a function declared `-> never`. It flows into every type, so a diverging arm fits whatever the other arms produce, and nothing else flows into `never`:
 
 ```yo
-die :: (fn(msg : str) -> never)(__yo_panic(msg));
+die :: (fn(msg : &str) -> never)(__yo_panic(msg));
 
 pick :: (fn(flag : bool) -> i64)({
   x := cond(flag => i32(3), true => die("unreachable")); // x : i32
@@ -167,7 +167,7 @@ the body. An omitted argument then reads as "not given" instead of as a
 sentinel value:
 
 ```yo
-greet :: (fn(name : str, (greeting : Option(String)) ?= .None) -> String)(
+greet :: (fn(name : &str, (greeting : Option(String)) ?= .None) -> String)(
   match(
     greeting,
     .Some(g) => `${g}, ${name}`,
@@ -283,10 +283,10 @@ Multi-parameter type constructors can be partially applied using `_` as a placeh
 // Result has kind: (Type, Type) -> Type
 // Partial application fixes one parameter:
 IntResult :: Result(_, i32); // kind: Type -> Type
-StrOkResult :: Result(str, _); // kind: Type -> Type
+StrOkResult :: Result(&(str, static), _); // kind: Type -> Type
 // Use like any type constructor:
 (r : IntResult(bool)) = .Ok(true); // = Result(bool, i32)
-(r2 : StrOkResult(i32)) = .Err(i32(404)); // = Result(str, i32)
+(r2 : StrOkResult(i32)) = .Err(i32(404)); // = Result(&(str, static), i32)
 ```
 
 Partial application works **only** on comptime functions (functions whose return type is `comptime`). It cannot be used on runtime functions.

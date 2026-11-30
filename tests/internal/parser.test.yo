@@ -14,7 +14,7 @@ pragma(Pragma.AllowUnsafe);
 { assert, panic } :: import("std/assert");
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 // Check that two String values are equal; fails with msg if not.
-assert_str_eq :: (fn(actual : &String, expected : &String, msg : str) -> unit)(
+assert_str_eq :: (fn(actual : &String, expected : &String, msg : &(str, static)) -> unit)(
   if(actual.* == expected.*, (), {
     println(`assert_str_eq FAILED: expected="${expected}" actual="${actual}" — ${msg}`);
     assert(false, &msg);
@@ -833,7 +833,7 @@ test("Parse colon : with multi-line parenthesized -> RHS in struct field", {
 // `import("std/fmt")` and the formatter block, whose printed form holds
 // `spec_begin)("<spec>")` and `(<expr>.fmt)`, showing exactly where the peel
 // cut.
-_ts :: (fn(inner : str) -> String)({
+_ts :: (fn(inner : &(str, static)) -> String)({
   mut(sb) := StringBuilder.new();
   sb.write_byte(u8(96));
   sb.write_str(inner);
@@ -844,7 +844,7 @@ _ts :: (fn(inner : str) -> String)({
 // throwing handler INSIDE the `test(...)` body, and a `(err) -> { …; unwind(()); }`
 // closure hoisted into a top-level helper emits a `Failed to transpile` stub
 // under the seed compiler (issues/fixed/ftt-stub-in-live-closure-falls-off-non-void-function.md).
-_parse_ts :: (fn(inner : str, exn : Exception) -> String)({
+_parse_ts :: (fn(inner : &(str, static), exn : Exception) -> String)({
   prog := parse(_ts(inner), `test.yo`, exn);
   assert(prog.len() == usize(2), "template string should parse to import + rendering");
   match(
@@ -861,7 +861,7 @@ test("Peel a format spec off a MULTIBYTE template expression", {
       }
     )
   );
-  cut :: (fn(got : String, expr : str, spec : str) -> bool)(
+  cut :: (fn(got : String, expr : &(str, static), spec : &(str, static)) -> bool)(
     got.contains(`spec_begin)("${spec}")`) && got.contains(`(${expr}.fmt)(`)
   );
   assert(cut(_parse_ts("${x:>8}", exn), "x", ">8"), "ASCII control case");
@@ -951,7 +951,7 @@ test("A spec'd part is written in a spec frame; a trailing ? selects Debug", {
 /// 2, column 11, where every caller's `y := `${n:...}`;` starts its spec
 /// (the whole template would anchor at column 6). The thrown text comes
 /// from `_parse_error_text`, defined with the E0003 rows below.
-_expect_e0931 :: (fn(src : &String, bad_rune : str) -> unit)({
+_expect_e0931 :: (fn(src : &String, bad_rune : &(str, static)) -> unit)({
   s := _parse_error_text(src);
   if(!s.contains(`error[E0931]`), {
     println(`expected E0931, got: ${s}`);
@@ -990,7 +990,7 @@ test("Every spec form the grammar admits still parses exactly as before", {
       }
     )
   );
-  cut :: (fn(got : String, spec : str) -> bool)(got.contains(`spec_begin)("${spec}")`));
+  cut :: (fn(got : String, spec : &(str, static)) -> bool)(got.contains(`spec_begin)("${spec}")`));
   // width, precision alone, each align, fill+align, `+`, `#`, `0`, each
   // kind, and the stages combined in grammar order.
   assert(cut(_parse_ts("${x:8}", exn), "8"), "width");
@@ -1565,7 +1565,7 @@ test("a template's lowered tokens sit at the template, not at the start of the m
 // every punctuation token of a kind holds that kind's shared cell. A change
 // that silently stops interning (a copy of the text per token) fails here
 // instead of only moving the memory ratchet.
-_value_cells_of :: (fn(toks : &ArrayList(Token), text : str) -> ArrayList(Rc(String)))({
+_value_cells_of :: (fn(toks : &ArrayList(Token), text : &(str, static)) -> ArrayList(Rc(String)))({
   mut(out) := ArrayList(Rc(String)).new();
   (mut(i) : usize) = usize(0);
   while(i < toks.len(), i = (i + usize(1)), {

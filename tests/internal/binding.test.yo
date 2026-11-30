@@ -33,7 +33,7 @@ import("std/fmt");
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-mk_token :: (fn(kind : TokenKind, value : str) -> Token)(
+mk_token :: (fn(kind : TokenKind, value : &(str, static)) -> Token)(
   Rc.new(
     TokenData(
       kind : kind,
@@ -46,15 +46,15 @@ mk_token :: (fn(kind : TokenKind, value : str) -> Token)(
     )
   )
 );
-mk_ident :: (fn(id : usize, name : str) -> AstExpr)(
+mk_ident :: (fn(id : usize, name : &(str, static)) -> AstExpr)(
   Rc.new(AstExprNode.Atom(id, mk_token(TokenKind.Identifier, name)))
 );
-mk_op :: (fn(id : usize, op : str) -> AstExpr)(
+mk_op :: (fn(id : usize, op : &(str, static)) -> AstExpr)(
   Rc.new(AstExprNode.Atom(id, mk_token(TokenKind.Operator, op)))
 );
 /// Build a `(name : typename)` FnCall:
 ///   FnCall(call_id, Atom(":"), [Atom(name_id, name), Atom(type_id, typename)], true, ":"-token)
-mk_binding_expr :: (fn(call_id : usize, name_id : usize, name : str, type_id_ : usize, typename : str) -> AstExpr)({
+mk_binding_expr :: (fn(call_id : usize, name_id : usize, name : &(str, static), type_id_ : usize, typename : &(str, static)) -> AstExpr)({
   callee := Rc.new(AstExprNode.Atom(call_id + usize(10000), mk_token(TokenKind.Operator, BK_COLON)));
   mut(args) := ArrayList(AstExpr).new();
   args.push(mk_ident(name_id, name));
@@ -69,7 +69,7 @@ mk_comptime_wrap :: (fn(call_id : usize, inner : &AstExpr) -> AstExpr)({
   Rc.new(AstExprNode.FnCall(call_id, callee, Rc.new(args), false, mk_token(TokenKind.Identifier, BK_COMPTIME)))
 });
 /// Build a `(comptime(name) : typename)` binding.
-mk_comptime_binding :: (fn(call_id : usize, name_id : usize, name : str, type_id_ : usize, typename : str) -> AstExpr)({
+mk_comptime_binding :: (fn(call_id : usize, name_id : usize, name : &(str, static), type_id_ : usize, typename : &(str, static)) -> AstExpr)({
   ct_call_id := (call_id + usize(500));
   comptime_lhs := mk_comptime_wrap(ct_call_id, mk_ident(name_id, name));
   callee := Rc.new(AstExprNode.Atom(call_id + usize(10000), mk_token(TokenKind.Operator, BK_COLON)));

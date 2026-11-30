@@ -161,8 +161,8 @@ my_i32_tuple := 12; // my_i32_tuple: i32
 // 需要额外的逗号才能构成元组
 my_i32_tuple := (12,); // my_i32_tuple: (i32,). Free type
 (i32_tuple : (i32, i32, i32)) = (1, 2, 3); // tuple: (i32, i32, i32). Free type
-mixed_tuple := (1, true, "Hello"); // mixed_tuple: (i32, bool, *u8[6,'\0']). Free type
-(a, b, c) := mixed_tuple; // a: i32, b: bool, c: *u8[6,'\0']. Free type
+mixed_tuple := (1, true, "Hello"); // mixed_tuple: (i32; bool; &(str, static))
+(a, b, c) := mixed_tuple; // a: i32, b: bool, c: &(str, static)
 a := mixed_tuple.0;
 b := mixed_tuple.1;
 c := mixed_tuple.2;
@@ -191,8 +191,9 @@ Yo 中不存在指向堆的切片类型。可能在底层缓冲区被释放后�
 - **区间操作是拷贝。** 在 `ArrayList(T)` 与 `String` 上，`xs(a..b)` 和
   `xs(a..=b)` 会降低为 `slice_copy` / `slice_copy_inclusive`，产生一个
   独立持有的值，而不是源缓冲区上的窗口。
-- **`str` 是唯一的内建视图**，且只指向静态字符串数据 —— `str` 上的
-  `s(a..b)` 是静态字节上的零拷贝窗口，永远不会悬空。
+- **`&str` 是借用，并按借用检查。** `str` 上的 `&s(a..b)` 是指向同一段字节、
+  带有 `s` 的来源（origin）的 `&str`，因此它不能比 `s` 所借用的东西活得更久；
+  字符串字面量的区间是 `&(str, static)`。
 - **元素访问只交出值，从不交出内部指针** —— `xs.get(i)` 返回元素
   （`Copy` 类型返回拷贝，用 `xs(i) = v` 写回；其余用
   `xs.get_cloned(i)`，`Rc` 元素得到第二个句柄，容器增长后依然有效），见
