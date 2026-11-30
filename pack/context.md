@@ -393,6 +393,11 @@ export(main);
   `Result(_, String)`. I/O reports failure through the `exn : Exception`
   effect, and `exn.throw(dyn(Box.new(e)))` needs an `e` that implements
   `Error` (a string does not).
+- `try(r)` is Rust's `r?`: the `.Ok` value, or `return(.Err(e))` from the
+  enclosing function, closure or `io.async` body (`From`-converted when its
+  error type differs, else E0940); on an `Option`, the `.Some` value or
+  `return(.None)`. The body's result must be the same kind (E0939); not in a
+  `test(...)` body. `opt.ok_or(err)` and `res.ok()` convert between the two.
 - `opt == .None` needs an `Eq` payload type (E0610); `opt.is_none()` and
   `match` work for every `T`.
 - `unwrap`/`expect` are E0611 outside unsafe and test files: `match`, or use
@@ -636,6 +641,7 @@ name that does not resolve (E0401) gets a help line naming the Yo spelling.
 | `m.lock()`, `c.borrow_mut()` | `m.with_lock(v => ..)`, `c.with_mut(v => ..)` on `RefCell`; no guards |
 | `Cell<T>` | `Cell(T)` (`std/sync/cell`), `T <: Copy`: `c.get()`, `c.set(v)` |
 | `thread::spawn`, `JoinHandle<T>` | `Thread(T).spawn((io : Io) => ..)`, `t.join()` |
+| `expr?` | `try(expr)`: a builtin, not an operator |
 | `io::Result<T>` | `exn : Exception` and `io : Io`, `-> Impl(Future(T, IoExn))` |
 | `sync::Weak`, `atomic::Ordering` | `ArcWeak`, `MemoryOrder` |
 | `Duration` over `u64`/`u128` | `Duration` over `i64`; `as_millis() -> i64` |

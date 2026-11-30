@@ -1,0 +1,216 @@
+//! `try(expr)` (plans/backlog/ERRORS_AS_VALUES.md E-1): on a `Result` it is
+//! the `.Ok` value or returns the `.Err` from the enclosing function,
+//! closure or `io.async` body, converted through `From` when the body's
+//! error type is another one; on an `Option` it is the `.Some` value or
+//! returns `.None`. The exit is an ordinary `return(...)`: the locals live at
+//! it are dropped once, a local the operand moved is not dropped again, and a
+//! run-time `ensures` is checked on it (the failing check is the cli-case
+//! `contracts-runtime-try-early-return`; E0939 and E0940 are the cli-cases
+//! `try-operand-not-result-or-option` and `try-error-not-convertible`).
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+
+NumError :: enum(Negative(n : i32), TooBig);
+checked :: (fn(x : i32) -> Result(i32, NumError))(
+  cond(
+    (x < i32(0)) => .Err(.Negative(n : x)),
+    (x > i32(100)) => .Err(.TooBig),
+    true => .Ok(x)
+  )
+);
+_is_negative :: (fn(r : Result(i32, NumError), n : i32) -> bool)(
+  match(r, .Ok(_) => false, .Err(.Negative(m)) => (m == n), .Err(.TooBig) => false)
+);
+_is_too_big :: (fn(r : Result(i32, NumError)) -> bool)(match(r, .Ok(_) => false, .Err(.TooBig) => true, .Err(.Negative(_)) => false));
+_is_ok :: (fn(r : Result(i32, NumError), v : i32) -> bool)(match(r, .Ok(x) => (x == v), .Err(_) => false));
+
+sum2 :: (fn(a : i32, b : i32) -> Result(i32, NumError))({
+  x := try(checked(a));
+  y := try(checked(b));
+  .Ok(x + y)
+});
+test("try on a Result is the .Ok value, and returns the .Err", {
+  assert(_is_ok(sum2(i32(1), i32(2)), i32(3)), "both operands are Ok");
+  assert(_is_negative(sum2(i32(-4), i32(2)), i32(-4)), "the first returns its Err");
+  assert(_is_too_big(sum2(i32(1), i32(200))), "the second returns its Err");
+});
+
+sum2_inline :: (fn(a : i32, b : i32) -> Result(i32, NumError))(.Ok(try(checked(a)) + try(checked(b))));
+nested :: (fn(a : i32) -> Result(i32, NumError))(.Ok(try(checked(try(checked(a)) * i32(2)))));
+test("try in operand position and nested in another try's operand", {
+  assert(_is_ok(sum2_inline(i32(5), i32(6)), i32(11)), "inline Ok");
+  assert(_is_negative(sum2_inline(i32(5), i32(-6)), i32(-6)), "inline Err");
+  assert(_is_ok(nested(i32(30)), i32(60)), "nested Ok");
+  assert(_is_too_big(nested(i32(80))), "the outer try returns its Err");
+  assert(_is_negative(nested(i32(-1)), i32(-1)), "the inner try returns its Err");
+});
+
+half :: (fn(x : i32) -> Option(i32))(
+  cond(
+    ((x % i32(2)) == i32(0)) => .Some(x / i32(2)),
+    true => .None
+  )
+);
+quarter :: (fn(x : i32) -> Option(i32))({
+  h := try(half(x));
+  q := try(half(h));
+  .Some(q)
+});
+test("try on an Option is the .Some value, and returns .None", {
+  assert(match(quarter(i32(12)), .Some(v) => (v == i32(3)), .None => false), "12 / 4");
+  assert(quarter(i32(6)).is_none(), "6 / 2 is odd");
+  assert(quarter(i32(7)).is_none(), "7 is odd");
+});
+
+ConfigError :: enum(Bad(e : NumError), Missing);
+impl(ConfigError, From(NumError)(from : (e -> ConfigError.Bad(e : e))));
+load :: (fn(x : i32) -> Result(i32, ConfigError))({
+  v := try(checked(x));
+  .Ok(v * i32(10))
+});
+test("try converts the .Err through From by value when the error types differ", {
+  assert(match(load(i32(4)), .Ok(v) => (v == i32(40)), .Err(_) => false), "Ok passes");
+  assert(match(load(i32(-2)), .Err(.Bad(.Negative(n))) => (n == i32(-2)), _ => false), "Negative is wrapped in Bad");
+  assert(match(load(i32(500)), .Err(.Bad(.TooBig)) => true, _ => false), "TooBig is wrapped in Bad");
+});
+
+/// A closure's `try` returns from the closure: `outer` returns an `i32`, and
+/// runs on after the closure's early return.
+outer :: (fn(x : i32) -> i32)({
+  (f : Impl(Fn(y : i32) -> Result(i32, NumError))) = (y => {
+    v := try(checked(y));
+    .Ok(v + i32(1))
+  });
+  r := f(x);
+  after := match(r, .Ok(v) => v, .Err(_) => i32(-1));
+  after * i32(2)
+});
+test("try in a closure returns from the closure", {
+  assert(outer(i32(4)) == i32(10), "Ok: (4 + 1) * 2");
+  assert(outer(i32(-4)) == i32(-2), "Err: the closure returned, outer ran on");
+});
+
+double_later :: (fn(x : i32, io : Io) -> Impl(Future(Result(i32, NumError), Io)))(
+  io.async((io : Io) => {
+    v := try(checked(x));
+    .Ok(v * i32(2))
+  })
+);
+quadruple_later :: (fn(x : i32, io : Io) -> Impl(Future(Result(i32, NumError), Io)))(
+  io.async((io : Io) => {
+    v := try(io.await(double_later(x, io), io));
+    .Ok(v * i32(2))
+  })
+);
+test("try in an io.async body returns from the body, and over an awaited Result", {
+  assert(_is_ok(io.await(double_later(i32(4), io), io), i32(8)), "Ok");
+  assert(_is_negative(io.await(double_later(i32(-3), io), io), i32(-3)), "the body returned its Err");
+  assert(_is_ok(io.await(quadruple_later(i32(5), io), io), i32(20)), "awaited Ok");
+  assert(_is_too_big(io.await(quadruple_later(i32(101), io), io)), "the awaited Err is returned");
+});
+
+first_too_big :: (fn(xs : &ArrayList(i32)) -> Result(i32, NumError))({
+  mut(total) := i32(0);
+  for(xs, x => {
+    total = (total + try(checked(x.*)));
+  });
+  .Ok(total)
+});
+test("try in a for body returns from the function", {
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  xs.push(i32(2));
+  assert(_is_ok(first_too_big(&xs), i32(3)), "every element is Ok");
+  xs.push(i32(300));
+  xs.push(i32(4));
+  assert(_is_too_big(first_too_big(&xs)), "the loop's try returned");
+});
+
+/// The `ensures` is checked on `try`'s early return as on the tail: both
+/// exits keep it here, so both checks pass.
+bounded :: (fn(x : i32, ensures(match(&result, .Ok(v) => (v.* <= i32(101)), .Err(_) => true))) -> (result : Result(i32, NumError)))({
+  v := try(checked(x));
+  .Ok(v + i32(1))
+});
+test("a contracted function's try exit passes its ensures check", {
+  assert(_is_ok(bounded(i32(7)), i32(8)), "the tail");
+  assert(_is_too_big(bounded(i32(700))), "the early return");
+});
+
+// Drops on the early return. `g_try_drops` adds up the `n` of every dropped
+// `_TryTok`.
+(mut(g_try_drops) : i32) = i32(0);
+_TryTok :: struct(n : i32);
+impl(
+  _TryTok,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_try_drops = (g_try_drops + self.n);
+    })
+  )
+);
+_sink :: (fn(t : _TryTok) -> unit)(());
+_checked_taking :: (fn(t : _TryTok, x : i32) -> Result(i32, NumError))({
+  _sink(t);
+  checked(x)
+});
+/// `a` and `s` are live at the `try`; `b` is not bound yet.
+live_locals :: (fn(x : i32) -> Result(i32, NumError))({
+  a := _TryTok(n : i32(1));
+  mut(s) := ArrayList(i32).new();
+  s.push(i32(9));
+  v := try(checked(x));
+  b := _TryTok(n : i32(10));
+  .Ok(v + a.n + b.n + s(usize(0)))
+});
+/// The operand moves `t`: the early return does not drop it again.
+moved_in_operand :: (fn(x : i32) -> Result(i32, NumError))({
+  t := _TryTok(n : i32(100));
+  v := try(_checked_taking(t, x));
+  .Ok(v)
+});
+/// `t` moves after the `try`: the early return drops it, the tail path moves it.
+moved_after :: (fn(x : i32) -> Result(i32, NumError))({
+  t := _TryTok(n : i32(1000));
+  v := try(checked(x));
+  _sink(t);
+  .Ok(v)
+});
+test("the early return drops each live local once", {
+  g_try_drops = i32(0);
+  assert(_is_ok(live_locals(i32(2)), i32(22)), "Ok");
+  assert(g_try_drops == i32(11), "the tail drops a and b");
+  g_try_drops = i32(0);
+  assert(_is_too_big(live_locals(i32(200))), "Err");
+  assert(g_try_drops == i32(1), "the early return drops a only");
+  g_try_drops = i32(0);
+  assert(_is_ok(moved_in_operand(i32(3)), i32(3)), "Ok");
+  assert(_is_too_big(moved_in_operand(i32(300))), "Err");
+  assert(g_try_drops == i32(200), "the operand's callee dropped t, once per call");
+  g_try_drops = i32(0);
+  assert(_is_ok(moved_after(i32(3)), i32(3)), "Ok");
+  assert(g_try_drops == i32(1000), "moved into _sink");
+  assert(_is_negative(moved_after(i32(-3)), i32(-3)), "Err");
+  assert(g_try_drops == i32(2000), "dropped by the early return");
+});
+
+/// An owned payload passes through `try` on both arms.
+TextError :: enum(Msg(text : String));
+words :: (fn(n : i32) -> Result(ArrayList(String), TextError))(
+  cond(
+    (n < i32(0)) => .Err(.Msg(text : `negative ${n}`)),
+    true => {
+      mut(out) := ArrayList(String).new();
+      out.push(`w${n}`);
+      .Ok(out)
+    }
+  )
+);
+count_words :: (fn(n : i32) -> Result(usize, TextError))({
+  ws := try(words(n));
+  .Ok(ws.len())
+});
+test("an owned .Ok and an owned .Err pass through try", {
+  assert(match(count_words(i32(3)), .Ok(c) => (c == usize(1)), .Err(_) => false), "Ok");
+  assert(match(count_words(i32(-3)), .Ok(_) => false, .Err(.Msg(t)) => (t == `negative -3`)), "Err keeps its text");
+});
