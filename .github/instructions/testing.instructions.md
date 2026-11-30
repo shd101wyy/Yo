@@ -642,7 +642,8 @@ tests), and passing many files to one `yo test` call fails in 0 s.
 
 - **Always:** `yo build --std-path ./std` (when `src/` changed), `check ./src` and `check ./std` (each with
   `--std-path ./std`), `yo fmt --check` on the changed `.yo` files with the tree binary,
-  `bash scripts/check-issue-refs.sh`. About 15 min.
+  `bash scripts/check-issue-refs.sh`. About 15 min. A change to that script is checked by
+  `bash scripts/check-issue-refs-test.sh` (seconds; CI's tree-hygiene job runs it too).
 - **A tree-binary `check ./src` when the `src/` diff touches rules the tree enforces more strictly than
   the seed** (capture lists, borrow and reference spellings `&x`/`&mut x`/`.*`, a recently tightened
   rule): the seed's `check ./src` and `yo build` only prove the SEED accepts the tree, while the

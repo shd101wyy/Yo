@@ -256,6 +256,37 @@ test("the malformed forms report the first rune that does not fit", {
     );
   });
 });
+test("the scan walks the spec's bytes in place: a multibyte fill is one rune, an error index counts runes", {
+  // `_scan_spec` reads bytes, not a list of runes, so the three places a
+  // multibyte rune could slip are pinned: the fill is decoded whole, the
+  // reported `at` is a RUNE index (not the byte offset the scan stopped at),
+  // and a fill with no alignment after it is not a fill.
+  mut(bad) := ArrayList(Tuple(String, usize)).new();
+  bad.push((`中>5z`, usize(3)));
+  bad.push((`𝄞^5.2q`, usize(5)));
+  bad.push((`中中`, usize(0)));
+  bad.push((`中`, usize(0)));
+  (mut(i) : usize) = usize(0);
+  while(i < bad.len(), i = (i + usize(1)), {
+    (s, want) := match(
+      bad.get_cloned(i),
+      .Some(v) => v,
+      .None => (String.new(), usize(0))
+    );
+    match(
+      FormatSpec.validate(&s),
+      .Some(v) => assert((v.at == want), `'${s}' reported rune ${v.at.to_string()}, expected ${want.to_string()}`),
+      .None => assert(false, `'${s}' accepted by validate`)
+    );
+  });
+  fs := FormatSpec.parse("𝄞^5.2");
+  assert(fs.fill == rune(char : u32(0x1D11E)), "a 4-byte fill is decoded whole");
+  assert(fs.width == usize(5), "the width after a 4-byte fill");
+  assert(fs.precision == Option(usize).Some(usize(2)), "the precision after it");
+  assert(FormatSpec.parse("中").fill == rune(char : u32(0x20)), "a lone multibyte rune is not a fill");
+  assert(FormatSpec.parse("中>5z").fill == rune(char : u32(0x4E2D)), "the text after the stop is ignored");
+  assert(FormatSpec.parse("").width == usize(0), "an empty spec is the default");
+});
 test("a computed spec handed to spec_begin stays total (no runtime check)", {
   // The check is at parse time, for the spec a template SPELLS. A spec
   // computed at run time is parsed total: what it does not recognise is
