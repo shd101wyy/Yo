@@ -373,7 +373,7 @@ Tagged :: (fn(comptime(T) : Type) -> comptime(Type))(
 - A NAMED function value (or a written `(fn(y : i32) -> i32)(…)` literal) fits a function-typed slot only
   with the slot's modes, wherever it goes (E0601 "a parameter's mode is part of the function type"):
   a callback for `f : (fn(e : &E) -> T)` is `(fn(raise : &Raise) -> i32)`; a `Refine(T, p)` predicate is
-  `ghost_fn((fn(x : &i32) -> bool)(…))`. A lambda `(lhs, rhs) => …` takes its modes from the expected
+  `logic((fn(x : &i32) -> bool)(…))`. A lambda `(lhs, rhs) => …` takes its modes from the expected
   type; an annotated one spells them (`(v : &mut i32) => …`).
 - `fn` and `Fn` parameters always need labels: `Fn(s : &String) -> usize`, never `Fn(&String)`.
 - `&mut` cannot combine with `sink(...)` or with `generic`/`using` parameters (erased at run time).
@@ -1316,10 +1316,18 @@ while(i < n, {
 ```
 
 - `ghost(name := expr)` is a spec-only binding and `ghost(lemma(args));` a proof step — nothing else goes in
-  `ghost(...)` (E0929), and never inside a clause, a `ghost_fn` body or a law's proof block, which are ghost
-  already. `ghost_fn(fn-literal)` declares a spec-only function (a lemma when it returns `unit` with an
-  `ensures`): `permutation :: ghost_fn((fn(a : ArrayList(i32), b : ArrayList(i32)) -> bool)( /* ... */));`
-- Erased code (clauses, ghost bindings, `ghost_fn` bodies, proof steps) never calls a function with a contract,
+  `ghost(...)` (E0929), and never inside a clause, a `logic` or `lemma` body or a law's proof block, which are
+  ghost already.
+- Two erased forms (`plans/backlog/SPEC_AND_PROOF.md`), each wrapping a function literal written out in place;
+  their form errors are E0930. `logic(fn-literal)` is a total function used in specifications: it returns a
+  value, takes no `requires`/`ensures`/`assumed()`, and its body is one expression with a value on every path
+  (`permutation :: logic((fn(a : ArrayList(i32), b : ArrayList(i32)) -> bool)( /* ... */));`).
+  `lemma(fn-literal)` is a claim with its proof: it returns `unit`, carries an `ensures` (and usually a
+  `requires`), and its body ends normally on every path (no `panic`, no early `return`; a `while` needs
+  `decreases`); `assumed()` with the body `()` makes it an axiom. Reports name them `logic@<file>:<row>` (a
+  recursive one only) and `lemma@<file>:<row>`. `ghost_fn(...)` is read only under std/ (as `logic`, until
+  the seed carries `logic`); anywhere else it is E0933, which `yo fix` renames by shape.
+- Erased code (clauses, ghost bindings, `logic` and `lemma` bodies, proof steps) never calls a function with a contract,
   and a clause never calls a lemma (E0928); a law's clauses may call contracted functions, and a law cites a
   lemma in its proof block: `law(fn(..., ensures(q)) -> unit, { lemma(args); })`.
 - Pragmas: `pragma(Pragma.NoContracts);` erases all clauses; `pragma(Pragma.Verify);` proves them (a

@@ -49,7 +49,7 @@ safe_div :: (fn(x : i32, y : i32, requires(y != i32(0)), ensures(r == (x / y))) 
 调用除结果之外可能改变的东西称为它的**框架（frame）**。传给 `&mut`
 参数的实参，以及契约用 `old(...)` 关联的列表实参，会被重新绑定为被调方
 返回后的值。调用方的其余状态只有在被调方的框架受检时才保持不变：
-`ghost_fn`、`assumed()` 契约（作者担保它就是全部事实），或函数体在
+`logic` 函数或 `lemma`、`assumed()` 契约（作者担保它就是全部事实），或函数体在
 同一次运行中以 `verify` 模式被验证、且不调用任何框架开放的被调方的函数。
 其他被调方 —— `runtime` 或 `verify+` 模式的函数、调用了这类函数的 verify
 模式函数，或位于本次运行目标之外的文件中的 verify 模式函数（`yo compile`
@@ -213,10 +213,10 @@ is_odd :: (fn(n : i32, requires(n >= i32(0)), decreases(n)) -> (r : bool))(
 
 ### 引理：归纳证明
 
-Z3 不做归纳。递归 `ghost_fn` 的某些性质需要归纳才能证明，例如"在 `[0, n)` 上一致的两个列表在该区间内有相同的成员"。这类性质会一直是 `unknown`，直到你把它作为**引理**证明一次：引理是返回 `unit` 且带 `ensures` 的 `ghost_fn`（即 ATS 的 `prfun`）。
+Z3 不做归纳。递归 `logic` 函数的某些性质需要归纳才能证明，例如"在 `[0, n)` 上一致的两个列表在该区间内有相同的成员"。这类性质会一直是 `unknown`，直到你把它作为**引理** `lemma(...)` 证明一次：引理是返回 `unit` 且带 `ensures` 的函数（即 ATS 的 `prfun`、Dafny 的 `lemma`）。
 
 ```yo
-member :: ghost_fn(
+member :: logic(
   (fn(xs : ArrayList(i32), n : usize, v : i32, decreases(n)) -> bool)(
     cond(
       (n == usize(0)) => false,
@@ -225,7 +225,7 @@ member :: ghost_fn(
   )
 );
 
-member_frame :: ghost_fn(
+member_frame :: lemma(
   (
     fn(
       a : ArrayList(i32),
@@ -251,9 +251,9 @@ member_frame :: ghost_fn(
 
 引理是证明步骤。可执行代码只能以上述语句调用它。引理体和 law 的证明块（§法则）本身就是证明，因此在其中直接调用，正如上面的递归调用。规约不能调用引理：应在需要该事实之前，在证明中引用它（§被擦除的代码可以调用什么）。
 
-返回值的 `ghost_fn` 是**逻辑函数**，且是全函数。其函数体就是其含义：一个在每条路径上都有值的表达式，使用处会内联它，递归时则通过定义公理读取它。它不带 `requires`（用 `cond(...)` 守卫函数体，正如 `member` 在 `n == 0` 处所做的），不带 `ensures`（把性质写成引理），也不带 `assumed()`；函数体中的循环、赋值、`panic`、`assert` 或 `return` 都是 `E0930`。其中的下标或除法是逻辑中的运算，处处有定义，因此不产生义务：当 `n > xs.len()` 时 `member` 读取的是未指定的元素。不递归的逻辑函数不断言任何东西，没有报告；递归的逻辑函数只需证明其终止性，且由函数体自身的守卫证明。
+用于规约的函数是**逻辑函数** `logic(...)`，且是全函数。其函数体就是其含义：一个在每条路径上都有值的表达式，使用处会内联它，递归时则通过定义公理读取它。它有值（断言是引理），不带 `requires`（用 `cond(...)` 守卫函数体，正如 `member` 在 `n == 0` 处所做的），不带 `ensures`（把性质写成引理），也不带 `assumed()`；违反其中任何一条，以及函数体中的循环、赋值、`panic`、`assert` 或 `return`，都是 `E0930`。其中的下标或除法是逻辑中的运算，处处有定义，因此不产生义务：当 `n > xs.len()` 时 `member` 读取的是未指定的元素。不递归的逻辑函数不断言任何东西，没有报告；递归的逻辑函数只需证明其终止性，且由函数体自身的守卫证明。
 
-引理的函数体是证明，而证明在每条路径上都正常结束：`panic` 与提前 `return` 都是 `E0930`（不可能发生的情形写 `assert(false)`），其中每个 `while` 都需要 `decreases(...)`。返回 `unit` 的 `ghost_fn` 必须断言某些东西，因此带有 `ensures`。公理是标记了 `assumed()` 的引理，其函数体是 `()`。
+引理的函数体是证明，而证明在每条路径上都正常结束：`panic` 与提前 `return` 都是 `E0930`（不可能发生的情形写 `assert(false)`），其中每个 `while` 都需要 `decreases(...)`。引理返回 `unit` 且必须断言某些东西，因此带有 `ensures`。公理是标记了 `assumed()` 的引理，其函数体是 `()`。验证报告以 id 标明每种形式：`fn@<file>:<row>`、`lemma@<file>:<row>`，递归的逻辑函数为 `logic@<file>:<row>`。
 
 ### 列表上的序列：`seq_of`
 
@@ -313,7 +313,7 @@ append_all :: (
 
 ### 规约中的纯函数
 
-没有契约、函数体可被验证器表达、不改变任何实参、且不调用带契约函数的函数是透明的：规约可以调用它，调用的含义就是其函数体。因此对 `sq :: (fn(x : i32) -> i32)(x * x)`，`r = x * x` 时 `ensures(r == sq(x))` 能证出，无需把 `sq` 重写成 `ghost_fn`。递归函数只有带 `decreases(...)` 时才透明：其自身任务证明度量递减，因此其定义会终止。其他函数保持不透明，子集错误会指出缺少的性质（"not spec-transparent: it changes an argument"、"... its body is outside the verifier subset (...)"、"... it calls itself without decreases(...)"、"... it calls 'f', which has a contract"、"... its body can panic"、"... its body has a loop"）。
+没有契约、函数体可被验证器表达、不改变任何实参、且不调用带契约函数的函数是透明的：规约可以调用它，调用的含义就是其函数体。因此对 `sq :: (fn(x : i32) -> i32)(x * x)`，`r = x * x` 时 `ensures(r == sq(x))` 能证出，无需把 `sq` 重写成 `logic` 函数。递归函数只有带 `decreases(...)` 时才透明：其自身任务证明度量递减，因此其定义会终止。其他函数保持不透明，子集错误会指出缺少的性质（"not spec-transparent: it changes an argument"、"... its body is outside the verifier subset (...)"、"... it calls itself without decreases(...)"、"... it calls 'f', which has a contract"、"... its body can panic"、"... its body has a loop"）。
 
 ### 被擦除的代码可以调用什么
 
@@ -321,17 +321,17 @@ append_all :: (
 
 | 上下文 | 位置 |
 | --- | --- |
-| 规约 | `requires`、`ensures`、`invariant` 或 `decreases` 子句；返回值的 `ghost_fn`；`ghost(name := e)` 的右侧；verify 模式文件中的 `assert`；law 的子句 |
+| 规约 | `requires`、`ensures`、`invariant` 或 `decreases` 子句；`logic` 函数体；`ghost(name := e)` 的右侧；verify 模式文件中的 `assert`；law 的子句 |
 | 证明 | 引理体；`ghost(...)` 语句；law 的证明块 |
 
 | 被调方 | 从可执行代码 | 从规约 | 从证明 |
 | --- | --- | --- | --- |
-| 返回值的 `ghost_fn` | 不可 | 可以 | 可以 |
+| `logic` 函数 | 不可 | 可以 | 可以 |
 | 引理 | 只能写成 `ghost(lemma(args));` | 不可 | 可以 |
 | 带契约的函数 | 可以 | 不可，law 的子句除外 | 不可 |
 | 不带契约的函数 | 可以 | 可以：调用的含义就是其函数体 | 可以 |
 
-带契约的函数只对能返回的运行才正确：永不返回的函数满足任何 `ensures`。运行中的代码到达这样的调用就不会越过它；而被擦除的代码若假设了它的 `ensures`，就会从一个没有任何运行确立过的事实继续推下去。因此规约或证明只调用 `ghost_fn` 或不带契约的函数。law 的子句是例外：它们陈述的是关于契约的断言，且没有任何东西能引用 law。每种违例都是 `E0928`。
+带契约的函数只对能返回的运行才正确：永不返回的函数满足任何 `ensures`。运行中的代码到达这样的调用就不会越过它；而被擦除的代码若假设了它的 `ensures`，就会从一个没有任何运行确立过的事实继续推下去。因此规约或证明只调用 `logic` 函数或不带契约的函数。law 的子句是例外：它们陈述的是关于契约的断言，且没有任何东西能引用 law。每种违例都是 `E0928`。
 
 `ghost(...)` 接受幽灵绑定 `ghost(name := e)` 或证明步骤 `ghost(lemma(args))`。其他任何东西都是 `E0929`：该语句会被擦除，因此像 `ghost(xs.push(v))` 这样的步骤会让验证器证明一个程序从未有过的长度。在规约或证明内部，代码本来就是幽灵的，那里的 `ghost(...)` 同样是 `E0929`。
 
@@ -371,12 +371,12 @@ bad :: (fn(x : i32, ensures(r == i32(42))) -> (r : i32))(oracle(x));
 
 `refine(T, p)` 注解"满足谓词 `p` 的 `T`"。注解求值为 `T` —— 已擦除、
 零运行期开销；值绑定、分发和 lowering 都与普通类型完全一致 —— 而精化
-条件附着在函数签名上。谓词是单参数的 `ghost_fn` 值；验证器以模块化
+条件附着在函数签名上。谓词是单参数的 `logic` 函数；验证器以模块化
 方式消解它 —— 被调方在入口**假设**每个精化参数的精化条件，而每个调用
 点为实参**证明** `refine#N` 义务：
 
 ```yo
-non_zero :: ghost_fn((fn(x : i32) -> bool)(x != i32(0)));
+non_zero :: logic((fn(x : i32) -> bool)(x != i32(0)));
 
 // 无需手写 `requires`：除零义务由假设的 `denom` 精化条件直接证得。
 safe_div :: (fn(num : i32, denom : refine(i32, non_zero)) -> (r : i32))(num / denom);
@@ -398,7 +398,7 @@ caller :: (fn(x : i32, requires(x != i32(0))) -> (r : i32))(safe_div(i32(7), x))
 完全具体的谓词：
 
 ```yo
-NonZero :: (fn(comptime(T) : Type) -> comptime(Type))(refine(T, ghost_fn((fn(x : T) -> bool)(x != T(0)))));
+NonZero :: (fn(comptime(T) : Type) -> comptime(Type))(refine(T, logic((fn(x : T) -> bool)(x != T(0)))));
 ```
 
 组合 —— `refine(refine(T, p), q)` —— 表现为合取：验证器对链上每一条
@@ -418,7 +418,7 @@ SMT 调用（汇总中计入 `folded`，绝不算作查询）。折叠是保守�
 符号化。
 
 **编辑器集成。** LSP 在悬停时展示函数的契约 —— requires/ensures 子句、
-返回值标签、`ghost_fn`（仅规格）标记，以及文件的验证模式。验证运行
+返回值标签、`logic` 或 `lemma`（仅规格）标记，以及文件的验证模式。验证运行
 驳倒义务时，反例以普通诊断的形式呈现；逐函数的判定属于
 `yo verify --explain` 查询，而非悬停计算（那需要求解器）。
 
@@ -433,8 +433,8 @@ SMT 调用（汇总中计入 `folded`，绝不算作查询）。折叠是保守�
 
 无法在运行期执行的子句在任何模式下都只用于证明，不会变成断言：含量词、
 `==>` 或 std/spec 幽灵集合（`seq_*`、`seq_of`、`ms_*`、`set_*`、`str_bytes`）、
-`distinct`，或调用 `ghost_fn` 的子句。`ghost_fn` 从不运行，因此也不会向其中
-插入任何断言。
+`distinct`，或调用 `logic` 函数的子句。`logic` 函数与 `lemma` 从不运行，因此
+也不会向其中插入任何断言。
 
 运行期的 `ensures` 在每个出口上检查：函数体的值，以及每个离开该函数的
 `return(...)`（嵌套的函数或闭包字面量中的 `return` 离开的是那个字面量，
@@ -637,8 +637,8 @@ refuted  fn@src/math.yo:8 [verify]
 编译会报告 `verify: N guard(s) elided (proved safe)`。只有同时满足以下条件，守卫才会被移除：
 
 - 函数的结果是 `ok`（每条义务都已证明）；
-- 证明路径上没有运行期不检查的假设：没有入口检查的 `requires`（调用了 `ghost_fn`
-  的，或 `ghost_fn` 内部的任何 `requires`）、`refine` 参数，或被调用函数的 `ensures`；
+- 证明路径上没有运行期不检查的假设：没有入口检查的 `requires`（调用了 `logic` 函数
+  的，或 `lemma` 的任何 `requires`）、`refine` 参数，或被调用函数的 `ensures`；
 - 目标平台是 64 位。
 
 覆盖下标、`/` 与 `%`、移位、`+ - *` 以及取负，且只在入口文件中生效。`ArrayList` 的下标 `xs(i)` 同样可以省去检查：它的边界检查写在 std 的 `Index` 实现里，而不是代码生成的守卫，所以已证明的位置改为调用该列表的 `IndexUnchecked` 孪生方法（即去掉长度检查的 `index`；写入时为 `IndexUncheckedMut`）。该孪生方法是投影，而投影只能经由下标到达，所以安全代码无法直接调用它。有符号 `/` 或 `%`
@@ -672,8 +672,8 @@ refuted  fn@src/math.yo:8 [verify]
 | `&mut` 参数 —— 可重赋值的双态绑定（`old(v)` 读入口快照） | ✅ 已支持（V5） |
 | `std/spec` 幽灵集合 —— Seq（`seq_unit`/`seq_append`/`seq_len`/`seq_nth`，SMT `Seq`）、Multiset（`ms_single`/`ms_add`/`ms_count`，元素→计数 `Array`）、Set（`set_single`/`set_add`/`set_contains`，成员 `Array`）、`str_bytes`（字符串内容即 `Seq(u8)`） | ✅ 已支持（V5） |
 | 定长 `Array(T, N)` 值 —— `a(i)` 读取（`select`）、`a(i) = v` 下标写（经 `store` 的 SSA 重绑定）、`index-in-bounds` AoRTE 义务，以及 `ms_of(a)`（数组元素折叠为幽灵 Multiset —— `permutation` 规格的原料） | ✅ 已支持（V5 任务 6） |
-| 元素为整数/布尔的 `ArrayList(T)` 值 —— 建模为幽灵二元组（contents, len）：`xs.len()`、`xs.is_empty()`、在 `index-in-bounds`（`i < xs.len()`）义务下的 `xs(i)` 读取、列表类型的参数与被调方返回值，因此 `requires(i < xs.len())` 与 `ensures(r.len() == (a.len() + b.len()))` 可模块化结算（ATS/DML 的长度索引列表，`plans/archive/ATS_STYLE_INDEXED_TYPES.md` R1）。通过 std 的 `assumed()` 契约建模变更（`new`/`with_capacity` 保证 `len() == 0`；`push`/`insert`/`remove`/`swap_remove`/`swap`/`drain` 把 `len()` 与 `old(len())` 关联起来；从不提及 `old(self)` 的契约即承诺列表不变）：方法调用把接收者重绑定为一个新的列表项，其与旧项的关系就是被调方的 `ensures`；该 `ensures` 里的 `old(...)` 读调用前状态；对 `push` 的循环把接收者纳入 havoc 集 —— 于是 `concat` 的函数体能证明 `r.len() == (a.len() + b.len())`。调用可能改变哪些实参由契约中的 `old(<param>)` 与 `&mut` 参数推断，框架开放的被调方（见上文 §模块化）可能改变作用域内的每个列表（`issues/questions/modifies-clause-for-callee-side-effects.md`）。`xs.get(i)` 是全定义的读取（越界为 `None`，界内为 `Some(select)`，无义务）；`xs.pop()` 在非空时返回 `Some(末元素)` 并把接收者重绑定为长度减一，为空时返回 `None` 且不变；二者都是该调用自身的 `Option(T)` 数据类型。`ArrayList` 是引用类型，但模型把每个名字当作独立的列表，因此只要还有第二个名字可能指向同一个列表，变更列表的函数体就是子集错误：从 `ArrayList(T).new()`/`with_capacity(n)` 以外的表达式绑定的列表类型局部变量，或与被变更参数同列表类型的另一个参数，除非 requires 为这对参数写明了 `distinct`（`issues/fixed/verifier-list-model-ignores-aliasing.md`，§两个列表）。带契约的泛型函数被抽象验证：其类型参数是只支持相等与透传的未解释排序。带 `decreases` 的 `ghost_fn` 可以递归：它成为由带触发器的公理定义的未解释函数，其自身任务证明度量递减（R2 第 1 片）。返回 `unit` 且带 `ensures` 的 `ghost_fn` 是引理：它被归纳证明，并通过 `ghost(lemma(...))` 使用（§引理）。列表相等是外延的，`seq_of(xs)` 给出以列表为载体的 Seq（§列表上的序列）。在 `a ==> b` 中，以及循环不变式靠后的合取项中，遍历 `b`（或靠后的合取项）时产生的义务只在 `a`（前面的合取项）成立处才需证明。嵌套列表仍在子集之外 | ✅ 已支持（R1 第 1–3 片、R2） |
-| Ghost 代码（`ghost`/`ghost_fn` 擦除） | ✅ 已支持（V5 任务 3） |
+| 元素为整数/布尔的 `ArrayList(T)` 值 —— 建模为幽灵二元组（contents, len）：`xs.len()`、`xs.is_empty()`、在 `index-in-bounds`（`i < xs.len()`）义务下的 `xs(i)` 读取、列表类型的参数与被调方返回值，因此 `requires(i < xs.len())` 与 `ensures(r.len() == (a.len() + b.len()))` 可模块化结算（ATS/DML 的长度索引列表，`plans/archive/ATS_STYLE_INDEXED_TYPES.md` R1）。通过 std 的 `assumed()` 契约建模变更（`new`/`with_capacity` 保证 `len() == 0`；`push`/`insert`/`remove`/`swap_remove`/`swap`/`drain` 把 `len()` 与 `old(len())` 关联起来；从不提及 `old(self)` 的契约即承诺列表不变）：方法调用把接收者重绑定为一个新的列表项，其与旧项的关系就是被调方的 `ensures`；该 `ensures` 里的 `old(...)` 读调用前状态；对 `push` 的循环把接收者纳入 havoc 集 —— 于是 `concat` 的函数体能证明 `r.len() == (a.len() + b.len())`。调用可能改变哪些实参由契约中的 `old(<param>)` 与 `&mut` 参数推断，框架开放的被调方（见上文 §模块化）可能改变作用域内的每个列表（`issues/questions/modifies-clause-for-callee-side-effects.md`）。`xs.get(i)` 是全定义的读取（越界为 `None`，界内为 `Some(select)`，无义务）；`xs.pop()` 在非空时返回 `Some(末元素)` 并把接收者重绑定为长度减一，为空时返回 `None` 且不变；二者都是该调用自身的 `Option(T)` 数据类型。`ArrayList` 是引用类型，但模型把每个名字当作独立的列表，因此只要还有第二个名字可能指向同一个列表，变更列表的函数体就是子集错误：从 `ArrayList(T).new()`/`with_capacity(n)` 以外的表达式绑定的列表类型局部变量，或与被变更参数同列表类型的另一个参数，除非 requires 为这对参数写明了 `distinct`（`issues/fixed/verifier-list-model-ignores-aliasing.md`，§两个列表）。带契约的泛型函数被抽象验证：其类型参数是只支持相等与透传的未解释排序。带 `decreases` 的 `logic` 函数可以递归：它成为由带触发器的公理定义的未解释函数，其自身任务证明度量递减（R2 第 1 片）。`lemma` 被归纳证明，并通过 `ghost(lemma(...))` 使用（§引理）。列表相等是外延的，`seq_of(xs)` 给出以列表为载体的 Seq（§列表上的序列）。在 `a ==> b` 中，以及循环不变式靠后的合取项中，遍历 `b`（或靠后的合取项）时产生的义务只在 `a`（前面的合取项）成立处才需证明。嵌套列表仍在子集之外 | ✅ 已支持（R1 第 1–3 片、R2） |
+| Ghost 代码（`ghost`、`logic` 与 `lemma` 擦除） | ✅ 已支持（V5 任务 3） |
 | Trait 方法契约 —— 无契约 impl 方法的**继承** + **可变性**义务（`trait.requires ⇒ impl.requires` 逆变、`impl.ensures ⇒ trait.ensures` 协变，合成为 `impl-variance@…` 任务） | ✅ 已支持（V6 任务 1） |
 | 带契约的**泛型**函数在调用点 —— 每个单态化调用点结算 `requires` 并假设 `ensures`（泛型函数体本身仍不遍历） | ✅ 已支持（V6 任务 2） |
 | 互递归 —— 函数组每个成员都带 `decreases(M)`；组内调用证明被调方测度在实参上递减（函数组由调用图推导） | ✅ 已支持（V6 任务 4） |

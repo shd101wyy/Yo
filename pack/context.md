@@ -651,4 +651,9 @@ name that does not resolve (E0401) gets a help line naming the Yo spelling.
   `yo context --doc INDEX` maps them by topic.
 - Contracts (`requires`, `ensures`, `invariant`) are proved by `yo verify`:
   `yo context --doc FORMAL_VERIFICATION`.
+- A function used only in specifications is `logic((fn(...) -> T)(body))`
+  (Dafny's `ghost function`/`predicate`, Verus's `spec fn`, ACSL's `logic`,
+  Creusot's `#[logic]`); a claim with its proof is `lemma(...)`, returning
+  `unit` with an `ensures` (Dafny's `lemma`, Verus's `proof fn`), cited from
+  code as `ghost(name(args));`.
 - `yo lsp` (and the VS Code extension) gives hover, completion and go-to.
