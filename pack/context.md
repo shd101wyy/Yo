@@ -517,6 +517,10 @@ export(main);
 
 - std's exception effect: `exn := Exception(throw : (e -> unwind(.None)));`
   catches what `exn.throw(dyn(Box.new(err)))` raises (`std/error`).
+- A function with an `ensures(...)` may not install a handler that unwinds out
+  of it (E0932): the unwound value would skip the check. Install the handler in
+  a helper without the `ensures`. A run-time `ensures` is checked on the tail
+  value and on every `return(...)`.
 - A `ctl` type parameter may only be the whole result,
   `ctl(generic(R : Type), ps) -> R` (as `Exception.throw`): the operation does
   not resume, and a `return(...)` in its handler (`return(())` too) is E0627.

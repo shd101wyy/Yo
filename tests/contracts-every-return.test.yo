@@ -1,0 +1,187 @@
+//! ERRORS_AS_VALUES E-0b (plans/backlog/ERRORS_AS_VALUES.md): a contracted
+//! body's `ensures` is checked on every exit, the tail value and each
+//! `return(...)` that leaves the function, and an `ensures` on a function that
+//! installs a handler unwinding out of it is E0932. The VERDICTS-96 probes
+//! `v09`, `v11` and `v12` break the contract through an early return; those
+//! runs stop at `ensures failed` (tests/cli-cases/contracts-runtime-*-return*).
+//! Here the same shapes keep their contracts and run, and `v01`–`v03` are
+//! rejected. F10 (a bare variant at a block tail under an `ensures`) is here
+//! too: the wrapper binds the body at the declared result type.
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections");
+
+test("an early return that keeps the ensures passes its check (v11's shape)", {
+  clamp_early :: (fn(x : i32, ensures(r <= i32(10))) -> (r : i32))({
+    if(x > i32(10), {
+      return(i32(10));
+    });
+    x
+  });
+  assert(clamp_early(i32(50)) == i32(10), "the early return");
+  assert(clamp_early(i32(3)) == i32(3), "the tail");
+});
+
+test("a match arm's return(.Err(e)) and a bare variant tail under an ensures (v09, F10)", {
+  leaf_r :: (fn(x : i32) -> Result(i32, i32))(
+    cond(
+      (x > i32(10)) => .Err(x),
+      true => .Ok(x)
+    )
+  );
+  pass :: (
+    fn(x : i32, ensures(match(result, .Ok(_) => true, .Err(e) => (e <= i32(100))))) -> (result : Result(i32, i32))
+  )({
+    n := match(
+      leaf_r(x),
+      .Ok(v) => v,
+      .Err(e) => return(.Err(e))
+    );
+    .Ok(n + i32(1))
+  });
+  assert(match(pass(i32(5)), .Ok(v) => (v == i32(6)), .Err(_) => false), "pass(5) is Ok(6)");
+  assert(match(pass(i32(50)), .Ok(_) => false, .Err(e) => (e == i32(50))), "pass(50) is Err(50)");
+});
+
+test("F10: a bare variant at a block tail or in a cond arm under an ensures is inferred", {
+  c :: (fn(x : i32, ensures(match(result, .Ok(_) => true, .Err(_) => true))) -> (result : Result(i32, i32)))({
+    y := x;
+    .Ok(y + i32(1))
+  });
+  d :: (fn(x : i32, ensures(match(result, .Ok(v) => (v > i32(1)), .Err(_) => true))) -> (result : Result(i32, i32)))(
+    cond(
+      (x > i32(1)) => .Ok(x),
+      true => .Err(x)
+    )
+  );
+  assert(match(c(i32(1)), .Ok(v) => (v == i32(2)), .Err(_) => false), "c(1) is Ok(2)");
+  assert(match(d(i32(5)), .Ok(v) => (v == i32(5)), .Err(_) => false), "d(5) is Ok(5)");
+  assert(match(d(i32(0)), .Ok(_) => false, .Err(e) => (e == i32(0))), "d(0) is Err(0)");
+});
+
+test("a return inside a for loop is an exit of the function and is checked", {
+  first_small :: (fn(xs : ArrayList(i32), ensures(r <= i32(10))) -> (r : i32))({
+    for(xs, x => {
+      if(x <= i32(10), {
+        return(x);
+      });
+    });
+    i32(0)
+  });
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(50));
+  xs.push(i32(7));
+  assert(first_small(xs) == i32(7), "the loop's return");
+});
+
+test("the body may bind the return label's name before an early return", {
+  doubled :: (fn(x : i32, ensures(r <= i32(100))) -> (r : i32))({
+    r := (x * i32(2));
+    if(r > i32(100), {
+      return(i32(100));
+    });
+    r
+  });
+  assert(doubled(i32(80)) == i32(100), "the early return");
+  assert(doubled(i32(4)) == i32(8), "the tail");
+});
+
+test("a member with the return label's name is not the label", {
+  count :: (fn(xs : &ArrayList(i32), ensures(len == xs.len())) -> (len : usize))({
+    if(xs.len() == usize(0), {
+      return(usize(0));
+    });
+    xs.len()
+  });
+  mut(xs) := ArrayList(i32).new();
+  assert(count(&xs) == usize(0), "empty");
+  xs.push(i32(1));
+  assert(count(&xs) == usize(1), "one");
+});
+
+test("a unit function's early return checks the ensures with its old(...) snapshot", {
+  bump :: (fn(n : &mut i32, ensures(n.* >= old(n.*))) -> unit)({
+    if(n.* > i32(100), {
+      return();
+    });
+    n.* = (n.* + i32(1));
+  });
+  mut(a) := i32(5);
+  bump(&mut a);
+  assert(a == i32(6), "bumped");
+  mut(b) := i32(500);
+  bump(&mut b);
+  assert(b == i32(500), "the early return");
+});
+
+test("a nested function's return is its own, not the contracted function's", {
+  capped :: (fn(x : i32, ensures(r <= i32(10))) -> (r : i32))({
+    inner := (fn(y : i32) -> i32)({
+      if(y > i32(5), {
+        return(i32(1000));
+      });
+      y
+    });
+    v := inner(x);
+    cond(
+      (v > i32(10)) => i32(10),
+      true => v
+    )
+  });
+  assert(capped(i32(7)) == i32(10), "the inner return is capped");
+  assert(capped(i32(3)) == i32(3), "the tail");
+});
+
+test("an ensures on a function whose handler unwinds out of it is E0932 (v01)", {
+  comptime_expect_error({
+    Raise :: (ctl(code : i32) -> i32);
+    leaf :: (fn(x : i32, h : Raise) -> i32)(
+      cond(
+        (x > i32(10)) => h(x),
+        true => x
+      )
+    );
+    clamp :: (fn(x : i32, ensures(r <= i32(10))) -> (r : i32))({
+      (h : Raise) = (code -> unwind(i32(99)));
+      v := leaf(x, h);
+      cond(
+        (v > i32(10)) => i32(10),
+        true => v
+      )
+    });
+    _c := clamp(i32(50));
+  }, "installs a handler that unwinds out of it");
+});
+
+test("E0932 for the unwind inside a handler's cond arm (v02, v03)", {
+  comptime_expect_error({
+    Raise :: (ctl(code : i32) -> i32);
+    leaf :: (fn(x : i32, h : Raise) -> i32)(
+      cond(
+        (x == i32(0)) => h(x),
+        true => x
+      )
+    );
+    nonzero :: (fn(x : i32, ensures(r != i32(0))) -> (r : i32))({
+      (h : Raise) = (code -> cond((code == i32(0)) => unwind(i32(0)), true => code));
+      leaf(x, h)
+    });
+    _n := nonzero(i32(0));
+  }, "installs a handler that unwinds out of it");
+});
+
+test("a handler that unwinds out of a helper without an ensures is accepted", {
+  Raise :: (ctl(code : i32) -> i32);
+  leaf :: (fn(x : i32, h : Raise) -> i32)(
+    cond(
+      (x > i32(10)) => h(x),
+      true => x
+    )
+  );
+  clamp_raw :: (fn(x : i32) -> i32)({
+    (h : Raise) = (code -> unwind(i32(10)));
+    leaf(x, h)
+  });
+  clamp :: (fn(x : i32, ensures(r <= i32(10))) -> (r : i32))(clamp_raw(x));
+  assert(clamp(i32(50)) == i32(10), "the helper's unwind, then the check");
+  assert(clamp(i32(4)) == i32(4), "the plain path");
+});
