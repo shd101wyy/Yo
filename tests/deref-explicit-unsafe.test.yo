@@ -5,6 +5,7 @@
 // `q.x` on `q : *P` is E0623 naming `q.*.x`, one star per pointer layer.
 pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
 _P2 :: struct(x : i32, y : i32);
 test("explicit: a raw pointer's pointee is read through .*", {
   mut(p) := _P2(x : i32(1), y : i32(2));
@@ -34,3 +35,67 @@ comptime_expect_error(
   ),
   "Cannot re-point `cur` through a pointer dereference"
 );
+// issues/fixed/2026-11-29-in-an-allowunsafe-file-a-local-borrow-of-a-place-behind-a-dereference-is-read-as-a-mut-borrow-by-variable-is-mut-borrow.md:
+// in an unsafe-capable file `r := &xs.*` goes through a dereference, so it
+// registers no loan, and the access checks read its mode from the reference it
+// stores (`&`), as everywhere else: each write through it is E0908, outside
+// any `unsafe(...)` block as in a file without the `pragma`.
+test("a local `&` borrow through a dereference is read-only in an unsafe-capable file", {
+  // The loop takes the shared cursor, so the element is a `&` borrow.
+  comptime_expect_error(
+    (fn(xs : &ArrayList(i32)) -> unit)({
+      r := &xs.*;
+      for(r, x => {
+        x.* = i32(99);
+      });
+    }),
+    "Cannot assign to `x`: `x` is a `&` borrow, which is read-only."
+  );
+  // An explicit `&mut` of the referent.
+  comptime_expect_error(
+    (fn(xs : &ArrayList(i32)) -> unit)({
+      r := &xs.*;
+      (m : &mut ArrayList(i32)) = &mut r.*;
+      m.push(i32(7));
+    }),
+    "`r` is a `&` borrow, which is read-only."
+  );
+  // A `&mut` match of the referent.
+  comptime_expect_error(
+    (fn(o : &Option(i32)) -> unit)({
+      r := &o.*;
+      match(
+        &mut r.*,
+        .Some(k) => {
+          k.* = i32(9);
+        },
+        .None => ()
+      );
+    }),
+    "`r` is a `&` borrow, which is read-only."
+  );
+});
+_sum_through_deref_borrow :: (fn(xs : &ArrayList(i32)) -> i32)({
+  r := &xs.*;
+  mut(total) := i32(0);
+  for(r, x => {
+    total = (total + x.*);
+  });
+  total
+});
+_double_through_deref_borrow :: (fn(xs : &mut ArrayList(i32)) -> unit)({
+  r := &mut xs.*;
+  for(r, x => {
+    x.* = (x.* * i32(2));
+  });
+  (m : &mut ArrayList(i32)) = &mut r.*;
+  m.push(i32(8));
+});
+test("a local borrow through a dereference keeps its mode in an unsafe-capable file", {
+  mut(xs) := ArrayList(i32).from([1, 5, 2]);
+  assert(_sum_through_deref_borrow(&xs) == i32(8), "a `&` borrow reads the caller's list");
+  _double_through_deref_borrow(&mut xs);
+  assert(xs.len() == usize(4), "a `&mut` borrow's push reaches the caller's list");
+  assert(xs.get_cloned(usize(0)).unwrap() == i32(2), "a `&mut` borrow's loop writes the caller's elements");
+  assert(xs.get_cloned(usize(3)).unwrap() == i32(8), "the pushed element is the caller's");
+});
