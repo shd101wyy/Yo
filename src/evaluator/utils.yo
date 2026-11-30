@@ -10180,15 +10180,22 @@ _origin_names_into :: (fn(names : &ArrayList(String), is_mut : bool, env : &Envi
 /// R-DEREF's indirection: the OUTERMOST receiver on the lend's place chain
 /// (not the root atom) whose value is a reference — the lend points through
 /// it, so its origin is that reference's. Field and deref dots are followed,
-/// and a call's callee (as `local_borrow_place_of` walks).
+/// and a call's callee (as `local_borrow_place_of` walks). The root atom
+/// counts when it is a fat reference VALUE (a `&str` literal, or a local
+/// holding one) that a projection step reads through (`&s(a .. b)`): the
+/// lend points into what it refers to, not into the local.
 _lend_crossed_reference :: (fn(operand : &AstExpr, ctx : &EvalContext) -> Option(AstExpr))({
   (e : AstExpr) = ast_expr_strip_borrow_marker(operand);
   (walking : bool) = true;
+  (stepped : bool) = false;
   while(walking, {
     e = ast_rewritten_node(&e);
     match(
       Rc.clone(e),
       Rc(.Atom(_, _)) => {
+        if(stepped && match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&e)), .Some(ra_info) => match(t_refine_inner(&ra_info.ty()), Rc(.Reference(ra_p, false, _)) => !type_is_sized(&ra_p), _ => false), .None => false), {
+          return(Option(AstExpr).Some(Rc.clone(e)));
+        });
         walking = false;
       },
       Rc(.FnCall(_, lc_callee, Rc(lc_args), _, _)) => {
@@ -10200,6 +10207,7 @@ _lend_crossed_reference :: (fn(operand : &AstExpr, ctx : &EvalContext) -> Option
         if(!ast_expr_is_atom(&next) && (reference_field_read_type(ast_expr_id(&next)).is_some() || match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&next)), .Some(nx_info) => match(&nx_info.ty(), Rc(.Reference(_, _, _)) => true, _ => false), .None => false)), {
           return(Option(AstExpr).Some(next));
         });
+        stepped = true;
         e = next;
       }
     );

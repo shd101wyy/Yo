@@ -22,7 +22,8 @@ import("std/string");
 import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 // ---------------------------------------------------------------------------
-// str is static: store, return, reassign freely — no flow constraints.
+// A static str view (`&(str, static)`): store, return, reassign freely — no
+// flow constraints.
 // ---------------------------------------------------------------------------
 StrHolder :: struct(name : &(str, static));
 derive(StrHolder, Copy, Clone);
@@ -49,12 +50,13 @@ test("str stores, returns and reassigns freely (static backing)", {
   };
   assert(s.len() == usize(19), "inner-scope literal outlives the block (static)");
 });
-test("str range windows stay static str", {
+test("a str range of a static str is a static &str", {
   v := "hello world";
-  w := v(usize(6) .. usize(11));
+  (w : &(str, static)) = &v(usize(6) .. usize(11));
   assert(w == "world", "window content");
-  ww := w(usize(0) .. usize(3));
-  assert(ww == "wor", "window of window");
+  h := StrHolder(name : &v(usize(0) .. usize(5)));
+  assert(h.name == "hello", "a window stored in a static field");
+  assert(w(usize(0) .. usize(3)) == "wor", "window of window");
 });
 // ---------------------------------------------------------------------------
 // Range indexing copies: the old slice-invalidation triggers are gone.

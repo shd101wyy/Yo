@@ -86,22 +86,43 @@ test("truncate shortens by BYTES and ignores a longer length", {
 // a range of a borrowed `&str` borrows what it borrows. An end past `len()`
 // clamps to it; a start past the end gives the empty string.
 _str_head :: (fn(s : &str, n : usize) -> &str)(&s(usize(0) .. n));
-_str_tail_of_static :: (fn(s : &(str, static)) -> &(str, static))(&s(usize(1) ..= (s.len() - usize(1))));
 _StrRangeHolder :: struct(part : &(str, static));
+_str_part_of_static :: (fn(s : &(str, static)) -> _StrRangeHolder)(_StrRangeHolder(part : &s(usize(1) ..= (s.len() - usize(2)))));
 test("a str range is a &str projection with the receiver's origin", {
   s := "hello";
   t := &s(usize(1) .. usize(3));
   u := &s(usize(1) ..= usize(3));
   assert((t.len() == usize(2)) && (t == "el"), "an exclusive range");
   assert((u.len() == usize(3)) && (u == "ell"), "an inclusive range");
-  assert(&"world"(usize(0) .. usize(2)) == "wo", "a range of a literal");
-  assert(&s(usize(3) .. usize(99)) == "lo", "an end past the length clamps");
-  assert(&s(usize(4) .. usize(2)).len() == usize(0), "a start past the end is empty");
+  assert(s(usize(1) .. usize(3)) == "el", "a range compared in place");
+  assert("world"(usize(0) .. usize(2)) == "wo", "a range of a literal");
+  assert(s(usize(3) .. usize(99)) == "lo", "an end past the length clamps");
+  assert(s(usize(4) .. usize(2)).len() == usize(0), "a start past the end is empty");
+  n := usize(1);
+  assert(s(n .. (n + usize(2))) == "el", "run-time bounds");
   (kept : &(str, static)) = &s(usize(0) .. usize(4));
-  h := _StrRangeHolder(part : &"static bytes"(usize(0) .. usize(6)));
+  sb := "static bytes";
+  h := _StrRangeHolder(part : &sb(usize(0) .. usize(6)));
   assert((kept == "hell") && (h.part == "static"), "a range of a static receiver is static");
   assert(_str_head("abcdef", usize(3)) == "abc", "a range of a borrowed &str returned as its borrow");
-  assert(_str_tail_of_static("[x]") == "x]", "a range of a static parameter is static");
+  assert(_str_part_of_static("[x]").part == "x", "a range of a static parameter is static");
+});
+// `str` is unsized and has no value spelling (S3b-`str` PR B): a value `str`
+// is E0619, whose help names `&str` and `&(str, static)`. A copy of a `&str`
+// parameter keeps the parameter's origin, so it is returned as a `&str`
+// (and as a `&(str, static)` only from a static parameter).
+_str_either :: (fn(s : &str, d : &str) -> &str)({
+  r := s;
+  r
+});
+test("a value str is E0619 and a copied &str keeps its origin", {
+  comptime_expect_error((fn(s : str) -> usize), "is not `Sized`");
+  comptime_expect_error((fn(s : str) -> usize), "&(str, static)");
+  comptime_expect_error((fn(s : &str) -> str), "a by-value result");
+  comptime_expect_error(ArrayList(str), "is not `Sized`");
+  comptime_expect_error(struct(name : str, n : i32), "&(str, static)");
+  comptime_expect_error(Option(str), "is not `Sized`");
+  assert(_str_either("ab", "c") == "ab", "a copy of a &str parameter returned as a &str");
 });
 // A `&str` parameter takes a place of type `str`, as `(x : &T)` takes one of
 // `T`; a literal is that place (static bytes), and a `&str` value passed bare
@@ -122,14 +143,14 @@ test("a closure captures a &str binding by value", {
   (f : Impl(Fn() -> usize)) = ({ s }() => s.len());
   assert(f() == usize(5), "the captured view keeps its length");
 });
-// A string literal at a `str` (`&(str, static)`) struct field or enum payload
-// is that reference value, never a place to lend; a `-> str` function returns
-// its `&str` parameter, or a local copy of a `str` parameter, as the
-// `&(str, static)` value it is; a literal at a by-value binder is that value
+// A string literal at a `&(str, static)` struct field or enum payload is that
+// reference value, never a place to lend; a `-> &(str, static)` function
+// returns its static parameter, or a local copy of one, as the value it is; a
+// literal at a by-value binder is that value
 // (issues/fixed/2026-11-16-a-string-literal-in-a-str-field-is-lent-as-a-place.md).
 _StrHolder :: struct(name : &(str, static));
 _StrTagged :: enum(Tag(name : &(str, static)), Empty);
-_str_id :: (fn(s : &str) -> &(str, static))(s);
+_str_id :: (fn(s : &(str, static)) -> &(str, static))(s);
 _str_copy :: (fn(a : &(str, static)) -> &(str, static))({
   r := a;
   r
@@ -147,18 +168,18 @@ _str_tag_len :: (fn(t : &_StrTagged) -> usize)(
     .Empty => usize(0)
   )
 );
-test("a string literal fills a str field and payload, and a -> str function returns a &str", {
+test("a string literal fills a static str field and payload, and a static result returns a static view", {
   h := _StrHolder(name : "abc");
   assert(h.name.len() == usize(3), "a literal in a str struct field keeps its length");
   assert(_str_tag_len(_StrTagged.Tag("a")) == usize(100), "a literal payload compares equal to the pattern literal");
   assert(_str_tag_len(_StrTagged.Tag("zzzz")) == usize(4), "a literal payload keeps its length");
-  assert(_str_id("xyz").len() == usize(3), "a -> str function returns its &str parameter");
+  assert(_str_id("xyz").len() == usize(3), "a static result returns its static parameter");
   assert((_str_copy("ab") == "ab") && (_str_pick("a", "bc", false) == "bc"), "a local copy of a str parameter is returned");
   assert(_str_hold("xy").len() == usize(2), "a literal at a by-value binder binds T := &(str, static)");
 });
-// A legacy value `str` payload (`.Some(s)` over an `Option(str)`) is the
-// `&(str, static)` value it is: a copy, which a local may take and an arm may
-// yield, whatever the match's mode
+// A `&(str, static)` payload (`.Some(s)` over an `Option(&(str, static))`) is
+// the static view it is: a copy, which a local may take and an arm may yield,
+// whatever the match's mode
 // (issues/fixed/2026-11-16-a-str-payload-binding-is-a-reference-to-an-unsized-place.md).
 _str_or :: (fn(o : Option(&(str, static)), d : &(str, static)) -> &(str, static))(
   match(

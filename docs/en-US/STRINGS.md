@@ -192,8 +192,9 @@ empty string.
 first_two :: (fn(s : &str) -> &str)(&s(usize(0) .. usize(2)));
 
 main :: (fn() -> unit)({
-  (hi : &(str, static)) = &"hi there"(usize(0) .. usize(2));
-  _ := (first_two("hello"), hi.len());
+  s := "hi there";
+  (hi : &(str, static)) = &s(usize(0) .. usize(2));
+  _ := (first_two("hello"), hi.len(), s(usize(3) .. usize(8)) == "there");
 });
 export(main);
 ```
