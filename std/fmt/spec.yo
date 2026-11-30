@@ -50,6 +50,7 @@
 //! cost is closed where the typo was written, and `parse` keeps its shape.
 { ArrayList } :: import("../collections/array-list");
 { rune, String, Alignment } :: import("../string");
+utf8 :: import("../encoding/utf8");
 /// A parsed format specification. Produced by `parse`, never written by hand —
 /// which is why the optional parts are `Option` rather than sentinels.
 FormatSpec :: struct(
@@ -78,24 +79,26 @@ SpecInvalid :: struct(
   expected : String
 );
 derive(SpecInvalid, Clone);
-_is_align_char :: (fn(c : rune) -> bool)(
-  (c.char == u32(0x3C)) || (c.char == u32(0x3E)) || (c.char == u32(0x5E))
+/// `<`, `>` or `^`. The grammar's alignment characters are ASCII, so a byte
+/// test is exact: no byte of a multibyte rune equals one of them.
+_is_align_byte :: (fn(b : u8) -> bool)(
+  (b == u8(0x3C)) || (b == u8(0x3E)) || (b == u8(0x5E))
 );
 /// The grammar's whole kind set (the module header): the four radix
 /// selectors. Nothing else may sit in a spec's last slot, so `d`, `q` or a
 /// second `x` stop the scan rather than becoming the kind.
-_is_kind_char :: (fn(c : rune) -> bool)(
-  (c.char == u32(0x78)) || (c.char == u32(0x58)) || (c.char == u32(0x62)) || (c.char == u32(0x6F))
+_is_kind_byte :: (fn(b : u8) -> bool)(
+  (b == u8(0x78)) || (b == u8(0x58)) || (b == u8(0x62)) || (b == u8(0x6F))
 );
-_align_of :: (fn(c : rune) -> Alignment)(
+_align_of :: (fn(b : u8) -> Alignment)(
   cond(
-    (c.char == u32(0x3C)) => Alignment.Left,
-    (c.char == u32(0x3E)) => Alignment.Right,
+    (b == u8(0x3C)) => Alignment.Left,
+    (b == u8(0x3E)) => Alignment.Right,
     true => Alignment.Center
   )
 );
-_is_digit :: (fn(c : rune) -> bool)(
-  (c.char >= u32(0x30)) && (c.char <= u32(0x39))
+_is_digit :: (fn(b : u8) -> bool)(
+  (b >= u8(0x30)) && (b <= u8(0x39))
 );
 /// Append `count` copies of `r` to `out`.
 _pad_runes :: (fn(out : &mut String, r : rune, count : usize) -> unit)({
@@ -136,61 +139,133 @@ _rune_count :: (fn(s : &String) -> usize)({
   });
   count
 });
-/// `s` as a rune list — the index base of every position `_scan_spec` walks
-/// and `validate` reports.
-_spec_runes :: (fn(s : &String) -> ArrayList(rune))({
-  mut(chars) := ArrayList(rune).new();
-  {
-    mut(it) := s.clone().chars();
-    while(true, {
-      match(
-        it.next(),
-        .None => {
-          break;
-        },
-        .Some(c) => {
-          chars.push(c);
-        }
-      );
-    });
-  };
-  chars
+/// The bytes a spec scan reads, in place: `parse` walks a `str` (the literal a
+/// template hands to `spec_begin`), `validate` a `String` (the parser's copy of
+/// the spec text). One trait lets `_scan_spec` serve both without first
+/// copying either into a list of runes.
+_SpecBytes :: trait(
+  spec_len : (fn(self : &Self) -> usize),
+  spec_byte : (fn(self : &Self, i : usize) -> u8)
+);
+impl(
+  str,
+  _SpecBytes(
+    spec_len : (fn(self : &Self) -> usize)(self.len()),
+    spec_byte : (fn(self : &Self, i : usize) -> u8)(self.bytes(i))
+  )
+);
+impl(
+  String,
+  _SpecBytes(
+    spec_len : (fn(self : &Self) -> usize)(self.len()),
+    spec_byte : (fn(self : &Self, i : usize) -> u8)(self.byte_at(i))
+  )
+);
+/// Decode the UTF-8 sequence at byte `i` of `src`, reading no byte at or past
+/// `end` (`utf8.decode`'s contract over a source that is not an `ArrayList`).
+_decode_spec_at :: (
+  fn(generic(T : ?Sized), src : &T, i : usize, end : usize, where(T <: _SpecBytes)) -> Result(utf8.Decoded, utf8.Utf8Error)
+)({
+  b0 := src.spec_byte(i);
+  (rest : usize) = (end - i);
+  (available : usize) = cond(
+    (rest > usize(4)) => usize(4),
+    true => rest
+  );
+  utf8.decode_parts(
+    b0,
+    cond(
+      (available > usize(1)) => src.spec_byte(i + usize(1)),
+      true => u8(0)
+    ),
+    cond(
+      (available > usize(2)) => src.spec_byte(i + usize(2)),
+      true => u8(0)
+    ),
+    cond(
+      (available > usize(3)) => src.spec_byte(i + usize(3)),
+      true => u8(0)
+    ),
+    available,
+    i
+  )
 });
-/// Where `_scan_spec` stopped: the rune index it stopped AT, and how many
-/// grammar stages completed before that (1 `[[fill]align]`, 2 a bare
-/// `align`, 3 `[+]`, 4 `[#]`, 5 `[0]`, 6 `[width]`, 7 `[.precision]`,
-/// 8 `[kind]`) — the stage count is what names the continuation, which is
-/// what a diagnostic reports as expected at the stop.
+/// The byte length of the longest prefix of `src` that decodes: where
+/// `String.chars()` stops. A spec is valid UTF-8 unless it was built from
+/// unchecked bytes, and then the scan reads exactly what a rune iterator
+/// would have reached.
+_spec_text_len :: (fn(generic(T : ?Sized), src : &T, where(T <: _SpecBytes)) -> usize)({
+  n := src.spec_len();
+  (mut(i) : usize) = usize(0);
+  while(i < n, {
+    match(
+      _decode_spec_at(src, i, n),
+      .Ok(d) => {
+        i = (i + d.width);
+      },
+      .Err(_) => {
+        break;
+      }
+    );
+  });
+  i
+});
+/// Where `_scan_spec` stopped: the BYTE offset it stopped AT, the byte length
+/// of the decodable text it scanned (`at == end` is a spec that was consumed
+/// whole), and how many grammar stages completed before that (1
+/// `[[fill]align]`, 2 a bare `align`, 3 `[+]`, 4 `[#]`, 5 `[0]`, 6 `[width]`,
+/// 7 `[.precision]`, 8 `[kind]`) — the stage count is what names the
+/// continuation, which is what a diagnostic reports as expected at the stop.
 _ScanStop :: struct(
   at : usize,
+  end : usize,
   stage : usize
 );
 derive(_ScanStop, Copy, Clone);
-/// Walk the module header's grammar over `chars` left to right, filling
+/// The number of runes in the first `at` bytes of `src` (`at` on a boundary):
+/// `SpecInvalid.at` is a rune index, the scan's stop a byte offset.
+_runes_before :: (fn(generic(T : ?Sized), src : &T, at : usize, where(T <: _SpecBytes)) -> usize)({
+  (mut(i) : usize) = usize(0);
+  (mut(count) : usize) = usize(0);
+  while(i < at, i = (i + usize(1)), {
+    if(utf8.is_boundary(src.spec_byte(i)), {
+      count = (count + usize(1));
+    });
+  });
+  count
+});
+/// Walk the module header's grammar over `src` left to right, filling
 /// `out` with what it recognises. ONE walk, TWO readers: `parse` ignores
 /// everything from the stop on (it is total), and `validate` rejects a spec
 /// that stopped before its end — so the grammar the compiler checks a
 /// template's literal spec against and the grammar the formatter reads
-/// cannot drift apart.
-_scan_spec :: (fn(chars : &ArrayList(rune), out : &mut FormatSpec) -> _ScanStop)({
-  n := chars.len();
+/// cannot drift apart. The walk reads `src`'s bytes in place and allocates
+/// nothing: the grammar is ASCII except one fill rune, which is decoded where
+/// an alignment follows it.
+_scan_spec :: (fn(generic(T : ?Sized), src : &T, out : &mut FormatSpec, where(T <: _SpecBytes)) -> _ScanStop)({
+  n := _spec_text_len(src);
   (mut(i) : usize) = usize(0);
   (mut(stage) : usize) = usize(0);
   // [[fill]align] — a fill character is only recognised when an alignment
   // follows it, which is what lets `08` mean zero-pad rather than fill `0`.
-  if((i + usize(1)) < n, {
-    c1 := chars(i + usize(1));
-    if(_is_align_char(c1), {
-      out.fill = chars(i);
-      out.align = Option(Alignment).Some(_align_of(c1));
-      i = (i + usize(2));
+  if(n > usize(0), {
+    (first : utf8.Decoded) = match(
+      _decode_spec_at(src, usize(0), n),
+      .Ok(d) => d,
+      .Err(_) => utf8.Decoded(code : rune.REPLACEMENT, width : usize(1))
+    );
+    next := first.width;
+    if((next < n) && _is_align_byte(src.spec_byte(next)), {
+      out.fill = first.code;
+      out.align = Option(Alignment).Some(_align_of(src.spec_byte(next)));
+      i = (next + usize(1));
       stage = usize(1);
     });
   });
   if(i < n, {
     if(out.align.is_none(), {
-      c0 := chars(i);
-      if(_is_align_char(c0), {
+      c0 := src.spec_byte(i);
+      if(_is_align_byte(c0), {
         out.align = Option(Alignment).Some(_align_of(c0));
         i = (i + usize(1));
         stage = usize(2);
@@ -199,7 +274,7 @@ _scan_spec :: (fn(chars : &ArrayList(rune), out : &mut FormatSpec) -> _ScanStop)
   });
   // [+]
   if(i < n, {
-    if(chars(i).char == u32(0x2B), {
+    if(src.spec_byte(i) == u8(0x2B), {
       out.plus = true;
       i = (i + usize(1));
       stage = usize(3);
@@ -207,7 +282,7 @@ _scan_spec :: (fn(chars : &ArrayList(rune), out : &mut FormatSpec) -> _ScanStop)
   });
   // [#]
   if(i < n, {
-    if(chars(i).char == u32(0x23), {
+    if(src.spec_byte(i) == u8(0x23), {
       out.alt = true;
       i = (i + usize(1));
       stage = usize(4);
@@ -215,7 +290,7 @@ _scan_spec :: (fn(chars : &ArrayList(rune), out : &mut FormatSpec) -> _ScanStop)
   });
   // [0] — zero padding, distinct from a width that merely starts with 0.
   if(i < n, {
-    if(chars(i).char == u32(0x30), {
+    if(src.spec_byte(i) == u8(0x30), {
       out.zero = true;
       i = (i + usize(1));
       stage = usize(5);
@@ -223,8 +298,8 @@ _scan_spec :: (fn(chars : &ArrayList(rune), out : &mut FormatSpec) -> _ScanStop)
   });
   // [width]
   (width_start : usize) = i;
-  while((i < n) && _is_digit(chars(i)), {
-    out.width = ((out.width * usize(10)) + usize(u32(chars(i).char - u32(0x30))));
+  while((i < n) && _is_digit(src.spec_byte(i)), {
+    out.width = ((out.width * usize(10)) + usize(u32(src.spec_byte(i) - u8(0x30))));
     i = (i + usize(1));
   });
   if(i > width_start, {
@@ -232,12 +307,12 @@ _scan_spec :: (fn(chars : &ArrayList(rune), out : &mut FormatSpec) -> _ScanStop)
   });
   // [.precision] — a dot only counts when at least one digit follows it, so
   // a lone `.` stops the scan instead of reading as precision 0.
-  if((i < n) && (chars(i).char == u32(0x2E)), {
-    if(((i + usize(1)) < n) && _is_digit(chars(i + usize(1))), {
+  if((i < n) && (src.spec_byte(i) == u8(0x2E)), {
+    if(((i + usize(1)) < n) && _is_digit(src.spec_byte(i + usize(1))), {
       i = (i + usize(1));
       (mut(p) : usize) = usize(0);
-      while((i < n) && _is_digit(chars(i)), {
-        p = ((p * usize(10)) + usize(u32(chars(i).char - u32(0x30))));
+      while((i < n) && _is_digit(src.spec_byte(i)), {
+        p = ((p * usize(10)) + usize(u32(src.spec_byte(i) - u8(0x30))));
         i = (i + usize(1));
       });
       out.precision = Option(usize).Some(p);
@@ -246,14 +321,14 @@ _scan_spec :: (fn(chars : &ArrayList(rune), out : &mut FormatSpec) -> _ScanStop)
   });
   // [kind] — one of the four radix selectors, never any other rune.
   if(i < n, {
-    k := chars(i);
-    if(_is_kind_char(k), {
-      out.kind = k;
+    k := src.spec_byte(i);
+    if(_is_kind_byte(k), {
+      out.kind = rune(char : u32(k));
       i = (i + usize(1));
       stage = usize(8);
     });
   });
-  _ScanStop(at : i, stage : stage)
+  _ScanStop(at : i, end : n, stage : stage)
 });
 /// What may follow once `stage` stages of the grammar completed — the phrase
 /// a diagnostic reports as expected at the rune that stopped the scan.
@@ -360,9 +435,7 @@ impl(
   /// the same walk `validate` rejects a bad literal spec with.
   parse : (fn(s : &str) -> Self)({
     (mut(out) : Self) = Self.empty();
-    text := String.from(s);
-    chars := _spec_runes(&text);
-    _scan_spec(&chars, &mut out);
+    _scan_spec(s, &mut out);
     out
   }),
   /// The compile-time half of the grammar: `.None` when `s` is exactly one
@@ -372,14 +445,13 @@ impl(
   /// written; a spec computed at run time goes to `parse` (through
   /// `spec_begin`), which stays total.
   validate : (fn(s : &String) -> Option(SpecInvalid))({
-    chars := _spec_runes(s);
     (mut(sink) : Self) = Self.empty();
-    stop := _scan_spec(&chars, &mut sink);
+    stop := _scan_spec(s, &mut sink);
     cond(
-      (stop.at == chars.len()) => Option(SpecInvalid).None,
+      (stop.at == stop.end) => Option(SpecInvalid).None,
       true =>
         Option(SpecInvalid).Some(
-          SpecInvalid(at : stop.at, expected : _expected_from_stage(stop.stage))
+          SpecInvalid(at : _runes_before(s, stop.at), expected : _expected_from_stage(stop.stage))
         )
     )
   }),

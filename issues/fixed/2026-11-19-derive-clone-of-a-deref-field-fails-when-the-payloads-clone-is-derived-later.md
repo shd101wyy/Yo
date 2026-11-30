@@ -52,6 +52,8 @@ never registered and the candidate was rejected. The method call `self.f.clone()
 `derive(Hash)` takes the same arm but did not fail: `Hash.hash` is generic over the hasher, so its body is evaluated at
 the call, after the module's derives ran.
 
+**Generation B (v0.2.82):** the arms are gone. With no forwarding from a handle to its payload (Deref F2, v0.2.81) there is no wrapper/payload clash to step around, so `derive(Clone)` and `derive(Hash)` spell a `Deref` field's call as `self.f.clone()` / `self.f.hash(hasher)` (`plans/backlog/SEED_VERSION_AUTOMATION.md`).
+
 ## Fix
 
 When an enforced clause of `try_match_generic_impl`'s `where` pass fails on a concrete bound type, it forces that
