@@ -1,5 +1,7 @@
 # VALUES_BY_DEFAULT handover — 2026-10-19
 
+> **Archived <!-- LATE: the v0.2.82 tag date --> (VALUES_BY_DEFAULT closed at v0.2.82):** a record of the campaign, frozen at its writing date. The design is [`plans/reference/VALUES_AND_OWNERSHIP.md`](../reference/VALUES_AND_OWNERSHIP.md); the campaign record is [`VALUES_BY_DEFAULT.md`](VALUES_BY_DEFAULT.md). Paths below name where files were then (`plans/handover/` is now `plans/archive/`).
+
 > **Status: CLOSED (superseded 2026-10-20 by `plans/handover/VBD_HANDOVER_2026-10-20.md`, written after v0.2.67).**
 > The next agent starts AFTER v0.2.66 is out, on a DIFFERENT machine. Everything this cycle learned
 > that is not derivable from the repo is in this document; it continues

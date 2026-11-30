@@ -1,5 +1,7 @@
 # Values by default: sharing is visible in the type
 
+> **Archived <!-- LATE: the v0.2.82 tag date --> at v0.2.82: VALUES_BY_DEFAULT is closed** (claim (L) made; claim (S) <!-- LATE: made / not made, with the run that decided it -->). The decisions are restated with the same ids in [`plans/reference/VALUES_AND_OWNERSHIP.md`](../reference/VALUES_AND_OWNERSHIP.md), which is authoritative. This file is the campaign record (phases V0–V5, PR logs, as-built notes, migration recipes); its numbers and statuses are frozen at their writing dates.
+
 **Status: ACTIVE.**
 - **Direction:** approved by the maintainer on 2026-10-03.
 - **Pivot:** on 2026-10-05, unique ownership (Hylo's model, Mojo's

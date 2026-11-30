@@ -1,5 +1,7 @@
 # VALUES_BY_DEFAULT release schedule
 
+> **Archived <!-- LATE: the v0.2.82 tag date --> (VALUES_BY_DEFAULT closed at v0.2.82):** a record of the campaign, frozen at its writing date. The design is [`plans/reference/VALUES_AND_OWNERSHIP.md`](../reference/VALUES_AND_OWNERSHIP.md); the campaign record is [`VALUES_BY_DEFAULT.md`](VALUES_BY_DEFAULT.md). Paths below name where files were then (`plans/handover/` is now `plans/archive/`).
+
 > **Status: LIVING schedule** (simplified 2026-11-22). `plans/VALUES_BY_DEFAULT.md` stays authoritative for the
 > design; this file only says what ships when. Update a row when its release ships.
 >

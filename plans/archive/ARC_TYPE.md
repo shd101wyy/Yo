@@ -1,5 +1,7 @@
 # Arc(T) — Atomic Reference Counted Shared Ownership
 
+> **Archived <!-- LATE: the v0.2.82 tag date -->: folded** into [`VALUES_AND_OWNERSHIP.md`](../reference/VALUES_AND_OWNERSHIP.md) §5 (an atomic count, `Send`/`Sync` bounds, a read-only payload, `Arc(Mutex(T))` for mutation). The isolated-transfer comparison, the atomic dup and the phase 1.5 cancellation below describe deleted machinery.
+
 ## Overview
 
 `Arc(T)` is a compiler builtin type that provides **shared ownership with atomic reference counting**. It complemented the isolated-transfer type (unique ownership transfer, deleted 2026-10-21 by `plans/backlog/MACRO_AND_ISO_REMOVAL.md` Part A) by enabling multiple threads to hold references to the same value.
