@@ -50,3 +50,19 @@ What it should say, in the shape the `for`-head form of the same error already h
 ## Test
 
 The F2 PR adds a row to `tests/deref-explicit.test.yo` (or the template tests) that expects E0623 at `${err}` with the help `` `${err.*}` `` and a message without `append_to`; and a type-printing row expecting `Dyn(Error, Clone)` (or `AnyError`) in an E0601 at `(x : i32) = err`.
+
+## Update (2026-11-30, VERDICTS-78 Q3 PR 3)
+
+The first half is gone. `append_to` is deleted, a template part lowers to `fmt`, and `${err}` on a `Box(Dyn(Error, Clone))` is
+accepted through the handle's declared `Display` impl (VERDICTS-78 Q2), so E0623 never fires at that template part.
+
+The second half still reproduces on develop with `Display` in place of `ToString`:
+
+```text
+error[E0601]: Incompatible types:
+- Expected: i32
+- Given   : Box(Dyn(Display, , Clone))
+```
+
+(`(x : i32) = err;` with `err : AnyError`.) The empty slot is the `Error` trait's own, unnamed member in the supertrait-expanded
+`Dyn`; the printer should say `Dyn(Error, Clone)` or `AnyError`. This document stays open for that half.
