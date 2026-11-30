@@ -39,6 +39,11 @@
   BK_BEGIN,
   BK_TUPLE,
   BK_FN,
+  BK_CTL,
+  BK_UNSAFE_FN,
+  BK_FN_TRAIT,
+  BK_FN_ONCE_TRAIT,
+  BK_FN_MUT_TRAIT,
   BF_COMPTIME_ASSERT,
   BF_PANIC,
   BF_RUNTIME,
@@ -3212,7 +3217,7 @@ _strip_return_site_asserts :: (fn(e : &AstExpr, proved : &ArrayList(bool)) -> us
     e,
     Rc(.Atom(_, _)) => usize(0),
     Rc(.FnCall(_, sr_f, Rc(sr_args), _, _)) => {
-      if(is_function_boundary_arrow(e), {
+      if(_is_function_literal(e), {
         return(usize(0));
       });
       (stripped : usize) = recur(&sr_f.*, proved);
@@ -3573,6 +3578,28 @@ requires_enforced_flags :: (fn(reqs : &ArrayList(AstExpr), in_ghost_fn : bool, t
 // `ensures`. The tail is checked by the wrapper's binding; each `return(v)`
 // becomes `return({ (__yo_contract_ret_K : T) = v; assert(E1); ...; __yo_contract_ret_K })`.
 // ---------------------------------------------------------------------------
+/// A function or closure literal, whose `return`s and `unwind`s are its own:
+/// `x => e`, `x -> e` (`is_function_boundary_arrow`), and an applied literal
+/// `(fn(...) -> R)(body)`, whose callee is the infix `->` over the head
+/// `fn(...)` (also `ctl`, `unsafe_fn`, `Fn`, `FnMut`, `FnOnce`).
+_is_function_literal :: (fn(e : &AstExpr) -> bool)(
+  is_function_boundary_arrow(e) || match(
+    e,
+    Rc(.FnCall(_, lit_f, _, _, _)) => (ast_expr_is_fn_call_of(&lit_f.*, "->", Option(usize).Some(usize(2))) && match(
+      &lit_f.*,
+      Rc(.FnCall(_, _, Rc(lit_fa), _, _)) => match(
+        lit_fa.get_cloned(usize(0)),
+        .Some(Rc(.FnCall(_, Rc(.Atom(_, lit_ht)), _, _, _))) => {
+          hv := lit_ht.*.*.value.*.clone();
+          (hv == BK_FN) || (hv == BK_CTL) || (hv == BK_UNSAFE_FN) || (hv == BK_FN_TRAIT) || (hv == BK_FN_ONCE_TRAIT) || (hv == BK_FN_MUT_TRAIT)
+        },
+        _ => false
+      ),
+      Rc(.Atom(_, _)) => false
+    )),
+    Rc(.Atom(_, _)) => false
+  )
+);
 /// What one `return(...)` of a contracted body checks.
 _ReturnEnsures :: struct(
   /// The spliced predicates after the `old(...)` hoist; each return site
@@ -3785,7 +3812,7 @@ _check_returns_in :: (fn(e : &AstExpr, s : &_ReturnEnsures, by_id : bool) -> Opt
       );
       Option(AstExpr).Some(_checked_return(e, checked_arg, s))
     },
-    is_function_boundary_arrow(e) => Option(AstExpr).None,
+    _is_function_literal(e) => Option(AstExpr).None,
     ast_expr_is_fn_call_of(e, BK_QUOTE, Option(usize).None) => Option(AstExpr).None,
     true => match(
       e,
@@ -3880,7 +3907,7 @@ _unwind_leaving_body :: (fn(e : &AstExpr, depth : usize, by_id : bool) -> Option
       });
       // A literal: its body is one level deeper. Past depth 1 an `unwind`
       // leaves an inner literal, never this function.
-      is_literal := is_function_boundary_arrow(e);
+      is_literal := _is_function_literal(e);
       inner := if(is_literal, depth + usize(1), depth);
       if(inner > usize(1), {
         return(Option(AstExpr).None);
