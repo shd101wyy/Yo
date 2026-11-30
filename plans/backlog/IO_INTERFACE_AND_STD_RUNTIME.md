@@ -3,7 +3,8 @@
 **Status: BACKLOG — decided 2026-11-07 (VERDICTS-32, maintainer adopted). The
 code lands after VALUES_BY_DEFAULT (v0.2.80–v0.2.82) and before
 [`NO_LIBC_BY_DEFAULT`](NO_LIBC_BY_DEFAULT.md) P0b. The documentation
-corrections landed inside VBD, with this plan.**
+corrections landed inside VBD, with this plan. IO-1a, IO-1b and IO-1c have
+landed (§6); only §5's Yo-port experiment, after NO_LIBC P9, remains.**
 
 The maintainer asked, on 2026-11-07:
 
@@ -341,7 +342,7 @@ NO_LIBC's std-only P3 and P7 are unaffected and may run at any time.
 | **IO-1a** (compiler, Generation A) | v0.2.80 | yes: the prelude on the v0.2.80 seed is still the four-field `Io` | See the list below this table | `check ./src`, `yo build --std-path ./std`, `compile src/main.yo --skip-c-compiler`; `tests/async_await`, `tests/async/{join_handle,sm_protocol,sm_ownership,effect_bundle,waker}`, `tests/spawn_blocking`, `tests/thread`, `tests/thread_pool`, `tests/cross_thread_wake` (one file per `yo test` call); the `tests/internal/` files importing `await_analysis`, `calls/function`, `parallelism/runtime` or `types/generation` (≤ 8); the async emit-diff gate |
 | **TP-1** (pool) | v0.2.80 | no | The pool redesign (companion plan) | That plan's §4 |
 | **IO-1b** (std, Generation B) | v0.2.81, on the v0.2.80 seed | yes | See the list below this table | `check ./std`; `yo test` on IO-1a's files plus `tests/fs/*`, `tests/net/*`, `tests/io/*`, `tests/time/sleep`, `tests/process`; cli-diff (verify that no diagnostic text names `__yo_builtin_io`); the README example repos rebuilt on the tip; the seed-run `yo test` steps in `.github/workflows/` and `scripts/check-embedded-yo.sh`, per AGENTS.md's Generation A rule |
-| **IO-1c** | v0.2.82 | yes | Delete IO-1a's four-field recognition path | `check ./src`, the same test files |
+| **IO-1c** (landed, v0.2.83) | v0.2.82, held to v0.2.83 | yes | Delete IO-1a's four-field recognition path | `check ./src`, the same test files |
 | Yo-port experiment | after NO_LIBC P9 | — | §5's trigger: the epoll backend in Yo over `__yo_os`, measured | the `LINUX_ASYNC_IO_PERFORMANCE.md` numbers |
 
 **IO-1a contents:**
@@ -465,6 +466,27 @@ NO_LIBC's std-only P3 and P7 are unaffected and may run at any time.
   their task was started by its `io.spawn`. The async suites run every
   `std/sys` operation from a task body through the bundle's `io`, which now
   reads `io.vtable`, so a start without the bundle would fault.
+
+**IO-1c as implemented (branch `v0283/io1c`, on the v0.2.81 seed):**
+- **The evaluator** no longer records an io builtin on a struct field: the
+  construction-time `(struct id, field label) → marker` side table
+  (`record_io_builtin_struct_field` / `lookup_io_builtin_struct_field`,
+  `src/expr-info.yo`) is deleted, with the call site's field arm. A call's
+  marker is its callee type's own `extern_name`, which the prelude `Io`'s
+  methods carry (`_io_builtin_method_type`). The `.io` identity projection on
+  a bare `Io` is keyed on `is_prelude_io_struct` alone, in the evaluator and
+  in codegen.
+- **Codegen** has one lowering per executor entry: `io.spawn`, a
+  sync-context `io.await` and `JoinHandle.await` always call the receiver's
+  `spawn` / `run_until` (`io_vtable_lowering_code`,
+  `src/codegen/exprs/await.yo`). The inline cold start and
+  `__yo_async_poll_step` loop are gone from the call sites (they live in the
+  native entries `__yo_io_spawn_task` / `__yo_io_run_until`), and so is the
+  dead `__spawn_state_*` local. A lowering whose receiver is missing or is not
+  the prelude's `{ ctx, vtable }` is an internal compiler error, as is a
+  prelude `Io` without that shape (`_std_io_vtable`,
+  `src/codegen/functions/generation.yo`); `__yo_io_native()` is never a zeroed
+  value, and every program whose types include `Io` links the reactor.
 
 NO_LIBC P0b's crt0 main path then constructs `__yo_io_native()` once, in the
 final shape.
