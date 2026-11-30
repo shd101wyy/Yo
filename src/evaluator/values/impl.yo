@@ -100,7 +100,7 @@ pragma(Pragma.AllowUnsafe);
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { is_implicitly_unsafe_capable_file, is_prelude_or_generated_file, is_std_module_path } :: import("../memory-safety.yo");
 { Substitution, subst_new, subst_add, subst_add_len_var, subst_set_self, substitute, _subst_clone } :: import("../../types/substitution.yo");
-{ get_all_some_types, fn_param_origins_narrower, type_mentions_some_type, is_bound_closure_identity, resolve_cell_chain, is_value_nominal_type, note_move_only_possible, bump_trait_impl_epoch, trait_impl_epoch, fn_param_is_ptr_borrow, type_is_sized, type_carries_origin, is_legacy_value_str, legacy_value_str, static_origin_marks_text } :: import("../../types/utils.yo");
+{ get_all_some_types, fn_param_origins_narrower, type_mentions_some_type, is_bound_closure_identity, resolve_cell_chain, is_value_nominal_type, note_move_only_possible, bump_trait_impl_epoch, trait_impl_epoch, fn_param_is_ptr_borrow, type_is_sized, type_carries_origin, static_origin_marks_text, unsized_by_value_error } :: import("../../types/utils.yo");
 { type_key, _tk_resolve_arg_slot, TYPE_IDENTITY_CACHE_CAP, type_identity_slot, type_identity_slot_holds, type_identity_cacheable, type_key_memo_check_enabled } :: import("../../types/type-key.yo");
 { stable_func_id, debug_knob, display_module_path, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, parse_raw_int } :: import("../../utils.yo");
 { register_func_type } :: import("../../function-value.yo");
@@ -4801,27 +4801,17 @@ _c3_eval_colon_pair :: (
       // Adopt a private copy: the in-flight env is pushed/popped on later
       // and a recorded snapshot is shared between ExprInfos.
       st.env = expr_info_adopt_env(&fi);
-      // The legacy value `str` at an associated type (decision 49,
-      // `unsized_legacy_spellings`): `TryFrom(i32)(Error : str, …)` binds
-      // `Error := &(str, static)`, the sized type the value spelling means,
-      // as `ArrayList(str)` does at a `comptime(V) : Type` binder
-      // (issues/fixed/2026-11-17-a-legacy-str-associated-type-stays-the-unsized-str.md).
-      ls_aliased := match(
+      // An associated type declared `X : Type` carries `where(X <: Sized)`
+      // (decision 49): `TryFrom(i32)(Error : str, …)` is E0619, and
+      // `Error : &(str, static)` is the sized spelling.
+      match(
         fi.value(),
-        .Some(Rc(.TypeVal(ls_t))) => cond(
-          (is_legacy_value_str(&ls_t) && match(&expected_method_ty, .Some(ls_et) => is_type_0(ls_et), .None => false)) => Option(TypeValue).Some(legacy_value_str(&ls_t)),
-          true => Option(TypeValue).None
-        ),
-        _ => Option(TypeValue).None
+        .Some(Rc(.TypeVal(us_t))) => if(!type_is_sized(&us_t) && match(&expected_method_ty, .Some(us_et) => is_type_0(us_et), .None => false), {
+          exn.throw(dyn(Box.new(unsized_by_value_error(&us_t, &`the associated type \`${method_name}\``, &Option(String).None, &name_tok))));
+        }),
+        _ => ()
       );
-      method_val := match(
-        ls_aliased,
-        .Some(ls_ty) => {
-          fi.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.TypeVal(ls_ty.clone()))));
-          Rc.new(EvalValueNode.TypeVal(Rc.clone(ls_ty)))
-        },
-        .None => match(fi.value(), .Some(v) => v, .None => Rc.new(EvalValueNode.UnitVal))
-      );
+      method_val := match(fi.value(), .Some(v) => v, .None => Rc.new(EvalValueNode.UnitVal));
       // Make this field visible to later fields' `Self.X`
       // within the SAME trait entry. Only TYPE-valued fields
       // (associated types like `Output : u8`) — `Self.X` never

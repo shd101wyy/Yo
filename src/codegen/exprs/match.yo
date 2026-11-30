@@ -71,8 +71,8 @@ _emit_pattern_binding_decl :: (
   // A reference payload's binding is a reference binding: a `T*` local, as
   // `r := &x`'s is, whatever the payload field's `const` (a `&` binding is
   // read-only in the checker, not in C).
-  // A legacy value `str` payload (`&(str, static)`) is a by-value binding
-  // of the fat pair, as the evaluator binds it (`evaluate_match`'s `p_view`).
+  // A `&(str, static)` payload is a by-value binding of the fat pair, as the
+  // evaluator binds it (`evaluate_match`'s `p_view`).
   ref_slot := (t_slot_is_borrow(ty) && !is_static_view_slot(ty));
   tstr := if(ref_slot, pointer_c_type_string(&t_slot_pointee(ty), &mut context.base), get_type_string(ty, &mut context.base));
   // An unsized subject (a `str` scrutinee read through its `&str`, decision
@@ -1405,7 +1405,7 @@ _remove_arm_shadows :: (fn(params : &ArrayList(AstExpr), context : &mut Function
 /// Each bound var's source name is added to local_shadowed_variables so the
 /// arm body resolves it to the local C declaration (not the evaluator temp);
 /// the caller removes them after the body. (SM storage is Phase 5 — gated.)
-_emit_destructure_binds :: (fn(enum_type : &TypeValue, variant_name : &String, params : &ArrayList(AstExpr), matched_value_code : &String, access : str, body_indent : &String, refs : bool, context : &mut FunctionGenerationContext) -> unit)(
+_emit_destructure_binds :: (fn(enum_type : &TypeValue, variant_name : &String, params : &ArrayList(AstExpr), matched_value_code : &String, access : &str, body_indent : &String, refs : bool, context : &mut FunctionGenerationContext) -> unit)(
   match(
     enum_type,
     Rc(.EnumT({ variant_names : vns, variant_fields : vfs, variant_field_labels : vfls })) => {
@@ -1546,7 +1546,7 @@ _emit_variant_arm_body :: (
     guards : &String,
     enum_type : &TypeValue,
     matched_value_code : &String,
-    access : str,
+    access : &str,
     indent : &String,
     body_indent : &String,
     temp_var_opt : &Option(String),
@@ -1821,7 +1821,7 @@ _MatchLabels :: struct(
   prefix : String,
   next : usize
 );
-_fresh_label :: (fn(labels : &mut _MatchLabels, tag : str) -> String)({
+_fresh_label :: (fn(labels : &mut _MatchLabels, tag : &str) -> String)({
   l := labels.prefix.clone();
   l.push_str("_");
   l.push_str(tag);
