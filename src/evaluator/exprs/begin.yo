@@ -643,22 +643,38 @@ _is_function_boundary_for_early_drop :: (fn(expr : &AstExpr, _ctx : &EvalContext
   // Broader than an is_anon/FuncVal check, but sound here: those
   // markers are set only after closure specialization, LATER than this def-time walk, so a
   // narrow check misses the handler and the walker cross-attaches (the
-  // dyn_error_throw_ioerror SELF-FAIL). Also stop at fn/ctl/unsafe_fn/Fn callees.
+  // dyn_error_throw_ioerror SELF-FAIL). Also stop at fn/ctl/unsafe_fn/Fn callees,
+  // with or without a `-> R` result type.
   is_arrow := (ast_expr_is_fn_call_of(expr, "->", Option(usize).None) || ast_expr_is_fn_call_of(expr, "=>", Option(usize).None));
   if(is_arrow, {
     return(true);
   });
   match(
     expr,
-    Rc(.FnCall(_, func, _, _, _)) => if(
-      ast_expr_is_fn_call_of(&func.*, BK_FN, Option(usize).None) || ast_expr_is_fn_call_of(&func.*, BK_CTL, Option(usize).None) || ast_expr_is_fn_call_of(&func.*, BK_UNSAFE_FN, Option(usize).None) || ast_expr_is_fn_call_of(&func.*, BK_FN_TRAIT, Option(usize).None) || ast_expr_is_fn_call_of(&func.*, BK_FN_ONCE_TRAIT, Option(usize).None) || ast_expr_is_fn_call_of(&func.*, BK_FN_MUT_TRAIT, Option(usize).None),
-      return(true),
-      ()
-    ),
+    Rc(.FnCall(_, func, _, _, _)) => if(_is_fn_signature_head(&func.*) || _is_fn_signature_with_result(&func.*), return(true), ()),
     Rc(.Atom(_, _)) => ()
   );
   false
 });
+/// `fn(...)`, `ctl(...)`, `unsafe_fn(...)`, `Fn(...)`, `FnOnce(...)` or
+/// `FnMut(...)`: the head of a function signature.
+_is_fn_signature_head :: (fn(e : &AstExpr) -> bool)(
+  ast_expr_is_fn_call_of(e, BK_FN, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_CTL, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_UNSAFE_FN, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_FN_TRAIT, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_FN_ONCE_TRAIT, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_FN_MUT_TRAIT, Option(usize).None)
+);
+/// A signature with a result type, `fn(...) -> R`: it parses as an `->` infix
+/// call whose left operand is the signature head, so the callee of a function
+/// definition `(fn(xs : T) -> R)(body)` is this `->` call, not the `fn(...)`
+/// call. Missing it let the walk enter a nested function's body and attach an
+/// enclosing local's drop to a `return` there; when the nested function has a
+/// same-named parameter the emitted drop released the parameter a second time
+/// (issues/fixed/2026-11-30-a-nested-function-that-returns-from-inside-a-for-over-its-owned-parameter-double-frees-it.md).
+_is_fn_signature_with_result :: (fn(e : &AstExpr) -> bool)(
+  ast_expr_is_fn_call_of(e, "->", Option(usize).Some(usize(2))) && match(
+    e,
+    Rc(.FnCall(_, _, Rc(arrow_args), _, _)) => match(arrow_args.get_cloned(usize(0)), .Some(lhs) => _is_fn_signature_head(&lhs), .None => false),
+    Rc(.Atom(_, _)) => false
+  )
+);
 /// If `variable` is still initialized at `cleanup_point` on the `expr`
 /// return/unwind path, and its init is at-or-before that point which is strictly
 /// before its consumption on that path (`consumed`; `.None` when no move lies
