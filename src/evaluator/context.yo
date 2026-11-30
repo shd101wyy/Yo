@@ -397,14 +397,8 @@ EvalContext :: (
     /// `unsafe(...)` block. Set by `evaluate_unsafe`; permits raw-pointer
     /// operations (deref/arith) within.
     unsafe_context : bool,
-    /// Whether the function type being evaluated was declared `ctl(...)
-    /// -> ret`. Control functions may contain `unwind` in their body and
-    /// are frame-bound (escape boundaries reject them).
-    is_control_function_type : bool,
     /// Return type of the enclosing (parent) function; enables `unwind(expr)`.
     enclosing_function_return_type : Option(TypeValue),
-    /// Whether the enclosing specialized function has control-flow implicit params.
-    has_control_function_implicit_params : bool,
     /// Whether we are inside a where-clause constraint expression.
     is_inside_where_clause : bool,
     /// Whether we are evaluating the LHS of an assignment.
@@ -460,8 +454,6 @@ EvalContext :: (
     /// flag: a definition forced while the argument evaluates reaches the
     /// call arm with calls of its own.
     ghost_statement_call : Option(ExprId),
-    /// Whether we are evaluating the RHS of a `given(...)` assignment.
-    is_inside_given_handler : bool,
     /// Whether we are re-evaluating type expressions during generic impl specialisation.
     is_evaluating_generic_impl_specialization : bool,
     /// Innermost in-progress specialization (top of stack).
@@ -529,9 +521,7 @@ eval_context_new :: (fn(std_path : &String, module_path : &String) -> EvalContex
     current_module_path : Option(String).Some(module_path.clone()),
     is_unsafe_function_type : false,
     unsafe_context : false,
-    is_control_function_type : false,
     enclosing_function_return_type : Option(TypeValue).None,
-    has_control_function_implicit_params : false,
     is_inside_where_clause : false,
     is_lhs_of_assignment : false,
     function_return_impl_concrete_type : Option(ArrayList(ImplConcreteTypeInfo)).None,
@@ -543,7 +533,6 @@ eval_context_new :: (fn(std_path : &String, module_path : &String) -> EvalContex
     spec_context : SpecContext.Exec,
     is_law_clause : false,
     ghost_statement_call : Option(ExprId).None,
-    is_inside_given_handler : false,
     is_evaluating_generic_impl_specialization : false,
     currently_specializing_function : Option(SpecializingFunctionInfo).None,
     currently_specializing_function_stack : Option(ArrayList(SpecializingFunctionInfo)).None,
@@ -2149,9 +2138,7 @@ copy_eval_context :: (fn(ctx : &EvalContext) -> EvalContext)(
     current_module_path : ctx.current_module_path.clone(),
     is_unsafe_function_type : ctx.is_unsafe_function_type,
     unsafe_context : ctx.unsafe_context,
-    is_control_function_type : ctx.is_control_function_type,
     enclosing_function_return_type : ctx.enclosing_function_return_type.clone(),
-    has_control_function_implicit_params : ctx.has_control_function_implicit_params,
     is_inside_where_clause : ctx.is_inside_where_clause,
     is_lhs_of_assignment : ctx.is_lhs_of_assignment,
     is_evaluating_contract_predicate : ctx.is_evaluating_contract_predicate,
@@ -2163,7 +2150,6 @@ copy_eval_context :: (fn(ctx : &EvalContext) -> EvalContext)(
     is_analyzing_ctfe_capability : ctx.is_analyzing_ctfe_capability,
     is_in_function_call_checking_phase : ctx.is_in_function_call_checking_phase,
     is_inside_io_async_call : ctx.is_inside_io_async_call,
-    is_inside_given_handler : ctx.is_inside_given_handler,
     is_evaluating_generic_impl_specialization : ctx.is_evaluating_generic_impl_specialization,
     currently_specializing_function : ctx.currently_specializing_function.clone(),
     currently_specializing_function_stack : ctx.currently_specializing_function_stack.clone(),
@@ -4212,8 +4198,6 @@ create_function_body_evaluation_context :: (
     current_module_path : ctx.current_module_path.clone(),
     is_unsafe_function_type : ctx.is_unsafe_function_type,
     unsafe_context : ctx.unsafe_context,
-    is_control_function_type : ctx.is_control_function_type,
-    has_control_function_implicit_params : ctx.has_control_function_implicit_params,
     is_inside_where_clause : ctx.is_inside_where_clause,
     is_lhs_of_assignment : ctx.is_lhs_of_assignment,
     is_evaluating_contract_predicate : ctx.is_evaluating_contract_predicate,
@@ -4232,7 +4216,6 @@ create_function_body_evaluation_context :: (
     // issues/fixed/a-closure-literal-argument-inside-an-io-async-body-never-releases-its-captures.md).
     // A nested `io.async(...)` call sets it again for its own argument.
     is_inside_io_async_call : false,
-    is_inside_given_handler : ctx.is_inside_given_handler,
     is_evaluating_generic_impl_specialization : ctx.is_evaluating_generic_impl_specialization,
     currently_specializing_function : ctx.currently_specializing_function.clone(),
     currently_specializing_function_stack : ctx.currently_specializing_function_stack.clone(),

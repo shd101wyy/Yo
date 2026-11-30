@@ -49,3 +49,12 @@ test("origin holder derive: a `&mut` field read into a `&mut` field reborrows it
   assert(m.r.* == i32(2), "the reborrow wrote through to `x`");
   comptime_expect_error(_mh_dup :: (fn(h : &_MutHold) -> _MutHold)(_MutHold(r : h.r, n : h.n)), "a `&T` parameter");
 });
+// The enum row: a `&mut` payload bound through `&` (the derive's
+// `match(self, …)` over `self : &Self`) is a `&` reborrow, which cannot fill
+// the clone's `&mut` payload either (E0908; the derive itself is the G-B
+// row tests/origins/unsound/match-shared-scrutinee-mut-payload-derive-clone.yo)
+// (issues/fixed/2026-11-13-a-mut-payload-bound-through-a-shared-scrutinee-is-writable.md).
+_MutPick :: enum(One(r : &mut i32), Zero);
+test("origin holder derive: a `&mut` payload bound through `&` cannot fill a `&mut` payload", {
+  comptime_expect_error(_mp_dup :: (fn(p : &_MutPick) -> _MutPick)(match(p, .One(r) => _MutPick.One(r : r), .Zero => _MutPick.Zero)), "in the `&mut` field `r`");
+});

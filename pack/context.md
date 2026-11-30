@@ -324,7 +324,8 @@ export(main);
 
 - A match takes its scrutinee like a parameter: an owned non-`Copy` value is
   consumed, `match(&x, ...)` borrows, `match(&mut x, ...)` binds writable
-  places (`v.* = ...`), a reference scrutinee binds references.
+  places (`v.* = ...`), a reference scrutinee binds references. Through a `&`
+  scrutinee a `&mut` payload binds as `&`: a write through it is E0908.
 - Forms: literals, `_`, bindings, nested variants, or-patterns `(a | b)`,
   ranges `(0 .. 10)` / `(0 ..= 9)`, guards `(p && (cond))`, `(whole := p)`,
   tuples, struct patterns, `Rc(p)`, `Box(p)`.

@@ -345,3 +345,106 @@ comptime_expect_error(
   }),
   "holding origin `x`"
 );
+// Through a `&` scrutinee a `&mut` payload is reached through a shared
+// borrow, so it binds as a `&` reborrow of its referent, as a `&mut` field
+// read through `&` does: a write through it, a `&mut` lend of it and a store
+// of it in a `&mut` field are E0908. A `&mut` scrutinee and a by-value one
+// keep the payload writable, and a destructuring follows its source the
+// same way
+// (issues/fixed/2026-11-13-a-mut-payload-bound-through-a-shared-scrutinee-is-writable.md).
+_MX :: struct(n : i32);
+_ME :: enum(V(r : &mut _MX), Z);
+_MS :: struct(r : &mut _MX, n : i32);
+_bump_mx :: (fn(x : &mut _MX) -> unit)({
+  x.n = (x.n + i32(1));
+});
+_poke_mut :: (fn(e : &mut _ME) -> unit)(
+  match(
+    e,
+    .V(r) => {
+      r.*.*.n = i32(5);
+    },
+    .Z => ()
+  )
+);
+_poke_owned :: (fn(e : _ME) -> unit)(
+  match(
+    e,
+    .V(r) => {
+      r.n = i32(6);
+      _bump_mx(r);
+    },
+    .Z => ()
+  )
+);
+_read_shared :: (fn(e : &_ME) -> i32)(match(e, .V(r) => r.n, .Z => i32(0)));
+_destructure_mut :: (fn(h : &mut _MS) -> unit)({
+  { r, n } := h;
+  r.n = n.*;
+});
+comptime_expect_error(
+  _write_param :: (fn(e : &_ME) -> unit)(
+    match(
+      e,
+      .V(r) => {
+        r.n = i32(5);
+      },
+      .Z => ()
+    )
+  ),
+  "reached through a `&` borrow"
+);
+comptime_expect_error(
+  _assign_param :: (fn(e : &_ME) -> unit)(
+    match(
+      e,
+      .V(r) => {
+        r.* = _MX(n : i32(5));
+      },
+      .Z => ()
+    )
+  ),
+  "reached through a `&` borrow"
+);
+comptime_expect_error(
+  _lend_param :: (fn(e : &_ME) -> unit)(match(e, .V(r) => _bump_mx(r), .Z => ())),
+  "reached through a `&` borrow"
+);
+comptime_expect_error(
+  _store_param :: (fn(e : &_ME) -> _ME)(match(e, .V(r) => _ME.V(r : r), .Z => _ME.Z)),
+  "in the `&mut` field `r`"
+);
+comptime_expect_error(
+  _destructure_shared :: (fn(h : &_MS) -> unit)({
+    { r, n } := h;
+    r.n = n.*;
+  }),
+  "read-only"
+);
+test("ref payload: a `&mut` payload through a `&` scrutinee is read-only", {
+  mut(x) := _MX(n : i32(1));
+  e := _ME.V(r : &mut x);
+  comptime_expect_error(
+    match(
+      &e,
+      .V(r) => {
+        r.n = i32(5);
+      },
+      .Z => ()
+    ),
+    "reached through a `&` borrow"
+  );
+  assert(_read_shared(&e) == i32(1), "a read through the `&` reborrow");
+});
+test("ref payload: a `&mut` or by-value scrutinee writes the `&mut` payload", {
+  mut(x) := _MX(n : i32(1));
+  mut(e) := _ME.V(r : &mut x);
+  _poke_mut(&mut e);
+  assert(_read_shared(&e) == i32(5), "the `&mut` scrutinee wrote `x`");
+  _poke_owned(e);
+  assert(x.n == i32(7), "the consumed scrutinee wrote `x`");
+  mut(y) := _MX(n : i32(1));
+  mut(s) := _MS(r : &mut y, n : i32(9));
+  _destructure_mut(&mut s);
+  assert(y.n == i32(9), "a destructuring through `&mut` writes the field's referent");
+});
