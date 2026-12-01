@@ -27,7 +27,7 @@
 { _call_generate_expr } :: import("./dispatch.yo");
 { sanitize_for_c_identifier, c_field_name, c_variant_member_name, get_variable_name_for_codegen, get_enum_variant_c_name, can_optimize_as_nullable_pointer, type_key, extern_c_global_matches, get_variable_name_for_codegen_at, get_type_string, box_payload_place_code, unsized_place_fat_code } :: import("../utils/index.yo");
 { generate_comptime_value } :: import("./comptime-value.yo");
-{ lookup_io_builtin_struct_field, is_reference_self_place } :: import("../../expr-info.yo");
+{ is_reference_self_place } :: import("../../expr-info.yo");
 { dyn_type_has_vtable_slot, dyn_dispatch_receiver_type, type_is_sized } :: import("../../types/utils.yo");
 /// True if `s` is all ASCII digits (non-empty).
 _all_digits :: (fn(s : &String) -> bool)({
@@ -427,17 +427,9 @@ _generate_field_access_raw :: (fn(expr : &AstExpr, indent : &String, context : &
   // The bare `Io` effect struct's `.io` member is the IDENTITY projection
   // (evaluator twin in evaluator/exprs/property-access.yo): a bundle-style
   // body (`e.io.await(f, e.io)`) whose effect bound to the bare Io emits
-  // `e`, not a nonexistent `e.io` field. Keyed on the io-builtin side
-  // table (the four-field `Io`) or the prelude's `Io` (the interface shape,
-  // whose builtins are methods), so a user struct with an `io` field is
-  // untouched.
-  if((field_name == "io") && is_struct_type(&object_type) && (
-    is_prelude_io_struct(&object_type) || match(
-      &object_type,
-      Rc(.Struct({ id : oid })) => lookup_io_builtin_struct_field(oid.clone(), String.from("await")).is_some(),
-      _ => false
-    )
-  ), {
+  // `e`, not a nonexistent `e.io` field. Keyed on the prelude's `Io`, so a
+  // user struct with an `io` field is untouched.
+  if((field_name == "io") && is_prelude_io_struct(&object_type), {
     return(object_code.clone());
   });
   // `p.*` on a place whose type is a reference (a `&&T`'s referent, a

@@ -52,7 +52,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../../expr.yo");
 { is_auto_generated_expansion, is_implicitly_unsafe_capable_file, is_class1_panic_method_name, is_class1_panic_receiver_type, is_class1_panic_exempt_file, is_std_module_path } :: import("../memory-safety.yo");
 { D3PendingInout, d3_record_inout_place, d3_check_pending, d3_check_pending_unresolved_callee, require_no_inout_write_through_borrow, shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param } :: import("../exprs/assignment.yo");
-{ ExprInfo, is_thread_local, is_mut_global, new_expr_info, expr_info_closure_function_value, expr_info_table_get, expr_info_table_set, record_method_callee_type, lookup_method_callee_type, record_generic_callee_type, record_method_callee_value, lookup_method_callee_value, record_io_builtin_struct_field, lookup_io_builtin_struct_field, record_io_builtin_call, record_macro_expansion, lookup_macro_expansion, record_fid_rtcall, active_where_trait_ids, record_fid_spec, lookup_struct_ctor_fid, struct_effective_ctor_fid, struct_fully_concrete_instance, adopt_receiver_struct_instance, mark_node_preevaluated, unmark_node_preevaluated, note_mut_lend_value, expr_info_adopt_env, expr_info_capture_type, expr_info_comptime_ref, expr_info_index_method_type, expr_info_index_method_value, expr_info_set_comptime_ref, expr_info_set_index_method_type, expr_info_set_index_method_value, expr_info_set_index_trait_ptr_type, expr_info_set_macro_expansion, some_resolution, purge_executed_clone_metadata, mark_fnonce_post_call_release, expr_info_converted_runtime_type, expr_info_set_converted_runtime_type, is_reference_self_place, note_self_lend_operand, note_self_lend_forced, path_collection_new } :: import("../../expr-info.yo");
+{ ExprInfo, is_thread_local, is_mut_global, new_expr_info, expr_info_closure_function_value, expr_info_table_get, expr_info_table_set, record_method_callee_type, lookup_method_callee_type, record_generic_callee_type, record_method_callee_value, lookup_method_callee_value, record_io_builtin_call, record_macro_expansion, lookup_macro_expansion, record_fid_rtcall, active_where_trait_ids, record_fid_spec, lookup_struct_ctor_fid, struct_effective_ctor_fid, struct_fully_concrete_instance, adopt_receiver_struct_instance, mark_node_preevaluated, unmark_node_preevaluated, note_mut_lend_value, expr_info_adopt_env, expr_info_capture_type, expr_info_comptime_ref, expr_info_index_method_type, expr_info_index_method_value, expr_info_set_comptime_ref, expr_info_set_index_method_type, expr_info_set_index_method_value, expr_info_set_index_trait_ptr_type, expr_info_set_macro_expansion, some_resolution, purge_executed_clone_metadata, mark_fnonce_post_call_release, expr_info_converted_runtime_type, expr_info_set_converted_runtime_type, is_reference_self_place, note_self_lend_operand, note_self_lend_forced, path_collection_new } :: import("../../expr-info.yo");
 {
   Variable,
   Environment,
@@ -12696,12 +12696,10 @@ _evaluate_function_call_unanchored :: (
   // BEFORE any arm-specific processing, so it fires for BOTH the concrete-
   // FuncVal arms AND the UnknownVal fallthrough (a def-time body eval sees
   // `my_io.await` with an UNKNOWN Io receiver value but a typed callee).
-  // The marker is stamped
-  // by the extern declaration and propagated onto the Io
-  // struct's field types at construction; resolve
-  // the same two sources here: (a) the callee type's own
-  // `extern_name`, (b) the dot-access receiver's struct id + field label in
-  // the construction-time side-table. Without this, the name-based
+  // The marker is the callee type's own `extern_name`: the prelude `Io`'s
+  // methods are bound to the `__yo_io_*` externs, and the property access
+  // types `io.await` as the extern's function type
+  // (`_io_builtin_method_type`). Without this, the name-based
   // `_is_dot_access(expr, "io", ...)` fallback misroutes a renamed receiver —
   // `my_io.await(task, ctx)` matched the JoinHandle-await shape instead and
   // the C call site degraded to an error comment (async_await arm 72).
@@ -12724,40 +12722,6 @@ _evaluate_function_call_unanchored :: (
       ),
       .None => ()
     );
-    if(iob_marker.len() == usize(0), {
-      // (b) dot-access callee: receiver struct id + field label lookup.
-      match(
-        Rc.clone(func_expr),
-        Rc(.FnCall(_, iob_dot, Rc(iob_dargs), _, _)) => if(match(iob_dot, Rc(.Atom(_, iob_dtok)) => (iob_dtok.*.kind == TokenKind.Dot), _ => false)
-        && (iob_dargs.len() == usize(2)), {
-          iob_fld := match(
-            iob_dargs.get_cloned(usize(1)),
-            .Some(iob_fe) => match(iob_fe, Rc(.Atom(_, iob_ftok)) => iob_ftok.*.value.*.clone(), _ => String.new()),
-            .None => String.new()
-          );
-          iob_recv_id := match(
-            iob_dargs.get_cloned(usize(0)),
-            .Some(iob_re) => match(
-              expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&iob_re)),
-              .Some(iob_ri) => match(&iob_ri.ty(), Rc(.Struct({ id : iob_sid })) => iob_sid.clone(), _ => String.new()),
-              .None => String.new()
-            ),
-            .None => String.new()
-          );
-          if(iob_fld == "await", ());
-          if((iob_fld.len() > usize(0)) && (iob_recv_id.len() > usize(0)), {
-            match(
-              lookup_io_builtin_struct_field(&iob_recv_id, &iob_fld),
-              .Some(iob_m2) => {
-                iob_marker = iob_m2.clone();
-              },
-              .None => ()
-            );
-          });
-        }),
-        _ => ()
-      );
-    });
     if(iob_marker.len() > usize(0), {
       record_io_builtin_call(ast_expr_id(expr), &iob_marker);
     }, {
@@ -13200,54 +13164,6 @@ Fix: wrap the call:
               );
             });
             call_result_s := try_to_call_type_with_arguments(&fields_subst, &func_expr, &args, &callee_env, ctx, false, exn);
-            // Propagate io-builtin markers from extern function VALUES to the
-            // constructed struct's FIELDS: constructing
-            // `Io(await : __yo_io_await, ...)` marks the Io struct's `await`
-            // field, so `my_io.await(...)` on ANY Io-typed receiver later
-            // classifies as the io.await builtin. The (struct id, field label) →
-            // marker pair is recorded in the expr_info side-table rather than by
-            // mutating a shared
-            // struct-type object (TypeValues here are
-            // per-copy).
-            {
-              if(struct_name.* == "Io", ());
-              (iobp_i : usize) = usize(0);
-              while(iobp_i < call_result_s.values.len(), {
-                iobp_v := match(
-                  call_result_s.values.get_cloned(iobp_i),
-                  .Some(iobp_inner) => iobp_inner,
-                  .None => Option(EvalValue).None
-                );
-                // Extern "Yo" builtins evaluate to UnknownVal (no body), so
-                // read the marker from the value's TYPE (the arg's TYPE), for
-                // the same reason.
-                iobp_ty := match(
-                  iobp_v,
-                  .Some(Rc(.FuncVal(iobp_fvd, _))) => get_func_type(&iobp_fvd.*.func_id),
-                  .Some(Rc(.UnknownVal(iobp_uty, _))) => Rc.clone(iobp_uty),
-                  .Some(_) => t_unit(),
-                  .None => t_unit()
-                );
-                if(struct_name.* == "Io", ());
-                match(
-                  iobp_ty,
-                  Rc(.Func({ meta : iobp_m })) => match(
-                    &iobp_m.*.extern_name,
-                    .Some(iobp_en) => if((iobp_en.* == "__yo_io_async") || (iobp_en.* == "__yo_io_await")
-                    || (iobp_en.* == "__yo_io_state") || (iobp_en.* == "__yo_io_spawn")
-                    || (iobp_en.* == "__yo_join_handle_await"), {
-                      iobp_lbl := match(fields.get_cloned(iobp_i), .Some(f) => f.label.clone(), .None => String.new());
-                      if(iobp_lbl.len() > usize(0), {
-                        record_io_builtin_struct_field(struct_id.clone(), &iobp_lbl, iobp_en.clone());
-                      });
-                    }),
-                    .None => ()
-                  ),
-                  _ => ()
-                );
-                iobp_i = (iobp_i + usize(1));
-              });
-            };
             // Treat default UnknownVal fields as compile-time placeholders.
             // Only `.None` positions (no value at all) make the struct non-comptime.
             // This lets a struct built from extern functions (`S(f : __yo_x, ...)`)
@@ -16249,13 +16165,11 @@ Fix: wrap the call:
         );
       });
       // A method that IS an io builtin (`impl(Io, await : __yo_io_await,
-      // ...)`, the interface-shaped `Io`,
-      // plans/backlog/IO_INTERFACE_AND_STD_RUNTIME.md §2) is not dispatched as
-      // a method: the property access typed the callee as the builtin itself
-      // (`_io_builtin_method_type`), with no receiver, and the call takes the
-      // valueless-callee path below exactly as the four-field `Io`'s field
-      // does. The receiver only names the `Io` codegen lowers `io.spawn` and
-      // a sync-context await through.
+      // ...)`, plans/backlog/IO_INTERFACE_AND_STD_RUNTIME.md §2) is not
+      // dispatched as a method: the property access typed the callee as the
+      // builtin itself (`_io_builtin_method_type`), with no receiver, and the
+      // call takes the valueless-callee path below. The receiver only names
+      // the `Io` codegen lowers `io.spawn` and a sync-context await through.
       method_info_opt0 := match(
         _try_find_receiver_method(&evaluated_callee, &callee_env, ctx),
         .Some(fm0) => if(_io_builtin_method_marker(&fm0.method_ty).is_some(), Option(ReceiverMethodResult).None, Option(ReceiverMethodResult).Some(fm0)),

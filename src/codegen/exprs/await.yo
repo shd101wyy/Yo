@@ -27,6 +27,7 @@
   is_unit_type
 } :: import("../../types/guards.yo");
 { type_contains_rc_cell_or_move_only } :: import("../../types/utils.yo");
+{ type_to_string } :: import("../../types/string.yo");
 { Variable, Environment, get_variables_from_env_by_filter } :: import("../../env.yo");
 { sm_slot_of } :: import("../async/state-machine-naming.yo");
 { scope_release_note_hard, some_resolution } :: import("../../expr-info.yo");
@@ -292,23 +293,22 @@ io_call_receiver :: (fn(expr : &AstExpr) -> Option(AstExpr))(
     _ => Option(AstExpr).None
   )
 );
-/// The C code of the `Io` an executor lowering goes through, when that `Io`
-/// has the interface shape (a `ctx` and a `vtable`): `io.spawn` and a
-/// sync-context `io.await` / `JoinHandle.await` then call the table's
+/// The C code of the `Io` an executor lowering goes through: `io.spawn` and a
+/// sync-context `io.await` / `JoinHandle.await` call that `Io`'s table entry
 /// `spawn` / `run_until` (plans/backlog/IO_INTERFACE_AND_STD_RUNTIME.md
-/// §2.1). `.None` for the four-field `Io`, which keeps today's inline
-/// lowering, and for an `Io` expression codegen has no type for.
-io_vtable_lowering_code :: (fn(io_expr : &Option(AstExpr), indent : &String, context : &mut FunctionGenerationContext) -> Option(String))({
-  ie := match(io_expr, .Some(e) => Rc.clone(e), .None => return(Option(String).None));
-  io_ty := match(context.base.get_expr_info(&ie), .Some(ei) => Rc.clone(ei.ty()), .None => return(Option(String).None));
+/// §2.1). A call with no `Io` expression, or one whose type is not the
+/// prelude's `{ ctx, vtable }` shape, is an internal compiler error.
+io_vtable_lowering_code :: (fn(io_expr : &Option(AstExpr), indent : &String, context : &mut FunctionGenerationContext) -> String)({
+  ie := match(io_expr, .Some(e) => Rc.clone(e), .None => return(codegen_fatal_expr(String.from("an executor lowering (io.spawn, a sync-context await) found no Io expression to call through"))));
+  io_ty := match(context.base.get_expr_info(&ie), .Some(ei) => Rc.clone(ei.ty()), .None => return(codegen_fatal_expr(String.from("an executor lowering's Io expression has no ExprInfo"))));
   if(io_vtable_struct_of(&io_ty).is_none(), {
-    return(Option(String).None);
+    return(codegen_fatal_expr(`an executor lowering's Io expression has type \`${type_to_string(&io_ty)}\`, not the prelude's \`Io\` (\`ctx\` and \`vtable : *IoVTable\`)`));
   });
-  Option(String).Some(_call_generate_expr(&ie, indent.clone(), context))
+  _call_generate_expr(&ie, indent.clone(), context)
 });
 /// `io_code`'s table entry `entry` called on the future `fut_code`
-/// (`io_vtable_future_call`); `io_expr` is the `Io` expression whose type
-/// `io_vtable_lowering_code` accepted.
+/// (`io_vtable_future_call`); `io_expr` is the `Io` expression
+/// `io_vtable_lowering_code` generated `io_code` from.
 io_vtable_entry_statement :: (fn(io_expr : &Option(AstExpr), io_code : &String, entry : &(str, static), fut_code : &String, context : &mut FunctionGenerationContext) -> String)({
   io_ty := match(io_expr, .Some(e) => match(context.base.get_expr_info(e), .Some(ei) => Rc.clone(ei.ty()), .None => return(String.new())), .None => return(String.new()));
   `${io_vtable_future_call(io_code, &io_ty, entry, fut_code)};`
@@ -416,41 +416,18 @@ generate_await :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
   context.base.emitter.emit_string_line(`${indent.clone()}int ${pre_await_state_var.clone()} = ${sync_future_var.clone()}->state;`);
   // Only cold-start state-machine futures; Io futures are already submitted.
   is_io_future := is_io_future_type(&future_type);
-  // An interface-shaped Io drives the wait through its table's `run_until`,
-  // after the compiler-owned bundle injection (§2.1); the four-field Io
-  // keeps the inline cold start and poll loop.
+  // The wait goes through the `Io`'s table entry `run_until`, after the
+  // compiler-owned bundle injection (§2.1).
   io_expr := io_call_receiver(expr);
-  vt_io_code := io_vtable_lowering_code(&io_expr, indent, context);
-  match(
-    &vt_io_code,
-    .Some(io_code) => {
-      if(!is_io_future, {
-        context.base.emitter.emit_string_line(`${indent.clone()}if (${pre_await_state_var.clone()} == 0 && ${sync_future_var.clone()}->vt && ${sync_future_var.clone()}->vt->resume) {`);
-        emit_effect_injection_for_await(expr, sync_future_var.clone(), indent.clone(), context);
-        context.base.emitter.emit_string_line(`${indent.clone()}}`);
-      });
-      context.base.emitter.emit_string_line(`${indent.clone()}${io_vtable_entry_statement(&io_expr, io_code, "run_until", &sync_future_var, context)}`);
-      context.base.emitter.emit_string_line(`${indent.clone()}{`);
-      context.base.emitter.emit_string_line(`${indent.clone()}  int __await_state = ${sync_future_var.clone()}->state;`);
-    },
-    .None => {
-      if(!is_io_future, {
-        context.base.emitter.emit_string_line(`${indent.clone()}if (${pre_await_state_var.clone()} == 0 && ${sync_future_var.clone()}->vt && ${sync_future_var.clone()}->vt->resume) {`);
-        emit_effect_injection_for_await(expr, sync_future_var.clone(), indent.clone(), context);
-        context.base.emitter.emit_string_line(`${indent.clone()}  __yo_incr_rc((void*)${sync_future_var.clone()});  // event loop reference`);
-        context.base.emitter.emit_string_line(`${indent.clone()}  __YO_ASYNC_STAT(__YO_AS_CELL_STARTS);`);
-        context.base.emitter.emit_string_line(`${indent.clone()}  __YO_ASYNC_STAT(__YO_AS_ROOTS);`);
-        context.base.emitter.emit_string_line(`${indent.clone()}  ${sync_future_var.clone()}->vt->resume((void*)${sync_future_var.clone()});`);
-        context.base.emitter.emit_string_line(`${indent.clone()}}`);
-      });
-      context.base.emitter.emit_string_line(`${indent.clone()}{`);
-      context.base.emitter.emit_string_line(`${indent.clone()}  int __await_state = ${sync_future_var.clone()}->state;`);
-      context.base.emitter.emit_string_line(`${indent.clone()}  while (__await_state != -1 && __await_state != -2) {`);
-      context.base.emitter.emit_string_line(`${indent.clone()}    __yo_async_poll_step();`);
-      context.base.emitter.emit_string_line(`${indent.clone()}    __await_state = ${sync_future_var.clone()}->state;`);
-      context.base.emitter.emit_string_line(`${indent.clone()}  }`);
-    }
-  );
+  io_code := io_vtable_lowering_code(&io_expr, indent, context);
+  if(!is_io_future, {
+    context.base.emitter.emit_string_line(`${indent.clone()}if (${pre_await_state_var.clone()} == 0 && ${sync_future_var.clone()}->vt && ${sync_future_var.clone()}->vt->resume) {`);
+    emit_effect_injection_for_await(expr, sync_future_var.clone(), indent.clone(), context);
+    context.base.emitter.emit_string_line(`${indent.clone()}}`);
+  });
+  context.base.emitter.emit_string_line(`${indent.clone()}${io_vtable_entry_statement(&io_expr, &io_code, "run_until", &sync_future_var, context)}`);
+  context.base.emitter.emit_string_line(`${indent.clone()}{`);
+  context.base.emitter.emit_string_line(`${indent.clone()}  int __await_state = ${sync_future_var.clone()}->state;`);
   context.base.emitter.emit_string_line(`${indent.clone()}  if (__await_state == -2) {`);
   // Awaiting an unwind-aborted task observes the abort, so it is not
   // "unhandled", and takes over the unwind that caused it (below: caught here
@@ -646,10 +623,9 @@ generate_join_handle_await :: (fn(expr : &AstExpr, indent : &String, context : &
   });
   handle_code := _call_generate_expr(&handle_arg, indent.clone(), context);
   // `h.await(io)`'s io (`JoinHandle.await(h, io)` spelled as a call: the
-  // second argument): an interface-shaped Io drives the wait through its
-  // table's `run_until` (§2.1).
+  // second argument): the wait goes through its table's `run_until` (§2.1).
   jh_io_expr := if(func_is_call, ast_call_args_unmarked(expr).get_cloned(usize(0)), ast_call_args_unmarked(expr).get_cloned(usize(1)));
-  jh_vt_io_code := io_vtable_lowering_code(&jh_io_expr, indent, context);
+  jh_io_code := io_vtable_lowering_code(&jh_io_expr, indent, context);
   // The handle keeps its reference until its Drop: a `ref` handle reads
   // the future through its cell, a value handle holds it in its field.
   handle_is_value := match(context.base.get_expr_info(&handle_arg), .Some(hei) => join_handle_is_value_struct(&hei.ty()), .None => false);
@@ -691,20 +667,8 @@ generate_join_handle_await :: (fn(expr : &AstExpr, indent : &String, context : &
   context.base.emitter.emit_string_line(`${indent.clone()}    ${result_type_name.clone()} result;`);
   context.base.emitter.emit_string_line(`${indent.clone()}  };`);
   context.base.emitter.emit_string_line(`${indent.clone()}  struct ${header_struct_name.clone()}* ${header_var.clone()} = (struct ${header_struct_name.clone()}*)${fut_var.clone()};`);
-  match(
-    &jh_vt_io_code,
-    .Some(io_code) => {
-      context.base.emitter.emit_string_line(`${indent.clone()}  ${io_vtable_entry_statement(&jh_io_expr, io_code, "run_until", &fut_var, context)}`);
-      context.base.emitter.emit_string_line(`${indent.clone()}  int __jh_state = ${header_var.clone()}->state;`);
-    },
-    .None => {
-      context.base.emitter.emit_string_line(`${indent.clone()}  int __jh_state = ${header_var.clone()}->state;`);
-      context.base.emitter.emit_string_line(`${indent.clone()}  while (__jh_state != -1 && __jh_state != -2) {`);
-      context.base.emitter.emit_string_line(`${indent.clone()}    __yo_async_poll_step();`);
-      context.base.emitter.emit_string_line(`${indent.clone()}    __jh_state = ${header_var.clone()}->state;`);
-      context.base.emitter.emit_string_line(`${indent.clone()}  }`);
-    }
-  );
+  context.base.emitter.emit_string_line(`${indent.clone()}  ${io_vtable_entry_statement(&jh_io_expr, &jh_io_code, "run_until", &fut_var, context)}`);
+  context.base.emitter.emit_string_line(`${indent.clone()}  int __jh_state = ${header_var.clone()}->state;`);
   context.base.emitter.emit_string_line(`${indent.clone()}  if (__jh_state == -1) {`);
   if(is_result_unit, {
     context.base.emitter.emit_string_line(`${indent.clone()}    ${result_var.clone()} = (${option_type_name.clone()}){ .tag = ${some_tag.clone()} };`);
