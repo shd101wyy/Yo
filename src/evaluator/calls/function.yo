@@ -743,7 +743,7 @@ reject_bare_trait_member :: (fn(dot : &AstExpr, call_args : Option(ArrayList(Ast
             (ts_i : usize) = usize(0);
             while(ts_i < ts_labels.len(), ts_i = (ts_i + usize(1)), {
               if(match(ts_labels.get_cloned(ts_i), .Some(l) => (l == member), .None => false), {
-                ts_found = match(ts_types.get_cloned(ts_i), .Some(Rc(.Func({ meta : ts_m }))) => match(ts_m.*.*.param_labels.get(usize(0)), .Some(l0) => (l0 == "self"), .None => false), _ => false);
+                ts_found = match(ts_types.get_cloned(ts_i), .Some(Rc(.Func({ meta : ts_m }))) => match(ts_m.*.param_labels.get(usize(0)), .Some(l0) => (l0 == "self"), .None => false), _ => false);
               });
             });
             ts_found
@@ -762,7 +762,7 @@ reject_bare_trait_member :: (fn(dot : &AstExpr, call_args : Option(ArrayList(Ast
         err := match(
           self_ty,
           .Some(fty) => {
-            implementer := type_to_string(&fty);
+            implementer := match(_generic_body_param_type_text(&args, ctx), .Some(gt) => gt, .None => type_to_string(&fty));
             qualified := `(${implementer} <: ${trait_text})`;
             all_args := arg_texts.join(String.from(", "));
             first_text := match(args.get_cloned(usize(0)), .Some(a0) => ast_expr_to_string(&_unlabeled_argument(&a0)), .None => String.new());
@@ -796,6 +796,46 @@ reject_bare_trait_member :: (fn(dot : &AstExpr, call_args : Option(ArrayList(Ast
     ),
     .None => ()
   );
+});
+/// In a generic body, the declared type of the parameter a call's first
+/// argument names (`T`, `&T`): the E0628 help then holds at every
+/// instantiation, where the concrete type would hold at one.
+_generic_body_param_type_text :: (fn(args : &ArrayList(AstExpr), ctx : &EvalContext) -> Option(String))({
+  a0 := match(args.get_cloned(usize(0)), .Some(a) => _unlabeled_argument(&a), .None => return(Option(String).None));
+  if(!ast_expr_is_atom(&a0), {
+    return(Option(String).None);
+  });
+  name := ast_expr_text(&a0).*.clone();
+  top_fid := match(
+    &ctx.currently_specializing_function_stack,
+    .Some(gb_st) => match(
+      gb_st.last_cloned(),
+      .Some(gb_info) => match(&gb_info.original_func_value, Rc(.FuncVal(gb_fvd, _)) => gb_fvd.*.*.func_id.clone(), _ => String.new()),
+      .None => String.new()
+    ),
+    .None => String.new()
+  );
+  if(top_fid.is_empty(), {
+    return(Option(String).None);
+  });
+  gb_ft := get_func_type(&top_fid);
+  match(
+    &gb_ft,
+    Rc(.Func({ forall_types : gb_fa, param_types : gb_pt, meta : gb_m })) => {
+      if(gb_fa.len() == usize(0), {
+        return(Option(String).None);
+      });
+      (gb_out : Option(String)) = Option(String).None;
+      (gb_i : usize) = usize(0);
+      while(gb_i < gb_pt.len(), gb_i = (gb_i + usize(1)), {
+        if(match(gb_m.*.*.param_labels.get_cloned(gb_i), .Some(l) => (l == name), .None => false), {
+          gb_out = match(gb_pt.get_cloned(gb_i), .Some(pt) => Option(String).Some(type_to_string(&pt)), .None => Option(String).None);
+        });
+      });
+      gb_out
+    },
+    _ => Option(String).None
+  )
 });
 /// The dot reads a member off a bare trait value (no `<:` receiver).
 _is_bare_trait_member_dot :: (fn(dot : &AstExpr, ctx : &EvalContext) -> bool)(
