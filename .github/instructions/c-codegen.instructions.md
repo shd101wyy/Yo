@@ -446,7 +446,7 @@ The protocol on the prefix lives in `src/codegen/async/runtime-core.yo`:
 
 Codegen reads the prelude `Io`'s shape once per compile (`std_io_type`, `CodeGenContext.io_type`):
 
-- **Four-field `Io`** (`async`/`await`/`state`/`spawn`, never read; the prelude no longer declares it, and IO-1c deletes this path): `__yo_io_native()` returns a zeroed `Io`; every lowering is inline (cold start + `__yo_async_poll_step` loop).
+- **Four-field `Io`** (`async`/`await`/`state`/`spawn`, never read; the prelude does not declare it, and IO-1c deletes this path): `__yo_io_native()` returns a zeroed `Io`; every lowering is inline (cold start + `__yo_async_poll_step` loop).
 - **Interface `Io`** (`ctx` + `vtable : *IoVTable`): `__yo_io_native()` returns `{ ctx = __yo_async_loop_self_ptr(), vtable = &__yo_io_native_vtable }`; `io.spawn`, a sync-context `io.await` and `JoinHandle.await` call the table's `spawn` / `run_until` after the compiler-owned bundle injection (`io_vtable_lowering_code`, `src/codegen/exprs/await.yo`). Inside a task `io.await` stays inline. A program whose types include this `Io` always links the async runtime (`io_native_needs_reactor`).
 
 - Every entry point hands its `io : Io` parameter `__yo_io_native()`, called on the thread that runs the body: the main wrapper (`_main_call_args`) and the `Thread`/pool spawn wrappers (`_closure_runtime_arg_zeroinits`), both through `entry_param_c_value`. Other runtime parameters stay `(T){0}`.

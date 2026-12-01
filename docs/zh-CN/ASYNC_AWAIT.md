@@ -107,7 +107,7 @@ main :: (fn(io : Io) -> unit)({
 export(main);
 ```
 
-**与急切模型（旧版 Yo、C#、C++）的关键区别：**
+**与急切模型（C#、C++）的关键区别：**
 
 - 急切模型：`let f = async_fn()` 立即运行直到第一个 `await`
 - 惰性模型（当前）：`task := io.async(fn)` 在 `io.await(task)` 或 `io.spawn(task)` 之前不会执行

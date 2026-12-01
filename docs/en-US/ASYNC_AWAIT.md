@@ -107,7 +107,7 @@ main :: (fn(io : Io) -> unit)({
 export(main);
 ```
 
-**Key Difference from Eager Models (old Yo, C#, C++):**
+**Key Difference from Eager Models (C#, C++):**
 
 - Eager: `let f = async_fn()` runs immediately until first `await`
 - Lazy (current): `task := io.async(fn)` does nothing until `io.await(task)` or `io.spawn(task)`

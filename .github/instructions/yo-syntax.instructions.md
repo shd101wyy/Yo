@@ -710,8 +710,6 @@ area :: (fn(s : Shape) -> i32)(
   `.Empty()` / `.Empty(_)` are E0626, a wrong positional count too; `yo fix` writes `.Rect(..)` or deletes
   the group. `..` anywhere else is E0609 (positional: one `_` per skipped element; labeled or struct:
   delete it) (`tests/match-bind-nothing.test.yo`).
-- **`src/`, `std/` and seed-run test files write `.V(_, _)`, not `.V(..)`, until `SEED_VERSION` is
-  v0.2.81**: the v0.2.80 seed rejects `.Rect(..)` and reads `.Circle(..)` as a binding named `..`.
 - In a VARIANT payload, a nested struct sub-pattern uses the NAMED form: `.Holding(Outer(inner : { a, b }, tag))`;
   `.Holding({ inner : { a, b } })` is E0406 (its labels are read against the variant). Otherwise nesting is
   free: `.Foo({ a : .Some(x) })`, `.V((0, y))`, `.V(Point(x : 0, y))`.
