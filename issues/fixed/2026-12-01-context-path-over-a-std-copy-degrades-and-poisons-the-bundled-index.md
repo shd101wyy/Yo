@@ -45,12 +45,20 @@ Two faults, in `src/doc/context-index.yo`:
    key, so the degraded index of the copy and the full index of the bundled std share one key. Whichever is built
    first is served to both.
 
-## Fix (not done here)
+## Fix
 
-Evaluate a corpus that is a std tree (it holds `prelude.yo`) with itself as the std root, as `yo check` does, and
-put the evaluating std root (or "self") into `context_tree_key` so that two evaluations that can differ never share
-an entry. A cli-case under `tests/cli-cases/` that runs `--path <a std copy> --list` in its sandboxed `HOME` and
-expects no `(untyped)` module is the test that fails before the fix.
+Fixed in v0.2.83 (branch `v0283/context-std-path-key`).
+
+- `corpus_std_root` (`src/module-manager.yo`) picks the std a corpus is evaluated against: an explicit `--std-path` or
+  non-empty `YO_STD` wins, as in `yo check`; otherwise the nearest ancestor of the corpus root that holds a
+  `prelude.yo` (a std copy evaluates itself); otherwise `resolve_std_path()`. `context_index_ensure` and the barrel
+  origin sweep use it, and `mm_reset()` runs when two corpora of one run name different stds.
+- `context_tree_key` gains a `std <identity>` line: `self` when the corpus is its own std root, else a hash of the
+  evaluating std's content. A std copy and the bundled std of equal content share one (correct, fully typed) index;
+  evaluations that can differ never share a key. Existing caches re-key and rebuild once.
+- Tests: cli-case `context-path-over-a-std-tree-evaluates-it-against-itself` (fails on the v0.2.82 binary with
+  `uses_helper` untyped) and the last test of `tests/internal/context-index.test.yo` (key moves with the std).
+- Repro after the fix: 172 modules, 0 degraded for all three steps.
 
 ## Workaround
 
