@@ -1,0 +1,27 @@
+{ println } :: import("std/fmt");
+// C2, C11: a generic consumer, bound and `Impl` parameter forms.
+running_mean :: (fn() -> Impl(Coroutine(i64)(Yield := i64, Return := i64)))(
+  coro((first : i64) => {
+    mut(sum) := i64(0);
+    mut(n) := i64(0);
+    mut(x) := first;
+    while(x >= i64(0), {
+      sum = (sum + x);
+      n = (n + i64(1));
+      x = yield(sum / n);
+    });
+    n
+  })
+);
+drive :: (fn(generic(C : Type), c : &mut C, where(C <: Coroutine(i64)(Yield := i64, Return := i64))) -> unit)({
+  match(c.resume(i64(4)), .Yielded(m) => println(`${m}`), .Complete(_) => ());
+});
+drive_impl :: (fn(c : &mut Impl(Coroutine(i64)(Yield := i64, Return := i64))) -> unit)({
+  match(c.resume(i64(8)), .Yielded(m) => println(`${m}`), .Complete(_) => ());
+});
+main :: (fn() -> unit)({
+  mut(c) := running_mean();
+  drive(&mut c);
+  drive_impl(&mut c);
+});
+export(main);

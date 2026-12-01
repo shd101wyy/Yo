@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # kebab-part-c.sh — regenerate kebab-case Part C on the current tree
-# (plans/backlog/KEBAB_CASE_NAMES.md Part C; VERDICTS-67).
+# (plans/archive/KEBAB_CASE_NAMES.md Part C; VERDICTS-67).
 #
 #   scripts/kebab-part-c.sh <yo>     # <yo>: a binary built from THIS tree, which has `fix --module-names`
 #

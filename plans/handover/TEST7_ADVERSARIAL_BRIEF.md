@@ -44,7 +44,7 @@ A `yo check` of a small file takes 5–15 s on the loaded box; the ASan compile 
 ## 3. What you are attacking
 
 Yo's checker for ownership, moves, drops, references, origins and captures: decisions 18–50 of
-`plans/VALUES_BY_DEFAULT.md`, O1–O10 of `plans/backlog/REFERENCES_AND_ORIGINS.md`, and the per-node rules and
+`plans/reference/VALUES_AND_OWNERSHIP.md`, O1–O10 of `plans/backlog/REFERENCES_AND_ORIGINS.md`, and the per-node rules and
 lowerings of `plans/backlog/BORROW_CHECKER_COMPLETENESS.md` (§2 invariants, §3 rules, §5 lowerings, §7 the parity
 table: what is designed to be accepted, and what is a scheduled wall). The 2026-11-11 audit,
 `plans/backlog/OWNERSHIP_BORROWING_ORIGINS_AUDIT.md`, found 52 S1 holes with three gates green; its §9 groups them

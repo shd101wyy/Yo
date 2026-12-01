@@ -1072,148 +1072,145 @@ _registered_std_io_type :: (fn(context : &CodeGenContext) -> Option(TypeValue))(
     .None => Option(TypeValue).None
   )
 );
-/// Whether this program links the reactor for its `Io`: the prelude's `Io`
-/// has the interface shape (a `ctx` and a `vtable`), and the program's
-/// types include it. Then `__yo_io_native()` builds the value from the
-/// calling thread's loop and the native table, which the async runtime
-/// defines (plans/backlog/IO_INTERFACE_AND_STD_RUNTIME.md §2). The
-/// four-field `Io` is never read, and needs no runtime.
+/// Whether this program links the reactor for its `Io`: the program's types
+/// include the prelude's `Io`. Then `__yo_io_native()` builds the value from
+/// the calling thread's loop and the native table, which the async runtime
+/// defines (plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md §2).
 io_native_needs_reactor :: (fn(context : &CodeGenContext) -> bool)(
-  match(_registered_std_io_type(context), .Some(io) => io_vtable_struct_of(&io).is_some(), .None => false)
+  _registered_std_io_type(context).is_some()
+);
+/// The `IoVTable` of the prelude's `Io` (`io_vtable_struct_of`). An `Io`
+/// without the `{ ctx, vtable : *IoVTable }` shape is an internal compiler
+/// error.
+_std_io_vtable :: (fn(io : &TypeValue) -> Option(TypeValue))(
+  match(
+    io_vtable_struct_of(io),
+    .Some(vt) => Option(TypeValue).Some(vt),
+    .None => {
+      codegen_fatal(&String.from("the prelude's Io is not `{ ctx : ?*void, vtable : *IoVTable }`"));
+      Option(TypeValue).None
+    }
+  )
 );
 /// The native Io's declarations, emitted after the function prototypes:
 /// `__yo_io_native`, which every entry point that hands an `io : Io` to its
-/// body calls (`entry_param_c_value`), and, for the interface-shaped `Io`,
-/// the native table `__yo_io_native_vtable` (`extern("Yo",
-/// __yo_io_native_vtable : IoVTable)`; extern in the shared header under
-/// chunked emission, defined in chunk 0). Nothing without an `Io` type.
+/// body calls (`entry_param_c_value`), and the native table
+/// `__yo_io_native_vtable` (`extern("Yo", __yo_io_native_vtable :
+/// IoVTable)`; extern in the shared header under chunked emission, defined
+/// in chunk 0). Nothing without an `Io` type.
 emit_io_native_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
   io := match(_registered_std_io_type(context), .Some(t) => t, .None => return());
   io_c := get_type_string(&io, context);
   context.emitter.emit_declaration_string_line(
     `
-// The calling thread's native Io (plans/backlog/IO_INTERFACE_AND_STD_RUNTIME.md §2).
+// The calling thread's native Io (plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md §2).
 static ${io_c} __yo_io_native(void);`
   );
-  match(
-    io_vtable_struct_of(&io),
-    .Some(vt) => {
-      if(context.get_type_c_name(&type_key(&vt)).is_none(), {
-        codegen_fatal(&String.from("internal: the prelude's Io has a vtable, but its IoVTable struct was not collected"));
-        return();
-      });
-      vt_c := get_type_string(&vt, context);
-      context.emitter.emit_declaration_string_line(
-        cond(
-          context.chunk_mode => `extern ${vt_c} __yo_io_native_vtable;`,
-          true => `static ${vt_c} __yo_io_native_vtable;`
-        )
-      );
-    },
-    .None => ()
+  vt := match(_std_io_vtable(&io), .Some(v) => v, .None => return());
+  if(context.get_type_c_name(&type_key(&vt)).is_none(), {
+    codegen_fatal(&String.from("internal: the prelude's Io has a vtable, but its IoVTable struct was not collected"));
+    return();
+  });
+  vt_c := get_type_string(&vt, context);
+  context.emitter.emit_declaration_string_line(
+    cond(
+      context.chunk_mode => `extern ${vt_c} __yo_io_native_vtable;`,
+      true => `static ${vt_c} __yo_io_native_vtable;`
+    )
   );
 });
 /// The native Io's definitions, emitted after the runtimes.
 ///
-/// For the interface-shaped `Io`, one `__yo_io_vt_<label>` wrapper per
-/// `IoVTable` field, built from the field's own Yo signature: it takes the
+/// One `__yo_io_vt_<label>` wrapper per `IoVTable` field, built from the field's own Yo signature: it takes the
 /// field's parameters and passes all but the leading `ctx` to the native
 /// entry `native_io_entry_c_name` names. The table is filled by field label,
 /// so the prelude's declaration alone decides the table's shape and order;
 /// a field the native Io has no operation for is an internal compiler
 /// error. `__yo_io_native()` then returns `{ ctx = this thread's loop,
 /// vtable = &__yo_io_native_vtable }`.
-///
-/// For the four-field `Io` (whose value is never read) it returns a zeroed
-/// value, the `(Io){0}` the entry points passed before.
 emit_io_native_definitions :: (fn(context : &mut CodeGenContext) -> unit)({
   io := match(_registered_std_io_type(context), .Some(t) => t, .None => return());
   io_c := get_type_string(&io, context);
   (out : String) = `
 // ============================================================================
-// The native Io (plans/backlog/IO_INTERFACE_AND_STD_RUNTIME.md §2)
+// The native Io (plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md §2)
 // ============================================================================
 `;
+  vt := match(_std_io_vtable(&io), .Some(v) => v, .None => return());
   (io_body : String) = String.new();
-  match(
-    io_vtable_struct_of(&io),
-    .Some(vt) => {
-      vt_c := get_type_string(&vt, context);
-      fields := get_runtime_struct_fields(&vt);
-      (inits : String) = String.new();
-      (fi : usize) = usize(0);
-      while(fi < fields.len(), {
-        match(
-          fields.get_cloned(fi),
-          .Some(f) => {
-            callee := match(
-              native_io_entry_c_name(&f.label),
-              .Some(c) => c,
-              .None => {
-                codegen_fatal(&`the prelude's IoVTable field \`${f.label}\` names no operation of the native Io (native_io_entry_c_name, src/codegen/async/runtime-core.yo)`);
-                return();
-              }
-            );
-            pts := match(&f.ty, Rc(.Func({ param_types : fpt })) => Rc.clone(fpt), _ => no_types());
-            if(pts.len() == usize(0), {
-              codegen_fatal(&`the prelude's IoVTable field \`${f.label}\` must be a function whose first parameter is the Io's \`ctx\``);
-              return();
-            });
-            result_ty := match(&f.ty, Rc(.Func({ result : r })) => t_slot_pointee(&r.*), _ => t_unit());
-            result_c := if(is_unit_type(&result_ty), String.from("void"), get_type_string(&result_ty, context));
-            wrapper := `__yo_io_vt_${c_symbol_name(&f.label)}`;
-            (params : String) = String.new();
-            (call_args : String) = String.new();
-            (pi : usize) = usize(0);
-            while(pi < pts.len(), {
-              match(
-                slot_pointee_at(&pts, pi),
-                .Some(pt) => {
-                  if(pi > usize(0), {
-                    params.push_str(", ");
-                  });
-                  if(pi > usize(1), {
-                    call_args.push_str(", ");
-                  });
-                  arg_name := if(pi == usize(0), String.from("ctx"), `a${pi.to_string()}`);
-                  pt_c := get_type_string(&pt, context);
-                  params.push_string(`${pt_c.clone()} ${arg_name.clone()}`);
-                  if(pi > usize(0), {
-                    // A pointer goes on as `void*`: the entry spells its own
-                    // pointee (`const char*` for a `*u8` path), and `void*`
-                    // converts to it without a pointer-sign warning.
-                    if(pt_c.ends_with("*"), {
-                      call_args.push_str("(void*)");
-                    });
-                    call_args.push_string(&arg_name);
-                  });
-                },
-                .None => ()
-              );
-              pi = (pi + usize(1));
-            });
-            call := `${callee}(${call_args})`;
-            out.push_string(
-              `static ${result_c.clone()} ${wrapper.clone()}(${params}) {
+  vt_c := get_type_string(&vt, context);
+  fields := get_runtime_struct_fields(&vt);
+  (inits : String) = String.new();
+  (fi : usize) = usize(0);
+  while(fi < fields.len(), {
+    match(
+      fields.get_cloned(fi),
+      .Some(f) => {
+        callee := match(
+          native_io_entry_c_name(&f.label),
+          .Some(c) => c,
+          .None => {
+            codegen_fatal(&`the prelude's IoVTable field \`${f.label}\` names no operation of the native Io (native_io_entry_c_name, src/codegen/async/runtime-core.yo)`);
+            return();
+          }
+        );
+        pts := match(&f.ty, Rc(.Func({ param_types : fpt })) => Rc.clone(fpt), _ => no_types());
+        if(pts.len() == usize(0), {
+          codegen_fatal(&`the prelude's IoVTable field \`${f.label}\` must be a function whose first parameter is the Io's \`ctx\``);
+          return();
+        });
+        result_ty := match(&f.ty, Rc(.Func({ result : r })) => t_slot_pointee(&r.*), _ => t_unit());
+        result_c := if(is_unit_type(&result_ty), String.from("void"), get_type_string(&result_ty, context));
+        wrapper := `__yo_io_vt_${c_symbol_name(&f.label)}`;
+        (params : String) = String.new();
+        (call_args : String) = String.new();
+        (pi : usize) = usize(0);
+        while(pi < pts.len(), {
+          match(
+            slot_pointee_at(&pts, pi),
+            .Some(pt) => {
+              if(pi > usize(0), {
+                params.push_str(", ");
+              });
+              if(pi > usize(1), {
+                call_args.push_str(", ");
+              });
+              arg_name := if(pi == usize(0), String.from("ctx"), `a${pi.to_string()}`);
+              pt_c := get_type_string(&pt, context);
+              params.push_string(`${pt_c.clone()} ${arg_name.clone()}`);
+              if(pi > usize(0), {
+                // A pointer goes on as `void*`: the entry spells its own
+                // pointee (`const char*` for a `*u8` path), and `void*`
+                // converts to it without a pointer-sign warning.
+                if(pt_c.ends_with("*"), {
+                  call_args.push_str("(void*)");
+                });
+                call_args.push_string(&arg_name);
+              });
+            },
+            .None => ()
+          );
+          pi = (pi + usize(1));
+        });
+        call := `${callee}(${call_args})`;
+        out.push_string(
+          `static ${result_c.clone()} ${wrapper.clone()}(${params}) {
   (void)ctx;
   ${if(is_unit_type(&result_ty), String.new(), String.from("return "))}${call};
 }
 `
-            );
-            inits.push_string(`  .${c_field_name(&vt, &f.label)} = (void*)${wrapper},\n`);
-          },
-          .None => ()
         );
-        fi = (fi + usize(1));
-      });
-      out.push_string(`${if(context.chunk_mode, String.new(), String.from("static "))}${vt_c} __yo_io_native_vtable = {\n${inits}};\n`);
-      io_shell := resolve_struct_shell(&io);
-      ctx_ty := match(_io_field_type(&io_shell, "ctx"), .Some(t) => t, .None => t_unit());
-      io_body.push_string(`  io.${c_field_name(&io_shell, &String.from("ctx"))} = (${get_type_string(&ctx_ty, context)})__yo_async_loop_self_ptr();\n`);
-      io_body.push_string(`  io.${c_field_name(&io_shell, &String.from("vtable"))} = &__yo_io_native_vtable;\n`);
-    },
-    .None => ()
-  );
+        inits.push_string(`  .${c_field_name(&vt, &f.label)} = (void*)${wrapper},\n`);
+      },
+      .None => ()
+    );
+    fi = (fi + usize(1));
+  });
+  out.push_string(`${if(context.chunk_mode, String.new(), String.from("static "))}${vt_c} __yo_io_native_vtable = {\n${inits}};\n`);
+  io_shell := resolve_struct_shell(&io);
+  ctx_ty := match(_io_field_type(&io_shell, "ctx"), .Some(t) => t, .None => t_unit());
+  io_body.push_string(`  io.${c_field_name(&io_shell, &String.from("ctx"))} = (${get_type_string(&ctx_ty, context)})__yo_async_loop_self_ptr();\n`);
+  io_body.push_string(`  io.${c_field_name(&io_shell, &String.from("vtable"))} = &__yo_io_native_vtable;\n`);
   out.push_string(
     `static ${io_c.clone()} __yo_io_native(void) {
   ${io_c} io;

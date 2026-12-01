@@ -14,7 +14,7 @@ question asked of it (§2: does the async runtime have to move out? — no),
 decides the design space (§3), and lays out the phases with gates (§4).
 
 **It assumes the
-[`VALUES_BY_DEFAULT`](../VALUES_BY_DEFAULT.md) campaign is FINISHED** — the
+[`VALUES_BY_DEFAULT`](../archive/VALUES_BY_DEFAULT.md) campaign is FINISHED** — the
 end-state language (values by default, unique ownership, `Rc`/`Arc`, `Weak`
 per decision 48, references with origins, `Drop`, explicit `.clone()`) is
 the baseline this plan builds on, and every Yo snippet below is post-VBD
@@ -118,7 +118,7 @@ The load-bearing members:
   `stdout` and `stderr`: every `print`/`println` is a libc `FILE*` write,
   line-buffered on a terminal (an ordering P2's gate relies on).
 - **Number formatting is libc's.** Every `to_string()` goes through
-  `_snprintf_to_string` (`std/fmt/to_string.yo:85`), floats via `%g`,
+  `_snprintf_to_string` (`std/fmt/display.yo`), floats via `%g`,
   which keeps 6 significant digits and so does not round-trip:
   `issues/json-stringify-renders-numbers-with-percent-g-and-loses-them.md`
   (S2; 123456789 renders `1.23457e+08`) and
@@ -232,7 +232,7 @@ mode; in no-libc mode it is the FFI surface D10 governs.
 **Amended 2026-11-07 (VERDICTS-32).** The runtime's location is reaffirmed:
 it stays emitted, target-selected C. Its *identity* is now fixed: it is the
 **native implementation of the `Io` interface**
-([`IO_INTERFACE_AND_STD_RUNTIME.md`](IO_INTERFACE_AND_STD_RUNTIME.md)).
+([`IO_INTERFACE_AND_STD_RUNTIME.md`](../reference/IO_INTERFACE_AND_STD_RUNTIME.md)).
 
 - `Io` is `struct(ctx : ?*void, vtable : *IoVTable)`. The vtable carries the
   executor entries (`spawn`, `run_until`, `now`, `sleep`, `park`) and every
@@ -251,8 +251,12 @@ IO-1a → TP-1 → IO-1b → P0.
 
 "Should the runtime be Yo in std?" was asked again on 2026-11-07, and the
 answer was no (that plan's §5). The work is 18k lines of tuned C, not P4's 55
-call sites. The only recorded revisit is one backend (epoll), ported as a
-measured experiment after P9.
+call sites. The only recorded revisit is one backend, ported as a measured
+experiment after P9 (the Yo-port trigger of that plan's §5): the epoll
+fallback, the smallest Linux backend, rewritten in Yo over `__yo_os` and gated
+on the `LINUX_ASYNC_IO_PERFORMANCE.md` numbers. If it is within noise and
+removes more lines than it adds, the io_uring layer follows; otherwise the
+experiment is archived.
 
 Concretely, per class of call site:
 
@@ -336,7 +340,7 @@ them) implies `--libc on` and says so in one build-log line (D10's
 wording); UBSan's runtime is toolchain-level and is audited in P0
 *(verify: it links no-libc)*. The `--allocator debug` leak oracle
 (ZIG_ADOPTION Z11) has landed by the time this plan starts (v0.2.70, W6's
-precondition, `plans/handover/VBD_RELEASE_SCHEDULE.md`) and becomes the
+precondition, `plans/archive/VBD_RELEASE_SCHEDULE.md`) and becomes the
 no-libc mode's memory-safety instrument — but Z11 is specified as "a
 tracking allocator over the system one", i.e. over libc malloc, so P1
 gives it a seam-backed backing (tracking over mimalloc or `__yo_os`
@@ -451,7 +455,7 @@ assertions" in a gate means §5's mechanical definition.
 | P0b | Startup and TLS (D7): own crt0 (`_start`: argc/argv/envp + auxv parse — `AT_PAGESZ`, `AT_RANDOM`, `AT_HWCAP` — static TLS block init + TP register); a no-libc main path with an own `getenv` over envp and `main` run on an `mmap`'d stack of `YO_MAIN_STACK_MB` (a stack switch, no thread; FIXED_REGION §6 item 1). | A program under `--libc off --allocator fixed` that touches TLS and errno runs on both arches and passes the link assertions; `YO_MAIN_STACK_MB` honored (a deep-recursion probe passes). | M |
 | P1 | The allocator, single-threaded half: mimalloc over `__yo_os` in no-libc mode — page calls (`mmap`/`munmap`/`mprotect`/`madvise`) plus its other libc uses (`syscall()`, `environ`, `clock_gettime`, `getrusage`, `prctl`, §1.1), with its `pthread_mutex_t` lock and thread-done key shimmed for one thread; Z11's `--allocator debug` gains a seam-backed backing (tracking over mimalloc or `__yo_os` pages, D3). | The RC corpus subset under `--libc off --allocator mimalloc` green and leak-clean under the seam-backed `--allocator debug`, cross-checked against the libc-free `--allocator fixed --debug-heap` oracle and `--sanitize leak` in libc mode; `--allocator fixed` needs no change (already libc-free). | M |
 | P2 | Console and panic output: one panic sink, FIXED_REGION §6 item 6's `__yo_panic_write(const char*, size_t)` (over `__yo_os` `write` in no-libc mode, over stdio in libc mode) + an owned mini formatter replace every `fflush`/`fprintf`/`abort` in `c/collection.yo`, `__yo_abort`, `runtime_core.yo` and `__yo_alloc_fail`; `__yo_os_exit`; `std/fmt`'s `print`/`println` move from `fwrite` to an owned buffered writer over the seam that keeps today's line-buffering. | A trap corpus (index OOB, div-by-zero, overflow, panic, a panic inside an async task, OOM) prints **byte-identical** stderr/stdout ordering in both modes; the first no-libc hello-world runs on both arches, passes the link assertions, and records the §5 size baseline. | M |
-| P3 | Formatting and parsing: owned integer `to_string`; ryu float print + owned fixed-precision formatter; vendored musl `strtod` for parse; `std/fmt/to_string.yo`, `std/string`, `std/string/string_builder.yo`, `std/encoding/json.yo`/`toml.yo`, `std/time/duration.yo` and `std/net/{addr,tcp,udp}.yo` rewritten off `std/libc/stdio`/`stdlib`. **Std-only: may start now, in libc mode** — it closes the S2s `issues/json-stringify-renders-numbers-with-percent-g-and-loses-them.md` and `issues/stddoc-str-string-builder-write-f64-truncates.md`. | A round-trip corpus (`parse(to_string(x)) == x` for every finite f32/f64 in the corpus, shortest form); a differential corpus vs libc for integers and fixed-precision output; goldens updated; if cross-libc identity is wanted, Linux output compared against Windows/macOS output; `yo test ./std` green. | M–L |
+| P3 | Formatting and parsing: owned integer `to_string`; ryu float print + owned fixed-precision formatter; vendored musl `strtod` for parse; `std/fmt/display.yo`, `std/string`, `std/string/string_builder.yo`, `std/encoding/json.yo`/`toml.yo`, `std/time/duration.yo` and `std/net/{addr,tcp,udp}.yo` rewritten off `std/libc/stdio`/`stdlib`. **Std-only: may start now, in libc mode** — it closes the S2s `issues/json-stringify-renders-numbers-with-percent-g-and-loses-them.md` and `issues/stddoc-str-string-builder-write-f64-truncates.md`. | A round-trip corpus (`parse(to_string(x)) == x` for every finite f32/f64 in the corpus, shortest form); a differential corpus vs libc for integers and fixed-precision output; goldens updated; if cross-libc identity is wanted, Linux output compared against Windows/macOS output; `yo test ./std` green. | M–L |
 | P4 | The syscall swap: every libc call site in `runtime_io_common.yo` and `runtime_io_linux.yo`'s non-uring path moves to `__yo_os` (`openat`, `statx`, `getdents64`, `fcntl`, `ioctl`, `termios`, `inotify`, socket family, `epoll_pwait2`, `send`/`recv`, …); `clock_gettime`/`clock_nanosleep`. | The fast language suite (fs/net/process-heavy files first) green under `--libc off`, with the leg asserting the D10 auto-opt-in did not fire for any file it counts green; stdout byte-identical to the libc build on the same corpus; `tests/internal/uring_runtime.test.yo` extended with no-libc spellings. | M–L |
 | P4b | std off `std/libc` *functions* (D10): `env` (`getenv`/`setenv`/`environ`/`getcwd`/`realpath`/…), `fs/*`, `process`, `arena` (`atexit`), `log` (`fwrite`/`getenv`, onto P2's writer) and `crypto/random` (its `getrandom` becomes a raw syscall) move onto the seam. `net`, `encoding`, `testing/bench` and `time/duration` use only `snprintf`/`atof`/`strtoll`, which P3 removes; `memcpy`/`memmove`/`memset` (collections, `arena`, `fs/temp`) resolve to the seam's own (P0); `sync`, `sys/errors` and `sys/constants` are header-only and stay. | No libc function is reachable from the prelude or std under `--libc off`; `yo test ./std` green under `--libc off`, with the auto-opt-in asserted not to fire. | M–L |
 | P5 | Threads and thread exit: `clone` with a sized stack + futex join replacing `__yo_raw_thread_create`/join on Linux; a seam futex lock (P6's mutex/cond build on it); an own thread-exit hook that keeps `__yo_async_thread_exit_hook` (async pool teardown, today run by `gc_runtime.yo`'s pthread key destructor, whose collector half is gone after W6b); mimalloc's threaded half onto the seam's futex lock and this hook (D2). | The async suite green no-libc; the threaded RC/allocator corpus leak-clean; link assertions (no `pthread_*` reference survives). | L |

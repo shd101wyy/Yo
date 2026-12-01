@@ -196,7 +196,7 @@ register_type_trait :: (fn(type_id_ : &String, trait_name : &(str, static), env 
 /// `trait_ty` carries matches the id the query evaluates `SomeTrait` to.
 register_type_trait_value :: (fn(type_id_ : &String, trait_ty : &TypeValue) -> unit)({
   // Taken out of the registry and stored back: a `get` copy is not the stored
-  // list once collections are values (plans/VALUES_BY_DEFAULT.md §6 V2a).
+  // list once collections are values (plans/archive/VALUES_BY_DEFAULT.md §6 V2a).
   type_id_owned := type_id_.clone();
   list := match(g_type_trait_registry.with_mut({ type_id_owned }(m) => m.remove(type_id_owned.clone())), .Some(l) => l, .None => ArrayList(TypeValue).new());
   list.push(Rc.clone(trait_ty));
@@ -308,7 +308,7 @@ _marker_name_of :: (fn(trait_type : &TypeValue, env : &Environment) -> String)({
 });
 /// True when `trait_type` is one of the two thread markers, `Send` (may be
 /// moved to another thread) or `Sync` (copies may be read from several
-/// threads), plans/VALUES_BY_DEFAULT.md §3.8.
+/// threads), plans/archive/VALUES_BY_DEFAULT.md §3.8.
 _is_thread_marker :: (fn(trait_type : &TypeValue, env : &Environment) -> bool)({
   mn := _marker_name_of(trait_type, env);
   (mn == "Send") || (mn == "Sync")
@@ -1014,7 +1014,7 @@ _check_associated_type_constraints :: (
   AssocTypeCheckResult(satisfied : ok, env : cur_env)
 });
 // ---------------------------------------------------------------------------
-// Copy (plans/VALUES_BY_DEFAULT.md decision 36)
+// Copy (plans/reference/VALUES_AND_OWNERSHIP.md decision 36)
 // ---------------------------------------------------------------------------
 /// True for the prelude `Copy` trait. The name test is cheap (a `::`-bound
 /// trait is stamped with its binding name), so the identity lookup runs only
@@ -1275,7 +1275,7 @@ _copy_without_clone_msg :: (fn(target_type : &TypeValue, env : &Environment) -> 
     .None => Option(String).None
   )
 );
-/// `YO_AUDIT_COPY_TRAIT` (plans/VALUES_BY_DEFAULT.md decision 36): the named
+/// `YO_AUDIT_COPY_TRAIT` (plans/reference/VALUES_AND_OWNERSHIP.md decision 36): the named
 /// types through which `ty`, a plain-data type, fails to be `Copy`. Those are
 /// the types the Generation B sweep must give `Copy` so that a copy of `ty`
 /// stays implicit after the flip:
@@ -1420,7 +1420,7 @@ type_lacks_copy_for_flip :: (fn(ty_in : &TypeValue) -> bool)({
     ty = t_refine_inner(&ty);
   });
   // A reference is plain data: `&T` is `Copy` and `&mut T` is not
-  // (plans/VALUES_BY_DEFAULT.md decision 43, Rust's `&mut T: !Copy`). The
+  // (plans/reference/VALUES_AND_OWNERSHIP.md decision 43, Rust's `&mut T: !Copy`). The
   // read rule (N1e-2b) makes a reference a value a generic body copies
   // (`id(r)` binds `T := &U`).
   if(t_slot_is_borrow(&ty), {
@@ -1630,7 +1630,7 @@ _copy_blockers_into :: (fn(ty_in : &TypeValue, copy_tt : &TypeValue, env : &Envi
 /// Is `bound` the trait `wanted`, or one of its supertraits: a trait its
 /// `where(Self <: …)` clause names, transitively? A type parameter bounded by
 /// `bound` implements every supertrait, as in Rust: `where(T <: Copy)` gives
-/// `T <: Clone` (plans/VALUES_BY_DEFAULT.md decision 36). The depth guard
+/// `T <: Clone` (plans/reference/VALUES_AND_OWNERSHIP.md decision 36). The depth guard
 /// stops a cyclic `where(Self <: …)` chain.
 _trait_or_supertrait_is :: (fn(bound : &TypeValue, wanted : &TypeValue, depth : u32) -> bool)({
   if(_trait_type_id(bound) == _trait_type_id(wanted), {
@@ -1757,7 +1757,7 @@ type_implements_trait :: (
   // and a `fn` pointer are Copy (Clone) exactly when every part is. Every
   // other type answers through its impls below.
   if(is_copy_trait(trait_type, env) || _is_clone_trait(trait_type, env), {
-    // A shared reference is `Copy` (plans/VALUES_BY_DEFAULT.md decision 43,
+    // A shared reference is `Copy` (plans/reference/VALUES_AND_OWNERSHIP.md decision 43,
     // Types: "`&T` is `Copy`. `&mut T` is not"): a copy copies the pointer
     // (a `&str` the pointer and the length), never the referent. So
     // `Option(&T)` and `Option(str)`, the legacy value spelling of
@@ -1996,7 +1996,7 @@ type_implements_trait :: (
       (fields_opt : Option(SharedList(TypeValue))) = Option(SharedList(TypeValue)).None;
       // The marker each field must hold. An atomic object's copies share one
       // payload, so it is `Send` and `Sync` only when its fields are `Sync`
-      // (plans/VALUES_BY_DEFAULT.md §3.8: `Arc(T)` is `Send` and `Sync` when
+      // (plans/archive/VALUES_BY_DEFAULT.md §3.8: `Arc(T)` is `Send` and `Sync` when
       // `T <: Sync`).
       (field_trait : TypeValue) = trait_type.clone();
       sync_trait := get_trait_type_from_env(env, String.from("Sync"));
@@ -2408,7 +2408,7 @@ _is_prelude_trait_named :: (fn(trait_type : &TypeValue, name : &(str, static), e
 /// `type_implements_trait` does.
 ///
 /// - `Drop`: a value nominal type (`struct`, `enum`, `newtype`), which it
-///   makes move-only (plans/VALUES_BY_DEFAULT.md §3.4: its one owner
+///   makes move-only (plans/archive/VALUES_BY_DEFAULT.md §3.4: its one owner
 ///   disposes it once), or a reference type
 ///   (`ref(struct)`, `ref(enum)`, and their `atomic(...)` forms), whose copies
 ///   share one cell disposed at count zero. The reference arm is V3's staging
@@ -2717,7 +2717,7 @@ is_escapable_trait :: (fn(trait_type : &TypeValue, env : &Environment) -> bool)(
 // ---------------------------------------------------------------------------
 /// The place type `w.*` names on a `Deref` type `ty`: `Target` of the
 /// prelude's `Deref` when `ty` implements it (`Rc(V)`, `Arc(V)` → `V`,
-/// `Array(T, N)` → `[T]`), else `.None` (plans/VALUES_BY_DEFAULT.md §3.3).
+/// `Array(T, N)` → `[T]`), else `.None` (plans/archive/VALUES_BY_DEFAULT.md §3.3).
 /// Only a concrete struct or an array can implement it — a SomeT, pointer,
 /// Dyn or type value never auto-dereferences. A cell handle
 /// (`cell_handle_view`), which an unsafe-capable file may also give `Deref`

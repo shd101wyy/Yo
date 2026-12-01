@@ -59,7 +59,7 @@ No container grew a field: the owner bit lives in a word each already had.
   - **Version 2** (maintainer, 2026-10-13; Generation A #1593, Generation B
     2026-10-28): an alignment parameter on `alloc`/`realloc`, and `free` told
     the block's size and alignment, so Zig-style allocators (aligned, page,
-    pool, slab) fit. The design is in `plans/VALUES_BY_DEFAULT.md` §6 ("After
+    pool, slab) fit. The design is in `plans/archive/VALUES_BY_DEFAULT.md` §6 ("After
     V2b: the allocator interface, version 2").
 - `with_allocator(a, f)` — a std function, not a keyword (D2). It makes `a`
   current on this thread while `f` runs; an RAII guard (a plain `ref`

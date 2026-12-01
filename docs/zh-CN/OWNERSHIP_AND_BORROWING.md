@@ -546,7 +546,9 @@ export(main);
 
 索引是同一机制：`xs(i)` 读取时调用 `Index.index(self : &Self, i) -> &Output`，写入时调用
 `IndexMut.index_mut`（[TRAITS.md](./TRAITS.md#投影)）。`r := xs.index(i)` 绑定元素引用；
-在 `r` 的最后一次使用之前，`xs` 被冻结。
+在 `r` 的最后一次使用之前，`xs` 被冻结。`xs.get_mut(i)`、`xs.first_mut()` 与 `xs.last_mut()`
+（`Deque`、`HashMap`、`BTreeMap` 与 `OrderedMap` 上也有）以 `Option(&mut T)` 借出一个元素，
+是经由索引写入的检查形式。
 
 ### 持有引用的类型
 
@@ -589,6 +591,9 @@ export(main);
 - 持有 `&mut` 分量的值只能移动。
 - 元组和 `Option` 不需要声明就能持有引用：`t := (&x, &y)` 与 `Option(&i32).Some(&x)` 在存活期间
   借用 `x`（和 `y`）。
+- 引用字段通过 `.*` 读取：`h.r.*` 读取被引用者，经由 `&mut` 字段时 `h.r.* = v` 写入它。
+  `h.r = &y` 让字段重新指向，按写入整个持有者来检查（`y` 必须比 `h` 活得更久）；
+  `&mut h.r` 把字段本身借给 `&mut &T` 槽位。用值 `v` 写 `h.r = v` 是 E0926。
 - 类型永远不能把自己的字段作为来源（E0924）：值不能包含指向自身的引用，因此移动一个值永远不会让引用悬空，
   也不需要固定（pinning）。请改为存储索引或偏移量。
 

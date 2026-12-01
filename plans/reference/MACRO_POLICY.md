@@ -67,7 +67,7 @@ conversion.
 
 - **`derive` is not a macro.** Every derive rule (`__derive_eq` at
   `std/prelude.yo:6600`, `__derive_clone` `:6711`, `__derive_hash` `:6808`,
-  `__derive_ord` `:6973`, `__derive_tostring` `std/fmt/to_string.yo:285`) is a
+  `__derive_ord` `:6973`, `__derive_tostring` `std/fmt/display.yo`) is a
   plain comptime fn `fn(comptime(T) : Type, comptime(ctx) : DeriveContext,
   comptime(trait_params) : ComptimeList(Expr)) -> comptime(Expr)` — no quoted
   param, no unquote return, so `is_macro_fn` is false and macro dispatch never
