@@ -77,6 +77,7 @@
   is_join_handle_await_call
 } :: import("../async/await-analysis.yo");
 { debug_knob, display_module_path } :: import("../../utils.yo");
+{ reference_field_read_type } :: import("../utils.yo");
 { box_inner_type } :: import("../../pattern.yo");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
@@ -602,6 +603,11 @@ _msp_type_is_mut_ref :: (fn(ty : &TypeValue) -> bool)(
     _ => false
   )
 );
+/// The type of node `id`'s value for rooting. A read of a reference field
+/// (`h.r` with `r : &mut(T, p)`, decision 43 N1e-2) is typed as the place it
+/// refers to, `T`, which roots nothing; the walk follows the reference the
+/// field holds (`reference_field_read_type`), a hop out of the holder.
+_msp_node_type :: (fn(id : usize, ty : TypeValue) -> TypeValue)(match(reference_field_read_type(id), .Some(rt) => rt, .None => ty));
 /// Is a value of this type a HOP to another object's storage, so that what
 /// is reached through it is `deep` (`_msp_extract`)? An RC handle (a type
 /// that needs drop), a raw pointer, or a `&mut` reference: a holder's
@@ -1509,7 +1515,7 @@ impl(
           },
           .None => ()
         );
-        if(!_msp_type_may_root(&info.ty()), {
+        if(!_msp_type_may_root(&_msp_node_type(ast_expr_id(e), info.ty())), {
           return(_msp_root(MSP_NONE));
         });
         match(
@@ -1554,7 +1560,7 @@ impl(
       },
       _ => ()
     );
-    value_is_rc := match(&info_opt, .Some(i2) => _msp_type_is_hop(&i2.ty()), .None => true);
+    value_is_rc := match(&info_opt, .Some(i2) => _msp_type_is_hop(&_msp_node_type(ast_expr_id(e), i2.ty())), .None => true);
     value_is_ptr := match(&info_opt, .Some(i3) => is_pointer_type(&i3.ty()), .None => false);
     // Field read or deref: contents of the base.
     if((head == ".") && (args.len() == usize(2)), {
@@ -1751,7 +1757,7 @@ impl(
           },
           .None => ()
         );
-        if(!_msp_type_may_root(&info.ty()), {
+        if(!_msp_type_may_root(&_msp_node_type(ast_expr_id(e), info.ty())), {
           return(());
         });
         match(
