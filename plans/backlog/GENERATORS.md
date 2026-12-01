@@ -336,6 +336,8 @@ No `coro` syntax, trait or diagnostic is part of G-1.
 - W2 under gcc is the outlier: gcc does not thread one state switch through the other. The benchmark gate names it.
 - No workload but boxed recursion allocates.
 
+G-0c re-measured this table with the drop glue a compiler would emit and two workloads corrected (§9.5): the single-generator rows hold, W6 under clang does not.
+
 *Judgment on size:* about 2,000–3,000 lines without tests (evaluator 700–1,000, codegen on the shared walker 500–800, the first verifier tier 400–600), and 5–7 lane-weeks for G-1 to G-4. If AFA's frame code cannot be parameterised, codegen is about twice that.
 
 ## 7. Contracts
@@ -497,6 +499,47 @@ A six-program pilot ran for VERDICTS-97 (Haiku, Sonnet and Opus; one sample per 
 | a `yields` clause on a function that returns a hand-written iterator | `subset-error`, not `ok` |
 | the clause in `runtime` mode with a violating generator | the assert fires at the `yield` |
 
+### 9.5 G-0c as built
+
+Built on the branch `v0283/gen0` (v0.2.83, filler), against the v0.2.82 candidate. Nothing here changes the compiler.
+
+- **The model.** `tests/generators/model.yo`, about 2,800 lines, not the few hundred §9.1 guessed. It is a reference checker of G1–G15 and of COROUTINES C1–C16 over a toy language: bindings, `&` and `&mut` with origin sets, calls, closures, `while`, `for`, `gen`, `coro`, `yield` as an expression, `resume`, `Box`, `try`, module-level places. One body kind takes the resume argument (§6, "The general body"); `gen` is its `(unit, Y, unit)` case. It also holds an interpreter that suspends for real. Each instance has its own control stack, every cell carries a liveness stamp, and moving a generator relocates its frame, so a dangling read is observed rather than inferred. Ablations switch off C16, G6 and the consumer's call rule.
+- **The corpus.** `tests/generators/corpus/`, 110 programs: 64 `gen-` rows and 46 `coro-` rows, from §9.1, COROUTINES §8, and seven the model found. `tests/generators/corpus.tsv` records each row's rule, kind, verdict and twin. Where G-1 or C-1 has not assigned a code, the verdict is the rule's name: YIELD_PLACEMENT, LIVE_ACROSS_YIELD, BODY_FORM, FRAME_CYCLE, AWAIT_IN_BODY, TRY_ITEM, IMPL_POSITION. `tests/generators/model-corpus.test.yo` runs every row through the model, plus 60 runs in the interpreter. 38 are positive rows: 37 run clean, and `coro-resume-after-complete` traps as specified. 22 are negative rows with a rule ablated (C16, G6, or the consumer's call rule): 19 read a dangling reference, 1 a stale one, and 2 run clean (findings c and d below).
+- **The twins.** `tests/generators/twins/` holds 18 hand-written state machines from VERDICTS-98's probes. Each row's `twin` column records today's verdict: 7 run (one exits 134 by design), three E0923, three E0610, two E0911, one E0601, one E0901, one E0612.
+- **The gate.** `scripts/generators-corpus.sh today` checks that every program and fixture parses and is formatted, and that every twin behaves as recorded: 135 passed, 0 failed.
+- **The fixtures** of §9.4: `tests/generators/spec/` (seven files), `tests/generators/spec.tsv`.
+- **The census** of §12: `scripts/census-colour-twins.py`.
+
+**The model's verdict.** It accepts every positive row and rejects every negative row for its rule. It found no negative row the rules cannot reject, so item 1 of the decision below does not fire. With its rule ablated, every ablated negative row but two reads a dangling or stale reference. Those two are the rows of findings c and d, which the rules reject without needing to. The interactions it found:
+
+| | Finding | Rows | Reading |
+| --- | --- | --- | --- |
+| a | G2's yielded `&mut` from a `&mut` capture holds only when the capture is moved into the walk. A reborrow through the capture names the capture, and is COROUTINES C2's E0923 row | `gen-yielded-mut-dropped-before-next`, `gen-yielded-mut-held-across-next` | The two plans agree; G2's row needs no change |
+| b | Under the general body `yield(v)` is an expression of type `unit` in a `gen`. `u := yield(v)` is legal; `yield(v) + i32(1)` is E0601 | `gen-yield-bound-to-unit` (new positive), `gen-yield-used-as-value` | G3's "used as a value" means used as a non-`unit` value |
+| c | Q11: the box-source borrow is rejected for the reason Q11 gives. With G6 ablated the same program runs clean | `gen-box-source-borrowed` | Evidence that Q11's relaxation is sound; its price is one origin rule |
+| d | A `&mut` capture can be walked across `yield`s once, by moving it. A second walk reborrows a place outside the frame (as in Q11), and is rejected by G6; ablated, it runs clean | `gen-walk-mut-capture-twice` | The same relaxation would cover it |
+| e | G12 is about the frame: recursion whose result is consumed between two `yield`s embeds no generator in itself | `gen-recursion-not-across-yield` (new positive) | G12's detection follows the frame's fields, not the call graph |
+| f | An element borrowed from a captured `&ArrayList` can be yielded: its origin is the capture's | `gen-yield-borrowed-element` (new positive) | Q8, restated: the function-level form works in the model |
+
+**The benchmarks** (`scripts/bench-generator-models.sh`; the C in `scripts/bench/models/generators.c`). This is `m2_gen.c` with the drop glue each workload needs and an allocation counter, plus two corrections. W4's buffer was a frame field where the hand-written form has a local. W6's buffer was never read, so clang deleted the stores. User-space instructions per item, generator ÷ hand-written, gcc 14.3 and clang 21.1 at `-O2`, 10⁶ items, counted by `perf stat`:
+
+| Workload | gcc | gcc, out of line | clang | clang, out of line |
+| --- | --- | --- | --- | --- |
+| W1 count `0..n` | 1.00 | 1.25 | 1.00 | 1.50 |
+| W2 `filter` then `map` | 1.56 | 1.33 | 0.62 | 1.41 |
+| W3 flatten rows × cols | 0.80 | 1.07 | 0.80 | 0.97 |
+| W4 words of a buffer | 1.00 | 1.05 | 1.06 | 1.06 |
+| W5 tree, the stack as a local | 0.73 | 1.35 | 1.18 | 1.18 |
+| W6 an owned buffer, drop glue | 0.92 | 1.61 | 5.47 | 1.30 |
+| W7 create, take 3, drop | 1.26 | 1.20 | 0.24 | 1.54 |
+| W5 tree, boxed recursion | 30.3 | 20.9 | 17.2 | 17.2 |
+| W5 tree, leaf-direct (G-6) | 2.70 | 2.50 | 2.47 | 2.47 |
+
+- **W6 under clang:** the hand-written loop costs 9.5 instructions per item. The generator costs 52, the same as out of line: clang does not inline the generator's 226-byte step. Spilling the buffer at the `yield` does not help (6.21).
+- **Out of line:** W1 on clang (1.50), W5 on gcc (1.35) and W6 on both (1.61, 1.30) are above §9.2's draft 1.25. The thresholds are the maintainer's (Q1); these are the numbers, not a verdict.
+- **Allocations:** none for any non-recursive generator. W6 makes its one buffer in both forms. Boxed recursion makes 2,000,001 for 10⁶ items.
+- **Frame size**, hand-written / generator, in bytes: W1 16/24, W2 16/40, W3 40/48, W4 16/24, W5 520/552, W6 32/40. W1, W3 and W4 are one word over the hand-written struct, which is §9.2's bound.
+
 ### The decision
 
 Adopt when the model is sound, the benchmarks pass their gate, and E-b shows the gain. VERDICTS-97 §10 lists what would make it recommend against:
@@ -515,7 +558,7 @@ Nothing before the decision changes the compiler's language. Releases assume AFA
 | --- | --- | --- | --- | --- | --- |
 | **G-0a** | now | no | This plan; the four findings below filed | S | refs check; fmt |
 | **G-0b** | any time | no | Delete `std/async`'s `yield` (it duplicates `yield_now`); sweep `tests/` (569 lines), `docs/` (54) and the pack (1) | S, mechanical | develop's battery; cli-diff |
-| **G-0c** | v0.2.83–87, as filler | no | §9.1's model and corpus, taking the resume argument (§6, "The general body"); §9.2's C model; §9.3's stage E-a; §9.4's fixtures; §12's census script | M | the corpus in `today` mode |
+| **G-0c** | v0.2.83–87, as filler | no | §9.1's model and corpus, taking the resume argument (§6, "The general body"); §9.2's C model; §9.3's stage E-a; §9.4's fixtures; §12's census script. Built on `v0283/gen0`; results in §9.5 | M | the corpus in `today` mode |
 | **G-0d** | before G-1 | no | Fix the two blockers below | S–M each | their probes as tests |
 | **The decision** | v0.2.88 | — | The maintainer, on §9. E-b needs a build of G-1, so G-1 is written as a draft PR before the decision and merged after it | — | — |
 | **G-1** | v0.2.88–89 | A | `gen` and `yield` reserved; the general body (§6); G1–G11 and G13, with G12's detection (without it a recursive generator's embedding is infinite; only its repair waits for G-2); the lowering on AFA's frame code; the drop walk; the diagnostics; `tests/generators.test.yo` | L | the corpus in `target` mode; ASan; an emit-diff of `src/main.yo` with no change |
@@ -527,6 +570,7 @@ Nothing before the decision changes the compiler's language. Releases assume AFA
 
 - **Seed gating.** G-1 adds two builtin names and no prelude text. std writes `gen` one release after the compiler has it (G-4). G-0b needs no seed: `yield_now` is in v0.2.80's std.
 - **Order.** G-0b must land before G-1 reserves `yield`.
+- **`yield` beyond G-0b.** Reserving `yield` at G-1 also hits the `IoVTable` executor entry: `std/sys/future.yo`'s `yield :: fn(io)`, `vtable.*.yield`, the prelude's `yield :` field, and the native entry label `yield` (`native_io_entry_c_name`, `tests/internal/io-native-runtime.test.yo`). G-1 renames it (to `yield_now` or similar) as a Generation A/B pair: the compiler emits and accepts the new name in A, and std and the prelude switch in B, once the seed has A. The effect operation `(yield : Yield)` in `tests/algebraic-effects.test.yo` and the formatter fixtures 13 and 14 go with E-5, before G-1.
 - **The general body.** Adopted 2026-11-29: G-1 builds §6's general body, with `gen` as its `(unit, T, unit)` case ([`COROUTINES`](COROUTINES.md) option (b), estimated 150–300 lines more in G-1). The `coro` surface is adopted too and is COROUTINES.md's C-1, after G-3.
 
 **Found while probing (v0.2.80), filed with G-0a.** Probes are in `v97-probes/`; each doc has a reproducer under `issues/repros/` and its output under the v0.2.80 seed and a stage 1 of develop. They are general bugs, fixed whether or not generators are adopted.
@@ -600,7 +644,11 @@ A **colour twin** is one higher-order operation that std exports in more than on
 | **T_m** | a module under both `std/sync` and `std/async` with the same exported type | 2 (`channel`, `mutex`); 2,101 lines |
 | **B** | written-out stream loops (`io.await(s.next(io), io)` in a `while`) outside std | `src/` 0, `tests/` 24; the example repositories not yet counted |
 
-- **The script.** `scripts/census-colour-twins.py`, from the prototype `v97-probes/census/colour_twins.py`. The prototype guesses T_f from `try_` and `_exn` prefixes and three of its hits are non-blocking lock variants, so the real one reads signatures from `yo context`'s index.
+- **The script.** `scripts/census-colour-twins.py`, from the prototype `v97-probes/census/colour_twins.py`. The prototype guesses T_f from `try_` and `_exn` prefixes and three of its hits are non-blocking lock variants, so the real one reads signatures from `yo context`'s index. Built by G-0c. It reads `yo context`'s index of the binary's bundled std, never with `--path` (see [`issues/2026-12-01-context-path-over-a-std-copy-degrades-and-poisons-the-bundled-index.md`](../../issues/2026-12-01-context-path-over-a-std-copy-degrades-and-poisons-the-bundled-index.md)), and stops on a degraded index. On the v0.2.82 candidate:
+  - **T_sa** is 7 of 36: the index finds 36 blanket `Iterator` combinators where the prototype counted 25. The 7 twins hold 201 lines.
+  - **T_f** is 0. Of 39 `try_`, `_result` or `_exn` name pairs, none has a callback that returns a `Result`.
+  - **T_m** is 2, `channel` (`Channel`, `Receiver`, `Sender`, `TryRecvError`) and `mutex` (`Mutex`), 2,114 lines.
+  - **B** is 0 in `src/`, 10 in `tests/` and 0 in `markdown-yo`. The prototype's 24 for `tests/` counted every awaited `next`; 14 of them are single awaits outside any `while`.
 - **The baseline** is taken at the first release that has both E-3 and AFA-7: E-3 deletes the `_exn` twins and AFA reshapes `Stream`.
 - **The trigger (*Judgment*; the maintainer's to set):** the scope of §0 is reopened if, within six releases of the baseline, T_sa + T_f more than doubles, or the twin lines outside the two module pairs pass 1,500, or B in the example repositories grows in three consecutive releases.
 - **What generators do to it.** They remove no twin; they make one cheap. An adapter written as a generator is a body of a few lines where it is a struct and an impl today, so lines per twin should fall after G-4.
