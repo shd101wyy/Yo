@@ -41,7 +41,7 @@ Yo 手册的总览：每一页讲什么、按什么顺序阅读，以及没有�
 - [TRAIT_OBJECTS](./TRAIT_OBJECTS.md)：`Dyn` trait 对象、`dyn(...)`、对象安全、
   `downcast`/`upcast` 与存在类型。
 - [ADVANCED_TYPES](./ADVANCED_TYPES.md)：高阶类型、GADTs 与类型状态。
-- [ERROR_HANDLING](./ERROR_HANDLING.md)：`Result`、`Error`/`AnyError`、`Exception` 与
+- [ERROR_HANDLING](./ERROR_HANDLING.md)：`Result` 与 `try`、`Error`/`AnyError`、`Exception` 与
   `ResumableException`。
 - [MODULES](./MODULES.md)：`import`/`export`、模块级绑定与顺序无关的定义。
 - [TESTING](./TESTING.md)：`test(...)`、断言、预期的编译错误与测试文件。

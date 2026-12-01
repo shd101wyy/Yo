@@ -354,6 +354,11 @@ export(main);
   recoverable failure with a real error enum (`derive(E, Error(...))`), never
   `Result(_, String)`. I/O reports failure through the `exn : Exception`
   effect (below); what it throws implements `Error` (a string does not).
+- `try(r)` is Rust's `r?`: the `.Ok` value, or `return(.Err(e))` from the
+  enclosing function, closure or `io.async` body (`From`-converted when its
+  error type differs, else E0935); on an `Option`, the `.Some` value or
+  `return(.None)`. The body's result must be the same kind (E0934); not in a
+  `test(...)` body. `opt.ok_or(err)` and `res.ok()` convert between the two.
 - `opt == .None` needs an `Eq` payload type (E0610); `opt.is_none()` and
   `match` work for every `T`.
 - `unwrap`/`expect` are E0611 outside unsafe and test files: `match`, or use
@@ -554,6 +559,7 @@ name that does not resolve (E0401) gets a help line naming the Yo spelling.
 | `collect::<Vec<_>>()`, `parse::<i32>()`, `into()` | `it.collect(ArrayList(i32))`, `s.parse(i32)`, `x.into(i64)`: the type is an argument |
 | `m.lock()`, `c.borrow_mut()` | `m.with_lock(v => ..)`, `c.with_mut(v => ..)` on `RefCell`; no guards |
 | `thread::spawn`, `JoinHandle<T>` | `Thread(T).spawn((io : Io) => ..)`, `t.join()` |
+| `expr?` | `try(expr)`: a builtin, not an operator |
 | `io::Result<T>` | `exn : Exception` and `io : Io`, `-> Impl(Future(T, IoExn))` |
 | `sync::Weak`, `atomic::Ordering` | `ArcWeak`, `MemoryOrder` |
 | `Duration` over `u64`/`u128` | `Duration` over `i64`; `as_millis() -> i64` |
