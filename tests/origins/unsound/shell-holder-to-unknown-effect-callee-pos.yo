@@ -1,0 +1,23 @@
+// expect: accept
+// Positive twin of shell-holder-to-unknown-effect-callee: `g` owns the write (`b : &mut Plain`), so
+// lending `&mut b.n` to the callee that writes through a holder is fine and the write is seen.
+{ assert } :: import("std/assert");
+(mut(g_calls) : i32) = i32(0);
+Holder :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &mut(i32, p)));
+poke :: (fn(generic(p : Origin), h : Holder(p)) -> unit)({
+  g_calls = (g_calls + i32(1));
+  h.r.* = i32(5);
+});
+f :: (fn(generic(p : Origin), x : &mut(i32, p)) -> unit)({
+  poke(Holder(p)(r : x));
+});
+Plain :: struct(n : i32);
+g :: (fn(b : &mut Plain) -> unit)({
+  f(&mut b.n);
+});
+main :: (fn() -> unit)({
+  mut(p) := Plain(n : i32(1));
+  g(&mut p);
+  assert(p.n == i32(5), "the write through the holder reached p");
+});
+export(main);

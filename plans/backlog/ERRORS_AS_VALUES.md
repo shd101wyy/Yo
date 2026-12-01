@@ -284,7 +284,7 @@ converts; E-5 starts when they are 0 in `src/` and `std/`.
 | F9 | Fixed by E-1v |
 | F10 | Fixed by E-0b, which rewrites the same wrapper |
 | The other open mechanism issues | Documented only; retired with E-5: the Windows heap corruption (S2), the unwinding closure's temp (S2), the unwound task's locals (S2), the conditional-unwind leak (S3), the shared-cell diagnostic (S3). The two bundle issues retire with E-6. E-3 removes the throwing `fs` path the Windows issue needs |
-| `issues/2026-10-24-a-construction-passed-to-an-unknown-effect-callee-escapes-the-borrow-assert.md` (S1) | Not a mechanism issue: "effect" there is the mutation summary. Fixed by lane A |
+| `issues/fixed/2026-10-24-a-construction-passed-to-an-unknown-effect-callee-escapes-the-borrow-assert.md` (S1) | Not a mechanism issue: "effect" there is the mutation summary. Fixed by lane A |
 | VERDICTS-89 findings 2 and 3 (`-> never`) | General bugs, fixed on their own as filler: finding 2 reproduces with a plain `fn(code : i32) -> never` value in statement position (VERDICTS-96 `v08`). Their docs arrive with PR A; the doc of finding 2 records that it is not `ctl`-only |
 | The parked question "a non-resuming operation is `ctl` returning `never`" | Answered "not adopted: the operation is deleted". It arrives with PR A and moves to `issues/retired/` once PR A has merged |
 | `issues/questions/`: operation contracts, by-value rows with `ctl` handlers, a test whose unwind escaped | Retired in E-0a, each with its answer |

@@ -1,0 +1,24 @@
+// expect: E0908
+// The enum-construction shape of shell-holder-to-unknown-effect-callee: `.Some(x)` is the shell.
+// issues/fixed/2026-10-24-a-construction-passed-to-an-unknown-effect-callee-escapes-the-borrow-assert.md
+{ println } :: import("std/fmt");
+(mut(g_calls) : i32) = i32(0);
+poke :: (fn(o : Option(&mut i32)) -> unit)({
+  g_calls = (g_calls + i32(1));
+  match(o, .Some(r) => {
+    r.* = i32(5);
+  }, .None => ());
+});
+f :: (fn(x : &mut i32) -> unit)({
+  poke(.Some(x));
+});
+Plain :: struct(n : i32);
+g :: (fn(b : &Plain) -> unit)({
+  f(&mut b.n);
+});
+main :: (fn() -> unit)({
+  p := Plain(n : i32(1));
+  g(&p);
+  println(&p.n);
+});
+export(main);

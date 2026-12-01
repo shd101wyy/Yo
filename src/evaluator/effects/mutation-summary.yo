@@ -430,7 +430,10 @@ _msp_mask_or :: (fn(dst : &mut ParamMutationMask, src : &ParamMutationMask) -> u
   _msp_bits_or(&mut dst.shallow, &src.shallow);
   _msp_bits_or(&mut dst.lends_mut, &src.lends_mut);
 });
-/// Record a mutation of the storage `r` names.
+/// Record a mutation of the storage `r` names. A `deep` mutation of a SHELL
+/// reaches the rooted handles it holds, whose roots the shell does not
+/// record: `all`, as the per-parameter attribution of a walked call does
+/// (issues/fixed/2026-10-24-a-construction-passed-to-an-unknown-effect-callee-escapes-the-borrow-assert.md).
 _msp_mask_add_root :: (fn(m : &mut ParamMutationMask, r : _MspRoot, deep : bool) -> unit)({
   cond(
     (r.kind == MSP_PARAM) => if(deep || r.deep, {
@@ -441,6 +444,10 @@ _msp_mask_add_root :: (fn(m : &mut ParamMutationMask, r : _MspRoot, deep : bool)
     (r.kind == MSP_ROOTED) => {
       m.all = true;
       _msp_debug_all_reason(String.from("mutation of rooted storage"));
+    },
+    ((r.kind == MSP_SHELL) && deep) => {
+      m.all = true;
+      _msp_debug_all_reason(String.from("deep mutation through a shell"));
     },
     true => ()
   );
