@@ -114,5 +114,8 @@ instance is restamped over its own origin spellings (`_restamp_instance_origins`
   the reading reserved for COROUTINES Q4. Accepted before the fix.
 - Positive controls: `o7b-fixed-origin-impl-concrete-pos` (the same impl on a concrete receiver, `k.resume(&a)`),
   `o7b-free-origin-impl-generic-bound-pos` (an impl whose argument origin is elided satisfies the bound; the audit's
-  `probe1` shape), `o7b-borrowing-impl-returned-pos` (the audit's `probe2`: a receiver borrowing `cfg`, a per-resume
-  `&World`, returned as `Impl(...)`), and its E0911 twin `o7b-borrowing-impl-returned-write` (`probe2b`).
+  `probe1` shape), `o7b-borrowing-impl-param-pos` (the audit's `probe2`: a receiver borrowing `cfg`, a per-resume
+  `&World`, passed as `&mut Impl(...)`), and the E0911 twin `o7b-borrowing-impl-returned-write` (`probe2b`, returned
+  as `Impl(...)`). The audit's `probe2` itself, returning the receiver as `Impl(...)`, still checks clean; its compile
+  fails in codegen on develop too, filed as
+  `issues/2026-12-02-a-method-call-on-an-impl-result-over-an-origin-parameterised-type-fails-in-codegen.md`.

@@ -1,7 +1,8 @@
 // expect: accept
 // GitHub #2215's probe2 shape (O7-b leaves it accepted): an impl over a receiver that borrows `cfg` (`Scaler(p)`)
-// takes a per-resume `&World` (elided, so free), is returned as `Impl(Resume(&World)(...))`, and is resumed with
-// worlds from inner scopes.
+// takes a per-resume `&World` (elided, so free), satisfies `Impl(Resume(&World)(...))`, and is resumed with worlds
+// from inner scopes. The audit's own form returns it as `Impl(...)` from `make`; that form checks the same, and its
+// compile is issues/2026-12-02-a-method-call-on-an-impl-result-over-an-origin-parameterised-type-fails-in-codegen.md.
 { println } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 Step :: (fn(comptime(Y) : Type, comptime(T) : Type) -> comptime(Type))(enum(Yielded(value : Y), Complete(value : T)));
@@ -24,17 +25,20 @@ impl(
     resume : (fn(self : &mut Self, arg : &World) -> Step(i64, unit))(.Yielded((arg.v * self.cfg.scale)))
   )
 );
-make :: (fn(generic(p : Origin), cfg : &(Config, p)) -> Impl(Resume(&World)(Yield := i64, Return := unit)))(Scaler(p)(cfg : cfg));
-main :: (fn() -> unit)({
-  cfg := Config(scale : i64(3));
-  mut(c) := make(&cfg);
+make :: (fn(generic(p : Origin), cfg : &(Config, p)) -> Scaler(p))(Scaler(p)(cfg : cfg));
+drive :: (fn(c : &mut Impl(Resume(&World)(Yield := i64, Return := unit))) -> unit)({
   {
     w := World(v : i64(2));
-    match(c.resume(&w), .Yielded(_) => println(`got one`), .Complete(_) => ());
+    match(c.resume(&w), .Yielded(n) => println(`got ${n}`), .Complete(_) => ());
   };
   {
     w2 := World(v : i64(5));
-    match(c.resume(&w2), .Yielded(_) => println(`got one`), .Complete(_) => ());
+    match(c.resume(&w2), .Yielded(n) => println(`got ${n}`), .Complete(_) => ());
   };
+});
+main :: (fn() -> unit)({
+  cfg := Config(scale : i64(3));
+  mut(c) := make(&cfg);
+  drive(&mut c);
 });
 export(main);
