@@ -1,0 +1,33 @@
+// Control: the same forwarding impl over a trait with no parameter matches.
+Feed :: trait(
+  Out : Type,
+  feed : (fn(self : &mut Self, arg : i64) -> Self.Out)
+);
+Doubler :: struct(n : i64);
+impl(
+  Doubler,
+  Feed(
+    Out : i64,
+    feed : (fn(self : &mut Self, arg : i64) -> i64)({
+      self.n = (self.n + arg);
+      self.n * i64(2)
+    })
+  )
+);
+Wrap :: (fn(comptime(T) : Type) -> comptime(Type))(struct(inner : T));
+impl(
+  generic(C : Type),
+  where(C <: Feed),
+  Wrap(C),
+  Feed(
+    Out : C.Out,
+    feed : (fn(self : &mut Self, arg : i64) -> C.Out)(self.inner.feed(arg))
+  )
+);
+drive :: (fn(generic(C : Type), c : &mut C, where(C <: Feed(Out := i64))) -> i64)(c.feed(i64(3)));
+main :: (fn() -> unit)({
+  mut(w) := Wrap(Doubler)(inner : Doubler(n : i64(0)));
+  a := drive(&mut w);
+  b := w.feed(i64(4));
+});
+export(main);

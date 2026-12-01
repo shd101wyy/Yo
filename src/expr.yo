@@ -2400,6 +2400,56 @@ _bs_any_param_is_target :: (fn(args : &ArrayList(AstExpr)) -> bool)({
   });
   false
 });
+/// The declared name of a local borrow statement `L := &place`: `L` is a
+/// name, or a decision-47 marker around one (`mut(y)`, `thread_local(y)`),
+/// which is stripped (and recorded when `reg`) as the binder pass would.
+_bs_local_borrow_name :: (fn(lhs : &AstExpr, reg : bool) -> Option(AstExpr))(
+  cond(
+    _bs_is_name(lhs) => Option(AstExpr).Some(Rc.clone(lhs.*)),
+    true => match(
+      _strip_binder(lhs, true, false),
+      .Some(n) => cond(
+        _bs_is_name(&n) => _strip_binder(lhs, true, reg),
+        true => Option(AstExpr).None
+      ),
+      .None => Option(AstExpr).None
+    )
+  )
+);
+/// The statement `y := &place` / `y := &mut place` (decision 18) rewritten
+/// into its mode form `__yo_imm(y) := place`, or `.None` when `s` is not a
+/// local borrow. Called on a block's statements and on a desugared root.
+_bs_local_borrow_stmt :: (fn(s : &AstExpr, reg : bool) -> Option(AstExpr))(
+  match(
+    _bs_infix_pair(s, BK_INIT_ASSIGN),
+    .Some(ip) => match(
+      _borrow_sigil_of(&ip.rhs),
+      .Some(sg) => match(
+        _bs_local_borrow_name(&ip.lhs, reg),
+        .Some(n) => Option(AstExpr).Some(_bs_with_operands(s, _borrow_mode_call1(sg.is_mut, &n, &sg.tok), &sg.inner)),
+        .None => Option(AstExpr).None
+      ),
+      .None => Option(AstExpr).None
+    ),
+    .None => Option(AstExpr).None
+  )
+);
+/// Does any of a block's statements spell a local borrow? (A marked name is
+/// stripped to test it, which allocates only for a `:=` of a sigil.)
+_bs_any_local_borrow_stmt :: (fn(stmts : &ArrayList(AstExpr)) -> bool)({
+  (i : usize) = usize(0);
+  while(i < stmts.len(), i = (i + usize(1)), {
+    hit := match(
+      stmts.get_cloned(i),
+      .Some(a) => (_bs_is_infix_of(&a, BK_INIT_ASSIGN) && _bs_is_sigil(_bs_arg(&a, usize(1))) && _bs_local_borrow_name(_bs_arg(&a, usize(0)), false).is_some()),
+      .None => false
+    );
+    if(hit, {
+      return(true);
+    });
+  });
+  false
+});
 /// The pre-scan for `_borrow_spelling_rewrite` (allocation-free): does `e`
 /// itself spell a borrow in a declaration slot?
 _is_borrow_spelling_target :: (fn(e : &AstExpr) -> bool)(
@@ -2429,7 +2479,7 @@ _is_borrow_spelling_target :: (fn(e : &AstExpr) -> bool)(
           true => _bs_param_is_target(&lhs)
         )
       },
-      _bs_is_infix_of(e, BK_INIT_ASSIGN) => (_bs_is_name(_bs_arg(e, usize(0))) && _bs_is_sigil(_bs_arg(e, usize(1)))),
+      ast_expr_is_fn_call_of(e, BK_BEGIN, Option(usize).None) => _bs_any_local_borrow_stmt(&args.*),
       _bs_is_infix_of(e, BK_ASSIGN) => (
         _bs_is_sigil(_bs_arg(e, usize(1))) && (_bs_is_name(_bs_arg(e, usize(0))) || (_bs_is_infix_of(_bs_arg(e, usize(0)), BK_COLON) && _bs_is_name(_bs_arg(_bs_arg(e, usize(0)), usize(0))) && (_bs_is_sigil(_bs_arg(_bs_arg(e, usize(0)), usize(1))) || _bs_is_origin_sigil(_bs_arg(_bs_arg(e, usize(0)), usize(1))))))
       ),
@@ -2439,8 +2489,9 @@ _is_borrow_spelling_target :: (fn(e : &AstExpr) -> bool)(
   )
 );
 /// One node's decision 42 rewrite, or `.None` when `e` spells no borrow in
-/// a declaration slot. Only `e` itself is rewritten; `desugar_if_calls`
-/// recurses into the result.
+/// a declaration slot. Only `e` itself is rewritten, except a block, whose
+/// local borrow statements are (a `:=` cannot tell by itself whether it is a
+/// statement); `desugar_if_calls` recurses into the result.
 _borrow_spelling_rewrite :: (fn(e : &AstExpr) -> Option(AstExpr))({
   // `fn(x : &T)`, `ctl(…)`, `Fn(…)`, `FnMut(…)`, `FnOnce(…)`: the parameters.
   if(_bs_is_param_list_head(e), {
@@ -2482,21 +2533,31 @@ _borrow_spelling_rewrite :: (fn(e : &AstExpr) -> Option(AstExpr))({
     ),
     .None => ()
   );
-  // `y := &place` / `y := &mut place`: a local borrow (decision 18).
-  match(
-    _bs_infix_pair(e, BK_INIT_ASSIGN),
-    .Some(ip) => return(
-      cond(
-        _bs_is_name(&ip.lhs) => match(
-          _borrow_sigil_of(&ip.rhs),
-          .Some(s) => Option(AstExpr).Some(_bs_with_operands(e, _borrow_mode_call1(s.is_mut, &ip.lhs, &s.tok), &s.inner)),
-          .None => Option(AstExpr).None
+  // A block's statements: each `y := &place` / `y := &mut place` among
+  // them is a local borrow (decision 18). Only a statement is: the same
+  // spelling in a call's arguments is an associated-type binding
+  // (`Iterator(Item := &T)`), whose `&T` is a type.
+  if(ast_expr_is_fn_call_of(e, BK_BEGIN, Option(usize).None), {
+    src := _bs_args(e);
+    out := ArrayList(AstExpr).new();
+    (changed : bool) = false;
+    (i : usize) = usize(0);
+    while(i < src.len(), i = (i + usize(1)), {
+      match(
+        src.get_cloned(i),
+        .Some(a) => match(
+          _bs_local_borrow_stmt(&a, true),
+          .Some(na) => {
+            changed = true;
+            out.push(na);
+          },
+          .None => out.push(a)
         ),
-        true => Option(AstExpr).None
-      )
-    ),
-    .None => ()
-  );
+        .None => ()
+      );
+    });
+    return(if(changed, Option(AstExpr).Some(_bs_with_args(e, &out)), Option(AstExpr).None));
+  });
   // `y = &place` / `cur = &mut place`: a re-point (decision 25); and the
   // annotated local borrow `(y : &T) = &place`.
   match(
@@ -3233,7 +3294,18 @@ _desugar_for_call :: (fn(e : &AstExpr) -> AstExpr)({
     Rc(.Atom(_, _)) => Rc.clone(e.*)
   )
 });
+/// Desugar one root expression (a module statement, a derive's or a macro's
+/// expansion): the root is a statement, so a root `y := &place` is a local
+/// borrow as a block's statement is; everything below goes through
+/// `_desugar_walk`.
 desugar_if_calls :: (fn(e : &AstExpr) -> AstExpr)(
+  match(
+    _bs_local_borrow_stmt(e, true),
+    .Some(bs) => _desugar_walk(&bs),
+    .None => _desugar_walk(e)
+  )
+);
+_desugar_walk :: (fn(e : &AstExpr) -> AstExpr)(
   match(
     e,
     Rc(.Atom(_, _)) => Rc.clone(e.*),

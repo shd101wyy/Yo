@@ -26,11 +26,21 @@
 #           `run` (compiles and exits 0), `run-<rc>`, `compile-fail`, or
 #           `<code>|<text>` where <code> is the first error's code and <text> a
 #           fixed string its message starts with
+#   today   the verdict of `yo check` on the program with today's compiler:
+#           `E0401` (the check stops at the first name G-1 and C-1 add, `gen`,
+#           `coro`, `yield`, `Coroutine` or `CoroutineState`: everything before
+#           it evaluated), or the path of an OPEN issue doc, `issues/<doc>.md`,
+#           for a row a known bug stops first. A marked row is reported as
+#           KNOWN with its doc, never skipped; once it reaches E0401 the marker
+#           is a failure to drop.
 #
 # Modes:
 #   today   (default; the G-0c/C-0b gate) every corpus program parses and is
-#           formatted (`yo fmt --check`), and every twin behaves as its `twin`
-#           column says. A twin that changes is progress (re-record it) or a
+#           formatted (`yo fmt --check`), `yo check` on it gives its `today`
+#           verdict (so an evaluation failure before the new syntax, as
+#           issues/fixed/2026-11-28-an-associated-type-binding-to-a-reference-type-is-read-as-a-local-borrow.md
+#           was, surfaces), and every twin behaves as its `twin` column says. A
+#           twin or a verdict that changes is progress (re-record it) or a
 #           regression.
 #   target  (the G-1/C-1 gate) every corpus program behaves as its `expect`
 #           column says under `yo check`. A plan-named rule passes on any
@@ -41,9 +51,11 @@
 # each fixture to parse and be formatted; G-3 moves them under tests/spec).
 #
 # Usage (from the repository root):
-#   YO=<yo binary> bash scripts/generators-corpus.sh [today|target]
-# `today` runs one `yo fmt --check` per program and one check (plus a compile and
-# a run when the twin runs) per twin: a few minutes on one core, no heavy-lock slot.
+#   YO=<yo binary> [JOBS=<n>] bash scripts/generators-corpus.sh [today|target]
+# `today` runs one `yo fmt --check` and one `yo check` per program (JOBS at a time,
+# default 4) and one check (plus a compile and a run when the twin runs) per
+# twin. Record `today` with a stage 1 of the tree: an older `yo` differs where
+# the tree fixed a bug.
 
 set -uo pipefail
 
@@ -75,10 +87,15 @@ for f in "$TWINS"/*.yo; do
   grep -qx "$id" <<<"$ids" || problem "$id: twin has no manifest row"
 done
 model=$(perl -0777 -ne 'while (/verdict\(\s*"([a-z0-9-]+)",.*?"([A-Za-z0-9_@]+)"\s*\)\s*;/sg) { print "$1\t$2\n" }' "$MODEL_TEST")
-while IFS=$'\t' read -r id rule kind expect anchor twin; do
+while IFS=$'\t' read -r id rule kind expect anchor twin today; do
   [ -z "$id" ] && continue
   case "$id" in \#* | id) continue ;; esac
   [ -f "$CORPUS/$id.yo" ] || problem "$id: no program $CORPUS/$id.yo"
+  case "$today" in
+    E0401) ;;
+    issues/*.md) [ -f "$today" ] || problem "$id: the today marker names $today, which is not an open issue doc" ;;
+    *) problem "$id: today '$today' (E0401 or an open issues/<doc>.md)" ;;
+  esac
   got=$(awk -F'\t' -v id="$id" '$1 == id { print $2 }' <<<"$model")
   [ "$got" = "$expect" ] || problem "$id: the model test expects '${got:-nothing}', the manifest '$expect'"
   case "$kind" in neg) [ "$expect" != ACCEPT ] || problem "$id: a neg row expects ACCEPT" ;; pos) [ "$expect" = ACCEPT ] || problem "$id: a pos row expects $expect" ;; *) problem "$id: kind '$kind'" ;; esac
@@ -96,7 +113,15 @@ rcount=$(grep -c . <<<"$ids")
 OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
 pass=0
-while IFS=$'\t' read -r id rule kind expect anchor twin; do
+known=0
+# The names G-1 and C-1 add: today's check stops at the first one.
+NEW_NAMES='gen|coro|yield|Coroutine|CoroutineState'
+if [ "$MODE" = today ]; then
+  # Every program's `yo check`, JOBS at a time, before the verdicts are read.
+  grep -v '^#' "$MANIFEST" | awk -F'\t' 'NF && $1 != "id" { print $1 }' |
+    xargs -P "${JOBS:-4}" -I{} sh -c '"$1" check "$2/{}.yo" --std-path "$3/std" > "$4/{}.check" 2>&1; echo $? > "$4/{}.rc"' _ "$YO" "$CORPUS" "$ROOT" "$OUT"
+fi
+while IFS=$'\t' read -r id rule kind expect anchor twin today; do
   [ -z "$id" ] && continue
   case "$id" in \#* | id) continue ;; esac
   if [ "$MODE" = today ]; then
@@ -105,6 +130,22 @@ while IFS=$'\t' read -r id rule kind expect anchor twin; do
     else
       problem "$id: does not parse or is not formatted: $(head -1 "$OUT/$id.fmt")"
     fi
+    # Today's verdict: the check reaches the first name G-1/C-1 add.
+    crc=$(cat "$OUT/$id.rc" 2>/dev/null || echo none)
+    cfirst=$(grep -m1 '^error' "$OUT/$id.check")
+    reached=no
+    [ "$crc" != 0 ] && grep -qE "^error\[E0401\]: Variable \"($NEW_NAMES)\" not found" <<<"$cfirst" && reached=yes
+    case "$today" in
+      E0401)
+        if [ "$reached" = yes ]; then pass=$((pass + 1)); else problem "$id: today's check stops before the new syntax (rc=$crc): ${cfirst:-no error}"; fi ;;
+      issues/*.md)
+        if [ "$reached" = yes ]; then
+          problem "$id: marked with $today, but the check now reaches the new syntax: drop the marker"
+        else
+          known=$((known + 1))
+          echo "  KNOWN $id: $today: ${cfirst:-rc=$crc, no error}"
+        fi ;;
+    esac
     [ "$twin" = - ] && continue
     log="$OUT/$id.twin"
     "$YO" check "$TWINS/$id.yo" --std-path "$ROOT/std" > "$log" 2>&1
@@ -174,5 +215,7 @@ for id in $sids; do
   fi
 done
 
-echo "generators corpus ($MODE): $pass passed, $fail failed"
+note=""
+[ "$known" -gt 0 ] && note=", $known known (each names its open issue doc)"
+echo "generators corpus ($MODE): $pass passed, $fail failed$note"
 [ $fail -eq 0 ]
