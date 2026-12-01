@@ -12003,21 +12003,28 @@ _pos_place_names :: (fn(v : &Variable, steps : &ArrayList(String), env : &Enviro
   Option(_PosPlaceNames).Some(_PosPlaceNames(names : names, crossed : crossed))
 });
 /// The binding a place expression is rooted at and its path from it: field
-/// names, `*` for a written `.*`. `.None` for any other expression.
-_pos_place_path :: (fn(e : &AstExpr, steps : &mut ArrayList(String)) -> Option(AstExpr))(
+/// names, `*` for a written `.*`. A reference field read through `.*`
+/// (`arg.out.*`) is rewritten to the field read with a dereference-site
+/// label (N1e-2, `note_reference_deref_site`): that label is the field AND
+/// its `*`. `.None` for any other expression.
+_pos_place_path :: (fn(e0 : &AstExpr, steps : &mut ArrayList(String)) -> Option(AstExpr))({
+  e := ast_rewritten_node(e0);
   cond(
-    ast_expr_is_atom(e) => Option(AstExpr).Some(e.clone()),
-    ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))) => match(
-      e,
+    ast_expr_is_atom(&e) => Option(AstExpr).Some(e.clone()),
+    ast_expr_is_fn_call_of(&e, BF_DOT, Option(usize).Some(usize(2))) => match(
+      &e,
       Rc(.FnCall(_, _, Rc(pp_args), _, _)) => match(
         pp_args.get_cloned(usize(1)),
         .Some(pp_lbl) => if(ast_expr_is_atom(&pp_lbl), {
           match(
             pp_args.get_cloned(usize(0)),
             .Some(pp_recv) => match(
-              recur(&ast_rewritten_node(&pp_recv), steps),
+              recur(&pp_recv, steps),
               .Some(root) => {
                 steps.push(ast_expr_token(&pp_lbl).*.value.*.clone());
+                if(is_reference_deref_site(&ast_expr_token(&pp_lbl)) && (ast_expr_token(&pp_lbl).*.value.* != "*"), {
+                  steps.push(String.from("*"));
+                });
                 Option(AstExpr).Some(root)
               },
               .None => Option(AstExpr).None
@@ -12031,7 +12038,7 @@ _pos_place_path :: (fn(e : &AstExpr, steps : &mut ArrayList(String)) -> Option(A
     ),
     true => Option(AstExpr).None
   )
-);
+});
 /// The body parameter a place expression is rooted at, with the
 /// position-named origins of the part it reaches (`_pos_place_names`).
 _PosParamPlace :: struct(param : Variable, place : _PosPlaceNames);
@@ -12175,6 +12182,11 @@ instance_field_origin_names :: (fn(inst : &TypeValue, label : &String, pointee :
 /// nothing is checked unless its path crosses a reference below a field
 /// (`place_write_join` judges the parameter's own storage and referent).
 param_field_reference_store_check :: (fn(lhs : &AstExpr, value : &AstExpr, env : &Environment, ctx : &EvalContext, exn : Exception) -> unit)({
+  if(debug_knob(`YO_DEBUG_N2B`).is_some(), {
+    dbg_steps := ArrayList(String).new();
+    _ := _pos_place_path(lhs, &mut dbg_steps);
+    eprintln(`[n2b] param-field-store ${ast_expr_to_string(lhs)}: steps=[${_join_comma(&dbg_steps)}] param=${_pos_param_place(lhs, env, ctx).is_some().to_string()}`);
+  });
   pp := match(_pos_param_place(lhs, env, ctx), .Some(t) => t, .None => return(()));
   root_v := Rc.clone(&pp.param);
   holder := pp.place.clone();
@@ -12184,6 +12196,9 @@ param_field_reference_store_check :: (fn(lhs : &AstExpr, value : &AstExpr, env :
   vnames := ArrayList(String).new();
   locals := ArrayList(String).new();
   _pos_value_names(value, env, ctx, &mut vnames, &mut locals);
+  if(debug_knob(`YO_DEBUG_N2B`).is_some(), {
+    eprintln(`[n2b] param-field-store holder=[${_join_comma(&holder.names)}] value=[${_join_comma(&vnames)}] locals=[${_join_comma(&locals)}]`);
+  });
   place_text := local_borrow_place_text(lhs);
   if(locals.len() > usize(0), {
     raise_flow_violation(

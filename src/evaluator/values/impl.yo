@@ -2368,12 +2368,15 @@ _o7b_impl_tie :: (fn(impl_trait : &TypeValue, receiver : &TypeValue, origin_para
               });
             });
             reason := cond(
-              !origin_params.contains(&n) => Option(String).Some(`the impl spells the origin \`${n}\` where the bound asks for any origin at each call (member "${label}")`),
               recv_names.contains(&n) => Option(String).Some(`this impl ties the argument's origin to \`${recv_shown}\`'s own; the bound asks for any origin at each call (member "${label}", origin \`${n}\`)`),
               assoc_names.contains(&n) => Option(String).Some(`this impl ties the argument's origin to an associated type; the bound asks for any origin at each call (member "${label}", origin \`${n}\`)`),
               other => Option(String).Some(`this impl ties the argument's origin to another parameter of member "${label}" (origin \`${n}\`); the bound asks for an unrelated origin at each call`),
+              !origin_params.contains(&n) => Option(String).Some(`the impl spells the origin \`${n}\` where the bound asks for any origin at each call (member "${label}")`),
               true => Option(String).None
             );
+            if(debug_knob(`YO_DEBUG_IMPL_ORIGINS`).is_some(), {
+              eprintln(`[o7b] member ${label} slot ${sk.to_string()}: impl name ${n} free=${reason.is_none().to_string()}`);
+            });
             match(reason, .Some(r) => return(Option(String).Some(r)), .None => ());
           });
         });
@@ -2382,23 +2385,46 @@ _o7b_impl_tie :: (fn(impl_trait : &TypeValue, receiver : &TypeValue, origin_para
   });
   Option(String).None
 });
+/// The origin names an impl header spells (its trait's members, its
+/// receiver), `static` excepted: the impl's own origin binders.
+_o7b_header_binders :: (fn(impl_trait : &TypeValue, receiver : &TypeValue) -> ArrayList(String))({
+  all := ArrayList(String).new();
+  _o7b_all_names_into(receiver, &mut all, u32(0));
+  types := match(impl_trait, Rc(.TraitT({ body : hb_body })) => hb_body.field_types(), _ => ArrayList(TypeValue).new());
+  (ti : usize) = usize(0);
+  while(ti < types.len(), ti = (ti + usize(1)), {
+    t := match(types.get_cloned(ti), .Some(x) => x, .None => t_unit());
+    if(is_function_type(&t), {
+      slots := fn_param_slots(&t);
+      (si : usize) = usize(0);
+      while(si < slots.len(), si = (si + usize(1)), {
+        match(slots.get(si), .Some(sl) => _o7b_all_names_into(&sl, &mut all, u32(0)), .None => ());
+      });
+      _o7b_all_names_into(&fn_result_slot(&t), &mut all, u32(0));
+    });
+  });
+  out := ArrayList(String).new();
+  (k : usize) = usize(0);
+  while(k < all.len(), k = (k + usize(1)), {
+    if(all(k) != "static", {
+      out.push(all(k).clone());
+    });
+  });
+  out
+});
 /// O7-b for the generic impl `entry`, already matched to the receiver:
 /// its origin parameters and associated types read off the entry.
 _o7b_entry_tie :: (fn(entry : &GenericImplEntry, trait_type : &TypeValue) -> Option(String))({
+  if(debug_knob(`YO_DEBUG_IMPL_ORIGINS`).is_some(), {
+    eprintln(`[o7b] entry ${entry.site} key=${entry.trait_key} relevant=${_o7b_key_relevant(&entry.trait_key).to_string()} impl=${type_to_string(&entry.trait_type)} bound=${type_to_string(trait_type)}`);
+  });
   if(!_o7b_key_relevant(&entry.trait_key), {
     return(Option(String).None);
   });
-  origin_params := ArrayList(String).new();
-  (fi : usize) = usize(0);
-  while(fi < entry.forall_some_types.len(), fi = (fi + usize(1)), {
-    match(
-      entry.forall_some_types.get_cloned(fi),
-      .Some(Rc(.SomeT({ name : of_n, parent_type : of_k }))) => if(is_origin_kind(&of_k), {
-        origin_params.push(of_n.clone());
-      }),
-      _ => ()
-    );
-  });
+  // An impl's `generic(p : Origin)` binder gets no `SomeT` (it is bound
+  // abstractly, `t_origin_named`), so its names are the ones the header
+  // spells: every one but `static`.
+  origin_params := _o7b_header_binders(&entry.trait_type, &entry.receiver_type_pattern);
   assoc := ArrayList(TypeValue).new();
   (vi : usize) = usize(0);
   while(vi < entry.field_values.len(), vi = (vi + usize(1)), {
@@ -2428,6 +2454,9 @@ _o7b_note_impl :: (fn(key : &String, trait_ty : &TypeValue) -> unit)({
       });
       _o7b_all_names_into(&fn_result_slot(&t), &mut names, u32(0));
       if(names.len() > usize(0), {
+        if(debug_knob(`YO_DEBUG_IMPL_ORIGINS`).is_some(), {
+          eprintln(`[o7b] note ${key.*} spells ${names(usize(0))}`);
+        });
         g_o7b_spelled_keys.with_mut({ k : key.clone() }(xs) => xs.push(k.clone()));
         return(());
       });
@@ -2441,6 +2470,9 @@ _o7b_note_impl :: (fn(key : &String, trait_ty : &TypeValue) -> unit)({
 /// (the base key's bucket) alike.
 impl_bound_origin_tie :: (fn(concrete_type : &TypeValue, trait_type : &TypeValue, env : &Environment) -> Option(String))({
   base := get_base_trait_key(trait_type);
+  if(debug_knob(`YO_DEBUG_IMPL_ORIGINS`).is_some(), {
+    eprintln(`[o7b] bound ${type_to_string(trait_type)} on ${type_to_string(concrete_type)} base=${base} relevant=${_o7b_key_relevant(&base).to_string()}`);
+  });
   if(base.is_empty() || !_o7b_key_relevant(&base), {
     return(Option(String).None);
   });
@@ -2456,8 +2488,11 @@ impl_bound_origin_tie :: (fn(concrete_type : &TypeValue, trait_type : &TypeValue
   while(ci < g_concrete_trait_impls.with(_c_len_5), ci = (ci + usize(1)), {
     match(
       g_concrete_trait_impls.with({ ci }(xs) => xs.get_cloned(ci)),
-      .Some(cr) => if((cr.base_key == base) && are_types_compatible_exact(&cr.receiver_ty, concrete_type), {
-        return(_o7b_impl_tie(&cr.trait_ty, &cr.receiver_ty, &ArrayList(String).new(), &ArrayList(TypeValue).new(), trait_type));
+      .Some(cr) => if((cr.base_key == base) && (are_types_compatible_exact(&cr.receiver_ty, concrete_type) || (!type_id_or_empty(&cr.receiver_ty).is_empty() && (type_id_or_empty(&cr.receiver_ty) == type_id_or_empty(concrete_type)))), {
+        if(debug_knob(`YO_DEBUG_IMPL_ORIGINS`).is_some(), {
+          eprintln(`[o7b] concrete ${cr.site} impl=${type_to_string(&cr.trait_ty)} bound=${type_to_string(trait_type)}`);
+        });
+        return(_o7b_impl_tie(&cr.trait_ty, &cr.receiver_ty, &_o7b_header_binders(&cr.trait_ty, &cr.receiver_ty), &ArrayList(TypeValue).new(), trait_type));
       }),
       .None => ()
     );
