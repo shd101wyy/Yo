@@ -40,7 +40,7 @@
 { is_temp_variable_name, is_any_temp_variable_name, debug_knob } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
 { codegen_fatal, codegen_user_error } :: import("../constants.yo");
-{ declare_c_var_name, get_type_string, get_variable_type_string, fresh_local_name, sanitize_for_c_identifier, get_variable_name_for_codegen, get_variable_name_for_codegen_at } :: import("../utils/index.yo");
+{ declare_c_var_name, get_type_string, get_variable_type_string, fresh_local_name, sanitize_for_c_identifier, get_variable_name_for_codegen, get_variable_name_for_codegen_at, future_start_code_of_c_type, future_cell_c_type_of_c_type } :: import("../utils/index.yo");
 { get_state_machine_field_name, sm_local_field_name, register_sm_captured_names, note_await_consumed_temp, sm_slot_of } :: import("./state-machine-naming.yo");
 { is_fnonce_capture_struct, get_func_type } :: import("../../function-value.yo");
 { Emitter } :: import("../../emitter.yo");
@@ -1689,10 +1689,14 @@ emit_inline_await :: (fn(expr : &AstExpr, indent : &String, context : &mut Funct
   );
   // The await consumes its future (decision 13, §3.13 A1), a named one
   // too: the task's one slot owns it while the task is suspended, the abort
-  // hook cancels it with the task, and the await releases it.
+  // hook cancels it with the task, and the await releases it. An `io.async`
+  // future's value starts here: its constructor makes the cell the slot holds
+  // (AFA-2).
+  started_code := future_start_code_of_c_type(&future_c_type, &future_code, &context.base);
+  future_c_type = future_cell_c_type_of_c_type(&future_c_type, &context.base);
   acc := `((${future_c_type})sm->__yo_await_slot)`;
   context.base.emitter.emit_string_line(`${indent}// await (resumes in state ${ks})`);
-  emit_future_store_into_slot(&future_arg, &future_code, String.from("__yo_await_slot"), indent, context);
+  emit_future_store_into_slot(&future_arg, &started_code, String.from("__yo_await_slot"), indent, context);
   // The slot owns the future now; the temp the evaluator minted for it
   // (its scope-end drop is scheduled) holds nothing of its own.
   match(
