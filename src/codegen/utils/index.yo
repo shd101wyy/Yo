@@ -222,6 +222,39 @@ dyn_impl_key_suffix :: (fn(payload_convention : bool, data_type : &TypeValue) ->
 /// translation units by it (plans/reference/INCREMENTAL_COMPILATION_ZIG_LESSONS.md §8).
 ChunkRange :: struct(c_name : String, start_b : usize, end_b : usize, module : String);
 derive(ChunkRange, Clone);
+/// The future value of one `io.async` instance (plans/backlog/ALLOCATION_FREE_ASYNC.md
+/// §3, AFA-2): `struct <c_name>_struct` holds the captures, by value, and a
+/// copy of each lent `&T` parameter the captures point at (`lent_labels`,
+/// `lent_types`: the parameter's frame is gone once the creating function
+/// returns, so the value carries the copy until the cell does). The cell
+/// (`cell_struct`, a state machine or a sync future) is allocated by
+/// `constructor` when the future starts; a future dropped before it starts
+/// costs no cell.
+FutureValueInfo :: struct(
+  c_name : String,
+  cell_struct : String,
+  constructor : String,
+  capture_type : Option(TypeValue),
+  lent_labels : ArrayList(String),
+  lent_types : ArrayList(TypeValue),
+  body_emitted : bool
+);
+impl(
+  FutureValueInfo,
+  Clone(
+    clone : (fn(self : &Self) -> Self)(
+      FutureValueInfo(
+        c_name : self.c_name.clone(),
+        cell_struct : self.cell_struct.clone(),
+        constructor : self.constructor.clone(),
+        capture_type : self.capture_type.clone(),
+        lent_labels : self.lent_labels.clone(),
+        lent_types : self.lent_types.clone(),
+        body_emitted : self.body_emitted
+      )
+    )
+  )
+);
 /// The base C code generation context. See header above.
 CodeGenContext :: struct(
   /// Collected types that need to be generated (keyed by TypeId string).
@@ -421,7 +454,12 @@ CodeGenContext :: struct(
   value_enum_rc_protos : String,
   /// Their definitions, in first-use order. They need the enum's complete
   /// type, so `compile_module` appends them to the END of `declarations`.
-  value_enum_rc_defs : String
+  value_enum_rc_defs : String,
+  /// The future VALUE of each `io.async` instance, by its C name
+  /// (`<block>_fut_t`; plans/backlog/ALLOCATION_FREE_ASYNC.md §3, AFA-2):
+  /// the captures, by value. Its cell is made by `constructor` when the
+  /// future starts (`future_start_code`).
+  future_values : HashMap(String, FutureValueInfo)
 );
 impl(
   CodeGenContext,
@@ -488,7 +526,8 @@ impl(
       chunk_globals : String.new(),
       value_enum_rc_fns : HashSet(String).new(),
       value_enum_rc_protos : String.new(),
-      value_enum_rc_defs : String.new()
+      value_enum_rc_defs : String.new(),
+      future_values : HashMap(String, FutureValueInfo).new()
     )
   ),
   /// Emit a `__yo_typeid_*` static char whose ADDRESS is the runtime TypeId.
@@ -2042,6 +2081,93 @@ scope_stack_contains :: (fn(stack : &ArrayList(String), cn : &String) -> bool)({
   });
   found
 });
+/// The future value `t` lowers to, when `t` is an `io.async` instance's
+/// future (`FutureValueInfo`, AFA-2). `.None` for every other type, a future
+/// whose value is already a cell included: an extern future (`IoFuture`) and
+/// a slot that erases its future (`__yo_future_trait_*`).
+future_value_info :: (fn(t : &TypeValue, context : &mut CodeGenContext) -> Option(FutureValueInfo))(
+  if(_some_t_requires_future(t), context.future_values.get_cloned(get_type_string(t, context)), Option(FutureValueInfo).None)
+);
+/// The cell of the future `code` of type `t`, started: an instance's value is
+/// handed to its constructor, which allocates the cell and moves the captures
+/// in; any other future is a cell already.
+future_start_code :: (fn(t : &TypeValue, code : &String, context : &mut CodeGenContext) -> String)(
+  match(future_value_info(t, context), .Some(fv) => `${fv.constructor}(${code.*})`, .None => code.clone())
+);
+/// The C type of the cell a future of type `t` starts as (`future_start_code`).
+future_cell_c_type :: (fn(t : &TypeValue, context : &mut CodeGenContext) -> String)(
+  match(future_value_info(t, context), .Some(fv) => `${fv.cell_struct}*`, .None => get_type_string(t, context))
+);
+/// Register an `io.async` instance's future value and declare its struct.
+/// The body names the capture struct by value, so it is emitted once that is
+/// complete: before the first type that embeds the value
+/// (`ensure_future_value_fields`), or after the declaration passes
+/// (`flush_future_value_structs`); a value registered after them is emitted
+/// at once.
+register_future_value :: (fn(info : FutureValueInfo, context : &mut CodeGenContext) -> unit)({
+  if(context.future_values.contains_key(info.c_name.clone()), {
+    return(());
+  });
+  cn := info.c_name.clone();
+  context.emitter.emit_declaration_string_line(`typedef struct ${cn.clone()}_struct ${cn.clone()}; // An io.async future's value: its captures`);
+  context.future_values.insert(cn.clone(), info);
+  if(context.type_declaration_passes_done, {
+    ensure_future_value_struct(&cn, context);
+  });
+});
+/// Emit the body of the future value `c_name` unless it is emitted.
+ensure_future_value_struct :: (fn(c_name : &String, context : &mut CodeGenContext) -> unit)({
+  info := match(context.future_values.get_cloned(c_name.clone()), .Some(i) => i, .None => return(()));
+  if(info.body_emitted, {
+    return(());
+  });
+  context.future_values.insert(c_name.clone(), FutureValueInfo(
+    c_name : info.c_name.clone(),
+    cell_struct : info.cell_struct.clone(),
+    constructor : info.constructor.clone(),
+    capture_type : info.capture_type.clone(),
+    lent_labels : info.lent_labels.clone(),
+    lent_types : info.lent_types.clone(),
+    body_emitted : true
+  ));
+  mut(lines) := ArrayList(String).new();
+  lines.push(`struct ${c_name.clone()}_struct {`);
+  match(
+    &info.capture_type,
+    .Some(ct) => lines.push(`  ${get_type_string(ct, context)} __capture;`),
+    // A future with no captures still needs a C value; it reads nothing.
+    .None => lines.push(String.from("  char __yo_unused;"))
+  );
+  (mut(i) : usize) = usize(0);
+  while(i < info.lent_labels.len(), i = (i + usize(1)), {
+    lines.push(`  ${get_type_string(&info.lent_types(i), context)} __yo_lent_${info.lent_labels(i).clone()};`);
+  });
+  lines.push(String.from("};"));
+  (mut(j) : usize) = usize(0);
+  while(j < lines.len(), j = (j + usize(1)), {
+    context.emitter.emit_declaration_string_line(&lines(j));
+  });
+});
+/// Before a type whose field `ft` holds a future value by value is declared,
+/// declare the value.
+ensure_future_value_field :: (fn(ft : &TypeValue, context : &mut CodeGenContext) -> unit)(
+  if(_some_t_requires_future(ft), {
+    fcn := get_type_string(ft, context);
+    if(context.future_values.contains_key(fcn.clone()), {
+      ensure_future_value_struct(&fcn, context);
+    });
+  })
+);
+/// After the declaration passes: the future values no type embedded, in C
+/// name order (the emission is deterministic).
+flush_future_value_structs :: (fn(context : &mut CodeGenContext) -> unit)({
+  mut(names) := context.future_values.keys().cloned().collect(ArrayList(String));
+  names.sort();
+  (mut(i) : usize) = usize(0);
+  while(i < names.len(), i = (i + usize(1)), {
+    ensure_future_value_struct(&names(i), context);
+  });
+});
 /// C type string for a variable declaration (`<type> <name>`), sanitizing the
 /// variable name to avoid C reserved words/macros.
 get_variable_type_string :: (
@@ -2604,6 +2730,14 @@ export(
   io_vtable_future_call,
   type_key,
   get_type_string,
+  FutureValueInfo,
+  future_value_info,
+  future_start_code,
+  future_cell_c_type,
+  register_future_value,
+  ensure_future_value_struct,
+  ensure_future_value_field,
+  flush_future_value_structs,
   box_payload_place_code,
   unsized_place_fat_code,
   fat_address_member,
