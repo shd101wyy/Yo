@@ -2,7 +2,7 @@
 //!
 //! The `__yo_*_rc` / `__yo_drop` / element-wise / dyn / sometype builtins.
 //! Element drops and `__yo_drop` route through the drop_dup layer
-//! (get_drop_function_for_type + generate_drop_code_for_value).
+//! (generate_drop_code_for_value).
 //!
 //! KNOWN LIMITATION: SomeType.resolvedConcreteType (Gap 6) — SomeT
 //! has no such field, so the element/sometype concrete-type resolution uses the
@@ -25,7 +25,7 @@
 { sm_move_flag_of } :: import("../async/state-machine-naming.yo");
 { _call_generate_expr } :: import("./dispatch.yo");
 { get_type_string, fresh_local_name, sanitize_for_c_identifier, c_field_name } :: import("../utils/index.yo");
-{ generate_drop_code_for_value, get_drop_function_for_type, resolve_some_type_param_type } :: import("./drop-dup.yo");
+{ generate_drop_code_for_value, resolve_some_type_param_type } :: import("./drop-dup.yo");
 { codegen_fatal_expr } :: import("../constants.yo");
 { _has_comptime_only_runtime_field } :: import("../types/collection.yo");
 { resolve_enum_shell, resolve_struct_shell } :: import("../../types/creators.yo");
@@ -417,19 +417,7 @@ generate_yo_drop_array_element :: (fn(expr : &AstExpr, indent : &String, context
     },
     _ => ()
   );
-  match(
-    get_drop_function_for_type(&element_type, context),
-    .Some(fn) => {
-      out := fn;
-      out.push_str("(");
-      out.push_string(&array_code);
-      out.push_str(".data[");
-      out.push_string(&index_code);
-      out.push_str("])");
-      out
-    },
-    .None => String.from("// No drop function for array element type")
-  )
+  String.from("// No drop function for array element type")
 });
 /// `__yo_drop_tuple_element(<tuple>, <index>)`.
 generate_yo_drop_tuple_element :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
@@ -455,17 +443,7 @@ generate_yo_drop_tuple_element :: (fn(expr : &AstExpr, indent : &String, context
   if(
     is_tuple_type(&element_type),
     generate_drop_code_for_value(&access, &element_type, context),
-    match(
-      get_drop_function_for_type(&element_type, context),
-      .Some(fn) => {
-        out := fn;
-        out.push_str("(");
-        out.push_string(&access);
-        out.push_str(")");
-        out
-      },
-      .None => String.from("// No drop function for tuple element type")
-    )
+    String.from("// No drop function for tuple element type")
   )
 });
 /// `__yo_sometype_drop(<self>)`. The Future

@@ -383,6 +383,13 @@ Filed 2026-11-07 from VERDICTS-30/31; each names its repro under `issues/repros/
   or into one member of several, leaves what the holder held (S1, found by the census). G-B `spelled-holder-*-store`,
   `lend-write-back-*` (`issues/fixed/2026-11-29-a-spelled-origin-holder-lent-mut-to-a-callee-that-stores-does-not-freeze-the-lent-place.md`,
   `issues/fixed/2026-11-30-a-mut-lend-write-back-drops-what-the-holder-held-before-the-call.md`).
+- 2026-11-30 (`v0282/s1-holder-borrow-grounding`): a holder's flow set is reached through a borrow of the holder and
+  through a join grounded at it. Both sites read only the holder's binding entries, so `d = .Some(&xs(usize(0)));
+  c := &d;` and `copy_into(&mut c, &d)` let `xs` grow while `c` was live (S1). A borrow now extends the join entries
+  of the holder it borrows (and of its parents' holders) to its own range, the flow-set twin of decision 38 A's
+  transitive freeze. `_origin_ground_root` adds the root's join entries that hold at the join, and
+  `bind_join_roots_for` grounds before it KILLs. G-B `holder-borrow-joined-loan*`, `holder-copy-from-*`, four `-pos`
+  guards (`issues/fixed/2026-11-30-a-borrow-of-a-holder-does-not-carry-the-loans-it-joined-after-its-binding.md`).
 - 2026-11-09: R3 landed (VERDICTS-23: a specialization keeps the declared shape of its slots). A by-value slot whose
   type becomes a reference at a specialization (`-> T` / `v : T` at `T := &U`) is `ValueSlot(&U)`, a node of its own
   next to the borrow `Reference` slot, so `-> T` is a reference VALUE (a pointer), no longer lowered as a projection,

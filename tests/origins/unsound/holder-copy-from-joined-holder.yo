@@ -1,0 +1,23 @@
+// expect: E0911
+// A callee copies a joined holder's contents through `&` into a `&mut`-lent holder (`copy_into(&mut c, &d)`):
+// `c` holds what `d` held, `xs(usize(0))`, and growing `xs` while `c` is live is E0911.
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+copy_into :: (fn(generic(p : Origin), dst : &mut Option(&(i64, p)), src : &Option(&(i64, p))) -> unit)({
+  dst.* = src.*;
+});
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(i64).new();
+  xs.push(i64(7));
+  mut(d) := Option(&i64).None;
+  d = .Some(&xs(usize(0)));
+  mut(c) := Option(&i64).None;
+  copy_into(&mut c, &d);
+  mut(i) := i64(0);
+  while(i < i64(4096), {
+    xs.push(i);
+    i = (i + i64(1));
+  });
+  println(`${match(c, .Some(r) => r.*, .None => i64(-1))}`);
+});
+export(main);

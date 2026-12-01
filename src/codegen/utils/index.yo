@@ -87,7 +87,6 @@ get_uses_tls :: (fn() -> bool)(g_uses_tls);
   ast_expr_is_address_of_call,
   BF_UNSAFE,
   BF_DROP,
-  DROP_GLUE_METHOD_LABEL,
   BF_DOT,
   BK_BEGIN,
   BF_YO_AS,
@@ -2214,33 +2213,12 @@ get_variable_name_for_codegen_at :: (fn(key : ExprId, variable_name : &String, e
     .Some(e) => _codegen_name_of_variables(variable_name, scope_variables(key, &e.*, variable_name.clone()))
   )
 );
-/// Extract the target atom name from a deferred drop expression.
-///   Form A: `varName.drop()` (method-call syntax).
-///   Form B: `__yo_drop(varName)`.
-/// The target atom of a deferred drop: `(x.___drop)()` or `__yo_drop(x)`.
+/// The target atom of a deferred drop `__yo_drop(x)`.
 get_deferred_drop_target_atom :: (fn(drop_expr : &AstExpr) -> Option(AstExpr))(
   match(
     drop_expr,
     Rc(.Atom(_, _)) => .None,
-    Rc(.FnCall(_, func_box, Rc(args), _, _)) => {
-      if(args.len() == usize(0), {
-        match(
-          func_box,
-          Rc(.FnCall(_, _, Rc(dot_args), _, _)) => if(ast_expr_is_fn_call_of(&func_box.*, BF_DOT, .Some(usize(2))), {
-            second_is_drop := match(dot_args.get_cloned(usize(1)), .Some(a) => match(a, Rc(.Atom(_, tok)) => (tok.*.value.* == DROP_GLUE_METHOD_LABEL), Rc(.FnCall(_, _, _, _, _)) => false), .None => false);
-            if(second_is_drop, {
-              match(
-                dot_args.get_cloned(usize(0)),
-                .Some(a) => if(ast_expr_is_atom(&a), {
-                  return(.Some(a));
-                }),
-                .None => ()
-              );
-            });
-          }),
-          Rc(.Atom(_, _)) => ()
-        );
-      });
+    Rc(.FnCall(_, _, Rc(args), _, _)) => {
       if(ast_expr_is_fn_call_of(drop_expr, BF_DROP, .None) && (args.len() >= usize(1)), {
         match(
           args.get_cloned(usize(0)),
@@ -2271,28 +2249,7 @@ get_deferred_drop_target_atom_name :: (fn(drop_expr : &AstExpr) -> Option(String
   match(
     drop_expr,
     Rc(.Atom(_, _)) => .None,
-    Rc(.FnCall(_, func_box, Rc(args), _, _)) => {
-      // Form A: (varName.___drop)() with zero args.
-      if(args.len() == usize(0), {
-        match(
-          func_box,
-          Rc(.FnCall(_, _, Rc(dot_args), _, _)) => {
-            if(ast_expr_is_fn_call_of(&func_box.*, BF_DOT, .Some(usize(2))), {
-              second_is_drop := match(
-                dot_args.get_cloned(usize(1)),
-                .Some(a) => match(a, Rc(.Atom(_, tok)) => (tok.*.value.* == DROP_GLUE_METHOD_LABEL), Rc(.FnCall(_, _, _, _, _)) => false),
-                .None => false
-              );
-              first_is_atom := match(dot_args.get_cloned(usize(0)), .Some(a) => ast_expr_is_atom(&a), .None => false);
-              if(second_is_drop && first_is_atom, {
-                return(.Some(match(dot_args.get_cloned(usize(0)), .Some(a) => match(a, Rc(.Atom(_, tok)) => tok.*.value.*.clone(), Rc(.FnCall(_, _, _, _, _)) => String.from("")), .None => String.from(""))));
-              });
-            });
-          },
-          Rc(.Atom(_, _)) => ()
-        );
-      });
-      // Form B: __yo_drop(varName).
+    Rc(.FnCall(_, _, Rc(args), _, _)) => {
       if(ast_expr_is_fn_call_of(drop_expr, BF_DROP, .None) && (args.len() >= usize(1)), {
         match(
           args.get_cloned(usize(0)),

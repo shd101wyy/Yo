@@ -94,7 +94,7 @@
   register_capture_field_decl_site
 } :: import("../types/field.yo");
 { fnv1a64, debug_knob } :: import("../../utils.yo");
-{ type_contains_rc_type, type_requires_explicit_copy, is_closure_capture_struct, is_bound_closure_identity, resolve_cell_chain, resolution_chain_end, type_first_mut_borrow, capture_struct_is_fnmut, capture_struct_typed_fnmut, CaptureBorrow, capture_struct_borrows, capture_borrow_place_string } :: import("../../types/utils.yo");
+{ type_needs_drop, type_requires_explicit_copy, is_closure_capture_struct, is_bound_closure_identity, resolve_cell_chain, resolution_chain_end, type_first_mut_borrow, capture_struct_is_fnmut, capture_struct_typed_fnmut, CaptureBorrow, capture_struct_borrows, capture_borrow_place_string } :: import("../../types/utils.yo");
 { move_captured_explicit_copy_variable, transfer_value_into, attach_temp_variable_to_expr } :: import("../utils.yo");
 { generate_expr_from_code } :: import("../../parser.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
@@ -569,10 +569,10 @@ _function_value_offense :: (
 /// `&mut` capture, or the first by-value capture whose type is not.
 _closure_copy_offense :: (fn(ty : &TypeValue, trait_name : &String, env : &Environment) -> String)({
   if(type_first_mut_borrow(ty).is_some(), {
-    return(String.from("the closure has a `&mut` capture, and two copies of one exclusive borrow would alias (plans/VALUES_BY_DEFAULT.md decision 38 A)"));
+    return(String.from("the closure has a `&mut` capture, and two copies of one exclusive borrow would alias"));
   });
   if(capture_struct_typed_fnmut(ty), {
-    return(String.from("the closure is typed `FnMut(...)`: its call writes its state, so a copy would fork it (plans/VALUES_BY_DEFAULT.md decision 37)"));
+    return(String.from("the closure is typed `FnMut(...)`: its call writes its state, so a copy would fork it"));
   });
   trait_tt := get_trait_type_from_env(env, trait_name.clone());
   match(
@@ -584,7 +584,7 @@ _closure_copy_offense :: (fn(ty : &TypeValue, trait_name : &String, env : &Envir
         (part_ok : bool) = match(&trait_tt, .Some(tt) => type_implements_trait_bool(&ft, &tt.*, env), .None => true);
         if(!part_ok, {
           label := match(co_labels.get_cloned(i), .Some(l) => l, .None => String.new());
-          return(`its capture \`${label}\` has type \`${type_to_string(&ft)}\`, which is not ${trait_name}; a closure is ${trait_name} exactly when every by-value capture is (plans/VALUES_BY_DEFAULT.md decision 36)`);
+          return(`its capture \`${label}\` has type \`${type_to_string(&ft)}\`, which is not ${trait_name}; a closure is ${trait_name} exactly when every by-value capture is`);
         });
         i = (i + usize(1));
       });
@@ -886,7 +886,7 @@ validate_capture_trait_requirements :: (
               ctx,
               exn,
               error_token,
-              `This closure does not implement Send: ${_borrowed_captures_offense}. A closure that crosses threads must own its captures: pass it to an owning (sink) parameter, which moves them in (issues/fixed/a-move-only-value-cannot-be-moved-into-thread-spawn.md).`,
+              `This closure does not implement Send: ${_borrowed_captures_offense}. A closure that crosses threads must own its captures: pass it to an owning (sink) parameter, which moves them in.`,
               code : E_BORROW_ESCAPES
             );
           });
@@ -1509,7 +1509,7 @@ transfer_captured_variables :: (
               // Any other value that holds a count (its type mentions an
               // open type variable): the capture is a store into the capture
               // struct's field (`transfer_value_into`).
-              type_contains_rc_type(&ci.ty) => {
+              type_needs_drop(&ci.ty) => {
                 cap_read := evaluate_expression_raw(&generate_expr_from_code(var_name.clone(), exn), env, ctx, exn);
                 transfer_value_into(&cap_read, ctx, exn, "capture");
               },
@@ -1796,7 +1796,7 @@ structural_clone_expansion :: (
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out);
   // A fresh value that owns its captures, like a closure literal's
   // (`evaluate_anonymous_function_implementation`): an owning temp.
-  if(type_contains_rc_type(target), {
+  if(type_needs_drop(target), {
     attach_temp_variable_to_expr(expr, true, ctx);
   });
   Option(AstExpr).Some(Rc.clone(expr.*))

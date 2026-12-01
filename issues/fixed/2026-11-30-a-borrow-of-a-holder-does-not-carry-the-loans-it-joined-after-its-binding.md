@@ -3,7 +3,7 @@
 **Severity:** S1 — a safe program passes `yo check`, compiles, and reads freed memory (ASan: heap-use-after-free). No `unsafe`, no raw pointer.
 
 - Filed: 2026-11-30, found by the census for `issues/fixed/2026-11-29-a-spelled-origin-holder-lent-mut-to-a-callee-that-stores-does-not-freeze-the-lent-place.md`. Not fixed there: the root cause is in how a root is grounded, not in the `&mut` lend's write-back.
-- Status: open.
+- Status: fixed (2026-11-30, branch `v0282/s1-holder-borrow-grounding`).
 - Seen on: the v0.2.81 seed and a tree binary with the 2026-11-29 fix (the tree's std), 2026-11-30.
 
 ## Reproducer
@@ -60,5 +60,33 @@ the write.
 
 ## Test
 
-To land with the fix: the reproducer and the `copy_into` form as G-B rows in `tests/origins/unsound/` (E0911), the
-binding-site form as the positive control.
+G-B rows in `tests/origins/unsound/` (`scripts/origins-unsound.sh`):
+
+- E0911 (each accepted before the fix): `holder-borrow-joined-loan` (the reproducer), `holder-borrow-joined-loan-chain`
+  (`e := &c`, `c := &d`), `holder-copy-from-joined-holder` (the `copy_into` form) and
+  `holder-copy-from-spelled-holder` (`d.put(&xs(usize(0)))`, then `c.copy_from(&d)` on `Keep(xs)` holders).
+- Accepted, against over-rejection: `holder-borrow-joined-loan-pos` (the write after `c`'s last use),
+  `holder-borrow-replaced-join-pos` (a join a later whole-holder assignment replaced is not reached),
+  `holder-borrow-other-root-pos` (`d` holds another root) and `holder-mut-borrow-shared-read-pos` (a `&mut` borrow of
+  `d` keeps `d`'s shared loan shared: reading `xs` while it is live passes).
+
+## Fix
+
+Two sites in `src/evaluator/utils.yo` read a holder's binding entries and not its flow set. The fix completes the
+existing mechanism at each one; neither needed a new design.
+
+- **A borrow of a holder** (`local_borrow_register`): a borrow already keeps its parents (the binding entries of the
+  place it borrows, transitively) live as long as itself, decision 38 A's transitive freeze. Its flow-set twin
+  `_lb_extend_holder_joins` now extends the join entries the same way: those of the borrowed holder, of each parent,
+  and of each holder a parent borrows (so `e := &c` over `c := &d` reaches `d`'s). Only entries still holding at the
+  borrow are extended: an entry a later whole-holder assignment ended (`_lb_join_root_end`) is not. The entries keep
+  their own mode and their own holder, so the error names `d` (`d` borrows `xs(usize(0))`), as it does for a loan from
+  `d`'s binding.
+- **A join grounded through a holder** (`_origin_ground_root`, reached from `bind_join_roots_for`, `lend_through`'s
+  write-back and the capture stores): a root's entries are now its binding's plus its live join entries at the join
+  (`_holder_live_join_roots_into`). `bind_join_roots_for` grounds before it KILLs, so a root at the holder itself reads
+  what the holder held before the assignment.
+
+Re-grounding the borrow (copying `d`'s joined places into `c`'s own record) was the alternative for the first site.
+It would freeze those places in `c`'s mode, so `c := &mut d` would lock a shared loan of `d` exclusively. It would
+also break the symmetry with the binding-entry case, which extends and does not copy.
