@@ -1,6 +1,6 @@
 # A self-recursive generic function crashes the checker with unbounded specialization
 
-**Severity:** S1. A generic function that calls itself at the same instantiation —
+**Severity:** S1. **Status:** fixed 2026-12-01 (see Resolution). A generic function that calls itself at the same instantiation —
 `deep :: (fn(generic(T : Type), n : usize, v : T) -> T)(cond((n == usize(0)) => v, true => deep(n - usize(1), v)))`
 called once from `main` — kills `yo check` with SIGSEGV (rc 139), a compiler crash on a valid four-line program.
 `YO_MAIN_STACK_MB=4096` does not help: the recursion is unbounded. Pre-existing: v0.2.76 crashes the same way.
@@ -74,3 +74,26 @@ instead of minting a new one, on every call route, as `try_to_call_function_with
 With the fix: both programs as cases in `tests/generic_instantiation_compat.test.yo` (or a new
 `tests/generic_recursion.test.yo`), each `deep` checked, compiled and run to `OUT: 5`, with a second instantiation (`T := String`) beside the
 first so a cached id is not shared across instantiations.
+
+## Resolution (2026-12-01)
+
+Fixed in the mint, so every call route is covered, not only the Gap-6 arm. `create_specialized_function_inline`
+(`src/evaluator/calls/helper.yo`) computes the specialization's id (the original func id plus the signature of its
+compile-time arguments and runtime parameter types, the same data the cache is keyed on) before it evaluates the
+body. When an entry with that id and the same impl-binding signature is already on
+`currently_specializing_function_stack` (`_specialization_in_progress`), the call is recursion at the same
+instantiation: the mint returns `_build_forward_ref_funcval` for the in-progress id, the forward reference that the
+mutual-recursion guard of `try_to_call_function_with_arguments` already uses. Until the body finishes, the final
+signature is not registered, so the forward reference registers a provisional one
+(`_in_progress_specialization_type`: the declared slots over the keyed argument types, the in-progress return);
+without it the Gap-6 arm typed the recursive callee `unit`. The mint overwrites it with the final signature.
+
+Both reproducers check, compile and run to `OUT: 5` under AddressSanitizer. `tests/generic-instantiation-compat.test.yo`,
+"a self-recursive generic function specializes once per instantiation", covers the `cond`-arm form, the early-return
+form and the storing form, each at `T := i32`/`i64` and at `T := String` (the test fails to build on the pre-fix
+compiler).
+
+Recursion at a GROWING instantiation (`deep(n - 1, Option(T).Some(v))`) has no finite monomorphization and still
+recurses without a diagnostic; how it is stopped is a design decision:
+`issues/questions/2026-12-01-how-the-checker-stops-a-polymorphically-recursive-generic-function.md`.
+
