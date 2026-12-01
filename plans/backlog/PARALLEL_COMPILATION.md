@@ -113,7 +113,7 @@ is a project of its own.
    - `AstExpr`, `TypeValue`, `EvalValue` and the environments are all
      reference-counted with plain increments.
    - RC traffic is already 34 s of the 2026-10-14 `sample` profile
-     (`plans/VALUES_BY_DEFAULT.md` §6 "Evaluator performance").
+     (`plans/archive/VALUES_BY_DEFAULT.md` §6 "Evaluator performance").
    - Making it atomic would slow the single-threaded case, which is every
      `check` and every agent loop.
    - Sharing a tree across threads needs a frozen form that skips counting
@@ -183,7 +183,7 @@ These are not parallelism, but every later stage divides the time they leave.
    - Fix it in the evaluator, with an allocation-count ratchet entry for the
      synthetic module.
 3. **The evaluator-performance steps already planned after VBD**
-   (`plans/VALUES_BY_DEFAULT.md` §6 "Evaluator performance", steps 1–2).
+   (`plans/archive/VALUES_BY_DEFAULT.md` §6 "Evaluator performance", steps 1–2).
 
 ### P2: compile the self-build's C in parallel (exists; one decision)
 

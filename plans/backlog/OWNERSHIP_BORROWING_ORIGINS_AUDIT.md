@@ -221,7 +221,7 @@ sentence), `BORROW_CHECKER_COMPLETENESS.md` §2, §3 (R-DEREF, R-LEND/R-TEMP, R-
 reads "a by-value parameter borrows, a `sink` parameter moves" and no longer describes the old copy rule, so it is
 closed too. §5 is applied; what keeps this file open is §3's open column and §6's rows (the gates lane).
 
-**`plans/VALUES_BY_DEFAULT.md`**
+**`plans/reference/VALUES_AND_OWNERSHIP.md`**
 
 1. Decision 28, "Extended 2026-11-07 (VERDICTS-31 P9; v0.2.77)". Append: "**Corrected 2026-11-11 (audit D1):** the
    loan has ended at the activation only if the later argument's VALUE does not carry the loan's origin. `r := &xs;

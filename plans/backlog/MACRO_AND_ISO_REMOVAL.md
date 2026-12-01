@@ -12,7 +12,7 @@ campaign for two maintainer decisions of 2026-10-20, both approved:
 1. **Delete the macro layer.** Reverses `plans/reference/MACRO_POLICY.md`
    (2026-08-21, "keep, gate, shrink the expansion tax").
 2. **Delete the builtin `Iso(T)` and `^v`.** Supersedes the `Iso` carve-outs in
-   `plans/VALUES_BY_DEFAULT.md` §3.6/§3.8 (:631, :695) and the "Iso stays —
+   `plans/archive/VALUES_BY_DEFAULT.md` §3.6/§3.8 (:631, :695) and the "Iso stays —
    role unchanged" line of the `FUTURE_ORIGINS.md` sketch (added 2026-05-19), which #1483
    deleted (`plans/backlog/REFERENCES_AND_ORIGINS.md`, its successor, does not
    mention `Iso`).
@@ -118,7 +118,7 @@ substitutes.
 
 **Why `Iso` goes — it conflicts with VALUES_BY_DEFAULT:**
 
-- **VBD decision 8 says "there is no isolation walk"** (`plans/VALUES_BY_DEFAULT.md:1608`:
+- **VBD decision 8 says "there is no isolation walk"** (`plans/archive/VALUES_BY_DEFAULT.md:1608`:
   "`Send` is a move; `Sync` is sharing (§3.8). There is no isolation walk").
   §0.1 rejected copy-on-write partly because it "needed a transfer-isolation
   walk at every thread boundary" (:219). The §3.6/§3.8 `Iso` carve-outs are
@@ -179,7 +179,7 @@ moved to another thread. The substitutes in that window are an `Arc` of
 `Send` data, a value rebuilt on the receiving side, or serialization; the
 docs say so where `Iso` was the documented stopgap. The replacement probe
 cannot pass before B8, so it moves to B8's gate (A6, and
-`plans/VALUES_BY_DEFAULT.md` §6 B8).
+`plans/archive/VALUES_BY_DEFAULT.md` §6 B8).
 
 Nothing in `src/` or `std/` outside the feature's own surface uses `Iso`
 (the `Isolation` trait has no callers outside the prelude besides the
@@ -390,7 +390,7 @@ before the PR is opened.
   - The replacement probe (a `String` and an `ArrayList(String)` moved
     into a spawned thread and back by value) is NOT part of Part A. It
     fails before V2b's B8, and Part A lands first (2026-10-21), so B8 adds
-    it as a test and it gates B8 (`plans/VALUES_BY_DEFAULT.md` §6 B8,
+    it as a test and it gates B8 (`plans/archive/VALUES_BY_DEFAULT.md` §6 B8,
     Tier 1).
 - **A7 — docs, plans, instructions.** The sweep is a grep gate over
   `docs/`, `plans/`, `.github/`, `README.md`, `AGENTS.md`, `std/`, `src/` and
@@ -401,7 +401,7 @@ before the PR is opened.
     Iso sections of THREAD_SAFETY, ARC, MEMORY_SAFETY, DESIGN ("Isolated
     Types"), PARALLELISM, EXPLICIT_ALLOCATORS, COMPILE_TIME_RC_WITH_OWNERSHIP_ANALYSIS,
     TYPE_REFLECTION and GRAMMAR, in both languages.
-  - `plans/VALUES_BY_DEFAULT.md`: :56, :631-637, :892, :4457, :4629,
+  - `plans/archive/VALUES_BY_DEFAULT.md`: :56, :631-637, :892, :4457, :4629,
     :4994-5002 (line numbers on the tree after this plan's own VBD edit) and the later Iso mentions the grep finds; replace the :695
     line "`Iso(T)` / `^v` remain the explicit 'fail if shared' transfer" with
     the Rust-rule statement and a `Rc.try_unwrap` pointer.
@@ -660,7 +660,7 @@ Part C deletes the macros.
     `Array(i32, 3)(1, 2, 3)` (as in `tests/algebraic_effects.test.yo:993`),
     so a site reads `ArrayList(i32).from(Array(i32, 3)(1, 2, 3))`.
   - **`from_array` is DELETED** (decided 2026-10-20, maintainer-delegated;
-    `plans/handover/VBD_RELEASE_SCHEDULE.md` §5 decision 8). The
+    `plans/archive/VBD_RELEASE_SCHEDULE.md` §5 decision 8). The
     existing `ArrayList.from_array(arr : &Array(T, N))`
     (`std/collections/array_list.yo:229`) borrows the array and copies
     each element out of it. That is the implicit copy VBD removes, and it
@@ -948,7 +948,7 @@ touches every `for` in 48 files under `tests/`, 25 of them `*.test.yo`). Bootstr
     duplicate a user subexpression. Better, fix it as its own doc proposes
     (key the exemption on the call NODE, not its token) with its reproducer
     as a test, and move it to `issues/fixed/`. Update
-    `plans/VALUES_BY_DEFAULT.md:43-45`, which lists it as decision 37's open
+    `plans/archive/VALUES_BY_DEFAULT.md:43-45`, which lists it as decision 37's open
     S2.
   - `git mv plans/reference/MACRO_POLICY.md plans/archive/` with a
     supersession banner naming this doc; update `plans/README.md` and every
@@ -972,7 +972,7 @@ grep gates; fmt and `check-issue-refs.sh`.
 
 ## Schedule
 
-Inside the VBD campaign (`plans/VALUES_BY_DEFAULT.md` §6), with no release
+Inside the VBD campaign (`plans/archive/VALUES_BY_DEFAULT.md` §6), with no release
 of its own:
 
 - **Part A** lands in v0.2.68, pulled forward on 2026-10-21 (§0.2): before

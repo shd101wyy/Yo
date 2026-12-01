@@ -473,7 +473,7 @@ _reject_dyn_uncallable_method_call :: (
             // `Clone`'s `clone` returns the erased `Self`, yet a `Dyn` that
             // lists `Clone` reaches it through the vtable prefix's clone slot,
             // which returns a `Dyn` of the receiver's type
-            // (plans/VALUES_BY_DEFAULT.md decision 7).
+            // (plans/reference/VALUES_AND_OWNERSHIP.md decision 7).
             Rc(.TraitT({ name : tname, body : fls_body })) => {
               fls := fls_body.field_labels();
               fts := fls_body.field_types();
@@ -534,7 +534,7 @@ _labels_contain :: (fn(labels : &ArrayList(String), name : &String) -> bool)({
   });
   false
 });
-/// E0915 (plans/VALUES_BY_DEFAULT.md decision 45): the destructor runs when
+/// E0915 (plans/reference/VALUES_AND_OWNERSHIP.md decision 45): the destructor runs when
 /// the value's owner drops it, or when the last `Rc`/`Arc` reference goes
 /// away, so a call by hand — `x.drop()`, `T.drop(&x)`, `(T <: Drop).drop(&x)`
 /// — would run it a second time. Rust
@@ -965,7 +965,7 @@ _synth_name_atom :: (fn(name : &(str, static), at : &Token) -> AstExpr)(
   )
 );
 /// `Option(Allocator)`, the type of a cell primitive's allocator argument
-/// (`__yo_cell(V)(v, alloc)`, plans/VALUES_BY_DEFAULT.md §3.5): the prelude's
+/// (`__yo_cell(V)(v, alloc)`, plans/archive/VALUES_BY_DEFAULT.md §3.5): the prelude's
 /// own instantiation, evaluated in `env` from names synthesized at `at`. Both
 /// names are prelude exports, which no module can shadow.
 _cell_allocator_type :: (fn(at : &Token, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> TypeValue)({
@@ -1894,7 +1894,7 @@ derive(_SaiOutcome, Clone);
 _SaiBinding :: struct(ty : TypeValue, arg : usize);
 derive(_SaiBinding, Clone);
 /// A method called through an UNAPPLIED generic type constructor,
-/// `G.m(a1, …, an)` (plans/VALUES_BY_DEFAULT.md decision 32, widened by
+/// `G.m(a1, …, an)` (plans/reference/VALUES_AND_OWNERSHIP.md decision 32, widened by
 /// plans/archive/STATIC_ARGUMENT_INFERENCE.md §2), is `G(A1, …, Ak).m(a1, …,
 /// an)`, and the `Ai` come from the method's declaration:
 ///
@@ -4315,7 +4315,7 @@ _note_io_builtin_call :: (fn(expr : &AstExpr, ret_ty : &TypeValue, args : &Array
 /// copied by that, so it is an error at the site. A counted handle is one
 /// since decision 17 (V2c): a bundle holds no owned value, and shared state
 /// reaches a task through its capture list (`{ st : Rc.clone(st) }`) or a
-/// handler as an argument of the effect call (plans/VALUES_BY_DEFAULT.md,
+/// handler as an argument of the effect call (plans/reference/VALUES_AND_OWNERSHIP.md,
 /// "A6, the bundle").
 _check_bundle_fields_copy :: (fn(expr : &AstExpr, args : &ArrayList(AstExpr), ctx : &EvalContext, exn : Exception) -> unit)({
   if(!(is_io_await_call(expr) || is_io_spawn_call(expr)), {
@@ -10195,7 +10195,7 @@ AccessorCallInfo :: struct(
   (element_lacks_clone : bool) ?= false
 );
 /// `call` is a method call `r.m(args)` whose receiver type has an `m_cloned`
-/// sibling in the impl registry (B6-b; plans/VALUES_BY_DEFAULT.md decision
+/// sibling in the impl registry (B6-b; plans/archive/VALUES_BY_DEFAULT.md decision
 /// 20): the sibling's name, whether the receiver also reads an element in
 /// place (`index` registered) and writes one through `with` — every name
 /// comes from the registry (through the SAME resolver method resolution
@@ -10514,7 +10514,7 @@ _replace_some_ids :: (fn(tys : &ArrayList(TypeValue), ids : &ArrayList(String), 
 /// `println(p)` for a `P` without `Display` pointed at std/fmt's where
 /// clause, and `i32.MAX + 1` at the prelude's builtin
 /// (issues/fixed/type-error-diagnostics-point-into-std-and-use-inconsistent-codes.md).
-/// N2b's value wall (decision 43 step 3; plans/handover/D43_STEP3_N2_DESIGN.md
+/// N2b's value wall (decision 43 step 3; plans/archive/D43_STEP3_N2_DESIGN.md
 /// §3): a call whose result's type carries an origin BEYOND an inline
 /// composite — inside a container or a cell — builds a value the remaining
 /// pieces (N2c containers, N2d cells) open. An inline composite result
@@ -11797,7 +11797,7 @@ _local_borrow_note_call_site :: (fn(call : &AstExpr, call_tok : &Token, ctx : &E
   });
   local_borrow_note_runtime_call(is_await, call_tok, &callee_text, ctx, exn);
 });
-/// Decision 37 (plans/VALUES_BY_DEFAULT.md): an `FnOnce(...)` call takes its
+/// Decision 37 (plans/reference/VALUES_AND_OWNERSHIP.md): an `FnOnce(...)` call takes its
 /// closure as `self`, so the call CONSUMES the callee, as `h.join()` consumes
 /// `h` (`consume_called_fnonce_closure`); a temporary callee is marked
 /// consumed. It runs in a checking phase too: the callee
@@ -11995,7 +11995,7 @@ _callee_slot_is_fnmut :: (fn(callee_info : &ExprInfo, env : &Environment) -> boo
   );
   type_is_typed_fnmut_closure(&callee_info.ty())
 });
-/// Decision 37 (plans/VALUES_BY_DEFAULT.md, decision 43 N1f): an `FnMut(...)`
+/// Decision 37 (plans/reference/VALUES_AND_OWNERSHIP.md, decision 43 N1f): an `FnMut(...)`
 /// call takes its closure as `self : &mut Self`, so the callee is a `&mut self`
 /// receiver and decision 47 and the E0908 rule decide it (VERDICTS-15 Q2):
 /// through a `&T` parameter or a `&` local borrow it is E0908; an unmarked
@@ -13145,7 +13145,7 @@ Fix: wrap the call:
             _reject_private_construction(struct_id.clone(), struct_name.clone(), &struct_field_labels.*.*.items, &tok, exn);
             // A cell primitive's constructor takes the allocator after the
             // payload: `__yo_cell(V)(v, alloc)` with `alloc : Option(Allocator)`
-            // (plans/VALUES_BY_DEFAULT.md §3.5). `.None` places the cell in
+            // (plans/archive/VALUES_BY_DEFAULT.md §3.5). `.None` places the cell in
             // the current scope if a live `alloc : .Some(a)` swap made one
             // current, else the global allocator; `.Some(a)` places it in `a`
             // with no scope switch. The argument is a constructor parameter,
@@ -14444,7 +14444,7 @@ Fix: wrap the call:
               )
             );
             // A closure literal passed to a borrowing parameter cannot
-            // outlive the call (plans/VALUES_BY_DEFAULT.md decision 22).
+            // outlive the call (plans/reference/VALUES_AND_OWNERSHIP.md decision 22).
             if(!match(fv_param_is_owning.get(ai), .Some(o) => o, .None => false) && !match(fv_param_is_ref.get(ai), .Some(r) => r, .None => false), {
               note_borrowing_argument(&arg_expr_eff);
             });
@@ -16166,7 +16166,7 @@ Fix: wrap the call:
         );
       });
       // A method that IS an io builtin (`impl(Io, await : __yo_io_await,
-      // ...)`, plans/backlog/IO_INTERFACE_AND_STD_RUNTIME.md §2) is not
+      // ...)`, plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md §2) is not
       // dispatched as a method: the property access typed the callee as the
       // builtin itself (`_io_builtin_method_type`), with no receiver, and the
       // call takes the valueless-callee path below. The receiver only names

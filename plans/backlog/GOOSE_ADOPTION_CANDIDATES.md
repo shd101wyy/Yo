@@ -8,7 +8,7 @@ Oortmerssen's memory-safe systems language with no heap allocator
 (<https://github.com/aardappel/goose>; README, tutorial and benchmark
 read 2026-10-25, sources in §6). Audited against the campaign state —
 decisions 17, 42, 43, 47 and 48 and the V2c/V5 phases of
-[`../VALUES_BY_DEFAULT.md`](../VALUES_BY_DEFAULT.md) — and the tree at
+[`../VALUES_BY_DEFAULT.md`](../reference/VALUES_AND_OWNERSHIP.md) — and the tree at
 `ce80cbd39`: every "Yo today" claim below was checked by read and grep
 on that tree; goose claims carry primary sources (§6). Written after the
 maintainer's 2026-10-25 note that the cycle collector (decision 48) and
@@ -341,7 +341,7 @@ Goose (all read 2026-10-25):
 
 Yo:
 
-- [`../VALUES_BY_DEFAULT.md`](../VALUES_BY_DEFAULT.md) — decision 17
+- [`../VALUES_BY_DEFAULT.md`](../reference/VALUES_AND_OWNERSHIP.md) — decision 17
   (`:8525`), 42, 43, 47, 48 (`:4606`, `:4621`); V2c, V5; the RC
   runtime's scope (`:1784`); the dup/drop optimizer (`:1756`)
 - [`REFERENCES_AND_ORIGINS.md`](REFERENCES_AND_ORIGINS.md) — O1–O10, §3,
