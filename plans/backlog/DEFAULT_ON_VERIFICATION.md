@@ -292,7 +292,7 @@ In order. S0, S2 and SD need nothing else and start at v0.2.80. S1 follows S0 (D
 | **SD** | Solver distribution (D9): a static build of the pinned Z3 for each release target, published with the release, and an install that keeps only that binary; the installer and `yo version install` fetch it with the compiler, and `yo build` fetches it on first need; a missing solver and one that cannot execute are probed once and reported in one line for the build; `--require-solver` / `YO_REQUIRE_SOLVER=1` for CI; solver presence in the artifact's input stamp (§5 items 8 and 9) | M | nothing |
 | **S2** | **Done.** A proved result is capped by what it rests on: the satisfiability probe per `assumed()` contract (`contradictory`, a failure in every mode), the feasibility probe after a call to an `assumed()` callee (`infeasible`: the proofs on that path are voided, a failure in `verify`, the assert kept in `verify+`), and `ok` naming the assumed contracts it used (`assumes`, transitively through the run's verified callees). Cost and design: §3.1. Not in it: the entry-premise and conclusion probes of [`SELF_VERIFICATION.md`](SELF_VERIFICATION.md)'s vacuity gate | about a week | nothing |
 | **S3** | std bodies the verifier walks instead of `assumed()` | weeks; it is the shared bottleneck of [`POST_VBD_PLAN.md`](POST_VBD_PLAN.md) phase 4, item 1 | the raw-buffer model ([`THEOREM_PROVING_DIRECTION.md`](THEOREM_PROVING_DIRECTION.md) R1) |
-| **S4** | Incremental verification: an edit re-proves only the functions it changed, and a default-on `yo check` does not hold every function's state at once. Its three parts by §2.2: a solver pool, a per-function cache key, and a small budget for automatic obligations (§5 items 5 to 7) | L (SELF_VERIFICATION lever L8) | nothing |
+| **S4** | Incremental verification: an edit re-proves only the functions it changed, and a default-on `yo check` does not hold every function's state at once. Its three parts by §2.2: a solver pool, a per-function cache key, and a small budget for automatic obligations (§5 items 5 to 7), on position-independent cache keys (item 12). **S4-1, the keys, is built**; the rest is in §3.2 | L (SELF_VERIFICATION lever L8) | nothing |
 | **S5** | Subset growth until the coverage gate holds: strings, early return as an exit path ([`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) E-1v; it replaces "exceptions as exit paths", lever L2, withdrawn), trees as datatypes, collections through contracts | L (SELF_VERIFICATION levers L1, L3, L4) | S3 for L4 |
 | **S6a** | **Report by default** (D7). One PR, seed-gated where it adds or renames a pragma | M, plus the tree sweep below | S0, S4, SD; gates G3, G5, G6 |
 | **S6b** | **Erase by default** (D7). One PR, seed-gated where it removes a pragma name | S | S6a; gates G1, G2 |
@@ -563,13 +563,15 @@ roadmap that says Yo code is verified by default.
    the 4 ms per obligation of §2.2. *Judgment:* S4 stores, per function, a
    hash of its body and of the contracts of everything it calls, with its
    verdicts; an unchanged function is neither walked nor hashed per
-   obligation. G3 should be stated against this.
+   obligation. G3 should be stated against this. **Design for review:
+   §3.2, S4-3.**
 7. **Two budgets.** An automatic obligation that the solver gives up on costs
    nothing but a kept guard, so it does not deserve the budget of a written
    contract. *Judgment:* the default mode gives automatic obligations a small
    `rlimit` (the 200,000 of §2.2 is about one second) and keeps 5,000,000 for
    written `requires`, `ensures` and `invariant` clauses and for the strict
-   pragma. Both are deterministic, so G5 holds.
+   pragma. Both are deterministic, so G5 holds. **Design for review: §3.2,
+   S4-4.**
 8. **Decided in principle 2026-11-15: D9, step SD; the details below are SD's to
    confirm.** What a missing solver means under the default. *Judgment:*
    - never an error in the default mode, and never silent: the build keeps
@@ -615,7 +617,8 @@ roadmap that says Yo code is verified by default.
     every function below it, and an absolute entry path puts the machine's
     path in the key. *Judgment:* fix it in S4, before the per-function key of
     item 6 is built on the same text
-    (`issues/fixed/2026-11-15-one-inserted-line-invalidates-the-verify-cache-for-every-function-below-it.md`).
+    (`issues/fixed/2026-11-15-one-inserted-line-invalidates-the-verify-cache-for-every-function-below-it.md`). **Done (S4-1,
+    §3.2).**
 13. **Sharing verdicts.** A verdict is deterministic and its key is the query,
     the solver's version and the budget, so once item 12 holds a cache
     directory is valid on any machine. *Judgment:* CI persists
