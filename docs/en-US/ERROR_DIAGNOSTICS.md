@@ -128,6 +128,33 @@ and a second run renames nothing. Strings the compiler cannot see as a module
 path (a path in a comment, a shell script or a test's string literal) are
 not rewritten.
 
+`yo fix <path>... --errors-as-values [--callers <path>]...` rewrites
+handler-style functions as `Result`-returning ones. A definition in the paths
+is converted when it takes one `exn : Exception` parameter or returns
+`Impl(Future(T, IoExn))` from an `io.async` body (or from a call of another
+converted function): the parameter goes, or the row becomes `Io` and the
+body's `e.io` is `e`; the result becomes `Result(T, AnyError)` and each tail
+value and `return(v)` becomes `.Ok(v)`; `exn.throw(x)` becomes
+`return(.Err(x))`; a call that passes the handler on becomes `try(f(a))`, and
+`io.await(g(a, io), e)` becomes `try(io.await(g(a, io), io))`. A definition
+whose handler is never used keeps its result type and only loses the
+parameter. A local handler whose body ends in `unwind(v)` becomes a `match`
+at each call, `match(f(a), .Ok(x) => x, .Err(p) => return(v))`, and its
+binding goes once every use is rewritten. A call from code that is not
+converted (in the paths or under `--callers`) throws the `Err` through the
+handler it passed: `match(f(a), .Ok(x) => x, .Err(err) => exn.throw(err))`.
+A converted body that still hands its handler to an unconverted callee, or
+uses it in a nested closure, starts with
+`exn := Exception(throw : (err -> unwind(.Err(err))));` (an `io.async` body
+names it `e_exn`). Calls are resolved by the evaluator, so every file must
+check first, and a method call is matched by the method the evaluator chose,
+not by its name. A definition with a contract clause, more than one
+`Exception` parameter, or both a parameter and an `IoExn` row is listed and
+left as it is; a site the rules do not cover (a call inside a template
+string, a spawned converted future, an argument count that does not match) is
+reported with its line, and the run then exits non-zero. Rewritten files are
+formatted; `--dry-run` prints the summary and writes nothing.
+
 A module-level or `thread_local` runtime binding is immutable (Rust's
 `static`) unless its name is wrapped in `mut(...)` (`static mut`). Writing an immutable global is E0917: reassigning it, writing a field or
 element of a value it holds, lending a place of that value as `&mut`, or
