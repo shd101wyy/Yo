@@ -13,7 +13,7 @@
 { get_func_type, is_effect_record_member, is_closure_fn, is_io_async_sm_closure, is_fn_unemittable, fn_has_specializations, get_closure_capture_info } :: import("../../function-value.yo");
 { resolve_some_type_to_concrete } :: import("../exprs/closures.yo");
 { is_target_windows } :: import("../../target.yo");
-{ CodeGenContext, get_type_string, pointer_c_type_string, get_storage_type_string, sanitize_for_c_identifier, get_runtime_struct_fields, RuntimeStructField, is_function_value_with_only_builtin_yo_inline_function_call, find_returned_async_block, type_key, erased_future_result_type_string } :: import("../utils/index.yo");
+{ CodeGenContext, get_type_string, pointer_c_type_string, get_storage_type_string, sanitize_for_c_identifier, get_runtime_struct_fields, RuntimeStructField, is_function_value_with_only_builtin_yo_inline_function_call, find_returned_async_block, type_key, erased_future_result_type_string, future_start_code_of_c_type } :: import("../utils/index.yo");
 { replace } :: import("std/mem");
 /// Generate a C function prototype string `<ret> <cName>(<params>)`.
 ///
@@ -546,8 +546,14 @@ _async_override_return_type :: (
       match(
         block_sn,
         .Some(sn) => {
-          mut(r) := sn.clone();
-          r.push_str("*");
+          // An `io.async` future returns its value (AFA-2), registered as the
+          // block's future type's C type; any other block returns its cell.
+          block_value := match(
+            find_returned_async_block(Option(AstExpr).Some(Rc.clone(b.*))),
+            .Some(vblock) => match(context.get_expr_info(&vblock), .Some(vei) => match(context.get_type_c_name(type_key(&vei.ty())), .Some(vcn) => if(context.future_values.contains_key(vcn.clone()), Option(String).Some(vcn), Option(String).None), .None => Option(String).None), .None => Option(String).None),
+            .None => Option(String).None
+          );
+          r := match(block_value, .Some(bv) => bv, .None => `${sn.clone()}*`);
           // Also register the fn-RETURN future type's key → this SM struct, so a
           // CALLER's `get_type_string(call_result_type)` resolves to the concrete
           // struct instead of `void*` (SomeT has no resolved-concrete field;
@@ -755,7 +761,11 @@ fn_value_c_name :: (fn(func_id : &String, context : &mut CodeGenContext) -> Opti
               );
               i = (i + usize(1));
             });
-            context.emitter.emit_declaration_string_line(`static inline ${proto} { return (${er})${c_name}(${args}); }`);
+            // A function returning an `io.async` future's value: the thunk
+            // starts it, and the slot holds the cell (AFA-2).
+            call := `${c_name}(${args})`;
+            started := match(emitted_return_type_string(func_id, context), .Some(ert) => future_start_code_of_c_type(&ert, &call, context), .None => call.clone());
+            context.emitter.emit_declaration_string_line(`static inline ${proto} { return (${er})${started}; }`);
           });
           Option(String).Some(thunk)
         })

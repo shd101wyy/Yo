@@ -17,7 +17,7 @@
 { record_declared_temp_var, FunctionGenerationContext, shadow_binding_c_name } :: import("../functions/context.yo");
 { sm_local_field_name, is_await_consumed_temp } :: import("../async/state-machine-naming.yo");
 { is_any_temp_variable_name } :: import("../../utils.yo");
-{ declare_c_var_name, get_type_string, pointer_c_type_string, get_storage_type_string, get_variable_type_string, get_variable_name_for_codegen, sanitize_for_c_identifier, c_field_name, c_variant_member_name, is_function_value_with_only_builtin_yo_inline_function_call, type_key, get_runtime_struct_fields, RuntimeStructField, can_optimize_as_nullable_pointer, can_optimize_as_simple_enum, get_enum_variant_c_name, ImplClosureCallInfo, scope_stack_contains, _checked_fixed_array_subscript, get_variable_name_for_codegen_at, erased_future_result_type_string, fresh_local_name, unsized_place_fat_code, box_payload_place_code } :: import("../utils/index.yo");
+{ declare_c_var_name, get_type_string, pointer_c_type_string, get_storage_type_string, get_variable_type_string, get_variable_name_for_codegen, sanitize_for_c_identifier, c_field_name, c_variant_member_name, is_function_value_with_only_builtin_yo_inline_function_call, type_key, get_runtime_struct_fields, RuntimeStructField, can_optimize_as_nullable_pointer, can_optimize_as_simple_enum, get_enum_variant_c_name, ImplClosureCallInfo, scope_stack_contains, _checked_fixed_array_subscript, get_variable_name_for_codegen_at, erased_future_result_type_string, fresh_local_name, unsized_place_fat_code, box_payload_place_code, future_start_code } :: import("../utils/index.yo");
 { resolve_some_type_to_concrete } :: import("./closures.yo");
 { extract_fn_trait_from_type, type_implements_future } :: import("../../evaluator/trait-checking.yo");
 { CapturedVariable } :: import("../../evaluator/async/await-analysis-types.yo");
@@ -1266,13 +1266,18 @@ _apply_ref_amp :: (fn(args : &ArrayList(String), param_is_ref : &ArrayList(bool)
 /// upcast. Any other field's code is returned unchanged
 /// (issues/fixed/impl-future-struct-field-emits-incompatible-pointer.md,
 /// option 2).
-_future_field_upcast :: (fn(field_ty : &Option(TypeValue), code : String, context : &mut FunctionGenerationContext) -> String)(
+/// An `io.async` future's value (`arg`'s type) is started first: the field
+/// holds a cell (AFA-2).
+_future_field_upcast :: (fn(field_ty : &Option(TypeValue), arg : &AstExpr, code : String, context : &mut FunctionGenerationContext) -> String)(
   match(
     field_ty,
     .Some(ft) => if(type_implements_future(&ft.*), {
       fct := get_type_string(&ft.*, &mut context.base);
       cond(
-        (fct.ends_with("*") && (code.len() > usize(0))) => `((${fct})(${code}))`,
+        (fct.ends_with("*") && (code.len() > usize(0))) => {
+          started := match(context.base.get_expr_info(arg), .Some(aei) => future_start_code(&aei.ty(), &code, &mut context.base), .None => code.clone());
+          `((${fct})(${started}))`
+        },
         true => code
       )
     }, code),
@@ -2677,6 +2682,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
               .Some(ca) => {
                 cc := _future_field_upcast(
                   match(ctor_fields.get_cloned(ci), .Some(f) => Option(TypeValue).Some(Rc.clone(f.ty)), .None => Option(TypeValue).None),
+                  &ca,
                   // A cell's payload is held in its own temp before the
                   // allocator argument runs (below).
                   sequence_operand(&ca, _call_generate_expr(&ca, indent.clone(), context), &ctor_args, ci, is_cell, indent, context),
@@ -2864,6 +2870,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
                     .Some(a) => {
                       vs_fv := _future_field_upcast(
                         match(rt_fields.get_cloned(rfi), .Some(f) => Option(TypeValue).Some(Rc.clone(f.ty)), .None => Option(TypeValue).None),
+                        &a,
                         // A lend's address is taken BEFORE sequencing and
                         // passed as a pointer operand: a hoisted temporary
                         // would be a copy of the place, and the field would
