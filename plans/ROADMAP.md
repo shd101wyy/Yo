@@ -58,7 +58,7 @@ Six lanes, at most four at once
   replace `ghost_fn` ([`SPEC_AND_PROOF`](backlog/SPEC_AND_PROOF.md), ~v0.2.83)
   and verification on by default
   ([`DEFAULT_ON_VERIFICATION`](backlog/DEFAULT_ON_VERIFICATION.md) §3.1: the
-  solver shipped and incremental verification, then report by default); verified
+  solver shipped (SD, v0.2.83) and incremental verification, then report by default); verified
   std bodies after the split, then erase by default
   ([`SAFE_MODE`](backlog/SAFE_MODE.md),
   [`THEOREM_PROVING_DIRECTION`](backlog/THEOREM_PROVING_DIRECTION.md),

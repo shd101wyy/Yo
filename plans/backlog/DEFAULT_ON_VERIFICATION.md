@@ -13,12 +13,14 @@ module of its package (D10).
 **Amended 2026-11-27 (order with SPEC_AND_PROOF, maintainer):** soundness first, then
 two tracks in parallel; see §3.1.
 
-**SD built 2026-11-26** (branch `wip/v0281-dov-sd`, v0.2.81): the release builds
-the pin itself for its six targets and publishes it next to the bundles; the
-installers, `yo version install` and `yo build` fetch it; a missing or broken
-solver is one line per run; `--require-solver`; the solver is in the build stamp.
-G6 is wired into the release and has no evidence until the first release that
-carries it (§3, the SD row; §4, G6; §5 items 8 and 9).
+**SD built 2026-11-26, rebased and CI-built 2026-12-01** (branch `v0283/sd`, for
+v0.2.83): the release builds the pin itself for its six targets and publishes it
+next to the bundles; the installers, `yo version install` and `yo build` fetch it;
+a missing or broken solver is one line per run; `--require-solver`; the solver is
+in the build stamp. All six static builds are green in CI (`solver.yml`, run
+46578727733). G6 is wired into the release and holds once the first release that
+carries it has six green `solver-smoke` legs (§3, the SD row; §4, G6; §5 items 8
+and 9).
 
 Filed the same day as a design question and promoted to a plan when the verdict was
 given. (The file is not called `VERIFICATION_BY_DEFAULT`: that abbreviates to "VBD",
@@ -296,7 +298,7 @@ In order. S0, S2 and SD need nothing else and start at v0.2.80. S1 follows S0 (D
 | --- | --- | --- | --- |
 | **S0** | **Done** (branch `wip/v0281-dov-s0`). `verify+` verifies what `verify` verifies: `issues/fixed/2026-11-15-under-verify-plus-a-function-with-a-requires-no-ensures-and-a-block-body-is-not-verified.md` (the requires-only splice flattened a block body, so the walked body node had no `ExprInfo`) and `issues/fixed/2026-11-22-a-quantified-contract-clause-compiles-only-under-pragma-verify.md` (no mode splices a clause that cannot run, and none splices into a `ghost_fn`) are fixed. The both-modes sweep is `scripts/verify-both-modes.py`, a step of the formal-verification job's harness leg run with stage 1: every fixture of `tests/spec/fixtures/valid/` runs under `Pragma.Verify` and under `Pragma.VerifyOrAssert` and must prove the same set of functions. All 77 fixtures do; the known-divergence list `tests/spec/verify-both-modes-known.tsv` is empty | S to M | nothing |
 | **S1** | `yo init` scaffolds `pragma(Pragma.VerifyOrAssert);` in the source modules it generates, and the scaffolded `AGENTS.md` says so. `src/init.yo` already scaffolds a verified `spec/` | S: `src/init.yo` plus a cli-case golden | S0 |
-| **SD** | Solver distribution (D9): a static build of the pinned Z3 for each release target, published with the release, and an install that keeps only that binary; the installer and `yo version install` fetch it with the compiler, and `yo build` fetches it on first need; a missing solver and one that cannot execute are probed once and reported in one line for the build; `--require-solver` / `YO_REQUIRE_SOLVER=1` for CI; solver presence in the artifact's input stamp (§5 items 8 and 9). **Built 2026-11-26**: `scripts/build-static-z3.sh`, `.github/workflows/solver.yml` (called by `release.yml`), `scripts/solver-smoke.sh`; what was decided is in §5 items 8 and 9 | M | nothing |
+| **SD** | Solver distribution (D9): a static build of the pinned Z3 for each release target, published with the release, and an install that keeps only that binary; the installer and `yo version install` fetch it with the compiler, and `yo build` fetches it on first need; a missing solver and one that cannot execute are probed once and reported in one line for the build; `--require-solver` / `YO_REQUIRE_SOLVER=1` for CI; solver presence in the artifact's input stamp (§5 items 8 and 9). **Built** (2026-11-26; on develop's tree and green in CI on all six targets 2026-12-01, `solver.yml` run 46578727733): `scripts/build-static-z3.sh`, `.github/workflows/solver.yml` (called by `release.yml`), `scripts/solver-smoke.sh`; what was decided is in §5 items 8 and 9 | M | nothing |
 | **S2** | **Done.** A proved result is capped by what it rests on: the satisfiability probe per `assumed()` contract (`contradictory`, a failure in every mode), the feasibility probe after a call to an `assumed()` callee (`infeasible`: the proofs on that path are voided, a failure in `verify`, the assert kept in `verify+`), and `ok` naming the assumed contracts it used (`assumes`, transitively through the run's verified callees). Cost and design: §3.1. Not in it: the entry-premise and conclusion probes of [`SELF_VERIFICATION.md`](SELF_VERIFICATION.md)'s vacuity gate | about a week | nothing |
 | **S3** | std bodies the verifier walks instead of `assumed()` | weeks; it is the shared bottleneck of [`POST_VBD_PLAN.md`](POST_VBD_PLAN.md) phase 4, item 1 | the raw-buffer model ([`THEOREM_PROVING_DIRECTION.md`](THEOREM_PROVING_DIRECTION.md) R1) |
 | **S4** | Incremental verification: an edit re-proves only the functions it changed, and a default-on `yo check` does not hold every function's state at once. Its three parts by §2.2: a solver pool, a per-function cache key, and a small budget for automatic obligations (§5 items 5 to 7) | L (SELF_VERIFICATION lever L8) | nothing |
@@ -490,8 +492,6 @@ roadmap that says Yo code is verified by default.
      artifact's stamp. It is not a pre-scan of the sources and it does not
      re-run the compiles. A dangling `YO_Z3_PATH` or a solver that cannot run
      is the user's to fix and is not replaced; `--offline` fetches nothing.
-     With S1 scaffolding the pragma, the first `yo build` of a new project
-     without a solver fetches it.
    - *`--require-solver`* is on `check`, `compile` and `build` (forwarded to
      the build's compiles); `YO_REQUIRE_SOLVER=1` is read by every process.
      It fails every mode, `verify+` included, and only when there are proofs to
@@ -517,8 +517,10 @@ roadmap that says Yo code is verified by default.
    (`Z3_BUILD_LIBZ3_SHARED=OFF`, no bindings, no git hash, so `--version`
    prints `Z3 version 5.1.0 - 64 bit` exactly as the official build does).
    Linux builds inside Alpine with `-static`; macOS links libz3 statically
-   and the system's libc++ dynamically (deployment target 11.0); Windows uses
-   MSVC with the static CRT (`/MT`). `.github/workflows/solver.yml` runs it on
+   and the system's libc++ dynamically (deployment target 13.3: Z3 5.1.0
+   formats floating point with `std::format`, whose libc++ `to_chars` is
+   unavailable before 13.3; the yo bundles themselves need macOS 26); Windows
+   uses MSVC with the static CRT (`/MT`). `.github/workflows/solver.yml` runs it on
    the six bundle targets' runners, cached on the pin and the script's hash,
    and `release.yml` attaches each as `yo-v<version>-<triple>-z3.tar.gz`
    (named by the Yo version, so an installer needs no copy of the pin; the
@@ -526,7 +528,21 @@ roadmap that says Yo code is verified by default.
    x86_64 musl, built locally in `alpine:3.20` with 12 cores: 11.5 min, a
    32.5 MB stripped static binary, a 14.3 MB archive; it runs on Alpine 3.20,
    `busybox:musl` and Debian 11 (glibc 2.31), where the official asset does
-   not. The other five targets are first built by the CI workflow.
+   not. In CI (`solver.yml` run 46578727733, 2026-12-01, cold) every leg is
+   green in 13 to 21 minutes, and each passed its own checks (no ELF
+   interpreter and `--version` on `alpine:3.20` and `debian:11`; only system
+   dylibs; the right PE machine and no C runtime DLL; proves `1+1==2`, refutes
+   `1+1==3` with the model):
+
+   | Target | `z3` | archive |
+   | --- | --- | --- |
+   | `x86_64-unknown-linux-musl` | 32.5 MB | 14.3 MB |
+   | `aarch64-unknown-linux-musl` | 30.8 MB | 13.9 MB |
+   | `aarch64-apple-darwin` | 21.8 MB | 9.4 MB |
+   | `x86_64-apple-darwin` | 22.9 MB | 10.4 MB |
+   | `x86_64-pc-windows-msvc` | 17.1 MB | 7.7 MB |
+   | `aarch64-pc-windows-msvc` | 19.9 MB | 7.9 MB |
+
 10. **The verify cache is never collected.** It holds one JSON file per
     obligation in one directory (22,206 files and 90 MB on the measuring
     box), and `yo cache gc` and `yo cache clean` do not know it *(grep:
