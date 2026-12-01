@@ -257,7 +257,7 @@ pack before editing.)
 ### K4 — Delete the shipped skills and `yo skills install` (amended 2026-10-13)
 
 > **LANDED 2026-11-17 (v0.2.79).** Everything below shipped as written, ahead of K2/K3
-> (the ledger, `plans/handover/VBD_V0279_RETIREMENTS_AND_CLAIM.md` §4, decided K4 does
+> (the ledger, `plans/archive/VBD_V0279_RETIREMENTS_AND_CLAIM.md` §4, decided K4 does
 > not wait: none of its files is in the retype's surface). Consequence for K2: the
 > compiler-dev content it was to move out of the shipped skills now lives only in git
 > history. Read it with `git show c121df6cb:.github/skills/<skill>/<file>` (the last tree

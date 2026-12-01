@@ -389,7 +389,9 @@ export(main);
   (kind `x` `X` `b` `o`; anything else is `E0931`) — and `${x:?}`
   (or `${x:>8?}`) writes `Debug`.
   `String` is a value (`mut(s)` to `push_str`, `.clone()` to copy); indices
-  are byte offsets.
+  are byte offsets. `s.as_str()`, `&s.*` and `&s(a .. b)` lend its bytes as
+  a `&str` that borrows `s` (never `&(str, static)`, E0923); the owned copy
+  is `s.substring(a, b)` or `String.from(v)`.
 - `Option(T)` (`.Some(v)` / `.None`) is absence; `Result(T, E)` is a
   recoverable failure with a real error enum (`derive(E, Error(...))`), never
   `Result(_, String)`. I/O reports failure through the `exn : Exception`

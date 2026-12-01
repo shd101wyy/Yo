@@ -133,7 +133,7 @@ export(main);
 - 运行时中的原子任务对象（状态机的计数、状态与续体槽位、就绪队列）；
 - 不再绑定到单个事件循环的 `Io`。
 
-Yo 为每个线程保留一个无锁事件循环，并通过 `Thread(T).spawn` 和 `ThreadPool` 并行执行尚未启动的 `Send` 任务（`PARALLELISM.md`）。基于 `Send` 的迁移式执行器是推迟而非否决（`plans/backlog/IO_INTERFACE_AND_STD_RUNTIME.md` §7）。
+Yo 为每个线程保留一个无锁事件循环，并通过 `Thread(T).spawn` 和 `ThreadPool` 并行执行尚未启动的 `Send` 任务（`PARALLELISM.md`）。基于 `Send` 的迁移式执行器是推迟而非否决（`plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md` §7）。
 
 ## 语言语法
 

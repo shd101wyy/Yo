@@ -10,7 +10,7 @@ first phase is C0 (§7), the root `global_allocator` declaration. It
 builds on three landed or queued pieces and changes none of them:
 `plans/reference/EXPLICIT_ALLOCATORS.md` (the `Allocator` value, the owner
 prefix, the scope), the allocator interface version 2 queued after V2b
-(`plans/VALUES_BY_DEFAULT.md` §6 "After V2b: the allocator interface,
+(`plans/archive/VALUES_BY_DEFAULT.md` §6 "After V2b: the allocator interface,
 version 2"), and `plans/backlog/REFERENCES_AND_ORIGINS.md` (the `Origin`
 kind), which is what makes the real arena typeable. It supersedes the
 "not possible without lifetimes" half of
@@ -663,12 +663,12 @@ adopted on 2026-10-25.
   Do not use `&mut Self`: every thread calls through the one static concurrently, so it would claim an exclusive
   access that does not exist. **This is final, not provisional:** decision 34 lowers `x : &T` to `T x` for a
   small `Copy` `T` permanently, and to `const T*` otherwise, where a write through it is E0908
-  (`plans/VALUES_BY_DEFAULT.md:251`, `:2264-2267`, `:2598`). Neither form is a writable address of the static,
+  (`plans/archive/VALUES_BY_DEFAULT.md:251`, `:2264-2267`, `:2598`). Neither form is a writable address of the static,
   so `&Self` can never be the `GlobalAlloc` receiver. The maintainer confirms the spelling, not a revisit date. Whether the compiler should reject `addr_of` of a `&T` parameter at all was filed as a question and is decided (maintainer, 2026-10-25): it is error E0921, for the parameter and for any place inside it, so the `self : &Self` receiver above no longer compiles (`issues/retired/2026-10-25-should-addr-of-a-borrowed-parameter-be-rejected.md`). The implementation found that today every `&T` parameter of a non-projection function reaches C by value, whatever the size of `T` (`fn_param_is_ptr_borrow`, `src/types/utils.yo`); only a projection's (`-> &T`, decision 24) is a pointer, and that one keeps `addr_of`.
 - **C7. Atomics in a `GlobalAlloc` state: DECIDED (found while writing).** The advisor's draft allows
   `std/sync/atomic`. Its types are `atomic(ref(struct((*) : …)))` (`std/sync/atomic.yo:1295`), heap cells, and
   **they stay cells after V5**: V5 Generation A rewrites every `Atomic*` type onto `__yo_atomic_cell(State)`
-  (`plans/VALUES_BY_DEFAULT.md:731-734`, `:5456-5461`; `plans/handover/VBD_RELEASE_SCHEDULE.md:219`), which is
+  (`plans/archive/VALUES_BY_DEFAULT.md:731-734`, `:5456-5461`; `plans/archive/VBD_RELEASE_SCHEDULE.md:219`), which is
   one allocation with the count header (`:615-635`). So a state holding an `AtomicUsize` is never
   constant-emittable, and making one allocates. The supported state for a `GlobalAlloc` is
   `std/libc/stdatomic.yo`'s inline `atomic_size_t` (and its siblings) with the `__yo_atomic_*` externs; a probe
