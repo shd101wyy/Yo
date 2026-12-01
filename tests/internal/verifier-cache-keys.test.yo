@@ -1,0 +1,196 @@
+//! The verify cache key carries no position, no path and nothing the run
+//! walked before (DEFAULT_ON_VERIFICATION §5 item 12).
+//!
+//! issues/fixed/2026-11-15-one-inserted-line-invalidates-the-verify-cache-for-every-function-below-it.md:
+//! the query text named its variables by the function id `fn@<path>:<row>`,
+//! so one line inserted above a function, or the entry file named by an
+//! absolute path, gave every query below it a new key.
+//! issues/fixed/2026-12-01-a-verify-query-declares-every-generic-sort-and-list-datatype-the-run-walked-before-it.md:
+//! every query declared the run-wide generic sorts and list datatypes, so a
+//! function's keys depended on which functions the same run verified first.
+//!
+//! Solver-free: keys are computed from the walked obligations.
+{ String } :: import("std/string");
+{ Exception } :: import("std/error");
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+{
+  mm_load_file,
+  mm_preload_prelude,
+  mm_resolve_entry_abs,
+  resolve_std_path,
+  _take_load_error
+} :: import("../../src/module-manager.yo");
+{ clear_module_cache } :: import("../../src/evaluator/module-loader.yo");
+{
+  set_verify_mode_override,
+  set_verify_target_paths,
+  take_verify_tasks
+} :: import("../../src/evaluator/builtins/contracts.yo");
+{ default_verify_run_config, verify_cache_key } :: import("../../src/verifier/driver.yo");
+{ VerifyFnInput, verify_function_body } :: import("../../src/verifier/vc.yo");
+{ VcSortNode, VcTermNode, VcTerm, VcOp, new_vc_query, vc_eq } :: import("../../src/verifier/terms.yo");
+{
+  mangle_vc_name,
+  new_smt_renaming,
+  canonicalize_smt_names,
+  restore_smt_names,
+  encode_content
+} :: import("../../src/verifier/encode.yo");
+{ _z3_read_file_sync, _z3_write_file_sync, _z3_unlink_sync, _z3_temp_path } :: import("../../src/verifier/z3.yo");
+
+_SOLVER :: "Z3 version 5.1.0 - 64 bit";
+
+/// The cache key of every obligation the solver would be asked, in walk
+/// order, for each verify task of the module at `path`.
+_module_keys :: (fn(path : &String, io : Io) -> ArrayList(String))({
+  exn := Exception(
+    throw : (
+      err -> {
+        assert(false, `verifier_cache_keys: unexpected throw: ${err.*}`);
+      }
+    )
+  );
+  std_path := resolve_std_path();
+  mut(targets) := ArrayList(String).new();
+  targets.push(path.clone());
+  targets.push(mm_resolve_entry_abs(path.clone(), std_path.clone()));
+  _ := take_verify_tasks();
+  set_verify_mode_override(Option(String).None);
+  set_verify_target_paths(&targets);
+  clear_module_cache();
+  mm_preload_prelude(std_path.clone(), true, io, exn);
+  outcome := mm_load_file(path.clone(), std_path.clone(), true, io, exn);
+  match(
+    _take_load_error(),
+    .Some(rendered) => {
+      assert(outcome.ok, `${path} must evaluate cleanly: ${rendered}`);
+    },
+    .None => {
+      assert(outcome.ok, `${path} must evaluate cleanly`);
+    }
+  );
+  cfg := default_verify_run_config();
+  solver := String.from(_SOLVER);
+  mut(keys) := ArrayList(String).new();
+  tasks := take_verify_tasks();
+  for(&tasks, t => {
+    res := verify_function_body(
+      VerifyFnInput(
+        fn_name : t.fn_id.clone(),
+        func_id : t.func_id.clone(),
+        body : t.body.clone(),
+        param_names : t.param_names.clone(),
+        param_types : t.param_types.clone(),
+        result_type : t.result_type.clone(),
+        requires_exprs : t.requires_exprs.clone(),
+        ensures_exprs : t.ensures_exprs.clone(),
+        decreases_expr : t.decreases_expr.clone(),
+        return_label : t.return_label.clone(),
+        table : t.table.clone(),
+        requires_enforced : t.requires_enforced.clone(),
+        body_abstract : t.body_abstract
+      )
+    );
+    for(&res.obligations, obl => {
+      if(obl.pre.is_none(), {
+        keys.push(verify_cache_key(&obl.query, &cfg, &solver));
+      });
+    });
+  });
+  keys
+});
+
+/// `rel`'s keys, against the keys of a copy of it at an absolute temp path
+/// with two lines inserted at the top, loaded after `between` (a module
+/// whose walk registers run-wide sorts and datatypes).
+_assert_keys_survive_a_move :: (fn(rel : &String, between : &String, io : Io) -> unit)({
+  before := _module_keys(rel, io);
+  assert(before.len() > usize(0), `${rel} asks the solver something`);
+  _ := _module_keys(between, io);
+  source := _z3_read_file_sync(rel).unwrap();
+  moved := _z3_temp_path(String.from("yo"));
+  _ := _z3_write_file_sync(&moved, &`// one inserted line\nS4_PAD :: i32(7);\n${source}`);
+  after := _module_keys(&moved, io);
+  _z3_unlink_sync(&moved);
+  assert(after.len() == before.len(), `${rel}: ${before.len().to_string()} keys before the move, ${after.len().to_string()} after`);
+  (mut(i) : usize) = usize(0);
+  while(i < before.len(), {
+    assert(before(i) == after(i), `${rel}: obligation ${i.to_string()} has a new key after the move`);
+    i = (i + usize(1));
+  });
+});
+
+test("one inserted line, an absolute path and an earlier generic leave every key of a loop module unchanged", {
+  _assert_keys_survive_a_move(
+    &String.from("./tests/spec/fixtures/valid/for-produced.yo"),
+    &String.from("./tests/spec/fixtures/valid/abstract-identity.yo"),
+    io
+  );
+});
+
+test("one inserted line, an absolute path and an earlier list module leave every key of an enum module unchanged", {
+  _assert_keys_survive_a_move(
+    &String.from("./tests/spec/fixtures/valid/match-enum.yo"),
+    &String.from("./tests/spec/fixtures/valid/dml-list-get.yo"),
+    io
+  );
+});
+
+_bv32 :: (fn(name : &String) -> VcTerm)(Rc.new(VcTermNode.Var(name : name.clone(), sort : Rc.new(VcSortNode.BvS(width : usize(32))))));
+
+/// The key of `x == y` under `x > y`, its variables named for function `fid`.
+_shifted_query :: (fn(fid : &String, y_name : &String) -> String)({
+  mut(q) := new_vc_query(String.from("shift"));
+  x := mangle_vc_name(fid, &String.from("x"));
+  y := mangle_vc_name(fid, y_name);
+  q.declare(x.clone(), Rc.new(VcSortNode.BvS(width : usize(32))));
+  if(y != x, {
+    q.declare(y.clone(), Rc.new(VcSortNode.BvS(width : usize(32))));
+  });
+  mut(args) := ArrayList(VcTerm).new();
+  args.push(_bv32(&x));
+  args.push(_bv32(&y));
+  q.assume(Rc.new(VcTermNode.App(VcOp.BvSgt, args)));
+  q.goal = vc_eq(_bv32(&x), _bv32(&y));
+  verify_cache_key(&q, &default_verify_run_config(), &String.from(_SOLVER))
+});
+
+test("a function's row and path are not in its key; its variables' structure is", {
+  a := _shifted_query(&String.from("fn@m.yo:3"), &String.from("y"));
+  b := _shifted_query(&String.from("fn@/abs/elsewhere/m.yo:4"), &String.from("y"));
+  assert(a == b, "the same query for a function moved and loaded by another path has one key");
+  c := _shifted_query(&String.from("fn@m.yo:3"), &String.from("x"));
+  assert(a != c, "a query over one variable is not a query over two");
+});
+
+test("renaming: first-occurrence indices, testers, quoted text, and the way back", {
+  mut(ren) := new_smt_renaming();
+  text := String.from(
+    "(declare-fun __yo_vfn_m_yo_3_x () __yo_dm_C_r1c0)\n(assert (is-__yo_dm_C_r1c0_Red __yo_vfn_m_yo_3_x))\n(assert (= |__yo_q| \"__yo_s\"))\n"
+  );
+  out := canonicalize_smt_names(&text, &mut ren);
+  assert(
+    out == "(declare-fun __yo_c0 () __yo_c1)\n(assert (is-__yo_c2 __yo_c0))\n(assert (= |__yo_q| \"__yo_s\"))\n",
+    `renamed text, got: ${out}`
+  );
+  assert(restore_smt_names(&String.from("__yo_c0 = __yo_c2"), &ren) == "__yo_vfn_m_yo_3_x = __yo_dm_C_r1c0_Red", "names come back");
+  assert(restore_smt_names(&String.from("__yo_c1!val!0"), &ren) == "__yo_dm_C_r1c0!val!0", "a model element keeps its suffix");
+  assert(restore_smt_names(&String.from("__yo_c9 bv32"), &ren) == "__yo_c9 bv32", "a name the renaming does not know is left alone");
+});
+
+test("a query declares only the sorts and datatypes it names", {
+  mut(q) := new_vc_query(String.from("prune"));
+  q.sorts.push(String.from("__yo_T_T_7"));
+  q.sorts.push(String.from("__yo_T_U_8"));
+  q.datatypes.push(String.from("List_bv8|List_bv8_mk ((List_bv8_mk_contents (Array (_ BitVec 64) (_ BitVec 8))) (List_bv8_mk_len (_ BitVec 64)))"));
+  q.datatypes.push(String.from("__yo_dm_C_r1c0|__yo_dm_C_r1c0_Red __yo_dm_C_r1c0_Box ((__yo_dm_C_r1c0_Box_v __yo_T_U_8))"));
+  q.declare(String.from("v"), Rc.new(VcSortNode.Uninterpreted(name : String.from("__yo_T_T_7"))));
+  red := Rc.new(VcTermNode.Ctor(name : String.from("__yo_dm_C_r1c0_Red"), args : ArrayList(VcTerm).new()));
+  q.goal = Rc.new(VcTermNode.Test(ctor : String.from("__yo_dm_C_r1c0_Red"), t : red));
+  content := encode_content(&q);
+  assert(content.contains("(declare-sort __yo_T_T_7 0)"), `a declared constant's sort stays, got: ${content}`);
+  assert(content.contains("(declare-sort __yo_T_U_8 0)"), `a kept datatype's field sort stays, got: ${content}`);
+  assert(content.contains("(__yo_dm_C_r1c0 0)"), `a datatype named only through its constructor stays, got: ${content}`);
+  assert(!content.contains("List_bv8"), `an unnamed datatype is not declared, got: ${content}`);
+});

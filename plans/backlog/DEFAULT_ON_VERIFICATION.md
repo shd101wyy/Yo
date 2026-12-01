@@ -212,7 +212,7 @@ example is the far end of the same tail, at the default budget of 5,000,000.
 module verified twice answers all 140 queries from the cache in 14 ms. After
 one comment line is added at line 2, the third run solves all 140 again
 (3.3 s): the query text names its variables by the function's path and row
-(`issues/2026-11-15-one-inserted-line-invalidates-the-verify-cache-for-every-function-below-it.md`).
+(`issues/fixed/2026-11-15-one-inserted-line-invalidates-the-verify-cache-for-every-function-below-it.md`).
 So for the file being edited, today's "warm" cost is the cold cost.
 
 **The compiler at full coverage: the count is measured, the times are
@@ -393,6 +393,100 @@ What S6b contains:
   path: 7 at the probe budget, 5 "smt tactic failed"); every fixture's outcomes are the
   same as before S2 but those two.
 
+### 3.2 S4: as built and as designed
+
+S4 is four PRs: S4-1 position-independent cache keys (§5 item 12), S4-2 the solver
+pool (item 5), S4-3 the per-function cache (item 6), S4-4 the two budgets (item 7).
+Items 6 and 7 are designs awaiting review; nothing of them is built.
+
+**S4-1, as built (v0.2.83 lane `s4`).** The query the solver gets, and the text the
+cache key hashes, no longer depend on where the function sits, on the path its
+module was loaded by, or on what the run walked before it:
+
+- **Renaming** (`canonicalize_smt_names`, `src/verifier/encode.yo`). Every name the
+  walk generates (a `[A-Za-z0-9_]` run containing `__yo_`) is replaced by
+  `__yo_c<k>`, `k` counting names in order of first occurrence. That covers the
+  function id in variable names (`__yo_vfn_<path>_<row>_x`), enum datatypes named by
+  their declaration's position (`__yo_d…_r12c0`), AST ids (`__yo_for_idx_<id>`),
+  global counters (`__yo_T_<param>_<id>`) and ghost-function symbols, with no list
+  of name shapes to keep current. The driver sends the renamed script to the solver
+  whether or not the cache is on, so a verdict is a function of its key's text
+  (G5): renaming the solver's input, not only the key's, means a hit never answers
+  with a verdict another spelling of the query produced. `restore_smt_names` gives a
+  counter-example, an unsat core or an error message its own names back; the
+  report's `goal` and the obligation names keep `fn@<path>:<row>`.
+- **Declarations pruned** (`encode_content`). A query declares only the sorts and
+  datatypes it names, closed over the datatypes it keeps. The walk hands every query
+  the run-wide generic sorts and list datatypes, so `yo verify <file>` and `yo verify
+  <dir>` gave one function two keys
+  (`issues/fixed/2026-12-01-a-verify-query-declares-every-generic-sort-and-list-datatype-the-run-walked-before-it.md`).
+- **What still changes a key:** the query's own text (a changed body or callee
+  contract), the solver's `--version`, the budget, seed and backstop, and
+  `VERIFIER_CACHE_EPOCH` (not bumped: an old entry's key is the hash of the exact
+  text that produced it, renamed or not). Two orders remain whose change is a miss,
+  never a wrong answer: datatype entries and generic sorts are sorted by their
+  original names before renaming, so two of them can swap places when a module
+  path or a counter's digit count changes.
+- **Measured:** see the table under §2.2's "A line shift empties the cache" (filled
+  by S4-1).
+
+**S4-2, the solver pool (§5 item 5).** Designed in that item; built after S4-1.
+
+**S4-3, the per-function cache (§5 item 6): design for review.**
+
+- *Key.* sha256 of: the compiler's build identity (a new walk can turn the same
+  source into other obligations, so the per-query key's "the text captures the
+  semantics" argument does not carry over), the solver identity, the run options
+  (budgets, `--elision`, the verify mode), the target's pointer width, and the
+  function's own position-free text: its signature, contracts and body rendered
+  from the AST with no positions (the formatter's output of the definition is a
+  candidate; it must not carry comments, which would make a comment edit a miss,
+  harmlessly).
+- *Dependencies.* The walk reads more than the function's text: a callee's
+  contract, a transparent or ghost callee's body, an enum's variants, a `law`, a
+  trait impl the call resolves to, a constant's value. The entry stores the list of
+  what the walk read, each with the hash of its own position-free text, and a lookup
+  validates by re-hashing each dependency. Every such read goes through one recording
+  accessor in `vc.yo`, so a read the key misses is a code-review finding, not a
+  silent stale hit. This is the Zig/Salsa per-declaration scheme
+  (`INCREMENTAL_COMPILATION_ZIG_LESSONS.md`); the other candidate, hashing the
+  function with its module's imports' full text, is sound but turns every edit to an
+  imported module into a miss for all its importers.
+- *Value.* The function's report (outcome, obligations with verdicts and names,
+  probes, `assumes`), with every site stored relative to the function's first row,
+  so a hit re-bases its sites onto where the function sits now. Obligation names
+  carry `fn@<path>:<row>` and are rebuilt from the current id. The verify+ strip
+  pass needs only the `Proved` set of `ensures#N`, which the report carries.
+- *Memory (L8).* A hit walks nothing and holds no `VcCtx`; a miss walks one function
+  and drops its state before the next, as today.
+- *Storage.* `<cache>/verify-fn/<key>.json`, beside `verify-cache/`; item 10's
+  collector covers both.
+- *Open for review:* whether the key uses the formatter's rendering or a structural
+  AST hash (the formatter is the simpler, slower one); and whether a `verify+` hit
+  may skip the walk entirely, given the strip pass edits the evaluated function
+  value, which exists in every run anyway.
+
+**S4-4, the two budgets (§5 item 7): design for review.**
+
+- *Which obligations are automatic.* Those the compiler adds and a failure of which
+  costs a kept guard: `index-in-bounds`, `divisor-nonzero`, `shift-in-width`, the
+  overflow obligations (`no-overflow`, `neg-no-overflow`; elision-only today) and `refine#N` of an uncontracted
+  function. Written ones: `ensures#N`, a callee's `requires#N` at a call, `assert`,
+  `invariant`, `decreases` steps, and every obligation of a function that has a
+  contract (D6's "has a contract"). The class is recorded on `VcObligation` by the
+  walk, which already names each obligation by its label.
+- *Budgets.* An automatic obligation in a mode where its `unknown` is not fatal
+  (`verify+`, and report mode at S6a) runs at `rlimit / 25` (200,000 at the default
+  5,000,000; §2.2 measured about 1.1 s for a give-up at that budget) and is not
+  escalated, the rule the S2 probes already follow. Everything else keeps the full
+  budget and the 20× retry. `verify` (strict) keeps the full budget for every
+  obligation, because there an `unknown` fails the build.
+- *Determinism (G5).* The budget is part of the key material already (`rlimit=` in
+  `_cache_key_of`), so the two classes never share an entry and both are
+  reproducible.
+- *Flags.* None new: `--rlimit` sets the full budget and the small one follows it.
+  *Open for review:* whether a user needs to set the small one alone.
+
 ## 4. The gates for the flip
 
 Each is a number or a verdict a CI job re-derives. None is asserted in prose.
@@ -494,7 +588,7 @@ roadmap that says Yo code is verified by default.
     every function below it, and an absolute entry path puts the machine's
     path in the key. *Judgment:* fix it in S4, before the per-function key of
     item 6 is built on the same text
-    (`issues/2026-11-15-one-inserted-line-invalidates-the-verify-cache-for-every-function-below-it.md`).
+    (`issues/fixed/2026-11-15-one-inserted-line-invalidates-the-verify-cache-for-every-function-below-it.md`).
 13. **Sharing verdicts.** A verdict is deterministic and its key is the query,
     the solver's version and the budget, so once item 12 holds a cache
     directory is valid on any machine. *Judgment:* CI persists
