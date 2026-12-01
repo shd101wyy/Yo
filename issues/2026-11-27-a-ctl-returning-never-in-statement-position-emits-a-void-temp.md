@@ -4,6 +4,7 @@
 
 - Filed 2026-11-27 from VERDICTS-89 §9 finding 2 (probe p22). Reproduced with a stage 1 of `wip/v0281-dupdrop-r9` merged with develop `bc706b0a3` (v0.2.80).
 - It was filed as blocking the `-> never` spelling of a non-resuming operation. That question is retired without adoption (`issues/retired/2026-11-27-a-non-resuming-operation-is-ctl-returning-never.md`): VERDICTS-96 deletes `ctl`.
+- 2026-12-02 (lane v83-e2): a third shape, a function declared `-> never` whose body is a throw, `fail :: (fn(exn : Exception) -> never)(exn.throw(dyn(Box.new(String.from("bad")))))` called as `fail(h);`, emits `void _eu_N = (void){0}; … return _eu_N;` in `fail` itself (stage 1 of develop `4aed994b4`). Seen while writing `tests/errors-as-values-styles.test.yo`, which writes its throws inline instead.
 - The bug is not specific to `ctl`. A plain function value typed `fn(code : i32) -> never`, called in statement position, emits the same `void` temp (second reproducer below, checked 2026-11-28 with a stage 1 of `wip/v0281-ctl-resume` at `e2fecbdcf`). It stays open as a general codegen bug.
 
 ## Reproducer
