@@ -12,9 +12,9 @@
 { resolve_some_type_to_concrete } :: import("../exprs/closures.yo");
 { ArrayList } :: import("std/collections/array-list");
 { HashSet } :: import("std/collections/hash-set");
-{ TypeValue, TypeValueNode, shared_list, no_types, t_slot_pointee, t_slot_is_mut_ref } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, shared_list, no_types, t_slot_pointee, t_slot_is_mut_ref, fn_result_pointee } :: import("../../types/definitions.yo");
 { Emitter } :: import("../../emitter.yo");
-{ should_skip_function_codegen, generate_function_prototype } :: import("./declarations.yo");
+{ should_skip_function_codegen, generate_function_prototype, emitted_return_type_string } :: import("./declarations.yo");
 { EvalValue, is_func_val } :: import("../../value.yo");
 { get_func_type, is_fnonce_closure_fn } :: import("../../function-value.yo");
 { is_boxed_type, is_fn_trait_type, is_function_type, is_void_type, is_pointer_type, is_some_type, is_atomic_reference_struct_type, is_atomic_reference_enum_type, is_reference_struct_type, cell_handle_view, is_atomic_counted_handle_type, is_cell_primitive_type } :: import("../../types/guards.yo");
@@ -578,8 +578,6 @@ generate_dyn_wrapper_functions :: (fn(context : &mut FunctionGenerationContext) 
                   // `<block>_state_t*`. Every future starts with
                   // `__YO_FUTURE_PREFIX`, so the call's result is upcast.
                   fut_up := erased_future_result_type_string(&call_result, &mut context.base).is_some();
-                  fut_open := if(fut_up, `(${return_str})(`, String.new());
-                  fut_close := if(fut_up, String.from(")"), String.new());
                   // Dyn'd CLOSURE: the boxed payload is the closure's CAPTURE
                   // STRUCT — resolve the closure C fn via impl_closure_call_map
                   // (capture-struct id → fn name) and call it directly with
@@ -598,6 +596,18 @@ generate_dyn_wrapper_functions :: (fn(context : &mut FunctionGenerationContext) 
                   );
                   cc_info := if(cc_struct_id.len() > usize(0), context.base.impl_closure_call_map.get_cloned(&cc_struct_id), Option(ImplClosureCallInfo).None);
                   fn_payload := dyn_concrete_func_type(impl_entry.concrete_type.clone());
+                  // A payload returning an `io.async` future's value: the
+                  // wrapper starts it, and the slot's result is the cell
+                  // (AFA-2). The payload's result is the C type its function
+                  // was emitted with.
+                  payload_ret_c := if(fut_up, match(
+                    &cc_info,
+                    .Some(pci) => emitted_return_type_string(&pci.closure_fid, &mut context.base),
+                    .None => match(&fn_payload, .Some(pfr) => Option(String).Some(get_type_string(&fn_result_pointee(pfr), &mut context.base)), .None => Option(String).None)
+                  ), Option(String).None);
+                  payload_ctor := match(&payload_ret_c, .Some(prc) => match(context.base.future_values.get_cloned(prc.clone()), .Some(pfv) => Option(String).Some(pfv.constructor.clone()), .None => Option(String).None), .None => Option(String).None);
+                  fut_open := if(fut_up, match(&payload_ctor, .Some(pc) => `(${return_str})(${pc.clone()}(`, .None => `(${return_str})(`), String.new());
+                  fut_close := if(fut_up, match(&payload_ctor, .Some(_) => String.from("))"), .None => String.from(")")), String.new());
                   if(impl_entry.payload_convention && (cc_info.is_some() || fn_payload.is_some()), {
                     if(cc_info.is_some(), {
                       // A reference-kind Dyn over a closure (`dyn(&f)`): the data
