@@ -1,5 +1,7 @@
 # Kebab-case package, directory and file names
 
+> **Archived 2026-12-01: done.** Parts A (#1686) and B (#1790) landed, Part C shipped in v0.2.79, and v0.2.82 renamed the last snake_case std module (`std/fmt/to_string.yo` is `std/fmt/display.yo`, #2189, #2200). On develop `ea75d4b03` no `.yo` file or directory under `src/`, `std/` or `tests/` has a snake_case name except the cli-case fixtures that test `yo fix --module-names` and other file-name behaviour. The rule is `yo fix <path> --module-names` and the naming sections of the user docs.
+
 > **Status (2026-11-19):** Parts A (#1686, v0.2.74) and B (#1790, 2026-11-05) are done. Part C ships in v0.2.79 as the last step before the cut (maintainer, 2026-11-19), regenerated on the release tip by `scripts/kebab-part-c.sh`. VERDICTS-67 replaced the `--migrate module-names` mode with a permanent `yo fix <path> --module-names` flag that never retires (the tool paragraph below).
 
 **Status:** decided 2026-10-30 by the maintainer, on Fable consultations #3 (package names, 2026-10-29) and #9

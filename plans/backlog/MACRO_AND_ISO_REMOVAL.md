@@ -1,5 +1,7 @@
 # Macro and Iso removal — comptime-only metaprogramming, Rust's thread rule
 
+> **Checked 2026-12-01 against develop `ea75d4b03` (VBD close-out):** Part C has not landed. `Pragma.AllowMacroDef` is still in `std/prelude.yo` (:86, used at :130), `is_macro_def_capable_file` and the macro dispatch are still in `src/evaluator/types/function.yo`, and E0010 is now `E_COMPOUND_ASSIGNMENT`, so C1 needs another code. The doc stays in `backlog/` as the plan for that work.
+
 > **Trued 2026-11-07 (plans audit after VBD):** Status (2026-11-07): Part A (#1530), B1 (#1727), B2 (#1578), B3 (#1527), B4 (#1513) and C5's fixture deletion (#1569) landed. Remaining: Part C C1–C4, C6 (E0010, the machinery and chase-site deletion), placed in the v0.2.76 window per VBD_RELEASE_SCHEDULE.md §1; then this doc moves to archive/ and MACRO_POLICY.md is marked superseded.
 
 **Status:** WRITTEN 2026-10-20, revised 2026-10-20 after review; scheduled in
