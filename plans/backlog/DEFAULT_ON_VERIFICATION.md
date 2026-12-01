@@ -217,8 +217,9 @@ example is the far end of the same tail, at the default budget of 5,000,000.
 module verified twice answers all 140 queries from the cache in 14 ms. After
 one comment line is added at line 2, the third run solves all 140 again
 (3.3 s): the query text names its variables by the function's path and row
-(`issues/2026-11-15-one-inserted-line-invalidates-the-verify-cache-for-every-function-below-it.md`).
-So for the file being edited, today's "warm" cost is the cold cost.
+(`issues/fixed/2026-11-15-one-inserted-line-invalidates-the-verify-cache-for-every-function-below-it.md`).
+So for the file being edited, today's "warm" cost is the cold cost. (Fixed by
+S4-1, 2026-12-01: the third run answers all 140 from the cache; §3.2.)
 
 **The compiler at full coverage: the count is measured, the times are
 *Judgment*.** Each runtime guard the compiler emits is one obligation a
@@ -297,7 +298,7 @@ In order. S0, S2 and SD need nothing else and start at v0.2.80. S1 followed S0 (
 | **SD** | Solver distribution (D9): a static build of the pinned Z3 for each release target, published with the release, and an install that keeps only that binary; the installer and `yo version install` fetch it with the compiler, and `yo build` fetches it on first need; a missing solver and one that cannot execute are probed once and reported in one line for the build; `--require-solver` / `YO_REQUIRE_SOLVER=1` for CI; solver presence in the artifact's input stamp (§5 items 8 and 9) | M | nothing |
 | **S2** | **Done.** A proved result is capped by what it rests on: the satisfiability probe per `assumed()` contract (`contradictory`, a failure in every mode), the feasibility probe after a call to an `assumed()` callee (`infeasible`: the proofs on that path are voided, a failure in `verify`, the assert kept in `verify+`), and `ok` naming the assumed contracts it used (`assumes`, transitively through the run's verified callees). Cost and design: §3.1. Not in it: the entry-premise and conclusion probes of [`SELF_VERIFICATION.md`](SELF_VERIFICATION.md)'s vacuity gate | about a week | nothing |
 | **S3** | std bodies the verifier walks instead of `assumed()` | weeks; it is the shared bottleneck of [`POST_VBD_PLAN.md`](POST_VBD_PLAN.md) phase 4, item 1 | the raw-buffer model ([`THEOREM_PROVING_DIRECTION.md`](THEOREM_PROVING_DIRECTION.md) R1) |
-| **S4** | Incremental verification: an edit re-proves only the functions it changed, and a default-on `yo check` does not hold every function's state at once. Its three parts by §2.2: a solver pool, a per-function cache key, and a small budget for automatic obligations (§5 items 5 to 7) | L (SELF_VERIFICATION lever L8) | nothing |
+| **S4** | Incremental verification: an edit re-proves only the functions it changed, and a default-on `yo check` does not hold every function's state at once. Its three parts by §2.2: a solver pool, a per-function cache key, and a small budget for automatic obligations (§5 items 5 to 7), on position-independent cache keys (item 12). **S4-1, the keys, is built**; the rest is in §3.2 | L (SELF_VERIFICATION lever L8) | nothing |
 | **S5** | Subset growth until the coverage gate holds: strings, early return as an exit path ([`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) E-1v; it replaces "exceptions as exit paths", lever L2, withdrawn), trees as datatypes, collections through contracts | L (SELF_VERIFICATION levers L1, L3, L4) | S3 for L4 |
 | **S6a** | **Report by default** (D7). One PR, seed-gated where it adds or renames a pragma | M, plus the tree sweep below | S0, S4, SD; gates G3, G5, G6 |
 | **S6b** | **Erase by default** (D7). One PR, seed-gated where it removes a pragma name | S | S6a; gates G1, G2 |
@@ -398,6 +399,104 @@ What S6b contains:
   path: 7 at the probe budget, 5 "smt tactic failed"); every fixture's outcomes are the
   same as before S2 but those two.
 
+### 3.2 S4: as built and as designed
+
+S4 is four PRs: S4-1 position-independent cache keys (§5 item 12), S4-2 the solver
+pool (item 5), S4-3 the per-function cache (item 6), S4-4 the two budgets (item 7).
+Item 6 is measured and not needed yet; item 7 is decided and not built.
+
+**S4-1, as built (v0.2.83 lane `s4`).** The query the solver gets, and the text the
+cache key hashes, no longer depend on where the function sits, on the path its
+module was loaded by, or on what the run walked before it:
+
+- **Renaming** (`canonicalize_smt_names`, `src/verifier/encode.yo`). Every name the
+  walk generates (a `[A-Za-z0-9_]` run containing `__yo_`) is replaced by
+  `__yo_c<k>`, `k` counting names in order of first occurrence. That covers the
+  function id in variable names (`__yo_vfn_<path>_<row>_x`), enum datatypes named by
+  their declaration's position (`__yo_d…_r12c0`), AST ids (`__yo_for_idx_<id>`),
+  global counters (`__yo_T_<param>_<id>`) and ghost-function symbols, with no list
+  of name shapes to keep current. The driver sends the renamed script to the solver
+  whether or not the cache is on, so a verdict is a function of its key's text
+  (G5): renaming the solver's input, not only the key's, means a hit never answers
+  with a verdict another spelling of the query produced. `restore_smt_names` gives a
+  counter-example, an unsat core or an error message its own names back; the
+  report's `goal` and the obligation names keep `fn@<path>:<row>`.
+- **Declarations pruned** (`encode_content`). A query declares only the sorts and
+  datatypes it names, closed over the datatypes it keeps. The walk hands every query
+  the run-wide generic sorts and list datatypes, so `yo verify <file>` and `yo verify
+  <dir>` gave one function two keys
+  (`issues/fixed/2026-12-01-a-verify-query-declares-every-generic-sort-and-list-datatype-the-run-walked-before-it.md`).
+- **What still changes a key:** the query's own text (a changed body or callee
+  contract), the solver's `--version`, the budget, seed and backstop, and
+  `VERIFIER_CACHE_EPOCH` (not bumped: an old entry's key is the hash of the exact
+  text that produced it, renamed or not). Two orders remain whose change is a miss,
+  never a wrong answer: datatype entries and generic sorts are sorted by their
+  original names before renaming, so two of them can swap places when a module
+  path or a counter's digit count changes.
+- **Measured 2026-12-01** (the stage-1 binary of `v0283/s4-1` against the v0.2.82
+  tree binary it is based on, Z3 5.1.0, the §2.2 module of 70 contracted functions,
+  a fresh `YO_CACHE_DIR` each, `yo verify --format json`, the 32-core box at load 20
+  to 26; times are the summary's solver `elapsed_ms`):
+
+  | Run | Before: queries, cached, solving | After: queries, cached, solving |
+  | --- | --- | --- |
+  | first (cold) | 140, 0, 8,968 ms | 140, 69, 7,303 ms |
+  | second, unchanged | 140, 140, 26 ms | 140, 140, 21 ms |
+  | third, one line inserted at line 2 | 140, 0, 9,458 ms | 140, 140, 20 ms |
+
+  The cold run also shrinks: 69 of the 70 `divisor-nonzero` obligations are the
+  same query once renamed (`b != 0` under the same `requires`), so the first answers
+  the rest. A 280-function module of the same shape: 560 queries, 279 cached on the
+  cold run; after a one-line insertion, 560 of 560 cached, 129 ms of solving.
+
+**S4-3: the walk-skip, measured and not built.** Decided 2026-12-01 (coordinator,
+after review of the design that stood here): this lane caches only the solver call,
+keyed on the exact encoded query, the solver's `--version`, the options and the
+`rlimit`, which is what S4-1 built. That is sound by construction: everything an
+obligation depends on (callee contracts, types, std) is in the query text. A cache
+hit that skips the walk is a follow-up, built only if the walk is a material share of
+a warm run. Measured with the same binary (three interleaved runs each, `yo check`,
+the solver answers all from the cache):
+
+| Module | No pragma | `pragma(Pragma.VerifyOrAssert);`, warm | Solving |
+| --- | --- | --- | --- |
+| 70 functions, 140 obligations | 7.16 / 7.19 / 7.26 s | 7.40 / 7.49 / 7.61 s | 20 ms |
+| 280 functions, 560 obligations | 7.78 / 8.54 / 9.16 s | 7.59 / 9.26 / 9.42 s | 129 ms |
+
+The walk, the renaming, the hash and the cache reads together cost about 2 ms per
+obligation at 70 functions and are within run-to-run noise at 280. They are not a
+material share, so the walk-skip is not built. If a later measurement (the compiler's
+own modules at S5's coverage) says otherwise, its key is a structural AST hash of the
+function plus the hashes of the contracts it depends on, not the formatter's
+rendering, which changes between releases and carries comments.
+
+**S4-2, the solver pool (§5 item 5).** Designed in that item; built after S4-1.
+
+**S4-4, the two budgets (§5 item 7): design, decided 2026-12-01, not built.**
+
+- *Which obligations are automatic.* Those the compiler adds and a failure of which
+  costs a kept guard: `index-in-bounds`, `divisor-nonzero`, `shift-in-width`, the
+  overflow obligations (`no-overflow`, `neg-no-overflow`; elision-only today) and `refine#N` of an uncontracted
+  function. Written ones: `ensures#N`, a callee's `requires#N` at a call, `assert`,
+  `invariant`, `decreases` steps, and every obligation of a function that has a
+  contract (D6's "has a contract"). The class is recorded on `VcObligation` by the
+  walk, which already names each obligation by its label.
+- *Budgets.* An automatic obligation in a mode where its `unknown` is not fatal
+  (`verify+`, and report mode at S6a) runs at `rlimit / 25` (200,000 at the default
+  5,000,000) and is not escalated, the rule the S2 probes already follow. The
+  divisor is one named constant, shared with the probes. Why 25: §2.2 measured a
+  give-up at 200,000 in about 1.1 s, against 3 to 5 s for the slow proofs at the
+  full budget, while most obligations proved in 25 to 200 ms; the S2 probes
+  already run at that budget. A larger divisor turns more of the ordinary proofs
+  into give-ups, a smaller one spends seconds per kept guard. Everything else keeps the full
+  budget and the 20× retry. `verify` (strict) keeps the full budget for every
+  obligation, because there an `unknown` fails the build.
+- *Determinism (G5).* The budget is part of the key material already (`rlimit=` in
+  `_cache_key_of`), so the two classes never share an entry and both are
+  reproducible.
+- *Flags.* None new: `--rlimit` sets the full budget and the small one follows it
+  (decided: no flag of its own).
+
 ## 4. The gates for the flip
 
 Each is a number or a verdict a CI job re-derives. None is asserted in prose.
@@ -447,13 +546,15 @@ roadmap that says Yo code is verified by default.
    the 4 ms per obligation of §2.2. *Judgment:* S4 stores, per function, a
    hash of its body and of the contracts of everything it calls, with its
    verdicts; an unchanged function is neither walked nor hashed per
-   obligation. G3 should be stated against this.
+   obligation. G3 should be stated against this. **Measured and not built
+   (§3.2, S4-3): with position-independent keys the warm walk is noise.**
 7. **Two budgets.** An automatic obligation that the solver gives up on costs
    nothing but a kept guard, so it does not deserve the budget of a written
    contract. *Judgment:* the default mode gives automatic obligations a small
    `rlimit` (the 200,000 of §2.2 is about one second) and keeps 5,000,000 for
    written `requires`, `ensures` and `invariant` clauses and for the strict
-   pragma. Both are deterministic, so G5 holds.
+   pragma. Both are deterministic, so G5 holds. **Decided, not built: §3.2,
+   S4-4.**
 8. **Decided in principle 2026-11-15: D9, step SD; the details below are SD's to
    confirm.** What a missing solver means under the default. *Judgment:*
    - never an error in the default mode, and never silent: the build keeps
@@ -499,7 +600,8 @@ roadmap that says Yo code is verified by default.
     every function below it, and an absolute entry path puts the machine's
     path in the key. *Judgment:* fix it in S4, before the per-function key of
     item 6 is built on the same text
-    (`issues/2026-11-15-one-inserted-line-invalidates-the-verify-cache-for-every-function-below-it.md`).
+    (`issues/fixed/2026-11-15-one-inserted-line-invalidates-the-verify-cache-for-every-function-below-it.md`). **Done (S4-1,
+    §3.2).**
 13. **Sharing verdicts.** A verdict is deterministic and its key is the query,
     the solver's version and the budget, so once item 12 holds a cache
     directory is valid on any machine. *Judgment:* CI persists

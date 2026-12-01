@@ -1,4 +1,4 @@
-//! Async task utilities — cooperative `yield`, `JoinHandle.join` and the
+//! Async task utilities — `JoinHandle.join` and the
 //! `JoinHandle` combinators (`plans/archive/STD_API_AUDIT.md` §7 P0 item 6,
 //! reshaped as futures by `plans/archive/ASYNC_IO_API_AUDIT.md` A1).
 //!
@@ -35,7 +35,7 @@
 //!
 //! ## Stability
 //!
-//! unstable — the names (`yield`, `join`, `join_all`, `race`, `race_first`,
+//! unstable — the names (`join`, `join_all`, `race`, `race_first`,
 //! `any`, `any_first`, `timeout`, `TimeoutError`) and the future-returning
 //! shape are settled; the list combinators take `JoinHandle`s
 //! (`plans/archive/ASYNC_IO_API_AUDIT.md` Q3), and `timeout` and `select`
@@ -53,31 +53,6 @@ import("../string");
 IO_timer :: import("../sys/timer");
 { __yo_join_wait_add } :: import("../sys/externs.yo");
 IO_future :: import("../sys/future.yo");
-/// Suspend the current async task until the next event-loop turn: drain the
-/// ready queue, then poll (and, when idle with pending I/O, block in) I/O.
-///
-/// There is NO TIMER under this. The future is created pending and completed
-/// at the top of the next ready-task drain, after that drain has measured its
-/// budget, so the resumed continuation lands beyond the budget and runs in the
-/// following step — with exactly one `__yo_io_poll()` in between. That is the
-/// same mechanism `std/async/waker`'s `yield_now` documents, and the two are
-/// the same thing.
-///
-/// Two other shapes do not work. A body of
-/// `return(())` completes the future SYNCHRONOUSLY, so `io.await(yield(io), io)`
-/// never reaches `__yo_async_poll_step` at all: a poll-until-finished loop
-/// built on it (`is_finished()` + `await yield()`) spins without ever polling
-/// I/O and the polled task never progresses (the build smoke hang's spin
-/// component, issues/fixed/build-smoke-hangs-registry-perturbation.md). An
-/// ALREADY-COMPLETE future is the same failure by a different route — the
-/// await point takes an inline fast path for one of those and the task never
-/// leaves the C stack.
-yield :: (fn(io : Io) -> Impl(Future(unit, Io)))(
-  io.async((io : Io) => {
-    _r := io.await(IO_future.yield(io), io);
-    ()
-  })
-);
 impl(
   generic(T : Type),
   JoinHandle(T),
@@ -532,7 +507,7 @@ select :: (
     )
   })
 );
-export(yield, join_all, race, race_first, any, any_first, timeout, TimeoutError, select, Selected);
+export(join_all, race, race_first, any, any_first, timeout, TimeoutError, select, Selected);
 // The scoped-child helpers, for std modules that race a task of their own
 // (`std/http/client`'s deadline). Not part of the public API.
 export(_scope, _scoped_state, _scoped_abort, _scoped_wait_either, _scoped_join);
