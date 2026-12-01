@@ -342,7 +342,7 @@ evaluate_try :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext,
 /// expansion: read the subject's type, check it against the enclosing
 /// body's result, and evaluate the `match` that unwraps it or returns.
 evaluate_try_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)({
-  tok := ast_expr_token(expr);
+  node_tok := ast_expr_token(expr);
   subject_atom := match(
     expr,
     Rc(.FnCall(_, _, Rc(args), _, _)) => args.get_cloned(usize(0)),
@@ -355,12 +355,12 @@ evaluate_try_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCo
   );
   // Only `evaluate_try` writes this call, over the subject it binds.
   if(subject.is_empty() || !subject.starts_with("__yo_try_s_"), {
-    _throw_try(&tok, `\`${BF_TRY_MATCH}\` is the compiler's half of \`try(...)\`: write \`try(e)\`.`, E_TRY_FORM, exn);
+    _throw_try(&node_tok, `\`${BF_TRY_MATCH}\` is the compiler's half of \`try(...)\`: write \`try(e)\`.`, E_TRY_FORM, exn);
     return(Rc.clone(expr.*));
   });
   ks := subject.substring(usize(11), subject.len()); // after `__yo_try_s_`
-  // From here on, a diagnostic points at the user's `try(...)`.
-  tok := match(g_try_call_tokens.with({ ks : &ks }(m) => m.get_cloned(ks)), .Some(t) => t, .None => tok);
+  // A diagnostic points at the user's `try(...)`, not at this synthesized call.
+  tok := match(g_try_call_tokens.with({ ks : &ks }(m) => m.get_cloned(ks)), .Some(t) => t, .None => Rc.clone(node_tok));
   vars := get_variables_from_env(env, &subject);
   subject_ty := match(
     vars.last_cloned(),
@@ -451,7 +451,7 @@ evaluate_try_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCo
       // note). Every node of one `try` shares it: a later position could
       // pass the call's closing parenthesis and order the `return` after a
       // move written in the next statement.
-      at := match(&subject_atom, .Some(sa) => ast_expr_token(sa), .None => Rc.clone(tok));
+      at := match(&subject_atom, .Some(sa) => ast_expr_token(sa), .None => Rc.clone(node_tok));
       mut(ids) := HashMap(ExprId, ExprId).new();
       placed := _place_template(&template, &at, &String.new(), &Option(AstExpr).None, &mut ids);
       // In a body with an `ensures`, the `return` checks it (E-0b).
