@@ -39,7 +39,7 @@ match(
 );
 ```
 
-- `yield` appears only directly in the `coro` body: not inside a nested `fn` or closure (so not inside
-  a `for(xs, x => …)` callback; use `while`).
+- `yield` is written directly in the `coro` body: inside its `while`, `for`, `cond` and `match` is
+  fine; inside another closure, or in a function the body calls, is an error.
 - A reference into a local of the body must not be alive across a `yield`.
 - The consumer needs `mut(c)`, because `resume` takes `&mut self`.

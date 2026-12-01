@@ -30,7 +30,7 @@ S-3 is built (branch `wip/v0281-s3`, on S-1): §3.5 for the collections (`iter()
 walk, `into_keys`/`into_values` consume, `keys`/`values`/`values_mut` lend; the `XIntoIter`/`XIter`/`XIterMut`/`XRawIter`
 names), `keys_cloned`/`values_cloned`/`items_cloned` deleted, `MapEntry` → `Tuple` (`first_entry` → `first_key_value`),
 and `Iterator.cloned()`/`copied()` (moved here from S-2). Two defects it worked around are filed:
-`issues/2026-11-28-an-associated-type-binding-to-a-reference-type-is-read-as-a-local-borrow.md` (the prelude spells
+`issues/fixed/2026-11-28-an-associated-type-binding-to-a-reference-type-is-read-as-a-local-borrow.md` (the prelude spells
 `Item := _RefTo(A)`) and `issues/2026-11-28-a-mut-reference-field-of-a-matched-tuple-is-rooted-in-the-arm-binding.md`.
 S-4a is built (branch `wip/v0281-s4a`, on S-3): §3.7's collections, strings and sync rows (`find`/`rfind`, `push(r)`,
 `items.join(sep)`/`concat` on `[String]` and `ArrayList(String)` (the tree has no auto-deref, so the list carries a forwarding
