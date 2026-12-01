@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The docs gates: doc examples, links, en/zh parity.
 
-Three checks over the user manuals (`docs/en-US`, `docs/zh-CN`) and the READMEs
+Four checks over the user manuals (`docs/en-US`, `docs/zh-CN`) and the READMEs
 (plans/reference/AGENT_KNOWLEDGE_CONSOLIDATION.md K5). CI's `docs-checks` job
 runs them as a blocking gate.
 
@@ -32,14 +32,16 @@ runs them as a blocking gate.
             has the same number of ```yo fences and of H2 headings.
             docs/zh-CN/README.md and CONTRIBUTING.md translate the root files
             and are paired with them instead.
+  pack      pack/context.md stays within its byte cap (24 KB,
+            plans/reference/YO_CONTEXT.md D2): what overflows goes to a manual.
 
 Usage:
   scripts/check-docs.py [--yo PATH] [--jobs N] [--changed BASE]
-                        [--checks examples,links,parity]
+                        [--checks examples,links,parity,pack]
 
   --changed BASE   examples: only blocks in Markdown files changed between BASE
-                   and HEAD (`git diff BASE...HEAD`). links and parity always
-                   run over the whole tree: they take seconds, and a renamed
+                   and HEAD (`git diff BASE...HEAD`). links, parity and pack
+                   always run over the whole tree: they take seconds, and a renamed
                    heading breaks links in files the diff never touched.
 
 Run from the repository root. Prints a summary (counts per check), then each
@@ -385,6 +387,21 @@ def check_parity(args, report):
     report['failures'] += fails
 
 
+# ---------------------------------------------------------------- pack
+
+PACK = ROOT / 'pack' / 'context.md'
+PACK_CAP = 24576
+
+
+def check_pack(args, report):
+    size = PACK.stat().st_size
+    report['summary'].append(f'pack: {rel(PACK)} is {size} bytes (cap {PACK_CAP})')
+    if size > PACK_CAP:
+        report['failures'].append(
+            f'PACK    {rel(PACK)} is {size} bytes, over the {PACK_CAP}-byte cap: '
+            f'move depth into a manual')
+
+
 # ---------------------------------------------------------------- main
 
 def main() -> int:
@@ -393,19 +410,20 @@ def main() -> int:
     ap.add_argument('--jobs', type=int, default=max(1, min(6, (os.cpu_count() or 2) - 1)))
     ap.add_argument('--timeout', type=int, default=600, help='seconds per example')
     ap.add_argument('--changed', metavar='BASE', help='examples: only files changed vs BASE')
-    ap.add_argument('--checks', default='examples,links,parity')
+    ap.add_argument('--checks', default='examples,links,parity,pack')
     ap.add_argument('--progress', action='store_true', help='example progress on stderr')
     args = ap.parse_args()
 
     checks = [c.strip() for c in args.checks.split(',') if c.strip()]
-    unknown = set(checks) - {'examples', 'links', 'parity'}
+    unknown = set(checks) - {'examples', 'links', 'parity', 'pack'}
     if unknown:
         ap.error(f'unknown check(s): {", ".join(sorted(unknown))}')
     report = {'summary': [], 'failures': []}
     if 'examples' in checks:
         r = subprocess.run([args.yo, '--version'], capture_output=True, text=True)
         report['summary'].append(f'checker: {args.yo} ({(r.stdout or r.stderr).strip()}), std: std/')
-    for name, fn in (('links', check_links), ('parity', check_parity), ('examples', check_examples)):
+    for name, fn in (('links', check_links), ('parity', check_parity), ('pack', check_pack),
+                     ('examples', check_examples)):
         if name in checks:
             fn(args, report)
 

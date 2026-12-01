@@ -638,7 +638,10 @@ export(main);
 Indexing is the same mechanism: `xs(i)` calls `Index.index(self : &Self, i)
 -> &Output` for a read and `IndexMut.index_mut` for a write
 ([TRAITS.md](./TRAITS.md#projections)). `r := xs.index(i)` binds the
-element reference; `xs` is frozen until `r`'s last use.
+element reference; `xs` is frozen until `r`'s last use. `xs.get_mut(i)`,
+`xs.first_mut()` and `xs.last_mut()` (also on `Deque`, `HashMap`, `BTreeMap`
+and `OrderedMap`) lend one element as `Option(&mut T)`, the checked form of a
+write through an index.
 
 ### Types that hold references
 
@@ -683,6 +686,11 @@ export(main);
 - Tuples and `Option` hold references without a declaration:
   `t := (&x, &y)` and `Option(&i32).Some(&x)` borrow `x` (and `y`) for as long
   as they live.
+- A reference field is read through `.*`: `h.r.*` reads the referent, and
+  `h.r.* = v` writes it through a `&mut` field. `h.r = &y` re-points the
+  field, checked as a write of the whole holder (`y` must outlive `h`), and
+  `&mut h.r` lends the field itself to a `&mut &T` slot. `h.r = v` with a
+  value `v` is E0926.
 - A type may never name its own fields as an origin (E0924): a value cannot
   contain a reference into itself, so moving a value never leaves a reference
   dangling and no pinning is needed. Store an index or an offset instead.

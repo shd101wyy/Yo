@@ -10518,7 +10518,7 @@ that later phases add.
   a bug in that migration, fixed before it is deleted.
 - **The other gates.** V5 and every Generation B half have landed, so no
   migration is still carrying this tree across a seed. The post-VBD docs sweep
-  (`plans/backlog/AGENT_KNOWLEDGE_CONSOLIDATION.md` K7) and the skills removal (K4) run
+  (`plans/reference/AGENT_KNOWLEDGE_CONSOLIDATION.md` K7) and the skills removal (K4) run
   before this step. The docs keep naming `--migrate` modes until this step's PR
   removes them. This tree (`std/`,
   `src/`, `tests/`, the docs' Yo blocks, the cli-case fixtures) has no

@@ -469,6 +469,8 @@ while(i < usize(3), {
 
 组合器链（`coll.into_iter().map(f)`、`.filter(p)`、`.fold(init, f)` 等）保持值产出的 `Iterator` 形状；一个全覆盖的 `into_iter` 实现 `generic(I), where(I <: Iterator), I, into_iter : (fn(self) -> Self)`（恒等函数）使得 `for(combinator_chain, (x) => body)` 与 `for(coll, (x) => body)` 一致。
 
+组合器闭包像 Rust 那样接收元素。按值接收：`map`、`fold((acc, x) => …)`、`for_each`、`any`、`all`、`position`、`filter_map`、`find_map`、`flat_map` 与 `reduce`，以及 `Option`/`Result` 上的 `map`、`map_err`、`is_some_and`、`is_none_or`、`is_ok_and` 与 `is_err_and`。借出（`x : &A`）：`filter`、`min_by_key`、`max_by_key`、`partition` 与 `Option.inspect`。`Option`/`Result` 的组合器消耗其接收者；`opt.as_ref().map(v => …)` 借用它。`zip` 与 `enumerate` 产出 `Tuple`（`p.0`、`p.1`）。`step_by`、`flatten`（作用于 `IntoIterator` 元素，即集合而非迭代器）、`product`（`One`）以及 `a.max(b)` / `a.min(b)`（所有 `Ord`）与 Rust 相同；`Ordering` 有 `is_lt`、`is_le`、`is_gt`、`is_ge`、`is_eq`、`is_ne`、`reverse`、`then` 与 `then_with`，并可用 `==` 比较。映射键的快照是 `m.keys().cloned().collect(ArrayList(K))`。
+
 借用形式 `for(&mut coll, x => body)` 把每个元素原地交给循环体：写 `x.* = …` 即写入该元素。借用符号写在来源上，元素的模式随之而定。对映射，`for(&mut m, (k, v) => body)` 借出每个值（键为只读）。循环是基于 `(&mut coll).into_iter()` 的值形式：`impl(&mut C, IntoIterator)` 返回的游标在整个循环期间持有对集合的借出，因此循环体只能通过 `x` 触及集合：在循环体中提到集合本身是 E0911。只读遍历 `for(&coll, x => body)`（映射为 `for(&m, (k, v) => body)`）同样作用于 `(&coll).into_iter()`，并把每个元素绑定为只读的 `&` 引用：不复制任何东西，经由 `x` 写入是 E0908，循环体可以读取集合但不能写入它（E0911）。每个 std 集合都支持只读遍历；`HashSet` 与 `PriorityQueue` 没有原地遍历，`String` 两者都没有（请遍历 `s.chars()`）。若要在遍历列表时读取或扩充它，请遍历它的位置：`for(xs.indices(), i => …)` 配合 `xs(i)`。经由 `Rc` 触及的来源写成 `for(&xs.*, …)`（见 [OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md#迭代)）。
 
 ```yo

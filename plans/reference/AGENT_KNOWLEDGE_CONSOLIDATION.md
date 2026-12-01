@@ -11,6 +11,8 @@ gate (K5).**
   are checked off in §5.
 - **Follow-ups outside this plan** (§7): the std doc-comment citation sweep,
   and the overdue `DEPRECATED` std aliases.
+- **The pack cap is enforced:** `scripts/check-docs.py`'s `pack` check fails
+  the blocking `docs-checks` job above 24,576 bytes.
 
 History: APPROVED 2026-10-02; AMENDED 2026-10-13 (maintainer); trued
 2026-11-07 after VBD (K7's grep list targets the parameter-mode
@@ -352,7 +354,9 @@ K5 upgrades that parse check to a **type-check**.
 > and parity 0 findings. `--report-only` is deleted from the script, the CI
 > job fails on a finding and is on merge-gate's needs, and a docs-only PR
 > (which builds no stage 1) restores develop's stage 1 from the build cache
-> instead of checking with the seed. The ignore count did not change.
+> instead of checking with the seed. The ignore count fell from 57 to 56:
+> the pack's one ` ```yo ignore ` block (a rejected-borrow fragment) went
+> with the pack trim under §5.4.
 
 ### K6 — Rules that point at the old layout
 
@@ -457,9 +461,21 @@ Checked 2026-12-01 on develop `a4083b16a` plus branch `v0283/akc`:
 2. Met: no `.github/skills/`, no `src/skills_command.yo`, no
    `yo skills install`.
 3. Met: the §2 claims were fixed in K0; K5 is blocking and green.
-4. **Not met:** `pack/context.md` is 29,020 bytes (it crossed 24,576 on
-   2026-11-28 as VBD's docs PRs added to it), and nothing enforces the cap.
-   §7 tracks the trim.
+4. Met: `pack/context.md` had grown to 29,020 bytes (it crossed 24,576 on
+   2026-11-28 as VBD's docs PRs added to it); the trim brought it to 23,846
+   bytes and `check-docs.py`'s `pack` check now enforces the cap (coordinator
+   decision 2026-12-01: keep 24 KB, leave headroom for v0.2.83–v0.2.90's
+   additions). What left the pack, under K3's overflow rule: the iterator
+   combinator closure modes, `Ordering`'s methods and the key-snapshot idiom
+   (to `SYNTAX.md`, "Iterator and for loop"); reference-field re-pointing and
+   `get_mut`/`first_mut`/`last_mut` (to `OWNERSHIP_AND_BORROWING.md`); and,
+   already in a manual and so only deleted from the pack, the handle trait
+   impls' detail (`TRAITS.md`), the count API (`WEAK.md`), E0932 and E0627
+   (`ALGEBRAIC_EFFECTS.md`), the `Io` value's detail (`ASYNC_AWAIT.md`), the
+   by-value `&x` binder rule (`FUNCTIONS.md`), the format-spec grammar
+   (`STRINGS.md`), wrapper patterns (`PATTERN_MATCHING.md`), float `cmp`
+   (`DATA_TYPES.md`), the unsafe example (`FFI.md`) and the pack's one
+   rejected-borrow fragment. Both languages for each added paragraph.
 5. Met for the K7 grep list; the remaining hits are the false positives
    listed under K7.
 
@@ -491,9 +507,6 @@ Checked 2026-12-01 on develop `a4083b16a` plus branch `v0283/akc`:
 
 ## 7. Follow-ups outside this plan
 
-- **The pack is over its cap** (§5.4): trim it under 24 KB by moving depth
-  into the manuals, then make `scripts/check-docs.py` enforce
-  `wc -c pack/context.md` ≤ 24576.
 - **std doc comments cite `plans/` and `issues/` paths** (~340 lines). `yo doc`
   publishes them and a release bundle ships neither directory; the manuals
   already cite neither. K7's grep list did not cover citations, so a separate

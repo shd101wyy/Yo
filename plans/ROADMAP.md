@@ -49,8 +49,9 @@ Six lanes, at most four at once
   [`CODEGEN_MEMORY_REDUCTION`](backlog/CODEGEN_MEMORY_REDUCTION.md),
   [`PARALLEL_COMPILATION`](backlog/PARALLEL_COMPILATION.md)) and the generated
   code ([`CODEGEN_PERFORMANCE`](backlog/CODEGEN_PERFORMANCE.md)).
-- **D. Docs and agents.** One source of truth for agents
-  ([`AGENT_KNOWLEDGE_CONSOLIDATION`](backlog/AGENT_KNOWLEDGE_CONSOLIDATION.md))
+- **D. Docs and agents.** One source of truth for agents (complete in
+  v0.2.83: the docs gate is blocking and the pack cap enforced,
+  [`AGENT_KNOWLEDGE_CONSOLIDATION`](reference/AGENT_KNOWLEDGE_CONSOLIDATION.md))
   and an evals corpus
   ([`BEND_LAWS_AND_AGENT_LOOP_LESSONS`](backlog/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md)).
 - **E. Verification.** Soundness first (SPEC_AND_PROOF PR 1a/1b and
