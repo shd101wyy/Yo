@@ -17,7 +17,7 @@
 { record_declared_temp_var, FunctionGenerationContext, shadow_binding_c_name } :: import("../functions/context.yo");
 { sm_local_field_name, is_await_consumed_temp } :: import("../async/state-machine-naming.yo");
 { is_any_temp_variable_name } :: import("../../utils.yo");
-{ declare_c_var_name, get_type_string, pointer_c_type_string, get_storage_type_string, get_variable_type_string, get_variable_name_for_codegen, sanitize_for_c_identifier, c_field_name, c_variant_member_name, is_function_value_with_only_builtin_yo_inline_function_call, type_key, get_runtime_struct_fields, RuntimeStructField, can_optimize_as_nullable_pointer, can_optimize_as_simple_enum, get_enum_variant_c_name, ImplClosureCallInfo, scope_stack_contains, _checked_fixed_array_subscript, get_variable_name_for_codegen_at, erased_future_result_type_string, fresh_local_name, unsized_place_fat_code, box_payload_place_code, future_start_code } :: import("../utils/index.yo");
+{ declare_c_var_name, get_type_string, pointer_c_type_string, get_storage_type_string, get_variable_type_string, get_variable_name_for_codegen, sanitize_for_c_identifier, c_field_name, c_variant_member_name, is_function_value_with_only_builtin_yo_inline_function_call, type_key, get_runtime_struct_fields, RuntimeStructField, can_optimize_as_nullable_pointer, can_optimize_as_simple_enum, get_enum_variant_c_name, ImplClosureCallInfo, scope_stack_contains, _checked_fixed_array_subscript, get_variable_name_for_codegen_at, erased_future_result_type_string, fresh_local_name, unsized_place_fat_code, box_payload_place_code, future_start_code, future_start_code_of_c_type } :: import("../utils/index.yo");
 { resolve_some_type_to_concrete } :: import("./closures.yo");
 { extract_fn_trait_from_type, type_implements_future } :: import("../../evaluator/trait-checking.yo");
 { CapturedVariable } :: import("../../evaluator/async/await-analysis-types.yo");
@@ -3371,7 +3371,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
     .Some(ccm) => emitted_return_type_string(ccm.closure_fid.clone(), &mut context.base),
     .None => Option(String).None
   );
-  (out : String) = match(
+  (mut(out) : String) = match(
     cc_mapped,
     .Some(mp) => {
       mut(cc) := mp.function_c_name.clone();
@@ -3554,6 +3554,14 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
       });
       arm_out
     }
+  );
+  // A static dispatch to a closure that returns an `io.async` future's value,
+  // where this call sees an erased future (the slot's `Impl(Future(T, E))`):
+  // the value is started, and the call's result is its cell (AFA-2).
+  out = match(
+    &cc_callee_ret,
+    .Some(ccr) => if(context.base.future_values.contains_key(ccr.clone()) && type_implements_future(&result_type) && get_type_string(&result_type, &mut context.base).ends_with("*"), future_start_code_of_c_type(ccr, &out, &context.base), out.clone()),
+    .None => out.clone()
   );
   // A projection called through a function value (decision 43 step 2, N1c)
   // is the place `(*f(args))`, as a direct projection call is: never a `T`

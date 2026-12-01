@@ -314,7 +314,9 @@ generate_dyn_slot_functions :: (fn(context : &mut FunctionGenerationContext) -> 
 /// `ret_cast` the cast of the result ("" for none): the wrapper is defined
 /// with the vtable slot's signature, and these convert to and from the impl
 /// method's own C types where the two spellings differ.
-_emit_wrapper_call :: (fn(em : &mut Emitter, cname : &String, first_arg : &String, n_params : usize, is_void : bool, arg_casts : &ArrayList(String), ret_cast : &String) -> unit)({
+/// `ret_ctor` starts the result: the impl method returns an `io.async`
+/// future's value and the slot its cell (AFA-2).
+_emit_wrapper_call :: (fn(em : &mut Emitter, cname : &String, first_arg : &String, n_params : usize, is_void : bool, arg_casts : &ArrayList(String), ret_cast : &String, ret_ctor : &Option(String)) -> unit)({
   mut(call) := String.from("");
   call.push_string(cname.clone());
   call.push_str("(");
@@ -336,6 +338,13 @@ _emit_wrapper_call :: (fn(em : &mut Emitter, cname : &String, first_arg : &Strin
     j = (j + usize(1));
   });
   call.push_str(")");
+  match(
+    ret_ctor,
+    .Some(rc) => {
+      call = `${rc.clone()}(${call})`;
+    },
+    .None => ()
+  );
   mut(line) := String.from("  ");
   if(!is_void, {
     line.push_str("return ");
@@ -924,7 +933,10 @@ generate_dyn_wrapper_functions :: (fn(context : &mut FunctionGenerationContext) 
                                     arg_casts.push(if(impl_pt == slot_pt, String.new(), impl_pt));
                                     ac_j = (ac_j + usize(1));
                                   });
-                                  ret_cast := if(slot_ret == return_str, String.new(), slot_ret.clone());
+                                  // An impl returning an `io.async` future's value: the
+                                  // wrapper starts it (AFA-2).
+                                  ret_ctor := match(emitted_return_type_string(&func_id, &mut context.base), .Some(ert) => match(context.base.future_values.get_cloned(&ert), .Some(rfv) => if(slot_ret.ends_with("*"), Option(String).Some(rfv.constructor.clone()), Option(String).None), .None => Option(String).None), .None => Option(String).None);
+                                  ret_cast := if((slot_ret == return_str) && ret_ctor.is_none(), String.new(), slot_ret.clone());
                                   // A projection's `self : &Self` is passed as a pointer too
                                   // (decision 34, `fn_abi_param_is_ptr`).
                                   pbp := (match(param_types.get(usize(0)), .Some(p0) => (is_pointer_type(&t_slot_pointee(&p0)) || t_slot_is_mut_ref(&p0)), .None => false) || match(fn_abi_param_is_ptr(&impl_fn_ty).get(usize(0)), .Some(b) => b, .None => false));
@@ -954,7 +966,7 @@ generate_dyn_wrapper_functions :: (fn(context : &mut FunctionGenerationContext) 
                                   if(should_skip_function_codegen(func_id.clone(), entry.c_name.clone(), &entry.value), {
                                     context.base.emitter.emit_declaration_string_line(`  __yo_abort(); /* dyn method unavailable: impl fn skipped (degraded type) */`);
                                   }, {
-                                    _emit_wrapper_call(&mut context.base.emitter, &impl_cname, &first_arg, param_types.len(), is_void_type(&result), &arg_casts, &ret_cast);
+                                    _emit_wrapper_call(&mut context.base.emitter, &impl_cname, &first_arg, param_types.len(), is_void_type(&result), &arg_casts, &ret_cast, &ret_ctor);
                                   });
                                   context.base.emitter.emit_declaration_line("}");
                                   context.base.emitter.emit_declaration_line("");
