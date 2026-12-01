@@ -907,12 +907,14 @@ is_c_compatible_type :: (fn(t : &TypeValue) -> bool)(
 /// detects generic parameters and implicit (using/effect) parameters from the
 /// TypeValue.Func variant fields.
 ///
-/// Helper for the SomeType-parameter
-/// exemption in BOTH generic guards: true iff the
-/// SomeT's required traits contain a `FutureTraitT`. A future-typed parameter
-/// (`task : Impl(Future(T, E))`) is NOT generic for codegen — it lowers to the
-/// generic future-trait struct pointer, and the call site casts the concrete
-/// state-machine future to it. Kept local so this foundational module does not
+/// Every `Impl(Trait)` parameter is generic, `Impl(Future(T, E))` included:
+/// a by-value future parameter is specialized per concrete future, so each
+/// `io.async` instance reaches the callee as its own type
+/// (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, AFA-1). A resolved future is
+/// concrete: `IoFuture` is `Impl(Concrete(__yo_io_future_t), Future(i32))`.
+///
+/// Helper for both generic guards: true iff the SomeT's required traits
+/// contain a `FutureTraitT`. Kept local so this foundational module does not
 /// import the evaluator's trait_checking.
 _some_type_implements_future :: (fn(t : &TypeValue) -> bool)(
   match(
@@ -943,7 +945,7 @@ is_function_type_generic :: (fn(t : &TypeValue) -> bool)(
       cond(
         (__fm1.*.*.forall_labels.len() > usize(0)) => true,
         (__fm1.*.*.implicit_labels.len() > usize(0)) => true,
-        // Check if any param is SomeT; Future-implementing SomeTs are exempt.
+        // Check if any param is SomeT (a resolved future is concrete).
         true => {
           found := false;
           i := usize(0);
@@ -953,8 +955,7 @@ is_function_type_generic :: (fn(t : &TypeValue) -> bool)(
               slot_pointee_at(&pts.*, i),
               .Some(pt) => match(
                 &pt,
-                // Future-implementing SomeT params are exempt.
-                Rc(.SomeT(name : _)) => if(!_some_type_implements_future(&pt), {
+                Rc(.SomeT({ resolution : g_res })) => if(!(_some_type_implements_future(&pt) && g_res.is_some()), {
                   found = true;
                 }),
                 _ => ()

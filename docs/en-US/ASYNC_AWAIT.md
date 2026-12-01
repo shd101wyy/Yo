@@ -1298,9 +1298,12 @@ __yo_decr_rc(future);  // Release running task reference
 
 ### `Impl(Future(T))` Dispatch and Allocation Model
 
-**`Impl(Future(T))` is always heap-allocated with non-atomic reference counting.**
+**`Impl(Future(T))` is static dispatch, and the value is a pointer to a heap-allocated state machine with non-atomic reference counting.**
 
-This is **not** static dispatch (where the concrete type is known and stack-allocated). Instead:
+Every `io.async` block is its own concrete future type. A function that takes a future by value,
+`fn(f : Impl(Future(T, E)), ...)`, is specialized for each future type it is called with, as one
+that takes an `Impl(Fn(...))` is for each closure: calling it with two different futures makes two
+copies, and calling it again with the same future reuses one. What is not static yet is the value:
 
 1. **Heap allocation**: `io.async(fn)` calls `__yo_malloc(sizeof(state_machine_struct))` and returns a pointer. This is necessary because:
 
@@ -1326,7 +1329,7 @@ This is **not** static dispatch (where the concrete type is known and stack-allo
 
 5. **sync_fut_t optimization**: When an async block has **no await points** (purely synchronous), a lightweight `sync_fut_t` struct is generated instead of a full state machine. It has the same header layout but no state dispatch — the resume function simply calls the closure and sets state to -1 (completed).
 
-**Why not stack allocation?** Even with `Impl(...)` (which typically implies static dispatch in Yo), Futures must be heap-allocated because their lifetime is decoupled from the creating stack frame. A future created in function `f()` may be awaited in function `g()` after `f()` has returned.
+**Why not stack allocation?** Futures are heap-allocated because their lifetime is decoupled from the creating stack frame. A future created in function `f()` may be awaited in function `g()` after `f()` has returned.
 
 ### State Machine Memory
 
