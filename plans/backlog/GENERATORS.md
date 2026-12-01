@@ -1,6 +1,6 @@
 # Generators: a `gen` block that `yield`s, a movable value that implements `Iterator`
 
-**Status: BACKLOG, design ready (VERDICTS-97, 2026-11-28); adoption gated by [`issues/questions/2026-11-28-generators-on-frames.md`](../../issues/questions/2026-11-28-generators-on-frames.md) after AFA-7/E-5.** Designed by VERDICTS-97 (Fable 5.2) at the maintainer's request ("Can we start designing the generator now assuming the ERRORS_AS_VALUES.md will be already implemented?"); the maintainer approved landing it as the plan of record on 2026-11-28. Nothing is built and nothing is adopted. The decision stays where the question puts it: after AFA-7 and E-5 (v0.2.88 or later), on the entry condition of §9. Audited 2026-11-28 ([#2145](https://github.com/shd101wyy/Yo/issues/2145)): the corrections are folded into §2 (G2, G7, G11), §7, §8, §9.1 and §10, and what stays open is under §11, "Found by the 2026-11-28 audit".
+**Status: BACKLOG, design ready (VERDICTS-97, 2026-11-28); adoption gated by [`issues/questions/2026-11-28-generators-on-frames.md`](../../issues/questions/2026-11-28-generators-on-frames.md) at v0.2.86, after AFA-7/E-5.** Designed by VERDICTS-97 (Fable 5.2) at the maintainer's request ("Can we start designing the generator now assuming the ERRORS_AS_VALUES.md will be already implemented?"); the maintainer approved landing it as the plan of record on 2026-11-28. Nothing is built and nothing is adopted. The decision stays where the question puts it: after AFA-7 and E-5, now at v0.2.86 (moved from v0.2.88 on 2026-12-01, below), on the entry condition of §9. Audited 2026-11-28 ([#2145](https://github.com/shd101wyy/Yo/issues/2145)): the corrections are folded into §2 (G2, G7, G11), §7, §8, §9.1 and §10, and what stays open is under §11, "Found by the 2026-11-28 audit".
 
 The fact base is `origin/develop` `bab404f2e` and the released v0.2.80. The reasoning, the measurements and the ranked alternatives are in the coordinator's `VERDICTS-97.md`; its probes, C model, census scripts and eval harness are the `v97-probes/` directory beside it. *Judgment* marks an assessment.
 
@@ -562,23 +562,23 @@ Adopt when the model is sound, the benchmarks pass their gate, and E-b shows the
 2. the compiler's output misses the benchmark gate after one repair round, or a non-recursive generator allocates;
 3. E-b shows no authorship gain, or G6 failing as the table above describes;
 4. AFA lands in a shape the lowering cannot share;
-5. at v0.2.88 no program asks for generators: std has 9 candidates and the compiler none.
+5. at v0.2.86 no program asks for generators: std has 9 candidates and the compiler none. The maintainer's request for `gen` in 0.3 (2026-12-01) answers this one, so it no longer stops the decision; the other four stay hard gates.
 
 ## 10. The PRs
 
-Nothing before the decision changes the compiler's language. Releases assume AFA-7 and E-5 at v0.2.86.
+Nothing before the decision changes the compiler's language. Releases assume AFA-7 and E-5 at v0.2.86 and follow [`POST_VBD_PLAN`](POST_VBD_PLAN.md) §4's map to v0.3.0. **The decision moved from v0.2.88 to v0.2.86 on 2026-12-01:** the maintainer asked for `gen` and `coro` in 0.3, which answers §9's condition 5, and the model, benchmark and eval conditions stay hard gates. If the decision says no, v0.3.0 ships errors as values and allocation-free async, and `gen` and `coro` move to v0.3.x.
 
 | PR | Release | Seed | Content | Size | Gate beyond Tier 1 |
 | --- | --- | --- | --- | --- | --- |
 | **G-0a** | now | no | This plan; the four findings below filed | S | refs check; fmt |
 | **G-0b** | any time | no | Delete `std/async`'s `yield` (it duplicates `yield_now`); sweep `tests/` (569 lines), `docs/` (54) and the pack (1) | S, mechanical | develop's battery; cli-diff |
-| **G-0c** | v0.2.83–87, as filler | no | §9.1's model and corpus, taking the resume argument (§6, "The general body"); §9.2's C model; §9.3's stage E-a; §9.4's fixtures; §12's census script. Built on `v0283/gen0`; results in §9.5 | M | the corpus in `today` mode |
-| **G-0d** | before G-1 | no | Fix the two blockers below | S–M each | their probes as tests |
-| **The decision** | v0.2.88 | — | The maintainer, on §9. E-b needs a build of G-1, so G-1 is written as a draft PR before the decision and merged after it | — | — |
-| **G-1** | v0.2.88–89 | A | `gen` and `yield` reserved; the general body (§6); G1–G11 and G13, with G12's detection (without it a recursive generator's embedding is infinite; only its repair waits for G-2); the lowering on AFA's frame code; the drop walk; the diagnostics; `tests/generators.test.yo` | L | the corpus in `target` mode; ASan; an emit-diff of `src/main.yo` with no change |
-| **G-2** | v0.2.89 | A | G12's `yo fix` repair; `Box(I) <: Iterator`; the benchmarks | M | §9.2's table |
-| **G-3** | v0.2.89–90 | A | G14 (`try`); G15 stage 1 in the verifier and the run-time asserts (lane E) | M | §9.4's fixtures |
-| **G-4** | v0.2.90 | B | std converts §8's four; docs in both languages; the pack; `yo explain` for the new codes | M | develop's battery; `markdown-yo` rebuilt |
+| **G-0c** | v0.2.83, as filler | no | §9.1's model and corpus, taking the resume argument (§6, "The general body"); §9.2's C model; §9.3's stage E-a; §9.4's fixtures; §12's census script. Built on `v0283/gen0`; results in §9.5 | M | the corpus in `today` mode |
+| **G-0d** | v0.2.85 | no | Fix the two blockers below | S–M each | their probes as tests |
+| **The decision** | v0.2.86 | — | The maintainer, on §9. E-b needs a build of G-1, so G-1 is written as a draft PR before the decision and merged after it | — | — |
+| **G-1** | v0.2.87 | A | `gen` and `yield` reserved; the general body (§6); G1–G11 and G13, with G12's detection (without it a recursive generator's embedding is infinite; only its repair waits for G-2); the lowering on AFA's frame code; the drop walk; the diagnostics; `tests/generators.test.yo` | L | the corpus in `target` mode; ASan; an emit-diff of `src/main.yo` with no change |
+| **G-2** | v0.2.88 | A | G12's `yo fix` repair; `Box(I) <: Iterator`; the benchmarks | M | §9.2's table |
+| **G-3** | v0.2.88 | A | G14 (`try`); G15 stage 1 in the verifier and the run-time asserts (lane E) | M | §9.4's fixtures |
+| **G-4** | v0.2.89 | B | std converts §8's four; docs in both languages; the pack; `yo explain` for the new codes | M | develop's battery; `markdown-yo` rebuilt |
 | **G-5** | on demand | A, B | Stage 2 contracts: `seq_of`, `yielded`, `produced` | M–L | — |
 | **G-6** | on demand | A, B | Async generators; leaf-direct recursion; overlapped frame fields | L each | — |
 

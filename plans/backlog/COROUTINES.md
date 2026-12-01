@@ -1,6 +1,6 @@
 # Coroutines: a `coro` block, the `gen` block with a parameter, whose value implements `Coroutine(R)`
 
-**Status: BACKLOG, adopted 2026-11-29 (VERDICTS-98); nothing is built.** Designed by VERDICTS-98 (Fable 5.2) at the maintainer's request for Rust-like stackless coroutines with values flowing both ways, and for a `coro(...)` builtin that mirrors `gen(...)`. The maintainer adopted it on 2026-11-29 in two steps: §11's option (b), so [`GENERATORS`](GENERATORS.md) G-1 builds the general suspendable body (GENERATORS.md §6, "The general body"), and then the `coro` surface itself. C-1 follows G-3 (v0.2.90–91). Only §9's two hard gates can stop it: the executable model's verdict on the rules, and the shared body working for `gen`. C-1 builds on G-1's general body; if the generators decision at v0.2.88 does not adopt `gen`, that body is still built, as C-1's base.
+**Status: BACKLOG, adopted 2026-11-29 (VERDICTS-98); nothing is built.** Designed by VERDICTS-98 (Fable 5.2) at the maintainer's request for Rust-like stackless coroutines with values flowing both ways, and for a `coro(...)` builtin that mirrors `gen(...)`. The maintainer adopted it on 2026-11-29 in two steps: §11's option (b), so [`GENERATORS`](GENERATORS.md) G-1 builds the general suspendable body (GENERATORS.md §6, "The general body"), and then the `coro` surface itself. C-1 follows G-3 (C-1 and C-3 in v0.2.89, C-2 and C-4 in v0.2.90). Only §9's two hard gates can stop it: the executable model's verdict on the rules, and the shared body working for `gen`. C-1 builds on G-1's general body; if the generators decision at v0.2.86 does not adopt `gen`, that body is still built, as C-1's base.
 
 The fact base is `origin/develop` `821253424` and the released v0.2.80. The reasoning, the measurements, the ranked options and the full probe table are in the coordinator's `VERDICTS-98.md`; its probes, C model and sketches are the `v98-probes/` directory beside it. Probe names below (`p04`, `t4`, …) are files there. *Judgment* marks an assessment.
 
@@ -551,15 +551,17 @@ Q1 is answered by this split: the gates are pass or fail, and rows 2 and 3 carry
 
 ## 10. The PRs
 
+The releases follow [`POST_VBD_PLAN`](POST_VBD_PLAN.md) §4's map to v0.3.0. The generators decision moved from v0.2.88 to v0.2.86 on 2026-12-01 (the maintainer asked for `gen` and `coro` in 0.3; the model, benchmark and eval conditions stay hard gates), and C-1 moved from v0.2.90–91 to v0.2.89 with it. See GENERATORS.md §10.
+
 | PR | Release | Seed | Content | Size | Gate beyond Tier 1 |
 | --- | --- | --- | --- | --- | --- |
 | **C-0a** | now | no | This plan; §7's four findings filed; GENERATORS.md §10 and §11, the plan index and the roadmap point here | S | refs check; fmt |
-| **C-0b** | v0.2.83–87, with G-0c | no | The typing model and corpus take the resume argument; §8's rows in `today` mode; the C16 ablation; the C model's table as a benchmark; §9's census script; the eval arm's tasks. Built on `v0283/gen0`; results in §8, "C-0b as built" | M | the corpus in `today` mode |
-| **G-1** | v0.2.88–89 | A | Builds the general body (GENERATORS.md §6, "The general body") | — | — |
-| **C-1** | after G-3, v0.2.90–91 | A | `coro` reserved; `Coroutine` and `CoroutineState` in the prelude; C1–C13 and C16; the lowering; the diagnostics; CV-0; `tests/coroutines.test.yo` | M | §9's gates; the corpus in `target` mode; ASan; an emit-diff of `src/main.yo` with no change |
-| **C-2** | after C-1 | A | `Box(C) <: Coroutine(R)` forwarding; the `Dyn` form; C12's `yo fix` repair; the benchmarks | M | §5's table on a real build |
-| **C-3** | with or right after C-1 | A | C14; CV-1 (lane E) | M | contract fixtures |
-| **C-4** | one release after C-1 | B | Docs in both languages; the pack; `yo explain`; the iterator adapter if a use exists; `std/http/wire.yo` | M | develop's battery |
+| **C-0b** | v0.2.83, with G-0c | no | The typing model and corpus take the resume argument; §8's rows in `today` mode; the C16 ablation; the C model's table as a benchmark; §9's census script; the eval arm's tasks. Built on `v0283/gen0`; results in §8, "C-0b as built" | M | the corpus in `today` mode |
+| **G-1** | v0.2.87 | A | Builds the general body (GENERATORS.md §6, "The general body") | — | — |
+| **C-1** | after G-3, v0.2.89 | A | `coro` reserved; `Coroutine` and `CoroutineState` in the prelude; C1–C13 and C16; the lowering; the diagnostics; CV-0; `tests/coroutines.test.yo` | M | §9's gates; the corpus in `target` mode; ASan; an emit-diff of `src/main.yo` with no change |
+| **C-2** | v0.2.90 | A | `Box(C) <: Coroutine(R)` forwarding; the `Dyn` form; C12's `yo fix` repair; the benchmarks | M | §5's table on a real build |
+| **C-3** | v0.2.89 | A | C14; CV-1 (lane E) | M | contract fixtures |
+| **C-4** | v0.2.90 | B | Docs in both languages; the pack; `yo explain`; the iterator adapter if a use exists; `std/http/wire.yo` | M | develop's battery |
 | **C-5** | on demand | A, B | CV-2; delegation; lending yields; the fixed-origin argument; async coroutines | L each | — |
 
 - **Seed gating.** C-1 adds one builtin name. The prelude text (the trait and the enum) is plain Yo that the v0.2.80 seed accepts, so it can land in the same PR. std writes `coro` one release later (C-4).

@@ -11296,24 +11296,22 @@ impl(
 export(ArcWeak);
 /// === Deref ===
 /// Deref — the projection `w.*` names: `deref` lends the `Target` place a
-/// `Deref` type stands for (auto-dereference, plans/VALUES_BY_DEFAULT.md
-/// §3.3). `DerefMut` is its write half, chosen as `IndexMut` is chosen for
-/// `Index`: a read of `w.*` calls `deref`; a write, a `&mut` lend, a
-/// `self : &mut Self` receiver and `addr_of` call `deref_mut`.
+/// `Deref` type stands for (VERDICTS-63, VERDICTS-73). `DerefMut` is its
+/// write half, chosen as `IndexMut` is chosen for `Index`: a read of `w.*`
+/// calls `deref`; a write, a `&mut` lend, a `self : &mut Self` receiver and
+/// `addr_of` call `deref_mut`. `.*` is the only dereference: `.` reads a
+/// member of `w`'s own type, so a payload's member is `w.*.m()`.
 ///
 /// Two kinds of type implement it:
 ///
 /// - a **handle** (`Box`, `Rc`, `Arc`): `w.*` is the payload its pointer
-///   names, read natively, and `deref` is `&self.*.*`. `w.field` and
-///   `w.method()` on a handle whose own members lack that name mean
-///   `w.*.field` and `w.*.method()`; a name both have is E0616 (decision
-///   32): `Rc.clone(b)` is the `Rc`'s `clone`, `b.*.clone()` the payload's.
-///   `Rc` and `Arc` have no `DerefMut`: their payload is read-only through
-///   the handle (decision 46).
-/// - an **owner** (`Array(T, N)`, a user type over unsized content): `w.*`
-///   is the place its `deref` projection yields, `&w.*` is `deref(&w)` and
-///   `&mut w.*` is `deref_mut(&mut w)`. A member only the view has forwards
-///   through `.*`; a member the owner has is the owner's.
+///   names, read natively, and `deref` is `&self.*.*`. `Rc` and `Arc` have
+///   no `DerefMut`: their payload is read-only through the handle (decision
+///   46).
+/// - an **owner** of unsized content (`Array(T, N)` and `ArrayList(T)` over
+///   `[T]`, `String` over `str`, a user type): `w.*` is the place its `deref`
+///   projection yields, `&w.*` is `deref(&w)` and `&mut w.*` is
+///   `deref_mut(&mut w)`. The view borrows `w`.
 ///
 /// Outside the prelude a `Deref` or `DerefMut` impl needs an unsized
 /// `Target` (`[T]`, `str`, a `Dyn`): a wrapper over a sized payload reaches
@@ -11322,15 +11320,15 @@ export(ArcWeak);
 /// ```yo
 /// P :: struct(n : i32);
 /// b := Box.new(P(n : i32(1)));
-/// assert(b.n == i32(1), "read through the box");
+/// assert(b.*.n == i32(1), "read through the box");
 /// a := Array(i32, 3)(i32(1), i32(2), i32(3));
 /// v := &a.*;
 /// assert(v.len() == usize(3), "an array's view is a slice");
 /// ```
 Deref :: trait(
   id := "Deref",
-  /// The place type `w.*` names.
-  Target : Type,
+  /// The place type `w.*` names; usually unsized.
+  Target : ?Sized,
   /// The place `w.*` names, lent shared.
   deref : (fn(self : &Self) -> &Self.Target)
 );
@@ -11340,7 +11338,7 @@ Deref :: trait(
 DerefMut :: trait(
   id := "DerefMut",
   /// The place type `w.*` names: the `Deref` impl's.
-  Target : Type,
+  Target : ?Sized,
   /// The place `w.*` names, lent exclusively.
   deref_mut : (fn(self : &mut Self) -> &mut Self.Target)
 );
