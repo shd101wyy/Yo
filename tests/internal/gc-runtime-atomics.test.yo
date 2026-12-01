@@ -62,7 +62,7 @@ emit_parallelism_runtime :: (fn() -> String)({
 });
 /// index_of that panics when the marker is missing (so a template rename fails
 /// loudly instead of slicing from index 0).
-must_find :: (fn(hay : &String, needle : str, from : usize) -> usize)(
+must_find :: (fn(hay : &String, needle : &(str, static), from : usize) -> usize)(
   match(
     hay.find(&needle, from),
     .Some(i) => i,
@@ -121,7 +121,7 @@ test("the worker pool: a worker takes its pinned queue first, and a pool shut do
 });
 /// The C text of one emitted runtime function: from its definition line to
 /// the first line that is exactly `}`.
-fn_body :: (fn(c : &String, signature : str) -> String)({
+fn_body :: (fn(c : &String, signature : &(str, static)) -> String)({
   start := must_find(c, signature, usize(0));
   close := must_find(c, "\n}", start);
   c.substring(start, close)
@@ -147,7 +147,7 @@ test("the Arc uniqueness lock is a CAS from 1 to 0 with acquire, the unlock a re
   assert(dead.contains("(uint16_t)__YO_WEAK_DEAD, memory_order_acq_rel)"), "the dead bit is set in one acq_rel RMW");
 });
 /// Pin: the dispose dispatch calls a `void*` thunk, never the typed
-/// `___dispose` behind a cast. The dispatch calls it as `void (*)(void*)`,
+/// drop glue behind a cast. The dispatch calls it as `void (*)(void*)`,
 /// and a typed function called that way is UB, which UBSan's
 /// `-fsanitize=function` aborts on at the first release
 /// (issues/fixed/runtime-callbacks-are-called-through-an-incompatible-function-pointer-type.md).
@@ -168,7 +168,7 @@ test("a dispose thunk is a void* forwarder, emitted once per dispose function", 
   assert(match(c.find(&thunk, at + usize(1)), .Some(_) => false, .None => true), "the thunk is emitted exactly once");
   assert(c.contains("static inline void __yo_dispose_thunk_yo_id_8(void* ptr) { yo_id_8(ptr); }"), "the second thunk is emitted");
 });
-/// Pin: a `Drop` impl's `___dispose` takes `self : &mut Self`, so its thunk
+/// Pin: a `Drop` impl's drop glue takes `self : &mut Self`, so its thunk
 /// passes the address of a local holding the handle (decision 45, #1343).
 test("a pointer-receiver dispose thunk passes the address of the handle", {
   mut(ctx) := mk_context();

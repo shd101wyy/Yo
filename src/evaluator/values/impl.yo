@@ -96,11 +96,11 @@ pragma(Pragma.AllowUnsafe);
 { some_t_bounds, FuncMeta, TypeValue, TypeValueNode, t_refine_inner, no_types, no_flags, shared_list, SharedList, fn_param_mut_ref_at, fn_param_by_value_at, slot_pointee_at, t_slot_pointee, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_result_is_ref, fn_result_origin_names, fn_param_slots, fn_param_in_result_origin, t_slot_is_borrow, t_origin_kind, t_origin_named, t_maybe_sized_kind, is_maybe_sized_kind, fn_result_slot, fn_result_composite_origin_names, fn_param_pointee_in_result_origin, t_slot_is_by_value } :: import("../../types/definitions.yo");
 { type_to_string, type_key_epoch } :: import("../../types/string.yo");
 { t_unit, t_type, t_some_t, t_some_t_of_kind, t_usize, register_some_binder_kind, clear_some_binder_kind, generate_some_type_id, enum_phantom_positions } :: import("../../types/creators.yo");
-{ is_some_type, is_function_type, is_expr_type, is_type_hierarchy_type, is_future_trait_type, is_fn_trait_type, cell_handle_view, is_type_0 } :: import("../../types/guards.yo");
+{ is_some_type, is_function_type, is_expr_type, is_type_hierarchy_type, is_future_trait_type, is_fn_trait_type, cell_handle_view } :: import("../../types/guards.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { is_implicitly_unsafe_capable_file, is_prelude_or_generated_file, is_std_module_path } :: import("../memory-safety.yo");
 { Substitution, subst_new, subst_add, subst_add_len_var, subst_set_self, substitute, _subst_clone } :: import("../../types/substitution.yo");
-{ get_all_some_types, fn_param_origins_narrower, type_mentions_some_type, is_bound_closure_identity, resolve_cell_chain, is_value_nominal_type, note_move_only_possible, bump_trait_impl_epoch, trait_impl_epoch, fn_param_is_ptr_borrow, type_is_sized, type_carries_origin, is_legacy_value_str, legacy_value_str, static_origin_marks_text } :: import("../../types/utils.yo");
+{ get_all_some_types, fn_param_origins_narrower, type_mentions_some_type, is_bound_closure_identity, resolve_cell_chain, is_value_nominal_type, note_move_only_possible, bump_trait_impl_epoch, trait_impl_epoch, fn_param_is_ptr_borrow, type_is_sized, type_carries_origin, static_origin_marks_text } :: import("../../types/utils.yo");
 { type_key, _tk_resolve_arg_slot, TYPE_IDENTITY_CACHE_CAP, type_identity_slot, type_identity_slot_holds, type_identity_cacheable, type_key_memo_check_enabled } :: import("../../types/type-key.yo");
 { stable_func_id, debug_knob, display_module_path, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, parse_raw_int } :: import("../../utils.yo");
 { register_func_type } :: import("../../function-value.yo");
@@ -161,7 +161,7 @@ pragma(Pragma.AllowUnsafe);
 { Exception, AnyError } :: import("std/error");
 { RefCell } :: import("std/sync/refcell");
 /// `Sized` (decision 49) is the type's structure: no impl can claim or deny it.
-_SIZED_IS_DERIVED :: "`Sized` is derived from a type's structure and is never implemented by hand: every type is `Sized` except `[T]`, a `?Sized` type variable and a struct whose last field is unsized (plans/VALUES_BY_DEFAULT.md decision 49).";
+_SIZED_IS_DERIVED :: "`Sized` is derived from a type's structure and is never implemented by hand: every type is `Sized` except `[T]`, a `?Sized` type variable and a struct whose last field is unsized.";
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
 /// generic over its element keeps the variable abstract through the slot, so
 /// uses of the result needing methods fail (see refcell.yo's filler block).
@@ -685,7 +685,7 @@ derive(MoveOnlyDecl, Clone);
 (g_move_only_fast_answers : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
 (mut(g_move_only_fast_epoch) : u64) = u64(0);
 /// `type_key`s being answered: a generic impl's where-clause check can ask
-/// about the same type again (it reaches `type_contains_rc_type`).
+/// about the same type again (it reaches `type_needs_drop`).
 (g_move_only_in_flight : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
 /// Drop every generic-impl entry registered by `owner` (a `file://` abs
 /// module path). Phase B2 — called for each module the LSP invalidates.
@@ -2281,7 +2281,7 @@ _throw_if_acyclic_impl :: (fn(trait_ty : &Option(TypeValue), tok : &Token, env :
         Box.new(
           format_error_message(
             tok,
-            `\`Acyclic\` is derived from a type's structure and is never implemented by hand: a type is \`Acyclic\` exactly when no cycle of strong edges is reachable from its values, a \`Weak\`/\`ArcWeak\` edge excluded (docs/en-US/WEAK.md). Break the back edge with \`Weak\` or drop the bound; \`impl(T, !Acyclic)\` still opts out (plans/archive/WEAK_AND_UNCOLLECTED_RC.md §4).`
+            `\`Acyclic\` is derived from a type's structure and is never implemented by hand: a type is \`Acyclic\` exactly when no cycle of strong edges is reachable from its values, a \`Weak\`/\`ArcWeak\` edge excluded (docs/en-US/WEAK.md). Break the back edge with \`Weak\` or drop the bound; \`impl(T, !Acyclic)\` still opts out.`
           )
         )
       )
@@ -2312,7 +2312,7 @@ _throw_if_unimplementable_marker_impl :: (fn(trait_ty : &Option(TypeValue), tok 
         Box.new(
           format_error_message(
             tok,
-            `\`Escapable\` is derived from a type's structure and is never implemented by hand: a type is \`Escapable\` exactly when it holds no reference and no borrow (plans/backlog/REFERENCES_AND_ORIGINS.md O10).`
+            `\`Escapable\` is derived from a type's structure and is never implemented by hand: a type is \`Escapable\` exactly when it holds no reference and no borrow.`
           )
         )
       )
@@ -2415,7 +2415,7 @@ _check_concrete_impl_coherence :: (fn(receiver_ty : &TypeValue, trait_ty : &Type
                 Box.new(
                   format_error_message(
                     tok,
-                    `Trait "${type_to_string(trait_ty)}" is already implemented for type "${type_to_string(receiver_ty)}" by the generic impl at ${ge.site}, which covers it. A type implements a trait at most once; there is no specialization (plans/reference/TRAIT_COHERENCE.md).`
+                    `Trait "${type_to_string(trait_ty)}" is already implemented for type "${type_to_string(receiver_ty)}" by the generic impl at ${ge.site}, which covers it. A type implements a trait at most once; there is no specialization.`
                   )
                 )
               )
@@ -2620,7 +2620,7 @@ _check_generic_impl_coherence :: (fn(entry : &GenericImplEntry, env : &Environme
               Box.new(
                 format_error_message(
                   tok,
-                  `Method "${f_name}" is already defined for type "${shown_receiver}" under the same bounds (first definition: ${prev}). Duplicate inherent method impls are not allowed — use a distinct name, or provide the second signature via a trait (plans/reference/FUNCTION_OVERLOADING_POLICY.md).`
+                  `Method "${f_name}" is already defined for type "${shown_receiver}" under the same bounds (first definition: ${prev}). Duplicate inherent method impls are not allowed — use a distinct name, or provide the second signature via a trait.`
                 )
               )
             )
@@ -2648,7 +2648,7 @@ _check_generic_impl_coherence :: (fn(entry : &GenericImplEntry, env : &Environme
           Box.new(
             format_error_message(
               tok,
-              `Trait "${type_to_string(substitute(&mut shown_w, &entry.trait_type))}" is already implemented for type "${shown_receiver}" (first impl: ${prev}). A type implements a trait at most once (plans/reference/TRAIT_COHERENCE.md).`
+              `Trait "${type_to_string(substitute(&mut shown_w, &entry.trait_type))}" is already implemented for type "${shown_receiver}" (first impl: ${prev}). A type implements a trait at most once.`
             )
           )
         )
@@ -2669,7 +2669,7 @@ _check_generic_impl_coherence :: (fn(entry : &GenericImplEntry, env : &Environme
                 Box.new(
                   format_error_message(
                     tok,
-                    `Trait "${type_to_string(&cr.trait_ty)}" is already implemented for type "${type_to_string(&cr.receiver_ty)}" (first impl: ${cr.site}), and this generic impl covers it too. A type implements a trait at most once; there is no specialization (plans/reference/TRAIT_COHERENCE.md).`
+                    `Trait "${type_to_string(&cr.trait_ty)}" is already implemented for type "${type_to_string(&cr.receiver_ty)}" (first impl: ${cr.site}), and this generic impl covers it too. A type implements a trait at most once; there is no specialization.`
                   )
                 )
               )
@@ -4526,7 +4526,7 @@ _impl_member_origin_checks :: (fn(actual : &TypeValue, expected : &TypeValue, re
             with_code(
               format_error_message_with_help(
                 name_tok,
-                `Type "${type_to_string(receiver_ty)}" does not implement required trait "${type_to_string(trait_ty)}" as written: member "${method_name}"'s result may point into ${ro_msg}, which the trait's result origin does not name. An impl may declare a narrower result origin than its trait, never a wider one: a call through the trait (a \`Dyn\`, or a generic body) frees the arguments the trait's origin leaves out (decision 43, O7).`,
+                `Type "${type_to_string(receiver_ty)}" does not implement required trait "${type_to_string(trait_ty)}" as written: member "${method_name}"'s result may point into ${ro_msg}, which the trait's result origin does not name. An impl may declare a narrower result origin than its trait, never a wider one: a call through the trait (a \`Dyn\`, or a generic body) frees the arguments the trait's origin leaves out.`,
                 Option(String).Some(`spell the member's result origin within the trait's, e.g. \`-> &(T, self)\` when the trait's is \`self\``)
               ),
               E_ORIGIN_MISMATCH
@@ -4549,7 +4549,7 @@ _impl_member_origin_checks :: (fn(actual : &TypeValue, expected : &TypeValue, re
             with_code(
               format_error_message_with_help(
                 name_tok,
-                `Type "${type_to_string(receiver_ty)}" does not implement required trait "${type_to_string(trait_ty)}" as written: member "${method_name}" relates the origins of ${po_msg}, which the trait's signature leaves independent. Parameters are invariant: a call through the trait (a \`Dyn\`, or a generic body) passes arguments whose origins are unrelated, so the member could store one into the other past its scope (decision 43, O3 step 3, O7).`,
+                `Type "${type_to_string(receiver_ty)}" does not implement required trait "${type_to_string(trait_ty)}" as written: member "${method_name}" relates the origins of ${po_msg}, which the trait's signature leaves independent. Parameters are invariant: a call through the trait (a \`Dyn\`, or a generic body) passes arguments whose origins are unrelated, so the member could store one into the other past its scope.`,
                 Option(String).Some(`declare the member's parameters as the trait does (each elided \`&\` its own origin), or relate them in the trait's signature`)
               ),
               E_ORIGIN_MISMATCH
@@ -4660,7 +4660,7 @@ _c3_eval_colon_pair :: (
             Box.new(
               format_error_message(
                 &name_tok,
-                `Method "${method_name}" is already defined for this type (first definition: ${__prev_site}). Duplicate inherent method impls are not allowed — use a distinct name (e.g. a comptime_ prefix), or provide the second signature via a trait (plans/reference/FUNCTION_OVERLOADING_POLICY.md).`
+                `Method "${method_name}" is already defined for this type (first definition: ${__prev_site}). Duplicate inherent method impls are not allowed — use a distinct name (e.g. a comptime_ prefix), or provide the second signature via a trait.`
               )
             )
           )
@@ -4774,7 +4774,7 @@ _c3_eval_colon_pair :: (
         .None => ()
       );
       // `Drop.drop` takes `self : &mut Self` (plans/VALUES_BY_DEFAULT.md
-      // decision 45, Rust's `drop(&mut self)`): the synthesized `___dispose`
+      // decision 45, Rust's `drop(&mut self)`): the synthesized `__yo_drop_glue`
       // passes the dropped storage's address so the destructor's writes are
       // what the field drops then read. The receiver's mode is otherwise
       // adopted from the trait (`_with_receiver_mode_of`), so the destructor
@@ -4789,7 +4789,7 @@ _c3_eval_colon_pair :: (
                 Box.new(
                   format_error_message(
                     &name_tok,
-                    `Type "${type_to_string(&st.receiver_ty)}" does not implement required trait "Drop" as written: member "drop" has type ${type_to_string(&fi.ty())}, but the trait requires the receiver \`self : &mut Self\` (Rust's \`drop(&mut self)\`, plans/VALUES_BY_DEFAULT.md decision 45): the destructor may write the value it drops.`
+                    `Type "${type_to_string(&st.receiver_ty)}" does not implement required trait "Drop" as written: member "drop" has type ${type_to_string(&fi.ty())}, but the trait requires the receiver \`self : &mut Self\` (Rust's \`drop(&mut self)\`): the destructor may write the value it drops.`
                   )
                 )
               )
@@ -4801,27 +4801,7 @@ _c3_eval_colon_pair :: (
       // Adopt a private copy: the in-flight env is pushed/popped on later
       // and a recorded snapshot is shared between ExprInfos.
       st.env = expr_info_adopt_env(&fi);
-      // The legacy value `str` at an associated type (decision 49,
-      // `unsized_legacy_spellings`): `TryFrom(i32)(Error : str, …)` binds
-      // `Error := &(str, static)`, the sized type the value spelling means,
-      // as `ArrayList(str)` does at a `comptime(V) : Type` binder
-      // (issues/fixed/2026-11-17-a-legacy-str-associated-type-stays-the-unsized-str.md).
-      ls_aliased := match(
-        fi.value(),
-        .Some(Rc(.TypeVal(ls_t))) => cond(
-          (is_legacy_value_str(&ls_t) && match(&expected_method_ty, .Some(ls_et) => is_type_0(ls_et), .None => false)) => Option(TypeValue).Some(legacy_value_str(&ls_t)),
-          true => Option(TypeValue).None
-        ),
-        _ => Option(TypeValue).None
-      );
-      method_val := match(
-        ls_aliased,
-        .Some(ls_ty) => {
-          fi.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.TypeVal(ls_ty.clone()))));
-          Rc.new(EvalValueNode.TypeVal(Rc.clone(ls_ty)))
-        },
-        .None => match(fi.value(), .Some(v) => v, .None => Rc.new(EvalValueNode.UnitVal))
-      );
+      method_val := match(fi.value(), .Some(v) => v, .None => Rc.new(EvalValueNode.UnitVal));
       // Make this field visible to later fields' `Self.X`
       // within the SAME trait entry. Only TYPE-valued fields
       // (associated types like `Output : u8`) — `Self.X` never
@@ -6424,7 +6404,7 @@ evaluate_module_value :: (
                 Box.new(
                   format_error_message(
                     ast_expr_token(&field_expr),
-                    `\`Escapable\` is derived from a type's structure and is never implemented by hand: a type is \`Escapable\` exactly when it holds no reference and no borrow (plans/backlog/REFERENCES_AND_ORIGINS.md O10).`
+                    `\`Escapable\` is derived from a type's structure and is never implemented by hand: a type is \`Escapable\` exactly when it holds no reference and no borrow.`
                   )
                 )
               )
@@ -6542,7 +6522,7 @@ evaluate_module_value :: (
                       Box.new(
                         format_error_message(
                           &coh_tok,
-                          `Trait "${type_to_string(&ctt.*)}" is already implemented for type "${type_to_string(&receiver_ty)}" (first impl: ${coh_prev}). A type implements a trait at most once (plans/reference/TRAIT_COHERENCE.md).`
+                          `Trait "${type_to_string(&ctt.*)}" is already implemented for type "${type_to_string(&receiver_ty)}" (first impl: ${coh_prev}). A type implements a trait at most once.`
                         )
                       )
                     )
@@ -7521,7 +7501,7 @@ _clone_and_copy_traits :: (fn(env : &Environment) -> Option(_CloneCopyTraits))(
 _hand_written_clone_on_copy_msg :: (fn(receiver_ty : &TypeValue, other_site : &Option(String)) -> String)({
   where_it := match(other_site, .Some(s) => ` (the hand-written Clone impl is at ${s})`, .None => String.new());
   shown := type_to_string(receiver_ty);
-  `Type "${shown}" implements Copy, so its Clone may not be hand-written${where_it}: a Copy type's clone() is the bitwise copy, so a hand-written Clone impl can only repeat it or contradict it (plans/VALUES_BY_DEFAULT.md decision 36). Write derive(${shown}, Clone) instead: a derived clone is field-wise, which for Copy fields is the copy.`
+  `Type "${shown}" implements Copy, so its Clone may not be hand-written${where_it}: a Copy type's clone() is the bitwise copy, so a hand-written Clone impl can only repeat it or contradict it. Write derive(${shown}, Clone) instead: a derived clone is field-wise, which for Copy fields is the copy.`
 });
 /// Is the trait constructor at `trait_tok` hand-written: outside the prelude
 /// (whose derive templates and primitive impls are exempt) and outside

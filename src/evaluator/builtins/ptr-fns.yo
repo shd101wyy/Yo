@@ -110,7 +110,7 @@ _spelled_origin_error :: (fn(name : &String, ctx : &EvalContext) -> Option(_Proj
       origin_text := if(names.len() == usize(1), match(names.get(usize(0)), .Some(n) => n, .None => String.new()), `(${_join_names(&names)})`);
       return(
         _proj_err(
-          `This projection's result is declared \`&(T, ${origin_text})\`, and this place is reached from \`${name}\`, which that origin does not name: a result points only into the places its origin lists (decision 43, O3's return rule).`,
+          `This projection's result is declared \`&(T, ${origin_text})\`, and this place is reached from \`${name}\`, which that origin does not name: a result points only into the places its origin lists.`,
           Option(&(str, static)).Some(E_ORIGIN_MISMATCH)
         )
       );
@@ -137,7 +137,7 @@ _field_origin_error :: (fn(field_ty : &TypeValue, ctx : &EvalContext) -> Option(
       return(
         Option(Option(_ProjRootError)).Some(
           _proj_err(
-            `This projection's result is declared \`&(T, ${origin_text})\`, and this place is what a reference field refers to, in the places of origin \`${fo_n}\`, which that origin does not name: a result points only into the places its origin lists (decision 43, O3's return rule).`,
+            `This projection's result is declared \`&(T, ${origin_text})\`, and this place is what a reference field refers to, in the places of origin \`${fo_n}\`, which that origin does not name: a result points only into the places its origin lists.`,
             Option(&(str, static)).Some(E_ORIGIN_MISMATCH)
           )
         )
@@ -231,7 +231,7 @@ _projection_root_name_error :: (fn(name : &String, is_mut : bool, env : &Environ
       // A closure's result origin is per-call (O2): its own reference
       // parameters, never a capture, which outlives the call.
       _place_root_is_closure_capture(name, &v, env, ctx) => _proj_err(
-        `A closure's reference result is reached from one of its own \`&\`/\`&mut\` parameters (its origin is per-call, decision 43 O2), and \`${name}\` is a binding of the enclosing function, which the closure captures.`,
+        `A closure's reference result is reached from one of its own \`&\`/\`&mut\` parameters (its origin is per-call), and \`${name}\` is a binding of the enclosing function, which the closure captures.`,
         Option(&(str, static)).Some(E_ORIGIN_MISMATCH)
       ),
       // A `match` binding of a reference payload (decision 43 step 3):
@@ -245,7 +245,7 @@ _projection_root_name_error :: (fn(name : &String, is_mut : bool, env : &Environ
       // parameters (`return(r)`, `&r.*`).
       (!v.*.is_parameter() && (!v.*.is_compile_time_only() && local_borrow_info_of_variable(&v).is_some())) => _local_borrow_root_error(name, &v, is_mut, env, ctx),
       (!v.*.is_parameter() || v.*.is_compile_time_only() || !(v.*.is_ref() || v.*.is_imm_borrow())) => _proj_err(
-        `A projection yields a place reached from one of its \`&\`/\`&mut\` parameters, and \`${name}\` is ${cond(v.*.is_parameter() => "a by-value parameter", v.*.is_module_level() => "a module-level binding", true => "a local")}: its storage ends with the call (decision 24, the single-root rule).`,
+        `A projection yields a place reached from one of its \`&\`/\`&mut\` parameters, and \`${name}\` is ${cond(v.*.is_parameter() => "a by-value parameter", v.*.is_module_level() => "a module-level binding", true => "a local")}: its storage ends with the call.`,
         if(v.*.is_module_level(), Option(&(str, static)).None, Option(&(str, static)).Some(E_LOCAL_BORROW_ESCAPES))
       ),
       (is_mut && (!v.*.is_ref() || v.*.is_imm_borrow())) => _proj_err(
@@ -318,7 +318,7 @@ _projection_root_error :: (fn(place : &AstExpr, is_mut : bool, env : &Environmen
       ),
       match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(place)), .Some(pi) => expr_info_index_trait_ptr_type(&pi).is_some(), .None => false) => _projection_root_error(&pr_callee, is_mut, env, ctx),
       projection_call_mode_of(place, ctx).is_some() => _projection_call_root_error(place, is_mut, env, ctx),
-      true => _proj_err(String.from("A projection yields a place, and this is a temporary: its storage ends with the call (decision 24, the single-root rule)."), Option(&(str, static)).Some(E_LOCAL_BORROW_ESCAPES))
+      true => _proj_err(String.from("A projection yields a place, and this is a temporary: its storage ends with the call."), Option(&(str, static)).Some(E_LOCAL_BORROW_ESCAPES))
     )
   )
 });
@@ -337,7 +337,7 @@ _local_borrow_root_error :: (fn(name : &String, v : &Variable, is_mut : bool, en
     if(lp.through_cell || (lp.module_root || (lp.root_name == name.clone())), {
       return(
         _proj_err(
-          `A projection yields a place reached from one of its \`&\`/\`&mut\` parameters, and \`${name}\` borrows \`${lp.text}\`, which is not reached from one: its storage ends with the call (decision 24, the single-root rule).`,
+          `A projection yields a place reached from one of its \`&\`/\`&mut\` parameters, and \`${name}\` borrows \`${lp.text}\`, which is not reached from one: its storage ends with the call.`,
           Option(&(str, static)).Some(E_LOCAL_BORROW_ESCAPES)
         )
       );
@@ -345,7 +345,7 @@ _local_borrow_root_error :: (fn(name : &String, v : &Variable, is_mut : bool, en
     match(_projection_root_name_error(&lp.root_name, is_mut, env, ctx), .Some(e) => return(Option(_ProjRootError).Some(e)), .None => ());
   });
   if(info.places.len() == usize(0), {
-    return(_proj_err(`A projection yields a place reached from one of its \`&\`/\`&mut\` parameters, and \`${name}\` is a local: its storage ends with the call (decision 24, the single-root rule).`, Option(&(str, static)).Some(E_LOCAL_BORROW_ESCAPES)));
+    return(_proj_err(`A projection yields a place reached from one of its \`&\`/\`&mut\` parameters, and \`${name}\` is a local: its storage ends with the call.`, Option(&(str, static)).Some(E_LOCAL_BORROW_ESCAPES)));
   });
   Option(_ProjRootError).None
 });
@@ -373,7 +373,7 @@ _ref_payload_root_error :: (fn(name : &String, v : &Variable, is_mut : bool, env
   });
   cond(
     (checked == usize(0)) => _proj_err(
-      `A projection yields a place reached from one of its \`&\`/\`&mut\` parameters, and \`${name}\` binds a reference out of \`${ast_expr_to_string(&scr)}\`, which borrows none of them: its storage ends with the call (decision 24, the single-root rule).`,
+      `A projection yields a place reached from one of its \`&\`/\`&mut\` parameters, and \`${name}\` binds a reference out of \`${ast_expr_to_string(&scr)}\`, which borrows none of them: its storage ends with the call.`,
       Option(&(str, static)).Some(E_LOCAL_BORROW_ESCAPES)
     ),
     true => Option(_ProjRootError).None
@@ -417,8 +417,8 @@ _projection_call_root_error :: (fn(call : &AstExpr, is_mut : bool, env : &Enviro
     if(!roots(i).by_value && ((!inner_mut || roots(i).is_mut) && is_temporary_operand(&root_arg, env, ctx)), {
       return(
         _proj_err(
-          `A projection yields a place reached from one of its \`&\`/\`&mut\` parameters, and this one is reached through \`${ast_expr_to_string(&root_arg)}\`, a temporary that is dropped when the body ends, before the caller reads the result (decision 24, the single-root rule; R-TEMP).`,
-          Option(str).Some(E_LOCAL_BORROW_ESCAPES)
+          `A projection yields a place reached from one of its \`&\`/\`&mut\` parameters, and this one is reached through \`${ast_expr_to_string(&root_arg)}\`, a temporary that is dropped when the body ends, before the caller reads the result.`,
+          Option(&(str, static)).Some(E_LOCAL_BORROW_ESCAPES)
         )
       );
     });
@@ -445,7 +445,7 @@ _projection_call_root_error :: (fn(call : &AstExpr, is_mut : bool, env : &Enviro
     i = (i + usize(1));
   });
   cond(
-    (checked == usize(0)) => _proj_err(String.from("A projection yields a place, and this call borrows no argument: its storage ends with the call (decision 24, the single-root rule)."), Option(&(str, static)).Some(E_LOCAL_BORROW_ESCAPES)),
+    (checked == usize(0)) => _proj_err(String.from("A projection yields a place, and this call borrows no argument: its storage ends with the call."), Option(&(str, static)).Some(E_LOCAL_BORROW_ESCAPES)),
     true => Option(_ProjRootError).None
   )
 });
@@ -457,7 +457,7 @@ _held_place_root_error :: (fn(hp : &OriginRootPlace, is_mut : bool, holder : &As
     get_variables_from_env(env, hp.place.root_name.clone()).last_cloned(),
     .Some(v) => cond(
       (!v.*.is_parameter() || v.*.is_compile_time_only() || !(v.*.is_ref() || v.*.is_imm_borrow())) => _proj_err(
-        `A projection yields a place reached from one of its \`&\`/\`&mut\` parameters, and \`${ast_expr_to_string(holder)}\` points into \`${hp.place.text}\`, ${cond(v.*.is_parameter() => "a by-value parameter", v.*.is_module_level() => "a module-level binding", true => "a local")}: its storage ends with the call (decision 24, the single-root rule).`,
+        `A projection yields a place reached from one of its \`&\`/\`&mut\` parameters, and \`${ast_expr_to_string(holder)}\` points into \`${hp.place.text}\`, ${cond(v.*.is_parameter() => "a by-value parameter", v.*.is_module_level() => "a module-level binding", true => "a local")}: its storage ends with the call.`,
         if(v.*.is_module_level(), Option(&(str, static)).None, Option(&(str, static)).Some(E_LOCAL_BORROW_ESCAPES))
       ),
       (is_mut && (!v.*.is_ref() || v.*.is_imm_borrow())) => _proj_err(
@@ -744,7 +744,7 @@ evaluate_address_call :: (
               with_code(
                 format_error_message_with_help(
                   &ptok,
-                  `\`addr_of(${bp_place})\` takes the address of ${bp_what}, and a \`&T\` parameter has no stable address: it is passed as a copy (decision 34), so the pointer would point at the callee's copy, not at the caller's place, and dangle once the call returns.`,
+                  `\`addr_of(${bp_place})\` takes the address of ${bp_what}, and a \`&T\` parameter has no stable address: it is passed as a copy, so the pointer would point at the callee's copy, not at the caller's place, and dangle once the call returns.`,
                   Option(String).Some(
                     `for the caller's address, declare the parameter \`${bp.*.name} : *${bp_ty}\` and pass \`addr_of(place)\` at the call, or \`${bp.*.name} : &mut ${bp_ty}\` (passed as a pointer); to read the value, use \`${bp.*.name}\` itself`
                   )

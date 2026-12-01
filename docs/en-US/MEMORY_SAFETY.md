@@ -18,7 +18,7 @@ That is the rule. It is enforced by removing UB-capable constructs from the user
 
 Everything you'd expect from a modern general-purpose language:
 
-- **Value types.** `i32`, `bool`, `str` (a view of STATIC string bytes — immortal backing), structs, enums, tuples, `Array(T, N)`.
+- **Value types.** `i32`, `bool`, structs, enums, tuples, `Array(T, N)`. A string literal is `&(str, static)`, a view of STATIC string bytes (immortal backing).
 - **Heap-managed collections.** `ArrayList(T)`, `HashMap(K, V)`, `HashSet(T)`, `Deque(T)`, `String`. `ArrayList(T)` and `String` are uniquely owned values: a copy is a move or an explicit `.clone()`.
 - **Shared ownership.** `Rc(T)` (non-atomic reference counting, single-threaded) and `Arc(T)` (atomic reference counting for cross-thread sharing). A shared payload is read-only through the handle; shared mutation goes through a door such as `RefCell`, `Mutex` or an atomic.
 - **Sum / option / result types.** `Option(T)`, `Result(T, E)`, your own `enum`s.
@@ -128,7 +128,7 @@ Use cases:
 
 The language also closes the **dangling-view hole** that other languages with raw-pointer abstractions have to manage by hand, by construction:
 
-- `str` is the only built-in view type, and it can only refer to **static** string data (literals, `comptime_str`) — it is never backed by a heap buffer that could be freed under it.
+- **A string view is a reference.** A literal is `&(str, static)`, a view of **static** bytes that no heap buffer backs, and a range `&s(a..b)` of a string view `s` is a `&str` with the origin of `s`, so it cannot outlive what `s` borrows (a range of a literal stays static).
 - **Range operations on collections copy.** `list(usize(1)..usize(3))` and `String` ranges produce an owned value, not a window into the source buffer — there is no heap-backed slice type to dangle.
 - **Element access hands out values, never interior pointers.** `xs.get(i)` returns the element — for a `Copy` element it is a copy, written back with `xs(i) = v`; a `String`, an `Rc(T)` handle or another element that is not `Copy` is copied out with `xs.get_cloned(i)` (an `Rc` clone is a second handle to the same cell, which survives the container's growth/realloc) and written in place with `xs.with(i, s => …)`. No safe expression yields a pointer into a container's buffer, so growth invalidation is inexpressible.
 

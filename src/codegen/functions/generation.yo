@@ -560,26 +560,12 @@ generate_function :: (fn(function_value : &EvalValue, c_function_name : &String,
       prototype := generate_function_prototype(&function_type, c_function_name.clone(), &mut context.base, &async_override, is_closure_fn(func_id.clone()));
       is_exported := ((c_function_name.* == "__yo_user_main") || context.base.exported_function_labels.contains_key(func_id.clone()));
       // Non-exported functions are `static inline` and exported ones carry no
-      // linkage prefix. A third arm used to give "RC helpers" `always_inline`,
-      // keyed on the C name CONTAINING `___drop` / `___dispose`.
-      // It never did what it meant to: the real per-type helpers are named
-      // `__yo_dispose___yo_dyn_box___yo_tN` — one underscore before the verb —
-      // so the predicate missed every one of them, and they are reached ONLY
-      // through the stored `header.dispose_fn` pointer anyway (verified:
-      // prototype + assignment + definition, zero direct call sites), which no
-      // attribute can inline.
-      //
-      // It was not strictly UNREACHABLE, which is the more interesting reason
-      // to delete it: a specialization's signature folds every non-alnum byte
-      // to `_` and joins the parts with `_` (compute_compile_time_signature),
-      // so a mangled name CAN land on the triple-underscore shape by
-      // coincidence — meaning the arm applied `always_inline` to whichever
-      // arbitrary function happened to mangle that way, which is worse than
-      // not applying it at all. Empirically it fires for nothing: zero
-      // code-position `always_inline` in a 143 MB self-emission and in the
-      // test-suite batch emissions. And dropping the attribute can only
-      // relax — `always_inline` on a function clang cannot inline is a hard
-      // error, so removing it never introduces one.
+      // linkage prefix. There is no third arm for RC helpers: one keyed on a
+      // substring of the C name matched no helper the compiler emits (the
+      // per-type dispose of a dyn box is `__yo_dispose___yo_dyn_box_<T>`,
+      // reached only through the stored `header.dispose_fn` pointer, which no
+      // attribute can inline) and could match a mangled specialization name
+      // by coincidence.
       //
       // `declarations.yo` must keep the same two arms: a prototype/definition
       // linkage mismatch is "static declaration follows non-static" at every
@@ -1239,7 +1225,7 @@ ${io_body}  return io;
   context.emitter.emit_string(&out);
 });
 /// The type of `io`'s runtime field `label`.
-_io_field_type :: (fn(io : &TypeValue, label : str) -> Option(TypeValue))({
+_io_field_type :: (fn(io : &TypeValue, label : &(str, static)) -> Option(TypeValue))({
   fields := get_runtime_struct_fields(io);
   (i : usize) = usize(0);
   while(i < fields.len(), {

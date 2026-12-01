@@ -569,7 +569,7 @@ main :: (fn() -> unit)({
 ### `Copy` (decision 36)
 
 - `Copy :: trait(id := "Copy", where(Self <: Clone))` requires `Clone`. Integers, floats, `bool`, `char`, the
-  C number types, `unit`, `str` and `*(T)` are `Copy`; `Option(T)`/`Result(T, E)` under `where(T <: Copy)`.
+  C number types, `unit`, `&T` and `*(T)` are `Copy`; `Option(T)`/`Result(T, E)` under `where(T <: Copy)`.
 - Opt in with `derive(T, Copy, Clone)` (also for function-local types), or `impl(T, Copy())` beside a
   `Clone` impl. Generic: `derive(generic(T : Type), where(T <: Clone), Pair(T), Clone)` plus
   `derive(generic(T : Type), where(T <: Copy), Pair(T), Copy)`. `derive(T, Copy)` alone is an error naming
@@ -687,7 +687,7 @@ infix pattern needs its own parentheses.
 Shape :: enum(
   Circle(radius : i32),
   Rectangle(width : i32, height : i32),
-  Triangle(base : i32, height : i32, label : str)
+  Triangle(base : i32, height : i32, label : &(str, static))
 );
 
 area :: (fn(s : Shape) -> i32)(
@@ -1063,7 +1063,7 @@ result :: add1(i32(2)); // 3
 ### Derives
 
 - The prelude registers derive rules for `Eq`, `Hash`, `Clone`, `Ord`, `Default` only. `derive(X, Debug)`
-  needs `{ Debug } :: import("std/fmt");` first (rule in `std/fmt/to-string.yo`), `derive(X, Error(...))`
+  needs `{ Debug } :: import("std/fmt");` first (rule in `std/fmt/display.yo`), `derive(X, Error(...))`
   `std/error`; otherwise "derive: trait 'Debug' does not have a derive rule". `Display` has no derive rule:
   write `impl(X, Display(fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(...)))`.
 - A top-level `derive(T, …)` is order-independent like `impl(T, …)`.
@@ -1123,9 +1123,9 @@ forced on the first lookup that would miss.
 
 ## Strings
 
-- `"hello"` is `str` (the builtin view of static bytes) at run time and `comptime_str` at compile time.
-  `comptime_str` does not convert to `str` in a return: use `str.from_raw_parts((*u8)("..."), usize(N))`.
-- **A `"..."` literal is never a `String`**: it widens to `str`, `*(u8)` and `*(char)` only, so passing one
+- `"hello"` is `&(str, static)` (a view of static bytes) at run time and `comptime_str` at compile time; a
+  `comptime_str` returned from a `-> &(str, static)` function becomes that view.
+- **A `"..."` literal is never a `String`**: it widens to `&str`, `*(u8)` and `*(char)` only, so passing one
   to a `String` parameter is E0601 (likewise `1.5` to an integer). Write `` `hello` `` (preferred) or
   `String.from("hello")`.
 - `(*u8)("literal")` is valid; only pointer-to-pointer and `comptime_str`-to-pointer casts exist
@@ -1141,9 +1141,11 @@ forced on the first lookup that would miss.
   every positional argument are byte offsets, at compile time and run time. `substring` panics inside a rune
   (`try_substring` does not); rune work goes through `chars()` / `char_indices()`, the rune count is
   `s.chars().count()` (`docs/en-US/STRINGS.md`).
-- Range indexing COPIES: `arr(a..b)` is a new `ArrayList(T)`, `s(a..b)` on `String` a new `String`; `str`
-  ranges are zero-copy static windows. There is no aliasing view type (`Slice(T)`, `String.as_str()`,
-  `ArrayList.as_slice()`, `ListView(T)` and `RawSlice(T)` are gone).
+- Range indexing COPIES on collections: `arr(a..b)` is a new `ArrayList(T)`, `s(a..b)` on `String` a new
+  `String`. A `str` range is a place: `&s(a..b)` is a `&str` with the origin of `s` (a range of a literal is
+  `&(str, static)`). `str` has no value spelling: a by-value `str` is E0619; write `&str` or `&(str, static)`.
+  There is no aliasing view type (`Slice(T)`, `String.as_str()`, `ArrayList.as_slice()`, `ListView(T)` and
+  `RawSlice(T)` are gone).
 
 ## Integers
 

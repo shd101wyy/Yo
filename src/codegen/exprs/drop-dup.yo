@@ -1,7 +1,8 @@
 //! Drop code generation.
 //!
-//! `get_drop_function_for_type` resolves a type's `___drop` C function through
-//! the type-trait-method REGISTRY (`evaluator/values/type-trait-methods.yo`).
+//! `get_dispose_function_for_type` resolves a type's drop glue
+//! (`DROP_GLUE_METHOD_LABEL`) through the type-trait-method REGISTRY
+//! (`evaluator/values/type-trait-methods.yo`).
 //!
 //! `generate_drop_code_for_value` recurses through arrays/tuples and emits the
 //! type's dispose (its `Drop`, then its fields) for struct/enum values and a
@@ -17,7 +18,7 @@
 //! For the monomorphized corpus the value type is already concrete, so this is
 //! a no-op; unresolved-SomeT params (Phase-3 generics) need Gap-6 resolution.
 { String } :: import("std/string");
-{ AstExpr, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_text, ast_expr_id, ast_expr_to_string, BF_DROP, DROP_GLUE_METHOD_LABEL, BF_DOT } :: import("../../expr.yo");
+{ AstExpr, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_text, ast_expr_id, ast_expr_to_string, BF_DROP, DROP_GLUE_METHOD_LABEL } :: import("../../expr.yo");
 { EvalValue } :: import("../../value.yo");
 { TypeValue, no_types, no_labels, slot_pointee_at } :: import("../../types/definitions.yo");
 { is_array_type, is_tuple_type, is_dyn_type, is_atomic_reference_enum_type, is_reference_enum_type, is_struct_type, is_enum_type, is_some_type, is_newtype_type, is_unique_box_type, is_cell_primitive_type, is_counted_handle_type, is_atomic_counted_handle_type, cell_handle_view } :: import("../../types/guards.yo");
@@ -27,7 +28,7 @@
 { eprintln } :: import("std/fmt");
 { expr_info_early_return_only_deferred_drop_expressions, scope_variables, is_fnonce_capture_drop, is_fnonce_post_call_release } :: import("../../expr-info.yo");
 { is_temp_variable_name } :: import("../../utils.yo");
-{ MethodEntry, get_type_trait_methods_by_name, type_id_or_empty } :: import("../../evaluator/values/type-trait-methods.yo");
+{ get_type_trait_methods_by_name } :: import("../../evaluator/values/type-trait-methods.yo");
 { take_short_circuit_handled, FunctionGenerationContext, sm_owns_fnonce_captures } :: import("../functions/context.yo");
 { _call_generate_expr } :: import("./dispatch.yo");
 { Emitter } :: import("../../emitter.yo");
@@ -37,24 +38,11 @@
 { sm_slot_of } :: import("../async/state-machine-naming.yo");
 { replace } :: import("std/mem");
 { codegen_fatal_expr } :: import("../constants.yo");
-/// The registered C name of the first `method_name` entry for `type`, if it is
-/// a function value registered in the codegen function table.
-_method_c_name :: (fn(type : &TypeValue, method_name : str, context : &FunctionGenerationContext) -> Option(String))({
-  if(!(is_struct_type(type) || is_enum_type(type) || is_dyn_type(type) || is_some_type(type)), {
-    return(Option(String).None);
-  });
-  methods := get_type_trait_methods_by_name(type_id_or_empty(type), String.from(method_name));
-  match(methods.get_cloned(usize(0)), .Some(entry) => match(entry.value.clone(), .Some(v) => match(v, Rc(.FuncVal(__fvd1, _)) => match(context.base.get_function_entry(&__fvd1.*.func_id), .Some(e) => Option(String).Some(e.c_name.clone()), .None => Option(String).None), _ => Option(String).None), .None => Option(String).None), .None => Option(String).None)
-});
-/// The C name of `type`'s `___drop` function, if any.
-get_drop_function_for_type :: (fn(type : &TypeValue, context : &FunctionGenerationContext) -> Option(String))(
-  _method_c_name(type, DROP_GLUE_METHOD_LABEL, context)
-);
-/// The C name of `type`'s `___dispose` function, if any. Used by the
+/// The C name of `type`'s drop glue (`DROP_GLUE_METHOD_LABEL`), if any. Used by the
 /// object-constructor emitter to stamp the dispose function onto the RC header.
 /// Keyed by `type_key(type)` (instantiation-precise), NOT the raw struct id: a
 /// generic struct shares one eval struct id across instantiations, so a struct-id
-/// lookup would return ONE ___dispose (built for whichever V was synthesized first)
+/// lookup would return ONE drop glue (built for whichever V was synthesized first)
 /// for EVERY instantiation — e.g. HashMap(usize, bool) resolving the
 /// HashMap(usize, EvalValue) dispose and dropping its `bool` slot as a reference-
 /// counted value (`__yo_decr_rc(0x1)` crash). `_synthesize_and_register_dispose`
@@ -63,7 +51,7 @@ get_dispose_function_for_type :: (fn(type : &TypeValue, context : &FunctionGener
   if(!(is_struct_type(type) || is_enum_type(type) || is_dyn_type(type) || is_some_type(type)), {
     return(Option(String).None);
   });
-  methods := get_type_trait_methods_by_name(type_key(type), String.from("___dispose"));
+  methods := get_type_trait_methods_by_name(type_key(type), String.from(DROP_GLUE_METHOD_LABEL));
   match(
     methods.get_cloned(usize(0)),
     .Some(entry) => match(
@@ -82,7 +70,7 @@ get_dispose_function_for_type :: (fn(type : &TypeValue, context : &FunctionGener
     .None => Option(String).None
   )
 });
-/// Does `type`'s `___dispose` take its receiver through a pointer
+/// Does `type`'s drop glue take its receiver through a pointer
 /// (`self : &mut Self`, the C ABI `fn_abi_param_is_ptr` reports)? True for the
 /// one synthesized over a `Drop` impl, whose `drop` takes `self : &mut Self`
 /// (plans/VALUES_BY_DEFAULT.md decision 45); false for one with no user
@@ -91,12 +79,12 @@ get_dispose_function_for_type :: (fn(type : &TypeValue, context : &FunctionGener
 /// (a field taken out, set to `.None`) is what the field drops then read.
 dispose_function_takes_pointer :: (fn(type : &TypeValue) -> bool)(
   match(
-    get_type_trait_methods_by_name(type_key(type), String.from("___dispose")).get_cloned(usize(0)),
+    get_type_trait_methods_by_name(type_key(type), String.from(DROP_GLUE_METHOD_LABEL)).get_cloned(usize(0)),
     .Some(entry) => match(fn_abi_param_is_ptr(&entry.ty).get(usize(0)), .Some(b) => b, .None => false),
     .None => false
   )
 );
-/// The C statement that runs a value's `___dispose` (`dispose_c_name`) on the
+/// The C statement that runs a value's drop glue (`dispose_c_name`) on the
 /// value stored at `value_code`: the address of that storage for a pointer
 /// receiver (`dispose_function_takes_pointer`), the value itself otherwise.
 dispose_call_on_value :: (fn(dispose_c_name : &String, value_code : &String, type : &TypeValue) -> String)(
@@ -292,7 +280,7 @@ generate_drop_code_for_value :: (fn(value_code : &String, value_type : &TypeValu
   });
   // A move-only value type with a user `Drop` (plans/VALUES_BY_DEFAULT.md
   // §3.4) runs it first, then its fields are dropped below. Its one owner
-  // drops it once, so this is the only call. The `___dispose` is registered
+  // drops it once, so this is the only call. The drop glue is registered
   // by `collect_dispose_methods` (`_synthesize_and_register_value_dispose`).
   if(is_value_nominal_type(&concrete_type), {
     match(
@@ -452,47 +440,35 @@ generate_drop_code_for_value :: (fn(value_code : &String, value_type : &TypeValu
         .None => String.from("")
       )
     },
-    // Value struct carrying RC fields: drop via its registered ___drop method
-    // when one exists (specialized generic impls), else drop each RC field
-    // INLINE — the same rationale as the value-enum arm above (RC ops lower
-    // directly; no per-type ___drop methods are synthesized).
-    // Previously the missing-method
-    // case silently emitted NOTHING, so value-struct locals (e.g. MapEntry(K, V)
-    // in HashMap.set) never released their RC fields at scope end.
-    is_struct_type(&concrete_type) => match(
-      get_drop_function_for_type(&concrete_type, context),
-      .Some(fn) => {
-        mut(out) := fn;
-        out.push_str("(");
-        out.push_string(value_code.clone());
-        out.push_str(")");
-        out
-      },
-      .None => {
-        vs_rfs := get_runtime_struct_fields(&concrete_type);
-        (mut(vs_fi) : usize) = usize(0);
-        while(vs_fi < vs_rfs.len(), {
-          match(
-            vs_rfs.get_cloned(vs_fi),
-            .Some(vs_f) => if(type_contains_rc_cell_or_move_only(&vs_f.ty), {
-              mut(fref) := String.from("(");
-              fref.push_string(value_code.clone());
-              fref.push_str(").");
-              fref.push_string(sanitize_for_c_identifier(vs_f.label.clone(), false));
-              fd := recur(&fref, &vs_f.ty, context);
-              if(fd.len() > usize(0), {
-                mut(line) := fd;
-                line.push_str(";");
-                context.base.emitter.emit_string_line(&line);
-              });
-            }),
-            .None => ()
-          );
-          vs_fi = (vs_fi + usize(1));
-        });
-        String.from("")
-      }
-    ),
+    // Value struct carrying RC fields: drop each RC field INLINE, the same
+    // rationale as the value-enum arm above (RC ops lower directly).
+    // Previously this case silently emitted NOTHING, so value-struct locals
+    // (e.g. MapEntry(K, V) in HashMap.set) never released their RC fields at
+    // scope end.
+    is_struct_type(&concrete_type) => {
+      vs_rfs := get_runtime_struct_fields(&concrete_type);
+      (mut(vs_fi) : usize) = usize(0);
+      while(vs_fi < vs_rfs.len(), {
+        match(
+          vs_rfs.get_cloned(vs_fi),
+          .Some(vs_f) => if(type_contains_rc_cell_or_move_only(&vs_f.ty), {
+            mut(fref) := String.from("(");
+            fref.push_string(value_code.clone());
+            fref.push_str(").");
+            fref.push_string(sanitize_for_c_identifier(vs_f.label.clone(), false));
+            fd := recur(&fref, &vs_f.ty, context);
+            if(fd.len() > usize(0), {
+              mut(line) := fd;
+              line.push_str(";");
+              context.base.emitter.emit_string_line(&line);
+            });
+          }),
+          .None => ()
+        );
+        vs_fi = (vs_fi + usize(1));
+      });
+      String.from("")
+    },
     true => String.from("")
   )
 });
@@ -509,24 +485,13 @@ counted_handle_retain_code :: (fn(value_code : &String, handle_type : &TypeValue
   incr := if(is_atomic_counted_handle_type(handle_type), "__yo_incr_rc_atomic", "__yo_incr_rc");
   `((${get_type_string(handle_type, &mut context.base)})${incr}((void*)(${value_code.*})))`
 });
-/// The `__yo_drop(name)` / `(name.___drop)()` target ATOM node (mirror of
-/// return.yo's private `_drop_target_atom`; duplicated to avoid a
-/// drop_dup -> return import cycle).
+/// The `__yo_drop(name)` target ATOM node (mirror of return.yo's private
+/// `_drop_target_atom`; duplicated to avoid a drop_dup -> return import
+/// cycle).
 _dd_drop_target_atom :: (fn(drop_expr : &AstExpr) -> Option(AstExpr))(
   match(
     drop_expr,
-    Rc(.FnCall(_, func, Rc(args), _, _)) => if(
-      args.len() == usize(0),
-      match(
-        func,
-        Rc(.FnCall(_, _, Rc(fargs), _, _)) => if(ast_expr_is_fn_call_of(&func.*, BF_DOT, Option(usize).Some(usize(2))), {
-          a1_is_drop := match(fargs.get_cloned(usize(1)), .Some(a1) => if(ast_expr_is_atom(&a1), ast_expr_token(&a1).*.value.* == DROP_GLUE_METHOD_LABEL, false), .None => false);
-          if(a1_is_drop, match(fargs.get_cloned(usize(0)), .Some(a0) => if(ast_expr_is_atom(&a0), Option(AstExpr).Some(a0), Option(AstExpr).None), .None => Option(AstExpr).None), Option(AstExpr).None)
-        }, Option(AstExpr).None),
-        Rc(.Atom(_, _)) => Option(AstExpr).None
-      ),
-      if(ast_expr_is_fn_call_of(drop_expr, BF_DROP, Option(usize).None), match(args.get_cloned(usize(0)), .Some(a0) => if(ast_expr_is_atom(&a0), Option(AstExpr).Some(a0), Option(AstExpr).None), .None => Option(AstExpr).None), Option(AstExpr).None)
-    ),
+    Rc(.FnCall(_, _, Rc(args), _, _)) => if(ast_expr_is_fn_call_of(drop_expr, BF_DROP, Option(usize).None), match(args.get_cloned(usize(0)), .Some(a0) => if(ast_expr_is_atom(&a0), Option(AstExpr).Some(a0), Option(AstExpr).None), .None => Option(AstExpr).None), Option(AstExpr).None),
     Rc(.Atom(_, _)) => Option(AstExpr).None
   )
 );
@@ -820,7 +785,6 @@ generate_early_return_only_deferred_drop_expressions :: (fn(expr : &AstExpr, ind
 );
 export(
   _looks_like_minted_temp,
-  get_drop_function_for_type,
   counted_handle_retain_code,
   get_dispose_function_for_type,
   dispose_function_takes_pointer,

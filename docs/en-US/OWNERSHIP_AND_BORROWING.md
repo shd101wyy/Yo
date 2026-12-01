@@ -63,7 +63,7 @@ export(main);
 
 | Kind | Which types | `y := x` while `x` is used later |
 | --- | --- | --- |
-| **`Copy`** | integers, floats, `bool`, `char`, `unit`, `str`, `&T`, function pointers; a struct, enum or newtype with `derive(T, Copy, Clone)`; tuples, arrays and records whose parts are all `Copy` | a bitwise copy |
+| **`Copy`** | integers, floats, `bool`, `char`, `unit`, `&T`, function pointers; a struct, enum or newtype with `derive(T, Copy, Clone)`; tuples, arrays and records whose parts are all `Copy` | a bitwise copy |
 | **explicit-copy** | implements `Clone` but not `Copy`: `String`, the collections, `Box(T)`, `Rc(T)` and `Arc(T)` handles, and types containing them | E0901; write `x.clone()` |
 | **move-only** | implements neither `Copy` nor `Clone`, or implements `Drop`: `Token` above, a file, a lock, a thread handle, and any type holding one | E0901; there is no copy |
 
@@ -1153,5 +1153,3 @@ Run tests under `--sanitize address` when a change leans on the borrow rules.
 - [TRAITS.md](./TRAITS.md#index-trait): projections and `xs(i)`.
 - [WEAK.md](./WEAK.md), [ARC.md](./ARC.md), [TRAIT_OBJECTS.md](./TRAIT_OBJECTS.md).
 - [ERROR_DIAGNOSTICS.md](./ERROR_DIAGNOSTICS.md): every diagnostic code.
-- The design records: `plans/VALUES_BY_DEFAULT.md` (the model and its
-  decisions) and `plans/backlog/REFERENCES_AND_ORIGINS.md` (origins).
