@@ -16,7 +16,7 @@ not name guesses), the line counts and B from the sources:
 
 The index must be complete: a degraded (token-only) module has no typed signatures, so
 the script stops (`yo context --refresh` rebuilds it). It never passes `--path` to
-`yo context`: see issues/2026-12-01-context-path-over-a-std-copy-degrades-and-poisons-the-bundled-index.md.
+`yo context`: see issues/fixed/2026-12-01-context-path-over-a-std-copy-degrades-and-poisons-the-bundled-index.md.
 
 Usage (from the repository root, with the release's binary):
   python3 scripts/census-colour-twins.py [--yo yo] [--std std] [--examples DIR ...]

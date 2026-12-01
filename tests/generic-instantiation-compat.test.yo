@@ -135,3 +135,36 @@ _ww_bind :: (fn(n : i32) -> i32)({
 test("a nested generic enum instance is a runtime type", {
   assert(_ww_bind(i32(5)) == i32(5), "bound with :=");
 });
+// issues/fixed/2026-11-11-a-self-recursive-generic-function-crashes-the-checker-with-unbounded-specialization.md:
+// a generic function calling itself at the same instantiation refers to the
+// specialization in progress; minting it again never terminated (the checker
+// overflowed its stack). Two instantiations side by side keep their own ids.
+_gr_deep :: (fn(generic(T : Type), n : usize, v : T) -> T)(
+  cond((n == usize(0)) => v, true => _gr_deep(n - usize(1), v))
+);
+_gr_deep_early :: (fn(generic(T : Type), n : usize, v : T) -> T)({
+  if(n == usize(0), {
+    return(v);
+  });
+  _gr_deep_early(n - usize(1), v)
+});
+_gr_store :: (fn(generic(T : Type), n : usize, dst : &mut Option(T), v : T) -> unit)(
+  cond(
+    (n == usize(0)) => {
+      dst.* = .Some(v);
+    },
+    true => _gr_store(n - usize(1), dst, v)
+  )
+);
+test("a self-recursive generic function specializes once per instantiation", {
+  assert(_gr_deep(usize(3), i32(5)) == i32(5), "T := i32 through a cond arm");
+  assert(_gr_deep(usize(2), String.from("abc")) == String.from("abc"), "T := String beside it");
+  assert(_gr_deep_early(usize(4), i64(6)) == i64(6), "an early return and a tail call");
+  assert(_gr_deep_early(usize(1), String.from("x")).len() == usize(1), "the early-return form at String");
+  (mut(o) : Option(i32)) = .None;
+  _gr_store(usize(3), &mut o, i32(7));
+  assert(match(o, .Some(x) => (x == i32(7)), .None => false), "a unit result storing at the bottom");
+  (mut(so) : Option(String)) = .None;
+  _gr_store(usize(2), &mut so, String.from("deep"));
+  assert(match(so, .Some(x) => (x.len() == usize(4)), .None => false), "the storing form at String");
+});

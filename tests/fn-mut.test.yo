@@ -384,6 +384,18 @@ test("FnMut: a capture-free literal at a generic FnMut slot compiles and runs", 
   n := _fm_generic_run(() => i32(5));
   assert(n == i32(5), "the literal reached the slot and ran");
 });
+// A named fn at a `&mut Impl(FnMut(...))` slot: the specialization takes the
+// function pointer itself, and the call site passed its address (`void**`
+// where `R (*)(…)` is expected), directly and forwarded through a second
+// such slot (issues/2026-11-07-a-named-fn-at-an-fnmut-slot-inside-a-generic-body-is-not-emitted.md).
+_fm_seven :: (fn(x : &i32) -> usize)(usize(7) + usize(x.*));
+_fm_apply :: (fn(generic(R : Type), x : &i32, f : &mut Impl(FnMut(v : &i32) -> R)) -> R)(f(x));
+_fm_forward :: (fn(generic(R : Type), x : &i32, f : &mut Impl(FnMut(v : &i32) -> R)) -> R)(_fm_apply(x, f));
+test("FnMut: a named fn at a `&mut Impl(FnMut)` slot, direct and forwarded", {
+  x := i32(3);
+  assert(_fm_apply(&x, _fm_seven) == usize(10), "direct");
+  assert(_fm_forward(&x, _fm_seven) == usize(10), "forwarded through a second slot");
+});
 // Audit A46: an `Fn` closure, or a literal lent to a borrowing parameter, may
 // not write a capture it holds implicitly: the write would land in the
 // closure's copy (a bitwise alias of the caller's value in a borrowed literal)

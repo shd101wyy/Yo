@@ -1,0 +1,36 @@
+//! The await graph (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, AFA-1).
+{ assert } :: import("std/assert");
+leaf :: (fn(io : Io) -> Impl(Future(i32, Io)))(io.async((e : Io) => i32(1)));
+mid :: (fn(io : Io) -> Impl(Future(i32, Io)))(
+  io.async((e : Io) => {
+    a := e.await(leaf(e), e);
+    b := e.await(leaf(e), e);
+    a + b
+  })
+);
+twice :: (fn(sink(f) : Impl(Future(i32, Io)), io : Io) -> Impl(Future(i32, Io)))(
+  io.async({ f }(e : Io) => (e.await(f, e) * i32(2)))
+);
+fib :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+  io.async({ n }(e : Io) => cond(
+    (n < i32(2)) => n,
+    true => (e.await(fib(n - i32(1), e), e) + e.await(fib(n - i32(2), e), e))
+  ))
+);
+ping :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+  io.async({ n }(e : Io) => cond(
+    (n == i32(0)) => n,
+    true => e.await(pong(n - i32(1), e), e)
+  ))
+);
+pong :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+  io.async({ n }(e : Io) => e.await(ping(n, e), e))
+);
+main :: (fn(io : Io) -> unit)({
+  x := io.await(twice(mid(io), io), io);
+  y := io.await(twice(leaf(io), io), io);
+  z := io.await(fib(i32(10), io), io);
+  w := io.await(ping(i32(3), io), io);
+  assert((x + y + z + w) == i32(61), "wrong sum");
+});
+export(main);

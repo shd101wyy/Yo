@@ -30,3 +30,9 @@ Every build and test still passes (measured with the v0.2.81 tree build on 2026-
 ## Fix direction
 
 Step SD of the plan (D9, G6): probe the solver once per build and report it in one line. The test belongs with that fix: a cli-case with two verified modules and no solver whose golden holds one hint line.
+
+## Fix
+
+Step SD (branch `v0283/sd`). `probe_solver` (`src/verifier/z3.yo`) probes the solver once per process, and a missing solver, a `YO_Z3_PATH` that names no file and a solver that cannot run are one case (`SolverProbe`). `report_solver_unavailable` prints its line once per process, so `yo check ./src` over two files prints one. `yo build` passes each compile `--solver-notice <output>.solver-notice`; the compile writes its line there instead of to stderr, and the build prints the first one it collects (`_collect_solver_notice` in `src/build-runner.yo`), so two artifacts print one line.
+
+Tests: `tests/cli-cases/build-without-a-solver-prints-one-line` (two `verify+` executables, `yo build --offline`: one solver line) and `tests/cli-cases/check-without-a-solver-prints-one-line` (two files, one line).

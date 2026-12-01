@@ -16,6 +16,8 @@ pragma(Pragma.AllowUnsafe);
 
 { String, StringBuilder } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ HashSet } :: import("std/collections/hash-set");
 { VcSort, VcOp, VcTerm, VcQuantKind, VcQuery, VcFunDecl } :: import("./terms.yo");
 // ============================================================================
 // Name mangling
@@ -299,9 +301,6 @@ encode_term :: (fn(t : &VcTerm) -> String)(
 // ============================================================================
 // Queries
 // ============================================================================
-/// The logic content of one obligation: declarations, named assumptions,
-/// the negated goal, and check-sat. No options, no evidence directives —
-/// this text (plus run options) is the cache key input.
 /// Deterministically ordered copy of a small string list (the datatype
 /// entries; insertion sort — same discipline as the verifier's
 /// `_sorted_strings`).
@@ -404,7 +403,147 @@ _wrap_ctor_segments :: (fn(ctors : &String) -> String)({
   });
   sb.to_string()
 });
+/// The `[A-Za-z0-9_]` runs of `text`: the names it mentions.
+_name_runs :: (fn(text : &String) -> ArrayList(String))({
+  out := ArrayList(String).new();
+  n := text.len();
+  (i : usize) = usize(0);
+  while(i < n, {
+    if(_is_name_byte(text.byte_at(i)), {
+      start := i;
+      while((i < n) && _is_name_byte(text.byte_at(i)), {
+        i = (i + usize(1));
+      });
+      out.push(text.substring(start, i));
+    }, {
+      i = (i + usize(1));
+    });
+  });
+  out
+});
+_add_name_runs :: (fn(text : &String, out : &mut HashSet(String)) -> unit)({
+  runs := _name_runs(text);
+  for(&runs, r => {
+    out.insert(r.clone());
+  });
+});
+/// True when `names` mentions the datatype of `entry` (`<name>|<ctors>`):
+/// its name, or one of the constructors and accessors it declares, which
+/// all spell `<name>_…`.
+_names_datatype :: (fn(names : &HashSet(String), entry : &String) -> bool)({
+  name := match(entry.find("|"), .Some(b) => entry.substring(usize(0), b), .None => entry.clone());
+  if(names.contains(&name), {
+    return(true);
+  });
+  own := _name_runs(entry);
+  prefix := `${name}_`;
+  (found : bool) = false;
+  for(&own, sym => {
+    if(sym.starts_with(prefix.clone()) && names.contains(sym), {
+      found = true;
+    });
+  });
+  found
+});
+/// The logic content of one obligation: declarations, named assumptions,
+/// the negated goal, and check-sat. No options, no evidence directives —
+/// this text (plus run options) is the cache key input.
+///
+/// A sort or datatype is declared only when the query names it: the walk
+/// hands every query the run's generic sorts and list datatypes and every
+/// datatype its function registered so far, and an unused declaration
+/// would make the text, and so the cache key, depend on what the run walked
+/// before
+/// (issues/fixed/2026-12-01-a-verify-query-declares-every-generic-sort-and-list-datatype-the-run-walked-before-it.md).
 encode_content :: (fn(q : &VcQuery) -> String)({
+  body := StringBuilder.new();
+  (di : usize) = usize(0);
+  while(di < q.declarations.len(), {
+    // Read in place: `VcSort` (inside `VcDecl`) has no `Clone`, so the
+    // declaration is never copied out of the list.
+    body.write_string(`(declare-fun ${q.declarations(di).name} () ${encode_sort(&q.declarations(di).sort)})\n`);
+    di = (di + usize(1));
+  });
+  // The `__yo_msof_<elem>` functions, then their axioms — both ahead of
+  // the path assumptions (V5 task 6: ms_of's meaning is a per-array
+  // definition axiom with a `:pattern`, never an inlined fold).
+  (fi : usize) = usize(0);
+  while(fi < q.fundecls.len(), {
+    match(
+      q.fundecls.get_cloned(fi),
+      .Some(fs) => {
+        body.write_string(`${encode_fundecl(&fs)}\n`);
+      },
+      .None => ()
+    );
+    fi = (fi + usize(1));
+  });
+  (ufi : usize) = usize(0);
+  while(ufi < q.fun_decls.len(), {
+    match(
+      q.fun_decls.get_cloned(ufi),
+      .Some(ufd) => {
+        body.write_string(`${encode_fun_decl(&ufd)}\n`);
+      },
+      .None => ()
+    );
+    ufi = (ufi + usize(1));
+  });
+  (xi : usize) = usize(0);
+  while(xi < q.axioms.len(), {
+    match(
+      q.axioms.get_cloned(xi),
+      .Some(ax) => {
+        body.write_string(`(assert ${encode_term(&ax)})\n`);
+      },
+      .None => ()
+    );
+    xi = (xi + usize(1));
+  });
+  (ai : usize) = usize(0);
+  while(ai < q.assumptions.len(), {
+    match(
+      q.assumptions.get_cloned(ai),
+      .Some(a) => {
+        match(
+          &a.name,
+          .Some(n) => {
+            body.write_string(`(assert (! ${encode_term(&a.term)} :named ${n}))\n`);
+          },
+          .None => {
+            body.write_string(`(assert ${encode_term(&a.term)})\n`);
+          }
+        );
+      },
+      .None => ()
+    );
+    ai = (ai + usize(1));
+  });
+  body.write_string(`(assert (not ${encode_term(&q.goal)}))\n`);
+  body.write_str("(check-sat)\n");
+  body_text := body.to_string();
+  // What the query names: its body, then each datatype it keeps (a kept
+  // datatype's fields name sorts and other datatypes), to a fixpoint.
+  mut(names) := HashSet(String).new();
+  _add_name_runs(&body_text, &mut names);
+  all_dts := _sorted_lines(&q.datatypes);
+  mut(kept) := ArrayList(bool).new();
+  for(&all_dts, _ => {
+    kept.push(false);
+  });
+  (grew : bool) = true;
+  while(grew, {
+    grew = false;
+    (ki : usize) = usize(0);
+    while(ki < all_dts.len(), {
+      if(!kept(ki) && _names_datatype(&names, &all_dts(ki)), {
+        kept(ki) = true;
+        _add_name_runs(&all_dts(ki), &mut names);
+        grew = true;
+      });
+      ki = (ki + usize(1));
+    });
+  });
   sb := StringBuilder.new();
   // The datatype block FIRST (constants may carry datatype sorts; one
   // combined declare-datatypes covers mutual recursion without ordering
@@ -413,23 +552,30 @@ encode_content :: (fn(q : &VcQuery) -> String)({
   // V6 task 2: declared uninterpreted sorts (one `declare-sort` per
   // abstractly verified generic parameter), deterministically ordered.
   sort_entries := _sorted_lines(&q.sorts);
-  if(sort_entries.len() > usize(0), {
-    (si : usize) = usize(0);
-    while(si < sort_entries.len(), {
-      match(
-        sort_entries.get_cloned(si),
-        .Some(name) => {
+  (si : usize) = usize(0);
+  while(si < sort_entries.len(), {
+    match(
+      sort_entries.get_cloned(si),
+      .Some(name) => {
+        if(names.contains(&name), {
           sb.write_str("(declare-sort ");
           sb.write_string(name.clone());
           sb.write_str(" 0)");
           sb.write_str("\n");
-        },
-        .None => ()
-      );
-      si = (si + usize(1));
-    });
+        });
+      },
+      .None => ()
+    );
+    si = (si + usize(1));
   });
-  dt_entries := _sorted_lines(&q.datatypes);
+  dt_entries := ArrayList(String).new();
+  (ke : usize) = usize(0);
+  while(ke < all_dts.len(), {
+    if(kept(ke), {
+      dt_entries.push(all_dts(ke).clone());
+    });
+    ke = (ke + usize(1));
+  });
   if(dt_entries.len() > usize(0), {
     sb.write_str("(declare-datatypes (");
     (ti : usize) = usize(0);
@@ -470,70 +616,131 @@ encode_content :: (fn(q : &VcQuery) -> String)({
     });
     sb.write_str("))\n");
   });
-  (di : usize) = usize(0);
-  while(di < q.declarations.len(), {
-    // Read in place: `VcSort` (inside `VcDecl`) has no `Clone`, so the
-    // declaration is never copied out of the list.
-    sb.write_string(`(declare-fun ${q.declarations(di).name} () ${encode_sort(&q.declarations(di).sort)})\n`);
-    di = (di + usize(1));
-  });
-  // The `__yo_msof_<elem>` functions, then their axioms — both ahead of
-  // the path assumptions (V5 task 6: ms_of's meaning is a per-array
-  // definition axiom with a `:pattern`, never an inlined fold).
-  (fi : usize) = usize(0);
-  while(fi < q.fundecls.len(), {
-    match(
-      q.fundecls.get_cloned(fi),
-      .Some(fs) => {
-        sb.write_string(`${encode_fundecl(&fs)}\n`);
+  sb.write_string(&body_text);
+  sb.to_string()
+});
+// ============================================================================
+// Position-independent names
+// ============================================================================
+/// The renaming that makes a query's text independent of where its function
+/// sits and of what the process loaded before it. The walk's generated names
+/// carry the function id `fn@<path>:<row>` (`__yo_v<fn>_<var>`), declaration
+/// positions and AST ids (enum datatypes, `__yo_for_idx_<id>`) and global
+/// counters (`__yo_T_<param>_<id>`), so one line inserted above a function, or
+/// an entry file named by an absolute path, changed every query below it.
+/// The driver sends the solver, and keys the cache on, the text with each
+/// such name replaced by `__yo_c<k>`, `k` counting the names in order of
+/// first occurrence. Renaming is a bijection on the query's symbols, so the
+/// renamed query has the solver's answer of the original; the reverse map
+/// gives a counter-example back its own names
+/// (issues/fixed/2026-11-15-one-inserted-line-invalidates-the-verify-cache-for-every-function-below-it.md).
+SmtRenaming :: struct(
+  /// Generated name → `__yo_c<k>`.
+  canonical : HashMap(String, String),
+  /// `__yo_c<k>` → generated name.
+  original : HashMap(String, String)
+);
+new_smt_renaming :: (fn() -> SmtRenaming)(
+  SmtRenaming(canonical : HashMap(String, String).new(), original : HashMap(String, String).new())
+);
+/// `[A-Za-z0-9_]`: the bytes of a generated name (`_sanitize_smt_name`).
+_is_name_byte :: (fn(b : u8) -> bool)(
+  ((b >= u8(0x41)) && (b <= u8(0x5A))) ||
+    ((b >= u8(0x61)) && (b <= u8(0x7A))) ||
+      ((b >= u8(0x30)) && (b <= u8(0x39))) || (b == u8(0x5F))
+);
+/// Rewrite `text`, an encoder output, with every generated name renamed
+/// through `ren` (new names get the next index). A generated name is a
+/// maximal `[A-Za-z0-9_]` run containing `__yo_`: the run is the whole
+/// symbol (`__yo_vfn_m_yo_3_x`, `List___yo_dm_Color_r0c9_mk`) or the part of
+/// a datatype tester after `is-`, which renames with its constructor. A
+/// string literal or a `|quoted|` symbol is copied unchanged.
+canonicalize_smt_names :: (fn(text : &String, ren : &mut SmtRenaming) -> String)({
+  sb := StringBuilder.new();
+  n := text.len();
+  (i : usize) = usize(0);
+  while(i < n, {
+    b := text.byte_at(i);
+    cond(
+      ((b == u8(0x22)) || (b == u8(0x7C))) => {
+        // `"..."` (a doubled quote stays inside) or `|...|`, verbatim.
+        sb.write_byte(b);
+        i = (i + usize(1));
+        (open : bool) = true;
+        while(open && (i < n), {
+          c := text.byte_at(i);
+          sb.write_byte(c);
+          i = (i + usize(1));
+          if(c == b, {
+            open = ((b == u8(0x22)) && (i < n) && (text.byte_at(i) == u8(0x22)));
+            if(open, {
+              sb.write_byte(text.byte_at(i));
+              i = (i + usize(1));
+            });
+          });
+        });
       },
-      .None => ()
-    );
-    fi = (fi + usize(1));
-  });
-  (ufi : usize) = usize(0);
-  while(ufi < q.fun_decls.len(), {
-    match(
-      q.fun_decls.get_cloned(ufi),
-      .Some(ufd) => {
-        sb.write_string(`${encode_fun_decl(&ufd)}\n`);
+      _is_name_byte(b) => {
+        start := i;
+        while((i < n) && _is_name_byte(text.byte_at(i)), {
+          i = (i + usize(1));
+        });
+        run := text.substring(start, i);
+        if(run.contains("__yo_"), {
+          renamed := match(
+            ren.canonical.get_cloned(run.clone()),
+            .Some(c) => c,
+            .None => {
+              c := `__yo_c${ren.canonical.len().to_string()}`;
+              ren.canonical.insert(run.clone(), c.clone());
+              ren.original.insert(c.clone(), run.clone());
+              c
+            }
+          );
+          sb.write_string(&renamed);
+        }, {
+          sb.write_string(&run);
+        });
       },
-      .None => ()
+      true => {
+        sb.write_byte(b);
+        i = (i + usize(1));
+      }
     );
-    ufi = (ufi + usize(1));
   });
-  (xi : usize) = usize(0);
-  while(xi < q.axioms.len(), {
-    match(
-      q.axioms.get_cloned(xi),
-      .Some(ax) => {
-        sb.write_string(`(assert ${encode_term(&ax)})\n`);
-      },
-      .None => ()
-    );
-    xi = (xi + usize(1));
+  sb.to_string()
+});
+/// Give the names of `ren` back in `text`, a solver answer over the renamed
+/// query: a model's names and constructors, an unsat core, an error message.
+/// Every `[A-Za-z0-9_]` run that is a `__yo_c<k>` of `ren` is replaced,
+/// inside strings too, and a z3 model element `__yo_c<k>!val!0` keeps its
+/// suffix.
+restore_smt_names :: (fn(text : &String, ren : &SmtRenaming) -> String)({
+  sb := StringBuilder.new();
+  n := text.len();
+  (i : usize) = usize(0);
+  while(i < n, {
+    b := text.byte_at(i);
+    if(_is_name_byte(b), {
+      start := i;
+      while((i < n) && _is_name_byte(text.byte_at(i)), {
+        i = (i + usize(1));
+      });
+      run := text.substring(start, i);
+      match(
+        ren.original.get_cloned(run.clone()),
+        .Some(o) => {
+          sb.write_string(&o);
+        },
+        .None => {
+          sb.write_string(&run);
+        }
+      );
+    }, {
+      sb.write_byte(b);
+      i = (i + usize(1));
+    });
   });
-  (ai : usize) = usize(0);
-  while(ai < q.assumptions.len(), {
-    match(
-      q.assumptions.get_cloned(ai),
-      .Some(a) => {
-        match(
-          &a.name,
-          .Some(n) => {
-            sb.write_string(`(assert (! ${encode_term(&a.term)} :named ${n}))\n`);
-          },
-          .None => {
-            sb.write_string(`(assert ${encode_term(&a.term)})\n`);
-          }
-        );
-      },
-      .None => ()
-    );
-    ai = (ai + usize(1));
-  });
-  sb.write_string(`(assert (not ${encode_term(&q.goal)}))\n`);
-  sb.write_str("(check-sat)\n");
   sb.to_string()
 });
 /// Determinism/evidence options for one solver run. Part of the cache key
@@ -612,6 +819,10 @@ export(
   encode_fundecl,
   encode_fun_decl,
   _msof_key,
+  SmtRenaming,
+  new_smt_renaming,
+  canonicalize_smt_names,
+  restore_smt_names,
   EncodeOptions,
   default_encode_options
 );
