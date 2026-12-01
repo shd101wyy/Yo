@@ -179,6 +179,46 @@ test("a read of a static parameter or of a static-typed field is a static value"
   rk := &k;
   assert(match(_UpStaticFieldOf(rk), .Some(r) => (r.*.n == i32(7)), .None => false), "the static reference reads through every hop");
 });
+// A field declared over `static` alone holds no place, so its read is a
+// static value through any receiver: `s.src` for `s : &S` passed to a
+// `&(str, static)` parameter does not hold the loan on `s`
+// (issues/fixed/2026-12-01-a-static-field-read-through-a-reference-is-e0923-at-a-static-parameter.md).
+_UpSrc :: struct(src : &(str, static), pos : usize);
+_UpSrcOuter :: struct(inner : _UpSrc);
+_UpRefSrc :: struct(r : &(_UpX, static));
+_up_static_len :: (fn(bytes : &(str, static)) -> usize)(bytes.len());
+_up_static_n :: (fn(x : &(_UpX, static)) -> i32)(x.*.n);
+_up_src_len :: (fn(s : &_UpSrc) -> usize)(_up_static_len(s.src));
+_up_src_len_mut :: (fn(s : &mut _UpSrc) -> usize)(_up_static_len(s.src));
+_up_src_len_rebound :: (fn(s : _UpSrc) -> usize)({
+  r := &s;
+  _up_static_len(r.src)
+});
+_up_src_len_outer :: (fn(o : &_UpSrcOuter) -> usize)(_up_static_len(o.inner.src));
+_up_ref_src_n :: (fn(s : &_UpRefSrc) -> i32)(_up_static_n(s.r));
+impl(
+  _UpSrc,
+  src_len : (fn(self : &Self) -> usize)(_up_static_len(self.src)),
+  src_len_mut : (fn(self : &mut Self) -> usize)(_up_static_len(self.src))
+);
+test("a static field read through a reference is a static argument", {
+  mut(s) := _UpSrc(src : "hello", pos : usize(0));
+  assert(_up_src_len(&s) == usize(5), "through &S");
+  assert(_up_src_len_mut(&mut s) == usize(5), "through &mut S");
+  assert(_up_src_len_rebound(_UpSrc(src : "hi", pos : usize(0))) == usize(2), "through a local reference binding");
+  assert(s.src_len() == usize(5), "through self : &Self");
+  assert(s.src_len_mut() == usize(5), "through self : &mut Self");
+  o := _UpSrcOuter(inner : _UpSrc(src : "hey", pos : usize(1)));
+  assert(_up_src_len_outer(&o) == usize(3), "through a nested field");
+  t := _UpRefSrc(r : &_UpG);
+  assert(_up_ref_src_n(&t) == i32(7), "a sized pointee");
+});
+// The check itself stays: a `&str` parameter holds the caller's loan, and the
+// diagnostic names the parameter and its declared type.
+comptime_expect_error(
+  _up_static_len_of_param :: (fn(t : &str) -> usize)(_up_static_len(t)),
+  "Cannot keep this value in `bytes`: its type is declared over the empty origin `static` (`&(str, static)`)"
+);
 // A generic container's method types `v : T` from the argument, so the
 // receiver's type argument spelled over `static` is what judges a stored
 // value (VERDICTS-74 rule 2; issues/fixed/2026-11-24-a-generic-containers-method-stores-a-local-reference-into-a-static-instantiated-receiver.md).
