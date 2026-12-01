@@ -24,13 +24,9 @@
 //!
 //! ## Stability
 //!
-//! unstable — the surface is Rust-shaped and settled, but this module still
-//! EXPORTS the aliases the v0.2.28 breaking window deprecated for one release
-//! and has not yet deleted: the eight
-//! `parse_*() -> Option(T)` spellings superseded by `s.parse(T)` (D12). Each
-//! carries a `DEPRECATED` line at its definition. Removing an export is not an
-//! additive change, so the module cannot be frozen while the deletion is still
-//! pending — freezing follows that deletion, not a release count.
+//! unstable — the surface is Rust-shaped and settled, and the D12
+//! `parse_*() -> Option(T)` spellings are gone (`s.parse(T)` is the one way),
+//! so no pending deletion blocks it; it awaits a freeze review.
 pragma(Pragma.AllowUnsafe);
 { ArrayList } :: import("../collections/array-list.yo");
 { rune } :: import("./rune.yo");
@@ -2452,49 +2448,43 @@ impl(
   join : (fn(self : &Self, sep : &String) -> String)(self.*.*.join(sep)),
   concat : (fn(self : &Self) -> String)(self.*.*.concat())
 );
-// === Numeric parsing methods ===
-impl(
-  String,
-  /// Parse the string as a boolean.
-  /// Returns .Some(true) for "true", .Some(false) for "false", .None for anything else.
-  ///
-  /// DEPRECATED (D12), kept for one release: use `s.parse(bool)`, which reports
-  /// WHY the parse failed instead of collapsing every reason into `.None`.
-  parse_bool : (fn(self : &Self) -> Option(bool))({
-    al := &self._bytes;
-    total_bytes := al.len();
-    cond(
-      (total_bytes == usize(4)) => {
-        b0 := al.get(usize(0)).unwrap_or(u8(0));
-        b1 := al.get(usize(1)).unwrap_or(u8(0));
-        b2 := al.get(usize(2)).unwrap_or(u8(0));
-        b3 := al.get(usize(3)).unwrap_or(u8(0));
-        cond(
-          ((b0 == u8(116)) && (b1 == u8(114)) && (b2 == u8(117)) && (b3 == u8(101))) =>
-            .Some(true),
-          true => .None
-        )
-      },
-      (total_bytes == usize(5)) => {
-        b0 := al.get(usize(0)).unwrap_or(u8(0));
-        b1 := al.get(usize(1)).unwrap_or(u8(0));
-        b2 := al.get(usize(2)).unwrap_or(u8(0));
-        b3 := al.get(usize(3)).unwrap_or(u8(0));
-        b4 := al.get(usize(4)).unwrap_or(u8(0));
-        cond(
-          ((b0 == u8(102)) && (b1 == u8(97)) && (b2 == u8(108)) && (b3 == u8(115)) && (b4 == u8(101))) =>
-            .Some(false),
-          true => .None
-        )
-      },
-      true => .None
-    )
-  })
-);
+// === Numeric parsing helpers ===
+/// `true` / `false` exactly (lowercase), `.None` for anything else; `bool`'s
+/// `FromString` reports the failure.
+_parse_bool :: (fn(s : &String) -> Option(bool))({
+  al := &s._bytes;
+  total_bytes := al.len();
+  cond(
+    (total_bytes == usize(4)) => {
+      b0 := al.get(usize(0)).unwrap_or(u8(0));
+      b1 := al.get(usize(1)).unwrap_or(u8(0));
+      b2 := al.get(usize(2)).unwrap_or(u8(0));
+      b3 := al.get(usize(3)).unwrap_or(u8(0));
+      cond(
+        ((b0 == u8(116)) && (b1 == u8(114)) && (b2 == u8(117)) && (b3 == u8(101))) =>
+          .Some(true),
+        true => .None
+      )
+    },
+    (total_bytes == usize(5)) => {
+      b0 := al.get(usize(0)).unwrap_or(u8(0));
+      b1 := al.get(usize(1)).unwrap_or(u8(0));
+      b2 := al.get(usize(2)).unwrap_or(u8(0));
+      b3 := al.get(usize(3)).unwrap_or(u8(0));
+      b4 := al.get(usize(4)).unwrap_or(u8(0));
+      cond(
+        ((b0 == u8(102)) && (b1 == u8(97)) && (b2 == u8(108)) && (b3 == u8(115)) && (b4 == u8(101))) =>
+          .Some(false),
+        true => .None
+      )
+    },
+    true => .None
+  )
+});
 // ============================================================================
 // Float + radix parsing
 //
-// parse_f64 validates Rust's f64::from_str grammar itself, then hands the
+// _parse_f64 validates Rust's f64::from_str grammar itself, then hands the
 // validated bytes to libc `atof` for a correctly-rounded conversion. The
 // grammar check exists because atof silently accepts MORE than Rust does:
 // leading/trailing whitespace, hex floats ("0x1p3"), and a trailing garbage
@@ -2804,93 +2794,22 @@ _parse_u64_radix_res :: (
   });
   _radix_magnitude_res(s, radix, start)
 });
-impl(
-  String,
-  /// Parse an `f64` — Rust's `f64::from_str` grammar: optional sign, digits
-  /// with optional fraction and exponent, or `inf`/`infinity`/`nan`
-  /// (case-insensitive). Leading/trailing whitespace and hex floats are NOT
-  /// accepted. `.None` when the string is not a valid number.
-  ///
-  /// DEPRECATED (D12), kept for one release: use `s.parse(f64)`, which reports
-  /// WHY the parse failed instead of collapsing every reason into `.None`.
-  parse_f64 : (fn(self : &Self) -> Option(f64))({
-    (ok : bool) = _f64_grammar_ok(&self._bytes);
-    cond(
-      ok => {
-        // to_cstr() gives a NUL-terminated buffer — exactly what atof reads
-        c := self.to_cstr();
-        p := (*char)(c.ptr().unwrap());
-        .Some(unsafe(atof(p)))
-      },
-      true => .None
-    )
-  }),
-  /// Parse an `i64` in the given `radix` (2..=36, digits 0-9/a-z/A-Z) —
-  /// Rust's `i64::from_str_radix`. An optional leading `+`/`-` is allowed;
-  /// `_` is not. `.None` on an empty digit run, any non-digit, a bad radix,
-  /// or overflow.
-  ///
-  /// DEPRECATED (D12), kept for one release: use `s.parse(i64)`, which reports
-  /// WHY the parse failed instead of collapsing every reason into `.None`.
-  parse_i64_radix : (fn(self : &Self, radix : u32) -> Option(i64))(
-    match(_parse_i64_radix_res(self, radix), .Ok(v) => .Some(v), .Err(_) => .None)
-  ),
-  /// Parse a `u64` in the given `radix` (2..=36) — Rust's
-  /// `u64::from_str_radix`. An optional leading `+` is allowed; `-` is not.
-  /// `.None` on any non-digit, a bad radix, or overflow.
-  ///
-  /// DEPRECATED (D12), kept for one release: use `s.parse(u64)`, which reports
-  /// WHY the parse failed instead of collapsing every reason into `.None`.
-  parse_u64_radix : (fn(self : &Self, radix : u32) -> Option(u64))(
-    match(_parse_u64_radix_res(self, radix), .Ok(v) => .Some(v), .Err(_) => .None)
-  ),
-  /// Parse the string as a signed 32-bit integer — Rust's `i32::from_str`.
-  /// An optional leading `+`/`-` is allowed. `.None` on an empty digit run,
-  /// any non-digit, or a value outside `i32`.
-  ///
-  /// DEPRECATED (D12), kept for one release: use `s.parse(i32)`, which reports
-  /// WHY the parse failed instead of collapsing every reason into `.None`.
-  parse_i32 : (fn(self : &Self) -> Option(i32))(
-    match(
-      self.parse_i64_radix(u32(10)),
-      .Some(v) => cond(
-        ((v < i64(-2147483648)) || (v > i64(2147483647))) => .None,
-        true => .Some(i32(v))
-      ),
-      .None => .None
-    )
-  ),
-  /// Parse the string as a signed 64-bit integer — Rust's `i64::from_str`.
-  /// An optional leading `+`/`-` is allowed. `.None` on an empty digit run,
-  /// any non-digit, or overflow (`i64.MIN` itself is accepted).
-  ///
-  /// DEPRECATED (D12), kept for one release: use `s.parse(i64)`, which reports
-  /// WHY the parse failed instead of collapsing every reason into `.None`.
-  parse_i64 : (fn(self : &Self) -> Option(i64))(self.parse_i64_radix(u32(10))),
-  /// Parse the string as an unsigned 32-bit integer — Rust's `u32::from_str`.
-  /// An optional leading `+` is allowed, `-` is not. `.None` on an empty digit
-  /// run, any non-digit, or a value outside `u32`.
-  ///
-  /// DEPRECATED (D12), kept for one release: use `s.parse(u32)`, which reports
-  /// WHY the parse failed instead of collapsing every reason into `.None`.
-  parse_u32 : (fn(self : &Self) -> Option(u32))(
-    match(
-      self.parse_u64_radix(u32(10)),
-      .Some(v) => cond(
-        (v > u64(4294967295)) => .None,
-        true => .Some(u32(v))
-      ),
-      .None => .None
-    )
-  ),
-  /// Parse the string as an unsigned 64-bit integer — Rust's `u64::from_str`.
-  /// An optional leading `+` is allowed, `-` is not. `.None` on an empty digit
-  /// run, any non-digit, or overflow.
-  ///
-  /// DEPRECATED (D12), kept for one release: use `s.parse(u64)`, which reports
-  /// WHY the parse failed instead of collapsing every reason into `.None`.
-  parse_u64 : (fn(self : &Self) -> Option(u64))(self.parse_u64_radix(u32(10)))
-);
+/// Parse an `f64` — Rust's `f64::from_str` grammar: optional sign, digits
+/// with optional fraction and exponent, or `inf`/`infinity`/`nan`
+/// (case-insensitive). Leading/trailing whitespace and hex floats are NOT
+/// accepted. `.None` when the string is not a valid number.
+_parse_f64 :: (fn(s : &String) -> Option(f64))({
+  (ok : bool) = _f64_grammar_ok(&s._bytes);
+  cond(
+    ok => {
+      // to_cstr() gives a NUL-terminated buffer — exactly what atof reads
+      c := s.to_cstr();
+      p := (*char)(c.ptr().unwrap());
+      .Some(unsafe(atof(p)))
+    },
+    true => .None
+  )
+});
 // ============================================================================
 // FromString impls + `s.parse(T)` (D12)
 // ============================================================================
@@ -3061,7 +2980,7 @@ impl(
       cond(
         (s.len() == usize(0)) => .Err(ParseFloatError.Empty),
         true => match(
-          s.parse_f64(),
+          _parse_f64(s),
           .Some(v) => .Ok(f32(v)),
           .None => .Err(ParseFloatError.Invalid)
         )
@@ -3076,7 +2995,7 @@ impl(
     from_string : (fn(s : &String) -> Result(f64, ParseFloatError))(
       cond(
         (s.len() == usize(0)) => .Err(ParseFloatError.Empty),
-        true => match(s.parse_f64(), .Some(v) => .Ok(v), .None => .Err(ParseFloatError.Invalid))
+        true => match(_parse_f64(s), .Some(v) => .Ok(v), .None => .Err(ParseFloatError.Invalid))
       )
     )
   )
@@ -3086,7 +3005,7 @@ impl(
   FromString(
     Err : ParseBoolError,
     from_string : (fn(s : &String) -> Result(bool, ParseBoolError))(
-      match(s.parse_bool(), .Some(v) => .Ok(v), .None => .Err(ParseBoolError.Invalid))
+      match(_parse_bool(s), .Some(v) => .Ok(v), .None => .Err(ParseBoolError.Invalid))
     )
   )
 );

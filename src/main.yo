@@ -2224,7 +2224,7 @@ run_check :: (
       },
       (a == "--poll-ms") => {
         pv := _arg_val_req(argv, ai, String.from("--poll-ms"), exn);
-        poll_ms = match(pv.parse_u64(), .Some(n) => n, .None => u64(200));
+        poll_ms = match(pv.parse(u64).ok(), .Some(n) => n, .None => u64(200));
         ai = (ai + usize(2));
       },
       a.starts_with(String.from("-")) => {
@@ -2400,7 +2400,7 @@ run_verify_cmd :: (
       (a_name == "--rlimit") => {
         v2 := _opt_value(argv, ai, a_name.clone(), a_val.clone(), exn);
         match(
-          v2.parse_u64(),
+          v2.parse(u64).ok(),
           .Some(n) => {
             rlimit_opt = Option(usize).Some(usize(n));
           },
@@ -3187,7 +3187,7 @@ _parse_heap_size :: (fn(raw : &String) -> Result(usize, String))({
   });
   num := raw.substring(usize(0), num_end);
   match(
-    num.parse_u64(),
+    num.parse(u64).ok(),
     .Some(n) => {
       // Check BEFORE multiplying so a huge digit count cannot wrap u64.
       (max_bytes : u64) = u64(4294967296);
@@ -4263,13 +4263,13 @@ _cc_plan_parse :: (fn(text : &String, exn : Exception) -> CcPlan)({
         val := _cc_plan_unescape(line.substring(sp + usize(1), line.len()));
         cond(
           (key == "mode") => {
-            plan.mode = u8(val.parse_u64().unwrap_or(u64(0)));
+            plan.mode = u8(val.parse(u64).unwrap_or(u64(0)));
           },
           (key == "jobs") => {
-            plan.jobs = usize(val.parse_u64().unwrap_or(u64(0)));
+            plan.jobs = usize(val.parse(u64).unwrap_or(u64(0)));
           },
           (key == "chunk_max_bytes") => {
-            plan.chunk_max_bytes = usize(val.parse_u64().unwrap_or(u64(0)));
+            plan.chunk_max_bytes = usize(val.parse(u64).unwrap_or(u64(0)));
           },
           (key == "jobs_memory_capped") => {
             plan.jobs_memory_capped = (val == "1");
@@ -4324,7 +4324,7 @@ _cc_plan_parse :: (fn(text : &String, exn : Exception) -> CcPlan)({
 _physical_memory_mb :: (fn() -> usize)(
   match(
     proc_env.var(String.from("YO_ASSUME_MEMORY_MB")),
-    .Ok(v) => usize(v.parse_u64().unwrap_or(u64(0))),
+    .Ok(v) => usize(v.parse(u64).unwrap_or(u64(0))),
     .Err(_) => cond(
       (platform == Platform.Macos) => _physical_memory_mb_darwin(),
       (platform == Platform.Windows) => _physical_memory_mb_windows(),
@@ -4343,7 +4343,7 @@ _physical_memory_mb_linux :: (fn() -> usize)({
     line := match(lines.get_cloned(li), .Some(l) => l, .None => String.new());
     if(line.starts_with(String.from("MemTotal:")), {
       digits := line.substring(usize(9), line.len()).trim().split(String.from(" "));
-      total_mb = match(digits.get_cloned(usize(0)), .Some(kb) => usize(kb.parse_u64().unwrap_or(u64(0)) / u64(1024)), .None => usize(0));
+      total_mb = match(digits.get_cloned(usize(0)), .Some(kb) => usize(kb.parse(u64).unwrap_or(u64(0)) / u64(1024)), .None => usize(0));
     });
     li = (li + usize(1));
   });
@@ -4353,7 +4353,7 @@ _physical_memory_mb_linux :: (fn() -> usize)({
     .Some(cg) => if(cg.starts_with(String.from("0::")), {
       max_text := String.from_bytes(read_file_sync(`/sys/fs/cgroup${cg.substring(usize(3), cg.len())}/memory.max`, swallow)).trim();
       match(
-        max_text.parse_u64(),
+        max_text.parse(u64).ok(),
         .Some(limit) => {
           limit_mb := usize(limit / u64(1048576));
           if((limit_mb > usize(0)) && ((total_mb == usize(0)) || (limit_mb < total_mb)), {
@@ -4513,9 +4513,9 @@ _parse_cc_diagnostic_line :: (fn(line : &String) -> Option(Diagnostic))({
               row_str := head.substring(ri + usize(1), head.len());
               path := head.substring(usize(0), ri);
               match(
-                row_str.parse_u64(),
+                row_str.parse(u64).ok(),
                 .Some(r64) => match(
-                  col_str.parse_u64(),
+                  col_str.parse(u64).ok(),
                   .Some(c64) => if((r64 > u64(0)) && (path.len() > usize(0)) && (c64 > u64(0)), {
                     msg := line.substring(idx + best_marker_len, line.len());
                     Option(Diagnostic).Some(
@@ -5085,7 +5085,7 @@ run_compile :: (
       },
       (a == "--jobs") => {
         jv := _arg_val_req(argv, ai, String.from("--jobs"), exn);
-        jobs = match(jv.parse_u64(), .Some(n) => if(n > u64(0), usize(n), usize(1)), .None => usize(8));
+        jobs = match(jv.parse(u64).ok(), .Some(n) => if(n > u64(0), usize(n), usize(1)), .None => usize(8));
         ai = (ai + usize(2));
       },
       (a == "--chunk-by") => {
@@ -5110,7 +5110,7 @@ run_compile :: (
             emit_chunks_auto = true;
           },
           true => {
-            emit_chunks = match(ecv.parse_u64(), .Some(n) => usize(n), .None => usize(0));
+            emit_chunks = match(ecv.parse(u64).ok(), .Some(n) => usize(n), .None => usize(0));
           }
         );
         ai = (ai + usize(2));
@@ -5226,7 +5226,7 @@ run_compile :: (
     match(
       proc_env.var(String.from("YO_JOBS")),
       .Ok(v) => match(
-        v.parse_u64(),
+        v.parse(u64).ok(),
         .Some(n) => if(n > u64(0), {
           chunk_auto_cap = usize(n);
         }, {
@@ -5277,7 +5277,7 @@ run_compile :: (
   // would be worse than not enforcing one.
   if(compile_timeout_ms != "", {
     match(
-      compile_timeout_ms.parse_u64(),
+      compile_timeout_ms.parse(u64).ok(),
       .None => (),
       .Some(ms) => set_evaluator_deadline(usize(ms))
     );
@@ -6615,7 +6615,7 @@ _peak_rss_mb_linux :: (fn() -> usize)({
       lines.get_cloned(li),
       .Some(line) => if(line.starts_with(String.from("VmHWM:")), {
         kb := line.substring(usize(6), line.len()).trim().trim_end_matches(String.from("kB")).trim();
-        return(match(kb.parse_u64(), .Some(k) => usize(k / u64(1024)), .None => usize(0)));
+        return(match(kb.parse(u64).ok(), .Some(k) => usize(k / u64(1024)), .None => usize(0)));
       }),
       .None => ()
     );
@@ -6631,7 +6631,7 @@ _current_rss_mb_linux :: (fn() -> usize)({
   match(
     fields.get_cloned(usize(1)),
     .Some(resident_pages) => match(
-      resident_pages.trim().parse_u64(),
+      resident_pages.trim().parse(u64).ok(),
       .Some(pages) => usize((pages * u64(4096)) / u64(1048576)),
       .None => usize(0)
     ),
@@ -6916,8 +6916,8 @@ _test_fork_collect :: (
   _test_fork_unlink(&err_p);
   _test_fork_unlink(&res_p);
   fields := res.trim().split(" ");
-  passed_v := match(fields.get_cloned(usize(0)), .Some(s) => s.parse_u64(), .None => Option(u64).None);
-  failed_v := match(fields.get_cloned(usize(1)), .Some(s) => s.parse_u64(), .None => Option(u64).None);
+  passed_v := match(fields.get_cloned(usize(0)), .Some(s) => s.parse(u64).ok(), .None => Option(u64).None);
+  failed_v := match(fields.get_cloned(usize(1)), .Some(s) => s.parse(u64).ok(), .None => Option(u64).None);
   bailed_s := match(fields.get_cloned(usize(2)), .Some(s) => s, .None => String.new());
   match(
     passed_v,
@@ -7107,7 +7107,7 @@ run_test :: (
       (a == "--test-batch-size") => {
         bs_raw := _arg_val_req(argv, ai, a.clone(), exn);
         match(
-          bs_raw.parse_u32(),
+          bs_raw.parse(u32).ok(),
           .Some(bsv) => if(bsv > u32(0), {
             batch_size = usize(bsv);
           }, {
@@ -7151,15 +7151,15 @@ run_test :: (
       // (already run by the previous process); `--accum-passed/-failed`
       // forward its counts so the final summary covers the whole run.
       (a == "--resume-from") => {
-        resume_from = match(_arg_val(argv, ai).parse_u64(), .Some(n) => usize(n), .None => usize(0));
+        resume_from = match(_arg_val(argv, ai).parse(u64).ok(), .Some(n) => usize(n), .None => usize(0));
         ai = (ai + usize(2));
       },
       (a == "--accum-passed") => {
-        accum_passed = match(_arg_val(argv, ai).parse_u64(), .Some(n) => usize(n), .None => usize(0));
+        accum_passed = match(_arg_val(argv, ai).parse(u64).ok(), .Some(n) => usize(n), .None => usize(0));
         ai = (ai + usize(2));
       },
       (a == "--accum-failed") => {
-        accum_failed = match(_arg_val(argv, ai).parse_u64(), .Some(n) => usize(n), .None => usize(0));
+        accum_failed = match(_arg_val(argv, ai).parse(u64).ok(), .Some(n) => usize(n), .None => usize(0));
         ai = (ai + usize(2));
       },
       (a == "--shard") => {
@@ -7172,7 +7172,7 @@ run_test :: (
         idx_raw := spec.substring(usize(0), cut);
         tot_raw := spec.substring(cut + usize(1), spec.len());
         match(
-          tot_raw.parse_u32(),
+          tot_raw.parse(u32).ok(),
           .Some(t) => if(t > u32(0), {
             shard_total = usize(t);
           }, {
@@ -7183,7 +7183,7 @@ run_test :: (
           }
         );
         match(
-          idx_raw.parse_u32(),
+          idx_raw.parse(u32).ok(),
           .Some(i2) => if(usize(i2) < shard_total, {
             shard_index = usize(i2);
           }, {
@@ -7263,7 +7263,7 @@ run_test :: (
   match(
     proc_env.var(`YO_TEST_FORK`),
     .Ok(fw_raw) => match(
-      fw_raw.parse_u64(),
+      fw_raw.parse(u64).ok(),
       .Some(fw_n) => {
         fork_workers = usize(fw_n);
       },
@@ -8276,7 +8276,7 @@ run_test :: (
     max_rss_mb_restart := match(
       proc_env.var(`YO_TEST_MAX_RSS_MB`),
       .Ok(v) => match(
-        v.parse_u64(),
+        v.parse(u64).ok(),
         .Some(n) => usize(n),
         .None => usize(4096)
       ),
@@ -9179,7 +9179,7 @@ _build_round_watch :: (fn(opts : &mut BuildOptions, io : Io) -> bool)({
 /// like a sequential build.
 _parse_jobs :: (fn(value : &String, exn : Exception) -> usize)(
   match(
-    value.parse_u64(),
+    value.parse(u64).ok(),
     .Some(n) => if(n > u64(0), usize(n), {
       exn.throw(dyn(Box.new(`build: -j needs a positive number of jobs, got "${value}"`)));
       usize(1)
@@ -9333,12 +9333,12 @@ run_build_cmd :: (
       // artifacts are inputs-sha256 hits). Default 0 = off (opt-in).
       (arg == "--max-rss-mb") => {
         mv := _arg_val_req(argv, ai, String.from("--max-rss-mb"), exn);
-        max_rss_mb = match(mv.parse_u64(), .Some(n) => usize(n), .None => usize(0));
+        max_rss_mb = match(mv.parse(u64).ok(), .Some(n) => usize(n), .None => usize(0));
         ai = (ai + usize(1));
       },
       (arg == "--poll-ms") => {
         pv := _arg_val_req(argv, ai, String.from("--poll-ms"), exn);
-        poll_ms = match(pv.parse_u64(), .Some(n) => n, .None => u64(200));
+        poll_ms = match(pv.parse(u64).ok(), .Some(n) => n, .None => u64(200));
         ai = (ai + usize(1));
       },
       // `-Dname=value` sets a build option declared by `build.option(...)`.
