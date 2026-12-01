@@ -2251,7 +2251,7 @@ _o7b_all_names_into :: (fn(ty : &TypeValue, out : &mut ArrayList(String), depth 
 /// The impl's names at the positions where the bound's member type `b`
 /// leaves the origin elided, walked in parallel with the impl's member type
 /// `i` through reference pointees, type arguments and tuple components.
-_o7b_elided_positions_into :: (fn(b : &TypeValue, i : &TypeValue, out : &mut ArrayList(String), depth : u32) -> unit)({
+_o7b_elided_positions_into :: (fn(b : &TypeValue, i : &TypeValue, out : &mut ArrayList(String), spelled : &mut ArrayList(String), depth : u32) -> unit)({
   if(depth > u32(16), {
     return(());
   });
@@ -2262,8 +2262,8 @@ _o7b_elided_positions_into :: (fn(b : &TypeValue, i : &TypeValue, out : &mut Arr
     Rc(.Reference(eb_p, _, eb_o)) => match(
       &i_un,
       Rc(.Reference(ei_p, _, ei_o)) => {
-        recur(&eb_o.*, &ei_o.*, out, (depth + u32(1)));
-        recur(&eb_p.*, &ei_p.*, out, (depth + u32(1)));
+        recur(&eb_o.*, &ei_o.*, out, spelled, (depth + u32(1)));
+        recur(&eb_p.*, &ei_p.*, out, spelled, (depth + u32(1)));
       },
       _ => ()
     ),
@@ -2278,11 +2278,14 @@ _o7b_elided_positions_into :: (fn(b : &TypeValue, i : &TypeValue, out : &mut Arr
         if(!out.contains(&ns(k)), {
           out.push(ns(k).clone());
         });
+        if(!eb_el.* && !spelled.contains(&ns(k)), {
+          spelled.push(ns(k).clone());
+        });
       });
     }),
-    Rc(.Struct({ type_arguments : eb_sta })) => match(&i_un, Rc(.Struct({ type_arguments : ei_sta })) => _o7b_elided_positions_list(&eb_sta.*, &ei_sta.*, out, depth), _ => ()),
-    Rc(.EnumT({ type_arguments : eb_eta })) => match(&i_un, Rc(.EnumT({ type_arguments : ei_eta })) => _o7b_elided_positions_list(&eb_eta.*, &ei_eta.*, out, depth), _ => ()),
-    Rc(.Tuple({ field_types : eb_tf })) => match(&i_un, Rc(.Tuple({ field_types : ei_tf })) => _o7b_elided_positions_list(&eb_tf.*, &ei_tf.*, out, depth), _ => ()),
+    Rc(.Struct({ type_arguments : eb_sta })) => match(&i_un, Rc(.Struct({ type_arguments : ei_sta })) => _o7b_elided_positions_list(&eb_sta.*, &ei_sta.*, out, spelled, depth), _ => ()),
+    Rc(.EnumT({ type_arguments : eb_eta })) => match(&i_un, Rc(.EnumT({ type_arguments : ei_eta })) => _o7b_elided_positions_list(&eb_eta.*, &ei_eta.*, out, spelled, depth), _ => ()),
+    Rc(.Tuple({ field_types : eb_tf })) => match(&i_un, Rc(.Tuple({ field_types : ei_tf })) => _o7b_elided_positions_list(&eb_tf.*, &ei_tf.*, out, spelled, depth), _ => ()),
     _ => ()
   );
 });
@@ -2298,13 +2301,13 @@ _o7b_same_names :: (fn(a : &ArrayList(String), b : &ArrayList(String)) -> bool)(
   });
   true
 });
-_o7b_elided_positions_list :: (fn(bs : &SharedList(TypeValue), is : &SharedList(TypeValue), out : &mut ArrayList(String), depth : u32) -> unit)({
+_o7b_elided_positions_list :: (fn(bs : &SharedList(TypeValue), is : &SharedList(TypeValue), out : &mut ArrayList(String), spelled : &mut ArrayList(String), depth : u32) -> unit)({
   if(bs.len() != is.len(), {
     return(());
   });
   (k : usize) = usize(0);
   while(k < bs.len(), k = (k + usize(1)), {
-    match(bs.get(k), .Some(bt) => match(is.get(k), .Some(it) => _o7b_elided_positions_into(&bt, &it, out, (depth + u32(1))), .None => ()), .None => ());
+    match(bs.get(k), .Some(bt) => match(is.get(k), .Some(it) => _o7b_elided_positions_into(&bt, &it, out, spelled, (depth + u32(1))), .None => ()), .None => ());
   });
 });
 /// O7-b (plans/backlog/REFERENCES_AND_ORIGINS.md; GitHub #2215 Finding 1):
@@ -2359,10 +2362,12 @@ _o7b_impl_tie :: (fn(impl_trait : &TypeValue, receiver : &TypeValue, origin_para
         (sk : usize) = usize(0);
         while(sk <= i_slots.len(), sk = (sk + usize(1)), {
           at := ArrayList(String).new();
+          // The names of `at` the bound spells (over another origin) rather than elides.
+          at_spelled := ArrayList(String).new();
           if(sk < i_slots.len(), {
-            match(b_slots.get(sk), .Some(bs) => match(i_slots.get(sk), .Some(is_) => _o7b_elided_positions_into(&bs, &is_, &mut at, u32(0)), .None => ()), .None => ());
+            match(b_slots.get(sk), .Some(bs) => match(i_slots.get(sk), .Some(is_) => _o7b_elided_positions_into(&bs, &is_, &mut at, &mut at_spelled, u32(0)), .None => ()), .None => ());
           }, {
-            _o7b_elided_positions_into(&fn_result_slot(&b_ty), &fn_result_slot(&i_ty), &mut at, u32(0));
+            _o7b_elided_positions_into(&fn_result_slot(&b_ty), &fn_result_slot(&i_ty), &mut at, &mut at_spelled, u32(0));
           });
           (ni : usize) = usize(0);
           while(ni < at.len(), ni = (ni + usize(1)), {
@@ -2376,11 +2381,15 @@ _o7b_impl_tie :: (fn(impl_trait : &TypeValue, receiver : &TypeValue, origin_para
                 });
               });
             });
+            // What the bound asks at this position: any origin at each call
+            // (elided), or one origin of its own scope (spelled), which a
+            // fixed-origin impl does not satisfy before COROUTINES Q4.
+            asks := if(at_spelled.contains(&n), String.from("the bound spells its own origin there, which a fixed-origin impl satisfies only once the fixed-origin reading lands (COROUTINES Q4)"), String.from("the bound asks for any origin at each call"));
             reason := cond(
-              recv_names.contains(&n) => Option(String).Some(`this impl ties the argument's origin to \`${recv_shown}\`'s own; the bound asks for any origin at each call (member "${label}", origin \`${n}\`)`),
-              assoc_names.contains(&n) => Option(String).Some(`this impl ties the argument's origin to an associated type; the bound asks for any origin at each call (member "${label}", origin \`${n}\`)`),
-              other => Option(String).Some(`this impl ties the argument's origin to another parameter of member "${label}" (origin \`${n}\`); the bound asks for an unrelated origin at each call`),
-              !origin_params.contains(&n) => Option(String).Some(`the impl spells the origin \`${n}\` where the bound asks for any origin at each call (member "${label}")`),
+              recv_names.contains(&n) => Option(String).Some(`this impl ties the argument's origin to \`${recv_shown}\`'s own; ${asks} (member "${label}", origin \`${n}\`)`),
+              assoc_names.contains(&n) => Option(String).Some(`this impl ties the argument's origin to an associated type; ${asks} (member "${label}", origin \`${n}\`)`),
+              other => Option(String).Some(`this impl ties the argument's origin to another parameter of member "${label}" (origin \`${n}\`); ${if(at_spelled.contains(&n), asks, String.from("the bound asks for an unrelated origin at each call"))}`),
+              !origin_params.contains(&n) => Option(String).Some(`the impl spells the origin \`${n}\` where ${if(at_spelled.contains(&n), String.from("the bound spells its own"), String.from("the bound asks for any origin at each call"))} (member "${label}")`),
               true => Option(String).None
             );
             if(debug_knob(`YO_DEBUG_IMPL_ORIGINS`).is_some(), {
