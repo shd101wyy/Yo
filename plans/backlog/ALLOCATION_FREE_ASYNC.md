@@ -409,6 +409,42 @@ gives 1,425 for `chain`). One mode alone: `BENCH_MODE=select BENCH_COUNT=100000
 ./bench`, with the binary from
 `yo compile scripts/bench/async-chain.yo --optimize 2 -o bench`.
 
+### AFA-1, measured
+
+AFA-1 (2026-12-01, x86_64 WSL2; base: the v0.2.82 release binary, develop
+`a4083b16a`; AFA-1: the tree-built compiler of `v0283/afa-1` with develop
+merged). A function that takes `Impl(Future(T, E))` by value is now
+specialized per future type, as one taking `Impl(Fn(...))` is per closure
+(`is_function_type_generic`, `src/types/guards.yo`; the soft specialization
+trigger in `src/evaluator/calls/function.yo`); a resolved future (`IoFuture`)
+stays concrete. The evaluator records the await graph
+(`src/evaluator/async/await-analysis.yo`): each `io.async` call is an instance,
+keyed by its position, its capture struct and its output, and each `io.await`
+in its body an edge to the instance its operand resolves to, or, for a call
+made while the callee's body is still being evaluated (a recursion), to the
+callee's instance. `YO_DEBUG_AWAIT_GRAPH=1` prints the counts and the cycles
+when the command ends (`tests/cli-cases/await-graph-line-under-the-env-var`).
+
+| Measure | Base | AFA-1 |
+| --- | --- | --- |
+| `yo.c` (`compile src/main.yo --emit-c` of develop `a4083b16a`) | 145,735,387 bytes | byte-identical: `src/` and `std/` have no by-value future parameter outside a generic function |
+| C-compile max RSS of that `yo.c` (`clang -O2 -c`) | 1,916,004 KB | 1,929,260 KB (the same file; run-to-run noise) |
+| async emit-diff (9 async test files, 11 batches) | | 9 batches byte-identical; the 2 that differ change only in specializations of future-taking functions (`_take`, `_twice`, `test_unwind`) |
+| `async-chain` instructions per iteration, `chain` / `select` / `timeout` / `spawn` / `pingpong` | 1,447 / 1,923 / 3,836 / 214 / 3,402 | the same; totals over 100,000 iterations differ by under 100 instructions, and the cells per iteration are unchanged |
+| `io.async` instances, `check ./src` / `check ./std` | | 265 / 207 |
+| await sites in task bodies with a static child, `check ./src` | | 315 of 453 (69.5 %); 93 I/O operations, 45 other |
+| the same, `check ./std` | | 107 of 254 (42.1 %); 125 I/O operations, 22 other |
+| await sites outside a task with a static child, `src` / `std` | | 134 of 177 (75.7 %) / 0 of 5 |
+| cycles in the await graph, `src` and `std` | | 0 (the fixture's `fib` and `ping`/`pong` are found) |
+
+The rule that a borrowing future may be moved only into a combinator's slot
+(`_param_accepts_second_class`, `src/evaluator/calls/helper.yo`) still asks
+for a `generic(...)` binder: a function whose only generic parameter is a
+future does not accept a borrowing future (`_a4_plus` in
+`tests/async/combinators.test.yo`), although its body is now checked per
+specialization. Widening it changes which programs type-check, so AFA-1
+leaves it as it was.
+
 ## 6. Rejected
 
 | Option | Verdict |
