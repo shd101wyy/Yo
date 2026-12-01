@@ -1,6 +1,6 @@
 # VALUES_BY_DEFAULT handover — 2026-10-17
 
-> **Archived <!-- LATE: the v0.2.82 tag date --> (VALUES_BY_DEFAULT closed at v0.2.82):** a record of the campaign, frozen at its writing date. The design is [`plans/reference/VALUES_AND_OWNERSHIP.md`](../reference/VALUES_AND_OWNERSHIP.md); the campaign record is [`VALUES_BY_DEFAULT.md`](VALUES_BY_DEFAULT.md). Paths below name where files were then (`plans/handover/` is now `plans/archive/`).
+> **Archived 2026-12-01 (VALUES_BY_DEFAULT closed at v0.2.82):** a record of the campaign, frozen at its writing date. The design is [`plans/reference/VALUES_AND_OWNERSHIP.md`](../reference/VALUES_AND_OWNERSHIP.md); the campaign record is [`VALUES_BY_DEFAULT.md`](VALUES_BY_DEFAULT.md). Paths below name where files were then (`plans/handover/` is now `plans/archive/`).
 
 > **Status: FINAL (2026-10-18).** v0.2.65 is published and all in-flight work has stopped. The next agent starts at §4.1.
 >

@@ -1,6 +1,6 @@
 # `ref` reference semantics — unify `object`, extend to enums, free `ref`→`inout`
 
-> **Archived <!-- LATE: the v0.2.82 tag date -->: superseded** by VALUES_BY_DEFAULT decisions 1 and 46 and phase V5. `ref(...)` and `atomic(...)` are E0009 (v0.2.79); a shared object is `Rc(T)` or `Arc(T)` and a borrow is `&T`/`&mut T`. The design is [`VALUES_AND_OWNERSHIP.md`](../reference/VALUES_AND_OWNERSHIP.md).
+> **Archived 2026-12-01: superseded** by VALUES_BY_DEFAULT decisions 1 and 46 and phase V5. `ref(...)` and `atomic(...)` are E0009 (v0.2.79); a shared object is `Rc(T)` or `Arc(T)` and a borrow is `&T`/`&mut T`. The design is [`VALUES_AND_OWNERSHIP.md`](../reference/VALUES_AND_OWNERSHIP.md).
 
 Status: IMPLEMENTED through Phase 4 (2026-06-27). Phases 1-3 (ref→inout rename,
 `ref(struct)` ≡ `object`, `ref(enum)` + `atomic`) landed in both compilers; Phase 4

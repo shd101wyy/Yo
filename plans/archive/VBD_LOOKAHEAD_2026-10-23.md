@@ -1,6 +1,6 @@
 # VBD lookahead: the v0.2.70 and v0.2.71 work, PR by PR (2026-10-23)
 
-> **Archived <!-- LATE: the v0.2.82 tag date --> (VALUES_BY_DEFAULT closed at v0.2.82):** a record of the campaign, frozen at its writing date. The design is [`plans/reference/VALUES_AND_OWNERSHIP.md`](../reference/VALUES_AND_OWNERSHIP.md); the campaign record is [`VALUES_BY_DEFAULT.md`](VALUES_BY_DEFAULT.md). Paths below name where files were then (`plans/handover/` is now `plans/archive/`).
+> **Archived 2026-12-01 (VALUES_BY_DEFAULT closed at v0.2.82):** a record of the campaign, frozen at its writing date. The design is [`plans/reference/VALUES_AND_OWNERSHIP.md`](../reference/VALUES_AND_OWNERSHIP.md); the campaign record is [`VALUES_BY_DEFAULT.md`](VALUES_BY_DEFAULT.md). Paths below name where files were then (`plans/handover/` is now `plans/archive/`).
 
 > **Status:** Lookahead plan, 2026-10-23: implementation-ready breakdowns for v0.2.70 and v0.2.71;
 > plans/VALUES_BY_DEFAULT.md stays authoritative. `VBD_RELEASE_SCHEDULE.md` stays the schedule.

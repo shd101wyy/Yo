@@ -1,6 +1,6 @@
 # B3 explicit-copy dry run over std: the sites (2026-10-22)
 
-> **Archived <!-- LATE: the v0.2.82 tag date --> (VALUES_BY_DEFAULT closed at v0.2.82):** a record of the campaign, frozen at its writing date. The design is [`plans/reference/VALUES_AND_OWNERSHIP.md`](../reference/VALUES_AND_OWNERSHIP.md); the campaign record is [`VALUES_BY_DEFAULT.md`](VALUES_BY_DEFAULT.md). Paths below name where files were then (`plans/handover/` is now `plans/archive/`).
+> **Archived 2026-12-01 (VALUES_BY_DEFAULT closed at v0.2.82):** a record of the campaign, frozen at its writing date. The design is [`plans/reference/VALUES_AND_OWNERSHIP.md`](../reference/VALUES_AND_OWNERSHIP.md); the campaign record is [`VALUES_BY_DEFAULT.md`](VALUES_BY_DEFAULT.md). Paths below name where files were then (`plans/handover/` is now `plans/archive/`).
 
 The output of `yo fix ./std --migrate explicit-copy --std-path ./std --dry-run` (the plan's N1 std command, no `--hot-path`), by the `fix/explicit-copy-migration-defects` tree binary (3cb59050d, the tool that merged as #1537), on develop `12ecc08a3`'s `std/` (identical to `6cd3495c5`'s). The run took 0:48 at 275 MB. It would insert 52 `.clone()` calls and leaves 162 sites as written, and 0 files failed to evaluate. Nothing was applied.
 

@@ -1,6 +1,6 @@
 # VALUES_BY_DEFAULT handover — 2026-10-15
 
-> **Archived <!-- LATE: the v0.2.82 tag date --> (VALUES_BY_DEFAULT closed at v0.2.82):** a record of the campaign, frozen at its writing date. The design is [`plans/reference/VALUES_AND_OWNERSHIP.md`](../reference/VALUES_AND_OWNERSHIP.md); the campaign record is [`VALUES_BY_DEFAULT.md`](VALUES_BY_DEFAULT.md). Paths below name where files were then (`plans/handover/` is now `plans/archive/`).
+> **Archived 2026-12-01 (VALUES_BY_DEFAULT closed at v0.2.82):** a record of the campaign, frozen at its writing date. The design is [`plans/reference/VALUES_AND_OWNERSHIP.md`](../reference/VALUES_AND_OWNERSHIP.md); the campaign record is [`VALUES_BY_DEFAULT.md`](VALUES_BY_DEFAULT.md). Paths below name where files were then (`plans/handover/` is now `plans/archive/`).
 
 **Status: SUPERSEDED by [`VBD_HANDOVER_2026-10-17.md`](VBD_HANDOVER_2026-10-17.md) (2026-10-17); its §7 (how to work here), §8 (recipes) and §9 (scripts) still apply. Originally: ACTIVE handover, current as of 2026-10-15 (v0.2.63 published 2026-10-15 12:46Z; `SEED_VERSION` is v0.2.63).**
 - **Supersedes:** [`VBD_HANDOVER_2026-10-13.md`](VBD_HANDOVER_2026-10-13.md). Its §3 order and the 2026-10-10 handover's §5 ("How to work in this repository") still apply unless this document amends them.

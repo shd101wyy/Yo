@@ -6,10 +6,6 @@ borrowing rules that make safe code safe are [`VALUES_AND_OWNERSHIP.md`](VALUES_
 [`archive/MEMORY_SAFETY.md`](../archive/MEMORY_SAFETY.md). The phase labels A–G below are kept because the compiler's
 comments cite them.
 
-<!-- LATE (row 15): re-read every row that names the destructor builtin (Phase C's table, "Destroying in place") against
-the merged row 15 PR: the builtin's final name, that it is accepted only in compiler-synthesized code (not in an
-`AllowUnsafe` file, not in the prelude), and `drop_in_place(p)`'s body. -->
-
 ## The contract
 
 User code cannot express undefined behaviour. Two layers do it:
@@ -80,7 +76,6 @@ because a safe file could pass it to an API that reads through the pointer after
 | pointer arithmetic | indexing |
 | `consume(p.* = v)` on a pointer | `:=` |
 | reading a `union(...)` member | an `enum` and `match` |
-| the in-place destructor builtin | `drop(x)`; `unsafe(drop_in_place(p))` under the pragma <!-- LATE (row 15) --> |
 
 Every error names the construct and the safe alternative. The principle: a user who cannot construct a raw pointer
 cannot dereference one.
@@ -94,7 +89,9 @@ non-panicking combinators).
 `drop_in_place(p : *(T))` is the prelude's in-place destructor, Rust's `ptr::drop_in_place`: it runs the drop glue of
 the value `p` points at without moving it out, and leaves dead bytes behind (initialize the slot with
 `unsafe(consume(p.* = v))` or free it). A collection uses it on the elements it owns through a raw buffer. Safe code ends
-a value early with `drop(x)`, which moves `x` in.
+a value early with `drop(x)`, which moves `x` in. `drop_in_place`'s body is the intrinsic `__yo_drop_in_place`. The
+compiler's own drop, `__yo_drop`, is not source vocabulary in any file: it is accepted only in code the compiler
+synthesizes, and rejected in an `AllowUnsafe` file, the prelude, a user macro and a derive rule's code string.
 
 ## Phase D — the std boundary
 

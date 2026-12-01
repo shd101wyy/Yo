@@ -1,4 +1,4 @@
-> **Archived <!-- LATE: the v0.2.82 tag date -->: superseded.** This describes compile-time reference counting (a dup and a drop at every assignment, the phase 1.5 pair cancellation), which VALUES_BY_DEFAULT deleted: the compiler counts nothing, and `Rc`/`Arc` count in their own `Clone` and `Drop` (VERDICTS-70). The drop schedule is [`VALUES_AND_OWNERSHIP.md`](../reference/VALUES_AND_OWNERSHIP.md) §2. <!-- LATE: the row 15 PR that deleted the last compiler-inserted dup/drop -->
+> **Archived 2026-12-01: superseded.** This describes compile-time reference counting (a dup and a drop at every assignment, the phase 1.5 pair cancellation), which VALUES_BY_DEFAULT deleted: the compiler counts nothing, and `Rc`/`Arc` count in their own `Clone` and `Drop` (VERDICTS-70). The drop schedule is [`VALUES_AND_OWNERSHIP.md`](../reference/VALUES_AND_OWNERSHIP.md) §2. The last compiler-inserted count operation went with VERDICTS-70 row 15 (#2195, #2203): `Rc`/`Arc` release their count in `Drop` impls.
 
 ## Implementation Strategy
 

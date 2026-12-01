@@ -38,7 +38,7 @@ Detailed instructions live in `.github/instructions/`. Read the relevant file be
 | `plans/VALUES_BY_DEFAULT.md` ("VBD"), "decision N" of it, "§3.13 A1–A6" | the decision ids: `plans/reference/VALUES_AND_OWNERSHIP.md` (§10's index); the campaign record (phases V0–V5, PR logs): `plans/archive/VALUES_BY_DEFAULT.md` |
 | `plans/handover/VBD_*.md`, `D43_STEP3_N2_DESIGN.md`, `V5_PART_B_CLASSIFICATION.md`                    | `plans/archive/<same name>` |
 | `plans/reference/RC_OWNERSHIP_IMPLEMENTATION.md`, `REF_REFERENCE_SEMANTICS.md`, `ARC_TYPE.md`, the first `MEMORY_SAFETY.md` (its phase B/D `ref(name)`, `inout`) | `plans/archive/<same name>`; `ARC_TYPE` is folded into `VALUES_AND_OWNERSHIP.md` §5, and `plans/reference/MEMORY_SAFETY.md` is the rewritten unsafe gate |
-| `___dup`, `___drop`, `__yo_rc_own`, "implicit dup/drop", compile-time RC                                 | gone: the compiler counts nothing; `Rc`/`Arc` count in their `Clone`/`Drop` (`VALUES_AND_OWNERSHIP.md` §2, §9) <!-- LATE (row 15): the internal destructor builtin's final name --> |
+| `___dup`, `___drop`, `__yo_rc_own`, "implicit dup/drop", compile-time RC                                 | gone: the compiler counts nothing; `Rc`/`Arc` count in their `Clone`/`Drop` (`VALUES_AND_OWNERSHIP.md` §2, §9); the compiler's drop is `__yo_drop` (compiler-synthesized code only), `__yo_rc_own` is `Rc.from_raw`/`Arc.from_raw`, `___dispose` is `__yo_drop_glue` |
 
 ---
 

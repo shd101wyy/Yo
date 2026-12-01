@@ -82,11 +82,13 @@ There are three kinds of type:
   nowhere else. A cycle of strong handles leaks. A back edge is `Weak(T)` (or `ArcWeak(T)`), which does not keep the
   payload alive.
 
-<!-- LATE (row 15): the compiler-side drop facts — the internal destructor builtin's final name and gate
-(`__yo_drop`, accepted only in compiler-synthesized code; `___drop(x)` is E0401), `drop_in_place(p)` as the one
-unsafe in-place destructor, `Rc.from_raw`/`Arc.from_raw` as the way a raw cell becomes a handle, and whether cell
-handles stay excluded from the `Drop`-implies-move-only rule (they are counted handles, decision 17). Fill from the
-merged row 15 PR and re-run the witnesses on the code-final binary. -->
+- **Destroying a value early.** Safe code writes `drop(x)`. An unsafe-capable file that owns a value through a raw
+  pointer destroys it in place with `unsafe(drop_in_place(p))` (Rust's `ptr::drop_in_place`): the value's drop glue
+  runs and the slot keeps dead bytes. No source text can spell the compiler's own drop (§9).
+- **`Rc` and `Arc` release their count in their `Drop` impls**, and `Rc.from_raw(p)`/`Arc.from_raw(p)` take over one
+  strong count of a live cell, as in Rust. A cell handle (`Rc`, `Arc`, or a newtype over a cell with a `Drop` impl) is
+  the one exception to "a `Drop` value type is move-only": it stays a counted handle, explicit-copy through `Clone`
+  (decision 17).
 
 ## 3. Bindings, parameters and calls
 
@@ -311,10 +313,15 @@ merged row 15 PR and re-run the witnesses on the code-final binary. -->
   program: string literals, and module-level immutable bindings. A non-static reference flowing into a `static` slot is
   E0923.
 
-<!-- LATE (PR B): the value-`str` facts. Expected text, to confirm on the merged PR B: "`str` is unsized and has no value
-spelling: a string view is `&str` or `&(str, static)`, a string literal is `&(str, static)`, and a range of a `str` is a
-`&str` projection. `str.slice_copy` does not exist." Add the error code a value `str` gets, and whether `String == &str`
-selects the `Eq(&str)` twins or stays an operator arm (an open issue). -->
+- **`str` has no value spelling.** A string view is `&str`, or `&(str, static)` for a literal; a parameter, result,
+  field, element or type argument spelled `str` is E0619. A range of a `str` (`&s(a..b)`) is a `&str` projection that
+  carries `s`'s origin, and copying a `&str` parameter into a `&(str, static)` result or field is E0923. `String`
+  owns its bytes and derefs to `str`.
+- **A shared reference is `Copy`.** Reading a `&T` binding into another copies the reference and keeps the origin.
+  The read rule is complete only for `&str` so far
+  (`issues/2026-11-30-the-reference-is-copy-read-rule-is-complete-only-for-str.md`), and `String == "lit"` is still an
+  operator arm rather than `Eq(&str)` impls
+  (`issues/2026-11-30-the-str-operator-arm-stays-until-the-string-eq-str-twins-select.md`).
 
 ## 9. Unsafe files and the compiler side
 
@@ -327,9 +334,11 @@ selects the `Eq(&str)` twins or stays an operator arm (an open issue). -->
 - **What the compiler knows about ownership** is three things: a move, a destructor call where an owner's life ends, and
   how to derive drop glue from a type's fields. It inserts no reference-count operation anywhere: `Rc`/`Arc` count in
   their `Clone` and `Drop` impls, which are ordinary prelude code over the cell's runtime externs (VERDICTS-70).
-  <!-- LATE (row 15): confirm "inserts no reference-count operation" on the code-final binary (on develop 0eace61eb
-  `drop_in_place`'s body is still `___drop` and `type_contains_rc_type` is still in src/); the internal destructor
-  builtin (`__yo_drop`) and its gate (compiler-synthesized code only); the drop-glue label in emitted C. -->
+- **The compiler's drop is `__yo_drop`**, accepted only in code the compiler synthesizes. It is rejected in an
+  `AllowUnsafe` file, in the prelude, in a user macro and in a derive rule's code string; the help names `drop(x)` and
+  `unsafe(drop_in_place(p))`. `drop_in_place` runs on the intrinsic `__yo_drop_in_place`, and a type's drop glue is
+  the emitted C method `__yo_drop_glue`. (A derive rule's code string still launders the unsafe, private-member and
+  `__yo_` binder gates: `issues/2026-11-30-a-derive-rules-code-string-runs-raw-pointer-operations-in-a-safe-file.md`.)
 - **The compiler's own trees choose their children by sharing** (decision 21): a tree whose subtrees are shared or
   substituted (`TypeValue`, `AstExpr`, the verifier's `VcTerm`) takes `Rc` children; a tree built once and consumed
   takes `Box`; a type with no direct `Self` child is a plain value.
@@ -350,13 +359,22 @@ selects the `Eq(&str)` twins or stays an operator arm (an open issue). -->
 | a `static` keyword | where a binding is declared (decision 47) |
 | an explicit destructor call | `drop(x)` (decision 45) |
 | clone elision, a redundant-clone lint | the compiler never removes a written `.clone()` (decision 27 is not in force) |
-| a user-spellable destructor builtin | `drop(x)`; `unsafe(drop_in_place(p))` <!-- LATE (row 15) --> |
+| a user-spellable destructor builtin | `drop(x)`; `unsafe(drop_in_place(p))`; `__yo_drop` is compiler-only (§9) |
+| a value `str` | `&str`, `&(str, static)`, `String` (E0619) |
 
-**Claims.** <!-- LATE: one paragraph each. (L), the language claim: "The values-by-default language migration is
-complete. `str` is unsized and has no value spelling …" (V0282-VERDICTS Q-A2's wording, as published in the v0.2.82
-notes). (S), the soundness claim: its definition (safe code the checker accepts has no memory-safety hole of the kinds
-test 7 probes), and a pointer to the release notes for whether it is made. This doc defines the claims; the notes
-record their status. -->
+**Claims.** Two claims summarize the design's state; a release's notes record whether each is made.
+
+- **(L), the language claim:** the values-by-default language migration is complete. Every rule above is the
+  language as the compiler accepts it, with no legacy spelling left: no `ref`/`atomic`, no mode words, no value `str`,
+  no compile-time counting, no migration tool. Made at v0.2.82.
+- **(S), the soundness claim:** safe code that the checker accepts has no memory-safety hole. It is made when test 7
+  (`scripts/test7.sh`) passes and a written triage of the open S1 docs finds none that breaks the claim. Test 7's
+  legs: (a) the origins corpus
+  rejects every unsound program and accepts every sound one, (b) the 2026-11-11 audit's probe corpus accepts nothing
+  that leaks or runs dirty under ASan, and (c) the borrow-program generator finds nothing new. Not made at v0.2.82:
+  test 7 passed (leg (a): 632 unsound programs rejected, 150 sound accepted; leg (b): 1,734 of 2,038 rejected, 298
+  accepted, none dirty under ASan; leg (c): nothing new in 291 programs), and the release G4 was clean, but fourteen
+  root-level S1 docs were open at the tag.
 
 ### Id index
 

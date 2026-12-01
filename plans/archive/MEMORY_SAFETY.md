@@ -1,6 +1,6 @@
 # Memory Safety
 
-> **Archived <!-- LATE: the v0.2.82 tag date -->: superseded** by the rewritten [`plans/reference/MEMORY_SAFETY.md`](../reference/MEMORY_SAFETY.md), which keeps this file's section labels for the `unsafe(...)` gate. The phase B/D parameter modes (`ref(name) : T`, `inout`), the "no borrow checker" and "no reference type" non-goals and the `src/codegen/index.ts` pointers describe Yo before VALUES_BY_DEFAULT.
+> **Archived 2026-12-01: superseded** by the rewritten [`plans/reference/MEMORY_SAFETY.md`](../reference/MEMORY_SAFETY.md), which keeps this file's section labels for the `unsafe(...)` gate. The phase B/D parameter modes (`ref(name) : T`, `inout`), the "no borrow checker" and "no reference type" non-goals and the `src/codegen/index.ts` pointers describe Yo before VALUES_BY_DEFAULT.
 
 ## Goal
 

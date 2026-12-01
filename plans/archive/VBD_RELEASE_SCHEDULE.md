@@ -1,6 +1,6 @@
 # VALUES_BY_DEFAULT release schedule
 
-> **Archived <!-- LATE: the v0.2.82 tag date --> (VALUES_BY_DEFAULT closed at v0.2.82):** a record of the campaign, frozen at its writing date. The design is [`plans/reference/VALUES_AND_OWNERSHIP.md`](../reference/VALUES_AND_OWNERSHIP.md); the campaign record is [`VALUES_BY_DEFAULT.md`](VALUES_BY_DEFAULT.md). Paths below name where files were then (`plans/handover/` is now `plans/archive/`).
+> **Archived 2026-12-01 (VALUES_BY_DEFAULT closed at v0.2.82):** a record of the campaign, frozen at its writing date. The design is [`plans/reference/VALUES_AND_OWNERSHIP.md`](../reference/VALUES_AND_OWNERSHIP.md); the campaign record is [`VALUES_BY_DEFAULT.md`](VALUES_BY_DEFAULT.md). Paths below name where files were then (`plans/handover/` is now `plans/archive/`).
 
 > **Status: LIVING schedule** (simplified 2026-11-22). `plans/VALUES_BY_DEFAULT.md` stays authoritative for the
 > design; this file only says what ships when. Update a row when its release ships.
@@ -40,6 +40,7 @@ release is cut on the first develop battery that is green on the exact tip.
 | v0.2.78 | 2026-11-16 | `deref` Generation B; brace groups Generation B; decision 49 S2/G3 |
 | v0.2.79 | 2026-11-20 | Parser drop (`ref`/`atomic` are E0009); `str` unsized; kebab-case std modules |
 | v0.2.81 | 2026-11-30 | Implicit dup deleted (VERDICTS-70 rows 7–14); `Rc.strong_count`/`Arc.strong_count` replace `ref_count`; owned destructuring consumes its source; `Deref` forwarding deleted; `Display`/`Debug` replace `ToString`, with `${x:spec}`; std's Rust alignment S-1–S-4 and S-6; IO-1b and the `wasm32-wasip1` fix; variant patterns; the spec/proof soundness rules; reserved binder names |
+| v0.2.82 | 2026-12-01 | Implicit drop deleted (VERDICTS-70 row 15): `Rc`/`Arc` release their count in `Drop` impls, `Rc.from_raw`/`Arc.from_raw` replace `__yo_rc_own`, `__yo_drop` is compiler-only; the value `str` alias deleted (S3b-`str` PR B); `append_to` and `Format` deleted; `std/fmt/to_string.yo` is `display.yo`; a run-time `ensures` checked on every `return` (E-0b); claim (L) made, (S) not made |
 
 ## 3. v0.2.80 — the claim release (published 2026-11-26)
 
@@ -151,7 +152,7 @@ fix. Still waiting for the v0.2.81 seed: the derive `Deref` arms and comptime-pr
 ([`SEED_VERSION_AUTOMATION`](../backlog/SEED_VERSION_AUTOMATION.md)). S-5 stays conditional; S3b-`str` PR B moves to
 v0.2.82.
 
-## 5. v0.2.82 — implicit drop deleted; VBD closes
+## 5. v0.2.82 — implicit drop deleted; VBD closes (published 2026-12-01)
 
 Needs the v0.2.81 seed.
 
