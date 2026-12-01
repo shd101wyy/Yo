@@ -1042,7 +1042,9 @@ _ag_percent :: (fn(part : usize, whole : usize) -> String)(
 /// than once counts its sites once): `static` awaits an `io.async` instance
 /// whose type the evaluator knows, `io` an I/O operation, `other` an erased or
 /// unresolved future. `task_awaits` are the awaits in `io.async` bodies,
-/// `sync_awaits` the rest. Then one line per cycle. With
+/// `sync_awaits` the rest. Then one line per cycle (a strongly connected
+/// component of the graph, or an instance that awaits itself), listing its
+/// sites. Every list is sorted. With
 /// `YO_DEBUG_AWAIT_GRAPH=2` every await site that is not static is listed with
 /// its operand type.
 print_await_graph_if_requested :: (fn() -> unit)({
@@ -1083,26 +1085,46 @@ print_await_graph_if_requested :: (fn() -> unit)({
   eprintln(
     `yo: await-graph instances=${nodes.len().to_string()} task_awaits=${t_total.to_string()} static=${t_counts(usize(0)).to_string()} (${_ag_percent(t_counts(usize(0)), t_total)}) io=${t_counts(usize(1)).to_string()} other=${t_counts(usize(2)).to_string()} sync_awaits=${s_total.to_string()} static=${s_counts(usize(0)).to_string()} (${_ag_percent(s_counts(usize(0)), s_total)}) io=${s_counts(usize(1)).to_string()} other=${s_counts(usize(2)).to_string()} cycles=${cycles.len().to_string()}`
   );
+  // The registries are hash maps, so the cycles, the sites in each and the
+  // listed sites come out in no fixed order: each is sorted before it is
+  // printed, and the output is the same on every run.
+  cycle_lines := ArrayList(String).new();
   (ci : usize) = usize(0);
   while(ci < cycles.len(), ci = (ci + usize(1)), {
     scc := cycles(ci).clone();
-    line := String.from("yo: await-graph cycle:");
+    sites := ArrayList(String).new();
     (si : usize) = usize(0);
     while(si < scc.len(), si = (si + usize(1)), {
-      site := match(nodes.get_cloned(scc(si).clone()), .Some(n) => n.site.clone(), .None => scc(si).clone());
-      line.push_str(if(si == usize(0), " ", " -> "));
-      line.push_string(&site);
+      sites.push(match(nodes.get_cloned(scc(si).clone()), .Some(n) => n.site.clone(), .None => scc(si).clone()));
     });
-    eprintln(&line);
+    sites.sort();
+    line := String.from("yo: await-graph cycle:");
+    (sj : usize) = usize(0);
+    while(sj < sites.len(), sj = (sj + usize(1)), {
+      line.push_str(" ");
+      line.push_string(&sites(sj));
+    });
+    cycle_lines.push(line);
+  });
+  cycle_lines.sort();
+  (li : usize) = usize(0);
+  while(li < cycle_lines.len(), li = (li + usize(1)), {
+    eprintln(&cycle_lines(li));
   });
   if(list_sites, {
+    site_lines := ArrayList(String).new();
     for(&all_kinds, (s, k) => {
       if(k.* != u8(0), {
         where := if(task_kinds.contains_key(s), "task", "sync");
         what := if(k.* == u8(1), "io", "other");
         op := match(all_ops.get_cloned(s.clone()), .Some(t) => type_to_string(&t), .None => String.from("?"));
-        eprintln(`yo: await-graph ${where} ${what} ${s.clone()}: ${op}`);
+        site_lines.push(`yo: await-graph ${where} ${what} ${s.clone()}: ${op}`);
       });
+    });
+    site_lines.sort();
+    (ki : usize) = usize(0);
+    while(ki < site_lines.len(), ki = (ki + usize(1)), {
+      eprintln(&site_lines(ki));
     });
   });
 });
