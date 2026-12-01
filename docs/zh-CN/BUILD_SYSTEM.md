@@ -42,6 +42,8 @@ my-project/
 └── README.md
 ```
 
+`src/` 下的两个模块都以 `pragma(Pragma.VerifyOrAssert);` 开头，所以新项目默认就被验证：已安装 Z3 求解器时，`yo check` 与 `yo build` 会证明函数写出的契约（`requires`、`ensures`、`invariant`）。被反驳的契约会让构建失败并给出反例；求解器无法判定的契约保留其运行时断言，所以求解器的限制不会让构建失败。没有求解器时，每个契约仍是运行时断言，构建只打印一行提示（`yo verify <file>` 会一次性安装固定版本的 Z3）。删除该 pragma 行即可让模块回到普通的运行时断言模式；新增的模块请把它写在最前面。`spec/` 中的种子法则使用严格的 `Pragma.Verify`。
+
 这些 agent 文件仅在不存在时创建。它们不携带语言知识的副本：`yo context` 从已安装的工具链打印与版本匹配的指南包，所以升级后不会过期。
 
 构建输出位于 `yo-out/<target>/` 目录下，按目标三元组组织（类似 Cargo）：
@@ -807,15 +809,15 @@ Options:
 
 - `yo.toml` — 包清单：`[package]` 的名称与版本、`[modules] default = "src/lib.yo"`、一个空的 `[dependencies]` 表
 - `build.yo` — 构建配置
-- `src/main.yo` — 可执行文件入口
-- `src/lib.yo` — 库代码
+- `src/main.yo` — 可执行文件入口；以 `pragma(Pragma.VerifyOrAssert);` 开头（见[项目结构](#项目结构)）
+- `src/lib.yo` — 库代码；以同一个 pragma 开头
 - `tests/main.test.yo` — 测试文件
 - `spec/README.md`、`spec/example.yo` — 验证规约：README 说明“声明之墙”（law 是人写在此处的声明，证明是代码中的契约与不变式），种子法则让新项目的 `yo verify ./spec --strict` 直接为绿
 - `.gitignore`、`README.md`
 
 随后会写入两个面向 AI 编码代理的入口文件，均仅在不存在时创建：
 
-- `AGENTS.md` — 工具链配方，第一条命令是 `yo context`（与版本匹配的语言指南包），并包含 `yo verify ./spec --strict`
+- `AGENTS.md` — 工具链配方，第一条命令是 `yo context`（与版本匹配的语言指南包），并包含 `yo verify ./spec --strict`；它还说明 `src/` 下的模块带有 `verify+` pragma 以及如何去掉它
 - `CLAUDE.md` — 只有一行 `@AGENTS.md`，因为 Claude Code 读取 `CLAUDE.md` 而不是 `AGENTS.md`
 
 ## 多目标构建

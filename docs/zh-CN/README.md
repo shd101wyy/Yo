@@ -76,9 +76,12 @@ yo build run          # 输出：Hello, world!
 ```
 
 `yo init` 生成清单文件（`yo.toml`）、`build.yo`、源码、测试，以及让编程智能体先运行 `yo context` 的
-`AGENTS.md`/`CLAUDE.md`。入口文件 `src/main.yo`：
+`AGENTS.md`/`CLAUDE.md`。入口文件 `src/main.yo` 以 `pragma(Pragma.VerifyOrAssert);` 开头，新项目从第一次构建起就证明自己的契约
+（已安装 Z3 时；没有 Z3 则每个契约仍是运行时断言）：
 
 ```yo
+pragma(Pragma.VerifyOrAssert);
+
 { println } :: import("std/fmt");
 
 main :: (fn() -> unit)({

@@ -5,6 +5,10 @@
 //!   tests/main.test.yo, tests/lib.test.yo, spec/README.md, spec/example.yo,
 //!   .gitignore, README.md
 //!
+//! The two modules in `src/` open with `pragma(Pragma.VerifyOrAssert);`, so a
+//! new project proves its contracts from the first build
+//! (plans/backlog/DEFAULT_ON_VERIFICATION.md, D1 and step S1).
+//!
 //! It then writes `AGENTS.md` (the agent-facing entry point, whose command
 //! block opens with `yo context`) and a one-line `CLAUDE.md` holding
 //! `@AGENTS.md` — see `install_agent_files`. No skill tree is copied: the
@@ -119,13 +123,16 @@ default = "src/lib.yo"
 # Add one with \`yo add user/repo\`, \`yo add user/repo@^1.2\` or \`yo add ./path\`.
 `
 );
-/// Generate the content of `src/main.yo`.
+/// Generate the content of `src/main.yo`. It opens with
+/// `pragma(Pragma.VerifyOrAssert);` (D2: `verify+`, never `verify`, so a
+/// solver limit cannot fail a build).
 generate_main_source :: (fn() -> &(str, static))(
-  "{ println } :: import(\"std/fmt\");\n\nmain :: (fn() -> unit)({\n  println(\"Hello, world!\");\n});\n\nexport(main);\n"
+  "pragma(Pragma.VerifyOrAssert);\n\n{ println } :: import(\"std/fmt\");\n\nmain :: (fn() -> unit)({\n  println(\"Hello, world!\");\n});\n\nexport(main);\n"
 );
-/// Generate the content of `src/lib.yo`.
+/// Generate the content of `src/lib.yo`; it opens with the same pragma as
+/// `src/main.yo`.
 generate_lib_source :: (fn() -> &(str, static))(
-  "// Library root module\nadd :: (fn(a : i32, b : i32) -> i32)(\n  a + b\n);\nexport(add);\n"
+  "// Library root module\npragma(Pragma.VerifyOrAssert);\n\nadd :: (fn(a : i32, b : i32) -> i32)(\n  a + b\n);\nexport(add);\n"
 );
 /// Generate the content of `tests/main.test.yo`.
 generate_test_file :: (fn() -> &(str, static))(
@@ -217,7 +224,8 @@ it with the yo toolchain:
 
 `;
   fence := String.from("```bash\nyo context       # the language pack + API index — read this first\nyo build run     # build and run the app\nyo build test    # run the test suite\nyo check ./src   # type-check after every edit\nyo verify ./spec --strict   # prove the laws in spec/ (fails on assumed)\nyo fmt           # format the source\n```\n");
-  header + fence
+  verification := String.from("\nThe modules in `src/` start with `pragma(Pragma.VerifyOrAssert);`. With it, `yo check`\nand `yo build` prove the contracts a function writes (`requires`, `ensures`, `invariant`)\nwhen the Z3 solver is installed: a refuted contract fails the build with a counter-example,\nand one the solver cannot decide keeps its runtime assert. Without Z3 every contract stays\na runtime assert and the build prints one hint; `yo verify <file>` installs the solver once.\nDelete the pragma line to put a module back in runtime-assert mode. Put the pragma first in\nany module you add.\n");
+  header + fence + verification
 });
 /// The content of `CLAUDE.md`: Claude Code reads `CLAUDE.md`, not
 /// `AGENTS.md`, so the file is one import line that points it at `AGENTS.md`.
