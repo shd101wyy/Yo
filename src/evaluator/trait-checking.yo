@@ -113,7 +113,8 @@ pragma(Pragma.AllowUnsafe);
   type_has_impl_shape_for,
   generic_pattern_implements_trait,
   type_has_user_clone_impl,
-  fn_result_origin_wider
+  fn_result_origin_wider,
+  impl_bound_origin_tie
 }
 :: import("./values/impl.yo");
 {
@@ -1946,6 +1947,11 @@ type_implements_trait :: (
   tid := _type_id_for_trait_check(&target);
   if(!tid.is_empty(), {
     if(is_type_registered_as_trait(&tid, trait_type, env), {
+      // O7-b (GitHub #2215): an impl that ties an origin the bound leaves
+      // fresh at each call does not satisfy it.
+      if(impl_bound_origin_tie(&target, trait_type, env).is_some(), {
+        return(TraitCheckResult(implemented : false, env : Rc.clone(env)));
+      });
       // Associated-type constraints (`Iterator(Item := A)`) must hold and
       // their bindings propagate. On failure,
       // fall through to the later steps rather than rejecting outright.
@@ -2368,7 +2374,7 @@ type_implements_trait :: (
   // Pop the guard key.
   last_idx := (g_trait_check_recursion_guard.with(_c_len_1) - usize(1));
   g_trait_check_recursion_guard.with_mut(xs => xs.remove(last_idx));
-  if(!result, {
+  if(!result || impl_bound_origin_tie(&target, trait_type, env).is_some(), {
     return(TraitCheckResult(implemented : false, env : Rc.clone(env)));
   });
   // Associated-type constraints on the matched trait:
@@ -3255,11 +3261,18 @@ judge_function_argument_markers :: (
 /// The shared E0602 text for an argument that misses a trait of its
 /// `Impl(...)` parameter (both call paths emit it verbatim).
 impl_argument_unmet_trait_message :: (
-  fn(param_label : &String, param_type : &TypeValue, arg_type : &TypeValue, trait_ty : &TypeValue) -> String
-)(
-  `Argument for parameter "${param_label}" does not implement required trait ${type_to_string(trait_ty)}:
+  fn(param_label : &String, param_type : &TypeValue, arg_type : &TypeValue, trait_ty : &TypeValue, env : &Environment) -> String
+)({
+  why := match(bound_origin_tie_reason(arg_type, trait_ty, env), .Some(r) => String.from(": ").concat(r), .None => String.new());
+  `Argument for parameter "${param_label}" does not implement required trait ${type_to_string(trait_ty)}${why}:
 - Parameter: ${type_to_string(param_type)}
 - Argument : ${type_to_string(arg_type)}`
+});
+/// O7-b's reason a type's impl does not satisfy the bound `trait_ty`
+/// (`impl_bound_origin_tie`), for the E0602 texts; `.None` when its impl
+/// ties no origin the bound leaves fresh.
+bound_origin_tie_reason :: (fn(target : &TypeValue, trait_ty : &TypeValue, env : &Environment) -> Option(String))(
+  impl_bound_origin_tie(target, trait_ty, env)
 );
 // ---------------------------------------------------------------------------
 // type_implements_future
@@ -3778,7 +3791,7 @@ export(type_implements_fn);
 export(resolve_assoc_type_for_target);
 export(extract_fn_trait_from_type);
 export(type_is_callable_shaped, fn_constrained_param_requires_callable, fn_argument_not_callable_message, function_value_slot_mismatch, function_value_origin_mismatch, raise_function_value_origin_mismatch);
-export(impl_param_unmet_trait, impl_argument_unmet_trait_message, FunctionArgMarkers, judge_function_argument_markers);
+export(impl_param_unmet_trait, impl_argument_unmet_trait_message, bound_origin_tie_reason, FunctionArgMarkers, judge_function_argument_markers);
 export(type_implements_future);
 export(type_contains_some_type_for_codegen_param);
 export(extract_future_trait_from_type);

@@ -92,7 +92,7 @@ pragma(Pragma.AllowUnsafe);
 { type_to_string } :: import("../../types/string.yo");
 { is_valid_variable_name, check_where_clause_form, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type, trait_constructor_params_of, trait_constructor_spelling, trait_as_value_type_error, source_matching_paren_byte, source_span_from_anchor, source_operand_after } :: import("../utils.yo");
 { debug_knob } :: import("../../utils.yo");
-{ type_implements_trait, TraitCheckResult, resolve_assoc_type_for_target, is_escapable_trait } :: import("../trait-checking.yo");
+{ type_implements_trait, TraitCheckResult, resolve_assoc_type_for_target, is_escapable_trait, bound_origin_tie_reason } :: import("../trait-checking.yo");
 { Exception } :: import("std/error");
 { evaluate_expression, evaluate_expression_raw } :: import("../exprs/expr.yo");
 { ArrayList } :: import("std/collections/array-list");
@@ -3357,7 +3357,9 @@ _unmet_trait_message :: (fn(concrete : &TypeValue, tv : &TypeValue, env : &Envir
       );
     });
   });
-  `${base}.`
+  // O7-b (GitHub #2215): the type implements the trait, but its impl ties an
+  // origin the bound leaves fresh at each call.
+  match(bound_origin_tie_reason(concrete, tv, env), .Some(r) => `${base}: ${r}.`, .None => `${base}.`)
 });
 // ---------------------------------------------------------------------------
 // validate_concrete_type_constraints
