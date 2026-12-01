@@ -43,7 +43,7 @@ pragma(Pragma.AllowUnsafe);
 /// modules under loader-frame evaluation, so detection goes by recorded name).
 (g_module_level_static_names : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
 { TypeValue, TypeValueNode, shared_list, no_types } :: import("../../types/definitions.yo");
-{ type_contains_rc_type } :: import("../../types/utils.yo");
+{ type_needs_drop } :: import("../../types/utils.yo");
 { is_module_type } :: import("../../types/guards.yo");
 { type_to_string } :: import("../../types/string.yo");
 { EvalValue, EvalValueNode, value_cell_new } :: import("../../value.yo");
@@ -768,7 +768,7 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                                   Box.new(
                                     format_error_message(
                                       ast_expr_token(&export_expr),
-                                      `Function overloading is not supported: "Call" here is a tuple of ${cand_fns.len()} candidates. Bind exactly one function to "Call" (the runtime/comptime operator pairs in std/prelude.yo are the only sanctioned overload sets — plans/reference/FUNCTION_OVERLOADING_POLICY.md).`
+                                      `Function overloading is not supported: "Call" here is a tuple of ${cand_fns.len()} candidates. Bind exactly one function to "Call" (the runtime/comptime operator pairs in std/prelude.yo are the only sanctioned overload sets).`
                                     )
                                   )
                                 )
@@ -1011,7 +1011,7 @@ _attach_module_init_temp_drops :: (fn(stmt : &AstExpr, env : &Environment, ctx :
                 },
                 _ => false
               );
-              if(minted_here && v.*.is_owning_the_rc_value() && type_contains_rc_type(&variable_value_type(&v)) && !v.*.is_module_level() && !v.*.is_ref() && !some_undroppable && v.*.consumed_at_token().is_none(), {
+              if(minted_here && v.*.is_owning_the_rc_value() && type_needs_drop(&variable_value_type(&v)) && !v.*.is_module_level() && !v.*.is_ref() && !some_undroppable && v.*.consumed_at_token().is_none(), {
                 stmt_temps.push(v);
               });
             },

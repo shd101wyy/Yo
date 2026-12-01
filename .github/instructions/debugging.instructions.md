@@ -93,7 +93,7 @@ Emitted C names are position hashes (`yo_id_<hash><occurrence>`). With `YO_DEBUG
 ### Leaks
 
 - Reproducing an RC leak and writing a test that observes one: `testing.instructions.md` ("Writing a test that observes a LEAK"). LeakSanitizer does not work on macOS arm64; use `leaks --atExit -- ./repro_bin` ("0 leaks for 0 total leaked bytes" = clean).
-- RC-dispose bugs: `__yo_decr_rc` frees fields only when `header->type_id != 0` (or `dispose_fn` under cycle GC); check that the constructor stamps a dispose id and `__yo_dispose_dispatch` has a case that drops the fields (`issues/fixed/ref-enum-missing-dispose-leak.md`).
+- RC-dispose bugs: the last `__yo_decr_rc` (from `Rc`'s/`Arc`'s `Drop` impl) drops the payload's fields only when `header->type_id != 0`; check that the constructor stamps a dispose id and `__yo_dispose_dispatch` has a case that drops the fields (`issues/fixed/ref-enum-missing-dispose-leak.md`).
 - Leak roots: `scripts/bootstrap/alloc_site_census_t.py IN.c OUT.c dump.txt "<Type>" --rc-events` keeps each root's first and last 8 refcount events, plus `rc_event_report.py`.
 - **An object referenced from everywhere** (an `ExprInfoTable`, an `Environment`): `--rc-balance` instead keeps each object's NET refcount change per call site, folding disposed objects into a "freed" histogram (the control) and survivors into "live". `rc_balance_report.py dump.txt <bin> fidmap.tsv` sums both per function: the missing release is in the function whose live net is positive while its freed net is about 0 (`issues/fixed/a-closure-typed-slot-never-releases-its-captures.md`).
 

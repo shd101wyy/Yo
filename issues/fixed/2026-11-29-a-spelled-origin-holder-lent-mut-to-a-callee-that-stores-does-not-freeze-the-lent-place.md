@@ -133,4 +133,4 @@ fields. It is filed and fixed with this one:
 
 Not in this fix: a holder whose loans came from a join (an `=` store, a field write, this write-back), passed by
 `&` to a callee that copies its contents into another holder, does not pass those loans on. That is
-`issues/2026-11-30-a-borrow-of-a-holder-does-not-carry-the-loans-it-joined-after-its-binding.md` (open).
+`issues/fixed/2026-11-30-a-borrow-of-a-holder-does-not-carry-the-loans-it-joined-after-its-binding.md`, fixed separately.

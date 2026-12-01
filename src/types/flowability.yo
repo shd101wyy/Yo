@@ -67,7 +67,7 @@ _c_clone_sibling_rules :: (fn(xs : &ArrayList(_DeferredSiblingRule)) -> ArrayLis
 /// `SEED_VERSION` carries the ref-spill fix.
 /// `ArrayList(YoError)` (1 use)
 _c_len_1 :: (fn(xs : &ArrayList(YoError)) -> usize)(xs.len());
-{ type_may_provide_slice_source, type_representation_contains_raw_ptr, type_contains_rc_type, type_requires_explicit_copy, type_is_bitwise_copy, collect_type_borrows, CaptureBorrow, is_future_value_type }
+{ type_may_provide_slice_source, type_representation_contains_raw_ptr, type_needs_drop, type_requires_explicit_copy, type_is_bitwise_copy, collect_type_borrows, CaptureBorrow, is_future_value_type }
 :: import("./utils.yo");
 /// A 1-element mutable box holding the error thrown during a swallowed
 /// def-time body eval when it is a deliberate REJECTION (a flow-soundness
@@ -971,7 +971,7 @@ _is_fn_typed :: (fn(ty_in : &TypeValue) -> bool)({
 /// `type_key`. A callee that reaches a value of any of them can grow, clear
 /// or reassign it and free the storage under the reference. `.None` when a
 /// type on the path is unknown.
-_ref_place_holder_types :: (fn(ref_arg : &AstExpr, kind : str, root : &Variable, ctx : &EvalContext) -> Option(HashSet(String)))({
+_ref_place_holder_types :: (fn(ref_arg : &AstExpr, kind : &(str, static), root : &Variable, ctx : &EvalContext) -> Option(HashSet(String)))({
   keys := HashSet(String).new();
   keys.insert(type_key(&variable_value_type(root)));
   (cur : AstExpr) = match(
@@ -1124,7 +1124,7 @@ _reject_if_container_reachable :: (
     container_atom : &AstExpr,
     ref_arg : &AstExpr,
     ref_arg_index : usize,
-    kind : str,
+    kind : &(str, static),
     args : &ArrayList(AstExpr),
     param_is_owning : &ArrayList(bool),
     n : usize,
@@ -1286,7 +1286,7 @@ _reject_if_container_reachable :: (
               // non-function siblings gain the target-precise walk above.
               (is_fn : bool) = _is_fn_typed(&oi.ty());
               if(is_fn, {
-                fn_may_reach := (type_contains_rc_type(&oi.ty()) || type_representation_contains_raw_ptr(&oi.ty()));
+                fn_may_reach := (type_needs_drop(&oi.ty()) || type_representation_contains_raw_ptr(&oi.ty()));
                 fn_may_reach
               }, {
                 // A sibling lent to a `&`/`&mut` parameter (not by value)
@@ -1297,7 +1297,7 @@ _reject_if_container_reachable :: (
                 _type_may_reach_any_of(&oi.ty(), sibling_is_ref, &targets.*, &mut seen)
               })
             },
-            .None => (type_contains_rc_type(&oi.ty()) || type_representation_contains_raw_ptr(&oi.ty()))
+            .None => (type_needs_drop(&oi.ty()) || type_representation_contains_raw_ptr(&oi.ty()))
           )
         },
         .None => false
@@ -1431,7 +1431,7 @@ require_valid_ref_argument_places :: (
                       root_is_object := is_counted_handle_type(&variable_value_type(&rv));
                       ref_type_contains_rc := match(
                         _info(ctx, &arg),
-                        .Some(inf) => type_contains_rc_type(&inf.ty()),
+                        .Some(inf) => type_needs_drop(&inf.ty()),
                         .None => false
                       );
                       if(rv.*.is_module_level() && (root_is_object || ref_type_contains_rc), {

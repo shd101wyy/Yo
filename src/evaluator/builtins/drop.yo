@@ -17,7 +17,7 @@
 { t_unit } :: import("../../types/creators.yo");
 { is_pointer_type } :: import("../../types/guards.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ type_contains_rc_type } :: import("../../types/utils.yo");
+{ type_needs_drop } :: import("../../types/utils.yo");
 { format_error_message } :: import("../../error.yo");
 { is_destroying_builtin_call_capable, is_compiler_synthesized_code, destroying_builtin_error_message, internal_drop_error_message } :: import("../memory-safety.yo");
 { set_variable_as_consumed } :: import("./consume.yo");
@@ -82,13 +82,8 @@ evaluate_drop :: (
   (cur_env : Environment) = expr_info_adopt_env(&arg_info);
   arg_type := Rc.clone(arg_info.ty());
   variable_name_opt := arg_info.variable_name();
-  // NOTE: When type_contains_rc_type is fully implemented, we need to handle:
-  //   - tuple types: generateTupleDropCall → evaluate generated code
-  //   - array types: generateArrayDropCall → evaluate generated code
-  //   - SomeType (non-Future): consume and return unit
-  //   - struct types: call .___drop() method
-  // For now, type_contains_rc_type() always returns false, so we always take
-  // the simple path: consume the variable and return unit.
+  // The evaluator only consumes the variable; codegen lowers the drop by the
+  // value's type (`generate_drop_code_for_value`).
   // Determine if value is a TypeVal (type values are not consumed).
   is_tv := match(
     arg_info.value(),
