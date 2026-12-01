@@ -107,7 +107,7 @@ main :: (fn(io : Io) -> unit)({
 export(main);
 ```
 
-**Key Difference from Eager Models (old Yo, C#, C++):**
+**Key Difference from Eager Models (C#, C++):**
 
 - Eager: `let f = async_fn()` runs immediately until first `await`
 - Lazy (current): `task := io.async(fn)` does nothing until `io.await(task)` or `io.spawn(task)`
@@ -133,7 +133,7 @@ Multi-threaded async that moves a started task between threads (Rust's tokio mul
 - atomic task objects in the runtime (the state machine's count, its state and continuation slots, the ready queue);
 - an `Io` that does not name one loop.
 
-Yo keeps one lock-free event loop per thread, and parallelises unstarted `Send` tasks with `Thread(T).spawn` and `ThreadPool` (`PARALLELISM.md`). A `Send`-gated migrating executor is deferred, not rejected (`plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md` §7).
+Yo keeps one lock-free event loop per thread, and parallelises unstarted `Send` tasks with `Thread(T).spawn` and `ThreadPool` (`PARALLELISM.md`). A `Send`-gated migrating executor is deferred, not rejected.
 
 ## Language Syntax
 

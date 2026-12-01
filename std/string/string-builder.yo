@@ -7,9 +7,8 @@
 //! `a + b` on `String` is what it replaces — that allocates a new string per
 //! concatenation.
 //!
-//! It also carries the three number/field renderers that used to live on
-//! `std/fmt`'s `Writer` (`write_hex`, `write_f64`, `write_padded`), which
-//! retired into this type in v0.2.28 (#511). They sit in `std/string` only
+//! It also carries the three number/field renderers (`write_hex`,
+//! `write_f64`, `write_padded`). They sit in `std/string` only
 //! because `std/fmt` already depends on `std/string` and the other direction
 //! would be a cycle; `std/fmt` re-exports `StringBuilder` and `Alignment` so a
 //! caller formatting text need not know that.
@@ -208,11 +207,8 @@ impl(
   /// Append `s` padded to `width` RUNES with `pad`, aligned per `align`.
   /// A `s` already at or over the width is written unpadded.
   ///
-  /// Width is a RUNE count, matching `FormatSpec`'s `{:width$}` and Rust's.
-  /// It used to be a BYTE count here, so `write_padded("héllo", 8, ' ', .Left)`
-  /// emitted two spaces instead of three and the column did not line up — the
-  /// two width bases in one module disagreed
-  /// (issues/fixed/write-padded-counted-bytes-where-formatspec-counts-runes.md).
+  /// Width is a RUNE count, matching `FormatSpec`'s `{:width$}` and Rust's:
+  /// `write_padded("héllo", 8, ' ', .Left)` writes three spaces, not two.
   write_padded : (fn(self : &mut Self, s : &str, width : usize, pad : rune, align : Alignment) -> unit)({
     n_runes := _str_rune_count(s);
     cond(
@@ -258,9 +254,6 @@ impl(
   /// in a loop allocates once rather than on every pass. Use `to_string()`
   /// when you want the bytes handed off instead; that detaches the buffer and
   /// the next write starts from nothing.
-  ///
-  /// Until 2026-09-14 this released the buffer, contradicting its own doc
-  /// comment (`issues/fixed/stddoc-str-string-builder-clear-drops-capacity.md`).
   clear : (fn(self : &mut Self) -> unit)({
     // `ArrayList.clear` drops the elements and sets `_length = 0` WITHOUT
     // releasing the buffer, which is what "clear without freeing memory"

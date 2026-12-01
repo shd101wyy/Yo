@@ -918,7 +918,7 @@ meets its replacement in the cheatsheet, not in a backlog doc:
   exists in, and which require `Escapable`);
 - the `yo context` pack's ownership section;
 
-following [`AGENT_KNOWLEDGE_CONSOLIDATION.md`](AGENT_KNOWLEDGE_CONSOLIDATION.md)'s
+following [`AGENT_KNOWLEDGE_CONSOLIDATION.md`](../reference/AGENT_KNOWLEDGE_CONSOLIDATION.md)'s
 one-home-per-fact rule — the skills carry the trigger and a pointer, this
 catalog (then `docs/`) holds the detail. Held until V2b/V5 on purpose: a
 cheatsheet that teaches spellings the current tree cannot compile sends

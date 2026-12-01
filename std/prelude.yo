@@ -240,10 +240,10 @@ unsafe :: impl({
 export(unsafe);
 /// Send trait — a value of this type may be MOVED to another thread.
 ///
-/// The compiler derives it (plans/archive/VALUES_BY_DEFAULT.md §3.8): a value is
-/// `Send` iff it reaches no non-atomic reference cell (`Rc`, a
-/// `ref(struct(...))`), every component is `Send`, and it holds no raw
-/// pointer and no borrow. An atomic object is `Send` iff it is `Sync`, because
+/// The compiler derives it (plans/archive/VALUES_BY_DEFAULT.md §3.8): a
+/// value is `Send` iff it reaches no non-atomic reference cell (`Rc`,
+/// `Weak`), every component is `Send`, and it holds no raw pointer and no
+/// borrow. An `Arc` is `Send` iff its payload is `Send` and `Sync`, because
 /// its copies share one payload. Raw pointers are neither `Send` nor `Sync`
 /// unless a type opts in, with `impl(T, Send())` under
 /// `pragma(Pragma.AllowUnsafe)`.
@@ -265,7 +265,7 @@ Sync :: trait(
 );
 export(Sync);
 /// Acyclic — a type whose values cannot reach a reference cycle: no cycle of
-/// STRONG edges (`Rc`, `Arc`, a `ref` object) is reachable from `T`, and a
+/// STRONG edges (`Rc`, `Arc`) is reachable from `T`, and a
 /// `Weak`/`ArcWeak` edge does not count (plans/archive/WEAK_AND_UNCOLLECTED_RC.md
 /// §4). It is derived from the type's structure, like `Escapable`, and never
 /// implemented by hand: a positive `impl(T, Acyclic())` is an error, and
@@ -277,19 +277,19 @@ Acyclic :: trait(
 export(Acyclic);
 /// Drop trait — the destructor, Rust's `Drop` (plans/reference/VALUES_AND_OWNERSHIP.md
 /// decision 45). `drop` runs automatically, exactly once, when the value's
-/// owner drops it (a value type) or the last reference to it goes away (a
-/// reference type). A value type (`struct`, `enum`, `newtype`) that
+/// owner drops it; the payload of an `Rc` or `Arc` is dropped when its last
+/// handle goes away. A value type (`struct`, `enum`, `newtype`) that
 /// implements it is move-only, and so is every value holding one (a field, a
 /// variant payload, a tuple or array element, a closure capture): it is never
 /// `Copy`, and a copy is E0901. A plain value type that is neither `Copy` nor
 /// `Clone` is moved too (decision 36): that is how a token with no `Drop`
-/// stays unique. A reference type (`ref(struct(...))`, `ref(enum(...))` and
-/// their `atomic(...)` forms) may implement it too: its copies share one
-/// cell, and `drop` runs when the count reaches zero. No other type may
-/// implement it; the compiler checks this at the `impl`. Calling `drop` by
-/// hand — `x.drop()`, `(T <: Drop).drop(&x)` — is error E0915, as it is in
-/// Rust; the free function `drop(x)` ends a value early. Its old name was
-/// `Dispose`.
+/// stays unique.
+///
+/// Only a value type (`struct`, `enum`, `newtype`) may implement it: the
+/// compiler checks this at the `impl`.
+///
+/// Calling `drop` by hand — `x.drop()`, `(T <: Drop).drop(&x)` — is error
+/// E0915, as it is in Rust; the free function `drop(x)` ends a value early.
 Drop :: trait(
   id := "Drop",
   /// Release the resources `self` owns. Called automatically, exactly once,
@@ -370,7 +370,7 @@ export(AllocatorVTable, Allocator);
 /// borrows the container shared. Every write through the subscript calls
 /// `IndexMut.index_mut` instead (decision 34, V2b). The `Idx` parameter is
 /// the index type (e.g., `usize`, `String`), taken BY VALUE as an operator
-/// operand takes its operands (decision 34 as amended 2026-10-11).
+/// operand takes its operands (decision 34).
 Index :: (fn(comptime(Idx) : Type) -> comptime(Trait))(
   trait(
     Output : ?Sized,
@@ -5809,9 +5809,9 @@ impl(
   /// The absolute difference — `|self - other|`, as the unsigned partner
   /// `u8`, so the result is representable even for
   /// `i8.MAX.abs_diff(i8.MIN)`. The subtraction goes through wrapping_sub on
-  /// the SIGNED type before the cast: the earlier version subtracted the
-  /// unsigned BIT PATTERNS, which underflows whenever the two operands sit on
-  /// opposite sides of zero (`u64(1) - u64(-1)`).
+  /// the SIGNED type before the cast: subtracting the unsigned BIT PATTERNS
+  /// instead would underflow whenever the two operands sit on opposite sides
+  /// of zero (`u64(1) - u64(-1)`).
   abs_diff : (fn(self : Self, other : Self) -> u8)(
     cond(
       (self >= other) => u8(self.wrapping_sub(other)),
@@ -6937,15 +6937,15 @@ impl(*(void), Ord(*(void))(
 impl(
   generic(T : Type),
   *T,
-  /// Offset forward by `count` elements (formerly `p &+ count`).
+  /// Offset forward by `count` elements.
   add : (fn(self : &Self, count : usize) -> Self)(
     __yo_ptr_add(self, count)
   ),
-  /// Offset backward by `count` elements (formerly `p &- count`).
+  /// Offset backward by `count` elements.
   sub : (fn(self : &Self, count : usize) -> Self)(
     __yo_ptr_sub(self, count)
   ),
-  /// Signed element distance from `origin` to `self` (formerly `self &/ origin`).
+  /// Signed element distance from `origin` to `self`.
   /// Both pointers must point into the same allocation.
   offset_from : (fn(self : &Self, origin : &Self) -> isize)(
     __yo_ptr_diff(self, origin)
@@ -6997,15 +6997,15 @@ impl(generic(T : Type, U : usize), where(T <: Comptime), Array(T, U), Comptime()
 impl(generic(T : Type, U : usize), where(T <: Runtime), Array(T, U), Runtime());
 /// `Array(T, U)`'s `Default` — N copies of `T.default()`, built at RUN TIME.
 ///
-/// DELIBERATELY runtime, and deliberately not built on `fill`
-/// (decided 2026-09-17). `fill` takes `comptime(val)` and builds the whole
+/// DELIBERATELY runtime, and deliberately not built on `comptime_fill`.
+/// `comptime_fill` takes `comptime(val)` and builds the whole
 /// array at compile time; `Default.default` is an ordinary `fn`, so
-/// `T.default()` is a run-time value and `fill(T.default())` is a type error
-/// the compiler now reports
+/// `T.default()` is a run-time value and `comptime_fill(T.default())` is a
+/// type error
 /// (issues/fixed/array-fill-accepts-a-runtime-value-and-aborts-at-run-time.md).
-/// Relaxing `fill` to accept it would hide a per-element loop behind a name
-/// that promises compile-time behaviour, so the two stay separate operations
-/// with separate contracts.
+/// Relaxing `comptime_fill` to accept it would hide a per-element loop behind
+/// a name that promises compile-time behaviour, so the two stay separate
+/// operations with separate contracts.
 ///
 /// The element-wise write goes through `MaybeUninit`, the same idiom
 /// `std/sys/tty.yo` and `std/process/command.yo` already use for an
@@ -7051,11 +7051,11 @@ impl(
 /// Its argument must be compile-time known: a literal, or a `comptime`
 /// expression. An ordinary `fn` call is a run-time value and belongs in `fill`.
 ///
-/// Renamed from `fill` on 2026-09-17: the plain name went to the run-time
-/// operation, which is what nearly every call site wants. The comptime users
-/// are the ones that need the array to BE a comptime value — a `::` binding or
-/// a `comptime(...)` result type — and they are a small minority
-/// (`tests/array.test.yo` has the three in this repo).
+/// The plain name `fill` is the run-time operation, which is what nearly
+/// every call site wants. The comptime users are the ones that need the array
+/// to BE a comptime value — a `::` binding or a `comptime(...)` result type —
+/// and they are a small minority (`tests/array.test.yo` has the three in this
+/// repo).
 impl(
   generic(T : Type, U : usize),
   where(T <: Comptime),
@@ -7071,9 +7071,9 @@ impl(
 /// time. Use `comptime_fill` when the ARRAY itself must be a compile-time
 /// value.
 ///
-/// Emits a loop rather than an initializer list, which is also why the emitted
-/// C shrinks: `Array(u8, usize(128)).fill(u8(0))` used to spell out 128
-/// elements inline; clang collapses the loop to a `memset`.
+/// Emits a loop rather than an initializer list, which keeps the emitted C
+/// small: `Array(u8, usize(128)).fill(u8(0))` is one loop, not 128 elements
+/// inline, and clang collapses the loop to a `memset`.
 ///
 /// `MaybeUninit` is how the storage is obtained — there is no way to get an
 /// `Array(T, U)` to write into without already having a `T` to seed it, which
@@ -9974,10 +9974,10 @@ export(Result);
 /// bumps its count, as with Rust's `Rc<T>`; `w.*` names the payload, and `w.field` /
 /// `w.method()` reach it through auto-dereference (`Deref`).
 ///
-/// `Rc(V)` is the canonical shared cell (V1 step 1, Generation B): the one
-/// every std, src and test site spells, and the shared owner of a `Dyn`
-/// (`dyn(Rc.new(v))`). Its old name, `Box`, is free again:
-/// V1 step 2 reintroduces `Box` as the unique, uncounted cell.
+/// `Rc(V)` is the shared, counted cell, and the shared owner of a `Dyn`
+/// (`dyn(Rc.new(v))`). `Box(V)` is the unique, uncounted one: reach for
+/// `Rc` when several handles must own one value, as with Rust's `Rc<T>`
+/// and `Box<T>`.
 ///
 /// The payload is shared, so it is read-only through the handle, as Rust's
 /// (decision 46): a write through the handle (`h.* = v`, `h.field = v`, a
@@ -9987,9 +9987,9 @@ export(Result);
 /// only one.
 ///
 /// The payload is `Escapable` (decision 43, plans/backlog/REFERENCES_AND_ORIGINS.md
-/// O9): a type that holds a reference is E0909. The bound is kept until
-/// origin propagation through counted cells; its collector reason went with
-/// W6b (O9).
+/// O9): a type that holds a reference is E0909. No origin is tracked
+/// through a counted cell, so a handle could otherwise outlive a borrow its
+/// payload holds.
 ///
 /// ```yo
 /// a := Rc.new(i32(42));
@@ -10000,8 +10000,8 @@ Rc :: (fn(comptime(V) : ?Sized, where(V <: Escapable)) -> comptime(Type))(
   newtype(_cell : __yo_cell(V))
 );
 /// The constructor of `Rc` (plans/archive/STATIC_ARGUMENT_INFERENCE.md):
-/// `Rc.new(value)`, or `Rc(T).new(value)` with the type written. It replaced
-/// the prelude's `rc(value)`, deleted by static-argument inference B3.
+/// `Rc.new(value)`, or `Rc(T).new(value)` with the type written; left out,
+/// the payload type is inferred from `value`.
 impl(
   generic(V : Type),
   Rc(V),
@@ -10523,8 +10523,8 @@ _box_owner_span :: (fn(align : usize) -> usize)(
   cond((align > _BOX_OWNER_SIZE) => align, true => _BOX_OWNER_SIZE)
 );
 /// The constructor of `Box` (plans/archive/STATIC_ARGUMENT_INFERENCE.md):
-/// `Box.new(value)`, or `Box(T).new(value)` with the type written. It replaced
-/// the prelude's `box(value)`, deleted by static-argument inference B3.
+/// `Box.new(value)`, or `Box(T).new(value)` with the type written; left out,
+/// the payload type is inferred from `value`.
 impl(
   generic(T : Type),
   Box(T),
@@ -10845,8 +10845,8 @@ export(Box);
 /// Use `Arc.new(value)` to allocate. Access the inner value with `a.*`.
 ///
 /// The payload must be `Send` and `Sync`, as Rust's `Arc<T>` requires, and
-/// `Escapable`: kept until origin propagation through counted cells; its
-/// collector reason went with W6b (O9). A cycle of `Arc` handles leaks,
+/// `Escapable`: no origin is tracked through a counted cell, so a payload
+/// holds no borrow. A cycle of `Arc` handles leaks,
 /// as in Rust: break it by clearing a back edge before the last handle that
 /// reaches it is dropped. `--allocator fixed --debug-heap` counts the leaked
 /// cells at exit.
@@ -10860,8 +10860,8 @@ Arc :: (fn(comptime(V) : ?Sized, where(V <: (Send, Sync, Escapable))) -> comptim
   newtype(_cell : __yo_atomic_cell(V))
 );
 /// The constructor of `Arc` (plans/archive/STATIC_ARGUMENT_INFERENCE.md):
-/// `Arc.new(value)`, or `Arc(T).new(value)` with the type written. It replaced
-/// the prelude's `arc(value)`, deleted by static-argument inference B3.
+/// `Arc.new(value)`, or `Arc(T).new(value)` with the type written; left out,
+/// the payload type is inferred from `value`.
 impl(
   generic(V : Type),
   Arc(V),
@@ -14055,9 +14055,9 @@ impl(
 /// FutureState — the state of an async `Future`.
 FutureState :: enum(
   /// The future is cold: created but not yet started (an `io.async` future
-  /// before its first `io.await` / `io.spawn`). Was `Pending` until
-  /// 2026-10-03; renamed because "pending" reads as Rust's "not ready yet",
-  /// which every suspended future is (plans/archive/ASYNC_IO_API_AUDIT.md Q4).
+  /// before its first `io.await` / `io.spawn`). Not Rust's `Pending`, which
+  /// means "not ready yet" and so covers every suspended future, cold or
+  /// running.
   Cold = 0,
   /// The future has started and is not finished: suspended at an await, or
   /// an I/O operation in flight.

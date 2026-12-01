@@ -21,7 +21,7 @@ not a gate.
 
 | Release | Content |
 | --- | --- |
-| v0.2.83 | `try` ([`ERRORS_AS_VALUES`](backlog/ERRORS_AS_VALUES.md) E-1, E-2); [`ALLOCATION_FREE_ASYNC`](backlog/ALLOCATION_FREE_ASYNC.md) AFA-1, AFA-2; IO-1c, which finishes [`IO_INTERFACE_AND_STD_RUNTIME`](reference/IO_INTERFACE_AND_STD_RUNTIME.md); S3b-`str` PR E; [`SPEC_AND_PROOF`](backlog/SPEC_AND_PROOF.md) PR 2 and 3; AKC K5 blocking and the K7 exit audit ([`AGENT_KNOWLEDGE_CONSOLIDATION`](backlog/AGENT_KNOWLEDGE_CONSOLIDATION.md) done); G-0b; G-0c/C-0b as filler |
+| v0.2.83 | `try` ([`ERRORS_AS_VALUES`](backlog/ERRORS_AS_VALUES.md) E-1, E-2); [`ALLOCATION_FREE_ASYNC`](backlog/ALLOCATION_FREE_ASYNC.md) AFA-1, AFA-2; IO-1c, which finishes [`IO_INTERFACE_AND_STD_RUNTIME`](reference/IO_INTERFACE_AND_STD_RUNTIME.md); S3b-`str` PR E; [`SPEC_AND_PROOF`](backlog/SPEC_AND_PROOF.md) PR 2 and 3; AKC K5 blocking and the K7 exit audit ([`AGENT_KNOWLEDGE_CONSOLIDATION`](reference/AGENT_KNOWLEDGE_CONSOLIDATION.md) done); G-0b; G-0c/C-0b as filler |
 | v0.2.84 | E-3, E-4a/b, E-6 answered; AFA-3, AFA-4; [`STD_RUST_ALIGNMENT`](backlog/STD_RUST_ALIGNMENT.md) S-5 and the S-0 `as_str` repair; SPEC_AND_PROOF PR 4 (done); [`DEFAULT_ON_VERIFICATION`](backlog/DEFAULT_ON_VERIFICATION.md) SD starts |
 | v0.2.85 | E-4c/d; AFA-5, AFA-6; STD_RUST_ALIGNMENT P-2 starts; [`ZIG_STYLE_ALLOCATORS`](backlog/ZIG_STYLE_ALLOCATORS.md) A1 and A6; DEFAULT_ON_VERIFICATION S4 starts; [`GENERATORS`](backlog/GENERATORS.md) G-0d |
 | v0.2.86 | E-5 (errors as values done: `ctl`/`unwind` deleted); AFA-7; the generators decision; P-1 and P-4 |
@@ -66,8 +66,9 @@ Six lanes, at most four at once
   [`CODEGEN_MEMORY_REDUCTION`](backlog/CODEGEN_MEMORY_REDUCTION.md),
   [`PARALLEL_COMPILATION`](backlog/PARALLEL_COMPILATION.md)) and the generated
   code ([`CODEGEN_PERFORMANCE`](backlog/CODEGEN_PERFORMANCE.md)).
-- **D. Docs and agents.** One source of truth for agents
-  ([`AGENT_KNOWLEDGE_CONSOLIDATION`](backlog/AGENT_KNOWLEDGE_CONSOLIDATION.md))
+- **D. Docs and agents.** One source of truth for agents (complete in
+  v0.2.83: the docs gate is blocking and the pack cap enforced,
+  [`AGENT_KNOWLEDGE_CONSOLIDATION`](reference/AGENT_KNOWLEDGE_CONSOLIDATION.md))
   and an evals corpus
   ([`BEND_LAWS_AND_AGENT_LOOP_LESSONS`](backlog/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md)).
 - **E. Verification.** Soundness first (SPEC_AND_PROOF PR 1a/1b and

@@ -1,15 +1,25 @@
 # Agent knowledge consolidation: no shipped skills, one home per rule
 
-> **Trued 2026-11-07 (plans audit after VBD):** APPROVED 2026-10-02, amended 2026-10-13. K0 and K1 landed. K2–K7 are unstarted and scheduled with VBD's last-migrations release (v0.2.76; K7 after V5 Generation B, v0.2.77). Amended 2026-11-07: K7's grep list targets the parameter-mode `mut(x) : T`, not the current `mut(x) :=` binding. It also adds `with_allocator`, `Trace`/collector, `rc(`/`box(`/`arc(`, `for_await` and user macros.
+**Status: COMPLETE 2026-12-01 (v0.2.83). Every phase K0–K7 has landed; this
+document is the reference for where Yo knowledge lives (D2) and for the docs
+gate (K5).**
 
-**Status: APPROVED 2026-10-02; AMENDED 2026-10-13 (maintainer).**
+- **Landed:** K0 (#1138), K1 (#1139–#1142), K4 (v0.2.79), K2, K3 and K6
+  (2026-11-24, branch `docs/akc-k2k3k6`), K5's report-only half
+  (2026-11-21), and K5's blocking flip with K7's exit audit (2026-12-01,
+  branch `v0283/akc`). Outcomes are under each phase below; the exit criteria
+  are checked off in §5.
+- **Follow-ups outside this plan** (§7): the std doc-comment citation sweep.
+  The overdue `DEPRECATED` std aliases K7 found were deleted by #2208.
+- **The pack cap is enforced:** `scripts/check-docs.py`'s `pack` check fails
+  the blocking `docs-checks` job above 24,576 bytes.
 
-- **Landed:** K0 (#1138), K1 (#1139–#1142), K4 (v0.2.79), and K2, K3 and K6
-  (2026-11-24, branch `docs/akc-k2k3k6`; outcomes under each phase below).
-- **K5's report-only half landed** (`scripts/check-docs.py`, CI job
-  `docs-checks`). Its blocking flip and K7, the post-VBD docs sweep, wait for
-  v0.2.82: v0.2.81 (Display/Debug) and v0.2.82 (implicit dup removal,
-  consuming destructuring) still change the language the docs describe.
+History: APPROVED 2026-10-02; AMENDED 2026-10-13 (maintainer); trued
+2026-11-07 after VBD (K7's grep list targets the parameter-mode
+`mut(x) : T`, not the current `mut(x) :=` binding, and adds
+`with_allocator`, `Trace`/collector, `rc(`/`box(`/`arc(`, `for_await` and
+user macros); amended 2026-12-01 (K5's scope is the complete-program blocks,
+coordinator decision).
 
 The 2026-10-13 amendment:
 
@@ -22,7 +32,7 @@ The 2026-10-13 amendment:
 The audit numbers in §2 were measured on develop `c24ba33a1`; on 2026-10-13
 the skills were still 4,416 lines and the pack 17.5 KB.
 
-This plan extends [`reference/YO_CONTEXT.md`](../reference/YO_CONTEXT.md) C6
+This plan extends [`YO_CONTEXT.md`](YO_CONTEXT.md) C6
 ("pack for rules, skills for workflow"). After the amendment, the pack and the
 manuals carry the rules, and `AGENTS.md` carries the trigger.
 
@@ -313,11 +323,21 @@ invalid example is fenced ` ```yo ignore `. (The original text named
 
 K5 upgrades that parse check to a **type-check**.
 
-- **Scope:** each ` ```yo ` block (not `ignore`) in `pack/context.md`,
-  `docs/en-US/*.md`, `docs/zh-CN/*.md` and `README.md` is extracted and run
-  through `yo check`.
-- **Running it:** the gate runs in `gates_fast.sh` and in CI. A block that is a
-  fragment and cannot type-check on its own is fenced ` ```yo ignore `.
+- **Scope (amended 2026-12-01):** every **complete-program** ` ```yo ` block
+  (not `ignore`) in `pack/context.md`, `docs/en-US/*.md`, `docs/zh-CN/*.md`
+  and `README.md` is extracted and run through the compiler. A complete
+  program contains `export(`, `test(` or `main ::`, or declares its expected
+  errors in the fence (` ```yo expect=E0xxx `). Every other block is a
+  fragment: `yo fmt --check` proves it parses, and it is not type-checked.
+  (The original text asked for every block; most fragments cannot stand
+  alone, and fencing them all ` ```yo ignore ` would make the ignore count
+  meaningless.)
+- **Running it:** CI's `docs-checks` job runs the whole gate and is on
+  merge-gate's needs. `gates_fast.sh` GATE 9 runs the links and parity checks
+  (seconds, no compiler); the examples check is the CI job's (about 5 minutes
+  with 4 jobs), and a local run covers the Markdown a branch changed
+  (`--changed origin/develop`). A block that is a fragment and cannot
+  type-check on its own is fenced ` ```yo ignore `.
 - **Its first run is K7's inventory.** Every block still written in a pre-VBD
   form fails.
 - **The opt-out risk (§6) stands:** K5 reports the `ignore` count, and a
@@ -327,6 +347,16 @@ K5 upgrades that parse check to a **type-check**.
   check. It type-checks the complete-program blocks (`export(`/`test(`/`main ::`, or a
   ` ```yo expect=E0xxx ` fence) rather than every block. Usage and the fence
   conventions: `.github/instructions/documentation.instructions.md`.
+
+> **BLOCKING 2026-12-01 (branch `v0283/akc`).** The first full run with a
+> tree binary of develop `a4083b16a` was already green: 219 program blocks
+> (138 unique) checked, 0 failed; 743 fragments; 57 ` ```yo ignore `; links
+> and parity 0 findings. `--report-only` is deleted from the script, the CI
+> job fails on a finding and is on merge-gate's needs, and a docs-only PR
+> (which builds no stage 1) restores develop's stage 1 from the build cache
+> instead of checking with the seed. The ignore count fell from 57 to 56:
+> the pack's one ` ```yo ignore ` block (a rejected-borrow fragment) went
+> with the pack trim under §5.4.
 
 ### K6 — Rules that point at the old layout
 
@@ -382,7 +412,82 @@ longer checks.
     `code-reviews/`.
   - Each manual's zh-CN page matches its en-US page section by section.
 
+> **LANDED 2026-12-01 (branch `v0283/akc`).** VBD docs PR-3 (#2199) had
+> already swept the manuals, the pack and the instruction files for the
+> post-VBD language, so K5's first blocking run found nothing to fix in code
+> blocks. The grep list (`own(`/`sink(`/`inout(`/`imm(`/`mut(` as parameter
+> modes, `ref(`/`atomic(`, `Dispose`, `with_allocator`, `Trace`/collector,
+> `rc(`/`box(`/`arc(`, `for_await`, `AllowMacroDef`, `open(`, `ref_count`,
+> the old operator-trait names, and the history phrases: "used to",
+> "since/as of vX", version stamps, "was renamed"/"formerly"/"old name",
+> "#NNN landed", dated "until 2026-…", "no longer", "previously", and the
+> zh-CN 曾经/以前/旧版/不再/已删除/… forms) ran over `docs/`, `README.md`,
+> `pack/context.md`, `.github/instructions/` and the `///`/`//!` comments of
+> `std/`. True hits fixed:
+>
+> - the manuals: two version-stamped measurements
+>   (`ALGEBRAIC_EFFECTS`, `PARALLELISM`), "old Yo" (`ASYNC_AWAIT`), the
+>   closed 2026-09-25 audit history (`THREAD_SAFETY`), and one zh-CN "不再"
+>   with no en-US counterpart; both languages each time;
+> - `.github/instructions/`: the lifted `.V(..)` seed gate, two "no
+>   longer"/"were deleted" phrasings;
+> - `std/` doc comments, ~45 modules: the prelude's `Send`/`Sync`/
+>   `Acyclic`/`Drop` docs named `ref(...)`/`atomic(...)` types and
+>   `Dispose`; `Rc`/`Box`/`Arc` narrated `rc()`/`box()`/`arc()`;
+>   `RwLock.with_read` was documented as binding by value (it lends `&T`)
+>   with a pre-VBD example; `Array`'s `Default` doc named `fill` for what is
+>   now `comptime_fill`; every module `## Stability` section that told when
+>   something landed or what it replaced now says what is true.
+>
+> False positives, left as written: `sink(x)` and the `mut(x)` binding forms
+> (current); inline-asm `inout`; `Regex.escape`, `File.open`, the log level
+> `Trace`; "garbage collector" in "Yo has no collector"; the C runtime's
+> `ref_count` field and "dispose function" in `ASYNC_AWAIT`'s internals;
+> `yo-syntax.instructions.md`'s E0009 table row naming the deleted mode
+> words (it documents the diagnostic); `CTFE.md`'s `AllowMacroDef` section
+> (user macros exist until `backlog/MACRO_AND_ISO_REMOVAL.md` Part C deletes
+> them); `docs/about/` (the author's story); the live `str` seed gate in the
+> prelude; and the std `DEPRECATED, removed in v0.2.32` alias blocks, which
+> are true of an overdue deletion, not stale prose (§7). zh-CN versus en-US:
+> the parity check (pages, ```yo blocks, H2) and an H3/H4 count comparison
+> agree on every page.
+>
+> The manuals also stopped citing `plans/` (29 lines per language, the
+> remainder VBD docs PR-4, #2209, left): a release bundle ships no `plans/`,
+> and `documentation.instructions.md` already forbade the citations. Each
+> was a design-record pointer, so it was dropped, or replaced by a manual
+> link (`FFI.md` → `MEMORY_SAFETY.md`) or a rule id (D3, D5); the two
+> "Design Document" sections (`DERIVE_TRAITS`, `TYPE_REFLECTION`) went in
+> both languages. The encoding modules' Stability prose, which still named
+> the module-prefix aliases #2208 deleted, now names the surviving
+> functions.
+
 ## 5. Exit criteria
+
+Checked 2026-12-01 on develop `a4083b16a` plus branch `v0283/akc`:
+
+1. Met: the §2 duplicates lived in the skills, deleted with K4; the pack
+   states each rule in condensed form and points at its manual for depth.
+2. Met: no `.github/skills/`, no `src/skills_command.yo`, no
+   `yo skills install`.
+3. Met: the §2 claims were fixed in K0; K5 is blocking and green.
+4. Met: `pack/context.md` had grown to 29,020 bytes (it crossed 24,576 on
+   2026-11-28 as VBD's docs PRs added to it); the trim brought it to 23,846
+   bytes (23,971 with S3b-`str` PR E's `as_str` sentence, #2207) and `check-docs.py`'s `pack` check now enforces the cap (coordinator
+   decision 2026-12-01: keep 24 KB, leave headroom for v0.2.83–v0.2.90's
+   additions). What left the pack, under K3's overflow rule: the iterator
+   combinator closure modes, `Ordering`'s methods and the key-snapshot idiom
+   (to `SYNTAX.md`, "Iterator and for loop"); reference-field re-pointing and
+   `get_mut`/`first_mut`/`last_mut` (to `OWNERSHIP_AND_BORROWING.md`); and,
+   already in a manual and so only deleted from the pack, the handle trait
+   impls' detail (`TRAITS.md`), the count API (`WEAK.md`), E0932 and E0627
+   (`ALGEBRAIC_EFFECTS.md`), the `Io` value's detail (`ASYNC_AWAIT.md`), the
+   by-value `&x` binder rule (`FUNCTIONS.md`), the format-spec grammar
+   (`STRINGS.md`), wrapper patterns (`PATTERN_MATCHING.md`), float `cmp`
+   (`DATA_TYPES.md`), the unsafe example (`FFI.md`) and the pack's one
+   rejected-borrow fragment. Both languages for each added paragraph.
+5. Met for the K7 grep list; the remaining hits are the false positives
+   listed under K7.
 
 1. No rule is stated in both the pack and a manual. A spot-check of the §2
    duplicate sections finds each in exactly one home.
@@ -409,3 +514,13 @@ longer checks.
 - **The snippet gate's opt-out tag.** It must not become a way to hide stale
   examples. K5 reports the opt-out count, and a rising count gets questioned
   in review.
+
+## 7. Follow-ups outside this plan
+
+- **std doc comments cite `plans/` and `issues/` paths** (~340 lines). `yo doc`
+  publishes them and a release bundle ships neither directory; the manuals
+  cite no `plans/` path. K7's grep list did not cover citations, so a
+  separate sweep rewrites or drops them.
+- **Done:** the `DEPRECATED, removed in v0.2.32` std aliases K7 found
+  (`issues/fixed/2026-12-01-std-deprecated-aliases-outlived-their-removal-release.md`)
+  were deleted by #2208.

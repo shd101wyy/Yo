@@ -19,11 +19,8 @@
 //!
 //! ## Stability
 //!
-//! unstable — the type surface was reworked on 2026-09-09 (`StatusCode`
-//! replacing a bare `status_code : i32`, `HeaderMap` replacing
-//! `ArrayList(HttpHeader)`) and gained `HttpResponse.version` on 2026-09-10
-//! for connection reuse, so it is inside its one-release window. One
-//! decided-convention violation is still standing: `HttpRequest`/
+//! unstable — one decided-convention violation is still standing:
+//! `HttpRequest`/
 //! `HttpResponse` carry `get_header`/`set_header` beside the `HeaderMap`'s
 //! own Rust-shaped `get`/`insert`/`append`, which is two spellings for one
 //! operation and the `get_*` prefix D2 rules out — the plan lists
@@ -97,8 +94,8 @@ impl(
 ///   preserves insertion order, backed by a list rather than a hash table.
 ///
 /// `insert` replaces every existing value for a name, `append` adds one — the
-/// same split Rust draws, and the reason `set_header` on a request used to
-/// silently accumulate duplicates.
+/// same split Rust draws, so `set_header` on a request never accumulates
+/// duplicates.
 HeaderMap :: struct(_entries : ArrayList(HttpHeader));
 // A value since B11 (plans/archive/VALUES_BY_DEFAULT.md D26): cloning clones every
 // field line, through `ArrayList(HttpHeader)`'s `Clone`.
@@ -241,7 +238,7 @@ impl(
     r
   }),
   /// Set the Host header, REPLACING any existing one — there is exactly one
-  /// Host per request (RFC 9112 SS3.2), and appending a second used to put both
+  /// Host per request (RFC 9112 SS3.2), and appending a second would put both
   /// on the wire.
   set_host : (fn(self : &mut Self, host : &String) -> unit)({
     self.headers.insert(`Host`, host);
@@ -540,10 +537,7 @@ impl(
 /// Why a raw HTTP message did not parse — the error of `parse_request` and
 /// `parse_response`, which are pure decoders and so return `Result` (D13).
 /// Each variant carries the offending text; `to_string` renders the line a
-/// server puts in its `400` body. Until 2026-09-06 the two functions returned
-/// `Result(_, String)`, the one std shape a caller could neither match on nor
-/// distinguish from any other string
-/// (issues/fixed/http-parse-errors-were-bare-strings.md).
+/// server puts in its `400` body.
 HttpParseError :: enum(
   /// No start line at all.
   Empty,
@@ -576,10 +570,10 @@ derive(
 /// Parse a raw HTTP response into an `HttpResponse`.
 ///
 /// The head is split from the body on the `\r\n\r\n` boundary and the body is
-/// sliced as BYTES — it may be binary, and it used to be reassembled by
-/// splitting the WHOLE message on `\r\n` and re-joining the tail lines one
-/// concatenation at a time: quadratic in the body size, and a `substring` over
-/// a UTF-8 continuation byte panics.
+/// sliced as BYTES — it may be binary. Splitting the WHOLE message on
+/// `\r\n` and re-joining the tail lines one concatenation at a time would be
+/// quadratic in the body size, and a `substring` over a UTF-8 continuation
+/// byte panics.
 parse_response :: (fn(raw : &String) -> Result(HttpResponse, HttpParseError))({
   header_end := match(raw.find(`\r\n\r\n`), .Some(p) => p, .None => raw.len());
   head := raw.substring(usize(0), header_end);

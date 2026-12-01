@@ -319,9 +319,9 @@ impl(
   }),
   /// Get the current file position (byte offset from the beginning).
   ///
-  /// Reports `_pos`, not the descriptor's position. This used to ask the
-  /// descriptor via `lseek(SEEK_CUR)`, which ALWAYS answered 0: positional
-  /// reads and writes never move it.
+  /// Reports `_pos`, not the descriptor's position: positional reads and
+  /// writes never move the descriptor, so `lseek(SEEK_CUR)` would always
+  /// answer 0.
   position : (fn(self : &Self) -> i64)(
     i64(self._cell.*._pos)
   ),
@@ -363,11 +363,9 @@ impl(
   ),
   /// Get file metadata (size, permissions, timestamps).
   ///
-  /// `fstat`s THIS handle's descriptor. It used to re-`stat` `_path`, which
-  /// answered about a different inode the moment the two diverged: a
-  /// `from_fd` handle has no path at all and an empty `Path` renders as `.`,
-  /// so it reported the CURRENT DIRECTORY's size, mode and times with no
-  /// error — issues/fixed/fs-metadata-restats-by-path-and-walker-drops-dt-unknown.md.
+  /// `fstat`s THIS handle's descriptor, not `_path`: the path can name a
+  /// different inode once the two diverge, and a `from_fd` handle has no path
+  /// at all.
   /// A file renamed, replaced or unlinked after the open had the same
   /// problem. The descriptor names the inode; the path does not.
   metadata : (fn(self : &Self, io : Io) -> Impl(Future(Metadata, IoExn)))(

@@ -5,13 +5,8 @@
 //! data and access is granted only through a closure, exactly like
 //! `Mutex(T).with_lock`:
 //!
-//! - `with_read(body)` binds the protected value BY VALUE, so for a value `T`
-//!   the body gets a copy and its writes never reach the shared cell. Yo has
-//!   no read-only binding mode, so for a `ref(...)` `T` — where the copy
-//!   shares the same object — read-only-ness is a convention, not an enforced
-//!   rule. Do NOT assign to the parameter: that currently degenerates in the
-//!   evaluator (see
-//!   issues/assign-to-by-value-closure-param-under-generic-result-types-unit.md).
+//! - `with_read(body)` binds `v : &T`, a read-only borrow: a write through it
+//!   is E0908.
 //! - `with_write(body)` binds `v : &mut T`, so writes land in the protected
 //!   cell.
 //!
@@ -27,37 +22,24 @@
 //! lock := RwLock(i32).new(i32(0));
 //!
 //! // Many readers may hold the lock at the same time.
-//! value := lock.with_read(v => v);
+//! value := lock.with_read(v => v.*);
 //!
 //! // One writer at a time, excluding every reader.
 //! bumped := lock.with_write(v => {
-//!   v = (v + i32(1));
-//!   v
+//!   v.* = (v.* + i32(1));
+//!   v.*
 //! });
 //! ```
 //!
 //! A body may end in a VALUE or in a STATEMENT — the latter binds the
-//! callback's generic `R` to unit, which used to emit `void* tmp = <void call>`
-//! and fail to C-compile (the same hole was in `Mutex.with_lock`). Fixed
-//! 2026-08-26:
-//! issues/fixed/generic-r-callback-with-unit-closure-emits-void-star-temp.md.
+//! callback's generic `R` to unit.
 //!
 //! ## Stability
 //!
-//! unstable — `try_with_read` / `try_with_write` landed 2026-09-10 and the
-//! file has 22 passing cases, but two properties of this surface are still
-//! open questions rather than decisions.
+//! unstable — `tests/sync/rwlock.test.yo` covers the surface, but one
+//! property of it is still an open question rather than a decision.
 //!
-//! First, READ-ONLY-NESS IS NOT ENFORCED. `with_read` binds the value by
-//! value because Yo has no read-only binding mode; for a `ref(...)` `T`
-//! that copy shares the same object, so a body that mutates through it
-//! mutates shared data while holding only a read lock — and assigning to
-//! the parameter degenerates in the evaluator
-//! (issues/assign-to-by-value-closure-param-under-generic-result-types-unit.md).
-//! Freezing `with_read` means either a language-level read-only binding or
-//! a different signature.
-//!
-//! Second, the lock is READER-PREFERRING and can starve a writer:
+//! The lock is READER-PREFERRING and can starve a writer:
 //! `_rw_read_lock` waits only while a writer HOLDS the lock, not while one
 //! is queued, so an unbroken stream of readers never lets a waiting writer
 //! in. Rust's `RwLock` leaves the fairness to the OS primitive and says so;
@@ -242,8 +224,8 @@ impl(
     )
   ),
   /// Run `body` under a SHARED acquisition. Several readers may be inside
-  /// `with_read` at once; no writer can be. `body` receives the protected
-  /// value BY VALUE — for a value `T` its writes stay in the body's own copy.
+  /// `with_read` at once; no writer can be. `body` receives `v : &T`, a
+  /// read-only borrow of the protected value.
   with_read : (
     fn(
       generic(R : Type),

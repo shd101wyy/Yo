@@ -22,9 +22,9 @@
 //!
 //! ## Which parse to call
 //!
-//! Three entry points, differing only in what they take: `json_parse(str)`
-//! for a literal, `json_parse_string(String)` for runtime text, and
-//! `json_parse_bytes(ArrayList(u8))` for a network body. All three funnel into
+//! Three entry points, differing only in what they take: `json.parse(str)`
+//! for a literal, `json.parse_string(String)` for runtime text, and
+//! `json.parse_bytes(ArrayList(u8))` for a network body. All three funnel into
 //! one parser over BYTES and all three return `Result(JsonValue, JsonError)`.
 //! Each has a `*_exn` twin that throws through an `Exception` instead — take
 //! those only when the caller is already inside an effect scope, since D13
@@ -34,17 +34,8 @@
 //!
 //! ## Stability
 //!
-//! unstable — two open questions, one of them a rename that touches every
-//! call site.
-//!
-//! The names still stutter (D2): `json_parse` / `json_parse_bytes` /
-//! `json_parse_string` / `json_stringify` repeat the module they live in, and
-//! the decided direction is `json.parse` / `json.stringify` on the imported
-//! module value. That rename is listed as STILL OPEN in
-//! `plans/archive/STD_API_STABILIZATION.md` §4 and is the main thing holding this
-//! module unstable.
-//!
-//! The second is how strict the string scanner should be. `parse_string`
+//! unstable — the open question is how strict the string scanner should be.
+//! `parse_string`
 //! accepts a raw control byte (U+0000-U+001F) where RFC 8259 §7 requires it
 //! escaped, and copies non-escape bytes through without UTF-8 validation, so
 //! invalid UTF-8 in the input reaches the resulting `String`. `serde_json`
@@ -54,8 +45,7 @@
 //!
 //! The value tree itself is settled: `JsonValue`'s six variants, the `is_*` /
 //! `as_*` accessors, `pointer`, `insert`/`remove`/`object`, and the
-//! `ToJson`/`FromJson` traits all landed with the P1 encoding batch and are
-//! covered by tests.
+//! `ToJson`/`FromJson` traits are covered by tests.
 pragma(Pragma.AllowUnsafe);
 pragma(Pragma.AllowMacroDef);
 { String } :: import("../string");
@@ -795,12 +785,10 @@ impl(
   ///     frac   = decimal-point 1*DIGIT
   ///     exp    = e [ minus / plus ] 1*DIGIT
   ///
-  /// This VALIDATES the grammar before handing the span to `atof`. It used to
-  /// scan the same characters without checking any of them and always return
-  /// `.Ok(atof(...))`, so `"1."`, `"1e"`, `"01"` and `"+1"` were all accepted —
-  /// and since `_parse_value` routes every unrecognized leading byte here, an
-  /// empty span made `"hello"` and `"<html>"` parse as the NUMBER 0
-  /// (issues/fixed/json-number-parser-accepts-invalid-and-any-garbage.md).
+  /// This VALIDATES the grammar before handing the span to `atof`, so `"1."`,
+  /// `"1e"`, `"01"` and `"+1"` are rejected — and since `_parse_value` routes
+  /// every unrecognized leading byte here, an empty span is an error too
+  /// (`"hello"` and `"<html>"` are not the NUMBER 0).
   parse_number : (fn(self : &mut Self) -> Result(JsonValue, JsonError))({
     start := self.pos;
     // [ minus ] — a leading '+' is NOT part of the grammar.

@@ -37,11 +37,10 @@
 //!
 //! unstable — the names (`yield`, `join`, `join_all`, `race`, `race_first`,
 //! `any`, `any_first`, `timeout`, `TimeoutError`) and the future-returning
-//! shape are settled as of 2026-10-03; the list combinators' `JoinHandle`
-//! argument type is a decision (`plans/archive/ASYNC_IO_API_AUDIT.md` Q3), which
-//! decision 14 of `plans/reference/VALUES_AND_OWNERSHIP.md` reverses for `timeout` and
-//! `select` (they take futures, 2026-10-16). What may still
-//! change is the wait primitive under them (`__yo_join_wait_*`): today it
+//! shape are settled; the list combinators take `JoinHandle`s
+//! (`plans/archive/ASYNC_IO_API_AUDIT.md` Q3), and `timeout` and `select`
+//! take futures (decision 14 of `plans/reference/VALUES_AND_OWNERSHIP.md`).
+//! What may still change is the wait primitive under them (`__yo_join_wait_*`): today it
 //! wakes on ANY added task, which `any` works around by re-waiting over the
 //! handles still running.
 pragma(Pragma.AllowUnsafe);
@@ -62,15 +61,9 @@ IO_future :: import("../sys/future.yo");
 /// budget, so the resumed continuation lands beyond the budget and runs in the
 /// following step — with exactly one `__yo_io_poll()` in between. That is the
 /// same mechanism `std/async/waker`'s `yield_now` documents, and the two are
-/// now the same thing.
+/// the same thing.
 ///
-/// It was a 1 ms timer until v0.2.32, for a bootstrap reason and not a design
-/// one: `yield` is on the compiler's OWN import path (through
-/// `std/fs/watch`), and a seed compiler emits the async runtime it was built
-/// with — so pointing this at `__yo_async_yield_start` could not link until a
-/// published seed carried that symbol. v0.2.31 is the first that does.
-///
-/// Two earlier shapes are ruled out and neither should come back. A body of
+/// Two other shapes do not work. A body of
 /// `return(())` completes the future SYNCHRONOUSLY, so `io.await(yield(io), io)`
 /// never reaches `__yo_async_poll_step` at all: a poll-until-finished loop
 /// built on it (`is_finished()` + `await yield()`) spins without ever polling

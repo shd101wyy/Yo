@@ -181,7 +181,7 @@ guards it; `plans/archive/FMT_PAREN_ELISION.md`). Write the bare forms directly.
   declaring it, or `externs.__yo_async_send_start(…)` through a module value; destructuring such a name into a
   binding is not (`{ __yo_x } :: externs`). errno is `std/libc/errno`'s `last_errno()`, the I/O backend teardown
   `std/sys/process`'s `reset_io_backend()`; a white-box runtime test lives beside its std module.
-- `size_of`, `align_of`, `type_of`, `type_id` are the only spellings (`sizeof` etc. were deleted).
+- `size_of`, `align_of`, `type_of`, `type_id` are the only spellings (there is no `sizeof`).
 - Positional words (`fn`, `generic`, `where`, `comptime`, `sink`, `using`, `thread_local`, `export`, …),
   `panic`, `assert`, `exists`, `imm` and `type` are ordinary identifiers. `Origin` is a reserved type name like `Type`.
 - `___` (discard) cannot be bound twice in one scope (no shadowing). Prefer the bare call `foo();` when
@@ -710,8 +710,6 @@ area :: (fn(s : Shape) -> i32)(
   `.Empty()` / `.Empty(_)` are E0626, a wrong positional count too; `yo fix` writes `.Rect(..)` or deletes
   the group. `..` anywhere else is E0609 (positional: one `_` per skipped element; labeled or struct:
   delete it) (`tests/match-bind-nothing.test.yo`).
-- **`src/`, `std/` and seed-run test files write `.V(_, _)`, not `.V(..)`, until `SEED_VERSION` is
-  v0.2.81**: the v0.2.80 seed rejects `.Rect(..)` and reads `.Circle(..)` as a binding named `..`.
 - In a VARIANT payload, a nested struct sub-pattern uses the NAMED form: `.Holding(Outer(inner : { a, b }, tag))`;
   `.Holding({ inner : { a, b } })` is E0406 (its labels are read against the variant). Otherwise nesting is
   free: `.Foo({ a : .Some(x) })`, `.V((0, y))`, `.V(Point(x : 0, y))`.

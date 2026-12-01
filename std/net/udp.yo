@@ -25,10 +25,9 @@
 //!
 //! ## Stability
 //!
-//! unstable — the receive surface was rebuilt on 2026-09-09 (`recv_from` now
-//! resolves to `(usize, SocketAddr)` instead of taking two C out-params, and
-//! `recv_bytes` / `recv_from_bytes` gave safe code a way to read a datagram
-//! at all), so it is inside its one-release window. The open question is
+//! unstable — `recv_from` resolves to `(usize, SocketAddr)`, and
+//! `recv_bytes` / `recv_from_bytes` let safe code read a datagram. The open
+//! question is
 //! whether the raw pointer pair (`recv`, `recv_from`) stays exported beside
 //! the pointer-free pair: two spellings per operation is what D2 argues
 //! against, and only the raw one needs `pragma(Pragma.AllowUnsafe)`.
@@ -197,10 +196,8 @@ impl(
   /// Receive a datagram into `buf`, resolving to the byte count AND the
   /// sender's address — Rust's `UdpSocket::recv_from`.
   ///
-  /// The sockaddr buffer is allocated and decoded here. It used to be two RAW
-  /// OUT-PARAMS (`src_addr : *u8, src_addr_len : *u32`) that every caller had
-  /// to `malloc`, pre-set to 128, pass in, decode and free — a C signature in
-  /// a Yo API, and the address was handed back undecoded.
+  /// The sockaddr buffer is allocated and decoded here, so a caller passes no
+  /// raw out-parameters and gets the address back decoded.
   recv_from : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Tuple(usize, SocketAddr), IoExn)))(
     io.async({ self : &self.*, buf, size, io }(e : IoExn) => e.io.await(_recv_from(self._cell.*._fd, buf, size, io), e))
   ),

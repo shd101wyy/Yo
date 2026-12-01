@@ -70,9 +70,6 @@
 //! rx.recv(); // .Err(RecvError())
 //! ```
 //!
-//! This did NOT work before 2026-09-11: a spawn closure's captures were never
-//! released at all, so such a sender's `dispose` never ran and the count never
-//! reached zero (`issues/fixed/spawn-closure-captures-never-dropped-leak.md`).
 //! Minting each producer's `Sender` inside its own thread, with one `keeper`
 //! in the parent, is still a fine pattern and is what you want when the
 //! senders outnumber the threads:
@@ -91,11 +88,9 @@
 //!
 //! ## Stability
 //!
-//! unstable — the shapes are settled and the ownership model just changed.
-//! `try_recv -> Result(T, TryRecvError)` landed in #506 and the blocking core
-//! (`send` / `recv` / `close` / `len`) has not moved since; the
-//! `Sender`/`Receiver` split landed 2026-09-11 and is what this release is
-//! asking for use on before freezing. Still missing, all additive: Rust's
+//! unstable — the shapes are settled: the blocking core (`send` / `recv` /
+//! `close` / `len`), `try_recv -> Result(T, TryRecvError)` and the
+//! `Sender`/`Receiver` split. Still missing, all additive: Rust's
 //! `recv_timeout`, an iterator over received values, and an unbounded variant
 //! (`plans/archive/STD_API_STABILIZATION_FINDINGS.md` item 10).
 //!
@@ -131,10 +126,10 @@ impl(
 /// Why a non-blocking receive came back empty-handed — Rust's
 /// `TryRecvError`.
 ///
-/// `try_recv` used to answer `Option(T)`, which collapsed these two into one
-/// `.None`: a caller could not tell "nothing yet, try again" from "the sender
-/// is gone, stop trying", so every polling loop over a closed channel spun
-/// forever or exited early by guessing.
+/// An `Option(T)` would collapse these two into one `.None`: a caller could
+/// not tell "nothing yet, try again" from "the sender is gone, stop trying",
+/// so a polling loop over a closed channel would spin forever or exit early
+/// by guessing.
 TryRecvError :: enum(
   /// The channel is open but has nothing buffered right now. Retry later.
   Empty,

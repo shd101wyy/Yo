@@ -4,24 +4,10 @@
 //!
 //! unstable — the `Error` trait, `AnyError`, `Exception` and the `IoExn`
 //! bundle are the core of every fallible API in `std` and their shapes are
-//! settled. The one thing that blocked freezing them was a COMPILER defect,
-//! not a design gap: `source()`'s `Option(Dyn(SelfTrait))` result had lost the
-//! `Error` trait on an erased receiver, so a caller could follow one link and
-//! print it but could not store, re-erase, `downcast` or re-throw it — and
-//! `ErrorChain`/`root_cause` are exactly that store.
-//!
-//! **That defect is FIXED** (2026-09-14, `TraitT` identity is the trait's `id`
-//! rather than its externally-attached name —
-//! `issues/fixed/self-trait-in-a-return-type-loses-the-trait-on-an-erased-receiver.md`,
-//! filed as #521). The walk type-checks and runs; it is gated by
-//! `tests/error-source-chain.test.yo`.
-//!
-//! `ErrorChain`/`root_cause` were then held one more release by the usual
-//! two-release sequencing — `std/` is compiled by the SEED during bootstrap, so
-//! std code performing the walk could not build until a seed carried the fix.
-//! **v0.2.34 is that seed**, and both landed: `root_cause(err)` for the
-//! innermost error and `error_chain(err)` for the whole walk as an `Iterator`.
-//! Nothing in this module is waiting on a compiler defect or a decision.
+//! settled. `source()` walks the chain of causes: `root_cause(err)` returns
+//! the innermost error and `error_chain(err)` the whole walk as an
+//! `Iterator` (`tests/error-source-chain.test.yo`). Nothing in this module is
+//! waiting on a compiler defect or a decision.
 // Narrow imports (audit error row: the blanket glob import of `./string`/`./fmt`
 // re-exported ALL of string/fmt through std/error — every error-module
 // importer gained println, String, Format, ... — for the two names actually
@@ -35,11 +21,8 @@ Error :: trait(
   ///
   /// Rust's `Error::source`. Defaulted to `.None`, so an error with nothing
   /// underneath it implements the trait by saying only what it is; a wrapper
-  /// overrides it to hand back what it wrapped. Walking the chain to the root
-  /// cause works as of 2026-09-14 — the returned `Dyn` used to lose the
-  /// `Error` trait on an erased receiver, so a caller could print one link but
-  /// not follow it (#521,
-  /// `issues/fixed/self-trait-in-a-return-type-loses-the-trait-on-an-erased-receiver.md`).
+  /// overrides it to hand back what it wrapped. The returned `Dyn` keeps the
+  /// `Error` trait, so a caller can follow it to the root cause.
   /// The result is an `AnyError` (it lists `Clone`): the wrapper keeps its
   /// cause and hands back a clone.
   (source : (fn(self : &Self) -> Option(Box(Dyn(SelfTrait, Clone))))) ?= (self -> .None),
@@ -55,10 +38,10 @@ export(Error);
 /// keeps it by moving it (`e -> unwind(Option(AnyError).Some(e))`); a thrower
 /// that wants to keep its error clones it before throwing.
 ///
-/// The `Clone` bound is a v0.2.73 INTERIM, not a decision: only the chain API
-/// uses it (`Error.source` hands back a clone of the cause, `root_cause`,
-/// `error_chain`), because `Option(&T)` is not a type yet. At v0.2.74
-/// (decision 43 step 3) `AnyError` becomes a move-only `Dyn(Error)` and
+/// The `Clone` bound is an INTERIM, not a decision: only the chain API uses
+/// it (`Error.source` hands back a clone of the cause, `root_cause`,
+/// `error_chain`), because `Option(&T)` is not a type yet. Once it is
+/// (decision 43 step 3), `AnyError` becomes a move-only `Dyn(Error)` and
 /// `Error.source` returns a borrow. Until then a payload must be `Clone`;
 /// `derive(MyError, Clone)` gives it one.
 AnyError :: Box(Dyn(Error, Clone));

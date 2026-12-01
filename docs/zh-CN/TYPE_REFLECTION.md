@@ -437,7 +437,3 @@ branches :: Type.map_variants(
 | `field.name`           | 字段名，类型为 `comptime_str`                  |
 | `field.field_type`     | 字段类型，类型为 `Type`                           |
 | `field.name.to_expr()` | 将字段名转换为 `Expr`（通过 `FieldInfo.to_expr`） |
-
-## 设计文档
-
-完整设计包括实现细节，请参阅 `plans/reference/TYPE_REFLECTION.md`。
