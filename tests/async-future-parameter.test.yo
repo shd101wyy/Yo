@@ -145,3 +145,32 @@ test("an async function passed to a specialized higher-order callee", {
   r := io.await(g(i32(21), io), io);
   assert(r == i32(42), `generic identity: expected 42, got ${r.to_string()}`);
 });
+// A by-value future parameter is generic, like an `Impl(Fn(...))` one
+// (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, AFA-1): `_spec_twice` is
+// specialized for each future type it is called with, here a no-await future
+// and a state machine, and a call with a type it has seen reuses that
+// specialization. A specialization over another specialization of itself is
+// two instances, not a cycle.
+_spec_one :: (fn(io : Io) -> Impl(Future(i32, Io)))(io.async((e : Io) => i32(1)));
+_spec_two :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+  io.async({ n }(e : Io) => {
+    y := e.await(_spec_one(e), e);
+    y + n
+  })
+);
+_spec_twice :: (fn(sink(f) : Impl(Future(i32, Io)), io : Io) -> Impl(Future(i32, Io)))(
+  io.async({ f }(e : Io) => (e.await(f, e) * i32(2)))
+);
+_spec_run :: (fn(sink(f) : Impl(Future(i32, Io)), io : Io) -> i32)(io.await(f, io));
+test("a future parameter takes each future type it is called with", {
+  assert(io.await(_spec_twice(_spec_one(io), io), io) == i32(2), "a no-await future");
+  assert(io.await(_spec_twice(_spec_two(i32(41), io), io), io) == i32(84), "a state machine");
+  assert(io.await(_spec_twice(_spec_one(io), io), io) == i32(2), "the first future type again");
+  assert(io.await(_spec_twice(_spec_twice(_spec_one(io), io), io), io) == i32(4), "a specialization over itself");
+  assert(_spec_run(_spec_two(i32(1), io), io) == i32(2), "a sync function awaiting its parameter");
+  match(
+    io.spawn(_spec_twice(_spec_two(i32(2), io), io), io).await(io),
+    .Some(v) => assert(v == i32(6), `spawned: expected 6, got ${v.to_string()}`),
+    .None => assert(false, "spawned: aborted")
+  );
+});

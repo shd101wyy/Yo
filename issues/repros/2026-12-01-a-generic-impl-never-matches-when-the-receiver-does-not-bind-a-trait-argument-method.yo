@@ -1,0 +1,34 @@
+// The method call: E0610. A generic impl whose trait argument `R` the receiver `Wrap(C)` does not bind.
+Feed :: (fn(comptime(R) : Type) -> comptime(Trait))(
+  trait(
+    Out : Type,
+    feed : (fn(self : &mut Self, arg : R) -> Self.Out)
+  )
+);
+Doubler :: struct(n : i64);
+impl(
+  Doubler,
+  Feed(i64)(
+    Out : i64,
+    feed : (fn(self : &mut Self, arg : i64) -> i64)({
+      self.n = (self.n + arg);
+      self.n * i64(2)
+    })
+  )
+);
+Wrap :: (fn(comptime(T) : Type) -> comptime(Type))(struct(inner : T));
+impl(
+  generic(C : Type, R : Type),
+  where(C <: Feed(R)),
+  Wrap(C),
+  Feed(R)(
+    Out : C.Out,
+    feed : (fn(self : &mut Self, arg : R) -> C.Out)(self.inner.feed(arg))
+  )
+);
+drive :: (fn(generic(C : Type), c : &mut C, where(C <: Feed(i64)(Out := i64))) -> i64)(c.feed(i64(3)));
+main :: (fn() -> unit)({
+  mut(w) := Wrap(Doubler)(inner : Doubler(n : i64(0)));
+  b := w.feed(i64(4));
+});
+export(main);

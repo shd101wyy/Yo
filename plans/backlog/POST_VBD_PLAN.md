@@ -307,14 +307,14 @@ allocation-free async, and `gen` and `coro` move to v0.3.x.
 
 | Release | Main path | Std / allocators | Verification / docs |
 | --- | --- | --- | --- |
-| v0.2.83 | E-1, E-2; AFA-1, AFA-2; IO-1c (the `Io` plan done) | S3b-`str` PR E | SPEC PR 2+3; E-1v starts; AKC K5 blocking and the K7 exit audit (AKC done); G-0b; G-0c/C-0b as filler |
+| v0.2.83 | E-1, E-2; AFA-1, AFA-2; IO-1c (the `Io` plan done); the `Item := &T` fix (COROUTINES audit #2215, finding 4) | S3b-`str` PR E | SPEC PR 2+3; E-1v starts; AKC K5 blocking and the K7 exit audit (AKC done); G-0b; G-0c/C-0b as filler |
 | v0.2.84 | E-3, E-4a/b, E-6 answered; AFA-3, AFA-4 | S-5; S-0 `as_str` repair | SPEC PR 4 (SPEC done); E-1v ends; DOV SD starts |
 | v0.2.85 | E-4c/d; AFA-5, AFA-6 | P-2 starts; ZSA A1 and A6 | SD; S4 starts; G-0d |
 | v0.2.86 | E-5 (errors as values done); AFA-7; the generators decision | P-1 (after the E-4 sweeps); P-4 (after E-3 and AFA-6) | S4 |
 | v0.2.87 | AFA-8; G-1 | P-2 and P-1 end; ZSA C0 Generation A | S4 |
-| v0.2.88 | AFA-9 if adopted; G-2, G-3 | C0 Generation B; A3; Q3's extended prelude; P-3 and P-5 if N2 landed (STD done) | S4 ends; strings in the verifier's subset |
-| v0.2.89 | AFA-9 ends; G-4; C-1, C-3 | A4 if N2 landed | — |
-| v0.2.90 | C-2, C-4; the 0.3 feature freeze | — | DOV S6a (report by default) if G3, G5 and G6 hold |
+| v0.2.88 | AFA-9 if adopted; G-2, G-3; the `Box(C) <: Coroutine(R)` matcher fix beside G-2 | C0 Generation B; A3; Q3's extended prelude; P-3 and P-5 if N2 landed (STD done) | S4 ends; strings in the verifier's subset |
+| v0.2.89 | AFA-9 ends; G-4; C-1 (gated on the coroutine benchmarks), C-3 | A4 if N2 landed | — |
+| v0.2.90 | C-2 (forwarding impl, `Dyn`), C-4 (the C-1/C-3 surface); the 0.3 feature freeze | — | DOV S6a (report by default) if G3, G5 and G6 hold |
 | v0.3.0 | a label release: whole-series notes, a docs pass | | the soundness claim (S) only if the open S1s are closed (not a gate) |
 
 (DOV is [`DEFAULT_ON_VERIFICATION`](DEFAULT_ON_VERIFICATION.md), dropped as a
@@ -336,7 +336,11 @@ v0.4.0's theme is no libc and erase by default.
 the riskiest codegen. The std modules E-3, AFA-5/6, S-5, P-2 and P-4 collide
 in v0.2.84 to v0.2.87, so they are sequenced so that no module is rewritten
 twice in a release. The machine's heavy-lock slots, not the agent cap, bound
-throughput. N2 gates P-3, P-5 and A4, and none of them blocks 0.3.
+throughput. N2 gates P-3, P-5 and A4, and none of them blocks 0.3. C-1 has two
+hard prerequisites from the coroutine audit (#2215): the O7-b bound-matching S1
+and the `Feed` write-back S1, landing by v0.2.87 (target v0.2.83). If the
+v0.2.88 matcher fix slips, 0.3 ships with `b.*.resume(arg)` and the forwarding
+impl moves to v0.3.x ([`COROUTINES`](COROUTINES.md) §10).
 
 ## 5. Decisions the maintainer may want to make (with recommendations)
 

@@ -1,0 +1,489 @@
+//! evaluator/builtins/try — the `try(expr)` builtin
+//! (plans/backlog/ERRORS_AS_VALUES.md E-1; STD_RUST_ALIGNMENT L-1).
+//!
+//! `try(e)` on a `Result` is `v` when `e` is `.Ok(v)`, and on `.Err(x)` it
+//! returns `.Err(x)` from the enclosing function, closure or `io.async`
+//! body, converted through `From` when that body's error type is another
+//! one. On an `Option` it is `v` for `.Some(v)` and returns `.None` for
+//! `.None`.
+//!
+//! The failure path is an ordinary `return(...)`: `try(e)` expands to
+//!
+//! ```yo ignore
+//! { __yo_try_s_K := e; __yo_try_match(__yo_try_s_K) }
+//! ```
+//!
+//! and, once the subject's type is known, `__yo_try_match(__yo_try_s_K)`
+//! expands to
+//!
+//! ```yo ignore
+//! match(__yo_try_s_K, .Ok(__yo_try_v_K) => __yo_try_v_K, .Err(__yo_try_e_K) => return(.Err(__yo_try_from(__yo_try_e_K))))
+//! ```
+//!
+//! (`__yo_try_e_K` itself when the two error types are one). Both
+//! expansions are recorded on their calls (`ExprInfo.macro_expansion`), so
+//! codegen emits them and every walk that follows expansions (the early-exit
+//! drops, the mutation summary, the async analyses) sees the `return`. A
+//! contracted body checks its `ensures` on that `return` as on any other
+//! (`check_contracted_macro_expansion`). The operand is evaluated once, as
+//! the binding's initializer; the binding is what lets the subject's type
+//! choose the arms.
+//!
+//! Every synthesized node carries one position, the end of the operand's
+//! last token (inside the call's parentheses): the exit happens after the
+//! operand ran, so a move written inside the operand is ordered before the
+//! `return` and a move written after the `try` call after it, as the
+//! early-exit drop placement reads positions.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ Exception } :: import("std/error");
+{ HashMap } :: import("std/collections/hash-map");
+{ RefCell } :: import("std/sync/refcell");
+{
+  AstExpr,
+  AstExprNode,
+  ast_expr_id,
+  ast_expr_token,
+  alloc_global_expr_id,
+  ExprId,
+  BF_TRY_MATCH
+} :: import("../../expr.yo");
+{ new_expr_info, expr_info_table_get, expr_info_table_set, expr_info_set_macro_expansion, record_macro_expansion } :: import("../../expr-info.yo");
+{ Environment, get_variables_from_env, variable_value_type } :: import("../../env.yo");
+{ EvalContext } :: import("../context.yo");
+{ TypeValue, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
+{ resolve_enum_shell } :: import("../../types/creators.yo");
+{ resolve_cell_chain, get_all_some_types } :: import("../../types/utils.yo");
+{ are_types_compatible_exact } :: import("../../types/compatibility.yo");
+{ type_to_string } :: import("../../types/string.yo");
+{ Token, TokenData } :: import("../../token.yo");
+{ generate_expr_from_code } :: import("../../parser.yo");
+{ format_error_message, with_code } :: import("../../error.yo");
+{ E_TRY_FORM, E_TRY_ERROR_NOT_CONVERTIBLE } :: import("../../diagnostics.yo");
+{ evaluate_expression_raw } :: import("../exprs/expr.yo");
+{ check_contracted_macro_expansion, inherit_contracted_site } :: import("./contracts.yo");
+{ apply_type_ctor_via } :: import("../values/dyn.yo");
+{ type_implements_trait_bool } :: import("../trait-checking.yo");
+/// Monotonic counter for the names one expansion binds (`__yo_try_s_K`, …):
+/// a `try` nested in another's operand binds its own.
+(mut(g_try_counter) : usize) = usize(0);
+/// Each call's expansion, built once and evaluated again on every later pass
+/// over the call, as a parse-time desugar's nodes are: the evaluator passes
+/// over a body more than once, and what one pass records on the expansion's
+/// nodes (the early-exit drops the body's epilogue attaches to the `return`)
+/// must be on the nodes codegen emits. `try`'s is keyed by the call's id;
+/// `__yo_try_match`'s by its id and the `match` it chose, which a pass that
+/// reads another subject type rebuilds.
+(g_try_expansions : RefCell(HashMap(ExprId, AstExpr))) = RefCell(HashMap(ExprId, AstExpr)).new(HashMap(ExprId, AstExpr).new());
+(g_try_match_expansions : RefCell(HashMap(String, AstExpr))) = RefCell(HashMap(String, AstExpr)).new(HashMap(String, AstExpr).new());
+/// The `try` call each expansion came from, by its `K`: `__yo_try_match`'s
+/// diagnostics point at the call the user wrote, not at its synthesized node.
+(g_try_call_tokens : RefCell(HashMap(String, Token))) = RefCell(HashMap(String, Token)).new(HashMap(String, Token).new());
+/// What `try` returns on failure, read from the subject's type.
+_TryShape :: enum(
+  /// `Result(T, E)`; `error` is `E`.
+  OnResult(error : TypeValue),
+  /// `Option(T)`.
+  OnOption,
+  /// Neither.
+  Other
+);
+/// The body a `try` returns from.
+_TryHost :: enum(
+  /// A function, closure or `io.async` body whose result is `result`.
+  Body(result : TypeValue),
+  /// A body whose result is a reference (`-> &T`).
+  ReferenceResult,
+  /// A body whose result is not known where the `try` is evaluated.
+  Unknown,
+  /// A `test(...)` body.
+  TestBody,
+  /// No body: module level.
+  Outside
+);
+_resolved :: (fn(t : &TypeValue) -> TypeValue)(resolve_enum_shell(&resolve_cell_chain(t)));
+/// The prelude's `Result` or `Option`, by name and variant shape (the two
+/// names are prelude exports no module can shadow).
+_shape_of :: (fn(t : &TypeValue) -> _TryShape)({
+  r := _resolved(t);
+  match(
+    &r,
+    Rc(.EnumT({ variant_names : vns, variant_fields : vfs })) => {
+      // An instantiation renders as its constructor call (`Result(i32, E)`).
+      shown := type_to_string(&r);
+      first := match(vns.get_cloned(usize(0)), .Some(n) => n, .None => String.new());
+      second := match(vns.get_cloned(usize(1)), .Some(n) => n, .None => String.new());
+      cond(
+        (shown.starts_with("Result(") && (vns.len() == usize(2)) && (first == "Ok") && (second == "Err")) => match(
+          vfs.get(usize(1)),
+          .Some(err_fields) => match(err_fields.get(usize(0)), .Some(et) => _TryShape.OnResult(error : et), .None => _TryShape.Other),
+          .None => _TryShape.Other
+        ),
+        (shown.starts_with("Option(") && (vns.len() == usize(2)) && (first == "None") && (second == "Some")) => _TryShape.OnOption,
+        true => _TryShape.Other
+      )
+    },
+    _ => _TryShape.Other
+  )
+});
+_host_of :: (fn(ctx : &EvalContext) -> _TryHost)(
+  match(
+    &ctx.is_evaluating_function_body_or_async_block,
+    .Some(fb) => match(
+      fb.kind,
+      .FunctionBody => match(
+        &fb.func_type,
+        .Some(Rc(.Func({ result : ret_slot }))) => cond(
+          t_slot_is_borrow(&ret_slot.*) => _TryHost.ReferenceResult,
+          true => {
+            rt := t_slot_pointee(&ret_slot.*);
+            if((get_all_some_types(&_resolved(&rt)).len() > usize(0)) && _is_other_shape(&_shape_of(&rt)), _TryHost.Unknown, _TryHost.Body(result : rt))
+          }
+        ),
+        _ => _TryHost.Unknown
+      ),
+      .AsyncBlock => _TryHost.Unknown,
+      .TestBlock => _TryHost.TestBody
+    ),
+    .None => _TryHost.Outside
+  )
+);
+_throw_try :: (fn(at : &Token, message : String, code : &(str, static), exn : Exception) -> unit)({
+  exn.throw(dyn(Box.new(with_code(format_error_message(at, &message), code))));
+});
+_is_option_shape :: (fn(s : &_TryShape) -> bool)(match(s, .OnOption => true, _ => false));
+_is_other_shape :: (fn(s : &_TryShape) -> bool)(match(s, .Other => true, _ => false));
+/// The largest-positioned token of `e` in `at`'s module.
+_last_token_in :: (fn(e : &AstExpr, at : &Token) -> Token)({
+  (best : Token) = Rc.clone(at.*);
+  tok := ast_expr_token(e);
+  if((tok.*.module_path == at.*.*.module_path) && (tok.*.character > best.*.character), {
+    best = tok;
+  });
+  match(
+    e,
+    Rc(.FnCall(_, callee, Rc(args), _, _)) => {
+      c := recur(&callee.*, at);
+      if((c.*.module_path == at.*.*.module_path) && (c.*.character > best.*.character), {
+        best = c;
+      });
+      (i : usize) = usize(0);
+      while(i < args.len(), {
+        a := Rc.clone(args(i));
+        t := recur(&a, at);
+        if((t.*.module_path == at.*.*.module_path) && (t.*.character > best.*.character), {
+          best = t;
+        });
+        i = (i + usize(1));
+      });
+    },
+    Rc(.Atom(_, _)) => ()
+  );
+  best
+});
+/// A token at the end of `last` (its start plus its text's width), carrying
+/// the text `value`. It lies within the `try(...)` call `last` is the
+/// operand's last token of: at most at its closing parenthesis. Not written
+/// by a person (`written` stays false).
+_token_after :: (fn(last : &Token, value : &String) -> Token)({
+  width := u32(last.*.*.value.*.len());
+  Rc.new(
+    TokenData(
+      kind : last.*.*.kind,
+      value : Rc.new(value.clone()),
+      row : last.*.*.row,
+      column : (last.*.*.column + width),
+      character : (last.*.*.character + width),
+      byte_offset : (last.*.*.byte_offset + width),
+      module_path : Rc.clone(last.*.*.module_path),
+      input : Rc.clone(last.*.*.input)
+    )
+  )
+});
+/// `template` with every node re-minted at `at`'s position (fresh ids, each
+/// token keeping its own text and kind) and the atom `hole` replaced by
+/// `operand`, which keeps its own nodes. Nodes that share an id in
+/// `template` share their new one (`ids`): the parser gives a one-expression
+/// block its tail's id (a `match` arm's body is one), and the evaluator and
+/// codegen read one record for the two.
+_place_template :: (fn(template : &AstExpr, at : &Token, hole : &String, operand : &Option(AstExpr), ids : &mut HashMap(ExprId, ExprId)) -> AstExpr)(
+  match(
+    template,
+    Rc(.Atom(old_id, tok)) => match(
+      operand,
+      .Some(op) => if(tok.*.*.value.* == hole.*, Rc.clone(op.*), Rc.new(AstExprNode.Atom(_placed_id(old_id.*, ids), _retoken(&tok.*, at)))),
+      .None => Rc.new(AstExprNode.Atom(_placed_id(old_id.*, ids), _retoken(&tok.*, at)))
+    ),
+    Rc(.FnCall(old_id, f, Rc(args), infix, tok)) => {
+      new_id := _placed_id(old_id.*, ids);
+      new_args := ArrayList(AstExpr).new();
+      (i : usize) = usize(0);
+      while(i < args.len(), {
+        a := Rc.clone(args(i));
+        new_args.push(recur(&a, at, hole, operand, ids));
+        i = (i + usize(1));
+      });
+      Rc.new(AstExprNode.FnCall(new_id, recur(&f.*, at, hole, operand, ids), Rc.new(new_args), infix.*, _retoken(&tok.*, at)))
+    }
+  )
+);
+_placed_id :: (fn(template_id : ExprId, ids : &mut HashMap(ExprId, ExprId)) -> ExprId)(
+  match(
+    ids.get_cloned(&template_id),
+    .Some(n) => n,
+    .None => {
+      n := alloc_global_expr_id();
+      ids.insert(template_id, n);
+      n
+    }
+  )
+);
+_retoken :: (fn(tok : &Token, at : &Token) -> Token)(
+  Rc.new(
+    TokenData(
+      kind : tok.*.*.kind,
+      value : Rc.clone(tok.*.*.value),
+      row : at.*.*.row,
+      column : at.*.*.column,
+      character : at.*.*.character,
+      byte_offset : at.*.*.byte_offset,
+      module_path : Rc.clone(at.*.*.module_path),
+      input : Rc.clone(at.*.*.input)
+    )
+  )
+);
+/// `expr` expands to the evaluated `generated`: its info takes `generated`'s
+/// type, value, control flow and temp, and the expansion is recorded on a
+/// FRESH info (`generated`'s own would make the expansion expand to
+/// itself) and durably by id, as `_expand_clone_to` does.
+_expand_to :: (fn(expr : &AstExpr, generated : &AstExpr, ctx : &EvalContext) -> AstExpr)({
+  match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(generated)),
+    .Some(gen_info) => {
+      out := new_expr_info(&gen_info.env(), &gen_info.ty());
+      out.set_value(gen_info.value());
+      out.set_control_flow(gen_info.control_flow());
+      out.set_variable_name(gen_info.variable_name());
+      record_macro_expansion(ast_expr_id(expr), generated.clone());
+      expr_info_set_macro_expansion(&out, Option(AstExpr).Some(Rc.clone(generated.*)));
+      expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out);
+    },
+    .None => ()
+  );
+  Rc.clone(expr.*)
+});
+/// Evaluate `try(e)`: check where it stands, then evaluate
+/// `{ __yo_try_s_K := e; __yo_try_match(__yo_try_s_K) }` in its place.
+evaluate_try :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)({
+  tok := ast_expr_token(expr);
+  operand := match(
+    expr,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => if(args.len() == usize(1), Option(AstExpr).Some(Rc.clone(args(usize(0)))), Option(AstExpr).None),
+    Rc(.Atom(_, _)) => Option(AstExpr).None
+  );
+  op := match(
+    operand,
+    .Some(o) => o,
+    .None => {
+      _throw_try(&tok, String.from("`try` takes one argument, the `Result` or `Option` to unwrap: `try(f(x))`."), E_TRY_FORM, exn);
+      return(Rc.clone(expr.*));
+    }
+  );
+  match(
+    _host_of(ctx),
+    .Outside => {
+      _throw_try(
+        &tok,
+        String.from("`try(...)` returns the failure from the enclosing function, closure or `io.async` body, and there is none here. Use it inside a function whose result is a `Result` or an `Option`, or `match` the value."),
+        E_TRY_FORM,
+        exn
+      );
+    },
+    .TestBody => {
+      _throw_try(
+        &tok,
+        String.from("`try(...)` in a `test(...)` body: the body's result is `unit`, so there is no `Result` or `Option` to return the failure in. `match` the value, or call `.expect(\"...\")` (test files allow it)."),
+        E_TRY_FORM,
+        exn
+      );
+    },
+    _ => ()
+  );
+  call_id := ast_expr_id(expr);
+  expansion := match(
+    g_try_expansions.with(m => m.get_cloned(&call_id)),
+    .Some(built) => built,
+    .None => {
+      k := g_try_counter;
+      g_try_counter = (k + usize(1));
+      ks := k.to_string();
+      g_try_call_tokens.with_mut({ ks : ks.clone(), tok : Rc.clone(tok) }(m) => m.insert(ks, tok));
+      subject := `__yo_try_s_${ks}`;
+      hole := `__yo_try_operand_${ks}`;
+      template := generate_expr_from_code(&`{ ${subject} := ${hole}; ${BF_TRY_MATCH}(${subject}) }`, exn);
+      // Every synthesized node sits just past the operand's last token.
+      at := _token_after(&_last_token_in(&op, &tok), &String.from("try"));
+      mut(ids) := HashMap(ExprId, ExprId).new();
+      built := _place_template(&template, &at, &hole, &Option(AstExpr).Some(Rc.clone(op)), &mut ids);
+      g_try_expansions.with_mut({ call_id, built : Rc.clone(built) }(m) => m.insert(call_id, built));
+      built
+    }
+  );
+  // The second half is held to the contract rules of this call's site.
+  match(
+    &expansion,
+    Rc(.FnCall(_, _, Rc(block_args), _, _)) => match(block_args.get_cloned(usize(1)), .Some(second) => inherit_contracted_site(expr, &second), .None => ()),
+    Rc(.Atom(_, _)) => ()
+  );
+  evaluated := evaluate_expression_raw(&expansion, env, ctx, exn);
+  _expand_to(expr, &evaluated, ctx)
+});
+/// Evaluate `__yo_try_match(subject)`, the second half of `try`'s
+/// expansion: read the subject's type, check it against the enclosing
+/// body's result, and evaluate the `match` that unwraps it or returns.
+evaluate_try_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)({
+  node_tok := ast_expr_token(expr);
+  subject_atom := match(
+    expr,
+    Rc(.FnCall(_, _, Rc(args), _, _)) => args.get_cloned(usize(0)),
+    Rc(.Atom(_, _)) => Option(AstExpr).None
+  );
+  subject := match(
+    &subject_atom,
+    .Some(Rc(.Atom(_, st))) => st.*.*.value.*.clone(),
+    _ => String.new()
+  );
+  // Only `evaluate_try` writes this call, over the subject it binds.
+  if(subject.is_empty() || !subject.starts_with("__yo_try_s_"), {
+    _throw_try(&node_tok, `\`${BF_TRY_MATCH}\` is the compiler's half of \`try(...)\`: write \`try(e)\`.`, E_TRY_FORM, exn);
+    return(Rc.clone(expr.*));
+  });
+  ks := subject.substring(usize(11), subject.len()); // after `__yo_try_s_`
+  // A diagnostic points at the user's `try(...)`, not at this synthesized call.
+  tok := match(g_try_call_tokens.with({ ks : &ks }(m) => m.get_cloned(ks)), .Some(t) => t, .None => Rc.clone(node_tok));
+  vars := get_variables_from_env(env, &subject);
+  subject_ty := match(
+    vars.last_cloned(),
+    .Some(v) => variable_value_type(&v),
+    .None => {
+      _throw_try(&tok, `\`try\`: the subject \`${subject}\` is not bound.`, E_TRY_FORM, exn);
+      return(Rc.clone(expr.*));
+    }
+  );
+  shape := _shape_of(&subject_ty);
+  host := _host_of(ctx);
+  shown := type_to_string(&subject_ty);
+  // The `match` this call expands to, by the subject's shape.
+  code := match(
+    &shape,
+    .Other => {
+      _throw_try(
+        &tok,
+        `\`try(...)\` takes a \`Result(T, E)\` or an \`Option(T)\`, and this operand is a \`${shown}\`.`,
+        E_TRY_FORM,
+        exn
+      );
+      String.new()
+    },
+    .OnOption => {
+      match(
+        &host,
+        .Body(result : rt) => if(!_is_option_shape(&_shape_of(rt)), {
+          _throw_try(
+            &tok,
+            `\`try\` on an \`Option\` returns \`.None\` from the enclosing body, whose result is \`${type_to_string(rt)}\`, not an \`Option\`. Turn the \`Option\` into a \`Result\` first, \`try(x.ok_or(err))\`, or \`match\` it.`,
+            E_TRY_FORM,
+            exn
+          );
+        }),
+        .ReferenceResult => {
+          _throw_try(&tok, String.from("`try` on an `Option` returns `.None` from the enclosing body, whose result is a reference, not an `Option`."), E_TRY_FORM, exn);
+        },
+        _ => ()
+      );
+      `match(${subject}, .Some(__yo_try_v_${ks}) => __yo_try_v_${ks}, .None => return(.None))`
+    },
+    .OnResult(error : src_err) => {
+      conv := match(
+        &host,
+        .Body(result : rt) => match(
+          _shape_of(rt),
+          .OnResult(error : dst_err) => if(are_types_compatible_exact(src_err, &dst_err), `__yo_try_e_${ks}`, {
+            _require_from(&dst_err, src_err, &tok, env, ctx, exn);
+            `__yo_try_from(__yo_try_e_${ks})`
+          }),
+          .OnOption => {
+            _throw_try(
+              &tok,
+              `\`try\` on a \`Result\` returns its \`.Err\` from the enclosing body, whose result is \`${type_to_string(rt)}\`, an \`Option\`. Drop the error first, \`try(x.ok())\`, or \`match\` the value.`,
+              E_TRY_FORM,
+              exn
+            );
+            String.new()
+          },
+          .Other => {
+            _throw_try(
+              &tok,
+              `\`try\` on a \`Result\` returns its \`.Err\` from the enclosing body, whose result is \`${type_to_string(rt)}\`, not a \`Result\`. Declare the result \`Result(T, E)\`, or \`match\` the value: \`match(x, .Ok(v) => v, .Err(e) => …)\`.`,
+              E_TRY_FORM,
+              exn
+            );
+            String.new()
+          }
+        ),
+        .ReferenceResult => {
+          _throw_try(&tok, String.from("`try` on a `Result` returns its `.Err` from the enclosing body, whose result is a reference, not a `Result`."), E_TRY_FORM, exn);
+          String.new()
+        },
+        // The result is not known here: the `.Err` is returned as it is.
+        _ => `__yo_try_e_${ks}`
+      );
+      `match(${subject}, .Ok(__yo_try_v_${ks}) => __yo_try_v_${ks}, .Err(__yo_try_e_${ks}) => return(.Err(${conv})))`
+    }
+  );
+  key := `${ast_expr_id(expr).to_string()}:${code}`;
+  checked := match(
+    g_try_match_expansions.with({ key : &key }(m) => m.get_cloned(key)),
+    .Some(built) => built,
+    .None => {
+      template := generate_expr_from_code(&code, exn);
+      // At the subject's position, the end of the operand (`evaluate_try`'s
+      // note). Every node of one `try` shares it: a later position could
+      // pass the call's closing parenthesis and order the `return` after a
+      // move written in the next statement.
+      at := match(&subject_atom, .Some(sa) => ast_expr_token(sa), .None => Rc.clone(node_tok));
+      mut(ids) := HashMap(ExprId, ExprId).new();
+      placed := _place_template(&template, &at, &String.new(), &Option(AstExpr).None, &mut ids);
+      // In a body with an `ensures`, the `return` checks it (E-0b).
+      built := check_contracted_macro_expansion(expr, placed, exn);
+      g_try_match_expansions.with_mut({ key : key.clone(), built : Rc.clone(built) }(m) => m.insert(key, built));
+      built
+    }
+  );
+  evaluated := evaluate_expression_raw(&checked, env, ctx, exn);
+  _expand_to(expr, &evaluated, ctx)
+});
+/// E0935 unless `dst <: From(src)`. A type still open (a generic body's
+/// definition-time trial) is left to the specialization.
+_require_from :: (fn(dst : &TypeValue, src : &TypeValue, at : &Token, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> unit)({
+  if((get_all_some_types(dst).len() > usize(0)) || (get_all_some_types(src).len() > usize(0)), {
+    return(());
+  });
+  srcs := ArrayList(TypeValue).new();
+  srcs.push(Rc.clone(src.*));
+  match(
+    apply_type_ctor_via(&String.from("From"), &srcs, env, ctx, exn),
+    .Some(from_src) => if(!type_implements_trait_bool(dst, &from_src, env), {
+      d := type_to_string(dst);
+      s := type_to_string(src);
+      _throw_try(
+        at,
+        `\`try\` returns this \`.Err\` from a body whose error type is \`${d}\`, but the operand's error is a \`${s}\` and \`${d}\` does not implement \`From(${s})\`. Implement it, \`impl(${d}, From(${s})(from : (e -> …)))\`, or convert at the call: \`try(x.map_err(e => …))\`.`,
+        E_TRY_ERROR_NOT_CONVERTIBLE,
+        exn
+      );
+    }),
+    .None => ()
+  );
+});
+export(evaluate_try, evaluate_try_match);

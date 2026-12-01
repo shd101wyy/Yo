@@ -154,6 +154,77 @@ test("a `&T` / `&mut T` closure parameter keeps its own name under a differently
 });
 
 // --- Local borrows and re-points ------------------------------------------------
+// An associated-type binding `Item := &T` in a call's arguments is a reference
+// type; only a block's statement `y := &place` is a local borrow
+// (issues/fixed/2026-11-28-an-associated-type-binding-to-a-reference-type-is-read-as-a-local-borrow.md).
+_bs_first_ref :: (fn(generic(I : Type, A : Type), sink(it) : I, where(I <: Iterator(Item := &A), A <: Copy)) -> Option(A))({
+  mut(i) := it;
+  match(i.next(), .Some(r) => .Some(r.*), .None => .None)
+});
+_bs_sum_refs :: (fn(generic(I : Type), sink(it) : I, where(I <: Iterator(Item := &i64))) -> i64)({
+  mut(i) := it;
+  mut(s) := i64(0);
+  mut(go) := true;
+  while(go, {
+    match(
+      i.next(),
+      .Some(r) => {
+        s = (s + r.*);
+      },
+      .None => {
+        go = false;
+      }
+    );
+  });
+  s
+});
+// The audit's parenthesized `Item := (&i64)` is the same tree (`yo fmt` drops
+// the parentheses), so this helper pins it too.
+_bs_count_paren :: (fn(generic(I : Type), sink(it) : I, where(I <: Iterator(Item := &i64))) -> usize)({
+  mut(i) := it;
+  mut(n) := usize(0);
+  mut(go) := true;
+  while(go, {
+    match(
+      i.next(),
+      .Some(_) => {
+        n = (n + usize(1));
+      },
+      .None => {
+        go = false;
+      }
+    );
+  });
+  n
+});
+_bs_bump_all :: (fn(generic(I : Type), sink(it) : I, where(I <: Iterator(Item := &mut i64))) -> unit)({
+  mut(i) := it;
+  mut(go) := true;
+  while(go, {
+    match(
+      i.next(),
+      .Some(r) => {
+        r.* = (r.* + i64(1));
+      },
+      .None => {
+        go = false;
+      }
+    );
+  });
+});
+test("an associated-type binding `Item := &T` / `&mut T` is a reference type, not a local borrow", {
+  mut(xs) := ArrayList(i64).new();
+  xs.push(i64(7));
+  xs.push(i64(5));
+  assert(_bs_first_ref(xs.iter()).unwrap() == i64(7), "Item := &A");
+  assert(_bs_sum_refs(xs.iter()) == i64(12), "Item := &i64");
+  assert(_bs_count_paren(xs.iter()) == usize(2), "Item := (&i64), formatted");
+  _bs_bump_all(xs.iter_mut());
+  assert(xs(usize(0)) == i64(8), "Item := &mut i64");
+  // A block's statement is still a local borrow.
+  y := &xs;
+  assert(y.len() == usize(2), "y := &place");
+});
 test("`y := &place` reads through and `y := &mut place` writes through", {
   s := String.from("abc");
   y := &s;

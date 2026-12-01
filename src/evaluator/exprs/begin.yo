@@ -59,6 +59,7 @@ pragma(Pragma.AllowUnsafe);
   expr_info_is_anonymous_function_definition,
   expr_info_is_compile_time_only_assignment,
   expr_info_macro_expansion,
+  lookup_macro_expansion,
   expr_info_consumed_variable_drop_expressions,
   expr_info_set_consumed_variable_drop_expressions,
   expr_info_set_capture_type,
@@ -176,6 +177,18 @@ _try_synthesize_return_type :: (
 // ---------------------------------------------------------------------------
 // _check_keyword_position
 // ---------------------------------------------------------------------------
+/// The expansion `e` stands for: its info's, or the durable record
+/// (`record_macro_expansion`) when a later evaluation overwrote the info
+/// without it, as codegen's lookup (`generation.yo`) reads it. A walk over
+/// evaluated code that misses it misses the expansion's exits (the
+/// `return` of a `try(...)` expansion that is a block's tail).
+_expansion_of :: (fn(e : &AstExpr, ei : &ExprInfo) -> Option(AstExpr))(
+  match(
+    expr_info_macro_expansion(ei),
+    .Some(mx) => Option(AstExpr).Some(mx),
+    .None => lookup_macro_expansion(ast_expr_id(e))
+  )
+);
 /// Verify that a control-flow keyword (`return`, `break`, `continue`, `unwind`)
 /// appears only as the last expression in a begin block (or as the second-to-
 /// last when the last is a unit-value `()`).
@@ -479,7 +492,7 @@ _m3_note_arg_move_region :: (fn(expr : &AstExpr, variable : &Variable, ct : &Tok
       });
       match(
         expr_info_table_get(&ctx.expr_info_table, ast_expr_id(expr)),
-        .Some(ei) => match(expr_info_macro_expansion(&ei), .Some(mx) => return(recur(&mx, variable, ct, ctx)), .None => ()),
+        .Some(ei) => match(_expansion_of(expr, &ei), .Some(mx) => return(recur(&mx, variable, ct, ctx)), .None => ()),
         .None => ()
       );
       plain := !(ast_expr_is_fn_call_of(expr, BK_BEGIN, Option(usize).None) || (ast_expr_is_fn_call_of(expr, BK_COND, Option(usize).None) || (ast_expr_is_fn_call_of(expr, BK_MATCH, Option(usize).None) || (ast_expr_is_fn_call_of(expr, BK_WHILE, Option(usize).None) || ast_expr_is_fn_call_of(expr, "=>", Option(usize).None)))));
@@ -750,7 +763,7 @@ _m3_attach_to_returns :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : 
       });
       match(
         expr_info_table_get(&ctx.expr_info_table, ast_expr_id(expr)),
-        .Some(ei) => match(expr_info_macro_expansion(&ei), .Some(mx) => recur(&mx, variable, drop_expr, consumed, ctx), .None => ()),
+        .Some(ei) => match(_expansion_of(expr, &ei), .Some(mx) => recur(&mx, variable, drop_expr, consumed, ctx), .None => ()),
         .None => ()
       );
       if(ast_expr_is_fn_call_of(expr, BK_COND, Option(usize).None) || ast_expr_is_fn_call_of(expr, BK_MATCH, Option(usize).None), {
@@ -829,7 +842,7 @@ _m3_attach_to_loop_exits :: (fn(expr : &AstExpr, variable : &Variable, drop_expr
       match(
         expr_info_table_get(&ctx.expr_info_table, ast_expr_id(expr)),
         .Some(ei) => match(
-          expr_info_macro_expansion(&ei),
+          _expansion_of(expr, &ei),
           .Some(mx) => {
             recur(&mx, variable, drop_expr, consumed, ctx);
             return(());
@@ -917,7 +930,7 @@ _subtree_assigns_variable :: (fn(e : &AstExpr, name : &String, ctx : &EvalContex
       match(
         expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)),
         .Some(ei) => match(
-          expr_info_macro_expansion(&ei),
+          _expansion_of(e, &ei),
           .Some(mx) => if(recur(&mx, name.clone(), ctx), {
             return(true);
           }),
@@ -1088,7 +1101,7 @@ _ic_scan :: (fn(e : &AstExpr, v : &Variable, site : &ImplicitCopyPending, acc : 
     &ei_opt,
     .Some(ei) => {
       match(
-        expr_info_macro_expansion(&ei.*),
+        _expansion_of(e, ei),
         .Some(mx) => {
           recur(&mx, v, site, acc, ctx);
           return(());

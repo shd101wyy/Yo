@@ -11,6 +11,12 @@ methods, and its shape: `iterator` when a step method is `next` in an `impl` nam
 `Iterator` (a generator's job, GENERATORS.md), else `push` (what C-4 could convert to a
 `coro`). Struct and enum lines are counted as the twin's size.
 
+Blind spots (audit #2215 finding 9.4): a count of zero is a lower bound. The detector
+misses a phase kept in an integer, `bool` or `Option` field rather than an enum; an enum
+imported from another module; dispatch by `cond((self.state == …) => …)` instead of
+`match`; and a machine whose step method reads the phase while a helper method advances
+it (the read and the write are not in one method).
+
 Usage: python3 scripts/census-resumable-machines.py <dir> [<dir> ...]
   (the plan's census: std and the example repositories)
 """
