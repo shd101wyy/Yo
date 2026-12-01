@@ -2328,7 +2328,16 @@ _o7b_impl_tie :: (fn(impl_trait : &TypeValue, receiver : &TypeValue, origin_para
   while(ai < assoc.len(), ai = (ai + usize(1)), {
     _o7b_all_names_into(&assoc(ai), &mut assoc_names, u32(0));
   });
-  recv_shown := match(receiver, Rc(.Struct({ name : orn })) => orn.clone(), Rc(.EnumT({ name : oren })) => oren.clone(), _ => type_to_string(receiver));
+  // A nominal by its name; one a type function builds (`Keep :: (fn(comptime(p) :
+  // Origin) -> comptime(Type))(struct(...))`) has none, so its printed head.
+  recv_text := type_to_string(receiver);
+  recv_head := match(recv_text.find("("), .Some(rp) => recv_text.substring(usize(0), rp), .None => recv_text.clone());
+  recv_shown := match(
+    receiver,
+    Rc(.Struct({ name : orn })) => if(orn.len() > usize(0), orn.clone(), recv_head),
+    Rc(.EnumT({ name : oren })) => if(oren.len() > usize(0), oren.clone(), recv_head),
+    _ => recv_text
+  );
   (mi : usize) = usize(0);
   while(mi < b_labels.len(), mi = (mi + usize(1)), {
     label := match(b_labels.get_cloned(mi), .Some(l) => l, .None => String.new());

@@ -12112,7 +12112,7 @@ _pos_byvalue_names_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalCont
       _pos_place_path(e, &mut steps),
       .Some(root) => match(
         get_variables_from_env(env, ast_expr_token(&root).*.value.*.clone()).last_cloned(),
-        .Some(bv) => if(is_body_parameter(&bv, env) && !variable_is_reference_binding(&bv) && !t_slot_is_borrow(&variable_slot_type(&bv)), {
+        .Some(bv) => if(is_body_parameter(&bv, env), {
           match(
             _pos_place_names(&bv, &steps, env, ctx),
             .Some(pn) => {
@@ -12196,6 +12196,10 @@ param_field_reference_store_check :: (fn(lhs : &AstExpr, value : &AstExpr, env :
   vnames := ArrayList(String).new();
   locals := ArrayList(String).new();
   _pos_value_names(value, env, ctx, &mut vnames, &mut locals);
+  // The names the value's own parameter reads name, each by the part it
+  // reads: the one a diagnostic shows first.
+  precise := ArrayList(String).new();
+  _pos_byvalue_names_into(value, env, ctx, &mut precise, u32(0));
   if(debug_knob(`YO_DEBUG_N2B`).is_some(), {
     eprintln(`[n2b] param-field-store holder=[${_join_comma(&holder.names)}] value=[${_join_comma(&vnames)}] locals=[${_join_comma(&locals)}]`);
   });
@@ -12215,32 +12219,47 @@ param_field_reference_store_check :: (fn(lhs : &AstExpr, value : &AstExpr, env :
     );
     return(());
   });
+  offending := ArrayList(String).new();
+  (pi : usize) = usize(0);
+  while(pi < precise.len(), pi = (pi + usize(1)), {
+    if(!holder.names.contains(&precise(pi)) && (precise(pi) != "static"), {
+      _pos_push(&mut offending, precise(pi).clone());
+    });
+  });
   (vi : usize) = usize(0);
   while(vi < vnames.len(), vi = (vi + usize(1)), {
-    v_name := vnames(vi).clone();
-    if(!holder.names.contains(&v_name), {
-      holder_text := if(holder.names.len() == usize(1), origin_name_phrase(&holder.names(usize(0))), if(holder.names.len() == usize(0), String.from("no origin"), `origins ${_join_comma(&holder.names)}`));
-      rigid := (is_rigid_origin_name(&v_name) || ((holder.names.len() > usize(0)) && is_rigid_origin_name(&holder.names(usize(0)))));
-      raise_flow_violation(
-        with_code(
-          format_error_message_with_help(
-            ast_expr_token(value),
-            `Cannot store \`${ast_expr_to_string(value)}\` through \`${place_text}\`: the value holds ${origin_name_phrase(&v_name)}, and \`${place_text}\` points only into ${holder_text}; each elided \`&\` is its own origin, a struct field's included, which nothing relates to the others, so the stored reference could outlive what it points into.`,
-            Option(String).Some(
-              if(
-                rigid,
-                `spell one origin for both: give the type an origin parameter, \`(fn(comptime(p) : Origin) -> comptime(Type))(struct(...))\`, write \`&(T, p)\` in both fields, and take \`${root_v.*.name}\` over \`generic(p : Origin)\`; or store an owned value`,
-                `declare both positions over one origin, or store a value that holds only what \`${place_text}\` may point into`
-              )
-            )
-          ),
-          E_ORIGIN_MISMATCH
-        ),
-        ctx,
-        exn
-      );
-      return(());
+    if(!holder.names.contains(&vnames(vi)) && (vnames(vi) != "static"), {
+      _pos_push(&mut offending, vnames(vi).clone());
     });
+  });
+  if(offending.len() > usize(0), {
+    v_name := offending(usize(0)).clone();
+    phrases := ArrayList(String).new();
+    (hi : usize) = usize(0);
+    while(hi < holder.names.len(), hi = (hi + usize(1)), {
+      _pos_push(&mut phrases, origin_name_phrase(&holder.names(hi)));
+    });
+    holder_text := if(phrases.len() == usize(0), String.from("no origin"), _join_comma(&phrases));
+    rigid := (is_rigid_origin_name(&v_name) || ((holder.names.len() > usize(0)) && is_rigid_origin_name(&holder.names(usize(0)))));
+    why := if(rigid, `each elided \`&\` is its own origin, a struct field's included, which nothing relates to the others`, String.from("nothing relates the two origins"));
+    raise_flow_violation(
+      with_code(
+        format_error_message_with_help(
+          ast_expr_token(value),
+          `Cannot store \`${ast_expr_to_string(value)}\` through \`${place_text}\`: the value holds ${origin_name_phrase(&v_name)}, and \`${place_text}\` points only into ${holder_text}; ${why}, so the stored reference could outlive what it points into.`,
+          Option(String).Some(
+            if(
+              rigid,
+              `spell one origin for both: give the type an origin parameter, \`(fn(comptime(p) : Origin) -> comptime(Type))(struct(...))\`, write \`&(T, p)\` in both fields, and take \`${root_v.*.name}\` over \`generic(p : Origin)\`; or store an owned value`,
+              `declare both positions over one origin, or store a value that holds only what \`${place_text}\` may point into`
+            )
+          )
+        ),
+        E_ORIGIN_MISMATCH
+      ),
+      ctx,
+      exn
+    );
   });
 });
 /// `bind_join`'s subset check (O3's place writes; O-3's rigid binder,
