@@ -1,0 +1,1733 @@
+//! `yo fix --errors-as-values` (plans/backlog/ERRORS_AS_VALUES.md §2, step
+//! E-2): rewrite handler-style functions into `Result`-returning ones that
+//! propagate with `try(...)`. The migration is retired after E-4d.
+//!
+//! Two halves:
+//!
+//! - **Resolution (the evaluator).** Every file in scope is evaluated in one
+//!   session with a shared ExprInfo table and the parsed trees kept
+//!   (`mm_keep_module_asts`). Each call's callee (the atom, or the method the
+//!   evaluator chose) gives a `FuncVal`, whose body position names the
+//!   definition it calls. That is what makes the rewrite type-directed: a
+//!   method call `f.read(io)` is matched to `File.read` because the evaluator
+//!   resolved it, never by its name.
+//! - **Rewrite (the tokens).** The source is lexed, brackets are matched, and
+//!   a walker over the token ranges emits text edits, so comments and layout
+//!   survive; `yo fmt` runs on every rewritten file afterwards.
+//!
+//! A definition in the CONVERTED paths is converted when it takes exactly one
+//! `Exception` parameter (a sync function) or returns
+//! `Impl(Future(T, IoExn))` from an `io.async` body or by delegating to
+//! another converted function (an async function). The table of §2:
+//!
+//! | Today | After |
+//! | --- | --- |
+//! | a parameter `exn : Exception` | dropped; `T` becomes `Result(T, AnyError)` |
+//! | `-> Impl(Future(T, IoExn))`, `io.async((e : IoExn) => …)` | `-> Impl(Future(Result(T, AnyError), Io))`, `io.async((e : Io) => …)`; `e.io` is `e` |
+//! | a tail value `v`, `return(v)` | `.Ok(v)`, `return(.Ok(v))` |
+//! | `exn.throw(x)`, `e.exn.throw(x)` | `return(.Err(x))` |
+//! | `f(a, exn)`, `io.await(g(a, io), e)` | `try(f(a))`, `try(io.await(g(a, io), io))` |
+//! | `h := Exception(throw : (p -> unwind(V))); r := f(a, h)` | `r := match(f(a), .Ok(v) => v, .Err(p) => return(V))` |
+//! | an unconverted caller's `f(a, exn)` | `match(f(a), .Ok(v) => v, .Err(err) => exn.throw(err))` |
+//!
+//! A definition whose handler is never used is converted without a
+//! `Result`: the parameter goes (or the row becomes `Io`) and `T` stays.
+//!
+//! A converted body that still hands its handler to an unconverted callee,
+//! or uses it inside a nested closure, gets the top-down adapter as its first
+//! statement: `exn := Exception(throw : (err -> unwind(.Err(err))));` (an
+//! `io.async` body names it `<e>_exn`; an `unwind` there resolves the body's
+//! future). The plan's three invariants (§2) hold by construction:
+//!
+//! 1. the adapter is the only handler the converted body binds for its own
+//!    calls, and a call that would pass it together with another handler is
+//!    reported instead of rewritten;
+//! 2. a `Drop` impl's `drop` is a trait member, and trait members are never
+//!    converted, so no adapter lands in one;
+//! 3. a definition with a contract clause is not converted.
+//!
+//! Anything the rules do not cover is reported with its position and left as
+//! it is (`fix: errors-as-values: <file>:<row>: …`); the run exits non-zero
+//! when it reported something, so a partial conversion is never mistaken for
+//! a finished one.
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ HashMap } :: import("std/collections/hash-map");
+{ HashSet } :: import("std/collections/hash-set");
+{ println } :: import("std/fmt");
+{ Exception, IoExn } :: import("std/error");
+{ Path } :: import("std/path");
+{ read, write_string } :: import("std/fs/file");
+{ Token, TokenKind } :: import("./token.yo");
+{ tokenize } :: import("./lexer.yo");
+{ AstExpr, AstExprNode, ast_expr_id, ast_expr_token } :: import("./expr.yo");
+{ ExprInfoTable, expr_info_table_get, expr_info_table_new, lookup_method_callee_value } :: import("./expr-info.yo");
+{ EvalValue, EvalValueNode } :: import("./value.yo");
+{
+  mm_load_file,
+  mm_preload_prelude,
+  mm_resolve_entry_abs,
+  mm_set_shared_expr_info_table,
+  mm_keep_module_asts,
+  mm_kept_module_ast,
+  resolve_std_path,
+  prefer_entry_std_root,
+  _take_load_error
+} :: import("./module-manager.yo");
+// ---------------------------------------------------------------------------
+// Tokens
+// ---------------------------------------------------------------------------
+/// No index.
+_EV_NONE :: usize(4294967295);
+/// One code token (whitespace and comments are dropped): its kind, text, byte
+/// span in the source, and for a bracket the index of its partner.
+_EvTok :: struct(kind : TokenKind, text : String, start : usize, end : usize, close : usize, open : usize);
+derive(_EvTok, Clone);
+/// A half-open range of code-token indices.
+_EvR :: struct(a : usize, b : usize);
+derive(_EvR, Clone);
+_ev_is_trivia :: (fn(k : TokenKind) -> bool)(
+  (k == TokenKind.Whitespace) || (k == TokenKind.SingleLineComment) || (k == TokenKind.MultiLineComment) || (k == TokenKind.DocLineComment) || (k == TokenKind.InnerDocLineComment) || (k == TokenKind.DocBlockComment) || (k == TokenKind.InnerDocBlockComment)
+);
+_ev_is_opener :: (fn(k : TokenKind) -> bool)(
+  (k == TokenKind.LParen) || (k == TokenKind.LBracket) || (k == TokenKind.LCurlyBracket)
+);
+_ev_is_closer :: (fn(k : TokenKind) -> bool)(
+  (k == TokenKind.RParen) || (k == TokenKind.RBracket) || (k == TokenKind.RCurlyBracket)
+);
+/// The code tokens of `src` with their brackets matched; `.None` when the
+/// file does not lex or its brackets do not pair.
+_ev_lex :: (fn(src : &String, path : &String) -> Option(ArrayList(_EvTok)))({
+  lex_exn := Exception(throw : (_e -> unwind(Option(ArrayList(_EvTok)).None)));
+  all := tokenize(src, path, lex_exn);
+  out := ArrayList(_EvTok).new();
+  n := all.len();
+  (i : usize) = usize(0);
+  while(i < n, i = (i + usize(1)), {
+    t := Rc.clone(all(i));
+    if(!_ev_is_trivia(t.*.kind), {
+      en := if((i + usize(1)) < n, usize(all((i + usize(1))).*.byte_offset), src.len());
+      out.push(_EvTok(kind : t.*.kind, text : t.*.value.*.clone(), start : usize(t.*.byte_offset), end : en, close : _EV_NONE, open : _EV_NONE));
+    });
+  });
+  stack := ArrayList(usize).new();
+  (j : usize) = usize(0);
+  while(j < out.len(), j = (j + usize(1)), {
+    k := out(j).kind;
+    cond(
+      _ev_is_opener(k) => stack.push(j),
+      _ev_is_closer(k) => match(
+        stack.pop(),
+        .Some(o) => {
+          out(o).close = j;
+          out(j).open = o;
+        },
+        .None => {
+          return(Option(ArrayList(_EvTok)).None);
+        }
+      ),
+      true => ()
+    );
+  });
+  if(stack.len() > usize(0), {
+    return(Option(ArrayList(_EvTok)).None);
+  });
+  Option(ArrayList(_EvTok)).Some(out)
+});
+// ---------------------------------------------------------------------------
+// Definitions, edits and the walk state
+// ---------------------------------------------------------------------------
+/// A definition the migration converts.
+_EvDef :: struct(
+  /// The defining file (absolute, no `file://`).
+  path : String,
+  /// `<path>#<byte offset of the body's first token>`: how a resolved callee
+  /// names it (`_ev_body_key`).
+  key : String,
+  name : String,
+  row : usize,
+  is_async : bool,
+  has_self : bool,
+  /// Sync: the handler's index among the runtime parameters.
+  handler_index : usize,
+  param_count : usize,
+  /// Async: the body delegates to another function instead of `io.async`;
+  /// the callee key offset of that call.
+  delegate_key : usize,
+  /// Takes a `Result` (its handler is used); found by `_ev_fixpoint`.
+  fallible : bool
+);
+derive(_EvDef, Clone);
+/// One text edit: replace `[start, end)` of the source with `text`. `rank`
+/// orders the insertions at one position (`_ev_open_rank`, `_ev_close_rank`).
+_EvEdit :: struct(start : usize, end : usize, text : String, rank : i64);
+derive(_EvEdit, Clone);
+/// A local catch handler, `name := Exception(throw : (param -> body))`, whose
+/// body leaves only through `unwind(...)`.
+_EvCatch :: struct(
+  name : String,
+  param : String,
+  /// The handler body's token range.
+  body : _EvR,
+  /// The frame depth it was bound at (a use in a deeper frame keeps it).
+  depth : usize,
+  /// The binding statement through its `;`.
+  stmt : _EvR,
+  uses : usize,
+  converted : usize
+);
+derive(_EvCatch, Clone);
+/// Where the walk is.
+_EvCtx :: struct(
+  /// Inside a converted definition (any frame of it).
+  conv : bool,
+  /// In the converted definition's own frame: its body (sync) or its
+  /// `io.async` body (async), not a nested closure.
+  own : bool,
+  def_ix : usize,
+  fallible : bool,
+  /// Sync: the handler parameter's name.
+  h_name : String,
+  /// Async: the `io.async` body's parameter name.
+  bundle : String,
+  /// The adapter local's name.
+  adapter : String,
+  ret_unit : bool,
+  /// Closure nesting depth.
+  depth : usize,
+  /// A converted async definition's `io.async` arrow, before its body is
+  /// entered; `_EV_NONE` elsewhere.
+  async_arrow : usize
+);
+derive(_EvCtx, Clone);
+_EvState :: struct(
+  defs : ArrayList(_EvDef),
+  def_by_key : HashMap(String, usize),
+  /// Per definition: its handler is used (a `Result` is needed).
+  used : ArrayList(bool),
+  /// Per definition: it needs the adapter.
+  adapter : ArrayList(bool),
+  /// The file being walked.
+  path : String,
+  src : String,
+  toks : ArrayList(_EvTok),
+  /// This file's resolved calls: callee key offset → definition key.
+  calls : HashMap(usize, String),
+  /// The callee keys of the calls of converted definitions the walk saw.
+  seen : HashSet(usize),
+  edits : ArrayList(_EvEdit),
+  catches : ArrayList(_EvCatch),
+  reports : ArrayList(String),
+  /// The final pass: edits and reports are kept.
+  emit : bool
+);
+_ev_ctx_plain :: (fn() -> _EvCtx)(
+  _EvCtx(
+    conv : false,
+    own : false,
+    def_ix : _EV_NONE,
+    fallible : false,
+    h_name : String.new(),
+    bundle : String.new(),
+    adapter : String.new(),
+    ret_unit : false,
+    depth : usize(0),
+    async_arrow : _EV_NONE
+  )
+);
+// ---------------------------------------------------------------------------
+// Token helpers
+// ---------------------------------------------------------------------------
+_ev_kind :: (fn(st : &_EvState, i : usize) -> TokenKind)(st.toks(i).kind);
+_ev_is :: (fn(st : &_EvState, i : usize, k : TokenKind, s : &str) -> bool)(
+  (i < st.toks.len()) && (st.toks(i).kind == k) && (st.toks(i).text == s.*)
+);
+_ev_is_ident :: (fn(st : &_EvState, i : usize, s : &str) -> bool)(_ev_is(st, i, TokenKind.Identifier, s));
+_ev_is_op :: (fn(st : &_EvState, i : usize, s : &str) -> bool)(_ev_is(st, i, TokenKind.Operator, s));
+_ev_is_kind :: (fn(st : &_EvState, i : usize, k : TokenKind) -> bool)((i < st.toks.len()) && (st.toks(i).kind == k));
+/// The source text of tokens `[a, b)`.
+_ev_text :: (fn(st : &_EvState, a : usize, b : usize) -> String)(
+  if(a >= b, String.new(), st.src.substring(st.toks(a).start, st.toks((b - usize(1))).end))
+);
+/// One past the bracket group that opens at `i`, or `i + 1`.
+_ev_skip :: (fn(st : &_EvState, i : usize) -> usize)(
+  if(_ev_is_opener(st.toks(i).kind) && (st.toks(i).close != _EV_NONE), st.toks(i).close + usize(1), i + usize(1))
+);
+/// The first depth-0 operator `op` in `[a, b)`, or `_EV_NONE`.
+_ev_top_op :: (fn(st : &_EvState, a : usize, b : usize, op : &str) -> usize)({
+  (i : usize) = a;
+  while(i < b, {
+    if(_ev_is_op(st, i, op), {
+      return(i);
+    });
+    i = _ev_skip(st, i);
+  });
+  _EV_NONE
+});
+/// The first depth-0 `=>` or `->` in `[a, b)`, or `_EV_NONE`.
+_ev_top_arrow :: (fn(st : &_EvState, a : usize, b : usize) -> usize)({
+  (i : usize) = a;
+  while(i < b, {
+    if(_ev_is_op(st, i, "=>") || _ev_is_op(st, i, "->"), {
+      return(i);
+    });
+    i = _ev_skip(st, i);
+  });
+  _EV_NONE
+});
+/// The non-empty ranges of `[a, b)` between depth-0 tokens of kind `sep`.
+_ev_split :: (fn(st : &_EvState, a : usize, b : usize, sep : TokenKind) -> ArrayList(_EvR))({
+  out := ArrayList(_EvR).new();
+  (s : usize) = a;
+  (i : usize) = a;
+  while(i < b, {
+    if(st.toks(i).kind == sep, {
+      if(i > s, {
+        out.push(_EvR(a : s, b : i));
+      });
+      s = (i + usize(1));
+      i = (i + usize(1));
+    }, {
+      i = _ev_skip(st, i);
+    });
+  });
+  if(b > s, {
+    out.push(_EvR(a : s, b : b));
+  });
+  out
+});
+/// `[a, b)` is one bracket group of kind `k`.
+_ev_is_group :: (fn(st : &_EvState, a : usize, b : usize, k : TokenKind) -> bool)(
+  (a < b) && (st.toks(a).kind == k) && (st.toks(a).close == (b - usize(1)))
+);
+/// The start of the postfix chain whose last element begins at `i`: back
+/// over `.name`, `.*`, call groups and the receiver (`a.b(c).d` from `d`).
+_ev_chain_start :: (fn(st : &_EvState, lo : usize, i : usize) -> usize)({
+  (j : usize) = i;
+  (go : bool) = true;
+  while(go, {
+    go = false;
+    if((j > lo) && (st.toks((j - usize(1))).kind == TokenKind.Dot), {
+      if((j - usize(1)) == lo, {
+        // A dot-atom (`.Ok`): the dot starts the chain.
+        j = (j - usize(1));
+      }, {
+        p := (j - usize(2));
+        pk := st.toks(p).kind;
+        cond(
+          (pk == TokenKind.Identifier) || (pk == TokenKind.Integer) => {
+            j = p;
+            go = true;
+          },
+          _ev_is_op(st, p, "*") => {
+            j = p;
+            go = true;
+          },
+          _ev_is_closer(pk) && (st.toks(p).open != _EV_NONE) && (st.toks(p).open >= lo) => {
+            o := st.toks(p).open;
+            j = o;
+            if((o > lo) && (st.toks((o - usize(1))).kind == TokenKind.Identifier) && (st.toks((o - usize(1))).end == st.toks(o).start), {
+              j = (o - usize(1));
+            });
+            go = true;
+          },
+          true => ()
+        );
+      });
+    });
+  });
+  j
+});
+/// The call group whose `(` follows the identifier at `i` with no space.
+_ev_call_group :: (fn(st : &_EvState, i : usize) -> usize)(
+  if(((i + usize(1)) < st.toks.len()) && (st.toks(i).kind == TokenKind.Identifier) && (st.toks((i + usize(1))).kind == TokenKind.LParen) && (st.toks(i).end == st.toks((i + usize(1))).start), i + usize(1), _EV_NONE)
+);
+/// The callee key of the call whose head identifier is at `hi`: the byte
+/// offset of the dot before a method name, else of the name (the token the
+/// parser gives the call's callee).
+_ev_callee_key :: (fn(st : &_EvState, hi : usize) -> usize)(
+  if((hi > usize(0)) && (st.toks((hi - usize(1))).kind == TokenKind.Dot), st.toks((hi - usize(1))).start, st.toks(hi).start)
+);
+/// The converted definition a call resolves to, or `_EV_NONE`.
+_ev_resolved_def :: (fn(st : &_EvState, hi : usize) -> usize)({
+  ck := _ev_callee_key(st, hi);
+  match(
+    st.calls.get_cloned(&ck),
+    .Some(k) => match(st.def_by_key.get_cloned(&k), .Some(ix) => ix, .None => _EV_NONE),
+    .None => _EV_NONE
+  )
+});
+/// The range `[a, b)` is one postfix chain that ends in a call: the head
+/// identifier of that last call, or `_EV_NONE`.
+_ev_tail_call_head :: (fn(st : &_EvState, a : usize, b : usize) -> usize)({
+  if((b <= a) || (st.toks((b - usize(1))).kind != TokenKind.RParen), {
+    return(_EV_NONE);
+  });
+  o := st.toks((b - usize(1))).open;
+  if((o == _EV_NONE) || (o <= a), {
+    return(_EV_NONE);
+  });
+  hi := (o - usize(1));
+  if(_ev_call_group(st, hi) != o, {
+    return(_EV_NONE);
+  });
+  if(_ev_chain_start(st, a, hi) != a, {
+    return(_EV_NONE);
+  });
+  hi
+});
+// ---------------------------------------------------------------------------
+// Edits
+// ---------------------------------------------------------------------------
+_ev_edit :: (fn(st : &mut _EvState, start : usize, end : usize, text : String, rank : i64) -> unit)({
+  if(st.emit, {
+    st.edits.push(_EvEdit(start : start, end : end, text : text, rank : rank));
+  });
+});
+/// Openings at one position: the longer wrapped range first, then the outer
+/// wrapper (`prio`) first.
+_ev_open_rank :: (fn(end : usize, prio : i64) -> i64)((i64(1099511627776) - (i64(end) * i64(16))) - prio);
+/// Closings at one position, before any opening: the shorter wrapped range
+/// first, then the inner wrapper first.
+_ev_close_rank :: (fn(start : usize, prio : i64) -> i64)((i64(0) - (i64(1099511627776) + (i64(start) * i64(16)))) + prio);
+/// Wrap tokens `[a, b)` in `open … close`.
+_ev_wrap :: (fn(st : &mut _EvState, a : usize, b : usize, open : String, close : String, prio : i64) -> unit)({
+  s := st.toks(a).start;
+  e := st.toks((b - usize(1))).end;
+  _ev_edit(st, s, s, open, _ev_open_rank(e, prio));
+  _ev_edit(st, e, e, close, _ev_close_rank(s, prio));
+});
+/// Replace tokens `[a, b)` with `text`.
+_ev_replace :: (fn(st : &mut _EvState, a : usize, b : usize, text : String) -> unit)({
+  s := st.toks(a).start;
+  e := st.toks((b - usize(1))).end;
+  _ev_edit(st, s, e, text, i64(0));
+});
+/// Delete argument `k` of `args` (and the comma that separates it).
+_ev_delete_arg :: (fn(st : &mut _EvState, args : &ArrayList(_EvR), k : usize) -> unit)({
+  r := args(k).clone();
+  cond(
+    k > usize(0) => {
+      prev := args((k - usize(1))).clone();
+      _ev_edit(st, st.toks((prev.b - usize(1))).end, st.toks((r.b - usize(1))).end, String.new(), i64(0));
+    },
+    (k + usize(1)) < args.len() => {
+      next := args((k + usize(1))).clone();
+      _ev_edit(st, st.toks(r.a).start, st.toks(next.a).start, String.new(), i64(0));
+    },
+    true => _ev_replace(st, r.a, r.b, String.new())
+  );
+});
+_ev_report :: (fn(st : &mut _EvState, i : usize, msg : String) -> unit)({
+  if(st.emit, {
+    row := _ev_row_of(&st.src, st.toks(i).start);
+    st.reports.push(`fix: errors-as-values: ${st.path}:${row.to_string()}: ${msg}`);
+  });
+});
+/// The 1-based line of byte offset `off`.
+_ev_row_of :: (fn(src : &String, off : usize) -> usize)({
+  (row : usize) = usize(1);
+  (i : usize) = usize(0);
+  while((i < off) && (i < src.len()), i = (i + usize(1)), {
+    if(src.byte_at(i) == u8(10), {
+      row = (row + usize(1));
+    });
+  });
+  row
+});
+/// Apply `edits` to `src`: sorted by (start, end, rank); an edit that
+/// overlaps the one before it is dropped and counted.
+_ev_apply :: (fn(src : &String, edits : &mut ArrayList(_EvEdit), dropped : &mut usize) -> String)({
+  edits.sort_by(
+    &mut (
+      (x, y) => cond(
+        x.start != y.start => x.start.cmp(&y.start),
+        x.end != y.end => x.end.cmp(&y.end),
+        true => x.rank.cmp(&y.rank)
+      )
+    )
+  );
+  out := String.new();
+  (cur : usize) = usize(0);
+  (i : usize) = usize(0);
+  while(i < edits.len(), i = (i + usize(1)), {
+    ed := edits(i).clone();
+    if(ed.start < cur, {
+      dropped.* = (dropped.* + usize(1));
+    }, {
+      out.push_string(&src.substring(cur, ed.start));
+      out.push_string(&ed.text);
+      cur = ed.end;
+    });
+  });
+  out.push_string(&src.substring(cur, src.len()));
+  out
+});
+// ---------------------------------------------------------------------------
+// Definition shapes
+// ---------------------------------------------------------------------------
+/// A function value `(fn(PARAMS) -> RET)(BODY)` at token `v`, ending at `b`.
+_EvShape :: struct(
+  /// The `(` of the parameter list.
+  params : usize,
+  ret : _EvR,
+  /// The `(` of the body group.
+  body : usize
+);
+derive(_EvShape, Clone);
+_ev_fn_shape :: (fn(st : &_EvState, v : usize, b : usize) -> Option(_EvShape))({
+  if(!(_ev_is_kind(st, v, TokenKind.LParen) && _ev_is_ident(st, (v + usize(1)), "fn") && _ev_is_kind(st, (v + usize(2)), TokenKind.LParen)), {
+    return(Option(_EvShape).None);
+  });
+  tc := st.toks(v).close;
+  pc := st.toks((v + usize(2))).close;
+  if(!_ev_is_op(st, (pc + usize(1)), "->"), {
+    return(Option(_EvShape).None);
+  });
+  bo := (tc + usize(1));
+  if(!(_ev_is_kind(st, bo, TokenKind.LParen) && ((st.toks(bo).close + usize(1)) == b)), {
+    return(Option(_EvShape).None);
+  });
+  Option(_EvShape).Some(_EvShape(params : (v + usize(2)), ret : _EvR(a : (pc + usize(2)), b : tc), body : bo))
+});
+/// A parameter that is not passed at a call (`generic(...)`, `where(...)`,
+/// a contract clause).
+_ev_param_is_static :: (fn(st : &_EvState, r : &_EvR) -> bool)(
+  _ev_is_ident(st, r.a, "generic") || _ev_is_ident(st, r.a, "where") || _ev_is_ident(st, r.a, "requires") || _ev_is_ident(st, r.a, "ensures") || _ev_is_ident(st, r.a, "decreases") || _ev_is_ident(st, r.a, "forall")
+);
+/// `name : Exception`, bare or in parentheses: the name's index.
+_ev_param_handler :: (fn(st : &_EvState, r : &_EvR) -> usize)({
+  (a : usize) = r.a;
+  (b : usize) = r.b;
+  if(_ev_is_group(st, a, b, TokenKind.LParen), {
+    a = (a + usize(1));
+    b = (b - usize(1));
+  });
+  if(((b - a) == usize(3)) && _ev_is_kind(st, a, TokenKind.Identifier) && _ev_is_op(st, (a + usize(1)), ":") && _ev_is_ident(st, (a + usize(2)), "Exception"), a, _EV_NONE)
+});
+/// `Impl(Future(T, IoExn))`: the range of `T` and the `IoExn` index.
+_EvFutRet :: struct(t : _EvR, row : usize);
+derive(_EvFutRet, Clone);
+_ev_ioexn_future :: (fn(st : &_EvState, r : &_EvR) -> Option(_EvFutRet))({
+  if(!(_ev_is_ident(st, r.a, "Impl") && _ev_is_group(st, (r.a + usize(1)), r.b, TokenKind.LParen)), {
+    return(Option(_EvFutRet).None);
+  });
+  ia := (r.a + usize(2));
+  ib := (r.b - usize(1));
+  if(!(_ev_is_ident(st, ia, "Future") && _ev_is_group(st, (ia + usize(1)), ib, TokenKind.LParen)), {
+    return(Option(_EvFutRet).None);
+  });
+  parts := _ev_split(st, (ia + usize(2)), (ib - usize(1)), TokenKind.Comma);
+  if(parts.len() != usize(2), {
+    return(Option(_EvFutRet).None);
+  });
+  rr := parts(usize(1)).clone();
+  if(!(((rr.b - rr.a) == usize(1)) && _ev_is_ident(st, rr.a, "IoExn")), {
+    return(Option(_EvFutRet).None);
+  });
+  Option(_EvFutRet).Some(_EvFutRet(t : parts(usize(0)).clone(), row : rr.a))
+});
+/// The `io.async(LAMBDA)` of an async body: the lambda's arrow, its
+/// parameter name's index, and the `IoExn` annotation's index (or
+/// `_EV_NONE`).
+_EvAsync :: struct(arrow : usize, param : usize, ann : usize, body : _EvR);
+derive(_EvAsync, Clone);
+/// The tail range of a body group `bo`: its block's last statement (when it
+/// has no trailing `;`), or the whole body.
+_ev_body_tail :: (fn(st : &_EvState, bo : usize) -> Option(_EvR))({
+  ba := (bo + usize(1));
+  bb := st.toks(bo).close;
+  if(_ev_is_group(st, ba, bb, TokenKind.LCurlyBracket), {
+    ia := (ba + usize(1));
+    ib := (bb - usize(1));
+    if((ib > ia) && (st.toks((ib - usize(1))).kind == TokenKind.Semicolon), {
+      return(Option(_EvR).None);
+    });
+    stmts := _ev_split(st, ia, ib, TokenKind.Semicolon);
+    if(stmts.len() == usize(0), {
+      return(Option(_EvR).None);
+    });
+    return(Option(_EvR).Some(stmts((stmts.len() - usize(1))).clone()));
+  });
+  Option(_EvR).Some(_EvR(a : ba, b : bb))
+});
+_ev_async_of :: (fn(st : &_EvState, tail : &_EvR) -> Option(_EvAsync))({
+  hi := _ev_tail_call_head(st, tail.a, tail.b);
+  if((hi == _EV_NONE) || !_ev_is_ident(st, hi, "async") || (hi == usize(0)) || (st.toks((hi - usize(1))).kind != TokenKind.Dot), {
+    return(Option(_EvAsync).None);
+  });
+  g := (hi + usize(1));
+  la := (g + usize(1));
+  lb := st.toks(g).close;
+  k := _ev_top_op(st, la, lb, "=>");
+  if((k == _EV_NONE) || (k == la), {
+    return(Option(_EvAsync).None);
+  });
+  p := (k - usize(1));
+  if(st.toks(p).kind == TokenKind.Identifier, {
+    return(Option(_EvAsync).Some(_EvAsync(arrow : k, param : p, ann : _EV_NONE, body : _EvR(a : (k + usize(1)), b : lb))));
+  });
+  if(st.toks(p).kind == TokenKind.RParen, {
+    o := st.toks(p).open;
+    if(_ev_is_kind(st, (o + usize(1)), TokenKind.Identifier), {
+      ann := if(_ev_is_op(st, (o + usize(2)), ":") && _ev_is_ident(st, (o + usize(3)), "IoExn") && ((o + usize(4)) == p), o + usize(3), _EV_NONE);
+      if(_ev_is_op(st, (o + usize(2)), ":") && (ann == _EV_NONE), {
+        return(Option(_EvAsync).None);
+      });
+      return(Option(_EvAsync).Some(_EvAsync(arrow : k, param : (o + usize(1)), ann : ann, body : _EvR(a : (k + usize(1)), b : lb))));
+    });
+  });
+  Option(_EvAsync).None
+});
+/// The byte offset of a body group's first token that is not a `(`: the
+/// identity a resolved `FuncVal`'s body has (`_ev_ast_start`).
+_ev_body_start :: (fn(st : &_EvState, bo : usize) -> usize)({
+  (i : usize) = (bo + usize(1));
+  while((i < st.toks(bo).close) && (st.toks(i).kind == TokenKind.LParen), {
+    i = (i + usize(1));
+  });
+  st.toks(i).start
+});
+/// What a definition is to the migration.
+_EvKind :: enum(
+  /// Not a candidate (no handler parameter and no `IoExn` future).
+  Plain,
+  /// Converted.
+  Convert(def : _EvDef),
+  /// A candidate the rules do not cover.
+  Skip(reason : String)
+);
+_ev_classify :: (fn(st : &_EvState, name : String, sh : &_EvShape) -> _EvKind)({
+  params := _ev_split(st, (sh.params + usize(1)), st.toks(sh.params).close, TokenKind.Comma);
+  (handler_ix : usize) = _EV_NONE;
+  (n_handlers : usize) = usize(0);
+  (runtime_ix : usize) = usize(0);
+  (contract : bool) = false;
+  (has_self : bool) = false;
+  (pi : usize) = usize(0);
+  while(pi < params.len(), pi = (pi + usize(1)), {
+    r := params(pi).clone();
+    if(_ev_is_ident(st, r.a, "requires") || _ev_is_ident(st, r.a, "ensures"), {
+      contract = true;
+    });
+    if(!_ev_param_is_static(st, &r), {
+      if((runtime_ix == usize(0)) && _ev_is_ident(st, r.a, "self"), {
+        has_self = true;
+      });
+      if(_ev_param_handler(st, &r) != _EV_NONE, {
+        n_handlers = (n_handlers + usize(1));
+        handler_ix = runtime_ix;
+      });
+      runtime_ix = (runtime_ix + usize(1));
+    });
+  });
+  fut := _ev_ioexn_future(st, &sh.ret);
+  if((n_handlers == usize(0)) && fut.is_none(), {
+    return(_EvKind.Plain);
+  });
+  if(contract, {
+    return(_EvKind.Skip(String.from("has a contract clause (ERRORS_AS_VALUES §2, invariant 3); convert it by hand")));
+  });
+  if(n_handlers > usize(1), {
+    return(_EvKind.Skip(String.from("takes more than one Exception parameter")));
+  });
+  if((n_handlers == usize(1)) && fut.is_some(), {
+    return(_EvKind.Skip(String.from("takes an Exception parameter and returns an IoExn future")));
+  });
+  if(((sh.ret.b - sh.ret.a) == usize(1)) && _ev_is_ident(st, sh.ret.a, "never"), {
+    return(_EvKind.Skip(String.from("returns never")));
+  });
+  if(_ev_is_kind(st, sh.ret.a, TokenKind.LParen), {
+    return(_EvKind.Skip(String.from("has a named result")));
+  });
+  (delegate_key : usize) = _EV_NONE;
+  if(fut.is_some(), {
+    tail := match(_ev_body_tail(st, sh.body), .Some(t) => t, .None => {
+      return(_EvKind.Skip(String.from("returns an IoExn future but its body ends in a statement")));
+    });
+    if(_ev_async_of(st, &tail).is_none(), {
+      hi := _ev_tail_call_head(st, tail.a, tail.b);
+      if(hi == _EV_NONE, {
+        return(_EvKind.Skip(String.from("returns an IoExn future that is neither an io.async body nor a call")));
+      });
+      delegate_key = _ev_callee_key(st, hi);
+    });
+  });
+  _EvKind.Convert(
+    _EvDef(
+      path : st.path.clone(),
+      key : `${st.path}#${_ev_body_start(st, sh.body).to_string()}`,
+      name : name,
+      row : usize(0),
+      is_async : fut.is_some(),
+      has_self : has_self,
+      handler_index : handler_ix,
+      param_count : runtime_ix,
+      delegate_key : delegate_key,
+      fallible : false
+    )
+  )
+});
+/// The definitions of a top-level statement `[a, b)`: `name :: (fn …)(…)`,
+/// or the inherent members `label : (fn …)(…)` of `impl(...)`. Each with its
+/// shape and display name.
+_EvSite :: struct(name : String, value : usize, end : usize, label : usize);
+derive(_EvSite, Clone);
+_ev_sites :: (fn(st : &_EvState, a : usize, b : usize) -> ArrayList(_EvSite))({
+  out := ArrayList(_EvSite).new();
+  if(_ev_is_kind(st, a, TokenKind.Identifier) && _ev_is_op(st, (a + usize(1)), "::"), {
+    out.push(_EvSite(name : st.toks(a).text.clone(), value : (a + usize(2)), end : b, label : a));
+    return(out);
+  });
+  if(_ev_is_ident(st, a, "impl") && _ev_is_group(st, (a + usize(1)), b, TokenKind.LParen), {
+    args := _ev_split(st, (a + usize(2)), (b - usize(1)), TokenKind.Comma);
+    tname := if(args.len() > usize(0), _ev_text(st, args(usize(0)).a, args(usize(0)).b), String.new());
+    (ai : usize) = usize(1);
+    while(ai < args.len(), ai = (ai + usize(1)), {
+      r := args(ai).clone();
+      if(_ev_is_kind(st, r.a, TokenKind.Identifier) && _ev_is_op(st, (r.a + usize(1)), ":"), {
+        out.push(_EvSite(name : `${tname}.${st.toks(r.a).text}`, value : (r.a + usize(2)), end : r.b, label : r.a));
+      });
+    });
+  });
+  out
+});
+// ---------------------------------------------------------------------------
+// The walk
+// ---------------------------------------------------------------------------
+/// A call head that never returns: a tail that is one is not wrapped.
+_ev_diverges :: (fn(st : &_EvState, a : usize, b : usize, ctx : &_EvCtx) -> bool)({
+  hi := _ev_tail_call_head(st, a, b);
+  if(hi == _EV_NONE, {
+    return(false);
+  });
+  h := st.toks(hi).text.clone();
+  if((hi == a) && ((h == "return") || (h == "panic") || (h == "__yo_panic") || (h == "unreachable") || (h == "unwind") || (h == "exit")), {
+    return(true);
+  });
+  (h == "throw") && (hi > a)
+});
+/// The statement range `[a, b)` binds a catch handler: its record.
+_ev_catch_binding :: (fn(st : &_EvState, a : usize, b : usize, depth : usize) -> Option(_EvCatch))({
+  if(!(_ev_is_kind(st, a, TokenKind.Identifier) && _ev_is_op(st, (a + usize(1)), ":=") && _ev_is_ident(st, (a + usize(2)), "Exception") && _ev_is_group(st, (a + usize(3)), b, TokenKind.LParen)), {
+    return(Option(_EvCatch).None);
+  });
+  ia := (a + usize(4));
+  ib := (b - usize(1));
+  if(!(_ev_is_ident(st, ia, "throw") && _ev_is_op(st, (ia + usize(1)), ":")), {
+    return(Option(_EvCatch).None);
+  });
+  (la : usize) = (ia + usize(2));
+  (lb : usize) = ib;
+  if(_ev_is_group(st, la, lb, TokenKind.LParen), {
+    la = (la + usize(1));
+    lb = (lb - usize(1));
+  });
+  k := _ev_top_arrow(st, la, lb);
+  if((k == _EV_NONE) || ((k - la) != usize(1)) || (st.toks(la).kind != TokenKind.Identifier), {
+    return(Option(_EvCatch).None);
+  });
+  body := _EvR(a : (k + usize(1)), b : lb);
+  if(!_ev_all_unwind(st, &body), {
+    return(Option(_EvCatch).None);
+  });
+  Option(_EvCatch).Some(_EvCatch(name : st.toks(a).text.clone(), param : st.toks(la).text.clone(), body : body, depth : depth, stmt : _EvR(a : a, b : b), uses : usize(0), converted : usize(0)))
+});
+/// A handler body that leaves only through `unwind(...)`: `unwind(v)`, or a
+/// block whose last statement is one.
+_ev_all_unwind :: (fn(st : &_EvState, r : &_EvR) -> bool)({
+  if(_ev_is_group(st, r.a, r.b, TokenKind.LCurlyBracket), {
+    stmts := _ev_split(st, (r.a + usize(1)), (r.b - usize(1)), TokenKind.Semicolon);
+    if(stmts.len() == usize(0), {
+      return(false);
+    });
+    last := stmts((stmts.len() - usize(1))).clone();
+    return(_ev_all_unwind(st, &last));
+  });
+  hi := _ev_tail_call_head(st, r.a, r.b);
+  (hi == r.a) && _ev_is_ident(st, hi, "unwind")
+});
+/// A catch handler's body as a `match` arm's: each `unwind(` becomes
+/// `return(`, wrapped in `.Ok(...)` when the frame returns a `Result`.
+_ev_catch_arm :: (fn(st : &_EvState, c : &_EvCatch, ok : bool) -> String)({
+  out := String.new();
+  (cur : usize) = st.toks(c.body.a).start;
+  (i : usize) = c.body.a;
+  while(i < c.body.b, i = (i + usize(1)), {
+    if(_ev_is_ident(st, i, "unwind") && (_ev_call_group(st, i) != _EV_NONE), {
+      g := (i + usize(1));
+      out.push_string(&st.src.substring(cur, st.toks(i).start));
+      if(ok, {
+        out.push_str("return(.Ok(");
+        out.push_string(&st.src.substring(st.toks((g + usize(1))).start, st.toks(st.toks(g).close).start));
+        out.push_str("))");
+      }, {
+        out.push_str("return(");
+        out.push_string(&st.src.substring(st.toks((g + usize(1))).start, st.toks(st.toks(g).close).start));
+        out.push_str(")");
+      });
+      cur = st.toks(st.toks(g).close).end;
+      i = st.toks(g).close;
+    });
+  });
+  out.push_string(&st.src.substring(cur, st.toks((c.body.b - usize(1))).end));
+  out
+});
+/// The visible catch handler named `name`, or `_EV_NONE`.
+_ev_find_catch :: (fn(st : &_EvState, name : &String) -> usize)({
+  (i : usize) = st.catches.len();
+  while(i > usize(0), {
+    i = (i - usize(1));
+    if(st.catches(i).name == name.*, {
+      return(i);
+    });
+  });
+  _EV_NONE
+});
+/// Walk the expression or statement `[a, b)`.
+_ev_walk :: (fn(st : &mut _EvState, a : usize, b : usize, ctx : &_EvCtx, tail : bool) -> unit)({
+  if(a >= b, {
+    return(());
+  });
+  // A parenthesized expression is transparent.
+  if(_ev_is_group(st, a, b, TokenKind.LParen) && ((a == usize(0)) || (_ev_call_group(st, (a - usize(1))) != a)), {
+    // A function type `(fn …)` holds no calls of interest.
+    if(_ev_is_ident(st, (a + usize(1)), "fn") || _ev_is_ident(st, (a + usize(1)), "Fn"), {
+      return(());
+    });
+    _ev_walk(st, (a + usize(1)), (b - usize(1)), ctx, tail);
+    return(());
+  });
+  if(_ev_is_ident(st, a, "fn") || _ev_is_ident(st, a, "Fn"), {
+    return(());
+  });
+  // A closure: its body is a frame of its own.
+  k := _ev_top_arrow(st, a, b);
+  if(k != _EV_NONE, {
+    _ev_walk_seq(st, a, k, ctx);
+    if(k == ctx.async_arrow, {
+      c2 := ctx.clone();
+      c2.own = true;
+      c2.async_arrow = _EV_NONE;
+      c2.depth = (ctx.depth + usize(1));
+      _ev_walk(st, (k + usize(1)), b, &c2, true);
+    }, {
+      c2 := ctx.clone();
+      c2.own = false;
+      c2.async_arrow = _EV_NONE;
+      c2.depth = (ctx.depth + usize(1));
+      _ev_walk(st, (k + usize(1)), b, &c2, false);
+    });
+    return(());
+  });
+  // A binding, an assignment or a labelled value: the value side.
+  (bi : usize) = _ev_top_op(st, a, b, ":=");
+  if(bi == _EV_NONE, {
+    bi = _ev_top_op(st, a, b, "=");
+  });
+  if(bi == _EV_NONE, {
+    bi = _ev_top_op(st, a, b, "::");
+  });
+  if(bi == _EV_NONE, {
+    bi = _ev_top_op(st, a, b, ":");
+  });
+  if(bi != _EV_NONE, {
+    _ev_walk_seq(st, a, bi, ctx);
+    _ev_walk(st, (bi + usize(1)), b, ctx, false);
+    return(());
+  });
+  if(tail && ctx.own && ctx.fallible, {
+    // A block, or a branching call, passes the tail on.
+    if(_ev_is_group(st, a, b, TokenKind.LCurlyBracket) && !_ev_is_capture_list(st, a), {
+      _ev_block(st, a, ctx, true);
+      return(());
+    });
+    hi := _ev_tail_call_head(st, a, b);
+    if((hi == a) && (_ev_is_ident(st, hi, "cond") || _ev_is_ident(st, hi, "match") || (_ev_is_ident(st, hi, "if") && (_ev_split(st, (hi + usize(2)), (b - usize(1)), TokenKind.Comma).len() == usize(3)))), {
+      _ev_walk_seq_tail(st, a, b, ctx);
+      return(());
+    });
+    if(!_ev_diverges(st, a, b, ctx), {
+      _ev_wrap(st, a, b, String.from(".Ok("), String.from(")"), i64(8));
+    });
+  });
+  _ev_walk_seq(st, a, b, ctx);
+});
+/// `{ a, b }` before a closure's parameters, or a binder: not a block.
+_ev_is_capture_list :: (fn(st : &_EvState, a : usize) -> bool)(
+  _ev_split(st, (a + usize(1)), st.toks(a).close, TokenKind.Comma).len() > usize(1)
+);
+/// Walk a sequence of chains and operators in `[a, b)` (no tail).
+_ev_walk_seq :: (fn(st : &mut _EvState, a : usize, b : usize, ctx : &_EvCtx) -> unit)({
+  (i : usize) = a;
+  while(i < b, {
+    k := st.toks(i).kind;
+    cond(
+      k == TokenKind.Identifier => {
+        g := _ev_call_group(st, i);
+        if(g != _EV_NONE, {
+          // The bare-use pass has already seen the chain's receiver.
+          _ev_call(st, _ev_chain_start(st, a, i), i, ctx, false);
+          i = (st.toks(g).close + usize(1));
+        }, {
+          i = _ev_ident(st, a, i, b, ctx);
+        });
+      },
+      k == TokenKind.LParen => {
+        _ev_walk(st, (i + usize(1)), st.toks(i).close, ctx, false);
+        i = (st.toks(i).close + usize(1));
+      },
+      k == TokenKind.LBracket => {
+        _ev_walk_list(st, (i + usize(1)), st.toks(i).close, ctx);
+        i = (st.toks(i).close + usize(1));
+      },
+      k == TokenKind.LCurlyBracket => {
+        if(((i > a) && (st.toks((i - usize(1))).kind == TokenKind.Dot)) || _ev_is_capture_list(st, i), {
+          _ev_walk_list(st, (i + usize(1)), st.toks(i).close, ctx);
+        }, {
+          _ev_block(st, i, ctx, false);
+        });
+        i = (st.toks(i).close + usize(1));
+      },
+      true => {
+        i = (i + usize(1));
+      }
+    );
+  });
+});
+/// A branching call in tail position (`cond`, `match`, `if` with an else):
+/// each arm's value is a tail.
+_ev_walk_seq_tail :: (fn(st : &mut _EvState, a : usize, b : usize, ctx : &_EvCtx) -> unit)({
+  hi := a;
+  g := (a + usize(1));
+  args := _ev_split(st, (g + usize(1)), st.toks(g).close, TokenKind.Comma);
+  (ai : usize) = usize(0);
+  while(ai < args.len(), ai = (ai + usize(1)), {
+    r := args(ai).clone();
+    cond(
+      _ev_is_ident(st, hi, "if") => _ev_walk(st, r.a, r.b, ctx, ai > usize(0)),
+      _ev_is_ident(st, hi, "match") && (ai == usize(0)) => _ev_walk(st, r.a, r.b, ctx, false),
+      true => {
+        arm := _ev_top_op(st, r.a, r.b, "=>");
+        if(arm == _EV_NONE, {
+          _ev_walk(st, r.a, r.b, ctx, false);
+        }, {
+          _ev_walk_seq(st, r.a, arm, ctx);
+          _ev_walk(st, (arm + usize(1)), r.b, ctx, true);
+        });
+      }
+    );
+  });
+});
+/// Comma-separated entries, none of them a tail.
+_ev_walk_list :: (fn(st : &mut _EvState, a : usize, b : usize, ctx : &_EvCtx) -> unit)({
+  parts := _ev_split(st, a, b, TokenKind.Comma);
+  (pi : usize) = usize(0);
+  while(pi < parts.len(), pi = (pi + usize(1)), {
+    _ev_walk(st, parts(pi).a, parts(pi).b, ctx, false);
+  });
+});
+/// A block `{ … }` opening at `lc`.
+_ev_block :: (fn(st : &mut _EvState, lc : usize, ctx : &_EvCtx, tail : bool) -> unit)({
+  ia := (lc + usize(1));
+  ib := st.toks(lc).close;
+  stmts := _ev_split(st, ia, ib, TokenKind.Semicolon);
+  ends_semi := (ib > ia) && (st.toks((ib - usize(1))).kind == TokenKind.Semicolon);
+  mark := st.catches.len();
+  (si : usize) = usize(0);
+  while(si < stmts.len(), si = (si + usize(1)), {
+    r := stmts(si).clone();
+    is_last := ((si + usize(1)) == stmts.len());
+    match(
+      _ev_catch_binding(st, r.a, r.b, ctx.depth),
+      .Some(c) => {
+        // Through the `;` that ends it.
+        c2 := c.clone();
+        if((r.b < ib) && (st.toks(r.b).kind == TokenKind.Semicolon), {
+          c2.stmt = _EvR(a : r.a, b : (r.b + usize(1)));
+        });
+        st.catches.push(c2);
+      },
+      .None => _ev_walk(st, r.a, r.b, ctx, tail && is_last && !ends_semi)
+    );
+  });
+  if(tail && ctx.own && ctx.fallible && (ends_semi || (stmts.len() == usize(0))), {
+    last_div := (stmts.len() > usize(0)) && _ev_diverges(st, stmts((stmts.len() - usize(1))).a, stmts((stmts.len() - usize(1))).b, ctx);
+    cond(
+      last_div => (),
+      ctx.ret_unit => _ev_edit(st, st.toks(ib).start, st.toks(ib).start, String.from(" .Ok(()) "), i64(0)),
+      true => _ev_report(st, ib, String.from("a tail block ends in a statement that is not known to diverge; add its .Ok by hand"))
+    );
+  });
+  // The catch handlers bound here: delete each one every use of which was
+  // rewritten.
+  while(st.catches.len() > mark, {
+    match(
+      st.catches.pop(),
+      .Some(c) => if((c.uses > usize(0)) && (c.uses == c.converted), {
+        _ev_edit(st, st.toks(c.stmt.a).start, st.toks((c.stmt.b - usize(1))).end, String.new(), i64(0));
+      }),
+      .None => ()
+    );
+  });
+});
+/// A use of a name outside a converted call's handler slot. Returns the
+/// index to continue at.
+_ev_ident :: (fn(st : &mut _EvState, lo : usize, i : usize, b : usize, ctx : &_EvCtx) -> usize)({
+  name := st.toks(i).text.clone();
+  after_dot := (i > lo) && (st.toks((i - usize(1))).kind == TokenKind.Dot);
+  is_label := _ev_is_op(st, (i + usize(1)), ":");
+  if(after_dot || is_label, {
+    return(i + usize(1));
+  });
+  ci := _ev_find_catch(st, &name);
+  if(ci != _EV_NONE, {
+    st.catches(ci).uses = (st.catches(ci).uses + usize(1));
+    return(i + usize(1));
+  });
+  if(!ctx.conv, {
+    return(i + usize(1));
+  });
+  // The async body's parameter: `e.io` is `e`, `e.exn` the handler.
+  if((ctx.bundle.len() > usize(0)) && (name == ctx.bundle), {
+    if(_ev_is_kind(st, (i + usize(1)), TokenKind.Dot) && _ev_is_ident(st, (i + usize(2)), "io"), {
+      _ev_replace(st, i, (i + usize(3)), name.clone());
+      return(i + usize(3));
+    });
+    if(_ev_is_kind(st, (i + usize(1)), TokenKind.Dot) && _ev_is_ident(st, (i + usize(2)), "exn"), {
+      if(_ev_is_kind(st, (i + usize(3)), TokenKind.Dot) && _ev_is_ident(st, (i + usize(4)), "throw") && (_ev_call_group(st, (i + usize(4))) != _EV_NONE), {
+        return(_ev_throw(st, i, (i + usize(5)), ctx));
+      });
+      _ev_use_adapter(st, ctx);
+      _ev_replace(st, i, (i + usize(3)), ctx.adapter.clone());
+      return(i + usize(3));
+    });
+    _ev_use_adapter(st, ctx);
+    _ev_replace(st, i, (i + usize(1)), `IoExn(io : ${name}, exn : ${ctx.adapter})`);
+    return(i + usize(1));
+  });
+  if((ctx.h_name.len() > usize(0)) && (name == ctx.h_name), {
+    if(_ev_is_kind(st, (i + usize(1)), TokenKind.Dot) && _ev_is_ident(st, (i + usize(2)), "throw") && (_ev_call_group(st, (i + usize(2))) != _EV_NONE), {
+      return(_ev_throw(st, i, (i + usize(3)), ctx));
+    });
+    _ev_use_adapter(st, ctx);
+    return(i + usize(1));
+  });
+  i + usize(1)
+});
+/// `<handler>.throw(x)` with its `(` at `g`: `return(.Err(x))` in the own
+/// frame, else a throw through the adapter.
+_ev_throw :: (fn(st : &mut _EvState, i : usize, g : usize, ctx : &_EvCtx) -> usize)({
+  close := st.toks(g).close;
+  st.used(ctx.def_ix) = true;
+  if(ctx.own, {
+    _ev_edit(st, st.toks(i).start, st.toks(g).end, String.from("return(.Err("), i64(0));
+    _ev_edit(st, st.toks(close).start, st.toks(close).start, String.from(")"), _ev_close_rank(st.toks(g).end, i64(4)));
+  }, {
+    _ev_use_adapter(st, ctx);
+    if(ctx.bundle.len() > usize(0), {
+      _ev_replace(st, i, (i + usize(3)), ctx.adapter.clone());
+    });
+  });
+  _ev_walk_list(st, (g + usize(1)), close, ctx);
+  close + usize(1)
+});
+_ev_use_adapter :: (fn(st : &mut _EvState, ctx : &_EvCtx) -> unit)({
+  st.used(ctx.def_ix) = true;
+  st.adapter(ctx.def_ix) = true;
+});
+/// How a handler expression relates to the walk.
+_EvH :: enum(
+  /// The converted definition's own handler, in its own frame: `try`.
+  Own,
+  /// A catch handler bound in this frame: `match` with the handler's body.
+  Catch(ix : usize),
+  /// Anything else: `match` that throws through `text`.
+  Through(text : String)
+);
+_ev_classify_handler :: (fn(st : &mut _EvState, r : &_EvR, ctx : &_EvCtx) -> _EvH)({
+  text := _ev_text(st, r.a, r.b);
+  is_own_name := ctx.conv && (((ctx.h_name.len() > usize(0)) && (text == ctx.h_name)) || ((ctx.bundle.len() > usize(0)) && (text == `${ctx.bundle}.exn`)));
+  if(is_own_name, {
+    st.used(ctx.def_ix) = true;
+    if(ctx.own, {
+      return(_EvH.Own);
+    });
+    _ev_use_adapter(st, ctx);
+    return(_EvH.Through(ctx.adapter.clone()));
+  });
+  if(((r.b - r.a) == usize(1)) && (st.toks(r.a).kind == TokenKind.Identifier), {
+    ci := _ev_find_catch(st, &text);
+    if(ci != _EV_NONE, {
+      st.catches(ci).uses = (st.catches(ci).uses + usize(1));
+      if(st.catches(ci).depth == ctx.depth, {
+        st.catches(ci).converted = (st.catches(ci).converted + usize(1));
+        return(_EvH.Catch(ci));
+      });
+    });
+  });
+  _EvH.Through(text)
+});
+/// Wrap the call `[cs, ce)` of a fallible converted callee for handler `h`.
+_ev_wrap_for :: (fn(st : &mut _EvState, cs : usize, ce : usize, h : &_EvH, ctx : &_EvCtx) -> unit)({
+  match(
+    h,
+    .Own => _ev_wrap(st, cs, ce, String.from("try("), String.from(")"), i64(4)),
+    .Catch(ci) => {
+      c := st.catches(ci.*).clone();
+      arm := _ev_catch_arm(st, &c, ctx.own && ctx.fallible);
+      _ev_wrap(st, cs, ce, String.from("match("), `, .Ok(v) => v, .Err(${c.param}) => ${arm})`, i64(4));
+    },
+    .Through(t) => {
+      tt := t.clone();
+      e := if(tt.contains("err"), String.from("err2"), String.from("err"));
+      _ev_wrap(st, cs, ce, String.from("match("), `, .Ok(v) => v, .Err(${e}) => ${tt}.throw(${e}))`, i64(4));
+    }
+  );
+});
+/// A call whose head identifier is at `hi` (its chain starts at `cs`).
+_ev_call :: (fn(st : &mut _EvState, cs : usize, hi : usize, ctx : &_EvCtx, tail : bool) -> unit)({
+  g := (hi + usize(1));
+  ce := (st.toks(g).close + usize(1));
+  args := _ev_split(st, (g + usize(1)), st.toks(g).close, TokenKind.Comma);
+  head := st.toks(hi).text.clone();
+  is_method := (hi > cs);
+  // Same-frame forms whose closure argument is not a frame of its own.
+  if((head == "for") && !is_method && (args.len() > usize(0)), {
+    (ai : usize) = usize(0);
+    while((ai + usize(1)) < args.len(), ai = (ai + usize(1)), {
+      _ev_walk(st, args(ai).a, args(ai).b, ctx, false);
+    });
+    last := args((args.len() - usize(1))).clone();
+    k := _ev_top_arrow(st, last.a, last.b);
+    if(k == _EV_NONE, {
+      _ev_walk(st, last.a, last.b, ctx, false);
+    }, {
+      _ev_walk(st, (k + usize(1)), last.b, ctx, false);
+    });
+    return(());
+  });
+  if(((head == "cond") || (head == "match")) && !is_method, {
+    (ai : usize) = usize(0);
+    while(ai < args.len(), ai = (ai + usize(1)), {
+      r := args(ai).clone();
+      arm := if((head == "match") && (ai == usize(0)), _EV_NONE, _ev_top_op(st, r.a, r.b, "=>"));
+      if(arm == _EV_NONE, {
+        _ev_walk(st, r.a, r.b, ctx, false);
+      }, {
+        _ev_walk_seq(st, r.a, arm, ctx);
+        _ev_walk(st, (arm + usize(1)), r.b, ctx, false);
+      });
+    });
+    return(());
+  });
+  if((head == "return") && !is_method && ctx.own && ctx.fallible, {
+    if(args.len() == usize(0), {
+      _ev_edit(st, st.toks((g + usize(1))).start, st.toks((g + usize(1))).start, String.from(".Ok(())"), i64(0));
+    }, {
+      _ev_wrap(st, args(usize(0)).a, args(usize(0)).b, String.from(".Ok("), String.from(")"), i64(8));
+      _ev_walk(st, args(usize(0)).a, args(usize(0)).b, ctx, false);
+    });
+    return(());
+  });
+  if(((head == "await") || (head == "spawn")) && is_method && (args.len() == usize(2)), {
+    fh := _ev_tail_call_head(st, args(usize(0)).a, args(usize(0)).b);
+    dix := if(fh == _EV_NONE, _EV_NONE, _ev_resolved_def(st, fh));
+    if((dix != _EV_NONE) && st.defs(dix).is_async, {
+      _ev_await(st, cs, hi, ce, &args, dix, ctx);
+      return(());
+    });
+  });
+  dix := _ev_resolved_def(st, hi);
+  if(dix == _EV_NONE, {
+    _ev_walk_list(st, (g + usize(1)), st.toks(g).close, ctx);
+    return(());
+  });
+  // A delegation's tail call was taken by `_ev_convert_def`.
+  ck := _ev_callee_key(st, hi);
+  already := st.seen.contains(&ck);
+  st.seen.insert(ck);
+  d := st.defs(dix).clone();
+  if(d.is_async, {
+    // A converted future that is not awaited where it is made: only the
+    // delegation of a converted async definition is rewritten by its
+    // signature alone.
+    if(!already, {
+      _ev_report(st, hi, `the future of ${d.name} (converted) is not awaited where it is made; adapt this use by hand`);
+    });
+    _ev_walk_list(st, (g + usize(1)), st.toks(g).close, ctx);
+    return(());
+  });
+  // A sync converted callee: its handler argument goes.
+  shift := if(d.has_self && is_method && (args.len() == (d.param_count - usize(1))), usize(1), usize(0));
+  if(((args.len() + shift) != d.param_count) || (d.handler_index < shift), {
+    _ev_report(st, hi, `${d.name} (converted) is called with ${args.len().to_string()} argument(s); adapt this call by hand`);
+    _ev_walk_list(st, (g + usize(1)), st.toks(g).close, ctx);
+    return(());
+  });
+  hk := (d.handler_index - shift);
+  hr := args(hk).clone();
+  h := _ev_classify_handler(st, &hr, ctx);
+  _ev_delete_arg(st, &args, hk);
+  (ai : usize) = usize(0);
+  while(ai < args.len(), ai = (ai + usize(1)), {
+    if(ai != hk, {
+      _ev_walk(st, args(ai).a, args(ai).b, ctx, false);
+    });
+  });
+  if(d.fallible, {
+    _ev_wrap_for(st, cs, ce, &h, ctx);
+  });
+});
+/// `X.await(F, B)` / `X.spawn(F, B)` where `F` is a call of the converted
+/// async definition `dix`: `B` becomes its `Io`, and a fallible future's
+/// result is unwrapped for the handler `B` carried.
+_ev_await :: (fn(st : &mut _EvState, cs : usize, hi : usize, ce : usize, args : &ArrayList(_EvR), dix : usize, ctx : &_EvCtx) -> unit)({
+  d := st.defs(dix).clone();
+  fr := args(usize(0)).clone();
+  br := args(usize(1)).clone();
+  fh := _ev_tail_call_head(st, fr.a, fr.b);
+  st.seen.insert(_ev_callee_key(st, fh));
+  _ev_walk_list(st, (fh + usize(2)), st.toks((fh + usize(1))).close, ctx);
+  is_spawn := (st.toks(hi).text == "spawn");
+  if(is_spawn && d.fallible, {
+    _ev_report(st, hi, `a spawned ${d.name} (converted) now yields a Result through its JoinHandle; adapt this use by hand`);
+    _ev_walk(st, br.a, br.b, ctx, false);
+    return(());
+  });
+  btext := _ev_text(st, br.a, br.b);
+  (h : _EvH) = _EvH.Through(String.new());
+  cond(
+    ctx.conv && (ctx.bundle.len() > usize(0)) && (btext == ctx.bundle) => {
+      // The async body's own bundle: its `Io` is itself.
+      h = if(ctx.own, {
+        if(d.fallible, {
+          st.used(ctx.def_ix) = true;
+        });
+        _EvH.Own
+      }, {
+        if(d.fallible, {
+          _ev_use_adapter(st, ctx);
+        });
+        _EvH.Through(ctx.adapter.clone())
+      });
+    },
+    _ev_is_ident(st, br.a, "IoExn") && _ev_is_group(st, (br.a + usize(1)), br.b, TokenKind.LParen) => {
+      parts := _ev_split(st, (br.a + usize(2)), (br.b - usize(1)), TokenKind.Comma);
+      (io_r : _EvR) = _EvR(a : _EV_NONE, b : _EV_NONE);
+      (ex_r : _EvR) = _EvR(a : _EV_NONE, b : _EV_NONE);
+      (pi : usize) = usize(0);
+      while(pi < parts.len(), pi = (pi + usize(1)), {
+        p := parts(pi).clone();
+        if(_ev_is_op(st, (p.a + usize(1)), ":"), {
+          if(_ev_is_ident(st, p.a, "io"), {
+            io_r = _EvR(a : (p.a + usize(2)), b : p.b);
+          });
+          if(_ev_is_ident(st, p.a, "exn"), {
+            ex_r = _EvR(a : (p.a + usize(2)), b : p.b);
+          });
+        });
+      });
+      if((io_r.a == _EV_NONE) || (ex_r.a == _EV_NONE), {
+        _ev_report(st, br.a, String.from("an IoExn bundle without `io :` and `exn :` labels; adapt this await by hand"));
+        return(());
+      });
+      h = if(d.fallible, _ev_classify_handler(st, &ex_r, ctx), _EvH.Through(String.new()));
+      // Keep only the `io` value.
+      _ev_edit(st, st.toks(br.a).start, st.toks(io_r.a).start, String.new(), i64(0));
+      _ev_edit(st, st.toks((io_r.b - usize(1))).end, st.toks((br.b - usize(1))).end, String.new(), i64(0));
+      _ev_walk(st, io_r.a, io_r.b, ctx, false);
+    },
+    true => {
+      // A bundle value: its `io` and its `exn`.
+      _ev_walk(st, br.a, br.b, ctx, false);
+      _ev_edit(st, st.toks((br.b - usize(1))).end, st.toks((br.b - usize(1))).end, String.from(".io"), i64(0));
+      h = _EvH.Through(`${btext}.exn`);
+    }
+  );
+  if(d.fallible, {
+    _ev_wrap_for(st, cs, ce, &h, ctx);
+  });
+});
+// ---------------------------------------------------------------------------
+// Files
+// ---------------------------------------------------------------------------
+/// Walk one file: every top-level statement; a converted definition gets its
+/// signature rewritten and its body walked in its own frame.
+_ev_walk_file :: (fn(st : &mut _EvState) -> unit)({
+  n := st.toks.len();
+  stmts := _ev_split(st, usize(0), n, TokenKind.Semicolon);
+  (any_result : bool) = false;
+  plain := _ev_ctx_plain();
+  (si : usize) = usize(0);
+  while(si < stmts.len(), si = (si + usize(1)), {
+    r := stmts(si).clone();
+    sites := _ev_sites(st, r.a, r.b);
+    if(sites.len() == usize(0), {
+      _ev_walk(st, r.a, r.b, &plain, false);
+    }, {
+      (ti : usize) = usize(0);
+      while(ti < sites.len(), ti = (ti + usize(1)), {
+        s := sites(ti).clone();
+        match(
+          _ev_fn_shape(st, s.value, s.end),
+          .Some(sh) => {
+            key := `${st.path}#${_ev_body_start(st, sh.body).to_string()}`;
+            match(
+              st.def_by_key.get_cloned(&key),
+              .Some(dix) => {
+                if(_ev_convert_def(st, dix, &sh), {
+                  any_result = true;
+                });
+              },
+              .None => _ev_walk(st, sh.body, (st.toks(sh.body).close + usize(1)), &plain, false)
+            );
+          },
+          .None => _ev_walk(st, s.value, s.end, &plain, false)
+        );
+      });
+      // `impl(...)`'s other arguments (trait members) are walked plainly.
+      if(_ev_is_ident(st, r.a, "impl"), {
+        args := _ev_split(st, (r.a + usize(2)), (r.b - usize(1)), TokenKind.Comma);
+        (ai : usize) = usize(1);
+        while(ai < args.len(), ai = (ai + usize(1)), {
+          ar := args(ai).clone();
+          if(!(_ev_is_kind(st, ar.a, TokenKind.Identifier) && _ev_is_op(st, (ar.a + usize(1)), ":")), {
+            _ev_walk(st, ar.a, ar.b, &plain, false);
+          });
+        });
+      });
+    });
+  });
+  if(any_result, {
+    _ev_import_any_error(st);
+  });
+  // A resolved call the token walk never reached (one inside a template
+  // string's interpolation, say) would be left passing a handler.
+  if(st.emit, {
+    keys := st.calls.keys().cloned().collect(ArrayList(usize));
+    (ki : usize) = usize(0);
+    while(ki < keys.len(), ki = (ki + usize(1)), {
+      k := keys(ki);
+      dk := match(st.calls.get_cloned(&k), .Some(v) => v, .None => String.new());
+      if(st.def_by_key.contains_key(&dk) && !st.seen.contains(&k), {
+        row := _ev_row_of(&st.src, k);
+        st.reports.push(`fix: errors-as-values: ${st.path}:${row.to_string()}: a call of a converted function the rewrite does not reach (inside a template string?); adapt it by hand`);
+      });
+    });
+  });
+});
+/// Rewrite the converted definition `dix` (shape `sh`); returns whether its
+/// result became a `Result`.
+_ev_convert_def :: (fn(st : &mut _EvState, dix : usize, sh : &_EvShape) -> bool)({
+  d := st.defs(dix).clone();
+  st.adapter(dix) = false;
+  ret_unit := ((sh.ret.b - sh.ret.a) == usize(1)) && _ev_is_ident(st, sh.ret.a, "unit");
+  bo := sh.body;
+  bc := st.toks(bo).close;
+  if(!d.is_async, {
+    // The parameter goes.
+    params := _ev_split(st, (sh.params + usize(1)), st.toks(sh.params).close, TokenKind.Comma);
+    (pk : usize) = _EV_NONE;
+    (h_name : String) = String.new();
+    (pi : usize) = usize(0);
+    while(pi < params.len(), pi = (pi + usize(1)), {
+      hx := _ev_param_handler(st, &params(pi));
+      if(hx != _EV_NONE, {
+        pk = pi;
+        h_name = st.toks(hx).text.clone();
+      });
+    });
+    if(pk == _EV_NONE, {
+      return(false);
+    });
+    _ev_delete_arg(st, &params, pk);
+    ctx := _EvCtx(
+      conv : true,
+      own : true,
+      def_ix : dix,
+      fallible : d.fallible,
+      h_name : h_name.clone(),
+      bundle : String.new(),
+      adapter : h_name.clone(),
+      ret_unit : ret_unit,
+      depth : usize(0),
+      async_arrow : _EV_NONE
+    );
+    _ev_walk(st, (bo + usize(1)), bc, &ctx, true);
+    if(d.fallible, {
+      _ev_wrap(st, sh.ret.a, sh.ret.b, String.from("Result("), String.from(", AnyError)"), i64(4));
+    });
+    if(st.adapter(dix), {
+      _ev_adapter(st, (bo + usize(1)), bc, &h_name);
+    });
+    return(d.fallible);
+  });
+  fut := match(_ev_ioexn_future(st, &sh.ret), .Some(f) => f, .None => {
+    return(false);
+  });
+  if(d.fallible, {
+    _ev_wrap(st, fut.t.a, fut.t.b, String.from("Result("), String.from(", AnyError)"), i64(4));
+  });
+  _ev_replace(st, fut.row, (fut.row + usize(1)), String.from("Io"));
+  tail := match(_ev_body_tail(st, bo), .Some(t) => t, .None => _EvR(a : bo, b : bo));
+  match(
+    _ev_async_of(st, &tail),
+    .Some(asy) => {
+      if(asy.ann != _EV_NONE, {
+        _ev_replace(st, asy.ann, (asy.ann + usize(1)), String.from("Io"));
+      });
+      bundle := st.toks(asy.param).text.clone();
+      adapter := `${bundle}_exn`;
+      ctx := _EvCtx(
+        conv : true,
+        own : false,
+        def_ix : dix,
+        fallible : d.fallible,
+        h_name : String.new(),
+        bundle : bundle,
+        adapter : adapter.clone(),
+        ret_unit : ((fut.t.b - fut.t.a) == usize(1)) && _ev_is_ident(st, fut.t.a, "unit"),
+        depth : usize(0),
+        async_arrow : asy.arrow
+      );
+      _ev_walk(st, (bo + usize(1)), bc, &ctx, true);
+      if(st.adapter(dix), {
+        _ev_adapter(st, asy.body.a, asy.body.b, &adapter);
+      });
+    },
+    .None => {
+      // A delegation: the tail call's own conversion carries it.
+      hi := _ev_tail_call_head(st, tail.a, tail.b);
+      ddix := if(hi == _EV_NONE, _EV_NONE, _ev_resolved_def(st, hi));
+      if(ddix != _EV_NONE, {
+        st.seen.insert(_ev_callee_key(st, hi));
+      });
+      if((ddix == _EV_NONE) || !st.defs(ddix).is_async, {
+        _ev_report(st, tail.a, `${d.name} delegates to a future that is not converted; adapt it by hand`);
+      }, {
+        if(st.defs(ddix).fallible, {
+          st.used(dix) = true;
+        });
+      });
+      ctx := _ev_ctx_plain();
+      _ev_walk(st, (bo + usize(1)), bc, &ctx, false);
+    }
+  );
+  d.fallible
+});
+/// Put the adapter first in the body `[a, b)`.
+_ev_adapter :: (fn(st : &mut _EvState, a : usize, b : usize, name : &String) -> unit)({
+  line := `${name.*} := Exception(throw : (err -> unwind(.Err(err))));`;
+  if(_ev_is_group(st, a, b, TokenKind.LCurlyBracket), {
+    p := st.toks(a).end;
+    _ev_edit(st, p, p, ` ${line}`, _ev_open_rank(usize(0), i64(0)));
+  }, {
+    _ev_wrap(st, a, b, `{ ${line} `, String.from(" }"), i64(12));
+  });
+});
+/// `AnyError` joins the import that brings `Exception` or `IoExn`.
+_ev_import_any_error :: (fn(st : &mut _EvState) -> unit)({
+  stmts := _ev_split(st, usize(0), st.toks.len(), TokenKind.Semicolon);
+  (si : usize) = usize(0);
+  while(si < stmts.len(), si = (si + usize(1)), {
+    r := stmts(si).clone();
+    if(_ev_is_kind(st, r.a, TokenKind.LCurlyBracket) && _ev_is_op(st, (st.toks(r.a).close + usize(1)), "::"), {
+      c := st.toks(r.a).close;
+      (has_any : bool) = false;
+      (has_exn : bool) = false;
+      (i : usize) = (r.a + usize(1));
+      while(i < c, i = (i + usize(1)), {
+        if(_ev_is_ident(st, i, "AnyError"), {
+          has_any = true;
+        });
+        if(_ev_is_ident(st, i, "Exception") || _ev_is_ident(st, i, "IoExn"), {
+          has_exn = true;
+        });
+      });
+      if(has_any, {
+        return(());
+      });
+      if(has_exn, {
+        p := st.toks(r.a).end;
+        _ev_edit(st, p, p, String.from(" AnyError,"), i64(0));
+        return(());
+      });
+    });
+  });
+  _ev_report(st, usize(0), String.from("no import brings Exception or IoExn here; import AnyError by hand"));
+});
+// ---------------------------------------------------------------------------
+// Resolution
+// ---------------------------------------------------------------------------
+/// `path` as the migration names a file: absolute, no `file://`.
+_ev_canon :: (fn(path : &String, std_path : &String) -> String)(
+  if(path.starts_with("file://"), path.replace(String.from("file://"), String.new()), mm_resolve_entry_abs(path.clone(), std_path.clone()).replace(String.from("file://"), String.new()))
+);
+/// The smallest source offset in `e` (its first token; a synthesized token
+/// at offset 0 does not count).
+_ev_ast_start :: (fn(e : &AstExpr) -> usize)({
+  (best : usize) = _EV_NONE;
+  t := ast_expr_token(e);
+  if(usize(t.*.byte_offset) > usize(0), {
+    best = usize(t.*.byte_offset);
+  });
+  match(
+    e,
+    Rc(.FnCall(_, f, Rc(args), _, _)) => {
+      fs := _ev_ast_start(&f.*);
+      if(fs < best, {
+        best = fs;
+      });
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        s := _ev_ast_start(&args(i));
+        if(s < best, {
+          best = s;
+        });
+      });
+    },
+    _ => ()
+  );
+  best
+});
+/// Record each call's resolved callee in `e`: callee key offset →
+/// `<module>#<body start>`.
+_ev_resolve_walk :: (fn(e : &AstExpr, table : &ExprInfoTable, std_path : &String, starts : &mut HashMap(usize, usize), out : &mut HashMap(usize, String)) -> unit)({
+  match(
+    e,
+    Rc(.FnCall(id, f, Rc(args), is_infix, _)) => {
+      if(!is_infix.*, {
+        key := usize(ast_expr_token(&f.*).*.byte_offset);
+        (fv : Option(EvalValue)) = lookup_method_callee_value(id.*);
+        if(fv.is_none(), {
+          fv = match(expr_info_table_get(table, ast_expr_id(&f.*)), .Some(info) => info.value(), .None => Option(EvalValue).None);
+        });
+        match(
+          fv,
+          .Some(Rc(.FuncVal(data, _))) => {
+            body := Rc.clone(data.*.body);
+            bid := ast_expr_id(&body);
+            bs := match(starts.get_cloned(&bid), .Some(s) => s, .None => {
+              s := _ev_ast_start(&body);
+              starts.insert(bid, s);
+              s
+            });
+            mp := ast_expr_token(&body).*.module_path.*.clone();
+            out.insert(key, `${_ev_canon(&mp, std_path)}#${bs.to_string()}`);
+          },
+          _ => ()
+        );
+      });
+      _ev_resolve_walk(&f.*, table, std_path, starts, out);
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        _ev_resolve_walk(&args(i), table, std_path, starts, out);
+      });
+    },
+    _ => ()
+  );
+});
+// ---------------------------------------------------------------------------
+// The driver
+// ---------------------------------------------------------------------------
+/// One file in scope.
+_EvFile :: struct(path : String, src : String, toks : ArrayList(_EvTok), calls : HashMap(usize, String), convert : bool);
+_ev_state_for :: (fn(f : &_EvFile, st : &mut _EvState) -> unit)({
+  st.path = f.path.clone();
+  st.src = f.src.clone();
+  st.toks = f.toks.clone();
+  st.calls = f.calls.clone();
+  st.catches = ArrayList(_EvCatch).new();
+  st.seen = HashSet(usize).new();
+});
+/// `yo fix --errors-as-values`: convert the definitions in `convert_files`
+/// and adapt every call of them in `convert_files` and `caller_files`.
+/// Returns the files it rewrote (the caller formats them), or throws after
+/// printing what it could not do.
+run_fix_errors_as_values :: (
+  fn(convert_files : &ArrayList(String), caller_files : &ArrayList(String), dry_run : bool, io : Io, exn : Exception) -> ArrayList(String)
+)({
+  all := ArrayList(String).new();
+  (ci : usize) = usize(0);
+  while(ci < convert_files.len(), ci = (ci + usize(1)), {
+    all.push(convert_files(ci).clone());
+  });
+  (cj : usize) = usize(0);
+  while(cj < caller_files.len(), cj = (cj + usize(1)), {
+    all.push(caller_files(cj).clone());
+  });
+  prefer_entry_std_root(&all);
+  std_path := resolve_std_path();
+  // One session, one table: every call's callee is read from the ExprInfo
+  // the evaluation stamped on the kept trees.
+  table := expr_info_table_new();
+  mm_set_shared_expr_info_table(&table);
+  mm_keep_module_asts();
+  if(!mm_preload_prelude(std_path.clone(), false, io, exn), {
+    exn.throw(dyn(Box.new(`fix: could not load the prelude from ${std_path}`)));
+  });
+  (n_failed : usize) = usize(0);
+  (li : usize) = usize(0);
+  while(li < all.len(), li = (li + usize(1)), {
+    outcome := mm_load_file(all(li).clone(), std_path.clone(), false, io, exn);
+    if(!outcome.ok, {
+      n_failed = (n_failed + usize(1));
+      println(`fix: errors-as-values: ${all(li)} does not evaluate; run \`yo check ${all(li)}\` first`);
+      _drop := _take_load_error();
+    });
+  });
+  if(n_failed > usize(0), {
+    exn.throw(dyn(Box.new(`fix: ${n_failed.to_string()} file(s) do not evaluate; nothing was rewritten`)));
+  });
+  // Read, lex and resolve each file.
+  files := ArrayList(_EvFile).new();
+  starts := HashMap(usize, usize).new();
+  (fi : usize) = usize(0);
+  while(fi < all.len(), fi = (fi + usize(1)), {
+    abs := _ev_canon(&all(fi), &std_path);
+    src := String.from_bytes(io.await(read(Path.new(abs.clone()), io), IoExn(io : io, exn : exn)));
+    toks := match(_ev_lex(&src, &abs), .Some(t) => t, .None => exn.throw(dyn(Box.new(`fix: ${all(fi)} does not lex`))));
+    calls := HashMap(usize, String).new();
+    match(
+      mm_kept_module_ast(&abs),
+      .Some(exprs) => {
+        (ei : usize) = usize(0);
+        while(ei < exprs.len(), ei = (ei + usize(1)), {
+          _ev_resolve_walk(&exprs(ei), &table, &std_path, &mut starts, &mut calls);
+        });
+      },
+      .None => println(`fix: errors-as-values: ${all(fi)}: no evaluated tree was kept; its calls are not resolved`)
+    );
+    files.push(_EvFile(path : abs, src : src, toks : toks, calls : calls, convert : fi < convert_files.len()));
+  });
+  st := _EvState(
+    defs : ArrayList(_EvDef).new(),
+    def_by_key : HashMap(String, usize).new(),
+    used : ArrayList(bool).new(),
+    adapter : ArrayList(bool).new(),
+    path : String.new(),
+    src : String.new(),
+    toks : ArrayList(_EvTok).new(),
+    calls : HashMap(usize, String).new(),
+    seen : HashSet(usize).new(),
+    edits : ArrayList(_EvEdit).new(),
+    catches : ArrayList(_EvCatch).new(),
+    reports : ArrayList(String).new(),
+    emit : false
+  );
+  // The definitions.
+  skipped := ArrayList(String).new();
+  (di : usize) = usize(0);
+  while(di < files.len(), di = (di + usize(1)), {
+    if(files(di).convert, {
+      _ev_state_for(&files(di), &mut st);
+      stmts := _ev_split(&st, usize(0), st.toks.len(), TokenKind.Semicolon);
+      (si : usize) = usize(0);
+      while(si < stmts.len(), si = (si + usize(1)), {
+        sites := _ev_sites(&st, stmts(si).a, stmts(si).b);
+        (ti : usize) = usize(0);
+        while(ti < sites.len(), ti = (ti + usize(1)), {
+          s := sites(ti).clone();
+          match(
+            _ev_fn_shape(&st, s.value, s.end),
+            .Some(sh) => match(
+              _ev_classify(&st, s.name.clone(), &sh),
+              .Convert(d) => {
+                d2 := d.clone();
+                d2.row = _ev_row_of(&st.src, st.toks(s.label).start);
+                if(!st.def_by_key.contains_key(&d2.key), {
+                  st.def_by_key.insert(d2.key.clone(), st.defs.len());
+                  st.defs.push(d2);
+                  st.used.push(false);
+                  st.adapter.push(false);
+                });
+              },
+              .Skip(why) => skipped.push(`fix: errors-as-values: ${st.path}:${_ev_row_of(&st.src, st.toks(s.label).start).to_string()}: ${s.name} is not converted: ${why}`),
+              .Plain => ()
+            ),
+            .None => ()
+          );
+        });
+      });
+    });
+  });
+  // Fallibility: a definition takes a `Result` when its handler is used for
+  // something other than a call of an infallible converted callee; that
+  // grows with each round until it settles.
+  (round : usize) = usize(0);
+  (changed : bool) = true;
+  while(changed && (round < usize(20)), round = (round + usize(1)), {
+    changed = false;
+    (ui : usize) = usize(0);
+    while(ui < st.used.len(), ui = (ui + usize(1)), {
+      st.used(ui) = false;
+    });
+    (wi : usize) = usize(0);
+    while(wi < files.len(), wi = (wi + usize(1)), {
+      if(files(wi).convert, {
+        _ev_state_for(&files(wi), &mut st);
+        _ev_walk_file(&mut st);
+      });
+    });
+    (ui2 : usize) = usize(0);
+    while(ui2 < st.defs.len(), ui2 = (ui2 + usize(1)), {
+      if(st.used(ui2) && !st.defs(ui2).fallible, {
+        st.defs(ui2).fallible = true;
+        changed = true;
+      });
+    });
+  });
+  // The rewrite.
+  st.emit = true;
+  rewritten := ArrayList(String).new();
+  (n_dropped : usize) = usize(0);
+  (n_edits : usize) = usize(0);
+  (wf : usize) = usize(0);
+  while(wf < files.len(), wf = (wf + usize(1)), {
+    _ev_state_for(&files(wf), &mut st);
+    st.edits = ArrayList(_EvEdit).new();
+    _ev_walk_file(&mut st);
+    if(st.edits.len() > usize(0), {
+      n_edits = (n_edits + st.edits.len());
+      (dropped : usize) = usize(0);
+      out := _ev_apply(&st.src, &mut st.edits, &mut dropped);
+      if(dropped > usize(0), {
+        n_dropped = (n_dropped + dropped);
+        st.reports.push(`fix: errors-as-values: ${st.path}: ${dropped.to_string()} overlapping edit(s) dropped; review this file by hand`);
+      });
+      if(!dry_run, {
+        io.await(write_string(Path.new(st.path.clone()), out, io), IoExn(io : io, exn : exn));
+      });
+      rewritten.push(st.path.clone());
+    });
+  });
+  (n_fallible : usize) = usize(0);
+  (n_adapter : usize) = usize(0);
+  (ri : usize) = usize(0);
+  while(ri < st.defs.len(), ri = (ri + usize(1)), {
+    if(st.defs(ri).fallible, {
+      n_fallible = (n_fallible + usize(1));
+    });
+    if(st.adapter(ri), {
+      n_adapter = (n_adapter + usize(1));
+    });
+  });
+  (ki : usize) = usize(0);
+  while(ki < skipped.len(), ki = (ki + usize(1)), {
+    println(skipped(ki));
+  });
+  (pi : usize) = usize(0);
+  while(pi < st.reports.len(), pi = (pi + usize(1)), {
+    println(st.reports(pi));
+  });
+  verb := if(dry_run, String.from("would convert"), String.from("converted"));
+  println(
+    `fix: errors-as-values: ${verb} ${st.defs.len().to_string()} definition(s) (${n_fallible.to_string()} now return a Result, ${n_adapter.to_string()} with the adapter), ${skipped.len().to_string()} left as they are; ${n_edits.to_string()} edit(s) in ${rewritten.len().to_string()} file(s)`
+  );
+  if(st.reports.len() > usize(0), {
+    exn.throw(dyn(Box.new(`fix: errors-as-values: ${st.reports.len().to_string()} site(s) need a hand edit; see above`)));
+  });
+  rewritten
+});
+export(run_fix_errors_as_values);
