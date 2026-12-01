@@ -50,7 +50,7 @@
 //!   (if (S...) (S...)) (block S...) (for x SRC S...) (await E) (spawn E)
 //!   (thread E)`.
 //! - Expressions: a name; `(lit T) (& x) (&mut x) (&. x) (&mut. x) (&box. x)
-//!   (* x) (elem x) (+ A B) (call F A...) (gen CAPS PARAMS S...)
+//!   (* x) (elem x) (fst x) (snd x) (+ A B) (call F A...) (gen CAPS PARAMS S...)
 //!   (coro CAPS PARAMS S...) (gen-named F) (gen-block S...)
 //!   (closure CAPS S...) (fnlit S...) (async CAPS S...) (call-closure x)
 //!   (new-list) (rc E) (box E) (dyn E) (holder E) (pair A B) (next x)
@@ -262,6 +262,9 @@ Ck :: struct(
 ABLATE_C16 :: u64(1);
 /// G6/C6/G2's place clause: the frame's own places are not forbidden.
 ABLATE_G6 :: u64(2);
+/// The consumer's call rule at `resume`: the argument instantiates `R`'s
+/// per-resume origin, widening a place lent through an invariant `&mut`.
+ABLATE_CALL_RULE :: u64(4);
 ablated :: (fn(ck : &Ck, r : u64) -> bool)((ck.ablate & r) != u64(0));
 fail :: (fn(ck : &mut Ck, code : &(str, static), why : &(str, static)) -> unit)({
   if(ck.err.len() == usize(0), {
@@ -686,7 +689,7 @@ access :: (fn(ck : &mut Ck, p : usize, write : bool, live : u64) -> unit)({
     fail(ck, "E0901", "a use of a moved value");
     return(());
   });
-  holders := (places_of(ck, live) & ~bit(p));
+  holders := ((places_of(ck, live) | ck.iters) & ~bit(p));
   mut(h) := usize(0);
   while(h < ck.pl_ty.len(), {
     if((holders & bit(h)) != u64(0), {
@@ -828,6 +831,83 @@ unify_o :: (fn(pt : &Ty, at : &Ty, map : &mut ArrayList(u64)) -> unit)(
     _ => ()
   )
 );
+/// The origins `a` has where `r` names the per-resume origin.
+rho_of :: (fn(r : &Ty, a : &Ty) -> u64)(
+  match(
+    &r.*.*,
+    .Ref(_, p, o) => match(
+      &a.*.*,
+      .Ref(_, ap, ao) => (cond(((o.* & bit(RHO)) != u64(0)) => ao.*, true => u64(0)) | recur(&p.*, &ap.*)),
+      _ => u64(0)
+    ),
+    .Con(_, args) => match(
+      &a.*.*,
+      .Con(_, args2) => {
+        mut(acc) := u64(0);
+        mut(i) := usize(0);
+        while((i < args.len()) && (i < args2.len()), {
+          acc = (acc | recur(&args(i), &args2(i)));
+          i = (i + usize(1));
+        });
+        acc
+      },
+      _ => u64(0)
+    ),
+    _ => u64(0)
+  )
+);
+/// Adds `extra` to every reference origin inside `t` below its top level.
+widen_refs :: (fn(t : &Ty, extra : u64) -> Ty)(
+  match(
+    &t.*.*,
+    .Ref(m, p, o) => Rc.new(TyE.Ref(m.*, recur(&p.*, extra), o.* | extra)),
+    .Con(n, args) => {
+      mut(out) := ArrayList(Ty).new();
+      mut(i) := usize(0);
+      while(i < args.len(), {
+        out.push(recur(&args(i), extra));
+        i = (i + usize(1));
+      });
+      Rc.new(TyE.Con(n.clone(), out))
+    },
+    _ => Rc.clone(t)
+  )
+);
+/// Where `r` is `&mut P` with `P` naming the per-resume origin, the place
+/// the argument lends there holds `P`'s references at `inst` too.
+widen_through :: (fn(ck : &mut Ck, r : &Ty, a : &Ty, inst : u64) -> unit)(
+  match(
+    &r.*.*,
+    .Ref(m, p, _) => match(
+      &a.*.*,
+      .Ref(_, _, ao) => {
+        if(m.* && ((orig(&p.*, ORIG_ALL) & bit(RHO)) != u64(0)), {
+          mut(q) := usize(0);
+          while(q < ck.pl_ty.len(), {
+            if((ao.* & bit(q)) != u64(0), {
+              t := Rc.clone(&ck.pl_ty(q));
+              ck.pl_ty(q) = match(&t.*, .Con(_, _) => widen_refs(&t, inst), _ => t);
+            });
+            q = (q + usize(1));
+          });
+        });
+      },
+      _ => ()
+    ),
+    .Con(_, args) => match(
+      &a.*.*,
+      .Con(_, args2) => {
+        mut(i) := usize(0);
+        while((i < args.len()) && (i < args2.len()), {
+          recur(ck, &args(i), &args2(i), inst);
+          i = (i + usize(1));
+        });
+      },
+      _ => ()
+    ),
+    _ => ()
+  )
+);
 new_gen :: (fn(ck : &mut Ck, kind : usize) -> usize)({
   ck.g_kind.push(kind);
   ck.g_item.push(unknown());
@@ -941,6 +1021,16 @@ eval :: (fn(ck : &mut Ck, e : &Sx, live : u64) -> Ty)(
         }
       )
     },
+    (sx_head_is(e, "fst") || sx_head_is(e, "snd")) => {
+      p := lookup(ck, &sx_at(e, usize(1)));
+      cond(
+        (p == NONE) => unknown(),
+        true => {
+          access(ck, p, false, live);
+          con_arg(&ck.pl_ty(p), cond(sx_head_is(e, "fst") => usize(0), true => usize(1)))
+        }
+      )
+    },
     sx_head_is(e, "+") => {
       a := eval(ck, &sx_at(e, usize(1)), live | uses(ck, &sx_at(e, usize(2))));
       b := eval(ck, &sx_at(e, usize(2)), live);
@@ -1009,6 +1099,14 @@ eval :: (fn(ck : &mut Ck, e : &Sx, live : u64) -> Ty)(
               a := eval(ck, &sx_at(e, usize(2)), live | name_bit(ck, &sx_at(e, usize(1))));
               if(!same_shape(&v.resume, &a), {
                 fail(ck, "E0601", "a resume argument of another type than `R`");
+              });
+              // The ordinary call rule (COROUTINES.md §3): `R`'s per-resume
+              // origin is instantiated by the argument; through an invariant
+              // `&mut` pointee that names it, the lent place's own origins
+              // widen to that instance (O3-3 with O2's flow inference).
+              if(!ablated(ck, ABLATE_CALL_RULE), {
+                inst := rho_of(&v.resume, &a);
+                widen_through(ck, &v.resume, &a, inst);
               });
               access(ck, p, false, live);
               access_val(ck, p, true, live);
@@ -1171,6 +1269,19 @@ has_from :: (fn(ck : &Ck, to : &Ty, from : &Ty) -> bool)({
 // ============================================================================
 // Statements
 // ============================================================================
+/// A scope's end drops its places, newest first: each drop is a write
+/// against the loans still live after the scope (`after`).
+end_scope :: (fn(ck : &mut Ck, mark : usize, after : u64) -> unit)({
+  mut(i) := ck.scope.len();
+  while(i > mark, {
+    i = (i - usize(1));
+    b := ck.scope(i);
+    if((b.body == ck.body) && is_defined(ck, b.place), {
+      access(ck, b.place, true, after);
+    });
+  });
+  pop_scope(ck, mark);
+});
 pop_scope :: (fn(ck : &mut Ck, mark : usize) -> unit)({
   while(ck.scope.len() > mark, {
     match(
@@ -1292,14 +1403,14 @@ check_stmt :: (fn(ck : &mut Ck, s : &Sx, after : u64) -> unit)(
     sx_head_is(s, "block") => {
       mark := ck.scope.len();
       check_seq(ck, s, usize(1), after);
-      pop_scope(ck, mark);
+      end_scope(ck, mark, after);
     },
     sx_head_is(s, "if") => {
       mark := ck.scope.len();
       check_seq(ck, &sx_at(s, usize(1)), usize(0), after);
-      pop_scope(ck, mark);
+      end_scope(ck, mark, after);
       check_seq(ck, &sx_at(s, usize(2)), usize(0), after);
-      pop_scope(ck, mark);
+      end_scope(ck, mark, after);
     },
     sx_head_is(s, "for") => check_for(ck, s, after),
     (sx_head_is(s, "spawn") || sx_head_is(s, "thread")) => {
@@ -2190,6 +2301,16 @@ rt_eval :: (fn(rt : &mut Rt, j : usize, e : &Sx) -> Val)(
         }
       )
     },
+    (sx_head_is(e, "fst") || sx_head_is(e, "snd")) => {
+      c := rt_lookup(rt, j, &sx_at(e, usize(1)));
+      cond(
+        (c == NONE) => unit_v(),
+        true => {
+          v := Rc.clone(&rt.c_val(c));
+          match(&v.*, .Pair(a, b) => cond(sx_head_is(e, "fst") => Rc.clone(a), true => Rc.clone(b)), _ => unit_v())
+        }
+      )
+    },
     sx_head_is(e, "+") => {
       rt_eval(rt, j, &sx_at(e, usize(1)));
       rt_eval(rt, j, &sx_at(e, usize(2)));
@@ -2682,5 +2803,6 @@ export(
   check_ablated,
   check_why,
   ABLATE_C16,
-  ABLATE_G6
+  ABLATE_G6,
+  ABLATE_CALL_RULE
 );
