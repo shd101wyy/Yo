@@ -12,7 +12,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { VcSort, VcSortNode, VcOp, VcTerm, VcTermNode, VcQuantKind, VcQuery, new_vc_query, vc_eq, vc_and, vc_or, vc_not, vc_imp, vc_distinct } :: import("../../src/verifier/terms.yo");
 { mangle_vc_name, encode_sort, encode_term, encode_content, encode_script, encode_fundecl, default_encode_options } :: import("../../src/verifier/encode.yo");
-{ Z3Sexpr, parse_z3_sexprs, z3_sexpr_to_string, z3_check_sat_of, z3_unsat_core_of, z3_value_pairs_of, run_z3_script, ensure_z3 } :: import("../../src/verifier/z3.yo");
+{ Z3Sexpr, parse_z3_sexprs, z3_sexpr_to_string, z3_check_sat_of, z3_unsat_core_of, z3_value_pairs_of, run_z3_script, run_z3_scripts, ensure_z3 } :: import("../../src/verifier/z3.yo");
 { default_verify_run_config, verify_cache_key, verdict_of_response, solver_answer_of_response, VerifyVerdict, VerifyRunConfig, resolve_solver_sync, SolverResolution, verifier_harness_self_test, VerifyFnReport, VerifyProbeReport, VerifyFnObligation, verify_report_is_vacuous, verify_outcome_names, is_verify_outcome_name, verify_report_is_failure, verify_report_is_degraded, summarize_verify_reports, verify_summary_count } :: import("../../src/verifier/driver.yo");
 { display_module_path, canonical_module_path } :: import("../../src/utils.yo");
 { _pointer_width } :: import("../../src/verifier/vc.yo");
@@ -771,3 +771,48 @@ test("real z3: a --rlimit run stores its verdict under its own budget's key (YO_
   assert(_z3_exists_sync(&own), "the verdict is cached under the run's own budget");
   assert(!_z3_exists_sync(&default_slot), "and NOT under the default budget's key, where a default run would reuse it");
 });
+// S4-2 (plans/backlog/DEFAULT_ON_VERIFICATION.md §5 item 5): the pool runs the
+// scripts several at a time and answers in order, as one at a time would.
+test("real z3: the solver pool answers each script in order, as one at a time does (YO_TEST_Z3=1)", {
+  if(match(env.var(String.from("YO_TEST_Z3")), .Ok(v) => (v != "1"), .Err(_) => true), {
+    return(());
+  });
+  base := default_verify_run_config();
+  binary := match(
+    resolve_solver_sync(&base),
+    .Resolved(path) => path,
+    _ => {
+      assert(false, "no solver found: set YO_Z3_PATH or install the pinned z3");
+      String.new()
+    }
+  );
+  scripts := ArrayList(String).new();
+  (g : u64) = u64(0);
+  while(g < u64(5), {
+    scripts.push(encode_script(_golden_query(g), default_encode_options()));
+    g = (g + u64(1));
+  });
+  pooled := run_z3_scripts(&binary, &scripts, usize(3));
+  assert(pooled.len() == scripts.len(), "one answer per script");
+  (i : usize) = usize(0);
+  while(i < scripts.len(), {
+    one := run_z3_script(&binary, &scripts(i));
+    pooled_kind := match(&pooled(i), .Ok(r) => _verdict_kind(&verdict_of_response(r)), .Err(e) => `error: ${e}`);
+    one_kind := match(&one, .Ok(r) => _verdict_kind(&verdict_of_response(r)), .Err(e) => `error: ${e}`);
+    assert(pooled_kind == one_kind, `script ${i.to_string()}: pooled ${pooled_kind}, alone ${one_kind}`);
+    // x == 1 + 1 proves only the goal x == 2.
+    expected := if(i == usize(2), String.from("proved"), String.from("refuted"));
+    assert(pooled_kind == expected, `script ${i.to_string()}: ${pooled_kind}, expected ${expected}`);
+    i = (i + usize(1));
+  });
+});
+_verdict_kind :: (fn(v : &VerifyVerdict) -> String)(
+  match(
+    v,
+    .Proved(_) => String.from("proved"),
+    .Refuted(_) => String.from("refuted"),
+    .Unproven(_) => String.from("unproven"),
+    .SolverError(m) => `solver-error: ${m}`,
+    .Infeasible(_) => String.from("infeasible")
+  )
+);
