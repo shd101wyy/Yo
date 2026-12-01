@@ -571,7 +571,7 @@ Nothing before the decision changes the compiler's language. Releases assume AFA
 | PR | Release | Seed | Content | Size | Gate beyond Tier 1 |
 | --- | --- | --- | --- | --- | --- |
 | **G-0a** | now | no | This plan; the four findings below filed | S | refs check; fmt |
-| **G-0b** | any time | no | Delete `std/async`'s `yield` (it duplicates `yield_now`); sweep `tests/` (569 lines), `docs/` (54) and the pack (1) | S, mechanical | develop's battery; cli-diff |
+| **G-0b** | any time (landed in v0.2.83) | no | Delete `std/async`'s `yield` (it duplicates `yield_now`); sweep `tests/` (569 lines), `docs/` (54) and the pack (1) | S, mechanical | develop's battery; cli-diff |
 | **G-0c** | v0.2.83, as filler | no | §9.1's model and corpus, taking the resume argument (§6, "The general body"); §9.2's C model; §9.3's stage E-a; §9.4's fixtures; §12's census script. Built on `v0283/gen0`; results in §9.5 | M | the corpus in `today` mode |
 | **G-0d** | v0.2.85 | no | Fix the two blockers below | S–M each | their probes as tests |
 | **The decision** | v0.2.86 | — | The maintainer, on §9. E-b needs a build of G-1, so G-1 is written as a draft PR before the decision and merged after it | — | — |

@@ -4,7 +4,7 @@ pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 import("std/libc/stdio");
 { Thread } :: import("std/thread");
-{ yield } :: import("std/async");
+{ yield_now } :: import("std/async/waker");
 { Channel, RecvError } :: import("std/sync/channel");
 { rand_u64 } :: import("std/rand");
 { AtomicUsize, MemoryOrder } :: import("std/sync/atomic");
@@ -41,7 +41,7 @@ test("Thread spawn and join with multiple captures", {
 test("Thread with async task", {
   thread := Thread(unit).spawn(io => {
     task := io.async((io : Io) => {
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
     });
     io.await(task, io);
   });
@@ -52,7 +52,7 @@ test("Thread with async returning value", {
     x := 10;
     y := 20;
     task := io.async((io : Io) => {
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       return(x + y);
     });
     result := io.await(task, io);
@@ -66,7 +66,7 @@ test("Thread with async loop", {
       mut(counter) := 0;
       while(counter < i32(5), {
         counter = (counter + 1);
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
       });
       return(counter);
     });
@@ -78,11 +78,11 @@ test("Thread with async loop", {
 test("Thread with multiple async tasks", {
   thread := Thread(unit).spawn(io => {
     task1 := io.async((io : Io) => {
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       return(i32(1));
     });
     task2 := io.async((io : Io) => {
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       return(i32(2));
     });
     r1 := io.await(task1, io);
