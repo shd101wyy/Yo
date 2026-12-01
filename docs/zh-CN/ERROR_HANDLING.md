@@ -53,9 +53,9 @@ match(
 - 对 `Option(T)`，`.Some(v)` 得到 `v`，`.None` 则返回 `.None`。
 
 外围体必须返回同一种类：`Result` 操作数要求外围体的结果是 `Result`，`Option`
-操作数要求结果是 `Option`（E0939）。二者之间用 `opt.ok_or(err)` 和 `res.ok()`
+操作数要求结果是 `Option`（E0934）。二者之间用 `opt.ok_or(err)` 和 `res.ok()`
 转换。当外围体的错误类型与操作数的不同时，错误经由外围体错误类型的 `From`
-实现按值转换，与 Rust 的 `?` 相同；没有该实现则是 E0940。
+实现按值转换，与 Rust 的 `?` 相同；没有该实现则是 E0935。
 
 ```yo
 { assert } :: import("std/assert");

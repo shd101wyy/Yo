@@ -395,8 +395,8 @@ export(main);
   `Error` (a string does not).
 - `try(r)` is Rust's `r?`: the `.Ok` value, or `return(.Err(e))` from the
   enclosing function, closure or `io.async` body (`From`-converted when its
-  error type differs, else E0940); on an `Option`, the `.Some` value or
-  `return(.None)`. The body's result must be the same kind (E0939); not in a
+  error type differs, else E0935); on an `Option`, the `.Some` value or
+  `return(.None)`. The body's result must be the same kind (E0934); not in a
   `test(...)` body. `opt.ok_or(err)` and `res.ok()` convert between the two.
 - `opt == .None` needs an `Eq` payload type (E0610); `opt.is_none()` and
   `match` work for every `T`.

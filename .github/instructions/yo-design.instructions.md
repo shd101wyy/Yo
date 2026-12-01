@@ -443,7 +443,7 @@ Decided in `plans/archive/STD_API_AUDIT.md` D1. When you add or change a fallibl
 
 **No new `exn` parameter and no new `ctl` type in `std/` or `src/`; a new fallible API returns `Result(T, TypedError)` on any path, the `io` path included.** `ctl` and `unwind` are being deleted and errors become values (`plans/backlog/ERRORS_AS_VALUES.md`): std's `io` path moves to `Result` at E-3 (v0.2.84) and `src/` at E-4. The effects row of the table describes the existing `io` API until then; it is not a style for new code.
 
-`try(expr)` propagates a `Result`'s `.Err` (through `From` when the error types differ) or an `Option`'s `.None` with an ordinary `return(...)` (E-1, `src/evaluator/builtins/try.yo`; E0939, E0940). It is Generation A: tests and user code may use it, but `std/` and `src/` write the `match` by hand until `SEED_VERSION` is a release whose compiler has `try` (the seed compiles both trees).
+`try(expr)` propagates a `Result`'s `.Err` (through `From` when the error types differ) or an `Option`'s `.None` with an ordinary `return(...)` (E-1, `src/evaluator/builtins/try.yo`; E0934, E0935). It is Generation A: tests and user code may use it, but `std/` and `src/` write the `match` by hand until `SEED_VERSION` is a release whose compiler has `try` (the seed compiles both trees).
 
 Rules that follow from it:
 

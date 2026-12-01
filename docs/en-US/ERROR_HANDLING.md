@@ -56,10 +56,10 @@ in with the failure:
 
 The body must return the same kind: a `Result` operand needs a body whose
 result is a `Result`, an `Option` operand one whose result is an `Option`
-(E0939). Convert between them with `opt.ok_or(err)` and `res.ok()`. When the
+(E0934). Convert between them with `opt.ok_or(err)` and `res.ok()`. When the
 body's error type is not the operand's, the error is converted by value
 through the body's error type's `From` impl, as Rust's `?` does; without one
-it is E0940.
+it is E0935.
 
 ```yo
 { assert } :: import("std/assert");
