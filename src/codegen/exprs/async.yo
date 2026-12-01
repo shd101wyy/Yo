@@ -1161,6 +1161,8 @@ _inline_rc_field_drop_line :: (fn(field_ref : &String, field_type : &TypeValue, 
 _rc_field_drop_line :: (fn(field_ref : &String, field_type : &TypeValue, indent : &String, context : &mut FunctionGenerationContext) -> Option(String))(
   cond(
     is_dyn_type(field_type) => Option(String).Some(`${indent.clone()}__yo_dyn_release((void*)(${field_ref.clone()}).data, (const void*)(${field_ref.clone()}).vtable);`),
+    // An `io.async` future's value (AFA-2) drops its captures.
+    (is_some_type(field_type) && is_rc_type(field_type) && future_value_info(field_type, &mut context.base).is_some()) => _inline_rc_field_drop_line(field_ref, field_type, indent, context),
     (is_some_type(field_type) && is_rc_type(field_type)) => Option(String).Some(`${indent.clone()}if (${field_ref.clone()} != NULL) { __yo_decr_rc((void*)${field_ref.clone()}); }`),
     type_contains_rc_cell_or_move_only(field_type) => _inline_rc_field_drop_line(field_ref, field_type, indent, context),
     true => Option(String).None

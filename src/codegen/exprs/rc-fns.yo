@@ -24,7 +24,7 @@
 { FunctionGenerationContext, sm_owns_fnonce_captures, sm_lowering_set_rc_operand, shadow_bindings_of } :: import("../functions/context.yo");
 { sm_move_flag_of } :: import("../async/state-machine-naming.yo");
 { _call_generate_expr } :: import("./dispatch.yo");
-{ get_type_string, fresh_local_name, sanitize_for_c_identifier, c_field_name } :: import("../utils/index.yo");
+{ get_type_string, fresh_local_name, sanitize_for_c_identifier, c_field_name, future_value_info } :: import("../utils/index.yo");
 { generate_drop_code_for_value, resolve_some_type_param_type } :: import("./drop-dup.yo");
 { codegen_fatal_expr } :: import("../constants.yo");
 { _has_comptime_only_runtime_field } :: import("../types/collection.yo");
@@ -456,6 +456,10 @@ generate_yo_sometype_drop :: (fn(expr : &AstExpr, indent : &String, context : &m
       arg_type := _ty(&self_arg, context);
       if(is_some_type(&arg_type) && type_implements_future(&arg_type), {
         self_code := _call_generate_expr(&self_arg, indent, context);
+        // An `io.async` future's value drops its captures (AFA-2).
+        if(future_value_info(&arg_type, &mut context.base).is_some(), {
+          return(generate_drop_code_for_value(&self_code, &arg_type, context));
+        });
         out := String.from("if (");
         out.push_string(self_code.clone());
         out.push_str(" != NULL) { __yo_decr_rc((void*)");
