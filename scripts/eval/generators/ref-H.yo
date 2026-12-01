@@ -1,0 +1,118 @@
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+
+Run :: struct(value : i32, count : i32);
+TreeNode :: struct(value : i32, left : i32, right : i32);
+Tree :: struct(nodes : ArrayList(TreeNode));
+
+// ---- your code ----
+Flatten :: (fn(comptime(p) : Origin) -> comptime(Type))(
+  struct(rows : &(ArrayList(ArrayList(i32)), p), r : usize, c : usize)
+);
+impl(
+  generic(p : Origin),
+  Flatten(p),
+  Iterator(
+    Item : i32,
+    next : (fn(self : &mut Self) -> Option(i32))({
+      while(self.r < self.rows.len(), {
+        cond(
+          (self.c < self.rows(self.r).len()) => {
+            v := self.rows(self.r)(self.c);
+            self.c = (self.c + usize(1));
+            return(.Some(v));
+          },
+          true => {
+            self.r = (self.r + usize(1));
+            self.c = usize(0);
+          }
+        );
+      });
+      .None
+    })
+  )
+);
+flatten :: (fn(generic(p : Origin), rows : &(ArrayList(ArrayList(i32)), p)) -> Flatten(p))(
+  Flatten(p)(rows : rows, r : usize(0), c : usize(0))
+);
+
+Runs :: (fn(comptime(p) : Origin) -> comptime(Type))(
+  struct(xs : &(ArrayList(i32), p), i : usize)
+);
+impl(
+  generic(p : Origin),
+  Runs(p),
+  Iterator(
+    Item : Run,
+    next : (fn(self : &mut Self) -> Option(Run))(
+      cond(
+        (self.i >= self.xs.len()) => .None,
+        true => {
+          v := self.xs(self.i);
+          mut(n) := i32(0);
+          while((self.i < self.xs.len()) && (self.xs(self.i) == v), {
+            n = (n + i32(1));
+            self.i = (self.i + usize(1));
+          });
+          .Some(Run(value : v, count : n))
+        }
+      )
+    )
+  )
+);
+runs :: (fn(generic(p : Origin), xs : &(ArrayList(i32), p)) -> Runs(p))(Runs(p)(xs : xs, i : usize(0)));
+
+InOrder :: (fn(comptime(p) : Origin) -> comptime(Type))(
+  struct(t : &(Tree, p), stack : ArrayList(i32), cur : i32)
+);
+impl(
+  generic(p : Origin),
+  InOrder(p),
+  Iterator(
+    Item : i32,
+    next : (fn(self : &mut Self) -> Option(i32))({
+      while(self.cur >= i32(0), {
+        self.stack.push(self.cur);
+        self.cur = self.t.nodes(usize(self.cur)).left;
+      });
+      match(
+        self.stack.pop(),
+        .None => .None,
+        .Some(i) => {
+          self.cur = self.t.nodes(usize(i)).right;
+          .Some(self.t.nodes(usize(i)).value)
+        }
+      )
+    })
+  )
+);
+in_order :: (fn(generic(p : Origin), t : &(Tree, p), root : i32) -> InOrder(p))(
+  InOrder(p)(t : t, stack : ArrayList(i32).new(), cur : root)
+);
+
+Chunks :: (fn(comptime(p) : Origin) -> comptime(Type))(
+  struct(xs : &(ArrayList(i32), p), n : usize, i : usize)
+);
+impl(
+  generic(p : Origin),
+  Chunks(p),
+  Iterator(
+    Item : ArrayList(i32),
+    next : (fn(self : &mut Self) -> Option(ArrayList(i32)))(
+      cond(
+        (self.i >= self.xs.len()) => .None,
+        true => {
+          mut(out) := ArrayList(i32).new();
+          while((self.i < self.xs.len()) && (out.len() < self.n), {
+            out.push(self.xs(self.i));
+            self.i = (self.i + usize(1));
+          });
+          .Some(out)
+        }
+      )
+    )
+  )
+);
+chunks :: (fn(generic(p : Origin), xs : &(ArrayList(i32), p), n : usize) -> Chunks(p))(
+  Chunks(p)(xs : xs, n : n, i : usize(0))
+);
