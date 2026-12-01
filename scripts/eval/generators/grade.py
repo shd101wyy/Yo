@@ -42,7 +42,10 @@ def forms(code):
 
 
 def defined(form):
-    m = re.match(r"\s*([A-Za-z_][A-Za-z0-9_]*)\s*::", form)
+    # A form may open with blank lines and `//` comments (the file's first form keeps the
+    # ones before it): skip them, or its definition is missed.
+    body = re.sub(r"\A(?:[ \t]*(?://[^\n]*)?\n)*", "", form)
+    m = re.match(r"\s*([A-Za-z_][A-Za-z0-9_]*)\s*::", body)
     return m.group(1) if m else None
 
 
@@ -56,7 +59,8 @@ def closure(fs, root):
             if i in take:
                 continue
             d = defined(f)
-            ids = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", f))
+            # Names in comments are not uses: a form's trailing comment often names the next task.
+            ids = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", re.sub(r"//[^\n]*", "", f)))
             attached = d is None and bool(ids & want)  # impl(...), derive(...)
             if (d in want) or attached:
                 take.add(i)
