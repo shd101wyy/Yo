@@ -1,0 +1,63 @@
+// The hand-written twin of the corpus row `coro-generic-consumer` (COROUTINES.md §8): what today's
+// compiler does with the same program written as a state machine. From VERDICTS-98's probes.
+{ println } :: import("std/fmt");
+
+CoroutineState :: (fn(comptime(Y) : Type, comptime(T) : Type) -> comptime(Type))(
+  enum(
+    Yielded(value : Y),
+    Complete(value : T)
+  )
+);
+
+Coroutine :: (fn(comptime(R) : Type) -> comptime(Trait))(
+  trait(
+    Yield : Type,
+    Return : Type,
+    resume : (fn(self : &mut Self, arg : R) -> CoroutineState(Self.Yield, Self.Return))
+  )
+);
+
+// state 0 = unstarted, 1 = suspended at the yield, 2 = done
+Mean :: struct(state : u32, sum : i64, n : i64);
+
+impl(
+  Mean,
+  Coroutine(i64)(
+    Yield : i64,
+    Return : i64,
+    resume : (fn(self : &mut Self, arg : i64) -> CoroutineState(i64, i64))({
+      cond(
+        (self.state == u32(2)) => __yo_panic("coroutine resumed after completion"),
+        true => ()
+      );
+      cond(
+        (arg < i64(0)) => {
+          self.state = u32(2);
+          .Complete(self.n)
+        },
+        true => {
+          self.state = u32(1);
+          self.sum = (self.sum + arg);
+          self.n = (self.n + i64(1));
+          .Yielded(self.sum / self.n)
+        }
+      )
+    })
+  )
+);
+
+// P02f: the where-bound spelled Coroutine(i64)(Yield := Y, Return := T)
+drive :: (fn(generic(C : Type, Y : Type, T : Type), c : &mut C, where(C <: Coroutine(i64)(Yield := Y, Return := T))) -> Option(T))(
+  match(c.resume(i64(-1)), .Yielded(_) => .None, .Complete(r) => .Some(r))
+);
+step :: (fn(generic(C : Type, Y : Type, T : Type), c : &mut C, a : i64, where(C <: Coroutine(i64)(Yield := Y, Return := T))) -> Option(Y))(
+  match(c.resume(a), .Yielded(v) => .Some(v), .Complete(_) => .None)
+);
+
+main :: (fn() -> unit)({
+  mut(c) := Mean(state : u32(0), sum : i64(0), n : i64(0));
+  match(step(&mut c, i64(10)), .Some(v) => println(`mean ${v}`), .None => println(`done`));
+  match(step(&mut c, i64(20)), .Some(v) => println(`mean ${v}`), .None => println(`done`));
+  match(drive(&mut c), .Some(n) => println(`done ${n}`), .None => println(`still running`));
+});
+export(main);

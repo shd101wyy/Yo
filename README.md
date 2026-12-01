@@ -100,6 +100,7 @@ Chinese.
 
 ## Documentation
 
+- [Learn Yo in one page](./pack/context.md): the whole language with runnable examples, written for agents and Rust/C++ programmers; `yo context` prints the copy for your installed version
 - [Manuals](./docs/en-US/INDEX.md): every page by topic, and which tool answers what
 - [Standard library reference](https://shd101wyy.github.io/Yo/std)
 - [Version pinning](./docs/en-US/VERSION_MANAGEMENT.md) with `.yo-version`

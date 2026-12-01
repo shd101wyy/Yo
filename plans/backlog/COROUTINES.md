@@ -1,6 +1,6 @@
 # Coroutines: a `coro` block, the `gen` block with a parameter, whose value implements `Coroutine(R)`
 
-**Status: BACKLOG, adopted 2026-11-29 (VERDICTS-98); nothing is built.** Designed by VERDICTS-98 (Fable 5.2) at the maintainer's request for Rust-like stackless coroutines with values flowing both ways, and for a `coro(...)` builtin that mirrors `gen(...)`. The maintainer adopted it on 2026-11-29 in two steps: §11's option (b), so [`GENERATORS`](GENERATORS.md) G-1 builds the general suspendable body (GENERATORS.md §6, "The general body"), and then the `coro` surface itself. C-1 follows G-3 (v0.2.90–91). Only §9's two hard gates can stop it: the executable model's verdict on the rules, and the shared body working for `gen`. C-1 builds on G-1's general body; if the generators decision at v0.2.88 does not adopt `gen`, that body is still built, as C-1's base.
+**Status: BACKLOG, adopted 2026-11-29 (VERDICTS-98); nothing is built.** Designed by VERDICTS-98 (Fable 5.2) at the maintainer's request for Rust-like stackless coroutines with values flowing both ways, and for a `coro(...)` builtin that mirrors `gen(...)`. The maintainer adopted it on 2026-11-29 in two steps: §11's option (b), so [`GENERATORS`](GENERATORS.md) G-1 builds the general suspendable body (GENERATORS.md §6, "The general body"), and then the `coro` surface itself. C-1 follows G-3 (C-1 and C-3 in v0.2.89, C-2 and C-4 in v0.2.90). Only §9's two hard gates can stop it: the executable model's verdict on the rules, and the shared body working for `gen`. C-1 builds on G-1's general body; if the generators decision at v0.2.86 does not adopt `gen`, that body is still built, as C-1's base.
 
 The fact base is `origin/develop` `821253424` and the released v0.2.80. The reasoning, the measurements, the ranked options and the full probe table are in the coordinator's `VERDICTS-98.md`; its probes, C model and sketches are the `v98-probes/` directory beside it. Probe names below (`p04`, `t4`, …) are files there. *Judgment* marks an assessment.
 
@@ -172,6 +172,8 @@ One family for the suspendable body, shared by both words. The numbers are propo
 | E0934 | G13, C13 | `io.await` in the body |
 | E0935 | G14 | `try` in a `gen` body whose item is not a `Result` |
 
+Codes are assigned when G-1 and C-1 land, never reserved ahead (ruling of 2026-12-01: E0933 went to the SPEC lane's PR 2, which landed first). The numbers in this section and in §8 are this plan's placeholders. The C-0b corpus spells them as rule names (`tests/generators/corpus.tsv`).
+
 Drafts of the texts that are new here:
 
 ```text
@@ -271,6 +273,7 @@ This is the rule Rust cannot express for a coroutine: its coroutine types implem
 | A place reached through a capture | A capture's type is fixed when the coroutine is created. A store through a `&mut` capture is invariant (O3-3): E0923. A push into a by-value capture makes that capture a ρ-value live across a `yield`: E0931 |
 | A module-level place or a spawned task | These need a `static` origin or `Escapable` (O10): E0909 |
 | A callee | A callee stores an argument only where its signature allows, in a holder the body passed; that holder is then a ρ-value in the body (induction on the callee's own check) |
+| A holder reached through the resume argument itself (`first.out.push(first.world)`, with `Feed :: struct(world : &World, out : &mut ArrayList(&World))`) | Nothing in the body: both places carry the same ρ, so the store is legal there. The consumer's ordinary call rule (O3-3) closes it. `c.resume(Feed(world : &w, out : &mut seen))` makes `seen` hold `w`'s origin, so ending `w` while `seen` is live is E0911. Found by C-0b's model (`coro-arg-stored-in-arg-holder`): with the call rule ablated the run reads a dangling reference. Today's compiler gives each elided `&` its own origin and rejects the store in the body (E0923), which is stricter and also sound |
 | A closure or an inner coroutine that captures a ρ-value | Its type carries the origin, so it is a ρ-value |
 | A panic | The process ends |
 
@@ -359,6 +362,18 @@ yield_9_11:
 | 65536 | 1.07, 0.83 | 0.98, 1.03 | 1.23, 1.03 | 0.91, 1.28 |
 
 The frame is 24 bytes for hw and co, and 32 plus a heap queue for gq. A running mean over 200 million steps gives co/hw 1.08 and 0.97 inlined; out of line, 1.01 on clang and 0.62 on gcc, where the hand-written step is the slower function (repeatable, not investigated, and not a claim).
+
+**Re-measured by C-0b** as a benchmark (`scripts/bench-generator-models.sh`, `scripts/bench/models/coroutines.c`). The counts are user-space instructions from `perf stat` rather than times, so they are deterministic on a loaded box. Workload P, per byte, ratio to hw (hw's own count in brackets):
+
+| Chunk bytes | co/hw (gcc, clang) | co/hw, out of line (gcc, clang) | gq/hw (gcc, clang) | gq/hw, out of line (gcc, clang) |
+| --- | --- | --- | --- | --- |
+| 1 | 1.08, 1.00 (39.9, 71.8) | 1.10, 1.09 | 1.95, 1.35 | 1.70, 1.70 |
+| 16 | 1.03, 0.98 | 1.04, 1.07 | 1.29, 1.18 | 1.30, 1.46 |
+| 256 | 1.00, 0.99 | 1.00, 1.00 | 1.03, 1.02 | 1.05, 1.12 |
+| 4096 | 1.00, 0.98 | 0.99, 0.98 | 1.01, 1.00 | 1.03, 1.06 |
+| 65536 | 1.00, 0.98 | 0.99, 0.98 | 1.01, 1.00 | 1.02, 1.06 |
+
+For the running mean, co/hw is 1.09 (gcc) and 1.01 (clang) inlined, and 1.25 and 1.13 out of line. The 0.62 above was a timing artefact; counted, the hand-written step is not the slower one. Neither form allocates, while gq allocates its queue. The frames are 24 bytes for hw and co and 32 for gq in P, and 16 and 24 for hw and co in the mean.
 
 ### What G-1 builds
 
@@ -450,7 +465,7 @@ Negative rows:
 | `coro-arg-stored-through-mut-capture` | `{ out }` with `out : &mut ArrayList(&World)`; `out.push(world)` | E0923 | C16 | E0923 (`p05b`, `p04c`) |
 | `coro-arg-yielded` | `yield(first)` with `first : &World` | E0923 | C2 | — |
 | `coro-arg-returned` | The body's value is the last argument | E0923 | C2 | — |
-| `coro-arg-origin-spelled` | A `coro` parameter typed `&(World, p)` | E0932 (Q4) | C16 | accepted and unsound (`p05e`) |
+| `coro-arg-origin-spelled` | A `coro` parameter typed `&(World, p)` | E0932 (Q4) | C16 | E0911 (`p05e`; §7's S1 is fixed) |
 | `coro-borrow-of-local-across-yield` | `r := &local;` `yield(())`; `r.*` | E0931 | C6 | — |
 | `coro-yield-ref-to-local` | `yield(&local)` | E0923 | C2 | — |
 | `coro-yield-mut-reborrow-of-capture` | `{ out }`, `out : &mut Pair`; `yield(&mut out.a)` | E0923 | C2, C6 | E0923 (`p07a`) |
@@ -469,6 +484,8 @@ Negative rows:
 | `coro-try-non-result-return` | `try(e)` with `Return := i64` | E-1's code | C14 | — |
 | `coro-as-for-source` | `for(c, …)` over a coroutine | E0610, the help names `gen` and the adapter | §4 | E0610, no `into_iter` (`t3`) |
 | `coro-blanket-iterator` | A user's blanket `Iterator` impl over `Coroutine(unit)` beside another blanket or a concrete impl | E0612 | §4 | E0612 (`p03b`, `p03c`) |
+| `coro-arg-stored-in-arg-holder` | The argument stores its own `world` into its own `out` (§3's exit table) | E0911 at the consumer | C16, O3-3 | — (found by C-0b's model) |
+| `coro-capture-stored-in-arg-holder` | A captured `&World` pushed into the argument's `&mut ArrayList(&World)` | E0923 | C16 | — (found by C-0b's model) |
 | `gen-with-parameter` | `gen((x : i32) => …)` | E0932, the help names `coro` | G1 | — |
 | `gen-return-value` | `return(i32(1))` in a `gen` body | E0932, the help names `coro` | G3 | — |
 
@@ -493,6 +510,18 @@ Positive rows:
 | `coro-send-across-thread` | Owned captures; created on one thread, resumed on another | runs; TSan clean | C7 | — |
 | `coro-nested` | A coroutine that owns and resumes another, by value | runs | C12 | — |
 | `gen-unchanged` | Every row of GENERATORS.md §9.1 | the same verdicts | G1–G15 | — |
+
+### C-0b as built
+
+Built with GENERATORS G-0c on the branch `v0283/gen0` (v0.2.83). The model, the corpus, the twins and the `today` gate are shared, and are described in GENERATORS §9.5.
+
+- **§8's rows.** Every row above has a program in `tests/generators/corpus/`, 46 `coro-` rows plus §8's two `gen-` rows. The reference checker gives each one its expected verdict. For COROUTINES' placeholder codes it gives the rule name: LIVE_ACROSS_YIELD for E0931, BODY_FORM for E0932, YIELD_PLACEMENT for E0930, FRAME_CYCLE for E0933 and AWAIT_IN_BODY for E0934.
+- **The C16 ablation.** With C16 switched off, eight negative rows are accepted and each run reads a dangling reference: six of §8's seven C16 rows, and C2's `coro-arg-yielded` and `coro-arg-returned`. The seventh, `coro-arg-origin-spelled` (Q4), is still E0911 at the consumer, as its twin is today; forced to run, it reads a stale value. The fixed-origin reading is sound.
+- **The twins**, recorded in the manifest's `twin` column, against the "Today" column above. Each agrees with it, except that `coro-arg-origin-spelled` is now E0911. `coro-boxed-dyn` is still blocked by the filed `Dyn` bug (E0610).
+- **Found by the model.** §3's exit table missed the row for a holder reached through the resume argument itself (now in the table). C16's rigidity also cuts the other way: a captured reference cannot be stored into the argument's holder (`coro-capture-stored-in-arg-holder`), because nothing relates the capture's origin to the per-resume one. Both are rows above.
+- **The C model's table** is a benchmark (§5, "Re-measured by C-0b").
+- **§9's census** (row 2): `scripts/census-resumable-machines.py` finds a struct with a field typed by an enum of the same file, and a method that both `match`es on that field and assigns it. It runs on the v0.2.82 candidate's std and on `markdown-yo`, the one example repository cloned on the census machine; the others were not counted. It found no resumable machine. Its one std hit, `HashMapEntry._slot : BucketProbe` (`or_insert`), is an entry API that runs once, not a machine. On `src/` it finds none either. Its only hit in `tests/` is the handshake twin, which also shows that the detector finds a real machine.
+- **§9's eval arm** (row 3): `scripts/eval/coroutines/`. The three tasks are a framed decoder (`decoder()` resumed with `u8`), a handshake (`handshake(user)` resumed with `String`) and a tick-driven controller (`controller()` resumed with `&World`, C16's program). Each has a producer and a consumer. Arm S writes the producer as a state struct with a hand-written `Coroutine(R)` impl; arm C writes it as a `coro`. Each guide has the same worked example. A harness per task drives the consumers. `validate.sh` compiles each reference with each harness against the recorded output; `ref-S.yo` passes on the v0.2.82 candidate. The grading scheme (whole, producer, consumer) is in the script's header. The arm runs on a C-1 build.
 
 ## 9. The gates
 
@@ -522,15 +551,17 @@ Q1 is answered by this split: the gates are pass or fail, and rows 2 and 3 carry
 
 ## 10. The PRs
 
+The releases follow [`POST_VBD_PLAN`](POST_VBD_PLAN.md) §4's map to v0.3.0. The generators decision moved from v0.2.88 to v0.2.86 on 2026-12-01 (the maintainer asked for `gen` and `coro` in 0.3; the model, benchmark and eval conditions stay hard gates), and C-1 moved from v0.2.90–91 to v0.2.89 with it. See GENERATORS.md §10.
+
 | PR | Release | Seed | Content | Size | Gate beyond Tier 1 |
 | --- | --- | --- | --- | --- | --- |
 | **C-0a** | now | no | This plan; §7's four findings filed; GENERATORS.md §10 and §11, the plan index and the roadmap point here | S | refs check; fmt |
-| **C-0b** | v0.2.83–87, with G-0c | no | The typing model and corpus take the resume argument; §8's rows in `today` mode; the C16 ablation; the C model's table as a benchmark; §9's census script; the eval arm's tasks | M | the corpus in `today` mode |
-| **G-1** | v0.2.88–89 | A | Builds the general body (GENERATORS.md §6, "The general body") | — | — |
-| **C-1** | after G-3, v0.2.90–91 | A | `coro` reserved; `Coroutine` and `CoroutineState` in the prelude; C1–C13 and C16; the lowering; the diagnostics; CV-0; `tests/coroutines.test.yo` | M | §9's gates; the corpus in `target` mode; ASan; an emit-diff of `src/main.yo` with no change |
-| **C-2** | after C-1 | A | `Box(C) <: Coroutine(R)` forwarding; the `Dyn` form; C12's `yo fix` repair; the benchmarks | M | §5's table on a real build |
-| **C-3** | with or right after C-1 | A | C14; CV-1 (lane E) | M | contract fixtures |
-| **C-4** | one release after C-1 | B | Docs in both languages; the pack; `yo explain`; the iterator adapter if a use exists; `std/http/wire.yo` | M | develop's battery |
+| **C-0b** | v0.2.83, with G-0c | no | The typing model and corpus take the resume argument; §8's rows in `today` mode; the C16 ablation; the C model's table as a benchmark; §9's census script; the eval arm's tasks. Built on `v0283/gen0`; results in §8, "C-0b as built" | M | the corpus in `today` mode |
+| **G-1** | v0.2.87 | A | Builds the general body (GENERATORS.md §6, "The general body") | — | — |
+| **C-1** | after G-3, v0.2.89 | A | `coro` reserved; `Coroutine` and `CoroutineState` in the prelude; C1–C13 and C16; the lowering; the diagnostics; CV-0; `tests/coroutines.test.yo` | M | §9's gates; the corpus in `target` mode; ASan; an emit-diff of `src/main.yo` with no change |
+| **C-2** | v0.2.90 | A | `Box(C) <: Coroutine(R)` forwarding; the `Dyn` form; C12's `yo fix` repair; the benchmarks | M | §5's table on a real build |
+| **C-3** | v0.2.89 | A | C14; CV-1 (lane E) | M | contract fixtures |
+| **C-4** | v0.2.90 | B | Docs in both languages; the pack; `yo explain`; the iterator adapter if a use exists; `std/http/wire.yo` | M | develop's battery |
 | **C-5** | on demand | A, B | CV-2; delegation; lending yields; the fixed-origin argument; async coroutines | L each | — |
 
 - **Seed gating.** C-1 adds one builtin name. The prelude text (the trait and the enum) is plain Yo that the v0.2.80 seed accepts, so it can land in the same PR. std writes `coro` one release later (C-4).

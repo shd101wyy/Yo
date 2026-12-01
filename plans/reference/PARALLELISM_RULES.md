@@ -15,7 +15,7 @@ These rules are what makes the user-facing guarantee in `docs/en-US/THREAD_SAFET
 
 ## D10 — `Send` is a move, `Sync` is sharing
 
-**Status:** LANDED 2026-10-06, Generation A (plans/VALUES_BY_DEFAULT.md §3.8 and decision 38 E,
+**Status:** LANDED 2026-10-06, Generation A (plans/archive/VALUES_BY_DEFAULT.md §3.8 and decision 38 E,
 feat/vbd-send-sync). This amends the marker every rule below names.
 
 The single `Send` marker meant "may be shared across threads". It is split, as in Rust:

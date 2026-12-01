@@ -1,0 +1,127 @@
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+{ panic } :: import("std/assert");
+
+Session :: struct(user : String);
+HandshakeError :: enum(BadGreeting, Refused, Denied);
+World :: struct(temp : i32, target : i32, stop : bool);
+Command :: enum(Heat, Cool, Idle);
+derive(Command, Copy, Clone, Eq(Command));
+
+// ---- your code ----
+
+// 1. The framed decoder, as a coroutine.
+decoder :: (fn() -> Impl(Coroutine(u8)(Yield := Option(ArrayList(u8)), Return := i32)))(
+  coro((first : u8) => {
+    mut(frames) := i32(0);
+    mut(b) := first;
+    while(b != u8(0), {
+      want := usize(b);
+      mut(buf) := ArrayList(u8).new();
+      b = yield(.None);
+      buf.push(b);
+      while(buf.len() < want, {
+        b = yield(.None);
+        buf.push(b);
+      });
+      frames = (frames + i32(1));
+      b = yield(.Some(buf));
+    });
+    frames
+  })
+);
+decode_all :: (fn(bytes : &ArrayList(u8)) -> i32)({
+  mut(c) := decoder();
+  mut(i) := usize(0);
+  while(i < bytes.len(), {
+    match(
+      c.resume(bytes(i)),
+      .Yielded(.Some(p)) => {
+        mut(sum) := i32(0);
+        for(&p, b => {
+          sum = (sum + i32(b.*));
+        });
+        println(`frame ${p.len()} ${sum}`);
+      },
+      .Yielded(.None) => (),
+      .Complete(n) => return(n)
+    );
+    i = (i + usize(1));
+  });
+  i32(-1)
+});
+
+// 2. The handshake, as a coroutine.
+handshake :: (fn(user : String) -> Impl(Coroutine(String)(Yield := String, Return := Result(Session, HandshakeError))))(
+  coro({ user }(greeting : String) => {
+    cond(greeting.starts_with(`220`) => (), true => return(.Err(.BadGreeting)));
+    hello := yield(`HELO ${user}`);
+    cond(hello.starts_with(`250`) => (), true => return(.Err(.Refused)));
+    auth := yield(`AUTH ${user}`);
+    cond(auth.starts_with(`235`) => (), true => return(.Err(.Denied)));
+    .Ok(Session(user : user))
+  })
+);
+run_handshake :: (fn(user : String, replies : &ArrayList(String)) -> Result(Session, HandshakeError))({
+  mut(h) := handshake(user);
+  mut(i) := usize(0);
+  while(i < replies.len(), {
+    match(
+      h.resume(replies(i).clone()),
+      .Yielded(line) => println(`send: ${line}`),
+      .Complete(r) => return(r)
+    );
+    i = (i + usize(1));
+  });
+  .Err(.Refused)
+});
+
+// 3. The tick-driven controller, as a coroutine resumed with `&World` (C16's program).
+controller :: (fn() -> Impl(Coroutine(&World)(Yield := Command, Return := i32)))(
+  coro((first : &World) => {
+    mut(mode) := Command.Idle;
+    mut(switches) := i32(0);
+    mut(w) := first;
+    while(w.stop == false, {
+      next := match(
+        mode,
+        .Idle => cond(
+          (w.temp < (w.target - i32(2))) => Command.Heat,
+          (w.temp > (w.target + i32(2))) => Command.Cool,
+          true => Command.Idle
+        ),
+        .Heat => cond((w.temp >= w.target) => Command.Idle, true => Command.Heat),
+        .Cool => cond((w.temp <= w.target) => Command.Idle, true => Command.Cool)
+      );
+      cond(
+        (next != mode) => {
+          switches = (switches + i32(1));
+        },
+        true => ()
+      );
+      mode = next;
+      w = yield(next);
+    });
+    switches
+  })
+);
+simulate :: (fn(start : i32, target : i32, ticks : i32) -> i32)({
+  mut(w) := World(temp : start, target : target, stop : false);
+  mut(c) := controller();
+  mut(t) := i32(0);
+  while(t < ticks, {
+    match(
+      c.resume(&w),
+      .Yielded(cmd) => {
+        letter := match(cmd, .Heat => `H`, .Cool => `C`, .Idle => `I`);
+        println(`tick ${t} ${w.temp} ${letter}`);
+        w.temp = match(cmd, .Heat => (w.temp + i32(1)), .Cool => (w.temp - i32(1)), .Idle => (w.temp - i32(1)));
+      },
+      .Complete(_) => return(i32(-1))
+    );
+    t = (t + i32(1));
+  });
+  w.stop = true;
+  match(c.resume(&w), .Yielded(_) => i32(-1), .Complete(n) => n)
+});

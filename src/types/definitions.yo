@@ -36,13 +36,13 @@ SharedListCell :: (fn(comptime(T) : Type) -> comptime(Type))(
 /// type's label and type lists (`Struct.field_labels`, `Func.param_types`,
 /// `FuncMeta.param_labels`, ...). A copy is one count bump, as for
 /// `TypeValue` itself, so reading a list out of a node, or rebuilding a node
-/// that keeps one, never copies the list (plans/VALUES_BY_DEFAULT.md V2b's
+/// that keeps one, never copies the list (plans/archive/VALUES_BY_DEFAULT.md V2b's
 /// B1 prerequisites: under unique buffers a copy of a plain `ArrayList`
 /// field read through the node's `Rc` is a deep copy). Build one with
 /// `shared_list(xs)`; read it with `len`/`get`/`is_empty`, `xs(i)` and `for(xs, ...)`,
 /// or lend the list itself as `&xs.items`.
 /// Its `Clone` is the prelude's `Rc(T)` one, a second handle
-/// (plans/VALUES_BY_DEFAULT.md decision 17): `Rc.clone(xs)`.
+/// (plans/reference/VALUES_AND_OWNERSHIP.md decision 17): `Rc.clone(xs)`.
 /// Not every list is shared: a `SomeT`'s four bound lists and a `TraitT`'s
 /// `assoc_type_names`, `field_labels`, `field_types`, `self_constraints` and
 /// `neg_self_constraints` are written after the node is built, and every
@@ -265,7 +265,7 @@ impl(
   )
 );
 // A `SharedList` copy is one count bump, `Rc.clone(xs)` (see `SharedList`;
-// the prelude's `Rc(T)` clone, plans/VALUES_BY_DEFAULT.md decision 17). Each
+// the prelude's `Rc(T)` clone, plans/reference/VALUES_AND_OWNERSHIP.md decision 17). Each
 // list is built once and never written (no mutator reaches `items` through the
 // read-only `Rc`, decision 46), so a cell points only at older values and
 // none reaches itself.
@@ -347,7 +347,7 @@ FuncMeta :: struct(
 derive(FuncMeta, Clone);
 /// One node of the Yo type universe: the payload behind a `TypeValue` handle.
 ///
-/// `TypeValue` is `Rc(TypeValueNode)` (plans/VALUES_BY_DEFAULT.md decision
+/// `TypeValue` is `Rc(TypeValueNode)` (plans/reference/VALUES_AND_OWNERSHIP.md decision
 /// 21, as built 2026-10-13): every child is an `Rc(Self)` handle, so a node
 /// is never copied and a clone is one count bump. Build a type with
 /// `Rc.new(TypeValueNode.X(...))`; a `match` on a `TypeValue` looks through the
@@ -405,7 +405,7 @@ TypeValueNode :: enum(
   Array(element : Rc(Self), length : usize, length_var : String),
   /// `[T]`, spelled `Slice(T)` (the builtin type constructor `[T]` parses
   /// to, as `[T; N]` parses to `Array(T, N)`): a contiguous run of `T`s whose
-  /// length is not part of the type. It is UNSIZED (plans/VALUES_BY_DEFAULT.md
+  /// length is not part of the type. It is UNSIZED (plans/reference/VALUES_AND_OWNERSHIP.md
   /// decision 49): no value of it exists by itself; it lives behind a pointer
   /// (`&[T]`, `&mut [T]`, `*[T]`, an owning handle), whose metadata is the
   /// length.
@@ -487,7 +487,7 @@ TypeValueNode :: enum(
   ///
   /// `is_reference_semantics` = true for `ref(enum(...))`, false for `enum(...)`.
   /// `is_atomic_rc` = true for `atomic(ref(enum(...)))`.
-  /// plans/reference/REF_REFERENCE_SEMANTICS.md Phase 3.
+  /// plans/archive/REF_REFERENCE_SEMANTICS.md Phase 3.
   EnumT(
     id : String,
     name : String,
@@ -645,13 +645,13 @@ TypeValueNode :: enum(
     name : String,
     c_name : String
   ),
-  // References and origins (plans/VALUES_BY_DEFAULT.md decision 43 step 1;
+  // References and origins (plans/reference/VALUES_AND_OWNERSHIP.md decision 43 step 1;
   // plans/backlog/REFERENCES_AND_ORIGINS.md O1) ------------------------------
   /// The `Origin` kind: the type of an origin value, as `TypeUni` is the
   /// type of a type. Nothing produces it yet; step 2's `generic(p : Origin)`
   /// gives it a spelling.
   OriginKind,
-  /// The `?Sized` kind (plans/VALUES_BY_DEFAULT.md decision 49): the kind of a
+  /// The `?Sized` kind (plans/reference/VALUES_AND_OWNERSHIP.md decision 49): the kind of a
   /// binder declared `generic(T : ?Sized)` or `comptime(V) : ?Sized`, "a type,
   /// sized or not". `Type` (`TypeUni(0)`) is its sized sub-kind: a type
   /// argument of kind `Type` is accepted where `?Sized` is expected, and an
@@ -714,7 +714,7 @@ t_refine_inner :: (fn(t : &TypeValue) -> TypeValue)(
 );
 
 // A `TypeValue` copy is one count bump, the prelude's `Rc(T)` clone
-// (`Rc.clone(t)`, plans/VALUES_BY_DEFAULT.md decision 17), sharing the whole
+// (`Rc.clone(t)`, plans/reference/VALUES_AND_OWNERSHIP.md decision 17), sharing the whole
 // node. A `TypeValue` is rebuilt, never mutated (`substitute` and every other
 // consumer construct FRESH nodes; a codebase-wide audit found no in-place
 // write to a node's fields; the `ArrayList` lists named under `SharedList`
@@ -724,7 +724,7 @@ t_refine_inner :: (fn(t : &TypeValue) -> TypeValue)(
 // children are filled when it is built and never written afterwards, so a
 // node only points at nodes older than itself and none reaches itself;
 // recursive types recur through ids and the self shell, not through pointers
-// (plans/VALUES_BY_DEFAULT.md decision 21). The type lists inside a node
+// (plans/reference/VALUES_AND_OWNERSHIP.md decision 21). The type lists inside a node
 // are acyclic for the same reason (see `SharedList`).
 // The empty lists, one shared cell each (`shared_list` of an empty list
 // returns these through `SharedListElem`).
@@ -823,7 +823,7 @@ impl(
   )
 );
 // ---------------------------------------------------------------------------
-// Parameter slots (plans/VALUES_BY_DEFAULT.md decision 43 step 1).
+// Parameter slots (plans/reference/VALUES_AND_OWNERSHIP.md decision 43 step 1).
 // ---------------------------------------------------------------------------
 // A parameter's mode is its slot type: a by-value parameter's slot (`x : T`,
 // `sink(x) : T`) is `T`, a `x : &T` slot is `Reference(T, false, o)`, a
