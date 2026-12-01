@@ -18,7 +18,7 @@ fine?"
 - **Retire** "thread-per-core" as a *name*, because the runtime never pinned
   a thread to a core.
 
-Companion: [`IO_INTERFACE_AND_STD_RUNTIME.md`](../backlog/IO_INTERFACE_AND_STD_RUNTIME.md),
+Companion: [`IO_INTERFACE_AND_STD_RUNTIME.md`](IO_INTERFACE_AND_STD_RUNTIME.md),
 the `Io` half of the same consult.
 
 ## 0. What is true today (develop, 2026-11-07)

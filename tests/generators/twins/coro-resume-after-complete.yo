@@ -1,0 +1,69 @@
+// The hand-written twin of the corpus row `coro-resume-after-complete` (COROUTINES.md §8): what today's
+// compiler does with the same program written as a state machine. From VERDICTS-98's probes.
+{ println } :: import("std/fmt");
+
+CoroutineState :: (fn(comptime(Y) : Type, comptime(T) : Type) -> comptime(Type))(
+  enum(
+    Yielded(value : Y),
+    Complete(value : T)
+  )
+);
+
+Coroutine :: (fn(comptime(R) : Type) -> comptime(Trait))(
+  trait(
+    Yield : Type,
+    Return : Type,
+    resume : (fn(self : &mut Self, arg : R) -> CoroutineState(Self.Yield, Self.Return))
+  )
+);
+
+// P03a: a blanket Iterator impl over every Coroutine(unit) whose Return is unit.
+Count :: struct(state : u32, i : i32, n : i32);
+impl(
+  Count,
+  Coroutine(unit)(
+    Yield : i32,
+    Return : unit,
+    resume : (fn(self : &mut Self, arg : unit) -> CoroutineState(i32, unit))(
+      cond(
+        (self.state == u32(2)) => __yo_panic("coroutine resumed after completion"),
+        (self.i >= self.n) => {
+          self.state = u32(2);
+          .Complete(())
+        },
+        true => {
+          self.state = u32(1);
+          v := self.i;
+          self.i = (self.i + i32(1));
+          .Yielded(v)
+        }
+      )
+    )
+  )
+);
+
+impl(
+  generic(C : Type, Y : Type),
+  where(C <: Coroutine(unit)(Yield := Y, Return := unit)),
+  C,
+  Iterator(
+    Item : Y,
+    next : (fn(self : &mut Self) -> Option(Y))(
+      match(self.resume(()), .Yielded(v) => .Some(v), .Complete(_) => .None)
+    )
+  )
+);
+
+main :: (fn() -> unit)({
+  mut(sum) := i32(0);
+  for(Count(state : u32(0), i : i32(0), n : i32(5)), v => {
+    sum = (sum + v);
+  });
+  println(`${sum}`);
+  mut(c) := Count(state : u32(0), i : i32(0), n : i32(1));
+  a := c.next();
+  b := c.next();
+  d := c.next();
+  println(`${a.is_some()} ${b.is_some()} ${d.is_some()}`);
+});
+export(main);

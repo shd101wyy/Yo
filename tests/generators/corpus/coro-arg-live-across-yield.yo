@@ -1,0 +1,20 @@
+{ ArrayList } :: import("std/collections/array-list");
+World :: struct(tick : u64, load : i64, items : ArrayList(i64));
+// C16: the borrowed argument is lent for one resume; `first` is read again after
+// the `yield`.
+watch :: (fn() -> Impl(Coroutine(&World)(Yield := i64, Return := unit)))(
+  coro((first : &World) => {
+    yield(first.load);
+    yield(first.load);
+  })
+);
+main :: (fn() -> unit)({
+  mut(c) := watch();
+  {
+    w := World(tick : u64(0), load : i64(1), items : ArrayList(i64).new());
+    c.resume(&w);
+  };
+  v := World(tick : u64(1), load : i64(2), items : ArrayList(i64).new());
+  c.resume(&v);
+});
+export(main);

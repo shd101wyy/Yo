@@ -18,13 +18,13 @@ answers the design question
 **retract** (B). `Impl(Future(T, E))` becomes static dispatch at every slot,
 and the erased future gets its own type, `BoxFuture(T, E)`.
 
-Related: [`IO_INTERFACE_AND_STD_RUNTIME`](IO_INTERFACE_AND_STD_RUNTIME.md) (the
+Related: [`IO_INTERFACE_AND_STD_RUNTIME`](../reference/IO_INTERFACE_AND_STD_RUNTIME.md) (the
 executor ABI, §3, and the schedule IO-1a/b/c this plan must not disturb),
 [`ASYNC_AWAIT_SITE_FUSION`](../reference/ASYNC_AWAIT_SITE_FUSION.md) (landed
 fusion), [`REFERENCES_AND_ORIGINS`](REFERENCES_AND_ORIGINS.md) (O5, no
 self-reference), [`ALLOCATOR_PLACEMENT`](../reference/ALLOCATOR_PLACEMENT.md)
 (the `alloc` argument's rule), [`NO_LIBC_BY_DEFAULT`](NO_LIBC_BY_DEFAULT.md)
-(P4, AFA-9's ordering), [`VALUES_BY_DEFAULT`](../VALUES_BY_DEFAULT.md)
+(P4, AFA-9's ordering), [`VALUES_BY_DEFAULT`](../reference/VALUES_AND_OWNERSHIP.md)
 (decision 40).
 
 ## 0. What is true today
@@ -273,7 +273,7 @@ static int leaf_resume(struct leaf_frame* f, __yo_future_header_t* task);       
 that pointer is a *task header*: the start of a heap block, of a `BoxFuture`
 block, of a stack slot, or of a scoped child inside another task's block. The
 executor never allocated the task and still does not. `now` is unaffected.
-[`IO_INTERFACE_AND_STD_RUNTIME`](IO_INTERFACE_AND_STD_RUNTIME.md) §3 is
+[`IO_INTERFACE_AND_STD_RUNTIME`](../reference/IO_INTERFACE_AND_STD_RUNTIME.md) §3 is
 restated for task headers when AFA-3 lands.
 
 **The operation entries** (`read`, `sleep`, `park`, … `-> IoFuture`) return a

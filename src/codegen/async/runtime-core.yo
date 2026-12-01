@@ -136,7 +136,7 @@ typedef struct __yo_waker_token_t {
   _Atomic int refs;
   // How many waker HANDLES share the token: 1 from __yo_waker_new, +1 per
   // __yo_waker_clone (std's Waker is a move-only value with Clone,
-  // plans/VALUES_BY_DEFAULT.md §3.13 A5). Each handle also holds one of
+  // plans/archive/VALUES_BY_DEFAULT.md §3.13 A5). Each handle also holds one of
   // 'refs'. Only the LAST handle's release drops the park future and the
   // loop's live-waker count, so a token stays one live waker for the loop
   // however many handles it has. Atomic because a clone or a release may run
@@ -439,7 +439,7 @@ static int __yo_async_strict_nesting(void) {
 
 // Process the tasks that are ready NOW (non-blocking). Bounded to the queue
 // length at entry: a task that re-enqueues itself on every resume (a loop
-// awaiting 'yield', a poll-until-finished race) would otherwise keep this
+// awaiting yield_now, a poll-until-finished race) would otherwise keep this
 // drain busy forever and the I/O poll that follows in __yo_async_poll_step
 // would never run — timers and sockets starve and the program spins
 // (issues/fixed/async-yield-loop-starves-io-poll.md). Continuations queued
@@ -496,7 +496,7 @@ static void __yo_async_poll_step(void) {
       "(join_all/race/any/timeout) was called from a spawned or awaited task. "
       "That nests the event loop and can deadlock. Make the function an "
       "io.async future and await it; to race tasks from inside a task, poll "
-      "is_finished() and await yield().\\n");
+      "is_finished() and await yield_now(io).\\n");
     fflush(stderr);
     __yo_abort();
   }
@@ -1663,7 +1663,7 @@ static void __yo_join_wait_add(__yo_io_future_t* w, void* task) {
 }`
   );
 });
-/// The native `Io`'s executor primitives (plans/backlog/IO_INTERFACE_AND_STD_RUNTIME.md
+/// The native `Io`'s executor primitives (plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md
 /// §2, §3): what the `IoVTable` entries `spawn`, `run_until` and `now` call,
 /// and the future a Yo-written `Io` builds an answered operation from
 /// (`IoFuture.completed`). Emitted after the target's backend, so every
@@ -1745,7 +1745,7 @@ static uint64_t __yo_io_now_ns(void) {
 });
 /// The native C entry an `IoVTable` field named `label` calls, or `.None`
 /// when the native Io has no such operation. This is the whole native table
-/// (plans/backlog/IO_INTERFACE_AND_STD_RUNTIME.md §2): the executor entries,
+/// (plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md §2): the executor entries,
 /// the reactor's `__yo_async_*_start` operations under their names without
 /// the `__yo_async_`/`_start` affixes (`__yo_async_spawn_start_cwd` is
 /// `spawn_cwd`), and the watch registrations (`poll_*`, `fs_event_*`). Every

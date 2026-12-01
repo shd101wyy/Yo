@@ -437,7 +437,3 @@ branches :: Type.map_variants(
 | `field.name`           | Field name as `comptime_str`                        |
 | `field.field_type`     | Field type as `Type`                                   |
 | `field.name.to_expr()` | Convert field name to `Expr` (via `FieldInfo.to_expr`) |
-
-## Design Document
-
-For the full design including implementation details, see `plans/reference/TYPE_REFLECTION.md`.

@@ -13,7 +13,8 @@ fcntl :: import("std/sys/fcntl");
 { write } :: import("std/libc/unistd");
 { env } :: import("std/env");
 { platform, Platform } :: import("std/process");
-{ yield, select, timeout } :: import("std/async");
+{ select, timeout } :: import("std/async");
+{ yield_now } :: import("std/async/waker");
 { sleep } :: import("std/sys/timer");
 { ArrayList } :: import("std/collections/array-list");
 { TcpListener, TcpStream } :: import("std/net/tcp");
@@ -138,7 +139,7 @@ _pending_recv_fails_after_close :: (fn(io : Io) -> unit)({
   mut(rbuf_uninit) := MaybeUninit(Array(u8, usize(16))).new();
   rbuf := (*u8)(rbuf_uninit.as_ptr());
   r_fut := tcp.recv(fd0, rbuf, usize(16), i32(0), io);
-  io.await(yield(io), io);
+  io.await(yield_now(io), io);
   assert(io.await(tcp.close(fd0, io), io) == i32(0), "close");
   assert(io.await(r_fut, io) < i32(0), "the pending recv fails once its fd is closed");
   io.await(tcp.close(fd1, io), io);
@@ -172,7 +173,7 @@ _aborted_recv_leaves_the_data :: (fn(io : Io) -> unit)({
     return(io.await(tcp.recv(fd0, b, usize(16), i32(0), io), io));
   });
   h := io.spawn(fut, io);
-  io.await(yield(io), io);
+  io.await(yield_now(io), io);
   h.abort();
   assert(match(h.await(io), .Some(_) => false, .None => true), "the recv task was aborted");
   assert(io.await(tcp.send(fd1, (*u8)("X"), usize(1), i32(0), io), io) == i32(1), "peer send");
@@ -215,13 +216,13 @@ _aborted_recv_behind_a_live_one :: (fn(io : Io) -> unit)({
     got
   });
   h := io.spawn(fut, io);
-  io.await(yield(io), io);
+  io.await(yield_now(io), io);
   h.abort();
   assert(match(h.await(io), .Some(_) => false, .None => true), "the recv task was aborted");
   mut(rbuf_uninit) := MaybeUninit(Array(u8, usize(16))).new();
   rbuf := (*u8)(rbuf_uninit.as_ptr());
   live := tcp.recv(fd0, rbuf, usize(16), i32(0), io);
-  io.await(yield(io), io);
+  io.await(yield_now(io), io);
   assert(io.await(tcp.send(fd1, (*u8)("X"), usize(1), i32(0), io), io) == i32(1), "peer send");
   assert(io.await(live, io) == i32(1), "the live recv gets the byte");
   assert(rbuf.* == u8(88), "and it is the byte that was sent");
@@ -260,7 +261,7 @@ _recvs_in_order :: (fn(io : Io, fifo : bool) -> unit)({
   mut(b2_uninit) := MaybeUninit(Array(u8, usize(16))).new();
   b2 := (*u8)(b2_uninit.as_ptr());
   r1 := tcp.recv(fd0, b1, usize(1), i32(0), io);
-  io.await(yield(io), io);
+  io.await(yield_now(io), io);
   r2 := tcp.recv(fd0, b2, usize(1), i32(0), io);
   assert(io.await(tcp.send(fd1, (*u8)("A"), usize(1), i32(0), io), io) == i32(1), "send A");
   if(fifo, {
@@ -310,7 +311,7 @@ _inline_recv_behind_a_parked_one :: (fn(io : Io) -> unit)({
   mut(b2_uninit) := MaybeUninit(Array(u8, usize(16))).new();
   b2 := (*u8)(b2_uninit.as_ptr());
   r1 := tcp.recv(fd0, b1, usize(1), i32(0), io);
-  io.await(yield(io), io);
+  io.await(yield_now(io), io);
   // The send completes inline: the byte is in fd0's buffer, not yet reaped.
   assert(io.await(tcp.send(fd1, (*u8)("A"), usize(1), i32(0), io), io) == i32(1), "send A");
   r2 := tcp.recv(fd0, b2, usize(1), i32(0), io);
@@ -356,7 +357,7 @@ _dup2_over_parked_recv :: (fn(io : Io) -> unit)({
   mut(buf_uninit) := MaybeUninit(Array(u8, usize(16))).new();
   buf := (*u8)(buf_uninit.as_ptr());
   parked := tcp.recv(a0, buf, usize(16), i32(0), io);
-  io.await(yield(io), io);
+  io.await(yield_now(io), io);
   assert(pipe_io.dup2(b0, a0) == a0, "dup2 onto the parked fd");
   r := io.await(parked, io);
   unsafe(printf("  parked recv after dup2 = %d\n", r));
@@ -406,7 +407,7 @@ _await_completed_by_poll :: (fn(io : Io) -> unit)({
   pbuf := (*u8)(pbuf_uninit.as_ptr());
   unrelated := tcp.recv(u0, ubuf, usize(16), i32(0), io);
   r := tcp.recv(p0, pbuf, usize(16), i32(0), io);
-  io.await(yield(io), io);
+  io.await(yield_now(io), io);
   assert(io.await(tcp.send(p1, (*u8)("x"), usize(1), i32(0), io), io) == i32(1), "feed r");
   assert(io.await(r, io) == i32(1), "the awaited recv returns");
   // Now end the unrelated recv: closing its fd fails it with EBADF.
@@ -449,7 +450,7 @@ _spawn_recvfrom_and_abort :: (fn(fd : i32, io : Io) -> unit)({
     r + i32(len.*)
   });
   h := io.spawn(fut, io);
-  io.await(yield(io), io);
+  io.await(yield_now(io), io);
   h.abort();
   assert(match(h.await(io), .Some(_) => false, .None => true), "the recvfrom task was aborted");
 });
@@ -462,8 +463,8 @@ _aborted_recvfrom_frame_outlives_the_op :: (fn(io : Io) -> unit)({
   assert(fcntl.setfl(fd0, fcntl.getfl(fd0) | O_NONBLOCK) == i32(0), "fd0 nonblocking");
   _spawn_recvfrom_and_abort(fd0, io);
   // Let the loop deliver whatever the cancelled operation still reports.
-  io.await(yield(io), io);
-  io.await(yield(io), io);
+  io.await(yield_now(io), io);
+  io.await(yield_now(io), io);
   io.await(tcp.close(fd0, io), io);
   io.await(tcp.close(fd1, io), io);
 });
@@ -496,7 +497,7 @@ _spawn_named_recv_and_abort :: (fn(fd : i32, io : Io) -> unit)({
     e.await(r, e) + i32(b.*)
   });
   h := io.spawn(fut, io);
-  io.await(yield(io), io);
+  io.await(yield_now(io), io);
   h.abort();
   _r := h.await(io);
 });
@@ -509,8 +510,8 @@ _aborted_named_recv_does_not_write_into_the_released_frame :: (fn(io : Io) -> un
   assert(fcntl.setfl(fd0, fcntl.getfl(fd0) | O_NONBLOCK) == i32(0), "nonblocking");
   _spawn_named_recv_and_abort(fd0, io);
   assert(io.await(tcp.send(fd1, (*u8)("XXXXXXXX"), usize(8), i32(0), io), io) == i32(8), "send");
-  io.await(yield(io), io);
-  io.await(yield(io), io);
+  io.await(yield_now(io), io);
+  io.await(yield_now(io), io);
   io.await(tcp.close(fd0, io), io);
   io.await(tcp.close(fd1, io), io);
 });
@@ -589,7 +590,7 @@ _nested_select_read_does_not_write_after_select :: (fn(io : Io) -> unit)({
   while(k < i32(20), k = (k + i32(1)), {
     // 32 bytes, no newline: the line read would keep waiting.
     _w := io.await(client.write_str("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", io), ioe);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     s := match(
       server.take(),
       .Some(x) => x,
@@ -606,8 +607,8 @@ _nested_select_read_does_not_write_after_select :: (fn(io : Io) -> unit)({
     v1 := _filled(usize(4096));
     v2 := _filled(usize(4096));
     v3 := _filled(usize(4096));
-    io.await(yield(io), io);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
+    io.await(yield_now(io), io);
     total = (((total + _not_filled(&v1)) + _not_filled(&v2)) + _not_filled(&v3));
     server = .Some(back);
   });

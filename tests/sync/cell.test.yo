@@ -2,7 +2,7 @@
 // one thread, with no mark and no panic path
 // (issues/fixed/2026-10-23-should-yo-add-a-flagless-cell.md, STD_RUST_ALIGNMENT Q6).
 { assert } :: import("std/assert");
-{ yield } :: import("std/async");
+{ yield_now } :: import("std/async/waker");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { Cell } :: import("std/sync/cell");
@@ -76,12 +76,12 @@ test("a Cell counter shared by tasks across an await", {
   counter := Rc.new(Cell(i32).new(i32(0)));
   task1 := io.async({ counter : Rc.clone(&counter) }(io : Io) => {
     counter.*.set(counter.*.get() + i32(1));
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     counter.*.set(counter.*.get() + i32(1));
   });
   task2 := io.async({ counter : Rc.clone(&counter) }(io : Io) => {
     counter.*.set(counter.*.get() + i32(10));
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     counter.*.set(counter.*.get() + i32(10));
   });
   assert(counter.*.get() == i32(0), "tasks are lazy");

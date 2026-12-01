@@ -2,7 +2,7 @@
 //!
 //! Yo's async runtime can suspend a task on I/O, but until this module there
 //! was no way for one task to be woken by ANOTHER task's progress. So every
-//! std primitive that waits on a peer polled a clock — `yield`, a contended
+//! std primitive that waits on a peer polled a clock — a yield, a contended
 //! `async.Mutex.lock`, a blocked `async.Channel` send or recv — which puts a
 //! **millisecond floor under every hand-off**: a producer/consumer pair caps
 //! at ~1000 hand-offs per second no matter how fast the work is.
@@ -64,7 +64,7 @@ IO_future :: import("../sys/future.yo");
 /// `Watcher`'s event-loop callback once had
 /// (`issues/fixed/a-dropped-watcher-leaves-the-event-loop-calling-freed-memory.md`).
 ///
-/// A `Waker` is a move-only value (plans/VALUES_BY_DEFAULT.md §3.13 A5): it
+/// A `Waker` is a move-only value (plans/archive/VALUES_BY_DEFAULT.md §3.13 A5): it
 /// has one owner, and dropping it releases its token. A waiter list moves
 /// the waker in (`waiters.push(p.waker())`) and moves it back out to fire it
 /// (`waiters.remove(usize(0))`); a closure that fires it from another thread
@@ -84,7 +84,7 @@ Waker :: struct(
 // (`__yo_waker_wake`, `__yo_waker_is_woken`, `__yo_waker_release`) is
 // thread-safe: a foreign wake or release posts to the owner loop instead of
 // touching the park (rule D7). So the raw pointer may be moved and shared
-// across threads (plans/VALUES_BY_DEFAULT.md decision 38 E: a type holding one
+// across threads (plans/reference/VALUES_AND_OWNERSHIP.md decision 38 E: a type holding one
 // opts in).
 impl(Waker, Send());
 impl(Waker, Sync());
@@ -172,22 +172,13 @@ park :: (fn(register : &Impl(Fn(w : Waker) -> unit), io : Io) -> Impl(Future(uni
 /// Give the event loop ONE turn, including an I/O poll, and come back — a
 /// fairness yield with no timer under it.
 ///
-/// `std/async`'s `yield` is this, as of v0.2.32 — the two are the same
-/// mechanism and either name is fine. It could not be until then for a
-/// bootstrap reason, not a design one: `yield` is on the compiler's own import
-/// path (through `std/fs/watch`), and the SEED compiler that builds this tree
-/// emits the async runtime IT was built with — so pointing `yield` here failed
-/// to LINK the compiler until a published seed carried
-/// `__yo_async_yield_start`. v0.2.31 is the first that does.
-///
 /// The mechanism: the future is created PENDING and completed at the top of
 /// the next ready-task drain, after that drain has measured its budget, so the
 /// resumed continuation lands beyond the budget and runs in the following step
 /// — with exactly one `__yo_io_poll()` in between. An already-complete future
 /// would not do: the await point takes an inline fast path for one of those
-/// and the task never leaves the C stack, which is the spin that once made a
-/// poll-until-finished loop starve I/O
-/// (issues/fixed/build-smoke-hangs-registry-perturbation.md).
+/// and the task never leaves the C stack, so a poll-until-finished loop
+/// built on it would spin and starve I/O.
 yield_now :: (fn(io : Io) -> Impl(Future(unit, Io)))(
   io.async((io : Io) => {
     _r := io.await(IO_future.yield(io), io);

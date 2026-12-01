@@ -361,7 +361,3 @@ bytes (the owner and the cell's extent), and a placed container buffer's is
   global `Rc`/`Arc` cell is only 16-aligned, so an `Rc` or `Arc` of such a type
   must be placed. No Yo type is aligned above 16 today; an `extern` C type can
   be.
-
-The design decisions are summarized in
-`plans/reference/EXPLICIT_ALLOCATORS.md`, and the placement rules ("global by
-default, placement by argument") in `plans/reference/ALLOCATOR_PLACEMENT.md`.

@@ -99,7 +99,7 @@ answer := t.join(); // 42
 
 ```yo
 { Thread } :: import("std/thread");
-{ yield } :: import("std/async");
+{ yield_now } :: import("std/async/waker");
 
 // 派生一个专用线程（不使用异步）
 thread := Thread(unit).spawn(io => {
@@ -110,7 +110,7 @@ thread.join();
 // 派生一个支持异步 I/O 的线程
 thread := Thread(unit).spawn((io : Io) => {
   task := io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     return(i32(42));
   });
   result := io.await(task, io);
@@ -178,7 +178,7 @@ ThreadPool.is_shutdown : (fn(self : &ThreadPool) -> bool);
 
 ```yo
 { ThreadPool, spawn, spawn_on, worker_id } :: import("std/thread");
-{ yield } :: import("std/async");
+{ yield_now } :: import("std/async/waker");
 
 pool := ThreadPool.new(usize(4));
 
@@ -190,7 +190,7 @@ spawn(&pool, (io : Io) => {
 // 在线程池上运行异步任务——每个工作线程都有自己的事件循环
 spawn(&pool, (io : Io) => {
   task := io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
   });
   io.await(task, io);
 });
@@ -357,7 +357,7 @@ issues/fixed/a-closure-typed-slot-never-releases-its-captures.md）。异步任�
 
 只有实现了 `Send` 的类型才能被移动到另一个线程，只有实现了 `Sync` 的类型才能在线程之间共享（`Arc` 的载荷、模块级全局变量）；见 `THREAD_SAFETY.md` 的“Send 与 Sync 特质”：
 
-- **可发送**：基本类型（`i32`、`bool` 等）、由 Send 字段组成的值类型结构体/枚举/元组、`String`、`T` 为 Send 时的 `ArrayList(T)` 与 `HashSet(T)`、`K` 与 `V` 为 Send 时的 `HashMap(K, V)`（各自唯一地拥有自己的缓冲区）、`Arc(T)`（其载荷是 `Send` 且 `Sync` 的）、`std/sync` 的类型（`T` 为 Send 时的 `Mutex(T)` 与 `Channel(T)`、`Atomic*` 包装器以及其他锁）、`Box(Dyn(Trait, Send))`（具体类型在 `dyn(...)` 处检查；在 v0.2.77 中，拥有型载荷仍使用原子引用计数），以及捕获值全部为 Send、且代码不触及任何非 Send 模块级全局变量的函数值（具名函数或闭包）—— 在编译器能看到该值的地方按值判断：派生闭包体、`Impl(Fn(...), Send)` 或 `Impl(FnOnce(...), Send)` 参数、泛型 `where(T <: Send)` 参数、被捕获的变量
+- **可发送**：基本类型（`i32`、`bool` 等）、由 Send 字段组成的值类型结构体/枚举/元组、`String`、`T` 为 Send 时的 `ArrayList(T)` 与 `HashSet(T)`、`K` 与 `V` 为 Send 时的 `HashMap(K, V)`（各自唯一地拥有自己的缓冲区）、`Arc(T)`（其载荷是 `Send` 且 `Sync` 的）、`std/sync` 的类型（`T` 为 Send 时的 `Mutex(T)` 与 `Channel(T)`、`Atomic*` 包装器以及其他锁）、`Box(Dyn(Trait, Send))`（具体类型在 `dyn(...)` 处检查），以及捕获值全部为 Send、且代码不触及任何非 Send 模块级全局变量的函数值（具名函数或闭包）—— 在编译器能看到该值的地方按值判断：派生闭包体、`Impl(Fn(...), Send)` 或 `Impl(FnOnce(...), Send)` 参数、泛型 `where(T <: Send)` 参数、被捕获的变量
 - **不可发送**：`Rc(T)`（非原子引用计数）以及持有它的值、未选择加入的裸指针及持有裸指针的类型、约束中不含 `Send` 的 `Box(Dyn(Trait))`、`Io`、`JoinHandle`、借用其捕获的闭包，捕获了上述任一值或触及非 Send 全局变量的函数值，以及在该处不知道其值的裸 `fn(...)` 类型（结构体字段、`Channel(fn() -> unit)` 的载荷）—— 见 `THREAD_SAFETY.md` 的“跨线程的函数与闭包”
 
 `Rc` 对象图只属于它所在的线程（Rust 的规则）。`String`，以及元素为 `Send` 的集合，本身是 `Send` 的：按值移动到另一个线程；多个线程都要读取的数据则通过 `Arc` 共享。
@@ -425,7 +425,7 @@ Thread(unit).spawn(io => {
 thread := Thread(unit).spawn((io : Io) => {
   // 此线程拥有自己的事件循环
   task := io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
   });
   io.await(task, io);
 });

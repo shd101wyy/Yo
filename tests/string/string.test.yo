@@ -2150,7 +2150,7 @@ test("String replace, every occurrence: with empty search inserts everywhere", {
 });
 // ===== FromString / s.parse(T) (D12) =====
 test("parse(i32) distinguishes empty, garbage and overflow", {
-  // The whole point of D12: parse_i32 collapsed all three into .None.
+  // The whole point of D12: the old `Option` parse collapsed all three into `.None`.
   assert(match(`42`.parse(i32), .Ok(v) => (v == i32(42)), .Err(_) => false), "42 parses");
   assert(
     match(``.parse(i32), .Ok(_) => false, .Err(e) => match(e, .Empty => true, _ => false)),
@@ -2243,57 +2243,51 @@ test("the radix parsers report a bad radix instead of silently failing", {
     "signed hex with a sign"
   );
 });
-test("the deprecated parse_* Option methods still agree with parse(T)", {
-  assert(`42`.parse_i32().unwrap() == i32(42), "parse_i32 still works");
-  assert(`12x`.parse_i32().is_none(), "and still collapses garbage to .None");
-  assert(`2147483648`.parse_i32().is_none(), "and overflow to .None");
-  assert(`ff`.parse_u64_radix(u32(16)).unwrap() == u64(255), "radix form still works");
+// ===== parse(f64) =====
+test("String parse(f64) accepts the Rust f64::from_str grammar", {
+  assert_approx(String.from("3.25").parse(f64).unwrap_or(f64(0)), f64(3.25), f64(0.000000000001), "plain decimal");
+  assert_approx(String.from("-1.5e-3").parse(f64).unwrap_or(f64(0)), f64(-0.0015), f64(0.000000000001), "signed exponent");
+  assert_approx(String.from(".5").parse(f64).unwrap_or(f64(0)), f64(0.5), f64(0.000000000001), "leading dot");
+  assert_approx(String.from("5.").parse(f64).unwrap_or(f64(0)), f64(5), f64(0.000000000001), "trailing dot");
+  assert_approx(String.from("+2").parse(f64).unwrap_or(f64(0)), f64(2), f64(0.000000000001), "explicit plus");
+  assert_approx(String.from("01").parse(f64).unwrap_or(f64(0)), f64(1), f64(0.000000000001), "leading zero (unlike JSON)");
+  assert(String.from("inf").parse(f64).is_ok(), "inf");
+  assert(String.from("NAN").parse(f64).is_ok(), "NAN (case-insensitive)");
+  assert(String.from("Infinity").parse(f64).is_ok(), "Infinity");
 });
-// ===== parse_f64 =====
-test("String parse_f64 accepts the Rust f64::from_str grammar", {
-  assert_approx(String.from("3.25").parse_f64().unwrap_or(f64(0)), f64(3.25), f64(0.000000000001), "plain decimal");
-  assert_approx(String.from("-1.5e-3").parse_f64().unwrap_or(f64(0)), f64(-0.0015), f64(0.000000000001), "signed exponent");
-  assert_approx(String.from(".5").parse_f64().unwrap_or(f64(0)), f64(0.5), f64(0.000000000001), "leading dot");
-  assert_approx(String.from("5.").parse_f64().unwrap_or(f64(0)), f64(5), f64(0.000000000001), "trailing dot");
-  assert_approx(String.from("+2").parse_f64().unwrap_or(f64(0)), f64(2), f64(0.000000000001), "explicit plus");
-  assert_approx(String.from("01").parse_f64().unwrap_or(f64(0)), f64(1), f64(0.000000000001), "leading zero (unlike JSON)");
-  assert(String.from("inf").parse_f64().is_some(), "inf");
-  assert(String.from("NAN").parse_f64().is_some(), "NAN (case-insensitive)");
-  assert(String.from("Infinity").parse_f64().is_some(), "Infinity");
+test("String parse(f64) rejects what atof would silently accept", {
+  assert(String.from(" 1").parse(f64).is_err(), "leading whitespace");
+  assert(String.from("1 ").parse(f64).is_err(), "trailing whitespace");
+  assert(String.from("0x1p3").parse(f64).is_err(), "hex float");
+  assert(String.from("1.2.3").parse(f64).is_err(), "two dots");
+  assert(String.from("").parse(f64).is_err(), "empty");
+  assert(String.from("1e").parse(f64).is_err(), "dangling exponent");
+  assert(String.from("1e+").parse(f64).is_err(), "exponent sign with no digits");
+  assert(String.from(".").parse(f64).is_err(), "dot alone (no digits)");
+  assert(String.from("abc").parse(f64).is_err(), "not a number");
 });
-test("String parse_f64 rejects what atof would silently accept", {
-  assert(String.from(" 1").parse_f64().is_none(), "leading whitespace");
-  assert(String.from("1 ").parse_f64().is_none(), "trailing whitespace");
-  assert(String.from("0x1p3").parse_f64().is_none(), "hex float");
-  assert(String.from("1.2.3").parse_f64().is_none(), "two dots");
-  assert(String.from("").parse_f64().is_none(), "empty");
-  assert(String.from("1e").parse_f64().is_none(), "dangling exponent");
-  assert(String.from("1e+").parse_f64().is_none(), "exponent sign with no digits");
-  assert(String.from(".").parse_f64().is_none(), "dot alone (no digits)");
-  assert(String.from("abc").parse_f64().is_none(), "not a number");
+// ===== parse_i64_radix_res / parse_u64_radix_res =====
+test("String parse_i64_radix_res", {
+  assert(String.from("ff").parse_i64_radix_res(u32(16)).unwrap_or(i64(-999)) == i64(255), "hex");
+  assert(String.from("-ff").parse_i64_radix_res(u32(16)).unwrap_or(i64(0)) == i64(-255), "negative hex");
+  assert(String.from("101").parse_i64_radix_res(u32(2)).unwrap_or(i64(-999)) == i64(5), "binary");
+  assert(String.from("z").parse_i64_radix_res(u32(36)).unwrap_or(i64(-999)) == i64(35), "base 36");
+  assert(String.from("+7").parse_i64_radix_res(u32(10)).unwrap_or(i64(-999)) == i64(7), "explicit plus");
+  assert(String.from("-8000000000000000").parse_i64_radix_res(u32(16)).unwrap_or(i64(0)) == i64.MIN, "exactly i64.MIN");
+  assert(String.from("ffffffffffffffff").parse_i64_radix_res(u32(16)).is_err(), "overflows i64");
+  assert(String.from("2").parse_i64_radix_res(u32(2)).is_err(), "digit not valid in radix");
+  assert(String.from("1_0").parse_i64_radix_res(u32(10)).is_err(), "underscore rejected (Rust from_str_radix)");
+  assert(String.from("").parse_i64_radix_res(u32(10)).is_err(), "empty");
+  assert(String.from("8").parse_i64_radix_res(u32(1)).is_err(), "radix below 2");
+  assert(String.from("8").parse_i64_radix_res(u32(37)).is_err(), "radix above 36");
 });
-// ===== parse_i64_radix / parse_u64_radix =====
-test("String parse_i64_radix", {
-  assert(String.from("ff").parse_i64_radix(u32(16)).unwrap_or(i64(-999)) == i64(255), "hex");
-  assert(String.from("-ff").parse_i64_radix(u32(16)).unwrap_or(i64(0)) == i64(-255), "negative hex");
-  assert(String.from("101").parse_i64_radix(u32(2)).unwrap_or(i64(-999)) == i64(5), "binary");
-  assert(String.from("z").parse_i64_radix(u32(36)).unwrap_or(i64(-999)) == i64(35), "base 36");
-  assert(String.from("+7").parse_i64_radix(u32(10)).unwrap_or(i64(-999)) == i64(7), "explicit plus");
-  assert(String.from("-8000000000000000").parse_i64_radix(u32(16)).unwrap_or(i64(0)) == i64.MIN, "exactly i64.MIN");
-  assert(String.from("ffffffffffffffff").parse_i64_radix(u32(16)).is_none(), "overflows i64");
-  assert(String.from("2").parse_i64_radix(u32(2)).is_none(), "digit not valid in radix");
-  assert(String.from("1_0").parse_i64_radix(u32(10)).is_none(), "underscore rejected (Rust from_str_radix)");
-  assert(String.from("").parse_i64_radix(u32(10)).is_none(), "empty");
-  assert(String.from("8").parse_i64_radix(u32(1)).is_none(), "radix below 2");
-  assert(String.from("8").parse_i64_radix(u32(37)).is_none(), "radix above 36");
-});
-test("String parse_u64_radix", {
-  assert(String.from("ff").parse_u64_radix(u32(16)).unwrap_or(u64(999)) == u64(255), "hex");
-  assert(String.from("ffffffffffffffff").parse_u64_radix(u32(16)).unwrap_or(u64(0)) == u64.MAX, "u64 max");
-  assert(String.from("+7").parse_u64_radix(u32(10)).unwrap_or(u64(999)) == u64(7), "explicit plus");
-  assert(String.from("-1").parse_u64_radix(u32(10)).is_none(), "minus rejected for unsigned (Rust parity)");
-  assert(String.from("2").parse_u64_radix(u32(2)).is_none(), "digit not valid in radix");
-  assert(String.from("100000000000000000000").parse_u64_radix(u32(10)).is_none(), "overflows u64");
+test("String parse_u64_radix_res", {
+  assert(String.from("ff").parse_u64_radix_res(u32(16)).unwrap_or(u64(999)) == u64(255), "hex");
+  assert(String.from("ffffffffffffffff").parse_u64_radix_res(u32(16)).unwrap_or(u64(0)) == u64.MAX, "u64 max");
+  assert(String.from("+7").parse_u64_radix_res(u32(10)).unwrap_or(u64(999)) == u64(7), "explicit plus");
+  assert(String.from("-1").parse_u64_radix_res(u32(10)).is_err(), "minus rejected for unsigned (Rust parity)");
+  assert(String.from("2").parse_u64_radix_res(u32(2)).is_err(), "digit not valid in radix");
+  assert(String.from("100000000000000000000").parse_u64_radix_res(u32(10)).is_err(), "overflows u64");
 });
 // ===== trim_*_matches =====
 test("trim_start_matches removes EVERY leading occurrence", {

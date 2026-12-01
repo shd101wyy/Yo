@@ -11,7 +11,7 @@ against the tree and the seed. Each one whose Generation A shipped in a
 release up to v0.2.66 is either DONE (marked in its section, with the PR or
 the branch) or says why it is not actionable. The only entries still open
 are the decision 36 `Copy`-flip leftovers, which are tracked in
-`plans/VALUES_BY_DEFAULT.md`, and `__yo_build_doc`'s dead slot, whose
+`plans/reference/VALUES_AND_OWNERSHIP.md`, and `__yo_build_doc`'s dead slot, whose
 Generation A never landed.
 
 ## Problem
@@ -213,7 +213,7 @@ token API. So the compiler bumped the dependency to `^0.0.9` and deleted
 
 ## Seed-gated follow-up (2026-10-05): `Box.clone(w)` and the wrapper/payload clash error
 
-`plans/VALUES_BY_DEFAULT.md` decision 32. The spelling of a wrapper's own
+`plans/reference/VALUES_AND_OWNERSHIP.md` decision 32. The spelling of a wrapper's own
 member is `Box.clone(w)` (`Rc.clone(w)` after V1 step 1): a method called
 through an unapplied generic type constructor, its arguments inferred from
 the receiver. A seed without the feature reports it as E0610, so `src/` and
@@ -239,7 +239,7 @@ evaluates. As planned:
 
 ## Seed-gated follow-up (2026-10-04): `Allocator`/`AllocatorVTable` move into the prelude
 
-`plans/VALUES_BY_DEFAULT.md` §3.11, V1 std Generation A first bullet. The move
+`plans/archive/VALUES_BY_DEFAULT.md` §3.11, V1 std Generation A first bullet. The move
 is NOT plain std code to the seed:
 
 - The borrow-mask analysis recognises an allocator vtable call by the
@@ -275,7 +275,7 @@ Generation A, #1188).
 
 ## Seed-gated follow-up (2026-10-06): closure capture lists in `std/` and `src/`
 
-`plans/VALUES_BY_DEFAULT.md` decision 35 (V3b, capture lists, branch
+`plans/reference/VALUES_AND_OWNERSHIP.md` decision 35 (V3b, capture lists, branch
 `feat/vbd-capture-lists`). The compiler parses and checks
 `{ x, imm(y), mut(z) : &mut w }(params) => body`; a seed without it rejects
 `{ imm(y) }` as "a struct literal, not a block" and has no meaning for a record
@@ -294,7 +294,7 @@ called with parameters. Nothing in `std/` or `src/` uses the form.
 
 ## Seed-gated follow-up (2026-10-06): the `Send`/`Sync` split's std bounds
 
-`plans/VALUES_BY_DEFAULT.md` §3.8 and decision 38 E. The tree compiler derives
+`plans/archive/VALUES_BY_DEFAULT.md` §3.8 and decision 38 E. The tree compiler derives
 `Sync` (today's `Send`) and the narrower `Send`; the v0.2.52 seed knows only
 `Send`, and to it `Sync` is a plain trait with no impls. So a std bound that
 names `Sync` makes every instantiation fail under the seed (`Arc(i32)` would
@@ -332,7 +332,7 @@ miss `Sync`).
 
 ## Seed-gated follow-up (2026-10-06): decision 36's `Copy` flip
 
-`plans/VALUES_BY_DEFAULT.md` decision 36 (its phase section, "Decision 36:
+`plans/reference/VALUES_AND_OWNERSHIP.md` decision 36 (its phase section, "Decision 36:
 the `Copy` trait"). The prelude `Copy` trait, its `where(Self <: Clone)`
 supertrait and its impls are plain std code to the v0.2.52 seed (an
 ordinary marker trait with a `Self` constraint), so they landed in
@@ -364,11 +364,11 @@ structural `Copy` and `Clone`, the raw-pointer clone clash, and the
   it; after the function-body `derive` fix and `markdown_yo`'s upstream
   derives. **The flip itself DONE in #1280** (v0.2.56: a plain type without
   `Copy` copies only explicitly). What is left of it is tracked by
-  `plans/VALUES_BY_DEFAULT.md` decision 36 and V2b, not by a seed gate.
+  `plans/reference/VALUES_AND_OWNERSHIP.md` decision 36 and V2b, not by a seed gate.
 - Delete `MoveOnly`. **DONE in #1281** (v0.2.56).
 ## Seed-gated follow-up (2026-10-05): rename the shared cell `Box` to `Rc`
 
-`plans/VALUES_BY_DEFAULT.md` §6 V1 step 1. The rename is NOT plain std code
+`plans/archive/VALUES_BY_DEFAULT.md` §6 V1 step 1. The rename is NOT plain std code
 to the seed:
 
 - The compiler recognises the shared cell by name. The CTFE instance-name
@@ -519,7 +519,7 @@ and their rare groups) read through file-local `_vh_*` helpers the same way
 literals back and delete the fillers in the release after the fix ships.
 
 Decision 43's N1f (v0.2.75) added the closure trait `FnMut(...)`
-(`plans/VALUES_BY_DEFAULT.md` decision 37, its 2026-11-03 as-built note;
+(`plans/reference/VALUES_AND_OWNERSHIP.md` decision 37, its 2026-11-03 as-built note;
 VERDICTS-15). std could not name `FnMut` while the seed that compiled it did
 not parse it, so its call-repeatedly callbacks (`for_each`, the Iterator and
 stream adapters, `sort_by`/`sort_by_key`/`binary_search_by`, `retain`,
@@ -628,7 +628,7 @@ dependency is judged from v0.2.79 on. The recorder keeps `is_deref_swept_tree` (
 
 ## Seed-gated follow-up (2026-11-02): V5 cells — `Rc`/`Arc` become views over `__yo_cell`
 
-V5 Generation A completion (`plans/VALUES_BY_DEFAULT.md` §V5 and §3.5 "Left to V5") retypes the two counted
+V5 Generation A completion (`plans/archive/VALUES_BY_DEFAULT.md` §V5 and §3.5 "Left to V5") retypes the two counted
 handles and moves their constructors onto the cell, which takes the allocator itself:
 
 ```yo ignore
@@ -1027,7 +1027,7 @@ to-a-file mode). Closed
 **Generation A** (feat/vbd-v2b-index-mut): the compiler accepts projection
 results (`-> &T` / `-> &mut T`, decision 24) and dispatches the subscript
 through either `index` shape. Writes go through `index_mut` when the read
-resolved to a projection. The as-built note is in `plans/VALUES_BY_DEFAULT.md`
+resolved to a projection. The as-built note is in `plans/archive/VALUES_BY_DEFAULT.md`
 V2b.
 
 **Generation B (once `SEED_VERSION` ≥ the release carrying Generation A):**
@@ -1049,14 +1049,14 @@ before then:
 - `tests/index.test.yo` moves its local `VIndex`/`VIndexMut` cases onto the
   prelude traits.
 
-**Generation B DONE in #1361** (v0.2.63; `plans/VALUES_BY_DEFAULT.md` V2b):
+**Generation B DONE in #1361** (v0.2.63; `plans/archive/VALUES_BY_DEFAULT.md` V2b):
 the prelude `Index`/`IndexMut` and `IndexUnchecked`/`IndexUncheckedMut` have
 the projection shapes, every std impl is split, and `String` has a read-only
 byte index.
 
 ## Seed-gated follow-up (2026-10-12): `src/` moves back to the unique `Box`
 
-`plans/VALUES_BY_DEFAULT.md` §6 V1 step 2. Generation A
+`plans/archive/VALUES_BY_DEFAULT.md` §6 V1 step 2. Generation A
 (`feat/vbd-v1-step2-box`) added the unique `Box(V)` to the prelude and the
 compiler support behind it: `b.*` as the payload place, patterns through it,
 the GC walk (and the isolated-transfer walk, deleted since), the niche. The prelude half is plain std Yo the v0.2.59
@@ -1083,7 +1083,7 @@ use one yet.
 verifier's local cells are the unique `Box`. The ref-handle owner chains and
 `consumed_at_token` drop their cell entirely (`Option(Self)`,
 `Option(Token)`). `FuncMeta` and `DocModule` stay `Rc` (V1 Step 2's "as
-built" in `plans/VALUES_BY_DEFAULT.md` says why).
+built" in `plans/reference/VALUES_AND_OWNERSHIP.md` says why).
 
 ## Seed-gated follow-up (2026-10-06): local borrows (VALUES_BY_DEFAULT V3)
 

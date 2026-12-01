@@ -6,7 +6,7 @@
 { Deque } :: import("std/collections/deque");
 { RefCell } :: import("std/sync/refcell");
 { platform, Platform } :: import("std/process");
-{ yield } :: import("std/async");
+{ yield_now } :: import("std/async/waker");
 /// The parallelism-soundness corpus (`plans/archive/PARALLELISM_SOUNDNESS.md`, Phase 0).
 ///
 /// One `comptime_expect_error` block per rule the plan's phases add, and one
@@ -232,7 +232,7 @@ comptime_expect_error({
 // borrowing future reads after its suspension.
 _slot_peek :: (fn(w : &Slot, io : Io) -> Impl(Future(i64, Io)))(
   io.async({ w : &w.* }(io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     match(w.o, .Some(v) => v, .None => i64(0))
   })
 );
@@ -765,7 +765,7 @@ _d9_take_own :: (fn(sink(cb) : Impl(Fn() -> unit)) -> unit)({
   cb();
 });
 // Canary for a `Dyn(Fn, Send, Sync)` shared by two threads at once and by the
-// spawning thread. A `Dyn` owns its payload (plans/VALUES_BY_DEFAULT.md
+// spawning thread. A `Dyn` owns its payload (plans/reference/VALUES_AND_OWNERSHIP.md
 // decision 7), so the three share it through an `Arc`, whose count every copy
 // retains and releases atomically. TSan (scripts/tsan-thread-corpus.sh)
 // reported the plain-box version, when the copies shared the Dyn's own box, as

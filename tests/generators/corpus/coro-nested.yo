@@ -1,0 +1,30 @@
+// C12: a coroutine that owns and resumes another, by value.
+running_mean :: (fn() -> Impl(Coroutine(i64)(Yield := i64, Return := i64)))(
+  coro((first : i64) => {
+    mut(sum) := i64(0);
+    mut(n) := i64(0);
+    mut(x) := first;
+    while(x >= i64(0), {
+      sum = (sum + x);
+      n = (n + i64(1));
+      x = yield(sum / n);
+    });
+    n
+  })
+);
+twice :: (fn() -> Impl(Coroutine(i64)(Yield := i64, Return := unit)))(
+  coro((first : i64) => {
+    mut(inner) := running_mean();
+    mut(x) := first;
+    while(x >= i64(0), {
+      m := match(inner.resume(x), .Yielded(v) => v, .Complete(_) => i64(0));
+      x = yield(m * i64(2));
+    });
+  })
+);
+main :: (fn() -> unit)({
+  mut(c) := twice();
+  c.resume(i64(1));
+  c.resume(i64(-1));
+});
+export(main);

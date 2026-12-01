@@ -1,6 +1,6 @@
 # Yo Roadmap
 
-**Updated 2026-11-29.** One line per item. The linked doc holds the detail,
+**Updated 2026-12-01.** One line per item. The linked doc holds the detail,
 the status and the history. A PR that lands, starts, slips or adds an item
 updates its line here in the same PR.
 
@@ -12,18 +12,35 @@ model (unique values, `Rc`/`Arc`/`Weak`, exclusivity-checked references whose
 origins name *what* is borrowed) and adds explicit capabilities, comptime and a
 built-in verifier.
 
-## Now: VALUES_BY_DEFAULT finishes
+## Now: v0.2.83 to v0.3.0
 
-[`VALUES_BY_DEFAULT.md`](VALUES_BY_DEFAULT.md); each release's full scope is in
-[`handover/VBD_RELEASE_SCHEDULE.md`](handover/VBD_RELEASE_SCHEDULE.md).
+Approved by the maintainer 2026-12-01; the per-release lane table, the
+sequencing and the risks are in
+[`backlog/POST_VBD_PLAN.md`](backlog/POST_VBD_PLAN.md) §4. A row is a target,
+not a gate.
 
 | Release | Content |
 | --- | --- |
-| v0.2.80 | Published 2026-11-26. The language migration is complete except for the value `str` alias: its deletion (S3b-`str` PR B) is a late rider of this release and is not in v0.2.81. The soundness claim is not made while known S1s stay open |
-| v0.2.81 | Published 2026-11-30. Implicit dup deleted (VERDICTS-70 rows 7–14) and `Rc.strong_count`/`Arc.strong_count` replace the `ref_count` builtin (row 6); owned destructuring consumes its source; `Deref` forwarding deleted; `Display`/`Debug` replace `ToString`, with `${x:spec}` on every `Display` type and a template's literal spec checked at compile time (VERDICTS-78 Q2, Q3 PR 2, to-file item 5); std's Rust alignment S-1–S-4 and S-6; IO-1b and the `wasm32-wasip1` fix; variant patterns (VERDICTS-88); the spec/proof soundness rules ([`SPEC_AND_PROOF`](backlog/SPEC_AND_PROOF.md) PR 0, 1a, 1b); the async allocation baseline ([`ALLOCATION_FREE_ASYNC`](backlog/ALLOCATION_FREE_ASYNC.md) AFA-0); errors as values adopted ([`ERRORS_AS_VALUES`](backlog/ERRORS_AS_VALUES.md) E-0a); reserved binder names (VERDICTS-72 rule (b)). Not in this release: S3b-`str` PR B, the derive `Deref` arms and comptime-proj B (they wait for the v0.2.81 seed), VERDICTS-78 Q3 PR 3, S-5 |
-| v0.2.82 | Implicit drop deleted (VERDICTS-70 row 15); VBD closes; a run-time `ensures` checked on every `return` (ERRORS_AS_VALUES E-0b, landed); the dead effect code deleted (E-0c, landed); the pieces that waited for the v0.2.81 seed (the derive `Deref` arms, comptime-proj B); VERDICTS-78 Q3 PR 3 (`append_to` and `Format` deleted, landed); S3b-`str` PR B, the value `str` alias deleted and `str`'s `slice_copy` replaced by the `&str` range projection (claim (L); branch `v0282/s3b-str-pr-b`) |
+| v0.2.83 | `try` ([`ERRORS_AS_VALUES`](backlog/ERRORS_AS_VALUES.md) E-1, E-2); [`ALLOCATION_FREE_ASYNC`](backlog/ALLOCATION_FREE_ASYNC.md) AFA-1, AFA-2; IO-1c, which finishes [`IO_INTERFACE_AND_STD_RUNTIME`](reference/IO_INTERFACE_AND_STD_RUNTIME.md); S3b-`str` PR E; [`SPEC_AND_PROOF`](backlog/SPEC_AND_PROOF.md) PR 2 and 3; AKC K5 blocking and the K7 exit audit ([`AGENT_KNOWLEDGE_CONSOLIDATION`](reference/AGENT_KNOWLEDGE_CONSOLIDATION.md) done); G-0b; G-0c/C-0b as filler |
+| v0.2.84 | E-3, E-4a/b, E-6 answered; AFA-3, AFA-4; [`STD_RUST_ALIGNMENT`](backlog/STD_RUST_ALIGNMENT.md) S-5 and the S-0 `as_str` repair; SPEC_AND_PROOF PR 4 (done); [`DEFAULT_ON_VERIFICATION`](backlog/DEFAULT_ON_VERIFICATION.md) SD starts |
+| v0.2.85 | E-4c/d; AFA-5, AFA-6; STD_RUST_ALIGNMENT P-2 starts; [`ZIG_STYLE_ALLOCATORS`](backlog/ZIG_STYLE_ALLOCATORS.md) A1 and A6; DEFAULT_ON_VERIFICATION S4 starts; [`GENERATORS`](backlog/GENERATORS.md) G-0d |
+| v0.2.86 | E-5 (errors as values done: `ctl`/`unwind` deleted); AFA-7; the generators decision; P-1 and P-4 |
+| v0.2.87 | AFA-8; G-1 (the general suspendable body); P-2 and P-1 end; ZIG_STYLE_ALLOCATORS C0 Generation A |
+| v0.2.88 | AFA-9 if adopted; G-2, G-3; C0 Generation B, A3; the extended prelude (VERDICTS-78 Q3); P-3 and P-5 if N2 landed (std done); S4 ends, strings in the verifier's subset |
+| v0.2.89 | AFA-9 ends; G-4; [`COROUTINES`](backlog/COROUTINES.md) C-1, C-3; ZIG_STYLE_ALLOCATORS A4 if N2 landed |
+| v0.2.90 | C-2, C-4; the 0.3 feature freeze; DEFAULT_ON_VERIFICATION S6a (report by default) if G3/G5/G6 hold |
+| v0.3.0 | A label release after the freeze (~early January 2027): whole-series notes and a docs pass. The soundness claim (S) only if the open S1s are closed, and that is not a gate |
 
-## Next: after VBD
+**v0.3.0 is the final 0.3 surface:** values and origins, errors as values with
+`try` and no `ctl`/`unwind`, `Io` as a value, a static `Impl(Future)` plus
+`BoxFuture`, `gen`, `coro`, `global_allocator`, and `logic`/`lemma`. If the
+generators decision at v0.2.86 says no, v0.3.0 ships errors as values and
+allocation-free async, and `gen` and `coro` move to v0.3.x. **Out of 0.3:**
+[`NO_LIBC_BY_DEFAULT`](backlog/NO_LIBC_BY_DEFAULT.md), DEFAULT_ON_VERIFICATION
+S6b, ZIG_STYLE_ALLOCATORS A5, and AFA-9 if its numbers do not justify it;
+v0.4.0's theme is no libc and erase by default.
+
+## Lanes after VBD
 
 Six lanes, at most four at once
 ([`backlog/POST_VBD_PLAN.md`](backlog/POST_VBD_PLAN.md)):
@@ -34,13 +51,13 @@ Six lanes, at most four at once
   `ctl`/`unwind` deleted, errors are values
   ([`ERRORS_AS_VALUES`](backlog/ERRORS_AS_VALUES.md)): `try` in v0.2.83, std
   in v0.2.84, the compiler in v0.2.84–85, the mechanism out in v0.2.86.
-  Generators ([`GENERATORS`](backlog/GENERATORS.md)): design landed; decision
-  after AFA-7/E-5 (v0.2.88+); G-1 builds the general suspendable body.
-  Coroutines ([`COROUTINES`](backlog/COROUTINES.md)): `coro` adopted; C-1 after
-  G-3 (v0.2.90–91), gated on the typing model and on `gen` working.
-- **B. Runtime.** The `Io` interface
-  ([`IO_INTERFACE_AND_STD_RUNTIME`](backlog/IO_INTERFACE_AND_STD_RUNTIME.md)),
-  then allocation-free async ([`ALLOCATION_FREE_ASYNC`](backlog/ALLOCATION_FREE_ASYNC.md);
+  Generators ([`GENERATORS`](backlog/GENERATORS.md)): design landed; G-0c's
+  evidence built in v0.2.83 (§9.5); decision at v0.2.86, after AFA-7/E-5,
+  gated on the model, the benchmarks and the eval; G-1 (v0.2.87) builds the
+  general suspendable body. Coroutines
+  ([`COROUTINES`](backlog/COROUTINES.md)): `coro` adopted; C-1 in v0.2.89,
+  gated on the typing model and on `gen` working.
+- **B. Runtime.** Allocation-free async ([`ALLOCATION_FREE_ASYNC`](backlog/ALLOCATION_FREE_ASYNC.md);
   AFA-1 in v0.2.83: future parameters specialized, the await graph recorded),
   `global_allocator`, and no libc by default
   ([`NO_LIBC_BY_DEFAULT`](backlog/NO_LIBC_BY_DEFAULT.md),
@@ -50,8 +67,9 @@ Six lanes, at most four at once
   [`CODEGEN_MEMORY_REDUCTION`](backlog/CODEGEN_MEMORY_REDUCTION.md),
   [`PARALLEL_COMPILATION`](backlog/PARALLEL_COMPILATION.md)) and the generated
   code ([`CODEGEN_PERFORMANCE`](backlog/CODEGEN_PERFORMANCE.md)).
-- **D. Docs and agents.** One source of truth for agents
-  ([`AGENT_KNOWLEDGE_CONSOLIDATION`](backlog/AGENT_KNOWLEDGE_CONSOLIDATION.md))
+- **D. Docs and agents.** One source of truth for agents (complete in
+  v0.2.83: the docs gate is blocking and the pack cap enforced,
+  [`AGENT_KNOWLEDGE_CONSOLIDATION`](reference/AGENT_KNOWLEDGE_CONSOLIDATION.md))
   and an evals corpus
   ([`BEND_LAWS_AND_AGENT_LOOP_LESSONS`](backlog/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md)).
 - **E. Verification.** Soundness first (SPEC_AND_PROOF PR 1a/1b and
@@ -84,7 +102,18 @@ Six lanes, at most four at once
 - Pattern matching ([`reference/MATCH_PATTERN_MATCHING.md`](reference/MATCH_PATTERN_MATCHING.md)).
 - Async state machines ([`reference/ASYNC_AWAIT_SITE_FUSION.md`](reference/ASYNC_AWAIT_SITE_FUSION.md)).
 - Safe mode phases 0a–5b.2 ([`backlog/SAFE_MODE.md`](backlog/SAFE_MODE.md)).
-- VBD through v0.2.80: values, `Rc`/`Arc`/`Weak` without a collector, origins.
+- `Io` is an interface value and the emitted C runtime its native implementation: IO-1a–IO-1c, done (IO-1c ships in v0.2.83) ([`reference/IO_INTERFACE_AND_STD_RUNTIME.md`](reference/IO_INTERFACE_AND_STD_RUNTIME.md)).
+- VALUES_BY_DEFAULT, closed at v0.2.82: every type a value, `Rc`/`Arc`/`Weak` without a collector, references with origins, no compile-time reference counting ([`reference/VALUES_AND_OWNERSHIP.md`](reference/VALUES_AND_OWNERSHIP.md)). Claim (L) is made: the language migration is complete. Claim (S) is not: test 7 passes, but known S1s remain open in safe code (lane A).
+
+The last three VALUES_BY_DEFAULT releases; the campaign record is
+[`archive/VALUES_BY_DEFAULT.md`](archive/VALUES_BY_DEFAULT.md); each release's full scope is in
+[`archive/VBD_RELEASE_SCHEDULE.md`](archive/VBD_RELEASE_SCHEDULE.md).
+
+| Release | Content |
+| --- | --- |
+| v0.2.80 | Published 2026-11-26. The language migration is complete except for the value `str` alias: its deletion (S3b-`str` PR B) is a late rider of this release and is not in v0.2.81. The soundness claim is not made while known S1s stay open |
+| v0.2.81 | Published 2026-11-30. Implicit dup deleted (VERDICTS-70 rows 7–14) and `Rc.strong_count`/`Arc.strong_count` replace the `ref_count` builtin (row 6); owned destructuring consumes its source; `Deref` forwarding deleted; `Display`/`Debug` replace `ToString`, with `${x:spec}` on every `Display` type and a template's literal spec checked at compile time (VERDICTS-78 Q2, Q3 PR 2, to-file item 5); std's Rust alignment S-1–S-4 and S-6; IO-1b and the `wasm32-wasip1` fix; variant patterns (VERDICTS-88); the spec/proof soundness rules ([`SPEC_AND_PROOF`](backlog/SPEC_AND_PROOF.md) PR 0, 1a, 1b); the async allocation baseline ([`ALLOCATION_FREE_ASYNC`](backlog/ALLOCATION_FREE_ASYNC.md) AFA-0); errors as values adopted ([`ERRORS_AS_VALUES`](backlog/ERRORS_AS_VALUES.md) E-0a); reserved binder names (VERDICTS-72 rule (b)). Not in this release: S3b-`str` PR B, the derive `Deref` arms and comptime-proj B (they wait for the v0.2.81 seed), VERDICTS-78 Q3 PR 3, S-5 |
+| v0.2.82 | Published 2026-12-01. Implicit drop deleted (VERDICTS-70 row 15); VBD closes; a run-time `ensures` checked on every `return` (ERRORS_AS_VALUES E-0b, landed); the dead effect code deleted (E-0c, landed); the pieces that waited for the v0.2.81 seed (the derive `Deref` arms, comptime-proj B); VERDICTS-78 Q3 PR 3 (`append_to` and `Format` deleted, landed); S3b-`str` PR B, the value `str` alias deleted and `str`'s `slice_copy` replaced by the `&str` range projection (claim (L), landed). S-5 slipped to v0.2.84 |
 
 ## Non-goals
 
