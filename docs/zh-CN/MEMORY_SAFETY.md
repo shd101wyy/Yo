@@ -418,15 +418,12 @@ d := state.wrapping_sub(inc);
 - **FFI 是调用方的问题。** 用错误的参数类型调用 C 函数或违反它的前置契约是 C 层面的 UB。包在 extern 调用外的 `unsafe(...)` 是逐站点的审查标记；它并不验证契约。
 - **跨线程的数据竞争**由 `Send` / `Sync` / `Arc(T)` 处理，不在这个模型中。它们是正交的。
 - **它不防止泄漏。** 引用环会泄漏（[上文](#引用环会泄漏)）；`--allocator debug` 的检测能找到它。
-- **借用检查器存在已知漏洞。** 本页的规则是设计。2026-11-11 对已实现检查器的审计发现了一些被接受的安全程序，它们会读取已释放的内存、重复释放或产生数据竞争；每一个都是最高严重级别的未关闭 issue，列在 `plans/backlog/OWNERSHIP_BORROWING_ORIGINS_AUDIT.md` 中。这样的程序是编译器的 bug，而不是模型的附带说明：不要依赖它被接受，在改动依赖借用规则时请用 `--sanitize address` 运行测试。
+- **借用检查器存在已知漏洞。** 本页的规则是设计。2026-11-11 对已实现检查器的审计发现了一些被接受的安全程序，它们会读取已释放的内存、重复释放或产生数据竞争；每一个都是最高严重级别的未关闭 issue。这样的程序是编译器的 bug，而不是模型的附带说明：不要依赖它被接受，在改动依赖借用规则时请用 `--sanitize address` 运行测试。
 - **在 `pragma(Pragma.AllowUnsafe);` 文件内部**，所有保证都失效 —— 这正是 opt-in 的意义。你接受文件内所有内容的审计责任。
 
 定调：**安全的 Yo 代码无法违反内存安全。Unsafe 表面被限定在显式通过 pragma opt-in 的文件中 —— 主要是标准库 —— 它规模小、按发布版审计、有模糊测试覆盖。**
 
 ## 延伸阅读
 
-- `plans/reference/MEMORY_SAFETY.md` —— 安全模型的设计文档。覆盖完整的理由、阶段化推进和考虑过的替代方案。
 - [OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md) —— 所有权、移动、拷贝、`&`/`&mut` 引用及其来源。
-- `plans/archive/EXTERN_UNSAFE_WRAP.md` —— 对 extern "c" 函数调用要求逐调用包装的设计。
-- `plans/archive/ITERATOR_REDESIGN.md` —— 安全模型下迭代如何工作。
 - `docs/zh-CN/FFI.md` —— 裸指针与 C 互操作；其指针 / unsafe 部分与本页交叉引用。

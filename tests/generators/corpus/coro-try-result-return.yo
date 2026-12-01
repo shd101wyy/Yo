@@ -1,0 +1,20 @@
+// C14: §1's handshake written with `try`; an early `.Err` completes.
+HandshakeError :: enum(BadGreeting, Refused);
+Session :: struct(user : String);
+expect :: (fn(line : &String, code : &str) -> Result(unit, HandshakeError))(
+  cond(line.starts_with(code) => .Ok(()), true => .Err(.Refused))
+);
+handshake :: (fn(user : String) -> Impl(Coroutine(String)(Yield := String, Return := Result(Session, HandshakeError))))(
+  coro({ user }(greeting : String) => {
+    try(expect(&greeting, "220"));
+    hello := yield(`HELO ${user}`);
+    try(expect(&hello, "250"));
+    .Ok(Session(user : user))
+  })
+);
+main :: (fn() -> unit)({
+  mut(c) := handshake(String.from("me"));
+  c.resume(String.from("220 hi"));
+  c.resume(String.from("500 no"));
+});
+export(main);

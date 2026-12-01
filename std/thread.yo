@@ -27,8 +27,8 @@
 //!
 //! unstable — `Thread(T).spawn`/`join`, `ThreadPool` and `join_all` have the
 //! shapes they will keep, `Send` IS enforced at the spawn boundary
-//! (issues/fixed/send-was-not-enforced-at-spawn-boundaries.md), and D18's
-//! `join() -> T` has landed. What keeps this from freezing is `ThreadPool`,
+//! (issues/fixed/send-was-not-enforced-at-spawn-boundaries.md), and `join()`
+//! returns `T` (D18). What keeps this from freezing is `ThreadPool`,
 //! whose task type is still value-less.
 pragma(Pragma.AllowUnsafe);
 { RawMutex, __yo_thread_self } :: import("./sync/mutex");
@@ -54,11 +54,11 @@ extern(
   // `sink(cb)`: the closure's capture struct is MOVED in. A plain (borrowing)
   // parameter makes a relay literal that captures a not-implicitly-copyable
   // `cb` borrow it, and a borrow capture is never `Send`
-  // (plans/VALUES_BY_DEFAULT.md decision 38 E) — so a move-only value could
+  // (plans/reference/VALUES_AND_OWNERSHIP.md decision 38 E) — so a move-only value could
   // never cross into the thread
   // (issues/fixed/a-move-only-value-cannot-be-moved-into-thread-spawn.md).
   // `FnOnce`: the spawned thread calls the relay exactly once
-  // (plans/VALUES_BY_DEFAULT.md decision 37), so a relay may move what it
+  // (plans/reference/VALUES_AND_OWNERSHIP.md decision 37), so a relay may move what it
   // captured out of its body.
   __yo_thread_spawn : (fn(sink(cb) : Impl(FnOnce(io : Io) -> unit, Send)) -> __yo_thread_t),
   __yo_thread_join : (fn(t : __yo_thread_t) -> unit),
@@ -135,7 +135,7 @@ impl(
   where(T <: Send),
   /// Spawn a new OS thread running the given closure.
   /// The closure receives its own per-thread Io event loop.
-  /// `sink(cb) : Impl(FnOnce(...), Send)` (plans/VALUES_BY_DEFAULT.md
+  /// `sink(cb) : Impl(FnOnce(...), Send)` (plans/reference/VALUES_AND_OWNERSHIP.md
   /// decision 37): the callback is MOVED in and called exactly once, so it may
   /// move what it captured out of its body (`{ tx, msg }(io : Io) =>
   /// tx.send(msg)`). An `Fn` closure is accepted too. The relay below captures
@@ -358,7 +358,7 @@ _count_task_in :: (fn(pool : &ThreadPool, took : bool, what : &str) -> Arc(WaitG
 /// ```
 ///
 /// `sink(cb) : Impl(FnOnce(...), Send)`: the task closure is MOVED in and run
-/// exactly once (plans/VALUES_BY_DEFAULT.md decision 37), so it may move its
+/// exactly once (plans/reference/VALUES_AND_OWNERSHIP.md decision 37), so it may move its
 /// captures out; an `Fn` closure is accepted too. (A plain `cb` borrowed a
 /// literal capturing a not-implicitly-copyable value, and a borrow capture is
 /// never `Send`, decision 38 E:
@@ -486,13 +486,9 @@ _take_blocking_result :: (
     .Err(_) => __yo_panic("spawn_blocking: the worker thread produced no value (it unwound)")
   )
 );
-/// Exported since 2026-09-13. It was written and working long before that but
-/// held back on a compiler defect: the closure-param form of
-/// `fn(generic(T), … Impl(Fn() -> T) …) -> Impl(Future(T))` had no per-call
-/// identity for `T`, so it compiled at ONE `T` per program and silently
-/// miscompiled the second
+/// Each call specializes it at its own `T`; `tests/spawn-blocking.test.yo`
+/// calls it at two
 /// (issues/fixed/a-generic-function-returning-impl-future-t-miscompiles-at-a-second-t.md).
-/// `tests/spawn-blocking.test.yo` uses two different `T`s for that reason.
 spawn_blocking :: (
   fn(
     generic(T : Type),
@@ -547,7 +543,7 @@ spawn_blocking :: (
 /// only posts to that loop's inbox — the same cross-thread wake a `Waker`
 /// uses (rule D7), which never touches the loop's own state from the worker
 /// thread — so the raw pointer may cross into the worker
-/// (plans/VALUES_BY_DEFAULT.md decision 38 E: a type holding one opts in
+/// (plans/reference/VALUES_AND_OWNERSHIP.md decision 38 E: a type holding one opts in
 /// under this file's pragma, like `Waker` beside it).
 _BlockingOwner :: struct(owner : *u8);
 derive(_BlockingOwner, Copy, Clone);

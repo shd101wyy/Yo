@@ -1,0 +1,17 @@
+// C7: an `Rc` local lives across a `yield`, so the coroutine is not `Send`.
+{ Thread } :: import("std/thread");
+counter :: (fn() -> Impl(Coroutine(unit)(Yield := i64, Return := unit)))(
+  coro(() => {
+    shared := Rc.new(i64(1));
+    yield(shared.*);
+    yield(shared.*);
+  })
+);
+main :: (fn() -> unit)({
+  mut(c) := counter();
+  t := Thread.spawn({ c }() => {
+    c.resume(());
+  });
+  t.join();
+});
+export(main);

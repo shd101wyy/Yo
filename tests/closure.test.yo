@@ -228,7 +228,7 @@ test("Test anonymous closure value with Dyn that captures Rc object", {
       return(_mb_add(&xc, y));
     })
   );
-  // A Dyn owns its payload (plans/VALUES_BY_DEFAULT.md decision 7): the
+  // A Dyn owns its payload (plans/reference/VALUES_AND_OWNERSHIP.md decision 7): the
   // two handles share one closure through an Rc.
   closure2 := Rc.clone(closure);
   closure.*(1); // 2
@@ -371,7 +371,7 @@ test("a container of a closure type compiles and calls the closure", {
   mut(ks) := ArrayList(type_of(k)).new();
   ks.push(k);
   // Called in place: `ks.get` copies the element, and a closure that owns an
-  // `Arc(AtomicI32)` is not `Copy` (plans/VALUES_BY_DEFAULT.md decision 36).
+  // `Arc(AtomicI32)` is not `Copy` (plans/reference/VALUES_AND_OWNERSHIP.md decision 36).
   ks(usize(0))();
   assert(ks.len() == usize(1), "one closure in the list");
   assert(hits.*.load(MemoryOrder.Acquire) == i32(1), "the listed closure ran");
@@ -475,7 +475,7 @@ impl(
 _cap_ignore :: (fn(get : &Impl(Fn(x : i32) -> i32)) -> i32)(i32(0));
 _cap_call :: (fn(get : &Impl(Fn(x : i32) -> i32)) -> i32)(get(i32(3)));
 // `_cap_rewrap` and `_cap_boxed` own `get`: their closures capture it by value,
-// and a closure owning a `Drop` value is not `Copy` (plans/VALUES_BY_DEFAULT.md
+// and a closure owning a `Drop` value is not `Copy` (plans/reference/VALUES_AND_OWNERSHIP.md
 // decision 36), so the capture moves it.
 _cap_rewrap :: (fn(sink(get) : Impl(Fn(x : i32) -> i32)) -> i32)({
   (again : Impl(Fn(x : i32) -> i32)) = ((x : i32) => get(x));
@@ -500,7 +500,7 @@ test("a moved closure releases its captures once", {
   {
     p := CapPayload(n : i32(5));
     (c : Impl(Fn(x : i32) -> i32)) = ((x : i32) => (x + p.n));
-    // A closure owning a `Drop` value is not `Copy` (plans/VALUES_BY_DEFAULT.md
+    // A closure owning a `Drop` value is not `Copy` (plans/reference/VALUES_AND_OWNERSHIP.md
     // decision 36): `c2 := c` moves it.
     c2 := c;
     comptime_expect_error(c(i32(1)), "use of moved value");
@@ -758,7 +758,7 @@ test("a local or comptime slot of a function type returning Impl(Fn)", {
   assert(_nim_use_ct(_nim_double, i32(6)) == i32(12), "comptime parameter");
 });
 // ---------------------------------------------------------------------------
-// A closure's clone (plans/VALUES_BY_DEFAULT.md decision 36): each by-value
+// A closure's clone (plans/reference/VALUES_AND_OWNERSHIP.md decision 36): each by-value
 // capture is cloned, a `Copy` one copied, and each copy owns what it holds
 // (issues/fixed/structural-clone-has-no-clone-method-on-records-closures-and-fn-pointers.md).
 // `g_cl_tok_dropped` / `g_cl_tok_cloned` count `_ClTok`'s drops and clones.
@@ -823,7 +823,7 @@ test("a closure's clone outlives the original", {
   };
   assert(g() == usize(4), "the clone keeps its own String after the original's scope dropped it");
 });
-// Decision 44 (plans/VALUES_BY_DEFAULT.md, amended 2026-10-12): every
+// Decision 44 (plans/reference/VALUES_AND_OWNERSHIP.md, amended 2026-10-12): every
 // erasure into a `Dyn` is spelled. A callable that is not already a `Dyn`
 // flows into a `Box(Dyn(Fn(...)))` binding, field, argument or result only as
 // `dyn(Box.new(f))`; bare it is E0618, whose note names `dyn(Box.new(f))`. Before the rule a
