@@ -916,7 +916,9 @@ _run_contract_verification :: (
   });
   (all_ok : bool) = true;
   for(&reports, rp => {
-    _print_verify_fn_report(&rp.*, false);
+    if(!_verify_report_is_quiet(&rp.*), {
+      _print_verify_fn_report(&rp.*, false);
+    });
     // The pass/fail rule lives in the driver so this site, `yo verify`
     // and the self-verification sweep cannot disagree. `check`/`compile`
     // pass no deny set: `--strict` belongs to `yo verify`, and silently
@@ -2967,6 +2969,16 @@ _verify_proved_count :: (fn(rp : &VerifyFnReport) -> usize)({
   });
   n
 });
+/// A report that `check` and `compile` leave out of their output: the
+/// function has no contract of its own and the verifier found nothing to
+/// check in its body, so there is nothing to tell the author. That is outcome
+/// `outside-subset` ("no contracts; body outside the verifiable subset") and an
+/// `ok` with no obligation at all, not even an elision-only one (a guard the
+/// verifier could not prove stays and is reported, D6). `yo verify`, which
+/// asks for the full report, and `--format json` still list every function.
+_verify_report_is_quiet :: (fn(rp : &VerifyFnReport) -> bool)(
+  (rp.outcome == "outside-subset") || ((rp.outcome == "ok") && (rp.obligations.len() == usize(0)))
+);
 /// Text rendering of one function report. `detailed` (from `--explain`)
 /// prints every obligation; the default prints per-function lines plus the
 /// failing obligations' counter-examples.

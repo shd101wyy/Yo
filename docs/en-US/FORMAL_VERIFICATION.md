@@ -743,6 +743,12 @@ guard. Nothing was proved because nothing was asked. The report line reads
 neither `--strict` nor `--deny` fails on it (`--deny vacuous` is a usage
 error). Watch the summary's `(N of the ok vacuous)` count instead.
 
+`yo check` and `yo compile` print no line for a function that has no contract
+of its own and nothing the verifier checks in its body: an `outside-subset`
+function, or an `ok` with no obligation at all (a guard the verifier could not
+prove is not "nothing", so it is still reported). `yo verify` lists every
+function, in the text report and in `--format json`.
+
 Every run ends with a summary line — counts for all nine outcomes (zeros
 included, so it is greppable), how many of the `ok` results were
 *vacuous* (they discharged no obligation at all), the number of solver
