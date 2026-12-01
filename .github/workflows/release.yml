@@ -1374,6 +1374,63 @@ jobs:
           ls -la yo-v*.c.gz
           gh release upload "v${VER}" yo-v${VER}-*.c.gz --clobber
 
+  # The pinned Z3, built from source as one self-contained binary per target
+  # this release publishes (plans/backlog/DEFAULT_ON_VERIFICATION.md, step SD
+  # and gate G6). The installers and `yo version install` fetch it with the
+  # compiler, and `yo build` fetches it on first need; the official Z3 Linux
+  # assets need glibc 2.38+, which the static musl `yo` does not.
+  solver:
+    name: Solver
+    needs: release
+    uses: ./.github/workflows/solver.yml
+
+  # Published next to the bundles as `yo-v<version>-<triple>-z3.tar.gz`: named
+  # by the Yo version, so an installer needs no copy of the pin; the archive's
+  # one top-level directory `z3-<pin>-<triple>/` carries it, and unpacks
+  # straight into `<yo cache>/solvers/`, where the installers put it and `yo`
+  # looks for it (src/verifier/z3.yo, `z3_solvers_root`).
+  solver-attach:
+    name: Attach the solver builds
+    needs: [release, solver]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download the solver builds
+        uses: actions/download-artifact@v8
+        with:
+          pattern: solver-*
+          path: solver
+          merge-multiple: true
+
+      - name: Rename and attach
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          VER: ${{ needs.release.outputs.version }}
+          PIN: ${{ needs.solver.outputs.z3_version }}
+        run: |
+          mkdir -p assets
+          for triple in x86_64-unknown-linux-musl aarch64-unknown-linux-musl \
+                        aarch64-apple-darwin x86_64-apple-darwin \
+                        x86_64-pc-windows-msvc aarch64-pc-windows-msvc; do
+            src="solver/z3-$PIN-$triple.tar.gz"
+            if [ ! -f "$src" ]; then
+              echo "::error::no solver build for $triple ($src)"
+              exit 1
+            fi
+            # The layout the installers and `yo` rely on.
+            top=$(tar -tzf "$src" | head -1)
+            case "$top" in
+              "z3-$PIN-$triple/"*) ;;
+              *) echo "::error::$src unpacks to '$top', not z3-$PIN-$triple/"; exit 1 ;;
+            esac
+            cp "$src" "assets/yo-v$VER-$triple-z3.tar.gz"
+          done
+          ls -l assets
+          gh release upload "v$VER" assets/*.tar.gz --clobber
+
   publish-release:
     name: Publish the release
     # portable-c is in `needs` so the draft never flips public without the
@@ -1383,7 +1440,9 @@ jobs:
     # its continue-on-error off (the pairing rule its comment recorded): a
     # promoted leg's failure must hold publication, or a red musl run ships a
     # release whose install.sh advertises a bundle that never arrives.
-    needs: [release, seed-bundles-cross, portable-c, musl-bundle]
+    # solver-attach since step SD: a release whose solver did not attach does
+    # not publish (plans/backlog/DEFAULT_ON_VERIFICATION.md).
+    needs: [release, seed-bundles-cross, portable-c, musl-bundle, solver-attach]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
