@@ -309,7 +309,7 @@ TaskCtx :: struct(io : Io, raise : Raise, log : Log);
 **匹配规则**
 
 1. **按效应包类型相等。** 当 `E1` 与 `E2` 兼容时，`Future(T, E1)` 与
-   `Future(T, E2)` 匹配。不再存在「顺序无关的集合匹配」——没有集合，
+   `Future(T, E2)` 匹配。不存在「顺序无关的集合匹配」——没有集合，
    只有一个效应包。
 2. **无效应包的 future 适配任何效应包；带效应包的 future 从不适配
    `Future(T)`。** 类型中不带效应包的 future（原始 `IoFuture`）与任意 `E`

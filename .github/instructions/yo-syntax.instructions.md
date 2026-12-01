@@ -181,7 +181,7 @@ guards it; `plans/archive/FMT_PAREN_ELISION.md`). Write the bare forms directly.
   declaring it, or `externs.__yo_async_send_start(…)` through a module value; destructuring such a name into a
   binding is not (`{ __yo_x } :: externs`). errno is `std/libc/errno`'s `last_errno()`, the I/O backend teardown
   `std/sys/process`'s `reset_io_backend()`; a white-box runtime test lives beside its std module.
-- `size_of`, `align_of`, `type_of`, `type_id` are the only spellings (`sizeof` etc. were deleted).
+- `size_of`, `align_of`, `type_of`, `type_id` are the only spellings (there is no `sizeof`).
 - Positional words (`fn`, `generic`, `where`, `comptime`, `sink`, `using`, `thread_local`, `export`, …),
   `panic`, `assert`, `exists`, `imm` and `type` are ordinary identifiers. `Origin` is a reserved type name like `Type`.
 - `___` (discard) cannot be bound twice in one scope (no shadowing). Prefer the bare call `foo();` when

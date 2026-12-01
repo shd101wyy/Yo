@@ -2,7 +2,8 @@
 """The docs gates: doc examples, links, en/zh parity.
 
 Three checks over the user manuals (`docs/en-US`, `docs/zh-CN`) and the READMEs
-(plans/backlog/AGENT_KNOWLEDGE_CONSOLIDATION.md K5; the docs plan's step 1):
+(plans/reference/AGENT_KNOWLEDGE_CONSOLIDATION.md K5). CI's `docs-checks` job
+runs them as a blocking gate.
 
   examples  Every complete-program ```yo block is run through the compiler.
             A block is a complete program when its fence is not `yo ignore`
@@ -34,17 +35,15 @@ Three checks over the user manuals (`docs/en-US`, `docs/zh-CN`) and the READMEs
 
 Usage:
   scripts/check-docs.py [--yo PATH] [--jobs N] [--changed BASE]
-                        [--checks examples,links,parity] [--report-only]
+                        [--checks examples,links,parity]
 
   --changed BASE   examples: only blocks in Markdown files changed between BASE
                    and HEAD (`git diff BASE...HEAD`). links and parity always
                    run over the whole tree: they take seconds, and a renamed
                    heading breaks links in files the diff never touched.
-  --report-only    exit 0 whatever the findings (the CI wiring until the docs
-                   plan's last step makes the gates blocking).
 
 Run from the repository root. Prints a summary (counts per check), then each
-failure. Exit 1 on any finding unless --report-only.
+failure. Exit 1 on any finding.
 """
 import argparse
 import concurrent.futures
@@ -395,7 +394,6 @@ def main() -> int:
     ap.add_argument('--timeout', type=int, default=600, help='seconds per example')
     ap.add_argument('--changed', metavar='BASE', help='examples: only files changed vs BASE')
     ap.add_argument('--checks', default='examples,links,parity')
-    ap.add_argument('--report-only', action='store_true', help='always exit 0')
     ap.add_argument('--progress', action='store_true', help='example progress on stderr')
     args = ap.parse_args()
 
@@ -411,8 +409,7 @@ def main() -> int:
         if name in checks:
             fn(args, report)
 
-    mode = 'report-only' if args.report_only else 'blocking'
-    print(f'docs checks ({mode})')
+    print('docs checks')
     for s in report['summary']:
         print(f'  {s}')
     if report['failures']:
@@ -421,7 +418,7 @@ def main() -> int:
             print(f'  {f}')
     else:
         print('\nno findings')
-    return 0 if (args.report_only or not report['failures']) else 1
+    return 0 if not report['failures'] else 1
 
 
 if __name__ == '__main__':

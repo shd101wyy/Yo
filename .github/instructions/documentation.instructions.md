@@ -19,7 +19,7 @@ description: "Use when writing or editing documentation files, or working on the
 
 ## Docs checks (`scripts/check-docs.py`)
 
-CI's `docs-checks` job (`test.yml`) runs three checks over `docs/en-US`, `docs/zh-CN` and the READMEs. It is REPORT-ONLY for now (findings in the job log and summary, not on merge-gate's needs); the docs plan's last step makes it blocking.
+CI's `docs-checks` job (`test.yml`) runs three checks over `docs/en-US`, `docs/zh-CN` and the READMEs. It is BLOCKING: a finding fails the job, which is on merge-gate's needs. `gates_fast.sh` GATE 9 runs links and parity; run the examples yourself on the Markdown you changed (below).
 
 - **examples**: a ` ```yo ` block containing `export(`, `test(` or `main ::` (comments aside) is a complete program and must pass the compiler: `yo test` when it has a top-level `test(` (`yo check` swallows test-body errors; its `--test-bodies` mode has known false positives), `yo check` otherwise. Each block is checked alone in an empty directory against the tree's `std`, so it imports what it uses (a test block imports `assert` from `std/assert`) and cannot import a sibling file. Other blocks are fragments: counted, not checked. ` ```yo ignore ` blocks are skipped and counted; a rising count gets questioned in review.
 - **Expected errors**: a block demonstrating a compile error declares its codes in the fence (` ```yo expect=E0917 `, ` ```yo expect=E0917,E0901 `). It is always checked, and passes only if the compiler rejects it AND reports every listed code. It must still parse (`yo fmt` formats it); a snippet that does not parse or cannot stand alone stays ` ```yo ignore `.
