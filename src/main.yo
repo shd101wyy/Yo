@@ -860,7 +860,7 @@ collect_check_files :: (
 /// annotated std/collections made every tier-1 `check ./std` red in
 /// solver-less environments).
 _run_contract_verification :: (
-  fn(io : Io, exn : Exception, strict_missing_solver : bool, record_guard_sites : bool) -> bool
+  fn(io : Io, exn : Exception, strict_missing_solver : bool, record_guard_sites : bool, jobs : usize) -> bool
 )({
   // 5b: every compile starts with an empty proved-site table (watch rounds).
   clear_proved_guard_sites();
@@ -872,6 +872,8 @@ _run_contract_verification :: (
   // 5b Phase 2: the elision-only obligations are generated only where a
   // proof can remove a guard.
   cfg.elision_obligations = record_guard_sites;
+  // S4-2: the solver pool is as wide as the command's `--jobs`.
+  cfg.jobs = jobs;
   // Only a `verify`-mode task depends on its proofs for soundness.
   (needs_proofs : bool) = false;
   (ti : usize) = usize(0);
@@ -962,7 +964,7 @@ check_single_file :: (
   });
   // check measures evaluator coverage — solver-less environments pass the
   // verify-mode files with the loud hint (see the header comment).
-  _run_contract_verification(io, exn, false, false)
+  _run_contract_verification(io, exn, false, false, available_parallelism())
 });
 /// The argv entry following index `i` (the value of a `--flag value` pair), or
 /// "" if `i` is the last argument. Used by the `compile` flag parser.
@@ -2363,6 +2365,7 @@ run_verify_cmd :: (
   (format_json : bool) = false;
   (no_cache : bool) = false;
   (elision : bool) = false;
+  (jobs_opt : Option(usize)) = Option(usize).None;
   (explain_fn : Option(String)) = Option(String).None;
   // B0 (plans/backlog/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md §A1): the outcomes
   // that FAIL the run on top of the default rule. Empty = today's behavior.
@@ -2426,6 +2429,22 @@ run_verify_cmd :: (
       (a_name == "--no-cache") => {
         no_cache = true;
         ai = (ai + usize(1));
+      },
+      (a_name == "--jobs") => {
+        vj := _opt_value(argv, ai, a_name.clone(), a_val.clone(), exn);
+        match(
+          vj.parse_u64(),
+          .Some(n) => {
+            if(n == u64(0), {
+              exn.throw(dyn(Box.new(`verify: --jobs expects a positive integer, got '${vj}'`)));
+            });
+            jobs_opt = Option(usize).Some(usize(n));
+          },
+          .None => {
+            exn.throw(dyn(Box.new(`verify: --jobs expects a positive integer, got '${vj}'`)));
+          }
+        );
+        ai = (ai + _opt_step(&a_val));
       },
       // 5b Phase 2: also prove the elision-only obligations `yo compile`
       // uses to remove guards (the C-diff oracle's view of them).
@@ -2519,6 +2538,13 @@ run_verify_cmd :: (
   cfg.solver_path = solver_path;
   cfg.no_cache = no_cache;
   cfg.elision_obligations = elision;
+  match(
+    jobs_opt,
+    .Some(n) => {
+      cfg.jobs = n;
+    },
+    .None => ()
+  );
   match(
     rlimit_opt,
     .Some(n) => {
@@ -5579,7 +5605,7 @@ run_compile :: (
     // rewrites function bodies in place); a failure exits 1 — the
     // per-function lines are already printed by the helper.
     prof_verify_t0 := Instant.now();
-    if(!_run_contract_verification(io, exn, true, !no_guard_elision), {
+    if(!_run_contract_verification(io, exn, true, !no_guard_elision, jobs), {
       _compile_fail(watch_mode, int(1));
       return(());
     });
@@ -10594,6 +10620,8 @@ Options:
   --explain <fn>            Print the full obligation detail for functions
                             whose id matches <fn> (substring)
   --no-cache                Skip the verification cache
+  --jobs <n>                Solver processes run at once (default: one per
+                            hardware thread); the verdicts do not depend on it
   --elision                 Also prove the overflow obligations that let
                             yo compile remove a guard (they never fail a run)
   --strict                  Fail on assumed, outside-subset, unproven and
@@ -10628,6 +10656,8 @@ Examples:
   --format <text|json>     输出格式（默认 text）
   --explain <函数名>       打印 id 匹配（子串）的函数的完整义务明细
   --no-cache               跳过验证缓存
+  --jobs <n>               同时运行的求解器进程数（默认每个硬件线程一个）；
+                           结论与它无关
   --elision                同时证明让 yo compile 移除守卫的溢出义务
                            （它们从不导致运行失败）
   --strict                 assumed、outside-subset、unproven 与 infeasible
