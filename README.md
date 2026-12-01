@@ -82,13 +82,9 @@ yo build run          # prints: Hello, world!
 
 `yo init` writes a manifest (`yo.toml`), a `build.yo`, sources, tests, and an
 `AGENTS.md`/`CLAUDE.md` that point coding agents at `yo context`. The entry
-point, `src/main.yo`, opens with `pragma(Pragma.VerifyOrAssert);` so the project proves its
-contracts from the first build (with Z3 installed; without it every contract stays a runtime
-assert):
+point, `src/main.yo`:
 
 ```yo
-pragma(Pragma.VerifyOrAssert);
-
 { println } :: import("std/fmt");
 
 main :: (fn() -> unit)({

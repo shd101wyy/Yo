@@ -1,6 +1,6 @@
 # A `verify+` file makes `yo check` and `yo build` print a line for every function that has no contract
 
-**Severity:** S3 — noise only: with the solver present, a module under `pragma(Pragma.VerifyOrAssert);` prints `n/a …` or `ok … — no obligations` for each uncontracted function, so a fresh `yo init` project (DEFAULT_ON_VERIFICATION S1 scaffolds the pragma) does not build silently.
+**Severity:** S3 — noise only: with the solver present, a module under `pragma(Pragma.VerifyOrAssert);` prints `n/a …` or `ok … — no obligations` for each uncontracted function, so a project that carries the pragma never builds silently, and under the default mode DEFAULT_ON_VERIFICATION's S6a will make that every project.
 
 ## Reproducer
 
@@ -27,7 +27,7 @@ export(main);
   n/a      fn@tmp/fixme.yo:7 [verify+] — no contracts; body outside the verifiable subset: call to a callee without contracts (not spec-transparent: …)
 ```
 
-`yo build` prints the `n/a` line on every build of a freshly scaffolded project.
+`yo build` prints the `n/a` line on every build of a `yo init` project whose `src/main.yo` carries the pragma.
 
 ## Root cause
 

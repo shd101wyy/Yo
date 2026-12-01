@@ -42,16 +42,6 @@ my-project/
 └── README.md
 ```
 
-Both modules in `src/` open with `pragma(Pragma.VerifyOrAssert);`, so a new
-project is verified by default: `yo check` and `yo build` prove the contracts a
-function writes (`requires`, `ensures`, `invariant`) when the Z3 solver is
-installed. A refuted contract fails the build with a counter-example; a contract
-the solver cannot decide keeps its runtime assert, so a solver limit never fails
-a build. With no solver every contract stays a runtime assert and the build
-prints one hint line (`yo verify <file>` installs the pinned Z3 once). Delete the
-pragma line to put a module back in plain runtime-assert mode; put it first in
-any module you add. The seed law in `spec/` uses the strict `Pragma.Verify`.
-
 The agent files are only created if they do not already exist. They carry no
 copy of the language knowledge: `yo context` prints the version-matched pack
 from the installed toolchain, so nothing goes stale on an upgrade.
@@ -849,8 +839,8 @@ Creates the following files:
 
 - `yo.toml` — Package manifest: `[package]` name and version, `[modules] default = "src/lib.yo"`, an empty `[dependencies]` table
 - `build.yo` — Build configuration
-- `src/main.yo` — Executable entry point; opens with `pragma(Pragma.VerifyOrAssert);` (see [Project Structure](#project-structure))
-- `src/lib.yo` — Library code; opens with the same pragma
+- `src/main.yo` — Executable entry point
+- `src/lib.yo` — Library code
 - `tests/main.test.yo` — Test file
 - `spec/README.md`, `spec/example.yo` — the verification spec: the README states the claims/proofs wall (laws are claims written here by humans; proofs are the contracts and invariants in the code), and the seed law keeps `yo verify ./spec --strict` green on a fresh project
 - `.gitignore`, `README.md`
@@ -858,8 +848,7 @@ Creates the following files:
 Then it writes two entry points for AI coding agents, each only if absent:
 
 - `AGENTS.md` — a toolchain recipe whose first command is `yo context` (the
-  version-matched language pack) and that includes `yo verify ./spec --strict`; it also says that the `src/`
-  modules carry the `verify+` pragma and how to remove it
+  version-matched language pack) and that includes `yo verify ./spec --strict`
 - `CLAUDE.md` — one line, `@AGENTS.md`, because Claude Code reads `CLAUDE.md`
   and not `AGENTS.md`
 

@@ -13,6 +13,11 @@ module of its package (D10).
 **Amended 2026-11-27 (order with SPEC_AND_PROOF, maintainer):** soundness first, then
 two tracks in parallel; see §3.1.
 
+**Amended 2026-12-01 (S1 dropped, maintainer):** `yo init` does not scaffold
+`pragma(Pragma.VerifyOrAssert);`. New projects get verification through S6a (report by
+default), and S6b then deletes the pragma with nothing to remove from user projects.
+See D1, D8 and the S1 row.
+
 Filed the same day as a design question and promoted to a plan when the verdict was
 given. (The file is not called `VERIFICATION_BY_DEFAULT`: that abbreviates to "VBD",
 which already names VALUES_BY_DEFAULT.) Tree citations are to `origin/develop`
@@ -31,14 +36,14 @@ becomes how a module leaves it.
 
 | # | Verdict (maintainer, 2026-11-13) |
 | --- | --- |
-| D1 | **Staged.** `yo init` scaffolds the pragma into new projects first; the language default flips later, behind gates |
+| D1 | **Staged.** The language default flips later, behind gates. *Amended 2026-12-01 (maintainer):* the first stage, `yo init` scaffolding the pragma, is dropped (S1); new projects get verification through S6a |
 | D2 | **The default mode is `verify+`, never `verify`.** A solver limit must not fail a build |
 | D3 | **`verify` and `--strict` stay opt-in**, for CI gates, `spec/` directories and modules that claim to be fully proved |
 | D4 | **The two pragmas collapse to one at the flip.** Until then both stay exactly as they are |
 | D5 | **This track leads lane E after VBD** ([`POST_VBD_PLAN.md`](POST_VBD_PLAN.md) phase 0) |
 | D6 | **The default keeps the runtime guard of an unannotated partial operation and reports it; the strict pragma rejects it** (§2.1) |
 | D7 | **The flip is two steps** (maintainer, 2026-11-15). *Report by default* (S6a): with no pragma the compiler proves what it can, fails the build on a refuted written contract, and keeps every runtime check. *Erase by default* (S6b): the default also removes the checks it proved, behind G1 and G2. D4's collapse to one pragma happens at S6b |
-| D8 | **S1 waits for S0** (maintainer, 2026-11-15): the `verify+` defect found by §2.2 is fixed and every valid fixture runs in both modes before `yo init` scaffolds the pragma |
+| D8 | **S1 waits for S0** (maintainer, 2026-11-15): the `verify+` defect found by §2.2 is fixed and every valid fixture runs in both modes before `yo init` scaffolds the pragma. *Amended 2026-12-01 (maintainer):* S1 is dropped, so D8 no longer gates anything; S0 stays done and its both-modes sweep still guards the default |
 | D9 | **The solver must run wherever `yo` runs before the default depends on it** (maintainer, 2026-11-15): step SD, gate G6 (§2.3) |
 | D10 | **Which command proves which module** (maintainer, 2026-11-15; §5 item 11). `yo build` proves every module of the package it builds, once each. `yo check <file>` proves that file. A dependency, std included, is not proved by its consumer: its contracts are the consumer's assumptions |
 
@@ -283,12 +288,12 @@ is the default:
 
 ## 3. The steps
 
-In order. S0, S2 and SD need nothing else and start at v0.2.80. S1 follows S0 (D8).
+In order. S0, S2 and SD need nothing else and start at v0.2.80. S1 followed S0 (D8) and is dropped (below).
 
 | Step | What | Size | Depends on |
 | --- | --- | --- | --- |
 | **S0** | **Done** (branch `wip/v0281-dov-s0`). `verify+` verifies what `verify` verifies: `issues/fixed/2026-11-15-under-verify-plus-a-function-with-a-requires-no-ensures-and-a-block-body-is-not-verified.md` (the requires-only splice flattened a block body, so the walked body node had no `ExprInfo`) and `issues/fixed/2026-11-22-a-quantified-contract-clause-compiles-only-under-pragma-verify.md` (no mode splices a clause that cannot run, and none splices into a `ghost_fn`) are fixed. The both-modes sweep is `scripts/verify-both-modes.py`, a step of the formal-verification job's harness leg run with stage 1: every fixture of `tests/spec/fixtures/valid/` runs under `Pragma.Verify` and under `Pragma.VerifyOrAssert` and must prove the same set of functions. All 77 fixtures do; the known-divergence list `tests/spec/verify-both-modes-known.tsv` is empty | S to M | nothing |
-| **S1** | **Landed in v0.2.83.** `yo init` scaffolds `pragma(Pragma.VerifyOrAssert);` in the source modules it generates, and the scaffolded `AGENTS.md` says so. `src/init.yo` already scaffolds a verified `spec/`. The two `src/` modules open with the pragma and `AGENTS.md` says so and how to remove it; the `tests/` files do not carry it. With no solver a scaffolded `yo check`/`yo build` passes with one `verify: no Z3 solver found` hint (§2.3), so D2/D9 hold | S: `src/init.yo` plus cli-case goldens | S0 |
+| **S1** | **Dropped 2026-12-01 (maintainer):** S6a is about seven releases away, and a pragma scaffolded now would be an unbound name once S6b deletes it, leaving every user project a line to remove. New projects get verification through S6a. *Evidence kept:* with the pragma hand-added to a scaffolded project and no Z3, `check`, `build`, `build run` and `build test` pass with the `no Z3 solver found` hint; the hint is printed once per verified module rather than once per build, which G6 (§4) words as "exactly one line", an SD item (`issues/2026-12-01-a-build-without-a-solver-prints-the-no-z3-hint-once-per-module.md`). Original text: `yo init` scaffolds `pragma(Pragma.VerifyOrAssert);` in the source modules it generates, and the scaffolded `AGENTS.md` says so. `src/init.yo` already scaffolds a verified `spec/` | S: `src/init.yo` plus a cli-case golden | S0 |
 | **SD** | Solver distribution (D9): a static build of the pinned Z3 for each release target, published with the release, and an install that keeps only that binary; the installer and `yo version install` fetch it with the compiler, and `yo build` fetches it on first need; a missing solver and one that cannot execute are probed once and reported in one line for the build; `--require-solver` / `YO_REQUIRE_SOLVER=1` for CI; solver presence in the artifact's input stamp (§5 items 8 and 9) | M | nothing |
 | **S2** | **Done.** A proved result is capped by what it rests on: the satisfiability probe per `assumed()` contract (`contradictory`, a failure in every mode), the feasibility probe after a call to an `assumed()` callee (`infeasible`: the proofs on that path are voided, a failure in `verify`, the assert kept in `verify+`), and `ok` naming the assumed contracts it used (`assumes`, transitively through the run's verified callees). Cost and design: §3.1. Not in it: the entry-premise and conclusion probes of [`SELF_VERIFICATION.md`](SELF_VERIFICATION.md)'s vacuity gate | about a week | nothing |
 | **S3** | std bodies the verifier walks instead of `assumed()` | weeks; it is the shared bottleneck of [`POST_VBD_PLAN.md`](POST_VBD_PLAN.md) phase 4, item 1 | the raw-buffer model ([`THEOREM_PROVING_DIRECTION.md`](THEOREM_PROVING_DIRECTION.md) R1) |
@@ -301,7 +306,7 @@ In order. S0, S2 and SD need nothing else and start at v0.2.80. S1 follows S0 (D
 
 [`SPEC_AND_PROOF.md`](SPEC_AND_PROOF.md) separates specification functions (`logic`) from proofs (`lemma`), and its PR 1a and 1b close seven false proofs found on v0.2.80. The two plans interleave in this order:
 
-1. **Soundness first (v0.2.81).** SPEC_AND_PROOF PR 1a and 1b, and S2 here. A default that reports "proved" (S6a), or erases a check because it is proved (S6b), is only as trustworthy as the proofs, so neither flip may rest on a verifier with known false proofs. S1 rides along when ready.
+1. **Soundness first (v0.2.81).** SPEC_AND_PROOF PR 1a and 1b, and S2 here. A default that reports "proved" (S6a), or erases a check because it is proved (S6b), is only as trustworthy as the proofs, so neither flip may rest on a verifier with known false proofs. S1 (dropped 2026-12-01) is not part of it.
 2. **Then two tracks in parallel (from v0.2.82, when VALUES_BY_DEFAULT closes):**
    - SPEC_AND_PROOF PR 2 to PR 4 finish the split (`logic` and `lemma` as builtins, then `std/spec` in the new forms one seed later; about v0.2.83).
    - SD and S4 start at once. They touch neither specifications nor proofs, and they are the long poles of S6a.
@@ -432,7 +437,7 @@ roadmap that says Yo code is verified by default.
    and `verify+` and runtime mode spliced clauses that cannot run (a
    quantified or `ghost_fn` `requires`, an `ensures` over the std/spec ghost
    collections, any contract of a `ghost_fn`), which the sweep's first run
-   found in 13 fixtures. S1 is unblocked.
+   found in 13 fixtures. S1 was unblocked, then dropped (D1).
 5. **Solve in parallel.** Every obligation is already its own process and its
    own cache entry, and the verdicts do not depend on order. *Judgment:* a
    pool of solver processes sized by `--jobs`; the cold numbers of §2.2
