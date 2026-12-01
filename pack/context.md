@@ -484,11 +484,11 @@ export(main);
 
 ```yo
 { assert } :: import("std/assert");
-{ yield } :: import("std/async");
+{ yield_now } :: import("std/async/waker");
 
 double_later :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
   io.async((io : Io) => {
-    io.await(yield(io), io); // suspends this task; others run
+    io.await(yield_now(io), io); // suspends this task; others run
     n * i32(2)
   })
 );

@@ -8,25 +8,25 @@ pragma(Pragma.SkipWasm32Emscripten); // uses the async runtime end-to-end
 pragma(Pragma.SkipWasm32Wasi);
 { assert } :: import("std/assert");
 { String } :: import("std/string");
-{ yield } :: import("std/async");
+{ yield_now } :: import("std/async/waker");
 _sv :: (fn(x : i32) -> i32)(x);
 _svb :: (fn(x : bool) -> bool)(x);
 _svs :: (fn(x : i32) -> String)(x.to_string());
 _v :: (fn(x : i32, io : Io) -> Impl(Future(i32, Io)))(
   io.async((io2 : Io) => {
-    io2.await(yield(io2), io2);
+    io2.await(yield_now(io2), io2);
     x
   })
 );
 _vb :: (fn(x : bool, io : Io) -> Impl(Future(bool, Io)))(
   io.async((io2 : Io) => {
-    io2.await(yield(io2), io2);
+    io2.await(yield_now(io2), io2);
     x
   })
 );
 _vs :: (fn(x : i32, io : Io) -> Impl(Future(String, Io)))(
   io.async((io2 : Io) => {
-    io2.await(yield(io2), io2);
+    io2.await(yield_now(io2), io2);
     x.to_string()
   })
 );
@@ -1719,7 +1719,7 @@ test("an operand before an await in a later operand is read before the await", {
         x,
         io.await(
           io.async({ &mut x }(io : Io) => {
-            io.await(yield(io), io);
+            io.await(yield_now(io), io);
             x.* = i32(10);
             i32(1)
           }),
@@ -1736,7 +1736,7 @@ test("an operand before an await in a later operand is read before the await", {
       (mut(z) : i32) = i32(3);
       z - io.await(
         io.async({ &mut z }(io : Io) => {
-          io.await(yield(io), io);
+          io.await(yield_now(io), io);
           z.* = i32(10);
           i32(1)
         }),
@@ -1755,7 +1755,7 @@ test("an operand before an await in a later operand is read before the await", {
 _lt_make :: (fn() -> String)(String.from("0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz"));
 _lt_num :: (fn(io : Io) -> Impl(Future(usize, Io)))(
   io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     usize(7)
   })
 );
@@ -1777,7 +1777,7 @@ test("a temporary lent before an await in a later operand is read after the resu
       (io : Io) => match(
         &_lt_mk_opt(),
         .Some(r) => {
-          io.await(yield(io), io);
+          io.await(yield_now(io), io);
           r.len()
         },
         .None => usize(0)

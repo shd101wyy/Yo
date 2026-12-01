@@ -1,8 +1,9 @@
 //! verifier/driver — scheduling, budgets, verdicts, caching (V2).
 //!
 //! The driver owns the per-obligation lifecycle: build the cache key
-//! (sha256 of the query's SMT content + the solver binary's own
-//! `--version` + the run options), look
+//! (sha256 of the query's SMT content, its generated names renamed so no
+//! position or path is in it, + the solver binary's own `--version` + the
+//! run options), look
 //! the verdict up in `~/.cache/yo/verify-cache/<key>.json`, and only on a
 //! miss spawn the solver. Cache hits are reported (`cached: proved`) so CI
 //! logs stay honest. Any input change — predicate text, callee contract
@@ -20,7 +21,17 @@ json :: import("std/encoding/json");
 { JsonValue } :: import("std/encoding/json");
 { sha256_hex } :: import("std/crypto/sha256");
 { VcQuery, VcSort, VcSortNode, VcTerm, VcTermNode, VcOp, new_vc_query, vc_eq } :: import("./terms.yo");
-{ encode_content, encode_script, encode_term, EncodeOptions, default_encode_options } :: import("./encode.yo");
+{
+  encode_content,
+  encode_script,
+  encode_term,
+  EncodeOptions,
+  default_encode_options,
+  SmtRenaming,
+  new_smt_renaming,
+  canonicalize_smt_names,
+  restore_smt_names
+} :: import("./encode.yo");
 { VerifyFnInput, verify_function_body, probe_assumed_contract, VcObligation, register_recursion_cliques, register_frame_tasks, GuardSite } :: import("./vc.yo");
 { take_verify_tasks, VerifyTask, strip_proved_ensures_asserts, verify_task_def_eval_failure, ProvedGuardSite, record_proved_guard_site, assumed_fn_site, specialized_base_of, is_ghost_fn, ghost_fn_is_lemma } :: import("../evaluator/builtins/contracts.yo");
 { get_current_target } :: import("../target.yo");
@@ -283,17 +294,32 @@ verify_cache_dir :: (fn() -> String)({
 /// binary that ran (its `--version`), not the `Z3_VERSION` pin, and a
 /// wall-clock `unknown` is no longer stored; epoch-2 entries may hold one.
 VERIFIER_CACHE_EPOCH :: "3";
+/// A query as the solver sees it: its content with every generated name
+/// renamed (`canonicalize_smt_names`), and the renaming, which turns the
+/// solver's answer back into the query's own names.
+CanonicalQuery :: struct(content : String, renaming : SmtRenaming);
+canonical_query :: (fn(q : &VcQuery) -> CanonicalQuery)({
+  mut(ren) := new_smt_renaming();
+  raw := encode_content(q);
+  content := canonicalize_smt_names(&raw, &mut ren);
+  CanonicalQuery(content : content, renaming : ren)
+});
 /// `solver` is the running binary's identity (`z3_version_of_binary`):
 /// `YO_Z3_PATH` and `--solver-path` accept any z3, and a verdict one solver
-/// computed must not answer for another.
-verify_cache_key :: (fn(q : &VcQuery, cfg : &VerifyRunConfig, solver : &String) -> String)({
+/// computed must not answer for another. The content is the renamed one
+/// (`canonical_query`): two queries that differ only in where their function
+/// sits, or in the path its module was loaded by, have one key.
+verify_cache_key :: (fn(q : &VcQuery, cfg : &VerifyRunConfig, solver : &String) -> String)(
+  _cache_key_of(&canonical_query(q).content, cfg, solver)
+);
+_cache_key_of :: (fn(content : &String, cfg : &VerifyRunConfig, solver : &String) -> String)({
   material := StringBuilder.new();
   material.write_string(`epoch=${VERIFIER_CACHE_EPOCH}\n`);
   material.write_string(`solver=${solver}\n`);
   material.write_string(`rlimit=${cfg.encode_opts.rlimit.to_string()}\n`);
   material.write_string(`seed=${cfg.encode_opts.random_seed.to_string()}\n`);
   material.write_string(`timeout=${cfg.encode_opts.timeout_ms.to_string()}\n`);
-  material.write_string(encode_content(q));
+  material.write_string(content);
   sha256_hex(material.to_string().to_bytes())
 });
 // ============================================================================
@@ -327,17 +353,14 @@ verdict_of_response :: (fn(response : &String) -> VerifyVerdict)({
     .None => VerifyVerdict.SolverError(response.trim())
   )
 });
-/// Cache lookup for one obligation: `.Some(result)` on a hit, `.None` on
-/// miss/no-cache/corrupt entry. Synchronous (see the z3.yo header note).
-_cache_lookup :: (fn(q : &VcQuery, cfg : &VerifyRunConfig, solver : &String) -> Option(VerifyResult))({
-  if(cfg.no_cache, {
-    return(Option(VerifyResult).None);
-  });
-  key := verify_cache_key(q, cfg, solver);
+/// Cache lookup for one obligation under its key: `.Some(verdict)` on a
+/// hit, `.None` on a miss or a corrupt entry. The verdict is in the renamed
+/// query's names. Synchronous (see the z3.yo header note).
+_cache_lookup :: (fn(key : &String) -> Option(VerifyVerdict))({
   cache_path := `${verify_cache_dir()}/${key}.json`;
   match(
     _z3_read_file_sync(cache_path.clone()),
-    .None => Option(VerifyResult).None,
+    .None => Option(VerifyVerdict).None,
     .Some(content) => match(
       json.parse_string(&content),
       // The store's shape is {query, verdict: {...}} — unwrap the verdict
@@ -345,14 +368,10 @@ _cache_lookup :: (fn(q : &VcQuery, cfg : &VerifyRunConfig, solver : &String) -> 
       // error — the store overwrites.
       .Ok(j) => match(
         j.get(String.from("verdict")),
-        .Some(vj) => match(
-          _verdict_of_json(&vj),
-          .Some(v) => Option(VerifyResult).Some(VerifyResult(query_name : q.name.clone(), verdict : v, cached : true)),
-          .None => Option(VerifyResult).None
-        ),
-        .None => Option(VerifyResult).None
+        .Some(vj) => _verdict_of_json(&vj),
+        .None => Option(VerifyVerdict).None
       ),
-      .Err(_) => Option(VerifyResult).None
+      .Err(_) => Option(VerifyVerdict).None
     )
   )
 });
@@ -362,13 +381,15 @@ _cache_lookup :: (fn(q : &VcQuery, cfg : &VerifyRunConfig, solver : &String) -> 
 /// Keyed by the run's own `cfg`, the same key `_cache_lookup` reads. Keying
 /// by the default config stored a `--rlimit N` verdict where a later
 /// default-budget run would reuse a verdict it could not reproduce itself.
-_cache_store :: (fn(q : &VcQuery, cfg : &VerifyRunConfig, solver : &String, verdict : &VerifyVerdict) -> unit)({
+/// `verdict` is in the renamed query's names, so a hit answers for any
+/// query with the same renamed text; `query` is the storing run's name, for
+/// a reader of the file only.
+_cache_store :: (fn(key : &String, query_name : &String, verdict : &VerifyVerdict) -> unit)({
   _z3_ensure_dir_sync(verify_cache_dir());
-  key := verify_cache_key(q, cfg, solver);
   cache_path := `${verify_cache_dir()}/${key}.json`;
   payload := _json_obj2(
     String.from("query"),
-    JsonValue.Str(q.name.clone()),
+    JsonValue.Str(query_name.clone()),
     String.from("verdict"),
     _verdict_to_json(verdict)
   );
@@ -419,14 +440,36 @@ solver_answer_of_response :: (fn(response : &String, opts : &EncodeOptions) -> S
     true => SolverAnswer(verdict : verdict, cacheable : false)
   )
 });
-/// Spawn the solver on `q` under `opts` and read its answer.
-_solve :: (fn(q : &VcQuery, opts : EncodeOptions, binary : &String) -> SolverAnswer)({
-  script := encode_script(q, opts);
+/// Spawn the solver on `q` under `opts` and read its answer. The script is
+/// renamed through `ren`, the content's renaming: the script is the content
+/// between options and evidence directives, which name only declared
+/// constants, so its names are the content's. The answer is in those names.
+_solve :: (fn(q : &VcQuery, ren : &mut SmtRenaming, opts : EncodeOptions, binary : &String) -> SolverAnswer)({
+  raw := encode_script(q, opts);
+  script := canonicalize_smt_names(&raw, ren);
   match(
     run_z3_script(binary.clone(), &script),
     .Ok(response) => solver_answer_of_response(&response, &opts),
     .Err(msg) => SolverAnswer(verdict : VerifyVerdict.SolverError(msg), cacheable : false)
   )
+});
+/// A verdict over the renamed query, in the query's own names.
+_restore_verdict :: (fn(v : &VerifyVerdict, ren : &SmtRenaming) -> VerifyVerdict)(
+  match(
+    v,
+    .Proved(core) => VerifyVerdict.Proved(_restore_all(&core.*, ren)),
+    .Refuted(ce) => VerifyVerdict.Refuted(_restore_all(&ce.*, ren)),
+    .Unproven(why) => VerifyVerdict.Unproven(restore_smt_names(&why.*, ren)),
+    .SolverError(msg) => VerifyVerdict.SolverError(restore_smt_names(&msg.*, ren)),
+    .Infeasible(by) => VerifyVerdict.Infeasible(by.clone())
+  )
+);
+_restore_all :: (fn(xs : &ArrayList(String), ren : &SmtRenaming) -> ArrayList(String))({
+  out := ArrayList(String).new();
+  for(xs, x => {
+    out.push(restore_smt_names(x, ren));
+  });
+  out
 });
 /// The last binary `_solver_identity` probed, and its identity.
 (mut(g_solver_identity_binary) : Option(String)) = Option(String).None;
@@ -446,8 +489,10 @@ _solver_identity :: (fn(binary : &String) -> Option(String))({
   g_solver_identity = id.clone();
   id
 });
-/// Run one obligation end-to-end: cache lookup → solver → parse → cache
-/// store. Synchronous — the solver spawn itself is libc `system(3)`
+/// Run one obligation end-to-end: rename → cache lookup → solver → parse →
+/// cache store → names restored. The solver always sees the renamed query
+/// (`canonical_query`), with or without the cache, so a verdict is a
+/// function of its key's text. Synchronous — the solver spawn itself is libc `system(3)`
 /// (z3.yo), so there is no event-loop interaction anywhere in the hot path.
 ///
 /// Budget escalation (V5 task 6): a quantified goal the default budget
@@ -461,19 +506,21 @@ _solver_identity :: (fn(binary : &String) -> Option(String))({
 /// its `unknown` only leaves a contract unchecked, which is not worth the
 /// 20× budget a written obligation gets.
 run_vc_query :: (fn(q : &VcQuery, cfg : &VerifyRunConfig, binary : &String, (escalate : bool) ?= true) -> VerifyResult)({
+  mut(cq) := canonical_query(q);
   solver_id := if(cfg.no_cache, Option(String).None, _solver_identity(binary));
+  key := match(&solver_id, .Some(id) => Option(String).Some(_cache_key_of(&cq.content, cfg, id)), .None => Option(String).None);
   match(
-    solver_id.clone(),
-    .Some(id) => match(
-      _cache_lookup(q, cfg, &id),
-      .Some(cached) => {
-        return(cached);
+    &key,
+    .Some(k) => match(
+      _cache_lookup(k),
+      .Some(v) => {
+        return(VerifyResult(query_name : q.name.clone(), verdict : _restore_verdict(&v, &cq.renaming), cached : true));
       },
       .None => ()
     ),
     .None => ()
   );
-  answer := _solve(q, cfg.encode_opts, binary);
+  answer := _solve(q, &mut cq.renaming, cfg.encode_opts, binary);
   match(
     &answer.verdict,
     .Unproven(_) => if(escalate, {
@@ -484,20 +531,20 @@ run_vc_query :: (fn(q : &VcQuery, cfg : &VerifyRunConfig, binary : &String, (esc
         want_unsat_core : cfg.encode_opts.want_unsat_core,
         want_counterexample : cfg.encode_opts.want_counterexample
       );
-      answer = _solve(q, retry_opts, binary);
+      answer = _solve(q, &mut cq.renaming, retry_opts, binary);
     }),
     _ => ()
   );
   match(
-    solver_id,
-    .Some(id) => {
+    &key,
+    .Some(k) => {
       if(answer.cacheable, {
-        _cache_store(q, cfg, &id, &answer.verdict);
+        _cache_store(k, &q.name, &answer.verdict);
       });
     },
     .None => ()
   );
-  VerifyResult(query_name : q.name.clone(), verdict : answer.verdict.clone(), cached : false)
+  VerifyResult(query_name : q.name.clone(), verdict : _restore_verdict(&answer.verdict, &cq.renaming), cached : false)
 });
 /// Outcome of the synchronous solver resolution.
 SolverResolution :: enum(

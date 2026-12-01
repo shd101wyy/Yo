@@ -48,3 +48,43 @@ have this defect too.
 The three-run sequence above as a `tests/internal` case, or a cli-case, over
 a fixture of a few contracted functions: the third run must report every
 obligation as cached.
+
+## Resolution (2026-12-01, DEFAULT_ON_VERIFICATION S4-1)
+
+The names were not only the variables'. A log of every script the solver
+received over `tests/spec/fixtures/valid` (82 fixtures, 712 queries) found
+five kinds of generated name with a position, a path or a process-wide
+counter in it: the function id in variable names (`fn@<path>:<row>`, and
+`law@<path>:<row>:<col>` for laws), enum datatypes named by their
+declaration's module and position (`__yo_d…_Color_r0c9`), AST ids
+(`__yo_for_idx_<id>`), generic sorts numbered by a run-wide counter
+(`__yo_T_T_4290`) and ghost-function symbols. Renaming only the variables
+would have left the other four.
+
+So the fix renames by kind of token, not by kind of name:
+`canonicalize_smt_names` (`src/verifier/encode.yo`) replaces every
+`[A-Za-z0-9_]` run that contains `__yo_` with `__yo_c<k>`, `k` counting
+names in order of first occurrence (a datatype tester `is-<ctor>` renames
+with its constructor). The driver (`canonical_query`, `run_vc_query` in
+`src/verifier/driver.yo`) hashes the renamed content for the key and sends
+the solver the renamed script, with or without the cache, so a verdict is
+a function of its key's text (G5); `restore_smt_names` gives a
+counter-example, an unsat core or a solver message its own names back. The
+report's `goal` and obligation names keep the `fn@<path>:<row>` id.
+
+The same log found a second, related defect, filed and fixed alongside:
+`issues/fixed/2026-12-01-a-verify-query-declares-every-generic-sort-and-list-datatype-the-run-walked-before-it.md`.
+
+The test is `tests/internal/verifier-cache-keys.test.yo`: a module's keys,
+computed solver-free from its walked obligations, are unchanged when a copy
+with two lines inserted at the top is loaded from an absolute temp path
+after a module that registers run-wide sorts.
+
+Measured 2026-12-01 on the same 70-function module (the stage-1 binary of
+`v0283/s4-1` against the v0.2.82 tree binary, Z3 5.1.0, fresh caches):
+
+| Run | Before | After |
+| --- | --- | --- |
+| first | 140 queries, 0 cached, 8,968 ms | 140, 69 cached, 7,303 ms |
+| second, unchanged | 140, 140, 26 ms | 140, 140, 21 ms |
+| third, one comment line at line 2 | 140, 0, 9,458 ms | 140, 140, 20 ms |

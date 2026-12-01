@@ -998,7 +998,11 @@ is part of each `yo build` artifact's cache stamp: an artifact built without
 the solver is rebuilt once it is installed. Verdicts are cached per-obligation under
 `~/.cache/yo/verify-cache/` (keyed by the sha256 of the query, the
 solver binary's own `--version` output, and the run options); pass
-`--no-cache` to bypass. Determinism comes from `:rlimit` budgets (not
+`--no-cache` to bypass. The query is the one the solver receives: the names
+the compiler generates are numbered in order of appearance, and a query
+declares only the sorts and datatypes it uses, so a function keeps its
+verdicts when lines are inserted above it, when its file is named by
+another path, and when it is verified alone or with other modules. Determinism comes from `:rlimit` budgets (not
 wall-clock) and a fixed `:random-seed 0`, so only reproducible verdicts
 are cached: `proved`, `refuted`, and an `unknown` whose rlimit ran out.
 An `unknown` the wall-clock backstop cut short (a loaded machine) reads

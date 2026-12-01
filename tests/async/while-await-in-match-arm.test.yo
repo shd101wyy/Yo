@@ -3,13 +3,13 @@
 //! Before the fix the merged suspension point took the plain arm's loop-ness,
 //! the state struct never declared `while_loop_N_active`, and clang rejected
 //! the C (`yo check` was green). The looping arm must also re-evaluate its
-//! condition after each awaited `yield` — a poll-until-finished race must
+//! condition after each awaited `yield_now` — a poll-until-finished race must
 //! actually finish.
 { assert } :: import("std/assert");
 { Exception, IoExn } :: import("std/error");
 { Duration } :: import("std/time/duration");
 { sleep } :: import("std/time/sleep");
-{ yield } :: import("std/async");
+{ yield_now } :: import("std/async/waker");
 // 200 ms, not the 5 ms this was written with. The deadline case below asserts
 // that a 1 ms deadline BEATS the work, and a 4 ms margin is not an ordering any
 // platform guarantees: Windows' default timer resolution is 15.6 ms, so a 1 ms
@@ -29,7 +29,7 @@ work :: (fn(io : Io) -> Impl(Future(i32, IoExn)))(
     i32(7)
   })
 );
-// .None: one plain await. .Some(l): a poll loop awaiting `yield` until either
+// .None: one plain await. .Some(l): a poll loop awaiting `yield_now` until either
 // the work or the deadline finishes.
 race :: (fn(limit : Option(Duration), io : Io) -> Impl(Future(i32, IoExn)))(
   io.async(e => {
@@ -44,7 +44,7 @@ race :: (fn(limit : Option(Duration), io : Io) -> Impl(Future(i32, IoExn)))(
         dh := e.io.spawn(sleep(l, e.io), e.io);
         (mut(spins) : i32) = i32(0);
         while(!h.is_finished() && !dh.is_finished(), {
-          e.io.await(yield(e.io), e.io);
+          e.io.await(yield_now(e.io), e.io);
           spins = (spins + i32(1));
         });
         result = cond(
@@ -69,7 +69,7 @@ race_rev :: (fn(limit : Option(Duration), io : Io) -> Impl(Future(i32, IoExn)))(
         h := e.io.spawn(work(e.io), e);
         dh := e.io.spawn(sleep(l, e.io), e.io);
         while(!h.is_finished() && !dh.is_finished(), {
-          e.io.await(yield(e.io), e.io);
+          e.io.await(yield_now(e.io), e.io);
         });
         result = cond(h.is_finished() => i32(100), true => i32(200));
         h.abort();

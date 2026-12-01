@@ -784,7 +784,10 @@ verify: no Z3 solver found — verify+ contracts keep their runtime asserts, so 
 是每个 `yo build` 产物缓存戳的一部分：没有求解器时构建的产物，在安装求解器后会
 重新构建。判定结果按义务缓存在
 `~/.cache/yo/verify-cache/`（以查询内容、求解器二进制自身的 `--version`
-输出与运行选项的 sha256 为键）；传 `--no-cache` 可跳过。确定性来自
+输出与运行选项的 sha256 为键）；传 `--no-cache` 可跳过。这里的查询就是求解器
+收到的查询：编译器生成的名字按出现顺序编号，查询只声明它用到的 sort 与数据类型，
+因此在函数上方插入行、以另一路径指定其文件、单独验证它或与其他模块一起验证，
+都不会让它失去已缓存的判定。确定性来自
 `:rlimit` 预算（而非墙上时钟）与固定的 `:random-seed 0`，因此只缓存可复现的
 判定：`proved`、`refuted`，以及因 rlimit 耗尽而得到的 `unknown`。被墙上时钟
 兜底超时截断的 `unknown`（机器负载高时）显示为
