@@ -351,7 +351,7 @@ Tagged :: (fn(comptime(T) : Type) -> comptime(Type))(
 
 ## Parameters and call-site markers
 
-`plans/VALUES_BY_DEFAULT.md` decisions 30, 33, 42.
+`plans/reference/VALUES_AND_OWNERSHIP.md` decisions 30, 33, 42.
 
 | Spelling | Means | Notes |
 | --- | --- | --- |
@@ -1080,7 +1080,7 @@ node_module :: import("./node.yo"); // whole module
 
 - Files in the same directory import each other with relative paths (`./file.yo`); std modules with
   `"std/module"`. There is no `import "path" as name` form.
-- **Module file, directory and `[modules]` key names are kebab-case** (`plans/backlog/KEBAB_CASE_NAMES.md`):
+- **Module file, directory and `[modules]` key names are kebab-case** (`plans/archive/KEBAB_CASE_NAMES.md`):
   `array-list.yo`, `import("markdown-yo/block-parser")`. A path is only a string; a whole-module binding is
   still an identifier (`array_list :: import("std/collections/array-list");`). `-` and `_` are different
   names (a wrong guess fails to resolve); a name must not start or end with `-`. `check`/`compile` warn on a
@@ -1140,11 +1140,11 @@ forced on the first lookup that would miss.
   every positional argument are byte offsets, at compile time and run time. `substring` panics inside a rune
   (`try_substring` does not); rune work goes through `chars()` / `char_indices()`, the rune count is
   `s.chars().count()` (`docs/en-US/STRINGS.md`).
-- Range indexing COPIES on collections: `arr(a..b)` is a new `ArrayList(T)`, `s(a..b)` on `String` a new
-  `String`. A `str` range is a place: `&s(a..b)` is a `&str` with the origin of `s` (a range of a literal is
-  `&(str, static)`). `str` has no value spelling: a by-value `str` is E0619; write `&str` or `&(str, static)`.
-  There is no aliasing view type (`Slice(T)`, `String.as_str()`, `ArrayList.as_slice()`, `ListView(T)` and
-  `RawSlice(T)` are gone).
+- Range indexing COPIES on collections: `arr(a..b)` is a new `ArrayList(T)`. A `str` range is a place:
+  `&s(a..b)` is a `&str` with the origin of `s` (a range of a literal is `&(str, static)`). A `String` lends
+  its bytes as a `&str` that borrows it: `s.as_str()`, `&s.*` (`Deref(Target : str)`) and the range
+  `&s(a..b)`; the owned copy is `s.substring(a, b)`. `str` has no value spelling: a by-value `str` is E0619;
+  write `&str` or `&(str, static)`.
 
 ## Integers
 

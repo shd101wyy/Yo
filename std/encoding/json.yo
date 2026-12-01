@@ -22,9 +22,9 @@
 //!
 //! ## Which parse to call
 //!
-//! Three entry points, differing only in what they take: `json_parse(str)`
-//! for a literal, `json_parse_string(String)` for runtime text, and
-//! `json_parse_bytes(ArrayList(u8))` for a network body. All three funnel into
+//! Three entry points, differing only in what they take: `json.parse(str)`
+//! for a literal, `json.parse_string(String)` for runtime text, and
+//! `json.parse_bytes(ArrayList(u8))` for a network body. All three funnel into
 //! one parser over BYTES and all three return `Result(JsonValue, JsonError)`.
 //! Each has a `*_exn` twin that throws through an `Exception` instead — take
 //! those only when the caller is already inside an effect scope, since D13
@@ -34,18 +34,8 @@
 //!
 //! ## Stability
 //!
-//! unstable — two open questions, one of them a rename that touches every
-//! call site.
-//!
-//! The names still stutter (D2): `json_parse` / `json_parse_bytes` /
-//! `json_parse_string` / `json_stringify` repeat the module they live in, and
-//! the decided direction is `json.parse` / `json.stringify` on the imported
-//! module value. That rename is listed as STILL OPEN in
-//! `plans/archive/STD_API_STABILIZATION.md` §4 and is the main thing holding this
-//! module unstable. `json_parse_result` is a deprecated alias of
-//! `json_parse_string`, kept for one release and due for removal.
-//!
-//! The second is how strict the string scanner should be. `parse_string`
+//! unstable — the open question is how strict the string scanner should be.
+//! `parse_string`
 //! accepts a raw control byte (U+0000-U+001F) where RFC 8259 §7 requires it
 //! escaped, and copies non-escape bytes through without UTF-8 validation, so
 //! invalid UTF-8 in the input reaches the resulting `String`. `serde_json`
@@ -1897,14 +1887,6 @@ impl(
     )
   )
 );
-/// Parse a JSON `String` into a `JsonValue`, as a `Result` (no Exception
-/// plumbing — the decode-side counterpart of `json.stringify`).
-/// DEPRECATED (D13), removed in v0.2.32 with the module-prefix aliases below:
-/// `json.parse_string` returns the same `Result`. This name existed only
-/// because `json.parse*` used to throw.
-json_parse_result :: (fn(s : &String) -> Result(JsonValue, JsonError))(
-  parse_string(s)
-);
 /// Serialise any `ToJson` value to JSON text.
 encode :: (fn(generic(T : Type), v : &T, where(T <: ToJson)) -> String)(
   stringify(v.to_json())
@@ -1914,7 +1896,7 @@ encode :: (fn(generic(T : Type), v : &T, where(T <: ToJson)) -> String)(
 decode :: (fn(comptime(T) : Type, s : &String, where(T <: FromJson)) -> Result(T, JsonError))(
   match(parse_string(s), .Ok(v) => T.from_json(&v), .Err(e) => .Err(e))
 );
-export(ToJson, FromJson, json_parse_result, encode, decode);
+export(ToJson, FromJson, encode, decode);
 // ============================================================================
 // derive(ToJson) / derive(FromJson) — struct derives
 // ============================================================================
@@ -1991,52 +1973,3 @@ __derive_from_json :: (
   )
 });
 derive_rule(FromJson, __derive_from_json);
-// ============================================================================
-// DEPRECATED module-prefix aliases (D2) — REMOVED IN v0.2.32
-// ============================================================================
-// `json :: import("std/encoding/json")` already qualifies the call, so the
-// `json_` prefix stuttered (`json.json_parse`). These thin aliases keep the
-// pre-rename spellings compiling for one release, the way `json_parse_result`
-// and `derive(ToString)` were kept in v0.2.28.
-/// DEPRECATED, removed in v0.2.32: call `json.parse`.
-json_parse :: (fn(s : &str) -> Result(JsonValue, JsonError))(parse(s));
-/// DEPRECATED, removed in v0.2.32: call `json.parse_bytes`.
-json_parse_bytes :: (fn(bytes : &ArrayList(u8)) -> Result(JsonValue, JsonError))(
-  parse_bytes(bytes)
-);
-/// DEPRECATED, removed in v0.2.32: call `json.parse_string`.
-json_parse_string :: (fn(s : &String) -> Result(JsonValue, JsonError))(parse_string(s));
-/// DEPRECATED, removed in v0.2.32: call `json.parse_exn`.
-json_parse_exn :: (fn(s : &str, exn : Exception) -> JsonValue)(parse_exn(s, exn));
-/// DEPRECATED, removed in v0.2.32: call `json.parse_bytes_exn`.
-json_parse_bytes_exn :: (fn(bytes : &ArrayList(u8), exn : Exception) -> JsonValue)(
-  parse_bytes_exn(bytes, exn)
-);
-/// DEPRECATED, removed in v0.2.32: call `json.parse_string_exn`.
-json_parse_string_exn :: (fn(s : &String, exn : Exception) -> JsonValue)(
-  parse_string_exn(s, exn)
-);
-/// DEPRECATED, removed in v0.2.32: call `json.stringify`.
-json_stringify :: (fn(value : &JsonValue) -> String)(stringify(value));
-/// DEPRECATED, removed in v0.2.32: call `json.stringify_pretty`.
-json_stringify_pretty :: (fn(value : &JsonValue, indent : usize) -> String)(
-  stringify_pretty(value, indent)
-);
-/// DEPRECATED, removed in v0.2.32: call `json.encode`.
-json_encode :: (fn(generic(T : Type), v : &T, where(T <: ToJson)) -> String)(encode(v));
-/// DEPRECATED, removed in v0.2.32: call `json.decode`.
-json_decode :: (fn(comptime(T) : Type, s : &String, where(T <: FromJson)) -> Result(T, JsonError))(
-  decode(T, s)
-);
-export(
-  json_parse,
-  json_parse_bytes,
-  json_parse_string,
-  json_parse_exn,
-  json_parse_bytes_exn,
-  json_parse_string_exn,
-  json_stringify,
-  json_stringify_pretty,
-  json_encode,
-  json_decode
-);

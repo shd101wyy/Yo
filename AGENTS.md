@@ -35,6 +35,10 @@ Detailed instructions live in `.github/instructions/`. Read the relevant file be
 | `phase6*` tests; `macro_expansion`, `macro_registry`, `macro_def_*`, `try_macro_assign` tests            | `quote-macro-eval`, `ast-reflection`, `macro-helpers`; the rest were deleted with the user-macro fixtures |
 | `ref_count(x)`                                                                                           | `Rc.strong_count(&x)` or `Arc.strong_count(&x)` by the receiver's type; a value has no count            |
 | a bare `VERDICTS-N`, `~/Workspace/Yo-wt/v0273/fable/VERDICTS-N.md` | `plans/verdicts/VERDICTS-N.md` (some numbers carry a suffix, e.g. `VERDICTS-61-d49-flip-scope.md`; `ls plans/verdicts/VERDICTS-N*`) |
+| `plans/VALUES_BY_DEFAULT.md` ("VBD"), "decision N" of it, "§3.13 A1–A6" | the decision ids: `plans/reference/VALUES_AND_OWNERSHIP.md` (§10's index); the campaign record (phases V0–V5, PR logs): `plans/archive/VALUES_BY_DEFAULT.md` |
+| `plans/handover/VBD_*.md`, `D43_STEP3_N2_DESIGN.md`, `V5_PART_B_CLASSIFICATION.md`                    | `plans/archive/<same name>` |
+| `plans/reference/RC_OWNERSHIP_IMPLEMENTATION.md`, `REF_REFERENCE_SEMANTICS.md`, `ARC_TYPE.md`, the first `MEMORY_SAFETY.md` (its phase B/D `ref(name)`, `inout`) | `plans/archive/<same name>`; `ARC_TYPE` is folded into `VALUES_AND_OWNERSHIP.md` §5, and `plans/reference/MEMORY_SAFETY.md` is the rewritten unsafe gate |
+| `___dup`, `___drop`, `__yo_rc_own`, "implicit dup/drop", compile-time RC                                 | gone: the compiler counts nothing; `Rc`/`Arc` count in their `Clone`/`Drop` (`VALUES_AND_OWNERSHIP.md` §2, §9); the compiler's drop is `__yo_drop` (compiler-synthesized code only), `__yo_rc_own` is `Rc.from_raw`/`Arc.from_raw`, `___dispose` is `__yo_drop_glue` |
 
 ---
 
@@ -85,6 +89,7 @@ Building it needs an existing `yo`: a **seed release** (`SEED_VERSION` in `.gith
 
 The linked doc is authoritative.
 
+- **Ownership**: every type is a value with one owner; copies of owning values are `.clone()`; sharing is `Rc`/`Arc`; borrows are `&T`/`&mut T` with origins (`plans/reference/VALUES_AND_OWNERSHIP.md`, decisions 1–50 and A1–A6).
 - **Brace groups**: `.{ … }` builds a record, `{ names }` on a binding side picks fields, every other `{ … }` is a block (`{ e }` yields `e`, `{}` is unit) (`plans/reference/BRACE_BLOCKS.md`).
 - **No function overloading** (`plans/reference/FUNCTION_OVERLOADING_POLICY.md`); the prelude's operator pairs are the only exported multi-candidate `Call` tuples.
 - **No operator precedence**: parenthesize mixed adjacent operators (`a && b || c` is a parse error). A chain of ONE operator left-associates (`a - b - c` is `((a - b) - c)`) and `yo fmt` drops the redundant parens; parens on a RIGHT operand are kept (`plans/reference/OPERATOR_SET_AND_PRECEDENCE.md`).

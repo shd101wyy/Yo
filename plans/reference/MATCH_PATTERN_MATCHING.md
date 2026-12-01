@@ -45,7 +45,7 @@ throw crossing a recursion boundary was swallowed and the caller continued
 with the callee's `{0}` (`issues/fixed/at-pattern-subpattern-error-crashes-check.md`,
 fixed in `src/codegen/exprs/recur.yo`).
 
-**Wrapper patterns (plans/VALUES_BY_DEFAULT.md decision 31), Generation A,
+**Wrapper patterns (plans/reference/VALUES_AND_OWNERSHIP.md decision 31), Generation A,
 2026-10-13:** `Rc(p)` / `Arc(p)` name the cell a pattern looks through. The
 evaluator rule (`_wrapper_pattern_ctor`, `pattern_compile.yo`) recognises a
 one-argument call whose callee is the `Rc`/`Arc` constructor in scope and

@@ -52,7 +52,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../../expr.yo");
 { is_auto_generated_expansion, is_implicitly_unsafe_capable_file, is_class1_panic_method_name, is_class1_panic_receiver_type, is_class1_panic_exempt_file, is_std_module_path } :: import("../memory-safety.yo");
 { D3PendingInout, d3_record_inout_place, d3_check_pending, d3_check_pending_unresolved_callee, require_no_inout_write_through_borrow, shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param } :: import("../exprs/assignment.yo");
-{ ExprInfo, is_thread_local, is_mut_global, new_expr_info, expr_info_closure_function_value, expr_info_table_get, expr_info_table_set, record_method_callee_type, lookup_method_callee_type, record_generic_callee_type, record_method_callee_value, lookup_method_callee_value, record_io_builtin_struct_field, lookup_io_builtin_struct_field, record_io_builtin_call, record_macro_expansion, lookup_macro_expansion, record_fid_rtcall, active_where_trait_ids, record_fid_spec, lookup_struct_ctor_fid, struct_effective_ctor_fid, struct_fully_concrete_instance, adopt_receiver_struct_instance, mark_node_preevaluated, unmark_node_preevaluated, note_mut_lend_value, expr_info_adopt_env, expr_info_capture_type, expr_info_comptime_ref, expr_info_index_method_type, expr_info_index_method_value, expr_info_set_comptime_ref, expr_info_set_index_method_type, expr_info_set_index_method_value, expr_info_set_index_trait_ptr_type, expr_info_set_macro_expansion, some_resolution, purge_executed_clone_metadata, mark_fnonce_post_call_release, expr_info_converted_runtime_type, expr_info_set_converted_runtime_type, is_reference_self_place, note_self_lend_operand, note_self_lend_forced, path_collection_new } :: import("../../expr-info.yo");
+{ ExprInfo, is_thread_local, is_mut_global, new_expr_info, expr_info_closure_function_value, expr_info_table_get, expr_info_table_set, record_method_callee_type, lookup_method_callee_type, record_generic_callee_type, record_method_callee_value, lookup_method_callee_value, record_io_builtin_call, record_macro_expansion, lookup_macro_expansion, record_fid_rtcall, active_where_trait_ids, record_fid_spec, lookup_struct_ctor_fid, struct_effective_ctor_fid, struct_fully_concrete_instance, adopt_receiver_struct_instance, mark_node_preevaluated, unmark_node_preevaluated, note_mut_lend_value, expr_info_adopt_env, expr_info_capture_type, expr_info_comptime_ref, expr_info_index_method_type, expr_info_index_method_value, expr_info_set_comptime_ref, expr_info_set_index_method_type, expr_info_set_index_method_value, expr_info_set_index_trait_ptr_type, expr_info_set_macro_expansion, some_resolution, purge_executed_clone_metadata, mark_fnonce_post_call_release, expr_info_converted_runtime_type, expr_info_set_converted_runtime_type, is_reference_self_place, note_self_lend_operand, note_self_lend_forced, path_collection_new } :: import("../../expr-info.yo");
 {
   Variable,
   Environment,
@@ -473,7 +473,7 @@ _reject_dyn_uncallable_method_call :: (
             // `Clone`'s `clone` returns the erased `Self`, yet a `Dyn` that
             // lists `Clone` reaches it through the vtable prefix's clone slot,
             // which returns a `Dyn` of the receiver's type
-            // (plans/VALUES_BY_DEFAULT.md decision 7).
+            // (plans/reference/VALUES_AND_OWNERSHIP.md decision 7).
             Rc(.TraitT({ name : tname, body : fls_body })) => {
               fls := fls_body.field_labels();
               fts := fls_body.field_types();
@@ -534,7 +534,7 @@ _labels_contain :: (fn(labels : &ArrayList(String), name : &String) -> bool)({
   });
   false
 });
-/// E0915 (plans/VALUES_BY_DEFAULT.md decision 45): the destructor runs when
+/// E0915 (plans/reference/VALUES_AND_OWNERSHIP.md decision 45): the destructor runs when
 /// the value's owner drops it, or when the last `Rc`/`Arc` reference goes
 /// away, so a call by hand — `x.drop()`, `T.drop(&x)`, `(T <: Drop).drop(&x)`
 /// — would run it a second time. Rust
@@ -965,7 +965,7 @@ _synth_name_atom :: (fn(name : &(str, static), at : &Token) -> AstExpr)(
   )
 );
 /// `Option(Allocator)`, the type of a cell primitive's allocator argument
-/// (`__yo_cell(V)(v, alloc)`, plans/VALUES_BY_DEFAULT.md §3.5): the prelude's
+/// (`__yo_cell(V)(v, alloc)`, plans/archive/VALUES_BY_DEFAULT.md §3.5): the prelude's
 /// own instantiation, evaluated in `env` from names synthesized at `at`. Both
 /// names are prelude exports, which no module can shadow.
 _cell_allocator_type :: (fn(at : &Token, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> TypeValue)({
@@ -1894,7 +1894,7 @@ derive(_SaiOutcome, Clone);
 _SaiBinding :: struct(ty : TypeValue, arg : usize);
 derive(_SaiBinding, Clone);
 /// A method called through an UNAPPLIED generic type constructor,
-/// `G.m(a1, …, an)` (plans/VALUES_BY_DEFAULT.md decision 32, widened by
+/// `G.m(a1, …, an)` (plans/reference/VALUES_AND_OWNERSHIP.md decision 32, widened by
 /// plans/archive/STATIC_ARGUMENT_INFERENCE.md §2), is `G(A1, …, Ak).m(a1, …,
 /// an)`, and the `Ai` come from the method's declaration:
 ///
@@ -3945,8 +3945,9 @@ _try_rewrite_range_index_to_slice_copy :: (
     return(Option(AstExpr).None);
   });
   method_name := if(is_incl, String.from("slice_copy_inclusive"), String.from("slice_copy"));
-  // A `str` range is no copy: it is the `Index(Range(usize))` projection
-  // (VERDICTS-74), which the Index dispatch after this rewrite selects.
+  // A `str` or `String` range is no copy: it is the `Index(Range(usize))`
+  // projection (VERDICTS-74), which the Index dispatch after this rewrite
+  // selects.
   methods := get_receiver_methods_by_name_from_env(env, method_name.clone(), recv_ty, false);
   if(methods.len() == usize(0), {
     return(Option(AstExpr).None);
@@ -4314,7 +4315,7 @@ _note_io_builtin_call :: (fn(expr : &AstExpr, ret_ty : &TypeValue, args : &Array
 /// copied by that, so it is an error at the site. A counted handle is one
 /// since decision 17 (V2c): a bundle holds no owned value, and shared state
 /// reaches a task through its capture list (`{ st : Rc.clone(st) }`) or a
-/// handler as an argument of the effect call (plans/VALUES_BY_DEFAULT.md,
+/// handler as an argument of the effect call (plans/reference/VALUES_AND_OWNERSHIP.md,
 /// "A6, the bundle").
 _check_bundle_fields_copy :: (fn(expr : &AstExpr, args : &ArrayList(AstExpr), ctx : &EvalContext, exn : Exception) -> unit)({
   if(!(is_io_await_call(expr) || is_io_spawn_call(expr)), {
@@ -10194,7 +10195,7 @@ AccessorCallInfo :: struct(
   (element_lacks_clone : bool) ?= false
 );
 /// `call` is a method call `r.m(args)` whose receiver type has an `m_cloned`
-/// sibling in the impl registry (B6-b; plans/VALUES_BY_DEFAULT.md decision
+/// sibling in the impl registry (B6-b; plans/archive/VALUES_BY_DEFAULT.md decision
 /// 20): the sibling's name, whether the receiver also reads an element in
 /// place (`index` registered) and writes one through `with` — every name
 /// comes from the registry (through the SAME resolver method resolution
@@ -10513,7 +10514,7 @@ _replace_some_ids :: (fn(tys : &ArrayList(TypeValue), ids : &ArrayList(String), 
 /// `println(p)` for a `P` without `Display` pointed at std/fmt's where
 /// clause, and `i32.MAX + 1` at the prelude's builtin
 /// (issues/fixed/type-error-diagnostics-point-into-std-and-use-inconsistent-codes.md).
-/// N2b's value wall (decision 43 step 3; plans/handover/D43_STEP3_N2_DESIGN.md
+/// N2b's value wall (decision 43 step 3; plans/archive/D43_STEP3_N2_DESIGN.md
 /// §3): a call whose result's type carries an origin BEYOND an inline
 /// composite — inside a container or a cell — builds a value the remaining
 /// pieces (N2c containers, N2d cells) open. An inline composite result
@@ -11796,7 +11797,7 @@ _local_borrow_note_call_site :: (fn(call : &AstExpr, call_tok : &Token, ctx : &E
   });
   local_borrow_note_runtime_call(is_await, call_tok, &callee_text, ctx, exn);
 });
-/// Decision 37 (plans/VALUES_BY_DEFAULT.md): an `FnOnce(...)` call takes its
+/// Decision 37 (plans/reference/VALUES_AND_OWNERSHIP.md): an `FnOnce(...)` call takes its
 /// closure as `self`, so the call CONSUMES the callee, as `h.join()` consumes
 /// `h` (`consume_called_fnonce_closure`); a temporary callee is marked
 /// consumed. It runs in a checking phase too: the callee
@@ -11994,7 +11995,7 @@ _callee_slot_is_fnmut :: (fn(callee_info : &ExprInfo, env : &Environment) -> boo
   );
   type_is_typed_fnmut_closure(&callee_info.ty())
 });
-/// Decision 37 (plans/VALUES_BY_DEFAULT.md, decision 43 N1f): an `FnMut(...)`
+/// Decision 37 (plans/reference/VALUES_AND_OWNERSHIP.md, decision 43 N1f): an `FnMut(...)`
 /// call takes its closure as `self : &mut Self`, so the callee is a `&mut self`
 /// receiver and decision 47 and the E0908 rule decide it (VERDICTS-15 Q2):
 /// through a `&T` parameter or a `&` local borrow it is E0908; an unmarked
@@ -12696,12 +12697,10 @@ _evaluate_function_call_unanchored :: (
   // BEFORE any arm-specific processing, so it fires for BOTH the concrete-
   // FuncVal arms AND the UnknownVal fallthrough (a def-time body eval sees
   // `my_io.await` with an UNKNOWN Io receiver value but a typed callee).
-  // The marker is stamped
-  // by the extern declaration and propagated onto the Io
-  // struct's field types at construction; resolve
-  // the same two sources here: (a) the callee type's own
-  // `extern_name`, (b) the dot-access receiver's struct id + field label in
-  // the construction-time side-table. Without this, the name-based
+  // The marker is the callee type's own `extern_name`: the prelude `Io`'s
+  // methods are bound to the `__yo_io_*` externs, and the property access
+  // types `io.await` as the extern's function type
+  // (`_io_builtin_method_type`). Without this, the name-based
   // `_is_dot_access(expr, "io", ...)` fallback misroutes a renamed receiver —
   // `my_io.await(task, ctx)` matched the JoinHandle-await shape instead and
   // the C call site degraded to an error comment (async_await arm 72).
@@ -12724,40 +12723,6 @@ _evaluate_function_call_unanchored :: (
       ),
       .None => ()
     );
-    if(iob_marker.len() == usize(0), {
-      // (b) dot-access callee: receiver struct id + field label lookup.
-      match(
-        Rc.clone(func_expr),
-        Rc(.FnCall(_, iob_dot, Rc(iob_dargs), _, _)) => if(match(iob_dot, Rc(.Atom(_, iob_dtok)) => (iob_dtok.*.kind == TokenKind.Dot), _ => false)
-        && (iob_dargs.len() == usize(2)), {
-          iob_fld := match(
-            iob_dargs.get_cloned(usize(1)),
-            .Some(iob_fe) => match(iob_fe, Rc(.Atom(_, iob_ftok)) => iob_ftok.*.value.*.clone(), _ => String.new()),
-            .None => String.new()
-          );
-          iob_recv_id := match(
-            iob_dargs.get_cloned(usize(0)),
-            .Some(iob_re) => match(
-              expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&iob_re)),
-              .Some(iob_ri) => match(&iob_ri.ty(), Rc(.Struct({ id : iob_sid })) => iob_sid.clone(), _ => String.new()),
-              .None => String.new()
-            ),
-            .None => String.new()
-          );
-          if(iob_fld == "await", ());
-          if((iob_fld.len() > usize(0)) && (iob_recv_id.len() > usize(0)), {
-            match(
-              lookup_io_builtin_struct_field(&iob_recv_id, &iob_fld),
-              .Some(iob_m2) => {
-                iob_marker = iob_m2.clone();
-              },
-              .None => ()
-            );
-          });
-        }),
-        _ => ()
-      );
-    });
     if(iob_marker.len() > usize(0), {
       record_io_builtin_call(ast_expr_id(expr), &iob_marker);
     }, {
@@ -13180,7 +13145,7 @@ Fix: wrap the call:
             _reject_private_construction(struct_id.clone(), struct_name.clone(), &struct_field_labels.*.*.items, &tok, exn);
             // A cell primitive's constructor takes the allocator after the
             // payload: `__yo_cell(V)(v, alloc)` with `alloc : Option(Allocator)`
-            // (plans/VALUES_BY_DEFAULT.md §3.5). `.None` places the cell in
+            // (plans/archive/VALUES_BY_DEFAULT.md §3.5). `.None` places the cell in
             // the current scope if a live `alloc : .Some(a)` swap made one
             // current, else the global allocator; `.Some(a)` places it in `a`
             // with no scope switch. The argument is a constructor parameter,
@@ -13200,54 +13165,6 @@ Fix: wrap the call:
               );
             });
             call_result_s := try_to_call_type_with_arguments(&fields_subst, &func_expr, &args, &callee_env, ctx, false, exn);
-            // Propagate io-builtin markers from extern function VALUES to the
-            // constructed struct's FIELDS: constructing
-            // `Io(await : __yo_io_await, ...)` marks the Io struct's `await`
-            // field, so `my_io.await(...)` on ANY Io-typed receiver later
-            // classifies as the io.await builtin. The (struct id, field label) →
-            // marker pair is recorded in the expr_info side-table rather than by
-            // mutating a shared
-            // struct-type object (TypeValues here are
-            // per-copy).
-            {
-              if(struct_name.* == "Io", ());
-              (iobp_i : usize) = usize(0);
-              while(iobp_i < call_result_s.values.len(), {
-                iobp_v := match(
-                  call_result_s.values.get_cloned(iobp_i),
-                  .Some(iobp_inner) => iobp_inner,
-                  .None => Option(EvalValue).None
-                );
-                // Extern "Yo" builtins evaluate to UnknownVal (no body), so
-                // read the marker from the value's TYPE (the arg's TYPE), for
-                // the same reason.
-                iobp_ty := match(
-                  iobp_v,
-                  .Some(Rc(.FuncVal(iobp_fvd, _))) => get_func_type(&iobp_fvd.*.func_id),
-                  .Some(Rc(.UnknownVal(iobp_uty, _))) => Rc.clone(iobp_uty),
-                  .Some(_) => t_unit(),
-                  .None => t_unit()
-                );
-                if(struct_name.* == "Io", ());
-                match(
-                  iobp_ty,
-                  Rc(.Func({ meta : iobp_m })) => match(
-                    &iobp_m.*.extern_name,
-                    .Some(iobp_en) => if((iobp_en.* == "__yo_io_async") || (iobp_en.* == "__yo_io_await")
-                    || (iobp_en.* == "__yo_io_state") || (iobp_en.* == "__yo_io_spawn")
-                    || (iobp_en.* == "__yo_join_handle_await"), {
-                      iobp_lbl := match(fields.get_cloned(iobp_i), .Some(f) => f.label.clone(), .None => String.new());
-                      if(iobp_lbl.len() > usize(0), {
-                        record_io_builtin_struct_field(struct_id.clone(), &iobp_lbl, iobp_en.clone());
-                      });
-                    }),
-                    .None => ()
-                  ),
-                  _ => ()
-                );
-                iobp_i = (iobp_i + usize(1));
-              });
-            };
             // Treat default UnknownVal fields as compile-time placeholders.
             // Only `.None` positions (no value at all) make the struct non-comptime.
             // This lets a struct built from extern functions (`S(f : __yo_x, ...)`)
@@ -14527,7 +14444,7 @@ Fix: wrap the call:
               )
             );
             // A closure literal passed to a borrowing parameter cannot
-            // outlive the call (plans/VALUES_BY_DEFAULT.md decision 22).
+            // outlive the call (plans/reference/VALUES_AND_OWNERSHIP.md decision 22).
             if(!match(fv_param_is_owning.get(ai), .Some(o) => o, .None => false) && !match(fv_param_is_ref.get(ai), .Some(r) => r, .None => false), {
               note_borrowing_argument(&arg_expr_eff);
             });
@@ -16249,13 +16166,11 @@ Fix: wrap the call:
         );
       });
       // A method that IS an io builtin (`impl(Io, await : __yo_io_await,
-      // ...)`, the interface-shaped `Io`,
-      // plans/backlog/IO_INTERFACE_AND_STD_RUNTIME.md §2) is not dispatched as
-      // a method: the property access typed the callee as the builtin itself
-      // (`_io_builtin_method_type`), with no receiver, and the call takes the
-      // valueless-callee path below exactly as the four-field `Io`'s field
-      // does. The receiver only names the `Io` codegen lowers `io.spawn` and
-      // a sync-context await through.
+      // ...)`, plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md §2) is not
+      // dispatched as a method: the property access typed the callee as the
+      // builtin itself (`_io_builtin_method_type`), with no receiver, and the
+      // call takes the valueless-callee path below. The receiver only names
+      // the `Io` codegen lowers `io.spawn` and a sync-context await through.
       method_info_opt0 := match(
         _try_find_receiver_method(&evaluated_callee, &callee_env, ctx),
         .Some(fm0) => if(_io_builtin_method_marker(&fm0.method_ty).is_some(), Option(ReceiverMethodResult).None, Option(ReceiverMethodResult).Some(fm0)),

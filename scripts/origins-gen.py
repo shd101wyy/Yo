@@ -151,12 +151,12 @@ def _decl_list(n, k):
     )
 
 
-HEAD5 = ("slice_copy(usize(0) .. usize(5))", "[0..5].to_string()")
+HEAD5 = ("substring(usize(0), usize(5))", "[0..5].to_string()")
 
 
 def _rd_str(r_yo, r_rs, deref_yo, deref_rs):
     return (
-        f"{r_yo}{deref_yo}.slice_copy(usize(0) .. usize(5))",
+        f"{r_yo}{deref_yo}.substring(usize(0), usize(5))",
         f"{r_rs}{deref_rs}[0..5].to_string()",
     )
 
@@ -171,7 +171,7 @@ TARGETS = {
     ),
     "str": dict(
         T=("String", "String"), root=("String", "String"), decl=_decl_str, ref=lambda n: (f"&{n}", f"&{n}"),
-        rd=lambda y, r: (f"{y}.*.slice_copy(usize(0) .. usize(5))", f"{r}[0..5].to_string()"),
+        rd=lambda y, r: (f"{y}.*.substring(usize(0), usize(5))", f"{r}[0..5].to_string()"),
         events=("write", "drop", "mutcall", "move"),
         ev={
             "write": lambda n: (f'{n} = String.from("{LONG2}");', f'{n} = String::from("{LONG2}");'),
@@ -182,7 +182,7 @@ TARGETS = {
     ),
     "rc": dict(
         T=("Rc(X)", "Rc<X>"), root=("Rc(X)", "Rc<X>"), decl=_decl_rc, ref=lambda n: (f"&{n}", f"&{n}"),
-        rd=lambda y, r: (f"{y}.*.*.s.slice_copy(usize(0) .. usize(5))", f"{r}.s[0..5].to_string()"),
+        rd=lambda y, r: (f"{y}.*.*.s.substring(usize(0), usize(5))", f"{r}.s[0..5].to_string()"),
         events=("write", "drop", "move"),
         ev={
             "write": lambda n: (
@@ -196,7 +196,7 @@ TARGETS = {
     ),
     "rcproj": dict(
         T=("String", "String"), root=("Rc(X)", "Rc<X>"), decl=_decl_rc, ref=lambda n: (f"&{n}.*.s", f"&{n}.s"),
-        rd=lambda y, r: (f"{y}.*.slice_copy(usize(0) .. usize(5))", f"{r}[0..5].to_string()"),
+        rd=lambda y, r: (f"{y}.*.substring(usize(0), usize(5))", f"{r}[0..5].to_string()"),
         events=("write", "drop", "move"),
         ev={
             "write": lambda n: (
@@ -211,7 +211,7 @@ TARGETS = {
     # element of a collection: reachable only through `for` (Yo has no `&xs(i)`), growth is the event
     "elem": dict(
         T=("String", "String"), root=("ArrayList(String)", "Vec<String>"), decl=_decl_list, ref=None,
-        rd=lambda y, r: (f"{y}.*.slice_copy(usize(0) .. usize(5))", f"{r}[0..5].to_string()"),
+        rd=lambda y, r: (f"{y}.*.substring(usize(0), usize(5))", f"{r}[0..5].to_string()"),
         events=("mutcall", "drop", "write", "move"),
         ev={
             "mutcall": lambda n: (
@@ -568,10 +568,10 @@ def gen_args(d):
         oy, orr, ot = "&mut w", "&mut w", ("&mut String", "&mut String")
     # the callee reads its loan argument after touching the other one
     use_y, use_r = (
-        ("println(`OUT: ${v.*.slice_copy(usize(0) .. usize(5))}`);", 'println!("OUT: {}", &v[0..5]);')
+        ("println(`OUT: ${v.*.substring(usize(0), usize(5))}`);", 'println!("OUT: {}", &v[0..5]);')
         if vt[0] == "&String"
         else (
-            'match(v, .Some(q) => println(`OUT: ${q.*.slice_copy(usize(0) .. usize(5))}`), .None => println("none"));',
+            'match(v, .Some(q) => println(`OUT: ${q.*.substring(usize(0), usize(5))}`), .None => println("none"));',
             'if let Some(q) = v { println!("OUT: {}", &q[0..5]); }',
         )
     )
@@ -618,10 +618,10 @@ def gen_args_method(d):
     else:
         vt = ("Option(&String)", "Option<&String>")
     use_y, use_r = (
-        ("println(`OUT: ${v.*.slice_copy(usize(0) .. usize(5))}`);", 'println!("OUT: {}", &v[0..5]);')
+        ("println(`OUT: ${v.*.substring(usize(0), usize(5))}`);", 'println!("OUT: {}", &v[0..5]);')
         if vt[0] == "&String"
         else (
-            'match(v, .Some(q) => println(`OUT: ${q.*.slice_copy(usize(0) .. usize(5))}`), .None => println("none"));',
+            'match(v, .Some(q) => println(`OUT: ${q.*.substring(usize(0), usize(5))}`), .None => println("none"));',
             'if let Some(q) = v { println!("OUT: {}", &q[0..5]); }',
         )
     )

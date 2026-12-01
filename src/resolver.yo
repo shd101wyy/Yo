@@ -164,9 +164,9 @@ parse_semver :: (fn(tag : &String) -> Option(SemVer))({
     !(is_all_digits(&major_str) && is_all_digits(&minor_str) && is_all_digits(&patch_str)),
     return(Option(SemVer).None)
   );
-  major := match(major_str.parse_i32(), .None => return(Option(SemVer).None), .Some(x) => x);
-  minor := match(minor_str.parse_i32(), .None => return(Option(SemVer).None), .Some(x) => x);
-  patch := match(patch_str.parse_i32(), .None => return(Option(SemVer).None), .Some(x) => x);
+  major := match(major_str.parse(i32).ok(), .None => return(Option(SemVer).None), .Some(x) => x);
+  minor := match(minor_str.parse(i32).ok(), .None => return(Option(SemVer).None), .Some(x) => x);
+  patch := match(patch_str.parse(i32).ok(), .None => return(Option(SemVer).None), .Some(x) => x);
   Option(SemVer).Some(SemVer(tag : tag.clone(), major : major, minor : minor, patch : patch, pre : pre))
 });
 /// semver §11: identifiers of digits compare numerically, others
@@ -187,8 +187,8 @@ _compare_pre :: (fn(a : &String, b : &String) -> i32)({
     yn := is_all_digits(&y);
     cond(
       (xn && yn) => {
-        xv := match(x.parse_i64(), .Some(v) => v, .None => i64(0));
-        yv := match(y.parse_i64(), .Some(v) => v, .None => i64(0));
+        xv := match(x.parse(i64).ok(), .Some(v) => v, .None => i64(0));
+        yv := match(y.parse(i64).ok(), .Some(v) => v, .None => i64(0));
         if(xv != yv, return(if(xv > yv, i32(1), i32(-1))));
       },
       xn => return(i32(-1)),
@@ -367,9 +367,9 @@ _parse_comparator :: (fn(raw : &String) -> Result(_Comparator, String))({
       });
       // A malformed component is a requirement-parse error, not a crash —
       // report it through the Result this parser exists to return
-      // (safe-mode D7). parse_i32 yields Option(i32).
+      // (safe-mode D7). `.parse(i32).ok()` yields Option(i32).
       major := match(
-        parts(usize(0)).parse_i32(),
+        parts(usize(0)).parse(i32).ok(),
         .Some(m) => m,
         .None => return(Result(_Comparator, String).Err(`"${s}": invalid major version in "${s}"`))
       );
@@ -377,7 +377,7 @@ _parse_comparator :: (fn(raw : &String) -> Result(_Comparator, String))({
         k >= usize(2),
         Option(i32).Some(
           match(
-            parts(usize(1)).parse_i32(),
+            parts(usize(1)).parse(i32).ok(),
             .Some(mi) => mi,
             .None => return(Result(_Comparator, String).Err(`"${s}": invalid minor version in "${s}"`))
           )
@@ -404,7 +404,7 @@ _parse_comparator :: (fn(raw : &String) -> Result(_Comparator, String))({
   // A malformed component is a requirement-parse error, not a crash —
   // report it through the Result this parser exists to return (safe-mode D7).
   major := match(
-    parts(usize(0)).parse_i32(),
+    parts(usize(0)).parse(i32).ok(),
     .Some(m) => m,
     .None => return(Result(_Comparator, String).Err(`"${s}": invalid major version in "${s}"`))
   );
@@ -412,7 +412,7 @@ _parse_comparator :: (fn(raw : &String) -> Result(_Comparator, String))({
     parts.len() >= usize(2),
     Option(i32).Some(
       match(
-        parts(usize(1)).parse_i32(),
+        parts(usize(1)).parse(i32).ok(),
         .Some(mi) => mi,
         .None => return(Result(_Comparator, String).Err(`"${s}": invalid minor version in "${s}"`))
       )
@@ -423,7 +423,7 @@ _parse_comparator :: (fn(raw : &String) -> Result(_Comparator, String))({
     parts.len() == usize(3),
     Option(i32).Some(
       match(
-        parts(usize(2)).parse_i32(),
+        parts(usize(2)).parse(i32).ok(),
         .Some(p) => p,
         .None => return(Result(_Comparator, String).Err(`"${s}": invalid patch version in "${s}"`))
       )

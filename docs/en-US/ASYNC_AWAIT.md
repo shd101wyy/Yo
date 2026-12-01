@@ -133,7 +133,7 @@ Multi-threaded async that moves a started task between threads (Rust's tokio mul
 - atomic task objects in the runtime (the state machine's count, its state and continuation slots, the ready queue);
 - an `Io` that does not name one loop.
 
-Yo keeps one lock-free event loop per thread, and parallelises unstarted `Send` tasks with `Thread(T).spawn` and `ThreadPool` (`PARALLELISM.md`). A `Send`-gated migrating executor is deferred, not rejected (`plans/backlog/IO_INTERFACE_AND_STD_RUNTIME.md` §7).
+Yo keeps one lock-free event loop per thread, and parallelises unstarted `Send` tasks with `Thread(T).spawn` and `ThreadPool` (`PARALLELISM.md`). A `Send`-gated migrating executor is deferred, not rejected (`plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md` §7).
 
 ## Language Syntax
 

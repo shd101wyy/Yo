@@ -331,7 +331,7 @@ control_flow_to_string :: (fn(cf : ControlFlowFlags) -> String)({
 /// Each variant stores the aggregate's `ValueCell` (src/value.yo) rather than
 /// the full `EvalValue` wrapper, preserving the type invariant. The cell is
 /// the place every holder shares, so a write (`cell.set(i, v)`) is visible to
-/// all of them (plans/VALUES_BY_DEFAULT.md V4, `EvalValue`).
+/// all of them (plans/archive/VALUES_BY_DEFAULT.md V4, `EvalValue`).
 ComptimeRef :: enum(
   /// Array or slice element.  Mutates `elements[index]`.
   ArrayRef(elements : ValueCell, index : usize),
@@ -397,7 +397,7 @@ derive(RuntimeDestructuring, Clone);
 /// materialise the group lazily. The accessors also hide WHICH SIDE of the line a
 /// field is on, so re-partitioning never touches a call site.
 /// One field of a capture-list closure's capture struct
-/// (plans/VALUES_BY_DEFAULT.md decision 35): its label and the evaluated
+/// (plans/reference/VALUES_AND_OWNERSHIP.md decision 35): its label and the evaluated
 /// initializer, written at the closure literal. A by-value entry (`x`,
 /// `x : e`) stores the value; a borrow entry (`imm(y) : &p`,
 /// `mut(z) : &mut p`) stores the address of the place `init` names.
@@ -1254,7 +1254,7 @@ expr_info_set_closure_function_value :: (
 /// and the module manager's cached table are one object (a derived context
 /// copies the handle). The map therefore sits in an `Rc`, so a copy of the
 /// table stays the same table once collections are values
-/// (plans/VALUES_BY_DEFAULT.md §6 V2a).
+/// (plans/archive/VALUES_BY_DEFAULT.md §6 V2a).
 ExprInfoTable :: newtype(data : Rc(RefCell(HashMap(ExprId, ExprInfo))));
 derive(ExprInfoTable, Clone);
 // ---------------------------------------------------------------------------
@@ -1355,7 +1355,7 @@ is_mut_lend_value :: (fn(id : ExprId) -> bool)(
   !g_mut_lend_values.with(_c_is_empty_1) && g_mut_lend_values.with(s => s.contains(&id))
 );
 /// Local borrow binding's `imm(y)`/`mut(y)` node id → the hidden owning local
-/// that holds the reference cell its re-points step into (plans/VALUES_BY_DEFAULT.md
+/// that holds the reference cell its re-points step into (plans/reference/VALUES_AND_OWNERSHIP.md
 /// decision 25; see `record_local_borrow_step_pin`).
 (g_local_borrow_step_pins : RefCell(HashMap(ExprId, Variable))) = RefCell(HashMap(ExprId, Variable)).new(HashMap(ExprId, Variable).new());
 /// `YO_SCOPE_RELEASE`: `release` (the default) releases each outermost
@@ -2029,32 +2029,15 @@ lookup_generic_callee_type :: (fn(call_id : ExprId) -> Option(TypeValue))(
   g_generic_callee_types.with(m => m.get_cloned(&call_id))
 );
 // ---------------------------------------------------------------------------
-// Io-builtin marker side-tables.
+// Io-builtin marker side-table.
 //
-// The Io effect record's builtin members need an io-builtin marker reachable
-// from ANY receiver of type Io (`my_io.await`). TypeValues are copied, not
-// shared, so the marker cannot ride on the shared struct field type; the
-// propagation is modelled as two side-tables:
-//   * construction time: (struct id, field label) → marker, recorded when a
-//     ctor arg's Func type carries an io-builtin `extern_name`;
-//   * call time: call expr id → marker, resolved at the evaluate_function_call
-//     dispatch choke point (callee extern_name directly, or dot-access
-//     receiver struct-id + field lookup in the first table);
-// and the await-analysis classifiers read the second table. Plain Strings
-// only — no TypeValue refs held across module boundaries.
+// A call whose callee is an io builtin (`io.await`, `io.spawn`, …, bound as
+// the prelude `Io`'s methods; `h.await` bound to `__yo_join_handle_await`)
+// records its marker here, call expr id → marker, resolved at the
+// evaluate_function_call dispatch choke point from the callee type's own
+// `extern_name`. The await-analysis classifiers read it. Plain Strings only —
+// no TypeValue refs held across module boundaries.
 // ---------------------------------------------------------------------------
-(g_io_builtin_struct_fields : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
-/// Record that `struct_id`.`field_label` holds an io-builtin function.
-record_io_builtin_struct_field :: (fn(struct_id : &String, field_label : &String, marker : &String) -> unit)({
-  field_label_owned := field_label.clone();
-  marker_owned := marker.clone();
-  g_io_builtin_struct_fields.with_mut({ field_label_owned, marker_owned, struct_id : struct_id.clone() }(m) => m.insert(`${struct_id}\n${field_label_owned}`, marker_owned));
-  ()
-});
-/// Look up the io-builtin marker for `struct_id`.`field_label`, if any.
-lookup_io_builtin_struct_field :: (fn(struct_id : &String, field_label : &String) -> Option(String))(
-  g_io_builtin_struct_fields.with({ struct_id : &struct_id.*, field_label : &field_label.* }(m) => m.get_cloned(`${struct_id}\n${field_label}`))
-);
 (g_io_builtin_calls : RefCell(HashMap(ExprId, String))) = RefCell(HashMap(ExprId, String)).new(HashMap(ExprId, String).new());
 /// Record the io-builtin marker for a call expr id.
 record_io_builtin_call :: (fn(call_id : ExprId, marker : &String) -> unit)({
@@ -2119,7 +2102,7 @@ lookup_skipped_operand_drops :: (fn(operand_id : ExprId) -> Option(ArrayList(Ast
 /// correlates the tokens with the drops the block actually scheduled
 /// (`_flush_stmt_lent_temp_drops`, codegen/exprs/begin.yo): a borrowed
 /// temporary is dropped at the end of the STATEMENT that created it — Rust's
-/// temporary lifetime (plans/VALUES_BY_DEFAULT.md, "`&temp` is allowed") —
+/// temporary lifetime (plans/archive/VALUES_BY_DEFAULT.md, "`&temp` is allowed") —
 /// not at the enclosing block's end. There is no lifetime extension: a
 /// binding of a borrow of a temporary is rejected, so the borrow always ends
 /// with its statement.
@@ -2226,7 +2209,7 @@ lookup_local_borrow_step_pin :: (fn(lhs_id : ExprId) -> Option(Variable))(
 /// name — plans/reference/C_INCLUDE_EXTERN_MODULE_VALUE.md §4 follow-up).
 _push_extern_c_global :: (fn(name : &String, ty : &TypeValue) -> unit)({
   // Taken out of the map and stored back: a `get` copy is not the stored
-  // list once collections are values (plans/VALUES_BY_DEFAULT.md §6 V2a).
+  // list once collections are values (plans/archive/VALUES_BY_DEFAULT.md §6 V2a).
   name_owned := name.clone();
   list := match(g_extern_c_globals.with_mut({ name_owned }(m) => m.remove(name_owned.clone())), .Some(l) => l, .None => ArrayList(TypeValue).new());
   list.push(Rc.clone(ty));
@@ -2317,7 +2300,7 @@ is_extern_c_module_id :: (fn(sns_id : &String) -> bool)(
 /// through the accessor instead of reading the storage directly.
 (g_thread_locals : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
 /// The module-level runtime bindings declared mutable with `mut(name)`
-/// (decision 47, plans/VALUES_BY_DEFAULT.md): Rust's `static mut`. Same key
+/// (decision 47, plans/reference/VALUES_AND_OWNERSHIP.md): Rust's `static mut`. Same key
 /// shape as `g_thread_locals`; an unmarked binding is Rust's `static`.
 (g_mut_globals : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
 /// Canonicalize a module path for the registry key. Token module paths
@@ -2822,7 +2805,7 @@ lookup_struct_ctor_value :: (fn(ctor_fid : &String) -> Option(EvalValue))(
   g_struct_ctor_values.with({ ctor_fid : &ctor_fid.* }(m) => m.get_cloned(ctor_fid))
 );
 /// The `unsize(p)` calls whose result is a reference, by node id, with the
-/// reference's mode (`true` for `&mut`; plans/VALUES_BY_DEFAULT.md decision
+/// reference's mode (`true` for `&mut`; plans/reference/VALUES_AND_OWNERSHIP.md decision
 /// 49). Such a call is a projection of `p`'s place: its ExprInfo type is the
 /// unsized place (`[E]`, a tail struct) and the mode lives here, as a
 /// projection call's mode lives in its callee's type
@@ -2838,7 +2821,7 @@ unsize_reference_mode :: (fn(id : usize) -> Option(bool))(
 /// The `downcast(r, V)` calls over a reference (a `&Dyn` / `&mut Dyn`), by
 /// node id, with the result's mode: such a call is `Option(&V)` /
 /// `Option(&mut V)`, a view of the payload that copies nothing
-/// (plans/VALUES_BY_DEFAULT.md decision 49, S1d). Codegen reads the payload's
+/// (plans/reference/VALUES_AND_OWNERSHIP.md decision 49, S1d). Codegen reads the payload's
 /// address through the vtable's `payload_of`.
 (g_downcast_reference_modes : RefCell(HashMap(usize, bool))) = RefCell(HashMap(usize, bool)).new(HashMap(usize, bool).new());
 note_downcast_reference :: (fn(id : usize, is_mut : bool) -> unit)({
@@ -3266,7 +3249,7 @@ export(expr_info_await_analysis, expr_info_set_await_analysis);
 export(expr_info_closure_function_value, expr_info_set_closure_function_value);
 export(ExprInfoTable, expr_info_table_new, expr_info_table_set, expr_info_table_get, codegen_read_log_set, codegen_read_keys, expr_info_table_retain_keys);
 export(record_method_callee_type, lookup_method_callee_type, record_generic_callee_type, lookup_generic_callee_type);
-export(record_io_builtin_struct_field, lookup_io_builtin_struct_field, record_io_builtin_call, lookup_io_builtin_call);
+export(record_io_builtin_call, lookup_io_builtin_call);
 export(record_method_callee_value, lookup_method_callee_value, record_local_borrow_step_pin, lookup_local_borrow_step_pin, record_immediate_old_value_drop, lookup_immediate_old_value_drop, record_skipped_operand_drops, clear_skipped_operand_drops, lookup_skipped_operand_drops, note_lent_temporary, lent_temp_token_key, is_lent_temp_token, note_chain_ref_binding, note_chain_ref_leaves, is_chain_ref_binding, is_chain_ref_binding_leaf, record_consume_release, is_consume_release);
 export(register_extern_c_global, is_extern_c_global, get_extern_c_global_types);
 export(register_extern_c_global_alias, extern_c_global_c_name, register_extern_c_module_id, is_extern_c_module_id);
