@@ -56,10 +56,7 @@ Six lanes, at most four at once
   G-1 (v0.2.87) builds the general suspendable body. Coroutines
   ([`COROUTINES`](backlog/COROUTINES.md)): `coro` adopted; C-1 in v0.2.89,
   gated on the typing model and on `gen` working.
-- **B. Runtime.** The `Io` interface
-  ([`IO_INTERFACE_AND_STD_RUNTIME`](backlog/IO_INTERFACE_AND_STD_RUNTIME.md);
-  IO-1a–IO-1c landed, IO-1c in v0.2.83),
-  then allocation-free async ([`ALLOCATION_FREE_ASYNC`](backlog/ALLOCATION_FREE_ASYNC.md)),
+- **B. Runtime.** Allocation-free async ([`ALLOCATION_FREE_ASYNC`](backlog/ALLOCATION_FREE_ASYNC.md)),
   `global_allocator`, and no libc by default
   ([`NO_LIBC_BY_DEFAULT`](backlog/NO_LIBC_BY_DEFAULT.md),
   [`ZIG_STYLE_ALLOCATORS`](backlog/ZIG_STYLE_ALLOCATORS.md)).
@@ -102,6 +99,7 @@ Six lanes, at most four at once
 - Pattern matching ([`reference/MATCH_PATTERN_MATCHING.md`](reference/MATCH_PATTERN_MATCHING.md)).
 - Async state machines ([`reference/ASYNC_AWAIT_SITE_FUSION.md`](reference/ASYNC_AWAIT_SITE_FUSION.md)).
 - Safe mode phases 0a–5b.2 ([`backlog/SAFE_MODE.md`](backlog/SAFE_MODE.md)).
+- `Io` is an interface value and the emitted C runtime its native implementation: IO-1a–IO-1c, done (IO-1c ships in v0.2.83) ([`reference/IO_INTERFACE_AND_STD_RUNTIME.md`](reference/IO_INTERFACE_AND_STD_RUNTIME.md)).
 - VALUES_BY_DEFAULT, closed at v0.2.82: every type a value, `Rc`/`Arc`/`Weak` without a collector, references with origins, no compile-time reference counting ([`reference/VALUES_AND_OWNERSHIP.md`](reference/VALUES_AND_OWNERSHIP.md)). Claim (L) is made: the language migration is complete. Claim (S) is not: test 7 passes, but known S1s remain open in safe code (lane A).
 
 The last three VALUES_BY_DEFAULT releases; the campaign record is

@@ -1,10 +1,9 @@
 # `Io` becomes an interface value; the runtime stays emitted C as its native implementation
 
-**Status: BACKLOG — decided 2026-11-07 (VERDICTS-32, maintainer adopted). The
-code lands after VALUES_BY_DEFAULT (v0.2.80–v0.2.82) and before
-[`NO_LIBC_BY_DEFAULT`](NO_LIBC_BY_DEFAULT.md) P0b. The documentation
-corrections landed inside VBD, with this plan. IO-1a, IO-1b and IO-1c have
-landed (§6); only §5's Yo-port experiment, after NO_LIBC P9, remains.**
+**Status: LANDED (reference). Decided 2026-11-07 (VERDICTS-32, maintainer adopted); IO-1a, IO-1b and IO-1c (#2206,
+`08c82a858`) have landed (§6): `Io` is an interface value and the emitted C runtime is its native implementation. The
+one item left, §5's Yo-port experiment after NO_LIBC P9, is a recorded trigger, not scheduled work; it is recorded in
+[`NO_LIBC_BY_DEFAULT`](../backlog/NO_LIBC_BY_DEFAULT.md) §2 as well.**
 
 The maintainer asked, on 2026-11-07:
 
@@ -23,7 +22,7 @@ The question has two halves, and they get different answers:
    behind an ABI that this plan writes down. One backend is ported to Yo as a
    measured experiment after NO_LIBC P9; nothing else is.
 
-Companion: [`THREAD_POOL_OWNED_WORKERS_AND_SHARED_QUEUE.md`](../reference/THREAD_POOL_OWNED_WORKERS_AND_SHARED_QUEUE.md),
+Companion: [`THREAD_POOL_OWNED_WORKERS_AND_SHARED_QUEUE.md`](THREAD_POOL_OWNED_WORKERS_AND_SHARED_QUEUE.md),
 the parallelism half of the same consult.
 
 ## 0. What is true today (develop, 2026-11-07)
@@ -162,7 +161,7 @@ impl(
 - **The effect row `E : Type.Struct` is unchanged.** `io` rides in the bundle
   as it does today, which is what makes the task body's `io` the awaiter's
   value. Whether the row survives once every row is `Io` (after
-  [`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) E-3 deletes `IoExn`) is its E-6,
+  [`ERRORS_AS_VALUES`](../backlog/ERRORS_AS_VALUES.md) E-3 deletes `IoExn`) is its E-6,
   `issues/questions/2026-11-28-does-future-keep-an-effect-row.md`.
 
 ### 2.1 What the compiler owns
@@ -212,7 +211,7 @@ above `__YO_FUTURE_PREFIX`.
 | Executor entries | `IoVTable.spawn`, `run_until`, `now`, `sleep`, `park` (§2) |
 
 **Guard rails from the allocation-free async plan** (decided 2026-11-25,
-VERDICTS-81; [`ALLOCATION_FREE_ASYNC`](ALLOCATION_FREE_ASYNC.md) §4). The plan
+VERDICTS-81; [`ALLOCATION_FREE_ASYNC`](../backlog/ALLOCATION_FREE_ASYNC.md) §4). The plan
 makes a future value cold and its frame embedded in its parent, so a prefix
 pointer is a *task header*, not "every future". IO-1b and IO-1c ship this
 section's interface unchanged and must respect five rules: no
@@ -268,7 +267,7 @@ per-thread model cannot serve.
 ## 5. Where the runtime lives
 
 **The executor, the reactors, the timers and the wakers stay emitted,
-target-selected C.** [`NO_LIBC_BY_DEFAULT`](NO_LIBC_BY_DEFAULT.md) §2 is
+target-selected C.** [`NO_LIBC_BY_DEFAULT`](../backlog/NO_LIBC_BY_DEFAULT.md) §2 is
 upheld. What changes is the runtime's identity, not its location: it becomes
 the native implementation of §2's interface. The boundary between std and the
 runtime is `IoVTable` plus the §3 ABI, instead of 90 externs plus an implicit
@@ -323,7 +322,7 @@ Until then, there is no Yo runtime.
 The parallelism runtime gets the same answer. `parallelism/runtime.yo` stays
 C, and NO_LIBC P5/P6 swap pthreads for `clone`/`futex` under it. The pool
 redesign
-([`THREAD_POOL_OWNED_WORKERS_AND_SHARED_QUEUE.md`](../reference/THREAD_POOL_OWNED_WORKERS_AND_SHARED_QUEUE.md))
+([`THREAD_POOL_OWNED_WORKERS_AND_SHARED_QUEUE.md`](THREAD_POOL_OWNED_WORKERS_AND_SHARED_QUEUE.md))
 is made in that C once, before P5, so P5 ports the final shape.
 
 ## 6. Schedule and PRs

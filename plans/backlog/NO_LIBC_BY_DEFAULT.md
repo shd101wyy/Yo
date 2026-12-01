@@ -232,7 +232,7 @@ mode; in no-libc mode it is the FFI surface D10 governs.
 **Amended 2026-11-07 (VERDICTS-32).** The runtime's location is reaffirmed:
 it stays emitted, target-selected C. Its *identity* is now fixed: it is the
 **native implementation of the `Io` interface**
-([`IO_INTERFACE_AND_STD_RUNTIME.md`](IO_INTERFACE_AND_STD_RUNTIME.md)).
+([`IO_INTERFACE_AND_STD_RUNTIME.md`](../reference/IO_INTERFACE_AND_STD_RUNTIME.md)).
 
 - `Io` is `struct(ctx : ?*void, vtable : *IoVTable)`. The vtable carries the
   executor entries (`spawn`, `run_until`, `now`, `sleep`, `park`) and every
@@ -251,8 +251,12 @@ IO-1a → TP-1 → IO-1b → P0.
 
 "Should the runtime be Yo in std?" was asked again on 2026-11-07, and the
 answer was no (that plan's §5). The work is 18k lines of tuned C, not P4's 55
-call sites. The only recorded revisit is one backend (epoll), ported as a
-measured experiment after P9.
+call sites. The only recorded revisit is one backend, ported as a measured
+experiment after P9 (the Yo-port trigger of that plan's §5): the epoll
+fallback, the smallest Linux backend, rewritten in Yo over `__yo_os` and gated
+on the `LINUX_ASYNC_IO_PERFORMANCE.md` numbers. If it is within noise and
+removes more lines than it adds, the io_uring layer follows; otherwise the
+experiment is archived.
 
 Concretely, per class of call site:
 
