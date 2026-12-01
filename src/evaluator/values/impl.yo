@@ -317,6 +317,9 @@ derive(GenericImplEntry, Clone);
 /// can be checked against it (rule 3 is order-independent). Owner-tagged and
 /// purged with the generic registry (LSP invalidation).
 ConcreteTraitImpl :: struct(base_key : String, receiver_ty : TypeValue, trait_ty : TypeValue, site : String);
+/// O7-b's prefilter (`_o7b_note_impl`): the base trait keys some impl of
+/// which spells an origin in its trait's members.
+(g_o7b_spelled_keys : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
 (g_concrete_trait_impls : RefCell(ArrayList(ConcreteTraitImpl))) = RefCell(ArrayList(ConcreteTraitImpl)).new(ArrayList(ConcreteTraitImpl).new());
 (g_concrete_trait_impl_owners : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
 // Registry storage (two parallel ArrayLists — avoids HashMap dependency).
@@ -539,6 +542,7 @@ register_generic_impl :: (fn(entry : &GenericImplEntry) -> unit)({
     });
   }));
   key := entry.trait_key.clone();
+  _o7b_note_impl(&key, &entry.trait_type);
   // Find existing bucket for this key, or create a new one.
   (key_idx : Option(usize)) = Option(usize).None;
   (ki : usize) = usize(0);
@@ -2163,7 +2167,9 @@ find_matching_generic_impl :: (
     // a constructed pattern's MARKER where-clause is enforced — see the pass
     // in `try_match_generic_impl`.
     if(try_match_generic_impl(concrete_type, &entry, env, true).is_some(), {
-      return(true);
+      // O7-b (GitHub #2215): an impl that ties an origin the bound leaves
+      // fresh at each call does not satisfy it.
+      return(_o7b_entry_tie(&entry, trait_type).is_none());
     });
     ei = (ei + usize(1));
   });
@@ -2376,6 +2382,58 @@ _o7b_impl_tie :: (fn(impl_trait : &TypeValue, receiver : &TypeValue, origin_para
   });
   Option(String).None
 });
+/// O7-b for the generic impl `entry`, already matched to the receiver:
+/// its origin parameters and associated types read off the entry.
+_o7b_entry_tie :: (fn(entry : &GenericImplEntry, trait_type : &TypeValue) -> Option(String))({
+  if(!_o7b_key_relevant(&entry.trait_key), {
+    return(Option(String).None);
+  });
+  origin_params := ArrayList(String).new();
+  (fi : usize) = usize(0);
+  while(fi < entry.forall_some_types.len(), fi = (fi + usize(1)), {
+    match(
+      entry.forall_some_types.get_cloned(fi),
+      .Some(Rc(.SomeT({ name : of_n, parent_type : of_k }))) => if(is_origin_kind(&of_k.*), {
+        origin_params.push(of_n.clone());
+      }),
+      _ => ()
+    );
+  });
+  assoc := ArrayList(TypeValue).new();
+  (vi : usize) = usize(0);
+  while(vi < entry.field_values.len(), vi = (vi + usize(1)), {
+    match(entry.field_values.get_cloned(vi), .Some(Rc(.TypeVal(av_t))) => assoc.push(Rc.clone(&av_t)), _ => ());
+  });
+  _o7b_impl_tie(&entry.trait_type, &entry.receiver_type_pattern, &origin_params, &assoc, trait_type)
+});
+/// The base trait keys some impl of which spells an origin in its trait's
+/// members (`_o7b_note_impl`, at registration): only those can tie one, so
+/// O7-b skips every other trait without walking it. A prefilter only: an
+/// entry stays after its impl is purged, and costs a walk.
+_o7b_key_relevant :: (fn(key : &String) -> bool)(g_o7b_spelled_keys.with({ key : key.clone() }(xs) => xs.contains(&key)));
+_o7b_note_impl :: (fn(key : &String, trait_ty : &TypeValue) -> unit)({
+  if(key.is_empty() || _o7b_key_relevant(key), {
+    return(());
+  });
+  types := match(trait_ty, Rc(.TraitT({ body : on_body })) => on_body.field_types(), _ => return(()));
+  (ti : usize) = usize(0);
+  while(ti < types.len(), ti = (ti + usize(1)), {
+    t := match(types.get_cloned(ti), .Some(x) => x, .None => t_unit());
+    if(is_function_type(&t), {
+      names := ArrayList(String).new();
+      slots := fn_param_slots(&t);
+      (si : usize) = usize(0);
+      while(si < slots.len(), si = (si + usize(1)), {
+        match(slots.get(si), .Some(sl) => _o7b_all_names_into(&sl, &mut names, u32(0)), .None => ());
+      });
+      _o7b_all_names_into(&fn_result_slot(&t), &mut names, u32(0));
+      if(names.len() > usize(0), {
+        g_o7b_spelled_keys.with_mut({ k : key.clone() }(xs) => xs.push(k.clone()));
+        return(());
+      });
+    });
+  });
+});
 /// The impl of `trait_type`'s trait that `concrete_type` would satisfy it
 /// with, judged by O7-b (`_o7b_impl_tie`): `.Some(reason)` when that impl
 /// ties an origin the bound leaves fresh at each call, so the bound is not
@@ -2383,7 +2441,7 @@ _o7b_impl_tie :: (fn(impl_trait : &TypeValue, receiver : &TypeValue, origin_para
 /// (the base key's bucket) alike.
 impl_bound_origin_tie :: (fn(concrete_type : &TypeValue, trait_type : &TypeValue, env : &Environment) -> Option(String))({
   base := get_base_trait_key(trait_type);
-  if(base.is_empty(), {
+  if(base.is_empty() || !_o7b_key_relevant(&base), {
     return(Option(String).None);
   });
   bucket := _generic_impl_bucket(&base);
@@ -2391,23 +2449,7 @@ impl_bound_origin_tie :: (fn(concrete_type : &TypeValue, trait_type : &TypeValue
   while(bi < bucket.len(), bi = (bi + usize(1)), {
     entry := bucket(bi).clone();
     if(try_match_generic_impl(concrete_type, &entry, env, false).is_some(), {
-      origin_params := ArrayList(String).new();
-      (fi : usize) = usize(0);
-      while(fi < entry.forall_some_types.len(), fi = (fi + usize(1)), {
-        match(
-          entry.forall_some_types.get_cloned(fi),
-          .Some(Rc(.SomeT({ name : of_n, parent_type : of_k }))) => if(is_origin_kind(&of_k.*), {
-            origin_params.push(of_n.clone());
-          }),
-          _ => ()
-        );
-      });
-      assoc := ArrayList(TypeValue).new();
-      (vi : usize) = usize(0);
-      while(vi < entry.field_values.len(), vi = (vi + usize(1)), {
-        match(entry.field_values.get_cloned(vi), .Some(Rc(.TypeVal(av_t))) => assoc.push(Rc.clone(&av_t)), _ => ());
-      });
-      return(_o7b_impl_tie(&entry.trait_type, &entry.receiver_type_pattern, &origin_params, &assoc, trait_type));
+      return(_o7b_entry_tie(&entry, trait_type));
     });
   });
   (ci : usize) = usize(0);
@@ -2681,6 +2723,7 @@ _check_concrete_impl_coherence :: (fn(receiver_ty : &TypeValue, trait_ty : &Type
     );
     bi = (bi + usize(1));
   });
+  _o7b_note_impl(&base, trait_ty);
   g_concrete_trait_impls.with_mut({ base, receiver_ty : Rc.clone(receiver_ty), site : site.clone(), trait_ty : Rc.clone(trait_ty) }(xs) => xs.push(ConcreteTraitImpl(base_key : base.clone(), receiver_ty : Rc.clone(receiver_ty), trait_ty : Rc.clone(trait_ty), site : site.clone())));
   g_concrete_trait_impl_owners.with_mut(xs => xs.push(registration_owner()));
 });

@@ -11916,10 +11916,13 @@ _pos_push_resolved :: (fn(n : &String, sub_names : &ArrayList(String), sub_resol
   });
   _pos_push(out, n.clone());
 });
-/// The pointee of a reference type, `.None` for any other.
+/// The pointee of a reference type (a value slot read through), `.None`
+/// for any other.
 _pos_deref :: (fn(ty : &TypeValue) -> Option(TypeValue))(
-  match(ty, Rc(.Reference(pd_p, _, _)) => Option(TypeValue).Some(Rc.clone(pd_p)), Rc(.ValueSlot(pd_in)) => recur(&pd_in.*), _ => Option(TypeValue).None)
+  match(ty, Rc(.Reference(pd_p, _, _)) => Option(TypeValue).Some(_pos_unslot(&pd_p.*)), Rc(.ValueSlot(pd_in)) => recur(&pd_in.*), _ => Option(TypeValue).None)
 );
+/// `ty` without a by-value slot wrapper.
+_pos_unslot :: (fn(ty : &TypeValue) -> TypeValue)(match(ty, Rc(.ValueSlot(pu_in)) => recur(&pu_in.*), _ => Rc.clone(ty)));
 /// The position-named origins (`_pos_origin_names_into`) of the part of the
 /// body parameter `v`'s declared type that the place path `steps` reaches
 /// from it (field names, `*` for a dereference; a field read through a
@@ -11943,6 +11946,7 @@ _pos_place_names :: (fn(v : &Variable, steps : &ArrayList(String), env : &Enviro
   (si : usize) = usize(0);
   while(si < steps.len(), si = (si + usize(1)), {
     st := steps(si).clone();
+    ty = _pos_unslot(&ty);
     if(st == "*", {
       ty = match(_pos_deref(&ty), .Some(p) => p, .None => return(Option(_PosPlaceNames).None));
       path = `${path}*`;
@@ -11951,23 +11955,12 @@ _pos_place_names :: (fn(v : &Variable, steps : &ArrayList(String), env : &Enviro
       });
     }, {
       // A field read through a reference reads the referent.
-      (deref_more : bool) = true;
-      while(deref_more, {
-        match(
-          _pos_deref(&ty),
-          .Some(p) => if(match(&ty, Rc(.Reference(_, _, _)) => true, _ => false), {
-            ty = p;
-            path = `${path}*`;
-            if(fields > usize(0), {
-              crossed = true;
-            });
-          }, {
-            ty = p;
-          }),
-          .None => {
-            deref_more = false;
-          }
-        );
+      while(match(&ty, Rc(.Reference(_, _, _)) => true, _ => false), {
+        ty = match(_pos_deref(&ty), .Some(p) => p, .None => return(Option(_PosPlaceNames).None));
+        path = `${path}*`;
+        if(fields > usize(0), {
+          crossed = true;
+        });
       });
       inner_names := ArrayList(String).new();
       inner_resolved := ArrayList(ArrayList(String)).new();
@@ -12183,7 +12176,7 @@ instance_field_origin_names :: (fn(inst : &TypeValue, label : &String, pointee :
 /// (`place_write_join` judges the parameter's own storage and referent).
 param_field_reference_store_check :: (fn(lhs : &AstExpr, value : &AstExpr, env : &Environment, ctx : &EvalContext, exn : Exception) -> unit)({
   pp := match(_pos_param_place(lhs, env, ctx), .Some(t) => t, .None => return(()));
-  root_v := pp.param.clone();
+  root_v := Rc.clone(&pp.param);
   holder := pp.place.clone();
   if(!holder.crossed, {
     return(());

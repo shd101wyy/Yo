@@ -11115,6 +11115,19 @@ _lend_through_solve :: (
   });
   solved
 });
+/// `a` and `b` are instances of one struct declaration: one generic
+/// constructor (`Feed(w)` and `Feed(p)`), or one non-generic struct.
+_same_struct_declaration :: (fn(a : &TypeValue, b : &TypeValue) -> bool)(
+  match(
+    a,
+    Rc(.Struct({ id : sd_aid, constructor_func_id : sd_ac })) => match(
+      b,
+      Rc(.Struct({ id : sd_bid, constructor_func_id : sd_bc })) => if((sd_ac.len() > usize(0)) || (sd_bc.len() > usize(0)), (sd_ac.* == sd_bc.*), (sd_aid.* == sd_bid.*)),
+      _ => false
+    ),
+    _ => false
+  )
+);
 /// `lend_through`'s write-back through a `&mut` nested in a by-value
 /// argument, from that argument's OWN other fields (GitHub #2215 Finding 2):
 /// the callee may store, through a `&mut` field, any other field whose type
@@ -11192,7 +11205,7 @@ _lend_through_sibling_solve :: (
   ctor_args := match(
     &arg,
     Rc(.FnCall(_, _, Rc(sb_args), _, _)) => if(
-      (sb_args.len() > usize(0)) && match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&arg)), .Some(ai) => match(&ai.ty(), Rc(.Struct({ id : sb_aid })) => match(&st, Rc(.Struct({ id : sb_sid })) => (sb_aid.* == sb_sid.*), _ => false), _ => false), .None => false),
+      (sb_args.len() > usize(0)) && match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&arg)), .Some(ai) => _same_struct_declaration(&ai.ty(), &st), .None => false),
       Option(ArrayList(AstExpr)).Some(sb_args.clone()),
       Option(ArrayList(AstExpr)).None
     ),
