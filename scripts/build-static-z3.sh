@@ -13,7 +13,11 @@
 #                         glibc or musl (the official Z3 assets need glibc 2.38+).
 #   *-apple-darwin        libz3 is linked in statically; the binary depends only
 #                         on the system's libSystem and libc++ (macOS has no
-#                         static libc). Deployment target 11.0.
+#                         static libc). Deployment target 13.3: Z3 formats
+#                         floating point with std::format, whose libc++
+#                         to_chars is marked unavailable before 13.3. The yo
+#                         bundles themselves need macOS 26 (built with the
+#                         runner's default target), so this covers them.
 #   *-pc-windows-msvc     run with an MSVC developer environment for the target
 #                         architecture; /MT links the C runtime statically.
 #
@@ -36,11 +40,11 @@ case "$TRIPLE" in
     ;;
   x86_64-apple-darwin)
     EXE=z3
-    PLATFORM_ARGS=(-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DCMAKE_OSX_ARCHITECTURES=x86_64)
+    PLATFORM_ARGS=(-DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 -DCMAKE_OSX_ARCHITECTURES=x86_64)
     ;;
   aarch64-apple-darwin)
     EXE=z3
-    PLATFORM_ARGS=(-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DCMAKE_OSX_ARCHITECTURES=arm64)
+    PLATFORM_ARGS=(-DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 -DCMAKE_OSX_ARCHITECTURES=arm64)
     ;;
   x86_64-pc-windows-msvc | aarch64-pc-windows-msvc)
     EXE=z3.exe
