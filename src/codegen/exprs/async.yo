@@ -1582,7 +1582,7 @@ generate_async_block_constructor :: (
   vt_cancel := match(cancel_pending_function_name.clone(), .Some(cpfn) => cpfn, .None => String.from("NULL"));
   context.base.emitter.emit_string_line(`static const __yo_future_vtable_t ${struct_name.clone()}_vt = { ${resume_function_name.clone()}, ${set_effect_function_name.clone()}, ${vt_cancel}, ${vt_bundle} };`);
   // An `io.async` future's constructor takes its value (AFA-2): it starts it.
-  future_value := match(context.base.get_type_c_name(type_key(future_type)), .Some(fcn) => context.base.future_values.get_cloned(fcn), .None => Option(FutureValueInfo).None);
+  future_value := match(context.base.get_type_c_name(type_key(future_type)), .Some(fcn) => context.base.future_values.get_cloned(&fcn), .None => Option(FutureValueInfo).None);
   match(
     &future_value,
     .Some(fv) => context.base.emitter.emit_string_line(`${struct_name.clone()}* ${constructor_name.clone()}(${fv.c_name.clone()} __value) {`),
@@ -2811,7 +2811,7 @@ generate_async_block :: (fn(expr : &AstExpr, io_async_body : &Option(AstExpr), a
   // instance the pre-pass did not reach is registered here.
   (mut(future_value) : Option(FutureValueInfo)) = Option(FutureValueInfo).None;
   if(is_io_async, {
-    future_value = match(context.base.get_type_c_name(type_key(&future_type)), .Some(fcn) => context.base.future_values.get_cloned(fcn), .None => Option(FutureValueInfo).None);
+    future_value = match(context.base.get_type_c_name(type_key(&future_type)), .Some(fcn) => context.base.future_values.get_cloned(&fcn), .None => Option(FutureValueInfo).None);
     if(future_value.is_none(), {
       context.base.emitter.emit_declaration_string_line(`typedef struct ${struct_name.clone()}_struct ${struct_name.clone()}; // Forward declaration for io.async state machine`);
       _register_io_async_future_value(expr, &ei, &async_block_id, &struct_name, context);
@@ -4145,7 +4145,7 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
   // the cell when the future starts (`future_start_code`).
   fv := match(
     context.base.get_type_c_name(type_key(&future_type)),
-    .Some(fcn) => match(context.base.future_values.get_cloned(fcn), .Some(f) => f, .None => return(codegen_fatal_expr(String.from("io.async sync future without a registered future value")))),
+    .Some(fcn) => match(context.base.future_values.get_cloned(&fcn), .Some(f) => f, .None => return(codegen_fatal_expr(String.from("io.async sync future without a registered future value")))),
     .None => return(codegen_fatal_expr(String.from("io.async sync future without a registered future value")))
   );
   constructor_name := fv.constructor.clone();
