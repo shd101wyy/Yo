@@ -20,6 +20,7 @@
 { create_dir_all } :: import("std/fs/dir");
 { TempDir } :: import("std/fs/temp");
 { assert } :: import("std/assert");
+{ env } :: import("std/env");
 {
   ContextIndexEntry,
   ContextIndexModule,
@@ -30,6 +31,7 @@
   context_index_load_modules,
   context_module_name
 } :: import("../../src/doc/context-index.yo");
+{ resolve_std_path, corpus_std_root, set_std_path_override, get_std_path_override } :: import("../../src/module-manager.yo");
 { search_score, _search_entries, LoadedWorld } :: import("../../src/context-command.yo");
 /// Write `text` to `<root>/<rel>`, creating parent directories.
 _put :: (fn(root : &String, rel : &String, text : &String, io : Io, exn : Exception) -> unit)({
@@ -325,4 +327,39 @@ test("_search_entries: byte-identical rows collapse; a multi-word query matches"
   hits2 := _search_entries(String.from("close channel"), false, &world, io, exn);
   assert(hits2.len() == usize(3), `every distinct row matches the module token: 3, got ${hits2.len().to_string()}`);
   assert(hits2(usize(0)).score == usize(150), `name-exact ∧ module-substring → 150, got ${hits2(usize(0)).score.to_string()}`);
+});
+test("context_tree_key: moves with the std the corpus is evaluated against; a std tree evaluates itself", {
+  exn := Exception(
+    throw : (
+      err -> {
+        assert(false, `test io failed: ${err.*}`);
+      }
+    )
+  );
+  td := io.await(TempDir.new(io), IoExn(io : io, exn : exn));
+  base := td.path().to_string();
+  root := _write_fixture(base.clone(), io, exn);
+  // A std tree is whatever holds a `prelude.yo` at its root. With no explicit
+  // std in play, such a corpus is its own std root; a plain tree is not.
+  std_tree := `${base}/std`;
+  _put(std_tree.clone(), String.from("prelude.yo"), String.from("pragma(Pragma.SkipPrelude);\n"), io, exn);
+  _put(std_tree.clone(), String.from("thing.yo"), String.from("thing :: (fn() -> i32)(i32(1));\nexport(thing);\n"), io, exn);
+  explicit := (get_std_path_override().is_some() || env.var(String.from("YO_STD")).is_ok());
+  if(!explicit, {
+    assert(corpus_std_root(std_tree.clone()) == std_tree, `a std tree is its own std root, got ${corpus_std_root(std_tree.clone())}`);
+    assert(corpus_std_root(root.clone()) == resolve_std_path(), "a plain tree resolves the binary's std");
+  });
+  // The key names the std the files are evaluated against: the same tree
+  // under two different stds must not share one index.
+  original := resolve_std_path();
+  _put(base.clone(), String.from("std_a/a.yo"), String.from("a :: (fn() -> i32)(i32(1));\nexport(a);\n"), io, exn);
+  _put(base.clone(), String.from("std_b/a.yo"), String.from("a :: (fn() -> i32)(i32(2));\nexport(a);\n"), io, exn);
+  set_std_path_override(`${base}/std_a`);
+  k_a := context_tree_key(root.clone(), String.new(), io, exn);
+  k_a2 := context_tree_key(root.clone(), String.new(), io, exn);
+  set_std_path_override(`${base}/std_b`);
+  k_b := context_tree_key(root.clone(), String.new(), io, exn);
+  set_std_path_override(original);
+  assert(k_a == k_a2, "same tree, same std: same key");
+  assert(k_a != k_b, "same tree, a different std: a different key");
 });
