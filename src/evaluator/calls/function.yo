@@ -200,8 +200,8 @@ _call_result_unknown :: (fn(ty : &TypeValue, env : &Environment) -> EvalValue)({
   nm := stable_module_id(String.from("call_result_"), &env.module_path().*);
   create_runtime_unknown_val_with_name(ty, &nm)
 });
-{ format_error_message, format_error_message_with_help, format_error_message_with_repair_at, YoError, primary_diagnostic_path, primary_diagnostic_code, reanchor_primary_at, with_notes_at, with_code, _with_primary_help, _with_primary_subject } :: import("../../error.yo");
-{ E_EXPLICIT_DESTRUCTOR_CALL, E_WRITE_THROUGH_BORROW, E_TRAIT_NOT_IMPLEMENTED, E_INCOMPATIBLE_TYPES, E_GLOBAL_LENT_TO_CALL, E_NOT_CALLABLE, float_method_import_hint, E_NO_MATCHING_CALL, E_AMBIGUOUS_METHOD, E_CANNOT_INFER, E_USE_OF_MOVED_VALUE, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_ORIGIN_MISMATCH, Span } :: import("../../diagnostics.yo");
+{ format_error_message, format_error_message_with_help, format_error_message_with_repair, format_error_message_with_repair_at, YoError, primary_diagnostic_path, primary_diagnostic_code, reanchor_primary_at, with_notes_at, with_code, _with_primary_help, _with_primary_subject } :: import("../../error.yo");
+{ E_EXPLICIT_DESTRUCTOR_CALL, E_WRITE_THROUGH_BORROW, E_TRAIT_NOT_IMPLEMENTED, E_INCOMPATIBLE_TYPES, E_GLOBAL_LENT_TO_CALL, E_NOT_CALLABLE, float_method_import_hint, E_NO_MATCHING_CALL, E_AMBIGUOUS_METHOD, E_CANNOT_INFER, E_USE_OF_MOVED_VALUE, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_ORIGIN_MISMATCH, E_TRAIT_MEMBER_UNQUALIFIED, Span } :: import("../../diagnostics.yo");
 { require_ref_own_argument_exclusivity, require_valid_ref_argument_places, take_deferred_sibling_rules, raise_flow_violation, flow_violation_error, flag_flow_violation } :: import("../../types/flowability.yo");
 { Exception, AnyError } :: import("std/error");
 { SynthesizeOptions, TypePair, synthesize_types } :: import("../types/synthesizer.yo");
@@ -699,9 +699,131 @@ _reject_explicit_destructor_call :: (fn(callee : &AstExpr, call_args : Option(Ar
 /// `(Fd <: Drop).drop` or `x.drop` evaluated anywhere but as a call's callee
 /// (`is_dot_callee`). Called on every evaluated `.` access; a member that is
 /// not `drop` (or, under the migration, `dispose`) returns at once.
-reject_destructor_member_read :: (fn(dot : &AstExpr, env : &Environment, ctx : &EvalContext, exn : Exception) -> unit)(
-  _reject_explicit_destructor_call(dot, Option(ArrayList(AstExpr)).None, env, ctx, exn)
+reject_destructor_member_read :: (fn(dot : &AstExpr, env : &Environment, ctx : &EvalContext, exn : Exception) -> unit)({
+  _reject_explicit_destructor_call(dot, Option(ArrayList(AstExpr)).None, env, ctx, exn);
+  reject_bare_trait_member(dot, Option(ArrayList(AstExpr)).None, &Option(TypeValue).None, ctx, exn);
+});
+/// E0628 (cg3 ruling 2): a requirement read off a BARE trait value —
+/// `View.view(c)`, `f := View.view`, `Default.default()` — names no
+/// implementation, and nothing resolves it to one; `(T <: View).view(c)` is
+/// the qualification. Checked after E0915 (`Drop.drop(..)` keeps it). The
+/// help is built from the first argument's type `first_ty` (a call), and
+/// repairs the trait atom into the qualification; a read names `T`.
+reject_bare_trait_member :: (fn(dot : &AstExpr, call_args : Option(ArrayList(AstExpr)), first_ty : &Option(TypeValue), ctx : &EvalContext, exn : Exception) -> unit)({
+  bt_obj := match(dot, Rc(.FnCall(_, _, Rc(bt_pa), _, _)) => bt_pa.get_cloned(usize(0)), _ => Option(AstExpr).None);
+  bt_name_expr := match(dot, Rc(.FnCall(_, _, Rc(bt_pa2), _, _)) => bt_pa2.get_cloned(usize(1)), _ => Option(AstExpr).None);
+  match(
+    bt_obj,
+    .Some(obj) => match(
+      bt_name_expr,
+      .Some(name_expr) => {
+        if(!ast_expr_is_atom(&name_expr), {
+          return(());
+        });
+        member := ast_expr_text(&name_expr).*.clone();
+        oi := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&obj)), .Some(i) => i, .None => {
+          return(());
+        });
+        (trait_name : String) = match(
+          oi.value(),
+          .Some(Rc(.TypeVal(Rc(.TraitT(bt_tn, bt_body, _, .None, _, _))))) => if(_labels_contain(&bt_body.field_labels(), &member), bt_tn.clone(), String.new()),
+          _ => String.new()
+        );
+        if(trait_name.is_empty(), {
+          return(());
+        });
+        // A requirement taking `self`: the first argument's type is the
+        // implementing type; otherwise nothing names it.
+        takes_self := match(
+          oi.value(),
+          .Some(Rc(.TypeVal(Rc(.TraitT(_, ts_body, _, _, _, _))))) => {
+            ts_labels := ts_body.field_labels();
+            ts_types := ts_body.field_types();
+            (ts_found : bool) = false;
+            (ts_i : usize) = usize(0);
+            while(ts_i < ts_labels.len(), ts_i = (ts_i + usize(1)), {
+              if(match(ts_labels.get_cloned(ts_i), .Some(l) => (l == member), .None => false), {
+                ts_found = match(ts_types.get_cloned(ts_i), .Some(Rc(.Func({ meta : ts_m }))) => match(ts_m.*.*.param_labels.get(usize(0)), .Some(l0) => (l0 == "self"), .None => false), _ => false);
+              });
+            });
+            ts_found
+          },
+          _ => false
+        );
+        trait_text := ast_expr_to_string(&obj);
+        message := `\`${trait_text}.${member}\` names a requirement of trait \`${trait_name}\`, not an implementation`;
+        args := match(call_args, .Some(cas) => cas, .None => ArrayList(AstExpr).new());
+        (arg_texts : ArrayList(String)) = ArrayList(String).new();
+        (ai : usize) = usize(0);
+        while(ai < args.len(), ai = (ai + usize(1)), {
+          match(args.get_cloned(ai), .Some(a) => arg_texts.push(ast_expr_to_string(&a)), .None => ());
+        });
+        self_ty := if(takes_self, first_ty.clone(), Option(TypeValue).None);
+        err := match(
+          self_ty,
+          .Some(fty) => {
+            implementer := type_to_string(&fty);
+            qualified := `(${implementer} <: ${trait_text})`;
+            all_args := arg_texts.join(String.from(", "));
+            first_text := match(args.get_cloned(usize(0)), .Some(a0) => ast_expr_to_string(&_unlabeled_argument(&a0)), .None => String.new());
+            rest := ArrayList(String).new();
+            (ri : usize) = usize(1);
+            while(ri < arg_texts.len(), ri = (ri + usize(1)), {
+              match(arg_texts.get_cloned(ri), .Some(t) => rest.push(t), .None => ());
+            });
+            help := Option(String).Some(`name the implementing type: \`${qualified}.${member}(${all_args})\`, or call it on the value: \`${first_text}.${member}(${rest.join(String.from(", "))})\``);
+            if(ast_expr_is_atom(&obj), {
+              format_error_message_with_repair(ast_expr_token(&obj), &message, &help, &qualified, &`qualify \`${trait_text}\` by its implementing type`)
+            }, {
+              format_error_message_with_help(ast_expr_token(&obj), &message, &help)
+            })
+          },
+          .None => format_error_message_with_help(
+            ast_expr_token(&obj),
+            &message,
+            &Option(String).Some(
+              if(
+                call_args.is_some(),
+                `name the implementing type: \`(T <: ${trait_text}).${member}(${arg_texts.join(String.from(", "))})\`, where \`T\` is the implementing type`,
+                `name the implementing type: \`(T <: ${trait_text}).${member}\`, where \`T\` is the implementing type`
+              )
+            )
+          )
+        );
+        exn.throw(dyn(Box.new(with_code(&err, E_TRAIT_MEMBER_UNQUALIFIED))));
+      },
+      .None => ()
+    ),
+    .None => ()
+  );
+});
+/// The dot reads a member off a bare trait value (no `<:` receiver).
+_is_bare_trait_member_dot :: (fn(dot : &AstExpr, ctx : &EvalContext) -> bool)(
+  match(
+    match(dot, Rc(.FnCall(_, _, Rc(bd_pa), _, _)) => bd_pa.get_cloned(usize(0)), _ => Option(AstExpr).None),
+    .Some(bd_obj) => match(
+      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&bd_obj)),
+      .Some(bd_i) => match(bd_i.value(), .Some(Rc(.TypeVal(Rc(.TraitT(_, _, _, .None, _, _))))) => true, _ => false),
+      .None => false
+    ),
+    .None => false
+  )
 );
+/// The type of a call's first argument, evaluated under a trap: the E0628
+/// help names it, and the call is rejected right after, so its evaluation
+/// here is never kept. `.None` when it does not evaluate.
+_first_argument_type_trapped :: (fn(args : &ArrayList(AstExpr), env : &Environment, ctx : &mut EvalContext) -> Option(TypeValue))({
+  a0 := match(args.get_cloned(usize(0)), .Some(a) => _unlabeled_argument(&a), .None => return(Option(TypeValue).None));
+  trap := Exception(
+    throw : (
+      e -> {
+        unwind(Option(TypeValue).None);
+      }
+    )
+  );
+  ev := evaluate_expression_raw(&a0, env, ctx, trap);
+  match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ev)), .Some(i) => Option(TypeValue).Some(Rc.clone(i.ty())), .None => Option(TypeValue).None)
+});
 /// E0606 for a valueless callee `f(...)` that is not a function. When `f`
 /// is a `Deref` type (`Rc(ArrayList(T))`) the call means its `.*` place,
 /// which `f(...)` does not read (VERDICTS-73): the help names `f.*(...)`,
@@ -12910,6 +13032,9 @@ _evaluate_function_call_unanchored :: (
   if(callee_is_marked_dot, {
     unmark_dot_callee();
     _reject_explicit_destructor_call(&evaluated_callee, Option(ArrayList(AstExpr)).Some(args.clone()), env, ctx, exn);
+    if(_is_bare_trait_member_dot(&evaluated_callee, ctx), {
+      reject_bare_trait_member(&evaluated_callee, Option(ArrayList(AstExpr)).Some(args.clone()), &_first_argument_type_trapped(&args, env, ctx), ctx, exn);
+    });
   });
   ctx.expected_type = callee_saved_expected;
   // Call-overload expansion: when the callee is a source-namespace struct

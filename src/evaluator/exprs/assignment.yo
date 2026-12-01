@@ -197,7 +197,8 @@ pragma(Pragma.AllowUnsafe);
   lend_place_reference_type,
   future_view_error,
   shared_reborrow_binding_reason,
-  shared_reborrow_binding_help
+  shared_reborrow_binding_help,
+  generic_fn_item_help_for
 } :: import("../utils.yo");
 { parse_raw_int, debug_knob } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
@@ -3073,7 +3074,7 @@ comptime(${variable_name}) : ${dgc_ty_str}
       dyn(
         Box.new(
           mark_generic_independent(
-            format_error_message(ast_expr_token(&lhs_resolved), `Incompatible types:\n- Expected: ${type_to_string(&variable_value_type(&variable))}\n- Given   : ${type_to_string(&rhs_type)}${fvs_note}`),
+            format_error_message_with_help(ast_expr_token(&lhs_resolved), `Incompatible types:\n- Expected: ${type_to_string(&variable_value_type(&variable))}\n- Given   : ${type_to_string(&rhs_type)}${fvs_note}`, &generic_fn_item_help_for(&variable_value_type(&variable), &rhs_type, &rhs)),
             &variable_value_type(&variable),
             &rhs_type
           )
@@ -3108,7 +3109,7 @@ comptime(${variable_name}) : ${dgc_ty_str}
       (ast_expr_is_atom(&rhs) && t_slot_is_borrow(&variable_value_type(&variable)) && !t_slot_is_mut_ref(&variable_value_type(&variable)) && t_slot_is_mut_ref(&rhs_type) && are_types_compatible(&t_slot_pointee(&rhs_type), &t_slot_pointee(&variable_value_type(&variable)))) => Option(String).Some(
         `\`${ast_expr_to_string(&rhs)}\` is a \`&mut\` reference, and a reference is bound as itself: reborrow it read-only, \`&${ast_expr_to_string(&rhs)}.*\``
       ),
-      true => Option(String).None
+      true => generic_fn_item_help_for(&variable_value_type(&variable), &rhs_type, &rhs)
     );
     exn.throw(
       dyn(

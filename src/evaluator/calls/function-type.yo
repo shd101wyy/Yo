@@ -53,7 +53,7 @@ pragma(Pragma.AllowUnsafe);
 { some_t_bounds, TypeValue, TypeValueNode, shared_list, no_types, no_labels, slot_pointee_at, slot_pointees, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_slot_is_borrow, t_origin_kind, t_origin_named } :: import("../../types/definitions.yo");
 { t_unit, t_some_t, t_ptr, resolve_some_binder_kind, t_with_resolution, t_with_func_result, resolve_enum_shell, register_ctor_phantom_positions } :: import("../../types/creators.yo");
 { is_type_0, is_type_kind, is_some_type, is_unit_type, is_void_type, is_function_type, is_type_hierarchy_type, is_comptime_int_type, is_never_type } :: import("../../types/guards.yo");
-{ adopt_never_type, reject_second_class_return, reject_bare_callable_result, projection_body_mismatch_message, future_view_error } :: import("../utils.yo");
+{ adopt_never_type, is_uninstantiated_generic_fn, reject_generic_fn_item_at_slot, reject_second_class_return, reject_bare_callable_result, projection_body_mismatch_message, future_view_error } :: import("../utils.yo");
 { comptime_int_value_misfit } :: import("../values/integer.yo");
 {
   wrap_function_body_with_contracts,
@@ -2207,6 +2207,12 @@ Result type: ${type_to_string(&result_box)}`
                       mark_fn_unemittable(fn_val_id.clone());
                     });
                     reject_bare_callable_result(&result_box, &ub_ty, &fb, ctx, exn);
+                  });
+                  // A generic fn item is instantiated only by a call: a
+                  // run-time result cannot carry it uninstantiated.
+                  if(!result_is_ref && !result_is_comptime_only && is_uninstantiated_generic_fn(&ub_ty, &ub_info.value()), {
+                    mark_fn_unemittable(fn_val_id.clone());
+                    reject_generic_fn_item_at_slot(&result_box, &ub_ty, &ub_info.value(), &ub_body, ast_expr_token(&fb), exn);
                   });
                   // Decision 38 A: a second-class value is never returned.
                   reject_second_class_return(&ub_ty, ast_expr_token(&fb), &flow_env, ctx, exn);
