@@ -217,6 +217,21 @@ scale(3, n); // 正确
 scale(i32.default(), n); // error[E1101]: Parameter `factor` is `comptime` and requires a compile-time argument
 ```
 
+泛型函数是编译期值：只有调用才会实例化它。把它的名字裸放在需要运行时值的位置（实参、`:=`、结构体字段、返回值、`dyn(...)`）时，它还没有确定的
+`T`。若有期望的函数类型，这是 E0601，help 会写出调用它的闭包；若没有，则是 E0613。用 `::` 绑定可以让名字保持泛型：
+
+```yo
+_len :: (fn(generic(T : Type), xs : &T) -> usize)(usize(7));
+apply :: (fn(x : &i32, body : Impl(Fn(v : &i32) -> usize)) -> usize)(body(x));
+apply(&x, _len); // E0601, help: pass a closure that calls it: `v => _len(v)`
+apply(&x, v => _len(v)); // OK：这次调用在 T = i32 上实例化 `_len`
+h := _len; // E0613: cannot infer `T` of `_len`
+g :: _len; // OK：`g` 就是这个泛型函数本身
+```
+
+每个实例化只特化一次，在已处于进行中的实例化上的递归调用会复用它。在不断增长的实例化上递归的函数（在 `T` 上的 `grow` 调用
+`grow(Option(T).Some(v))`）永远到不了进行中的实例化，因此同一函数嵌套特化 128 层后，这次调用就是 E1106，并指出第一个和当前的实例化。该计数按函数统计，包括相互递归，且没有选项可以调整。请在同一个 `T` 上递归，把增长的部分擦除到 `Box(Dyn(Tr))` 之后，或者把很深的计数改为运行时参数。
+
 ## 类型约束
 
 你可以使用 `where` 子句在泛型参数上添加类型约束：

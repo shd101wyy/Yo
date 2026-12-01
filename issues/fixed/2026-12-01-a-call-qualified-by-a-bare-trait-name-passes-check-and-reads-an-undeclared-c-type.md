@@ -62,3 +62,28 @@ of `x`'s type (Rust's `View::view(c)`), or reject it with a diagnostic naming th
 
 The reproducer as a case in `tests/impl-ref.test.yo`: accepted and run to `4`, or `comptime_expect_error` on
 the call if the spelling is rejected; plus the generic-body form at `T := C` and `T := &C`.
+
+## Resolution 2026-12-02 (lane v83-cg3r): rejected, E0628
+
+Fable's ruling (`cg3` ruling 2): `(T <: Tr).m(a)` stays the only qualification. Resolving the bare form would add
+a second spelling that works only when a `self` argument exists (`Default.default()` could never resolve). The
+check is at the member read, not the call, since `f := View.view; f(c)` failed in C the same way, and it covers
+any requirement (method, associated fn, type, constant) read off a trait value. `Self.X`, `T.X` and
+`(T <: Tr).X` are reads off a type and are untouched; `Drop.drop(..)` keeps E0915.
+
+The new E0628 `E_TRAIT_MEMBER_UNQUALIFIED` (`reject_bare_trait_member`, `src/evaluator/calls/function.yo`) is
+raised for a called read after the callee is evaluated, and for an uncalled read beside E0915's member-read check:
+
+```text
+error[E0628]: `View.view` names a requirement of trait `View`, not an implementation
+help: name the implementing type: `(C <: View).view(c)`, or call it on the value: `c.view()`
+```
+
+The help is built from the first argument's type and carries a repair replacing the trait name with
+`(C <: View)`, which `yo fix` applies. With no `self` argument, or for an uncalled read, it reads
+`(T <: View).view`, "where `T` is the implementing type", with no repair. `yo explain E0628`, both doc languages
+(`TRAITS.md`, `ERROR_DIAGNOSTICS.md`'s repair table) and the pack carry it.
+
+Tests: `tests/impl-ref.test.yo`, "a requirement read off the bare trait is E0628; the qualified call is accepted"
+(the reproducer, a generic body at `T := C` and `T := &C`, the uncalled read and `Default.default()`, beside
+`(C <: View).view(c)` and `(&C <: View).view(&c)`). Every rejection passes `check` on the pre-fix compiler.

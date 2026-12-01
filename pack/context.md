@@ -145,6 +145,8 @@ export(main);
   `T <: (A, B)` (Rust's `T: A + B`). A name's `:` takes a type, never a trait:
   `where(T : Tr)` is E0624 and `a : Tr` E0625; a value is `x : Impl(Tr)` or
   `x : &Dyn(Tr)`, made by `dyn(&x)`.
+- `Tr.m(c)` is E0628: write `(C <: Tr).m(c)` or `c.m()`. A generic fn is
+  passed as `v => f(v)`, never bare (E0601/E0613).
 - A generic type is a compile-time function, used as `Pair(i32)`:
   `Pair :: (fn(comptime(A) : Type) -> comptime(Type))(struct(a : A, b : A));`
 - A function returning a compile-time value (`-> comptime(T)`, `-> Type`)

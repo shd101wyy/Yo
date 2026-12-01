@@ -168,3 +168,25 @@ test("a self-recursive generic function specializes once per instantiation", {
   _gr_store(usize(2), &mut so, String.from("deep"));
   assert(match(so, .Some(x) => (x.len() == usize(4)), .None => false), "the storing form at String");
 });
+// A recursion at a growing instantiation never reaches one in progress:
+// after 128 nested specializations of one original function the call is
+// E1106; a compile-time countdown within the limit compiles and runs (cg3
+// ruling 3, issues/fixed/2026-12-01-how-the-checker-stops-a-polymorphically-recursive-generic-function.md).
+_pr_grow :: (fn(generic(T : Type), n : usize, v : T) -> usize)(
+  cond((n == usize(0)) => usize(0), true => _pr_grow(n - usize(1), Option(T).Some(v)))
+);
+_pr_f :: (fn(generic(T : Type), n : usize, v : T) -> usize)(
+  cond((n == usize(0)) => usize(0), true => _pr_g(n - usize(1), Option(T).Some(v)))
+);
+_pr_g :: (fn(generic(T : Type), n : usize, v : T) -> usize)(
+  cond((n == usize(0)) => usize(1), true => _pr_f(n - usize(1), v))
+);
+_pr_count :: (fn(generic(N : usize), acc : usize) -> usize)(
+  cond((N == usize(0)) => acc, true => _pr_count(N := (N - usize(1)), acc + usize(1)))
+);
+test("polymorphic recursion at a growing type is E1106; a countdown from 100 runs", {
+  comptime_expect_error(_pr_grow(usize(3), i32(5)), "128");
+  comptime_expect_error(_pr_grow(usize(3), i32(5)), "specializing `_pr_grow` is 128 instantiations deep");
+  comptime_expect_error(_pr_f(usize(3), i32(5)), "is 128 instantiations deep");
+  assert(_pr_count(N := usize(100), usize(0)) == usize(100), "100 nested instantiations of `_pr_count`");
+});

@@ -64,6 +64,7 @@ json :: import("std/encoding/json");
   E_TRAIT_AS_VALUE_TYPE,
   E_VARIANT_PATTERN_SHAPE,
   E_CTL_GENERIC_RESUME,
+  E_TRAIT_MEMBER_UNQUALIFIED,
   E_NEVER_FULLY_EVALUATED,
   E_FORWARD_REFERENCE,
   E_MOVED_ON_SOME_PATHS,
@@ -98,6 +99,7 @@ json :: import("std/encoding/json");
   E_COMPTIME_DIVISION_BY_ZERO,
   E_COMPTIME_RUNTIME_BINDING,
   E_COMPTIME_PARAM_DEFAULT,
+  E_SPECIALIZATION_DEPTH,
   E_INTERNAL_COMPILER_ERROR,
   E_DEP_FETCH_FAILED,
   E_MANIFEST_NOT_FOUND,
@@ -1059,6 +1061,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
   );
   out.push(
     _mk_explain(
+      E_SPECIALIZATION_DEPTH,
+      "specialization recurses at a growing instantiation",
+      "特化在不断增长的实例化上递归",
+      "A generic function calls itself, directly or through others, at a new instantiation each time, so specializing it never reaches one already in progress.",
+      "泛型函数直接或间接地调用自身，每次都在新的实例化上，因此对它的特化永远到不了一个正在进行中的实例化。",
+      "Every instantiation of a `generic(...)` function is specialized when it is first called. A recursive call at the same instantiation reuses the one in progress, so ordinary recursion costs one specialization. A recursive call at a type or value that grows each time (`grow(n, Option(T).Some(v))` inside `grow` at `T`) asks for `Option(T)`, then `Option(Option(T))`, and never ends: the program has no finite set of functions to emit. The compiler stops after 128 nested specializations of one function and reports the call, the first instantiation and the current one, with types nested deeper than three levels printed as `…`. The limit counts per original function, so mutual recursion (`f` calls `g` at a bigger type, `g` calls `f`) is caught too, and a compile-time countdown like `count(N := N - 1)` from 100 stays within it. There is no flag to raise it. Recurse at the same `T`; if the value really grows, erase the growing part behind `Box(Dyn(Tr))`; a count deeper than 128 belongs in a run-time parameter.",
+      "`generic(...)` 函数的每个实例化在第一次被调用时特化。在同一实例化上的递归调用会复用正在进行中的那个，因此普通递归只需一次特化。若递归调用的类型或值每次都在增长（在 `T` 上的 `grow` 内部调用 `grow(n, Option(T).Some(v))`），就会依次要求 `Option(T)`、`Option(Option(T))`，永不结束：程序没有有限个可以生成的函数。编译器在同一函数嵌套特化 128 层后停止，报告这次调用、第一个实例化和当前实例化，嵌套超过三层的类型打印为 `…`。该上限按原始函数计数，因此相互递归（`f` 以更大的类型调用 `g`，`g` 又调用 `f`）同样会被发现，而像从 100 开始的 `count(N := N - 1)` 这样的编译期倒数不会超出。没有提高上限的选项。请在同一个 `T` 上递归；如果值确实在增长，就把增长的部分擦除到 `Box(Dyn(Tr))` 之后；超过 128 的计数应当是运行时参数。",
+      "grow :: (fn(generic(T : Type), n : usize, v : T) -> usize)(\n  cond((n == usize(0)) => usize(0), true => grow(n - usize(1), Option(T).Some(v)))\n);\nmain :: (fn() -> unit)({\n  _n := grow(usize(3), i32(5));\n});\nexport(main);\n",
+      "grow :: (fn(generic(T : Type), n : usize, v : T) -> usize)(\n  cond((n == usize(0)) => usize(0), true => grow(n - usize(1), v))\n);\nmain :: (fn() -> unit)({\n  _n := grow(usize(3), i32(5));\n});\nexport(main);\n",
+      "The recursive call keeps `T`, so `grow` is specialized once, at `i32`.",
+      "递归调用保持 `T` 不变，因此 `grow` 只在 `i32` 上特化一次。"
+    )
+  );
+  out.push(
+    _mk_explain(
       E_MATCH_NOT_EXHAUSTIVE,
       "match is not exhaustive",
       "match 未覆盖所有情况",
@@ -1370,6 +1387,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "Recover :: (fn(comptime(R) : Type) -> comptime(Type))(struct(throw : (ctl(code : i32, fallback : R) -> R)));\nhalf :: (fn(x : i32, exn : Recover(i32)) -> i32)(cond((x < i32(0)) => exn.throw(x, i32(0)), true => (x / i32(2))));\nmain :: (fn() -> unit)({\n  exn := Recover(i32)(throw : ((code, fallback) -> return(fallback)));\n  _h := half(i32(-4), exn);\n});\nexport(main);\n",
       "`Recover(i32)` fixes the resume type when the record is built, so the handler is checked at `i32` and its `return(fallback)` reaches the throw site.",
       "`Recover(i32)` 在构造记录时固定了恢复类型，因此处理器在 `i32` 下检查，它的 `return(fallback)` 会到达抛出点。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_TRAIT_MEMBER_UNQUALIFIED,
+      "a requirement read off the bare trait",
+      "从裸 trait 上读取它的要求",
+      "`Trait.member` names a requirement the trait declares, not the implementation of any type, so it has nothing to call or read.",
+      "`Trait.member` 指的是 trait 声明的要求，而不是任何类型的实现，因此没有可调用或可读取的东西。",
+      "A trait value such as `View` lists requirements: the members every implementing type must provide. Which implementation a read means depends on the type, and `View.view` does not name one, so reading a member off the bare trait is rejected, called (`View.view(c)`) or not (`f := View.view`), for a method, an associated function, type or constant alike. Name the implementing type with a bound, `(C <: View).view(c)`; in a generic body that is `(T <: View).view(t)`, and for a reference receiver `t : &C` it is `(&C <: View).view(t)`. When the member takes `self`, calling it on the value, `c.view()`, picks the implementation from the receiver. `Self.X`, `T.X` and `(T <: Tr).X` read a member off a type and are not this error; `Drop.drop(x)` is E0915. When the first argument's type is known the help writes the qualified call and `yo fix` can apply it.",
+      "像 `View` 这样的 trait 值列出的是要求：每个实现类型都必须提供的成员。一次读取指的是哪个实现取决于类型，而 `View.view` 并没有指明类型，因此从裸 trait 上读取成员会被拒绝，无论是调用（`View.view(c)`）还是不调用（`f := View.view`），也无论成员是方法、关联函数、类型还是常量。请用约束写出实现类型：`(C <: View).view(c)`；在泛型函数体中写作 `(T <: View).view(t)`，对引用接收者 `t : &C` 写作 `(&C <: View).view(t)`。当成员接收 `self` 时，在值上调用它（`c.view()`）会根据接收者选出实现。`Self.X`、`T.X` 和 `(T <: Tr).X` 是从类型上读取成员，不属于这个错误；`Drop.drop(x)` 是 E0915。当第一个参数的类型已知时，help 会写出限定后的调用，`yo fix` 可以应用它。",
+      "C :: struct(v : i32);\nderive(C, Copy, Clone);\nView :: trait(view : (fn(self : Self) -> i32));\nimpl(C, View(view : (fn(self : Self) -> i32)(self.v)));\nread :: (fn(c : C) -> i32)(View.view(c));\nexport(read);\n",
+      "C :: struct(v : i32);\nderive(C, Copy, Clone);\nView :: trait(view : (fn(self : Self) -> i32));\nimpl(C, View(view : (fn(self : Self) -> i32)(self.v)));\nread :: (fn(c : C) -> i32)((C <: View).view(c));\nexport(read);\n",
+      "`(C <: View)` names the implementing type, so the call reaches `impl(C, View)`'s `view`; `c.view()` does the same.",
+      "`(C <: View)` 写出了实现类型，因此调用到达 `impl(C, View)` 的 `view`；`c.view()` 效果相同。"
     )
   );
   // ── Internal codegen (E13xx) and CLI/build/deps (E15xx) ──────────────────

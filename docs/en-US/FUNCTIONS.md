@@ -231,6 +231,25 @@ scale(3, n); // OK
 scale(i32.default(), n); // error[E1101]: Parameter `factor` is `comptime` and requires a compile-time argument
 ```
 
+A generic function is a compile-time value: only a call instantiates it. Named bare where a run-time value goes (an
+argument, `:=`, a struct field, a result, `dyn(...)`), it has no `T` yet. With an expected function type that is
+E0601, whose help writes the closure that calls it; with none it is E0613. `::` keeps the name generic:
+
+```yo
+_len :: (fn(generic(T : Type), xs : &T) -> usize)(usize(7));
+apply :: (fn(x : &i32, body : Impl(Fn(v : &i32) -> usize)) -> usize)(body(x));
+apply(&x, _len); // E0601, help: pass a closure that calls it: `v => _len(v)`
+apply(&x, v => _len(v)); // OK: the call instantiates `_len` at T = i32
+h := _len; // E0613: cannot infer `T` of `_len`
+g :: _len; // OK: `g` is the generic function itself
+```
+
+Each instantiation is specialized once, and a recursive call at an instantiation already in progress reuses it. A
+function that recurses at a growing instantiation never reaches one in progress (`grow` at `T` calling
+`grow(Option(T).Some(v))`), so after 128 nested specializations of one function the call is E1106, naming the
+first and the current instantiation. The count is per function, mutual recursion included, and has no flag. Recurse
+at the same `T`, erase the growing part behind `Box(Dyn(Tr))`, or make a deep count a run-time parameter.
+
 ## Type constraints
 
 You can use `where` clause to add type constraints on generic parameters:

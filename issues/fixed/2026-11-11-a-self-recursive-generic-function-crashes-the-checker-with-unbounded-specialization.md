@@ -95,5 +95,5 @@ compiler).
 
 Recursion at a GROWING instantiation (`deep(n - 1, Option(T).Some(v))`) has no finite monomorphization and still
 recurses without a diagnostic; how it is stopped is a design decision:
-`issues/questions/2026-12-01-how-the-checker-stops-a-polymorphically-recursive-generic-function.md`.
+`issues/fixed/2026-12-01-how-the-checker-stops-a-polymorphically-recursive-generic-function.md`.
 

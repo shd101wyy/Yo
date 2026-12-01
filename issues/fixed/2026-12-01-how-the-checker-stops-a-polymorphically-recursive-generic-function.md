@@ -60,3 +60,25 @@ its message can name the growing instantiation, which is what a user needs to se
 large at `-O0` (a 1 GiB main stack held about 20,000 nested mints in the reported crash), so 128 leaves a
 wide margin. A new error code goes with it (`yo explain`, both doc languages). Option 2 can be added later
 if users meet the limit's message on the direct shape and want it earlier.
+
+## Decision 2026-12-02 (Fable, `cg3` ruling 3): option 1, N = 128, no knob
+
+Landed by lane v83-cg3r. Option 2 is not planned. `create_specialization_at_call`
+(`src/evaluator/calls/helper.yo`) keeps a stack of the call-site specializations in progress (original
+function, instantiation, call token); a call that would nest the 129th specialization of one original function
+is the new E1106 `E_SPECIALIZATION_DEPTH` (comptime band: an evaluation limit), at the recursive call:
+
+```text
+error[E1106]: specializing `grow` is 128 instantiations deep without reaching one already in progress
+note: first: `grow` with T := i32
+note: now:   `grow` with T := Option(Option(Option(…)))
+help: recurse at the same `T`, or erase the growing part (`Box(Dyn(Tr))`); a compile-time count deeper than 128 belongs in a run-time parameter
+```
+
+Types print elided below depth 3. The per-level "instantiated here" notes are not added to E1106: its two notes
+name the chain's ends. Tests: `tests/generic-instantiation-compat.test.yo`, "polymorphic recursion at a growing
+type is E1106; a countdown from 100 runs" (`grow`, a mutual `f`/`g` pair, a `generic(N : usize)` countdown from
+100 accepted and run), and the cli-case `a-growing-polymorphic-recursion-is-e1106` for the rendering.
+
+The sibling this limit does not cover, unbounded compile-time *function* recursion, is filed as
+`issues/2026-12-02-unbounded-compile-time-function-recursion-hangs-yo-check.md` (S2).

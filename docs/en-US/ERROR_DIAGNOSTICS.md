@@ -99,6 +99,7 @@ The repairs the compiler computes today:
 | E0007 `.{ a; b }` — a dotted block | delete the `.` |
 | E0618 a named callable passed bare into a `Dyn(Fn(...))` slot | erase the name over the pointer the slot takes: `run(f)` → `run(dyn(Box.new(f)))` (`dyn(Rc.new(f))` for an `Rc`, `dyn(&f)` for a reference; a longer value gives help only) |
 | E0620 `dyn(v)` of a named plain value | box it: `dyn(v)` → `dyn(Box.new(v))` (a longer value gives help only) |
+| E0628 `Trait.m(x, …)`, a requirement called off the bare trait | qualify the trait with the first argument's type: `View.view(c)` → `(C <: View).view(c)` (an uncalled read, or a member without `self`, gives help only) |
 | `Module not found` for an import whose kebab-case spelling reaches exactly one module | rewrite the import string to that spelling (`./string_util.yo` → `./string-util.yo`); segment-wise `_` → `-` and lower case, no other guess. Several matches, or none for a path that breaks the naming rule, give help only |
 
 `yo fix <path>... --module-names` applies the naming rule for module files and directories (a `.yo` file, a
