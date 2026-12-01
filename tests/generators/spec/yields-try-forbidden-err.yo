@@ -1,0 +1,25 @@
+// GENERATORS.md §9.4: a `try` that yields an `.Err` the clause forbids is a yield site
+// (G14), so the clause is refuted at the `try`.
+pragma(Pragma.Verify);
+ParseError :: enum(Empty, Bad);
+parse_digit :: (fn(b : u8) -> Result(i32, ParseError))(
+  cond(
+    ((b >= u8(48)) && (b <= u8(57))) => .Ok(i32(b) - i32(48)),
+    true => .Err(.Bad)
+  )
+);
+digits :: (
+  fn(
+    text : &String,
+    ensures(yields(g, r => match(r, .Ok(d) => ((d >= i32(0)) && (d <= i32(9))), .Err(_) => false)))
+  ) -> (g : Impl(Iterator(Item := Result(i32, ParseError))))
+)(
+  gen({ text }() => {
+    mut(i) := usize(0);
+    while(i < text.len(), {
+      d := try(parse_digit(text.byte_at(i)));
+      yield(.Ok(d));
+      i = (i + usize(1));
+    });
+  })
+);

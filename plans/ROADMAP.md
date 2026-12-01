@@ -51,9 +51,10 @@ Six lanes, at most four at once
   `ctl`/`unwind` deleted, errors are values
   ([`ERRORS_AS_VALUES`](backlog/ERRORS_AS_VALUES.md)): `try` in v0.2.83, std
   in v0.2.84, the compiler in v0.2.84–85, the mechanism out in v0.2.86.
-  Generators ([`GENERATORS`](backlog/GENERATORS.md)): design landed; decision
-  at v0.2.86, after AFA-7/E-5, gated on the model, the benchmarks and the eval;
-  G-1 (v0.2.87) builds the general suspendable body. Coroutines
+  Generators ([`GENERATORS`](backlog/GENERATORS.md)): design landed; G-0c's
+  evidence built in v0.2.83 (§9.5); decision at v0.2.86, after AFA-7/E-5,
+  gated on the model, the benchmarks and the eval; G-1 (v0.2.87) builds the
+  general suspendable body. Coroutines
   ([`COROUTINES`](backlog/COROUTINES.md)): `coro` adopted; C-1 in v0.2.89,
   gated on the typing model and on `gen` working.
 - **B. Runtime.** Allocation-free async ([`ALLOCATION_FREE_ASYNC`](backlog/ALLOCATION_FREE_ASYNC.md)),
