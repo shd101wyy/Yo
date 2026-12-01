@@ -1,0 +1,65 @@
+// ERRORS_AS_VALUES E-1v (VERDICTS-96 probes v05 and v07): a
+// `Result(i32, AnyError)` function stays in the subset. `dyn(Box.new(e))` at
+// the `AnyError` slot is an opaque value: the walk checks `e`, and the error
+// carries nothing a contract can read. A received `AnyError` is forwarded
+// and recovered from. `AnyError` is move-only, so a contract reads the
+// result through a borrow.
+pragma(Pragma.Verify);
+
+{ AnyError, Error } :: import("std/error");
+{ Display } :: import("std/fmt");
+
+Odd :: enum(Odd);
+derive(Odd, Error(.Odd => `odd`));
+derive(Odd, Clone);
+
+half :: (
+  fn(x : i32, requires(x >= i32(0)), ensures(match(&result, .Ok(q) => (q.* <= x), .Err(_) => ((x % i32(2)) != i32(0))))) -> (result : Result(i32, AnyError))
+)(
+  cond(
+    ((x % i32(2)) != i32(0)) => .Err(dyn(Box.new(Odd.Odd))),
+    true => .Ok(x / i32(2))
+  )
+);
+
+// an opaque source: a trusted contract, as a std I/O function carries
+source :: (
+  fn(x : i32, ensures(match(&result, .Ok(q) => (q.* <= x), .Err(_) => true)), assumed()) -> (result : Result(i32, AnyError))
+)(.Ok(x));
+
+// forwards the failure, transforms the success
+next :: (
+  fn(x : i32, requires(x < i32(1000)), ensures(match(&result, .Ok(q) => (q.* <= (x + i32(1))), .Err(_) => true))) -> (result : Result(i32, AnyError))
+)(
+  match(
+    source(x),
+    .Ok(v) => .Ok(v + i32(1)),
+    .Err(e) => .Err(e)
+  )
+);
+
+// passes the failure on with an early return
+next_early :: (
+  fn(x : i32, requires(x < i32(1000)), ensures(match(&result, .Ok(q) => (q.* <= (x + i32(1))), .Err(_) => true))) -> (result : Result(i32, AnyError))
+)({
+  v := match(
+    source(x),
+    .Ok(v0) => v0,
+    .Err(e) => return(.Err(e))
+  );
+  .Ok(v + i32(1))
+});
+
+// recovers
+or_zero :: (
+  fn(x : i32, requires(x >= i32(0)), ensures(r <= x)) -> (r : i32)
+)(
+  match(
+    source(x),
+    .Ok(v) => v,
+    .Err(_) => i32(0)
+  )
+);
+
+main :: (fn() -> unit)(());
+export(main);

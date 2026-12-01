@@ -34,11 +34,14 @@
 {
   default_verify_run_config,
   resolve_solver_sync,
-  verify_and_strip_tasks
+  verify_and_strip_tasks,
+  VerifyFnObligation,
+  VerifyVerdict,
+  _proved_ensures
 } :: import("../../src/verifier/driver.yo");
 { EvalValue, EvalValueNode } :: import("../../src/value.yo");
-{ emitted_block_statements } :: import("../../src/expr-info.yo");
-{ AstExpr, ast_expr_to_string, ast_expr_token } :: import("../../src/expr.yo");
+{ emitted_block_statements, is_stripped_statement } :: import("../../src/expr-info.yo");
+{ AstExpr, ast_expr_to_string, ast_expr_token, ast_expr_id, make_err_expr } :: import("../../src/expr.yo");
 { VerifyTask } :: import("../../src/evaluator/builtins/contracts.yo");
 
 _have_z3 :: (fn() -> bool)(
@@ -211,6 +214,81 @@ test("verify+ end-to-end: proved obligations strip the assert (real solver)", {
   );
   assert(_count_contract_asserts(&fv, String.from("ensures failed")) == usize(0), "post-verify: the proved ensures assert is gone");
   assert(_count_contract_asserts(&fv, String.from("requires failed")) == usize(1), "post-verify: the requires guard stays");
+});
+
+/// Every spliced `ensures` assert in the body, the ones at each checked
+/// `return` included, that the emitters still emit.
+_count_live_ensures_asserts :: (fn(e : &AstExpr) -> usize)(
+  match(
+    e,
+    Rc(.Atom(_, _)) => usize(0),
+    Rc(.FnCall(_, f, Rc(args), _, _)) => {
+      if(_is_contract_assert_call(e, String.from("ensures failed:")), {
+        return(if(is_stripped_statement(ast_expr_id(e)), usize(0), usize(1)));
+      });
+      (mut(n) : usize) = _count_live_ensures_asserts(&f.*);
+      (mut(i) : usize) = usize(0);
+      while(i < args.len(), {
+        n = (n + _count_live_ensures_asserts(args.get_cloned(i).unwrap()));
+        i = (i + usize(1));
+      });
+      n
+    }
+  )
+);
+_obligation :: (fn(name : String, proved : bool) -> VerifyFnObligation)(
+  VerifyFnObligation(
+    name : name,
+    verdict : if(proved, VerifyVerdict.Proved(ArrayList(String).new()), VerifyVerdict.Unproven(String.from("unknown"))),
+    cached : false,
+    goal : String.new(),
+    uses : ArrayList(String).new()
+  )
+);
+
+test("an ensures is proved for the strip only when every exit proved it (E-1v, no solver)", {
+  obls := ArrayList(VerifyFnObligation).new();
+  obls.push(_obligation(String.from("fn@m.yo:3/ensures#0"), true));
+  obls.push(_obligation(String.from("fn@m.yo:3/ensures#0@7:5"), false));
+  obls.push(_obligation(String.from("fn@m.yo:3/ensures#1"), true));
+  obls.push(_obligation(String.from("fn@m.yo:3/ensures#1@7:5"), true));
+  obls.push(_obligation(String.from("fn@m.yo:3/ensures#2@7:5~2"), true));
+  obls.push(_obligation(String.from("fn@m.yo:3/requires#0"), false));
+  table := _proved_ensures(&obls);
+  assert(table.len() == usize(3), `three ensures indices, got ${table.len().to_string()}`);
+  assert(!table(usize(0)), "ensures#0 failed at a return: its asserts stay");
+  assert(table(usize(1)), "ensures#1 proved at every exit");
+  assert(table(usize(2)), "ensures#2 proved at its only exit");
+});
+
+test("verify+ end-to-end: an early return's assert is stripped with the tail's (real solver)", {
+  if(!_have_z3(), {
+    return(());
+  });
+  tasks := _load_fixture_tasks(String.from("./tests/spec/fixtures/valid/verifyplus-early-return.yo"), io);
+  fv := _task_func_val(&tasks);
+  body := match(&fv, Rc(.FuncVal(fvd, _)) => Rc.clone(fvd.*.*.body), _ => make_err_expr());
+  assert(_count_live_ensures_asserts(&body) == usize(2), `pre-strip: the tail's and the return's ensures asserts, got ${_count_live_ensures_asserts(&body).to_string()}`);
+  cfg := default_verify_run_config();
+  binary := match(
+    resolve_solver_sync(&cfg),
+    .Resolved(p) => p,
+    _ => {
+      assert(false, "expected a resolved solver under YO_TEST_Z3=1");
+      String.new()
+    }
+  );
+  reports := verify_and_strip_tasks(&cfg, &binary, &tasks);
+  match(
+    reports.get_cloned(usize(0)),
+    .Some(rp) => {
+      assert(rp.outcome == "ok", `the fixture proves, got ${rp.outcome}`);
+    },
+    .None => {
+      assert(false, "one report expected");
+    }
+  );
+  assert(_count_live_ensures_asserts(&body) == usize(0), `post-verify: both ensures asserts are gone, got ${_count_live_ensures_asserts(&body).to_string()}`);
 });
 
 test("verify mode splices the requires guard and not the ensures assert (no solver)", {

@@ -63,7 +63,8 @@ pragma(Pragma.AllowUnsafe);
   callsite_contracts_for,
   specialized_base_of,
   VerifyTask,
-  resolve_verify_mode
+  resolve_verify_mode,
+  _is_contract_assert_call
 } :: import("../evaluator/builtins/contracts.yo");
 { get_func_type } :: import("../function-value.yo");
 { RefCell } :: import("std/sync/refcell");
@@ -2305,7 +2306,11 @@ _return_term :: (fn(ctx : &mut VcCtx, e : &AstExpr) -> Option(VcTerm))({
   });
   value := match(
     _fn_call_args(e).get_cloned(usize(0)),
-    .Some(a) => _expr_term(ctx, &a),
+    .Some(a) => match(
+      _checked_return_statements(&a),
+      .Some(stmts) => _begin_term(ctx, &stmts),
+      .None => _expr_term(ctx, &a)
+    ),
     .None => Option(VcTerm).Some(Rc.new(VcTermNode.BoolLit(true)))
   );
   match(
@@ -2318,6 +2323,34 @@ _return_term :: (fn(ctx : &mut VcCtx, e : &AstExpr) -> Option(VcTerm))({
       Option(VcTerm).Some(Rc.new(VcTermNode.BoolLit(true)))
     },
     .None => Option(VcTerm).None
+  )
+});
+/// The argument of a `return` the run-time `ensures` check rewrote (E-0b,
+/// `{ (__yo_contract_ret_K : T) = v; <asserts>; __yo_contract_ret_K }`) with
+/// the spliced asserts left out: the walk proves the clauses itself. A
+/// `match` arm's body is the evaluated one (`lookup_match_arms`), which
+/// carries the rewrite in a `verify+` function. `.None` for any other
+/// argument.
+_checked_return_statements :: (fn(a : &AstExpr) -> Option(ArrayList(AstExpr)))({
+  if(!ast_expr_is_fn_call_of(a, "begin", Option(usize).None), {
+    return(Option(ArrayList(AstExpr)).None);
+  });
+  kept := ArrayList(AstExpr).new();
+  (asserts : usize) = usize(0);
+  stmts := _fn_call_args(a);
+  (si : usize) = usize(0);
+  while(si < stmts.len(), {
+    st := stmts.get_cloned(si).unwrap();
+    if(_is_contract_assert_call(&st, String.from("ensures failed:")), {
+      asserts = (asserts + usize(1));
+    }, {
+      kept.push(st);
+    });
+    si = (si + usize(1));
+  });
+  cond(
+    (asserts == usize(0)) => Option(ArrayList(AstExpr)).None,
+    true => Option(ArrayList(AstExpr)).Some(kept)
   )
 });
 /// One exit of the verified function owes its `ensures`: `value` leaves it,
