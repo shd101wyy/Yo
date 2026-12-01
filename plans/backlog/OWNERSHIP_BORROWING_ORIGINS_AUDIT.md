@@ -138,7 +138,7 @@ basename), or the fix lane that owns it. Severity is `issues/README.md`'s scale.
 
 | Id | Finding | Sev | Since | Where |
 | --- | --- | --- | --- | --- |
-| B1 | A self-recursive generic function crashes the checker with unbounded specialization | S1 | pre | `issues/2026-11-11-a-self-recursive-generic-function-crashes-the-checker-with-unbounded-specialization.md` |
+| B1 | A self-recursive generic function crashes the checker with unbounded specialization | S1 | pre | `issues/fixed/2026-11-11-a-self-recursive-generic-function-crashes-the-checker-with-unbounded-specialization.md` |
 | B2 | A trait-qualified call passes check and emits the trait's type name as a C value | S2 | pre | `issues/2026-11-11-a-trait-qualified-call-passes-check-and-emits-the-traits-type-name-as-a-c-value.md` |
 | B3 | A `where`-generic body forwarding a reference to an origin-generic impl passes its address | S2 | pre | `issues/2026-11-11-a-where-generic-body-forwarding-a-reference-to-an-origin-generic-impl-passes-its-address.md` |
 | B4 | A struct with a `&mut &T` field passes check and its C names an undeclared type | S2 | new (P3); fixed — the dependency walk peels every reference level (`fix/develop-c4-asan-pos`, caught by develop's battery on the gcc-built stage-1) | `issues/fixed/2026-11-11-a-struct-with-a-mut-ref-ref-field-passes-check-and-its-c-names-an-undeclared-type.md` |

@@ -1,0 +1,18 @@
+{ ArrayList } :: import("std/collections/array-list");
+// C6 (#2215 ruling 8): the receiver of `buf.push(…)` is borrowed before its
+// argument, so `&mut buf` is live across the `yield`; bind the argument first,
+// `v := yield(()); buf.push(v);`.
+collect :: (fn() -> Impl(Coroutine(i64)(Yield := unit, Return := unit)))(
+  coro((first : i64) => {
+    mut(buf) := ArrayList(i64).new();
+    buf.push(first);
+    buf.push(yield(()));
+  })
+);
+main :: (fn() -> unit)({
+  mut(c) := collect();
+  c.resume(i64(1));
+  mut(d) := c;
+  d.resume(i64(2));
+});
+export(main);
