@@ -213,7 +213,8 @@ module verified twice answers all 140 queries from the cache in 14 ms. After
 one comment line is added at line 2, the third run solves all 140 again
 (3.3 s): the query text names its variables by the function's path and row
 (`issues/fixed/2026-11-15-one-inserted-line-invalidates-the-verify-cache-for-every-function-below-it.md`).
-So for the file being edited, today's "warm" cost is the cold cost.
+So for the file being edited, today's "warm" cost is the cold cost. (Fixed by
+S4-1, 2026-12-01: the third run answers all 140 from the cache; §3.2.)
 
 **The compiler at full coverage: the count is measured, the times are
 *Judgment*.** Each runtime guard the compiler emits is one obligation a
@@ -397,7 +398,7 @@ What S6b contains:
 
 S4 is four PRs: S4-1 position-independent cache keys (§5 item 12), S4-2 the solver
 pool (item 5), S4-3 the per-function cache (item 6), S4-4 the two budgets (item 7).
-Items 6 and 7 are designs awaiting review; nothing of them is built.
+Item 6 is measured and not needed yet; item 7 is decided and not built.
 
 **S4-1, as built (v0.2.83 lane `s4`).** The query the solver gets, and the text the
 cache key hashes, no longer depend on where the function sits, on the path its
@@ -427,8 +428,42 @@ module was loaded by, or on what the run walked before it:
   never a wrong answer: datatype entries and generic sorts are sorted by their
   original names before renaming, so two of them can swap places when a module
   path or a counter's digit count changes.
-- **Measured:** see the table under §2.2's "A line shift empties the cache" (filled
-  by S4-1).
+- **Measured 2026-12-01** (the stage-1 binary of `v0283/s4-1` against the v0.2.82
+  tree binary it is based on, Z3 5.1.0, the §2.2 module of 70 contracted functions,
+  a fresh `YO_CACHE_DIR` each, `yo verify --format json`, the 32-core box at load 20
+  to 26; times are the summary's solver `elapsed_ms`):
+
+  | Run | Before: queries, cached, solving | After: queries, cached, solving |
+  | --- | --- | --- |
+  | first (cold) | 140, 0, 8,968 ms | 140, 69, 7,303 ms |
+  | second, unchanged | 140, 140, 26 ms | 140, 140, 21 ms |
+  | third, one line inserted at line 2 | 140, 0, 9,458 ms | 140, 140, 20 ms |
+
+  The cold run also shrinks: 69 of the 70 `divisor-nonzero` obligations are the
+  same query once renamed (`b != 0` under the same `requires`), so the first answers
+  the rest. A 280-function module of the same shape: 560 queries, 279 cached on the
+  cold run; after a one-line insertion, 560 of 560 cached, 129 ms of solving.
+
+**S4-3: the walk-skip, measured and not built.** Decided 2026-12-01 (coordinator,
+after review of the design that stood here): this lane caches only the solver call,
+keyed on the exact encoded query, the solver's `--version`, the options and the
+`rlimit`, which is what S4-1 built. That is sound by construction: everything an
+obligation depends on (callee contracts, types, std) is in the query text. A cache
+hit that skips the walk is a follow-up, built only if the walk is a material share of
+a warm run. Measured with the same binary (three interleaved runs each, `yo check`,
+the solver answers all from the cache):
+
+| Module | No pragma | `pragma(Pragma.VerifyOrAssert);`, warm | Solving |
+| --- | --- | --- | --- |
+| 70 functions, 140 obligations | 7.16 / 7.19 / 7.26 s | 7.40 / 7.49 / 7.61 s | 20 ms |
+| 280 functions, 560 obligations | 7.78 / 8.54 / 9.16 s | 7.59 / 9.26 / 9.42 s | 129 ms |
+
+The walk, the renaming, the hash and the cache reads together cost about 2 ms per
+obligation at 70 functions and are within run-to-run noise at 280. They are not a
+material share, so the walk-skip is not built. If a later measurement (the compiler's
+own modules at S5's coverage) says otherwise, its key is a structural AST hash of the
+function plus the hashes of the contracts it depends on, not the formatter's
+rendering, which changes between releases and carries comments.
 
 **S4-2, the solver pool (§5 item 5), as built (v0.2.83 lane `s4`).**
 
@@ -459,41 +494,7 @@ module was loaded by, or on what the run walked before it:
 - *Memory.* A window holds the walks of the functions it spans, a few dozen at most
   (four obligations per job), not the run's.
 
-**S4-3, the per-function cache (§5 item 6): design for review.**
-
-- *Key.* sha256 of: the compiler's build identity (a new walk can turn the same
-  source into other obligations, so the per-query key's "the text captures the
-  semantics" argument does not carry over), the solver identity, the run options
-  (budgets, `--elision`, the verify mode), the target's pointer width, and the
-  function's own position-free text: its signature, contracts and body rendered
-  from the AST with no positions (the formatter's output of the definition is a
-  candidate; it must not carry comments, which would make a comment edit a miss,
-  harmlessly).
-- *Dependencies.* The walk reads more than the function's text: a callee's
-  contract, a transparent or ghost callee's body, an enum's variants, a `law`, a
-  trait impl the call resolves to, a constant's value. The entry stores the list of
-  what the walk read, each with the hash of its own position-free text, and a lookup
-  validates by re-hashing each dependency. Every such read goes through one recording
-  accessor in `vc.yo`, so a read the key misses is a code-review finding, not a
-  silent stale hit. This is the Zig/Salsa per-declaration scheme
-  (`INCREMENTAL_COMPILATION_ZIG_LESSONS.md`); the other candidate, hashing the
-  function with its module's imports' full text, is sound but turns every edit to an
-  imported module into a miss for all its importers.
-- *Value.* The function's report (outcome, obligations with verdicts and names,
-  probes, `assumes`), with every site stored relative to the function's first row,
-  so a hit re-bases its sites onto where the function sits now. Obligation names
-  carry `fn@<path>:<row>` and are rebuilt from the current id. The verify+ strip
-  pass needs only the `Proved` set of `ensures#N`, which the report carries.
-- *Memory (L8).* A hit walks nothing and holds no `VcCtx`; a miss walks one function
-  and drops its state before the next, as today.
-- *Storage.* `<cache>/verify-fn/<key>.json`, beside `verify-cache/`; item 10's
-  collector covers both.
-- *Open for review:* whether the key uses the formatter's rendering or a structural
-  AST hash (the formatter is the simpler, slower one); and whether a `verify+` hit
-  may skip the walk entirely, given the strip pass edits the evaluated function
-  value, which exists in every run anyway.
-
-**S4-4, the two budgets (§5 item 7): design for review.**
+**S4-4, the two budgets (§5 item 7): design, decided 2026-12-01, not built.**
 
 - *Which obligations are automatic.* Those the compiler adds and a failure of which
   costs a kept guard: `index-in-bounds`, `divisor-nonzero`, `shift-in-width`, the
@@ -504,15 +505,19 @@ module was loaded by, or on what the run walked before it:
   walk, which already names each obligation by its label.
 - *Budgets.* An automatic obligation in a mode where its `unknown` is not fatal
   (`verify+`, and report mode at S6a) runs at `rlimit / 25` (200,000 at the default
-  5,000,000; §2.2 measured about 1.1 s for a give-up at that budget) and is not
-  escalated, the rule the S2 probes already follow. Everything else keeps the full
+  5,000,000) and is not escalated, the rule the S2 probes already follow. The
+  divisor is one named constant, shared with the probes. Why 25: §2.2 measured a
+  give-up at 200,000 in about 1.1 s, against 3 to 5 s for the slow proofs at the
+  full budget, while most obligations proved in 25 to 200 ms; the S2 probes
+  already run at that budget. A larger divisor turns more of the ordinary proofs
+  into give-ups, a smaller one spends seconds per kept guard. Everything else keeps the full
   budget and the 20× retry. `verify` (strict) keeps the full budget for every
   obligation, because there an `unknown` fails the build.
 - *Determinism (G5).* The budget is part of the key material already (`rlimit=` in
   `_cache_key_of`), so the two classes never share an entry and both are
   reproducible.
-- *Flags.* None new: `--rlimit` sets the full budget and the small one follows it.
-  *Open for review:* whether a user needs to set the small one alone.
+- *Flags.* None new: `--rlimit` sets the full budget and the small one follows it
+  (decided: no flag of its own).
 
 ## 4. The gates for the flip
 
@@ -563,14 +568,14 @@ roadmap that says Yo code is verified by default.
    the 4 ms per obligation of §2.2. *Judgment:* S4 stores, per function, a
    hash of its body and of the contracts of everything it calls, with its
    verdicts; an unchanged function is neither walked nor hashed per
-   obligation. G3 should be stated against this. **Design for review:
-   §3.2, S4-3.**
+   obligation. G3 should be stated against this. **Measured and not built
+   (§3.2, S4-3): with position-independent keys the warm walk is noise.**
 7. **Two budgets.** An automatic obligation that the solver gives up on costs
    nothing but a kept guard, so it does not deserve the budget of a written
    contract. *Judgment:* the default mode gives automatic obligations a small
    `rlimit` (the 200,000 of §2.2 is about one second) and keeps 5,000,000 for
    written `requires`, `ensures` and `invariant` clauses and for the strict
-   pragma. Both are deterministic, so G5 holds. **Design for review: §3.2,
+   pragma. Both are deterministic, so G5 holds. **Decided, not built: §3.2,
    S4-4.**
 8. **Decided in principle 2026-11-15: D9, step SD; the details below are SD's to
    confirm.** What a missing solver means under the default. *Judgment:*
