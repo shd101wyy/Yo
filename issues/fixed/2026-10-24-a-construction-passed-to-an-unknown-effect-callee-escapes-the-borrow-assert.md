@@ -7,9 +7,9 @@ gets no entry invalidation assert. Called through a second handle inside a
 borrowed `for(&mut bag, …)`, the callee's push reallocates the walked buffer
 and the loop writes through a dangling element pointer.
 
-**Not a `ctl`/`unwind` issue** (VERDICTS-96 §5): "effect" here is the callee's mutation summary (its mask is `all`), not a handler; the doc never involves `unwind`. It stays open, is unaffected by the deletion of the mechanism ([`plans/backlog/ERRORS_AS_VALUES.md`](../plans/backlog/ERRORS_AS_VALUES.md)), and is fixed by lane A.
+**Not a `ctl`/`unwind` issue** (VERDICTS-96 §5): "effect" here is the callee's mutation summary (its mask is `all`), not a handler; the doc never involves `unwind`. It was unaffected by the deletion of the mechanism ([`plans/backlog/ERRORS_AS_VALUES.md`](../../plans/backlog/ERRORS_AS_VALUES.md)).
 
-**Status:** open. **Found:** 2026-10-24 while reviewing
+**Status:** FIXED 2026-12-01 (v0.2.83, branch `v0283/borrow-s1-cluster`); see "Today's form" and "Fix" below. **Found:** 2026-10-24 while reviewing
 `issues/fixed/2026-10-23-a-read-only-method-iterating-a-value-field-asserts-its-receiver-unborrowed.md`.
 The v0.2.68 seed, develop `f271ed005` and that fix behave the same.
 
@@ -46,3 +46,59 @@ the same as the per-parameter path does. Measure the precision cost first.
 `RefCell.new(v)` (`box(_RefCellSlot(v))`) would gain an assert on `v` unless
 that join is fixed too: a call of `never` type should contribute nothing to
 a join.
+
+## Today's form (re-triaged 2026-12-01, develop `99011e747`)
+
+The values-by-default migration removed the reproducer's two ingredients: `Bag` cannot be a `ref`
+(E0009), `Holder(items : self.items)` is E0901 (no partial moves out of a `&Self`), and the run-time
+borrow assert is gone with `__borrow_guard` (#1953). The mutation summary is still what decides
+E0908 (a callee that writes a `&mut` parameter rooted in the caller's `&T` parameter or borrowed
+binding) and D3, so the hole survives as a missed E0908. A shell now carries its rooted handle as a
+first-class `&mut` (decision 43):
+
+```yo ignore
+poke :: (fn(o : Option(&mut i32)) -> unit)({
+  g_last = String.new(); // a `String` global: poke's mask is `all`
+  match(o, .Some(r) => { r.* = i32(5); }, .None => ());
+});
+f :: (fn(x : &mut i32) -> unit)(poke(.Some(x)));
+g :: (fn(b : &Plain) -> unit)(f(&mut b.n)); // accepted: a write through a `&T` parameter
+```
+
+`yo check` accepted this (and the struct-holder form `poke(Holder(p)(r : x))`), while the control
+whose `f` writes `x.*` itself is ``error[E0908]: Cannot pass `b.n` as the `&mut` parameter `x`:
+`b` is a `&T` parameter, a read-only borrow of the caller's value, and the callee writes it.``
+Built and run, `g` saw `b.n == 5` while `main`'s immutable `p` kept `1`.
+
+Three gaps compose, each in `src/evaluator/effects/mutation-summary.yo`:
+
+1. The doc's root cause, unchanged: `_msp_mask_add_root` added nothing for a SHELL root, so the
+   `all`-callee attribution dropped a shell argument.
+2. `_msp_type_may_root` counted a `&mut` reference as inert (it asked only "needs drop or holds a
+   raw pointer"), so `.Some(x)` and `Holder(p)(r : x)` classified `NONE`, never SHELL. The summary
+   predates first-class references: a `&mut` parameter's own writes are found by place
+   (`_msp_inout_param_of_place`), which a reference stored in a value escapes.
+3. The extraction hop counted only an RC handle (`type_needs_drop`) as a hop to another object, so
+   a callee writing through `o`'s `&mut` payload (or a holder's `&mut` field) recorded a SHALLOW
+   write of its parameter, its own storage, which a SHELL argument's fresh storage absorbs
+   (the per-parameter path treats only `SHELL && deep` as `all`).
+
+## Fix
+
+- `_msp_mask_add_root`: a `deep` mutation of a SHELL is `all`, the verdict the per-parameter
+  attribution already gave (the fix direction above).
+- `_msp_type_contains_pointer_inner` takes `mut_refs`; `_msp_type_may_root` passes `true`, so a
+  value holding a `&mut` reference can root storage. The "pointer fabricated from integers" test in
+  `_msp_atom_root` passes `false` (a reference is never fabricated).
+- `_msp_type_is_hop` (needs drop, raw pointer, or `&mut` reference) replaces `type_needs_drop` as the
+  hop test of a field/deref read and of a pattern payload, so a write through a held `&mut` is deep.
+
+The precision cost the fix direction warned about (`box` / `rc` being `all`) no longer applies in
+that form: `RefCell.new` is `Box.new(_RefCellSlot(T)(…))` over the `Box` value type. Measured on
+the whole tree: `yo check ./src` and `yo check ./std` stay clean, and the E0908 / D3 / local-borrow
+tests below pass.
+
+Regression rows (G-B, `scripts/origins-unsound.sh`): `tests/origins/unsound/shell-holder-to-unknown-effect-callee.yo`
+(the `all` path), `shell-variant-to-unknown-effect-callee.yo` (`.Some(x)`), `shell-holder-to-writing-callee.yo`
+(a callee whose mask is not `all`: gaps 2 and 3), each `// expect: E0908` and accepted before the fix;
+the positive twin `shell-holder-to-unknown-effect-callee-pos.yo` runs ASan-clean.
