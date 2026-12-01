@@ -1,0 +1,15 @@
+// C9 (#2215 ruling 8): the owned temporary `make_string()` is evaluated before
+// the `yield` and lives in the frame across it; dropping the coroutine while
+// it is suspended there drops the temporary.
+make_string :: (fn() -> String)(String.from("hello"));
+combine :: (fn(s : String, n : usize) -> usize)(s.len() + n);
+measure :: (fn() -> Impl(Coroutine(usize)(Yield := unit, Return := usize)))(
+  coro((first : usize) => {
+    combine(make_string(), yield(()))
+  })
+);
+main :: (fn() -> unit)({
+  mut(c) := measure();
+  c.resume(usize(1));
+});
+export(main);
