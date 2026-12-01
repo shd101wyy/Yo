@@ -252,7 +252,17 @@ member_frame :: lemma(
 
 用于规约的函数是**逻辑函数** `logic(...)`，且是全函数。其函数体就是其含义：一个在每条路径上都有值的表达式，使用处会内联它，递归时则通过定义公理读取它。它有值（断言是引理），不带 `requires`（用 `cond(...)` 守卫函数体，正如 `member` 在 `n == 0` 处所做的），不带 `ensures`（把性质写成引理），也不带 `assumed()`；违反其中任何一条，以及函数体中的循环、赋值、`panic`、`assert` 或 `return`，都是 `E0930`。其中的下标或除法是逻辑中的运算，处处有定义，因此不产生义务：当 `n > xs.len()` 时 `member` 读取的是未指定的元素。不递归的逻辑函数不断言任何东西，没有报告；递归的逻辑函数只需证明其终止性，且由函数体自身的守卫证明。
 
-引理的函数体是证明，而证明在每条路径上都正常结束：`panic` 与提前 `return` 都是 `E0930`（不可能发生的情形写 `assert(false)`），其中每个 `while` 都需要 `decreases(...)`。引理返回 `unit` 且必须断言某些东西，因此带有 `ensures`。公理是标记了 `assumed()` 的引理，其函数体是 `()`。验证报告以 id 标明每种形式：`fn@<file>:<row>`、`lemma@<file>:<row>`，递归的逻辑函数为 `logic@<file>:<row>`。
+引理的函数体是证明，而证明在每条路径上都正常结束：`panic` 与提前 `return` 都是 `E0930`（不可能发生的情形写 `assert(false)`），其中每个 `while` 都需要 `decreases(...)`。引理必须断言某些东西，因此带有 `ensures`。公理是标记了 `assumed()` 的引理，其函数体是 `()`。
+
+引理返回 `unit`，或者返回它找到的东西：一个带标签的幽灵值，由其 `ensures` 命名。使用处绑定该值（`ghost(k := half_witness(x));`），证明引理的 `requires`，并得到其关于 `k` 的 `ensures`：
+
+```yo
+half_witness :: lemma(
+  (fn(x : u32, requires((x % u32(2)) == u32(0)), ensures((k + k) == x)) -> (k : u32))(x / u32(2))
+);
+```
+
+引理从不运行，因此没有运行时回退。在 `verify+` 中，未证明的函数保留其运行时断言；未证明的引理什么也不留下。所以，若某个证明的路径上带有本次运行未能证明的引理的 `ensures`，该证明会被降为 `unproven`（"rests on the lemma …"），该函数保留自己的运行时断言；在 `verify` 中运行失败。验证报告以 id 标明每种形式：`fn@<file>:<row>`、`lemma@<file>:<row>`，递归的逻辑函数为 `logic@<file>:<row>`。
 
 ### 列表上的序列：`seq_of`
 

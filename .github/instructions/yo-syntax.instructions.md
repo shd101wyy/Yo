@@ -1322,8 +1322,9 @@ while(i < n, {
   their form errors are E0930. `logic(fn-literal)` is a total function used in specifications: it returns a
   value, takes no `requires`/`ensures`/`assumed()`, and its body is one expression with a value on every path
   (`permutation :: logic((fn(a : ArrayList(i32), b : ArrayList(i32)) -> bool)( /* ... */));`).
-  `lemma(fn-literal)` is a claim with its proof: it returns `unit`, carries an `ensures` (and usually a
-  `requires`), and its body ends normally on every path (no `panic`, no early `return`; a `while` needs
+  `lemma(fn-literal)` is a claim with its proof: it returns `unit` or a labelled ghost value (`-> (k : T)`,
+  bound at a use with `ghost(k := lemma(args));`; in `verify+` a proof resting on an unproven lemma is capped at
+  `unproven`), carries an `ensures` (and usually a `requires`), and its body ends normally on every path (no `panic`, no early `return`; a `while` needs
   `decreases`); `assumed()` with the body `()` makes it an axiom. Reports name them `logic@<file>:<row>` (a
   recursive one only) and `lemma@<file>:<row>`. `ghost_fn(...)` is read only under std/ (as `logic`, until
   the seed carries `logic`); anywhere else it is E0933, which `yo fix` renames by shape.

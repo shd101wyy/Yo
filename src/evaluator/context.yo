@@ -457,6 +457,11 @@ EvalContext :: (
     /// flag: a definition forced while the argument evaluates reaches the
     /// call arm with calls of its own.
     ghost_statement_call : Option(ExprId),
+    /// The right-hand side of the `ghost(name := e)` binding being evaluated:
+    /// when `e` is itself a call to a lemma, that call is a proof step whose
+    /// ghost value the binding names (SPEC_AND_PROOF.md §3.2), not a lemma
+    /// cited by a specification. An id, like `ghost_statement_call`.
+    ghost_binding_call : Option(ExprId),
     /// Whether we are re-evaluating type expressions during generic impl specialisation.
     is_evaluating_generic_impl_specialization : bool,
     /// Innermost in-progress specialization (top of stack).
@@ -536,6 +541,7 @@ eval_context_new :: (fn(std_path : &String, module_path : &String) -> EvalContex
     spec_context : SpecContext.Exec,
     is_law_clause : false,
     ghost_statement_call : Option(ExprId).None,
+    ghost_binding_call : Option(ExprId).None,
     is_evaluating_generic_impl_specialization : false,
     currently_specializing_function : Option(SpecializingFunctionInfo).None,
     currently_specializing_function_stack : Option(ArrayList(SpecializingFunctionInfo)).None,
@@ -2154,6 +2160,7 @@ copy_eval_context :: (fn(ctx : &EvalContext) -> EvalContext)(
     spec_context : ctx.spec_context,
     is_law_clause : ctx.is_law_clause,
     ghost_statement_call : ctx.ghost_statement_call,
+    ghost_binding_call : ctx.ghost_binding_call,
     function_return_impl_concrete_type : ctx.function_return_impl_concrete_type.clone(),
     force_compile_time_bindings : ctx.force_compile_time_bindings,
     is_analyzing_ctfe_capability : ctx.is_analyzing_ctfe_capability,
@@ -4212,9 +4219,10 @@ create_function_body_evaluation_context :: (
     is_evaluating_contract_predicate : ctx.is_evaluating_contract_predicate,
     spec_context : ctx.spec_context,
     // A function body is never a law's clause, nor the argument of a ghost
-    // statement.
+    // statement or binding.
     is_law_clause : false,
     ghost_statement_call : Option(ExprId).None,
+    ghost_binding_call : Option(ExprId).None,
     is_in_function_call_checking_phase : ctx.is_in_function_call_checking_phase,
     // The flag marks the closure LITERAL that is `io.async`'s argument, and a
     // function body is a new scope: carried into the body, it made every
