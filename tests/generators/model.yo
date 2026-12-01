@@ -1420,7 +1420,10 @@ check_stmt :: (fn(ck : &mut Ck, s : &Sx, after : u64) -> unit)(
             if(ablated(ck, ABLATE_C16), {
               o = (o & ~bit(RHO));
             });
-            if((o & ~orig(&con_arg(&pointee.*, usize(0)), ORIG_ALL)) != u64(0), {
+            // Each elided `&` in `R` has its own per-resume origin (O2), and
+            // v1 spells none two places share: a pointee that names `RHO`
+            // admits no value that carries it (C16, #2215 ruling 5).
+            if((o & ~(orig(&con_arg(&pointee.*, usize(0)), ORIG_ALL) & ~bit(RHO))) != u64(0), {
               fail(ck, "E0923", "a store through a `&mut` outside its pointee's origins");
             });
             access_val(ck, p, false, after);
