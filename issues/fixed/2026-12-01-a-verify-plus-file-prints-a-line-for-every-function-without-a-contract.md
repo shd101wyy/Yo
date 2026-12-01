@@ -2,6 +2,8 @@
 
 **Severity:** S3 — noise only: with the solver present, a module under `pragma(Pragma.VerifyOrAssert);` prints `n/a …` or `ok … — no obligations` for each uncontracted function, so a project that carries the pragma never builds silently, and under the default mode DEFAULT_ON_VERIFICATION's S6a will make that every project.
 
+**Status:** FIXED 2026-12-01 (v0.2.83, `dovs1`).
+
 ## Reproducer
 
 `tmp/fixme.yo`:
