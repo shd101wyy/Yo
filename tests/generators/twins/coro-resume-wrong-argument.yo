@@ -1,0 +1,45 @@
+// The hand-written twin of the corpus row `coro-resume-wrong-argument` (COROUTINES.md §8): what today's
+// compiler does with the same program written as a state machine. From VERDICTS-98's probes.
+{ println } :: import("std/fmt");
+
+CoroutineState :: (fn(comptime(Y) : Type, comptime(T) : Type) -> comptime(Type))(
+  enum(
+    Yielded(value : Y),
+    Complete(value : T)
+  )
+);
+
+Coroutine :: (fn(comptime(R) : Type) -> comptime(Trait))(
+  trait(
+    Yield : Type,
+    Return : Type,
+    resume : (fn(self : &mut Self, arg : R) -> CoroutineState(Self.Yield, Self.Return))
+  )
+);
+
+// t1: a resume argument of the wrong type
+
+Mean :: struct(state : u32, sum : i64, n : i64);
+impl(
+  Mean,
+  Coroutine(i64)(
+    Yield : i64,
+    Return : i64,
+    resume : (fn(self : &mut Self, arg : i64) -> CoroutineState(i64, i64))(
+      cond(
+        (arg < i64(0)) => .Complete(self.n),
+        true => {
+          self.sum = (self.sum + arg);
+          self.n = (self.n + i64(1));
+          .Yielded(self.sum / self.n)
+        }
+      )
+    )
+  )
+);
+
+main :: (fn() -> unit)({
+  mut(c) := Mean(state : u32(0), sum : i64(0), n : i64(0));
+  match(c.resume(true), .Yielded(v) => println(`${v}`), .Complete(_) => ());
+});
+export(main);

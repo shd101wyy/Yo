@@ -1,0 +1,61 @@
+// The hand-written twin of the corpus row `coro-arg-per-resume-places` (COROUTINES.md §8): what today's
+// compiler does with the same program written as a state machine. From VERDICTS-98's probes.
+{ println } :: import("std/fmt");
+
+CoroutineState :: (fn(comptime(Y) : Type, comptime(T) : Type) -> comptime(Type))(
+  enum(
+    Yielded(value : Y),
+    Complete(value : T)
+  )
+);
+
+Coroutine :: (fn(comptime(R) : Type) -> comptime(Trait))(
+  trait(
+    Yield : Type,
+    Return : Type,
+    resume : (fn(self : &mut Self, arg : R) -> CoroutineState(Self.Yield, Self.Return))
+  )
+);
+
+// P04 (positive control): a coroutine resumed with a fresh `&mut` each time. The impl spells
+// `arg : &mut ArrayList(i64)`, an elided reference parameter: a fresh origin per call.
+{ ArrayList } :: import("std/collections/array-list");
+
+Fill :: struct(state : u32, next : i64);
+
+impl(
+  Fill,
+  Coroutine(&mut ArrayList(i64))(
+    Yield : usize,
+    Return : unit,
+    resume : (fn(self : &mut Self, arg : &mut ArrayList(i64)) -> CoroutineState(usize, unit))(
+      cond(
+        (self.next >= i64(4)) => {
+          self.state = u32(2);
+          .Complete(())
+        },
+        true => {
+          self.state = u32(1);
+          arg.push(self.next);
+          self.next = (self.next + i64(1));
+          .Yielded(arg.len())
+        }
+      )
+    )
+  )
+);
+
+main :: (fn() -> unit)({
+  mut(c) := Fill(state : u32(0), next : i64(0));
+  mut(a) := ArrayList(i64).new();
+  match(c.resume(&mut a), .Yielded(n) => println(`a has ${n}`), .Complete(_) => ());
+  {
+    mut(b) := ArrayList(i64).new();
+    match(c.resume(&mut b), .Yielded(n) => println(`b has ${n}`), .Complete(_) => ());
+    match(c.resume(&mut b), .Yielded(n) => println(`b has ${n}`), .Complete(_) => ());
+  };
+  a.push(i64(100));
+  match(c.resume(&mut a), .Yielded(n) => println(`a has ${n}`), .Complete(_) => ());
+  match(c.resume(&mut a), .Yielded(n) => println(`a has ${n}`), .Complete(_) => println(`done`));
+});
+export(main);
