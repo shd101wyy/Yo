@@ -607,7 +607,8 @@ The verifier proves the `ensures` at the same exits: at the body's value
 (`ensures#N@row:col`, the position of the `return`). A path that returns
 does not continue, so the code after a branch that returns is walked only
 where that branch was not taken, and a body whose every path returns owes
-nothing at its end. In `verify+`, an `ensures` clause's asserts are left
+nothing at its end. `try(expr)` is a `match` whose failure arm returns, so
+a function using it is proved the same way. In `verify+`, an `ensures` clause's asserts are left
 out only when every exit's obligation for it proved.
 
 `yo verify <path>` defaults its target set to `verify` mode; a
