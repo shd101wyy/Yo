@@ -263,16 +263,16 @@ main :: (fn(io : Io) -> unit)({
 ### Future 类型
 
 ```yo
-// `io.async(fn)` 返回 `Impl(Future(T, E))`——指向堆分配状态机的指针。
-// 状态机存储：
+// `io.async(fn)` 返回 `Impl(Future(T, E))`：闭包捕获的值。对它的第一次 `io.await` 或
+// `io.spawn` 才分配状态机，状态机存储：
 //   - state: int（0 = 冷，1..N = 中间状态，-1 = 已完成，-2 = 已中止）
 //   - continuation_fn / continuation_sm（完成后恢复谁）
 //   - result: T（完成时的结果；unit 类型省略）
 //   - 捕获的变量 + 跨 await 点的局部变量
-// 丢弃/销毁 Future 时释放状态机。
+// 丢弃一个从未启动的 Future 只丢弃它的捕获，不会创建状态机。
 ```
 
-future 在这个指针之后已经是类型擦除的，所以 `Future` 不能出现在 `Dyn` 中：`Dyn(Future(T, E))` 在任何位置都是 E0614。单个 future 的类型写作 `Impl(Future(T, E))`（参数、返回值或结构体字段）。要把多个不同的任务放进同一个集合，就保存它们的句柄：逐个 spawn，保存在 `ArrayList(JoinHandle(T))` 中，`join_all` 和 `race` 接受这个列表。
+`Future` 不能出现在 `Dyn` 中：`Dyn(Future(T, E))` 在任何位置都是 E0614。单个 future 的类型写作 `Impl(Future(T, E))`（参数、返回值或结构体字段）。要把多个不同的任务放进同一个集合，就保存它们的句柄：逐个 spawn，保存在 `ArrayList(JoinHandle(T))` 中，`join_all` 和 `race` 接受这个列表。
 
 ```yo
 { ArrayList } :: import("std/collections/array-list");
@@ -1158,14 +1158,17 @@ __yo_decr_rc(future);  // 释放运行中任务的引用
 
 ### `Impl(Future(T))` 的分派与分配模型
 
-**`Impl(Future(T))` 是静态分派，其值是指向堆分配状态机的指针，使用非原子引用计数。**
+**`Impl(Future(T))` 是静态分派。其值是捕获的值；状态机是使用非原子引用计数的堆单元，在 future 启动时分配。**
 
 每个 `io.async` 块都是它自己的具体 future 类型。按值接收 future 的函数
 `fn(f : Impl(Future(T, E)), ...)` 会针对调用它时传入的每种 future 类型各特化一份，就像接收
 `Impl(Fn(...))` 的函数针对每个闭包特化一样：用两个不同的 future 调用它会生成两份副本，用同一个
-future 再次调用则复用其中一份。尚未静态化的是值本身：
+future 再次调用则复用其中一份。
 
-1. **堆分配**：`io.async(fn)` 调用 `__yo_malloc(sizeof(state_machine_struct))` 并返回指针。这是必要的，因为：
+1. **值与单元**：`io.async(fn)` 像闭包一样按值返回闭包的捕获，不分配任何内存。对该 future 的第一次
+   `io.await` 或 `io.spawn` 把捕获交给块的构造函数，构造函数（从按类型划分的池中）分配状态机并把捕获移入。
+   启动前就被丢弃的 future 只丢弃它的捕获，从不分配。擦除 future 类型的位置——类型为
+   `Impl(Future(T, E))` 的结构体字段、函数指针或 `Dyn(Fn(...))` 调用的结果——保存的是已启动的单元。单元放在堆上，因为：
 
    - Future 跨 C 栈帧挂起和恢复——状态机必须比创建它的栈帧存活更久
    - 事件循环将续体排入队列，形式为 `(resume_fn, state_machine_ptr)` 对——需要稳定的地址
@@ -1173,12 +1176,11 @@ future 再次调用则复用其中一份。尚未静态化的是值本身：
 
 2. **引用计数**：每个状态机的第一个字段是 `__yo_ref_header_t`。引用计数是非原子的，因为所有异步代码运行在单线程上。典型的生命周期为：
 
-   - 创建：`refcount = 1`（用户持有）
-   - 启动（await/spawn）：`refcount = 2`（用户 + 事件循环）
-   - 任务完成：事件循环递减 → `refcount = 1`
-   - 用户作用域退出：用户递减 → `refcount = 0` → 通过 dispose 函数释放
+   - 启动（await/spawn）：构造函数创建单元，`refcount = 1`，由 await 方（它的 await 槽）或 `JoinHandle` 持有
+   - 任务运行期间，事件循环持有自己的一个引用，任务结束时释放
+   - 持有者释放后 `refcount = 0`：dispose 函数运行，单元被释放
 
-3. **指针语义**：在生成的 C 代码中，`Impl(Future(T))` 编译为 `state_machine_struct*`（指针）。Yo 类型系统将其视为不透明的——用户代码无法检查结构体字段。
+3. **C 表示**：在生成的 C 代码中，`io.async` 的 future 编译为保存其捕获的结构体（`<block>_fut_t`），已启动的任务编译为 `state_machine_struct*`。Yo 类型系统将两者都视为不透明的——用户代码无法检查结构体字段。
 
 4. **Dispose 函数**：每个状态机类型都有一个自定义的 dispose 函数：
 
@@ -1189,7 +1191,7 @@ future 再次调用则复用其中一份。尚未静态化的是值本身：
 
 5. **sync_fut_t 优化**：当异步块**没有 await 点**（纯同步）时，生成轻量级的 `sync_fut_t` 结构体而非完整的状态机。它具有相同的头部布局但没有状态分派——resume 函数仅调用闭包并将状态设为 -1（已完成）。
 
-**为什么不用栈分配？** Future 是堆分配的，因为其生命周期与创建它的栈帧解耦。在函数 `f()` 中创建的 Future 可能在 `f()` 返回后才在函数 `g()` 中被 await。
+**为什么不用栈分配？** 已启动任务的单元比启动它的栈帧存活更久：它会挂起，之后由事件循环恢复。启动前的 future 值就是它的捕获，可以像任何值一样移动，所以在函数 `f()` 中创建的 Future 可以在 `f()` 返回后才在函数 `g()` 中被 await。
 
 ### 状态机内存
 
