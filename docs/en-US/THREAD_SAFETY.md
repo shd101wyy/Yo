@@ -22,7 +22,7 @@ Both are derived for structs, enums, unions, tuples and arrays:
 
 | A value of this type                                          | `Send`                    | `Sync`                    |
 | ------------------------------------------------------------- | ------------------------- | ------------------------- |
-| a primitive (`i32`, `bool`, `f64`, `str`, …)                  | yes                       | yes                       |
+| a primitive (`i32`, `bool`, `f64`, …)                         | yes                       | yes                       |
 | a struct, enum, union, tuple or array                         | iff every field is `Send` | iff every field is `Sync` |
 | a non-atomic cell (`Rc(T)`)                                   | no                        | no                        |
 | an atomic object (`Arc(T)`)                                   | iff every field is `Sync` | iff every field is `Sync` |

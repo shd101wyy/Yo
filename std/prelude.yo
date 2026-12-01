@@ -215,7 +215,7 @@ extern(
   /// not dropped, so it must have been moved out or never initialized.
   __yo_ptr_write :
     (fn(generic(T : Type), ptr : *T, sink(value) : T) -> unit),
-  // str (builtin static string view) intrinsics
+  // str intrinsics
   __yo_str_from_raw_parts :
     (fn(ptr : *u8, length : usize) -> &(str, static)),
   __yo_str_len :
@@ -373,7 +373,7 @@ export(AllocatorVTable, Allocator);
 /// operand takes its operands (decision 34 as amended 2026-10-11).
 Index :: (fn(comptime(Idx) : Type) -> comptime(Trait))(
   trait(
-    Output : Type,
+    Output : ?Sized,
     index : (fn(self : &Self, idx : Idx) -> &Self.Output)
   )
 );
@@ -7525,19 +7525,16 @@ impl(
     )
   )
 );
-/// `str` — the BUILTIN immutable view of STATIC string bytes (TypeTag.Str,
-/// a fat pointer `{ const uint8_t* ptr; size_t len; }` in C).
-///
-/// String literals `"hello"` and template-literal segments produce `str`
-/// at runtime; the backing bytes live in static storage (immortal), so a
-/// `str` is freely copyable and storable with no lifetime constraints.
-/// For heap-allocated growable strings, see `String`.
+/// `str` — the BUILTIN unsized run of UTF-8 bytes (TypeTag.Str). It lives
+/// behind a pointer: `&str` is the fat reference `{ const uint8_t* ptr;
+/// size_t len; }` in C, and a string literal is `&(str, static)`, a view of
+/// static bytes. For heap-allocated growable strings, see `String`.
 impl(
   str,
-  /// Construct a `str` from a raw pointer and length.
-  /// SAFETY: callers must guarantee the bytes outlive every use of the
-  /// view — the safe surface only ever does this with static storage.
-  from_raw_parts : (fn(ptr : *u8, length : usize) -> Self)(
+  /// A view of `length` bytes at `ptr`.
+  /// SAFETY: callers must guarantee the bytes are static: they outlive every
+  /// use of the view.
+  from_raw_parts : (fn(ptr : *u8, length : usize) -> &(str, static))(
     __yo_str_from_raw_parts(ptr, length)
   ),
   /// Return the length in bytes.
@@ -7554,27 +7551,38 @@ impl(
     __yo_str_byte(self, idx)
   )
 );
-/// Range slicing on `str` stays a ZERO-COPY `str` — a window of static
-/// bytes is still static (byte indices). `s(a..b)` lowers to this. The
-/// receiver is taken by value: the window is static because the receiver is
-/// a static view, which a `self : &Self` receiver need not be
-/// (issues/fixed/2026-11-14-str-slice-copy-builds-a-static-view-from-a-borrowed-receiver.md).
+/// A range of a `str` is the `str` place over the same bytes (byte offsets,
+/// VERDICTS-74): `&s(a .. b)` lends it with the receiver's origin, so a range
+/// of a literal is `&(str, static)`. An end past `len()` clamps to it, and a
+/// start past the end gives the empty string.
 impl(
   str,
-  slice_copy : (fn(self : Self, r : &Range(usize)) -> Self)({
-    e := cond((r.end > self.len()) => self.len(), true => r.end);
-    st := cond((r.start > e) => e, true => r.start);
-    __yo_str_from_raw_parts(self.ptr().add(st), e - st)
-  }),
-  slice_copy_inclusive : (fn(self : Self, r : &RangeInclusive(usize)) -> Self)({
-    e := cond(((r.end + usize(1)) > self.len()) => self.len(), true => (r.end + usize(1)));
-    st := cond((r.start > e) => e, true => r.start);
-    __yo_str_from_raw_parts(self.ptr().add(st), e - st)
-  })
+  Index(Range(usize))(
+    Output : str,
+    index : (fn(self : &Self, r : Range(usize)) -> &Self.Output)({
+      e := cond((r.end > self.len()) => self.len(), true => r.end);
+      st := cond((r.start > e) => e, true => r.start);
+      window := __yo_str_from_raw_parts(self.ptr().add(st), e - st);
+      addr_of(window.*)
+    })
+  )
 );
-/// A `str` view clones as itself: the bytes are static, so the view is
-/// copied, never the bytes. With its `Copy` impl (decision 36), which
-/// requires this `Clone`.
+impl(
+  str,
+  Index(RangeInclusive(usize))(
+    Output : str,
+    index : (fn(self : &Self, r : RangeInclusive(usize)) -> &Self.Output)({
+      e := cond(((r.end + usize(1)) > self.len()) => self.len(), true => (r.end + usize(1)));
+      st := cond((r.start > e) => e, true => r.start);
+      window := __yo_str_from_raw_parts(self.ptr().add(st), e - st);
+      addr_of(window.*)
+    })
+  )
+);
+/// `str` is unsized, so these two never run: a `&str` copies as every `&T`
+/// does. The seed compiler (v0.2.81) still types a string constant as a
+/// value `str` and asks for them; they go once `SEED_VERSION` carries the
+/// alias's deletion (plans/backlog/SEED_VERSION_AUTOMATION.md).
 impl(
   str,
   Clone(

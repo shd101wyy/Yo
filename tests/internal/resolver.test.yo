@@ -27,8 +27,8 @@
 { create_dir_all } :: import("std/fs/dir");
 { env, temp_dir } :: import("std/env");
 { AnyError, Exception, IoExn } :: import("std/error");
-_tags :: (fn(text : str) -> ArrayList(SemVer))(semver_tags_from_ls_remote(String.from(text)));
-_latest_tag :: (fn(text : str) -> Option(String))(
+_tags :: (fn(text : &(str, static)) -> ArrayList(SemVer))(semver_tags_from_ls_remote(String.from(text)));
+_latest_tag :: (fn(text : &(str, static)) -> Option(String))(
   match(latest_release(_tags(text)), .Some(sv) => Option(String).Some(sv.tag.clone()), .None => Option(String).None)
 );
 // ---------------------------------------------------------------------------
@@ -67,7 +67,7 @@ test("parse_semver: rejects non-versions", {
   assert(parse_semver(String.from("v1.0.0-rc..1")).is_none(), "empty identifier");
   assert(parse_semver(String.from("latest")).is_none(), "word");
 });
-_sv :: (fn(t : str) -> SemVer)(parse_semver(String.from(t)).unwrap());
+_sv :: (fn(t : &(str, static)) -> SemVer)(parse_semver(String.from(t)).unwrap());
 test("compare_semver: numeric ordering", {
   assert(compare_semver(_sv("v1.0.0"), _sv("v1.0.0")) == i32(0), "equal");
   assert(compare_semver(_sv("v2.0.0"), _sv("v1.9.9")) > i32(0), "major");
@@ -93,7 +93,7 @@ test("latest_release: no tags is .None", {
 // ---------------------------------------------------------------------------
 // version requirements
 // ---------------------------------------------------------------------------
-_req :: (fn(t : str) -> VersionReq)(
+_req :: (fn(t : &(str, static)) -> VersionReq)(
   match(
     parse_version_req(String.from(t)),
     .Ok(r) => r,
@@ -103,7 +103,7 @@ _req :: (fn(t : str) -> VersionReq)(
     }
   )
 );
-_matches :: (fn(req : str, v : str) -> bool)(version_req_matches(_req(req), _sv(v)));
+_matches :: (fn(req : &(str, static), v : &(str, static)) -> bool)(version_req_matches(_req(req), _sv(v)));
 test("parse_version_req: rejects garbage and empty", {
   assert(parse_version_req(String.from("")).is_err(), "empty");
   assert(parse_version_req(String.from("latest")).is_err(), "word");
@@ -192,10 +192,10 @@ test("select_version: highest satisfying tag from ls-remote output", {
 // choose_ref — one ref per package across every requirer
 // ---------------------------------------------------------------------------
 _reqs :: (fn() -> ArrayList(Requirement))(ArrayList(Requirement).new());
-_want :: (fn(reqs : &mut ArrayList(Requirement), who : str, r : GitRequirement) -> unit)(
+_want :: (fn(reqs : &mut ArrayList(Requirement), who : &(str, static), r : GitRequirement) -> unit)(
   reqs.push(Requirement(requirer : String.from(who), requirement : r))
 );
-_ver :: (fn(t : str) -> GitRequirement)(GitRequirement.Version(String.from(t)));
+_ver :: (fn(t : &(str, static)) -> GitRequirement)(GitRequirement.Version(String.from(t)));
 _choose :: (fn(reqs : &ArrayList(Requirement)) -> Result(ChosenRef, String))(
   choose_ref(String.from("dep"), String.from("https://host/dep"), _tags(_LS_REMOTE), reqs)
 );

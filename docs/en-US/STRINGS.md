@@ -7,7 +7,7 @@ ordinary code and at compile time:
 | type | `len()` | slicing | element access |
 | --- | --- | --- | --- |
 | `String` (`std/string`) | bytes, O(1) | `substring(a, b)` — bytes | `byte_at(i)` → `u8`, `get_byte(i)` → `Option(u8)`, `at(i)` → `Option(rune)` |
-| `&str` (prelude; string literals are `&(str, static)`) | bytes | `s(a..b)` — zero-copy byte window | `bytes(i)` → `u8` (aborts out of range) |
+| `&str` (prelude; string literals are `&(str, static)`) | bytes | `&s(a..b)` — a `&str` over the same bytes | `bytes(i)` → `u8` (aborts out of range) |
 | `StringBuilder` (`std/string`) | bytes | — | — |
 | `comptime_str` (compile time) | bytes | `slice(a, b)` / `s(a..b)` — bytes | `s(i)` → 1-rune `comptime_str` |
 
@@ -164,10 +164,43 @@ a `T`: a literal, a `&str` binding or field, and a receiver of an
 `impl(str, ...)` method all pass bare. A closure captures a `&str` binding by
 value (`{ s }`) as the reference.
 
-**The value spelling.** A `str` written where a value is held (a by-value
+`str` has no value spelling. A `str` written where a value is held (a by-value
 parameter, a result, a typed local, a struct field, an array element, a type
-argument such as `ArrayList(str)`) means `&(str, static)`: a view of static bytes. Comparing a `&str` with a `String` or a `str`
-(`name == "lit"`, `"lit" == name`) works in both directions.
+argument such as `ArrayList(str)`) is error E0619. A parameter that reads a
+string takes `&str`. A result, a field or a collection element that keeps a
+string literal says so: `&(str, static)`, a view of static bytes.
+
+```yo
+Named :: struct(name : &(str, static));
+
+greeting :: (fn(formal : bool) -> &(str, static))(cond(formal => "Good day", true => "Hi"));
+
+main :: (fn() -> unit)({
+  n := Named(name : greeting(false));
+  _ := n.name.len();
+});
+export(main);
+```
+
+A range of a `str` is a `str` place over the same bytes, so `&s(a..b)` is a
+`&str` with the origin of `s`: a range of a literal is `&(str, static)`, and a
+range of a borrowed `&str` borrows what `s` borrows. The bounds are byte
+offsets; an end past `len()` clamps to it, and a start past the end gives the
+empty string.
+
+```yo
+first_two :: (fn(s : &str) -> &str)(&s(usize(0) .. usize(2)));
+
+main :: (fn() -> unit)({
+  s := "hi there";
+  (hi : &(str, static)) = &s(usize(0) .. usize(2));
+  _ := (first_two("hello"), hi.len(), s(usize(3) .. usize(8)) == "there");
+});
+export(main);
+```
+
+Comparing a `&str` with a `String` or a `str` (`name == "lit"`,
+`"lit" == name`) works in both directions.
 
 ## Copies, clones and the byte list
 
@@ -256,10 +289,10 @@ Two comptime-specific points:
 - `Content-Length`-style protocol fields count bytes; `len()` is now the
   right answer by default.
 
-## String literal as `str` or C string pointer
+## String literal as `&str` or C string pointer
 
 ```yo
-s := "Hello"; // s : str — a string literal is the builtin static string view `str`.
+s := "Hello"; // s : &(str, static) — a string literal is a view of static bytes.
 (s2 : *u8) = "Hi"; // You can explicitly declare a C string pointer (unsafe-capable files only).
 s3 := (*u8)("Hi"); // Or use a pointer cast to get a C string pointer.
 ```
@@ -378,7 +411,7 @@ greeting := `Hello, ${name}!, age: ${age}`;
 
 A template of two or more parts is one `Formatter`: each literal part is written with `write_str`, each interpolated part by its own `Display.fmt(self, f : &mut Formatter)`, and the template's value is the formatter's `finish()`. Every part writes its text straight into the one result, so a `String` part is never copied first. A one-part template (`${s}`) is `s.to_string()`, `Display`'s provided method, which runs `fmt` into a fresh formatter (`String` and `str` override it to copy their bytes).
 
-A type of your own becomes printable and interpolable by implementing `Display`. Its `fmt` writes into the formatter with `write_str` (a `str`), `write_rune`, `write` (any `Display` value) and `write_debug` (any `Debug` value):
+A type of your own becomes printable and interpolable by implementing `Display`. Its `fmt` writes into the formatter with `write_str` (a `&str`), `write_rune`, `write` (any `Display` value) and `write_debug` (any `Debug` value):
 
 ```yo
 { Display, Formatter } :: import("std/fmt");

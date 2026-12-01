@@ -22,7 +22,7 @@
 //! `_with_expected` overload), prohibit_void_type, type_is_comptime_only,
 //! type_requires_comptime_modifier, type_prohibits_comptime_modifier,
 //! type_implements_runtime_builtin, type_implements_runtime,
-//! type_contains_rc_type (recursive, with depth-limit cycle guard),
+//! type_needs_drop (recursive, with depth-limit cycle guard),
 //! type_requires_inference (`false` — Array length is always
 //! concretely known), type_contains_some_type (top-level only;
 //! recursive descent in `_collect_some_types_into`), get_all_some_types,
@@ -60,6 +60,7 @@ pragma(Pragma.AllowUnsafe);
   is_reference_struct_type,
   is_reference_enum_type,
   is_dyn_type,
+  is_unsized_str_type,
   is_unit_type,
   type_decl_module,
   is_module_type,
@@ -220,7 +221,7 @@ can_comptime_float_cast_to :: (fn(target_type : &TypeValue) -> bool)(
 // `convert_comptime_type_to_runtime_type_with_expected` have been
 // moved to `types/env-lookup.yo` so that this file no longer imports
 // from `env.yo`. The move breaks the env.yo ↔ types/utils.yo import
-// cycle and lets `env.yo` import `type_contains_rc_type` from here
+// cycle and lets `env.yo` import `type_needs_drop` from here
 // for `get_variables_needing_drop`.
 // ---------------------------------------------------------------------------
 // Availability checks
@@ -939,28 +940,15 @@ type_is_escapable :: (fn(ty : &TypeValue) -> bool)(!type_carries_origin(ty) && !
 /// type variable declared `?Sized`, and a value struct or newtype whose LAST
 /// field is unsized (a tail struct), `Dyn(...)` and `str` (decision 49 S2:
 /// each lives behind a pointer — `Box(Dyn(T))`, `&Dyn(T)`, `Rc(Dyn(T))`;
-/// `&str`, `&(str, static)`). A legacy value `str` spelling is aliased to
-/// `&(str, static)` before it reaches here (`legacy_value_str`).
+/// `&str`, `&(str, static)`).
 type_is_sized :: (fn(ty : &TypeValue) -> bool)(_type_is_sized_d(ty, u32(0)));
-/// The legacy value `str` (decision 49, `unsized_legacy_spellings`): a `str`
-/// written where a SIZED type is required (a by-value parameter, a result, a
-/// field, a payload, a local, an element, a `Type` binder's argument) means
-/// `&(str, static)`, the type of a literal, so the tree's own `x : str`
-/// spellings name one type before S3b sweeps them. Every other type is
-/// returned as it is. S3b deletes this with the alias.
-legacy_value_str :: (fn(ty : &TypeValue) -> TypeValue)(
-  match(t_refine_inner(ty), Rc(.Str) => t_static_str_ref(), _ => Rc.clone(ty))
-);
-/// A parameter slot `&(U, static)` over an unsized `U`: the legacy value
-/// `str` (`s : str` is `s : &(str, static)`, decision 49 S2). The parameter
-/// holds a static fat reference, which its body reads, copies, captures and
-/// returns as the value it is: it binds as a by-value `&(U, static)`, as
-/// `s := "abc"` does, never as a borrow of the caller's place.
+/// A slot `&(U, static)` over an unsized `U` (decision 49 S2): a parameter or
+/// a payload of type `&(str, static)`. It holds a static fat reference, which
+/// its body reads, copies, captures and returns as the value it is: it binds
+/// by value, as `s := "abc"` does, never as a borrow of the caller's place.
 is_static_view_slot :: (fn(slot : &TypeValue) -> bool)(
   match(slot, Rc(.Reference(svs_p, false, svs_o)) => (is_static_origin(&svs_o.*) && !type_is_sized(&svs_p.*)), _ => false)
 );
-/// `ty` is the bare unsized `str` that `legacy_value_str` rewrites.
-is_legacy_value_str :: (fn(ty : &TypeValue) -> bool)(match(t_refine_inner(ty), Rc(.Str) => true, _ => false));
 /// One of `bounds` is the prelude's `Sized` marker.
 _bounds_name_sized :: (fn(bounds : &ArrayList(TypeValue)) -> bool)({
   (i : usize) = usize(0);
@@ -1378,12 +1366,10 @@ static_origin_marks_text :: (fn(ty : &TypeValue) -> String)({
   m
 });
 /// VERDICTS-74 rule 2's scope: `ty` spells the empty origin `static` at a
-/// position the subset check covers — a reference over a SIZED pointee, a
-/// future's origin argument, directly or through type arguments, fields,
-/// payloads, elements and resolved variables. A static reference over an
-/// UNSIZED pointee (`&(str, static)`, `&([T], static)`) is a by-value view
-/// (decision 49 S2) and stays outside these checks while the legacy
-/// value-`str` alias arms read it (PR B of the S3b-str lane deletes them).
+/// position the subset check covers — a reference (over a sized or an
+/// unsized pointee: `&(str, static)`, `&([T], static)`), a future's origin
+/// argument, directly or through type arguments, fields, payloads, elements
+/// and resolved variables.
 type_spells_checked_static :: (fn(ty : &TypeValue) -> bool)({
   seen := ArrayList(String).new();
   _checked_static_inner(ty, &mut seen, u32(0))
@@ -1398,7 +1384,7 @@ _checked_static_inner :: (fn(ty : &TypeValue, seen : &mut ArrayList(String), dep
     // pointee spells (`&mut S` for an `S` with a static field): only the
     // places reached through the pointee are static, and a write there is
     // checked as a write of that place.
-    Rc(.Reference(tcs_p, _, tcs_o)) => (is_static_origin(&tcs_o.*) && type_is_sized(&tcs_p.*)),
+    Rc(.Reference(_, _, tcs_o)) => is_static_origin(&tcs_o.*),
     Rc(.ValueSlot(tcs_vs)) => _checked_static_inner(&tcs_vs.*, seen, (depth + u32(1))),
     Rc(.Pointer(tcs_inner)) => _checked_static_inner(&tcs_inner.*, seen, (depth + u32(1))),
     Rc(.SliceT(tcs_elem)) => _checked_static_inner(&tcs_elem.*, seen, (depth + u32(1))),
@@ -1622,7 +1608,7 @@ _rebuild_enum_args :: (fn(a : &TypeValue, args : &SharedList(TypeValue)) -> Type
 /// argument, an alias — but no value of one is built until N2b, so no build
 /// holds a stored reference the borrow checker cannot see.
 origin_value_phase_message :: (fn(ty : &TypeValue) -> String)(
-  `A value of \`${type_to_string(ty)}\`, a type holding a reference, arrives with the next piece of first-class storage (decision 43 step 3, N2b): a reference type may be named in a type definition, a type argument or an alias, but no value of one is built yet.`
+  `A value of \`${type_to_string(ty)}\`, a type holding a reference, arrives with the next piece of first-class storage: a reference type may be named in a type definition, a type argument or an alias, but no value of one is built yet.`
 );
 /// N2b (decision 43 step 3; plans/handover/D43_STEP3_N2_DESIGN.md §3, the
 /// N2b row): `ty` carries an origin at a position O4 does not open at N2b —
@@ -1814,7 +1800,7 @@ no_origin_position_error :: (fn(ty : &TypeValue, position : &String, why : &Stri
   with_code(
     format_error_message_with_help(
       tok,
-      `${position} requires an \`Escapable\` type, and \`${type_to_string(ty)}\` carries an origin (decision 43, plans/backlog/REFERENCES_AND_ORIGINS.md O4, O10): ${why}`,
+      `${position} requires an \`Escapable\` type, and \`${type_to_string(ty)}\` carries an origin: ${why}`,
       Option(String).Some(help.clone())
     ),
     E_BORROW_ESCAPES
@@ -1833,10 +1819,13 @@ unsized_by_value_error :: (fn(ty : &TypeValue, position : &String, binder : &Opt
   if(is_dyn_type(ty), {
     help = `${help}; a trait object is held through the pointer that owns or lends it: \`Box(Dyn(...))\`, \`Rc(Dyn(...))\` or \`&Dyn(...)\``;
   });
+  if(is_unsized_str_type(ty), {
+    help = `${help}; a string is held through a reference: \`&str\` lends one, a string literal is \`&(str, static)\` (write that type where the value outlives every borrow: a result, a field, a collection element), and \`String\` owns its bytes`;
+  });
   with_code(
     format_error_message_with_help(
       tok,
-      `\`${type_to_string(ty)}\` is not \`Sized\`: ${position} needs a size, and an unsized type lives only behind a pointer (\`&T\`, \`&mut T\`, \`*T\`; plans/VALUES_BY_DEFAULT.md decision 49).`,
+      `\`${type_to_string(ty)}\` is not \`Sized\`: ${position} needs a size, and an unsized type lives only behind a pointer (\`&T\`, \`&mut T\`, \`*T\`).`,
       Option(String).Some(help)
     ),
     E_UNSIZED_BY_VALUE
@@ -1969,7 +1958,7 @@ is_drop_trait_name :: (fn(name : &String) -> bool)(name.* == "Drop");
 is_drop_method_name :: (fn(name : &String) -> bool)(name.* == "drop");
 /// Is `label` the destructor method of `trait_ty`: `drop` of the prelude
 /// `Drop` trait? Only that member is left out of a Dyn vtable (the
-/// synthesized `___dispose` runs it); a method of another trait that happens
+/// synthesized `__yo_drop_glue` runs it); a method of another trait that happens
 /// to be named `drop` is an ordinary slot
 /// (issues/fixed/a-trait-method-named-drop-is-left-out-of-every-dyn-vtable.md).
 /// Codegen has no environment, so the trait is recognized by the name its
@@ -2108,7 +2097,7 @@ is_future_value_type :: (fn(ty : &TypeValue) -> bool)(
     _ => false
   )
 );
-/// The walk state of one top-level type predicate (`type_contains_rc_type`
+/// The walk state of one top-level type predicate (`type_needs_drop`
 /// and its pre-flip sibling, `type_is_move_only`,
 /// `type_reaches_non_atomic_cell`, `type_is_control_bound`). There is no
 /// depth cap on an answer: a `false` past some depth would say "nothing to
@@ -2192,7 +2181,7 @@ _type_walk_leave :: (fn(w : &mut _TypeWalk, ty : &TypeValue, depth : u32, answer
   answer
 });
 /// The walk behind `type_is_move_only`, the shape of
-/// `_type_contains_rc_inner` (`_TypeWalk` included). A reference type (and
+/// `_type_needs_drop_inner` (`_TypeWalk` included). A reference type (and
 /// `Dyn`, which is a cell too) stops the walk: it shares its payload, so it
 /// is copyable whatever it holds.
 _type_is_move_only_inner :: (fn(ty_in : &TypeValue, w : &mut _TypeWalk, depth : u32) -> bool)({
@@ -2291,7 +2280,7 @@ _type_is_move_only_inner :: (fn(ty_in : &TypeValue, w : &mut _TypeWalk, depth : 
 /// True if a value of `ty` cannot be copied, only moved (§3.4): a value
 /// nominal type implementing `Drop`, or a value aggregate
 /// (struct, enum, tuple, array, closure capture struct) with a move-only
-/// component. A reference type never is. `type_contains_rc_type` is true
+/// component. A reference type never is. `type_needs_drop` is true
 /// for every move-only type, so the ownership machinery (temps, drops,
 /// moves, joins) tracks these values like RC values; this predicate is what
 /// turns their copies into moves or errors.
@@ -2383,7 +2372,7 @@ _plain_data_lacks_copy :: (fn(ty_in : &TypeValue) -> bool)({
 });
 /// A nominal value struct or enum that is not `Copy` under the flip
 /// (`g_type_lacks_copy_fn`). Tuples, arrays and records are walked by
-/// `_type_contains_rc_inner` through their parts.
+/// `_type_needs_drop_inner` through their parts.
 _nominal_lacks_copy :: (fn(ty : &TypeValue) -> bool)(
   !g_flip_report && match(
     ty,
@@ -2402,10 +2391,10 @@ _nominal_lacks_copy :: (fn(ty : &TypeValue) -> bool)(
 type_requires_explicit_copy :: (fn(ty : &TypeValue) -> bool)(type_is_move_only(ty) || (_plain_data_lacks_copy(ty) || (type_holds_counted_handle(ty) || (type_holds_dyn_by_value(ty) || type_needs_drop_glue(ty)))));
 /// Does a value of `ty` need a drop where its owner's life ends: a count to
 /// release, a cell, a buffer, a `Drop` impl, or a part holding one
-/// (`type_contains_rc_type`)? A type that mentions an open type variable is
+/// (`type_needs_drop`)? A type that mentions an open type variable is
 /// judged at its instantiation (a generic body is re-evaluated per
 /// instantiation), so it answers false here.
-type_needs_drop_glue :: (fn(ty : &TypeValue) -> bool)(type_contains_rc_type(ty) && type_has_no_open_some(ty));
+type_needs_drop_glue :: (fn(ty : &TypeValue) -> bool)(type_needs_drop(ty) && type_has_no_open_some(ty));
 /// Decision 17 (plans/VALUES_BY_DEFAULT.md, V2c): copying an `Rc`/`Arc` needs
 /// `.clone()`, as in Rust. A new handle is a new owner, so sharing is visible
 /// where it is created: `Rc.clone(h)`, `Arc.clone(h)`. True for a counted
@@ -2520,7 +2509,7 @@ _move_only_reason_inner :: (fn(ty_in : &TypeValue, depth : u32) -> Option(String
   match(
     &ty,
     Rc(.Reference(_, true, _)) => {
-      return(Option(String).Some(`\`${type_to_string(&ty)}\` is a \`&mut\` reference, and two copies of one exclusive borrow would alias (decision 43, §5 route 3)`));
+      return(Option(String).Some(`\`${type_to_string(&ty)}\` is a \`&mut\` reference, and two copies of one exclusive borrow would alias`));
     },
     _ => ()
   );
@@ -2596,11 +2585,11 @@ _move_only_reason_inner :: (fn(ty_in : &TypeValue, depth : u32) -> Option(String
   });
   Option(String).None
 });
-/// The walk behind `type_contains_rc_type` (`flip`) and
+/// The walk behind `type_needs_drop` (`flip`) and
 /// `type_contains_rc_cell_or_move_only`. `_TypeWalk` ends it on a cycle (a
 /// recursive type reached through itself) and walks a shared sub-graph once;
 /// no nesting depth answers for it.
-_type_contains_rc_inner :: (fn(ty_in : &TypeValue, w : &mut _TypeWalk, depth : u32, flip : bool) -> bool)({
+_type_needs_drop_inner :: (fn(ty_in : &TypeValue, w : &mut _TypeWalk, depth : u32, flip : bool) -> bool)({
   // Resolve recursive-type SHELLS to their registered finals first — same
   // reasoning as get_size_of_type (fifth shell-consumption site). An empty
   // shell walks to `false`, and a specialization whose T binding is the
@@ -2774,23 +2763,23 @@ type_has_no_open_some :: (fn(t : &TypeValue) -> bool)({
 ///
 /// Recursively checks compound types (Array, Tuple, Union, Struct, Enum)
 /// at any depth; `_TypeWalk` ends the walk on a self-referential type.
-type_contains_rc_type :: (fn(ty : &TypeValue) -> bool)({
+type_needs_drop :: (fn(ty : &TypeValue) -> bool)({
   w := _type_walk_new();
-  _type_contains_rc_inner(ty, &mut w, u32(0), true)
+  _type_needs_drop_inner(ty, &mut w, u32(0), true)
 });
-/// `type_contains_rc_type` before decision 36's flip: an RC cell, `Dyn` or
+/// `type_needs_drop` before decision 36's flip: an RC cell, `Dyn` or
 /// a move-only value, but not a plain-data value merely lacking
 /// `Copy`. What the flip's own predicate and the compile-time value of a temp
 /// are decided on.
 type_contains_rc_cell_or_move_only :: (fn(ty : &TypeValue) -> bool)({
   w := _type_walk_new();
-  _type_contains_rc_inner(ty, &mut w, u32(0), false)
+  _type_needs_drop_inner(ty, &mut w, u32(0), false)
 });
 /// Does a value of `ty` reach a NON-ATOMIC cell — a `ref(struct)`/`ref(enum)`
 /// that is not atomic (`Rc`, today's `Box`, `ArrayList`'s buffer cell, a user
 /// `ref(struct)`), or a `Dyn`'s shared box? The walk goes through value
 /// aggregates inline and stops at atomic cells, which are shared safely
-/// already. Unlike `type_contains_rc_type` it ignores move-only values that
+/// already. Unlike `type_needs_drop` it ignores move-only values that
 /// hold no cell.
 ///
 /// It is what `Send` refuses: a value is `Send` only if it reaches none
@@ -3167,7 +3156,7 @@ _collect_some_types_into :: (
   // Resolve struct/enum SHELLS before walking — the SAME convention
   // `type_key` (types/type-key.yo:86) and `stable_type_identity`
   // (types/type-key.yo:505) already follow, and creators.yo:559-568 mandates
-  // for every FIELD-READING site (`_type_contains_rc_inner` below calls
+  // for every FIELD-READING site (`_type_needs_drop_inner` below calls
   // itself the fifth shell-consumption site; this is the sixth). A recursive
   // generic (`ListNode(T)`) leaks a 0-FIELD struct shell into its enclosing
   // type, so an unresolved walk sees no fields and reports "no SomeTs" for a
@@ -3291,7 +3280,7 @@ get_all_some_types :: (fn(ty : &TypeValue) -> ArrayList(TypeValue))({
 /// concrete `Copy` type. Such a value is COPIED into a by-value parameter and
 /// is never consumed (V3b's flip, plans/VALUES_BY_DEFAULT.md decision 30).
 type_is_bitwise_copy :: (fn(ty : TypeValue) -> bool)(
-  !is_some_type(&ty) && !type_contains_rc_type(&ty) && !type_requires_explicit_copy(&ty)
+  !is_some_type(&ty) && !type_needs_drop(&ty) && !type_requires_explicit_copy(&ty)
 );
 /// Does `ty` mention a `SomeT` anywhere — through fields, elements, pointees
 /// AND a generic instantiation's TYPE ARGUMENTS? `get_all_some_types` walks
@@ -4745,7 +4734,7 @@ type_may_provide_slice_source :: (fn(ty : &TypeValue) -> bool)({
 export(enum_phantom_type_arg_somes, enum_phantom_type_args_masked);
 export(CaptureBorrow, register_capture_borrows, capture_struct_borrows, capture_borrows_exist, capture_borrow_place_string, collect_type_borrows, type_is_second_class, type_first_mut_borrow, type_pointee_second_class);
 export(future_origin_names, note_future_origins_exist, note_unreturnable_future, future_unreturnable_borrow);
-export(type_carries_origin, nominal_has_hidden_origin, fn_param_origin_links, fn_param_origins_narrower, type_reaches_user_drop, type_nominal_drop_uses_roots, DropUsesRootsFn, set_drop_uses_roots_fn, type_is_escapable, type_is_sized, legacy_value_str, is_legacy_value_str, is_static_view_slot, unsized_by_value_error, escapable_bound_error, note_origin_types_exist, origin_value_phase_message, reject_origin_carrying_signature, no_origin_position_error, origin_beyond_n2b, origin_beyond_n2b_error, static_origin_marks_differ, static_origin_marks_text, type_spells_checked_static, join_static_bit);
+export(type_carries_origin, nominal_has_hidden_origin, fn_param_origin_links, fn_param_origins_narrower, type_reaches_user_drop, type_nominal_drop_uses_roots, DropUsesRootsFn, set_drop_uses_roots_fn, type_is_escapable, type_is_sized, is_static_view_slot, unsized_by_value_error, escapable_bound_error, note_origin_types_exist, origin_value_phase_message, reject_origin_carrying_signature, no_origin_position_error, origin_beyond_n2b, origin_beyond_n2b_error, static_origin_marks_differ, static_origin_marks_text, type_spells_checked_static, join_static_bit);
 export(set_target_pointer_size);
 export(is_drop_trait_name, is_drop_method_name, is_destructor_trait_member, is_clone_trait_type, dyn_type_lists_clone, type_holds_dyn_by_value);
 export(get_target_pointer_size_bits);
@@ -4762,7 +4751,7 @@ export(can_comptime_float_cast_to);
 export(prohibit_void_type);
 export(type_requires_comptime_modifier, type_prohibits_comptime_modifier);
 export(type_implements_runtime_builtin, type_implements_runtime, type_is_comptime_only);
-export(type_contains_rc_type, type_reaches_non_atomic_cell, type_is_move_only, type_requires_explicit_copy, type_holds_counted_handle, type_contains_rc_cell_or_move_only, set_type_lacks_copy_fn, set_type_lacks_clone_fn, type_lacks_clone, bump_trait_impl_epoch, trait_impl_epoch, move_only_reason, move_only_declarations_exist, note_move_only_possible, is_value_nominal_type, MoveOnlyNominalFn, set_move_only_nominal_fn, GenericOwnerDropFn, set_generic_owner_drop_fn);
+export(type_needs_drop, type_reaches_non_atomic_cell, type_is_move_only, type_requires_explicit_copy, type_holds_counted_handle, type_contains_rc_cell_or_move_only, set_type_lacks_copy_fn, set_type_lacks_clone_fn, type_lacks_clone, bump_trait_impl_epoch, trait_impl_epoch, move_only_reason, move_only_declarations_exist, note_move_only_possible, is_value_nominal_type, MoveOnlyNominalFn, set_move_only_nominal_fn, GenericOwnerDropFn, set_generic_owner_drop_fn);
 export(type_is_control_bound);
 export(buffer_element_type, buffer_element_types, value_type_owns_buffer, value_type_owns_buffer_outright);
 export(type_requires_inference);

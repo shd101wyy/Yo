@@ -171,8 +171,8 @@ my_i32_tuple := (12,); // my_i32_tuple: (i32;). Free type
   )
 ) = (1, 2, 3);
 
-mixed_tuple := (1, true, "Hello"); // mixed_tuple: (i32; bool; str)
-(a, b, c) := mixed_tuple; // a: i32, b: bool, c: str
+mixed_tuple := (1, true, "Hello"); // mixed_tuple: (i32; bool; &(str, static))
+(a, b, c) := mixed_tuple; // a: i32, b: bool, c: &(str, static)
 a := mixed_tuple.0;
 b := mixed_tuple.1;
 c := mixed_tuple.2;
@@ -203,9 +203,9 @@ the underlying buffer is freed are excluded by construction:
 - **Range operations COPY.** On `ArrayList(T)` and `String`, `xs(a..b)`
   and `xs(a..=b)` lower to `slice_copy` / `slice_copy_inclusive` and
   produce an independent owned value, not a window into the source.
-- **`str` is the only built-in view**, and it refers exclusively to
-  static string data — `s(a..b)` on a `str` is a zero-copy window of
-  static bytes, which can never dangle.
+- **A `&str` is a borrow, checked as one.** `&s(a..b)` on a `str` is a
+  `&str` over the same bytes with the origin of `s`, so it cannot outlive
+  what `s` borrows; a range of a string literal is `&(str, static)`.
 - **Element access hands out values, never interior pointers** —
   `xs.get(i)` returns the element (a copy for `Copy` types, written back with
   `xs(i) = v`; `xs.get_cloned(i)` for the rest, a second handle for an `Rc` element, which

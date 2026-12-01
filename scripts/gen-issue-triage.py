@@ -68,7 +68,7 @@ CONFIRMED = {
 SOURCE_VERIFIED_OPEN = {
     "stringerror-indexoutofbounds-is-declared-but-no-string-api-can-return-it.md": "the variant is declared at std/string/string.yo:68 with no producer in the module",
     "stddoc-str-string-builder-clear-drops-capacity.md": "`clear` still does `self._buf = ArrayList(u8).new()`, discarding the buffer; ArrayList.clear retains capacity and is the one-line fix",
-    "float-to-string-is-platform-dependent-for-non-finite-values.md": "std/fmt/to-string.yo still routes non-finite through %g and says so in its own module doc",
+    "float-to-string-is-platform-dependent-for-non-finite-values.md": "std/fmt/display.yo still routes non-finite through %g and says so in its own module doc",
     "make-sockaddr-ignores-inet-pton-failure-and-returns-the-wildcard-address.md": "std/sys/tcp.yo:188 still documents the failure as unreported",
     "bench-with-zero-iterations-returns-min-ns-greater-than-max-ns.md": "min_ns still seeded to i64::MAX with no zero-iteration guard; bench_auto can never pass 0, so a guard is safe",
     "derive-body-field-name-collides-with-a-builtin-type.md": "still fails: derive body renders a field named `unit` as the builtin type",

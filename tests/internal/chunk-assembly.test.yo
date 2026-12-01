@@ -24,13 +24,11 @@
 //!     call it;
 //!   - header-routed ranges (borrow primitives, the RC primitives, the
 //!     constructor/traverse block) travel verbatim into the header;
-//!   - a per-type RC helper name (`___drop`/`___dispose`) is
+//!   - a per-type RC helper name (`__yo_dispose_<T>`, `__yo_drop_<T>`) is
 //!     header-routed. NOTE this rule is currently INERT for real emissions:
-//!     emitted C names put a single underscore before the verb
-//!     (`__yo_dispose___yo_dyn_box___yo_tN`), and a whole self-build contains
-//!     only 8 such functions because RC drops lower to direct
-//!     `__yo_decr_rc(...)` calls (336k of them). Kept as a unit test of the
-//!     mechanism; see plans/reference/CHUNKED_C_EMISSION.md audit finding F3.
+//!     those helpers are emitted outside `generate_function`, so no recorded
+//!     function range carries one. Kept as a unit test of the mechanism; see
+//!     plans/reference/CHUNKED_C_EMISSION.md audit finding F3.
 //!   - `chunk_globals` land in chunk 0 only;
 //!   - per-function ranges are distributed by name hash, each appearing in
 //!     EXACTLY ONE chunk;
@@ -51,7 +49,7 @@ _RUNTIME :: "static void proto_only_fn(int a) {\n  runtime_marker(a);\n}\n";
 _BORROW :: "static inline void borrow_x(void* p) {\n  borrow_marker(p);\n}\n";
 _FN_ALPHA :: "static inline int fn_alpha(void) {\n  return 1;\n}\n";
 _FN_BETA :: "static inline int fn_beta(void) {\n  return 2;\n}\n";
-_RC_DROP :: "static inline void T1___drop(void* p) {\n  rc_marker(p);\n}\n";
+_RC_DROP :: "static inline void __yo_dispose_T1(void* p) {\n  rc_marker(p);\n}\n";
 _TAIL :: "int main(void) {\n  return 0;\n}\n";
 _GLOBALS :: "int g_shared;\n";
 /// True iff exactly `want` of `chunks` contain `needle`.
@@ -93,7 +91,7 @@ test("chunked emission: the linkage split assembles a header + N linkable units"
   mut(fn_ranges) := ArrayList(ChunkRange).new();
   fn_ranges.push(ChunkRange(c_name : String.from("fn_alpha"), start_b : alpha_start, end_b : alpha_end, module : String.new()));
   fn_ranges.push(ChunkRange(c_name : String.from("fn_beta"), start_b : beta_start, end_b : beta_end, module : String.new()));
-  fn_ranges.push(ChunkRange(c_name : String.from("T1___drop"), start_b : rc_start, end_b : rc_end, module : String.new()));
+  fn_ranges.push(ChunkRange(c_name : String.from("__yo_dispose_T1"), start_b : rc_start, end_b : rc_end, module : String.new()));
   asm4 := assemble_chunks(
     String.from(_HEADERS),
     String.from(_DECLS),
@@ -129,7 +127,7 @@ test("chunked emission: the linkage split assembles a header + N linkable units"
   assert(hdr.contains(String.from("static inline void borrow_x")), "borrow-primitive range should be header-routed and stay static");
   assert(_count_chunks_with(&chunks, String.from("borrow_marker")) == usize(0), "header-routed range must not also appear in a chunk");
   // 6. RC helpers are header-routed (the RC hot path, per-TU copies).
-  assert(hdr.contains(String.from("T1___drop")), "RC helper should be header-routed");
+  assert(hdr.contains(String.from("__yo_dispose_T1")), "RC helper should be header-routed");
   assert(_count_chunks_with(&chunks, String.from("rc_marker")) == usize(0), "RC helper must not also appear in a chunk");
   // 7. chunk_globals (split cross-chunk statics) land in chunk 0 ONLY.
   assert(chunk0.contains(String.from("int g_shared;")), "chunk_globals should be defined in chunk 0");

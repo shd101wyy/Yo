@@ -91,7 +91,7 @@ pragma(Pragma.AllowUnsafe);
 { is_flowable_expr, flow_options_default, FlowOptions }
 :: import("../../types/flowability.yo");
 { throw_unwind_type_mismatch, UNWIND_WITHOUT_ENCLOSING_FN } :: import("./unwind.yo");
-{ type_representation_contains_raw_ptr, type_contains_rc_type, type_requires_explicit_copy, type_is_second_class, is_future_value_type, type_carries_origin } :: import("../../types/utils.yo");
+{ type_representation_contains_raw_ptr, type_needs_drop, type_requires_explicit_copy, type_is_second_class, is_future_value_type, type_carries_origin } :: import("../../types/utils.yo");
 { is_temp_variable_name, is_any_temp_variable_name, debug_knob } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
 { synthesized_drop_expr } :: import("../../parser.yo");
@@ -620,7 +620,7 @@ _variable_can_need_drop_ignoring_consumed :: (fn(v : &Variable) -> bool)({
   if(!v.*.*.is_owning_the_rc_value(), {
     return(false);
   });
-  if(!type_contains_rc_type(&variable_value_type(v)), {
+  if(!type_needs_drop(&variable_value_type(v)), {
     return(false);
   });
   if(v.*.*.is_module_level(), {
@@ -1359,7 +1359,7 @@ _scope_end_drop_eligible :: (
   ) -> bool
 )({
   e0 := (!params_only || v.*.*.is_parameter());
-  e1 := (e0 && v.*.*.is_owning_the_rc_value() && type_contains_rc_type(&variable_value_type(v)));
+  e1 := (e0 && v.*.*.is_owning_the_rc_value() && type_needs_drop(&variable_value_type(v)));
   e2 := (e1 && !v.*.*.is_module_level());
   e3 := (e2 && !v.*.*.is_ref());
   // Skip only UNRESOLVED SomeTypes with no required traits (no concrete
@@ -1378,7 +1378,7 @@ _scope_end_drop_eligible :: (
   e6 := (e5 && !_name_matches_opt(v.*.*.name.clone(), result_var_name));
   e7 := (e6 && !_name_matches_opt(v.*.*.name.clone(), tail_atom_name));
   if(g_debug_scope_drops, {
-    eprintln(`[sd] mod=${v.*.*.token.*.module_path.*} var=${v.*.*.name} owning=${v.*.*.is_owning_the_rc_value().to_string()} ty_rc=${type_contains_rc_type(&variable_value_type(v)).to_string()} mod=${v.*.*.is_module_level().to_string()} ref=${v.*.*.is_ref().to_string()} same=${v.*.*.is_owning_the_same_rc_value_as().is_some().to_string()} consumed=${v.*.*.consumed_at_token().is_some().to_string()} e7=${e7.to_string()}`);
+    eprintln(`[sd] mod=${v.*.*.token.*.module_path.*} var=${v.*.*.name} owning=${v.*.*.is_owning_the_rc_value().to_string()} ty_rc=${type_needs_drop(&variable_value_type(v)).to_string()} mod=${v.*.*.is_module_level().to_string()} ref=${v.*.*.is_ref().to_string()} same=${v.*.*.is_owning_the_same_rc_value_as().is_some().to_string()} consumed=${v.*.*.consumed_at_token().is_some().to_string()} e7=${e7.to_string()}`);
   });
   e7
 });

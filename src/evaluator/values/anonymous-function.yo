@@ -152,7 +152,7 @@ pragma(Pragma.AllowUnsafe);
 { evaluate_begin_expression, audit_judge_arm_copies } :: import("../exprs/begin.yo");
 { create_function_body_evaluation_context, hard_swallow_diagnostic, hard_swallow_diagnostic_in_generic_trial, forcing_depths, truncate_forcing_depths, publish_pending_member_phase_a, closure_literal_is_borrowed } :: import("../context.yo");
 { evaluated_body_contains_unwind } :: import("../../expr-traversal.yo");
-{ get_all_some_types, type_is_control_bound, type_contains_rc_type, type_contains_some_type_deep, type_is_bitwise_copy, mark_fnmut_capture_struct } :: import("../../types/utils.yo");
+{ get_all_some_types, type_is_control_bound, type_needs_drop, type_contains_some_type_deep, type_is_bitwise_copy, mark_fnmut_capture_struct } :: import("../../types/utils.yo");
 { attach_temp_variable_to_expr, local_borrow_place_of, access_expr, LocalBorrowAccess, set_closure_writes_captures, BorrowCaptureOuter, note_borrow_capture_outer, apply_capture_store_joins, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, deref_rule_applies, reject_reference_without_deref, is_reference_deref_site, is_valid_variable_name, require_expr_not_consumed, transfer_value_into, reject_second_class_return, capture_place_crosses_cell, reject_bare_callable_result, projection_body_mismatch_message, reject_closure_literal_into_dyn_fn, place_require_mut, audit_copy_trait_enabled, future_view_error, set_expr_as_consumed } :: import("../utils.yo");
 { CaptureBorrow, register_capture_borrows, type_is_second_class, fn_param_is_ptr_borrow, reject_origin_carrying_signature } :: import("../../types/utils.yo");
 { OriginRootPlace, origin_of, variable_holder_roots, reference_binding_referents, binder_read_mark, binder_read_clear, reference_binding_read_type, variable_is_mut_borrow, note_reference_read } :: import("../utils.yo");
@@ -637,7 +637,7 @@ _closure_result_origin_check :: (fn(ft : &TypeValue, labels : &ArrayList(String)
               with_code(
                 format_error_message_with_help(
                   ast_expr_token(body),
-                  `The closure's result points into its parameter \`${rn}\`, but the slot it is typed against declares its result \`${type_to_string(&fn_result_slot(ft))}\`, whose origin does not name that parameter. The slot's type is what its callers free their arguments by, so the result may point only into the places its origin lists (decision 43, plans/backlog/REFERENCES_AND_ORIGINS.md O2, O7).`,
+                  `The closure's result points into its parameter \`${rn}\`, but the slot it is typed against declares its result \`${type_to_string(&fn_result_slot(ft))}\`, whose origin does not name that parameter. The slot's type is what its callers free their arguments by, so the result may point only into the places its origin lists.`,
                   Option(String).Some(String.from("return a value built over a parameter the slot's result origin names, or an owned value"))
                 ),
                 E_ORIGIN_MISMATCH
@@ -1107,7 +1107,7 @@ _evaluate_capture_list :: (
         }
       );
       if(root_var.*.is_module_level(), {
-        _cap_list_error(ctx, exn, &root_tok, `A borrow capture cannot name the module-level binding \`${root_tok.*.value.*}\`: a module-level place has no owner the closure's borrow could be checked against (decision 18, rule 3). Read it inside the body, or capture a copy: \`${label} : ${ast_expr_to_string(&place_e)}\`.`);
+        _cap_list_error(ctx, exn, &root_tok, `A borrow capture cannot name the module-level binding \`${root_tok.*.value.*}\`: a module-level place has no owner the closure's borrow could be checked against. Read it inside the body, or capture a copy: \`${label} : ${ast_expr_to_string(&place_e)}\`.`);
       });
       if(root_var.*.is_compile_time_only(), {
         _cap_list_error(ctx, exn, &root_tok, `A borrow capture cannot name \`${root_tok.*.value.*}\`: it is a compile-time value with no runtime storage.`);
@@ -1160,14 +1160,14 @@ _evaluate_capture_list :: (
           ctx,
           exn,
           ast_expr_token(&place_e),
-          `A borrow capture cannot reach through an \`Rc\`/\`Arc\` (or any \`ref\` object or pointer dereference): \`${ast_expr_to_string(&place_e)}\` lives in a shared cell, and a closure, which may be copied, cannot hold the cell's run-time borrow mark (decision 38 D). Capture the handle and re-derive the place on each call: \`{ &${root_tok.*.value.*} }(...) => ${ast_expr_to_string(&place_e)}...\`.`
+          `A borrow capture cannot reach through an \`Rc\`/\`Arc\` (or any \`ref\` object or pointer dereference): \`${ast_expr_to_string(&place_e)}\` lives in a shared cell, and a closure, which may be copied, cannot hold the cell's run-time borrow mark. Capture the handle and re-derive the place on each call: \`{ &${root_tok.*.value.*} }(...) => ${ast_expr_to_string(&place_e)}...\`.`
         );
       });
       // §3.13 A2: a future keeps its own copy of a `&T` parameter it borrows
       // (C receives the parameter by value, in the frame the future may
       // outlive), so it borrows the parameter whole, not a place inside it.
       if(ctx.is_inside_io_async_call && root_var.*.is_imm_borrow() && (fields.len() > usize(0)), {
-        _cap_list_error(ctx, exn, ast_expr_token(&place_e), `An \`io.async\` body borrows a \`&\` parameter whole: \`${ast_expr_to_string(&place_e)}\` is a place inside the parameter \`${root_tok.*.value.*}\`, which the future copies when it is made (plans/VALUES_BY_DEFAULT.md §3.13 A2). Borrow what the parameter refers to whole, \`{ ${root_tok.*.value.*} : &${root_tok.*.value.*}.* }\`, and read \`${ast_expr_to_string(&place_e)}\` in the body.`);
+        _cap_list_error(ctx, exn, ast_expr_token(&place_e), `An \`io.async\` body borrows a \`&\` parameter whole: \`${ast_expr_to_string(&place_e)}\` is a place inside the parameter \`${root_tok.*.value.*}\`, which the future copies when it is made. Borrow what the parameter refers to whole, \`{ ${root_tok.*.value.*} : &${root_tok.*.value.*}.* }\`, and read \`${ast_expr_to_string(&place_e)}\` in the body.`);
       });
       if(is_mut, {
         // Decision 38 D: a `mut` capture's place must be writable.
@@ -3681,7 +3681,7 @@ Result type: ${type_to_string(&decl_result_ty)}`
   // passed as an argument leaked every capture
   // (issues/fixed/a-closure-typed-slot-never-releases-its-captures.md). The
   // io.async state machine owns its captures through its own lowering.
-  if(is_creating_closure && (!ctx.is_inside_io_async_call && !closure_borrows_captures) && match(closure_capture_type, .Some(cct) => type_contains_rc_type(&cct), .None => false), {
+  if(is_creating_closure && (!ctx.is_inside_io_async_call && !closure_borrows_captures) && match(closure_capture_type, .Some(cct) => type_needs_drop(&cct), .None => false), {
     attach_temp_variable_to_expr(expr, true, ctx);
   });
   Rc.clone(expr.*)

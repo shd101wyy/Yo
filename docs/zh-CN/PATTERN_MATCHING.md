@@ -65,7 +65,7 @@ area :: (fn(shape : Shape) -> i32)(
 | 包装 | `Rc(p)`、`Arc(p)`、`Box(p)` | 穿透 `Rc(T)`/`Arc(T)`/`Box(T)` 位置上的单元；`p` 匹配其中的 `T`；`Rc(p)`/`Arc(p)` 内的绑定是借用 |
 
 ```yo
-classify :: (fn(r : Result(Option(i32), str)) -> i32)(
+classify :: (fn(r : Result(Option(i32), &(str, static))) -> i32)(
   match(
     r,
     .Ok(.Some(0)) => i32(0),
@@ -77,7 +77,7 @@ classify :: (fn(r : Result(Option(i32), str)) -> i32)(
   )
 );
 
-bucket :: (fn(n : i32) -> str)(
+bucket :: (fn(n : i32) -> &(str, static))(
   match(
     n,
     (0 .. 10) => "small",
