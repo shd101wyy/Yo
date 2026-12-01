@@ -334,7 +334,3 @@ These implementations use string-based code generation with `comptime_str` and `
 ## Type Reflection
 
 Derive rules can inspect types at compile time using `Type.get_info(T)` and the `__yo_type_*` builtins. See [TYPE_REFLECTION.md](./TYPE_REFLECTION.md) for the full documentation.
-
-## Design Document
-
-For the full design including implementation details, see `plans/reference/DERIVE_TRAITS.md`.

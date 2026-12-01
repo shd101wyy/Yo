@@ -48,7 +48,7 @@ A candidate survives only if it passes all four:
 | `From`/`Into`/`TryFrom`/`TryInto`, `FromStr` + `parse::<T>()` | `From`, `Into`, `TryFrom`, `TryInto`, `FromString` + `String.parse(T)` | `std/prelude.yo:10106`–`10164`, `std/string/string.yo:3338` |
 | `checked_*`, `wrapping_*`, `saturating_*`, `overflowing_*`, `leading_zeros`, `count_ones`, `abs_diff`, `rem_euclid`, `pow`, `rotate_*`, `next_power_of_two` | present, generic over `Integer` | `std/prelude.yo` (`wrapping_*` are SAFE_MODE 3a's escape hatch) |
 | `#[derive(...)]` | `derive(T, Clone \| Copy \| Debug \| Default \| Eq \| Error \| Hash \| Ord \| ToString)` | `plans/reference/DERIVE_TRAITS.md` |
-| `Display` vs `Debug` | `ToString` vs `Debug` (D15) | `std/fmt/to_string.yo` |
+| `Display` vs `Debug` | `ToString` vs `Debug` (D15) | `std/fmt/display.yo` |
 | `Error::source()`, `Box<dyn Error>`, `Any` + `TypeId` downcast | `Error.source`, `AnyError`, `Dyn` + `TypeId` | `std/error.yo`, `plans/reference/ERROR_TRAIT_AND_TYPEID.md` |
 | `Send`/`Sync`, `Drop` | `Send`/`Sync` (D10), `Dispose` | `plans/reference/PARALLELISM_RULES.md` |
 | `Iterator` adapters | `map filter take skip enumerate zip rev take_while skip_while peekable fold any all position sum collect last nth count chain filter_map find inspect min max for_each` | `std/prelude.yo` (index-based after V2b, decision 39) |
@@ -76,7 +76,7 @@ layer).
 
 ### L1. Second-class slice parameters — Rust's `&[T]` / `&str` in argument position
 
-> **Adopted 2026-11-06 by `plans/VALUES_BY_DEFAULT.md` decision 49**, as Rust's model: `[T]` and `str` are unsized, and `&[T]`/`&str` are first-class, origin-carrying references (the `str` question below is answered yes).
+> **Adopted 2026-11-06 by `plans/reference/VALUES_AND_OWNERSHIP.md` decision 49**, as Rust's model: `[T]` and `str` are unsized, and `&[T]`/`&str` are first-class, origin-carrying references (the `str` question below is answered yes).
 
 ```rust
 // Rust

@@ -1,5 +1,5 @@
 #!/bin/bash
-# eval_work_ratchet.sh — the evaluator WORK ratchet (plans/VALUES_BY_DEFAULT.md §6,
+# eval_work_ratchet.sh — the evaluator WORK ratchet (plans/archive/VALUES_BY_DEFAULT.md §6,
 # "Evaluator performance", step 3). Counts the heap allocation calls made by
 # `check src/main.yo` and compares the count with the recorded baseline in
 # memory-ratchet.tsv. The sibling memory_ratchet.sh gates max RSS; this gates

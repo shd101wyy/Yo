@@ -3,7 +3,7 @@ pragma(Pragma.AllowUnsafe);
 { printf } :: import("std/libc/stdio");
 { String } :: import("std/string");
 { println, print, eprintln } :: import("std/fmt");
-{ yield } :: import("std/async");
+{ yield_now } :: import("std/async/waker");
 { ArrayList } :: import("std/collections/array-list");
 { RefCell } :: import("std/sync/refcell");
 { Exception, IoExn } :: import("std/error");
@@ -24,7 +24,7 @@ future_lt :: (fn(v : i32, limit : i32, io : Io) -> Impl(Future(bool, Io)))({
   a := Rc(i32).new(v);
   b := Rc(i32).new(limit);
   io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     return(a.* < b.*);
   })
 });
@@ -35,21 +35,21 @@ future_lt :: (fn(v : i32, limit : i32, io : Io) -> Impl(Future(bool, Io)))({
 future_bool :: (fn(value : bool, io : Io) -> Impl(Future(bool, Io)))({
   local := Rc(bool).new(value);
   io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     return(local.*);
   })
 });
 future_with_returned_state :: (fn(value : i32, io : Io) -> Impl(Future(i32, Io)))({
   local := Rc(i32).new(value);
   io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     return(local.* + i32(1));
   })
 });
 /// A future for the call-site marker test below.
 marker_answer :: (fn(io : Io) -> Impl(Future(i32, Io)))(
   io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     return(i32(41));
   })
 );
@@ -77,8 +77,8 @@ test("io.await and io.spawn consume a named future", {
 // (issues/fixed/async-continuation-pool-outlives-its-thread.md). The oracle
 // here is LeakSanitizer itself (Linux, leak verdicts on).
 test("a synchronous await leaves no pooled continuation node behind", {
-  io.await(yield(io), io);
-  io.await(yield(io), io);
+  io.await(yield_now(io), io);
+  io.await(yield_now(io), io);
 });
 // ---------------------------------------------------------------------------
 // 1. Basic lazy async – verify task doesn't run until awaited
@@ -91,7 +91,7 @@ test("Test lazy async", {
     b.*.with_mut(cur => {
       cur.* = (cur.* + 1);
     });
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     unsafe(printf("Task completed %d\n", b.*.with(cur => cur.*)));
     assert(c.* == 10, "captured Rc should still be 10");
   });
@@ -113,7 +113,7 @@ test("Test async function", {
     bb.*.with_mut(cur => {
       cur.* = (cur.* + 1);
     });
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     unsafe(printf("Task completed %d\n", bb.*.with(cur => cur.*)));
     assert(c.* == 10, "c should be 10");
     return(bb.*.with(cur => cur.*));
@@ -139,17 +139,17 @@ test("Test multiple sequential awaits", {
       cur.* = (cur.* + 1);
     });
     assert(counter.*.with(cur => cur.*) == 1, "after first increment");
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     counter.*.with_mut(cur => {
       cur.* = (cur.* + 1);
     });
     assert(counter.*.with(cur => cur.*) == 2, "after second increment");
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     counter.*.with_mut(cur => {
       cur.* = (cur.* + 1);
     });
     assert(counter.*.with(cur => cur.*) == 3, "after third increment");
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     counter.*.with_mut(cur => {
       cur.* = (cur.* + 1);
     });
@@ -169,7 +169,7 @@ test("Test cond with await in one branch - non-await path", {
     value := i32(42);
     cond(
       flag.* => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         result.*.with_mut(cur => {
           cur.* = i32(1);
         });
@@ -199,7 +199,7 @@ test("Test cond with await in one branch - await path", {
     value := i32(99);
     cond(
       flag.* => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         result.*.with_mut(cur => {
           cur.* = value;
         });
@@ -226,13 +226,13 @@ test("Test cond with await in both branches", {
   task := io.async({ flag : Rc.clone(flag), result : Rc.clone(result) }(io : Io) => {
     cond(
       flag.* => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         result.*.with_mut(cur => {
           cur.* = i32(10);
         });
       },
       true => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         result.*.with_mut(cur => {
           cur.* = i32(20);
         });
@@ -253,13 +253,13 @@ test("Test cond with await in both branches - false path", {
   task := io.async({ flag : Rc.clone(flag), result : Rc.clone(result) }(io : Io) => {
     cond(
       flag.* => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         result.*.with_mut(cur => {
           cur.* = i32(10);
         });
       },
       true => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         result.*.with_mut(cur => {
           cur.* = i32(20);
         });
@@ -337,7 +337,7 @@ test("Test early return from cond branch in async", {
     s := Rc(i32).new(100);
     cond(
       flag.* => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         result.*.with_mut(cur => {
           cur.* = s.*;
         });
@@ -369,7 +369,7 @@ test("Test early return from non-await cond branch in async", {
         return;
       },
       true => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
       }
     );
     result.*.with_mut(cur => {
@@ -391,17 +391,17 @@ test("Test captured Rc across multiple awaits", {
     assert(a.*.with(cur => cur.*) == 1, "a should be 1");
     assert(b.*.with(cur => cur.*) == 2, "b should be 2");
     assert(c.*.with(cur => cur.*) == 3, "c should be 3");
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     a.*.with_mut(cur => {
       cur.* = (cur.* + 10);
     });
     assert(a.*.with(cur => cur.*) == 11, "a should be 11 after increment");
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     b.*.with_mut(cur => {
       cur.* = (cur.* + 20);
     });
     assert(b.*.with(cur => cur.*) == 22, "b should be 22 after increment");
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     c.*.with_mut(cur => {
       cur.* = (cur.* + 30);
     });
@@ -417,7 +417,7 @@ test("Test captured Rc across multiple awaits", {
 // ---------------------------------------------------------------------------
 test("Test async function return through cond", {
   task_true := io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     v := cond(
       true => i32(42),
       true => i32(0)
@@ -425,7 +425,7 @@ test("Test async function return through cond", {
     return(v);
   });
   task_false := io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     v := cond(
       false => i32(42),
       true => i32(0)
@@ -448,7 +448,7 @@ test("Test while loop with await", {
       counter.*.with_mut(cur => {
         cur.* = (cur.* + 1);
       });
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       iterations.*.with_mut(cur => {
         cur.* = (cur.* + 1);
       });
@@ -469,7 +469,7 @@ test("Test while loop with break after await", {
       counter.*.with_mut(cur => {
         cur.* = (cur.* + 1);
       });
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       cond(
         (counter.*.with(cur => cur.*) >= i32(3)) => {
           break;
@@ -492,7 +492,7 @@ test("Test nested cond with await", {
   task := io.async({ inner_flag : Rc.clone(inner_flag), outer_flag : Rc.clone(outer_flag), result : Rc.clone(result) }(io : Io) => {
     cond(
       outer_flag.* => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         cond(
           inner_flag.* => {
             result.*.with_mut(cur => {
@@ -528,7 +528,7 @@ test("Test lazy sequential async tasks", {
     order.*.with_mut(cur => {
       cur.* = i32(1);
     });
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     order.*.with_mut(cur => {
       cur.* = i32(2);
     });
@@ -537,7 +537,7 @@ test("Test lazy sequential async tasks", {
     order.*.with_mut(cur => {
       cur.* = i32(3);
     });
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     order.*.with_mut(cur => {
       cur.* = i32(4);
     });
@@ -556,7 +556,7 @@ test("Test async block drops local allocations", {
   task := io.async((io : Io) => {
     a := Rc(i32).new(100);
     b := Rc(i32).new(200);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     c := Rc(i32).new(300);
     assert(a.* == i32(100), "a should survive await");
     assert(b.* == i32(200), "b should survive await");
@@ -571,7 +571,7 @@ test("Test async function with multiple awaits and early return", {
   task := io.async((io : Io) => {
     i := Rc.new(RefCell(i32).new(0));
     while(i.*.with(cur => cur.*) < i32(10), {
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       cond(
         (i.*.with(cur => cur.*) == i32(5)) => {
           return(i.*.with(cur => cur.*));
@@ -599,7 +599,7 @@ test("Test code after cond with await", {
     mut(x) := i32(10);
     cond(
       flag.* => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         x = i32(20);
       },
       true => ()
@@ -623,7 +623,7 @@ test("Test code after cond with await - non-await path", {
     mut(x) := i32(10);
     cond(
       flag.* => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         x = i32(20);
       },
       true => {
@@ -653,7 +653,7 @@ test("Test sequential conds with await", {
     mut(x) := i32(0);
     cond(
       a_flag.* => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         x = (x + i32(10));
       },
       true => {
@@ -662,7 +662,7 @@ test("Test sequential conds with await", {
     );
     cond(
       b_flag.* => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         x = (x + i32(100));
       },
       true => {
@@ -698,43 +698,43 @@ test("Test async block with no awaits", {
 test("Test many sequential awaits", {
   counter := Rc.new(RefCell(i32).new(0));
   task := io.async({ counter : Rc.clone(counter) }(io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     counter.*.with_mut(cur => {
       cur.* = (cur.* + 1);
     });
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     counter.*.with_mut(cur => {
       cur.* = (cur.* + 1);
     });
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     counter.*.with_mut(cur => {
       cur.* = (cur.* + 1);
     });
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     counter.*.with_mut(cur => {
       cur.* = (cur.* + 1);
     });
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     counter.*.with_mut(cur => {
       cur.* = (cur.* + 1);
     });
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     counter.*.with_mut(cur => {
       cur.* = (cur.* + 1);
     });
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     counter.*.with_mut(cur => {
       cur.* = (cur.* + 1);
     });
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     counter.*.with_mut(cur => {
       cur.* = (cur.* + 1);
     });
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     counter.*.with_mut(cur => {
       cur.* = (cur.* + 1);
     });
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     counter.*.with_mut(cur => {
       cur.* = (cur.* + 1);
     });
@@ -757,7 +757,7 @@ test("Test continue in async while loop", {
       counter.*.with_mut(cur => {
         cur.* = (cur.* + 1);
       });
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       cond(
         ((i % i32(2)) != i32(0)) => {
           continue;
@@ -781,7 +781,7 @@ test("Test break from cond in async while loop", {
   sum := Rc.new(RefCell(i32).new(0));
   task := io.async({ counter : Rc.clone(counter), sum : Rc.clone(sum) }(io : Io) => {
     while(true, {
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       counter.*.with_mut(cur => {
         cur.* = (cur.* + 1);
       });
@@ -813,7 +813,7 @@ test("Test continue skips body after await", {
       counter.*.with_mut(cur => {
         cur.* = (cur.* + 1);
       });
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       cond(
         ((counter.*.with(cur => cur.*) == i32(3)) || (counter.*.with(cur => cur.*) == i32(7))) => {
           continue;
@@ -839,7 +839,7 @@ test("Test break drops local allocations in async while loop", {
   task := io.async({ counter : Rc.clone(counter) }(io : Io) => {
     while(true, {
       temp := Rc(i32).new(counter.*.with(cur => cur.*));
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       counter.*.with_mut(cur => {
         cur.* = (temp.* + 1);
       });
@@ -867,7 +867,7 @@ test("Test continue drops local allocations in async while loop", {
         cur.* = (cur.* + 1);
       });
       temp := Rc(i32).new(counter.*.with(cur => cur.*));
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       cond(
         ((temp.* % i32(2)) == i32(0)) => {
           continue;
@@ -902,7 +902,7 @@ test("Test break before first await in async while loop", {
       counter.*.with_mut(cur => {
         cur.* = (temp.* + 1);
       });
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       resumed.*.with_mut(cur => {
         cur.* = (cur.* + 1);
       });
@@ -932,7 +932,7 @@ test("Test continue before first await in async while loop", {
         },
         true => ()
       );
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       odd_resumed.*.with_mut(cur => {
         cur.* = (cur.* + 1);
       });
@@ -956,7 +956,7 @@ test("Test zero-iteration async while loop", {
       ran_body.*.with_mut(cur => {
         cur.* = true;
       });
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       touched_after_await.*.with_mut(cur => {
         cur.* = (temp.* == i32(123));
       });
@@ -983,7 +983,7 @@ test("Test mixed continue then break in async while loop", {
       counter.*.with_mut(cur => {
         cur.* = (cur.* + 1);
       });
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       cond(
         (counter.*.with(cur => cur.*) <= i32(2)) => {
           continue;
@@ -1019,7 +1019,7 @@ test("Test nested async while with inner break", {
         inner_counter.*.with_mut(cur => {
           cur.* = (cur.* + 1);
         });
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         cond(
           (inner_counter.*.with(cur => cur.*) >= i32(2)) => {
             break;
@@ -1054,7 +1054,7 @@ test("Test nested async while with inner continue", {
         inner_counter.*.with_mut(cur => {
           cur.* = (cur.* + 1);
         });
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         cond(
           (inner_counter.*.with(cur => cur.*) == i32(2)) => {
             continue;
@@ -1088,7 +1088,7 @@ test("Test match branches with continue and break in async loop", {
       counter.*.with_mut(cur => {
         cur.* = (cur.* + 1);
       });
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       match(
         counter.*.with(cur => cur.*),
         (2 | 4) => {
@@ -1124,7 +1124,7 @@ test("Test loop-local and captured values with continue across await", {
       counter.*.with_mut(cur => {
         cur.* = (cur.* + 1);
       });
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       cond(
         (loop_value.* == i32(2)) => {
           continue;
@@ -1154,7 +1154,7 @@ test("Test early return inside loop after continue", {
       i.*.with_mut(cur => {
         cur.* = (cur.* + 1);
       });
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       cond(
         ((i.*.with(cur => cur.*) % i32(2)) == i32(0)) => {
           continue;
@@ -1198,7 +1198,7 @@ test("Test mixed pre-await break and post-await continue", {
       counter.*.with_mut(cur => {
         cur.* = (temp.* + 1);
       });
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       cond(
         (counter.*.with(cur => cur.*) == i32(2)) => {
           continue;
@@ -1239,7 +1239,7 @@ test("Test non-async inner while with break inside async while", {
           true => ()
         );
       });
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       total.*.with_mut(cur_ => {
         cur_.* = (cur_.* + inner.*.with(cur => cur.*));
       });
@@ -1277,7 +1277,7 @@ test("Test non-async inner while with continue inside async while", {
           cur_.* = (cur_.* + inner.*.with(cur => cur.*));
         });
       });
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       sum.*.with_mut(cur_ => {
         cur_.* = (cur_.* + inner_sum.*.with(cur => cur.*));
       });
@@ -1300,13 +1300,13 @@ test("Test sequential while-with-await loops", {
       a.*.with_mut(cur => {
         cur.* = (cur.* + 1);
       });
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
     });
     while(b.*.with(cur => cur.*) < i32(4), {
       b.*.with_mut(cur => {
         cur.* = (cur.* + 1);
       });
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
     });
   });
   io.await(task, io);
@@ -1324,7 +1324,7 @@ test("Test while with await as last expression in body", {
       counter.*.with_mut(cur => {
         cur.* = (cur.* + 1);
       });
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
     });
   });
   io.await(task, io);
@@ -1344,7 +1344,7 @@ test("Test single-iteration while-with-await", {
         cur.* = (cur.* + 1);
       });
       temp := Rc(i32).new(42);
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       result.*.with_mut(cur => {
         cur.* = temp.*;
       });
@@ -1366,7 +1366,7 @@ test("Test code after while-with-await loop", {
       counter.*.with_mut(cur => {
         cur.* = (cur.* + 1);
       });
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
     });
     result.*.with_mut(cur_ => {
       cur_.* = (counter.*.with(cur => cur.*) * i32(10));
@@ -1387,7 +1387,7 @@ test("Test cond-with-await then while-with-await", {
   task := io.async({ counter : Rc.clone(counter), flag : Rc.clone(flag), result : Rc.clone(result) }(io : Io) => {
     cond(
       flag.* => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         result.*.with_mut(cur => {
           cur.* = i32(10);
         });
@@ -1402,7 +1402,7 @@ test("Test cond-with-await then while-with-await", {
       counter.*.with_mut(cur => {
         cur.* = (cur.* + 1);
       });
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
     });
     result.*.with_mut(cur_ => {
       cur_.* = (cur_.* + counter.*.with(cur => cur.*));
@@ -1424,11 +1424,11 @@ test("Test while-with-await then cond-with-await", {
       counter.*.with_mut(cur => {
         cur.* = (cur.* + 1);
       });
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
     });
     cond(
       (counter.*.with(cur => cur.*) == i32(3)) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         result.*.with_mut(cur => {
           cur.* = i32(100);
         });
@@ -1457,7 +1457,7 @@ test("Test while-with-await break on first iteration", {
         cur.* = (cur.* + 1);
       });
       temp := Rc(i32).new(99);
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       assert(temp.* == i32(99), "temp should survive await");
       break;
     });
@@ -1485,7 +1485,7 @@ test("Test nested async while with code after outer loop", {
         inner_counter.*.with_mut(cur => {
           cur.* = (cur.* + 1);
         });
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         cond(
           (inner_counter.*.with(cur => cur.*) >= i32(3)) => {
             break;
@@ -1530,7 +1530,7 @@ test("Test multiple captured variables in nested while-with-await", {
         inner.*.with_mut(cur => {
           cur.* = (cur.* + 1);
         });
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         cond(
           (inner.*.with(cur => cur.*) >= i32(2)) => {
             break;
@@ -1561,7 +1561,7 @@ test("Test while-with-await early break with local allocations", {
         cur.* = (cur.* + 1);
       });
       temp := Rc(i32).new(counter.*.with(cur => cur.*) * counter.*.with(cur => cur.*));
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       sum.*.with_mut(cur => {
         cur.* = (cur.* + temp.*);
       });
@@ -1588,7 +1588,7 @@ test("Test cond non-await path then code after cond in async", {
   task := io.async({ after_cond : Rc.clone(after_cond), flag : Rc.clone(flag), result : Rc.clone(result) }(io : Io) => {
     cond(
       flag.* => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         result.*.with_mut(cur => {
           cur.* = i32(1);
         });
@@ -1623,7 +1623,7 @@ test("Test await of async subtask inside while loop", {
       });
       val := counter.*.with(cur => cur.*);
       subtask := io.async({ total : Rc.clone(total), val }(io : Io) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         total.*.with_mut(cur => {
           cur.* = (cur.* + val);
         });
@@ -1646,11 +1646,11 @@ test("Test match with await on primitive integer", {
     result_value := match(
       x,
       1 => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         i32(10)
       },
       2 => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         i32(20)
       },
       _ => i32(30)
@@ -1675,7 +1675,7 @@ test("Test match with await on primitive integer default branch", {
       1 => i32(10),
       2 => i32(20),
       _ => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         i32(30)
       }
     );
@@ -1699,7 +1699,7 @@ test("Test basic spawn of two futures", {
     counter.*.with_mut(cur => {
       cur.* = (cur.* + 1);
     });
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     assert(counter.*.with(cur => cur.*) == i32(11), "counter should be 11 after yield in task1");
     counter.*.with_mut(cur => {
       cur.* = (cur.* + 1);
@@ -1711,7 +1711,7 @@ test("Test basic spawn of two futures", {
     counter.*.with_mut(cur => {
       cur.* = (cur.* + 10);
     });
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     assert(counter.*.with(cur => cur.*) == i32(12), "counter should be 12 after yield in task2");
     counter.*.with_mut(cur => {
       cur.* = (cur.* + 10);
@@ -1741,7 +1741,7 @@ test("Test spawn single future", {
     counter.*.with_mut(cur => {
       cur.* = (cur.* + 42);
     });
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     counter.*.with_mut(cur => {
       cur.* = (cur.* + 8);
     });
@@ -1766,13 +1766,13 @@ test("Test spawn with multi-yield futures", {
     counter.*.with_mut(cur => {
       cur.* = (cur.* + 1);
     });
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     // Round 2: after task2's round 1 (+10)
     assert(counter.*.with(cur => cur.*) == i32(11), "counter should be 11 at task1 round 2");
     counter.*.with_mut(cur => {
       cur.* = (cur.* + 1);
     });
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     // Round 3: after task2's round 2 (+10)
     assert(counter.*.with(cur => cur.*) == i32(22), "counter should be 22 at task1 round 3");
     counter.*.with_mut(cur => {
@@ -1786,13 +1786,13 @@ test("Test spawn with multi-yield futures", {
     counter.*.with_mut(cur => {
       cur.* = (cur.* + 10);
     });
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     // Round 2: after task1's round 2 (+1)
     assert(counter.*.with(cur => cur.*) == i32(12), "counter should be 12 at task2 round 2");
     counter.*.with_mut(cur => {
       cur.* = (cur.* + 10);
     });
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     // Round 3: after task1's round 3 (+1)
     assert(counter.*.with(cur => cur.*) == i32(23), "counter should be 23 at task2 round 3");
     counter.*.with_mut(cur => {
@@ -1816,7 +1816,7 @@ test("Test spawn with multi-yield futures", {
 test("Test code after spawn", {
   flag := Rc.new(RefCell(bool).new(false));
   task := io.async({ flag : Rc.clone(flag) }(io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     flag.*.with_mut(cur => {
       cur.* = true;
     });
@@ -1827,7 +1827,7 @@ test("Test code after spawn", {
   assert(flag.*.with(cur => cur.*), "flag should be true after spawn + await");
   // Code after should execute normally
   task2 := io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
   });
   io.await(task2, io);
   assert(flag.*.with(cur => cur.*), "flag should still be true after yield");
@@ -1840,7 +1840,7 @@ test("Test code after spawn", {
 // ---------------------------------------------------------------------------
 test("Test Future no effects backward compat", {
   task := io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     i32(42)
   });
   result := io.await(task, io);
@@ -1869,7 +1869,7 @@ test("Test Future with single effect row spread", {
       }
     );
     result := run(might_fail, RaiseBundle(raise : raise));
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     result
   });
   result := io.await(task, io);
@@ -1891,7 +1891,7 @@ test("Test Future with single individual effect", {
       }
     );
     result := might_fail(raise);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     result
   });
   result := io.await(task, io);
@@ -1920,7 +1920,7 @@ test("Test Future with multiple individual effects", {
       }
     );
     result := might_fail_and_log(raise, log);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     result
   });
   result := io.await(task, io);
@@ -1970,7 +1970,7 @@ test("Test Future with multiple effect row spreads", {
       RaiseBundle(raise : raise),
       LogBundle(log : log)
     );
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     result
   });
   result := io.await(task, io);
@@ -1999,7 +1999,7 @@ test("Test Future with mixed individual effect and spread", {
       my_raise(`mixed-effect`)
     );
     result := might_fail_and_forward(raise, EmptyBundle());
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     result
   });
   result := io.await(task, io);
@@ -2025,14 +2025,14 @@ test("Test explicit Future annotation with bundle effect struct", {
   ctx := Ctx(io : io, raise : raise, log : log);
   (task : Impl(Future(i32, Ctx))) = io.async((ctx : Ctx) => {
     ctx.log(`bundle struct test`);
-    ctx.io.await(yield(ctx.io), ctx.io);
+    ctx.io.await(yield_now(ctx.io), ctx.io);
     i32(100)
   });
   result := io.await(task, ctx);
   assert(result == i32(100), "Future(i32, Ctx) with bundle struct should work");
 });
 // ---------------------------------------------------------------------------
-// 68. A Future is move-only (plans/VALUES_BY_DEFAULT.md decision 13, §3.13
+// 68. A Future is move-only (plans/archive/VALUES_BY_DEFAULT.md decision 13, §3.13
 // A1): `io.await` consumes it and moves the result out, so a second await is
 // E0901 and a move-only result works.
 // ---------------------------------------------------------------------------
@@ -2094,7 +2094,7 @@ test("Test io.await moves a move-only result out, disposed once", {
   before := g_aw_disposed;
   {
     task := io.async((io : Io) => {
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       _AwRes(n : i32(5))
     });
     r := io.await(task, io);
@@ -2147,7 +2147,7 @@ test("Test an io.async capture list disposes each capture once on every path", {
     d := _AwRes(n : i32(1));
     _r := io.await(
       io.async({ d }(io : Io) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         d.n
       }),
       io
@@ -2158,7 +2158,7 @@ test("Test an io.async capture list disposes each capture once on every path", {
     d := _AwRes(n : i32(1));
     _r := io.await(
       io.async({ d }(io : Io) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         _aw_eat(d)
       }),
       io
@@ -2175,7 +2175,7 @@ test("Test an io.async capture list disposes each capture once on every path", {
       }),
       io
     );
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     h.abort();
     _r := h.await(io);
   };
@@ -2189,7 +2189,7 @@ test("Test an io.async capture list disposes each capture once on every path", {
       }),
       io
     );
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     h.abort();
     _r := h.await(io);
   };
@@ -2203,7 +2203,7 @@ test("Test an io.async capture list disposes each capture once on every path", {
     d := _AwRes(n : i32(1));
     _r := io.await(
       io.async({ d }(io : Io) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         if(d.n == i32(1), {
           return(i32(5));
         });
@@ -2234,7 +2234,7 @@ test("Test consume of an io.async capture disposes it once", {
     d := _AwRes(n : i32(1));
     _r := io.await(
       io.async({ d }(io : Io) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         consume(d);
         i32(1)
       }),
@@ -2249,7 +2249,7 @@ test("Test consume of an io.async capture disposes it once", {
 test("Test io.state pending", {
   // A cold (not yet started) Future should be Pending
   task := io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     return(i32(42));
   });
   s := io.state(&task);
@@ -2258,8 +2258,8 @@ test("Test io.state pending", {
 });
 test("Test a spawned task's handle reads Completed after it ends", {
   task := io.async((io : Io) => {
-    io.await(yield(io), io);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
+    io.await(yield_now(io), io);
     return(i32(7));
   });
   h := io.spawn(task, io);
@@ -2267,7 +2267,7 @@ test("Test a spawned task's handle reads Completed after it ends", {
   // loop until the task ends, read the state, then take the result.
   (mut(spins) : usize) = usize(0);
   while(!h.is_finished() && (spins < usize(1000)), {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     spins = (spins + usize(1));
   });
   assert(h.state() == FutureState.Completed, "the handle reads Completed");
@@ -2280,7 +2280,7 @@ test("Test io.state completed after spawn", {
     counter.*.with_mut(cur => {
       cur.* = (cur.* + 1);
     });
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     counter.*.with_mut(cur => {
       cur.* = (cur.* + 1);
     });
@@ -2294,7 +2294,7 @@ test("Test io.state completed after spawn", {
   // loop until both tasks end and read their states before awaiting them.
   (mut(spins) : usize) = usize(0);
   while(!(handle_a.is_finished() && handle_b.is_finished()) && (spins < usize(1000)), {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     spins = (spins + usize(1));
   });
   assert(handle_a.state() == FutureState.Completed, "spawned task_a should be Completed");
@@ -2370,7 +2370,7 @@ test("Test unwind in async closure", {
 // ---------------------------------------------------------------------------
 test("Test JoinHandle await returns Some on success", {
   task := io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     return(i32(42));
   });
   handle := io.spawn(task, io);
@@ -2385,7 +2385,7 @@ test("Test JoinHandle await returns None on unwind", {
   Raise :: (ctl(generic(T : Type), msg : &String) -> T);
   Ctx :: struct(io : Io, raise : Raise);
   task := io.async((ctx : Ctx) => {
-    ctx.io.await(yield(ctx.io), ctx.io);
+    ctx.io.await(yield_now(ctx.io), ctx.io);
     ctx.raise(`aborting task`);
     return(i32(99));
   });
@@ -2406,12 +2406,12 @@ test("Test JoinHandle two tasks one escapes", {
   Raise :: (ctl(generic(T : Type), msg : &String) -> T);
   Ctx :: struct(io : Io, raise : Raise);
   task1 := io.async((ctx : Ctx) => {
-    ctx.io.await(yield(ctx.io), ctx.io);
+    ctx.io.await(yield_now(ctx.io), ctx.io);
     ctx.raise(`task1 escapes`);
     return(i32(0));
   });
   task2 := io.async((ctx : Ctx) => {
-    ctx.io.await(yield(ctx.io), ctx.io);
+    ctx.io.await(yield_now(ctx.io), ctx.io);
     return(i32(42));
   });
   (raise : Raise) =
@@ -2486,7 +2486,7 @@ test("Test effect injection via io.await on SM future", {
   Ctx :: struct(io : Io, log : Log);
   task := io.async((ctx : Ctx) => {
     ctx.log(`before yield`);
-    ctx.io.await(yield(ctx.io), ctx.io);
+    ctx.io.await(yield_now(ctx.io), ctx.io);
     ctx.log(`after yield`);
   });
   (log1 : Log) =
@@ -2512,7 +2512,7 @@ test("Test break in Option match arm in async while loop", {
       counter.*.with_mut(cur => {
         cur.* = (cur.* + 1);
       });
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       opt := cond(
         (counter.*.with(cur => cur.*) > i32(5)) => Option(i32).None,
         true => Option(i32).Some(counter.*.with(cur => cur.*))
@@ -2543,7 +2543,7 @@ test("Test continue in Option match arm in async while loop", {
       counter.*.with_mut(cur => {
         cur.* = (cur.* + 1);
       });
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       // Skip even numbers via Option match
       opt := cond(
         ((counter.*.with(cur => cur.*) % i32(2)) == i32(0)) => Option(i32).None,
@@ -2575,7 +2575,7 @@ test("Test mixed break and continue in Option match in async while loop", {
       counter.*.with_mut(cur => {
         cur.* = (cur.* + 1);
       });
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       // None means break, Some(0) means continue, Some(v) means accumulate
       opt := cond(
         (counter.*.with(cur => cur.*) > i32(7)) => Option(i32).None,
@@ -2612,7 +2612,7 @@ test("Test effect resume inside async closure", {
   Ctx :: struct(io : Io, raise : Raise);
   task := io.async((ctx : Ctx) => {
     a := ctx.raise(`first`);
-    ctx.io.await(yield(ctx.io), ctx.io);
+    ctx.io.await(yield_now(ctx.io), ctx.io);
     b := ctx.raise(`second`);
     r := (a + b);
     r
@@ -2638,12 +2638,12 @@ test("Test effect resume across multiple yields", {
     counter.*.with_mut(cur => {
       cur.* = (cur.* + a);
     });
-    ctx.io.await(yield(ctx.io), ctx.io);
+    ctx.io.await(yield_now(ctx.io), ctx.io);
     b := ctx.raise(`between yields`);
     counter.*.with_mut(cur => {
       cur.* = (cur.* + b);
     });
-    ctx.io.await(yield(ctx.io), ctx.io);
+    ctx.io.await(yield_now(ctx.io), ctx.io);
     c := ctx.raise(`after yield 2`);
     counter.*.with_mut(cur => {
       cur.* = (cur.* + c);
@@ -2697,7 +2697,7 @@ test("Test two effects injected via io.spawn", {
   Ctx :: struct(io : Io, raise : Raise, log : Log);
   task := io.async((ctx : Ctx) => {
     ctx.log(`spawned`);
-    ctx.io.await(yield(ctx.io), ctx.io);
+    ctx.io.await(yield_now(ctx.io), ctx.io);
     result := ctx.raise(`check`);
     ctx.log(`resumed`);
     result
@@ -2736,7 +2736,7 @@ test("Test effect resume in async while loop", {
       counter.*.with_mut(cur => {
         cur.* = (cur.* + i32(1));
       });
-      ctx.io.await(yield(ctx.io), ctx.io);
+      ctx.io.await(yield_now(ctx.io), ctx.io);
     });
     r := sum.*.with(cur => cur.*);
     r
@@ -2764,7 +2764,7 @@ test("Test effect resume in async while loop with break", {
         cur.* = (cur.* + i32(1));
       });
       v := ctx.get_value();
-      ctx.io.await(yield(ctx.io), ctx.io);
+      ctx.io.await(yield_now(ctx.io), ctx.io);
       cond(
         (counter.*.with(cur => cur.*) >= i32(3)) => {
           break;
@@ -2796,7 +2796,7 @@ test("Test unwind via injected effect aborts future", {
   Ctx :: struct(io : Io, raise : Raise);
   test_unwind :: (fn(my_io : Io) -> i32)({
     task := my_io.async((ctx : Ctx) => {
-      ctx.io.await(yield(ctx.io), ctx.io);
+      ctx.io.await(yield_now(ctx.io), ctx.io);
       ctx.raise(`abort now`);
       return(i32(999));
     });
@@ -2821,7 +2821,7 @@ test("Test JoinHandle unwind via spawn-injected effect", {
   Raise :: (ctl(generic(T : Type), msg : &String) -> T);
   Ctx :: struct(io : Io, raise : Raise);
   task := io.async((ctx : Ctx) => {
-    ctx.io.await(yield(ctx.io), ctx.io);
+    ctx.io.await(yield_now(ctx.io), ctx.io);
     ctx.raise(`aborting`);
     return(i32(0));
   });
@@ -2855,9 +2855,9 @@ test("Test given handler inside async closure with yields", {
       )
     );
     a := might_fail(i32(5), raise);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     b := might_fail(i32(-1), raise);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     c := might_fail(i32(3), raise);
     r := (a + b + c);
     r
@@ -2876,7 +2876,7 @@ test("Test given handler inside async closure with yields", {
 test("Regression: async SM result type for binary expression return", {
   task := io.async((io : Io) => {
     a := i32(10);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     b := i32(5);
     (a + b) * i32(3)
   });
@@ -2893,7 +2893,7 @@ test("Regression: 3-arg while loop in async SM with step expression", {
     mut(sum) := i32(0);
     mut(i) := i32(0);
     while(i < i32(5), i = (i + i32(1)), {
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       sum = (sum + i);
     });
     sum
@@ -2917,7 +2917,7 @@ test("Regression: async unwind RC no double-decrement UAF", {
   Ctx :: struct(io : Io, raise : Raise);
   test_and_check :: (fn(my_io : Io) -> i32)({
     task := my_io.async((ctx : Ctx) => {
-      ctx.io.await(yield(ctx.io), ctx.io);
+      ctx.io.await(yield_now(ctx.io), ctx.io);
       ctx.raise(`abort now`);
       return(i32(999));
     });
@@ -2944,11 +2944,11 @@ test("SM opt: segment-local i32 vars are not in struct", {
     a := i32(10);
     b := i32(20);
     sum0 := (a + b);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     c := i32(30);
     d := i32(40);
     sum1 := (a + c + d);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     e := i32(50);
     result := ((sum1 + e) - sum0);
     return(result);
@@ -2962,11 +2962,11 @@ test("SM opt: RC-typed segment-local variables", {
   // even when they are C locals rather than struct fields.
   task := io.async((io : Io) => {
     a := Rc(i32).new(1);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     b := Rc(i32).new(2);
     c := Rc(i32).new(3);
     sum := (b.* + c.*);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     d := Rc(i32).new(4);
     result := ((a.* + sum) + d.*);
     return(result);
@@ -2980,10 +2980,10 @@ test("SM opt: String segment-local variables", {
   // String values used in only one segment should work correctly.
   task := io.async((io : Io) => {
     s1 := `hello`;
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     s2 := `world`;
     combined := `${s1} ${s2}`;
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     return(combined);
   });
   r := io.await(task, io);
@@ -2996,15 +2996,15 @@ test("SM opt: multiple awaits with cross-boundary and local vars", {
     persistent := i32(100);
     local0 := i32(1);
     check0 := (persistent + local0);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     // Segment 1: define another local, use persistent
     local1 := i32(2);
     check1 := (persistent + local1);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     // Segment 2: define another local, use persistent
     local2 := i32(3);
     check2 := (persistent + local2);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     // Segment 3: use all checks — checks cross boundaries since used here
     return(check0 + check1 + check2);
   });
@@ -3027,9 +3027,9 @@ test("SM opt: variable reassignment across await", {
   // Variable mutated (reassigned) across an await boundary.
   task := io.async((io : Io) => {
     mut(x) := i32(1);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     x = (x + i32(10));
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     x = (x + i32(100));
     return(x);
   });
@@ -3041,12 +3041,12 @@ test("SM opt: cond with segment-local vars and no await in branches", {
   // to variables local to each segment.
   task := io.async((io : Io) => {
     flag := true;
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     local_val := cond(
       flag => i32(42),
       true => i32(0)
     );
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     return(local_val);
   });
   r := io.await(task, io);
@@ -3064,10 +3064,10 @@ test("SM opt: cond-with-await, non-branching segment locals", {
     cross := i32(100);
     local_before := i32(7);
     sum0 := (cross + local_before);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     cond(
       true => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
       },
       true => ()
     );
@@ -3085,10 +3085,10 @@ test("SM opt: while-with-await, non-branching segment locals", {
     mut(persistent) := i32(0);
     local_init := i32(5);
     persistent = (persistent + local_init);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     mut(i) := i32(0);
     while(i < i32(3), {
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       persistent = (persistent + i32(1));
       i = (i + i32(1));
     });
@@ -3104,11 +3104,11 @@ test("SM opt: cond-with-await, cross-boundary vars still work", {
   task := io.async((io : Io) => {
     mut(a) := i32(10);
     b := i32(20);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     c := i32(30);
     cond(
       true => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         a = (a + b + c);
       },
       true => ()
@@ -3125,10 +3125,10 @@ test("SM opt: nested cond-with-await, outer segment locals", {
     mut(total) := i32(0);
     local_setup := i32(100);
     total = (total + local_setup);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     cond(
       true => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         total = (total + i32(1));
       },
       true => ()
@@ -3140,16 +3140,16 @@ test("SM opt: nested cond-with-await, outer segment locals", {
   assert(r == i32(101), "nested cond-with-await outer locals should be 101");
 });
 test("SM opt: temp future vars aliased to await_future fields", {
-  // Phase 1b: io.await(yield(io), io) creates a temp var that should be aliased
+  // Phase 1b: io.await(yield_now(io), io) creates a temp var that should be aliased
   // to the corresponding await_future_N field, not stored as a separate
   // struct field. This test verifies correctness with multiple temp futures.
   task := io.async((io : Io) => {
     x := i32(10);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     y := i32(20);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     z := i32(30);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     return(x + y + z);
   });
   r := io.await(task, io);
@@ -3161,11 +3161,11 @@ test("SM opt: overlapping storage for non-RC value types", {
   // b overlaps with both, so it keeps its own field.
   task := io.async((io : Io) => {
     a := i32(10);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     b := (a + i32(5));
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     c := i32(20);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     return(b + c);
   });
   r := io.await(task, io);
@@ -3176,9 +3176,9 @@ test("SM opt: overlapping vars must conflict when ranges overlap", {
   // Ranges overlap at segment 2 — no sharing possible.
   task := io.async((io : Io) => {
     a := i32(10);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     b := i32(20);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     return(a + b);
   });
   r := io.await(task, io);
@@ -3193,8 +3193,8 @@ test("SM opt: multiple non-overlapping pairs share slots", {
     a := i32(1);
     b := i32(2);
     sum1 := (a + b);
-    io.await(yield(io), io);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
+    io.await(yield_now(io), io);
     c := i32(3);
     d := i32(4);
     sum2 := (c + d);
@@ -3209,11 +3209,11 @@ test("SM opt: RC locals of one scope do not share a slot", {
   // last reads of s1 come before s2 exists.
   task := io.async((io : Io) => {
     s1 := `hello`;
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     n1 := s1.len();
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     s2 := `world`;
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     n2 := s2.len();
     return(n1 + n2);
   });
@@ -3229,9 +3229,9 @@ test("Regression: multiple awaits in while loop body", {
     mut(counter) := i32(0);
     while(counter < i32(3), {
       // First await in while body
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       // Second await in while body
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       counter = (counter + i32(1));
     });
     return(counter);
@@ -3268,9 +3268,9 @@ test("Regression: three awaits in while loop body", {
   task := io.async((io : Io) => {
     mut(counter) := i32(0);
     while(counter < i32(2), {
-      io.await(yield(io), io);
-      io.await(yield(io), io);
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
+      io.await(yield_now(io), io);
+      io.await(yield_now(io), io);
       counter = (counter + i32(1));
     });
     return(counter);
@@ -3289,7 +3289,7 @@ test("Regression: cond with await in while loop body", {
     mut(counter) := i32(0);
     mut(done) := false;
     while(!done, {
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       counter = (counter + i32(1));
       cond(
         (counter >= i32(3)) => {
@@ -3299,7 +3299,7 @@ test("Regression: cond with await in while loop body", {
       );
       cond(
         !done => {
-          io.await(yield(io), io);
+          io.await(yield_now(io), io);
         },
         true => ()
       );
@@ -3643,7 +3643,7 @@ test("Test await as a match scrutinee", {
 future_opt_bytes :: (fn(n : usize, io : Io) -> Impl(Future(Option(ArrayList(u8)), Io)))({
   count := Rc(usize).new(n);
   io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     mut(b) := ArrayList(u8).new();
     (mut(i) : usize) = usize(0);
     while(i < count.*, {
@@ -3694,7 +3694,7 @@ impl(
 future_opt_payload :: (fn(n : usize, io : Io) -> Impl(Future(Option(ScrutPayload), Io)))({
   count := Rc(usize).new(n);
   io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     return(Option(ScrutPayload).Some(ScrutPayload(n : count.*)));
   })
 });
@@ -4047,7 +4047,7 @@ test("Test io.async closure capturing a local, re-created each iteration", {
     n := Rc.new(RefCell(i32).new(0));
     while(io.await(
       io.async({ n : Rc.clone(n) }(io2 : Io) => {
-        io2.await(yield(io2), io2);
+        io2.await(yield_now(io2), io2);
         return(n.*.with(cur => cur.*) < i32(3));
       }),
       io
@@ -4072,14 +4072,14 @@ test("Test two io.async closures capturing the same local", {
     n := Rc(i32).new(5);
     a := io.await(
       io.async({ n : Rc.clone(n) }(io2 : Io) => {
-        io2.await(yield(io2), io2);
+        io2.await(yield_now(io2), io2);
         return(n.*);
       }),
       io
     );
     b := io.await(
       io.async((io2 : Io) => {
-        io2.await(yield(io2), io2);
+        io2.await(yield_now(io2), io2);
         return(n.* * i32(2));
       }),
       io
@@ -4105,7 +4105,7 @@ test("Test return of a hoisted local from an async body that awaits later", {
     if(total.* == i32(7), {
       return(total.*);
     });
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     return(i32(0));
   });
   r := io.await(task, io);
@@ -4139,7 +4139,7 @@ test("Test await inside nested match arms under a payload-free scrutinee", {
             Option(i32).Some(i32(10)),
             .None => (),
             .Some(v) => {
-              aio.await(yield(aio), aio);
+              aio.await(yield_now(aio), aio);
               out.*.with_mut(cur => {
                 cur.* = (cur.* + v);
               });
@@ -4151,7 +4151,7 @@ test("Test await inside nested match arms under a payload-free scrutinee", {
             Option(i32).Some(i32(20)),
             .None => (),
             .Some(v) => {
-              aio.await(yield(aio), aio);
+              aio.await(yield_now(aio), aio);
               out.*.with_mut(cur => {
                 cur.* = (cur.* + v);
               });
@@ -4188,7 +4188,7 @@ _cached_identity :: (fn(rio : Io) -> Impl(Future(String, Io)))(
       },
       .None => ()
     );
-    aio.await(yield(aio), aio);
+    aio.await(yield_now(aio), aio);
     id := String.from("fresh");
     g_cached_identity = Option(String).Some(id.clone());
     id
@@ -4269,12 +4269,12 @@ test("Test same-named locals in sibling match arms of an async body", {
         .Exe => {
           label := String.from("exe");
           description = `compile ${label} ${name}`;
-          aio.await(yield(aio), aio);
+          aio.await(yield_now(aio), aio);
         },
         .Lib => {
           label := String.from("lib");
           description = `compile ${label} ${name}`;
-          aio.await(yield(aio), aio);
+          aio.await(yield_now(aio), aio);
         }
       );
       return(description);
@@ -4304,7 +4304,7 @@ test("Test same-named locals in sibling branches used as struct-literal argument
         sub := String.from("one");
         return(Duo(a : base, b : sub));
       });
-      aio.await(yield(aio), aio);
+      aio.await(yield_now(aio), aio);
       sub := String.from("two");
       return(Duo(a : base, b : sub));
     })
@@ -4339,7 +4339,7 @@ test("Test a match arm early-returning a freshly built value before an await", {
         },
         .Some(it) => it
       );
-      aio.await(yield(aio), aio);
+      aio.await(yield_now(aio), aio);
       return(`got ${item}`);
     })
   );
@@ -4376,7 +4376,7 @@ test("Test a reassignment in an awaitless nested arm beside an awaiting arm", {
             .None => (),
             .Some(run_cfg) => {
               description = `run ${run_cfg.name}`;
-              aio.await(yield(aio), aio);
+              aio.await(yield_now(aio), aio);
             }
           );
         },
@@ -4402,7 +4402,7 @@ test("Test a method on a field of a match binding over an inline literal across 
       n := match(
         Option(Task).Some(Task(name : String.from("exe"))),
         .Some(t) => {
-          aio.await(yield(aio), aio);
+          aio.await(yield_now(aio), aio);
           t.name.len()
         },
         .None => usize(0)
@@ -4478,7 +4478,7 @@ find_cargo :: (fn(tag : &String) -> Option(Cargo))(
 );
 describe_cargo :: (fn(c : &Cargo, rio : Io) -> Impl(Future(String, Io)))(
   rio.async({ c : Rc.clone(c) }(aio : Io) => {
-    aio.await(yield(aio), aio);
+    aio.await(yield_now(aio), aio);
     return(`${c.*.label}:${c.*.size}`)
   })
 );
@@ -4532,13 +4532,13 @@ test("Test a nullable-pointer arm binding does not store into a same-named hoist
   drive := (fn(rio : Io) -> Impl(Future(String, Io)))(
     rio.async((aio : Io) => {
       parsed := Rc.new(_CargoVal(label : String.from("outer"), size : i32(1)));
-      aio.await(yield(aio), aio);
+      aio.await(yield_now(aio), aio);
       inner := match(
         find_cargo(String.from("inner")),
         .Some(parsed) => parsed.*.label.clone(),
         .None => String.from("none")
       );
-      aio.await(yield(aio), aio);
+      aio.await(yield_now(aio), aio);
       return(`${parsed.*.label}/${inner}`)
     })
   );
@@ -4568,7 +4568,7 @@ test("Test a nullable-pointer arm binding does not store into a same-named hoist
 // ---------------------------------------------------------------------------
 future_tag :: (fn(io : Io) -> Impl(Future(String, Io)))(
   io.async((aio : Io) => {
-    aio.await(yield(aio), aio);
+    aio.await(yield_now(aio), aio);
     return(String.from("lock"))
   })
 );
@@ -4578,7 +4578,7 @@ test("Test a bare if whose branch awaits then early-returns", {
       if(n == usize(0), {
         existing := aio.await(future_tag(aio), aio);
         if(existing.len() > usize(0), {
-          aio.await(yield(aio), aio);
+          aio.await(yield_now(aio), aio);
         });
         return(String.from("empty-path"));
       });
@@ -4595,7 +4595,7 @@ test("Test a bare if with await-binding and early return between two top-level a
       if(n == usize(0), {
         existing := aio.await(future_tag(aio), aio);
         if(existing.len() > usize(0), {
-          aio.await(yield(aio), aio);
+          aio.await(yield_now(aio), aio);
         });
         return(`empty:${first}`);
       });
@@ -4611,7 +4611,7 @@ test("Test a bare if with await-binding and early return between two top-level a
 // async closure that drives each case).
 __opt7_future :: (fn(rio : Io) -> Impl(Future(Option(i32), Io)))(
   rio.async((aio : Io) => {
-    aio.await(yield(aio), aio);
+    aio.await(yield_now(aio), aio);
     return(Option(i32).Some(i32(7)));
   })
 );
@@ -4629,7 +4629,7 @@ test("match as the async body's tail value with an await inside an arm", {
         got,
         .None => Option(i32).None,
         .Some(v) => {
-          aio.await(yield(aio), aio);
+          aio.await(yield_now(aio), aio);
           Option(i32).Some(v + i32(1))
         }
       )
@@ -4646,7 +4646,7 @@ test("match bound to a local with an await inside an arm", {
         got,
         .None => Option(i32).None,
         .Some(v) => {
-          aio.await(yield(aio), aio);
+          aio.await(yield_now(aio), aio);
           Option(i32).Some(v + i32(1))
         }
       );
@@ -4661,7 +4661,7 @@ test("cond as the async body's tail value with an await inside a branch", {
     rio.async(
       (aio : Io) => cond(
         (n == usize(0)) => {
-          aio.await(yield(aio), aio);
+          aio.await(yield_now(aio), aio);
           i32(41)
         },
         true => i32(3)
@@ -4676,7 +4676,7 @@ test("cond bound to a local with an await inside a branch", {
     rio.async((aio : Io) => {
       bound := cond(
         (n == usize(0)) => {
-          aio.await(yield(aio), aio);
+          aio.await(yield_now(aio), aio);
           i32(41)
         },
         true => i32(3)
@@ -4702,9 +4702,9 @@ test("await nested in an if inside an if inside an async while keeps looping", {
       while(stack.len() > usize(0), {
         n := match(stack.pop(), .Some(x) => x, .None => usize(0));
         if(n > usize(1), {
-          aio.await(yield(aio), aio);
+          aio.await(yield_now(aio), aio);
           if(n > usize(2), {
-            aio.await(yield(aio), aio);
+            aio.await(yield_now(aio), aio);
             stack.push(n - usize(1));
           });
           count = (count + usize(1));
@@ -4725,10 +4725,10 @@ test("await nested in a cond inside a cond inside an async while keeps looping",
         n := match(stack.pop(), .Some(x) => x, .None => usize(0));
         cond(
           (n > usize(1)) => {
-            aio.await(yield(aio), aio);
+            aio.await(yield_now(aio), aio);
             cond(
               (n > usize(2)) => {
-                aio.await(yield(aio), aio);
+                aio.await(yield_now(aio), aio);
                 stack.push(n - usize(1));
               },
               true => ()
@@ -4755,7 +4755,7 @@ _abort_parse_err :: (fn(content : &String) -> Result(String, String))({
 });
 _abort_opt_str :: (fn(io : Io) -> Impl(Future(Option(String), Io)))(
   io.async((aio : Io) => {
-    aio.await(yield(aio), aio);
+    aio.await(yield_now(aio), aio);
     Option(String).Some(`   not-a-version   `)
   })
 );
@@ -4815,14 +4815,14 @@ _index_elems_twice :: (fn(items : &ArrayList(IndexElem), io : Io) -> Impl(Future
     while(i < items_owned.len(), {
       it := Rc.clone(&items_owned(i));
       total = (total + it.*.n);
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       i = (i + usize(1));
     });
     (mut(j) : usize) = usize(0);
     while(j < items_owned.len(), {
       it2 := Rc.clone(&items_owned(j));
       total = (total + it2.*.n);
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       j = (j + usize(1));
     });
     return(total);
@@ -4878,7 +4878,7 @@ test("an async while whose body awaits then runs a nested awaiting while", {
           outer.get(r),
           .None => (),
           .Some(d) => {
-            aio.await(yield(aio), aio);
+            aio.await(yield_now(aio), aio);
             mut(inner) := ArrayList(usize).new();
             inner.push(d);
             inner.push(d);
@@ -4888,7 +4888,7 @@ test("an async while whose body awaits then runs a nested awaiting while", {
                 inner.get(i),
                 .None => (),
                 .Some(f) => {
-                  aio.await(yield(aio), aio);
+                  aio.await(yield_now(aio), aio);
                   count = (count + f);
                 }
               );
@@ -4923,7 +4923,7 @@ test("an awaiting match arm keeps its locals alive across a nested awaiting whil
         seed.get(usize(0)),
         .None => (),
         .Some(d) => {
-          aio.await(yield(aio), aio);
+          aio.await(yield_now(aio), aio);
           mut(inner) := ArrayList(usize).new();
           inner.push(d);
           inner.push(d);
@@ -4933,7 +4933,7 @@ test("an awaiting match arm keeps its locals alive across a nested awaiting whil
               inner.get(i),
               .None => (),
               .Some(f) => {
-                aio.await(yield(aio), aio);
+                aio.await(yield_now(aio), aio);
                 count = (count + f);
               }
             );
@@ -4978,7 +4978,7 @@ test("an outer non-awaiting while keeps a match arm's locals across a nested awa
                 inner.get(i),
                 .None => (),
                 .Some(f) => {
-                  aio.await(yield(aio), aio);
+                  aio.await(yield_now(aio), aio);
                   count = (count + f);
                 }
               );
@@ -5011,7 +5011,7 @@ test("nested awaiting whiles over real I/O futures drop outer arm locals once pe
   // (a Path and a String built once per OUTER iteration) ran on every INNER
   // iteration — a double-free that crashed intermittently (SIGBUS/SIGTRAP,
   // timing-dependent via the inline fast-path). The slot now merges layers.
-  // Real I/O futures (`exists`) are load-bearing: the same shape over `yield`
+  // Real I/O futures (`exists`) are load-bearing: the same shape over `yield_now`
   // never crashed.
   probe := (fn(io2 : Io, exn2 : Exception) -> Impl(Future(usize, IoExn)))(
     io2.async((e : IoExn) => {
@@ -5066,33 +5066,33 @@ test("nested awaiting whiles over real I/O futures drop outer arm locals once pe
 // its own C state-machine type (that heterogeneity IS the point).
 shape_ten :: (fn(io : Io) -> Impl(Future(i32, Io)))(
   io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     return(i32(10))
   })
 );
 shape_twenty :: (fn(io : Io) -> Impl(Future(i32, Io)))(
   io.async((io : Io) => {
-    io.await(yield(io), io);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
+    io.await(yield_now(io), io);
     return(i32(20))
   })
 );
 shape_str :: (fn(io : Io) -> Impl(Future(String, Io)))(
   io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     return(`hello`)
   })
 );
 shape_unit :: (fn(io : Io) -> Impl(Future(unit, Io)))(
   io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     return(())
   })
 );
 shape_val :: (fn(v : i32, io : Io) -> Impl(Future(i32, Io)))({
   b := Rc(i32).new(v);
   io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     return(b.*)
   })
 });
@@ -5227,7 +5227,7 @@ shape_started :: (fn(marker : &Rc(RefCell(i32)), io : Io) -> Impl(Future(unit, I
     marker.*.with_mut(cur => {
       cur.* = (cur.* + 1);
     });
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     return(())
   })
 );
@@ -5476,7 +5476,7 @@ throw_after_awaiting_branch :: (fn(shared : &BranchLocalProbe, ctx : &BranchRais
     cond(
       runtime(shared.*.id == i32(7)) => {
         x := Rc.clone(&shared);
-        c.io.await(yield(c.io), c.io);
+        c.io.await(yield_now(c.io), c.io);
         seen = x.*.id;
       },
       true => ()
@@ -5656,7 +5656,7 @@ _bump_flat :: (fn(io : Io) -> Impl(Future(usize, Io)))(
 _bump_suspending :: (fn(io : Io) -> Impl(Future(usize, Io)))(
   io.async((io2 : Io) => {
     _g_async_counter = (_g_async_counter + usize(1));
-    io2.await(yield(io2), io2);
+    io2.await(yield_now(io2), io2);
     _g_async_counter = (_g_async_counter + usize(1));
     return(_g_async_counter);
   })
@@ -5707,7 +5707,7 @@ _NestedParsed :: enum(
 derive(_NestedParsed, Clone);
 _nested_resolve :: (fn(io : Io) -> Impl(Future(String, IoExn)))(
   io.async((e : IoExn) => {
-    e.io.await(yield(e.io), e.io);
+    e.io.await(yield_now(e.io), e.io);
     s := String.from("resolved");
     s
   })
@@ -5715,7 +5715,7 @@ _nested_resolve :: (fn(io : Io) -> Impl(Future(String, IoExn)))(
 _nested_append :: (fn(line : &String, io : Io) -> Impl(Future(bool, IoExn)))({
   line_owned := line.clone();
   io.async((e : IoExn) => {
-    e.io.await(yield(e.io), e.io);
+    e.io.await(yield_now(e.io), e.io);
     line_owned.len() > usize(0)
   })
 });
@@ -5908,7 +5908,7 @@ _nested_named_mix_bound :: (fn(n : usize, rio : Io) -> Impl(Future(i32, Io)))(
 /// only, and the enclosing statements for both nested arms.
 _nested_loop_step :: (fn(n : usize, io : Io) -> Impl(Future(usize, IoExn)))(
   io.async((e : IoExn) => {
-    e.io.await(yield(e.io), e.io);
+    e.io.await(yield_now(e.io), e.io);
     n + usize(1)
   })
 );
@@ -5958,13 +5958,13 @@ _while_reassign_await :: (fn(io : Io) -> Impl(Future(usize, IoExn)))(
 /// entry, and its binding must still be assigned there.
 _sib_flag :: (fn(io : Io) -> Impl(Future(bool, IoExn)))(
   io.async((e : IoExn) => {
-    e.io.await(yield(e.io), e.io);
+    e.io.await(yield_now(e.io), e.io);
     true
   })
 );
 _sib_name :: (fn(io : Io) -> Impl(Future(String, IoExn)))(
   io.async((e : IoExn) => {
-    e.io.await(yield(e.io), e.io);
+    e.io.await(yield_now(e.io), e.io);
     String.from("nm")
   })
 );
@@ -6004,7 +6004,7 @@ derive(_NwArtifact, Clone);
 _nw_resolve :: (fn(m : &String, io : Io) -> Impl(Future(Option(String), IoExn)))({
   m_owned := m.clone();
   io.async((e : IoExn) => {
-    e.io.await(yield(e.io), e.io);
+    e.io.await(yield_now(e.io), e.io);
     if(m_owned.len() > usize(1), Option(String).Some(m_owned.clone()), Option(String).None)
   })
 });
@@ -6042,7 +6042,7 @@ _nested_whiles :: (fn(arts : &ArrayList(_NwArtifact), io : Io) -> Impl(Future(St
 _FieldRes :: struct(root : Option(String), n : usize);
 _field_resolve :: (fn(io : Io) -> Impl(Future(_FieldRes, IoExn)))(
   io.async((e : IoExn) => {
-    e.io.await(yield(e.io), e.io);
+    e.io.await(yield_now(e.io), e.io);
     _FieldRes(root : Option(String).Some(String.from("/dep")), n : usize(1))
   })
 );
@@ -6068,7 +6068,7 @@ _block_lent_after_await :: (fn(io : Io) -> Impl(Future(String, IoExn)))(
     (mut(log) : String) = String.new();
     (mut(k) : usize) = usize(0);
     while(k < usize(2), {
-      e.io.await(yield(e.io), e.io);
+      e.io.await(yield_now(e.io), e.io);
       log.push_string({
         t := String.from("x;");
         t
@@ -6157,14 +6157,14 @@ _MmParsed :: enum(Git(name : String, url : String), Path(name : String, rel : St
 _mm_probe :: (fn(what : &String, io : Io) -> Impl(Future(bool, IoExn)))({
   what_owned := what.clone();
   io.async((e : IoExn) => {
-    e.io.await(yield(e.io), e.io);
+    e.io.await(yield_now(e.io), e.io);
     what_owned.len() > usize(1)
   })
 });
 _mm_latest :: (fn(url : &String, io : Io) -> Impl(Future(String, IoExn)))({
   url_owned := url.clone();
   io.async((e : IoExn) => {
-    e.io.await(yield(e.io), e.io);
+    e.io.await(yield_now(e.io), e.io);
     `^1.0.0(${url_owned})`
   })
 });
@@ -6211,7 +6211,7 @@ derive(_MmSrc, Clone);
 _mm_tags_of :: (fn(url : &String, io : Io) -> Impl(Future(String, IoExn)))({
   url_owned := url.clone();
   io.async((e : IoExn) => {
-    e.io.await(yield(e.io), e.io);
+    e.io.await(yield_now(e.io), e.io);
     `tags(${url_owned})`
   })
 });
@@ -7089,7 +7089,7 @@ test("two awaits in the body of a nested while", {
 // ---------------------------------------------------------------------------
 _a_pw :: (fn(v : i32, io : Io) -> Impl(Future(i32, IoExn)))(
   io.async(e => {
-    e.io.await(yield(e.io), e.io);
+    e.io.await(yield_now(e.io), e.io);
     v + i32(1)
   })
 );
@@ -7145,7 +7145,7 @@ test("two awaiting ifs after a cond in a while body", {
 // ---------------------------------------------------------------------------
 _t1_vc :: (fn(k : i32, io : Io) -> Impl(Future(i32, Io)))(
   io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     r := (k + i32(1));
     q := cond((k == i32(5)) => (r + i32(100)), true => r);
     q
@@ -7214,12 +7214,12 @@ _double_fl :: (fn(x : i32) -> i32)(x * i32(2));
 _run_fl :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
   io.async((e : Io) => {
     f := _double_fl;
-    e.await(yield(e), e);
+    e.await(yield_now(e), e);
     a := f(n);
     (b : i32) = match(
       g_op_fl,
       .Some(h) => {
-        e.await(yield(e), e);
+        e.await(yield_now(e), e);
         h(a)
       },
       .None => a
@@ -7247,7 +7247,7 @@ _errno_after_await :: (fn(io : Io) -> Impl(Future(i32, Io)))(
     (r : i32) = match(
       Option(i32).Some(i32(1)),
       .Some(k) => {
-        e.await(yield(e), e);
+        e.await(yield_now(e), e);
         i32(EEXIST) + k
       },
       .None => i32(0)
@@ -7267,9 +7267,9 @@ _unit_id :: (fn(x : unit) -> unit)(x);
 _unit_across_awaits :: (fn(io : Io) -> Impl(Future(i32, Io)))(
   io.async((io : Io) => {
     (u : unit) = ();
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     w := _unit_id(u);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     _v := _unit_id(w);
     i32(5)
   })
@@ -7282,7 +7282,7 @@ test("a unit local read across awaits", {
 // (issues/fixed/a-unit-parameter-captured-by-an-io-async-body-emits-an-initializer-for-an-erased-field.md).
 _unit_param_captured :: (fn(u : unit, n : i32, io : Io) -> Impl(Future(i32, Io)))(
   io.async((e : Io) => {
-    e.await(yield(e), e);
+    e.await(yield_now(e), e);
     _w := _unit_id(u);
     (n + i32(1))
   })
@@ -7377,7 +7377,7 @@ _if_await :: (fn(sink(h) : _IfHolder, io : Io) -> i32)(match(h, _IfHolder(fut : 
 _if_mk :: (fn(v : i32, io : Io) -> Impl(Future(i32, Io)))(io.async((io2 : Io) => v));
 _if_mk_awaiting :: (fn(v : i32, io : Io) -> Impl(Future(i32, Io)))(
   io.async((io2 : Io) => {
-    io2.await(yield(io2), io2);
+    io2.await(yield_now(io2), io2);
     v + i32(1)
   })
 );
@@ -7414,9 +7414,9 @@ _inout_field :: (fn(io : Io) -> Impl(Future(i32, Io)))(
   io.async((e : Io) => {
     mut(p) := _InoutPair(a : i32(1), b : i32(2));
     r := &mut p.a;
-    e.await(yield(e), e);
+    e.await(yield_now(e), e);
     r.* = (r.* + i32(10));
-    e.await(yield(e), e);
+    e.await(yield_now(e), e);
     p.a + p.b
   })
 );
@@ -7433,7 +7433,7 @@ _inout_loop :: (fn(io : Io) -> Impl(Future(i32, Io)))(
     t := &mut total;
     (mut(i) : i32) = i32(0);
     while(i < i32(4), {
-      e.await(yield(e), e);
+      e.await(yield_now(e), e);
       t.* = (t.* + i);
       i = (i + i32(1));
     });
@@ -7447,11 +7447,11 @@ _inout_arm :: (fn(io : Io) -> Impl(Future(i32, Io)))(
   io.async((e : Io) => {
     mut(xs) := ArrayList(i32).new();
     xs.push(i32(1));
-    e.await(yield(e), e);
+    e.await(yield_now(e), e);
     mut(n) := i32(1);
     if(xs.len() > usize(0), {
       x := &mut n;
-      e.await(yield(e), e);
+      e.await(yield_now(e), e);
       x.* = (x.* + i32(1));
     });
     n + xs(usize(0))
@@ -7465,9 +7465,9 @@ _inout_for :: (fn(io : Io) -> Impl(Future(i32, Io)))(
     mut(xs) := ArrayList(i32).new();
     xs.push(i32(1));
     xs.push(i32(2));
-    e.await(yield(e), e);
+    e.await(yield_now(e), e);
     for(&mut xs, x => {
-      e.await(yield(e), e);
+      e.await(yield_now(e), e);
       x.* = (x.* + i32(10));
     });
     xs(usize(0)) + xs(usize(1))
@@ -7483,11 +7483,11 @@ test("a local copied from a captured value, written and read across awaits", {
   c := Rc.new(RefCell(_AliasSrc).new(_AliasSrc(n : i32(5))));
   task := io.async({ c : Rc.clone(&c) }(io : Io) => {
     s := Rc.clone(&c);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     s.*.with_mut(v => {
       v.n = (v.n + i32(1));
     });
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     s.*.with(v => v.n)
   });
   assert(io.await(task, io) == i32(6), "the write through s is read back");
@@ -7497,7 +7497,7 @@ test("a local copied from a captured value, written and read across awaits", {
 _DsPair :: struct(a : usize, b : i32);
 _ds_pair :: (fn(io : Io) -> Impl(Future(_DsPair, Io)))(
   io.async((e : Io) => {
-    e.await(yield(e), e);
+    e.await(yield_now(e), e);
     _DsPair(a : usize(5), b : i32(7))
   })
 );
@@ -7505,7 +7505,7 @@ test("a destructuring of an await result inside a task binds its slots", {
   task := io.async((io : Io) => {
     got := io.await(_ds_pair(io), io);
     { a, b } := got;
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     (i32(a) + b)
   });
   assert(io.await(task, io) == i32(12), "both destructured names read their values after an await");
@@ -7598,7 +7598,7 @@ test("a match or cond condition inside io.async takes the right branch when it a
   assert(io.await(_wrong_branch_if_cond(io), io) == i32(1), "if(cond(...), await)");
 });
 // ---------------------------------------------------------------------------
-// §3.13 A2 (plans/VALUES_BY_DEFAULT.md): a future may borrow, and is then
+// §3.13 A2 (plans/archive/VALUES_BY_DEFAULT.md): a future may borrow, and is then
 // second-class. It is awaited where it is made, and returned only when every
 // place it borrows is rooted at the returning function's `&`/`&mut`
 // parameters.
@@ -7624,7 +7624,7 @@ _a2_tenfold :: (fn(c : &_A2Counter, io : Io) -> Impl(Future(i32, Io)))(
 /// frame is gone: C passes `c` by value, so the future reads its own copy.
 _a2_tenfold_later :: (fn(c : &_A2Counter, io : Io) -> Impl(Future(i32, Io)))(
   io.async({ c : &c.* }(io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     (c.n * i32(10))
   })
 );
@@ -7641,13 +7641,13 @@ _a2_push :: (fn(items : &mut ArrayList(i32), io : Io) -> Impl(Future(unit, Io)))
 /// handle (decision 46).
 _a2_count_through :: (fn(h : &Rc(RefCell(_A2Shared)), io : Io) -> Impl(Future(usize, Io)))(
   io.async({ h : &h.* }(io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     h.*.*.with(s => s.items.len())
   })
 );
 _a2_items_later :: (fn(items : &ArrayList(i32), io : Io) -> Impl(Future(usize, Io)))(
   io.async({ items : &items.* }(io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     items.len()
   })
 );
@@ -7796,7 +7796,7 @@ impl(
   _A2RefCounter,
   twice_later : (fn(self : &Self, io : Io) -> Impl(Future(i32, Io)))(
     io.async({ self : &self.* }(io : Io) => {
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       (self.*.*.n * i32(2))
     })
   )
@@ -7834,7 +7834,7 @@ test("a borrowing future made in an arm or a block tail is checked where it is m
 });
 _a2_bump_i32 :: (fn(c : &mut i32, io : Io) -> Impl(Future(unit, Io)))(
   io.async({ c : &mut c.* }(io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     c.* = (c.* + i32(1));
   })
 );
@@ -7878,7 +7878,7 @@ impl(
   _A2Defaulted,
   plus_later : (fn(self : &Self, io : Io, (k : i32) ?= i32(0)) -> Impl(Future(i32, Io)))(
     io.async({ self : &self.*, k }(io : Io) => {
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       (self.n + k)
     })
   )
@@ -7886,7 +7886,7 @@ impl(
 _A2DefaultedGlobal := _A2Defaulted(n : i32(1));
 _a2_read_i32_later :: (fn(c : &i32, io : Io) -> Impl(Future(i32, Io)))(
   io.async({ c : &c.* }(io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     c.*
   })
 );
@@ -7925,7 +7925,7 @@ test("a borrowing future cannot hold a place rooted in a mut(G) or thread_local(
   // Read by name inside the future, the global is re-read after the await.
   reader := io.spawn(
     io.async((io : Io) => {
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       _a2_global_n
     }),
     io
@@ -8005,7 +8005,7 @@ comptime_expect_error(
   _a2_via_closure :: (fn(c : &_A2Pair, io : Io) -> Impl(Future(i32, Io)))({
     (f : Impl(Fn() -> i32)) = ({ c : &c.* }() => (c.n + c.m));
     io.async((io : Io) => {
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       f()
     })
   }),
@@ -8014,7 +8014,7 @@ comptime_expect_error(
 /// The future's own entry is the accepted spelling.
 _a2_via_entry :: (fn(c : &_A2Pair, io : Io) -> Impl(Future(i32, Io)))(
   io.async({ c : &c.* }(io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     (c.n + c.m)
   })
 );
@@ -8023,7 +8023,7 @@ _a2_via_entry :: (fn(c : &_A2Pair, io : Io) -> Impl(Future(i32, Io)))(
 /// (issues/fixed/a-future-capturing-a-borrowing-closure-parameter-is-rejected-as-returned.md).
 _a2_run_body :: (fn(body : &Impl(Fn() -> i32), io : Io) -> Impl(Future(i32, Io)))(
   io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     body()
   })
 );
@@ -8040,7 +8040,7 @@ impl(
   _A2Pair,
   later : (fn(self : &mut Self, io : Io) -> Impl(Future(i32, Io)))(
     io.async({ self : &mut self.* }(io : Io) => {
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       self.n = (self.n + i32(1));
       (self.n + self.m)
     })
@@ -8049,14 +8049,14 @@ impl(
 _a2_make_pair :: (fn(a : i32) -> _A2Pair)(_A2Pair(n : a, m : i32(22)));
 _a2_bump_pair_later :: (fn(c : &mut _A2Pair, io : Io) -> Impl(Future(i32, Io)))(
   io.async({ c : &mut c.* }(io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     c.n = (c.n + i32(1));
     (c.n + c.m)
   })
 );
 _a2_temps_in_sm :: (fn(io : Io) -> Impl(Future(i32, Io)))(
   io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     a := io.await(_a2_bump_pair_later(&mut _a2_make_pair(i32(19)), io), io);
     b := io.await(_a2_make_pair(i32(19)).later(io), io);
     (a + b)
@@ -8069,12 +8069,12 @@ _a2_closure_locals_in_sm :: (fn(io : Io) -> Impl(Future(i32, Io)))(
   io.async((io : Io) => {
     x := _A2Pair(n : i32(20), m : i32(22));
     (f : Impl(Fn() -> i32)) = ({ &x }() => (x.n + x.m));
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     y := _A2Pair(n : i32(1), m : i32(2));
     (g : Impl(Fn() -> i32)) = ({ &y }() => (y.n + y.m));
     inner := io.await(
       io.async((io : Io) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         g()
       }),
       io
@@ -8086,7 +8086,7 @@ _a2_closure_locals_in_sm :: (fn(io : Io) -> Impl(Future(i32, Io)))(
 // (issues/fixed/a-renamed-by-value-capture-of-an-awaiting-io-async-body-reads-an-undeclared-name.md).
 _a2_renamed_capture :: (fn(k : usize, s : String, io : Io) -> Impl(Future(usize, Io)))(
   io.async({ m : k, t : s }(io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     (m + t.len())
   })
 );
@@ -8099,7 +8099,7 @@ test("borrowed temporaries and closure-borrowed locals of an awaiting io.async b
 // declared it (issues/fixed/a-generic-io-async-capture-move-flag-leaks-across-specializations.md).
 _a2_gen_push :: (fn(generic(T : Type), x : ArrayList(T), v : T, io : Io) -> Impl(Future(usize, Io)))(
   io.async({ x, v }(io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     // A capture-list entry is immutable (decision 47): rebind it to write.
     mut(xs) := x;
     xs.push(v);
@@ -8122,7 +8122,7 @@ impl(
   _A2Bump(
     bump : (fn(self : &mut Self, io : Io) -> Impl(Future(i32, Io)))(
       io.async({ self : &mut self.* }(io : Io) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         self.n = (self.n + i32(1));
         self.n
       })
@@ -8137,7 +8137,7 @@ impl(
       self.n = (self.n + i32(1));
       k := self.n;
       io.async({ k }(io : Io) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         k
       })
     })
@@ -8160,7 +8160,7 @@ test("dyn(v) rejects a v whose method returns a borrowing future (§3.13 A2)", {
 // (issues/fixed/a-later-argument-can-move-the-place-an-earlier-argument-lends-to-the-future.md).
 _a2_bump_by :: (fn(c : &mut _A2Pair, k : i32, io : Io) -> Impl(Future(i32, Io)))(
   io.async({ c : &mut c.*, k }(io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     c.n = (c.n + k);
     c.n
   })
@@ -8284,7 +8284,7 @@ _alias_clobber_unit :: (fn(a : &mut ArrayList(_AliasBox), b : &ArrayList(_AliasB
 _alias_clobber_then :: (fn(a : &mut ArrayList(_AliasBox), b : &ArrayList(_AliasBox), io : Io) -> Impl(Future(usize, Io)))({
   n := _alias_clobber(a, b);
   io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     n
   })
 });
@@ -8295,12 +8295,12 @@ _alias_clobber_in_task :: (fn(io : Io) -> Impl(Future(usize, Io)))(
     xs.push(_AliasBox(tag : i32(8)));
     mut(ys) := ArrayList(_AliasBox).new();
     ys.push(_AliasBox(tag : i32(20)));
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     _alias_clobber_unit(&mut xs, &ys);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     xs.push(_AliasBox(tag : i32(9)));
     n := _alias_clobber(&mut xs, &ys);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     xs.push(_AliasBox(tag : i32(10)));
     m := io.await(_alias_clobber_then(&mut xs, &ys, io), io);
     ((n + m) + xs.len())
@@ -8310,7 +8310,7 @@ test("a slot local lent &mut beside a separate & list in an io.async body", {
   comptime_expect_error(
     io.async((io : Io) => {
       mut(xs) := ArrayList(_AliasBox).new();
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       _alias_clobber(&mut xs, &xs)
     }),
     "may not overlap another argument rooted at the same value"
@@ -8333,7 +8333,7 @@ _AliasLock :: Rc(_AliasLockVal);
 _alias_peek :: (fn(b : &ArrayList(_AliasBox), io : Io) -> Impl(Future(usize, Io)))({
   n := b.len();
   io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     n
   })
 });
@@ -8372,7 +8372,7 @@ _alias_prologue :: (fn(io : Io) -> Impl(Future(usize, Io)))({
   zs.push(_AliasBox(tag : i32(4)));
   n := _alias_clobber(&mut ys, &zs);
   io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     n
   })
 });
@@ -8394,7 +8394,7 @@ test("an aliased call in a wrapper's prologue compiles at each fused site of one
 // bound, so the local crosses the suspension.
 _d10_after :: (fn(n : i32, rio : Io) -> Impl(Future(i32, Io)))(
   rio.async({ n }(aio : Io) => {
-    aio.await(yield(aio), aio);
+    aio.await(yield_now(aio), aio);
     n
   })
 );
@@ -8412,7 +8412,7 @@ test("Test an await inside a later template part", {
 // ---------------------------------------------------------------------------
 _dfr_later :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
   io.async({ n }(io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     (n + i32(1))
   })
 );
@@ -8434,7 +8434,7 @@ test("a closure returning a future behind a Box(Dyn(Fn)) is called and awaited",
 test("an Impl(Fn) local whose result is a future holds its closure", {
   (mk : Impl(Fn(k : i32, io : Io) -> Impl(Future(i32, Io)))) = (
     (k : i32, io : Io) => io.async((io : Io) => {
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       k
     })
   );

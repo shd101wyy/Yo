@@ -22,7 +22,6 @@ Expression ::=
 ;; Prefix Expression - a bare prefix operator binds exactly ONE postfix
 ;; expression: the primary plus its tight (no-whitespace) calls and
 ;; dot-chains. Nested prefixes recurse: `**T` = `*(*(T))`, `?*T` = `?(*(T))`.
-;; (plans/reference/PREFIX_OPERATOR_OPERAND_RULE.md Rule 1)
 PrefixExpression ::= PrefixOperator Operand
 PrefixOperator   ::= '-' | '!' | '~' | '&' | '*' | '?'
 
@@ -146,7 +145,7 @@ IdentifierStart    ::= '_' | 'a'..'z' | 'A'..'Z' | Rune(≥ U+00A0)
 IdentifierContinue ::= IdentifierStart | Digit
 Digit              ::= '0'..'9'
 
-;; Operators — Yo has a CLOSED operator set (plans/reference/OPERATOR_SET_AND_PRECEDENCE.md).
+;; Operators — Yo has a CLOSED operator set.
 ;; A run of operator characters is split greedily against the table below,
 ;; longest match first; a run containing no table operator is a lex error.
 ;; So `**x` lexes as '*' '*' 'x' — there is no `**` token. New operators are
@@ -418,7 +417,7 @@ Separator ::= ',' | ';'
    - Valid: `func(arg1, arg2)`
    - Invalid: `func (arg1, arg2)` or `func arg1, arg2`
    - Control-flow keywords are calls: write `return(value)`, `return()`, `unwind(value)`, or `unwind()`
-   - Prefix operators (`-` `!` `~` `&` `*` `?`) bind exactly ONE postfix expression (plans/reference/PREFIX_OPERATOR_OPERAND_RULE.md Rule 1): `-1`, `!ready`, `&x`, `?*T`, and `3 - -3` are valid; an INFIX operand still needs parens (`-(1 + 2)`), and the parenthesized call form (`-(x)`) is unchanged
+   - Prefix operators (`-` `!` `~` `&` `*` `?`) bind exactly ONE postfix expression: `-1`, `!ready`, `&x`, `?*T`, and `3 - -3` are valid; an INFIX operand still needs parens (`-(1 + 2)`), and the parenthesized call form (`-(x)`) is unchanged
 
 3. **Infix operators**: no precedence
    - A chain of the same operator is left-associative at ANY operand count: `a + b + c` ⇒ `(a + b) + c`, `20 - 5 - 4 - 3` ⇒ `(((20 - 5) - 4) - 3)`

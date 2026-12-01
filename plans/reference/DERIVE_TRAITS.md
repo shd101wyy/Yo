@@ -906,7 +906,7 @@ For enums: compare discriminant first, then field-wise for each variant.
 
 ### 5. `Debug`
 
-**Strategy**: Format as `TypeName(field1, field2, ...)` — an enum as `TypeName.Variant(...)` — by writing each field's `debug_fmt` into one shared `Formatter` (`__derive_debug`, `std/fmt/to_string.yo`).
+**Strategy**: Format as `TypeName(field1, field2, ...)` — an enum as `TypeName.Variant(...)` — by writing each field's `debug_fmt` into one shared `Formatter` (`__derive_debug`, `std/fmt/display.yo`).
 
 **Precondition**: All fields must implement `Debug`.
 
@@ -1273,4 +1273,4 @@ Delegates all trait operations to the wrapped inner type.
 - `src/evaluator/types/utils.ts:149` — `parseAndEvaluateExprCode` pattern
 - `src/evaluator/values/impl.ts:2170-2227` — impl forall/where detection
 - `std/prelude.yo:588-698` — Eq, Ord, Hash, Clone trait definitions
-- `std/fmt/to_string.yo:102,130` — `Display` / `Debug` trait definitions
+- `std/fmt/display.yo` — `Display` / `Debug` trait definitions

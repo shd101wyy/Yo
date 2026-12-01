@@ -26,7 +26,7 @@ _c_len_3 :: (fn(m : &HashMap(ExprId, AstExpr)) -> usize)(m.len());
 /// `HashMap(String, AstExpr)` (1 use)
 _c_len_4 :: (fn(m : &HashMap(String, AstExpr)) -> usize)(m.len());
 /// The borrow marker each `match(&x, …)` / `match(&mut x, …)` was written
-/// with (plans/VALUES_BY_DEFAULT.md decisions 26 and 33): 1 for `&`, 2 for
+/// with (plans/reference/VALUES_AND_OWNERSHIP.md decisions 26 and 33): 1 for `&`, 2 for
 /// `&mut`. The desugar peels the marker so every consumer of the tree reads a
 /// plain scrutinee; the evaluator asks this table how the match takes it.
 /// Keyed by the `match` call's token position, which a rebuilt or cloned node
@@ -44,7 +44,7 @@ borrowed_match_scrutinee_kind :: (fn(tok : &Token) -> u8)(
 );
 export(borrowed_match_scrutinee_kind);
 /// The bindings declared mutable with `mut(name)` (decision 47 step 2,
-/// plans/VALUES_BY_DEFAULT.md): locals, pattern and destructuring bindings,
+/// plans/reference/VALUES_AND_OWNERSHIP.md): locals, pattern and destructuring bindings,
 /// `mut(x) ::`, `comptime(mut(x)) :=` and the module-level `static mut`
 /// forms. `desugar_if_calls` strips the marker while it builds the tree, as
 /// it peels a `match(&x, …)` scrutinee, and records the declared name here,
@@ -120,7 +120,7 @@ BK_EXPORT :: "export";
 /// Builtin function name strings used by evaluator handlers.
 ///
 /// The snake_case spellings of the four C-style builtins
-/// (plans/VALUES_BY_DEFAULT.md V3b). Generation A accepts both spellings as
+/// (plans/archive/VALUES_BY_DEFAULT.md V3b). Generation A accepts both spellings as
 /// exact synonyms (`ast_expr_is_size_of_call` and its siblings below);
 /// Generation B sweeps the tree to these and deletes the old names.
 BF_SIZE_OF :: "size_of";
@@ -458,10 +458,10 @@ BK_FN :: "fn";
 BK_UNSAFE_FN :: "unsafe_fn";
 BK_CTL :: "ctl"; // Control-function type — parallel to `fn`, may contain `unwind`
 BK_FN_TRAIT :: "Fn";
-/// The call-once closure trait (plans/VALUES_BY_DEFAULT.md decision 37):
+/// The call-once closure trait (plans/reference/VALUES_AND_OWNERSHIP.md decision 37):
 /// its call consumes the closure.
 BK_FN_ONCE_TRAIT :: "FnOnce";
-/// The call-repeatedly closure trait (plans/VALUES_BY_DEFAULT.md decision
+/// The call-repeatedly closure trait (plans/reference/VALUES_AND_OWNERSHIP.md decision
 /// 37, decision 43 N1f): its call borrows the closure exclusively
 /// (`self : &mut Self`), so its body may write its captures.
 BK_FN_MUT_TRAIT :: "FnMut";
@@ -485,7 +485,7 @@ BK_QUOTE :: "quote";
 BK_GENSYM :: "gensym";
 BK_COMPTIME_LIST_VAL :: "comptime_list";
 BK_REF :: "ref";
-/// The private heap-cell primitives (plans/VALUES_BY_DEFAULT.md §3.5):
+/// The private heap-cell primitives (plans/archive/VALUES_BY_DEFAULT.md §3.5):
 /// `__yo_cell(V)` is one counted allocation holding `V` behind the RC header,
 /// with plain `++`/`--`, and `__yo_atomic_cell(V)` is its atomically counted
 /// twin. Each is a type builtin usable only in a
@@ -497,7 +497,7 @@ BK_YO_ATOMIC_CELL :: "__yo_atomic_cell";
 /// The deleted spelling of `sink` (V3b Generation B step 3), kept only to
 /// name it in an error.
 BK_OWN :: "own";
-/// The internal heads of the borrow modes (plans/VALUES_BY_DEFAULT.md
+/// The internal heads of the borrow modes (plans/reference/VALUES_AND_OWNERSHIP.md
 /// decisions 30 and 42). Source spells a borrow `x : &T` / `x : &mut T`;
 /// `desugar_if_calls` rewrites each slot into `__yo_imm(x) : T` /
 /// `__yo_mut(x) : T`, the form every later pass reads. The heads are not
@@ -660,7 +660,7 @@ ExprId :: usize;
 ///  - Atom: a single token (identifier, literal, operator, dot, …)
 ///  - FnCall: a function call with a func expression, args list, infix flag, and token
 ///
-/// A call's `args` list sits behind an `Rc` (plans/VALUES_BY_DEFAULT.md V4,
+/// A call's `args` list sits behind an `Rc` (plans/archive/VALUES_BY_DEFAULT.md V4,
 /// `AstExpr`): copying a node (its `Clone`, a specialization's tree copy)
 /// shares the list with one count bump, `Rc.clone(args)`, and stays O(1)
 /// once `ArrayList` is a value (B8). Build a call with
@@ -670,7 +670,7 @@ AstExprNode :: enum(
   Atom(id : ExprId, token : Token),
   FnCall(id : ExprId, func : Rc(Self), args : Rc(ArrayList(Rc(Self))), is_infix : bool, token : Token)
 );
-/// A shared, read-only handle to an `AstExprNode` (plans/VALUES_BY_DEFAULT.md
+/// A shared, read-only handle to an `AstExprNode` (plans/archive/VALUES_BY_DEFAULT.md
 /// V5 part B, batch 3d): a copy is `Rc.clone(e)`, one count bump.
 AstExpr :: Rc(AstExprNode);
 // An AstExpr tree has no back edges. Nothing in src/ writes a payload
@@ -682,7 +682,7 @@ AstExpr :: Rc(AstExprNode);
 // one, or a `&mut` pass. The one in-place rewrite,
 // `strip_proved_ensures_asserts` in evaluator/builtins/contracts.yo, refills a
 // body's statement list with a subset of its own elements, which cannot
-// close a cycle. So no node reaches itself (plans/VALUES_BY_DEFAULT.md
+// close a cycle. So no node reaches itself (plans/reference/VALUES_AND_OWNERSHIP.md
 // decision 21's trees).
 /// Global expression-id counter — moved here from parser.yo so SYNTHESIZED
 /// nodes (gensym, quote expansions, fresh-id clones below) can mint ids
@@ -1616,7 +1616,7 @@ reject_old_mode_spelling :: (fn(e : &AstExpr, exn : Exception) -> unit)(
 );
 /// A capture-list borrow entry's left side, the internal `__yo_imm(y)` or
 /// `__yo_mut(z)`: a prefix call of the mode head with one identifier
-/// (plans/VALUES_BY_DEFAULT.md decision 35), which the puns `&y` / `&mut z`
+/// (plans/reference/VALUES_AND_OWNERSHIP.md decision 35), which the puns `&y` / `&mut z`
 /// and the labels of `y : &p` / `z : &mut p` are rewritten to (decision 42).
 ast_expr_is_capture_mode_entry :: (fn(e : &AstExpr) -> bool)(
   (ast_expr_is_fn_call_of(e, BK_IMM, Option(usize).Some(usize(1))) || ast_expr_is_fn_call_of(e, BK_MUT, Option(usize).Some(usize(1)))) && match(
@@ -2107,7 +2107,7 @@ _unwrap_if_label :: (fn(arg : &AstExpr, label : &(str, static)) -> Option(AstExp
 /// copy-on-write check below, so parsing a module with neither costs one
 /// read-only walk instead of a full AST reconstruction.
 // ---------------------------------------------------------------------------
-// `&T` / `&mut T` in the declaration slots (plans/VALUES_BY_DEFAULT.md
+// `&T` / `&mut T` in the declaration slots (plans/reference/VALUES_AND_OWNERSHIP.md
 // decision 42)
 // ---------------------------------------------------------------------------
 // Decision 42 spells a borrow `&T` / `&mut T` in every slot that holds one.
@@ -2362,7 +2362,7 @@ _bs_closure_lhs :: (fn(lhs : &AstExpr) -> Option(AstExpr))(
 /// The borrowed `for`'s handle, in the source's mode: `for(&mut xs, h)` gives
 /// `x => body` → `__yo_mut(x) => body` and `(k, v) => body` →
 /// `(k, __yo_mut(v)) => body`; the read walk `for(&xs, h)` the same with
-/// `__yo_imm` (plans/VALUES_BY_DEFAULT.md B7a).
+/// `__yo_imm` (plans/archive/VALUES_BY_DEFAULT.md B7a).
 _bs_for_handle :: (fn(is_mut : bool, h : &AstExpr, at : &Token) -> AstExpr)(
   match(
     _bs_infix_pair(h, "=>"),
@@ -2609,7 +2609,7 @@ _is_borrowed_match_scrutinee :: (fn(e : &AstExpr) -> bool)(
 // bare name while it builds the tree and records the name by its token
 // (`register_mut_binding`, `register_thread_local_binding`), so no later pass
 // sees the wrapper and none writes the tree. The binder positions are
-// syntactic (plans/VALUES_BY_DEFAULT.md decision 47's "As built"): the left
+// syntactic (plans/reference/VALUES_AND_OWNERSHIP.md decision 47's "As built"): the left
 // side of `:=` / `::` (bare, `thread_local(·)`, `comptime(·)`), the name of a
 // `(… : T) = v` declaration or a `(… : T);` statement, a destructuring field
 // of a `:=` / `::` left side, and a binding inside a `match` arm pattern. A
@@ -3399,7 +3399,7 @@ desugar_if_calls :: (fn(e : &AstExpr) -> AstExpr)(
         );
       });
       // `match(&x, …)` / `match(&mut x, …)` → `match(x, …)`, with the marker
-      // recorded in `g_borrowed_match_sites` (plans/VALUES_BY_DEFAULT.md
+      // recorded in `g_borrowed_match_sites` (plans/reference/VALUES_AND_OWNERSHIP.md
       // decisions 26 and 33): a plain scrutinee is taken by value, `&x`
       // matches through an `imm` borrow and `&mut x` binds `mut` places, and
       // the evaluator reads which one from the table. No program matches on
@@ -3515,7 +3515,7 @@ wrap_body_in_begin :: (fn(body : &AstExpr) -> AstExpr)({
 });
 export(wrap_body_in_begin);
 // ---------------------------------------------------------------------------
-// Projections (plans/VALUES_BY_DEFAULT.md decision 24)
+// Projections (plans/reference/VALUES_AND_OWNERSHIP.md decision 24)
 // ---------------------------------------------------------------------------
 /// The marker module path of a projection's result node: `rewrite_projection_tails`
 /// turns a tail `&place` / `&mut place` into `addr_of(place)` whose call token
@@ -3804,7 +3804,7 @@ rewrite_value_reference_tails :: (fn(body : &AstExpr, is_mut : bool) -> AstExpr)
 });
 export(PROJECTION_REF_TAIL_PATH, PROJECTION_MUT_TAIL_PATH, PROJECTION_REF_READ_PATH, PROJECTION_MUT_READ_PATH, VALUE_REF_READ_PATH, VALUE_MUT_READ_PATH, projection_tail_mode, value_tail_mode, projection_tail_is_read, projection_tail_diag_token, rewrite_projection_tails, rewrite_value_reference_tails, AUTO_REF_RECEIVER_PATH, ast_expr_is_auto_ref_receiver);
 /// `?Sized` as written in a binder's kind slot (`generic(T : ?Sized)`,
-/// `comptime(V) : ?Sized`; plans/VALUES_BY_DEFAULT.md decision 49): the
+/// `comptime(V) : ?Sized`; plans/reference/VALUES_AND_OWNERSHIP.md decision 49): the
 /// prefix `?` applied to the bare name `Sized`. Read as one kind, never as
 /// `Option(Sized)`.
 is_maybe_sized_kind_spelling :: (fn(e : &AstExpr) -> bool)(

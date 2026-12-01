@@ -1,0 +1,22 @@
+{ println } :: import("std/fmt");
+// C1–C3: §1's running mean; `x = yield(...)`.
+running_mean :: (fn() -> Impl(Coroutine(i64)(Yield := i64, Return := i64)))(
+  coro((first : i64) => {
+    mut(sum) := i64(0);
+    mut(n) := i64(0);
+    mut(x) := first;
+    while(x >= i64(0), {
+      sum = (sum + x);
+      n = (n + i64(1));
+      x = yield(sum / n);
+    });
+    n
+  })
+);
+main :: (fn() -> unit)({
+  mut(c) := running_mean();
+  match(c.resume(i64(10)), .Yielded(m) => println(`${m}`), .Complete(_) => ());
+  match(c.resume(i64(20)), .Yielded(m) => println(`${m}`), .Complete(_) => ());
+  match(c.resume(i64(-1)), .Yielded(_) => (), .Complete(n) => println(`done ${n}`));
+});
+export(main);

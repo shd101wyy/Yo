@@ -34,7 +34,6 @@ pragma(Pragma.AllowUnsafe);
   expr_info_table_set,
   expr_info_origin_type,
   expr_info_set_origin_type,
-  lookup_io_builtin_struct_field,
   ComptimeRef,
   expr_info_set_comptime_ref,
   scope_release_note_query,
@@ -777,7 +776,7 @@ _evaluate_property_access_node :: (
 )({
   (env : Environment) = Rc.clone(env_in);
   // The receiver of an enclosing `.` place chain reports no access of its
-  // own (local borrows, plans/VALUES_BY_DEFAULT.md decision 18).
+  // own (local borrows, plans/reference/VALUES_AND_OWNERSHIP.md decision 18).
   lb_is_receiver := local_borrow_take_receiver(expr);
   // A reference-field read in a receiver or reference-slot position is not a
   // whole-value read (N1e-2): taken here, before the object's own mark
@@ -2364,13 +2363,10 @@ Raw pointer operations may dereference invalid memory.`
   // by the async poison gate
   // (issues/fixed/io-async-bare-e-closure-body-never-evaluates.md). Only `io` is
   // total: `.exn` on a bare Io stays a field-miss (there is no exception
-  // capability to project). Identity is keyed on the io-builtin side table
-  // (the four-field `Io`) or the prelude's `Io` (the interface shape, whose
-  // builtins are methods), so a user struct that merely has an `io` field is
-  // untouched.
+  // capability to project). Identity is keyed on the prelude's `Io`, by its
+  // declaration, so a user struct that merely has an `io` field is untouched.
   if(is_struct_type(&base_ty) && ast_expr_is_atom(&property_expr) && (ast_expr_token(&property_expr).*.value.* == "io"), {
-    io_proj_sid := match(&base_ty, Rc(.Struct({ id : ips })) => ips.clone(), _ => String.from(""));
-    if((io_proj_sid.len() > usize(0)) && (is_prelude_io_struct(&base_ty) || lookup_io_builtin_struct_field(io_proj_sid.clone(), String.from("await")).is_some()), {
+    if(is_prelude_io_struct(&base_ty), {
       out_io := new_expr_info(&env, &base_ty);
       out_io.set_value(obj_val_main.clone());
       out_io.set_variable_name(match(&obj_info_opt, .Some(oi_io) => oi_io.variable_name(), .None => Option(String).None));
@@ -2452,7 +2448,7 @@ Raw pointer operations may dereference invalid memory.`
         });
         idx_str := ast_expr_text(&property_expr).*.clone();
         match(
-          idx_str.parse_i64(),
+          idx_str.parse(i64).ok(),
           .None => {
             exn.throw(
               dyn(
@@ -2599,11 +2595,10 @@ Raw pointer operations may dereference invalid memory.`
               return(Rc.clone(expr.*));
             });
             // A method of the prelude's `Io` bound to an io builtin
-            // (`impl(Io, await : __yo_io_await, ...)`, the interface-shaped
-            // `Io`, plans/backlog/IO_INTERFACE_AND_STD_RUNTIME.md §2) reads
-            // like the four-field `Io`'s field: the callee is the builtin's
-            // own function type, with no receiver, and the call dispatches
-            // and lowers exactly as `io.await` always has.
+            // (`impl(Io, await : __yo_io_await, ...)`,
+            // plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md §2): the callee is
+            // the builtin's own function type, with no receiver, and the call
+            // dispatches and lowers as the builtin.
             if(is_prelude_io_struct(&base_ty), {
               match(
                 _io_builtin_method_type(&env, &label_str, &base_ty),

@@ -7,14 +7,14 @@
 > for v0.2.71 (branches `vbd/alloc-placement-a2` and `vbd/alloc-placement-b1`, stacked; 2026-10-25). B2a is
 > implemented with allocator v2 Generation B (branch `vbd/alloc-v2-gen-b-r2`, 2026-10-28; "As built" under §6 B2).
 > B2b is implemented on `vbd/b2b-delete-current-allocator` (v0.2.75, stacked on V5 cells Generation B; "As built"
-> under §6 B2). Releases: `plans/handover/VBD_RELEASE_SCHEDULE.md` (revision of 2026-10-24). Line numbers are develop's
+> under §6 B2). Releases: `plans/archive/VBD_RELEASE_SCHEDULE.md` (revision of 2026-10-24). Line numbers are develop's
 > at `82671f612`. The maintainer's criterion: "Yo should be as explicit as possible because it is written by LLMs;
 > no backward compatibility; do things right." His answer to the verdict: "Adopt as recommended". This plan
 > replaces a same-day first draft (the "hybrid", §8 item 1). It amends `plans/reference/EXPLICIT_ALLOCATORS.md`
 > (the scope goes), `plans/backlog/ZIG_STYLE_ALLOCATORS.md` (the catalog is selected by a root declaration) and
-> `plans/VALUES_BY_DEFAULT.md` §3.11 (the containers' `alloc` question is decided).
+> `plans/archive/VALUES_BY_DEFAULT.md` §3.11 (the containers' `alloc` question is decided).
 >
-> **Superseded 2026-11-05 by `plans/VALUES_BY_DEFAULT.md` decision 49:** `dyn` no longer synthesizes a cell. It
+> **Superseded 2026-11-05 by `plans/reference/VALUES_AND_OWNERSHIP.md` decision 49:** `dyn` no longer synthesizes a cell. It
 > erases the type behind a pointer the program built, so placement is that pointer's own argument:
 > `dyn(Box.new(v, alloc : .Some(a))) : Box(Dyn(T))`, `dyn(Rc.new(v, alloc : .Some(a))) : Rc(Dyn(T))`. The
 > correction below and §2.4 describe the model before that decision; there is still no `Dyn.new`.
@@ -142,7 +142,7 @@ directly. Probe (2026-10-24, v0.2.69, over the since-deleted `std/arena`): `r :=
 see a second cell on the global heap; the code path above is the evidence that none is made.
 
 **After V5 Generation A** (v0.2.72) `Rc`/`Arc` are value wrappers around `_cell : __yo_cell(V)`
-(`plans/VALUES_BY_DEFAULT.md` §3.5, "Left to V5"). They fail `is_reference_struct_type`, so `dyn` would box the
+(`plans/archive/VALUES_BY_DEFAULT.md` §3.5, "Left to V5"). They fail `is_reference_struct_type`, so `dyn` would box the
 `Rc` again, into a second, global cell, and the placement would be lost. **V5 Generation A's obligation:** `dyn`'s
 auto-box test treats an `Rc`/`Arc` wrapper as the data object and reuses its cell. VBD already lists "the `dyn`
 cell" among the predicates V5's compiler half teaches; this names the placement consequence. Its test is in §7.
@@ -379,7 +379,7 @@ it; its drop reads the bit, then the record, and frees through the owner, tellin
   - a fat handle carrying the allocator: paid by every box, placed or not;
   - a smaller in-cell header: still 8 bytes for an 8-aligned payload;
   - a high tag bit: breaks on 32-bit, wasm32 and pointer-authentication ABIs.
-- **Schedule** (VERDICTS-29 Q5; inside the campaign with decision 49, `plans/handover/VBD_RELEASE_SCHEDULE.md` §5f
+- **Schedule** (VERDICTS-29 Q5; inside the campaign with decision 49, `plans/archive/VBD_RELEASE_SCHEDULE.md` §5f
   decision 30; no `--migrate` mode, since the layout is invisible to source):
   - **L1, compiler:** codegen masks bit 0 at every `Box` payload projection (`src/codegen/exprs/property_access.yo`,
     `src/codegen/exprs/match.yo` and every other `(*cell)` projection of a unique `Box`). v0.2.77, beside decision

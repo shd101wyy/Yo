@@ -31,7 +31,7 @@ predicted the class. The issues are filed under `issues/2026-11-07-*` (§10).
 - **I0 (well-formedness).** No binding's origin contains its own place; no type names its own fields (O1).
 - **I1 (validity).** At every program point, for every live loan and every entry `(q, m)` in its origin, the owner of `q` is alive, `q` has not been moved, and `q` has not been written or dropped since the loan began unless through a `&mut` reference whose origin contains `q`.
 - **I2 (exclusivity).** For every live loan with an entry `(q, &mut)`, no other live loan has an entry overlapping `q`, and every access to a place overlapping `q` during the live range goes through a reference whose origin derives from that loan (a reborrow). For `(q, &)`: no live `&mut` entry overlaps `q`, and no write, move or drop of a place overlapping `q` occurs.
-- "**`&` means unchanged**" (`plans/VALUES_BY_DEFAULT.md` §3.10) is the corollary of I2 for `&` entries, and is what the verifier's alias reasoning consumes.
+- "**`&` means unchanged**" (`plans/archive/VALUES_BY_DEFAULT.md` §3.10) is the corollary of I2 for `&` entries, and is what the verifier's alias reasoning consumes.
 
 ## 3. The architecture: one origin per expression, five functions
 

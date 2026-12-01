@@ -314,7 +314,7 @@ stable_occurrence_key :: (fn(key : &String) -> usize)({
 /// type id is minted per instantiation, and canonicalizing reads the cwd.
 /// The value is an `Rc(String)` so a hit shares the path instead of copying
 /// it: once `String` is a value (VALUES_BY_DEFAULT V2b) a copy out of the map
-/// is a byte copy per mint (plans/handover/VBD_HANDOVER_2026-10-19.md §3.1).
+/// is a byte copy per mint (plans/archive/VBD_HANDOVER_2026-10-19.md §3.1).
 (g_stable_type_id_owner_memo : RefCell(HashMap(String, Rc(String)))) = RefCell(HashMap(String, Rc(String))).new(HashMap(String, Rc(String)).new());
 /// A top-level statement of a module, as an anchor for identity mints
 /// (plans/backlog/TYPE_SYSTEM_SOUNDNESS.md Phase 3.3): where it starts, and a label
@@ -1098,7 +1098,7 @@ owned_keys_record :: (fn(log : &OwnedKeys, key : &String) -> unit)({
     return(());
   });
   // Taken out of the map and stored back: a `get` copy is not the stored
-  // list once collections are values (plans/VALUES_BY_DEFAULT.md §6 V2a).
+  // list once collections are values (plans/archive/VALUES_BY_DEFAULT.md §6 V2a).
   key_owned := key.clone();
   log.by_owner.with_mut({ cur_owner, key_owned }(m) => {
     keys := match(m.remove(&cur_owner), .Some(k) => k, .None => ArrayList(String).new());
@@ -1329,10 +1329,10 @@ _parse_prefixed_int :: (fn(bytes : &String, start : usize, base : i64) -> Option
 /// reads it back as a sign + `u64` magnitude (`integer_value_fits_type`,
 /// src/types/utils.yo). The prefixed forms have always wrapped.
 ///
-/// It therefore must NOT use `String.parse_i64`, which is the public std API
+/// It therefore must NOT use `String.parse(i64)`, which is the public std API
 /// and follows Rust: it REJECTS anything outside `i64`. The decimal path parses
 /// the magnitude as a `u64` and reinterprets it, which is the same answer the
-/// old wrapping `parse_i64` gave for everything up to `u64.MAX` and `.None`
+/// old wrapping `i64` parse gave for everything up to `u64.MAX` and `.None`
 /// beyond it (no integer type can hold that, and every caller treats `.None`
 /// as "not representable").
 parse_raw_int :: (fn(raw : &String) -> Option(i64))({
@@ -1345,10 +1345,10 @@ parse_raw_int :: (fn(raw : &String) -> Option(i64))({
     (stripped.starts_with(`0o`) || stripped.starts_with(`0O`)) =>
       _parse_prefixed_int(&stripped, usize(2), i64(8)),
     // A signed literal is in i64's own range by construction.
-    stripped.starts_with(`-`) => stripped.parse_i64(),
+    stripped.starts_with(`-`) => stripped.parse(i64).ok(),
     // Unsigned magnitude, reinterpreted as the i64 bit pattern.
     true => match(
-      stripped.parse_u64(),
+      stripped.parse(u64).ok(),
       .Some(mag) => .Some(i64(mag)),
       .None => Option(i64).None
     )

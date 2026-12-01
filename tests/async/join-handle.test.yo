@@ -4,7 +4,7 @@
 pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
 import("std/libc/stdio");
-{ yield } :: import("std/async");
+{ yield_now } :: import("std/async/waker");
 { ArrayList } :: import("std/collections/array-list");
 { sleep } :: import("std/sys/timer");
 { RefCell } :: import("std/sync/refcell");
@@ -86,13 +86,13 @@ test("Test aborted task pending completion is safe", {
 // ---------------------------------------------------------------------------
 test("Test abort after completion is a no-op", {
   fut := io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     return(u64(11));
   });
   h := io.spawn(fut, io);
   // Drive the loop until the spawned task has finished without awaiting the
   // handle, so `state()` is read on a task nothing else has observed.
-  // Bounded poll, not one fixed sleep: `yield` parked on a 1 ms timer then, and
+  // Bounded poll, not one fixed sleep: `yield_now` parked on a 1 ms timer then, and
   // a single sleep(5) raced it — Windows' GetTickCount64 wheel has ~15.6 ms
   // granularity, so both timers fired in ONE wake batch and the awaiting test
   // body exited before the ready queue drained (macos-26-intel lost the same
@@ -137,7 +137,7 @@ test("Test abort cancels the pending timer and releases the task", {
     });
     h := io.spawn(fut, io);
     // Let the spawned task reach its suspension point.
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     assert(!h.is_finished(), "task should be parked on the 30 s sleep");
     assert(g_abort_capture_disposed == i32(0), "capture is alive while the task is");
     h.abort();
@@ -151,7 +151,7 @@ test("Test abort cancels the pending timer and releases the task", {
 });
 // An already-aborted future cannot be awaited or spawned again: `io.spawn`
 // consumes the future, so an aborted task is reachable only through its
-// handle, which reads `.None` (plans/VALUES_BY_DEFAULT.md §3.13 A1). The
+// handle, which reads `.None` (plans/archive/VALUES_BY_DEFAULT.md §3.13 A1). The
 // three "already aborted" cases of plans/archive/ASYNC_IO_API_AUDIT.md A2 are E0901.
 // ---------------------------------------------------------------------------
 // Cancellation gaps closed by plans/archive/ASYNC_IO_API_AUDIT.md A3.
@@ -179,7 +179,7 @@ test("aborting a task aborts the named child future it awaits", {
     v + i32(1)
   });
   hp := io.spawn(parent, io);
-  io.await(yield(io), io);
+  io.await(yield_now(io), io);
   hp.abort();
   io.await(sleep(u64(80), io), io);
   assert(!ran.*.with(cur => cur.*), "and its body never resumed past its sleep");
@@ -198,7 +198,7 @@ test("aborting a task leaves a task it joins running", {
   // The waiter owns the handle: `join` consumes it (§3.13 A3).
   waiter := io.async({ hs }(io : Io) => io.await(hs.join(io), io));
   hw := io.spawn(waiter, io);
-  io.await(yield(io), io);
+  io.await(yield_now(io), io);
   hw.abort();
   // Aborting the waiter aborted its join, which dropped the handle: the
   // joined task is detached and keeps running.
@@ -221,7 +221,7 @@ test("a user method named await compiles and runs as a method", {
   assert(match(h.await(io), .Some(v) => (v == i32(2)), .None => false), "JoinHandle.await is still the builtin");
 });
 // ---------------------------------------------------------------------------
-// A `JoinHandle` is a move-only value (plans/VALUES_BY_DEFAULT.md §3.13 A3):
+// A `JoinHandle` is a move-only value (plans/archive/VALUES_BY_DEFAULT.md §3.13 A3):
 // awaiting or joining it consumes it, `state`/`is_finished`/`abort`/`as_ptr`
 // borrow it, and a dropped handle detaches its task.
 // ---------------------------------------------------------------------------

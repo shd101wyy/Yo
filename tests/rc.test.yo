@@ -4,7 +4,7 @@ pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
-{ yield } :: import("std/async");
+{ yield_now } :: import("std/async/waker");
 { GlobalAllocator } :: import("std/allocator");
 { hash_one } :: import("std/hash");
 { RefCell } :: import("std/sync/refcell");
@@ -1590,7 +1590,7 @@ _CowLike :: struct(b : Rc(i32), n : i32);
 derive(_CowLike, Clone);
 _cow_task :: (fn(w : &_CowLike, io : Io) -> Impl(Future(usize, Io)))(
   io.async({ w : w.clone() }(io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     Rc.strong_count(&w.b)
   })
 );
@@ -1706,7 +1706,7 @@ test("a plain call with an own parameter still retains a field argument", {
 });
 // `Rc.strong_count(&x)` / `Arc.strong_count(&x)` read the count of the cell
 // `x` holds, in every shape: the live count for an `Rc` and for an `Arc` (read
-// atomically). A value has no count (plans/VALUES_BY_DEFAULT.md).
+// atomically). A value has no count (plans/reference/VALUES_AND_OWNERSHIP.md).
 test("Rc.strong_count and Arc.strong_count read the count of every cell shape", {
   // Rc
   b1 := Rc(i32).new(3);
@@ -1927,7 +1927,7 @@ test("a named tuple binding pushed into a container is disposed exactly once", {
   );
 });
 // ===========================================================================
-// The unique `Box` (plans/VALUES_BY_DEFAULT.md §3.2, V1 step 2): a uniquely
+// The unique `Box` (plans/archive/VALUES_BY_DEFAULT.md §3.2, V1 step 2): a uniquely
 // owned cell with no count. Explicit-copy: a copy point moves it, any other
 // copy is E0901, and `Box.clone(b)` is a deep copy. `g_ubox_disposed` counts
 // the disposes of `UBoxProbe` payloads.
@@ -2168,7 +2168,7 @@ test("unique Box: derive(Clone) and derive(Eq) go through a Box field", {
     .B => assert(false, "variant kept")
   );
 });
-// `Drop` (plans/VALUES_BY_DEFAULT.md decision 45, the new name of `Drop`)
+// `Drop` (plans/reference/VALUES_AND_OWNERSHIP.md decision 45, the new name of `Drop`)
 // on an `Rc` payload: the payload's destructor runs once, when the last
 // handle goes away, never while one is live; and `drop(h)` releases one
 // handle.
@@ -2247,7 +2247,7 @@ test("unique Box: a struct field of type Option(Box(T)) compiles and reads back"
   assert(q.o.is_none() && (q.n == i32(4)), "a None field is NULL");
 });
 // ---------------------------------------------------------------------------
-// Decision 46's doors (plans/VALUES_BY_DEFAULT.md §6 "Decision 46" step 1):
+// Decision 46's doors (plans/archive/VALUES_BY_DEFAULT.md §6 "Decision 46" step 1):
 // `Rc.try_unwrap` and `Rc.make_mut`, as Rust has them.
 // ---------------------------------------------------------------------------
 (mut(g_door_dropped) : i32) = i32(0);
@@ -2468,7 +2468,7 @@ test("an early return after or before a consume releases the local once", {
   assert(g_consume_disposed == (before + i32(4)), "consume at the end: once");
 });
 // ---------------------------------------------------------------------------
-// Decision 46 Generation B (plans/VALUES_BY_DEFAULT.md §6 "Decision 46" step
+// Decision 46 Generation B (plans/archive/VALUES_BY_DEFAULT.md §6 "Decision 46" step
 // 2): an `Rc`'s payload is read-only through the handle, so every write
 // through one is E0919, whose text names the doors.
 // ---------------------------------------------------------------------------
@@ -2609,7 +2609,7 @@ test("reads, & lends, the handle itself and the doors are not E0919", {
   n := match(Rc.try_unwrap(Rc.new(i32(4))), .Ok(v) => v, .Err(_) => i32(0));
   assert(n == i32(4), "try_unwrap moves the payload out of the only handle");
 });
-// --- The `alloc` parameter (plans/VALUES_BY_DEFAULT.md §3.2; `arc`'s twin in tests/arc.test.yo) ---
+// --- The `alloc` parameter (plans/archive/VALUES_BY_DEFAULT.md §3.2; `arc`'s twin in tests/arc.test.yo) ---
 test("rc alloc : .Some(a) places the cell in a, and the default does not", {
   counts := _counts();
   heap := _counting(addr_of(counts));
@@ -2739,7 +2739,7 @@ _cond_ct_field :: (fn(h : &_CondCtHolder) -> _CondCtBox)(cond(true => Rc.clone(h
 _cond_ct_take :: (fn(b : _CondCtBox) -> i32)(b.*.n);
 _cond_ct_async :: (fn(sink(q) : _CondCtBox, io : Io) -> Impl(Future(_CondCtBox, Io)))(
   io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     cond(
       false => Rc.clone(q),
       true => Rc.clone(q)
@@ -2812,7 +2812,7 @@ test("a compile-time-collapsed cond's return arm keeps the returned value alive"
 _cond_ct_async_return :: (fn(sink(q) : _CondCtBox, io : Io) -> Impl(Future(_CondCtBox, Io)))(
   io.async((io : Io) => {
     x := Rc.new(_CondBoxInner(n : i32(100)));
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     cond(true => return(Rc.clone(q)));
     x
   })
@@ -2865,7 +2865,7 @@ _cond_ct_fused :: (fn(q : &_CondCtBox, io : Io) -> Impl(Future(i32, Io)))({
   );
   y := cond(true => Rc.clone(q));
   io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     x.*.n + y.*.n
   })
 });
@@ -3013,9 +3013,9 @@ _rcv_exit_task :: (fn(o : Option(i32), io : Io) -> Impl(Future(i32, Io)))(
   io.async((io : Io) => {
     mut(hs) := ArrayList(Rc(_RcvCell)).new();
     hs.push(Rc.new(_RcvCell(n : i32(1))));
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     r := hs(usize(0)).*.peek_k(match(o, .Some(v) => v, .None => return(i32(5))), () => ());
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     r
   })
 );
@@ -3739,7 +3739,7 @@ test("Weak.upgrade over a recursive payload reads the cell", {
   assert(t == i32(9), "the upgraded handle reads the payload");
 });
 // ---------------------------------------------------------------------------
-// Decision 17 (plans/VALUES_BY_DEFAULT.md, V2c): copying an `Rc` needs
+// Decision 17 (plans/archive/VALUES_BY_DEFAULT.md, V2c): copying an `Rc` needs
 // `.clone()`. A second handle is a new owner, spelled `Rc.clone(h)`; a
 // handle's last use moves it.
 // ---------------------------------------------------------------------------

@@ -107,7 +107,7 @@ task's value back over a `Channel`.
 
 ```yo
 { Thread } :: import("std/thread");
-{ yield } :: import("std/async");
+{ yield_now } :: import("std/async/waker");
 
 // Spawn a dedicated thread (no async)
 thread := Thread(unit).spawn(io => {
@@ -118,7 +118,7 @@ thread.join();
 // Spawn a thread with async I/O
 thread := Thread(unit).spawn((io : Io) => {
   task := io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     return(i32(42));
   });
   result := io.await(task, io);
@@ -197,7 +197,7 @@ ThreadPool.is_shutdown : (fn(self : &ThreadPool) -> bool);
 
 ```yo
 { ThreadPool, spawn, spawn_on, worker_id } :: import("std/thread");
-{ yield } :: import("std/async");
+{ yield_now } :: import("std/async/waker");
 
 pool := ThreadPool.new(usize(4));
 
@@ -209,7 +209,7 @@ spawn(&pool, (io : Io) => {
 // Async tasks on the pool — each worker thread has its own event loop
 spawn(&pool, (io : Io) => {
   task := io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
   });
   io.await(task, io);
 });
@@ -394,8 +394,7 @@ implement `Sync` can be shared between threads (an `Arc` payload, a module-level
 
 - **Sendable**: primitives (`i32`, `bool`, etc.), value structs/enums/tuples composed of Send
   fields, `String`, `ArrayList(T)` and `HashSet(T)` when `T` is Send, `HashMap(K, V)` when `K` and `V` are (each owns its buffers uniquely), `Arc(T)` (its payload is `Send` and `Sync`), the `std/sync` types
-  (`Mutex(T)` and `Channel(T)` when `T` is Send, the `Atomic*` wrappers and the other locks), `Box(Dyn(Trait, Send))` (the concrete type is checked at `dyn(...)`; in v0.2.77 the
-  owned payload is still atomically counted), and function values (a named function or a closure) whose captures are
+  (`Mutex(T)` and `Channel(T)` when `T` is Send, the `Atomic*` wrappers and the other locks), `Box(Dyn(Trait, Send))` (the concrete type is checked at `dyn(...)`), and function values (a named function or a closure) whose captures are
   all Send and whose code reaches no non-Send module global — judged from the value where the
   compiler can see it: a spawn body, an `Impl(Fn(...), Send)` or `Impl(FnOnce(...), Send)` argument, a generic
   `where(T <: Send)` argument, a captured variable
@@ -475,7 +474,7 @@ no value: to return a result from a pool task, hand it back over a
 thread := Thread(unit).spawn((io : Io) => {
   // This thread has its own event loop
   task := io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
   });
   io.await(task, io);
 });
