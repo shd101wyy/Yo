@@ -1,0 +1,50 @@
+// The hand-written twin of the corpus row `coro-item-place-written-while-live` (COROUTINES.md §8): what today's
+// compiler does with the same program written as a state machine. From VERDICTS-98's probes.
+{ println } :: import("std/fmt");
+
+CoroutineState :: (fn(comptime(Y) : Type, comptime(T) : Type) -> comptime(Type))(
+  enum(
+    Yielded(value : Y),
+    Complete(value : T)
+  )
+);
+
+Coroutine :: (fn(comptime(R) : Type) -> comptime(Trait))(
+  trait(
+    Yield : Type,
+    Return : Type,
+    resume : (fn(self : &mut Self, arg : R) -> CoroutineState(Self.Yield, Self.Return))
+  )
+);
+
+// t4: an item that borrows a captured place; the place is written while the item is live,
+// after the coroutine's own last use.
+One :: (fn(comptime(p) : Origin) -> comptime(Type))(
+  struct(r : &(i64, p))
+);
+
+impl(
+  generic(p : Origin),
+  One(p),
+  Coroutine(unit)(
+    Yield : &(i64, p),
+    Return : unit,
+    resume : (fn(self : &mut Self, arg : unit) -> CoroutineState(&(i64, p), unit))(
+      .Yielded(self.r)
+    )
+  )
+);
+
+main :: (fn() -> unit)({
+  mut(x) := i64(7);
+  mut(c) := One(x)(r : &x);
+  match(
+    c.resume(()),
+    .Yielded(item) => {
+      x = i64(8);
+      println(`${item.*}`);
+    },
+    .Complete(_) => ()
+  );
+});
+export(main);

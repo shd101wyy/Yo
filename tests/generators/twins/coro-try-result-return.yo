@@ -1,0 +1,82 @@
+// E1: a three-step client handshake written by hand as a state machine (what a model writes
+// today). Each `resume` takes the server's line and yields the line to send; the last step
+// completes with the session or an error. Implements the proposed `Coroutine` trait.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+
+CoroutineState :: (fn(comptime(Y) : Type, comptime(T) : Type) -> comptime(Type))(
+  enum(
+    Yielded(value : Y),
+    Complete(value : T)
+  )
+);
+
+Coroutine :: (fn(comptime(R) : Type) -> comptime(Trait))(
+  trait(
+    Yield : Type,
+    Return : Type,
+    resume : (fn(self : &mut Self, arg : R) -> CoroutineState(Self.Yield, Self.Return))
+  )
+);
+
+Session :: struct(user : String);
+HandshakeError :: enum(BadGreeting, Refused, Denied);
+
+Phase :: enum(AwaitGreeting, AwaitHello, AwaitAuth, Done);
+derive(Phase, Copy, Clone);
+
+Handshake :: struct(phase : Phase, user : String);
+
+impl(
+  Handshake,
+  Coroutine(String)(
+    Yield : String,
+    Return : Result(Session, HandshakeError),
+    resume : (fn(self : &mut Self, arg : String) -> CoroutineState(String, Result(Session, HandshakeError)))(
+      match(
+        self.phase,
+        .AwaitGreeting => cond(
+          arg.starts_with(`220`) => {
+            self.phase = .AwaitHello;
+            .Yielded(`HELO ${self.user}`)
+          },
+          true => {
+            self.phase = .Done;
+            .Complete(.Err(.BadGreeting))
+          }
+        ),
+        .AwaitHello => cond(
+          arg.starts_with(`250`) => {
+            self.phase = .AwaitAuth;
+            .Yielded(`AUTH ${self.user}`)
+          },
+          true => {
+            self.phase = .Done;
+            .Complete(.Err(.Refused))
+          }
+        ),
+        .AwaitAuth => {
+          self.phase = .Done;
+          cond(
+            arg.starts_with(`235`) => .Complete(.Ok(Session(user : self.user.clone()))),
+            true => .Complete(.Err(.Denied))
+          )
+        },
+        .Done => __yo_panic("coroutine resumed after completion")
+      )
+    )
+  )
+);
+
+main :: (fn() -> unit)({
+  mut(h) := Handshake(phase : .AwaitGreeting, user : `ada`);
+  match(h.resume(`220 ready`), .Yielded(line) => println(`send: ${line}`), .Complete(_) => println(`ended early`));
+  match(h.resume(`250 hello`), .Yielded(line) => println(`send: ${line}`), .Complete(_) => println(`ended early`));
+  match(
+    h.resume(`235 ok`),
+    .Yielded(line) => println(`send: ${line}`),
+    .Complete(.Ok(s)) => println(`session for ${s.user}`),
+    .Complete(.Err(_)) => println(`failed`)
+  );
+});
+export(main);

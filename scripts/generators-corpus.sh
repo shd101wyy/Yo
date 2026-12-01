@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+# The corpus of the suspendable body (plans/backlog/GENERATORS.md §9.1, G-0c;
+# plans/backlog/COROUTINES.md §8 and §9 row 1, C-0b). Each row of
+# tests/generators/corpus.tsv names a Yo program, tests/generators/corpus/<id>.yo,
+# spelled in the syntax G-1 and C-1 will land, and the same row encoded in the
+# reference checker's toy language (tests/generators/model-corpus.test.yo, which
+# the language suite runs).
+#
+# The programs are plain `.yo` files, never `.test.yo`, so `yo test ./tests`
+# never runs them: none can type-check before G-1. This script is their gate.
+#
+# Manifest columns (tab-separated, `#` lines are comments):
+#   id      the row; the program is tests/generators/corpus/<id>.yo
+#   rule    the rule the row tests (G1–G14 of GENERATORS.md §2, C1–C16 and §4 of
+#           COROUTINES.md §2)
+#   kind    neg (rejected once the rules land) | pos (a control)
+#   expect  the verdict once the rules land, as the reference checker returns it:
+#           ACCEPT, an existing code (E0601 E0602 E0610 E0612 E0613 E0901 E0909
+#           E0911 E0912 E0916 E0923 E0939 E0940), or a rule the plans name but G-1
+#           and C-1 number: YIELD_PLACEMENT, LIVE_ACROSS_YIELD, BODY_FORM,
+#           FRAME_CYCLE, AWAIT_IN_BODY, TRY_ITEM, IMPL_POSITION
+#   anchor  where the row comes from: G§9.1, C§8, or `model` (an interaction the
+#           reference checker found, recorded in the plans)
+#   twin    the verdict of the hand-written state-machine twin,
+#           tests/generators/twins/<id>.yo, on today's compiler: `-` (no twin),
+#           `run` (compiles and exits 0), `run-<rc>`, `compile-fail`, or
+#           `<code>|<text>` where <code> is the first error's code and <text> a
+#           fixed string its message starts with
+#
+# Modes:
+#   today   (default; the G-0c/C-0b gate) every corpus program parses and is
+#           formatted (`yo fmt --check`), and every twin behaves as its `twin`
+#           column says. A twin that changes is progress (re-record it) or a
+#           regression.
+#   target  (the G-1/C-1 gate) every corpus program behaves as its `expect`
+#           column says under `yo check`. A plan-named rule passes on any
+#           rejection until G-1/C-1 number it: add its code to RULE_CODES then.
+# Both modes first cross-check the manifest against the programs and against the
+# model test's `verdict("<id>", …, "<expect>")` calls.
+#
+# Usage (from the repository root):
+#   YO=<yo binary> bash scripts/generators-corpus.sh [today|target]
+# `today` runs one `yo fmt --check` per program and one check (plus a compile and
+# a run when the twin runs) per twin: a few minutes on one core, no heavy-lock slot.
+
+set -uo pipefail
+
+MODE=${1:-today}
+YO=${YO:-yo}
+ROOT=$PWD
+MANIFEST=tests/generators/corpus.tsv
+CORPUS=tests/generators/corpus
+TWINS=tests/generators/twins
+MODEL_TEST=tests/generators/model-corpus.test.yo
+[ -f "$MANIFEST" ] && [ -d std ] || { echo "run from the repository root" >&2; exit 2; }
+case "$MODE" in today | target) ;; *) echo "mode is today or target, got $MODE" >&2; exit 2 ;; esac
+
+# The codes G-1/C-1 assign to the rules the plans name but have not numbered.
+# Empty means "any rejection" (the row cannot be checked more precisely yet).
+declare -A RULE_CODES=([YIELD_PLACEMENT]="" [LIVE_ACROSS_YIELD]="" [BODY_FORM]="" [FRAME_CYCLE]="" [AWAIT_IN_BODY]="" [TRY_ITEM]="" [IMPL_POSITION]="")
+
+fail=0
+problem() { echo "  FAIL $1"; fail=$((fail + 1)); }
+
+# --- cross-checks -----------------------------------------------------------
+ids=$(grep -v '^#' "$MANIFEST" | awk -F'\t' 'NF && $1 != "id" { print $1 }')
+for f in "$CORPUS"/*.yo; do
+  id=$(basename "$f" .yo)
+  grep -qx "$id" <<<"$ids" || problem "$id: program has no manifest row"
+done
+for f in "$TWINS"/*.yo; do
+  id=$(basename "$f" .yo)
+  grep -qx "$id" <<<"$ids" || problem "$id: twin has no manifest row"
+done
+model=$(perl -0777 -ne 'while (/verdict\(\s*"([a-z0-9-]+)",.*?"([A-Za-z0-9_@]+)"\s*\)\s*;/sg) { print "$1\t$2\n" }' "$MODEL_TEST")
+while IFS=$'\t' read -r id rule kind expect anchor twin; do
+  [ -z "$id" ] && continue
+  case "$id" in \#* | id) continue ;; esac
+  [ -f "$CORPUS/$id.yo" ] || problem "$id: no program $CORPUS/$id.yo"
+  got=$(awk -F'\t' -v id="$id" '$1 == id { print $2 }' <<<"$model")
+  [ "$got" = "$expect" ] || problem "$id: the model test expects '${got:-nothing}', the manifest '$expect'"
+  case "$kind" in neg) [ "$expect" != ACCEPT ] || problem "$id: a neg row expects ACCEPT" ;; pos) [ "$expect" = ACCEPT ] || problem "$id: a pos row expects $expect" ;; *) problem "$id: kind '$kind'" ;; esac
+  if [ "$twin" = - ]; then
+    [ ! -f "$TWINS/$id.yo" ] || problem "$id: a twin exists but the manifest records none"
+  else
+    [ -f "$TWINS/$id.yo" ] || problem "$id: the manifest records a twin, $TWINS/$id.yo is missing"
+  fi
+done < <(grep -v '^#' "$MANIFEST")
+mcount=$(grep -c . <<<"$model")
+rcount=$(grep -c . <<<"$ids")
+[ "$mcount" = "$rcount" ] || problem "the model test has $mcount verdicts, the manifest $rcount rows"
+
+# --- the programs -----------------------------------------------------------
+OUT=$(mktemp -d)
+trap 'rm -rf "$OUT"' EXIT
+pass=0
+while IFS=$'\t' read -r id rule kind expect anchor twin; do
+  [ -z "$id" ] && continue
+  case "$id" in \#* | id) continue ;; esac
+  if [ "$MODE" = today ]; then
+    if "$YO" fmt --check "$CORPUS/$id.yo" > "$OUT/$id.fmt" 2>&1; then
+      pass=$((pass + 1))
+    else
+      problem "$id: does not parse or is not formatted: $(head -1 "$OUT/$id.fmt")"
+    fi
+    [ "$twin" = - ] && continue
+    log="$OUT/$id.twin"
+    "$YO" check "$TWINS/$id.yo" --std-path "$ROOT/std" > "$log" 2>&1
+    rc=$?
+    case "$twin" in
+      run | run-* | compile-fail)
+        if [ $rc -ne 0 ]; then
+          problem "$id: twin recorded as $twin, check rc=$rc: $(grep -m1 '^error' "$log")"
+          continue
+        fi
+        if ! "$YO" compile "$TWINS/$id.yo" --std-path "$ROOT/std" -o "$OUT/$id.bin" > "$log.c" 2>&1; then
+          [ "$twin" = compile-fail ] && { pass=$((pass + 1)); continue; }
+          problem "$id: twin recorded as $twin, compile failed"
+          continue
+        fi
+        [ "$twin" = compile-fail ] && { problem "$id: twin recorded as compile-fail, it compiles"; continue; }
+        "$OUT/$id.bin" > "$OUT/$id.run" 2>&1
+        rrc=$?
+        want=0
+        [ "$twin" = run ] || want=${twin#run-}
+        [ "$rrc" = "$want" ] && pass=$((pass + 1)) || problem "$id: twin exits $rrc, recorded $twin"
+        ;;
+      *)
+        code=${twin%%|*}
+        text=${twin#*|}
+        first=$(grep -m1 -oE '^error(\[E[0-9]+\])?' "$log" | sed -E 's/^error\[?//; s/\]$//')
+        if [ $rc -eq 0 ]; then
+          problem "$id: twin recorded as rejected ($twin), check accepted it"
+        elif [ "$first" != "${code#-}" ]; then
+          problem "$id: twin's first error is '${first:-uncoded}', recorded '$code': $(grep -m1 '^error' "$log")"
+        elif ! grep -m1 '^error' "$log" | grep -qF -- "$text"; then
+          problem "$id: twin's first error no longer says '$text': $(grep -m1 '^error' "$log")"
+        else
+          pass=$((pass + 1))
+        fi
+        ;;
+    esac
+  else
+    log="$OUT/$id.log"
+    "$YO" check "$CORPUS/$id.yo" --std-path "$ROOT/std" > "$log" 2>&1
+    rc=$?
+    first=$(grep -m1 -oE '^error(\[E[0-9]+\])?' "$log" | sed -E 's/^error\[?//; s/\]$//')
+    case "$expect" in
+      ACCEPT)
+        [ $rc -eq 0 ] && pass=$((pass + 1)) || problem "$id: expected accepted, check rc=$rc: $(grep -m1 '^error' "$log")" ;;
+      E[0-9]*)
+        if [ $rc -ne 0 ] && [ "$first" = "$expect" ]; then pass=$((pass + 1)); else problem "$id: expected $expect, got rc=$rc first='${first:-none}'"; fi ;;
+      *)
+        want=${RULE_CODES[$expect]-}
+        if [ $rc -ne 0 ] && { [ -z "$want" ] || [ "$first" = "$want" ]; }; then pass=$((pass + 1)); else problem "$id: expected $expect${want:+ ($want)}, got rc=$rc first='${first:-none}'"; fi ;;
+    esac
+  fi
+done < <(grep -v '^#' "$MANIFEST")
+
+echo "generators corpus ($MODE): $pass passed, $fail failed"
+[ $fail -eq 0 ]
