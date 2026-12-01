@@ -1846,7 +1846,838 @@ check_why :: (fn(text : &String, ablate : u64) -> String)({
   ck := check_program(text, ablate);
   `${ck.err}: ${ck.why}`
 });
+// ============================================================================
+// The interpreter
+// ============================================================================
+ValE :: enum(
+  Unit,
+  Int(n : i64),
+  /// A borrow of a cell, with the cell's write stamp when it was taken.
+  Ref(cell : usize, stamp : u64),
+  List(items : ArrayList(Rc(Self))),
+  /// A user struct whose `Drop` reads through its field.
+  Holder(inner : Rc(Self)),
+  Pair(a : Rc(Self), b : Rc(Self)),
+  /// A generator or coroutine instance, held by value.
+  GenV(inst : usize),
+  /// A `Box`: its payload lives in a heap cell that never moves.
+  BoxV(cell : usize),
+  /// A closure: its captured values and its literal.
+  Clo(caps : ArrayList(Rc(Self)), node : Sx),
+  /// `.None` from a finished generator.
+  Done
+);
+Val :: Rc(ValE);
+unit_v :: (fn() -> Val)(Rc.new(ValE.Unit));
+IT_REF :: usize(0);
+IT_OWNED :: usize(1);
+IT_GEN :: usize(2);
+IT_RANGE :: usize(3);
+/// A hidden iterator: over a borrowed list (re-read through its borrow at
+/// each step), an owned list, a generator held by value, or a range.
+Iter :: struct(kind : usize, cell : usize, stamp : u64, pos : usize, items : ArrayList(Val), inst : usize, n : i64);
+F_SEQ :: usize(0);
+F_LOOP :: usize(1);
+F_FOR :: usize(2);
+/// One level of a running body's control stack: statements `list[idx..]`.
+Frame :: struct(list : Sx, idx : usize, kind : usize, count : i64, mark : usize, it : usize, var : usize, first : usize);
+I_PLAIN :: usize(0);
+I_GEN :: usize(1);
+I_CORO :: usize(2);
+S_NEW :: usize(0);
+S_SUSPENDED :: usize(1);
+S_RUNNING :: usize(2);
+S_DONE :: usize(3);
+Rt :: struct(
+  prog : Sx,
+  err : String,
+  names : ArrayList(String),
+  c_alive : ArrayList(bool),
+  c_stamp : ArrayList(u64),
+  c_val : ArrayList(Val),
+  its : ArrayList(Iter),
+  i_kind : ArrayList(usize),
+  i_node : ArrayList(Sx),
+  i_scope : ArrayList(ArrayList(Bind)),
+  i_stack : ArrayList(ArrayList(Frame)),
+  i_state : ArrayList(usize),
+  i_pending : ArrayList(usize),
+  i_pending_let : ArrayList(bool),
+  i_out : ArrayList(Val),
+  steps : usize
+);
+rt_fail :: (fn(rt : &mut Rt, what : &(str, static)) -> unit)({
+  if(rt.err.len() == usize(0), {
+    rt.err = String.from(what);
+  });
+});
+rt_ok :: (fn(rt : &Rt) -> bool)(rt.err.len() == usize(0));
+rt_name :: (fn(rt : &mut Rt, x : &Sx) -> usize)({
+  s := sx_text(x);
+  mut(i) := usize(0);
+  while(i < rt.names.len(), {
+    if(rt.names(i) == s, {
+      return(i);
+    });
+    i = (i + usize(1));
+  });
+  rt.names.push(s);
+  rt.names.len() - usize(1)
+});
+new_cell :: (fn(rt : &mut Rt, v : Val) -> usize)({
+  rt.c_alive.push(true);
+  rt.c_stamp.push(u64(0));
+  rt.c_val.push(v);
+  rt.c_alive.len() - usize(1)
+});
+/// A read through a borrow: of a dead cell (its scope ended, its frame
+/// moved), or of one its owner wrote after the borrow was taken.
+check_ref :: (fn(rt : &mut Rt, c : usize, s : u64) -> unit)(
+  cond(
+    !rt.c_alive(c) => rt_fail(rt, "DANGLING"),
+    (rt.c_stamp(c) != s) => rt_fail(rt, "STALE"),
+    true => ()
+  )
+);
+/// Reads every borrow a value holds.
+read_val :: (fn(rt : &mut Rt, v : &Val) -> unit)(
+  match(
+    &v.*.*,
+    .Ref(c, s) => check_ref(rt, c.*, s.*),
+    .Holder(inner) => recur(rt, &inner.*),
+    .Pair(a, b) => {
+      recur(rt, &a.*);
+      recur(rt, &b.*);
+    },
+    .List(items) => {
+      mut(i) := usize(0);
+      while(i < items.len(), {
+        recur(rt, &items(i));
+        i = (i + usize(1));
+      });
+    },
+    .Clo(caps, _) => {
+      mut(i) := usize(0);
+      while(i < caps.len(), {
+        recur(rt, &caps(i));
+        i = (i + usize(1));
+      });
+    },
+    .BoxV(c) => {
+      h := Rc.clone(&rt.c_val(c.*));
+      recur(rt, &h);
+    },
+    _ => ()
+  )
+);
+/// A value's drop: a `holder` reads through its field; a generator drops
+/// its frame (G9, C9); a box its heap cell.
+drop_val :: (fn(rt : &mut Rt, v : &Val) -> unit)(
+  match(
+    &v.*.*,
+    .Holder(inner) => {
+      read_val(rt, &inner.*);
+      recur(rt, &inner.*);
+    },
+    .Pair(a, b) => {
+      recur(rt, &a.*);
+      recur(rt, &b.*);
+    },
+    .List(items) => {
+      mut(i) := usize(0);
+      while(i < items.len(), {
+        recur(rt, &items(i));
+        i = (i + usize(1));
+      });
+    },
+    .GenV(j) => drop_inst(rt, j.*),
+    .BoxV(c) => {
+      h := Rc.clone(&rt.c_val(c.*));
+      rt.c_val(c.*) = unit_v();
+      recur(rt, &h);
+      rt.c_alive(c.*) = false;
+    },
+    _ => ()
+  )
+);
+/// Kills the cells bound after `mark` in instance `j`, newest first,
+/// dropping what they hold.
+pop_cells :: (fn(rt : &mut Rt, j : usize, mark : usize) -> unit)({
+  while(rt.i_scope(j).len() > mark, {
+    match(
+      rt.i_scope(j).pop(),
+      .Some(b) => {
+        v := Rc.clone(&rt.c_val(b.place));
+        rt.c_val(b.place) = unit_v();
+        drop_val(rt, &v);
+        rt.c_alive(b.place) = false;
+      },
+      .None => ()
+    );
+  });
+});
+drop_inst :: (fn(rt : &mut Rt, j : usize) -> unit)({
+  if((rt.i_state(j) == S_NEW) || (rt.i_state(j) == S_SUSPENDED), {
+    rt.i_state(j) = S_DONE;
+    // Hidden iterators that own a generator drop it with the frame.
+    mut(k) := rt.i_stack(j).len();
+    while(k > usize(0), {
+      k = (k - usize(1));
+      if(rt.i_stack(j)(k).kind == F_FOR, {
+        it := rt.i_stack(j)(k).it;
+        if(rt.its(it).kind == IT_GEN, {
+          drop_inst(rt, rt.its(it).inst);
+        });
+      });
+    });
+    pop_cells(rt, j, usize(0));
+  });
+});
+/// A move of a generator relocates its frame: every cell is copied to a new
+/// one and the old one dies, so a borrow into the frame now dangles. A
+/// child held by value moves with it; a boxed one does not.
+relocate :: (fn(rt : &mut Rt, j : usize) -> unit)({
+  mut(i) := usize(0);
+  while(i < rt.i_scope(j).len(), {
+    prev := rt.i_scope(j)(i).place;
+    v := Rc.clone(&rt.c_val(prev));
+    match(
+      &v.*,
+      .GenV(k) => recur(rt, k.*),
+      _ => ()
+    );
+    n := new_cell(rt, v);
+    rt.c_alive(prev) = false;
+    rt.i_scope(j)(i).place = n;
+    i = (i + usize(1));
+  });
+  mut(f) := usize(0);
+  while(f < rt.i_stack(j).len(), {
+    if(rt.i_stack(j)(f).kind == F_FOR, {
+      it := rt.i_stack(j)(f).it;
+      if(rt.its(it).kind == IT_GEN, {
+        recur(rt, rt.its(it).inst);
+      });
+    });
+    f = (f + usize(1));
+  });
+});
+rt_lookup :: (fn(rt : &mut Rt, j : usize, x : &Sx) -> usize)({
+  n := rt_name(rt, x);
+  mut(i) := rt.i_scope(j).len();
+  while(i > usize(0), {
+    i = (i - usize(1));
+    if(rt.i_scope(j)(i).name == n, {
+      return(rt.i_scope(j)(i).place);
+    });
+  });
+  // A module-level place: instance 0's.
+  mut(g) := rt.i_scope(usize(0)).len();
+  while(g > usize(0), {
+    g = (g - usize(1));
+    if(rt.i_scope(usize(0))(g).name == n, {
+      return(rt.i_scope(usize(0))(g).place);
+    });
+  });
+  rt_fail(rt, "MODEL_ERROR");
+  NONE
+});
+rt_bind :: (fn(rt : &mut Rt, j : usize, x : &Sx, v : Val) -> unit)({
+  n := rt_name(rt, x);
+  c := new_cell(rt, v);
+  rt.i_scope(j).push(Bind(name : n, place : c, body : j));
+});
+new_inst :: (fn(rt : &mut Rt, kind : usize, node : Sx) -> usize)({
+  rt.i_kind.push(kind);
+  rt.i_node.push(node);
+  rt.i_scope.push(ArrayList(Bind).new());
+  rt.i_stack.push(ArrayList(Frame).new());
+  rt.i_state.push(S_NEW);
+  rt.i_pending.push(NONE);
+  rt.i_pending_let.push(false);
+  rt.i_out.push(unit_v());
+  rt.i_kind.len() - usize(1)
+});
+is_moved_val :: (fn(v : &Val) -> bool)(
+  match(&v.*.*, .Int(_) => false, .Ref(_, _) => false, .Unit => false, .Done => false, _ => true)
+);
+/// The value a name holds, moved out of its cell when it is not `Copy`
+/// (a moved generator relocates).
+take :: (fn(rt : &mut Rt, j : usize, x : &Sx) -> Val)({
+  c := rt_lookup(rt, j, x);
+  if(c == NONE, {
+    return(unit_v());
+  });
+  v := Rc.clone(&rt.c_val(c));
+  if(is_moved_val(&v), {
+    rt.c_val(c) = unit_v();
+  });
+  match(
+    &v.*,
+    .GenV(k) => relocate(rt, k.*),
+    _ => ()
+  );
+  v
+});
+/// The value behind a name, through borrows and boxes (not moved).
+target :: (fn(rt : &mut Rt, v : &Val) -> Val)(
+  match(
+    &v.*.*,
+    .Ref(c, s) => {
+      check_ref(rt, c.*, s.*);
+      w := Rc.clone(&rt.c_val(c.*));
+      recur(rt, &w)
+    },
+    .BoxV(c) => {
+      w := Rc.clone(&rt.c_val(c.*));
+      recur(rt, &w)
+    },
+    _ => Rc.clone(v)
+  )
+);
+lit_val :: (fn(t : &Sx) -> Val)(
+  cond(
+    sx_head_is(t, "list") => {
+      mut(items) := ArrayList(Val).new();
+      items.push(Rc.new(ValE.Int(i64(1))));
+      items.push(Rc.new(ValE.Int(i64(2))));
+      Rc.new(ValE.List(items))
+    },
+    true => Rc.new(ValE.Int(i64(1)))
+  )
+);
+rt_eval :: (fn(rt : &mut Rt, j : usize, e : &Sx) -> Val)(
+  cond(
+    !rt_ok(rt) => unit_v(),
+    sx_is_atom(e) => take(rt, j, e),
+    sx_head_is(e, "lit") => lit_val(&sx_at(e, usize(1))),
+    sx_head_is(e, "range") => Rc.new(ValE.Int(sx_int(&sx_at(e, usize(1))))),
+    (sx_head_is(e, "&") || sx_head_is(e, "&mut")) => {
+      c := rt_lookup(rt, j, &sx_at(e, usize(1)));
+      cond((c == NONE) => unit_v(), true => Rc.new(ValE.Ref(c, rt.c_stamp(c))))
+    },
+    (sx_head_is(e, "&.") || (sx_head_is(e, "&mut.") || sx_head_is(e, "&box."))) => {
+      c := rt_lookup(rt, j, &sx_at(e, usize(1)));
+      cond(
+        (c == NONE) => unit_v(),
+        true => {
+          v := Rc.clone(&rt.c_val(c));
+          match(
+            &v.*,
+            .Ref(t, s) => {
+              check_ref(rt, t.*, s.*);
+              Rc.new(ValE.Ref(t.*, s.*))
+            },
+            .BoxV(h) => Rc.new(ValE.Ref(h.*, rt.c_stamp(h.*))),
+            _ => Rc.new(ValE.Ref(c, rt.c_stamp(c)))
+          )
+        }
+      )
+    },
+    (sx_head_is(e, "*") || sx_head_is(e, "elem")) => {
+      c := rt_lookup(rt, j, &sx_at(e, usize(1)));
+      cond(
+        (c == NONE) => unit_v(),
+        true => {
+          v := Rc.clone(&rt.c_val(c));
+          w := target(rt, &v);
+          match(
+            &w.*,
+            .List(items) => cond((items.len() > usize(0)) => Rc.clone(&items(usize(0))), true => Rc.new(ValE.Int(i64(0)))),
+            .Ref(_, _) => cond(sx_head_is(e, "elem") => w, true => Rc.new(ValE.Int(i64(0)))),
+            _ => Rc.new(ValE.Int(i64(0)))
+          )
+        }
+      )
+    },
+    sx_head_is(e, "+") => {
+      rt_eval(rt, j, &sx_at(e, usize(1)));
+      rt_eval(rt, j, &sx_at(e, usize(2)));
+      Rc.new(ValE.Int(i64(1)))
+    },
+    sx_head_is(e, "call") => rt_call(rt, j, e),
+    (sx_head_is(e, "gen") || sx_head_is(e, "coro")) => {
+      caps := sx_at(e, usize(1));
+      mut(vals) := ArrayList(Val).new();
+      mut(i) := usize(1);
+      while(i < sx_len(&caps), {
+        vals.push(rt_eval(rt, j, &sx_at(&caps, i)));
+        i = (i + usize(1));
+      });
+      k := new_inst(rt, cond(sx_head_is(e, "coro") => I_CORO, true => I_GEN), Rc.clone(e));
+      mut(m) := usize(1);
+      while(m < sx_len(&caps), {
+        rt_bind(rt, k, &sx_at(&caps, m), Rc.clone(&vals(m - usize(1))));
+        m = (m + usize(1));
+      });
+      Rc.new(ValE.GenV(k))
+    },
+    (sx_head_is(e, "closure") || (sx_head_is(e, "async") || sx_head_is(e, "fnlit"))) => {
+      mut(vals) := ArrayList(Val).new();
+      if(!sx_head_is(e, "fnlit"), {
+        caps := sx_at(e, usize(1));
+        mut(i) := usize(1);
+        while(i < sx_len(&caps), {
+          vals.push(rt_eval(rt, j, &sx_at(&caps, i)));
+          i = (i + usize(1));
+        });
+      });
+      Rc.new(ValE.Clo(vals, Rc.clone(e)))
+    },
+    sx_head_is(e, "call-closure") => {
+      c := rt_lookup(rt, j, &sx_at(e, usize(1)));
+      cond(
+        (c == NONE) => unit_v(),
+        true => {
+          v := Rc.clone(&rt.c_val(c));
+          match(
+            &v.*,
+            .Clo(vals, node) => {
+              k := new_inst(rt, I_PLAIN, Rc.clone(node));
+              caps := sx_at(node, usize(1));
+              mut(m) := usize(1);
+              while(m < sx_len(&caps), {
+                rt_bind(rt, k, &sx_at(&caps, m), Rc.clone(&vals(m - usize(1))));
+                m = (m + usize(1));
+              });
+              run_plain(rt, k, cond(sx_head_is(node, "fnlit") => usize(1), true => usize(2)))
+            },
+            _ => unit_v()
+          )
+        }
+      )
+    },
+    sx_head_is(e, "new-list") => Rc.new(ValE.List(ArrayList(Val).new())),
+    sx_head_is(e, "box") => {
+      v := rt_eval(rt, j, &sx_at(e, usize(1)));
+      Rc.new(ValE.BoxV(new_cell(rt, v)))
+    },
+    (sx_head_is(e, "rc") || (sx_head_is(e, "dyn") || (sx_head_is(e, "await") || sx_head_is(e, "try")))) => rt_eval(rt, j, &sx_at(e, usize(1))),
+    sx_head_is(e, "holder") => Rc.new(ValE.Holder(rt_eval(rt, j, &sx_at(e, usize(1))))),
+    sx_head_is(e, "pair") => {
+      a := rt_eval(rt, j, &sx_at(e, usize(1)));
+      b := rt_eval(rt, j, &sx_at(e, usize(2)));
+      Rc.new(ValE.Pair(a, b))
+    },
+    (sx_head_is(e, "next") || sx_head_is(e, "resume")) => {
+      c := rt_lookup(rt, j, &sx_at(e, usize(1)));
+      arg := cond(sx_head_is(e, "resume") => rt_eval(rt, j, &sx_at(e, usize(2))), true => unit_v());
+      cond(
+        (c == NONE) => unit_v(),
+        true => {
+          v := Rc.clone(&rt.c_val(c));
+          g := target(rt, &v);
+          match(&g.*, .GenV(k) => resume(rt, k.*, arg), _ => unit_v())
+        }
+      )
+    },
+    sx_head_is(e, "clone") => {
+      c := rt_lookup(rt, j, &sx_at(e, usize(1)));
+      cond((c == NONE) => unit_v(), true => Rc.clone(&rt.c_val(c)))
+    },
+    sx_head_is(e, "slot") => rt_eval(rt, j, &sx_at(e, usize(1))),
+    true => unit_v()
+  )
+);
+rt_call :: (fn(rt : &mut Rt, j : usize, e : &Sx) -> Val)({
+  name := sx_text(&sx_at(e, usize(1)));
+  mut(f) := usize(0);
+  while(f < sx_len(&rt.prog), {
+    d := sx_at(&rt.prog, f);
+    if(sx_head_is(&d, "fn") && (sx_text(&sx_at(&d, usize(1))) == name), {
+      params := sx_at(&d, usize(2));
+      mut(vals) := ArrayList(Val).new();
+      mut(i) := usize(0);
+      while(i < sx_len(&params), {
+        vals.push(rt_eval(rt, j, &sx_at(e, i + usize(2))));
+        i = (i + usize(1));
+      });
+      k := new_inst(rt, I_PLAIN, Rc.clone(&d));
+      mut(m) := usize(0);
+      while(m < sx_len(&params), {
+        rt_bind(rt, k, &sx_at(&sx_at(&params, m), usize(0)), Rc.clone(&vals(m)));
+        m = (m + usize(1));
+      });
+      return(run_plain(rt, k, usize(4)));
+    });
+    f = (f + usize(1));
+  });
+  rt_fail(rt, "MODEL_ERROR");
+  unit_v()
+});
+/// Runs a function or closure body to its end; its value.
+run_plain :: (fn(rt : &mut Rt, k : usize, first : usize) -> Val)({
+  node := Rc.clone(&rt.i_node(k));
+  rt.i_stack(k).push(Frame(list : node, idx : first, kind : F_SEQ, count : i64(0), mark : usize(0), it : NONE, var : NONE, first : first));
+  rt.i_state(k) = S_RUNNING;
+  step(rt, k);
+  Rc.clone(&rt.i_out(k))
+});
+/// `next` / `resume`: runs instance `k` to its next `yield` or its end.
+resume :: (fn(rt : &mut Rt, k : usize, arg : Val) -> Val)({
+  st := rt.i_state(k);
+  if(st == S_DONE, {
+    if(rt.i_kind(k) == I_CORO, {
+      rt_fail(rt, "TRAP");
+    });
+    return(Rc.new(ValE.Done));
+  });
+  if(st == S_RUNNING, {
+    rt_fail(rt, "MODEL_ERROR");
+    return(unit_v());
+  });
+  if(st == S_NEW, {
+    node := Rc.clone(&rt.i_node(k));
+    rt.i_stack(k).push(Frame(list : Rc.clone(&node), idx : usize(3), kind : F_SEQ, count : i64(0), mark : rt.i_scope(k).len(), it : NONE, var : NONE, first : usize(3)));
+    params := sx_at(&node, usize(2));
+    if(sx_len(&params) > usize(0), {
+      rt_bind(rt, k, &sx_at(&sx_at(&params, usize(0)), usize(0)), Rc.clone(&arg));
+    });
+  });
+  if(st == S_SUSPENDED, {
+    p := rt.i_pending(k);
+    if(p != NONE, {
+      cond(
+        rt.i_pending_let(k) => {
+          rt.i_scope(k).push(Bind(name : p, place : new_cell(rt, Rc.clone(&arg)), body : k));
+        },
+        true => {
+          mut(i) := rt.i_scope(k).len();
+          while(i > usize(0), {
+            i = (i - usize(1));
+            if(rt.i_scope(k)(i).name == p, {
+              c := rt.i_scope(k)(i).place;
+              rt.c_val(c) = Rc.clone(&arg);
+              rt.c_stamp(c) = (rt.c_stamp(c) + u64(1));
+              break;
+            });
+          });
+        }
+      );
+      rt.i_pending(k) = NONE;
+    });
+  });
+  rt.i_state(k) = S_RUNNING;
+  step(rt, k)
+});
+/// Suspends at a `yield`: the item goes to the consumer.
+suspend :: (fn(rt : &mut Rt, k : usize, item : Val, pending : usize, is_let : bool) -> Val)({
+  rt.i_pending(k) = pending;
+  rt.i_pending_let(k) = is_let;
+  rt.i_state(k) = S_SUSPENDED;
+  item
+});
+/// Ends instance `k`: its scopes close, its value is the completion.
+finish :: (fn(rt : &mut Rt, k : usize) -> Val)({
+  rt.i_stack(k) = ArrayList(Frame).new();
+  pop_cells(rt, k, usize(0));
+  rt.i_state(k) = S_DONE;
+  cond(
+    (rt.i_kind(k) == I_GEN) => Rc.new(ValE.Done),
+    true => Rc.clone(&rt.i_out(k))
+  )
+});
+/// Fetches a hidden iterator's next element, or `.None`.
+iter_next :: (fn(rt : &mut Rt, it : usize) -> Option(Val))({
+  kind := rt.its(it).kind;
+  cond(
+    (kind == IT_REF) => {
+      check_ref(rt, rt.its(it).cell, rt.its(it).stamp);
+      v := Rc.clone(&rt.c_val(rt.its(it).cell));
+      n := match(&v.*, .List(items) => items.len(), _ => usize(0));
+      cond(
+        (rt.its(it).pos < n) => {
+          rt.its(it).pos = (rt.its(it).pos + usize(1));
+          .Some(Rc.new(ValE.Ref(rt.its(it).cell, rt.its(it).stamp)))
+        },
+        true => .None
+      )
+    },
+    (kind == IT_OWNED) => cond(
+      (rt.its(it).pos < rt.its(it).items.len()) => {
+        v := Rc.clone(&rt.its(it).items(rt.its(it).pos));
+        rt.its(it).pos = (rt.its(it).pos + usize(1));
+        .Some(v)
+      },
+      true => .None
+    ),
+    (kind == IT_GEN) => {
+      v := resume(rt, rt.its(it).inst, unit_v());
+      match(&v.*, .Done => .None, _ => .Some(v))
+    },
+    true => cond(
+      (i64(rt.its(it).pos) < rt.its(it).n) => {
+        rt.its(it).pos = (rt.its(it).pos + usize(1));
+        .Some(Rc.new(ValE.Int(i64(rt.its(it).pos))))
+      },
+      true => .None
+    )
+  )
+});
+make_iter :: (fn(rt : &mut Rt, v : Val) -> usize)({
+  mut(it) := Iter(kind : IT_RANGE, cell : usize(0), stamp : u64(0), pos : usize(0), items : ArrayList(Val).new(), inst : NONE, n : i64(0));
+  match(
+    &v.*,
+    .Ref(c, s) => {
+      w := Rc.clone(&rt.c_val(c.*));
+      match(
+        &w.*,
+        .GenV(k) => {
+          it.kind = IT_GEN;
+          it.inst = k.*;
+        },
+        _ => {
+          it.kind = IT_REF;
+          it.cell = c.*;
+          it.stamp = s.*;
+        }
+      );
+    },
+    .List(items) => {
+      it.kind = IT_OWNED;
+      mut(i) := usize(0);
+      while(i < items.len(), {
+        it.items.push(Rc.clone(&items(i)));
+        i = (i + usize(1));
+      });
+    },
+    .GenV(k) => {
+      it.kind = IT_GEN;
+      it.inst = k.*;
+    },
+    .BoxV(c) => {
+      w := Rc.clone(&rt.c_val(c.*));
+      match(
+        &w.*,
+        .GenV(k) => {
+          it.kind = IT_GEN;
+          it.inst = k.*;
+        },
+        _ => ()
+      );
+    },
+    .Int(n) => {
+      it.n = n.*;
+    },
+    _ => ()
+  );
+  rt.its.push(it);
+  rt.its.len() - usize(1)
+});
+/// The machine: runs instance `k`'s control stack until a `yield`
+/// suspends it or its body ends.
+step :: (fn(rt : &mut Rt, k : usize) -> Val)({
+  while(rt_ok(rt), {
+    rt.steps = (rt.steps + usize(1));
+    if(rt.steps > usize(100000), {
+      rt_fail(rt, "MODEL_LIMIT");
+      return(unit_v());
+    });
+    depth := rt.i_stack(k).len();
+    if(depth == usize(0), {
+      return(finish(rt, k));
+    });
+    top := (depth - usize(1));
+    list := Rc.clone(&rt.i_stack(k)(top).list);
+    idx := rt.i_stack(k)(top).idx;
+    if(idx >= sx_len(&list), {
+      kind := rt.i_stack(k)(top).kind;
+      mark := rt.i_stack(k)(top).mark;
+      cond(
+        ((kind == F_LOOP) && (rt.i_stack(k)(top).count > i64(1))) => {
+          pop_cells(rt, k, mark);
+          rt.i_stack(k)(top).count = (rt.i_stack(k)(top).count - i64(1));
+          rt.i_stack(k)(top).idx = rt.i_stack(k)(top).first;
+        },
+        (kind == F_FOR) => {
+          pop_cells(rt, k, mark);
+          it := rt.i_stack(k)(top).it;
+          match(
+            iter_next(rt, it),
+            .Some(v) => {
+              rt.i_scope(k).push(Bind(name : rt.i_stack(k)(top).var, place : new_cell(rt, v), body : k));
+              rt.i_stack(k)(top).idx = rt.i_stack(k)(top).first;
+            },
+            .None => {
+              rt.i_stack(k).pop();
+              if(rt.its(it).kind == IT_GEN, {
+                drop_inst(rt, rt.its(it).inst);
+              });
+            }
+          );
+        },
+        true => {
+          pop_cells(rt, k, mark);
+          rt.i_stack(k).pop();
+        }
+      );
+      continue;
+    });
+    rt.i_stack(k)(top).idx = (idx + usize(1));
+    s := sx_at(&list, idx);
+    mark := rt.i_scope(k).len();
+    cond(
+      (sx_head_is(&s, "let") || sx_head_is(&s, "set")) => {
+        x := sx_at(&s, usize(1));
+        e := sx_at(&s, usize(2));
+        cond(
+          sx_head_is(&e, "yield") => {
+            item := rt_eval(rt, k, &sx_at(&e, usize(1)));
+            return(suspend(rt, k, item, rt_name(rt, &x), sx_head_is(&s, "let")));
+          },
+          sx_head_is(&s, "let") => {
+            v := rt_eval(rt, k, &e);
+            rt_bind(rt, k, &x, v);
+          },
+          true => {
+            v := rt_eval(rt, k, &e);
+            c := rt_lookup(rt, k, &x);
+            if(c != NONE, {
+              rt.c_val(c) = v;
+              rt.c_stamp(c) = (rt.c_stamp(c) + u64(1));
+            });
+          }
+        );
+      },
+      sx_head_is(&s, "yield") => {
+        item := rt_eval(rt, k, &sx_at(&s, usize(1)));
+        return(suspend(rt, k, item, NONE, false));
+      },
+      (sx_head_is(&s, "write") || sx_head_is(&s, "push")) => {
+        x := sx_at(&s, usize(1));
+        pv := cond(sx_head_is(&s, "push") => rt_eval(rt, k, &sx_at(&s, usize(2))), true => unit_v());
+        c := rt_lookup(rt, k, &x);
+        if(c != NONE, {
+          v := Rc.clone(&rt.c_val(c));
+          // Through a borrow: the target must be alive. By the owner: a
+          // new stamp, so older borrows of it are stale.
+          dest := match(
+            &v.*,
+            .Ref(t, st) => {
+              check_ref(rt, t.*, st.*);
+              t.*
+            },
+            _ => {
+              rt.c_stamp(c) = (rt.c_stamp(c) + u64(1));
+              c
+            }
+          );
+          if(sx_head_is(&s, "push"), {
+            prior := Rc.clone(&rt.c_val(dest));
+            mut(items) := ArrayList(Val).new();
+            match(
+              &prior.*,
+              .List(xs) => {
+                mut(i) := usize(0);
+                while(i < xs.len(), {
+                  items.push(Rc.clone(&xs(i)));
+                  i = (i + usize(1));
+                });
+              },
+              _ => ()
+            );
+            items.push(pv);
+            rt.c_val(dest) = Rc.new(ValE.List(items));
+          });
+        });
+      },
+      sx_head_is(&s, "read") => {
+        c := rt_lookup(rt, k, &sx_at(&s, usize(1)));
+        if(c != NONE, {
+          v := Rc.clone(&rt.c_val(c));
+          read_val(rt, &v);
+        });
+      },
+      sx_head_is(&s, "use") => {
+        e := sx_at(&s, usize(1));
+        cond(
+          sx_head_is(&e, "yield") => {
+            item := rt_eval(rt, k, &sx_at(&e, usize(1)));
+            return(suspend(rt, k, item, NONE, false));
+          },
+          true => {
+            rt_eval(rt, k, &e);
+          }
+        );
+      },
+      sx_head_is(&s, "drop") => {
+        c := rt_lookup(rt, k, &sx_at(&s, usize(1)));
+        if(c != NONE, {
+          v := Rc.clone(&rt.c_val(c));
+          rt.c_val(c) = unit_v();
+          drop_val(rt, &v);
+        });
+      },
+      sx_head_is(&s, "return") => {
+        if(sx_len(&s) > usize(1), {
+          rt.i_out(k) = rt_eval(rt, k, &sx_at(&s, usize(1)));
+        });
+        return(finish(rt, k));
+      },
+      sx_head_is(&s, "tail") => {
+        rt.i_out(k) = rt_eval(rt, k, &sx_at(&s, usize(1)));
+      },
+      sx_head_is(&s, "loop") => {
+        rt.i_stack(k).push(Frame(list : Rc.clone(&s), idx : usize(2), kind : F_LOOP, count : sx_int(&sx_at(&s, usize(1))), mark : mark, it : NONE, var : NONE, first : usize(2)));
+      },
+      sx_head_is(&s, "block") => {
+        rt.i_stack(k).push(Frame(list : Rc.clone(&s), idx : usize(1), kind : F_SEQ, count : i64(0), mark : mark, it : NONE, var : NONE, first : usize(1)));
+      },
+      sx_head_is(&s, "if") => {
+        rt.i_stack(k).push(Frame(list : sx_at(&s, usize(1)), idx : usize(0), kind : F_SEQ, count : i64(0), mark : mark, it : NONE, var : NONE, first : usize(0)));
+      },
+      sx_head_is(&s, "for") => {
+        src := rt_eval(rt, k, &sx_at(&s, usize(2)));
+        it := make_iter(rt, src);
+        var := rt_name(rt, &sx_at(&s, usize(1)));
+        rt.i_stack(k).push(Frame(list : Rc.clone(&s), idx : sx_len(&s), kind : F_FOR, count : i64(0), mark : rt.i_scope(k).len(), it : it, var : var, first : usize(3)));
+      },
+      true => {
+        // `await`, `spawn`, `thread`: the operand is evaluated.
+        rt_eval(rt, k, &sx_at(&s, usize(1)));
+      }
+    );
+  });
+  unit_v()
+});
+/// Runs `main`: `OK`, or the first unsound event (`DANGLING`, `STALE`) or
+/// `TRAP`.
+run_text :: (fn(text : &String) -> String)({
+  prog := parse_program(text);
+  mut(rt) := Rt(
+    prog : Rc.clone(&prog),
+    err : String.new(),
+    names : ArrayList(String).new(),
+    c_alive : ArrayList(bool).new(),
+    c_stamp : ArrayList(u64).new(),
+    c_val : ArrayList(Val).new(),
+    its : ArrayList(Iter).new(),
+    i_kind : ArrayList(usize).new(),
+    i_node : ArrayList(Sx).new(),
+    i_scope : ArrayList(ArrayList(Bind)).new(),
+    i_stack : ArrayList(ArrayList(Frame)).new(),
+    i_state : ArrayList(usize).new(),
+    i_pending : ArrayList(usize).new(),
+    i_pending_let : ArrayList(bool).new(),
+    i_out : ArrayList(Val).new(),
+    steps : usize(0)
+  );
+  // Instance 0 holds the module-level places.
+  globals := new_inst(&mut rt, I_PLAIN, Rc.clone(&prog));
+  mut(i) := usize(0);
+  while(i < sx_len(&prog), {
+    d := sx_at(&prog, i);
+    if(sx_head_is(&d, "global"), {
+      rt_bind(&mut rt, globals, &sx_at(&d, usize(1)), lit_val(&sx_at(&d, usize(2))));
+    });
+    i = (i + usize(1));
+  });
+  call := parse_program(&String.from("(call main)"));
+  rt_call(&mut rt, globals, &sx_at(&call, usize(0)));
+  cond((rt.err.len() == usize(0)) => String.from("OK"), true => rt.err.clone())
+});
 export(
+  run_text,
   check_text,
   check_ablated,
   check_why,
