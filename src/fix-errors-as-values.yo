@@ -100,9 +100,9 @@ _ev_is_closer :: (fn(k : TokenKind) -> bool)(
 _ev_lex :: (fn(src : &String, path : &String) -> Option(ArrayList(_EvTok)))({
   lex_exn := Exception(throw : (_e -> unwind(Option(ArrayList(_EvTok)).None)));
   all := tokenize(src, path, lex_exn);
-  out := ArrayList(_EvTok).new();
+  mut(out) := ArrayList(_EvTok).new();
   n := all.len();
-  (i : usize) = usize(0);
+  (mut(i) : usize) = usize(0);
   while(i < n, i = (i + usize(1)), {
     t := Rc.clone(all(i));
     if(!_ev_is_trivia(t.*.kind), {
@@ -110,8 +110,8 @@ _ev_lex :: (fn(src : &String, path : &String) -> Option(ArrayList(_EvTok)))({
       out.push(_EvTok(kind : t.*.kind, text : t.*.value.*.clone(), start : usize(t.*.byte_offset), end : en, close : _EV_NONE, open : _EV_NONE));
     });
   });
-  stack := ArrayList(usize).new();
-  (j : usize) = usize(0);
+  mut(stack) := ArrayList(usize).new();
+  (mut(j) : usize) = usize(0);
   while(j < out.len(), j = (j + usize(1)), {
     k := out(j).kind;
     cond(
@@ -255,7 +255,7 @@ _ev_skip :: (fn(st : &_EvState, i : usize) -> usize)(
 );
 /// The first depth-0 operator `op` in `[a, b)`, or `_EV_NONE`.
 _ev_top_op :: (fn(st : &_EvState, a : usize, b : usize, op : &str) -> usize)({
-  (i : usize) = a;
+  (mut(i) : usize) = a;
   while(i < b, {
     if(_ev_is_op(st, i, op), {
       return(i);
@@ -266,7 +266,7 @@ _ev_top_op :: (fn(st : &_EvState, a : usize, b : usize, op : &str) -> usize)({
 });
 /// The first depth-0 `=>` or `->` in `[a, b)`, or `_EV_NONE`.
 _ev_top_arrow :: (fn(st : &_EvState, a : usize, b : usize) -> usize)({
-  (i : usize) = a;
+  (mut(i) : usize) = a;
   while(i < b, {
     if(_ev_is_op(st, i, "=>") || _ev_is_op(st, i, "->"), {
       return(i);
@@ -277,9 +277,9 @@ _ev_top_arrow :: (fn(st : &_EvState, a : usize, b : usize) -> usize)({
 });
 /// The non-empty ranges of `[a, b)` between depth-0 tokens of kind `sep`.
 _ev_split :: (fn(st : &_EvState, a : usize, b : usize, sep : TokenKind) -> ArrayList(_EvR))({
-  out := ArrayList(_EvR).new();
-  (s : usize) = a;
-  (i : usize) = a;
+  mut(out) := ArrayList(_EvR).new();
+  (mut(s) : usize) = a;
+  (mut(i) : usize) = a;
   while(i < b, {
     if(st.toks(i).kind == sep, {
       if(i > s, {
@@ -303,8 +303,8 @@ _ev_is_group :: (fn(st : &_EvState, a : usize, b : usize, k : TokenKind) -> bool
 /// The start of the postfix chain whose last element begins at `i`: back
 /// over `.name`, `.*`, call groups and the receiver (`a.b(c).d` from `d`).
 _ev_chain_start :: (fn(st : &_EvState, lo : usize, i : usize) -> usize)({
-  (j : usize) = i;
-  (go : bool) = true;
+  (mut(j) : usize) = i;
+  (mut(go) : bool) = true;
   while(go, {
     go = false;
     if((j > lo) && (st.toks((j - usize(1))).kind == TokenKind.Dot), {
@@ -315,7 +315,7 @@ _ev_chain_start :: (fn(st : &_EvState, lo : usize, i : usize) -> usize)({
         p := (j - usize(2));
         pk := st.toks(p).kind;
         cond(
-          (pk == TokenKind.Identifier) || (pk == TokenKind.Integer) => {
+          ((pk == TokenKind.Identifier) || (pk == TokenKind.Integer)) => {
             j = p;
             go = true;
           },
@@ -411,7 +411,7 @@ _ev_delete_arg :: (fn(st : &mut _EvState, args : &ArrayList(_EvR), k : usize) ->
       prev := args((k - usize(1))).clone();
       _ev_edit(st, st.toks((prev.b - usize(1))).end, st.toks((r.b - usize(1))).end, String.new(), i64(0));
     },
-    (k + usize(1)) < args.len() => {
+    ((k + usize(1)) < args.len()) => {
       next := args((k + usize(1))).clone();
       _ev_edit(st, st.toks(r.a).start, st.toks(next.a).start, String.new(), i64(0));
     },
@@ -426,8 +426,8 @@ _ev_report :: (fn(st : &mut _EvState, i : usize, msg : String) -> unit)({
 });
 /// The 1-based line of byte offset `off`.
 _ev_row_of :: (fn(src : &String, off : usize) -> usize)({
-  (row : usize) = usize(1);
-  (i : usize) = usize(0);
+  (mut(row) : usize) = usize(1);
+  (mut(i) : usize) = usize(0);
   while((i < off) && (i < src.len()), i = (i + usize(1)), {
     if(src.byte_at(i) == u8(10), {
       row = (row + usize(1));
@@ -447,9 +447,9 @@ _ev_apply :: (fn(src : &String, edits : &mut ArrayList(_EvEdit), dropped : &mut 
       )
     )
   );
-  out := String.new();
-  (cur : usize) = usize(0);
-  (i : usize) = usize(0);
+  mut(out) := String.new();
+  (mut(cur) : usize) = usize(0);
+  (mut(i) : usize) = usize(0);
   while(i < edits.len(), i = (i + usize(1)), {
     ed := edits(i).clone();
     if(ed.start < cur, {
@@ -497,8 +497,8 @@ _ev_param_is_static :: (fn(st : &_EvState, r : &_EvR) -> bool)(
 );
 /// `name : Exception`, bare or in parentheses: the name's index.
 _ev_param_handler :: (fn(st : &_EvState, r : &_EvR) -> usize)({
-  (a : usize) = r.a;
-  (b : usize) = r.b;
+  (mut(a) : usize) = r.a;
+  (mut(b) : usize) = r.b;
   if(_ev_is_group(st, a, b, TokenKind.LParen), {
     a = (a + usize(1));
     b = (b - usize(1));
@@ -582,7 +582,7 @@ _ev_async_of :: (fn(st : &_EvState, tail : &_EvR) -> Option(_EvAsync))({
 /// The byte offset of a body group's first token that is not a `(`: the
 /// identity a resolved `FuncVal`'s body has (`_ev_ast_start`).
 _ev_body_start :: (fn(st : &_EvState, bo : usize) -> usize)({
-  (i : usize) = (bo + usize(1));
+  (mut(i) : usize) = (bo + usize(1));
   while((i < st.toks(bo).close) && (st.toks(i).kind == TokenKind.LParen), {
     i = (i + usize(1));
   });
@@ -599,12 +599,12 @@ _EvKind :: enum(
 );
 _ev_classify :: (fn(st : &_EvState, name : String, sh : &_EvShape) -> _EvKind)({
   params := _ev_split(st, (sh.params + usize(1)), st.toks(sh.params).close, TokenKind.Comma);
-  (handler_ix : usize) = _EV_NONE;
-  (n_handlers : usize) = usize(0);
-  (runtime_ix : usize) = usize(0);
-  (contract : bool) = false;
-  (has_self : bool) = false;
-  (pi : usize) = usize(0);
+  (mut(handler_ix) : usize) = _EV_NONE;
+  (mut(n_handlers) : usize) = usize(0);
+  (mut(runtime_ix) : usize) = usize(0);
+  (mut(contract) : bool) = false;
+  (mut(has_self) : bool) = false;
+  (mut(pi) : usize) = usize(0);
   while(pi < params.len(), pi = (pi + usize(1)), {
     r := params(pi).clone();
     if(_ev_is_ident(st, r.a, "requires") || _ev_is_ident(st, r.a, "ensures"), {
@@ -640,7 +640,7 @@ _ev_classify :: (fn(st : &_EvState, name : String, sh : &_EvShape) -> _EvKind)({
   if(_ev_is_kind(st, sh.ret.a, TokenKind.LParen), {
     return(_EvKind.Skip(String.from("has a named result")));
   });
-  (delegate_key : usize) = _EV_NONE;
+  (mut(delegate_key) : usize) = _EV_NONE;
   if(fut.is_some(), {
     tail := match(_ev_body_tail(st, sh.body), .Some(t) => t, .None => {
       return(_EvKind.Skip(String.from("returns an IoExn future but its body ends in a statement")));
@@ -674,7 +674,7 @@ _ev_classify :: (fn(st : &_EvState, name : String, sh : &_EvShape) -> _EvKind)({
 _EvSite :: struct(name : String, value : usize, end : usize, label : usize);
 derive(_EvSite, Clone);
 _ev_sites :: (fn(st : &_EvState, a : usize, b : usize) -> ArrayList(_EvSite))({
-  out := ArrayList(_EvSite).new();
+  mut(out) := ArrayList(_EvSite).new();
   if(_ev_is_kind(st, a, TokenKind.Identifier) && _ev_is_op(st, (a + usize(1)), "::"), {
     out.push(_EvSite(name : st.toks(a).text.clone(), value : (a + usize(2)), end : b, label : a));
     return(out);
@@ -682,7 +682,7 @@ _ev_sites :: (fn(st : &_EvState, a : usize, b : usize) -> ArrayList(_EvSite))({
   if(_ev_is_ident(st, a, "impl") && _ev_is_group(st, (a + usize(1)), b, TokenKind.LParen), {
     args := _ev_split(st, (a + usize(2)), (b - usize(1)), TokenKind.Comma);
     tname := if(args.len() > usize(0), _ev_text(st, args(usize(0)).a, args(usize(0)).b), String.new());
-    (ai : usize) = usize(1);
+    (mut(ai) : usize) = usize(1);
     while(ai < args.len(), ai = (ai + usize(1)), {
       r := args(ai).clone();
       if(_ev_is_kind(st, r.a, TokenKind.Identifier) && _ev_is_op(st, (r.a + usize(1)), ":"), {
@@ -717,8 +717,8 @@ _ev_catch_binding :: (fn(st : &_EvState, a : usize, b : usize, depth : usize) ->
   if(!(_ev_is_ident(st, ia, "throw") && _ev_is_op(st, (ia + usize(1)), ":")), {
     return(Option(_EvCatch).None);
   });
-  (la : usize) = (ia + usize(2));
-  (lb : usize) = ib;
+  (mut(la) : usize) = (ia + usize(2));
+  (mut(lb) : usize) = ib;
   if(_ev_is_group(st, la, lb, TokenKind.LParen), {
     la = (la + usize(1));
     lb = (lb - usize(1));
@@ -750,9 +750,9 @@ _ev_all_unwind :: (fn(st : &_EvState, r : &_EvR) -> bool)({
 /// A catch handler's body as a `match` arm's: each `unwind(` becomes
 /// `return(`, wrapped in `.Ok(...)` when the frame returns a `Result`.
 _ev_catch_arm :: (fn(st : &_EvState, c : &_EvCatch, ok : bool) -> String)({
-  out := String.new();
-  (cur : usize) = st.toks(c.body.a).start;
-  (i : usize) = c.body.a;
+  mut(out) := String.new();
+  (mut(cur) : usize) = st.toks(c.body.a).start;
+  (mut(i) : usize) = c.body.a;
   while(i < c.body.b, i = (i + usize(1)), {
     if(_ev_is_ident(st, i, "unwind") && (_ev_call_group(st, i) != _EV_NONE), {
       g := (i + usize(1));
@@ -775,7 +775,7 @@ _ev_catch_arm :: (fn(st : &_EvState, c : &_EvCatch, ok : bool) -> String)({
 });
 /// The visible catch handler named `name`, or `_EV_NONE`.
 _ev_find_catch :: (fn(st : &_EvState, name : &String) -> usize)({
-  (i : usize) = st.catches.len();
+  (mut(i) : usize) = st.catches.len();
   while(i > usize(0), {
     i = (i - usize(1));
     if(st.catches(i).name == name.*, {
@@ -806,13 +806,13 @@ _ev_walk :: (fn(st : &mut _EvState, a : usize, b : usize, ctx : &_EvCtx, tail : 
   if(k != _EV_NONE, {
     _ev_walk_seq(st, a, k, ctx);
     if(k == ctx.async_arrow, {
-      c2 := ctx.clone();
+      mut(c2) := ctx.clone();
       c2.own = true;
       c2.async_arrow = _EV_NONE;
       c2.depth = (ctx.depth + usize(1));
       _ev_walk(st, (k + usize(1)), b, &c2, true);
     }, {
-      c2 := ctx.clone();
+      mut(c2) := ctx.clone();
       c2.own = false;
       c2.async_arrow = _EV_NONE;
       c2.depth = (ctx.depth + usize(1));
@@ -821,7 +821,7 @@ _ev_walk :: (fn(st : &mut _EvState, a : usize, b : usize, ctx : &_EvCtx, tail : 
     return(());
   });
   // A binding, an assignment or a labelled value: the value side.
-  (bi : usize) = _ev_top_op(st, a, b, ":=");
+  (mut(bi) : usize) = _ev_top_op(st, a, b, ":=");
   if(bi == _EV_NONE, {
     bi = _ev_top_op(st, a, b, "=");
   });
@@ -859,7 +859,7 @@ _ev_is_capture_list :: (fn(st : &_EvState, a : usize) -> bool)(
 );
 /// Walk a sequence of chains and operators in `[a, b)` (no tail).
 _ev_walk_seq :: (fn(st : &mut _EvState, a : usize, b : usize, ctx : &_EvCtx) -> unit)({
-  (i : usize) = a;
+  (mut(i) : usize) = a;
   while(i < b, {
     k := st.toks(i).kind;
     cond(
@@ -901,7 +901,7 @@ _ev_walk_seq_tail :: (fn(st : &mut _EvState, a : usize, b : usize, ctx : &_EvCtx
   hi := a;
   g := (a + usize(1));
   args := _ev_split(st, (g + usize(1)), st.toks(g).close, TokenKind.Comma);
-  (ai : usize) = usize(0);
+  (mut(ai) : usize) = usize(0);
   while(ai < args.len(), ai = (ai + usize(1)), {
     r := args(ai).clone();
     cond(
@@ -922,7 +922,7 @@ _ev_walk_seq_tail :: (fn(st : &mut _EvState, a : usize, b : usize, ctx : &_EvCtx
 /// Comma-separated entries, none of them a tail.
 _ev_walk_list :: (fn(st : &mut _EvState, a : usize, b : usize, ctx : &_EvCtx) -> unit)({
   parts := _ev_split(st, a, b, TokenKind.Comma);
-  (pi : usize) = usize(0);
+  (mut(pi) : usize) = usize(0);
   while(pi < parts.len(), pi = (pi + usize(1)), {
     _ev_walk(st, parts(pi).a, parts(pi).b, ctx, false);
   });
@@ -932,9 +932,9 @@ _ev_block :: (fn(st : &mut _EvState, lc : usize, ctx : &_EvCtx, tail : bool) -> 
   ia := (lc + usize(1));
   ib := st.toks(lc).close;
   stmts := _ev_split(st, ia, ib, TokenKind.Semicolon);
-  ends_semi := (ib > ia) && (st.toks((ib - usize(1))).kind == TokenKind.Semicolon);
+  ends_semi := ((ib > ia) && (st.toks((ib - usize(1))).kind == TokenKind.Semicolon));
   mark := st.catches.len();
-  (si : usize) = usize(0);
+  (mut(si) : usize) = usize(0);
   while(si < stmts.len(), si = (si + usize(1)), {
     r := stmts(si).clone();
     is_last := ((si + usize(1)) == stmts.len());
@@ -942,7 +942,7 @@ _ev_block :: (fn(st : &mut _EvState, lc : usize, ctx : &_EvCtx, tail : bool) -> 
       _ev_catch_binding(st, r.a, r.b, ctx.depth),
       .Some(c) => {
         // Through the `;` that ends it.
-        c2 := c.clone();
+        mut(c2) := c.clone();
         if((r.b < ib) && (st.toks(r.b).kind == TokenKind.Semicolon), {
           c2.stmt = _EvR(a : r.a, b : (r.b + usize(1)));
         });
@@ -952,7 +952,7 @@ _ev_block :: (fn(st : &mut _EvState, lc : usize, ctx : &_EvCtx, tail : bool) -> 
     );
   });
   if(tail && ctx.own && ctx.fallible && (ends_semi || (stmts.len() == usize(0))), {
-    last_div := (stmts.len() > usize(0)) && _ev_diverges(st, stmts((stmts.len() - usize(1))).a, stmts((stmts.len() - usize(1))).b, ctx);
+    last_div := ((stmts.len() > usize(0)) && _ev_diverges(st, stmts((stmts.len() - usize(1))).a, stmts((stmts.len() - usize(1))).b, ctx));
     cond(
       last_div => (),
       ctx.ret_unit => _ev_edit(st, st.toks(ib).start, st.toks(ib).start, String.from(" .Ok(()) "), i64(0)),
@@ -975,7 +975,7 @@ _ev_block :: (fn(st : &mut _EvState, lc : usize, ctx : &_EvCtx, tail : bool) -> 
 /// index to continue at.
 _ev_ident :: (fn(st : &mut _EvState, lo : usize, i : usize, b : usize, ctx : &_EvCtx) -> usize)({
   name := st.toks(i).text.clone();
-  after_dot := (i > lo) && (st.toks((i - usize(1))).kind == TokenKind.Dot);
+  after_dot := ((i > lo) && (st.toks((i - usize(1))).kind == TokenKind.Dot));
   is_label := _ev_is_op(st, (i + usize(1)), ":");
   if(after_dot || is_label, {
     return(i + usize(1));
@@ -1047,7 +1047,7 @@ _EvH :: enum(
 );
 _ev_classify_handler :: (fn(st : &mut _EvState, r : &_EvR, ctx : &_EvCtx) -> _EvH)({
   text := _ev_text(st, r.a, r.b);
-  is_own_name := ctx.conv && (((ctx.h_name.len() > usize(0)) && (text == ctx.h_name)) || ((ctx.bundle.len() > usize(0)) && (text == `${ctx.bundle}.exn`)));
+  is_own_name := (ctx.conv && (((ctx.h_name.len() > usize(0)) && (text == ctx.h_name)) || ((ctx.bundle.len() > usize(0)) && (text == `${ctx.bundle}.exn`))));
   if(is_own_name, {
     st.used(ctx.def_ix) = true;
     if(ctx.own, {
@@ -1094,7 +1094,7 @@ _ev_call :: (fn(st : &mut _EvState, cs : usize, hi : usize, ctx : &_EvCtx, tail 
   is_method := (hi > cs);
   // Same-frame forms whose closure argument is not a frame of its own.
   if((head == "for") && !is_method && (args.len() > usize(0)), {
-    (ai : usize) = usize(0);
+    (mut(ai) : usize) = usize(0);
     while((ai + usize(1)) < args.len(), ai = (ai + usize(1)), {
       _ev_walk(st, args(ai).a, args(ai).b, ctx, false);
     });
@@ -1108,7 +1108,7 @@ _ev_call :: (fn(st : &mut _EvState, cs : usize, hi : usize, ctx : &_EvCtx, tail 
     return(());
   });
   if(((head == "cond") || (head == "match")) && !is_method, {
-    (ai : usize) = usize(0);
+    (mut(ai) : usize) = usize(0);
     while(ai < args.len(), ai = (ai + usize(1)), {
       r := args(ai).clone();
       arm := if((head == "match") && (ai == usize(0)), _EV_NONE, _ev_top_op(st, r.a, r.b, "=>"));
@@ -1169,7 +1169,7 @@ _ev_call :: (fn(st : &mut _EvState, cs : usize, hi : usize, ctx : &_EvCtx, tail 
   hr := args(hk).clone();
   h := _ev_classify_handler(st, &hr, ctx);
   _ev_delete_arg(st, &args, hk);
-  (ai : usize) = usize(0);
+  (mut(ai) : usize) = usize(0);
   while(ai < args.len(), ai = (ai + usize(1)), {
     if(ai != hk, {
       _ev_walk(st, args(ai).a, args(ai).b, ctx, false);
@@ -1196,7 +1196,7 @@ _ev_await :: (fn(st : &mut _EvState, cs : usize, hi : usize, ce : usize, args : 
     return(());
   });
   btext := _ev_text(st, br.a, br.b);
-  (h : _EvH) = _EvH.Through(String.new());
+  (mut(h) : _EvH) = _EvH.Through(String.new());
   cond(
     (ctx.conv && (ctx.bundle.len() > usize(0)) && (btext == ctx.bundle)) => {
       // The async body's own bundle: its `Io` is itself.
@@ -1214,9 +1214,9 @@ _ev_await :: (fn(st : &mut _EvState, cs : usize, hi : usize, ce : usize, args : 
     },
     (_ev_is_ident(st, br.a, "IoExn") && _ev_is_group(st, (br.a + usize(1)), br.b, TokenKind.LParen)) => {
       parts := _ev_split(st, (br.a + usize(2)), (br.b - usize(1)), TokenKind.Comma);
-      (io_r : _EvR) = _EvR(a : _EV_NONE, b : _EV_NONE);
-      (ex_r : _EvR) = _EvR(a : _EV_NONE, b : _EV_NONE);
-      (pi : usize) = usize(0);
+      (mut(io_r) : _EvR) = _EvR(a : _EV_NONE, b : _EV_NONE);
+      (mut(ex_r) : _EvR) = _EvR(a : _EV_NONE, b : _EV_NONE);
+      (mut(pi) : usize) = usize(0);
       while(pi < parts.len(), pi = (pi + usize(1)), {
         p := parts(pi).clone();
         if(_ev_is_op(st, (p.a + usize(1)), ":"), {
@@ -1257,16 +1257,16 @@ _ev_await :: (fn(st : &mut _EvState, cs : usize, hi : usize, ce : usize, args : 
 _ev_walk_file :: (fn(st : &mut _EvState) -> unit)({
   n := st.toks.len();
   stmts := _ev_split(st, usize(0), n, TokenKind.Semicolon);
-  (any_result : bool) = false;
+  (mut(any_result) : bool) = false;
   plain := _ev_ctx_plain();
-  (si : usize) = usize(0);
+  (mut(si) : usize) = usize(0);
   while(si < stmts.len(), si = (si + usize(1)), {
     r := stmts(si).clone();
     sites := _ev_sites(st, r.a, r.b);
     if(sites.len() == usize(0), {
       _ev_walk(st, r.a, r.b, &plain, false);
     }, {
-      (ti : usize) = usize(0);
+      (mut(ti) : usize) = usize(0);
       while(ti < sites.len(), ti = (ti + usize(1)), {
         s := sites(ti).clone();
         match(
@@ -1289,7 +1289,7 @@ _ev_walk_file :: (fn(st : &mut _EvState) -> unit)({
       // `impl(...)`'s other arguments (trait members) are walked plainly.
       if(_ev_is_ident(st, r.a, "impl"), {
         args := _ev_split(st, (r.a + usize(2)), (r.b - usize(1)), TokenKind.Comma);
-        (ai : usize) = usize(1);
+        (mut(ai) : usize) = usize(1);
         while(ai < args.len(), ai = (ai + usize(1)), {
           ar := args(ai).clone();
           if(!(_ev_is_kind(st, ar.a, TokenKind.Identifier) && _ev_is_op(st, (ar.a + usize(1)), ":")), {
@@ -1306,7 +1306,7 @@ _ev_walk_file :: (fn(st : &mut _EvState) -> unit)({
   // string's interpolation, say) would be left passing a handler.
   if(st.emit, {
     keys := st.calls.keys().cloned().collect(ArrayList(usize));
-    (ki : usize) = usize(0);
+    (mut(ki) : usize) = usize(0);
     while(ki < keys.len(), ki = (ki + usize(1)), {
       k := keys(ki);
       dk := match(st.calls.get_cloned(&k), .Some(v) => v, .None => String.new());
@@ -1322,15 +1322,15 @@ _ev_walk_file :: (fn(st : &mut _EvState) -> unit)({
 _ev_convert_def :: (fn(st : &mut _EvState, dix : usize, sh : &_EvShape) -> bool)({
   d := st.defs(dix).clone();
   st.adapter(dix) = false;
-  ret_unit := ((sh.ret.b - sh.ret.a) == usize(1)) && _ev_is_ident(st, sh.ret.a, "unit");
+  ret_unit := (((sh.ret.b - sh.ret.a) == usize(1)) && _ev_is_ident(st, sh.ret.a, "unit"));
   bo := sh.body;
   bc := st.toks(bo).close;
   if(!d.is_async, {
     // The parameter goes.
     params := _ev_split(st, (sh.params + usize(1)), st.toks(sh.params).close, TokenKind.Comma);
-    (pk : usize) = _EV_NONE;
-    (h_name : String) = String.new();
-    (pi : usize) = usize(0);
+    (mut(pk) : usize) = _EV_NONE;
+    (mut(h_name) : String) = String.new();
+    (mut(pi) : usize) = usize(0);
     while(pi < params.len(), pi = (pi + usize(1)), {
       hx := _ev_param_handler(st, &params(pi));
       if(hx != _EV_NONE, {
@@ -1387,7 +1387,7 @@ _ev_convert_def :: (fn(st : &mut _EvState, dix : usize, sh : &_EvShape) -> bool)
         h_name : String.new(),
         bundle : bundle,
         adapter : adapter.clone(),
-        ret_unit : ((fut.t.b - fut.t.a) == usize(1)) && _ev_is_ident(st, fut.t.a, "unit"),
+        ret_unit : (((fut.t.b - fut.t.a) == usize(1)) && _ev_is_ident(st, fut.t.a, "unit")),
         depth : usize(0),
         async_arrow : asy.arrow
       );
@@ -1429,14 +1429,14 @@ _ev_adapter :: (fn(st : &mut _EvState, a : usize, b : usize, name : &String) -> 
 /// `AnyError` joins the import that brings `Exception` or `IoExn`.
 _ev_import_any_error :: (fn(st : &mut _EvState) -> unit)({
   stmts := _ev_split(st, usize(0), st.toks.len(), TokenKind.Semicolon);
-  (si : usize) = usize(0);
+  (mut(si) : usize) = usize(0);
   while(si < stmts.len(), si = (si + usize(1)), {
     r := stmts(si).clone();
     if(_ev_is_kind(st, r.a, TokenKind.LCurlyBracket) && _ev_is_op(st, (st.toks(r.a).close + usize(1)), "::"), {
       c := st.toks(r.a).close;
-      (has_any : bool) = false;
-      (has_exn : bool) = false;
-      (i : usize) = (r.a + usize(1));
+      (mut(has_any) : bool) = false;
+      (mut(has_exn) : bool) = false;
+      (mut(i) : usize) = (r.a + usize(1));
       while(i < c, i = (i + usize(1)), {
         if(_ev_is_ident(st, i, "AnyError"), {
           has_any = true;
@@ -1467,7 +1467,7 @@ _ev_canon :: (fn(path : &String, std_path : &String) -> String)(
 /// The smallest source offset in `e` (its first token; a synthesized token
 /// at offset 0 does not count).
 _ev_ast_start :: (fn(e : &AstExpr) -> usize)({
-  (best : usize) = _EV_NONE;
+  (mut(best) : usize) = _EV_NONE;
   t := ast_expr_token(e);
   if(usize(t.*.byte_offset) > usize(0), {
     best = usize(t.*.byte_offset);
@@ -1479,7 +1479,7 @@ _ev_ast_start :: (fn(e : &AstExpr) -> usize)({
       if(fs < best, {
         best = fs;
       });
-      (i : usize) = usize(0);
+      (mut(i) : usize) = usize(0);
       while(i < args.len(), i = (i + usize(1)), {
         s := _ev_ast_start(&args(i));
         if(s < best, {
@@ -1499,7 +1499,7 @@ _ev_resolve_walk :: (fn(e : &AstExpr, table : &ExprInfoTable, std_path : &String
     Rc(.FnCall(id, f, Rc(args), is_infix, _)) => {
       if(!is_infix.*, {
         key := usize(ast_expr_token(&f.*).*.byte_offset);
-        (fv : Option(EvalValue)) = lookup_method_callee_value(id.*);
+        (mut(fv) : Option(EvalValue)) = lookup_method_callee_value(id.*);
         if(fv.is_none(), {
           fv = match(expr_info_table_get(table, ast_expr_id(&f.*)), .Some(info) => info.value(), .None => Option(EvalValue).None);
         });
@@ -1520,7 +1520,7 @@ _ev_resolve_walk :: (fn(e : &AstExpr, table : &ExprInfoTable, std_path : &String
         );
       });
       _ev_resolve_walk(&f.*, table, std_path, starts, out);
-      (i : usize) = usize(0);
+      (mut(i) : usize) = usize(0);
       while(i < args.len(), i = (i + usize(1)), {
         _ev_resolve_walk(&args(i), table, std_path, starts, out);
       });
@@ -1548,12 +1548,12 @@ _ev_state_for :: (fn(f : &_EvFile, st : &mut _EvState) -> unit)({
 run_fix_errors_as_values :: (
   fn(convert_files : &ArrayList(String), caller_files : &ArrayList(String), dry_run : bool, io : Io, exn : Exception) -> ArrayList(String)
 )({
-  all := ArrayList(String).new();
-  (ci : usize) = usize(0);
+  mut(all) := ArrayList(String).new();
+  (mut(ci) : usize) = usize(0);
   while(ci < convert_files.len(), ci = (ci + usize(1)), {
     all.push(convert_files(ci).clone());
   });
-  (cj : usize) = usize(0);
+  (mut(cj) : usize) = usize(0);
   while(cj < caller_files.len(), cj = (cj + usize(1)), {
     all.push(caller_files(cj).clone());
   });
@@ -1567,8 +1567,8 @@ run_fix_errors_as_values :: (
   if(!mm_preload_prelude(std_path.clone(), false, io, exn), {
     exn.throw(dyn(Box.new(`fix: could not load the prelude from ${std_path}`)));
   });
-  (n_failed : usize) = usize(0);
-  (li : usize) = usize(0);
+  (mut(n_failed) : usize) = usize(0);
+  (mut(li) : usize) = usize(0);
   while(li < all.len(), li = (li + usize(1)), {
     outcome := mm_load_file(all(li).clone(), std_path.clone(), false, io, exn);
     if(!outcome.ok, {
@@ -1581,27 +1581,27 @@ run_fix_errors_as_values :: (
     exn.throw(dyn(Box.new(`fix: ${n_failed.to_string()} file(s) do not evaluate; nothing was rewritten`)));
   });
   // Read, lex and resolve each file.
-  files := ArrayList(_EvFile).new();
-  starts := HashMap(usize, usize).new();
-  (fi : usize) = usize(0);
+  mut(files) := ArrayList(_EvFile).new();
+  mut(starts) := HashMap(usize, usize).new();
+  (mut(fi) : usize) = usize(0);
   while(fi < all.len(), fi = (fi + usize(1)), {
     abs := _ev_canon(&all(fi), &std_path);
     src := String.from_bytes(io.await(read(Path.new(abs.clone()), io), IoExn(io : io, exn : exn)));
     toks := match(_ev_lex(&src, &abs), .Some(t) => t, .None => exn.throw(dyn(Box.new(`fix: ${all(fi)} does not lex`))));
-    calls := HashMap(usize, String).new();
+    mut(calls) := HashMap(usize, String).new();
     match(
       mm_kept_module_ast(&abs),
       .Some(exprs) => {
-        (ei : usize) = usize(0);
+        (mut(ei) : usize) = usize(0);
         while(ei < exprs.len(), ei = (ei + usize(1)), {
           _ev_resolve_walk(&exprs(ei), &table, &std_path, &mut starts, &mut calls);
         });
       },
       .None => println(`fix: errors-as-values: ${all(fi)}: no evaluated tree was kept; its calls are not resolved`)
     );
-    files.push(_EvFile(path : abs, src : src, toks : toks, calls : calls, convert : fi < convert_files.len()));
+    files.push(_EvFile(path : abs, src : src, toks : toks, calls : calls, convert : (fi < convert_files.len())));
   });
-  st := _EvState(
+  mut(st) := _EvState(
     defs : ArrayList(_EvDef).new(),
     def_by_key : HashMap(String, usize).new(),
     used : ArrayList(bool).new(),
@@ -1617,16 +1617,16 @@ run_fix_errors_as_values :: (
     emit : false
   );
   // The definitions.
-  skipped := ArrayList(String).new();
-  (di : usize) = usize(0);
+  mut(skipped) := ArrayList(String).new();
+  (mut(di) : usize) = usize(0);
   while(di < files.len(), di = (di + usize(1)), {
     if(files(di).convert, {
       _ev_state_for(&files(di), &mut st);
       stmts := _ev_split(&st, usize(0), st.toks.len(), TokenKind.Semicolon);
-      (si : usize) = usize(0);
+      (mut(si) : usize) = usize(0);
       while(si < stmts.len(), si = (si + usize(1)), {
         sites := _ev_sites(&st, stmts(si).a, stmts(si).b);
-        (ti : usize) = usize(0);
+        (mut(ti) : usize) = usize(0);
         while(ti < sites.len(), ti = (ti + usize(1)), {
           s := sites(ti).clone();
           match(
@@ -1634,7 +1634,7 @@ run_fix_errors_as_values :: (
             .Some(sh) => match(
               _ev_classify(&st, s.name.clone(), &sh),
               .Convert(d) => {
-                d2 := d.clone();
+                mut(d2) := d.clone();
                 d2.row = _ev_row_of(&st.src, st.toks(s.label).start);
                 if(!st.def_by_key.contains_key(&d2.key), {
                   st.def_by_key.insert(d2.key.clone(), st.defs.len());
@@ -1655,22 +1655,22 @@ run_fix_errors_as_values :: (
   // Fallibility: a definition takes a `Result` when its handler is used for
   // something other than a call of an infallible converted callee; that
   // grows with each round until it settles.
-  (round : usize) = usize(0);
-  (changed : bool) = true;
+  (mut(round) : usize) = usize(0);
+  (mut(changed) : bool) = true;
   while(changed && (round < usize(20)), round = (round + usize(1)), {
     changed = false;
-    (ui : usize) = usize(0);
+    (mut(ui) : usize) = usize(0);
     while(ui < st.used.len(), ui = (ui + usize(1)), {
       st.used(ui) = false;
     });
-    (wi : usize) = usize(0);
+    (mut(wi) : usize) = usize(0);
     while(wi < files.len(), wi = (wi + usize(1)), {
       if(files(wi).convert, {
         _ev_state_for(&files(wi), &mut st);
         _ev_walk_file(&mut st);
       });
     });
-    (ui2 : usize) = usize(0);
+    (mut(ui2) : usize) = usize(0);
     while(ui2 < st.defs.len(), ui2 = (ui2 + usize(1)), {
       if(st.used(ui2) && !st.defs(ui2).fallible, {
         st.defs(ui2).fallible = true;
@@ -1680,31 +1680,31 @@ run_fix_errors_as_values :: (
   });
   // The rewrite.
   st.emit = true;
-  rewritten := ArrayList(String).new();
-  (n_dropped : usize) = usize(0);
-  (n_edits : usize) = usize(0);
-  (wf : usize) = usize(0);
+  mut(rewritten) := ArrayList(String).new();
+  (mut(n_dropped) : usize) = usize(0);
+  (mut(n_edits) : usize) = usize(0);
+  (mut(wf) : usize) = usize(0);
   while(wf < files.len(), wf = (wf + usize(1)), {
     _ev_state_for(&files(wf), &mut st);
     st.edits = ArrayList(_EvEdit).new();
     _ev_walk_file(&mut st);
     if(st.edits.len() > usize(0), {
       n_edits = (n_edits + st.edits.len());
-      (dropped : usize) = usize(0);
+      (mut(dropped) : usize) = usize(0);
       out := _ev_apply(&st.src, &mut st.edits, &mut dropped);
       if(dropped > usize(0), {
         n_dropped = (n_dropped + dropped);
         st.reports.push(`fix: errors-as-values: ${st.path}: ${dropped.to_string()} overlapping edit(s) dropped; review this file by hand`);
       });
       if(!dry_run, {
-        io.await(write_string(Path.new(st.path.clone()), out, io), IoExn(io : io, exn : exn));
+        io.await(write_string(Path.new(st.path.clone()), &out, io), IoExn(io : io, exn : exn));
       });
       rewritten.push(st.path.clone());
     });
   });
-  (n_fallible : usize) = usize(0);
-  (n_adapter : usize) = usize(0);
-  (ri : usize) = usize(0);
+  (mut(n_fallible) : usize) = usize(0);
+  (mut(n_adapter) : usize) = usize(0);
+  (mut(ri) : usize) = usize(0);
   while(ri < st.defs.len(), ri = (ri + usize(1)), {
     if(st.defs(ri).fallible, {
       n_fallible = (n_fallible + usize(1));
@@ -1713,13 +1713,13 @@ run_fix_errors_as_values :: (
       n_adapter = (n_adapter + usize(1));
     });
   });
-  (ki : usize) = usize(0);
+  (mut(ki) : usize) = usize(0);
   while(ki < skipped.len(), ki = (ki + usize(1)), {
-    println(skipped(ki));
+    println(&skipped(ki));
   });
-  (pi : usize) = usize(0);
+  (mut(pi) : usize) = usize(0);
   while(pi < st.reports.len(), pi = (pi + usize(1)), {
-    println(st.reports(pi));
+    println(&st.reports(pi));
   });
   verb := if(dry_run, String.from("would convert"), String.from("converted"));
   println(
