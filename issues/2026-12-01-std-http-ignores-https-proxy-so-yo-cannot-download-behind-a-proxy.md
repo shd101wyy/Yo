@@ -2,7 +2,7 @@
 
 **Severity:** S3 — on a machine whose only way out is an HTTP proxy named by `HTTPS_PROXY` / `https_proxy` (corporate networks, the project's own Linux box), every download the compiler makes itself fails at the transport: `yo verify`'s solver fetch, `yo build`'s first-need solver fetch, `yo version install` and `yo version list --remote`. `curl`, `git` and therefore `scripts/install.sh` and dependency fetches go through the proxy and work. Nothing is wrong once a download is done some other way (`YO_Z3_PATH`, the installer).
 
-- Filed: 2026-11-26 (lane `dov-sd`, step SD of `plans/backlog/DEFAULT_ON_VERIFICATION.md`), while exercising the solver fetch. Pre-existing: the solver download before SD and `src/version-cache.yo` use the same `fetch_with`.
+- Filed: 2026-12-01 (lane `sd`; found 2026-11-26 by lane `dov-sd`, step SD of `plans/backlog/DEFAULT_ON_VERIFICATION.md`), while exercising the solver fetch. Pre-existing: the solver download before SD and `src/version-cache.yo` use the same `fetch_with`.
 
 ## Reproducer
 

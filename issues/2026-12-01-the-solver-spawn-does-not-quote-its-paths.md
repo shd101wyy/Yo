@@ -2,7 +2,7 @@
 
 **Severity:** S3 — a Z3 under a directory whose path contains a space (a Windows user name such as `C:\Users\Jane Doe\…`, which is where the solver cache now lives on Windows, `%LOCALAPPDATA%\yo\cache\solvers\`) never runs. `yo verify` fails, and `check`, `compile` and `build` report the solver as one that cannot run and keep the runtime checks. No wrong verdict results; nothing is proved.
 
-- Filed: 2026-11-26 (lane `dov-sd`, step SD of `plans/backlog/DEFAULT_ON_VERIFICATION.md`), while moving the solver cache to `src/cache.yo`'s root.
+- Filed: 2026-12-01 (lane `sd`; found 2026-11-26 by lane `dov-sd`, step SD of `plans/backlog/DEFAULT_ON_VERIFICATION.md`), while moving the solver cache to `src/cache.yo`'s root.
 
 ## Reproducer
 
