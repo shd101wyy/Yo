@@ -3850,7 +3850,7 @@ and in git, not a silent edit.
           `SEED_VERSION` carries it. Open gap until Generation B's value
           collections: a walk forwarded into an inner `ref` collection
           guards the wrapper, not the inner list
-          (`issues/2026-10-24-a-forwarded-walk-leaves-the-inner-collection-unguarded.md`);
+          (`issues/fixed/2026-10-24-a-forwarded-walk-leaves-the-inner-collection-unguarded.md`);
         - `into_iter(self : Self)` consumes, with decision 42's sweep of the
           `for(xs, …)` sources used afterwards;
         - `iter()` and the `*Ptr` iterators move under

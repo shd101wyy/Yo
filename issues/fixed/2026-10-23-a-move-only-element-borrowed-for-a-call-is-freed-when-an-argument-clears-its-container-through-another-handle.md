@@ -2,7 +2,9 @@
 
 **Severity:** S1 — heap-use-after-free in accepted code, reachable only through the deprecated `ref(...)` spelling (warned at every declaration since v0.2.74); the value program is E0901 since B8.
 
-**Status:** OPEN until V5 Generation B's parser PR (v0.2.79, `plans/handover/VBD_RELEASE_SCHEDULE.md` §5f decision 37) makes `ref(` E0009; no fix is built for the spelling (maintainer, 2026-10-23: features being removed are documented, not fixed). It moves to `issues/fixed/` in the parser PR, never to `retired/`. Re-triaged 2026-11-10 by VERDICTS-42; found 2026-10-23 while fixing
+**Status:** FIXED by #2006 (R7, v0.2.79: the parser drops `ref(...)`, E0009), the deletion this doc waited for. Confirmed 2026-12-01 on develop `99011e747`: both reproducers stop at ``error[E0009]: `ref(...)` was deleted: shared ownership is spelled `Rc(S)`, with a `RefCell` payload when handles mutate it``. The two G-B rows the schedule listed landed with this move: `tests/origins/unsound/ref-handle-copy-clears-lent-element.yo` and `tests/origins/unsound/ref-handle-sibling-clears-lent-element.yo` (`// expect: E0009`).
+
+Re-triaged 2026-11-10 by VERDICTS-42; found 2026-10-23 while fixing
 `issues/fixed/2026-10-23-a-receiver-reached-through-an-rc-auto-deref-is-not-kept-alive-across-its-closure-argument.md`.
 
 ## What the issue was, and what is left

@@ -373,7 +373,7 @@ These are rejections the plan schedules; none is a finding.
 - **A residual the tree admits.** `f(&h.xs, h2)` below a `ref` object reads a stale copy after a reallocation
   (a use-after-free in safe code): `issues/fixed/2026-10-31-a-ref-root-place-lent-mut-and-shared-to-one-call-reads-a-stale-copy.md`
   records it as closing "structurally at V5 part B". It reproduces on the tip; the open document that tracks the
-  family is `issues/2026-10-23-a-move-only-element-borrowed-for-a-call-is-freed-when-an-argument-clears-its-container-through-another-handle.md`
+  family is `issues/fixed/2026-10-23-a-move-only-element-borrowed-for-a-call-is-freed-when-an-argument-clears-its-container-through-another-handle.md`
   (a sibling handle that clears; this form pushes and reallocates), which should list it.
 
 ## 9. Root-cause clusters and a fix order
