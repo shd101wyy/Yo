@@ -79,3 +79,12 @@ The test is `tests/internal/verifier-cache-keys.test.yo`: a module's keys,
 computed solver-free from its walked obligations, are unchanged when a copy
 with two lines inserted at the top is loaded from an absolute temp path
 after a module that registers run-wide sorts.
+
+Measured 2026-12-01 on the same 70-function module (the stage-1 binary of
+`v0283/s4-1` against the v0.2.82 tree binary, Z3 5.1.0, fresh caches):
+
+| Run | Before | After |
+| --- | --- | --- |
+| first | 140 queries, 0 cached, 8,968 ms | 140, 69 cached, 7,303 ms |
+| second, unchanged | 140, 140, 26 ms | 140, 140, 21 ms |
+| third, one comment line at line 2 | 140, 0, 9,458 ms | 140, 140, 20 ms |
