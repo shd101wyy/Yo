@@ -29,7 +29,7 @@
 // A field/index/deref store emits the RHS as it is; the evaluator decided the
 // store (`transfer_value_into`).
 { sm_local_field_name, sm_move_flag_of } :: import("../async/state-machine-naming.yo");
-{ declare_c_var_name, get_type_string, get_variable_type_string, sanitize_for_c_identifier, is_function_value_with_only_builtin_yo_inline_function_call } :: import("../utils/index.yo");
+{ declare_c_var_name, get_type_string, get_variable_type_string, sanitize_for_c_identifier, is_function_value_with_only_builtin_yo_inline_function_call, future_start_code } :: import("../utils/index.yo");
 { codegen_fatal_expr } :: import("../constants.yo");
 { expr_info_is_compile_time_only_assignment, expr_info_index_method_value, scope_variables, lookup_immediate_old_value_drop, expr_info_converted_runtime_type } :: import("../../expr-info.yo");
 /// The last binding for `name` (in node `key`'s recorded scope `env`) is a
@@ -456,8 +456,11 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
       // An `Impl(Future(T, E))` place is the type-erased future interface:
       // a concrete future stored into it is upcast, as at a constructor
       // (`_future_field_upcast`, other-fn-call.yo).
+      // An `io.async` future's value is started first: the place holds a
+      // cell (AFA-2).
       is_future_iface := (type_implements_future(&lhs_type) && c_type_string.ends_with("*"));
-      line.push_string(if(is_future_iface, `((${c_type_string})(${rhs_code}))`, rhs_code));
+      rhs_started := if(is_future_iface, match(context.base.get_expr_info(&rhs), .Some(rhs_ei) => future_start_code(&rhs_ei.ty(), &rhs_code, &mut context.base), .None => rhs_code.clone()), rhs_code.clone());
+      line.push_string(if(is_future_iface, `((${c_type_string})(${rhs_started}))`, rhs_code));
       line.push_str(";");
       context.base.emitter.emit_string_line(&line);
       // The slot owns its new value: clear a move out of the old one.
