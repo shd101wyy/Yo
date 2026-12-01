@@ -591,8 +591,17 @@ _msp_type_contains_pointer_inner :: (fn(ty_in : &TypeValue, depth : u32, mut_ref
 _msp_type_may_root :: (fn(ty : &TypeValue) -> bool)(
   type_needs_drop(ty) || _msp_type_contains_pointer_inner(ty, u32(0), true)
 );
-/// A `&mut` reference type.
-_msp_type_is_mut_ref :: (fn(ty : &TypeValue) -> bool)(t_slot_is_mut_ref(&t_refine_inner(ty)));
+/// A `&mut` reference type, also as the by-value slot of a field or binder
+/// (`ValueSlot(&mut T)`, R3) or a binder resolved to one.
+_msp_type_is_mut_ref :: (fn(ty : &TypeValue) -> bool)(
+  match(
+    t_refine_inner(ty),
+    Rc(.Reference(_, is_mut, _)) => is_mut,
+    Rc(.ValueSlot(vs)) => recur(&vs),
+    Rc(.SomeT({ bounds : _, resolution : resolved })) => match(resolved, .Some(concrete) => recur(&concrete), .None => false),
+    _ => false
+  )
+);
 /// Is a value of this type a HOP to another object's storage, so that what
 /// is reached through it is `deep` (`_msp_extract`)? An RC handle (a type
 /// that needs drop), a raw pointer, or a `&mut` reference: a holder's
