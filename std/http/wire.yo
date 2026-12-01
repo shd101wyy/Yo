@@ -17,8 +17,8 @@
 //!
 //! unstable — std-internal, and the reuse story it was rebuilt for is only
 //! half delivered. The leftover-carrying framing (`read_http_message_buffered`,
-//! `Dechunk.Done`'s `end`) landed 2026-09-10 so that connection reuse would
-//! be safe, but nothing yet reuses a connection: `std/http/client.yo` is
+//! `Dechunk.Done`'s `end`) makes connection reuse safe, but nothing yet
+//! reuses a connection: `std/http/client.yo` is
 //! one-shot `fetch`/`fetch_with` and `HttpServer.serve` handles one
 //! connection at a time, so the only caller that drives `carry` across two
 //! messages today is `tests/http/wire.test.yo`'s scripted reader. The open
@@ -177,9 +177,8 @@ ContentLength :: enum(
 // (issues/fixed/http-wire-max-content-length-overflows-32-bit-usize.md).
 _MAX_CONTENT_LENGTH :: (usize.MAX >> usize(4));
 // RFC 9112 §6.2 is `Content-Length = 1*DIGIT`: no sign, no leading `+`, no
-// trailing junk, no comma list. `String.parse_i32` accepts `-5` and `+5` and
-// collapses every other rejection into the same `.None`, so the digits are
-// walked here instead.
+// trailing junk, no comma list. `String.parse(i32)` accepts `-5` and `+5`, so the
+// digits are walked here instead.
 _parse_content_length :: (fn(value : &String) -> Option(usize))({
   bytes := &value.*;
   cond(
@@ -588,7 +587,7 @@ _frame_status :: (fn(data : &ArrayList(u8), kind : MessageKind) -> _FrameStatus)
 /// read past THIS message. One list per connection, reused across its
 /// messages; pass a fresh empty one for a connection that is used once. It is
 /// an `Rc(RefCell(...))` because the caller and the returned future hold the
-/// same list on purpose (plans/VALUES_BY_DEFAULT.md §3.13), and an `Rc`'s
+/// same list on purpose (plans/archive/VALUES_BY_DEFAULT.md §3.13), and an `Rc`'s
 /// payload is read-only through the handle (decision 46).
 ///
 /// This is what makes connection reuse safe. A single `read` can return bytes

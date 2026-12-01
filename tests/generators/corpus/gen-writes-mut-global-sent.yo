@@ -1,0 +1,17 @@
+// G7: the body writes a `mut` module-level place, so `G` is not `Send` (D1).
+{ Thread } :: import("std/thread");
+mut(TICKS) := i32(0);
+ticks :: (fn() -> Impl(Iterator(Item := i32)))(
+  gen(() => {
+    TICKS = (TICKS + i32(1));
+    yield(TICKS);
+  })
+);
+main :: (fn() -> unit)({
+  g := ticks();
+  t := Thread.spawn({ g }() => {
+    for(g, v => ());
+  });
+  t.join();
+});
+export(main);

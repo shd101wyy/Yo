@@ -520,8 +520,8 @@ standalone, not closures" is the implementation-side statement of the same rule.
   through:** an `unwind` raised inside it aborts that task
   (`FutureState.Aborted`) and nothing else. The installer keeps running past
   its `spawn`, and awaiting the `JoinHandle` returns `.None`, so the installer
-  neither exits nor receives the unwound value (measured 2026-11-13 against
-  v0.2.77). When the installer is an `io.async` block, the value
+  neither exits nor receives the unwound value. When the installer is an
+  `io.async` block, the value
   **resolves that block's future**, so it must have the block's result type:
 
   ```yo

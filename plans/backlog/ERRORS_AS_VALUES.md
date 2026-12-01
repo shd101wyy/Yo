@@ -106,7 +106,7 @@ behind it.
 Related: [`STD_RUST_ALIGNMENT`](STD_RUST_ALIGNMENT.md) (L-1, `try(expr)`, is
 E-1), [`ALLOCATION_FREE_ASYNC`](ALLOCATION_FREE_ASYNC.md) (AFA-3 ports no
 unwind; AFA-7 waits for E-5),
-[`IO_INTERFACE_AND_STD_RUNTIME`](IO_INTERFACE_AND_STD_RUNTIME.md) (`Io` as an
+[`IO_INTERFACE_AND_STD_RUNTIME`](../reference/IO_INTERFACE_AND_STD_RUNTIME.md) (`Io` as an
 interface value; the effect row, E-6),
 [`DEFAULT_ON_VERIFICATION`](DEFAULT_ON_VERIFICATION.md) (S5's exit paths are
 E-1v), [`SELF_VERIFICATION`](SELF_VERIFICATION.md) (lever L2 withdrawn),
@@ -259,8 +259,7 @@ converts; E-5 starts when they are 0 in `src/` and `std/`.
 | v0.2.83 | E-1; E-2 | AFA-1, AFA-2 | E-1v; `logic` and `lemma` |
 | v0.2.84 | E-3; E-4a, E-4b; E-6 answered | AFA-3 with no unwind in embedded frames; AFA-4 | S3 starts on modules E-3 has converted |
 | v0.2.85 | E-4c, E-4d | AFA-5, AFA-6: std's async files change once more, after E-3 | — |
-| v0.2.86 | E-5 | AFA-7, after E-5 | — |
-| v0.2.88 or later | the generators question | — | — |
+| v0.2.86 | E-5; the generators decision (moved from v0.2.88 on 2026-12-01) | AFA-7, after E-5 | — |
 
 - **v0.2.81 does not slip:** E-0a is documents, and PR A is ready.
 - **Against AFA.** If E-5 slips past AFA-7, AFA-7 waits for it. If the AFA

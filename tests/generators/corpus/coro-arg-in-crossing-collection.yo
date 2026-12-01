@@ -1,0 +1,23 @@
+{ ArrayList } :: import("std/collections/array-list");
+World :: struct(tick : u64, load : i64, items : ArrayList(i64));
+// C16: `seen` gains the argument's origin by flow and is used after a `yield`.
+watch :: (fn() -> Impl(Coroutine(&World)(Yield := i64, Return := unit)))(
+  coro((first : &World) => {
+    mut(seen) := ArrayList(&World).new();
+    mut(world) := first;
+    while(true, {
+      seen.push(world);
+      world = yield(i64(seen.len()));
+    });
+  })
+);
+main :: (fn() -> unit)({
+  mut(c) := watch();
+  {
+    w := World(tick : u64(0), load : i64(1), items : ArrayList(i64).new());
+    c.resume(&w);
+  };
+  v := World(tick : u64(1), load : i64(2), items : ArrayList(i64).new());
+  c.resume(&v);
+});
+export(main);

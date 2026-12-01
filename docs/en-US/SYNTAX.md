@@ -86,7 +86,7 @@ func(x, y); // a function call with two arguments x and y.
 // or
 (3 + 4) - 5;
 
-// Yo has a CLOSED operator set (plans/reference/OPERATOR_SET_AND_PRECEDENCE.md).
+// Yo has a CLOSED operator set.
 // A run of operator characters is split greedily against two fixed tables;
 // anything not in them is a LEX ERROR, not a user-defined operator.
 //   two-char: != && -> :: := <: << <= == => >= >> ?= ||
@@ -342,7 +342,7 @@ use_cond :: (fn(x : i32) -> unit)(
 passes (including the async state machine) see a real `cond` node. The
 prelude still carries the equivalent macro definition as the
 specification and as a fallback for dynamically constructed ASTs (see
-`std/prelude.yo` and `plans/reference/MACRO_POLICY.md`):
+`std/prelude.yo`):
 
 ```yo ignore
 // Definition in prelude.yo (spec/fallback — normally desugared at parse time)
@@ -495,6 +495,8 @@ while(i < usize(3), {
 ```
 
 Combinator chains (`coll.into_iter().map(f)`, `.filter(p)`, `.fold(init, f)`, etc.) keep the value-yielding `Iterator` shape; a blanket `into_iter` impl `generic(I), where(I <: Iterator), I, into_iter : (fn(self) -> Self)` (identity) lets `for(combinator_chain, (x) => body)` work uniformly.
+
+Combinator closures take the item the way Rust's do. By value: `map`, `fold((acc, x) => …)`, `for_each`, `any`, `all`, `position`, `filter_map`, `find_map`, `flat_map` and `reduce`, and on `Option`/`Result` `map`, `map_err`, `is_some_and`, `is_none_or`, `is_ok_and` and `is_err_and`. Lent (`x : &A`): `filter`, `min_by_key`, `max_by_key`, `partition` and `Option.inspect`. The `Option`/`Result` combinators consume their receiver; `opt.as_ref().map(v => …)` borrows it. `zip` and `enumerate` yield a `Tuple` (`p.0`, `p.1`). `step_by`, `flatten` (over `IntoIterator` items, so collections, not iterators), `product` (`One`) and `a.max(b)` / `a.min(b)` (every `Ord`) are Rust's; `Ordering` has `is_lt`, `is_le`, `is_gt`, `is_ge`, `is_eq`, `is_ne`, `reverse`, `then` and `then_with`, and compares with `==`. A snapshot of a map's keys is `m.keys().cloned().collect(ArrayList(K))`.
 
 The borrow form `for(&mut coll, x => body)` hands the body each element in place: writing `x.* = …` writes the element. The sigil goes on the source and the element mode follows it. For a map, `for(&mut m, (k, v) => body)` lends each value (the key read-only). The loop is the value form over `(&mut coll).into_iter()`: the cursor `impl(&mut C, IntoIterator)` returns holds the lend of the collection for the whole loop, so the body reaches the collection only through `x`: naming it in the body is E0911. The read walk `for(&coll, x => body)` (`for(&m, (k, v) => body)` for a map) is the same over `(&coll).into_iter()` and binds each element as a read-only `&` reference: nothing is copied, a write through `x` is E0908, and the body may read the collection but not write it (E0911). Every std collection has the read walk; `HashSet` and `PriorityQueue` have no in-place walk, and `String` has neither (walk `s.chars()`). To read or grow a list while walking it, walk its positions, `for(xs.indices(), i => …)` with `xs(i)`. A source reached through an `Rc` is walked as `for(&xs.*, …)` (see [OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md#iteration)).
 

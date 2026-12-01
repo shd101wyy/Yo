@@ -3,7 +3,7 @@
 > **Trued 2026-11-07 (plans audit after VBD):** Status: BACKLOG reference catalog, re-checked 2026-11-07. §4.1 and the collector rows are superseded by decision 48: `Weak`/`ArcWeak` exist and cycles leak. `View(T, p)` reads as decision 49's `&([T], p)`/`&str`. It graduates into the docs porting guide (both languages) with OWNERSHIP_AND_BORROWING_DOC_DRAFT once G2 (v0.2.77) and decision 49 S2 (v0.2.78) land, and is then archived.
 
 **Status: BACKLOG** — a reference catalog, not an implementation plan,
-companion to [`VALUES_BY_DEFAULT.md`](../VALUES_BY_DEFAULT.md). It answers
+companion to [`VALUES_BY_DEFAULT.md`](../reference/VALUES_AND_OWNERSHIP.md). It answers
 one question: **Rust stores borrows in data structures**
 (`struct S<'a> { r: &'a T }`) **and Yo's references carry declared
 origins instead of region lifetimes — what is each shape's spelling, and
@@ -19,7 +19,7 @@ this document is the seed of the user-facing porting guide (`docs/en-US/`
 + `docs/zh-CN/`). Three shapes still have an open design question, each
 filed with a recommendation and cited where it applies (a fourth, `Rc`'s
 `get_mut`/`try_unwrap`/`make_mut`, was decided as Rust's on 2026-10-14:
-`plans/VALUES_BY_DEFAULT.md` decision 46):
+`plans/reference/VALUES_AND_OWNERSHIP.md` decision 46):
 `issues/questions/hashmap-lookup-by-borrowed-key-form.md`,
 `issues/questions/refcell-inside-a-plain-value.md`,
 `issues/retired/borrowed-for-over-user-defined-collections.md`.
@@ -299,7 +299,7 @@ struct Serializer<'a, W: Write> { out: &'a mut W, depth: usize }
 ```
 
 `Formatter` is a struct wrapping `&mut dyn Write`, handed down a call
-tree. Yo's `ToString` (`std/fmt/to_string.yo`) **returns the text**
+tree. Yo's `ToString` (`std/fmt/display.yo`) **returns the text**
 instead: `to_string : (fn(self : &Self) -> String)`, so there is no
 sink to borrow and the trait object is the returned `String`. A real
 streaming serializer takes its sink per call (shape 4):
@@ -629,7 +629,7 @@ spelled, exactly the one it borrows (O3's return rule). So:
 | a reference to hold beside others, long-lived | `Rc(V)` values and `Rc.clone(v)`; or the key/index (shape 3) |
 
 `Rc::get_mut`/`try_unwrap`/`make_mut` out of a handle are Rust's, with
-`Arc` mirrors (`plans/VALUES_BY_DEFAULT.md` decision 46, 2026-10-14).
+`Arc` mirrors (`plans/reference/VALUES_AND_OWNERSHIP.md` decision 46, 2026-10-14).
 
 ## 7. Closures and async
 
@@ -918,7 +918,7 @@ meets its replacement in the cheatsheet, not in a backlog doc:
   exists in, and which require `Escapable`);
 - the `yo context` pack's ownership section;
 
-following [`AGENT_KNOWLEDGE_CONSOLIDATION.md`](AGENT_KNOWLEDGE_CONSOLIDATION.md)'s
+following [`AGENT_KNOWLEDGE_CONSOLIDATION.md`](../reference/AGENT_KNOWLEDGE_CONSOLIDATION.md)'s
 one-home-per-fact rule — the skills carry the trigger and a pointer, this
 catalog (then `docs/`) holds the detail. Held until V2b/V5 on purpose: a
 cheatsheet that teaches spellings the current tree cannot compile sends

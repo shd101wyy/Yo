@@ -1073,7 +1073,7 @@ expect_expr_to_have_been_evaluated :: (
   )
 );
 // ---------------------------------------------------------------------------
-// Move-only values (plans/VALUES_BY_DEFAULT.md §3.4, V3)
+// Move-only values (plans/archive/VALUES_BY_DEFAULT.md §3.4, V3)
 // ---------------------------------------------------------------------------
 /// The type a `derive(T, Copy, Clone)` suggestion names: the type's own
 /// spelling without its arguments (`Pair(i32)` → `Pair`), which is what the
@@ -1134,7 +1134,7 @@ _mut_reference_move_help :: (fn(name : &String) -> String)(
 /// `ty` is a `Box(Dyn(...))`.
 _is_box_of_dyn :: (fn(ty : &TypeValue) -> bool)(match(unique_box_payload_type(ty), .Some(bp) => is_dyn_type(&bp), .None => false));
 /// The E0901 note for a value named `name` holding a uniquely owned `Dyn`
-/// (plans/VALUES_BY_DEFAULT.md decision 7): with `Clone` in the trait list
+/// (plans/reference/VALUES_AND_OWNERSHIP.md decision 7): with `Clone` in the trait list
 /// the copy is `.clone()`, through the vtable's clone slot; without it the
 /// `Dyn` is move-only, and sharing one payload is `Rc(Dyn(...))`.
 _dyn_copy_note :: (fn(name : &String, ty : &TypeValue) -> String)(
@@ -1342,7 +1342,7 @@ _owning_param_binding_for_capture_move :: (fn(env : &Environment, name : &String
   });
   Option(Variable).None
 });
-/// Decision 37 (plans/VALUES_BY_DEFAULT.md): the call `f(...)` of a closure
+/// Decision 37 (plans/reference/VALUES_AND_OWNERSHIP.md): the call `f(...)` of a closure
 /// typed `FnOnce(...)` takes it as `self`, so it CONSUMES the binding `v`
 /// that names it: a later use, a second call included, is E0901 pointing at
 /// this call. Inside a specialized body `v` is the non-owning shadow of a
@@ -1581,7 +1581,7 @@ _throw_explicit_copy_violation :: (fn(rhs : &AstExpr, ty : &TypeValue, what : &S
   );
 });
 /// E0913 for a move out of a by-value capture of a closure typed `Fn(...)`
-/// or `FnMut(...)` (plans/VALUES_BY_DEFAULT.md decision 37): either call
+/// or `FnMut(...)` (plans/reference/VALUES_AND_OWNERSHIP.md decision 37): either call
 /// borrows the captures so the closure can run again, and a closure that
 /// moves one out is call-once. The error names the moving line; the fix is
 /// the `FnOnce(...)` type, whose call consumes the closure.
@@ -1950,7 +1950,7 @@ _log_user_move :: (fn(v : &Variable, tok : &Token, env : &Environment) -> unit)(
 ///      expression's token.
 // ---------------------------------------------------------------------------
 // Second-class values and capture-list freezes
-// (plans/VALUES_BY_DEFAULT.md decisions 18, 35 and 38 A/B)
+// (plans/reference/VALUES_AND_OWNERSHIP.md decisions 18, 35 and 38 A/B)
 // ---------------------------------------------------------------------------
 /// How a capture-list borrow reads in a message: "`s.items` (the capture
 /// `items : &s.items` at m.yo:3:5)".
@@ -1978,7 +1978,7 @@ _written_leftmost_token :: (fn(e : &AstExpr) -> Token)(
     )
   )
 );
-/// Decision 44 (plans/VALUES_BY_DEFAULT.md, amended 2026-10-12): every
+/// Decision 44 (plans/reference/VALUES_AND_OWNERSHIP.md, amended 2026-10-12): every
 /// erasure into a `Dyn` is spelled. `value` (as written) has type `value_ty`
 /// and flows into a slot of type `slot_ty`, `site` naming the slot ("the
 /// binding `d`", "field \"f\"", ...). A callable that is not already a `Dyn`
@@ -2196,7 +2196,7 @@ capture_place_crosses_cell :: (fn(ev : &AstExpr, ctx : &EvalContext, is_mut : bo
   h := place_cell_hops(ev, ctx);
   (h.read_only_handle && is_mut) || h.mutable_cell
 });
-/// Decision 46 (plans/VALUES_BY_DEFAULT.md): the `Rc` handle whose payload
+/// Decision 46 (plans/reference/VALUES_AND_OWNERSHIP.md): the `Rc` handle whose payload
 /// the evaluated place `ev` lies in, or `.None`. The walk follows field steps
 /// (`h.*`, `s.f`) and element steps (`xs(i)`, whose callee is the place) from
 /// the written storage outwards, through a label or a borrow marker, and stops
@@ -3090,7 +3090,7 @@ set_expr_as_consumed :: (
   );
 });
 // ---------------------------------------------------------------------------
-// YO_AUDIT_GLOBAL_LEND (plans/VALUES_BY_DEFAULT.md decision 18 rule 3)
+// YO_AUDIT_GLOBAL_LEND (plans/reference/VALUES_AND_OWNERSHIP.md decision 18 rule 3)
 // ---------------------------------------------------------------------------
 /// The census knob for module-level lends to calls: each lend
 /// (`calls/function.yo`, `_check_call_global_lends`) and each write of a
@@ -3199,7 +3199,7 @@ derive(GlobalPlacePath, Clone);
 derive(GlobalHandleLend, Clone);
 /// `name` followed by the field path `path` (`f.g.`), as written (`name.f.g`).
 _global_path_display :: (fn(name : &String, path : &String) -> String)(
-  if(path.is_empty(), name.clone(), `${name}.${path.slice_copy(usize(0) .. (path.len() - usize(1)))}`)
+  if(path.is_empty(), name.clone(), `${name}.${path.substring(usize(0), (path.len() - usize(1)))}`)
 );
 /// The E0916 for a lend `l` of a place under `gv` that a write `what` (at
 /// `loc`) invalidates.
@@ -3714,7 +3714,7 @@ place_require_mut :: (fn(place : &AstExpr, tok : &Token, how : &String, handle_o
   binding_require_mut(&rv, tok, how, ctx, exn);
 });
 // ---------------------------------------------------------------------------
-// The implicit-copy tables (plans/VALUES_BY_DEFAULT.md §6, item 1)
+// The implicit-copy tables (plans/archive/VALUES_BY_DEFAULT.md §6, item 1)
 // ---------------------------------------------------------------------------
 // `YO_AUDIT_COPY_TRAIT` records each implicit copy whose source stays alive.
 // A source that is borrowed (a `match`/`for` binding, an `inout` slot), a
@@ -3724,7 +3724,7 @@ place_require_mut :: (fn(place : &AstExpr, tok : &Token, how : &String, handle_o
 // declaring frame's epilogue (`audit_judge_implicit_copies`,
 // exprs/begin.yo): it is a copy only if the variable is read again after the
 // site. Inert otherwise: nothing else in the evaluator reads the tables.
-/// YO_AUDIT_COPY_TRAIT (plans/VALUES_BY_DEFAULT.md decision 36):
+/// YO_AUDIT_COPY_TRAIT (plans/reference/VALUES_AND_OWNERSHIP.md decision 36):
 /// Sizes decision 36's sweep: every implicit copy of a plain-data value (no
 /// owned buffer, not move-only) whose type is not `Copy`, with the source
 /// used again. Those are exactly the copies Generation B's flip turns into
@@ -3848,7 +3848,7 @@ _audit_hold_implicit_copy :: (fn(vid : usize, entry : ImplicitCopyPending) -> un
   })
 );
 // ---------------------------------------------------------------------------
-// YO_AUDIT_COPY_TRAIT (plans/VALUES_BY_DEFAULT.md decision 36)
+// YO_AUDIT_COPY_TRAIT (plans/reference/VALUES_AND_OWNERSHIP.md decision 36)
 // ---------------------------------------------------------------------------
 // The knob itself is defined with the copy recorder's documentation above:
 // the shared printer reads it, and a runtime binding must precede its readers.
@@ -6392,7 +6392,7 @@ f64_raw_roundtrip :: (fn(v : f64) -> String)({
 });
 export(parse_raw_float, f64_raw_roundtrip);
 // ---------------------------------------------------------------------------
-// Local borrows (plans/VALUES_BY_DEFAULT.md decisions 18, 25 and 38 A)
+// Local borrows (plans/reference/VALUES_AND_OWNERSHIP.md decisions 18, 25 and 38 A)
 // ---------------------------------------------------------------------------
 /// The `inout` bindings in `bs` the local-borrow model does not track (a
 /// borrow it tracks is judged by its live range instead of its scope).
@@ -8337,7 +8337,7 @@ _lb_collect_await_ids :: (fn(e : &AstExpr, out : &mut ArrayList(usize)) -> unit)
 /// (`local_borrow_register`), which is what makes a `for` body's access of
 /// the borrowed collection E0911: the prelude's `for` takes
 /// `c := &mut coll` in template code, and the body is the caller's code
-/// (plans/VALUES_BY_DEFAULT.md decision 39).
+/// (plans/reference/VALUES_AND_OWNERSHIP.md decision 39).
 local_borrow_enter_macro_site :: (fn(tok : &Token, call : &AstExpr, expansion : &AstExpr) -> unit)({
   ids := ArrayList(usize).new();
   _lb_collect_await_ids(expansion, &mut ids);
@@ -8940,7 +8940,7 @@ local_borrow_is_scalar_type :: (fn(t : &TypeValue) -> bool)(
   is_primitive_type(t) || (is_bool_type(t) || is_pointer_type(t))
 );
 // ---------------------------------------------------------------------------
-// The consuming and `mut` match (plans/VALUES_BY_DEFAULT.md decision 26)
+// The consuming and `mut` match (plans/reference/VALUES_AND_OWNERSHIP.md decision 26)
 // ---------------------------------------------------------------------------
 /// A binding a consuming `match` arm owns, still unmoved after the arm's
 /// body: it is dropped at the arm's end and at each `return` inside the arm,
@@ -9021,7 +9021,7 @@ local_borrow_note_match_place :: (fn(borrow : &LocalBorrowInfo, name : &String, 
   g_local_borrow_match_places.with_mut({ name_owned, lbmp_decl, lbmp_last, lbmp_end, lbmp_borrow }(xs) => xs.push(LocalBorrowMatchPlace(name : name_owned.clone(), decl : lbmp_decl, last_use : lbmp_last, end : lbmp_end, borrow : lbmp_borrow)));
 });
 // ---------------------------------------------------------------------------
-// Direct projection calls (plans/VALUES_BY_DEFAULT.md decision 24, V2b)
+// Direct projection calls (plans/reference/VALUES_AND_OWNERSHIP.md decision 24, V2b)
 // ---------------------------------------------------------------------------
 /// `e` is a direct call of a projection (a function returning `&T` /
 /// `&mut T`): `.Some(is_mut)`, read from its evaluated callee's type. A
@@ -12426,6 +12426,15 @@ _static_value_offense :: (fn(value : &AstExpr, env : &Environment, ctx : &EvalCo
   });
   match(_static_offending_root_of(value, &String.new(), env, ctx), .Some(svo_off) => Option(String).Some(svo_off.place.text.clone()), .None => Option(String).None)
 });
+/// What the lend of the place `operand` holds that is not static
+/// (VERDICTS-74 rules 2 and 3), or `.None`: its root place, or through a
+/// reference on the way (R-DEREF; a `&(str, static)` local a range reads
+/// through) what that reference holds.
+_static_lend_offense :: (fn(operand : &AstExpr, env : &Environment, ctx : &EvalContext) -> Option(String))({
+  sl_roots := ArrayList(OriginRootPlace).new();
+  _origin_push_lend(operand, false, env, ctx, &mut sl_roots);
+  match(_static_offending_root(&sl_roots, &String.new(), env, ctx), .Some(sl_off) => Option(String).Some(sl_off.place.text.clone()), .None => Option(String).None)
+});
 /// The E0923 of the static subset check (VERDICTS-74 rule 2): a holder, a
 /// result or a parameter declared over the empty origin `static` accepts
 /// only values that borrow no place. `what` names the offending place (or,
@@ -14763,7 +14772,7 @@ _origin_through_match_bindings :: (fn(roots : &ArrayList(OriginRootPlace), env :
   });
   out
 });
-export(projection_call_mode_of, unsize_root_args, projection_body_mismatch_message, ProjectionRootArg, is_temporary_operand, is_computed_reference_operand, deref_is_owning_handle_step, origin_temporary_entry, origin_temporary_root, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, ORIGIN_LOST_ROOT, origin_scope_close, ORIGIN_SCRUTINEE_ROOT, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, projection_call_root_args, projection_call_callee_type, OriginRootPlace, origin_of, variable_holder_roots, origin_held_by, origin_param_names_of, param_declared_origin_slot, is_body_parameter, place_write_join, rigid_param_slot, is_rigid_origin_name, origin_name_phrase, BorrowCaptureOuter, note_borrow_capture_outer, borrow_capture_outer, apply_capture_store_joins, holder_future_roots, bind, bind_join, bind_join_roots_for, return_check, _origin_through_match_bindings, note_ref_payload_source, ref_payload_source, note_ref_payload_held, note_borrow_match_source, borrow_match_source, n2b_roots_text, audit_origin_totality, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_fn_value_definition, fn_value_definition, type_var_ids_of, deref_chain_atom, deref_chain_depth, ReborrowLink, reference_reborrow_chain, store_through_mut_join, store_via_mut_reference, store_via_targets, flow_write_back_through, local_mut_borrow_of_holder, expr_is_mut_reference_value, _static_module_level, _static_slot_param, _static_offending_root, _static_origin_reject, _static_join_subset_check, _static_offending_root_of, _static_value_offense, _static_value_roots, byvalue_param_origin_names);
+export(projection_call_mode_of, unsize_root_args, projection_body_mismatch_message, ProjectionRootArg, is_temporary_operand, is_computed_reference_operand, deref_is_owning_handle_step, origin_temporary_entry, origin_temporary_root, ORIGIN_TEMPORARY_ROOT, ORIGIN_SCOPED_ROOT, ORIGIN_LOST_ROOT, origin_scope_close, ORIGIN_SCRUTINEE_ROOT, origin_scrutinee_temporary_place, origin_close_scrutinee_temporary, projection_call_root_args, projection_call_callee_type, OriginRootPlace, origin_of, variable_holder_roots, origin_held_by, origin_param_names_of, param_declared_origin_slot, is_body_parameter, place_write_join, rigid_param_slot, is_rigid_origin_name, origin_name_phrase, BorrowCaptureOuter, note_borrow_capture_outer, borrow_capture_outer, apply_capture_store_joins, holder_future_roots, bind, bind_join, bind_join_roots_for, return_check, _origin_through_match_bindings, note_ref_payload_source, ref_payload_source, note_ref_payload_held, note_borrow_match_source, borrow_match_source, n2b_roots_text, audit_origin_totality, audit_origin_totality_elided, origin_totality_audit_on, value_origin_names, elide_callee_origin_names, note_fn_value_definition, fn_value_definition, type_var_ids_of, deref_chain_atom, deref_chain_depth, ReborrowLink, reference_reborrow_chain, store_through_mut_join, store_via_mut_reference, store_via_targets, flow_write_back_through, local_mut_borrow_of_holder, expr_is_mut_reference_value, _static_module_level, _static_slot_param, _static_offending_root, _static_origin_reject, _static_join_subset_check, _static_offending_root_of, _static_value_offense, _static_lend_offense, _static_value_roots, byvalue_param_origin_names);
 export(drop_owned_match_binding_at_arm_end, match_scrutinee_is_capture, local_borrow_register_match_place, local_borrow_note_match_place, note_consuming_match_scrutinee, consuming_match_scrutinee_at, note_consuming_destructure_source, consuming_destructure_source_at, moved_value_help, _lb_arrow_shadows, _lb_fn_literal_binds, _lb_mentions);
 export(
   LocalBorrowPlace,

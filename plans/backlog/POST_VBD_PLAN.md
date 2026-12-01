@@ -4,7 +4,7 @@
 request ("design a concrete plan for what you'd suggest us to do after the VBD
 campaign").** It starts the release after VBD completes. The campaign's last
 release is v0.2.80, which makes claim (L) (S3b-`str` is seed-forced past v0.2.79,
-`plans/handover/VBD_RELEASE_SCHEDULE.md` §5h decision 51); v0.2.79 makes it
+`plans/archive/VBD_RELEASE_SCHEDULE.md` §5h decision 51); v0.2.79 makes it
 except the value spelling of `str`.
 
 This plan orders the work and names the owning doc for each item. The owning
@@ -293,15 +293,59 @@ deleted and errors become values (VERDICTS-96), beside the lanes above:
 | v0.2.83 | E-1 (`try`); E-2 (the migration tool and the measured pilot) | AFA-1, AFA-2 | E-1v; `logic` and `lemma` |
 | v0.2.84 | E-3 (std); E-4a, E-4b; E-6 answered | AFA-3 with no unwind in embedded frames; AFA-4 | S3 starts on modules E-3 has converted |
 | v0.2.85 | E-4c, E-4d | AFA-5, AFA-6 | — |
-| v0.2.86 | E-5 (`ctl` and `unwind` deleted) | AFA-7, after E-5 | — |
-| v0.2.88 or later | the generators question | — | — |
+| v0.2.86 | E-5 (`ctl` and `unwind` deleted); the generators decision (moved here from v0.2.88; see the map below) | AFA-7, after E-5 | — |
+
+**The release map to v0.3.0 (added 2026-12-01, approved by the maintainer the
+same day; supersedes the two tables above from v0.2.83 on).** v0.2.82 is
+published. The table puts `gen` and `coro` in 0.3, which is why the generators
+decision moves from v0.2.88 to v0.2.86, right after AFA-7 and E-5: the
+condition "no program asks for generators"
+([`GENERATORS`](GENERATORS.md) §9, "The decision") is answered by the
+maintainer's request, and the model, benchmark and eval conditions stay hard
+gates. If the decision says no, v0.3.0 ships errors as values and
+allocation-free async, and `gen` and `coro` move to v0.3.x.
+
+| Release | Main path | Std / allocators | Verification / docs |
+| --- | --- | --- | --- |
+| v0.2.83 | E-1, E-2; AFA-1, AFA-2; IO-1c (the `Io` plan done) | S3b-`str` PR E | SPEC PR 2+3; E-1v starts; AKC K5 blocking and the K7 exit audit (AKC done); G-0b; G-0c/C-0b as filler |
+| v0.2.84 | E-3, E-4a/b, E-6 answered; AFA-3, AFA-4 | S-5; S-0 `as_str` repair | SPEC PR 4 (SPEC done); E-1v ends; DOV SD starts |
+| v0.2.85 | E-4c/d; AFA-5, AFA-6 | P-2 starts; ZSA A1 and A6 | SD; S4 starts; G-0d |
+| v0.2.86 | E-5 (errors as values done); AFA-7; the generators decision | P-1 (after the E-4 sweeps); P-4 (after E-3 and AFA-6) | S4 |
+| v0.2.87 | AFA-8; G-1 | P-2 and P-1 end; ZSA C0 Generation A | S4 |
+| v0.2.88 | AFA-9 if adopted; G-2, G-3 | C0 Generation B; A3; Q3's extended prelude; P-3 and P-5 if N2 landed (STD done) | S4 ends; strings in the verifier's subset |
+| v0.2.89 | AFA-9 ends; G-4; C-1, C-3 | A4 if N2 landed | — |
+| v0.2.90 | C-2, C-4; the 0.3 feature freeze | — | DOV S6a (report by default) if G3, G5 and G6 hold |
+| v0.3.0 | a label release: whole-series notes, a docs pass | | the soundness claim (S) only if the open S1s are closed (not a gate) |
+
+(DOV is [`DEFAULT_ON_VERIFICATION`](DEFAULT_ON_VERIFICATION.md), dropped as a
+release-two item on 2026-12-01: verification reaches new projects through its
+S6a. ZSA is [`ZIG_STYLE_ALLOCATORS`](ZIG_STYLE_ALLOCATORS.md), AKC
+[`AGENT_KNOWLEDGE_CONSOLIDATION`](AGENT_KNOWLEDGE_CONSOLIDATION.md), P-n and
+S-n [`STD_RUST_ALIGNMENT`](STD_RUST_ALIGNMENT.md)'s PRs, and G-n and C-n the
+PRs of [`GENERATORS`](GENERATORS.md) §10 and [`COROUTINES`](COROUTINES.md) §10.)
+
+**v0.3.0** is the release after the 0.3 feature freeze, at about the v0.2.90
+position (about early January 2027 at about 3.5 days a release). It is a label
+release with the final 0.3 surface: values and origins, errors as values with
+`try` and no `ctl`/`unwind`, `Io` as a value, a static `Impl(Future)` plus
+`BoxFuture`, `gen`, `coro`, `global_allocator`, and `logic`/`lemma`. Out of
+0.3: NO_LIBC, DOV S6b, ZSA A5, and AFA-9 if its numbers do not justify it.
+v0.4.0's theme is no libc and erase by default.
+
+**Risks.** E-4 (154 of 273 `src/` files) is the long pole. AFA-3's embedding is
+the riskiest codegen. The std modules E-3, AFA-5/6, S-5, P-2 and P-4 collide
+in v0.2.84 to v0.2.87, so they are sequenced so that no module is rewritten
+twice in a release. The machine's heavy-lock slots, not the agent cap, bound
+throughput. N2 gates P-3, P-5 and A4, and none of them blocks 0.3.
 
 ## 5. Decisions the maintainer may want to make (with recommendations)
 
 1. **A `v0.3.0` milestone.**
-   - Recommendation: cut **v0.3.0** when IO-1c and K7 have landed (about
-     v0.2.83). At that point the language surface the docs teach is the
-     final one: values, origins, unsized types, `Io` as a value, no skills.
+   - Decided 2026-12-01 (§4's release map): **v0.3.0** is cut after the 0.3
+     feature freeze at v0.2.90, not at v0.2.83, because `gen` and `coro` are
+     in 0.3. At that point the language surface the docs teach is the final
+     one: values, origins, errors as values, `Io` as a value, `gen`, `coro`,
+     no skills.
    - Under the no-compatibility rule it is a label, not a promise. Its
      purpose is to tell readers and models that "pre-0.3 Yo" is a different
      language.

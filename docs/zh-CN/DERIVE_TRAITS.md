@@ -334,7 +334,3 @@ derive(generic(T1, T2), Pair(T1, T2), where(T1 <: MyEq(T1), T2 <: MyEq(T2)), MyE
 ## 类型反射
 
 派生规则可以使用 `Type.get_info(T)` 和 `__yo_type_*` 内建函数在编译期检查类型。完整文档请参阅 [TYPE_REFLECTION.md](./TYPE_REFLECTION.md)。
-
-## 设计文档
-
-完整的设计文档（包含实现细节）请参阅 `plans/reference/DERIVE_TRAITS.md`。

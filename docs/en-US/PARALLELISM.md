@@ -394,8 +394,7 @@ implement `Sync` can be shared between threads (an `Arc` payload, a module-level
 
 - **Sendable**: primitives (`i32`, `bool`, etc.), value structs/enums/tuples composed of Send
   fields, `String`, `ArrayList(T)` and `HashSet(T)` when `T` is Send, `HashMap(K, V)` when `K` and `V` are (each owns its buffers uniquely), `Arc(T)` (its payload is `Send` and `Sync`), the `std/sync` types
-  (`Mutex(T)` and `Channel(T)` when `T` is Send, the `Atomic*` wrappers and the other locks), `Box(Dyn(Trait, Send))` (the concrete type is checked at `dyn(...)`; in v0.2.77 the
-  owned payload is still atomically counted), and function values (a named function or a closure) whose captures are
+  (`Mutex(T)` and `Channel(T)` when `T` is Send, the `Atomic*` wrappers and the other locks), `Box(Dyn(Trait, Send))` (the concrete type is checked at `dyn(...)`), and function values (a named function or a closure) whose captures are
   all Send and whose code reaches no non-Send module global — judged from the value where the
   compiler can see it: a spawn body, an `Impl(Fn(...), Send)` or `Impl(FnOnce(...), Send)` argument, a generic
   `where(T <: Send)` argument, a captured variable

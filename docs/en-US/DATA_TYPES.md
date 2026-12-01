@@ -200,12 +200,14 @@ i32_array.len(); // 3, compile-time known
 There is no heap-backed slice type in Yo. Views that could dangle when
 the underlying buffer is freed are excluded by construction:
 
-- **Range operations COPY.** On `ArrayList(T)` and `String`, `xs(a..b)`
+- **Range operations COPY.** On `ArrayList(T)`, `xs(a..b)`
   and `xs(a..=b)` lower to `slice_copy` / `slice_copy_inclusive` and
   produce an independent owned value, not a window into the source.
 - **A `&str` is a borrow, checked as one.** `&s(a..b)` on a `str` is a
   `&str` over the same bytes with the origin of `s`, so it cannot outlive
-  what `s` borrows; a range of a string literal is `&(str, static)`.
+  what `s` borrows; a range of a string literal is `&(str, static)`. A
+  `String`'s range, `s.as_str()` and `&s.*` are `&str`s that borrow the
+  string.
 - **Element access hands out values, never interior pointers** —
   `xs.get(i)` returns the element (a copy for `Copy` types, written back with
   `xs(i) = v`; `xs.get_cloned(i)` for the rest, a second handle for an `Rc` element, which
