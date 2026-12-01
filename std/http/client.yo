@@ -33,8 +33,8 @@
 //!
 //! ## Stability
 //!
-//! unstable — the pool is new (2026-09-11) and is what this release is asking
-//! for use on before freezing. `HttpClient`'s knobs (idle cap, idle timeout)
+//! unstable — the connection pool needs use before freezing.
+//! `HttpClient`'s knobs (idle cap, idle timeout)
 //! and the exact retry-on-a-stale-pooled-connection rule are the parts most
 //! likely to move; `fetch`/`fetch_with` are expected to keep their one-shot
 //! behaviour and their signatures.
@@ -821,12 +821,11 @@ _fetch_once :: (
 /// Resolve a `Location` header against the URL the response came from —
 /// RFC 3986 §5.3 reference resolution, which is `Url.join`.
 ///
-/// This used to be hand-rolled here (absolute-if-it-contains-`://`, otherwise
-/// origin + the base path's directory) because `join` did not exist. It got
-/// three cases wrong that a redirect can actually produce: a `Location` of
-/// `../x` was pasted verbatim instead of climbing, a protocol-relative
-/// `//host/p` was treated as an absolute PATH on the current host, and a
-/// `Location` of `?q=1` replaced the path instead of only the query.
+/// A hand-rolled resolution (absolute-if-it-contains-`://`, otherwise
+/// origin + the base path's directory) gets three cases wrong that a redirect
+/// can actually produce: a `Location` of `../x` must climb, a
+/// protocol-relative `//host/p` names another host, and a `Location` of
+/// `?q=1` replaces only the query.
 ///
 /// A cross-scheme hop still passes through and then fails in `_fetch_once`'s
 /// scheme check as `UnsupportedScheme` (C1's rule) rather than being

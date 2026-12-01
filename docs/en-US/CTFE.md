@@ -369,8 +369,7 @@ like the `if` macro.
 **Defining a macro requires `pragma(Pragma.AllowMacroDef);`** at the top
 of the file — like `Pragma.AllowUnsafe` for pointer ops, macro definition
 is a per-file opt-in (macros are unhygienic and splice code into their
-callers, so the ability to define them is gated; see
-`plans/reference/MACRO_POLICY.md`). *Calling* macros (`if`, `for`, collection
+callers, so the ability to define them is gated). *Calling* macros (`if`, `for`, collection
 literals) never needs the pragma, and neither does working with quoted
 `Expr` values in comptime functions (the mechanism `derive_rule` uses).
 

@@ -113,7 +113,7 @@ tokenize_span :: (
   // One pass fills both lists. It walks `[start_byte, end_byte)` of `input`
   // in place, through the shared cell: a `char_indices()` iterator owns its
   // string, so it would copy the whole file once `String` is a value
-  // (plans/VALUES_BY_DEFAULT.md B8). It yields the runes `char_indices()` over
+  // (plans/archive/VALUES_BY_DEFAULT.md B8). It yields the runes `char_indices()` over
   // the span yields and stops where it stops: each step is the lead byte's
   // `step_len`, and the walk ends at the first sequence that does not decode
   // or that the span's end cuts short.
@@ -234,29 +234,29 @@ tokenize_span :: (
         // longest-match over the run. Every operator char is ASCII, so one
         // operator char is one byte AND one rune: the same `k` advances
         // `column`, `character` and `byte_offset` alike, and `op_str`'s
-        // byte-indexed `slice_copy` cuts exactly `k` chars in.
+        // byte-indexed `substring` cuts exactly `k` chars in.
         (k : usize) = usize(0);
         run_len := op_str.len();
         while(k < run_len, {
           (tok_len : usize) = usize(0);
           if((k + usize(3)) <= run_len, {
-            if(_is_three_char_operator(op_str.slice_copy(k .. (k + usize(3)))), {
+            if(_is_three_char_operator(op_str.substring(k, (k + usize(3)))), {
               tok_len = usize(3);
             });
           });
           if((tok_len == usize(0)) && ((k + usize(2)) <= run_len), {
-            if(_is_two_char_operator(op_str.slice_copy(k .. (k + usize(2)))), {
+            if(_is_two_char_operator(op_str.substring(k, (k + usize(2)))), {
               tok_len = usize(2);
             });
           });
           if(tok_len == usize(0), {
-            if(_is_one_char_operator(op_str.slice_copy(k .. (k + usize(1)))), {
+            if(_is_one_char_operator(op_str.substring(k, (k + usize(1)))), {
               tok_len = usize(1);
             });
           });
           // `#(x)` was the operator spelling of `unquote(x)`, deleted
           // 2026-10-10 (one spelling per operation): name the word.
-          if((tok_len == usize(0)) && (op_str.slice_copy(k .. (k + usize(1))) == "#"), {
+          if((tok_len == usize(0)) && (op_str.substring(k, (k + usize(1))) == "#"), {
             exn.throw(dyn(Box.new(format_lexer_error(&module_path.*, &input.*, line, col + k, String.from(_REMOVED_UNQUOTE_OPERATOR_MESSAGE)))));
             break;
           });
@@ -276,7 +276,7 @@ tokenize_span :: (
             );
             break;
           });
-          // `&mut` is ONE prefix token (plans/VALUES_BY_DEFAULT.md decision
+          // `&mut` is ONE prefix token (plans/reference/VALUES_AND_OWNERSHIP.md decision
           // 33): a lone `&` that ends the run and is directly followed by
           // the word `mut` (not an identifier such as `mutex`). `&&` stays
           // logical and, so `a &&mut` is `&&` then `mut`.
@@ -285,7 +285,7 @@ tokenize_span :: (
               (chars.get(j).unwrap_or(null_rune).char == u32(109)) && (chars.get(j + usize(1)).unwrap_or(null_rune).char == u32(117)) && (chars.get(j + usize(2)).unwrap_or(null_rune).char == u32(116)) &&
                 !is_identifier_continue(chars.get(j + usize(3)).unwrap_or(null_rune))
           );
-          tok_text := if(is_borrow_mut, String.from("&mut"), op_str.slice_copy(k .. (k + tok_len)));
+          tok_text := if(is_borrow_mut, String.from("&mut"), op_str.substring(k, (k + tok_len)));
           tokens.push(Rc.new(TokenData(kind : TokenKind.Operator, value : intern_token_str(&tok_text), row : u32(line), column : u32(col + k), character : u32(char_idx + k), byte_offset : u32(byte_idx + k), module_path : Rc.clone(module_path), input : Rc.clone(input))));
           if(is_borrow_mut, {
             j = (j + usize(3));
