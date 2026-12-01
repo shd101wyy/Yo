@@ -107,7 +107,7 @@ task's value back over a `Channel`.
 
 ```yo
 { Thread } :: import("std/thread");
-{ yield } :: import("std/async");
+{ yield_now } :: import("std/async/waker");
 
 // Spawn a dedicated thread (no async)
 thread := Thread(unit).spawn(io => {
@@ -118,7 +118,7 @@ thread.join();
 // Spawn a thread with async I/O
 thread := Thread(unit).spawn((io : Io) => {
   task := io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     return(i32(42));
   });
   result := io.await(task, io);
@@ -197,7 +197,7 @@ ThreadPool.is_shutdown : (fn(self : &ThreadPool) -> bool);
 
 ```yo
 { ThreadPool, spawn, spawn_on, worker_id } :: import("std/thread");
-{ yield } :: import("std/async");
+{ yield_now } :: import("std/async/waker");
 
 pool := ThreadPool.new(usize(4));
 
@@ -209,7 +209,7 @@ spawn(&pool, (io : Io) => {
 // Async tasks on the pool — each worker thread has its own event loop
 spawn(&pool, (io : Io) => {
   task := io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
   });
   io.await(task, io);
 });
@@ -475,7 +475,7 @@ no value: to return a result from a pool task, hand it back over a
 thread := Thread(unit).spawn((io : Io) => {
   // This thread has its own event loop
   task := io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
   });
   io.await(task, io);
 });

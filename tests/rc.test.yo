@@ -4,7 +4,7 @@ pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
-{ yield } :: import("std/async");
+{ yield_now } :: import("std/async/waker");
 { GlobalAllocator } :: import("std/allocator");
 { hash_one } :: import("std/hash");
 { RefCell } :: import("std/sync/refcell");
@@ -1590,7 +1590,7 @@ _CowLike :: struct(b : Rc(i32), n : i32);
 derive(_CowLike, Clone);
 _cow_task :: (fn(w : &_CowLike, io : Io) -> Impl(Future(usize, Io)))(
   io.async({ w : w.clone() }(io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     Rc.strong_count(&w.b)
   })
 );
@@ -2739,7 +2739,7 @@ _cond_ct_field :: (fn(h : &_CondCtHolder) -> _CondCtBox)(cond(true => Rc.clone(h
 _cond_ct_take :: (fn(b : _CondCtBox) -> i32)(b.*.n);
 _cond_ct_async :: (fn(sink(q) : _CondCtBox, io : Io) -> Impl(Future(_CondCtBox, Io)))(
   io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     cond(
       false => Rc.clone(q),
       true => Rc.clone(q)
@@ -2812,7 +2812,7 @@ test("a compile-time-collapsed cond's return arm keeps the returned value alive"
 _cond_ct_async_return :: (fn(sink(q) : _CondCtBox, io : Io) -> Impl(Future(_CondCtBox, Io)))(
   io.async((io : Io) => {
     x := Rc.new(_CondBoxInner(n : i32(100)));
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     cond(true => return(Rc.clone(q)));
     x
   })
@@ -2865,7 +2865,7 @@ _cond_ct_fused :: (fn(q : &_CondCtBox, io : Io) -> Impl(Future(i32, Io)))({
   );
   y := cond(true => Rc.clone(q));
   io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     x.*.n + y.*.n
   })
 });
@@ -3013,9 +3013,9 @@ _rcv_exit_task :: (fn(o : Option(i32), io : Io) -> Impl(Future(i32, Io)))(
   io.async((io : Io) => {
     mut(hs) := ArrayList(Rc(_RcvCell)).new();
     hs.push(Rc.new(_RcvCell(n : i32(1))));
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     r := hs(usize(0)).*.peek_k(match(o, .Some(v) => v, .None => return(i32(5))), () => ());
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     r
   })
 );

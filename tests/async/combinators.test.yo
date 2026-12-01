@@ -7,7 +7,8 @@
 pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
 { ArrayList } :: import("std/collections/array-list");
-{ join_all, race, race_first, any, any_first, timeout, TimeoutError, select, Selected, yield } :: import("std/async");
+{ join_all, race, race_first, any, any_first, timeout, TimeoutError, select, Selected } :: import("std/async");
+{ yield_now } :: import("std/async/waker");
 { Stream } :: import("std/async/stream");
 { Duration } :: import("std/time/duration");
 { sleep } :: import("std/sys/timer");
@@ -867,7 +868,7 @@ impl(
     Item : i32,
     next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(i32), Io)))(
       io.async({ self : &mut self.* }(io : Io) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         cond(
           (self._n <= i32(0)) => Option(i32).None,
           true => {
@@ -906,7 +907,7 @@ test("Test a stream loop suspends its task between items", {
     ticks.*.with_mut(cur => {
       cur.* = (cur.* + i32(1));
     });
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     i = (i + i32(1));
   });
   r := io.await(timeout(h.join(io), Duration.from_millis(i64(5000)), io), io);
@@ -988,7 +989,7 @@ test("Test collect over chains of different shapes whose source holds an Rc", {
 // (issues/fixed/2026-10-15-a-lent-parameter-copy-in-a-generic-io-async-body-has-another-instantiations-type.md).
 apply_later :: (fn(generic(R : Type), body : &Impl(Fn(x : i64) -> R), io : Io) -> Impl(Future(R, Io)))(
   io.async({ body : &body.* }(io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     body(i64(20))
   })
 );
@@ -1181,7 +1182,7 @@ _a4_in_task :: (fn(io : Io) -> Impl(Future(i32, Io)))(
   io.async((io : Io) => {
     mut(c) := _A4Counter(n : i32(0));
     d := _A4Counter(n : i32(50));
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     io.await(_a4_done(_a4_bump_after(&mut c, u64(1), io), io), io);
     io.await(_a4_both(_a4_bump_after(&mut c, u64(1), io), _a4_read_after(&d, u64(1), io), io), io);
     c.n + d.n
@@ -1432,7 +1433,7 @@ _a4_std_in_task :: (fn(io : Io) -> Impl(Future(i32, Io)))(
   io.async((io : Io) => {
     mut(c) := _A4Counter(n : i32(0));
     d := _A4Counter(n : i32(50));
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     r := io.await(timeout(_a4_bump_after(&mut c, u64(1), io), Duration.from_millis(i64(500)), io), io);
     s := io.await(select(_a4_bump_after(&mut c, u64(1), io), _a4_read_after(&d, u64(300), io), io), io);
     (mut(score) : i32) = c.n;

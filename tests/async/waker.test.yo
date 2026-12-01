@@ -10,7 +10,6 @@ pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
 { ArrayList } :: import("std/collections/array-list");
 { Park, Waker, park, yield_now } :: import("std/async/waker");
-{ yield } :: import("std/async");
 { Instant } :: import("std/time/instant");
 { sleep } :: import("std/sys/timer");
 { RefCell } :: import("std/sync/refcell");
@@ -50,44 +49,6 @@ test("Test yield_now runs every turn it is asked for", {
   assert(
     elapsed_ms < i64(20000),
     `400 yield_now turns took ${elapsed_ms} ms — that is a blocked or deadlocked hand-off, not slowness`
-  );
-});
-test("Test std/async yield is the timer-free mechanism", {
-  // `yield` and `yield_now` are the SAME mechanism as of v0.2.32 — `yield`
-  // stopped being a 1 ms timer once a published seed carried
-  // `__yo_async_yield_start` (v0.2.31 is the first).
-  //
-  // CORRECTNESS only, for the reason the test above spells out: inside this
-  // harness a timer-free turn still measures like a timed one
-  // (issues/yield-now-costs-a-millisecond-per-turn-inside-a-test-batch.md), so
-  // a time bound here would pin the harness rather than the feature.
-  //
-  // What this DOES pin is the regression that the doc on `yield` names: a body
-  // that completes its future synchronously — `return(())`, or any
-  // already-complete future — makes `io.await(yield(io), io)` take the await
-  // point's inline fast path, so the task never leaves the C stack and the
-  // event loop is never reached. The `while` below would then spin 400 times
-  // without a single `__yo_io_poll()`, which is exactly the build-smoke hang
-  // (issues/fixed/build-smoke-hangs-registry-perturbation.md). The spawned task's
-  // counter reaching 400 with the spawner making progress is the oracle.
-  n := Rc(i32).new(i32(400));
-  started := Instant.now();
-  h := io.spawn(
-    io.async((io : Io) => {
-      (mut(i) : i32) = i32(0);
-      while(i < n.*, i = (i + i32(1)), {
-        io.await(yield(io), io);
-      });
-      return(i);
-    }),
-    io
-  );
-  r := h.await(io);
-  elapsed_ms := started.elapsed().as_millis();
-  assert(match(r, .Some(v) => (v == i32(400)), .None => false), "all 400 yield turns ran");
-  assert(
-    elapsed_ms < i64(20000),
-    `400 yield turns took ${elapsed_ms} ms — that is a blocked or deadlocked hand-off, not slowness`
   );
 });
 // ---------------------------------------------------------------------------
@@ -160,7 +121,7 @@ test("Test park moves its waker into register, which keeps it", {
   // The signaller: takes the kept waker out of the slot and fires it.
   h := io.spawn(
     io.async({ slot : Rc.clone(slot) }(io : Io) => {
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       fired := match(
         slot.*.with_mut(cur => cur.take()),
         .Some(w) => {
@@ -220,7 +181,7 @@ test("Test a spawned task parks until the top level wakes it", {
     io
   );
   // Let the task reach its suspension point.
-  io.await(yield(io), io);
+  io.await(yield_now(io), io);
   assert(!ran.*.with(cur => cur.*), "the task is parked, so it has not run past the park");
   assert(!h.is_finished(), "and it is not finished");
   w.wake();
@@ -256,7 +217,7 @@ test("Test one signal wakes every waiter in a list", {
       )
     );
   });
-  io.await(yield(io), io);
+  io.await(yield_now(io), io);
   assert(woken.*.with(cur => cur.*) == i32(0), "nobody has run past their park yet");
   // One pass over the list, waking every waiter. A `Waker` is move-only
   // (§3.13 A5), so it is borrowed in place: `get` would copy it.
@@ -338,7 +299,7 @@ test("Test a waker relay hands off without a millisecond floor", {
     );
     next_w = Option(Waker).Some(mine_w);
   });
-  io.await(yield(io), io);
+  io.await(yield_now(io), io);
   started := Instant.now();
   // Fire the first hand-off; the relay carries itself the rest of the way.
   match(next_w, .Some(w0) => w0.wake(), .None => ());
@@ -367,19 +328,16 @@ test("Test a waker relay hands off without a millisecond floor", {
 });
 
 // ---------------------------------------------------------------------------
-// 7. `yield_now` is the timer-free fairness yield — what `std/async`'s
-//    `yield` becomes one release from now (it cannot move today: `yield` is on
-//    the compiler's own import path, and the SEED that builds this tree emits
-//    a runtime without `__yo_async_yield_start`, so pointing `yield` at it
-//    fails to LINK the compiler). Both halves of the contract are pinned here.
+// 7. `yield_now` is the timer-free fairness yield. Both halves of the contract
+//    are pinned here.
 //
-//    (a) It still gives the loop a TURN that includes an I/O poll. An earlier
-//        `yield` that completed synchronously broke exactly this: a
-//        poll-until-finished loop built on it spun without ever polling I/O,
-//        so the polled task never progressed
+//    (a) It gives the loop a TURN that includes an I/O poll. A yield that
+//        completed synchronously broke exactly this: a poll-until-finished
+//        loop built on it spun without ever polling I/O, so the polled task
+//        never progressed
 //        (issues/fixed/build-smoke-hangs-registry-perturbation.md).
-//    (b) That turn no longer costs a millisecond, which the 1 ms `yield`
-//        still does — the last test measures both, side by side.
+//    (b) That turn costs no millisecond (measured outside this harness; see
+//        the first test).
 // ---------------------------------------------------------------------------
 test("Test a poll-until-finished loop over yield_now still polls I/O", {
   h := io.spawn(
@@ -389,7 +347,7 @@ test("Test a poll-until-finished loop over yield_now still polls I/O", {
     }),
     io
   );
-  // If yield does not give the loop a turn that polls I/O, the timer never
+  // If yield_now does not give the loop a turn that polls I/O, the timer never
   // fires and this never terminates — so the spin bound is the assertion.
   (mut(spins) : i32) = i32(0);
   while(!h.is_finished(), {

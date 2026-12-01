@@ -535,7 +535,7 @@ export(main);
   `io.await(f, io)` runs once or `io.spawn(f, io)` starts. `io.await`
   suspends only when written in the `io.async` body itself; in a function the
   task calls, it blocks. A future's type names the bundle its body reads:
-  `-> Impl(Future(T, Io))` for an `(io : Io) =>` body (`sleep`, `yield`, the
+  `-> Impl(Future(T, Io))` for an `(io : Io) =>` body (`sleep`, `yield_now`, the
   async `Mutex` and channels too); a bundled future viewed as `Future(T)` is
   E0605. `Dyn(Future(...))` is E0614: keep different tasks as
   `ArrayList(JoinHandle(T))` (`io.spawn` each; `join_all`, `race`).
@@ -550,11 +550,11 @@ export(main);
 
 ```yo
 { assert } :: import("std/assert");
-{ yield } :: import("std/async");
+{ yield_now } :: import("std/async/waker");
 
 double_later :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
   io.async((io : Io) => {
-    io.await(yield(io), io); // suspends this task; others run
+    io.await(yield_now(io), io); // suspends this task; others run
     n * i32(2)
   })
 );

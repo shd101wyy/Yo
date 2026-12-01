@@ -7,7 +7,7 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { args } :: import("std/env");
-{ yield } :: import("std/async");
+{ yield_now } :: import("std/async/waker");
 { Stream } :: import("std/async/stream");
 { RefCell } :: import("std/sync/refcell");
 runtime_int :: (fn() -> i32)(i32(args().len()));
@@ -24,11 +24,11 @@ test("literal payload arms with an await in each arm (#661 gap 2)", {
     result_value := match(
       o,
       .Some(false) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         i32(200)
       },
       .Some(true) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         i32(100)
       },
       .Some(_) => i32(-1),
@@ -49,11 +49,11 @@ test("int literal payload arms with awaits", {
     result_value := match(
       r2,
       .Code(-1) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         i32(11)
       },
       .Code(c) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         c
       },
       .Flag2(_) => i32(-3)
@@ -73,11 +73,11 @@ test("labeled and curly patterns in await-carrying arms bind (audit A3)", {
     result_value := match(
       s,
       .Rect({ width, height : h }) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         width * h
       },
       .Circle(radius : r) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         r * r
       }
     );
@@ -96,11 +96,11 @@ test("positional twin of the labeled case still works", {
     result_value := match(
       s,
       .Rect(w, h) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         w * h
       },
       .Circle(r) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         r * r
       }
     );
@@ -124,7 +124,7 @@ test("a wildcard arm on a nullable-pointer Option with awaits", {
     a := match(
       full,
       .Some(p) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         p.*.v
       },
       _ => i32(-5)
@@ -132,11 +132,11 @@ test("a wildcard arm on a nullable-pointer Option with awaits", {
     b := match(
       empty,
       .Some(p) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         p.*.v
       },
       _ => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         i32(-5)
       }
     );
@@ -159,7 +159,7 @@ test("nullable-pointer user enum arms with awaits: labeled, curly, whole-payload
     a := match(
       &holding,
       .Holding(parcel : p) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         p.*.*.v
       },
       .Bare => i32(-100)
@@ -167,7 +167,7 @@ test("nullable-pointer user enum arms with awaits: labeled, curly, whole-payload
     b := match(
       &holding,
       .Holding({ parcel }) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         parcel.*.*.v
       },
       .Bare => i32(-100)
@@ -175,7 +175,7 @@ test("nullable-pointer user enum arms with awaits: labeled, curly, whole-payload
     c := match(
       &bare,
       .Holding(..) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         i32(-100)
       },
       .Bare => i32(1)
@@ -206,15 +206,15 @@ test("a nested variant pattern in an awaiting arm", {
     result_value := match(
       o,
       .Ok2(.A2(x)) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         x * i32(10)
       },
       .Ok2(.B2) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         i32(-1)
       },
       .Err2(c) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         c
       }
     );
@@ -233,11 +233,11 @@ test("an or-pattern arm with an await", {
     result_value := match(
       r,
       (.Code(-1) | .Code(-2)) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         i32(11)
       },
       .Code(c) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         c * i32(2)
       },
       .Flag2(_) => i32(-3)
@@ -257,11 +257,11 @@ test("a guard arm with an await", {
     result_value := match(
       o,
       (.Some(v) && (v > i32(100))) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         i32(1)
       },
       .Some(v) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         v + i32(100)
       },
       .None => i32(0)
@@ -283,11 +283,11 @@ test("a string-constant arm with an await", {
     result_value := match(
       t3,
       "run" => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         i32(1)
       },
       _ => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         i32(2)
       }
     );
@@ -306,15 +306,15 @@ test("a range arm and a catch-all binding with awaits", {
     result_value := match(
       v,
       (0 ..= 9) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         i32(1)
       },
       (10 ..= 99) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         i32(2)
       },
       other => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         other
       }
     );
@@ -333,7 +333,7 @@ test("a whole-value := binding with an await", {
     result_value := match(
       o,
       (whole := .Some(v)) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         whole.unwrap_or(i32(0)) - v
       },
       .None => i32(0)
@@ -353,11 +353,11 @@ test("a tuple scrutinee with awaiting arms", {
     result_value := match(
       t,
       (0, _) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         i32(0)
       },
       (x, true) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         x * i32(100)
       },
       (x, false) => x
@@ -378,11 +378,11 @@ test("a struct pattern with an await", {
     result_value := match(
       &p,
       Pt(x : 0, y) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         y.*
       },
       Pt(x, y) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         (x.* * i32(10)) + y.*
       }
     );
@@ -402,11 +402,11 @@ test("a pattern through an Rc payload with an await", {
     result_value := match(
       l,
       .Cons2(1, Rc(.Cons2(second, _))) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         second
       },
       .Cons2(h, _) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         h
       },
       .Nil2 => i32(0)
@@ -426,11 +426,11 @@ test("a wrapper pattern Rc(p) with an await (decision 31)", {
     result_value := match(
       l,
       .Cons2(1, Rc(.Cons2(second, Rc(.Nil2)))) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         second
       },
       .Cons2(h, Rc(rest)) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         h + match(rest, .Cons2(x, _) => x, .Nil2 => i32(0))
       },
       .Nil2 => i32(0)
@@ -457,9 +457,9 @@ test("a mut match place binding lives across an await", {
       &mut o,
       .Some(v) => {
         before := v.*;
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         v.* = (v.* + i32(10));
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         v.* = (v.* + before);
       },
       .None => ()
@@ -480,7 +480,7 @@ test("a mut place of a counted payload is replaced after an await", {
     match(
       &mut os,
       .Some(s) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         s.* = String.from("renamed");
       },
       .None => ()
@@ -489,7 +489,7 @@ test("a mut place of a counted payload is replaced after an await", {
       &mut ol,
       .Some(xs) => {
         xs.push(i32(1));
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         xs.push(i32(2));
       },
       .None => ()
@@ -510,7 +510,7 @@ test("several mut places of one arm, and a local borrow scrutinee, across an awa
     match(
       &mut p,
       .Both(a, b) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         a.* = (a.* + i32(4));
         b.* = String.from("abcd");
       },
@@ -521,7 +521,7 @@ test("several mut places of one arm, and a local borrow scrutinee, across an awa
     match(
       cur,
       .Some(v) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         v.* = (v.* * i32(3));
       },
       .None => ()
@@ -549,7 +549,7 @@ test("two interleaved tasks each write their own mut place across awaits", {
         .Some(v) => {
           (mut(i) : i32) = i32(0);
           while(i < i32(5), {
-            io.await(yield(io), io);
+            io.await(yield_now(io), io);
             v.* = (v.* + i32(1));
             i = (i + i32(1));
           });
@@ -572,7 +572,7 @@ test("two interleaved tasks each write their own mut place across awaits", {
         .Some(v) => {
           (mut(i) : i32) = i32(0);
           while(i < i32(5), {
-            io.await(yield(io), io);
+            io.await(yield_now(io), io);
             v.* = (v.* - i32(1));
             i = (i + i32(1));
           });
@@ -606,7 +606,7 @@ test("a mut place whose root is never mentioned again lives across awaits", {
         .Some(v) => {
           (mut(i) : i32) = i32(0);
           while(i < i32(4), {
-            io.await(yield(io), io);
+            io.await(yield_now(io), io);
             v.* = (v.* + i32(1));
             i = (i + i32(1));
           });
@@ -629,7 +629,7 @@ test("a mut place whose root is never mentioned again lives across awaits", {
         .Some(v) => {
           (mut(i) : i32) = i32(0);
           while(i < i32(4), {
-            io.await(yield(io), io);
+            io.await(yield_now(io), io);
             v.* = (v.* - i32(1));
             i = (i + i32(1));
           });
@@ -660,9 +660,9 @@ test("a mut place on a field of a task's local struct lives across awaits", {
     match(
       &mut s.o,
       .Some(t) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         t.* = (t.* + i32(7));
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         r_value := t.*;
         r.*.with_mut(cur => {
           cur.* = r_value;
@@ -676,7 +676,7 @@ test("a mut place on a field of a task's local struct lives across awaits", {
 });
 _place_fresh :: (fn(io : Io) -> Impl(Future(String, Io)))(
   io.async((e : Io) => {
-    e.await(yield(e), e);
+    e.await(yield_now(e), e);
     String.from("fresh!")
   })
 );
@@ -711,7 +711,7 @@ test("a mut place and a local borrow take an awaited value", {
 _PlCell :: struct(v : i32);
 _place_fresh_cell :: (fn(io : Io) -> Impl(Future(Rc(_PlCell), Io)))(
   io.async((e : Io) => {
-    e.await(yield(e), e);
+    e.await(yield_now(e), e);
     Rc.new(_PlCell(v : i32(7)))
   })
 );
@@ -752,7 +752,7 @@ impl(
     Item : i32,
     next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(i32), Io)))(
       io.async({ self : &mut self.* }(io : Io) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         cond(
           (self._n <= i32(0)) => Option(i32).None,
           true => {
@@ -807,7 +807,7 @@ _same_name_slots :: (fn(io : Io) -> unit)({
     match(
       &os,
       .Some(xs) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         assert(xs.len() == usize(3), "the first binding reads its own slot after the resume");
       },
       .None => ()

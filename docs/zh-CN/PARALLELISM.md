@@ -99,7 +99,7 @@ answer := t.join(); // 42
 
 ```yo
 { Thread } :: import("std/thread");
-{ yield } :: import("std/async");
+{ yield_now } :: import("std/async/waker");
 
 // 派生一个专用线程（不使用异步）
 thread := Thread(unit).spawn(io => {
@@ -110,7 +110,7 @@ thread.join();
 // 派生一个支持异步 I/O 的线程
 thread := Thread(unit).spawn((io : Io) => {
   task := io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     return(i32(42));
   });
   result := io.await(task, io);
@@ -178,7 +178,7 @@ ThreadPool.is_shutdown : (fn(self : &ThreadPool) -> bool);
 
 ```yo
 { ThreadPool, spawn, spawn_on, worker_id } :: import("std/thread");
-{ yield } :: import("std/async");
+{ yield_now } :: import("std/async/waker");
 
 pool := ThreadPool.new(usize(4));
 
@@ -190,7 +190,7 @@ spawn(&pool, (io : Io) => {
 // 在线程池上运行异步任务——每个工作线程都有自己的事件循环
 spawn(&pool, (io : Io) => {
   task := io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
   });
   io.await(task, io);
 });
@@ -425,7 +425,7 @@ Thread(unit).spawn(io => {
 thread := Thread(unit).spawn((io : Io) => {
   // 此线程拥有自己的事件循环
   task := io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
   });
   io.await(task, io);
 });

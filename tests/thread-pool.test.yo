@@ -4,7 +4,7 @@ pragma(Pragma.SkipWasm32Wasi); // no pthread support in standalone WASI
 { Thread, ThreadPool, spawn } :: import("std/thread");
 { AtomicI32, MemoryOrder } :: import("std/sync/atomic");
 { Channel } :: import("std/sync/channel");
-{ yield } :: import("std/async");
+{ yield_now } :: import("std/async/waker");
 { sleep_blocking } :: import("std/time/sleep");
 { Duration } :: import("std/time/duration");
 // ============================================================================
@@ -174,7 +174,7 @@ test("ThreadPool tasks of several async shapes in one program", {
   // Shape 2: await a unit future.
   spawn(&pool, { out : Arc.clone(out) }(io) => {
     task := io.async((io : Io) => {
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
     });
     io.await(task, io);
     out.*.fetch_add(i32(2), MemoryOrder.AcqRel);
@@ -185,7 +185,7 @@ test("ThreadPool tasks of several async shapes in one program", {
     x := 10;
     y := 20;
     task := io.async((io : Io) => {
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       return(x + y);
     });
     result := io.await(task, io);
@@ -199,7 +199,7 @@ test("ThreadPool tasks of several async shapes in one program", {
       mut(counter) := 0;
       while(counter < i32(3), {
         counter = (counter + 1);
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
       });
       return(counter);
     });
