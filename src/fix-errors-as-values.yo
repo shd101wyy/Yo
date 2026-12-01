@@ -323,7 +323,7 @@ _ev_chain_start :: (fn(st : &_EvState, lo : usize, i : usize) -> usize)({
             j = p;
             go = true;
           },
-          _ev_is_closer(pk) && (st.toks(p).open != _EV_NONE) && (st.toks(p).open >= lo) => {
+          (_ev_is_closer(pk) && (st.toks(p).open != _EV_NONE) && (st.toks(p).open >= lo)) => {
             o := st.toks(p).open;
             j = o;
             if((o > lo) && (st.toks((o - usize(1))).kind == TokenKind.Identifier) && (st.toks((o - usize(1))).end == st.toks(o).start), {
@@ -407,7 +407,7 @@ _ev_replace :: (fn(st : &mut _EvState, a : usize, b : usize, text : String) -> u
 _ev_delete_arg :: (fn(st : &mut _EvState, args : &ArrayList(_EvR), k : usize) -> unit)({
   r := args(k).clone();
   cond(
-    k > usize(0) => {
+    (k > usize(0)) => {
       prev := args((k - usize(1))).clone();
       _ev_edit(st, st.toks((prev.b - usize(1))).end, st.toks((r.b - usize(1))).end, String.new(), i64(0));
     },
@@ -441,8 +441,8 @@ _ev_apply :: (fn(src : &String, edits : &mut ArrayList(_EvEdit), dropped : &mut 
   edits.sort_by(
     &mut (
       (x, y) => cond(
-        x.start != y.start => x.start.cmp(&y.start),
-        x.end != y.end => x.end.cmp(&y.end),
+        (x.start != y.start) => x.start.cmp(&y.start),
+        (x.end != y.end) => x.end.cmp(&y.end),
         true => x.rank.cmp(&y.rank)
       )
     )
@@ -863,7 +863,7 @@ _ev_walk_seq :: (fn(st : &mut _EvState, a : usize, b : usize, ctx : &_EvCtx) -> 
   while(i < b, {
     k := st.toks(i).kind;
     cond(
-      k == TokenKind.Identifier => {
+      (k == TokenKind.Identifier) => {
         g := _ev_call_group(st, i);
         if(g != _EV_NONE, {
           // The bare-use pass has already seen the chain's receiver.
@@ -873,15 +873,15 @@ _ev_walk_seq :: (fn(st : &mut _EvState, a : usize, b : usize, ctx : &_EvCtx) -> 
           i = _ev_ident(st, a, i, b, ctx);
         });
       },
-      k == TokenKind.LParen => {
+      (k == TokenKind.LParen) => {
         _ev_walk(st, (i + usize(1)), st.toks(i).close, ctx, false);
         i = (st.toks(i).close + usize(1));
       },
-      k == TokenKind.LBracket => {
+      (k == TokenKind.LBracket) => {
         _ev_walk_list(st, (i + usize(1)), st.toks(i).close, ctx);
         i = (st.toks(i).close + usize(1));
       },
-      k == TokenKind.LCurlyBracket => {
+      (k == TokenKind.LCurlyBracket) => {
         if(((i > a) && (st.toks((i - usize(1))).kind == TokenKind.Dot)) || _ev_is_capture_list(st, i), {
           _ev_walk_list(st, (i + usize(1)), st.toks(i).close, ctx);
         }, {
@@ -906,7 +906,7 @@ _ev_walk_seq_tail :: (fn(st : &mut _EvState, a : usize, b : usize, ctx : &_EvCtx
     r := args(ai).clone();
     cond(
       _ev_is_ident(st, hi, "if") => _ev_walk(st, r.a, r.b, ctx, ai > usize(0)),
-      _ev_is_ident(st, hi, "match") && (ai == usize(0)) => _ev_walk(st, r.a, r.b, ctx, false),
+      (_ev_is_ident(st, hi, "match") && (ai == usize(0))) => _ev_walk(st, r.a, r.b, ctx, false),
       true => {
         arm := _ev_top_op(st, r.a, r.b, "=>");
         if(arm == _EV_NONE, {
@@ -1198,7 +1198,7 @@ _ev_await :: (fn(st : &mut _EvState, cs : usize, hi : usize, ce : usize, args : 
   btext := _ev_text(st, br.a, br.b);
   (h : _EvH) = _EvH.Through(String.new());
   cond(
-    ctx.conv && (ctx.bundle.len() > usize(0)) && (btext == ctx.bundle) => {
+    (ctx.conv && (ctx.bundle.len() > usize(0)) && (btext == ctx.bundle)) => {
       // The async body's own bundle: its `Io` is itself.
       h = if(ctx.own, {
         if(d.fallible, {
@@ -1212,7 +1212,7 @@ _ev_await :: (fn(st : &mut _EvState, cs : usize, hi : usize, ce : usize, args : 
         _EvH.Through(ctx.adapter.clone())
       });
     },
-    _ev_is_ident(st, br.a, "IoExn") && _ev_is_group(st, (br.a + usize(1)), br.b, TokenKind.LParen) => {
+    (_ev_is_ident(st, br.a, "IoExn") && _ev_is_group(st, (br.a + usize(1)), br.b, TokenKind.LParen)) => {
       parts := _ev_split(st, (br.a + usize(2)), (br.b - usize(1)), TokenKind.Comma);
       (io_r : _EvR) = _EvR(a : _EV_NONE, b : _EV_NONE);
       (ex_r : _EvR) = _EvR(a : _EV_NONE, b : _EV_NONE);
