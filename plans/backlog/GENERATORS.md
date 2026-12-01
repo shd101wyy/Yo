@@ -540,6 +540,20 @@ Built on the branch `v0283/gen0` (v0.2.83, filler), against the v0.2.82 candidat
 - **Allocations:** none for any non-recursive generator. W6 makes its one buffer in both forms. Boxed recursion makes 2,000,001 for 10⁶ items.
 - **Frame size**, hand-written / generator, in bytes: W1 16/24, W2 16/40, W3 40/48, W4 16/24, W5 520/552, W6 32/40. W1, W3 and W4 are one word over the hand-written struct, which is §9.2's bound.
 
+**Stage E-a** (`scripts/eval/generators/`: `run-e-a.sh`, `grade.py`, the pilot's guides, prepass and eager shim, and `chunks` added to its three tasks). The runs used Haiku, Sonnet and Opus, 10 samples per model and arm, 60 one-shot `claude -p` runs in sequence on the v0.2.81 seed. Each run had only `yo context` and a Write tool for its one file. Each task was graded on its own: the task function's dependency closure, with the head and the task's harness.
+
+| Model | H: `flatten` `runs` `in_order` `chunks` | H: all four | K: `flatten` `runs` `in_order` `chunks` | K: all four |
+| --- | --- | --- | --- | --- |
+| Haiku | 10, 10, 9, 10 | 9/10 | 10, 10, 9, 10 | 9/10 |
+| Sonnet | 10, 10, 10, 10 | 10/10 | 10, 10, 10, 10 | 10/10 |
+| Opus | 10, 10, 10, 10 | 10/10 | 10, 10, 10, 10 | 10/10 |
+
+- **Pooled first-attempt pass:** H 119 of 120, K 119 of 120. H's one failure is E0901: Haiku's `in_order` copies a `TreeNode`, which is not `Copy`. K's one failure is a wrong answer: Haiku's `in_order` yields the node's index instead of its value.
+- **Solution lines** of passing tasks average 29.5 for H and 18.7 for K, so K is 0.63 of H. Per model, H/K: Haiku 29.9/20.1, Sonnet 30.4/17.4, Opus 28.1/18.6.
+- **Cost of a run**, H against K: 46 s against 36 s on average, and output tokens 12,961/9,114 (Haiku), 3,151/2,027 (Sonnet) and 4,147/3,060 (Opus). The 60 runs took 41 minutes and cost USD 7.98.
+- **What it cannot show.** These tasks do not separate the arms on first-attempt pass. It does not test G6, the box rule or laziness, since the eager shim runs every generator to the end. Its guides are the pilot's, 183 words for H and 303 for K, not the equal lengths §9.3 asks for. E-b, on a G-1 build, has the four tasks E-a lacks (the tokenizer, owned source, merge, an unbounded sequence) and the repair rounds.
+- **A grader fault, fixed and re-graded.** The first grading failed 21 H tasks. 19 were `flatten` attempts (9 Haiku, 10 Opus; E0610 and E0401): the file's first form opened with a comment, so its definition was never recorded. The 21st was Haiku's `runs` in the sample with the E0901 above: a comment naming the next task pulled `in_order` into its closure. `grade.py` is fixed, and the 60 saved solutions were re-graded with no new generations. The logs keep both gradings.
+
 ### The decision
 
 Adopt when the model is sound, the benchmarks pass their gate, and E-b shows the gain. VERDICTS-97 §10 lists what would make it recommend against:
