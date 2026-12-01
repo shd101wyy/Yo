@@ -55,7 +55,8 @@ Six lanes, at most four at once
   ([`BEND_LAWS_AND_AGENT_LOOP_LESSONS`](backlog/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md)).
 - **E. Verification.** Soundness first (SPEC_AND_PROOF PR 1a/1b and
   DEFAULT_ON_VERIFICATION S2, v0.2.81); then in parallel `logic` and `lemma`
-  replace `ghost_fn` ([`SPEC_AND_PROOF`](backlog/SPEC_AND_PROOF.md), ~v0.2.83)
+  replace `ghost_fn` ([`SPEC_AND_PROOF`](backlog/SPEC_AND_PROOF.md): Generation A
+  in v0.2.83, Generation B one seed later)
   and verification on by default
   ([`DEFAULT_ON_VERIFICATION`](backlog/DEFAULT_ON_VERIFICATION.md) §3.1: the
   solver shipped and incremental verification, then report by default); verified
