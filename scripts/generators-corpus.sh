@@ -36,7 +36,9 @@
 #           column says under `yo check`. A plan-named rule passes on any
 #           rejection until G-1/C-1 number it: add its code to RULE_CODES then.
 # Both modes first cross-check the manifest against the programs and against the
-# model test's `verdict("<id>", …, "<expect>")` calls.
+# model test's `verdict("<id>", …, "<expect>")` calls, and tests/generators/spec.tsv
+# against §9.4's contract fixtures in tests/generators/spec/ (`today` also requires
+# each fixture to parse and be formatted; G-3 moves them under tests/spec).
 #
 # Usage (from the repository root):
 #   YO=<yo binary> bash scripts/generators-corpus.sh [today|target]
@@ -119,8 +121,8 @@ while IFS=$'\t' read -r id rule kind expect anchor twin; do
           continue
         fi
         [ "$twin" = compile-fail ] && { problem "$id: twin recorded as compile-fail, it compiles"; continue; }
-        "$OUT/$id.bin" > "$OUT/$id.run" 2>&1
-        rrc=$?
+        # A run-134 twin aborts on purpose: an inner shell takes bash's "Aborted" report.
+        rrc=$(bash -c '"$0" > "$1" 2>&1; echo $?' "$OUT/$id.bin" "$OUT/$id.run" 2>/dev/null)
         want=0
         [ "$twin" = run ] || want=${twin#run-}
         [ "$rrc" = "$want" ] && pass=$((pass + 1)) || problem "$id: twin exits $rrc, recorded $twin"
@@ -156,6 +158,21 @@ while IFS=$'\t' read -r id rule kind expect anchor twin; do
     esac
   fi
 done < <(grep -v '^#' "$MANIFEST")
+
+# --- §9.4's contract fixtures (tests/generators/spec.tsv) ---------------------
+# G-3 joins them to tests/spec, where the verifier runs them; until then each parses.
+SPEC=tests/generators/spec
+sids=$(grep -v '^#' tests/generators/spec.tsv | awk -F'\t' 'NF && $1 != "fixture" { print $1 }')
+for f in "$SPEC"/*.yo; do
+  grep -qx "$(basename "$f" .yo)" <<<"$sids" || problem "$(basename "$f" .yo): fixture has no row in spec.tsv"
+done
+for id in $sids; do
+  if [ ! -f "$SPEC/$id.yo" ]; then
+    problem "$id: no fixture $SPEC/$id.yo"
+  elif [ "$MODE" = today ]; then
+    if "$YO" fmt --check "$SPEC/$id.yo" > "$OUT/spec-$id.fmt" 2>&1; then pass=$((pass + 1)); else problem "$id: fixture does not parse or is not formatted: $(head -1 "$OUT/spec-$id.fmt")"; fi
+  fi
+done
 
 echo "generators corpus ($MODE): $pass passed, $fail failed"
 [ $fail -eq 0 ]
