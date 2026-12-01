@@ -4,7 +4,8 @@
 full by the coordinator on the maintainer's request for the best
 allocation-free design with no backward compatibility. Nothing is built.
 AFA-0 (this plan, a benchmark, the guard rails) lands in v0.2.81–82; code
-starts at v0.2.83 and ends around v0.2.87.** The fact base is `origin/develop`
+starts at v0.2.83 and ends around v0.2.87. AFA-1 landed in v0.2.83 (§5,
+"AFA-1, measured").** The fact base is `origin/develop`
 `1ce232268`. The probes ran on a develop binary carrying the E0614 rider
 (VERDICTS-80), with its own std; their sources and logs are the
 `v81-probes/` directory of the verdict (`MEASURED.txt`).

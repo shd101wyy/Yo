@@ -40,7 +40,8 @@ Six lanes, at most four at once
   G-3 (v0.2.90–91), gated on the typing model and on `gen` working.
 - **B. Runtime.** The `Io` interface
   ([`IO_INTERFACE_AND_STD_RUNTIME`](backlog/IO_INTERFACE_AND_STD_RUNTIME.md)),
-  then allocation-free async ([`ALLOCATION_FREE_ASYNC`](backlog/ALLOCATION_FREE_ASYNC.md)),
+  then allocation-free async ([`ALLOCATION_FREE_ASYNC`](backlog/ALLOCATION_FREE_ASYNC.md);
+  AFA-1 in v0.2.83: future parameters specialized, the await graph recorded),
   `global_allocator`, and no libc by default
   ([`NO_LIBC_BY_DEFAULT`](backlog/NO_LIBC_BY_DEFAULT.md),
   [`ZIG_STYLE_ALLOCATORS`](backlog/ZIG_STYLE_ALLOCATORS.md)).
