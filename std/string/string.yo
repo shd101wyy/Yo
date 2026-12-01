@@ -291,6 +291,36 @@ impl(
       )
     )
   }),
+  /// The string's bytes as a `&str` borrowed from the string — Rust's
+  /// `as_str`. Nothing is copied: the view names the string's buffer, so the
+  /// string cannot be changed, moved or dropped while the view is live.
+  /// `&s.*` is the same view (`String`'s `Deref`).
+  as_str : (fn(self : &Self) -> &str)(
+    &self._str_view(usize(0), self._bytes.len())
+  ),
+  // The bytes in `[start, end)` as a `&str` borrowed from the string, with
+  // `substring`'s boundary policy: an endpoint past `len()` clamps to it, a
+  // start past the end gives the empty view, and an endpoint inside a rune
+  // panics (the view would not be UTF-8).
+  _str_view : (fn(self : &Self, start : usize, end : usize) -> &str)({
+    total := self._bytes.len();
+    e := cond((end > total) => total, true => end);
+    st := cond((start > e) => e, true => start);
+    if(!self.is_char_boundary(st), {
+      __yo_panic("String range: start is not on a UTF-8 character boundary");
+    });
+    if(!self.is_char_boundary(e), {
+      __yo_panic("String range: end is not on a UTF-8 character boundary");
+    });
+    base := match(self._bytes.ptr(), .Some(p) => p, .None => "".ptr());
+    // SAFETY: `[st, e)` lies inside the string's initialized bytes (an empty
+    // string has no buffer and reads the empty literal's), and both ends are
+    // rune boundaries. The intrinsic types the view `static`; the result's
+    // origin is `self`'s (the elided origin of `-> &str`), so a caller
+    // cannot keep it past the string's borrow.
+    view := unsafe(__yo_str_from_raw_parts(base.add(st), e - st));
+    addr_of(view.*)
+  }),
   /// Decode the rune that STARTS at byte offset `index`.
   ///
   /// **BYTE basis** (`plans/archive/STD_API_AUDIT_D4_PLAN.md` D4 PR 3 — this took a
@@ -383,21 +413,6 @@ impl(
       .None => __yo_panic("String.byte_at: index out of bounds")
     )
   }),
-  /// Owned copy of the BYTES in `[r.start, r.end)` — `s(a..b)` lowers to this.
-  ///
-  /// Same contract as `substring`, including the boundary policy: an endpoint
-  /// inside a rune panics.
-  slice_copy : (fn(self : &Self, r : Range(usize)) -> Self)(
-    self.substring(r.start, r.end)
-  ),
-  /// Inclusive-range companion (`s(a..=b)`) — BYTE offsets, `r.end` included.
-  ///
-  /// Because `r.end` is the LAST byte kept, it must be the last byte of a
-  /// rune for `r.end + 1` to land on a boundary; otherwise this panics like
-  /// `substring`.
-  slice_copy_inclusive : (fn(self : &Self, r : RangeInclusive(usize)) -> Self)(
-    self.substring(r.start, r.end + usize(1))
-  ),
   /// Owned copy of the bytes in `[start, end)`.
   ///
   /// **BYTE basis** (`plans/archive/STD_API_AUDIT_D4_PLAN.md` D4 PR 3 — these were
@@ -1036,6 +1051,42 @@ impl(
     )
   })
 );
+/// Defines `s.*`, the string's bytes as a `str`: `&s.*` lends them as a
+/// `&str` (the same view as `s.as_str()`), and `s.*.m()` calls a `str` method
+/// on them. The view borrows the string, so a write to it is rejected while
+/// the view is live (E0911).
+impl(
+  String,
+  Deref(
+    Target : str,
+    deref : (fn(self : &Self) -> &Self.Target)(&self.as_str())
+  )
+);
+/// A range of a `String` is the `str` place over those bytes (byte offsets):
+/// `&s(a .. b)` lends it as a `&str` borrowed from the string, and nothing is
+/// copied. `substring`'s boundary policy applies: an end past `len()` clamps
+/// to it, a start past the end gives the empty string, and an endpoint inside
+/// a rune panics. The owned copy is `s.substring(a, b)`.
+impl(
+  String,
+  Index(Range(usize))(
+    Output : str,
+    index : (fn(self : &Self, r : Range(usize)) -> &Self.Output)(
+      &self._str_view(r.start, r.end)
+    )
+  )
+);
+/// `&s(a ..= b)`: the `str` place over the bytes `a` through `b`, `b`
+/// included; `b` must be the last byte of a rune.
+impl(
+  String,
+  Index(RangeInclusive(usize))(
+    Output : str,
+    index : (fn(self : &Self, r : RangeInclusive(usize)) -> &Self.Output)(
+      &self._str_view(r.start, r.end + usize(1))
+    )
+  )
+);
 /// Add trait implementation — concatenate two strings with `+`.
 impl(
   String,
@@ -1096,11 +1147,9 @@ impl(
     })
   )
 );
-/// Heterogeneous comparison: `String == str` (and `!=`). Compares bytes
-/// DIRECTLY against the static `str` — no intermediate view of the String's
-/// heap buffer is constructed (`as_str()` is being removed; see
-/// plans/archive/SLICE_REWORK.md step 1). This is the replacement for the dominant
-/// `x.as_str() == "literal"` pattern: write `x == "literal"`.
+/// Heterogeneous comparison: `String == str` (and `!=`). Compares the bytes
+/// directly against the `str`: write `x == "literal"`, not
+/// `x.as_str() == "literal"`.
 impl(
   String,
   Eq(str)(
@@ -1162,8 +1211,7 @@ impl(
   )
 );
 /// Byte-lexicographic ordering, mirroring `str`'s `Ord(str)` impl in the
-/// prelude. Enables `a < b` on Strings directly (the `a.as_str() <
-/// b.as_str()` workaround is retired; see plans/archive/SLICE_REWORK.md step 3).
+/// prelude. Enables `a < b` on Strings directly.
 impl(
   String,
   Ord(String)(
@@ -2674,12 +2722,9 @@ derive(ParseBoolError, Copy, Clone);
 /// counterpart to Rust's `core::str::FromStr`.
 ///
 /// NAMED FOR THE TYPE IT CONVERTS FROM, which is what Rust's name does too —
-/// `FromStr` there takes a `&str`. In Yo `str` and `String` are different
-/// types: `str` is the static view a literal has, `String` owns heap bytes,
-/// and there is no conversion from the second to the first (`as_str()` was
-/// deleted in plans/archive/SLICE_REWORK.md). `String` is therefore the only
-/// parameter this trait could take — `s.parse(T)`'s receiver IS a `String` —
-/// so calling it `FromStr` would have named a type it cannot accept.
+/// `FromStr` there takes a `&str`. `s.parse(T)`'s receiver is a `String`, so
+/// this trait takes one; it becomes `FromStr` over `&str` once `str` carries
+/// the read API (plans/backlog/STD_RUST_ALIGNMENT.md §3.2, S-5).
 ///
 /// Call it as `s.parse(T)`, which forwards to `T.from_string(s)`:
 ///
