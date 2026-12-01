@@ -202,7 +202,7 @@ Explicit allocators (`plans/reference/EXPLICIT_ALLOCATORS.md`):
 
 ### A pointer to an unsized type is the fat `__yo_slice_t`
 
-`[T]` and a struct whose last field is `[T]` are unsized (decision 49, `plans/VALUES_BY_DEFAULT.md`). Every pointer to one (`&[T]`, `&mut [T]`, `*[T]`, same over a tail struct) is the erased C type `__yo_slice_t { void* ptr; size_t len; }`, emitted once with the type declarations. Spell a pointer's C type with `pointer_c_type_string` (`src/codegen/utils/index.yo`), never `get_type_string(pointee) + "*"`. A `?Sized` generic slot stays thin until specialized (`_pointee_is_fat`, `src/types/utils.yo`, is false for a type variable).
+`[T]` and a struct whose last field is `[T]` are unsized (decision 49, `plans/reference/VALUES_AND_OWNERSHIP.md`). Every pointer to one (`&[T]`, `&mut [T]`, `*[T]`, same over a tail struct) is the erased C type `__yo_slice_t { void* ptr; size_t len; }`, emitted once with the type declarations. Spell a pointer's C type with `pointer_c_type_string` (`src/codegen/utils/index.yo`), never `get_type_string(pointee) + "*"`. A `?Sized` generic slot stays thin until specialized (`_pointee_is_fat`, `src/types/utils.yo`, is false for a type variable).
 
 - **An unsized place is `(*F)`, `F` its fat pointer**; a consumer needing the pointer strips the outer `(*…)`. `unsize(&a)` emits `(*fat)`; `unsize(p)` over a `*T` emits `fat`. A local bound to `unsize(&a)` is a reference binding declared `__yo_slice_t s = fat`.
 - **A tail struct's `[T]` field is a C flexible array member** (`E items[];`). Other fields are read through the fat pointer's `ptr`, the tail through a fat pointer with the outer `len`. The declaration-order walk (`src/codegen/types/generation.yo`) orders the struct after `E`.
@@ -442,7 +442,7 @@ The protocol on the prefix lives in `src/codegen/async/runtime-core.yo`:
 - **Abort.** `__yo_future_abort(fut)` marks a non-terminal future -2 and calls `fut->vt->cancel_pending(fut, prev_state)` (a future with no vtable just wakes its waiters). Each async block emits that hook beside its resume function (`generate_async_block_cancel_pending_function`), switching on `prev_state`: an I/O await cancels the operation (`__yo_async_io_cancel` → the backend's `cancel_fn`); a child-future await aborts the child (structured cancellation); then it wakes the waiters. A park's hook is `__yo_park_cancel`, so a cancelled park reads `is_woken() == false`, and `Mutex`/`Channel` pass the wake to the next waiter.
 - **Wake.** `__yo_async_wake(fn, sm)` hands the first wake made while a task runs to a same-step LIFO slot that `__yo_async_run_task` drains (capped at 64) instead of the run queue. An await that finds its future already complete continues inline, within the inline budget (1024).
 
-## The native `Io` (`plans/backlog/IO_INTERFACE_AND_STD_RUNTIME.md` §2, §3)
+## The native `Io` (`plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md` §2, §3)
 
 Codegen reads the prelude `Io` once per compile (`std_io_type`, `CodeGenContext.io_type`); it must be `{ ctx : ?*void, vtable : *IoVTable }`, and any other shape is an internal compiler error (`_std_io_vtable`, `src/codegen/functions/generation.yo`):
 

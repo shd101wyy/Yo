@@ -1,5 +1,7 @@
 # VALUES_BY_DEFAULT handover — 2026-10-13
 
+> **Archived 2026-12-01 (VALUES_BY_DEFAULT closed at v0.2.82):** a record of the campaign, frozen at its writing date. The design is [`plans/reference/VALUES_AND_OWNERSHIP.md`](../reference/VALUES_AND_OWNERSHIP.md); the campaign record is [`VALUES_BY_DEFAULT.md`](VALUES_BY_DEFAULT.md). Paths below name where files were then (`plans/handover/` is now `plans/archive/`).
+
 **Status: SUPERSEDED by [`VBD_HANDOVER_2026-10-15.md`](VBD_HANDOVER_2026-10-15.md) (2026-10-15). That document still cites its §3 order, its §2.3 batch table and its §4 open-bug table; everything else is history.**
 - **Supersedes:** [`VBD_HANDOVER_2026-10-10.md`](VBD_HANDOVER_2026-10-10.md). Its §5 ("How to work in this repository") still applies unless §1 below amends it.
 - **Written:** by the agent running the campaign on 2026-10-13.

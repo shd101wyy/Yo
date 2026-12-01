@@ -12,18 +12,7 @@ model (unique values, `Rc`/`Arc`/`Weak`, exclusivity-checked references whose
 origins name *what* is borrowed) and adds explicit capabilities, comptime and a
 built-in verifier.
 
-## Now: VALUES_BY_DEFAULT finishes
-
-[`VALUES_BY_DEFAULT.md`](VALUES_BY_DEFAULT.md); each release's full scope is in
-[`handover/VBD_RELEASE_SCHEDULE.md`](handover/VBD_RELEASE_SCHEDULE.md).
-
-| Release | Content |
-| --- | --- |
-| v0.2.80 | Published 2026-11-26. The language migration is complete except for the value `str` alias: its deletion (S3b-`str` PR B) is a late rider of this release and is not in v0.2.81. The soundness claim is not made while known S1s stay open |
-| v0.2.81 | Published 2026-11-30. Implicit dup deleted (VERDICTS-70 rows 7–14) and `Rc.strong_count`/`Arc.strong_count` replace the `ref_count` builtin (row 6); owned destructuring consumes its source; `Deref` forwarding deleted; `Display`/`Debug` replace `ToString`, with `${x:spec}` on every `Display` type and a template's literal spec checked at compile time (VERDICTS-78 Q2, Q3 PR 2, to-file item 5); std's Rust alignment S-1–S-4 and S-6; IO-1b and the `wasm32-wasip1` fix; variant patterns (VERDICTS-88); the spec/proof soundness rules ([`SPEC_AND_PROOF`](backlog/SPEC_AND_PROOF.md) PR 0, 1a, 1b); the async allocation baseline ([`ALLOCATION_FREE_ASYNC`](backlog/ALLOCATION_FREE_ASYNC.md) AFA-0); errors as values adopted ([`ERRORS_AS_VALUES`](backlog/ERRORS_AS_VALUES.md) E-0a); reserved binder names (VERDICTS-72 rule (b)). Not in this release: S3b-`str` PR B, the derive `Deref` arms and comptime-proj B (they wait for the v0.2.81 seed), VERDICTS-78 Q3 PR 3, S-5 |
-| v0.2.82 | Published 2026-12-01. Implicit drop deleted (VERDICTS-70 row 15); VBD closes; a run-time `ensures` checked on every `return` (ERRORS_AS_VALUES E-0b, landed); the dead effect code deleted (E-0c, landed); the pieces that waited for the v0.2.81 seed (the derive `Deref` arms, comptime-proj B); VERDICTS-78 Q3 PR 3 (`append_to` and `Format` deleted, landed); S3b-`str` PR B, the value `str` alias deleted and `str`'s `slice_copy` replaced by the `&str` range projection (claim (L), landed). S-5 slipped to v0.2.84 |
-
-## Next: v0.2.83 to v0.3.0
+## Now: v0.2.83 to v0.3.0
 
 Approved by the maintainer 2026-12-01; the per-release lane table, the
 sequencing and the risks are in
@@ -32,7 +21,7 @@ not a gate.
 
 | Release | Content |
 | --- | --- |
-| v0.2.83 | `try` ([`ERRORS_AS_VALUES`](backlog/ERRORS_AS_VALUES.md) E-1, E-2); [`ALLOCATION_FREE_ASYNC`](backlog/ALLOCATION_FREE_ASYNC.md) AFA-1, AFA-2; IO-1c, which finishes [`IO_INTERFACE_AND_STD_RUNTIME`](backlog/IO_INTERFACE_AND_STD_RUNTIME.md); S3b-`str` PR E; [`SPEC_AND_PROOF`](backlog/SPEC_AND_PROOF.md) PR 2 and 3; AKC K5 blocking and the K7 exit audit ([`AGENT_KNOWLEDGE_CONSOLIDATION`](backlog/AGENT_KNOWLEDGE_CONSOLIDATION.md) done); G-0b; G-0c/C-0b as filler |
+| v0.2.83 | `try` ([`ERRORS_AS_VALUES`](backlog/ERRORS_AS_VALUES.md) E-1, E-2); [`ALLOCATION_FREE_ASYNC`](backlog/ALLOCATION_FREE_ASYNC.md) AFA-1, AFA-2; IO-1c, which finishes [`IO_INTERFACE_AND_STD_RUNTIME`](reference/IO_INTERFACE_AND_STD_RUNTIME.md); S3b-`str` PR E; [`SPEC_AND_PROOF`](backlog/SPEC_AND_PROOF.md) PR 2 and 3; AKC K5 blocking and the K7 exit audit ([`AGENT_KNOWLEDGE_CONSOLIDATION`](backlog/AGENT_KNOWLEDGE_CONSOLIDATION.md) done); G-0b; G-0c/C-0b as filler |
 | v0.2.84 | E-3, E-4a/b, E-6 answered; AFA-3, AFA-4; [`STD_RUST_ALIGNMENT`](backlog/STD_RUST_ALIGNMENT.md) S-5 and the S-0 `as_str` repair; SPEC_AND_PROOF PR 4 (done); [`DEFAULT_ON_VERIFICATION`](backlog/DEFAULT_ON_VERIFICATION.md) SD starts |
 | v0.2.85 | E-4c/d; AFA-5, AFA-6; STD_RUST_ALIGNMENT P-2 starts; [`ZIG_STYLE_ALLOCATORS`](backlog/ZIG_STYLE_ALLOCATORS.md) A1 and A6; DEFAULT_ON_VERIFICATION S4 starts; [`GENERATORS`](backlog/GENERATORS.md) G-0d |
 | v0.2.86 | E-5 (errors as values done: `ctl`/`unwind` deleted); AFA-7; the generators decision; P-1 and P-4 |
@@ -51,7 +40,7 @@ allocation-free async, and `gen` and `coro` move to v0.3.x. **Out of 0.3:**
 S6b, ZIG_STYLE_ALLOCATORS A5, and AFA-9 if its numbers do not justify it;
 v0.4.0's theme is no libc and erase by default.
 
-## Next: after VBD
+## Lanes after VBD
 
 Six lanes, at most four at once
 ([`backlog/POST_VBD_PLAN.md`](backlog/POST_VBD_PLAN.md)):
@@ -67,10 +56,7 @@ Six lanes, at most four at once
   G-1 (v0.2.87) builds the general suspendable body. Coroutines
   ([`COROUTINES`](backlog/COROUTINES.md)): `coro` adopted; C-1 in v0.2.89,
   gated on the typing model and on `gen` working.
-- **B. Runtime.** The `Io` interface
-  ([`IO_INTERFACE_AND_STD_RUNTIME`](backlog/IO_INTERFACE_AND_STD_RUNTIME.md);
-  IO-1a–IO-1c landed, IO-1c in v0.2.83),
-  then allocation-free async ([`ALLOCATION_FREE_ASYNC`](backlog/ALLOCATION_FREE_ASYNC.md)),
+- **B. Runtime.** Allocation-free async ([`ALLOCATION_FREE_ASYNC`](backlog/ALLOCATION_FREE_ASYNC.md)),
   `global_allocator`, and no libc by default
   ([`NO_LIBC_BY_DEFAULT`](backlog/NO_LIBC_BY_DEFAULT.md),
   [`ZIG_STYLE_ALLOCATORS`](backlog/ZIG_STYLE_ALLOCATORS.md)).
@@ -113,7 +99,18 @@ Six lanes, at most four at once
 - Pattern matching ([`reference/MATCH_PATTERN_MATCHING.md`](reference/MATCH_PATTERN_MATCHING.md)).
 - Async state machines ([`reference/ASYNC_AWAIT_SITE_FUSION.md`](reference/ASYNC_AWAIT_SITE_FUSION.md)).
 - Safe mode phases 0a–5b.2 ([`backlog/SAFE_MODE.md`](backlog/SAFE_MODE.md)).
-- VBD through v0.2.80: values, `Rc`/`Arc`/`Weak` without a collector, origins.
+- `Io` is an interface value and the emitted C runtime its native implementation: IO-1a–IO-1c, done (IO-1c ships in v0.2.83) ([`reference/IO_INTERFACE_AND_STD_RUNTIME.md`](reference/IO_INTERFACE_AND_STD_RUNTIME.md)).
+- VALUES_BY_DEFAULT, closed at v0.2.82: every type a value, `Rc`/`Arc`/`Weak` without a collector, references with origins, no compile-time reference counting ([`reference/VALUES_AND_OWNERSHIP.md`](reference/VALUES_AND_OWNERSHIP.md)). Claim (L) is made: the language migration is complete. Claim (S) is not: test 7 passes, but known S1s remain open in safe code (lane A).
+
+The last three VALUES_BY_DEFAULT releases; the campaign record is
+[`archive/VALUES_BY_DEFAULT.md`](archive/VALUES_BY_DEFAULT.md); each release's full scope is in
+[`archive/VBD_RELEASE_SCHEDULE.md`](archive/VBD_RELEASE_SCHEDULE.md).
+
+| Release | Content |
+| --- | --- |
+| v0.2.80 | Published 2026-11-26. The language migration is complete except for the value `str` alias: its deletion (S3b-`str` PR B) is a late rider of this release and is not in v0.2.81. The soundness claim is not made while known S1s stay open |
+| v0.2.81 | Published 2026-11-30. Implicit dup deleted (VERDICTS-70 rows 7–14) and `Rc.strong_count`/`Arc.strong_count` replace the `ref_count` builtin (row 6); owned destructuring consumes its source; `Deref` forwarding deleted; `Display`/`Debug` replace `ToString`, with `${x:spec}` on every `Display` type and a template's literal spec checked at compile time (VERDICTS-78 Q2, Q3 PR 2, to-file item 5); std's Rust alignment S-1–S-4 and S-6; IO-1b and the `wasm32-wasip1` fix; variant patterns (VERDICTS-88); the spec/proof soundness rules ([`SPEC_AND_PROOF`](backlog/SPEC_AND_PROOF.md) PR 0, 1a, 1b); the async allocation baseline ([`ALLOCATION_FREE_ASYNC`](backlog/ALLOCATION_FREE_ASYNC.md) AFA-0); errors as values adopted ([`ERRORS_AS_VALUES`](backlog/ERRORS_AS_VALUES.md) E-0a); reserved binder names (VERDICTS-72 rule (b)). Not in this release: S3b-`str` PR B, the derive `Deref` arms and comptime-proj B (they wait for the v0.2.81 seed), VERDICTS-78 Q3 PR 3, S-5 |
+| v0.2.82 | Published 2026-12-01. Implicit drop deleted (VERDICTS-70 row 15); VBD closes; a run-time `ensures` checked on every `return` (ERRORS_AS_VALUES E-0b, landed); the dead effect code deleted (E-0c, landed); the pieces that waited for the v0.2.81 seed (the derive `Deref` arms, comptime-proj B); VERDICTS-78 Q3 PR 3 (`append_to` and `Format` deleted, landed); S3b-`str` PR B, the value `str` alias deleted and `str`'s `slice_copy` replaced by the `&str` range projection (claim (L), landed). S-5 slipped to v0.2.84 |
 
 ## Non-goals
 

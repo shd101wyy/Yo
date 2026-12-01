@@ -351,7 +351,7 @@ Tagged :: (fn(comptime(T) : Type) -> comptime(Type))(
 
 ## Parameters and call-site markers
 
-`plans/VALUES_BY_DEFAULT.md` decisions 30, 33, 42.
+`plans/reference/VALUES_AND_OWNERSHIP.md` decisions 30, 33, 42.
 
 | Spelling | Means | Notes |
 | --- | --- | --- |
@@ -1082,7 +1082,7 @@ node_module :: import("./node.yo"); // whole module
 
 - Files in the same directory import each other with relative paths (`./file.yo`); std modules with
   `"std/module"`. There is no `import "path" as name` form.
-- **Module file, directory and `[modules]` key names are kebab-case** (`plans/backlog/KEBAB_CASE_NAMES.md`):
+- **Module file, directory and `[modules]` key names are kebab-case** (`plans/archive/KEBAB_CASE_NAMES.md`):
   `array-list.yo`, `import("markdown-yo/block-parser")`. A path is only a string; a whole-module binding is
   still an identifier (`array_list :: import("std/collections/array-list");`). `-` and `_` are different
   names (a wrong guess fails to resolve); a name must not start or end with `-`. `check`/`compile` warn on a

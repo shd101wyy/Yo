@@ -106,7 +106,7 @@ behind it.
 Related: [`STD_RUST_ALIGNMENT`](STD_RUST_ALIGNMENT.md) (L-1, `try(expr)`, is
 E-1), [`ALLOCATION_FREE_ASYNC`](ALLOCATION_FREE_ASYNC.md) (AFA-3 ports no
 unwind; AFA-7 waits for E-5),
-[`IO_INTERFACE_AND_STD_RUNTIME`](IO_INTERFACE_AND_STD_RUNTIME.md) (`Io` as an
+[`IO_INTERFACE_AND_STD_RUNTIME`](../reference/IO_INTERFACE_AND_STD_RUNTIME.md) (`Io` as an
 interface value; the effect row, E-6),
 [`DEFAULT_ON_VERIFICATION`](DEFAULT_ON_VERIFICATION.md) (S5's exit paths are
 E-1v), [`SELF_VERIFICATION`](SELF_VERIFICATION.md) (lever L2 withdrawn),

@@ -1,5 +1,7 @@
 # Handover: what must land for v0.2.51, before VALUES_BY_DEFAULT starts
 
+> **Archived 2026-12-01:** the v0.2.51 release handover, a closed record frozen at its writing date. Paths below name where files were then (`plans/handover/` is now `plans/archive/`).
+
 **Status: ACTIVE handover, written 2026-10-04; §0 records the outcome.** The session that ran
 v0.2.50 stopped here. Develop is at `692399851` and `SEED_VERSION` is
 v0.2.50 (published, notes curated).

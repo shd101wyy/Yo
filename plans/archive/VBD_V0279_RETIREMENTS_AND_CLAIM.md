@@ -1,5 +1,7 @@
 # v0.2.79: the retirements ledger and the claim text
 
+> **Archived 2026-12-01 (VALUES_BY_DEFAULT closed at v0.2.82):** a record of the campaign, frozen at its writing date. The design is [`plans/reference/VALUES_AND_OWNERSHIP.md`](../reference/VALUES_AND_OWNERSHIP.md); the campaign record is [`VALUES_BY_DEFAULT.md`](VALUES_BY_DEFAULT.md). Paths below name where files were then (`plans/handover/` is now `plans/archive/`).
+
 **Status: ACTIVE LEDGER, opened 2026-11-17 by the v0.2.79 docs lane (VERDICTS-58 decision 30), read against develop
 `70a203d0c` (#1981).** It is a working record, not a design: the schedule
 ([`VBD_RELEASE_SCHEDULE.md`](VBD_RELEASE_SCHEDULE.md) §1, §5g, §5h) decides what ships and when; this file tracks what
