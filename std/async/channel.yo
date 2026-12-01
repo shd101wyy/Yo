@@ -15,10 +15,7 @@
 //! `send` that buffers one wakes one blocked receiver, and `close` wakes
 //! everybody so they can observe the closure. So a hand-off costs a loop turn
 //! rather than a millisecond; the fast path (space or data already available)
-//! still never suspends at all. Until 2026-09-11 both sides re-checked on a
-//! 1 ms timer tick, which put a millisecond floor under every hand-off and
-//! capped a producer/consumer pair at ~1000 values per second
-//! (`plans/backlog/WAKER_BASED_SCHEDULING.md` stage 3).
+//! still never suspends at all.
 //!
 //! ```yo
 //! { Channel } :: import("std/async/channel");
@@ -37,7 +34,7 @@
 //!
 //! `Channel(T)` is the FUSED handle both ends share, closed by hand. Its
 //! state lives in an `Rc(RefCell(...))`, so a copy of the handle is another
-//! handle on the same channel (plans/VALUES_BY_DEFAULT.md §3.13 A5), and the
+//! handle on the same channel (plans/archive/VALUES_BY_DEFAULT.md §3.13 A5), and the
 //! state is written through the `RefCell`, since an `Rc`'s payload is
 //! read-only through the handle (decision 46).
 //! `Sender(T)`/`Receiver(T)` add a LIFETIME on top of it: the channel counts
@@ -60,18 +57,15 @@
 //!
 //! A `Sender` moved into an `io.async` body (`io.async({ tx }(io : Io) => …)`)
 //! is released when the task and its future are done, so a producer task's
-//! sender closes the channel like any other. The same is now true of a
-//! `Thread.spawn` capture on the blocking channel; it was not until 2026-09-11
-//! (`issues/fixed/spawn-closure-captures-never-dropped-leak.md`).
+//! sender closes the channel like any other, and so does a `Thread.spawn`
+//! capture on the blocking channel.
 //!
 //! ## Stability
 //!
 //! unstable — `Channel.recv` answers `Option(T)`, where `.None` means the
 //! channel closed, and whether that should be a `Result` the way `try_recv`'s
 //! answer now is remains open. (`Receiver.recv`, the split's consumer, IS
-//! already a `Result(T, TryRecvError)`.) The 1 ms timer tick is GONE as of
-//! 2026-09-11 — both sides are waker-based now — which changes
-//! handoff latency but no signature.
+//! already a `Result(T, TryRecvError)`.)
 //!
 //! `new`, `send`, `try_send`, `try_recv`, `close`, `is_closed` and `len` are
 //! intended to keep their names and meanings, as are `receiver`, `pair`,
@@ -260,12 +254,11 @@ impl(
   /// Try to receive without suspending — `.Ok(value)`, or the reason there is
   /// none.
   ///
-  /// This used to answer `Option(T)`, which collapsed the two answers a
-  /// polling caller must act on differently: `.None` meant both "nothing
-  /// buffered yet, retry" and "closed and drained, no value will ever
-  /// arrive". `TryRecvError` is the SAME type `std/sync/channel.try_recv`
-  /// returns, so the two channels now report the same distinction with the
-  /// same vocabulary.
+  /// An `Option(T)` would collapse the two answers a polling caller must act
+  /// on differently: "nothing buffered yet, retry" and "closed and drained,
+  /// no value will ever arrive". `TryRecvError` is the SAME type
+  /// `std/sync/channel.try_recv` returns, so the two channels report the
+  /// same distinction with the same vocabulary.
   ///
   /// A closed channel with buffered values still yields them: `Disconnected`
   /// means closed AND drained.

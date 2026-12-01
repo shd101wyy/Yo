@@ -349,8 +349,7 @@ AST 不经求值直接绑定）和 `-> unquote(Expr)` 返回类型（返回的 A
 
 **定义宏需要在文件顶部声明 `pragma(Pragma.AllowMacroDef);`** —— 与指针
 操作的 `Pragma.AllowUnsafe` 一样，定义宏是按文件粒度的显式选择（宏不
-卫生、且会向调用方拼接代码，因此定义能力受门控；参见
-`plans/reference/MACRO_POLICY.md`）。*调用*宏（`if`、`for`、集合字面量）不需要该
+卫生、且会向调用方拼接代码，因此定义能力受门控）。*调用*宏（`if`、`for`、集合字面量）不需要该
 pragma；在 comptime 函数中操作引用的 `Expr` 值（`derive_rule` 使用的机
 制）同样不需要。
 

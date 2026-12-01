@@ -29,7 +29,7 @@ history at the revision before this rewrite). Every count below that
 still says 2026-09-18 is a pre-VBD measurement the sweep and census
 re-derive at V5 Generation B. Companion plans:
 [`backlog/FORMAL_VERIFICATION.md`](FORMAL_VERIFICATION.md) (the
-verifier), [`VALUES_BY_DEFAULT.md`](../VALUES_BY_DEFAULT.md) (the campaign
+verifier), [`VALUES_BY_DEFAULT.md`](../archive/VALUES_BY_DEFAULT.md) (the campaign
 that re-spells the compiler), [`backlog/REFERENCES_AND_ORIGINS.md`](REFERENCES_AND_ORIGINS.md)
 (decision 43's origins — the rules L6 and M3 annotate under),
 [`backlog/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md`](BEND_LAWS_AND_AGENT_LOOP_LESSONS.md)
@@ -646,7 +646,7 @@ Each is a `law` or an `ensures`, each a separate PR.
 
 - [`backlog/FORMAL_VERIFICATION.md`](FORMAL_VERIFICATION.md) —
   the verifier; §Non-goals, §The verifiable subset, Open Questions 1, 3, 7.
-- [`VALUES_BY_DEFAULT.md`](../VALUES_BY_DEFAULT.md) — the campaign that
+- [`VALUES_BY_DEFAULT.md`](../archive/VALUES_BY_DEFAULT.md) — the campaign that
   re-spells `src/`: decisions 17 (explicit clones, the optimizer's
   obsolescence), 42, 43 (the verifier rule), 46 (`Rc` read-only), 47
   (immutable bindings), 48 (deterministic `Drop`, the Z11 leak oracle);

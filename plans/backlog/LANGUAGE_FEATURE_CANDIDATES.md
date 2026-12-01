@@ -26,10 +26,10 @@ Rejected again here, per standing rulings — do not re-propose:
 | --- | --- |
 | order-free named arguments | `plans/archive/LLM_AUTHORING_AUDIT_2026-09-19.md` §1 (2026-09-19, final) |
 | integer-literal inference through bindings | same, §1 (final) |
-| a third closure call trait (`FnMut`) | `plans/VALUES_BY_DEFAULT.md` decision 37 — `mut` captures cover it |
-| `Pin` | `plans/VALUES_BY_DEFAULT.md` decision 40 |
+| a third closure call trait (`FnMut`) | `plans/reference/VALUES_AND_OWNERSHIP.md` decision 37 — `mut` captures cover it |
+| `Pin` | `plans/reference/VALUES_AND_OWNERSHIP.md` decision 40 |
 | operator precedence / overloading | `plans/reference/OPERATOR_SET_AND_PRECEDENCE.md`, `plans/reference/FUNCTION_OVERLOADING_POLICY.md` |
-| lifetimes or borrow types | `plans/ROADMAP.md` non-goals; `plans/VALUES_BY_DEFAULT.md` decision 30 |
+| lifetimes or borrow types | `plans/ROADMAP.md` non-goals; `plans/reference/VALUES_AND_OWNERSHIP.md` decision 30 |
 
 ## 1. Scoped parallel iteration — the std layer the machinery already built for
 
@@ -62,7 +62,7 @@ without giving up explicitness.
 collection it iterates; Yo borrows are never `Send` (decision 38 E), so a
 Rust-shaped scoped-thread API over stack locals is impossible by design. The
 Yo shapes are: `Arc(ArrayList(T))` read-only sharing (already legal,
-`plans/VALUES_BY_DEFAULT.md` §3.8), or owned chunks moved in and results joined.
+`plans/archive/VALUES_BY_DEFAULT.md` §3.8), or owned chunks moved in and results joined.
 Whether that covers rayon's real workloads — or whether the answer needs the
 borrow-mode machinery of §3 — is the design question, and it should be
 answered with workload examples before an API is chosen.

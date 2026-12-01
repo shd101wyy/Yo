@@ -1,5 +1,7 @@
 # Ownership, borrowing and origins: the 2026-11-11 audit
 
+> **Checked 2026-12-01 against develop `ea75d4b03` (VBD close-out):** of the 82 issue docs §3 cites, 63 are in `issues/fixed/` and 19 are still open in `issues/` (among them the two D1 thread-reach S1s). The doc stays in `backlog/` (lane A) until §3's open column is empty.
+
 **Status: RECORD of an audit, with open follow-ups (2026-11-12).** An independent audit of Yo's ownership, borrowing
 and origin design (`VALUES_BY_DEFAULT.md` decisions 18–50, `REFERENCES_AND_ORIGINS.md` O1–O10,
 `BORROW_CHECKER_COMPLETENESS.md`) and of the checker built from it, on develop `64f33c710` (two days before the
@@ -219,7 +221,7 @@ sentence), `BORROW_CHECKER_COMPLETENESS.md` §2, §3 (R-DEREF, R-LEND/R-TEMP, R-
 reads "a by-value parameter borrows, a `sink` parameter moves" and no longer describes the old copy rule, so it is
 closed too. §5 is applied; what keeps this file open is §3's open column and §6's rows (the gates lane).
 
-**`plans/VALUES_BY_DEFAULT.md`**
+**`plans/reference/VALUES_AND_OWNERSHIP.md`**
 
 1. Decision 28, "Extended 2026-11-07 (VERDICTS-31 P9; v0.2.77)". Append: "**Corrected 2026-11-11 (audit D1):** the
    loan has ended at the activation only if the later argument's VALUE does not carry the loan's origin. `r := &xs;

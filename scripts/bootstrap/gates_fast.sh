@@ -318,5 +318,21 @@ if [ "$embyo_rc" != "0" ]; then
   dump_log "/tmp/${P}_embyo.log"
 fi
 
+echo "=== T1 GATE 9: docs links, en/zh parity and the pack cap ==="
+# K5 of plans/reference/AGENT_KNOWLEDGE_CONSOLIDATION.md: every relative link
+# and #anchor in docs/ and the READMEs resolves, docs/en-US links nothing
+# outside itself, and each en-US/zh-CN page pair agrees on ```yo blocks and H2
+# headings, and pack/context.md stays within 24 KB. Seconds, and no compiler.
+# The examples check (each complete-program
+# ```yo block through the compiler, ~5 min with 4 jobs) is CI's `docs-checks`
+# job; locally: python3 scripts/check-docs.py --yo "$S1" --changed origin/develop
+python3 scripts/check-docs.py --checks links,parity,pack &> "/tmp/${P}_docs.log"
+docs_rc=$?
+echo "DOCS_RC=$docs_rc"
+if [ "$docs_rc" != "0" ]; then
+  fail "docs links/parity/pack findings (rc=$docs_rc)"
+  dump_log "/tmp/${P}_docs.log"
+fi
+
 echo "=== T1_DONE (${P}) failures=${fails} ==="
 [ "$fails" = "0" ] || exit 1
