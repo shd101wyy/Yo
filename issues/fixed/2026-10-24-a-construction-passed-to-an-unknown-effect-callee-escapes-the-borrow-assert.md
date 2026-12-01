@@ -70,35 +70,43 @@ whose `f` writes `x.*` itself is ``error[E0908]: Cannot pass `b.n` as the `&mut`
 `b` is a `&T` parameter, a read-only borrow of the caller's value, and the callee writes it.``
 Built and run, `g` saw `b.n == 5` while `main`'s immutable `p` kept `1`.
 
-Three gaps compose, each in `src/evaluator/effects/mutation-summary.yo`:
+Four gaps compose, each in `src/evaluator/effects/mutation-summary.yo`:
 
 1. The doc's root cause, unchanged: `_msp_mask_add_root` added nothing for a SHELL root, so the
-   `all`-callee attribution dropped a shell argument.
+   `all`-callee attribution dropped a shell argument (`Holder(p)(r : x)`).
 2. `_msp_type_may_root` counted a `&mut` reference as inert (it asked only "needs drop or holds a
-   raw pointer"), so `.Some(x)` and `Holder(p)(r : x)` classified `NONE`, never SHELL. The summary
-   predates first-class references: a `&mut` parameter's own writes are found by place
-   (`_msp_inout_param_of_place`), which a reference stored in a value escapes.
-3. The extraction hop counted only an RC handle (`type_needs_drop`) as a hop to another object, so
-   a callee writing through `o`'s `&mut` payload (or a holder's `&mut` field) recorded a SHALLOW
-   write of its parameter, its own storage, which a SHELL argument's fresh storage absorbs
-   (the per-parameter path treats only `SHELL && deep` as `all`).
+   raw pointer"), so `.Some(x)` (an enum variant takes its argument's root) and `Holder(p)(r : x)`
+   classified `NONE`. A struct field of reference type is the by-value slot `ValueSlot(&mut T)`
+   (R3), which a test of the bare `Reference` node misses too. The summary predates first-class
+   references: a `&mut` parameter's own writes are found by place (`_msp_inout_param_of_place`),
+   which a reference stored in a value escapes.
+3. A read of a reference field (`h.r`, decision 43 N1e-2) is typed as the place it refers to
+   (`i32`), so the store `h.r.* = v` classified its target `NONE`; the field's reference type lives
+   in the `reference_field_read_type` side table.
+4. The extraction hop counted only an RC handle (`type_needs_drop`) as a hop to another object, so
+   a callee writing through `o`'s `&mut` payload or a holder's `&mut` field recorded a SHALLOW
+   write of its parameter, its own storage, which a SHELL argument's fresh storage absorbs (the
+   per-parameter path treats only `SHELL && deep` as `all`).
 
 ## Fix
 
 - `_msp_mask_add_root`: a `deep` mutation of a SHELL is `all`, the verdict the per-parameter
   attribution already gave (the fix direction above).
 - `_msp_type_contains_pointer_inner` takes `mut_refs`; `_msp_type_may_root` passes `true`, so a
-  value holding a `&mut` reference can root storage. The "pointer fabricated from integers" test in
-  `_msp_atom_root` passes `false` (a reference is never fabricated).
+  value holding a `&mut` reference can root storage (`_msp_type_is_mut_ref` sees through a
+  `ValueSlot` and a resolved binder). The "pointer fabricated from integers" test in
+  `_msp_atom_root` passes `false`: a reference is never fabricated.
+- `_msp_node_type`: `classify`, `flowing` and the field-read hop take a reference field read's
+  reference type, not its place type.
 - `_msp_type_is_hop` (needs drop, raw pointer, or `&mut` reference) replaces `type_needs_drop` as the
   hop test of a field/deref read and of a pattern payload, so a write through a held `&mut` is deep.
 
-The precision cost the fix direction warned about (`box` / `rc` being `all`) no longer applies in
-that form: `RefCell.new` is `Box.new(_RefCellSlot(T)(…))` over the `Box` value type. Measured on
-the whole tree: `yo check ./src` and `yo check ./std` stay clean, and the E0908 / D3 / local-borrow
-tests below pass.
+The precision cost the fix direction warned about was measured, not assumed: with the fix
+`yo check ./src` (269 files) and `yo check ./std` stay clean, and the tests that exercise E0908, D3
+and the local-borrow judge pass unchanged (see the PR's Verification).
 
-Regression rows (G-B, `scripts/origins-unsound.sh`): `tests/origins/unsound/shell-holder-to-unknown-effect-callee.yo`
-(the `all` path), `shell-variant-to-unknown-effect-callee.yo` (`.Some(x)`), `shell-holder-to-writing-callee.yo`
-(a callee whose mask is not `all`: gaps 2 and 3), each `// expect: E0908` and accepted before the fix;
-the positive twin `shell-holder-to-unknown-effect-callee-pos.yo` runs ASan-clean.
+Regression rows (G-B, `scripts/origins-unsound.sh`), each `// expect: E0908` and accepted before the
+fix: `tests/origins/unsound/shell-holder-to-unknown-effect-callee.yo` (the `all` path, gaps 1–4),
+`shell-variant-to-unknown-effect-callee.yo` (`.Some(x)`, gap 2), `shell-holder-to-writing-callee.yo`
+(a callee whose mask is not `all`: gaps 2–4). The positive twin
+`shell-holder-to-unknown-effect-callee-pos.yo` runs ASan-clean.
