@@ -2618,10 +2618,16 @@ _callee_is_atom :: (fn(e : &AstExpr) -> bool)(
 _qualified_nullary_variant :: (fn(info : &ExprInfo, dot_args : &ArrayList(AstExpr)) -> Option(AstExpr))(
   match(
     &info.ty(),
-    Rc(.EnumT({ variant_names : q_names })) => cond(
+    Rc(.EnumT({ variant_names : q_names, variant_fields : q_fields })) => cond(
       (dot_args.len() != usize(2)) => Option(AstExpr).None,
       !(ast_expr_is_atom(dot_args.get_cloned(usize(0)).unwrap()) && ast_expr_is_atom(dot_args.get_cloned(usize(1)).unwrap())) => Option(AstExpr).None,
-      _variant_named(&q_names.*, ast_expr_text(dot_args.get_cloned(usize(0)).unwrap()).*) => Option(AstExpr).None,
+      // `.(Variant, payload)` when the first atom names a variant with one
+      // field; an enum named like one of its nullary variants (`Odd.Even`
+      // for `Odd :: enum(Odd, Even)`) is still the qualified form.
+      (
+        _variant_named(&q_names.*, ast_expr_text(dot_args.get_cloned(usize(0)).unwrap()).*) &&
+          match(q_fields.get(_variant_index_of(&q_names.*, ast_expr_text(dot_args.get_cloned(usize(0)).unwrap()).*)), .Some(vf) => (vf.len() == usize(1)), .None => false)
+      ) => Option(AstExpr).None,
       _variant_named(&q_names.*, ast_expr_text(dot_args.get_cloned(usize(1)).unwrap()).*) => dot_args.get_cloned(usize(1)),
       true => Option(AstExpr).None
     ),
@@ -2907,31 +2913,27 @@ _match_arm_conditioned_ir :: (
       );
       match(
         full_test,
-        .Some(ft) => match(
-          {
-            arm_base := ctx.path.len();
-            arm_pushed := _push_arm_path(ctx, ph, idx, &ft);
-            cb := _expr_term(ctx, &arm.body);
-            _unwind_path_guards(ctx, arm_base, arm_pushed);
-            cb
-          },
-          .Some(body_t) => {
-            arm_test = Rc.clone(ft);
-            // An arm that exited the loop has no value on the fall-through
-            // path (`_match_phi_merge` assumes it was not taken there).
-            cond(
-              ctx.path_dead => Option(VcTerm).Some(Rc.clone(tail)),
-              true => {
-                ite_args := ArrayList(VcTerm).new();
-                ite_args.push(Rc.clone(ft));
-                ite_args.push(body_t);
-                ite_args.push(Rc.clone(tail));
-                Option(VcTerm).Some(Rc.new(VcTermNode.App(VcOp.IteOp, ite_args)))
-              }
-            )
-          },
-          .None => Option(VcTerm).None
-        ),
+        .Some(ft) => match({
+          arm_base := ctx.path.len();
+          arm_pushed := _push_arm_path(ctx, ph, idx, &ft);
+          cb := _expr_term(ctx, &arm.body);
+          _unwind_path_guards(ctx, arm_base, arm_pushed);
+          cb
+        }, .Some(body_t) => {
+          arm_test = Rc.clone(ft);
+          // An arm that exited the loop has no value on the fall-through
+          // path (`_match_phi_merge` assumes it was not taken there).
+          cond(
+            ctx.path_dead => Option(VcTerm).Some(Rc.clone(tail)),
+            true => {
+              ite_args := ArrayList(VcTerm).new();
+              ite_args.push(Rc.clone(ft));
+              ite_args.push(body_t);
+              ite_args.push(Rc.clone(tail));
+              Option(VcTerm).Some(Rc.new(VcTermNode.App(VcOp.IteOp, ite_args)))
+            }
+          )
+        }, .None => Option(VcTerm).None),
         .None => Option(VcTerm).None
       )
     },
