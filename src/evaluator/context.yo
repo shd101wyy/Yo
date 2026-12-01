@@ -44,6 +44,8 @@
   BF_ADDRESS_OF,
   BK_BORROW_MUT,
   BF_DERIVE,
+  BF_LOGIC,
+  BF_LEMMA,
   BF_GHOST_FN
 } :: import("../expr.yo");
 { PathCollection, path_collection_new, ExprInfoTable, expr_info_table_new, is_module_level_global, ComptimeRef, ExprInfo } :: import("../expr-info.yo");
@@ -133,12 +135,13 @@ derive(FuncOrAsyncBlockKind, Copy, Clone);
 SpecContext :: enum(
   /// An ordinary function body: the code runs.
   Exec,
-  /// A `requires`, `ensures`, `invariant` or `decreases` predicate, a value
-  /// `ghost_fn` body, a `refine` predicate, a law's clauses, the right-hand
-  /// side of `ghost(name := e)`, an `assert` predicate in a verify target.
+  /// A `requires`, `ensures`, `invariant` or `decreases` predicate, a
+  /// `logic` function body, a `refine` predicate, a law's clauses, the
+  /// right-hand side of `ghost(name := e)`, an `assert` predicate in a verify
+  /// target.
   Spec,
-  /// A lemma body (a `unit` `ghost_fn` with an `ensures`), the argument of a
-  /// `ghost(...)` statement, a law's proof block.
+  /// A `lemma` body, the argument of a `ghost(...)` statement, a law's proof
+  /// block.
   Proof
 );
 derive(SpecContext, Copy, Clone);
@@ -1540,12 +1543,18 @@ set_walk_context_retained :: (fn(path : &String, keep : bool) -> unit)({
   });
   ()
 });
-/// Is `name` bound by a module-level `name :: ghost_fn(...)` statement of the
-/// module at `path` (either spelling), forced or not? A contract predicate may
-/// name a ghost fn defined LATER in the file, and its side-table nodes carry no
-/// ExprInfo, so `requires_is_runtime_checkable` (builtins/contracts.yo) decides
-/// syntactically from the pending definition instead.
-is_module_ghost_fn_def :: (fn(path : &String, name : &String) -> bool)({
+/// Is `e` a `logic(...)` or a `lemma(...)` call (std's `ghost_fn(...)`
+/// included) with `arity` arguments (any count when `.None`)?
+_is_erased_fn_form :: (fn(e : &AstExpr, arity : Option(usize)) -> bool)(
+  ast_expr_is_fn_call_of(e, BF_LOGIC, arity) || ast_expr_is_fn_call_of(e, BF_LEMMA, arity) || ast_expr_is_fn_call_of(e, BF_GHOST_FN, arity)
+);
+/// Is `name` bound by a module-level `name :: logic(...)` or `name ::
+/// lemma(...)` statement of the module at `path` (either spelling), forced or
+/// not? A contract predicate may name one defined LATER in the file, and its
+/// side-table nodes carry no ExprInfo, so `requires_is_runtime_checkable`
+/// (builtins/contracts.yo) decides syntactically from the pending definition
+/// instead. std's `ghost_fn` reads as `logic` (Generation A).
+is_module_erased_fn_def :: (fn(path : &String, name : &String) -> bool)({
   canon := canonical_module_path(path);
   (wi : usize) = g_module_walks.with(_c_len_1);
   while(wi > usize(0), {
@@ -1561,7 +1570,7 @@ is_module_ghost_fn_def :: (fn(path : &String, name : &String) -> bool)({
                 d.*.expr(),
                 Rc(.FnCall(_, _, Rc(dargs), _, _)) => match(
                   dargs.get_cloned(usize(1)),
-                  .Some(rhs) => ast_expr_is_fn_call_of(&rhs, BF_GHOST_FN, Option(usize).None),
+                  .Some(rhs) => _is_erased_fn_form(&rhs, Option(usize).None),
                   .None => false
                 ),
                 Rc(.Atom(_, _)) => false
@@ -3018,16 +3027,16 @@ publish_pending_phase_a :: (fn(rhs_id : usize, value : &EvalValue, ty : &TypeVal
   match(
     current_forcing_def(),
     .Some(def) => if((!(def.*.is_impl) && def.*.phase_a_value().is_none()), {
-      // `f :: ghost_fn((fn(...) -> R)(body))` defines a function too: the
-      // wrapper evaluates the SAME literal node and returns its FuncVal, so
-      // the literal inside it may publish, and a recursive ghost_fn (R2, it
-      // carries `decreases`) can name itself.
+      // `f :: logic((fn(...) -> R)(body))` and `f :: lemma(...)` define a
+      // function too: the wrapper evaluates the SAME literal node and returns
+      // its FuncVal, so the literal inside it may publish, and a recursive
+      // one (it carries `decreases`) can name itself.
       def_rhs_id := match(
         def.*.expr(),
         Rc(.FnCall(_, _, Rc(cargs), _, _)) => match(
           cargs.get_cloned(usize(1)),
           .Some(r) => cond(
-            ast_expr_is_fn_call_of(&r, BF_GHOST_FN, Option(usize).Some(usize(1))) => match(
+            _is_erased_fn_form(&r, Option(usize).Some(usize(1))) => match(
               r,
               Rc(.FnCall(_, _, Rc(gargs), _, _)) => match(gargs.get_cloned(usize(0)), .Some(gl) => ast_expr_id(&gl), .None => usize(0)),
               Rc(.Atom(_, _)) => usize(0)
@@ -4247,7 +4256,7 @@ track_variable_usage :: (
 export(
   _clone_captured_variables,
   impl_receiver_head_name,
-  is_module_ghost_fn_def,
+  is_module_erased_fn_def,
   record_module_member_read,
   record_module_ordered_read,
   rebind_destructured_name,
