@@ -76,6 +76,9 @@
 /// reads another subject type rebuilds.
 (g_try_expansions : RefCell(HashMap(ExprId, AstExpr))) = RefCell(HashMap(ExprId, AstExpr)).new(HashMap(ExprId, AstExpr).new());
 (g_try_match_expansions : RefCell(HashMap(String, AstExpr))) = RefCell(HashMap(String, AstExpr)).new(HashMap(String, AstExpr).new());
+/// The `try` call each expansion came from, by its `K`: `__yo_try_match`'s
+/// diagnostics point at the call the user wrote, not at its synthesized node.
+(g_try_call_tokens : RefCell(HashMap(String, Token))) = RefCell(HashMap(String, Token)).new(HashMap(String, Token).new());
 /// What `try` returns on failure, read from the subject's type.
 _TryShape :: enum(
   /// `Result(T, E)`; `error` is `E`.
@@ -314,6 +317,7 @@ evaluate_try :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext,
       k := g_try_counter;
       g_try_counter = (k + usize(1));
       ks := k.to_string();
+      g_try_call_tokens.with_mut({ ks : ks.clone(), tok : Rc.clone(tok) }(m) => m.insert(ks, tok));
       subject := `__yo_try_s_${ks}`;
       hole := `__yo_try_operand_${ks}`;
       template := generate_expr_from_code(&`{ ${subject} := ${hole}; ${BF_TRY_MATCH}(${subject}) }`, exn);
@@ -355,6 +359,8 @@ evaluate_try_match :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCo
     return(Rc.clone(expr.*));
   });
   ks := subject.substring(usize(11), subject.len()); // after `__yo_try_s_`
+  // From here on, a diagnostic points at the user's `try(...)`.
+  tok := match(g_try_call_tokens.with({ ks : &ks }(m) => m.get_cloned(ks)), .Some(t) => t, .None => tok);
   vars := get_variables_from_env(env, &subject);
   subject_ty := match(
     vars.last_cloned(),
