@@ -426,15 +426,12 @@ The safety model is honest about its scope:
 - **FFI is the caller's problem.** Calling a C function with the wrong argument types or violating its precondition contract is UB at the C level. The `unsafe(...)` wrap around extern calls is the per-site review marker; it doesn't validate the contract.
 - **Data races across threads** are handled by `Send` / `Sync` / `Arc(T)`, not by this model. They're orthogonal.
 - **Leaks are not prevented.** A reference cycle leaks ([above](#reference-cycles-leak)); the `--allocator debug` oracle finds it.
-- **The borrow checker has known holes.** The rules on this page are the design. The 2026-11-11 audit of the built checker found safe programs that it accepts and that read freed memory, free twice or race; each is an open issue of the highest severity, listed in `plans/backlog/OWNERSHIP_BORROWING_ORIGINS_AUDIT.md`. Such a program is a compiler bug, not a caveat of the model: do not rely on its being accepted, and run tests under `--sanitize address` when a change leans on the borrow rules.
+- **The borrow checker has known holes.** The rules on this page are the design. The 2026-11-11 audit of the built checker found safe programs that it accepts and that read freed memory, free twice or race; each is an open issue of the highest severity. Such a program is a compiler bug, not a caveat of the model: do not rely on its being accepted, and run tests under `--sanitize address` when a change leans on the borrow rules.
 - **Inside `pragma(Pragma.AllowUnsafe);` files**, all bets are off — that's the point of the opt-in. You accept audit responsibility for what's in the file.
 
 The framing: **safe Yo code cannot violate memory safety. The unsafe surface is confined to files that explicitly opt in via pragma — primarily stdlib — which is small, audited per release, and fuzz-tested.**
 
 ## Further Reading
 
-- `plans/reference/MEMORY_SAFETY.md` — the design document for the safety model. Covers the full rationale, phase rollout, alternatives considered.
 - [OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md) — ownership, moves, copies, `&`/`&mut` references and their origins.
-- `plans/archive/EXTERN_UNSAFE_WRAP.md` — the per-call-site wrap requirement for extern "c" functions.
-- `plans/archive/ITERATOR_REDESIGN.md` — how iteration works under the safe model.
 - `docs/en-US/FFI.md` — raw pointers and C interop; its pointer / unsafe sections cross-reference this page.

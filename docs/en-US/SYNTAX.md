@@ -86,7 +86,7 @@ func(x, y); // a function call with two arguments x and y.
 // or
 (3 + 4) - 5;
 
-// Yo has a CLOSED operator set (plans/reference/OPERATOR_SET_AND_PRECEDENCE.md).
+// Yo has a CLOSED operator set.
 // A run of operator characters is split greedily against two fixed tables;
 // anything not in them is a LEX ERROR, not a user-defined operator.
 //   two-char: != && -> :: := <: << <= == => >= >> ?= ||
@@ -342,7 +342,7 @@ use_cond :: (fn(x : i32) -> unit)(
 passes (including the async state machine) see a real `cond` node. The
 prelude still carries the equivalent macro definition as the
 specification and as a fallback for dynamically constructed ASTs (see
-`std/prelude.yo` and `plans/reference/MACRO_POLICY.md`):
+`std/prelude.yo`):
 
 ```yo ignore
 // Definition in prelude.yo (spec/fallback — normally desugared at parse time)

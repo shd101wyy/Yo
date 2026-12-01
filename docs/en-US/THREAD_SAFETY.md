@@ -130,7 +130,7 @@ bump_by_ten(c.*); // ERROR: cannot pass a &mut argument rooted in atomic object 
 A local copy is a value, so `k := c.*; k.bump()` is fine (it mutates the copy);
 `Mutex.with_lock`'s `v : &mut T` is a parameter, so the body may write through `v`; and a
 read-only `&mut self` method — `Display`'s `${c.*.n}`, `Sender.clone` — is fine, because the
-compiler decides by what the callee's body does (`plans/reference/PARALLELISM_RULES.md` D3), not
+compiler decides by what the callee's body does (rule D3), not
 by the parameter mode alone.
 
 This prevents the most common data-race vector — two threads writing to the same memory without synchronization. To mutate shared state, compose with the right primitive:
@@ -227,8 +227,8 @@ contention.
 Every lock in `std/sync` records its holder, so misuse is a **panic** with a message naming the
 API, on every platform, never the OS primitive's undefined behaviour: locking a mutex again from
 the thread that holds it, unlocking from another thread, `Condvar.wait_with(m)` without holding `m`,
-and a `Once` initializer that re-enters its own `Once` all trap (rule D5 of
-`plans/reference/PARALLELISM_RULES.md`). `try_with_lock` answers `.None` for the holder on
+and a `Once` initializer that re-enters its own `Once` all trap (rule D5).
+`try_with_lock` answers `.None` for the holder on
 Windows too, where the underlying `CRITICAL_SECTION` would have recursed.
 
 `Mutex(T)` wraps protected data inside the lock. Access is granted through a closure:
@@ -424,8 +424,7 @@ Non-`_`-prefixed fields (like `arc.*`) are readable but not writable in safe cod
 
 ## Known Holes
 
-Two, found by the 2026-11-11 ownership and borrowing audit
-(`plans/backlog/OWNERSHIP_BORROWING_ORIGINS_AUDIT.md`). Both are routes by which a thread's
+Two, found by the 2026-11-11 ownership and borrowing audit. Both are routes by which a thread's
 closure reaches a non-`Send` module-level global without rule D1 seeing it, and both are data
 races under ThreadSanitizer:
 
@@ -445,8 +444,5 @@ fixed.
 
 ## See Also
 
-- `plans/reference/PARALLELISM_RULES.md` — the rules (D1–D9) the compiler enforces
-- `plans/archive/PARALLELISM_SOUNDNESS.md` — the 2026-09-25 audit and its fix plan (closed)
-- `plans/archive/THREAD_SAFETY.md` — the original design document with its 27-vector inventory (see its correction banner)
 - `docs/en-US/PARALLELISM.md` — Thread, ThreadPool, and Channel API
 - `docs/en-US/MEMORY_SAFETY.md` — memory safety pass

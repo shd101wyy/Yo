@@ -451,6 +451,16 @@ longer checks.
 > are true of an overdue deletion, not stale prose (§7). zh-CN versus en-US:
 > the parity check (pages, ```yo blocks, H2) and an H3/H4 count comparison
 > agree on every page.
+>
+> The manuals also stopped citing `plans/` (29 lines per language, the
+> remainder VBD docs PR-4, #2209, left): a release bundle ships no `plans/`,
+> and `documentation.instructions.md` already forbade the citations. Each
+> was a design-record pointer, so it was dropped, or replaced by a manual
+> link (`FFI.md` → `MEMORY_SAFETY.md`) or a rule id (D3, D5); the two
+> "Design Document" sections (`DERIVE_TRAITS`, `TYPE_REFLECTION`) went in
+> both languages. The encoding modules' Stability prose, which still named
+> the module-prefix aliases #2208 deleted, now names the surviving
+> functions.
 
 ## 5. Exit criteria
 
@@ -463,7 +473,7 @@ Checked 2026-12-01 on develop `a4083b16a` plus branch `v0283/akc`:
 3. Met: the §2 claims were fixed in K0; K5 is blocking and green.
 4. Met: `pack/context.md` had grown to 29,020 bytes (it crossed 24,576 on
    2026-11-28 as VBD's docs PRs added to it); the trim brought it to 23,846
-   bytes and `check-docs.py`'s `pack` check now enforces the cap (coordinator
+   bytes (23,971 with S3b-`str` PR E's `as_str` sentence, #2207) and `check-docs.py`'s `pack` check now enforces the cap (coordinator
    decision 2026-12-01: keep 24 KB, leave headroom for v0.2.83–v0.2.90's
    additions). What left the pack, under K3's overflow rule: the iterator
    combinator closure modes, `Ordering`'s methods and the key-snapshot idiom

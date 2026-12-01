@@ -314,8 +314,7 @@ use_cond :: (fn(x : i32) -> unit)(
 `if` 是 `cond` 的语法糖：编译器在解析阶段将每个 `if(...)` 调用脱糖为
 `cond(condition => then, true => else)`，因此后续所有编译阶段（包括
 async 状态机）看到的是真正的 `cond` 节点。prelude 中仍保留等价的宏定义，
-作为语义规范以及动态构造 AST 的回退路径（参见 `std/prelude.yo` 与
-`plans/reference/MACRO_POLICY.md`）：
+作为语义规范以及动态构造 AST 的回退路径（参见 `std/prelude.yo`）：
 
 ```yo ignore
 // prelude.yo 中的定义（规范/回退 —— 正常情况下在解析阶段脱糖）

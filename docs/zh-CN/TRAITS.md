@@ -144,7 +144,7 @@ Pullable :: trait(
 
 ### 一致性：每个类型对每个 trait 只有一个 impl
 
-在整个程序中，一个类型最多实现某个 trait 一次（`plans/reference/TRAIT_COHERENCE.md`）。以下情况都是错误 E0612：
+在整个程序中，一个类型最多实现某个 trait 一次。以下情况都是错误 E0612：
 
 - 第二个 `impl(P, Summary(...))`，无论在同一模块还是其他模块；
 - 被导入的模块或 prelude 已经为该类型实现过的 trait，再写一个 impl，例如 `impl(i32, Display(...))`；

@@ -146,8 +146,7 @@ Pullable :: trait(
 
 ### Coherence: one impl per type and trait
 
-A type implements a trait at most once, in the whole program
-(`plans/reference/TRAIT_COHERENCE.md`). Each of these is error E0612:
+A type implements a trait at most once, in the whole program. Each of these is error E0612:
 
 - a second `impl(P, Summary(...))`, in the same module or another one;
 - an impl of a trait that an imported module or the prelude already implements for that type,

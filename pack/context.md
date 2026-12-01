@@ -342,9 +342,8 @@ export(main);
 
 - `"..."` is a reference to static UTF-8 bytes, `&(str, static)`: a
   parameter takes `s : &str`; a function, field or element that keeps a
-  literal is typed `&(str, static)` (a bare `str` there is E0619);
-  `&s(a .. b)` is a `&str` over a byte range of `s`. A backtick
-  literal is an owned `String` with `${expr}` interpolation (`Display`);
+  literal is typed `&(str, static)` (a bare `str` there is E0619). A
+  backtick literal is an owned `String` with `${expr}` interpolation (`Display`);
   `${x:>8}`, `${n:#06x}`, `${f:.2}` take a Rust format spec, checked at
   compile time (E0931), and `${x:?}` writes `Debug`.
   `String` is a value (`mut(s)` to `push_str`, `.clone()` to copy); indices
