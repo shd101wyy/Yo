@@ -5365,6 +5365,13 @@ _dyn_box_pointee :: (fn(s : &TypeValue) -> bool)(pointee_is_unsized_box(&t_slot_
 /// Is the borrow slot `s` over a `Dyn` pointee (decision 49)? Such a
 /// parameter takes the fat pair BY VALUE — the pointer-argument ABI never
 /// applies to it (a slice's `&[T]` keeps the pointer ABI).
+/// The slot's pointee is a function type (a named fn at an `Impl(Fn...)`
+/// slot specializes the slot to the fn's own type): its C parameter is the
+/// function pointer whatever the slot's mode, as the prototype spells it
+/// (`generate_function_prototype`), so a `&mut Impl(FnMut(...))` slot takes
+/// the fn itself, never its address
+/// (issues/2026-11-07-a-named-fn-at-an-fnmut-slot-inside-a-generic-body-is-not-emitted.md).
+_fn_pointee :: (fn(s : &TypeValue) -> bool)(match(t_refine_inner(&t_slot_pointee(s)), Rc(.Func({ result : _ })) => true, _ => false));
 _dyn_pointee :: (fn(s : &TypeValue) -> bool)(
   match(
     t_refine_inner(&t_slot_pointee(s)),
@@ -5410,14 +5417,14 @@ fn_abi_param_is_ptr :: (fn(fn_ty : &TypeValue) -> ArrayList(bool))({
         // Decision 49: a `&mut Dyn(T)` parameter also takes the pair by
         // value (its writes go through `.data`; the pair itself never
         // mutates), so the mut-ref pointer ABI does not apply to it.
-        out.push(match(ap_pts.get(i), .Some(ap_s) => (t_slot_is_mut_ref(&ap_s) && !_dyn_pointee(&ap_s)), .None => false) || fn_param_is_ptr_borrow(fn_ty, i));
+        out.push(match(ap_pts.get(i), .Some(ap_s) => (!_fn_pointee(&ap_s) && ((t_slot_is_mut_ref(&ap_s) && !_dyn_pointee(&ap_s)) || fn_param_is_ptr_borrow(fn_ty, i))), .None => fn_param_is_ptr_borrow(fn_ty, i)));
         i = (i + usize(1));
       });
     },
     Rc(.FnTraitT({ call_param_types : ap_cpts })) => {
       (j : usize) = usize(0);
       while(j < ap_cpts.len(), {
-        out.push(match(ap_cpts.get(j), .Some(ap_cs) => (t_slot_is_mut_ref(&ap_cs) && !_dyn_pointee(&ap_cs)), .None => false) || fn_param_is_ptr_borrow(fn_ty, j));
+        out.push(match(ap_cpts.get(j), .Some(ap_cs) => (!_fn_pointee(&ap_cs) && ((t_slot_is_mut_ref(&ap_cs) && !_dyn_pointee(&ap_cs)) || fn_param_is_ptr_borrow(fn_ty, j))), .None => fn_param_is_ptr_borrow(fn_ty, j)));
         j = (j + usize(1));
       });
     },

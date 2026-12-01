@@ -91,6 +91,8 @@ json :: import("std/encoding/json");
   E_GHOST_FN_OUTSIDE_STD,
   E_TEMPLATE_SPEC_INVALID,
   E_ENSURES_ON_UNWINDING_INSTALLER,
+  E_TRY_FORM,
+  E_TRY_ERROR_NOT_CONVERTIBLE,
   E_COMPTIME_ARGUMENT,
   E_COMPTIME_OVERFLOW,
   E_COMPTIME_DIVISION_BY_ZERO,
@@ -948,6 +950,36 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "Raise :: (ctl(code : i32) -> i32);\nleaf :: (fn(x : i32, h : Raise) -> i32)(cond((x > i32(10)) => h(x), true => x));\nclamp_raw :: (fn(x : i32) -> i32)({\n  (h : Raise) = (code -> unwind(i32(10)));\n  leaf(x, h)\n});\nclamp :: (fn(x : i32, ensures(r <= i32(10))) -> (r : i32))(clamp_raw(x));\nmain :: (fn() -> unit)({\n  _c := clamp(i32(50));\n});\nexport(main);\n",
       "`clamp_raw` installs the handler and carries no contract; `clamp` checks its `ensures` on the value `clamp_raw` returns, whichever way that value was produced.",
       "`clamp_raw` 安装处理器且不带契约；`clamp` 在 `clamp_raw` 返回的值上检查其 `ensures`，无论该值是如何产生的。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_TRY_FORM,
+      "`try` where it cannot unwrap or cannot return",
+      "`try` 无法解包或无法返回",
+      "`try(...)` needs a `Result` or an `Option` operand, inside a function, closure or `io.async` body whose result is the same kind.",
+      "`try(...)` 需要 `Result` 或 `Option` 操作数，并且位于结果为同一种类的函数、闭包或 `io.async` 体内。",
+      "`try(e)` unwraps `e` or ends the body it is written in. On a `Result`, `.Ok(v)` gives `v` and `.Err(x)` returns `.Err(x)` from the enclosing function, closure or `io.async` body (converted through `From` when that body's error type is another one, E0935). On an `Option`, `.Some(v)` gives `v` and `.None` returns `.None`. The early exit is an ordinary `return(...)`: the locals that are live are dropped and a run-time `ensures` is checked on it. So the operand must be a `Result` or an `Option`, and the body must return the same kind: a `Result` operand in a body whose result is a `Result`, an `Option` operand in a body whose result is an `Option`. Module level and a `test(...)` body have no such result. Declare the body's result `Result(T, E)` (or `Option(T)`), convert the operand (`opt.ok_or(err)` gives a `Result`, `res.ok()` an `Option`), or handle the failure where it happens with `match`.",
+      "`try(e)` 要么解包 `e`，要么结束它所在的体。对 `Result`，`.Ok(v)` 得到 `v`，`.Err(x)` 则从外围的函数、闭包或 `io.async` 体返回 `.Err(x)`（当该体的错误类型不同时经由 `From` 转换，见 E0935）。对 `Option`，`.Some(v)` 得到 `v`，`.None` 则返回 `.None`。这个提前退出就是普通的 `return(...)`：仍存活的局部变量会被释放，运行时的 `ensures` 也会在此检查。因此操作数必须是 `Result` 或 `Option`，且外围体必须返回同一种类：`Result` 操作数要求外围体的结果是 `Result`，`Option` 操作数要求结果是 `Option`。模块顶层和 `test(...)` 体没有这样的结果。请把外围体的结果声明为 `Result(T, E)`（或 `Option(T)`），转换操作数（`opt.ok_or(err)` 得到 `Result`，`res.ok()` 得到 `Option`），或者在失败发生处用 `match` 处理。",
+      "ParseError :: enum(Empty);\nparse :: (fn(s : &str) -> Result(i32, ParseError))(cond((s.len() == usize(0)) => .Err(.Empty), true => .Ok(i32(7))));\ntwice :: (fn(s : &str) -> i32)({\n  n := try(parse(s));\n  n * i32(2)\n});\nmain :: (fn() -> unit)({\n  _n := twice(\"7\");\n});\nexport(main);\n",
+      "ParseError :: enum(Empty);\nparse :: (fn(s : &str) -> Result(i32, ParseError))(cond((s.len() == usize(0)) => .Err(.Empty), true => .Ok(i32(7))));\ntwice :: (fn(s : &str) -> Result(i32, ParseError))({\n  n := try(parse(s));\n  .Ok(n * i32(2))\n});\nmain :: (fn() -> unit)({\n  _n := twice(\"7\");\n});\nexport(main);\n",
+      "`twice` returns the `.Err` that `try` passes on, so its result is a `Result` too.",
+      "`twice` 返回 `try` 传出的 `.Err`，因此它的结果也是 `Result`。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_TRY_ERROR_NOT_CONVERTIBLE,
+      "`try` cannot convert the error",
+      "`try` 无法转换错误",
+      "`try` on a `Result(T, E1)` in a body whose result is `Result(U, E2)` needs `E2` to implement `From(E1)`.",
+      "在结果为 `Result(U, E2)` 的体中对 `Result(T, E1)` 使用 `try`，要求 `E2` 实现 `From(E1)`。",
+      "`try` returns the operand's `.Err(x)` from the enclosing body. When the body's error type is the operand's, `x` is returned as it is; when it is another type, `try` converts by value through that type's `From` impl, `.Err(E2.from(x))`, as Rust's `?` does. There is no other conversion: two different error enums with no `From` between them are this error. Implement the conversion once on the outer error type, `impl(ConfigError, From(ParseError)(from : (e -> ConfigError.BadNumber)))`, which every `try` in that direction then uses, or convert at the one call with `map_err`: `try(parse(s).map_err(e => ConfigError.BadNumber))`.",
+      "`try` 从外围体返回操作数的 `.Err(x)`。当外围体的错误类型与操作数的相同时，`x` 原样返回；不同时，`try` 经由该类型的 `From` 实现按值转换，即 `.Err(E2.from(x))`，与 Rust 的 `?` 相同。没有其他转换：两个不同的错误枚举之间若没有 `From`，就是这个错误。请在外层错误类型上实现一次转换，`impl(ConfigError, From(ParseError)(from : (e -> ConfigError.BadNumber)))`，此后该方向上的每个 `try` 都会使用它；或者只在这一处调用用 `map_err` 转换：`try(parse(s).map_err(e => ConfigError.BadNumber))`。",
+      "ParseError :: enum(Empty);\nConfigError :: enum(BadNumber, Missing);\nparse :: (fn(s : &str) -> Result(i32, ParseError))(cond((s.len() == usize(0)) => .Err(.Empty), true => .Ok(i32(7))));\nload :: (fn(s : &str) -> Result(i32, ConfigError))({\n  n := try(parse(s));\n  .Ok(n + i32(1))\n});\nmain :: (fn() -> unit)({\n  _n := load(\"7\");\n});\nexport(main);\n",
+      "ParseError :: enum(Empty);\nConfigError :: enum(BadNumber, Missing);\nimpl(ConfigError, From(ParseError)(from : (_e -> ConfigError.BadNumber)));\nparse :: (fn(s : &str) -> Result(i32, ParseError))(cond((s.len() == usize(0)) => .Err(.Empty), true => .Ok(i32(7))));\nload :: (fn(s : &str) -> Result(i32, ConfigError))({\n  n := try(parse(s));\n  .Ok(n + i32(1))\n});\nmain :: (fn() -> unit)({\n  _n := load(\"7\");\n});\nexport(main);\n",
+      "With `From(ParseError)` implemented for `ConfigError`, the `.Err(.Empty)` from `parse` leaves `load` as `.Err(.BadNumber)`.",
+      "为 `ConfigError` 实现 `From(ParseError)` 后，`parse` 的 `.Err(.Empty)` 会以 `.Err(.BadNumber)` 离开 `load`。"
     )
   );
   out.push(

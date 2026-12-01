@@ -6,7 +6,7 @@ pragma(Pragma.SkipWasm32Emscripten); // uses the async runtime end-to-end
 pragma(Pragma.SkipWasm32Wasi);
 pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
-{ yield } :: import("std/async");
+{ yield_now } :: import("std/async/waker");
 { sleep } :: import("std/sys/timer");
 { ArrayList } :: import("std/collections/array-list");
 { String } :: import("std/string");
@@ -34,7 +34,7 @@ impl(
 
 _leaf :: (fn(v : i32, io : Io) -> Impl(Future(i32, Io)))(
   io.async((io2 : Io) => {
-    io2.await(yield(io2), io2);
+    io2.await(yield_now(io2), io2);
     v
   })
 );
@@ -95,7 +95,7 @@ test("an aborted task drops its Option and value-struct locals", {
       o := Option(Thing).Some(_thing(i32(1)));
       p := Pair(t : _thing(i32(2)), label : String.from("pair"));
       s := `held ${i32(3)}`;
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       match(o, .Some(q) => q.*.n, .None => i32(0)) + p.t.*.n + i32(s.len())
     });
     h := io.spawn(task, io);
@@ -107,7 +107,7 @@ test("an aborted task drops its Option and value-struct locals", {
   // releases it: give the loop the turns that takes.
   (mut(spins) : i32) = i32(0);
   while((g_disposed < (before + i32(2))) && (spins < i32(100)), {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     spins = (spins + i32(1));
   });
   assert(g_disposed == (before + i32(2)), "the Option's and the struct's Things are dropped");
@@ -119,12 +119,12 @@ test("a nested io.async capturing a state machine's String retains it", {
   outer := io.async((io : Io) => {
     s := String.from("abcdef");
     t := _thing(i32(3));
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     // The inner future owns its own String (a value since B8) and the Thing.
     s2 := s.clone();
     r := io.await(
       io.async((io : Io) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         s2.len() + usize(t.*.n)
       }),
       io
@@ -139,7 +139,7 @@ test("a nested io.async capturing a state machine's String retains it", {
 // issues/fixed/reassigning-a-heap-local-from-an-await-leaks-the-old-value.md
 _mk_thing :: (fn(n : i32, io : Io) -> Impl(Future(Thing, Io)))(
   io.async((io2 : Io) => {
-    io2.await(yield(io2), io2);
+    io2.await(yield_now(io2), io2);
     _thing(n)
   })
 );
@@ -220,11 +220,11 @@ test("a value-position cond or match with an awaiting arm inside a while", {
 (mut(g_counter) : i32) = i32(0);
 test("two io.async closures that update a module global", {
   t1 := io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     g_counter = (g_counter + i32(1));
   });
   t2 := io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     g_counter = (g_counter + i32(2));
   });
   h1 := io.spawn(t1, io);
@@ -246,7 +246,7 @@ test("an aborted task drops a pattern binding's scrutinee once", {
       match(
         o,
         .Some(q) => {
-          io.await(yield(io), io);
+          io.await(yield_now(io), io);
           q.*.n
         },
         .None => i32(0)
@@ -259,10 +259,10 @@ test("an aborted task drops a pattern binding's scrutinee once", {
   };
   (mut(spins) : i32) = i32(0);
   while((g_disposed < (before + i32(1))) && (spins < i32(100)), {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     spins = (spins + i32(1));
   });
-  io.await(yield(io), io);
+  io.await(yield_now(io), io);
   assert(g_disposed == (before + i32(1)), "the Thing is disposed exactly once");
 });
 
@@ -287,24 +287,24 @@ _plain_n :: (fn() -> i32)(g_plain_drops);
 _plain_match_task :: (fn(io : Io) -> Impl(Future(i32, Io)))(
   io.async((io : Io) => {
     o := Option(_PlainV).Some(_PlainV(n : i32(5)));
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     k := match(
       o,
       .Some(q) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         q.n
       },
       .None => i32(0)
     );
-    io.await(yield(io), io);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
+    io.await(yield_now(io), io);
     k
   })
 );
 _plain_spins :: (fn(n : i32, io : Io) -> unit)({
   (mut(spins) : i32) = i32(0);
   while(spins < n, {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     spins = (spins + i32(1));
   });
 });
@@ -334,14 +334,14 @@ test("an aborted task drops a plain Drop payload its match binding holds once, w
 });
 _plain_local_task :: (fn(io : Io) -> Impl(Future(i32, Io)))(
   io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     k := {
       v := _PlainV(n : i32(7));
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       v.n
     };
-    io.await(yield(io), io);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
+    io.await(yield_now(io), io);
     k
   })
 );
@@ -390,7 +390,7 @@ test("a break inside a task-slot local's own initializer drops nothing of it", {
         },
         true => _PlainFd(n : i, s : String.from("a heap string"))
       );
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       total = (total + x.n);
     });
     total
@@ -439,7 +439,7 @@ _move_then_sleep :: (fn(io : Io) -> Impl(Future(i32, Io)))(
 test("an aborted task does not release a local it moved before its await", {
   g_disposed = i32(0);
   h := io.spawn(_move_then_sleep(io), io);
-  io.await(yield(io), io);
+  io.await(yield_now(io), io);
   h.abort();
   _r := h.await(io);
   assert(g_disposed == i32(0), "the moved value belongs to its new owner");
@@ -452,11 +452,11 @@ _bare_block_then_await :: (fn(io : Io) -> Impl(Future(i32, Io)))(
     (mut(seen) : i32) = i32(-1);
     {
       a := _thing(i32(1));
-      e.await(yield(e), e);
+      e.await(yield_now(e), e);
       seen = a.*.n;
     };
     seen = g_disposed;
-    e.await(yield(e), e);
+    e.await(yield_now(e), e);
     seen
   })
 );
@@ -474,7 +474,7 @@ _sibling_scope_things :: (fn(nap : u64, io : Io) -> Impl(Future(i32, Io)))(
     (mut(sum) : i32) = i32(0);
     {
       a := _thing(i32(1));
-      e.await(yield(e), e);
+      e.await(yield_now(e), e);
       sum = (sum + a.*.n);
     };
     {
@@ -536,9 +536,9 @@ ThingHolder :: struct(t : Thing, n : i32);
 _store_then_read :: (fn(io : Io) -> Impl(Future(i32, Io)))(
   io.async((e : Io) => {
     t := _thing(i32(3));
-    e.await(yield(e), e);
+    e.await(yield_now(e), e);
     h := ThingHolder(t : Rc.clone(&t), n : t.*.n);
-    e.await(yield(e), e);
+    e.await(yield_now(e), e);
     h.n + t.*.n
   })
 );
@@ -551,7 +551,7 @@ test("a local stored in a field stays readable across the next await", {
 _store_then_sleep :: (fn(io : Io) -> Impl(Future(i32, Io)))(
   io.async((e : Io) => {
     t := _thing(i32(3));
-    e.await(yield(e), e);
+    e.await(yield_now(e), e);
     h := ThingHolder(t : Rc.clone(&t), n : t.*.n);
     e.await(sleep(u64(50), e), e);
     h.n + t.*.n
@@ -586,7 +586,7 @@ impl(
 _classify :: (fn(t : &Thing) -> Result(i32, Oops))(Result(i32, Oops).Err(Oops(thing : Rc.clone(t))));
 _move_into_throw :: (fn(sink(t) : Thing, io : Io) -> Impl(Future(i32, IoExn)))(
   io.async((e : IoExn) => {
-    e.io.await(yield(e.io), e.io);
+    e.io.await(yield_now(e.io), e.io);
     match(
       _classify(&t),
       .Err(o) => e.exn.throw(dyn(Box.new(o))),
@@ -613,7 +613,7 @@ _break_slot_local :: (fn(io : Io) -> Impl(Future(i32, Io)))(
     (mut(k) : i32) = i32(0);
     while(true, {
       t := _thing(k);
-      e.await(yield(e), e);
+      e.await(yield_now(e), e);
       k = (t.*.n + i32(1));
       cond(
         (k >= i32(3)) => {
@@ -638,7 +638,7 @@ _continue_slot_local :: (fn(io : Io) -> Impl(Future(i32, Io)))(
     while(k < i32(6), {
       k = (k + i32(1));
       t := _thing(k);
-      e.await(yield(e), e);
+      e.await(yield_now(e), e);
       cond(
         ((t.*.n % i32(2)) == i32(0)) => {
           continue;
@@ -659,7 +659,7 @@ test("a continue in an awaiting while releases the iteration's slot local", {
 // issues/fixed/an-argument-dup-temp-in-an-io-async-body-is-dropped-through-an-unassigned-slot.md
 _take_n :: (fn(sink(t) : Thing, io : Io) -> Impl(Future(i32, Io)))(
   io.async((e : Io) => {
-    e.await(yield(e), e);
+    e.await(yield_now(e), e);
     t.*.n
   })
 );
@@ -683,7 +683,7 @@ test("an argument read out of a container inside a task is released", {
 _early_return_slot_local :: (fn(early : bool, io : Io) -> Impl(Future(Thing, Io)))(
   io.async((e : Io) => {
     t := _thing(i32(1));
-    e.await(yield(e), e);
+    e.await(yield_now(e), e);
     if(early, {
       return(_thing(i32(2)));
     });
@@ -710,7 +710,7 @@ _bound_then_moved :: (fn(bad : bool, io : Io) -> Impl(Future(Option(String), IoE
     match(
       r,
       .Err(msg) => {
-        e.io.await(yield(e.io), e.io);
+        e.io.await(yield_now(e.io), e.io);
         e.exn.throw(dyn(Box.new(msg)))
       },
       .Ok(v) => .Some(v)
@@ -736,7 +736,7 @@ _closure_arg_in_sync_task :: (fn(io : Io) -> Impl(Future(i32, Io)))(
 _closure_arg_in_awaiting_task :: (fn(io : Io) -> Impl(Future(i32, Io)))(
   io.async((e : Io) => {
     t := _thing(i32(6));
-    e.await(yield(e), e);
+    e.await(yield_now(e), e);
     _run_now(() => t.*.n)
   })
 );
@@ -750,14 +750,14 @@ test("a closure literal passed as an argument inside a task releases its capture
 // issues/fixed/a-spawned-futures-temp-across-an-await-never-releases-its-creation-reference.md
 _spawn_leaf :: (fn(io : Io) -> Impl(Future(Thing, Io)))(
   io.async((e : Io) => {
-    e.await(yield(e), e);
+    e.await(yield_now(e), e);
     _thing(i32(1))
   })
 );
 _spawn_across_await :: (fn(io : Io) -> Impl(Future(i32, Io)))(
   io.async((e : Io) => {
     h := e.spawn(_spawn_leaf(e), e);
-    e.await(yield(e), e);
+    e.await(yield_now(e), e);
     match(h.await(e), .Some(t) => t.*.n, .None => i32(-1))
   })
 );
@@ -784,7 +784,7 @@ _scrub_stack :: (fn(k : u64) -> u64)({
 });
 _count_later :: (fn(io : Io) -> Impl(Future(i32, Io)))(
   io.async((e : Io) => {
-    e.await(yield(e), e);
+    e.await(yield_now(e), e);
     _ := _scrub_stack(u64(777));
     i32(3)
   })
@@ -794,7 +794,7 @@ _move_then_read :: (fn(io : Io) -> Impl(Future(_MvReport, Io)))(
     mut(xs) := ArrayList(Thing).new();
     xs.push(_thing(i32(1)));
     xs.push(_thing(i32(2)));
-    e.await(yield(e), e);
+    e.await(yield_now(e), e);
     // Since B8 a list moves, so its length is read before the move (a read
     // in a later argument is E0901); the await in a later argument stays.
     n := xs.len();
@@ -813,14 +813,14 @@ test("a consuming call moves a slot local, with an await in a later argument", {
 // issues/fixed/a-local-read-after-it-moves-inside-a-task-reads-an-emptied-slot.md
 _bumped :: (fn(sink(t) : Thing, io : Io) -> Impl(Future(Thing, Io)))(
   io.async((e : Io) => {
-    e.await(yield(e), e);
+    e.await(yield_now(e), e);
     _thing((t.*.n + i32(1)))
   })
 );
 _rebind_then_read :: (fn(bump : bool, io : Io) -> Impl(Future(i32, Io)))(
   io.async((e : Io) => {
     t := _thing(i32(1));
-    e.await(yield(e), e);
+    e.await(yield_now(e), e);
     (mut(cur) : Thing) = Rc.clone(&t);
     if(bump, {
       b := e.await(_bumped(Rc.clone(&t), e), e);
@@ -846,7 +846,7 @@ test("a local moved to another name inside a task is still readable", {
 _rebind_then_sleep :: (fn(io : Io) -> Impl(Future(i32, Io)))(
   io.async((e : Io) => {
     t := _thing(i32(5));
-    e.await(yield(e), e);
+    e.await(yield_now(e), e);
     (cur : Thing) = Rc.clone(&t);
     e.await(sleep(u64(200), e), e);
     cur.*.n + t.*.n
@@ -871,7 +871,7 @@ _move_each_iteration :: (fn(io : Io) -> Impl(Future(i32, Io)))(
     while(i < i32(2), {
       t := _thing(i);
       if(i == i32(0), {
-        e.await(yield(e), e);
+        e.await(yield_now(e), e);
       }, {
         e.await(sleep(u64(200), e), e);
       });
@@ -961,7 +961,7 @@ test("a generic Drop impl runs for a guard over a future, as over a ref struct",
 _LenReport :: struct(items : ArrayList(i32), n : usize, extra : i32);
 _scrubbing_later :: (fn(io : Io) -> Impl(Future(i32, Io)))(
   io.async((e : Io) => {
-    e.await(yield(e), e);
+    e.await(yield_now(e), e);
     _ := _scrub_stack(u64(777));
     i32(3)
   })
@@ -971,7 +971,7 @@ _len_then_await :: (fn(io : Io) -> Impl(Future(_LenReport, Io)))(
     mut(xs) := ArrayList(i32).new();
     xs.push(i32(1));
     xs.push(i32(2));
-    e.await(yield(e), e);
+    e.await(yield_now(e), e);
     _LenReport(items : xs.clone(), n : xs.len(), extra : e.await(_scrubbing_later(e), e))
   })
 );
@@ -989,13 +989,13 @@ test("an earlier argument's value survives a suspension in a later argument", {
 // the awaiter still held it.
 _give_back :: (fn(t : Thing, io : Io) -> Impl(Future(Thing, Io)))(
   io.async((io2 : Io) => {
-    io2.await(yield(io2), io2);
+    io2.await(yield_now(io2), io2);
     Rc.clone(&t)
   })
 );
 _give_back_string :: (fn(s : String, io : Io) -> Impl(Future(String, Io)))(
   io.async((io2 : Io) => {
-    io2.await(yield(io2), io2);
+    io2.await(yield_now(io2), io2);
     s.clone()
   })
 );
@@ -1040,13 +1040,13 @@ test("a state machine returning an implicit capture retains it for the result", 
 // list) is not.
 _pair_later :: (fn(n : i32, io : Io) -> Impl(Future(Tuple(i32, Thing), Io)))(
   io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     (n, _thing(n))
   })
 );
 _pair_later_owned :: (fn(n : i32, io : Io) -> Impl(Future(Tuple(i32, Thing), Io)))(
   io.async({ n }(io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     (n, _thing(n))
   })
 );
@@ -1069,13 +1069,13 @@ test("a destructured await result is released", {
 _Rec :: struct(n : i32, t : Thing);
 _rec_later :: (fn(n : i32, io : Io) -> Impl(Future(_Rec, Io)))(
   io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     _Rec(n : n, t : _thing(n))
   })
 );
 _rec_later_owned :: (fn(n : i32, io : Io) -> Impl(Future(_Rec, Io)))(
   io.async({ n }(io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     _Rec(n : n, t : _thing(n))
   })
 );
@@ -1114,7 +1114,7 @@ test("an await result read by a while condition is released on every evaluation"
 // implicit +1 before V5) stays alive in the caller.
 _n_later :: (fn(t : Thing, io : Io) -> Impl(Future(i32, Io)))(
   io.async((io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     t.*.n
   })
 );
@@ -1216,7 +1216,7 @@ test("a renamed capture copied from a field is retained once when the body await
 });
 _cap_renamed_param :: (fn(t : Thing, io : Io) -> Impl(Future(i32, Io)))(
   io.async({ m : t }(io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     m.*.n
   })
 );
@@ -1225,7 +1225,7 @@ test("a renamed by-value capture of a parameter or a fresh value is retained onc
   assert(io.await(_cap_renamed_param(_thing(i32(5)), io), io) == i32(5), "the capture reads the parameter");
   assert(g_disposed == i32(1), "the parameter's Thing is released once");
   f := io.async({ m : _thing(i32(6)) }(io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     m.*.n
   });
   assert(io.await(f, io) == i32(6), "the capture reads the fresh value");
@@ -1246,7 +1246,7 @@ test("a future and a copy captured by a nested io.async inside a state machine a
   g_disposed = i32(0);
   outer := io.async((io : Io) => {
     s := _thing(i32(8));
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     th := _thing(i32(2));
     inner := io.async({ th }(io : Io) => {
       return(th.*.n);
@@ -1282,7 +1282,7 @@ test("an alias of a local that crosses an await is released with its owner", {
   f := io.async((io : Io) => {
     w := _AliasW(t : Rc.new(_RefThingPayload(n : i32(4))));
     wb := w.clone();
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     (w.t.*.n + wb.t.*.n)
   });
   assert(io.await(f, io) == i32(8), "both names read the one value");
@@ -1314,13 +1314,13 @@ _downcast_across_awaits :: (fn(io : Io) -> Impl(Future(i32, Io)))(
     if(downcast(&d.*, _DcThing).is_some(), {
       hits = (hits + i32(1));
     });
-    io2.await(yield(io2), io2);
+    io2.await(yield_now(io2), io2);
     if(downcast(&d.*, _DcThing).is_some(), {
-      io2.await(yield(io2), io2);
+      io2.await(yield_now(io2), io2);
       hits = (hits + i32(1));
     });
     downcast(&d.*, _DcThing);
-    io2.await(yield(io2), io2);
+    io2.await(yield_now(io2), io2);
     hits
   })
 );
@@ -1344,7 +1344,7 @@ test("an early return after moving a task-slot local into a call drops it once",
     s := Box.new(i32(100));
     cond(
       result.*.with(cur => (cur.* == i32(0))) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         _sm_er_take(s, &result);
         return;
       },
@@ -1363,7 +1363,7 @@ test("an early return after moving a task-slot local into a closure's capture dr
     s := Box.new(i32(200));
     cond(
       result.*.with(cur => (cur.* == i32(0))) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         result.*.with_mut(cur => {
           cur.* = s.*;
         });

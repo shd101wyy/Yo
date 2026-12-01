@@ -346,6 +346,34 @@ _entry_std_root :: (fn(entry : &String) -> Option(String))({
   });
   Option(String).None
 });
+/// The std root a doc / context CORPUS must be evaluated against: the corpus's
+/// own tree when it lives inside a std root (a std copy, a checkout's `std/`,
+/// a subtree of one), else what `resolve_std_path` answers. The rule
+/// `prefer_entry_std_root` applies to `check ./std`, without touching the
+/// process-wide override: `yo context` indexes several corpora in one run
+/// (`--deps`), each against its own std. An explicit `--std-path` or a
+/// non-empty `YO_STD` always wins, as in `prefer_entry_std_root`.
+corpus_std_root :: (fn(corpus_root : &String) -> String)({
+  match(
+    g_std_path_override.clone(),
+    .Some(_) => {
+      return(resolve_std_path());
+    },
+    .None => ()
+  );
+  match(
+    _yo_std_env_value(),
+    .Some(_) => {
+      return(resolve_std_path());
+    },
+    .None => ()
+  );
+  match(
+    _entry_std_root(corpus_root.clone()),
+    .Some(r) => r,
+    .None => resolve_std_path()
+  )
+});
 /// Adopt the ENTRY-side std root for this run — the fix for
 /// `check ./std` in a repository checkout reporting false failures
 /// (issues/fixed/check-std-in-a-checkout-evaluates-two-copies-of-std.md).
@@ -3119,6 +3147,7 @@ export(
   mm_revalidate_plan,
   mm_revalidate_apply,
   resolve_std_path,
+  corpus_std_root,
   prefer_entry_std_root,
   set_std_path_override,
   get_std_path_override,

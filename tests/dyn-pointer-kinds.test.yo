@@ -1,6 +1,6 @@
 pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
-{ yield } :: import("std/async");
+{ yield_now } :: import("std/async/waker");
 Speak :: trait(speak : (fn(self : &Self) -> i32));
 Bump :: trait(bump : (fn(self : &mut Self) -> i32));
 Cat :: struct(n : i32);
@@ -364,9 +364,9 @@ _speak_plus :: (fn(d : &Dyn(Speak), k : i32) -> i32)(d.speak() + k);
 test("a dyn(&v) argument before and after an await is sound", {
   t := io.async((io : Io) => {
     c := Cat(n : i32(8));
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     r := _speak_via(dyn(&c));
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     return(r + c.n);
   });
   assert(io.await(t, io) == i32(16), "before and after an await");
@@ -376,7 +376,7 @@ test("a dyn(&v) argument before and after an await is sound", {
 test("a dyn(&v) argument beside an await in one statement is sound", {
   t := io.async((io : Io) => {
     c := Cat(n : i32(8));
-    k := yield(io);
+    k := yield_now(io);
     r := _speak_plus(dyn(&c), {
       io.await(k, io);
       i32(1)
