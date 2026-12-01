@@ -1,15 +1,14 @@
 // expect: E0908
-// `f` hands its `&mut` parameter to `poke` inside a constructed holder (a SHELL). `poke`'s mutation
-// mask is `all` (it writes a module-level global), and the attribution of its unknown effects
-// added nothing for a shell argument, so `f` looked read-only and `g` could lend it a place inside
-// its `&T` parameter: a write through a shared borrow. The control (`f` writing `x.*` itself) was
-// already E0908.
+// shell-holder-to-writing-callee with a callee whose mutation mask is `all` (it stores a `String`
+// global). The attribution of an `all` callee's effects to its arguments added nothing for a SHELL
+// argument, though a deep mutation through the shell reaches the handles it holds.
 // issues/fixed/2026-10-24-a-construction-passed-to-an-unknown-effect-callee-escapes-the-borrow-assert.md
 { println } :: import("std/fmt");
-(mut(g_calls) : i32) = i32(0);
+{ String } :: import("std/string");
+(mut(g_last) : String) = String.new();
 Holder :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &mut(i32, p)));
 poke :: (fn(generic(p : Origin), h : Holder(p)) -> unit)({
-  g_calls = (g_calls + i32(1));
+  g_last = String.new();
   h.r.* = i32(5);
 });
 f :: (fn(generic(p : Origin), x : &mut(i32, p)) -> unit)({
