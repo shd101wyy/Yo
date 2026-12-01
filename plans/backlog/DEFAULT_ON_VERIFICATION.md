@@ -430,7 +430,34 @@ module was loaded by, or on what the run walked before it:
 - **Measured:** see the table under §2.2's "A line shift empties the cache" (filled
   by S4-1).
 
-**S4-2, the solver pool (§5 item 5).** Designed in that item; built after S4-1.
+**S4-2, the solver pool (§5 item 5), as built (v0.2.83 lane `s4`).**
+
+- *Spawning* (`run_z3_scripts`, `src/verifier/z3.yo`). One `system(3)` call runs
+  `xargs -P <jobs> -n 1 sh -c '"$0" -smt2 "$1.smt2" > "$1.out" 2>&1; echo $? >
+  "$1.rc"'` over a list of script stems: a process starts as soon as one ends, no
+  thread is needed, and the harness stays synchronous (the header note of `z3.yo`).
+  `-P` is in GNU, BSD and BusyBox `xargs`. Each run's own exit code decides its
+  result, as `run_z3_script`'s does. Windows' `cmd.exe` has no such pool; there,
+  and with one job or one script, the scripts run one after another.
+- *Batching* (`_walk_window`, `_pool_queries`, `src/verifier/driver.yo`). With
+  more than one job, `verify_and_strip_tasks` walks tasks ahead of their turn until
+  their solver obligations fill the pool four times over, reads the cache for all
+  of them, solves the misses together, retries the ones left `unknown` together at
+  the escalated budget, stores the answers, and then builds each report in task
+  order from them. A query whose key an earlier query of the window has is
+  answered from that query's answer, as the cache would have. Probes (S2) still run
+  one at a time on their function's turn: each depends on the answer before it.
+- *Determinism.* Each query is still its own process under a deterministic budget,
+  and a window's walks keep task order and read nothing the solving or the strip
+  pass writes, so the verdicts are those of one job. Only the wall-clock backstop
+  can fire more often on a busier machine, and its `unknown` is never cached.
+- *Sizing.* `yo verify --jobs <n>` (default: one per hardware thread,
+  `available_parallelism()`); `yo compile` passes its own `--jobs`; `yo check` uses
+  one per hardware thread. `yo build` running several compiles at once multiplies
+  the pools; a shared budget across a build's nodes is left for S6a's "`yo build`
+  proves every module" work.
+- *Memory.* A window holds the walks of the functions it spans, a few dozen at most
+  (four obligations per job), not the run's.
 
 **S4-3, the per-function cache (§5 item 6): design for review.**
 
@@ -530,7 +557,7 @@ roadmap that says Yo code is verified by default.
 5. **Solve in parallel.** Every obligation is already its own process and its
    own cache entry, and the verdicts do not depend on order. *Judgment:* a
    pool of solver processes sized by `--jobs`; the cold numbers of §2.2
-   divide by the pool size.
+   divide by the pool size. **Built (S4-2, §3.2).**
 6. **Key the cache on the function, not only on the query.** A warm run
    re-walks every function to rebuild queries it then finds cached, which is
    the 4 ms per obligation of §2.2. *Judgment:* S4 stores, per function, a
