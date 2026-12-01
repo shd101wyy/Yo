@@ -1,0 +1,17 @@
+// G7: the body reads a non-`Sync` module-level place, so `G` is not `Send` (D1).
+{ Thread } :: import("std/thread");
+{ Cell } :: import("std/sync/cell");
+SEEN := Cell(i32).new(i32(0));
+seen :: (fn() -> Impl(Iterator(Item := i32)))(
+  gen(() => {
+    yield(SEEN.get());
+  })
+);
+main :: (fn() -> unit)({
+  g := seen();
+  t := Thread.spawn({ g }() => {
+    for(g, v => ());
+  });
+  t.join();
+});
+export(main);

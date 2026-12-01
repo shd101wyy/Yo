@@ -13,7 +13,7 @@ comptime context — builtin functions and comptime-only builtin types — and
 macros of its own, running entirely inside Yo's comptime context, so that a
 broken Lisp program fails the Yo build.
 
-**Written against the post-VBD end state** (`plans/VALUES_BY_DEFAULT.md`
+**Written against the post-VBD end state** (`plans/reference/VALUES_AND_OWNERSHIP.md`
 complete): every declared type is a value, runtime copies are explicit
 (`.clone()`), bindings are immutable unless `mut(...)`-marked, sharing is
 `Rc(T)`/`Arc(T)`, references are first-class with origins at runtime, and the
@@ -250,7 +250,7 @@ and its siblings at :8724 and :8785) (G3).
 
 Eleven self-hosted derives (`Eq`, `Clone`, `Copy`, `Hash`, `Ord`, `Default`
 in the prelude, `std/prelude.yo:8581+`; `Error` in `std/error.yo`,
-`ToString`/`Debug` in `std/fmt/to_string.yo`, `ToJson`/`FromJson` in
+`ToString`/`Debug` in `std/fmt/display.yo`, `ToJson`/`FromJson` in
 `std/encoding/json.yo`), each an ordinary comptime
 function `fn(comptime(T) : Type, comptime(ctx) : DeriveContext,
 comptime(trait_params) : ComptimeList(Expr)) -> comptime(Expr)`,

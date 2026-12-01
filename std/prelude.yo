@@ -240,10 +240,10 @@ unsafe :: impl({
 export(unsafe);
 /// Send trait — a value of this type may be MOVED to another thread.
 ///
-/// The compiler derives it (plans/VALUES_BY_DEFAULT.md §3.8): a value is
-/// `Send` iff it reaches no non-atomic reference cell (`Rc`, a
-/// `ref(struct(...))`), every component is `Send`, and it holds no raw
-/// pointer and no borrow. An atomic object is `Send` iff it is `Sync`, because
+/// The compiler derives it (plans/archive/VALUES_BY_DEFAULT.md §3.8): a
+/// value is `Send` iff it reaches no non-atomic reference cell (`Rc`,
+/// `Weak`), every component is `Send`, and it holds no raw pointer and no
+/// borrow. An `Arc` is `Send` iff its payload is `Send` and `Sync`, because
 /// its copies share one payload. Raw pointers are neither `Send` nor `Sync`
 /// unless a type opts in, with `impl(T, Send())` under
 /// `pragma(Pragma.AllowUnsafe)`.
@@ -265,7 +265,7 @@ Sync :: trait(
 );
 export(Sync);
 /// Acyclic — a type whose values cannot reach a reference cycle: no cycle of
-/// STRONG edges (`Rc`, `Arc`, a `ref` object) is reachable from `T`, and a
+/// STRONG edges (`Rc`, `Arc`) is reachable from `T`, and a
 /// `Weak`/`ArcWeak` edge does not count (plans/archive/WEAK_AND_UNCOLLECTED_RC.md
 /// §4). It is derived from the type's structure, like `Escapable`, and never
 /// implemented by hand: a positive `impl(T, Acyclic())` is an error, and
@@ -275,21 +275,21 @@ Acyclic :: trait(
   id := "Acyclic"
 );
 export(Acyclic);
-/// Drop trait — the destructor, Rust's `Drop` (plans/VALUES_BY_DEFAULT.md
+/// Drop trait — the destructor, Rust's `Drop` (plans/reference/VALUES_AND_OWNERSHIP.md
 /// decision 45). `drop` runs automatically, exactly once, when the value's
-/// owner drops it (a value type) or the last reference to it goes away (a
-/// reference type). A value type (`struct`, `enum`, `newtype`) that
+/// owner drops it; the payload of an `Rc` or `Arc` is dropped when its last
+/// handle goes away. A value type (`struct`, `enum`, `newtype`) that
 /// implements it is move-only, and so is every value holding one (a field, a
 /// variant payload, a tuple or array element, a closure capture): it is never
 /// `Copy`, and a copy is E0901. A plain value type that is neither `Copy` nor
 /// `Clone` is moved too (decision 36): that is how a token with no `Drop`
-/// stays unique. A reference type (`ref(struct(...))`, `ref(enum(...))` and
-/// their `atomic(...)` forms) may implement it too: its copies share one
-/// cell, and `drop` runs when the count reaches zero. No other type may
-/// implement it; the compiler checks this at the `impl`. Calling `drop` by
-/// hand — `x.drop()`, `(T <: Drop).drop(&x)` — is error E0915, as it is in
-/// Rust; the free function `drop(x)` ends a value early. Its old name was
-/// `Dispose`.
+/// stays unique.
+///
+/// Only a value type (`struct`, `enum`, `newtype`) may implement it: the
+/// compiler checks this at the `impl`.
+///
+/// Calling `drop` by hand — `x.drop()`, `(T <: Drop).drop(&x)` — is error
+/// E0915, as it is in Rust; the free function `drop(x)` ends a value early.
 Drop :: trait(
   id := "Drop",
   /// Release the resources `self` owns. Called automatically, exactly once,
@@ -322,7 +322,7 @@ export(drop_in_place);
 // `Allocator` and `AllocatorVTable` live here so prelude signatures can name
 // them; `std/allocator.yo` holds their methods (`Allocator.global()`,
 // `alloc`, `realloc`, `free`, `owner_of`, `same`), the owner prefix and the
-// global vtable (plans/VALUES_BY_DEFAULT.md §3.11). A block is placed by an
+// global vtable (plans/archive/VALUES_BY_DEFAULT.md §3.11). A block is placed by an
 // `alloc` argument at its creation site, else it is global
 // (plans/reference/ALLOCATOR_PLACEMENT.md).
 /// The functions behind an `Allocator`. Implementing one needs
@@ -370,7 +370,7 @@ export(AllocatorVTable, Allocator);
 /// borrows the container shared. Every write through the subscript calls
 /// `IndexMut.index_mut` instead (decision 34, V2b). The `Idx` parameter is
 /// the index type (e.g., `usize`, `String`), taken BY VALUE as an operator
-/// operand takes its operands (decision 34 as amended 2026-10-11).
+/// operand takes its operands (decision 34).
 Index :: (fn(comptime(Idx) : Type) -> comptime(Trait))(
   trait(
     Output : ?Sized,
@@ -1036,7 +1036,7 @@ Clone :: trait(
 export(Clone);
 /// CloneInto trait — write an independent clone of `self` into the
 /// uninitialized slot `dst`: Rust's `CloneToUninit`
-/// (plans/VALUES_BY_DEFAULT.md decision 49). `Self` may be unsized, so this
+/// (plans/reference/VALUES_AND_OWNERSHIP.md decision 49). `Self` may be unsized, so this
 /// is how `Box.clone(&b)` and `Rc.make_mut` clone a payload whose size is
 /// known only at run time: `dst` points at `size_of_val(self)` fresh bytes
 /// (with `self`'s length or vtable), and the clone is written there, never
@@ -1065,7 +1065,7 @@ impl(
   )
 );
 /// Copy trait - a value whose copy is a bitwise copy
-/// (plans/VALUES_BY_DEFAULT.md decision 36).
+/// (plans/reference/VALUES_AND_OWNERSHIP.md decision 36).
 ///
 /// `Copy` requires `Clone`, as Rust's `Copy: Clone`: the `where(Self <:
 /// Clone)` below makes every `Copy` impl need a `Clone` impl that covers the
@@ -5809,9 +5809,9 @@ impl(
   /// The absolute difference — `|self - other|`, as the unsigned partner
   /// `u8`, so the result is representable even for
   /// `i8.MAX.abs_diff(i8.MIN)`. The subtraction goes through wrapping_sub on
-  /// the SIGNED type before the cast: the earlier version subtracted the
-  /// unsigned BIT PATTERNS, which underflows whenever the two operands sit on
-  /// opposite sides of zero (`u64(1) - u64(-1)`).
+  /// the SIGNED type before the cast: subtracting the unsigned BIT PATTERNS
+  /// instead would underflow whenever the two operands sit on opposite sides
+  /// of zero (`u64(1) - u64(-1)`).
   abs_diff : (fn(self : Self, other : Self) -> u8)(
     cond(
       (self >= other) => u8(self.wrapping_sub(other)),
@@ -6895,7 +6895,7 @@ impl(longdouble, Copy());
 _longdouble :: longdouble;
 export(longdouble : _longdouble);
 /// Ptr
-// A raw pointer *(T) is neither Send nor Sync (plans/VALUES_BY_DEFAULT.md
+// A raw pointer *(T) is neither Send nor Sync (plans/reference/VALUES_AND_OWNERSHIP.md
 // decision 38 E): nothing says who owns the pointee or who else reads it. A
 // type that holds one opts in with `impl(T, Send())` / `impl(T, Sync())`
 // under pragma(Pragma.AllowUnsafe), with a SAFETY comment. Its `Acyclic` is
@@ -6937,15 +6937,15 @@ impl(*(void), Ord(*(void))(
 impl(
   generic(T : Type),
   *T,
-  /// Offset forward by `count` elements (formerly `p &+ count`).
+  /// Offset forward by `count` elements.
   add : (fn(self : &Self, count : usize) -> Self)(
     __yo_ptr_add(self, count)
   ),
-  /// Offset backward by `count` elements (formerly `p &- count`).
+  /// Offset backward by `count` elements.
   sub : (fn(self : &Self, count : usize) -> Self)(
     __yo_ptr_sub(self, count)
   ),
-  /// Signed element distance from `origin` to `self` (formerly `self &/ origin`).
+  /// Signed element distance from `origin` to `self`.
   /// Both pointers must point into the same allocation.
   offset_from : (fn(self : &Self, origin : &Self) -> isize)(
     __yo_ptr_diff(self, origin)
@@ -6997,15 +6997,15 @@ impl(generic(T : Type, U : usize), where(T <: Comptime), Array(T, U), Comptime()
 impl(generic(T : Type, U : usize), where(T <: Runtime), Array(T, U), Runtime());
 /// `Array(T, U)`'s `Default` — N copies of `T.default()`, built at RUN TIME.
 ///
-/// DELIBERATELY runtime, and deliberately not built on `fill`
-/// (decided 2026-09-17). `fill` takes `comptime(val)` and builds the whole
+/// DELIBERATELY runtime, and deliberately not built on `comptime_fill`.
+/// `comptime_fill` takes `comptime(val)` and builds the whole
 /// array at compile time; `Default.default` is an ordinary `fn`, so
-/// `T.default()` is a run-time value and `fill(T.default())` is a type error
-/// the compiler now reports
+/// `T.default()` is a run-time value and `comptime_fill(T.default())` is a
+/// type error
 /// (issues/fixed/array-fill-accepts-a-runtime-value-and-aborts-at-run-time.md).
-/// Relaxing `fill` to accept it would hide a per-element loop behind a name
-/// that promises compile-time behaviour, so the two stay separate operations
-/// with separate contracts.
+/// Relaxing `comptime_fill` to accept it would hide a per-element loop behind
+/// a name that promises compile-time behaviour, so the two stay separate
+/// operations with separate contracts.
 ///
 /// The element-wise write goes through `MaybeUninit`, the same idiom
 /// `std/sys/tty.yo` and `std/process/command.yo` already use for an
@@ -7051,11 +7051,11 @@ impl(
 /// Its argument must be compile-time known: a literal, or a `comptime`
 /// expression. An ordinary `fn` call is a run-time value and belongs in `fill`.
 ///
-/// Renamed from `fill` on 2026-09-17: the plain name went to the run-time
-/// operation, which is what nearly every call site wants. The comptime users
-/// are the ones that need the array to BE a comptime value — a `::` binding or
-/// a `comptime(...)` result type — and they are a small minority
-/// (`tests/array.test.yo` has the three in this repo).
+/// The plain name `fill` is the run-time operation, which is what nearly
+/// every call site wants. The comptime users are the ones that need the array
+/// to BE a comptime value — a `::` binding or a `comptime(...)` result type —
+/// and they are a small minority (`tests/array.test.yo` has the three in this
+/// repo).
 impl(
   generic(T : Type, U : usize),
   where(T <: Comptime),
@@ -7071,9 +7071,9 @@ impl(
 /// time. Use `comptime_fill` when the ARRAY itself must be a compile-time
 /// value.
 ///
-/// Emits a loop rather than an initializer list, which is also why the emitted
-/// C shrinks: `Array(u8, usize(128)).fill(u8(0))` used to spell out 128
-/// elements inline; clang collapses the loop to a `memset`.
+/// Emits a loop rather than an initializer list, which keeps the emitted C
+/// small: `Array(u8, usize(128)).fill(u8(0))` is one loop, not 128 elements
+/// inline, and clang collapses the loop to a `memset`.
 ///
 /// `MaybeUninit` is how the storage is obtained — there is no way to get an
 /// `Array(T, U)` to write into without already having a `T` to seed it, which
@@ -7383,7 +7383,7 @@ impl(
 );
 /// === Slices ===
 /// `[T]` (`Slice(T)`), the unsized run of `T`s behind a pointer
-/// (plans/VALUES_BY_DEFAULT.md decision 49): `&[T]`, `&mut [T]` and `*[T]`
+/// (plans/reference/VALUES_AND_OWNERSHIP.md decision 49): `&[T]`, `&mut [T]` and `*[T]`
 /// carry the length. `unsize(&a)` lends one from a fixed-size array.
 impl(
   generic(T : Type),
@@ -8075,7 +8075,7 @@ TypeInfo :: enum(
   Expr,
   TypeApplication,
   /// `&T` (`mutable = false`) or `&mut T` with its origin, a value of the
-  /// `Origin` kind (plans/VALUES_BY_DEFAULT.md decision 43). Today only a
+  /// `Origin` kind (plans/reference/VALUES_AND_OWNERSHIP.md decision 43). Today only a
   /// function parameter's slot is a reference, and a function's
   /// `ParamInfo.param_type` reports the pointee.
   Reference(pointee : Type, mutable : bool, origin : Type),
@@ -8932,7 +8932,7 @@ derive_rule(Clone, __derive_clone);
 // `derive(T, Copy)` is `impl(T, Copy())` (with the derive's `generic`/`where`
 // for a generic type). The impl itself checks that every part is `Copy` and
 // that a `Clone` impl exists (`derive(T, Copy, Clone)` registers it first),
-// so the rule generates nothing else (plans/VALUES_BY_DEFAULT.md decision 36).
+// so the rule generates nothing else (plans/reference/VALUES_AND_OWNERSHIP.md decision 36).
 __derive_copy :: (fn(comptime(T) : Type, comptime(ctx) : DeriveContext, comptime(trait_params) : ComptimeList(Expr)) -> comptime(Expr))(
   ctx.make_impl(quote(Copy()))
 );
@@ -9969,15 +9969,15 @@ impl(
 );
 export(Result);
 /// Rc — a heap-allocated, reference-counted cell for a single value: the
-/// shared, counted cell's name under plans/VALUES_BY_DEFAULT.md (§3.2,
+/// shared, counted cell's name under plans/archive/VALUES_BY_DEFAULT.md (§3.2,
 /// decision 1). Cloning a handle (`Rc.clone(h)`) shares one heap value and
 /// bumps its count, as with Rust's `Rc<T>`; `w.*` names the payload, and `w.field` /
 /// `w.method()` reach it through auto-dereference (`Deref`).
 ///
-/// `Rc(V)` is the canonical shared cell (V1 step 1, Generation B): the one
-/// every std, src and test site spells, and the shared owner of a `Dyn`
-/// (`dyn(Rc.new(v))`). Its old name, `Box`, is free again:
-/// V1 step 2 reintroduces `Box` as the unique, uncounted cell.
+/// `Rc(V)` is the shared, counted cell, and the shared owner of a `Dyn`
+/// (`dyn(Rc.new(v))`). `Box(V)` is the unique, uncounted one: reach for
+/// `Rc` when several handles must own one value, as with Rust's `Rc<T>`
+/// and `Box<T>`.
 ///
 /// The payload is shared, so it is read-only through the handle, as Rust's
 /// (decision 46): a write through the handle (`h.* = v`, `h.field = v`, a
@@ -9987,9 +9987,9 @@ export(Result);
 /// only one.
 ///
 /// The payload is `Escapable` (decision 43, plans/backlog/REFERENCES_AND_ORIGINS.md
-/// O9): a type that holds a reference is E0909. The bound is kept until
-/// origin propagation through counted cells; its collector reason went with
-/// W6b (O9).
+/// O9): a type that holds a reference is E0909. No origin is tracked
+/// through a counted cell, so a handle could otherwise outlive a borrow its
+/// payload holds.
 ///
 /// ```yo
 /// a := Rc.new(i32(42));
@@ -10000,8 +10000,8 @@ Rc :: (fn(comptime(V) : ?Sized, where(V <: Escapable)) -> comptime(Type))(
   newtype(_cell : __yo_cell(V))
 );
 /// The constructor of `Rc` (plans/archive/STATIC_ARGUMENT_INFERENCE.md):
-/// `Rc.new(value)`, or `Rc(T).new(value)` with the type written. It replaced
-/// the prelude's `rc(value)`, deleted by static-argument inference B3.
+/// `Rc.new(value)`, or `Rc(T).new(value)` with the type written; left out,
+/// the payload type is inferred from `value`.
 impl(
   generic(V : Type),
   Rc(V),
@@ -10025,7 +10025,7 @@ impl(
     // (issues/2026-10-23-a-generic-constructors-specialization-keeps-its-declared-return-for-a-capture-struct-argument.md).
     //
     // The cell takes the allocator itself (`__yo_cell(T)(value, alloc)`,
-    // plans/VALUES_BY_DEFAULT.md §3.5): `.Some(a)` places it in `a`, `.None`
+    // plans/archive/VALUES_BY_DEFAULT.md §3.5): `.Some(a)` places it in `a`, `.None`
     // on the global allocator, with no swap of the thread's scope.
     //
     // The handle is bound, not the body's tail: a tail expression takes the
@@ -10070,7 +10070,7 @@ impl(
   )
 );
 /// `Clone` — a second handle to the same cell, as Rust's `Rc::clone`: a
-/// count bump, whatever the payload is (plans/VALUES_BY_DEFAULT.md decision
+/// count bump, whatever the payload is (plans/reference/VALUES_AND_OWNERSHIP.md decision
 /// 17). A copy of a handle is a new owner, so it is spelled where it is made,
 /// `Rc.clone(h)` (through the constructor, so a payload's own `clone` never
 /// shadows it, decision 32); an implicit copy whose source is used again is
@@ -10157,7 +10157,7 @@ extern(
   __yo_rc_forget_payload :
     (fn(generic(C : Type), cell : &C) -> unit)
 );
-/// Rust's doors to an `Rc`'s payload (plans/VALUES_BY_DEFAULT.md decision 46).
+/// Rust's doors to an `Rc`'s payload (plans/reference/VALUES_AND_OWNERSHIP.md decision 46).
 /// The payload is shared, so it is mutated through `RefCell(T)`
 /// (`std/sync/refcell`) or one of these, which prove the handle is the only
 /// one. They are called through the type, `Rc.try_unwrap(h)`, as in Rust, so
@@ -10193,7 +10193,7 @@ impl(
   /// The payload, written in place, when `self` is the only handle of
   /// either kind to its cell: `.Some` of a `&mut` reference into the cell.
   /// `.None` while another `Rc` or a `Weak` shares it, and nothing moves or
-  /// clones. Rust's `Rc::get_mut` (plans/VALUES_BY_DEFAULT.md decision 46's
+  /// clones. Rust's `Rc::get_mut` (plans/reference/VALUES_AND_OWNERSHIP.md decision 46's
   /// door). The reference borrows `self` exclusively for as long as it
   /// lives.
   ///
@@ -10428,7 +10428,7 @@ impl(
 export(Weak);
 /// === Box ===
 /// Box — a uniquely owned heap cell for a single value, with no count: Rust's
-/// `Box<T>` (plans/VALUES_BY_DEFAULT.md §3.2, V1 step 2). A recursive type
+/// `Box<T>` (plans/archive/VALUES_BY_DEFAULT.md §3.2, V1 step 2). A recursive type
 /// uses it (`Expr :: enum(Num(i32), Add(Box(Self), Box(Self)))`), and so does
 /// a value that needs a stable address.
 ///
@@ -10453,7 +10453,7 @@ export(Weak);
 /// the handle (plans/reference/ALLOCATOR_PLACEMENT.md, "Related: `Box`'s
 /// layout").
 ///
-/// `V` is `?Sized` (plans/VALUES_BY_DEFAULT.md decision 49): `Box([T])`,
+/// `V` is `?Sized` (plans/reference/VALUES_AND_OWNERSHIP.md decision 49): `Box([T])`,
 /// `Box(str)` and `Box(Dyn(T))` are the one `Box` at an unsized payload, a
 /// two-word handle whose second word is the payload's length or vtable.
 /// `new`, `into_inner` and `Default` need a sized payload; the drop, `Clone`
@@ -10523,8 +10523,8 @@ _box_owner_span :: (fn(align : usize) -> usize)(
   cond((align > _BOX_OWNER_SIZE) => align, true => _BOX_OWNER_SIZE)
 );
 /// The constructor of `Box` (plans/archive/STATIC_ARGUMENT_INFERENCE.md):
-/// `Box.new(value)`, or `Box(T).new(value)` with the type written. It replaced
-/// the prelude's `box(value)`, deleted by static-argument inference B3.
+/// `Box.new(value)`, or `Box(T).new(value)` with the type written; left out,
+/// the payload type is inferred from `value`.
 impl(
   generic(T : Type),
   Box(T),
@@ -10845,8 +10845,8 @@ export(Box);
 /// Use `Arc.new(value)` to allocate. Access the inner value with `a.*`.
 ///
 /// The payload must be `Send` and `Sync`, as Rust's `Arc<T>` requires, and
-/// `Escapable`: kept until origin propagation through counted cells; its
-/// collector reason went with W6b (O9). A cycle of `Arc` handles leaks,
+/// `Escapable`: no origin is tracked through a counted cell, so a payload
+/// holds no borrow. A cycle of `Arc` handles leaks,
 /// as in Rust: break it by clearing a back edge before the last handle that
 /// reaches it is dropped. `--allocator fixed --debug-heap` counts the leaked
 /// cells at exit.
@@ -10860,8 +10860,8 @@ Arc :: (fn(comptime(V) : ?Sized, where(V <: (Send, Sync, Escapable))) -> comptim
   newtype(_cell : __yo_atomic_cell(V))
 );
 /// The constructor of `Arc` (plans/archive/STATIC_ARGUMENT_INFERENCE.md):
-/// `Arc.new(value)`, or `Arc(T).new(value)` with the type written. It replaced
-/// the prelude's `arc(value)`, deleted by static-argument inference B3.
+/// `Arc.new(value)`, or `Arc(T).new(value)` with the type written; left out,
+/// the payload type is inferred from `value`.
 impl(
   generic(V : Type),
   Arc(V),
@@ -10887,7 +10887,7 @@ impl(
 );
 // `Sync` because every handle reads the payload from its own thread; `Send`
 // because the last handle may be dropped on any thread, and the payload's
-// `Drop` then runs there (plans/VALUES_BY_DEFAULT.md §3.8, as Rust's
+// `Drop` then runs there (plans/archive/VALUES_BY_DEFAULT.md §3.8, as Rust's
 // `Arc<T>: Send + Sync` needs `T: Send + Sync`). `Arc(T)` is then `Send`
 // and `Sync` itself. The
 // impls are explicit because the atomic-object derivation asks the payload
@@ -10896,7 +10896,7 @@ impl(
 impl(generic(T : ?Sized), where(T <: (Send, Sync)), Arc(T), Send());
 impl(generic(T : ?Sized), where(T <: (Send, Sync)), Arc(T), Sync());
 /// `Clone` — a second handle to the same cell, as Rust's `Arc::clone`: an
-/// atomic count bump (plans/VALUES_BY_DEFAULT.md decision 17). A copy of a
+/// atomic count bump (plans/reference/VALUES_AND_OWNERSHIP.md decision 17). A copy of a
 /// handle is a new owner, so it is spelled where it is made, `Arc.clone(a)`;
 /// an implicit copy whose source is used again is E0901. A handle moved into
 /// a spawned thread's closure is cloned in its capture list,
@@ -11027,7 +11027,7 @@ extern(
   __yo_arc_release_locked :
     (fn(slot : *void) -> unit)
 );
-/// `Rc`'s doors, for `Arc` (plans/VALUES_BY_DEFAULT.md decision 46). A
+/// `Rc`'s doors, for `Arc` (plans/reference/VALUES_AND_OWNERSHIP.md decision 46). A
 /// handle the caller owns proves it is the only one on any thread by taking
 /// the uniqueness lock.
 impl(
@@ -11296,24 +11296,22 @@ impl(
 export(ArcWeak);
 /// === Deref ===
 /// Deref — the projection `w.*` names: `deref` lends the `Target` place a
-/// `Deref` type stands for (auto-dereference, plans/VALUES_BY_DEFAULT.md
-/// §3.3). `DerefMut` is its write half, chosen as `IndexMut` is chosen for
-/// `Index`: a read of `w.*` calls `deref`; a write, a `&mut` lend, a
-/// `self : &mut Self` receiver and `addr_of` call `deref_mut`.
+/// `Deref` type stands for (VERDICTS-63, VERDICTS-73). `DerefMut` is its
+/// write half, chosen as `IndexMut` is chosen for `Index`: a read of `w.*`
+/// calls `deref`; a write, a `&mut` lend, a `self : &mut Self` receiver and
+/// `addr_of` call `deref_mut`. `.*` is the only dereference: `.` reads a
+/// member of `w`'s own type, so a payload's member is `w.*.m()`.
 ///
 /// Two kinds of type implement it:
 ///
 /// - a **handle** (`Box`, `Rc`, `Arc`): `w.*` is the payload its pointer
-///   names, read natively, and `deref` is `&self.*.*`. `w.field` and
-///   `w.method()` on a handle whose own members lack that name mean
-///   `w.*.field` and `w.*.method()`; a name both have is E0616 (decision
-///   32): `Rc.clone(b)` is the `Rc`'s `clone`, `b.*.clone()` the payload's.
-///   `Rc` and `Arc` have no `DerefMut`: their payload is read-only through
-///   the handle (decision 46).
-/// - an **owner** (`Array(T, N)`, a user type over unsized content): `w.*`
-///   is the place its `deref` projection yields, `&w.*` is `deref(&w)` and
-///   `&mut w.*` is `deref_mut(&mut w)`. A member only the view has forwards
-///   through `.*`; a member the owner has is the owner's.
+///   names, read natively, and `deref` is `&self.*.*`. `Rc` and `Arc` have
+///   no `DerefMut`: their payload is read-only through the handle (decision
+///   46).
+/// - an **owner** of unsized content (`Array(T, N)` and `ArrayList(T)` over
+///   `[T]`, `String` over `str`, a user type): `w.*` is the place its `deref`
+///   projection yields, `&w.*` is `deref(&w)` and `&mut w.*` is
+///   `deref_mut(&mut w)`. The view borrows `w`.
 ///
 /// Outside the prelude a `Deref` or `DerefMut` impl needs an unsized
 /// `Target` (`[T]`, `str`, a `Dyn`): a wrapper over a sized payload reaches
@@ -11322,15 +11320,15 @@ export(ArcWeak);
 /// ```yo
 /// P :: struct(n : i32);
 /// b := Box.new(P(n : i32(1)));
-/// assert(b.n == i32(1), "read through the box");
+/// assert(b.*.n == i32(1), "read through the box");
 /// a := Array(i32, 3)(i32(1), i32(2), i32(3));
 /// v := &a.*;
 /// assert(v.len() == usize(3), "an array's view is a slice");
 /// ```
 Deref :: trait(
   id := "Deref",
-  /// The place type `w.*` names.
-  Target : Type,
+  /// The place type `w.*` names; usually unsized.
+  Target : ?Sized,
   /// The place `w.*` names, lent shared.
   deref : (fn(self : &Self) -> &Self.Target)
 );
@@ -11340,7 +11338,7 @@ Deref :: trait(
 DerefMut :: trait(
   id := "DerefMut",
   /// The place type `w.*` names: the `Deref` impl's.
-  Target : Type,
+  Target : ?Sized,
   /// The place `w.*` names, lent exclusively.
   deref_mut : (fn(self : &mut Self) -> &mut Self.Target)
 );
@@ -11464,7 +11462,7 @@ DoubleEndedIterator :: trait(
 export(DoubleEndedIterator);
 /// IntoIterator trait — convert a collection into an iterator that OWNS it.
 ///
-/// `into_iter` takes its receiver by value (plans/VALUES_BY_DEFAULT.md
+/// `into_iter` takes its receiver by value (plans/reference/VALUES_AND_OWNERSHIP.md
 /// decision 39, V2b B7b): the iterator holds the collection, and the value
 /// form `for(coll, x => body)` consumes `coll`. While a collection is still a
 /// `ref` type, passing it by value shares it (a count bump), so a later use of
@@ -12072,9 +12070,9 @@ export(IterFilterMap);
 // ---------------------------------------------------------------------------
 // IterCloned / IterCopied
 // ---------------------------------------------------------------------------
-/// `&A` as a type function: an associated-type binding `Item := &A` is read
-/// as the local borrow `y := &place`
-/// (issues/2026-11-28-an-associated-type-binding-to-a-reference-type-is-read-as-a-local-borrow.md).
+/// `&A` as a type function, until `SEED_VERSION` reads `Item := &A` as a type, not as a local borrow
+/// `y := &place` (fixed in v0.2.83,
+/// issues/fixed/2026-11-28-an-associated-type-binding-to-a-reference-type-is-read-as-a-local-borrow.md).
 _RefTo :: (fn(comptime(A) : Type) -> comptime(Type))(&A);
 /// Lazy iterator over an iterator of references that yields a clone of each
 /// referent — Rust's `Cloned`. Created by `.cloned()`:
@@ -14057,9 +14055,9 @@ impl(
 /// FutureState — the state of an async `Future`.
 FutureState :: enum(
   /// The future is cold: created but not yet started (an `io.async` future
-  /// before its first `io.await` / `io.spawn`). Was `Pending` until
-  /// 2026-10-03; renamed because "pending" reads as Rust's "not ready yet",
-  /// which every suspended future is (plans/archive/ASYNC_IO_API_AUDIT.md Q4).
+  /// before its first `io.await` / `io.spawn`). Not Rust's `Pending`, which
+  /// means "not ready yet" and so covers every suspended future, cold or
+  /// running.
   Cold = 0,
   /// The future has started and is not finished: suspended at an await, or
   /// an I/O operation in flight.
@@ -14086,7 +14084,7 @@ export(FutureState);
 /// JoinHandle — a handle to a spawned async task.
 /// Generic over `T`, the return type of the spawned task.
 ///
-/// A move-only value (plans/VALUES_BY_DEFAULT.md §3.13 A3): the handle OWNS
+/// A move-only value (plans/archive/VALUES_BY_DEFAULT.md §3.13 A3): the handle OWNS
 /// one reference to the task's future, and its `Drop` releases it. It has
 /// no `Clone`, so one task has one handle. Awaiting it (`h.await(io)`,
 /// `io.await(h.join(io), io)`) CONSUMES it: the result moves out of the task,
@@ -14109,7 +14107,7 @@ impl(generic(T : Type), JoinHandle(T), !Send());
 impl(generic(T : Type), JoinHandle(T), !Sync());
 export(JoinHandle);
 /// The opaque C type behind `IoFuture`: an operation's future, laid out like
-/// an async state machine (`plans/backlog/IO_INTERFACE_AND_STD_RUNTIME.md`
+/// an async state machine (`plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md`
 /// §3).
 extern(
   "Yo",
@@ -14141,7 +14139,7 @@ export(__yo_io_future_t);
 IoFuture :: Impl(Concrete(__yo_io_future_t), Future(i32));
 export(IoFuture);
 /// The operations behind an `Io`: an immortal table of functions, each
-/// taking the `Io`'s `ctx` first (`plans/backlog/IO_INTERFACE_AND_STD_RUNTIME.md`
+/// taking the `Io`'s `ctx` first (`plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md`
 /// §2). `std/sys` is the one caller: every operation there takes `io` and
 /// calls `io.vtable.*.<op>(io.ctx, …)`. The native table is the compiler's
 /// (`Io.native()`); the entries below are the ones it fills.
@@ -14223,7 +14221,7 @@ derive(IoVTable, Copy, Clone);
 export(IoVTable);
 /// The event loop and its reactor, as a value: an opaque context plus an
 /// immortal table of operations (`IoVTable`), the way `Allocator` is an
-/// allocator (`plans/backlog/IO_INTERFACE_AND_STD_RUNTIME.md` §2).
+/// allocator (`plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md` §2).
 ///
 /// `main` receives the calling thread's native `Io` when it declares
 /// `io : Io`; a `Thread` or pool task is handed its worker's; a task body sees
@@ -14419,7 +14417,7 @@ Escapable :: trait(
 );
 export(Escapable);
 /// Sized trait — a type whose values have a size known at compile time
-/// (plans/VALUES_BY_DEFAULT.md decision 49; Rust's `Sized`).
+/// (plans/reference/VALUES_AND_OWNERSHIP.md decision 49; Rust's `Sized`).
 ///
 /// Derived structurally, never implemented by hand: every type is `Sized`
 /// except `[T]` (`Slice(T)`), a type variable declared `?Sized` and a struct
@@ -14431,3 +14429,9 @@ Sized :: trait(
   id := "Sized"
 );
 export(Sized);
+/// `try(expr)`'s error conversion: the `.Err` of a `Result(T, S)` operand
+/// returned from a body whose result is `Result(U, D)` is `D.from(e)`
+/// (`From` by value, plans/backlog/ERRORS_AS_VALUES.md E-1). `D` is the
+/// type the `return` expects. Compiler-internal, not exported: the compiler
+/// writes it in `try`'s expansion only when `S` and `D` differ.
+__yo_try_from :: (fn(generic(S : Type, D : Type), value : S, where(D <: From(S))) -> D)((D <: From(S)).from(value));

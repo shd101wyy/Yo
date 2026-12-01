@@ -1,4 +1,4 @@
-//! Async task utilities — cooperative `yield`, `JoinHandle.join` and the
+//! Async task utilities — `JoinHandle.join` and the
 //! `JoinHandle` combinators (`plans/archive/STD_API_AUDIT.md` §7 P0 item 6,
 //! reshaped as futures by `plans/archive/ASYNC_IO_API_AUDIT.md` A1).
 //!
@@ -6,7 +6,7 @@
 //! `timeout`, `select`) is a FUTURE: it suspends the awaiting task until its
 //! operands are done, so it works the same in `main` and inside an `io.async`
 //! body. The list combinators take spawned handles — spawn at the call site.
-//! A `JoinHandle` is move-only (plans/VALUES_BY_DEFAULT.md §3.13 A3), so each
+//! A `JoinHandle` is move-only (plans/archive/VALUES_BY_DEFAULT.md §3.13 A3), so each
 //! takes its handles by value: `join`, `join_all`, `race_first` and
 //! `any_first` consume them, and `race`/`any` hand the list back with the
 //! index, so the losers can still be aborted or joined:
@@ -35,13 +35,12 @@
 //!
 //! ## Stability
 //!
-//! unstable — the names (`yield`, `join`, `join_all`, `race`, `race_first`,
+//! unstable — the names (`join`, `join_all`, `race`, `race_first`,
 //! `any`, `any_first`, `timeout`, `TimeoutError`) and the future-returning
-//! shape are settled as of 2026-10-03; the list combinators' `JoinHandle`
-//! argument type is a decision (`plans/archive/ASYNC_IO_API_AUDIT.md` Q3), which
-//! decision 14 of `plans/VALUES_BY_DEFAULT.md` reverses for `timeout` and
-//! `select` (they take futures, 2026-10-16). What may still
-//! change is the wait primitive under them (`__yo_join_wait_*`): today it
+//! shape are settled; the list combinators take `JoinHandle`s
+//! (`plans/archive/ASYNC_IO_API_AUDIT.md` Q3), and `timeout` and `select`
+//! take futures (decision 14 of `plans/reference/VALUES_AND_OWNERSHIP.md`).
+//! What may still change is the wait primitive under them (`__yo_join_wait_*`): today it
 //! wakes on ANY added task, which `any` works around by re-waiting over the
 //! handles still running.
 pragma(Pragma.AllowUnsafe);
@@ -54,37 +53,6 @@ import("../string");
 IO_timer :: import("../sys/timer");
 { __yo_join_wait_add } :: import("../sys/externs.yo");
 IO_future :: import("../sys/future.yo");
-/// Suspend the current async task until the next event-loop turn: drain the
-/// ready queue, then poll (and, when idle with pending I/O, block in) I/O.
-///
-/// There is NO TIMER under this. The future is created pending and completed
-/// at the top of the next ready-task drain, after that drain has measured its
-/// budget, so the resumed continuation lands beyond the budget and runs in the
-/// following step — with exactly one `__yo_io_poll()` in between. That is the
-/// same mechanism `std/async/waker`'s `yield_now` documents, and the two are
-/// now the same thing.
-///
-/// It was a 1 ms timer until v0.2.32, for a bootstrap reason and not a design
-/// one: `yield` is on the compiler's OWN import path (through
-/// `std/fs/watch`), and a seed compiler emits the async runtime it was built
-/// with — so pointing this at `__yo_async_yield_start` could not link until a
-/// published seed carried that symbol. v0.2.31 is the first that does.
-///
-/// Two earlier shapes are ruled out and neither should come back. A body of
-/// `return(())` completes the future SYNCHRONOUSLY, so `io.await(yield(io), io)`
-/// never reaches `__yo_async_poll_step` at all: a poll-until-finished loop
-/// built on it (`is_finished()` + `await yield()`) spins without ever polling
-/// I/O and the polled task never progresses (the build smoke hang's spin
-/// component, issues/fixed/build-smoke-hangs-registry-perturbation.md). An
-/// ALREADY-COMPLETE future is the same failure by a different route — the
-/// await point takes an inline fast path for one of those and the task never
-/// leaves the C stack.
-yield :: (fn(io : Io) -> Impl(Future(unit, Io)))(
-  io.async((io : Io) => {
-    _r := io.await(IO_future.yield(io), io);
-    ()
-  })
-);
 impl(
   generic(T : Type),
   JoinHandle(T),
@@ -96,7 +64,7 @@ impl(
   /// (`YO_ASYNC_STRICT=1` panics there); `join` is the form for a task. In
   /// `main`, `io.await(h.join(io), io)` and `h.await(io)` are equivalent.
   ///
-  /// Joining CONSUMES the handle (plans/VALUES_BY_DEFAULT.md §3.13 A3): the
+  /// Joining CONSUMES the handle (plans/archive/VALUES_BY_DEFAULT.md §3.13 A3): the
   /// future owns it, and the result moves out of the task. A result several
   /// tasks need is joined once and shared (`Rc(T)`, a channel). Aborting the
   /// JOINING task cancels the wait and drops the handle, which detaches the
@@ -285,7 +253,7 @@ any_first :: (fn(generic(T : Type), handles : ArrayList(JoinHandle(T)), io : Io)
   assert(handles.len() > usize(0), "any_first: empty handle list");
   io.async({ handles }(io : Io) => match(io.await(any(handles, io), io), (decided, hs) => io.await(_settle(hs, decided, io), io)))
 });
-/// A combinator's operand, running as a SCOPED child task (plans/VALUES_BY_DEFAULT.md
+/// A combinator's operand, running as a SCOPED child task (plans/archive/VALUES_BY_DEFAULT.md
 /// §3.13 A4). `timeout` and `select` take futures, and a future may borrow
 /// (§3.13 A2), so the task that runs one must never outlive the combinator's
 /// own future, which the caller awaits inside the borrow:
@@ -383,7 +351,7 @@ derive(
 /// r := io.await(timeout(rx.recv(io), Duration.from_millis(i64(200)), io), io);
 /// ```
 ///
-/// The operand is a FUTURE, so it may borrow (plans/VALUES_BY_DEFAULT.md
+/// The operand is a FUTURE, so it may borrow (plans/archive/VALUES_BY_DEFAULT.md
 /// §3.13 A4): `timeout(s.next(io), d, io)` over a `&mut` stream works, and
 /// the future `timeout` returns is then a borrowing future too, awaited where
 /// it is made. The operand runs as a scoped child task, and is aborted and
@@ -477,7 +445,7 @@ Selected :: (fn(comptime(A) : Type, comptime(B) : Type) -> comptime(Type))(
 /// );
 /// ```
 ///
-/// The operands are FUTURES, so they may borrow (plans/VALUES_BY_DEFAULT.md
+/// The operands are FUTURES, so they may borrow (plans/archive/VALUES_BY_DEFAULT.md
 /// §3.13 A4), as `timeout`'s does: each runs as a scoped child task with the
 /// `Io` bundle, the loser is aborted and joined
 /// before `select` resolves, and the future `select` returns borrows what the
@@ -539,7 +507,7 @@ select :: (
     )
   })
 );
-export(yield, join_all, race, race_first, any, any_first, timeout, TimeoutError, select, Selected);
+export(join_all, race, race_first, any, any_first, timeout, TimeoutError, select, Selected);
 // The scoped-child helpers, for std modules that race a task of their own
 // (`std/http/client`'s deadline). Not part of the public API.
 export(_scope, _scoped_state, _scoped_abort, _scoped_wait_either, _scoped_join);

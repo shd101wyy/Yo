@@ -20,7 +20,6 @@ Expression ::=
 ;; 前缀表达式 — 裸前缀运算符只绑定恰好一个后缀表达式：
 ;; 主表达式加上其紧随（无空白）的调用和点链。嵌套前缀递归：
 ;; `**T` = `*(*(T))`，`?*T` = `?(*(T))`。
-;; （plans/reference/PREFIX_OPERATOR_OPERAND_RULE.md 规则 1）
 PrefixExpression ::= PrefixOperator Operand
 PrefixOperator   ::= '-' | '!' | '~' | '&' | '*' | '?'
 
@@ -136,7 +135,7 @@ IdentifierStart    ::= '_' | 'a'..'z' | 'A'..'Z' | Rune(≥ U+00A0)
 IdentifierContinue ::= IdentifierStart | Digit
 Digit              ::= '0'..'9'
 
-;; 运算符 — Yo 拥有封闭运算符集（plans/reference/OPERATOR_SET_AND_PRECEDENCE.md）。
+;; 运算符 — Yo 拥有封闭运算符集。
 ;; 运算符字符串会按下面的表贪婪切分（最长匹配优先）；串中不含任何表内
 ;; 运算符即为词法错误。因此 `**x` 词法分析为 '*' '*' 'x' —— 不存在 `**`
 ;; token。新运算符像关键字一样被慎重地加入编译器。
@@ -169,7 +168,7 @@ TableOperator ::= ;; 三字符（最先匹配）
 
 绑定不能使用编译器在查看任何绑定之前就解析的名字。每种绑定位置都会检查：`::`、`:=`、带类型的 `(x : T) = v`、参数（包括闭包参数）、闭包捕获项、带标签的返回值、模式绑定、解构绑定以及导入重命名。这样的绑定是错误 E0407，其帮助信息会指出该词并建议改名（`law_`）；当文件中能找到全部用法时，`yo fix` 会重命名该绑定及其所有用法。保留名包括：
 
-- 每个按名字调用的内建：`consume`、`the`、`size_of`、`type_of`、`requires`、`ensures`、`old`、`law`、`ghost`、`forall`、`begin`、`tuple`、`array`、`struct`、`enum`、`trait`、`impl`、`import`、`match`、`cond`、`while`、`quote`、`derive` 等（见 `yo explain E0407`），以及调用头 `if`、`for`、`return`、`break`、`continue`、`clone` 和 `as`；
+- 每个按名字调用的内建：`consume`、`try`、`the`、`size_of`、`type_of`、`requires`、`ensures`、`old`、`law`、`ghost`、`forall`、`begin`、`tuple`、`array`、`struct`、`enum`、`trait`、`impl`、`import`、`match`、`cond`、`while`、`quote`、`derive` 等（见 `yo explain E0407`），以及调用头 `if`、`for`、`return`、`break`、`continue`、`clone` 和 `as`；
 - 内建类型名：`i8` `i16` `i32` `i64` `u8` `u16` `u32` `u64` `f32` `f64` `usize` `isize` `bool` `str` `unit` `never` `Type` `Trait` `Expr` `Origin` `comptime_int` `comptime_str` `comptime_float`；
 - `mut`，以及为验证内建保留的词 `logic` 和 `lemma`；
 - 所有以 `__yo_` 开头的名字，即编译器的命名空间。
@@ -387,7 +386,7 @@ Separator ::= ',' | ';'
    - 合法：`func(arg1, arg2)`
    - 非法：`func (arg1, arg2)` 或 `func arg1, arg2`
    - 控制流关键字也是调用：写 `return(value)`、`return()`、`unwind(value)` 或 `unwind()`
-   - 前缀运算符（`-` `!` `~` `&` `*` `?`）只绑定恰好一个后缀表达式（plans/reference/PREFIX_OPERATOR_OPERAND_RULE.md 规则 1）：`-1`、`!ready`、`&x`、`?*T`、`3 - -3` 都合法；中缀操作数仍需括号（`-(1 + 2)`），括号调用形式（`-(x)`）不变
+   - 前缀运算符（`-` `!` `~` `&` `*` `?`）只绑定恰好一个后缀表达式：`-1`、`!ready`、`&x`、`?*T`、`3 - -3` 都合法；中缀操作数仍需括号（`-(1 + 2)`），括号调用形式（`-(x)`）不变
 
 3. **中缀运算符**：没有优先级
    - 同一运算符的链在任意操作数个数下都左结合：`a + b + c` ⇒ `(a + b) + c`，`20 - 5 - 4 - 3` ⇒ `(((20 - 5) - 4) - 3)`

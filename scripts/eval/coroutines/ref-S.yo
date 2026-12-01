@@ -1,0 +1,193 @@
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+{ panic } :: import("std/assert");
+
+Session :: struct(user : String);
+HandshakeError :: enum(BadGreeting, Refused, Denied);
+World :: struct(temp : i32, target : i32, stop : bool);
+Command :: enum(Heat, Cool, Idle);
+derive(Command, Copy, Clone, Eq(Command));
+
+// ---- your code ----
+
+// 1. The framed decoder, as a state struct.
+DecoderPhase :: enum(Length, Payload, Done);
+derive(DecoderPhase, Copy, Clone);
+Decoder :: struct(phase : DecoderPhase, want : usize, buf : ArrayList(u8), frames : i32);
+impl(
+  Decoder,
+  Coroutine(u8)(
+    Yield : Option(ArrayList(u8)),
+    Return : i32,
+    resume : (fn(self : &mut Self, arg : u8) -> CoroutineState(Option(ArrayList(u8)), i32))(
+      match(
+        self.phase,
+        .Length => cond(
+          (arg == u8(0)) => {
+            self.phase = .Done;
+            .Complete(self.frames)
+          },
+          true => {
+            self.want = usize(arg);
+            self.buf = ArrayList(u8).new();
+            self.phase = .Payload;
+            .Yielded(.None)
+          }
+        ),
+        .Payload => {
+          self.buf.push(arg);
+          cond(
+            (self.buf.len() == self.want) => {
+              self.phase = .Length;
+              self.frames = (self.frames + i32(1));
+              .Yielded(.Some(self.buf.clone()))
+            },
+            true => .Yielded(.None)
+          )
+        },
+        .Done => panic("decoder resumed after completion")
+      )
+    )
+  )
+);
+decoder :: (fn() -> Decoder)(
+  Decoder(phase : .Length, want : usize(0), buf : ArrayList(u8).new(), frames : i32(0))
+);
+decode_all :: (fn(bytes : &ArrayList(u8)) -> i32)({
+  mut(c) := decoder();
+  mut(i) := usize(0);
+  while(i < bytes.len(), {
+    match(
+      c.resume(bytes(i)),
+      .Yielded(.Some(p)) => {
+        mut(sum) := i32(0);
+        for(&p, b => {
+          sum = (sum + i32(b.*));
+        });
+        println(`frame ${p.len()} ${sum}`);
+      },
+      .Yielded(.None) => (),
+      .Complete(n) => return(n)
+    );
+    i = (i + usize(1));
+  });
+  i32(-1)
+});
+
+// 2. The handshake, as a state struct.
+Phase :: enum(AwaitGreeting, AwaitHello, AwaitAuth, Done);
+derive(Phase, Copy, Clone);
+Handshake :: struct(phase : Phase, user : String);
+impl(
+  Handshake,
+  Coroutine(String)(
+    Yield : String,
+    Return : Result(Session, HandshakeError),
+    resume : (fn(self : &mut Self, arg : String) -> CoroutineState(String, Result(Session, HandshakeError)))(
+      match(
+        self.phase,
+        .AwaitGreeting => cond(
+          arg.starts_with(`220`) => {
+            self.phase = .AwaitHello;
+            .Yielded(`HELO ${self.user}`)
+          },
+          true => {
+            self.phase = .Done;
+            .Complete(.Err(.BadGreeting))
+          }
+        ),
+        .AwaitHello => cond(
+          arg.starts_with(`250`) => {
+            self.phase = .AwaitAuth;
+            .Yielded(`AUTH ${self.user}`)
+          },
+          true => {
+            self.phase = .Done;
+            .Complete(.Err(.Refused))
+          }
+        ),
+        .AwaitAuth => {
+          self.phase = .Done;
+          cond(
+            arg.starts_with(`235`) => .Complete(.Ok(Session(user : self.user.clone()))),
+            true => .Complete(.Err(.Denied))
+          )
+        },
+        .Done => panic("handshake resumed after completion")
+      )
+    )
+  )
+);
+handshake :: (fn(user : String) -> Handshake)(Handshake(phase : .AwaitGreeting, user : user));
+run_handshake :: (fn(user : String, replies : &ArrayList(String)) -> Result(Session, HandshakeError))({
+  mut(h) := handshake(user);
+  mut(i) := usize(0);
+  while(i < replies.len(), {
+    match(
+      h.resume(replies(i).clone()),
+      .Yielded(line) => println(`send: ${line}`),
+      .Complete(r) => return(r)
+    );
+    i = (i + usize(1));
+  });
+  .Err(.Refused)
+});
+
+// 3. The tick-driven controller, as a state struct.
+Controller :: struct(mode : Command, switches : i32, done : bool);
+impl(
+  Controller,
+  Coroutine(&World)(
+    Yield : Command,
+    Return : i32,
+    resume : (fn(self : &mut Self, w : &World) -> CoroutineState(Command, i32))({
+      cond(self.done => panic("controller resumed after completion"), true => ());
+      cond(
+        w.stop => {
+          self.done = true;
+          return(.Complete(self.switches));
+        },
+        true => ()
+      );
+      next := match(
+        self.mode,
+        .Idle => cond(
+          (w.temp < (w.target - i32(2))) => Command.Heat,
+          (w.temp > (w.target + i32(2))) => Command.Cool,
+          true => Command.Idle
+        ),
+        .Heat => cond((w.temp >= w.target) => Command.Idle, true => Command.Heat),
+        .Cool => cond((w.temp <= w.target) => Command.Idle, true => Command.Cool)
+      );
+      cond(
+        (next != self.mode) => {
+          self.switches = (self.switches + i32(1));
+        },
+        true => ()
+      );
+      self.mode = next;
+      .Yielded(next)
+    })
+  )
+);
+controller :: (fn() -> Controller)(Controller(mode : .Idle, switches : i32(0), done : false));
+simulate :: (fn(start : i32, target : i32, ticks : i32) -> i32)({
+  mut(w) := World(temp : start, target : target, stop : false);
+  mut(c) := controller();
+  mut(t) := i32(0);
+  while(t < ticks, {
+    match(
+      c.resume(&w),
+      .Yielded(cmd) => {
+        letter := match(cmd, .Heat => `H`, .Cool => `C`, .Idle => `I`);
+        println(`tick ${t} ${w.temp} ${letter}`);
+        w.temp = match(cmd, .Heat => (w.temp + i32(1)), .Cool => (w.temp - i32(1)), .Idle => (w.temp - i32(1)));
+      },
+      .Complete(_) => return(i32(-1))
+    );
+    t = (t + i32(1));
+  });
+  w.stop = true;
+  match(c.resume(&w), .Yielded(_) => i32(-1), .Complete(n) => n)
+});

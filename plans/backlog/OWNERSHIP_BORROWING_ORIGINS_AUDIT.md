@@ -1,5 +1,7 @@
 # Ownership, borrowing and origins: the 2026-11-11 audit
 
+> **Checked 2026-12-01 against develop `ea75d4b03` (VBD close-out):** of the 82 issue docs §3 cites, 63 are in `issues/fixed/` and 19 are still open in `issues/` (among them the two D1 thread-reach S1s). The doc stays in `backlog/` (lane A) until §3's open column is empty.
+
 **Status: RECORD of an audit, with open follow-ups (2026-11-12).** An independent audit of Yo's ownership, borrowing
 and origin design (`VALUES_BY_DEFAULT.md` decisions 18–50, `REFERENCES_AND_ORIGINS.md` O1–O10,
 `BORROW_CHECKER_COMPLETENESS.md`) and of the checker built from it, on develop `64f33c710` (two days before the
@@ -136,7 +138,7 @@ basename), or the fix lane that owns it. Severity is `issues/README.md`'s scale.
 
 | Id | Finding | Sev | Since | Where |
 | --- | --- | --- | --- | --- |
-| B1 | A self-recursive generic function crashes the checker with unbounded specialization | S1 | pre | `issues/2026-11-11-a-self-recursive-generic-function-crashes-the-checker-with-unbounded-specialization.md` |
+| B1 | A self-recursive generic function crashes the checker with unbounded specialization | S1 | pre | `issues/fixed/2026-11-11-a-self-recursive-generic-function-crashes-the-checker-with-unbounded-specialization.md` |
 | B2 | A trait-qualified call passes check and emits the trait's type name as a C value | S2 | pre | `issues/2026-11-11-a-trait-qualified-call-passes-check-and-emits-the-traits-type-name-as-a-c-value.md` |
 | B3 | A `where`-generic body forwarding a reference to an origin-generic impl passes its address | S2 | pre | `issues/2026-11-11-a-where-generic-body-forwarding-a-reference-to-an-origin-generic-impl-passes-its-address.md` |
 | B4 | A struct with a `&mut &T` field passes check and its C names an undeclared type | S2 | new (P3); fixed — the dependency walk peels every reference level (`fix/develop-c4-asan-pos`, caught by develop's battery on the gcc-built stage-1) | `issues/fixed/2026-11-11-a-struct-with-a-mut-ref-ref-field-passes-check-and-its-c-names-an-undeclared-type.md` |
@@ -219,7 +221,7 @@ sentence), `BORROW_CHECKER_COMPLETENESS.md` §2, §3 (R-DEREF, R-LEND/R-TEMP, R-
 reads "a by-value parameter borrows, a `sink` parameter moves" and no longer describes the old copy rule, so it is
 closed too. §5 is applied; what keeps this file open is §3's open column and §6's rows (the gates lane).
 
-**`plans/VALUES_BY_DEFAULT.md`**
+**`plans/reference/VALUES_AND_OWNERSHIP.md`**
 
 1. Decision 28, "Extended 2026-11-07 (VERDICTS-31 P9; v0.2.77)". Append: "**Corrected 2026-11-11 (audit D1):** the
    loan has ended at the activation only if the later argument's VALUE does not carry the loan's origin. `r := &xs;

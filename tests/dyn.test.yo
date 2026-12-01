@@ -4,7 +4,8 @@ pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { AnyError, Error, Exception, IoExn } :: import("std/error");
-{ join_all, yield } :: import("std/async");
+{ join_all } :: import("std/async");
+{ yield_now } :: import("std/async/waker");
 { path_join } :: import("./helper.yo");
 TestDyn :: trait(
   print : (fn(self : &*Self) -> unit),
@@ -936,7 +937,7 @@ test("dyn of another module's function and of an Impl(Fn) parameter", {
   d := _dnf_box(_dnf_double);
   assert(d(i32(21)) == i32(42), "an Impl(Fn) parameter bound to a named fn, boxed in the callee");
 });
-// The unique `Dyn` (plans/VALUES_BY_DEFAULT.md decision 7, B12 and B13):
+// The unique `Dyn` (plans/reference/VALUES_AND_OWNERSHIP.md decision 7, B12 and B13):
 // `Clone` in a Dyn's trait list fills the vtable prefix's `__yo_clone` slot,
 // so `d.clone()` copies the payload into a new box, and a copy whose source
 // is used again is E0901 (std and src included since B13).
@@ -1583,7 +1584,7 @@ test("a method through a &&Dyn reads its slot's reference flags", {
 _df_one :: (fn(io : Io) -> Impl(Future(i32, Io)))(io.async((io : Io) => i32(1)));
 _df_two :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
   io.async({ n }(io : Io) => {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     (n + i32(1))
   })
 );

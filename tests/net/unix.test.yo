@@ -15,7 +15,7 @@ pragma(Pragma.SkipWasm32Wasi); // no AF_UNIX in standalone WASI
 { remove_file } :: import("std/fs/dir");
 { temp_dir } :: import("std/env");
 { sleep } :: import("std/sys/timer");
-{ yield } :: import("std/async");
+{ yield_now } :: import("std/async/waker");
 
 // Every I/O future on a socket borrows it (VBD V3 review, 2026-10-25).
 // Post-#1602 a helper that takes the resource by value may return the
@@ -269,7 +269,7 @@ test("accept pending in a spawned task before the client connects", {
   listener := io.await(UnixListener.bind(&path, io), e);
   server := io.spawn(_pending_accept_server(listener, io), e);
   // Let the server task run up to its accept before the client exists.
-  io.await(yield(io), io);
+  io.await(yield_now(io), io);
   client := io.await(UnixStream.connect(&path, io), e);
   _n := io.await(client.write_str("ping", io), e);
   reply := io.await(_reads_exactly(&client, usize(4), io), e);
@@ -298,7 +298,7 @@ test("aborting a task whose accept is pending releases it", {
   _remove_stale(&path, io);
   listener := io.await(UnixListener.bind(&path, io), e);
   server := io.spawn(_pending_accept_server(listener, io), e);
-  io.await(yield(io), io);
+  io.await(yield_now(io), io);
   server.abort();
   _r := server.await(io);
   io.await(remove_file(&path, io), e);

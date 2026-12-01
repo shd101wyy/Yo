@@ -1,6 +1,6 @@
 # Coroutines: a `coro` block, the `gen` block with a parameter, whose value implements `Coroutine(R)`
 
-**Status: BACKLOG, adopted 2026-11-29 (VERDICTS-98); nothing is built.** Designed by VERDICTS-98 (Fable 5.2) at the maintainer's request for Rust-like stackless coroutines with values flowing both ways, and for a `coro(...)` builtin that mirrors `gen(...)`. The maintainer adopted it on 2026-11-29 in two steps: §11's option (b), so [`GENERATORS`](GENERATORS.md) G-1 builds the general suspendable body (GENERATORS.md §6, "The general body"), and then the `coro` surface itself. C-1 follows G-3 (v0.2.90–91). Only §9's two hard gates can stop it: the executable model's verdict on the rules, and the shared body working for `gen`. C-1 builds on G-1's general body; if the generators decision at v0.2.88 does not adopt `gen`, that body is still built, as C-1's base.
+**Status: BACKLOG, adopted 2026-11-29 (VERDICTS-98); nothing is built.** Designed by VERDICTS-98 (Fable 5.2) at the maintainer's request for Rust-like stackless coroutines with values flowing both ways, and for a `coro(...)` builtin that mirrors `gen(...)`. The maintainer adopted it on 2026-11-29 in two steps: §11's option (b), so [`GENERATORS`](GENERATORS.md) G-1 builds the general suspendable body (GENERATORS.md §6, "The general body"), and then the `coro` surface itself. C-1 follows G-3 (C-1 and C-3 in v0.2.89, C-2 and C-4 in v0.2.90). Only §9's two hard gates can stop it: the executable model's verdict on the rules, and the shared body working for `gen`. C-1 builds on G-1's general body; if the generators decision at v0.2.86 does not adopt `gen`, that body is still built, as C-1's base. Audited 2026-12-01 ([#2215](https://github.com/shd101wyy/Yo/issues/2215)); the rulings are folded into §1–§11, and each finding's status is in "Audit #2215" at the end.
 
 The fact base is `origin/develop` `821253424` and the released v0.2.80. The reasoning, the measurements, the ranked options and the full probe table are in the coordinator's `VERDICTS-98.md`; its probes, C model and sketches are the `v98-probes/` directory beside it. Probe names below (`p04`, `t4`, …) are files there. *Judgment* marks an assessment.
 
@@ -92,6 +92,7 @@ Coroutine :: (fn(comptime(R) : Type) -> comptime(Trait))(
 | `yield` | One word and one meaning for `gen` and `coro`: suspend the innermost body, hand out the operand, evaluate to the next resume's argument. Its type is `R`, which is `unit` in a `gen` body | G3 is unchanged |
 | The result | The body's value; `return(v)` ends early | `Return := Result(U, E)` is how a coroutine fails (C14) |
 | After completion | `resume` traps: a panic, exit 134, like an index out of bounds | No `T` is left to return, so a fused coroutine cannot exist. It is the `default:` arm of the state switch and is never elided |
+| Asking whether it is done | `Coroutine(R)` has no `is_complete`; the last resume result is the completion signal. A holder that may be asked again stores `Option(C)` and sets it to `.None` on `.Complete`. CV-2's `completed(c)` is a ghost predicate | Audit #2215, ruling 9: the trait keeps two members, and the idiom already exists |
 | `self` | `&mut Self`, no `Pin` | A coroutine never borrows from itself (C6): an ordinary movable value (O5) |
 | The trait's shape | `R` a trait parameter; `Yield`, `Return` associated types; two state variants | Rust's shape and names, which is the prior a model has |
 | Reserved names | `coro` joins `gen` and `yield`. `Coroutine`, `CoroutineState` are prelude exports; `resume` is a method name | `coro`, `coroutine`, `Coroutine`, `CoroutineState` occur 0 times as words in `.yo` files under `src/`, `std/`, `tests/` |
@@ -105,21 +106,21 @@ C1–C15 mirror G1–G15 number for number; each row says only what differs. C16
 | Rule | Statement | Rejected as | Why accepted programs are safe |
 | --- | --- | --- | --- |
 | **C1, form** | `coro(c)`: `c` is a closure literal with zero or one parameter. One parameter's type is `R`; none means `R = unit`. Each `coro` expression has its own anonymous type `C` | E0932 | The frame's layout is known where the expression is written |
-| **C2, type** | `C <: Coroutine(R)(Yield := Y, Return := T)`. `Y` and `T` come from the slot, else from the first `yield` and the body's value. Every origin `Y` or `T` names is one `C` carries (C7): never a place in the body, never the per-resume origin (C16) | E0601 for a mismatch; E0923 for `yield(&local)`, `yield(first)`, a reborrow through a `&mut` capture | What leaves `resume` names only places that outlive the coroutine's type, so the consumer's loan rules cover it |
+| **C2, type** | `C <: Coroutine(R)(Yield := Y, Return := T)`. `Y` and `T` come from the slot, else from the first `yield` and the body's value. Every origin `Y` or `T` names is one `C` carries (C7): never a place in the body, never the per-resume origin (C16). No `yield` and no slot: E0613 (help: a body that never yields is a closure; or give the slot). With a slot, a body with no `yield` is legal | E0601 for a mismatch; E0923 for `yield(&local)`, `yield(first)`, a reborrow through a `&mut` capture; E0613 with no `yield` and no slot | What leaves `resume` names only places that outlive the coroutine's type, so the consumer's loan rules cover it |
 | **C3, body** | The parameter binds the first resume's argument. `yield(e)` is an expression: `e : Y`, value of type `R`. The body's value and every `return(v)` have type `T` | E0601 | `yield` is typed like a call |
 | **C4, placement** | G4, for the innermost `gen` or `coro` body | E0930 | The suspension points of a frame are the `yield`s in its own text |
 | **C5, only the body suspends** | G5 | E0930 | No frame but the coroutine's own is suspended. This is also what keeps a coroutine from being a handler (§0) |
-| **C6, no self-reference** | G6: a borrow whose origin is the body's own local, a by-value capture, or a reborrow through a `&mut` capture may not be live across a `yield` | E0931 | The frame holds no pointer into itself, so moving it is a `memcpy` |
-| **C7, origins and `Send`** | G7. `C` is `Send` iff its captures and the locals live across a `yield` are, and its body reaches no non-`Send` global (D1). `R`, `Y` and `T` do not enter | E0911, E0912 at the consumer; E0602 at a `Send` bound | `R`, `Y`, `T` values pass through a `resume` call on the calling thread. What stays in the frame between resumes is the captures and the crossing locals |
+| **C6, no self-reference** | G6: a borrow whose origin is the body's own local, a by-value capture, or a reborrow through a `&mut` capture may not be live across a `yield`. Every value evaluated before a `yield` and used after it is a crossing value, named or not; C6, C16 and C9 apply to it as to a local (`f(&n, yield(v))` is E0931; `combine(make_string(), yield(v))` is accepted, the temporary a frame slot). There is no two-phase receiver in 0.3: a method call whose auto-borrowed receiver is a body local, a by-value capture or a `&mut` capture, with a `yield` in its arguments, is E0931 with the help `v := yield(e); buf.push(v);` (decision 28; the shape of E0910's `v.push(grow(&mut v))`) | E0931 | The frame holds no pointer into itself, so moving it is a `memcpy` |
+| **C7, origins, `Send` and `Sync`** | G7. `C` is `Send` iff its captures and the locals live across a `yield` are, and its body reaches no non-`Send` global (D1). `C` is `Sync` iff its captures and the crossing locals are, by the same judgment with the marker swapped, D1 walk included. `R`, `Y` and `T` do not enter | E0911, E0912 at the consumer; E0602 at a `Send` bound | `R`, `Y`, `T` values pass through a `resume` call on the calling thread. What stays in the frame between resumes is the captures and the crossing locals |
 | **C8, value** | G8. `resume` borrows the coroutine `&mut` for the call | E0901; E0911 | One owner, exclusive access while the body runs |
-| **C9, drop** | G9. An argument is moved into `resume` and owned by the body; a yielded or returned value is moved out. A completed coroutine drops nothing more | — | Every value has one owner in each state |
+| **C9, drop** | G9 (captures and crossing locals are frame slots dropped by state). An argument is moved into `resume` and owned by the body; a yielded or returned value is moved out. A discarded `yield(e);` drops the received argument at the resumption label (the end of that statement); it is never a frame field. A completed coroutine drops nothing more | — | Every value has one owner in each state |
 | **C10, completion** | After the body ends, `resume` traps. (G10 is the generator's: fused) | Run time: exit 134 | Defined behaviour; no value of `T` is invented |
-| **C11, one type per slot** | G11, for `Impl(Coroutine(R)(…))`. The erased form is `Box(Dyn(Coroutine(R)(Yield := Y, Return := T)))` | E0601, with the help naming the erased form | As G11 |
+| **C11, one type per slot** | G11, for `Impl(Coroutine(R)(…))`. The erased form is `Box(Dyn(Coroutine(R)(Yield := Y, Return := T)))`, which is `Escapable`: a coroutine that borrows (a capture `cfg : &Config`) erases only to `Box(Dyn(Coroutine(R)(…), p))`, which waits on N2f ([`POST_VBD_PLAN`](POST_VBD_PLAN.md)) | E0601, with the help naming the erased form; IMPL_POSITION (G11's positional rule) for a struct field, a bare `fn` type, a `Dyn` method | As G11 |
 | **C12, no cycle** | G12 | E0933 | The frame has a finite size |
 | **C13, no await** | G13 | E0934 | A sync frame has no task to suspend |
 | **C14, `try`** | E-1's rule unchanged: `try(e)` is legal iff `T` is a `Result` or `Option` the failure converts into, and the resume then returns `.Complete(.Err(…))`. (G14 is the generator's: a body with no result channel yields the error and ends) | E-1's diagnostic | The exit is a `return`, which C3 types |
 | **C15, contract** | `accepts`, `yields`, `completes` in the `ensures` of the function that returns the coroutine (§6) | — | §6 |
-| **C16, the per-resume origin** | In `Coroutine(R)`, an elided origin inside `R` is fresh at each `resume`. A value whose type carries it may not be live across a `yield`; a value with drop glue is live until its drop. It cannot be yielded or returned (C2) or stored where it would outlive the resume. A parameter that spells an origin is an error in v1 (Q4) | E0931 across a `yield`; E0923 for a yield, a return or a store; E0932 for a spelled origin | §3 |
+| **C16, the per-resume origin** | In `Coroutine(R)`, an elided origin inside `R` is fresh at each `resume`. A value whose type carries it may not be live across a `yield`; a value with drop glue is live until its drop. It cannot be yielded or returned (C2) or stored where it would outlive the resume. In a bound, an elided origin in a trait argument is fresh at each call of the trait's methods ([`REFERENCES_AND_ORIGINS`](REFERENCES_AND_ORIGINS.md) O7-b), so a fixed-origin impl does not satisfy `Coroutine(&T)`. `R`, as written on the parameter or as given by the slot, may contain no spelled origin: E0932 at the `coro` expression (Q4). The `coro` surface is per-resume only in v1 | E0931 across a `yield`; E0923 for a yield, a return or a store; E0932 for a spelled origin | §3 |
 
 What C16 rejects, and the accepted form:
 
@@ -166,11 +167,13 @@ One family for the suspendable body, shared by both words. The numbers are propo
 | Code | Rules | Says |
 | --- | --- | --- |
 | E0930 | G4, C4, G5, C5 | `yield` outside a `gen` or `coro` body, or inside a closure nested in one |
-| E0931 | G6, C6, C16 | A value is live across this `yield` that cannot be: a borrow of the body's own local, or a value that carries the resume argument's origin |
-| E0932 | G1, G3, C1, C3, C16 | The body's form: not a closure literal; two or more parameters; a `gen` with a parameter or a `return(v)` (the help names `coro`); `R` not known; an origin spelled in the parameter |
+| E0931 | G6, C6, C16 | A value, named or not, is live across this `yield` that cannot be: a borrow of the body's own local, a method receiver borrowed before a `yield` in its arguments, or a value that carries the resume argument's origin |
+| E0932 | G1, G3, C1, C3, C16 | The body's form: not a closure literal; two or more parameters; a `gen` with a parameter or a `return(v)` (the help names `coro`); `R` not known; an origin spelled in `R`, on the parameter or by the slot |
 | E0933 | G12, C12 | The frame contains itself |
 | E0934 | G13, C13 | `io.await` in the body |
 | E0935 | G14 | `try` in a `gen` body whose item is not a `Result` |
+
+Codes are assigned when G-1 and C-1 land, never reserved ahead (ruling of 2026-12-01: E0933 went to the SPEC lane's PR 2, which landed first). The numbers in this section and in §8 are this plan's placeholders. The C-0b corpus spells them as rule names (`tests/generators/corpus.tsv`).
 
 Drafts of the texts that are new here:
 
@@ -187,6 +190,12 @@ error: this `gen` body has a parameter
 
 error: this value carries the resume argument's origin and cannot be yielded
   help: the consumer's borrow ends when `resume` returns; yield an owned value or a copy
+
+error: `buf` is borrowed across this `yield` as the receiver of `push`
+  help: bind the resumed value first: v := yield(e); buf.push(v);
+
+error: the old value of `line` carries the resume argument's origin and is dropped after this `yield`
+  help: move it into the operand, or `drop(line)` before the `yield`
 
 error: `Mean` is a coroutine, not an iterator
   help: resume it: match(c.resume(arg), .Yielded(v) => ..., .Complete(r) => ...).
@@ -260,7 +269,7 @@ export(main);
 
 A hand-written `resume` that stores its argument in the state is E0923 today, with the field's origin elided or declared (`p05a`, `p05b`, `p04c`). So C16 asks the checker for nothing new at the consumer and nothing new for a hand-written impl. It adds the same judgment inside a `coro` body, where the state is every local that lives across a `yield`.
 
-This is the rule Rust cannot express for a coroutine: its coroutine types implement `Coroutine<&'x mut T>` for one lifetime, and rust-lang/rust issue 68923, open since 2020, asks for the `for<'a>` form. Yo needs no higher-ranked type, because the per-call origin of a parameter already exists for `Fn`.
+This is the rule Rust cannot express for a coroutine: its coroutine types implement `Coroutine<&'x mut T>` for one lifetime, and rust-lang/rust issue 68923, open since 2020, asks for the `for<'a>` form. Yo needs no higher-ranked type, because the per-call origin of a parameter already exists for `Fn`. For a bound, O7-b says so: an elided origin in a trait argument of `X <: Tr(A…)` (a `where`, an `Impl(…)`, a `Dyn(…)`) is fresh at each call of `Tr`'s methods, and an impl satisfies that position only if its origin there is free. Audit #2215's finding 1 showed today's compiler does not check it: a fixed-origin `Keep(p)` satisfies `where(C <: Coroutine(&ArrayList(i64))(…))`, keeps the consumer's per-call borrow, and ASan reports `stack-use-after-scope`. That S1 is filed against trait-bound matching by lane v83-coro-s1 and is a C-1 prerequisite.
 
 **Why a per-resume argument cannot dangle.** The body is checked with one rigid origin per way in: one for the parameter and one for the value of each `yield` expression. Rigid means no origin the coroutine's type carries contains it. Call a value whose type names one a ρ-value. When `resume` returns, no ρ-value is reachable, because each way out of the running segment is closed:
 
@@ -271,16 +280,18 @@ This is the rule Rust cannot express for a coroutine: its coroutine types implem
 | A place reached through a capture | A capture's type is fixed when the coroutine is created. A store through a `&mut` capture is invariant (O3-3): E0923. A push into a by-value capture makes that capture a ρ-value live across a `yield`: E0931 |
 | A module-level place or a spawned task | These need a `static` origin or `Escapable` (O10): E0909 |
 | A callee | A callee stores an argument only where its signature allows, in a holder the body passed; that holder is then a ρ-value in the body (induction on the callee's own check) |
+| A holder reached through the resume argument itself (`first.out.push(first.world)`, with `Feed :: struct(world : &World, out : &mut ArrayList(&World))`) | On an elided `Feed`, `first.out.push(first.world)` is E0923 in the body: O2 gives each elided `&` its own origin, and v1 has no spelling for a per-resume origin shared by two fields of `R` (audit #2215, ruling 5). C-0b's model first read both places as one ρ and closed it at the consumer, by the ordinary call rule (O3-3, E0911); it now gives E0923 in the body (a pointee that names ρ admits no value carrying it), and with that rule and the call rule both ablated `coro-arg-stored-in-arg-holder` reads a dangling reference. Today's compiler checks neither: a by-value `Feed` holding `&T` and `&mut Option(&T)` passes `yo check` and drops the write-back into an inline constructor's `&mut` field (ASan `stack-use-after-scope`; audit #2215, finding 2). That S1 is lane v83-coro-s1's `issues/2026-12-01-…feed…` (placeholder until filed), a C-1 prerequisite |
 | A closure or an inner coroutine that captures a ρ-value | Its type carries the origin, so it is a ρ-value |
 | A panic | The process ends |
 
-- **Rebinding is free.** In `x = yield(v)` the old value of `x` is dead at the `yield`. The check is liveness, as G6's is, not scope.
+- **Rebinding keeps the post-RHS order.** `x = yield(e)` evaluates `e`, moves it out, suspends, resumes, drops the old `x`, and stores. Rebinding is free for a value with no drop glue: the old value is dead at the `yield`, and the check is liveness, as G6's is, not scope. An old `x` with drop glue is a crossing local, and if it carries the resume origin it is E0931, with the help "move it into the operand, or `drop(x)` before the `yield`". A discarded `yield(e);` drops the received argument at the resumption label, never in a frame field (C9).
+- **Unnamed values cross too.** Every value evaluated before a `yield` and used after it is a crossing value (C6): `f(first, yield(v))` keeps `first` past the suspension and is E0931, as `buf.push(yield(v))` is for its receiver.
 - **Drop is a use.** A ρ-value with drop glue still owned at a `yield` is live there. The repair is to consume or drop it first. A struct of plain references has no drop glue (Q11).
 - **The consumer's side is the ordinary call rule.** `c.resume(&w)` lends `w` for the call; the result names no lent origin, so the loan ends with the statement.
 
 The argument is relative to O1–O10 as designed, and it is what C-0b's executable model has to confirm, with an ablation that switches C16 off and shows each negative row of §8 turning into a dangling read.
 
-**The fixed-origin reading is reserved (Q4).** A hand-written impl may spell the origin, `impl(generic(p : Origin), Keep(p), Coroutine(&(ArrayList(i64), p))(…))`, and keep the argument across resumes: the type carries `p`, and the consumer's lend lasts as long as the coroutine (`p05c` runs; a place outside `p` is E0923, `p05d`). That is sound in principle and is the only reading Rust has. But both binaries accept a write to the lent place while the coroutine holds it (`p05e`): §7's S1. Until that is fixed a `coro` parameter that spells an origin is an error.
+**The fixed-origin reading is reserved (Q4).** A hand-written impl may spell the origin, `impl(generic(p : Origin), Keep(p), Coroutine(&(ArrayList(i64), p))(…))`, and keep the argument across resumes: the type carries `p`, and the consumer's lend lasts as long as the coroutine (`p05c` runs; a place outside `p` is E0923, `p05d`). That is sound in principle and is the only reading Rust has. But both binaries accepted a write to the lent place while the coroutine holds it (`p05e`): §7's S1, now fixed. Under O7-b a fixed-origin impl is usable on a concrete receiver; against a bound that spells the origin it is E0602 until Q4's model rows land, and one type cannot implement both forms (E0612, O1). Q4 stays reserved: a `coro` whose `R` spells an origin, on the parameter or through the slot, is E0932.
 
 **What may cross a `yield`, and what may be yielded:**
 
@@ -341,7 +352,9 @@ yield_9_11:
 }
 ```
 
-- **No argument slot in the frame.** The argument is the C parameter; at a resumption label the value of the `yield` expression is that parameter. An owned argument still used after a later `yield` is a crossing local like any other; a borrowed one cannot be (C16).
+- **No argument slot in the frame.** The argument is the C parameter; at a resumption label the value of the `yield` expression is that parameter. An owned argument still used after a later `yield` is a crossing local like any other; a borrowed one cannot be (C16). For `R = unit` the parameter is still there: a by-value `unit` lowers to a `uint8_t` C parameter, so `Coroutine(unit)`'s `resume` takes one argument where a generator's `next` takes none (GENERATORS.md §6, "The general body", item 4).
+- **Crossing values include unnamed ones.** An operand evaluated before a `yield` nested in the same expression and used after it becomes a frame field when AFA's hoisting lifts the suspension out of the expression, and the per-state drop walk covers it (C6, C9). A method receiver is borrowed before its arguments, so a `yield` in the arguments of a call on a body local is E0931 rather than a borrow into the frame.
+- **Early exits.** A `return(v)` or a failed `try` from inside nested blocks, loops and `match`es drops the live locals and the unmoved captures, then sets the finished state (G9). `std/http/wire.yo:643` records that today's async state-machine lowering does not lower a mid-loop `return`; G-1 and AFA-3 lower it, since a coroutine body relies on it (§1's `handshake`).
 - **The arm after completion** is the trap, where a generator's returns `.None`.
 - **The completion constructor** is `.Complete(v)`, where a generator's is `.None`.
 - Everything else is shared: the per-state drop walk, children before parents, the cycle check, `--max-frame-size`, `#line`, one label per `yield`. No allocation, no runtime symbol but the panic, a `switch` and `goto` in one C function for every target.
@@ -359,6 +372,18 @@ yield_9_11:
 | 65536 | 1.07, 0.83 | 0.98, 1.03 | 1.23, 1.03 | 0.91, 1.28 |
 
 The frame is 24 bytes for hw and co, and 32 plus a heap queue for gq. A running mean over 200 million steps gives co/hw 1.08 and 0.97 inlined; out of line, 1.01 on clang and 0.62 on gcc, where the hand-written step is the slower function (repeatable, not investigated, and not a claim).
+
+**Re-measured by C-0b** as a benchmark (`scripts/bench-generator-models.sh`, `scripts/bench/models/coroutines.c`). The counts are user-space instructions from `perf stat` rather than times, so they are deterministic on a loaded box. Workload P, per byte, ratio to hw (hw's own count in brackets):
+
+| Chunk bytes | co/hw (gcc, clang) | co/hw, out of line (gcc, clang) | gq/hw (gcc, clang) | gq/hw, out of line (gcc, clang) |
+| --- | --- | --- | --- | --- |
+| 1 | 1.08, 1.00 (39.9, 71.8) | 1.10, 1.09 | 1.95, 1.35 | 1.70, 1.70 |
+| 16 | 1.03, 0.98 | 1.04, 1.07 | 1.29, 1.18 | 1.30, 1.46 |
+| 256 | 1.00, 0.99 | 1.00, 1.00 | 1.03, 1.02 | 1.05, 1.12 |
+| 4096 | 1.00, 0.98 | 0.99, 0.98 | 1.01, 1.00 | 1.03, 1.06 |
+| 65536 | 1.00, 0.98 | 0.99, 0.98 | 1.01, 1.00 | 1.02, 1.06 |
+
+For the running mean, co/hw is 1.09 (gcc) and 1.01 (clang) inlined, and 1.25 and 1.13 out of line. The 0.62 above was a timing artefact; counted, the hand-written step is not the slower one. Neither form allocates, while gq allocates its queue. The frames are 24 bytes for hw and co and 32 for gq in P, and 16 and 24 for hw and co in the mean.
 
 ### What G-1 builds
 
@@ -395,9 +420,11 @@ running_mean :: (
 
 | Form | Meaning | Body side | Consumer side |
 | --- | --- | --- | --- |
-| `accepts(c, a => P)` | A `requires` of `resume` | Assumed for the parameter and for each `yield`'s value | Proved at each verified `c.resume(a)`; it keeps its run-time entry check, as every `requires` does |
+| `accepts(c, a => P)` | A `requires` of `resume` | Assumed for the parameter and for each `yield`'s value | Proved at each verified `c.resume(a)`; its run-time entry check is emitted in every build and never elided, like C10's trap |
 | `yields(c, (a, v) => P)` | An `ensures` of `resume` on the `.Yielded(v)` arm: G15 with the argument in scope | Proved at each `yield` | Assumed in the `.Yielded(v)` arm |
 | `completes(c, (a, r) => P)` | An `ensures` on the `.Complete(r)` arm | Proved at each `return` and at the body's end | Assumed in the `.Complete(r)` arm |
+
+**`accepts` where the creating function is no longer named** (audit #2215, ruling 2). Under a verify pragma, where a coroutine with `accepts(c, a => P)` flows to a static type that no longer names its creating function (a generic `C`, an `Impl(Coroutine(R))` parameter, a `Dyn` coercion), the verifier proves `∀ a : R. P(a)`, refuting with a counter-example, and the `yields` and `completes` facts are dropped there. A consumer-side `requires(accepts(c, a => Q))` with `Q ⇒ P` is CV-2.
 
 **A `coro` body is easier to verify than the state machine it replaces.** The body is a sequential program: an invariant that holds across resumes is a loop invariant, stated once, and ownership gives the frame rule (nothing outside the coroutine changes a crossing local between two resumes). In a hand-written machine the same invariant is a predicate over the state tag and the fields, proved again by every arm of the `resume` match.
 
@@ -405,7 +432,7 @@ running_mean :: (
 | --- | --- | --- |
 | **CV-0** | C-1 | A `coro` body is outside the subset and is reported so, never as a silent `ok`. A consumer's `c.resume(a)` is an opaque call that may change `c` and what it was lent. The trap after completion is a run-time check that is never elided |
 | **CV-1** | C-3, lane E | `accepts`, `yields`, `completes`: stage 1 of G15 with one more binder, and the run-time asserts in a build without a verify pragma |
-| **CV-2** | on demand | Histories: ghost sequences of the arguments sent and the values yielded, a `completed(c)` predicate that turns the trap into a proof obligation, trace contracts |
+| **CV-2** | on demand | Histories: ghost sequences of the arguments sent and the values yielded, a ghost `completed(c)` predicate that turns the trap into a proof obligation, trace contracts; a consumer-side `requires(accepts(c, a => Q))` |
 
 **What [`DEFAULT_ON_VERIFICATION`](DEFAULT_ON_VERIFICATION.md) loses: nothing relative to today.** `yo verify` on a hand-written `resume` with an `ensures`, and on its consumer, reports both as outside the subset (`p10a`): a `&mut` struct receiver is not in it now. Relative to the planned struct subset there is an ordering cost: a hand-written machine becomes provable when structs enter the subset, and a `coro` body waits for CV-1. *Judgment*: for protocol code that window has to be short, so CV-1 belongs with or right after C-1.
 
@@ -427,6 +454,9 @@ Filed with this plan. Each doc has a reproducer under `issues/repros/` and its o
 | [`issues/2026-11-28-an-impl-iterator-result-is-not-a-for-source-and-its-next-emits-invalid-c.md`](../../issues/2026-11-28-an-impl-iterator-result-is-not-a-for-source-and-its-next-emits-invalid-c.md) | A result typed `Impl(Coroutine(i64)(Yield := i64, Return := i64))` leaves `Yield` abstract: E0610, no method `fmt` on `Yield` (`p02e`) | C-1 |
 | [`issues/2026-11-28-a-box-dyn-iterator-next-emits-invalid-c.md`](../../issues/2026-11-28-a-box-dyn-iterator-next-emits-invalid-c.md) | `Box(Dyn(Coroutine(i64)(Yield := i64, Return := i64)))` is E0610 on `Yield` (`p08a`); `&mut Dyn(Coroutine(i64))` passes `check` and the thunk is invalid C (`p08b`) | C-2 |
 | [`issues/fixed/2026-11-29-a-capture-list-closure-copies-the-referent-of-a-shared-reference-it-captures-by-value.md`](../../issues/fixed/2026-11-29-a-capture-list-closure-copies-the-referent-of-a-shared-reference-it-captures-by-value.md) | C7's capture rule is G7's | C-1 |
+| [`issues/fixed/2026-11-28-an-associated-type-binding-to-a-reference-type-is-read-as-a-local-borrow.md`](../../issues/fixed/2026-11-28-an-associated-type-binding-to-a-reference-type-is-read-as-a-local-borrow.md) (audit #2215, finding 4; fixed in v0.2.83) | `Yield := &T`, `Return := &T`, `Item := &T` failed `yo check` | G-1, C-1 |
+| [`issues/2026-12-01-a-generic-impl-never-matches-when-the-receiver-does-not-bind-a-trait-argument.md`](../../issues/2026-12-01-a-generic-impl-never-matches-when-the-receiver-does-not-bind-a-trait-argument.md) (audit #2215, finding 5, S2) | `impl(generic(C, R), where(C <: Coroutine(R)), Box(C), Coroutine(R)(…))` never matches: `R` is not bound by `Box(C)` (E0602, E0623) | `Box(C) <: Coroutine(R)` forwarding (v0.2.88, §10) |
+| Audit #2215's two S1s, lane v83-coro-s1 (`issues/2026-12-01-…feed…` and the O7-b bound-matching doc; placeholders until filed) | A fixed-origin impl satisfies an elided bound (finding 1); a by-value `Feed` loses its write-back (finding 2) | C-1, hard; by v0.2.87, target v0.2.83 |
 
 **As-built facts the design rests on** (both binaries):
 
@@ -450,7 +480,7 @@ Negative rows:
 | `coro-arg-stored-through-mut-capture` | `{ out }` with `out : &mut ArrayList(&World)`; `out.push(world)` | E0923 | C16 | E0923 (`p05b`, `p04c`) |
 | `coro-arg-yielded` | `yield(first)` with `first : &World` | E0923 | C2 | — |
 | `coro-arg-returned` | The body's value is the last argument | E0923 | C2 | — |
-| `coro-arg-origin-spelled` | A `coro` parameter typed `&(World, p)` | E0932 (Q4) | C16 | accepted and unsound (`p05e`) |
+| `coro-arg-origin-spelled` | A `coro` parameter typed `&(World, p)` | E0932 (Q4) | C16 | E0911 (`p05e`; §7's S1 is fixed) |
 | `coro-borrow-of-local-across-yield` | `r := &local;` `yield(())`; `r.*` | E0931 | C6 | — |
 | `coro-yield-ref-to-local` | `yield(&local)` | E0923 | C2 | — |
 | `coro-yield-mut-reborrow-of-capture` | `{ out }`, `out : &mut Pair`; `yield(&mut out.a)` | E0923 | C2, C6 | E0923 (`p07a`) |
@@ -469,6 +499,17 @@ Negative rows:
 | `coro-try-non-result-return` | `try(e)` with `Return := i64` | E-1's code | C14 | — |
 | `coro-as-for-source` | `for(c, …)` over a coroutine | E0610, the help names `gen` and the adapter | §4 | E0610, no `into_iter` (`t3`) |
 | `coro-blanket-iterator` | A user's blanket `Iterator` impl over `Coroutine(unit)` beside another blanket or a concrete impl | E0612 | §4 | E0612 (`p03b`, `p03c`) |
+| `coro-arg-stored-in-arg-holder` | The argument stores its own `world` into its own `out` (§3's exit table) | E0923 in the body (ruling 5; the model first gave E0911 at the consumer, reading one ρ for both fields) | C16, O3-3 | — (found by C-0b's model) |
+| `coro-capture-stored-in-arg-holder` | A captured `&World` pushed into the argument's `&mut ArrayList(&World)` | E0923 | C16 | — (found by C-0b's model) |
+| `coro-arg-subexpr-across-yield` | `use_two(first, yield(i64(0)))` with `first : &World` | E0931 | C16 | — (audit #2215) |
+| `coro-local-ref-subexpr-across-yield` | `use_two(&n, yield(i64(0)))` with `n` a body local | E0931 | C6 | — (audit #2215) |
+| `coro-receiver-across-yield` | `buf.push(yield(()))` with `buf` a body local | E0931, the help binds the value first | C6 | — (audit #2215) |
+| `coro-slot-origin-spelled` | `coro(first => …)` at a slot `Coroutine(&(World, p))` | E0932 (Q4) | C16 | — (audit #2215) |
+| `coro-no-yield-no-slot` | `c := coro((x : i64) => (x + i64(1)))` | E0613 | C2 | — (audit #2215) |
+| `coro-zero-param-non-unit-slot` | `coro(() => …)` at a slot `Coroutine(i64)` | E0601 | C1 | — (audit #2215) |
+| `coro-impl-in-struct-field` | A struct field typed `Impl(Coroutine(unit)(…))` | IMPL_POSITION (G11's positional rule) | C11 | — (audit #2215) |
+| `coro-impl-in-fn-type` | A bare `fn` type whose result is `Impl(Coroutine(unit)(…))` | IMPL_POSITION | C11 | — (audit #2215) |
+| `coro-impl-in-dyn-method` | A `Dyn` trait method whose result is `Impl(Coroutine(unit)(…))` | IMPL_POSITION | C11 | — (audit #2215) |
 | `gen-with-parameter` | `gen((x : i32) => …)` | E0932, the help names `coro` | G1 | — |
 | `gen-return-value` | `return(i32(1))` in a `gen` body | E0932, the help names `coro` | G3 | — |
 
@@ -486,6 +527,7 @@ Positive rows:
 | `coro-moved-between-resumes` | Moved into another binding and into a `Box` between resumes | runs | C8 | runs (`p01`) |
 | `coro-dropped-suspended` | Dropped while suspended with a `String` local live | ASan and LSan clean | C9 | — |
 | `coro-dropped-unstarted`, `coro-dropped-complete` | The other two drop states | ASan and LSan clean | C9 | — |
+| `coro-temp-dropped-suspended` | `combine(make_string(), yield(()))`, dropped while suspended there | accepted; the temporary is a frame slot the drop walk frees | C9, C6 | — (audit #2215) |
 | `coro-resume-after-complete` | A resume after `.Complete` | compiles; exit 134 with the message | C10 | exit 134 (`p03a`) |
 | `coro-generic-consumer` | `where(C <: Coroutine(i64)(Yield := Y, Return := T))` and the `Impl` parameter form | runs | C2, C11 | runs (`p02f`, `p02g`) |
 | `coro-boxed-dyn` | `Box(Dyn(Coroutine(i64)(Yield := i64, Return := i64)))` | runs | C11 | blocked by the filed `Dyn` bug (`p08a`, `p08b`) |
@@ -493,6 +535,19 @@ Positive rows:
 | `coro-send-across-thread` | Owned captures; created on one thread, resumed on another | runs; TSan clean | C7 | — |
 | `coro-nested` | A coroutine that owns and resumes another, by value | runs | C12 | — |
 | `gen-unchanged` | Every row of GENERATORS.md §9.1 | the same verdicts | G1–G15 | — |
+
+### C-0b as built
+
+Built with GENERATORS G-0c on the branch `v0283/gen0` (v0.2.83). The model, the corpus, the twins and the `today` gate are shared, and are described in GENERATORS §9.5.
+
+- **§8's rows.** Every row above has a program in `tests/generators/corpus/`, 56 `coro-` rows (46 at C-0b, ten from audit #2215) plus §8's two `gen-` rows. The reference checker gives each one its expected verdict. For COROUTINES' placeholder codes it gives the rule name: LIVE_ACROSS_YIELD for E0931, BODY_FORM for E0932, YIELD_PLACEMENT for E0930, FRAME_CYCLE for E0933 and AWAIT_IN_BODY for E0934.
+- **The C16 ablation.** With C16 switched off, eight negative rows are accepted and each run reads a dangling reference: six of §8's seven C16 rows, and C2's `coro-arg-yielded` and `coro-arg-returned`. The seventh, `coro-arg-origin-spelled` (Q4), is still E0911 at the consumer, as its twin is today; forced to run, it reads a stale value. The fixed-origin reading is sound.
+- **The twins**, recorded in the manifest's `twin` column, against the "Today" column above. Each agrees with it, except that `coro-arg-origin-spelled` is now E0911. `coro-boxed-dyn` is still blocked by the filed `Dyn` bug (E0610).
+- **Found by the model.** §3's exit table missed the row for a holder reached through the resume argument itself (now in the table). C16's rigidity also cuts the other way: a captured reference cannot be stored into the argument's holder (`coro-capture-stored-in-arg-holder`), because nothing relates the capture's origin to the per-resume one. Both are rows above.
+- **Crossing values** (audit #2215, finding 3). The model first checked a `yield` only at statement level, so `f(first, yield(v))` and `f(&n, yield(v))` were accepted. It now carries the values evaluated before a nested `yield` and used after it (earlier arguments, an auto-borrowed receiver) as crossing values, and its interpreter lowers a nested `yield` as AFA's expression hoisting does, each earlier operand to a frame temporary. With C16 or G6 ablated, the three new negative rows read a dangling reference.
+- **The C model's table** is a benchmark (§5, "Re-measured by C-0b").
+- **§9's census** (row 2): `scripts/census-resumable-machines.py` finds a struct with a field typed by an enum of the same file, and a method that both `match`es on that field and assigns it. It runs on the v0.2.82 candidate's std and on `markdown-yo`, the one example repository cloned on the census machine; the others were not counted. It found no resumable machine. Its one std hit, `HashMapEntry._slot : BucketProbe` (`or_insert`), is an entry API that runs once, not a machine. On `src/` it finds none either. Its only hit in `tests/` is the handshake twin, which also shows that the detector finds a real machine. Its zero is a lower bound (audit #2215, finding 9.4): it misses a phase kept in an integer, `bool` or `Option` field, an enum imported from another module, `cond((self.state == …) => …)` dispatch, and a step method whose phase a helper method advances.
+- **§9's eval arm** (row 3): `scripts/eval/coroutines/`. The three tasks are a framed decoder (`decoder()` resumed with `u8`), a handshake (`handshake(user)` resumed with `String`) and a tick-driven controller (`controller()` resumed with `&World`, C16's program). Each has a producer and a consumer. Arm S writes the producer as a state struct with a hand-written `Coroutine(R)` impl; arm C writes it as a `coro`. Each guide has the same worked example. A harness per task drives the consumers. `validate.sh` compiles each reference with each harness against the recorded output; `ref-S.yo` passes on the v0.2.82 candidate. The grading scheme (whole, producer, consumer) is in the script's header. The arm runs on a C-1 build. `guide-C.md` banned `yield` inside a `for(xs, x => …)` callback, which C4 and G4 allow; it now says what `guide-K.md` says (audit #2215, finding 9.1). Lengths: guide-C 271 words (267 before), guide-S 240.
 
 ## 9. The gates
 
@@ -509,32 +564,36 @@ Positive rows:
 
 **The costs.** One more reserved word; a second consumer protocol beside `Iterator` that no adapter covers; one new soundness rule in the checker and the model; docs in two languages and a pack entry; CV-1 close behind; a feature name whose prior, for a model, is mostly async (VERDICTS-98 §10 found no study of models writing two-way coroutines, and no pilot was possible without a build).
 
-**The gates and the evidence**, produced by C-0b and G-4. Rows 1 and 4 are gates: C-1 does not merge until each holds. Rows 2 and 3 shape C-1 to C-5's scope (the docs' examples, the diagnostics, whether delegation (Q6) comes early); they do not decide whether `coro` ships.
+**The gates and the evidence**, produced by C-0b, E-b and G-1. Rows 1 and 4 are gates: C-1 does not merge until each holds. Rows 2 and 3 shape C-1 to C-5's scope (the docs' examples, the diagnostics, whether delegation (Q6) comes early); they do not decide whether `coro` ships.
 
 | | Evidence | Kind | Reads as |
 | --- | --- | --- | --- |
 | 1 | The executable model accepts §8's positive rows and rejects its negative rows, and the ablation of C16 turns each negative row into a dangling read | **Gate** | The rules are right; without this, no C-1. If C16 alone fails, v1 ships with owned resume arguments only and the borrowed form waits for a sound rule |
 | 2 | A census of hand-written resumable machines (a state tag plus a step method) in `std` and the example repositories | Scope | Demand: which machines C-4 converts and which the docs show |
-| 3 | An eval arm: the same push tasks (a framed decoder, a handshake, a tick-driven controller) written as a state struct and as a `coro`, on a G-1 branch build, graded on first-attempt compile and on behaviour, with the consumer loop graded separately | Scope | Where models go wrong, so the diagnostics, the `yo explain` pages and the pack target it. The consumer side is where errors are expected |
-| 4 | G-4's results for `gen` | **Gate** | Whether the shared body, its diagnostics and its repairs work for models at all |
+| 3 | An eval arm: the same push tasks (a framed decoder, a handshake, a tick-driven controller) written as a state struct and as a `coro`, on a C-1 build, graded on first-attempt compile and on behaviour, with the consumer loop graded separately | Scope | Where models go wrong, so the diagnostics, the `yo explain` pages and the pack target it. The consumer side is where errors are expected |
+| 4 | E-b at the v0.2.86 decision adopts `gen`, and G-1 is merged with the corpus green in `target` mode | **Gate** | Whether the shared body, its diagnostics and its repairs work for models at all (G-4, in C-1's release, is too late to gate it) |
 
 Q1 is answered by this split: the gates are pass or fail, and rows 2 and 3 carry no threshold.
 
 ## 10. The PRs
 
+The releases follow [`POST_VBD_PLAN`](POST_VBD_PLAN.md) §4's map to v0.3.0. The generators decision moved from v0.2.88 to v0.2.86 on 2026-12-01 (the maintainer asked for `gen` and `coro` in 0.3; the model, benchmark and eval conditions stay hard gates), and C-1 moved from v0.2.90–91 to v0.2.89 with it. See GENERATORS.md §10.
+
 | PR | Release | Seed | Content | Size | Gate beyond Tier 1 |
 | --- | --- | --- | --- | --- | --- |
 | **C-0a** | now | no | This plan; §7's four findings filed; GENERATORS.md §10 and §11, the plan index and the roadmap point here | S | refs check; fmt |
-| **C-0b** | v0.2.83–87, with G-0c | no | The typing model and corpus take the resume argument; §8's rows in `today` mode; the C16 ablation; the C model's table as a benchmark; §9's census script; the eval arm's tasks | M | the corpus in `today` mode |
-| **G-1** | v0.2.88–89 | A | Builds the general body (GENERATORS.md §6, "The general body") | — | — |
-| **C-1** | after G-3, v0.2.90–91 | A | `coro` reserved; `Coroutine` and `CoroutineState` in the prelude; C1–C13 and C16; the lowering; the diagnostics; CV-0; `tests/coroutines.test.yo` | M | §9's gates; the corpus in `target` mode; ASan; an emit-diff of `src/main.yo` with no change |
-| **C-2** | after C-1 | A | `Box(C) <: Coroutine(R)` forwarding; the `Dyn` form; C12's `yo fix` repair; the benchmarks | M | §5's table on a real build |
-| **C-3** | with or right after C-1 | A | C14; CV-1 (lane E) | M | contract fixtures |
-| **C-4** | one release after C-1 | B | Docs in both languages; the pack; `yo explain`; the iterator adapter if a use exists; `std/http/wire.yo` | M | develop's battery |
+| **C-0b** | v0.2.83, with G-0c | no | The typing model and corpus take the resume argument; §8's rows in `today` mode; the C16 ablation; the C model's table as a benchmark; §9's census script; the eval arm's tasks. Built on `v0283/gen0`; results in §8, "C-0b as built" | M | the corpus in `today` mode |
+| **G-1** | v0.2.87 | A | Builds the general body (GENERATORS.md §6, "The general body") | — | — |
+| **Matcher fix** | v0.2.88, beside G-2's `Box(I) <: Iterator` | no | A generic impl whose trait argument the receiver does not bind (audit #2215, finding 5): general S2 work in `src/evaluator/values/impl.yo`, tested on the hand-written twin | M | the issue's reproducers as tests |
+| **C-1** | after G-3, v0.2.89 | A | `coro` reserved; `Coroutine` and `CoroutineState` in the prelude; C1–C13 and C16; the lowering; the diagnostics; CV-0; `tests/coroutines.test.yo`; the coroutine benchmarks on the C-1 build | M | §9's gates; the corpus in `target` mode; §5's table on the C-1 build; ASan; an emit-diff of `src/main.yo` with no change |
+| **C-2** | v0.2.90 | A | The `Box(C) <: Coroutine(R)` prelude impl (`C : ?Sized`); the `Dyn` rows; C12's `yo fix` repair | M | the `Dyn` rows run |
+| **C-3** | v0.2.89 | A | C14; CV-1 (lane E) | M | contract fixtures |
+| **C-4** | v0.2.90 | B | Docs in both languages; the pack; `yo explain`; the iterator adapter if a use exists; `std/http/wire.yo`. Limited to the C-1/C-3 surface: no `Box(C)` forwarding, no `Dyn`; the docs' erased-form section merges after C-2 or in v0.3.0's docs pass | M | develop's battery |
 | **C-5** | on demand | A, B | CV-2; delegation; lending yields; the fixed-origin argument; async coroutines | L each | — |
 
 - **Seed gating.** C-1 adds one builtin name. The prelude text (the trait and the enum) is plain Yo that the v0.2.80 seed accepts, so it can land in the same PR. std writes `coro` one release later (C-4).
-- **Blocked by** §7's three shared prerequisites, as G-1 and G-2 are.
+- **Blocked by** §7's three shared prerequisites, as G-1 and G-2 are, and by audit #2215's two S1s (O7-b's bound matching, the `Feed` write-back): hard C-1 prerequisites, landing by v0.2.87 (target v0.2.83). Finding 4 (`Item := &T`) landed in v0.2.83, ahead of its G-0d slot.
+- **If the matcher fix slips**, 0.3 ships with `b.*.resume(arg)` and the forwarding impl moves to v0.3.x.
 
 ## 11. Rejected, and open
 
@@ -568,8 +627,8 @@ Open questions:
 | --- | --- | --- |
 | **Q1** | §9's thresholds | Answered 2026-11-29: rows 1 and 4 are pass-or-fail gates; rows 2 and 3 shape scope and carry no threshold |
 | **Q2** | The spelling of a parameterised trait with bindings | Keep one: `Tr(args)(Assoc := T)`. E0603 on the one-application form gains a help line that names it |
-| **Q3** | Naming an `Impl` result type, so that a struct field can hold a coroutine unboxed | One question with GENERATORS Q3 and ALLOCATION_FREE_ASYNC Q7. It weighs more here: a protocol object usually lives in a connection struct. Until then, the box |
-| **Q4** | A `coro` parameter that spells an origin (the fixed-origin reading: the argument may be kept across resumes, and the consumer's lend lasts as long as the coroutine) | Reserved, an error in v1. Sound in principle and expressible by hand today; blocked by §7's S1, and its rows must be in the model first |
+| **Q3** | Naming an `Impl` result type, so that a struct field can hold a coroutine unboxed | One question with GENERATORS Q3 and ALLOCATION_FREE_ASYNC Q7. It weighs more here: a protocol object usually lives in a connection struct. Until then, the box, and for a borrowing coroutine `Box(Dyn(…, p))` after N2f (C11) |
+| **Q4** | A `coro` whose `R` spells an origin, on the parameter or through the slot (the fixed-origin reading: the argument may be kept across resumes, and the consumer's lend lasts as long as the coroutine) | Reserved, E0932 in v1; the `coro` surface is per-resume only. Sound in principle and expressible by hand on a concrete receiver; against a bound that spells the origin it is E0602 until its rows are in the model (O7-b, audit #2215 ruling 1) |
 | **Q5** | Lending yields: an item that borrows the frame or the resume argument, good until the next resume | Not in v1 (C2). The hand-written form already has the lending reading (§7). Needs a rule for an elided `&` in a `Yield :=` binding of an `Impl` result, and its own soundness pass |
 | **Q6** | Delegation (`yield_from`) | Written out as a loop in v1. With a resume value the loop routes arguments as well as items, so sugar is worth more here than for `gen`; decided on eval evidence |
 | **Q7** | `io.await` in a `coro` body | Deferred with GENERATORS Q9 and Q13. C13 keeps the form free |
@@ -578,3 +637,21 @@ Open questions:
 | **Q10** | Histories and trace contracts | CV-2, on demand |
 | **Q11** | C16's "drop is a use" for a type whose drop never reads through the origin (`ArrayList(&T)`) | Strict in v1: such a value is live until its drop. Relaxing it needs a per-type fact the checker does not have |
 | **Q12** | The iterator adapter over `Coroutine(unit)(Yield := Y, Return := unit)` | Explicit, in std, with a done flag; written when a use appears |
+| **Q13** | Infinite coroutines (`Return := never`) | Not in 0.3 (audit #2215, ruling 10). Infinite coroutines use `Return := unit` and a `.Complete(_) => ()` arm in v1; loop divergence plus uninhabited-variant exhaustiveness is one additive post-0.3 change. Today `while(true, …)` with no `break` types `unit` (E0604 against `-> never`), and a `never` payload does not make a variant uninhabited (E0607: the arm is still required) |
+
+## Audit #2215
+
+[#2215](https://github.com/shd101wyy/Yo/issues/2215) audited this plan on 2026-12-01 against `0dcef6622`; the maintainer's coordinator accepted the advisor's eleven rulings the same day. One line per finding:
+
+| # | Finding | Status | Where |
+| --- | --- | --- | --- |
+| 1 | `Coroutine(R)` conflates per-resume and fixed-origin impls; `Keep(p)` satisfies an elided bound (live S1) | Ruling 1: O7-b in REFERENCES_AND_ORIGINS, cited by C16; Q4 stays reserved; the surface is per-resume only in v1. The S1 is filed against trait-bound matching by lane v83-coro-s1 (placeholder until filed); a hard C-1 prerequisite | §2 C16, §3, §7, §10, Q4 |
+| 2 | A by-value `Feed` bypasses E0923 and the write-back (live S1); §3's row 6 was false about today | Ruling 5: E0923 on an elided `Feed`. The S1 is lane v83-coro-s1's `issues/2026-12-01-…feed…` (placeholder until filed); a hard C-1 prerequisite | §3 row 6, §7, §8 |
+| 3 | Values evaluated before a `yield` and used after it were unchecked | Ruling 8: crossing values, no two-phase receiver (E0931 with a help). `tests/generators/model.yo` tracks them; four rows | §2 C6, §3, §5, §8 |
+| 4 | `Item := &T`, `Yield := &T`, `Return := &T` failed `yo check` | Fixed in v0.2.83: [`issues/fixed/2026-11-28-an-associated-type-binding-to-a-reference-type-is-read-as-a-local-borrow.md`](../../issues/fixed/2026-11-28-an-associated-type-binding-to-a-reference-type-is-read-as-a-local-borrow.md) | §7, §10 |
+| 5 | `Box(C) <: Coroutine(R)` cannot match | Filed S2: [`issues/2026-12-01-a-generic-impl-never-matches-when-the-receiver-does-not-bind-a-trait-argument.md`](../../issues/2026-12-01-a-generic-impl-never-matches-when-the-receiver-does-not-bind-a-trait-argument.md); the matcher fix at v0.2.88, C-2 keeps the prelude impl | §7, §10 |
+| 6 | §6's contracts | 6.1 decided (ruling 2). Open: 6.2, `running_mean`'s `completes` is unprovable from its invariant (nothing relates `x` to the resume argument) and `sum + x` can overflow; 6.3, a run-time `yields`/`completes` assert reading `a` as on entry when `R` is move-only or `&mut`; 6.4, GENERATORS §7's `&`-parameter freeze rule is not inherited, and §6 has no fixtures under `tests/generators/spec/`. All before CV-1 | §6 |
+| 7 | Lowering and drop | Ruling 3 (G9/C9), ruling 4 (`x = yield(e)`, a discarded `yield(e);`); the `R = unit` ABI note and the mid-loop `return` requirement | §2 C9, §3, §5; GENERATORS §2 G9, §6 |
+| 8 | Rule and model gaps | Ruling 5 (slot origin, E0932), ruling 6 (E0613), ruling 7 (`Sync`); the three C11 rows and `coro-zero-param-non-unit-slot`; the N2f note | §2 C2, C7, C11, C16, §8 |
+| 9 | Eval, census and schedule | `guide-C.md` fixed; the census's blind spots noted; ruling 11 (gate 4 names E-b, row 3 a C-1 build, C-4 limited to C-1/C-3, the matcher at v0.2.88, the benchmarks at v0.2.89) | §8, §9, §10 |
+| 10 | Suggestions | 10.1 is ruling 1; 10.2 is ruling 9 (`Option(C)`); 10.3 is ruling 10 (Q13). 10.4, the HTTP framer completing with `(message, consumed_bytes)`, is C-4's to weigh; 10.5 is the list of findings 3, 8 and 9.1, all done here | §1, §11 |

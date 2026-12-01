@@ -5,7 +5,7 @@ annotated with contracts (and, in verify mode, **unannotated** functions
 too) are symbolically executed and their proof obligations are discharged
 by the pinned [Z3](https://github.com/Z3Prover/z3) SMT solver. A proof
 replaces runtime checks; a refutation is a compile error with a concrete
-counter-example. Design record: `plans/backlog/FORMAL_VERIFICATION.md`.
+counter-example.
 
 ```bash
 # Verify a file (or directory) — non-zero exit if anything fails
@@ -751,6 +751,12 @@ guard. Nothing was proved because nothing was asked. The report line reads
 neither `--strict` nor `--deny` fails on it (`--deny vacuous` is a usage
 error). Watch the summary's `(N of the ok vacuous)` count instead.
 
+`yo check` and `yo compile` print no line for a function that has no contract
+of its own and nothing the verifier checks in its body: an `outside-subset`
+function, or an `ok` with no obligation at all (a guard the verifier could not
+prove is not "nothing", so it is still reported). `yo verify` lists every
+function, in the text report and in `--format json`.
+
 Every run ends with a summary line — counts for all nine outcomes (zeros
 included, so it is greppable), how many of the `ok` results were
 *vacuous* (they discharged no obligation at all), the number of solver
@@ -861,7 +867,7 @@ outcome. `yo verify` proves them only under `--elision`, so a plain run's
 report is unchanged. Without a solver nothing is proved, so nothing is
 removed. `--no-guard-elision` keeps every guard, and
 `scripts/check-guard-elision.py` checks that each removed guard has a proof
-naming its site (plans/backlog/SAFE_MODE_5B_VERIFIED_GUARD_ELISION.md).
+naming its site.
 
 ## The verifiable subset (current state)
 
@@ -888,7 +894,7 @@ runtime assert).
 | `&mut` params — the reassignable two-state binding (`old(v)` reads the entry snapshot) | ✅ verified (V5) |
 | `std/spec` ghost collections — Seq (`seq_unit`/`seq_append`/`seq_len`/`seq_nth`, SMT `Seq`), Multiset (`ms_single`/`ms_add`/`ms_count`, elem→count `Array`), Set (`set_single`/`set_add`/`set_contains`, membership `Array`), `str_bytes` (str content as `Seq(u8)`) | ✅ verified (V5) |
 | Fixed-length `Array(T, N)` values — `a(i)` reads (`select`), `a(i) = v` index writes (an SSA rebind through `store`), `index-in-bounds` AoRTE obligations, and `ms_of(a)` (the array's elements as a ghost Multiset — what `permutation` specs are made of) | ✅ verified (V5 task 6) |
-| `ArrayList(T)` values with an integer/bool `T` — modeled as a ghost pair (contents, len): `xs.len()`, `xs.is_empty()`, `xs(i)` reads under `index-in-bounds` (`i < xs.len()`), list-typed parameters and callee results, so `requires(i < xs.len())` and `ensures(r.len() == (a.len() + b.len()))` discharge modularly (the ATS/DML length-indexed list, `plans/archive/ATS_STYLE_INDEXED_TYPES.md` R1). Mutation through the std `assumed()` contracts (`new`/`with_capacity` ensure `len() == 0`; `push`/`insert`/`remove`/`swap_remove`/`swap`/`drain` relate `len()` to `old(len())`; a contract that never mentions `old(self)` promises the list unchanged): a method call rebinds the receiver to a fresh list term related to the old one by the callee's `ensures`, `old(...)` inside that ensures reads the pre-call state, and a loop over `push` carries the receiver in its havoc set — so `concat`'s body proves `r.len() == (a.len() + b.len())`. Which arguments a call may change is inferred from `old(<param>)` in the contract and from `&mut` parameters, and a callee with an open frame (§modular above) may change every list in scope (`issues/questions/modifies-clause-for-callee-side-effects.md`). `xs.get(i)` is the total read (`Some(select)` in bounds, `None` past the end — no obligation) and `xs.pop()` returns `Some(last)` and rebinds the receiver to length − 1 when non-empty, `None` and unchanged when empty; both are the call's own `Option(T)` datatype. The model tracks each name as its own list, so a body that mutates a list is a subset error while a second name could be the same list: a list-typed local bound from anything but `ArrayList(T).new()`/`with_capacity(n)`, or a second parameter of the mutated parameter's list type unless the requires states `distinct` for the pair (`issues/fixed/verifier-list-model-ignores-aliasing.md`, §Two lists). A contracted GENERIC fn is verified abstractly: its type parameter is an uninterpreted sort that supports only equality and pass-through. A `ghost_fn` with `decreases` may recurse: it becomes an uninterpreted function defined by a triggered axiom, and its own task proves the measure decreases (R2 slice 1). A unit-returning `ghost_fn` with an `ensures` is a lemma, proved by induction and used through `ghost(lemma(...))` (§Lemmas). List equality is extensional, and `seq_of(xs)` gives a list-backed Seq (§Sequences over lists). In `a ==> b`, and in a loop invariant's later conjuncts, the obligations that the walk of `b` (or of a later conjunct) emits are owed only where `a` (the earlier conjuncts) hold. Nested lists stay outside | ✅ verified (R1 slices 1–3, R2) |
+| `ArrayList(T)` values with an integer/bool `T` — modeled as a ghost pair (contents, len): `xs.len()`, `xs.is_empty()`, `xs(i)` reads under `index-in-bounds` (`i < xs.len()`), list-typed parameters and callee results, so `requires(i < xs.len())` and `ensures(r.len() == (a.len() + b.len()))` discharge modularly (the ATS/DML length-indexed list). Mutation through the std `assumed()` contracts (`new`/`with_capacity` ensure `len() == 0`; `push`/`insert`/`remove`/`swap_remove`/`swap`/`drain` relate `len()` to `old(len())`; a contract that never mentions `old(self)` promises the list unchanged): a method call rebinds the receiver to a fresh list term related to the old one by the callee's `ensures`, `old(...)` inside that ensures reads the pre-call state, and a loop over `push` carries the receiver in its havoc set — so `concat`'s body proves `r.len() == (a.len() + b.len())`. Which arguments a call may change is inferred from `old(<param>)` in the contract and from `&mut` parameters, and a callee with an open frame (§modular above) may change every list in scope (`issues/questions/modifies-clause-for-callee-side-effects.md`). `xs.get(i)` is the total read (`Some(select)` in bounds, `None` past the end — no obligation) and `xs.pop()` returns `Some(last)` and rebinds the receiver to length − 1 when non-empty, `None` and unchanged when empty; both are the call's own `Option(T)` datatype. The model tracks each name as its own list, so a body that mutates a list is a subset error while a second name could be the same list: a list-typed local bound from anything but `ArrayList(T).new()`/`with_capacity(n)`, or a second parameter of the mutated parameter's list type unless the requires states `distinct` for the pair (`issues/fixed/verifier-list-model-ignores-aliasing.md`, §Two lists). A contracted GENERIC fn is verified abstractly: its type parameter is an uninterpreted sort that supports only equality and pass-through. A `ghost_fn` with `decreases` may recurse: it becomes an uninterpreted function defined by a triggered axiom, and its own task proves the measure decreases (R2 slice 1). A unit-returning `ghost_fn` with an `ensures` is a lemma, proved by induction and used through `ghost(lemma(...))` (§Lemmas). List equality is extensional, and `seq_of(xs)` gives a list-backed Seq (§Sequences over lists). In `a ==> b`, and in a loop invariant's later conjuncts, the obligations that the walk of `b` (or of a later conjunct) emits are owed only where `a` (the earlier conjuncts) hold. Nested lists stay outside | ✅ verified (R1 slices 1–3, R2) |
 | Ghost code (`ghost`/`ghost_fn` erasure) | ✅ verified (V5 task 3) |
 | Trait-method contracts — INHERITANCE onto clause-less impl methods + the VARIANCE obligations (`trait.requires ⇒ impl.requires` contravariant, `impl.ensures ⇒ trait.ensures` covariant) as synthetic `impl-variance@…` tasks | ✅ verified (V6 task 1) |
 | Contracted GENERIC functions at call sites — `requires` discharged and `ensures` assumed per monomorphized call site (the generic body itself stays unwalked) | ✅ verified (V6 task 2) |
@@ -960,14 +966,52 @@ invariants — is `tests/spec/fixtures/valid/spec-insertion-sort.yo`.
 ## The solver
 
 One pinned Z3 (see `Z3_VERSION` in `src/verifier/z3.yo`; currently
-5.1.0). Resolution order: `--solver-path <path>` → `YO_Z3_PATH` → the
-pinned install under `~/.cache/yo/solvers/` → automatic one-time download
-from GitHub Releases. A `--solver-path` that does not exist is a hard
-error (`verify: solver path '…' does not exist`), never a fallback to
-discovery. Verdicts are cached per-obligation under
+5.1.0). Every Yo release builds it from source as one self-contained `z3`
+binary for each platform it publishes (static on Linux, so it runs on glibc
+and musl systems alike) and publishes it next to the compiler as
+`yo-v<version>-<target-triple>-z3.tar.gz`. It lives in the solver cache,
+`~/.cache/yo/solvers/z3-<pin>-<target-triple>/bin/z3`
+(`%LOCALAPPDATA%\yo\cache\solvers\…` on Windows, `$YO_CACHE_DIR/solvers/`
+when that is set).
+
+How it gets there:
+
+| Command | Fetches the solver |
+| --- | --- |
+| `install.sh`, `install.ps1` | with the compiler (`--no-solver` / `-NoSolver` to skip) |
+| `yo version install <v>` | with that version |
+| `yo build` | on first need: a build whose compiles had proofs to run and found no solver at all fetches it at the end, and the next build proves (`--offline` fetches nothing) |
+| `yo verify` | when it finds none |
+| `yo check`, `yo compile`, `yo lsp` | never: they do not touch the network |
+
+Resolution order: `--solver-path <path>` (`yo verify`) → `YO_Z3_PATH` →
+the solver cache. A `--solver-path` that does not exist is a hard error
+(`verify: solver path '…' does not exist`), never a fallback to discovery.
+
+**Without a solver.** A missing solver, a `YO_Z3_PATH` that names no file,
+and a solver that cannot run (say, a binary for another platform) are one
+case. The solver is probed once per run, and `yo check`, `yo compile` and
+`yo build` report it in one line for the whole run, not once per function,
+file or artifact:
+
+```text
+verify: no Z3 solver found — verify+ contracts keep their runtime asserts, so nothing is proved. Run 'yo verify <file>' once to fetch Z3 5.1.0, or point YO_Z3_PATH at one.
+```
+
+A `verify+` module then keeps every runtime check and the build passes. A
+`verify` module has no runtime `ensures` checks to fall back on, so `yo
+compile` and `yo build` fail. `--require-solver` (on `check`, `compile` and
+`build`) or `YO_REQUIRE_SOLVER=1` turns the line into an error for every
+mode, so what CI proves is what ships. Whether a solver ran, and which one,
+is part of each `yo build` artifact's cache stamp: an artifact built without
+the solver is rebuilt once it is installed. Verdicts are cached per-obligation under
 `~/.cache/yo/verify-cache/` (keyed by the sha256 of the query, the
 solver binary's own `--version` output, and the run options); pass
-`--no-cache` to bypass. Determinism comes from `:rlimit` budgets (not
+`--no-cache` to bypass. The query is the one the solver receives: the names
+the compiler generates are numbered in order of appearance, and a query
+declares only the sorts and datatypes it uses, so a function keeps its
+verdicts when lines are inserted above it, when its file is named by
+another path, and when it is verified alone or with other modules. Determinism comes from `:rlimit` budgets (not
 wall-clock) and a fixed `:random-seed 0`, so only reproducible verdicts
 are cached: `proved`, `refuted`, and an `unknown` whose rlimit ran out.
 An `unknown` the wall-clock backstop cut short (a loaded machine) reads

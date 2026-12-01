@@ -36,7 +36,6 @@ pragma(Pragma.AllowUnsafe);
 { remove_dir_all } :: import("std/fs/walker");
 { copy } :: import("std/fs/file");
 { TempDir } :: import("std/fs/temp");
-{ env } :: import("std/env");
 {
   host_target,
   is_target_windows,
@@ -51,22 +50,14 @@ pragma(Pragma.AllowUnsafe);
   get_install_versions_dir,
   get_install_version_dir
 } :: import("./cache.yo");
+{ yo_github_repo, yo_releases_download_url } :: import("./version.yo");
+{ try_fetch_z3_release } :: import("./verifier/z3.yo");
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
 /// The first release that ships native bundles for all platforms.
 MIN_BUNDLE_VERSION :: "0.2.1";
-/// Overridable for forks/tests — matches scripts/install.sh's YO_REPO.
-/// Computed lazily (env reads are runtime, not comptime).
-_github_repo :: (fn() -> String)(
-  match(
-    env.var(`YO_REPO`),
-    .Ok(r) => r,
-    .Err(_) => `shd101wyy/Yo`
-  )
-);
-_releases_api_url :: (fn() -> String)(`https://api.github.com/repos/${_github_repo()}/releases`);
-_releases_download_url :: (fn() -> String)(`https://github.com/${_github_repo()}/releases/download`);
+_releases_api_url :: (fn() -> String)(`https://api.github.com/repos/${yo_github_repo()}/releases`);
 // ---------------------------------------------------------------------------
 // Local helpers
 // ---------------------------------------------------------------------------
@@ -102,12 +93,12 @@ _json_string_for_key :: (fn(json : &String, key : &String) -> Option(String))({
 compare_semver :: (fn(a : &String, b : &String) -> i64)({
   pa := a.split(String.from("."));
   pb := b.split(String.from("."));
-  na0 := match(pa.get_cloned(usize(0)), .None => i64(0), .Some(s) => match(s.parse_i64(), .None => i64(0), .Some(n) => n));
-  nb0 := match(pb.get_cloned(usize(0)), .None => i64(0), .Some(s) => match(s.parse_i64(), .None => i64(0), .Some(n) => n));
-  na1 := match(pa.get_cloned(usize(1)), .None => i64(0), .Some(s) => match(s.parse_i64(), .None => i64(0), .Some(n) => n));
-  nb1 := match(pb.get_cloned(usize(1)), .None => i64(0), .Some(s) => match(s.parse_i64(), .None => i64(0), .Some(n) => n));
-  na2 := match(pa.get_cloned(usize(2)), .None => i64(0), .Some(s) => match(s.parse_i64(), .None => i64(0), .Some(n) => n));
-  nb2 := match(pb.get_cloned(usize(2)), .None => i64(0), .Some(s) => match(s.parse_i64(), .None => i64(0), .Some(n) => n));
+  na0 := match(pa.get_cloned(usize(0)), .None => i64(0), .Some(s) => match(s.parse(i64).ok(), .None => i64(0), .Some(n) => n));
+  nb0 := match(pb.get_cloned(usize(0)), .None => i64(0), .Some(s) => match(s.parse(i64).ok(), .None => i64(0), .Some(n) => n));
+  na1 := match(pa.get_cloned(usize(1)), .None => i64(0), .Some(s) => match(s.parse(i64).ok(), .None => i64(0), .Some(n) => n));
+  nb1 := match(pb.get_cloned(usize(1)), .None => i64(0), .Some(s) => match(s.parse(i64).ok(), .None => i64(0), .Some(n) => n));
+  na2 := match(pa.get_cloned(usize(2)), .None => i64(0), .Some(s) => match(s.parse(i64).ok(), .None => i64(0), .Some(n) => n));
+  nb2 := match(pb.get_cloned(usize(2)), .None => i64(0), .Some(s) => match(s.parse(i64).ok(), .None => i64(0), .Some(n) => n));
   diff0 := (na0 - nb0);
   diff1 := (na1 - nb1);
   diff2 := (na2 - nb2);
@@ -367,7 +358,7 @@ _contains_version :: (fn(xs : &ArrayList(String), name : &String) -> bool)({
 /// The versions under `versions_dir` that `known` does not list yet. The
 /// async body returns them rather than pushing into a caller's list: a
 /// collection it captured is its own copy once collections are values
-/// (plans/VALUES_BY_DEFAULT.md §3.13).
+/// (plans/archive/VALUES_BY_DEFAULT.md §3.13).
 _scan_versions_root :: (
   fn(
     versions_dir : &String,
@@ -486,7 +477,7 @@ _http_get :: (
       // Unauthenticated GitHub API rate limit (60 requests/hour/IP).
       e.exn.throw(
         dyn(
-          Box.new(`GitHub API rate limit reached (HTTP 403). Wait a bit and retry, or check https://github.com/${_github_repo()}/releases in a browser.`)
+          Box.new(`GitHub API rate limit reached (HTTP 403). Wait a bit and retry, or check https://github.com/${yo_github_repo()}/releases in a browser.`)
         )
       );
     });
@@ -668,11 +659,11 @@ download_version :: (
     e.io.await(create_dir_all(Path.new(get_global_versions_cache_dir()), e.io), e);
     tmp_dir := e.io.await(TempDir.new_in(Path.new(get_global_versions_cache_dir()), e.io), e);
     tmp_path_str := tmp_dir.path().to_string();
-    (url : String) = `${_releases_download_url()}/v${owned_version}/${bundle_name}.tar.gz`;
+    (url : String) = `${yo_releases_download_url()}/v${owned_version}/${bundle_name}.tar.gz`;
     (tarball_path : String) = `${tmp_path_str}/${bundle_name}.tar.gz`;
     println(`Downloading Yo v${owned_version} (${bundle_name}) from GitHub Releases...`);
     code_str := e.io.await(_download_file(&url, &tarball_path, e.io), e);
-    (code : i64) = match(code_str.parse_i64(), .None => i64(0), .Some(c) => c);
+    (code : i64) = match(code_str.parse(i64).ok(), .None => i64(0), .Some(c) => c);
     // Pre-triple fallback: the short `yo-v<v>-<os>-<arch>[-musl]` name.
     if(code == i64(404), {
       // NOT named `short`: that shadows the prelude C-interop integer type,
@@ -684,10 +675,10 @@ download_version :: (
       short_name := host_bundle_name(&owned_version, e.exn);
       println(`No ${bundle_name}.tar.gz on v${owned_version} — retrying the pre-triple bundle name (${short_name})...`);
       bundle_name = short_name;
-      url = `${_releases_download_url()}/v${owned_version}/${bundle_name}.tar.gz`;
+      url = `${yo_releases_download_url()}/v${owned_version}/${bundle_name}.tar.gz`;
       tarball_path = `${tmp_path_str}/${bundle_name}.tar.gz`;
       short_code_str := e.io.await(_download_file(&url, &tarball_path, e.io), e);
-      code = match(short_code_str.parse_i64(), .None => i64(0), .Some(c1) => c1);
+      code = match(short_code_str.parse(i64).ok(), .None => i64(0), .Some(c1) => c1);
     });
     // Linux glibc-era fallback: releases that predate the musl legs only
     // published `yo-v<v>-linux-<arch>` bundles. On a glibc host that bundle
@@ -697,16 +688,16 @@ download_version :: (
       legacy := _host_bundle_name_base(&owned_version, e.exn);
       println(`No ${bundle_name}.tar.gz on v${owned_version} — retrying the pre-musl bundle name (${legacy})...`);
       bundle_name = legacy;
-      url = `${_releases_download_url()}/v${owned_version}/${bundle_name}.tar.gz`;
+      url = `${yo_releases_download_url()}/v${owned_version}/${bundle_name}.tar.gz`;
       tarball_path = `${tmp_path_str}/${bundle_name}.tar.gz`;
       legacy_code_str := e.io.await(_download_file(&url, &tarball_path, e.io), e);
-      code = match(legacy_code_str.parse_i64(), .None => i64(0), .Some(c2) => c2);
+      code = match(legacy_code_str.parse(i64).ok(), .None => i64(0), .Some(c2) => c2);
     });
     if(code == i64(404), {
       e.io.await(_cleanup_failed_download(&version_dir, tmp_dir.path(), e.io, e.exn), e);
       msg := `Yo v${owned_version} has no ${bundle_name}.tar.gz release asset.`;
       msg.push_string(String.from("\nRun `yo version list --remote` to see the published releases, or check "));
-      msg.push_string(`https://github.com/${_github_repo()}/releases`);
+      msg.push_string(`https://github.com/${yo_github_repo()}/releases`);
       e.exn.throw(dyn(Box.new(msg)));
     });
     if(code >= i64(400), {
@@ -760,6 +751,16 @@ download_version :: (
     println(`Installed Yo v${owned_version} to ${version_dir}`);
     // 4. Clean up the temp directory (the tarball stays behind in it).
     e.io.await(remove_dir_all(tmp_dir.path(), e.io), e);
+    // 5. The release's Z3 solver comes with the compiler
+    // (plans/backlog/DEFAULT_ON_VERIFICATION.md, step SD). A release that
+    // publishes none, or a failed download, is a note, not a failed install:
+    // that compiler's `yo build` fetches the solver on first need.
+    solver := e.io.await(try_fetch_z3_release(&owned_version, e.io), e);
+    match(
+      solver,
+      .Ok(where) => println(`Installed the Z3 solver of Yo v${owned_version} under ${where}`),
+      .Err(why) => println(`No Z3 solver installed for Yo v${owned_version}: ${why}`)
+    );
     version_dir
   })
 });

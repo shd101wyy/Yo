@@ -312,6 +312,12 @@ push :: (fn(self : ArrayList(T), item : T) -> unit)
 - **`--path <dir>`**: index an arbitrary tree instead (the dev flow — `yo
   context --path ./src Main` works on the compiler itself); keyed by the
   same content-hash scheme so foreign trees don't collide with std's cache.
+  The key also names the std the tree is evaluated against: a tree that
+  holds a `prelude.yo` (a std copy, a checkout's `std/`) is evaluated
+  against itself — as `yo check ./std` does — and keys as `std self`; any
+  other tree is evaluated against the binary's std (or an explicit
+  `--std-path` / `YO_STD`, which always wins) and keys on that std's content
+  hash. So one evaluation's index is never served for another.
 - **Env pins for tests and CI**: `$YO_CONTEXT_PACK` (D2) and
   `$YO_CONTEXT_CACHE` (cache-dir override), mirroring `YO_SKILLS`/`YO_STD`.
 
@@ -512,7 +518,7 @@ manifest/cli cases; internal test for the manifest→store walk.
 > workflow" no longer holds. The shipped skills and `yo skills install` were
 > deleted (v0.2.79), and each fact now has one home: the pack, a manual, or
 > `.github/instructions/` (decisions D1 and D2 of
-> [`backlog/AGENT_KNOWLEDGE_CONSOLIDATION.md`](../backlog/AGENT_KNOWLEDGE_CONSOLIDATION.md)).
+> [`AGENT_KNOWLEDGE_CONSOLIDATION.md`](AGENT_KNOWLEDGE_CONSOLIDATION.md)).
 
 > **Status: LANDED (PR `feat/yo-context-c6`, stacked).** `yo init`'s
 > AGENTS.md recipe leads the toolchain block with `yo context` (+ `check`);

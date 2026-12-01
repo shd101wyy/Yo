@@ -1,0 +1,3068 @@
+//! The G-0c / C-0b reference checker for the suspendable body
+//! (plans/backlog/GENERATORS.md §9.1, plans/backlog/COROUTINES.md §8 and §9 row 1).
+//!
+//! An executable model of G1–G14 and C1–C16 over a toy language, in the shape
+//! of decision 43's N0 checker (`tests/origins/model.yo`), with two halves:
+//!
+//! - **The checker** (`check_text`, `check_ablated`) gives a row its verdict:
+//!   `ACCEPT`, or the rule that rejects it. One body kind takes three types,
+//!   `(R, Y, T)` (GENERATORS.md §6, "The general body"): `gen` is
+//!   `(unit, Y, unit)`, `coro` takes its parameter as `R`. `yield` is an
+//!   expression of type `R`. G6, C6 and C16 are one liveness rule over a set of
+//!   origins that end at a suspension: the frame's places (the body's locals
+//!   and by-value captures) and the per-resume origin `RHO`.
+//! - **The interpreter** (`run_text`) executes the same program with a store
+//!   of cells, each with a liveness flag and a write stamp, and a body that
+//!   really suspends at a `yield` (an explicit control stack per instance). A
+//!   move of a generator relocates its frame (new cells; the old ones die),
+//!   a scope's end kills its cells, the consumer lends a fresh place for each
+//!   resume. A read through a dead cell is `DANGLING`; through a cell its
+//!   owner wrote after the borrow, `STALE`; a resume after completion,
+//!   `TRAP`. So a rule's ablation is shown to matter: with the rule off the
+//!   checker accepts the row and the run reads freed or moved memory.
+//!
+//! Places are small integers and an origin is a set of places (a `u64`). A
+//! reference parameter's elided origin is a fresh outer place (the caller's
+//! lent place); `RHO` is the per-resume origin, rigid: no carried origin
+//! contains it (COROUTINES.md §3).
+//!
+//! The rule names a row expects are the manifest's (`tests/generators/corpus.tsv`):
+//! existing codes (E0601 E0602 E0610 E0612 E0613 E0901 E0909 E0911 E0912
+//! E0916 E0923 E0939 E0940) and the suspendable-body family the plans name
+//! but G-1/C-1 number: `YIELD_PLACEMENT` (G4 G5 C4 C5), `LIVE_ACROSS_YIELD`
+//! (G6 C6 C16), `BODY_FORM` (G1 G3 C1 C16's spelled origin), `FRAME_CYCLE`
+//! (G12 C12), `AWAIT_IN_BODY` (G13 C13), `TRY_ITEM` (G14), and
+//! `IMPL_POSITION` (G11's positional rule).
+//!
+//! The toy language is s-expressions; `tests/generators/model-corpus.test.yo`
+//! holds one program per corpus row. Forms:
+//!
+//! - Declarations: `(fn NAME ((x TYPE) ...) RESULT STMT...)`,
+//!   `(global NAME TYPE [mut|nonsync])`, `(from E2 E1)` (`E2 <: From(E1)`),
+//!   `(impl Iterator blanket|concrete)`, `(impl-position field|fn-type|dyn-method)`.
+//! - Types: `int i64 bool unit str` and error names; `(ref T O)`, `(mut T O)`
+//!   with `O` = `_` (elided) or `'p` (spelled); `(list T) (rc T) (box T)
+//!   (holder T) (pair T U) (option T) (result T E)`; the slots
+//!   `(impl-iter Y)`, `(impl-coro R Y T)`, `(dyn-iter Y)`, `(dyn-coro R Y T)`.
+//!   A `holder` is a user struct whose `Drop` reads through its field.
+//! - Statements: `(let x E [T]) (set x E) (write x) (push x E) (read x)
+//!   (use E) (drop x) (yield E) (return [E]) (tail E) (loop N S...)
+//!   (if (S...) (S...)) (block S...) (for x SRC S...) (await E) (spawn E)
+//!   (thread E)`.
+//! - Expressions: a name; `(lit T) (& x) (&mut x) (&. x) (&mut. x) (&box. x)
+//!   (* x) (elem x) (fst x) (snd x) (+ A B) (call F A...) (gen CAPS PARAMS S...)
+//!   (coro CAPS PARAMS S...) (gen-named F) (gen-block S...)
+//!   (closure CAPS S...) (fnlit S...) (async CAPS S...) (call-closure x)
+//!   (new-list) (rc E) (box E) (dyn E) (holder E) (pair A B) (next x)
+//!   (resume x E) (clone x) (await E) (try E) (slot A B) (yield E) (range N)`
+//!   with `CAPS` = `(caps x ...)` and `PARAMS` = `()` or `((x T))`.
+//!
+//! The interpreter takes `(loop N ...)` N times and the first arm of an `if`.
+//! Not modeled: field paths (a field is its whole place), `match` (a
+//! consumer's `.Yielded`/`.Complete` arm is the value `resume` returns),
+//! trait dispatch beyond `Iterator`/`Coroutine` and the coherence check's two
+//! shapes, the evaluator's `Send` judgment beyond D1's reach and `Rc`.
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+// ============================================================================
+// S-expressions
+// ============================================================================
+SxE :: enum(
+  Atom(s : String),
+  List(items : ArrayList(Rc(Self)))
+);
+Sx :: Rc(SxE);
+Reader :: struct(src : String, pos : usize);
+_is_space :: (fn(b : u8) -> bool)((b == u8(32)) || ((b == u8(10)) || ((b == u8(9)) || (b == u8(13)))));
+_skip_ws :: (fn(r : &mut Reader) -> unit)({
+  while((r.pos < r.src.len()) && _is_space(r.src.byte_at(r.pos)), {
+    r.pos = (r.pos + usize(1));
+  });
+});
+_read_sx :: (fn(r : &mut Reader) -> Sx)({
+  _skip_ws(r);
+  cond(
+    (r.src.byte_at(r.pos) == u8(40)) => {
+      r.pos = (r.pos + usize(1));
+      mut(items) := ArrayList(Sx).new();
+      _skip_ws(r);
+      while((r.pos < r.src.len()) && (r.src.byte_at(r.pos) != u8(41)), {
+        items.push(recur(r));
+        _skip_ws(r);
+      });
+      r.pos = (r.pos + usize(1));
+      Rc.new(SxE.List(items))
+    },
+    true => {
+      mut(s) := String.new();
+      while((r.pos < r.src.len()) && (!_is_space(r.src.byte_at(r.pos)) && ((r.src.byte_at(r.pos) != u8(40)) && (r.src.byte_at(r.pos) != u8(41)))), {
+        s.push_byte(r.src.byte_at(r.pos));
+        r.pos = (r.pos + usize(1));
+      });
+      Rc.new(SxE.Atom(s))
+    }
+  )
+});
+/// Reads every top-level form of `text` into one list.
+parse_program :: (fn(text : &String) -> Sx)({
+  mut(r) := Reader(src : text.clone(), pos : usize(0));
+  mut(items) := ArrayList(Sx).new();
+  _skip_ws(&mut r);
+  while(r.pos < r.src.len(), {
+    items.push(_read_sx(&mut r));
+    _skip_ws(&mut r);
+  });
+  Rc.new(SxE.List(items))
+});
+sx_len :: (fn(x : &Sx) -> usize)(match(&x.*.*, .List(items) => items.len(), .Atom(_) => usize(0)));
+sx_at :: (fn(x : &Sx, i : usize) -> Sx)(
+  match(
+    &x.*.*,
+    .List(items) => cond((i < items.len()) => Rc.clone(&items(i)), true => Rc.new(SxE.List(ArrayList(Sx).new()))),
+    .Atom(_) => Rc.new(SxE.List(ArrayList(Sx).new()))
+  )
+);
+sx_is_atom :: (fn(x : &Sx) -> bool)(match(&x.*.*, .Atom(_) => true, .List(_) => false));
+sx_text :: (fn(x : &Sx) -> String)(match(&x.*.*, .Atom(s) => s.clone(), .List(_) => String.new()));
+/// `x` is the atom `a`.
+sx_is :: (fn(x : &Sx, a : &(str, static)) -> bool)(match(&x.*.*, .Atom(s) => (a == s.*), .List(_) => false));
+/// `x` is a list whose head is the atom `a`.
+sx_head_is :: (fn(x : &Sx, a : &(str, static)) -> bool)((!sx_is_atom(x) && (sx_len(x) > usize(0))) && sx_is(&sx_at(x, usize(0)), a));
+/// The integer an atom spells (`3`), or 0.
+sx_int :: (fn(x : &Sx) -> i64)({
+  s := sx_text(x);
+  mut(n) := i64(0);
+  mut(i) := usize(0);
+  while(i < s.len(), {
+    n = ((n * i64(10)) + (i64(s.byte_at(i)) - i64(48)));
+    i = (i + usize(1));
+  });
+  n
+});
+// ============================================================================
+// Origins and types
+// ============================================================================
+bit :: (fn(i : usize) -> u64)(u64(1) << u64(i));
+/// The per-resume origin: one rigid origin per way into a running segment
+/// (the parameter, the value of each `yield`). One bit suffices: C16 keeps
+/// every value that names it from living across a `yield`, so no two
+/// segments' arguments meet.
+RHO :: usize(60);
+MAX_PLACES :: usize(60);
+GKIND_GEN :: usize(0);
+GKIND_CORO :: usize(1);
+TyE :: enum(
+  /// `int`, `i64`, `bool`, `unit`, `str`, an error type's name, `range`.
+  Prim(name : String),
+  Ref(mutable : bool, pointee : Rc(Self), origin : u64),
+  /// `list`, `rc`, `box`, `holder`, `pair`, `option`, `result` and the
+  /// signature slots `impl-iter`, `impl-coro`.
+  Con(name : String, args : ArrayList(Rc(Self))),
+  /// The anonymous type of one `gen` / `coro` expression, with the origins
+  /// this instance carries (substituted at a call).
+  GenT(id : usize, shared : u64, excl : u64),
+  /// `Box(Dyn(Iterator(...)))` / `Box(Dyn(Coroutine(R)(...)))`: `kind`, and
+  /// `Y`, `R`, `T`, with the erased value's origins.
+  DynT(kind : usize, item : Rc(Self), resume : Rc(Self), ret : Rc(Self), shared : u64, excl : u64),
+  /// A closure or an `io.async` body: its captures' origins.
+  Func(shared : u64, excl : u64, send : bool),
+  /// Not yet inferred: an empty list's element, a generator's item before
+  /// its first `yield`.
+  Unknown
+);
+Ty :: Rc(TyE);
+prim :: (fn(n : &(str, static)) -> Ty)(Rc.new(TyE.Prim(String.from(n))));
+con1 :: (fn(n : &(str, static), a : Ty) -> Ty)({
+  mut(args) := ArrayList(Ty).new();
+  args.push(a);
+  Rc.new(TyE.Con(String.from(n), args))
+});
+con2 :: (fn(n : &(str, static), a : Ty, b : Ty) -> Ty)({
+  mut(args) := ArrayList(Ty).new();
+  args.push(a);
+  args.push(b);
+  Rc.new(TyE.Con(String.from(n), args))
+});
+unknown :: (fn() -> Ty)(Rc.new(TyE.Unknown));
+is_unknown :: (fn(t : &Ty) -> bool)(match(&t.*.*, .Unknown => true, _ => false));
+is_prim :: (fn(t : &Ty, n : &(str, static)) -> bool)(match(&t.*.*, .Prim(s) => (n == s.*), _ => false));
+is_con :: (fn(t : &Ty, n : &(str, static)) -> bool)(match(&t.*.*, .Con(s, _) => (n == s.*), _ => false));
+con_arg :: (fn(t : &Ty, i : usize) -> Ty)(
+  match(&t.*.*, .Con(_, args) => cond((i < args.len()) => Rc.clone(&args(i)), true => unknown()), _ => unknown())
+);
+// ============================================================================
+// The checker's state
+// ============================================================================
+BODY_FN :: usize(0);
+BODY_GEN :: usize(1);
+BODY_CORO :: usize(2);
+BODY_CLOSURE :: usize(3);
+BODY_FNLIT :: usize(4);
+BODY_ASYNC :: usize(5);
+/// A name bound in a body: `name` indexes `Ck.names`.
+Bind :: struct(name : usize, place : usize, body : usize);
+derive(Bind, Copy, Clone);
+Ck :: struct(
+  prog : Sx,
+  ablate : u64,
+  err : String,
+  why : String,
+  names : ArrayList(String),
+  // Places.
+  pl_ty : ArrayList(Ty),
+  pl_body : ArrayList(usize),
+  pl_name : ArrayList(usize),
+  moved : u64,
+  defined : u64,
+  globals : u64,
+  gl_mut : u64,
+  gl_nonsync : u64,
+  outer : u64,
+  spelled : u64,
+  scope : ArrayList(Bind),
+  // Bodies: kind, generator id, the places declared in it (the frame of a
+  // `gen`/`coro` body), the places live across one of its `yield`s, whether
+  // it reaches a module-level place that is not `Send` (D1).
+  b_kind : ArrayList(usize),
+  b_gen : ArrayList(usize),
+  b_frame : ArrayList(u64),
+  b_cross : ArrayList(u64),
+  b_nonsend : ArrayList(bool),
+  b_fn : ArrayList(usize),
+  body : usize,
+  /// The hidden iterators of the enclosing `for` loops of the current body.
+  iters : u64,
+  /// The names live once the `yield` being checked resumes.
+  yield_after : u64,
+  /// The names the operands after the one being checked read: live across
+  /// a `yield` nested in this operand (#2215 finding 3).
+  op_live : u64,
+  /// The values evaluated before the operand being checked and used after
+  /// it (earlier arguments, an auto-borrowed receiver): crossing values
+  /// when the operand holds a `yield` (C6, C16, C9; #2215 finding 3). The
+  /// current body's start at `pending_base`.
+  pending : ArrayList(Ty),
+  pending_base : usize,
+  /// The parameters' origins while a result type is parsed (O2's elision).
+  res_outer : u64,
+  // Generators: kind, `Y`, `R`, `T`, the origins carried, `Send`, the
+  // generator ids its frame embeds by value.
+  g_kind : ArrayList(usize),
+  g_item : ArrayList(Ty),
+  g_resume : ArrayList(Ty),
+  g_ret : ArrayList(Ty),
+  g_shared : ArrayList(u64),
+  g_excl : ArrayList(u64),
+  g_send : ArrayList(bool),
+  g_embeds : ArrayList(u64),
+  g_done : ArrayList(bool),
+  // Functions: their declaration, the generator id of a tail `gen`, the
+  // places their parameters' elided origins name, checked yet.
+  fns : ArrayList(Sx),
+  fn_gen : ArrayList(usize),
+  fn_state : ArrayList(usize),
+  fn_params : ArrayList(ArrayList(Ty)),
+  fn_result : ArrayList(Ty),
+  fn_outer : ArrayList(u64),
+  froms : ArrayList(Sx)
+);
+/// The rules `check_ablated` can switch off.
+/// C16: the per-resume origin is treated as one the coroutine carries.
+ABLATE_C16 :: u64(1);
+/// G6/C6/G2's place clause: the frame's own places are not forbidden.
+ABLATE_G6 :: u64(2);
+/// The consumer's call rule at `resume`: the argument instantiates `R`'s
+/// per-resume origin, widening a place lent through an invariant `&mut`.
+ABLATE_CALL_RULE :: u64(4);
+ablated :: (fn(ck : &Ck, r : u64) -> bool)((ck.ablate & r) != u64(0));
+fail :: (fn(ck : &mut Ck, code : &(str, static), why : &(str, static)) -> unit)({
+  if(ck.err.len() == usize(0), {
+    ck.err = String.from(code);
+    ck.why = String.from(why);
+  });
+});
+ok :: (fn(ck : &Ck) -> bool)(ck.err.len() == usize(0));
+NONE :: usize(999);
+name_of :: (fn(ck : &mut Ck, s : &String) -> usize)({
+  mut(i) := usize(0);
+  while(i < ck.names.len(), {
+    if(ck.names(i) == s.*, {
+      return(i);
+    });
+    i = (i + usize(1));
+  });
+  ck.names.push(s.clone());
+  ck.names.len() - usize(1)
+});
+name_bit :: (fn(ck : &mut Ck, x : &Sx) -> u64)({
+  i := name_of(ck, &sx_text(x));
+  cond((i < usize(64)) => bit(i), true => u64(0))
+});
+new_place :: (fn(ck : &mut Ck, t : Ty) -> usize)({
+  ck.pl_ty.push(t);
+  ck.pl_body.push(ck.body);
+  ck.pl_name.push(NONE);
+  p := (ck.pl_ty.len() - usize(1));
+  if(p >= MAX_PLACES, {
+    fail(ck, "MODEL_LIMIT", "more places than the model's origin sets hold");
+    return(usize(0));
+  });
+  ck.b_frame(ck.body) = (ck.b_frame(ck.body) | bit(p));
+  p
+});
+/// Binds `name` in the current body to a new place of type `t`.
+bind :: (fn(ck : &mut Ck, x : &Sx, t : Ty) -> usize)({
+  p := new_place(ck, t);
+  n := name_of(ck, &sx_text(x));
+  ck.pl_name(p) = n;
+  ck.scope.push(Bind(name : n, place : p, body : ck.body));
+  ck.defined = (ck.defined | bit(p));
+  ck.moved = (ck.moved & ~bit(p));
+  p
+});
+/// The place `x` names in the current body, else a module-level place.
+lookup :: (fn(ck : &mut Ck, x : &Sx) -> usize)({
+  n := name_of(ck, &sx_text(x));
+  mut(i) := ck.scope.len();
+  while(i > usize(0), {
+    i = (i - usize(1));
+    b := ck.scope(i);
+    if((b.name == n) && ((b.body == ck.body) || ((ck.globals & bit(b.place)) != u64(0))), {
+      return(b.place);
+    });
+  });
+  fail(ck, "MODEL_ERROR", "an unbound name");
+  NONE
+});
+// ============================================================================
+// Type operations
+// ============================================================================
+ORIG_ALL :: usize(0);
+ORIG_SHARED :: usize(1);
+ORIG_EXCL :: usize(2);
+/// The origins a type carries: `mode` all, the shared loans, the exclusive ones.
+orig :: (fn(t : &Ty, mode : usize) -> u64)(
+  match(
+    &t.*.*,
+    .Ref(m, p, o) => {
+      own := cond((mode == ORIG_ALL) => o.*, (mode == ORIG_SHARED) => cond(m.* => u64(0), true => o.*), true => cond(m.* => o.*, true => u64(0)));
+      own | recur(&p.*, mode)
+    },
+    .Con(_, args) => {
+      mut(acc) := u64(0);
+      mut(i) := usize(0);
+      while(i < args.len(), {
+        acc = (acc | recur(&args(i), mode));
+        i = (i + usize(1));
+      });
+      acc
+    },
+    .GenT(_, s, e) => cond((mode == ORIG_ALL) => (s.* | e.*), (mode == ORIG_SHARED) => s.*, true => e.*),
+    .DynT(_, _, _, _, s, e) => cond((mode == ORIG_ALL) => (s.* | e.*), (mode == ORIG_SHARED) => s.*, true => e.*),
+    .Func(s, e, _) => cond((mode == ORIG_ALL) => (s.* | e.*), (mode == ORIG_SHARED) => s.*, true => e.*),
+    _ => u64(0)
+  )
+);
+/// Rewrites every origin of `t`: each bit of `from` is replaced by `to(bit)`
+/// (`map` holds one set per place; `RHO` maps to itself).
+subst :: (fn(t : &Ty, map : &ArrayList(u64)) -> Ty)(
+  match(
+    &t.*.*,
+    .Ref(m, p, o) => Rc.new(TyE.Ref(m.*, recur(&p.*, map), subst_o(o.*, map))),
+    .Con(n, args) => {
+      mut(out) := ArrayList(Ty).new();
+      mut(i) := usize(0);
+      while(i < args.len(), {
+        out.push(recur(&args(i), map));
+        i = (i + usize(1));
+      });
+      Rc.new(TyE.Con(n.clone(), out))
+    },
+    .GenT(id, s, e) => Rc.new(TyE.GenT(id.*, subst_o(s.*, map), subst_o(e.*, map))),
+    .DynT(k, y, r, ret, s, e) => Rc.new(TyE.DynT(k.*, Rc.clone(y), Rc.clone(r), Rc.clone(ret), subst_o(s.*, map), subst_o(e.*, map))),
+    .Func(s, e, send) => Rc.new(TyE.Func(subst_o(s.*, map), subst_o(e.*, map), send.*)),
+    _ => Rc.clone(t)
+  )
+);
+subst_o :: (fn(o : u64, map : &ArrayList(u64)) -> u64)({
+  mut(acc) := u64(0);
+  mut(i) := usize(0);
+  while(i < usize(64), {
+    if((o & bit(i)) != u64(0), {
+      acc = (acc | cond((i < map.len()) => map(i), true => bit(i)));
+    });
+    i = (i + usize(1));
+  });
+  acc
+});
+/// Replaces every origin in `t` by `o` (an instance's item: it names some of
+/// the origins its generator carries, conservatively all of them).
+set_origins :: (fn(t : &Ty, s : u64, e : u64) -> Ty)(
+  match(
+    &t.*.*,
+    .Ref(m, p, o) => Rc.new(TyE.Ref(m.*, recur(&p.*, s, e), cond((o.* == u64(0)) => u64(0), m.* => (s | e), true => (s | e)))),
+    .Con(n, args) => {
+      mut(out) := ArrayList(Ty).new();
+      mut(i) := usize(0);
+      while(i < args.len(), {
+        out.push(recur(&args(i), s, e));
+        i = (i + usize(1));
+      });
+      Rc.new(TyE.Con(n.clone(), out))
+    },
+    _ => Rc.clone(t)
+  )
+);
+/// The same type, origins ignored (`Unknown` matches anything).
+same_shape :: (fn(a : &Ty, b : &Ty) -> bool)(
+  match(
+    &a.*.*,
+    .Unknown => true,
+    .Prim(x) => match(&b.*.*, .Prim(y) => (x.* == y.*), .Unknown => true, _ => false),
+    .Ref(m, p, _) => match(&b.*.*, .Ref(m2, p2, _) => ((m.* == m2.*) && recur(&p.*, &p2.*)), .Unknown => true, _ => false),
+    .Con(n, args) => match(
+      &b.*.*,
+      .Con(n2, args2) => {
+        mut(eq) := ((n.* == n2.*) && (args.len() == args2.len()));
+        mut(i) := usize(0);
+        while(eq && (i < args.len()), {
+          eq = recur(&args(i), &args2(i));
+          i = (i + usize(1));
+        });
+        eq
+      },
+      .Unknown => true,
+      _ => false
+    ),
+    .GenT(id, _, _) => match(&b.*.*, .GenT(id2, _, _) => (id.* == id2.*), .Unknown => true, _ => false),
+    .DynT(k, y, _, _, _, _) => match(&b.*.*, .DynT(k2, y2, _, _, _, _) => ((k.* == k2.*) && recur(&y.*, &y2.*)), .Unknown => true, _ => false),
+    .Func(_, _, _) => match(&b.*.*, .Func(_, _, _) => true, .Unknown => true, _ => false)
+  )
+);
+/// Copy types: scalars and shared references (and pairs of them).
+is_copy :: (fn(t : &Ty) -> bool)(
+  match(
+    &t.*.*,
+    .Prim(n) => !("str" == n.*),
+    .Ref(m, _, _) => !m.*,
+    .Con(n, args) => cond(
+      ("pair" == n.*) => {
+        mut(c) := true;
+        mut(i) := usize(0);
+        while(i < args.len(), {
+          c = (c && recur(&args(i)));
+          i = (i + usize(1));
+        });
+        c
+      },
+      (("option" == n.*) || ("result" == n.*)) => {
+        mut(c) := true;
+        mut(i) := usize(0);
+        while(i < args.len(), {
+          c = (c && recur(&args(i)));
+          i = (i + usize(1));
+        });
+        c
+      },
+      true => false
+    ),
+    .Unknown => true,
+    _ => false
+  )
+);
+/// Types with drop glue: their drop is a use (COROUTINES.md §3, Q11 strict).
+needs_drop :: (fn(t : &Ty) -> bool)(
+  match(
+    &t.*.*,
+    .Prim(n) => ("str" == n.*),
+    .Con(n, args) => cond(
+      (("list" == n.*) || (("rc" == n.*) || (("box" == n.*) || ("holder" == n.*)))) => true,
+      true => {
+        mut(d) := false;
+        mut(i) := usize(0);
+        while(i < args.len(), {
+          d = (d || recur(&args(i)));
+          i = (i + usize(1));
+        });
+        d
+      }
+    ),
+    .GenT(_, _, _) => true,
+    .DynT(_, _, _, _, _, _) => true,
+    _ => false
+  )
+);
+/// A type with a `Box` (or a `Dyn` behind one) between it and a generator:
+/// no generator is embedded by value.
+embeds :: (fn(t : &Ty) -> u64)(
+  match(
+    &t.*.*,
+    .GenT(id, _, _) => cond((id.* < usize(64)) => bit(id.*), true => u64(0)),
+    .Con(n, args) => cond(
+      (("box" == n.*) || ("rc" == n.*)) => u64(0),
+      true => {
+        mut(acc) := u64(0);
+        mut(i) := usize(0);
+        while(i < args.len(), {
+          acc = (acc | recur(&args(i)));
+          i = (i + usize(1));
+        });
+        acc
+      }
+    ),
+    _ => u64(0)
+  )
+);
+is_send :: (fn(ck : &Ck, t : &Ty) -> bool)(
+  match(
+    &t.*.*,
+    .Ref(_, p, _) => recur(ck, &p.*),
+    .Con(n, args) => cond(
+      ("rc" == n.*) => false,
+      true => {
+        mut(s) := true;
+        mut(i) := usize(0);
+        while(i < args.len(), {
+          s = (s && recur(ck, &args(i)));
+          i = (i + usize(1));
+        });
+        s
+      }
+    ),
+    .GenT(id, _, _) => ck.g_send(id.*),
+    .Func(_, _, s) => s.*,
+    _ => true
+  )
+);
+// ============================================================================
+// Types from the source
+// ============================================================================
+CTX_PARAM :: usize(0);
+CTX_CORO :: usize(1);
+CTX_BODY :: usize(2);
+CTX_RESULT :: usize(3);
+/// A caller's place: the origin a reference parameter's elision names. It
+/// belongs to no body, so no frame contains it.
+new_outer :: (fn(ck : &mut Ck) -> usize)({
+  ck.pl_ty.push(unknown());
+  ck.pl_body.push(NONE);
+  ck.pl_name.push(NONE);
+  p := (ck.pl_ty.len() - usize(1));
+  if(p >= MAX_PLACES, {
+    fail(ck, "MODEL_LIMIT", "more places than the model's origin sets hold");
+    return(usize(0));
+  });
+  ck.outer = (ck.outer | bit(p));
+  p
+});
+/// An origin atom: `_` is elided (a fresh caller place in a parameter, the
+/// per-resume origin in a `coro` parameter, unbounded in a body); `'p` is
+/// spelled.
+parse_origin :: (fn(ck : &mut Ck, o : &Sx, ctx : usize) -> u64)({
+  s := sx_text(o);
+  spelled := ((s.len() > usize(0)) && (s.byte_at(usize(0)) == u8(39)));
+  cond(
+    (ctx == CTX_BODY) => u64(0),
+    (spelled && (ctx == CTX_CORO)) => {
+      // Q4's fixed-origin reading: an error in v1 (C16); under C16's
+      // ablation, a caller place the coroutine carries.
+      p := new_outer(ck);
+      ck.spelled = (ck.spelled | bit(p));
+      bit(p)
+    },
+    (ctx == CTX_CORO) => bit(RHO),
+    (ctx == CTX_RESULT) => ck.res_outer,
+    true => bit(new_outer(ck))
+  )
+});
+parse_ty :: (fn(ck : &mut Ck, t : &Sx, ctx : usize) -> Ty)(
+  cond(
+    sx_is_atom(t) => Rc.new(TyE.Prim(sx_text(t))),
+    (sx_head_is(t, "ref") || sx_head_is(t, "mut")) => {
+      inner := recur(ck, &sx_at(t, usize(1)), ctx);
+      o := parse_origin(ck, &sx_at(t, usize(2)), ctx);
+      Rc.new(TyE.Ref(sx_head_is(t, "mut"), inner, o))
+    },
+    sx_head_is(t, "dyn-iter") => Rc.new(TyE.DynT(GKIND_GEN, recur(ck, &sx_at(t, usize(1)), ctx), prim("unit"), prim("unit"), u64(0), u64(0))),
+    sx_head_is(t, "dyn-coro") => Rc.new(TyE.DynT(GKIND_CORO, recur(ck, &sx_at(t, usize(2)), ctx), recur(ck, &sx_at(t, usize(1)), ctx), recur(ck, &sx_at(t, usize(3)), ctx), u64(0), u64(0))),
+    true => {
+      mut(args) := ArrayList(Ty).new();
+      mut(i) := usize(1);
+      while(i < sx_len(t), {
+        args.push(recur(ck, &sx_at(t, i), ctx));
+        i = (i + usize(1));
+      });
+      Rc.new(TyE.Con(sx_text(&sx_at(t, usize(0))), args))
+    }
+  )
+);
+// ============================================================================
+// Liveness (names)
+// ============================================================================
+/// The names an expression reads, borrows or moves (a nested body: its
+/// capture list only).
+uses :: (fn(ck : &mut Ck, e : &Sx) -> u64)(
+  cond(
+    sx_is_atom(e) => name_bit(ck, e),
+    (sx_head_is(e, "lit") || (sx_head_is(e, "fnlit") || (sx_head_is(e, "range") || (sx_head_is(e, "new-list") || sx_head_is(e, "gen-named"))))) => u64(0),
+    (sx_head_is(e, "gen") || (sx_head_is(e, "coro") || (sx_head_is(e, "closure") || sx_head_is(e, "async")))) => uses_from(ck, &sx_at(e, usize(1)), usize(1)),
+    sx_head_is(e, "gen-block") => u64(0),
+    sx_head_is(e, "call") => uses_from(ck, e, usize(2)),
+    true => uses_from(ck, e, usize(1))
+  )
+);
+uses_from :: (fn(ck : &mut Ck, e : &Sx, from : usize) -> u64)({
+  mut(acc) := u64(0);
+  mut(i) := from;
+  while(i < sx_len(e), {
+    acc = (acc | uses(ck, &sx_at(e, i)));
+    i = (i + usize(1));
+  });
+  acc
+});
+/// `e` holds a `yield` of the current body (a nested body's is its own).
+contains_yield :: (fn(e : &Sx) -> bool)(
+  cond(
+    sx_is_atom(e) => false,
+    sx_head_is(e, "yield") => true,
+    (sx_head_is(e, "gen") || (sx_head_is(e, "coro") || (sx_head_is(e, "gen-block") || (sx_head_is(e, "closure") || (sx_head_is(e, "fnlit") || sx_head_is(e, "async")))))) => false,
+    true => {
+      mut(i) := usize(1);
+      while(i < sx_len(e), {
+        if(recur(&sx_at(e, i)), {
+          return(true);
+        });
+        i = (i + usize(1));
+      });
+      false
+    }
+  )
+);
+/// The names live before `list[from..]` given those live after it.
+live_from :: (fn(ck : &mut Ck, list : &Sx, from : usize, out : u64) -> u64)({
+  mut(live) := out;
+  mut(i) := sx_len(list);
+  while(i > from, {
+    i = (i - usize(1));
+    live = live_stmt(ck, &sx_at(list, i), live);
+  });
+  live
+});
+loop_head :: (fn(ck : &mut Ck, body : &Sx, from : usize, out : u64, kill : u64) -> u64)({
+  mut(head) := out;
+  mut(go) := true;
+  while(go, {
+    next := (out | (live_from(ck, body, from, head) & ~kill));
+    go = (next != head);
+    head = next;
+  });
+  head
+});
+live_stmt :: (fn(ck : &mut Ck, s : &Sx, out : u64) -> u64)(
+  cond(
+    (sx_head_is(s, "let") || sx_head_is(s, "set")) => ((out & ~name_bit(ck, &sx_at(s, usize(1)))) | uses(ck, &sx_at(s, usize(2)))),
+    (sx_head_is(s, "write") || (sx_head_is(s, "read") || (sx_head_is(s, "drop") || sx_head_is(s, "push")))) => ((out | name_bit(ck, &sx_at(s, usize(1)))) | uses(ck, &sx_at(s, usize(2)))),
+    (sx_head_is(s, "return") || sx_head_is(s, "tail")) => uses(ck, &sx_at(s, usize(1))),
+    sx_head_is(s, "loop") => loop_head(ck, s, usize(2), out, u64(0)),
+    sx_head_is(s, "block") => live_from(ck, s, usize(1), out),
+    sx_head_is(s, "if") => (live_from(ck, &sx_at(s, usize(1)), usize(0), out) | live_from(ck, &sx_at(s, usize(2)), usize(0), out)),
+    sx_head_is(s, "for") => (uses(ck, &sx_at(s, usize(2))) | loop_head(ck, s, usize(3), out, name_bit(ck, &sx_at(s, usize(1))))),
+    true => (out | uses_from(ck, s, usize(1)))
+  )
+);
+// ============================================================================
+// Places, loans and accesses
+// ============================================================================
+is_defined :: (fn(ck : &Ck, p : usize) -> bool)(((ck.defined & bit(p)) != u64(0)) && ((ck.moved & bit(p)) == u64(0)));
+/// The current body's places bound to a name in `names`.
+places_of :: (fn(ck : &Ck, names : u64) -> u64)({
+  mut(acc) := u64(0);
+  mut(i) := usize(0);
+  while(i < ck.scope.len(), {
+    b := ck.scope(i);
+    if(((b.body == ck.body) && (b.name < usize(64))) && ((names & bit(b.name)) != u64(0)), {
+      if(is_defined(ck, b.place), {
+        acc = (acc | bit(b.place));
+      });
+    });
+    i = (i + usize(1));
+  });
+  acc
+});
+/// The current body's owned places with drop glue: live until their drop.
+droppers :: (fn(ck : &Ck) -> u64)({
+  mut(acc) := u64(0);
+  mut(i) := usize(0);
+  while(i < ck.scope.len(), {
+    b := ck.scope(i);
+    if((b.body == ck.body) && is_defined(ck, b.place), {
+      if(needs_drop(&ck.pl_ty(b.place)), {
+        acc = (acc | bit(b.place));
+      });
+    });
+    i = (i + usize(1));
+  });
+  acc
+});
+is_gen_like :: (fn(t : &Ty) -> bool)(match(&t.*.*, .GenT(_, _, _) => true, .DynT(_, _, _, _, _, _) => true, _ => false));
+/// An access to place `p` while the places live in `live` hold their
+/// loans: a live exclusive loan on `p` conflicts with any access, a shared
+/// one with a write, a move or a `&mut` borrow (G7's freeze).
+access :: (fn(ck : &mut Ck, p : usize, write : bool, live : u64) -> unit)({
+  if(p == NONE, {
+    return(());
+  });
+  if((ck.moved & bit(p)) != u64(0), {
+    fail(ck, "E0901", "a use of a moved value");
+    return(());
+  });
+  holders := ((places_of(ck, live) | ck.iters) & ~bit(p));
+  mut(h) := usize(0);
+  while(h < ck.pl_ty.len(), {
+    if((holders & bit(h)) != u64(0), {
+      t := Rc.clone(&ck.pl_ty(h));
+      if((orig(&t, ORIG_EXCL) & bit(p)) != u64(0), {
+        fail(ck, "E0911", "an access to a place a live exclusive loan holds");
+      });
+      if(write && ((orig(&t, ORIG_SHARED) & bit(p)) != u64(0)), {
+        fail(ck, "E0911", "a write, move or `&mut` borrow of a place a live loan holds");
+      });
+    });
+    h = (h + usize(1));
+  });
+});
+/// A use of the value in `p` (a read or write through a reference, a
+/// `next`/`resume` of a generator): it conflicts with live exclusive loans
+/// on what it reaches. A generator parks its loans: they conflict with an
+/// access to the places themselves (`access`), not with a value derived
+/// from them, except when the generator itself is used (`gen_use`).
+access_val :: (fn(ck : &mut Ck, p : usize, gen_use : bool, live : u64) -> unit)({
+  if(p == NONE, {
+    return(());
+  });
+  if((ck.moved & bit(p)) != u64(0), {
+    fail(ck, "E0901", "a use of a moved value");
+    return(());
+  });
+  t := Rc.clone(&ck.pl_ty(p));
+  o_all := orig(&t, ORIG_ALL);
+  o_ex := orig(&t, ORIG_EXCL);
+  holders := (places_of(ck, live) & ~bit(p));
+  mut(h) := usize(0);
+  while(h < ck.pl_ty.len(), {
+    if((holders & bit(h)) != u64(0), {
+      ht := Rc.clone(&ck.pl_ty(h));
+      if(gen_use || !is_gen_like(&ht), {
+        if(((orig(&ht, ORIG_EXCL) & o_all) != u64(0)) || ((orig(&ht, ORIG_SHARED) & o_ex) != u64(0)), {
+          fail(ck, "E0911", "a use of a value whose origins a live exclusive loan holds");
+        });
+      });
+    });
+    h = (h + usize(1));
+  });
+});
+/// D1: a body that reads a non-`Sync` or touches a `mut` module-level place
+/// is not `Send`.
+reach :: (fn(ck : &mut Ck, p : usize, write : bool) -> unit)({
+  if((p != NONE) && ((ck.globals & bit(p)) != u64(0)), {
+    if(((ck.gl_nonsync & bit(p)) != u64(0)) || ((ck.gl_mut & bit(p)) != u64(0)), {
+      ck.b_nonsend(ck.body) = true;
+    });
+  });
+});
+/// The places a suspension ends: the frame's own (G6, C6) and the
+/// per-resume origin (C16).
+forbidden :: (fn(ck : &Ck) -> u64)({
+  frame := cond(ablated(ck, ABLATE_G6) => u64(0), true => ck.b_frame(ck.body));
+  rho := cond(ablated(ck, ABLATE_C16) => u64(0), true => bit(RHO));
+  frame | rho
+});
+// ============================================================================
+// Generators seen through a value
+// ============================================================================
+View :: struct(ok : bool, kind : usize, item : Ty, resume : Ty, ret : Ty);
+no_view :: (fn() -> View)(View(ok : false, kind : GKIND_GEN, item : unknown(), resume : unknown(), ret : unknown()));
+/// What `next`/`resume`/`for` see through a value of type `t`: a generator,
+/// a box or a reference to one, an erased `Dyn`, an `Impl(...)` parameter.
+view :: (fn(ck : &Ck, t : &Ty) -> View)(
+  match(
+    &t.*.*,
+    .GenT(id, s, e) => View(ok : true, kind : ck.g_kind(id.*), item : set_origins(&ck.g_item(id.*), s.*, e.*), resume : Rc.clone(&ck.g_resume(id.*)), ret : set_origins(&ck.g_ret(id.*), s.*, e.*)),
+    .DynT(k, y, r, ret, _, _) => View(ok : true, kind : k.*, item : Rc.clone(y), resume : Rc.clone(r), ret : Rc.clone(ret)),
+    .Ref(_, p, _) => recur(ck, &p.*),
+    .Con(n, args) => cond(
+      ("box" == n.*) => recur(ck, &args(usize(0))),
+      ("impl-iter" == n.*) => View(ok : true, kind : GKIND_GEN, item : Rc.clone(&args(usize(0))), resume : prim("unit"), ret : prim("unit")),
+      ("impl-coro" == n.*) => View(ok : true, kind : GKIND_CORO, item : Rc.clone(&args(usize(1))), resume : Rc.clone(&args(usize(0))), ret : Rc.clone(&args(usize(2)))),
+      true => no_view()
+    ),
+    _ => no_view()
+  )
+);
+/// A parameter slot accepts an argument: same shape, or an `Impl(...)` slot
+/// a generator of the same kind and types fills.
+accepts :: (fn(ck : &Ck, pt : &Ty, at : &Ty) -> bool)(
+  match(
+    &pt.*.*,
+    .Ref(m, p, _) => match(&at.*.*, .Ref(m2, a, _) => ((m.* == m2.*) && recur(ck, &p.*, &a.*)), _ => false),
+    .Con(n, _) => cond(
+      (("impl-iter" == n.*) || ("impl-coro" == n.*)) => {
+        pv := view(ck, pt);
+        av := view(ck, at);
+        (av.ok && (pv.kind == av.kind)) && same_shape(&pv.item, &av.item)
+      },
+      true => same_shape(pt, at)
+    ),
+    _ => same_shape(pt, at)
+  )
+);
+/// Unifies a parameter's origins with an argument's: `map[outer place]`
+/// gains the argument's origins at the same position.
+unify_o :: (fn(pt : &Ty, at : &Ty, map : &mut ArrayList(u64)) -> unit)(
+  match(
+    &pt.*.*,
+    .Ref(_, p, o) => match(
+      &at.*.*,
+      .Ref(_, a, ao) => {
+        mut(i) := usize(0);
+        while(i < map.len(), {
+          if((o.* & bit(i)) != u64(0), {
+            map(i) = (map(i) | ao.*);
+          });
+          i = (i + usize(1));
+        });
+        recur(&p.*, &a.*, map);
+      },
+      .GenT(_, s, e) => {
+        mut(i) := usize(0);
+        while(i < map.len(), {
+          if((o.* & bit(i)) != u64(0), {
+            map(i) = (map(i) | (s.* | e.*));
+          });
+          i = (i + usize(1));
+        });
+      },
+      _ => ()
+    ),
+    .Con(_, args) => match(
+      &at.*.*,
+      .Con(_, args2) => {
+        mut(i) := usize(0);
+        while((i < args.len()) && (i < args2.len()), {
+          recur(&args(i), &args2(i), map);
+          i = (i + usize(1));
+        });
+      },
+      _ => ()
+    ),
+    _ => ()
+  )
+);
+/// The origins `a` has where `r` names the per-resume origin.
+rho_of :: (fn(r : &Ty, a : &Ty) -> u64)(
+  match(
+    &r.*.*,
+    .Ref(_, p, o) => match(
+      &a.*.*,
+      .Ref(_, ap, ao) => (cond(((o.* & bit(RHO)) != u64(0)) => ao.*, true => u64(0)) | recur(&p.*, &ap.*)),
+      _ => u64(0)
+    ),
+    .Con(_, args) => match(
+      &a.*.*,
+      .Con(_, args2) => {
+        mut(acc) := u64(0);
+        mut(i) := usize(0);
+        while((i < args.len()) && (i < args2.len()), {
+          acc = (acc | recur(&args(i), &args2(i)));
+          i = (i + usize(1));
+        });
+        acc
+      },
+      _ => u64(0)
+    ),
+    _ => u64(0)
+  )
+);
+/// Adds `extra` to every reference origin inside `t` below its top level.
+widen_refs :: (fn(t : &Ty, extra : u64) -> Ty)(
+  match(
+    &t.*.*,
+    .Ref(m, p, o) => Rc.new(TyE.Ref(m.*, recur(&p.*, extra), o.* | extra)),
+    .Con(n, args) => {
+      mut(out) := ArrayList(Ty).new();
+      mut(i) := usize(0);
+      while(i < args.len(), {
+        out.push(recur(&args(i), extra));
+        i = (i + usize(1));
+      });
+      Rc.new(TyE.Con(n.clone(), out))
+    },
+    _ => Rc.clone(t)
+  )
+);
+/// Where `r` is `&mut P` with `P` naming the per-resume origin, the place
+/// the argument lends there holds `P`'s references at `inst` too.
+widen_through :: (fn(ck : &mut Ck, r : &Ty, a : &Ty, inst : u64) -> unit)(
+  match(
+    &r.*.*,
+    .Ref(m, p, _) => match(
+      &a.*.*,
+      .Ref(_, _, ao) => {
+        if(m.* && ((orig(&p.*, ORIG_ALL) & bit(RHO)) != u64(0)), {
+          mut(q) := usize(0);
+          while(q < ck.pl_ty.len(), {
+            if((ao.* & bit(q)) != u64(0), {
+              t := Rc.clone(&ck.pl_ty(q));
+              ck.pl_ty(q) = match(&t.*, .Con(_, _) => widen_refs(&t, inst), _ => t);
+            });
+            q = (q + usize(1));
+          });
+        });
+      },
+      _ => ()
+    ),
+    .Con(_, args) => match(
+      &a.*.*,
+      .Con(_, args2) => {
+        mut(i) := usize(0);
+        while((i < args.len()) && (i < args2.len()), {
+          recur(ck, &args(i), &args2(i), inst);
+          i = (i + usize(1));
+        });
+      },
+      _ => ()
+    ),
+    _ => ()
+  )
+);
+new_gen :: (fn(ck : &mut Ck, kind : usize) -> usize)({
+  ck.g_kind.push(kind);
+  ck.g_item.push(unknown());
+  ck.g_resume.push(cond((kind == GKIND_GEN) => prim("unit"), true => unknown()));
+  ck.g_ret.push(cond((kind == GKIND_GEN) => prim("unit"), true => unknown()));
+  ck.g_shared.push(u64(0));
+  ck.g_excl.push(u64(0));
+  ck.g_send.push(true);
+  ck.g_embeds.push(u64(0));
+  ck.g_done.push(false);
+  ck.g_kind.len() - usize(1)
+});
+fn_index :: (fn(ck : &Ck, name : &Sx) -> usize)({
+  mut(i) := usize(0);
+  while(i < ck.fns.len(), {
+    if(sx_text(&sx_at(&ck.fns(i), usize(1))) == sx_text(name), {
+      return(i);
+    });
+    i = (i + usize(1));
+  });
+  NONE
+});
+// ============================================================================
+// Expressions
+// ============================================================================
+/// The value of `e`; `live` is the set of names live once it is evaluated.
+eval :: (fn(ck : &mut Ck, e : &Sx, live : u64) -> Ty)(
+  cond(
+    !ok(ck) => unknown(),
+    sx_is_atom(e) => {
+      p := lookup(ck, e);
+      cond(
+        (p == NONE) => unknown(),
+        true => {
+          t := Rc.clone(&ck.pl_ty(p));
+          reach(ck, p, false);
+          cond(
+            is_copy(&t) => {
+              access(ck, p, false, live);
+            },
+            true => {
+              access(ck, p, true, live);
+              ck.moved = (ck.moved | bit(p));
+            }
+          );
+          t
+        }
+      )
+    },
+    sx_head_is(e, "lit") => parse_ty(ck, &sx_at(e, usize(1)), CTX_BODY),
+    sx_head_is(e, "range") => prim("range"),
+    (sx_head_is(e, "&") || sx_head_is(e, "&mut")) => {
+      m := sx_head_is(e, "&mut");
+      p := lookup(ck, &sx_at(e, usize(1)));
+      cond(
+        (p == NONE) => unknown(),
+        true => {
+          reach(ck, p, m);
+          access(ck, p, m, live);
+          Rc.new(TyE.Ref(m, Rc.clone(&ck.pl_ty(p)), bit(p)))
+        }
+      )
+    },
+    (sx_head_is(e, "&.") || (sx_head_is(e, "&mut.") || sx_head_is(e, "&box."))) => {
+      p := lookup(ck, &sx_at(e, usize(1)));
+      cond(
+        (p == NONE) => unknown(),
+        true => {
+          t := Rc.clone(&ck.pl_ty(p));
+          access_val(ck, p, false, live);
+          access(ck, p, sx_head_is(e, "&mut."), live);
+          match(
+            &t.*,
+            // A shared reborrow through `&` keeps the referent's origin;
+            // through `&mut`, or a `&mut` reborrow, names the local holding
+            // the reference (it is not `Copy`).
+            .Ref(m, pointee, o) => cond(
+              (sx_head_is(e, "&.") && !m.*) => Rc.new(TyE.Ref(false, Rc.clone(pointee), o.*)),
+              true => Rc.new(TyE.Ref(sx_head_is(e, "&mut."), Rc.clone(pointee), bit(p)))
+            ),
+            // `&src.*` through a `Box` local: the borrow names the local.
+            .Con(_, args) => Rc.new(TyE.Ref(false, cond((args.len() > usize(0)) => Rc.clone(&args(usize(0))), true => unknown()), bit(p))),
+            _ => unknown()
+          )
+        }
+      )
+    },
+    sx_head_is(e, "*") => {
+      p := lookup(ck, &sx_at(e, usize(1)));
+      cond(
+        (p == NONE) => unknown(),
+        true => {
+          reach(ck, p, false);
+          access(ck, p, false, live);
+          access_val(ck, p, false, live);
+          pt := Rc.clone(&ck.pl_ty(p));
+          match(&pt.*, .Ref(_, pointee, _) => Rc.clone(pointee), _ => Rc.clone(&pt))
+        }
+      )
+    },
+    sx_head_is(e, "elem") => {
+      p := lookup(ck, &sx_at(e, usize(1)));
+      cond(
+        (p == NONE) => unknown(),
+        true => {
+          access(ck, p, false, live);
+          access_val(ck, p, false, live);
+          t := Rc.clone(&ck.pl_ty(p));
+          lt := match(&t.*, .Ref(_, pointee, _) => Rc.clone(pointee), _ => Rc.clone(&t));
+          con_arg(&lt, usize(0))
+        }
+      )
+    },
+    (sx_head_is(e, "fst") || sx_head_is(e, "snd")) => {
+      p := lookup(ck, &sx_at(e, usize(1)));
+      cond(
+        (p == NONE) => unknown(),
+        true => {
+          access(ck, p, false, live);
+          con_arg(&ck.pl_ty(p), cond(sx_head_is(e, "fst") => usize(0), true => usize(1)))
+        }
+      )
+    },
+    sx_head_is(e, "+") => {
+      pmark := ck.pending.len();
+      a := eval_operand(ck, &sx_at(e, usize(1)), live, uses(ck, &sx_at(e, usize(2))));
+      ck.pending.push(Rc.clone(&a));
+      b := eval(ck, &sx_at(e, usize(2)), live);
+      truncate_pending(ck, pmark);
+      if(!(same_shape(&a, &b) && (is_prim(&a, "int") || is_prim(&a, "i64"))), {
+        fail(ck, "E0601", "an arithmetic operand of another type");
+      });
+      a
+    },
+    sx_head_is(e, "call") => eval_call(ck, e, live),
+    (sx_head_is(e, "gen") || sx_head_is(e, "coro")) => check_gen(ck, e, NONE),
+    (sx_head_is(e, "gen-named") || sx_head_is(e, "gen-block")) => {
+      fail(ck, "BODY_FORM", "the argument of `gen` is not a closure literal");
+      unknown()
+    },
+    (sx_head_is(e, "closure") || (sx_head_is(e, "fnlit") || sx_head_is(e, "async"))) => check_closure(ck, e, live),
+    sx_head_is(e, "call-closure") => {
+      p := lookup(ck, &sx_at(e, usize(1)));
+      access(ck, p, false, live);
+      access_val(ck, p, false, live);
+      prim("unit")
+    },
+    sx_head_is(e, "new-list") => con1("list", unknown()),
+    (sx_head_is(e, "rc") || sx_head_is(e, "box")) => {
+      t := eval(ck, &sx_at(e, usize(1)), live);
+      if(sx_head_is(e, "rc") && (orig(&t, ORIG_ALL) != u64(0)), {
+        fail(ck, "E0909", "an `Rc` payload carries an origin (O10)");
+      });
+      con1(cond(sx_head_is(e, "rc") => "rc", true => "box"), t)
+    },
+    sx_head_is(e, "holder") => con1("holder", eval(ck, &sx_at(e, usize(1)), live)),
+    sx_head_is(e, "pair") => {
+      pmark := ck.pending.len();
+      a := eval_operand(ck, &sx_at(e, usize(1)), live, uses(ck, &sx_at(e, usize(2))));
+      ck.pending.push(Rc.clone(&a));
+      b := eval(ck, &sx_at(e, usize(2)), live);
+      truncate_pending(ck, pmark);
+      con2("pair", a, b)
+    },
+    sx_head_is(e, "dyn") => {
+      t := eval(ck, &sx_at(e, usize(1)), live);
+      v := view(ck, &t);
+      cond(
+        !v.ok => {
+          fail(ck, "E0602", "only a generator or a coroutine erases to this `Dyn`");
+          unknown()
+        },
+        true => Rc.new(TyE.DynT(v.kind, Rc.clone(&v.item), Rc.clone(&v.resume), Rc.clone(&v.ret), orig(&t, ORIG_SHARED), orig(&t, ORIG_EXCL)))
+      )
+    },
+    (sx_head_is(e, "next") || sx_head_is(e, "resume")) => {
+      p := lookup(ck, &sx_at(e, usize(1)));
+      cond(
+        (p == NONE) => unknown(),
+        true => {
+          t := Rc.clone(&ck.pl_ty(p));
+          v := view(ck, &t);
+          want := cond(sx_head_is(e, "next") => GKIND_GEN, true => GKIND_CORO);
+          cond(
+            (!v.ok || (v.kind != want)) => {
+              fail(ck, "E0610", cond((want == GKIND_GEN) => "no method `next`: not an iterator", true => "no method `resume`: not a coroutine"));
+              unknown()
+            },
+            sx_head_is(e, "next") => {
+              access(ck, p, false, live);
+              access_val(ck, p, true, live);
+              Rc.clone(&v.item)
+            },
+            true => {
+              pmark := ck.pending.len();
+              receiver_borrow(ck, p, &sx_at(e, usize(2)));
+              a := eval_operand(ck, &sx_at(e, usize(2)), live, name_bit(ck, &sx_at(e, usize(1))));
+              truncate_pending(ck, pmark);
+              if(!same_shape(&v.resume, &a), {
+                fail(ck, "E0601", "a resume argument of another type than `R`");
+              });
+              // The ordinary call rule (COROUTINES.md §3): `R`'s per-resume
+              // origin is instantiated by the argument; through an invariant
+              // `&mut` pointee that names it, the lent place's own origins
+              // widen to that instance (O3-3 with O2's flow inference).
+              if(!ablated(ck, ABLATE_CALL_RULE), {
+                inst := rho_of(&v.resume, &a);
+                widen_through(ck, &v.resume, &a, inst);
+              });
+              access(ck, p, false, live);
+              access_val(ck, p, true, live);
+              // Q4's fixed-origin reading (C16 ablated): the coroutine
+              // carries the lent place from this resume on.
+              match(
+                &t.*,
+                .GenT(id, s, x) => {
+                  if((ck.spelled != u64(0)) && ablated(ck, ABLATE_C16), {
+                    ck.pl_ty(p) = Rc.new(TyE.GenT(id.*, s.* | orig(&a, ORIG_SHARED), x.* | orig(&a, ORIG_EXCL)));
+                  });
+                },
+                _ => ()
+              );
+              con2("pair", Rc.clone(&v.item), Rc.clone(&v.ret))
+            }
+          )
+        }
+      )
+    },
+    sx_head_is(e, "clone") => {
+      p := lookup(ck, &sx_at(e, usize(1)));
+      t := Rc.clone(&ck.pl_ty(p));
+      if(is_gen_like(&t), {
+        fail(ck, "E0610", "no method `clone`: a generator is not `Clone` (G8)");
+      });
+      access(ck, p, false, live);
+      t
+    },
+    sx_head_is(e, "await") => {
+      k := ck.b_kind(ck.body);
+      if((k == BODY_GEN) || (k == BODY_CORO), {
+        fail(ck, "AWAIT_IN_BODY", "`io.await` in a `gen` or `coro` body (G13, C13)");
+      });
+      eval(ck, &sx_at(e, usize(1)), live);
+      prim("unit")
+    },
+    sx_head_is(e, "try") => eval_try(ck, e, live),
+    sx_head_is(e, "slot") => {
+      a := eval(ck, &sx_at(e, usize(1)), live);
+      b := eval(ck, &sx_at(e, usize(2)), live);
+      match(
+        &a.*,
+        .GenT(ia, _, _) => match(
+          &b.*,
+          .GenT(ib, _, _) => {
+            if(ia.* != ib.*, {
+              fail(ck, "E0601", "two different generators flow into one `Impl(...)` slot (G11)");
+            });
+          },
+          _ => ()
+        ),
+        _ => ()
+      );
+      a
+    },
+    sx_head_is(e, "yield") => check_yield(ck, e),
+    true => {
+      fail(ck, "MODEL_ERROR", "an unknown expression form");
+      unknown()
+    }
+  )
+);
+/// An operand `e` whose later sibling operands read `rest`: those names are
+/// live across a `yield` inside `e`.
+eval_operand :: (fn(ck : &mut Ck, e : &Sx, live : u64, rest : u64) -> Ty)({
+  saved := ck.op_live;
+  ck.op_live = (saved | rest);
+  t := eval(ck, e, live | rest);
+  ck.op_live = saved;
+  t
+});
+truncate_pending :: (fn(ck : &mut Ck, mark : usize) -> unit)({
+  while(ck.pending.len() > mark, {
+    ck.pending.pop();
+  });
+});
+/// A method call's auto-borrowed receiver `p` (`buf.push(e)`, `c.resume(e)`)
+/// is taken before its argument is evaluated: no two-phase borrow in 0.3
+/// (#2215 ruling 8). With a `yield` in the argument, the receiver's `&mut`
+/// borrow crosses it; it names the receiver's place, so a body local, a
+/// by-value capture or a `&mut` capture (whose reborrow names the local
+/// holding it) is E0931 there.
+receiver_borrow :: (fn(ck : &mut Ck, p : usize, arg : &Sx) -> unit)({
+  if((p != NONE) && contains_yield(arg), {
+    ck.pending.push(Rc.new(TyE.Ref(true, Rc.clone(&ck.pl_ty(p)), bit(p))));
+  });
+});
+eval_call :: (fn(ck : &mut Ck, e : &Sx, live : u64) -> Ty)({
+  fi := fn_index(ck, &sx_at(e, usize(1)));
+  if(fi == NONE, {
+    fail(ck, "MODEL_ERROR", "a call of an unknown function");
+    return(unknown());
+  });
+  check_fn(ck, fi);
+  sig := Rc.clone(&ck.fns(fi));
+  params := sx_at(&sig, usize(2));
+  mut(map) := ArrayList(u64).new();
+  mut(i) := usize(0);
+  while(i < usize(64), {
+    map.push(bit(i));
+    i = (i + usize(1));
+  });
+  mut(j) := usize(0);
+  pmark := ck.pending.len();
+  while(j < sx_len(&params), {
+    rest := uses_from(ck, e, j + usize(3));
+    at := eval_operand(ck, &sx_at(e, j + usize(2)), live, rest);
+    // Evaluated before the later arguments and used by the call after
+    // them: a crossing value if one of them holds a `yield` (#2215 finding 3).
+    ck.pending.push(Rc.clone(&at));
+    pt := Rc.clone(&ck.fn_params(fi)(j));
+    if(!accepts(ck, &pt, &at), {
+      fail(ck, "E0601", "an argument of another type than its parameter");
+    });
+    // The elided origins of the parameter now name the argument's.
+    mut(k) := usize(0);
+    while(k < usize(64), {
+      if((orig(&pt, ORIG_ALL) & bit(k)) != u64(0), {
+        map(k) = u64(0);
+      });
+      k = (k + usize(1));
+    });
+    unify_o(&pt, &at, &mut map);
+    j = (j + usize(1));
+  });
+  truncate_pending(ck, pmark);
+  res := Rc.clone(&ck.fn_result(fi));
+  gid := ck.fn_gen(fi);
+  cond(
+    (gid != NONE) => cond(
+      ck.g_done(gid) => Rc.new(TyE.GenT(gid, subst_o(ck.g_shared(gid), &map), subst_o(ck.g_excl(gid), &map))),
+      // A recursive call before the body is checked: every parameter origin.
+      true => Rc.new(TyE.GenT(gid, subst_o(ck.fn_outer(fi), &map), u64(0)))
+    ),
+    true => subst(&res, &map)
+  )
+});
+/// `try(e)`: in a `gen` body the item is the failure channel (G14); in a
+/// `coro` body the result is (C14); elsewhere the function's result.
+eval_try :: (fn(ck : &mut Ck, e : &Sx, live : u64) -> Ty)({
+  t := eval(ck, &sx_at(e, usize(1)), live);
+  k := ck.b_kind(ck.body);
+  chan := cond(
+    (k == BODY_GEN) => Rc.clone(&ck.g_item(ck.b_gen(ck.body))),
+    (k == BODY_CORO) => Rc.clone(&ck.g_ret(ck.b_gen(ck.body))),
+    (k == BODY_FN) => Rc.clone(&ck.fn_result(ck.b_fn(ck.body))),
+    true => unknown()
+  );
+  if((k == BODY_GEN) && !is_con(&chan, "result"), {
+    fail(ck, "TRY_ITEM", "`try` in a `gen` body whose item is not a `Result` (G14)");
+    return(unknown());
+  });
+  cond(
+    is_con(&t, "option") => {
+      if(!is_con(&chan, "option"), {
+        fail(ck, "E0939", "`try` on an `Option` where the failure channel is not an `Option`");
+      });
+      con_arg(&t, usize(0))
+    },
+    is_con(&t, "result") => {
+      if(!is_con(&chan, "result"), {
+        fail(ck, "E0939", "`try` on a `Result` where the failure channel is not a `Result`");
+        return(unknown());
+      });
+      e1 := con_arg(&t, usize(1));
+      e2 := con_arg(&chan, usize(1));
+      if(!same_shape(&e1, &e2) && !has_from(ck, &e2, &e1), {
+        fail(ck, "E0940", "the error converts through no `From`");
+      });
+      con_arg(&t, usize(0))
+    },
+    true => {
+      fail(ck, "E0939", "`try` on neither a `Result` nor an `Option`");
+      unknown()
+    }
+  )
+});
+has_from :: (fn(ck : &Ck, to : &Ty, from : &Ty) -> bool)({
+  mut(i) := usize(0);
+  while(i < ck.froms.len(), {
+    f := Rc.clone(&ck.froms(i));
+    if((sx_text(&sx_at(&f, usize(1))) == match(&to.*.*, .Prim(n) => n.clone(), _ => String.new())) && (sx_text(&sx_at(&f, usize(2))) == match(&from.*.*, .Prim(n) => n.clone(), _ => String.new())), {
+      return(true);
+    });
+    i = (i + usize(1));
+  });
+  false
+});
+// ============================================================================
+// Statements
+// ============================================================================
+/// A scope's end drops its places, newest first: each drop is a write
+/// against the loans still live after the scope (`after`).
+end_scope :: (fn(ck : &mut Ck, mark : usize, after : u64) -> unit)({
+  mut(i) := ck.scope.len();
+  while(i > mark, {
+    i = (i - usize(1));
+    b := ck.scope(i);
+    if((b.body == ck.body) && is_defined(ck, b.place), {
+      access(ck, b.place, true, after);
+    });
+  });
+  pop_scope(ck, mark);
+});
+pop_scope :: (fn(ck : &mut Ck, mark : usize) -> unit)({
+  while(ck.scope.len() > mark, {
+    match(
+      ck.scope.pop(),
+      .Some(b) => {
+        ck.defined = (ck.defined & ~bit(b.place));
+      },
+      .None => ()
+    );
+  });
+});
+check_seq :: (fn(ck : &mut Ck, list : &Sx, from : usize, out : u64) -> unit)({
+  mut(i) := from;
+  while((i < sx_len(list)) && ok(ck), {
+    after := live_from(ck, list, i + usize(1), out);
+    check_stmt(ck, &sx_at(list, i), after);
+    i = (i + usize(1));
+  });
+});
+check_stmt :: (fn(ck : &mut Ck, s : &Sx, after : u64) -> unit)(
+  cond(
+    sx_head_is(s, "let") => {
+      x := sx_at(s, usize(1));
+      ck.yield_after = (after & ~name_bit(ck, &x));
+      mut(t) := eval(ck, &sx_at(s, usize(2)), after);
+      if((sx_len(s) > usize(3)) && is_con(&t, "list"), {
+        if(is_unknown(&con_arg(&t, usize(0))), {
+          t = parse_ty(ck, &sx_at(s, usize(3)), CTX_BODY);
+        });
+      });
+      bind(ck, &x, t);
+    },
+    sx_head_is(s, "set") => {
+      x := sx_at(s, usize(1));
+      ck.yield_after = (after & ~name_bit(ck, &x));
+      t := eval(ck, &sx_at(s, usize(2)), after);
+      p := lookup(ck, &x);
+      if(p != NONE, {
+        ck.moved = (ck.moved & ~bit(p));
+        access(ck, p, true, after);
+        ck.pl_ty(p) = t;
+        ck.defined = (ck.defined | bit(p));
+      });
+    },
+    sx_head_is(s, "write") => {
+      p := lookup(ck, &sx_at(s, usize(1)));
+      reach(ck, p, true);
+      if(p != NONE, {
+        pt := Rc.clone(&ck.pl_ty(p));
+        match(&pt.*, .Ref(_, _, _) => access_val(ck, p, false, after), _ => access(ck, p, true, after));
+      });
+    },
+    sx_head_is(s, "push") => {
+      x := sx_at(s, usize(1));
+      ck.yield_after = after;
+      pmark := ck.pending.len();
+      receiver_borrow(ck, lookup(ck, &x), &sx_at(s, usize(2)));
+      t := eval_operand(ck, &sx_at(s, usize(2)), after, name_bit(ck, &x));
+      truncate_pending(ck, pmark);
+      p := lookup(ck, &x);
+      reach(ck, p, true);
+      if(p != NONE, {
+        pt := Rc.clone(&ck.pl_ty(p));
+        match(
+          &pt.*,
+          .Ref(_, pointee, _) => {
+            // A store through a `&mut` is invariant (O3-3): the element's
+            // origins bound what may be pushed.
+            mut(o) := orig(&t, ORIG_ALL);
+            if(ablated(ck, ABLATE_C16), {
+              o = (o & ~bit(RHO));
+            });
+            // Each elided `&` in `R` has its own per-resume origin (O2), and
+            // v1 spells none two places share: a pointee that names `RHO`
+            // admits no value that carries it (C16, #2215 ruling 5).
+            if((o & ~(orig(&con_arg(&pointee.*, usize(0)), ORIG_ALL) & ~bit(RHO))) != u64(0), {
+              fail(ck, "E0923", "a store through a `&mut` outside its pointee's origins");
+            });
+            access_val(ck, p, false, after);
+          },
+          _ => {
+            access(ck, p, true, after);
+            el := con_arg(&pt, usize(0));
+            grown := cond(
+              is_unknown(&el) => t,
+              true => match(
+                &el.*,
+                .Ref(m, pp, o) => Rc.new(TyE.Ref(m.*, Rc.clone(pp), o.* | orig(&t, ORIG_ALL))),
+                _ => el
+              )
+            );
+            ck.pl_ty(p) = con1("list", grown);
+          }
+        );
+      });
+    },
+    sx_head_is(s, "read") => {
+      p := lookup(ck, &sx_at(s, usize(1)));
+      reach(ck, p, false);
+      access(ck, p, false, after);
+      access_val(ck, p, false, after);
+    },
+    sx_head_is(s, "use") => {
+      ck.yield_after = after;
+      eval(ck, &sx_at(s, usize(1)), after);
+    },
+    sx_head_is(s, "drop") => {
+      p := lookup(ck, &sx_at(s, usize(1)));
+      access(ck, p, true, after);
+      if(p != NONE, {
+        ck.moved = (ck.moved | bit(p));
+      });
+    },
+    sx_head_is(s, "yield") => {
+      ck.yield_after = after;
+      check_yield(ck, s);
+    },
+    sx_head_is(s, "await") => {
+      eval(ck, s, after);
+    },
+    (sx_head_is(s, "return") || sx_head_is(s, "tail")) => check_exit(ck, s),
+    sx_head_is(s, "loop") => {
+      head := loop_head(ck, s, usize(2), after, u64(0));
+      check_seq(ck, s, usize(2), head);
+    },
+    sx_head_is(s, "block") => {
+      mark := ck.scope.len();
+      check_seq(ck, s, usize(1), after);
+      end_scope(ck, mark, after);
+    },
+    sx_head_is(s, "if") => {
+      mark := ck.scope.len();
+      check_seq(ck, &sx_at(s, usize(1)), usize(0), after);
+      end_scope(ck, mark, after);
+      check_seq(ck, &sx_at(s, usize(2)), usize(0), after);
+      end_scope(ck, mark, after);
+    },
+    sx_head_is(s, "for") => check_for(ck, s, after),
+    (sx_head_is(s, "spawn") || sx_head_is(s, "thread")) => {
+      t := eval(ck, &sx_at(s, usize(1)), after);
+      if(orig(&t, ORIG_ALL) != u64(0), {
+        fail(ck, "E0909", "a value with an origin at a spawn (O10 `Escapable`)");
+      });
+      if(sx_head_is(s, "thread") && !is_send(ck, &t), {
+        fail(ck, "E0602", "the value sent to a thread is not `Send`");
+      });
+    },
+    true => {
+      fail(ck, "MODEL_ERROR", "an unknown statement form");
+    }
+  )
+);
+/// `for(src, x => body)`: the hidden iterator is a local of the body that
+/// encloses the loop, live through the whole loop (a field of the frame when
+/// a `yield` is inside).
+check_for :: (fn(ck : &mut Ck, s : &Sx, after : u64) -> unit)({
+  x := sx_at(s, usize(1));
+  head := loop_head(ck, s, usize(3), after, name_bit(ck, &x));
+  t := eval(ck, &sx_at(s, usize(2)), head);
+  if(!ok(ck), {
+    return(());
+  });
+  v := view(ck, &t);
+  el := match(
+    &t.*,
+    .Ref(m, pointee, o) => cond(
+      is_con(pointee, "list") => Rc.new(TyE.Ref(m.*, con_arg(pointee, usize(0)), o.*)),
+      true => Rc.clone(&v.item)
+    ),
+    .Con(n, args) => cond(
+      ("list" == n.*) => Rc.clone(&args(usize(0))),
+      true => Rc.clone(&v.item)
+    ),
+    .Prim(_) => prim("int"),
+    _ => Rc.clone(&v.item)
+  );
+  if(v.ok && (v.kind == GKIND_CORO), {
+    fail(ck, "E0610", "no method `into_iter`: a coroutine is not an iterator (COROUTINES.md §4)");
+    return(());
+  });
+  mark := ck.scope.len();
+  it := new_place(ck, t);
+  ck.defined = (ck.defined | bit(it));
+  saved := ck.iters;
+  ck.iters = (ck.iters | bit(it));
+  bind(ck, &x, el);
+  check_seq(ck, s, usize(3), head);
+  ck.iters = saved;
+  ck.defined = (ck.defined & ~bit(it));
+  pop_scope(ck, mark);
+});
+/// `return(e)` / the body's tail.
+check_exit :: (fn(ck : &mut Ck, s : &Sx) -> unit)({
+  // Nothing is live after an exit; a `yield` nested in its value sees
+  // only the operands after it.
+  ck.yield_after = u64(0);
+  has := (sx_len(s) > usize(1));
+  e := sx_at(s, usize(1));
+  k := ck.b_kind(ck.body);
+  cond(
+    (k == BODY_GEN) => {
+      if(has, {
+        t := eval(ck, &e, u64(0));
+        if(sx_head_is(s, "return") || !is_prim(&t, "unit"), {
+          fail(ck, "BODY_FORM", "a `gen` body's value is unit: `return(v)` or a value tail is a `coro` (G3)");
+        });
+      });
+    },
+    (k == BODY_CORO) => {
+      t := cond(has => eval(ck, &e, u64(0)), true => prim("unit"));
+      id := ck.b_gen(ck.body);
+      cond(
+        is_unknown(&ck.g_ret(id)) => {
+          ck.g_ret(id) = Rc.clone(&t);
+        },
+        !same_shape(&ck.g_ret(id), &t) => {
+          fail(ck, "E0601", "a result of another type than `Return` (C3)");
+        },
+        true => ()
+      );
+      if((orig(&t, ORIG_ALL) & forbidden(ck)) != u64(0), {
+        fail(ck, "E0923", "the result names a place of the body or the resume argument (C2)");
+      });
+    },
+    (k == BODY_FN) => {
+      fi := ck.b_fn(ck.body);
+      res := Rc.clone(&ck.fn_result(fi));
+      t := cond(
+        !has => prim("unit"),
+        ((sx_head_is(&e, "gen") || sx_head_is(&e, "coro")) && (ck.fn_gen(fi) != NONE)) => check_gen(ck, &e, ck.fn_gen(fi)),
+        true => eval(ck, &e, u64(0))
+      );
+      if(is_con(&res, "impl-iter") || is_con(&res, "impl-coro"), {
+        rv := view(ck, &res);
+        tv := view(ck, &t);
+        if(!tv.ok || ((tv.kind != rv.kind) || !same_shape(&rv.item, &tv.item)), {
+          fail(ck, "E0601", "the result is not a generator of the slot's kind and item");
+        });
+      });
+      if((orig(&t, ORIG_ALL) & (ck.b_frame(ck.body) & ~ck.outer)) != u64(0), {
+        fail(ck, "E0912", "the result names a local of the function (G7)");
+      });
+    },
+    true => {
+      if(has, {
+        eval(ck, &e, u64(0));
+      });
+    }
+  );
+});
+// ============================================================================
+// Bodies
+// ============================================================================
+new_body :: (fn(ck : &mut Ck, kind : usize, gen : usize, f : usize) -> usize)({
+  ck.b_kind.push(kind);
+  ck.b_gen.push(gen);
+  ck.b_frame.push(u64(0));
+  ck.b_cross.push(u64(0));
+  ck.b_nonsend.push(false);
+  ck.b_fn.push(f);
+  ck.b_kind.len() - usize(1)
+});
+check_yield :: (fn(ck : &mut Ck, e : &Sx) -> Ty)({
+  k := ck.b_kind(ck.body);
+  if((k != BODY_GEN) && (k != BODY_CORO), {
+    fail(ck, "YIELD_PLACEMENT", "`yield` outside a `gen` or `coro` body, or in a closure or function inside one (G4, G5, C4)");
+    return(unknown());
+  });
+  after := (ck.yield_after | ck.op_live);
+  t := cond((sx_len(e) > usize(1)) => eval(ck, &sx_at(e, usize(1)), after), true => prim("unit"));
+  if(!ok(ck), {
+    return(unknown());
+  });
+  id := ck.b_gen(ck.body);
+  cond(
+    is_unknown(&ck.g_item(id)) => {
+      ck.g_item(id) = Rc.clone(&t);
+    },
+    !same_shape(&ck.g_item(id), &t) => {
+      fail(ck, "E0601", "a `yield` of another type than the item (G2, C3)");
+      return(unknown());
+    },
+    true => ()
+  );
+  forb := forbidden(ck);
+  if((orig(&t, ORIG_ALL) & forb) != u64(0), {
+    fail(ck, "E0923", "the item names a place of the body or the resume argument (G2, C2)");
+    return(unknown());
+  });
+  cross := ((places_of(ck, after) | (ck.iters | droppers(ck))) & ck.b_frame(ck.body));
+  mut(p) := usize(0);
+  while(p < ck.pl_ty.len(), {
+    if((cross & bit(p)) != u64(0), {
+      o := orig(&ck.pl_ty(p), ORIG_ALL);
+      if((o & forb) != u64(0), {
+        fail(ck, "LIVE_ACROSS_YIELD", "a borrow of the frame or of the resume argument is live across this `yield` (G6, C6, C16)");
+      });
+      if((o & ck.globals) != u64(0), {
+        fail(ck, "E0916", "a borrow of a module-level place is live across this `yield` (G6, decision 18 rule 3)");
+      });
+    });
+    p = (p + usize(1));
+  });
+  // The values evaluated before this `yield` and used after it, named or
+  // not, cross it as a local does (C6, C16, C9; #2215 ruling 8): each is a
+  // frame slot of the per-state drop walk and of the `Send` judgment.
+  mut(q) := ck.pending_base;
+  mut(temps) := u64(0);
+  while(q < ck.pending.len(), {
+    pt := Rc.clone(&ck.pending(q));
+    o := orig(&pt, ORIG_ALL);
+    if((o & forb) != u64(0), {
+      fail(ck, "LIVE_ACROSS_YIELD", "a value evaluated before this `yield` and used after it (an argument, an auto-borrowed receiver) borrows the frame or the resume argument (C6, C16)");
+    });
+    if((o & ck.globals) != u64(0), {
+      fail(ck, "E0916", "a value evaluated before this `yield` and used after it borrows a module-level place");
+    });
+    temps = (temps | bit(new_place(ck, pt)));
+    q = (q + usize(1));
+  });
+  ck.b_cross(ck.body) = ((ck.b_cross(ck.body) | cross) | temps);
+  Rc.clone(&ck.g_resume(id))
+});
+/// A `gen` / `coro` expression (`reserved`: the id a function's tail
+/// expression was given, so its own body can name its type).
+check_gen :: (fn(ck : &mut Ck, e : &Sx, reserved : usize) -> Ty)({
+  is_coro := sx_head_is(e, "coro");
+  caps := sx_at(e, usize(1));
+  params := sx_at(e, usize(2));
+  if(!is_coro && (sx_len(&params) > usize(0)), {
+    fail(ck, "BODY_FORM", "a `gen` body takes no parameter; one that does is a `coro` (G1)");
+    return(unknown());
+  });
+  if(is_coro && (sx_len(&params) > usize(1)), {
+    fail(ck, "BODY_FORM", "a `coro` body takes one parameter, the first resume's argument (C1)");
+    return(unknown());
+  });
+  id := cond((reserved != NONE) => reserved, true => new_gen(ck, cond(is_coro => GKIND_CORO, true => GKIND_GEN)));
+  // The captures, evaluated where the expression is.
+  mut(cap_tys) := ArrayList(Ty).new();
+  mut(i) := usize(1);
+  while(i < sx_len(&caps), {
+    cap_tys.push(eval(ck, &sx_at(&caps, i), u64(0)));
+    i = (i + usize(1));
+  });
+  parent := ck.body;
+  saved_iters := ck.iters;
+  saved_after := ck.yield_after;
+  saved_op := ck.op_live;
+  saved_base := ck.pending_base;
+  ck.op_live = u64(0);
+  ck.pending_base = ck.pending.len();
+  nb := new_body(ck, cond(is_coro => BODY_CORO, true => BODY_GEN), id, ck.b_fn(parent));
+  ck.body = nb;
+  ck.iters = u64(0);
+  mark := ck.scope.len();
+  mut(j) := usize(1);
+  while(j < sx_len(&caps), {
+    bind(ck, &sx_at(&caps, j), Rc.clone(&cap_tys(j - usize(1))));
+    j = (j + usize(1));
+  });
+  if(is_coro, {
+    // C16: `R` may contain no spelled origin, as written on the parameter
+    // (below) or as the slot gives it (#2215 ruling 5).
+    if(((orig(&ck.g_resume(id), ORIG_ALL) & ck.spelled) != u64(0)) && !ablated(ck, ABLATE_C16), {
+      fail(ck, "BODY_FORM", "the slot's `R` spells an origin: reserved (Q4, C16)");
+    });
+    cond(
+      (sx_len(&params) == usize(1)) => {
+        prm := sx_at(&params, usize(0));
+        tsx := sx_at(&prm, usize(1));
+        pt := cond(
+          sx_is(&tsx, "_") => {
+            if(is_unknown(&ck.g_resume(id)), {
+              fail(ck, "BODY_FORM", "the resume type `R` is not known: annotate the parameter (C1)");
+            });
+            Rc.clone(&ck.g_resume(id))
+          },
+          true => {
+            before := ck.spelled;
+            t := parse_ty(ck, &tsx, CTX_CORO);
+            if((ck.spelled != before) && !ablated(ck, ABLATE_C16), {
+              fail(ck, "BODY_FORM", "a `coro` parameter spells an origin: reserved (Q4, C16)");
+            });
+            if(!is_unknown(&ck.g_resume(id)) && !same_shape(&ck.g_resume(id), &t), {
+              fail(ck, "E0601", "the parameter's type is not the slot's `R`");
+            });
+            t
+          }
+        );
+        ck.g_resume(id) = Rc.clone(&pt);
+        bind(ck, &sx_at(&prm, usize(0)), pt);
+      },
+      true => {
+        if(is_unknown(&ck.g_resume(id)), {
+          ck.g_resume(id) = prim("unit");
+        });
+        if(!is_prim(&ck.g_resume(id), "unit"), {
+          fail(ck, "E0601", "a `coro` with no parameter has `R = unit`");
+        });
+      }
+    );
+  });
+  check_seq(ck, e, usize(3), u64(0));
+  if(ok(ck), {
+    if(is_unknown(&ck.g_item(id)), {
+      fail(ck, "E0613", "no `yield` and no expected item type (G2, C2): a body that never yields is a closure; or give the slot");
+    });
+    if(is_coro && is_unknown(&ck.g_ret(id)), {
+      ck.g_ret(id) = prim("unit");
+    });
+  });
+  // G7/C7: `Send` iff the captures and the crossing locals are, and the body
+  // reaches no non-`Send` global (D1).
+  mut(send) := !ck.b_nonsend(nb);
+  mut(shared) := u64(0);
+  mut(excl) := u64(0);
+  mut(k) := usize(0);
+  while(k < cap_tys.len(), {
+    send = (send && is_send(ck, &cap_tys(k)));
+    shared = (shared | orig(&cap_tys(k), ORIG_SHARED));
+    excl = (excl | orig(&cap_tys(k), ORIG_EXCL));
+    k = (k + usize(1));
+  });
+  mut(emb) := u64(0);
+  mut(p) := usize(0);
+  while(p < ck.pl_ty.len(), {
+    if((ck.b_cross(nb) & bit(p)) != u64(0), {
+      send = (send && is_send(ck, &ck.pl_ty(p)));
+      emb = (emb | embeds(&ck.pl_ty(p)));
+    });
+    p = (p + usize(1));
+  });
+  ck.g_shared(id) = shared;
+  ck.g_excl(id) = excl;
+  ck.g_send(id) = send;
+  ck.g_embeds(id) = (ck.g_embeds(id) | emb);
+  ck.g_done(id) = true;
+  pop_scope(ck, mark);
+  ck.body = parent;
+  ck.iters = saved_iters;
+  ck.yield_after = saved_after;
+  ck.op_live = saved_op;
+  ck.pending_base = saved_base;
+  Rc.new(TyE.GenT(id, shared, excl))
+});
+/// A closure literal, a nested `fn` literal or an `io.async` body: another
+/// body, so a `yield` in it is not the enclosing generator's (G4).
+check_closure :: (fn(ck : &mut Ck, e : &Sx, live : u64) -> Ty)({
+  is_fnlit := sx_head_is(e, "fnlit");
+  mut(cap_tys) := ArrayList(Ty).new();
+  caps := sx_at(e, usize(1));
+  if(!is_fnlit, {
+    mut(i) := usize(1);
+    while(i < sx_len(&caps), {
+      cap_tys.push(eval(ck, &sx_at(&caps, i), live));
+      i = (i + usize(1));
+    });
+  });
+  parent := ck.body;
+  saved_iters := ck.iters;
+  saved_after := ck.yield_after;
+  saved_op := ck.op_live;
+  saved_base := ck.pending_base;
+  ck.op_live = u64(0);
+  ck.pending_base = ck.pending.len();
+  nb := new_body(ck, cond(is_fnlit => BODY_FNLIT, sx_head_is(e, "async") => BODY_ASYNC, true => BODY_CLOSURE), NONE, ck.b_fn(parent));
+  ck.body = nb;
+  ck.iters = u64(0);
+  mark := ck.scope.len();
+  if(!is_fnlit, {
+    mut(j) := usize(1);
+    while(j < sx_len(&caps), {
+      bind(ck, &sx_at(&caps, j), Rc.clone(&cap_tys(j - usize(1))));
+      j = (j + usize(1));
+    });
+  });
+  check_seq(ck, e, cond(is_fnlit => usize(1), true => usize(2)), u64(0));
+  mut(send) := !ck.b_nonsend(nb);
+  mut(shared) := u64(0);
+  mut(excl) := u64(0);
+  mut(k) := usize(0);
+  while(k < cap_tys.len(), {
+    send = (send && is_send(ck, &cap_tys(k)));
+    shared = (shared | orig(&cap_tys(k), ORIG_SHARED));
+    excl = (excl | orig(&cap_tys(k), ORIG_EXCL));
+    k = (k + usize(1));
+  });
+  pop_scope(ck, mark);
+  ck.body = parent;
+  ck.iters = saved_iters;
+  ck.yield_after = saved_after;
+  ck.op_live = saved_op;
+  ck.pending_base = saved_base;
+  Rc.new(TyE.Func(shared, excl, send))
+});
+check_fn :: (fn(ck : &mut Ck, fi : usize) -> unit)({
+  if(ck.fn_state(fi) != usize(0), {
+    return(());
+  });
+  ck.fn_state(fi) = usize(1);
+  f := Rc.clone(&ck.fns(fi));
+  parent := ck.body;
+  saved_iters := ck.iters;
+  saved_after := ck.yield_after;
+  saved_op := ck.op_live;
+  saved_base := ck.pending_base;
+  ck.op_live = u64(0);
+  ck.pending_base = ck.pending.len();
+  nb := new_body(ck, BODY_FN, NONE, fi);
+  ck.body = nb;
+  ck.iters = u64(0);
+  mark := ck.scope.len();
+  params := sx_at(&f, usize(2));
+  mut(i) := usize(0);
+  while(i < sx_len(&params), {
+    bind(ck, &sx_at(&sx_at(&params, i), usize(0)), Rc.clone(&ck.fn_params(fi)(i)));
+    i = (i + usize(1));
+  });
+  check_seq(ck, &f, usize(4), u64(0));
+  pop_scope(ck, mark);
+  ck.body = parent;
+  ck.iters = saved_iters;
+  ck.yield_after = saved_after;
+  ck.op_live = saved_op;
+  ck.pending_base = saved_base;
+  ck.fn_state(fi) = usize(2);
+});
+// ============================================================================
+// Programs
+// ============================================================================
+new_ck :: (fn(prog : Sx, ablate : u64) -> Ck)(
+  Ck(
+    prog : prog,
+    ablate : ablate,
+    err : String.new(),
+    why : String.new(),
+    names : ArrayList(String).new(),
+    pl_ty : ArrayList(Ty).new(),
+    pl_body : ArrayList(usize).new(),
+    pl_name : ArrayList(usize).new(),
+    moved : u64(0),
+    defined : u64(0),
+    globals : u64(0),
+    gl_mut : u64(0),
+    gl_nonsync : u64(0),
+    outer : u64(0),
+    spelled : u64(0),
+    scope : ArrayList(Bind).new(),
+    b_kind : ArrayList(usize).new(),
+    b_gen : ArrayList(usize).new(),
+    b_frame : ArrayList(u64).new(),
+    b_cross : ArrayList(u64).new(),
+    b_nonsend : ArrayList(bool).new(),
+    b_fn : ArrayList(usize).new(),
+    body : usize(0),
+    iters : u64(0),
+    yield_after : u64(0),
+    op_live : u64(0),
+    pending : ArrayList(Ty).new(),
+    pending_base : usize(0),
+    res_outer : u64(0),
+    g_kind : ArrayList(usize).new(),
+    g_item : ArrayList(Ty).new(),
+    g_resume : ArrayList(Ty).new(),
+    g_ret : ArrayList(Ty).new(),
+    g_shared : ArrayList(u64).new(),
+    g_excl : ArrayList(u64).new(),
+    g_send : ArrayList(bool).new(),
+    g_embeds : ArrayList(u64).new(),
+    g_done : ArrayList(bool).new(),
+    fns : ArrayList(Sx).new(),
+    fn_gen : ArrayList(usize).new(),
+    fn_state : ArrayList(usize).new(),
+    fn_params : ArrayList(ArrayList(Ty)).new(),
+    fn_result : ArrayList(Ty).new(),
+    fn_outer : ArrayList(u64).new(),
+    froms : ArrayList(Sx).new()
+  )
+);
+/// A signature's result: an elided origin is every parameter's (O2); the
+/// `R` of an `impl-coro` slot is the per-resume origin (C16).
+parse_result :: (fn(ck : &mut Ck, t : &Sx) -> Ty)(
+  cond(
+    sx_head_is(t, "impl-coro") => {
+      mut(args) := ArrayList(Ty).new();
+      args.push(parse_ty(ck, &sx_at(t, usize(1)), CTX_CORO));
+      args.push(parse_ty(ck, &sx_at(t, usize(2)), CTX_RESULT));
+      args.push(parse_ty(ck, &sx_at(t, usize(3)), CTX_RESULT));
+      Rc.new(TyE.Con(String.from("impl-coro"), args))
+    },
+    true => parse_ty(ck, t, CTX_RESULT)
+  )
+);
+check_program :: (fn(text : &String, ablate : u64) -> Ck)({
+  prog := parse_program(text);
+  mut(ck) := new_ck(Rc.clone(&prog), ablate);
+  new_body(&mut ck, BODY_FNLIT, NONE, NONE);
+  mut(blankets) := usize(0);
+  mut(concretes) := usize(0);
+  mut(i) := usize(0);
+  while(i < sx_len(&prog), {
+    d := sx_at(&prog, i);
+    cond(
+      sx_head_is(&d, "fn") => {
+        ck.fns.push(Rc.clone(&d));
+      },
+      sx_head_is(&d, "global") => {
+        gt := parse_ty(&mut ck, &sx_at(&d, usize(2)), CTX_BODY);
+        p := bind(&mut ck, &sx_at(&d, usize(1)), gt);
+        ck.globals = (ck.globals | bit(p));
+        mut(k) := usize(3);
+        while(k < sx_len(&d), {
+          if(sx_is(&sx_at(&d, k), "mut"), {
+            ck.gl_mut = (ck.gl_mut | bit(p));
+          });
+          if(sx_is(&sx_at(&d, k), "nonsync"), {
+            ck.gl_nonsync = (ck.gl_nonsync | bit(p));
+          });
+          k = (k + usize(1));
+        });
+      },
+      sx_head_is(&d, "from") => {
+        ck.froms.push(Rc.clone(&d));
+      },
+      sx_head_is(&d, "impl") => {
+        cond(
+          sx_is(&sx_at(&d, usize(2)), "blanket") => {
+            blankets = (blankets + usize(1));
+          },
+          true => {
+            concretes = (concretes + usize(1));
+          }
+        );
+        if((blankets > usize(1)) || ((blankets > usize(0)) && (concretes > usize(0))), {
+          fail(&mut ck, "E0612", "a second `Iterator` impl overlaps a blanket impl (TRAIT_COHERENCE rule 3)");
+        });
+      },
+      sx_head_is(&d, "impl-position") => {
+        fail(&mut ck, "IMPL_POSITION", "`Impl(Iterator(...))` or `Impl(Coroutine(R)(...))` where no caller can see a concrete type: a field, a bare `fn` type, a `Dyn` method (G11, C11)");
+      },
+      true => {
+        fail(&mut ck, "MODEL_ERROR", "an unknown declaration");
+      }
+    );
+    i = (i + usize(1));
+  });
+  // Signatures, and the ids of the generators functions return.
+  mut(f) := usize(0);
+  while(f < ck.fns.len(), {
+    d := Rc.clone(&ck.fns(f));
+    params := sx_at(&d, usize(2));
+    mut(pts) := ArrayList(Ty).new();
+    mut(outer) := u64(0);
+    mut(j) := usize(0);
+    while(j < sx_len(&params), {
+      pt := parse_ty(&mut ck, &sx_at(&sx_at(&params, j), usize(1)), CTX_PARAM);
+      outer = (outer | orig(&pt, ORIG_ALL));
+      pts.push(pt);
+      j = (j + usize(1));
+    });
+    ck.fn_params.push(pts);
+    ck.fn_outer.push(outer);
+    ck.res_outer = outer;
+    res := parse_result(&mut ck, &sx_at(&d, usize(3)));
+    ck.fn_result.push(Rc.clone(&res));
+    ck.fn_state.push(usize(0));
+    last := sx_at(&d, sx_len(&d) - usize(1));
+    tail := sx_at(&last, usize(1));
+    cond(
+      (sx_head_is(&last, "tail") && (sx_head_is(&tail, "gen") || sx_head_is(&tail, "coro"))) => {
+        id := new_gen(&mut ck, cond(sx_head_is(&tail, "coro") => GKIND_CORO, true => GKIND_GEN));
+        if(is_con(&res, "impl-iter"), {
+          ck.g_item(id) = con_arg(&res, usize(0));
+        });
+        if(is_con(&res, "impl-coro"), {
+          ck.g_resume(id) = con_arg(&res, usize(0));
+          ck.g_item(id) = con_arg(&res, usize(1));
+          ck.g_ret(id) = con_arg(&res, usize(2));
+        });
+        ck.fn_gen.push(id);
+      },
+      true => {
+        ck.fn_gen.push(NONE);
+      }
+    );
+    f = (f + usize(1));
+  });
+  mut(g) := usize(0);
+  while((g < ck.fns.len()) && ok(&ck), {
+    check_fn(&mut ck, g);
+    g = (g + usize(1));
+  });
+  // G12/C12: no frame contains itself, directly or through others.
+  mut(id) := usize(0);
+  while((id < ck.g_embeds.len()) && ok(&ck), {
+    mut(r) := ck.g_embeds(id);
+    mut(go) := true;
+    while(go, {
+      mut(next) := r;
+      mut(k) := usize(0);
+      while(k < ck.g_embeds.len(), {
+        if((r & bit(k)) != u64(0), {
+          next = (next | ck.g_embeds(k));
+        });
+        k = (k + usize(1));
+      });
+      go = (next != r);
+      r = next;
+    });
+    if((r & bit(id)) != u64(0), {
+      fail(&mut ck, "FRAME_CYCLE", "a generator's frame contains itself (G12, C12): box the recursive use");
+    });
+    id = (id + usize(1));
+  });
+  ck
+});
+/// The verdict: `ACCEPT` or the first rule that rejects the program.
+check_text :: (fn(text : &String) -> String)(check_ablated(text, u64(0)));
+check_ablated :: (fn(text : &String, ablate : u64) -> String)({
+  ck := check_program(text, ablate);
+  cond((ck.err.len() == usize(0)) => String.from("ACCEPT"), true => ck.err.clone())
+});
+/// The verdict with its reason, for a failing test's message.
+check_why :: (fn(text : &String, ablate : u64) -> String)({
+  ck := check_program(text, ablate);
+  `${ck.err}: ${ck.why}`
+});
+// ============================================================================
+// The interpreter
+// ============================================================================
+ValE :: enum(
+  Unit,
+  Int(n : i64),
+  /// A borrow of a cell, with the cell's write stamp when it was taken.
+  Ref(cell : usize, stamp : u64),
+  List(items : ArrayList(Rc(Self))),
+  /// A user struct whose `Drop` reads through its field.
+  Holder(inner : Rc(Self)),
+  Pair(a : Rc(Self), b : Rc(Self)),
+  /// A generator or coroutine instance, held by value.
+  GenV(inst : usize),
+  /// A `Box`: its payload lives in a heap cell that never moves.
+  BoxV(cell : usize),
+  /// A closure: its captured values and its literal.
+  Clo(caps : ArrayList(Rc(Self)), node : Sx),
+  /// `.None` from a finished generator.
+  Done
+);
+Val :: Rc(ValE);
+unit_v :: (fn() -> Val)(Rc.new(ValE.Unit));
+IT_REF :: usize(0);
+IT_OWNED :: usize(1);
+IT_GEN :: usize(2);
+IT_RANGE :: usize(3);
+/// A hidden iterator: over a borrowed list (re-read through its borrow at
+/// each step), an owned list, a generator held by value, or a range.
+Iter :: struct(kind : usize, cell : usize, stamp : u64, pos : usize, items : ArrayList(Val), inst : usize, n : i64);
+F_SEQ :: usize(0);
+F_LOOP :: usize(1);
+F_FOR :: usize(2);
+/// The statements a hoisted statement expands to: its end closes no scope,
+/// so the temporaries live on to the enclosing scope's end.
+F_SPLICE :: usize(3);
+/// One level of a running body's control stack: statements `list[idx..]`.
+Frame :: struct(list : Sx, idx : usize, kind : usize, count : i64, mark : usize, it : usize, var : usize, first : usize);
+I_PLAIN :: usize(0);
+I_GEN :: usize(1);
+I_CORO :: usize(2);
+S_NEW :: usize(0);
+S_SUSPENDED :: usize(1);
+S_RUNNING :: usize(2);
+S_DONE :: usize(3);
+Rt :: struct(
+  prog : Sx,
+  err : String,
+  names : ArrayList(String),
+  c_alive : ArrayList(bool),
+  c_stamp : ArrayList(u64),
+  c_val : ArrayList(Val),
+  its : ArrayList(Iter),
+  i_kind : ArrayList(usize),
+  i_node : ArrayList(Sx),
+  i_scope : ArrayList(ArrayList(Bind)),
+  i_stack : ArrayList(ArrayList(Frame)),
+  i_state : ArrayList(usize),
+  i_pending : ArrayList(usize),
+  i_pending_let : ArrayList(bool),
+  i_out : ArrayList(Val),
+  steps : usize,
+  hoists : usize
+);
+rt_fail :: (fn(rt : &mut Rt, what : &(str, static)) -> unit)({
+  if(rt.err.len() == usize(0), {
+    rt.err = String.from(what);
+  });
+});
+rt_ok :: (fn(rt : &Rt) -> bool)(rt.err.len() == usize(0));
+rt_name :: (fn(rt : &mut Rt, x : &Sx) -> usize)({
+  s := sx_text(x);
+  mut(i) := usize(0);
+  while(i < rt.names.len(), {
+    if(rt.names(i) == s, {
+      return(i);
+    });
+    i = (i + usize(1));
+  });
+  rt.names.push(s);
+  rt.names.len() - usize(1)
+});
+new_cell :: (fn(rt : &mut Rt, v : Val) -> usize)({
+  rt.c_alive.push(true);
+  rt.c_stamp.push(u64(0));
+  rt.c_val.push(v);
+  rt.c_alive.len() - usize(1)
+});
+/// A read through a borrow: of a dead cell (its scope ended, its frame
+/// moved), or of one its owner wrote after the borrow was taken.
+check_ref :: (fn(rt : &mut Rt, c : usize, s : u64) -> unit)(
+  cond(
+    !rt.c_alive(c) => rt_fail(rt, "DANGLING"),
+    (rt.c_stamp(c) != s) => rt_fail(rt, "STALE"),
+    true => ()
+  )
+);
+/// Reads every borrow a value holds.
+read_val :: (fn(rt : &mut Rt, v : &Val) -> unit)(
+  match(
+    &v.*.*,
+    .Ref(c, s) => check_ref(rt, c.*, s.*),
+    .Holder(inner) => recur(rt, &inner.*),
+    .Pair(a, b) => {
+      recur(rt, &a.*);
+      recur(rt, &b.*);
+    },
+    .List(items) => {
+      mut(i) := usize(0);
+      while(i < items.len(), {
+        recur(rt, &items(i));
+        i = (i + usize(1));
+      });
+    },
+    .Clo(caps, _) => {
+      mut(i) := usize(0);
+      while(i < caps.len(), {
+        recur(rt, &caps(i));
+        i = (i + usize(1));
+      });
+    },
+    .BoxV(c) => {
+      h := Rc.clone(&rt.c_val(c.*));
+      recur(rt, &h);
+    },
+    _ => ()
+  )
+);
+/// A value's drop: a `holder` reads through its field; a generator drops
+/// its frame (G9, C9); a box its heap cell.
+drop_val :: (fn(rt : &mut Rt, v : &Val) -> unit)(
+  match(
+    &v.*.*,
+    .Holder(inner) => {
+      read_val(rt, &inner.*);
+      recur(rt, &inner.*);
+    },
+    .Pair(a, b) => {
+      recur(rt, &a.*);
+      recur(rt, &b.*);
+    },
+    .List(items) => {
+      mut(i) := usize(0);
+      while(i < items.len(), {
+        recur(rt, &items(i));
+        i = (i + usize(1));
+      });
+    },
+    .GenV(j) => drop_inst(rt, j.*),
+    .BoxV(c) => {
+      h := Rc.clone(&rt.c_val(c.*));
+      rt.c_val(c.*) = unit_v();
+      recur(rt, &h);
+      rt.c_alive(c.*) = false;
+    },
+    _ => ()
+  )
+);
+/// Kills the cells bound after `mark` in instance `j`, newest first,
+/// dropping what they hold.
+pop_cells :: (fn(rt : &mut Rt, j : usize, mark : usize) -> unit)({
+  while(rt.i_scope(j).len() > mark, {
+    match(
+      rt.i_scope(j).pop(),
+      .Some(b) => {
+        v := Rc.clone(&rt.c_val(b.place));
+        rt.c_val(b.place) = unit_v();
+        drop_val(rt, &v);
+        rt.c_alive(b.place) = false;
+      },
+      .None => ()
+    );
+  });
+});
+drop_inst :: (fn(rt : &mut Rt, j : usize) -> unit)({
+  if((rt.i_state(j) == S_NEW) || (rt.i_state(j) == S_SUSPENDED), {
+    rt.i_state(j) = S_DONE;
+    // Hidden iterators that own a generator drop it with the frame.
+    mut(k) := rt.i_stack(j).len();
+    while(k > usize(0), {
+      k = (k - usize(1));
+      if(rt.i_stack(j)(k).kind == F_FOR, {
+        it := rt.i_stack(j)(k).it;
+        if(rt.its(it).kind == IT_GEN, {
+          drop_inst(rt, rt.its(it).inst);
+        });
+      });
+    });
+    pop_cells(rt, j, usize(0));
+  });
+});
+/// A move of a generator relocates its frame: every cell is copied to a new
+/// one and the old one dies, so a borrow into the frame now dangles. A
+/// child held by value moves with it; a boxed one does not.
+relocate :: (fn(rt : &mut Rt, j : usize) -> unit)({
+  mut(i) := usize(0);
+  while(i < rt.i_scope(j).len(), {
+    prev := rt.i_scope(j)(i).place;
+    v := Rc.clone(&rt.c_val(prev));
+    match(
+      &v.*,
+      .GenV(k) => recur(rt, k.*),
+      _ => ()
+    );
+    n := new_cell(rt, v);
+    rt.c_alive(prev) = false;
+    rt.i_scope(j)(i).place = n;
+    i = (i + usize(1));
+  });
+  mut(f) := usize(0);
+  while(f < rt.i_stack(j).len(), {
+    if(rt.i_stack(j)(f).kind == F_FOR, {
+      it := rt.i_stack(j)(f).it;
+      if(rt.its(it).kind == IT_GEN, {
+        recur(rt, rt.its(it).inst);
+      });
+    });
+    f = (f + usize(1));
+  });
+});
+rt_lookup :: (fn(rt : &mut Rt, j : usize, x : &Sx) -> usize)({
+  n := rt_name(rt, x);
+  mut(i) := rt.i_scope(j).len();
+  while(i > usize(0), {
+    i = (i - usize(1));
+    if(rt.i_scope(j)(i).name == n, {
+      return(rt.i_scope(j)(i).place);
+    });
+  });
+  // A module-level place: instance 0's.
+  mut(g) := rt.i_scope(usize(0)).len();
+  while(g > usize(0), {
+    g = (g - usize(1));
+    if(rt.i_scope(usize(0))(g).name == n, {
+      return(rt.i_scope(usize(0))(g).place);
+    });
+  });
+  rt_fail(rt, "MODEL_ERROR");
+  NONE
+});
+rt_bind :: (fn(rt : &mut Rt, j : usize, x : &Sx, v : Val) -> unit)({
+  n := rt_name(rt, x);
+  c := new_cell(rt, v);
+  rt.i_scope(j).push(Bind(name : n, place : c, body : j));
+});
+new_inst :: (fn(rt : &mut Rt, kind : usize, node : Sx) -> usize)({
+  rt.i_kind.push(kind);
+  rt.i_node.push(node);
+  rt.i_scope.push(ArrayList(Bind).new());
+  rt.i_stack.push(ArrayList(Frame).new());
+  rt.i_state.push(S_NEW);
+  rt.i_pending.push(NONE);
+  rt.i_pending_let.push(false);
+  rt.i_out.push(unit_v());
+  rt.i_kind.len() - usize(1)
+});
+is_moved_val :: (fn(v : &Val) -> bool)(
+  match(&v.*.*, .Int(_) => false, .Ref(_, _) => false, .Unit => false, .Done => false, _ => true)
+);
+/// The value a name holds, moved out of its cell when it is not `Copy`
+/// (a moved generator relocates).
+take :: (fn(rt : &mut Rt, j : usize, x : &Sx) -> Val)({
+  c := rt_lookup(rt, j, x);
+  if(c == NONE, {
+    return(unit_v());
+  });
+  v := Rc.clone(&rt.c_val(c));
+  if(is_moved_val(&v), {
+    rt.c_val(c) = unit_v();
+  });
+  match(
+    &v.*,
+    .GenV(k) => relocate(rt, k.*),
+    _ => ()
+  );
+  v
+});
+/// The value behind a name, through borrows and boxes (not moved).
+target :: (fn(rt : &mut Rt, v : &Val) -> Val)(
+  match(
+    &v.*.*,
+    .Ref(c, s) => {
+      check_ref(rt, c.*, s.*);
+      w := Rc.clone(&rt.c_val(c.*));
+      recur(rt, &w)
+    },
+    .BoxV(c) => {
+      w := Rc.clone(&rt.c_val(c.*));
+      recur(rt, &w)
+    },
+    _ => Rc.clone(v)
+  )
+);
+lit_val :: (fn(t : &Sx) -> Val)(
+  cond(
+    sx_head_is(t, "list") => {
+      mut(items) := ArrayList(Val).new();
+      items.push(Rc.new(ValE.Int(i64(1))));
+      items.push(Rc.new(ValE.Int(i64(2))));
+      Rc.new(ValE.List(items))
+    },
+    true => Rc.new(ValE.Int(i64(1)))
+  )
+);
+rt_eval :: (fn(rt : &mut Rt, j : usize, e : &Sx) -> Val)(
+  cond(
+    !rt_ok(rt) => unit_v(),
+    sx_is_atom(e) => take(rt, j, e),
+    sx_head_is(e, "lit") => lit_val(&sx_at(e, usize(1))),
+    sx_head_is(e, "range") => Rc.new(ValE.Int(sx_int(&sx_at(e, usize(1))))),
+    (sx_head_is(e, "&") || sx_head_is(e, "&mut")) => {
+      c := rt_lookup(rt, j, &sx_at(e, usize(1)));
+      cond((c == NONE) => unit_v(), true => Rc.new(ValE.Ref(c, rt.c_stamp(c))))
+    },
+    (sx_head_is(e, "&.") || (sx_head_is(e, "&mut.") || sx_head_is(e, "&box."))) => {
+      c := rt_lookup(rt, j, &sx_at(e, usize(1)));
+      cond(
+        (c == NONE) => unit_v(),
+        true => {
+          v := Rc.clone(&rt.c_val(c));
+          match(
+            &v.*,
+            .Ref(t, s) => {
+              check_ref(rt, t.*, s.*);
+              Rc.new(ValE.Ref(t.*, s.*))
+            },
+            .BoxV(h) => Rc.new(ValE.Ref(h.*, rt.c_stamp(h.*))),
+            _ => Rc.new(ValE.Ref(c, rt.c_stamp(c)))
+          )
+        }
+      )
+    },
+    (sx_head_is(e, "*") || sx_head_is(e, "elem")) => {
+      c := rt_lookup(rt, j, &sx_at(e, usize(1)));
+      cond(
+        (c == NONE) => unit_v(),
+        true => {
+          v := Rc.clone(&rt.c_val(c));
+          w := target(rt, &v);
+          match(
+            &w.*,
+            .List(items) => cond((items.len() > usize(0)) => Rc.clone(&items(usize(0))), true => Rc.new(ValE.Int(i64(0)))),
+            .Ref(_, _) => cond(sx_head_is(e, "elem") => w, true => Rc.new(ValE.Int(i64(0)))),
+            _ => Rc.new(ValE.Int(i64(0)))
+          )
+        }
+      )
+    },
+    (sx_head_is(e, "fst") || sx_head_is(e, "snd")) => {
+      c := rt_lookup(rt, j, &sx_at(e, usize(1)));
+      cond(
+        (c == NONE) => unit_v(),
+        true => {
+          v := Rc.clone(&rt.c_val(c));
+          match(&v.*, .Pair(a, b) => cond(sx_head_is(e, "fst") => Rc.clone(a), true => Rc.clone(b)), _ => unit_v())
+        }
+      )
+    },
+    sx_head_is(e, "+") => {
+      rt_eval(rt, j, &sx_at(e, usize(1)));
+      rt_eval(rt, j, &sx_at(e, usize(2)));
+      Rc.new(ValE.Int(i64(1)))
+    },
+    sx_head_is(e, "call") => rt_call(rt, j, e),
+    (sx_head_is(e, "gen") || sx_head_is(e, "coro")) => {
+      caps := sx_at(e, usize(1));
+      mut(vals) := ArrayList(Val).new();
+      mut(i) := usize(1);
+      while(i < sx_len(&caps), {
+        vals.push(rt_eval(rt, j, &sx_at(&caps, i)));
+        i = (i + usize(1));
+      });
+      k := new_inst(rt, cond(sx_head_is(e, "coro") => I_CORO, true => I_GEN), Rc.clone(e));
+      mut(m) := usize(1);
+      while(m < sx_len(&caps), {
+        rt_bind(rt, k, &sx_at(&caps, m), Rc.clone(&vals(m - usize(1))));
+        m = (m + usize(1));
+      });
+      Rc.new(ValE.GenV(k))
+    },
+    (sx_head_is(e, "closure") || (sx_head_is(e, "async") || sx_head_is(e, "fnlit"))) => {
+      mut(vals) := ArrayList(Val).new();
+      if(!sx_head_is(e, "fnlit"), {
+        caps := sx_at(e, usize(1));
+        mut(i) := usize(1);
+        while(i < sx_len(&caps), {
+          vals.push(rt_eval(rt, j, &sx_at(&caps, i)));
+          i = (i + usize(1));
+        });
+      });
+      Rc.new(ValE.Clo(vals, Rc.clone(e)))
+    },
+    sx_head_is(e, "call-closure") => {
+      c := rt_lookup(rt, j, &sx_at(e, usize(1)));
+      cond(
+        (c == NONE) => unit_v(),
+        true => {
+          v := Rc.clone(&rt.c_val(c));
+          match(
+            &v.*,
+            .Clo(vals, node) => {
+              k := new_inst(rt, I_PLAIN, Rc.clone(node));
+              caps := sx_at(node, usize(1));
+              mut(m) := usize(1);
+              while(m < sx_len(&caps), {
+                rt_bind(rt, k, &sx_at(&caps, m), Rc.clone(&vals(m - usize(1))));
+                m = (m + usize(1));
+              });
+              run_plain(rt, k, cond(sx_head_is(node, "fnlit") => usize(1), true => usize(2)))
+            },
+            _ => unit_v()
+          )
+        }
+      )
+    },
+    sx_head_is(e, "new-list") => Rc.new(ValE.List(ArrayList(Val).new())),
+    sx_head_is(e, "box") => {
+      v := rt_eval(rt, j, &sx_at(e, usize(1)));
+      Rc.new(ValE.BoxV(new_cell(rt, v)))
+    },
+    (sx_head_is(e, "rc") || (sx_head_is(e, "dyn") || (sx_head_is(e, "await") || sx_head_is(e, "try")))) => rt_eval(rt, j, &sx_at(e, usize(1))),
+    sx_head_is(e, "holder") => Rc.new(ValE.Holder(rt_eval(rt, j, &sx_at(e, usize(1))))),
+    sx_head_is(e, "pair") => {
+      a := rt_eval(rt, j, &sx_at(e, usize(1)));
+      b := rt_eval(rt, j, &sx_at(e, usize(2)));
+      Rc.new(ValE.Pair(a, b))
+    },
+    (sx_head_is(e, "next") || sx_head_is(e, "resume")) => {
+      c := rt_lookup(rt, j, &sx_at(e, usize(1)));
+      arg := cond(sx_head_is(e, "resume") => rt_eval(rt, j, &sx_at(e, usize(2))), true => unit_v());
+      cond(
+        (c == NONE) => unit_v(),
+        true => {
+          v := Rc.clone(&rt.c_val(c));
+          g := target(rt, &v);
+          match(&g.*, .GenV(k) => resume(rt, k.*, arg), _ => unit_v())
+        }
+      )
+    },
+    sx_head_is(e, "clone") => {
+      c := rt_lookup(rt, j, &sx_at(e, usize(1)));
+      cond((c == NONE) => unit_v(), true => Rc.clone(&rt.c_val(c)))
+    },
+    sx_head_is(e, "slot") => rt_eval(rt, j, &sx_at(e, usize(1))),
+    true => unit_v()
+  )
+);
+rt_call :: (fn(rt : &mut Rt, j : usize, e : &Sx) -> Val)({
+  name := sx_text(&sx_at(e, usize(1)));
+  mut(f) := usize(0);
+  while(f < sx_len(&rt.prog), {
+    d := sx_at(&rt.prog, f);
+    if(sx_head_is(&d, "fn") && (sx_text(&sx_at(&d, usize(1))) == name), {
+      params := sx_at(&d, usize(2));
+      mut(vals) := ArrayList(Val).new();
+      mut(i) := usize(0);
+      while(i < sx_len(&params), {
+        vals.push(rt_eval(rt, j, &sx_at(e, i + usize(2))));
+        i = (i + usize(1));
+      });
+      k := new_inst(rt, I_PLAIN, Rc.clone(&d));
+      mut(m) := usize(0);
+      while(m < sx_len(&params), {
+        rt_bind(rt, k, &sx_at(&sx_at(&params, m), usize(0)), Rc.clone(&vals(m)));
+        m = (m + usize(1));
+      });
+      return(run_plain(rt, k, usize(4)));
+    });
+    f = (f + usize(1));
+  });
+  rt_fail(rt, "MODEL_ERROR");
+  unit_v()
+});
+/// Runs a function or closure body to its end; its value.
+run_plain :: (fn(rt : &mut Rt, k : usize, first : usize) -> Val)({
+  node := Rc.clone(&rt.i_node(k));
+  rt.i_stack(k).push(Frame(list : node, idx : first, kind : F_SEQ, count : i64(0), mark : usize(0), it : NONE, var : NONE, first : first));
+  rt.i_state(k) = S_RUNNING;
+  step(rt, k);
+  Rc.clone(&rt.i_out(k))
+});
+/// `next` / `resume`: runs instance `k` to its next `yield` or its end.
+resume :: (fn(rt : &mut Rt, k : usize, arg : Val) -> Val)({
+  st := rt.i_state(k);
+  if(st == S_DONE, {
+    if(rt.i_kind(k) == I_CORO, {
+      rt_fail(rt, "TRAP");
+    });
+    return(Rc.new(ValE.Done));
+  });
+  if(st == S_RUNNING, {
+    rt_fail(rt, "MODEL_ERROR");
+    return(unit_v());
+  });
+  if(st == S_NEW, {
+    node := Rc.clone(&rt.i_node(k));
+    rt.i_stack(k).push(Frame(list : Rc.clone(&node), idx : usize(3), kind : F_SEQ, count : i64(0), mark : rt.i_scope(k).len(), it : NONE, var : NONE, first : usize(3)));
+    params := sx_at(&node, usize(2));
+    if(sx_len(&params) > usize(0), {
+      rt_bind(rt, k, &sx_at(&sx_at(&params, usize(0)), usize(0)), Rc.clone(&arg));
+    });
+  });
+  if(st == S_SUSPENDED, {
+    p := rt.i_pending(k);
+    if(p != NONE, {
+      cond(
+        rt.i_pending_let(k) => {
+          rt.i_scope(k).push(Bind(name : p, place : new_cell(rt, Rc.clone(&arg)), body : k));
+        },
+        true => {
+          mut(i) := rt.i_scope(k).len();
+          while(i > usize(0), {
+            i = (i - usize(1));
+            if(rt.i_scope(k)(i).name == p, {
+              c := rt.i_scope(k)(i).place;
+              rt.c_val(c) = Rc.clone(&arg);
+              rt.c_stamp(c) = (rt.c_stamp(c) + u64(1));
+              break;
+            });
+          });
+        }
+      );
+      rt.i_pending(k) = NONE;
+    });
+  });
+  rt.i_state(k) = S_RUNNING;
+  step(rt, k)
+});
+/// Suspends at a `yield`: the item goes to the consumer.
+suspend :: (fn(rt : &mut Rt, k : usize, item : Val, pending : usize, is_let : bool) -> Val)({
+  rt.i_pending(k) = pending;
+  rt.i_pending_let(k) = is_let;
+  rt.i_state(k) = S_SUSPENDED;
+  item
+});
+/// Ends instance `k`: its scopes close, its value is the completion.
+finish :: (fn(rt : &mut Rt, k : usize) -> Val)({
+  rt.i_stack(k) = ArrayList(Frame).new();
+  pop_cells(rt, k, usize(0));
+  rt.i_state(k) = S_DONE;
+  cond(
+    (rt.i_kind(k) == I_GEN) => Rc.new(ValE.Done),
+    true => Rc.clone(&rt.i_out(k))
+  )
+});
+/// Fetches a hidden iterator's next element, or `.None`.
+iter_next :: (fn(rt : &mut Rt, it : usize) -> Option(Val))({
+  kind := rt.its(it).kind;
+  cond(
+    (kind == IT_REF) => {
+      check_ref(rt, rt.its(it).cell, rt.its(it).stamp);
+      v := Rc.clone(&rt.c_val(rt.its(it).cell));
+      n := match(&v.*, .List(items) => items.len(), _ => usize(0));
+      cond(
+        (rt.its(it).pos < n) => {
+          rt.its(it).pos = (rt.its(it).pos + usize(1));
+          .Some(Rc.new(ValE.Ref(rt.its(it).cell, rt.its(it).stamp)))
+        },
+        true => .None
+      )
+    },
+    (kind == IT_OWNED) => cond(
+      (rt.its(it).pos < rt.its(it).items.len()) => {
+        v := Rc.clone(&rt.its(it).items(rt.its(it).pos));
+        rt.its(it).pos = (rt.its(it).pos + usize(1));
+        .Some(v)
+      },
+      true => .None
+    ),
+    (kind == IT_GEN) => {
+      v := resume(rt, rt.its(it).inst, unit_v());
+      match(&v.*, .Done => .None, _ => .Some(v))
+    },
+    true => cond(
+      (i64(rt.its(it).pos) < rt.its(it).n) => {
+        rt.its(it).pos = (rt.its(it).pos + usize(1));
+        .Some(Rc.new(ValE.Int(i64(rt.its(it).pos))))
+      },
+      true => .None
+    )
+  )
+});
+make_iter :: (fn(rt : &mut Rt, v : Val) -> usize)({
+  mut(it) := Iter(kind : IT_RANGE, cell : usize(0), stamp : u64(0), pos : usize(0), items : ArrayList(Val).new(), inst : NONE, n : i64(0));
+  match(
+    &v.*,
+    .Ref(c, s) => {
+      w := Rc.clone(&rt.c_val(c.*));
+      match(
+        &w.*,
+        .GenV(k) => {
+          it.kind = IT_GEN;
+          it.inst = k.*;
+        },
+        _ => {
+          it.kind = IT_REF;
+          it.cell = c.*;
+          it.stamp = s.*;
+        }
+      );
+    },
+    .List(items) => {
+      it.kind = IT_OWNED;
+      mut(i) := usize(0);
+      while(i < items.len(), {
+        it.items.push(Rc.clone(&items(i)));
+        i = (i + usize(1));
+      });
+    },
+    .GenV(k) => {
+      it.kind = IT_GEN;
+      it.inst = k.*;
+    },
+    .BoxV(c) => {
+      w := Rc.clone(&rt.c_val(c.*));
+      match(
+        &w.*,
+        .GenV(k) => {
+          it.kind = IT_GEN;
+          it.inst = k.*;
+        },
+        _ => ()
+      );
+    },
+    .Int(n) => {
+      it.n = n.*;
+    },
+    _ => ()
+  );
+  rt.its.push(it);
+  rt.its.len() - usize(1)
+});
+// The interpreter suspends only at a statement's `yield`. A `yield` nested
+// in an operand is lowered first, as the state machine does (AFA's
+// expression hoisting): each operand evaluated before it, an auto-borrowed
+// receiver included, goes to a frame temporary, so a temporary that borrows
+// the frame or the resume argument dangles once the frame moves or the
+// argument's place ends (#2215 finding 3).
+sx_list :: (fn(items : ArrayList(Sx)) -> Sx)(Rc.new(SxE.List(items)));
+sx_atom :: (fn(s : String) -> Sx)(Rc.new(SxE.Atom(s)));
+sx_let :: (fn(n : &Sx, e : Sx) -> Sx)({
+  mut(items) := ArrayList(Sx).new();
+  items.push(sx_atom(String.from("let")));
+  items.push(Rc.clone(n));
+  items.push(e);
+  sx_list(items)
+});
+fresh_temp :: (fn(rt : &mut Rt) -> Sx)({
+  rt.hoists = (rt.hoists + usize(1));
+  sx_atom(`%h${rt.hoists}`)
+});
+/// `(&mut x)`: the receiver borrow a method call takes before its argument.
+sx_borrow_mut :: (fn(x : &Sx) -> Sx)({
+  mut(items) := ArrayList(Sx).new();
+  items.push(sx_atom(String.from("&mut")));
+  items.push(Rc.clone(x));
+  sx_list(items)
+});
+/// `e` with every `yield` in it moved to a statement of `out`, and every
+/// operand evaluated before one to a temporary.
+lift :: (fn(rt : &mut Rt, e : &Sx, out : &mut ArrayList(Sx)) -> Sx)({
+  if(!contains_yield(e), {
+    return(Rc.clone(e));
+  });
+  mut(items) := ArrayList(Sx).new();
+  if(sx_head_is(e, "yield"), {
+    items.push(sx_at(e, usize(0)));
+    if(sx_len(e) > usize(1), {
+      items.push(recur(rt, &sx_at(e, usize(1)), out));
+    });
+    n := fresh_temp(rt);
+    out.push(sx_let(&n, sx_list(items)));
+    return(n);
+  });
+  from := cond((sx_head_is(e, "call") || sx_head_is(e, "resume")) => usize(2), true => usize(1));
+  mut(last) := from;
+  mut(i) := from;
+  while(i < sx_len(e), {
+    if(contains_yield(&sx_at(e, i)), {
+      last = i;
+    });
+    i = (i + usize(1));
+  });
+  i = usize(0);
+  while(i < from, {
+    items.push(sx_at(e, i));
+    i = (i + usize(1));
+  });
+  if(sx_head_is(e, "resume"), {
+    r := fresh_temp(rt);
+    out.push(sx_let(&r, sx_borrow_mut(&sx_at(e, usize(1)))));
+    items(usize(1)) = r;
+  });
+  while(i < sx_len(e), {
+    op := sx_at(e, i);
+    cond(
+      (i < last) => {
+        lifted := recur(rt, &op, out);
+        n := fresh_temp(rt);
+        out.push(sx_let(&n, lifted));
+        items.push(n);
+      },
+      (i == last) => {
+        items.push(recur(rt, &op, out));
+      },
+      true => {
+        items.push(op);
+      }
+    );
+    i = (i + usize(1));
+  });
+  sx_list(items)
+});
+/// Statement `s` lowered to a sequence when a `yield` is nested in it
+/// (a statement's own `yield` the machine takes as it is).
+hoist_stmt :: (fn(rt : &mut Rt, s : &Sx) -> Option(Sx))({
+  mut(out) := ArrayList(Sx).new();
+  mut(items) := ArrayList(Sx).new();
+  cond(
+    (sx_head_is(s, "let") || sx_head_is(s, "set")) => {
+      e := sx_at(s, usize(2));
+      if(!contains_yield(&e) || sx_head_is(&e, "yield"), {
+        return(.None);
+      });
+      items.push(sx_at(s, usize(0)));
+      items.push(sx_at(s, usize(1)));
+      items.push(lift(rt, &e, &mut out));
+    },
+    sx_head_is(s, "push") => {
+      e := sx_at(s, usize(2));
+      if(!contains_yield(&e), {
+        return(.None);
+      });
+      r := fresh_temp(rt);
+      out.push(sx_let(&r, sx_borrow_mut(&sx_at(s, usize(1)))));
+      items.push(sx_at(s, usize(0)));
+      items.push(r);
+      items.push(lift(rt, &e, &mut out));
+    },
+    (sx_head_is(s, "use") || (sx_head_is(s, "tail") || sx_head_is(s, "return"))) => {
+      if(sx_len(s) < usize(2), {
+        return(.None);
+      });
+      e := sx_at(s, usize(1));
+      if(!contains_yield(&e) || (sx_head_is(s, "use") && sx_head_is(&e, "yield")), {
+        return(.None);
+      });
+      items.push(sx_at(s, usize(0)));
+      items.push(lift(rt, &e, &mut out));
+    },
+    true => {
+      return(.None);
+    }
+  );
+  out.push(sx_list(items));
+  .Some(sx_list(out))
+});
+/// The machine: runs instance `k`'s control stack until a `yield`
+/// suspends it or its body ends.
+step :: (fn(rt : &mut Rt, k : usize) -> Val)({
+  while(rt_ok(rt), {
+    rt.steps = (rt.steps + usize(1));
+    if(rt.steps > usize(100000), {
+      rt_fail(rt, "MODEL_LIMIT");
+      return(unit_v());
+    });
+    depth := rt.i_stack(k).len();
+    if(depth == usize(0), {
+      return(finish(rt, k));
+    });
+    top := (depth - usize(1));
+    list := Rc.clone(&rt.i_stack(k)(top).list);
+    idx := rt.i_stack(k)(top).idx;
+    if(idx >= sx_len(&list), {
+      kind := rt.i_stack(k)(top).kind;
+      mark := rt.i_stack(k)(top).mark;
+      cond(
+        ((kind == F_LOOP) && (rt.i_stack(k)(top).count > i64(1))) => {
+          pop_cells(rt, k, mark);
+          rt.i_stack(k)(top).count = (rt.i_stack(k)(top).count - i64(1));
+          rt.i_stack(k)(top).idx = rt.i_stack(k)(top).first;
+        },
+        (kind == F_SPLICE) => {
+          rt.i_stack(k).pop();
+        },
+        (kind == F_FOR) => {
+          pop_cells(rt, k, mark);
+          it := rt.i_stack(k)(top).it;
+          match(
+            iter_next(rt, it),
+            .Some(v) => {
+              rt.i_scope(k).push(Bind(name : rt.i_stack(k)(top).var, place : new_cell(rt, v), body : k));
+              rt.i_stack(k)(top).idx = rt.i_stack(k)(top).first;
+            },
+            .None => {
+              rt.i_stack(k).pop();
+              if(rt.its(it).kind == IT_GEN, {
+                drop_inst(rt, rt.its(it).inst);
+              });
+            }
+          );
+        },
+        true => {
+          pop_cells(rt, k, mark);
+          rt.i_stack(k).pop();
+        }
+      );
+      continue;
+    });
+    rt.i_stack(k)(top).idx = (idx + usize(1));
+    s := sx_at(&list, idx);
+    mark := rt.i_scope(k).len();
+    match(
+      hoist_stmt(rt, &s),
+      .Some(seq) => {
+        rt.i_stack(k).push(Frame(list : seq, idx : usize(0), kind : F_SPLICE, count : i64(0), mark : mark, it : NONE, var : NONE, first : usize(0)));
+        continue;
+      },
+      .None => ()
+    );
+    cond(
+      (sx_head_is(&s, "let") || sx_head_is(&s, "set")) => {
+        x := sx_at(&s, usize(1));
+        e := sx_at(&s, usize(2));
+        cond(
+          sx_head_is(&e, "yield") => {
+            item := rt_eval(rt, k, &sx_at(&e, usize(1)));
+            return(suspend(rt, k, item, rt_name(rt, &x), sx_head_is(&s, "let")));
+          },
+          sx_head_is(&s, "let") => {
+            v := rt_eval(rt, k, &e);
+            rt_bind(rt, k, &x, v);
+          },
+          true => {
+            v := rt_eval(rt, k, &e);
+            c := rt_lookup(rt, k, &x);
+            if(c != NONE, {
+              rt.c_val(c) = v;
+              rt.c_stamp(c) = (rt.c_stamp(c) + u64(1));
+            });
+          }
+        );
+      },
+      sx_head_is(&s, "yield") => {
+        item := rt_eval(rt, k, &sx_at(&s, usize(1)));
+        return(suspend(rt, k, item, NONE, false));
+      },
+      (sx_head_is(&s, "write") || sx_head_is(&s, "push")) => {
+        x := sx_at(&s, usize(1));
+        pv := cond(sx_head_is(&s, "push") => rt_eval(rt, k, &sx_at(&s, usize(2))), true => unit_v());
+        c := rt_lookup(rt, k, &x);
+        if(c != NONE, {
+          v := Rc.clone(&rt.c_val(c));
+          // Through a borrow: the target must be alive. By the owner: a
+          // new stamp, so older borrows of it are stale.
+          dest := match(
+            &v.*,
+            .Ref(t, st) => {
+              check_ref(rt, t.*, st.*);
+              t.*
+            },
+            _ => {
+              rt.c_stamp(c) = (rt.c_stamp(c) + u64(1));
+              c
+            }
+          );
+          if(sx_head_is(&s, "push"), {
+            prior := Rc.clone(&rt.c_val(dest));
+            mut(items) := ArrayList(Val).new();
+            match(
+              &prior.*,
+              .List(xs) => {
+                mut(i) := usize(0);
+                while(i < xs.len(), {
+                  items.push(Rc.clone(&xs(i)));
+                  i = (i + usize(1));
+                });
+              },
+              _ => ()
+            );
+            items.push(pv);
+            rt.c_val(dest) = Rc.new(ValE.List(items));
+          });
+        });
+      },
+      sx_head_is(&s, "read") => {
+        c := rt_lookup(rt, k, &sx_at(&s, usize(1)));
+        if(c != NONE, {
+          v := Rc.clone(&rt.c_val(c));
+          read_val(rt, &v);
+        });
+      },
+      sx_head_is(&s, "use") => {
+        e := sx_at(&s, usize(1));
+        cond(
+          sx_head_is(&e, "yield") => {
+            item := rt_eval(rt, k, &sx_at(&e, usize(1)));
+            return(suspend(rt, k, item, NONE, false));
+          },
+          true => {
+            rt_eval(rt, k, &e);
+          }
+        );
+      },
+      sx_head_is(&s, "drop") => {
+        c := rt_lookup(rt, k, &sx_at(&s, usize(1)));
+        if(c != NONE, {
+          v := Rc.clone(&rt.c_val(c));
+          rt.c_val(c) = unit_v();
+          drop_val(rt, &v);
+        });
+      },
+      sx_head_is(&s, "return") => {
+        if(sx_len(&s) > usize(1), {
+          rt.i_out(k) = rt_eval(rt, k, &sx_at(&s, usize(1)));
+        });
+        return(finish(rt, k));
+      },
+      sx_head_is(&s, "tail") => {
+        rt.i_out(k) = rt_eval(rt, k, &sx_at(&s, usize(1)));
+      },
+      sx_head_is(&s, "loop") => {
+        rt.i_stack(k).push(Frame(list : Rc.clone(&s), idx : usize(2), kind : F_LOOP, count : sx_int(&sx_at(&s, usize(1))), mark : mark, it : NONE, var : NONE, first : usize(2)));
+      },
+      sx_head_is(&s, "block") => {
+        rt.i_stack(k).push(Frame(list : Rc.clone(&s), idx : usize(1), kind : F_SEQ, count : i64(0), mark : mark, it : NONE, var : NONE, first : usize(1)));
+      },
+      sx_head_is(&s, "if") => {
+        rt.i_stack(k).push(Frame(list : sx_at(&s, usize(1)), idx : usize(0), kind : F_SEQ, count : i64(0), mark : mark, it : NONE, var : NONE, first : usize(0)));
+      },
+      sx_head_is(&s, "for") => {
+        src := rt_eval(rt, k, &sx_at(&s, usize(2)));
+        it := make_iter(rt, src);
+        var := rt_name(rt, &sx_at(&s, usize(1)));
+        rt.i_stack(k).push(Frame(list : Rc.clone(&s), idx : sx_len(&s), kind : F_FOR, count : i64(0), mark : rt.i_scope(k).len(), it : it, var : var, first : usize(3)));
+      },
+      true => {
+        // `await`, `spawn`, `thread`: the operand is evaluated.
+        rt_eval(rt, k, &sx_at(&s, usize(1)));
+      }
+    );
+  });
+  unit_v()
+});
+/// Runs `main`: `OK`, or the first unsound event (`DANGLING`, `STALE`) or
+/// `TRAP`.
+run_text :: (fn(text : &String) -> String)({
+  prog := parse_program(text);
+  mut(rt) := Rt(
+    prog : Rc.clone(&prog),
+    err : String.new(),
+    names : ArrayList(String).new(),
+    c_alive : ArrayList(bool).new(),
+    c_stamp : ArrayList(u64).new(),
+    c_val : ArrayList(Val).new(),
+    its : ArrayList(Iter).new(),
+    i_kind : ArrayList(usize).new(),
+    i_node : ArrayList(Sx).new(),
+    i_scope : ArrayList(ArrayList(Bind)).new(),
+    i_stack : ArrayList(ArrayList(Frame)).new(),
+    i_state : ArrayList(usize).new(),
+    i_pending : ArrayList(usize).new(),
+    i_pending_let : ArrayList(bool).new(),
+    i_out : ArrayList(Val).new(),
+    steps : usize(0),
+    hoists : usize(0)
+  );
+  // Instance 0 holds the module-level places.
+  globals := new_inst(&mut rt, I_PLAIN, Rc.clone(&prog));
+  mut(i) := usize(0);
+  while(i < sx_len(&prog), {
+    d := sx_at(&prog, i);
+    if(sx_head_is(&d, "global"), {
+      rt_bind(&mut rt, globals, &sx_at(&d, usize(1)), lit_val(&sx_at(&d, usize(2))));
+    });
+    i = (i + usize(1));
+  });
+  call := parse_program(&String.from("(call main)"));
+  rt_call(&mut rt, globals, &sx_at(&call, usize(0)));
+  cond((rt.err.len() == usize(0)) => String.from("OK"), true => rt.err.clone())
+});
+export(
+  run_text,
+  check_text,
+  check_ablated,
+  check_why,
+  ABLATE_C16,
+  ABLATE_G6,
+  ABLATE_CALL_RULE
+);

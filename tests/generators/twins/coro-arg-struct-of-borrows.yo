@@ -1,0 +1,93 @@
+// The hand-written twin of the corpus row `coro-arg-struct-of-borrows` (COROUTINES.md §8): what today's
+// compiler does with the same program written as a state machine. From VERDICTS-98's probes.
+{ println } :: import("std/fmt");
+
+CoroutineState :: (fn(comptime(Y) : Type, comptime(T) : Type) -> comptime(Type))(
+  enum(
+    Yielded(value : Y),
+    Complete(value : T)
+  )
+);
+
+Coroutine :: (fn(comptime(R) : Type) -> comptime(Trait))(
+  trait(
+    Yield : Type,
+    Return : Type,
+    resume : (fn(self : &mut Self, arg : R) -> CoroutineState(Self.Yield, Self.Return))
+  )
+);
+
+// P04b (positive control): the resume argument is a struct of two borrows, an input chunk and
+// a sink the coroutine writes during this resume. Hand-written lowering of the frame decoder
+// of VERDICTS-98 §5.1: frames are a 2-byte little-endian length and that many payload bytes.
+{ ArrayList } :: import("std/collections/array-list");
+
+Sink :: struct(total : u64, frames : u64);
+Feed :: struct(input : &ArrayList(u8), out : &mut Sink);
+
+// state 0 = unstarted, 1..3 = suspended at the first, second, third `yield`
+Decoder :: struct(state : u32, b0 : u32, need : u32, sum : u64);
+
+impl(
+  Decoder,
+  Coroutine(Feed)(
+    Yield : unit,
+    Return : unit,
+    resume : (fn(self : &mut Self, arg : Feed) -> CoroutineState(unit, unit))({
+      mut(i) := usize(0);
+      n := arg.input.len();
+      while(i < n, {
+        cond(
+          (self.state <= u32(1)) => {
+            self.b0 = u32(arg.input(i));
+            i = (i + usize(1));
+            self.state = u32(2);
+          },
+          (self.state == u32(2)) => {
+            self.need = (self.b0 | (u32(arg.input(i)) << u32(8)));
+            i = (i + usize(1));
+            self.sum = u64(0);
+            self.state = u32(3);
+          },
+          true => {
+            cond(
+              (self.need > u32(0)) => {
+                self.sum = (self.sum + u64(arg.input(i)));
+                i = (i + usize(1));
+                self.need = (self.need - u32(1));
+              },
+              true => ()
+            );
+          }
+        );
+        cond(
+          ((self.state == u32(3)) && (self.need == u32(0))) => {
+            arg.out.total = (arg.out.total + self.sum);
+            arg.out.frames = (arg.out.frames + u64(1));
+            self.state = u32(1);
+          },
+          true => ()
+        );
+      });
+      .Yielded(())
+    })
+  )
+);
+
+main :: (fn() -> unit)({
+  mut(d) := Decoder(state : u32(0), b0 : u32(0), need : u32(0), sum : u64(0));
+  mut(sink) := Sink(total : u64(0), frames : u64(0));
+  // two frames, [3, 0, 10, 20, 30] and [1, 0, 5], fed in three chunks cut mid-frame
+  a := ArrayList(u8).from([u8(3), u8(0), u8(10)]);
+  d.resume(Feed(input : &a, out : &mut sink));
+  println(`after chunk 1: ${sink.frames} frames`);
+  {
+    b := ArrayList(u8).from([u8(20), u8(30), u8(1)]);
+    d.resume(Feed(input : &b, out : &mut sink));
+  };
+  println(`after chunk 2: ${sink.frames} frames, total ${sink.total}`);
+  c := ArrayList(u8).from([u8(0), u8(5)]);
+  d.resume(Feed(input : &c, out : &mut sink));
+  println(`after chunk 3: ${sink.frames} frames, total ${sink.total}`);
+});
+export(main);

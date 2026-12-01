@@ -10,7 +10,8 @@ fcntl_io :: import("std/sys/fcntl");
 { sleep } :: import("std/sys/timer");
 { RefCell } :: import("std/sync/refcell");
 { write, read } :: import("std/libc/unistd");
-{ yield, select, timeout } :: import("std/async");
+{ select, timeout } :: import("std/async");
+{ yield_now } :: import("std/async/waker");
 { Duration } :: import("std/time/duration");
 { env } :: import("std/env");
 test("pipe read/write", {
@@ -188,8 +189,8 @@ _frame_reader :: (fn(fd : i32, mode : i32, io : Io) -> Impl(Future(i32, Io)))(
       while(i < usize(256), i = (i + usize(1)), {
         (b.add(i)).* = u8(66);
       });
-      e.await(yield(e), e);
-      e.await(yield(e), e);
+      e.await(yield_now(e), e);
+      e.await(yield_now(e), e);
       (mut(bad) : i32) = i32(0);
       (mut(j) : usize) = usize(0);
       while(j < usize(256), j = (j + usize(1)), {
@@ -264,8 +265,8 @@ _select_loser_read_does_not_write_after_select :: (fn(io : Io) -> unit)({
     while(i < usize(256), i = (i + usize(1)), {
       (b.add(i)).* = u8(66);
     });
-    io.await(yield(io), io);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
+    io.await(yield_now(io), io);
     (mut(j) : usize) = usize(0);
     while(j < usize(256), j = (j + usize(1)), {
       if((b.add(j)).* != u8(66), {
@@ -346,8 +347,8 @@ _aborted_holder_read_does_not_write_after_its_join :: (fn(kind : i32, io : Io) -
     while(i < usize(256), i = (i + usize(1)), {
       (b.add(i)).* = u8(66);
     });
-    io.await(yield(io), io);
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
+    io.await(yield_now(io), io);
     (mut(j) : usize) = usize(0);
     while(j < usize(256), j = (j + usize(1)), {
       if((b.add(j)).* != u8(66), {
@@ -422,10 +423,10 @@ _holds_counted :: (fn(hits : Rc(RefCell(i32)), io : Io) -> Impl(Future(i32, Io))
 _locals_dropped_at_the_abort :: (fn(io : Io) -> unit)({
   hits := Rc.new(RefCell(i32).new(i32(0)));
   h := io.spawn(_holds_counted(Rc.clone(hits), io), io);
-  io.await(yield(io), io);
+  io.await(yield_now(io), io);
   h.abort();
   assert(hits.*.with(x => x.*) == i32(1), "the aborted task's local was dropped at the abort");
-  io.await(yield(io), io);
+  io.await(yield_now(io), io);
   _r := h.await(io);
   assert(hits.*.with(x => x.*) == i32(1), "and only once");
 });

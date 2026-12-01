@@ -6,8 +6,8 @@ for algebraic effect." The plan is VERDICTS-94's E-0a to E-5 with VERDICTS-96
 §6's five amendments. It supersedes
 [`CAPABILITIES_AND_HANDLERS`](../archive/CAPABILITIES_AND_HANDLERS.md)
 (VERDICTS-95's "keep and make correct", adopted and superseded on the same
-day). E-0a, the adoption PR that wrote this plan, E-0b and E-0c (v0.2.82) and E-1v
-(v0.2.83) are done. The
+day). E-0a, the adoption PR that wrote this plan, E-0b and E-0c (v0.2.82) and E-1
+and E-1v (v0.2.83) are done. The
 verdicts and their probes are in the coordinator's directory
 (`VERDICTS-94.md`, `VERDICTS-95.md`, `VERDICTS-96.md`; `v94-probes/`,
 `v95-probes/`, `v96-probes/`); the fact base is `origin/develop` `06c6306f3`
@@ -107,7 +107,7 @@ behind it.
 Related: [`STD_RUST_ALIGNMENT`](STD_RUST_ALIGNMENT.md) (L-1, `try(expr)`, is
 E-1), [`ALLOCATION_FREE_ASYNC`](ALLOCATION_FREE_ASYNC.md) (AFA-3 ports no
 unwind; AFA-7 waits for E-5),
-[`IO_INTERFACE_AND_STD_RUNTIME`](IO_INTERFACE_AND_STD_RUNTIME.md) (`Io` as an
+[`IO_INTERFACE_AND_STD_RUNTIME`](../reference/IO_INTERFACE_AND_STD_RUNTIME.md) (`Io` as an
 interface value; the effect row, E-6),
 [`DEFAULT_ON_VERIFICATION`](DEFAULT_ON_VERIFICATION.md) (S5's exit paths are
 E-1v), [`SELF_VERIFICATION`](SELF_VERIFICATION.md) (lever L2 withdrawn),
@@ -210,8 +210,8 @@ VERDICTS-94 §7's E-0a to E-5 stand, with VERDICTS-96 §6's five amendments:
 | PR B | — | no | VERDICTS-89 PR B: closed 2026-11-28 by maintainer decision, without merging (the fall-through it rejects goes with `ctl` at E-5; `issues/2026-11-27-a-generic-resume-handler-that-falls-through-aborts-the-process-with-no-message.md` stays open until then) | — | — |
 | **E-0b** | v0.2.82 | no | **Landed.** A contracted body's `ensures` is asserted on every `return(...)`; an `ensures` on a function that installs an unwinding handler is an error (E0932, at the `unwind` one function literal deep). F8, F10 | S–M, lane E | VERDICTS-96 `v01`–`v03`, `v09`, `v11`, `v12` as fixtures (`tests/contracts-every-return.test.yo`, the `contracts-runtime-*early-return*` and `contracts-ensures-unwinding-installer` cli-cases) |
 | **E-0c** | v0.2.82 | no | **Landed.** The dead effect code deleted (about 1,300 lines of `src/`, 480 of `tests/internal/`): `effect-analysis.yo` and its types with the never-written `ExprInfo.effect_analysis`, `EvidenceParameter` / `get_evidence_parameters` with the never-set `current_evidence_params`, `_module_type_contains_ctl_field`, and the write-only `EvalContext` fields `is_control_function_type`, `has_control_function_implicit_params`, `is_inside_given_handler`. The evaluator's `given` evidence (`FuncValData.evidence_params`) is live and stays | S | emit-diff identity |
-| **E-1** | v0.2.83 | A | L-1, the `try(expr)` builtin, with VERDICTS-94 §6's additions: inside a closure or an `io.async` body it returns from that body; `try` on `Option`; the error conversion through `From` by value | M | L-1's |
-| **E-1v** | v0.2.83 | no | **Landed.** Verifier: an early `return` (and so `try`) is an exit path that owes the `ensures` (`ensures#N@row:col` per `return`; `verify+` strips an `ensures` assert only when every exit proved it); a `match` arm walks under its own test and the earlier arms' negations; F9; a `Box(Dyn(...))` (`AnyError`) is an opaque sort and `dyn(Box.new(e))` an opaque value; a call the evaluator expanded is walked as its recorded expansion, which is how `try` reaches the walk | M, lane E | VERDICTS-96 `v04`–`v07` as `tests/spec` fixtures (`valid/early-return-ensures.yo`, `result-forward-user-enum.yo`, `result-any-error.yo`, `match-arm-path.yo`; `negative/early-return-violates-ensures.yo`); a contracted function using `try` proves once E-1 lands |
+| **E-1** | v0.2.83 | A | **Landed.** L-1, the `try(expr)` builtin, with VERDICTS-94 §6's additions: inside a closure or an `io.async` body it returns from that body; `try` on `Option`; the error conversion through `From` by value. The evaluator expands it to a binding of the operand and a `match` whose failure arm is an ordinary `return(...)` (`src/evaluator/builtins/try.yo`), so the early-exit drops and E-0b's `ensures` check apply unchanged; the conversion is the prelude-internal `__yo_try_from`. E0934 (the operand or the enclosing result is not a `Result`/`Option` of the same kind, or no enclosing body) and E0935 (no `From`) | M | `tests/try.test.yo`; the `contracts-runtime-try-early-return`, `try-operand-not-result-or-option` and `try-error-not-convertible` cli-cases |
+| **E-1v** | v0.2.83 | no | **Landed.** Verifier: an early `return` (and so `try`) is an exit path that owes the `ensures` (`ensures#N@row:col` per `return`; `verify+` strips an `ensures` assert only when every exit proved it); a `match` arm walks under its own test and the earlier arms' negations; F9; a `Box(Dyn(...))` (`AnyError`) is an opaque sort and `dyn(Box.new(e))` an opaque value; a call the evaluator expanded is walked as its recorded expansion, which is how `try` reaches the walk | M, lane E | VERDICTS-96 `v04`–`v07` as `tests/spec` fixtures (`valid/early-return-ensures.yo`, `result-forward-user-enum.yo`, `result-any-error.yo`, `match-arm-path.yo`; `try-ensures.yo`; `negative/early-return-violates-ensures.yo`); a contracted function using `try` proves (`valid/try-ensures.yo`) |
 | **E-2** | v0.2.83, on a dev-built compiler | — | `yo fix --errors-as-values`. The pilot as prepared PRs: `std/fs`, `src/build-runner.yo`, `src/lsp/` (about 40% of the handler installs, with async). The measurement (§4). The evals: the same tasks written in both styles, as input to the pack | L | §4 |
 | **E-6** | a question, answered by v0.2.84 | — | `issues/questions/2026-11-28-does-future-keep-an-effect-row.md`: with every row `Io`, does `Future(T, E)` keep a row? Recommended no; it deletes bucket B (about 2,100 lines) | — | decided with the AFA lane |
 | **E-3** | v0.2.84 | B | std flips: no `exn` parameter, `Result(T, TypedError)`, `Future(Result(T, E), Io)`; `IoExn` and the 14 `*_exn` twins deleted; `Exception` stays exported while `src/` uses it. Tests, cli-cases, docs and the pack in the same series; `src/`'s std call sites adapted by the tool. It does not wait for a pilot miss's repair: std's cost is not the compiler's | L | develop's battery; cli-diff; `markdown-yo` rebuilt |
@@ -260,8 +260,7 @@ converts; E-5 starts when they are 0 in `src/` and `std/`.
 | v0.2.83 | E-1; E-2 | AFA-1, AFA-2 | E-1v; `logic` and `lemma` |
 | v0.2.84 | E-3; E-4a, E-4b; E-6 answered | AFA-3 with no unwind in embedded frames; AFA-4 | S3 starts on modules E-3 has converted |
 | v0.2.85 | E-4c, E-4d | AFA-5, AFA-6: std's async files change once more, after E-3 | — |
-| v0.2.86 | E-5 | AFA-7, after E-5 | — |
-| v0.2.88 or later | the generators question | — | — |
+| v0.2.86 | E-5; the generators decision (moved from v0.2.88 on 2026-12-01) | AFA-7, after E-5 | — |
 
 - **v0.2.81 does not slip:** E-0a is documents, and PR A is ready.
 - **Against AFA.** If E-5 slips past AFA-7, AFA-7 waits for it. If the AFA

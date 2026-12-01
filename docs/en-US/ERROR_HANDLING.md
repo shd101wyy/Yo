@@ -1,7 +1,7 @@
 # Error Handling
 
-How a Yo program reports and handles failure: `Result` values, the `Error`
-trait and `AnyError`, and the `Exception` and `ResumableException` handlers.
+How a Yo program reports and handles failure: `Result` values and `try`, the
+`Error` trait and `AnyError`, and the `Exception` and `ResumableException` handlers.
 Handlers in general are in [ALGEBRAIC_EFFECTS.md](./ALGEBRAIC_EFFECTS.md); the
 runtime aborts (overflow, out-of-bounds) are in
 [SYNTAX.md](./SYNTAX.md#arithmetic-and-failure-semantics).
@@ -10,7 +10,7 @@ runtime aborts (overflow, out-of-bounds) are in
 
 Yo provides two approaches to error handling:
 
-1. **Result ADT** — explicit `Result(T, E)` values with pattern matching
+1. **Result ADT** — explicit `Result(T, E)` values, handled with pattern matching and propagated with `try`
 2. **Exception / ResumableException** — handlers passed as parameters, for exception-like control flow
 
 ## Result Type
@@ -44,6 +44,59 @@ match(
   )
 );
 ```
+
+## Propagating with `try`
+
+`try(expr)` unwraps a `Result` or an `Option`, or ends the body it is written
+in with the failure:
+
+- on a `Result(T, E)`, `.Ok(v)` gives `v`, and `.Err(e)` returns `.Err(e)`
+  from the enclosing function, closure or `io.async` body;
+- on an `Option(T)`, `.Some(v)` gives `v`, and `.None` returns `.None`.
+
+The body must return the same kind: a `Result` operand needs a body whose
+result is a `Result`, an `Option` operand one whose result is an `Option`
+(E0934). Convert between them with `opt.ok_or(err)` and `res.ok()`. When the
+body's error type is not the operand's, the error is converted by value
+through the body's error type's `From` impl, as Rust's `?` does; without one
+it is E0935.
+
+```yo
+{ assert } :: import("std/assert");
+
+ParseError :: enum(Empty, NotADigit);
+ConfigError :: enum(Bad(e : ParseError), Missing);
+impl(ConfigError, From(ParseError)(from : (e -> ConfigError.Bad(e : e))));
+
+digit :: (fn(s : &str) -> Result(i32, ParseError))(
+  cond(
+    (s.len() == usize(0)) => .Err(.Empty),
+    (s == "7") => .Ok(i32(7)),
+    true => .Err(.NotADigit)
+  )
+);
+
+// Both `try`s return a `ParseError` as a `ConfigError` (through `From`).
+sum :: (fn(a : &str, b : &str) -> Result(i32, ConfigError))({
+  x := try(digit(a));
+  y := try(digit(b));
+  .Ok(x + y)
+});
+
+main :: (fn() -> unit)({
+  assert(match(sum("7", "7"), .Ok(v) => (v == i32(14)), .Err(_) => false), "both digits");
+  assert(match(sum("7", ""), .Err(.Bad(.Empty)) => true, _ => false), "the second failed");
+});
+export(main);
+```
+
+The early exit is an ordinary `return(...)`. The locals that are live at it
+are dropped (a value the operand moved is not dropped again), and a
+function's run-time `ensures` is checked on the value it returns. Inside a
+closure or an `io.async` body, `try` returns from that closure or body, not
+from the function around it; in an `io.async` body it works over an awaited
+result, `try(io.await(f, io))`. A `test(...)` body returns no value, so `try`
+is not available there: `match` the value, or call `expect`.
 
 ## Error Trait and AnyError
 

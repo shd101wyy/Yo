@@ -1,5 +1,5 @@
 { assert } :: import("std/assert");
-/// `FnOnce(...)`, Generation A (plans/VALUES_BY_DEFAULT.md decision 37): the
+/// `FnOnce(...)`, Generation A (plans/reference/VALUES_AND_OWNERSHIP.md decision 37): the
 /// call-once closure trait. Its call consumes the closure, so a closure typed
 /// `FnOnce(...)` with a capture list owns its by-value captures, may move one
 /// out, and drops the rest when the call ends. `Fn` implies `FnOnce`: an `Fn`
@@ -74,6 +74,35 @@ test("FnOnce: tail-returning a capture moves it out", {
     assert(g_once_disposed == before, "moved out, not disposed");
   };
   assert(g_once_disposed == (before + i32(1)), "the result's owner disposed it");
+});
+// A body that IS a capture's name moves a heap-owning capture out and releases
+// the environment: an `Rc` handle, a `Box` and a `String`, the result bound or
+// used as a receiver, through `Impl` and `Dyn`
+// (issues/fixed/2026-10-24-an-fnonce-closure-whose-body-is-a-bare-capture-leaks-its-environment.md).
+test("FnOnce: a body that is a bare heap-owning capture moves it out and releases the closure", {
+  before := g_once_disposed;
+  {
+    h := Rc.new(_OnceTok(n : i32(3)));
+    (f : Impl(FnOnce(x : i32) -> Rc(_OnceTok))) = ({ h }(x : i32) => h);
+    r := f(i32(1));
+    assert(Rc.strong_count(&r) == usize(1), "the capture moved out: one handle");
+    assert(r.*.n == i32(3), "the handle is the call's result");
+    assert(g_once_disposed == before, "moved out, not disposed");
+  };
+  assert(g_once_disposed == (before + i32(1)), "the result's owner released the cell");
+  {
+    b := Box.new(_OnceTok(n : i32(4)));
+    (g : Impl(FnOnce() -> Box(_OnceTok))) = ({ b }() => b);
+    assert(g().*.n == i32(4), "a moved-out Box as a receiver");
+  };
+  assert(g_once_disposed == (before + i32(2)), "the receiver temporary released the Box");
+  s := String.from("hello");
+  (k : Impl(FnOnce(x : i32) -> String)) = ({ s }(x : i32) => s);
+  assert(k(i32(1)).len() == usize(5), "a moved-out String as a receiver");
+  t := String.from("dyn");
+  (d : Box(Dyn(FnOnce() -> String))) = dyn(Box.new({ t }() => t));
+  u := d();
+  assert(u.len() == usize(3), "a moved-out String through a Dyn");
 });
 test("FnOnce: binding a capture to a local moves it out", {
   before := g_once_disposed;
@@ -289,7 +318,7 @@ comptime_expect_error(
   "it is borrowed from the value that holds it"
 );
 // A consuming match moves the call-once closure out of its holder
-// (plans/VALUES_BY_DEFAULT.md decision 26): the arm owns it and may call it.
+// (plans/reference/VALUES_AND_OWNERSHIP.md decision 26): the arm owns it and may call it.
 _fnonce_match_moves_out :: (fn() -> i32)({
   t := _OnceTok(n : i32(6));
   (f : Impl(FnOnce() -> i32)) = ({ t }() => t.n);

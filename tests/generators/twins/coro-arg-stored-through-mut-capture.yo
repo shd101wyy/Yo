@@ -1,0 +1,52 @@
+// The hand-written twin of the corpus row `coro-arg-stored-through-mut-capture` (COROUTINES.md §8): what today's
+// compiler does with the same program written as a state machine. From VERDICTS-98's probes.
+{ println } :: import("std/fmt");
+
+CoroutineState :: (fn(comptime(Y) : Type, comptime(T) : Type) -> comptime(Type))(
+  enum(
+    Yielded(value : Y),
+    Complete(value : T)
+  )
+);
+
+Coroutine :: (fn(comptime(R) : Type) -> comptime(Trait))(
+  trait(
+    Yield : Type,
+    Return : Type,
+    resume : (fn(self : &mut Self, arg : R) -> CoroutineState(Self.Yield, Self.Return))
+  )
+);
+
+// P05b: the per-resume argument stored into a field whose origin the type declares.
+{ ArrayList } :: import("std/collections/array-list");
+
+Keep :: (fn(comptime(p) : Origin) -> comptime(Type))(
+  struct(kept : Option(&(ArrayList(i64), p)))
+);
+
+impl(
+  generic(p : Origin),
+  Keep(p),
+  Coroutine(&ArrayList(i64))(
+    Yield : usize,
+    Return : unit,
+    resume : (fn(self : &mut Self, arg : &ArrayList(i64)) -> CoroutineState(usize, unit))({
+      n := match(self.kept, .Some(prev) => prev.len(), .None => usize(0));
+      self.kept = .Some(arg);
+      .Yielded(n)
+    })
+  )
+);
+
+main :: (fn() -> unit)({
+  first := ArrayList(i64).new();
+  mut(c) := Keep(first)(kept : .Some(&first));
+  {
+    mut(b) := ArrayList(i64).new();
+    b.push(i64(1));
+    match(c.resume(&b), .Yielded(n) => println(`${n}`), .Complete(_) => ());
+  };
+  a := ArrayList(i64).new();
+  match(c.resume(&a), .Yielded(n) => println(`${n}`), .Complete(_) => ());
+});
+export(main);

@@ -24,10 +24,11 @@
 //!
 //! Degradation (the doc pipeline's token-only fallback) is MARKED, never
 //! silent: a degraded module's `modules.txt` line carries `(untyped)` and
-//! `--list` footnotes it. The builder resolves std exactly as the running
-//! binary does (`resolve_std_path`), so the installed toolchain always
-//! indexes against its own bundled std and the `--std-path` pitfall cannot
-//! fire.
+//! `--list` footnotes it. The builder evaluates a corpus against the std it
+//! belongs to (`corpus_std_root`): the corpus itself when it is a std tree,
+//! else the running binary's own (`resolve_std_path`) — so the installed
+//! toolchain indexes against its bundled std and the `--std-path` pitfall
+//! cannot fire. The evaluating std is part of the cache key.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { Exception, IoExn } :: import("std/error");
@@ -41,7 +42,7 @@
 { eprintln } :: import("std/fmt");
 { CURRENT_YO_VERSION } :: import("../version.yo");
 { get_global_cache_dir, get_context_dir } :: import("../cache.yo");
-{ resolve_std_path, mm_load_file } :: import("../module-manager.yo");
+{ corpus_std_root, mm_load_file, mm_reset } :: import("../module-manager.yo");
 { tokenize } :: import("../lexer.yo");
 { Token, TokenKind } :: import("../token.yo");
 { render_module_md } :: import("./render-markdown.yo");
@@ -178,21 +179,13 @@ context_corpus_name :: (fn(root : &String, prefix : &String) -> String)(
     )
   )
 );
-/// The content-addressed key: first 12 hex of SHA-256 over everything the
-/// index's BYTES depend on — the corpus name its modules are prefixed with,
-/// the index format, the building compiler's version (the doc pipeline that
-/// renders signatures), and the sorted `<relpath> <sha256(content)>` line of
-/// every file. Any of those changing mints a new key. The name matters: two
-/// identical trees under different names (`--path vendor/my-utils` and the
-/// same tree as dependency `utils`) used to share ONE index, named after
-/// whichever was built first.
-context_tree_key :: (
-  fn(root : &String, prefix : &String, io : Io, exn : Exception) -> String
-)({
+/// The sorted `<relpath> <sha256(content)>` lines of every indexed file
+/// under `root`: the content half of a corpus's identity.
+_files_digest :: (fn(root : &String, io : Io, exn : Exception) -> String)({
   files := ArrayList(String).new();
   _collect_index_files(root.clone(), root.clone(), &mut files, io, exn);
   files.sort();
-  corpus := `name ${context_corpus_name(root.clone(), prefix)}\nformat ${INDEX_FORMAT_VERSION}\nyo ${String.from(CURRENT_YO_VERSION)}\n`;
+  digest := String.new();
   (fi : usize) = usize(0);
   while(fi < files.len(), {
     match(
@@ -200,12 +193,52 @@ context_tree_key :: (
       .Some(file) => {
         rel := Path.new(&file).relative_to(Path.new(root)).to_string();
         bytes := io.await(read(Path.new(file.clone()), io), IoExn(io : io, exn : exn));
-        corpus.push_string(`${rel} ${sha256_hex(&bytes)}\n`);
+        digest.push_string(`${rel} ${sha256_hex(&bytes)}\n`);
       },
       .None => ()
     );
     fi = (fi + usize(1));
   });
+  digest
+});
+/// The std root a corpus is evaluated against whose digest was computed last
+/// (a std tree is hashed once per process, however many corpora use it).
+(mut(g_std_digest_root) : String) = String.new();
+(mut(g_std_digest) : String) = String.new();
+/// How a corpus's evaluating std enters its key: `self` when the corpus IS
+/// that std tree (its own files are hashed already), else the content hash
+/// of the std tree it is evaluated against.
+_std_identity :: (fn(root : &String, io : Io, exn : Exception) -> String)({
+  std_root := corpus_std_root(root.clone());
+  if(Path.new(root.clone()).normalize().to_string() == std_root, {
+    return(String.from("self"));
+  });
+  cached_root := g_std_digest_root.clone();
+  if(cached_root == std_root, {
+    return(g_std_digest.clone());
+  });
+  digest := sha256_hex(_files_digest(&std_root, io, exn).to_bytes()).substring(usize(0), usize(12));
+  g_std_digest_root = std_root.clone();
+  g_std_digest = digest.clone();
+  digest
+});
+/// The content-addressed key: first 12 hex of SHA-256 over everything the
+/// index's BYTES depend on — the corpus name its modules are prefixed with,
+/// the index format, the building compiler's version (the doc pipeline that
+/// renders signatures), the std the files are evaluated against (`self` for
+/// a std tree, else a hash of the std's content), and the sorted
+/// `<relpath> <sha256(content)>` line of every file. Any of those changing
+/// mints a new key. The name matters: two identical trees under different
+/// names (`--path vendor/my-utils` and the same tree as dependency `utils`)
+/// used to share ONE index, named after whichever was built first. So does
+/// the std: a copy of std evaluated against itself and the same copy
+/// evaluated against another std are different indexes
+/// (issues/fixed/2026-12-01-context-path-over-a-std-copy-degrades-and-poisons-the-bundled-index.md).
+context_tree_key :: (
+  fn(root : &String, prefix : &String, io : Io, exn : Exception) -> String
+)({
+  corpus := `name ${context_corpus_name(root.clone(), prefix)}\nformat ${INDEX_FORMAT_VERSION}\nyo ${String.from(CURRENT_YO_VERSION)}\nstd ${_std_identity(root, io, exn)}\n`;
+  corpus.push_string(_files_digest(root, io, exn));
   sha256_hex(corpus.to_bytes()).substring(usize(0), usize(12))
 });
 /// Collapse runs of whitespace to single spaces and trim — the TSV fields
@@ -275,6 +308,18 @@ context_lock :: (fn(cache_root : &String, io : Io, exn : Exception) -> File)({
 context_unlock :: (fn(lock_file : &File) -> unit)({
   flock(lock_file.fd(), LOCK_UN);
 });
+/// The std root the process-wide evaluator state (module cache, cached
+/// prelude) was last populated from. Two corpora of one run can name
+/// different stds (a std copy and a dependency); the second must not reuse
+/// modules the first evaluated against the other.
+(mut(g_evaluated_std_root) : String) = String.new();
+_enter_std_root :: (fn(std_path : &String) -> unit)({
+  previous := g_evaluated_std_root.clone();
+  if((previous.len() > usize(0)) && (previous != std_path.clone()), {
+    mm_reset();
+  });
+  g_evaluated_std_root = std_path.clone();
+});
 /// Build (or reuse) the index for `root`; returns the key. The CALLER holds
 /// `context_lock`. `refresh` rebuilds even when the index exists. Progress
 /// goes to stderr, so stdout carries only the query's answer (a `--format
@@ -310,7 +355,8 @@ context_index_ensure :: (
   _collect_index_files(root.clone(), root.clone(), &mut files, io, exn);
   files.sort();
   io.await(create_dir_all(Path.new(idx_dir.clone()).join(Path.new(String.from("modules"))), io), IoExn(io : io, exn : exn));
-  std_path := resolve_std_path();
+  std_path := corpus_std_root(root.clone());
+  _enter_std_root(&std_path);
   index_txt := String.new();
   modules_txt := String.new();
   (degraded_count : usize) = usize(0);
@@ -761,7 +807,7 @@ _mark_barrel_origins :: (
     origin := context_module_name(&src_path, root, prefix);
     // Names this spread source defines.
     defined := ArrayList(String).new();
-    outcome := mm_load_file(&src_path, resolve_std_path(), false, io, exn);
+    outcome := mm_load_file(&src_path, corpus_std_root(root.clone()), false, io, exn);
     if(outcome.ok, {
       match(
         &outcome.module_type,
@@ -878,7 +924,7 @@ context_index_load_modules :: (
               module : fields.get_cloned(usize(0)).unwrap_or(String.new()),
               doc : fields.get_cloned(usize(1)).unwrap_or(String.new()),
               items : match(
-                fields.get_cloned(usize(2)).unwrap_or(String.from("0")).parse_u64(),
+                fields.get_cloned(usize(2)).unwrap_or(String.from("0")).parse(u64).ok(),
                 .Some(n) => usize(n),
                 .None => usize(0)
               ),

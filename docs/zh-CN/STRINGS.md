@@ -6,7 +6,7 @@ Go 的模型相同。这条规则贯穿日常代码里会遇到的所有字符�
 
 | 类型 | `len()` | 切片 | 元素访问 |
 | --- | --- | --- | --- |
-| `String`（`std/string`） | 字节数，O(1) | `substring(a, b)` —— 字节 | `byte_at(i)` → `u8`，`get_byte(i)` → `Option(u8)`，`at(i)` → `Option(rune)` |
+| `String`（`std/string`） | 字节数，O(1) | `&s(a..b)` —— 借用 `s` 的 `&str`；`substring(a, b)` —— 独立的拷贝 | `byte_at(i)` → `u8`，`get_byte(i)` → `Option(u8)`，`at(i)` → `Option(rune)` |
 | `&str`（prelude；字符串字面量为 `&(str, static)`） | 字节数 | `&s(a..b)` —— 指向同一段字节的 `&str` | `bytes(i)` → `u8`（越界即中止） |
 | `StringBuilder`（`std/string`） | 字节数 | — | — |
 | `comptime_str`（编译期） | 字节数 | `slice(a, b)` / `s(a..b)` —— 字节 | `s(i)` → 单 rune 的 `comptime_str` |
@@ -31,13 +31,13 @@ s.find(String.from("中")); // .Some(usize(3)) —— 字节偏移，
 //   可直接回喂给 substring
 ```
 
-`find`、`rfind`、`s(a..b)` / `s(a..=b)` 区间语法糖，以及
+`find`、`rfind`、区间 `s(a..b)` / `s(a..=b)`，以及
 `contains` / `starts_with` / `ends_with` 的可选位置参数，全部使用同一单位。
 `Pattern` trait 的各个方法也是。
 
 ## 边界策略
 
-在 `substring` 上陈述一次，同样适用于 `s(a..b)` 语法糖：
+在 `substring` 上陈述一次，同样适用于区间 `s(a..b)`：
 
 - **越界会被钳制（CLAMP）。** 超过 `len()` 的端点被拉回到 `len()`，
   `start >= end` 得到空字符串。该钳制是有意设计、经过测试的行为 —— 不是待
@@ -120,7 +120,7 @@ first := s.chars().next(); // Option(rune)
 （对应 Rust 的 `s.as_bytes().get(i)`）。两者都就地读取字符串。解码用 `at(i)`。
 
 `s(i)` 读取同一个字节：`String` 实现 `Output : u8` 的 `Index(usize)`，且不实现
-`IndexMut`。`s(i) = b` 是编译错误：按字节写入可能留下非法的 UTF-8。区间语法糖 `s(a..b)` 构建一个新字符串。
+`IndexMut`。`s(i) = b` 是编译错误：按字节写入可能留下非法的 UTF-8。区间 `s(a..b)` 是覆盖这些字节的 `str` 位置，而不是拷贝（[`String` 作为 `str`](#string-作为-str)）。
 
 ```yo
 { String } :: import("std/string");
@@ -128,7 +128,7 @@ first := s.chars().next(); // Option(rune)
 s := String.from("aé中");
 s.byte_at(usize(0)); // u8(97)
 s.get_byte(usize(9)); // .None —— 越界
-s(usize(1) .. usize(3)); // "é" —— 一个新的 String
+s.substring(usize(1), usize(3)); // "é" —— 一个新的 String
 ```
 
 ## `str` 与 `&str`
@@ -182,6 +182,44 @@ export(main);
 ```
 
 `&str` 与 `String` 或 `str` 的比较（`name == "lit"`、`"lit" == name`）两个方向都可用。
+
+## `String` 作为 `str`
+
+`String` 不经拷贝就能把自己的字节作为 `&str` 借出：`s.as_str()`、`&s.*`（`String` 实现了
+`Target : str` 的 `Deref`），以及区间 `&s(a..b)` / `&s(a..=b)`。`s.*.m()` 在这些字节上调用 `str` 的方法。
+区间遵循上面的边界策略：超过 `len()` 的终点被截到 `len()`，落在 rune 内部的端点会 panic。
+
+这个视图借用该字符串。视图存活期间字符串被冻结：`push_str` 之类的写入、移动或 `drop` 都是 E0911。
+函数可以把它作为从 `&String` 参数借来的 `&str` 返回。它永远不是 `&(str, static)`：该类型的字段、结果、
+带类型标注的局部变量或集合元素都会拒绝它（E0923）。要在字符串消失后保留文本，用 `s.substring(a, b)`
+或 `String.from(v)` 把它拷贝出来。
+
+```yo
+{ String } :: import("std/string");
+
+head :: (fn(s : &String, n : usize) -> &str)(&s(usize(0) .. n));
+count :: (fn(v : &str) -> usize)(v.len());
+
+main :: (fn() -> unit)({
+  s := String.from("hello world");
+  owned := s.substring(usize(6), usize(11)); // "world"，一个独立的 String
+  _ := (count(s.as_str()), count(&s.*), s.*.len(), head(&s, usize(5)) == "hello", owned.len());
+});
+export(main);
+```
+
+```yo expect=E0923
+{ String } :: import("std/string");
+
+Named :: struct(name : &(str, static));
+
+main :: (fn() -> unit)({
+  s := String.from("hello");
+  n := Named(name : s.as_str()); // 该视图借用 `s`：不是 static
+  _ := n.name.len();
+});
+export(main);
+```
 
 ## 副本、克隆与字节列表
 

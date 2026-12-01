@@ -521,7 +521,7 @@ _materialize_arg :: (fn(arg : &AstExpr, param_is_ref : bool, expr : &AstExpr, in
         is_deref_read := ((arg_code == deref_form) || (sanitized.starts_with("(*") && (arg_code == sanitized)));
         // Do not RE-declare a name already alive in an open scope: two
         // effectful calls in one body can each materialize the SAME
-        // capture-read (`yield(io)` twice stamps `io` as the arg's
+        // capture-read (`yield_now(io)` twice stamps `io` as the arg's
         // variable_name both times) → C "redefinition of 'io'". It also
         // covers the name being the closure's own C PARAMETER (seeded into
         // the scope stack at function entry). The scope stack is the
@@ -1149,9 +1149,26 @@ _apply_ref_amp :: (fn(args : &ArrayList(String), param_is_ref : &ArrayList(bool)
     // every lowering below takes from a lent place — a pointer slot folds
     // `&(*p)` to `p`, a by-value `&T` slot reads the referent
     // (issues/fixed/2026-11-10-a-method-call-on-a-call-result-typed-as-a-reference-is-e0610.md).
+    // A shared reference value's C is `const T*` (a binder-typed `t : T` at
+    // `T := &C`, a `&` field): its place is read through a `T*`, the pointer
+    // every `&T` slot lowers to, as `generate_field_access` reads a `&` field
+    // (issues/fixed/2026-11-23-a-generic-body-at-t-ref-c-calling-an-impl-over-ref-c-method-emits-mismatched-c-pointer-types.md).
     c := if(_reference_value_at_own_slot(slots, i, runtime_args, context), {
       rv_code := match(_sm_lent_temp_slot(&c0, context), .Some(rv_sm) => rv_sm, .None => c0.clone());
-      `(*${rv_code})`
+      rv_shared_pointee := match(
+        runtime_args.get_cloned(i),
+        .Some(rv_arg) => match(
+          context.base.get_expr_info(&rv_arg),
+          .Some(rv_ei) => match(rv_ei.ty(), Rc(.Reference(rv_p, rv_mut, _)) => if(rv_mut, Option(TypeValue).None, Option(TypeValue).Some(Rc.clone(rv_p))), _ => Option(TypeValue).None),
+          .None => Option(TypeValue).None
+        ),
+        .None => Option(TypeValue).None
+      );
+      match(
+        rv_shared_pointee,
+        .Some(rv_sp) => `(*((${get_type_string(&rv_sp, &mut context.base)}*)${rv_code}))`,
+        .None => `(*${rv_code})`
+      )
     }, c0);
     // Decision 49 S2: an argument that is an unsized place (`"lit"` or `s`
     // lent to a `&str` slot, `b.*` of an owner, a projection call's
@@ -1546,7 +1563,7 @@ _enum_variant_index :: (fn(enum_ty : &TypeValue, name : &String) -> Option(usize
 );
 /// The allocator (`__yo_alloc_scope_t`) of a cell primitive's constructor
 /// call from its `Option(Allocator)` argument `alloc_arg`
-/// (plans/VALUES_BY_DEFAULT.md §3.5): `.Some(a)` is `{a.ctx, a.vtable}`, so the
+/// (plans/archive/VALUES_BY_DEFAULT.md §3.5): `.Some(a)` is `{a.ctx, a.vtable}`, so the
 /// cell is allocated through `a`'s vtable, and `.None` is the global
 /// allocator (`{0, 0}`), as `box`'s is. The argument is evaluated once, into
 /// a temp named after the call `call`.
@@ -1990,7 +2007,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
         .None => false
       )
     );
-    // `d.clone()` on a `Dyn` that lists `Clone` (plans/VALUES_BY_DEFAULT.md
+    // `d.clone()` on a `Dyn` that lists `Clone` (plans/reference/VALUES_AND_OWNERSHIP.md
     // decision 7): `Clone` contributes the vtable prefix's `__yo_clone` slot
     // instead of a method slot (its `clone` returns the erased `Self`), and the
     // result is a new `Dyn` of the receiver's type over the independent payload
@@ -2429,7 +2446,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
     _ => false
   );
   // REWRITTEN value-call `v(range)` → slice_copy/slice_copy_inclusive METHOD
-  // dispatch (a str/ArrayList range window). The evaluator rewrites the range
+  // dispatch (a collection's range copy). The evaluator rewrites the range
   // index to a `.slice_copy(range)` method call reusing THIS call's id, and
   // records the resolved method FuncVal in the method-callee side-table (keyed by
   // the call id). But the SOURCE callee is still the bare receiver `v` (a non-dot
@@ -2646,7 +2663,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
           // See issues/fixed/ref-struct-comptime-field-breaks-constructor-arity.md.
           ctor_rt_n := get_runtime_struct_fields(wrapped.clone()).len();
           ctor_labeled := _ctor_args_from_labeled(wrapped.clone(), &obj_fncall_args);
-          // A cell primitive (`__yo_cell(V)(v, alloc)`, plans/VALUES_BY_DEFAULT.md
+          // A cell primitive (`__yo_cell(V)(v, alloc)`, plans/archive/VALUES_BY_DEFAULT.md
           // §3.5) records exactly its two arguments, the payload and the
           // allocator, which is a constructor parameter and not a field.
           is_cell := is_cell_primitive_type(&wrapped);

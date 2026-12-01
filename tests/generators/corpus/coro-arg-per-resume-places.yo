@@ -1,0 +1,28 @@
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+// C16: resumed with borrows of two locals, one in an inner scope; the first is
+// written between resumes (COROUTINES.md §3's block, as a `coro`).
+fill :: (fn() -> Impl(Coroutine(&mut ArrayList(i64))(Yield := usize, Return := unit)))(
+  coro((first : &mut ArrayList(i64)) => {
+    mut(next) := i64(0);
+    mut(arg) := first;
+    while(next < i64(4), {
+      arg.push(next);
+      next = (next + i64(1));
+      arg = yield(arg.len());
+    });
+  })
+);
+main :: (fn() -> unit)({
+  mut(c) := fill();
+  mut(a) := ArrayList(i64).new();
+  c.resume(&mut a);
+  {
+    mut(b) := ArrayList(i64).new();
+    c.resume(&mut b);
+    c.resume(&mut b);
+  };
+  a.push(i64(100));
+  c.resume(&mut a);
+});
+export(main);

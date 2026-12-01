@@ -3,19 +3,18 @@
 pack-version: 4 — shipped with the toolchain; `yo context` prints this file.
 It covers the LANGUAGE only. APIs come from `yo context --list` (modules),
 `yo context <module> [name]` (signatures, docs) and
-`yo context --search <query>` (ANDed keywords). Examples are `yo fmt`-clean,
-complete programs compile and run, and rejected code names its error code.
+`yo context --search <query>` (ANDed keywords). Every example is a complete
+program that compiles and runs.
 
 ## What Yo is
 
 A statically typed, expression-oriented language compiled to C11, with no
-garbage collector: every value has one owner, the last use of a value moves
-it, copies are explicit (`.clone()`) except for `Copy` types, and a
-compile-time borrow checker checks every reference (`&T`, `&mut T`), whose
-type carries an origin. `Rc(T)` and `Arc(T)` are the only shared handles.
-Async is single-threaded per thread (an event loop, like JavaScript's or
-tokio's `current_thread`); threads are a separate, explicit runtime. There is
-no operator precedence and no overloading, and diagnostics carry repairs.
+garbage collector: every value has one owner, the last use moves it, copies
+are explicit (`.clone()`) except for `Copy` types, and a borrow checker checks
+every reference (`&T`, `&mut T`). `Rc(T)` and `Arc(T)` are the only shared
+handles. Async is single-threaded per thread (an event loop); threads are a
+separate runtime. No operator precedence, no overloading; diagnostics carry
+repairs.
 
 ## The toolchain loop
 
@@ -30,8 +29,7 @@ yo build                   # a project: build.yo + yo.toml (yo init creates both
 ```
 
 - `check` reports errors in `test(...)` bodies only with `--test-bodies`;
-  `--watch` re-checks only what changed; `--error-format json` emits spans
-  and repairs.
+  `--error-format json` emits spans and repairs.
 - One rule fires only in codegen (a hollow `io.async` body, E0905): gate async
   code with `yo compile main.yo --skip-c-compiler`.
 
@@ -137,8 +135,6 @@ export(main);
   (`enum(Leaf, Node(v : i32))`) and built or matched with one (`.Some(v)`). A
   type names itself `Self` in its definition (`next : Option(Box(Self))`).
 - No overloading; operators are trait methods (`Eq`, `Ord`, `Add`, ...).
-  `Ord`'s `cmp` is a total order (a float NaN is greater than every number);
-  code that needs a total order calls `cmp`, since `<` on floats is partial.
 - Derivable: `Copy` (with `Clone`), `Clone`, `Eq(T)`, `Ord(T)`, `Hash`,
   `Default`, `Debug` (import `std/fmt` first), `Error` (import `std/error`).
   `Display` (what `println` and `${x}` use) is written by hand; its
@@ -146,12 +142,9 @@ export(main);
 - `impl(...)` statements end with `;`. A generic impl:
   `impl(generic(T : Type), where(T <: Display), ArrayList(T), ...)`.
 - `<:` is the bound operator, read *implements*: `where(T <: Tr)`, several
-  `T <: (A, B)`, a function trait grouped `F <: (Fn(x : A) -> B)`. A name's `:`
-  takes a type or a kind, never a trait: `where(T : Tr)` and
-  `generic(T : Tr)` are E0624 (`yo fix` rewrites them), and a value is
-  `x : Impl(Tr)` or `x : &Dyn(Tr)` (`a : Tr` is E0625). Rust's `T: A + B` is
-  `generic(T : Type), where(T <: (A, B))`. Yo has no subtyping: `dyn(&x)` makes
-  the `&Dyn(Tr)`, and `Type.impls(T, Tr)` is the compile-time test.
+  `T <: (A, B)` (Rust's `T: A + B`). A name's `:` takes a type, never a trait:
+  `where(T : Tr)` is E0624 and `a : Tr` E0625; a value is `x : Impl(Tr)` or
+  `x : &Dyn(Tr)`, made by `dyn(&x)`.
 - A generic type is a compile-time function, used as `Pair(i32)`:
   `Pair :: (fn(comptime(A) : Type) -> comptime(Type))(struct(a : A, b : A));`
 - A function returning a compile-time value (`-> comptime(T)`, `-> Type`)
@@ -170,7 +163,7 @@ export(main);
   the whole value apart (`{ a, b } := x` consumes an owned `x`, as
   `match(x, …)` does; `{ a, b } := &x` lends each field, read with `a.*`).
 - **Bindings are immutable** unless declared `mut(x) := v` /
-  `(mut(x) : T) = v` (module-level ones too). Reassigning, lending `&mut`,
+  `(mut(x) : T) = v`. Reassigning, lending `&mut`,
   calling a `&mut self` method or writing a field of an unmarked binding is
   E0917. A parameter is never reassigned (E0902): copy it into a `mut` local.
 - **Drops** run at scope end, early exit and reassignment; a destructor is
@@ -209,20 +202,15 @@ export(main);
 - **Parameters**: `x : T` by value (copy or move), `x : &T` read-only,
   `x : &mut T` exclusive. The call site repeats the sigil, `f(&x)`,
   `f(&mut x)` (a mismatch is E0914); receivers, temporaries and a reference
-  passed whole take none. At a by-value parameter typed by a type binder,
-  `&x` is a `&X` argument: `id(&x)` makes `T` `&X` and lends `x`, as
-  `r := &x; id(r)` does.
+  passed whole take none.
 - **`.*` names the referent**: `r.*` reads, `r.* = v` writes. Operators do not
   look through references (`n + 1` with `n : &i32` is E0926); fields, methods
   and indexing do (`r.x`, `r.len()`, `r(i)`).
 - **Local borrows**: `y := &place`, `y := &mut place`. A borrow is live until
   its last use and freezes its place meanwhile: no write or move under `&`,
   no access at all except through it under `&mut` (E0911). Sibling fields
-  borrow independently. `&T` is `Copy`; a `&mut T` moves: `a := m` hands
-  `m`'s borrow to `a` and a later use of `m` is E0901 (as do `a = m`, a
-  capture entry `{ m }` and a tuple element), while `a := &mut m.*` reborrows
-  and leaves `m` usable after `a`'s last use. A `&mut` field reborrows as
-  `&mut s.r.*` (`a := s.r` would be a partial move, E0901).
+  borrow independently. `&T` is `Copy`; a `&mut T` moves (`a := m`, then a
+  use of `m` is E0901), and `a := &mut m.*` reborrows instead.
 - Writing through `&` is E0908. A later argument may read what an earlier one
   lends (`xs.push(xs.len())`) but not move or `&mut`-lend it; overlapping
   lends with a `&mut` (`s.push_string(&s)`) are E0910.
@@ -233,10 +221,6 @@ export(main);
   only from parameter `s`; `generic(p : Origin)` declares one, and a struct
   holding a reference takes `comptime(p) : Origin`. No reference may live in a
   collection element, a heap cell, a global or another thread.
-- **Reference fields**: `h.r.*` reads the referent; `h.r = &y` re-points the
-  field (checked as writing the whole holder: `y` must outlive `h`), and
-  `&mut h.r` lends the field itself to a `&mut &T` slot. `h.r = v` with a
-  value `v` is E0926 (write the referent with `h.r.* = v` on a `&mut` field).
 
 ```yo
 { assert } :: import("std/assert");
@@ -271,26 +255,11 @@ export(main);
   writes in place (the body may not name `xs`), `for(xs, x => ...)` consumes
   `xs`; `for(xs.indices(), i => ...)` walks positions. Maps:
   `for(&m, (k, v) => ...)`.
-- `xs.iter()` / `xs.iter_mut()` lend (Rust's), `xs.into_iter()` consumes;
-  maps add `keys()`, `values()`, `values_mut()` and the consuming
-  `into_keys()` / `into_values()`. A snapshot of the keys is
-  `m.keys().cloned().collect(ArrayList(K))`. Map entries are `Tuple(K, V)`
-  (`kv.0`, `kv.1`).
+- `xs.iter()` / `xs.iter_mut()` lend (Rust's), `xs.into_iter()` consumes.
+  Map entries are `Tuple(K, V)` (`kv.0`, `kv.1`).
 - `xs(i)` copies out a `Copy` element; `xs.get(i)` is the checked form
   (`Option`); a non-`Copy` element is cloned with `xs.get_cloned(i)` or
-  borrowed with `r := xs.index(i)`. `xs.get_mut(i)`, `first_mut()` and
-  `last_mut()` (also `Deque`, `HashMap`, `BTreeMap`, `OrderedMap`) lend an
-  element as `Option(&mut T)`.
-- Rejected:
-
-```yo ignore
-mut(x) := i32(1);
-y := &x;
-x = i32(2); // E0911: `y` borrows `x` and is used below
-z := y.*;
-peek(x); // E0914 for `peek :: (fn(n : &i32) -> i32)`: write peek(&x)
-```
-
+  borrowed with `r := xs.index(i)`; `xs.get_mut(i)` lends `Option(&mut T)`.
 Full rules: `docs/en-US/OWNERSHIP_AND_BORROWING.md`
 (`yo context --doc OWNERSHIP_AND_BORROWING`).
 
@@ -327,8 +296,7 @@ export(main);
   places (`v.* = ...`), a reference scrutinee binds references. Through a `&`
   scrutinee a `&mut` payload binds as `&`: a write through it is E0908.
 - Forms: literals, `_`, bindings, nested variants, or-patterns `(a | b)`,
-  ranges `(0 .. 10)` / `(0 ..= 9)`, guards `(p && (cond))`, `(whole := p)`,
-  tuples, struct patterns, `Rc(p)`, `Box(p)`.
+  ranges `(0 .. 10)`, guards `(p && (cond))`, `(whole := p)`, tuples.
 - A variant pattern has parentheses exactly when the variant has fields:
   `.Empty`, `.Rect(w, h)`, `.Rect(w : p)`, and `.Rect(..)` for "any payload"
   (`..` alone; elsewhere it is E0609). A bare `.Rect`, `.Rect()` or
@@ -363,17 +331,10 @@ export(main);
 - `Fn` reads its captures, `FnMut` writes them (call it through a `mut`
   binding or `&mut Impl(FnMut(...))`), `FnOnce` moves one out (`Thread.spawn`
   and `io.async` bodies).
-- Combinator closures take the item by value, as Rust's: `opt.map(v => …)`,
-  `res.map_err(e => …)`, `it.map(x => …)`, `fold((acc, x) => …)`, `for_each`,
-  `any`, `all`, `position`, `filter_map`, `find_map`, `flat_map`, `reduce`,
-  `is_some_and`, `is_none_or`, `is_ok_and`, `is_err_and`. `filter`,
-  `min_by_key`, `max_by_key`, `partition` (and `Option.inspect`) lend it
-  (`x : &A`). The `Option`/`Result` combinators consume their receiver;
-  `opt.as_ref().map(v => …)` borrows. `zip` and `enumerate` yield a `Tuple`
-  (`p.0`, `p.1`). `step_by`, `flatten` (over `IntoIterator` items, so
-  collections, not iterators), `product` (`One`) and `a.max(b)`/`a.min(b)`
-  (every `Ord`) are Rust's; `Ordering` has `is_lt`/`is_le`/`is_gt`/`is_ge`/
-  `is_eq`/`is_ne`, `reverse`, `then` and `then_with`, and compares with `==`.
+- Combinator closures take the item as Rust's do: by value (`opt.map(v => …)`,
+  `it.fold(…)`), lent for `filter`, `min_by_key`, `max_by_key`, `partition`
+  (`x : &A`). `Option`/`Result` combinators consume their receiver;
+  `opt.as_ref().map(…)` borrows. `zip`/`enumerate` yield a `Tuple`.
 - Only `=>` closures capture, and one cannot fill a bare `fn(...)` slot
   (E0605): take `Impl(Fn(...))`.
 
@@ -381,20 +342,23 @@ export(main);
 
 - `"..."` is a reference to static UTF-8 bytes, `&(str, static)`: a
   parameter takes `s : &str`; a function, field or element that keeps a
-  literal is typed `&(str, static)` (a bare `str` there is E0619);
-  `&s(a .. b)` is a `&str` over a byte range of `s`. A backtick
-  literal is an owned `String` with `${expr}` interpolation (`Display`);
-  `${x:>8}`, `${n:#06x}`, `${f:.2}` take a Rust format spec — checked at
-  compile time against `[[fill]align][+][#][0][width][.precision][kind]`
-  (kind `x` `X` `b` `o`; anything else is `E0931`) — and `${x:?}`
-  (or `${x:>8?}`) writes `Debug`.
+  literal is typed `&(str, static)` (a bare `str` there is E0619). A
+  backtick literal is an owned `String` with `${expr}` interpolation (`Display`);
+  `${x:>8}`, `${n:#06x}`, `${f:.2}` take a Rust format spec, checked at
+  compile time (E0931), and `${x:?}` writes `Debug`.
   `String` is a value (`mut(s)` to `push_str`, `.clone()` to copy); indices
-  are byte offsets.
+  are byte offsets. `s.as_str()`, `&s.*` and `&s(a .. b)` lend its bytes as
+  a `&str` that borrows `s` (never `&(str, static)`, E0923); the owned copy
+  is `s.substring(a, b)` or `String.from(v)`.
 - `Option(T)` (`.Some(v)` / `.None`) is absence; `Result(T, E)` is a
   recoverable failure with a real error enum (`derive(E, Error(...))`), never
   `Result(_, String)`. I/O reports failure through the `exn : Exception`
-  effect, and `exn.throw(dyn(Box.new(e)))` needs an `e` that implements
-  `Error` (a string does not).
+  effect (below); what it throws implements `Error` (a string does not).
+- `try(r)` is Rust's `r?`: the `.Ok` value, or `return(.Err(e))` from the
+  enclosing function, closure or `io.async` body (`From`-converted when its
+  error type differs, else E0935); on an `Option`, the `.Some` value or
+  `return(.None)`. The body's result must be the same kind (E0934); not in a
+  `test(...)` body. `opt.ok_or(err)` and `res.ok()` convert between the two.
 - `opt == .None` needs an `Eq` payload type (E0610); `opt.is_none()` and
   `match` work for every `T`.
 - `unwrap`/`expect` are E0611 outside unsafe and test files: `match`, or use
@@ -433,34 +397,24 @@ export(main);
 
 ## Sharing: Box, Rc, Arc, Weak, RefCell, std/sync
 
-- `Box(T)` is a unique heap cell (`Option(Box(Self))`). `Rc(T)` (one thread) and `Arc(T)` (threads) share one cell; a second handle
-  is `h.clone()` (`Rc.clone(&h)`). `h.*` is the payload: `.` never reads
-  through a handle, so a payload member is `h.*.x` / `h.*.len()` (`h.x` is
-  E0623, whose `yo fix` repair inserts the star), and a `&Box(T)` binding
-  takes two stars, `b.*.*.x`. The payload is read-only (E0919): mutate
-  through `RefCell(T)` (`h.*.with`, `h.*.with_mut`), `Rc.make_mut(&mut h)` or
-  `Rc.get_mut(&mut h)`.
-- A handle is a value in its own right: std declares `Display`, `Debug`, `Eq`,
-  `Ord` and `Hash` for `Box(T)`, `Rc(T)` and `Arc(T)` over `T : ?Sized`. So
-  `${err}` and `println(&err)` print an `AnyError` (`Box(Dyn(Error, Clone))`),
-  `a == b` on two `Arc` handles compares payloads, a handle sorts, keys a
-  map and `cmp`s by payload, a `derive` over a handle field finds them, and a
-  second impl of one of these for a handle is E0612. (`Display`/`Debug` are
-  declared in `std/fmt/display.yo`: a module that calls `h.to_string()`
-  imports `std/fmt`; a template gets that import from the parser.)
+- `Box(T)` is a unique heap cell. `Rc(T)` (one thread) and `Arc(T)`
+  (threads) share one cell; a second handle is `Rc.clone(&h)`. `h.*` is the
+  payload: `.` never reads through a handle, so a member is `h.*.x` (`h.x` is
+  E0623; a `&Box(T)` binding takes two stars, `b.*.*.x`). The payload is
+  read-only (E0919): mutate through `RefCell(T)` (`h.*.with_mut`) or
+  `Rc.make_mut(&mut h)`.
+- `Box`, `Rc` and `Arc` implement `Display`, `Debug`, `Eq`, `Ord` and `Hash`
+  by payload (`${err}` prints an `AnyError`; `a == b` compares payloads).
 - A cycle of strong handles leaks; put a `Weak` on the back edge
   (`Rc.downgrade(&h)`, `w.upgrade()`).
-- The count is read through the type, for a uniqueness check or a test:
-  `Rc.strong_count(&h)`, `Rc.weak_count(&h)` (`Arc.strong_count`, `Arc.weak_count`);
-  a `Weak` reads both as `w.strong_count()` / `w.weak_count()`. Only `Rc` and `Arc`
-  have a count: a value has none.
+- The count is read through the type: `Rc.strong_count(&h)`
+  (`Arc.strong_count`); a value has none.
 - `Mutex(T)`, `RwLock(T)`, `WaitGroup`, the `Atomic*` types and the other
   `std/sync` types are move-only values. Share one across threads as
   `Arc(Mutex(T))`: give each thread its own `Arc.clone(&a)`, captured by
   value; `a.*` names the `Mutex` (`a.*.with_lock(v => ...)`). `RefCell` is
-  single-threaded. A `Copy` value several handles read and replace (a counter,
-  a flag) is a `Cell(T)` (`std/sync/cell`): `get`, `set`, `replace`, `take`; it
-  lends nothing, so it has no mark and no panic.
+  single-threaded; a shared `Copy` counter or flag is a `Cell(T)`
+  (`std/sync/cell`: `c.get()`, `c.set(v)`).
 - `Dyn(Trait)` lives behind `Box`, `Rc` or `&`: `dyn(Box.new(v))`.
 
 ```yo
@@ -520,41 +474,26 @@ export(main);
 
 - std's exception effect: `exn := Exception(throw : (e -> unwind(.None)));`
   catches what `exn.throw(dyn(Box.new(err)))` raises (`std/error`).
-- A function with an `ensures(...)` may not install a handler that unwinds out
-  of it (E0932): the unwound value would skip the check. Install the handler in
-  a helper without the `ensures`. A run-time `ensures` is checked on the tail
-  value and on every `return(...)`, and `yo verify` proves it at each of them.
-- A `ctl` type parameter may only be the whole result,
-  `ctl(generic(R : Type), ps) -> R` (as `Exception.throw`): the operation does
-  not resume, and a `return(...)` in its handler (`return(())` too) is E0627.
-  To resume with a value, fix the type when the record is built
-  (`comptime(R)` on its constructor, as `ResumableException(T)` does).
 - Async runs on ONE event-loop thread per thread and a task never migrates:
-  async state needs no mutexes or atomics (blocking work goes to
-  `spawn_blocking`). `io.async((io : Io) => body)` builds a lazy future that
-  `io.await(f, io)` runs once or `io.spawn(f, io)` starts. `io.await`
-  suspends only when written in the `io.async` body itself; in a function the
-  task calls, it blocks. A future's type names the bundle its body reads:
-  `-> Impl(Future(T, Io))` for an `(io : Io) =>` body (`sleep`, `yield`, the
-  async `Mutex` and channels too); a bundled future viewed as `Future(T)` is
-  E0605. `Dyn(Future(...))` is E0614: keep different tasks as
-  `ArrayList(JoinHandle(T))` (`io.spawn` each; `join_all`, `race`).
-- `io : Io` is a value, the event loop as `{ ctx, vtable }` (like
-  `Allocator`): `main`, a `Thread` and a pool task are handed their thread's
-  native one, a task body sees the one in its bundle. Everything that suspends
-  or submits takes it (`File.open`, `sleep`, `Park.new(io)`, `watch(p, opts,
-  io, exn)`, every `std/sys` operation as its last argument:
-  `io.await(IO_file.read(fd, buf, n, off, io), io)`); blocking calls do not
-  (`println`, `Instant.now`). Pass `io` on, never build one: `Io.native()`
-  needs `pragma(Pragma.AllowUnsafe)`.
+  async state needs no mutexes or atomics. `io.async((io : Io) => body)`
+  builds a lazy future that `io.await(f, io)` runs once or `io.spawn(f, io)`
+  starts. `io.await` suspends only when written in the `io.async` body
+  itself; in a function the task calls, it blocks. A future's type names the
+  bundle its body reads:
+  `-> Impl(Future(T, Io))` for an `(io : Io) =>` body. `Dyn(Future(...))` is
+  E0614: keep different tasks as `ArrayList(JoinHandle(T))` (`join_all`).
+- `io : Io` is a value: `main`, a `Thread` and a pool task are handed their
+  thread's one. Everything that suspends or submits takes it (`File.open`,
+  `sleep`, every `std/sys` operation as its last argument); blocking calls
+  (`println`) do not. Pass `io` on; never build one.
 
 ```yo
 { assert } :: import("std/assert");
-{ yield } :: import("std/async");
+{ yield_now } :: import("std/async/waker");
 
 double_later :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
   io.async((io : Io) => {
-    io.await(yield(io), io); // suspends this task; others run
+    io.await(yield_now(io), io); // suspends this task; others run
     n * i32(2)
   })
 );
@@ -577,23 +516,8 @@ export(main);
 Only a file declaring `pragma(Pragma.AllowUnsafe);` may hold raw pointers
 (`addr_of(x)` gives `*(T)`; `&x` never does), dereference them or call C.
 Wrap each such operation in `unsafe(...)` (required for C calls) with a
-`// SAFETY:` comment.
-
-```yo
-pragma(Pragma.AllowUnsafe);
-{ strlen } :: import("std/libc/string");
-{ assert } :: import("std/assert");
-
-main :: (fn() -> unit)({
-  mut(x) := i32(41);
-  p := addr_of(x);
-  // SAFETY: p points at x, which is live for this whole block.
-  unsafe(p.* = (p.* + i32(1)));
-  n := unsafe(strlen((*char)("four")));
-  assert((x == i32(42)) && (n == usize(4)), "wrote through p");
-});
-export(main);
-```
+`// SAFETY:` comment: `unsafe(p.* = (p.* + i32(1)))`. Examples:
+`yo context --doc FFI`.
 
 ## Modules, projects, tests
 
@@ -606,7 +530,6 @@ export(main);
   same-directory siblings (E0405).
 - Dependencies live in `yo.toml` (`yo add user/repo`); `yo install` fetches
   them, and `import("dep/...")` resolves through the nearest manifest.
-- Doc comments are `//!` (module) and `///` (item).
 - Tests live in `*.test.yo` files (`unwrap` is allowed there). `assert` is not
   in the prelude:
 
@@ -623,8 +546,7 @@ test("push then len", {
 
 ## Names that are not Rust's
 
-Std keeps Rust's method names (`push`, `len`, `insert`, `contains_key`,
-`checked_add`, `Rc`, `Duration`); the types below differ on purpose. A Rust
+Std keeps Rust's method names; the types below differ on purpose. A Rust
 name that does not resolve (E0401) gets a help line naming the Yo spelling.
 
 | Rust | Yo |
@@ -636,8 +558,8 @@ name that does not resolve (E0401) gets a help line naming the Yo spelling.
 | `Not` | `LogicalNot`/`BitNot` |
 | `collect::<Vec<_>>()`, `parse::<i32>()`, `into()` | `it.collect(ArrayList(i32))`, `s.parse(i32)`, `x.into(i64)`: the type is an argument |
 | `m.lock()`, `c.borrow_mut()` | `m.with_lock(v => ..)`, `c.with_mut(v => ..)` on `RefCell`; no guards |
-| `Cell<T>` | `Cell(T)` (`std/sync/cell`), `T <: Copy`: `c.get()`, `c.set(v)` |
 | `thread::spawn`, `JoinHandle<T>` | `Thread(T).spawn((io : Io) => ..)`, `t.join()` |
+| `expr?` | `try(expr)`: a builtin, not an operator |
 | `io::Result<T>` | `exn : Exception` and `io : Io`, `-> Impl(Future(T, IoExn))` |
 | `sync::Weak`, `atomic::Ordering` | `ArcWeak`, `MemoryOrder` |
 | `Duration` over `u64`/`u128` | `Duration` over `i64`; `as_millis() -> i64` |
@@ -647,10 +569,7 @@ name that does not resolve (E0401) gets a help line naming the Yo spelling.
 ## Where to look next
 
 - `yo context --list`, then `yo context <module>`: the real API surface.
-- `yo explain E0xxx` for any diagnostic; `yo fix` applies its repair.
 - The manuals ship with the toolchain: `yo context --docs` lists them,
-  `yo context --doc STRINGS` prints one (`docs/en-US/` in the repository), and
-  `yo context --doc INDEX` maps them by topic.
-- Contracts (`requires`, `ensures`, `invariant`) are proved by `yo verify`:
-  `yo context --doc FORMAL_VERIFICATION`.
-- `yo lsp` (and the VS Code extension) gives hover, completion and go-to.
+  `yo context --doc INDEX` maps them by topic, `yo context --doc STRINGS`
+  prints one. Contracts (`requires`, `ensures`) are proved by `yo verify`
+  (`--doc FORMAL_VERIFICATION`).

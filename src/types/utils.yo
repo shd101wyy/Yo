@@ -441,7 +441,7 @@ type_implements_runtime :: (fn(ty : &TypeValue) -> bool)(
   )
 );
 // ---------------------------------------------------------------------------
-// Move-only values (plans/VALUES_BY_DEFAULT.md §3.4, V3)
+// Move-only values (plans/archive/VALUES_BY_DEFAULT.md §3.4, V3)
 // ---------------------------------------------------------------------------
 /// Answers whether a value nominal type (a `struct`, `enum` or `newtype` that
 /// is not a reference type) itself declares move-only, and through which
@@ -479,7 +479,7 @@ note_move_only_possible :: (fn() -> unit)({
   g_move_only_possible = true;
 });
 /// A borrow entry of a closure's capture list, `imm(y) : &p` or
-/// `mut(z) : &mut p` (plans/VALUES_BY_DEFAULT.md decision 35), recorded per
+/// `mut(z) : &mut p` (plans/reference/VALUES_AND_OWNERSHIP.md decision 35), recorded per
 /// capture-struct id by `register_capture_borrows`. Borrows stay modes, never
 /// types (decision 38 A): the capture struct's field is a pointer, and this
 /// table is what makes the struct second-class and, for a `mut` entry,
@@ -934,7 +934,7 @@ _reaches_user_drop_inner :: (fn(ty : &TypeValue, std_path : &String, seen : &mut
 /// An unresolved type variable answers `true`: a generic body is checked
 /// again per instantiation, where the variable is resolved.
 type_is_escapable :: (fn(ty : &TypeValue) -> bool)(!type_carries_origin(ty) && !type_is_second_class(ty));
-/// `Sized` (plans/VALUES_BY_DEFAULT.md decision 49): every type except the
+/// `Sized` (plans/reference/VALUES_AND_OWNERSHIP.md decision 49): every type except the
 /// unsized ones, which live only behind a pointer. Derived structurally, as
 /// `Escapable` is, and never implemented by hand. Unsized: `[T]`, an open
 /// type variable declared `?Sized`, and a value struct or newtype whose LAST
@@ -1603,14 +1603,14 @@ _rebuild_enum_args :: (fn(a : &TypeValue, args : &SharedList(TypeValue)) -> Type
     _ => a.clone()
   )
 );
-/// N2a's wall (decision 43 step 3; plans/handover/D43_STEP3_N2_DESIGN.md §4):
+/// N2a's wall (decision 43 step 3; plans/archive/D43_STEP3_N2_DESIGN.md §4):
 /// a type holding a reference may be named — a field's type, a type
 /// argument, an alias — but no value of one is built until N2b, so no build
 /// holds a stored reference the borrow checker cannot see.
 origin_value_phase_message :: (fn(ty : &TypeValue) -> String)(
   `A value of \`${type_to_string(ty)}\`, a type holding a reference, arrives with the next piece of first-class storage: a reference type may be named in a type definition, a type argument or an alias, but no value of one is built yet.`
 );
-/// N2b (decision 43 step 3; plans/handover/D43_STEP3_N2_DESIGN.md §3, the
+/// N2b (decision 43 step 3; plans/archive/D43_STEP3_N2_DESIGN.md §3, the
 /// N2b row): `ty` carries an origin at a position O4 does not open at N2b —
 /// a buffer container (O6: a `ref`-semantics buffer over a reference-holding
 /// element — its std generic body at `T := &U` and its flow-set growth
@@ -1744,7 +1744,7 @@ _origin_beyond_n2b_inner :: (fn(ty : &TypeValue, seen : &mut ArrayList(String), 
   )
 });
 /// N2b's narrowed wall (decision 43 step 3), E0909 restated
-/// (plans/handover/D43_STEP3_N2_DESIGN.md T7): the origin sits in a
+/// (plans/archive/D43_STEP3_N2_DESIGN.md T7): the origin sits in a
 /// container (N2c) or a cell (N2d, N1d's `Escapable`), not an inline
 /// composite, so the position takes no reference until those pieces land.
 /// The user text names the positions and the remedy, never the phases.
@@ -1891,7 +1891,7 @@ _capture_struct_declares_mut :: (fn(ty : &TypeValue) -> bool)(
   )
 );
 /// The capture-struct type ids of closures typed `FnMut(...)`
-/// (plans/VALUES_BY_DEFAULT.md decision 37, decision 43 N1f). Such a call
+/// (plans/reference/VALUES_AND_OWNERSHIP.md decision 37, decision 43 N1f). Such a call
 /// borrows the closure exclusively, so its body may write its own state, and
 /// the closure "stays move-only" (decision 37): it derives neither `Copy` nor
 /// `Clone`, whatever its captures are, since a copy would fork the state, and
@@ -1951,7 +1951,7 @@ _nominal_move_only_trait :: (fn(ty : &TypeValue) -> String)(
   )
 );
 _nominal_declares_move_only :: (fn(ty : &TypeValue) -> bool)(!_nominal_move_only_trait(ty).is_empty());
-/// The destructor trait's name, `Drop` (plans/VALUES_BY_DEFAULT.md decision
+/// The destructor trait's name, `Drop` (plans/reference/VALUES_AND_OWNERSHIP.md decision
 /// 45). Its old spelling, `Dispose`, is gone since Generation B.
 is_drop_trait_name :: (fn(name : &String) -> bool)(name.* == "Drop");
 /// The destructor method's name, `drop`, paired with `is_drop_trait_name`.
@@ -1973,7 +1973,7 @@ is_clone_trait_type :: (fn(trait_ty : &TypeValue) -> bool)(
   match(trait_ty, Rc(.TraitT({ name })) => (name.* == "Clone"), _ => false)
 );
 /// Does the `Dyn` type `ty` list `Clone` among its traits? Such a `Dyn` is
-/// explicit-copy (plans/VALUES_BY_DEFAULT.md decision 7): `d.clone()` copies
+/// explicit-copy (plans/reference/VALUES_AND_OWNERSHIP.md decision 7): `d.clone()` copies
 /// its payload through the vtable's `__yo_clone` slot, which `Clone`
 /// contributes instead of a method slot (`clone` returns `Self`, which the
 /// `Dyn` erases, so it has no slot of its own).
@@ -1997,7 +1997,7 @@ dyn_type_lists_clone :: (fn(ty : &TypeValue) -> bool)(
 /// (struct, enum, tuple, array, closure capture record) holding one? A
 /// reference type, an `Rc`/`Arc` handle and a pointer stop the walk: copying
 /// one shares the `Dyn` instead of copying it. Such a value copies only
-/// explicitly: `Dyn` is uniquely owned (plans/VALUES_BY_DEFAULT.md
+/// explicitly: `Dyn` is uniquely owned (plans/reference/VALUES_AND_OWNERSHIP.md
 /// decision 7, `type_requires_explicit_copy`).
 type_holds_dyn_by_value :: (fn(ty : &TypeValue) -> bool)(_holds_dyn_by_value_inner(ty, u32(0)));
 _any_holds_dyn_by_value :: (fn(fields : &ArrayList(TypeValue), depth : u32) -> bool)({
@@ -2039,7 +2039,7 @@ _holds_dyn_by_value_inner :: (fn(ty_in : &TypeValue, depth : u32) -> bool)({
     _ => false
   )
 });
-/// A `Dyn` owns its payload uniquely (plans/VALUES_BY_DEFAULT.md decision 7):
+/// A `Dyn` owns its payload uniquely (plans/reference/VALUES_AND_OWNERSHIP.md decision 7):
 /// one whose trait list has no `Clone`, or names a call-once or
 /// exclusive-call closure trait (`_dyn_move_only_fn_trait`), is move-only. A
 /// `Dyn(Trait, Clone)` is explicit-copy (`type_requires_explicit_copy`), and
@@ -2048,7 +2048,7 @@ _dyn_is_move_only :: (fn(ty : &TypeValue) -> bool)(
   match(ty, Rc(.DynT(required_trait_types : _)) => (!dyn_type_lists_clone(ty) || !_dyn_move_only_fn_trait(ty).is_empty()), _ => false)
 );
 /// The closure trait of a move-only `Dyn`: `"FnOnce"` for a `Dyn(FnOnce(...))`
-/// (plans/VALUES_BY_DEFAULT.md decision 37: its call consumes it, so two
+/// (plans/reference/VALUES_AND_OWNERSHIP.md decision 37: its call consumes it, so two
 /// handles to one payload would run a call-once body twice), `"FnMut"` for a
 /// `Dyn(FnMut(...))` (its call borrows the payload exclusively, so two handles
 /// would be two writers of one state), `""` otherwise.
@@ -2078,7 +2078,7 @@ _dyn_move_only_fn_trait :: (fn(ty : &TypeValue) -> String)(
 );
 /// A future: an `Impl(Future(T, E))` (an `io.async` result, an async
 /// function's result, `IoFuture`). It is a reference-counted state machine,
-/// yet move-only (plans/VALUES_BY_DEFAULT.md decision 13, §3.13 A1): `io.await`
+/// yet move-only (plans/archive/VALUES_BY_DEFAULT.md decision 13, §3.13 A1): `io.await`
 /// and `io.spawn` consume it, so one future is awaited or spawned once.
 is_future_value_type :: (fn(ty : &TypeValue) -> bool)(
   match(
@@ -2292,7 +2292,7 @@ type_is_move_only :: (fn(ty : &TypeValue) -> bool)({
   _type_is_move_only_inner(ty, &mut w, u32(0))
 });
 /// True if a value of `ty` is not implicitly copyable: an implicit copy of it
-/// is a compile error and every copy point MOVES it (plans/VALUES_BY_DEFAULT.md
+/// is a compile error and every copy point MOVES it (plans/archive/VALUES_BY_DEFAULT.md
 /// §3.4 and the three kinds of type: implicitly copyable, explicit-copy,
 /// move-only). The move points, use-after-move (E0901), flow joins, the
 /// no-partial-moves rule and closure-capture moves all key on this predicate;
@@ -2301,7 +2301,7 @@ type_is_move_only :: (fn(ty : &TypeValue) -> bool)({
 /// since decision 36's flip, for a plain-data type that is not `Copy`, a
 /// counted handle (decision 17) and a value holding a `Dyn` (decision 7: a
 /// `Dyn(Trait, Clone)` is explicit-copy, any other `Dyn` move-only).
-/// Decision 36's flip (plans/VALUES_BY_DEFAULT.md, Generation B): a
+/// Decision 36's flip (plans/archive/VALUES_BY_DEFAULT.md, Generation B): a
 /// plain-data type (no owned buffer, no counted cell) that is not `Copy` is
 /// explicit-copy too. The `Copy` question needs the trait registry and an
 /// environment, which this module cannot reach, so `trait-checking.yo`
@@ -2395,7 +2395,7 @@ type_requires_explicit_copy :: (fn(ty : &TypeValue) -> bool)(type_is_move_only(t
 /// judged at its instantiation (a generic body is re-evaluated per
 /// instantiation), so it answers false here.
 type_needs_drop_glue :: (fn(ty : &TypeValue) -> bool)(type_needs_drop(ty) && type_has_no_open_some(ty));
-/// Decision 17 (plans/VALUES_BY_DEFAULT.md, V2c): copying an `Rc`/`Arc` needs
+/// Decision 17 (plans/archive/VALUES_BY_DEFAULT.md, V2c): copying an `Rc`/`Arc` needs
 /// `.clone()`, as in Rust. A new handle is a new owner, so sharing is visible
 /// where it is created: `Rc.clone(h)`, `Arc.clone(h)`. True for a counted
 /// handle (`is_counted_handle_value_type`) and for a value aggregate (struct,
@@ -2783,7 +2783,7 @@ type_contains_rc_cell_or_move_only :: (fn(ty : &TypeValue) -> bool)({
 /// hold no cell.
 ///
 /// It is what `Send` refuses: a value is `Send` only if it reaches none
-/// (plans/VALUES_BY_DEFAULT.md §3.8), which the marker derivation states field
+/// (plans/archive/VALUES_BY_DEFAULT.md §3.8), which the marker derivation states field
 /// by field. Box tracing and the `Acyclic` derivation read it too.
 type_reaches_non_atomic_cell :: (fn(ty : &TypeValue) -> bool)({
   w := _type_walk_new();
@@ -3278,7 +3278,7 @@ get_all_some_types :: (fn(ty : &TypeValue) -> ArrayList(TypeValue))({
 /// `Impl(FnOnce(...))` call still consumes it). The test is the TOP-LEVEL
 /// type only: a struct of generic fn pointers (the prelude's `Io`) is a
 /// concrete `Copy` type. Such a value is COPIED into a by-value parameter and
-/// is never consumed (V3b's flip, plans/VALUES_BY_DEFAULT.md decision 30).
+/// is never consumed (V3b's flip, plans/reference/VALUES_AND_OWNERSHIP.md decision 30).
 type_is_bitwise_copy :: (fn(ty : TypeValue) -> bool)(
   !is_some_type(&ty) && !type_needs_drop(&ty) && !type_requires_explicit_copy(&ty)
 );
@@ -4468,7 +4468,7 @@ _type_repr_contains_raw_ptr :: (fn(ty : &TypeValue, depth : usize) -> bool)(
     // `Allocator` or an `Io` but not dereference their words (`a.alloc(n)`,
     // `io.vtable`, stay gated by the raw-value rule). The interface-shaped
     // `Io` is two raw words like `Allocator`
-    // (plans/backlog/IO_INTERFACE_AND_STD_RUNTIME.md §2), and every async
+    // (plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md §2), and every async
     // signature takes one.
     (g_repr_allocator_opaque && (is_prelude_allocator_struct(ty) || is_prelude_io_struct(ty))) => false,
     // The unique `Box`'s cell pointer is an owned cell, not a raw view: it
@@ -5099,7 +5099,7 @@ _is_unerased_callable :: (fn(t : &TypeValue) -> bool)(
     _ => is_closure_capture_struct(t)
   )
 );
-/// Decision 44 (plans/VALUES_BY_DEFAULT.md): every erasure into a `Dyn` is
+/// Decision 44 (plans/reference/VALUES_AND_OWNERSHIP.md): every erasure into a `Dyn` is
 /// spelled. A callable that is not already a `Dyn` (a named closure, a named
 /// `fn`, an `Impl(Fn(...))` parameter) flowing into a `Dyn(Fn(...))` slot is
 /// written `dyn(f)`; a bare `f` there is E0618. `Impl(Fn(...))` slots are
@@ -5179,7 +5179,7 @@ unknown_field_code :: (fn(base_ty : &TypeValue) -> &(str, static))(
   cond(is_module_type(base_ty) => E_MODULE_FIELD_NOT_FOUND, true => E_FIELD_NOT_FOUND)
 );
 /// The sentence E0406/E0610 add when auto-dereference also misses
-/// (plans/VALUES_BY_DEFAULT.md §3.3): `` `b` is an Rc(P); its payload P has
+/// (plans/archive/VALUES_BY_DEFAULT.md §3.3): `` `b` is an Rc(P); its payload P has
 /// no field "x" either.`` — `payload_ty` is the innermost payload the
 /// auto-dereference reached, `what` is `field` or `field or method`.
 deref_miss_note :: (fn(wrapper_text : &String, wrapper_ty : &TypeValue, payload_ty : &TypeValue, what : &(str, static), label : &String) -> String)(
@@ -5365,6 +5365,13 @@ _dyn_box_pointee :: (fn(s : &TypeValue) -> bool)(pointee_is_unsized_box(&t_slot_
 /// Is the borrow slot `s` over a `Dyn` pointee (decision 49)? Such a
 /// parameter takes the fat pair BY VALUE — the pointer-argument ABI never
 /// applies to it (a slice's `&[T]` keeps the pointer ABI).
+/// The slot's pointee is a function type (a named fn at an `Impl(Fn...)`
+/// slot specializes the slot to the fn's own type): its C parameter is the
+/// function pointer whatever the slot's mode, as the prototype spells it
+/// (`generate_function_prototype`), so a `&mut Impl(FnMut(...))` slot takes
+/// the fn itself, never its address
+/// (issues/2026-11-07-a-named-fn-at-an-fnmut-slot-inside-a-generic-body-is-not-emitted.md).
+_fn_pointee :: (fn(s : &TypeValue) -> bool)(match(t_refine_inner(&t_slot_pointee(s)), Rc(.Func({ result : _ })) => true, _ => false));
 _dyn_pointee :: (fn(s : &TypeValue) -> bool)(
   match(
     t_refine_inner(&t_slot_pointee(s)),
@@ -5410,14 +5417,14 @@ fn_abi_param_is_ptr :: (fn(fn_ty : &TypeValue) -> ArrayList(bool))({
         // Decision 49: a `&mut Dyn(T)` parameter also takes the pair by
         // value (its writes go through `.data`; the pair itself never
         // mutates), so the mut-ref pointer ABI does not apply to it.
-        out.push(match(ap_pts.get(i), .Some(ap_s) => (t_slot_is_mut_ref(&ap_s) && !_dyn_pointee(&ap_s)), .None => false) || fn_param_is_ptr_borrow(fn_ty, i));
+        out.push(match(ap_pts.get(i), .Some(ap_s) => (!_fn_pointee(&ap_s) && ((t_slot_is_mut_ref(&ap_s) && !_dyn_pointee(&ap_s)) || fn_param_is_ptr_borrow(fn_ty, i))), .None => fn_param_is_ptr_borrow(fn_ty, i)));
         i = (i + usize(1));
       });
     },
     Rc(.FnTraitT({ call_param_types : ap_cpts })) => {
       (j : usize) = usize(0);
       while(j < ap_cpts.len(), {
-        out.push(match(ap_cpts.get(j), .Some(ap_cs) => (t_slot_is_mut_ref(&ap_cs) && !_dyn_pointee(&ap_cs)), .None => false) || fn_param_is_ptr_borrow(fn_ty, j));
+        out.push(match(ap_cpts.get(j), .Some(ap_cs) => (!_fn_pointee(&ap_cs) && ((t_slot_is_mut_ref(&ap_cs) && !_dyn_pointee(&ap_cs)) || fn_param_is_ptr_borrow(fn_ty, j))), .None => fn_param_is_ptr_borrow(fn_ty, j)));
         j = (j + usize(1));
       });
     },

@@ -1,4 +1,4 @@
-// Move-only values (plans/VALUES_BY_DEFAULT.md §3.4, phase V3, Generation A).
+// Move-only values (plans/archive/VALUES_BY_DEFAULT.md §3.4, phase V3, Generation A).
 //
 // A value type that implements `Drop`, a plain value type that is neither
 // `Copy` nor `Clone` (decision 36), and every value aggregate holding one,
@@ -11,7 +11,7 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { Deque } :: import("std/collections/deque");
-{ yield } :: import("std/async");
+{ yield_now } :: import("std/async/waker");
 { sleep } :: import("std/sys/timer");
 { VList } :: import("./fixtures/owned-buffer.yo");
 { RefCell } :: import("std/sync/refcell");
@@ -628,7 +628,7 @@ test("move-only: `sink` and plain spell one function type, and `sink` moves", {
   assert(g_mo_disposed == (before + i32(1)), "disposed once, by the callee");
 });
 // ---------------------------------------------------------------------------
-// The consuming match (plans/VALUES_BY_DEFAULT.md decision 26): a `match`
+// The consuming match (plans/reference/VALUES_AND_OWNERSHIP.md decision 26): a `match`
 // takes an owned scrutinee by value. The selected arm's bindings own their
 // parts, the parts it leaves unbound are dropped when the arm is entered,
 // guards see the bindings as borrows, and below a reference cell the
@@ -974,7 +974,7 @@ test("consuming match: inside an io.async body, across an await in the arm", {
     first := match(
       o,
       .Some(f) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         _mo_take(f)
       },
       .None => i32(0)
@@ -983,7 +983,7 @@ test("consuming match: inside an io.async body, across an await in the arm", {
     second := match(
       p,
       .Two(a, _) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         a.n
       },
       .One(a) => a.n,
@@ -1006,7 +1006,7 @@ test("consuming match: an io.async arm keeps a looked-through cell across an awa
     result_value := match(
       c,
       .Cell(f, Rc(_MoFd(n : k))) => {
-        io.await(yield(io), io);
+        io.await(yield_now(io), io);
         _mo_take(f) + k
       },
       .Empty => i32(0)
@@ -1095,7 +1095,7 @@ test("move-only: a projection through an Rc lent to a recursive call is disposed
   assert(g_mo_disposed == (before + i32(3)), "a and the two cells' payloads, once each");
 });
 // ---------------------------------------------------------------------------
-// `Drop`, the new name of `Drop` (plans/VALUES_BY_DEFAULT.md decision 45,
+// `Drop`, the new name of `Drop` (plans/reference/VALUES_AND_OWNERSHIP.md decision 45,
 // Generation A: the compiler treats both spellings as the destructor), the
 // prelude's `drop(x)`, and E0915 for an explicit destructor call.
 // `g_mo_dropped` adds up the `n` of every dropped `_MoDrop*` value.
@@ -1635,7 +1635,7 @@ test("move-only: in an io.async loop, a `break` or `continue` before a later mov
     while(i < i32(3), {
       i = (i + i32(1));
       f := _MoFd(n : i);
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       if(i == i32(2), {
         break;
       });
@@ -1645,7 +1645,7 @@ test("move-only: in an io.async loop, a `break` or `continue` before a later mov
     while(j < i32(3), {
       j = (j + i32(1));
       g := _MoFd(n : (j * i32(10)));
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       if(j == i32(2), {
         continue;
       });
@@ -1750,7 +1750,7 @@ test("move-only: in an io.async loop, an exit between a move and a reassignment 
       i = (i + i32(1));
       (mut(f) : _MoFd) = _MoFd(n : i);
       total = (total + _mo_take(f));
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       if(i == i32(2), {
         break;
       });
@@ -1785,7 +1785,7 @@ test("move-only: in an io.async loop, an exit inside a binding's own initializer
         },
         true => _MoFd(n : i)
       );
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       total = (total + _mo_take(x));
     });
     (mut(j) : i32) = i32(0);
@@ -1797,7 +1797,7 @@ test("move-only: in an io.async loop, an exit inside a binding's own initializer
         },
         true => _MoFd(n : (j * i32(10)))
       );
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       total = (total + _mo_take(y));
     });
     result.*.with_mut(cur => {
@@ -1821,7 +1821,7 @@ test("move-only: in an io.async loop, an exit inside a binding's own initializer
         },
         true => _MoFd(n : i)
       );
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       v := _mo_take(x);
       result2.*.with_mut(cur => {
         cur.* = (cur.* + v);
@@ -3494,7 +3494,7 @@ test("move-only: in an io.async loop, a `return` before the `break` path moves a
     f := _MoFd(n : i32(3));
     while(true, {
       i = (i + i32(1));
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       if(i == i32(3), {
         _mo_take(f);
         break;
@@ -3523,13 +3523,13 @@ _mo_abort_after :: (fn(shape : i32, k : i32, io : Io) -> unit)({
   h := io.spawn(
     io.async((io : Io) => {
       f := _MoFd(n : k);
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       cond(
         (shape == i32(0)) => {
           (mut(i) : i32) = i32(0);
           while(true, {
             i = (i + i32(1));
-            io.await(yield(io), io);
+            io.await(yield_now(io), io);
             if(i == k, {
               _mo_take(f);
               break;
@@ -3560,7 +3560,7 @@ _mo_abort_after :: (fn(shape : i32, k : i32, io : Io) -> unit)({
   );
   (mut(j) : i32) = i32(0);
   while(j < i32(6), {
-    io.await(yield(io), io);
+    io.await(yield_now(io), io);
     j = (j + i32(1));
   });
   h.abort();
@@ -3682,7 +3682,7 @@ test("move-only: a copy error names a generic struct instance as written", {
 // (issues/fixed/2026-10-31-an-aborted-task-drops-a-consuming-match-scrutinee-its-arm-moved-out.md).
 _mo_opt_fd :: (fn(io : Io) -> Impl(Future(Option(_MoFd), Io)))(
   io.async((aio : Io) => {
-    aio.await(yield(aio), aio);
+    aio.await(yield_now(aio), aio);
     Option(_MoFd).Some(_MoFd(n : i32(4)))
   })
 );
@@ -3693,7 +3693,7 @@ _mo_take_then_throw :: (fn(io : Io, exn : Exception) -> Impl(Future(i32, IoExn))
       first,
       .None => i32(0),
       .Some(fd) => {
-        e.io.await(yield(e.io), e.io);
+        e.io.await(yield_now(e.io), e.io);
         e.exn.throw(dyn(Box.new(String.from("abort after the move"))))
       }
     )
@@ -3750,7 +3750,7 @@ _mo_res :: (fn(n : i32) -> Result(_MoFd, i32))(
 _mo_fused_match :: (fn(n : i32, io : Io) -> Impl(Future(i32, IoExn)))(
   io.async(e => {
     fd := match(_mo_res(n), .Ok(b) => b, .Err(_) => e.exn.throw(dyn(Box.new(String.from("not positive")))));
-    e.io.await(yield(e.io), e.io);
+    e.io.await(yield_now(e.io), e.io);
     fd.n
   })
 );
@@ -3775,7 +3775,7 @@ test("move-only: a wrapper's consuming match fused at two awaits of one task", {
 _mo_fused_exit :: (fn(n : i32, fail : bool, io : Io) -> Impl(Future(i32, IoExn)))(
   io.async(e => {
     fd := match(_mo_res(n), .Ok(b) => b, .Err(_) => e.exn.throw(dyn(Box.new(String.from("not positive")))));
-    e.io.await(yield(e.io), e.io);
+    e.io.await(yield_now(e.io), e.io);
     if(fail, {
       e.exn.throw(dyn(Box.new(String.from("inside the site"))));
     });
@@ -3863,15 +3863,15 @@ test("move-only: an aborted task does not drop a local it moved", {
   h := io.spawn(
     io.async((io : Io) => {
       f := _MoFd(n : i32(7));
-      io.await(yield(io), io);
+      io.await(yield_now(io), io);
       _n := _mo_take(f);
       io.await(sleep(u64(50), io), io);
     }),
     io
   );
-  io.await(yield(io), io);
-  io.await(yield(io), io);
-  io.await(yield(io), io);
+  io.await(yield_now(io), io);
+  io.await(yield_now(io), io);
+  io.await(yield_now(io), io);
   h.abort();
   _r := h.await(io);
   assert(g_mo_disposed == (before + i32(1)), `the moved local is dropped once, by its new owner, dropped ${(g_mo_disposed - before).to_string()}`);

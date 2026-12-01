@@ -13,6 +13,20 @@ module of its package (D10).
 **Amended 2026-11-27 (order with SPEC_AND_PROOF, maintainer):** soundness first, then
 two tracks in parallel; see §3.1.
 
+**Amended 2026-12-01 (S1 dropped, maintainer):** `yo init` does not scaffold
+`pragma(Pragma.VerifyOrAssert);`. New projects get verification through S6a (report by
+default), and S6b then deletes the pragma with nothing to remove from user projects.
+See D1, D8 and the S1 row.
+
+**SD built 2026-11-26, rebased and CI-built 2026-12-01** (branch `v0283/sd`, for
+v0.2.83): the release builds the pin itself for its six targets and publishes it
+next to the bundles; the installers, `yo version install` and `yo build` fetch it;
+a missing or broken solver is one line per run; `--require-solver`; the solver is
+in the build stamp. All six static builds are green in CI (`solver.yml`, run
+46578727733). G6 is wired into the release and holds once the first release that
+carries it has six green `solver-smoke` legs (§3, the SD row; §4, G6; §5 items 8
+and 9).
+
 Filed the same day as a design question and promoted to a plan when the verdict was
 given. (The file is not called `VERIFICATION_BY_DEFAULT`: that abbreviates to "VBD",
 which already names VALUES_BY_DEFAULT.) Tree citations are to `origin/develop`
@@ -31,14 +45,14 @@ becomes how a module leaves it.
 
 | # | Verdict (maintainer, 2026-11-13) |
 | --- | --- |
-| D1 | **Staged.** `yo init` scaffolds the pragma into new projects first; the language default flips later, behind gates |
+| D1 | **Staged.** The language default flips later, behind gates. *Amended 2026-12-01 (maintainer):* the first stage, `yo init` scaffolding the pragma, is dropped (S1); new projects get verification through S6a |
 | D2 | **The default mode is `verify+`, never `verify`.** A solver limit must not fail a build |
 | D3 | **`verify` and `--strict` stay opt-in**, for CI gates, `spec/` directories and modules that claim to be fully proved |
 | D4 | **The two pragmas collapse to one at the flip.** Until then both stay exactly as they are |
 | D5 | **This track leads lane E after VBD** ([`POST_VBD_PLAN.md`](POST_VBD_PLAN.md) phase 0) |
 | D6 | **The default keeps the runtime guard of an unannotated partial operation and reports it; the strict pragma rejects it** (§2.1) |
 | D7 | **The flip is two steps** (maintainer, 2026-11-15). *Report by default* (S6a): with no pragma the compiler proves what it can, fails the build on a refuted written contract, and keeps every runtime check. *Erase by default* (S6b): the default also removes the checks it proved, behind G1 and G2. D4's collapse to one pragma happens at S6b |
-| D8 | **S1 waits for S0** (maintainer, 2026-11-15): the `verify+` defect found by §2.2 is fixed and every valid fixture runs in both modes before `yo init` scaffolds the pragma |
+| D8 | **S1 waits for S0** (maintainer, 2026-11-15): the `verify+` defect found by §2.2 is fixed and every valid fixture runs in both modes before `yo init` scaffolds the pragma. *Amended 2026-12-01 (maintainer):* S1 is dropped, so D8 no longer gates anything; S0 stays done and its both-modes sweep still guards the default |
 | D9 | **The solver must run wherever `yo` runs before the default depends on it** (maintainer, 2026-11-15): step SD, gate G6 (§2.3) |
 | D10 | **Which command proves which module** (maintainer, 2026-11-15; §5 item 11). `yo build` proves every module of the package it builds, once each. `yo check <file>` proves that file. A dependency, std included, is not proved by its consumer: its contracts are the consumer's assumptions |
 
@@ -212,8 +226,9 @@ example is the far end of the same tail, at the default budget of 5,000,000.
 module verified twice answers all 140 queries from the cache in 14 ms. After
 one comment line is added at line 2, the third run solves all 140 again
 (3.3 s): the query text names its variables by the function's path and row
-(`issues/2026-11-15-one-inserted-line-invalidates-the-verify-cache-for-every-function-below-it.md`).
-So for the file being edited, today's "warm" cost is the cold cost.
+(`issues/fixed/2026-11-15-one-inserted-line-invalidates-the-verify-cache-for-every-function-below-it.md`).
+So for the file being edited, today's "warm" cost is the cold cost. (Fixed by
+S4-1, 2026-12-01: the third run answers all 140 from the cache; §3.2.)
 
 **The compiler at full coverage: the count is measured, the times are
 *Judgment*.** Each runtime guard the compiler emits is one obligation a
@@ -283,16 +298,16 @@ is the default:
 
 ## 3. The steps
 
-In order. S0, S2 and SD need nothing else and start at v0.2.80. S1 follows S0 (D8).
+In order. S0, S2 and SD need nothing else and start at v0.2.80. S1 followed S0 (D8) and is dropped (below).
 
 | Step | What | Size | Depends on |
 | --- | --- | --- | --- |
 | **S0** | **Done** (branch `wip/v0281-dov-s0`). `verify+` verifies what `verify` verifies: `issues/fixed/2026-11-15-under-verify-plus-a-function-with-a-requires-no-ensures-and-a-block-body-is-not-verified.md` (the requires-only splice flattened a block body, so the walked body node had no `ExprInfo`) and `issues/fixed/2026-11-22-a-quantified-contract-clause-compiles-only-under-pragma-verify.md` (no mode splices a clause that cannot run, and none splices into a `ghost_fn`) are fixed. The both-modes sweep is `scripts/verify-both-modes.py`, a step of the formal-verification job's harness leg run with stage 1: every fixture of `tests/spec/fixtures/valid/` runs under `Pragma.Verify` and under `Pragma.VerifyOrAssert` and must prove the same set of functions. All 77 fixtures do; the known-divergence list `tests/spec/verify-both-modes-known.tsv` is empty | S to M | nothing |
-| **S1** | `yo init` scaffolds `pragma(Pragma.VerifyOrAssert);` in the source modules it generates, and the scaffolded `AGENTS.md` says so. `src/init.yo` already scaffolds a verified `spec/` | S: `src/init.yo` plus a cli-case golden | S0 |
-| **SD** | Solver distribution (D9): a static build of the pinned Z3 for each release target, published with the release, and an install that keeps only that binary; the installer and `yo version install` fetch it with the compiler, and `yo build` fetches it on first need; a missing solver and one that cannot execute are probed once and reported in one line for the build; `--require-solver` / `YO_REQUIRE_SOLVER=1` for CI; solver presence in the artifact's input stamp (§5 items 8 and 9) | M | nothing |
+| **S1** | **Dropped 2026-12-01 (maintainer):** S6a is about seven releases away, and a pragma scaffolded now would be an unbound name once S6b deletes it, leaving every user project a line to remove. New projects get verification through S6a. *Evidence kept:* with the pragma hand-added to a scaffolded project and no Z3, `check`, `build`, `build run` and `build test` pass with the `no Z3 solver found` hint; the hint is printed once per verified module rather than once per build, which G6 (§4) words as "exactly one line", an SD item, fixed by SD (`issues/fixed/2026-12-01-a-build-without-a-solver-prints-the-no-z3-hint-once-per-module.md`). Original text: `yo init` scaffolds `pragma(Pragma.VerifyOrAssert);` in the source modules it generates, and the scaffolded `AGENTS.md` says so. `src/init.yo` already scaffolds a verified `spec/` | S: `src/init.yo` plus a cli-case golden | S0 |
+| **SD** | Solver distribution (D9): a static build of the pinned Z3 for each release target, published with the release, and an install that keeps only that binary; the installer and `yo version install` fetch it with the compiler, and `yo build` fetches it on first need; a missing solver and one that cannot execute are probed once and reported in one line for the build; `--require-solver` / `YO_REQUIRE_SOLVER=1` for CI; solver presence in the artifact's input stamp (§5 items 8 and 9). **Built** (2026-11-26; on develop's tree and green in CI on all six targets 2026-12-01, `solver.yml` run 46578727733): `scripts/build-static-z3.sh`, `.github/workflows/solver.yml` (called by `release.yml`), `scripts/solver-smoke.sh`; what was decided is in §5 items 8 and 9 | M | nothing |
 | **S2** | **Done.** A proved result is capped by what it rests on: the satisfiability probe per `assumed()` contract (`contradictory`, a failure in every mode), the feasibility probe after a call to an `assumed()` callee (`infeasible`: the proofs on that path are voided, a failure in `verify`, the assert kept in `verify+`), and `ok` naming the assumed contracts it used (`assumes`, transitively through the run's verified callees). Cost and design: §3.1. Not in it: the entry-premise and conclusion probes of [`SELF_VERIFICATION.md`](SELF_VERIFICATION.md)'s vacuity gate | about a week | nothing |
 | **S3** | std bodies the verifier walks instead of `assumed()` | weeks; it is the shared bottleneck of [`POST_VBD_PLAN.md`](POST_VBD_PLAN.md) phase 4, item 1 | the raw-buffer model ([`THEOREM_PROVING_DIRECTION.md`](THEOREM_PROVING_DIRECTION.md) R1) |
-| **S4** | Incremental verification: an edit re-proves only the functions it changed, and a default-on `yo check` does not hold every function's state at once. Its three parts by §2.2: a solver pool, a per-function cache key, and a small budget for automatic obligations (§5 items 5 to 7) | L (SELF_VERIFICATION lever L8) | nothing |
+| **S4** | Incremental verification: an edit re-proves only the functions it changed, and a default-on `yo check` does not hold every function's state at once. Its three parts by §2.2: a solver pool, a per-function cache key, and a small budget for automatic obligations (§5 items 5 to 7), on position-independent cache keys (item 12). **S4-1, the keys, is built**; the rest is in §3.2 | L (SELF_VERIFICATION lever L8) | nothing |
 | **S5** | Subset growth until the coverage gate holds: strings, early return as an exit path ([`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) E-1v, **landed in v0.2.83**; it replaces "exceptions as exit paths", lever L2, withdrawn), trees as datatypes, collections through contracts | L (SELF_VERIFICATION levers L1, L3, L4) | S3 for L4 |
 | **S6a** | **Report by default** (D7). One PR, seed-gated where it adds or renames a pragma | M, plus the tree sweep below | S0, S4, SD; gates G3, G5, G6 |
 | **S6b** | **Erase by default** (D7). One PR, seed-gated where it removes a pragma name | S | S6a; gates G1, G2 |
@@ -301,7 +316,7 @@ In order. S0, S2 and SD need nothing else and start at v0.2.80. S1 follows S0 (D
 
 [`SPEC_AND_PROOF.md`](SPEC_AND_PROOF.md) separates specification functions (`logic`) from proofs (`lemma`), and its PR 1a and 1b close seven false proofs found on v0.2.80. The two plans interleave in this order:
 
-1. **Soundness first (v0.2.81).** SPEC_AND_PROOF PR 1a and 1b, and S2 here. A default that reports "proved" (S6a), or erases a check because it is proved (S6b), is only as trustworthy as the proofs, so neither flip may rest on a verifier with known false proofs. S1 rides along when ready.
+1. **Soundness first (v0.2.81).** SPEC_AND_PROOF PR 1a and 1b, and S2 here. A default that reports "proved" (S6a), or erases a check because it is proved (S6b), is only as trustworthy as the proofs, so neither flip may rest on a verifier with known false proofs. S1 (dropped 2026-12-01) is not part of it.
 2. **Then two tracks in parallel (from v0.2.82, when VALUES_BY_DEFAULT closes):**
    - SPEC_AND_PROOF PR 2 to PR 4 finish the split (`logic` and `lemma` as builtins, then `std/spec` in the new forms one seed later; about v0.2.83).
    - SD and S4 start at once. They touch neither specifications nor proofs, and they are the long poles of S6a.
@@ -393,6 +408,104 @@ What S6b contains:
   path: 7 at the probe budget, 5 "smt tactic failed"); every fixture's outcomes are the
   same as before S2 but those two.
 
+### 3.2 S4: as built and as designed
+
+S4 is four PRs: S4-1 position-independent cache keys (§5 item 12), S4-2 the solver
+pool (item 5), S4-3 the per-function cache (item 6), S4-4 the two budgets (item 7).
+Item 6 is measured and not needed yet; item 7 is decided and not built.
+
+**S4-1, as built (v0.2.83 lane `s4`).** The query the solver gets, and the text the
+cache key hashes, no longer depend on where the function sits, on the path its
+module was loaded by, or on what the run walked before it:
+
+- **Renaming** (`canonicalize_smt_names`, `src/verifier/encode.yo`). Every name the
+  walk generates (a `[A-Za-z0-9_]` run containing `__yo_`) is replaced by
+  `__yo_c<k>`, `k` counting names in order of first occurrence. That covers the
+  function id in variable names (`__yo_vfn_<path>_<row>_x`), enum datatypes named by
+  their declaration's position (`__yo_d…_r12c0`), AST ids (`__yo_for_idx_<id>`),
+  global counters (`__yo_T_<param>_<id>`) and ghost-function symbols, with no list
+  of name shapes to keep current. The driver sends the renamed script to the solver
+  whether or not the cache is on, so a verdict is a function of its key's text
+  (G5): renaming the solver's input, not only the key's, means a hit never answers
+  with a verdict another spelling of the query produced. `restore_smt_names` gives a
+  counter-example, an unsat core or an error message its own names back; the
+  report's `goal` and the obligation names keep `fn@<path>:<row>`.
+- **Declarations pruned** (`encode_content`). A query declares only the sorts and
+  datatypes it names, closed over the datatypes it keeps. The walk hands every query
+  the run-wide generic sorts and list datatypes, so `yo verify <file>` and `yo verify
+  <dir>` gave one function two keys
+  (`issues/fixed/2026-12-01-a-verify-query-declares-every-generic-sort-and-list-datatype-the-run-walked-before-it.md`).
+- **What still changes a key:** the query's own text (a changed body or callee
+  contract), the solver's `--version`, the budget, seed and backstop, and
+  `VERIFIER_CACHE_EPOCH` (not bumped: an old entry's key is the hash of the exact
+  text that produced it, renamed or not). Two orders remain whose change is a miss,
+  never a wrong answer: datatype entries and generic sorts are sorted by their
+  original names before renaming, so two of them can swap places when a module
+  path or a counter's digit count changes.
+- **Measured 2026-12-01** (the stage-1 binary of `v0283/s4-1` against the v0.2.82
+  tree binary it is based on, Z3 5.1.0, the §2.2 module of 70 contracted functions,
+  a fresh `YO_CACHE_DIR` each, `yo verify --format json`, the 32-core box at load 20
+  to 26; times are the summary's solver `elapsed_ms`):
+
+  | Run | Before: queries, cached, solving | After: queries, cached, solving |
+  | --- | --- | --- |
+  | first (cold) | 140, 0, 8,968 ms | 140, 69, 7,303 ms |
+  | second, unchanged | 140, 140, 26 ms | 140, 140, 21 ms |
+  | third, one line inserted at line 2 | 140, 0, 9,458 ms | 140, 140, 20 ms |
+
+  The cold run also shrinks: 69 of the 70 `divisor-nonzero` obligations are the
+  same query once renamed (`b != 0` under the same `requires`), so the first answers
+  the rest. A 280-function module of the same shape: 560 queries, 279 cached on the
+  cold run; after a one-line insertion, 560 of 560 cached, 129 ms of solving.
+
+**S4-3: the walk-skip, measured and not built.** Decided 2026-12-01 (coordinator,
+after review of the design that stood here): this lane caches only the solver call,
+keyed on the exact encoded query, the solver's `--version`, the options and the
+`rlimit`, which is what S4-1 built. That is sound by construction: everything an
+obligation depends on (callee contracts, types, std) is in the query text. A cache
+hit that skips the walk is a follow-up, built only if the walk is a material share of
+a warm run. Measured with the same binary (three interleaved runs each, `yo check`,
+the solver answers all from the cache):
+
+| Module | No pragma | `pragma(Pragma.VerifyOrAssert);`, warm | Solving |
+| --- | --- | --- | --- |
+| 70 functions, 140 obligations | 7.16 / 7.19 / 7.26 s | 7.40 / 7.49 / 7.61 s | 20 ms |
+| 280 functions, 560 obligations | 7.78 / 8.54 / 9.16 s | 7.59 / 9.26 / 9.42 s | 129 ms |
+
+The walk, the renaming, the hash and the cache reads together cost about 2 ms per
+obligation at 70 functions and are within run-to-run noise at 280. They are not a
+material share, so the walk-skip is not built. If a later measurement (the compiler's
+own modules at S5's coverage) says otherwise, its key is a structural AST hash of the
+function plus the hashes of the contracts it depends on, not the formatter's
+rendering, which changes between releases and carries comments.
+
+**S4-2, the solver pool (§5 item 5).** Designed in that item; built after S4-1.
+
+**S4-4, the two budgets (§5 item 7): design, decided 2026-12-01, not built.**
+
+- *Which obligations are automatic.* Those the compiler adds and a failure of which
+  costs a kept guard: `index-in-bounds`, `divisor-nonzero`, `shift-in-width`, the
+  overflow obligations (`no-overflow`, `neg-no-overflow`; elision-only today) and `refine#N` of an uncontracted
+  function. Written ones: `ensures#N`, a callee's `requires#N` at a call, `assert`,
+  `invariant`, `decreases` steps, and every obligation of a function that has a
+  contract (D6's "has a contract"). The class is recorded on `VcObligation` by the
+  walk, which already names each obligation by its label.
+- *Budgets.* An automatic obligation in a mode where its `unknown` is not fatal
+  (`verify+`, and report mode at S6a) runs at `rlimit / 25` (200,000 at the default
+  5,000,000) and is not escalated, the rule the S2 probes already follow. The
+  divisor is one named constant, shared with the probes. Why 25: §2.2 measured a
+  give-up at 200,000 in about 1.1 s, against 3 to 5 s for the slow proofs at the
+  full budget, while most obligations proved in 25 to 200 ms; the S2 probes
+  already run at that budget. A larger divisor turns more of the ordinary proofs
+  into give-ups, a smaller one spends seconds per kept guard. Everything else keeps the full
+  budget and the 20× retry. `verify` (strict) keeps the full budget for every
+  obligation, because there an `unknown` fails the build.
+- *Determinism (G5).* The budget is part of the key material already (`rlimit=` in
+  `_cache_key_of`), so the two classes never share an entry and both are
+  reproducible.
+- *Flags.* None new: `--rlimit` sets the full budget and the small one follows it
+  (decided: no flag of its own).
+
 ## 4. The gates for the flip
 
 Each is a number or a verdict a CI job re-derives. None is asserted in prose.
@@ -404,7 +517,7 @@ Each is a number or a verdict a CI job re-derives. None is asserted in prose.
 | **G3** the overhead is bounded | on the compiler's front-end modules, a warm default-on `yo check` after a one-function edit is within a stated factor of the unverified time and a stated RSS; both numbers are set from the first S4 measurement, not before |
 | **G4** the subset covers real code | a stated share of the functions in `tests/` and `std/` is inside the subset; the share is set from the first measurement after S5's first lever |
 | **G5** no flaky builds | over the language suite, no obligation's verdict differs between two cold runs on two machines (the pinned Z3 and `rlimit` budgets make this checkable) |
-| **G6** the solver runs wherever `yo` runs (D9) | on every release target, the release's smoke job proves one obligation with the solver the installer fetched; and a build with no solver, or with one that cannot execute, passes in the default mode with exactly one line |
+| **G6** the solver runs wherever `yo` runs (D9) | on every release target, the release's smoke job proves one obligation with the solver the installer fetched; and a build with no solver, or with one that cannot execute, passes in the default mode with exactly one line. **Wired 2026-11-26** (`release.yml` `solver-smoke`, gating `publish-release`; `scripts/solver-smoke.sh`). It holds at the first release whose six `solver-smoke` legs are green; until then it is not met |
 
 Which gate holds which step (D7):
 
@@ -432,7 +545,7 @@ roadmap that says Yo code is verified by default.
    and `verify+` and runtime mode spliced clauses that cannot run (a
    quantified or `ghost_fn` `requires`, an `ensures` over the std/spec ghost
    collections, any contract of a `ghost_fn`), which the sweep's first run
-   found in 13 fixtures. S1 is unblocked.
+   found in 13 fixtures. S1 was unblocked, then dropped (D1).
 5. **Solve in parallel.** Every obligation is already its own process and its
    own cache entry, and the verdicts do not depend on order. *Judgment:* a
    pool of solver processes sized by `--jobs`; the cold numbers of §2.2
@@ -442,13 +555,15 @@ roadmap that says Yo code is verified by default.
    the 4 ms per obligation of §2.2. *Judgment:* S4 stores, per function, a
    hash of its body and of the contracts of everything it calls, with its
    verdicts; an unchanged function is neither walked nor hashed per
-   obligation. G3 should be stated against this.
+   obligation. G3 should be stated against this. **Measured and not built
+   (§3.2, S4-3): with position-independent keys the warm walk is noise.**
 7. **Two budgets.** An automatic obligation that the solver gives up on costs
    nothing but a kept guard, so it does not deserve the budget of a written
    contract. *Judgment:* the default mode gives automatic obligations a small
    `rlimit` (the 200,000 of §2.2 is about one second) and keeps 5,000,000 for
    written `requires`, `ensures` and `invariant` clauses and for the strict
-   pragma. Both are deterministic, so G5 holds.
+   pragma. Both are deterministic, so G5 holds. **Decided, not built: §3.2,
+   S4-4.**
 8. **Decided in principle 2026-11-15: D9, step SD; the details below are SD's to
    confirm.** What a missing solver means under the default. *Judgment:*
    - never an error in the default mode, and never silent: the build keeps
@@ -467,12 +582,73 @@ roadmap that says Yo code is verified by default.
    - whether the solver ran is part of the artifact's input stamp, so a build
      cached without it is not served after it is installed *(grep:
      `src/build_runner.yo` does not mention the solver today; not run)*.
+
+   **What SD built (2026-11-26).** Every bullet above, with these details:
+   - *One probe, one line.* `probe_solver` (`src/verifier/z3.yo`) runs once per
+     process: missing, a `YO_Z3_PATH` that names no file, and a binary whose
+     `--version` fails are one case (`SolverProbe`), reported by one line per
+     run. `yo check <dir>` prints it once for all its files; `yo build` gives
+     each compile `--solver-notice <file>` and prints the first line it
+     collects, once for the build. Before, a broken binary gave a
+     `SOLVER-ERROR` block per function.
+   - *First need.* A `yo build` compile has a need when its entry file is in a
+     proving mode and the solver is missing. The fetch runs once, after the
+     step's DAG: that build keeps its runtime checks (or, for a `verify` entry,
+     fails as before) and the next one proves, because the solver is in every
+     artifact's stamp. It is not a pre-scan of the sources and it does not
+     re-run the compiles. A dangling `YO_Z3_PATH` or a solver that cannot run
+     is the user's to fix and is not replaced; `--offline` fetches nothing.
+   - *`--require-solver`* is on `check`, `compile` and `build` (forwarded to
+     the build's compiles); `YO_REQUIRE_SOLVER=1` is read by every process.
+     It fails every mode, `verify+` included, and only when there are proofs to
+     run.
+   - *The stamp line* is `solver <--version line>`, or `solver none`,
+     `not-found <path>`, `unusable <path>`. Installing or replacing the solver
+     therefore rebuilds every artifact once, verified or not; keying it per
+     artifact would need the need to be known before the compile.
+   - *Where it lives.* One place, the solver cache `<yo cache>/solvers/z3-<pin>-<triple>/`
+     (`src/cache.yo`'s root, so `%LOCALAPPDATA%\yo\cache` on Windows, where it
+     used to be `~/.cache/yo` on every OS). The installers write there too, so
+     a `--prefix=/usr/local` install puts the solver in the installing user's
+     cache, and another user's first `yo build` fetches it again.
 9. **Decided 2026-11-15: D9, step SD, gate G6.** Solver coverage must equal compiler
    coverage. *Judgment:* Yo builds
    the pinned Z3 itself as a static binary for each release target and
    publishes it with the release, the way it publishes its own bundles, and
    the install keeps only that binary (36 MB, against 157 MB today). Until
    then gate G6 cannot be met on the systems §2.3 names.
+
+   **What SD built (2026-11-26).** Yo builds it (no third-party static build):
+   `scripts/build-static-z3.sh` compiles the pin's source release with CMake
+   (`Z3_BUILD_LIBZ3_SHARED=OFF`, no bindings, no git hash, so `--version`
+   prints `Z3 version 5.1.0 - 64 bit` exactly as the official build does).
+   Linux builds inside Alpine with `-static`; macOS links libz3 statically
+   and the system's libc++ dynamically (deployment target 13.3: Z3 5.1.0
+   formats floating point with `std::format`, whose libc++ `to_chars` is
+   unavailable before 13.3; the yo bundles themselves need macOS 26); Windows
+   uses MSVC with the static CRT (`/MT`). `.github/workflows/solver.yml` runs it on
+   the six bundle targets' runners, cached on the pin and the script's hash,
+   and `release.yml` attaches each as `yo-v<version>-<triple>-z3.tar.gz`
+   (named by the Yo version, so an installer needs no copy of the pin; the
+   archive's one directory `z3-<pin>-<triple>/` carries it). Measured on
+   x86_64 musl, built locally in `alpine:3.20` with 12 cores: 11.5 min, a
+   32.5 MB stripped static binary, a 14.3 MB archive; it runs on Alpine 3.20,
+   `busybox:musl` and Debian 11 (glibc 2.31), where the official asset does
+   not. In CI (`solver.yml` run 46578727733, 2026-12-01, cold) every leg is
+   green in 13 to 21 minutes, and each passed its own checks (no ELF
+   interpreter and `--version` on `alpine:3.20` and `debian:11`; only system
+   dylibs; the right PE machine and no C runtime DLL; proves `1+1==2`, refutes
+   `1+1==3` with the model):
+
+   | Target | `z3` | archive |
+   | --- | --- | --- |
+   | `x86_64-unknown-linux-musl` | 32.5 MB | 14.3 MB |
+   | `aarch64-unknown-linux-musl` | 30.8 MB | 13.9 MB |
+   | `aarch64-apple-darwin` | 21.8 MB | 9.4 MB |
+   | `x86_64-apple-darwin` | 22.9 MB | 10.4 MB |
+   | `x86_64-pc-windows-msvc` | 17.1 MB | 7.7 MB |
+   | `aarch64-pc-windows-msvc` | 19.9 MB | 7.9 MB |
+
 10. **The verify cache is never collected.** It holds one JSON file per
     obligation in one directory (22,206 files and 90 MB on the measuring
     box), and `yo cache gc` and `yo cache clean` do not know it *(grep:
@@ -494,7 +670,8 @@ roadmap that says Yo code is verified by default.
     every function below it, and an absolute entry path puts the machine's
     path in the key. *Judgment:* fix it in S4, before the per-function key of
     item 6 is built on the same text
-    (`issues/2026-11-15-one-inserted-line-invalidates-the-verify-cache-for-every-function-below-it.md`).
+    (`issues/fixed/2026-11-15-one-inserted-line-invalidates-the-verify-cache-for-every-function-below-it.md`). **Done (S4-1,
+    §3.2).**
 13. **Sharing verdicts.** A verdict is deterministic and its key is the query,
     the solver's version and the budget, so once item 12 holds a cache
     directory is valid on any machine. *Judgment:* CI persists

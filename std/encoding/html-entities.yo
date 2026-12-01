@@ -7,13 +7,13 @@
 //!
 //! The table is STATIC DATA: one ASCII blob of `name,cp[,cp];` records
 //! (and a comma-joined name list for the legacy set), parsed by a small
-//! loop. It was previously ~2,125 straight-line `map.insert(...)` calls in one
-//! function, whose emitted C crashed clang's frontend at -O0 and made the
-//! module untestable (issues/fixed/html-entities-runtime-map-uncompilable-in-tests.md).
+//! loop: ~2,125 straight-line `map.insert(...)` calls in one function would
+//! emit C that crashes clang's frontend at -O0
+//! (issues/fixed/html-entities-runtime-map-uncompilable-in-tests.md).
 //!
 //! ## Stability
 //!
-//! unstable — this is `html_decode`'s data table, not an API, and its two
+//! unstable — this is `html.decode`'s data table, not an API, and its two
 //! exports say so themselves: `_build_entity_map` and `_build_legacy_set` are
 //! `_`-prefixed, which is this tree's spelling for "private", yet they appear
 //! in an `export(...)` list. They are exported only because
@@ -31,8 +31,8 @@
 //! Cost worth knowing before this freezes: both tables are built EAGERLY at
 //! module init (`html.yo`'s `_entity_map` / `_legacy_set`), so every program
 //! that imports `std/encoding/html` pays for 2,125 `HashMap` inserts before
-//! `main`. That is deliberate — they used to be built lazily behind an
-//! unsynchronised flag that two threads raced on
+//! `main`. That is deliberate — a lazy build behind an unsynchronised flag
+//! is a race between two threads' first decodes
 //! (`issues/fixed/html-and-log-globals-raced.md`) — but a
 //! parse-on-first-miss or a compile-time perfect hash would pay less, and
 //! either would be invisible to callers.
@@ -84,7 +84,7 @@ _build_entity_map :: (fn() -> HashMap(String, String))({
 });
 /// The subset of entity names WHATWG allows WITHOUT a trailing semicolon —
 /// all 106 of them (`&amp` for `&`, `&nbsp` for U+00A0, …), kept for
-/// compatibility with pre-HTML5 documents. `html_decode` consults it before
+/// compatibility with pre-HTML5 documents. `html.decode` consults it before
 /// giving up on a reference that has no `;`.
 ///
 /// Stored as one comma-joined name list rather than a second `name,cp;`

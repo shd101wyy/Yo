@@ -3301,7 +3301,7 @@ strip_proved_ensures_asserts :: (
                   // The body is not rewritten: its statement list is the
                   // payload of the call's `Rc` (V4), shared with every holder
                   // of this function and read-only through the handle
-                  // (plans/VALUES_BY_DEFAULT.md decision 46). The emitters
+                  // (plans/reference/VALUES_AND_OWNERSHIP.md decision 46). The emitters
                   // leave a recorded statement out (`emitted_block_statements`).
                   if(proved_here && !is_stripped_statement(ast_expr_id(&arg)), {
                     note_stripped_statement(ast_expr_id(&arg));
@@ -4000,6 +4000,17 @@ check_contracted_macro_expansion :: (fn(call : &AstExpr, expansion : AstExpr, ex
     }
   )
 );
+/// `to` is a call the evaluator synthesized to stand for the call `from`
+/// (`try`'s second half, `__yo_try_match`, which expands to the `match`
+/// holding `try`'s `return`): it is held to the rules recorded for `from`'s
+/// site, so `check_contracted_macro_expansion` checks that `return`.
+inherit_contracted_site :: (fn(from : &AstExpr, to : &AstExpr) -> unit)(
+  match(
+    _contracted_site_of(from),
+    .Some(site) => _record_contracted_site(to, true, site.depth, site.returns.clone()),
+    .None => ()
+  )
+);
 wrap_function_body_with_contracts :: (
   fn(
     body : &AstExpr,
@@ -4552,7 +4563,7 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext,
   Rc.clone(expr.*)
 });
 export(evaluate_law, evaluate_ghost_fn, evaluate_old, evaluate_forall, evaluate_exists, evaluate_implies);
-export(wrap_function_body_with_contracts, reject_ensures_on_unwinding_installer, check_contracted_macro_expansion, _is_contract_assert_call);
+export(wrap_function_body_with_contracts, reject_ensures_on_unwinding_installer, check_contracted_macro_expansion, inherit_contracted_site, _is_contract_assert_call);
 export(
   VerifyTask,
   set_verify_mode_override,

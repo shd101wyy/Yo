@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Test 7: the soundness claim (S) on a release candidate (VERDICTS-58 decisions 7 and 8;
-# plans/handover/VBD_V0279_RETIREMENTS_AND_CLAIM.md §3.6 is the procedure and the pass criteria).
+# plans/archive/VBD_V0279_RETIREMENTS_AND_CLAIM.md §3.6 is the procedure and the pass criteria).
 #
 # Four legs. This script runs (a) and (b) and prints how to run and read (c); (d) is agents:
 #   (a) G-A, G-B, G-E exactly as CI's origins-corpus job runs them (scripts/check-origin-sinks.sh,
