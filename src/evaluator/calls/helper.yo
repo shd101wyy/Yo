@@ -3099,6 +3099,63 @@ _find_mutual_specializing_info :: (
     )
   )
 });
+/// The specialization `specialized_func_id` (of a callee whose impl-binding
+/// signature is `bindings_sig`) is being minted right now: its body is under
+/// evaluation somewhere up the specializing stack. A call reaching the mint
+/// for it again is recursion at the same instantiation; it refers to the
+/// in-progress specialization instead of minting it again, which never
+/// terminates (issues/fixed/2026-11-11-a-self-recursive-generic-function-crashes-the-checker-with-unbounded-specialization.md).
+_specialization_in_progress :: (fn(ctx : &EvalContext, specialized_func_id : &String, bindings_sig : &String) -> Option(TypeValue))(
+  match(
+    &ctx.currently_specializing_function_stack,
+    .Some(stk) => {
+      (i : usize) = usize(0);
+      (found : Option(TypeValue)) = Option(TypeValue).None;
+      while((i < stk.len()) && found.is_none(), {
+        match(
+          stk.get_cloned(i),
+          .Some(si) => if((si.specialized_func_id == specialized_func_id.*) && (si.impl_bindings_sig == bindings_sig.*), {
+            found = Option(TypeValue).Some(si.specialized_return_type.clone());
+          }),
+          .None => ()
+        );
+        i = (i + usize(1));
+      });
+      found
+    },
+    .None => Option(TypeValue).None
+  )
+);
+/// The signature of a specialization whose body is still being evaluated:
+/// `func_type` with its binders dropped, each parameter slot over the
+/// argument type the specialization is keyed on, and the in-progress return
+/// type. A forward reference is typed by it until the mint registers the
+/// final signature; `.None` when the runtime parameters do not line up with
+/// the declared ones (a `comptime` parameter is filtered out of them).
+_in_progress_specialization_type :: (fn(func_type : &TypeValue, runtime_param_tys : &ArrayList(TypeValue), ret : &TypeValue) -> Option(TypeValue))(
+  match(
+    func_type,
+    Rc(.Func({ param_types : ip_pts, implicit_types : ip_it, where_types : ip_wt, result : ip_res, meta : ip_meta })) => if(ip_pts.len() == runtime_param_tys.len(), {
+      ip_slots := ArrayList(TypeValue).new();
+      (ip_i : usize) = usize(0);
+      while(ip_i < ip_pts.len(), {
+        match(
+          ip_pts.get(ip_i),
+          .Some(ip_slot) => {
+            ip_arg := match(runtime_param_tys.get_cloned(ip_i), .Some(ip_t) => ip_t, .None => t_slot_pointee(&ip_slot));
+            ip_slots.push(t_slot_with_pointee(&ip_slot, &ip_arg));
+          },
+          .None => ()
+        );
+        ip_i = (ip_i + usize(1));
+      });
+      mut(ip_m) := ip_meta.*.*.clone();
+      ip_m.forall_labels = no_labels();
+      Option(TypeValue).Some(Rc.new(TypeValueNode.Func(no_types(), shared_list(ip_slots), Rc.clone(ip_it), Rc.clone(ip_wt), t_slot_with_pointee(&ip_res.*, ret), Rc.new(ip_m), no_types())))
+    }, Option(TypeValue).None),
+    _ => Option(TypeValue).None
+  )
+);
 /// Build a forward-reference `FuncVal` for a recursive call encountered mid-
 /// specialization: a copy of the callee's arity (generic/param/evidence labels) with
 /// the body + captures stripped and `func_id` rewritten to the in-progress
@@ -3863,6 +3920,29 @@ create_specialized_function_inline :: (
           );
           if(sig.len() > usize(0), {
             mark_fn_specialized(func_id.clone());
+          });
+          // Recursion at this very instantiation (the cache is stored only
+          // once the body is evaluated): refer to the in-progress
+          // specialization, as the direct and mutual recursion guards of
+          // `try_to_call_function_with_arguments` do, on every call route.
+          if(sig.len() > usize(0), {
+            match(
+              _specialization_in_progress(ctx, &specialized_func_id, &_impl_type_captures_sig(original_func_val)),
+              .Some(ip_ret) => {
+                // The final signature is registered once the body is
+                // evaluated; until then the reference is typed by the
+                // in-progress one, or the call site types its callee `unit`.
+                if(!is_function_type(&get_func_type(&specialized_func_id)), {
+                  match(
+                    _in_progress_specialization_type(func_type, &runtime_param_tys, &ip_ret),
+                    .Some(ip_ty) => register_func_type(&specialized_func_id, &ip_ty),
+                    .None => ()
+                  );
+                });
+                return(_build_forward_ref_funcval(&Option(EvalValue).Some(Rc.clone(original_func_val.*)), &specialized_func_id));
+              },
+              .None => ()
+            );
           });
           // Register recursive self-reference in context so recursive calls
           // inside the body can find the specialized func_id.

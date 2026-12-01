@@ -725,3 +725,18 @@ test("(r4) a qualified blanket call at T := &String lowers the reference itself"
   rs := &s;
   assert(_rr_use(&rs) == String.from("abc"), "T.rr_show(r2.*) emits r2, not &r2");
 });
+// issues/fixed/2026-11-23-a-generic-body-at-t-ref-c-calling-an-impl-over-ref-c-method-emits-mismatched-c-pointer-types.md:
+// a specialization at `T := &C` holds its by-value `t : T` as a `const C*`;
+// the method of `impl(&C, …)` returning a projection takes its `self` as the
+// `C*` every `&C` slot lowers to, and the C compiler refused the call.
+_GpX :: struct(s : String);
+_GpC :: struct(v : Rc(_GpX));
+_GpView :: trait(view : (fn(self : Self) -> Option(&Rc(_GpX))));
+impl(&_GpC, _GpView(view : (fn(self : Self) -> Option(&Rc(_GpX)))(.Some(&self.v))));
+_gp_see :: (fn(generic(T : Type), t : T, where(T <: _GpView)) -> Option(&Rc(_GpX)))(t.view());
+test("a generic body at T := &C calls impl(&C, …)'s projection method", {
+  c := _GpC(v : Rc.new(_GpX(s : String.from("abc"))));
+  rc := &c;
+  n := match(_gp_see(rc), .Some(r) => r.*.*.s.len(), .None => usize(0));
+  assert(n == usize(3), "the method projected the field through the generic body");
+});
