@@ -1,0 +1,69 @@
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+
+Run :: struct(value : i32, count : i32);
+TreeNode :: struct(value : i32, left : i32, right : i32);
+Tree :: struct(nodes : ArrayList(TreeNode));
+
+// ---- your code ----
+flatten :: (fn(rows : &ArrayList(ArrayList(i32))) -> Impl(Iterator(Item := i32)))(
+  gen({ rows }() => {
+    for(rows, row => {
+      for(row, x => {
+        yield(x.*);
+      });
+    });
+  })
+);
+
+runs :: (fn(xs : &ArrayList(i32)) -> Impl(Iterator(Item := Run)))(
+  gen({ xs }() => {
+    mut(i) := usize(0);
+    while(i < xs.len(), {
+      v := xs(i);
+      mut(n) := i32(0);
+      while((i < xs.len()) && (xs(i) == v), {
+        n = (n + i32(1));
+        i = (i + usize(1));
+      });
+      yield(Run(value : v, count : n));
+    });
+  })
+);
+
+in_order :: (fn(t : &Tree, root : i32) -> Impl(Iterator(Item := i32)))(
+  gen({ t, root }() => {
+    mut(stack) := ArrayList(i32).new();
+    mut(cur) := root;
+    while(true, {
+      while(cur >= i32(0), {
+        stack.push(cur);
+        cur = t.nodes(usize(cur)).left;
+      });
+      match(
+        stack.pop(),
+        .None => {
+          break;
+        },
+        .Some(i) => {
+          yield(t.nodes(usize(i)).value);
+          cur = t.nodes(usize(i)).right;
+        }
+      );
+    });
+  })
+);
+
+chunks :: (fn(xs : &ArrayList(i32), n : usize) -> Impl(Iterator(Item := ArrayList(i32))))(
+  gen({ xs, n }() => {
+    mut(i) := usize(0);
+    while(i < xs.len(), {
+      mut(out) := ArrayList(i32).new();
+      while((i < xs.len()) && (out.len() < n), {
+        out.push(xs(i));
+        i = (i + usize(1));
+      });
+      yield(out);
+    });
+  })
+);

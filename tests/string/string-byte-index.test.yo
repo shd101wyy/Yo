@@ -185,17 +185,20 @@ test("String try_substring refuses exactly what substring panics on", {
   assert(s.try_substring(usize(10), usize(10)).unwrap() == String.new(), "empty at the end");
 });
 // ===========================================================================
-// slice_copy — the `s(a..b)` / `s(a..=b)` sugar
+// `s(a..b)` / `s(a..=b)` — the `str` place over those bytes
 // ===========================================================================
 test("String range slicing uses the same byte offsets", {
   s := _subject();
   // pre-D4: s(3 .. 6) was empty; s(1 .. 3) was "é中".
-  assert(s(usize(3) .. usize(6)) == `中`, "exclusive range");
-  assert(s(usize(1) .. usize(3)) == `é`, "exclusive range, 2-byte rune");
+  assert(s(usize(3) .. usize(6)) == "中", "exclusive range");
+  assert(s(usize(1) .. usize(3)) == "é", "exclusive range, 2-byte rune");
   // Inclusive form keeps the LAST byte, so `..=` must end on a rune's last
   // byte for `end + 1` to be a boundary.
-  assert(s(usize(3) ..= usize(5)) == `中`, "inclusive range");
-  assert(s(usize(0) ..= usize(0)) == `a`, "inclusive ASCII");
+  assert(s(usize(3) ..= usize(5)) == "中", "inclusive range");
+  assert(s(usize(0) ..= usize(0)) == "a", "inclusive ASCII");
+  // substring's boundary policy: an end past len() clamps, start > end is empty.
+  assert(s(usize(6) .. usize(99)) == "𝄞", "end past the buffer clamps");
+  assert(s(usize(6) .. usize(3)).len() == usize(0), "start > end is empty");
 });
 // ===========================================================================
 // find / rfind / contains — BYTE offsets in AND out

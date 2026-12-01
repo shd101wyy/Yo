@@ -1,0 +1,50 @@
+// The hand-written twin of the corpus row `coro-arg-origin-spelled` (COROUTINES.md §8): what today's
+// compiler does with the same program written as a state machine. From VERDICTS-98's probes.
+{ println } :: import("std/fmt");
+
+CoroutineState :: (fn(comptime(Y) : Type, comptime(T) : Type) -> comptime(Type))(
+  enum(
+    Yielded(value : Y),
+    Complete(value : T)
+  )
+);
+
+Coroutine :: (fn(comptime(R) : Type) -> comptime(Trait))(
+  trait(
+    Yield : Type,
+    Return : Type,
+    resume : (fn(self : &mut Self, arg : R) -> CoroutineState(Self.Yield, Self.Return))
+  )
+);
+
+// P05e: P05c with a write to the lent place while the coroutine lives.
+// state may keep the argument; the consumer may then pass only what outlives the coroutine.
+{ ArrayList } :: import("std/collections/array-list");
+
+Keep :: (fn(comptime(p) : Origin) -> comptime(Type))(
+  struct(kept : Option(&(ArrayList(i64), p)))
+);
+
+impl(
+  generic(p : Origin),
+  Keep(p),
+  Coroutine(&(ArrayList(i64), p))(
+    Yield : usize,
+    Return : unit,
+    resume : (fn(self : &mut Self, arg : &(ArrayList(i64), p)) -> CoroutineState(usize, unit))({
+      n := match(self.kept, .Some(prev) => prev.len(), .None => usize(0));
+      self.kept = .Some(arg);
+      .Yielded(n)
+    })
+  )
+);
+
+main :: (fn() -> unit)({
+  mut(first) := ArrayList(i64).new();
+  first.push(i64(7));
+  mut(c) := Keep(first)(kept : .None);
+  match(c.resume(&first), .Yielded(n) => println(`${n}`), .Complete(_) => ());
+  first.push(i64(8));
+  match(c.resume(&first), .Yielded(n) => println(`${n}`), .Complete(_) => ());
+});
+export(main);

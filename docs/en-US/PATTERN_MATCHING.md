@@ -201,8 +201,7 @@ accepted. How the bindings hold the matched value is the next section's.
 
 Inside an `io.async` arm that awaits, every pattern form works: the arm's
 tests and bindings run on the state machine's initial pass and the body keeps
-the ordinary suspension/resume machinery (`plans/reference/MATCH_PATTERN_MATCHING.md`
-§4.9).
+the ordinary suspension/resume machinery.
 
 ## How a `match` takes its scrutinee
 

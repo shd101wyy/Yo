@@ -422,7 +422,7 @@ _place_root_variable :: (fn(lhs : &AstExpr, env : &Environment, ctx : &EvalConte
 /// place `place` writes into, walking only the steps that stay inside that
 /// value: a field of a value struct or tuple, an element of a fixed array, a
 /// unique `Box`'s payload. A `&T` parameter is a read-only borrow
-/// (plans/VALUES_BY_DEFAULT.md §3.1), so every such write is E0908
+/// (plans/archive/VALUES_BY_DEFAULT.md §3.1), so every such write is E0908
 /// (issues/fixed/a-field-write-through-a-shared-borrow-parameter-is-accepted-and-lost.md).
 /// A step through a handle (a `ref` object, an `Rc`, a collection) reaches
 /// storage the handle shares by design, and `.None` is returned.
@@ -647,7 +647,7 @@ _is_value_aggregate_type :: (fn(t : &TypeValue) -> bool)(
 _type_name_is :: (fn(sname : &String, head : &(str, static)) -> bool)(
   (sname.* == head) || sname.starts_with(`${head}(`)
 );
-/// VALUES_BY_DEFAULT V2 (`plans/VALUES_BY_DEFAULT.md` §6): a std collection
+/// VALUES_BY_DEFAULT V2 (`plans/archive/VALUES_BY_DEFAULT.md` §6): a std collection
 /// that becomes a copy-on-write value at the V2b flip. Until then it is a `ref`
 /// handle, and a write through a borrowed copy of it reaches the owner's
 /// object; after the flip that write lands in the copy alone. Identified by
@@ -943,7 +943,7 @@ require_no_inout_write_through_borrow :: (
       });
       (is_judged : bool) = (type_needs_drop(&arg_ty) && _is_value_aggregate_type(&arg_ty));
       // A plain-data place inside a `&T` parameter's borrowed value: the
-      // borrow is read-only (plans/VALUES_BY_DEFAULT.md §3.1). A judged place
+      // borrow is read-only (plans/archive/VALUES_BY_DEFAULT.md §3.1). A judged place
       // gets the borrowed-copy error below instead; a handle place (a `ref`
       // object, an `Rc`, a std collection: `h.xs.push(v)`) is lent to a
       // callee that writes the storage the handle shares, which the caller
@@ -1084,7 +1084,7 @@ _d3_unlabeled_arg :: (fn(arg : AstExpr) -> AstExpr)(
 /// The runtime calls `drop` when the last handle goes away, so `self` is
 /// the owner there, not a borrowed copy, and its writes are the object's own
 /// teardown. The V2b flip moves those bodies onto the buffer cells
-/// (`plans/VALUES_BY_DEFAULT.md` §6 V2b), so the audit leaves them out.
+/// (`plans/archive/VALUES_BY_DEFAULT.md` §6 V2b), so the audit leaves them out.
 /// Recognized from the source above the write: the nearest member header is
 /// `drop : (`. (A parameter carries a synthetic token, and the deferred
 /// generic trial evaluates the body under a placeholder function value, so
@@ -1158,7 +1158,7 @@ get_root_expr_of_place :: (fn(expr : &AstExpr) -> AstExpr)(
 /// place rooted in a borrowed value (E0908): it is reported only if the
 /// callee's mutation mask says that parameter may be written.
 /// `lb_place` is set for a place a local borrow may be watching
-/// (plans/VALUES_BY_DEFAULT.md decision 18): if the callee writes it, the
+/// (plans/reference/VALUES_AND_OWNERSHIP.md decision 18): if the callee writes it, the
 /// write goes through `local_borrow_require_writable` (E0908 through an
 /// `imm` borrow) and `local_borrow_access` (E0911 against a live borrow).
 D3PendingInout :: struct(
@@ -1996,7 +1996,7 @@ evaluate_assignment :: (
     pw_how := if(ast_expr_is_fn_call_of(&lhs, BF_DOT, Option(usize).Some(usize(2))), String.from("write a field of"), String.from("write an element of"));
     place_require_mut(&evaluated_lhs, &ast_expr_token(&lhs), &pw_how, false, false, &env, ctx, exn);
     // A write of the place: E0908 through an `imm` local borrow, E0911 while a
-    // borrow of an overlapping place is live (plans/VALUES_BY_DEFAULT.md
+    // borrow of an overlapping place is live (plans/reference/VALUES_AND_OWNERSHIP.md
     // decision 18).
     local_borrow_write_expr(&evaluated_lhs, `write \`${_place_source_text(&lhs)}\``, ast_expr_token(&lhs), &env, ctx, exn);
     throw_expr_is_implicit_variable_error(&prop_rhs, &env, ctx, exn);

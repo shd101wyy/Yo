@@ -1,0 +1,23 @@
+{ ArrayList } :: import("std/collections/array-list");
+World :: struct(tick : u64, load : i64);
+// C16 and COROUTINES.md §3's exit table: the body stores the argument's world in a
+// list the same argument lends. One rigid origin per way in lets the body do it;
+// the consumer's ordinary call rule (O3-3) then makes `out` hold `w`'s origin, so
+// ending `w`'s scope while `out` is live is E0911.
+Feed :: struct(world : &World, out : &mut ArrayList(&World));
+sort :: (fn() -> Impl(Coroutine(Feed)(Yield := unit, Return := unit)))(
+  coro((first : Feed) => {
+    first.out.push(first.world);
+    yield(());
+  })
+);
+main :: (fn() -> unit)({
+  mut(out) := ArrayList(&World).new();
+  mut(c) := sort();
+  {
+    w := World(tick : u64(0), load : i64(1));
+    c.resume(Feed(world : &w, out : &mut out));
+  };
+  n := out.len();
+});
+export(main);

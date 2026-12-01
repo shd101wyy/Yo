@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Test 7's summary (scripts/test7.sh): the gates' counts, the audit corpus by verdict and cluster, and the
-numbers for the release notes' `[n]` slots (plans/handover/VBD_V0279_RETIREMENTS_AND_CLAIM.md §3.3).
+numbers for the release notes' `[n]` slots (plans/archive/VBD_V0279_RETIREMENTS_AND_CLAIM.md §3.3).
 
 Usage: python3 -I classify.py --out <test7 out dir> --repo <candidate tree> --sha <candidate sha>
 

@@ -181,7 +181,7 @@ guards it; `plans/archive/FMT_PAREN_ELISION.md`). Write the bare forms directly.
   declaring it, or `externs.__yo_async_send_start(…)` through a module value; destructuring such a name into a
   binding is not (`{ __yo_x } :: externs`). errno is `std/libc/errno`'s `last_errno()`, the I/O backend teardown
   `std/sys/process`'s `reset_io_backend()`; a white-box runtime test lives beside its std module.
-- `size_of`, `align_of`, `type_of`, `type_id` are the only spellings (`sizeof` etc. were deleted).
+- `size_of`, `align_of`, `type_of`, `type_id` are the only spellings (there is no `sizeof`).
 - Positional words (`fn`, `generic`, `where`, `comptime`, `sink`, `using`, `thread_local`, `export`, …),
   `panic`, `assert`, `exists`, `imm` and `type` are ordinary identifiers. `Origin` is a reserved type name like `Type`.
 - `___` (discard) cannot be bound twice in one scope (no shadowing). Prefer the bare call `foo();` when
@@ -351,7 +351,7 @@ Tagged :: (fn(comptime(T) : Type) -> comptime(Type))(
 
 ## Parameters and call-site markers
 
-`plans/VALUES_BY_DEFAULT.md` decisions 30, 33, 42.
+`plans/reference/VALUES_AND_OWNERSHIP.md` decisions 30, 33, 42.
 
 | Spelling | Means | Notes |
 | --- | --- | --- |
@@ -710,8 +710,6 @@ area :: (fn(s : Shape) -> i32)(
   `.Empty()` / `.Empty(_)` are E0626, a wrong positional count too; `yo fix` writes `.Rect(..)` or deletes
   the group. `..` anywhere else is E0609 (positional: one `_` per skipped element; labeled or struct:
   delete it) (`tests/match-bind-nothing.test.yo`).
-- **`src/`, `std/` and seed-run test files write `.V(_, _)`, not `.V(..)`, until `SEED_VERSION` is
-  v0.2.81**: the v0.2.80 seed rejects `.Rect(..)` and reads `.Circle(..)` as a binding named `..`.
 - In a VARIANT payload, a nested struct sub-pattern uses the NAMED form: `.Holding(Outer(inner : { a, b }, tag))`;
   `.Holding({ inner : { a, b } })` is E0406 (its labels are read against the variant). Otherwise nesting is
   free: `.Foo({ a : .Some(x) })`, `.V((0, y))`, `.V(Point(x : 0, y))`.
@@ -1082,7 +1080,7 @@ node_module :: import("./node.yo"); // whole module
 
 - Files in the same directory import each other with relative paths (`./file.yo`); std modules with
   `"std/module"`. There is no `import "path" as name` form.
-- **Module file, directory and `[modules]` key names are kebab-case** (`plans/backlog/KEBAB_CASE_NAMES.md`):
+- **Module file, directory and `[modules]` key names are kebab-case** (`plans/archive/KEBAB_CASE_NAMES.md`):
   `array-list.yo`, `import("markdown-yo/block-parser")`. A path is only a string; a whole-module binding is
   still an identifier (`array_list :: import("std/collections/array-list");`). `-` and `_` are different
   names (a wrong guess fails to resolve); a name must not start or end with `-`. `check`/`compile` warn on a
@@ -1142,11 +1140,11 @@ forced on the first lookup that would miss.
   every positional argument are byte offsets, at compile time and run time. `substring` panics inside a rune
   (`try_substring` does not); rune work goes through `chars()` / `char_indices()`, the rune count is
   `s.chars().count()` (`docs/en-US/STRINGS.md`).
-- Range indexing COPIES on collections: `arr(a..b)` is a new `ArrayList(T)`, `s(a..b)` on `String` a new
-  `String`. A `str` range is a place: `&s(a..b)` is a `&str` with the origin of `s` (a range of a literal is
-  `&(str, static)`). `str` has no value spelling: a by-value `str` is E0619; write `&str` or `&(str, static)`.
-  There is no aliasing view type (`Slice(T)`, `String.as_str()`, `ArrayList.as_slice()`, `ListView(T)` and
-  `RawSlice(T)` are gone).
+- Range indexing COPIES on collections: `arr(a..b)` is a new `ArrayList(T)`. A `str` range is a place:
+  `&s(a..b)` is a `&str` with the origin of `s` (a range of a literal is `&(str, static)`). A `String` lends
+  its bytes as a `&str` that borrows it: `s.as_str()`, `&s.*` (`Deref(Target : str)`) and the range
+  `&s(a..b)`; the owned copy is `s.substring(a, b)`. `str` has no value spelling: a by-value `str` is E0619;
+  write `&str` or `&(str, static)`.
 
 ## Integers
 

@@ -1,0 +1,18 @@
+{ ArrayList } :: import("std/collections/array-list");
+World :: struct(tick : u64, load : i64, items : ArrayList(i64));
+// C16: a store through the `&mut` capture would outlive the resume (O3-3).
+watch :: (fn(out : &mut ArrayList(&World)) -> Impl(Coroutine(&World)(Yield := i64, Return := unit)))(
+  coro({ out }(first : &World) => {
+    out.push(first);
+    yield(i64(0));
+  })
+);
+main :: (fn() -> unit)({
+  mut(out) := ArrayList(&World).new();
+  mut(c) := watch(&mut out);
+  {
+    w := World(tick : u64(0), load : i64(1), items : ArrayList(i64).new());
+    c.resume(&w);
+  };
+});
+export(main);

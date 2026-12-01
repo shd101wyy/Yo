@@ -128,7 +128,7 @@ env:
   # firing was rejected by GH013 — RELEASE_PAT lacked the fine-grained
   # "Workflows: read and write" permission, which any push touching
   # .github/workflows/ requires (issues/fixed/release-seed-bump-needs-workflow-scope-pat.md).
-  SEED_VERSION: v0.2.81
+  SEED_VERSION: v0.2.82
 
   # apt-get waits on /var/lib/dpkg/lock-frontend FOREVER by default, and the
   # runner images run unattended-upgrades / apt-daily timers in the background.
@@ -543,29 +543,28 @@ jobs:
           path: yo-out/site
           retention-days: 7
 
-  # The docs gates (scripts/check-docs.py; the docs plan's step 1, K5 of
-  # plans/backlog/AGENT_KNOWLEDGE_CONSOLIDATION.md): every complete-program
+  # The docs gates (scripts/check-docs.py; K5 of
+  # plans/reference/AGENT_KNOWLEDGE_CONSOLIDATION.md): every complete-program
   # ```yo block in docs/ and the README goes through `yo check` (or `yo test`
   # for a block with a top-level `test(`), every relative link and `#anchor`
   # resolves, nothing in docs/en-US links outside it (only docs/en-US ships in
   # a release bundle), and docs/en-US and docs/zh-CN agree on pages, ```yo
-  # block counts and H2 counts. A PR checks the examples of the Markdown files
-  # it changed (~10-20 s per block); a develop push checks all of them. Links
-  # and parity take seconds and always cover the whole tree.
+  # block counts and H2 counts, and pack/context.md stays within its 24 KB cap.
+  # A PR checks the examples of the Markdown files
+  # it changed (~10-20 s per block); a develop push checks all of them. Links,
+  # parity and the pack cap take seconds and always cover the whole tree.
   #
-  # REPORT-ONLY for now: the script runs with --report-only (exit 0 whatever
-  # it finds; the findings are in the log and the run summary), and this job
-  # is deliberately NOT on merge-gate's needs list — the one exception to
-  # "every job is on merge-gate". Its findings are the work list of the docs
-  # rewrite, and a gate that is red on day one blocks every PR. The docs plan's
-  # last step makes it blocking: drop --report-only and add `docs-checks` to
-  # merge-gate's needs.
+  # BLOCKING: any finding fails the job, and the job is on merge-gate's needs.
+  # A fragment that cannot stand alone is fenced ```yo ignore; the summary
+  # prints the ignore count, and a rising count gets questioned in review.
   #
-  # The checker is the tree's stage 1 when one was built (the docs describe
-  # the tree's language), else the seed: a docs-only PR skips `stage1`, and
-  # then nothing under src/ differs from develop.
+  # The checker is the tree's stage 1 (the docs describe the tree's
+  # language). A docs-only PR skips `stage1`; nothing under src/ or std/
+  # differs from develop then, so develop's stage 1 is in the build cache
+  # under the same key and is restored. Only a cache miss falls back to the
+  # seed, which may lack a language change develop already has.
   docs-checks:
-    name: Docs checks (examples, links, en/zh parity; report-only)
+    name: Docs checks (examples, links, en/zh parity, pack cap)
     needs: [changes, stage1]
     if: ${{ !cancelled() && (needs.stage1.result == 'success' || needs.stage1.result == 'skipped') }}
     runs-on: ubuntu-latest
@@ -577,6 +576,8 @@ jobs:
           # HEAD^1 of a pull_request checkout (the merge commit) is the base
           # tip, which is what --changed diffs against.
           fetch-depth: 2
+          # The vendored submodules are part of the stage-1 cache key.
+          submodules: recursive
 
       - name: Install the seed compiler
         uses: ./.github/actions/install-seed
@@ -589,7 +590,24 @@ jobs:
         with:
           name: yo-stage1
 
-      - name: Run the docs checks (report-only)
+      - name: Stage 1 cache key (docs-only change)
+        id: stage1-key
+        if: needs.stage1.result == 'skipped'
+        uses: ./.github/actions/compiler-cache-key
+        with:
+          kind: stage1
+          recipe: .github/actions/stage1-cached/action.yml
+          seed-version: ${{ env.SEED_VERSION }}
+          disable: ${{ vars.YO_CI_NO_BUILD_CACHE }}
+
+      - name: Restore develop's stage 1 from the build cache (docs-only change)
+        if: needs.stage1.result == 'skipped' && steps.stage1-key.outputs.enabled == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: yo-stage1
+          key: ${{ steps.stage1-key.outputs.key }}
+
+      - name: Run the docs checks
         run: |
           set -euo pipefail
           if [ -f yo-stage1 ]; then
@@ -597,13 +615,17 @@ jobs:
             YO_BIN="$PWD/yo-stage1"
           else
             YO_BIN="$(command -v yo)"
+            echo "::warning::no stage 1 (build cache miss): checking the examples with the seed $(yo --version)"
           fi
           SCOPE=()
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             SCOPE=(--changed HEAD^1)
           fi
-          python3 scripts/check-docs.py --report-only --yo "$YO_BIN" --jobs 4 "${SCOPE[@]}" | tee docs-checks.txt
-          { echo '### Docs checks (report-only)'; echo; echo '```text'; cat docs-checks.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          rc=0
+          python3 scripts/check-docs.py --yo "$YO_BIN" --jobs 4 "${SCOPE[@]}" > docs-checks.txt || rc=$?
+          cat docs-checks.txt
+          { echo '### Docs checks'; echo; echo '```text'; cat docs-checks.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
 
   # Formal verification (V2 of plans/backlog/FORMAL_VERIFICATION.md): the
   # verifier harness against the REAL pinned Z3 — the hermetic layers of
@@ -3075,6 +3097,7 @@ jobs:
       - changes
       - vscode-extension
       - docs-site
+      - docs-checks
       - verify
       - guard-elision
       - verify-src

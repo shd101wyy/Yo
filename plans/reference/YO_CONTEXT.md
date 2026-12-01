@@ -512,7 +512,7 @@ manifest/cli cases; internal test for the manifest→store walk.
 > workflow" no longer holds. The shipped skills and `yo skills install` were
 > deleted (v0.2.79), and each fact now has one home: the pack, a manual, or
 > `.github/instructions/` (decisions D1 and D2 of
-> [`backlog/AGENT_KNOWLEDGE_CONSOLIDATION.md`](../backlog/AGENT_KNOWLEDGE_CONSOLIDATION.md)).
+> [`AGENT_KNOWLEDGE_CONSOLIDATION.md`](AGENT_KNOWLEDGE_CONSOLIDATION.md)).
 
 > **Status: LANDED (PR `feat/yo-context-c6`, stacked).** `yo init`'s
 > AGENTS.md recipe leads the toolchain block with `yo context` (+ `check`);

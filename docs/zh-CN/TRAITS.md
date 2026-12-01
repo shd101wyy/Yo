@@ -144,7 +144,7 @@ Pullable :: trait(
 
 ### 一致性：每个类型对每个 trait 只有一个 impl
 
-在整个程序中，一个类型最多实现某个 trait 一次（`plans/reference/TRAIT_COHERENCE.md`）。以下情况都是错误 E0612：
+在整个程序中，一个类型最多实现某个 trait 一次。以下情况都是错误 E0612：
 
 - 第二个 `impl(P, Summary(...))`，无论在同一模块还是其他模块；
 - 被导入的模块或 prelude 已经为该类型实现过的 trait，再写一个 impl，例如 `impl(i32, Display(...))`；
@@ -598,7 +598,7 @@ b := s(usize(0)); // u8(72) — 该字节（'H'）；越界时 panic
 c := s.get_byte(usize(9)); // .None — 带检查的形式
 ```
 
-`s(i) = b` 是编译错误，并指出缺少 `IndexMut`：写入会改变所有共享该缓冲区的字符串，还可能留下非法的 UTF-8。Rust 的 `String` 同样没有可写的字节索引。如需字符级访问，请使用 `chars()` 迭代器。区间语法糖 `s(a..b)` 构建一个新字符串；它和其余所有字符串索引（`substring`、`find` 等）都是字节偏移 —— 完整契约见 [STRINGS.md](./STRINGS.md)。
+`s(i) = b` 是编译错误，并指出缺少 `IndexMut`：写入会改变所有共享该缓冲区的字符串，还可能留下非法的 UTF-8。Rust 的 `String` 同样没有可写的字节索引。如需字符级访问，请使用 `chars()` 迭代器。区间 `&s(a..b)` 是借用该字符串的 `&str`；它和其余所有字符串索引（`substring`、`find` 等）都是字节偏移 —— 完整契约见 [STRINGS.md](./STRINGS.md)。
 
 ### 错误处理
 
