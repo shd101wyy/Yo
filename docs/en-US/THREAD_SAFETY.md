@@ -440,10 +440,8 @@ races under ThreadSanitizer:
 Until they are fixed, keep `Drop` impls and the trait impls of types used across threads free
 of writes to module-level state.
 
-The 2026-09-25 parallelism-soundness audit measured eleven violations of the
-guarantee above. All of them are closed (`plans/archive/PARALLELISM_SOUNDNESS.md`), as is the
-function-value route found while closing it (rule D9). A violation found later is filed under
-`issues/` and listed here until it is fixed.
+A violation of the guarantee above is filed under `issues/` and listed here until it is
+fixed.
 
 ## See Also
 

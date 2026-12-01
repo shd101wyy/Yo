@@ -31,11 +31,8 @@
 //! cancelled leaves the queue; one cancelled after the lock was handed to it
 //! passes the lock on to the next waiter, when its task's last reference
 //! goes away (`unlock` skips a same-loop waiter that refused its wake at
-//! once). Until 2026-09-11 this re-checked on a 1 ms tick and was explicitly
-//! unfair (`plans/archive/WAKER_BASED_SCHEDULING.md` stage 3); until
-//! 2026-10-17 `unlock` freed the lock and woke the front waiter to re-check,
-//! which was FIFO only among one loop's tasks
-//! (issues/fixed/2026-10-16-the-async-mutex-is-not-fifo-across-event-loops.md).
+//! once). `unlock` hands the lock to the front waiter rather than freeing it
+//! for a re-check, so acquisition is FIFO across event loops too.
 //!
 //! ```yo
 //! { Mutex } :: import("std/async/mutex");
@@ -49,14 +46,9 @@
 //! ## Stability
 //!
 //! unstable — `new`, `lock`, `with_lock`, `try_lock`, `unlock`, `is_locked`,
-//! `get` and `set` are intended to keep their names and meanings. What changed
-//! under them in 2026-09-11 is the MECHANISM (a waiter queue instead of a 1 ms
-//! tick) and one guarantee that is now stronger than it was: acquisition is
-//! FIFO, where the timer version documented itself as unfair. On 2026-10-14
-//! the mutex became a move-only value shared as `Arc(Mutex(T))`; it was a
-//! copyable handle over `Rc` state before. On 2026-10-17 `unlock` began
-//! handing the lock over instead of freeing it, which made the FIFO order hold
-//! across loops.
+//! `get` and `set` are intended to keep their names and meanings, over a
+//! waiter queue with FIFO acquisition. The mutex is a move-only value shared
+//! as `Arc(Mutex(T))`.
 pragma(Pragma.AllowUnsafe);
 { ArrayList } :: import("../collections/array-list");
 { Waker, Park } :: import("./waker.yo");

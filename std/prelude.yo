@@ -370,7 +370,7 @@ export(AllocatorVTable, Allocator);
 /// borrows the container shared. Every write through the subscript calls
 /// `IndexMut.index_mut` instead (decision 34, V2b). The `Idx` parameter is
 /// the index type (e.g., `usize`, `String`), taken BY VALUE as an operator
-/// operand takes its operands (decision 34 as amended 2026-10-11).
+/// operand takes its operands (decision 34).
 Index :: (fn(comptime(Idx) : Type) -> comptime(Trait))(
   trait(
     Output : ?Sized,
@@ -6997,15 +6997,15 @@ impl(generic(T : Type, U : usize), where(T <: Comptime), Array(T, U), Comptime()
 impl(generic(T : Type, U : usize), where(T <: Runtime), Array(T, U), Runtime());
 /// `Array(T, U)`'s `Default` — N copies of `T.default()`, built at RUN TIME.
 ///
-/// DELIBERATELY runtime, and deliberately not built on `fill`
-/// (decided 2026-09-17). `fill` takes `comptime(val)` and builds the whole
+/// DELIBERATELY runtime, and deliberately not built on `comptime_fill`.
+/// `comptime_fill` takes `comptime(val)` and builds the whole
 /// array at compile time; `Default.default` is an ordinary `fn`, so
-/// `T.default()` is a run-time value and `fill(T.default())` is a type error
-/// the compiler now reports
+/// `T.default()` is a run-time value and `comptime_fill(T.default())` is a
+/// type error
 /// (issues/fixed/array-fill-accepts-a-runtime-value-and-aborts-at-run-time.md).
-/// Relaxing `fill` to accept it would hide a per-element loop behind a name
-/// that promises compile-time behaviour, so the two stay separate operations
-/// with separate contracts.
+/// Relaxing `comptime_fill` to accept it would hide a per-element loop behind
+/// a name that promises compile-time behaviour, so the two stay separate
+/// operations with separate contracts.
 ///
 /// The element-wise write goes through `MaybeUninit`, the same idiom
 /// `std/sys/tty.yo` and `std/process/command.yo` already use for an
@@ -7051,11 +7051,11 @@ impl(
 /// Its argument must be compile-time known: a literal, or a `comptime`
 /// expression. An ordinary `fn` call is a run-time value and belongs in `fill`.
 ///
-/// Renamed from `fill` on 2026-09-17: the plain name went to the run-time
-/// operation, which is what nearly every call site wants. The comptime users
-/// are the ones that need the array to BE a comptime value — a `::` binding or
-/// a `comptime(...)` result type — and they are a small minority
-/// (`tests/array.test.yo` has the three in this repo).
+/// The plain name `fill` is the run-time operation, which is what nearly
+/// every call site wants. The comptime users are the ones that need the array
+/// to BE a comptime value — a `::` binding or a `comptime(...)` result type —
+/// and they are a small minority (`tests/array.test.yo` has the three in this
+/// repo).
 impl(
   generic(T : Type, U : usize),
   where(T <: Comptime),

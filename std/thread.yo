@@ -27,8 +27,8 @@
 //!
 //! unstable — `Thread(T).spawn`/`join`, `ThreadPool` and `join_all` have the
 //! shapes they will keep, `Send` IS enforced at the spawn boundary
-//! (issues/fixed/send-was-not-enforced-at-spawn-boundaries.md), and D18's
-//! `join() -> T` has landed. What keeps this from freezing is `ThreadPool`,
+//! (issues/fixed/send-was-not-enforced-at-spawn-boundaries.md), and `join()`
+//! returns `T` (D18). What keeps this from freezing is `ThreadPool`,
 //! whose task type is still value-less.
 pragma(Pragma.AllowUnsafe);
 { RawMutex, __yo_thread_self } :: import("./sync/mutex");
@@ -486,13 +486,9 @@ _take_blocking_result :: (
     .Err(_) => __yo_panic("spawn_blocking: the worker thread produced no value (it unwound)")
   )
 );
-/// Exported since 2026-09-13. It was written and working long before that but
-/// held back on a compiler defect: the closure-param form of
-/// `fn(generic(T), … Impl(Fn() -> T) …) -> Impl(Future(T))` had no per-call
-/// identity for `T`, so it compiled at ONE `T` per program and silently
-/// miscompiled the second
+/// Each call specializes it at its own `T`; `tests/spawn-blocking.test.yo`
+/// calls it at two
 /// (issues/fixed/a-generic-function-returning-impl-future-t-miscompiles-at-a-second-t.md).
-/// `tests/spawn-blocking.test.yo` uses two different `T`s for that reason.
 spawn_blocking :: (
   fn(
     generic(T : Type),

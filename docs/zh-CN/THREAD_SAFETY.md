@@ -348,7 +348,7 @@ Mutex :: (fn(comptime(T) : Type, where(T <: Send)) -> comptime(Type))(
 
 在修复之前，请让跨线程使用的类型的 `Drop` impl 和 trait impl 不写入模块级状态。
 
-2026-09-25 的并行性可靠性审计测得上述保证有十一处被违反，已全部关闭（`plans/archive/PARALLELISM_SOUNDNESS.md`）；收尾时发现的函数值途径也已由规则 D9 关闭。之后发现的违反会记录在 `issues/` 下，并在修复之前列在这里。
+违反上述保证的情况会记录在 `issues/` 下，并在修复之前列在这里。
 
 ## 参见
 
