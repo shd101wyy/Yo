@@ -493,6 +493,19 @@ rendering, which changes between releases and carries comments.
   proves every module" work.
 - *Memory.* A window holds the walks of the functions it spans, a few dozen at most
   (four obligations per job), not the run's.
+- *Measured 2026-12-01* (the stage-1 binary of `v0283/s4-2`, Z3 5.1.0, the §2.2
+  module shape, a fresh `YO_CACHE_DIR` per run, two interleaved runs each, the
+  32-core box at load 15 to 20):
+
+  | Module | `--jobs 1`: solving, wall | `--jobs 16`: solving, wall | Verdicts that differ |
+  | --- | --- | --- | --- |
+  | 70 functions, 140 queries (71 solved) | 10.4 / 9.9 s, 20.2 / 20.9 s | 2.0 / 1.9 s, 12.8 / 12.2 s | 0 of 140 |
+  | 280 functions, 560 queries (281 solved) | 41.4 / 42.5 s, 56.3 / 57.0 s | 6.7 / 7.1 s, 20.2 / 20.7 s | 0 of 560 |
+
+  Solving is 5 to 6 times faster at 16 jobs, not 16: each window waits for its
+  slowest query before the next is walked, the escalation round is a second
+  barrier, each `z3` start costs 12 to 14 ms, and the box was shared. Outcomes and
+  `cached` counts are the same at both widths.
 
 **S4-4, the two budgets (§5 item 7): design, decided 2026-12-01, not built.**
 
