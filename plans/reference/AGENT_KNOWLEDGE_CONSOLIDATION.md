@@ -9,8 +9,8 @@ gate (K5).**
   (2026-11-21), and K5's blocking flip with K7's exit audit (2026-12-01,
   branch `v0283/akc`). Outcomes are under each phase below; the exit criteria
   are checked off in §5.
-- **Follow-ups outside this plan** (§7): the std doc-comment citation sweep,
-  and the overdue `DEPRECATED` std aliases.
+- **Follow-ups outside this plan** (§7): the std doc-comment citation sweep.
+  The overdue `DEPRECATED` std aliases K7 found were deleted by #2208.
 - **The pack cap is enforced:** `scripts/check-docs.py`'s `pack` check fails
   the blocking `docs-checks` job above 24,576 bytes.
 
@@ -519,7 +519,8 @@ Checked 2026-12-01 on develop `a4083b16a` plus branch `v0283/akc`:
 
 - **std doc comments cite `plans/` and `issues/` paths** (~340 lines). `yo doc`
   publishes them and a release bundle ships neither directory; the manuals
-  already cite neither. K7's grep list did not cover citations, so a separate
-  sweep rewrites or drops them.
-- **The `DEPRECATED, removed in v0.2.32` std aliases are still exported**
-  (`issues/2026-12-01-std-deprecated-aliases-outlived-their-removal-release.md`).
+  cite no `plans/` path. K7's grep list did not cover citations, so a
+  separate sweep rewrites or drops them.
+- **Done:** the `DEPRECATED, removed in v0.2.32` std aliases K7 found
+  (`issues/fixed/2026-12-01-std-deprecated-aliases-outlived-their-removal-release.md`)
+  were deleted by #2208.
