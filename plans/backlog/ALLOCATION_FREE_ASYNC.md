@@ -4,8 +4,8 @@
 full by the coordinator on the maintainer's request for the best
 allocation-free design with no backward compatibility. Nothing is built.
 AFA-0 (this plan, a benchmark, the guard rails) lands in v0.2.81–82; code
-starts at v0.2.83 and ends around v0.2.87. AFA-1 landed in v0.2.83 (§5,
-"AFA-1, measured").** The fact base is `origin/develop`
+starts at v0.2.83 and ends around v0.2.87. AFA-1 and AFA-2 landed in v0.2.83 (§5,
+"AFA-1, measured" and "AFA-2, measured").** The fact base is `origin/develop`
 `1ce232268`. The probes ran on a develop binary carrying the E0614 rider
 (VERDICTS-80), with its own std; their sources and logs are the
 `v81-probes/` directory of the verdict (`MEASURED.txt`).
@@ -448,6 +448,42 @@ future does not accept a borrowing future (`_a4_plus` in
 `tests/async/combinators.test.yo`), although its body is now checked per
 specialization. Widening it changes which programs type-check, so AFA-1
 leaves it as it was.
+
+### AFA-2, measured
+
+AFA-2 (2026-12-02, x86_64 WSL2; base: the v0.2.82 release binary; AFA-2: the
+tree-built compiler of `v0283/afa-2` with develop `982aac490` merged; both
+compile the same tree with its `std/`). An `io.async` instance's future value
+is now `struct <block>_fut_t_struct { <capture> __capture; <T> __yo_lent_<x>…; }`
+(`FutureValueInfo`, `src/codegen/utils/index.yo`), and its cell
+(`<block>_state_t` or `<block>_sync_fut_t`) is made by
+`__yo_new_<block>(<block>_fut_t)` where the future starts: an `io.await` in or
+out of a task, `io.spawn`, and every slot that erases its future (a struct
+field, an assignment or a `return` into an `Impl(Future)` place, an erased
+parameter, a `fn` value's thunk, a `Dyn(Fn)` or `Dyn` method wrapper, a
+closure call whose caller sees an erased result). A future dropped cold drops
+its captures. Function-pointer types keep the erased result until AFA-5
+rejects them.
+
+| Measure | Base | AFA-2 |
+| --- | --- | --- |
+| cells for two futures made and dropped plus two awaited (`tests/cli-cases/a-future-dropped-cold-costs-no-cell`) | 2 state machines + 2 sync futures, 2.50 cells per task | **1 + 1**, 1.50 cells per task: the two dropped cold cost none |
+| a mixed program (spawn, `select`, a stored future; `tmp/` probe) | 8 state machines | 7, the same output |
+| `yo.c` (`compile src/main.yo --emit-c`) | 147,035,669 bytes | 147,109,470 (+0.05 %; 161 future values) |
+| C-compile max RSS of that `yo.c` (`clang -O2 -c`) | 1,943,960 KB | 1,945,004 KB |
+| `async-chain` instructions per iteration, `chain` / `select` / `timeout` / `spawn` / `pingpong`, clang 21 (the C compiler of AFA-0's figures) | 1,447 / 1,923 / 3,835 / 214 / 3,402 | **1,436** / 1,939 / 3,821 / 211 / 3,402 |
+| the same, gcc 15.2 | 1,180 / 1,439 / 2,964 / 179 / 2,552 | 1,210 / 1,446 / 2,972 / 188 / 2,539 |
+| cells per iteration, every mode | 7 / 5 / 5 / 1 / 4 starts | unchanged: every bench future is awaited, and its first await makes the same cell |
+
+The bench's futures all start, so AFA-2 cannot remove their cells; it moves
+the allocation from `io.async` into the constructor the start calls. Under
+clang the moved copy costs nothing measurable (`chain` is 0.8 % lower);
+under gcc 15.2 `chain` is 2.5 % higher and `spawn` 5 % (not profiled
+further).
+AFA-3 replaces both paths at static sites (the child's frame is built in the
+parent's await slot), so the gcc figure is not chased here. The compiler built
+by AFA-2's compiler (stage 2, its own async code on the new lowering) checks
+`./src` and passes `tests/async/combinators.test.yo`.
 
 ## 6. Rejected
 

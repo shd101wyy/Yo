@@ -271,16 +271,16 @@ main :: (fn(io : Io) -> unit)({
 ### Future Type
 
 ```yo
-// `io.async(fn)` returns `Impl(Future(T, E))` — a pointer to a heap-allocated state machine.
-// The state machine stores:
+// `io.async(fn)` returns `Impl(Future(T, E))`: the closure's captured values. The first
+// `io.await` or `io.spawn` of it allocates the state machine, which stores:
 //   - state: int (0 = cold, 1..N = intermediate, -1 = completed, -2 = aborted)
 //   - continuation_fn / continuation_sm (who to resume on completion)
 //   - result: T (when completed; omitted for unit)
 //   - captured vars + locals that cross await
-// Dropping/disposing the Future frees the state machine.
+// Dropping a Future that never started drops its captures; no state machine was made.
 ```
 
-A future is already type-erased behind that pointer, so `Future` cannot be listed in a `Dyn`:
+`Future` cannot be listed in a `Dyn`:
 `Dyn(Future(T, E))` is E0614 in every position. One future is typed `Impl(Future(T, E))` (a
 parameter, a result or a struct field). Several different tasks go into one collection as their
 handles: spawn each and keep an `ArrayList(JoinHandle(T))`, which `join_all` and `race` take.
@@ -1298,14 +1298,19 @@ __yo_decr_rc(future);  // Release running task reference
 
 ### `Impl(Future(T))` Dispatch and Allocation Model
 
-**`Impl(Future(T))` is static dispatch, and the value is a pointer to a heap-allocated state machine with non-atomic reference counting.**
+**`Impl(Future(T))` is static dispatch. The value is the captured values; the state machine is a heap cell with non-atomic reference counting, allocated when the future starts.**
 
 Every `io.async` block is its own concrete future type. A function that takes a future by value,
 `fn(f : Impl(Future(T, E)), ...)`, is specialized for each future type it is called with, as one
 that takes an `Impl(Fn(...))` is for each closure: calling it with two different futures makes two
-copies, and calling it again with the same future reuses one. What is not static yet is the value:
+copies, and calling it again with the same future reuses one.
 
-1. **Heap allocation**: `io.async(fn)` calls `__yo_malloc(sizeof(state_machine_struct))` and returns a pointer. This is necessary because:
+1. **The value and the cell**: `io.async(fn)` returns the closure's captures by value, like a
+   closure; nothing is allocated. The first `io.await` or `io.spawn` of the future hands them to
+   the block's constructor, which allocates the state machine (from a per-type pool) and moves
+   them in. A future dropped before it starts drops its captures and never allocates. A slot that
+   erases its future — a struct field typed `Impl(Future(T, E))`, the result of a function
+   pointer or of a `Dyn(Fn(...))` call — holds the started cell. The cell is on the heap because:
 
    - Futures suspend and resume across C stack frames — the state machine must outlive the frame that created it
    - The event loop queues continuations as `(resume_fn, state_machine_ptr)` pairs — stable addresses are required
@@ -1313,12 +1318,11 @@ copies, and calling it again with the same future reuses one. What is not static
 
 2. **Reference counting**: Each state machine has a `__yo_ref_header_t` as its first field. The RC is non-atomic because all async code runs on a single thread. The typical lifecycle is:
 
-   - Creation: `refcount = 1` (user owns)
-   - Start (await/spawn): `refcount = 2` (user + event loop)
-   - Task completion: event loop decrements → `refcount = 1`
-   - User scope exit: user decrements → `refcount = 0` → freed via dispose function
+   - Start (await/spawn): the constructor makes the cell with `refcount = 1`, owned by the awaiter (its await slot) or the `JoinHandle`
+   - While the task runs, the event loop holds a reference of its own and drops it when the task ends
+   - The owner's release brings it to `refcount = 0`: the dispose function runs and the cell is freed
 
-3. **Pointer semantics**: In generated C code, `Impl(Future(T))` compiles to `state_machine_struct*` (a pointer). The Yo type system treats it as opaque — user code cannot inspect the struct fields.
+3. **C representation**: In generated C code, an `io.async` future compiles to a struct holding its captures (`<block>_fut_t`), and the started task to `state_machine_struct*`. The Yo type system treats both as opaque — user code cannot inspect the struct fields.
 
 4. **Dispose function**: Each state machine type gets a custom dispose function that:
 
@@ -1329,7 +1333,7 @@ copies, and calling it again with the same future reuses one. What is not static
 
 5. **sync_fut_t optimization**: When an async block has **no await points** (purely synchronous), a lightweight `sync_fut_t` struct is generated instead of a full state machine. It has the same header layout but no state dispatch — the resume function simply calls the closure and sets state to -1 (completed).
 
-**Why not stack allocation?** Futures are heap-allocated because their lifetime is decoupled from the creating stack frame. A future created in function `f()` may be awaited in function `g()` after `f()` has returned.
+**Why not stack allocation?** A started task's cell outlives the frame that started it: it suspends, and the event loop resumes it later. The future value before it starts is its captures and moves like any value, so a future created in function `f()` may be awaited in function `g()` after `f()` has returned.
 
 ### State Machine Memory
 

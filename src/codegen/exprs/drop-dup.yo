@@ -32,7 +32,7 @@
 { take_short_circuit_handled, FunctionGenerationContext, sm_owns_fnonce_captures } :: import("../functions/context.yo");
 { _call_generate_expr } :: import("./dispatch.yo");
 { Emitter } :: import("../../emitter.yo");
-{ get_type_string, get_variable_type_string, get_variable_name_for_codegen, get_deferred_drop_target_atom_name, get_deferred_drop_target_atom, is_deferred_drop_for_closure_capture, get_enum_variant_c_name, sanitize_for_c_identifier, c_variant_member_name, can_optimize_as_nullable_pointer, get_runtime_struct_fields, type_key, scope_stack_contains } :: import("../utils/index.yo");
+{ get_type_string, get_variable_type_string, get_variable_name_for_codegen, get_deferred_drop_target_atom_name, get_deferred_drop_target_atom, is_deferred_drop_for_closure_capture, get_enum_variant_c_name, sanitize_for_c_identifier, c_variant_member_name, can_optimize_as_nullable_pointer, get_runtime_struct_fields, type_key, scope_stack_contains, future_value_info } :: import("../utils/index.yo");
 { resolve_enum_shell, resolve_struct_shell } :: import("../../types/creators.yo");
 { get_variables_from_env } :: import("../../env.yo");
 { sm_slot_of } :: import("../async/state-machine-naming.yo");
@@ -299,6 +299,20 @@ generate_drop_code_for_value :: (fn(value_code : &String, value_type : &TypeValu
     // must live here — without it a sync-await's future temp fell through to the
     // `true => ""` no-op and its deferred drop was silently skipped everywhere
     // (the 96-byte sync_fut_t leak per io.await outside a state machine).
+    // An `io.async` future's value (AFA-2) holds its captures until it
+    // starts: dropped cold, it drops them, and no cell was ever made.
+    (is_some_type(&concrete_type) && type_implements_future(&concrete_type) && future_value_info(&concrete_type, &mut context.base).is_some()) => match(
+      future_value_info(&concrete_type, &mut context.base),
+      .Some(fvi) => match(
+        &fvi.capture_type,
+        .Some(fv_ct) => {
+          fv_code := `(${value_code.*}).__capture`;
+          recur(&fv_code, fv_ct, context)
+        },
+        .None => String.from("")
+      ),
+      .None => String.from("")
+    ),
     (is_some_type(&concrete_type) && type_implements_future(&concrete_type)) => {
       mut(out) := String.from("if (");
       out.push_string(value_code.clone());
