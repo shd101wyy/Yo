@@ -582,6 +582,30 @@ parameter):
 | `swap(a : &mut T, b : &mut T, depends(a : b.*, b : a.*))` | `swap(a : &mut(&(T, r), p), b : &mut(&(T, r), q))` — both referents typed `&(T, r)`, so exchanging values needs no flow clause: origins travel with values |
 | a trait's clause binding every impl | the trait method's signature carries the origin parameters; an impl may instantiate narrower (subset), never wider. The check is on every origin of the RESULT type, a composite's included (`-> Option(&(T, self))` in the trait against an elided `-> Option(&T)` in the impl, whose default is the wider union), and on the PARAMETERS in the opposite direction: an impl may not require two parameters to share an origin the trait keeps apart, nor name a parameter's origin in a position the trait leaves unrelated (O3-3: a parameter position is invariant). Made explicit 2026-11-11, audit A8: `Dyn` and generic callers map from the trait's signature alone, so an impl the trait does not bound is an escape at every such call |
 
+- **O7-b. A bound's elided origin is fresh at each call** (added 2026-12-01,
+  GitHub #2215 Finding 1, ruled by the design advisor). In a bound
+  `X <: Tr(A…)` (a `where`, an `Impl(…)`, a `Dyn(…)`) an elided origin
+  inside a trait argument is fresh at each call of `Tr`'s members, as a
+  `Fn(…)` type's is (O2); a spelled one is one origin in scope at the
+  bound. O7's impl-vs-trait check runs against the trait as the BOUND
+  instantiates it, not only as the impl does. An impl satisfies an elided
+  position only if its origin there is free: elided, or an origin
+  parameter of the impl that occurs nowhere else in the impl header (not
+  in the receiver type, not in another parameter of the member, not in an
+  associated type). Otherwise the bound is not satisfied (E0602, "this impl
+  ties the argument's origin to `Keep`'s own; the bound asks for any origin
+  at each call"): `impl(generic(p : Origin), Keep(p), Tr(&(T, p))(…))`,
+  whose member stores its argument in `self`, would otherwise take a
+  generic consumer's per-call borrow of a local and keep it. Origins stay
+  out of trait identity (O1): such an impl is still usable on a concrete
+  receiver (`k.resume(&a)` with `k : Keep(a)`), and one type cannot
+  implement both `Tr(&T)` and `Tr(&(T, p))` (E0612). Against a bound that
+  spells the origin (`where(C <: Tr(&(T, q)))`) a fixed-origin impl is
+  E0602 too, until COROUTINES Q4's model rows land. As built: the check
+  pairs each member of the bound's trait with the impl's, position by
+  position (`impl_bound_origin_tie`, `src/evaluator/values/impl.yo`); a
+  trait argument that occurs at two parameters of one member is two
+  positions there, as two elided `&` in a `Fn(…)` are.
 - **Closures.** A capture-list entry spells origins like a field:
   `{ y : &(T, y), z : &mut(T, z) }` — the closure's type carries them; a
   lent `Impl(Fn(...))` slot's own origin parameters must subsume the

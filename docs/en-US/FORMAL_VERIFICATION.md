@@ -1043,6 +1043,12 @@ asks the solver again.
 yo verify ./src --solver-path /usr/bin/z3 --rlimit 20000000
 ```
 
+The queries the cache does not answer run as separate solver processes, up
+to `--jobs <n>` at once (default: one per hardware thread; `yo compile` uses
+its own `--jobs`, `yo check` one per hardware thread). Each query is still
+its own process under a deterministic budget, so the verdicts do not depend
+on `--jobs`. On Windows the queries run one at a time.
+
 ### Troubleshooting
 
 | Symptom | First move |

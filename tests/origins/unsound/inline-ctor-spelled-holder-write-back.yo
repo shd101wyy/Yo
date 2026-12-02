@@ -1,0 +1,23 @@
+// expect: E0911
+// GitHub #2215 Finding 2 (b): `Feed(p)` types both fields over one origin, so `stash` may store `world` through
+// `out`. Built inline at the call, the `&mut seen` field must take `w`'s origin back (O3-3), and reading `seen`
+// after `w`'s block is E0911. Accepted before: stack-use-after-scope.
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+Feed :: (fn(comptime(z) : Origin) -> comptime(Type))(
+  struct(world : &(ArrayList(i64), z), out : &mut Option(&(ArrayList(i64), z)))
+);
+stash :: (fn(generic(p : Origin), arg : Feed(p)) -> unit)({
+  arg.out.* = .Some(arg.world);
+});
+main :: (fn() -> unit)({
+  mut(seen) := Option(&ArrayList(i64)).None;
+  {
+    mut(w) := ArrayList(i64).new();
+    w.push(i64(77));
+    w.push(i64(88));
+    stash(Feed(w)(world : &w, out : &mut seen));
+  };
+  match(seen, .Some(r) => println(`dangling elem: ${r(usize(0))}`), .None => println(`none`));
+});
+export(main);

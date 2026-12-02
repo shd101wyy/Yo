@@ -317,6 +317,12 @@ In a function returning `&T`/`&mut T` (`fn_result_is_ref`), a `cond` whose value
 
 `name : &mut T` lowers to `T*`: the callee reads `(*name)` and writes `(*name) = v`. `comptime(name) : &mut T` is erased.
 
+## `&T` parameters
+
+`name : &T` reaches C **by value** (decision 34) unless the borrow may outlive the call. `fn_param_is_ptr_borrow` (`src/types/utils.yo`) makes it a `T*` when the result may point into a parameter (`-> &T`, an origin-carrying result), when a parameter may store a reference, when the pointee is unsized (`[T]`, `str`) or a `Box` of an unsized payload, and when the slot spells the empty origin (`name : &(T, static)`); a `&Dyn(T)` is its fat pair, by value. Only then is `addr_of(name.*)` the caller's place; on a by-value `&T` parameter it is E0921. A function that needs a state's own address through a shared borrow therefore takes `&(T, static)` (a local argument is E0923 there) or a raw `*T` (`plans/backlog/ZIG_STYLE_ALLOCATORS.md` §8.4).
+
+A value built once per type belongs in a `generic(T : Type)` function body (`table :: Table(…)`, then `addr_of(table)`: one C static per specialization). A closure literal in a `-> comptime(…)` function that names the function's type parameter passes `check` and emits invalid C (`issues/2026-12-02-a-closure-in-a-comptime-function-that-names-its-type-parameter-emits-the-parameter-unresolved.md`).
+
 ## Index trait codegen
 
 `_generate_index_trait_call` (`src/codegen/exprs/generation.yo`) emits `value(arg)` dispatched through the Index trait:

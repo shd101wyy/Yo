@@ -16,7 +16,7 @@ without a rule against borrowing a body local across an `await`? It also
 answers the design question
 [`issues/retired/2026-11-25-finish-or-retract-the-impl-future-slot-as-the-erased-future.md`](../../issues/retired/2026-11-25-finish-or-retract-the-impl-future-slot-as-the-erased-future.md):
 **retract** (B). `Impl(Future(T, E))` becomes static dispatch at every slot,
-and the erased future gets its own type, `BoxFuture(T, E)`.
+and the erased future gets its own type, `BoxFuture(T)`.
 
 Related: [`IO_INTERFACE_AND_STD_RUNTIME`](../reference/IO_INTERFACE_AND_STD_RUNTIME.md) (the
 executor ABI, §3, and the schedule IO-1a/b/c this plan must not disturb),
@@ -128,12 +128,16 @@ operations cold like every other future.
   a borrowing operand becomes safe by construction instead of by convention.
 - **`join_all`, `race`.** A run-time number of tasks: `ArrayList(JoinHandle(T))`,
   one block per task. This is the "where possible" limit of the design.
-- **Effect bundles.** `io.await(f, e)` stores `e` into the frame's bundle slot
-  with a typed assignment. `vt.bundle_offset` and `set_effect` remain only for
-  a `BoxFuture`, whose `E` is in its type. Whether a future keeps the row at all
-  once every row is `Io` is E-6 of [`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md)
-  (`issues/questions/2026-11-28-does-future-keep-an-effect-row.md`), answered
-  before AFA-5 declares `BoxFuture`.
+- **The frame's `Io`.** The future's effect row is dropped (E-6 of
+  [`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md), decided 2026-12-02 in
+  `issues/fixed/2026-11-28-does-future-keep-an-effect-row.md`), so
+  `io.await(f)` has no bundle argument. An embedded frame still stores the
+  `Io` it runs under, because the awaiter's receiver can be a decorated `Io`
+  that differs from the parent's: one typed assignment from the receiver
+  writes the slot when the child starts, and resume passes nothing. AFA-3
+  embeds only bodies whose row is exactly `Io`; any other row takes the cell
+  path until AFA-7. `vt.bundle_offset` and `set_effect` go with E-6c; whether
+  an erased `BoxFuture` start keeps a per-type `io_offset` is AFA-4's choice.
 - **Abort and `unwind`.** A child's resume returns pending, ready or aborted,
   and the parent propagates statically. `JoinHandle.abort()` marks the header
   and runs the root's generated abort walk: a switch on the state that drops
@@ -175,35 +179,35 @@ the cli goldens record the final wording.
 
 ```text
 error: the future of `fib` awaits itself by value (fib -> fib)
-  help: box the recursive call: io.await(BoxFuture.new(fib(n - i32(1), io)), io)
+  help: box the recursive call: io.await(BoxFuture.new(fib(n - i32(1), io)))
 
 error: two different futures flow into one `Impl(Future(i32, Io))` slot
-  help: a slot holds one future; use BoxFuture(i32, Io) to hold either
+  help: a slot holds one future; use BoxFuture(i32) to hold either
 
 error: a struct field cannot be typed `Impl(Future(i32, Io))`
-  help: store a BoxFuture(i32, Io), or a JoinHandle(i32) for a running task
+  help: store a BoxFuture(i32), or a JoinHandle(i32) for a running task
 
 error: a `Dyn` method or function-pointer type cannot return `Impl(Future(i32, Io))`
-  help: return BoxFuture(i32, Io)
+  help: return BoxFuture(i32)
 ```
 
 The recursion repair is explicit and `yo fix` can write it (Q2).
 VERDICTS-80's E0614 (`Dyn(Future(...))` is rejected) stands.
 
-### `BoxFuture(T, E)`
+### `BoxFuture(T)`
 
-`BoxFuture(T, E)` (`BoxFuture(T, E, p)` when it borrows) is one owning pointer
+`BoxFuture(T)` (`BoxFuture(T, p)` when it borrows) is one owning pointer
 to a block laid out like a task: header, then frame. It is the erased cold
 future. VERDICTS-80's reasoning still holds: the table is in the prefix, so
-there is no `Dyn` pair. `io.await(b, e)` starts it in its block;
-`io.spawn(b, e)` makes that block the task, with no second allocation.
+there is no `Dyn` pair. `io.await(b)` starts it in its block;
+`io.spawn(b)` makes that block the task, with no second allocation.
 
 ```yo ignore
-mut(jobs) := ArrayList(BoxFuture(i32, Io)).new();          // Rust's Vec<Pin<Box<dyn Future<Output = i32>>>>: cold, erased
+mut(jobs) := ArrayList(BoxFuture(i32)).new();          // Rust's Vec<Pin<Box<dyn Future<Output = i32>>>>: cold, erased
 jobs.push(BoxFuture.new(one(io)));
 jobs.push(BoxFuture.new(two(i32(41), io), alloc : .Some(a)));
 mut(hs) := ArrayList(JoinHandle(i32)).new();               // the same, already running
-hs.push(io.spawn(one(io), io));
+hs.push(io.spawn(one(io)));
 ```
 
 ### `io.spawn(..., alloc)` and `io.spawn_scoped`
@@ -229,8 +233,8 @@ children's frames; only the C compiler knows the size). The future prefix
 moves from every future to every **task**.
 
 ```c
-struct leaf_frame { int state; captures c; Io bundle; /* locals live across an await */ };
-struct mid_frame  { int state; captures c; Io bundle; int32_t a;
+struct leaf_frame { int state; captures c; Io io; /* the await's receiver, written at child start */ /* locals live across an await */ };
+struct mid_frame  { int state; captures c; Io io; int32_t a;
                     union { struct leaf_frame leaf; __yo_io_future_t* io; void* boxed; } slot; };
 struct mid_task   { __YO_FUTURE_PREFIX struct mid_frame root; int32_t result; };   // what spawn allocates
 static int leaf_resume(struct leaf_frame* f, __yo_future_header_t* task);          // direct call from mid_resume
@@ -368,9 +372,9 @@ name std must spell (`BoxFuture`, `io.spawn_scoped`, `alloc` on `spawn`,
 | **AFA-0** | v0.2.81–82 | no | This plan. `scripts/bench/async-chain.yo` (`p2`), a `select`/`timeout`/spawn bench, a channel ping-pong. `YO_ASYNC_STATS=1`: frames started as cell / embedded / fused, cells per task. The question file answered B. §4's guard rails in IO-1b | The baseline table below: 1,412 instructions per iteration; 1 cell per cold await, 1 per I/O call, per `select` and per `timeout` (counted) |
 | **AFA-1** | v0.2.83 | no | Evaluator: each `io.async` instance is its own concrete type; a by-value `Impl(Future)` parameter is generic; the await graph and its cycles are recorded. No frame change | The async emit-diff changes only in instances of future-taking generics. Printed: share of await sites with a static child in `std/` and `src/`, the cycles, the instance count, `yo.c` size and C-compile RSS |
 | **AFA-2** | v0.2.83 | no | Codegen: the future value is the capture struct; the frame cell is allocated at the start | A future made and dropped costs 0 cells. The async suites. `async-chain` no slower |
-| **AFA-3** | v0.2.83–84 | no | Embedding: the child frame in the await-slot union for a static, acyclic operand; `resume(frame, task)`; the static abort walk; stack frames for sync-context awaits; ASan poisoning; `--max-frame-size`. A cycle still falls back to a cell, and so does a body that names a handler type (in its row or in a literal): no unwind is ported into embedded frames ([`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) amendment 4). `YO_ASYNC_EMBED=0` for one release | `async-chain` ≤ 400 instructions per iteration (model 160). 0 cells per await at static sites. Pools off under valgrind: allocations = tasks + a constant. `std-vs-raw` stays 1.00–1.01; `bench-vs-libuv.sh` rows and `io-floors.env` no worse. Then measure fusion off: if within noise, delete fusion |
-| **AFA-4** | with AFA-3 | A | `BoxFuture` in the compiler: the builtins, await in the box, `io.spawn` of a box reuses its block; `io.spawn_scoped` and the `alloc` argument of `io.spawn`. The abort walk aborts each live `io.spawn_scoped` child of the frame, and the block lingers until every one it could not take back retires (VERDICTS-83) | Tests call the `__yo_*` builtins directly; a cli-case. VERDICTS-83's abort reproducers on `io.spawn_scoped` children, io_uring and epoll: `p1` (safe `select(timeout(read_line), ready)`, then the buffer is freed), `p4` (the holder is aborted while `select` joins its aborted loser), `p5` (`timeout(read)`), `q6h` (`select(read)`), each 0 bytes written after the abort is observed |
-| **AFA-5** | next release, after E-6 is answered | B | The prelude declares `BoxFuture` with the arity E-6 decides; `std/`, `src/` and tests box their recursion (`yo fix`). The compiler rejects: an unboxed cycle, two futures at one slot, an `Impl(Future)` field, a `Dyn` method or function-pointer type returning `Impl(Future)`. That rejection deletes the interim `fix/dyn-fn-future-result` lowering: the `Dyn(Fn)` call wrappers' future-result upcast (`src/codegen/functions/dyn.yo`) and its `Box(Dyn(Fn(...) -> Impl(Future(...))))` test in `tests/async-await.test.yo` | The four issues move to `issues/fixed/`. cli goldens for the four diagnostics |
+| **AFA-3** | v0.2.83–84 | no | Embedding: the child frame in the await-slot union for a static, acyclic operand; `resume(frame, task)`; the static abort walk; stack frames for sync-context awaits; ASan poisoning; `--max-frame-size`. A cycle still falls back to a cell, and so does a body whose row is not exactly `Io`, or that names a handler type in a literal: no unwind is ported into embedded frames, and any other row stays a cell until AFA-7 ([`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) amendment 4, widened by E-6). The embedded frame's `Io` slot is written from the await's receiver at child start. `YO_ASYNC_EMBED=0` for one release | `async-chain` ≤ 400 instructions per iteration (model 160). 0 cells per await at static sites. Pools off under valgrind: allocations = tasks + a constant. `std-vs-raw` stays 1.00–1.01; `bench-vs-libuv.sh` rows and `io-floors.env` no worse. Then measure fusion off: if within noise, delete fusion |
+| **AFA-4** | with AFA-3 | A | `BoxFuture` in the compiler (one type parameter, `BoxFuture(T)`): the builtins, await in the box, `io.spawn` of a box reuses its block; `io.spawn_scoped` and the `alloc` argument of `io.spawn`. It carries E-6a ([`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md)): `io.await(f)` and `io.spawn(f)` inject the receiver, both spellings accepted. The abort walk aborts each live `io.spawn_scoped` child of the frame, and the block lingers until every one it could not take back retires (VERDICTS-83) | Tests call the `__yo_*` builtins directly; a cli-case. VERDICTS-83's abort reproducers on `io.spawn_scoped` children, io_uring and epoll: `p1` (safe `select(timeout(read_line), ready)`, then the buffer is freed), `p4` (the holder is aborted while `select` joins its aborted loser), `p5` (`timeout(read)`), `q6h` (`select(read)`), each 0 bytes written after the abort is observed |
+| **AFA-5** | next release, with E-6b | B | The prelude declares `BoxFuture(T)` (E-6 is decided, arity one); `std/`, `src/` and tests box their recursion (`yo fix`). The compiler rejects: an unboxed cycle, two futures at one slot, an `Impl(Future)` field, a `Dyn` method or function-pointer type returning `Impl(Future)`. That rejection deletes the interim `fix/dyn-fn-future-result` lowering: the `Dyn(Fn)` call wrappers' future-result upcast (`src/codegen/functions/dyn.yo`) and its `Box(Dyn(Fn(...) -> Impl(Future(...))))` test in `tests/async-await.test.yo` | The four issues move to `issues/fixed/`. cli goldens for the four diagnostics |
 | **AFA-6** | with AFA-5 | B | std: `select`, `timeout` and `both` on scoped children; `_Scoped` and the three `unsafe` go; the prelude's `spawn` takes `alloc` | `select` and `timeout`: 0 cells (today, read from `std/async/index.yo`: a task cell per operand, a join-wait cell per wait, two join futures, and for `timeout` a deadline task, its timer and an `Rc`; AFA-0 counts them). The timeout bench |
 | **AFA-7** | next, after E-5 of [`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) | C | Delete the cell fallback (cycles and handler-naming bodies), the erased-parameter lowering, `_future_field_upcast`, `YO_ASYNC_EMBED` | `check ./src`; the same files |
 | **AFA-8** | after AFA-7 | A, B, C | In-place operations for the executor entries: `IoOp`, `yield`, `park`, `sleep`, the join wait. The lingering rule | Channel ping-pong, `Mutex.lock` and a `yield` loop: 1 cell per operation → 0 |
@@ -499,7 +503,7 @@ Answers are the maintainer's adoption of 2026-11-25.
 
 | | Question | Adopted |
 | --- | --- | --- |
-| **Q1** | The erased future's name | `BoxFuture(T, E)` |
+| **Q1** | The erased future's name | `BoxFuture(T)` (one type parameter, E-6 decided 2026-12-02; first adopted as `BoxFuture(T, E)`) |
 | **Q2** | Unboxed recursion | An error plus a `yo fix` repair; not silent boxing |
 | **Q3** | The scoped child | `io.spawn_scoped(f, e)` returning a handle bound to the frame; `select` and `timeout` stay std functions |
 | **Q4** | `io.state(&f)` always answers `Cold` | Delete it and keep `JoinHandle.state()` (1 use in `std/` and `src/`, 8 in tests) |
