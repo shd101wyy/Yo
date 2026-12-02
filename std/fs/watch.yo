@@ -44,7 +44,7 @@ pragma(Pragma.AllowUnsafe);
 { ArrayList } :: import("../collections/array-list");
 { Path } :: import("../path");
 { IoError } :: import("../sys/errors");
-{ Exception, IoExn } :: import("../error");
+{ AnyError, Exception, IoExn } :: import("../error");
 { Display } :: import("../fmt");
 events :: import("../sys/events");
 { Park, Waker } :: import("../async/waker");
@@ -189,10 +189,10 @@ _on_fs_event :: (fn(path : *u8, mask : i32, user_data : *u8) -> unit)({
 });
 /// Start watching `path` on `io`'s loop, which calls back as entries change.
 /// Throws the backend's `IoError` (e.g. `NotFound`) through `exn`.
-watch :: (fn(path : &Path, opts : WatchOptions, io : Io, exn : Exception) -> Watcher)({
+watch :: (fn(path : &Path, opts : WatchOptions, io : Io) -> Result(Watcher, AnyError))({
   // Checked before the watcher exists: a path with an interior NUL would
   // watch its prefix (issues/fixed/string-to-cstr-truncates-at-an-interior-nul.md).
-  cstr_bytes := match(path.to_string().to_cstr_checked(), .Ok(b) => b, .Err(_) => exn.throw(dyn(Box.new(IoError.InvalidInput))));
+  cstr_bytes := match(path.to_string().to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(dyn(Box.new(IoError.InvalidInput)))));
   w := Watcher(
     _cell : Box.new(
       _WatcherState(
@@ -213,10 +213,10 @@ watch :: (fn(path : &Path, opts : WatchOptions, io : Io, exn : Exception) -> Wat
   status := events.fs_event_start(w._cell.*._handle, cstr, flags, _on_fs_event, (*u8)((*void)(st)), io);
   if(status < i32(0), {
     events.fs_event_close(w._cell.*._handle, io);
-    exn.throw(dyn(Box.new(IoError.from_errno(i32(0) - status))));
+    return(.Err(dyn(Box.new(IoError.from_errno(i32(0) - status)))));
   });
   unsafe(consume(st.*._active = true));
-  w
+  .Ok(w)
 });
 impl(
   Watcher,

@@ -276,7 +276,7 @@ read_lock_file :: (
     if(!file_exists, {
       return(LockRead(lock : LockFile.empty(), absent : true, problem : Option(String).None));
     });
-    content := e.io.await(read_to_string(&lock_path, e.io), e);
+    content := match(e.io.await(read_to_string(&lock_path, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
     match(
       parse_lock_file(&content),
       .Ok(lock) => LockRead(lock : lock, absent : false, problem : Option(String).None),
@@ -297,8 +297,8 @@ save_lock_file :: (
     lock_path := project_dir.join(Path.new(String.from(LOCK_FILE_NAME)));
     tmp_path := project_dir.join(Path.new(String.from("yo.lock.tmp")));
     content := write_lock_file_content(lock);
-    e.io.await(write_string(&tmp_path, &content, e.io), e);
-    e.io.await(rename(&tmp_path, &lock_path, e.io), e);
+    match(e.io.await(write_string(&tmp_path, &content, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+    match(e.io.await(rename(&tmp_path, &lock_path, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   })
 );
 // ---------------------------------------------------------------------------

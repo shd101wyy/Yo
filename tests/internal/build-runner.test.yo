@@ -320,9 +320,9 @@ test("artifact stamp: a different compiler binary is a different stamp", {
   );
   ioexn := IoExn(io : io, exn : exn);
   dir := `/tmp/yo_build_stamp_identity_fixture`;
-  io.await(create_dir_all(Path.new(dir.clone()), io), ioexn);
+  match(io.await(create_dir_all(Path.new(dir.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
   depfile := `${dir}/app.deps`;
-  io.await(write_string(Path.new(depfile.clone()), String.from("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef ./src/main.yo\n"), io), ioexn);
+  match(io.await(write_string(Path.new(depfile.clone()), String.from("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef ./src/main.yo\n"), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
   mut(argv) := ArrayList(String).new();
   argv.push(String.from("compile"));
   argv.push(String.from("./src/main.yo"));
@@ -351,9 +351,9 @@ test("artifact stamp: installing or replacing the solver is a different stamp", 
   );
   ioexn := IoExn(io : io, exn : exn);
   dir := `/tmp/yo_build_stamp_solver_fixture`;
-  io.await(create_dir_all(Path.new(dir.clone()), io), ioexn);
+  match(io.await(create_dir_all(Path.new(dir.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
   depfile := `${dir}/app.deps`;
-  io.await(write_string(Path.new(depfile.clone()), String.from("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef ./src/main.yo\n"), io), ioexn);
+  match(io.await(write_string(Path.new(depfile.clone()), String.from("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef ./src/main.yo\n"), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
   mut(argv) := ArrayList(String).new();
   argv.push(String.from("compile"));
   argv.push(String.from("./src/main.yo"));
@@ -385,14 +385,10 @@ test("artifact stamp: installing or replacing the solver is a different stamp", 
 /// Remove a fixture dir, tolerating absence (an `unwind` exits this helper,
 /// not the test body).
 _remove_tolerant :: (fn(path : &String, io : Io) -> unit)({
-  swallow := Exception(
-    throw : (
-      _e -> {
-        unwind(());
-      }
-    )
-  );
-  io.await(remove_dir_all(Path.new(path.clone()), io), IoExn(io : io, exn : swallow));
+  
+  match(io.await(remove_dir_all(Path.new(path.clone()), io), io), .Ok(v) => v, .Err(_e) => {
+        return(());
+      });
 });
 test("the build's default C compiler is probed, not the literal clang", {
   // issues/fixed/2026-10-31-yo-build-defaults-to-clang-and-dies-on-clang-less-boxes.md:
@@ -422,14 +418,7 @@ test("the build's default C compiler is probed, not the literal clang", {
   // this test body; the expecting-failure call goes through
   // `_resolve_default_or_error`, whose handler unwinds past IT with the
   // error string.
-  io_exn := Exception(
-    throw : (
-      err -> {
-        assert(false, `test io failed: ${err.*.to_string()}`);
-        unwind(());
-      }
-    )
-  );
+  
   loud_cc_exn := Exception(
     throw : (
       err -> {
@@ -448,23 +437,35 @@ test("the build's default C compiler is probed, not the literal clang", {
   // (issues/fixed/2026-11-03-the-build-runner-cc-probe-test-fails-on-every-rerun-on-one-box.md).
   scratch := `/tmp/yo_build_cc_probe_fixture.${process_id().to_string()}`;
   empty := `/tmp/yo_build_cc_probe_fixture_empty.${process_id().to_string()}`;
-  io.await(create_dir_all(Path.new(scratch.clone()), io), IoExn(io : io, exn : io_exn));
-  io.await(create_dir_all(Path.new(empty.clone()), io), IoExn(io : io, exn : io_exn));
+  match(io.await(create_dir_all(Path.new(scratch.clone()), io), io), .Ok(v) => v, .Err(err) => {
+        assert(false, `test io failed: ${err.*.to_string()}`);
+        return(());
+      });
+  match(io.await(create_dir_all(Path.new(empty.clone()), io), io), .Ok(v) => v, .Err(err) => {
+        assert(false, `test io failed: ${err.*.to_string()}`);
+        return(());
+      });
   self_argv := args();
   exe_suffix := if(platform == Platform.Windows, String.from(".exe"), String.new());
   // A `cc` but NO `clang`: the clang-less box the issue was filed from.
-  io.await(
+  match(io.await(
     copy(Path.new(&self_argv(usize(0))), Path.new(`${scratch}/cc${exe_suffix}`), io),
-    IoExn(io : io, exn : io_exn)
-  );
+    io
+  ), .Ok(v) => v, .Err(err) => {
+        assert(false, `test io failed: ${err.*.to_string()}`);
+        return(());
+      });
   cur_path := match(env.var(`PATH`), .Ok(pv) => pv, .Err(_) => String.new());
   _sp := env.set_var(String.from("PATH"), scratch.clone());
   cc_only := _resolve_c_compiler(&Option(String).None, io, loud_cc_exn);
   // clang present again: the probe's first candidate must win over cc.
-  io.await(
+  match(io.await(
     copy(Path.new(&self_argv(usize(0))), Path.new(`${scratch}/clang${exe_suffix}`), io),
-    IoExn(io : io, exn : io_exn)
-  );
+    io
+  ), .Ok(v) => v, .Err(err) => {
+        assert(false, `test io failed: ${err.*.to_string()}`);
+        return(());
+      });
   clang_first := _resolve_c_compiler(&Option(String).None, io, loud_cc_exn);
   // An explicit --cc wins without probing: gcc is NOT on the masked PATH.
   explicit := _resolve_c_compiler(&Option(String).Some(String.from("gcc")), io, loud_cc_exn);

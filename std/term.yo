@@ -18,7 +18,7 @@
 //! Both are additive to add and breaking to change afterwards, so they belong
 //! before the freeze rather than after.
 import("./string");
-{ Exception } :: import("./error");
+{ AnyError, Exception } :: import("./error");
 { IoError } :: import("./sys/errors");
 { env } :: import("./env");
 IO_tty :: import("./sys/tty");
@@ -68,11 +68,11 @@ supports_color :: (fn(s : &Stream) -> bool)(
 /// Throws `IoError` when `s` is not a terminal or the mode change fails.
 /// ALWAYS pair with `restore_mode()` — a process exiting in raw mode leaves
 /// the user's shell unreadable.
-enter_raw_mode :: (fn(s : &Stream, exn : Exception) -> unit)({
+enter_raw_mode :: (fn(s : &Stream) -> Result(unit, AnyError))({
   fd := _fd_of(s);
-  IoError.check(IO_tty.tty_init(fd), exn);
-  IoError.check(IO_tty.tty_set_mode(fd, IO_tty.TTY_MODE_RAW), exn);
-  ()
+  try(IoError.check(IO_tty.tty_init(fd)));
+  try(IoError.check(IO_tty.tty_set_mode(fd, IO_tty.TTY_MODE_RAW)));
+  .Ok(())
 });
 /// Restore the terminal mode saved by the first `enter_raw_mode` call.
 /// Safe to call when raw mode was never entered.

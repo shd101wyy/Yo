@@ -383,7 +383,7 @@ _scan_versions_root :: (
     if(!root_exists, {
       return(found);
     });
-    entries := e.io.await(read_dir(Path.new(owned_versions_dir.clone()), e.io), e);
+    entries := match(e.io.await(read_dir(Path.new(owned_versions_dir.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
     i := usize(0);
     while(i < entries.len(), {
       match(
@@ -454,14 +454,14 @@ clean_version_cache :: (
         version_dir := get_version_cache_dir(&version.*);
         dir_exists := e.io.await(exists(Path.new(&version_dir), e.io), e.io);
         if(dir_exists, {
-          e.io.await(remove_dir_all(Path.new(&version_dir), e.io), e);
+          match(e.io.await(remove_dir_all(Path.new(&version_dir), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
         });
       },
       .None => {
         versions_dir := get_global_versions_cache_dir();
         dir_exists := e.io.await(exists(Path.new(&versions_dir), e.io), e.io);
         if(dir_exists, {
-          e.io.await(remove_dir_all(Path.new(&versions_dir), e.io), e);
+          match(e.io.await(remove_dir_all(Path.new(&versions_dir), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
         });
       }
     );
@@ -489,7 +489,7 @@ _download_file :: (
     // 64 MiB default response cap.
     opts = opts.with_max_response_bytes(usize(536870912));
     resp := e.io.await(fetch_with(&owned_url, &opts, e.io), e);
-    e.io.await(write_string(Path.new(&owned_dest_path), &resp.body, e.io), e);
+    match(e.io.await(write_string(Path.new(&owned_dest_path), &resp.body, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
     `${resp.status}`
   })
 });
@@ -507,9 +507,9 @@ _cleanup_failed_download :: (
   io.async({ owned_version_dir, tmp_path : &tmp_path.* }(e : IoExn) => {
     ver_exists := e.io.await(exists(Path.new(&owned_version_dir), e.io), e.io);
     if(ver_exists, {
-      e.io.await(remove_dir_all(Path.new(&owned_version_dir), e.io), e);
+      match(e.io.await(remove_dir_all(Path.new(&owned_version_dir), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
     });
-    e.io.await(remove_dir_all(tmp_path, e.io), e);
+    match(e.io.await(remove_dir_all(tmp_path, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   })
 });
 /// Download a specific Yo version's native bundle from GitHub Releases and
@@ -629,7 +629,7 @@ download_version_to :: (
     tar_cmd = tar_cmd.arg(&tarball_path);
     tar_cmd = tar_cmd.arg(String.from("-C"));
     tar_cmd = tar_cmd.arg(&tmp_path_str);
-    tar_out := e.io.await(tar_cmd.output(e.io), e);
+    tar_out := match(e.io.await(tar_cmd.output(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
     if(!tar_out.status.success(), {
       e.io.await(_cleanup_failed_download(&version_dir, tmp_dir.path(), e.io, e.exn), e);
       e.exn.throw(dyn(Box.new(`Failed to extract ${bundle_name}.tar.gz for Yo v${owned_version}`)));
@@ -642,7 +642,7 @@ download_version_to :: (
     // conventional name only for the error message.
     (extracted_dir : String) = `${tmp_path_str}/${bundle_name}`;
     (found_root : bool) = false;
-    entries := e.io.await(read_dir(Path.new(&tmp_path_str), e.io), e);
+    entries := match(e.io.await(read_dir(Path.new(&tmp_path_str), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
     (ei : usize) = usize(0);
     while((ei < entries.len()) && (found_root == false), {
       cand := `${tmp_path_str}/${entries(ei).file_name}`;
@@ -662,12 +662,12 @@ download_version_to :: (
     // entry), then MOVE the extracted bundle root to the version directory.
     ver_exists := e.io.await(exists(Path.new(&version_dir), e.io), e.io);
     if(ver_exists, {
-      e.io.await(remove_dir_all(Path.new(&version_dir), e.io), e);
+      match(e.io.await(remove_dir_all(Path.new(&version_dir), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
     });
-    e.io.await(rename(Path.new(&extracted_dir), Path.new(&version_dir), e.io), e);
+    match(e.io.await(rename(Path.new(&extracted_dir), Path.new(&version_dir), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
     println(`Installed Yo v${owned_version} to ${version_dir}`);
     // 4. Clean up the temp directory (the tarball stays behind in it).
-    e.io.await(remove_dir_all(tmp_dir.path(), e.io), e);
+    match(e.io.await(remove_dir_all(tmp_dir.path(), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
     // 5. The release's Z3 solver comes with the compiler
     // (plans/backlog/DEFAULT_ON_VERIFICATION.md, step SD). A release that
     // publishes none, or a failed download, is a note, not a failed install:

@@ -200,18 +200,13 @@ _git_output_task :: (fn(sink(cmd) : Command, io : Io) -> Impl(Future(Output, IoE
     // the future's payload type — any other type fails def-eval and silently
     // hollows this SM (the C22-adjacent swallow hole); the value itself is
     // discarded, the task aborts either way.
-    swallow := Exception(
-      throw : (
-        _e -> unwind(
-          Output(
+    
+    match(e.io.await(cmd.output(e.io), e.io), .Ok(v) => v, .Err(_e) => return(Output(
             status : ExitStatus(raw : i32(0)),
             stdout : ArrayList(u8).new(),
             stderr : ArrayList(u8).new()
           )
-        )
-      )
-    );
-    e.io.await(cmd.output(e.io), IoExn(io : e.io, exn : swallow))
+        ))
   })
 );
 _git_version :: (
@@ -511,11 +506,11 @@ _link_store_trees :: (
     if(!has_git, {
       return(());
     });
-    e.io.await(create_dir_all(Path.new(deps_dir.clone()), e.io), e);
+    match(e.io.await(create_dir_all(Path.new(deps_dir.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
     // What is in `yo-out/deps` now — a dangling link is not `exists`, so the
     // directory listing (which reports a link as a link) is what says whether
     // a name has to be unlinked before it can be linked again.
-    entries := e.io.await(read_dir(Path.new(deps_dir.clone()), e.io), e);
+    entries := match(e.io.await(read_dir(Path.new(deps_dir.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
     (pi : usize) = usize(0);
     while(pi < lock.packages.len(), {
       entry := lock.packages(pi).clone();
@@ -524,10 +519,10 @@ _link_store_trees :: (
       link := `${deps_dir}/${entry.name}`;
       is_link := _names_a_symlink(&entries, entry.name.clone());
       if((tree.len() > usize(0)) && is_link, {
-        e.io.await(remove_file(Path.new(link.clone()), e.io), e);
+        match(e.io.await(remove_file(Path.new(link.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
       });
       if(tree.len() > usize(0), {
-        e.io.await(symlink(Path.new(tree.clone()), Path.new(link.clone()), e.io), e);
+        match(e.io.await(symlink(Path.new(tree.clone()), Path.new(link.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
       });
     });
     ()
@@ -1165,8 +1160,8 @@ _read_dir_task :: (fn(dir : &String, io : Io) -> Impl(Future(ArrayList(DirEntry)
     // still applies: names are sorted by the consumer). The unwind payload
     // must match the future's payload type or def-eval fails and silently
     // hollows this SM; the value is discarded, the task aborts either way.
-    swallow := Exception(throw : (_e -> unwind(ArrayList(DirEntry).new())));
-    e.io.await(read_dir(Path.new(owned_dir.clone()), e.io), IoExn(io : e.io, exn : swallow))
+    
+    match(e.io.await(read_dir(Path.new(owned_dir.clone()), e.io), e.io), .Ok(v) => v, .Err(_e) => return(ArrayList(DirEntry).new()))
   })
 });
 /// Collect `*.yo` files under `dir`, skipping build outputs and VCS/tooling
@@ -1429,8 +1424,8 @@ _read_bytes_task :: (fn(path : &String, io : Io) -> Impl(Future(ArrayList(u8), I
     // `.None` at the JoinHandle below. The unwind payload must match the
     // future's payload type or def-eval fails and silently hollows this SM;
     // the value is discarded, the task aborts either way.
-    swallow := Exception(throw : (_e -> unwind(ArrayList(u8).new())));
-    e.io.await(read(Path.new(owned_path.clone()), e.io), IoExn(io : e.io, exn : swallow))
+    
+    match(e.io.await(read(Path.new(owned_path.clone()), e.io), e.io), .Ok(v) => v, .Err(_e) => return(ArrayList(u8).new()))
   })
 });
 /// Read a file into the stamp accumulator; `.None` (file vanished mid-walk)
@@ -1488,7 +1483,7 @@ _compiler_identity :: (fn(io : Io) -> Impl(Future(String, IoExn)))(
     if(exe_path.len() == usize(0), {
       return(String.from("unknown"));
     });
-    md := e.io.await(metadata(Path.new(exe_path.clone()), e.io), e);
+    md := match(e.io.await(metadata(Path.new(exe_path.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
     mt := md.modified();
     id := `${exe_path}:${md.len().to_string()}:${mt.secs.to_string()}.${mt.nanos.to_string()}`;
     g_compiler_identity = Option(String).Some(id.clone());
@@ -1830,8 +1825,8 @@ _write_string_task :: (fn(path : &String, data : &String, io : Io) -> Impl(Futur
     // `.None` at the JoinHandle below (the cache is an optimization). The
     // unwind payload matches the future's payload — write_string's own
     // unit — or def-eval fails and silently hollows this SM.
-    swallow := Exception(throw : (_e -> unwind(())));
-    e.io.await(write_string(Path.new(owned_path.clone()), owned_data.clone(), e.io), IoExn(io : e.io, exn : swallow))
+    
+    match(e.io.await(write_string(Path.new(owned_path.clone()), owned_data.clone(), e.io), e.io), .Ok(v) => v, .Err(_e) => return(()))
   })
 });
 /// Record the stamp; failures are silent (the cache is an optimization).
@@ -1900,7 +1895,7 @@ compile_artifact :: (
     // Without this the compiler is handed `-o <missing dir>/<name>` and dies with
     // a bare ENOENT — "file or directory not found" — with nothing to say which
     // path was missing. `yo build` could not build ANYTHING in a fresh project.
-    e.io.await(create_dir_all(Path.new(output_dir.clone()), e.io), e);
+    match(e.io.await(create_dir_all(Path.new(output_dir.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
     output_name := get_artifact_output_file_name(
       artifact.kind,
       artifact.name.clone(),
@@ -2371,7 +2366,7 @@ compile_artifact :: (
         .None => false
       );
     }, {
-      st := e.io.await(cmd.status(e.io), e);
+      st := match(e.io.await(cmd.status(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
       compile_ok = st.success();
       if(!compile_ok, {
         fail_code = st.code().unwrap_or(i32(-1));
@@ -2419,7 +2414,7 @@ compile_artifact :: (
     if(!compile_ok, {
       stale_artifact := `${output_path.to_string()}${lib_suffix}`;
       if(e.io.await(exists(Path.new(&stale_artifact), e.io), e.io), {
-        e.io.await(remove_file(Path.new(&stale_artifact), e.io), e);
+        match(e.io.await(remove_file(Path.new(&stale_artifact), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
       });
     });
     cond(
@@ -2493,7 +2488,7 @@ run_executable :: (
     });
     // Streamed, not captured: the program the user asked to run must write
     // to the user's terminal. Capturing swallowed its output entirely.
-    st := e.io.await(cmd.status(e.io), e);
+    st := match(e.io.await(cmd.status(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
     _cd_back := set_current_dir(Path.new(&prev_dir));
     if(st.success(), Result(unit, String).Ok(()), {
       code := st.code().unwrap_or(i32(-1));
@@ -2537,7 +2532,7 @@ run_verify_step :: (
       cmd = cmd.arg(String.from("--strict"));
     });
     // Streamed, not captured — the per-function report is the point.
-    st := e.io.await(cmd.status(e.io), e);
+    st := match(e.io.await(cmd.status(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
     if(st.success(), Result(unit, String).Ok(()), {
       code := st.code().unwrap_or(i32(-1));
       Result(unit, String).Err(`Verification failed (exit ${code})`)
@@ -2603,7 +2598,7 @@ run_test_suite :: (
     });
     // Streamed, not captured — the test runner's own report is the point of
     // running it.
-    st := e.io.await(cmd.status(e.io), e);
+    st := match(e.io.await(cmd.status(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
     if(st.success(), Result(unit, String).Ok(()), {
       code := st.code().unwrap_or(i32(-1));
       Result(unit, String).Err(`Tests failed (exit ${code})`)

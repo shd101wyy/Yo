@@ -80,7 +80,7 @@
 pragma(Pragma.AllowUnsafe);
 { ArrayList } :: import("../collections/array-list");
 { String } :: import("../string");
-{ Exception, IoExn } :: import("../error");
+{ AnyError, Exception, IoExn } :: import("../error");
 { IoError } :: import("../sys/errors");
 IO_process :: import("../sys/process");
 IO_file :: import("../sys/file");
@@ -398,7 +398,7 @@ _spawn_with_fds :: (
     stdout_fd : i32,
     stderr_fd : i32,
     io : Io
-  ) -> Impl(Future(i32, IoExn))
+  ) -> Impl(Future(Result(i32, AnyError), Io))
 )({
   // Build the C-string storage BEFORE entering the async closure so the
   // closure doesn't have to capture `self` directly. `self : Command` is an
@@ -444,7 +444,7 @@ _spawn_with_fds :: (
   unsafe(fflush(.Some(stdout)));
   io.async(e => {
     if(has_interior_nul, {
-      e.exn.throw(dyn(Box.new(IoError.InvalidInput)));
+      return(.Err(dyn(Box.new(IoError.InvalidInput))));
     });
     argc := storage.len();
     // Allocate argv buffer: argc entries + 1 null terminator.
@@ -505,7 +505,7 @@ _spawn_with_fds :: (
       },
       .None => ()
     );
-    pid := e.io.await(IO_process.spawn_cwd(program_cstr, argv_buf, envp_arg, stdin_fd, stdout_fd, stderr_fd, cwd_ptr, e.io), e.io);
+    pid := e.await(IO_process.spawn_cwd(program_cstr, argv_buf, envp_arg, stdin_fd, stdout_fd, stderr_fd, cwd_ptr, e), e);
     // Free argv/envp buffers (storage lists drop naturally at scope end).
     free(.Some(argv_raw));
     match(
@@ -513,7 +513,7 @@ _spawn_with_fds :: (
       .Some(em) => free(.Some(em)),
       .None => ()
     );
-    IoError.check(pid, e.exn)
+    .Ok(try(IoError.check(pid)))
   })
 });
 // Configure the PARENT's end of a pipe shared with a child.
@@ -531,29 +531,29 @@ _spawn_with_fds :: (
 //    pipes cannot use overlapped I/O), so O_NONBLOCK is neither needed nor
 //    settable there — PIPE_NOWAIT would turn an empty pipe into an error
 //    (issues/fixed/command-output-windows-pipe-read-blocks-the-event-loop.md).
-_mark_parent_end :: (fn(fd : i32, exn : Exception) -> unit)({
-  IoError.check(__yo_sync_fcntl_setfd(fd, i32(FD_CLOEXEC)), exn);
+_mark_parent_end :: (fn(fd : i32) -> Result(unit, AnyError))({
+  try(IoError.check(__yo_sync_fcntl_setfd(fd, i32(FD_CLOEXEC))));
   cond(
     (__yo_process_platform() == "windows") => (),
     true => {
-      flags := IoError.check(__yo_sync_fcntl_getfl(fd), exn);
-      IoError.check(__yo_sync_fcntl_setfl(fd, flags | i32(O_NONBLOCK)), exn);
+      flags := try(IoError.check(__yo_sync_fcntl_getfl(fd)));
+      try(IoError.check(__yo_sync_fcntl_setfl(fd, flags | i32(O_NONBLOCK))));
     }
   );
-});
+ .Ok(()) });
 // Read all available bytes from `fd` into a freshly returned ArrayList(u8)
 // until EOF (read returns 0).
-_drain_fd :: (fn(fd : i32, io : Io) -> Impl(Future(ArrayList(u8), IoExn)))(
+_drain_fd :: (fn(fd : i32, io : Io) -> Impl(Future(Result(ArrayList(u8), AnyError), Io)))(
   io.async(e => {
     buf_size := usize(4096);
     buf := (*u8)(malloc(buf_size).unwrap());
     mut(out) := ArrayList(u8).new();
     while(true, {
-      n := e.io.await(IO_file.read(fd, buf, u32(buf_size), u64(0), e.io), e.io);
+      n := e.await(IO_file.read(fd, buf, u32(buf_size), u64(0), e), e);
       cond(
         (n < i32(0)) => {
           free(.Some((*void)(buf)));
-          e.exn.throw(dyn(Box.new(IoError.from_errno(i32(0) - n))));
+          return(.Err(dyn(Box.new(IoError.from_errno(i32(0) - n)))));
         },
         (n == i32(0)) => break,
         true => {
@@ -566,7 +566,7 @@ _drain_fd :: (fn(fd : i32, io : Io) -> Impl(Future(ArrayList(u8), IoExn)))(
       );
     });
     free(.Some((*void)(buf)));
-    out
+    .Ok(out)
   })
 );
 // ============================================================================
@@ -576,31 +576,31 @@ impl(
   Command,
   /// Spawn the child with stdio inherited from the parent, wait for it to
   /// exit, and return its `ExitStatus`.
-  status : (fn(self : &Self, io : Io) -> Impl(Future(ExitStatus, IoExn)))({
+  status : (fn(self : &Self, io : Io) -> Impl(Future(Result(ExitStatus, AnyError), Io)))({
     // The future owns a copy of the command, so it borrows nothing: it may be
     // spawned, and the caller's `Command` is free to change or drop.
     cmd := self.clone();
-    io.async({ cmd, io }(e : IoExn) => {
-      pid := e.io.await(
+    io.async({ cmd, io }(e : Io) => {
+      pid := try(e.await(
         _spawn_with_fds(&cmd, i32(-1), i32(-1), i32(-1), io),
         e
-      );
-      raw := e.io.await(IO_process.waitpid(pid, i32(0), e.io), e.io);
-      IoError.check(raw, e.exn);
-      ExitStatus(raw : raw)
+      ));
+      raw := e.await(IO_process.waitpid(pid, i32(0), e), e);
+      try(IoError.check(raw));
+      .Ok(ExitStatus(raw : raw))
     })
   }),
   /// Spawn the child with stdout and stderr captured through pipes. Waits for
   /// the child to exit and returns the exit status plus the captured bytes.
-  output : (fn(self : &Self, io : Io) -> Impl(Future(Output, IoExn)))({
+  output : (fn(self : &Self, io : Io) -> Impl(Future(Result(Output, AnyError), Io)))({
     // The future owns a copy of the command, as `status`'s does.
     cmd := self.clone();
-    io.async({ cmd, io }(e : IoExn) => {
+    io.async({ cmd, io }(e : Io) => { e_exn := Exception(throw : (err -> unwind(.Err(err)))); e_bundle := IoExn(io : e, exn : e_exn);
       // Create stdout and stderr pipes.
       mut(out_fd_buf) := MaybeUninit(Array(i32, usize(2))).new();
       out_fd := (*i32)(out_fd_buf.as_ptr());
       pr1 := IO_pipe.pipe(out_fd);
-      IoError.check(pr1, e.exn);
+      try(IoError.check(pr1));
       ();
       out_read := (out_fd.add(usize(0))).*;
       out_write := (out_fd.add(usize(1))).*;
@@ -609,24 +609,24 @@ impl(
       pr2 := IO_pipe.pipe(err_fd);
       cond(
         (pr2 < i32(0)) => {
-          e.io.await(IO_file.close(out_read, e.io), e.io);
-          e.io.await(IO_file.close(out_write, e.io), e.io);
-          e.exn.throw(dyn(Box.new(IoError.from_errno(i32(0) - pr2))));
+          e.await(IO_file.close(out_read, e), e);
+          e.await(IO_file.close(out_write, e), e);
+          return(.Err(dyn(Box.new(IoError.from_errno(i32(0) - pr2)))));
         },
         true => ()
       );
       err_read := (err_fd.add(usize(0))).*;
       err_write := (err_fd.add(usize(1))).*;
-      _mark_parent_end(out_read, e.exn);
-      _mark_parent_end(err_read, e.exn);
+      try(_mark_parent_end(out_read));
+      try(_mark_parent_end(err_read));
       // Spawn child with the write ends of both pipes.
-      pid := e.io.await(
+      pid := try(e.await(
         _spawn_with_fds(&cmd, i32(-1), out_write, err_write, io),
         e
-      );
+      ));
       // Close write ends in parent so reads see EOF when child exits.
-      e.io.await(IO_file.close(out_write, e.io), e.io);
-      e.io.await(IO_file.close(err_write, e.io), e.io);
+      e.await(IO_file.close(out_write, e), e);
+      e.await(IO_file.close(err_write, e), e);
       // Drain both pipes CONCURRENTLY. Draining stdout to EOF first deadlocked
       // on any child that filled the 64 KiB stderr pipe before closing stdout
       // (it blocks in write(2); we block in read) —
@@ -635,28 +635,28 @@ impl(
       // handle is then JOINED — a suspension of this task, not a blocking
       // JoinHandle.await, which would nest the event loop from inside a task
       // (C37; plans/archive/ASYNC_IO_API_AUDIT.md A1).
-      err_task := e.io.spawn(_drain_fd(err_read, io), e);
-      stdout_buf := e.io.await(_drain_fd(out_read, io), e);
+      err_task := e.spawn(_drain_fd(err_read, io), e_bundle);
+      stdout_buf := try(e.await(_drain_fd(out_read, io), e));
       stderr_buf := match(
-        e.io.await(err_task.join(e.io), e.io),
+        e.await(err_task.join(e), e),
         .Some(b) => b,
         .None => {
           // The drain task unwound: its IoError already went to `e.exn`
           // (a throw inside a spawned task reaches the enclosing handlers);
           // if that handler resumed, report the pipe as unreadable here.
-          e.exn.throw(dyn(Box.new(IoError.from_errno(i32(5)))));
+          return(.Err(dyn(Box.new(IoError.from_errno(i32(5))))));
           ArrayList(u8).new()
         }
       );
-      e.io.await(IO_file.close(out_read, e.io), e.io);
-      e.io.await(IO_file.close(err_read, e.io), e.io);
-      raw := e.io.await(IO_process.waitpid(pid, i32(0), e.io), e.io);
-      IoError.check(raw, e.exn);
-      Output(
+      e.await(IO_file.close(out_read, e), e);
+      e.await(IO_file.close(err_read, e), e);
+      raw := e.await(IO_process.waitpid(pid, i32(0), e), e);
+      try(IoError.check(raw));
+      .Ok(Output(
         status : ExitStatus(raw : raw),
         stdout : stdout_buf,
         stderr : stderr_buf
-      )
+      ))
     })
   })
 );
@@ -705,16 +705,16 @@ impl(Child, !Sync());
 // an fd of -1 makes the syscall return EBADF, which `IoError.check` turns into
 // `IoError.BadFileDescriptor`. That is how a handle closed (or disposed)
 // before use reports itself, with no branch inside the `io.async` body.
-_pipe_write :: (fn(fd : i32, buf : *u8, size : usize, io : Io) -> Impl(Future(usize, IoExn)))(
+_pipe_write :: (fn(fd : i32, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, AnyError), Io)))(
   io.async(e => {
-    n := e.io.await(IO_file.write(fd, buf, u32(size), u64(0), e.io), e.io);
-    usize(IoError.check(n, e.exn))
+    n := e.await(IO_file.write(fd, buf, u32(size), u64(0), e), e);
+    .Ok(usize(try(IoError.check(n))))
   })
 );
-_pipe_read :: (fn(fd : i32, buf : *u8, size : usize, io : Io) -> Impl(Future(usize, IoExn)))(
+_pipe_read :: (fn(fd : i32, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, AnyError), Io)))(
   io.async(e => {
-    n := e.io.await(IO_file.read(fd, buf, u32(size), u64(0), e.io), e.io);
-    usize(IoError.check(n, e.exn))
+    n := e.await(IO_file.read(fd, buf, u32(size), u64(0), e), e);
+    .Ok(usize(try(IoError.check(n))))
   })
 );
 /// One parent pipe end, behind a `ChildStdin`/`ChildStdout`/`ChildStderr`'s
@@ -741,16 +741,16 @@ impl(
 /// or its drop would skip an fd that is still open. It is set BEFORE the close
 /// is submitted, so a task aborted mid-close cannot make the drop close a
 /// (possibly reused) descriptor again.
-_pipe_close :: (fn(end : *_PipeEnd, io : Io) -> Impl(Future(unit, IoExn)))(
+_pipe_close :: (fn(end : *_PipeEnd, io : Io) -> Impl(Future(Result(unit, AnyError), Io)))(
   io.async(
     e =>
       cond(
-        unsafe(end.*._closed) => (),
+        unsafe(end.*._closed) => .Ok(()),
         true => {
           unsafe(consume(end.*._closed = true));
-          result := e.io.await(IO_file.close(unsafe(end.*._fd), e.io), e.io);
-          IoError.check(result, e.exn);
-          ()
+          result := e.await(IO_file.close(unsafe(end.*._fd), e), e);
+          try(IoError.check(result));
+          .Ok(())
         }
       )
   )
@@ -780,10 +780,10 @@ impl(
   /// Whether the handle has been closed.
   is_closed : (fn(self : &Self) -> bool)(self._cell.*._closed),
   /// Close the write end — the child sees EOF. Safe to call multiple times.
-  close : (fn(self : &Self, io : Io) -> Impl(Future(unit, IoExn)))(
-    io.async({ self : &self.*, io }(e : IoExn) => {
-      e.io.await(_pipe_close(addr_of(self._cell.*), io), e);
-    })
+  close : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, AnyError), Io)))(
+    io.async({ self : &self.*, io }(e : Io) => {
+      try(e.await(_pipe_close(addr_of(self._cell.*), io), e));
+     .Ok(()) })
   )
 );
 impl(
@@ -794,7 +794,7 @@ impl(
     write : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(usize, IoExn)))(
       io.async({ self : &self.*, buf, size, io }(e : IoExn) => {
         raw := cond(self._cell.*._closed => i32(-1), true => self._cell.*._fd);
-        e.io.await(_pipe_write(raw, buf, size, io), e)
+        match(e.io.await(_pipe_write(raw, buf, size, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err))
       })
     ),
     /// A no-op that always succeeds: a pipe write goes straight to the
@@ -814,14 +814,14 @@ impl(
   ChildStdin,
   /// Write a `String`, in full. `File.write_string` spells the same
   /// convenience.
-  write_string : (fn(self : &Self, data : &String, io : Io) -> Impl(Future(usize, IoExn)))(
-    io.async({ self : &self.*, data : &data.* }(e : IoExn) => {
+  write_string : (fn(self : &Self, data : &String, io : Io) -> Impl(Future(Result(usize, AnyError), Io)))(
+    io.async({ self : &self.*, data : &data.* }(e : Io) => { e_exn := Exception(throw : (err -> unwind(.Err(err)))); e_bundle := IoExn(io : e, exn : e_exn);
       bytes := &data.*;
       cond(
-        (bytes.len() == usize(0)) => usize(0),
+        (bytes.len() == usize(0)) => .Ok(usize(0)),
         true => {
-          e.io.await(self.write_all(bytes.ptr().unwrap(), bytes.len(), e.io), e);
-          bytes.len()
+          e.await(self.write_all(bytes.ptr().unwrap(), bytes.len(), e), e_bundle);
+          .Ok(bytes.len())
         }
       )
     })
@@ -834,10 +834,10 @@ impl(
   /// Whether the handle has been closed.
   is_closed : (fn(self : &Self) -> bool)(self._cell.*._closed),
   /// Close the read end. Safe to call multiple times.
-  close : (fn(self : &Self, io : Io) -> Impl(Future(unit, IoExn)))(
-    io.async({ self : &self.*, io }(e : IoExn) => {
-      e.io.await(_pipe_close(addr_of(self._cell.*), io), e);
-    })
+  close : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, AnyError), Io)))(
+    io.async({ self : &self.*, io }(e : Io) => {
+      try(e.await(_pipe_close(addr_of(self._cell.*), io), e));
+     .Ok(()) })
   )
 );
 impl(
@@ -848,7 +848,7 @@ impl(
     read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(usize, IoExn)))(
       io.async({ self : &self.*, buf, size, io }(e : IoExn) => {
         raw := cond(self._cell.*._closed => i32(-1), true => self._cell.*._fd);
-        e.io.await(_pipe_read(raw, buf, size, io), e)
+        match(e.io.await(_pipe_read(raw, buf, size, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err))
       })
     )
   )
@@ -860,10 +860,10 @@ impl(
   /// Whether the handle has been closed.
   is_closed : (fn(self : &Self) -> bool)(self._cell.*._closed),
   /// Close the read end. Safe to call multiple times.
-  close : (fn(self : &Self, io : Io) -> Impl(Future(unit, IoExn)))(
-    io.async({ self : &self.*, io }(e : IoExn) => {
-      e.io.await(_pipe_close(addr_of(self._cell.*), io), e);
-    })
+  close : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, AnyError), Io)))(
+    io.async({ self : &self.*, io }(e : Io) => {
+      try(e.await(_pipe_close(addr_of(self._cell.*), io), e));
+     .Ok(()) })
   )
 );
 impl(
@@ -874,7 +874,7 @@ impl(
     read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(usize, IoExn)))(
       io.async({ self : &self.*, buf, size, io }(e : IoExn) => {
         raw := cond(self._cell.*._closed => i32(-1), true => self._cell.*._fd);
-        e.io.await(_pipe_read(raw, buf, size, io), e)
+        match(e.io.await(_pipe_read(raw, buf, size, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err))
       })
     )
   )
@@ -937,23 +937,23 @@ impl(
   ),
   /// Write bytes into the child's piped stdin. Requires `stdin(Stdio.Piped)`.
   /// Throws `BadFileDescriptor` once `take_stdin()` has moved the fd out.
-  write_stdin : (fn(self : &Self, data : &ArrayList(u8), io : Io) -> Impl(Future(usize, IoExn)))(
-    io.async({ self : &self.*, data : &data.* }(e : IoExn) => {
+  write_stdin : (fn(self : &Self, data : &ArrayList(u8), io : Io) -> Impl(Future(Result(usize, AnyError), Io)))(
+    io.async({ self : &self.*, data : &data.* }(e : Io) => {
       fd := match(
         self._cell.*._stdin_fd,
         .Some(f) => f,
         .None => {
-          e.exn.throw(dyn(Box.new(IoError.BadFileDescriptor)));
+          return(.Err(dyn(Box.new(IoError.BadFileDescriptor))));
           i32(-1)
         }
       );
-      n := e.io.await(IO_file.write(fd, data.ptr().unwrap(), u32(data.len()), u64(0), e.io), e.io);
-      usize(IoError.check(n, e.exn))
+      n := e.await(IO_file.write(fd, data.ptr().unwrap(), u32(data.len()), u64(0), e), e);
+      .Ok(usize(try(IoError.check(n))))
     })
   ),
   /// Close the child's stdin pipe — the EOF the child is usually waiting for.
-  close_stdin : (fn(self : &Self, io : Io) -> Impl(Future(unit, IoExn)))(
-    io.async({ self : &self.* }(e : IoExn) => {
+  close_stdin : (fn(self : &Self, io : Io) -> Impl(Future(unit, Io)))(
+    io.async({ self : &self.* }(e : Io) => {
       match(
         self._cell.*._stdin_fd,
         .Some(f) => {
@@ -961,58 +961,58 @@ impl(
           // Cleared BEFORE the await: a task aborted mid-close must not let
           // the state's `Drop` close the (possibly reused) fd again.
           unsafe(consume(st.*._stdin_fd = Option(i32).None));
-          e.io.await(IO_file.close(f, e.io), e.io);
+          e.await(IO_file.close(f, e), e);
         },
         .None => ()
       );
     })
   ),
   /// Read the child's piped stdout to EOF. Requires `stdout(Stdio.Piped)`.
-  read_stdout_to_end : (fn(self : &Self, io : Io) -> Impl(Future(ArrayList(u8), IoExn)))(
-    io.async({ self : &self.* }(e : IoExn) => {
+  read_stdout_to_end : (fn(self : &Self, io : Io) -> Impl(Future(Result(ArrayList(u8), AnyError), Io)))(
+    io.async({ self : &self.* }(e : Io) => {
       fd := match(
         self._cell.*._stdout_fd,
         .Some(f) => f,
         .None => {
-          e.exn.throw(dyn(Box.new(IoError.BadFileDescriptor)));
+          return(.Err(dyn(Box.new(IoError.BadFileDescriptor))));
           i32(-1)
         }
       );
-      out := e.io.await(_drain_fd(fd, e.io), e);
-      out
+      out := try(e.await(_drain_fd(fd, e), e));
+      .Ok(out)
     })
   ),
   /// Read the child's piped stderr to EOF. Requires `stderr(Stdio.Piped)`.
-  read_stderr_to_end : (fn(self : &Self, io : Io) -> Impl(Future(ArrayList(u8), IoExn)))(
-    io.async({ self : &self.* }(e : IoExn) => {
+  read_stderr_to_end : (fn(self : &Self, io : Io) -> Impl(Future(Result(ArrayList(u8), AnyError), Io)))(
+    io.async({ self : &self.* }(e : Io) => {
       fd := match(
         self._cell.*._stderr_fd,
         .Some(f) => f,
         .None => {
-          e.exn.throw(dyn(Box.new(IoError.BadFileDescriptor)));
+          return(.Err(dyn(Box.new(IoError.BadFileDescriptor))));
           i32(-1)
         }
       );
-      out := e.io.await(_drain_fd(fd, e.io), e);
-      out
+      out := try(e.await(_drain_fd(fd, e), e));
+      .Ok(out)
     })
   ),
   /// Send a signal to the child (e.g. 15 = SIGTERM, 9 = SIGKILL). A failure —
   /// `ESRCH` once the child has been reaped, `EPERM` — is thrown as an
   /// `IoError` through `exn`, Rust's `Child::kill -> io::Result<()>`.
-  kill : (fn(self : &Self, signum : i32, exn : Exception) -> unit)({
-    _rc := IoError.check(IO_process.kill(self._cell.*._pid, signum), exn);
-  }),
+  kill : (fn(self : &Self, signum : i32) -> Result(unit, AnyError))({
+    _rc := try(IoError.check(IO_process.kill(self._cell.*._pid, signum)));
+   .Ok(()) }),
   /// Wait for the child to exit and return its status. Closes any pipe fds
   /// still open on this handle.
-  wait : (fn(self : &Self, io : Io) -> Impl(Future(ExitStatus, IoExn)))(
-    io.async({ self : &self.* }(e : IoExn) => {
+  wait : (fn(self : &Self, io : Io) -> Impl(Future(Result(ExitStatus, AnyError), Io)))(
+    io.async({ self : &self.* }(e : Io) => {
       st := self._st();
       match(
         self._cell.*._stdin_fd,
         .Some(sf) => {
           unsafe(consume(st.*._stdin_fd = Option(i32).None));
-          e.io.await(IO_file.close(sf, e.io), e.io);
+          e.await(IO_file.close(sf, e), e);
         },
         .None => ()
       );
@@ -1020,7 +1020,7 @@ impl(
         self._cell.*._stdout_fd,
         .Some(of) => {
           unsafe(consume(st.*._stdout_fd = Option(i32).None));
-          e.io.await(IO_file.close(of, e.io), e.io);
+          e.await(IO_file.close(of, e), e);
         },
         .None => ()
       );
@@ -1028,20 +1028,20 @@ impl(
         self._cell.*._stderr_fd,
         .Some(ef) => {
           unsafe(consume(st.*._stderr_fd = Option(i32).None));
-          e.io.await(IO_file.close(ef, e.io), e.io);
+          e.await(IO_file.close(ef, e), e);
         },
         .None => ()
       );
-      raw := e.io.await(IO_process.waitpid(self._cell.*._pid, i32(0), e.io), e.io);
-      IoError.check(raw, e.exn);
+      raw := e.await(IO_process.waitpid(self._cell.*._pid, i32(0), e), e);
+      try(IoError.check(raw));
       unsafe(consume(st.*._reaped = true));
-      ExitStatus(raw : raw)
+      .Ok(ExitStatus(raw : raw))
     })
   )
 );
 // One end-pair of a configured stream: (child_fd, parent_fd), -1 = absent.
 // SYNC — pipe(2) is synchronous and /dev/null opens through the sync shim.
-_stdio_fds :: (fn(mode : Stdio, child_reads : bool, exn : Exception) -> Array(i32, usize(2)))({
+_stdio_fds :: (fn(mode : Stdio, child_reads : bool) -> Result(Array(i32, usize(2)), AnyError))({
   mut(out) := Array(i32, usize(2))(i32(-1), i32(-1));
   match(
     mode,
@@ -1049,13 +1049,13 @@ _stdio_fds :: (fn(mode : Stdio, child_reads : bool, exn : Exception) -> Array(i3
     .Null => {
       devnull := `/dev/null`.to_string().to_cstr();
       f := IO_file.open_sync(devnull.ptr().unwrap(), i32(2), i32(0));
-      out(usize(0)) = IoError.check(f, exn);
+      out(usize(0)) = try(IoError.check(f));
     },
     .Piped => {
       mut(fd_buf) := MaybeUninit(Array(i32, usize(2))).new();
       fds := (*i32)(fd_buf.as_ptr());
       pr := IO_pipe.pipe(fds);
-      IoError.check(pr, exn);
+      try(IoError.check(pr));
       ();
       rd := (fds.add(usize(0))).*;
       wr := (fds.add(usize(1))).*;
@@ -1070,10 +1070,10 @@ _stdio_fds :: (fn(mode : Stdio, child_reads : bool, exn : Exception) -> Array(i3
           out(usize(1)) = rd;
         }
       );
-      _mark_parent_end(out(usize(1)), exn);
+      try(_mark_parent_end(out(usize(1))));
     }
   );
-  out
+  .Ok(out)
 });
 impl(
   Command,
@@ -1081,37 +1081,37 @@ impl(
   /// pipes whose parent ends live on the returned `Child`; `Inherit` shares
   /// the parent's stream; `Null` redirects to /dev/null. Call `wait()` to
   /// reap.
-  spawn : (fn(self : &Self, io : Io) -> Impl(Future(Child, IoExn)))({
+  spawn : (fn(self : &Self, io : Io) -> Impl(Future(Result(Child, AnyError), Io)))({
     // The future owns a copy of the command, as `status`'s does.
     cmd := self.clone();
-    io.async({ cmd, io }(e : IoExn) => {
-      in_pair := _stdio_fds(cmd._stdin, true, e.exn);
-      out_pair := _stdio_fds(cmd._stdout, false, e.exn);
-      err_pair := _stdio_fds(cmd._stderr, false, e.exn);
-      pid := e.io.await(
+    io.async({ cmd, io }(e : Io) => {
+      in_pair := try(_stdio_fds(cmd._stdin, true));
+      out_pair := try(_stdio_fds(cmd._stdout, false));
+      err_pair := try(_stdio_fds(cmd._stderr, false));
+      pid := try(e.await(
         _spawn_with_fds(&cmd, in_pair(usize(0)), out_pair(usize(0)), err_pair(usize(0)), io),
         e
-      );
+      ));
       // Close the CHILD ends in the parent (the child holds its own copies).
       cond(
         (in_pair(usize(0)) >= i32(0)) => {
-          e.io.await(IO_file.close(in_pair(usize(0)), e.io), e.io);
+          e.await(IO_file.close(in_pair(usize(0)), e), e);
         },
         true => ()
       );
       cond(
         (out_pair(usize(0)) >= i32(0)) => {
-          e.io.await(IO_file.close(out_pair(usize(0)), e.io), e.io);
+          e.await(IO_file.close(out_pair(usize(0)), e), e);
         },
         true => ()
       );
       cond(
         (err_pair(usize(0)) >= i32(0)) => {
-          e.io.await(IO_file.close(err_pair(usize(0)), e.io), e.io);
+          e.await(IO_file.close(err_pair(usize(0)), e), e);
         },
         true => ()
       );
-      Child(
+      .Ok(Child(
         _cell : Box.new(
           _ChildState(
             _pid : pid,
@@ -1121,7 +1121,7 @@ impl(
             _reaped : false
           )
         )
-      )
+      ))
     })
   })
 );
