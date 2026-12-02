@@ -158,11 +158,17 @@ impl(
   `std.debug.print`. `std/io/stdio`'s async handles are reactor operations and
   take `io`. This answers the "two writers" question in `stdio.yo`'s stability
   note.
-- **The effect row `E : Type.Struct` is unchanged.** `io` rides in the bundle
-  as it does today, which is what makes the task body's `io` the awaiter's
-  value. Whether the row survives once every row is `Io` (after
-  [`ERRORS_AS_VALUES`](../backlog/ERRORS_AS_VALUES.md) E-3 deletes `IoExn`) is its E-6,
-  `issues/questions/2026-11-28-does-future-keep-an-effect-row.md`.
+- **The effect row is dropped (decided 2026-12-02; E-6).** Today `io` rides in
+  the row `E : Type.Struct` as `io.await(f, e)` injects it, which is what makes
+  the task body's `io` the awaiter's value. The row existed to carry a
+  frame-bound handler to a task; E-5 of
+  [`ERRORS_AS_VALUES`](../backlog/ERRORS_AS_VALUES.md) deletes handlers and `Io`
+  is a `Copy` value, so the surface becomes `Future(T)`, `io.await(f)` and
+  `io.spawn(f)`, with the receiver as the `Io` the task runs under, and a user
+  capability is a capture or a parameter. `io.async((io : Io) => ...)` keeps
+  its one binder, fixed to `Io`. It lands as E-6a (v0.2.84, both spellings),
+  E-6b (v0.2.85, migration) and E-6c (v0.2.86, deletion). The decision:
+  `issues/fixed/2026-11-28-does-future-keep-an-effect-row.md`.
 
 ### 2.1 What the compiler owns
 
@@ -175,8 +181,8 @@ The stackless transform stays compiler-owned and untouched:
 
 These are the language, and none of them needs `io.vtable`. The compiler
 touches the vtable in exactly two lowerings:
-- `io.spawn(f, e)` becomes `io.vtable.spawn(io.ctx, f)` after the bundle
-  injection;
+- `io.spawn(f)` becomes `io.vtable.spawn(io.ctx, f)` after the receiver's `Io`
+  is injected into the frame;
 - `io.await` or `JoinHandle.await` **from a sync context** (`main`, a plain
   function) becomes `io.vtable.run_until(io.ctx, f)`.
 

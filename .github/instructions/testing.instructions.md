@@ -752,7 +752,7 @@ yo test ./tests/internal/parser.test.yo --parallel 1
   `compiler-internal-tests-selfhosted` job; the fast suite and the wasm/emcc jobs exclude it.
 - Run the relevant files whenever you modify `src/` or these tests.
 - **Two settings separate a verdict from noise:** `YO_TEST_LEAK_VERDICT=0` (CI sets it; the in-process
-  module evaluation leaks process-lifetime registries, `issues/self-hosted-emit-leaks-remaining-classes.md`,
+  module evaluation leaks, `issues/2026-10-18-four-compile-test-cases-fail-the-local-leak-verdict-on-develop.md`,
   so e.g. every `check-watch.test.yo` test otherwise fails as `Memory leak detected:`; ASan crash
   detection stays armed), and `--compile-timeout-ms 2400000` on a busy machine (the default 600 s
   deadline fails the batch with `Yo compilation exceeded the configured time limit`).

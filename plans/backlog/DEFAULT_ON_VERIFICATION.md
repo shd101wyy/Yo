@@ -307,7 +307,7 @@ In order. S0, S2 and SD need nothing else and start at v0.2.80. S1 followed S0 (
 | **SD** | Solver distribution (D9): a static build of the pinned Z3 for each release target, published with the release, and an install that keeps only that binary; the installer and `yo version install` fetch it with the compiler, and `yo build` fetches it on first need; a missing solver and one that cannot execute are probed once and reported in one line for the build; `--require-solver` / `YO_REQUIRE_SOLVER=1` for CI; solver presence in the artifact's input stamp (§5 items 8 and 9). **Built** (2026-11-26; on develop's tree and green in CI on all six targets 2026-12-01, `solver.yml` run 46578727733): `scripts/build-static-z3.sh`, `.github/workflows/solver.yml` (called by `release.yml`), `scripts/solver-smoke.sh`; what was decided is in §5 items 8 and 9 | M | nothing |
 | **S2** | **Done.** A proved result is capped by what it rests on: the satisfiability probe per `assumed()` contract (`contradictory`, a failure in every mode), the feasibility probe after a call to an `assumed()` callee (`infeasible`: the proofs on that path are voided, a failure in `verify`, the assert kept in `verify+`), and `ok` naming the assumed contracts it used (`assumes`, transitively through the run's verified callees). Cost and design: §3.1. Not in it: the entry-premise and conclusion probes of [`SELF_VERIFICATION.md`](SELF_VERIFICATION.md)'s vacuity gate | about a week | nothing |
 | **S3** | std bodies the verifier walks instead of `assumed()` | weeks; it is the shared bottleneck of [`POST_VBD_PLAN.md`](POST_VBD_PLAN.md) phase 4, item 1 | the raw-buffer model ([`THEOREM_PROVING_DIRECTION.md`](THEOREM_PROVING_DIRECTION.md) R1) |
-| **S4** | Incremental verification: an edit re-proves only the functions it changed, and a default-on `yo check` does not hold every function's state at once. Its three parts by §2.2: a solver pool, a per-function cache key, and a small budget for automatic obligations (§5 items 5 to 7), on position-independent cache keys (item 12). **S4-1, the keys, is built**; the rest is in §3.2 | L (SELF_VERIFICATION lever L8) | nothing |
+| **S4** | Incremental verification: an edit re-proves only the functions it changed, and a default-on `yo check` does not hold every function's state at once. Its three parts by §2.2: a solver pool, a per-function cache key, and a small budget for automatic obligations (§5 items 5 to 7), on position-independent cache keys (item 12). **S4-1, the keys, and S4-2, the pool, are built**; the rest is in §3.2 | L (SELF_VERIFICATION lever L8) | nothing |
 | **S5** | Subset growth until the coverage gate holds: strings, early return as an exit path ([`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) E-1v; it replaces "exceptions as exit paths", lever L2, withdrawn), trees as datatypes, collections through contracts | L (SELF_VERIFICATION levers L1, L3, L4) | S3 for L4 |
 | **S6a** | **Report by default** (D7). One PR, seed-gated where it adds or renames a pragma | M, plus the tree sweep below | S0, S4, SD; gates G3, G5, G6 |
 | **S6b** | **Erase by default** (D7). One PR, seed-gated where it removes a pragma name | S | S6a; gates G1, G2 |
@@ -479,7 +479,47 @@ own modules at S5's coverage) says otherwise, its key is a structural AST hash o
 function plus the hashes of the contracts it depends on, not the formatter's
 rendering, which changes between releases and carries comments.
 
-**S4-2, the solver pool (§5 item 5).** Designed in that item; built after S4-1.
+**S4-2, the solver pool (§5 item 5), as built (v0.2.83 lane `s4`).**
+
+- *Spawning* (`run_z3_scripts`, `src/verifier/z3.yo`). One `system(3)` call runs
+  `xargs -P <jobs> -n 1 sh -c '"$0" -smt2 "$1.smt2" > "$1.out" 2>&1; echo $? >
+  "$1.rc"'` over a list of script stems: a process starts as soon as one ends, no
+  thread is needed, and the harness stays synchronous (the header note of `z3.yo`).
+  `-P` is in GNU, BSD and BusyBox `xargs`. Each run's own exit code decides its
+  result, as `run_z3_script`'s does. Windows' `cmd.exe` has no such pool; there,
+  and with one job or one script, the scripts run one after another.
+- *Batching* (`_walk_window`, `_pool_queries`, `src/verifier/driver.yo`). With
+  more than one job, `verify_and_strip_tasks` walks tasks ahead of their turn until
+  their solver obligations fill the pool four times over, reads the cache for all
+  of them, solves the misses together, retries the ones left `unknown` together at
+  the escalated budget, stores the answers, and then builds each report in task
+  order from them. A query whose key an earlier query of the window has is
+  answered from that query's answer, as the cache would have. Probes (S2) still run
+  one at a time on their function's turn: each depends on the answer before it.
+- *Determinism.* Each query is still its own process under a deterministic budget,
+  and a window's walks keep task order and read nothing the solving or the strip
+  pass writes, so the verdicts are those of one job. Only the wall-clock backstop
+  can fire more often on a busier machine, and its `unknown` is never cached.
+- *Sizing.* `yo verify --jobs <n>` (default: one per hardware thread,
+  `available_parallelism()`); `yo compile` passes its own `--jobs`; `yo check` uses
+  one per hardware thread. `yo build` running several compiles at once multiplies
+  the pools; a shared budget across a build's nodes is left for S6a's "`yo build`
+  proves every module" work.
+- *Memory.* A window holds the walks of the functions it spans, a few dozen at most
+  (four obligations per job), not the run's.
+- *Measured 2026-12-01* (the stage-1 binary of `v0283/s4-2`, Z3 5.1.0, the §2.2
+  module shape, a fresh `YO_CACHE_DIR` per run, two interleaved runs each, the
+  32-core box at load 15 to 20):
+
+  | Module | `--jobs 1`: solving, wall | `--jobs 16`: solving, wall | Verdicts that differ |
+  | --- | --- | --- | --- |
+  | 70 functions, 140 queries (71 solved) | 10.4 / 9.9 s, 20.2 / 20.9 s | 2.0 / 1.9 s, 12.8 / 12.2 s | 0 of 140 |
+  | 280 functions, 560 queries (281 solved) | 41.4 / 42.5 s, 56.3 / 57.0 s | 6.7 / 7.1 s, 20.2 / 20.7 s | 0 of 560 |
+
+  Solving is 5 to 6 times faster at 16 jobs, not 16: each window waits for its
+  slowest query before the next is walked, the escalation round is a second
+  barrier, each `z3` start costs 12 to 14 ms, and the box was shared. Outcomes and
+  `cached` counts are the same at both widths.
 
 **S4-4, the two budgets (§5 item 7): design, decided 2026-12-01, not built.**
 
@@ -549,7 +589,7 @@ roadmap that says Yo code is verified by default.
 5. **Solve in parallel.** Every obligation is already its own process and its
    own cache entry, and the verdicts do not depend on order. *Judgment:* a
    pool of solver processes sized by `--jobs`; the cold numbers of §2.2
-   divide by the pool size.
+   divide by the pool size. **Built (S4-2, §3.2).**
 6. **Key the cache on the function, not only on the query.** A warm run
    re-walks every function to rebuild queries it then finds cached, which is
    the 4 ms per obligation of §2.2. *Judgment:* S4 stores, per function, a

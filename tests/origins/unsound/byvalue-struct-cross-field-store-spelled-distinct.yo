@@ -1,0 +1,21 @@
+// expect: E0923
+// GitHub #2215 Finding 2 (a), spelled: `Feed2(p, q)` types `world` over `p` and `out`'s pointee over `q`, so the
+// store of `world` through `out` widens `q`.
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+Feed2 :: (fn(comptime(p) : Origin, comptime(q) : Origin) -> comptime(Type))(
+  struct(world : &(ArrayList(i64), p), out : &mut Option(&(ArrayList(i64), q)))
+);
+stash :: (fn(generic(p : Origin, q : Origin), arg : Feed2(p, q)) -> unit)({
+  arg.out.* = .Some(arg.world);
+});
+main :: (fn() -> unit)({
+  mut(seen) := Option(&ArrayList(i64)).None;
+  {
+    mut(w) := ArrayList(i64).new();
+    w.push(i64(77));
+    stash(Feed2(w, seen)(world : &w, out : &mut seen));
+  };
+  match(seen, .Some(r) => println(`dangling elem: ${r(usize(0))}`), .None => println(`none`));
+});
+export(main);

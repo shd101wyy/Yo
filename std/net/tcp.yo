@@ -238,6 +238,17 @@ _shutdown_to_how :: (fn(how : Shutdown) -> i32)(
   )
 );
 export(Shutdown, make_sockaddr, sockaddr_to_socket_addr);
+/// A `SockAddr` an async body owns across an await: its `Drop` frees the
+/// buffer on every exit, an abort at the await included.
+_OwnedSockAddr :: struct(_addr : IO_tcp.SockAddr);
+impl(
+  _OwnedSockAddr,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)(
+      IO_tcp.free_sockaddr(self._addr)
+    )
+  )
+);
 /// The socket and its address behind a `TcpListener`'s `Box`. Its `Drop`
 /// closes the socket unless `close` already did.
 _TcpListenerState :: struct(
@@ -486,25 +497,30 @@ impl(
       );
       raw_fd := e.io.await(IO_tcp.socket(domain, SOCK_STREAM, i32(0), e.io), e.io);
       fd := NetError.check(raw_fd, e.exn);
+      // The stream and the address are owned by this body from here on, so a
+      // task aborted at an await below (a connect still pending when a
+      // `timeout` fires) drops them: the stream's `Drop` closes the socket and
+      // the address's frees its buffer.
+      mut(stream) := _new_stream(fd, addr, SocketAddr.any(u16(0)));
       own := SockInfo.own_stream_socket(fd);
       cond(
         (own < i32(0)) => {
-          e.io.await(IO_tcp.close(fd, e.io), e.io);
+          stream.close_sync();
           _throw_io(i32(0) - own, e.exn);
         },
         true => ()
       );
-      saddr := make_sockaddr(addr);
-      conn_result := e.io.await(IO_tcp.connect(fd, saddr.buf, saddr.len, e.io), e.io);
-      IO_tcp.free_sockaddr(saddr);
+      saddr := _OwnedSockAddr(_addr : make_sockaddr(addr));
+      conn_result := e.io.await(IO_tcp.connect(fd, saddr._addr.buf, saddr._addr.len, e.io), e.io);
       cond(
         (conn_result < i32(0)) => {
-          e.io.await(IO_tcp.close(fd, e.io), e.io);
+          stream.close_sync();
           _throw_io(i32(0) - conn_result, e.exn);
         },
         true => ()
       );
-      return(_new_stream(fd, addr, _read_local_addr(fd, SocketAddr.any(u16(0)))));
+      stream._cell.*._local_addr = _read_local_addr(fd, SocketAddr.any(u16(0)));
+      return(stream);
     })
   ),
   /// Write a `str` to the stream.

@@ -60,6 +60,17 @@ impl(
     })
   )
 );
+/// A `UnixAddr` an async body owns across an await: its `Drop` frees the
+/// buffer on every exit, an abort at the await included.
+_OwnedUnixAddr :: struct(_addr : IO_unix.UnixAddr);
+impl(
+  _OwnedUnixAddr,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)(
+      IO_unix.free_addr(self._addr)
+    )
+  )
+);
 /// A connected Unix-domain stream socket.
 ///
 /// A move-only value (its state is a `Box`): one owner closes the socket, and
@@ -186,9 +197,16 @@ impl(
     io.async(e => {
       raw_fd := e.io.await(IO_unix.socket_stream(e.io), e.io);
       fd := NetError.check(raw_fd, e.exn);
+      // The socket and the address are owned by this body from here on, so a
+      // task aborted at an await below (a connect still pending) drops them:
+      // the state's `Drop` closes the socket and the address's frees its
+      // buffer. Each close below marks the state closed BEFORE its await, as
+      // `_close_unix` does, so an abort during it cannot close twice.
+      mut(sock) := _UnixSocketState(_fd : fd, _is_closed : false);
       own := SockInfo.own_stream_socket(fd);
       cond(
         (own < i32(0)) => {
+          sock._is_closed = true;
           e.io.await(IO_unix.close(fd, e.io), e.io);
           _throw_io(i32(0) - own, e.exn);
         },
@@ -196,26 +214,27 @@ impl(
       );
       path_s := path_owned.to_string();
       cstr_bytes := match(path_s.to_cstr_checked(), .Ok(b) => b, .Err(_) => e.exn.throw(dyn(Box.new(IoError.InvalidInput))));
-      addr := IO_unix.make_sockaddr_un(cstr_bytes.ptr().unwrap());
+      addr := _OwnedUnixAddr(_addr : IO_unix.make_sockaddr_un(cstr_bytes.ptr().unwrap()));
       addr_buf := match(
-        addr.buf,
+        addr._addr.buf,
         .Some(p) => p,
         .None => {
+          sock._is_closed = true;
           e.io.await(IO_unix.close(fd, e.io), e.io);
           e.exn.throw(dyn(Box.new(NetError.from_io(IoError.NotSupported))));
           (*u8)("")
         }
       );
-      conn_result := e.io.await(IO_unix.connect(fd, addr_buf, addr.len, e.io), e.io);
-      IO_unix.free_addr(addr);
+      conn_result := e.io.await(IO_unix.connect(fd, addr_buf, addr._addr.len, e.io), e.io);
       cond(
         (conn_result < i32(0)) => {
+          sock._is_closed = true;
           e.io.await(IO_unix.close(fd, e.io), e.io);
           _throw_io(i32(0) - conn_result, e.exn);
         },
         true => ()
       );
-      return(UnixStream(_cell : Box.new(_UnixSocketState(_fd : fd, _is_closed : false))));
+      return(UnixStream(_cell : Box.new(sock)));
     })
   }),
   /// Write a `str` to the stream. Returns the number of bytes written.

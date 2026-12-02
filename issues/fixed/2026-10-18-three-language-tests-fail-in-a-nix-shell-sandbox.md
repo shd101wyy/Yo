@@ -4,7 +4,7 @@
 the machine, not the compiler, so a local Tier 1 run has to tell them apart by
 hand.
 
-**Status:** FIXED 2026-10-20 for the `env` and `datetime` cases (branch `fix/nix-shell-env-tests`). The `tcp` case is tracked by the still-open `issues/2026-10-17-the-non-routable-connect-test-leaks-its-pending-task-at-exit-where-test-net-stays-pending.md` (mitigated, unverified; below). Found 2026-10-18 while running the full suite for
+**Status:** FIXED 2026-10-20 for the `env` and `datetime` cases (branch `fix/nix-shell-env-tests`). The `tcp` case is tracked by the still-open `issues/fixed/2026-10-17-the-non-routable-connect-test-leaks-its-pending-task-at-exit-where-test-net-stays-pending.md` (mitigated, unverified; below). Found 2026-10-18 while running the full suite for
 `issues/fixed/a-field-write-through-a-shared-borrow-parameter-is-accepted-and-lost.md`
 (Linux x86_64 under WSL2, inside `nix-shell`). The `tcp` case fails the same
 way with the develop binary `5425cd7bf`; the other two depend only on the
@@ -59,7 +59,7 @@ from the shell; the `tcp` case is tracked by its own open doc.
   for one. The property under test is unchanged: `now()` is local time, not
   UTC.
 - **`tcp.test.yo`**: this is the same leak as
-  `issues/2026-10-17-the-non-routable-connect-test-leaks-its-pending-task-at-exit-where-test-net-stays-pending.md`,
+  `issues/fixed/2026-10-17-the-non-routable-connect-test-leaks-its-pending-task-at-exit-where-test-net-stays-pending.md`,
   which stays open. Its branch, `fix/tcp-nonroutable-connect-leak`, aborts the
   pending connect once its assertion has run; that is a mitigation, not yet
   confirmed by a Linux LeakSanitizer run on a network where TEST-NET-1 stays

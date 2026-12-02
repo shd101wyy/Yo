@@ -545,7 +545,7 @@ API that promises not to leak — and a possible `yo check` lint under
      `comptime_expect_error`,
      `issues/2026-10-24-comptime-expect-error-over-a-rejected-dyn-leaks-its-operand.md`),
      `tests/net/tcp.test.yo`'s non-routable connect
-     (`issues/2026-10-17-the-non-routable-connect-test-leaks-its-pending-task-at-exit-where-test-net-stays-pending.md`)
+     (`issues/fixed/2026-10-17-the-non-routable-connect-test-leaks-its-pending-task-at-exit-where-test-net-stays-pending.md`)
      and `tests/net/unix.test.yo`'s aborted accept
      (`issues/2026-10-22-an-aborted-accept-leaks-its-peer-address-buffers.md`).
      `yo test ./std --allocator debug`: 7/7. **No test outside the
