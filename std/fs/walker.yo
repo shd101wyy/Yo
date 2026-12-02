@@ -5,8 +5,8 @@
 //! ```yo
 //! { walk, WalkEntry } :: import("std/fs/walker");
 //!
-//! main :: (fn(io : Io, exn : Exception) -> unit)({
-//!   entries := io.await(walk(Path.new(`/tmp`), io), { io, exn });
+//! main :: (fn(io : Io) -> unit)({
+//!   entries := io.await(walk(Path.new(`/tmp`), io), io).expect("walk /tmp");
 //!   i := usize(0);
 //!   while(i < entries.len(), {
 //!     e := entries(i);
@@ -30,7 +30,7 @@
 //! and this is a materialised list, which decides two things a caller
 //! cannot work around: `walk` over a large tree allocates the entire tree
 //! (there is no "stop after the first match" — `glob` below pays exactly
-//! that cost), and ONE unreadable subdirectory throws out of the whole walk
+//! that cost), and ONE unreadable subdirectory fails the whole walk
 //! instead of surfacing as one failed item. `follow_symlinks` is also
 //! disabled outright on Windows
 //! (`issues/walker-follow-symlinks-windows-unsupported.md`). Freezing
@@ -183,8 +183,8 @@ _filter_by_pattern :: (fn(results : ArrayList(WalkEntry), root_s : &String, patt
 /// Walk the tree under `root` with explicit options, returning every entry
 /// found — the general form behind `walk` and `glob`.
 ///
-/// Async: awaited on the single-threaded event loop, and it throws `IoExn`
-/// as soon as any directory in the tree cannot be read (including `root`
+/// Async: awaited on the single-threaded event loop, and it resolves to
+/// `.Err(IoError)` as soon as any directory in the tree cannot be read (including `root`
 /// itself), discarding the entries collected so far. A tree the caller has
 /// only partial access to therefore needs `read_dir` per level rather than
 /// this.
@@ -308,7 +308,7 @@ walk_with :: (fn(root : &Path, options : &WalkOptions, io : Io) -> Impl(Future(R
 /// already holding one from a C API. Identical otherwise: the bytes are
 /// copied into a `Path` immediately. An undecodable or unterminated pointer
 /// yields an EMPTY path rather than an error (`Path.from_cstr`), which then
-/// throws when the walk tries to read it.
+/// fails when the walk tries to read it.
 walk_with_cstr :: (fn(root : *u8, options : &WalkOptions, io : Io) -> Impl(Future(Result(ArrayList(WalkEntry), IoError), Io)))(
   walk_with(Path.from_cstr(root), options, io)
 );
@@ -364,8 +364,8 @@ _glob_split :: (fn(pattern : &String) -> struct(base : String, rest : String))({
 });
 /// Expand a glob pattern against the filesystem — the Python/Node meaning:
 /// walk from the pattern's static prefix and return every matching path
-/// (files, dirs and symlinks alike; `**` crosses directories). Throws the
-/// walker's IoExn when the static base directory cannot be read.
+/// (files, dirs and symlinks alike; `**` crosses directories). `.Err` is the
+/// walker's `IoError` when the static base directory cannot be read.
 glob :: (fn(pattern : &String, io : Io) -> Impl(Future(Result(ArrayList(Path), IoError), Io)))({
   parts := _glob_split(pattern);
   io.async(e => {

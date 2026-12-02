@@ -8,17 +8,20 @@
 //! ```yo
 //! { File, read_to_string, write_string, OpenMode } :: import("std/fs/file");
 //!
-//! main :: (fn(io : Io, exn : Exception) -> unit)({
-//!   // Write a file
-//!   io.await(write_string(Path.new(`test.txt`), `hello world`, io), { io, exn });
+//! run :: (fn(io : Io) -> Impl(Future(Result(unit, AnyError), Io)))(
+//!   io.async(e => {
+//!     // Write a file
+//!     try(e.await(write_string(Path.new(`test.txt`), `hello world`, e), e));
 //!
-//!   // Read it back
-//!   content := io.await(read_to_string(Path.new(`test.txt`), io), { io, exn });
-//!   println(&content);
+//!     // Read it back
+//!     content := try(e.await(read_to_string(Path.new(`test.txt`), e), e));
+//!     println(&content);
 //!
-//!   // Open with OpenMode
-//!   f := io.await(File.open(Path.new(`test.txt`), .Read, io), { io, exn });
-//! });
+//!     // Open with OpenMode
+//!     f := try(e.await(File.open(Path.new(`test.txt`), .Read, e), e));
+//!     .Ok(())
+//!   })
+//! );
 //! ```
 //!
 //! ## Positions are per-handle, not per-descriptor
@@ -27,7 +30,7 @@
 //! the descriptor's own file offset never moves and `File._pos` is the only
 //! authority on "where am I". Two consequences a caller cannot see from the
 //! signatures: `seek`/`position` are pure arithmetic on the handle and never
-//! reach the OS (which is why `seek` needs only `exn`, not `io`), and every
+//! reach the OS (which is why `seek` is synchronous and takes no `io`), and every
 //! read through one `File` advances the same position — two interleaved async
 //! reads through the same handle read from wherever the other one left off,
 //! they do not each get their own cursor.
@@ -196,12 +199,12 @@ impl(
   /// argument otherwise, so passing one for a non-creating open is silently
   /// meaningless and this mirrors that.
   ///
-  /// Throws when `opts` names a contradictory combination (see
-  /// `OpenOptions.to_flags`): the thrown error is a `Context` carrying the
+  /// `.Err` when `opts` names a contradictory combination (see
+  /// `OpenOptions.to_flags`): the error is a `Context` carrying the
   /// explanation over an `IoError.InvalidInput`, so `to_string()` says which
   /// combination was rejected while `source()` still reports the kind Rust
   /// would report.
-  open_opts_with : (fn(path : &Path, opts : OpenOptions, perm : FilePermission, io : Io) -> Impl(Future(Result(File, IoError), Io)))({
+  open_opts_with : (fn(path : &Path, opts : OpenOptions, perm : FilePermission, io : Io) -> Impl(Future(Result(File, AnyError), Io)))({
     file_mode := cond(
       opts.creates() => i32(perm.mode),
       true => i32(0)
@@ -211,10 +214,10 @@ impl(
       flags := match(
         opts.to_flags(),
         .Ok(f) => f,
-        .Err(msg) => return(.Err(Context.new(&msg, dyn(Box.new(IoError.InvalidInput)))))
+        .Err(msg) => return(.Err(dyn(Box.new(Context.new(&msg, dyn(Box.new(IoError.InvalidInput)))))))
       );
       path_str := path_owned.clone();
-      cstr_bytes := match(path_str.to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(IoError.InvalidInput)));
+      cstr_bytes := match(path_str.to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(dyn(Box.new(IoError.InvalidInput)))));
       cstr := cstr_bytes.ptr().unwrap();
       result := e.await(IO_file.openat(AT_FDCWD, cstr, flags, file_mode, e), e);
       fd := try(IoError.check(result));
@@ -223,7 +226,7 @@ impl(
   }),
   /// Open a file at `path` with an `OpenOptions` flag set and default
   /// permissions (0o644).
-  open_opts : (fn(path : &Path, opts : OpenOptions, io : Io) -> Impl(Future(Result(File, IoError), Io)))(
+  open_opts : (fn(path : &Path, opts : OpenOptions, io : Io) -> Impl(Future(Result(File, AnyError), Io)))(
     File.open_opts_with(path, opts, FilePermission.default(), io)
   ),
   /// Open a file from a C string path with the given mode and default permissions.
@@ -672,7 +675,7 @@ is_dir_cstr :: (fn(path : *u8, io : Io) -> Impl(Future(bool, Io)))(
   is_dir(Path.from_cstr(path), io)
 );
 /// Resolve a path to its canonical absolute form (resolves symlinks, `.` and `..`).
-/// Throws if the path does not exist.
+/// `.Err` if the path does not exist.
 canonicalize :: (fn(path : &Path, io : Io) -> Impl(Future(Result(Path, IoError), Io)))({
   path_owned := path.clone();
   io.async(e => {

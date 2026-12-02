@@ -8,17 +8,19 @@
 //! { create_dir, remove_dir, read_dir } :: import("std/fs/dir");
 //! { Path } :: import("std/path");
 //!
-//! main :: (fn(io : Io, exn : Exception) -> unit)({
-//!   io.await(create_dir(Path.new(`/tmp/yo_test`), io), { io, exn });
-//!   entries := io.await(read_dir(Path.new(`/tmp/yo_test`), io), { io, exn });
-//!   io.await(remove_dir(Path.new(`/tmp/yo_test`), io), { io, exn });
-//! });
+//! run :: (fn(io : Io) -> Impl(Future(Result(unit, IoError), Io)))(
+//!   io.async(e => {
+//!     try(e.await(create_dir(Path.new(`/tmp/yo_test`), e), e));
+//!     entries := try(e.await(read_dir(Path.new(`/tmp/yo_test`), e), e));
+//!     try(e.await(remove_dir(Path.new(`/tmp/yo_test`), e), e));
+//!     .Ok(())
+//!   })
+//! );
 //! ```
 //!
 //! Every operation here is async: it submits to the single-threaded event
-//! loop and must be awaited, and it reports failure by throwing `IoExn`
-//! carrying the OS `errno` as an `IoError` (D1), never by returning a
-//! `Result`. Each `Path`-taking function has a `_str` twin that differs only
+//! loop and must be awaited, and it reports failure as an `.Err(IoError)`
+//! carrying the OS `errno`. Each `Path`-taking function has a `_str` twin that differs only
 //! in accepting a borrowed `str` literal.
 //!
 //! ## Stability
@@ -210,7 +212,7 @@ create_dir_all :: (fn(path : &Path, io : Io) -> Impl(Future(Result(unit, IoError
 create_dir_all_str :: (fn(path : &str, io : Io) -> Impl(Future(Result(unit, IoError), Io)))(
   create_dir_all(Path.new(String.from(path)), io)
 );
-/// Remove an empty directory. Throws if the directory is not empty.
+/// Remove an empty directory. `.Err` if the directory is not empty.
 remove_dir :: (fn(path : &Path, io : Io) -> Impl(Future(Result(unit, IoError), Io)))({
   path_owned := path.clone();
   io.async(e => {
@@ -294,7 +296,7 @@ symlink :: (fn(src : &Path, dst : &Path, io : Io) -> Impl(Future(Result(unit, Io
 });
 /// `symlink` (`str` path variant).
 symlink_str :: (fn(src : &str, dst : &str, io : Io) -> Impl(Future(Result(unit, IoError), Io)))(symlink(Path.new(String.from(src)), Path.new(String.from(dst)), io));
-/// Read a symlink's target (`std::fs::read_link`). Throws for a path that is
+/// Read a symlink's target (`std::fs::read_link`). `.Err` for a path that is
 /// not a symlink (EINVAL) — like Rust.
 read_link :: (fn(path : &Path, io : Io) -> Impl(Future(Result(Path, IoError), Io)))({
   path_owned := path.clone();
@@ -345,7 +347,7 @@ _statx_file_type :: (fn(buf : *u8, buf_size : usize) -> FileType)({
 /// type. That is the same view `readdir`'s `d_type` gives, so a walk sees one
 /// consistent answer whatever the filesystem reports, and
 /// `WalkOptions.follow_symlinks` — not the stat — stays in charge of descent.
-/// Throws when the path cannot be stat'ed.
+/// `.Err` when the path cannot be stat'ed.
 file_type :: (fn(path : &Path, io : Io) -> Impl(Future(Result(FileType, IoError), Io)))({
   path_owned := path.clone();
   io.async(e => {

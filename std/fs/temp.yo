@@ -10,11 +10,14 @@
 //! ```yo
 //! { TempDir } :: import("std/fs/temp");
 //!
-//! main :: (fn(io : Io, exn : Exception) -> unit)({
-//!   dir := io.await(TempDir.new(io), { io, exn });
-//!   println(dir.path());
-//!   io.await(dir.remove(io), { io, exn }); // or let Drop clean up on drop
-//! });
+//! run :: (fn(io : Io) -> Impl(Future(Result(unit, IoError), Io)))(
+//!   io.async(e => {
+//!     dir := try(e.await(TempDir.new(e), e));
+//!     println(dir.path());
+//!     try(e.await(dir.remove(e), e)); // or let Drop clean up on drop
+//!     .Ok(())
+//!   })
+//! );
 //! ```
 //!
 //! ## Platform caveat — Windows naming is not atomic
@@ -25,7 +28,7 @@
 //! `_wmkdir`/`_wopen(_O_CREAT | _O_EXCL)` to create it
 //! (`src/codegen/async/runtime-io-windows.yo`). That leaves a window between
 //! the two, and `_wmktemp_s` offers only 26 candidate names per template per
-//! process with no retry here, so both constructors can throw `EEXIST` on
+//! process with no retry here, so both constructors can fail with `EEXIST` on
 //! Windows where POSIX would simply pick another name
 //! (`issues/stddoc-io-windows-temp-naming-is-not-atomic.md`). Treat a
 //! `TempDir`/`TempFile` construction as fallible on that platform even when
@@ -112,7 +115,7 @@ impl(
   /// creates the directory itself with mode `0700` — a temporary directory
   /// is never briefly world-readable — and retries until the name is unused.
   /// Windows takes the non-atomic path described in the module header. Async:
-  /// awaited on the event loop, and it throws `IoExn` carrying the errno if
+  /// awaited on the event loop, and it resolves to `.Err(IoError)` if
   /// `parent` does not exist, is not writable, or a name cannot be won.
   new_in : (fn(parent : &Path, io : Io) -> Impl(Future(Result(TempDir, IoError), Io)))({
     parent_owned := parent.clone();
@@ -161,7 +164,7 @@ impl(
   /// Remove the directory now and observe the outcome, instead of leaving it
   /// to `Drop`.
   ///
-  /// NON-RECURSIVE (`rmdir`), so it throws `IoExn` (`ENOTEMPTY`) if anything
+  /// NON-RECURSIVE (`rmdir`), so it is `.Err` (`ENOTEMPTY`) if anything
   /// is still inside — use `walker.remove_dir_all` for a populated tree.
   /// Idempotent: a second call is a no-op, and so is the `Drop` that
   /// follows, because both consult the same `_removed` flag. Async, awaited
@@ -243,7 +246,7 @@ impl(
   /// (`O_EXCL`) and the file is mode `0600` from the instant it exists — a
   /// temporary is never briefly world-readable. Windows takes the non-atomic
   /// path described in the module header. Async: awaited on the event loop,
-  /// and throws `IoExn` with the errno on failure.
+  /// and `.Err(IoError)` with the errno on failure.
   new_in : (fn(parent : &Path, io : Io) -> Impl(Future(Result(TempFile, IoError), Io)))({
     parent_owned := parent.clone();
     io.async(e => {
@@ -297,7 +300,7 @@ impl(
   /// instead of leaving it to `Drop`. The close comes FIRST so that
   /// Windows can delete the file at all (POSIX allows unlinking an open
   /// file; Windows does not). Idempotent, and the following `Drop`
-  /// becomes a no-op. Async, awaited on the event loop; throws `IoExn` if
+  /// becomes a no-op. Async, awaited on the event loop; `.Err(IoError)` if
   /// either step fails.
   remove : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, IoError), Io)))(
     io.async({ self : &self.*, io }(e : Io) =>

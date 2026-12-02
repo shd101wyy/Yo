@@ -7,11 +7,10 @@
 //!
 //! ```yo
 //! { Command } :: import("std/process/command");
-//! { Exception, AnyError } :: import("std/error");
 //!
-//! main :: (fn(io : Io, exn : Exception) -> unit)({
+//! main :: (fn(io : Io) -> unit)({
 //!   cmd := Command.new(`echo`).arg(`hello`).arg(`world`);
-//!   out := io.await(cmd.output(io), { io, exn });
+//!   out := io.await(cmd.output(io), io).expect("spawn echo");
 //!   assert(out.status.success(), "echo should succeed");
 //! });
 //! ```
@@ -71,8 +70,8 @@
 //! is additive; the duplicate stream API is not. Freezing follows the removal
 //! of the bespoke trio, not a release count.
 //!
-//! Settled and not blocking: `kill` throws through `Exception` rather than
-//! returning an errno (D1), and `ExitStatus`/`Stdio`/the
+//! Settled and not blocking: `kill` returns `Result(unit, IoError)` rather
+//! than an errno (D1), and `ExitStatus`/`Stdio`/the
 //! `Command` builder have been stable across the campaign. `kill` does take a
 //! raw signal NUMBER where Rust's takes none — deliberate, since the whole
 //! POSIX signal set is reachable and Windows has no equivalent to narrow it
@@ -901,7 +900,7 @@ impl(
   ///
   /// Taking MOVES the fd out of the `Child`: `wait()` no longer closes it, the
   /// returned handle owns it, and `write_stdin`/`close_stdin` on this `Child`
-  /// throw `BadFileDescriptor` from then on. Dropping the handle closes the
+  /// return `.Err(BadFileDescriptor)` from then on. Dropping the handle closes the
   /// pipe, which is the EOF the child is usually waiting for.
   take_stdin : (fn(self : &Self) -> Option(ChildStdin))(
     match(
@@ -997,8 +996,8 @@ impl(
     })
   ),
   /// Send a signal to the child (e.g. 15 = SIGTERM, 9 = SIGKILL). A failure —
-  /// `ESRCH` once the child has been reaped, `EPERM` — is thrown as an
-  /// `IoError` through `exn`, Rust's `Child::kill -> io::Result<()>`.
+  /// `ESRCH` once the child has been reaped, `EPERM` — is an `.Err(IoError)`,
+  /// Rust's `Child::kill -> io::Result<()>`.
   kill : (fn(self : &Self, signum : i32) -> Result(unit, IoError))({
     _rc := try(IoError.check(IO_process.kill(self._cell.*._pid, signum)));
     .Ok(())
