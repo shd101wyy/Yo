@@ -526,9 +526,7 @@ derive(_Prepared, Clone);
 // nothing — HTTP/1.1 is persistent by default, and saying `keep-alive`
 // explicitly is what an HTTP/1.0 client does.
 _prepare :: (fn(url_str : &String, opts : &FetchOptions, keep_alive : bool) -> Result(_Prepared, AnyError))({
-  // D13: Url.parse returns a Result; this caller is already inside an effect
-  // scope, so it uses the _exn wrapper.
-  url := try(Url.parse_exn(url_str));
+  url := try(Url.parse(url_str));
   scheme := url.scheme();
   is_http := (scheme.* == `http`);
   is_https := (scheme.* == `https`);
@@ -603,15 +601,17 @@ _prepare :: (fn(url_str : &String, opts : &FetchOptions, keep_alive : bool) -> R
   );
   is_head := match(opts.method, .HEAD => true, _ => false);
   host_key := host.to_lowercase();
-  .Ok(_Prepared(
-    key : `${scheme}://${host_key}:${port.to_string()}`,
-    host : host,
-    port : port,
-    is_tls : is_https,
-    request : req.to_string(),
-    sent_close : (!keep_alive || user_close),
-    kind : cond(is_head => MessageKind.HeadResponse, true => MessageKind.Response)
-  ))
+  .Ok(
+    _Prepared(
+      key : `${scheme}://${host_key}:${port.to_string()}`,
+      host : host,
+      port : port,
+      is_tls : is_https,
+      request : req.to_string(),
+      sent_close : (!keep_alive || user_close),
+      kind : cond(is_head => MessageKind.HeadResponse, true => MessageKind.Response)
+    )
+  )
 });
 // Open a new connection to the prepared target.
 _connect :: (fn(prep : &_Prepared, io : Io) -> Impl(Future(Result(_Transport, AnyError), Io)))({
@@ -726,10 +726,12 @@ _fetch_once :: (
       // consuming match (`unwrap` reads through a borrow).
       conn := match(conn_opt, .Some(c) => c, .None => __yo_panic("unreachable: no connection"));
       _wn := try(e.await(conn.write_string(&prep.request, e), e));
-      framed := try(e.await(
-        read_http_message_buffered(&conn, opts_owned.max_response_bytes, prep.kind, &carry, e),
-        e
-      ));
+      framed := try(
+        e.await(
+          read_http_message_buffered(&conn, opts_owned.max_response_bytes, prep.kind, &carry, e),
+          e
+        )
+      );
       (mut(raw) : String) = String.new();
       (mut(framing_err) : Option(HttpError)) = Option(HttpError).None;
       match(
@@ -764,11 +766,13 @@ _fetch_once :: (
       cond(
         (dead && !retry_now) => {
           conn.close_sync();
-          return(.Err(
-            dyn(
-              Box.new(HttpError.ConnectionFailed(`the server closed the connection without sending a response`))
+          return(
+            .Err(
+              dyn(
+                Box.new(HttpError.ConnectionFailed(`the server closed the connection without sending a response`))
+              )
             )
-          ));
+          );
         },
         true => ()
       );
@@ -831,7 +835,7 @@ _fetch_once :: (
 /// scheme check as `UnsupportedScheme` (C1's rule) rather than being
 /// downgraded.
 _resolve_location :: (fn(base_str : &String, location : &String) -> Result(String, AnyError))({
-  base := try(Url.parse_exn(base_str));
+  base := try(Url.parse(base_str));
   match(
     base.join(location),
     .Ok(u) => .Ok(u.to_string()),
@@ -923,8 +927,8 @@ _fetch_follow :: (
 /// `timeout`), dropping this one aborts the request task instead of
 /// detaching it; a detached exchange went on to pool its connection into a
 /// client that had been dropped in the meantime (a heap use-after-free).
-_DeadlineOutcome :: enum(Done(response : HttpResponse), Elapsed, Aborted);
-_deadline_join :: (fn(h : JoinHandle(HttpResponse), limit : Duration, io : Io) -> Impl(Future(_DeadlineOutcome, Io)))({
+_DeadlineOutcome :: enum(Done(response : Result(HttpResponse, AnyError)), Elapsed, Aborted);
+_deadline_join :: (fn(h : JoinHandle(Result(HttpResponse, AnyError)), limit : Duration, io : Io) -> Impl(Future(_DeadlineOutcome, Io)))({
   ms := Rc(u64).new(u64(limit.as_millis()));
   io.async({ h, ms : Rc.clone(ms) }(io : Io) => {
     // Scoped before the first suspension: the future is awaited where it is
@@ -962,7 +966,7 @@ _fetch_deadline :: (
 )({
   url_str_owned := url_str.clone();
   opts_owned := opts.clone();
-  io.async(e => { e_exn := Exception(throw : (err -> unwind(.Err(err)))); e_bundle := IoExn(io : e, exn : e_exn);
+  io.async(e => {
     (mut(result) : HttpResponse) = HttpResponse.new(StatusCode.OK(), ``);
     match(
       opts_owned.timeout,
@@ -982,11 +986,11 @@ _fetch_deadline :: (
         //
         // A connection cut off here is owned by the aborted state machine, so
         // its `Drop` closes it — it never reaches the pool.
-        h := e.spawn(_fetch_follow(&url_str_owned, &opts_owned, pool, e), e_bundle);
+        h := e.spawn(_fetch_follow(&url_str_owned, &opts_owned, pool, e), e);
         match(
           e.await(_deadline_join(h, limit, e), e),
           .Done(resp) => {
-            result = resp;
+            result = try(resp);
           },
           .Elapsed => {
             return(.Err(dyn(Box.new(HttpError.Timeout))));
@@ -1068,10 +1072,12 @@ impl(
   /// where it is made.
   fetch : (fn(self : &Self, url_str : &String, io : Io) -> Impl(Future(Result(HttpResponse, AnyError), Io)))(
     io.async({ self : &self.*, url_str : &url_str.* }(e : Io) => {
-      resp := try(e.await(
-        _fetch_deadline(url_str, FetchOptions.new(), Option(*_HttpClientState).Some(self._pool()), e),
-        e
-      ));
+      resp := try(
+        e.await(
+          _fetch_deadline(url_str, FetchOptions.new(), Option(*_HttpClientState).Some(self._pool()), e),
+          e
+        )
+      );
       return(.Ok(resp));
     })
   ),

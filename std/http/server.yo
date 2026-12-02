@@ -110,8 +110,8 @@ impl(
     // and a borrow may cross an `Rc` deref.
     listener := Rc.clone(self.listener);
     max_request_bytes := self.max_request_bytes;
-    io.async(e => { e_exn := Exception(throw : (err -> unwind(.Err(err)))); e_bundle := IoExn(io : e, exn : e_exn);
-      stream := e.await(listener.*.accept(e), e_bundle);
+    io.async(e => {
+      stream := try(e.await(listener.*.accept(e), e));
       framed := try(e.await(read_http_message(&stream, max_request_bytes, MessageKind.Request, e), e));
       parsed := match(
         framed,
@@ -183,9 +183,10 @@ impl(
   /// Close the listening socket.
   close : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, AnyError), Io)))({
     listener := Rc.clone(self.listener);
-    io.async(e => { e_exn := Exception(throw : (err -> unwind(.Err(err)))); e_bundle := IoExn(io : e, exn : e_exn);
-      e.await(listener.*.close(e), e_bundle);
-     .Ok(()) })
+    io.async(e => {
+      try(e.await(listener.*.close(e), e));
+      .Ok(())
+    })
   })
 );
 export(HttpServer, DEFAULT_MAX_REQUEST_BYTES);

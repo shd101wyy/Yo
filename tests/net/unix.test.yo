@@ -111,12 +111,16 @@ test("binding an existing path throws AddressInUse", {
   path := _sock("dup.sock");
   _remove_stale(&path, io);
   first := match(io.await(UnixListener.bind(&path, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
-  
-  second := match(io.await(UnixListener.bind(&path, io), io), .Ok(v) => v, .Err(err) => {
-        msg := err.*.to_string();
-        assert(msg.contains(`in use`) || msg.contains(`already`), `expected AddressInUse, got: ${msg}`);
-        return(());
-      });
+
+  second := match(
+    io.await(UnixListener.bind(&path, io), io),
+    .Ok(v) => v,
+    .Err(err) => {
+      msg := err.*.to_string();
+      assert(msg.contains(`in use`) || msg.contains(`already`), `expected AddressInUse, got: ${msg}`);
+      return(());
+    }
+  );
   assert(false, "second bind must throw");
 });
 test("dup.sock cleanup", {
