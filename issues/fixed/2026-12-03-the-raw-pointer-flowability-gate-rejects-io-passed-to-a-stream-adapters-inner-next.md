@@ -83,11 +83,12 @@ error: Passing 'io' (type 'Io') to a call that can store it through 'v => ((v.(*
 
 ## Root cause
 
-1. **A `&mut` capture was judged like a borrow of the definer's place.** The
-   store `self._inner.next(io)` goes through the capture `self`, and the
-   capture's targets root at the enclosing function's `self` parameter. That
-   parameter is not the literal body's own, so `allow_parameter_source` was
-   false and the body's parameter `io` was not flowable.
+1. **A `&mut` capture was not judged as the place it captured.** The store
+   `self._inner.next(io)` goes through the capture `self`. The gate judged
+   the capture binding by its local-borrow targets
+   (`variable_holder_roots`). A capture-list borrow records its outer place in
+   `BorrowCaptureOuter` instead, so the destination admitted none of the
+   body's parameters, and the body's `io` was not flowable.
 
    Yet a `&mut` capture is the literal's reference into storage its definer
    lends it, just as a `&mut` parameter is the caller's reference. The gate
@@ -103,23 +104,31 @@ error: Passing 'io' (type 'Io') to a call that can store it through 'v => ((v.(*
 3. **No call of a closure judged its arguments against its captures.**
    Accepting (1) is sound only if every call of the literal checks its
    arguments against the captured places. The gate returned early for a call
-   with fewer than two arguments and never looked at the callee.
+   with fewer than two arguments, never looked at the callee, and never read
+   the capture borrows a closure argument's type records.
 
 ## Fix
 
 The changes are in `src/evaluator/exprs/assignment.yo`.
 
 - **`&mut` capture as destination.** A store through a `&mut` capture-list
-  borrow whose targets are locals or parameters now admits the body's
-  parameters (`_via_is_local_mut_capture`). A capture of a module-level place,
-  or of a place inside a shared cell, is unchanged.
-- **Temporary at a `&mut` parameter.** It contributes only the places its
-  `&mut` loans reach (`origin_of`), as a by-value argument does
-  (`_raw_store_is_temporary`, `_raw_store_push_mut_roots`). A literal that
-  captures nothing contributes no destination.
+  borrow is judged as the binding it captured (`BorrowCaptureOuter.outer`),
+  and it admits the literal body's parameters (`_raw_store_reference_options`).
+  A capture of a module-level place, or of a place inside a shared cell, stays
+  static.
+- **Temporary at a `&mut` parameter.** It is no destination of its own
+  (`_raw_store_is_temporary`).
+- **What every argument's `&mut` loans reach.** For a by-value argument, a
+  `&mut` argument and a called closure value alike, the destinations are the
+  argument's `&mut` origin roots plus the `&mut` capture borrows its type
+  records (`collect_type_borrows`), each judged as its root binding
+  (`_raw_store_push_mut_roots`). This covers:
+  - a closure handed to a callee that may call it;
+  - a closure the call invokes.
+
+  A literal that captures nothing contributes no destination.
 - **Call of a closure value.** The `callee` argument is passed by
   `calls/helper.yo` for a closure-trait callee and by `calls/function.yo`.
-  - What the closure's `&mut` captures reach is added as destinations.
   - A closure that is a parameter of the caller adds the caller's storage
     (`_raw_store_caller_storage`, shared with the reference-parameter case).
   - The early return now applies to such a call only when it has no argument.
