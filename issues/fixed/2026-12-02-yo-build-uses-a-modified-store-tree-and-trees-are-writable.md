@@ -71,7 +71,7 @@ A cli-case (or `tests/internal/fetch.test.yo` case) that lands a tree, edits a f
   it was fetched: <dir> hashes to <actual>, and yo.lock records <expected>.
   Run `yo install` to re-fetch it.`
 - **Cost, measured** (CPU time, shared box): re-hashing markdown-yo's tree
-  (3.7 MB, 134 files) is about 60 ms of user+sys, against about 10 s for a
+  (3.7 MB, 134 files) is about 60 ms of user+sys, against about 8.8 s for a
   no-op `yo build` of a one-file project, so a full re-hash per build is
   affordable and no cheaper stamp-based check was added.
 
