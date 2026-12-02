@@ -5,7 +5,8 @@
 //! handle's raw words stays gated: `a.alloc(n)` is still rejected.
 { assert } :: import("std/assert");
 { ArrayList } :: import("std/collections/array-list");
-{ counting_allocator, counting_live, RawHolder } :: import("./fixtures/counting-allocator.yo");
+{ counting_allocator, counting_live, RawHolder, Counting } :: import("./fixtures/counting-allocator.yo");
+{ replace } :: import("std/mem");
 _Node :: struct(name : i32, kids : ArrayList(i32));
 // The one placement spelling: a defaulted `Option(Allocator)` passed on.
 _make_node :: (fn(name : i32, (alloc : Option(Allocator)) ?= .None) -> Rc(_Node))(
@@ -71,3 +72,109 @@ comptime_expect_error(
   }),
   "carries a raw pointer in its representation"
 );
+// Every other route out of the scope of the state an `Allocator` names is
+// judged by the same rule: the value must be rooted in storage that outlives
+// the place the write lands in
+// (issues/fixed/2026-11-24-an-allocator-value-outlives-its-state-through-a-reference-store-a-call-argument-or-a-push.md).
+// `_set` stores a parameter through its own `&mut` parameter, which its
+// callers' arguments are checked against.
+_set :: (fn(dst : &mut Allocator, a : Allocator) -> unit)({
+  dst.* = a;
+});
+// A store through a reference writes its referent, which outlives `c`.
+comptime_expect_error(
+  (fn() -> unit)({
+    mut(stale) := counting_allocator();
+    {
+      mut(c) := Counting.new();
+      r := &mut stale;
+      r.* = c.allocator();
+    };
+    _ := stale;
+  }),
+  "the value must be rooted in storage that outlives the field's container"
+);
+// A call argument the callee stores through a `&mut` argument.
+comptime_expect_error(
+  (fn(dst : &mut Allocator) -> unit)({
+    mut(c) := Counting.new();
+    _set(dst, c.allocator());
+  }),
+  "to a call that can store it through 'dst'"
+);
+// A push into a list that outlives `c` (the receiver is the `&mut` argument).
+comptime_expect_error(
+  (fn() -> unit)({
+    mut(keep) := ArrayList(Allocator).new();
+    {
+      mut(c) := Counting.new();
+      keep.push(c.allocator());
+    };
+    _ := keep;
+  }),
+  "to a call that can store it through 'keep'"
+);
+// A std callee is judged by the same rule as a user one.
+comptime_expect_error(
+  (fn() -> unit)({
+    mut(stale) := counting_allocator();
+    {
+      mut(c) := Counting.new();
+      _ := replace(&mut stale, c.allocator());
+    };
+    _ := stale;
+  }),
+  "to a call that can store it through 'stale'"
+);
+// A value read through a local reference lives where its referent does.
+comptime_expect_error(
+  (fn() -> unit)({
+    mut(stale) := counting_allocator();
+    {
+      mut(c) := Counting.new();
+      mut(inner) := c.allocator();
+      r := &mut inner;
+      stale = r.*;
+    };
+    _ := stale;
+  }),
+  "carries a raw pointer in its representation"
+);
+// A module-level binding outlives every caller's argument: a parameter is not
+// rooted there.
+mut(_KEPT) := Option(Allocator).None;
+comptime_expect_error(
+  (fn(a : Allocator) -> unit)({
+    _KEPT = .Some(a);
+  }),
+  "carries a raw pointer in its representation"
+);
+test("an Allocator naming a local's storage stays usable within that local's scope", {
+  base := counting_live();
+  mut(outer) := counting_allocator();
+  mut(keep) := ArrayList(Allocator).new();
+  {
+    mut(c) := Counting.new();
+    // Placement: the call writes no place, so the block may name `c`.
+    b := Box.new(i32(7), alloc : .Some(c.allocator()));
+    assert(c.live == usize(1), `the block is c's: ${c.live}`);
+    assert(b.* == i32(7), "the payload");
+    // A list declared in `c`'s scope may hold c's Allocator.
+    mut(local) := ArrayList(Allocator).new();
+    local.push(c.allocator());
+    // A store through a reference into a binding of the same scope.
+    mut(slot) := counting_allocator();
+    r := &mut slot;
+    r.* = c.allocator();
+    // A callee storing its parameter through its `&mut` parameter, called
+    // with places that outlive what is stored.
+    _set(&mut outer, counting_allocator());
+    _set(&mut slot, c.allocator());
+    keep.push(counting_allocator());
+    assert(local.len() == usize(1), "the local list");
+  };
+  assert(keep.len() == usize(1), "the outer list holds the static allocator");
+  b2 := Box.new(i32(9), alloc : .Some(outer));
+  assert(counting_live() == (base + usize(1)), `the outer allocator counts: ${counting_live()}`);
+  assert(b2.* == i32(9), "the payload");
+});

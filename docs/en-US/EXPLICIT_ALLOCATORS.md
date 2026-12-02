@@ -33,9 +33,11 @@ These are two separate concerns:
   created it returned, still goes back to the right place. There is no way to
   free a block into the wrong allocator.
 
-What Yo does not check is the allocator's own lifetime: its context and
-vtable must outlive every block it handed out, and a state that `ctx` points
-at must outlive every `Allocator` value built from it (see
+What Yo does not check is the allocator's own lifetime against its blocks:
+its context and vtable must outlive every block it handed out. A state that
+`ctx` points at must also outlive every `Allocator` value built from it; in a
+safe file the compiler rejects storing such a value anywhere that outlives the
+binding it was built from (see
 [Writing your own allocator](#writing-your-own-allocator) and
 [MEMORY_SAFETY.md](./MEMORY_SAFETY.md#explicit-allocators)).
 

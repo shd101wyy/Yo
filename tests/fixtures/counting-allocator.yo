@@ -3,7 +3,10 @@
 //! an `Allocator` value and its live-block count. It forwards to the global
 //! allocator. Used by tests/allocator-parameter.test.yo
 //! (plans/reference/ALLOCATOR_PLACEMENT.md, step A2), which also names
-//! `RawHolder`, a struct carrying a raw pointer that is NOT an `Allocator`.
+//! `RawHolder`, a struct carrying a raw pointer that is NOT an `Allocator`,
+//! and `Counting`, the address-as-`ctx` allocator of §11.1: its `Allocator`
+//! names the `Counting` value's own storage, so the raw-pointer flowability
+//! gate must keep that `Allocator` inside the value's scope.
 pragma(Pragma.AllowUnsafe);
 { GlobalAllocator } :: import("std/allocator");
 { AtomicUsize, MemoryOrder } :: import("std/sync/atomic");
@@ -32,4 +35,24 @@ counting_live :: (fn() -> usize)(_LIVE.load(MemoryOrder.Acquire));
 /// A struct whose representation carries a raw pointer: the safe side's
 /// parameter gate must still reject it.
 RawHolder :: struct(p : ?*u8);
-export(counting_allocator, counting_live, RawHolder);
+/// The address-as-`ctx` allocator (ALLOCATOR_PLACEMENT.md §11.1, reduced):
+/// `ctx` is the address of the `Counting` value, and every call counts there.
+Counting :: struct(live : usize);
+_ctx_alloc :: (fn(ctx : ?*void, size : usize, align : usize) -> ?*void)({
+  s := (*Counting)(ctx.unwrap());
+  unsafe(s.*.live = (s.*.live + usize(1)));
+  GlobalAllocator.aligned_alloc(align, size)
+});
+_ctx_realloc :: (fn(ctx : ?*void, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(.None);
+_ctx_free :: (fn(ctx : ?*void, ptr : ?*void, size : usize, align : usize) -> unit)({
+  s := (*Counting)(ctx.unwrap());
+  unsafe(s.*.live = (s.*.live - usize(1)));
+  GlobalAllocator.aligned_free(ptr);
+});
+_CTX_VTABLE := AllocatorVTable(alloc : _ctx_alloc, realloc : _ctx_realloc, free : _ctx_free);
+impl(
+  Counting,
+  new : (fn() -> Self)(Counting(live : usize(0))),
+  allocator : (fn(self : &mut Self) -> Allocator)(Allocator(ctx : .Some((*void)(addr_of(self.*))), vtable : addr_of(_CTX_VTABLE)))
+);
+export(counting_allocator, counting_live, RawHolder, Counting);

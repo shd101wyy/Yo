@@ -668,7 +668,11 @@ mechanical backstop. The contract: *the state outlives every block it handed out
 value, and it does not move while either exists.* A local that is never moved, a module-level `:=` global or a
 `Box` all qualify. The backstop is the `Drop` above. Every `free` arrives through the owner prefix, so `live` is
 exact, and a state that dies with `live != 0` panics at the right place. Locals drop in reverse order, so `xs` and
-`n` are released before `c`. A3's `ArenaAllocator` keeps the same rule, as the deleted `std/arena` did. Origins
+`n` are released before `c`. The copies are checked in safe files: the raw-pointer flowability gate keeps a
+`c.allocator()` value out of every place that outlives `c` (an assignment, a store through a reference, a call that
+can store it through a `&mut` argument, a return; placement writes no place), since
+`issues/fixed/2026-11-24-an-allocator-value-outlives-its-state-through-a-reference-store-a-call-argument-or-a-push.md`.
+A3's `ArenaAllocator` keeps the same rule, as the deleted `std/arena` did. Origins
 give a compile-time version only to the real arena (`ZIG_STYLE_ALLOCATORS.md` §4), whose handles are not
 `Escapable`. An `Allocator` value is escapable by design, so it never gets one. A generation table is not proposed:
 it was the deleted arena's, and it only turned a dangling pointer into a late panic.
