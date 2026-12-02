@@ -207,6 +207,9 @@ _EvState :: struct(
   used : ArrayList(bool),
   /// Per definition: it needs the adapter.
   adapter : ArrayList(bool),
+  /// Per definition: its async body needs `<e>_bundle`, the old bundle as a
+  /// place, for an unconverted callee.
+  bundle_used : ArrayList(bool),
   /// The file being walked.
   path : String,
   src : String,
@@ -1078,7 +1081,10 @@ _ev_ident :: (fn(st : &mut _EvState, lo : usize, i : usize, b : usize, ctx : &_E
       return(i + usize(3));
     });
     _ev_use_adapter(st, ctx);
-    _ev_replace(st, i, (i + usize(1)), `IoExn(io : ${name}, exn : ${ctx.adapter})`);
+    // A place, not a constructor: an await whose future borrows needs its
+    // bundle to be one (E0910).
+    st.bundle_used(ctx.def_ix) = true;
+    _ev_replace(st, i, (i + usize(1)), `${name}_bundle`);
     return(i + usize(1));
   });
   if((ctx.h_name.len() > usize(0)) && (name == ctx.h_name), {
@@ -1449,6 +1455,7 @@ _ev_walk_file :: (fn(st : &mut _EvState) -> unit)({
 _ev_convert_def :: (fn(st : &mut _EvState, dix : usize, sh : &_EvShape) -> bool)({
   d := st.defs(dix).clone();
   st.adapter(dix) = false;
+  st.bundle_used(dix) = false;
   ret_unit := (((sh.ret.b - sh.ret.a) == usize(1)) && _ev_is_ident(st, sh.ret.a, "unit"));
   bo := sh.body;
   bc := st.toks(bo).close;
@@ -1486,7 +1493,7 @@ _ev_convert_def :: (fn(st : &mut _EvState, dix : usize, sh : &_EvShape) -> bool)
       _ev_wrap(st, sh.ret.a, sh.ret.b, String.from("Result("), String.from(", AnyError)"), i64(4));
     });
     if(st.adapter(dix), {
-      _ev_adapter(st, (bo + usize(1)), bc, &h_name);
+      _ev_adapter(st, (bo + usize(1)), bc, &h_name, String.new());
     });
     return(d.fallible);
   });
@@ -1518,6 +1525,7 @@ _ev_convert_def :: (fn(st : &mut _EvState, dix : usize, sh : &_EvShape) -> bool)
         _ev_replace(st, asy.ann, (asy.ann + usize(1)), String.from("Io"));
       });
       bundle := st.toks(asy.param).text.clone();
+      bname := bundle.clone();
       adapter := `${bundle}_exn`;
       ctx := _EvCtx(
         conv : true,
@@ -1533,7 +1541,7 @@ _ev_convert_def :: (fn(st : &mut _EvState, dix : usize, sh : &_EvShape) -> bool)
       );
       _ev_walk(st, (bo + usize(1)), bc, &ctx, true);
       if(st.adapter(dix), {
-        _ev_adapter(st, asy.body.a, asy.body.b, &adapter);
+        _ev_adapter(st, asy.body.a, asy.body.b, &adapter, if(st.bundle_used(dix), ` ${bname}_bundle := IoExn(io : ${bname}, exn : ${adapter});`, String.new()));
       });
     },
     .None => {
@@ -1557,8 +1565,8 @@ _ev_convert_def :: (fn(st : &mut _EvState, dix : usize, sh : &_EvShape) -> bool)
   d.fallible
 });
 /// Put the adapter first in the body `[a, b)`.
-_ev_adapter :: (fn(st : &mut _EvState, a : usize, b : usize, name : &String) -> unit)({
-  line := `${name.*} := Exception(throw : (err -> unwind(.Err(err))));`;
+_ev_adapter :: (fn(st : &mut _EvState, a : usize, b : usize, name : &String, extra : String) -> unit)({
+  line := `${name.*} := Exception(throw : (err -> unwind(.Err(err))));${extra}`;
   if(_ev_is_group(st, a, b, TokenKind.LCurlyBracket), {
     p := st.toks(a).end;
     _ev_edit(st, p, p, ` ${line}`, _ev_open_rank(usize(0), i64(0)));
@@ -1750,6 +1758,7 @@ run_fix_errors_as_values :: (
     def_by_key : HashMap(String, usize).new(),
     used : ArrayList(bool).new(),
     adapter : ArrayList(bool).new(),
+    bundle_used : ArrayList(bool).new(),
     path : String.new(),
     src : String.new(),
     toks : ArrayList(_EvTok).new(),
@@ -1785,6 +1794,7 @@ run_fix_errors_as_values :: (
                   st.defs.push(d2);
                   st.used.push(false);
                   st.adapter.push(false);
+                  st.bundle_used.push(false);
                 });
               },
               .Skip(why) => skipped.push(`fix: errors-as-values: ${st.path}:${_ev_row_of(&st.src, st.toks(s.label).start).to_string()}: ${s.name} is not converted: ${why}`),
