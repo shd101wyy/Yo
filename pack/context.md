@@ -143,8 +143,8 @@ export(main);
   `impl(generic(T : Type), where(T <: Display), ArrayList(T), ...)`.
 - `<:` is the bound operator, read *implements*: `where(T <: Tr)`, several
   `T <: (A, B)`. A name's `:` takes a type, never a trait: `where(T : Tr)` is
-  E0624, `a : Tr` E0625; a value is `x : Impl(Tr)` or `&Dyn(Tr)` (`dyn(&x)`).
-  `Tr.m(c)` is E0628: `(C <: Tr).m(c)` or `c.m()`.
+  E0624, `a : Tr` E0625; a value: `Impl(Tr)`, `&Dyn(Tr)` (`dyn(&x)`).
+  `Tr.m(c)` is E0628 (use `(C <: Tr).m`).
 - A generic type is a compile-time function, used as `Pair(i32)`:
   `Pair :: (fn(comptime(A) : Type) -> comptime(Type))(struct(a : A, b : A));`
 - A function returning a compile-time value (`-> comptime(T)`, `-> Type`)
