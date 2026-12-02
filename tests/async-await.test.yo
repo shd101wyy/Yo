@@ -2341,12 +2341,14 @@ test("Test an awaited io.async child runs in its parent's frame", {
   assert(r == i32(118), "the chain's value");
   assert(g_aw_disposed == (b0 + i32(3)), "each leaf's local and mid's capture, once");
 });
+// The loop keeps it from fusing into its caller; the sleep is an op the
+// abort takes back, so the walk runs at the abort, not at a completion.
 _aw_parked :: (fn(io : Io) -> Impl(Future(i32, Io)))(
   io.async((io : Io) => {
     r := _AwRes(n : i32(7));
     (mut(i) : i32) = i32(0);
     while(i < i32(1000000), i = (i + i32(1)), {
-      io.await(yield_now(io), io);
+      io.await(sleep(u64(60000), io), io);
     });
     r.n
   })
