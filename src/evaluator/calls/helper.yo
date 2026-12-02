@@ -81,7 +81,8 @@ pragma(Pragma.AllowUnsafe);
   new_environment,
   variable_value_type,
   variable_set_is_imm_borrow,
-  variable_set_is_value_rebind
+  variable_set_is_value_rebind,
+  get_receiver_methods_by_name_from_env
 } :: import("../../env.yo");
 // dup-on-store / move for owned fn-call args. utils.yo
 // imports nothing from calls/, so this is acyclic.
@@ -89,7 +90,7 @@ pragma(Pragma.AllowUnsafe);
 { some_t_bounds, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, no_levels, no_flags, SharedList, slot_pointee_at, t_slot_pointee, t_slot, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, fn_result_is_ref, fn_result_is_mut_ref, t_slot_origin_names, is_origin_kind, t_origin_kind, t_origin_named, t_reference_with_origin, t_reference, fn_trait_base_serves, fn_trait_call_contract, fn_trait_slot_contract, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_is_binder_slot, t_value_slot, fn_result_slot } :: import("../../types/definitions.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
 { HashMap } :: import("std/collections/hash-map");
-{ t_unit, t_type, t_ptr, t_usize, t_str, clone_some_fresh } :: import("../../types/creators.yo");
+{ t_unit, t_type, t_ptr, t_usize, t_str, clone_some_fresh, resolve_struct_shell } :: import("../../types/creators.yo");
 { type_to_string, type_key_epoch } :: import("../../types/string.yo");
 { comptime_int_value_misfit } :: import("../values/integer.yo");
 { type_key, _tk_resolve_arg_slot, TYPE_IDENTITY_CACHE_CAP, type_identity_slot, type_identity_slot_holds, type_identity_cacheable, type_key_memo_check_enabled } :: import("../../types/type-key.yo");
@@ -116,7 +117,7 @@ pragma(Pragma.AllowUnsafe);
   unsized_by_value_error,
   is_static_view_slot
 } :: import("../../types/utils.yo");
-{ is_some_type, is_function_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_unit_type, is_type_0, is_type_kind, is_void_type, is_type_hierarchy_type, is_type_parameter_type, is_fn_trait_type, is_never_type, is_pointer_type, is_str_reference_type, is_unsized_str_type, is_prelude_io_struct } :: import("../../types/guards.yo");
+{ is_some_type, is_function_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_unit_type, is_type_0, is_type_kind, is_void_type, is_type_hierarchy_type, is_type_parameter_type, is_fn_trait_type, is_never_type, is_pointer_type, is_str_reference_type, is_unsized_str_type, is_prelude_io_struct, is_struct_type } :: import("../../types/guards.yo");
 { convert_comptime_type_to_runtime_type_with_expected, get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
 {
   type_implements_future,
@@ -240,9 +241,9 @@ pragma(Pragma.AllowUnsafe);
 { evaluate_begin_expression } :: import("../exprs/begin.yo");
 { D3PendingInout, d3_record_inout_place, d3_check_pending, d3_check_pending_unresolved_callee, require_no_inout_write_through_borrow } :: import("../exprs/assignment.yo");
 { synthesized_drop_expr } :: import("../../parser.yo");
-{ format_error_message, format_error_message_with_help, with_code, YoError, note_diagnostic_of_token } :: import("../../error.yo");
+{ format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code, YoError, note_diagnostic_of_token } :: import("../../error.yo");
 { is_std_module_path, is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
-{ E_ARGUMENT_LABEL_MISMATCH, E_CLOSURE_TRAIT_TOO_WEAK, E_BORROW_MARKER_MISMATCH, E_INCOMPATIBLE_TYPES, Diagnostic } :: import("../../diagnostics.yo");
+{ E_ARGUMENT_LABEL_MISMATCH, E_CLOSURE_TRAIT_TOO_WEAK, E_BORROW_MARKER_MISMATCH, E_INCOMPATIBLE_TYPES, Diagnostic, Span } :: import("../../diagnostics.yo");
 { require_ref_own_argument_exclusivity, require_valid_ref_argument_places, flag_flow_violation, flow_violation_pending, flow_violation_error, propagate_def_time_errors, raise_flow_violation } :: import("../../types/flowability.yo");
 {
   mark_as_control_fn,
@@ -1608,6 +1609,123 @@ _arg_rule_throw :: (fn(tok : &Token, msg : &String, ctx : &EvalContext, exn : Ex
 _arg_rule_throw_types :: (fn(tok : &Token, msg : &String, a : &TypeValue, b : &TypeValue, ctx : &EvalContext, exn : Exception) -> unit)({
   raise_flow_violation(mark_generic_independent(format_error_message(tok, msg), a, b), ctx, exn);
 });
+/// The token a place's source text starts at: its first name, through field
+/// and dereference steps (`p.name`, `r.*`) and element calls (`xs(i)`).
+_place_first_token :: (fn(e : &AstExpr) -> Token)(
+  match(
+    e,
+    Rc(.Atom(_, _)) => ast_expr_token(e),
+    Rc(.FnCall(_, pf, Rc(pargs), _, _)) => cond(
+      ast_expr_is_fn_call_of(e, BF_DOT, Option(usize).Some(usize(2))) => match(pargs.get_cloned(usize(0)), .Some(b) => recur(&b), .None => ast_expr_token(e)),
+      match(pf, Rc(.Atom(_, pft)) => ((pft.*.*.kind != TokenKind.Operator) && (pft.*.*.kind != TokenKind.Dot)), Rc(.FnCall(_, _, _, _, _)) => true) => recur(&pf.*),
+      true => ast_expr_token(e)
+    )
+  )
+);
+/// The one-line span of an argument written as `text`, a lend marker
+/// before it (`&`, `&mut`) included, when the source at the place's first
+/// token spells exactly `text`: the edit replaces what the user wrote and
+/// nothing else. `.None` for synthesized code, a mismatch with the source,
+/// or a span that crosses a line.
+_argument_source_span :: (fn(place : &AstExpr, text : &String) -> Option(Span))({
+  tok := _place_first_token(place);
+  if(tok.*.module_path.*.starts_with(String.from("auto-generated://")), {
+    return(.None);
+  });
+  input := &tok.*.input.*;
+  start := usize(tok.*.byte_offset);
+  end := (start + text.len());
+  if(end > input.len(), {
+    return(.None);
+  });
+  (k : usize) = usize(0);
+  while(k < text.len(), k = (k + usize(1)), {
+    if(input.byte_at(start + k) != text.byte_at(k), {
+      return(.None);
+    });
+  });
+  // `&`, `&mut`, and the blanks after them: the marker the evaluator peels
+  // is still in the source, and the repair replaces it with the call.
+  (j : usize) = start;
+  while((j > usize(0)) && ((input.byte_at(j - usize(1)) == u8(32)) || (input.byte_at(j - usize(1)) == u8(9))), {
+    j = (j - usize(1));
+  });
+  if((j >= usize(4)) && (input.byte_at(j - usize(1)) == u8(116)) && (input.byte_at(j - usize(2)) == u8(117)) && (input.byte_at(j - usize(3)) == u8(109)), {
+    (m : usize) = (j - usize(3));
+    while((m > usize(0)) && ((input.byte_at(m - usize(1)) == u8(32)) || (input.byte_at(m - usize(1)) == u8(9))), {
+      m = (m - usize(1));
+    });
+    if((m > usize(0)) && (input.byte_at(m - usize(1)) == u8(38)), {
+      j = m;
+    });
+  });
+  (span_start : usize) = cond(
+    ((j > usize(0)) && (input.byte_at(j - usize(1)) == u8(38)) && ((j < usize(2)) || (input.byte_at(j - usize(2)) != u8(38)))) => (j - usize(1)),
+    (j < start) => start,
+    true => j
+  );
+  // Only the marker and blanks lie before `start`, all one byte per rune.
+  col := usize(tok.*.column);
+  if((start - span_start) > col, {
+    return(.None);
+  });
+  (len : usize) = usize(0);
+  (i : usize) = span_start;
+  while(i < end, i = (i + usize(1)), {
+    b := input.byte_at(i);
+    if((b == u8(10)) || (b == u8(13)), {
+      return(.None);
+    });
+    if((b & u8(192)) != u8(128), {
+      len = (len + usize(1));
+    });
+  });
+  .Some(Span(path : tok.*.module_path.*.clone(), row : usize(tok.*.row), col : (col - (start - span_start)), len : len))
+});
+/// E0601 for a `&String` argument at a `&str` slot, with its structured
+/// repair (plans/backlog/STD_RUST_ALIGNMENT.md §3.3): nothing coerces a
+/// reference at a parameter, and the argument's type has an inherent
+/// `as_str` that lends exactly the slot's referent, so the one fix is
+/// `s.as_str()` in place of `&s` (or of a `&String` value `s`), which `yo fix`
+/// applies. The repair is set only when the source spells the place as the
+/// help does; the help alone otherwise. `.None` when the pair is not this one.
+as_str_view_error :: (
+  fn(arg : &AstExpr, arg_ty : &TypeValue, slot_ty : &TypeValue, msg : &String, env : &Environment) -> Option(YoError)
+)({
+  if(!is_unsized_str_type(slot_ty), {
+    return(.None);
+  });
+  (holder : TypeValue) = Rc.clone(arg_ty);
+  while(t_slot_is_borrow(&holder), {
+    holder = t_slot_pointee(&holder);
+  });
+  holder = resolve_struct_shell(&holder);
+  if(!is_struct_type(&holder), {
+    return(.None);
+  });
+  methods := get_receiver_methods_by_name_from_env(env, String.from("as_str"), &holder, false);
+  (lends_str : bool) = false;
+  (mi : usize) = usize(0);
+  while(mi < methods.len(), mi = (mi + usize(1)), {
+    if(methods(mi).source_trait_id.is_empty() && match(&methods(mi).ty, Rc(.Func({ result : r })) => (t_slot_is_borrow(&r.*) && is_unsized_str_type(&t_slot_pointee(&r.*))), _ => false), {
+      lends_str = true;
+    });
+  });
+  if(!lends_str, {
+    return(.None);
+  });
+  place := ast_expr_strip_borrow_marker(arg);
+  text := ast_place_text(&place);
+  call_s := `${text}.as_str()`;
+  help_s := `a \`&${type_to_string(&holder)}\` is not a \`&str\`, and nothing converts a reference at a parameter: write \`${call_s}\` (\`yo fix\` applies this)`;
+  tok := ast_expr_token(arg);
+  err := match(
+    _argument_source_span(&place, &text),
+    .Some(sp) => format_error_message_with_repair_at(&tok, msg, &Option(String).Some(help_s), &sp, &call_s, &`lend the text as a \`&str\`: ${call_s}`),
+    .None => format_error_message_with_help(&tok, msg, &Option(String).Some(help_s))
+  );
+  .Some(mark_generic_independent(&with_code(err, E_INCOMPATIBLE_TYPES), arg_ty, slot_ty))
+});
 /// The argument-side value/type rule. Returns the argument's type as this
 /// parameter's value: a comptime literal is lowered to a runtime type unless
 /// the parameter (or its type) is comptime — to the DECLARED type when the
@@ -2218,6 +2336,21 @@ ${ast_expr_to_string(&actual_arg)}`
   (synth_opts : Option(SynthesizeOptions)) = Option(SynthesizeOptions).Some(
     SynthesizeOptions(token : Option(Token).Some(ast_expr_token(arg_expr_raw)), expected_is_source : false)
   );
+  // A `&String` at a `&str` slot: the synthesis below rejects the pair; the
+  // E0601 raised here carries the `as_str()` repair instead.
+  if(!are_types_compatible(&arg_type_for_synth, &resolved_pt), {
+    match(
+      as_str_view_error(
+        &actual_arg,
+        &arg_type_for_synth,
+        &resolved_pt,
+        &`Cannot unify incompatible types:\nExpected: "${type_to_string(&resolved_pt)}"\nGiven: "${type_to_string(&arg_type_for_synth)}"`,
+        caller_env
+      ),
+      .Some(asv_err) => exn.throw(dyn(Box.new(asv_err))),
+      .None => ()
+    );
+  });
   synth := synthesize_types(
     &resolved_pt,
     &callee_env_r,
@@ -10468,7 +10601,7 @@ export(forall_binding_now, strip_argument_label, apply_call_site_borrow_markers,
 export(specialization_recording_begin, specialization_recording_take, purge_specialization_caches_owned_by, specialization_cache_count, specialization_flat_capture_count, specialization_capture_value_count);
 export(reject_runtime_comptime_arguments, runtime_value_for_comptime_param);
 export(resolve_param_types_from_expected);
-export(check_if_function_parameter_matches_argument, reference_argument_as_referent);
+export(check_if_function_parameter_matches_argument, reference_argument_as_referent, as_str_view_error);
 export(validate_where_constraints_for_call);
 export(_somes_are_closure_forall_args);
 export(reapply_where_clause_exprs_for_call);
