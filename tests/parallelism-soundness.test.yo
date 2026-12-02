@@ -7,6 +7,9 @@
 { RefCell } :: import("std/sync/refcell");
 { platform, Platform } :: import("std/process");
 { yield_now } :: import("std/async/waker");
+{ Channel } :: import("std/sync/channel");
+{ println, Display } :: import("std/fmt");
+log :: import("std/log");
 /// The parallelism-soundness corpus (`plans/archive/PARALLELISM_SOUNDNESS.md`, Phase 0).
 ///
 /// One `comptime_expect_error` block per rule the plan's phases add, and one
@@ -473,6 +476,185 @@ comptime_expect_error({
 test("D1 canary: a value global written and read only on the main thread is legal", {
   g_main_only = (g_main_only + i32(2));
   assert(g_main_only == i32(2), "the write landed");
+});
+// D1 through a destructor: a value that dies on the thread runs its `Drop`
+// there, so the walk counts each owned `Drop` nominal's `drop` as reached
+// (issues/fixed/2026-11-11-the-d1-thread-reach-walk-does-not-see-drop-so-a-value-dropped-on-another-thread-races-on-a-global.md).
+g_dropped := RefCell(ArrayList(i64)).new(ArrayList(i64).new());
+_D1Dropper :: struct(n : i64);
+impl(
+  _D1Dropper,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_dropped.with_mut({ n : self.n }(l) => l.push(n));
+    })
+  )
+);
+_D1Show :: trait(show : (fn(self : &Self) -> i64));
+impl(_D1Dropper, _D1Show(show : (fn(self : &Self) -> i64)(self.n)));
+// A capture dies with the closure's environment, on the thread.
+comptime_expect_error({
+  _d1_capture_dropped_on_thread :: (fn() -> unit)({
+    s := _D1Dropper(n : i64(1));
+    t := Thread(unit).spawn({ s }(io : Io) => {
+      _ := s.n;
+      ()
+    });
+    t.join();
+  });
+  _d1_capture_dropped_on_thread();
+}, "drops a value of type _D1Dropper");
+// A value received from a channel and discarded dies on the thread.
+comptime_expect_error({
+  _d1_received_value_dropped_on_thread :: (fn() -> unit)({
+    ch := Channel(_D1Dropper).new(usize(4));
+    rx := ch.clone();
+    t := Thread(unit).spawn({ rx }(io : Io) => {
+      _ := rx.recv();
+      ()
+    });
+    _ := ch.send(_D1Dropper(n : i64(2)));
+    t.join();
+  });
+  _d1_received_value_dropped_on_thread();
+}, "drops a value of type _D1Dropper");
+// A `Dyn(..., Send)` owns its payload, which dies wherever the Dyn does.
+comptime_expect_error({
+  _d1_send_dyn_payload_dropped :: (fn() -> unit)({
+    (d : Box(Dyn(_D1Show, Send))) = dyn(Box.new(_D1Dropper(n : i64(3))));
+    _ := d.*.show();
+  });
+  _d1_send_dyn_payload_dropped();
+}, "drops a value of type _D1Dropper");
+// Canary: the thread takes a copy of a field; the `Drop` value dies on the
+// main thread.
+test("D1 canary: a Drop value that stays on the main thread is legal", {
+  s := _D1Dropper(n : i64(4));
+  n := s.n;
+  t := Thread(i64).spawn({ n }(io : Io) => (n + i64(1)));
+  assert(t.join() == i64(5), "the thread read its copy");
+  assert(s.n == i64(4), "the value is still here");
+});
+// D1 through std: a generic std body calls the user's trait impls on the
+// user's behalf, so the walk follows its calls; only its own globals are
+// trusted
+// (issues/fixed/2026-11-11-the-d1-thread-reach-walk-trusts-every-std-body-including-the-user-impls-a-std-generic-calls.md).
+g_compared := RefCell(ArrayList(i64)).new(ArrayList(i64).new());
+_D1Key :: struct(n : i64);
+derive(_D1Key, Copy, Clone);
+impl(
+  _D1Key,
+  Eq(_D1Key)(
+    (==) : (fn(lhs : &Self, rhs : &Self) -> bool)({
+      g_compared.with_mut({ n : lhs.n }(l) => l.push(n));
+      lhs.n == rhs.n
+    })
+  )
+);
+impl(
+  _D1Key,
+  Display(
+    fmt : (
+      (self, f) -> {
+        g_compared.with_mut({ n : self.n }(l) => l.push(n));
+        f.write(&`k`);
+      }
+    )
+  )
+);
+comptime_expect_error({
+  _d1_std_contains_calls_user_eq :: (fn() -> unit)({
+    mut(xs) := ArrayList(_D1Key).new();
+    xs.push(_D1Key(n : i64(1)));
+    t := Thread(unit).spawn({ xs }(io : Io) => {
+      _ := xs.contains(&_D1Key(n : i64(2)));
+      ()
+    });
+    t.join();
+  });
+  _d1_std_contains_calls_user_eq();
+}, "g_compared");
+comptime_expect_error({
+  _d1_std_println_calls_user_display :: (fn() -> unit)({
+    a := _D1Key(n : i64(1));
+    t := Thread(unit).spawn({ a }(io : Io) => {
+      println(&a);
+      ()
+    });
+    t.join();
+  });
+  _d1_std_println_calls_user_display();
+}, "g_compared");
+// The condition of an `if` (a `cond` arm's) and a `match` guard run on the
+// thread too: the walk used to see only the arms' bodies
+// (issues/fixed/2026-12-01-the-d1-thread-reach-walk-skips-cond-conditions-and-match-guards.md).
+comptime_expect_error({
+  _d1_if_condition_calls_user_eq :: (fn() -> unit)({
+    a := _D1Key(n : i64(1));
+    t := Thread(unit).spawn({ a }(io : Io) => {
+      if((a == _D1Key(n : i64(2))), {
+        ()
+      });
+      ()
+    });
+    t.join();
+  });
+  _d1_if_condition_calls_user_eq();
+}, "g_compared");
+comptime_expect_error({
+  _d1_match_guard_calls_user_eq :: (fn() -> unit)({
+    a := _D1Key(n : i64(1));
+    t := Thread(unit).spawn({ a }(io : Io) => {
+      match(
+        a.n,
+        (_ && (a == _D1Key(n : i64(2)))) => (),
+        _ => ()
+      );
+      ()
+    });
+    t.join();
+  });
+  _d1_match_guard_calls_user_eq();
+}, "g_compared");
+// A prelude operator's dispatcher (`!x` is `not(x) = x.(!)()`) is resolved
+// per operand type and never evaluated as a body: the walk resolves the
+// methods it calls on the operand's type instead.
+impl(
+  _D1Key,
+  LogicalNot(
+    (!) : (
+      self -> {
+        g_compared.with_mut({ n : self.n }(l) => l.push(n));
+        false
+      }
+    )
+  )
+);
+comptime_expect_error({
+  _d1_not_operator_calls_user_impl :: (fn() -> unit)({
+    a := _D1Key(n : i64(1));
+    t := Thread(bool).spawn({ a }(io : Io) => !(a));
+    _ := t.join();
+  });
+  _d1_not_operator_calls_user_impl();
+}, "g_compared");
+// Canaries: the same std call with an impl that touches no global, and std's
+// own lock-guarded globals (`std/log`).
+_D1CleanKey :: struct(n : i64);
+derive(_D1CleanKey, Copy, Clone);
+impl(_D1CleanKey, Eq(_D1CleanKey)((==) : (fn(lhs : &Self, rhs : &Self) -> bool)(lhs.n == rhs.n)));
+test("D1 canary: a std generic calling a clean user impl on a thread is legal", {
+  mut(xs) := ArrayList(_D1CleanKey).new();
+  xs.push(_D1CleanKey(n : i64(1)));
+  t := Thread(bool).spawn({ xs }(io : Io) => xs.contains(&_D1CleanKey(n : i64(1))));
+  assert(t.join(), "the thread found the key");
+});
+test("D1 canary: a thread may call std/log, whose globals are std's audited base", {
+  t := Thread(unit).spawn((io : Io) => {
+    log.debug(`from the thread`);
+    ()
+  });
+  t.join();
 });
 // ============================================================================
 // D6 — runtime externs are not callable from safe code

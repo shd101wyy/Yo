@@ -110,9 +110,9 @@ battery takes the next lane-F item.
      E0909), and P4 and P5 depend on N2d. They wait for the retype to finish
      because each multiplies the positions of the audit's clusters, and
      v0.2.79's evaluator is reserved for the three-tree retype.
-  2. **A41 and A42,** the D1 thread reach walk
-     (`issues/2026-11-11-the-d1-thread-reach-walk-does-not-see-drop-so-a-value-dropped-on-another-thread-races-on-a-global.md`,
-     `issues/2026-11-11-the-d1-thread-reach-walk-trusts-every-std-body-including-the-user-impls-a-std-generic-calls.md`).
+  2. **A41 and A42,** the D1 thread reach walk (fixed by `v0283/d1-thread-reach`)
+     (`issues/fixed/2026-11-11-the-d1-thread-reach-walk-does-not-see-drop-so-a-value-dropped-on-another-thread-races-on-a-global.md`,
+     `issues/fixed/2026-11-11-the-d1-thread-reach-walk-trusts-every-std-body-including-the-user-impls-a-std-generic-calls.md`).
   3. **P6** (scoped threads, Generation A compiler marker then Generation B
      std), behind A41/A42 because it widens thread surface over that walk.
   4. **P7** (lending iterators through a trait), unless its Generation A

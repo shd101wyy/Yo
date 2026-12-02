@@ -27,7 +27,7 @@ pragma(Pragma.AllowUnsafe);
 { Environment, Variable, synthetic_token, get_variables_from_env, add_variable_to_env, by_value_param_owns, snapshot_env, variable_value_type, variable_set_is_ref, variable_set_is_imm_borrow } :: import("../../env.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
 { is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
-{ function_reaches_non_send_global, d1_note_thread_reach } :: import("../effects/mutation-summary.yo");
+{ function_reaches_non_send_global, d1_note_thread_reach, d1_type_drop_reach } :: import("../effects/mutation-summary.yo");
 { EvalContext, ExpectedTypeCtx, ArgEntry, ArgValues, VarArgEntry, call_function_value_marker } :: import("../context.yo");
 { EvalValue, EvalValueNode, is_func_val, create_type_value, create_unknown_val, no_opt_values, shared_opt_values } :: import("../../value.yo");
 { get_func_type } :: import("../../function-value.yo");
@@ -583,6 +583,10 @@ _require_send_dyn_methods_reach_no_global :: (
   fn(
     dyn_type : &TypeValue,
     trait_vals : &ArrayList(EvalValue),
+    // The payload the Dyn OWNS (`.None` for a lent `dyn(&v)`): it dies where
+    // the Dyn does, which may be another thread, so its destructors are
+    // walked too (D1's drop accounting, `d1_type_drop_reach`).
+    payload_ty : &Option(TypeValue),
     token : &Token,
     ctx : &EvalContext,
     env : &Environment,
@@ -597,6 +601,18 @@ _require_send_dyn_methods_reach_no_global :: (
   if(thread_marker.is_empty(), {
     return(());
   });
+  match(
+    payload_ty,
+    .Some(pt) => match(
+      d1_type_drop_reach(pt, &ctx.expr_info_table, env),
+      .Some(reason) => {
+        msg := `A ${type_to_string(dyn_type.clone())} value may be dropped on another thread (it is ${thread_marker}), but its payload ${reason}.`;
+        raise_flow_violation(format_error_message(token, &msg), ctx, exn);
+      },
+      .None => ()
+    ),
+    .None => ()
+  );
   (ti : usize) = usize(0);
   while(ti < trait_vals.len(), {
     match(
@@ -1378,7 +1394,7 @@ _evaluate_dyn_over_lend :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut E
     _reject_weaker_closure_into_dyn(&Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : Rc.clone(dyn_type), env : Rc.clone(env))), &pointee, &tok, ctx, exn);
     _require_dyn_traits_implemented(&dyn_type, &pointee, &tok, ctx, env, exn);
     trait_vals := _resolve_dyn_trait_values(Rc.clone(dyn_type), &pointee, ctx, env, exn);
-    _require_send_dyn_methods_reach_no_global(&dyn_type, &trait_vals, &tok, ctx, env, exn);
+    _require_send_dyn_methods_reach_no_global(&dyn_type, &trait_vals, &Option(TypeValue).None, &tok, ctx, env, exn);
     _reject_dyn_borrowing_future_methods(&dyn_type, &trait_vals, &pointee, &tok, ctx, exn);
     out_info := new_expr_info(&expr_info_adopt_env(&info), &dyn_type);
     expr_info_set_dyn_call_trait_values(&out_info, Option(ArrayList(EvalValue)).Some(trait_vals));
@@ -1731,7 +1747,8 @@ _evaluate_dyn_erasure :: (
         _require_dyn_traits_implemented(ret_type.clone(), ne_value_type.clone(), &expr_tok, ctx, env, exn);
       });
       ne_trait_vals := _resolve_dyn_trait_values(ret_type.clone(), &ne_value_type, ctx, env, exn);
-      _require_send_dyn_methods_reach_no_global(&ret_type, &ne_trait_vals, &expr_tok, ctx, env, exn);
+      ne_payload := if(ne_have_inner_ty, Option(TypeValue).Some(Rc.clone(ne_value_type)), Option(TypeValue).None);
+      _require_send_dyn_methods_reach_no_global(&ret_type, &ne_trait_vals, &ne_payload, &expr_tok, ctx, env, exn);
       _reject_dyn_borrowing_future_methods(&ret_type, &ne_trait_vals, &ne_value_type, &expr_tok, ctx, exn);
       expr_info_set_dyn_call_trait_values(&out_info, Option(ArrayList(EvalValue)).Some(ne_trait_vals));
     });
@@ -1869,7 +1886,7 @@ _evaluate_dyn_erasure :: (
   // registered impl methods through the registry. Resolved on the pre-box
   // concrete type.
   trait_vals := _resolve_dyn_trait_values(dyn_type.clone(), &value_type, ctx, &cur_env, exn);
-  _require_send_dyn_methods_reach_no_global(dyn_type.clone(), &trait_vals, &expr_tok, ctx, &cur_env, exn);
+  _require_send_dyn_methods_reach_no_global(dyn_type.clone(), &trait_vals, &Option(TypeValue).Some(Rc.clone(value_type)), &expr_tok, ctx, &cur_env, exn);
   _reject_dyn_borrowing_future_methods(dyn_type.clone(), &trait_vals, &value_type, &expr_tok, ctx, exn);
   // Annotate the outer dyn(...) expression with the resolved DynType and
   // the ordered trait values for C codegen vtable emission.

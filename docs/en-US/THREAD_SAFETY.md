@@ -304,6 +304,14 @@ local first). The [error reference](ERROR_DIAGNOSTICS.md) has the details. In sa
   from every thread and never written, it is a shared constant. The error lands on whichever
   of the two sites the compiler sees second and names the other.
 
+"Any function it calls" includes the code that runs implicitly: a destructor runs wherever its
+value dies, so a value that dies on the thread (a capture, a value received from a `Channel`,
+the payload of a `Dyn(..., Send)`) brings its `Drop` impl's reach with it, and a std function
+(`xs.contains(&k)`, `println(&a)`) brings the reach of the user trait impls it calls. std's own
+globals are its audited base. A type whose `Drop` impl is generic and defined outside std may
+not die on another thread: its `drop` is specialized after the check runs, so what it reaches
+cannot be judged.
+
 ```yo
 LIMIT :: i32(5); // a constant: fine from any thread
 hits := AtomicI32.new(i32(0)); // an atomic: Sync shared state, fine
@@ -412,6 +420,7 @@ Non-`_`-prefixed fields (like `arc.*`) are readable but not writable in safe cod
 | Layer                      | What's Trusted                                 | What's Enforced                                                                                                                                      |
 | -------------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **User code** (no pragma)  | Nothing                                        | All cross-thread sharing goes through `std/sync/` primitives. Manual Send and Sync impls rejected. Atomic-object writes rejected (field and index assignment, `&mut` arguments, `&mut self` receivers). Non-Send captures rejected. A function value crossing threads is judged by what it captures and what its code reaches (D4, D9); a bare `fn` field or payload is not Send. |
+| **`std/` bodies** (pragma'd) | Their own module-level globals are synchronized (`std/log` under a mutex, the html tables under a lock); a `Drop` impl only frees storage and drops its elements | Rule D1 still follows every call a std body makes, so a user trait impl or closure std calls on a thread is checked like user code, and the elements a std container drops are checked through its type arguments. |
 | **`std/sync/`** (pragma'd) | Primitive bodies implement contracts correctly | Manual Send and Sync impls require `// SAFETY:` comments. Each `std/sync` type (an OS primitive, a C11 atomic or a raw pointer in a private `Box`) opts in with them; a safe file's atomic object must have `Sync` fields. |
 | **Codegen runtime**        | Atomic RC ops use correct memory ordering      | C11 `atomic_fetch_add_explicit(..., relaxed)` for increment, `atomic_fetch_sub_explicit(..., acq_rel)` for decrement.                                |
 | **`extern("c", ...)`**     | C functions are reentrant-safe                 | Out of scope — same audit boundary as the memory-safety pass.                                                                                        |
@@ -424,23 +433,8 @@ Non-`_`-prefixed fields (like `arc.*`) are readable but not writable in safe cod
 
 ## Known Holes
 
-Two, found by the 2026-11-11 ownership and borrowing audit. Both are routes by which a thread's
-closure reaches a non-`Send` module-level global without rule D1 seeing it, and both are data
-races under ThreadSanitizer:
-
-- **A destructor.** A value moved into a thread whose `Drop` writes a `mut(G)` global: the
-  drop runs on the other thread, and the reach walk does not look at drop glue
-  (`issues/2026-11-11-the-d1-thread-reach-walk-does-not-see-drop-so-a-value-dropped-on-another-thread-races-on-a-global.md`).
-- **A user impl called back by std.** A thread body that calls a generic std function
-  (`xs.contains(&k)`, `println` of a user type) whose user `Eq` or `Display` impl writes
-  the global: the walk stops at a body defined in std
-  (`issues/2026-11-11-the-d1-thread-reach-walk-trusts-every-std-body-including-the-user-impls-a-std-generic-calls.md`).
-
-Until they are fixed, keep `Drop` impls and the trait impls of types used across threads free
-of writes to module-level state.
-
-A violation of the guarantee above is filed under `issues/` and listed here until it is
-fixed.
+None known. A violation of the guarantee above is filed under `issues/` and listed here until
+it is fixed.
 
 ## See Also
 

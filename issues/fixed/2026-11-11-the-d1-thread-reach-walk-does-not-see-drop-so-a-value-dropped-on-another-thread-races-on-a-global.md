@@ -8,7 +8,7 @@ Pre-existing: v0.2.76 accepts both reproducers.
 
 Found 2026-11-11 by the ownership / borrowing / origin audit
 (`plans/backlog/OWNERSHIP_BORROWING_ORIGINS_AUDIT.md` §3 A41). Confirmed on develop `64f33c710`. Companion:
-`issues/2026-11-11-the-d1-thread-reach-walk-trusts-every-std-body-including-the-user-impls-a-std-generic-calls.md`
+`issues/fixed/2026-11-11-the-d1-thread-reach-walk-trusts-every-std-body-including-the-user-impls-a-std-generic-calls.md`
 (the other half of the D1 trust boundary, A42).
 
 ## Reproducers
@@ -90,3 +90,41 @@ either stands.
 With the fix: the two negative programs and the positive control go to `tests/parallelism_soundness.test.yo`
 beside the other D1 cases (negative: the D1 message naming the `Drop` impl; positive: compiles and runs), and the
 thread corpus that `scripts/tsan-thread-corpus.sh` runs under `--sanitize thread` gains the positive control.
+
+## Fix (2026-12-01, `v0283/d1-thread-reach`)
+
+The walk accounts for destructors by type ("Drop accounting" in
+`src/evaluator/effects/mutation-summary.yo`). Every value type a walked body mentions may die in
+it: each node's type, a closure literal's capture struct, the walked function's parameters, and a
+closure's own capture struct (recorded where the closure is created, `d1_note_closure_captures`,
+so a thread closure's captures count although its environment dies after the body). For each
+such type the walk collects the `Drop` nominals it owns, through fields, variant payloads, array
+elements, tuple components, a closure's captures and type arguments (a container's elements sit
+behind a raw pointer, so the type argument names them), never through a reference or a raw
+pointer, and walks each one's `drop` (`nominal_drop_function`, `src/evaluator/values/impl.yo`,
+found as codegen's drop glue finds it) like a callee. A `Dyn(..., Send)` owns its payload, which
+dies wherever the Dyn does, so `dyn(...)` walks the payload's destructors too
+(`d1_type_drop_reach`). The answer per type is memoized by type handle, and the whole accounting
+is gated on a `Drop` impl outside a pragma'd file having been registered, so a program without
+one (the compiler's own tree) pays one flag test per node. A `Drop` impl can be registered
+lazily, after functions that mention its type were walked, so each memoized verdict records
+whether destructors were counted, and one taken without them is re-walked once the gate opens.
+
+Two limits, both conservative or audited:
+
+- A std `Drop` impl that was never evaluated for the instantiation (a generic one; codegen
+  specializes it after every walk) is not walked: std's destructors free storage and drop their
+  elements, which the type-argument step accounts for.
+- A user GENERIC `Drop` impl has the same never-evaluated body, and its reach cannot be judged,
+  so a value of such a type may not die on another thread (the diagnostic says so).
+
+The three reproducers' verdicts: the capture and the channel are rejected ("drops a value of type
+S, and the `drop` of its `Drop` impl … references the module-level global 'G'"), the positive
+control is accepted.
+
+## Test
+
+`tests/parallelism-soundness.test.yo`: `_d1_capture_dropped_on_thread`,
+`_d1_received_value_dropped_on_thread`, `_d1_send_dyn_payload_dropped` (negative, message "drops a
+value of type _D1Dropper") and the canary "D1 canary: a Drop value that stays on the main thread
+is legal".

@@ -11,7 +11,7 @@
 { replace } :: import("std/mem");
 { String } :: import("std/string");
 { RefCell } :: import("std/sync/refcell");
-{ function_reaches_non_send_global, d1_reach_memo, d1_note_thread_reach } :: import("../effects/mutation-summary.yo");
+{ function_reaches_non_send_global, d1_reach_memo, d1_note_thread_reach, d1_note_closure_captures } :: import("../effects/mutation-summary.yo");
 { is_implicitly_unsafe_capable_file, is_destroying_builtin_call_capable, ownership_builtin_error_message } :: import("../memory-safety.yo");
 { eprintln } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
@@ -794,12 +794,17 @@ validate_send_closure_global_reach :: (
     wrapper_type : &TypeValue,
     closure_fid : &String,
     closure_body : &AstExpr,
+    // The closure's capture struct: its environment dies where the closure
+    // does, so a closure that runs on another thread drops its captures there
+    // (D1's drop accounting, `d1_note_closure_captures`).
+    capture_type : &Option(TypeValue),
     env : &Environment,
     ctx : &EvalContext,
     error_token : &Token,
     exn : Exception
   ) -> unit
 )({
+  d1_note_closure_captures(closure_fid, capture_type);
   // The thread marker the slot requires (`Send` first), or "": D1 covers a
   // `Sync` closure slot as well as a `Send` one (decision 38 E).
   thread_marker := match(

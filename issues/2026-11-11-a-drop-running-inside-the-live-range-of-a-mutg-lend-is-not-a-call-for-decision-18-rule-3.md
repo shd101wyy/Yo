@@ -8,7 +8,7 @@ B-F2). Pre-existing: v0.2.76 accepts both reproducers and rejects the explicit c
 
 Found 2026-11-11 by the ownership / borrowing / origin audit
 (`plans/backlog/OWNERSHIP_BORROWING_ORIGINS_AUDIT.md` §3 A44). Confirmed on develop `64f33c710`. Sibling:
-`issues/2026-11-11-the-d1-thread-reach-walk-does-not-see-drop-so-a-value-dropped-on-another-thread-races-on-a-global.md`
+`issues/fixed/2026-11-11-the-d1-thread-reach-walk-does-not-see-drop-so-a-value-dropped-on-another-thread-races-on-a-global.md`
 (A41, the same blind spot in the thread reach walk).
 
 ## Reproducers

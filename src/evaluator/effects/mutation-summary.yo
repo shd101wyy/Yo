@@ -57,16 +57,19 @@
 } :: import("../../expr-info.yo");
 { EvalContext } :: import("../context.yo");
 { EvalValue, value_contains_unknown, is_module_val, is_type_value } :: import("../../value.yo");
-{ TypeValue, no_labels, SharedList, no_types, slot_pointee_at, t_slot_is_mut_ref, fn_param_mut_ref_flags, t_refine_inner } :: import("../../types/definitions.yo");
-{ get_func_type, is_control_fn, is_closure_fn } :: import("../../function-value.yo");
+{ TypeValue, no_labels, SharedList, no_types, slot_pointee_at, t_slot_is_mut_ref, fn_param_mut_ref_flags, t_refine_inner, fn_param_slots } :: import("../../types/definitions.yo");
+{ get_func_type, is_control_fn, is_closure_fn, get_closure_capture_info } :: import("../../function-value.yo");
+{ nominal_drop_function, d1_drop_accounting_needed, find_methods_from_generic_impls } :: import("../values/impl.yo");
+{ get_type_trait_methods_by_name, type_id_or_empty } :: import("../values/type-trait-methods.yo");
 { is_function_type, is_pointer_type, is_reference_struct_type, is_atomic_reference_struct_type, is_reference_enum_type, cell_handle_view, is_atomic_counted_handle_type, is_prelude_allocator_struct, is_prelude_io_struct } :: import("../../types/guards.yo");
-{ type_needs_drop } :: import("../../types/utils.yo");
+{ type_needs_drop, trait_impl_epoch } :: import("../../types/utils.yo");
 { resolve_enum_shell, resolve_struct_shell } :: import("../../types/creators.yo");
 { is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
 { type_implements_trait_bool } :: import("../trait-checking.yo");
 { get_trait_type_from_env } :: import("../../types/env-lookup.yo");
 { is_thread_local } :: import("../../expr-info.yo");
-{ type_to_string } :: import("../../types/string.yo");
+{ type_to_string, type_key_epoch } :: import("../../types/string.yo");
+{ type_identity_slot, type_identity_slot_holds, type_identity_cacheable, TYPE_IDENTITY_CACHE_CAP } :: import("../../types/type-key.yo");
 { ast_expr_to_string, BK_MUT, BK_IMM, BF_COMPTIME_EXPECT_ERROR, projection_tail_mode } :: import("../../expr.yo");
 { eprintln } :: import("std/fmt");
 {
@@ -91,6 +94,7 @@ _c_len_3 :: (fn(m : &HashMap(String, _MspMemo)) -> usize)(m.len());
 _c_len_4 :: (fn(m : &HashMap(String, _GrMemo)) -> usize)(m.len());
 _c_len_5 :: (fn(m : &HashMap(String, HashMap(String, String))) -> usize)(m.len());
 _c_len_6 :: (fn(m : &HashMap(String, HashSet(String))) -> usize)(m.len());
+_c_len_7 :: (fn(xs : &ArrayList(TypeValue)) -> usize)(xs.len());
 /// Builtin heads that are pure structure/control flow: walk the arguments,
 /// the head itself mutates nothing.
 _ms_head_is_safe_recurse :: (fn(h : &String) -> bool)(
@@ -3469,12 +3473,21 @@ audit_rc_writes :: (fn(fid : &String, body : &AstExpr, table : &ExprInfoTable) -
 // The walk follows the STATIC call graph: a call through a closure value or a
 // dyn method has no body to descend into and is not followed
 // (issues/fixed/d1-reach-walk-does-not-follow-closure-values-or-dyn-calls.md —
-// closed together with rule D4). Bodies defined in a pragma'd file are the audited base
-// and are not descended into (std/log's globals are under a mutex, std's
-// html tables under a lock). `thread_local` globals are per-thread and fine.
+// closed together with rule D4). A body defined in a pragma'd file is the
+// audited base FOR THE GLOBALS IT NAMES (std/log's globals are under a mutex,
+// std's html tables under a lock): its atoms are not judged, but its calls
+// are followed like any other body's, because a generic std body calls the
+// user's trait impls and closures on the user's behalf (`xs.contains(&k)`
+// runs `K`'s `Eq`; issues/fixed/2026-11-11-the-d1-thread-reach-walk-trusts-every-std-body-including-the-user-impls-a-std-generic-calls.md).
+// Destructors are walked too, by type (the "Drop accounting" block below).
+// `thread_local` globals are per-thread and fine.
 // ===========================================================================
 /// A memoized reach verdict and the body it was computed from (see `_MspMemo`).
-_GrMemo :: struct(body_id : ExprId, reach : Option(String));
+/// `drops`: the walk counted destructors (`d1_drop_accounting_needed` held
+/// when it started); a verdict taken without them is stale once a `Drop` impl
+/// outside a pragma'd file is registered (lazily, after the walk), and is
+/// re-walked.
+_GrMemo :: struct(body_id : ExprId, reach : Option(String), drops : bool);
 (g_gr_by_fid : RefCell(HashMap(String, _GrMemo))) = RefCell(HashMap(String, _GrMemo)).new(HashMap(String, _GrMemo).new());
 // Cycle discipline. A recursive call to a function whose walk is in progress
 // answers `.None` optimistically, so a verdict computed under such an edge is
@@ -3495,10 +3508,23 @@ _GrMemo :: struct(body_id : ExprId, reach : Option(String));
 (g_gr_in_progress : RefCell(HashMap(String, usize))) = RefCell(HashMap(String, usize)).new(HashMap(String, usize).new());
 (mut(g_gr_depth) : usize) = usize(0);
 (mut(g_gr_low) : Option(usize)) = Option(usize).None;
-_GrPend :: struct(body_id : ExprId, low : usize);
+_GrPend :: struct(body_id : ExprId, low : usize, drops : bool);
 derive(_GrPend, Copy, Clone);
 (g_gr_pending : RefCell(HashMap(String, _GrPend))) = RefCell(HashMap(String, _GrPend)).new(HashMap(String, _GrPend).new());
 (g_gr_pending_order : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
+/// The Drop accounting's memo (see that block): the `Drop` nominals a value
+/// of a type owns, per type handle (`type_identity_slot`): handles sorted by
+/// address and their answers, valid within one type-key epoch and one
+/// trait-impl epoch (a new `Drop` impl changes the answers).
+(g_gr_drop_handles : RefCell(ArrayList(TypeValue))) = RefCell(ArrayList(TypeValue)).new(ArrayList(TypeValue).new());
+(g_gr_drop_answers : RefCell(ArrayList(ArrayList(TypeValue)))) = RefCell(ArrayList(ArrayList(TypeValue))).new(ArrayList(ArrayList(TypeValue)).new());
+(mut(g_gr_drop_key_epoch) : u64) = u64(0);
+(mut(g_gr_drop_impl_epoch) : u64) = u64(0);
+/// Closure fid → its capture struct type, recorded where a closure is created
+/// (`d1_note_closure_captures`) before its first walk: the closure's
+/// environment dies where the closure does, so a closure that runs on another
+/// thread drops its captures there.
+(g_gr_capture_types : RefCell(HashMap(String, TypeValue))) = RefCell(HashMap(String, TypeValue)).new(HashMap(String, TypeValue).new());
 _gr_note_low :: (fn(d : usize) -> unit)({
   g_gr_low = match(
     g_gr_low,
@@ -3515,7 +3541,7 @@ _gr_settle_pending :: (fn(start : usize, memoize : bool) -> unit)({
       .Some(pf) => match(
         g_gr_pending.with_mut({ pf : pf.clone() }(m) => m.remove(&pf)),
         .Some(pe) => if(memoize, {
-          memo := _GrMemo(body_id : pe.body_id, reach : Option(String).None);
+          memo := _GrMemo(body_id : pe.body_id, reach : Option(String).None, drops : pe.drops);
           g_gr_by_fid.with_mut({ pf, memo }(m) => m.insert(pf, memo));
         }),
         .None => ()
@@ -3559,7 +3585,10 @@ d1_record_global_write :: (fn(decl : &Token, name : &String, write_tok : &Token)
 /// the functions it calls are recorded under it (`g_gr_reads_by_fid`,
 /// `g_gr_callees_by_fid`), and only published as "reached by another thread"
 /// when a caller establishes that it runs on one (`d1_note_thread_reach`).
-_GrCtx :: struct(table : ExprInfoTable, env : Environment, send : Option(TypeValue), fid : String);
+///
+/// `trusted`: the body is in a pragma'd file, whose own references to
+/// module-level globals are the audited base (its calls are still followed).
+_GrCtx :: struct(table : ExprInfoTable, env : Environment, send : Option(TypeValue), fid : String, trusted : bool);
 /// Per function: the non-thread-local module globals its own body reads
 /// (key → first read location), and the functions its body calls. The walk
 /// used to write `g_d1_reached` directly — but it walks EVERY closure (the
@@ -3673,6 +3702,10 @@ _gr_env_of :: (fn(e : &AstExpr, ctx : &mut _GrCtx) -> Option(Environment))(
 /// The violation an ATOM introduces, if it names a non-Sync, non-thread-local
 /// module-level runtime global.
 _gr_atom :: (fn(e : &AstExpr, ctx : &mut _GrCtx) -> Option(String))({
+  // A pragma'd body's globals are the audited base (the section comment).
+  if(ctx.trusted, {
+    return(Option(String).None);
+  });
   tok := ast_expr_token(e);
   name := tok.*.value.*.clone();
   if(name.is_empty(), {
@@ -3775,8 +3808,25 @@ _gr_value_function :: (fn(e : &AstExpr, ctx : &mut _GrCtx) -> Option(String))({
           return(Option(String).None);
         });
         _gr_note_callee(ctx, fid.clone());
+        // An unseen std body (an operator's dispatcher, a type constructor)
+        // is accounted on the operand types its value is typed with.
+        (reach : Option(String)) = if(_gr_unseen_std_body(&fid, &fvd.*.body, &ctx.table), {
+          operands := ArrayList(TypeValue).new();
+          match(
+            expr_info_table_get(&ctx.table, ast_expr_id(e)),
+            .Some(ei) => {
+              slots := fn_param_slots(&ei.ty());
+              (si : usize) = usize(0);
+              while(si < slots.len(), si = (si + usize(1)), {
+                match(slots.get(si), .Some(st) => operands.push(st), .None => ());
+              });
+            },
+            .None => ()
+          );
+          _gr_unseen_std_reach(&fvd.*.body, &operands, ctx)
+        }, function_reaches_non_send_global(&fid, &fvd.*.body, &ctx.table, &ctx.env));
         match(
-          function_reaches_non_send_global(&fid, &fvd.*.body, &ctx.table, &ctx.env),
+          reach,
           .Some(m) => Option(String).Some(`uses the function '${ast_expr_to_string(e)}' as a value (whatever receives it may call it), which ${m}`),
           .None => Option(String).None
         )
@@ -3786,6 +3836,407 @@ _gr_value_function :: (fn(e : &AstExpr, ctx : &mut _GrCtx) -> Option(String))({
     .None => Option(String).None
   )
 });
+// ---------------------------------------------------------------------------
+// Drop accounting (rule D1). A destructor is a function the thread calls
+// wherever a value dies: at a scope end, a discarded result (`_ := rx.recv()`),
+// a consumed temporary, the closure's own captures when its environment dies,
+// an element a container's `Drop` frees. None of those is a call in the AST
+// (codegen emits the drop glue), so the walk accounts for them by TYPE: every
+// value type a walked body mentions (each node's type, the function's
+// parameters, a closure's capture struct) may die in it, and each `Drop`
+// nominal that type OWNS has its `drop` walked like a callee. Ownership is
+// followed through fields, variant payloads, array elements, tuple
+// components, a closure's captures and type arguments (a container's or a
+// cell's payload sits behind a raw pointer, so its type argument is what
+// names it), never through a reference or a raw pointer. Over-approximate (a
+// value that is moved on is counted where it passes too) and sound: a value
+// that dies on the thread is produced by, passed into, or captured by a walked
+// body, or reached through one of its globals, and every such site's type is
+// counted. A `Drop` impl in a pragma'd file is std's audited base: when its
+// body was never evaluated for the instantiation (a generic impl's `drop` is
+// specialized by codegen), it is not walked, and the elements it drops are
+// accounted through the type arguments. Gated on a `Drop` impl outside a
+// pragma'd file having been registered (`d1_drop_accounting_needed`), so a
+// program without one pays one flag test per node.
+// (issues/fixed/2026-11-11-the-d1-thread-reach-walk-does-not-see-drop-so-a-value-dropped-on-another-thread-races-on-a-global.md)
+// ---------------------------------------------------------------------------
+/// Record `ty`'s handle in `seen` (sorted by address, `type_identity_slot`);
+/// false when it was already there.
+_gr_first_visit :: (fn(seen : &mut ArrayList(TypeValue), ty : &TypeValue) -> bool)({
+  slot := type_identity_slot(seen, ty);
+  if(type_identity_slot_holds(seen, slot, ty), {
+    return(false);
+  });
+  seen.insert(slot, Rc.clone(ty));
+  true
+});
+_gr_collect_owned_drops_list :: (
+  fn(ts : &SharedList(TypeValue), env : &Environment, out : &mut ArrayList(TypeValue), seen : &mut ArrayList(TypeValue), depth : u32) -> unit
+)({
+  (i : usize) = usize(0);
+  while(i < ts.len(), i = (i + usize(1)), {
+    match(ts.get(i), .Some(t) => _gr_collect_owned_drops(&t, env, out, seen, depth + u32(1)), .None => ());
+  });
+});
+_gr_collect_owned_drops :: (
+  fn(ty : &TypeValue, env : &Environment, out : &mut ArrayList(TypeValue), seen : &mut ArrayList(TypeValue), depth : u32) -> unit
+)({
+  if(depth > u32(24), {
+    return(());
+  });
+  match(
+    ty,
+    Rc(.Array(element : elem)) => _gr_collect_owned_drops(&elem.*, env, out, seen, depth + u32(1)),
+    Rc(.SliceT(sl_elem)) => _gr_collect_owned_drops(&sl_elem.*, env, out, seen, depth + u32(1)),
+    Rc(.RefineT(inner, _)) => _gr_collect_owned_drops(&inner.*, env, out, seen, depth + u32(1)),
+    Rc(.Tuple({ field_types : fields })) => _gr_collect_owned_drops_list(&fields.*, env, out, seen, depth),
+    // A closure's type resolves to its capture struct.
+    Rc(.SomeT({ resolution : res })) => match(res, .Some(r) => _gr_collect_owned_drops(&r.*, env, out, seen, depth + u32(1)), .None => ()),
+    Rc(.Struct({ field_types : fields, type_arguments : targs })) => {
+      if(!_gr_first_visit(seen, ty), {
+        return(());
+      });
+      full := resolve_struct_shell(ty);
+      if(nominal_drop_function(&full, env).is_some(), {
+        out.push(Rc.clone(&full));
+      });
+      match(
+        &full,
+        Rc(.Struct({ field_types : ffields })) => _gr_collect_owned_drops_list(&ffields.*, env, out, seen, depth),
+        _ => _gr_collect_owned_drops_list(&fields.*, env, out, seen, depth)
+      );
+      _gr_collect_owned_drops_list(&targs.*, env, out, seen, depth);
+    },
+    Rc(.EnumT({ variant_fields : vfs, type_arguments : targs })) => {
+      if(!_gr_first_visit(seen, ty), {
+        return(());
+      });
+      full := resolve_enum_shell(ty);
+      if(nominal_drop_function(&full, env).is_some(), {
+        out.push(Rc.clone(&full));
+      });
+      all_vfs := match(&full, Rc(.EnumT({ variant_fields : fvfs })) => Rc.clone(fvfs), _ => Rc.clone(vfs));
+      (vi : usize) = usize(0);
+      while(vi < all_vfs.len(), vi = (vi + usize(1)), {
+        match(all_vfs.get(vi), .Some(vf) => _gr_collect_owned_drops_list(&vf, env, out, seen, depth), .None => ());
+      });
+      _gr_collect_owned_drops_list(&targs.*, env, out, seen, depth);
+    },
+    _ => ()
+  );
+});
+/// The `Drop` nominals a value of `ty` owns (memoized, see above).
+_gr_owned_drops :: (fn(ty : &TypeValue, env : &Environment) -> ArrayList(TypeValue))({
+  key_epoch := type_key_epoch();
+  impl_epoch := trait_impl_epoch();
+  if((g_gr_drop_key_epoch != key_epoch) || (g_gr_drop_impl_epoch != impl_epoch), {
+    g_gr_drop_handles.with_mut(xs => xs.clear());
+    g_gr_drop_answers.with_mut(xs => xs.clear());
+    g_gr_drop_key_epoch = key_epoch;
+    g_gr_drop_impl_epoch = impl_epoch;
+  });
+  (slot : usize) = g_gr_drop_handles.with({ ty : &ty.* }(xs) => type_identity_slot(xs, ty));
+  if(g_gr_drop_handles.with({ ty : &ty.*, slot }(xs) => type_identity_slot_holds(xs, slot, ty)), {
+    return(match(g_gr_drop_answers.with({ slot }(xs) => xs.get_cloned(slot)), .Some(a) => a, .None => ArrayList(TypeValue).new()));
+  });
+  out := ArrayList(TypeValue).new();
+  seen := ArrayList(TypeValue).new();
+  _gr_collect_owned_drops(ty, env, &mut out, &mut seen, u32(0));
+  // Recorded only when no registry the answer read moved meanwhile.
+  if((key_epoch == type_key_epoch()) && (impl_epoch == trait_impl_epoch()) && type_identity_cacheable(ty), {
+    if(g_gr_drop_handles.with(_c_len_7) >= TYPE_IDENTITY_CACHE_CAP, {
+      g_gr_drop_handles.with_mut(xs => xs.clear());
+      g_gr_drop_answers.with_mut(xs => xs.clear());
+    });
+    (at : usize) = g_gr_drop_handles.with({ ty : &ty.* }(xs) => type_identity_slot(xs, ty));
+    g_gr_drop_handles.with_mut({ at, h : Rc.clone(ty) }(xs) => xs.insert(at, h));
+    g_gr_drop_answers.with_mut({ at, a : out.clone() }(xs) => xs.insert(at, a));
+  });
+  out
+});
+/// The reach of the destructors that run where a value of type `drop_ty`
+/// dies, as seen from the function the walk `ctx` covers: each owned `Drop`
+/// nominal's `drop` is walked like a callee (noted, so a thread closure
+/// publishes what it reads).
+_gr_type_drops :: (fn(drop_ty : &TypeValue, ctx : &mut _GrCtx) -> Option(String))({
+  targets := _gr_owned_drops(drop_ty, &ctx.env);
+  (i : usize) = usize(0);
+  while(i < targets.len(), i = (i + usize(1)), {
+    match(
+      targets.get_cloned(i),
+      .Some(t) => match(
+        _gr_drop_target_reach(&t, &ctx.table, &ctx.env),
+        .Some(hit) => {
+          _gr_note_callee(ctx, hit.fid.clone());
+          match(
+            &hit.reach,
+            .Some(m) => {
+              return(Option(String).Some(`drops a value of type ${type_to_string(&t)}, and the \`drop\` of its \`Drop\` impl (which runs wherever such a value dies) ${m}`));
+            },
+            .None => ()
+          );
+        },
+        .None => ()
+      ),
+      .None => ()
+    );
+  });
+  Option(String).None
+});
+/// One destructor the walk descends into: its function id and its verdict.
+_GrDropHit :: struct(fid : String, reach : Option(String));
+/// The `drop` of the `Drop` nominal `t`, walked; `.None` when there is none
+/// to walk (no impl, or an audited impl whose body was never evaluated for
+/// this instantiation, see the block comment).
+_gr_drop_target_reach :: (fn(t : &TypeValue, table : &ExprInfoTable, env : &Environment) -> Option(_GrDropHit))(
+  match(
+    nominal_drop_function(t, env),
+    .Some(Rc(.FuncVal(fvd, _))) => {
+      fid := fvd.*.func_id.clone();
+      if(expr_info_table_get(table, ast_expr_id(&fvd.*.body)).is_none() && d1_reach_memo(&fid).is_none(), {
+        // Never evaluated for this instantiation: a generic impl's `drop` is
+        // specialized by codegen, after every walk. std's is the audited
+        // base (its elements are accounted through the type arguments); a
+        // user one cannot be judged, so it is not passed.
+        if(is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(&fvd.*.body).*.module_path.*.clone())), {
+          return(Option(_GrDropHit).None);
+        });
+        return(
+          Option(_GrDropHit).Some(
+            _GrDropHit(
+              fid : fid,
+              reach : Option(String).Some(String.from("is generic and has not been evaluated for this type, so rule D1 cannot see what it reaches — a value whose generic `Drop` impl is defined outside std may not die on another thread"))
+            )
+          )
+        );
+      });
+      reach := function_reaches_non_send_global(&fid, &fvd.*.body, table, env);
+      Option(_GrDropHit).Some(_GrDropHit(fid : fid, reach : reach))
+    },
+    _ => Option(_GrDropHit).None
+  )
+);
+/// The value types a node may hand to a destructor: its own type, and for a
+/// closure literal its capture struct.
+_gr_node_drops :: (fn(e : &AstExpr, ctx : &mut _GrCtx) -> Option(String))(
+  match(
+    expr_info_table_get(&ctx.table, ast_expr_id(e)),
+    .Some(ei) => match(
+      _gr_type_drops(&ei.ty(), ctx),
+      .Some(m) => Option(String).Some(m),
+      .None => match(expr_info_capture_type(&ei), .Some(ct) => _gr_type_drops(&ct, ctx), .None => Option(String).None)
+    ),
+    .None => Option(String).None
+  )
+);
+/// Record closure `fid`'s capture struct type for the drop accounting
+/// (`g_gr_capture_types`).
+d1_note_closure_captures :: (fn(fid : &String, capture_ty : &Option(TypeValue)) -> unit)(
+  match(
+    capture_ty,
+    .Some(ct) => {
+      k := fid.clone();
+      v := Rc.clone(ct);
+      g_gr_capture_types.with_mut({ k, v }(m) => m.insert(k, v));
+    },
+    .None => ()
+  )
+);
+/// What the function `fid` hands to destructors besides its body's nodes: its
+/// parameters (a callee drops what it is passed by value) and, for a closure,
+/// its captures.
+_gr_frame_drops :: (fn(fid : &String, ctx : &mut _GrCtx) -> Option(String))({
+  slots := fn_param_slots(&get_func_type(fid.clone()));
+  (i : usize) = usize(0);
+  while(i < slots.len(), i = (i + usize(1)), {
+    match(
+      slots.get(i),
+      .Some(st) => match(
+        _gr_type_drops(&st, ctx),
+        .Some(m) => {
+          return(Option(String).Some(m));
+        },
+        .None => ()
+      ),
+      .None => ()
+    );
+  });
+  (cap : Option(TypeValue)) = match(
+    g_gr_capture_types.with({ fid : &fid.* }(m) => m.get_cloned(fid)),
+    .Some(ct) => Option(TypeValue).Some(ct),
+    .None => match(get_closure_capture_info(fid.clone()), .Some(cci) => Option(TypeValue).Some(cci.capture_type.clone()), .None => Option(TypeValue).None)
+  );
+  match(cap, .Some(ct) => _gr_type_drops(&ct, ctx), .None => Option(String).None)
+});
+/// Rule D1 for a value whose owner is not visible to the walk (the payload of
+/// a `Dyn(..., Send)`): the destructors that run where a `ty` dies, walked,
+/// and what they read published as thread-reached. `.Some(reason)` names the
+/// first that reaches a global.
+d1_type_drop_reach :: (fn(ty : &TypeValue, table : &ExprInfoTable, env : &Environment) -> Option(String))({
+  if(!d1_drop_accounting_needed(), {
+    return(Option(String).None);
+  });
+  targets := _gr_owned_drops(ty, env);
+  (i : usize) = usize(0);
+  while(i < targets.len(), i = (i + usize(1)), {
+    match(
+      targets.get_cloned(i),
+      .Some(t) => match(
+        _gr_drop_target_reach(&t, table, env),
+        .Some(hit) => {
+          written := d1_note_thread_reach(&hit.fid);
+          match(
+            if(hit.reach.is_some(), hit.reach.clone(), written),
+            .Some(m) => {
+              return(Option(String).Some(`drops a value of type ${type_to_string(&t)}, and the \`drop\` of its \`Drop\` impl (which runs wherever such a value dies) ${m}`));
+            },
+            .None => ()
+          );
+        },
+        .None => ()
+      ),
+      .None => ()
+    );
+  });
+  Option(String).None
+});
+/// A std body the walk cannot see: defined in a pragma'd file, never
+/// evaluated into `table` and not summarized (a prelude operator's dispatcher,
+/// `not(self) = self.(!)()`, whose call is resolved per operand type; a
+/// comptime type constructor).
+_gr_unseen_std_body :: (fn(fid : &String, body : &AstExpr, table : &ExprInfoTable) -> bool)(
+  expr_info_table_get(table, ast_expr_id(body)).is_none() && d1_reach_memo(fid).is_none() && is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(body).*.module_path.*.clone()))
+);
+/// The method names a body calls (`x.m(...)`, `self.(!)()`), read off its AST.
+_gr_called_method_names :: (fn(e : &AstExpr, out : &mut ArrayList(String)) -> unit)(
+  match(
+    e,
+    Rc(.Atom(_, _)) => (),
+    Rc(.FnCall(_, f, Rc(args), _, _)) => {
+      if(ast_expr_is_fn_call_of(e, ".", Option(usize).Some(usize(2))), {
+        match(
+          args.get_cloned(usize(1)),
+          .Some(m) => if(ast_expr_is_atom(&m), {
+            name := ast_expr_token(&m).*.value.*.clone();
+            if(!name.is_empty() && !out.contains(&name), {
+              out.push(name);
+            });
+          }),
+          .None => ()
+        );
+      });
+      _gr_called_method_names(&f.*, out);
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        match(args.get_cloned(i), .Some(a) => _gr_called_method_names(&a, out), .None => ());
+      });
+    }
+  )
+);
+/// A call into a std body the walk cannot see (`_gr_unseen_std_body`). What it
+/// can run of the user's is a method it calls on a value it is handed: each
+/// method name its body calls, resolved on each operand's type (the receiver
+/// and the arguments, through references and pointers) against the concrete
+/// and the generic impls, is walked like a callee.
+_gr_unseen_std_callee :: (fn(body : &AstExpr, e : &AstExpr, f : &AstExpr, args : &ArrayList(AstExpr), ctx : &mut _GrCtx) -> Option(String))({
+  operands := ArrayList(TypeValue).new();
+  if(ast_expr_is_fn_call_of(f, ".", Option(usize).Some(usize(2))), {
+    match(f, Rc(.FnCall(_, _, Rc(fargs), _, _)) => match(fargs.get_cloned(usize(0)), .Some(r) => _gr_push_node_type(&r, ctx, &mut operands), .None => ()), _ => ());
+  });
+  (ai : usize) = usize(0);
+  while(ai < args.len(), ai = (ai + usize(1)), {
+    match(args.get_cloned(ai), .Some(a) => _gr_push_node_type(&a, ctx, &mut operands), .None => ());
+  });
+  _gr_unseen_std_reach(body, &operands, ctx)
+});
+_gr_push_node_type :: (fn(n : &AstExpr, ctx : &mut _GrCtx, out : &mut ArrayList(TypeValue)) -> unit)(
+  match(expr_info_table_get(&ctx.table, ast_expr_id(n)), .Some(ni) => out.push(Rc.clone(ni.ty())), .None => ())
+);
+/// What an unseen std body (`_gr_unseen_std_body`) can run of the user's when
+/// it is handed values of `operands`' types: each method name its AST calls,
+/// resolved on each operand type (through references and pointers) against
+/// the concrete and the generic impls, walked like a callee.
+_gr_unseen_std_reach :: (fn(body : &AstExpr, operands : &ArrayList(TypeValue), ctx : &mut _GrCtx) -> Option(String))({
+  names := ArrayList(String).new();
+  _gr_called_method_names(body, &mut names);
+  if(names.len() == usize(0), {
+    return(Option(String).None);
+  });
+  (oi : usize) = usize(0);
+  while(oi < operands.len(), oi = (oi + usize(1)), {
+    match(
+      operands.get_cloned(oi),
+      .Some(t0) => {
+        t := _gr_peel_indirection(&t0);
+        (ni : usize) = usize(0);
+        while(ni < names.len(), ni = (ni + usize(1)), {
+          name := match(names.get_cloned(ni), .Some(n) => n, .None => String.new());
+          cands := ArrayList(EvalValue).new();
+          cm := get_type_trait_methods_by_name(type_id_or_empty(&t), name.clone());
+          (ci : usize) = usize(0);
+          while(ci < cm.len(), ci = (ci + usize(1)), {
+            match(cm.get_cloned(ci), .Some(m) => match(&m.value, .Some(v) => cands.push(Rc.clone(v)), .None => ()), .None => ());
+          });
+          gm := find_methods_from_generic_impls(&t, name.clone(), &ctx.env);
+          (gi : usize) = usize(0);
+          while(gi < gm.len(), gi = (gi + usize(1)), {
+            match(gm.get_cloned(gi), .Some(c) => match(&c.method_value, .Some(v) => cands.push(Rc.clone(v)), .None => ()), .None => ());
+          });
+          (ki : usize) = usize(0);
+          while(ki < cands.len(), ki = (ki + usize(1)), {
+            match(
+              cands.get_cloned(ki),
+              .Some(Rc(.FuncVal(cfvd, _))) => {
+                cfid := cfvd.*.func_id.clone();
+                if(!_gr_unseen_std_body(&cfid, &cfvd.*.body, &ctx.table), {
+                  _gr_note_callee(ctx, cfid.clone());
+                  match(
+                    function_reaches_non_send_global(&cfid, &cfvd.*.body, &ctx.table, &ctx.env),
+                    .Some(m) => {
+                      return(Option(String).Some(`calls '${name}' of ${type_to_string(&t)}, which ${m}`));
+                    },
+                    .None => ()
+                  );
+                });
+              },
+              _ => ()
+            );
+          });
+        });
+      },
+      .None => ()
+    );
+  });
+  Option(String).None
+});
+/// `t` through references and raw pointers.
+_gr_peel_indirection :: (fn(t : &TypeValue) -> TypeValue)(
+  match(
+    t,
+    Rc(.Reference(p, _, _)) => _gr_peel_indirection(&p.*),
+    Rc(.Pointer(p)) => _gr_peel_indirection(&p.*),
+    _ => Rc.clone(t)
+  )
+);
+/// What an arm evaluates before its body: a `cond` arm's condition
+/// (`(c) => body`), a guarded `match` arm's guard (`(p && (g)) => body`).
+_gr_arm_test :: (fn(arm : &AstExpr, in_cond : bool) -> Option(AstExpr))(
+  match(
+    arm,
+    Rc(.FnCall(_, _, Rc(arm_args), _, _)) => if(ast_expr_is_fn_call_of(arm, "=>", Option(usize).Some(usize(2))), {
+      match(
+        arm_args.get_cloned(usize(0)),
+        .Some(lhs) => cond(
+          in_cond => Option(AstExpr).Some(lhs),
+          ast_expr_is_fn_call_of(&lhs, "&&", Option(usize).Some(usize(2))) => match(&lhs, Rc(.FnCall(_, _, Rc(pargs), _, _)) => pargs.get_cloned(usize(1)), _ => Option(AstExpr).None),
+          true => Option(AstExpr).None
+        ),
+        .None => Option(AstExpr).None
+      )
+    }, Option(AstExpr).None),
+    _ => Option(AstExpr).None
+  )
+);
 _gr_walk :: (fn(e : &AstExpr, ctx : &mut _GrCtx) -> Option(String))({
   // A macro call: the expansion is what runs.
   match(
@@ -3799,6 +4250,16 @@ _gr_walk :: (fn(e : &AstExpr, ctx : &mut _GrCtx) -> Option(String))({
     ),
     .None => ()
   );
+  // A value of this node's type may die here (the Drop accounting block).
+  if(d1_drop_accounting_needed(), {
+    match(
+      _gr_node_drops(e, ctx),
+      .Some(m) => {
+        return(Option(String).Some(m));
+      },
+      .None => ()
+    );
+  });
   match(
     e,
     Rc(.Atom(_, _)) => match(
@@ -3834,6 +4295,29 @@ _gr_walk :: (fn(e : &AstExpr, ctx : &mut _GrCtx) -> Option(String))({
           )
         );
       });
+      // A `cond` arm runs its condition before its body, and a guarded
+      // `match` arm its guard: the `=>` case below walks only an arm's body,
+      // as it does a closure literal's (an `if` expands to a `cond`).
+      if((head == "cond") || (head == "match"), {
+        (ai : usize) = if(head == "match", usize(1), usize(0));
+        while(ai < args.len(), ai = (ai + usize(1)), {
+          match(
+            args.get_cloned(ai),
+            .Some(a) => match(
+              _gr_arm_test(&a, head == "cond"),
+              .Some(t) => match(
+                _gr_walk(&t, ctx),
+                .Some(m) => {
+                  return(Option(String).Some(m));
+                },
+                .None => ()
+              ),
+              .None => ()
+            ),
+            .None => ()
+          );
+        });
+      });
       // Closure literals and match arms: the body (it runs on the thread).
       if(((head == "=>") || (head == "->")) && (args.len() == usize(2)), {
         return(match(args.get_cloned(usize(1)), .Some(b) => _gr_walk(&b, ctx), .None => Option(String).None));
@@ -3841,14 +4325,19 @@ _gr_walk :: (fn(e : &AstExpr, ctx : &mut _GrCtx) -> Option(String))({
       // Structural / control builtins, RC primitives, pure builtins, statements:
       // walk the children, the head itself reaches nothing.
       (children_only : bool) = (_ms_head_is_safe_recurse(head.clone()) || _ms_head_is_rc_decrement(head.clone()) || _ms_head_is_pure_builtin(head.clone()) || _msp_statement_head(head.clone()) || _msp_pass_through_head(head.clone()) || _msp_is_borrow_marker(head.clone(), args.len()) || _msp_is_projection_tail(e));
+      // The callee resolved to a function and walked as one: an atom head is
+      // then not walked again as a function used as a value.
+      (callee_walked : bool) = false;
       if(!children_only, {
         // A call: resolve the callee. Extern → runs no Yo code. A body in a
-        // pragma'd file → trusted. Otherwise descend (memoized, cycle-safe).
+        // pragma'd file → its atoms trusted, its calls followed. Otherwise
+        // descend (memoized, cycle-safe).
         match(
           _MsP.callee(e, &f.*, &ctx.table),
           .Some(cv) => match(
             cv,
             Rc(.FuncVal(fvd, _)) => {
+              callee_walked = true;
               fid := fvd.*.func_id.clone();
               (is_extern : bool) = false;
               match(
@@ -3861,7 +4350,7 @@ _gr_walk :: (fn(e : &AstExpr, ctx : &mut _GrCtx) -> Option(String))({
               if(!is_extern, {
                 _gr_note_callee(ctx, fid.clone());
                 match(
-                  function_reaches_non_send_global(&fid, &fvd.*.body, &ctx.table, &ctx.env),
+                  if(_gr_unseen_std_body(&fid, &fvd.*.body, &ctx.table), _gr_unseen_std_callee(&fvd.*.body, e, &f.*, args, ctx), function_reaches_non_send_global(&fid, &fvd.*.body, &ctx.table, &ctx.env)),
                   .Some(m) => {
                     return(Option(String).Some(`calls '${ast_expr_to_string(&f.*)}', which ${m}`));
                   },
@@ -3895,7 +4384,7 @@ _gr_walk :: (fn(e : &AstExpr, ctx : &mut _GrCtx) -> Option(String))({
       // arguments.
       if(!ast_expr_is_atom(&f.*) || !children_only, {
         match(
-          _gr_walk(&f.*, ctx),
+          if(callee_walked && ast_expr_is_atom(&f.*), _gr_atom(&f.*, ctx), _gr_walk(&f.*, ctx)),
           .Some(m) => {
             return(Option(String).Some(m));
           },
@@ -3929,7 +4418,7 @@ function_reaches_non_send_global :: (
   body_id := ast_expr_id(body);
   match(
     g_gr_by_fid.with({ fid : &fid.* }(m) => m.get_cloned(fid.clone())),
-    .Some(m) => if(m.body_id == body_id, {
+    .Some(m) => if((m.body_id == body_id) && (m.drops || !d1_drop_accounting_needed()), {
       return(m.reach.clone());
     }),
     .None => ()
@@ -3944,22 +4433,21 @@ function_reaches_non_send_global :: (
   );
   match(
     g_gr_pending.with({ fid : &fid.* }(m) => m.get(fid.clone())),
-    .Some(pe) => if(pe.body_id == body_id, {
+    .Some(pe) => if((pe.body_id == body_id) && (pe.drops || !d1_drop_accounting_needed()), {
       _gr_note_low(pe.low);
       return(Option(String).None);
     }),
     .None => ()
   );
-  // A body defined in a pragma'd file is the audited base.
-  if(is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(body).*.module_path.*.clone())), {
-    fid_owned := fid.clone();
-    g_gr_by_fid.with_mut({ fid_owned, body_id : body_id.clone() }(m) => m.insert(fid_owned.clone(), _GrMemo(body_id : body_id, reach : Option(String).None)));
-    return(Option(String).None);
-  });
+  // A body defined in a pragma'd file is the audited base for the globals it
+  // names, not for the calls it makes (the section comment): it is walked
+  // with its atoms trusted.
+  trusted := is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(body).*.module_path.*.clone()));
   if(expr_info_table_get(table, body_id).is_none(), {
     return(Option(String).Some(String.from("has a body that was never evaluated (a forward reference?) — a closure that runs on another thread may only call functions whose bodies are known")));
   });
   my_depth := g_gr_depth;
+  drops_on := d1_drop_accounting_needed();
   g_gr_depth = (my_depth + usize(1));
   saved_low := g_gr_low;
   g_gr_low = Option(usize).None;
@@ -3974,8 +4462,11 @@ function_reaches_non_send_global :: (
   // A module-level binding is one static every thread shares: the question is
   // sharing, so the global must be `Sync` (Rust's `static: Sync`;
   // plans/archive/VALUES_BY_DEFAULT.md §3.8).
-  (mut(ctx) : _GrCtx) = _GrCtx(table : table.clone(), env : Rc.clone(env), send : get_trait_type_from_env(env, String.from("Sync")), fid : fid.clone());
+  (mut(ctx) : _GrCtx) = _GrCtx(table : table.clone(), env : Rc.clone(env), send : get_trait_type_from_env(env, String.from("Sync")), fid : fid.clone(), trusted : trusted);
   r := _gr_walk(body, &mut ctx);
+  if(r.is_none() && d1_drop_accounting_needed(), {
+    r = _gr_frame_drops(fid, &mut ctx);
+  });
   fid_owned5 := fid.clone();
   g_gr_in_progress.with_mut({ fid_owned5 }(m) => m.remove(fid_owned5.clone()));
   g_gr_depth = my_depth;
@@ -3996,12 +4487,12 @@ function_reaches_non_send_global :: (
       _gr_settle_pending(pending_start, false);
       fid_owned6 := fid.clone();
       r_owned := r.clone();
-      g_gr_by_fid.with_mut({ fid_owned6, r_owned, body_id : body_id.clone() }(m) => m.insert(fid_owned6.clone(), _GrMemo(body_id : body_id, reach : r_owned)));
+      g_gr_by_fid.with_mut({ fid_owned6, r_owned, body_id : body_id.clone(), drops_on }(m) => m.insert(fid_owned6.clone(), _GrMemo(body_id : body_id, reach : r_owned, drops : drops_on)));
     },
     ancestor_low.is_none() => {
       _gr_settle_pending(pending_start, true);
       fid_owned7 := fid.clone();
-      g_gr_by_fid.with_mut({ fid_owned7, body_id : body_id.clone() }(m) => m.insert(fid_owned7.clone(), _GrMemo(body_id : body_id, reach : Option(String).None)));
+      g_gr_by_fid.with_mut({ fid_owned7, body_id : body_id.clone(), drops_on }(m) => m.insert(fid_owned7.clone(), _GrMemo(body_id : body_id, reach : Option(String).None, drops : drops_on)));
     },
     true => {
       al := match(ancestor_low, .Some(x) => x, .None => usize(0));
@@ -4014,7 +4505,7 @@ function_reaches_non_send_global :: (
           .Some(pf) => match(
             g_gr_pending.with({ &pf }(m) => m.get(pf.clone())),
             .Some(pe) => if(pe.low >= my_depth, {
-              g_gr_pending.with_mut(m => m.insert(pf.clone(), _GrPend(body_id : pe.body_id, low : al)));
+              g_gr_pending.with_mut(m => m.insert(pf.clone(), _GrPend(body_id : pe.body_id, low : al, drops : pe.drops)));
             }),
             .None => ()
           ),
@@ -4023,7 +4514,7 @@ function_reaches_non_send_global :: (
         pi = (pi + usize(1));
       });
       fid_owned8 := fid.clone();
-      g_gr_pending.with_mut({ fid_owned8, body_id : body_id.clone(), al : al.clone() }(m) => m.insert(fid_owned8.clone(), _GrPend(body_id : body_id, low : al)));
+      g_gr_pending.with_mut({ fid_owned8, body_id : body_id.clone(), al : al.clone(), drops_on }(m) => m.insert(fid_owned8.clone(), _GrPend(body_id : body_id, low : al, drops : drops_on)));
       fid_owned9 := fid.clone();
       g_gr_pending_order.with_mut({ fid_owned9 }(xs) => xs.push(fid_owned9.clone()));
     }
@@ -4103,6 +4594,10 @@ mutation_summary_entry_count :: (fn() -> usize)(
 /// where it is created — `validate_send_closure_global_reach`), for a later
 /// judgement that holds only the closure's type.
 d1_reach_memo :: (fn(fid : &String) -> Option(Option(String)))(
-  match(g_gr_by_fid.with({ fid : &fid.* }(m) => m.get_cloned(fid)), .Some(m) => Option(Option(String)).Some(m.reach.clone()), .None => Option(Option(String)).None)
+  match(
+    g_gr_by_fid.with({ fid : &fid.* }(m) => m.get_cloned(fid)),
+    .Some(m) => if(m.drops || !d1_drop_accounting_needed(), Option(Option(String)).Some(m.reach.clone()), Option(Option(String)).None),
+    .None => Option(Option(String)).None
+  )
 );
-export(summarize_function_bodies, purge_mutation_summaries, rc_write_audit_enabled, audit_rc_writes, mutation_summary_entry_count, function_param_mutation_mask, ParamMutationMask, param_mutation_mask_hits, param_mutation_mask_lends_mut, param_mutation_mask_is_empty, function_reaches_non_send_global, d1_record_global_write, d1_reach_memo, d1_note_thread_reach);
+export(summarize_function_bodies, purge_mutation_summaries, rc_write_audit_enabled, audit_rc_writes, mutation_summary_entry_count, function_param_mutation_mask, ParamMutationMask, param_mutation_mask_hits, param_mutation_mask_lends_mut, param_mutation_mask_is_empty, function_reaches_non_send_global, d1_record_global_write, d1_reach_memo, d1_note_thread_reach, d1_note_closure_captures, d1_type_drop_reach);
