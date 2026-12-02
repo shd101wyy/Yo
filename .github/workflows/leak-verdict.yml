@@ -4,7 +4,7 @@ name: LeakVerdict (leak-sensitive tests, Linux)
 # (issues/fixed/leak-regression-tests-cannot-fail-in-ci-leak-verdicts-are-off-everywhere.md).
 # Every job there sets `YO_TEST_LEAK_VERDICT: "0"` — the staging ratchet for
 # the pre-existing self-hosted-emit leak debt
-# (issues/self-hosted-emit-leaks-remaining-classes.md) — so a test whose only
+# (issues/fixed/self-hosted-emit-leaks-remaining-classes.md) — so a test whose only
 # failure mode is the LeakSanitizer verdict can NEVER go red in CI, and 28
 # real leak failures in the language suite went unseen
 # (issues/fixed/local-leak-verdicts-fail-28-async-tests-ci-cannot-see.md).
@@ -147,3 +147,11 @@ jobs:
           # a weak handle that is never released changes no value the row
           # reads, so this leg is its regression run.
           "$S1" test ./tests/arc.test.yo --c-compiler clang --verbose
+          # net/tcp.test.yo joined when its non-routable-connect row stopped
+          # leaking the connect's address buffer and, on io_uring, the
+          # connect future whose cancellation the thread's teardown never
+          # reaped
+          # (issues/fixed/2026-10-17-the-non-routable-connect-test-leaks-its-pending-task-at-exit-where-test-net-stays-pending.md):
+          # the descriptor half has an in-language test, the teardown half
+          # (an internal future at thread exit) has none.
+          "$S1" test ./tests/net/tcp.test.yo --c-compiler clang --verbose

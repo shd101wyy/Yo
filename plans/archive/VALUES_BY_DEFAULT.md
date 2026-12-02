@@ -8572,7 +8572,7 @@ heavy run, the command is given in item 2.
            which CI does not enforce, and each fails the same way with
            develop's own std:
            - `tests/net/tcp.test.yo`:
-             `issues/2026-10-17-the-non-routable-connect-test-leaks-its-pending-task-at-exit-where-test-net-stays-pending.md`.
+             `issues/fixed/2026-10-17-the-non-routable-connect-test-leaks-its-pending-task-at-exit-where-test-net-stays-pending.md`.
            - `tests/net/unix.test.yo`:
              `issues/2026-10-22-an-aborted-accept-leaks-its-peer-address-buffers.md`.
            - `tests/http/http_limits.test.yo`, which fails only some of the

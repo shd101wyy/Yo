@@ -18,6 +18,8 @@ pragma(Pragma.AllowUnsafe);
 { Duration } :: import("std/time/duration");
 { sleep } :: import("std/sys/timer");
 { Instant } :: import("std/time/instant");
+pipe_io :: import("std/sys/pipe");
+{ close_sync } :: import("std/sys/file");
 
 // Every I/O future on a socket borrows it (VBD V3 review, 2026-10-25): a
 // future that copied the descriptor outlived a stream moved into the
@@ -752,13 +754,13 @@ test("connecting to a non-routable address does not park the event loop", {
   // assert has run: awaiting it would bill this test the full retry window,
   // and a task left pending at exit kept its state machine allocated, which
   // LeakSanitizer reports wherever the network leaves the SYN unanswered
-  // (issues/2026-10-17-the-non-routable-connect-test-leaks-its-pending-task-at-exit-where-test-net-stays-pending.md).
+  // (issues/fixed/2026-10-17-the-non-routable-connect-test-leaks-its-pending-task-at-exit-where-test-net-stays-pending.md).
   // A pending connect is cancellable on the epoll, io_uring and kqueue
   // backends: epoll and kqueue release it at the abort, io_uring once the
-  // loop reaps the queued cancel's completion, which the ticks after this
-  // test give it. On Windows (no cancel path for ConnectEx yet) the task
-  // stays `Aborted` and is released when the connect completes. A connect
-  // that already finished is left alone.
+  // loop reaps the queued cancel's completion — or, when the test returns
+  // first, at the ring's teardown. On Windows (no cancel path for ConnectEx
+  // yet) the task stays `Aborted` and is released when the connect
+  // completes. A connect that already finished is left alone.
   exn := Exception(
     throw : (
       err -> {
@@ -792,6 +794,64 @@ test("connecting to a non-routable address does not park the event loop", {
     `the 300 ms sleep took ${sleep_ms} ms — the loop was parked inside connect()`
   );
   h.abort();
+});
+
+/// The lowest free descriptor: a pipe takes the two lowest, and closing them
+/// gives them back.
+_lowest_free_fd :: (fn() -> i32)({
+  mut(fds_uninit) := MaybeUninit(Array(i32, usize(2))).new();
+  fds := (*i32)(fds_uninit.as_ptr());
+  assert(pipe_io.pipe(fds) == i32(0), "pipe");
+  read_fd := (fds.add(usize(0))).*;
+  close_sync(read_fd);
+  close_sync((fds.add(usize(1))).*);
+  read_fd
+});
+/// Spawn a connect to `addr`, let it start, abort it, and give the loop a
+/// tick: io_uring releases the aborted task when the cancel's completion
+/// arrives.
+_abort_a_connect :: (fn(addr : SocketAddr, io : Io) -> unit)({
+  h := io.spawn(
+    io.async((io : Io) => {
+      task_exn := Exception(
+        throw : (
+          err -> {
+            unwind(());
+          }
+        )
+      );
+      te := IoExn(io : io, exn : task_exn);
+      stream := io.await(TcpStream.connect(addr, io), te);
+      io.await(stream.close(io), te);
+      return(());
+    }),
+    io
+  );
+  io.await(sleep(u64(20), io), io);
+  h.abort();
+  io.await(sleep(u64(20), io), io);
+});
+
+test("aborting a task whose connect is pending closes its socket", {
+  // Where the network leaves a SYN to TEST-NET-1 unanswered, each connect is
+  // still pending at its abort. The aborted task dropped the socket's
+  // descriptor without closing it, and freed no address buffer, so every
+  // abort (a `timeout` around a connect, say) cost one descriptor
+  // (issues/fixed/2026-12-02-an-aborted-tcp-connect-leaks-its-socket-and-its-address-buffer.md).
+  // Where the network refuses TEST-NET at once, the connect has finished by
+  // the abort and the count holds trivially. On Windows a socket is not a
+  // CRT descriptor, so the pipe does not see it either way. The first round
+  // brings the I/O backend up, whose own descriptors stay open.
+  addr := SocketAddr.new(IpAddr.V4(u8(192), u8(0), u8(2), u8(1)), u16(81));
+  _abort_a_connect(addr, io);
+  before := _lowest_free_fd();
+  mut(round) := i32(0);
+  while((round < i32(4)), {
+    _abort_a_connect(addr, io);
+    round = (round + i32(1));
+  });
+  after := _lowest_free_fd();
+  assert(after == before, `four aborted connects left ${after - before} descriptors open`);
 });
 // A write to a peer that has closed must THROW (EPIPE, or ECONNRESET once the
 // peer's RST has arrived), not raise SIGPIPE: the signal's default action

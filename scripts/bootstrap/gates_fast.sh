@@ -11,7 +11,8 @@ cd "$(dirname "$0")/../.." || exit 2
 S1=${S1:-/tmp/s1}
 P=${P:-fast}
 # Mirror CI: every job that runs these gates sets YO_TEST_LEAK_VERDICT=0 (the
-# staging ratchet for issues/self-hosted-emit-leaks-remaining-classes.md), so
+# staging ratchet of issues/fixed/self-hosted-emit-leaks-remaining-classes.md,
+# kept for issues/2026-10-18-four-compile-test-cases-fail-the-local-leak-verdict-on-develop.md), so
 # a local run without it failed six batteries on LeakSanitizer verdicts CI
 # never sees. Export YO_TEST_LEAK_VERDICT=1 to see them.
 export YO_TEST_LEAK_VERDICT=${YO_TEST_LEAK_VERDICT:-0}

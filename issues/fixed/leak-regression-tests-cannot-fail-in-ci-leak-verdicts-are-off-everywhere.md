@@ -62,7 +62,7 @@ The only two suite runs that do NOT set it are the wasm32 legs, and
 either. **No CI job applies a leak verdict.**
 
 The flag is a deliberate staging ratchet for pre-existing self-hosted-emit leak
-debt (`issues/self-hosted-emit-leaks-remaining-classes.md`) and the comments
+debt (`issues/fixed/self-hosted-emit-leaks-remaining-classes.md`) and the comments
 say so. The problem is not the ratchet — it is that a leak REGRESSION TEST was
 written as if the ratchet were not there.
 
