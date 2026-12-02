@@ -2,7 +2,9 @@
 
 **Severity:** S1 — heap-use-after-free in safe code with no pragma: a borrowed `for` over a user collection that forwards `walk_ref`/`walk_elem` into an inner `ref` collection lets the body (or an earlier alias) grow the inner collection under the live element reference.
 
-**Status:** open. Found in review of B7a (the read walk, `feat/b7a-read-walk`, 2026-10-24). The fix is deferred to V2b Generation B (see "Fix" below).
+**Status:** FIXED by V2b Generation B as planned below: #1736 (B8) made `ArrayList` a value that owns its buffer, #1953 (G3) deleted the borrowed-walk machinery (`BorrowedWalk`, `__borrow_guard`), the borrowed `for` lowers to `(&vb).into_iter()` since #1876 (G2), and #2006 (R7) deleted the `RefBag` spelling `ref(...)` (E0009). Found in review of B7a (the read walk, `feat/b7a-read-walk`, 2026-10-24).
+
+Confirmed 2026-12-01 on develop `99011e747` with the reproducer respelled for today's language (a cursor struct `ValBagCursor(p)` holding `&(ValBag, p)` and an `impl(&(ValBag, p), IntoIterator(...))` whose `next` forwards to `self.bag.items.index(at)`). Every way to give the inner list a second name is now rejected at the name: `grow(vb.items)` in the body, `h := vb.items` in the body, and `h := vb.items` before the loop are each ``error[E0901]: use of moved value: cannot copy `vb.items`, whose type `ArrayList(String)` is move-only, and it cannot be moved either: it is a field of another value, and moving it out would leave that value partly moved (Yo has no partial moves)``. A `vb.items.clone()` is a copy whose growth cannot touch the walked buffer. Regression rows (G-B): `tests/origins/unsound/forwarded-walk-inner-list-grown.yo` and `forwarded-walk-inner-list-aliased.yo` (`// expect: E0901`), with the ASan-clean positive twin `forwarded-walk-inner-list-grown-pos.yo`.
 
 ## Symptom
 
