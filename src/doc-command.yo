@@ -93,7 +93,7 @@ _run_git :: (
     );
     ai = (ai + usize(1));
   });
-  out := match(io.await(cmd.output(io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+  out := match(io.await(cmd.output(io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
   // git's stderr is dropped. The probe is optional version detection, and a
   // failure (outside a repository, no tag, no git) simply falls back to the
   // next source. Passing `fatal: not a git repository` through was noise,
@@ -141,7 +141,7 @@ _collect_yo_files :: (
     exn : Exception
   ) -> unit
 )({
-  entries := match(io.await(read_dir(Path.new(dir.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+  entries := match(io.await(read_dir(Path.new(dir.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
   (i : usize) = usize(0);
   while(i < entries.len(), {
     i = (i + usize(1));
@@ -185,7 +185,7 @@ _find_yo_files :: (
   if(!path_exists, {
     exn.throw(dyn(Box.new(`Path does not exist: ${abs}`)));
   });
-  meta := match(io.await(metadata(Path.new(abs.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+  meta := match(io.await(metadata(Path.new(abs.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
   if(meta.is_file(), {
     if(!abs.ends_with(String.from(".yo")), {
       exn.throw(dyn(Box.new(`Not a .yo file: ${abs}`)));
@@ -433,12 +433,16 @@ _render_markdown_site :: (
   fn(model : &DocModel, out_dir : &String, io : Io, exn : Exception) -> unit
 )({
   ioexn := IoExn(io : io, exn : exn);
-  match(io.await(create_dir_all(Path.new(out_dir.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
-  match(io.await(create_dir_all(Path.new(out_dir.clone()).join(Path.new(String.from("module"))), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
-  match(io.await(
-    write_string(Path.new(out_dir.clone()).join(Path.new(String.from("README.md"))), render_index_md(model), io),
-    ioexn.io
-  ), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(create_dir_all(Path.new(out_dir.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  match(io.await(create_dir_all(Path.new(out_dir.clone()).join(Path.new(String.from("module"))), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  match(
+    io.await(
+      write_string(Path.new(out_dir.clone()).join(Path.new(String.from("README.md"))), render_index_md(model), io),
+      ioexn.io
+    ),
+    .Ok(v) => v,
+    .Err(err) => ioexn.exn.throw(dyn(Box.new(err)))
+  );
   (i : usize) = usize(0);
   while(i < model.modules.len(), {
     match(
@@ -451,11 +455,11 @@ _render_markdown_site :: (
         match(
           target.parent(),
           .Some(parent_dir) => {
-            match(io.await(create_dir_all(&parent_dir, io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+            match(io.await(create_dir_all(&parent_dir, io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
           },
           .None => ()
         );
-        match(io.await(write_string(&target, &page, io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+        match(io.await(write_string(&target, &page, io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
       },
       .None => ()
     );
@@ -472,7 +476,7 @@ run_doc :: (
   if(!input_exists, {
     exn.throw(dyn(Box.new(`Path does not exist: ${input_abs}`)));
   });
-  input_meta := match(io.await(metadata(Path.new(input_abs.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+  input_meta := match(io.await(metadata(Path.new(input_abs.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
   base_path := if(
     input_meta.is_dir(),
     input_abs.clone(),
@@ -581,12 +585,16 @@ run_doc :: (
     },
     (options.format == "json") => {
       println(`Rendering JSON to ${abs_output_dir}...`);
-      match(io.await(create_dir_all(Path.new(abs_output_dir.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+      match(io.await(create_dir_all(Path.new(abs_output_dir.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
       json := render_doc_json_string(&model, true);
-      match(io.await(
-        write_string(Path.new(abs_output_dir.clone()).join(Path.new(String.from("doc.json"))), &json, io),
-        io
-      ), .Ok(v) => v, .Err(err) => exn.throw(err));
+      match(
+        io.await(
+          write_string(Path.new(abs_output_dir.clone()).join(Path.new(String.from("doc.json"))), &json, io),
+          io
+        ),
+        .Ok(v) => v,
+        .Err(err) => exn.throw(dyn(Box.new(err)))
+      );
       output_file = String.from("doc.json");
     },
     true => {

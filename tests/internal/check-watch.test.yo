@@ -57,11 +57,11 @@ test("Phase C: watch_round rechecks the reverse closure, error -> fix -> clean",
   // `check --watch`; an in-process driver has to say so itself).
   set_retain_walk_contexts(true);
   dir := `/tmp/yo_check_watch_fixture`;
-  match(io.await(create_dir_all(Path.new(dir.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(create_dir_all(Path.new(dir.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   lib_path := `${dir}/lib.yo`;
   app_path := `${dir}/app.yo`;
-  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_LIB_OK), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
-  match(io.await(write_string(Path.new(app_path.clone()), String.from(_APP), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_LIB_OK), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  match(io.await(write_string(Path.new(app_path.clone()), String.from(_APP), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   std_path := resolve_std_path();
   // Drop any earlier state for these paths (suite processes are reused).
   _pre1 := mm_invalidate_document(lib_path.clone());
@@ -74,11 +74,11 @@ test("Phase C: watch_round rechecks the reverse closure, error -> fix -> clean",
   assert(mm_load_file(lib_path.clone(), std_path.clone(), true, io, exn).ok, "initial lib check should pass");
   // 1. Break lib on DISK (rename the export) -> the round must recheck the
   //    reverse closure and fail exactly the importer.
-  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_LIB_RENAMED), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_LIB_RENAMED), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   failed1 := _round(lib_path.clone(), &files, std_path.clone(), io, exn);
   assert(failed1 == usize(1), `broken lib: expected 1 failed, got ${failed1.to_string()}`);
   // 2. Fix lib on disk -> the next round is clean again.
-  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_LIB_OK), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_LIB_OK), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   failed2 := _round(lib_path.clone(), &files, std_path.clone(), io, exn);
   assert(failed2 == usize(0), `fixed lib: expected 0 failed, got ${failed2.to_string()}`);
   // 3. Long-lived-process guarantee: repeated rounds keep the registry
@@ -110,25 +110,33 @@ test("Phase 3a: mm_definitions_changed — comment/whitespace edits are no-ops, 
   // `check --watch`; an in-process driver has to say so itself).
   set_retain_walk_contexts(true);
   dir := `/tmp/yo_check_watch_fixture_p3`;
-  match(io.await(create_dir_all(Path.new(dir.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(create_dir_all(Path.new(dir.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   lib_path := `${dir}/lib.yo`;
   app_path := `${dir}/app.yo`;
-  match(io.await(
-    write_string(
-      Path.new(lib_path.clone()),
-      String.from("{ String } :: import(\"std/string\");\nanswer :: (fn() -> i32)({ x := i32(41); (x + i32(1)) });\nexport(answer);\n"),
-      io
+  match(
+    io.await(
+      write_string(
+        Path.new(lib_path.clone()),
+        String.from("{ String } :: import(\"std/string\");\nanswer :: (fn() -> i32)({ x := i32(41); (x + i32(1)) });\nexport(answer);\n"),
+        io
+      ),
+      ioexn.io
     ),
-    ioexn.io
-  ), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
-  match(io.await(
-    write_string(
-      Path.new(app_path.clone()),
-      String.from("{ answer } :: import(\"./lib.yo\");\nmain :: (fn() -> unit)({ _x := answer(); });\nexport(main);\n"),
-      io
+    .Ok(v) => v,
+    .Err(err) => ioexn.exn.throw(dyn(Box.new(err)))
+  );
+  match(
+    io.await(
+      write_string(
+        Path.new(app_path.clone()),
+        String.from("{ answer } :: import(\"./lib.yo\");\nmain :: (fn() -> unit)({ _x := answer(); });\nexport(main);\n"),
+        io
+      ),
+      ioexn.io
     ),
-    ioexn.io
-  ), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+    .Ok(v) => v,
+    .Err(err) => ioexn.exn.throw(dyn(Box.new(err)))
+  );
   std_path := resolve_std_path();
   _p1 := mm_invalidate_document(lib_path.clone());
   _p2 := mm_invalidate_document(app_path.clone());
@@ -146,14 +154,18 @@ test("Phase 3a: mm_definitions_changed — comment/whitespace edits are no-ops, 
   // 2. Comment + reformatting (whitespace) edits: still no change — the
   //    hashes are over the canonical rendering, and the def keys are
   //    row-free.
-  match(io.await(
-    write_string(
-      Path.new(lib_path.clone()),
-      String.from("//! a doc comment\n{ String } :: import(\"std/string\");\n\n\nanswer :: (fn() -> i32)({\n  x := i32(41);\n  (x + i32(1))\n});\nexport(answer);\n"),
-      io
+  match(
+    io.await(
+      write_string(
+        Path.new(lib_path.clone()),
+        String.from("//! a doc comment\n{ String } :: import(\"std/string\");\n\n\nanswer :: (fn() -> i32)({\n  x := i32(41);\n  (x + i32(1))\n});\nexport(answer);\n"),
+        io
+      ),
+      ioexn.io
     ),
-    ioexn.io
-  ), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+    .Ok(v) => v,
+    .Err(err) => ioexn.exn.throw(dyn(Box.new(err)))
+  );
   assert(
     match(
       mm_definitions_changed(lib_path.clone()),
@@ -163,14 +175,18 @@ test("Phase 3a: mm_definitions_changed — comment/whitespace edits are no-ops, 
     "comment-only and whitespace-only edits must report no change"
   );
   // 3. A body edit moves the def hash.
-  match(io.await(
-    write_string(
-      Path.new(lib_path.clone()),
-      String.from("{ String } :: import(\"std/string\");\nanswer :: (fn() -> i32)({ x := i32(41); (x + i32(2)) });\nexport(answer);\n"),
-      io
+  match(
+    io.await(
+      write_string(
+        Path.new(lib_path.clone()),
+        String.from("{ String } :: import(\"std/string\");\nanswer :: (fn() -> i32)({ x := i32(41); (x + i32(2)) });\nexport(answer);\n"),
+        io
+      ),
+      ioexn.io
     ),
-    ioexn.io
-  ), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+    .Ok(v) => v,
+    .Err(err) => ioexn.exn.throw(dyn(Box.new(err)))
+  );
   assert(
     match(
       mm_definitions_changed(lib_path.clone()),
@@ -180,14 +196,18 @@ test("Phase 3a: mm_definitions_changed — comment/whitespace edits are no-ops, 
     "a body edit must report a change"
   );
   // 4. An ordered-statement edit (the import line) reports a change.
-  match(io.await(
-    write_string(
-      Path.new(lib_path.clone()),
-      String.from("{ String, StringBuilder } :: import(\"std/string\");\nanswer :: (fn() -> i32)({ x := i32(41); (x + i32(2)) });\nexport(answer);\n"),
-      io
+  match(
+    io.await(
+      write_string(
+        Path.new(lib_path.clone()),
+        String.from("{ String, StringBuilder } :: import(\"std/string\");\nanswer :: (fn() -> i32)({ x := i32(41); (x + i32(2)) });\nexport(answer);\n"),
+        io
+      ),
+      ioexn.io
     ),
-    ioexn.io
-  ), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+    .Ok(v) => v,
+    .Err(err) => ioexn.exn.throw(dyn(Box.new(err)))
+  );
   assert(
     match(
       mm_definitions_changed(lib_path.clone()),
@@ -198,14 +218,18 @@ test("Phase 3a: mm_definitions_changed — comment/whitespace edits are no-ops, 
   );
   // 5. A comment-only round is a no-op end to end: nothing fails and the
   //    module cache entries survive the round untouched.
-  match(io.await(
-    write_string(
-      Path.new(lib_path.clone()),
-      String.from("//! back to comments only\n{ String } :: import(\"std/string\");\nanswer :: (fn() -> i32)({ x := i32(41); (x + i32(2)) });\nexport(answer);\n"),
-      io
+  match(
+    io.await(
+      write_string(
+        Path.new(lib_path.clone()),
+        String.from("//! back to comments only\n{ String } :: import(\"std/string\");\nanswer :: (fn() -> i32)({ x := i32(41); (x + i32(2)) });\nexport(answer);\n"),
+        io
+      ),
+      ioexn.io
     ),
-    ioexn.io
-  ), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+    .Ok(v) => v,
+    .Err(err) => ioexn.exn.throw(dyn(Box.new(err)))
+  );
   mut(files) := ArrayList(String).new();
   files.push(app_path.clone());
   files.push(lib_path.clone());
@@ -245,11 +269,11 @@ test("Phase 3b: a body edit re-evaluates only the changed def + its dependents",
   // `check --watch`; an in-process driver has to say so itself).
   set_retain_walk_contexts(true);
   dir := `/tmp/yo_check_watch_fixture_p3b`;
-  match(io.await(create_dir_all(Path.new(dir.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(create_dir_all(Path.new(dir.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   lib_path := `${dir}/lib.yo`;
   app_path := `${dir}/app.yo`;
-  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_P3B_LIB_V1), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
-  match(io.await(write_string(Path.new(app_path.clone()), String.from(_P3B_APP), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_P3B_LIB_V1), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  match(io.await(write_string(Path.new(app_path.clone()), String.from(_P3B_APP), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   std_path := resolve_std_path();
   _p1 := mm_invalidate_document(lib_path.clone());
   _p2 := mm_invalidate_document(app_path.clone());
@@ -259,7 +283,7 @@ test("Phase 3b: a body edit re-evaluates only the changed def + its dependents",
   // Body edit: answer's constant moves. Per-def must re-evaluate exactly
   // `answer` (lib) and `main` (app, the def-edge dependent) — NOT `helper`
   // (unchanged, no dependent edge).
-  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_P3B_LIB_V2), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_P3B_LIB_V2), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   before := force_pending_count();
   failed := _round(lib_path.clone(), &files, std_path.clone(), io, exn);
   delta := (force_pending_count() - before);
@@ -273,7 +297,7 @@ test("Phase 3b: a body edit re-evaluates only the changed def + its dependents",
   (mut(r) : usize) = usize(0);
   while(r < usize(5), {
     body := cond(((r % usize(2)) == usize(0)) => _P3B_LIB_V1, true => _P3B_LIB_V2);
-    match(io.await(write_string(Path.new(lib_path.clone()), String.from(body), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+    match(io.await(write_string(Path.new(lib_path.clone()), String.from(body), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
     _f := _round(lib_path.clone(), &files, std_path.clone(), io, exn);
     r = (r + usize(1));
   });
@@ -282,10 +306,10 @@ test("Phase 3b: a body edit re-evaluates only the changed def + its dependents",
   // Failure -> recovery through the per-def channel: a body that stops
   // type-checking fails the round; fixing it cleans the next round (the
   // failed def must not stay failed after its hash moves again).
-  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_P3B_LIB_BRK), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_P3B_LIB_BRK), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   failed_b := _round(lib_path.clone(), &files, std_path.clone(), io, exn);
   assert(failed_b == usize(1), `broken body must fail the round, failed=${failed_b.to_string()}`);
-  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_P3B_LIB_V2), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_P3B_LIB_V2), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   failed_f := _round(lib_path.clone(), &files, std_path.clone(), io, exn);
   assert(failed_f == usize(0), `fixed body must clean the round, failed=${failed_f.to_string()}`);
 });
@@ -309,11 +333,11 @@ test("Phase 3b: a re-forced dependent reads its reference with .* as written", {
   ioexn := IoExn(io : io, exn : exn);
   set_retain_walk_contexts(true);
   dir := `/tmp/yo_check_watch_fixture_p3b_deref`;
-  match(io.await(create_dir_all(Path.new(dir.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(create_dir_all(Path.new(dir.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   lib_path := `${dir}/lib.yo`;
   app_path := `${dir}/app.yo`;
-  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_DEREF_LIB_V1), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
-  match(io.await(write_string(Path.new(app_path.clone()), String.from(_DEREF_APP), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_DEREF_LIB_V1), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  match(io.await(write_string(Path.new(app_path.clone()), String.from(_DEREF_APP), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   std_path := resolve_std_path();
   _pre1 := mm_invalidate_document(lib_path.clone());
   _pre2 := mm_invalidate_document(app_path.clone());
@@ -321,7 +345,7 @@ test("Phase 3b: a re-forced dependent reads its reference with .* as written", {
   files.push(app_path.clone());
   assert(mm_load_file(app_path.clone(), std_path.clone(), true, io, exn).ok, "initial app check should pass");
   // Body edit of `helper`: the round re-forces `walk`, which reads it.
-  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_DEREF_LIB_V2), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_DEREF_LIB_V2), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   failed := _round(lib_path.clone(), &files, std_path.clone(), io, exn);
   assert(failed == usize(0), `the re-forced walk must read &m.* as written, failed=${failed.to_string()}`);
 });
@@ -342,11 +366,11 @@ test("Phase 3b: a signature edit takes the per-def path and the re-forced depend
   // Own fixture directory: the contract is asserted from a clean load, not
   // on top of the preceding test's warm per-def state.
   dir := `/tmp/yo_check_watch_fixture_p3b_sig`;
-  match(io.await(create_dir_all(Path.new(dir.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(create_dir_all(Path.new(dir.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   lib_path := `${dir}/lib.yo`;
   app_path := `${dir}/app.yo`;
-  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_P3B_LIB_V2), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
-  match(io.await(write_string(Path.new(app_path.clone()), String.from(_P3B_APP), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_P3B_LIB_V2), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  match(io.await(write_string(Path.new(app_path.clone()), String.from(_P3B_APP), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   std_path := resolve_std_path();
   _pre1 := mm_invalidate_document(lib_path.clone());
   _pre2 := mm_invalidate_document(app_path.clone());
@@ -358,14 +382,14 @@ test("Phase 3b: a signature edit takes the per-def path and the re-forced depend
   // call against the PATCHED slot (the importer's `lib_mod` shares the cached
   // module's slot array — issues/fixed/per-def-dependent-trial-resolves-
   // stale-callee.md) and fails on arity through the per-def channel.
-  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_P3B_LIB_SIG), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_P3B_LIB_SIG), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   before := force_pending_count();
   failed := _round(lib_path.clone(), &files, std_path.clone(), io, exn);
   delta := (force_pending_count() - before);
   assert(failed == usize(1), `signature edit must fail the dependent, failed=${failed.to_string()}`);
   assert(delta == usize(2), `signature edit must re-force exactly answer+main, forced ${delta.to_string()}`);
   // Fix: back to the parameterless body — the next round is clean again.
-  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_P3B_LIB_V2), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_P3B_LIB_V2), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   failed2 := _round(lib_path.clone(), &files, std_path.clone(), io, exn);
   assert(failed2 == usize(0), "fixed signature must be clean again");
 });
@@ -392,24 +416,36 @@ test("Phase 3b: a DIRECTORY check attributes destructured reads to the right mod
   // destructured read was recorded against the wrong module. The per-def
   // plan then found no reader and left the importer holding a stale copy.
   dir := `/tmp/yo_check_watch_fixture_p3b_dir`;
-  match(io.await(create_dir_all(Path.new(dir.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(create_dir_all(Path.new(dir.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   lib_path := `${dir}/lib.yo`;
   first_path := `${dir}/first.yo`;
   mid_path := `${dir}/mid.yo`;
   second_path := `${dir}/second.yo`;
-  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_P3B_LIB_V1), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
-  match(io.await(
-    write_string(Path.new(first_path.clone()), String.from("{ answer } :: import(\"./lib.yo\");\nmain :: (fn() -> unit)({\n  _x := answer();\n});\nexport(main);\n"), io),
-    ioexn.io
-  ), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
-  match(io.await(
-    write_string(Path.new(mid_path.clone()), String.from("extra :: (fn() -> i32)(i32(7));\nexport(extra);\n"), io),
-    ioexn.io
-  ), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
-  match(io.await(
-    write_string(Path.new(second_path.clone()), String.from("{ answer } :: import(\"./lib.yo\");\nmain :: (fn() -> unit)({\n  _x := answer();\n});\nexport(main);\n"), io),
-    ioexn.io
-  ), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_P3B_LIB_V1), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  match(
+    io.await(
+      write_string(Path.new(first_path.clone()), String.from("{ answer } :: import(\"./lib.yo\");\nmain :: (fn() -> unit)({\n  _x := answer();\n});\nexport(main);\n"), io),
+      ioexn.io
+    ),
+    .Ok(v) => v,
+    .Err(err) => ioexn.exn.throw(dyn(Box.new(err)))
+  );
+  match(
+    io.await(
+      write_string(Path.new(mid_path.clone()), String.from("extra :: (fn() -> i32)(i32(7));\nexport(extra);\n"), io),
+      ioexn.io
+    ),
+    .Ok(v) => v,
+    .Err(err) => ioexn.exn.throw(dyn(Box.new(err)))
+  );
+  match(
+    io.await(
+      write_string(Path.new(second_path.clone()), String.from("{ answer } :: import(\"./lib.yo\");\nmain :: (fn() -> unit)({\n  _x := answer();\n});\nexport(main);\n"), io),
+      ioexn.io
+    ),
+    .Ok(v) => v,
+    .Err(err) => ioexn.exn.throw(dyn(Box.new(err)))
+  );
   std_path := resolve_std_path();
   _p1 := mm_invalidate_document(lib_path.clone());
   _p2 := mm_invalidate_document(first_path.clone());
@@ -424,7 +460,7 @@ test("Phase 3b: a DIRECTORY check attributes destructured reads to the right mod
   assert(mm_load_file(second_path.clone(), std_path.clone(), true, io, exn).ok, "second should pass");
   // Body edit: the plan must treat BOTH destructured importers as
   // ordered-reader fallbacks — their copies cannot be patched in place.
-  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_P3B_LIB_V2), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_P3B_LIB_V2), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   plan := mm_revalidate_plan(lib_path.clone());
   assert(plan.is_some(), "a signature-stable body edit must produce a per-def plan");
   p := match(plan, .Some(pp) => pp, .None => p0());
@@ -457,18 +493,22 @@ test("Phase 3b: a struct-field edit (type producer) falls back to file-level", {
   // `check --watch`; an in-process driver has to say so itself).
   set_retain_walk_contexts(true);
   dir := `/tmp/yo_check_watch_fixture_p3b_ty`;
-  match(io.await(create_dir_all(Path.new(dir.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(create_dir_all(Path.new(dir.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   lib_path := `${dir}/lib.yo`;
   app_path := `${dir}/app.yo`;
-  match(io.await(
-    write_string(
-      Path.new(lib_path.clone()),
-      String.from("helper :: (fn() -> i32)(i32(1));\nanswer :: (fn() -> i32)((helper() + i32(41)));\nP :: struct(x : i32);\nexport(answer, helper, P);\n"),
-      io
+  match(
+    io.await(
+      write_string(
+        Path.new(lib_path.clone()),
+        String.from("helper :: (fn() -> i32)(i32(1));\nanswer :: (fn() -> i32)((helper() + i32(41)));\nP :: struct(x : i32);\nexport(answer, helper, P);\n"),
+        io
+      ),
+      ioexn.io
     ),
-    ioexn.io
-  ), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
-  match(io.await(write_string(Path.new(app_path.clone()), String.from(_P3B_APP), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+    .Ok(v) => v,
+    .Err(err) => ioexn.exn.throw(dyn(Box.new(err)))
+  );
+  match(io.await(write_string(Path.new(app_path.clone()), String.from(_P3B_APP), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   std_path := resolve_std_path();
   _p1 := mm_invalidate_document(lib_path.clone());
   _p2 := mm_invalidate_document(app_path.clone());
@@ -477,14 +517,18 @@ test("Phase 3b: a struct-field edit (type producer) falls back to file-level", {
   assert(mm_load_file(app_path.clone(), std_path.clone(), true, io, exn).ok, "initial app check should pass");
   // `P`'s field type moves: P is a type producer, so the round must take the
   // FILE-LEVEL path — zero per-def forces, app re-checked from a full reload.
-  match(io.await(
-    write_string(
-      Path.new(lib_path.clone()),
-      String.from("helper :: (fn() -> i32)(i32(1));\nanswer :: (fn() -> i32)((helper() + i32(41)));\nP :: struct(x : i64);\nexport(answer, helper, P);\n"),
-      io
+  match(
+    io.await(
+      write_string(
+        Path.new(lib_path.clone()),
+        String.from("helper :: (fn() -> i32)(i32(1));\nanswer :: (fn() -> i32)((helper() + i32(41)));\nP :: struct(x : i64);\nexport(answer, helper, P);\n"),
+        io
+      ),
+      ioexn.io
     ),
-    ioexn.io
-  ), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+    .Ok(v) => v,
+    .Err(err) => ioexn.exn.throw(dyn(Box.new(err)))
+  );
   before := force_pending_count();
   failed := _round(lib_path.clone(), &files, std_path.clone(), io, exn);
   delta := (force_pending_count() - before);
@@ -560,13 +604,13 @@ test("Phase 3 re-bind: a destructured importer is re-bound, not dropped, and its
   ioexn := IoExn(io : io, exn : exn);
   set_retain_walk_contexts(true);
   dir := `/tmp/yo_check_watch_fixture_rebind`;
-  match(io.await(create_dir_all(Path.new(dir.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(create_dir_all(Path.new(dir.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   lib_path := `${dir}/lib.yo`;
   reader_path := `${dir}/reader.yo`;
   app_path := `${dir}/app.yo`;
-  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_RB_LIB_V1), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
-  match(io.await(write_string(Path.new(reader_path.clone()), String.from(_RB_READER), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
-  match(io.await(write_string(Path.new(app_path.clone()), String.from(_RB_APP), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_RB_LIB_V1), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  match(io.await(write_string(Path.new(reader_path.clone()), String.from(_RB_READER), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  match(io.await(write_string(Path.new(app_path.clone()), String.from(_RB_APP), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   std_path := resolve_std_path();
   _r1 := mm_invalidate_document(lib_path.clone());
   _r2 := mm_invalidate_document(reader_path.clone());
@@ -579,7 +623,7 @@ test("Phase 3 re-bind: a destructured importer is re-bound, not dropped, and its
   assert(before_value == "2", `doubled should start at 2, was ${before_value}`);
   // Body edit: helper returns 2. The importer destructured `helper`, so
   // before this change it was a file-level fallback.
-  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_RB_LIB_V2), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_RB_LIB_V2), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   plan := match(
     mm_revalidate_plan(lib_path.clone()),
     .Some(p) => p,
@@ -610,13 +654,13 @@ test("Phase 3 re-bind: an import RENAME falls back instead of re-binding", {
   ioexn := IoExn(io : io, exn : exn);
   set_retain_walk_contexts(true);
   dir := `/tmp/yo_check_watch_fixture_rebind_renamed`;
-  match(io.await(create_dir_all(Path.new(dir.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(create_dir_all(Path.new(dir.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   lib_path := `${dir}/lib.yo`;
   reader_path := `${dir}/reader.yo`;
   app_path := `${dir}/app.yo`;
-  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_RB_LIB_V1), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
-  match(io.await(write_string(Path.new(reader_path.clone()), String.from(_RB_READER_RENAMED), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
-  match(io.await(write_string(Path.new(app_path.clone()), String.from(_RB_APP), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_RB_LIB_V1), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  match(io.await(write_string(Path.new(reader_path.clone()), String.from(_RB_READER_RENAMED), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  match(io.await(write_string(Path.new(app_path.clone()), String.from(_RB_APP), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   std_path := resolve_std_path();
   _n1 := mm_invalidate_document(lib_path.clone());
   _n2 := mm_invalidate_document(reader_path.clone());
@@ -624,7 +668,7 @@ test("Phase 3 re-bind: an import RENAME falls back instead of re-binding", {
   mut(files) := ArrayList(String).new();
   files.push(app_path.clone());
   assert(mm_load_file(app_path.clone(), std_path.clone(), true, io, exn).ok, "initial renamed-import app check should pass");
-  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_RB_LIB_V2), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_RB_LIB_V2), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   failed := _round(lib_path.clone(), &files, std_path.clone(), io, exn);
   assert(failed == usize(0), `renamed-import round must not fail: ${failed.to_string()}`);
 });
@@ -640,13 +684,13 @@ test("Phase 3 re-bind: an ordered statement that computed with the old value fal
   ioexn := IoExn(io : io, exn : exn);
   set_retain_walk_contexts(true);
   dir := `/tmp/yo_check_watch_fixture_rebind_ordered`;
-  match(io.await(create_dir_all(Path.new(dir.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(create_dir_all(Path.new(dir.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   lib_path := `${dir}/lib.yo`;
   reader_path := `${dir}/reader.yo`;
   app_path := `${dir}/app.yo`;
-  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_RB_LIB_V1), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
-  match(io.await(write_string(Path.new(reader_path.clone()), String.from(_RB_READER_ORDERED), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
-  match(io.await(write_string(Path.new(app_path.clone()), String.from(_RB_APP), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_RB_LIB_V1), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  match(io.await(write_string(Path.new(reader_path.clone()), String.from(_RB_READER_ORDERED), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  match(io.await(write_string(Path.new(app_path.clone()), String.from(_RB_APP), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   std_path := resolve_std_path();
   _o1 := mm_invalidate_document(lib_path.clone());
   _o2 := mm_invalidate_document(reader_path.clone());
@@ -654,7 +698,7 @@ test("Phase 3 re-bind: an ordered statement that computed with the old value fal
   mut(files) := ArrayList(String).new();
   files.push(app_path.clone());
   assert(mm_load_file(app_path.clone(), std_path.clone(), true, io, exn).ok, "initial ordered-reader app check should pass");
-  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_RB_LIB_V2), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_RB_LIB_V2), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   failed := _round(lib_path.clone(), &files, std_path.clone(), io, exn);
   assert(failed == usize(0), `ordered-reader round must not fail: ${failed.to_string()}`);
 });
@@ -679,11 +723,11 @@ test("Phase 3b: rule D1 re-judges a re-forced body — the reach memo answers on
   ioexn := IoExn(io : io, exn : exn);
   set_retain_walk_contexts(true);
   dir := `/tmp/yo_check_watch_fixture_d1_memo`;
-  match(io.await(create_dir_all(Path.new(dir.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(create_dir_all(Path.new(dir.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   lib_path := `${dir}/lib.yo`;
   app_path := `${dir}/app.yo`;
-  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_D1W_LIB_CLEAN), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
-  match(io.await(write_string(Path.new(app_path.clone()), String.from(_D1W_APP), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_D1W_LIB_CLEAN), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  match(io.await(write_string(Path.new(app_path.clone()), String.from(_D1W_APP), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   std_path := resolve_std_path();
   _p1 := mm_invalidate_document(lib_path.clone());
   _p2 := mm_invalidate_document(app_path.clone());
@@ -697,12 +741,12 @@ test("Phase 3b: rule D1 re-judges a re-forced body — the reach memo answers on
   // (same func id: definition ids are stable) and `main`; the reach memo of
   // the old body must not answer for the new one
   // (issues/fixed/mutation-summary-memos-answer-for-a-re-evaluated-body.md).
-  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_D1W_LIB_REACH), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_D1W_LIB_REACH), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   failed := _round(lib_path.clone(), &files, std_path.clone(), io, exn);
   assert(failed == usize(1), `a re-forced body that reaches a non-Send global must fail the thread closure, failed=${failed.to_string()}`);
   // And back: the re-forced clean body is summarized again, so the next round
   // is clean (not "never evaluated").
-  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_D1W_LIB_CLEAN), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_D1W_LIB_CLEAN), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   failed2 := _round(lib_path.clone(), &files, std_path.clone(), io, exn);
   assert(failed2 == usize(0), `the clean body must pass again, failed=${failed2.to_string()}`);
 });
@@ -734,39 +778,39 @@ test("Phase 3b: an edit re-judges the edited definition's same-module callers, t
   // 1. Type check: `helper` now returns bool, `answer` (unchanged, same
   //    module) adds it to an i32.
   dir := `/tmp/yo_check_watch_fixture_same_module_sig`;
-  match(io.await(create_dir_all(Path.new(dir.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(create_dir_all(Path.new(dir.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   lib_path := `${dir}/lib.yo`;
   app_path := `${dir}/app.yo`;
-  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_SMC_LIB_OK), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
-  match(io.await(write_string(Path.new(app_path.clone()), String.from(_SMC_APP), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_SMC_LIB_OK), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  match(io.await(write_string(Path.new(app_path.clone()), String.from(_SMC_APP), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   _p1 := mm_invalidate_document(lib_path.clone());
   _p2 := mm_invalidate_document(app_path.clone());
   mut(files) := ArrayList(String).new();
   files.push(app_path.clone());
   assert(mm_load_file(app_path.clone(), std_path.clone(), true, io, exn).ok, "initial same-module app check should pass");
-  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_SMC_LIB_SIG), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_SMC_LIB_SIG), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   failed := _round(lib_path.clone(), &files, std_path.clone(), io, exn);
   assert(failed == usize(1), `a same-module caller of a re-typed definition must fail the round, failed=${failed.to_string()}`);
-  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_SMC_LIB_OK), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_SMC_LIB_OK), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   failed2 := _round(lib_path.clone(), &files, std_path.clone(), io, exn);
   assert(failed2 == usize(0), `the reverted helper must pass again, failed=${failed2.to_string()}`);
   // 2. Rule D1 through an unchanged middle function: only `callee` is edited;
   //    `mid` calls it, `run`'s thread closure calls `mid`.
   dir_d1 := `/tmp/yo_check_watch_fixture_same_module_d1`;
-  match(io.await(create_dir_all(Path.new(dir_d1.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(create_dir_all(Path.new(dir_d1.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   lib_d1 := `${dir_d1}/lib.yo`;
   app_d1 := `${dir_d1}/app.yo`;
-  match(io.await(write_string(Path.new(lib_d1.clone()), String.from(_SMC_D1_CLEAN), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
-  match(io.await(write_string(Path.new(app_d1.clone()), String.from(_SMC_D1_APP), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(write_string(Path.new(lib_d1.clone()), String.from(_SMC_D1_CLEAN), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  match(io.await(write_string(Path.new(app_d1.clone()), String.from(_SMC_D1_APP), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   _p3 := mm_invalidate_document(lib_d1.clone());
   _p4 := mm_invalidate_document(app_d1.clone());
   mut(files_d1) := ArrayList(String).new();
   files_d1.push(app_d1.clone());
   assert(mm_load_file(app_d1.clone(), std_path.clone(), true, io, exn).ok, "initial same-module D1 app check should pass");
-  match(io.await(write_string(Path.new(lib_d1.clone()), String.from(_SMC_D1_REACH), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(write_string(Path.new(lib_d1.clone()), String.from(_SMC_D1_REACH), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   failed3 := _round(lib_d1.clone(), &files_d1, std_path.clone(), io, exn);
   assert(failed3 == usize(1), `a thread closure reaching g through mid -> callee must fail the round, failed=${failed3.to_string()}`);
-  match(io.await(write_string(Path.new(lib_d1.clone()), String.from(_SMC_D1_CLEAN), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(write_string(Path.new(lib_d1.clone()), String.from(_SMC_D1_CLEAN), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   failed4 := _round(lib_d1.clone(), &files_d1, std_path.clone(), io, exn);
   assert(failed4 == usize(0), `the reverted callee must pass again, failed=${failed4.to_string()}`);
 });
@@ -782,13 +826,13 @@ test("build --watch: invalidate_changed_files makes an edited import re-read on 
   ioexn := IoExn(io : io, exn : exn);
   set_retain_walk_contexts(true);
   dir := `/tmp/yo_check_watch_fixture_build_watch`;
-  match(io.await(create_dir_all(Path.new(dir.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(create_dir_all(Path.new(dir.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   lib_path := `${dir}/lib.yo`;
   reader_path := `${dir}/reader.yo`;
   app_path := `${dir}/app.yo`;
-  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_RB_LIB_V1), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
-  match(io.await(write_string(Path.new(reader_path.clone()), String.from(_RB_READER), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
-  match(io.await(write_string(Path.new(app_path.clone()), String.from(_RB_APP), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_RB_LIB_V1), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  match(io.await(write_string(Path.new(reader_path.clone()), String.from(_RB_READER), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  match(io.await(write_string(Path.new(app_path.clone()), String.from(_RB_APP), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   std_path := resolve_std_path();
   _r1 := mm_invalidate_document(lib_path.clone());
   _r2 := mm_invalidate_document(reader_path.clone());
@@ -796,7 +840,7 @@ test("build --watch: invalidate_changed_files makes an edited import re-read on 
   assert(mm_load_file(app_path.clone(), std_path.clone(), true, io, exn).ok, "initial app load should pass");
   reader_key := `file://${reader_path}`;
   assert(_def_int_value(reader_key.clone(), String.from("doubled")) == "2", "doubled starts at 2");
-  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_RB_LIB_V2), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(write_string(Path.new(lib_path.clone()), String.from(_RB_LIB_V2), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   // The premise the watch loop has to handle: the warm cache serves the
   // edited import unchanged until something invalidates it.
   assert(mm_load_file(app_path.clone(), std_path.clone(), true, io, exn).ok, "a warm reload should pass");
@@ -825,9 +869,9 @@ test("watch: an edit that moves an inherent impl member to another line is not a
   set_retain_walk_contexts(true);
   std_path := resolve_std_path();
   dir := `/tmp/yo_check_watch_fixture_impl_sites`;
-  match(io.await(create_dir_all(Path.new(dir.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(create_dir_all(Path.new(dir.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   app_path := `${dir}/app.yo`;
-  match(io.await(write_string(Path.new(app_path.clone()), String.from(_IMS_APP), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(write_string(Path.new(app_path.clone()), String.from(_IMS_APP), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   _p1 := mm_invalidate_document(app_path.clone());
   mut(files) := ArrayList(String).new();
   files.push(app_path.clone());
@@ -835,10 +879,10 @@ test("watch: an edit that moves an inherent impl member to another line is not a
   sites_before := inherent_method_site_count();
   // `b` now starts one line lower: its previous site must not answer as a
   // first definition.
-  match(io.await(write_string(Path.new(app_path.clone()), String.from(_IMS_APP_SHIFTED), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(write_string(Path.new(app_path.clone()), String.from(_IMS_APP_SHIFTED), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   failed := _round(app_path.clone(), &files, std_path.clone(), io, exn);
   assert(failed == usize(0), `a line-shifting body edit must not fail the round, failed=${failed.to_string()}`);
-  match(io.await(write_string(Path.new(app_path.clone()), String.from(_IMS_APP), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+  match(io.await(write_string(Path.new(app_path.clone()), String.from(_IMS_APP), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   failed2 := _round(app_path.clone(), &files, std_path.clone(), io, exn);
   assert(failed2 == usize(0), `reverting the edit must not fail the round, failed=${failed2.to_string()}`);
   // The invalidated module's sites are purged, not accumulated.

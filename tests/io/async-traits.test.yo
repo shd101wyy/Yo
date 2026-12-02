@@ -73,22 +73,22 @@ test("read_to_end default loops chunks; write_all default delivers everything", 
   while(i < usize(10000), i = (i + usize(1)), {
     payload.push(u8(usize(65) + (i % usize(26))));
   });
-  f := match(io.await(File.open(&path, OpenMode.Write, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
+  f := match(io.await(File.open(&path, OpenMode.Write, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
   io.await(write_all_generic(&f, payload.ptr().unwrap(), payload.len(), io), t_e);
-  match(io.await(f.close(io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
+  match(io.await(f.close(io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
   // Through the where bound...
-  r1 := match(io.await(File.open(&path, OpenMode.Read, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
+  r1 := match(io.await(File.open(&path, OpenMode.Read, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
   all := io.await(read_all_generic(&r1, io), t_e);
-  match(io.await(r1.close(io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
+  match(io.await(r1.close(io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
   assert(all.len() == usize(10000), "read_to_end got all bytes");
   assert(all(usize(0)) == u8(65), "first byte");
   assert(all(usize(9999)) == u8(65 + (9999 % 26)), "last byte");
   // ...and as a direct method call.
-  r2 := match(io.await(File.open(&path, OpenMode.Read, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
+  r2 := match(io.await(File.open(&path, OpenMode.Read, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
   all2 := io.await(r2.read_to_end(io), t_e);
-  match(io.await(r2.close(io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
+  match(io.await(r2.close(io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
   assert(all2.len() == usize(10000), "direct read_to_end got all bytes");
-  match(io.await(remove_file(&path, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
+  match(io.await(remove_file(&path, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
 });
 test("read_to_string default validates UTF-8 (default chained onto default)", {
   t_exn := Exception(
@@ -101,15 +101,15 @@ test("read_to_string default validates UTF-8 (default chained onto default)", {
   );
   t_e := IoExn(io : io, exn : t_exn);
   path := Path.new(path_join(temp_dir(), `yo_d5s2_rts.txt`.to_string()));
-  f := match(io.await(File.open(&path, OpenMode.Write, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
-  n := match(io.await(f.write_string(`héllo world`.to_string(), io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
+  f := match(io.await(File.open(&path, OpenMode.Write, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
+  n := match(io.await(f.write_string(`héllo world`.to_string(), io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
   assert(n == usize(12), "12 UTF-8 bytes written");
-  match(io.await(f.close(io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
-  r := match(io.await(File.open(&path, OpenMode.Read, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
+  match(io.await(f.close(io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
+  r := match(io.await(File.open(&path, OpenMode.Read, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
   s := io.await(read_string_generic(&r, io), t_e);
-  match(io.await(r.close(io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
+  match(io.await(r.close(io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
   assert(s == `héllo world`, "round trip through the trait default");
-  match(io.await(remove_file(&path, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
+  match(io.await(remove_file(&path, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
 });
 test("copy drains a Reader into a Writer and counts bytes", {
   t_exn := Exception(
@@ -128,22 +128,22 @@ test("copy drains a Reader into a Writer and counts bytes", {
   while(i < usize(5000), i = (i + usize(1)), {
     payload.push(u8(i % usize(251)));
   });
-  f := match(io.await(File.open(&pa, OpenMode.Write, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
+  f := match(io.await(File.open(&pa, OpenMode.Write, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
   io.await(write_all_generic(&f, payload.ptr().unwrap(), payload.len(), io), t_e);
-  match(io.await(f.close(io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
-  cr := match(io.await(File.open(&pa, OpenMode.Read, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
-  cw := match(io.await(File.open(&pb, OpenMode.Write, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
+  match(io.await(f.close(io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
+  cr := match(io.await(File.open(&pa, OpenMode.Read, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
+  cw := match(io.await(File.open(&pb, OpenMode.Write, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
   total := io.await(copy(&cr, &cw, io), t_e);
-  match(io.await(cr.close(io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
-  match(io.await(cw.close(io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
+  match(io.await(cr.close(io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
+  match(io.await(cw.close(io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
   assert(total == u64(5000), "copy resolves the byte total");
-  vb := match(io.await(File.open(&pb, OpenMode.Read, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
+  vb := match(io.await(File.open(&pb, OpenMode.Read, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
   copied := io.await(vb.read_to_end(io), t_e);
-  match(io.await(vb.close(io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
+  match(io.await(vb.close(io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
   assert(copied.len() == usize(5000), "copied length");
   assert(copied(usize(2500)) == payload(usize(2500)), "copied middle byte");
-  match(io.await(remove_file(&pa, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
-  match(io.await(remove_file(&pb, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
+  match(io.await(remove_file(&pa, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
+  match(io.await(remove_file(&pb, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
 });
 test("read_to_string throws IoError.InvalidData on malformed UTF-8", {
   t_exn := Exception(
@@ -159,9 +159,9 @@ test("read_to_string throws IoError.InvalidData on malformed UTF-8", {
   mut(bad) := ArrayList(u8).new();
   bad.push(u8(0xFF));
   bad.push(u8(0xFE));
-  fw := match(io.await(File.open(&path, OpenMode.Write, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
+  fw := match(io.await(File.open(&path, OpenMode.Write, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
   io.await(fw.write(bad.ptr().unwrap(), bad.len(), io), t_e);
-  match(io.await(fw.close(io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
+  match(io.await(fw.close(io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
   exn := Exception(
     throw : (
       err -> {
@@ -175,7 +175,7 @@ test("read_to_string throws IoError.InvalidData on malformed UTF-8", {
   // Called directly on a File (no where-bound): this is the Reader trait
   // DEFAULT — File's inherent duplicate was deleted (D5/D2 closeout, one
   // spelling per operation) — exercised through the throw handler.
-  r := match(io.await(File.open(&path, OpenMode.Read, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
+  r := match(io.await(File.open(&path, OpenMode.Read, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
   s := io.await(r.read_to_string(io), ioe);
   assert(false, `read_to_string must throw on malformed UTF-8, got: ${s}`);
 });
@@ -190,7 +190,7 @@ test("File implements Reader and Writer — trait-dispatched round trip", {
   );
   t_e := IoExn(io : io, exn : t_exn);
   path := Path.new(path_join(temp_dir(), `yo_d5_traits_roundtrip.bin`.to_string()));
-  f := match(io.await(File.open(&path, OpenMode.Write, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
+  f := match(io.await(File.open(&path, OpenMode.Write, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
   mut(payload) := ArrayList(u8).new();
   payload.push(u8(0xDE));
   payload.push(u8(0xAD));
@@ -199,10 +199,10 @@ test("File implements Reader and Writer — trait-dispatched round trip", {
   // Write through the GENERIC Writer bound (one await).
   wrote := io.await(write_once(&f, payload.ptr().unwrap(), payload.len(), io), t_e);
   assert(wrote == usize(4), "wrote four bytes through the Writer bound");
-  match(io.await(f.flush(io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
-  match(io.await(f.close(io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
+  match(io.await(f.flush(io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
+  match(io.await(f.close(io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
   // Read back through the GENERIC Reader bound (one await).
-  f2 := match(io.await(File.open(&path, OpenMode.Read, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
+  f2 := match(io.await(File.open(&path, OpenMode.Read, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
   mut(buf) := ArrayList(u8).with_capacity(usize(8));
   (mut(bi) : usize) = usize(0);
   while(bi < usize(8), bi = (bi + usize(1)), {
@@ -215,8 +215,8 @@ test("File implements Reader and Writer — trait-dispatched round trip", {
   // A second read at EOF resolves 0 — the Reader EOF contract.
   got2 := io.await(read_once(&f2, buf.ptr().unwrap(), usize(8), io), t_e);
   assert(got2 == usize(0), "EOF is 0, not an error");
-  match(io.await(f2.close(io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
-  match(io.await(remove_file(&path, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
+  match(io.await(f2.close(io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
+  match(io.await(remove_file(&path, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
 });
 test("File.read/write_string/write_bytes count in usize now", {
   t_exn := Exception(
@@ -229,19 +229,19 @@ test("File.read/write_string/write_bytes count in usize now", {
   );
   t_e := IoExn(io : io, exn : t_exn);
   path := Path.new(path_join(temp_dir(), `yo_d5_usize_counts.txt`.to_string()));
-  f := match(io.await(File.open(&path, OpenMode.Write, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
-  n1 := match(io.await(f.write_string(`héllo`.to_string(), io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
+  f := match(io.await(File.open(&path, OpenMode.Write, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
+  n1 := match(io.await(f.write_string(`héllo`.to_string(), io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
   assert(n1 == usize(6), "write_string returns a usize byte count (6 UTF-8 bytes)");
   mut(more) := ArrayList(u8).new();
   more.push(u8(0x21));
-  n2 := match(io.await(f.write_bytes(&more, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
+  n2 := match(io.await(f.write_bytes(&more, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
   assert(n2 == usize(1), "write_bytes returns a usize count");
-  match(io.await(f.close(io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
-  f2 := match(io.await(File.open(&path, OpenMode.Read, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
+  match(io.await(f.close(io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
+  f2 := match(io.await(File.open(&path, OpenMode.Read, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
   s := io.await(f2.read_to_string(io), t_e);
   assert(s == `héllo!`, "round trip");
-  match(io.await(f2.close(io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
-  match(io.await(remove_file(&path, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
+  match(io.await(f2.close(io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
+  match(io.await(remove_file(&path, io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(dyn(Box.new(err))));
 });
 test("Stdout and Stderr implement Writer", {
   t_exn := Exception(

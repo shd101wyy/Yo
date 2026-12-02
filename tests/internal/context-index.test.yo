@@ -15,7 +15,7 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { Path } :: import("std/path");
-{ Exception, IoExn } :: import("std/error");
+{ Exception } :: import("std/error");
 { write_string, read } :: import("std/fs/file");
 { create_dir_all } :: import("std/fs/dir");
 { TempDir } :: import("std/fs/temp");
@@ -36,8 +36,8 @@
 /// Write `text` to `<root>/<rel>`, creating parent directories.
 _put :: (fn(root : &String, rel : &String, text : &String, io : Io, exn : Exception) -> unit)({
   path := Path.new(root).join(Path.new(rel));
-  match(io.await(create_dir_all(path.parent().unwrap_or(Path.new(String.from("."))), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
-  match(io.await(write_string(&path, text, io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+  match(io.await(create_dir_all(path.parent().unwrap_or(Path.new(String.from("."))), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+  match(io.await(write_string(&path, text, io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
 });
 /// The fixture under `<base>/t`: `alpha_api` defines the API, `alpha/index.yo`
 /// re-exports it (the barrel `origin=` case), `beta` is a second module so
@@ -77,7 +77,7 @@ test("context_tree_key: stable, moves on a content edit, moves with the corpus n
       }
     )
   );
-  td := match(io.await(TempDir.new(io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+  td := match(io.await(TempDir.new(io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
   root := _write_fixture(td.path().to_string(), io, exn);
   k1 := context_tree_key(root.clone(), String.new(), io, exn);
   k2 := context_tree_key(root.clone(), String.new(), io, exn);
@@ -111,7 +111,7 @@ test("context_index_ensure: round-trip, barrel origin=, reuse without refresh, b
       }
     )
   );
-  td := match(io.await(TempDir.new(io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+  td := match(io.await(TempDir.new(io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
   base := td.path().to_string();
   root := _write_fixture(base.clone(), io, exn);
   cache := `${base}/cache`;
@@ -160,7 +160,7 @@ test("context_index_ensure: round-trip, barrel origin=, reuse without refresh, b
   // Plant a sentinel where a rebuild would write: a reuse must return it,
   // a refresh must replace it.
   index_path := Path.new(idx_dir.clone()).join(Path.new(String.from("index.txt"))).to_string();
-  match(io.await(write_string(Path.new(&index_path), String.from("t/x\tsentinel\tfn\t()\t\n"), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+  match(io.await(write_string(Path.new(&index_path), String.from("t/x\tsentinel\tfn\t()\t\n"), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
   key2 := context_index_ensure(root.clone(), cache.clone(), false, String.new(), io, exn);
   assert(key2 == key, "reuse keeps the key");
   reused := context_index_load(cache.clone(), key.clone(), io, exn);
@@ -186,7 +186,7 @@ test("a module the evaluator cannot load is marked degraded", {
       }
     )
   );
-  td := match(io.await(TempDir.new(io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+  td := match(io.await(TempDir.new(io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
   base := td.path().to_string();
   root := `${base}/d`;
   _put(root.clone(), String.from("ok.yo"), String.from("//! Fine.\nfine :: (fn() -> i32)(i32(1));\nexport(fine);\n"), io, exn);
@@ -336,7 +336,7 @@ test("context_tree_key: moves with the std the corpus is evaluated against; a st
       }
     )
   );
-  td := match(io.await(TempDir.new(io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+  td := match(io.await(TempDir.new(io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
   base := td.path().to_string();
   root := _write_fixture(base.clone(), io, exn);
   // A std tree is whatever holds a `prelude.yo` at its root. With no explicit

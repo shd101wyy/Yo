@@ -13,7 +13,7 @@
 /// to their types (issues/fixed/yo-doc-without-std-path-silently-emits-token-only-docs.md).
 { String } :: import("std/string");
 { Path } :: import("std/path");
-{ Exception, IoExn } :: import("std/error");
+{ Exception } :: import("std/error");
 { write_string, read, exists } :: import("std/fs/file");
 { create_dir_all } :: import("std/fs/dir");
 { TempDir } :: import("std/fs/temp");
@@ -22,8 +22,8 @@
 /// Write `text` to `<root>/<rel>`, creating parent directories.
 _put :: (fn(root : &String, rel : &String, text : &String, io : Io, exn : Exception) -> unit)({
   path := Path.new(root).join(Path.new(rel));
-  match(io.await(create_dir_all(path.parent().unwrap_or(Path.new(String.from("."))), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
-  match(io.await(write_string(&path, text, io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+  match(io.await(create_dir_all(path.parent().unwrap_or(Path.new(String.from("."))), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+  match(io.await(write_string(&path, text, io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
 });
 /// A directory with one loadable module and one that fails evaluation (an
 /// unbound name) but lexes fine, so the token-only fallback documents it.
@@ -85,7 +85,7 @@ test("a degraded module fails the run unless --allow-token-only is passed", {
       }
     )
   );
-  td := match(io.await(TempDir.new(io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+  td := match(io.await(TempDir.new(io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
   base := td.path().to_string();
   root := _write_fixture(base.clone(), io, exn);
   out := `${base}/out`;
@@ -117,7 +117,7 @@ test("--allow-token-only renders, with members on their types and no unexported 
       }
     )
   );
-  td := match(io.await(TempDir.new(io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+  td := match(io.await(TempDir.new(io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
   base := td.path().to_string();
   root := _write_fixture(base.clone(), io, exn);
   out := `${base}/out2`;
@@ -146,7 +146,7 @@ test("a fully loadable tree never needs the flag", {
       }
     )
   );
-  td := match(io.await(TempDir.new(io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+  td := match(io.await(TempDir.new(io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
   base := td.path().to_string();
   root := `${base}/clean`;
   _put(
