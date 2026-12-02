@@ -183,6 +183,7 @@ json :: import("std/encoding/json");
   explain_to_json
 } :: import("./diagnostics-registry.yo");
 { format_yo_source, format_yo_files, FormatYoFilesOptions } :: import("./formatter.yo");
+{ run_fix_errors_as_values } :: import("./fix-errors-as-values.yo");
 { host_target, set_current_target, get_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_macos, is_target_wasm, is_target_standalone_wasi, _find_available_compiler } :: import("./target.yo");
 { set_target_pointer_size, type_lacks_clone } :: import("./types/utils.yo");
 { TypeValue, TypeValueNode, SharedList, no_types, no_labels, slot_pointee_at, t_slot_pointee } :: import("./types/definitions.yo");
@@ -1856,11 +1857,13 @@ run_fix :: (
   ) -> unit
 )({
   if(argv.len() < usize(3), {
-    exn.throw(dyn(Box.new(`fix: missing input file. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names]`)));
+    exn.throw(dyn(Box.new(`fix: missing input file. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--errors-as-values [--callers PATH]...]`)));
   });
   target_paths := ArrayList(String).new();
   (dry_run : bool) = false;
   (module_names : bool) = false;
+  (errors_as_values : bool) = false;
+  mut(caller_paths) := ArrayList(String).new();
   (target_triple : String) = String.new();
   excludes := ArrayList(String).new();
   (ai : usize) = usize(2);
@@ -1883,6 +1886,18 @@ run_fix :: (
         module_names = true;
         ai = (ai + usize(1));
       },
+      (a == "--errors-as-values") => {
+        errors_as_values = true;
+        ai = (ai + usize(1));
+      },
+      (a == "--callers") => {
+        next_c := (ai + usize(1));
+        if(next_c >= argv.len(), {
+          exn.throw(dyn(Box.new(`fix: --callers takes a path whose calls of the converted functions are adapted`)));
+        });
+        caller_paths.push(argv(next_c).clone());
+        ai = (ai + usize(2));
+      },
       (a == "--exclude") => {
         next_i := (ai + usize(1));
         if(next_i < argv.len(), {
@@ -1893,7 +1908,7 @@ run_fix :: (
         });
       },
       a.starts_with(String.from("-")) => {
-        exn.throw(dyn(Box.new(`fix: unknown option '${a}'. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names]`)));
+        exn.throw(dyn(Box.new(`fix: unknown option '${a}'. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--errors-as-values [--callers PATH]...]`)));
       },
       true => {
         target_paths.push(a.clone());
@@ -1944,6 +1959,50 @@ run_fix :: (
   });
   if(files.len() == usize(0), {
     exn.throw(dyn(Box.new(`fix: no .yo files found at ${target_path}`)));
+  });
+  // `--errors-as-values` converts the definitions in the paths and adapts
+  // their calls there and under `--callers` (plans/backlog/ERRORS_AS_VALUES.md
+  // §2, src/fix-errors-as-values.yo).
+  if(errors_as_values, {
+    mut(callers) := ArrayList(String).new();
+    (cpi : usize) = usize(0);
+    while(cpi < caller_paths.len(), cpi = (cpi + usize(1)), {
+      found_c := collect_check_files(&caller_paths(cpi), &excludes, io, exn);
+      (fci : usize) = usize(0);
+      while(fci < found_c.len(), fci = (fci + usize(1)), {
+        if(!seen_files.contains(&found_c(fci)), {
+          seen_files.insert(found_c(fci).clone());
+          callers.push(found_c(fci).clone());
+        });
+      });
+    });
+    if(target_triple.len() > usize(0), {
+      match(
+        parse_target(&target_triple),
+        .Ok(t) => {
+          set_current_target(&t);
+          set_target_pointer_size(t.pointer_size_bits);
+        },
+        .Err(e) => exn.throw(dyn(Box.new(`fix: ${e}`)))
+      );
+    });
+    rewritten := run_fix_errors_as_values(&files, &callers, dry_run, io, exn);
+    if(!dry_run, {
+      (rwi : usize) = usize(0);
+      while(rwi < rewritten.len(), rwi = (rwi + usize(1)), {
+        fixed_src := String.from_bytes(io.await(read(Path.new(rewritten(rwi).clone()), io), IoExn(io : io, exn : exn)));
+        if(_parse_or_none(&fixed_src, &rewritten(rwi)).is_some(), {
+          mut(fmt_argv) := ArrayList(String).new();
+          fmt_argv.push(String.from("yo"));
+          fmt_argv.push(String.from("fmt"));
+          fmt_argv.push(rewritten(rwi).clone());
+          run_fmt(&fmt_argv, io, exn);
+        }, {
+          println(`fix: errors-as-values: ${rewritten(rwi)} does not parse after the rewrite; fix it by hand`);
+        });
+      });
+    });
+    return(());
   });
   // Same rule as `check`: a std tree is evaluated against its own root, not
   // the std the resolver found beside the binary
@@ -8137,9 +8196,9 @@ run_test :: (
         // OWN nonzero exit fails a leaking child regardless of the runner's
         // verdict, so `detect_leaks` itself must follow the flag — ASan's
         // crash detection (UAF/double-free) stays fully armed either way.
-        // The staging ratchet for the pre-existing self-hosted-emit leak
-        // debt (issues/self-hosted-emit-leaks-remaining-classes.md); the
-        // default stays ON.
+        // The staging ratchet for leak debt the self-hosted CI legs still
+        // carry (issues/fixed/self-hosted-emit-leaks-remaining-classes.md
+        // lists what remains); the default stays ON.
         leak_verdict := match(
           proc_env.var(`YO_TEST_LEAK_VERDICT`),
           .Ok(lv) => (lv != "0"),
@@ -10574,6 +10633,17 @@ Options:
                             longer resolves is pointed at the one module
                             its kebab-case spelling reaches. Prints the
                             rename map
+  --errors-as-values        Convert the handler-style functions in the
+                            paths to Result-returning ones: an Exception
+                            parameter or an IoExn future row goes, the
+                            result becomes Result(T, AnyError), a throw
+                            returns .Err, a call passes on with try(...),
+                            and a local catch handler becomes a match at
+                            its call. Calls are resolved by the evaluator.
+                            Reports, and exits non-zero on, each site it
+                            leaves to a hand edit
+  --callers <path>          With --errors-as-values: also adapt the calls of
+                            the converted functions here (repeatable)
   --target <triple>         Evaluate for this target, as compile --target
                             does, so the target's platform arms are
                             repaired (default: the host)
@@ -10582,7 +10652,8 @@ Options:
 Examples:
   $ yo fix ./src
   $ yo fix main.yo --dry-run
-  $ yo fix . --module-names --dry-run`,
+  $ yo fix . --module-names --dry-run
+  $ yo fix std/fs --errors-as-values --callers src`,
         `用法：yo fix <file-or-dir>... [options]
 
 应用编译器已经算出的机械修复。只有当恰好存在唯一一种修改能修复该诊断时，
@@ -10598,6 +10669,14 @@ Examples:
                             并改写指向它们的 import、[modules] 条目与
                             build.yo 的 root；不再能解析的 import 改为指向其
                             kebab-case 写法所指的唯一模块。打印重命名映射
+  --errors-as-values        把路径中处理器风格的函数改写为返回 Result 的
+                            函数：去掉 Exception 参数或 IoExn future 行，
+                            结果变为 Result(T, AnyError)，throw 改为返回
+                            .Err，调用用 try(...) 向上传递，本地捕获处理器
+                            改为调用处的 match。调用由求值器解析。需要手工
+                            修改的位置会逐一报告，并以非零状态退出
+  --callers <path>          与 --errors-as-values 一起使用：同时改写此处对
+                            已转换函数的调用（可重复）
   --target <triple>         按该目标求值（同 compile --target），从而修复
                             该目标的平台分支（默认：宿主平台）
   --std-path <dir>          覆盖 std 库目录
@@ -10605,7 +10684,8 @@ Examples:
 示例：
   $ yo fix ./src
   $ yo fix main.yo --dry-run
-  $ yo fix . --module-names --dry-run`
+  $ yo fix . --module-names --dry-run
+  $ yo fix std/fs --errors-as-values --callers src`
       )
     ),
     "check" => Option(String).Some(

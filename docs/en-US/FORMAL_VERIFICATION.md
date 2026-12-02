@@ -620,6 +620,15 @@ helper function without an `ensures` and call the helper; the `ensures` is
 then checked on the value the helper returns. A `return(...)` or a handler
 that a macro expansion puts in the body counts as written there.
 
+The verifier proves the `ensures` at the same exits: at the body's value
+(obligation `ensures#N`) and at each `return(v)` with `v` as the result
+(`ensures#N@row:col`, the position of the `return`). A path that returns
+does not continue, so the code after a branch that returns is walked only
+where that branch was not taken, and a body whose every path returns owes
+nothing at its end. `try(expr)` is a `match` whose failure arm returns, so
+a function using it is proved the same way. In `verify+`, an `ensures` clause's asserts are left
+out only when every exit's obligation for it proved.
+
 `yo verify <path>` defaults its target set to `verify` mode; a
 `--verify-mode runtime|verify|verify+` flag overrides, and a file's own
 pragma is the source of truth when present. Mode effects apply only to
@@ -891,13 +900,14 @@ runtime assert).
 | Integer/bool arithmetic, comparisons, logical ops, `cond`/`if` | ✅ verified |
 | Let bindings (`:=`, `=`), begin blocks, calls to contracted/comptime-foldable callees | ✅ verified |
 | `assert(P)` sites (proved, then assumed on the path after them), `panic` paths (a path that reaches `panic` owes no `ensures`), `old(...)` (two-state: the function-entry snapshot; body-locals are gated — no entry value) | ✅ verified |
-| `match` over value enums (testers, projections, constructions) | ✅ verified (V3) |
+| `match` over value enums (testers, projections, constructions); an arm's body is walked where its pattern (and guard) holds and no earlier unguarded arm's pattern does | ✅ verified (V3) |
 | structs / tuples / ref enums | 🚧 in progress |
 | `while` with `invariant(...)` (the havoc rule) | ✅ verified (V4) |
 | `decreases(M)` — loop statement variant + recursion measure | ✅ verified (V4) |
 | assignments inside `cond` arms (the phi merge); `continue` as the loop body's final statement | ✅ verified (V4.1) |
 | `break` (exit-path disjunction); `continue` at any statement (proved at the site); `while(true, ...)` | ✅ verified (V4.2) |
-| an early `return(...)` (the returning path is not modeled; `issues/fixed/2026-10-23-the-verifier-walk-ignores-an-early-return.md`) | outside the subset |
+| an early `return(v)`: an exit that owes the `ensures` with `v` as the result (§Modes); a `return` in a body walked for its meaning (an inlined `logic` function, a refinement predicate, a spec-transparent callee) is outside the subset | ✅ verified |
+| `Box(Dyn(...))` values (`AnyError`): opaque, passed on and matched around but never read or compared; `dyn(Box.new(e))` builds one after checking `e` | ✅ verified |
 | `for` over an `ArrayList` variable, with `produced(xs)` in a leading `invariant(...)` (§Verified `for` loops); `for` over other collections | ✅ verified (R2); others later phases |
 | `forall`/`exists`/`==>` in contracts (ghost-only; SMT quantifiers, MBQI instantiation) | ✅ verified (V5) |
 | `&mut` params — the reassignable two-state binding (`old(v)` reads the entry snapshot) | ✅ verified (V5) |

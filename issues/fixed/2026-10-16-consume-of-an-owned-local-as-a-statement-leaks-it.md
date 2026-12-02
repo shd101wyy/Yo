@@ -92,7 +92,7 @@ works with leak verdicts off, which is how every `test.yml` job runs.
 
 Every `yo test` job in `.github/workflows/test.yml` sets
 `YO_TEST_LEAK_VERDICT: "0"` (the staging ratchet for
-`issues/self-hosted-emit-leaks-remaining-classes.md`): LeakSanitizer still
+`issues/fixed/self-hosted-emit-leaks-remaining-classes.md`): LeakSanitizer still
 runs and reports, but a leak alone never fails a test there. Leak verdicts
 stay ON only in `.github/workflows/leak-verdict.yml`, a weekly scheduled leg
 over a seven-file allowlist that does not include

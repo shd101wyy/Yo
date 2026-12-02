@@ -447,7 +447,7 @@ The `> 4 KiB` runs live in 9 files, all explainable without a new leak signal:
 
 Median live-at-exit is 0 bytes. This profile mirrors the leak debt LSan
 already tracks and stages off (`YO_TEST_LEAK_VERDICT=0`,
-`issues/self-hosted-emit-leaks-remaining-classes.md`) — the fixed allocator
+`issues/fixed/self-hosted-emit-leaks-remaining-classes.md`) — the fixed allocator
 sees the same retained blocks, portable and without a sanitizer.
 
 **Decision: the oracle does NOT become a CI gate yet.** A `live == 0` gate

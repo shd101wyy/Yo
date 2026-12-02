@@ -1,0 +1,73 @@
+// ERRORS_AS_VALUES E-1v: each exit owes the `ensures`, and a false one is
+// refuted at the exit that breaks it with a counter-example. `clamp_wrong`
+// is VERDICTS-96 probe v04 (no early return: the wrong recovery is refuted
+// with the counter-example `Err(11)`); `cap_wrong` and `half_wrong` break
+// their `ensures` only at a `return`, while their bodies' values keep it.
+pragma(Pragma.Verify);
+
+leaf_r :: (
+  fn(x : i32, ensures(match(result, .Ok(v) => (v <= i32(10)), .Err(e) => (e > i32(10))))) -> (result : Result(i32, i32))
+)(
+  cond(
+    (x > i32(10)) => .Err(x),
+    true => .Ok(x)
+  )
+);
+
+clamp_wrong :: (
+  fn(x : i32, ensures(r <= i32(10))) -> (r : i32)
+)(
+  match(
+    leaf_r(x),
+    .Ok(v) => v,
+    .Err(_) => i32(99)
+  )
+);
+
+clamp_right :: (
+  fn(x : i32, ensures(r <= i32(10))) -> (r : i32)
+)(
+  match(
+    leaf_r(x),
+    .Ok(v) => v,
+    .Err(_) => i32(10)
+  )
+);
+
+cap_wrong :: (fn(x : i32, ensures(r <= i32(10))) -> (r : i32))({
+  if(x > i32(100), {
+    return(x);
+  });
+  cond(
+    (x > i32(10)) => i32(10),
+    true => x
+  )
+});
+
+// the shape `try(leaf_r(x))` stands for, under a contract that says the
+// failure never happens
+half_wrong :: (
+  fn(x : i32, ensures(match(result, .Ok(v) => (v <= i32(10)), .Err(_) => false))) -> (result : Result(i32, i32))
+)({
+  v := match(
+    leaf_r(x),
+    .Ok(v0) => v0,
+    .Err(e) => return(.Err(e))
+  );
+  .Ok(v)
+});
+
+// every path returns: the body's end is never reached and owes nothing. It
+// proves; it sits here and not in valid/ because a run-time `ensures` cannot
+// wrap a body that always returns yet
+// (issues/2026-12-01-a-runtime-ensures-rejects-a-body-whose-every-path-returns.md),
+// and the valid fixtures also run under verify+.
+sign :: (fn(x : i32, ensures((r == i32(-1)) || (r == i32(1)))) -> (r : i32))({
+  if(x < i32(0), {
+    return(i32(-1));
+  });
+  return(i32(1));
+});
+
+main :: (fn() -> unit)(());
+export(main);

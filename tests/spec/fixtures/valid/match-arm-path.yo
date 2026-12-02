@@ -1,0 +1,43 @@
+// A `match` arm's body runs only where its pattern matches and no earlier
+// arm's does: a callee's `requires` there may rest on the scrutinee's
+// contract (issues/fixed/2026-12-01-a-match-arm-is-walked-without-its-pattern-test-on-the-path.md).
+pragma(Pragma.Verify);
+
+pos :: (fn(x : i32, requires(x > i32(0)), ensures(r == x)) -> (r : i32))(x);
+
+mk :: (fn(x : i32, ensures(match(r, .Some(q) => (q > i32(0)), .None => true))) -> (r : Option(i32)))(
+  cond(
+    (x > i32(0)) => .Some(x),
+    true => .None
+  )
+);
+
+// the arm's own test
+some_first :: (fn(x : i32, ensures(r >= i32(0))) -> (r : i32))(
+  match(
+    mk(x),
+    .Some(v) => pos(v),
+    .None => i32(1)
+  )
+);
+
+// the last arm: the earlier arm's test is false there
+some_last :: (fn(x : i32, ensures(r >= i32(0))) -> (r : i32))(
+  match(
+    mk(x),
+    .None => i32(1),
+    .Some(v) => pos(v)
+  )
+);
+
+// a guard holds in its arm
+guarded :: (fn(o : Option(i32), ensures(r >= i32(0))) -> (r : i32))(
+  match(
+    o,
+    (.Some(v) && (v > i32(0))) => pos(v),
+    _ => i32(0)
+  )
+);
+
+main :: (fn() -> unit)(());
+export(main);

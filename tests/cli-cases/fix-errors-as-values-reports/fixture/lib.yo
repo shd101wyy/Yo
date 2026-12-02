@@ -1,0 +1,40 @@
+//! What `yo fix --errors-as-values` leaves to a hand edit.
+{ Exception, IoExn } :: import("std/error");
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+/// Converted.
+half :: (fn(x : i32, exn : Exception) -> i32)(
+  cond(
+    ((x % i32(2)) != i32(0)) => exn.throw(dyn(Box.new(String.from("odd")))),
+    true => (x / i32(2))
+  )
+);
+/// Converted.
+half_later :: (fn(x : i32, io : Io) -> Impl(Future(i32, IoExn)))(
+  io.async((e : IoExn) => half(x, e.exn))
+);
+/// A contract clause: left as it is.
+quarter :: (fn(x : i32, exn : Exception, requires(x >= i32(0))) -> i32)(
+  half(half(x, exn), exn)
+);
+/// Two handlers: left as it is.
+pick :: (fn(x : i32, a : Exception, b : Exception) -> i32)(
+  if(x > i32(0), half(x, a), half(x, b))
+);
+/// A call inside a template string is not reached by the rewrite.
+show :: (fn(x : i32, exn : Exception) -> unit)({
+  println(`half: ${half(x, exn)}`);
+});
+/// A spawned fallible future now yields a Result through its handle.
+spawned :: (fn(x : i32, io : Io) -> Impl(Future(unit, IoExn)))(
+  io.async((e : IoExn) => {
+    h := e.io.spawn(half_later(x, e.io), e);
+    ()
+  })
+);
+/// The handler passed together with another one (§2, invariant 1).
+both :: (fn(x : i32, exn : Exception) -> i32)({
+  h := Exception(throw : (_e -> unwind(i32(0))));
+  pick(x, exn, h)
+});
+export(half, half_later, quarter, pick, show, spawned, both);

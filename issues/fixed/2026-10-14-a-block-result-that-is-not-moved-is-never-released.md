@@ -2,7 +2,7 @@
 
 **Severity:** S1. Every value-producing block expression whose owning result is not moved into a binding, a `sink` parameter or a return leaked one reference per evaluation. That covers a call argument, a method receiver, `&{...}`, a discarded statement, and every quote-block constructor macro used as a temporary (`array_list(...)` expands to such a block).
 
-**Status:** FIXED 2026-10-14. Isolated by the 2026-10-14 S1 triage of `issues/self-hosted-emit-leaks-remaining-classes.md`, as one class that was still live.
+**Status:** FIXED 2026-10-14. Isolated by the 2026-10-14 S1 triage of `issues/fixed/self-hosted-emit-leaks-remaining-classes.md`, as one class that was still live.
 
 ## Symptom
 
