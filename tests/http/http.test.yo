@@ -261,14 +261,14 @@ _serve_scripted :: (
   io.async({ listener, responses, seen : Rc.clone(seen) }(e : IoExn) => {
     mut(k) := usize(0);
     while(k < responses.len(), {
-      s := match(e.io.await(listener.accept(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+      s := match(e.io.await(listener.accept(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
       req := e.io.await(_read_request(&s, e.io), e);
       seen.*.with_mut(xs => xs.push(req.clone()));
       // `write_string`'s future borrows its argument, which therefore
       // cannot be an element of a list: copy it out first.
       reply := responses(k).clone();
-      _w := match(e.io.await(s.write_string(&reply, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
-      match(e.io.await(s.close(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+      _w := match(e.io.await(s.write_string(&reply, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+      match(e.io.await(s.close(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
       k = (k + usize(1));
     });
     return(());
@@ -421,10 +421,10 @@ test("fetch default response ceiling is 64 MiB and 0 lifts it", {
 // for: fetch is parked inside a read that will not return on its own.
 _serve_silent :: (fn(sink(listener) : TcpListener, hold : Duration, io : Io) -> Impl(Future(unit, IoExn)))(
   io.async({ listener, hold }(e : IoExn) => {
-    s := match(e.io.await(listener.accept(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+    s := match(e.io.await(listener.accept(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     _req := e.io.await(_read_request(&s, e.io), e);
     e.io.await(sleep(hold, e.io), e.io);
-    match(e.io.await(s.close(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+    match(e.io.await(s.close(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     return(());
   })
 );
@@ -659,10 +659,10 @@ test("fetch round-trips a binary body byte-for-byte", {
 // below hid: it failed on one CI runner and passed on the other five.
 _serve_one_write :: (fn(sink(listener) : TcpListener, payload : String, io : Io) -> Impl(Future(unit, IoExn)))(
   io.async({ listener, payload }(e : IoExn) => {
-    s := match(e.io.await(listener.accept(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+    s := match(e.io.await(listener.accept(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     _req := e.io.await(_read_request(&s, e.io), e);
-    _w := match(e.io.await(s.write_string(&payload, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
-    match(e.io.await(s.close(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+    _w := match(e.io.await(s.write_string(&payload, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    match(e.io.await(s.close(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     return(());
   })
 );
@@ -671,11 +671,11 @@ _serve_then_trailing :: (
     Impl(Future(unit, IoExn))
 )(
   io.async({ listener, response, trailing }(e : IoExn) => {
-    s := match(e.io.await(listener.accept(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+    s := match(e.io.await(listener.accept(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     _req := e.io.await(_read_request(&s, e.io), e);
-    _w := match(e.io.await(s.write_string(&response, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
-    _t := match(e.io.await(s.write_string(&trailing, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
-    match(e.io.await(s.close(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+    _w := match(e.io.await(s.write_string(&response, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    _t := match(e.io.await(s.write_string(&trailing, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    match(e.io.await(s.close(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     return(());
   })
 );
@@ -1108,7 +1108,7 @@ _ka_conn :: (fn(stream : &TcpStream, mode : i32, stats : _KaStats, io : Io) -> I
       );
       cond(
         !answer.is_empty() => {
-          _w := match(e.io.await(stream.write_string(&answer, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+          _w := match(e.io.await(stream.write_string(&answer, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
         },
         true => ()
       );
@@ -1124,13 +1124,13 @@ _ka_conn :: (fn(stream : &TcpStream, mode : i32, stats : _KaStats, io : Io) -> I
     // `_ka_serve` at the end. Every other mode closes here.
     cond(
       (mode == _KA_HALF_CLOSE) => {
-        match(e.io.await(stream.shutdown(.Write, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+        match(e.io.await(stream.shutdown(.Write, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
       },
       true => ()
     );
     cond(
       (mode != _KA_HALF_CLOSE) => {
-        match(e.io.await(stream.close(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+        match(e.io.await(stream.close(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
       },
       true => ()
     );
@@ -1139,7 +1139,7 @@ _ka_conn :: (fn(stream : &TcpStream, mode : i32, stats : _KaStats, io : Io) -> I
 );
 _ka_bind :: (fn(port : u16, io : Io) -> Impl(Future(TcpListener, IoExn)))(
   io.async(e => {
-    listener := match(e.io.await(TcpListener.bind(SocketAddr.loopback(port), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+    listener := match(e.io.await(TcpListener.bind(SocketAddr.loopback(port), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     return(listener);
   })
 );
@@ -1151,7 +1151,7 @@ _ka_serve :: (
     mut(held) := ArrayList(TcpStream).new();
     mut(n) := usize(0);
     while(n < max_conns, {
-      stream := match(e.io.await(listener.accept(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+      stream := match(e.io.await(listener.accept(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
       stats.*.with_mut(st => {
         st.accepts = (st.accepts + usize(1));
       });
@@ -1160,7 +1160,7 @@ _ka_serve :: (
       // reconnect is REFUSED rather than left hanging.
       cond(
         (n == max_conns) => {
-          match(e.io.await(listener.close(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+          match(e.io.await(listener.close(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
         },
         true => ()
       );
@@ -1172,7 +1172,7 @@ _ka_serve :: (
       match(
         held.pop(),
         .Some(s) => {
-          match(e.io.await(s.close(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+          match(e.io.await(s.close(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
         },
         .None => ()
       );
@@ -1727,7 +1727,7 @@ test("wire: a HEAD response ignores its Content-Length and carries the tail", {
 // it, so the server sees the connection close.
 _serve_until_hangup :: (fn(sink(listener) : TcpListener, io : Io) -> Impl(Future(i32, IoExn)))(
   io.async({ listener }(e : IoExn) => {
-    stream := match(e.io.await(listener.accept(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+    stream := match(e.io.await(listener.accept(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     mut(buf) := ArrayList(u8).with_capacity(usize(4096));
     buf.resize_with_byte(usize(4096), int(0));
     _req := e.io.await(stream.read(buf.ptr().unwrap(), usize(4096), e.io), e);
@@ -1757,7 +1757,7 @@ test("an aborted HttpClient fetch takes its exchange down with it", {
     )
   );
   ioe := IoExn(io : io, exn : exn);
-  listener := match(io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
+  listener := match(io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
   port := listener.local_addr().port;
   srv := io.spawn(_serve_until_hangup(listener, io), ioe);
   url := `http://127.0.0.1:${port}/x`;
