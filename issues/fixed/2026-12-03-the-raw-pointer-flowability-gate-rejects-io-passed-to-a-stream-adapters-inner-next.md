@@ -1,0 +1,135 @@
+# The raw-pointer flowability gate rejects `io` passed to a stream adapter's inner `next`
+
+**Severity:** S1. Valid programs are rejected, and `std/async/stream.yo`'s
+own `StreamTake.next` fails to check once it is instantiated.
+`tests/async/combinators.test.yo` fails to compile as a whole (0 of 77 tests
+run). With `Mutex.with_lock` (the second shape below), the same gate also
+fails `tests/async-mutex.test.yo`, `tests/async/channel.test.yo` and
+`tests/fs/watch.test.yo` on every platform of native battery 46925946867.
+Seed v0.2.82 and the AFA-2 compiler before #2247 accept both shapes.
+
+**Introduced by:** #2247 (the raw-pointer flowability gate judges the place a
+write lands in), develop `58a2d87dd`.
+
+**Fixed by:** `fix/develop-flowability-io`.
+
+## Reproducers
+
+Shape 1, `tmp/fixme.yo`: an `io.async` body (or any closure literal) passing
+its own parameter to a `&mut self` method on a field of its `&mut` capture.
+
+```yo
+{ println } :: import("std/fmt");
+{ Stream } :: import("std/async/stream");
+
+Countdown :: struct(_n : i32);
+impl(
+  Countdown,
+  Stream(
+    Item : i32,
+    next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(i32), Io)))(
+      io.async({ self : &mut self.* }(io : Io) =>
+        cond(
+          (self._n <= i32(0)) => Option(i32).None,
+          true => {
+            v := self._n;
+            self._n = (self._n - i32(1));
+            Option(i32).Some(v)
+          }
+        ))
+    )
+  )
+);
+main :: (fn(io : Io) -> unit)({
+  mut(s) := Countdown(_n : i32(5)).take(usize(2));
+  a := io.await(s.next(io), io);
+  println(`${a.is_some()}`);
+});
+export(main);
+```
+
+`yo check tmp/fixme.yo` with a develop `58a2d87dd` build:
+
+```text
+error: Passing 'io' (type 'Io') to a call that can store it through '(self._inner)': the value carries a raw pointer in its representation, so it must be rooted in storage that outlives '(self._inner)'. The argument is not flowable:
+  io
+...
+note: raised here, inside the standard library
+    --> std/async/stream.yo:269:43
+    |
+269 |           nx := io.await(self._inner.next(io), io);
+```
+
+Shape 2: `Mutex.with_lock`'s signature (std/async/mutex.yo:323), called as
+`m.with_lock(v => (v.* + i64(1)), io)`. A closure literal is passed at a
+`&mut` parameter, next to a raw-pointer-carrying argument.
+
+```yo
+_Cell :: struct(v : i64);
+impl(_Cell, with : (fn(generic(R : Type), self : &mut Self, body : &mut Impl(FnMut(v : &mut i64) -> R), io : Io) -> R)(body(&mut self.v)));
+main :: (fn(using(io : Io)) -> unit)({
+  mut(c) := _Cell(v : i64(1));
+  println(c.with(v => (v.* + i64(1)), io));
+});
+export(main);
+```
+
+```text
+error: Passing 'io' (type 'Io') to a call that can store it through 'v => ((v.(*)) + i64(1))': the value carries a raw pointer in its representation, so it must be rooted in storage that outlives 'v => ((v.(*)) + i64(1))'. The argument is not flowable:
+  io
+```
+
+`Io` is not special: an `Allocator` in the same positions fails the same way.
+
+## Root cause
+
+1. **A `&mut` capture was judged like a borrow of the definer's place.** The
+   store `self._inner.next(io)` goes through the capture `self`, and the
+   capture's targets root at the enclosing function's `self` parameter. That
+   parameter is not the literal body's own, so `allow_parameter_source` was
+   false and the body's parameter `io` was not flowable.
+
+   Yet a `&mut` capture is the literal's reference into storage its definer
+   lends it, just as a `&mut` parameter is the caller's reference. The gate
+   already accepts a parameter stored through a reference parameter, because
+   each caller's arguments are judged against that parameter's place.
+2. **A temporary at a `&mut` parameter was a destination that admits
+   nothing.** The closure literal `v => …` names no place:
+   `store_via_mut_reference` and `local_borrow_place_of` both return `.None`.
+   `_raw_store_place_options` then fell back to `_raw_store_static()`, which
+   rejects every local and parameter. A temporary dies with the call's
+   statement, so anything a callee stores in it lands only where its `&mut`
+   loans reach.
+3. **No call of a closure judged its arguments against its captures.**
+   Accepting (1) is sound only if every call of the literal checks its
+   arguments against the captured places. The gate returned early for a call
+   with fewer than two arguments and never looked at the callee.
+
+## Fix
+
+The changes are in `src/evaluator/exprs/assignment.yo`.
+
+- **`&mut` capture as destination.** A store through a `&mut` capture-list
+  borrow whose targets are locals or parameters now admits the body's
+  parameters (`_via_is_local_mut_capture`). A capture of a module-level place,
+  or of a place inside a shared cell, is unchanged.
+- **Temporary at a `&mut` parameter.** It contributes only the places its
+  `&mut` loans reach (`origin_of`), as a by-value argument does
+  (`_raw_store_is_temporary`, `_raw_store_push_mut_roots`). A literal that
+  captures nothing contributes no destination.
+- **Call of a closure value.** The `callee` argument is passed by
+  `calls/helper.yo` for a closure-trait callee and by `calls/function.yo`.
+  - What the closure's `&mut` captures reach is added as destinations.
+  - A closure that is a parameter of the caller adds the caller's storage
+    (`_raw_store_caller_storage`, shared with the reference-parameter case).
+  - The early return now applies to such a call only when it has no argument.
+
+## Tests
+
+- `tests/async/combinators.test.yo` ("Test a consumer generic over Stream", and
+  the whole file through its one batch).
+- `tests/allocator-parameter.test.yo`:
+  - Both shapes pass with `Allocator` and with `Io`.
+  - The gate still rejects three closure use-after-frees: a local closure
+    called directly, a literal handed to a function that calls it, and a
+    closure parameter called with a local's handle.
