@@ -105,7 +105,13 @@ releases it", which is
 `issues/2026-10-22-an-aborted-accept-leaks-its-peer-address-buffers.md` (S3,
 open). In all, 4,845 tests passed in those 320 files and 1,856 in the 42; the three failures are the three leak verdicts above.
 
-**On the branch's stage 1** (`6855dc78a`): BRANCH_RESULTS
+**On the branch's stage 1** (`6855dc78a`), same settings: `tests/net/tcp.test.yo`
+passes 26/26 on `YO_IO_BACKEND=epoll` and on `uring`; `tests/http/http-limits.test.yo`
+passes 6/6 in three runs in a row. Of the other 29 files of `tests/net`,
+`tests/http`, `tests/async`, `tests/sys/socketpair.test.yo`,
+`tests/spawn-blocking.test.yo` and `tests/cross-thread-wake.test.yo`, 28 are
+leak-clean and `tests/net/unix.test.yo` fails its accept row, unchanged
+(132 bytes in 2 allocations).
 
 ## What is still open
 
@@ -119,7 +125,10 @@ verdict is filed on its own:
   (S2): abort paths, the last language-suite failures.
 - `issues/2026-10-18-four-compile-test-cases-fail-the-local-leak-verdict-on-develop.md`
   (S3): the compiler's own in-process compiles in `tests/internal`
-  (`compile.test.yo`, the verifier, LSP and watch tests). COMPILE_TEST_RESULT
+  (`compile.test.yo`, the verifier, LSP and watch tests). Re-measured
+  2026-12-02 on the branch: the 64-byte `Token` cells (59 KB per compile in
+  October) are gone; the "value enum" case leaks 154 bytes of codegen string
+  buffers, the PATH-helper case passes (that doc has the trace).
 
 The CI ratchet (`YO_TEST_LEAK_VERDICT: "0"` in `test.yml`, `gates_fast.sh`)
 stays until those close: the language-suite legs could drop it once the unix
