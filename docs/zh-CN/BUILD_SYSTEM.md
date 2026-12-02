@@ -556,8 +556,6 @@ Available options:
 
 构建文件没有声明的 `-D` 名称会**报错**，而不是被默默忽略——否则 `-Dstrip=true` 里的一个拼写错误看起来就只是构建无视了你。依赖的选项有自己的命名空间：`-D<依赖名>.<选项>=<值>` 会传给该依赖的 `build.option("<选项>")`，该依赖未声明的名称同样报错。
 
-**已知限制：** 选项的值还不能用在构建 API 要求编译期字符串的位置（产物的 `name`、`root`、`target`、步骤描述等）——`build.option` 返回 `comptime(str)`，而这些字段要求 `comptime_str`。参见 `issues/build-option-value-cannot-feed-an-artifact-field.md`。
-
 ### `BuildOption`
 
 | 字段          | 类型           | 默认值     | 描述             |

@@ -2,7 +2,7 @@
 
 **Severity:** S2 — `build.option` values cannot configure artifact fields — the documented `-Dname=value` purpose does not work
 
-**Status:** OPEN (found 2026-09-12). Belongs to the plan's B4 / §4.7 item
+**Status:** FIXED in v0.2.79 (found 2026-09-12; verified fixed 2026-12-02, see Resolution). Belongs to the plan's B4 / §4.7 item
 ("`-D` options are unvalidated… values are untyped strings").
 
 ## Symptom
@@ -99,3 +99,14 @@ or name comes from `-Dname=value`, plus the dependency form
 `-D<dep>.<opt>=value` — the runner already namespaces those
 (`_namespaced_defines`, §4.5.2), and that plumbing has no end-to-end gate until
 this is fixed.
+
+## Resolution (2026-12-02)
+
+The 2026-12-02 build-system audit saw the reproducer stop erroring on 0.2.82; verified end to end on the published binaries:
+
+- The original reproducer (`op :: build.option(.{ name : "op", … default : "./src/square.yo" }); lib :: build.static_library(.{ name : "probe-lib", root : op });`, the `{ … }` record spelling updated to `.{ … }`) fails on v0.2.77 and v0.2.78 with `error[E0601]: Incompatible types for field "root": - Expected: comptime_str - Given  : str`, and evaluates on v0.2.79, v0.2.80 and v0.2.82.
+- On v0.2.82 an option now feeds an artifact's `root` (`-Dop=./src/cube.yo` builds and runs the cube implementation: `27`, not `9`), its `name`, a derived `if(op == "cube", …)` value, and a step description (`yo build --list-steps -Ddesc="from option"` prints `from option`); and the dependency form `-Ddep.op=./src/cube.yo` reaches the dependency's `build.option("op")` and its artifact's `root`.
+- The fix is the `str` flip, decision 49 S2 (`916b279c1`, 2026-11-17, first released in v0.2.79): a `str` whose value is a known literal now satisfies `comptime_str`, and `ce2cb69a8` (#2000) makes `option` and `env` declare `comptime(comptime_str)` results. The `docs/*/BUILD_SYSTEM.md` "Known limitation" paragraph is removed with this move.
+- Regression gate: the cli-case `tests/cli-cases/build-option-feeds-artifact-field` (an option feeding an artifact's `name` and `root`, and a step description, through `build --dry-run` and `--list-steps`).
+
+While verifying the dependency form, a stale executable showed up when the dependency's library changed between two builds: that is `issues/2026-12-02-an-executable-is-not-relinked-when-a-static-library-it-links-changes.md`, not this issue.

@@ -565,8 +565,6 @@ Available options:
 
 A `-D` name the build file does not declare is an **error**, not a silent no-op — a typo in `-Dstrip=true` would otherwise look like a build that ignored you. A dependency's options live in its own namespace: `-D<dep>.<name>=<value>` reaches the dependency's `build.option("<name>")`, and a name that dependency does not declare is an error too.
 
-**Known limitation:** an option's value cannot yet be used where the build API expects a compile-time string (an artifact's `name`, `root`, `target`, a step description, …) — `build.option` returns `comptime(str)` and those fields require `comptime_str`. See `issues/build-option-value-cannot-feed-an-artifact-field.md`.
-
 ### `BuildOption`
 
 | Field         | Type           | Default      | Description              |
