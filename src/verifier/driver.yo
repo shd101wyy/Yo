@@ -32,12 +32,14 @@ json :: import("std/encoding/json");
   canonicalize_smt_names,
   restore_smt_names
 } :: import("./encode.yo");
-{ VerifyFnInput, verify_function_body, probe_assumed_contract, VcObligation, register_recursion_cliques, register_frame_tasks, GuardSite } :: import("./vc.yo");
+{ VerifyFnInput, verify_function_body, probe_assumed_contract, VcObligation, VcBodyResult, register_recursion_cliques, register_frame_tasks, GuardSite } :: import("./vc.yo");
+{ available_parallelism } :: import("std/thread");
 { take_verify_tasks, VerifyTask, strip_proved_ensures_asserts, verify_task_def_eval_failure, ProvedGuardSite, record_proved_guard_site, assumed_fn_site, specialized_base_of, is_erased_fn, is_lemma_fn } :: import("../evaluator/builtins/contracts.yo");
 { get_current_target } :: import("../target.yo");
 {
   probe_solver,
   run_z3_script,
+  run_z3_scripts,
   parse_z3_sexprs,
   z3_check_sat_of,
   z3_error_before_verdict,
@@ -83,14 +85,21 @@ VerifyRunConfig :: struct(
   /// 5b Phase 2: also generate the elision-only obligations (`yo compile`
   /// when it records guard sites, `yo verify --elision`). Not part of the
   /// cache key: each obligation is its own query.
-  (elision_obligations : bool) ?= false
+  (elision_obligations : bool) ?= false,
+  /// How many solver processes run at once (`--jobs`; §5 item 5 of
+  /// plans/backlog/DEFAULT_ON_VERIFICATION.md). Not part of the cache key:
+  /// each query is its own process, so its answer does not depend on how
+  /// many run beside it.
+  (jobs : usize) ?= usize(1)
 );
-/// Default run config: default encode options, no override, cache on.
+/// Default run config: default encode options, no override, cache on, one
+/// solver process per hardware thread.
 default_verify_run_config :: (fn() -> VerifyRunConfig)(
   VerifyRunConfig(
     solver_path : Option(String).None,
     encode_opts : default_encode_options(),
-    no_cache : false
+    no_cache : false,
+    jobs : available_parallelism()
   )
 );
 /// The verdict of one obligation.
@@ -398,6 +407,7 @@ _cache_store :: (fn(key : &String, query_name : &String, verdict : &VerifyVerdic
 });
 /// One solver answer: the verdict, and whether the cache may keep it.
 SolverAnswer :: struct(verdict : VerifyVerdict, cacheable : bool);
+derive(SolverAnswer, Clone);
 /// The store predicate over one raw solver response, run under the budget
 /// `opts` set (pure — the unit-testable seam beside `verdict_of_response`).
 /// sat and unsat are conclusive and cache. An `unknown` caches only when the
@@ -440,19 +450,38 @@ solver_answer_of_response :: (fn(response : &String, opts : &EncodeOptions) -> S
     true => SolverAnswer(verdict : verdict, cacheable : false)
   )
 });
-/// Spawn the solver on `q` under `opts` and read its answer. The script is
-/// renamed through `ren`, the content's renaming: the script is the content
-/// between options and evidence directives, which name only declared
-/// constants, so its names are the content's. The answer is in those names.
-_solve :: (fn(q : &VcQuery, ren : &mut SmtRenaming, opts : EncodeOptions, binary : &String) -> SolverAnswer)({
+/// The script for `q` under `opts`, renamed through `ren`, the content's
+/// renaming: the script is the content between options and evidence
+/// directives, which name only declared constants, so its names are the
+/// content's. The solver's answer is in those names.
+_script_of :: (fn(q : &VcQuery, ren : &mut SmtRenaming, opts : EncodeOptions) -> String)({
   raw := encode_script(q, opts);
-  script := canonicalize_smt_names(&raw, ren);
+  canonicalize_smt_names(&raw, ren)
+});
+/// One solver run's answer under `opts`.
+_answer_of :: (fn(run : Result(String, String), opts : &EncodeOptions) -> SolverAnswer)(
   match(
-    run_z3_script(binary.clone(), &script),
-    .Ok(response) => solver_answer_of_response(&response, &opts),
+    run,
+    .Ok(response) => solver_answer_of_response(&response, opts),
     .Err(msg) => SolverAnswer(verdict : VerifyVerdict.SolverError(msg), cacheable : false)
   )
+);
+/// Spawn the solver on `q` under `opts` and read its answer.
+_solve :: (fn(q : &VcQuery, ren : &mut SmtRenaming, opts : EncodeOptions, binary : &String) -> SolverAnswer)({
+  script := _script_of(q, ren, opts);
+  _answer_of(run_z3_script(binary.clone(), &script), &opts)
 });
+/// The one escalation stage of an obligation the default budget leaves
+/// unproven (see `run_vc_query`).
+_retry_opts :: (fn(cfg : &VerifyRunConfig) -> EncodeOptions)(
+  EncodeOptions(
+    rlimit : (cfg.encode_opts.rlimit * usize(20)),
+    random_seed : cfg.encode_opts.random_seed,
+    timeout_ms : (cfg.encode_opts.timeout_ms * u64(4)),
+    want_unsat_core : cfg.encode_opts.want_unsat_core,
+    want_counterexample : cfg.encode_opts.want_counterexample
+  )
+);
 /// A verdict over the renamed query, in the query's own names.
 _restore_verdict :: (fn(v : &VerifyVerdict, ren : &SmtRenaming) -> VerifyVerdict)(
   match(
@@ -524,14 +553,7 @@ run_vc_query :: (fn(q : &VcQuery, cfg : &VerifyRunConfig, binary : &String, (esc
   match(
     &answer.verdict,
     .Unproven(_) => if(escalate, {
-      retry_opts := EncodeOptions(
-        rlimit : (cfg.encode_opts.rlimit * usize(20)),
-        random_seed : cfg.encode_opts.random_seed,
-        timeout_ms : (cfg.encode_opts.timeout_ms * u64(4)),
-        want_unsat_core : cfg.encode_opts.want_unsat_core,
-        want_counterexample : cfg.encode_opts.want_counterexample
-      );
-      answer = _solve(q, &mut cq.renaming, retry_opts, binary);
+      answer = _solve(q, &mut cq.renaming, _retry_opts(cfg), binary);
     }),
     _ => ()
   );
@@ -545,6 +567,118 @@ run_vc_query :: (fn(q : &VcQuery, cfg : &VerifyRunConfig, binary : &String, (esc
     .None => ()
   );
   VerifyResult(query_name : q.name.clone(), verdict : _restore_verdict(&answer.verdict, &cq.renaming), cached : false)
+});
+/// `run_vc_query` (with escalation) over `queries`, their misses solved by
+/// the pool of `cfg.jobs` solver processes: the cache is read for all of
+/// them, the misses are solved together, the ones left unproven are retried
+/// together at the escalated budget, and the answers are stored and
+/// returned in order (S4-2; plans/backlog/DEFAULT_ON_VERIFICATION.md §5
+/// item 5). Each query is its own process under a deterministic budget, so
+/// the verdicts are `run_vc_query`'s one at a time. A query whose key an
+/// earlier query of the batch already has is answered as the cache would
+/// answer it on its turn: from that query's answer when it was stored.
+_pool_queries :: (fn(queries : &ArrayList(VcQuery), cfg : &VerifyRunConfig, binary : &String) -> ArrayList(VerifyResult))({
+  solver_id := if(cfg.no_cache, Option(String).None, _solver_identity(binary));
+  mut(cqs) := ArrayList(CanonicalQuery).new();
+  keys := ArrayList(Option(String)).new();
+  hits := ArrayList(Option(VerifyVerdict)).new();
+  // Per query: the index of the first query of the batch with its key.
+  first := ArrayList(usize).new();
+  seen := HashMap(String, usize).new();
+  misses := ArrayList(usize).new();
+  for(queries, q => {
+    i := cqs.len();
+    cq := canonical_query(q);
+    key := match(&solver_id, .Some(id) => Option(String).Some(_cache_key_of(&cq.content, cfg, id)), .None => Option(String).None);
+    hit := match(&key, .Some(k) => _cache_lookup(k), .None => Option(VerifyVerdict).None);
+    owner := match(&key, .Some(k) => seen.get_cloned(k.clone()), .None => Option(usize).None);
+    is_first := owner.is_none();
+    first.push(match(owner, .Some(o) => o, .None => i));
+    if(hit.is_none() && is_first, {
+      misses.push(i);
+      match(
+        &key,
+        .Some(k) => {
+          _ := seen.insert(k.clone(), i);
+        },
+        .None => ()
+      );
+    });
+    cqs.push(cq);
+    keys.push(key);
+    hits.push(hit);
+  });
+  answers := HashMap(usize, SolverAnswer).new();
+  scripts := ArrayList(String).new();
+  for(&misses, i => {
+    scripts.push(_script_of(&queries(i.*), &mut cqs(i.*).renaming, cfg.encode_opts));
+  });
+  runs := run_z3_scripts(binary, &scripts, cfg.jobs);
+  (mi : usize) = usize(0);
+  for(&runs, run => {
+    _ := answers.insert(misses(mi), _answer_of(run.clone(), &cfg.encode_opts));
+    mi = (mi + usize(1));
+  });
+  retry := ArrayList(usize).new();
+  for(&misses, i => {
+    match(
+      answers.get_cloned(i),
+      .Some(a) => match(
+        &a.verdict,
+        .Unproven(_) => {
+          retry.push(i.*);
+        },
+        _ => ()
+      ),
+      .None => ()
+    );
+  });
+  if(retry.len() > usize(0), {
+    retry_opts := _retry_opts(cfg);
+    retry_scripts := ArrayList(String).new();
+    for(&retry, i => {
+      retry_scripts.push(_script_of(&queries(i.*), &mut cqs(i.*).renaming, retry_opts));
+    });
+    retry_runs := run_z3_scripts(binary, &retry_scripts, cfg.jobs);
+    (ri : usize) = usize(0);
+    for(&retry_runs, run => {
+      _ := answers.insert(retry(ri), _answer_of(run.clone(), &retry_opts));
+      ri = (ri + usize(1));
+    });
+  });
+  results := ArrayList(VerifyResult).new();
+  (qi : usize) = usize(0);
+  while(qi < queries.len(), {
+    name := queries(qi).name.clone();
+    results.push(
+      match(
+        hits.get_cloned(qi).unwrap(),
+        .Some(v) => VerifyResult(query_name : name, verdict : _restore_verdict(&v, &cqs(qi).renaming), cached : true),
+        .None => {
+          owner := first(qi);
+          a := answers.get_cloned(&owner).unwrap();
+          if(owner == qi, {
+            match(
+              &keys(qi),
+              .Some(k) => {
+                if(a.cacheable, {
+                  _cache_store(k, &name, &a.verdict);
+                });
+              },
+              .None => ()
+            );
+          });
+          VerifyResult(
+            query_name : name,
+            verdict : _restore_verdict(&a.verdict, &cqs(qi).renaming),
+            cached : ((owner != qi) && a.cacheable)
+          )
+        }
+      )
+    );
+    qi = (qi + usize(1));
+  });
+  results
 });
 /// Outcome of the synchronous solver resolution.
 SolverResolution :: enum(
@@ -996,6 +1130,87 @@ _is_spec_fn_without_task :: (fn(t : &VerifyTask) -> bool)({
   is_ghost := (is_erased_fn(t.func_id.clone()) || match(specialized_base_of(t.func_id.clone()), .Some(b) => is_erased_fn(b.clone()), .None => false));
   (is_ghost && !is_lemma_fn(t.func_id.clone()) && t.decreases_expr.is_none())
 });
+/// The walk input of task `t`.
+_task_input :: (fn(t : &VerifyTask, cfg : &VerifyRunConfig) -> VerifyFnInput)(
+  VerifyFnInput(
+    fn_name : t.fn_id.clone(),
+    func_id : t.func_id.clone(),
+    body : t.body.clone(),
+    param_names : t.param_names.clone(),
+    param_types : t.param_types.clone(),
+    result_type : t.result_type.clone(),
+    requires_exprs : t.requires_exprs.clone(),
+    ensures_exprs : t.ensures_exprs.clone(),
+    decreases_expr : t.decreases_expr.clone(),
+    return_label : t.return_label.clone(),
+    table : t.table.clone(),
+    requires_enforced : t.requires_enforced.clone(),
+    elision_obligations : cfg.elision_obligations,
+    body_abstract : t.body_abstract
+  )
+);
+/// Whether `verify_and_strip_tasks` walks task `t`'s body: not a
+/// specification function without a task, not `assumed()`, and with no
+/// recorded definition-time failure.
+_task_needs_walk :: (fn(t : &VerifyTask) -> bool)(
+  (!_is_spec_fn_without_task(t) && !t.body_assumed && verify_task_def_eval_failure(t.fn_id.clone()).is_none())
+);
+/// The obligations of a walk that go to the solver: not folded, not a probe.
+_is_solver_obligation :: (fn(obl : &VcObligation) -> bool)((obl.pre.is_none() && obl.probe.is_none()));
+/// A task walked ahead of its turn, with the pool's answer for each of its
+/// obligations (`.None` for a folded one or a probe).
+WalkedTask :: struct(body : VcBodyResult, pooled : ArrayList(Option(VerifyResult)));
+/// S4-2: walk the tasks from `from` on that the loop will walk, until their
+/// solver obligations fill the pool four times over, and solve those
+/// obligations together (`_pool_queries`). The walks keep task order, and the
+/// walk reads nothing the solving or the strip pass writes, so a function's
+/// obligations are those the one-at-a-time loop would build. Returns the
+/// index after the last task taken.
+_walk_window :: (
+  fn(tasks : &ArrayList(VerifyTask), from : usize, cfg : &VerifyRunConfig, binary : &String, out : &mut HashMap(usize, WalkedTask)) -> usize
+)({
+  target := (cfg.jobs * usize(4));
+  walked := ArrayList(usize).new();
+  queries := ArrayList(VcQuery).new();
+  (ti : usize) = from;
+  while((ti < tasks.len()) && (queries.len() < target), {
+    if(_task_needs_walk(&tasks(ti)), {
+      body := verify_function_body(&_task_input(&tasks(ti), cfg));
+      if(body.error.is_none(), {
+        for(&body.obligations, obl => {
+          if(_is_solver_obligation(obl), {
+            queries.push(obl.query.clone());
+          });
+        });
+      });
+      _ := out.insert(ti, WalkedTask(body : body, pooled : ArrayList(Option(VerifyResult)).new()));
+      walked.push(ti);
+    });
+    ti = (ti + usize(1));
+  });
+  answers := _pool_queries(&queries, cfg, binary);
+  (ai : usize) = usize(0);
+  for(&walked, wi => {
+    match(
+      out.get_mut(wi),
+      .Some(w) => {
+        ok := w.body.error.is_none();
+        (oi : usize) = usize(0);
+        while(oi < w.body.obligations.len(), {
+          if(ok && _is_solver_obligation(&w.body.obligations(oi)), {
+            w.pooled.push(Option(VerifyResult).Some(answers(ai).clone()));
+            ai = (ai + usize(1));
+          }, {
+            w.pooled.push(Option(VerifyResult).None);
+          });
+          oi = (oi + usize(1));
+        });
+      },
+      .None => ()
+    );
+  });
+  ti
+});
 verify_and_strip_tasks :: (
   fn(cfg : &VerifyRunConfig, binary : &String, tasks : &ArrayList(VerifyTask)) -> ArrayList(VerifyFnReport)
 )({
@@ -1016,8 +1231,16 @@ verify_and_strip_tasks :: (
   for(&tasks, t => {
     _ := task_ids.insert(t.func_id.clone(), t.fn_id.clone());
   });
+  // S4-2: with a pool, the tasks are walked a window ahead and the
+  // window's obligations solved together; one job walks and solves each
+  // task on its turn.
+  mut(window) := HashMap(usize, WalkedTask).new();
+  (window_end : usize) = usize(0);
   (ti : usize) = usize(0);
   while(ti < tasks.len(), {
+    if((cfg.jobs > usize(1)) && (ti >= window_end), {
+      window_end = _walk_window(tasks, ti, cfg, binary, &mut window);
+    });
     match(
       tasks.get_cloned(ti),
       .Some(t) => {
@@ -1025,22 +1248,7 @@ verify_and_strip_tasks :: (
           ti = (ti + usize(1));
           continue;
         });
-        input := VerifyFnInput(
-          fn_name : t.fn_id.clone(),
-          func_id : t.func_id.clone(),
-          body : t.body.clone(),
-          param_names : t.param_names.clone(),
-          param_types : t.param_types.clone(),
-          result_type : t.result_type.clone(),
-          requires_exprs : t.requires_exprs.clone(),
-          ensures_exprs : t.ensures_exprs.clone(),
-          decreases_expr : t.decreases_expr.clone(),
-          return_label : t.return_label.clone(),
-          table : t.table.clone(),
-          requires_enforced : t.requires_enforced.clone(),
-          elision_obligations : cfg.elision_obligations,
-          body_abstract : t.body_abstract
-        );
+        input := _task_input(&t, cfg);
         // V6 task 5: an `assumed()` fn — its contracts gate callers, its
         // body is outside the verifiable subset (raw pointers, allocator
         // calls). No walk: report the honest outcome and move on. This
@@ -1108,7 +1316,16 @@ verify_and_strip_tasks :: (
           },
           .None => ()
         );
-        body_res := verify_function_body(&input);
+        (pool_answers : ArrayList(Option(VerifyResult))) = ArrayList(Option(VerifyResult)).new();
+        body_res := match(
+          window.remove(&ti),
+          .Some(w) => {
+            { body, pooled } := w;
+            pool_answers = pooled;
+            body
+          },
+          .None => verify_function_body(&input)
+        );
         match(
           &body_res.error,
           .Some(err) => {
@@ -1135,7 +1352,8 @@ verify_and_strip_tasks :: (
             while(bi < body_res.obligations.len(), {
               if(body_res.obligations(bi).probe.is_none(), {
                 source_index.push(bi);
-                obligations.push(_discharge(&body_res.obligations(bi), cfg, binary, &t.fn_id));
+                pooled := match(pool_answers.get_cloned(bi), .Some(a) => a, .None => Option(VerifyResult).None);
+                obligations.push(_discharge(&body_res.obligations(bi), cfg, binary, &t.fn_id, pooled));
               });
               bi = (bi + usize(1));
             });
@@ -1289,8 +1507,10 @@ _unproven_lemma_on_path :: (
 });
 /// One obligation through the pipeline. A pre-resolved (constant-folded)
 /// one skips the solver: the verdict came from folding, which is a proof.
+/// `pooled` is the pool's answer when the obligation was solved ahead of its
+/// turn (`_walk_window`).
 _discharge :: (
-  fn(obl : &VcObligation, cfg : &VerifyRunConfig, binary : &String, fn_id : &String) -> VerifyFnObligation
+  fn(obl : &VcObligation, cfg : &VerifyRunConfig, binary : &String, fn_id : &String, pooled : Option(VerifyResult)) -> VerifyFnObligation
 )(
   match(
     obl.pre,
@@ -1310,7 +1530,7 @@ _discharge :: (
       uses : obl.uses.clone()
     ),
     .None => {
-      r := run_vc_query(&obl.query, cfg, binary.clone());
+      r := match(pooled, .Some(p) => p, .None => run_vc_query(&obl.query, cfg, binary.clone()));
       // Counter-examples carry source names: unmangle the model's
       // `__yo_v<fn>_<name> = value` pairs against this function's id at
       // report-construction time, so every consumer (text, JSON, tests)
@@ -1417,7 +1637,8 @@ _probe_run_config :: (fn(cfg : &VerifyRunConfig) -> VerifyRunConfig)(
       want_counterexample : cfg.encode_opts.want_counterexample
     ),
     no_cache : cfg.no_cache,
-    elision_obligations : cfg.elision_obligations
+    elision_obligations : cfg.elision_obligations,
+    jobs : cfg.jobs
   )
 );
 /// `q` asking whether its assumptions are satisfiable at all: the goal

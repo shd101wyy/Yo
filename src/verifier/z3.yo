@@ -520,10 +520,13 @@ run_z3_script :: (fn(binary : &String, script : &String) -> Result(String, Strin
     return(Result(String, String).Err(`verify: failed to spawn z3 (${status.to_string()})`));
   });
   // system(3) returns the WAIT status; the exit code is the high byte.
-  exit_code := (status / int(256));
-  // z3 exits nonzero when a post-check-sat EVIDENCE request is unavailable
-  // (get-value on unsat, get-unsat-core on sat) — it still prints the error
-  // AND the verdict, so a parseable verdict wins over the exit status.
+  _z3_result_of(status / int(256), out)
+});
+/// One solver run's result from its exit code and its combined output.
+/// z3 exits nonzero when a post-check-sat EVIDENCE request is unavailable
+/// (get-value on unsat, get-unsat-core on sat) — it still prints the error
+/// AND the verdict, so a parseable verdict wins over the exit status.
+_z3_result_of :: (fn(exit_code : int, out : String) -> Result(String, String))({
   out_scan := out.clone();
   if((exit_code != int(0)) && z3_check_sat_of(parse_z3_sexprs(&out_scan)).is_none(), {
     return(
@@ -531,6 +534,75 @@ run_z3_script :: (fn(binary : &String, script : &String) -> Result(String, Strin
     );
   });
   Result(String, String).Ok(out)
+});
+/// Run `scripts` through up to `jobs` z3 processes at once and return their
+/// results in order (DEFAULT_ON_VERIFICATION §5 item 5). Each script is
+/// still its own fresh process, so the answers are those `run_z3_script`
+/// gives one at a time, in any order and under any `jobs`.
+///
+/// The pool is `xargs -P <jobs>` under one `system(3)` call, the module's
+/// one spawn primitive (see the header note): it starts a process as soon as
+/// one finishes, needs no thread, and is in GNU, BSD and BusyBox `xargs`.
+/// Each run writes its output and its exit code beside its script. Windows'
+/// `cmd.exe` has no such pool, so there, as with one job or one script, the
+/// scripts run one after another.
+run_z3_scripts :: (fn(binary : &String, scripts : &ArrayList(String), jobs : usize) -> ArrayList(Result(String, String)))({
+  results := ArrayList(Result(String, String)).new();
+  if((jobs <= usize(1)) || (scripts.len() <= usize(1)) || is_target_windows(host_target()), {
+    for(scripts, script => {
+      results.push(run_z3_script(binary, script));
+    });
+    return(results);
+  });
+  // One stem per script: `<stem>.smt2` in, `<stem>.out` and `<stem>.rc` out.
+  stems := ArrayList(String).new();
+  list := StringBuilder.new();
+  (written : bool) = true;
+  for(scripts, script => {
+    stem := _z3_temp_path(String.from("q"));
+    if(!_z3_write_file_sync(&`${stem}.smt2`, script), {
+      written = false;
+    });
+    list.write_string(&stem);
+    list.write_str("\n");
+    stems.push(stem);
+  });
+  list_path := _z3_temp_path(String.from("list"));
+  if(!written || !_z3_write_file_sync(&list_path, &list.to_string()), {
+    for(&stems, stem => {
+      _z3_unlink_sync(&`${stem}.smt2`);
+    });
+    _z3_unlink_sync(&list_path);
+    for(scripts, _script => {
+      results.push(Result(String, String).Err(`verify: failed to write the solver scripts under ${temp_dir()}`));
+    });
+    return(results);
+  });
+  // `$0` is the binary and `$1` the stem: xargs appends one list line to
+  // the `sh -c` arguments per process (`-n 1`).
+  cmd := `xargs -P ${jobs.to_string()} -n 1 sh -c '"$0" -smt2 "$1.smt2" > "$1.out" 2>&1; echo $? > "$1.rc"' ${binary} < ${list_path}`;
+  cmd_buf := cmd.to_cstr();
+  cmd_cstr := cmd_buf.ptr().unwrap();
+  // xargs' own status says only whether some z3 exited nonzero, which an
+  // evidence request makes routine; each run's `.rc` is what counts.
+  unsafe(stdlib.system(Option(*char).Some((*char)(cmd_cstr))));
+  _z3_unlink_sync(&list_path);
+  for(&stems, stem => {
+    out_opt := _z3_read_file_sync(&`${stem}.out`);
+    rc_opt := _z3_read_file_sync(&`${stem}.rc`);
+    _z3_unlink_sync(&`${stem}.smt2`);
+    _z3_unlink_sync(&`${stem}.out`);
+    _z3_unlink_sync(&`${stem}.rc`);
+    code := match(&rc_opt, .Some(t) => t.trim().parse(u64).ok(), .None => Option(u64).None);
+    results.push(
+      match(
+        code,
+        .Some(c) => _z3_result_of(int(c), match(out_opt, .Some(o) => o, .None => String.new())),
+        .None => Result(String, String).Err(`verify: failed to spawn z3 through xargs (no exit code for ${stem}.smt2)`)
+      )
+    );
+  });
+  results
 });
 /// The solver binary's own identity: the trimmed output of
 /// `<binary> --version` (`Z3 version 5.1.0 - 64 bit`). `.None` when the
@@ -1002,6 +1074,7 @@ export(
   try_fetch_z3_release,
   ensure_z3,
   run_z3_script,
+  run_z3_scripts,
   _z3_exists_sync,
   _z3_read_file_sync,
   _z3_write_file_sync,
