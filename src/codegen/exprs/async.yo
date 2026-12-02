@@ -1021,7 +1021,7 @@ emit_frame_prototypes :: (fn(prefix : &String, result_c : &String, future_value 
 /// parent's await runs it in a C local of its own step instead of starting a
 /// cell (`_emit_sync_child_start`, state-machine.yo).
 _emit_sync_frame :: (
-  fn(struct_name : &String, fv : &FutureValueInfo, site : &String, result_type : &TypeValue, result_type_c_name : &String, ccn : &String, eff_capture_type : &Option(TypeValue), sync_param_slots : &ArrayList(SyncParamSlot), cfn : &String, closure_param_args : &String, capture_inline_lines : &ArrayList(String), future_trait_type : &TypeValue, closure_call_type : TypeValue, cell_dispose : &String, context : &mut FunctionGenerationContext) -> unit
+  fn(struct_name : &String, fv : &FutureValueInfo, site : &String, result_type : &TypeValue, result_type_c_name : &String, ccn : &String, eff_capture_type : &Option(TypeValue), sync_param_slots : &ArrayList(SyncParamSlot), cfn : &String, closure_param_args : &String, capture_inline_lines : &ArrayList(String), future_trait_type : &TypeValue, closure_call_type : TypeValue, context : &mut FunctionGenerationContext) -> unit
 )({
   frame_t := frame_c_type(struct_name);
   result_c := if(is_unit_type(result_type), String.from("uint8_t"), result_type_c_name.clone());
@@ -1099,8 +1099,7 @@ _emit_sync_frame :: (
       is_sync : true,
       embeddable : (io_slot.is_some() && slot0_is_io && _frame_row_is_io(future_trait_type)),
       io_field : match(&io_slot, .Some(sl) => Option(String).Some(sl.field_name.clone()), .None => Option(String).None),
-      io_c_type : match(&io_slot, .Some(sl) => sl.c_type.clone(), .None => String.new()),
-      cell_dispose : cell_dispose.clone()
+      io_c_type : match(&io_slot, .Some(sl) => sl.c_type.clone(), .None => String.new())
     )
   );
 });
@@ -1949,6 +1948,7 @@ generate_async_block_constructor :: (
     &future_value,
     .Some(fv) => {
       context.base.emitter.emit_line("}");
+      context.base.emitter.emit_string_line(`void ${struct_name.clone()}_dispose_in_place(void* sm) { ${dispose_function_name.clone()}(sm); }`);
       context.base.emitter.emit_string_line(`${struct_name.clone()}* ${constructor_name.clone()}(${fv.c_name.clone()} __value) {`);
       context.base.emitter.emit_line("  // Allocate async block state machine (heap-backed, ref-counted)");
       emit_text6 := `  ${struct_name.clone()}* sm = (${struct_name.clone()}*)${_sm_alloc_call(struct_name.clone(), dispose_function_name.clone(), context)};`;
@@ -3403,8 +3403,7 @@ generate_async_block :: (fn(expr : &AstExpr, io_async_body : &Option(AstExpr), a
           is_sync : false,
           embeddable : embeddable,
           io_field : match(&io_slot, .Some(sl) => Option(String).Some(sl.field_name.clone()), .None => Option(String).None),
-          io_c_type : match(&io_slot, .Some(sl) => sl.c_type.clone(), .None => String.new()),
-          cell_dispose : dispose_function_name.clone()
+          io_c_type : match(&io_slot, .Some(sl) => sl.c_type.clone(), .None => String.new())
         )
       );
     },
@@ -4535,6 +4534,7 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
   context.base.emitter.emit_declaration_line("  sm->continuation_fn = NULL;");
   context.base.emitter.emit_declaration_line("  sm->continuation_sm = NULL;");
   context.base.emitter.emit_declaration_line("}");
+  context.base.emitter.emit_declaration_string_line(`void ${struct_name.clone()}_dispose_in_place(void* sm) { ${dispose_function_name.clone()}(sm); }`);
   context.base.emitter.emit_declaration_string_line(`${struct_name.clone()}* ${constructor_name.clone()}(${fv.c_name.clone()} __value) {`);
   emit_text11 := `  ${struct_name.clone()}* sm = (${struct_name.clone()}*)${_sm_alloc_call(struct_name.clone(), dispose_function_name.clone(), context)};`;
   context.base.emitter.emit_declaration_string_line(&emit_text11);
@@ -4544,7 +4544,7 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
   context.base.emitter.emit_declaration_line("}");
   context.base.emitter.emit_declaration_line("");
   sync_site := _block_site(expr);
-  _emit_sync_frame(&struct_name, &fv, &sync_site, &result_type, &result_type_c_name, &ccn, &eff_capture_type, &sync_param_slots, &cfn, &closure_param_args, &capture_inline_lines, &future_trait_type, closure_call_type, &dispose_function_name, context);
+  _emit_sync_frame(&struct_name, &fv, &sync_site, &result_type, &result_type_c_name, &ccn, &eff_capture_type, &sync_param_slots, &cfn, &closure_param_args, &capture_inline_lines, &future_trait_type, closure_call_type, context);
   result_var := sanitize_for_c_identifier(match(&ei.variable_name(), .Some(n) => n.clone(), .None => `__io_async_result_${ast_expr_id(expr).to_string()}`), false);
   var_type_and_name := get_variable_type_string(&future_type, result_var.clone(), &mut context.base);
   // The captures. For a no-capture closure the capture struct is empty, so
