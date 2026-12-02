@@ -1,7 +1,7 @@
 # VERDICTS-42 — a move-only element lent for a call while another "handle" clears its container: no runtime guard, no new origin rule; the value program is already E0901, the shared-cell twin already panics, and the one live route is the deprecated `ref(...)` spelling, closed by V5 Generation B's parser PR
 
 **Binding, 2026-11-10.** Read against `origin/develop` `fe58873dd` (fetched 2026-11-10): the issue
-`issues/2026-10-23-a-move-only-element-borrowed-for-a-call-is-freed-when-an-argument-clears-its-container-through-another-handle.md`
+`issues/fixed/2026-10-23-a-move-only-element-borrowed-for-a-call-is-freed-when-an-argument-clears-its-container-through-another-handle.md`
 and its repro, `std/collections/array_list.yo` (the `struct` since B8, `Index(usize)`, `clear`), `std/sync/refcell.yo`
 (`_RefCellRelease`'s SAFETY note names this issue), `std/sync/mutex.yo` (re-entry panics), `src/evaluator/utils.yo`
 (`set_expr_as_needs_to_call_dup_for_borrowed_projection`), `src/codegen/exprs/other_fn_call.yo`
