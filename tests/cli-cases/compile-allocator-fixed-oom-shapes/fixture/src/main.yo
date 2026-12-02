@@ -10,7 +10,6 @@
 // per shape in child mode, and only the PARENT, which exits 0 portably,
 // prints one verdict line per shape.
 { Command } :: import("std/process/command");
-{ Exception, IoExn } :: import("std/error");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { println } :: import("std/fmt");
@@ -68,7 +67,6 @@ _is_alloc_diagnostic :: (fn(line : &String) -> bool)(
   line.contains(String.from("out of memory")) || line.contains(String.from("allocation failed"))
 );
 main :: (fn(io : Io) -> unit)({
-  
   // The shape travels as argv[1], and each child starts with an EMPTY
   // environment (`env_clear`): inheriting it copies the parent's whole
   // environment into its 64 KiB heap at every spawn, and a large shell
@@ -96,9 +94,13 @@ main :: (fn(io : Io) -> unit)({
   shapes.push(String.from("string"));
   shapes.push(String.from("channel"));
   for(shapes, shape => {
-    out := match(io.await(Command.new(&argv(usize(0))).arg(shape.clone()).env_clear().output(io), io), .Ok(v) => v, .Err(err) => {
+    out := match(
+      io.await(Command.new(&argv(usize(0))).arg(shape.clone()).env_clear().output(io), io),
+      .Ok(v) => v,
+      .Err(err) => {
         return(());
-      });
+      }
+    );
     text := String.from_bytes(out.stderr.clone());
     (mut(found) : bool) = false;
     for(text.split("\n"), line => {
