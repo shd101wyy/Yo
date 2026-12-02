@@ -1,0 +1,36 @@
+//! A static await starts its child in place (plans/backlog/ALLOCATION_FREE_ASYNC.md
+//! §3, AFA-3): a state machine's frame in its parent's await slot, a future
+//! with no await of its own in a local of its parent's step. Only the root of
+//! the chain is a cell; a recursion keeps one cell per level.
+{ println } :: import("std/fmt");
+{ yield_now } :: import("std/async/waker");
+
+leaf :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+  io.async({ n }(io : Io) => {
+    a := io.await(io.async({ n }(io : Io) => (n + i32(1))), io);
+    io.await(yield_now(io), io);
+    b := io.await(io.async({ a }(io : Io) => (a + i32(1))), io);
+    b
+  })
+);
+mid :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+  io.async({ n }(io : Io) => {
+    a := io.await(leaf(n, io), io);
+    b := io.await(leaf(a, io), io);
+    a + b
+  })
+);
+outer :: (fn(io : Io) -> Impl(Future(i32, Io)))(io.async((io : Io) => io.await(mid(i32(1), io), io)));
+count :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+  io.async({ n }(io : Io) => cond(
+    (n == i32(0)) => i32(0),
+    true => (io.await(count(n - i32(1), io), io) + i32(1))
+  ))
+);
+
+main :: (fn(io : Io) -> unit)({
+  a := io.await(outer(io), io);
+  b := io.await(count(i32(2), io), io);
+  println(`result: ${a} ${b}`);
+});
+export(main);
