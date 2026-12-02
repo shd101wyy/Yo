@@ -697,6 +697,82 @@ _instance_type_args :: (fn(arg_vals : &ArrayList(EvalValue)) -> SharedList(TypeV
   });
   shared_list(out)
 });
+/// Two calls' arguments spell the same origins at the same positions (the
+/// memo's `_ctfe_args_equal` ignores them): elided, `static` and named
+/// origins compared by name.
+_ctfe_origin_spellings_equal :: (fn(a : &ArrayList(EvalValue), b : &ArrayList(EvalValue)) -> bool)({
+  if(a.len() != b.len(), {
+    return(false);
+  });
+  (i : usize) = usize(0);
+  while(i < a.len(), i = (i + usize(1)), {
+    sa := ArrayList(String).new();
+    sb := ArrayList(String).new();
+    match(a.get_cloned(i), .Some(Rc(.TypeVal(ta))) => _ctfe_origin_spelling_into(&ta, &mut sa, u32(0)), _ => ());
+    match(b.get_cloned(i), .Some(Rc(.TypeVal(tb))) => _ctfe_origin_spelling_into(&tb, &mut sb, u32(0)), _ => ());
+    if(sa.len() != sb.len(), {
+      return(false);
+    });
+    (k : usize) = usize(0);
+    while(k < sa.len(), k = (k + usize(1)), {
+      if(sa(k) != sb(k), {
+        return(false);
+      });
+    });
+  });
+  true
+});
+/// The origins `ty` spells, in pre-order: `_` for an elided one.
+_ctfe_origin_spelling_into :: (fn(ty : &TypeValue, out : &mut ArrayList(String), depth : u32) -> unit)({
+  if(depth > u32(16), {
+    return(());
+  });
+  match(
+    ty,
+    Rc(.Reference(os_p, _, os_o)) => {
+      recur(&os_o.*, out, (depth + u32(1)));
+      recur(&os_p.*, out, (depth + u32(1)));
+    },
+    Rc(.OriginSet(os_places, os_el)) => if(os_el.*, {
+      out.push(String.from("_"));
+    }, {
+      txt := String.from("{");
+      (pi : usize) = usize(0);
+      while(pi < os_places.len(), pi = (pi + usize(1)), {
+        match(
+          os_places.get_cloned(pi),
+          .Some(n) => {
+            txt.push_string(&n);
+            txt.push_str(",");
+          },
+          .None => ()
+        );
+      });
+      txt.push_str("}");
+      out.push(txt);
+    }),
+    Rc(.ValueSlot(os_in)) => recur(&os_in.*, out, (depth + u32(1))),
+    Rc(.Struct({ type_arguments : os_sta })) => {
+      (j : usize) = usize(0);
+      while(j < os_sta.len(), j = (j + usize(1)), {
+        match(os_sta.get(j), .Some(t) => recur(&t, out, (depth + u32(1))), .None => ());
+      });
+    },
+    Rc(.EnumT({ type_arguments : os_eta })) => {
+      (j : usize) = usize(0);
+      while(j < os_eta.len(), j = (j + usize(1)), {
+        match(os_eta.get(j), .Some(t) => recur(&t, out, (depth + u32(1))), .None => ());
+      });
+    },
+    Rc(.Tuple({ field_types : os_tf })) => {
+      (j : usize) = usize(0);
+      while(j < os_tf.len(), j = (j + usize(1)), {
+        match(os_tf.get(j), .Some(t) => recur(&t, out, (depth + u32(1))), .None => ());
+      });
+    },
+    _ => ()
+  );
+});
 /// A memoized instantiation served to a call whose arguments carry origins
 /// (decision 43 step 3, N2a): origins are erased from the constructor memo
 /// (`_ctfe_args_equal` compares types with origins ignored), so `_View(x)`
@@ -1158,6 +1234,7 @@ evaluate_comptime_fn_call :: (
   the_entry_idx := match(entry_idx_opt, .Some(i) => i, .None => usize(0));
   // Look up an existing cache entry if caching is enabled.
   cached_result := Option(EvalValue).None;
+  (cached_hit_args : Option(ArrayList(EvalValue))) = Option(ArrayList(EvalValue)).None;
   if(should_cache, {
     match(
       g_comptime_fn_caches.with(xs => xs.get_cloned(the_entry_idx)),
@@ -1188,6 +1265,7 @@ evaluate_comptime_fn_call :: (
               });
               if(args_match, {
                 cached_result = Option(EvalValue).Some(Rc.clone(cache.value));
+                cached_hit_args = Option(ArrayList(EvalValue)).Some(cache.arg_values.clone());
               });
             });
           });
@@ -1196,6 +1274,27 @@ evaluate_comptime_fn_call :: (
       .None => ()
     );
   });
+  // A trait instantiated over other origins than the memo's first call
+  // (`Tr(&T)` after `Tr(&(T, p))`): the memo compares types with origins
+  // erased, and a trait's members carry its arguments' origins, which no
+  // restamp can recover (an elided origin has no name to map). Evaluate this
+  // call's own members and keep the memo's identity (its id), so the bound
+  // reads its own origins (O7-b, GitHub #2215) and every id comparison
+  // still sees one trait.
+  (trait_restamp_id : Option(String)) = Option(String).None;
+  match(
+    &cached_result,
+    .Some(Rc(.TypeVal(Rc(.TraitT(_, _, tr_id, _, _, _))))) => match(
+      &cached_hit_args,
+      .Some(cha) => if(!_ctfe_origin_spellings_equal(cha, &all_arg_vals), {
+        trait_restamp_id = Option(String).Some(tr_id.clone());
+        cached_result = Option(EvalValue).None;
+        should_cache = false;
+      }),
+      .None => ()
+    ),
+    _ => ()
+  );
   // If a cache hit was found, return it immediately.
   match(
     cached_result,
@@ -1556,11 +1655,15 @@ evaluate_comptime_fn_call :: (
       // registry can key `Eq(Rc(i32))` and `Eq(Rc(T))` into ONE bucket.
       // Side-table only — TraitT carries no
       // fid field; first stamp wins inside the register fn.
-      Rc(.TraitT(_, _, ct_trait_id, _, _, _)) => {
-        register_trait_ctor_fid(ct_trait_id.clone(), func_id_str.clone());
-        register_trait_type_args(ct_trait_id.clone(), &inst_type_args.*.items);
-        Rc.clone(return_value)
-      },
+      Rc(.TraitT(ct_name, ct_body, ct_trait_id, ct_conc, ct_al, ct_at)) => match(
+        &trait_restamp_id,
+        .Some(rid) => Rc.new(EvalValueNode.TypeVal(Rc.new(TypeValueNode.TraitT(ct_name.clone(), ct_body.clone(), rid.clone(), ct_conc.clone(), Rc.clone(ct_al), Rc.clone(ct_at))))),
+        .None => {
+          register_trait_ctor_fid(ct_trait_id.clone(), func_id_str.clone());
+          register_trait_type_args(ct_trait_id.clone(), &inst_type_args.*.items);
+          Rc.clone(return_value)
+        }
+      ),
       _ => Rc.clone(return_value)
     ),
     _ => Rc.clone(return_value)

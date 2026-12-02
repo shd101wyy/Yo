@@ -1,0 +1,24 @@
+//! A future is its captures until it starts (plans/backlog/ALLOCATION_FREE_ASYNC.md,
+//! AFA-2): one dropped cold allocates no cell. Two futures are made and
+//! dropped (a state machine and a no-await future, each owning a `String`),
+//! two are awaited; the stats line counts the started two only.
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+{ yield_now } :: import("std/async/waker");
+
+machine :: (fn(s : String, io : Io) -> Impl(Future(usize, Io)))(
+  io.async({ s }(io : Io) => {
+    io.await(yield_now(io), io);
+    s.len()
+  })
+);
+plain :: (fn(s : String, io : Io) -> Impl(Future(usize, Io)))(io.async({ s }(io : Io) => s.len()));
+
+main :: (fn(io : Io) -> unit)({
+  _cold_machine := machine(String.from("never started"), io);
+  _cold_plain := plain(String.from("never started"), io);
+  a := io.await(machine(String.from("four"), io), io);
+  b := io.await(plain(String.from("three"), io), io);
+  println(`result: ${a + b}`);
+});
+export(main);

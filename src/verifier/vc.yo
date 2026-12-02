@@ -28,6 +28,7 @@ pragma(Pragma.AllowUnsafe);
   ExprId,
   BK_TUPLE,
   BK_RETURN,
+  BK_DYN_LOWER,
   BK_IMM,
   BF_DECREASES,
   ast_expr_id,
@@ -43,9 +44,10 @@ pragma(Pragma.AllowUnsafe);
   ast_rewritten_node
 } :: import("../expr.yo");
 { TokenKind } :: import("../token.yo");
-{ lookup_method_callee_value, ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_macro_expansion } :: import("../expr-info.yo");
+{ lookup_method_callee_value, lookup_macro_expansion, ExprInfo, ExprInfoTable, expr_info_table_get, expr_info_macro_expansion } :: import("../expr-info.yo");
 { TypeValue, TypeValueNode, t_refine_inner, no_types, no_labels, SharedList, t_slot_is_mut_ref } :: import("../types/definitions.yo");
 { canonical_module_path } :: import("../utils.yo");
+{ unique_box_payload_type } :: import("../types/guards.yo");
 { get_current_target } :: import("../target.yo");
 { EvalValue, is_func_val } :: import("../value.yo");
 { lookup_match_arms, Arm, Pattern, pattern_bindings } :: import("../pattern.yo");
@@ -61,7 +63,8 @@ pragma(Pragma.AllowUnsafe);
   callsite_contracts_for,
   specialized_base_of,
   VerifyTask,
-  resolve_verify_mode
+  resolve_verify_mode,
+  _is_contract_assert_call
 } :: import("../evaluator/builtins/contracts.yo");
 { get_func_type } :: import("../function-value.yo");
 { RefCell } :: import("std/sync/refcell");
@@ -532,6 +535,14 @@ _type_sort :: (fn(t : &TypeValue) -> Option(VcSort))(
     // V6 task 2: a generic type parameter verifies as an UNINTERPRETED
     // sort — values of it support equality and pass-through only (the
     // binop path fails the subset loudly on anything else).
+    // A boxed trait object (`AnyError` is `Box(Dyn(Error, Clone))`) is an
+    // opaque value: an uninterpreted sort per type, which a body passes on
+    // and never reads (`dyn(Box.new(e))` builds one, `_dyn_box_term`).
+    _is_boxed_dyn_type(t) => {
+      dyn_nm := `__yo_dyn_${_smt_sanitize(type_key(t))}`;
+      _register_uninterpreted_sort(&dyn_nm);
+      Option(VcSort).Some(Rc.new(VcSortNode.Uninterpreted(name : dyn_nm)))
+    },
     _is_some_t_type(t) => {
       srt := _uninterpreted_sort_of(t);
       match(
@@ -574,6 +585,22 @@ _type_sort :: (fn(t : &TypeValue) -> Option(VcSort))(
         )
       )
     )
+  )
+);
+/// `Box(Dyn(...))`: a boxed trait object.
+_is_boxed_dyn_type :: (fn(t : &TypeValue) -> bool)(
+  match(
+    unique_box_payload_type(t),
+    .Some(p) => match(t_refine_inner(&p), Rc(.DynT(_, _, _, _)) => true, _ => false),
+    .None => false
+  )
+);
+/// Whether the typed expression `a` is a boxed trait object.
+_arg_is_boxed_dyn :: (fn(ctx : &VcCtx, a : &AstExpr) -> bool)(
+  match(
+    expr_info_table_get(&ctx.table, ast_expr_id(a)),
+    .Some(ai) => _is_boxed_dyn_type(&ai.ty()),
+    .None => false
   )
 );
 _enum_sort_or_none :: (fn(t : &TypeValue) -> Option(VcSort))(
@@ -913,7 +940,17 @@ VcCtx :: struct(
   spec_body_depth : usize,
   /// The task is a proof (a lemma, or a law with a proof block): a proof
   /// must terminate, so each of its loops needs a measure.
-  is_proof_task : bool
+  is_proof_task : bool,
+  /// The verified function's `ensures` and return label: every exit of its
+  /// body owes them, the body's value and each `return(v)`
+  /// (`_emit_exit_ensures`).
+  own_ensures : ArrayList(AstExpr),
+  own_return_label : Option(String),
+  /// > 0 while another function's body is walked in this one (an inlined
+  /// `logic` function, a refinement predicate, a definition walked for its
+  /// meaning): a `return` there leaves that body, which the walk does not
+  /// model.
+  foreign_body_depth : usize
 );
 derive(ForFrame, Clone);
 _new_vc_ctx :: (fn(table : &ExprInfoTable, fn_name : &String, func_id : &String) -> VcCtx)(
@@ -960,7 +997,10 @@ _new_vc_ctx :: (fn(table : &ExprInfoTable, fn_name : &String, func_id : &String)
     frame_effects : usize(0),
     callee_facts : ArrayList(CalleeFact).new(),
     spec_body_depth : usize(0),
-    is_proof_task : false
+    is_proof_task : false,
+    own_ensures : ArrayList(AstExpr).new(),
+    own_return_label : Option(String).None,
+    foreign_body_depth : usize(0)
   )
 );
 _next_fresh :: (fn(ctx : &mut VcCtx) -> usize)({
@@ -2071,14 +2111,10 @@ _expr_term :: (fn(ctx : &mut VcCtx, e : &AstExpr) -> Option(VcTerm))({
     });
     return(lex_t);
   });
-  // `return(v)` leaves the function: its path never reaches the code after
-  // the branch it sits in, and the ensures must hold for `v` there. The
-  // walk models neither (a folded `return(lit)` used to read as the bare
-  // literal, so the branch's fall-through value stood for the returned one
-  // — issues/fixed/2026-10-23-the-verifier-walk-ignores-an-early-return.md).
-  if(ast_expr_is_fn_call_of(e, BK_RETURN, .Some(usize(1))), {
-    _fail_subset(ctx, String.from("return(...) (an early exit: the walk does not model the returning path)"), e);
-    return(Option(VcTerm).None);
+  // `return(v)` leaves the function: an exit that owes the `ensures`
+  // (`_return_term`).
+  if(ast_expr_is_fn_call_of(e, BK_RETURN, Option(usize).None) || ast_expr_is_atom_of(e, BK_RETURN), {
+    return(_return_term(ctx, e));
   });
   // `r.*` on a reference binding (decision 43 step 2 N1e-1) reads the
   // referent: the evaluator rewrote it to the name `r` itself.
@@ -2152,7 +2188,7 @@ _expr_term :: (fn(ctx : &mut VcCtx, e : &AstExpr) -> Option(VcTerm))({
   // it, and its value would stand for the path that leaves the function.
   match(
     info.value(),
-    .Some(v) => if(!_contains_return(e), {
+    .Some(v) => if(!_contains_return(&ctx.table, e), {
       match(
         _type_sort(&info.ty()),
         .Some(sort) => {
@@ -2253,23 +2289,164 @@ _expr_term :: (fn(ctx : &mut VcCtx, e : &AstExpr) -> Option(VcTerm))({
   _fail_subset(ctx, String.from("non-call expression"), e);
   Option(VcTerm).None
 });
-/// Does `e` contain a `return(...)` call?
-_contains_return :: (fn(e : &AstExpr) -> bool)(
+/// `return(v)` leaves the function (plans/backlog/ERRORS_AS_VALUES.md E-1v):
+/// `v` is walked, the `ensures` are owed at this exit with the result bound
+/// to `v` (`_emit_exit_ensures`), and the path does not continue
+/// (`path_dead`, as after `panic`), so a branch that returns is assumed not
+/// taken after the branch. Its value is never read. A bare `return` (a
+/// `unit` function) leaves with `()`. The `return` of another function's
+/// body walked here (`foreign_body_depth`) leaves that body: outside the
+/// subset. A folded `return(lit)` once read as the bare literal, so the
+/// branch's fall-through value stood for the returned one
+/// (issues/fixed/2026-10-23-the-verifier-walk-ignores-an-early-return.md).
+_return_term :: (fn(ctx : &mut VcCtx, e : &AstExpr) -> Option(VcTerm))({
+  if(ctx.foreign_body_depth > usize(0), {
+    _fail_subset(ctx, String.from("return(...) in a body walked for its meaning (it leaves that body, which the walk does not model)"), e);
+    return(Option(VcTerm).None);
+  });
+  value := match(
+    _fn_call_args(e).get_cloned(usize(0)),
+    .Some(a) => match(
+      _checked_return_statements(&a),
+      .Some(stmts) => _begin_term(ctx, &stmts),
+      .None => _expr_term(ctx, &a)
+    ),
+    .None => Option(VcTerm).Some(Rc.new(VcTermNode.BoolLit(true)))
+  );
+  match(
+    value,
+    .Some(v) => {
+      if(!ctx.path_dead, {
+        _emit_exit_ensures(ctx, &v, Option(AstExpr).Some(Rc.clone(e.*)));
+      });
+      ctx.path_dead = true;
+      Option(VcTerm).Some(Rc.new(VcTermNode.BoolLit(true)))
+    },
+    .None => Option(VcTerm).None
+  )
+});
+/// The argument of a `return` the run-time `ensures` check rewrote (E-0b,
+/// `{ (__yo_contract_ret_K : T) = v; <asserts>; __yo_contract_ret_K }`) with
+/// the spliced asserts left out: the walk proves the clauses itself. A
+/// `match` arm's body is the evaluated one (`lookup_match_arms`), which
+/// carries the rewrite in a `verify+` function. `.None` for any other
+/// argument.
+_checked_return_statements :: (fn(a : &AstExpr) -> Option(ArrayList(AstExpr)))({
+  if(!ast_expr_is_fn_call_of(a, "begin", Option(usize).None), {
+    return(Option(ArrayList(AstExpr)).None);
+  });
+  kept := ArrayList(AstExpr).new();
+  (asserts : usize) = usize(0);
+  stmts := _fn_call_args(a);
+  (si : usize) = usize(0);
+  while(si < stmts.len(), {
+    st := stmts.get_cloned(si).unwrap();
+    if(_is_contract_assert_call(&st, String.from("ensures failed:")), {
+      asserts = (asserts + usize(1));
+    }, {
+      kept.push(st);
+    });
+    si = (si + usize(1));
+  });
+  cond(
+    (asserts == usize(0)) => Option(ArrayList(AstExpr)).None,
+    true => Option(ArrayList(AstExpr)).Some(kept)
+  )
+});
+/// One exit of the verified function owes its `ensures`: `value` leaves it,
+/// bound to the return label while the clauses are walked. `at` is the
+/// `return` (`.None`: the body's value), whose obligations are named
+/// `ensures#N@row:col`; the body's value owes `ensures#N`. The path facts
+/// the clauses' walk learns stay at the exit.
+_emit_exit_ensures :: (fn(ctx : &mut VcCtx, value : &VcTerm, at : Option(AstExpr)) -> unit)({
+  label := ctx.own_return_label.clone();
+  saved := match(&label, .Some(l) => ctx.vars.get_cloned(l.clone()), .None => Option(VcTerm).None);
+  match(
+    &label,
+    .Some(l) => {
+      ctx.vars.insert(l.clone(), Rc.clone(value));
+      ()
+    },
+    .None => ()
+  );
+  suffix := match(
+    &at,
+    .Some(r) => {
+      rt := ast_expr_token(r);
+      `@${(usize(rt.*.row) + usize(1)).to_string()}:${(usize(rt.*.column) + usize(1)).to_string()}`
+    },
+    .None => String.new()
+  );
+  path_mark := ctx.path.len();
+  enss := ctx.own_ensures.clone();
+  (ei : usize) = usize(0);
+  while(ei < enss.len(), {
+    match(
+      _expr_term(ctx, enss.get_cloned(ei).unwrap()),
+      .Some(ett) => {
+        _emit(ctx, `ensures#${ei.to_string()}${suffix}`, ArrayList(VcTerm).new(), &ett);
+      },
+      .None => ()
+    );
+    ei = (ei + usize(1));
+  });
+  while(ctx.path.len() > path_mark, {
+    ctx.path.pop();
+  });
+  match(
+    &label,
+    .Some(l) => match(
+      saved,
+      .Some(sv) => {
+        ctx.vars.insert(l.clone(), sv);
+        ()
+      },
+      .None => {
+        _ := ctx.vars.remove(l.clone());
+        ()
+      }
+    ),
+    .None => ()
+  );
+});
+/// The expansion the evaluator recorded for the call `e` (on its ExprInfo,
+/// else in the durable record), unless it is `e` itself.
+_recorded_expansion :: (fn(table : &ExprInfoTable, e : &AstExpr) -> Option(AstExpr))({
+  xp := match(
+    expr_info_table_get(table, ast_expr_id(e)),
+    .Some(ei) => match(expr_info_macro_expansion(&ei), .Some(x) => Option(AstExpr).Some(x), .None => lookup_macro_expansion(ast_expr_id(e))),
+    .None => lookup_macro_expansion(ast_expr_id(e))
+  );
+  match(
+    xp,
+    .Some(x) => cond(
+      (ast_expr_id(&x) == ast_expr_id(e)) => Option(AstExpr).None,
+      true => Option(AstExpr).Some(x)
+    ),
+    .None => Option(AstExpr).None
+  )
+});
+/// Does `e` contain a `return`, in a call the evaluator expanded included?
+_contains_return :: (fn(table : &ExprInfoTable, e : &AstExpr) -> bool)(
   match(
     e,
-    Rc(.Atom(_, _)) => false,
+    Rc(.Atom(_, _)) => ast_expr_is_atom_of(e, BK_RETURN),
     Rc(.FnCall(_, f, Rc(fargs), _, _)) => {
-      if(ast_expr_is_fn_call_of(e, BK_RETURN, .Some(usize(1))) || _contains_return(&f.*), {
+      if(ast_expr_is_fn_call_of(e, BK_RETURN, Option(usize).None) || _contains_return(table, &f.*), {
         return(true);
       });
       (i : usize) = usize(0);
       while(i < fargs.len(), {
-        if(_contains_return(fargs.get_cloned(i).unwrap()), {
+        if(_contains_return(table, fargs.get_cloned(i).unwrap()), {
           return(true);
         });
         i = (i + usize(1));
       });
-      false
+      match(
+        _recorded_expansion(table, e),
+        .Some(xp) => _contains_return(table, &xp),
+        .None => false
+      )
     }
   )
 );
@@ -2367,6 +2544,28 @@ _note_enum_datatype :: (fn(ctx : &mut VcCtx, t : &TypeValue) -> unit)(
             vi = (vi + usize(1));
           });
           ctx.datatypes.push(sb.to_string());
+          // A payload's own datatype is declared with this one: a body that
+          // names no variant of it (it passes on a callee's `Result(T, E)`)
+          // still writes its sort in this declaration (F9,
+          // issues/fixed/2026-11-28-a-verified-function-that-passes-on-a-callees-result-with-a-user-error-enum-gets-a-solver-error.md).
+          (pvi : usize) = usize(0);
+          while(pvi < e_fields.len(), {
+            pvfs := match(e_fields.get(pvi), .Some(l) => l, .None => no_types());
+            (pfi : usize) = usize(0);
+            while(pfi < pvfs.len(), {
+              match(
+                pvfs.get(pfi),
+                .Some(pfty) => {
+                  if(_is_value_enum_type(&pfty), {
+                    _note_enum_datatype(ctx, &pfty);
+                  });
+                },
+                .None => ()
+              );
+              pfi = (pfi + usize(1));
+            });
+            pvi = (pvi + usize(1));
+          });
         });
       });
     },
@@ -2419,10 +2618,16 @@ _callee_is_atom :: (fn(e : &AstExpr) -> bool)(
 _qualified_nullary_variant :: (fn(info : &ExprInfo, dot_args : &ArrayList(AstExpr)) -> Option(AstExpr))(
   match(
     &info.ty(),
-    Rc(.EnumT({ variant_names : q_names })) => cond(
+    Rc(.EnumT({ variant_names : q_names, variant_fields : q_fields })) => cond(
       (dot_args.len() != usize(2)) => Option(AstExpr).None,
       !(ast_expr_is_atom(dot_args.get_cloned(usize(0)).unwrap()) && ast_expr_is_atom(dot_args.get_cloned(usize(1)).unwrap())) => Option(AstExpr).None,
-      _variant_named(&q_names.*, ast_expr_text(dot_args.get_cloned(usize(0)).unwrap()).*) => Option(AstExpr).None,
+      // `.(Variant, payload)` when the first atom names a variant with one
+      // field; an enum named like one of its nullary variants (`Odd.Even`
+      // for `Odd :: enum(Odd, Even)`) is still the qualified form.
+      (
+        _variant_named(&q_names.*, ast_expr_text(dot_args.get_cloned(usize(0)).unwrap()).*) &&
+          match(q_fields.get(_variant_index_of(&q_names.*, ast_expr_text(dot_args.get_cloned(usize(0)).unwrap()).*)), .Some(vf) => (vf.len() == usize(1)), .None => false)
+      ) => Option(AstExpr).None,
       _variant_named(&q_names.*, ast_expr_text(dot_args.get_cloned(usize(1)).unwrap()).*) => dot_args.get_cloned(usize(1)),
       true => Option(AstExpr).None
     ),
@@ -2600,6 +2805,7 @@ _match_term :: (fn(ctx : &mut VcCtx, at : &AstExpr, args : &ArrayList(AstExpr)) 
         lookup_match_arms(ast_expr_id(at)),
         .Some(arms) => {
           ph := _match_phi_new(ctx, &arms);
+          _match_arm_tests(ctx, &s, &arms, &e_ty, &mut ph);
           out := _match_arms_ir(ctx, at, &s, &arms, usize(0), &e_ty, &mut ph);
           if(out.is_none(), {
             return(Option(VcTerm).None);
@@ -2633,7 +2839,7 @@ _match_arms_ir :: (
       tail := _match_arms_ir(ctx, at, scrut, arms, from + usize(1), e_ty, ph);
       match(
         tail,
-        .Some(tail_t) => _match_arm_conditioned_ir(ctx, arms.get_cloned(from).unwrap(), scrut, &tail_t, e_ty, ph),
+        .Some(tail_t) => _match_arm_conditioned_ir(ctx, arms.get_cloned(from).unwrap(), from, scrut, &tail_t, e_ty, ph),
         .None => Option(VcTerm).None
       )
     }
@@ -2660,7 +2866,13 @@ _match_last_arm_ir :: (
   // The body reads the pattern's bindings: restore only AFTER walking it.
   body_t := match(
     test_opt,
-    .Some(_) => _expr_term(ctx, &arm.body),
+    .Some(last_test) => {
+      arm_base := ctx.path.len();
+      arm_pushed := _push_arm_path(ctx, ph, idx, &last_test);
+      lb := _expr_term(ctx, &arm.body);
+      _unwind_path_guards(ctx, arm_base, arm_pushed);
+      lb
+    },
     .None => Option(VcTerm).None
   );
   _restore_vars(ctx, &saved_names, &saved_vals);
@@ -2675,7 +2887,7 @@ _match_last_arm_ir :: (
 /// to projections of `scrut`, build the conjunctive pattern test, conjoin
 /// the guard, and wrap the body in `ite(test, body, tail)`.
 _match_arm_conditioned_ir :: (
-  fn(ctx : &mut VcCtx, arm : &Arm, scrut : &VcTerm, tail : &VcTerm, e_ty : &TypeValue, ph : &mut _MatchPhi) -> Option(VcTerm)
+  fn(ctx : &mut VcCtx, arm : &Arm, idx : usize, scrut : &VcTerm, tail : &VcTerm, e_ty : &TypeValue, ph : &mut _MatchPhi) -> Option(VcTerm)
 )({
   _match_phi_reset(ctx, ph);
   (arm_test : VcTerm) = Rc.new(VcTermNode.BoolLit(false));
@@ -2701,25 +2913,27 @@ _match_arm_conditioned_ir :: (
       );
       match(
         full_test,
-        .Some(ft) => match(
-          _expr_term(ctx, &arm.body),
-          .Some(body_t) => {
-            arm_test = Rc.clone(ft);
-            // An arm that exited the loop has no value on the fall-through
-            // path (`_match_phi_merge` assumes it was not taken there).
-            cond(
-              ctx.path_dead => Option(VcTerm).Some(Rc.clone(tail)),
-              true => {
-                ite_args := ArrayList(VcTerm).new();
-                ite_args.push(Rc.clone(ft));
-                ite_args.push(body_t);
-                ite_args.push(Rc.clone(tail));
-                Option(VcTerm).Some(Rc.new(VcTermNode.App(VcOp.IteOp, ite_args)))
-              }
-            )
-          },
-          .None => Option(VcTerm).None
-        ),
+        .Some(ft) => match({
+          arm_base := ctx.path.len();
+          arm_pushed := _push_arm_path(ctx, ph, idx, &ft);
+          cb := _expr_term(ctx, &arm.body);
+          _unwind_path_guards(ctx, arm_base, arm_pushed);
+          cb
+        }, .Some(body_t) => {
+          arm_test = Rc.clone(ft);
+          // An arm that exited the loop has no value on the fall-through
+          // path (`_match_phi_merge` assumes it was not taken there).
+          cond(
+            ctx.path_dead => Option(VcTerm).Some(Rc.clone(tail)),
+            true => {
+              ite_args := ArrayList(VcTerm).new();
+              ite_args.push(Rc.clone(ft));
+              ite_args.push(body_t);
+              ite_args.push(Rc.clone(tail));
+              Option(VcTerm).Some(Rc.new(VcTermNode.App(VcOp.IteOp, ite_args)))
+            }
+          )
+        }, .None => Option(VcTerm).None),
         .None => Option(VcTerm).None
       )
     },
@@ -2749,7 +2963,12 @@ _MatchPhi :: struct(
   posts : ArrayList(ArrayList(Option(VcTerm))),
   dead : ArrayList(bool),
   start : usize,
-  ends : ArrayList(usize)
+  ends : ArrayList(usize),
+  /// Per arm in SOURCE order: its pattern test (`.None`: outside the
+  /// subset, reported by the arm's own walk) and whether it has a guard
+  /// (`_match_arm_tests`).
+  arm_tests : ArrayList(Option(VcTerm)),
+  arm_guarded : ArrayList(bool)
 );
 _match_phi_new :: (fn(ctx : &mut VcCtx, arms : &ArrayList(Arm)) -> _MatchPhi)({
   names := ArrayList(String).new();
@@ -2777,8 +2996,62 @@ _match_phi_new :: (fn(ctx : &mut VcCtx, arms : &ArrayList(Arm)) -> _MatchPhi)({
     posts : ArrayList(ArrayList(Option(VcTerm))).new(),
     dead : ArrayList(bool).new(),
     start : ctx.path.len(),
-    ends : ArrayList(usize).new()
+    ends : ArrayList(usize).new(),
+    arm_tests : ArrayList(Option(VcTerm)).new(),
+    arm_guarded : ArrayList(bool).new()
   )
+});
+/// Each arm's pattern test over `scrut`, in source order, before the arms
+/// are walked (last first): an arm's body runs only where its own test holds
+/// and no earlier arm's does (`_push_arm_path`), which a `return` in it, a
+/// callee's `requires` and an index there may need. The tests are walked
+/// silently: a pattern outside the subset is reported by its arm's walk.
+_match_arm_tests :: (fn(ctx : &mut VcCtx, scrut : &VcTerm, arms : &ArrayList(Arm), e_ty : &TypeValue, ph : &mut _MatchPhi) -> unit)({
+  saved_err := ctx.subset_error.clone();
+  ob_mark := ctx.obligations.len();
+  path_mark := ctx.path.len();
+  (ai : usize) = usize(0);
+  while(ai < arms.len(), {
+    arm := arms.get_cloned(ai).unwrap();
+    t_names := ArrayList(String).new();
+    t_vals := ArrayList(Option(VcTerm)).new();
+    t := _arm_ir_bind(&arm.pattern, scrut, e_ty, ctx, &mut t_names, &mut t_vals);
+    _restore_vars(ctx, &t_names, &t_vals);
+    ph.arm_tests.push(t);
+    ph.arm_guarded.push(arm.guard.is_some());
+    ai = (ai + usize(1));
+  });
+  ctx.subset_error = saved_err;
+  while(ctx.obligations.len() > ob_mark, {
+    _ := ctx.obligations.pop();
+  });
+  while(ctx.path.len() > path_mark, {
+    ctx.path.pop();
+  });
+});
+/// Push the path of the arm at source index `idx` while its body walks: its
+/// own test (with its guard, when it has one) and the negated test of every
+/// earlier arm without a guard (an earlier guarded arm may fail its guard and
+/// fall through, so its test says nothing here). Returns how many entries
+/// were pushed, for `_unwind_path_guards`.
+_push_arm_path :: (fn(ctx : &mut VcCtx, ph : &_MatchPhi, idx : usize, own : &VcTerm) -> usize)({
+  ctx.path.push(Rc.clone(own));
+  (pushed : usize) = usize(1);
+  (j : usize) = usize(0);
+  while(j < idx, {
+    if(!ph.arm_guarded.get(j).unwrap_or(true), {
+      match(
+        ph.arm_tests.get_cloned(j),
+        .Some(.Some(tj)) => {
+          ctx.path.push(_app1(VcOp.NotOp, &tj));
+          pushed = (pushed + usize(1));
+        },
+        _ => ()
+      );
+    });
+    j = (j + usize(1));
+  });
+  pushed
 });
 /// Put every arm-written name back to its pre-match term.
 _match_phi_reset :: (fn(ctx : &mut VcCtx, ph : &mut _MatchPhi) -> unit)({
@@ -4598,6 +4871,12 @@ _call_term :: (
     });
     bt := b_opt.unwrap();
     op := op0;
+    // A boxed trait object is opaque (`_is_boxed_dyn_type`): its `==` is
+    // its trait's, which the sort cannot model.
+    if(_arg_is_boxed_dyn(ctx, args.get_cloned(usize(0)).unwrap()) || _arg_is_boxed_dyn(ctx, args.get_cloned(usize(1)).unwrap()), {
+      _fail_subset(ctx, String.from("an operation over a boxed trait object (an opaque value: it is passed on, never read or compared)"), e);
+      return(Option(VcTerm).None);
+    });
     // V6 task 2: arithmetic/comparison over an OPAQUE type parameter is
     // outside the abstract scope (only equality and pass-through are
     // expressible) — fail the subset loudly instead of emitting an
@@ -5431,8 +5710,45 @@ _call_term :: (
       .None => ()
     );
   });
+  // --- dyn(Box.new(x)): a boxed trait object -----------------------------
+  if((head.* == BK_DYN_LOWER) && (n == usize(1)) && _is_boxed_dyn_type(&info.ty()), {
+    match(
+      _box_new_payload(ctx, args.get_cloned(usize(0)).unwrap()),
+      .Some(payload) => {
+        return(_dyn_box_term(ctx, &payload, info));
+      },
+      .None => ()
+    );
+  });
   // --- calls to contracted callees ----------------------------------------
   return(_callee_call_term(ctx, e, args, info));
+});
+/// The `x` of `Box.new(x)`, else `.None`.
+_box_new_payload :: (fn(ctx : &VcCtx, a : &AstExpr) -> Option(AstExpr))(
+  match(
+    a,
+    Rc(.FnCall(_, bf, Rc(bargs), _, _)) => cond(
+      (bargs.len() != usize(1)) => Option(AstExpr).None,
+      !ast_expr_is_fn_call_of(&bf.*, ".", Option(usize).Some(usize(2))) => Option(AstExpr).None,
+      !(ast_expr_is_atom_of(_fn_call_args(&bf.*).get_cloned(usize(0)).unwrap(), "Box") && ast_expr_is_atom_of(_fn_call_args(&bf.*).get_cloned(usize(1)).unwrap(), "new")) => Option(AstExpr).None,
+      !match(expr_info_table_get(&ctx.table, ast_expr_id(a)), .Some(bi) => unique_box_payload_type(&bi.ty()).is_some(), .None => false) => Option(AstExpr).None,
+      true => bargs.get_cloned(usize(0))
+    ),
+    Rc(.Atom(_, _)) => Option(AstExpr).None
+  )
+);
+/// `dyn(Box.new(x))` at a boxed trait object's type (an `AnyError` slot):
+/// `x` is walked for what it owes, and the value is a fresh constant of the
+/// type's opaque sort, which says nothing about `x` (ERRORS_AS_VALUES E-1v).
+_dyn_box_term :: (fn(ctx : &mut VcCtx, payload : &AstExpr, info : &ExprInfo) -> Option(VcTerm))({
+  if(_expr_term(ctx, payload).is_none(), {
+    return(Option(VcTerm).None);
+  });
+  match(
+    _type_sort(&info.ty()),
+    .Some(ds) => Option(VcTerm).Some(Rc.new(VcTermNode.Var(name : `__yo_dynv${_next_fresh(ctx).to_string()}`, sort : ds))),
+    .None => Option(VcTerm).None
+  )
 });
 /// `name.len()` / `name.is_empty()` where `name` is bound to a list term:
 /// the accessor term, else `.None` (any other shape falls through to the
@@ -6428,7 +6744,9 @@ _refine_pred_term :: (
   pname := match(gfd.params.get_cloned(usize(0)), .Some(p) => p.clone(), .None => String.new());
   saved := ctx.vars.get_cloned(pname.clone());
   ctx.vars.insert(pname.clone(), Rc.clone(vt));
+  ctx.foreign_body_depth = (ctx.foreign_body_depth + usize(1));
   out := _expr_term(ctx, &gfd.body);
+  ctx.foreign_body_depth = (ctx.foreign_body_depth - usize(1));
   match(
     saved,
     .Some(sv) => {
@@ -6687,7 +7005,9 @@ _logic_fn_app_term :: (
     saved_dead := ctx.path_dead;
     saved_func := ctx.func_id.clone();
     ctx.func_id = String.from("__yo_gfn_definition");
+    ctx.foreign_body_depth = (ctx.foreign_body_depth + usize(1));
     body_t := _expr_term(ctx, &body);
+    ctx.foreign_body_depth = (ctx.foreign_body_depth - usize(1));
     ctx.func_id = saved_func;
     while(ctx.obligations.len() > ob_mark, {
       _ := ctx.obligations.pop();
@@ -6809,7 +7129,9 @@ _logic_fn_inline_term :: (
   fid_owned := fid.clone();
   g_ghost_inline_stack.with_mut({ fid_owned }(xs) => xs.push(fid_owned.clone()));
   ctx.spec_body_depth = (ctx.spec_body_depth + usize(1));
+  ctx.foreign_body_depth = (ctx.foreign_body_depth + usize(1));
   out := _expr_term(ctx, &body);
+  ctx.foreign_body_depth = (ctx.foreign_body_depth - usize(1));
   ctx.spec_body_depth = (ctx.spec_body_depth - usize(1));
   _ := g_ghost_inline_stack.with_mut(xs => xs.pop());
   (ri : usize) = saved_names.len();
@@ -6880,6 +7202,16 @@ _callee_call_term :: (
     )
   );
   if(callee_id.is_none(), {
+    // A call the evaluator expanded (a macro, `x.clone()` of a value it
+    // copies) is the expansion it recorded, which is what codegen emits: a
+    // `return` in it leaves this function like one written here.
+    match(
+      _recorded_expansion(&ctx.table, e),
+      .Some(xp) => {
+        return(_expr_term(ctx, &xp));
+      },
+      .None => ()
+    );
     _fail_subset(ctx, String.from("call to an uncontracted, untyped callee"), e);
     return(Option(VcTerm).None);
   });
@@ -7935,6 +8267,8 @@ probe_assumed_contract :: (fn(input : &VerifyFnInput) -> VcBodyResult)({
 verify_function_body :: (fn(input : &VerifyFnInput) -> VcBodyResult)({
   ctx := _enter_function(input);
   ctx.decreases = input.decreases_expr.clone();
+  ctx.own_ensures = input.ensures_exprs.clone();
+  ctx.own_return_label = input.return_label.clone();
   // A body whose ROOT has no ExprInfo was never evaluated as a node. A
   // definition-time trial that swallowed an error is reported by the driver
   // with the recorded message before the walk, so reaching this means no
@@ -8029,36 +8363,12 @@ verify_function_body :: (fn(input : &VerifyFnInput) -> VcBodyResult)({
       api = (api + usize(1));
     });
   });
-  // A body no path returns from (every path diverged) owes no `ensures`.
+  // The body's value owes the `ensures` (each `return` owed them where it
+  // left); a body no path reaches the end of (every path returned or
+  // diverged) has no value to owe them.
   match(
     cond(ctx.path_dead => Option(VcTerm).None, true => body_val.clone()),
-    .Some(bv) => {
-      match(
-        &input.return_label,
-        .Some(lbl) => {
-          ctx.vars.insert(lbl.clone(), Rc.clone(bv));
-        },
-        .None => ()
-      );
-      (ei : usize) = usize(0);
-      while(ei < input.ensures_exprs.len(), {
-        match(
-          input.ensures_exprs.get_cloned(ei),
-          .Some(ens) => {
-            et := _expr_term(&mut ctx, &ens);
-            match(
-              et,
-              .Some(ett) => {
-                _emit(&mut ctx, `ensures#${ei.to_string()}`, ArrayList(VcTerm).new(), &ett);
-              },
-              .None => ()
-            );
-          },
-          .None => ()
-        );
-        ei = (ei + usize(1));
-      });
-    },
+    .Some(bv) => _emit_exit_ensures(&mut ctx, &bv, Option(AstExpr).None),
     .None => ()
   );
   VcBodyResult(

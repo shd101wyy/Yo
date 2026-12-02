@@ -22,9 +22,9 @@ not a gate.
 | Release | Content |
 | --- | --- |
 | v0.2.83 | `try` ([`ERRORS_AS_VALUES`](backlog/ERRORS_AS_VALUES.md) E-1, E-2); [`ALLOCATION_FREE_ASYNC`](backlog/ALLOCATION_FREE_ASYNC.md) AFA-1, AFA-2; IO-1c, which finishes [`IO_INTERFACE_AND_STD_RUNTIME`](reference/IO_INTERFACE_AND_STD_RUNTIME.md); S3b-`str` PR E; [`SPEC_AND_PROOF`](backlog/SPEC_AND_PROOF.md) PR 2 and 3; AKC K5 blocking and the K7 exit audit ([`AGENT_KNOWLEDGE_CONSOLIDATION`](reference/AGENT_KNOWLEDGE_CONSOLIDATION.md) done); G-0b; G-0c/C-0b as filler |
-| v0.2.84 | E-3, E-4a/b, E-6 answered; AFA-3, AFA-4; [`STD_RUST_ALIGNMENT`](backlog/STD_RUST_ALIGNMENT.md) S-5 and the S-0 `as_str` repair; SPEC_AND_PROOF PR 4 (done); [`DEFAULT_ON_VERIFICATION`](backlog/DEFAULT_ON_VERIFICATION.md) SD starts |
-| v0.2.85 | E-4c/d; AFA-5, AFA-6; STD_RUST_ALIGNMENT P-2 starts; [`ZIG_STYLE_ALLOCATORS`](backlog/ZIG_STYLE_ALLOCATORS.md) A1 and A6; DEFAULT_ON_VERIFICATION S4 starts; [`GENERATORS`](backlog/GENERATORS.md) G-0d |
-| v0.2.86 | E-5 (errors as values done: `ctl`/`unwind` deleted); AFA-7; the generators decision; P-1 and P-4 |
+| v0.2.84 | E-3, E-4a/b, E-6a (the future's effect row, step 1); AFA-3, AFA-4; [`STD_RUST_ALIGNMENT`](backlog/STD_RUST_ALIGNMENT.md) S-5 and the S-0 `as_str` repair; SPEC_AND_PROOF PR 4 (done); [`DEFAULT_ON_VERIFICATION`](backlog/DEFAULT_ON_VERIFICATION.md) SD starts |
+| v0.2.85 | E-4c/d, E-6b; AFA-5, AFA-6; STD_RUST_ALIGNMENT P-2 starts; [`ZIG_STYLE_ALLOCATORS`](backlog/ZIG_STYLE_ALLOCATORS.md) A1 and A6; DEFAULT_ON_VERIFICATION S4 starts; [`GENERATORS`](backlog/GENERATORS.md) G-0d |
+| v0.2.86 | E-5 (errors as values done: `ctl`/`unwind` deleted), E-6c (the row deleted); AFA-7; the generators decision; P-1 and P-4 |
 | v0.2.87 | AFA-8; G-1 (the general suspendable body); P-2 and P-1 end; ZIG_STYLE_ALLOCATORS C0 Generation A |
 | v0.2.88 | AFA-9 if adopted; G-2, G-3, and beside G-2 the `Box(C) <: Coroutine(R)` matcher fix; C0 Generation B, A3; the extended prelude (VERDICTS-78 Q3); P-3 and P-5 if N2 landed (std done); S4 ends, strings in the verifier's subset |
 | v0.2.89 | AFA-9 ends; G-4; [`COROUTINES`](backlog/COROUTINES.md) C-1 (with the coroutine benchmarks as its gate), C-3; ZIG_STYLE_ALLOCATORS A4 if N2 landed |
@@ -49,8 +49,9 @@ Six lanes, at most four at once
   the walls VBD dropped in [`REFERENCES_AND_ORIGINS`](backlog/REFERENCES_AND_ORIGINS.md),
   then scoped threads and lending iterators (the D1 thread-reach holes A41/A42 closed in v0.2.83).
   `ctl`/`unwind` deleted, errors are values
-  ([`ERRORS_AS_VALUES`](backlog/ERRORS_AS_VALUES.md)): `try` in v0.2.83 (E-1, landed), std
-  in v0.2.84, the compiler in v0.2.84–85, the mechanism out in v0.2.86.
+  ([`ERRORS_AS_VALUES`](backlog/ERRORS_AS_VALUES.md)): `try` in v0.2.83 (E-1, landed;
+  E-2's `yo fix --errors-as-values` landed, its pilot parked), std in v0.2.84,
+  the compiler in v0.2.84–85, the mechanism out in v0.2.86.
   Generators ([`GENERATORS`](backlog/GENERATORS.md)): design landed; G-0c's
   evidence built in v0.2.83 (§9.5); decision at v0.2.86, after AFA-7/E-5,
   gated on the model, the benchmarks and the eval; G-1 (v0.2.87) builds the
@@ -58,7 +59,9 @@ Six lanes, at most four at once
   ([`COROUTINES`](backlog/COROUTINES.md)): `coro` adopted; C-1 in v0.2.89,
   gated on the typing model and on `gen` working.
 - **B. Runtime.** Allocation-free async ([`ALLOCATION_FREE_ASYNC`](backlog/ALLOCATION_FREE_ASYNC.md);
-  AFA-1 in v0.2.83: future parameters specialized, the await graph recorded),
+  AFA-1 and AFA-2 in v0.2.83: future parameters specialized, the await graph
+  recorded; a future is its captures until it starts, so one dropped cold
+  costs no cell),
   `global_allocator`, and no libc by default
   ([`NO_LIBC_BY_DEFAULT`](backlog/NO_LIBC_BY_DEFAULT.md),
   [`ZIG_STYLE_ALLOCATORS`](backlog/ZIG_STYLE_ALLOCATORS.md)).
@@ -73,7 +76,8 @@ Six lanes, at most four at once
   and an evals corpus
   ([`BEND_LAWS_AND_AGENT_LOOP_LESSONS`](backlog/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md)).
 - **E. Verification.** Soundness first (SPEC_AND_PROOF PR 1a/1b and
-  DEFAULT_ON_VERIFICATION S2, v0.2.81); then in parallel `logic` and `lemma`
+  DEFAULT_ON_VERIFICATION S2, v0.2.81); an early `return`, and so `try`, is an
+  exit the verifier proves (ERRORS_AS_VALUES E-1v, v0.2.83, landed); then in parallel `logic` and `lemma`
   replace `ghost_fn` ([`SPEC_AND_PROOF`](backlog/SPEC_AND_PROOF.md): Generation A
   in v0.2.83, Generation B one seed later)
   and verification on by default

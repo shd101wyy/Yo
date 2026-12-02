@@ -1,0 +1,66 @@
+// ERRORS_AS_VALUES E-1v: an early `return(v)` is an exit of the function, and
+// it owes the `ensures` with `v` as the result. `quarter` passes the first
+// failure of two calls on the way `try(expr)` does (VERDICTS-96 probe v06,
+// with a contract its callee makes provable): a `match` arm returns
+// `.Err(e)`, and that arm runs only where the callee's result is an `Err`.
+pragma(Pragma.Verify);
+
+Odd :: enum(Odd);
+derive(Odd, Copy, Clone);
+
+half_e :: (
+  fn(
+    x : i32,
+    requires(x >= i32(0)),
+    ensures(match(result, .Ok(q) => (q == (x / i32(2))), .Err(_) => ((x % i32(2)) != i32(0))))
+  ) -> (result : Result(i32, Odd))
+)(
+  cond(
+    ((x % i32(2)) != i32(0)) => .Err(.Odd),
+    true => .Ok(x / i32(2))
+  )
+);
+
+// quarter(x) = half(half(x)), passing on the first failure
+quarter :: (
+  fn(
+    x : i32,
+    requires(x >= i32(0)),
+    ensures(match(result, .Ok(q) => (q <= x), .Err(_) => ((x % i32(4)) != i32(0))))
+  ) -> (result : Result(i32, Odd))
+)({
+  a := match(
+    half_e(x),
+    .Ok(v) => v,
+    .Err(e) => return(.Err(e))
+  );
+  half_e(a)
+});
+
+// a `return` in a statement-form `if`: the value after it holds only where
+// it did not return
+clamp_early :: (fn(x : i32, ensures(r <= i32(10))) -> (r : i32))({
+  if(x > i32(10), {
+    return(i32(10));
+  });
+  x
+});
+
+// a `return` inside a loop leaves the function, not the loop
+first_at_least :: (
+  fn(n : i32, k : i32, requires(n >= i32(0)), ensures((r >= i32(0)) && (r <= n))) -> (r : i32)
+)({
+  (mut(i) : i32) = i32(0);
+  while(i < n, {
+    invariant(i >= i32(0), i <= n);
+    decreases(n - i);
+    if(i >= k, {
+      return(i);
+    });
+    i = (i + i32(1));
+  });
+  n
+});
+
+main :: (fn() -> unit)(());
+export(main);

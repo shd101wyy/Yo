@@ -1,0 +1,38 @@
+// expect: E0602
+// GitHub #2215 Finding 1, the `&mut Impl(...)` parameter form of `o7b-fixed-origin-impl-generic-bound`.
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+Step :: (fn(comptime(Y) : Type, comptime(T) : Type) -> comptime(Type))(enum(Yielded(value : Y), Complete(value : T)));
+Resume :: (fn(comptime(R) : Type) -> comptime(Trait))(
+  trait(
+    Yield : Type,
+    Return : Type,
+    resume : (fn(self : &mut Self, arg : R) -> Step(Self.Yield, Self.Return))
+  )
+);
+Keep :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(kept : Option(&(ArrayList(i64), p))));
+impl(
+  generic(p : Origin),
+  Keep(p),
+  Resume(&(ArrayList(i64), p))(
+    Yield : usize,
+    Return : unit,
+    resume : (fn(self : &mut Self, arg : &(ArrayList(i64), p)) -> Step(usize, unit))({
+      self.kept = .Some(arg);
+      .Yielded(arg.len())
+    })
+  )
+);
+drive :: (fn(c : &mut Impl(Resume(&ArrayList(i64))(Yield := usize, Return := unit))) -> unit)({
+  mut(b) := ArrayList(i64).new();
+  b.push(i64(42));
+  b.push(i64(99));
+  match(c.resume(&b), .Yielded(n) => println(`b has ${n}`), .Complete(_) => ());
+});
+main :: (fn() -> unit)({
+  a := ArrayList(i64).new();
+  mut(k) := Keep(a)(kept : .None);
+  drive(&mut k);
+  match(k.kept, .Some(r) => println(`dangling elem: ${r(usize(0))}`), .None => println(`none`));
+});
+export(main);

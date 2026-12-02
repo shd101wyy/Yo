@@ -162,6 +162,33 @@ _c_len_2 :: (fn(xs : &ArrayList(String)) -> usize)(xs.len());
 // A cell rather than a `mut` global, so a read lends no mutable module-level
 // binding (E0916).
 (g_shared_expr_info_table : RefCell(Option(ExprInfoTable))) = RefCell(Option(ExprInfoTable)).new(Option(ExprInfoTable).None);
+/// Every evaluated module's parsed AST, by its path with no `file://`
+/// prefix, while `yo fix --errors-as-values` reads them
+/// (`src/fix-errors-as-values.yo`): the ExprInfo the evaluation stamps is keyed
+/// by node id, so the migration walks the nodes that were evaluated. `.None`
+/// (nothing kept) everywhere else.
+(g_kept_module_asts : RefCell(Option(HashMap(String, ArrayList(AstExpr))))) = RefCell(Option(HashMap(String, ArrayList(AstExpr)))).new(
+  Option(HashMap(String, ArrayList(AstExpr))).None
+);
+/// Keep every module's AST from now on (see `g_kept_module_asts`).
+mm_keep_module_asts :: (fn() -> unit)({
+  _prev := g_kept_module_asts.replace(Option(HashMap(String, ArrayList(AstExpr))).Some(HashMap(String, ArrayList(AstExpr)).new()));
+});
+/// The AST kept for the module at `abs` (a path with or without `file://`).
+mm_kept_module_ast :: (fn(abs : &String) -> Option(ArrayList(AstExpr)))({
+  key := abs.replace(String.from("file://"), String.new());
+  g_kept_module_asts.with({ &key }(m) => match(m, .Some(t) => t.get_cloned(&key.*), .None => Option(ArrayList(AstExpr)).None))
+});
+_keep_module_ast :: (fn(abs : &String, exprs : &ArrayList(AstExpr)) -> unit)({
+  key := abs.replace(String.from("file://"), String.new());
+  g_kept_module_asts.with_mut({ k : key, es : exprs.clone() }(m) => match(
+    m,
+    .Some(t) => {
+      t.insert(k, es);
+    },
+    .None => ()
+  ));
+});
 /// No shared table is installed: each module evaluation keeps its own.
 _no_shared_expr_info_table :: (fn() -> bool)(g_shared_expr_info_table.with(_c_is_none_1));
 /// Message slot for a module-eval error captured inside
@@ -2431,6 +2458,7 @@ _load_module_at_abs :: (fn(abs : &String) -> Option(String))({
   // are summarized for later modules' walks first (summarize_function_bodies).
   (per_module_table : bool) = _no_shared_expr_info_table();
   (mint_mark : usize) = if(per_module_table, specialization_recording_begin(), usize(0));
+  _keep_module_ast(abs, &mod_exprs);
   _eval_module_exprs_capturing_error(&mod_exprs, &env, &mut ctx, &mut out_vals, &mut out_tys);
   if(per_module_table, {
     minted := specialization_recording_take(mint_mark);
@@ -2840,6 +2868,7 @@ mm_eval_entry_exprs :: (
   // file of a directory check, but their bodies live in this entry's table.
   (entry_per_module_table : bool) = _no_shared_expr_info_table();
   (entry_mint_mark : usize) = if(entry_per_module_table, specialization_recording_begin(), usize(0));
+  _keep_module_ast(entry_abs, exprs);
   _eval_module_exprs_capturing_error(exprs, &env, &mut ctx, &mut out_vals, &mut out_tys);
   if(entry_per_module_table, {
     entry_minted := specialization_recording_take(entry_mint_mark);
@@ -3160,6 +3189,8 @@ export(
   mm_clear_prelude_env,
   mm_set_shared_expr_info_table,
   mm_shared_expr_info_table,
+  mm_keep_module_asts,
+  mm_kept_module_ast,
   mm_fresh_module_env,
   mm_resolve_entry_abs,
   mm_resolve_import_abs,

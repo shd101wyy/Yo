@@ -1,0 +1,40 @@
+// expect: E0911
+// GitHub #2215's probe2b shape: writing `cfg` while the returned `Impl(Resume(&World)(...))` that borrows it is live
+// is E0911 (the accepted shape is `o7b-borrowing-impl-param-pos`).
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+Step :: (fn(comptime(Y) : Type, comptime(T) : Type) -> comptime(Type))(enum(Yielded(value : Y), Complete(value : T)));
+Resume :: (fn(comptime(R) : Type) -> comptime(Trait))(
+  trait(
+    Yield : Type,
+    Return : Type,
+    resume : (fn(self : &mut Self, arg : R) -> Step(Self.Yield, Self.Return))
+  )
+);
+Config :: struct(scale : i64);
+World :: struct(v : i64);
+Scaler :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(cfg : &(Config, p)));
+impl(
+  generic(p : Origin),
+  Scaler(p),
+  Resume(&World)(
+    Yield : i64,
+    Return : unit,
+    resume : (fn(self : &mut Self, arg : &World) -> Step(i64, unit))(.Yielded(arg.v * self.cfg.scale))
+  )
+);
+make :: (fn(generic(p : Origin), cfg : &(Config, p)) -> Impl(Resume(&World)(Yield := i64, Return := unit)))(Scaler(p)(cfg : cfg));
+main :: (fn() -> unit)({
+  mut(cfg) := Config(scale : i64(3));
+  mut(c) := make(&cfg);
+  cfg.scale = i64(4);
+  {
+    w := World(v : i64(2));
+    match(c.resume(&w), .Yielded(_) => println(`got one`), .Complete(_) => ());
+  };
+  {
+    w2 := World(v : i64(5));
+    match(c.resume(&w2), .Yielded(_) => println(`got one`), .Complete(_) => ());
+  };
+});
+export(main);

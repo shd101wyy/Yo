@@ -13,7 +13,7 @@ gate's conservatism on `quote(...)` arguments containing `#(...)` macro
 splices (`exprs_are_equal` cannot prove those trees equal, so such groups
 stay — safe, slightly less canonical). The formatter tests run under
 `YO_TEST_LEAK_VERDICT=0` like the rest of tests/internal
-(`issues/self-hosted-emit-leaks-remaining-classes.md` tracked debt — the
+(`issues/fixed/self-hosted-emit-leaks-remaining-classes.md` tracked debt — the
 gate's in-process parses add to that debt class, ~46 bytes/call).
 
 Originally PROPOSED 2026-09-02 (rewritten twice the same day: first to fix a

@@ -9,7 +9,7 @@
 async_await). Every one of those failures was a LeakSanitizer verdict, and
 every CI job that runs the gates sets `YO_TEST_LEAK_VERDICT=0`: the staging
 ratchet for the tracked leak debt,
-`issues/self-hosted-emit-leaks-remaining-classes.md`. `gates_fast.sh` now
+`issues/fixed/self-hosted-emit-leaks-remaining-classes.md`. `gates_fast.sh` now
 defaults it the same way.
 
 ## The goldens

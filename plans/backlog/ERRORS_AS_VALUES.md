@@ -7,7 +7,7 @@ for algebraic effect." The plan is VERDICTS-94's E-0a to E-5 with VERDICTS-96
 [`CAPABILITIES_AND_HANDLERS`](../archive/CAPABILITIES_AND_HANDLERS.md)
 (VERDICTS-95's "keep and make correct", adopted and superseded on the same
 day). E-0a, the adoption PR that wrote this plan, E-0b and E-0c (v0.2.82) and E-1
-(v0.2.83) are done. The
+and E-1v (v0.2.83) are done; E-2's tool and evals landed in v0.2.83; its pilot and measurement are on parked branches. The
 verdicts and their probes are in the coordinator's directory
 (`VERDICTS-94.md`, `VERDICTS-95.md`, `VERDICTS-96.md`; `v94-probes/`,
 `v95-probes/`, `v96-probes/`); the fact base is `origin/develop` `06c6306f3`
@@ -125,8 +125,10 @@ After E-5 (VERDICTS-94 §4 (c)):
 - **Capabilities:** `io : Io` (an interface value since IO-1b), allocators by
   argument, a user capability as a closure or a record of functions. No `ctl`,
   no `unwind`, no control-bound types.
-- **Async:** `Impl(Future(Result(T, E), Io))` and `try(io.await(f, io))`. An
-  error survives a `spawn`: the `JoinHandle` yields the `Result`.
+- **Async:** `Impl(Future(Result(T, E)))` and `try(io.await(f))`, once E-6c
+  drops the future's effect row (until then E-3's std spells the row,
+  `Future(Result(T, E), Io)` and `try(io.await(f, io))`). An error survives a
+  `spawn`: the `JoinHandle` yields the `Result`.
 - **Divergence:** `panic` and `never`, unchanged.
 - **`yo effects`** stays and reports `io`, the allocator and `fallible` (a
   `Result` result) from signatures.
@@ -180,6 +182,36 @@ create the shapes of F1, F5 and F8 while the mechanism still exists:
 
 E-4's gate re-runs VERDICTS-96's census on every PR (§4).
 
+**The tool as built (E-2).** `yo fix <paths> --errors-as-values [--callers
+<path>]...` (`src/fix-errors-as-values.yo`) converts the definitions in
+`<paths>` and adapts their calls there and under `--callers`. The evaluator
+resolves every call (a callee is known by its definition's file and body
+offset, so methods, imports and generic calls resolve as `check` sees them);
+the rewrite is a text edit over the lexer's tokens, then `yo fmt`. Beyond the
+table:
+
+- a definition that only passes its handler on to converted callees converts
+  with them; one whose handler is never used drops it and keeps `T`;
+  fallibility is a fixed point over the converted set;
+- the error type is `AnyError` (`src/`'s rule; E-3 narrows std's by hand, and
+  `try` from a typed error into `AnyError` needs a `From` impl it does not have
+  today);
+- an async definition's `(e : IoExn)` becomes `(e : Io)`; `e.io` is `e`, and
+  `e.exn` or a bare `e` passed to a still-unconverted callee goes through the
+  adapter (`e_exn`, and `e_bundle := IoExn(io : e, exn : e_exn)` as a place
+  when a borrowing future needs one, E0910);
+- a catch handler whose every use is converted becomes the `match` of the table
+  and its binding goes; otherwise it stays;
+- it leaves alone, and lists with the reason: a trait member (an impl must
+  match its trait), a definition with a contract clause (invariant 3), more
+  than one `Exception` parameter, a `-> never` or named result. Invariant 2
+  holds by construction (a `Drop` member is a trait member);
+- it reports, with the location, the sites that need a hand edit, and exits 1
+  after writing the rest unformatted: a `spawn` of a now-fallible future, a
+  handler named inside a template string, a call it resolved but did not
+  reach, and a call that would pass the adapter beside another handler
+  (invariant 1).
+
 **Seed gating.** `try` lands in the compiler one release before `std/` and
 `src/` use it (L-1's split). E-5 needs no seed: by then the tree no longer
 names what it deletes.
@@ -198,8 +230,9 @@ VERDICTS-94 §7's E-0a to E-5 stand, with VERDICTS-96 §6's five amendments:
 4. **AFA-3 carries no unwind into embedded frames.** An `io.async` body that
    names a handler type, in its row or in a literal, keeps today's cell
    lowering, the fallback AFA-3 already keeps for cycles. K-8 is not built;
-   AFA-7 deletes the fallback after E-5. E-6 is answered before AFA-5 declares
-   `BoxFuture(T, E)`.
+   AFA-7 deletes the fallback after E-5. E-6 is decided (drop the row; E-6a–c
+   below), so AFA-5 declares `BoxFuture(T)`. AFA-3 embeds only bodies whose row
+   is exactly `Io`; any other row takes the cell fallback until AFA-7.
 5. **std takes typed errors at E-3** where one existing error enum covers a
    function, `AnyError` elsewhere. `src/` takes `AnyError`.
 
@@ -211,12 +244,14 @@ VERDICTS-94 §7's E-0a to E-5 stand, with VERDICTS-96 §6's five amendments:
 | **E-0b** | v0.2.82 | no | **Landed.** A contracted body's `ensures` is asserted on every `return(...)`; an `ensures` on a function that installs an unwinding handler is an error (E0932, at the `unwind` one function literal deep). F8, F10 | S–M, lane E | VERDICTS-96 `v01`–`v03`, `v09`, `v11`, `v12` as fixtures (`tests/contracts-every-return.test.yo`, the `contracts-runtime-*early-return*` and `contracts-ensures-unwinding-installer` cli-cases) |
 | **E-0c** | v0.2.82 | no | **Landed.** The dead effect code deleted (about 1,300 lines of `src/`, 480 of `tests/internal/`): `effect-analysis.yo` and its types with the never-written `ExprInfo.effect_analysis`, `EvidenceParameter` / `get_evidence_parameters` with the never-set `current_evidence_params`, `_module_type_contains_ctl_field`, and the write-only `EvalContext` fields `is_control_function_type`, `has_control_function_implicit_params`, `is_inside_given_handler`. The evaluator's `given` evidence (`FuncValData.evidence_params`) is live and stays | S | emit-diff identity |
 | **E-1** | v0.2.83 | A | **Landed.** L-1, the `try(expr)` builtin, with VERDICTS-94 §6's additions: inside a closure or an `io.async` body it returns from that body; `try` on `Option`; the error conversion through `From` by value. The evaluator expands it to a binding of the operand and a `match` whose failure arm is an ordinary `return(...)` (`src/evaluator/builtins/try.yo`), so the early-exit drops and E-0b's `ensures` check apply unchanged; the conversion is the prelude-internal `__yo_try_from`. E0934 (the operand or the enclosing result is not a `Result`/`Option` of the same kind, or no enclosing body) and E0935 (no `From`) | M | `tests/try.test.yo`; the `contracts-runtime-try-early-return`, `try-operand-not-result-or-option` and `try-error-not-convertible` cli-cases |
-| **E-1v** | v0.2.83–84 | no | Verifier: an early `return` (and so `try`) is an exit path that owes the `ensures`; F9; `dyn(Box.new(e))` at an `AnyError` slot is an opaque value | M, lane E | VERDICTS-96 `v04`–`v07` as `tests/spec` fixtures; a contracted function using `try` proves |
-| **E-2** | v0.2.83, on a dev-built compiler | — | `yo fix --errors-as-values`. The pilot as prepared PRs: `std/fs`, `src/build-runner.yo`, `src/lsp/` (about 40% of the handler installs, with async). The measurement (§4). The evals: the same tasks written in both styles, as input to the pack | L | §4 |
-| **E-6** | a question, answered by v0.2.84 | — | `issues/questions/2026-11-28-does-future-keep-an-effect-row.md`: with every row `Io`, does `Future(T, E)` keep a row? Recommended no; it deletes bucket B (about 2,100 lines) | — | decided with the AFA lane |
+| **E-1v** | v0.2.83 | no | **Landed.** Verifier: an early `return` (and so `try`) is an exit path that owes the `ensures` (`ensures#N@row:col` per `return`; `verify+` strips an `ensures` assert only when every exit proved it); a `match` arm walks under its own test and the earlier arms' negations; F9; a `Box(Dyn(...))` (`AnyError`) is an opaque sort and `dyn(Box.new(e))` an opaque value; a call the evaluator expanded is walked as its recorded expansion, which is how `try` reaches the walk | M, lane E | VERDICTS-96 `v04`–`v07` as `tests/spec` fixtures (`valid/early-return-ensures.yo`, `result-forward-user-enum.yo`, `result-any-error.yo`, `match-arm-path.yo`; `try-ensures.yo`; `negative/early-return-violates-ensures.yo`); a contracted function using `try` proves (`valid/try-ensures.yo`) |
+| **E-2** | v0.2.83, on a dev-built compiler | — | **The tool and the evals landed** (§2, "The tool as built"; §4, "The evals"); the pilot and the measurement are on parked branches. `yo fix --errors-as-values`. The pilot as prepared PRs: `std/fs`, `src/build-runner.yo`, `src/lsp/` (about 40% of the handler installs, with async). The measurement (§4). The evals: the same tasks written in both styles, as input to the pack | L | §4 |
+| **E-6a** | v0.2.84, the AFA lane, with AFA-4 | A | Drop the future's effect row, step 1: both spellings are accepted. `Future(T)` means row `Io`; E0605 "Name the bundle" fires only for other rows; `io.await(f)` and `io.spawn(f)` inject the receiver; the `BoxFuture` builtins take one type parameter. `yo fix` rewrites `Future(X, Io)` → `Future(X)` and `a.await(f, b)` → `b.await(f)`; the `fix-names-a-futures-io-bundle` migration and its cli-case are deleted. Decision: `issues/fixed/2026-11-28-does-future-keep-an-effect-row.md` | M | tests; cli-cases; cli-diff |
+| **E-6b** | v0.2.85, with AFA-5/6 | B | The tool migrates std, `src/`, tests, docs (both languages) and the pack to the one-argument forms. The prelude declares `BoxFuture(T)`. Capability-row tests become captures | M | develop's battery; cli-diff |
 | **E-3** | v0.2.84 | B | std flips: no `exn` parameter, `Result(T, TypedError)`, `Future(Result(T, E), Io)`; `IoExn` and the 14 `*_exn` twins deleted; `Exception` stays exported while `src/` uses it. Tests, cli-cases, docs and the pack in the same series; `src/`'s std call sites adapted by the tool. It does not wait for a pilot miss's repair: std's cost is not the compiler's | L | develop's battery; cli-diff; `markdown-yo` rebuilt |
 | **E-4a–d** | v0.2.84–85 | B | `src/` by directory: lsp, doc, formatter; build, manifest, resolver; codegen; evaluator. The top-down adapter first, then the tool removes `exn` beneath it. Directory sweeps in announced windows (154 of 273 files change) | L | fixpoint; a time and RSS row per PR; the census zeros (§4) |
 | **E-5** | v0.2.86 (v0.2.85 if E-4d is early) | no | Delete `ctl`, `unwind`, `Exception`, `ResumableException`, the control-bound rules, the flag protocol, the value buffer, the unwind catch in state machines, the registry's unwind half and `tests/algebraic-effects.test.yo`. `ctl` and `unwind` become ordinary unbound names with no special help. The open mechanism docs move to `issues/retired/` | M | fixpoint; a C-size and stage-2-time table; a hello-world has no flag test |
+| **E-6c** | v0.2.86, the last PR, after E-5 and AFA-7 | C | Bucket B is deleted (about 2,100 lines): the row leaves the future type and the prelude signatures; `set_effect` and `bundle_size` go. `Future(T, E)` gets the origin message moved to the second argument, `io.await(f, e)` the ordinary argument-count error. The two bundle issues move to `issues/retired/`. If AFA-7 slips it lands anyway and leaves the cell path a fixed `Io` store | M | fixpoint; develop's battery |
 
 *Judgment* (VERDICTS-96 §6): 7–8 lane-weeks in all, most of it gate time.
 
@@ -238,6 +273,34 @@ VERDICTS-94 §7's E-0a to E-5 stand, with VERDICTS-96 §6's five amendments:
   (b2) as the candidate (reason 7 above). Between +3% and +10% after the repair
   round, the plan continues and the cost is recorded.
 
+**The evals (E-2, 2026-12-02).** Six small tasks (parse a port, sum a list
+stopping at the first failure, look up and parse a key, recover from one
+failure kind and pass the others, count failures without stopping, an async
+file read), each solved as one program by a model (Sonnet, two runs per style)
+against a frozen std: the handler style on develop's std, the values style on
+the pilot's converted `std/fs` (`Result`, `try`, `match`). Each run read the
+pack and its own style's brief, compiled until the output matched, and logged
+every attempt. The five synchronous tasks, written by hand in both styles, are
+`tests/errors-as-values-styles.test.yo`.
+
+| Run | Attempts | Failures from the error style | Functions | Lines |
+| --- | --- | --- | --- | --- |
+| handlers 1 | 6 | 2: a handler cannot capture (`default`, `exn`); E0604, `unwind` leaves the function, not the block | 18 | 194 |
+| handlers 2 | 6 | 1: a handler cannot capture | 16 | 188 |
+| values 1 | 7 | 0 | 9 | 180 |
+| values 2 | 2 | 0 | 10 | 195 |
+
+The values runs met no error-style failure; their attempts went to std's
+surface (`indices`, `String.bytes(i)`) and `&str` comparison. Both handler runs
+hit the capture-free handler on "recover from one failure kind": the handler
+cannot see `default` or rethrow through `exn`, so each wrote a helper that
+unwinds with `(i64, Option(AnyError))` and a caller that downcasts, a `Result`
+by hand. Every catch needs a frame of its own, so the handler programs have
+almost twice the functions. For the pack (E-3): `try(io.await(f(x, io), io))`
+and `.Err(.Missing(_)) => ...` were written right the first time from the
+pack; three of four runs did not know a one-element array is `[x,]` (now in
+the pack; `issues/2026-12-02-a-one-element-array-literal-is-read-as-a-slice-type-with-no-hint-of-the-trailing-comma.md`).
+
 **The census (E-4a–d).** Each PR re-runs VERDICTS-96's census scripts
 (`v96-probes/scripts/`) over the tree and expects, in `src/` and `std/`:
 
@@ -258,9 +321,9 @@ converts; E-5 starts when they are 0 in `src/` and `std/`.
 | v0.2.81 | E-0a; PR A | AFA-0 | SPEC_AND_PROOF PR 1a, 1b; DEFAULT_ON_VERIFICATION S2 |
 | v0.2.82 | E-0b; E-0c | — | E-0b is lane E's |
 | v0.2.83 | E-1; E-2 | AFA-1, AFA-2 | E-1v; `logic` and `lemma` |
-| v0.2.84 | E-3; E-4a, E-4b; E-6 answered | AFA-3 with no unwind in embedded frames; AFA-4 | S3 starts on modules E-3 has converted |
-| v0.2.85 | E-4c, E-4d | AFA-5, AFA-6: std's async files change once more, after E-3 | — |
-| v0.2.86 | E-5; the generators decision (moved from v0.2.88 on 2026-12-01) | AFA-7, after E-5 | — |
+| v0.2.84 | E-3; E-4a, E-4b; E-6a | AFA-3 with no unwind in embedded frames; AFA-4 | S3 starts on modules E-3 has converted |
+| v0.2.85 | E-4c, E-4d; E-6b | AFA-5, AFA-6: std's async files change once more, after E-3 | — |
+| v0.2.86 | E-5; E-6c; the generators decision (moved from v0.2.88 on 2026-12-01) | AFA-7, after E-5 | — |
 
 - **v0.2.81 does not slip:** E-0a is documents, and PR A is ready.
 - **Against AFA.** If E-5 slips past AFA-7, AFA-7 waits for it. If the AFA
@@ -282,9 +345,9 @@ converts; E-5 starts when they are 0 in `src/` and `std/`.
 | VERDICTS-89 PR B (no fall-through) | Closed 2026-11-28 by maintainer decision, without merging; the branch `wip/v0281-ctl-resume-b` is kept for the record. Its issue stays open and retires with E-5 |
 | F1–F7 | Not fixed. Each doc says so and moves to `issues/retired/` with E-5. A census finds no statement in `src/` or `std/` that can reach F1, F4 or F5; F2, F3 and F6 need a program that moves a handler out of its frame. A user program on v0.2.81–85 can still meet F1 or F5, and the roadmap withholds the soundness claim while an S1 is open |
 | F8 | Fixed in v0.2.82 as a contract fix (E-0b) |
-| F9 | Fixed by E-1v |
+| F9 | Fixed by E-1v (v0.2.83) |
 | F10 | Fixed by E-0b, which rewrites the same wrapper |
-| The other open mechanism issues | Documented only; retired with E-5: the Windows heap corruption (S2), the unwinding closure's temp (S2), the unwound task's locals (S2), the conditional-unwind leak (S3), the shared-cell diagnostic (S3). The two bundle issues retire with E-6. E-3 removes the throwing `fs` path the Windows issue needs |
+| The other open mechanism issues | Documented only; retired with E-5: the Windows heap corruption (S2), the unwinding closure's temp (S2), the unwound task's locals (S2), the conditional-unwind leak (S3), the shared-cell diagnostic (S3). The two bundle issues retire with E-6c. E-3 removes the throwing `fs` path the Windows issue needs |
 | `issues/fixed/2026-10-24-a-construction-passed-to-an-unknown-effect-callee-escapes-the-borrow-assert.md` (S1) | Not a mechanism issue: "effect" there is the mutation summary. Fixed by lane A |
 | VERDICTS-89 findings 2 and 3 (`-> never`) | General bugs, fixed on their own as filler: finding 2 reproduces with a plain `fn(code : i32) -> never` value in statement position (VERDICTS-96 `v08`). Their docs arrive with PR A; the doc of finding 2 records that it is not `ctl`-only |
 | The parked question "a non-resuming operation is `ctl` returning `never`" | Answered "not adopted: the operation is deleted". It arrives with PR A and moves to `issues/retired/` once PR A has merged |
@@ -294,9 +357,9 @@ converts; E-5 starts when they are 0 in `src/` and `std/`.
 Filed with this plan:
 
 - F8 (S1): `issues/fixed/2026-11-28-a-run-time-ensures-is-skipped-by-an-early-return-or-an-unwind.md`;
-- F9 (S2): `issues/2026-11-28-a-verified-function-that-passes-on-a-callees-result-with-a-user-error-enum-gets-a-solver-error.md`;
+- F9 (S2): `issues/fixed/2026-11-28-a-verified-function-that-passes-on-a-callees-result-with-a-user-error-enum-gets-a-solver-error.md` (fixed by E-1v);
 - F10 (S2): `issues/fixed/2026-11-28-a-bare-variant-at-a-block-tail-is-not-inferred-when-the-function-has-an-ensures.md`;
-- E-6: `issues/questions/2026-11-28-does-future-keep-an-effect-row.md`;
+- E-6: `issues/fixed/2026-11-28-does-future-keep-an-effect-row.md`;
 - generators: `issues/questions/2026-11-28-generators-on-frames.md`; the design is [`GENERATORS`](GENERATORS.md) (VERDICTS-97).
 
 ## 7. Docs and naming
