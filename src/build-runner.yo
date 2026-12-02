@@ -72,10 +72,11 @@ _(env : warm_dbg_env) :: import("std/env");
   resolve_import_roots,
   read_lock_text,
   dependency_dir,
-  file_exists_sync
+  file_exists_sync,
+  abs_under,
+  LOCK_FILENAME
 } :: import("./manifest.yo");
-{ install_dependencies } :: import("./install-command.yo");
-{ ResolveMode } :: import("./resolver.yo");
+{ ResolveMode, ResolveOptions, resolve_and_fetch } :: import("./resolver.yo");
 { resolve_all_system_libraries } :: import("./pkg-config.yo");
 { DocCommandOptions, run_doc } :: import("./doc-command.yo");
 { TargetInfo, parse_target, host_target, is_target_windows, is_target_macos, is_target_wasm, _find_available_compiler } :: import("./target.yo");
@@ -382,15 +383,6 @@ _manifest_roots :: (fn(manifest : &Manifest, exn : Exception) -> ImportRoots)(
     }
   )
 );
-/// Would `yo install` make some unavailable import available?
-_has_fetchable_unavailable :: (fn(roots : &ImportRoots) -> bool)({
-  (i : usize) = usize(0);
-  while(i < roots.unavailable.len(), {
-    if(roots.unavailable(i).fetchable, return(true));
-    i = (i + usize(1));
-  });
-  false
-});
 /// A copy of `g_import_lines` for a compile (a module-level container is
 /// read through a plain fn, never captured by an async body directly).
 _import_lines :: (fn() -> ArrayList(String))({
@@ -402,13 +394,19 @@ _import_lines :: (fn() -> ArrayList(String))({
   });
   out
 });
-/// Compute `g_import_lines` for this build. A git dependency that is not in
-/// the cache is fetched first (the same resolution `yo install` runs), so a
-/// fresh clone builds without a separate step; a dependency that is still
-/// unavailable afterwards fails the build with its reason. Every
-/// `build.dependency("name")` the build file referenced must be declared by
-/// the manifest. Every await is a top-level statement of the async body on
-/// purpose (see compile_artifact).
+/// Compute `g_import_lines` for this build. `yo build` obeys the lock the
+/// way `yo install` does (plans/archive/BUILD_AND_DEPENDENCY_SYSTEM_REDESIGN.md
+/// §4.3): whenever the project declares a dependency or has a `yo.lock`, the
+/// install resolution runs first — a lock that still satisfies `yo.toml` is
+/// used without the network, a changed manifest is re-resolved and the lock
+/// rewritten (with `--locked`, E1503), a git dependency missing from the
+/// store is fetched (so a fresh clone builds without a separate step), and
+/// every store tree the build reads is re-hashed against the lock (a
+/// modified one is E1504, not repaired). A dependency still unavailable
+/// afterwards fails the build with its reason. Every `build.dependency("name")`
+/// the build file referenced must be declared by the manifest. Every await
+/// is a top-level statement of the async body on purpose (see
+/// compile_artifact).
 resolve_build_import_roots :: (
   fn(
     manifest_opt : &Option(Manifest),
@@ -442,15 +440,16 @@ resolve_build_import_roots :: (
       });
       ri = (ri + usize(1));
     });
-    roots := _manifest_roots(&manifest, e.exn);
-    needs_fetch := _has_fetchable_unavailable(&roots);
-    if(needs_fetch && verbose, {
-      println(String.from("Dependencies not cached — fetching..."));
+    // Deciding by "is some tree missing" instead (as this did) built the old
+    // version under a changed pin, `--locked` included, because the lock was
+    // consulted by name alone.
+    lock_present := file_exists_sync(abs_under(manifest.dir.clone(), String.from(LOCK_FILENAME)));
+    needs_resolve := ((manifest.dependencies.len() > usize(0)) || lock_present);
+    if(needs_resolve, {
+      options := ResolveOptions(mode : ResolveMode.Install, locked : locked, offline : offline, verbose : verbose, quiet : true, repair_store : false);
+      _ := e.io.await(resolve_and_fetch(&manifest, options, e.io, e.exn), e);
     });
-    if(needs_fetch, {
-      _ := e.io.await(install_dependencies(&manifest, ResolveMode.Install, locked, offline, verbose, e.io, e.exn), e);
-    });
-    final_roots := if(needs_fetch, _manifest_roots(&manifest, e.exn), roots);
+    final_roots := _manifest_roots(&manifest, e.exn);
     if(final_roots.unavailable.len() > usize(0), {
       e.exn.throw(dyn(Box.new(`Error: dependency "${final_roots.unavailable(usize(0)).name}": ${final_roots.unavailable(usize(0)).reason}`)));
     });
@@ -887,16 +886,20 @@ _collect_linked_static_libs :: (
 /// shared library is found by the loader at RUN time, so its directory travels
 /// with the program as an rpath — otherwise the program builds and then dies
 /// with "image not found". Windows resolves DLLs by directory, so it gets no
-/// rpath. Returns flat pairs: `-L`, dir, `-l`, name, … followed by the rpath
-/// flags, which the caller appends to `--cflags`.
+/// rpath. Fills each library's directory and link name, and in `files_out`
+/// the library file itself (`<dir>/lib<name><shared_ext>`) — what the
+/// consumer's stamp hashes, since a link name says nothing about the bytes.
 _collect_linked_shared_libs :: (
   fn(
     registry : &BuildRegistry,
     artifact : &BuildArtifact,
     project_dir : &String,
     effective_target : &String,
+    target_triple_opt : &Option(String),
+    shared_ext : &String,
     dirs_out : &mut ArrayList(String),
-    names_out : &mut ArrayList(String)
+    names_out : &mut ArrayList(String),
+    files_out : &mut ArrayList(String)
   ) -> unit
 )({
   seen := ArrayList(String).new();
@@ -924,7 +927,10 @@ _collect_linked_shared_libs :: (
           match(
             lib.kind,
             .SharedLibrary => {
-              dirs_out.push(_artifact_output_dir(&lib, project_dir.clone(), effective_target.clone(), "lib"));
+              lib_dir := _artifact_output_dir(&lib, project_dir.clone(), effective_target.clone(), "lib");
+              file_name := get_artifact_output_file_name(lib.kind, lib.name.clone(), lib.target.clone(), &lib.c_flags, target_triple_opt);
+              files_out.push(`${lib_dir}/${file_name}${shared_ext}`);
+              dirs_out.push(lib_dir);
               names_out.push(lib.name.clone());
               (k : usize) = usize(0);
               while(k < lib.linked_artifacts.len(), {
@@ -1515,22 +1521,20 @@ _split_dep_entry :: (fn(line : &String) -> _DepEntry)({
   });
   _DepEntry(hash : h, path : p)
 });
-/// `yo.toml` / `yo.lock` as stamp entries (`<path> <sha256>`), skipping either
-/// when absent — both are legitimately optional. Hashed ONCE before the child
-/// compile and shared by both stamp passes, so a manifest edit during the
-/// compile cannot be absorbed into the recorded stamp.
-_manifest_stamp_entries :: (
-  fn(project_dir : &String, io : Io) -> Impl(Future(ArrayList(String), IoExn))
+/// Files the child compile reads that no depfile names, as stamp entries
+/// (`<path> <sha256>`), skipping a file that is absent — an absent input's
+/// later appearance changes the entry list, which is what invalidates.
+/// Hashed ONCE before the child compile and shared by both stamp passes, so
+/// an edit during the compile cannot be absorbed into the recorded stamp.
+_file_stamp_entries :: (
+  fn(paths : &ArrayList(String), io : Io) -> Impl(Future(ArrayList(String), IoExn))
 )({
-  owned_project_dir := project_dir.clone();
+  owned_paths := paths.clone();
   io.async((e : IoExn) => {
     out := ArrayList(String).new();
-    names := ArrayList(String).new();
-    names.push(String.from("yo.toml"));
-    names.push(String.from("yo.lock"));
     (i : usize) = usize(0);
-    while(i < names.len(), {
-      p := Path.new(owned_project_dir.clone()).join(Path.new(&names(i))).to_string();
+    while(i < owned_paths.len(), {
+      p := owned_paths(i).clone();
       // Bind the awaited value FIRST. An `io.await` inline in a match
       // SCRUTINEE inside an `io.async` body emits `switch (.tag)` with no
       // scrutinee — invalid C, caught only by the C compiler
@@ -1548,6 +1552,17 @@ _manifest_stamp_entries :: (
     });
     out
   })
+});
+/// `yo.toml` / `yo.lock` as stamp entries, skipping either when absent — both
+/// are legitimately optional. They are resolution inputs: changing either
+/// changes what `import("dep")` means.
+_manifest_stamp_entries :: (
+  fn(project_dir : &String, io : Io) -> Impl(Future(ArrayList(String), IoExn))
+)({
+  paths := ArrayList(String).new();
+  paths.push(Path.new(project_dir.clone()).join(Path.new(String.from("yo.toml"))).to_string());
+  paths.push(Path.new(project_dir.clone()).join(Path.new(String.from("yo.lock"))).to_string());
+  _file_stamp_entries(&paths, io)
 });
 /// The solver every compile of this build would use, for the stamp: its
 /// `--version` line, or what is wrong with it. Probed once per process.
@@ -1627,11 +1642,12 @@ _fetch_solver_on_first_need :: (fn(offline : bool, io : Io) -> Impl(Future(unit,
 ///     instead of the bytes the compile consumed, so an edit landing during the
 ///     compile was absorbed and the stale artifact served forever.
 ///
-/// `manifest_entries` carries `yo.toml` / `yo.lock` already hashed. They are
-/// resolution inputs no depfile names, and they have the same mid-compile
-/// window, so the caller hashes them ONCE before the compile and passes the
-/// same values to both passes. Empty means "compute them from disk" (the
-/// decision pass's own call).
+/// `manifest_entries` carries the inputs no depfile names, already hashed:
+/// `yo.toml` / `yo.lock` (resolution inputs) and the files the artifact
+/// links (`--extern` files, linked libraries). They have the same
+/// mid-compile window, so the caller hashes them ONCE before the compile and
+/// passes the same values to both passes. Empty means "compute `yo.toml` /
+/// `yo.lock` from disk" (the decision pass's own call).
 artifact_input_stamp :: (
   fn(
     argv : &ArrayList(String),
@@ -2055,13 +2071,17 @@ compile_artifact :: (
     // directory travels as an rpath so the loader still finds them (§4.5.3).
     shared_dirs := ArrayList(String).new();
     shared_names := ArrayList(String).new();
+    shared_files := ArrayList(String).new();
     _collect_linked_shared_libs(
       &ctx.*.registry,
       &artifact,
       ctx.*.project_dir.clone(),
       effective_target.clone(),
+      &ctx.*.target_triple,
+      &shared_ext,
       &mut shared_dirs,
-      &mut shared_names
+      &mut shared_names,
+      &mut shared_files
     );
     rpath_flags := ArrayList(String).new();
     i = usize(0);
@@ -2252,6 +2272,24 @@ compile_artifact :: (
     // decision pass and the record pass
     // (issues/fixed/yo-build-artifact-cache-serves-a-stale-binary.md).
     manifest_entries := e.io.await(_manifest_stamp_entries(ctx.*.project_dir.clone(), e.io), e);
+    // What the child LINKS is an input too, and no depfile names it: every
+    // `--extern` file (a C source, the archive of a linked static library)
+    // and every linked shared library. Their PATHS ride in argv, but a path
+    // says nothing about the bytes — a linked library rebuilt from edited
+    // sources kept the consumer "cached" with the old archive linked in.
+    // A linked artifact is always built before its consumer (a DAG edge), so
+    // its output is final here.
+    link_inputs := ArrayList(String).new();
+    (li : usize) = usize(0);
+    while((li + usize(1)) < cmd_args.len(), {
+      if(cmd_args(li) == "--extern", {
+        link_inputs.push(cmd_args(li + usize(1)).clone());
+      });
+      li = (li + usize(1));
+    });
+    link_inputs.extend(shared_files.clone());
+    link_entries := e.io.await(_file_stamp_entries(&link_inputs, e.io), e);
+    manifest_entries.extend(link_entries);
     stamp_raw := e.io.await(
       artifact_input_stamp(
         &stamp_inputs,

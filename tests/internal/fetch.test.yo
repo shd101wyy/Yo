@@ -4,12 +4,22 @@ pragma(Pragma.SkipWasm32Wasi); // the store-reuse test spawns native git childre
 { ArrayList } :: import("std/collections/array-list");
 { DirEntry, FileType, create_dir_all } :: import("std/fs/dir");
 { write_string, read_to_string, exists } :: import("std/fs/file");
-{ remove_dir_all } :: import("std/fs/walker");
+{ symlink_metadata } :: import("std/fs/metadata");
 { Path } :: import("std/path");
-{ Rng } :: import("std/rand");
 { temp_dir } :: import("std/env");
-{ Exception, IoExn } :: import("std/error");
-{ normalize_line_endings, sort_dir_entries, is_local_git_path, git_remote_url, commit_from_ls_remote, fetch_package, git_command } :: import("../../src/fetch.yo");
+{ AnyError, Exception, IoExn } :: import("std/error");
+{ YoError } :: import("../../src/error.yo");
+{
+  normalize_line_endings,
+  sort_dir_entries,
+  is_local_git_path,
+  git_remote_url,
+  commit_from_ls_remote,
+  fetch_package,
+  git_command,
+  set_tree_writable,
+  remove_store_tree
+} :: import("../../src/fetch.yo");
 { assert, panic } :: import("std/assert");
 // ---------------------------------------------------------------------------
 // normalize_line_endings
@@ -183,23 +193,14 @@ _fm_git :: (fn(dir : &String, io : Io, e : IoExn, (a : &(str, static)) ?= "", (b
     e.exn.throw(dyn(Box.new(`git ${a} failed in ${dir}`)));
   });
 });
-test("fetch_package: a mutated inner file of a stored tree is detected and the tree re-fetched", {
-  // The 2026-11-01 store corruption: a tool edited an inner file of a
-  // PRESENT store entry; the `.verified` marker still stood, so the locked
-  // reuse path trusted the mutated bytes and every project on the machine
-  // compiled them. The reuse path must re-hash the tree and re-fetch it
-  // (issues/fixed/2026-11-01-a-mutated-store-entry-is-reused-by-install-locked.md).
-  mut(rng) := Rng.from_entropy();
-  root := temp_dir().join(Path.new(`yo_fm_${rng.next_u64().to_string()}`));
-  mk := Exception(
-    throw : (
-      err -> {
-        assert(false, `fixture io failed: ${err.*}`);
-        unwind(());
-      }
-    )
-  );
-  ioexn := IoExn(io : io, exn : mk);
+/// A one-commit repository and an empty cache under `root` (removed first:
+/// a previous run's read-only store tree outlives its test). Returns the
+/// repository, the cache and the commit.
+_FmFixture :: struct(repo : String, cache : String, sha : String);
+_fm_fixture :: (fn(root : &Path, io : Io, ioexn : IoExn) -> _FmFixture)({
+  if(io.await(exists(root.clone(), io), io), {
+    io.await(remove_store_tree(root.to_string(), io), ioexn);
+  });
   repo := root.join(Path.new(String.from("repo"))).to_string();
   io.await(create_dir_all(Path.new(repo.clone()), io), ioexn);
   _fm_git(&repo, io, ioexn, "init", "--quiet");
@@ -221,27 +222,112 @@ test("fetch_package: a mutated inner file of a stored tree is detected and the t
   // fetch: the store (the lock file and the landed trees), the bare mirrors.
   io.await(create_dir_all(Path.new(`${cache}/store`), io), ioexn);
   io.await(create_dir_all(Path.new(`${cache}/git`), io), ioexn);
+  _FmFixture(repo : repo, cache : cache, sha : sha)
+});
+/// Is `path`'s owner-write bit clear?
+_fm_read_only :: (fn(path : &String, io : Io, ioexn : IoExn) -> bool)({
+  md := io.await(symlink_metadata(Path.new(path.clone()), io), ioexn);
+  ((md.mode() & u32(0o200)) == u32(0))
+});
+test("fetch_package: a landed tree is read-only; a mutated one is detected and re-fetched", {
+  // The 2026-11-01 store corruption: a tool edited an inner file of a
+  // PRESENT store entry; the `.verified` marker still stood, so the locked
+  // reuse path trusted the mutated bytes and every project on the machine
+  // compiled them. The tree now lands read-only, so a stray writer fails;
+  // one that restores write permission first is still caught by the reuse
+  // path's re-hash, which re-fetches the tree under `repair` (`yo install`)
+  // (issues/fixed/2026-11-01-a-mutated-store-entry-is-reused-by-install-locked.md).
+  root := temp_dir().join(Path.new(String.from("yo_fm_store_repair")));
+  mk := Exception(
+    throw : (
+      err -> {
+        assert(false, `fixture io failed: ${err.*}`);
+        unwind(());
+      }
+    )
+  );
+  ioexn := IoExn(io : io, exn : mk);
+  fx := _fm_fixture(&root, io, ioexn);
   no_lock := Option(String).None;
   first := io.await(
-    fetch_package(cache.clone(), String.from("fmdep"), repo.clone(), sha.clone(), &no_lock, &no_lock, false, false, false, io, mk),
+    fetch_package(fx.cache.clone(), String.from("fmdep"), fx.repo.clone(), fx.sha.clone(), &no_lock, &no_lock, false, false, true, false, io, mk),
     ioexn
   );
-  locked_commit := Option(String).Some(sha.clone());
+  assert(_fm_read_only(`${first.dir}/lib.yo`, io, ioexn), "a landed file is read-only");
+  assert(_fm_read_only(&first.dir, io, ioexn), "a landed directory is read-only");
+  locked_commit := Option(String).Some(fx.sha.clone());
   locked_integrity := Option(String).Some(first.integrity.clone());
   second := io.await(
-    fetch_package(cache.clone(), String.from("fmdep"), repo.clone(), sha.clone(), &locked_commit, &locked_integrity, false, false, false, io, mk),
+    fetch_package(fx.cache.clone(), String.from("fmdep"), fx.repo.clone(), fx.sha.clone(), &locked_commit, &locked_integrity, false, false, true, false, io, mk),
     ioexn
   );
   landed := io.await(exists(Path.new(`${second.dir}/lib.yo`), io), io);
   assert(landed, "the locked reuse found the landed tree");
-  // The corruption: write into the STORED tree, marker and all.
+  // The corruption: a writer that restores write permission, then writes
+  // into the STORED tree, marker and all.
+  io.await(set_tree_writable(&second.dir, true, io), ioexn);
   io.await(write_string(Path.new(`${second.dir}/lib.yo`), String.from("VERSION :: `9.9.9`;\n"), io), ioexn);
   third := io.await(
-    fetch_package(cache.clone(), String.from("fmdep"), repo.clone(), sha.clone(), &locked_commit, &locked_integrity, false, false, false, io, mk),
+    fetch_package(fx.cache.clone(), String.from("fmdep"), fx.repo.clone(), fx.sha.clone(), &locked_commit, &locked_integrity, false, false, true, false, io, mk),
     ioexn
   );
   text := io.await(read_to_string(Path.new(`${third.dir}/lib.yo`), io), ioexn);
   assert(text.contains(String.from("1.0.0")), "the mutated inner file was re-fetched pristine");
   assert(!text.contains(String.from("9.9.9")), "no mutated byte survives the reuse");
-  io.await(remove_dir_all(root.clone(), io), ioexn);
+  assert(_fm_read_only(`${third.dir}/lib.yo`, io, ioexn), "the re-fetched tree is read-only again");
+  io.await(remove_store_tree(root.to_string(), io), ioexn);
+});
+/// The E1504 assertion of the capture-free handler below.
+_fm_expect_e1504 :: (fn(err : &AnyError) -> unit)(
+  match(
+    downcast(&err.*, YoError),
+    .Some(ye) => match(
+      ye.diagnostics.get_cloned(usize(0)),
+      .Some(d) => match(
+        &d.code,
+        .Some(c) => assert(c.* == "E1504", `the failure is E1504, got ${c}`),
+        .None => assert(false, "the primary diagnostic carries no code")
+      ),
+      .None => assert(false, "a diagnostic group must have an entry")
+    ),
+    .None => assert(false, `the failure must be a coded YoError, got: ${err.*.*}`)
+  )
+);
+test("fetch_package: without repair (yo build) a mutated stored tree is error[E1504]", {
+  // `yo build` re-hashes every store tree it compiles against; a tree that
+  // no longer hashes to its name is reported with the repair command rather
+  // than silently replaced.
+  root := temp_dir().join(Path.new(String.from("yo_fm_store_e1504")));
+  mk := Exception(
+    throw : (
+      err -> {
+        assert(false, `fixture io failed: ${err.*}`);
+        unwind(());
+      }
+    )
+  );
+  ioexn := IoExn(io : io, exn : mk);
+  fx := _fm_fixture(&root, io, ioexn);
+  no_lock := Option(String).None;
+  first := io.await(
+    fetch_package(fx.cache.clone(), String.from("fmdep"), fx.repo.clone(), fx.sha.clone(), &no_lock, &no_lock, false, false, true, false, io, mk),
+    ioexn
+  );
+  io.await(set_tree_writable(&first.dir, true, io), ioexn);
+  io.await(write_string(Path.new(`${first.dir}/lib.yo`), String.from("VERSION :: `9.9.9`;\n"), io), ioexn);
+  locked_commit := Option(String).Some(fx.sha.clone());
+  locked_integrity := Option(String).Some(first.integrity.clone());
+  exn := Exception(
+    throw : (
+      err -> {
+        _fm_expect_e1504(&err);
+        unwind(());
+      }
+    )
+  );
+  io.await(
+    fetch_package(fx.cache.clone(), String.from("fmdep"), fx.repo.clone(), fx.sha.clone(), &locked_commit, &locked_integrity, false, false, false, false, io, exn),
+    IoExn(io : io, exn : exn)
+  );
+  assert(false, "a mutated tree must not be reused without repair");
 });

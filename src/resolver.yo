@@ -907,7 +907,13 @@ ResolveOptions :: struct(
   locked : bool,
   /// Fail instead of touching the network.
   offline : bool,
-  verbose : bool
+  verbose : bool,
+  /// Say nothing when `yo.lock` is already up to date (`yo build`, which
+  /// resolves on every run; `yo install` reports it).
+  quiet : bool,
+  /// Re-fetch a stored tree that no longer hashes to its name (`yo install`)
+  /// instead of failing with E1504 (`yo build`) — `fetch_package`'s `repair`.
+  repair_store : bool
 );
 derive(ResolveOptions, Clone);
 /// One package of the graph while it is being resolved: an element of
@@ -1352,6 +1358,7 @@ _resolve_package :: (
         &expected_integrity,
         refresh && chosen.is_branch(),
         state.*.options.offline,
+        state.*.options.repair_store,
         verbose,
         e.io,
         e.exn
@@ -1546,7 +1553,8 @@ resolve_and_fetch :: (
     });
     if(write_lock, {
       println(`Wrote yo.lock (${new_lock.packages.len().to_string()} package(s)).`);
-    }, {
+    });
+    if(!write_lock && !options.quiet, {
       println("yo.lock is up to date.");
     });
     // For `yo cache gc`: a project whose lock names store trees is recorded,

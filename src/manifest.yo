@@ -644,11 +644,7 @@ derive(ImportRoot, Clone);
 /// generic "module not found".
 UnavailableImport :: struct(
   name : String,
-  reason : String,
-  /// True when `yo install` would make it available (a git dependency that
-  /// is not fetched); false for a missing path or a package without a
-  /// module root, which no fetch repairs.
-  fetchable : bool
+  reason : String
 );
 /// What `resolve_import_roots` computes for one project.
 ImportRoots :: struct(
@@ -660,8 +656,8 @@ ImportRoots :: struct(
 /// is its entry in the ROOT project's `yo.lock` mapped into the store by its
 /// integrity hash (`<cache>/store/sha256/<hash>/<subdir>`) — dependencies'
 /// own git dependencies are recorded in the root lock too.
-_unavailable :: (fn(name : &String, reason : &String, fetchable : bool) -> UnavailableImport)(
-  UnavailableImport(name : name.clone(), reason : reason.clone(), fetchable : fetchable)
+_unavailable :: (fn(name : &String, reason : &String) -> UnavailableImport)(
+  UnavailableImport(name : name.clone(), reason : reason.clone())
 );
 dependency_dir :: (
   fn(
@@ -675,7 +671,7 @@ dependency_dir :: (
     .Path(p) => {
       dir := abs_under(declaring_dir, p.clone());
       if(!file_exists_sync(dir.clone()), {
-        return(Result(String, UnavailableImport).Err(_unavailable(dep.name.clone(), `path dependency "${dep.name}" points at ${dir}, which does not exist`, false)));
+        return(Result(String, UnavailableImport).Err(_unavailable(dep.name.clone(), `path dependency "${dep.name}" points at ${dir}, which does not exist`)));
       });
       Result(String, UnavailableImport).Ok(dir)
     },
@@ -686,33 +682,33 @@ dependency_dir :: (
           parse_lock_file(&t.*),
           .Ok(l) => l,
           .Err(msg) => {
-            return(Result(String, UnavailableImport).Err(_unavailable(dep.name.clone(), `git dependency "${dep.name}": ${msg} — run \`yo install\``, true)));
+            return(Result(String, UnavailableImport).Err(_unavailable(dep.name.clone(), `git dependency "${dep.name}": ${msg} — run \`yo install\``)));
           }
         ),
         .None => {
-          return(Result(String, UnavailableImport).Err(_unavailable(dep.name.clone(), `git dependency "${dep.name}" is not installed (no yo.lock) — run \`yo install\``, true)));
+          return(Result(String, UnavailableImport).Err(_unavailable(dep.name.clone(), `git dependency "${dep.name}" is not installed (no yo.lock) — run \`yo install\``)));
         }
       );
       entry := match(
         find_lock_entry(&lock, dep.name.clone()),
         .Some(e) => e,
         .None => {
-          return(Result(String, UnavailableImport).Err(_unavailable(dep.name.clone(), `git dependency "${dep.name}" is not installed (no yo.lock entry) — run \`yo install\``, true)));
+          return(Result(String, UnavailableImport).Err(_unavailable(dep.name.clone(), `git dependency "${dep.name}" is not installed (no yo.lock entry) — run \`yo install\``)));
         }
       );
       if(entry.integrity.len() == usize(0), {
-        return(Result(String, UnavailableImport).Err(_unavailable(dep.name.clone(), `git dependency "${dep.name}" has no integrity hash in yo.lock — run \`yo install\``, true)));
+        return(Result(String, UnavailableImport).Err(_unavailable(dep.name.clone(), `git dependency "${dep.name}" has no integrity hash in yo.lock — run \`yo install\``)));
       });
       stored := match(
         store_tree_dir(get_global_cache_dir(), entry.integrity.clone()),
         .Ok(d) => d,
         .Err(msg) => {
-          return(Result(String, UnavailableImport).Err(_unavailable(dep.name.clone(), `git dependency "${dep.name}": yo.lock ${msg} — run \`yo install\``, true)));
+          return(Result(String, UnavailableImport).Err(_unavailable(dep.name.clone(), `git dependency "${dep.name}": yo.lock ${msg} — run \`yo install\``)));
         }
       );
       dir := if(subdir.len() == usize(0), stored, abs_under(&stored, subdir.clone()));
       if(!file_exists_sync(dir.clone()), {
-        return(Result(String, UnavailableImport).Err(_unavailable(dep.name.clone(), `git dependency "${dep.name}" is not in the store (${dir}) — run \`yo install\``, true)));
+        return(Result(String, UnavailableImport).Err(_unavailable(dep.name.clone(), `git dependency "${dep.name}" is not in the store (${dir}) — run \`yo install\``)));
       });
       Result(String, UnavailableImport).Ok(dir)
     }
@@ -796,7 +792,7 @@ _register_package_roots :: (
       if(is_root, {
         return(Result(unit, String).Ok(()));
       });
-      out.unavailable.push(_unavailable(entry.name.clone(), `"${entry.name}" (${entry.dir}) declares no default module: add [modules] default = "src/lib.yo" to its yo.toml, or provide src/lib.yo, index.yo or ${entry.name}.yo`, false));
+      out.unavailable.push(_unavailable(entry.name.clone(), `"${entry.name}" (${entry.dir}) declares no default module: add [modules] default = "src/lib.yo" to its yo.toml, or provide src/lib.yo, index.yo or ${entry.name}.yo`));
       Result(unit, String).Ok(())
     }
   )

@@ -87,7 +87,7 @@ pragma(Pragma.AllowUnsafe);
 { generate_unsafe_report, format_unsafe_report, unsafe_report_to_json } :: import("./unsafe-report.yo");
 { generate_public_safe_report, format_public_safe_report, public_safe_report_to_json } :: import("./public-safe-report.yo");
 { HashMap } :: import("std/collections/hash-map");
-{ remove_dir_all, gc_store } :: import("./fetch.yo");
+{ remove_store_tree, gc_store } :: import("./fetch.yo");
 {
   verify_mode_of_string,
   default_verify_run_config,
@@ -9003,8 +9003,9 @@ _cache_clean :: (
     d := dirs(i).clone();
     i = (i + usize(1));
     d_present := io.await(exists(Path.new(d.clone()), io), io);
+    // `remove_store_tree`: the store's trees are read-only.
     if(d_present, {
-      io.await(remove_dir_all(Path.new(&d), io), e);
+      io.await(remove_store_tree(&d, io), e);
     });
   });
   files := ArrayList(String).new();
@@ -10461,7 +10462,7 @@ Options:
   -t, --target <triple>     Cross-compile target
   --sysroot <dir>           Sysroot for cross-compilation
   -D<name>=<value>          Pass an option to build.yo
-  --locked                  Fail if fetching dependencies would change yo.lock
+  --locked                  Fail if resolving dependencies would change yo.lock
   --offline                 Fail if fetching dependencies would need the network
   --frozen                  --locked and --offline
   --require-solver          Fail when proofs are due and no Z3 solver runs (also YO_REQUIRE_SOLVER=1)
@@ -10493,7 +10494,7 @@ Examples:
   -t, --target <triple>     交叉编译目标
   --sysroot <dir>           交叉编译的 sysroot
   -D<name>=<value>          给 build.yo 传递选项
-  --locked                  若抓取依赖会改动 yo.lock 则失败
+  --locked                  若解析依赖会改动 yo.lock 则失败
   --offline                 若抓取依赖需要联网则失败
   --frozen                  同时 --locked 与 --offline
   --require-solver          需要证明却没有可运行的 Z3 求解器时失败（亦可设 YO_REQUIRE_SOLVER=1）

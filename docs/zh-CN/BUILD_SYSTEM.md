@@ -695,7 +695,7 @@ Options:
   --list-options         列出此构建文件声明的选项
   -j, --jobs <N>         同一 DAG 层级最多同时运行 N 个节点（默认 1）
   --list-steps           列出可用的构建步骤
-  --locked               若抓取依赖会改动 yo.lock 则失败
+  --locked               若解析依赖会改动 yo.lock 则失败
   --offline              若抓取依赖需要联网则失败
   --frozen               同时 --locked 与 --offline
   --require-solver       需要证明却没有可运行的 Z3 求解器时失败（亦可设 YO_REQUIRE_SOLVER=1）
@@ -710,7 +710,9 @@ Options:
 只有当某个**输入**发生变化时，产物才会重新编译。输入就是上一次编译真正打开过的
 文件——它到达的每一个 `.yo` 模块，仅此而已——再加上该次编译自身的参数列表、编译器
 版本、编译器可执行文件本身（路径、大小与修改时间）、它用来证明的 Z3 求解器（其
-`--version` 输出，或没有求解器这一事实），以及项目的 `yo.toml` 与 `yo.lock`。
+`--version` 输出，或没有求解器这一事实）、项目的 `yo.toml` 与 `yo.lock`，以及产物所链接
+的一切的字节：交给它的每个 C 源文件与静态库归档，以及它链接的每个共享库。改动被链接库
+的源码会重建该库，变化后的归档会让链接它的每个可执行文件重新链接。
 
 子编译进程用 `yo compile --emit-deps <file>` 记录这份清单，每行一个路径，写在产物
 旁边（`<output>.deps`）。下一次构建只对这些文件求哈希；若哈希与记录的
@@ -1054,7 +1056,7 @@ Error: no tag of https://github.com/user/utils satisfies every requirement on "u
   - json-yo requires version "^1"
 ```
 
-每个项目一个扁平的导入命名空间，意味着每个依赖名只有一个版本，因此请锁定其中一个（`tag = "…"`）或放宽另一个的范围。选出的源码树抓取到全局缓存并记录到 `yo.lock`。仍满足所有需求的锁条目**不访问网络**直接复用，因此新克隆的项目运行 `yo install` 就能得到记录的提交；`yo update` 才会移动它们。`yo build` 对缓存缺失的依赖自动执行同一步骤。
+每个项目一个扁平的导入命名空间，意味着每个依赖名只有一个版本，因此请锁定其中一个（`tag = "…"`）或放宽另一个的范围。选出的源码树抓取到全局缓存并记录到 `yo.lock`。仍满足所有需求的锁条目**不访问网络**直接复用，因此新克隆的项目运行 `yo install` 就能得到记录的提交；`yo update` 才会移动它们。对声明了依赖或带有 `yo.lock` 的项目，`yo build` 每次构建都运行同一套解析：仍满足 `yo.toml` 的锁不访问网络直接使用，变化了的清单会被重新解析并改写锁（与 `yo install` 相同），缓存缺失的依赖会被抓取。
 
 | 标志 | 含义 |
 | --- | --- |
@@ -1063,7 +1065,7 @@ Error: no tag of https://github.com/user/utils satisfies every requirement on "u
 | `--frozen` | 两者兼有 |
 | `yo update --latest` | 解析前查找每个指名依赖的最新发布版，若在当前 `version` 范围之外，则把 `yo.toml` 中的范围改写为 `^X.Y.Z` |
 
-`yo build` 也接受 `--locked`、`--offline` 和 `--frozen`，用于它在新克隆上执行的抓取。
+`yo build` 也接受 `--locked`、`--offline` 和 `--frozen`，含义相同：`yo.lock` 不再满足 `yo.toml` 时，`yo build --locked` 以 E1503 失败，与 `yo install --locked` 完全一致。
 
 `yo.lock` 记录解析出的依赖图——请提交到版本控制。不再被任何包依赖的条目会在下一次 `yo install` 时剪除。
 
@@ -1141,7 +1143,7 @@ yo cache gc
 
 ```
 ~/.cache/yo/
-├── store/sha256/<hash>/          # 每个内容哈希（锁的 `integrity`）一棵提取出的包树
+├── store/sha256/<hash>/          # 每个内容哈希（锁的 `integrity`）一棵提取出的包树，只读
 ├── store/sha256/<hash>.verified  # 完整哈希确认该树之后写入
 ├── git/<sha256(url)>.git/        # 每个远端一个裸镜像，增量抓取
 ├── index/<sha256(url)>.tags      # 每个远端最近一次 `git ls-remote --tags` 的结果（--offline 下的标签来源）
@@ -1189,9 +1191,9 @@ integrity = "sha256-9a0b2e..."
 
 `source` 是 `git+<url>#<ref>` 或 `path+<相对 yo.toml 的路径>`；`version` 是所选标签的语义化版本（分支、提交或路径没有）；`dependencies` 列出该包自己的依赖名。路径包没有提交和哈希——它是实时的。
 
-1. **抓取时** — `yo install` 把提交拉进远端的裸镜像（首次 `git clone --mirror`，之后 `git fetch`），在存储中以临时名字提取出源码树，遍历它计算所有文件名和内容的 SHA-256 哈希，再重命名为 `store/sha256/<hash>` 并写入 `.verified` 标记。该哈希就是锁条目的 `integrity`。抓到的树哈希与锁不符则是完整性错误——依赖的历史被重写了，`yo update <name>` 是接受新树的方式。
+1. **抓取时** — `yo install` 把提交拉进远端的裸镜像（首次 `git clone --mirror`，之后 `git fetch`），在存储中以临时名字提取出源码树，遍历它计算所有文件名和内容的 SHA-256 哈希，再重命名为 `store/sha256/<hash>`，设为只读（文件与目录，与 Go 的模块缓存相同）并写入 `.verified` 标记。该哈希就是锁条目的 `integrity`。抓到的树哈希与锁不符则是完整性错误——依赖的历史被重写了，`yo update <name>` 是接受新树的方式。
 
-2. **安装时** — 复用锁条目的包按哈希查找：带 `.verified` 标记的存储树直接使用（不访问网络、不重新哈希）；没有标记的树（被中断的安装、手工改动过的存储）先重新哈希，不再对应其名字的树会被删除并重新抓取。
+2. **每次使用时** — 复用锁条目的包按哈希查找，存储树每次都会重新哈希，`yo install` 如此，每次 `yo build` 也如此（`.verified` 标记只说明该树落地时哈希正确）。不再对应其名字的树在落地后被写入过：`yo install` 会删除并重新抓取它；`yo build` 则以 E1504 和修复命令（`yo install`）停止，而不是编译被改动的源码。重新哈希一个 3.7 MB 的依赖（markdown-yo，134 个文件）约耗 60 ms CPU。`yo cache clean` 与 `yo cache gc` 删除树之前会恢复写权限；手工删除时请先 `chmod -R u+w`。
 
 **跨平台稳定性：**哈希把 `\r\n` 规范化为 `\n`，因此同一依赖在 Windows 与 Linux 上的哈希相同；文件名以与区域设置无关的顺序排序。这遵循 Zig 对提取内容而非归档字节做哈希的模型。
 
