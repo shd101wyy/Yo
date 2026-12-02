@@ -223,12 +223,22 @@ get_install_versions_dir :: (fn() -> Option(String))({
   });
   Option(String).Some(yo_dir.to_string())
 });
+/// The directory name the install scripts give a version under
+/// `<prefix>/lib/yo`: the release TAG, `v<version>` (`scripts/install.sh` and
+/// `install.ps1` both prefix a bare `--version` with `v`). The version cache
+/// names its directories by the bare version.
+install_tag_dir_name :: (fn(version : &String) -> String)(`v${version}`);
+/// The version an install-root directory name stands for (`v0.2.81` gives
+/// `0.2.81`); a name without the `v` is returned as it is.
+version_of_install_dir_name :: (fn(name : &String) -> String)(
+  if(name.starts_with("v"), name.substring(usize(1), name.len()), name.clone())
+);
 /// Return the install directory for a specific version, when this binary was
 /// script-installed. `.None` otherwise.
 get_install_version_dir :: (fn(version : &String) -> Option(String))(
   match(
     get_install_versions_dir(),
-    .Some(root) => Option(String).Some(root.concat(String.from("/")).concat(version)),
+    .Some(root) => Option(String).Some(`${root}/${install_tag_dir_name(version)}`),
     .None => Option(String).None
   )
 );
@@ -250,5 +260,7 @@ export(
   get_global_versions_cache_dir,
   get_version_cache_dir,
   get_install_versions_dir,
-  get_install_version_dir
+  get_install_version_dir,
+  install_tag_dir_name,
+  version_of_install_dir_name
 );
