@@ -52,14 +52,7 @@ test("with_timeout drives a too-short deadline to HttpError.Timeout", {
     )
   );
   ioe := IoExn(io : io, exn : exn);
-  listener := match(
-    io.await(TcpListener.bind(SocketAddr.loopback(u16(19988)), io), io),
-    .Ok(v) => v,
-    .Err(err) => {
-      assert(false, `unexpected exception: ${err.*.to_string()}`);
-      return(());
-    }
-  );
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(19988)), io), io).expect("unexpected error");
   opts := FetchOptions.new().with_timeout(Duration.from_millis(i64(1)));
   err := _fetch_error(`http://127.0.0.1:19988/`, &opts, io);
   assert(match(&err, .Some(m) => m.contains(`timed out`), .None => false), `fetch must throw Timeout under a 1ms deadline against a silent peer, got: ${match(err, .Some(m) => m, .None => String.from("no error"))}`);
@@ -76,14 +69,7 @@ test("with_max_response_bytes drives an over-cap body to ResponseTooLarge", {
     )
   );
   ioe := IoExn(io : io, exn : exn);
-  server := match(
-    io.await(HttpServer.bind(SocketAddr.loopback(u16(19989)), io), io),
-    .Ok(v) => v,
-    .Err(err) => {
-      assert(false, `unexpected exception: ${err.*.to_string()}`);
-      return(());
-    }
-  );
+  server := io.await(HttpServer.bind(SocketAddr.loopback(u16(19989)), io), io).expect("unexpected error");
   stopper := server.clone();
   task := io.spawn(
     server.clone().serve(req => {
@@ -177,14 +163,7 @@ test("a redirect chain under the cap is followed to its 200", {
     )
   );
   ioe := IoExn(io : io, exn : exn);
-  server := match(
-    io.await(HttpServer.bind(SocketAddr.loopback(u16(19986)), io), io),
-    .Ok(v) => v,
-    .Err(err) => {
-      assert(false, `unexpected exception: ${err.*.to_string()}`);
-      return(());
-    }
-  );
+  server := io.await(HttpServer.bind(SocketAddr.loopback(u16(19986)), io), io).expect("unexpected error");
   stopper := server.clone();
   task := io.spawn(
     server.clone().serve(req => {
@@ -196,14 +175,7 @@ test("a redirect chain under the cap is followed to its 200", {
       );
       _redirect_hop(req)
     }, io), io);
-  r := match(
-    io.await(fetch(`http://127.0.0.1:19986/r/3`, io), io),
-    .Ok(v) => v,
-    .Err(err) => {
-      assert(false, `unexpected exception: ${err.*.to_string()}`);
-      return(());
-    }
-  );
+  r := io.await(fetch(`http://127.0.0.1:19986/r/3`, io), io).expect("unexpected error");
   assert(r.status == StatusCode.OK(), `expected a 200 after following 3 redirects, got ${r.status}`);
   assert(r.body == "done", `expected the final body, got ${r.body}`);
   task.await(io);
@@ -253,14 +225,7 @@ test("a `../` Location climbs a directory instead of being pasted verbatim", {
     )
   );
   ioe := IoExn(io : io, exn : exn);
-  server := match(
-    io.await(HttpServer.bind(SocketAddr.loopback(u16(19987)), io), io),
-    .Ok(v) => v,
-    .Err(err) => {
-      assert(false, `unexpected exception: ${err.*.to_string()}`);
-      return(());
-    }
-  );
+  server := io.await(HttpServer.bind(SocketAddr.loopback(u16(19987)), io), io).expect("unexpected error");
   stopper := server.clone();
   task := io.spawn(
     server.clone().serve(req => {
@@ -272,14 +237,7 @@ test("a `../` Location climbs a directory instead of being pasted verbatim", {
       );
       _dotdot_redirect(req)
     }, io), io);
-  r := match(
-    io.await(fetch(`http://127.0.0.1:19987/a/b/c`, io), io),
-    .Ok(v) => v,
-    .Err(err) => {
-      assert(false, `unexpected exception: ${err.*.to_string()}`);
-      return(());
-    }
-  );
+  r := io.await(fetch(`http://127.0.0.1:19987/a/b/c`, io), io).expect("unexpected error");
   assert(r.status == StatusCode.OK(), `expected a 200 at /a/x, got ${r.status}`);
   assert(r.body == "landed", `expected the /a/x body, got ${r.body}`);
   task.await(io);
