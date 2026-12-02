@@ -1656,7 +1656,7 @@ check_argument_for_parameter :: (
   // that calls it; a bare type parameter names nothing to infer its
   // binders from (issues/fixed/2026-11-07-a-named-fn-at-an-fnmut-slot-inside-a-generic-body-is-not-emitted.md).
   if(!param_is_ct, {
-    reject_generic_fn_item_at_slot(resolved_pt, arg_ty, &arg_info.value(), arg_expr, arg_tok, exn);
+    reject_generic_fn_item_at_slot(resolved_pt, arg_ty, &arg_info.value(), arg_expr, arg_tok, exn, false);
   });
   if(param_is_ct && (!in_def_time_trial() && !ctx.is_analyzing_ctfe_capability) && runtime_value_for_comptime_param(arg_ty, &arg_info.value()), {
     exn.throw(
@@ -6153,6 +6153,43 @@ create_specialized_function_inline :: (
 SpecCallFrame :: struct(fid : String, description : String, token : Token);
 derive(SpecCallFrame, Clone);
 (g_spec_call_frames : RefCell(ArrayList(SpecCallFrame))) = RefCell(ArrayList(SpecCallFrame)).new(ArrayList(SpecCallFrame).new());
+/// A function whose specialization chain hit E1106, with the error, until a
+/// call reaches it again from outside every chain of it.
+SpecDepthExceeded :: struct(fid : String, error : YoError);
+derive(SpecDepthExceeded, Clone);
+(g_spec_depth_exceeded : RefCell(ArrayList(SpecDepthExceeded))) = RefCell(ArrayList(SpecDepthExceeded)).new(ArrayList(SpecDepthExceeded).new());
+/// The E1106 recorded for `fid`'s chain, if it hit the limit.
+_spec_depth_exceeded_error :: (fn(fid : &String) -> Option(SpecDepthExceeded))({
+  xs := g_spec_depth_exceeded.with(ys => ys.clone());
+  (found : Option(SpecDepthExceeded)) = Option(SpecDepthExceeded).None;
+  (i : usize) = usize(0);
+  while(i < xs.len(), i = (i + usize(1)), {
+    match(
+      xs.get_cloned(i),
+      .Some(e) => if(e.fid == fid.*, {
+        found = Option(SpecDepthExceeded).Some(e);
+      }),
+      .None => ()
+    );
+  });
+  found
+});
+/// Forgets `fid`'s recorded E1106: a call from outside every chain of it.
+_spec_depth_exceeded_clear :: (fn(fid : &String) -> unit)({
+  xs := g_spec_depth_exceeded.with(ys => ys.clone());
+  kept := ArrayList(SpecDepthExceeded).new();
+  (i : usize) = usize(0);
+  while(i < xs.len(), i = (i + usize(1)), {
+    match(
+      xs.get_cloned(i),
+      .Some(e) => if(e.fid != fid.*, {
+        kept.push(e);
+      }),
+      .None => ()
+    );
+  });
+  _old := g_spec_depth_exceeded.replace(kept);
+});
 /// Specializations of one function nested this deep, none of them reaching
 /// an instantiation already in progress, are E1106 (cg3 ruling 3).
 SPECIALIZATION_DEPTH_LIMIT :: usize(128);
@@ -6452,8 +6489,27 @@ create_specialization_at_call :: (
       .None => ()
     );
   });
-  if((spec_fid.len() > usize(0)) && (sd_count >= SPECIALIZATION_DEPTH_LIMIT), {
-    exn.throw(dyn(Box.new(_specialization_depth_error(call_tok, callee_name, &sd_first, &elided))));
+  if(debug_knob(`YO_DEBUG_SPECDEPTH`).is_some(), {
+    eprintln(`[spec-depth] ${callee_name} fid=${spec_fid} depth=${sd_count.to_string()} frames=${frames.len().to_string()} ${elided}`);
+  });
+  if(spec_fid.len() > usize(0), {
+    // A chain that already hit the limit fails at once wherever it is
+    // re-entered: a probe that swallows E1106 and retries one level up
+    // would otherwise descend the 128 levels again from every level.
+    if(sd_count == usize(0), {
+      _spec_depth_exceeded_clear(&spec_fid);
+    }, {
+      match(
+        _spec_depth_exceeded_error(&spec_fid),
+        .Some(prev) => exn.throw(dyn(Box.new(prev.error))),
+        .None => ()
+      );
+    });
+    if(sd_count >= SPECIALIZATION_DEPTH_LIMIT, {
+      depth_err := _specialization_depth_error(call_tok, callee_name, &sd_first, &elided);
+      g_spec_depth_exceeded.with_mut({ ex : SpecDepthExceeded(fid : spec_fid.clone(), error : depth_err.clone()) }(xs) => xs.push(ex));
+      exn.throw(dyn(Box.new(depth_err)));
+    });
   });
   frames_len := frames.len();
   new_frame := SpecCallFrame(fid : spec_fid.clone(), description : elided.clone(), token : Rc.clone(call_tok));

@@ -6439,10 +6439,14 @@ generic_fn_item_uninferred_error :: (fn(token : &Token, ty : &TypeValue, fn_text
 /// with `generic_fn_item_slot_help` when the slot is `Fn`-shaped (an
 /// `Impl(Fn…)`, a `Dyn(Fn…)`, a fn type), E0613 when nothing in it names
 /// the binders (a bare type parameter). Anything else passes.
-reject_generic_fn_item_at_slot :: (fn(slot : &TypeValue, given : &TypeValue, value : &Option(EvalValue), value_expr : &AstExpr, token : &Token, exn : Exception) -> unit)({
-  // A slot of generic fn type (a trait requirement `m : fn(generic(B : Type), …)`)
-  // holds the generic fn as it is.
-  slot_is_generic_fn := match(t_refine_inner(&t_slot_pointee(slot)), Rc(.Func({ forall_types : gfs_sft })) => (gfs_sft.len() > usize(0)), _ => false);
+reject_generic_fn_item_at_slot :: (
+  fn(slot : &TypeValue, given : &TypeValue, value : &Option(EvalValue), value_expr : &AstExpr, token : &Token, exn : Exception, generic_slot_holds : bool) -> unit
+)({
+  // A field or result written with a generic fn type (a trait requirement
+  // `m : fn(generic(B : Type), …)`) holds the generic fn as it is. A call's
+  // parameter never does: a generic fn type there is a binder the argument
+  // solved (`id(_len)`, `F` unbounded), which is E0613.
+  slot_is_generic_fn := generic_slot_holds && match(t_refine_inner(&t_slot_pointee(slot)), Rc(.Func({ forall_types : gfs_sft })) => (gfs_sft.len() > usize(0)), _ => false);
   if(!slot_is_generic_fn && is_uninstantiated_generic_fn(given, value), {
     gfs_slot := t_slot_pointee(slot);
     gfs_text := ast_expr_to_string(value_expr);
