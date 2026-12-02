@@ -217,3 +217,16 @@ A fourth loss precedes them: 46159889079 (2026-11-28), job 141049528884, shard 2
 2. **Do not change the matrix on this evidence**: sharding finer was ruled out on 2026-11-25 (the account's five-slot macOS cap), the loss does not follow our files, and `macos-latest` would drop x86_64 macOS coverage.
 3. **Automating the rerun is a CI decision, not made here.** `gh run rerun` needs a completed run, so it has to be a separate `workflow_run` workflow on develop that reads the failed jobs' annotations ("lost communication", via `gh api repos/shd101wyy/Yo/check-runs/<job-id>/annotations`), reruns once (`run_attempt == 1`) and leaves every other failure red. Such a workflow only runs from the default branch, so it cannot be tried on a lane branch; it would need one develop merge and one lost-runner battery to see it work.
 4. **If the rate stays at 5-8% per job**, report the run and job ids above (and the 24 + 2 of the earlier tables) to GitHub Support: the pattern (no failed step, no log, repeated on one image, in the compile step too) is theirs to explain.
+
+## Update 2026-12-02: four more losses in three batteries
+
+These four losses carry the same annotation and have no failed step:
+
+| Date | Run (sha) | Job | Shard | Ran for |
+| --- | --- | --- | --- | --- |
+| 2026-12-01 | 46655706517 (22b0e1247) | 142719318128 | 0/3 | 1 h 42 min |
+| 2026-12-01 | 46668181147 (bdeaed6db) | 142822209781 | 2/3 | 74 min (cancelled) |
+| 2026-12-02 | 46780563200 (e62ebb66c) | 143144946715 | 0/3 | 81 min |
+| 2026-12-02 | 46780563200 (e62ebb66c) | 143144946635 | 1/3 | 48 min |
+
+This is the first time two shards were lost in one run. Each loss is a different combination of run, shard and step, so under rule 1 above they all count as infrastructure. Run 46780563200 got `gh run rerun --failed`.
