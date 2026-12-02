@@ -145,3 +145,42 @@ reproducer (no block handed out before the context died) does not violate. The r
 "safe code plus std", which holds without A1. The closing
 test is `call-argument.yo`'s shape against A1's `FixedBufferAllocator` (VERDICTS-79 test row 12): the
 stale-ticket panic with no ASan report.
+
+## Fix
+
+Fixed 2026-12-02 (v0.2.83, lane v83-alloc) by option 1, with the objection to it answered: a call is judged
+against the places it can WRITE, so placement, which writes none, stays accepted. The gate now judges every
+store by the place the write lands in, never by the binding the access chain starts at:
+
+1. **The destination is the written place** (`_raw_store_place_options` and `_raw_store_binding_options`,
+   `src/evaluator/exprs/assignment.yo`). A store through a reference (`r.f = v`, a reference field, a `&mut`
+   projection) lands in the reference's targets (`store_via_mut_reference` / `store_via_targets`, the borrow
+   machinery's own answer); `r.* = v`, which the evaluator reads as an assignment to `r`, follows the local
+   reference to the places it borrows (`variable_holder_roots`); a reference parameter's referent is the
+   caller's storage; a module-level place or one inside a shared cell accepts no local and no parameter.
+2. **A by-value parameter is rooted only for the callee's own destinations**: its locals and what its
+   reference parameters refer to. A module-level binding and a capture are not (`G = a` from a parameter is
+   rejected).
+3. **A call is a gate site** (`require_raw_ptr_arguments_outlive_written_places`, called from both call
+   paths, `src/evaluator/calls/helper.yo` and `function.yo`). Each argument whose value carries a raw pointer
+   (by value, or as a reference argument's referent) must be rooted in storage that outlives every place the
+   callee can write: each `&mut` argument (the receiver of `keep.push(v)` included) and each `&mut` loan a
+   by-value argument holds. std's `AllowUnsafe` callees are judged at the call like any other, which is what
+   closes `push`. Point 2 is sound because of this point: the caller has checked the argument against every
+   place the callee can reach through its parameters.
+4. **A value read through a local reference** (`stale = r.*`) is judged by the binding `r` borrows
+   (`FlowOptions.ground_local_references`, `src/types/flowability.yo`; every raw-pointer gate sets it, the two
+   return gates included). It was trusted as a `ref` source before, a fourth hole of the same kind.
+
+The four repro files (stage-1 at `e1b2bfc93`): `assignment.yo` and `reference-store.yo` are rejected at the
+store ("Assigning to 'stale'" / "Assigning to 'r'"), `call-argument.yo` at
+`set(dst, c.allocator())` ("to a call that can store it through 'dst'"), `push.yo` at `keep.push(...)`.
+Tests: `tests/allocator-parameter.test.yo` (six `comptime_expect_error` rows that the old gate accepted, among
+them `mem.replace` and the module-level store, and a run-time positive control: placement with a local's
+`Allocator`, a same-scope list and reference store, `_set` with outlived places), with `Counting`, the §11.1
+allocator, added to `tests/fixtures/counting-allocator.yo`. The docs (`MEMORY_SAFETY.md`,
+`EXPLICIT_ALLOCATORS.md`, both languages, and `ALLOCATOR_PLACEMENT.md` §11.1) now say the copies are checked.
+
+Still unchecked, as before and out of this issue's scope: a block that outlives the state (hazard 1, the
+`Drop` backstop) and a state moved while an `Allocator` built from it is used (hazard 3). The A1 ticket table
+(VERDICTS-79 Q1) answers both for std's allocators.

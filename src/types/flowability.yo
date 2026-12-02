@@ -39,7 +39,7 @@
 } :: import("../expr.yo");
 { ExprInfo, expr_info_table_get, has_any_control_flow, lookup_method_callee_type, expr_info_closure_function_value }
 :: import("../expr-info.yo");
-{ Variable, Environment, get_variables_from_env, snapshot_env, variable_value_type } :: import("../env.yo");
+{ Variable, Environment, get_variables_from_env, snapshot_env, variable_value_type, variable_inout_borrow_root_id } :: import("../env.yo");
 { format_error_message, error_message_text, YoError } :: import("../error.yo");
 { Exception, AnyError } :: import("std/error");
 { is_type_val } :: import("../value.yo");
@@ -218,7 +218,13 @@ FlowOptions :: struct(
   allow_comptime_source : bool,
   /// Scope bound for `allow_same_frame_local` (the assignment target's frame
   /// level); a same-frame local is accepted only if its level is no deeper.
-  max_local_frame_level : Option(usize)
+  max_local_frame_level : Option(usize),
+  /// Judge a local reference binding (`r := &mut place`) by the binding its
+  /// place roots at, under these same options, instead of trusting it (R1):
+  /// a value read through `r` lives where that binding does. A reference
+  /// parameter names the caller's storage and stays trusted. The raw-pointer
+  /// gates set it.
+  (ground_local_references : bool) ?= false
 );
 /// Default options (strict R1–R4, the function-return enforcement form).
 flow_options_default :: (fn() -> FlowOptions)(
@@ -252,6 +258,70 @@ _unwrap_begin_blocks :: (fn(expr : &AstExpr) -> AstExpr)({
 _info :: (fn(ctx : &EvalContext, expr : &AstExpr) -> Option(ExprInfo))(
   expr_info_table_get(&ctx.expr_info_table, ast_expr_id(expr))
 );
+/// R1 for the binding `v` a name resolves to.
+_flowable_binding :: (fn(v : &Variable, env : &Environment, opts : &FlowOptions, depth : u32) -> bool)({
+  if(v.*.*.is_ref(), {
+    // A local reference binding holds what its place holds: with
+    // `ground_local_references` it is judged by the binding the place roots
+    // at. A root the environment no longer holds is not trusted.
+    if(opts.ground_local_references && !v.*.*.is_parameter(), {
+      if(depth > u32(8), {
+        return(false);
+      });
+      return(
+        match(
+          variable_inout_borrow_root_id(v),
+          .Some(rid) => match(_variable_with_id(env, rid), .Some(root) => recur(&root, env, opts, (depth + u32(1))), .None => false),
+          .None => false
+        )
+      );
+    });
+    return(true);
+  });
+  // R1' (binding-site only): a same-frame non-module local, bounded by
+  // `max_local_frame_level` when set.
+  if(opts.allow_same_frame_local && !v.*.*.is_module_level(), {
+    ok := match(
+      opts.max_local_frame_level,
+      .None => true,
+      .Some(maxl) => (v.*.*.frame_level <= maxl)
+    );
+    if(ok, {
+      return(true);
+    });
+  });
+  // R1'' (slice-flowability): a parameter of the enclosing function.
+  if(opts.allow_parameter_source && v.*.*.is_parameter(), {
+    return(true);
+  });
+  // R1''' (slice-flowability): a comptime-bound name (static storage).
+  (opts.allow_comptime_source && v.*.*.is_compile_time_only())
+});
+/// The binding with id `id` in any frame of `env`, innermost first.
+_variable_with_id :: (fn(env : &Environment, id : usize) -> Option(Variable))({
+  (fi : usize) = env.frames_len();
+  while(fi > usize(0), {
+    fi = (fi - usize(1));
+    match(
+      env.frame_at(fi),
+      .Some(frame) => {
+        (vi : usize) = usize(0);
+        while(vi < frame.variables_len(), {
+          match(
+            frame.variable_at(vi),
+            .Some(fv) => if(fv.*.id() == id, {
+              return(Option(Variable).Some(fv));
+            }),
+            .None => ()
+          );
+          vi = (vi + usize(1));
+        });
+      },
+      .None => ()
+    );
+  });
+  Option(Variable).None
+});
 /// Walk `expr` and return `true` iff it satisfies R1–R4. `expr` must already be
 /// evaluated (so its `ExprInfo` and bindings are available).
 is_flowable_expr :: (fn(expr_in : &AstExpr, ctx : &EvalContext, opts : &FlowOptions) -> bool)({
@@ -323,30 +393,7 @@ is_flowable_expr :: (fn(expr_in : &AstExpr, ctx : &EvalContext, opts : &FlowOpti
         return(false);
       }
     );
-    if(v.*.is_ref(), {
-      return(true);
-    });
-    // R1' (binding-site only): a same-frame non-module local, bounded by
-    // `max_local_frame_level` when set.
-    if(opts.allow_same_frame_local && !v.*.is_module_level(), {
-      ok := match(
-        opts.max_local_frame_level,
-        .None => true,
-        .Some(maxl) => (v.*.frame_level <= maxl)
-      );
-      if(ok, {
-        return(true);
-      });
-    });
-    // R1'' (slice-flowability): a parameter of the enclosing function.
-    if(opts.allow_parameter_source && v.*.is_parameter(), {
-      return(true);
-    });
-    // R1''' (slice-flowability): a comptime-bound name (static storage).
-    if(opts.allow_comptime_source && v.*.is_compile_time_only(), {
-      return(true);
-    });
-    return(false);
+    return(_flowable_binding(&v, &info.env(), opts, u32(0)));
   });
   if(!ast_expr_is_fn_call(&expr), {
     return(false);

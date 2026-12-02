@@ -332,19 +332,6 @@ make_variable_with_value :: (
   )
 );
 // ---------------------------------------------------------------------------
-// get_root_expr_of_field_access
-// ---------------------------------------------------------------------------
-/// Walk a chained field/index access down to its root atom.
-/// For `a.b.c`, returns the `a` atom. For a bare atom `x`, returns it
-/// unchanged.
-get_root_expr_of_field_access :: (fn(expr : &AstExpr) -> AstExpr)(
-  if(
-    ast_expr_is_fn_call(expr) && ast_expr_is_fn_call_of(expr, BF_DOT, .None) && (match(expr, Rc(.FnCall(_, _, Rc(args), _, _)) => args.len(), Rc(.Atom(_, _)) => usize(0)) >= usize(2)),
-    recur(match(expr, Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get_cloned(usize(0)), .Some(a) => a, .None => Rc.clone(expr.*)), Rc(.Atom(_, _)) => Rc.clone(expr.*))),
-    Rc.clone(expr.*)
-  )
-);
-// ---------------------------------------------------------------------------
 // borrowed_value_root_of_place
 // ---------------------------------------------------------------------------
 /// The binding whose OWN storage the place `lhs` (evaluated) writes into, when
@@ -724,6 +711,238 @@ _index_place_root :: (fn(lhs : &AstExpr, env : &Environment, ctx : &EvalContext)
     true => Option(Variable).None
   )
 );
+// ---------------------------------------------------------------------------
+// The raw-pointer flowability gate's places
+// ---------------------------------------------------------------------------
+// A value whose representation carries a raw pointer (in a safe file, an
+// `Allocator` or an `Io`, or an aggregate holding one) may be stored only
+// where it cannot outlive the storage it is rooted in. Every store judges its
+// DESTINATION the same way, as the place the write lands in: a binding's own
+// storage, the referent of a reference it goes through (a local `&mut`
+// borrow, a reference parameter, a reference field), never the reference
+// binding itself. The store sites are `name = v`, `place = v`, a `return`
+// and a call: a call may store any argument through each `&mut` argument
+// (`set(dst, v)`, `xs.push(v)`), so its arguments are judged against those
+// places (`require_raw_ptr_arguments_outlive_written_places`). A by-value
+// parameter is a flowable source only for a destination of the callee's own
+// (its locals, its reference parameters' referents): the caller checked the
+// argument against those, and nothing else.
+/// No local and no parameter outlives the destination: a module-level place,
+/// one inside a shared cell, or one the gate cannot name.
+_raw_store_static :: (fn() -> FlowOptions)(
+  FlowOptions(
+    allow_same_frame_local : false,
+    allow_parameter_source : false,
+    allow_comptime_source : true,
+    max_local_frame_level : Option(usize).None,
+    ground_local_references : true
+  )
+);
+/// The frame the innermost function body's parameters sit in (the top frame
+/// of its `eval_env`); its locals are at or above it, a capture or a module
+/// binding below. An async or test block has no parameters. `.None` outside
+/// every body.
+_own_frame_floor :: (fn(ctx : &EvalContext) -> Option(usize))(
+  match(
+    &ctx.is_evaluating_function_body_or_async_block,
+    .Some(sub) => Option(usize).Some(
+      match(
+        sub.kind,
+        .FunctionBody => if(sub.eval_env.frame_count() > usize(0), (sub.eval_env.frame_count() - usize(1)), usize(0)),
+        _ => sub.eval_env.frame_count()
+      )
+    ),
+    .None => Option(usize).None
+  )
+);
+/// A destination whose storage lives at `level`: locals no deeper, and the
+/// body's parameters when the destination is the body's own.
+_raw_store_at_level :: (fn(level : usize, own : bool) -> FlowOptions)(
+  FlowOptions(
+    allow_same_frame_local : true,
+    allow_parameter_source : own,
+    allow_comptime_source : true,
+    max_local_frame_level : Option(usize).Some(level),
+    ground_local_references : true
+  )
+);
+/// The stricter of two destinations: what is flowable to both.
+_raw_store_meet :: (fn(a : &FlowOptions, b : &FlowOptions) -> FlowOptions)({
+  locals := (a.allow_same_frame_local && b.allow_same_frame_local);
+  FlowOptions(
+    allow_same_frame_local : locals,
+    allow_parameter_source : (a.allow_parameter_source && b.allow_parameter_source),
+    allow_comptime_source : true,
+    max_local_frame_level : if(
+      locals,
+      match(
+        a.max_local_frame_level,
+        .Some(x) => match(b.max_local_frame_level, .Some(y) => Option(usize).Some(if(x < y, x, y)), .None => Option(usize).Some(x)),
+        .None => b.max_local_frame_level
+      ),
+      Option(usize).None
+    ),
+    ground_local_references : true
+  )
+});
+/// The destination `v`'s own storage, or for a reference binding the
+/// places it refers to.
+_raw_store_binding_options :: (fn(v : &Variable, env : &Environment, ctx : &EvalContext, depth : u32) -> FlowOptions)({
+  own := match(_own_frame_floor(ctx), .Some(floor) => (v.*.*.frame_level >= floor), .None => true);
+  cond(
+    (v.*.*.is_module_level() || v.*.*.is_compile_time_only() || (depth > u32(8))) => _raw_store_static(),
+    // A reference parameter: the caller's storage, which outlives every
+    // binding at or above the parameter's frame.
+    (v.*.*.is_ref() && v.*.*.is_parameter()) => cond(
+      (v.*.*.frame_level == usize(0)) => FlowOptions(
+        allow_same_frame_local : false,
+        allow_parameter_source : own,
+        allow_comptime_source : true,
+        max_local_frame_level : Option(usize).None,
+        ground_local_references : true
+      ),
+      true => FlowOptions(
+        allow_same_frame_local : true,
+        allow_parameter_source : own,
+        allow_comptime_source : true,
+        max_local_frame_level : Option(usize).Some(v.*.*.frame_level - usize(1)),
+        ground_local_references : true
+      )
+    ),
+    // A local reference: the places its borrow and its re-points reach.
+    v.*.*.is_ref() => _raw_store_targets_options(&variable_holder_roots(v), env, ctx, (depth + u32(1))),
+    true => _raw_store_at_level(v.*.*.frame_level, own)
+  )
+});
+/// The destination the ground place `p` is.
+_raw_store_root_options :: (fn(p : &LocalBorrowPlace, env : &Environment, ctx : &EvalContext, depth : u32) -> FlowOptions)({
+  if(p.module_root || p.through_cell, {
+    return(_raw_store_static());
+  });
+  vars := get_variables_from_env(env, p.root_name.clone());
+  (i : usize) = vars.len();
+  while(i > usize(0), {
+    i = (i - usize(1));
+    v := vars(i).clone();
+    if((v.*.token.*.row == p.root_decl.*.row) && (v.*.token.*.column == p.root_decl.*.column) && (v.*.token.*.module_path == p.root_decl.*.module_path), {
+      return(_raw_store_binding_options(&v, env, ctx, depth));
+    });
+  });
+  match(vars.last_cloned(), .Some(lv) => _raw_store_binding_options(&lv, env, ctx, depth), .None => _raw_store_static())
+});
+/// The destination a store through a reference with these targets is: every
+/// target, or no flowable local at all when the targets are unknown.
+_raw_store_targets_options :: (fn(targets : &ArrayList(OriginRootPlace), env : &Environment, ctx : &EvalContext, depth : u32) -> FlowOptions)({
+  if(targets.len() == usize(0), {
+    return(_raw_store_static());
+  });
+  (acc : FlowOptions) = _raw_store_root_options(&targets(usize(0)).place, env, ctx, depth);
+  (ti : usize) = usize(1);
+  while(ti < targets.len(), {
+    acc = _raw_store_meet(&acc, &_raw_store_root_options(&targets(ti).place, env, ctx, depth));
+    ti = (ti + usize(1));
+  });
+  acc
+});
+/// The destination a write of the (evaluated) place `place` lands in.
+_raw_store_place_options :: (fn(place : &AstExpr, env : &Environment, ctx : &EvalContext) -> FlowOptions)({
+  p := ast_expr_strip_borrow_marker(place);
+  match(
+    store_via_mut_reference(&p, env, ctx),
+    .Some(via) => _raw_store_targets_options(&store_via_targets(&via, env, ctx), env, ctx, u32(0)),
+    .None => match(local_borrow_place_of(&p, env, ctx), .Some(lp) => _raw_store_root_options(&lp, env, ctx, u32(0)), .None => _raw_store_static())
+  )
+});
+/// A labeled argument's value (`alloc : v`), else the argument.
+_raw_store_unlabeled :: (fn(a : &AstExpr) -> AstExpr)(
+  cond(
+    ast_expr_is_fn_call_of(a, BK_COLON, Option(usize).Some(usize(2))) => match(
+      a,
+      Rc(.FnCall(_, _, Rc(la), _, _)) => match(la.get_cloned(usize(1)), .Some(v) => v, .None => a.clone()),
+      Rc(.Atom(_, _)) => a.clone()
+    ),
+    true => a.clone()
+  )
+);
+/// The raw-pointer flowability gate at a call in a safe file. The callee may
+/// store any argument it is handed through every `&mut` argument (the
+/// receiver of `xs.push(v)` included) and through every `&mut` loan a
+/// by-value argument holds, so each argument whose value carries a raw
+/// pointer (by value, or as the referent of a reference argument) must be
+/// rooted in storage that outlives each of those places but its own.
+/// `param_is_ref` is the callee's `&mut` parameter flags, indexed like
+/// `args` (the call-site markers peeled).
+require_raw_ptr_arguments_outlive_written_places :: (
+  fn(param_is_ref : &ArrayList(bool), call : &AstExpr, args : &ArrayList(AstExpr), env : &Environment, ctx : &EvalContext, exn : Exception) -> unit
+)({
+  if(args.len() < usize(2), {
+    return(());
+  });
+  if(is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(call).*.module_path.*.clone())), {
+    return(());
+  });
+  // The arguments that can hand the callee a raw pointer.
+  sources := ArrayList(usize).new();
+  (si : usize) = usize(0);
+  while(si < args.len(), {
+    sa := _raw_store_unlabeled(&args(si));
+    match(
+      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ast_expr_strip_borrow_marker(&sa))),
+      .Some(sinfo) => if(type_representation_contains_raw_ptr(&t_slot_pointee(&sinfo.ty())), {
+        sources.push(si);
+      }),
+      .None => ()
+    );
+    si = (si + usize(1));
+  });
+  if(sources.len() == usize(0), {
+    return(());
+  });
+  // The places the callee can write.
+  dest_at := ArrayList(usize).new();
+  dest_opts := ArrayList(FlowOptions).new();
+  dest_text := ArrayList(String).new();
+  (di : usize) = usize(0);
+  while(di < args.len(), {
+    da := _raw_store_unlabeled(&args(di));
+    if(match(param_is_ref.get(di), .Some(b) => b, .None => false), {
+      dest_at.push(di);
+      dest_opts.push(_raw_store_place_options(&da, env, ctx));
+      dest_text.push(ast_expr_to_string(&ast_expr_strip_borrow_marker(&da)));
+    }, {
+      carries := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&da)), .Some(dinfo) => type_carries_origin(&dinfo.ty()), .None => false);
+      if(carries, {
+        roots := origin_of(&da, env, ctx);
+        (ri : usize) = usize(0);
+        while(ri < roots.len(), {
+          if(roots(ri).is_mut, {
+            dest_at.push(di);
+            dest_opts.push(_raw_store_root_options(&roots(ri).place, env, ctx, u32(0)));
+            dest_text.push(roots(ri).place.text.clone());
+          });
+          ri = (ri + usize(1));
+        });
+      });
+    });
+    di = (di + usize(1));
+  });
+  (sk : usize) = usize(0);
+  while(sk < sources.len(), {
+    j := sources(sk);
+    src := ast_expr_strip_borrow_marker(&_raw_store_unlabeled(&args(j)));
+    (dk : usize) = usize(0);
+    while(dk < dest_at.len(), {
+      if((dest_at(dk) != j) && !is_flowable_expr(&src, ctx, &dest_opts(dk)), {
+        src_ty := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&src)), .Some(ti) => type_to_string(&t_slot_pointee(&ti.ty())), .None => String.from("?"));
+        dt := dest_text(dk).clone();
+        msg := `Passing '${ast_expr_to_string(&src)}' (type '${src_ty}') to a call that can store it through '${dt}': the value carries a raw pointer in its representation, so it must be rooted in storage that outlives '${dt}'. The argument is not flowable:\n  ${ast_expr_to_string(&src)}\n\nThis would let the pointer outlive its backing storage through '${dt}', a use-after-free.\n\nFlowable sources: a 'comptime' constant or string literal; a local whose scope encloses '${dt}'; a parameter, when '${dt}' is the function's own local or what one of its reference parameters refers to; '.field' on a flowable base; a call returning ref or slice with flowable arguments; or a 'cond'/'match' whose arms are all flowable.`;
+        raise_flow_violation(&format_error_message(ast_expr_token(&src), &msg), ctx, exn);
+      });
+      dk = (dk + usize(1));
+    });
+    sk = (sk + usize(1));
+  });
+});
 /// The root binding name of the reference expression `via` (no target of a
 /// store through it), or an empty name.
 _via_root_name :: (fn(via : &AstExpr) -> String)({
@@ -1127,7 +1346,7 @@ _CAPTURE_NOUN :: "a captured variable";
 /// The root atom of a PLACE expression: walks `x.a.b` (`.` calls, first
 /// argument) AND `x.a(i)` / `x(i)` (an index call: a non-`.` call whose callee
 /// is itself the place). Stops at the first expression that is neither.
-/// `get_root_expr_of_field_access` walks only the `.` chain, which is why an
+/// A walk of the `.` chain alone is why an
 /// index assignment through an atomic object slipped past the Phase O gate
 /// (issues/fixed/phase-o-atomic-write-gate-misses-inout-receivers-arguments-and-index-assignment.md).
 /// A plain function call `f(x)` walks to the atom `f`, whose type is never an
@@ -2018,42 +2237,15 @@ evaluate_assignment :: (
     // value (`Slice`/`str`/aggregate) into `holder.s` / `arr(0)` must root
     // the RHS in storage that outlives the field's CONTAINER, else the slice
     // outlives its backing through the container (a use-after-free reachable
-    // from safe code). The container's lifetime is that of the access chain's
-    // root binding (`holder`/`arr`): pass its frame level as
-    // `max_local_frame_level` so an inner-block local source is rejected while
-    // a `ref` param / enclosing-scope local / parameter / comptime is
-    // accepted. Throws directly
+    // from safe code). The container is the place the write lands in: the
+    // root binding's own storage, or what a reference on the access chain
+    // refers to (`r.* = v` writes `r`'s referent, not `r`)
+    // (`_raw_store_place_options`). Throws directly
     // (this path runs at module/test level — not behind the def-eval swallow).
     if(type_representation_contains_raw_ptr(&expected_ty) && !is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(&lhs).*.module_path.*.clone())), {
-      prop_root_expr := get_root_expr_of_field_access(&lhs);
-      (container_frame_level : i64) = i64(-1);
-      if(ast_expr_is_atom(&prop_root_expr), {
-        prop_root_vars := get_variables_from_env(&env, ast_expr_token(&prop_root_expr).*.value.*.clone());
-        if(prop_root_vars.len() > usize(0), {
-          match(
-            prop_root_vars.last_cloned(),
-            .Some(rv) => {
-              container_frame_level = i64(rv.*.frame_level);
-            },
-            .None => ()
-          );
-        });
-      });
-      (prop_max_local : Option(usize)) = cond(
-        (container_frame_level < i64(0)) => Option(usize).Some(usize(0)),
-        true => Option(usize).Some(usize(container_frame_level))
-      );
-      // container_frame_level < 0 (unresolvable root) → strictest: use 0 as a
-      // bound that no real inner-block local can be <= unless module-level,
-      // and rely on parameter/comptime/ref sources still being accepted.
-      prop_flow_opts := FlowOptions(
-        allow_same_frame_local : (container_frame_level >= i64(0)),
-        allow_parameter_source : true,
-        allow_comptime_source : true,
-        max_local_frame_level : prop_max_local
-      );
+      prop_flow_opts := _raw_store_place_options(&evaluated_lhs, &env, ctx);
       if(!is_flowable_expr(&prop_rhs, ctx, &prop_flow_opts), {
-        prop_viol_msg := `Writing into '${ast_expr_to_string(&lhs)}' (type '${type_to_string(&expected_ty)}') a value that carries a raw pointer in its representation; the value must be rooted in storage that outlives the field's container. The assigned expression is not flowable:\n  ${ast_expr_to_string(&rhs)}\n\nThis would let the slice/pointer outlive its backing storage through the container — a use-after-free.\n\nFlowable sources: a 'ref'-bound parameter; a non-'ref' parameter; a 'comptime' constant or string literal; a local whose scope encloses the container; '.field' on a flowable base; a call returning ref or slice with flowable arguments; or a 'cond'/'match' whose arms are all flowable.`;
+        prop_viol_msg := `Writing into '${ast_expr_to_string(&lhs)}' (type '${type_to_string(&expected_ty)}') a value that carries a raw pointer in its representation; the value must be rooted in storage that outlives the field's container. The assigned expression is not flowable:\n  ${ast_expr_to_string(&rhs)}\n\nThis would let the slice/pointer outlive its backing storage through the container — a use-after-free.\n\nFlowable sources: a 'ref'-bound parameter; a 'comptime' constant or string literal; a local whose scope encloses the container; a parameter, when the container is the function's own local or what one of its reference parameters refers to; '.field' on a flowable base; a call returning ref or slice with flowable arguments; or a 'cond'/'match' whose arms are all flowable.`;
         // Flag so a def-time trial-eval swallow re-raises it via the real `exn`
         // (function-type.yo), mirroring the simple-variable assignment gate.
         prop_viol_err := format_error_message(ast_expr_token(&rhs), &prop_viol_msg);
@@ -2867,20 +3059,17 @@ comptime(${variable_name}) : ${dgc_ty_str}
   // must be rooted in storage that OUTLIVES the target binding. `=` can target
   // an outer-scope binding, so pass the target's `frame_level` as
   // `max_local_frame_level`: a same-frame/local source is accepted only if its
-  // scope encloses the target's (level <= target). Parameters, comptime values
-  // and `ref`-bound names outlive the function and are always accepted.
+  // scope encloses the target's (level <= target). Comptime values and
+  // `ref`-bound names outlive the function and are always accepted; a
+  // parameter is, unless the target is a module-level binding or a capture
+  // (`_raw_store_binding_options`).
   // Privileged files (pragma AllowUnsafe) are exempt, like the sibling
   // return-position gate — raw-pointer manipulation like `p = &(x)` is exactly
   // what those files declare. Same rule as at the binding site, but
   // `:=` is always innermost so only `=` reassignment
   // can invert scope.
   if(type_representation_contains_raw_ptr(&variable_value_type(&variable)) && !is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(&rhs).*.module_path.*.clone())), {
-    assign_flow_opts := FlowOptions(
-      allow_same_frame_local : true,
-      allow_parameter_source : true,
-      allow_comptime_source : true,
-      max_local_frame_level : Option(usize).Some(variable.*.frame_level)
-    );
+    assign_flow_opts := _raw_store_binding_options(&variable, &env, ctx, u32(0));
     if(!is_flowable_expr(&rhs_evaled, ctx, &assign_flow_opts), {
       viol_msg := `Assigning to '${variable_name}' (type '${type_to_string(&variable_value_type(&variable))}') a value that carries a raw pointer in its representation; the value must be rooted in storage that outlives '${variable_name}'. The assigned expression is not flowable:\n  ${ast_expr_to_string(&rhs)}`;
       // Flag the violation so a def-time trial-eval swallow re-raises it via the
@@ -3373,6 +3562,7 @@ comptime(${variable_name}) : ${dgc_ty_str}
   Rc.clone(expr.*)
 });
 export(
+  require_raw_ptr_arguments_outlive_written_places,
   throw_if_write_through_atomic_root,
   throw_if_mut_lend_through_atomic_object,
   borrowed_value_root_of_place,
