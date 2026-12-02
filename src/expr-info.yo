@@ -2050,6 +2050,65 @@ record_io_builtin_call :: (fn(call_id : ExprId, marker : &String) -> unit)({
 lookup_io_builtin_call :: (fn(call_id : ExprId) -> Option(String))(
   g_io_builtin_calls.with(m => m.get_cloned(&call_id))
 );
+// ---------------------------------------------------------------------------
+// `yo fix --future-io-row` sites (the E-6 ruling, step E-6a).
+//
+// A bundle-less `Future(T)` means the row `Io`, and `io.await(f)` /
+// `io.spawn(f)` take the receiver as the bundle, so the spelled `Io` is
+// redundant. While the migration runs (`future_io_row_recording_start`),
+// the evaluator records each one it sees: a `Future(T, Io)` (the `Io` goes)
+// and an `a.await(f, b)` / `a.spawn(f, b)` whose bundle `b` is the prelude's
+// `Io` (it becomes `b.await(f)`). A site is keyed by its call token's module
+// and offset, so a generic body's per-specialization clones record it once.
+// ---------------------------------------------------------------------------
+/// One recorded spelling of the row `Io`.
+FutureIoRowSite :: struct(
+  /// The argument the cut follows (`T` in `Future(T, Io)`, `f` in
+  /// `a.await(f, b)`).
+  keep : AstExpr,
+  /// The argument cut (`Io`, `b`).
+  cut : AstExpr,
+  /// The method name atom (`await`, `spawn`) whose receiver `cut` replaces;
+  /// `.None` for a `Future(T, Io)`.
+  method : Option(AstExpr),
+  /// The receiver (`a`); `.None` for a `Future(T, Io)`.
+  receiver : Option(AstExpr)
+);
+derive(FutureIoRowSite, Clone);
+(mut(g_future_io_row_on) : bool) = false;
+(g_future_io_row_sites : RefCell(HashMap(String, Option(FutureIoRowSite)))) = RefCell(HashMap(String, Option(FutureIoRowSite))).new(HashMap(String, Option(FutureIoRowSite)).new());
+/// Start recording `FutureIoRowSite`s (`yo fix --future-io-row` only).
+future_io_row_recording_start :: (fn() -> unit)({
+  g_future_io_row_on = true;
+});
+/// Whether the evaluator records `FutureIoRowSite`s.
+future_io_row_recording :: (fn() -> bool)(g_future_io_row_on);
+/// Record the evaluation of a site; `call` is the `Future(...)` or
+/// `a.await(...)` call. `.None` vetoes it: one evaluation of the call (a
+/// generic body's specialization) reads another bundle, so its `Io` is not
+/// redundant everywhere.
+record_future_io_row_site :: (fn(call : &AstExpr, site : Option(FutureIoRowSite)) -> unit)({
+  tok := ast_expr_token(call);
+  key := `${tok.*.module_path.*}#${tok.*.byte_offset.to_string()}`;
+  g_future_io_row_sites.with_mut({ key, site }(m) => {
+    vetoed := match(m.get_cloned(&key), .Some(prev) => prev.is_none(), .None => false);
+    if(!vetoed, {
+      _old := m.insert(key.clone(), site.clone());
+    });
+  });
+});
+/// The recorded sites no evaluation vetoed.
+future_io_row_sites :: (fn() -> ArrayList(FutureIoRowSite))(
+  g_future_io_row_sites.with(m => {
+    out := ArrayList(FutureIoRowSite).new();
+    all := m.values().cloned().collect(ArrayList(Option(FutureIoRowSite)));
+    (i : usize) = usize(0);
+    while(i < all.len(), i = (i + usize(1)), {
+      match(all.get_cloned(i), .Some(.Some(s)) => out.push(s), _ => ());
+    });
+    out
+  })
+);
 // Method-callee VALUE side-table (parallel to g_method_callee_types). Codegen's
 // generate_other_function_call dispatches via the callee's ExprInfo value, but a
 // method call's callee dot-access has no ExprInfo (recording one is destructive
@@ -3250,6 +3309,7 @@ export(expr_info_closure_function_value, expr_info_set_closure_function_value);
 export(ExprInfoTable, expr_info_table_new, expr_info_table_set, expr_info_table_get, codegen_read_log_set, codegen_read_keys, expr_info_table_retain_keys);
 export(record_method_callee_type, lookup_method_callee_type, record_generic_callee_type, lookup_generic_callee_type);
 export(record_io_builtin_call, lookup_io_builtin_call);
+export(FutureIoRowSite, future_io_row_recording_start, future_io_row_recording, record_future_io_row_site, future_io_row_sites);
 export(record_method_callee_value, lookup_method_callee_value, record_local_borrow_step_pin, lookup_local_borrow_step_pin, record_immediate_old_value_drop, lookup_immediate_old_value_drop, record_skipped_operand_drops, clear_skipped_operand_drops, lookup_skipped_operand_drops, note_lent_temporary, lent_temp_token_key, is_lent_temp_token, note_chain_ref_binding, note_chain_ref_leaves, is_chain_ref_binding, is_chain_ref_binding_leaf, record_consume_release, is_consume_release);
 export(register_extern_c_global, is_extern_c_global, get_extern_c_global_types);
 export(register_extern_c_global_alias, extern_c_global_c_name, register_extern_c_module_id, is_extern_c_module_id);

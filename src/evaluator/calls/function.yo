@@ -22,6 +22,7 @@ pragma(Pragma.AllowUnsafe);
   clone_expr_fresh_ids,
   ast_rewritten_node,
   note_rewritten_node,
+  ast_has_rewrite,
   next_global_expr_id,
   alloc_global_expr_id,
   ast_expr_is_fn_call_of,
@@ -53,7 +54,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../../expr.yo");
 { is_auto_generated_expansion, is_implicitly_unsafe_capable_file, is_class1_panic_method_name, is_class1_panic_receiver_type, is_class1_panic_exempt_file, is_std_module_path } :: import("../memory-safety.yo");
 { D3PendingInout, d3_record_inout_place, d3_check_pending, d3_check_pending_unresolved_callee, require_no_inout_write_through_borrow, shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param, require_raw_ptr_arguments_outlive_written_places } :: import("../exprs/assignment.yo");
-{ ExprInfo, is_thread_local, is_mut_global, new_expr_info, expr_info_closure_function_value, expr_info_table_get, expr_info_table_set, record_method_callee_type, lookup_method_callee_type, record_generic_callee_type, record_method_callee_value, lookup_method_callee_value, record_io_builtin_call, record_macro_expansion, lookup_macro_expansion, record_fid_rtcall, active_where_trait_ids, record_fid_spec, lookup_struct_ctor_fid, struct_effective_ctor_fid, struct_fully_concrete_instance, adopt_receiver_struct_instance, mark_node_preevaluated, unmark_node_preevaluated, note_mut_lend_value, expr_info_adopt_env, expr_info_capture_type, expr_info_comptime_ref, expr_info_index_method_type, expr_info_index_method_value, expr_info_set_comptime_ref, expr_info_set_index_method_type, expr_info_set_index_method_value, expr_info_set_index_trait_ptr_type, expr_info_set_macro_expansion, some_resolution, purge_executed_clone_metadata, mark_fnonce_post_call_release, expr_info_converted_runtime_type, expr_info_set_converted_runtime_type, is_reference_self_place, note_self_lend_operand, note_self_lend_forced, path_collection_new } :: import("../../expr-info.yo");
+{ ExprInfo, is_thread_local, is_mut_global, new_expr_info, expr_info_closure_function_value, expr_info_table_get, expr_info_table_set, record_method_callee_type, lookup_method_callee_type, record_generic_callee_type, record_method_callee_value, lookup_method_callee_value, record_io_builtin_call, record_macro_expansion, lookup_macro_expansion, record_fid_rtcall, active_where_trait_ids, record_fid_spec, lookup_struct_ctor_fid, struct_effective_ctor_fid, struct_fully_concrete_instance, adopt_receiver_struct_instance, mark_node_preevaluated, unmark_node_preevaluated, note_mut_lend_value, expr_info_adopt_env, expr_info_capture_type, expr_info_comptime_ref, expr_info_index_method_type, expr_info_index_method_value, expr_info_set_comptime_ref, expr_info_set_index_method_type, expr_info_set_index_method_value, expr_info_set_index_trait_ptr_type, expr_info_set_macro_expansion, some_resolution, purge_executed_clone_metadata, mark_fnonce_post_call_release, expr_info_converted_runtime_type, expr_info_set_converted_runtime_type, is_reference_self_place, note_self_lend_operand, note_self_lend_forced, path_collection_new, FutureIoRowSite, future_io_row_recording, record_future_io_row_site } :: import("../../expr-info.yo");
 {
   Variable,
   Environment,
@@ -119,7 +120,7 @@ pragma(Pragma.AllowUnsafe);
   note_rprobe_call,
   rprobe_stats_on
 } :: import("../context.yo");
-{ is_pointer_type, is_dyn_type, is_type_hierarchy_type, is_type_parameter_type, is_comptime_string_type, is_comptime_int_type, is_comptime_float_type, is_some_type, is_array_type, is_function_type, is_function_type_generic, is_expr_list_type, is_comptime_list_type, is_fn_trait_type, is_unit_type, is_primitive_type, is_type_0, is_type_kind, type_decl_module, is_module_type, is_cell_primitive_type, is_counted_handle_type, is_str_reference_type, is_unsized_str_type, str_reference_pointee, unique_box_payload_type } :: import("../../types/guards.yo");
+{ is_pointer_type, is_dyn_type, is_type_hierarchy_type, is_type_parameter_type, is_comptime_string_type, is_comptime_int_type, is_comptime_float_type, is_some_type, is_array_type, is_function_type, is_function_type_generic, is_expr_list_type, is_comptime_list_type, is_fn_trait_type, is_unit_type, is_primitive_type, is_type_0, is_type_kind, type_decl_module, is_module_type, is_cell_primitive_type, is_counted_handle_type, is_str_reference_type, is_unsized_str_type, str_reference_pointee, unique_box_payload_type, is_prelude_io_struct } :: import("../../types/guards.yo");
 { convert_comptime_type_to_runtime_type, get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { is_drop_method_name, is_clone_trait_type, type_contains_some_type, type_contains_some_type_deep, is_bound_closure_identity, resolve_cell_chain, type_needs_drop, type_requires_explicit_copy, type_is_bitwise_copy, fn_param_is_ptr_borrow, CaptureBorrow, capture_borrows_exist, collect_type_borrows, register_capture_borrows, capture_struct_borrows, capture_borrow_place_string, is_future_value_type, note_future_origins_exist, note_unreturnable_future, future_origin_names, type_is_second_class, type_carries_origin, origin_value_phase_message, origin_beyond_n2b, origin_beyond_n2b_error, type_lacks_clone, is_static_view_slot, type_spells_checked_static } :: import("../../types/utils.yo");
@@ -4477,6 +4478,9 @@ _stamp_future_origin :: (fn(t : &TypeValue, names : &ArrayList(String)) -> TypeV
 /// copy into the future (A6, `_check_bundle_fields_copy`).
 _note_io_builtin_call :: (fn(expr : &AstExpr, ret_ty : &TypeValue, args : &ArrayList(AstExpr), env : &Environment, ctx : &EvalContext, exn : Exception) -> ArrayList(String))({
   _check_bundle_fields_copy(expr, args, ctx, exn);
+  if(future_io_row_recording(), {
+    _record_io_row_bundle(expr, args, ctx);
+  });
   _note_await_graph(expr, ret_ty, args, ctx);
   if(!capture_borrows_exist(), {
     return(ArrayList(String).new());
@@ -4489,6 +4493,37 @@ _note_io_builtin_call :: (fn(expr : &AstExpr, ret_ty : &TypeValue, args : &Array
     },
     true => ArrayList(String).new()
   )
+});
+/// `yo fix --future-io-row` (the E-6 ruling, step E-6a): a written
+/// `a.await(f, b)` / `a.spawn(f, b)` whose bundle `b` is the prelude's `Io`
+/// is `b.await(f)`. A call whose bundle is another type vetoes its site (one
+/// specialization of a generic body reads another bundle). A one-argument
+/// call (`ast_has_rewrite`) spells no bundle.
+_record_io_row_bundle :: (fn(expr : &AstExpr, args : &ArrayList(AstExpr), ctx : &EvalContext) -> unit)({
+  if((!(is_io_await_call(expr) || is_io_spawn_call(expr))) || (args.len() != usize(2)) || ast_has_rewrite(expr), {
+    return(());
+  });
+  (recv : Option(AstExpr)) = .None;
+  (method : Option(AstExpr)) = .None;
+  match(
+    expr,
+    Rc(.FnCall(_, rb_callee, _, _, _)) => match(
+      &rb_callee.*,
+      Rc(.FnCall(_, _, Rc(rb_dargs), true, _)) => if(rb_dargs.len() == usize(2), {
+        recv = rb_dargs.get_cloned(usize(0));
+        method = rb_dargs.get_cloned(usize(1));
+      }),
+      _ => ()
+    ),
+    _ => ()
+  );
+  if(recv.is_none(), {
+    return(());
+  });
+  keep := match(args.get_cloned(usize(0)), .Some(a) => a, .None => return(()));
+  cut := match(args.get_cloned(usize(1)), .Some(a) => _unlabeled_argument(&a), .None => return(()));
+  is_io := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&cut)), .Some(ci) => is_prelude_io_struct(&resolve_cell_chain(&ci.ty())), .None => false);
+  record_future_io_row_site(expr, if(is_io, Option(FutureIoRowSite).Some(FutureIoRowSite(keep : keep, cut : cut, method : method, receiver : recv)), Option(FutureIoRowSite).None));
 });
 /// The await graph (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, AFA-1): an
 /// `io.async` call is an instance, an `io.await` an edge from the body it is
@@ -13165,6 +13200,38 @@ _evaluate_function_call_unanchored :: (
       ),
       .None => ()
     );
+    // `io.await(f)` and `io.spawn(f)` take the receiver as the bundle: the
+    // call is `io.await(f, io)` (the E-6 ruling, step E-6a; a bundle-less
+    // `Future(T)` means the row `Io`). The call is recorded as rewritten
+    // under its own id (`note_rewritten_node`), so every reader of its
+    // arguments sees the bundle (`io_call_args`), and is dispatched as that
+    // call. The receiver is read again as the argument, as `io.await(f, io)`
+    // writes it.
+    if(((iob_marker == "__yo_io_await") || (iob_marker == "__yo_io_spawn")) && (args.len() == usize(1)), {
+      match(
+        Rc.clone(func_expr),
+        Rc(.FnCall(_, _, Rc(ra_dargs), true, _)) => if(ra_dargs.len() == usize(2), {
+          match(
+            ra_dargs.get_cloned(usize(0)),
+            .Some(ra_recv) => {
+              ra_args := args.clone();
+              ra_args.push(clone_expr_fresh_ids(&ra_recv));
+              match(
+                expr,
+                Rc(.FnCall(ra_id, ra_fb, _, ra_infix, ra_tok)) => {
+                  ra_call := Rc.new(AstExprNode.FnCall(ra_id.*, Rc.clone(ra_fb.*), Rc.new(ra_args), ra_infix.*, Rc.clone(ra_tok.*)));
+                  note_rewritten_node(&ra_call);
+                  return(_evaluate_function_call_unanchored(&ra_call, env, given_type, given_value, ctx, exn));
+                },
+                Rc(.Atom(_, _)) => ()
+              );
+            },
+            .None => ()
+          );
+        }),
+        _ => ()
+      );
+    });
     if(iob_marker.len() > usize(0), {
       record_io_builtin_call(ast_expr_id(expr), &iob_marker);
     }, {
@@ -14380,9 +14447,6 @@ Fix: wrap the call:
         // inference must NOT lower comptime_int/float args matched against a
         // COMPTIME param.
         fv_param_ct := get_func_param_comptime(func_id_fv.clone());
-        // The parameters' written types, for the E0605 future-view repair
-        // (`check_argument_for_parameter`).
-        fv_param_type_exprs := get_func_param_type_exprs(func_id_fv.clone());
         (n_required_reg : usize) = n_p;
         if(fv_defaults.len() == n_p, {
           (nrr : usize) = usize(0);
@@ -15643,8 +15707,7 @@ Fix: wrap the call:
               match(fv_args.get_cloned(pi), .Some(ae) => ae, .None => Rc.clone(expr.*)),
               env,
               ctx,
-              exn,
-              match(fv_param_type_exprs.get_cloned(pi), .Some(pte) => pte, .None => Option(AstExpr).None)
+              exn
             );
           });
           // A reference VALUE passed by value (the read rule, decision 43

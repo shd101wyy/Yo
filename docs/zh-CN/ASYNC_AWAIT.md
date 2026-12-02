@@ -311,16 +311,20 @@ TaskCtx :: struct(io : Io, raise : Raise, log : Log);
 1. **按效应包类型相等。** 当 `E1` 与 `E2` 兼容时，`Future(T, E1)` 与
    `Future(T, E2)` 匹配。不存在「顺序无关的集合匹配」——没有集合，
    只有一个效应包。
-2. **无效应包的 future 适配任何效应包；带效应包的 future 从不适配
-   `Future(T)`。** 类型中不带效应包的 future（原始 `IoFuture`）与任意 `E`
-   的 `Future(T, E)` 兼容：它不读取效应包。反方向是错误。通过 `Future(T)`
-   类型进行的 await 或 spawn 不会注入任何东西，而函数体从效应包中取得它的
-   效应，包括它的 `io`。带效应包的 future 在传递时的每个类型中都保留其效应包：
-   返回 `io.async((io : Io) => ...)` 的函数的类型是 `-> Impl(Future(T, Io))`，
-   把它视为 `Future(T)` 是 `yo check` 错误（E0605）。`sleep`、`yield_now`、
-   `Interval.tick`、`Mutex.lock`、`Mutex.with_lock` 以及通道的 `send` 和
-   `recv` 都返回 `Impl(Future(T, Io))`，因此效应包是 struct 的任务用该 struct
-   的 `Io` 来 await 它们：`ctx.io.await(sleep(d, ctx.io), ctx.io)`。
+2. **`Future(T)` 表示 `Io` 行。** 返回 `io.async((io : Io) => ...)` 的函数
+   可以写成 `-> Impl(Future(T))`，也可以写成 `-> Impl(Future(T, Io))`；两种
+   写法都被接受，通过 `Future(T)` 类型进行的 await 或 spawn 会把调用处的
+   `Io` 交给任务。效应包中除 `Io` 之外还有别的内容（处理器）的 future，在传递时
+   的每个类型中都保留其效应包：把它视为 `Future(T)` 是 `yo check` 错误
+   （E0605），因为这个视图只能提供一个 `Io`。类型中不带效应包的 future（原始
+   `IoFuture`）与任意 `E` 的 `Future(T, E)` 兼容：它不读取效应包。
+   `io.await(f)` 与 `io.spawn(f)` 以接收者作为效应包：`io.await(f)` 就是
+   `io.await(f, io)`。`sleep`、`yield_now`、`Interval.tick`、`Mutex.lock`、
+   `Mutex.with_lock` 以及通道的 `send` 和 `recv` 都返回
+   `Impl(Future(T, Io))`，因此效应包是 struct 的任务用该 struct 的 `Io` 来
+   await 它们：`ctx.io.await(sleep(d, ctx.io))`。`yo fix --future-io-row`
+   会把 `Future(T, Io)` 改写为 `Future(T)`，并在 `b` 为 `Io` 时把
+   `a.await(f, b)` 改写为 `b.await(f)`。
 3. **使用 await 的异步体需要 Io。** 任何调用 `io.await` / `yield_now`
    的异步体都需要在效应包中包含 `Io`，因此效应包 struct 通常会有一个
    `io : Io` 字段。

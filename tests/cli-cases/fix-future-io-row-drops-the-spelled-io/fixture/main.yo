@@ -1,0 +1,31 @@
+//! The spelled `Io` rows the E-6a migration drops, and two it keeps.
+{ sleep } :: import("std/time/sleep");
+{ Duration } :: import("std/time/duration");
+Ctx :: struct(io : Io, n : u64);
+tick :: (fn(io : Io) -> Impl(Future(u64, Io)))(
+  io.async((io : Io) => {
+    io.await(sleep(Duration.from_millis(i64(1)), io), io);
+    u64(1)
+  })
+);
+/// A struct bundle keeps its row; its `io` awaits with itself as the bundle.
+with_ctx :: (fn(io : Io) -> Impl(Future(u64, Ctx)))(
+  io.async((ctx : Ctx) => {
+    ctx.io.await(sleep(Duration.from_millis(i64(1)), ctx.io), ctx.io);
+    ctx.n
+  })
+);
+/// A generic bundle keeps its spelling: one instantiation is a `Ctx`.
+run :: (fn(generic(E : Type.Struct), sink(f) : Impl(Future(u64, E)), e : E, io : Io) -> u64)(io.await(f, e));
+main :: (fn(io : Io) -> unit)({
+  (f : Impl(Future(u64, Io))) = tick(io);
+  a := io.await(f, io);
+  h := io.spawn(tick(io), io);
+  ctx := Ctx(io : io, n : u64(2));
+  b := ctx.io.await(tick(io), io);
+  c := run(tick(io), io, io);
+  d := run(with_ctx(io), ctx, io);
+  _e := (((a + b) + c) + d);
+  _h := h.await(io);
+});
+export(main);

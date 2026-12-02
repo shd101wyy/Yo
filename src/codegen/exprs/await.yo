@@ -15,7 +15,7 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashSet } :: import("std/collections/hash-set");
-{ AstExpr, ast_expr_id, ast_call_args_unmarked } :: import("../../expr.yo");
+{ AstExpr, ast_expr_id, ast_call_args_unmarked, io_call_args } :: import("../../expr.yo");
 { EvalValue, is_func_val, is_struct_val, empty_value_cell } :: import("../../value.yo");
 { TypeValue, TypeValueNode, no_types, no_labels, t_slot_pointee } :: import("../../types/definitions.yo");
 {
@@ -41,6 +41,7 @@
   is_io_future_type,
   uses_generic_future_interface,
   emit_future_effect_injection_line,
+  emit_view_io_injection,
   _async_embed_enabled
 } :: import("../async/state-machine.yo");
 { FunctionGenerationContext } :: import("../functions/context.yo");
@@ -198,11 +199,18 @@ emit_effect_record_injection :: (fn(source_namespace_type : &TypeValue, future_t
 /// Inject the effect bundle from `io.spawn(future, bundle)` into the future's SM
 /// through its vtable's bundle slot (`__yo_future_set_bundle`).
 emit_io_spawn_effect_injection :: (fn(expr : &AstExpr, future_var : &String, indent : &String, context : &mut FunctionGenerationContext) -> unit)({
-  args := match(expr, Rc(.FnCall(_, _, _, _, _)) => ast_call_args_unmarked(expr), _ => return());
+  args := match(expr, Rc(.FnCall(_, _, _, _, _)) => io_call_args(expr), _ => return());
   future_arg := match(args.get_cloned(usize(0)), .Some(a) => a, .None => return());
   future_arg_type := match(context.base.get_expr_info(&future_arg), .Some(ei) => Rc.clone(ei.ty()), .None => return());
   ft := match(extract_future_trait_from_type(&future_arg_type), .Some(t) => t, .None => return());
-  effect := match(_first_future_effect(&ft), .Some(e) => e, .None => return());
+  effect := match(
+    _first_future_effect(&ft),
+    .Some(e) => e,
+    .None => {
+      emit_view_io_injection(&args, &ft, future_var, indent, context);
+      return();
+    }
+  );
   bundle_arg := match(args.get_cloned(usize(1)), .Some(a) => a, .None => return());
   bundle_code := _call_generate_expr(&bundle_arg, indent.clone(), context);
   // Type the temp by the BUNDLE ARG's own recorded type when it is a concrete
@@ -233,11 +241,18 @@ emit_io_spawn_effect_injection :: (fn(expr : &AstExpr, future_var : &String, ind
 /// Early-returns when the future has
 /// no effect (the BASELINE no-effect case).
 emit_effect_injection_for_await :: (fn(expr : &AstExpr, future_var : &String, indent : &String, context : &mut FunctionGenerationContext) -> unit)({
-  args := match(expr, Rc(.FnCall(_, _, _, _, _)) => ast_call_args_unmarked(expr), _ => return());
+  args := match(expr, Rc(.FnCall(_, _, _, _, _)) => io_call_args(expr), _ => return());
   future_arg := match(args.get_cloned(usize(0)), .Some(a) => a, .None => return());
   future_arg_type := match(context.base.get_expr_info(&future_arg), .Some(ei) => Rc.clone(ei.ty()), .None => return());
   ft := match(extract_future_trait_from_type(&future_arg_type), .Some(t) => t, .None => return());
-  effect := match(_first_future_effect(&ft), .Some(e) => e, .None => return());
+  effect := match(
+    _first_future_effect(&ft),
+    .Some(e) => e,
+    .None => {
+      emit_view_io_injection(&args, &ft, future_var, indent, context);
+      return();
+    }
+  );
   cond(
     is_function_type(&effect.ty) => match(
       resolve_effect_field_from_scope(effect.label.clone(), context),
@@ -322,7 +337,7 @@ io_vtable_entry_statement :: (fn(io_expr : &Option(AstExpr), io_code : &String, 
 /// FSM resume generator handles the suspension). For `io.await` outside a state
 /// machine, emits a synchronous blocking wait (cold-start, poll, extract).
 generate_await :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
-  args := match(expr, Rc(.FnCall(_, _, _, _, _)) => ast_call_args_unmarked(expr), _ => return(codegen_fatal_expr(String.from("await requires exactly 1 argument"))));
+  args := match(expr, Rc(.FnCall(_, _, _, _, _)) => io_call_args(expr), _ => return(codegen_fatal_expr(String.from("await requires exactly 1 argument"))));
   future_arg := match(args.get_cloned(usize(0)), .Some(a) => a, .None => return(codegen_fatal_expr(String.from("await requires exactly 1 argument"))));
   future_type := match(context.base.get_expr_info(&future_arg), .Some(ei) => Rc.clone(ei.ty()), .None => return(codegen_fatal_expr(String.from("await argument must be a Future type"))));
   if(!type_implements_future(&future_type), {

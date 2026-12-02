@@ -1752,10 +1752,7 @@ check_argument_for_parameter :: (
     arg_expr : &AstExpr,
     env : &Environment,
     ctx : &EvalContext,
-    exn : Exception,
-    /// The parameter's written type, when the caller has it: the E0605 future
-    /// view's `yo fix` repair edits it.
-    (param_type_expr : Option(AstExpr)) ?= Option(AstExpr).None
+    exn : Exception
   ) -> TypeValue
 )({
   // An `Impl(Future(T))` parameter binds per call through the trait check,
@@ -1765,7 +1762,7 @@ check_argument_for_parameter :: (
   // (issues/fixed/a-bundled-future-viewed-as-future-t-runs-with-a-zeroed-bundle-and-segfaults.md,
   // VERDICTS-68).
   match(
-    future_view_error(arg_tok, &`Incompatible types:\n- Expected: ${type_to_string(resolved_pt)}\n- Given   : ${type_to_string(arg_ty)}`, arg_ty, resolved_pt, &param_type_expr),
+    future_view_error(arg_tok, &`Incompatible types:\n- Expected: ${type_to_string(resolved_pt)}\n- Given   : ${type_to_string(arg_ty)}`, arg_ty, resolved_pt),
     .Some(fv_err) => exn.throw(dyn(Box.new(fv_err))),
     .None => ()
   );
@@ -1944,10 +1941,7 @@ check_if_function_parameter_matches_argument :: (
     (second_class_slot : bool) ?= false,
     /// The parameter's slot when it is a `&(str, static)` view
     /// (`is_static_view_slot`, decision 49 S2): it binds as that value.
-    (param_view_slot : Option(TypeValue)) ?= Option(TypeValue).None,
-    /// The parameter's written type (`get_func_param_type_exprs`), when the
-    /// callee has one: `check_argument_for_parameter`'s E0605 repair edits it.
-    (param_type_expr : Option(AstExpr)) ?= Option(AstExpr).None
+    (param_view_slot : Option(TypeValue)) ?= Option(TypeValue).None
   ) -> CheckParamResult
 )({
   // Step 1: labels are readability-only (see `strip_argument_label`).
@@ -2166,7 +2160,7 @@ check_if_function_parameter_matches_argument :: (
   (arg_type : TypeValue) = match(
     t9_lend_ty,
     .Some(t9_w) => Rc.clone(t9_w),
-    .None => if(str_place_at_binder, t_str(), check_argument_for_parameter(param_label.clone(), &resolved_pt, is_ct_only, &arg_info.ty(), &arg_info, ast_expr_token(&actual_arg), &actual_arg, &caller_env_r, ctx, exn, param_type_expr.clone()))
+    .None => if(str_place_at_binder, t_str(), check_argument_for_parameter(param_label.clone(), &resolved_pt, is_ct_only, &arg_info.ty(), &arg_info, ast_expr_token(&actual_arg), &actual_arg, &caller_env_r, ctx, exn))
   );
   // Record the runtime type a comptime literal lowered to, so codegen renders
   // the right C form (comptime_str → `*(char)` emits a bare string literal,
@@ -3623,9 +3617,7 @@ _eval_and_check_specialized_body :: (
     func_type : &TypeValue,
     forall_names : &ArrayList(String),
     forall_args : &ArrayList(ArgEntry),
-    out : &mut ArrayList(AstExpr),
-    /// The function's written result type, for the E0605 future-view repair.
-    ret_type_expr : &Option(AstExpr)
+    out : &mut ArrayList(AstExpr)
   ) -> Option(AnyError)
 )({
   // A block, not a bare `e -> unwind(...)` body: a seed before v0.2.73
@@ -3692,7 +3684,7 @@ _eval_and_check_specialized_body :: (
       // (a `-> Impl(Future(R))` over `Mutex.with_lock`'s `Impl(Future(R, Io))`).
       if(!has_any_control_flow(sb_info.control_flow()), {
         match(
-          future_view_error(ast_expr_token(cloned_body), &`Function body has type \`${type_to_string(&sb_ty)}\`, but the declared result type is \`${type_to_string(spec_ret_ty)}\`.`, &sb_ty, spec_ret_ty, ret_type_expr),
+          future_view_error(ast_expr_token(cloned_body), &`Function body has type \`${type_to_string(&sb_ty)}\`, but the declared result type is \`${type_to_string(spec_ret_ty)}\`.`, &sb_ty, spec_ret_ty),
           .Some(sb_fv) => spec_trap.throw(dyn(Box.new(sb_fv))),
           .None => ()
         );
@@ -5360,8 +5352,7 @@ create_specialized_function_inline :: (
             func_type,
             &forall_names,
             &arg_values.forall_args,
-            &mut sb_out,
-            &get_func_return_type_expr(func_id.clone())
+            &mut sb_out
           );
           pop_active_where_trait_ids();
           specialized_body := match(
@@ -8276,13 +8267,6 @@ try_to_call_function_with_arguments :: (
         .Some(_) => ArrayList(Option(EvalValue)).new(),
         .None => ArrayList(Option(EvalValue)).new()
       );
-      // The parameters' written types, for the E0605 future-view repair.
-      call_param_type_exprs := match(
-        func_val,
-        .Some(Rc(.FuncVal(__fvd_pte, _))) => get_func_param_type_exprs(__fvd_pte.*.*.func_id.clone()),
-        .Some(_) => ArrayList(Option(AstExpr)).new(),
-        .None => ArrayList(Option(AstExpr)).new()
-      );
       (n_required : usize) = n_params;
       if(call_param_defaults.len() == n_params, {
         (nr : usize) = usize(0);
@@ -9492,8 +9476,7 @@ try_to_call_function_with_arguments :: (
           p_sink,
           fn_param_is_ptr_borrow(&norm_func_type2, pi),
           _param_accepts_second_class(expr, &ptype, &ret_b, ft.len() > usize(0), ctx),
-          match(pt.get(pi), .Some(pvs) => if(is_static_view_slot(&pvs), Option(TypeValue).Some(pvs), Option(TypeValue).None), .None => Option(TypeValue).None),
-          match(call_param_type_exprs.get_cloned(pi), .Some(pte) => pte, .None => Option(AstExpr).None)
+          match(pt.get(pi), .Some(pvs) => if(is_static_view_slot(&pvs), Option(TypeValue).Some(pvs), Option(TypeValue).None), .None => Option(TypeValue).None)
         );
         _check_reference_argument(
           _unlabeled_argument(match(written_args.get_cloned(pi), .Some(w) => w, .None => Rc.clone(parg))),

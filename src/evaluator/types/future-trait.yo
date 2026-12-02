@@ -25,13 +25,13 @@ pragma(Pragma.AllowUnsafe);
   BK_TUPLE
 }
 :: import("../../expr.yo");
-{ new_expr_info, expr_info_table_get, expr_info_table_set, expr_info_adopt_env } :: import("../../expr-info.yo");
+{ new_expr_info, expr_info_table_get, expr_info_table_set, expr_info_adopt_env, FutureIoRowSite, future_io_row_recording, record_future_io_row_site } :: import("../../expr-info.yo");
 { Environment, get_variables_from_env, variable_value_type } :: import("../../env.yo");
 { EvalContext } :: import("../context.yo");
 { create_type_value, is_type_value } :: import("../../value.yo");
 { TypeValue, TypeValueNode } :: import("../../types/definitions.yo");
 { t_future_trait_with_origin } :: import("../../types/creators.yo");
-{ is_type_hierarchy_type } :: import("../../types/guards.yo");
+{ is_type_hierarchy_type, is_prelude_io_struct } :: import("../../types/guards.yo");
 { t_origin_elided } :: import("../../types/definitions.yo");
 { evaluate_origin_argument } :: import("./function.yo");
 { note_move_only_possible } :: import("../../types/utils.yo");
@@ -269,6 +269,17 @@ evaluate_future_type :: (
     );
     env_mut = _resolve_effect_arg(&effect_expr, &env_mut, ctx, &mut effect_labels, &mut effect_types, exn);
     ei = (ei + usize(1));
+  });
+  // `yo fix --future-io-row`: a spelled `Io` row is redundant (E-6a).
+  if(future_io_row_recording() && (expr_args.len() == usize(2)), {
+    match(
+      expr_args.get_cloned(usize(1)),
+      .Some(io_arg) => if(ast_expr_is_atom(&io_arg) && (ast_expr_token(&io_arg).*.value.* == "Io"), {
+        spells_io := ((effect_types.len() == usize(1)) && match(effect_types.get_cloned(usize(0)), .Some(et) => is_prelude_io_struct(&et), .None => false));
+        record_future_io_row_site(expr, if(spells_io, Option(FutureIoRowSite).Some(FutureIoRowSite(keep : element_type_expr.clone(), cut : io_arg, method : .None, receiver : .None)), Option(FutureIoRowSite).None));
+      }),
+      .None => ()
+    );
   });
   // Build the FutureTraitT
   future_type := t_future_trait_with_origin(String.from(BK_FUTURE), &output_type, effect_labels, effect_types, &origin_type);

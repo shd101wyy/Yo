@@ -21,6 +21,7 @@
   BK_MATCH,
   BK_BORROW_MUT,
   ast_call_args_unmarked,
+  io_call_args,
   make_err_expr
 } :: import("../../expr.yo");
 { EvalValue, is_func_val } :: import("../../value.yo");
@@ -2155,7 +2156,7 @@ fused_await_site :: (fn(await_expr : &AstExpr, report : bool, context : &Functio
   if(!_async_fusion_enabled(), {
     return(Option(FusedAwaitSite).None);
   });
-  await_args := match(await_expr, Rc(.FnCall(_, _, _, _, _)) => ast_call_args_unmarked(await_expr), _ => return(Option(FusedAwaitSite).None));
+  await_args := match(await_expr, Rc(.FnCall(_, _, _, _, _)) => io_call_args(await_expr), _ => return(Option(FusedAwaitSite).None));
   future_arg := match(await_args.get_cloned(usize(0)), .Some(f) => f, .None => return(Option(FusedAwaitSite).None));
   cand := match(await_fusion_candidate(&future_arg), .Some(c) => c, .None => return(Option(FusedAwaitSite).None));
   if(cand.verdict.len() > usize(0), {
@@ -2698,7 +2699,7 @@ _back_to_caller_scope :: (fn(sink(scope) : _CallerScope, context : &mut Function
 emit_fused_await :: (fn(await_expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> Option(String))({
   site := match(fused_await_site(await_expr, true, context), .Some(s) => s, .None => return(Option(String).None));
   low_analysis := match(sm_lowering_analysis(context), .Some(a) => a, .None => return(Option(String).None));
-  await_args := match(await_expr, Rc(.FnCall(_, _, _, _, _)) => ast_call_args_unmarked(await_expr), _ => ArrayList(AstExpr).new());
+  await_args := match(await_expr, Rc(.FnCall(_, _, _, _, _)) => io_call_args(await_expr), _ => ArrayList(AstExpr).new());
   effects_arg := match(await_args.get_cloned(usize(1)), .Some(ea) => ea, .None => return(Option(String).None));
   if(debug_knob(String.from("YO_DEBUG_FUSION")).is_some(), {
     tok := ast_expr_token(await_expr);

@@ -15,7 +15,7 @@
 { SuspensionCapturedVariable } :: import("../../evaluator/shared/suspension-analysis-types.yo");
 { is_io_future_type, collect_branch_await_exprs, emit_future_store_into_slot } :: import("./state-code-gen.yo");
 { is_io_async_call, is_io_await_call } :: import("../../evaluator/async/await-analysis.yo");
-{ AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_atom_of, ast_expr_is_fn_call, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_text, ast_expr_is_address_of_call, ast_expr_is_local_borrow_mode_call, ast_call_args_unmarked, ast_expr_is_capture_list_params, ast_expr_is_capture_mode_entry, BK_COND, BK_MATCH, BK_WHILE, BK_BEGIN } :: import("../../expr.yo");
+{ AstExpr, ExprId, ast_expr_id, ast_expr_is_atom, ast_expr_is_atom_of, ast_expr_is_fn_call, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_text, ast_expr_is_address_of_call, ast_expr_is_local_borrow_mode_call, io_call_args, ast_expr_is_capture_list_params, ast_expr_is_capture_mode_entry, BK_COND, BK_MATCH, BK_WHILE, BK_BEGIN } :: import("../../expr.yo");
 { _call_generate_expr } :: import("../exprs/dispatch.yo");
 { generate_step_expression } :: import("../exprs/while-loop.yo");
 { _c_string_literal } :: import("../exprs/comptime-value.yo");
@@ -1318,10 +1318,32 @@ emit_effect_record_injection_for_sm :: (
 /// effect on the future's trait, a function-type effect resolves its handler from
 /// the SM scope; a struct/source-namespace effect forwards the outer bundle field
 /// (or injects each member). Iterates the `FutureTraitT` effect arrays.
+/// `Future(T)` means the row `Io` (the E-6 ruling, step E-6a): a future
+/// awaited or spawned through a bundle-less view (`ftrait` names no effect)
+/// takes the call's `Io` (`args`' second argument, the receiver of a
+/// one-argument call) when its type's bundle is one. The size check is the
+/// runtime's (`__yo_future_set_io`): a future whose bundle is not an `Io`
+/// takes nothing, as before.
+emit_view_io_injection :: (fn(args : &ArrayList(AstExpr), ftrait : &TypeValue, future_access : &String, indent : &String, context : &mut FunctionGenerationContext) -> unit)({
+  names_effects := match(ftrait, Rc(.FutureTraitT({ effect_types : vet })) => (vet.len() > usize(0)), _ => true);
+  if(names_effects, {
+    return(());
+  });
+  bundle_arg := match(args.get_cloned(usize(1)), .Some(a) => a, .None => return(()));
+  bundle_ty := match(context.base.get_expr_info(&bundle_arg), .Some(bei) => Rc.clone(bei.ty()), .None => return(()));
+  if(!is_prelude_io_struct(&bundle_ty), {
+    return(());
+  });
+  bundle_code := _call_generate_expr(&bundle_arg, indent.clone(), context);
+  bundle_type := get_type_string(&bundle_ty, &mut context.base);
+  tmp_name := fresh_local_name(String.from("__yo_view_io_"), &context.base.current_function_name);
+  context.base.emitter.emit_string_line(`${indent.*}${bundle_type} ${tmp_name.clone()} = ${bundle_code};`);
+  context.base.emitter.emit_string_line(`${indent.*}__yo_future_set_io((void*)${future_access.*}, (void*)&${tmp_name.clone()}, sizeof(${tmp_name}));`);
+});
 emit_effect_injection_for_sm :: (
   fn(await_expr : &AstExpr, future_access : &String, indent : &String, context : &mut FunctionGenerationContext) -> unit
 )({
-  args := ast_call_args_unmarked(await_expr);
+  args := io_call_args(await_expr);
   match(
     args.get_cloned(usize(0)),
     .Some(fut_arg) => match(
@@ -1387,6 +1409,7 @@ emit_effect_injection_for_sm :: (
               });
               i = (i + usize(1));
             });
+            emit_view_io_injection(&args, &ftrait, future_access, indent, context);
           },
           .None => ()
         );
@@ -1655,7 +1678,7 @@ emit_inline_await :: (fn(expr : &AstExpr, indent : &String, context : &mut Funct
     .Some(fused_code) => return(_bind_await_result_to_temp(expr, &fused_code, out_is_c_local, indent, context)),
     .None => ()
   );
-  args := ast_call_args_unmarked(expr);
+  args := io_call_args(expr);
   future_arg := match(
     args.get_cloned(usize(0)),
     .Some(a) => a,
@@ -2323,6 +2346,7 @@ export(
   _build_combined_sm_variables,
   _append_exprs,
   emit_inline_await,
+  emit_view_io_injection,
   _async_embed_enabled,
   generate_async_block_resume_function_inline,
   generate_async_block_cancel_pending_function_inline

@@ -322,18 +322,21 @@ TaskCtx :: struct(io : Io, raise : Raise, log : Log);
 1. **Type equality on the bundle.** `Future(T, E1)` matches `Future(T, E2)` when
    `E1` and `E2` are compatible types. There is no order-independent set matching
    anymore — there is no set, just one bundle.
-2. **A bundle-less future fits any bundle; a bundled one never fits
-   `Future(T)`.** A future whose type names no bundle (a raw `IoFuture`) is
-   compatible with `Future(T, E)` for any `E`: it reads no bundle. The other
-   direction is an error. An await or spawn through a `Future(T)` type
-   injects nothing, and the body takes its effects, its `io` included, from
-   the bundle. A bundled future keeps its bundle in every type it is passed
-   as: a function returning `io.async((io : Io) => ...)` is typed
-   `-> Impl(Future(T, Io))`, and viewing it as `Future(T)` is a `yo check`
-   error (E0605). `sleep`, `yield_now`, `Interval.tick`, `Mutex.lock`,
-   `Mutex.with_lock` and the channels' `send` and `recv` return
-   `Impl(Future(T, Io))`, so a task whose bundle is a struct awaits them with
-   the struct's `Io`: `ctx.io.await(sleep(d, ctx.io), ctx.io)`.
+2. **`Future(T)` means the row `Io`.** A function returning
+   `io.async((io : Io) => ...)` may be typed `-> Impl(Future(T))` or
+   `-> Impl(Future(T, Io))`; both spellings are accepted, and an await or
+   spawn through a `Future(T)` type gives the task the call's `Io`. A future
+   whose bundle holds anything besides an `Io` (a handler) keeps its bundle in
+   every type it is passed as: viewing it as `Future(T)` is a `yo check` error
+   (E0605), since the view would supply only an `Io`. A future whose type names
+   no bundle (a raw `IoFuture`) is compatible with `Future(T, E)` for any `E`:
+   it reads no bundle. `io.await(f)` and `io.spawn(f)` take their receiver as
+   the bundle: `io.await(f)` is `io.await(f, io)`. `sleep`, `yield_now`,
+   `Interval.tick`, `Mutex.lock`, `Mutex.with_lock` and the channels' `send`
+   and `recv` return `Impl(Future(T, Io))`, so a task whose bundle is a struct
+   awaits them with the struct's `Io`: `ctx.io.await(sleep(d, ctx.io))`.
+   `yo fix --future-io-row` rewrites `Future(T, Io)` to `Future(T)` and
+   `a.await(f, b)` with `b` an `Io` to `b.await(f)`.
 3. **Io when the body awaits.** Any async body that calls `io.await` / `yield_now`
    needs an `Io` in its bundle, so the bundle struct typically has an `io : Io`
    field.
