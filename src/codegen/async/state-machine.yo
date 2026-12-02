@@ -1401,7 +1401,6 @@ _emit_await_suspension_core :: (
     acc : &String,
     is_io_future : bool,
     next_s : &String,
-    resume_function_name : &String,
     effect_expr : &AstExpr,
     ind : &String,
     context : &mut FunctionGenerationContext,
@@ -1412,7 +1411,7 @@ _emit_await_suspension_core :: (
   ) -> unit
 )({
   context.base.emitter.emit_string_line(`${ind}// Transition to next state after await`);
-  context.base.emitter.emit_string_line(`${ind}sm->state = ${next_s};`);
+  context.base.emitter.emit_string_line(`${ind}sm->__yo_fs = ${next_s};`);
   context.base.emitter.emit_string_line(``);
   context.base.emitter.emit_string_line(`${ind}// Check if future is ready`);
   context.base.emitter.emit_string_line(`${ind}int future_state = ${acc}->state;`);
@@ -1423,8 +1422,8 @@ _emit_await_suspension_core :: (
   context.base.emitter.emit_string_line(`${ind}    goto ${resume_label};`);
   context.base.emitter.emit_string_line(`${ind}  }`);
   context.base.emitter.emit_string_line(`${ind}  // Budget exhausted — yield once for fairness (microtask yield)`);
-  context.base.emitter.emit_string_line(`${ind}  __yo_async_spawn_task(${resume_function_name}, (void*)sm);`);
-  context.base.emitter.emit_string_line(`${ind}  return;`);
+  context.base.emitter.emit_string_line(`${ind}  __yo_async_spawn_task(__yo_task->vt->resume, (void*)__yo_task);`);
+  context.base.emitter.emit_string_line(`${ind}  return __YO_STEP_PENDING;`);
   context.base.emitter.emit_string_line(`${ind}}`);
   context.base.emitter.emit_string_line(``);
   if(is_io_future, {
@@ -1457,8 +1456,8 @@ _emit_await_suspension_core :: (
     context.base.emitter.emit_string_line(`${ind}      __yo_inline_budget--;`);
     context.base.emitter.emit_string_line(`${ind}      goto ${resume_label};`);
     context.base.emitter.emit_string_line(`${ind}    }`);
-    context.base.emitter.emit_string_line(`${ind}    __yo_async_spawn_task(${resume_function_name}, (void*)sm);`);
-    context.base.emitter.emit_string_line(`${ind}    return;`);
+    context.base.emitter.emit_string_line(`${ind}    __yo_async_spawn_task(__yo_task->vt->resume, (void*)__yo_task);`);
+    context.base.emitter.emit_string_line(`${ind}    return __YO_STEP_PENDING;`);
     context.base.emitter.emit_string_line(`${ind}  }`);
     context.base.emitter.emit_string_line(`${ind}}`);
   });
@@ -1467,8 +1466,10 @@ _emit_await_suspension_core :: (
   // awaiter of one pending future used to evict the first
   // (issues/fixed/two-tasks-awaiting-one-pending-future-lose-the-first-waiter.md).
   context.base.emitter.emit_string_line(`${ind}// Still pending — register as a waiter and suspend`);
-  context.base.emitter.emit_string_line(`${ind}__yo_future_add_waiter((void*)${acc}, ${resume_function_name}, (void*)sm);`);
-  context.base.emitter.emit_string_line(`${ind}return;`);
+  // The waiter is the task this frame runs in (its root resume re-enters
+  // the embedded frames by direct calls, plans/backlog/ALLOCATION_FREE_ASYNC.md §3).
+  context.base.emitter.emit_string_line(`${ind}__yo_future_add_waiter((void*)${acc}, __yo_task->vt->resume, (void*)__yo_task);`);
+  context.base.emitter.emit_string_line(`${ind}return __YO_STEP_PENDING;`);
 });
 /// Move an awaited future's result into `dest` (decision 13, §3.13 A1: the
 /// await consumes the future, so the result moves out with no dup). A result
@@ -1713,7 +1714,7 @@ emit_inline_await :: (fn(expr : &AstExpr, indent : &String, context : &mut Funct
   inner := indent.clone();
   inner.push_str("  ");
   context.base.emitter.emit_string_line(`${indent}{`);
-  _emit_await_suspension_core(acc.clone(), is_io, ks.clone(), low_resume_fn.clone(), expr, inner.clone(), context, label.clone());
+  _emit_await_suspension_core(acc.clone(), is_io, ks.clone(), expr, inner.clone(), context, label.clone());
   context.base.emitter.emit_string_line(`${indent}}`);
   context.base.emitter.emit_string_line(`${indent}${label}: ;`);
   sm_lowering_push_suspension(context, InlineSuspension(state : k, in_slot : true, is_io : is_io));

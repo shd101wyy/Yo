@@ -1471,39 +1471,42 @@ static void __yo_abort_walk_io_local(void* fut) {
   }
 }
 
-// Run, or continue, the abort walk of the task \`sm\`. True when every live
-// local has been dropped. False when a drop lingered: the task is Aborting
-// (-4), and its gate, stored in \`*gate_slot\`, resumes it once what that drop
-// aborted has retired. \`owed\` is 1 when a resume of the task is already on
-// its way (the hook retired it, and the future it awaited, or the queue,
-// resumes it to release it): the gate counts that resume too, so the task
-// continues the walk only after both, in either order.
-static bool __yo_sm_abort_walk(void* sm, bool (*walk)(void*), void (*resume)(void*), void** gate_slot, int owed) {
+// Run, or continue, the abort walk of the task \`task\`, whose root frame is
+// \`frame\` (plans/backlog/ALLOCATION_FREE_ASYNC.md §3: the walk drops the
+// frame's locals and those of every child frame embedded in it). True when
+// every live local has been dropped. False when a drop lingered: the task is
+// Aborting (-4), and its gate, stored in \`*gate_slot\`, resumes it once what
+// that drop aborted has retired. \`owed\` is 1 when a resume of the task is
+// already on its way (the hook retired it, and the future it awaited, or the
+// queue, resumes it to release it): the gate counts that resume too, so the
+// task continues the walk only after both, in either order.
+static bool __yo_sm_abort_walk(void* frame, bool (*walk)(void*), void* task, void (*resume)(void*), void** gate_slot, int owed) {
   bool on = __yo_abort_walk_on;
   __yo_abort_gate_t* outer = __yo_abort_walk_gate;
   __yo_abort_walk_on = true;
   __yo_abort_walk_gate = NULL;
-  bool done = walk(sm);
+  bool done = walk(frame);
   __yo_abort_gate_t* g = __yo_abort_walk_gate;
   __yo_abort_walk_on = on;
   __yo_abort_walk_gate = outer;
   if (done) {
     return true;
   }
-  g->sm = sm;
+  g->sm = task;
   g->resume = resume;
   g->slot = gate_slot;
   g->pending += owed;
   *gate_slot = (void*)g;
-  ((__yo_future_header_t*)sm)->state = -4;
+  ((__yo_future_header_t*)task)->state = -4;
   return false;
 }
 
 // The locals of a task released by its last reference while it was Aborted
-// (\`<block>_state_dispose\`): whatever the walk has not dropped (an effect
-// unwind does not walk) is dropped here, outside any walk, so a drop that
-// aborts something waits for nothing and every local is dropped, also when
-// the release happens inside another task's walk.
+// (\`<block>_state_dispose\`), or of an embedded child frame that escaped:
+// whatever the walk has not dropped (an effect unwind does not walk) is
+// dropped here, outside any walk, so a drop that aborts something waits for
+// nothing and every local is dropped, also when the release happens inside
+// another task's walk. \`sm\` is the frame the walk drops.
 static void __yo_sm_drop_locals(void* sm, bool (*walk)(void*)) {
   bool on = __yo_abort_walk_on;
   __yo_abort_gate_t* outer = __yo_abort_walk_gate;

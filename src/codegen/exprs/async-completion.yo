@@ -11,14 +11,14 @@
 { AstExpr, ast_expr_token, ast_expr_is_fn_call_of, is_function_boundary_arrow, BK_COND, BK_MATCH } :: import("../../expr.yo");
 { evaluated_body_contains_unwind } :: import("../../expr-traversal.yo");
 { fnv1a64, canonical_module_path } :: import("../../utils.yo");
-/// Emits the C code to complete an async Future state machine:
+/// Emits the C code to complete an async block's frame, in its step function
+/// (`<block>_step(sm, __yo_res, __yo_task)`, plans/backlog/ALLOCATION_FREE_ASYNC.md §3):
 ///   1. Optionally store the result value
-///   2. Set state to COMPLETED (-1) with release semantics
-///   3. Schedule every waiter (`__yo_future_wake_waiters`)
-///   4. Release the "running task" reference (decr rc)
-///   5. Return from the resume function
+///   2. Set the frame's state to COMPLETED (-1)
+///   3. Return ready: the caller (the task's resume, or the parent frame that
+///      embeds this one) completes the task or reads the result
 ///
-/// `result_code` — if `.Some`, emit `sm->result = <result_code>;` before completing.
+/// `result_code` — if `.Some`, emit `*__yo_res = <result_code>;` before completing.
 /// `debug_label` — optional label for ASYNC_DEBUG messages (e.g. function name).
 emit_async_future_completion :: (
   fn(
@@ -30,7 +30,7 @@ emit_async_future_completion :: (
 )({
   match(
     result_code,
-    .Some(code) => emitter.emit_string_line(`${indent}sm->result = ${code};`),
+    .Some(code) => emitter.emit_string_line(`${indent}*__yo_res = ${code};`),
     .None => ()
   );
   match(
@@ -38,19 +38,17 @@ emit_async_future_completion :: (
     .Some(dl) => emitter.emit_string_line(`${indent}ASYNC_DEBUG("${dl}: Setting state to COMPLETED\\n");`),
     .None => ()
   );
-  emitter.emit_string_line(`${indent}sm->state = -1;  // -1 = completed`);
-  // Every waiter (one inline, or the dispatcher's list) is scheduled.
-  emitter.emit_string_line(`${indent}__yo_future_wake_waiters((void*)sm);`);
-  emitter.emit_string_line(`${indent}__yo_decr_rc((void*)sm);`);
-  emitter.emit_string_line(String.from(""));
-  emitter.emit_string_line(`${indent}return;`);
+  emitter.emit_string_line(`${indent}sm->__yo_fs = -1;  // -1 = completed`);
+  emitter.emit_string_line(`${indent}return __YO_STEP_READY;`);
 });
-/// Emits the C code to mark an async Future state machine as ABORTED (-2):
-///   1. Optionally store the result value (for proper RC cleanup in dispose)
-///   2. Set state to UNWOUND (-2) with release semantics
-///   3. Schedule every waiter, so each awaiter can observe the escape
-///   4. Release the "running task" reference (decr rc)
-///   5. Return from the resume function
+/// Emits the C code to mark an async block's frame as ABORTED (-2), in its
+/// step function:
+///   1. Optionally store the result value
+///   2. Set the frame's state to UNWOUND (-2)
+///   3. Return aborted: the task's resume marks the task -2, registers the
+///      abort and wakes every waiter so each can observe the escape; a parent
+///      that embeds this frame drops it and aborts too
+///      (plans/backlog/ALLOCATION_FREE_ASYNC.md §3)
 ///
 /// Called when `unwind` is used inside an async state machine's effect handler.
 /// Any task that `io.await`s this Future will panic.
@@ -64,7 +62,7 @@ emit_async_future_escape :: (
 )({
   match(
     result_code,
-    .Some(code) => emitter.emit_string_line(`${indent}sm->result = ${code};`),
+    .Some(code) => emitter.emit_string_line(`${indent}*__yo_res = ${code};`),
     .None => ()
   );
   match(
@@ -72,20 +70,8 @@ emit_async_future_escape :: (
     .Some(dl) => emitter.emit_string_line(`${indent}ASYNC_DEBUG("${dl}: Setting state to UNWOUND (effect handler escape)\\n");`),
     .None => ()
   );
-  emitter.emit_string_line(`${indent}sm->state = -2;  // -2 = escaped`);
-  // Loud when nobody observes it: this transition is the effect-unwind abort
-  // of a whole task, so register it (gc-runtime.yo, emit_task_abort_registry).
-  // An awaiter, `JoinHandle.await` (`.None`) or a state read observes it
-  // silently; a task released or still alive at exit unobserved prints
-  // "unhandled effect unwind aborted an async task that was never awaited".
-  // Cancellation (`JoinHandle.abort()` from race/timeout) reaches -2 through
-  // `__yo_task_abort` instead and is never registered.
-  emitter.emit_string_line(`${indent}__yo_task_abort_register((void*)sm);`);
-  // Wake every waiter so it can observe the escape.
-  emitter.emit_string_line(`${indent}__yo_future_wake_waiters((void*)sm);`);
-  emitter.emit_string_line(`${indent}__yo_decr_rc((void*)sm);`);
-  emitter.emit_string_line(String.from(""));
-  emitter.emit_string_line(`${indent}return;`);
+  emitter.emit_string_line(`${indent}sm->__yo_fs = -2;  // -2 = escaped`);
+  emitter.emit_string_line(`${indent}return __YO_STEP_ABORTED;`);
 });
 /// The identity of an `unwind`'s handler: the C constant `__yo_unwind_target`
 /// holds while that unwind is in flight. `body` is the handler literal's body,
@@ -227,7 +213,7 @@ emit_sm_unwind_catch :: (fn(emitter : &mut Emitter, indent : &String, catch : &O
       emitter.emit_string_line(`${indent}  __yo_unwind_target = 0;`);
       emitter.emit_string_line(`${indent}  __yo_effect_escaped = 0;`);
       if(!c.result_is_unit, {
-        emitter.emit_string_line(`${indent}  memcpy(&sm->result, __yo_unwind_value, sizeof(sm->result));`);
+        emitter.emit_string_line(`${indent}  memcpy(__yo_res, __yo_unwind_value, sizeof(*__yo_res));`);
       });
       emitter.emit_string_line(`${indent}  ${c.drop_locals_fn}((void*)sm);`);
       emit_async_future_completion(emitter, `${indent}  `, Option(String).None, Option(String).Some(c.label.clone()));
