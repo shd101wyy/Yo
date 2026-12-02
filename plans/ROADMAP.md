@@ -58,7 +58,9 @@ Six lanes, at most four at once
   ([`COROUTINES`](backlog/COROUTINES.md)): `coro` adopted; C-1 in v0.2.89,
   gated on the typing model and on `gen` working.
 - **B. Runtime.** Allocation-free async ([`ALLOCATION_FREE_ASYNC`](backlog/ALLOCATION_FREE_ASYNC.md);
-  AFA-1 in v0.2.83: future parameters specialized, the await graph recorded),
+  AFA-1 and AFA-2 in v0.2.83: future parameters specialized, the await graph
+  recorded; a future is its captures until it starts, so one dropped cold
+  costs no cell),
   `global_allocator`, and no libc by default
   ([`NO_LIBC_BY_DEFAULT`](backlog/NO_LIBC_BY_DEFAULT.md),
   [`ZIG_STYLE_ALLOCATORS`](backlog/ZIG_STYLE_ALLOCATORS.md)).
