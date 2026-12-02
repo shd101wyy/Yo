@@ -1333,6 +1333,18 @@ copies, and calling it again with the same future reuses one.
 
 5. **sync_fut_t optimization**: When an async block has **no await points** (purely synchronous), a lightweight `sync_fut_t` struct is generated instead of a full state machine. It has the same header layout but no state dispatch — the resume function simply calls the closure and sets state to -1 (completed).
 
+6. **An awaited child runs in its parent's frame**: when a state machine awaits an `io.async`
+   future whose type is known at the await (the block's own value, not an erased slot), whose
+   body has the effect row `Io` and nothing else, and which cannot reach the awaiting block
+   again (no recursion through the await), the child gets no cell. Its frame (its captures, its
+   `Io`, its locals across awaits) is built in the parent's await slot, a union shared by every
+   await of the parent, and the parent's step runs the child's step directly. A child with no
+   await runs in C locals of the parent's step. An abort of the parent drops the child's locals
+   with its own. A future with another row (one that names a handler type), a recursive one,
+   and one awaited through an erased slot keep their own cell. `YO_ASYNC_EMBED=0` at compile
+   time turns the embedding off. `yo compile --max-frame-size N` fails the C compile when any
+   frame (a cell's or an embedded one) is larger than `N` bytes, naming the block's source line.
+
 **Why not stack allocation?** A started task's cell outlives the frame that started it: it suspends, and the event loop resumes it later. The future value before it starts is its captures and moves like any value, so a future created in function `f()` may be awaited in function `g()` after `f()` has returned.
 
 ### State Machine Memory
