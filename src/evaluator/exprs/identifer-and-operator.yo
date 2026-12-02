@@ -41,7 +41,7 @@
 { use_of_moved_value_error, moved_value_type, check_capture_freeze_access, local_borrow_take_receiver, local_borrows_active, local_borrow_access, local_borrow_place_of_variable, LocalBorrowAccess, deref_exempt_take, is_reference_deref_site, variable_is_reference_binding, deref_rule_applies, reject_reference_without_deref, variable_is_mut_borrow, binder_read_take, reference_read_wanted, reference_binding_read_type, note_reference_read } :: import("../utils.yo");
 (g_audit_reference_read : bool) = debug_knob(`YO_AUDIT_REFERENCE_READ`).is_some();
 (g_audit_reference_mode : bool) = debug_knob(`YO_AUDIT_VARIABLE_TY`).is_some();
-{ raise_flow_violation } :: import("../../types/flowability.yo");
+{ raise_flow_violation, propagate_def_time_errors } :: import("../../types/flowability.yo");
 /// Evaluate an identifier or operator expression.
 ///
 /// Returns the (possibly annotated) expression after filling in its
@@ -726,18 +726,23 @@ _first_code_row :: (fn(source : &String) -> usize)({
 /// local of that function (`fn_definition_capture`, context.yo). `found` and
 /// `found_idx` are the body env's lookup result. The definition is marked
 /// unemittable, as the `->` literal's rejection does, so no C function naming
-/// an undeclared local reaches codegen. True when it raised.
+/// an undeclared local reaches codegen. Not inside a `comptime_expect_error`
+/// argument: the expression it catches is not emitted, so the definition
+/// around it stays valid (and one rejected as a whole is marked where its
+/// trial ends, calls/function-type.yo). True when it raised.
 raise_fn_definition_capture :: (
   fn(name : &String, found : &Option(Variable), found_idx : Option(usize), token : &Token, env : &Environment, ctx : &EvalContext, exn : Exception) -> bool
 )(
   match(
     fn_definition_capture(name, found, found_idx, env, ctx),
     .Some(outer) => {
-      match(
-        &ctx.is_evaluating_function_body_or_async_block,
-        .Some(fb) => match(&fb.fn_def_site, .Some(site) => mark_fn_unemittable(&site.fn_id), .None => ()),
-        .None => ()
-      );
+      if(!propagate_def_time_errors(), {
+        match(
+          &ctx.is_evaluating_function_body_or_async_block,
+          .Some(fb) => match(&fb.fn_def_site, .Some(site) => mark_fn_unemittable(&site.fn_id), .None => ()),
+          .None => ()
+        );
+      });
       kind := if(outer.*.is_parameter(), "parameter", "local");
       exn.throw(
         dyn(
