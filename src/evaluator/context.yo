@@ -4228,25 +4228,28 @@ set_fn_def_site :: (fn(ctx : &mut EvalContext, site : Option(FnDefSite)) -> unit
 /// `found` itself is the capture.
 fn_definition_capture :: (
   fn(name : &String, found : &Option(Variable), found_idx : Option(usize), env : &Environment, ctx : &EvalContext) -> Option(Variable)
-)({
-  site := match(
-    &ctx.is_evaluating_function_body_or_async_block,
-    .Some(fb) => match(&fb.fn_def_site, .Some(s) => s.clone(), .None => return(Option(Variable).None)),
-    .None => return(Option(Variable).None)
-  );
-  if(match(found_idx, .Some(i) => (i >= site.frame_count), .None => false) || !fn_def_site_applies(&site, env), {
-    return(Option(Variable).None);
-  });
+)(
   match(
-    find_variable_in_env(&site.env, name),
-    .Some(d) => cond(
-      (d.*.is_compile_time_only() || d.*.is_module_level()) => Option(Variable).None,
-      match(found, .Some(v) => (v.*.*.id() == d.*.id()), .None => false) => Option(Variable).None,
-      true => Option(Variable).Some(d)
+    &ctx.is_evaluating_function_body_or_async_block,
+    .Some(fb) => match(
+      &fb.fn_def_site,
+      .Some(site) => cond(
+        (match(found_idx, .Some(i) => (i >= site.frame_count), .None => false) || !fn_def_site_applies(site, env)) => Option(Variable).None,
+        true => match(
+          find_variable_in_env(&site.env, name),
+          .Some(d) => cond(
+            (d.*.is_compile_time_only() || d.*.is_module_level()) => Option(Variable).None,
+            match(found, .Some(v) => (v.*.*.id() == d.*.id()), .None => false) => Option(Variable).None,
+            true => Option(Variable).Some(d)
+          ),
+          .None => Option(Variable).None
+        )
+      ),
+      .None => Option(Variable).None
     ),
     .None => Option(Variable).None
   )
-});
+);
 create_function_body_evaluation_context :: (
   fn(
     function_type : &TypeValue,

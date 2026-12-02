@@ -438,6 +438,48 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
+## Local definitions
+
+A function defined inside another function's body,
+`name :: (fn(...) -> R)(body)`, is a compile-time item: one C function with no
+environment, whether it is bound with `::` or `:=`. Its body sees module-level
+names, the compile-time names of the enclosing scope (a `comptime` parameter, a
+`generic(...)` binder, an earlier local `::` constant or type) and its own
+parameters. It does not capture the enclosing function's run-time parameters
+and locals: naming one, to read it or to write it, is E0408, even when a
+module-level binding has the same name. Pass the value in as a parameter, or
+write a closure, which captures by value: `f := Impl(Fn(...) -> R)(body)`.
+
+```yo
+scale_then_add :: (fn(comptime(n) : i32, k : i32) -> i32)({
+  times_n :: (fn(x : i32) -> i32)(x * n); // `n` is compile-time: visible
+  add_k := Impl(Fn(x : i32) -> i32)(x + k); // `k` is run-time: a closure captures it
+  add_k(times_n(k))
+});
+```
+
+```yo ignore
+outer :: (fn(k : i32) -> i32)({
+  bump :: (fn() -> i32)(k + i32(1)); // E0408: `k` is a parameter of `outer`
+  bump()
+});
+```
+
+A block's statements are ordered, so a local definition is visible from its own
+line on. A local function calls itself with `recur` (below): its own name is not
+in scope in its body. Local functions that call each other are declared first
+and assigned after:
+
+```yo
+parity :: (fn(k : i32) -> bool)({
+  comptime(is_even) : (fn(n : i32) -> bool);
+  comptime(is_odd) : (fn(n : i32) -> bool);
+  is_even = _(cond((n == i32(0)) => true, true => is_odd(n - i32(1))));
+  is_odd = _(cond((n == i32(0)) => false, true => is_even(n - i32(1))));
+  is_even(k)
+});
+```
+
 ## recur
 
 A `::` function calls itself, or another function of its module, by name;

@@ -1,6 +1,9 @@
 pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
 { RefCell } :: import("std/sync/refcell");
+// Read by the "function scope" arm below: module-level names that an enclosing
+// parameter or local shadows.
+fn_scope_k :: i32(100);
 test("Test simple functions", {
   {
     swap :: (fn(a : *i32, b : *i32) -> unit)({
@@ -88,17 +91,120 @@ test("Test simple functions", {
     assert(test5(flag : 2) == 200);
     assert(test5(100) == 300);
   };
-  // function scope
+  // function scope: a `fn` definition does not capture the enclosing
+  // function's run-time names (E0408); its compile-time names it sees
   {
     a := 4;
+    (w : i32) = i32(0);
     MyI32 :: i32;
+    ten :: i32(10);
     // inner scope implicit add
     add2 :: (fn(x : i32, y : i32) -> i32)({
       (z : MyI32) = 13; // Can use the comptime variables from the outer scope
-      comptime_expect_error(x + a, "Variable \"a\" not found"); // a `fn` literal does not capture
+      comptime_expect_error(x + a, "A `fn` definition cannot capture outer runtime variables: a."); // a `fn` literal does not capture
       // To capture the outer scope variable, we need to use closure.
-      x + z
+      x + z + ten
     });
+    assert(add2(1, 2) == 24);
+    // A parameter of the enclosing function.
+    read_param :: (fn(k : i32) -> i32)({
+      bump :: (fn() -> i32)({
+        comptime_expect_error(k + i32(1), "A `fn` definition cannot capture outer runtime variables: k.");
+        i32(0)
+      });
+      k
+    });
+    // A write to an enclosing local.
+    write_local :: (fn() -> unit)({
+      comptime_expect_error(w = i32(12), "A `fn` definition cannot capture outer runtime variables: w.");
+    });
+    // The rule is the `fn` literal's, not `::`'s.
+    _bound_with_colon_equals := (fn() -> i32)({
+      comptime_expect_error(a + i32(1), "A `fn` definition cannot capture outer runtime variables: a.");
+      i32(0)
+    });
+    // Two deep: the outer function's parameter and the middle one's.
+    two_deep :: (fn(k : i32) -> i32)({
+      mid :: (fn(m : i32) -> i32)({
+        inner :: (fn() -> i32)({
+          comptime_expect_error(k + i32(1), "A `fn` definition cannot capture outer runtime variables: k.");
+          comptime_expect_error(m + i32(1), "A `fn` definition cannot capture outer runtime variables: m.");
+          i32(0)
+        });
+        m
+      });
+      mid(k)
+    });
+    // A generic local item.
+    generic_item :: (fn(k : i32) -> i32)({
+      pick :: (fn(generic(T : Type), v : T) -> i32)({
+        comptime_expect_error(k + i32(1), "A `fn` definition cannot capture outer runtime variables: k.");
+        i32(0)
+      });
+      k
+    });
+    // A closure inside the item's body sees what the item sees.
+    closure_inside :: (fn() -> i32)({
+      (read_a : Impl(Fn() -> i32)) = (() => {
+        comptime_expect_error(a + i32(1), "A `fn` definition cannot capture outer runtime variables: a.");
+        i32(0)
+      });
+      read_a()
+    });
+    // A module-level name shadowed by an enclosing parameter or local is not
+    // read past it: `fn_scope_k` is bound above this test, `fn_scope_late`
+    // below it.
+    shadowed_param :: (fn(fn_scope_k : i32) -> i32)({
+      bump :: (fn() -> i32)({
+        comptime_expect_error(fn_scope_k + i32(1), "A `fn` definition cannot capture outer runtime variables: fn_scope_k.");
+        i32(0)
+      });
+      fn_scope_k
+    });
+    shadowed_local :: (fn() -> i32)({
+      fn_scope_late := i32(7);
+      bump :: (fn() -> i32)({
+        comptime_expect_error(fn_scope_late + i32(1), "A `fn` definition cannot capture outer runtime variables: fn_scope_late.");
+        i32(0)
+      });
+      fn_scope_late
+    });
+    // Accepted: a `comptime` parameter, a `generic(...)` binder, the item's own
+    // parameter named like the enclosing one, a compile-time local of a middle
+    // function shadowing an outer run-time one, and a module-level name whose
+    // namesake local is bound after the definition.
+    scale_then_add :: (fn(comptime(n) : i32, k : i32) -> i32)({
+      times_n :: (fn(x : i32) -> i32)(x * n);
+      add_k := Impl(Fn(x : i32) -> i32)(x + k);
+      add_k(times_n(k))
+    });
+    assert(scale_then_add(i32(3), i32(7)) == i32(28));
+    same_generic :: (fn(generic(T : Type), v : T) -> T)({
+      same :: (fn(u : T) -> T)(u);
+      same(v)
+    });
+    assert(same_generic(i32(5)) == i32(5));
+    own_param :: (fn(k : i32) -> i32)({
+      bump :: (fn(k : i32) -> i32)(k + i32(1));
+      bump(k)
+    });
+    assert(own_param(i32(7)) == i32(8));
+    middle_comptime :: (fn(k : i32) -> i32)({
+      mid :: (fn() -> i32)({
+        k :: i32(40);
+        inner :: (fn() -> i32)(k + i32(2));
+        inner()
+      });
+      mid() + k
+    });
+    assert(middle_comptime(i32(1)) == i32(43));
+    later_local :: (fn() -> i32)({
+      bump :: (fn() -> i32)(fn_scope_k + i32(1));
+      fn_scope_k := i32(7);
+      bump() + fn_scope_k
+    });
+    assert(later_local() == i32(108));
+    assert(w == i32(0));
   };
   // no runtime value in comptime fn
   {
@@ -209,6 +315,7 @@ test("Test simple functions", {
     comptime_assert(y == 16);
   };
 });
+fn_scope_late :: i32(500);
 test("Test function default parameters", {
   {
     // Default parameters

@@ -3,7 +3,7 @@
 **Severity:** S2 — an invalid program is accepted and reads a different variable than the one in scope: a `fn` definition written in a block body that names a parameter or local of the enclosing function reads the **module-level** binding of the same name when there is one (`101` and `501` where a reader expects `8`). When there is none, the program is rejected with a bare E0401 "Variable … not found" that does not name the rule or the closure form.
 
 - Filed: 2026-12-03, finding 2 of the SICP feasibility audit (`plans/backlog/SICP_IN_YO.md`). Found while writing SICP §1.1.7's internal definitions (`good-enough?` / `improve` / `sqrt-iter` inside `sqrt`) in their natural form. Rewritten the same day after the design ruling: the non-capture is by design, the bug is the silent rebinding and the missing diagnostic.
-- Status: open. Decided: option 2 below, a new diagnostic E0408.
+- Status: **fixed** 2026-12-03 (branch `v0284/e0408`): option 2 below, the new diagnostic E0408. See "Fix".
 - No duplicate: `issues/` holds no doc about block-level `::` scoping. The nearest neighbours are about the *order* rules of module-level definitions (`plans/reference/LAZY_TOPLEVEL_BINDINGS.md`), not about which names a block-level definition sees.
 
 ## Reproducer
@@ -105,6 +105,18 @@ Option 2: a `fn` definition does not close over the enclosing function's run-tim
 3. A diagnostic on the lookup miss is not enough: it must run on name resolution, because the shadowed-module-name shape never misses.
 
 New code **E0408** ("A `fn` definition cannot capture outer runtime variables: k."), fired on a name read or written in a nested definition's body that resolves lexically, at the definition site, to a run-time parameter or local of an enclosing function. It covers the miss (today's E0401), the silent rebinding to a module-level name, and the write `x = v` to an enclosing local; the `->` literal's existing rejection gains the same code; no `yo fix`, since there are two candidate repairs (pass the value as a parameter, or write a closure). No program that means what it says changes meaning; shapes like the second reproducer become errors with no deprecation window.
+
+## Fix
+
+E0408 (`E_FN_DEFINITION_CAPTURES`, `src/diagnostics.yo`, with its two-language `yo explain` entry) is raised by name resolution:
+
+- `FuncOrAsyncBlockCtx` (`src/evaluator/context.yo`) carries a `FnDefSite` while the body of a `fn` definition written in a function body is evaluated: the definition-site scope, unstripped (the caller's live frames, since the body is evaluated at the definition; for a definition inside another one, the outer site's frames for the shared prefix and the middle body's own frames above it), the caller's frame count and its innermost frame's id. `create_function_body_evaluation_context` inherits it, so a closure or block inside the item's body is checked too; `calls/function-type.yo` sets it for the concrete body evaluation and the deferred-generic trial, and clears it for the forward-declaration re-run (whose caller env is the fill site, not the definition).
+- `fn_definition_capture` (context.yo): a name the stripped body env found in the definition's own frames is never a capture. Otherwise (a miss, a hit in a stripped copy of a caller frame, before a miss forces a pending module-level definition) the name is looked up in the definition-site scope; a run-time binding there that is not the one found is the capture. The stripped frames share `Variable` handles with the caller's, so the comparison is by variable id.
+- `raise_fn_definition_capture` (`exprs/identifer-and-operator.yo`) raises it for a read; `exprs/assignment.yo` calls it for a write `x = v`. The definition is marked unemittable (`mark_fn_unemittable`) unless the error is caught by a `comptime_expect_error` argument, whose expression is not emitted.
+- E0408 joins the swallow classes a definition-time trial re-raises (`_hard_swallow_classes`), so a generic local item and a closure inside one report it.
+- The `->` literal's existing rejection ("A regular function (using ->) cannot capture outer runtime variables") carries E0408 too.
+
+Both reproducers are E0408 at each use now; the shadowing one no longer compiles to the program that printed `101` and `501`.
 
 ## Test
 

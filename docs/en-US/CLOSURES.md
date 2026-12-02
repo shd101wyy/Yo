@@ -59,6 +59,10 @@ test_closure :: (fn() -> unit)({
 });
 ```
 
+The closure type also applies to a body inline, `f := Impl(Fn(y : i32) -> i32)(body)`:
+it is the capturing twin of a `(fn(...) -> R)(body)` definition, which captures
+nothing (E0408, [Local definitions](FUNCTIONS.md#local-definitions)).
+
 ## Closure Capture Semantics
 
 Closures capture variables from their environment:

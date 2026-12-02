@@ -176,6 +176,7 @@ source order — they are not definitions:
 | `(comptime(x) : T) = v` | an assignment, not a `::` definition |
 | `comptime_assert(...)`, bare expression statements | evaluated where written |
 | `impl({ ... })` blocks and the bindings inside them | a module *value*; its fields are block-scoped and ordered |
+| `::` definitions inside a function body | a block's statements run in order: a local definition is visible from its own line on (declare, then assign, for local functions that call each other) |
 
 A definition forced early sees only the statements that precede the **reference
 that forced it**. If `helper` (line 60) uses a name brought in by an import at
