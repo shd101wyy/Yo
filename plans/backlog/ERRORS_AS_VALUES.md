@@ -7,7 +7,7 @@ for algebraic effect." The plan is VERDICTS-94's E-0a to E-5 with VERDICTS-96
 [`CAPABILITIES_AND_HANDLERS`](../archive/CAPABILITIES_AND_HANDLERS.md)
 (VERDICTS-95's "keep and make correct", adopted and superseded on the same
 day). E-0a, the adoption PR that wrote this plan, E-0b and E-0c (v0.2.82) and E-1
-(v0.2.83) are done. The
+(v0.2.83) are done; E-2's tool and evals landed in v0.2.83; its pilot and measurement are on parked branches. The
 verdicts and their probes are in the coordinator's directory
 (`VERDICTS-94.md`, `VERDICTS-95.md`, `VERDICTS-96.md`; `v94-probes/`,
 `v95-probes/`, `v96-probes/`); the fact base is `origin/develop` `06c6306f3`
@@ -182,6 +182,36 @@ create the shapes of F1, F5 and F8 while the mechanism still exists:
 
 E-4's gate re-runs VERDICTS-96's census on every PR (§4).
 
+**The tool as built (E-2).** `yo fix <paths> --errors-as-values [--callers
+<path>]...` (`src/fix-errors-as-values.yo`) converts the definitions in
+`<paths>` and adapts their calls there and under `--callers`. The evaluator
+resolves every call (a callee is known by its definition's file and body
+offset, so methods, imports and generic calls resolve as `check` sees them);
+the rewrite is a text edit over the lexer's tokens, then `yo fmt`. Beyond the
+table:
+
+- a definition that only passes its handler on to converted callees converts
+  with them; one whose handler is never used drops it and keeps `T`;
+  fallibility is a fixed point over the converted set;
+- the error type is `AnyError` (`src/`'s rule; E-3 narrows std's by hand, and
+  `try` from a typed error into `AnyError` needs a `From` impl it does not have
+  today);
+- an async definition's `(e : IoExn)` becomes `(e : Io)`; `e.io` is `e`, and
+  `e.exn` or a bare `e` passed to a still-unconverted callee goes through the
+  adapter (`e_exn`, and `e_bundle := IoExn(io : e, exn : e_exn)` as a place
+  when a borrowing future needs one, E0910);
+- a catch handler whose every use is converted becomes the `match` of the table
+  and its binding goes; otherwise it stays;
+- it leaves alone, and lists with the reason: a trait member (an impl must
+  match its trait), a definition with a contract clause (invariant 3), more
+  than one `Exception` parameter, a `-> never` or named result. Invariant 2
+  holds by construction (a `Drop` member is a trait member);
+- it reports, with the location, the sites that need a hand edit, and exits 1
+  after writing the rest unformatted: a `spawn` of a now-fallible future, a
+  handler named inside a template string, a call it resolved but did not
+  reach, and a call that would pass the adapter beside another handler
+  (invariant 1).
+
 **Seed gating.** `try` lands in the compiler one release before `std/` and
 `src/` use it (L-1's split). E-5 needs no seed: by then the tree no longer
 names what it deletes.
@@ -215,7 +245,7 @@ VERDICTS-94 §7's E-0a to E-5 stand, with VERDICTS-96 §6's five amendments:
 | **E-0c** | v0.2.82 | no | **Landed.** The dead effect code deleted (about 1,300 lines of `src/`, 480 of `tests/internal/`): `effect-analysis.yo` and its types with the never-written `ExprInfo.effect_analysis`, `EvidenceParameter` / `get_evidence_parameters` with the never-set `current_evidence_params`, `_module_type_contains_ctl_field`, and the write-only `EvalContext` fields `is_control_function_type`, `has_control_function_implicit_params`, `is_inside_given_handler`. The evaluator's `given` evidence (`FuncValData.evidence_params`) is live and stays | S | emit-diff identity |
 | **E-1** | v0.2.83 | A | **Landed.** L-1, the `try(expr)` builtin, with VERDICTS-94 §6's additions: inside a closure or an `io.async` body it returns from that body; `try` on `Option`; the error conversion through `From` by value. The evaluator expands it to a binding of the operand and a `match` whose failure arm is an ordinary `return(...)` (`src/evaluator/builtins/try.yo`), so the early-exit drops and E-0b's `ensures` check apply unchanged; the conversion is the prelude-internal `__yo_try_from`. E0934 (the operand or the enclosing result is not a `Result`/`Option` of the same kind, or no enclosing body) and E0935 (no `From`) | M | `tests/try.test.yo`; the `contracts-runtime-try-early-return`, `try-operand-not-result-or-option` and `try-error-not-convertible` cli-cases |
 | **E-1v** | v0.2.83–84 | no | Verifier: an early `return` (and so `try`) is an exit path that owes the `ensures`; F9; `dyn(Box.new(e))` at an `AnyError` slot is an opaque value | M, lane E | VERDICTS-96 `v04`–`v07` as `tests/spec` fixtures; a contracted function using `try` proves |
-| **E-2** | v0.2.83, on a dev-built compiler | — | `yo fix --errors-as-values`. The pilot as prepared PRs: `std/fs`, `src/build-runner.yo`, `src/lsp/` (about 40% of the handler installs, with async). The measurement (§4). The evals: the same tasks written in both styles, as input to the pack | L | §4 |
+| **E-2** | v0.2.83, on a dev-built compiler | — | **The tool and the evals landed** (§2, "The tool as built"; §4, "The evals"); the pilot and the measurement are on parked branches. `yo fix --errors-as-values`. The pilot as prepared PRs: `std/fs`, `src/build-runner.yo`, `src/lsp/` (about 40% of the handler installs, with async). The measurement (§4). The evals: the same tasks written in both styles, as input to the pack | L | §4 |
 | **E-6a** | v0.2.84, the AFA lane, with AFA-4 | A | Drop the future's effect row, step 1: both spellings are accepted. `Future(T)` means row `Io`; E0605 "Name the bundle" fires only for other rows; `io.await(f)` and `io.spawn(f)` inject the receiver; the `BoxFuture` builtins take one type parameter. `yo fix` rewrites `Future(X, Io)` → `Future(X)` and `a.await(f, b)` → `b.await(f)`; the `fix-names-a-futures-io-bundle` migration and its cli-case are deleted. Decision: `issues/fixed/2026-11-28-does-future-keep-an-effect-row.md` | M | tests; cli-cases; cli-diff |
 | **E-6b** | v0.2.85, with AFA-5/6 | B | The tool migrates std, `src/`, tests, docs (both languages) and the pack to the one-argument forms. The prelude declares `BoxFuture(T)`. Capability-row tests become captures | M | develop's battery; cli-diff |
 | **E-3** | v0.2.84 | B | std flips: no `exn` parameter, `Result(T, TypedError)`, `Future(Result(T, E), Io)`; `IoExn` and the 14 `*_exn` twins deleted; `Exception` stays exported while `src/` uses it. Tests, cli-cases, docs and the pack in the same series; `src/`'s std call sites adapted by the tool. It does not wait for a pilot miss's repair: std's cost is not the compiler's | L | develop's battery; cli-diff; `markdown-yo` rebuilt |
@@ -242,6 +272,34 @@ VERDICTS-94 §7's E-0a to E-5 stand, with VERDICTS-96 §6's five amendments:
 - **A second miss above +10%, or the `-O0` stack:** the decision reopens with
   (b2) as the candidate (reason 7 above). Between +3% and +10% after the repair
   round, the plan continues and the cost is recorded.
+
+**The evals (E-2, 2026-12-02).** Six small tasks (parse a port, sum a list
+stopping at the first failure, look up and parse a key, recover from one
+failure kind and pass the others, count failures without stopping, an async
+file read), each solved as one program by a model (Sonnet, two runs per style)
+against a frozen std: the handler style on develop's std, the values style on
+the pilot's converted `std/fs` (`Result`, `try`, `match`). Each run read the
+pack and its own style's brief, compiled until the output matched, and logged
+every attempt. The five synchronous tasks, written by hand in both styles, are
+`tests/errors-as-values-styles.test.yo`.
+
+| Run | Attempts | Failures from the error style | Functions | Lines |
+| --- | --- | --- | --- | --- |
+| handlers 1 | 6 | 2: a handler cannot capture (`default`, `exn`); E0604, `unwind` leaves the function, not the block | 18 | 194 |
+| handlers 2 | 6 | 1: a handler cannot capture | 16 | 188 |
+| values 1 | 7 | 0 | 9 | 180 |
+| values 2 | 2 | 0 | 10 | 195 |
+
+The values runs met no error-style failure; their attempts went to std's
+surface (`indices`, `String.bytes(i)`) and `&str` comparison. Both handler runs
+hit the capture-free handler on "recover from one failure kind": the handler
+cannot see `default` or rethrow through `exn`, so each wrote a helper that
+unwinds with `(i64, Option(AnyError))` and a caller that downcasts, a `Result`
+by hand. Every catch needs a frame of its own, so the handler programs have
+almost twice the functions. For the pack (E-3): `try(io.await(f(x, io), io))`
+and `.Err(.Missing(_)) => ...` were written right the first time from the
+pack; three of four runs did not know a one-element array is `[x,]` (now in
+the pack; `issues/2026-12-02-a-one-element-array-literal-is-read-as-a-slice-type-with-no-hint-of-the-trailing-comma.md`).
 
 **The census (E-4a–d).** Each PR re-runs VERDICTS-96's census scripts
 (`v96-probes/scripts/`) over the tree and expects, in `src/` and `std/`:

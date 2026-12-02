@@ -49,8 +49,9 @@ Six lanes, at most four at once
   the walls VBD dropped in [`REFERENCES_AND_ORIGINS`](backlog/REFERENCES_AND_ORIGINS.md),
   then the D1 thread-reach holes (A41/A42), scoped threads and lending iterators.
   `ctl`/`unwind` deleted, errors are values
-  ([`ERRORS_AS_VALUES`](backlog/ERRORS_AS_VALUES.md)): `try` in v0.2.83 (E-1, landed), std
-  in v0.2.84, the compiler in v0.2.84–85, the mechanism out in v0.2.86.
+  ([`ERRORS_AS_VALUES`](backlog/ERRORS_AS_VALUES.md)): `try` in v0.2.83 (E-1, landed;
+  E-2's `yo fix --errors-as-values` landed, its pilot parked), std in v0.2.84,
+  the compiler in v0.2.84–85, the mechanism out in v0.2.86.
   Generators ([`GENERATORS`](backlog/GENERATORS.md)): design landed; G-0c's
   evidence built in v0.2.83 (§9.5); decision at v0.2.86, after AFA-7/E-5,
   gated on the model, the benchmarks and the eval; G-1 (v0.2.87) builds the

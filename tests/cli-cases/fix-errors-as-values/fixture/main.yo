@@ -1,0 +1,51 @@
+//! A caller that stays handler-style.
+{ Exception, IoExn } :: import("std/error");
+{ String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+{ bounded, plain_sum, log_checked, or_default, even_bounded, sum_bounded, double_later, quadruple_later, double_later_str, Gauge } :: import("./lib.yo");
+/// Unconverted: each converted call throws its `Err` through `exn`.
+report :: (fn(x : i32, exn : Exception) -> unit)({
+  v := bounded(x, exn);
+  println(`bounded(${x}) = ${v}`);
+});
+run :: (fn(io : Io) -> unit)({
+  top := Exception(
+    throw : (
+      err -> {
+        println(`caught: ${err.to_string()}`);
+        unwind(());
+      }
+    )
+  );
+  a := or_default(i32(7));
+  b := or_default(i32(-7));
+  println(`or_default: ${a} ${b}`);
+  c := plain_sum(i32(2), i32(3), top);
+  println(`plain_sum = ${c}`);
+  log_checked(i32(0), top);
+  log_checked(i32(4), top);
+  d := even_bounded(i32(8), top);
+  println(`even_bounded(8) = ${d}`);
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(1));
+  xs.push(i32(2));
+  f := sum_bounded(&xs, top);
+  println(`sum_bounded = ${f}`);
+  g := io.await(double_later(i32(5), io), IoExn(io : io, exn : top));
+  h := io.await(quadruple_later(i32(5), io), IoExn(io : io, exn : top));
+  s := String.from("abc");
+  k := io.await(double_later_str(&s, io), IoExn(io : io, exn : top));
+  println(`futures: ${g} ${h} ${k}`);
+  gg := Gauge.make(i32(10), top);
+  m := gg.admit(i32(3), top);
+  println(`admit = ${m}`);
+  report(i32(3), top);
+  report(i32(500), top);
+  println(`not reached`);
+});
+main :: (fn(io : Io) -> unit)({
+  run(io);
+  println(`done`);
+});
+export(main);
