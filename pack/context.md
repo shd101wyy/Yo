@@ -349,7 +349,7 @@ export(main);
   `String` is a value (`mut(s)` to `push_str`, `.clone()` to copy); indices
   are bytes. `s.as_str()`, `&s.*`, `&s(a .. b)` lend it as a `&str` (not
   `&(str, static)`, E0923); the owned copy is `s.substring(a, b)`. The read
-  API (`split`, `trim`, `parse`) is `str`'s; `String` forwards.
+  API (`split`, `trim`, `parse`) is `str`'s.
 - `Option(T)` (`.Some(v)` / `.None`) is absence; `Result(T, E)` is a
   recoverable failure with a real error enum (`derive(E, Error(...))`), never
   `Result(_, String)`. I/O reports failure through the `exn : Exception`
