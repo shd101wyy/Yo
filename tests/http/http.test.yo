@@ -552,7 +552,7 @@ test("a malformed chunk size is a typed HttpError, not a garbage body", {
   client := io.spawn(fetch_with(`http://127.0.0.1:19966/bad`, FetchOptions.new(), io), io);
   outcome := client.await(io);
   server.await(io);
-  assert(match(outcome, .None => true, .Some(r) => false), `a non-hex chunk size must throw (task unwound → None)`);
+  assert(match(outcome, .Some(.Err(_)) => true, _ => false), `a non-hex chunk size must be an .Err`);
   assert(seen.*.with(xs => xs.len()) == usize(1), "the server saw exactly one request");
 });
 // A garbage status line surfaces as `HttpError.Other("Invalid status line")`.
@@ -572,27 +572,19 @@ test("fetch throws Other on a garbage status line, and the aborted task disposes
       }
     )
   );
-  // Capture-free by design (handlers are frame-bound): it can only unwind.
-  garbage_exn := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
-  );
   addr := SocketAddr.loopback(u16(19967));
   listener := io.await(TcpListener.bind(addr, io), io).expect("unexpected error");
   mut(responses) := ArrayList(String).new();
   responses.push(`garbage\r\n\r\n`);
   seen := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
   server := io.spawn(_serve_scripted(listener, responses, Rc.clone(seen), io), IoExn(io : io, exn : exn));
-  (mut(outcome) : Option(HttpResponse)) = Option(HttpResponse).None;
+  (mut(outcome) : Option(Result(HttpResponse, AnyError))) = Option(Result(HttpResponse, AnyError)).None;
   {
     client := io.spawn(fetch_with(`http://127.0.0.1:19967/garbage`, FetchOptions.new(), io), io);
     outcome = client.await(io);
   };
   server.await(io);
-  assert(match(outcome, .None => true, .Some(r) => false), `a garbage status line must throw (task unwound → None)`);
+  assert(match(outcome, .Some(.Err(_)) => true, _ => false), `a garbage status line must be an .Err`);
   assert(seen.*.with(xs => xs.len()) == usize(1), "the server saw exactly one request");
 });
 // `body : String` is a byte-transparent buffer (String is unvalidated bytes;
@@ -707,7 +699,7 @@ test("a kept-alive response is framed by a Content-Length written without OWS", 
   outcome := client.await(io);
   server.await(io);
   assert(
-    match(outcome, .Some(r) => (r.body == "hello"), .None => false),
+    match(outcome, .Some(.Ok(r)) => (r.body == "hello"), _ => false),
     `a single-digit Content-Length with no space after the colon must end the message`
   );
 });
@@ -739,7 +731,7 @@ test("only a real Content-Length field line frames a kept-alive response", {
   outcome := client.await(io);
   server.await(io);
   assert(
-    match(outcome, .Some(r) => (r.body == "hello"), .None => false),
+    match(outcome, .Some(.Ok(r)) => (r.body == "hello"), _ => false),
     `X-Content-Length must not frame the message`
   );
 });
@@ -767,7 +759,7 @@ test("bytes after a Content-Length body are not part of the body", {
     fetch_with(`http://127.0.0.1:19982/smuggle`, FetchOptions.new(), io), io);
   outcome := client.await(io);
   server.await(io);
-  body := match(outcome, .Some(r) => r.body.clone(), .None => `<client unwound>`);
+  body := match(outcome, .Some(.Ok(r)) => r.body.clone(), _ => `<client failed>`);
   assert(body == "hello", `body must stop at Content-Length, got [${body}]`);
 });
 // RFC 9112 §6.3: a Content-Length that is present but unreadable is an
