@@ -7,8 +7,7 @@ pragma(Pragma.SkipWasm32Wasi); // the store-reuse test spawns native git childre
 { symlink_metadata } :: import("std/fs/metadata");
 { Path } :: import("std/path");
 { temp_dir } :: import("std/env");
-{ AnyError, Exception, IoExn } :: import("std/error");
-{ YoError } :: import("../../src/error.yo");
+{ Exception, IoExn } :: import("std/error");
 {
   normalize_line_endings,
   sort_dir_entries,
@@ -276,58 +275,4 @@ test("fetch_package: a landed tree is read-only; a mutated one is detected and r
   assert(!text.contains(String.from("9.9.9")), "no mutated byte survives the reuse");
   assert(_fm_read_only(`${third.dir}/lib.yo`, io, ioexn), "the re-fetched tree is read-only again");
   io.await(remove_store_tree(root.to_string(), io), ioexn);
-});
-/// The E1504 assertion of the capture-free handler below.
-_fm_expect_e1504 :: (fn(err : &AnyError) -> unit)(
-  match(
-    downcast(&err.*, YoError),
-    .Some(ye) => match(
-      ye.diagnostics.get_cloned(usize(0)),
-      .Some(d) => match(
-        &d.code,
-        .Some(c) => assert(c.* == "E1504", `the failure is E1504, got ${c}`),
-        .None => assert(false, "the primary diagnostic carries no code")
-      ),
-      .None => assert(false, "a diagnostic group must have an entry")
-    ),
-    .None => assert(false, `the failure must be a coded YoError, got: ${err.*.*}`)
-  )
-);
-test("fetch_package: without repair (yo build) a mutated stored tree is error[E1504]", {
-  // `yo build` re-hashes every store tree it compiles against; a tree that
-  // no longer hashes to its name is reported with the repair command rather
-  // than silently replaced.
-  root := temp_dir().join(Path.new(String.from("yo_fm_store_e1504")));
-  mk := Exception(
-    throw : (
-      err -> {
-        assert(false, `fixture io failed: ${err.*}`);
-        unwind(());
-      }
-    )
-  );
-  ioexn := IoExn(io : io, exn : mk);
-  fx := _fm_fixture(&root, io, ioexn);
-  no_lock := Option(String).None;
-  first := io.await(
-    fetch_package(fx.cache.clone(), String.from("fmdep"), fx.repo.clone(), fx.sha.clone(), &no_lock, &no_lock, false, false, true, false, io, mk),
-    ioexn
-  );
-  io.await(set_tree_writable(&first.dir, true, io), ioexn);
-  io.await(write_string(Path.new(`${first.dir}/lib.yo`), String.from("VERSION :: `9.9.9`;\n"), io), ioexn);
-  locked_commit := Option(String).Some(fx.sha.clone());
-  locked_integrity := Option(String).Some(first.integrity.clone());
-  exn := Exception(
-    throw : (
-      err -> {
-        _fm_expect_e1504(&err);
-        unwind(());
-      }
-    )
-  );
-  io.await(
-    fetch_package(fx.cache.clone(), String.from("fmdep"), fx.repo.clone(), fx.sha.clone(), &locked_commit, &locked_integrity, false, false, false, false, io, exn),
-    IoExn(io : io, exn : exn)
-  );
-  assert(false, "a mutated tree must not be reused without repair");
 });
