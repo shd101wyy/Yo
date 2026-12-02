@@ -1,8 +1,8 @@
 # tests/http/http_limits.test.yo's with_timeout fails the local leak verdict when the deadline catches the fetch mid-operation
 
-**Severity:** S3 — `tests/http/http_limits.test.yo` "with_timeout drives a too-short deadline to HttpError.Timeout" fails under LeakSanitizer with a 16-byte direct leak. Environment- and timing-gated (WSL2, machine load): the same binary flips between clean and 5/5-leaking as the box's load shifts, and CI's language-suite shards run with `YO_TEST_LEAK_VERDICT=0` (`.github/workflows/test.yml`), so this never gates a battery — the same staging the unix/tcp leak debt gets (`issues/2026-10-24-an-aborted-task-never-drops-its-by-value-captures.md`). One small block, once, at process exit — the same family as `issues/2026-10-17-the-non-routable-connect-test-leaks-its-pending-task-at-exit-where-test-net-stays-pending.md` (which measured this box's io_uring backend leaking a 64-byte `__yo_io_future_t` plus a 16-byte block, 2026-10-24).
+**Severity:** S3 — `tests/http/http_limits.test.yo` "with_timeout drives a too-short deadline to HttpError.Timeout" fails under LeakSanitizer with a 16-byte direct leak. Environment- and timing-gated (WSL2, machine load): the same binary flips between clean and 5/5-leaking as the box's load shifts, and CI's language-suite shards run with `YO_TEST_LEAK_VERDICT=0` (`.github/workflows/test.yml`), so this never gates a battery — the same staging the unix/tcp leak debt gets (`issues/2026-10-24-an-aborted-task-never-drops-its-by-value-captures.md`). One small block, once, at process exit — the same family as `issues/fixed/2026-10-17-the-non-routable-connect-test-leaks-its-pending-task-at-exit-where-test-net-stays-pending.md` (which measured this box's io_uring backend leaking a 64-byte `__yo_io_future_t` plus a 16-byte block, 2026-10-24).
 
-**Status:** open. Found 2026-11-14 by the full local language suite with the `fix/develop-1932-uninit-capture` tree binary (`yo-fd2`, develop `57fb978f9` + the branch's four commits): the suite's only ✗ outside the three files #1932 broke.
+**Status:** FIXED 2026-12-02 (see "Resolution" at the end). Was: open. Found 2026-11-14 by the full local language suite with the `fix/develop-1932-uninit-capture` tree binary (`yo-fd2`, develop `57fb978f9` + the branch's four commits): the suite's only ✗ outside the three files #1932 broke.
 
 ## Symptom
 
@@ -46,3 +46,21 @@ Exit teardown aborts every parked waiter (`__yo_io_teardown_abort_waiters`) but,
 ## Test
 
 The existing test is correct and unchanged; this doc records why it can fail locally without a product regression in the change under test.
+
+## Resolution (2026-12-02, lane v83-leaks)
+
+The 16-byte block is the fetch's connect address. The full local language
+suite with the leak verdict on (develop `99011e747`) failed this test with
+the same frames as `tests/net/tcp.test.yo`'s non-routable-connect block —
+`make_sockaddr_in` ← `make_sockaddr` ← `TcpStream.connect`'s body — so the
+1 ms deadline caught the fetch inside its connect, and the abort skipped the
+`free_sockaddr` after the await. That is the per-abort leak filed and fixed as
+`issues/fixed/2026-12-02-an-aborted-tcp-connect-leaks-its-socket-and-its-address-buffer.md`
+(the connect body now owns the socket and the address across the await), not
+an at-exit artefact, which is why it depended on where the deadline landed.
+
+With the branch's stage 1 (`6855dc78a`) the file passes 6/6 with the leak
+verdict on in three runs in a row, on a box loaded by other jobs. A run
+cannot prove a race closed, but the leaked block's only allocation site now
+has an owner on every exit path. The 2026-10-17 doc's io_uring teardown half
+(an unreaped connect future at exit) is fixed with it.

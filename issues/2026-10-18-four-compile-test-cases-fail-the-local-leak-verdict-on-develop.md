@@ -63,7 +63,7 @@ compile's Tokens on top of the probe's. A resident compiler (watch mode,
 LSP) recompiling in one process accumulates without bound.
 
 This is the same reference-hygiene debt the self-hosted umbrella tracks
-(`issues/self-hosted-emit-leaks-remaining-classes.md`, S1, OPEN — "the map
+(`issues/fixed/self-hosted-emit-leaks-remaining-classes.md`, S1, OPEN — "the map
 for the next RC campaign"): compiler values whose `+1` references are taken
 during evaluation and never released. Fixing it is that campaign's work —
 a per-allele hunt through the evaluator's Token flows — not a one-site
