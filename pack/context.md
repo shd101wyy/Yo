@@ -74,7 +74,8 @@ export(main);
 - A bare `{ ... }` in expression position is a block (`{}` is unit); a `,` or
   `label : value` inside one is E0007. `(a, b)` is a tuple, `Tuple(A, B)` its
   type, `t.0` its first field; tuples are positional (`(lo : a, hi : b)` is an
-  error: use a struct).
+  error: use a struct), split by `(a, b) := t`. A one-element array value is
+  `[x,]` (`[x]` is a slice type).
 - Control flow is calls: `cond(...)`, `match(...)`, `while(c, body)`,
   `return(v)`, `return()`, `unwind(v)`; `break`/`continue` are bare; `if(c, a)`
   and `if(c, a, b)` are sugar for `cond`. Sibling arms have one type (a block
