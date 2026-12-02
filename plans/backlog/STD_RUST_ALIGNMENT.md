@@ -30,7 +30,7 @@ S-3 is built (branch `wip/v0281-s3`, on S-1): §3.5 for the collections (`iter()
 walk, `into_keys`/`into_values` consume, `keys`/`values`/`values_mut` lend; the `XIntoIter`/`XIter`/`XIterMut`/`XRawIter`
 names), `keys_cloned`/`values_cloned`/`items_cloned` deleted, `MapEntry` → `Tuple` (`first_entry` → `first_key_value`),
 and `Iterator.cloned()`/`copied()` (moved here from S-2). Two defects it worked around are filed:
-`issues/2026-11-28-an-associated-type-binding-to-a-reference-type-is-read-as-a-local-borrow.md` (the prelude spells
+`issues/fixed/2026-11-28-an-associated-type-binding-to-a-reference-type-is-read-as-a-local-borrow.md` (the prelude spells
 `Item := _RefTo(A)`) and `issues/2026-11-28-a-mut-reference-field-of-a-matched-tuple-is-rooted-in-the-arm-binding.md`.
 S-4a is built (branch `wip/v0281-s4a`, on S-3): §3.7's collections, strings and sync rows (`find`/`rfind`, `push(r)`,
 `items.join(sep)`/`concat` on `[String]` and `ArrayList(String)` (the tree has no auto-deref, so the list carries a forwarding
@@ -41,7 +41,7 @@ set operations `-> Self`, `shrink_to_fit -> unit`, `replace_first`/`replace_all`
 S-4b is built (branch `wip/v0281-s4b`, on S-1): §3.7's env, thread, fs and process rows (`env.var -> Result(String, VarError)` with
 `VarError{NotPresent, NotUnicode}`, `set_var`, `remove_var`, `current_dir`, `set_current_dir`; `home_dir`/`config_dir`/`cache_dir -> Option(Path)`,
 `temp_dir -> Path`; `available_parallelism`, `thread_id`, `cpu_id`; `Metadata.len()`, the `DirEntry` field `file_name`, `process.id()` and
-`Child.id()` beside it). S-5, S-6, L-1 and P-1 to P-4 are not started.
+`Child.id()` beside it). S-5, S-6 and P-1 to P-4 are not started. L-1 is built as [`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) E-1 (v0.2.83): the `try(expr)` builtin, E0934 and E0935.
 
 ## 1. Headline
 

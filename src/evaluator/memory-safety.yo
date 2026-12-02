@@ -334,35 +334,26 @@ _is_declared_minted_in_batch :: (fn(tok : &Token) -> bool)({
     .None => false
   )
 });
-/// Words the language reserves ahead of their builtin: SPEC_AND_PROOF PR 2
-/// (plans/backlog/SPEC_AND_PROOF.md, VERDICTS-92) makes `logic` and `lemma`
-/// builtins, and a program that binds either now keeps compiling then.
-/// They are reserved, not dispatched: no `BF_` constant names them.
-is_reserved_ahead_name :: (fn(name : &String) -> bool)(
-  (name.* == "logic") || (name.* == "lemma")
-);
 /// The E0407 text for a binder named `name` outside the `__yo_` namespace,
 /// `.None` when the name may be bound. The reserved set is read from the
 /// compiler, not listed here: the call heads its dispatch reaches by spelling
 /// (`is_builtin_call_head_name`, src/expr.yo), the builtin type names
 /// identifier resolution answers before any binding (`builtin_type_keyword`
-/// minus `is_env_first_c_type_name`, src/types/creators.yo), `mut` (it
-/// follows `&` in a borrow) and the words reserved ahead of their builtin
-/// (`is_reserved_ahead_name`).
+/// minus `is_env_first_c_type_name`, src/types/creators.yo) and `mut` (it
+/// follows `&` in a borrow).
 reserved_binding_message :: (fn(name : &String) -> Option(String))(
   cond(
     (name.* == "mut") => Option(String).Some(String.from("\"mut\" is reserved: it follows `&` in a borrow (`x : &mut T`, `y := &mut place`, `f(&mut x)`), so it cannot name a binding.")),
     (name.* == "Origin") => Option(String).Some(String.from("\"Origin\" is reserved: it is the kind of an origin (`generic(p : Origin)`), as `Type` is the kind of a type, so it cannot name a binding.")),
     is_builtin_call_head_name(name) => Option(String).Some(`"${name}" names a builtin: a call \`${name}(...)\` reaches the builtin before any binding, so this binding could never be what it calls.`),
     (builtin_type_keyword(name).is_some() && !is_env_first_c_type_name(name)) => Option(String).Some(`"${name}" names a builtin type: \`${name}\` resolves to the type before any binding, so this binding could never be read.`),
-    is_reserved_ahead_name(name) => Option(String).Some(`"${name}" is a reserved word: the language reserves it for a builtin, so it cannot name a binding.`),
     true => Option(String).None
   )
 );
 /// The E0407 help line for `reserved_binding_message`.
 reserved_binding_help :: (fn(name : &String) -> String)({
   what := cond(
-    (is_reserved_ahead_name(name) || (name.* == "mut") || (name.* == "Origin")) => "a reserved word",
+    ((name.* == "mut") || (name.* == "Origin")) => "a reserved word",
     is_builtin_call_head_name(name) => "a builtin",
     true => "a builtin type"
   );
@@ -784,6 +775,5 @@ export(
   reserved_binding_message,
   reserved_binding_help,
   is_reserved_binding_name,
-  is_reserved_ahead_name,
   _lex_abs_path
 );

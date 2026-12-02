@@ -6,10 +6,10 @@ pragma(Pragma.Verify);
 // in scope at ghost creation. Each `Family(i32)` evaluation therefore
 // creates a fully concrete predicate — no generic predicates exist.
 // NonZero(T): the values of T that are not zero.
-NonZero :: (fn(comptime(T) : Type) -> comptime(Type))(refine(T, ghost_fn((fn(x : &T) -> bool)(x.* != T(0)))));
+NonZero :: (fn(comptime(T) : Type) -> comptime(Type))(refine(T, logic((fn(x : &T) -> bool)(x.* != T(0)))));
 
 // Positive(T): strictly greater than zero.
-Positive :: (fn(comptime(T) : Type) -> comptime(Type))(refine(T, ghost_fn((fn(x : &T) -> bool)(x.* > T(0)))));
+Positive :: (fn(comptime(T) : Type) -> comptime(Type))(refine(T, logic((fn(x : &T) -> bool)(x.* > T(0)))));
 
 // Bounded(T, lo, hi): the values of T in the closed range [lo, hi] — the
 // predicate CAPTURES the alias's comptime value parameters.
@@ -20,7 +20,7 @@ Bounded :: (
     comptime(hi) : T,
     where(T <: Comptime)
   ) -> comptime(Type)
-)(refine(T, ghost_fn((fn(x : &T) -> bool)((x.* >= lo) && (x.* <= hi)))));
+)(refine(T, logic((fn(x : &T) -> bool)((x.* >= lo) && (x.* <= hi)))));
 
 // Composition: refine(refine(T, p_inner), p_outer) — the chain acts as the
 // CONJUNCTION. The INNER leg (nonzero) is the load-bearing one for
@@ -30,16 +30,16 @@ Bounded :: (
 // obligation.
 Doubly :: (fn(comptime(T) : Type) -> comptime(Type))(
   refine(
-    refine(T, ghost_fn((fn(x : &T) -> bool)(x.* != T(0)))),
-    ghost_fn((fn(x : &T) -> bool)((x.* % T(2)) == T(0)))
+    refine(T, logic((fn(x : &T) -> bool)(x.* != T(0)))),
+    logic((fn(x : &T) -> bool)((x.* % T(2)) == T(0)))
   )
 );
 
 // The generic public wrapper from the plan's §7 sketch: Refine(T, p) takes
-// the predicate as a VALUE parameter (a one-parameter ghost_fn over T).
+// the predicate as a VALUE parameter (a one-parameter `logic` function over T).
 Refine :: (fn(comptime(T) : Type, comptime(p) : (fn(v : &T) -> bool)) -> comptime(Type))(refine(T, p));
 
-nz_i32_ghost :: ghost_fn((fn(x : &i32) -> bool)(x.* != i32(0)));
+nz_i32_ghost :: logic((fn(x : &i32) -> bool)(x.* != i32(0)));
 Wrapped :: Refine(i32, nz_i32_ghost);
 
 // ---------------------------------------------------------------------------

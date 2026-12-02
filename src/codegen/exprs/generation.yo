@@ -73,6 +73,8 @@
   BF_CONSUME,
   BF_UNSAFE,
   BF_OLD,
+  BF_LOGIC,
+  BF_LEMMA,
   BF_GHOST_FN,
   BF_COMPTIME_EXPECT_ERROR,
   BF_COMPTIME_ASSERT,
@@ -346,7 +348,7 @@ _generate_inline_call :: (fn(expr : &AstExpr, indent : &String, context : &mut F
   );
   generate_yo_inline_function_call(&inline_name, &args, expr, context, indent)
 });
-/// Lower a transparent wrapper (`unsafe`/`old`/`ghost_fn`/`runtime`) to its
+/// Lower a transparent wrapper (`unsafe`/`old`/`logic`/`lemma`/`runtime`) to its
 /// inner expression's code.
 _passthrough_first_arg :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)(
   match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get_cloned(usize(0)), .Some(inner) => _call_generate_expr(&inner, indent.clone(), context), .None => String.from("")), Rc(.Atom(_, _)) => String.from(""))
@@ -649,12 +651,15 @@ generate_func_call :: (fn(expr : &AstExpr, indent : &String, context : &mut Func
   if(ast_expr_is_fn_call_of(expr, BK_TUPLE, Option(usize).Some(usize(0))), {
     return(String.from(""));
   });
-  // Transparent wrappers (unsafe/old/ghost_fn) lower to their inner expression
+  // Transparent wrappers (unsafe/old/logic/lemma) lower to their inner expression
   // and do NOT need the wrapper's own ExprInfo — handle them before the
   // get_expr_info lookup, since a wrapper node (e.g. `unsafe(exit(r))` as a
   // statement) may itself lack an ExprInfo entry.
   if(ast_expr_is_fn_call_of(expr, BF_UNSAFE, Option(usize).None), return(_passthrough_first_arg(expr, indent.clone(), context)));
   if(ast_expr_is_fn_call_of(expr, BF_OLD, Option(usize).None), return(_passthrough_first_arg(expr, indent.clone(), context)));
+  if(ast_expr_is_fn_call_of(expr, BF_LOGIC, Option(usize).None), return(_passthrough_first_arg(expr, indent.clone(), context)));
+  if(ast_expr_is_fn_call_of(expr, BF_LEMMA, Option(usize).None), return(_passthrough_first_arg(expr, indent.clone(), context)));
+  // std's `ghost_fn` is `logic` (SPEC_AND_PROOF.md §7, Generation A).
   if(ast_expr_is_fn_call_of(expr, BF_GHOST_FN, Option(usize).None), return(_passthrough_first_arg(expr, indent.clone(), context)));
   // Compile-time-only markers: no C output. These MUST be checked BEFORE the
   // get_expr_info lookup below, for exactly the reason stated for the
@@ -916,7 +921,7 @@ generate_func_call :: (fn(expr : &AstExpr, indent : &String, context : &mut Func
     });
   });
   if(ast_expr_is_fn_call_of(expr, BF_CONSUME, Option(usize).None), return(generate_consume(expr, indent.clone(), context)));
-  // (unsafe / old / ghost_fn transparent pass-through handled at the top, before
+  // (unsafe / old / logic / lemma transparent pass-through handled at the top, before
   // the ExprInfo lookup.)
   // Index trait dispatch: `value(i)` → `*index_fn(&value, i)`. The evaluator
   // stamps the specialized `index()` method FuncVal + pointer-return type on the

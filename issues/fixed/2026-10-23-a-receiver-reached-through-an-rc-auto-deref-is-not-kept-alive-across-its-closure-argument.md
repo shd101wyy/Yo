@@ -150,7 +150,7 @@ the payload whose origin is the `Rc` cell, and the cell must outlive the call.
   closure frees through a second handle of the container: there is no counted
   handle to share and no +1 of the element, and E0910 cannot see the alias.
   Filed as
-  `issues/2026-10-23-a-move-only-element-borrowed-for-a-call-is-freed-when-an-argument-clears-its-container-through-another-handle.md`.
+  `issues/fixed/2026-10-23-a-move-only-element-borrowed-for-a-call-is-freed-when-an-argument-clears-its-container-through-another-handle.md`.
 - Found while triaging, unrelated to the receiver: an `Fn` closure that
   reassigns a by-value capture releases the old value twice
   (`issues/fixed/2026-10-23-an-fn-closure-that-reassigns-a-capture-releases-the-old-value-twice.md`).

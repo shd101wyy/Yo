@@ -26,8 +26,8 @@ not a gate.
 | v0.2.85 | E-4c/d; AFA-5, AFA-6; STD_RUST_ALIGNMENT P-2 starts; [`ZIG_STYLE_ALLOCATORS`](backlog/ZIG_STYLE_ALLOCATORS.md) A1 and A6; DEFAULT_ON_VERIFICATION S4 starts; [`GENERATORS`](backlog/GENERATORS.md) G-0d |
 | v0.2.86 | E-5 (errors as values done: `ctl`/`unwind` deleted); AFA-7; the generators decision; P-1 and P-4 |
 | v0.2.87 | AFA-8; G-1 (the general suspendable body); P-2 and P-1 end; ZIG_STYLE_ALLOCATORS C0 Generation A |
-| v0.2.88 | AFA-9 if adopted; G-2, G-3; C0 Generation B, A3; the extended prelude (VERDICTS-78 Q3); P-3 and P-5 if N2 landed (std done); S4 ends, strings in the verifier's subset |
-| v0.2.89 | AFA-9 ends; G-4; [`COROUTINES`](backlog/COROUTINES.md) C-1, C-3; ZIG_STYLE_ALLOCATORS A4 if N2 landed |
+| v0.2.88 | AFA-9 if adopted; G-2, G-3, and beside G-2 the `Box(C) <: Coroutine(R)` matcher fix; C0 Generation B, A3; the extended prelude (VERDICTS-78 Q3); P-3 and P-5 if N2 landed (std done); S4 ends, strings in the verifier's subset |
+| v0.2.89 | AFA-9 ends; G-4; [`COROUTINES`](backlog/COROUTINES.md) C-1 (with the coroutine benchmarks as its gate), C-3; ZIG_STYLE_ALLOCATORS A4 if N2 landed |
 | v0.2.90 | C-2, C-4; the 0.3 feature freeze; DEFAULT_ON_VERIFICATION S6a (report by default) if G3/G5/G6 hold |
 | v0.3.0 | A label release after the freeze (~early January 2027): whole-series notes and a docs pass. The soundness claim (S) only if the open S1s are closed, and that is not a gate |
 
@@ -49,7 +49,7 @@ Six lanes, at most four at once
   the walls VBD dropped in [`REFERENCES_AND_ORIGINS`](backlog/REFERENCES_AND_ORIGINS.md),
   then the D1 thread-reach holes (A41/A42), scoped threads and lending iterators.
   `ctl`/`unwind` deleted, errors are values
-  ([`ERRORS_AS_VALUES`](backlog/ERRORS_AS_VALUES.md)): `try` in v0.2.83, std
+  ([`ERRORS_AS_VALUES`](backlog/ERRORS_AS_VALUES.md)): `try` in v0.2.83 (E-1, landed), std
   in v0.2.84, the compiler in v0.2.84–85, the mechanism out in v0.2.86.
   Generators ([`GENERATORS`](backlog/GENERATORS.md)): design landed; G-0c's
   evidence built in v0.2.83 (§9.5); decision at v0.2.86, after AFA-7/E-5,
@@ -74,10 +74,11 @@ Six lanes, at most four at once
   ([`BEND_LAWS_AND_AGENT_LOOP_LESSONS`](backlog/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md)).
 - **E. Verification.** Soundness first (SPEC_AND_PROOF PR 1a/1b and
   DEFAULT_ON_VERIFICATION S2, v0.2.81); then in parallel `logic` and `lemma`
-  replace `ghost_fn` ([`SPEC_AND_PROOF`](backlog/SPEC_AND_PROOF.md), ~v0.2.83)
+  replace `ghost_fn` ([`SPEC_AND_PROOF`](backlog/SPEC_AND_PROOF.md): Generation A
+  in v0.2.83, Generation B one seed later)
   and verification on by default
   ([`DEFAULT_ON_VERIFICATION`](backlog/DEFAULT_ON_VERIFICATION.md) §3.1: the
-  solver shipped and incremental verification, then report by default); verified
+  solver shipped (SD, v0.2.83) and incremental verification, then report by default); verified
   std bodies after the split, then erase by default
   ([`SAFE_MODE`](backlog/SAFE_MODE.md),
   [`THEOREM_PROVING_DIRECTION`](backlog/THEOREM_PROVING_DIRECTION.md),

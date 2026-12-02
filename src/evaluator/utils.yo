@@ -10192,12 +10192,20 @@ _origin_of_reference_arg_into :: (fn(e : &AstExpr, is_mut : bool, env : &Environ
   _origin_of_into(e, env, ctx, out, depth);
 });
 /// R-FIELD's push for the field read `node` (`recv.field`): the field
-/// type's spelled origin names (`_origin_names_into`), else the receiver's
-/// origin.
+/// type's spelled origin names (`_origin_names_into`), none for a field
+/// declared over `static` alone, else the receiver's origin.
 _origin_field_into :: (fn(node : &AstExpr, fi : &ExprInfo, env : &Environment, ctx : &EvalContext, out : &mut ArrayList(OriginRootPlace), depth : u32) -> unit)({
   // A reference field read as the place it refers to (N1e-2) carries its
   // reference type beside the node; else the node's own type.
   f_ty := match(reference_field_read_type(ast_expr_id(node)), .Some(rt) => rt, .None => Rc.clone(fi.ty()));
+  // A field declared over the empty origin `static` alone (`src : &(str,
+  // static)`) holds only values that borrow no place: each was checked when
+  // it was written (VERDICTS-74 rule 2), so its read is static (rule 3)
+  // through any receiver, and the receiver's loan is no root of it (`s.src`
+  // for `s : &S` does not hold `s`).
+  if(type_spells_checked_static(&f_ty) && !type_carries_origin(&f_ty), {
+    return(());
+  });
   f_names := ArrayList(String).new();
   origin_param_names_of(&f_ty, &mut f_names, u32(0));
   if(f_names.len() > usize(0), {
@@ -11979,8 +11987,9 @@ _rigid_origin_param :: (fn(n : &String) -> String)(
   match(n.find("#"), .Some(hi) => n.substring(usize(0), hi), .None => n.clone())
 );
 /// `ty` rendered with every origin in `targets` spelled `p`, the other rigid
-/// ones elided again, and the user's spelled ones kept: the declared type of
-/// VERDICTS-37 Q1 (a)'s repair.
+/// ones elided again, and the user's spelled ones (`static` included) kept:
+/// the declared type of VERDICTS-37 Q1 (a)'s repair, and with no `targets`
+/// a declared type as written.
 _spell_shared_origin :: (fn(ty : &TypeValue, targets : &ArrayList(String), depth : u32) -> String)({
   if(depth > u32(16), {
     return(type_to_string(ty));
@@ -12015,6 +12024,8 @@ _spell_shared_origin :: (fn(ty : &TypeValue, targets : &ArrayList(String), depth
         .None => ArrayList(String).new()
       );
       cond(
+        // The empty origin the user spelled (`&(str, static)`).
+        ((named.len() == usize(0)) && is_static_origin(&sp_o.*)) => `${kw}(${inner}, static)`,
         (named.len() == usize(0)) => cond(
           (inner.starts_with("fn(") || inner.starts_with("ctl(")) => `${kw}(${inner})`,
           sp_m.* => `&mut ${inner}`,
@@ -12444,7 +12455,7 @@ _static_origin_reject :: (fn(holder : &String, holder_ty : &TypeValue, what : &S
     with_code(
       format_error_message_with_help(
         at,
-        `Cannot keep this value in \`${holder}\`: its type is declared over the empty origin \`static\` (\`${type_to_string(holder_ty)}\`), which holds only values that borrow no place, and the value holds \`${what}\`.`,
+        `Cannot keep this value in \`${holder}\`: its type is declared over the empty origin \`static\` (\`${_spell_shared_origin(holder_ty, &ArrayList(String).new(), u32(0))}\`), which holds only values that borrow no place, and the value holds \`${what}\`.`,
         Option(String).Some(`declare the holder over the place it points into (\`&(T, (${what}, …))\`), or store a static value: a literal, a read of a \`static\`-typed place, \`&G\` of an immutable module-level binding`)
       ),
       E_ORIGIN_MISMATCH

@@ -1,0 +1,51 @@
+// expect: accept
+// Positive twin of forwarded-walk-inner-list-grown: the body grows a COPY of the inner list, so the
+// walked buffer is untouched and `x` stays valid.
+{ ArrayList } :: import("std/collections/array-list");
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+ValBag :: struct(items : ArrayList(String));
+ValBagCursor :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(bag : &(ValBag, p), i : usize));
+impl(
+  generic(p : Origin),
+  ValBagCursor(p),
+  Iterator(
+    Item : &(String, p),
+    next : (fn(self : &mut Self) -> Option(&(String, p)))(
+      cond(
+        (self.i >= self.bag.items.len()) => .None,
+        true => {
+          at := self.i;
+          self.i = (at + usize(1));
+          .Some(self.bag.items.index(at))
+        }
+      )
+    )
+  )
+);
+impl(
+  generic(p : Origin),
+  &(ValBag, p),
+  IntoIterator(
+    Item : &(String, p),
+    IntoIter : ValBagCursor(p),
+    into_iter : (fn(self : Self) -> ValBagCursor(p))(ValBagCursor(p)(bag : self, i : usize(0)))
+  )
+);
+grow :: (fn(h : ArrayList(String)) -> unit)({
+  mut(hh) := h;
+  (mut(i) : i32) = i32(0);
+  while(i < i32(100), {
+    hh.push(String.from("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"));
+    i = (i + i32(1));
+  });
+});
+main :: (fn() -> unit)({
+  mut(vb) := ValBag(items : ArrayList(String).new());
+  vb.items.push(String.from("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+  for(&vb, x => {
+    grow(vb.items.clone());
+    println(x);
+  });
+});
+export(main);
