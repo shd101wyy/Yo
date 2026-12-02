@@ -1345,7 +1345,7 @@ copies, and calling it again with the same future reuses one.
    time turns the embedding off. `yo compile --max-frame-size N` fails the C compile when any
    frame (a cell's or an embedded one) is larger than `N` bytes, naming the block's source line.
 
-**Why not stack allocation?** A started task's cell outlives the frame that started it: it suspends, and the event loop resumes it later. The future value before it starts is its captures and moves like any value, so a future created in function `f()` may be awaited in function `g()` after `f()` has returned.
+**Why not stack allocation?** A started task's cell outlives the frame that started it: it suspends, and the event loop resumes it later. The future value before it starts is its captures and moves like any value, so a future created in function `f()` may be awaited in function `g()` after `f()` has returned. The one exception is an `io.await` outside `io.async` (in `main` or a plain function) of an `io.async` future whose row is exactly `Io`: that await does not return until the task has ended, so the cell lives in the awaiting function's C frame and is disposed when the await ends.
 
 ### State Machine Memory
 
