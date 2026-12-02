@@ -178,3 +178,80 @@ test("an Allocator naming a local's storage stays usable within that local's sco
   assert(counting_live() == (base + usize(1)), `the outer allocator counts: ${counting_live()}`);
   assert(b2.* == i32(9), "the payload");
 });
+// A closure literal's `&mut` capture-list borrow is its reference into its
+// definer's storage, as a `&mut` parameter is a caller's: its body may store
+// its own parameters there, and every call of it judges the arguments against
+// the captured places. A literal handed to a `&mut` parameter is a temporary,
+// not a place: only what its `&mut` captures reach is written through it
+// (issues/fixed/2026-12-03-the-raw-pointer-gate-rejects-a-closure-parameter-stored-through-a-mut-capture-and-a-closure-literal-argument.md).
+// `StreamTake.next`'s shape (std/async/stream.yo): a block storing its
+// parameter through a `&mut` capture.
+_FlInner :: struct(n : i32, kept : Option(Allocator));
+impl(
+  _FlInner,
+  keep : (fn(self : &mut Self, a : Allocator) -> i32)({
+    self.kept = .Some(a);
+    self.n
+  })
+);
+_FlOuter :: struct(inner : _FlInner);
+_fl_call1 :: (fn(f : &mut Impl(FnMut(b : Allocator) -> i32), a : Allocator) -> i32)(f(a));
+impl(_FlOuter, run : (fn(self : &mut Self, a : Allocator) -> i32)(_fl_call1({ self : &mut self.* }(b : Allocator) => self.inner.keep(b), a)));
+_FlIoInner :: struct(n : i32);
+impl(
+  _FlIoInner,
+  step : (fn(self : &mut Self, io : Io) -> i32)({
+    self.n = (self.n + i32(1));
+    self.n
+  })
+);
+_FlIoOuter :: struct(inner : _FlIoInner);
+impl(_FlIoOuter, run : (fn(self : &mut Self, io : Io) -> Impl(Future(i32, Io)))(io.async({ self : &mut self.* }(io : Io) => self.inner.step(io))));
+// `Mutex.with_lock`'s shape (std/async/mutex.yo): a closure literal at a
+// `&mut` parameter beside a raw-pointer-carrying argument.
+_FlCell :: struct(v : i64);
+impl(_FlCell, with : (fn(generic(R : Type), self : &mut Self, body : &mut Impl(FnMut(v : &mut i64) -> R), a : Allocator) -> R)(body(&mut self.v)));
+test("a closure stores its parameter through a &mut capture; a closure literal is no destination", {
+  mut(o) := _FlOuter(inner : _FlInner(n : i32(3), kept : .None));
+  assert(o.run(counting_allocator()) == i32(3), "the closure ran");
+  assert(o.inner.kept.is_some(), "and stored its parameter through its capture");
+  mut(io_o) := _FlIoOuter(inner : _FlIoInner(n : i32(1)));
+  assert(io.await(io_o.run(io), io) == i32(2), "the async block stepped its capture with its io");
+  mut(c) := _FlCell(v : i64(1));
+  a := counting_allocator();
+  assert(c.with(v => (v.* + i64(1)), a) == i64(2), "the literal body ran");
+});
+// What those calls are checked against: a local's `Allocator` handed to a
+// closure that stores its parameter through a `&mut` capture of a longer-lived
+// place is rejected at the call, whoever makes it.
+comptime_expect_error(
+  (fn() -> unit)({
+    mut(keep) := ArrayList(Allocator).new();
+    {
+      (mut(f) : Impl(FnMut(b : Allocator) -> unit)) = ({ k : &mut keep }(b : Allocator) => k.push(b));
+      mut(c) := Counting.new();
+      f(c.allocator());
+    };
+    _ := keep;
+  }),
+  "to a call that can store it through 'keep'"
+);
+_fl_pass :: (fn(f : &mut Impl(FnMut(b : Allocator) -> unit), a : Allocator) -> unit)(f(a));
+comptime_expect_error(
+  (fn() -> unit)({
+    mut(keep) := ArrayList(Allocator).new();
+    {
+      mut(c) := Counting.new();
+      _fl_pass({ k : &mut keep }(b : Allocator) => k.push(b), c.allocator());
+    };
+    _ := keep;
+  }),
+  "to a call that can store it through 'keep'"
+);
+comptime_expect_error(
+  (fn(f : &mut Impl(FnMut(b : Allocator) -> unit)) -> unit)({
+    mut(c) := Counting.new();
+    f(c.allocator());
+  }),
+  "to a call that can store it through 'f'"
+);
