@@ -72,17 +72,17 @@ _dns_error_of :: (fn(code : i32) -> DnsError)(
     true => DnsError.Other
   )
 );
-lookup_host :: (fn(host : &String, io : Io) -> Impl(Future(Result(ArrayList(IpAddr), AnyError), Io)))({
+lookup_host :: (fn(host : &String, io : Io) -> Impl(Future(Result(ArrayList(IpAddr), NetError), Io)))({
   host_owned := host.clone();
   io.async(e => {
-    host_cstr_bytes := match(host_owned.to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(dyn(Box.new(NetError.DNSFailed(host : host_owned.clone(), reason : DnsError.NotFound))))));
+    host_cstr_bytes := match(host_owned.to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(NetError.DNSFailed(host : host_owned.clone(), reason : DnsError.NotFound))));
     host_cstr := host_cstr_bytes.ptr().unwrap();
     result_ptr := IO_dns.alloc_result();
     ret := e.await(IO_dns.getaddrinfo(host_cstr, .None, .None, result_ptr, e), e);
     cond(
       (ret != i32(0)) => {
         IO_dns.free_result(result_ptr);
-        return(.Err(dyn(Box.new(NetError.DNSFailed(host : host_owned.clone(), reason : _dns_error_of(ret))))));
+        return(.Err(NetError.DNSFailed(host : host_owned.clone(), reason : _dns_error_of(ret))));
       },
       true => ()
     );
@@ -142,7 +142,7 @@ lookup_host :: (fn(host : &String, io : Io) -> Impl(Future(Result(ArrayList(IpAd
 /// connect actually wants. Inherits everything above, INCLUDING the repeated
 /// addresses: `port` is attached to each entry as it comes, so a duplicated
 /// IP yields two identical `SocketAddr`s.
-resolve :: (fn(host : &String, port : u16, io : Io) -> Impl(Future(Result(ArrayList(SocketAddr), AnyError), Io)))({
+resolve :: (fn(host : &String, port : u16, io : Io) -> Impl(Future(Result(ArrayList(SocketAddr), NetError), Io)))({
   host_owned := host.clone();
   io.async(e => {
     addrs := try(e.await(lookup_host(&host_owned, io), e));

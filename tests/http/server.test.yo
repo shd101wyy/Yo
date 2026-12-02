@@ -109,11 +109,15 @@ test("bytes pipelined after a body-less request are not its body", {
     )
   );
   ioe := IoExn(io : io, exn : exn);
-  server := match(io.await(HttpServer.bind(SocketAddr.loopback(u16(19983)), io), io), .Ok(v) => v, .Err(err) => {
-        assert(false, `unexpected exception: ${err.*.to_string()}`);
-        return(());
-      });
-  task := io.spawn(server.clone().serve_once(_echo, io), IoExn(io : io, exn : exn));
+  server := match(
+    io.await(HttpServer.bind(SocketAddr.loopback(u16(19983)), io), io),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, `unexpected exception: ${err.*.to_string()}`);
+      return(());
+    }
+  );
+  task := io.spawn(server.clone().serve_once(_echo, io), io);
   raw := io.await(
     _raw_exchange(u16(19983), `GET /first HTTP/1.1\r\nHost: h\r\n\r\nGET /smuggled HTTP/1.1\r\nHost: h\r\n\r\n`, io),
     IoExn(io : io, exn : exn)
@@ -139,15 +143,23 @@ test("serve_once answers a GET from fetch (method, path, header, empty body)", {
     )
   );
   ioe := IoExn(io : io, exn : exn);
-  server := match(io.await(HttpServer.bind(SocketAddr.loopback(u16(19970)), io), io), .Ok(v) => v, .Err(err) => {
-        assert(false, `unexpected exception: ${err.*.to_string()}`);
-        return(());
-      });
-  task := io.spawn(server.clone().serve_once(_echo, io), IoExn(io : io, exn : exn));
-  resp := match(io.await(fetch(`http://127.0.0.1:19970/hello?q=1`, io), io), .Ok(v) => v, .Err(err) => {
-        assert(false, `unexpected exception: ${err.*.to_string()}`);
-        return(());
-      });
+  server := match(
+    io.await(HttpServer.bind(SocketAddr.loopback(u16(19970)), io), io),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, `unexpected exception: ${err.*.to_string()}`);
+      return(());
+    }
+  );
+  task := io.spawn(server.clone().serve_once(_echo, io), io);
+  resp := match(
+    io.await(fetch(`http://127.0.0.1:19970/hello?q=1`, io), io),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, `unexpected exception: ${err.*.to_string()}`);
+      return(());
+    }
+  );
   assert(resp.status == StatusCode.OK(), `status ${resp.status}`);
   assert(resp.body == "GET /hello?q=1 tag=- body=[]", `echo body: ${resp.body}`);
   assert(resp.get_header(`X-Echo`).unwrap() == "yes", "handler header survives");
@@ -166,16 +178,24 @@ test("serve_once reads a POST body and forwards request headers", {
     )
   );
   ioe := IoExn(io : io, exn : exn);
-  server := match(io.await(HttpServer.bind(SocketAddr.loopback(u16(19971)), io), io), .Ok(v) => v, .Err(err) => {
-        assert(false, `unexpected exception: ${err.*.to_string()}`);
-        return(());
-      });
-  task := io.spawn(server.clone().serve_once(_echo, io), IoExn(io : io, exn : exn));
+  server := match(
+    io.await(HttpServer.bind(SocketAddr.loopback(u16(19971)), io), io),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, `unexpected exception: ${err.*.to_string()}`);
+      return(());
+    }
+  );
+  task := io.spawn(server.clone().serve_once(_echo, io), io);
   opts := FetchOptions.new().with_method(HttpMethod.POST).with_body(`payload — 3 bytes of dash`).with_header(`X-Tag`, `t1`);
-  resp := match(io.await(fetch_with(`http://127.0.0.1:19971/post`, &opts, io), io), .Ok(v) => v, .Err(err) => {
-        assert(false, `unexpected exception: ${err.*.to_string()}`);
-        return(());
-      });
+  resp := match(
+    io.await(fetch_with(`http://127.0.0.1:19971/post`, &opts, io), io),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, `unexpected exception: ${err.*.to_string()}`);
+      return(());
+    }
+  );
   assert(resp.body == "POST /post tag=t1 body=[payload — 3 bytes of dash]", `echo body: ${resp.body}`);
   task.await(io);
   match(io.await(server.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
@@ -190,15 +210,23 @@ test("a chunked request body is decoded before the handler sees it", {
     )
   );
   ioe := IoExn(io : io, exn : exn);
-  server := match(io.await(HttpServer.bind(SocketAddr.loopback(u16(19972)), io), io), .Ok(v) => v, .Err(err) => {
-        assert(false, `unexpected exception: ${err.*.to_string()}`);
-        return(());
-      });
-  task := io.spawn(server.clone().serve_once(_echo, io), IoExn(io : io, exn : exn));
-  s := match(io.await(TcpStream.connect(SocketAddr.loopback(u16(19972)), io), io), .Ok(v) => v, .Err(err) => {
-        assert(false, `unexpected exception: ${err.*.to_string()}`);
-        return(());
-      });
+  server := match(
+    io.await(HttpServer.bind(SocketAddr.loopback(u16(19972)), io), io),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, `unexpected exception: ${err.*.to_string()}`);
+      return(());
+    }
+  );
+  task := io.spawn(server.clone().serve_once(_echo, io), io);
+  s := match(
+    io.await(TcpStream.connect(SocketAddr.loopback(u16(19972)), io), io),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, `unexpected exception: ${err.*.to_string()}`);
+      return(());
+    }
+  );
   _w := match(io.await(s.write_string(`PUT /c HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n`, io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
   raw := io.await(_read_all(&s, io), ioe);
   assert(raw.starts_with(`HTTP/1.1 200 OK\r\n`), `status line: ${raw}`);
@@ -217,23 +245,29 @@ test("a request that does not parse gets 400 with the reason, handler not called
     )
   );
   ioe := IoExn(io : io, exn : exn);
-  server := match(io.await(HttpServer.bind(SocketAddr.loopback(u16(19973)), io), io), .Ok(v) => v, .Err(err) => {
-        assert(false, `unexpected exception: ${err.*.to_string()}`);
-        return(());
-      });
+  server := match(
+    io.await(HttpServer.bind(SocketAddr.loopback(u16(19973)), io), io),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, `unexpected exception: ${err.*.to_string()}`);
+      return(());
+    }
+  );
   called := Rc.new(RefCell(ArrayList(i32)).new(ArrayList(i32).new()));
   seen := Rc.clone(called);
   task := io.spawn(
     server.clone().serve_once(req => {
       seen.*.with_mut(l => l.push(i32(1)));
       HttpResponse.with_status(StatusCode.OK())
-    }, io),
-    IoExn(io : io, exn : exn)
+    }, io), io);
+  s := match(
+    io.await(TcpStream.connect(SocketAddr.loopback(u16(19973)), io), io),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, `unexpected exception: ${err.*.to_string()}`);
+      return(());
+    }
   );
-  s := match(io.await(TcpStream.connect(SocketAddr.loopback(u16(19973)), io), io), .Ok(v) => v, .Err(err) => {
-        assert(false, `unexpected exception: ${err.*.to_string()}`);
-        return(());
-      });
   _w := match(io.await(s.write_string(`BREW /pot HTTP/1.1\r\nHost: x\r\n\r\n`, io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
   raw := io.await(_read_all(&s, io), ioe);
   assert(raw.starts_with(`HTTP/1.1 400 Bad Request\r\n`), `status line: ${raw}`);
@@ -253,10 +287,14 @@ test("serve loops until stop(); local_addr reports the bound port", {
     )
   );
   ioe := IoExn(io : io, exn : exn);
-  server := match(io.await(HttpServer.bind(SocketAddr.loopback(u16(19974)), io), io), .Ok(v) => v, .Err(err) => {
-        assert(false, `unexpected exception: ${err.*.to_string()}`);
-        return(());
-      });
+  server := match(
+    io.await(HttpServer.bind(SocketAddr.loopback(u16(19974)), io), io),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, `unexpected exception: ${err.*.to_string()}`);
+      return(());
+    }
+  );
   assert(server.local_addr().port == u16(19974), `local_addr port ${server.local_addr().port}`);
   hits := Rc.new(RefCell(ArrayList(i32)).new(ArrayList(i32).new()));
   seen := Rc.clone(hits);
@@ -271,21 +309,31 @@ test("serve loops until stop(); local_addr reports the bound port", {
         true => ()
       );
       HttpResponse.with_status(StatusCode.OK()).with_body(`n=${seen.*.with(l => l.len())}`)
-    }, io),
-    IoExn(io : io, exn : exn)
+    }, io), io);
+  r1 := match(
+    io.await(fetch(`http://127.0.0.1:19974/a`, io), io),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, `unexpected exception: ${err.*.to_string()}`);
+      return(());
+    }
   );
-  r1 := match(io.await(fetch(`http://127.0.0.1:19974/a`, io), io), .Ok(v) => v, .Err(err) => {
-        assert(false, `unexpected exception: ${err.*.to_string()}`);
-        return(());
-      });
-  r2 := match(io.await(fetch(`http://127.0.0.1:19974/b`, io), io), .Ok(v) => v, .Err(err) => {
-        assert(false, `unexpected exception: ${err.*.to_string()}`);
-        return(());
-      });
-  r3 := match(io.await(fetch(`http://127.0.0.1:19974/last`, io), io), .Ok(v) => v, .Err(err) => {
-        assert(false, `unexpected exception: ${err.*.to_string()}`);
-        return(());
-      });
+  r2 := match(
+    io.await(fetch(`http://127.0.0.1:19974/b`, io), io),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, `unexpected exception: ${err.*.to_string()}`);
+      return(());
+    }
+  );
+  r3 := match(
+    io.await(fetch(`http://127.0.0.1:19974/last`, io), io),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, `unexpected exception: ${err.*.to_string()}`);
+      return(());
+    }
+  );
   assert((r1.body == "n=1") && ((r2.body == "n=2") && (r3.body == "n=3")), `three sequential requests: ${r1.body} ${r2.body} ${r3.body}`);
   task.await(io);
   assert(hits.*.with(l => l.len()) == usize(3), "serve returned after stop()");
@@ -304,17 +352,19 @@ test("the server round-trips a binary request body byte-for-byte", {
     )
   );
   ioe := IoExn(io : io, exn : exn);
-  srv := match(io.await(HttpServer.bind(SocketAddr.loopback(u16(19979)), io), io), .Ok(v) => v, .Err(err) => {
-        assert(false, `unexpected exception: ${err.*.to_string()}`);
-        return(());
-      });
+  srv := match(
+    io.await(HttpServer.bind(SocketAddr.loopback(u16(19979)), io), io),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, `unexpected exception: ${err.*.to_string()}`);
+      return(());
+    }
+  );
   task := io.spawn(
     srv.clone().serve_once(req => {
       resp := HttpResponse.with_status(StatusCode.OK()).with_body(&req.body);
       resp
-    }, io),
-    IoExn(io : io, exn : exn)
-  );
+    }, io), io);
   mut(payload) := ArrayList(u8).new();
   payload.push(u8(0x80));
   payload.push(u8(0));
@@ -322,10 +372,14 @@ test("the server round-trips a binary request body byte-for-byte", {
   payload.push(u8(66));
   body := String.from_bytes(payload);
   opts := FetchOptions.new().with_method(HttpMethod.POST).with_body(&body);
-  r := match(io.await(fetch_with(`http://127.0.0.1:19979/echo`, &opts, io), io), .Ok(v) => v, .Err(err) => {
-        assert(false, `unexpected exception: ${err.*.to_string()}`);
-        return(());
-      });
+  r := match(
+    io.await(fetch_with(`http://127.0.0.1:19979/echo`, &opts, io), io),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, `unexpected exception: ${err.*.to_string()}`);
+      return(());
+    }
+  );
   task.await(io);
   match(io.await(srv.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
   assert(r.status == StatusCode.OK(), "200");
@@ -356,10 +410,14 @@ test("Content-Length framing: OWS after the colon is optional, and only a real f
     )
   );
   ioe := IoExn(io : io, exn : exn);
-  server := match(io.await(HttpServer.bind(SocketAddr.loopback(u16(19980)), io), io), .Ok(v) => v, .Err(err) => {
-        assert(false, `unexpected exception: ${err.*.to_string()}`);
-        return(());
-      });
+  server := match(
+    io.await(HttpServer.bind(SocketAddr.loopback(u16(19980)), io), io),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, `unexpected exception: ${err.*.to_string()}`);
+      return(());
+    }
+  );
   stopper := server.clone();
   task := io.spawn(
     server.clone().serve(req => {
@@ -375,9 +433,7 @@ test("Content-Length framing: OWS after the colon is optional, and only a real f
         true => req.body.clone()
       );
       HttpResponse.with_status(StatusCode.OK()).with_body(`${n}|${tail}`)
-    }, io),
-    IoExn(io : io, exn : exn)
-  );
+    }, io), io);
   body := _big_body();
   want := `12000|23456789`;
   // No OWS at all — the shape that used to lose the value's first digit.
@@ -417,10 +473,14 @@ test("only a real Transfer-Encoding field line turns on chunked decoding", {
     )
   );
   ioe := IoExn(io : io, exn : exn);
-  server := match(io.await(HttpServer.bind(SocketAddr.loopback(u16(19981)), io), io), .Ok(v) => v, .Err(err) => {
-        assert(false, `unexpected exception: ${err.*.to_string()}`);
-        return(());
-      });
+  server := match(
+    io.await(HttpServer.bind(SocketAddr.loopback(u16(19981)), io), io),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, `unexpected exception: ${err.*.to_string()}`);
+      return(());
+    }
+  );
   stopper := server.clone();
   task := io.spawn(
     server.clone().serve(req => {
@@ -431,9 +491,7 @@ test("only a real Transfer-Encoding field line turns on chunked decoding", {
         true => ()
       );
       HttpResponse.with_status(StatusCode.OK()).with_body(`${req.path} body=[${req.body}]`)
-    }, io),
-    IoExn(io : io, exn : exn)
-  );
+    }, io), io);
   r1 := io.await(
     _raw_exchange(u16(19981), `POST /transfer-encoding:chunked HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\nzz`, io),
     IoExn(io : io, exn : exn)
@@ -460,10 +518,14 @@ test("a request with an unreadable Content-Length gets 400 and serve keeps servi
     )
   );
   ioe := IoExn(io : io, exn : exn);
-  server := match(io.await(HttpServer.bind(SocketAddr.loopback(u16(19976)), io), io), .Ok(v) => v, .Err(err) => {
-        assert(false, `unexpected exception: ${err.*.to_string()}`);
-        return(());
-      });
+  server := match(
+    io.await(HttpServer.bind(SocketAddr.loopback(u16(19976)), io), io),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, `unexpected exception: ${err.*.to_string()}`);
+      return(());
+    }
+  );
   hits := Rc.new(RefCell(ArrayList(i32)).new(ArrayList(i32).new()));
   seen := Rc.clone(hits);
   stopper := server.clone();
@@ -477,13 +539,15 @@ test("a request with an unreadable Content-Length gets 400 and serve keeps servi
         true => ()
       );
       HttpResponse.with_status(StatusCode.OK()).with_body(`ok`)
-    }, io),
-    IoExn(io : io, exn : exn)
+    }, io), io);
+  s := match(
+    io.await(TcpStream.connect(SocketAddr.loopback(u16(19976)), io), io),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, `unexpected exception: ${err.*.to_string()}`);
+      return(());
+    }
   );
-  s := match(io.await(TcpStream.connect(SocketAddr.loopback(u16(19976)), io), io), .Ok(v) => v, .Err(err) => {
-        assert(false, `unexpected exception: ${err.*.to_string()}`);
-        return(());
-      });
   _w := match(io.await(s.write_string(`POST /x HTTP/1.1\r\nHost: x\r\nContent-Length: abc\r\n\r\n`, io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
   raw := io.await(_read_all(&s, io), ioe);
   assert(raw.starts_with(`HTTP/1.1 400 Bad Request\r\n`), `status line: ${raw}`);
@@ -491,10 +555,14 @@ test("a request with an unreadable Content-Length gets 400 and serve keeps servi
   match(io.await(s.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
   assert(hits.*.with(l => l.len()) == usize(0), "handler must not run for a malformed frame");
   // The server is still there for the next client.
-  r := match(io.await(fetch(`http://127.0.0.1:19976/last`, io), io), .Ok(v) => v, .Err(err) => {
-        assert(false, `unexpected exception: ${err.*.to_string()}`);
-        return(());
-      });
+  r := match(
+    io.await(fetch(`http://127.0.0.1:19976/last`, io), io),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, `unexpected exception: ${err.*.to_string()}`);
+      return(());
+    }
+  );
   assert(r.status == StatusCode.OK(), `next request served: ${r.status}`);
   task.await(io);
   assert(hits.*.with(l => l.len()) == usize(1), "exactly the good request reached the handler");
@@ -510,10 +578,14 @@ test("a request over max_request_bytes gets 413 and serve keeps serving", {
     )
   );
   ioe := IoExn(io : io, exn : exn);
-  server := match(io.await(HttpServer.bind(SocketAddr.loopback(u16(19977)), io), io), .Ok(v) => v, .Err(err) => {
-        assert(false, `unexpected exception: ${err.*.to_string()}`);
-        return(());
-      }).with_max_request_bytes(usize(64));
+  server := match(
+    io.await(HttpServer.bind(SocketAddr.loopback(u16(19977)), io), io),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, `unexpected exception: ${err.*.to_string()}`);
+      return(());
+    }
+  ).with_max_request_bytes(usize(64));
   stopper := server.clone();
   task := io.spawn(
     server.clone().serve(req => {
@@ -524,22 +596,28 @@ test("a request over max_request_bytes gets 413 and serve keeps serving", {
         true => ()
       );
       HttpResponse.with_status(StatusCode.OK()).with_body(`ok`)
-    }, io),
-    IoExn(io : io, exn : exn)
+    }, io), io);
+  s := match(
+    io.await(TcpStream.connect(SocketAddr.loopback(u16(19977)), io), io),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, `unexpected exception: ${err.*.to_string()}`);
+      return(());
+    }
   );
-  s := match(io.await(TcpStream.connect(SocketAddr.loopback(u16(19977)), io), io), .Ok(v) => v, .Err(err) => {
-        assert(false, `unexpected exception: ${err.*.to_string()}`);
-        return(());
-      });
   big := `GET /aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa HTTP/1.1\r\nHost: x\r\n\r\n`;
   _w := match(io.await(s.write_string(&big, io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
   raw := io.await(_read_all(&s, io), ioe);
   assert(raw.starts_with(`HTTP/1.1 413 `), `status line: ${raw}`);
   match(io.await(s.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
-  r := match(io.await(fetch(`http://127.0.0.1:19977/last`, io), io), .Ok(v) => v, .Err(err) => {
-        assert(false, `unexpected exception: ${err.*.to_string()}`);
-        return(());
-      });
+  r := match(
+    io.await(fetch(`http://127.0.0.1:19977/last`, io), io),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, `unexpected exception: ${err.*.to_string()}`);
+      return(());
+    }
+  );
   assert(r.status == StatusCode.OK(), `next request served: ${r.status}`);
   task.await(io);
   match(io.await(server.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));

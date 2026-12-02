@@ -116,8 +116,8 @@ sockaddr_to_socket_addr :: (fn(buf : *u8) -> SocketAddr)({
     true => SocketAddr.new(IpAddr.any_v4(), u16(0))
   )
 });
-_throw_io :: (fn(errno_val : i32) -> Result(unit, AnyError))(
-  return(.Err(dyn(Box.new(NetError.from_io(IoError.from_errno(errno_val))))))
+_throw_io :: (fn(errno_val : i32) -> Result(unit, NetError))(
+  return(.Err(NetError.from_io(IoError.from_errno(errno_val))))
 );
 // ============================================================================
 // TcpStream (declared before TcpListener so accept can reference it)
@@ -162,7 +162,7 @@ impl(TcpStream, !Sync());
 /// caller keeps `st` alive until the future completes: `TcpStream.close`'s
 /// future borrows the stream, and `TlsStream.close`'s borrows the TLS stream
 /// that owns it.
-_close_stream_state :: (fn(st : *_TcpStreamState, io : Io) -> Impl(Future(Result(unit, AnyError), Io)))(
+_close_stream_state :: (fn(st : *_TcpStreamState, io : Io) -> Impl(Future(Result(unit, NetError), Io)))(
   io.async(e => {
     cond(
       unsafe(st.*._is_closed) => (),
@@ -177,13 +177,14 @@ _close_stream_state :: (fn(st : *_TcpStreamState, io : Io) -> Impl(Future(Result
         );
       }
     );
-   .Ok(()) })
+    .Ok(())
+  })
 );
 /// `_close_stream_state` over `s`'s state, for a stream held inside another
 /// value's box (`TlsStream`): the future captures the state's address and
 /// borrows nothing, so the caller's own future must borrow the owner of `s`
 /// until this one completes.
-_close_stream_in_place :: (fn(s : &TcpStream, io : Io) -> Impl(Future(Result(unit, AnyError), Io)))(
+_close_stream_in_place :: (fn(s : &TcpStream, io : Io) -> Impl(Future(Result(unit, NetError), Io)))(
   _close_stream_state(addr_of(s._cell.*), io)
 );
 /// A stream owning the connected socket `fd`.
@@ -353,7 +354,7 @@ export(Incoming);
 impl(
   TcpListener,
   /// Bind to a socket address and start listening.
-  bind : (fn(addr : SocketAddr, io : Io) -> Impl(Future(Result(TcpListener, AnyError), Io)))(
+  bind : (fn(addr : SocketAddr, io : Io) -> Impl(Future(Result(TcpListener, NetError), Io)))(
     io.async(e => {
       domain := cond(
         addr.ip.is_v4() => AF_INET,
@@ -398,7 +399,7 @@ impl(
   /// The future borrows the listener until it is awaited: the descriptor is
   /// read when the accept is submitted, so the listener cannot be dropped
   /// (closing it, and freeing the number for reuse) in between.
-  accept : (fn(self : &Self, io : Io) -> Impl(Future(Result(TcpStream, AnyError), Io)))(
+  accept : (fn(self : &Self, io : Io) -> Impl(Future(Result(TcpStream, NetError), Io)))(
     io.async({ self : &self.* }(e : Io) => {
       fd := self._cell.*._fd;
       // Allocate space for the peer address
@@ -458,7 +459,7 @@ impl(
     self._cell.*._local_addr
   ),
   /// Close the listener socket.
-  close : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, AnyError), Io)))(
+  close : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, NetError), Io)))(
     io.async({ self : &self.* }(e : Io) => {
       cond(
         self._cell.*._is_closed => (),
@@ -475,7 +476,8 @@ impl(
           );
         }
       );
-     .Ok(()) })
+      .Ok(())
+    })
   ),
   /// Get the underlying file descriptor.
   fd : (fn(self : &Self) -> i32)(
@@ -489,7 +491,7 @@ export(TcpListener);
 impl(
   TcpStream,
   /// Connect to a remote address, returning a new `TcpStream`.
-  connect : (fn(addr : SocketAddr, io : Io) -> Impl(Future(Result(TcpStream, AnyError), Io)))(
+  connect : (fn(addr : SocketAddr, io : Io) -> Impl(Future(Result(TcpStream, NetError), Io)))(
     io.async(e => {
       domain := cond(
         addr.ip.is_v4() => AF_INET,
@@ -525,7 +527,7 @@ impl(
   ),
   /// Write a `str` to the stream.
   /// Returns the number of bytes written.
-  write_str : (fn(self : &Self, data : &str, io : Io) -> Impl(Future(Result(usize, AnyError), Io)))({
+  write_str : (fn(self : &Self, data : &str, io : Io) -> Impl(Future(Result(usize, NetError), Io)))({
     s := String.from(data);
     io.async({ self : &self.*, s }(e : Io) => {
       r := e.await(IO_tcp.stream_write(self._cell.*._fd, s.ptr().unwrap(), s.len(), e), e);
@@ -534,7 +536,7 @@ impl(
   }),
   /// Write a `String` to the stream.
   /// Returns the number of bytes written.
-  write_string : (fn(self : &Self, data : &String, io : Io) -> Impl(Future(Result(usize, AnyError), Io)))(
+  write_string : (fn(self : &Self, data : &String, io : Io) -> Impl(Future(Result(usize, NetError), Io)))(
     io.async({ self : &self.*, data : &data.* }(e : Io) => {
       fd := self._cell.*._fd;
       r := e.await(IO_tcp.stream_write(fd, data.ptr().unwrap(), data.len(), e), e);
@@ -543,7 +545,7 @@ impl(
   ),
   /// Write raw bytes from an `ArrayList(u8)` to the stream.
   /// Returns the number of bytes written.
-  write_bytes : (fn(self : &Self, data : &ArrayList(u8), io : Io) -> Impl(Future(Result(usize, AnyError), Io)))(
+  write_bytes : (fn(self : &Self, data : &ArrayList(u8), io : Io) -> Impl(Future(Result(usize, NetError), Io)))(
     io.async({ self : &self.*, data : &data.* }(e : Io) => {
       fd := self._cell.*._fd;
       r := e.await(IO_tcp.stream_write(fd, data.ptr().unwrap(), data.len(), e), e);
@@ -551,7 +553,7 @@ impl(
     })
   ),
   /// Shut down part or all of the connection.
-  shutdown : (fn(self : &Self, how : Shutdown, io : Io) -> Impl(Future(Result(unit, AnyError), Io)))(
+  shutdown : (fn(self : &Self, how : Shutdown, io : Io) -> Impl(Future(Result(unit, NetError), Io)))(
     io.async({ self : &self.*, how }(e : Io) => {
       fd := self._cell.*._fd;
       raw_how := _shutdown_to_how(how);
@@ -562,13 +564,15 @@ impl(
         },
         true => ()
       );
-     .Ok(()) })
+      .Ok(())
+    })
   ),
   /// Close the stream.
-  close : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, AnyError), Io)))(
+  close : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, NetError), Io)))(
     io.async({ self : &self.*, io }(e : Io) => {
       try(e.await(_close_stream_state(addr_of(self._cell.*), io), e));
-     .Ok(()) })
+      .Ok(())
+    })
   ),
   /// Close the socket now, without the event loop: what `Drop` runs, for
   /// a caller that must release the descriptor from plain code before the
@@ -602,7 +606,7 @@ impl(
     self._cell.*._fd
   ),
   /// Enable or disable TCP_NODELAY (disables Nagle's algorithm).
-  set_nodelay : (fn(self : &Self, nodelay : bool, io : Io) -> Impl(Future(Result(unit, AnyError), Io)))(
+  set_nodelay : (fn(self : &Self, nodelay : bool, io : Io) -> Impl(Future(Result(unit, NetError), Io)))(
     io.async({ self : &self.*, nodelay }(e : Io) => {
       sock_fd := self._cell.*._fd;
       val := cond(nodelay => i32(1), true => i32(0));
@@ -614,10 +618,11 @@ impl(
         },
         true => ()
       );
-     .Ok(()) })
+      .Ok(())
+    })
   ),
   /// Enable or disable SO_KEEPALIVE on the socket.
-  set_keepalive : (fn(self : &Self, enabled : bool, io : Io) -> Impl(Future(Result(unit, AnyError), Io)))(
+  set_keepalive : (fn(self : &Self, enabled : bool, io : Io) -> Impl(Future(Result(unit, NetError), Io)))(
     io.async({ self : &self.*, enabled }(e : Io) => {
       sock_fd := self._cell.*._fd;
       val := cond(enabled => i32(1), true => i32(0));
@@ -629,7 +634,8 @@ impl(
         },
         true => ()
       );
-     .Ok(()) })
+      .Ok(())
+    })
   )
 );
 export(TcpStream, _close_stream_in_place);
