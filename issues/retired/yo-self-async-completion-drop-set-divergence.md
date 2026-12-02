@@ -19,7 +19,7 @@ Two defects on the self side:
 1. **Leak**: the `path.to_string()` String temp's deferred drop is missing
    from the completion drop set (TS emits it). One leaked String per
    `exists`/`is_file`/`is_dir` call. Likely a member of the 50-file
-   leak-debt campaign (issues/self-hosted-emit-leaks-remaining-classes.md)
+   leak-debt campaign (issues/fixed/self-hosted-emit-leaks-remaining-classes.md)
    — cross-reference when that campaign runs.
 2. **Phantom state fields**: the self evaluator's deferred-drop set tracks
    two Option temps that have no assignment in the emitted machine — the

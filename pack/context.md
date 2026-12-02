@@ -72,9 +72,9 @@ export(main);
   operator set is closed: `**x` is two `*`s (a power is `x.pow(n)`). Yo has no
   compound assignment: `x += 1` is E0010, written `x = (x + 1)`.
 - A bare `{ ... }` in expression position is a block (`{}` is unit); a `,` or
-  `label : value` inside one is E0007. `(a, b)` is a tuple, `Tuple(A, B)` its
-  type, `t.0` its first field; tuples are positional (`(lo : a, hi : b)` is an
-  error: use a struct).
+  `label : value` inside one is E0007. `(a, b)` is a tuple (`Tuple(A, B)`,
+  `t.0`, `(a, b) := t`; `(lo : a, hi : b)` is an error: use a struct). `[x,]`
+  is a one-element array (`[x]` is a slice).
 - Control flow is calls: `cond(...)`, `match(...)`, `while(c, body)`,
   `return(v)`, `return()`, `unwind(v)`; `break`/`continue` are bare; `if(c, a)`
   and `if(c, a, b)` are sugar for `cond`. Sibling arms have one type (a block

@@ -2,7 +2,7 @@
 
 **Severity:** S3. On a network that leaves a connect to TEST-NET-1 pending, `tests/net/tcp.test.yo` fails under LeakSanitizer. The only loss is a 64-byte block from a task the test leaves running on purpose, and it happens once, at process exit.
 
-**Status:** open — the 2026-10-20 mitigation (the test aborts its connect) does NOT hold on Linux io_uring under WSL2: measured 2026-10-24, see "Measured on the Linux box" below. Closing it needs a Linux LeakSanitizer run of `tests/net/tcp.test.yo` on a network where a connect to TEST-NET-1 stays pending; see "What is still open" below. **Found:** 2026-10-17, running the decision 46 Generation B gate (#1421) on Linux x86_64 under WSL2. It reproduces on develop `ed733408c` with the binary `yo-dev-ed733408c`, so the change did not cause it.
+**Status:** FIXED 2026-12-02 (see "Resolution" at the end). Was: open — the 2026-10-20 mitigation (the test aborts its connect) does NOT hold on Linux io_uring under WSL2: measured 2026-10-24, see "Measured on the Linux box" below. Closing it needs a Linux LeakSanitizer run of `tests/net/tcp.test.yo` on a network where a connect to TEST-NET-1 stays pending; see "What is still open" below. **Found:** 2026-10-17, running the decision 46 Generation B gate (#1421) on Linux x86_64 under WSL2. It reproduces on develop `ed733408c` with the binary `yo-dev-ed733408c`, so the change did not cause it.
 
 ## Symptom
 
@@ -122,3 +122,36 @@ failure of any suite-wide `--allocator debug` run (W6a's corpus
 measurement).
 
 Measured 2026-11-25 (lane abort-walk, WSL2): the test fails LeakSanitizer on develop `0d862baec` under both `YO_IO_BACKEND=uring` and `YO_IO_BACKEND=epoll` (`--test-name-pattern "non-routable"`), and identically with the abort-walk branch, so the epoll backend leaks it here too.
+
+## Resolution (2026-12-02, lane v83-leaks)
+
+Re-measured with develop `99011e747` on Linux x86_64 (WSL2), where the SYN to
+TEST-NET-1 stays pending: the test still fails with the same 64 + 16 bytes.
+They are two separate leaks, and both are fixed on `v0283/leak-remeasure`:
+
+- **The 16 bytes are the connect's address buffer**, and the abort also left
+  the socket open. Neither is an at-exit artefact: every aborted pending
+  connect leaks one of each, on both Linux backends. Filed and fixed as
+  `issues/fixed/2026-12-02-an-aborted-tcp-connect-leaks-its-socket-and-its-address-buffer.md`
+  (S1): the connect body now owns the socket and the address across its
+  await.
+- **The 64 bytes are the connect's `__yo_io_future_t`**, as this doc
+  guessed, and only on io_uring (a probe whose last act is the abort leaks
+  them on `YO_IO_BACKEND=uring` and not on `epoll`; the epoll failure measured
+  2026-11-25 was the 16-byte block alone). The abort queues the ring's
+  cancellation, the body returns before any tick reaps its completion, and
+  `__yo_io_cleanup` destroyed the ring with the future still holding the
+  reference `__yo_io_ring_submit` took for it. `__yo_ring_fd_teardown`
+  (`src/codegen/async/runtime-io-linux.yo`) now drops that reference for
+  every operation still tracked once the ring is unmapped — the direction
+  "What is still open" named. Every tracked operation was submitted through
+  `__yo_io_ring_submit`, and the kernel only holds the future's address as
+  user data, so the release is safe; the same leak hit any thread whose ring
+  was torn down with a cancelled operation in flight.
+
+`tests/net/tcp.test.yo` (all 26 tests, the leak verdict on) passes on both
+backends with the branch's stage 1. The new test "aborting a task whose
+connect is pending closes its socket" pins the per-abort half in the
+language; the teardown half has no in-language oracle (an internal future at
+thread exit), so `tests/net/tcp.test.yo` joins `leak-verdict.yml`'s
+allowlist as its regression run.
