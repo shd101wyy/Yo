@@ -104,7 +104,7 @@ v0.2.69 as well, so these are pre-existing bugs that the false E0910 had been hi
 with a repro:
 
 - `cb(i32(1)).len()`, where `cb`'s `FnOnce` body is the bare capture `s`, leaks the environment:
-  `issues/2026-10-24-an-fnonce-closure-whose-body-is-a-bare-capture-leaks-its-environment.md`.
+  `issues/fixed/2026-10-24-an-fnonce-closure-whose-body-is-a-bare-capture-leaks-its-environment.md`.
 - `h.cb(i32(1)) == eat(h)` on a `Dyn(Fn)` field is a use after free, because the later argument's
   call is spilled above the inline field call. The evaluator now rejects that shape (E0910 stopgap
   above); the codegen defect was fixed afterwards and the stopgap removed:

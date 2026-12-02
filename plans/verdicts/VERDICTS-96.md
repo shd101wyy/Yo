@@ -209,7 +209,7 @@ Text counts on non-test files (`v96-probes/scripts/counts.sh`):
 | **F1–F7** | **None is fixed.** Each doc gets one line: "Not fixed: `ctl` and `unwind` are deleted (ERRORS_AS_VALUES E-5)". They move to `issues/retired/` with E-5 | The census below. VERDICTS-94's E-0b (catch by identity, `ctl` is not `fn`) would change the emitted C of every program, in the files AFA-2 is about to edit, for no site in the tree |
 | **F8** (new, §2.2) | **Fixed in v0.2.82, as a contract fix** (E-0b) | The `return` half is a general bug and `try` depends on it. The `unwind` half is closed by a rule: a function that installs an unwinding handler may not carry an `ensures`. No definition in `src/`, `std/` or `tests/` has both |
 | The other open mechanism issues: the Windows heap corruption (S2), the unwinding closure's temp (S2), the unwound task's locals (S2), the conditional-unwind leak (S3), the shared-cell diagnostic (S3), the two bundle issues | **Documented only**; retired with E-5 (the bundle issues with E-6) | The maintainer's rule. E-3 removes the throwing `fs` path that the Windows issue needs |
-| `issues/2026-10-24-a-construction-passed-to-an-unknown-effect-callee-escapes-the-borrow-assert.md` (S1) | **Fixed by lane A, as planned** | It is not a `ctl` bug. "Effect" there is the mutation summary; the doc never mentions `unwind` or a handler. K-9 listed it by its title |
+| `issues/fixed/2026-10-24-a-construction-passed-to-an-unknown-effect-callee-escapes-the-borrow-assert.md` (S1) | **Fixed by lane A, as planned** | It is not a `ctl` bug. "Effect" there is the mutation summary; the doc never mentions `unwind` or a handler. K-9 listed it by its title |
 | VERDICTS-89 findings 2 and 3 (`-> never`) | **Fixed on their own, as filler** | Finding 2 reproduces with a plain `fn(code : i32) -> never` value in statement position (v08): the same `void _eu_N = …` in the C. They are general bugs |
 | The parked question, `issues/retired/2026-11-27-a-non-resuming-operation-is-ctl-returning-never.md` | **Answered "not adopted: the operation is deleted".** It arrives with PR A and moves to `issues/retired/` in the adoption PR | VERDICTS-94 §6 |
 | `issues/questions/`: `2026-10-14-effect-operation-contracts`, `by-value-effect-rows-with-ctl-carrying-handlers`, `with-lock-and-with-permit-cannot-see-an-unwind`, `2026-10-23-should-a-test-whose-unwind-escaped-the-body-fail` | **Retired in the adoption PR**, each with one line | Each asks how the mechanism should behave. With errors as values, `with_lock(m, f)` sees `f`'s `Result`, and a test's failure is its result |
@@ -327,7 +327,7 @@ Not edited now: `pack/context.md`, `src/` comments and identifiers, `SPEC_AND_PR
 Two corrections to docs that exist or arrive with PR A:
 
 - VERDICTS-89 finding 2 is not `ctl`-only (v08). Its issue doc should say so, and stays open.
-- `issues/2026-10-24-a-construction-passed-to-an-unknown-effect-callee-escapes-the-borrow-assert.md` is not a mechanism issue (§5).
+- `issues/fixed/2026-10-24-a-construction-passed-to-an-unknown-effect-callee-escapes-the-borrow-assert.md` is not a mechanism issue (§5).
 
 ## 10. Maintainer summary
 

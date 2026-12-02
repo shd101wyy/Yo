@@ -58,7 +58,7 @@ syn keyword yoKeyword export import extern c_include test thread_local
 
 " Parameter label modifiers, signature clauses, ghost/contract surface
 syn keyword yoKeyword comptime generic where using given own inout quote
-syn keyword yoKeyword forall exists ghost ghost_fn requires ensures invariant
+syn keyword yoKeyword forall exists ghost logic lemma requires ensures invariant
 syn keyword yoKeyword decreases refine assumed old
 
 " Builtin functions and comptime surface

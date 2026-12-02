@@ -11008,26 +11008,36 @@ _lend_through_spec_slots :: (fn(call : &AstExpr, ctx : &EvalContext) -> SharedLi
 _method_slots :: (fn(call : &AstExpr) -> SharedList(TypeValue))(
   match(lookup_method_callee_value(ast_expr_id(call)), .Some(Rc(.FuncVal(mfv, _))) => fn_param_slots(&get_func_type(&mfv.*.func_id)), _ => no_types())
 );
-/// The slots `_lend_through_args` binds: the DEFINITION's for a named
-/// function (origins never specialize: a specialization over `generic(T :
-/// Type)` re-evaluates its parameter types with their origins elided, so a
-/// named function's spelled origins are read off the binding's own function
-/// value), the method's for a recorded method call, the callee's type's for
-/// any other callee.
-_lend_through_slots :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalContext) -> Option(SharedList(TypeValue)))({
-  ls_callee := match(call, Rc(.FnCall(_, c, _, _, _)) => Rc.clone(c.*), Rc(.Atom(_, _)) => return(Option(SharedList(TypeValue)).None));
-  def_slots := match(
+/// The function type whose slots `_lend_through_args` binds: the
+/// DEFINITION's for a named function (origins never specialize: a
+/// specialization over `generic(T : Type)` re-evaluates its parameter types
+/// with their origins elided, so a named function's spelled origins are read
+/// off the binding's own function value), the method's for a recorded method
+/// call, the callee's type's (or its `Fn` trait's) for any other callee.
+_lend_through_fn_type :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalContext) -> Option(TypeValue))({
+  ls_callee := match(call, Rc(.FnCall(_, c, _, _, _)) => Rc.clone(c.*), Rc(.Atom(_, _)) => return(Option(TypeValue).None));
+  def_ft := match(
     match(&ls_callee, Rc(.Atom(_, _)) => get_variables_from_env(env, ast_expr_token(&ls_callee).*.value.*.clone()).last_cloned(), _ => Option(Variable).None),
-    .Some(cv) => match(cv.*.value().get(usize(0)), .Some(Rc(.FuncVal(cfv, _))) => fn_param_slots(&get_func_type(&cfv.*.func_id)), _ => no_types()),
-    .None => no_types()
+    .Some(cv) => match(cv.*.value().get(usize(0)), .Some(Rc(.FuncVal(cfv, _))) => Option(TypeValue).Some(get_func_type(&cfv.*.func_id)), _ => Option(TypeValue).None),
+    .None => Option(TypeValue).None
   );
-  if(def_slots.len() > usize(0), {
-    return(Option(SharedList(TypeValue)).Some(def_slots));
-  });
-  m_slots := _method_slots(call);
-  if(m_slots.len() > usize(0), {
-    return(Option(SharedList(TypeValue)).Some(m_slots));
-  });
+  match(
+    def_ft,
+    .Some(dft) => if(fn_param_slots(&dft).len() > usize(0), {
+      return(Option(TypeValue).Some(dft));
+    }),
+    .None => ()
+  );
+  match(
+    lookup_method_callee_value(ast_expr_id(call)),
+    .Some(Rc(.FuncVal(mfv, _))) => {
+      m_ft := get_func_type(&mfv.*.func_id);
+      if(fn_param_slots(&m_ft).len() > usize(0), {
+        return(Option(TypeValue).Some(m_ft));
+      });
+    },
+    _ => ()
+  );
   // A qualified method (`_Slot(a).put`) or a local bound to one (`f := _Slot(a).put`): the specialized fn
   // type has lost the references' origins, the definition's slots keep them.
   n_written := match(call, Rc(.FnCall(_, _, Rc(a), _, _)) => a.len(), Rc(.Atom(_, _)) => usize(0));
@@ -11048,13 +11058,34 @@ _lend_through_slots :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalConte
     .Some(dt) => {
       d_slots := fn_param_slots(&dt);
       if((d_slots.len() > usize(0)) && (d_slots.len() == n_written), {
-        return(Option(SharedList(TypeValue)).Some(d_slots));
+        return(Option(TypeValue).Some(dt));
       });
     },
     .None => ()
   );
-  match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ls_callee)), .Some(ci) => Option(SharedList(TypeValue)).Some(_callee_param_slots(&ci.ty())), .None => Option(SharedList(TypeValue)).None)
+  match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ls_callee)),
+    .Some(ci) => Option(TypeValue).Some(match(&ci.ty(), Rc(.Func({ result : _ })) => ci.ty(), _ => match(extract_fn_trait_from_type(&ci.ty()), .Some(cft) => cft, .None => ci.ty()))),
+    .None => Option(TypeValue).None
+  )
 });
+/// The slots `_lend_through_args` binds (`_lend_through_fn_type`'s).
+_lend_through_slots :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalContext) -> Option(SharedList(TypeValue)))(
+  match(_lend_through_fn_type(call, env, ctx), .Some(ft) => Option(SharedList(TypeValue)).Some(fn_param_slots(&ft)), .None => Option(SharedList(TypeValue)).None)
+);
+/// The parameter names parallel to `_lend_through_slots`.
+_lend_through_labels :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalContext) -> SharedList(String))(
+  match(
+    _lend_through_fn_type(call, env, ctx),
+    .Some(ll_ft) => match(
+      &ll_ft,
+      Rc(.Func({ meta : ll_m })) => Rc.clone(ll_m.*.*.param_labels),
+      Rc(.FnTraitT({ call_param_labels : ll_cpl })) => Rc.clone(ll_cpl),
+      _ => no_labels()
+    ),
+    .None => no_labels()
+  )
+);
 /// `lend_through` step 3's solve: what the call's arguments other than
 /// the `wi`-th carry into the parameters that name what the `wi`-th
 /// argument's `&mut` pointees (`w_pointees`) name — their origin
@@ -11355,6 +11386,7 @@ lend_through :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalContext, exn
   // spells is not a binder (a parameter type names only generic origin
   // parameters, which an argument instantiates), so unlike step 2 nothing
   // else checks it.
+  sb_labels := _lend_through_labels(call, env, ctx);
   (sb_i : usize) = usize(0);
   while(sb_i < op_args.len(), {
     match(
@@ -11363,7 +11395,7 @@ lend_through :: (fn(call : &AstExpr, env : &Environment, ctx : &EvalContext, exn
         sb_arg := match(op_args.get_cloned(sb_i), .Some(a) => _unlabeled_argument(&a), .None => make_err_expr());
         match(
           _static_value_offense(&sb_arg, env, ctx),
-          .Some(sb_what) => _static_origin_reject(&String.from("this parameter"), &sb_slot, &sb_what, &ast_expr_token(&sb_arg), ctx, exn),
+          .Some(sb_what) => _static_origin_reject(&match(sb_labels.get_cloned(sb_i), .Some(sb_l) => sb_l, .None => String.from("?")), &sb_slot, &sb_what, &ast_expr_token(&sb_arg), ctx, exn),
           .None => ()
         );
       }),
@@ -13645,7 +13677,7 @@ Fix: wrap the call:
           match(&callee_info_opt, .Some(fv_ci0) => Rc.clone(fv_ci0.ty()), .None => t_unit()),
           &forall_names
         );
-        // V5 task 3, SPEC_AND_PROOF.md §4.2: a `ghost_fn(...)` definition is
+        // V5 task 3, SPEC_AND_PROOF.md §4.2: a `logic(...)` function is
         // callable ONLY from ghost context — it has no runtime semantics — and
         // erased code may call neither a lemma from a specification nor a
         // contracted function.

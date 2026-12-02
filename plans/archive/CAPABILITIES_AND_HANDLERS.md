@@ -103,7 +103,7 @@ K-9's issues:
 
 | Issue | Severity |
 | --- | --- |
-| `issues/2026-10-24-a-construction-passed-to-an-unknown-effect-callee-escapes-the-borrow-assert.md` | S1 |
+| `issues/fixed/2026-10-24-a-construction-passed-to-an-unknown-effect-callee-escapes-the-borrow-assert.md` | S1 |
 | `issues/canonicalize-throw-inside-io-async-corrupts-the-heap-on-windows.md` | S2 |
 | `issues/2026-10-23-an-unwind-in-a-closure-returning-a-string-drops-a-temp-declared-after-it.md` | S2 |
 | `issues/an-effect-handler-local-moved-out-after-a-conditional-unwind-leaks.md` | S3 |

@@ -356,10 +356,9 @@ export(main);
   `Result(_, String)`. I/O reports failure through the `exn : Exception`
   effect (below); what it throws implements `Error` (a string does not).
 - `try(r)` is Rust's `r?`: the `.Ok` value, or `return(.Err(e))` from the
-  enclosing function, closure or `io.async` body (`From`-converted when its
-  error type differs, else E0935); on an `Option`, the `.Some` value or
-  `return(.None)`. The body's result must be the same kind (E0934); not in a
-  `test(...)` body. `opt.ok_or(err)` and `res.ok()` convert between the two.
+  enclosing fn, closure or `io.async` body (`From`-converted, else E0935); on
+  an `Option`, the `.Some` value or `return(.None)`. The body returns the same
+  kind (E0934); not in `test(...)`. `opt.ok_or(err)` and `res.ok()` convert.
 - `opt == .None` needs an `Eq` payload type (E0610); `opt.is_none()` and
   `match` work for every `T`.
 - `unwrap`/`expect` are E0611 outside unsafe and test files: `match`, or use
@@ -574,3 +573,6 @@ name that does not resolve (E0401) gets a help line naming the Yo spelling.
   `yo context --doc INDEX` maps them by topic, `yo context --doc STRINGS`
   prints one. Contracts (`requires`, `ensures`) are proved by `yo verify`
   (`--doc FORMAL_VERIFICATION`).
+- A spec-only function is `logic((fn(...) -> T)(body))` (Verus's `spec fn`);
+  a proved claim is `lemma(...)`, returning `unit` with an `ensures` (Verus's
+  `proof fn`), cited from code as `ghost(name(args));`.

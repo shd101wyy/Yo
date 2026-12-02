@@ -1,11 +1,11 @@
 // Phase 0 of plans/backlog/FORMAL_VERIFICATION.md
 //
 // Covers the contract surface: requires(...), ensures(...),
-// invariant(...), ghost(...), ghost_fn(...), old(...).
+// invariant(...), ghost(...), logic(...), lemma(...), old(...).
 //
 // In Phase 0, requires/ensures lower to runtime assert(...) (runtime
 // functions) or comptime_assert(...) (comptime functions). invariant,
-// ghost, ghost_fn, and old are markers/transparent in Phase 0. The
+// ghost, logic, lemma and old are markers/transparent in Phase 0. The
 // SMT verifier (Phase V2+) is not part of this surface.
 //
 // Phase V1 (decision D3): there is no magic `result` identifier — a
@@ -81,15 +81,28 @@ test("ghost binding evaluates as a no-op", {
   assert((a + b) == i32(5), "a + b == 5 regardless of ghost");
 });
 
-test("ghost_fn is parseable, and V5 gates calls from non-ghost code", {
-  is_positive :: ghost_fn((fn(x : i32) -> bool)(x > i32(0)));
-  // V5 task 3: a ghost_fn is callable ONLY from ghost context (contract
-  // clauses, ghost bindings, ghost_fn bodies) — Phase 0's transparency is
-  // retired; ordinary calls are a compile error.
+test("logic is parseable, and V5 gates calls from non-ghost code", {
+  is_positive :: logic((fn(x : i32) -> bool)(x > i32(0)));
+  // V5 task 3: a `logic` function is callable ONLY from ghost context
+  // (contract clauses, ghost bindings, `logic` and `lemma` bodies) — Phase
+  // 0's transparency is retired; ordinary calls are a compile error.
   comptime_expect_error({
     probe := is_positive(i32(5));
     probe;
-  }, "ghost_fn is callable only from ghost context");
+  }, "'is_positive' is a 'logic' function, which never runs");
+});
+
+test("ghost_fn is not a builtin outside std: E0933 names logic or lemma", {
+  // plans/backlog/SPEC_AND_PROOF.md §7, Generation A: std reads `ghost_fn` as
+  // `logic`; anywhere else the repair renames it by the literal's shape.
+  comptime_expect_error({
+    is_positive :: ghost_fn((fn(x : i32) -> bool)(x > i32(0)));
+    is_positive;
+  }, "this one is a 'logic' function");
+  comptime_expect_error({
+    pos_lemma :: ghost_fn((fn(x : i32, requires(x > i32(0)), ensures(x >= i32(1))) -> unit)(()));
+    pos_lemma;
+  }, "so it is a 'lemma'");
 });
 
 test("old() is a transparent pass-through in Phase 0", {
@@ -175,11 +188,15 @@ test("invariant() with zero arguments is rejected", {
   }, "zero arguments");
 });
 
-test("ghost_fn(...) with the wrong arity is rejected", {
+test("logic(...) and lemma(...) with the wrong arity are rejected", {
   comptime_expect_error({
-    g :: ghost_fn();
+    g :: logic();
     g;
-  }, "ghost_fn");
+  }, "'logic(...)' takes exactly one argument");
+  comptime_expect_error({
+    h :: lemma();
+    h;
+  }, "'lemma(...)' takes exactly one argument");
 });
 
 test("clause order: ensures before requires is rejected", {
@@ -448,7 +465,7 @@ test("V1: labeled comptime return binds in comptime ensures(...)", {
 });
 
 // issues/fixed/a-quantified-ensures-is-spliced-as-a-runtime-assert.md: a
-// clause that quantifies (or calls a ghost_fn) has no runtime meaning, so it
+// clause that quantifies (or calls a `logic` function) has no runtime meaning, so it
 // is proof-only and never spliced. It used to be spliced, and every program
 // calling the function failed to compile with "ghost-only builtin". A
 // runtime-checkable clause beside it is still asserted.
@@ -461,10 +478,10 @@ test("a quantified ensures is proof-only; a checkable ensures beside it still as
 
 // issues/fixed/2026-11-22-a-quantified-contract-clause-compiles-only-under-pragma-verify.md:
 // the same rule for a `requires` and for the std/spec ghost collections. A
-// quantified or ghost_fn `requires` and an `ensures` over `seq_*` were
+// quantified or `logic` `requires` and an `ensures` over `seq_*` were
 // spliced as runtime asserts, and the module failed to load with E0401
 // ("exists" not found) or "ghost-only builtin".
-proof_only_within :: ghost_fn((fn(x : i32, lo : i32) -> bool)((x >= lo) && (x <= (lo + i32(100)))));
+proof_only_within :: logic((fn(x : i32, lo : i32) -> bool)((x >= lo) && (x <= (lo + i32(100)))));
 
 proof_only_quant_req :: (fn(n : i64, requires(exists(x : i64, (x + x) == n))) -> i64)(n);
 
@@ -480,7 +497,7 @@ proof_only_seq_ens :: (
   z
 });
 
-test("a quantified or ghost_fn requires and a ghost-collection ensures are proof-only at runtime", {
+test("a quantified or logic requires and a ghost-collection ensures are proof-only at runtime", {
   assert(proof_only_quant_req(i64(4)) == i64(4), "quant_req(4) == 4");
   assert(proof_only_ghost_req(i32(7)) == i32(7), "ghost_req(7) == 7");
   assert(proof_only_seq_ens(i32(2), i32(3)) == i32(5), "seq_ens(2, 3) == 5");
