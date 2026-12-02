@@ -109,7 +109,7 @@ pragma(Pragma.AllowUnsafe);
   summarize_verify_reports,
   verify_summary_count
 } :: import("./verifier/driver.yo");
-{ set_verify_mode_override, set_verify_target_paths, take_verify_tasks, clear_proved_guard_sites, elided_guard_count } :: import("./evaluator/builtins/contracts.yo");
+{ set_verify_mode_override, set_verify_target_paths, take_verify_tasks, clear_proved_guard_sites, elided_guard_count, is_lemma_fn } :: import("./evaluator/builtins/contracts.yo");
 {
   ensure_z3,
   Z3_VERSION,
@@ -929,7 +929,13 @@ _run_contract_verification :: (
       all_ok = false;
     }, {
       if(verify_report_is_degraded(&rp.*, ArrayList(String).new()), {
-        eprintln(`           (verify+ fallback: the runtime assert stays)`);
+        // A lemma never runs, so it leaves no assert behind; what rests on
+        // it is capped at `unproven` and keeps its own (SPEC_AND_PROOF.md §4.3).
+        if(is_lemma_fn(&rp.func_id), {
+          eprintln(`           (verify+: a lemma has no runtime assert; the proofs that cite it are capped at unproven)`);
+        }, {
+          eprintln(`           (verify+ fallback: the runtime assert stays)`);
+        });
       });
     });
   });
@@ -2668,7 +2674,7 @@ run_verify_cmd :: (
   all_reports := verify_registered_functions(&cfg, binary.clone());
   verify_elapsed_ms := verify_t0.elapsed().as_millis();
   // `--explain PATTERN` narrows the report to functions whose id matches
-  // (a substring of the id — ids are `fn@<file>:<row>` / `law@<file>:<row>:<col>`,
+  // (a substring of the id — ids are `fn@<file>:<row>` (`logic@`, `lemma@`) / `law@<file>:<row>:<col>`,
   // so match the file path or `file:line`; a bare fn NAME matches nothing,
   // the name is not part of the id) and forces the detailed rendering.
   reports := ArrayList(VerifyFnReport).new();

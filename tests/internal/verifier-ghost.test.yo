@@ -1,5 +1,5 @@
 //! The ghost-semantics tests — V5 task 3 (FORMAL_VERIFICATION.md):
-//! ghost_fn calls INLINE in the VC walk (a spec function's meaning is its
+//! `logic` calls INLINE in the VC walk (a logic function's meaning is its
 //! body — `requires(within(x, 0))` assumes the inlined predicate), and
 //! `ghost(name := e)` binds a spec-only name (the walk tracks it for
 //! assert predicates; ordinary reads are the escape error).
@@ -127,7 +127,7 @@ _reports_dump :: (fn(reports : &ArrayList(VerifyFnReport)) -> String)({
   sb.to_string()
 });
 /// The fn-under-test is the SECOND task (lazy forcing registers the
-/// ghost_fn first when the contract references it).
+/// `logic` function first when the contract references it).
 _second :: (fn(reports : &ArrayList(VerifyFnReport)) -> VerifyFnReport)(
   reports.get_cloned(usize(1)).unwrap()
 );
@@ -135,7 +135,7 @@ _first :: (fn(reports : &ArrayList(VerifyFnReport)) -> VerifyFnReport)(
   reports.get_cloned(usize(0)).unwrap()
 );
 
-test("ghost_fn predicates INLINE (bounded proves through within)", {
+test("logic predicates INLINE (bounded proves through within)", {
   if(!_have_z3(), {
     return(());
   });
@@ -194,14 +194,14 @@ test("reading a ghost binding from ordinary code is a LOUD gate (solver-free)", 
   );
 });
 
-// A contracted ghost_fn called from a RUNTIME body. The evaluator always threw
+// A contracted lemma called from a RUNTIME body. The evaluator always threw
 // the right error here; what it did not do was let it out. The throw lands in
 // the def-time trial swallow, and `prepare_callsite_contracts` then ran on that
 // hollow body and raised a DERIVED unify failure through the real exn — which,
 // being raised first, was the one the user saw, blaming a `requires` clause
 // they wrote correctly.
 // issues/fixed/contracted-ghost-fn-called-from-runtime-reports-a-unify-error.md
-test("a contracted ghost_fn called from runtime names the GHOST rule (solver-free)", {
+test("a contracted lemma called from runtime names the GHOST rule (solver-free)", {
   msg := _load_error(
     String.from("./tests/spec/fixtures/negative/ghost-fn-contracted-runtime-call.yo"),
     io
@@ -235,7 +235,7 @@ test("the literal-free twin names the GHOST rule too (canary)", {
 // ghost-context path. Both the lemma and its caller must still verify, which
 // also proves the call-site contract stash still runs for bodies that DID
 // evaluate — the thing the fix skips only when the trial failed.
-test("the same contracted ghost_fn still verifies from ghost context", {
+test("the same contracted lemma still verifies from ghost context", {
   if(!_have_z3(), {
     return(());
   });
@@ -253,6 +253,27 @@ test("the same contracted ghost_fn still verifies from ghost context", {
     _second(&reports).outcome == "ok",
     `the caller proves, got: [${_reports_dump(&reports)}]`
   );
+  // The report id names the form (SPEC_AND_PROOF.md §4.3).
+  assert(_first(&reports).fn_id.starts_with("lemma@"), `the lemma reports as lemma@, got: [${_reports_dump(&reports)}]`);
+  assert(_second(&reports).fn_id.starts_with("fn@"), `the caller reports as fn@, got: [${_reports_dump(&reports)}]`);
+});
+
+test("a recursive logic function reports as logic@", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _load_reports(String.from("./tests/spec/fixtures/valid/ghost-fn-recursive.yo"), io, true);
+  (mut(found) : bool) = false;
+  (mut(i) : usize) = usize(0);
+  while(i < reports.len(), {
+    rp := reports.get_cloned(i).unwrap();
+    assert(rp.outcome == "ok", `every task proves, got: [${_reports_dump(&reports)}]`);
+    if(rp.fn_id.starts_with("logic@"), {
+      found = true;
+    });
+    i = (i + usize(1));
+  });
+  assert(found, `all_pos owes its termination under a logic@ id, got: [${_reports_dump(&reports)}]`);
 });
 
 // ---------------------------------------------------------------------------
@@ -311,7 +332,7 @@ test("an uncontracted function that calls a contracted one is not spec-transpare
 });
 
 // ---------------------------------------------------------------------------
-// The form rules of a ghost_fn (plans/backlog/SPEC_AND_PROOF.md §4.3): E0930
+// The form rules of `logic` and `lemma` (plans/backlog/SPEC_AND_PROOF.md §4.3): E0930
 // is an evaluator error; a lemma loop without a measure is a subset error.
 // ---------------------------------------------------------------------------
 test("a lemma body that panics is E0930 — a proof ends normally", {
@@ -345,9 +366,74 @@ test("a loop in a logic function is E0930 — a value on every path", {
   assert(msg.contains(String.from("E0930")) && msg.contains(String.from("'while(...)'")), `a loop in a logic function, got: ${msg}`);
 });
 
-test("a unit ghost_fn without ensures is E0930 — a lemma must claim something", {
+test("a lemma without ensures is E0930 — a lemma must claim something", {
   msg := _load_error(String.from("./tests/spec/fixtures/negative/unit-ghost-fn-no-ensures.yo"), io);
-  assert(msg.contains(String.from("E0930")) && msg.contains(String.from("must claim something")), `a unit ghost_fn without ensures, got: ${msg}`);
+  assert(msg.contains(String.from("E0930")) && msg.contains(String.from("must claim something")), `a lemma without ensures, got: ${msg}`);
+});
+
+test("a logic function that returns unit is E0930 — a claim is a lemma", {
+  msg := _load_error(String.from("./tests/spec/fixtures/negative/logic-returns-unit.yo"), io);
+  assert(msg.contains(String.from("E0930")) && msg.contains(String.from("a claim is a 'lemma'")), `a unit logic function, got: ${msg}`);
+});
+
+test("a lemma that returns an unlabelled value is E0930 — its ensures names the value", {
+  msg := _load_error(String.from("./tests/spec/fixtures/negative/lemma-returns-value.yo"), io);
+  assert(msg.contains(String.from("E0930")) && msg.contains(String.from("a labelled ghost value")), `a lemma with an unlabelled value, got: ${msg}`);
+});
+
+test("a lemma returns a labelled ghost value, and a use learns its ensures about it (p20)", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _load_reports(String.from("./tests/spec/fixtures/valid/lemma-witness.yo"), io, true);
+  assert(reports.len() == usize(2), `the lemma and its use, got: [${_reports_dump(&reports)}]`);
+  assert(_first(&reports).fn_id.starts_with("lemma@"), `the lemma reports as lemma@, got: [${_reports_dump(&reports)}]`);
+  (mut(i) : usize) = usize(0);
+  while(i < reports.len(), {
+    assert(reports.get_cloned(i).unwrap().outcome == "ok", `every task proves, got: [${_reports_dump(&reports)}]`);
+    i = (i + usize(1));
+  });
+});
+
+test("verify+: a proof that rests on an unproven lemma is capped at unproven (p24)", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _load_reports(String.from("./tests/spec/fixtures/negative/verifyplus-unproven-lemma-caps.yo"), io, true);
+  (mut(lemma_unproven) : bool) = false;
+  (mut(caller_capped) : bool) = false;
+  (mut(i) : usize) = usize(0);
+  while(i < reports.len(), {
+    rp := reports.get_cloned(i).unwrap();
+    if(rp.fn_id.starts_with("lemma@") && (rp.outcome == "unproven"), {
+      lemma_unproven = true;
+    });
+    if(rp.fn_id.starts_with("fn@"), {
+      assert(rp.outcome == "unproven", `the caller is capped at unproven, got: [${_reports_dump(&reports)}]`);
+      (mut(j) : usize) = usize(0);
+      while(j < rp.obligations.len(), {
+        match(
+          &rp.obligations(j).verdict,
+          .Unproven(reason) => if(reason.contains(String.from("rests on the lemma lemma@")), {
+            caller_capped = true;
+          }),
+          _ => ()
+        );
+        j = (j + usize(1));
+      });
+    });
+    i = (i + usize(1));
+  });
+  assert(lemma_unproven, `count_is_n needs induction and stays unproven, got: [${_reports_dump(&reports)}]`);
+  assert(caller_capped, `the caller's ensures names the lemma it rests on, got: [${_reports_dump(&reports)}]`);
+});
+
+test("ghost_fn outside std is E0933, naming the form by its shape", {
+  // plans/backlog/SPEC_AND_PROOF.md §7, Generation A: std reads `ghost_fn`
+  // as `logic`; anywhere else the repair renames it.
+  msg := _load_error(String.from("./tests/spec/fixtures/negative/ghost-fn-outside-std.yo"), io);
+  assert(msg.contains(String.from("E0933")), `ghost_fn outside std is E0933, got: ${msg}`);
+  assert(msg.contains(String.from("'ghost_fn' is not a builtin")), `the message names the two forms, got: ${msg}`);
 });
 
 test("an assumed() lemma with a body is E0930 — an axiom has no proof", {

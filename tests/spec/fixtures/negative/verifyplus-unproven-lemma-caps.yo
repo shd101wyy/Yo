@@ -1,0 +1,22 @@
+// verify+: a lemma has no run-time fallback (plans/backlog/SPEC_AND_PROOF.md
+// §4.3, probe p24). `count_is_n` is true, but it needs induction and its body
+// gives none, so the solver cannot prove it. Nothing runs a lemma, so no
+// assert stands behind its `ensures`: the caller's `ensures`, proved from that
+// `ensures`, is capped at `unproven`, and its run-time assert stays.
+pragma(Pragma.VerifyOrAssert);
+
+count :: logic(
+  (fn(n : u32, decreases(n)) -> u32)(
+    cond(
+      (n == u32(0)) => u32(0),
+      true => (count(n - u32(1)) + u32(1))
+    )
+  )
+);
+
+count_is_n :: lemma((fn(n : u32, ensures(count(n) == n)) -> unit)(()));
+
+caller :: (fn(n : u32, m : u32, requires(count(n) == m), ensures(r == m)) -> (r : u32))({
+  ghost(count_is_n(n));
+  n
+});

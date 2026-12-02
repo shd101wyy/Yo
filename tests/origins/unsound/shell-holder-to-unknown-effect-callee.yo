@@ -1,0 +1,26 @@
+// expect: E0908
+// shell-holder-to-writing-callee with a callee whose mutation mask is `all` (it stores a `String`
+// global). The attribution of an `all` callee's effects to its arguments added nothing for a SHELL
+// argument, though a deep mutation through the shell reaches the handles it holds.
+// issues/fixed/2026-10-24-a-construction-passed-to-an-unknown-effect-callee-escapes-the-borrow-assert.md
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+(mut(g_last) : String) = String.new();
+Holder :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(r : &mut(i32, p)));
+poke :: (fn(generic(p : Origin), h : Holder(p)) -> unit)({
+  g_last = String.new();
+  h.r.* = i32(5);
+});
+f :: (fn(generic(p : Origin), x : &mut(i32, p)) -> unit)({
+  poke(Holder(p)(r : x));
+});
+Plain :: struct(n : i32);
+g :: (fn(b : &Plain) -> unit)({
+  f(&mut b.n);
+});
+main :: (fn() -> unit)({
+  p := Plain(n : i32(1));
+  g(&p);
+  println(&p.n);
+});
+export(main);
