@@ -52,3 +52,22 @@ When the rewritten `throw` is a statement followed by more statements in the
 same block, drop the rest of the block (it is dead after the `return`), or
 make the `return` the block's value when the block is an arm. A cli-case with
 the reproducer goes with the fix.
+
+## Three more shapes the rewrite gets wrong (E-3c, `std/net`, `std/http`)
+
+Found converting `std/net`, `std/crypto/tls`, `std/http` and `std/url`; each fixed by hand there.
+
+1. **A tuple tail loses its parentheses.** A body whose value is a tuple,
+   `(usize(r), from)`, becomes `.Ok(usize(r), from)`, a two-argument variant
+   call (E0605 "Too many members provided"). It must be `.Ok((usize(r), from))`.
+   Sites: `UdpSocket.recv_from`'s two tails, `HttpServer._accept_request`.
+2. **The adapter is inserted without its import.** A converted `io.async`
+   body that keeps calling a handler-style callee starts with
+   `e_exn := Exception(...)`, but the module's `{ ... } :: import("../error")`
+   gains only `AnyError`; `std/http/wire.yo` then fails with E0401
+   (`Variable "Exception" not found`).
+3. **A method reached through an `Rc` is not rewritten.** In
+   `std/http/server.yo`, `e.await(listener.*.accept(e), e_bundle)` and
+   `e.await(listener.*.close(e), e_bundle)` (`listener : Rc(TcpListener)`) are
+   reported as "a call of a converted function the rewrite does not reach"
+   instead of becoming `try(e.await(listener.*.accept(e), e))`.
