@@ -1,6 +1,6 @@
 # Yo Roadmap
 
-**Updated 2026-12-02.** One line per item. The linked doc holds the detail,
+**Updated 2026-12-03.** One line per item. The linked doc holds the detail,
 the status and the history. A PR that lands, starts, slips or adds an item
 updates its line here in the same PR.
 
@@ -75,6 +75,9 @@ Six lanes, at most four at once
   [`AGENT_KNOWLEDGE_CONSOLIDATION`](reference/AGENT_KNOWLEDGE_CONSOLIDATION.md))
   and an evals corpus
   ([`BEND_LAWS_AND_AGENT_LOOP_LESSONS`](backlog/BEND_LAWS_AND_AGENT_LOOP_LESSONS.md)).
+  A SICP edition ([`SICP_IN_YO`](backlog/SICP_IN_YO.md), audited 2026-12-03)
+  is feasible as a writing project and is **not scheduled**; its two
+  prerequisites were filed as S2 bugs.
 - **E. Verification.** Soundness first (SPEC_AND_PROOF PR 1a/1b and
   DEFAULT_ON_VERIFICATION S2, v0.2.81); an early `return`, and so `try`, is an
   exit the verifier proves (ERRORS_AS_VALUES E-1v, v0.2.83, landed); then in parallel `logic` and `lemma`
