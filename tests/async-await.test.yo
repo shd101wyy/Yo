@@ -2278,6 +2278,41 @@ test("Test a future dropped cold drops its captures once", {
   };
   assert(g_aw_disposed == (b0 + i32(4)), "a future started later");
 });
+// A trait's default method awaits another of its methods through `Self`. For
+// a generic impl whose method was already called directly, the call in the
+// default body is typed by the trait's declared result, the erased future,
+// while the impl's method returns its future's value (AFA-2): the value is
+// started there, as in every slot that erases its future
+// (issues/fixed/2026-12-03-a-future-value-is-handled-as-a-cell-where-its-type-is-the-declared-result.md).
+_FvCounter :: trait(
+  step : (fn(self : &Self, n : i32, io : Io) -> Impl(Future(i32, Io))),
+  (twice : (fn(self : &Self, n : i32, io : Io) -> Impl(Future(i32, Io)))) ?=
+    (
+      (self, n, io) ->
+        io.async({ self : &self.*, n, io }(e : Io) => {
+          a := e.await(Self.step(self, n, io), e);
+          e.await(Self.step(self, a, io), e)
+        })
+    )
+);
+_FvAdder :: (fn(comptime(T) : Type) -> comptime(Type))(struct(k : T));
+impl(
+  generic(T : Type),
+  _FvAdder(T),
+  _FvCounter(
+    step : (fn(self : &Self, n : i32, io : Io) -> Impl(Future(i32, Io)))(
+      io.async({ n }(e : Io) => {
+        e.await(yield_now(e), e);
+        (n + i32(3))
+      })
+    )
+  )
+);
+test("Test a trait default awaits a generic impl's io.async method through Self", {
+  a := _FvAdder(i32)(k : i32(0));
+  assert(io.await(a.step(i32(1), io), io) == i32(4), "the direct call");
+  assert(io.await(a.twice(i32(1), io), io) == i32(7), "through the default body");
+});
 // ---------------------------------------------------------------------------
 // 69. io.state — query a Future's state without awaiting
 // ---------------------------------------------------------------------------
