@@ -1068,10 +1068,10 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "泛型函数直接或间接地调用自身，每次都在新的实例化上，因此对它的特化永远到不了一个正在进行中的实例化。",
       "Every instantiation of a `generic(...)` function is specialized when it is first called. A recursive call at the same instantiation reuses the one in progress, so ordinary recursion costs one specialization. A recursive call at a type or value that grows each time (`grow(n, Option(T).Some(v))` inside `grow` at `T`) asks for `Option(T)`, then `Option(Option(T))`, and never ends: the program has no finite set of functions to emit. The compiler stops after 128 nested specializations of one function and reports the call, the first instantiation and the current one, with types nested deeper than three levels printed as `…`. The limit counts per original function, so mutual recursion (`f` calls `g` at a bigger type, `g` calls `f`) is caught too, and a compile-time countdown like `count(generic(N - 1), …)` from 100 stays within it. There is no flag to raise it. Recurse at the same `T`; if the value really grows, erase the growing part behind `Box(Dyn(Tr))`; a count deeper than 128 belongs in a run-time parameter.",
       "`generic(...)` 函数的每个实例化在第一次被调用时特化。在同一实例化上的递归调用会复用正在进行中的那个，因此普通递归只需一次特化。若递归调用的类型或值每次都在增长（在 `T` 上的 `grow` 内部调用 `grow(n, Option(T).Some(v))`），就会依次要求 `Option(T)`、`Option(Option(T))`，永不结束：程序没有有限个可以生成的函数。编译器在同一函数嵌套特化 128 层后停止，报告这次调用、第一个实例化和当前实例化，嵌套超过三层的类型打印为 `…`。该上限按原始函数计数，因此相互递归（`f` 以更大的类型调用 `g`，`g` 又调用 `f`）同样会被发现，而像从 100 开始的 `count(generic(N - 1), …)` 这样的编译期倒数不会超出。没有提高上限的选项。请在同一个 `T` 上递归；如果值确实在增长，就把增长的部分擦除到 `Box(Dyn(Tr))` 之后；超过 128 的计数应当是运行时参数。",
-      "grow :: (fn(generic(T : Type), n : usize, v : T) -> usize)(\n  cond((n == usize(0)) => usize(0), true => grow(n - usize(1), Option(T).Some(v)))\n);\nmain :: (fn() -> unit)({\n  _n := grow(usize(3), i32(5));\n});\nexport(main);\n",
-      "grow :: (fn(generic(T : Type), n : usize, v : T) -> usize)(\n  cond((n == usize(0)) => usize(0), true => grow(n - usize(1), v))\n);\nmain :: (fn() -> unit)({\n  _n := grow(usize(3), i32(5));\n});\nexport(main);\n",
-      "The recursive call keeps `T`, so `grow` is specialized once, at `i32`.",
-      "递归调用保持 `T` 不变，因此 `grow` 只在 `i32` 上特化一次。"
+      "up :: (fn(generic(N : usize), acc : usize) -> usize)(\n  cond((acc == usize(0)) => N, true => up(generic(N + usize(1)), acc - usize(1)))\n);\nmain :: (fn() -> unit)({\n  _n := up(generic(usize(0)), usize(3));\n});\nexport(main);\n",
+      "up :: (fn(start : usize, acc : usize) -> usize)(\n  cond((acc == usize(0)) => start, true => up(start + usize(1), acc - usize(1)))\n);\nmain :: (fn() -> unit)({\n  _n := up(usize(0), usize(3));\n});\nexport(main);\n",
+      "The growing count is a run-time parameter, so `up` is one function.",
+      "增长的计数是运行时参数，因此 `up` 只是一个函数。"
     )
   );
   out.push(

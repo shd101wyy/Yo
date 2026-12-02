@@ -245,8 +245,8 @@ g :: _len; // OK: `g` is the generic function itself
 ```
 
 Each instantiation is specialized once, and a recursive call at an instantiation already in progress reuses it. A
-function that recurses at a growing instantiation never reaches one in progress (`grow` at `T` calling
-`grow(Option(T).Some(v))`), so after 128 nested specializations of one function the call is E1106, naming the
+function that recurses at a growing instantiation never reaches one in progress (`up` at `N` calling
+`up(generic(N + 1), …)`, or `grow` at `T` calling `grow(Option(T).Some(v))`), so after 128 nested specializations of one function the call is E1106, naming the
 first and the current instantiation. The count is per function, mutual recursion included, and has no flag. Recurse
 at the same `T`, erase the growing part behind `Box(Dyn(Tr))`, or make a deep count a run-time parameter.
 

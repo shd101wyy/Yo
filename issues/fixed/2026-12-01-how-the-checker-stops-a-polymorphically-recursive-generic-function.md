@@ -76,9 +76,17 @@ help: recurse at the same `T`, or erase the growing part (`Box(Dyn(Tr))`); a com
 ```
 
 Types print elided below depth 3. The per-level "instantiated here" notes are not added to E1106: its two notes
-name the chain's ends. Tests: `tests/generic-instantiation-compat.test.yo`, "polymorphic recursion at a growing
-type is E1106; a countdown from 100 runs" (`grow`, a mutual `f`/`g` pair, a `generic(N : usize)` countdown from
-100 accepted and run), and the cli-case `a-growing-polymorphic-recursion-is-e1106` for the rendering.
+name the chain's ends. A chain that hit the limit fails at once wherever a probe re-enters it, so a caller that
+swallows E1106 and retries does not descend the 128 levels again. `YO_DEBUG_SPECDEPTH=1` prints every call-site
+specialization with its depth.
+
+Tests: `tests/generic-instantiation-compat.test.yo`, "a recursion at a growing instantiation is E1106; a countdown
+from 100 runs" (a growing value binder `up(generic(N + 1), …)`, a mutual `f`/`g` pair, a `generic(N : usize)`
+countdown from 100 accepted and run), and the cli-case `a-growing-polymorphic-recursion-is-e1106` for the
+rendering. The ruling's type-growing `grow` is counted the same way but does not reach depth 128 in practice: its
+definition-time check nests `Option` over the abstract `T`, whose cost doubles per level, filed as
+`issues/2026-12-02-a-type-nested-over-a-type-variable-costs-time-exponential-in-its-depth.md` (S2), whose fix adds
+the `grow` case.
 
 The sibling this limit does not cover, unbounded compile-time *function* recursion, is filed as
 `issues/2026-12-02-unbounded-compile-time-function-recursion-hangs-yo-check.md` (S2).

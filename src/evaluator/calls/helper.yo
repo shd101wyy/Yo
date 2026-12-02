@@ -6254,10 +6254,9 @@ _instantiation_description_elided :: (fn(callee : &String, names : &ArrayList(St
 /// E1106 at the call that would nest one specialization too many.
 _specialization_depth_error :: (fn(call_tok : &Token, callee : &String, first : &Option(SpecCallFrame), now : &String) -> YoError)({
   base := with_code(
-    &format_error_message_with_help(
+    &format_error_message(
       call_tok,
-      &`specializing \`${callee}\` is ${SPECIALIZATION_DEPTH_LIMIT.to_string()} instantiations deep without reaching one already in progress`,
-      &Option(String).Some(`recurse at the same \`T\`, or erase the growing part (\`Box(Dyn(Tr))\`); a compile-time count deeper than ${SPECIALIZATION_DEPTH_LIMIT.to_string()} belongs in a run-time parameter`)
+      &`specializing \`${callee}\` is ${SPECIALIZATION_DEPTH_LIMIT.to_string()} instantiations deep without reaching one already in progress`
     ),
     E_SPECIALIZATION_DEPTH
   );
@@ -6267,7 +6266,10 @@ _specialization_depth_error :: (fn(call_tok : &Token, callee : &String, first : 
     .Some(f) => ds.push(note_diagnostic_of_token(&f.token, &`first: ${f.description}`)),
     .None => ()
   );
-  ds.push(note_diagnostic_of_token(call_tok, &`now:   ${now.*}`));
+  // The help closes the rendering, after the two notes it advises on.
+  (mut(now_note) : Diagnostic) = note_diagnostic_of_token(call_tok, &`now:   ${now.*}`);
+  now_note.help = Option(String).Some(`recurse at the same \`T\`, or erase the growing part (\`Box(Dyn(Tr))\`); a compile-time count deeper than ${SPECIALIZATION_DEPTH_LIMIT.to_string()} belongs in a run-time parameter`);
+  ds.push(now_note);
   YoError(diagnostics : ds)
 });
 _instantiation_description :: (fn(callee : &String, names : &ArrayList(String), forall_args : &ArrayList(ArgEntry)) -> String)({

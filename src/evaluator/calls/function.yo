@@ -802,6 +802,17 @@ reject_bare_trait_member :: (fn(dot : &AstExpr, call_args : Option(ArrayList(Ast
     .None => ()
   );
 });
+/// A parameter's declared type as written in a generic signature: a type
+/// variable by its name (`T`, `&T`), not with its bounds (`T : (View)`).
+_binder_type_text :: (fn(t : &TypeValue) -> String)({
+  bt := t_refine_inner(t);
+  match(
+    &bt,
+    Rc(.SomeT({ name : bt_n })) => bt_n.clone(),
+    Rc(.Reference({ pointee : bt_p, mutable : bt_m })) => `${if(bt_m.*, "&mut ", "&")}${_binder_type_text(&bt_p.*)}`,
+    _ => type_to_string(t)
+  )
+});
 /// In a generic body, the declared type of the parameter a call's first
 /// argument names (`T`, `&T`): the E0628 help then holds at every
 /// instantiation, where the concrete type would hold at one.
@@ -834,7 +845,7 @@ _generic_body_param_type_text :: (fn(args : &ArrayList(AstExpr), ctx : &EvalCont
       (gb_i : usize) = usize(0);
       while(gb_i < gb_pt.len(), gb_i = (gb_i + usize(1)), {
         if(match(gb_m.*.*.param_labels.get_cloned(gb_i), .Some(l) => (l == name), .None => false), {
-          gb_out = match(gb_pt.get(gb_i), .Some(pt) => Option(String).Some(type_to_string(&pt)), .None => Option(String).None);
+          gb_out = match(gb_pt.get(gb_i), .Some(pt) => Option(String).Some(_binder_type_text(&pt)), .None => Option(String).None);
         });
       });
       gb_out
