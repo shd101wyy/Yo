@@ -211,6 +211,10 @@ A `String` lends its bytes as a `&str` without copying them: `s.as_str()`,
 follows the boundary policy above: an end past `len()` clamps, and an endpoint
 inside a rune panics.
 
+Nothing converts a `&String` to a `&str` at a parameter: `takes(&s)` where
+`takes` wants a `&str` is E0601, and its repair writes `takes(s.as_str())`
+(`yo fix` applies it; a `&String` value `r` becomes `r.as_str()` the same way).
+
 The view borrows the string. While it is live the string is frozen: a write
 such as `push_str`, a move or a `drop` is E0911. A function returns it as a
 `&str` borrowed from its `&String` parameter. It is never `&(str, static)`: a
