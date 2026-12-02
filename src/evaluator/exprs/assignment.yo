@@ -56,7 +56,8 @@ pragma(Pragma.AllowUnsafe);
   variable_value_type,
   variable_slot_type,
   variable_move_note,
-  is_shared_reborrow_binding
+  is_shared_reborrow_binding,
+  find_variable_in_env_at
 } :: import("../../env.yo");
 { Token } :: import("../../token.yo");
 { EvalContext, ExpectedTypeCtx, CaptureUsage, track_variable_usage, call_rerun_pending_def_evals, fn_ctx_returns_comptime } :: import("../context.yo");
@@ -107,6 +108,7 @@ pragma(Pragma.AllowUnsafe);
 { format_error_message, format_error_message_with_help, format_error_messages, format_error_messages_with_help, TokenAndError, with_code } :: import("../../error.yo");
 { E_VARIABLE_NOT_FOUND, E_WRITE_THROUGH_BORROW, E_COMPTIME_BINDING_RUNTIME_WRITE } :: import("../../diagnostics.yo");
 { call_promote_index_places_for_write, call_is_index_place } :: import("../context.yo");
+{ raise_fn_definition_capture } :: import("./identifer-and-operator.yo");
 { comptime_numeric_slot_type } :: import("../values/integer.yo");
 { evaluate_expression_raw } :: import("./expr.yo");
 { evaluate_binding, set_defer_generic_fn_type_check } :: import("./binding.yo");
@@ -2983,6 +2985,13 @@ Bound type: ${type_to_string(&variable_value_type(&mcb_v))}`
         )
       )
     );
+  });
+  // E0408: a write to a run-time binding of the function a `fn` definition
+  // is written in, from that definition's body.
+  mut(fdc_idx) := ArrayList(usize).new();
+  fdc_found := find_variable_in_env_at(&env, &variable_name, &mut fdc_idx);
+  if(raise_fn_definition_capture(&variable_name, &fdc_found, fdc_idx.get(usize(0)), ast_expr_token(&lhs_resolved), &env, ctx, exn), {
+    return(Rc.clone(expr.*));
   });
   // Look up the variable.
   vars := get_variables_from_env(&env, &variable_name);

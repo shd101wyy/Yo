@@ -22,7 +22,7 @@
 } :: import("../../expr-info.yo");
 { Token, string_is_operator } :: import("../../token.yo");
 { Environment, Variable, get_variables_from_env, env_candidate_names, find_variable_in_env, find_variable_in_env_at, variable_move_note, variable_value_type, variable_slot_type } :: import("../../env.yo");
-{ EvalContext, FuncOrAsyncBlockKind, CaptureUsage, track_variable_usage, track_variable_usage_resolved, resolve_pending_definition, adopt_resolved_definition, is_unlabeled_ensures_atom, in_ghost_context }
+{ EvalContext, FuncOrAsyncBlockKind, CaptureUsage, track_variable_usage, track_variable_usage_resolved, resolve_pending_definition, adopt_resolved_definition, is_unlabeled_ensures_atom, in_ghost_context, fn_definition_capture }
 :: import("../context.yo");
 { TypeValue, t_slot_is_mut_ref, t_refine_inner } :: import("../../types/definitions.yo");
 { type_to_string } :: import("../../types/string.yo");
@@ -34,7 +34,8 @@
 :: import("../../value.yo");
 { get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair, format_error_message_with_repair_at, with_code } :: import("../../error.yo");
-{ suggest_name, lookup_std_exporters, rust_std_name_hint, Span, E_VARIABLE_NOT_FOUND } :: import("../../diagnostics.yo");
+{ suggest_name, lookup_std_exporters, rust_std_name_hint, Span, E_VARIABLE_NOT_FOUND, E_FN_DEFINITION_CAPTURES } :: import("../../diagnostics.yo");
+{ mark_fn_unemittable } :: import("../../function-value.yo");
 { Exception } :: import("std/error");
 { debug_knob, is_temp_variable_name } :: import("../../utils.yo");
 { use_of_moved_value_error, moved_value_type, check_capture_freeze_access, local_borrow_take_receiver, local_borrows_active, local_borrow_access, local_borrow_place_of_variable, LocalBorrowAccess, deref_exempt_take, is_reference_deref_site, variable_is_reference_binding, deref_rule_applies, reject_reference_without_deref, variable_is_mut_borrow, binder_read_take, reference_read_wanted, reference_binding_read_type, note_reference_read } :: import("../utils.yo");
@@ -148,8 +149,15 @@ evaluate_identifier_and_operator :: (
     eprintln(`[selfatom] path=env-lookup self_vars=${env_self_cnt.to_string()} mod=${env.module_path().*} loc=${token.*.module_path.*}:${token.*.row.to_string()}:${token.*.column.to_string()}`);
   });
   mut(found_frame_idx_out) := ArrayList(usize).new();
+  found_variable := find_variable_in_env_at(env, &identifier_string, &mut found_frame_idx_out);
+  // E0408, before a miss forces a pending module-level definition: in a `fn`
+  // definition's body, a name of the enclosing function's run-time scope is
+  // neither a miss nor its module-level namesake.
+  if(raise_fn_definition_capture(&identifier_string, &found_variable, found_frame_idx_out.get(usize(0)), &token, env, ctx, exn), {
+    return(Rc.clone(expr.*));
+  });
   variable := match(
-    find_variable_in_env_at(env, &identifier_string, &mut found_frame_idx_out),
+    found_variable,
     .Some(v) => {
       // V5 task 3: a `ghost(name := e)` binding is spec-only. Reading it
       // from ordinary code is the "ghost value escapes specification
@@ -713,4 +721,43 @@ _first_code_row :: (fn(source : &String) -> usize)({
   });
   usize(0)
 });
-export(evaluate_identifier_and_operator);
+/// E0408: raise it at `token` when `name`, read or written in the body of a
+/// `fn` definition written in a function body, names a run-time parameter or
+/// local of that function (`fn_definition_capture`, context.yo). `found` and
+/// `found_idx` are the body env's lookup result. The definition is marked
+/// unemittable, as the `->` literal's rejection does, so no C function naming
+/// an undeclared local reaches codegen. True when it raised.
+raise_fn_definition_capture :: (
+  fn(name : &String, found : &Option(Variable), found_idx : Option(usize), token : &Token, env : &Environment, ctx : &EvalContext, exn : Exception) -> bool
+)(
+  match(
+    fn_definition_capture(name, found, found_idx, env, ctx),
+    .Some(outer) => {
+      match(
+        &ctx.is_evaluating_function_body_or_async_block,
+        .Some(fb) => match(&fb.fn_def_site, .Some(site) => mark_fn_unemittable(&site.fn_id), .None => ()),
+        .None => ()
+      );
+      kind := if(outer.*.is_parameter(), "parameter", "local");
+      exn.throw(
+        dyn(
+          Box.new(
+            with_code(
+              format_error_message_with_help(
+                token,
+                `A \`fn\` definition cannot capture outer runtime variables: ${name}.`,
+                Option(String).Some(
+                  `"${name}" is a ${kind} of the enclosing function, and a \`fn\` definition is a compile-time item with no environment. Pass it in as a parameter, or write a closure, which captures: \`f := Impl(Fn(...) -> R)(body)\``
+                )
+              ),
+              E_FN_DEFINITION_CAPTURES
+            )
+          )
+        )
+      );
+      true
+    },
+    .None => false
+  )
+);
+export(evaluate_identifier_and_operator, raise_fn_definition_capture);
