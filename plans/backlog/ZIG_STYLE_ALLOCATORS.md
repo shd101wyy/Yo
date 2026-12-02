@@ -142,8 +142,8 @@ interface for `Allocator` and `Io`, and approved the answer's direction.
 - **The value carries no origin.** `from` accepts a state with the empty
   origin (`static`) only, and a local is E0923 there. A state on the stack
   uses `from_raw` and keeps `ALLOCATOR_PLACEMENT.md` §11.1's contract (§8.6).
-  This corrects one sentence of the approved direction and waits for the
-  maintainer's confirmation (§8.9, item 1).
+  This corrects one sentence of the approved direction, and the maintainer
+  confirmed the correction on 2026-12-02 (§8.9, item 1).
 
 The sections below keep their 2026-10-21 text otherwise.
 
@@ -875,7 +875,7 @@ reuses. Nothing is scheduled.
 **Status: amendment, proposed 2026-12-02 (Fable 5.2). The maintainer approved
 the direction the same day: keep the `{ctx, vtable}` value, declare a trait,
 build the value from an impl, change no layout. T4 corrects one sentence of
-that direction and waits for the maintainer's confirmation (§8.9). Nothing is
+that direction. The maintainer adopted every §8.9 recommendation the same day. Nothing is
 built. A1 builds the allocator half. EX-3 of
 [`USER_DEFINED_IO_EXECUTORS`](USER_DEFINED_IO_EXECUTORS.md) builds the `Io`
 half, and that plan's §15 holds what is specific to `Io`.** The fact base is
@@ -1179,7 +1179,7 @@ prepare for it.
 | TR4 | **The table cannot be factored into a comptime function** until the filed codegen issue is fixed (§8.4) | Build it in `from`'s body. `from_raw` shares it through a private generic function |
 | TR5 | **A seed older than the forms §8.4 uses** would fail `yo check ./std` | A1's first gate |
 
-**Open, for the maintainer**, each with a recommendation:
+**Decided 2026-12-02: the maintainer adopted every recommendation below.**
 
 1. **T4: the origin is checked at `from` and the value carries none.** This
    replaces "the value carries the origin of `&impl`". *Recommendation:*

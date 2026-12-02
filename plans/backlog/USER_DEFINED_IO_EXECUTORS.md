@@ -12,8 +12,8 @@ date. Everything else starts after v0.3.0, and EX-3 starts after
 `Io` is built from an `IoOps` impl by `Io.from`, which requires a static
 state, or by the pragma-gated `Io.from_raw`. The value, its layout and D1 to
 D12 are unchanged. D3's last sentence, two rules of §5, one bullet of §8, R2
-and R3 are marked where they stand. One point of that amendment waits for the
-maintainer's confirmation (§15.7).
+and R3 are marked where they stand. The maintainer adopted every
+recommendation of that amendment on 2026-12-02 (§15.7).
 
 The maintainer asked, on 2026-12-02:
 
@@ -809,7 +809,7 @@ sleeps : Cell(i32))`.
   `thread_local` binding may count as static is checked at EX-3; it must
   never be `Send`.
 
-### 15.7 Open, for the maintainer
+### 15.7 Decided 2026-12-02 (the maintainer adopted every recommendation)
 
 1. **The origin is checked at `from`; the value carries none.** The
    allocators plan's §8.9, item 1. *Recommendation:* confirm.
