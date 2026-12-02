@@ -761,9 +761,10 @@ for(chain.map(f), y => println(&y)); // an iterator chain as the source
 ```
 
 - **Value form `for(coll, x => …)`**: `coll.into_iter()` (`self : Self`), so it CONSUMES `coll` (a later use
-  is E0901: use the read walk or `coll.clone()`). `chars`/`bytes`/`char_indices`/`lines`/`into_keys`/`into_values`/
-  `chunks`/`windows` consume their receiver too. `iter()`/`iter_mut()` (`keys()`/`values()`/`values_mut()` on a map)
-  lend, like the read and write walks; `iter_raw()` yields raw pointers (unsafe-capable code only).
+  is E0901: use the read walk or `coll.clone()`). `into_keys`/`into_values`/`chunks`/`windows` consume their
+  receiver too. `iter()`/`iter_mut()` (`keys()`/`values()`/`values_mut()` on a map) and a string's
+  `chars`/`bytes`/`char_indices`/`lines` lend, like the read and write walks; `iter_raw()` yields raw pointers
+  (unsafe-capable code only).
 - **Borrowed form `for(&mut coll, x => …)`** (decision 39): the value form over `(&mut coll).into_iter()`,
   whose cursor (`ArrayListIterMut(T, p)`, …) holds the `&mut(C, p)` lend; `x` is a `&mut(T, p)` item
   (`x.* = …`; struct fields write in place). The hidden iterator carries the `for` position
@@ -1147,6 +1148,10 @@ forced on the first lookup that would miss.
   its bytes as a `&str` that borrows it: `s.as_str()`, `&s.*` (`Deref(Target : str)`) and the range
   `&s(a..b)`; the owned copy is `s.substring(a, b)`. `str` has no value spelling: a by-value `str` is E0619;
   write `&str` or `&(str, static)`.
+- The read API is `str`'s (`trim`, `split`, `find`, `contains`, `chars`, `lines`, `parse`, `to_owned`,
+  `as_bytes`, …); `String`'s methods of those names forward to `s.as_str()`, so a literal or a `&str`
+  parameter takes them too. Text-building methods still return `String`; `parse(T)` needs `T <: FromStr`
+  (`from_str(s : &str)`); `s.as_bytes()(i)` reads a byte; `i64.from_str_radix(s, radix)`.
 
 ## Integers
 

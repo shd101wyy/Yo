@@ -187,7 +187,7 @@ count_byte :: (fn(input_ptr : *u8, input_len : usize, needle : u8) -> usize)({
   (mut(i) : usize) = usize(0);
   while(i < view.len(), {
     cond(
-      (view.bytes(i) == needle) => {
+      (view.as_bytes()(i) == needle) => {
         n = (n + usize(1));
       },
       true => ()

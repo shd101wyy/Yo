@@ -579,6 +579,17 @@ impl(
   is_char_boundary : (fn(self : &Self, index : usize) -> bool)(
     self.as_str().is_char_boundary(index)
   ),
+  // `is_char_boundary` read from the byte list: the `str` view `as_str`
+  // builds checks its ends with it, so it cannot go through `as_str`.
+  _on_boundary : (fn(self : &Self, index : usize) -> bool)({
+    n := self._bytes.len();
+    cond(
+      (index == usize(0)) => true,
+      (index == n) => true,
+      (index > n) => false,
+      true => utf8.is_boundary(self._bytes(index))
+    )
+  }),
   /// The string's bytes as a `&str` borrowed from the string — Rust's
   /// `as_str`. Nothing is copied: the view names the string's buffer, so the
   /// string cannot be changed, moved or dropped while the view is live.
@@ -594,10 +605,10 @@ impl(
     total := self._bytes.len();
     e := cond((end > total) => total, true => end);
     st := cond((start > e) => e, true => start);
-    if(!self.is_char_boundary(st), {
+    if(!self._on_boundary(st), {
       __yo_panic("String range: start is not on a UTF-8 character boundary");
     });
-    if(!self.is_char_boundary(e), {
+    if(!self._on_boundary(e), {
       __yo_panic("String range: end is not on a UTF-8 character boundary");
     });
     base := match(self._bytes.ptr(), .Some(p) => p, .None => "".ptr());
@@ -730,10 +741,10 @@ impl(
       (end > total_bytes) => total_bytes,
       true => end
     );
-    if(!self.is_char_boundary(start_byte), {
+    if(!self._on_boundary(start_byte), {
       __yo_panic("String.substring: start is not on a UTF-8 character boundary");
     });
-    if(!self.is_char_boundary(end_byte), {
+    if(!self._on_boundary(end_byte), {
       __yo_panic("String.substring: end is not on a UTF-8 character boundary");
     });
     if(start_byte >= end_byte, {
@@ -1507,7 +1518,7 @@ impl(
     cond(
       (new_len >= self.len()) => (),
       true => {
-        if(!self.is_char_boundary(new_len), {
+        if(!self._on_boundary(new_len), {
           __yo_panic("String.truncate: new_len is not a char boundary");
         });
         // In place, like `clear`: no copy of the kept prefix (the compiler
@@ -1526,7 +1537,7 @@ impl(
     if(idx > self.len(), {
       __yo_panic("String.insert_str: index out of bounds");
     });
-    if(!self.is_char_boundary(idx), {
+    if(!self._on_boundary(idx), {
       __yo_panic("String.insert_str: index is not a char boundary");
     });
     head := self.substring(usize(0), idx);
@@ -1574,7 +1585,7 @@ impl(
     // block and a forward method reference across impl blocks is not resolved
     // yet, so the walk is inlined here.
     (mut(start) : usize) = (self.len() - usize(1));
-    while((start > usize(0)) && !self.is_char_boundary(start), {
+    while((start > usize(0)) && !self._on_boundary(start), {
       start = (start - usize(1));
     });
     r := match(
@@ -1982,10 +1993,10 @@ impl(
     if(end > n, {
       return(.None);
     });
-    if(!self.is_char_boundary(start), {
+    if(!self._on_boundary(start), {
       return(.None);
     });
-    if(!self.is_char_boundary(end), {
+    if(!self._on_boundary(end), {
       return(.None);
     });
     if(start == end, {
