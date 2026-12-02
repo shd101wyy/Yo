@@ -3752,7 +3752,18 @@ _emit_one_deferred_async_block :: (fn(block : &DeferredAsyncBlock, context : &mu
     ),
     .None => Option(SyncParamSlot).None
   );
+  // The setter writes the cell's fields, and the cell's definition is emitted
+  // after every body (`flush_sm_struct_definitions`): its definition goes to
+  // the code, after its prototype among the declarations.
+  saved_setter_decls := replace(&mut context.base.emitter.declarations, String.new());
   vt_bundle := generate_future_effect_setter(block.*.*.struct_name.clone(), block.*.*.set_effect_function_name.clone(), &block.*.*.future_trait_type, &block.*.*.capture_type, context, &sync_param_slot);
+  setter_text := replace(&mut context.base.emitter.declarations, saved_setter_decls);
+  context.base.emitter.emit_declaration_string_line(`void ${block.*.*.set_effect_function_name.clone()}(void* ptr, const char* field, void* value);`);
+  setter_lines := _split_nonempty_lines(&setter_text);
+  (mut(sli) : usize) = usize(0);
+  while(sli < setter_lines.len(), sli = (sli + usize(1)), {
+    context.base.emitter.emit_string_line(&setter_lines(sli));
+  });
   // Restore context.
   context.state_machine_variables = saved_sm_vars;
   context.state_machine_field_aliases = saved_field_aliases;
