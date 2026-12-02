@@ -7410,6 +7410,24 @@ impl(
     false
   })
 );
+/// `xs(i)` reads the element at `i` of a slice; an index at or past `len()`
+/// panics (safe mode checks every subscript), as on `ArrayList`.
+impl(
+  generic(T : Type),
+  [T],
+  Index(usize)(
+    Output : T,
+    index : (fn(self : &Self, idx : usize) -> &Self.Output)({
+      if(idx >= __yo_slice_len(self), {
+        __yo_panic("slice: index out of bounds");
+      });
+      p := unsafe(__yo_slice_ptr(self));
+      // SAFETY: `idx < len`, so the element is inside the slice, which the
+      // `&Self` receiver keeps alive.
+      unsafe(__yo_ptr_add(&p, idx))
+    })
+  )
+);
 /// Two slices are equal when their lengths are and each element is.
 impl(
   generic(T : Type),
@@ -7544,12 +7562,15 @@ impl(
   ptr : (fn(self : &Self) -> *u8)(
     __yo_str_ptr(self)
   ),
-  /// Return the byte at `idx`. Panics with an index-out-of-bounds diagnostic
-  /// when `idx >= len()` (safe mode: every subscript is checked; there is no
-  /// unchecked byte accessor).
-  bytes : (fn(self : &Self, idx : usize) -> u8)(
-    __yo_str_byte(self, idx)
-  )
+  /// The bytes as a `&[u8]` borrowed from the string — Rust's `as_bytes`.
+  /// Nothing is copied; `s.as_bytes()(i)` reads byte `i` and panics when
+  /// `i >= len()` (safe mode checks every subscript).
+  as_bytes : (fn(self : &Self) -> &[u8])({
+    // SAFETY: a `str` is `len()` initialized bytes at `ptr()`, and the view
+    // borrows `self` (the elided origin of `-> &[u8]`).
+    view := unsafe(__yo_slice_from_raw_parts(__yo_str_ptr(self), __yo_str_len(self)));
+    &view.*
+  })
 );
 /// A range of a `str` is the `str` place over the same bytes (byte offsets,
 /// VERDICTS-74): `&s(a .. b)` lends it with the receiver's origin, so a range
@@ -7604,7 +7625,7 @@ impl(
       mut(i) := usize(0);
       while(i < lhs_len, i = (i + usize(1)), {
         cond(
-          (lhs.bytes(i) != rhs.bytes(i)) => {
+          (__yo_str_byte(lhs, i) != __yo_str_byte(rhs, i)) => {
             return(false);
           },
           true => ()
@@ -7627,10 +7648,10 @@ impl(
       mut(i) := usize(0);
       while(i < min_len, i = (i + usize(1)), {
         cond(
-          (lhs.bytes(i) < rhs.bytes(i)) => {
+          (__yo_str_byte(lhs, i) < __yo_str_byte(rhs, i)) => {
             return(true);
           },
-          (lhs.bytes(i) > rhs.bytes(i)) => {
+          (__yo_str_byte(lhs, i) > __yo_str_byte(rhs, i)) => {
             return(false);
           },
           true => ()

@@ -280,7 +280,7 @@ impl(
     (mut(shared) : Option(Rc(String))) = .None;
     bytes := &input.*;
     input_len := bytes.len();
-    mut(vm) := NfaVm.new(&self._program, self._flags, input);
+    mut(vm) := NfaVm.new(&self._program, self._flags, input.as_str());
     cond(
       self._flags.sticky => {
         result := vm.exec_at(from_byte);
@@ -338,7 +338,7 @@ impl(
     (mut(shared) : Option(Rc(String))) = .None;
     bytes := &input.*;
     input_len := bytes.len();
-    mut(vm) := NfaVm.new(&self._program, self._flags, input);
+    mut(vm) := NfaVm.new(&self._program, self._flags, input.as_str());
     cond(
       self._flags.sticky => {
         // Sticky: only try at position 0, then at end of each match
@@ -530,7 +530,7 @@ impl(
   /// Works with `for m in re.find_iter(s)` and with manual `next()` loops;
   /// see the type's doc for the advance rules.
   find_iter : (fn(self : &Self, input : &String) -> RegexMatchIter)({
-    vm := NfaVm.new(&self._program, self._flags, input);
+    vm := NfaVm.new(&self._program, self._flags, input.as_str());
     // The sticky flag only matches at the start/end of previous matches —
     // the literal-prefix scan would skip legal positions, so it is off for
     // sticky (find_all's sticky arm never consults it either).
@@ -946,15 +946,15 @@ impl(
 impl(
   Regex,
   Pattern(
-    is_prefix_of : (fn(self : &Self, haystack : &String, position : usize) -> bool)({
+    is_prefix_of : (fn(self : &Self, haystack : &str, position : usize) -> bool)({
       mut(vm) := NfaVm.new(&self._program, self._flags, haystack);
       vm.exec_at(position).matched
     }),
     /// A match must END exactly at `end_position` (clamped to `len()`).
-    is_suffix_of : (fn(self : &Self, haystack : &String, end_position : usize) -> bool)({
+    is_suffix_of : (fn(self : &Self, haystack : &str, end_position : usize) -> bool)({
       (n : usize) = haystack.len();
       (eff : usize) = if((end_position > n), n, end_position);
-      ms := self.find_all(haystack);
+      ms := self.find_all(&haystack.to_owned());
       (mut(hit) : bool) = false;
       (mut(i) : usize) = usize(0);
       while((i < ms.len()) && !hit, i = (i + usize(1)), {
@@ -962,24 +962,24 @@ impl(
       });
       hit
     }),
-    index_in : (fn(self : &Self, haystack : &String, from_index : usize) -> Option(usize))(
+    index_in : (fn(self : &Self, haystack : &str, from_index : usize) -> Option(usize))(
       match(
-        self._find_from(haystack, from_index),
+        self._find_from(&haystack.to_owned(), from_index),
         .Some(m) => .Some(m.index()),
         .None => .None
       )
     ),
-    is_contained_in : (fn(self : &Self, haystack : &String, from_index : usize) -> bool)(
+    is_contained_in : (fn(self : &Self, haystack : &str, from_index : usize) -> bool)(
       match(
-        self._find_from(haystack, from_index),
+        self._find_from(&haystack.to_owned(), from_index),
         .Some(_) => true,
         .None => false
       )
     ),
-    last_index_in : (fn(self : &Self, haystack : &String, from_index : usize) -> Option(usize))({
+    last_index_in : (fn(self : &Self, haystack : &str, from_index : usize) -> Option(usize))({
       (n : usize) = haystack.len();
       (lim : usize) = if((from_index > n), n, from_index);
-      ms := self.find_all(haystack);
+      ms := self.find_all(&haystack.to_owned());
       (mut(last) : Option(usize)) = .None;
       (mut(i) : usize) = usize(0);
       while(i < ms.len(), i = (i + usize(1)), {
@@ -992,7 +992,7 @@ impl(
       });
       last
     }),
-    length_in : (fn(self : &Self, haystack : &String, at : usize) -> usize)({
+    length_in : (fn(self : &Self, haystack : &str, at : usize) -> usize)({
       mut(vm) := NfaVm.new(&self._program, self._flags, haystack);
       result := vm.exec_at(at);
       cond(
@@ -1000,8 +1000,8 @@ impl(
         true => usize(0)
       )
     }),
-    split_of : (fn(self : &Self, haystack : &String) -> ArrayList(String))(
-      self.split(haystack)
+    split_of : (fn(self : &Self, haystack : &str) -> ArrayList(String))(
+      self.split(&haystack.to_owned())
     )
   )
 );

@@ -325,6 +325,42 @@ decode_lossy :: (fn(bytes : &ArrayList(u8), index : usize) -> Decoded)(
   )
 );
 export(decode_lossy);
+/// `decode` over the bytes of a `str` (a view needs no list): the rune
+/// starting at byte `index` of `s`, or what is wrong there.
+decode_str :: (fn(s : &str, index : usize) -> Result(Decoded, Utf8Error))({
+  n := s.len();
+  if(index >= n, {
+    return(.Err(.UnexpectedEnd(index, usize(1), usize(0))));
+  });
+  bs := s.as_bytes();
+  b0 := bs(index);
+  if(b0 < u8(0x80), {
+    return(.Ok(Decoded(code : rune(char : u32(b0)), width : usize(1))));
+  });
+  (rest : usize) = (n - index);
+  (available : usize) = cond(
+    (rest > usize(4)) => usize(4),
+    true => rest
+  );
+  decode_parts(
+    b0,
+    cond((available > usize(1)) => bs(index + usize(1)), true => u8(0)),
+    cond((available > usize(2)) => bs(index + usize(2)), true => u8(0)),
+    cond((available > usize(3)) => bs(index + usize(3)), true => u8(0)),
+    available,
+    index
+  )
+});
+export(decode_str);
+/// `decode_lossy` over the bytes of a `str`.
+decode_str_lossy :: (fn(s : &str, index : usize) -> Decoded)(
+  match(
+    decode_str(s, index),
+    .Ok(d) => d,
+    .Err(_) => Decoded(code : rune.REPLACEMENT, width : usize(1))
+  )
+);
+export(decode_str_lossy);
 // ============================================================================
 // Encoding
 // ============================================================================
