@@ -24,7 +24,10 @@ test("TempDir.new creates a directory", {
     )
   );
   ioe := IoExn(io : io, exn : exn);
-  td := io.await(TempDir.new(io), IoExn(io : io, exn : exn));
+  td := match(io.await(TempDir.new(io), io), .Ok(v) => v, .Err(err) => {
+        assert(false, "unexpected exception");
+        return(());
+      });
   p := td.path().to_string();
   unsafe(printf("  temp dir path = %s\n", p.to_cstr().ptr().unwrap()));
   assert(p.len() > usize(0), "path should not be empty");
@@ -32,7 +35,7 @@ test("TempDir.new creates a directory", {
   e := io.await(fs_file.exists(td.path(), io), io);
   assert(e, "temp dir should exist");
   // Remove
-  io.await(td.remove(io), ioe);
+  match(io.await(td.remove(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
   unsafe(printf("  removed ok\n"));
   // Verify removed
   e2 := io.await(fs_file.exists(td.path(), io), io);
@@ -50,12 +53,15 @@ test("TempDir.new_in creates in specified parent", {
   ioe := IoExn(io : io, exn : exn);
   tmp := temp_dir();
   parent := Path.new(&tmp);
-  td := io.await(TempDir.new_in(&parent, io), IoExn(io : io, exn : exn));
+  td := match(io.await(TempDir.new_in(&parent, io), io), .Ok(v) => v, .Err(err) => {
+        assert(false, "unexpected exception");
+        return(());
+      });
   p := td.path().to_string();
   unsafe(printf("  temp dir path = %s\n", p.to_cstr().ptr().unwrap()));
   // Path should start with parent (use Path.starts_with for cross-platform segment comparison)
   assert(td.path().starts_with(&parent), "path should start with parent");
-  io.await(td.remove(io), ioe);
+  match(io.await(td.remove(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
 });
 test("TempDir.remove is idempotent", {
   exn := Exception(
@@ -67,10 +73,13 @@ test("TempDir.remove is idempotent", {
     )
   );
   ioe := IoExn(io : io, exn : exn);
-  td := io.await(TempDir.new(io), IoExn(io : io, exn : exn));
-  io.await(td.remove(io), ioe);
+  td := match(io.await(TempDir.new(io), io), .Ok(v) => v, .Err(err) => {
+        assert(false, "unexpected exception");
+        return(());
+      });
+  match(io.await(td.remove(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
   // Second remove should succeed (no-op)
-  io.await(td.remove(io), ioe);
+  match(io.await(td.remove(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
   unsafe(printf("  second remove ok\n"));
 });
 // ============================================================================
@@ -86,7 +95,10 @@ test("TempFile.new creates a file", {
     )
   );
   ioe := IoExn(io : io, exn : exn);
-  tf := io.await(TempFile.new(io), IoExn(io : io, exn : exn));
+  tf := match(io.await(TempFile.new(io), io), .Ok(v) => v, .Err(err) => {
+        assert(false, "unexpected exception");
+        return(());
+      });
   p := tf.path().to_string();
   unsafe(printf("  temp file path = %s\n", p.to_cstr().ptr().unwrap()));
   assert(p.len() > usize(0), "path should not be empty");
@@ -94,7 +106,7 @@ test("TempFile.new creates a file", {
   e := io.await(fs_file.exists(tf.path(), io), io);
   assert(e, "temp file should exist");
   // Remove
-  io.await(tf.remove(io), ioe);
+  match(io.await(tf.remove(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
   unsafe(printf("  removed ok\n"));
   // Verify removed
   e2 := io.await(fs_file.exists(tf.path(), io), io);
@@ -112,12 +124,15 @@ test("TempFile.new_in creates in specified parent", {
   ioe := IoExn(io : io, exn : exn);
   tmp := temp_dir();
   parent := Path.new(&tmp);
-  tf := io.await(TempFile.new_in(&parent, io), IoExn(io : io, exn : exn));
+  tf := match(io.await(TempFile.new_in(&parent, io), io), .Ok(v) => v, .Err(err) => {
+        assert(false, "unexpected exception");
+        return(());
+      });
   p := tf.path().to_string();
   unsafe(printf("  temp file path = %s\n", p.to_cstr().ptr().unwrap()));
   // Path should start with parent (use Path.starts_with for cross-platform segment comparison)
   assert(tf.path().starts_with(&parent), "path should start with parent");
-  io.await(tf.remove(io), ioe);
+  match(io.await(tf.remove(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
 });
 test("TempFile.file returns usable File", {
   exn := Exception(
@@ -129,16 +144,22 @@ test("TempFile.file returns usable File", {
     )
   );
   ioe := IoExn(io : io, exn : exn);
-  tf := io.await(TempFile.new(io), IoExn(io : io, exn : exn));
+  tf := match(io.await(TempFile.new(io), io), .Ok(v) => v, .Err(err) => {
+        assert(false, "unexpected exception");
+        return(());
+      });
   f := tf.file();
   // Write to the file
-  n := io.await(f.write_string(`temp file content`, io), ioe);
+  n := match(io.await(f.write_string(`temp file content`, io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
   unsafe(printf("  wrote %d bytes\n", n));
   // Read it back using the path
-  s := io.await(fs_file.read_to_string(tf.path(), io), IoExn(io : io, exn : exn));
+  s := match(io.await(fs_file.read_to_string(tf.path(), io), io), .Ok(v) => v, .Err(err) => {
+        assert(false, "unexpected exception");
+        return(());
+      });
   unsafe(printf("  read: %s\n", s.to_cstr().ptr().unwrap()));
   assert(s == `temp file content`, "temp file content mismatch");
-  io.await(tf.remove(io), ioe);
+  match(io.await(tf.remove(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
 });
 test("TempFile.remove is idempotent", {
   exn := Exception(
@@ -150,10 +171,13 @@ test("TempFile.remove is idempotent", {
     )
   );
   ioe := IoExn(io : io, exn : exn);
-  tf := io.await(TempFile.new(io), IoExn(io : io, exn : exn));
-  io.await(tf.remove(io), ioe);
+  tf := match(io.await(TempFile.new(io), io), .Ok(v) => v, .Err(err) => {
+        assert(false, "unexpected exception");
+        return(());
+      });
+  match(io.await(tf.remove(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
   // Second remove should succeed (no-op)
-  io.await(tf.remove(io), ioe);
+  match(io.await(tf.remove(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
   unsafe(printf("  second remove ok\n"));
 });
 // ============================================================================
@@ -161,17 +185,13 @@ test("TempFile.remove is idempotent", {
 // without calling remove() must clean it up best-effort.
 // ============================================================================
 test("TempDir Drop removes the directory on drop", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
+  
   (mut(p) : Path) = Path.new(``);
   {
-    td := io.await(TempDir.new(io), IoExn(io : io, exn : exn));
+    td := match(io.await(TempDir.new(io), io), .Ok(v) => v, .Err(err) => {
+        assert(false, "unexpected exception");
+        return(());
+      });
     p = td.path();
     e := io.await(fs_file.exists(&p, io), io);
     assert(e, "temp dir exists while the TempDir is alive");
@@ -180,17 +200,13 @@ test("TempDir Drop removes the directory on drop", {
   assert(!e2, "temp dir is removed by Drop on drop");
 });
 test("TempFile Drop removes the file on drop", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
+  
   (mut(p) : Path) = Path.new(``);
   {
-    tf := io.await(TempFile.new(io), IoExn(io : io, exn : exn));
+    tf := match(io.await(TempFile.new(io), io), .Ok(v) => v, .Err(err) => {
+        assert(false, "unexpected exception");
+        return(());
+      });
     p = tf.path();
     e := io.await(fs_file.exists(&p, io), io);
     assert(e, "temp file exists while the TempFile is alive");
@@ -209,8 +225,11 @@ test("TempDir Drop after remove is a no-op", {
   );
   ioe := IoExn(io : io, exn : exn);
   {
-    td := io.await(TempDir.new(io), IoExn(io : io, exn : exn));
-    io.await(td.remove(io), ioe);
+    td := match(io.await(TempDir.new(io), io), .Ok(v) => v, .Err(err) => {
+        assert(false, "unexpected exception");
+        return(());
+      });
+    match(io.await(td.remove(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
   };
   unsafe(printf("  dispose-after-remove ok\n"));
 });

@@ -187,7 +187,7 @@ _fm_git :: (fn(dir : &String, io : Io, e : IoExn, (a : &(str, static)) ?= "", (b
   if(c.len() > usize(0), {
     cmd = cmd.arg(String.from(c));
   });
-  status := e.io.await(cmd.status(e.io), e);
+  status := match(e.io.await(cmd.status(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   if(!status.success(), {
     e.exn.throw(dyn(Box.new(`git ${a} failed in ${dir}`)));
   });
@@ -201,11 +201,11 @@ _fm_fixture :: (fn(root : &Path, io : Io, ioexn : IoExn) -> _FmFixture)({
     io.await(remove_store_tree(root.to_string(), io), ioexn);
   });
   repo := root.join(Path.new(String.from("repo"))).to_string();
-  io.await(create_dir_all(Path.new(repo.clone()), io), ioexn);
+  match(io.await(create_dir_all(Path.new(repo.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
   _fm_git(&repo, io, ioexn, "init", "--quiet");
   _fm_git(&repo, io, ioexn, "config", "user.email", "fixture@example.com");
   _fm_git(&repo, io, ioexn, "config", "user.name", "fixture");
-  io.await(write_string(Path.new(`${repo}/lib.yo`), String.from("VERSION :: `1.0.0`;\n"), io), ioexn);
+  match(io.await(write_string(Path.new(`${repo}/lib.yo`), String.from("VERSION :: `1.0.0`;\n"), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
   _fm_git(&repo, io, ioexn, "add", "lib.yo");
   _fm_git(&repo, io, ioexn, "commit", "--quiet", "-m one");
   mut(rp) := git_command();
@@ -213,7 +213,7 @@ _fm_fixture :: (fn(root : &Path, io : Io, ioexn : IoExn) -> _FmFixture)({
   rp = rp.arg(repo.clone());
   rp = rp.arg(String.from("rev-parse"));
   rp = rp.arg(String.from("HEAD"));
-  out := io.await(rp.output(io), ioexn);
+  out := match(io.await(rp.output(io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
   sha := String.from_bytes(out.stdout.clone()).trim();
   assert(sha.len() == usize(40), "rev-parse HEAD returned a commit");
   cache := root.join(Path.new(String.from("cache"))).to_string();
@@ -270,7 +270,7 @@ test("fetch_package: a landed tree is read-only; a mutated one is detected and r
     fetch_package(fx.cache.clone(), String.from("fmdep"), fx.repo.clone(), fx.sha.clone(), &locked_commit, &locked_integrity, false, false, true, false, io, mk),
     ioexn
   );
-  text := io.await(read_to_string(Path.new(`${third.dir}/lib.yo`), io), ioexn);
+  text := match(io.await(read_to_string(Path.new(`${third.dir}/lib.yo`), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
   assert(text.contains(String.from("1.0.0")), "the mutated inner file was re-fetched pristine");
   assert(!text.contains(String.from("9.9.9")), "no mutated byte survives the reuse");
   assert(_fm_read_only(`${third.dir}/lib.yo`, io, ioexn), "the re-fetched tree is read-only again");
