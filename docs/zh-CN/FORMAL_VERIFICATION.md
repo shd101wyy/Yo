@@ -699,7 +699,7 @@ refuted  fn@src/math.yo:8 [verify]
 | `decreases(M)` —— 循环语句变体 + 递归度量 | ✅ 已支持（V4） |
 | `cond` 分支内赋值（phi 合并）；`continue` 作为循环体最后一条语句 | ✅ 已支持（V4.1） |
 | `break`（退出路径析取）；任意位置的 `continue`（在位点处证明）；`while(true, ...)` | ✅ 已支持（V4.2） |
-| 提前 `return(v)`：一个出口，以 `v` 作为结果满足 `ensures`（§模式）；按含义遍历的函数体（内联的 `ghost_fn`、细化谓词、规格透明的被调方）中的 `return` 在子集之外 | ✅ 已支持 |
+| 提前 `return(v)`：一个出口，以 `v` 作为结果满足 `ensures`（§模式）；按含义遍历的函数体（内联的 `logic` 函数、细化谓词、规格透明的被调方）中的 `return` 在子集之外 | ✅ 已支持 |
 | `Box(Dyn(...))` 值（`AnyError`）：不透明，可以传递、被 `match` 绕过，但从不被读取或比较；`dyn(Box.new(e))` 在检查 `e` 之后构造一个 | ✅ 已支持 |
 | 对 `ArrayList` 变量的 `for`，开头的 `invariant(...)` 中可用 `produced(xs)`（§可验证的 `for` 循环）；对其他集合的 `for` | ✅ 已支持（R2）；其他为后续阶段 |
 | 契约中的 `forall`/`exists`/`==>`（仅限幽灵上下文；SMT 量词，MBQI 实例化） | ✅ 已支持（V5） |

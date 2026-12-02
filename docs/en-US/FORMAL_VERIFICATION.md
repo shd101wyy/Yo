@@ -906,7 +906,7 @@ runtime assert).
 | `decreases(M)` — loop statement variant + recursion measure | ✅ verified (V4) |
 | assignments inside `cond` arms (the phi merge); `continue` as the loop body's final statement | ✅ verified (V4.1) |
 | `break` (exit-path disjunction); `continue` at any statement (proved at the site); `while(true, ...)` | ✅ verified (V4.2) |
-| an early `return(v)`: an exit that owes the `ensures` with `v` as the result (§Modes); a `return` in a body walked for its meaning (an inlined `ghost_fn`, a refinement predicate, a spec-transparent callee) is outside the subset | ✅ verified |
+| an early `return(v)`: an exit that owes the `ensures` with `v` as the result (§Modes); a `return` in a body walked for its meaning (an inlined `logic` function, a refinement predicate, a spec-transparent callee) is outside the subset | ✅ verified |
 | `Box(Dyn(...))` values (`AnyError`): opaque, passed on and matched around but never read or compared; `dyn(Box.new(e))` builds one after checking `e` | ✅ verified |
 | `for` over an `ArrayList` variable, with `produced(xs)` in a leading `invariant(...)` (§Verified `for` loops); `for` over other collections | ✅ verified (R2); others later phases |
 | `forall`/`exists`/`==>` in contracts (ghost-only; SMT quantifiers, MBQI instantiation) | ✅ verified (V5) |
