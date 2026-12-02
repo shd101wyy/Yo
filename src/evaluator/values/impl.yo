@@ -676,6 +676,11 @@ MoveOnlyDecl :: struct(
 );
 derive(MoveOnlyDecl, Clone);
 (g_move_only_decls : RefCell(ArrayList(MoveOnlyDecl))) = RefCell(ArrayList(MoveOnlyDecl)).new(ArrayList(MoveOnlyDecl).new());
+/// Set once a `Drop` impl is registered outside a pragma'd file. Until then
+/// no destructor can run code rule D1's walk must see (std's are audited), so
+/// the walk's drop accounting (`d1_drop_accounting_needed`) answers without
+/// looking at a type. Never cleared: it only gates a fast path.
+(mut(g_unaudited_drop_impl_exists) : bool) = false;
 /// `type_key` → answer; cleared whenever a declaration is added or purged.
 (g_move_only_memo : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
 /// The identity front cache of `g_move_only_memo` (see `type_identity_slot`,
@@ -7436,10 +7441,52 @@ _clear_move_only_memo :: (fn() -> unit)({
   g_move_only_fast.with_mut(xs => xs.clear());
   g_move_only_fast_answers.with_mut(xs => xs.clear());
 });
+/// Rule D1: may some value's destructor run code outside a pragma'd file?
+d1_drop_accounting_needed :: (fn() -> bool)(g_unaudited_drop_impl_exists);
 _add_move_only_decl :: (fn(d : &MoveOnlyDecl) -> unit)({
   g_move_only_decls.with_mut({ d : d.clone() }(xs) => xs.push(d.clone()));
   _clear_move_only_memo();
   note_move_only_possible();
+  if(!is_implicitly_unsafe_capable_file(Option(String).Some(d.owner.clone())), {
+    g_unaudited_drop_impl_exists = true;
+  });
+});
+/// Rule D1 (plans/reference/PARALLELISM_RULES.md): the `drop` member of the
+/// `Drop` impl that covers the value nominal `ty`, the function that runs
+/// wherever a `ty` value dies. Found as codegen's drop glue finds it
+/// (`_destructor_method_name`, codegen/functions/collection.yo): a concrete
+/// impl on `ty`'s id or a generic impl whose receiver pattern matches, and a
+/// `drop` member counts only when the prelude `Drop` supplies it.
+nominal_drop_function :: (fn(ty : &TypeValue, env : &Environment) -> Option(EvalValue))({
+  if(!is_value_nominal_type(ty) || (nominal_declares_move_only(ty) != String.from("Drop")), {
+    return(Option(EvalValue).None);
+  });
+  drop_tt := match(get_trait_type_from_env(env, String.from("Drop")), .Some(t) => t, .None => return(Option(EvalValue).None));
+  dk := get_trait_key(&drop_tt);
+  dbk := get_base_trait_key(&drop_tt);
+  cm := get_type_trait_methods_by_name(type_id_or_empty(ty), String.from("drop"));
+  (ci : usize) = usize(0);
+  while(ci < cm.len(), ci = (ci + usize(1)), {
+    match(
+      cm.get_cloned(ci),
+      .Some(m) => if((m.source_trait_id == dk) || (m.source_trait_id == dbk), {
+        match(&m.value, .Some(v) => return(Option(EvalValue).Some(Rc.clone(v))), .None => ());
+      }),
+      .None => ()
+    );
+  });
+  gm := find_methods_from_generic_impls(ty, String.from("drop"), env);
+  (gi : usize) = usize(0);
+  while(gi < gm.len(), gi = (gi + usize(1)), {
+    match(
+      gm.get_cloned(gi),
+      .Some(c) => if((c.source_trait_id == dk) || (c.source_trait_id == dbk), {
+        match(&c.method_value, .Some(v) => return(Option(EvalValue).Some(Rc.clone(v))), .None => ());
+      }),
+      .None => ()
+    );
+  });
+  Option(EvalValue).None
 });
 /// Record a concrete `impl(T, Drop(...))` on a value nominal `T` (the
 /// impl-site gate has rejected every other receiver of the trait).
@@ -7725,7 +7772,7 @@ export(GenericImplEntry, MethodCandidate);
 ifc_memo_entry_count :: (fn() -> usize)(g_ifc_memo.with(_c_len_10));
 export(purge_ifc_memo_owned_by, ifc_memo_entry_count);
 export(TypeImplementsTraitFullFn);
-export(set_type_implements_trait_full_fn, set_register_trait_value_fn, set_check_self_constraints_fn, set_receiver_kind_trait_fn, ImplRuleViolation, get_trait_key, nominal_declares_move_only, generic_instantiation_declares_drop, nominal_drop_uses_roots);
+export(set_type_implements_trait_full_fn, set_register_trait_value_fn, set_check_self_constraints_fn, set_receiver_kind_trait_fn, ImplRuleViolation, get_trait_key, nominal_declares_move_only, generic_instantiation_declares_drop, nominal_drop_uses_roots, nominal_drop_function, d1_drop_accounting_needed);
 export(register_generic_impl, purge_concrete_trait_impls_owned_by, fn_result_origin_wider);
 export(register_negative_generic_impl, find_matching_negative_generic_impl);
 export(try_match_generic_impl);

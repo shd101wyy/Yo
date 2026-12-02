@@ -7,7 +7,7 @@ with the main thread (TSan: data race on `G`). Pre-existing: v0.2.76 accepts bot
 
 Found 2026-11-11 by the ownership / borrowing / origin audit
 (`plans/backlog/OWNERSHIP_BORROWING_ORIGINS_AUDIT.md` §3 A42). Confirmed on develop `64f33c710`. Companion:
-`issues/2026-11-11-the-d1-thread-reach-walk-does-not-see-drop-so-a-value-dropped-on-another-thread-races-on-a-global.md`
+`issues/fixed/2026-11-11-the-d1-thread-reach-walk-does-not-see-drop-so-a-value-dropped-on-another-thread-races-on-a-global.md`
 (A41); the D3 twin of this trust was fixed in
 `issues/fixed/2026-10-15-d3-trusts-every-mutator-defined-in-a-pragma-file-so-std-writes-through-an-arc.md`.
 
@@ -96,3 +96,41 @@ trust covers.
 With the fix: the two negative programs and the positive control go to `tests/parallelism_soundness.test.yo`
 beside the D1 cases (negative: the D1 message naming the user impl reached through the std callee), plus a canary
 that a spawn body calling `std/log` still compiles (std's own lock-guarded globals stay trusted).
+
+## Fix (2026-12-01, `v0283/d1-thread-reach`)
+
+The trust is narrowed to what an audit of std can vouch for: a body defined in a pragma'd file is
+the audited base for the module-level globals IT names, not for the calls it makes.
+`function_reaches_non_send_global` no longer returns early for such a body; it walks it with
+`_GrCtx.trusted` set, which makes `_gr_atom` judge none of its atoms, while its callees (a user
+trait impl a specialized std generic resolves, a std helper, a function used as a value) are
+followed and judged as usual. std's lock-guarded globals (`std/log`, the html tables) stay
+trusted; a user `Eq` that `ArrayList.contains` calls, or a user `Display` that `println` calls,
+is walked like user code. The walked call chain is also published (`d1_note_thread_reach`), so
+the write-after-walk order of a `mut(G)` global is caught too.
+
+Some std callees have no evaluated body to walk: a prelude operator's dispatcher
+(`!x` is `not(x) = x.(!)()`, resolved per operand type; for `bool` it is never specialized) and
+a comptime type constructor (`Arc(T)`). Such a body is accounted by what it can run of the
+user's: each method name its AST calls, resolved on the call's operand types (the receiver and
+the arguments, through references and pointers) against the concrete and the generic impls, is
+walked like a callee (`_gr_unseen_std_callee`). A user `LogicalNot` reached through `!` on a
+thread is rejected.
+
+Confirming the `contains` row exposed a separate hole: the walk skipped `cond` conditions and
+`match` guards, and `contains` compares in a `cond` condition
+(`issues/fixed/2026-12-01-the-d1-thread-reach-walk-skips-cond-conditions-and-match-guards.md`,
+fixed in the same change).
+
+Reproducers, after the fix: `contains` and `println` are rejected ("calls 'println', which calls
+'(v.to_string)', which calls '(self.fmt)', which references the module-level global 'G'"), the
+positive control is accepted. The `println` reproducer was refreshed: `ToString` is now
+`Display`'s `to_string`.
+
+## Test
+
+`tests/parallelism-soundness.test.yo`: `_d1_std_contains_calls_user_eq` and
+`_d1_std_println_calls_user_display`, `_d1_not_operator_calls_user_impl` (negative, the message
+names the global the user impl reaches), the canary "D1 canary: a std generic calling a clean user impl on a thread is legal",
+and the `std/log` canary "D1 canary: a thread may call std/log, whose globals are std's audited
+base".
