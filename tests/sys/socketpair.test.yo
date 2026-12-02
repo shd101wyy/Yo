@@ -581,15 +581,15 @@ _nested_select_read_does_not_write_after_select :: (fn(io : Io) -> unit)({
     )
   );
   ioe := IoExn(io : io, exn : exn);
-  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io), ioe);
-  client := io.await(TcpStream.connect(listener.local_addr(), io), ioe);
-  server0 := io.await(listener.accept(io), ioe);
+  listener := match(io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
+  client := match(io.await(TcpStream.connect(listener.local_addr(), io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
+  server0 := match(io.await(listener.accept(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
   mut(server) := Option(TcpStream).Some(server0);
   (mut(total) : usize) = usize(0);
   (mut(k) : i32) = i32(0);
   while(k < i32(20), k = (k + i32(1)), {
     // 32 bytes, no newline: the line read would keep waiting.
-    _w := io.await(client.write_str("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", io), ioe);
+    _w := match(io.await(client.write_str("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
     io.await(yield_now(io), io);
     s := match(
       server.take(),

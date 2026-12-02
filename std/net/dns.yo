@@ -72,17 +72,17 @@ _dns_error_of :: (fn(code : i32) -> DnsError)(
     true => DnsError.Other
   )
 );
-lookup_host :: (fn(host : &String, io : Io) -> Impl(Future(ArrayList(IpAddr), IoExn)))({
+lookup_host :: (fn(host : &String, io : Io) -> Impl(Future(Result(ArrayList(IpAddr), AnyError), Io)))({
   host_owned := host.clone();
   io.async(e => {
-    host_cstr_bytes := match(host_owned.to_cstr_checked(), .Ok(b) => b, .Err(_) => e.exn.throw(dyn(Box.new(NetError.DNSFailed(host : host_owned.clone(), reason : DnsError.NotFound)))));
+    host_cstr_bytes := match(host_owned.to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(dyn(Box.new(NetError.DNSFailed(host : host_owned.clone(), reason : DnsError.NotFound))))));
     host_cstr := host_cstr_bytes.ptr().unwrap();
     result_ptr := IO_dns.alloc_result();
-    ret := e.io.await(IO_dns.getaddrinfo(host_cstr, .None, .None, result_ptr, e.io), e.io);
+    ret := e.await(IO_dns.getaddrinfo(host_cstr, .None, .None, result_ptr, e), e);
     cond(
       (ret != i32(0)) => {
         IO_dns.free_result(result_ptr);
-        e.exn.throw(dyn(Box.new(NetError.DNSFailed(host : host_owned.clone(), reason : _dns_error_of(ret)))));
+        return(.Err(dyn(Box.new(NetError.DNSFailed(host : host_owned.clone(), reason : _dns_error_of(ret))))));
       },
       true => ()
     );
@@ -134,7 +134,7 @@ lookup_host :: (fn(host : &String, io : Io) -> Impl(Future(ArrayList(IpAddr), Io
       .None => ()
     );
     IO_dns.free_result(result_ptr);
-    return(addrs);
+    return(.Ok(addrs));
   })
 });
 /// Resolve a hostname and pair every result with `port` — the
@@ -142,10 +142,10 @@ lookup_host :: (fn(host : &String, io : Io) -> Impl(Future(ArrayList(IpAddr), Io
 /// connect actually wants. Inherits everything above, INCLUDING the repeated
 /// addresses: `port` is attached to each entry as it comes, so a duplicated
 /// IP yields two identical `SocketAddr`s.
-resolve :: (fn(host : &String, port : u16, io : Io) -> Impl(Future(ArrayList(SocketAddr), IoExn)))({
+resolve :: (fn(host : &String, port : u16, io : Io) -> Impl(Future(Result(ArrayList(SocketAddr), AnyError), Io)))({
   host_owned := host.clone();
   io.async(e => {
-    addrs := e.io.await(lookup_host(&host_owned, io), e);
+    addrs := try(e.await(lookup_host(&host_owned, io), e));
     mut(result) := ArrayList(SocketAddr).new();
     mut(i) := usize(0);
     while(i < addrs.len(), {
@@ -153,7 +153,7 @@ resolve :: (fn(host : &String, port : u16, io : Io) -> Impl(Future(ArrayList(Soc
       result.push(SocketAddr.new(ip, port));
       i = (i + usize(1));
     });
-    return(result);
+    return(.Ok(result));
   })
 });
 export(lookup_host, resolve);

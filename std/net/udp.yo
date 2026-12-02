@@ -56,8 +56,8 @@ SockInfo :: import("../sys/sockinfo");
 // encoder and ONE decoder for the whole `net` layer. This file used to carry a
 // byte-for-byte copy of the encoder, which is how the hardcoded-"::1" bug
 // (plans/archive/STD_API_AUDIT.md C2) had to be fixed twice.
-_throw_net_io :: (fn(errno_val : i32, exn : Exception) -> unit)(
-  exn.throw(dyn(Box.new(NetError.from_io(IoError.from_errno(errno_val)))))
+_throw_net_io :: (fn(errno_val : i32) -> Result(unit, AnyError))(
+  return(.Err(dyn(Box.new(NetError.from_io(IoError.from_errno(errno_val))))))
 );
 // ============================================================================
 // UdpSocket
@@ -92,48 +92,48 @@ impl(
 UdpSocket :: struct(_cell : Box(_UdpSocketState));
 impl(UdpSocket, !Sync());
 /// `recvfrom` on `fd`: the byte count and the sender's address.
-_recv_from :: (fn(fd : i32, buf : *u8, size : usize, io : Io) -> Impl(Future(Tuple(usize, SocketAddr), IoExn)))(
+_recv_from :: (fn(fd : i32, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(Tuple(usize, SocketAddr), AnyError), Io)))(
   io.async(e => {
     // `sockaddr_storage` is 128 bytes on both POSIX platforms this targets,
     // which is what `accept` and the `bind` read-back also use.
     sa_buf := (*u8)(malloc(usize(128)).unwrap());
     sa_len := (*u32)(malloc(usize(4)).unwrap());
     sa_len.* = u32(128);
-    r := e.io.await(IO_udp.recvfrom(fd, buf, size, i32(0), sa_buf, sa_len, e.io), e.io);
+    r := e.await(IO_udp.recvfrom(fd, buf, size, i32(0), sa_buf, sa_len, e), e);
     // Decode BEFORE the throw check would abandon the buffers: on an error
     // there is nothing to decode, so free and let `check` throw.
     cond(
       (r < i32(0)) => {
         free(.Some((*void)(sa_buf)));
         free(.Some((*void)(sa_len)));
-        NetError.check(r, e.exn);
+        try(NetError.check(r));
       },
       true => ()
     );
     from := sockaddr_to_socket_addr(sa_buf);
     free(.Some((*void)(sa_buf)));
     free(.Some((*void)(sa_len)));
-    (usize(r), from)
+    (.Ok(usize(r), from))
   })
 );
 impl(
   UdpSocket,
   /// Create and bind a UDP socket to the given address.
-  bind : (fn(addr : SocketAddr, io : Io) -> Impl(Future(UdpSocket, IoExn)))(
+  bind : (fn(addr : SocketAddr, io : Io) -> Impl(Future(Result(UdpSocket, AnyError), Io)))(
     io.async(e => {
       domain := cond(
         addr.ip.is_v4() => AF_INET,
         true => AF_INET6
       );
-      raw_fd := e.io.await(IO_udp.socket(domain, i32(0), e.io), e.io);
-      fd := NetError.check(raw_fd, e.exn);
+      raw_fd := e.await(IO_udp.socket(domain, i32(0), e), e);
+      fd := try(NetError.check(raw_fd));
       saddr := make_sockaddr(addr);
-      bind_r := e.io.await(IO_udp.bind(fd, saddr.buf, saddr.len, e.io), e.io);
+      bind_r := e.await(IO_udp.bind(fd, saddr.buf, saddr.len, e), e);
       IO_tcp.free_sockaddr(saddr);
       cond(
         (bind_r < i32(0)) => {
-          e.io.await(IO_udp.close(fd, e.io), e.io);
-          _throw_net_io(i32(0) - bind_r, e.exn);
+          e.await(IO_udp.close(fd, e), e);
+          try(_throw_net_io(i32(0) - bind_r));
         },
         true => ()
       );
@@ -151,46 +151,46 @@ impl(
       );
       free(.Some((*void)(la_buf)));
       free(.Some((*void)(la_len)));
-      return(UdpSocket(_cell : Box.new(_UdpSocketState(_fd : fd, _local_addr : local, _is_closed : false))));
+      return(.Ok(UdpSocket(_cell : Box.new(_UdpSocketState(_fd : fd, _local_addr : local, _is_closed : false)))));
     })
   ),
   /// Set the default destination for `send` and filter `recv` to datagrams
   /// from `addr` — `connect(2)` on a UDP socket. Rust: `UdpSocket::connect`.
   /// `send`/`recv` documented "requires prior connect" for as long as they
   /// existed while no `connect` did, so they could only fail with ENOTCONN.
-  connect : (fn(self : &Self, addr : SocketAddr, io : Io) -> Impl(Future(unit, IoExn)))(
-    io.async({ self : &self.*, addr }(e : IoExn) => {
+  connect : (fn(self : &Self, addr : SocketAddr, io : Io) -> Impl(Future(Result(unit, AnyError), Io)))(
+    io.async({ self : &self.*, addr }(e : Io) => {
       fd := self._cell.*._fd;
       saddr := make_sockaddr(addr);
-      r := e.io.await(IO_tcp.connect(fd, saddr.buf, saddr.len, e.io), e.io);
+      r := e.await(IO_tcp.connect(fd, saddr.buf, saddr.len, e), e);
       IO_tcp.free_sockaddr(saddr);
       cond(
         (r < i32(0)) => {
-          _throw_net_io(i32(0) - r, e.exn);
+          try(_throw_net_io(i32(0) - r));
         },
         true => ()
       );
-      return(());
+      return(.Ok(()));
     })
   ),
   /// Send a datagram to a specific address.
   /// Returns the number of bytes sent.
-  send_to : (fn(self : &Self, data : &ArrayList(u8), addr : SocketAddr, io : Io) -> Impl(Future(usize, IoExn)))(
-    io.async({ self : &self.*, data : &data.*, addr }(e : IoExn) => {
+  send_to : (fn(self : &Self, data : &ArrayList(u8), addr : SocketAddr, io : Io) -> Impl(Future(Result(usize, AnyError), Io)))(
+    io.async({ self : &self.*, data : &data.*, addr }(e : Io) => {
       fd := self._cell.*._fd;
       saddr := make_sockaddr(addr);
-      r := e.io.await(IO_udp.sendto(fd, data.ptr().unwrap(), data.len(), i32(0), saddr.buf, saddr.len, e.io), e.io);
+      r := e.await(IO_udp.sendto(fd, data.ptr().unwrap(), data.len(), i32(0), saddr.buf, saddr.len, e), e);
       IO_tcp.free_sockaddr(saddr);
-      usize(NetError.check(r, e.exn))
+      .Ok(usize(try(NetError.check(r))))
     })
   ),
   /// Receive a datagram into the provided buffer.
   /// Returns the number of bytes received.
-  recv : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(usize, IoExn)))(
-    io.async({ self : &self.*, buf, size }(e : IoExn) => {
+  recv : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, AnyError), Io)))(
+    io.async({ self : &self.*, buf, size }(e : Io) => {
       fd := self._cell.*._fd;
-      r := e.io.await(IO_udp.recv(fd, buf, size, i32(0), e.io), e.io);
-      usize(NetError.check(r, e.exn))
+      r := e.await(IO_udp.recv(fd, buf, size, i32(0), e), e);
+      .Ok(usize(try(NetError.check(r))))
     })
   ),
   /// Receive a datagram into `buf`, resolving to the byte count AND the
@@ -198,8 +198,8 @@ impl(
   ///
   /// The sockaddr buffer is allocated and decoded here, so a caller passes no
   /// raw out-parameters and gets the address back decoded.
-  recv_from : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Tuple(usize, SocketAddr), IoExn)))(
-    io.async({ self : &self.*, buf, size, io }(e : IoExn) => e.io.await(_recv_from(self._cell.*._fd, buf, size, io), e))
+  recv_from : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(Tuple(usize, SocketAddr), AnyError), Io)))(
+    io.async({ self : &self.*, buf, size, io }(e : Io) => .Ok(try(e.await(_recv_from(self._cell.*._fd, buf, size, io), e))))
   ),
   /// Receive a datagram as bytes, resolving to at most `max` of them.
   ///
@@ -211,8 +211,8 @@ impl(
   /// A datagram longer than `max` is TRUNCATED, and the excess is discarded by
   /// the kernel — that is `recvfrom`'s behaviour, not a choice made here, so
   /// size `max` for the largest message the protocol allows.
-  recv_bytes : (fn(self : &Self, max : usize, io : Io) -> Impl(Future(ArrayList(u8), IoExn)))(
-    io.async({ self : &self.*, max }(e : IoExn) => {
+  recv_bytes : (fn(self : &Self, max : usize, io : Io) -> Impl(Future(Result(ArrayList(u8), AnyError), Io)))(
+    io.async({ self : &self.*, max }(e : Io) => {
       fd := self._cell.*._fd;
       mut(out) := ArrayList(u8).with_capacity(max);
       (mut(i) : usize) = usize(0);
@@ -220,17 +220,17 @@ impl(
         out.push(u8(0));
       });
       p := match(out.ptr(), .Some(q) => q, .None => (*u8)(""));
-      r := e.io.await(IO_udp.recv(fd, p, max, i32(0), e.io), e.io);
-      n := usize(NetError.check(r, e.exn));
+      r := e.await(IO_udp.recv(fd, p, max, i32(0), e), e);
+      n := usize(try(NetError.check(r)));
       out.truncate(n);
-      out
+      .Ok(out)
     })
   ),
   /// Receive a datagram as bytes together with the sender's address — the
   /// pointer-free counterpart of `recv_from`. Truncates at `max`, as
   /// `recv_bytes` does.
-  recv_from_bytes : (fn(self : &Self, max : usize, io : Io) -> Impl(Future(Tuple(ArrayList(u8), SocketAddr), IoExn)))(
-    io.async({ self : &self.*, max, io }(e : IoExn) => {
+  recv_from_bytes : (fn(self : &Self, max : usize, io : Io) -> Impl(Future(Result(Tuple(ArrayList(u8), SocketAddr), AnyError), Io)))(
+    io.async({ self : &self.*, max, io }(e : Io) => {
       fd := self._cell.*._fd;
       mut(out) := ArrayList(u8).with_capacity(max);
       (mut(i) : usize) = usize(0);
@@ -238,22 +238,22 @@ impl(
         out.push(u8(0));
       });
       p := match(out.ptr(), .Some(q) => q, .None => (*u8)(""));
-      got := e.io.await(_recv_from(fd, p, max, io), e);
+      got := try(e.await(_recv_from(fd, p, max, io), e));
       out.truncate(got.0);
-      (out, got.1)
+      (.Ok(out, got.1))
     })
   ),
   /// Send data to the peer set by `connect`. Returns the number of bytes sent.
-  send : (fn(self : &Self, data : &ArrayList(u8), io : Io) -> Impl(Future(usize, IoExn)))(
-    io.async({ self : &self.*, data : &data.* }(e : IoExn) => {
+  send : (fn(self : &Self, data : &ArrayList(u8), io : Io) -> Impl(Future(Result(usize, AnyError), Io)))(
+    io.async({ self : &self.*, data : &data.* }(e : Io) => {
       fd := self._cell.*._fd;
-      r := e.io.await(IO_udp.send(fd, data.ptr().unwrap(), data.len(), i32(0), e.io), e.io);
-      usize(NetError.check(r, e.exn))
+      r := e.await(IO_udp.send(fd, data.ptr().unwrap(), data.len(), i32(0), e), e);
+      .Ok(usize(try(NetError.check(r))))
     })
   ),
   /// Close the socket.
-  close : (fn(self : &Self, io : Io) -> Impl(Future(unit, IoExn)))(
-    io.async({ self : &self.* }(e : IoExn) => {
+  close : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, AnyError), Io)))(
+    io.async({ self : &self.* }(e : Io) => {
       cond(
         self._cell.*._is_closed => (),
         true => {
@@ -262,31 +262,31 @@ impl(
           // in flight must not let the state's `Drop` close the (possibly
           // reused) descriptor again.
           unsafe(consume(st.*._is_closed = true));
-          r := e.io.await(IO_udp.close(self._cell.*._fd, e.io), e.io);
+          r := e.await(IO_udp.close(self._cell.*._fd, e), e);
           cond(
             (r < i32(0)) => {
-              _throw_net_io(i32(0) - r, e.exn);
+              try(_throw_net_io(i32(0) - r));
             },
             true => ()
           );
         }
       );
-    })
+     .Ok(()) })
   ),
   /// Enable or disable SO_BROADCAST on the socket.
-  set_broadcast : (fn(self : &Self, enabled : bool, io : Io) -> Impl(Future(unit, IoExn)))(
-    io.async({ self : &self.*, enabled }(e : IoExn) => {
+  set_broadcast : (fn(self : &Self, enabled : bool, io : Io) -> Impl(Future(Result(unit, AnyError), Io)))(
+    io.async({ self : &self.*, enabled }(e : Io) => {
       fd := self._cell.*._fd;
       val := cond(enabled => i32(1), true => i32(0));
       val_ptr := addr_of(val);
-      r := e.io.await(IO_udp.setsockopt(fd, SOL_SOCKET, SO_BROADCAST, (*u8)(val_ptr), u32(4), e.io), e.io);
+      r := e.await(IO_udp.setsockopt(fd, SOL_SOCKET, SO_BROADCAST, (*u8)(val_ptr), u32(4), e), e);
       cond(
         (r < i32(0)) => {
-          _throw_net_io(i32(0) - r, e.exn);
+          try(_throw_net_io(i32(0) - r));
         },
         true => ()
       );
-    })
+     .Ok(()) })
   ),
   /// Get the local address this socket is bound to.
   local_addr : (fn(self : &Self) -> SocketAddr)(

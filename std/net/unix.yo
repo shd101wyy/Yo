@@ -36,8 +36,8 @@ IoTraits :: import("../io");
 { GlobalAllocator } :: import("../allocator");
 { malloc, free } :: GlobalAllocator;
 
-_throw_io :: (fn(errno_val : i32, exn : Exception) -> unit)(
-  exn.throw(dyn(Box.new(NetError.from_io(IoError.from_errno(errno_val)))))
+_throw_io :: (fn(errno_val : i32) -> Result(unit, AnyError))(
+  return(.Err(dyn(Box.new(NetError.from_io(IoError.from_errno(errno_val))))))
 );
 /// A Unix-domain socket descriptor behind a `UnixStream`'s `Box`. Its
 /// `Drop` closes the socket unless `close` already did.
@@ -90,87 +90,87 @@ impl(UnixListener, !Sync());
 /// Close `st`'s socket from an async body, at most once. The flag is set
 /// before the close is submitted, so a task aborted mid-close cannot make the
 /// state's `Drop` close a (possibly reused) descriptor again.
-_close_unix :: (fn(st : *_UnixSocketState, io : Io) -> Impl(Future(unit, IoExn)))(
+_close_unix :: (fn(st : *_UnixSocketState, io : Io) -> Impl(Future(Result(unit, AnyError), Io)))(
   io.async(e => {
     cond(
       unsafe(st.*._is_closed) => (),
       true => {
         unsafe(consume(st.*._is_closed = true));
-        r := e.io.await(IO_unix.close(unsafe(st.*._fd), e.io), e.io);
+        r := e.await(IO_unix.close(unsafe(st.*._fd), e), e);
         cond(
           (r < i32(0)) => {
-            _throw_io(i32(0) - r, e.exn);
+            try(_throw_io(i32(0) - r));
           },
           true => ()
         );
       }
     );
-  })
+   .Ok(()) })
 );
 impl(
   UnixListener,
   /// Bind to a filesystem path and start listening. The path must not
   /// already exist (`AddressInUse` otherwise) and is NOT unlinked on close.
-  bind : (fn(path : &Path, io : Io) -> Impl(Future(UnixListener, IoExn)))({
+  bind : (fn(path : &Path, io : Io) -> Impl(Future(Result(UnixListener, AnyError), Io)))({
     path_owned := path.clone();
     io.async(e => {
-      raw_fd := e.io.await(IO_unix.socket_stream(e.io), e.io);
-      fd := NetError.check(raw_fd, e.exn);
+      raw_fd := e.await(IO_unix.socket_stream(e), e);
+      fd := try(NetError.check(raw_fd));
       path_s := path_owned.to_string();
-      cstr_bytes := match(path_s.to_cstr_checked(), .Ok(b) => b, .Err(_) => e.exn.throw(dyn(Box.new(IoError.InvalidInput))));
+      cstr_bytes := match(path_s.to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(dyn(Box.new(IoError.InvalidInput)))));
       addr := IO_unix.make_sockaddr_un(cstr_bytes.ptr().unwrap());
       addr_buf := match(
         addr.buf,
         .Some(p) => p,
         .None => {
-          e.io.await(IO_unix.close(fd, e.io), e.io);
-          e.exn.throw(dyn(Box.new(NetError.from_io(IoError.NotSupported))));
+          e.await(IO_unix.close(fd, e), e);
+          return(.Err(dyn(Box.new(NetError.from_io(IoError.NotSupported)))));
           (*u8)("")
         }
       );
-      bind_result := e.io.await(IO_unix.bind(fd, addr_buf, addr.len, e.io), e.io);
+      bind_result := e.await(IO_unix.bind(fd, addr_buf, addr.len, e), e);
       IO_unix.free_addr(addr);
       cond(
         (bind_result < i32(0)) => {
-          e.io.await(IO_unix.close(fd, e.io), e.io);
-          _throw_io(i32(0) - bind_result, e.exn);
+          e.await(IO_unix.close(fd, e), e);
+          try(_throw_io(i32(0) - bind_result));
         },
         true => ()
       );
-      listen_result := e.io.await(IO_unix.listen(fd, i32(128), e.io), e.io);
+      listen_result := e.await(IO_unix.listen(fd, i32(128), e), e);
       cond(
         (listen_result < i32(0)) => {
-          e.io.await(IO_unix.close(fd, e.io), e.io);
-          _throw_io(i32(0) - listen_result, e.exn);
+          e.await(IO_unix.close(fd, e), e);
+          try(_throw_io(i32(0) - listen_result));
         },
         true => ()
       );
-      return(UnixListener(_cell : Box.new(_UnixListenerState(_sock : _UnixSocketState(_fd : fd, _is_closed : false), _path : path_s))));
+      return(.Ok(UnixListener(_cell : Box.new(_UnixListenerState(_sock : _UnixSocketState(_fd : fd, _is_closed : false), _path : path_s)))));
     })
   }),
   /// Accept an incoming connection, returning a new `UnixStream`.
-  accept : (fn(self : &Self, io : Io) -> Impl(Future(UnixStream, IoExn)))(
-    io.async({ self : &self.* }(e : IoExn) => {
+  accept : (fn(self : &Self, io : Io) -> Impl(Future(Result(UnixStream, AnyError), Io)))(
+    io.async({ self : &self.* }(e : Io) => {
       fd := self._cell.*._sock._fd;
       addr_buf := (*u8)(malloc(usize(128)).unwrap());
       addr_len := (*u32)(malloc(usize(4)).unwrap());
       addr_len.* = u32(128);
-      client_fd := e.io.await(IO_unix.accept(fd, addr_buf, addr_len, e.io), e.io);
+      client_fd := e.await(IO_unix.accept(fd, addr_buf, addr_len, e), e);
       free(.Some((*void)(addr_buf)));
       free(.Some((*void)(addr_len)));
       cond(
-        (client_fd < i32(0)) => _throw_io(i32(0) - client_fd, e.exn),
+        (client_fd < i32(0)) => try(_throw_io(i32(0) - client_fd)),
         true => ()
       );
       own := SockInfo.own_stream_socket(client_fd);
       cond(
         (own < i32(0)) => {
-          e.io.await(IO_unix.close(client_fd, e.io), e.io);
-          _throw_io(i32(0) - own, e.exn);
+          e.await(IO_unix.close(client_fd, e), e);
+          try(_throw_io(i32(0) - own));
         },
         true => ()
       );
-      return(UnixStream(_cell : Box.new(_UnixSocketState(_fd : client_fd, _is_closed : false))));
+      return(.Ok(UnixStream(_cell : Box.new(_UnixSocketState(_fd : client_fd, _is_closed : false)))));
     })
   ),
   /// The filesystem path this listener is bound to.
@@ -178,10 +178,10 @@ impl(
     &self._cell.*._path
   ),
   /// Close the listener socket (the socket FILE stays — unlink it yourself).
-  close : (fn(self : &Self, io : Io) -> Impl(Future(unit, IoExn)))(
-    io.async({ self : &self.*, io }(e : IoExn) => {
-      e.io.await(_close_unix(addr_of(self._cell.*._sock), io), e);
-    })
+  close : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, AnyError), Io)))(
+    io.async({ self : &self.*, io }(e : Io) => {
+      try(e.await(_close_unix(addr_of(self._cell.*._sock), io), e));
+     .Ok(()) })
   ),
   /// Get the underlying file descriptor.
   fd : (fn(self : &Self) -> i32)(
@@ -192,11 +192,11 @@ export(UnixListener);
 impl(
   UnixStream,
   /// Connect to a Unix-domain socket at `path`, returning a new stream.
-  connect : (fn(path : &Path, io : Io) -> Impl(Future(UnixStream, IoExn)))({
+  connect : (fn(path : &Path, io : Io) -> Impl(Future(Result(UnixStream, AnyError), Io)))({
     path_owned := path.clone();
     io.async(e => {
-      raw_fd := e.io.await(IO_unix.socket_stream(e.io), e.io);
-      fd := NetError.check(raw_fd, e.exn);
+      raw_fd := e.await(IO_unix.socket_stream(e), e);
+      fd := try(NetError.check(raw_fd));
       // The socket and the address are owned by this body from here on, so a
       // task aborted at an await below (a connect still pending) drops them:
       // the state's `Drop` closes the socket and the address's frees its
@@ -207,65 +207,65 @@ impl(
       cond(
         (own < i32(0)) => {
           sock._is_closed = true;
-          e.io.await(IO_unix.close(fd, e.io), e.io);
-          _throw_io(i32(0) - own, e.exn);
+          e.await(IO_unix.close(fd, e), e);
+          try(_throw_io(i32(0) - own));
         },
         true => ()
       );
       path_s := path_owned.to_string();
-      cstr_bytes := match(path_s.to_cstr_checked(), .Ok(b) => b, .Err(_) => e.exn.throw(dyn(Box.new(IoError.InvalidInput))));
+      cstr_bytes := match(path_s.to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(dyn(Box.new(IoError.InvalidInput)))));
       addr := _OwnedUnixAddr(_addr : IO_unix.make_sockaddr_un(cstr_bytes.ptr().unwrap()));
       addr_buf := match(
         addr._addr.buf,
         .Some(p) => p,
         .None => {
           sock._is_closed = true;
-          e.io.await(IO_unix.close(fd, e.io), e.io);
-          e.exn.throw(dyn(Box.new(NetError.from_io(IoError.NotSupported))));
+          e.await(IO_unix.close(fd, e), e);
+          return(.Err(dyn(Box.new(NetError.from_io(IoError.NotSupported)))));
           (*u8)("")
         }
       );
-      conn_result := e.io.await(IO_unix.connect(fd, addr_buf, addr._addr.len, e.io), e.io);
+      conn_result := e.await(IO_unix.connect(fd, addr_buf, addr._addr.len, e), e);
       cond(
         (conn_result < i32(0)) => {
           sock._is_closed = true;
-          e.io.await(IO_unix.close(fd, e.io), e.io);
-          _throw_io(i32(0) - conn_result, e.exn);
+          e.await(IO_unix.close(fd, e), e);
+          try(_throw_io(i32(0) - conn_result));
         },
         true => ()
       );
-      return(UnixStream(_cell : Box.new(sock)));
+      return(.Ok(UnixStream(_cell : Box.new(sock))));
     })
   }),
   /// Write a `str` to the stream. Returns the number of bytes written.
-  write_str : (fn(self : &Self, data : &str, io : Io) -> Impl(Future(usize, IoExn)))({
+  write_str : (fn(self : &Self, data : &str, io : Io) -> Impl(Future(Result(usize, AnyError), Io)))({
     s := String.from(data);
-    io.async({ self : &self.*, s }(e : IoExn) => {
-      r := e.io.await(IO_unix.stream_write(self._cell.*._fd, s.ptr().unwrap(), s.len(), e.io), e.io);
-      usize(NetError.check(r, e.exn))
+    io.async({ self : &self.*, s }(e : Io) => {
+      r := e.await(IO_unix.stream_write(self._cell.*._fd, s.ptr().unwrap(), s.len(), e), e);
+      .Ok(usize(try(NetError.check(r))))
     })
   }),
   /// Write a `String` to the stream. Returns the number of bytes written.
-  write_string : (fn(self : &Self, data : &String, io : Io) -> Impl(Future(usize, IoExn)))(
-    io.async({ self : &self.*, data : &data.* }(e : IoExn) => {
+  write_string : (fn(self : &Self, data : &String, io : Io) -> Impl(Future(Result(usize, AnyError), Io)))(
+    io.async({ self : &self.*, data : &data.* }(e : Io) => {
       fd := self._cell.*._fd;
-      r := e.io.await(IO_unix.stream_write(fd, data.ptr().unwrap(), data.len(), e.io), e.io);
-      usize(NetError.check(r, e.exn))
+      r := e.await(IO_unix.stream_write(fd, data.ptr().unwrap(), data.len(), e), e);
+      .Ok(usize(try(NetError.check(r))))
     })
   ),
   /// Write raw bytes from an `ArrayList(u8)`. Returns the count written.
-  write_bytes : (fn(self : &Self, data : &ArrayList(u8), io : Io) -> Impl(Future(usize, IoExn)))(
-    io.async({ self : &self.*, data : &data.* }(e : IoExn) => {
+  write_bytes : (fn(self : &Self, data : &ArrayList(u8), io : Io) -> Impl(Future(Result(usize, AnyError), Io)))(
+    io.async({ self : &self.*, data : &data.* }(e : Io) => {
       fd := self._cell.*._fd;
-      r := e.io.await(IO_unix.stream_write(fd, data.ptr().unwrap(), data.len(), e.io), e.io);
-      usize(NetError.check(r, e.exn))
+      r := e.await(IO_unix.stream_write(fd, data.ptr().unwrap(), data.len(), e), e);
+      .Ok(usize(try(NetError.check(r))))
     })
   ),
   /// Close the stream.
-  close : (fn(self : &Self, io : Io) -> Impl(Future(unit, IoExn)))(
-    io.async({ self : &self.*, io }(e : IoExn) => {
-      e.io.await(_close_unix(addr_of(self._cell.*), io), e);
-    })
+  close : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, AnyError), Io)))(
+    io.async({ self : &self.*, io }(e : Io) => {
+      try(e.await(_close_unix(addr_of(self._cell.*), io), e));
+     .Ok(()) })
   ),
   /// Get the underlying file descriptor.
   fd : (fn(self : &Self) -> i32)(
@@ -288,7 +288,7 @@ impl(
       io.async({ self : &self.*, buf, size }(e : IoExn) => {
         fd := self._cell.*._fd;
         r := e.io.await(IO_unix.recv(fd, buf, size, i32(0), e.io), e.io);
-        usize(NetError.check(r, e.exn))
+        usize(match(NetError.check(r), .Ok(v) => v, .Err(err) => e.exn.throw(err)))
       })
     )
   )
@@ -305,7 +305,7 @@ impl(
       io.async({ self : &self.*, buf, size }(e : IoExn) => {
         fd := self._cell.*._fd;
         r := e.io.await(IO_unix.stream_write(fd, buf, size, e.io), e.io);
-        usize(NetError.check(r, e.exn))
+        usize(match(NetError.check(r), .Ok(v) => v, .Err(err) => e.exn.throw(err)))
       })
     ),
     flush : (fn(self : &Self, io : Io) -> Impl(Future(unit, IoExn)))(
