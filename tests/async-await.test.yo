@@ -2243,6 +2243,41 @@ test("Test consume of an io.async capture disposes it once", {
   };
   assert(g_aw_disposed == (b0 + i32(2)), "a state machine consuming its capture");
 });
+// A future is its captures until it starts (plans/backlog/ALLOCATION_FREE_ASYNC.md,
+// AFA-2): dropped cold, from a binding or from an `Option`, it drops each
+// capture once, and so does one that starts later.
+test("Test a future dropped cold drops its captures once", {
+  b0 := g_aw_disposed;
+  {
+    d := _AwRes(n : i32(1));
+    _cold := io.async({ d }(io : Io) => {
+      io.await(yield_now(io), io);
+      d.n
+    });
+  };
+  assert(g_aw_disposed == (b0 + i32(1)), "a state machine dropped cold");
+  {
+    d := _AwRes(n : i32(2));
+    _cold := io.async({ d }(io : Io) => d.n);
+  };
+  assert(g_aw_disposed == (b0 + i32(2)), "a sync future dropped cold");
+  {
+    d := _AwRes(n : i32(3));
+    f := io.async({ d }(io : Io) => d.n);
+    _o := Option(type_of(f)).Some(f);
+  };
+  assert(g_aw_disposed == (b0 + i32(3)), "a future dropped cold in an Option");
+  {
+    d := _AwRes(n : i32(4));
+    f := io.async({ d }(io : Io) => {
+      io.await(yield_now(io), io);
+      d.n
+    });
+    io.await(yield_now(io), io);
+    assert(io.await(f, io) == i32(4), "the future started after it was made");
+  };
+  assert(g_aw_disposed == (b0 + i32(4)), "a future started later");
+});
 // ---------------------------------------------------------------------------
 // 69. io.state — query a Future's state without awaiting
 // ---------------------------------------------------------------------------

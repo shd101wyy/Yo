@@ -25,7 +25,7 @@
 
 { generate_deferred_drop_expressions, generate_early_return_only_deferred_drop_expressions, has_pending_emittable_drop } :: import("./drop-dup.yo");
 { is_any_temp_variable_name } :: import("../../utils.yo");
-{ declare_c_var_name, get_type_string, pointer_c_type_string, is_self_named_atom, get_variable_name_for_codegen, get_variable_name_for_codegen_at, get_deferred_drop_target_atom_name, is_deferred_drop_for_closure_capture, sanitize_for_c_identifier, scope_stack_contains, fresh_local_name } :: import("../utils/index.yo");
+{ declare_c_var_name, get_type_string, pointer_c_type_string, is_self_named_atom, get_variable_name_for_codegen, get_variable_name_for_codegen_at, get_deferred_drop_target_atom_name, is_deferred_drop_for_closure_capture, sanitize_for_c_identifier, scope_stack_contains, fresh_local_name, future_start_code } :: import("../utils/index.yo");
 { codegen_fatal_expr } :: import("../constants.yo");
 /// The atom a `__yo_drop(x)` drop expression targets.
 _drop_target_atom :: (fn(drop_expr : &AstExpr) -> Option(AstExpr))(
@@ -894,12 +894,16 @@ generate_return :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
           line.push_string(rtv.clone());
           line.push_str(" = ");
           // Same future-interface cast as the tail-temp site above.
+          // A future value returned through an erased result is started
+          // (AFA-2).
           if(type_implements_future(&ei.ty()) && return_type.ends_with("*"), {
             line.push_str("(");
             line.push_string(return_type.clone());
             line.push_str(")");
+            line.push_string(future_start_code(&ei.ty(), &arg_code, &mut context.base));
+          }, {
+            line.push_string(arg_code.clone());
           });
-          line.push_string(arg_code.clone());
           line.push_str(";");
           context.base.emitter.emit_string_line(&line);
         }),

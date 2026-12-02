@@ -1,0 +1,22 @@
+// A user GENERIC Drop impl whose drop reaches no global; the value dies on the thread.
+// Expected: accepted (the drop touches only its own fields). Actual: E0602.
+{ Thread } :: import("std/thread");
+W :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
+impl(
+  generic(T : Type),
+  W(T),
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      _ := self.v;
+    })
+  )
+);
+main :: (fn() -> unit)({
+  w := W(i64)(v : i64(1));
+  t := Thread(unit).spawn({ w }(io : Io) => {
+    _ := w.v;
+    ()
+  });
+  t.join();
+});
+export(main);

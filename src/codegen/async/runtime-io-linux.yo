@@ -1696,7 +1696,8 @@ static void __yo_ring_drop_fd(int32_t fd) {
 // helper holds its own reference across each abort, and the snapshot keeps
 // the walk independent of whatever bookkeeping an abort's cancel hook
 // performs. The futures themselves keep the ring's reference — their CQEs
-// die with the ring — so this releases the TASKS, not the operations.
+// die with the ring — so this releases the TASKS; __yo_ring_fd_teardown
+// drops the ring's references once the ring is unmapped.
 static void __yo_ring_fd_abort_parked(void) {
   size_t abortable = 0;
   for (size_t i = 0; i < __yo_ring_fd_cap; i++) {
@@ -1720,14 +1721,26 @@ static void __yo_ring_fd_abort_parked(void) {
 }
 
 // Teardown: the ring is gone, so no tracked operation can complete through
-// it any more. Free the nodes and the table.
+// it any more. Free the nodes and the table, and drop the reference the ring
+// took for each operation still tracked (__yo_io_ring_submit): the CQE that
+// would have dropped it can no longer arrive. A cancel queued by an abort
+// just before the thread's body returned left exactly such an operation, and
+// its future leaked at exit
+// (issues/fixed/2026-10-17-the-non-routable-connect-test-leaks-its-pending-task-at-exit-where-test-net-stays-pending.md).
+// The kernel only ever holds the future's address as user data, so the cell
+// is safe to release once the ring is unmapped.
 static void __yo_ring_fd_teardown(void) {
   for (size_t i = 0; i < __yo_ring_fd_cap; i++) {
     __yo_ring_fd_node_t* node = __yo_ring_fd_slots[i].head;
     while (node) {
       __yo_ring_fd_node_t* next = node->next;
-      node->future->backend_link = NULL;
+      __yo_io_future_t* future = node->future;
+      future->backend_link = NULL;
       __yo_free(node);
+      __yo_pending_io_count--;
+      future->result = -ECANCELED;
+      { if (future->state != -2) future->state = -1; }
+      __yo_decr_rc((void*)future);
       node = next;
     }
   }

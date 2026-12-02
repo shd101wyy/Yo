@@ -93,7 +93,7 @@ pragma(Pragma.AllowUnsafe);
   visibility_report_enabled
 } :: import("./type-trait-methods.yo");
 { register_impl_inheritance_task, register_impl_variance_task } :: import("../builtins/contracts.yo");
-{ some_t_bounds, FuncMeta, TypeValue, TypeValueNode, t_refine_inner, no_types, no_flags, shared_list, SharedList, fn_param_mut_ref_at, fn_param_by_value_at, slot_pointee_at, t_slot_pointee, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_result_is_ref, fn_result_origin_names, fn_param_slots, fn_param_in_result_origin, t_slot_is_borrow, t_origin_kind, t_origin_named, t_maybe_sized_kind, is_maybe_sized_kind, fn_result_slot, fn_result_composite_origin_names, fn_param_pointee_in_result_origin, t_slot_is_by_value } :: import("../../types/definitions.yo");
+{ is_origin_kind, is_static_origin, some_t_bounds, FuncMeta, TypeValue, TypeValueNode, t_refine_inner, no_types, no_flags, shared_list, SharedList, fn_param_mut_ref_at, fn_param_by_value_at, slot_pointee_at, t_slot_pointee, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_result_is_ref, fn_result_origin_names, fn_param_slots, fn_param_in_result_origin, t_slot_is_borrow, t_origin_kind, t_origin_named, t_maybe_sized_kind, is_maybe_sized_kind, fn_result_slot, fn_result_composite_origin_names, fn_param_pointee_in_result_origin, t_slot_is_by_value } :: import("../../types/definitions.yo");
 { type_to_string, type_key_epoch } :: import("../../types/string.yo");
 { t_unit, t_type, t_some_t, t_some_t_of_kind, t_usize, register_some_binder_kind, clear_some_binder_kind, generate_some_type_id, enum_phantom_positions } :: import("../../types/creators.yo");
 { is_some_type, is_function_type, is_expr_type, is_type_hierarchy_type, is_future_trait_type, is_fn_trait_type, cell_handle_view } :: import("../../types/guards.yo");
@@ -317,6 +317,9 @@ derive(GenericImplEntry, Clone);
 /// can be checked against it (rule 3 is order-independent). Owner-tagged and
 /// purged with the generic registry (LSP invalidation).
 ConcreteTraitImpl :: struct(base_key : String, receiver_ty : TypeValue, trait_ty : TypeValue, site : String);
+/// O7-b's prefilter (`_o7b_note_impl`): the base trait keys some impl of
+/// which spells an origin in its trait's members.
+(g_o7b_spelled_keys : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
 (g_concrete_trait_impls : RefCell(ArrayList(ConcreteTraitImpl))) = RefCell(ArrayList(ConcreteTraitImpl)).new(ArrayList(ConcreteTraitImpl).new());
 (g_concrete_trait_impl_owners : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
 // Registry storage (two parallel ArrayLists — avoids HashMap dependency).
@@ -539,6 +542,7 @@ register_generic_impl :: (fn(entry : &GenericImplEntry) -> unit)({
     });
   }));
   key := entry.trait_key.clone();
+  _o7b_note_impl(&key, &entry.trait_type);
   // Find existing bucket for this key, or create a new one.
   (key_idx : Option(usize)) = Option(usize).None;
   (ki : usize) = usize(0);
@@ -676,6 +680,11 @@ MoveOnlyDecl :: struct(
 );
 derive(MoveOnlyDecl, Clone);
 (g_move_only_decls : RefCell(ArrayList(MoveOnlyDecl))) = RefCell(ArrayList(MoveOnlyDecl)).new(ArrayList(MoveOnlyDecl).new());
+/// Set once a `Drop` impl is registered outside a pragma'd file. Until then
+/// no destructor can run code rule D1's walk must see (std's are audited), so
+/// the walk's drop accounting (`d1_drop_accounting_needed`) answers without
+/// looking at a type. Never cleared: it only gates a fast path.
+(mut(g_unaudited_drop_impl_exists) : bool) = false;
 /// `type_key` → answer; cleared whenever a declaration is added or purged.
 (g_move_only_memo : RefCell(HashMap(String, String))) = RefCell(HashMap(String, String)).new(HashMap(String, String).new());
 /// The identity front cache of `g_move_only_memo` (see `type_identity_slot`,
@@ -2163,11 +2172,355 @@ find_matching_generic_impl :: (
     // a constructed pattern's MARKER where-clause is enforced — see the pass
     // in `try_match_generic_impl`.
     if(try_match_generic_impl(concrete_type, &entry, env, true).is_some(), {
-      return(true);
+      // O7-b (GitHub #2215): an impl that ties an origin the bound leaves
+      // fresh at each call does not satisfy it.
+      return(_o7b_entry_tie(&entry, trait_type).is_none());
     });
     ei = (ei + usize(1));
   });
   false
+});
+// ---------------------------------------------------------------------------
+// O7-b: a bound's elided origin is fresh at each call (GitHub #2215 Finding 1)
+// ---------------------------------------------------------------------------
+/// The names an origin position spells: an origin set's places, `static`
+/// for the empty origin, an unbound origin parameter's name. An elided
+/// origin spells none.
+_o7b_origin_names :: (fn(o : &TypeValue) -> ArrayList(String))({
+  out := ArrayList(String).new();
+  if(is_static_origin(o), {
+    out.push(String.from("static"));
+    return(out);
+  });
+  match(
+    o,
+    Rc(.OriginSet(on_places, on_el)) => if(!on_el.*, {
+      (i : usize) = usize(0);
+      while(i < on_places.len(), i = (i + usize(1)), {
+        match(on_places.get_cloned(i), .Some(n) => out.push(n), .None => ());
+      });
+    }),
+    Rc(.SomeT({ name : on_n, parent_type : on_k, resolution : on_r })) => match(
+      on_r,
+      .Some(r) => {
+        return(recur(&r.*));
+      },
+      .None => if(is_origin_kind(&on_k.*), {
+        out.push(on_n.clone());
+      })
+    ),
+    _ => ()
+  );
+  out
+});
+/// Every origin name `ty` spells, at any position.
+_o7b_all_names_into :: (fn(ty : &TypeValue, out : &mut ArrayList(String), depth : u32) -> unit)({
+  if(depth > u32(16), {
+    return(());
+  });
+  ns := _o7b_origin_names(ty);
+  (k : usize) = usize(0);
+  while(k < ns.len(), k = (k + usize(1)), {
+    if(!out.contains(&ns(k)), {
+      out.push(ns(k).clone());
+    });
+  });
+  match(
+    ty,
+    Rc(.Reference(an_p, _, an_o)) => {
+      recur(&an_o.*, out, (depth + u32(1)));
+      recur(&an_p.*, out, (depth + u32(1)));
+    },
+    Rc(.ValueSlot(an_in)) => recur(&an_in.*, out, (depth + u32(1))),
+    Rc(.Struct({ type_arguments : an_sta })) => {
+      (i : usize) = usize(0);
+      while(i < an_sta.len(), i = (i + usize(1)), {
+        match(an_sta.get(i), .Some(t) => recur(&t, out, (depth + u32(1))), .None => ());
+      });
+    },
+    Rc(.EnumT({ type_arguments : an_eta })) => {
+      (i : usize) = usize(0);
+      while(i < an_eta.len(), i = (i + usize(1)), {
+        match(an_eta.get(i), .Some(t) => recur(&t, out, (depth + u32(1))), .None => ());
+      });
+    },
+    Rc(.Tuple({ field_types : an_tf })) => {
+      (i : usize) = usize(0);
+      while(i < an_tf.len(), i = (i + usize(1)), {
+        match(an_tf.get(i), .Some(t) => recur(&t, out, (depth + u32(1))), .None => ());
+      });
+    },
+    _ => ()
+  );
+});
+/// The impl's names at the positions where the bound's member type `b`
+/// leaves the origin elided, walked in parallel with the impl's member type
+/// `i` through reference pointees, type arguments and tuple components.
+_o7b_elided_positions_into :: (fn(b : &TypeValue, i : &TypeValue, out : &mut ArrayList(String), spelled : &mut ArrayList(String), depth : u32) -> unit)({
+  if(depth > u32(16), {
+    return(());
+  });
+  b_un := match(b, Rc(.ValueSlot(eb_in)) => Rc.clone(eb_in), _ => Rc.clone(b));
+  i_un := match(i, Rc(.ValueSlot(ei_in)) => Rc.clone(ei_in), _ => Rc.clone(i));
+  match(
+    &b_un,
+    Rc(.Reference(eb_p, _, eb_o)) => match(
+      &i_un,
+      Rc(.Reference(ei_p, _, ei_o)) => {
+        recur(&eb_o.*, &ei_o.*, out, spelled, (depth + u32(1)));
+        recur(&eb_p.*, &ei_p.*, out, spelled, (depth + u32(1)));
+      },
+      _ => ()
+    ),
+    // An elided bound origin is fresh at each call; one the bound spells
+    // over other names than the impl's (a consumer's own `q`) is one origin
+    // in scope at the bound, which a fixed-origin impl does not satisfy
+    // before COROUTINES Q4's model rows land.
+    Rc(.OriginSet(_, eb_el)) => if(eb_el.* || !_o7b_same_names(&_o7b_origin_names(&b_un), &_o7b_origin_names(&i_un)), {
+      ns := _o7b_origin_names(&i_un);
+      (k : usize) = usize(0);
+      while(k < ns.len(), k = (k + usize(1)), {
+        if(!out.contains(&ns(k)), {
+          out.push(ns(k).clone());
+        });
+        if(!eb_el.* && !spelled.contains(&ns(k)), {
+          spelled.push(ns(k).clone());
+        });
+      });
+    }),
+    Rc(.Struct({ type_arguments : eb_sta })) => match(&i_un, Rc(.Struct({ type_arguments : ei_sta })) => _o7b_elided_positions_list(&eb_sta.*, &ei_sta.*, out, spelled, depth), _ => ()),
+    Rc(.EnumT({ type_arguments : eb_eta })) => match(&i_un, Rc(.EnumT({ type_arguments : ei_eta })) => _o7b_elided_positions_list(&eb_eta.*, &ei_eta.*, out, spelled, depth), _ => ()),
+    Rc(.Tuple({ field_types : eb_tf })) => match(&i_un, Rc(.Tuple({ field_types : ei_tf })) => _o7b_elided_positions_list(&eb_tf.*, &ei_tf.*, out, spelled, depth), _ => ()),
+    _ => ()
+  );
+});
+_o7b_same_names :: (fn(a : &ArrayList(String), b : &ArrayList(String)) -> bool)({
+  if(a.len() != b.len(), {
+    return(false);
+  });
+  (k : usize) = usize(0);
+  while(k < a.len(), k = (k + usize(1)), {
+    if(!b.contains(&a(k)), {
+      return(false);
+    });
+  });
+  true
+});
+_o7b_elided_positions_list :: (fn(bs : &SharedList(TypeValue), is : &SharedList(TypeValue), out : &mut ArrayList(String), spelled : &mut ArrayList(String), depth : u32) -> unit)({
+  if(bs.len() != is.len(), {
+    return(());
+  });
+  (k : usize) = usize(0);
+  while(k < bs.len(), k = (k + usize(1)), {
+    match(bs.get(k), .Some(bt) => match(is.get(k), .Some(it) => _o7b_elided_positions_into(&bt, &it, out, spelled, (depth + u32(1))), .None => ()), .None => ());
+  });
+});
+/// O7-b (plans/backlog/REFERENCES_AND_ORIGINS.md; GitHub #2215 Finding 1):
+/// in a bound `X <: Tr(A…)` — a `where`, an `Impl(…)`, a `Dyn(…)` — an
+/// elided origin inside a trait argument is fresh at each call of `Tr`'s
+/// members, as a `Fn(…)` type's is (O2). The impl `impl_trait` (the trait
+/// as the impl instantiates it, its origin parameters `origin_params` still
+/// unbound) satisfies such a position only if its origin there is free:
+/// elided, or one of its own origin parameters that occurs nowhere else in
+/// the impl header — not in the receiver type `receiver`, not in another
+/// parameter of the member, not in an associated type (`assoc`). Otherwise
+/// a generic consumer would lend a per-call borrow to a member that keeps
+/// it (`Keep(p)` storing `arg` in `self.kept`). The reason, or `.None`.
+_o7b_impl_tie :: (fn(impl_trait : &TypeValue, receiver : &TypeValue, origin_params : &ArrayList(String), assoc : &ArrayList(TypeValue), bound : &TypeValue) -> Option(String))({
+  b_labels := match(bound, Rc(.TraitT({ body : ob_body })) => ob_body.field_labels(), _ => return(Option(String).None));
+  b_types := match(bound, Rc(.TraitT({ body : ob_body2 })) => ob_body2.field_types(), _ => return(Option(String).None));
+  recv_names := ArrayList(String).new();
+  _o7b_all_names_into(receiver, &mut recv_names, u32(0));
+  assoc_names := ArrayList(String).new();
+  (ai : usize) = usize(0);
+  while(ai < assoc.len(), ai = (ai + usize(1)), {
+    _o7b_all_names_into(&assoc(ai), &mut assoc_names, u32(0));
+  });
+  // A nominal by its name; one a type function builds (`Keep :: (fn(comptime(p) :
+  // Origin) -> comptime(Type))(struct(...))`) has none, so its printed head.
+  recv_text := type_to_string(receiver);
+  recv_head := match(recv_text.find("("), .Some(rp) => recv_text.substring(usize(0), rp), .None => recv_text.clone());
+  recv_shown := match(
+    receiver,
+    Rc(.Struct({ name : orn })) => if(orn.len() > usize(0), orn.clone(), recv_head),
+    Rc(.EnumT({ name : oren })) => if(oren.len() > usize(0), oren.clone(), recv_head),
+    _ => recv_text
+  );
+  (mi : usize) = usize(0);
+  while(mi < b_labels.len(), mi = (mi + usize(1)), {
+    label := match(b_labels.get_cloned(mi), .Some(l) => l, .None => String.new());
+    b_ty := match(b_types.get_cloned(mi), .Some(t) => t, .None => t_unit());
+    i_ty := match(_trait_field_type_by_label(Option(TypeValue).Some(Rc.clone(impl_trait)), &label), .Some(t) => t, .None => t_unit());
+    if(is_function_type(&b_ty) && is_function_type(&i_ty), {
+      b_slots := fn_param_slots(&b_ty);
+      i_slots := fn_param_slots(&i_ty);
+      if(b_slots.len() == i_slots.len(), {
+        // The names each of the impl member's parameters spells.
+        per_param := ArrayList(ArrayList(String)).new();
+        (pk : usize) = usize(0);
+        while(pk < i_slots.len(), pk = (pk + usize(1)), {
+          pn := ArrayList(String).new();
+          match(i_slots.get(pk), .Some(s) => _o7b_all_names_into(&s, &mut pn, u32(0)), .None => ());
+          per_param.push(pn);
+        });
+        // Each parameter, then the result (index = the parameter count).
+        (sk : usize) = usize(0);
+        while(sk <= i_slots.len(), sk = (sk + usize(1)), {
+          at := ArrayList(String).new();
+          // The names of `at` the bound spells (over another origin) rather than elides.
+          at_spelled := ArrayList(String).new();
+          if(sk < i_slots.len(), {
+            match(b_slots.get(sk), .Some(bs) => match(i_slots.get(sk), .Some(is_) => _o7b_elided_positions_into(&bs, &is_, &mut at, &mut at_spelled, u32(0)), .None => ()), .None => ());
+          }, {
+            _o7b_elided_positions_into(&fn_result_slot(&b_ty), &fn_result_slot(&i_ty), &mut at, &mut at_spelled, u32(0));
+          });
+          (ni : usize) = usize(0);
+          while(ni < at.len(), ni = (ni + usize(1)), {
+            n := at(ni).clone();
+            (other : bool) = false;
+            if(sk < i_slots.len(), {
+              (oj : usize) = usize(0);
+              while(oj < per_param.len(), oj = (oj + usize(1)), {
+                if((oj != sk) && per_param(oj).contains(&n), {
+                  other = true;
+                });
+              });
+            });
+            // What the bound asks at this position: any origin at each call
+            // (elided), or one origin of its own scope (spelled), which a
+            // fixed-origin impl does not satisfy before COROUTINES Q4.
+            asks := if(at_spelled.contains(&n), String.from("the bound spells its own origin there, which a fixed-origin impl satisfies only once the fixed-origin reading lands (COROUTINES Q4)"), String.from("the bound asks for any origin at each call"));
+            reason := cond(
+              recv_names.contains(&n) => Option(String).Some(`this impl ties the argument's origin to \`${recv_shown}\`'s own; ${asks} (member "${label}", origin \`${n}\`)`),
+              assoc_names.contains(&n) => Option(String).Some(`this impl ties the argument's origin to an associated type; ${asks} (member "${label}", origin \`${n}\`)`),
+              other => Option(String).Some(`this impl ties the argument's origin to another parameter of member "${label}" (origin \`${n}\`); ${if(at_spelled.contains(&n), asks, String.from("the bound asks for an unrelated origin at each call"))}`),
+              !origin_params.contains(&n) => Option(String).Some(`the impl spells the origin \`${n}\` where ${if(at_spelled.contains(&n), String.from("the bound spells its own"), String.from("the bound asks for any origin at each call"))} (member "${label}")`),
+              true => Option(String).None
+            );
+            if(debug_knob(`YO_DEBUG_IMPL_ORIGINS`).is_some(), {
+              eprintln(`[o7b] member ${label} slot ${sk.to_string()}: impl name ${n} free=${reason.is_none().to_string()}`);
+            });
+            match(reason, .Some(r) => return(Option(String).Some(r)), .None => ());
+          });
+        });
+      });
+    });
+  });
+  Option(String).None
+});
+/// The origin names an impl header spells (its trait's members, its
+/// receiver), `static` excepted: the impl's own origin binders.
+_o7b_header_binders :: (fn(impl_trait : &TypeValue, receiver : &TypeValue) -> ArrayList(String))({
+  all := ArrayList(String).new();
+  _o7b_all_names_into(receiver, &mut all, u32(0));
+  types := match(impl_trait, Rc(.TraitT({ body : hb_body })) => hb_body.field_types(), _ => ArrayList(TypeValue).new());
+  (ti : usize) = usize(0);
+  while(ti < types.len(), ti = (ti + usize(1)), {
+    t := match(types.get_cloned(ti), .Some(x) => x, .None => t_unit());
+    if(is_function_type(&t), {
+      slots := fn_param_slots(&t);
+      (si : usize) = usize(0);
+      while(si < slots.len(), si = (si + usize(1)), {
+        match(slots.get(si), .Some(sl) => _o7b_all_names_into(&sl, &mut all, u32(0)), .None => ());
+      });
+      _o7b_all_names_into(&fn_result_slot(&t), &mut all, u32(0));
+    });
+  });
+  out := ArrayList(String).new();
+  (k : usize) = usize(0);
+  while(k < all.len(), k = (k + usize(1)), {
+    if(all(k) != "static", {
+      out.push(all(k).clone());
+    });
+  });
+  out
+});
+/// O7-b for the generic impl `entry`, already matched to the receiver:
+/// its origin parameters and associated types read off the entry.
+_o7b_entry_tie :: (fn(entry : &GenericImplEntry, trait_type : &TypeValue) -> Option(String))({
+  if(debug_knob(`YO_DEBUG_IMPL_ORIGINS`).is_some(), {
+    eprintln(`[o7b] entry ${entry.site} key=${entry.trait_key} relevant=${_o7b_key_relevant(&entry.trait_key).to_string()} impl=${type_to_string(&entry.trait_type)} bound=${type_to_string(trait_type)}`);
+  });
+  if(!_o7b_key_relevant(&entry.trait_key), {
+    return(Option(String).None);
+  });
+  // An impl's `generic(p : Origin)` binder gets no `SomeT` (it is bound
+  // abstractly, `t_origin_named`), so its names are the ones the header
+  // spells: every one but `static`.
+  origin_params := _o7b_header_binders(&entry.trait_type, &entry.receiver_type_pattern);
+  assoc := ArrayList(TypeValue).new();
+  (vi : usize) = usize(0);
+  while(vi < entry.field_values.len(), vi = (vi + usize(1)), {
+    match(entry.field_values.get_cloned(vi), .Some(Rc(.TypeVal(av_t))) => assoc.push(Rc.clone(&av_t)), _ => ());
+  });
+  _o7b_impl_tie(&entry.trait_type, &entry.receiver_type_pattern, &origin_params, &assoc, trait_type)
+});
+/// The base trait keys some impl of which spells an origin in its trait's
+/// members (`_o7b_note_impl`, at registration): only those can tie one, so
+/// O7-b skips every other trait without walking it. A prefilter only: an
+/// entry stays after its impl is purged, and costs a walk.
+_o7b_key_relevant :: (fn(key : &String) -> bool)(g_o7b_spelled_keys.with({ key : key.clone() }(xs) => xs.contains(&key)));
+_o7b_note_impl :: (fn(key : &String, trait_ty : &TypeValue) -> unit)({
+  if(key.is_empty() || _o7b_key_relevant(key), {
+    return(());
+  });
+  types := match(trait_ty, Rc(.TraitT({ body : on_body })) => on_body.field_types(), _ => return(()));
+  (ti : usize) = usize(0);
+  while(ti < types.len(), ti = (ti + usize(1)), {
+    t := match(types.get_cloned(ti), .Some(x) => x, .None => t_unit());
+    if(is_function_type(&t), {
+      names := ArrayList(String).new();
+      slots := fn_param_slots(&t);
+      (si : usize) = usize(0);
+      while(si < slots.len(), si = (si + usize(1)), {
+        match(slots.get(si), .Some(sl) => _o7b_all_names_into(&sl, &mut names, u32(0)), .None => ());
+      });
+      _o7b_all_names_into(&fn_result_slot(&t), &mut names, u32(0));
+      if(names.len() > usize(0), {
+        if(debug_knob(`YO_DEBUG_IMPL_ORIGINS`).is_some(), {
+          eprintln(`[o7b] note ${key.*} spells ${names(usize(0))}`);
+        });
+        g_o7b_spelled_keys.with_mut({ k : key.clone() }(xs) => xs.push(k.clone()));
+        return(());
+      });
+    });
+  });
+});
+/// The impl of `trait_type`'s trait that `concrete_type` would satisfy it
+/// with, judged by O7-b (`_o7b_impl_tie`): `.Some(reason)` when that impl
+/// ties an origin the bound leaves fresh at each call, so the bound is not
+/// satisfied. Concrete impls (`g_concrete_trait_impls`) and generic ones
+/// (the base key's bucket) alike.
+impl_bound_origin_tie :: (fn(concrete_type : &TypeValue, trait_type : &TypeValue, env : &Environment) -> Option(String))({
+  base := get_base_trait_key(trait_type);
+  if(debug_knob(`YO_DEBUG_IMPL_ORIGINS`).is_some(), {
+    eprintln(`[o7b] bound ${type_to_string(trait_type)} on ${type_to_string(concrete_type)} base=${base} relevant=${_o7b_key_relevant(&base).to_string()}`);
+  });
+  if(base.is_empty() || !_o7b_key_relevant(&base), {
+    return(Option(String).None);
+  });
+  bucket := _generic_impl_bucket(&base);
+  (bi : usize) = usize(0);
+  while(bi < bucket.len(), bi = (bi + usize(1)), {
+    entry := bucket(bi).clone();
+    if(try_match_generic_impl(concrete_type, &entry, env, false).is_some(), {
+      return(_o7b_entry_tie(&entry, trait_type));
+    });
+  });
+  (ci : usize) = usize(0);
+  while(ci < g_concrete_trait_impls.with(_c_len_5), ci = (ci + usize(1)), {
+    match(
+      g_concrete_trait_impls.with({ ci }(xs) => xs.get_cloned(ci)),
+      .Some(cr) => if((cr.base_key == base) && (are_types_compatible_exact(&cr.receiver_ty, concrete_type) || (!type_id_or_empty(&cr.receiver_ty).is_empty() && (type_id_or_empty(&cr.receiver_ty) == type_id_or_empty(concrete_type)))), {
+        if(debug_knob(`YO_DEBUG_IMPL_ORIGINS`).is_some(), {
+          eprintln(`[o7b] concrete ${cr.site} impl=${type_to_string(&cr.trait_ty)} bound=${type_to_string(trait_type)}`);
+        });
+        return(_o7b_impl_tie(&cr.trait_ty, &cr.receiver_ty, &_o7b_header_binders(&cr.trait_ty, &cr.receiver_ty), &ArrayList(TypeValue).new(), trait_type));
+      }),
+      .None => ()
+    );
+  });
+  Option(String).None
 });
 // ---------------------------------------------------------------------------
 // Trait coherence (plans/reference/TRAIT_COHERENCE.md)
@@ -2428,6 +2781,7 @@ _check_concrete_impl_coherence :: (fn(receiver_ty : &TypeValue, trait_ty : &Type
     );
     bi = (bi + usize(1));
   });
+  _o7b_note_impl(&base, trait_ty);
   g_concrete_trait_impls.with_mut({ base, receiver_ty : Rc.clone(receiver_ty), site : site.clone(), trait_ty : Rc.clone(trait_ty) }(xs) => xs.push(ConcreteTraitImpl(base_key : base.clone(), receiver_ty : Rc.clone(receiver_ty), trait_ty : Rc.clone(trait_ty), site : site.clone())));
   g_concrete_trait_impl_owners.with_mut(xs => xs.push(registration_owner()));
 });
@@ -7436,10 +7790,52 @@ _clear_move_only_memo :: (fn() -> unit)({
   g_move_only_fast.with_mut(xs => xs.clear());
   g_move_only_fast_answers.with_mut(xs => xs.clear());
 });
+/// Rule D1: may some value's destructor run code outside a pragma'd file?
+d1_drop_accounting_needed :: (fn() -> bool)(g_unaudited_drop_impl_exists);
 _add_move_only_decl :: (fn(d : &MoveOnlyDecl) -> unit)({
   g_move_only_decls.with_mut({ d : d.clone() }(xs) => xs.push(d.clone()));
   _clear_move_only_memo();
   note_move_only_possible();
+  if(!is_implicitly_unsafe_capable_file(Option(String).Some(d.owner.clone())), {
+    g_unaudited_drop_impl_exists = true;
+  });
+});
+/// Rule D1 (plans/reference/PARALLELISM_RULES.md): the `drop` member of the
+/// `Drop` impl that covers the value nominal `ty`, the function that runs
+/// wherever a `ty` value dies. Found as codegen's drop glue finds it
+/// (`_destructor_method_name`, codegen/functions/collection.yo): a concrete
+/// impl on `ty`'s id or a generic impl whose receiver pattern matches, and a
+/// `drop` member counts only when the prelude `Drop` supplies it.
+nominal_drop_function :: (fn(ty : &TypeValue, env : &Environment) -> Option(EvalValue))({
+  if(!is_value_nominal_type(ty) || (nominal_declares_move_only(ty) != String.from("Drop")), {
+    return(Option(EvalValue).None);
+  });
+  drop_tt := match(get_trait_type_from_env(env, String.from("Drop")), .Some(t) => t, .None => return(Option(EvalValue).None));
+  dk := get_trait_key(&drop_tt);
+  dbk := get_base_trait_key(&drop_tt);
+  cm := get_type_trait_methods_by_name(type_id_or_empty(ty), String.from("drop"));
+  (ci : usize) = usize(0);
+  while(ci < cm.len(), ci = (ci + usize(1)), {
+    match(
+      cm.get_cloned(ci),
+      .Some(m) => if((m.source_trait_id == dk) || (m.source_trait_id == dbk), {
+        match(&m.value, .Some(v) => return(Option(EvalValue).Some(Rc.clone(v))), .None => ());
+      }),
+      .None => ()
+    );
+  });
+  gm := find_methods_from_generic_impls(ty, String.from("drop"), env);
+  (gi : usize) = usize(0);
+  while(gi < gm.len(), gi = (gi + usize(1)), {
+    match(
+      gm.get_cloned(gi),
+      .Some(c) => if((c.source_trait_id == dk) || (c.source_trait_id == dbk), {
+        match(&c.method_value, .Some(v) => return(Option(EvalValue).Some(Rc.clone(v))), .None => ());
+      }),
+      .None => ()
+    );
+  });
+  Option(EvalValue).None
 });
 /// Record a concrete `impl(T, Drop(...))` on a value nominal `T` (the
 /// impl-site gate has rejected every other receiver of the trait).
@@ -7725,8 +8121,8 @@ export(GenericImplEntry, MethodCandidate);
 ifc_memo_entry_count :: (fn() -> usize)(g_ifc_memo.with(_c_len_10));
 export(purge_ifc_memo_owned_by, ifc_memo_entry_count);
 export(TypeImplementsTraitFullFn);
-export(set_type_implements_trait_full_fn, set_register_trait_value_fn, set_check_self_constraints_fn, set_receiver_kind_trait_fn, ImplRuleViolation, get_trait_key, nominal_declares_move_only, generic_instantiation_declares_drop, nominal_drop_uses_roots);
-export(register_generic_impl, purge_concrete_trait_impls_owned_by, fn_result_origin_wider);
+export(set_type_implements_trait_full_fn, set_register_trait_value_fn, set_check_self_constraints_fn, set_receiver_kind_trait_fn, ImplRuleViolation, get_trait_key, nominal_declares_move_only, generic_instantiation_declares_drop, nominal_drop_uses_roots, nominal_drop_function, d1_drop_accounting_needed);
+export(register_generic_impl, purge_concrete_trait_impls_owned_by, fn_result_origin_wider, impl_bound_origin_tie);
 export(register_negative_generic_impl, find_matching_negative_generic_impl);
 export(try_match_generic_impl);
 export(find_matching_generic_impl);

@@ -1,18 +1,20 @@
-// expect: reject (rule D1: std's `println` calls `K`'s `ToString`, which writes `mut(G)`)
+// expect: reject (rule D1: std's `println` calls `K`'s `Display`, which writes `mut(G)`)
+// (2026-12-01: `ToString` became `Display`'s `to_string`; the impl is a `Display` now.)
 // The interpolation form `${a}` is rejected; `println(&a)` reaches the same impl through std and is accepted.
 { Thread } :: import("std/thread");
-{ String } :: import("std/string");
-{ println, ToString } :: import("std/fmt");
+{ println, Display } :: import("std/fmt");
 (mut(G) : i64) = i64(0);
 K :: struct(n : i64);
 derive(K, Copy, Clone);
 impl(
   K,
-  ToString(
-    to_string : (fn(self : &Self) -> String)({
-      G = (G + i64(1));
-      String.new()
-    })
+  Display(
+    fmt : (
+      (self, f) -> {
+        G = (G + i64(1));
+        f.write(&`k`);
+      }
+    )
   )
 );
 main :: (fn() -> unit)({

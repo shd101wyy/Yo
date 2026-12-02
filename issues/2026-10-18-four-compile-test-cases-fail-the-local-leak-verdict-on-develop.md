@@ -63,7 +63,7 @@ compile's Tokens on top of the probe's. A resident compiler (watch mode,
 LSP) recompiling in one process accumulates without bound.
 
 This is the same reference-hygiene debt the self-hosted umbrella tracks
-(`issues/self-hosted-emit-leaks-remaining-classes.md`, S1, OPEN — "the map
+(`issues/fixed/self-hosted-emit-leaks-remaining-classes.md`, S1, OPEN — "the map
 for the next RC campaign"): compiler values whose `+1` references are taken
 during evaluation and never released. Fixing it is that campaign's work —
 a per-allele hunt through the evaluator's Token flows — not a one-site
@@ -161,6 +161,28 @@ memo and trait-default registries flat" fails the same way locally:
 as a tree binary and run in a clean snapshot of that commit with
 `--test-name-pattern "trait-default registries flat"`, fails identically, so
 it is develop's. Found gating `fix/trait-default-by-value-self`.
+
+## Re-measure 2026-12-02 (Linux x86_64, WSL2): the Token class is gone
+
+With the `v0283/leak-remeasure` stage 1 (`6855dc78a`, develop `e62ebb66c` plus
+a std/net and io_uring-teardown fix that this file does not reach), leak
+verdict on, `--allocator system`, clang, two of the four cases
+(`--test-name-pattern "ASan DLL directory|value enum's drop and dup"`):
+
+- "the ASan DLL directory goes on PATH once …" (2026-10-18: two 40-byte
+  module-init `String` cells, 120 bytes) **passes**.
+- "a value enum's drop and dup are one function each …" (2026-10-18:
+  `59057 byte(s) leaked in 875 allocation(s)`, the 64-byte `Token` cells)
+  still fails, but with `SUMMARY: AddressSanitizer: 154 byte(s) leaked in 11
+  allocation(s)`: six direct leaks of 14–42 bytes (string buffers of 14 bytes
+  each), every one grown by `String`'s append (`std/string/string.yo`) through
+  `ArrayList.ensure_total_capacity`, called from the codegen's type
+  declarations (`src/codegen/types/generation.yo`) under the drop/dup emission
+  (`src/codegen/exprs/drop-dup.yo`) of `cond`, `match` and function-body
+  generation. Not one `Token` cell is left.
+
+Whether the remaining 154 bytes grow per in-process compile was not measured
+(one compile per window here). The run took 1 h 25 min wall on a loaded box.
 
 ## Test
 

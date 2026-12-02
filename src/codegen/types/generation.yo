@@ -29,7 +29,10 @@
   c_variant_member_name,
   can_optimize_as_nullable_pointer,
   can_optimize_as_simple_enum,
-  type_key
+  type_key,
+  future_value_info,
+  ensure_future_value_field,
+  flush_future_value_structs
 } :: import("../utils/index.yo");
 { DROP_GLUE_METHOD_LABEL } :: import("../../expr.yo");
 /// True when array-wrapper name `a` must be emitted before `b`: shorter
@@ -205,6 +208,8 @@ _prewarm_runtime_field_types :: (fn(fields : &ArrayList(RuntimeStructField), con
       fields.get_cloned(i),
       .Some(field) => if(!is_unit_type(&field.ty), {
         get_type_string(&field.ty, context);
+        // A future value field names its struct by value.
+        ensure_future_value_field(&field.ty, context);
       }),
       .None => ()
     );
@@ -324,8 +329,14 @@ generate_tuple_declaration :: (fn(tuple_type : &TypeValue, c_name : &String, con
       // `__yo_t2* _ptr;` above the `typedef ... __yo_t2;` that named it —
       // "unknown type name '__yo_t2'"
       // (issues/fixed/tuple-type-has-no-forward-declaration.md).
-      context.emitter.emit_declaration_string_line(`struct ${c_name}_struct { // ${type_to_string(tuple_type)}`);
       n := field_types.len();
+      // A future value element names its struct by value: declare it before
+      // the tuple opens (as `_prewarm_runtime_field_types` does for a struct).
+      (mut(pi) : usize) = usize(0);
+      while(pi < n, pi = (pi + usize(1)), {
+        match(field_types.get(pi), .Some(pft) => ensure_future_value_field(&pft, context), .None => ());
+      });
+      context.emitter.emit_declaration_string_line(`struct ${c_name}_struct { // ${type_to_string(tuple_type)}`);
       (i : usize) = usize(0);
       (emitted : bool) = false;
       while(i < n, {
@@ -464,6 +475,7 @@ generate_enum_declaration :: (fn(enum_type : &TypeValue, c_name : &String, conte
               // The enum twin of `_prewarm_runtime_field_types`
               // (issues/fixed/an-io-async-future-stored-in-an-enum-payload-emits-a-nested-typedef.md).
               get_type_string(&ft, context);
+              ensure_future_value_field(&ft, context);
             }),
             .None => ()
           );
@@ -1462,7 +1474,19 @@ _walk_by_value_dep :: (fn(deps_set : &mut HashSet(String), ft : &TypeValue, self
         // type" when a capture struct embeds another closure's capture struct
         // by value.
         .Some(wrct) => recur(deps_set, &wrct, self_type_id, guard_nullable, cname_to_typeid, context),
-        .None => ()
+        // An `io.async` instance's future value embeds its captures and its
+        // lent copies by value (AFA-2): order the declaring type after them.
+        .None => match(
+          future_value_info(ft, context),
+          .Some(fv) => {
+            match(&fv.capture_type, .Some(fct) => recur(deps_set, fct, self_type_id, guard_nullable, cname_to_typeid, context), .None => ());
+            (mut(li) : usize) = usize(0);
+            while(li < fv.lent_types.len(), li = (li + usize(1)), {
+              recur(deps_set, &fv.lent_types(li), self_type_id, guard_nullable, cname_to_typeid, context);
+            });
+          },
+          .None => ()
+        )
       ),
       _ => ()
     ),
@@ -2323,6 +2347,9 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
   // Every declaration pass has run: an on-demand Future interface from here
   // on gets its body at once (see CodeGenContext.type_declaration_passes_done).
   context.type_declaration_passes_done = true;
+  // The future values no declared type embedded; one registered from here on
+  // is declared at once (`register_future_value`).
+  flush_future_value_structs(context);
 });
 export(
   generate_str_type_declaration,

@@ -110,9 +110,9 @@ battery takes the next lane-F item.
      E0909), and P4 and P5 depend on N2d. They wait for the retype to finish
      because each multiplies the positions of the audit's clusters, and
      v0.2.79's evaluator is reserved for the three-tree retype.
-  2. **A41 and A42,** the D1 thread reach walk
-     (`issues/2026-11-11-the-d1-thread-reach-walk-does-not-see-drop-so-a-value-dropped-on-another-thread-races-on-a-global.md`,
-     `issues/2026-11-11-the-d1-thread-reach-walk-trusts-every-std-body-including-the-user-impls-a-std-generic-calls.md`).
+  2. **A41 and A42,** the D1 thread reach walk (fixed by `v0283/d1-thread-reach`)
+     (`issues/fixed/2026-11-11-the-d1-thread-reach-walk-does-not-see-drop-so-a-value-dropped-on-another-thread-races-on-a-global.md`,
+     `issues/fixed/2026-11-11-the-d1-thread-reach-walk-trusts-every-std-body-including-the-user-impls-a-std-generic-calls.md`).
   3. **P6** (scoped threads, Generation A compiler marker then Generation B
      std), behind A41/A42 because it widens thread surface over that walk.
   4. **P7** (lending iterators through a trait), unless its Generation A
@@ -291,7 +291,7 @@ deleted and errors become values (VERDICTS-96), beside the lanes above:
 | v0.2.81 | E-0a (the adoption); VERDICTS-89 PR A | AFA-0 | SPEC_AND_PROOF PR 1a, 1b; S2 |
 | v0.2.82 | PR B; E-0b (the contract fix); E-0c (dead code) | — | E-0b is lane E's |
 | v0.2.83 | E-1 (`try`); E-2 (the migration tool and the measured pilot) | AFA-1, AFA-2 | E-1v; `logic` and `lemma` |
-| v0.2.84 | E-3 (std); E-4a, E-4b; E-6 answered | AFA-3 with no unwind in embedded frames; AFA-4 | S3 starts on modules E-3 has converted |
+| v0.2.84 | E-3 (std); E-4a, E-4b; E-6a | AFA-3 with no unwind in embedded frames; AFA-4 | S3 starts on modules E-3 has converted |
 | v0.2.85 | E-4c, E-4d | AFA-5, AFA-6 | — |
 | v0.2.86 | E-5 (`ctl` and `unwind` deleted); the generators decision (moved here from v0.2.88; see the map below) | AFA-7, after E-5 | — |
 
@@ -308,7 +308,7 @@ allocation-free async, and `gen` and `coro` move to v0.3.x.
 | Release | Main path | Std / allocators | Verification / docs |
 | --- | --- | --- | --- |
 | v0.2.83 | E-1, E-2; AFA-1, AFA-2; IO-1c (the `Io` plan done); the `Item := &T` fix (COROUTINES audit #2215, finding 4) | S3b-`str` PR E | SPEC PR 2+3; E-1v starts; AKC K5 blocking and the K7 exit audit (AKC done); G-0b; G-0c/C-0b as filler |
-| v0.2.84 | E-3, E-4a/b, E-6 answered; AFA-3, AFA-4 | S-5; S-0 `as_str` repair | SPEC PR 4 (SPEC done); E-1v ends; DOV SD starts |
+| v0.2.84 | E-3, E-4a/b, E-6a; AFA-3, AFA-4 | S-5; S-0 `as_str` repair | SPEC PR 4 (SPEC done); E-1v ends; DOV SD starts |
 | v0.2.85 | E-4c/d; AFA-5, AFA-6 | P-2 starts; ZSA A1 and A6 | SD; S4 starts; G-0d |
 | v0.2.86 | E-5 (errors as values done); AFA-7; the generators decision | P-1 (after the E-4 sweeps); P-4 (after E-3 and AFA-6) | S4 |
 | v0.2.87 | AFA-8; G-1 | P-2 and P-1 end; ZSA C0 Generation A | S4 |

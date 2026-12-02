@@ -1,0 +1,54 @@
+// ERRORS_AS_VALUES E-1v: a contracted function using `try(expr)` proves.
+// `try` is a `match` whose failure arm returns, so the failure owes the
+// `ensures` at that `return`, under the arm's test (the callee's result is
+// an `Err` or a `None` there).
+pragma(Pragma.Verify);
+
+Odd :: enum(Odd);
+derive(Odd, Copy, Clone);
+
+half_e :: (
+  fn(
+    x : i32,
+    requires(x >= i32(0)),
+    ensures(match(result, .Ok(q) => (q == (x / i32(2))), .Err(_) => ((x % i32(2)) != i32(0))))
+  ) -> (result : Result(i32, Odd))
+)(
+  cond(
+    ((x % i32(2)) != i32(0)) => .Err(.Odd),
+    true => .Ok(x / i32(2))
+  )
+);
+
+// quarter(x) = half(half(x)), passing the first failure on
+quarter :: (
+  fn(
+    x : i32,
+    requires(x >= i32(0)),
+    ensures(match(result, .Ok(q) => (q <= x), .Err(_) => ((x % i32(4)) != i32(0))))
+  ) -> (result : Result(i32, Odd))
+)({
+  a := try(half_e(x));
+  half_e(a)
+});
+
+half_o :: (
+  fn(x : i32, requires(x >= i32(0)), ensures(match(result, .Some(q) => (q == (x / i32(2))), .None => ((x % i32(2)) != i32(0))))) -> (result : Option(i32))
+)(
+  cond(
+    ((x % i32(2)) != i32(0)) => .None,
+    true => .Some(x / i32(2))
+  )
+);
+
+// `try` on an `Option`
+quarter_o :: (
+  fn(x : i32, requires(x >= i32(0)), ensures(match(result, .Some(q) => (q <= x), .None => ((x % i32(4)) != i32(0))))) -> (result : Option(i32))
+)({
+  h := try(half_o(x));
+  q := try(half_o(h));
+  .Some(q)
+});
+
+main :: (fn() -> unit)(());
+export(main);

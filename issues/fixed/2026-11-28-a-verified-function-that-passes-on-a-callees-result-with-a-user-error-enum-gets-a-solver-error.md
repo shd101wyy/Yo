@@ -3,7 +3,7 @@
 **Severity:** S2 — `yo verify` cannot judge a contracted function that receives a `Result(T, E)` with a user enum `E` from a callee and names no variant of `E`: Z3 rejects the script, so forwarding the error, returning the callee's result unchanged and recovering to a plain value all fail, while rebuilding the error proves.
 
 - Filed: 2026-11-28, finding F9 of VERDICTS-96 (Fable 5.2, §9), with its probe `v06b`.
-- Status: open. The test lands with E-1v of [`plans/backlog/ERRORS_AS_VALUES.md`](../plans/backlog/ERRORS_AS_VALUES.md) (v0.2.83–84), the verifier PR that makes `try` provable: every `try` forwards a callee's error without naming its variants.
+- Status: fixed by E-1v of [`plans/backlog/ERRORS_AS_VALUES.md`](../../plans/backlog/ERRORS_AS_VALUES.md) (v0.2.83), the verifier PR that makes `try` provable: every `try` forwards a callee's error without naming its variants.
 
 ## Reproducer
 
@@ -89,12 +89,23 @@ Notes on the reproducer:
 
 ## Root cause
 
-Inferred from the message, not read in `src/verifier/encode.yo` (VERDICTS-96 §9): when a function's own body names no variant of `Odd`, the script declares the `Result` datatype before the sort of its payload `Odd`, so the declaration refers to an unknown sort. B names `.Odd`, which declares the sort first, and proves.
+`src/verifier/vc.yo`'s `_note_enum_datatype` writes the declaration of
+`Result(i32, Odd)` with the field sort `__yo_denum_decl_…_Odd_r0c7`, but
+declares only the datatype it was asked for. `Odd`'s own declaration was
+added only when the body built or matched a variant of `Odd` (B names `.Odd`),
+so a body that passes the error on unread left the script naming a sort it
+never declared. The datatypes of one query are one `declare-datatypes` block,
+so declaration order is not the issue; the missing declaration is.
 
 ## Fix
 
-E-1v: the encoder declares a datatype's payload sorts before the datatype, whatever the body names. The same PR treats an early `return` (and so `try`) as an exit path that owes the `ensures`.
+E-1v: `_note_enum_datatype` declares every value-enum payload type of the
+datatype it registers, recursively (idempotent by datatype name). The same PR
+treats an early `return` (and so `try`) as an exit path that owes the
+`ensures`.
 
 ## Test
 
-None in this filing: the bug is open with no fix. The test lands with E-1v: this reproducer as a `tests/spec` fixture where A, C and D prove.
+`tests/spec/fixtures/valid/result-forward-user-enum.yo`: A, B, C and D of the
+reproducer plus the nested twin of `try` (`quarter_nested`, VERDICTS-96 `v06`)
+prove in both modes (`scripts/verify-both-modes.py`).

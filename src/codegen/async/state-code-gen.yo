@@ -143,11 +143,13 @@ _await_future_expr_is_borrowed_place :: (fn(e : &AstExpr) -> bool)({
   });
   ast_expr_is_atom(&root)
 });
+/// `started` is true when `future_code` makes a new cell from a future's value
+/// (AFA-2): the slot owns that cell alone.
 emit_future_store_into_slot :: (
-  fn(future_expr : &AstExpr, future_code : &String, slot : &String, indent : &String, context : &mut FunctionGenerationContext) -> unit
+  fn(future_expr : &AstExpr, future_code : &String, started : bool, slot : &String, indent : &String, context : &mut FunctionGenerationContext) -> unit
 )({
   context.base.emitter.emit_string_line(`${indent}sm->${slot} = (void*)(${future_code});`);
-  if(_await_future_expr_is_borrowed_place(future_expr), {
+  if(!started && _await_future_expr_is_borrowed_place(future_expr), {
     context.base.emitter.emit_string_line(`${indent}// Borrowed future (read out of a field): the slot releases what it`);
     context.base.emitter.emit_string_line(`${indent}// holds, so it needs a reference of its own — otherwise this await`);
     context.base.emitter.emit_string_line(`${indent}// frees the field's future out from under its owner.`);

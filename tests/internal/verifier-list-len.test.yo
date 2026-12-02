@@ -123,6 +123,42 @@ _count_outcome :: (fn(reports : &ArrayList(VerifyFnReport), outcome : &String) -
   });
   n
 });
+/// Reports with a REFUTED obligation whose name contains `part`.
+_refuted_names_with :: (fn(reports : &ArrayList(VerifyFnReport), part : &String) -> usize)({
+  (mut(n) : usize) = usize(0);
+  (mut(i) : usize) = usize(0);
+  while(i < reports.len(), {
+    match(
+      reports.get_cloned(i),
+      .Some(rp) => {
+        (mut(hit) : bool) = false;
+        (mut(k) : usize) = usize(0);
+        while(k < rp.obligations.len(), {
+          match(
+            rp.obligations.get_cloned(k),
+            .Some(obl) => match(
+              &obl.verdict,
+              .Refuted(_) => {
+                if(obl.name.contains(part), {
+                  hit = true;
+                });
+              },
+              _ => ()
+            ),
+            .None => ()
+          );
+          k = (k + usize(1));
+        });
+        if(hit, {
+          n = (n + usize(1));
+        });
+      },
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  n
+});
 
 test("list model in runtime mode: the module evaluates unchanged and registers no verify tasks", {
   reports := _load_reports(
@@ -752,13 +788,26 @@ test("a list bound by a pattern is havocked at an open-frame call", {
   assert(_count_outcome(&reports, String.from("refuted")) == usize(1), `probe_opt must refute, got: [${_reports_dump(&reports)}]`);
 });
 
-test("an early return is outside the subset: the value after its branch does not stand for it", {
+test("an early return owes the ensures: the value after its branch does not stand for it", {
   if(!_have_z3(), {
     return(());
   });
   reports := _load_reports(String.from("./tests/spec/fixtures/negative/early-return-in-branch.yo"), io, true);
   assert(_count_outcome(&reports, String.from("ok")) == usize(0), `neither function may verify, got: [${_reports_dump(&reports)}]`);
-  assert(_count_outcome(&reports, String.from("subset-error")) == usize(2), `both must be subset errors, got: [${_reports_dump(&reports)}]`);
+  assert(_count_outcome(&reports, String.from("refuted")) == usize(2), `both must be refuted, got: [${_reports_dump(&reports)}]`);
+  assert(_refuted_names_with(&reports, String.from("/ensures#0@")) == usize(2), `each is refuted at its return, got: [${_reports_dump(&reports)}]`);
+});
+
+test("an exit that breaks the ensures is refuted there with a counter-example (E-1v)", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _load_reports(String.from("./tests/spec/fixtures/negative/early-return-violates-ensures.yo"), io, true);
+  // leaf_r, clamp_right, sign (every path returns), main
+  assert(_count_outcome(&reports, String.from("ok")) == usize(4), `leaf_r, clamp_right, sign and main verify, got: [${_reports_dump(&reports)}]`);
+  // clamp_wrong (v04, at the body's value), cap_wrong and half_wrong (at a return)
+  assert(_count_outcome(&reports, String.from("refuted")) == usize(3), `the three wrong functions are refuted, got: [${_reports_dump(&reports)}]`);
+  assert(_refuted_names_with(&reports, String.from("/ensures#0@")) == usize(2), `cap_wrong and half_wrong are refuted at their return, got: [${_reports_dump(&reports)}]`);
 });
 
 test("a break in a match arm leaves the rest of the loop body walked", {

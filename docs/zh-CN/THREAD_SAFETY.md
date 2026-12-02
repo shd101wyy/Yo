@@ -236,6 +236,8 @@ t.join();
 - 在另一个线程上运行的闭包（`Thread.spawn` 的闭包体、线程池任务、`spawn_blocking` 回调 —— 任何绑定到 `Impl(FnOnce(...), Send)`、`Impl(Fn(...), Send)` 或 `Impl(Fn(...), Sync)` 的闭包）不能直接或经由它调用的任何函数触及类型不是 `Sync` 的全局变量。全局变量被所有线程共享，所以问题在于共享。非原子引用计数的全局变量（`Rc`）对主线程仍然合法，但通过这样的句柄读取字段会更新引用计数，所以其他线程不能碰它；
 - 在任何地方被**写入**的 `Sync` 值类型全局变量（标量或内部不含引用的结构体）—— 被赋值、以它为根做字段或索引写入、或交给被调用者会通过其写入的 `&mut` 参数 —— 是可变静态变量，在另一个线程上运行的闭包不能触及它。只在一个线程上读写时，它是普通的全局变量；被所有线程读取但从不写入时，它是共享常量。错误报在编译器第二个看到的那个位置上，并指出另一个位置。
 
+“它调用的任何函数”也包括隐式运行的代码：析构函数在其值消亡的地方运行，所以在线程上消亡的值（捕获的值、从 `Channel` 收到的值、`Dyn(..., Send)` 的载荷）会带上它的 `Drop` impl 所触及的东西；标准库函数（`xs.contains(&k)`、`println(&a)`）会带上它所调用的用户 trait impl 所触及的东西。标准库自己的全局变量是它经过审计的基础。`Drop` impl 是泛型且定义在标准库之外的类型，其值不能在另一个线程上消亡：它的 `drop` 在检查之后才被特化，无法判断它触及什么。
+
 ```yo
 LIMIT :: i32(5); // 常量：任何线程都可读
 hits := AtomicI32.new(i32(0)); // 原子量：Sync 的共享状态，可以
@@ -329,6 +331,7 @@ Mutex :: (fn(comptime(T) : Type, where(T <: Send)) -> comptime(Type))(
 | 层次                         | 信任内容                       | 强制执行                            |
 | ---------------------------- | ------------------------------ | ----------------------------------- |
 | **用户代码**（无 pragma）    | 无                             | 所有跨线程共享通过 `std/sync/` 原语；手动 Send 与 Sync 实现被拒绝；原子对象写入被拒绝（字段与索引赋值、`&mut` 参数、`&mut self` 接收者）；跨线程的函数值按其捕获与其代码触及的东西判断（D4、D9），裸 `fn` 字段或载荷不是 Send |
+| **`std/` 函数体**（有 pragma） | 它们自己的模块级全局变量已同步（`std/log` 在互斥锁下，html 表在锁下）；`Drop` impl 只释放存储并 drop 元素 | 规则 D1 仍跟随标准库函数体发出的每个调用，所以标准库在线程上调用的用户 trait impl 或闭包像用户代码一样被检查，标准库容器 drop 的元素通过其类型参数被检查 |
 | **`std/sync/`**（有 pragma） | 原语正确实现合约               | 手动 Send 与 Sync 需要 `// SAFETY:` 注释；每个 `std/sync` 类型（私有 `Box` 中的操作系统原语、C11 原子量或裸指针）以此选择加入；安全文件中的原子对象必须拥有 `Sync` 字段 |
 | **代码生成运行时**           | 原子 RC 操作使用正确的内存顺序 | 递增使用 C11 `atomic_fetch_add_explicit(..., relaxed)`，递减使用 `atomic_fetch_sub_explicit(..., acq_rel)`。 |
 | **`extern("c", ...)`**       | C 函数可重入安全               | 不在范围内 —— 与内存安全检查相同的审计边界。 |
@@ -341,14 +344,7 @@ Mutex :: (fn(comptime(T) : Type, where(T <: Send)) -> comptime(Type))(
 
 ## 已知缺口
 
-有两处，由 2026-11-11 的所有权与借用审计发现。两者都是线程闭包在规则 D1 看不到的情况下到达非 `Send` 模块级全局变量的途径，在 ThreadSanitizer 下都是数据竞争：
-
-- **析构函数。** 一个被移动进线程的值，其 `Drop` 写入 `mut(G)` 全局变量：drop 在另一个线程上运行，而可达性遍历不检查 drop 代码（`issues/2026-11-11-the-d1-thread-reach-walk-does-not-see-drop-so-a-value-dropped-on-another-thread-races-on-a-global.md`）。
-- **被标准库回调的用户 impl。** 线程体调用一个泛型标准库函数（`xs.contains(&k)`、对用户类型的 `println`），而用户的 `Eq` 或 `Display` impl 写入该全局变量：遍历在标准库中定义的函数体处停止（`issues/2026-11-11-the-d1-thread-reach-walk-trusts-every-std-body-including-the-user-impls-a-std-generic-calls.md`）。
-
-在修复之前，请让跨线程使用的类型的 `Drop` impl 和 trait impl 不写入模块级状态。
-
-违反上述保证的情况会记录在 `issues/` 下，并在修复之前列在这里。
+目前没有已知缺口。违反上述保证的情况会记录在 `issues/` 下，并在修复之前列在这里。
 
 ## 参见
 
