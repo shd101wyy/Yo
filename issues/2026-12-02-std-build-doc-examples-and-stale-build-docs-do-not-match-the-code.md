@@ -36,7 +36,7 @@ With `.{ name : … }` the same file evaluates (`Available steps: install (defau
 ## The three defects
 
 1. **Doc examples in `std/build.yo`**: the `{ name : … }` form (a block since the brace-groups change, `plans/reference/BRACE_BLOCKS.md`) at `std/build.yo:11-12`, `:414-418` (`build.option`), `:472-474` (`build.manifest()`), `:524-534` (`build.doc`) and `:602` (`build.verify`).
-2. **Stale `.verified` paragraph**: `docs/en-US/BUILD_SYSTEM.md:1238` (and the same paragraph in `docs/zh-CN/BUILD_SYSTEM.md`) says "a stored tree with its `.verified` marker is used as is (no network, no hashing)". `fetch_package` re-hashes every stored tree on every reuse (`src/fetch.yo:898-908`, the 2026-11-01 fix); the marker is informational. (`yo build` is the exception, `issues/2026-12-02-yo-build-uses-a-modified-store-tree-and-trees-are-writable.md`.)
+2. **Stale `.verified` paragraph**: `docs/en-US/BUILD_SYSTEM.md:1238` (and the same paragraph in `docs/zh-CN/BUILD_SYSTEM.md`) says "a stored tree with its `.verified` marker is used as is (no network, no hashing)". `fetch_package` re-hashes every stored tree on every reuse (`src/fetch.yo:898-908`, the 2026-11-01 fix); the marker is informational. (`yo build` is the exception, `issues/fixed/2026-12-02-yo-build-uses-a-modified-store-tree-and-trees-are-writable.md`.)
 3. **Unused import in the `yo init` template**: `generate_build_yo` (`src/init.yo:80`) emits `{ assert, panic } :: import("std/assert");` into every new `build.yo`, where nothing uses it (`yo init` in an empty directory writes it as line 2 of `build.yo`; the redesign recorded it as B14).
 
 ## Fix direction

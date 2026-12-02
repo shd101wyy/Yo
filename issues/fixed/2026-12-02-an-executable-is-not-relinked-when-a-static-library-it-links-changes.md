@@ -63,3 +63,20 @@ Add each linked library's recorded stamp (`<lib>.inputs-sha256`, written at `:22
 ## Test (to land with the fix)
 
 Extend the `build-link-static` cli-case with a second command that edits the library's source and builds again; it must print `107`. It fails today (prints `7`).
+
+## Fix (v0.2.84, branch `v0284/buildfix`)
+
+The artifact stamp now hashes the BYTES of everything the artifact links, not
+only their paths: every file after `--extern` on the child's command line (a
+C source, the archive of each transitively linked static library) and every
+linked shared library (`_collect_linked_shared_libs` now also returns the
+library file). They are hashed once before the child compile, beside
+`yo.toml` / `yo.lock`, and the same entries feed both stamp passes
+(`_file_stamp_entries`, `src/build-runner.yo`). Hashing the linked output
+rather than the library's recorded stamp also covers an `--extern` C source,
+which no depfile names either, and a library whose stamp was never written.
+The `dep.artifact(…)` form goes through the same lines.
+
+Regression gate: `tests/cli-cases/build-link-static` builds, edits `add.yo`,
+and builds again; the second run must print `107` (it printed `7` and
+"cached: inputs unchanged").

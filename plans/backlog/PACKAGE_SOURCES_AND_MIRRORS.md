@@ -1,7 +1,7 @@
 # Package sources and mirrors: where a dependency's bytes come from
 
 **Status: BACKLOG, adopted by the maintainer 2026-12-02 from the build-system
-audit; stage 0 is in v0.2.84.** Stages 1 and 2 are queued behind it; stages 3
+audit; stage 0 landed in v0.2.84 (branch `v0284/buildfix`).** Stages 1 and 2 are queued behind it; stages 3
 and 4 start only when their triggers (§3) fire. Nothing here changes the
 manifest surface until stage 1 lands.
 
@@ -88,7 +88,7 @@ Each stage stands alone: no stage needs a service to run before stage 3.
 | 3. Yo-run public mirror | not scheduled | M, plus operations | any one trigger in §4 |
 | 4. Static index and `yo publish` | not scheduled | L | about fifty packages, or discovery/name collisions a real complaint |
 
-### Stage 0 (v0.2.84): the build gives right answers from the store it has
+### Stage 0 (v0.2.84, landed): the build gives right answers from the store it has
 
 Three correctness bugs found by the audit, not hosting changes. All three make
 `yo build` wrong today; each is filed under `issues/` with a test that fails
@@ -104,6 +104,9 @@ before the fix.
    consumer's `stamp_inputs`; the library is always built first. Shared
    libraries and `dep.artifact(…)` go through the same lines and are assumed
    affected (read).
+   `issues/fixed/2026-12-02-an-executable-is-not-relinked-when-a-static-library-it-links-changes.md`.
+   Landed: the stamp hashes the bytes of every `--extern` file (C sources,
+   linked archives) and every linked shared library.
 2. **`yo build --locked` ignores a changed pin.** After editing a dependency's
    `tag` in `yo.toml` without touching `yo.lock`, `yo build run --locked` exits
    0 and runs the old tree, while `yo install --locked` correctly fails with
@@ -117,6 +120,11 @@ before the fix.
    other commands report "yo.lock does not satisfy yo.toml for `<name>`: run
    `yo install`". A CI job running `yo build --locked` then catches an edited
    manifest with an unedited lock.
+   `issues/fixed/2026-12-02-yo-build-locked-accepts-a-lock-that-does-not-satisfy-yo-toml.md`.
+   Landed: `yo build` runs the install resolution (`resolve_and_fetch`) on
+   every build, which is the same check and the same re-resolve, not a copy of
+   it. The other commands' report is not landed:
+   `issues/2026-12-02-yo-check-compile-and-test-resolve-a-dependency-through-a-stale-lock.md`.
 3. **A writable, unverified store.** Trees land with ordinary permissions, and
    only `yo install` re-hashes them: `yo build` skips `fetch_package` when every
    tree is present, so after editing a file inside `store/sha256/<hash>/`,
@@ -126,6 +134,10 @@ before the fix.
    and not yet landed. Fix: `chmod -R a-w` when a tree lands (Go's module cache
    does the same, cited), `yo cache gc`/`clean` restore write permission before
    deleting, and a landed tree is verified when a build uses it.
+   `issues/fixed/2026-12-02-yo-build-uses-a-modified-store-tree-and-trees-are-writable.md`.
+   Landed: trees land read-only; every build re-hashes the trees it uses
+   (about 60 ms CPU for markdown-yo, so no cheaper check was needed) and a
+   modified tree is E1504 naming `yo install`.
 
    The issue docs carry the exact reproducers and error text; this plan does
    not repeat them.

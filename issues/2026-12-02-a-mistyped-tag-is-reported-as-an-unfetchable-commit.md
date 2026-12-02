@@ -4,7 +4,7 @@
 
 ## Reproducer
 
-The project of `issues/2026-12-02-yo-build-locked-accepts-a-lock-that-does-not-satisfy-yo-toml.md` (the remote has tags `v1.0.0` and `v2.0.0` only), with the pin changed to a tag that does not exist and no lock:
+The project of `issues/fixed/2026-12-02-yo-build-locked-accepts-a-lock-that-does-not-satisfy-yo-toml.md` (the remote has tags `v1.0.0` and `v2.0.0` only), with the pin changed to a tag that does not exist and no lock:
 
 ```toml
 [dependencies]

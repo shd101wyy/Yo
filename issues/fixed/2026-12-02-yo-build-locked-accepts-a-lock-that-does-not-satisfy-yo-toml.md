@@ -74,3 +74,26 @@ The pure check already exists: `locked_entry_satisfies` (`src/resolver.yo:868`) 
 ## Test (to land with the fix)
 
 A cli-case that installs a path-or-local-git dependency, edits the pin, then runs `yo build --locked` and expects rc 1 with E1503. It fails today (rc 0).
+
+## Fix (v0.2.84, branch `v0284/buildfix`)
+
+`yo build` now runs the install resolution itself (`resolve_and_fetch`, the
+code `yo install` runs) on every build of a project that declares a dependency
+or has a `yo.lock`, instead of only when a store tree is missing
+(`resolve_build_import_roots`, `src/build-runner.yo`). The resolver reuses
+every lock entry that still satisfies its requirements without the network, so
+an unchanged project pays only the store-tree re-hash; a changed pin is
+re-resolved and `yo.lock` rewritten, and under `--locked` the build fails with
+the same E1503 diff `yo install --locked` prints. The resolver gained a
+`quiet` option (no "yo.lock is up to date." on every build) and a
+`repair_store` option (see the store issue). The now-unused
+`UnavailableImport.fetchable` field is gone.
+
+Regression gates: `tests/cli-cases/build-locked-stale-pin` (install, build,
+move the pin, `build run --locked` → rc 1, E1503 with the diff, `yo.lock`
+unchanged) and `tests/cli-cases/build-reresolves-changed-pin` (the same
+without `--locked` → `yo.lock` rewritten at v2.0.0, `remote 2.0.0` printed).
+
+Not in this fix: `yo check`, `yo compile` and `yo test` still map a dependency
+through the lock by name alone (they never resolve), filed as
+`issues/2026-12-02-yo-check-compile-and-test-resolve-a-dependency-through-a-stale-lock.md`.
