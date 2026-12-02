@@ -8,7 +8,10 @@ starts at v0.2.83 and ends around v0.2.87. AFA-1 and AFA-2 landed in v0.2.83 (§
 "AFA-1, measured" and "AFA-2, measured"). AFA-3 lands in v0.2.84 in two
 parts: AFA-3a embeds a static child's frame in its parent's await slot and
 walks the frames on abort (`async-chain` 1,436 → 346 instructions per
-iteration); AFA-3b keeps a sync-context await's cell on the C stack.** The fact base is `origin/develop`
+iteration); AFA-3b keeps a sync-context await's cell on the C stack. AFA-4a carries
+E-6a: `Future(T)` means the row `Io`, `io.await(f)` and `io.spawn(f)` take
+the receiver as the bundle, and `yo fix --future-io-row` drops the spelled
+row.** The fact base is `origin/develop`
 `1ce232268`. The probes ran on a develop binary carrying the E0614 rider
 (VERDICTS-80), with its own std; their sources and logs are the
 `v81-probes/` directory of the verdict (`MEASURED.txt`).
