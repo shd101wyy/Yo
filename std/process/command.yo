@@ -944,16 +944,13 @@ impl(
     )
   ),
   /// Write bytes into the child's piped stdin. Requires `stdin(Stdio.Piped)`.
-  /// Throws `BadFileDescriptor` once `take_stdin()` has moved the fd out.
+  /// `.Err(BadFileDescriptor)` once `take_stdin()` has moved the fd out.
   write_stdin : (fn(self : &Self, data : &ArrayList(u8), io : Io) -> Impl(Future(Result(usize, IoError), Io)))(
     io.async({ self : &self.*, data : &data.* }(e : Io) => {
       fd := match(
         self._cell.*._stdin_fd,
         .Some(f) => f,
-        .None => {
-          return(.Err(IoError.BadFileDescriptor));
-          i32(-1)
-        }
+        .None => return(.Err(IoError.BadFileDescriptor))
       );
       n := e.await(IO_file.write(fd, data.ptr().unwrap(), u32(data.len()), u64(0), e), e);
       .Ok(usize(try(IoError.check(n))))
@@ -981,10 +978,7 @@ impl(
       fd := match(
         self._cell.*._stdout_fd,
         .Some(f) => f,
-        .None => {
-          return(.Err(IoError.BadFileDescriptor));
-          i32(-1)
-        }
+        .None => return(.Err(IoError.BadFileDescriptor))
       );
       out := try(e.await(_drain_fd(fd, e), e));
       .Ok(out)
@@ -996,10 +990,7 @@ impl(
       fd := match(
         self._cell.*._stderr_fd,
         .Some(f) => f,
-        .None => {
-          return(.Err(IoError.BadFileDescriptor));
-          i32(-1)
-        }
+        .None => return(.Err(IoError.BadFileDescriptor))
       );
       out := try(e.await(_drain_fd(fd, e), e));
       .Ok(out)
