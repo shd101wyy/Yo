@@ -2,7 +2,7 @@
 { rune, String, StringError } :: import("std/string");
 base64 :: import("std/encoding/base64");
 { ArrayList } :: import("std/collections/array-list");
-{ Error, AnyError, Exception } :: import("std/error");
+{ Error, AnyError } :: import("std/error");
 // ===== Encoding Tests =====
 test("base64.encode empty input", {
   data := ArrayList(u8).new();
@@ -79,15 +79,7 @@ test("base64.decode no padding", {
   assert(bytes(usize(2)) == u8(110), "byte 2 = n");
 });
 test("base64.decode invalid character error", {
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
-  );
-  base64.decode_exn(String.from("!!!!"), exn);
-  assert(false, "invalid chars should have thrown");
+  assert(base64.decode(String.from("!!!!")).is_err(), "invalid chars are an error");
 });
 // ===== Roundtrip Tests =====
 test("base64 roundtrip", {
@@ -171,40 +163,19 @@ test("whitespace inside base64 text is rejected, like any other non-alphabet byt
 // ===== Canonical-form rejection =====
 // issues/fixed/base64-decode-accepted-impossible-lengths-and-trailing-bits.md
 test("base64.decode rejects a length of 1 mod 4", {
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
+  assert(
+    base64.decode(String.from("QUJDR")).is_err(),
+    "a lone trailing sextet encodes nothing and is InvalidLength"
   );
-  base64.decode_exn(String.from("QUJDR"), exn);
-  assert(false, "a lone trailing sextet encodes nothing and must throw InvalidLength");
 });
 test("base64.decode rejects non-zero trailing bits in a two-symbol group", {
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
-  );
   // "QR": Q=16, R=17 → the second symbol's low four bits are 0001, which no
   // byte can occupy. The canonical encoding of 0x41 is "QQ==".
-  base64.decode_exn(String.from("QR=="), exn);
-  assert(false, "must throw InvalidLastSymbol");
+  assert(base64.decode(String.from("QR==")).is_err(), "must be InvalidLastSymbol");
 });
 test("base64.decode rejects non-zero trailing bits in a three-symbol group", {
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
-  );
   // "QUJ": J=9 → low two bits 01. "AB" encodes canonically as "QUI=".
-  base64.decode_exn(String.from("QUJ="), exn);
-  assert(false, "must throw InvalidLastSymbol");
+  assert(base64.decode(String.from("QUJ=")).is_err(), "must be InvalidLastSymbol");
 });
 test("base64.decode still accepts the canonical short groups, padded or not", {
   a := base64.decode(String.from("QQ==")).unwrap();

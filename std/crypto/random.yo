@@ -7,14 +7,14 @@
 //! ```yo
 //! { random_u64, uuid_v4 } :: import("std/crypto/random");
 //!
-//! id := uuid_v4(exn); // "550e8400-e29b-41d4-a716-446655440000"
+//! id := uuid_v4().unwrap(); // "550e8400-e29b-41d4-a716-446655440000"
 //! ```
 //!
-//! Every function here takes an `exn : Exception`: reading OS entropy can
-//! fail, and a CSPRNG that silently returns a weak value on failure is
+//! Every function here returns `Result(_, CryptoError)`: reading OS entropy
+//! can fail, and a CSPRNG that silently returns a weak value on failure is
 //! worse than one that stops. `std/rand` is the unseeded-quality
-//! counterpart for simulations and shuffles — it is faster, needs no
-//! `exn`, and is NOT for keys, tokens or nonces.
+//! counterpart for simulations and shuffles — it is faster, cannot fail,
+//! and is NOT for keys, tokens or nonces.
 //!
 //! ## Stability
 //!
@@ -22,10 +22,10 @@
 //! `random_range`, a 53-bit `random_f64`, and a `getrandom` loop that no
 //! longer accepts a short read: `plans/archive/STD_API_AUDIT.md` C5), and
 //! `tests/crypto/random.test.yo` covers the bounds and the format. What is
-//! not settled is how failure is reported. This module THROWS on an
+//! not settled is how failure is reported. This module returns `.Err` on an
 //! entropy failure and PANICS on an empty `random_range` — two failure
-//! modes in one call — while `std/rand`'s `rand_u32` / `rand_range` take
-//! no `exn` at all, so the same question is answered two ways in `std`.
+//! modes in one call — while `std/rand`'s `rand_u32` / `rand_range` cannot
+//! fail at all, so the same question is answered two ways in `std`.
 //! `uuid_v4` also hands back a `String` rather than a `Uuid` type, so a
 //! caller that needs the bytes back has to re-parse its own output; std
 //! has no `Uuid`. Freezing needs both calls made.
@@ -35,7 +35,7 @@ pragma(Pragma.AllowUnsafe);
 { String } :: import("../string");
 { snprintf } :: import("../libc/stdio");
 hex :: import("../encoding/hex");
-{ Error, AnyError, Exception } :: import("../error");
+{ Error, AnyError } :: import("../error");
 { Display } :: import("../fmt");
 // `IoError.from_errno` already maps an errno to a named variant and renders it,
 // so carrying the real cause needs no new table here. No cycle: std/sys/errors
@@ -86,14 +86,14 @@ extern(
 /// is chunked to the 256-byte `random_get` limit. macOS uses
 /// `arc4random_buf`, Windows `BCryptGenRandom`.
 ///
-/// Throws `CryptoError.Unavailable` when the platform entropy source
-/// refuses. **A short fill is never reported as success** — the earlier
+/// `.Err(CryptoError.Other(...))` when the platform entropy source
+/// refuses, with the cause. **A short fill is never reported as success** — the earlier
 /// single-shot `getrandom` left the tail of the buffer zeroed, which is
 /// predictable material from an apparently successful call.
 ///
 /// This blocks only for as long as the OS needs; it is not async, so
 /// filling a very large buffer on the event-loop thread stalls it.
-random_bytes :: (fn(buf : &mut [u8], exn : Exception) -> unit)({
+random_bytes :: (fn(buf : &mut [u8]) -> Result(unit, CryptoError))({
   buf_ptr := unsafe(__yo_slice_ptr(buf));
   size := __yo_slice_len(buf);
   cond(
@@ -108,7 +108,7 @@ random_bytes :: (fn(buf : &mut [u8], exn : Exception) -> unit)({
           // BCryptGenRandom returns an NTSTATUS, NOT an errno, so it cannot go
           // through `IoError.from_errno` — carry the raw status instead, which
           // is still infinitely more than "unavailable".
-          exn.throw(dyn(Box.new(CryptoError.Other(msg : `BCryptGenRandom failed: NTSTATUS ${r}`))));
+          return(.Err(CryptoError.Other(msg : `BCryptGenRandom failed: NTSTATUS ${r}`)));
         }
       );
     },
@@ -125,7 +125,7 @@ random_bytes :: (fn(buf : &mut [u8], exn : Exception) -> unit)({
         cond(
           (ret < i32(0)) => {
             e_ent := __yo_errno();
-            exn.throw(dyn(Box.new(CryptoError.Other(msg : `getentropy: ${IoError.from_errno(e_ent).to_string()} (errno ${e_ent})`))));
+            return(.Err(CryptoError.Other(msg : `getentropy: ${IoError.from_errno(e_ent).to_string()} (errno ${e_ent})`)));
           },
           true => ()
         );
@@ -155,7 +155,7 @@ random_bytes :: (fn(buf : &mut [u8], exn : Exception) -> unit)({
                 // as "platform random unavailable" told the caller nothing and
                 // left `.Other` with no producer at all
                 // (issues/fixed/crypto-random-reports-every-failure-as-unavailable-and-discards-the-errno.md).
-                exn.throw(dyn(Box.new(CryptoError.Other(msg : `getrandom: ${IoError.from_errno(e_now).to_string()} (errno ${e_now})`))));
+                return(.Err(CryptoError.Other(msg : `getrandom: ${IoError.from_errno(e_now).to_string()} (errno ${e_now})`)));
               }
             );
           },
@@ -165,7 +165,8 @@ random_bytes :: (fn(buf : &mut [u8], exn : Exception) -> unit)({
         );
       });
     }
-  )
+  );
+  .Ok(())
 });
 export(random_bytes);
 // ============================================================================
@@ -173,22 +174,24 @@ export(random_bytes);
 // ============================================================================
 /// A uniform random `u32` — four OS-entropy bytes, assembled
 /// little-endian.
-random_u32 :: (fn(exn : Exception) -> u32)({
+random_u32 :: (fn() -> Result(u32, CryptoError))({
   mut(buf) := Array(u8, usize(4)).fill(u8(0));
-  random_bytes(unsize(&mut buf), exn);
-  u32(buf(usize(0))) |
-    (u32(buf(usize(1))) << u32(8)) |
-      (u32(buf(usize(2))) << u32(16)) |
-        (u32(buf(usize(3))) << u32(24))
-      });
+  try(random_bytes(unsize(&mut buf)));
+  .Ok(
+    u32(buf(usize(0))) |
+      (u32(buf(usize(1))) << u32(8)) |
+        (u32(buf(usize(2))) << u32(16)) |
+          (u32(buf(usize(3))) << u32(24))
+  )
+});
 /// A uniform random `u64`.
 ///
 /// Two `random_u32` draws, so two trips to the OS entropy source: prefer
 /// one `random_bytes` over a buffer when you need many values.
-random_u64 :: (fn(exn : Exception) -> u64)({
-  lo := u64(random_u32(exn));
-  hi := u64(random_u32(exn));
-  lo | (hi << u64(32))
+random_u64 :: (fn() -> Result(u64, CryptoError))({
+  lo := u64(try(random_u32()));
+  hi := u64(try(random_u32()));
+  .Ok(lo | (hi << u64(32)))
 });
 // The old version divided by u64::MAX, which produced the CLOSED range
 // [0.0, 1.0] and results rounded off the 53-bit grid
@@ -198,11 +201,11 @@ random_u64 :: (fn(exn : Exception) -> u64)({
 ///
 /// Built from the top 53 bits of a `u64` draw, the double mantissa width,
 /// so every result is exactly representable and `1.0` is unreachable.
-random_f64 :: (fn(exn : Exception) -> f64)(
-  f64(random_u64(exn) >> u64(11)) / f64(9007199254740992.0)
+random_f64 :: (fn() -> Result(f64, CryptoError))(
+  .Ok(f64(try(random_u64()) >> u64(11)) / f64(9007199254740992.0))
 );
 /// A uniform random integer in the half-open range `r` — write it with
-/// `..`: `random_range(i64(10) .. i64(20), exn)`.
+/// `..`: `random_range(i64(10) .. i64(20))`.
 ///
 /// The bound is a `Range(i64)` rather than two `i64` parameters so the
 /// half-open end is visible AT THE CALL SITE, and so this reads the same
@@ -221,7 +224,7 @@ random_f64 :: (fn(exn : Exception) -> f64)(
 /// Plain `draw % span` would over-weight the low residues whenever the
 /// span does not divide 2^64, which is a real bias in a module advertising
 /// cryptographic security (plans/archive/STD_API_AUDIT.md C5).
-random_range :: (fn(r : Range(i64), exn : Exception) -> i64)(
+random_range :: (fn(r : Range(i64)) -> Result(i64, CryptoError))(
   cond(
     (r.end <= r.start) => __yo_panic("random_range: empty range (end <= start)"),
     true => {
@@ -243,14 +246,14 @@ random_range :: (fn(r : Range(i64), exn : Exception) -> i64)(
         // uspan divides 2^64: no bias, accept everything
         true => (max_u64 - rem)
       );
-      mut(draw) := random_u64(exn);
+      mut(draw) := try(random_u64());
       while(draw > limit, {
-        draw = random_u64(exn);
+        draw = try(random_u64());
       });
       // Pattern arithmetic in u64: `r.start + offset` as a SIGNED add
       // under/overflows for wide ranges (start = MIN, offset past 2^63) even
       // though the drawn value itself is always representable.
-      i64(u64(r.start).wrapping_add(draw % uspan))
+      .Ok(i64(u64(r.start).wrapping_add(draw % uspan)))
     }
   )
 );
@@ -265,10 +268,10 @@ export(random_u32, random_u64, random_f64, random_range);
 /// variant bits are set as the RFC requires, so two of the 128 bits are
 /// fixed. Returns a `String`, not a `Uuid` value — std has no UUID type —
 /// so a caller that needs the bytes must decode the hex again.
-uuid_v4 :: (fn(exn : Exception) -> String)({
+uuid_v4 :: (fn() -> Result(String, CryptoError))({
   mut(bytes) := ArrayList(u8).with_capacity(usize(16));
   mut(buf) := Array(u8, usize(16)).fill(u8(0));
-  random_bytes(unsize(&mut buf), exn);
+  try(random_bytes(unsize(&mut buf)));
   // Set version bits (v4)
   buf(usize(6)) = ((buf(usize(6)) & u8(0x0F)) | u8(0x40));
   // Set variant bits
@@ -294,6 +297,6 @@ uuid_v4 :: (fn(exn : Exception) -> String)({
     );
     out.push(hex_bytes.byte_at(j));
   });
-  String.from_bytes(out)
+  .Ok(String.from_bytes(out))
 });
 export(uuid_v4);

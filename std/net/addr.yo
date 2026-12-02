@@ -11,19 +11,17 @@
 //! { IpAddr, SocketAddr } :: import("std/net/addr");
 //!
 //! addr := SocketAddr.new(IpAddr.loopback_v4(), u16(8080));
-//! peer := SocketAddr.parse(`[::1]:80`, exn); // throws on bad input
+//! peer := SocketAddr.parse(`[::1]:80`); // .Err(NetError) on bad input
 //! ```
 //!
 //! ## Stability
 //!
-//! unstable — the PARSE half violates a decided convention and is expected
-//! to change shape. `IpAddr.parse` / `parse_v4` / `parse_v6` and
-//! `SocketAddr.parse` are pure text decoders that report failure by THROWING
-//! through `Exception`, with the reason in a `NetError.Other(String)`
-//! message; D13 makes `Result` the primary spelling for a pure decoder (that
-//! is what `Url.parse` was flipped to) and D1 rules out stringly-typed
-//! errors, so the expected end state is `Result(_, AddrParseError)` — Rust's
-//! `AddrParseError` — with the `*_exn` wrapper on the side. The address
+//! unstable — the PARSE half's error type is expected to change.
+//! `IpAddr.parse` / `parse_v4` / `parse_v6` and `SocketAddr.parse` are pure
+//! text decoders that return `Result(_, NetError)`, with the reason in a
+//! `NetError.Other(String)` message; D1 rules out stringly-typed errors, so
+//! the expected end state is `Result(_, AddrParseError)` — Rust's
+//! `AddrParseError`. The address
 //! TYPES themselves (variants, constructors, `to_string`, the four trait
 //! impls) match Rust and are not expected to move; freezing waits on the
 //! parse-error decision.
@@ -35,7 +33,7 @@ pragma(Pragma.AllowUnsafe);
 { snprintf } :: import("../libc/stdio");
 { GlobalAllocator } :: import("../allocator");
 { malloc, free } :: GlobalAllocator;
-{ Error, AnyError, Exception } :: import("../error");
+{ Error, AnyError } :: import("../error");
 // ============================================================================
 // IpAddr
 // ============================================================================
@@ -66,11 +64,11 @@ derive(IpAddr, Copy, Clone);
 impl(
   IpAddr,
   /// Parse an IPv4 address from a dotted-decimal `String` (e.g. "127.0.0.1").
-  /// Throws on invalid input. Exactly four octets of 1–3 decimal digits, each
+  /// `.Err` on invalid input. Exactly four octets of 1–3 decimal digits, each
   /// 0–255, no leading zeros (`01.2.3.4` is rejected, as Rust's
   /// `Ipv4Addr::from_str` does — octal ambiguity), no empty octet (`1..2.3`,
   /// `1.2.3.` and `...` are rejected, not 0-filled).
-  parse_v4 : (fn(s : &String, exn : Exception) -> IpAddr)({
+  parse_v4 : (fn(s : &String) -> Result(IpAddr, NetError))({
     bytes := &s.*;
     mut(parts) := Array(u8, usize(4)).fill(u8(0));
     mut(part_idx) := usize(0);
@@ -86,10 +84,10 @@ impl(
           // '.' separator
           cond(
             (part_idx >= usize(3)) => {
-              exn.throw(dyn(Box.new(NetError.Other(String.from("invalid IPv4 address")))));
+              return(.Err(NetError.Other(String.from("invalid IPv4 address"))));
             },
             (digits == usize(0)) => {
-              exn.throw(dyn(Box.new(NetError.Other(String.from("empty IPv4 octet")))));
+              return(.Err(NetError.Other(String.from("empty IPv4 octet"))));
             },
             true => ()
           );
@@ -103,7 +101,7 @@ impl(
           // only at the separator, so `4294967297.0.0.0` wrapped to 1.0.0.0.
           cond(
             ((digits > usize(0)) && (val == u32(0))) => {
-              exn.throw(dyn(Box.new(NetError.Other(String.from("leading zero in IPv4 octet")))));
+              return(.Err(NetError.Other(String.from("leading zero in IPv4 octet"))));
             },
             true => ()
           );
@@ -111,30 +109,30 @@ impl(
           digits = (digits + usize(1));
           cond(
             (val > u32(255)) => {
-              exn.throw(dyn(Box.new(NetError.Other(String.from("IPv4 octet out of range")))));
+              return(.Err(NetError.Other(String.from("IPv4 octet out of range"))));
             },
             true => ()
           );
         },
         true => {
-          exn.throw(dyn(Box.new(NetError.Other(String.from("invalid character in IPv4 address")))));
+          return(.Err(NetError.Other(String.from("invalid character in IPv4 address"))));
         }
       );
       i = (i + usize(1));
     });
     cond(
       (part_idx != usize(3)) => {
-        exn.throw(dyn(Box.new(NetError.Other(String.from("invalid IPv4 address")))));
+        return(.Err(NetError.Other(String.from("invalid IPv4 address"))));
       },
       (digits == usize(0)) => {
-        exn.throw(dyn(Box.new(NetError.Other(String.from("empty IPv4 octet")))));
+        return(.Err(NetError.Other(String.from("empty IPv4 octet"))));
       },
       true => ()
     );
     parts(usize(3)) = u8(val);
-    .V4(parts(usize(0)), parts(usize(1)), parts(usize(2)), parts(usize(3)))
+    .Ok(.V4(parts(usize(0)), parts(usize(1)), parts(usize(2)), parts(usize(3))))
   }),
-  /// Parse an IPv6 address from its text form (RFC 4291 §2.2), throwing on
+  /// Parse an IPv6 address from its text form (RFC 4291 §2.2); `.Err` on
   /// invalid input.
   ///
   /// Accepts all three RFC forms:
@@ -150,12 +148,12 @@ impl(
   /// leading or trailing `:`, a non-hex byte, and a dotted-quad anywhere but
   /// at the end. A zone id (`%eth0`) is NOT accepted — it identifies an
   /// interface, not an address, and `IpAddr` has nowhere to put it.
-  parse_v6 : (fn(s : &String, exn : Exception) -> IpAddr)({
+  parse_v6 : (fn(s : &String) -> Result(IpAddr, NetError))({
     bytes := &s.*;
     n := bytes.len();
     cond(
       (n == usize(0)) => {
-        exn.throw(dyn(Box.new(NetError.Other(String.from("empty IPv6 address")))));
+        return(.Err(NetError.Other(String.from("empty IPv6 address"))));
       },
       true => ()
     );
@@ -194,7 +192,7 @@ impl(
                     seen_double => {
                       cond(
                         (tail_len >= usize(8)) => {
-                          exn.throw(dyn(Box.new(NetError.Other(String.from("too many groups in IPv6 address")))));
+                          return(.Err(NetError.Other(String.from("too many groups in IPv6 address"))));
                         },
                         true => ()
                       );
@@ -204,7 +202,7 @@ impl(
                     true => {
                       cond(
                         (head_len >= usize(8)) => {
-                          exn.throw(dyn(Box.new(NetError.Other(String.from("too many groups in IPv6 address")))));
+                          return(.Err(NetError.Other(String.from("too many groups in IPv6 address"))));
                         },
                         true => ()
                       );
@@ -219,7 +217,7 @@ impl(
               );
               cond(
                 seen_double => {
-                  exn.throw(dyn(Box.new(NetError.Other(String.from("IPv6 address may contain only one '::'")))));
+                  return(.Err(NetError.Other(String.from("IPv6 address may contain only one '::'"))));
                 },
                 true => ()
               );
@@ -228,7 +226,7 @@ impl(
               // A THIRD colon is not part of the compression run.
               cond(
                 ((i < n) && (bytes.byte_at(i) == _ASCII_COLON)) => {
-                  exn.throw(dyn(Box.new(NetError.Other(String.from("empty group in IPv6 address")))));
+                  return(.Err(NetError.Other(String.from("empty group in IPv6 address"))));
                 },
                 true => ()
               );
@@ -238,10 +236,10 @@ impl(
             (acc_digits == usize(0)) => {
               cond(
                 (i == usize(0)) => {
-                  exn.throw(dyn(Box.new(NetError.Other(String.from("IPv6 address may not start with a single ':'")))));
+                  return(.Err(NetError.Other(String.from("IPv6 address may not start with a single ':'"))));
                 },
                 true => {
-                  exn.throw(dyn(Box.new(NetError.Other(String.from("empty group in IPv6 address")))));
+                  return(.Err(NetError.Other(String.from("empty group in IPv6 address"))));
                 }
               );
             },
@@ -250,7 +248,7 @@ impl(
                 seen_double => {
                   cond(
                     (tail_len >= usize(8)) => {
-                      exn.throw(dyn(Box.new(NetError.Other(String.from("too many groups in IPv6 address")))));
+                      return(.Err(NetError.Other(String.from("too many groups in IPv6 address"))));
                     },
                     true => ()
                   );
@@ -260,7 +258,7 @@ impl(
                 true => {
                   cond(
                     (head_len >= usize(8)) => {
-                      exn.throw(dyn(Box.new(NetError.Other(String.from("too many groups in IPv6 address")))));
+                      return(.Err(NetError.Other(String.from("too many groups in IPv6 address"))));
                     },
                     true => ()
                   );
@@ -280,12 +278,12 @@ impl(
           // to the end of the string is the IPv4 part.
           cond(
             (acc_digits == usize(0)) => {
-              exn.throw(dyn(Box.new(NetError.Other(String.from("malformed embedded IPv4 in IPv6 address")))));
+              return(.Err(NetError.Other(String.from("malformed embedded IPv4 in IPv6 address"))));
             },
             true => ()
           );
           v4_start := (i - acc_digits);
-          v4 := Self.parse_v4(s.substring(v4_start, n), exn);
+          v4 := try(Self.parse_v4(s.substring(v4_start, n)));
           match(
             v4,
             .V4(a, bb, c, d) => {
@@ -293,7 +291,7 @@ impl(
                 seen_double => {
                   cond(
                     (tail_len > usize(6)) => {
-                      exn.throw(dyn(Box.new(NetError.Other(String.from("too many groups in IPv6 address")))));
+                      return(.Err(NetError.Other(String.from("too many groups in IPv6 address"))));
                     },
                     true => ()
                   );
@@ -304,7 +302,7 @@ impl(
                 true => {
                   cond(
                     (head_len > usize(6)) => {
-                      exn.throw(dyn(Box.new(NetError.Other(String.from("too many groups in IPv6 address")))));
+                      return(.Err(NetError.Other(String.from("too many groups in IPv6 address"))));
                     },
                     true => ()
                   );
@@ -327,7 +325,7 @@ impl(
             .Some(d) => {
               cond(
                 (acc_digits >= usize(4)) => {
-                  exn.throw(dyn(Box.new(NetError.Other(String.from("IPv6 group has more than 4 hex digits")))));
+                  return(.Err(NetError.Other(String.from("IPv6 group has more than 4 hex digits"))));
                 },
                 true => ()
               );
@@ -336,7 +334,7 @@ impl(
               i = (i + usize(1));
             },
             .None => {
-              exn.throw(dyn(Box.new(NetError.Other(String.from("invalid character in IPv6 address")))));
+              return(.Err(NetError.Other(String.from("invalid character in IPv6 address"))));
             }
           )
       );
@@ -348,7 +346,7 @@ impl(
           seen_double => {
             cond(
               (tail_len >= usize(8)) => {
-                exn.throw(dyn(Box.new(NetError.Other(String.from("too many groups in IPv6 address")))));
+                return(.Err(NetError.Other(String.from("too many groups in IPv6 address"))));
               },
               true => ()
             );
@@ -358,7 +356,7 @@ impl(
           true => {
             cond(
               (head_len >= usize(8)) => {
-                exn.throw(dyn(Box.new(NetError.Other(String.from("too many groups in IPv6 address")))));
+                return(.Err(NetError.Other(String.from("too many groups in IPv6 address"))));
               },
               true => ()
             );
@@ -372,10 +370,10 @@ impl(
       ((n > usize(0)) && (bytes.byte_at(n - usize(1)) == _ASCII_COLON)) => {
         cond(
           !seen_double => {
-            exn.throw(dyn(Box.new(NetError.Other(String.from("IPv6 address may not end with a single ':'")))));
+            return(.Err(NetError.Other(String.from("IPv6 address may not end with a single ':'"))));
           },
           ((n >= usize(2)) && (bytes.byte_at(n - usize(2)) != _ASCII_COLON)) => {
-            exn.throw(dyn(Box.new(NetError.Other(String.from("IPv6 address may not end with a single ':'")))));
+            return(.Err(NetError.Other(String.from("IPv6 address may not end with a single ':'"))));
           },
           true => ()
         );
@@ -386,15 +384,15 @@ impl(
     cond(
       // Without a `::` every one of the eight groups must be written out.
       (!seen_double && (total != usize(8))) => {
-        exn.throw(dyn(Box.new(NetError.Other(String.from("IPv6 address needs 8 groups or a '::'")))));
+        return(.Err(NetError.Other(String.from("IPv6 address needs 8 groups or a '::'"))));
       },
       (total > usize(8)) => {
-        exn.throw(dyn(Box.new(NetError.Other(String.from("too many groups in IPv6 address")))));
+        return(.Err(NetError.Other(String.from("too many groups in IPv6 address"))));
       },
       // `::` must stand for at least one zero group, so a compressed form
       // that already spells all eight is wrong (RFC 5952 §4.2.2).
       (seen_double && (total == usize(8))) => {
-        exn.throw(dyn(Box.new(NetError.Other(String.from("'::' in an IPv6 address that already has 8 groups")))));
+        return(.Err(NetError.Other(String.from("'::' in an IPv6 address that already has 8 groups"))));
       },
       true => ()
     );
@@ -404,7 +402,7 @@ impl(
       segs((usize(8) - tail_len) + t) = tail(t);
       t = (t + usize(1));
     });
-    .V6(segs)
+    .Ok(.V6(segs))
   }),
   /// Parse either family, choosing by whether the text contains a `:`.
   ///
@@ -412,10 +410,10 @@ impl(
   /// the discriminator is exact — no try-one-then-the-other, and a malformed
   /// address reports the error for the family it was clearly meant to be
   /// rather than the second parser's confusing complaint.
-  parse : (fn(s : &String, exn : Exception) -> IpAddr)(
+  parse : (fn(s : &String) -> Result(IpAddr, NetError))(
     cond(
-      s.contains(`:`) => Self.parse_v6(s, exn),
-      true => Self.parse_v4(s, exn)
+      s.contains(`:`) => Self.parse_v6(s),
+      true => Self.parse_v4(s)
     )
   ),
   /// Return the IPv4 loopback address (127.0.0.1).
@@ -784,10 +782,10 @@ export(IpAddr);
 // A port is `0..=65535`. Parsed here rather than with `parse(i32)` so the range
 // is enforced: `parse(i32)` of `70000` succeeds and `u16` would truncate it to
 // 4464 — a silently WRONG port rather than a rejected one.
-_parse_port :: (fn(s : &String, exn : Exception) -> u16)({
+_parse_port :: (fn(s : &String) -> Result(u16, NetError))({
   cond(
     s.is_empty() => {
-      exn.throw(dyn(Box.new(NetError.Other(String.from("empty port in socket address")))));
+      return(.Err(NetError.Other(String.from("empty port in socket address"))));
     },
     true => ()
   );
@@ -798,20 +796,20 @@ _parse_port :: (fn(s : &String, exn : Exception) -> u16)({
     b := bytes.byte_at(i);
     cond(
       ((b < _ASCII_ZERO) || (b > _ASCII_NINE)) => {
-        exn.throw(dyn(Box.new(NetError.Other(String.from("port is not a number")))));
+        return(.Err(NetError.Other(String.from("port is not a number"))));
       },
       true => ()
     );
     v = ((v * u32(10)) + u32(b - _ASCII_ZERO));
     cond(
       (v > u32(65535)) => {
-        exn.throw(dyn(Box.new(NetError.Other(String.from("port is above 65535")))));
+        return(.Err(NetError.Other(String.from("port is above 65535"))));
       },
       true => ()
     );
     i = (i + usize(1));
   });
-  u16(v)
+  .Ok(u16(v))
 });
 /// An IP address paired with a port number — Rust's `SocketAddr`, except
 /// that it is ONE type rather than Rust's `SocketAddrV4`/`SocketAddrV6` pair,
@@ -839,13 +837,13 @@ impl(
   any : (fn(port : u16) -> Self)(
     Self(ip : IpAddr.any_v4(), port : port)
   ),
-  /// Parse `host:port`, throwing on invalid input.
+  /// Parse `host:port`; `.Err` on invalid input.
   ///
   /// A V6 host MUST be bracketed — `[::1]:80` — because a bare `::1:80` is
   /// ambiguous: `80` could be the port or the last group. That is exactly why
   /// RFC 3986 §3.2.2 introduced the brackets, and why this rejects the
   /// unbracketed form rather than guessing.
-  parse : (fn(s : &String, exn : Exception) -> Self)(
+  parse : (fn(s : &String) -> Result(Self, NetError))(
     cond(
       s.starts_with(`[`) =>
         match(
@@ -855,16 +853,18 @@ impl(
             rest := s.substring(close + usize(1), s.len());
             cond(
               !rest.starts_with(`:`) => {
-                exn.throw(dyn(Box.new(NetError.Other(String.from("expected ':port' after the bracketed host")))));
+                return(.Err(NetError.Other(String.from("expected ':port' after the bracketed host"))));
               },
               true => ()
             );
-            Self(
-              ip : IpAddr.parse_v6(&host, exn),
-              port : _parse_port(rest.substring(usize(1), rest.len()), exn)
+            .Ok(
+              Self(
+                ip : try(IpAddr.parse_v6(&host)),
+                port : try(_parse_port(rest.substring(usize(1), rest.len())))
+              )
             )
           },
-          .None => exn.throw(dyn(Box.new(NetError.Other(String.from("unclosed '[' in socket address")))))
+          .None => return(.Err(NetError.Other(String.from("unclosed '[' in socket address"))))
         ),
       true =>
         match(
@@ -874,16 +874,18 @@ impl(
             // A second colon means a bare V6 host, which must be bracketed.
             cond(
               host.contains(`:`) => {
-                exn.throw(dyn(Box.new(NetError.Other(String.from("an IPv6 host must be bracketed, as in [::1]:80")))));
+                return(.Err(NetError.Other(String.from("an IPv6 host must be bracketed, as in [::1]:80"))));
               },
               true => ()
             );
-            Self(
-              ip : IpAddr.parse_v4(&host, exn),
-              port : _parse_port(s.substring(colon + usize(1), s.len()), exn)
+            .Ok(
+              Self(
+                ip : try(IpAddr.parse_v4(&host)),
+                port : try(_parse_port(s.substring(colon + usize(1), s.len())))
+              )
             )
           },
-          .None => exn.throw(dyn(Box.new(NetError.Other(String.from("socket address needs a ':port'")))))
+          .None => return(.Err(NetError.Other(String.from("socket address needs a ':port'"))))
         )
     )
   )

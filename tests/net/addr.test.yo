@@ -7,7 +7,7 @@ pragma(Pragma.AllowUnsafe);
 { hash_one } :: import("std/hash");
 { HashMap } :: import("std/collections/hash-map");
 { NetError } :: import("std/net/errors");
-{ Error, AnyError, Exception } :: import("std/error");
+{ Error, AnyError } :: import("std/error");
 // ============================================================================
 // IpAddr tests
 // ============================================================================
@@ -102,66 +102,24 @@ test("IpAddr.any_v4 returns 0.0.0.0", {
   assert(s == `0.0.0.0`, "should be 0.0.0.0");
 });
 test("IpAddr.parse_v4 valid address", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  addr := IpAddr.parse_v4(`192.168.1.100`, exn);
+  addr := IpAddr.parse_v4(`192.168.1.100`).expect("unexpected error");
   assert(addr.is_v4(), "should be v4");
   s := addr.to_string();
   unsafe(printf("  parsed = %s\n", s.to_cstr().ptr().unwrap()));
   assert(s == `192.168.1.100`, "should be 192.168.1.100");
 });
 test("IpAddr.parse_v4 loopback", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  addr := IpAddr.parse_v4(`127.0.0.1`, exn);
+  addr := IpAddr.parse_v4(`127.0.0.1`).expect("unexpected error");
   assert(addr.is_loopback(), "should be loopback");
 });
 test("IpAddr.parse_v4 invalid address", {
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
-  );
-  IpAddr.parse_v4(`999.0.0.1`, exn);
-  assert(false, "should fail for out of range");
+  assert(IpAddr.parse_v4(`999.0.0.1`).is_err(), "should fail for out of range");
 });
 test("IpAddr.parse_v4 too few octets", {
-  exn := Exception(
-    throw : (
-      err -> {
-        unsafe(printf("  correctly rejected\n"));
-        unwind(());
-      }
-    )
-  );
-  IpAddr.parse_v4(`1.2.3`, exn);
-  assert(false, "should fail for too few octets");
+  assert(IpAddr.parse_v4(`1.2.3`).is_err(), "should fail for too few octets");
 });
 test("IpAddr.parse_v4 invalid char", {
-  exn := Exception(
-    throw : (
-      err -> {
-        unsafe(printf("  correctly rejected\n"));
-        unwind(());
-      }
-    )
-  );
-  IpAddr.parse_v4(`1.2.3.abc`, exn);
-  assert(false, "should fail for invalid char");
+  assert(IpAddr.parse_v4(`1.2.3.abc`).is_err(), "should fail for invalid char");
 });
 // ============================================================================
 // SocketAddr tests
@@ -188,29 +146,13 @@ test("SocketAddr.any creates any address", {
   assert(s == `0.0.0.0:9090`, "should be 0.0.0.0:9090");
 });
 test("IpAddr V4 to_string various addresses", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  addr := IpAddr.parse_v4(`10.0.0.1`, exn);
+  addr := IpAddr.parse_v4(`10.0.0.1`).expect("unexpected error");
   s := addr.to_string();
   unsafe(printf("  10.0.0.1 = %s\n", s.to_cstr().ptr().unwrap()));
   assert(s == `10.0.0.1`, "should match");
 });
 test("SocketAddr with parsed IP", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  ip := IpAddr.parse_v4(`10.20.30.40`, exn);
+  ip := IpAddr.parse_v4(`10.20.30.40`).expect("unexpected error");
   addr := SocketAddr.new(ip, u16(443));
   s := addr.to_string();
   unsafe(printf("  addr = %s\n", s.to_cstr().ptr().unwrap()));
@@ -224,15 +166,7 @@ test("SocketAddr with parsed IP", {
 // leading zeros (`"01.2.3.4"`, octal ambiguity) — so do we now.
 // issues/fixed/ipaddr-parse-v4-accepts-empty-and-wrapping-octets.md
 _must_reject_v4 :: (fn(s : &String) -> unit)({
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
-  );
-  IpAddr.parse_v4(s, exn);
-  assert(false, `parse_v4 accepted ${s}`);
+  assert(IpAddr.parse_v4(s).is_err(), `parse_v4 accepted ${s}`);
 });
 test("IpAddr.parse_v4 rejects empty octets", {
   _must_reject_v4(`...`);
@@ -248,15 +182,8 @@ test("IpAddr.parse_v4 rejects an octet that wraps the accumulator", {
 test("IpAddr.parse_v4 rejects leading zeros like Rust", {
   _must_reject_v4(`01.2.3.4`);
   _must_reject_v4(`1.2.3.007`);
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "0.0.0.0 is valid");
-        unwind(());
-      }
-    )
-  );
-  z := IpAddr.parse_v4(`0.0.0.0`, exn);
+
+  z := IpAddr.parse_v4(`0.0.0.0`).expect("0.0.0.0 is valid");
   assert(z.to_string() == "0.0.0.0", "a lone 0 octet is not a leading zero");
 });
 // ============================================================================
@@ -320,29 +247,20 @@ test("SocketAddr Eq, Ord, Clone and use as a HashMap key", {
 // IpAddr.parse_v6 / IpAddr.parse
 // ============================================================================
 _must_reject_v6 :: (fn(s : &String) -> unit)({
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
-  );
-  IpAddr.parse_v6(s, exn);
-  assert(false, `parse_v6 accepted ${s}`);
+  assert(IpAddr.parse_v6(s).is_err(), `parse_v6 accepted ${s}`);
 });
 _ok_v6 :: (fn(s : &String) -> IpAddr)({
-  exn := Exception(
-    throw : (
-      err -> {
-        eprintln(`  parse_v6 rejected a valid address: ${err.*}`);
-        assert(false, "parse_v6 must accept this");
-        // Unreachable past the assert, but an `unwind` value is the enclosing
-        // fn's result type — this fn returns an IpAddr, not unit.
-        unwind(IpAddr.V4(u8(0), u8(0), u8(0), u8(0)));
-      }
-    )
-  );
-  IpAddr.parse_v6(s, exn)
+  match(
+    IpAddr.parse_v6(s),
+    .Ok(v) => v,
+    .Err(err) => {
+      eprintln(`  parse_v6 rejected a valid address: ${err}`);
+      assert(false, "parse_v6 must accept this");
+      // Unreachable past the assert, but an `unwind` value is the enclosing
+      // fn's result type — this fn returns an IpAddr, not unit.
+      return(IpAddr.V4(u8(0), u8(0), u8(0), u8(0)));
+    }
+  )
 });
 test("IpAddr.parse_v6 accepts the full eight-group form", {
   a := _ok_v6(`2001:0db8:0000:0000:0000:0000:0002:0001`);
@@ -443,28 +361,33 @@ test("IpAddr.parse_v6 round-trips through to_string", {
   assert(_ok_v6(IpAddr.loopback_v6().to_string()) == IpAddr.loopback_v6(), "loopback round-trips");
 });
 _must_reject_parse :: (fn(s : &String) -> unit)({
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
-  );
-  IpAddr.parse(s, exn);
-  assert(false, `parse accepted ${s}`);
+  assert(IpAddr.parse(s).is_err(), `parse accepted ${s}`);
 });
 test("IpAddr.parse dispatches on the presence of a colon", {
-  exn := Exception(
-    throw : (
-      err -> {
-        eprintln(`  parse rejected a valid address: ${err.*}`);
+  assert(
+    match(
+      IpAddr.parse(`127.0.0.1`),
+      .Ok(v) => v,
+      .Err(err) => {
+        eprintln(`  parse rejected a valid address: ${err}`);
         assert(false, "must accept");
-        unwind(());
+        return(());
       }
-    )
+    ) == IpAddr.loopback_v4(),
+    "no colon means v4"
   );
-  assert(IpAddr.parse(`127.0.0.1`, exn) == IpAddr.loopback_v4(), "no colon means v4");
-  assert(IpAddr.parse(`::1`, exn) == IpAddr.loopback_v6(), "a colon means v6");
+  assert(
+    match(
+      IpAddr.parse(`::1`),
+      .Ok(v) => v,
+      .Err(err) => {
+        eprintln(`  parse rejected a valid address: ${err}`);
+        assert(false, "must accept");
+        return(());
+      }
+    ) == IpAddr.loopback_v6(),
+    "a colon means v6"
+  );
   // A malformed address reports the error for the family it was meant to be.
   _must_reject_parse(`1.2.3`);
   _must_reject_parse(`1:2:3`);
@@ -536,37 +459,80 @@ test("IpAddr.is_link_local covers 169.254/16 and fe80::/10", {
   assert(!_ok_v6(`fec0::1`).is_link_local(), "fec0 is outside fe80::/10");
 });
 _must_reject_sockaddr :: (fn(s : &String) -> unit)({
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
-  );
-  SocketAddr.parse(s, exn);
-  assert(false, `SocketAddr.parse accepted ${s}`);
+  assert(SocketAddr.parse(s).is_err(), `SocketAddr.parse accepted ${s}`);
 });
 test("SocketAddr.parse takes host:port and requires brackets for V6", {
-  exn := Exception(
-    throw : (
-      err -> {
-        eprintln(`  rejected a valid socket address: ${err.*}`);
-        assert(false, "must accept");
-        unwind(());
-      }
-    )
+  a := match(
+    SocketAddr.parse(`127.0.0.1:8080`),
+    .Ok(v) => v,
+    .Err(err) => {
+      eprintln(`  rejected a valid socket address: ${err}`);
+      assert(false, "must accept");
+      return(());
+    }
   );
-  a := SocketAddr.parse(`127.0.0.1:8080`, exn);
   assert(a.ip == IpAddr.loopback_v4(), "host parsed");
   assert(a.port == u16(8080), "port parsed");
-  b := SocketAddr.parse(`[::1]:443`, exn);
+  b := match(
+    SocketAddr.parse(`[::1]:443`),
+    .Ok(v) => v,
+    .Err(err) => {
+      eprintln(`  rejected a valid socket address: ${err}`);
+      assert(false, "must accept");
+      return(());
+    }
+  );
   assert(b.ip == IpAddr.loopback_v6(), "bracketed V6 host parsed");
   assert(b.port == u16(443), "and its port");
-  assert(SocketAddr.parse(`0.0.0.0:0`, exn).port == u16(0), "port 0 is legal — it means 'any'");
-  assert(SocketAddr.parse(`[2001:db8::1]:65535`, exn).port == u16(65535), "the top port");
+  assert(
+    match(
+      SocketAddr.parse(`0.0.0.0:0`),
+      .Ok(v) => v,
+      .Err(err) => {
+        eprintln(`  rejected a valid socket address: ${err}`);
+        assert(false, "must accept");
+        return(());
+      }
+    ).port == u16(0),
+    "port 0 is legal — it means 'any'"
+  );
+  assert(
+    match(
+      SocketAddr.parse(`[2001:db8::1]:65535`),
+      .Ok(v) => v,
+      .Err(err) => {
+        eprintln(`  rejected a valid socket address: ${err}`);
+        assert(false, "must accept");
+        return(());
+      }
+    ).port == u16(65535),
+    "the top port"
+  );
   // to_string already brackets a V6 host, so a socket address round-trips.
-  assert(SocketAddr.parse(b.to_string(), exn) == b, "to_string round-trips through parse");
-  assert(SocketAddr.parse(a.to_string(), exn) == a, "and so does a V4 one");
+  assert(
+    match(
+      SocketAddr.parse(b.to_string()),
+      .Ok(v) => v,
+      .Err(err) => {
+        eprintln(`  rejected a valid socket address: ${err}`);
+        assert(false, "must accept");
+        return(());
+      }
+    ) == b,
+    "to_string round-trips through parse"
+  );
+  assert(
+    match(
+      SocketAddr.parse(a.to_string()),
+      .Ok(v) => v,
+      .Err(err) => {
+        eprintln(`  rejected a valid socket address: ${err}`);
+        assert(false, "must accept");
+        return(());
+      }
+    ) == a,
+    "and so does a V4 one"
+  );
 });
 test("SocketAddr.parse rejects the ambiguous and the out-of-range", {
   // A bare V6 host is ambiguous — is the trailing group a port? That is why
