@@ -54,7 +54,7 @@ What a call may change besides its result is its **frame**. An argument
 passed to a `&mut` parameter, and a list argument whose parameter the
 contract relates with `old(...)`, are rebound to the callee's post-call
 value. The rest of the caller's state is kept only when the callee's frame
-is checked: a `ghost_fn`, an `assumed()` contract (vouched as the whole
+is checked: a `logic` function or a `lemma`, an `assumed()` contract (vouched as the whole
 truth), or a function whose body the same run verifies in `verify` mode and
 that calls no callee with an open frame. Every other callee — a
 `runtime`-mode or `verify+` function, a verify-mode function that calls
@@ -241,13 +241,13 @@ is_odd :: (fn(n : i32, requires(n >= i32(0)), decreases(n)) -> (r : bool))(
 
 ### Lemmas: proofs by induction
 
-Z3 does no induction. A property of a recursive `ghost_fn` that needs it, such
-as "two lists that agree on `[0, n)` have the same members there", stays
-`unknown` until you prove it once as a **lemma**: a `ghost_fn` that returns
-`unit` and carries an `ensures` (ATS's `prfun`).
+Z3 does no induction. A property of a recursive `logic` function that needs it,
+such as "two lists that agree on `[0, n)` have the same members there", stays
+`unknown` until you prove it once as a **lemma**, `lemma(...)`: a function that
+returns `unit` and carries an `ensures` (ATS's `prfun`, Dafny's `lemma`).
 
 ```yo
-member :: ghost_fn(
+member :: logic(
   (fn(xs : ArrayList(i32), n : usize, v : i32, decreases(n)) -> bool)(
     cond(
       (n == usize(0)) => false,
@@ -256,7 +256,7 @@ member :: ghost_fn(
   )
 );
 
-member_frame :: ghost_fn(
+member_frame :: lemma(
   (
     fn(
       a : ArrayList(i32),
@@ -290,13 +290,13 @@ lemma body and a law's proof block (§Laws) are proofs already, so they call it
 bare, as the recursive call above does. A specification cannot call a lemma:
 cite it in a proof before the fact is needed (§What erased code may call).
 
-A `ghost_fn` that returns a value is a **logic function**, and it is total.
-Its body is its meaning: one expression with a value on every path, which a
-use inlines, or reads through the definitional axiom when it recurses. It
-takes no `requires` (guard the body with `cond(...)`, as `member` does at
-`n == 0`), no `ensures` (state the property as a lemma) and no `assumed()`,
-and a loop, an assignment, `panic`, `assert` or `return` in its body is
-`E0930`. An index or a division in it is the logic's operation, defined
+A function used in specifications is a **logic function**, `logic(...)`, and it
+is total. Its body is its meaning: one expression with a value on every path,
+which a use inlines, or reads through the definitional axiom when it recurses.
+It has a value (a claim is a lemma), and it takes no `requires` (guard the body
+with `cond(...)`, as `member` does at `n == 0`), no `ensures` (state the
+property as a lemma) and no `assumed()`; each of these, and a loop, an
+assignment, `panic`, `assert` or `return` in its body, is `E0930`. An index or a division in it is the logic's operation, defined
 everywhere, so it owes no obligation: `member` reads unspecified elements
 when `n > xs.len()`. A logic function that does not recurse claims nothing and
 has no report; a recursive one owes only its termination, proved from its
@@ -304,9 +304,26 @@ body's own guards.
 
 A lemma's body is a proof, and a proof ends normally on every path: `panic`
 and an early `return` are `E0930` (an impossible case is `assert(false)`), and
-each `while` in it needs `decreases(...)`. A `ghost_fn` that returns `unit`
-must claim something, so it has an `ensures`. An axiom is a lemma marked
-`assumed()`, and its body is `()`.
+each `while` in it needs `decreases(...)`. A lemma must claim something, so it
+has an `ensures`. An axiom is a lemma marked `assumed()`, and its body is `()`.
+
+A lemma returns `unit`, or what it found: a labelled ghost value, which its
+`ensures` names. A use binds the value, `ghost(k := half_witness(x));`, proves
+the lemma's `requires` and learns its `ensures` about `k`:
+
+```yo
+half_witness :: lemma(
+  (fn(x : u32, requires((x % u32(2)) == u32(0)), ensures((k + k) == x)) -> (k : u32))(x / u32(2))
+);
+```
+
+A lemma never runs, so it has no run-time fallback. In `verify+`, an unproven
+function keeps its run-time assert; an unproven lemma leaves nothing behind.
+So a proof whose path carries the `ensures` of a lemma the run did not prove is
+capped at `unproven` ("rests on the lemma …"), and the function keeps its own
+run-time assert; in `verify` the run fails. A verification report names each form by
+its id: `fn@<file>:<row>`, `lemma@<file>:<row>`, and `logic@<file>:<row>` for a
+recursive logic function.
 
 ### Sequences over lists: `seq_of`
 
@@ -409,7 +426,7 @@ at runtime.
 A function with no contracts whose body the verifier can express, which
 changes none of its arguments and calls no function with a contract, is
 transparent: a spec may call it, and the call means its body. So `ensures(r == sq(x))` proves for `r = x * x` with
-`sq :: (fn(x : i32) -> i32)(x * x)`, without restating `sq` as a `ghost_fn`.
+`sq :: (fn(x : i32) -> i32)(x * x)`, without restating `sq` as a `logic` function.
 A recursive one is transparent only with `decreases(...)`: its own task
 proves that the measure drops, so its definition terminates. Any other
 function stays opaque, and the subset error names the missing property
@@ -426,12 +443,12 @@ which the evaluator checks in every mode:
 
 | Context | Where |
 | --- | --- |
-| specification | a `requires`, `ensures`, `invariant` or `decreases` clause; a `ghost_fn` that returns a value; the right-hand side of `ghost(name := e)`; an `assert` in a verify-mode file; a law's clauses |
+| specification | a `requires`, `ensures`, `invariant` or `decreases` clause; a `logic` function body; the right-hand side of `ghost(name := e)`; an `assert` in a verify-mode file; a law's clauses |
 | proof | a lemma body; a `ghost(...)` statement; a law's proof block |
 
 | Callee | from executable code | from a specification | from a proof |
 | --- | --- | --- | --- |
-| a `ghost_fn` that returns a value | no | yes | yes |
+| a `logic` function | no | yes | yes |
 | a lemma | only as `ghost(lemma(args));` | no | yes |
 | a function with a contract | yes | no, except in a law's clauses | no |
 | a function with no contract | yes | yes: the call means its body | yes |
@@ -439,7 +456,7 @@ which the evaluator checks in every mode:
 A function with a contract is correct only for runs that return: one that never
 returns satisfies every `ensures`. Code that runs and reaches such a call never
 gets past it. Erased code that assumed the `ensures` would go on from a fact no
-run established, so a specification or a proof calls a `ghost_fn`, or a
+run established, so a specification or a proof calls a `logic` function, or a
 function with no contract. A law's clauses are the exception: they state a
 claim about contracts, and nothing can cite a law. Each violation is `E0928`.
 
@@ -516,13 +533,13 @@ under `ensures(r > x)` reports
 annotation evaluates to `T` — erased, zero runtime cost; values bind,
 dispatch and lower exactly as the plain type — while the refinement
 rides the function's signature. The predicate is a one-parameter
-`ghost_fn` value; the verifier discharges it modularly — a function
+`logic` function; the verifier discharges it modularly — a function
 **assumes** the refinement of every refined parameter at entry, and
 every call site **proves** a `refine#N` obligation for the argument it
 passes:
 
 ```yo
-non_zero :: ghost_fn((fn(x : i32) -> bool)(x != i32(0)));
+non_zero :: logic((fn(x : i32) -> bool)(x != i32(0)));
 
 // No manual `requires` needed: the divisor obligation proves from the
 // assumed refinement of `denom`.
@@ -547,7 +564,7 @@ alias's comptime parameters are in scope at ghost creation, so each
 `NonZero(i32)` evaluation creates a fully concrete predicate:
 
 ```yo
-NonZero :: (fn(comptime(T) : Type) -> comptime(Type))(refine(T, ghost_fn((fn(x : T) -> bool)(x != T(0)))));
+NonZero :: (fn(comptime(T) : Type) -> comptime(Type))(refine(T, logic((fn(x : T) -> bool)(x != T(0)))));
 ```
 
 Composition — `refine(refine(T, p), q)` — acts as the conjunction: the
@@ -572,8 +589,8 @@ AoRTE obligation under proof) and shifts beyond the operand width stay
 symbolic.
 
 **Editor integration.** The LSP shows a function's contracts on hover —
-requires/ensures clauses, the return label, a `ghost_fn` marker for
-spec-only predicates, and the file's verification mode. Counter-examples
+requires/ensures clauses, the return label, a `logic` or `lemma` marker
+for spec-only functions, and the file's verification mode. Counter-examples
 surface as ordinary diagnostics when a verify run refutes an
 obligation; per-function verdicts are a `yo verify --explain` query, not
 a hover computation (they need the solver).
@@ -590,7 +607,8 @@ a hover computation (they need the solver).
 A clause that cannot run is proof-only in every mode and never becomes an
 assert: one that quantifies, uses `==>` or a std/spec ghost collection
 (`seq_*`, `seq_of`, `ms_*`, `set_*`, `str_bytes`), uses `distinct`, or calls
-a `ghost_fn`. Nothing is spliced into a `ghost_fn`, which never runs.
+a `logic` function. Nothing is spliced into a `logic` function or a `lemma`,
+which never run.
 
 A run-time `ensures` is checked on every exit: on the body's value and on
 each `return(...)` that leaves the function (a `return` inside a nested
@@ -849,8 +867,8 @@ A guard is removed only when all of these hold:
 
 - the function's outcome is `ok` (every obligation proved);
 - no assumption on the proof's path goes unchecked at run time: a
-  `requires` without an entry check (one that calls a `ghost_fn`, or any
-  `requires` inside a `ghost_fn`), a `refine` parameter, or a callee's
+  `requires` without an entry check (one that calls a `logic` function, or
+  any `requires` of a `lemma`), a `refine` parameter, or a callee's
   `ensures`;
 - the target is 64-bit.
 
@@ -895,8 +913,8 @@ runtime assert).
 | `&mut` params — the reassignable two-state binding (`old(v)` reads the entry snapshot) | ✅ verified (V5) |
 | `std/spec` ghost collections — Seq (`seq_unit`/`seq_append`/`seq_len`/`seq_nth`, SMT `Seq`), Multiset (`ms_single`/`ms_add`/`ms_count`, elem→count `Array`), Set (`set_single`/`set_add`/`set_contains`, membership `Array`), `str_bytes` (str content as `Seq(u8)`) | ✅ verified (V5) |
 | Fixed-length `Array(T, N)` values — `a(i)` reads (`select`), `a(i) = v` index writes (an SSA rebind through `store`), `index-in-bounds` AoRTE obligations, and `ms_of(a)` (the array's elements as a ghost Multiset — what `permutation` specs are made of) | ✅ verified (V5 task 6) |
-| `ArrayList(T)` values with an integer/bool `T` — modeled as a ghost pair (contents, len): `xs.len()`, `xs.is_empty()`, `xs(i)` reads under `index-in-bounds` (`i < xs.len()`), list-typed parameters and callee results, so `requires(i < xs.len())` and `ensures(r.len() == (a.len() + b.len()))` discharge modularly (the ATS/DML length-indexed list). Mutation through the std `assumed()` contracts (`new`/`with_capacity` ensure `len() == 0`; `push`/`insert`/`remove`/`swap_remove`/`swap`/`drain` relate `len()` to `old(len())`; a contract that never mentions `old(self)` promises the list unchanged): a method call rebinds the receiver to a fresh list term related to the old one by the callee's `ensures`, `old(...)` inside that ensures reads the pre-call state, and a loop over `push` carries the receiver in its havoc set — so `concat`'s body proves `r.len() == (a.len() + b.len())`. Which arguments a call may change is inferred from `old(<param>)` in the contract and from `&mut` parameters, and a callee with an open frame (§modular above) may change every list in scope (`issues/questions/modifies-clause-for-callee-side-effects.md`). `xs.get(i)` is the total read (`Some(select)` in bounds, `None` past the end — no obligation) and `xs.pop()` returns `Some(last)` and rebinds the receiver to length − 1 when non-empty, `None` and unchanged when empty; both are the call's own `Option(T)` datatype. The model tracks each name as its own list, so a body that mutates a list is a subset error while a second name could be the same list: a list-typed local bound from anything but `ArrayList(T).new()`/`with_capacity(n)`, or a second parameter of the mutated parameter's list type unless the requires states `distinct` for the pair (`issues/fixed/verifier-list-model-ignores-aliasing.md`, §Two lists). A contracted GENERIC fn is verified abstractly: its type parameter is an uninterpreted sort that supports only equality and pass-through. A `ghost_fn` with `decreases` may recurse: it becomes an uninterpreted function defined by a triggered axiom, and its own task proves the measure decreases (R2 slice 1). A unit-returning `ghost_fn` with an `ensures` is a lemma, proved by induction and used through `ghost(lemma(...))` (§Lemmas). List equality is extensional, and `seq_of(xs)` gives a list-backed Seq (§Sequences over lists). In `a ==> b`, and in a loop invariant's later conjuncts, the obligations that the walk of `b` (or of a later conjunct) emits are owed only where `a` (the earlier conjuncts) hold. Nested lists stay outside | ✅ verified (R1 slices 1–3, R2) |
-| Ghost code (`ghost`/`ghost_fn` erasure) | ✅ verified (V5 task 3) |
+| `ArrayList(T)` values with an integer/bool `T` — modeled as a ghost pair (contents, len): `xs.len()`, `xs.is_empty()`, `xs(i)` reads under `index-in-bounds` (`i < xs.len()`), list-typed parameters and callee results, so `requires(i < xs.len())` and `ensures(r.len() == (a.len() + b.len()))` discharge modularly (the ATS/DML length-indexed list). Mutation through the std `assumed()` contracts (`new`/`with_capacity` ensure `len() == 0`; `push`/`insert`/`remove`/`swap_remove`/`swap`/`drain` relate `len()` to `old(len())`; a contract that never mentions `old(self)` promises the list unchanged): a method call rebinds the receiver to a fresh list term related to the old one by the callee's `ensures`, `old(...)` inside that ensures reads the pre-call state, and a loop over `push` carries the receiver in its havoc set — so `concat`'s body proves `r.len() == (a.len() + b.len())`. Which arguments a call may change is inferred from `old(<param>)` in the contract and from `&mut` parameters, and a callee with an open frame (§modular above) may change every list in scope (`issues/questions/modifies-clause-for-callee-side-effects.md`). `xs.get(i)` is the total read (`Some(select)` in bounds, `None` past the end — no obligation) and `xs.pop()` returns `Some(last)` and rebinds the receiver to length − 1 when non-empty, `None` and unchanged when empty; both are the call's own `Option(T)` datatype. The model tracks each name as its own list, so a body that mutates a list is a subset error while a second name could be the same list: a list-typed local bound from anything but `ArrayList(T).new()`/`with_capacity(n)`, or a second parameter of the mutated parameter's list type unless the requires states `distinct` for the pair (`issues/fixed/verifier-list-model-ignores-aliasing.md`, §Two lists). A contracted GENERIC fn is verified abstractly: its type parameter is an uninterpreted sort that supports only equality and pass-through. A `logic` function with `decreases` may recurse: it becomes an uninterpreted function defined by a triggered axiom, and its own task proves the measure decreases (R2 slice 1). A `lemma` is proved by induction and used through `ghost(lemma(...))` (§Lemmas). List equality is extensional, and `seq_of(xs)` gives a list-backed Seq (§Sequences over lists). In `a ==> b`, and in a loop invariant's later conjuncts, the obligations that the walk of `b` (or of a later conjunct) emits are owed only where `a` (the earlier conjuncts) hold. Nested lists stay outside | ✅ verified (R1 slices 1–3, R2) |
+| Ghost code (`ghost`, `logic` and `lemma` erasure) | ✅ verified (V5 task 3) |
 | Trait-method contracts — INHERITANCE onto clause-less impl methods + the VARIANCE obligations (`trait.requires ⇒ impl.requires` contravariant, `impl.ensures ⇒ trait.ensures` covariant) as synthetic `impl-variance@…` tasks | ✅ verified (V6 task 1) |
 | Contracted GENERIC functions at call sites — `requires` discharged and `ensures` assumed per monomorphized call site (the generic body itself stays unwalked) | ✅ verified (V6 task 2) |
 | MUTUAL recursion — `decreases(M)` on every clique member; clique-edge calls prove the callee's measure at the actuals (cliques derived from the call graph) | ✅ verified (V6 task 4) |

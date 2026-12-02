@@ -56,9 +56,9 @@ pragma(Pragma.AllowUnsafe);
 { type_display_name } :: import("../types/string.yo");
 { type_key } :: import("../types/type-key.yo");
 {
-  is_ghost_fn,
-  ghost_fn_is_lemma,
-  ghost_fn_def_of,
+  is_erased_fn,
+  is_lemma_fn,
+  erased_fn_def_of,
   refine_pred_chain_of,
   callsite_contracts_for,
   specialized_base_of,
@@ -80,8 +80,8 @@ _c_len_2 :: (fn(xs : &ArrayList(VcSort)) -> usize)(xs.len());
 /// `ArrayList(String)` (6 uses)
 _c_len_3 :: (fn(xs : &ArrayList(String)) -> usize)(xs.len());
 
-/// V5 task 3 slice 2: the ghost_fn inlining stack (see
-/// `_ghost_fn_inline_term`). Declared at module top so it is initialized
+/// V5 task 3 slice 2: the `logic` function inlining stack (see
+/// `_logic_fn_inline_term`). Declared at module top so it is initialized
 /// before any lazy `::` definition can be forced by an importer.
 (g_ghost_inline_stack : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
 /// A3: the transparent callees whose definitions are being walked, and why
@@ -914,7 +914,7 @@ VcCtx :: struct(
   /// from several invariants defines the same function application.
   axioms : ArrayList(VcTerm),
   ms_axiom_keys : ArrayList(String),
-  /// R2: the uninterpreted function of every recursive `ghost_fn` walked
+  /// R2: the uninterpreted function of every recursive `logic` function walked
   /// so far, and the keys that dedupe their definitional axioms.
   fun_decls : ArrayList(VcFunDecl),
   gfn_keys : ArrayList(String),
@@ -5089,7 +5089,7 @@ _call_term :: (
   });
   // --- ghost(x := e) (V5 task 3 slice 2): a SPEC rebind ---------------------
   // The binding is erased from codegen but the WALK tracks it — later spec
-  // code (assert predicates, ghost_fn calls) reads it through ctx.vars.
+  // code (assert predicates, `logic` function calls) reads it through ctx.vars.
   if((head.* == "ghost") && (n == usize(1)) && ast_expr_is_fn_call_of(args.get_cloned(usize(0)).unwrap(), ":=", Option(usize).Some(usize(2))), {
     ga := match(
       args.get_cloned(usize(0)).unwrap(),
@@ -6713,16 +6713,16 @@ _begin_term :: (fn(ctx : &mut VcCtx, args : &ArrayList(AstExpr)) -> Option(VcTer
   });
   result
 });
-/// V5 task 3 slice 2: inline a ghost_fn call — the spec function's BODY
+/// V5 task 3 slice 2: inline a `logic` function call — the function's BODY
 /// walks with the actuals bound to its parameters (Dafny's spec-function
-/// semantics; a ghost_fn has no contracts to assume, so its meaning IS its
+/// semantics; a `logic` function has no contracts to assume, so its meaning IS its
 /// body). Guarded against recursion by an inlining stack: a spec function
-/// that reaches itself — directly or through another ghost_fn — has no
+/// that reaches itself — directly or through another `logic` function — has no
 /// finite expansion and is rejected.
 /// V6 task 3: inline a REFINEMENT predicate over a value term. The
-/// predicate is a ghost_fn carried by func_id on `TypeValue.RefineT` — a
+/// predicate is a `logic` function carried by func_id on `TypeValue.RefineT` — a
 /// TYPE-level refinement has no call AST node, so the body comes from the
-/// ghost-fn def registry (contracts.yo) instead of the ExprInfo table the
+/// erased-function def registry (contracts.yo) instead of the ExprInfo table the
 /// call-path inliner reads. The predicate's parameter binds to `vt` and
 /// the body walks as a term under the caller's path. A predicate outside
 /// the subset (or unregistered) fails it loudly.
@@ -6730,10 +6730,10 @@ _refine_pred_term :: (
   fn(ctx : &mut VcCtx, at : &AstExpr, vt : &VcTerm, pred_fid : &String) -> Option(VcTerm)
 )({
   gfd := match(
-    ghost_fn_def_of(pred_fid.clone()),
+    erased_fn_def_of(pred_fid.clone()),
     .Some(d) => d,
     .None => {
-      _fail_subset(ctx, String.from("refinement predicate without a resolvable ghost_fn body"), at);
+      _fail_subset(ctx, String.from("refinement predicate without a resolvable logic function body"), at);
       return(Option(VcTerm).None);
     }
   );
@@ -6834,7 +6834,7 @@ _transparent_call_term :: (
   g_transparent_reason = String.new();
   fid_owned := fid.clone();
   g_transparent_defining.with_mut({ fid_owned }(xs) => xs.push(fid_owned.clone()));
-  t := _ghost_fn_app_term(ctx, e, args, fid);
+  t := _logic_fn_app_term(ctx, e, args, fid);
   _ := g_transparent_defining.with_mut(xs => xs.pop());
   failed := (t.is_none() || (ctx.subset_error.is_some() && saved_err.is_none()) || (ctx.mutated_names.len() > saved_mut) || (ctx.frame_effects > saved_effects));
   if(failed, {
@@ -6872,16 +6872,16 @@ _transparent_call_term :: (
   });
   t
 });
-/// R2 of plans/archive/ATS_STYLE_INDEXED_TYPES.md: a `ghost_fn` carrying
+/// R2 of plans/archive/ATS_STYLE_INDEXED_TYPES.md: a `logic` function carrying
 /// `decreases` as the uninterpreted function `f`, applied to the walked
 /// actuals. Its meaning is the definitional axiom
 /// `forall ps. f(ps) == body[ps]` with the application as its trigger, the
 /// encoding measured against `define-fun-rec` (the axiom proves what the
 /// recursive definition cannot, `swap` from an update lemma). Termination
-/// keeps the axiom consistent: inside the ghost_fn's OWN task each self
+/// keeps the axiom consistent: inside the function's OWN task each self
 /// call proves `decreases-step`; a caller assumes the axiom whatever that
 /// task's verdict, the same modular rule as a callee's `ensures`.
-_ghost_fn_app_term :: (
+_logic_fn_app_term :: (
   fn(ctx : &mut VcCtx, at : &AstExpr, args : &ArrayList(AstExpr), fid : &String) -> Option(VcTerm)
 )({
   callee_atom := match(
@@ -6907,11 +6907,11 @@ _ghost_fn_app_term :: (
     .None => ()
   );
   if(!found, {
-    _fail_subset(ctx, String.from("recursive ghost_fn without a resolvable body"), at);
+    _fail_subset(ctx, String.from("recursive logic function without a resolvable body"), at);
     return(Option(VcTerm).None);
   });
   if(args.len() != params.len(), {
-    _fail_subset(ctx, `ghost_fn call arity mismatch (${args.len().to_string()} args, ${params.len().to_string()} params)`, at);
+    _fail_subset(ctx, `logic function call arity mismatch (${args.len().to_string()} args, ${params.len().to_string()} params)`, at);
     return(Option(VcTerm).None);
   });
   // The actuals, and each one's sort (from its type, else its term).
@@ -6931,7 +6931,7 @@ _ghost_fn_app_term :: (
     );
     srt2 := match(srt, .Some(s1) => Option(VcSort).Some(s1), .None => _term_sort(at_t.clone().unwrap()));
     if(srt2.is_none(), {
-      _fail_subset(ctx, String.from("recursive ghost_fn argument of an unmodeled sort"), &a);
+      _fail_subset(ctx, String.from("recursive logic function argument of an unmodeled sort"), &a);
       return(Option(VcTerm).None);
     });
     arg_terms.push(at_t.unwrap());
@@ -6944,11 +6944,11 @@ _ghost_fn_app_term :: (
     .None => Option(VcSort).None
   );
   if(res_sort.is_none(), {
-    _fail_subset(ctx, String.from("recursive ghost_fn result of an unmodeled sort"), at);
+    _fail_subset(ctx, String.from("recursive logic function result of an unmodeled sort"), at);
     return(Option(VcTerm).None);
   });
   fname := mangle_vc_name(fid.clone(), String.from("gfn"));
-  // Inside the ghost_fn's own task a self call is where termination is
+  // Inside the function's own task a self call is where termination is
   // proved: the measure over the actuals is below the current one.
   if((fid.* == ctx.func_id) && ctx.decreases.is_some(), {
     dm := ctx.decreases.clone().unwrap();
@@ -6998,7 +6998,7 @@ _ghost_fn_app_term :: (
       bi = (bi + usize(1));
     });
     // The definition's own obligations (AoRTE in the body) belong to the
-    // ghost_fn's task, not to this caller: drop whatever the walk emits,
+    // `logic` function's task, not to this caller: drop whatever the walk emits,
     // and the path facts and divergence it learned over the binders.
     ob_mark := ctx.obligations.len();
     path_mark := ctx.path.len();
@@ -7034,18 +7034,18 @@ _ghost_fn_app_term :: (
   });
   Option(VcTerm).Some(Rc.new(VcTermNode.Ctor(name : fname, args : arg_terms)))
 });
-_ghost_fn_inline_term :: (
+_logic_fn_inline_term :: (
   fn(ctx : &mut VcCtx, at : &AstExpr, args : &ArrayList(AstExpr), fid : &String) -> Option(VcTerm)
 )({
-  // R2: a ghost_fn with `decreases` may recurse. It is not inlined: it is
+  // R2: a `logic` function with `decreases` may recurse. It is not inlined: it is
   // an uninterpreted function defined by a triggered axiom.
   if(get_func_decreases_expr(fid.clone()).is_some(), {
-    return(_ghost_fn_app_term(ctx, at, args, fid));
+    return(_logic_fn_app_term(ctx, at, args, fid));
   });
   (si : usize) = usize(0);
   while(si < g_ghost_inline_stack.with(_c_len_3), {
     if(g_ghost_inline_stack.with(xs => xs.get_cloned(si)).unwrap() == fid.*, {
-      _fail_subset(ctx, String.from("recursive ghost_fn inlining (a spec function must not reach itself)"), at);
+      _fail_subset(ctx, String.from("recursive logic function inlining (a logic function without decreases must not reach itself)"), at);
       return(Option(VcTerm).None);
     });
     si = (si + usize(1));
@@ -7080,11 +7080,11 @@ _ghost_fn_inline_term :: (
     .None => ()
   );
   if(!found, {
-    _fail_subset(ctx, String.from("ghost_fn callee without a resolvable body"), at);
+    _fail_subset(ctx, String.from("logic function callee without a resolvable body"), at);
     return(Option(VcTerm).None);
   });
   if(args.len() != params.len(), {
-    _fail_subset(ctx, `ghost_fn call arity mismatch (${args.len().to_string()} args, ${params.len().to_string()} params)`, at);
+    _fail_subset(ctx, `logic function call arity mismatch (${args.len().to_string()} args, ${params.len().to_string()} params)`, at);
     return(Option(VcTerm).None);
   });
   // Walk every actual, THEN bind the spec params (binding one before the
@@ -7216,20 +7216,20 @@ _callee_call_term :: (
     return(Option(VcTerm).None);
   });
   fid := callee_id.unwrap();
-  // V5 task 3 slice 2: a ghost_fn callee is INLINED — its body walks with
+  // V5 task 3 slice 2: a `logic` callee is INLINED — its body walks with
   // the actuals bound to its parameters (spec functions carry no contracts;
   // their meaning IS the body).
   //
-  // A1 (plans/archive/ATS_LESSONS_BEYOND_INDEXED_TYPES.md): a LEMMA — a ghost_fn
-  // returning `unit` with an `ensures` — is ATS's `prfun`. Its body is a
+  // A1 (plans/archive/ATS_LESSONS_BEYOND_INDEXED_TYPES.md): a `lemma` is
+  // ATS's `prfun`. Its body is a
   // proof checked once, in its own task, by induction: a recursive call
   // below proves `decreases-step` and its `requires`, then assumes its
   // `ensures`, which is the induction hypothesis. At a use the body says
   // nothing (it is `unit`), so the call goes through the contracted path:
   // prove the lemma's `requires`, assume its `ensures` at these arguments.
-  if(is_ghost_fn(fid.clone()), {
-    if(!ghost_fn_is_lemma(fid.clone()), {
-      return(_ghost_fn_inline_term(ctx, e, args, fid.clone()));
+  if(is_erased_fn(fid.clone()), {
+    if(!is_lemma_fn(fid.clone()), {
+      return(_logic_fn_inline_term(ctx, e, args, fid.clone()));
     });
   });
   // Recursion (V4): a self-call needs `decreases(M)`. The measure of the
@@ -7315,7 +7315,7 @@ _callee_call_term :: (
     // A3 of plans/archive/ATS_LESSONS_BEYOND_INDEXED_TYPES.md: a callee with no
     // contracts whose body the walk can express, and which changes none of
     // its arguments, is TRANSPARENT: its call is the application of an
-    // uninterpreted function defined by its body (the recursive-ghost_fn
+    // uninterpreted function defined by its body (the recursive `logic`
     // axiom), so a spec may name it. Anything else stays case 3: the result
     // is unconstrained beyond its type, which the subset rejects.
     match(
@@ -7330,13 +7330,13 @@ _callee_call_term :: (
     return(Option(VcTerm).None);
   });
   // SPEC_AND_PROOF.md §4.2: a definition walked for its meaning (a
-  // spec-transparent function's, a recursive ghost_fn's) is a specification,
+  // spec-transparent function's, a recursive `logic` function's) is a specification,
   // and a specification may not call a contracted function: its contract
   // holds only for runs that return, and nothing runs a definition. The
   // evaluator rejects such a call written in a specification; this one is
-  // reached through an uncontracted function's body. A ghost_fn callee
+  // reached through an uncontracted function's body. A `logic` callee
   // (a specialization's base included) is a definition itself, not code.
-  callee_is_ghost := (is_ghost_fn(fid.clone()) || match(specialized_base_of(fid.clone()), .Some(gb) => is_ghost_fn(gb.clone()), .None => false));
+  callee_is_ghost := (is_erased_fn(fid.clone()) || match(specialized_base_of(fid.clone()), .Some(gb) => is_erased_fn(gb.clone()), .None => false));
   if((ctx.func_id == "__yo_gfn_definition") && !callee_is_ghost, {
     callee_text := match(
       e,
@@ -7397,7 +7397,7 @@ _callee_call_term :: (
   saved_names := ArrayList(String).new();
   saved_vals := ArrayList(Option(VcTerm)).new();
   arg_terms := ArrayList(VcTerm).new();
-  // V6 task 3: the callee's REFINED parameters (predicate ghost_fn ids,
+  // V6 task 3: the callee's REFINED parameters (predicate `logic` function ids,
   // "" = not refined) — read by the SPECIALIZED base id (the same
   // normalization the cliques use; the walk sees specialized callee ids;
   // the table rides copy_func_contract_exprs onto specialized ids at the
@@ -8058,8 +8058,8 @@ VerifyFnInput :: struct(
 /// predicate) and the entry snapshot `old(e)` reads.
 _enter_function :: (fn(input : &VerifyFnInput) -> VcCtx)({
   ctx := _new_vc_ctx(&input.table, input.fn_name.clone(), input.func_id.clone());
-  is_ghost_task := (is_ghost_fn(input.func_id.clone()) || match(specialized_base_of(input.func_id.clone()), .Some(b) => is_ghost_fn(b.clone()), .None => false));
-  is_lemma_task := (is_ghost_task && ghost_fn_is_lemma(input.func_id.clone()));
+  is_ghost_task := (is_erased_fn(input.func_id.clone()) || match(specialized_base_of(input.func_id.clone()), .Some(b) => is_erased_fn(b.clone()), .None => false));
+  is_lemma_task := (is_ghost_task && is_lemma_fn(input.func_id.clone()));
   if(is_ghost_task && !is_lemma_task, {
     ctx.spec_body_depth = usize(1);
   });
@@ -8090,7 +8090,7 @@ _enter_function :: (fn(input : &VerifyFnInput) -> VcCtx)({
                   _ => ()
                 );
                 // V6 task 3: a REFINED parameter (per-position predicate
-                // ghost_fn ids from types/function.yo, keyed by this fn's
+                // `logic` function ids from types/function.yo, keyed by this fn's
                 // FuncVal id) ASSUMES its predicate at the callee entry —
                 // the modular model; the caller proves `refine#N` at the
                 // call site. The sort above is already the plain declared
@@ -8469,7 +8469,7 @@ _call_is_contracted :: (fn(fid : &String, e : &AstExpr) -> bool)({
 /// without receiving it (a second handle in a `RefCell` global), and no
 /// contract can say so.
 ///
-/// Closed: a `ghost_fn` (erased at runtime); an `assumed()` contract (the
+/// Closed: a `logic` function or a `lemma` (erased at runtime); an `assumed()` contract (the
 /// author vouches that it is the whole truth, frame included —
 /// issues/questions/modifies-clause-for-callee-side-effects.md); and a
 /// function whose body THIS run verifies in `verify` mode (its task is in
@@ -8491,7 +8491,7 @@ _callee_frame_open :: (fn(fv : &EvalValue, table : &ExprInfoTable) -> bool)({
     return(true);
   });
   base := match(specialized_base_of(fid.clone()), .Some(b) => b, .None => fid.clone());
-  if(is_ghost_fn(fid.clone()) || is_ghost_fn(base.clone()), {
+  if(is_erased_fn(fid.clone()) || is_erased_fn(base.clone()), {
     return(false);
   });
   if(has_func_assumed_body(fid.clone()) || has_func_assumed_body(base.clone()), {
