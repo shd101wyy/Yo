@@ -103,7 +103,7 @@ pragma(Pragma.AllowUnsafe);
 { judge_function_argument_markers, function_value_slot_mismatch, raise_function_value_origin_mismatch } :: import("../trait-checking.yo");
 { is_flowable_expr, FlowOptions, flag_flow_violation, raise_flow_violation }
 :: import("../../types/flowability.yo");
-{ type_representation_contains_raw_ptr, type_needs_drop, dyn_upcast_note, type_is_control_bound, mark_generic_independent, type_carries_origin, no_origin_position_error, type_is_sized, unsized_by_value_error, type_spells_checked_static } :: import("../../types/utils.yo");
+{ CaptureBorrow, collect_type_borrows, type_representation_contains_raw_ptr, type_needs_drop, dyn_upcast_note, type_is_control_bound, mark_generic_independent, type_carries_origin, no_origin_position_error, type_is_sized, unsized_by_value_error, type_spells_checked_static } :: import("../../types/utils.yo");
 { format_error_message, format_error_message_with_help, format_error_messages, format_error_messages_with_help, TokenAndError, with_code } :: import("../../error.yo");
 { E_VARIABLE_NOT_FOUND, E_WRITE_THROUGH_BORROW, E_COMPTIME_BINDING_RUNTIME_WRITE } :: import("../../diagnostics.yo");
 { call_promote_index_places_for_write, call_is_index_place } :: import("../context.yo");
@@ -135,6 +135,7 @@ pragma(Pragma.AllowUnsafe);
   local_borrow_place_of,
   borrow_capture_outer,
   BorrowCaptureOuter,
+  find_variable_by_id,
   access_place,
   local_borrow_place_of_variable,
   local_borrow_place_text,
@@ -908,24 +909,48 @@ _raw_store_place_options :: (fn(place : &AstExpr, env : &Environment, ctx : &Eva
   )
 });
 /// Push the places a value `e` holds a `&mut` loan to as destinations of the
-/// gate, at argument index `at`.
+/// gate, at argument index `at`: its origin's `&mut` roots, and the `&mut`
+/// capture-list borrows its type records (a closure literal, or a binding
+/// holding one), each judged as its root binding in scope.
 _raw_store_push_mut_roots :: (
   fn(e : &AstExpr, at : usize, env : &Environment, ctx : &EvalContext, dest_at : &mut ArrayList(usize), dest_opts : &mut ArrayList(FlowOptions), dest_text : &mut ArrayList(String)) -> unit
 )({
-  carries := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)), .Some(dinfo) => type_carries_origin(&dinfo.ty()), .None => false);
-  if(!carries, {
-    return(());
-  });
-  roots := origin_of(e, env, ctx);
-  (ri : usize) = usize(0);
-  while(ri < roots.len(), {
-    if(roots(ri).is_mut, {
-      dest_at.push(at);
-      dest_opts.push(_raw_store_root_options(&roots(ri).place, env, ctx, u32(0)));
-      dest_text.push(roots(ri).place.text.clone());
-    });
-    ri = (ri + usize(1));
-  });
+  ety := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(e)), .Some(dinfo) => Option(TypeValue).Some(dinfo.ty()), .None => Option(TypeValue).None);
+  match(
+    ety,
+    .Some(t) => {
+      if(type_carries_origin(&t), {
+        roots := origin_of(e, env, ctx);
+        (ri : usize) = usize(0);
+        while(ri < roots.len(), {
+          if(roots(ri).is_mut, {
+            dest_at.push(at);
+            dest_opts.push(_raw_store_root_options(&roots(ri).place, env, ctx, u32(0)));
+            dest_text.push(roots(ri).place.text.clone());
+          });
+          ri = (ri + usize(1));
+        });
+      });
+      bs := ArrayList(CaptureBorrow).new();
+      collect_type_borrows(&t, &mut bs);
+      (bi : usize) = usize(0);
+      while(bi < bs.len(), {
+        if(bs(bi).is_mut, {
+          match(
+            find_variable_by_id(env, bs(bi).root_id),
+            .Some(rv) => {
+              dest_at.push(at);
+              dest_opts.push(_raw_store_binding_options(&rv, env, ctx, u32(0)));
+              dest_text.push(bs(bi).root_name.clone());
+            },
+            .None => ()
+          );
+        });
+        bi = (bi + usize(1));
+      });
+    },
+    .None => ()
+  );
 });
 /// A labeled argument's value (`alloc : v`), else the argument.
 _raw_store_unlabeled :: (fn(a : &AstExpr) -> AstExpr)(
@@ -989,9 +1014,10 @@ require_raw_ptr_arguments_outlive_written_places :: (
       dest_at.push(di);
       dest_opts.push(_raw_store_place_options(&da, env, ctx));
       dest_text.push(ast_expr_to_string(&ast_expr_strip_borrow_marker(&da)));
-    }, {
-      _raw_store_push_mut_roots(&ast_expr_strip_borrow_marker(&da), di, env, ctx, &mut dest_at, &mut dest_opts, &mut dest_text);
     });
+    // What the argument's `&mut` loans reach, a `&mut` argument's included:
+    // a closure the callee calls stores through its `&mut` captures.
+    _raw_store_push_mut_roots(&ast_expr_strip_borrow_marker(&da), di, env, ctx, &mut dest_at, &mut dest_opts, &mut dest_text);
     di = (di + usize(1));
   });
   // The called closure: what its `&mut` captures reach, and for a closure
