@@ -1334,8 +1334,7 @@ while(i < n, {
   bound at a use with `ghost(k := lemma(args));`; in `verify+` a proof resting on an unproven lemma is capped at
   `unproven`), carries an `ensures` (and usually a `requires`), and its body ends normally on every path (no `panic`, no early `return`; a `while` needs
   `decreases`); `assumed()` with the body `()` makes it an axiom. Reports name them `logic@<file>:<row>` (a
-  recursive one only) and `lemma@<file>:<row>`. `ghost_fn(...)` is read only under std/ (as `logic`, until
-  the seed carries `logic`); anywhere else it is E0933, which `yo fix` renames by shape.
+  recursive one only) and `lemma@<file>:<row>`. `ghost_fn` is no builtin: it is an ordinary unbound name.
 - Erased code (clauses, ghost bindings, `logic` and `lemma` bodies, proof steps) never calls a function with a contract,
   and a clause never calls a lemma (E0928); a law's clauses may call contracted functions, and a law cites a
   lemma in its proof block: `law(fn(..., ensures(q)) -> unit, { lemma(args); })`.
