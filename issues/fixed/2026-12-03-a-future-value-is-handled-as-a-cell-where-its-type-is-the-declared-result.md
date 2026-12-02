@@ -98,8 +98,9 @@ is the new test in `tests/async/combinators.test.yo`.
   call result that initializes a place spelled as the erased interface. A
   callee that returns a future's value (`emitted_return_type_string`) has the
   value started there, as every slot that erases its future does. A callee that
-  returns a cell is cast, as before. It replaces `_future_init_cast` on the
-  direct, method and recorded-method call paths, including their inline exits.
+  returns a cell is cast, as before. It replaces `_future_init_cast`: on the direct
+  call path's temp, and on the method, recorded-method and `Dyn` method paths
+  (temp and inline exit).
 
 The first shape still allocates its cell at the call instead of at the await,
 which is v0.2.82's cost. The evaluator does not resolve that call to the
