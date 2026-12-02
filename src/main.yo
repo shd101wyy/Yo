@@ -13,7 +13,7 @@
 //!   Only supports pure tests (no Io effects, no struct methods).
 pragma(Pragma.AllowUnsafe);
 { rune, String } :: import("std/string");
-{ Error, Exception, IoExn } :: import("std/error");
+{ AnyError, Error, Exception, IoExn } :: import("std/error");
 { StringBuilder, println, print, eprint, eprintln } :: import("std/fmt");
 { args, current_dir, current_exe, temp_dir } :: import("std/env");
 { stdout, stderr, fflush } :: import("std/libc/stdio");
@@ -12103,7 +12103,8 @@ main :: (fn(io : Io) -> unit)({
         dst := match(
           io.await(dcmd.status(io), io),
           .Ok(v) => v,
-          .Err(err) => {
+          .Err(io_err) => {
+            (err : AnyError) = dyn(Box.new(io_err));
             // A structured YoError renders itself in the process's format
             // (--error-format) on the right stream. Anything else keeps the
             // yo: error: wrapper, unless it is a rendered diagnostic rethrown
