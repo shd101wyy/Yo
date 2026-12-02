@@ -179,7 +179,9 @@
   variable_holder_roots,
   local_borrow_alias_statement,
   reference_field_read_type,
-  deref_exempt_marks
+  deref_exempt_marks,
+  is_uninstantiated_generic_fn,
+  generic_fn_item_uninferred_error
 } :: import("../utils.yo");
 { generate_new_temp_variable_name, debug_knob } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
@@ -2523,6 +2525,12 @@ Bound type: ${type_to_string(&rhs_info.ty())}`
           );
         },
         .Some(rt) => {
+          // `h := f` of a generic fn item: a run-time binding with no type
+          // to instantiate it at (`h :: f` keeps it generic).
+          gfi_val := match(&rhs_info_opt, .Some(gri) => gri.value(), .None => Option(EvalValue).None);
+          if(!effective_is_compile_time_only && is_uninstantiated_generic_fn(&rt, &gfi_val), {
+            exn.throw(dyn(Box.new(generic_fn_item_uninferred_error(ast_expr_token(&rhs), &rt, &ast_expr_to_string(&rhs)))));
+          });
           lhs_type = Rc.clone(rt);
           if(effective_should_convert_to_runtime, {
             lhs_type = convert_comptime_type_to_runtime_type(&rt, &env);

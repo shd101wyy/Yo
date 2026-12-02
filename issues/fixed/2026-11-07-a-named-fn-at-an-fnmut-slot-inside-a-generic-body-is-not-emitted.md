@@ -1,6 +1,6 @@
 # A named fn at an `Impl(Fn)`/`Impl(FnMut)` slot inside a generic body is referenced but not emitted
 
-**Severity:** S1 (one facet fixed 2026-12-01, the generic-fn facet open, see the status at the end) — legal code fails to build with C `undeclared identifier` errors (the call to the slot's specialization is emitted, its definition is not); no wrong code, but the shape is unwritable until fixed.
+**Severity:** S1 (fixed: one facet 2026-12-01, the generic-fn facet 2026-12-02 by rejection, see the resolution at the end) — legal code fails to build with C `undeclared identifier` errors (the call to the slot's specialization is emitted, its definition is not); no wrong code, but the shape is unwritable until fixed.
 
 Filed 2026-11-07 by the G1 lane (`vbd/g1-fnmut-slots`): rewriting `std/async/channel.yo`'s state reads as named functions at `RefCell.with`'s `&mut Impl(FnMut)` slot made `tests/async/channel.test.yo` and `tests/async/combinators.test.yo` fail to compile on a develop-based tree binary (the v0.2.75 seed emits them fine; a develop-tip binary reproduces — the impl-method facet is a develop regression, the free-generic-fn facet is older).
 
@@ -103,3 +103,33 @@ Recommendation: 2 now (it closes the S1: check stops accepting what codegen cann
 and the binding agree), 1 as a planned feature. The `std/async/channel.yo` workaround (capture-carrying literals)
 stays until 1 lands.
 
+
+## Resolution 2026-12-02 (lane v83-cg3r): repair 2, as a wider rule
+
+Fable's ruling (`cg3` ruling 1): a `generic(...)` fn item is a compile-time value and only a call instantiates
+it. The hole was wider than the argument: `h := _len; h(&x)` (undeclared `yo_id_…`) and `id(_len)` with
+`id :: fn(generic(F : Type), f : F)` (E1301) also passed `check`. Every run-time slot an uninstantiated generic
+`FuncVal` reaches now rejects it, through one helper (`reject_generic_fn_item_at_slot`, `src/evaluator/utils.yo`):
+an argument (`check_argument_for_parameter`, shared by both call routes), an untyped `:=`, a struct field, a
+function's result, and `dyn(Box.new(f))` through `Box.new`'s argument.
+
+- With an expected function type, E0601 keeps its Expected/Given and adds
+  ``help: a generic function is instantiated only by a call; pass a closure that calls it: `v => _len(v)` ``,
+  the parameter names taken from the slot's signature. The typed local (`(f : Impl(Fn(v : &i32) -> usize)) =
+  _len;`) gets the same help.
+- With none (`h := _len`, an unbounded `F`), E0613:
+  ``cannot infer `T` of `_len`: a generic function is instantiated only by a call``, with
+  ``help: bind it with `::` to keep it generic, or call it inside a closure``.
+
+`h :: _len` keeps the name generic and is unchanged. Repair 1 (instantiating from the slot's signature) is not
+planned for 0.3; it is purely additive and is reopened only if the evals corpus shows it as a top failure.
+
+Correction to "The G1 workaround" above: `std/async/channel.yo`'s final spelling is the plain literal
+`s => _ch_buf_len(s)`, once the seed carries the ref-spill fix
+(`issues/fixed/2026-11-06-a-closure-literal-at-a-generic-fnmut-ref-slot-spills-void.md`). It does not wait for
+repair 1: the named generic fn is now rejected, so the literal is the spelling.
+
+Tests: `tests/fn-mut.test.yo`, "a generic fn item at a run-time slot is rejected; a closure that calls it is
+accepted" (the by-value `Impl(Fn)` slot, the `RefCell.with` `&mut Impl(FnMut)` slot, `h := _len` and `id(_len)`,
+each matching its help; `v => _len(v)` at both slots and `h :: _len` accepted). Every rejection passes `check` on
+the pre-fix compiler.

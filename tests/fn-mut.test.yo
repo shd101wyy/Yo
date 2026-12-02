@@ -1,5 +1,6 @@
 { assert } :: import("std/assert");
 { String } :: import("std/string");
+{ RefCell } :: import("std/sync/refcell");
 /// `FnMut(...)`, Generation A (plans/reference/VALUES_AND_OWNERSHIP.md decision 37,
 /// decision 43 N1f, VERDICTS-15): the call-repeatedly closure trait. Its call
 /// takes the closure as `self : &mut Self`, so the body may write its state —
@@ -387,7 +388,7 @@ test("FnMut: a capture-free literal at a generic FnMut slot compiles and runs", 
 // A named fn at a `&mut Impl(FnMut(...))` slot: the specialization takes the
 // function pointer itself, and the call site passed its address (`void**`
 // where `R (*)(…)` is expected), directly and forwarded through a second
-// such slot (issues/2026-11-07-a-named-fn-at-an-fnmut-slot-inside-a-generic-body-is-not-emitted.md).
+// such slot (issues/fixed/2026-11-07-a-named-fn-at-an-fnmut-slot-inside-a-generic-body-is-not-emitted.md).
 _fm_seven :: (fn(x : &i32) -> usize)(usize(7) + usize(x.*));
 _fm_apply :: (fn(generic(R : Type), x : &i32, f : &mut Impl(FnMut(v : &i32) -> R)) -> R)(f(x));
 _fm_forward :: (fn(generic(R : Type), x : &i32, f : &mut Impl(FnMut(v : &i32) -> R)) -> R)(_fm_apply(x, f));
@@ -496,4 +497,29 @@ test("FnMut: by-value state may not keep a per-call parameter or a body local", 
   });
   assert(g() == usize(0), "the first call sees no state");
   assert(g() == usize(1), "the state keeps the borrow capture");
+});
+// A generic fn item is a compile-time value: only a call instantiates it, so
+// named bare at a run-time slot it is rejected, with the closure that calls
+// it as the help (cg3 ruling 1,
+// issues/fixed/2026-11-07-a-named-fn-at-an-fnmut-slot-inside-a-generic-body-is-not-emitted.md).
+_gfi_len :: (fn(generic(T : Type), xs : &T) -> usize)(usize(7));
+_gfi_apply :: (fn(x : &i32, body : Impl(Fn(v : &i32) -> usize)) -> usize)(body(x));
+_gfi_id :: (fn(generic(F : Type), f : F) -> F)(f);
+test("a generic fn item at a run-time slot is rejected; a closure that calls it is accepted", {
+  x := i32(3);
+  cell := RefCell(i32).new(i32(3));
+  comptime_expect_error(_gfi_apply(&x, _gfi_len), "pass a closure that calls it: `v => _gfi_len(v)`");
+  comptime_expect_error(cell.with(_gfi_len), "pass a closure that calls it: `v => _gfi_len(v)`");
+  comptime_expect_error({
+    h := _gfi_len;
+    h(&x)
+  }, "bind it with `::` to keep it generic, or call it inside a closure");
+  comptime_expect_error({
+    g := _gfi_id(_gfi_len);
+    g(&x)
+  }, "bind it with `::` to keep it generic, or call it inside a closure");
+  assert(_gfi_apply(&x, v => _gfi_len(v)) == usize(7), "the closure instantiates `_gfi_len` at the by-value Fn slot");
+  assert(cell.with(v => _gfi_len(v)) == usize(7), "the closure instantiates `_gfi_len` at the &mut FnMut slot");
+  h :: _gfi_len;
+  assert(h(&x) == usize(7), "`::` keeps the item generic");
 });

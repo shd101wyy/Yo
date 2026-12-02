@@ -740,3 +740,35 @@ test("a generic body at T := &C calls impl(&C, …)'s projection method", {
   n := match(_gp_see(rc), .Some(r) => r.*.*.s.len(), .None => usize(0));
   assert(n == usize(3), "the method projected the field through the generic body");
 });
+// A member read off the bare trait names a requirement, not an
+// implementation: E0628, called or not, whose help writes the qualified call
+// from the first argument's type (cg3 ruling 2,
+// issues/fixed/2026-12-01-a-call-qualified-by-a-bare-trait-name-passes-check-and-reads-an-undeclared-c-type.md).
+_BtC :: struct(v : i32);
+derive(_BtC, Copy, Clone);
+_BtView :: trait(view : (fn(self : Self) -> i32));
+impl(_BtC, _BtView(view : (fn(self : Self) -> i32)(self.v)));
+impl(&_BtC, _BtView(view : (fn(self : Self) -> i32)(self.v + i32(1))));
+test("a requirement read off the bare trait is E0628; the qualified call is accepted", {
+  c := _BtC(v : i32(4));
+  comptime_expect_error(_BtView.view(c), "`_BtView.view` names a requirement of trait `_BtView`, not an implementation");
+  comptime_expect_error(_BtView.view(c), "name the implementing type: `(_BtC <: _BtView).view(c)`, or call it on the value: `c.view()`");
+  comptime_expect_error({
+    see :: (fn(generic(T : Type), t : T, where(T <: _BtView)) -> i32)(_BtView.view(t));
+    see(c)
+  }, "`_BtView.view` names a requirement of trait `_BtView`");
+  comptime_expect_error({
+    see :: (fn(generic(T : Type), t : T, where(T <: _BtView)) -> i32)(_BtView.view(t));
+    see(&c)
+  }, "`_BtView.view` names a requirement of trait `_BtView`");
+  comptime_expect_error({
+    f := _BtView.view;
+    f(c)
+  }, "`_BtView.view` names a requirement of trait `_BtView`, not an implementation");
+  comptime_expect_error({
+    (d : i32) = Default.default();
+    d
+  }, "`Default.default` names a requirement of trait `Default`, not an implementation");
+  assert((_BtC <: _BtView).view(c) == i32(4), "the qualified call reaches impl(_BtC, _BtView)");
+  assert((&_BtC <: _BtView).view(&c) == i32(5), "the qualified call reaches impl(&_BtC, _BtView)");
+});

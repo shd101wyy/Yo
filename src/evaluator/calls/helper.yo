@@ -16,7 +16,7 @@
 //! `src/env.yo:get_variables_needing_drop`; the simplified
 //! stub that used to live here has been retired.
 pragma(Pragma.AllowUnsafe);
-{ String } :: import("std/string");
+{ String, StringBuilder } :: import("std/string");
 { eprintln } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { replace, swap } :: import("std/mem");
@@ -86,7 +86,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../../env.yo");
 // dup-on-store / move for owned fn-call args. utils.yo
 // imports nothing from calls/, so this is acyclic.
-{ reject_dyn_place_by_value, set_expr_as_consumed, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, binder_read_mark, binder_read_clear, variable_is_reference_binding, deref_rule_applies, is_reference_deref_site, reject_reference_without_deref, transfer_value_into, are_values_equal, require_expr_not_consumed, adopt_never_type, reject_bare_callable_into_dyn_fn, reject_bare_callable_result, reject_second_class_escape, reject_second_class_return, require_capture_borrow_exclusivity, audit_copy_trait_enabled, audit_record_copy_trait, reject_write_through_rc, _owning_param_binding_for_capture_move, reference_field_read_type, reject_write_through_shared_reference_field, is_reference_read, projection_body_mismatch_message, lend_place_reference_type, future_view_error } :: import("../utils.yo");
+{ reject_generic_fn_item_at_slot, reject_dyn_place_by_value, set_expr_as_consumed, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, binder_read_mark, binder_read_clear, variable_is_reference_binding, deref_rule_applies, is_reference_deref_site, reject_reference_without_deref, transfer_value_into, are_values_equal, require_expr_not_consumed, adopt_never_type, reject_bare_callable_into_dyn_fn, reject_bare_callable_result, reject_second_class_escape, reject_second_class_return, require_capture_borrow_exclusivity, audit_copy_trait_enabled, audit_record_copy_trait, reject_write_through_rc, _owning_param_binding_for_capture_move, reference_field_read_type, reject_write_through_shared_reference_field, is_reference_read, projection_body_mismatch_message, lend_place_reference_type, future_view_error } :: import("../utils.yo");
 { some_t_bounds, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, no_levels, no_flags, SharedList, slot_pointee_at, t_slot_pointee, t_slot, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, fn_result_is_ref, fn_result_is_mut_ref, t_slot_origin_names, is_origin_kind, t_origin_kind, t_origin_named, t_reference_with_origin, t_reference, fn_trait_base_serves, fn_trait_call_contract, fn_trait_slot_contract, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_is_binder_slot, t_value_slot, fn_result_slot } :: import("../../types/definitions.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
 { HashMap } :: import("std/collections/hash-map");
@@ -243,7 +243,7 @@ pragma(Pragma.AllowUnsafe);
 { synthesized_drop_expr } :: import("../../parser.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code, YoError, note_diagnostic_of_token } :: import("../../error.yo");
 { is_std_module_path, is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
-{ E_ARGUMENT_LABEL_MISMATCH, E_CLOSURE_TRAIT_TOO_WEAK, E_BORROW_MARKER_MISMATCH, E_INCOMPATIBLE_TYPES, Diagnostic, Span } :: import("../../diagnostics.yo");
+{ E_ARGUMENT_LABEL_MISMATCH, E_CLOSURE_TRAIT_TOO_WEAK, E_BORROW_MARKER_MISMATCH, E_INCOMPATIBLE_TYPES, E_SPECIALIZATION_DEPTH, Diagnostic, Span } :: import("../../diagnostics.yo");
 { require_ref_own_argument_exclusivity, require_valid_ref_argument_places, flag_flow_violation, flow_violation_pending, flow_violation_error, propagate_def_time_errors, raise_flow_violation } :: import("../../types/flowability.yo");
 {
   mark_as_control_fn,
@@ -1769,6 +1769,13 @@ check_argument_for_parameter :: (
     .Some(fv_err) => exn.throw(dyn(Box.new(fv_err))),
     .None => ()
   );
+  // A generic fn item is instantiated only by a call: a run-time parameter
+  // cannot take it uninstantiated. An `Fn`-shaped slot names the closure
+  // that calls it; a bare type parameter names nothing to infer its
+  // binders from (issues/fixed/2026-11-07-a-named-fn-at-an-fnmut-slot-inside-a-generic-body-is-not-emitted.md).
+  if(!param_is_ct, {
+    reject_generic_fn_item_at_slot(resolved_pt, arg_ty, &arg_info.value(), arg_expr, arg_tok, exn, false);
+  });
   if(param_is_ct && (!in_def_time_trial() && !ctx.is_analyzing_ctfe_capability) && runtime_value_for_comptime_param(arg_ty, &arg_info.value()), {
     exn.throw(
       dyn(
@@ -6274,6 +6281,130 @@ create_specialized_function_inline :: (
 });
 /// "`twice` with T = bool": the instantiation a call asked for, for the
 /// note that names it.
+/// One call-site specialization in progress (E1106): the original function,
+/// its instantiation as the note prints it, and the requesting call.
+SpecCallFrame :: struct(fid : String, description : String, token : Token);
+derive(SpecCallFrame, Clone);
+(g_spec_call_frames : RefCell(ArrayList(SpecCallFrame))) = RefCell(ArrayList(SpecCallFrame)).new(ArrayList(SpecCallFrame).new());
+/// A function whose specialization chain hit E1106, with the error, until a
+/// call reaches it again from outside every chain of it.
+SpecDepthExceeded :: struct(fid : String, error : YoError);
+derive(SpecDepthExceeded, Clone);
+(g_spec_depth_exceeded : RefCell(ArrayList(SpecDepthExceeded))) = RefCell(ArrayList(SpecDepthExceeded)).new(ArrayList(SpecDepthExceeded).new());
+/// The E1106 recorded for `fid`'s chain, if it hit the limit.
+_spec_depth_exceeded_error :: (fn(fid : &String) -> Option(SpecDepthExceeded))({
+  xs := g_spec_depth_exceeded.with(ys => ys.clone());
+  (found : Option(SpecDepthExceeded)) = Option(SpecDepthExceeded).None;
+  (i : usize) = usize(0);
+  while(i < xs.len(), i = (i + usize(1)), {
+    match(
+      xs.get_cloned(i),
+      .Some(e) => if(e.fid == fid.*, {
+        found = Option(SpecDepthExceeded).Some(e);
+      }),
+      .None => ()
+    );
+  });
+  found
+});
+/// Forgets `fid`'s recorded E1106: a call from outside every chain of it.
+_spec_depth_exceeded_clear :: (fn(fid : &String) -> unit)({
+  xs := g_spec_depth_exceeded.with(ys => ys.clone());
+  kept := ArrayList(SpecDepthExceeded).new();
+  (i : usize) = usize(0);
+  while(i < xs.len(), i = (i + usize(1)), {
+    match(
+      xs.get_cloned(i),
+      .Some(e) => if(e.fid != fid.*, {
+        kept.push(e);
+      }),
+      .None => ()
+    );
+  });
+  _old := g_spec_depth_exceeded.replace(kept);
+});
+/// Specializations of one function nested this deep, none of them reaching
+/// an instantiation already in progress, are E1106 (cg3 ruling 3).
+SPECIALIZATION_DEPTH_LIMIT :: usize(128);
+/// `text` with everything nested deeper than `depth` parentheses written `…`:
+/// `Option(Option(Option(…)))`.
+_elide_nested_text :: (fn(text : &String, depth : usize) -> String)({
+  sb := StringBuilder.new();
+  (level : usize) = usize(0);
+  {
+    it := text.clone().chars();
+    while(true, {
+      r := match(it.next(), .Some(x) => x, .None => break);
+      cond(
+        (r.char == u32(0x28)) => {
+          if(level < depth, {
+            sb.write_rune(r);
+          });
+          level = (level + usize(1));
+          if(level == depth, {
+            sb.write_str("…");
+          });
+        },
+        (r.char == u32(0x29)) => {
+          level = if(level > usize(0), level - usize(1), usize(0));
+          if(level < depth, {
+            sb.write_rune(r);
+          });
+        },
+        true => if(level < depth, {
+          sb.write_rune(r);
+        })
+      );
+    });
+  };
+  sb.to_string()
+});
+/// `\`grow\` with T := Option(Option(Option(…)))`: the E1106 notes' instantiation.
+_instantiation_description_elided :: (fn(callee : &String, names : &ArrayList(String), forall_args : &ArrayList(ArgEntry)) -> String)({
+  out := `\`${callee}\``;
+  (n_bound : usize) = usize(0);
+  (i : usize) = usize(0);
+  while((i < names.len()) && (i < forall_args.len()), {
+    match(
+      forall_args.get_cloned(i),
+      .Some(fa) => match(
+        fa.value.clone(),
+        .Some(fv) => {
+          out.push_str(if(n_bound == usize(0), " with ", ", "));
+          out.push_string(match(names.get_cloned(i), .Some(n) => n, .None => String.new()));
+          out.push_str(" := ");
+          out.push_string(_elide_nested_text(&value_to_string(&fv), usize(3)));
+          n_bound = (n_bound + usize(1));
+        },
+        .None => ()
+      ),
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  out
+});
+/// E1106 at the call that would nest one specialization too many.
+_specialization_depth_error :: (fn(call_tok : &Token, callee : &String, first : &Option(SpecCallFrame), now : &String) -> YoError)({
+  base := with_code(
+    &format_error_message(
+      call_tok,
+      &`specializing \`${callee}\` is ${SPECIALIZATION_DEPTH_LIMIT.to_string()} instantiations deep without reaching one already in progress`
+    ),
+    E_SPECIALIZATION_DEPTH
+  );
+  (mut(ds) : ArrayList(Diagnostic)) = base.diagnostics.clone();
+  match(
+    first,
+    .Some(f) => ds.push(note_diagnostic_of_token(&f.token, &`first: ${f.description}`)),
+    .None => ()
+  );
+  // The help closes the rendering, after the two notes it advises on.
+  (mut(now_note) : Diagnostic) = note_diagnostic_of_token(call_tok, &`now:   ${now.*}`);
+  now_note.help = Option(String).Some(`recurse at the same \`T\`, or erase the growing part (\`Box(Dyn(Tr))\`); a compile-time count deeper than ${SPECIALIZATION_DEPTH_LIMIT.to_string()} belongs in a run-time parameter`);
+  ds.push(now_note);
+  YoError(diagnostics : ds)
+});
 _instantiation_description :: (fn(callee : &String, names : &ArrayList(String), forall_args : &ArrayList(ArgEntry)) -> String)({
   out := `\`${callee}\``;
   (n_bound : usize) = usize(0);
@@ -6411,6 +6542,11 @@ _try_call_fn_with_args_trapped :: (
 /// definition-time re-raise throws the flag, not the error this frame sees.
 _with_instantiation_note :: (fn(err : AnyError, call_tok : &Token, description : &String, callee_in_std : bool) -> AnyError)({
   ye := match(downcast(&err.*, YoError), .Some(y) => y.clone(), .None => return(err));
+  // E1106 names its first and current instantiations itself; every level
+  // of the chain would add one more.
+  if(match(ye.diagnostics.get_cloned(usize(0)), .Some(d0) => (d0.code == Option(String).Some(String.from(E_SPECIALIZATION_DEPTH))), .None => false), {
+    return(err);
+  });
   prim_at_call := match(
     ye.diagnostics.get_cloned(usize(0)),
     .Some(d) => ((d.span.path == call_tok.*.*.module_path.*) && (d.span.row == usize(call_tok.*.*.row)) && (d.span.col == usize(call_tok.*.*.column))),
@@ -6467,6 +6603,52 @@ create_specialization_at_call :: (
   _reject_unsized_type_binder_arguments(ft, av, call_tok, callee_name, names, exn);
   callee_in_std := match(fv, Rc(.FuncVal(fvd, _)) => is_std_module_path(&ast_expr_token(&fvd.*.*.body).*.module_path.*, ctx.std_path.clone()), _ => false);
   description := _instantiation_description(callee_name, names, &av.forall_args);
+  // E1106: a recursion at a growing instantiation never reaches one in
+  // progress, so it has no finite monomorphization; stop it at a fixed depth
+  // per original function.
+  spec_fid := match(fv, Rc(.FuncVal(sd_fvd, _)) => sd_fvd.*.*.func_id.clone(), _ => String.new());
+  elided := _instantiation_description_elided(callee_name, names, &av.forall_args);
+  frames := g_spec_call_frames.with(xs => xs.clone());
+  (sd_count : usize) = usize(0);
+  (sd_first : Option(SpecCallFrame)) = Option(SpecCallFrame).None;
+  (sd_i : usize) = usize(0);
+  while(sd_i < frames.len(), sd_i = (sd_i + usize(1)), {
+    match(
+      frames.get_cloned(sd_i),
+      .Some(fr) => if(fr.fid == spec_fid, {
+        sd_count = (sd_count + usize(1));
+        if(sd_first.is_none(), {
+          sd_first = Option(SpecCallFrame).Some(fr);
+        });
+      }),
+      .None => ()
+    );
+  });
+  if(debug_knob(`YO_DEBUG_SPECDEPTH`).is_some(), {
+    eprintln(`[spec-depth] ${callee_name} fid=${spec_fid} depth=${sd_count.to_string()} frames=${frames.len().to_string()} ${elided}`);
+  });
+  if(spec_fid.len() > usize(0), {
+    // A chain that already hit the limit fails at once wherever it is
+    // re-entered: a probe that swallows E1106 and retries one level up
+    // would otherwise descend the 128 levels again from every level.
+    if(sd_count == usize(0), {
+      _spec_depth_exceeded_clear(&spec_fid);
+    }, {
+      match(
+        _spec_depth_exceeded_error(&spec_fid),
+        .Some(prev) => exn.throw(dyn(Box.new(prev.error.clone()))),
+        .None => ()
+      );
+    });
+    if(sd_count >= SPECIALIZATION_DEPTH_LIMIT, {
+      depth_err := _specialization_depth_error(call_tok, callee_name, &sd_first, &elided);
+      g_spec_depth_exceeded.with_mut({ ex : SpecDepthExceeded(fid : spec_fid.clone(), error : depth_err.clone()) }(xs) => xs.push(ex));
+      exn.throw(dyn(Box.new(depth_err)));
+    });
+  });
+  frames_len := frames.len();
+  new_frame := SpecCallFrame(fid : spec_fid.clone(), description : elided.clone(), token : Rc.clone(call_tok));
+  g_spec_call_frames.with_mut({ nf : new_frame }(xs) => xs.push(nf));
   // The mint restores the in-progress specialization on success only; a
   // body that throws leaves it set, and a probe that catches the error goes
   // on judging its own code as that specialization's.
@@ -6484,6 +6666,7 @@ create_specialization_at_call :: (
   out := ArrayList(EvalValue).new();
   trapped := _create_specialization_trapped(fv, ft, av, callee_env, caller_env, ctx, &mut out);
   ctx.is_in_function_call_checking_phase = checking_was;
+  g_spec_call_frames.with_mut({ frames_len }(xs) => xs.truncate(frames_len));
   match(
     trapped,
     .Some(err) => {

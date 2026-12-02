@@ -78,7 +78,7 @@ notify2 :: (fn(generic(T : Type), item : &mut T, where(T <: Display)) -> unit)({
 
 Yo 没有子类型。约束从不让 `T` 出现在需要 `Dyn(Trait)` 的位置：转换由 `dyn(&x)` 写明。`<:` 从不关联两个类型或两个 trait。
 
-错误写法在书写处即报错。种类位置上的约束是 E0624：`where(T : Trait)`、`generic(T : Trait)`、`generic(T : (A, B))`、`generic(T <: Trait)`、`trait(Item : Trait, ...)`，以及右侧不是 trait 的约束（`T <: Circle`，其中 `Circle` 是结构体）。`yo fix` 会把 `where(T : Trait)` 改写为 `<:`，并分两遍把约束移出绑定者的种类位置：先把约束写入签名的 `where(...)`，再把种类改为 `Type`。把 trait 当作值的类型是 E0625：`a : Trait`、`a : &Trait`、`-> Trait`、`(x : Trait) = v`、`struct(v : Trait)`。trait 构造器要写出实参，即 `where(T <: Eq(T))`；`where(T <: Eq)` 是 E0603。
+错误写法在书写处即报错。种类位置上的约束是 E0624：`where(T : Trait)`、`generic(T : Trait)`、`generic(T : (A, B))`、`generic(T <: Trait)`、`trait(Item : Trait, ...)`，以及右侧不是 trait 的约束（`T <: Circle`，其中 `Circle` 是结构体）。`yo fix` 会把 `where(T : Trait)` 改写为 `<:`，并分两遍把约束移出绑定者的种类位置：先把约束写入签名的 `where(...)`，再把种类改为 `Type`。把 trait 当作值的类型是 E0625：`a : Trait`、`a : &Trait`、`-> Trait`、`(x : Trait) = v`、`struct(v : Trait)`。trait 构造器要写出实参，即 `where(T <: Eq(T))`；`where(T <: Eq)` 是 E0603。从裸 trait 上读取成员是 E0628，无论是否调用：`View.view(c)`、`f := View.view`、`Default.default()`。trait 列出的是要求，并不指明任何实现；请写 `(C <: View).view(c)`（在泛型函数体中写 `(T <: View).view(t)`，对 `t : &C` 写 `(&C <: View).view(t)`），或在值上调用方法：`c.view()`。help 会根据第一个参数的类型写出限定后的调用，`yo fix` 会应用它。`Self.X`、`T.X` 和 `(T <: Tr).X` 是从类型上读取，依然有效；`Drop.drop(x)` 是 E0915。
 
 ### 静态 trait 方法
 

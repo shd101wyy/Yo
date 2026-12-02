@@ -168,3 +168,29 @@ test("a self-recursive generic function specializes once per instantiation", {
   _gr_store(usize(2), &mut so, String.from("deep"));
   assert(match(so, .Some(x) => (x.len() == usize(4)), .None => false), "the storing form at String");
 });
+// A recursion at a growing instantiation never reaches one in progress:
+// after 128 nested specializations of one original function the call is
+// E1106; a compile-time countdown within the limit compiles and runs (cg3
+// ruling 3, issues/fixed/2026-12-01-how-the-checker-stops-a-polymorphically-recursive-generic-function.md).
+// The growing argument is a value binder: a growing TYPE
+// (`grow(Option(T).Some(v))`) is caught by the same check but first stalls
+// in the definition-time trial
+// (issues/2026-12-02-a-type-nested-over-a-type-variable-costs-time-exponential-in-its-depth.md).
+_pr_up :: (fn(generic(N : usize), acc : usize) -> usize)(
+  cond((acc == usize(0)) => N, true => _pr_up(generic(N + usize(1)), acc - usize(1)))
+);
+_pr_f :: (fn(generic(N : usize), acc : usize) -> usize)(
+  cond((acc == usize(0)) => N, true => _pr_g(generic(N + usize(1)), acc - usize(1)))
+);
+_pr_g :: (fn(generic(N : usize), acc : usize) -> usize)(
+  cond((acc == usize(0)) => N, true => _pr_f(generic(N), acc - usize(1)))
+);
+_pr_count :: (fn(generic(N : usize), acc : usize) -> usize)(
+  cond((N == usize(0)) => acc, true => _pr_count(generic(N - usize(1)), acc + usize(1)))
+);
+test("a recursion at a growing instantiation is E1106; a countdown from 100 runs", {
+  comptime_expect_error(_pr_up(generic(usize(0)), usize(3)), "128");
+  comptime_expect_error(_pr_up(generic(usize(0)), usize(3)), "specializing `_pr_up` is 128 instantiations deep");
+  comptime_expect_error(_pr_f(generic(usize(0)), usize(3)), "specializing `_pr_f` is 128 instantiations deep");
+  assert(_pr_count(generic(usize(100)), usize(0)) == usize(100), "100 nested instantiations of `_pr_count`");
+});

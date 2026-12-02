@@ -140,7 +140,7 @@ pragma(Pragma.AllowUnsafe);
   format_error_message_with_repair_at
 } :: import("../error.yo");
 { raise_flow_violation } :: import("../types/flowability.yo");
-{ suggest_name, Span, E_TYPE_MISMATCH, E_UNSIZED_BY_VALUE, E_INCOMPATIBLE_TYPES, E_USE_OF_MOVED_VALUE, E_MOVED_ON_SOME_PATHS, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_WRITE_THROUGH_BORROW, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_CLOSURE_TRAIT_TOO_WEAK, E_BARE_CALLABLE_INTO_DYN, E_GLOBAL_LENT_TO_CALL, E_IMMUTABLE_BINDING_WRITE, E_RC_PAYLOAD_WRITE, E_REFERENCE_READ_WITHOUT_DEREF, E_ORIGIN_MISMATCH, E_TRAIT_BOUND_FORM, E_TRAIT_AS_VALUE_TYPE, E_ARGUMENT_COUNT_MISMATCH } :: import("../diagnostics.yo");
+{ suggest_name, Span, E_TYPE_MISMATCH, E_UNSIZED_BY_VALUE, E_INCOMPATIBLE_TYPES, E_USE_OF_MOVED_VALUE, E_MOVED_ON_SOME_PATHS, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_WRITE_THROUGH_BORROW, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_CLOSURE_TRAIT_TOO_WEAK, E_BARE_CALLABLE_INTO_DYN, E_GLOBAL_LENT_TO_CALL, E_IMMUTABLE_BINDING_WRITE, E_RC_PAYLOAD_WRITE, E_REFERENCE_READ_WITHOUT_DEREF, E_ORIGIN_MISMATCH, E_TRAIT_BOUND_FORM, E_TRAIT_AS_VALUE_TYPE, E_ARGUMENT_COUNT_MISMATCH, E_CANNOT_INFER } :: import("../diagnostics.yo");
 { Exception } :: import("std/error");
 { generate_new_temp_variable_name, is_temp_variable_name, is_any_temp_variable_name, debug_knob, display_module_path, canonical_module_path }
 :: import("../utils.yo");
@@ -152,7 +152,7 @@ pragma(Pragma.AllowUnsafe);
 { are_types_compatible, are_types_compatible_exact, future_view_drops_a_bundle, future_view_drops_only_io, future_view_explanation, impl_dispatch_hint } :: import("../types/compatibility.yo");
 { type_to_string, type_to_string_for_message, type_key_epoch } :: import("../types/string.yo");
 { type_identity_slot, type_identity_slot_holds, TYPE_IDENTITY_CACHE_CAP } :: import("../types/type-key.yo");
-{ type_is_bitwise_copy, type_needs_drop, type_contains_rc_cell_or_move_only, type_is_move_only, type_requires_explicit_copy, type_holds_counted_handle, type_lacks_clone, move_only_reason, CaptureBorrow, collect_type_borrows, type_is_second_class, capture_borrow_place_string, capture_borrows_exist, type_first_mut_borrow, is_bound_closure_identity, is_closure_capture_struct, resolve_cell_chain, is_future_value_type, is_bare_callable_into_dyn_fn, type_holds_dyn_by_value, dyn_type_lists_clone, fn_trait_call_func_type, type_carries_origin, nominal_has_hidden_origin, type_reaches_user_drop, type_nominal_drop_uses_roots, note_origin_types_exist, type_is_typed_fnmut_closure, capture_struct_is_fnmut, future_unreturnable_borrow, future_origin_names, get_all_some_types, type_is_sized, type_spells_checked_static } :: import("../types/utils.yo");
+{ type_is_bitwise_copy, type_needs_drop, type_contains_rc_cell_or_move_only, type_is_move_only, type_requires_explicit_copy, type_holds_counted_handle, type_lacks_clone, move_only_reason, CaptureBorrow, collect_type_borrows, type_is_second_class, capture_borrow_place_string, capture_borrows_exist, type_first_mut_borrow, is_bound_closure_identity, is_closure_capture_struct, resolve_cell_chain, is_future_value_type, is_bare_callable_into_dyn_fn, type_holds_dyn_by_value, dyn_type_lists_clone, fn_trait_call_func_type, type_carries_origin, nominal_has_hidden_origin, type_reaches_user_drop, type_nominal_drop_uses_roots, note_origin_types_exist, type_is_typed_fnmut_closure, capture_struct_is_fnmut, future_unreturnable_borrow, future_origin_names, get_all_some_types, type_is_sized, type_spells_checked_static, closure_fn_trait_of } :: import("../types/utils.yo");
 { expr_info_table_set, is_mut_global, is_thread_local, lookup_macro_expansion, is_reference_self_place, unsize_reference_mode, mark_fnonce_capture_drop } :: import("../expr-info.yo");
 { is_global_mut_rule_exempt } :: import("./memory-safety.yo");
 // The scope-end drops build + evaluate `__yo_drop(name)` calls.
@@ -6360,6 +6360,119 @@ legacy_box_dyn_lend :: (fn(expected : &TypeValue, given : &TypeValue, arg : &Ast
   );
   true
 });
+/// A `generic(...)` fn item that no call has instantiated: its type still
+/// has binders (origin binders are not among them). It is a compile-time
+/// value, and only a call instantiates it; a run-time slot cannot hold it
+/// (issues/fixed/2026-11-07-a-named-fn-at-an-fnmut-slot-inside-a-generic-body-is-not-emitted.md).
+is_uninstantiated_generic_fn :: (fn(ty : &TypeValue, value : &Option(EvalValue)) -> bool)(
+  match(value, .Some(v) => is_func_val(v), .None => false) && match(t_refine_inner(ty), Rc(.Func({ forall_types : ugf_ft })) => (ugf_ft.len() > usize(0)), _ => false)
+);
+/// The help for a generic fn item at a slot that expects `slot`: a closure
+/// calling it, its parameters named after the slot's signature.
+generic_fn_item_slot_help :: (fn(slot : &TypeValue, fn_text : &String) -> String)({
+  (labels : ArrayList(String)) = match(
+    closure_fn_trait_of(slot),
+    .Some(Rc(.FnTraitT({ call_param_labels : gh_l, call_param_types : gh_t }))) => {
+      out := ArrayList(String).new();
+      (gh_i : usize) = usize(0);
+      while(gh_i < gh_t.len(), gh_i = (gh_i + usize(1)), {
+        out.push(match(gh_l.get(gh_i), .Some(l) => l, .None => String.new()));
+      });
+      out
+    },
+    _ => match(
+      t_refine_inner(slot),
+      Rc(.Func({ param_types : gh_pt, meta : gh_m })) => {
+        out := ArrayList(String).new();
+        (gh_j : usize) = usize(0);
+        while(gh_j < gh_pt.len(), gh_j = (gh_j + usize(1)), {
+          out.push(match(gh_m.*.param_labels.get(gh_j), .Some(l) => l, .None => String.new()));
+        });
+        out
+      },
+      _ => {
+        one := ArrayList(String).new();
+        one.push(String.from("v"));
+        one
+      }
+    )
+  );
+  mut(names) := String.new();
+  (k : usize) = usize(0);
+  while(k < labels.len(), k = (k + usize(1)), {
+    if(k > usize(0), {
+      names.push_str(", ");
+    });
+    lbl := match(labels.get_cloned(k), .Some(l) => l, .None => String.new());
+    names.push_string(if(lbl.len() > usize(0), lbl, if(labels.len() == usize(1), String.from("v"), `v${k.to_string()}`)));
+  });
+  params := if(labels.len() == usize(1), names.clone(), `(${names})`);
+  `a generic function is instantiated only by a call; pass a closure that calls it: \`${params} => ${fn_text}(${names})\``
+});
+/// The help `generic_fn_item_slot_help` gives when `given` is a generic fn
+/// item, else `.None`: E0601 at a typed slot keeps its text and gains it.
+generic_fn_item_help_for :: (fn(slot : &TypeValue, given : &TypeValue, value_expr : &AstExpr) -> Option(String))(
+  if(
+    match(t_refine_inner(given), Rc(.Func({ forall_types : gfh_ft })) => (gfh_ft.len() > usize(0)), _ => false) && !match(t_refine_inner(slot), Rc(.Func({ forall_types : gfh_st })) => (gfh_st.len() > usize(0)), _ => false),
+    Option(String).Some(generic_fn_item_slot_help(slot, &ast_expr_to_string(value_expr))),
+    Option(String).None
+  )
+);
+/// E0613 for a generic fn item at a run-time slot with no expected type
+/// (`h := f`, an unbounded type parameter): nothing names its binders.
+generic_fn_item_uninferred_error :: (fn(token : &Token, ty : &TypeValue, fn_text : &String) -> YoError)({
+  binder := match(
+    t_refine_inner(ty),
+    Rc(.Func({ meta : gue_m })) => match(gue_m.*.forall_labels.get(usize(0)), .Some(l) => l, .None => String.from("T")),
+    _ => String.from("T")
+  );
+  with_code(
+    &format_error_message_with_help(
+      token,
+      &`cannot infer \`${binder}\` of \`${fn_text}\`: a generic function is instantiated only by a call`,
+      &Option(String).Some(String.from("bind it with `::` to keep it generic, or call it inside a closure"))
+    ),
+    E_CANNOT_INFER
+  )
+});
+/// Rejects a generic fn item reaching a run-time slot of type `slot`: E0601
+/// with `generic_fn_item_slot_help` when the slot is `Fn`-shaped (an
+/// `Impl(Fn…)`, a `Dyn(Fn…)`, a fn type), E0613 when nothing in it names
+/// the binders (a bare type parameter). Anything else passes.
+reject_generic_fn_item_at_slot :: (
+  fn(slot : &TypeValue, given : &TypeValue, value : &Option(EvalValue), value_expr : &AstExpr, token : &Token, exn : Exception, generic_slot_holds : bool) -> unit
+)({
+  // A field or result written with a generic fn type (a trait requirement
+  // `m : fn(generic(B : Type), …)`) holds the generic fn as it is. A call's
+  // parameter never does: a generic fn type there is a binder the argument
+  // solved (`id(_len)`, `F` unbounded), which is E0613.
+  slot_is_generic_fn := (
+    generic_slot_holds && match(t_refine_inner(&t_slot_pointee(slot)), Rc(.Func({ forall_types : gfs_sft })) => (gfs_sft.len() > usize(0)), _ => false)
+  );
+  if(!slot_is_generic_fn && is_uninstantiated_generic_fn(given, value), {
+    gfs_slot := t_slot_pointee(slot);
+    gfs_text := ast_expr_to_string(value_expr);
+    if(closure_fn_trait_of(&gfs_slot).is_some() || match(t_refine_inner(&gfs_slot), Rc(.Func({ forall_types : gfs_ft })) => (gfs_ft.len() == usize(0)), _ => false), {
+      exn.throw(
+        dyn(
+          Box.new(
+            with_code(
+              &format_error_message_with_help(
+                token,
+                &`Incompatible types:\n- Expected: ${type_to_string(slot)}\n- Given   : ${type_to_string(given)}`,
+                &Option(String).Some(generic_fn_item_slot_help(&gfs_slot, &gfs_text))
+              ),
+              E_INCOMPATIBLE_TYPES
+            )
+          )
+        )
+      );
+    }, {
+      exn.throw(dyn(Box.new(generic_fn_item_uninferred_error(token, given, &gfs_text))));
+    });
+  });
+});
+export(is_uninstantiated_generic_fn, generic_fn_item_slot_help, generic_fn_item_help_for, generic_fn_item_uninferred_error, reject_generic_fn_item_at_slot);
 export(reject_dyn_place_by_value, legacy_box_dyn_lend);
 export(in_compile_time_fn_body);
 export(check_where_clause_form, witness_as_bool_note, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type, trait_constructor_params_of, trait_constructor_spelling, bare_trait_constructor_bound_error, non_trait_bound_error, trait_as_value_type_error, source_expr_end_byte, source_matching_paren_byte, source_span_from_anchor, source_operand_after);

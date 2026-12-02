@@ -60,5 +60,5 @@ T := &C calls impl(&C, …)'s projection method", fails to build on the pre-fix 
 The qualified spelling `View.view(t)` is a different bug that is not specific to generics or reference receivers:
 `Trait.member(x)` with a bare trait name passes check and reads an undeclared C type even for `impl(C, View)` in a
 non-generic body. Filed as
-`issues/2026-12-01-a-call-qualified-by-a-bare-trait-name-passes-check-and-reads-an-undeclared-c-type.md`.
+`issues/fixed/2026-12-01-a-call-qualified-by-a-bare-trait-name-passes-check-and-reads-an-undeclared-c-type.md`.
 
