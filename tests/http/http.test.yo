@@ -290,28 +290,14 @@ test("fetch follows redirects, resolving relative and absolute-path Locations", 
     )
   );
   addr := SocketAddr.loopback(u16(19960));
-  listener := match(
-    io.await(TcpListener.bind(addr, io), io),
-    .Ok(v) => v,
-    .Err(err) => {
-      assert(false, `unexpected exception: ${err.*.to_string()}`);
-      return(());
-    }
-  );
+  listener := io.await(TcpListener.bind(addr, io), io).expect("unexpected error");
   mut(responses) := ArrayList(String).new();
   responses.push(_redirect_to(`next`)); // relative → /dir/next
   responses.push(_redirect_to(`/final`)); // absolute path → /final
   responses.push(_ok_body(`done`));
   seen := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
   server := io.spawn(_serve_scripted(listener, responses, Rc.clone(seen), io), IoExn(io : io, exn : exn));
-  resp := match(
-    io.await(fetch_with(`http://127.0.0.1:19960/dir/start`, FetchOptions.new(), io), io),
-    .Ok(v) => v,
-    .Err(err) => {
-      assert(false, `unexpected exception: ${err.*.to_string()}`);
-      return(());
-    }
-  );
+  resp := io.await(fetch_with(`http://127.0.0.1:19960/dir/start`, FetchOptions.new(), io), io).expect("unexpected error");
   assert(resp.status == StatusCode.OK(), `final status should be 200, got ${resp.status}`);
   assert(resp.body == "done", `final body should be the last hop's, got "${resp.body}"`);
   assert(seen.*.with(xs => xs.len()) == usize(3), `three requests should have been made, saw ${seen.*.with(xs => xs.len())}`);
@@ -369,27 +355,13 @@ test("fetch with max_redirects 0 returns the 3xx verbatim", {
     )
   );
   addr := SocketAddr.loopback(u16(19962));
-  listener := match(
-    io.await(TcpListener.bind(addr, io), io),
-    .Ok(v) => v,
-    .Err(err) => {
-      assert(false, `unexpected exception: ${err.*.to_string()}`);
-      return(());
-    }
-  );
+  listener := io.await(TcpListener.bind(addr, io), io).expect("unexpected error");
   mut(responses) := ArrayList(String).new();
   responses.push(_redirect_to(`/elsewhere`));
   seen := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
   server := io.spawn(_serve_scripted(listener, responses, Rc.clone(seen), io), IoExn(io : io, exn : exn));
   opts := FetchOptions.new().with_max_redirects(usize(0));
-  resp := match(
-    io.await(fetch_with(`http://127.0.0.1:19962/start`, &opts, io), io),
-    .Ok(v) => v,
-    .Err(err) => {
-      assert(false, `unexpected exception: ${err.*.to_string()}`);
-      return(());
-    }
-  );
+  resp := io.await(fetch_with(`http://127.0.0.1:19962/start`, &opts, io), io).expect("unexpected error");
   assert(resp.status == StatusCode.FOUND(), `the 3xx itself should come back, got ${resp.status}`);
   assert(match(resp.get_header(`Location`), .Some(l) => (l == "/elsewhere"), .None => false), "Location header should be preserved");
   assert(seen.*.with(xs => xs.len()) == usize(1), "exactly one request");
@@ -528,14 +500,7 @@ test("fetch decodes a chunked body (sizes, extensions and trailers stripped)", {
     )
   );
   addr := SocketAddr.loopback(u16(19965));
-  listener := match(
-    io.await(TcpListener.bind(addr, io), io),
-    .Ok(v) => v,
-    .Err(err) => {
-      assert(false, `unexpected exception: ${err.*.to_string()}`);
-      return(());
-    }
-  );
+  listener := io.await(TcpListener.bind(addr, io), io).expect("unexpected error");
   mut(chunks) := ArrayList(String).new();
   chunks.push(`hello, `);
   chunks.push(`chunked `);
@@ -547,25 +512,11 @@ test("fetch decodes a chunked body (sizes, extensions and trailers stripped)", {
   responses.push(`HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n7;ext=1\r\nhello, \r\nA\r\nchunked!!!\r\n0\r\n\r\n`);
   seen := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
   server := io.spawn(_serve_scripted(listener, responses, seen, io), IoExn(io : io, exn : exn));
-  r1 := match(
-    io.await(fetch_with(`http://127.0.0.1:19965/one`, FetchOptions.new(), io), io),
-    .Ok(v) => v,
-    .Err(err) => {
-      assert(false, `unexpected exception: ${err.*.to_string()}`);
-      return(());
-    }
-  );
+  r1 := io.await(fetch_with(`http://127.0.0.1:19965/one`, FetchOptions.new(), io), io).expect("unexpected error");
   assert(r1.status == StatusCode.OK(), `status ${r1.status}`);
   assert(r1.body == "hello, chunked world — 16+ bytes so a size needs two hex digits", `decoded body, got "${r1.body}"`);
   assert(r1.get_header(`Transfer-Encoding`).is_some(), `the header itself is kept`);
-  r2 := match(
-    io.await(fetch_with(`http://127.0.0.1:19965/two`, FetchOptions.new(), io), io),
-    .Ok(v) => v,
-    .Err(err) => {
-      assert(false, `unexpected exception: ${err.*.to_string()}`);
-      return(());
-    }
-  );
+  r2 := io.await(fetch_with(`http://127.0.0.1:19965/two`, FetchOptions.new(), io), io).expect("unexpected error");
   assert(r2.body == "hello, chunked!!!", `chunk extension + upper-case size, got "${r2.body}"`);
   server.await(io);
 });
@@ -593,14 +544,7 @@ test("a malformed chunk size is a typed HttpError, not a garbage body", {
     )
   );
   addr := SocketAddr.loopback(u16(19966));
-  listener := match(
-    io.await(TcpListener.bind(addr, io), io),
-    .Ok(v) => v,
-    .Err(err) => {
-      assert(false, `unexpected exception: ${err.*.to_string()}`);
-      return(());
-    }
-  );
+  listener := io.await(TcpListener.bind(addr, io), io).expect("unexpected error");
   mut(responses) := ArrayList(String).new();
   responses.push(`HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\nzz\r\nhello\r\n0\r\n\r\n`);
   seen := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
@@ -637,14 +581,7 @@ test("fetch throws Other on a garbage status line, and the aborted task disposes
     )
   );
   addr := SocketAddr.loopback(u16(19967));
-  listener := match(
-    io.await(TcpListener.bind(addr, io), io),
-    .Ok(v) => v,
-    .Err(err) => {
-      assert(false, `unexpected exception: ${err.*.to_string()}`);
-      return(());
-    }
-  );
+  listener := io.await(TcpListener.bind(addr, io), io).expect("unexpected error");
   mut(responses) := ArrayList(String).new();
   responses.push(`garbage\r\n\r\n`);
   seen := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
@@ -683,26 +620,12 @@ test("fetch round-trips a binary body byte-for-byte", {
   payload.push(u8(65));
   body := String.from_bytes(payload);
   addr := SocketAddr.loopback(u16(19968));
-  listener := match(
-    io.await(TcpListener.bind(addr, io), io),
-    .Ok(v) => v,
-    .Err(err) => {
-      assert(false, `unexpected exception: ${err.*.to_string()}`);
-      return(());
-    }
-  );
+  listener := io.await(TcpListener.bind(addr, io), io).expect("unexpected error");
   mut(responses) := ArrayList(String).new();
   responses.push(`HTTP/1.1 200 OK\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n${body}`);
   seen := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
   server := io.spawn(_serve_scripted(listener, responses, seen, io), IoExn(io : io, exn : exn));
-  r := match(
-    io.await(fetch_with(`http://127.0.0.1:19968/bin`, FetchOptions.new(), io), io),
-    .Ok(v) => v,
-    .Err(err) => {
-      assert(false, `unexpected exception: ${err.*.to_string()}`);
-      return(());
-    }
-  );
+  r := io.await(fetch_with(`http://127.0.0.1:19968/bin`, FetchOptions.new(), io), io).expect("unexpected error");
   server.await(io);
   assert(r.status == StatusCode.OK(), "200");
   got := r.body.clone();
@@ -769,14 +692,7 @@ test("a kept-alive response is framed by a Content-Length written without OWS", 
     )
   );
   addr := SocketAddr.loopback(u16(19969));
-  listener := match(
-    io.await(TcpListener.bind(addr, io), io),
-    .Ok(v) => v,
-    .Err(err) => {
-      assert(false, `unexpected exception: ${err.*.to_string()}`);
-      return(());
-    }
-  );
+  listener := io.await(TcpListener.bind(addr, io), io).expect("unexpected error");
   server := io.spawn(
     _serve_then_trailing(
       listener,
@@ -806,14 +722,7 @@ test("only a real Content-Length field line frames a kept-alive response", {
     )
   );
   addr := SocketAddr.loopback(u16(19975));
-  listener := match(
-    io.await(TcpListener.bind(addr, io), io),
-    .Ok(v) => v,
-    .Err(err) => {
-      assert(false, `unexpected exception: ${err.*.to_string()}`);
-      return(());
-    }
-  );
+  listener := io.await(TcpListener.bind(addr, io), io).expect("unexpected error");
   // `X-Content-Length` ENDS with the name we want; the old unanchored match
   // picked it up and asked for 99 bytes of a 5-byte body.
   server := io.spawn(
@@ -849,14 +758,7 @@ test("bytes after a Content-Length body are not part of the body", {
     )
   );
   addr := SocketAddr.loopback(u16(19982));
-  listener := match(
-    io.await(TcpListener.bind(addr, io), io),
-    .Ok(v) => v,
-    .Err(err) => {
-      assert(false, `unexpected exception: ${err.*.to_string()}`);
-      return(());
-    }
-  );
+  listener := io.await(TcpListener.bind(addr, io), io).expect("unexpected error");
   server := io.spawn(
     _serve_one_write(listener, `HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhelloHTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nbad`, io),
     IoExn(io : io, exn : report_exn)
@@ -891,14 +793,7 @@ test("an unreadable Content-Length is a typed HttpError, not a silent absence", 
     )
   );
   addr := SocketAddr.loopback(u16(19976));
-  listener := match(
-    io.await(TcpListener.bind(addr, io), io),
-    .Ok(v) => v,
-    .Err(err) => {
-      assert(false, `unexpected exception: ${err.*.to_string()}`);
-      return(());
-    }
-  );
+  listener := io.await(TcpListener.bind(addr, io), io).expect("unexpected error");
   mut(responses) := ArrayList(String).new();
   responses.push(`HTTP/1.1 200 OK\r\nContent-Length: abc\r\nConnection: close\r\n\r\nhello`);
   responses.push(`HTTP/1.1 200 OK\r\nContent-Length: -5\r\nConnection: close\r\n\r\nhello`);
