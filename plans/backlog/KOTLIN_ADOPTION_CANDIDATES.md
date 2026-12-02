@@ -354,8 +354,8 @@ $ yo compile t5.yo --target x86_64-pc-windows-msvc --skip-c-compiler -> error[E0
 
 So the evaluator can already do it, and only `compile` exposes it. The cost
 shows up in this project's own loop: a Windows- or wasm-only type error is
-found by `native.yml` after the merge, and AGENTS.md accepts that one local
-box "covers no Windows, arm64, … or wasm".
+found by develop's battery after the merge, and AGENTS.md accepts that "one
+local box covers no Windows, arm64, TSan, wasm or seed-with-tree-std build".
 
 **Proposed.**
 
@@ -367,10 +367,10 @@ yo check ./std ./src --all-targets             # every release triple, one repor
 **Sketch.** `check` accepts `--target` and sets what `compile` sets
 (`src/target.yo`) before evaluation; `--all-targets` loops over
 `plans/reference/TARGET_TRIPLES.md`'s list and prefixes each diagnostic with
-its triple; `--test-bodies` composes with both. *(verify)*: that evaluating `c_include` modules for a foreign
-target needs no target headers (the probe passed for Windows and WASI on a
-file that imports `std/process` and `std/fmt`), and that the incremental
-cache keys on the target.
+its triple; `--test-bodies` composes with both. *(verify)*: that evaluating
+`c_include` modules for a foreign target needs no target headers (the probe
+passed for Windows and WASI on a file that imports `std/process` and
+`std/fmt`), and that the incremental cache keys on the target.
 
 **Risks.** Time: `--all-targets` multiplies `check ./std`. Measure before
 putting it in Tier 1; a per-file mode limited to files that mention
@@ -460,9 +460,10 @@ is the alternative that costs nothing and should be tried first.
 ### K5. A discarded lazy adapter, then a discarded pure call
 
 **Kotlin.** The unused return value checker reports a non-`Unit` value that
-is computed and not used, with `@IgnorableReturnValue` as the opt-out. It is
-experimental in 2.3, in two modes: marked APIs only, or the whole project
-(KEEP-0412, [what's new in 2.3][k-23]).
+is computed and not used, with an annotation as the opt-out
+(`@IgnorableReturnValue`, *from memory*). It is experimental in 2.3, in two
+modes: marked APIs only, or the whole project (KEEP-0412,
+[what's new in 2.3][k-23]).
 
 **Yo today.** E0617 covers a dropped `Result` or future and nothing else.
 *Probe* `t6`, all accepted silently:
@@ -480,7 +481,7 @@ arm is a `String` is E0601). So the residue is small.
 
 **Proposed, narrowly.**
 
-1. **Now (S):** an expression statement whose type implements `Iterator`
+1. **First (S):** an expression statement whose type implements `Iterator`
    is E0617. A dropped adapter chain is never intended, and Rust marks
    every adapter `#[must_use]` for this reason.
 2. **Later:** a discarded call to a function that cannot have an effect
@@ -489,9 +490,9 @@ arm is a `String` is E0601). So the residue is small.
    `issues/questions/2026-11-11-how-the-checker-knows-a-type-is-interior-mutable.md`:
    until the checker knows which `&T` can write, `cell.replace(v);` would
    be a false positive.
-3. **Not proposed:** Kotlin's full mode. `xs.pop();`, `map.insert(k, v);`
-   and `xs.remove(i);` are idiomatic, and ATS A2 decided that `Option` is
-   deliberately not must-use.
+3. **Not proposed:** Kotlin's full mode. `xs.pop();` and `xs.remove(i);`
+   are idiomatic, and ATS A2 decided that `Option` is deliberately not
+   must-use.
 
 **Sketch.** Step 1 is one more type test where E0617 is raised (the
 statement walk in `src/evaluator/exprs/begin.yo`), plus a sweep of `std/`,
