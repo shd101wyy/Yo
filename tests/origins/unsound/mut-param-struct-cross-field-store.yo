@@ -1,0 +1,21 @@
+// expect: E0923
+// GitHub #2215 Finding 2 (a) through a `&mut` parameter: `s.out.* = .Some(s.world)` stores one elided field's origin
+// through the other's.
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+Feed :: struct(world : &ArrayList(i64), out : &mut Option(&ArrayList(i64)));
+stash :: (fn(s : &mut Feed) -> unit)({
+  s.out.* = .Some(s.world);
+});
+feed_once :: (fn(seen : &mut Option(&ArrayList(i64))) -> unit)({
+  mut(w) := ArrayList(i64).new();
+  w.push(i64(77));
+  mut(f) := Feed(world : &w, out : seen);
+  stash(&mut f);
+});
+main :: (fn() -> unit)({
+  mut(seen) := Option(&ArrayList(i64)).None;
+  feed_once(&mut seen);
+  match(seen, .Some(r) => println(`dangling elem: ${r(usize(0))}`), .None => println(`none`));
+});
+export(main);

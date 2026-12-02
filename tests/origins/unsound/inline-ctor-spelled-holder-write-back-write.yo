@@ -1,0 +1,20 @@
+// expect: E0911
+// GitHub #2215 Finding 2 (b), the write form: after the call `seen` holds `w`, so pushing to `w` (which may
+// reallocate its buffer) while `seen` is read later is E0911.
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+Feed :: (fn(comptime(z) : Origin) -> comptime(Type))(
+  struct(world : &(ArrayList(i64), z), out : &mut Option(&(ArrayList(i64), z)))
+);
+stash :: (fn(generic(p : Origin), arg : Feed(p)) -> unit)({
+  arg.out.* = .Some(arg.world);
+});
+main :: (fn() -> unit)({
+  mut(w) := ArrayList(i64).new();
+  w.push(i64(77));
+  mut(seen) := Option(&ArrayList(i64)).None;
+  stash(Feed(w)(world : &w, out : &mut seen));
+  w.push(i64(88));
+  match(seen, .Some(r) => println(`dangling elem: ${r(usize(0))}`), .None => println(`none`));
+});
+export(main);
