@@ -31,7 +31,7 @@
 //! `with_max_request_bytes`, `serve`, `serve_once`, `stop` and `close` are
 //! intended to keep their names and meanings.
 import("../string");
-{ IoExn } :: import("../error");
+{ AnyError, IoExn } :: import("../error");
 { TcpListener, TcpStream } :: import("../net/tcp");
 { SocketAddr } :: import("../net/addr");
 { RefCell } :: import("../sync/refcell");
@@ -45,8 +45,8 @@ _c_clone_bool :: (fn(b : &bool) -> bool)(b.clone());
 DEFAULT_MAX_REQUEST_BYTES :: (usize(16) * (usize(1024) * usize(1024)));
 /// Write `resp` to `stream`, with `Connection: close` unless it names a
 /// `Connection` itself, and close the connection.
-_respond :: (fn(stream : &TcpStream, resp : HttpResponse, io : Io) -> Impl(Future(unit, IoExn)))(
-  io.async({ stream : &stream.*, resp }(e : IoExn) => {
+_respond :: (fn(stream : &TcpStream, resp : HttpResponse, io : Io) -> Impl(Future(Result(unit, AnyError), Io)))(
+  io.async({ stream : &stream.*, resp }(e : Io) => {
     mut(r) := resp;
     cond(
       r.get_header(`Connection`).is_none() => {
@@ -54,9 +54,9 @@ _respond :: (fn(stream : &TcpStream, resp : HttpResponse, io : Io) -> Impl(Futur
       },
       true => ()
     );
-    _w := e.io.await(stream.write_string(r.to_string(), e.io), e);
-    e.io.await(stream.close(e.io), e);
-    ()
+    _w := try(e.await(stream.write_string(r.to_string(), e), e));
+    try(e.await(stream.close(e), e));
+    .Ok(())
   })
 );
 /// An HTTP/1.1 server bound to a `TcpListener`.
@@ -79,10 +79,10 @@ impl(
   HttpServer,
   /// Bind a listening socket on `addr` (port 0 picks a free port — read it
   /// back with `local_addr()`).
-  bind : (fn(addr : SocketAddr, io : Io) -> Impl(Future(HttpServer, IoExn)))(
+  bind : (fn(addr : SocketAddr, io : Io) -> Impl(Future(Result(HttpServer, AnyError), Io)))(
     io.async(e => {
-      listener := e.io.await(TcpListener.bind(addr, e.io), e);
-      HttpServer(listener : Rc.new(listener), max_request_bytes : DEFAULT_MAX_REQUEST_BYTES, stopped : Rc.new(RefCell(bool).new(false)))
+      listener := try(e.await(TcpListener.bind(addr, e), e));
+      .Ok(HttpServer(listener : Rc.new(listener), max_request_bytes : DEFAULT_MAX_REQUEST_BYTES, stopped : Rc.new(RefCell(bool).new(false))))
     })
   ),
   /// The address the server is listening on.
@@ -104,15 +104,15 @@ impl(
   /// unreadable `Content-Length`, malformed chunking) is answered the same way
   /// (`413` for oversize) instead of being thrown out of the server
   /// (issues/fixed/one-malformed-request-killed-http-server-serve.md).
-  _accept_request : (fn(self : &Self, io : Io) -> Impl(Future(Tuple(TcpStream, Result(HttpRequest, HttpResponse)), IoExn)))({
+  _accept_request : (fn(self : &Self, io : Io) -> Impl(Future(Result(Tuple(TcpStream, Result(HttpRequest, HttpResponse)), AnyError), Io)))({
     // The future owns a handle to the listener and a copy of the ceiling,
     // not a borrow of the server: `accept`'s future borrows the listener,
     // and a borrow may cross an `Rc` deref.
     listener := Rc.clone(self.listener);
     max_request_bytes := self.max_request_bytes;
-    io.async(e => {
-      stream := e.io.await(listener.*.accept(e.io), e);
-      framed := e.io.await(read_http_message(&stream, max_request_bytes, MessageKind.Request, e.io), e);
+    io.async(e => { e_exn := Exception(throw : (err -> unwind(.Err(err)))); e_bundle := IoExn(io : e, exn : e_exn);
+      stream := e.await(listener.*.accept(e), e_bundle);
+      framed := try(e.await(read_http_message(&stream, max_request_bytes, MessageKind.Request, e), e));
       parsed := match(
         framed,
         .Ok(raw) => match(
@@ -128,7 +128,7 @@ impl(
           )
         )
       );
-      (stream, parsed)
+      (.Ok(stream, parsed))
     })
   }),
   /// Accept ONE connection, read one request, run `handler`, write the
@@ -143,16 +143,16 @@ impl(
   /// (issues/fixed/2026-10-15-http-server-captures-its-borrowed-handler-into-the-connection-future.md).
   serve_once : (
     fn(self : Self, sink(handler) : Impl(Fn(req : &HttpRequest) -> HttpResponse), io : Io) ->
-      Impl(Future(unit, IoExn))
+      Impl(Future(Result(unit, AnyError), Io))
   )(
     io.async(e => {
-      got := e.io.await(self._accept_request(e.io), e);
+      got := try(e.await(self._accept_request(e), e));
       match(
         got,
-        (stream, .Ok(req)) => e.io.await(_respond(&stream, handler(&req), e.io), e),
-        (stream, .Err(bad)) => e.io.await(_respond(&stream, bad, e.io), e)
+        (stream, .Ok(req)) => try(e.await(_respond(&stream, handler(&req), e), e)),
+        (stream, .Err(bad)) => try(e.await(_respond(&stream, bad, e), e))
       );
-      ()
+      .Ok(())
     })
   ),
   /// Serve connections one after another until `stop()` has been called
@@ -160,18 +160,18 @@ impl(
   /// and `handler`, as `serve_once`'s does.
   serve : (
     fn(self : Self, sink(handler) : Impl(Fn(req : &HttpRequest) -> HttpResponse), io : Io) ->
-      Impl(Future(unit, IoExn))
+      Impl(Future(Result(unit, AnyError), Io))
   )(
     io.async(e => {
       while(!self.stopped.*.with(_c_clone_bool), {
-        got := e.io.await(self._accept_request(e.io), e);
+        got := try(e.await(self._accept_request(e), e));
         match(
           got,
-          (stream, .Ok(req)) => e.io.await(_respond(&stream, handler(&req), e.io), e),
-          (stream, .Err(bad)) => e.io.await(_respond(&stream, bad, e.io), e)
+          (stream, .Ok(req)) => try(e.await(_respond(&stream, handler(&req), e), e)),
+          (stream, .Err(bad)) => try(e.await(_respond(&stream, bad, e), e))
         );
       });
-      ()
+      .Ok(())
     })
   ),
   /// Ask `serve` to return after the connection it is currently handling.
@@ -181,11 +181,11 @@ impl(
     self.stopped.*.replace(true);
   }),
   /// Close the listening socket.
-  close : (fn(self : &Self, io : Io) -> Impl(Future(unit, IoExn)))({
+  close : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, AnyError), Io)))({
     listener := Rc.clone(self.listener);
-    io.async(e => {
-      e.io.await(listener.*.close(e.io), e);
-    })
+    io.async(e => { e_exn := Exception(throw : (err -> unwind(.Err(err)))); e_bundle := IoExn(io : e, exn : e_exn);
+      e.await(listener.*.close(e), e_bundle);
+     .Ok(()) })
   })
 );
 export(HttpServer, DEFAULT_MAX_REQUEST_BYTES);

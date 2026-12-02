@@ -30,7 +30,7 @@ pragma(Pragma.AllowUnsafe);
 { ArrayList } :: import("../collections/array-list");
 { RefCell } :: import("../sync/refcell");
 { GlobalAllocator } :: import("../allocator");
-{ IoExn } :: import("../error");
+{ AnyError, IoExn } :: import("../error");
 { Reader } :: import("../io");
 { HttpError } :: import("./http.yo");
 // ============================================================================
@@ -613,11 +613,11 @@ read_http_message_buffered :: (
     carry : &Rc(RefCell(ArrayList(u8))),
     io : Io,
     where(R <: Reader)
-  ) -> Impl(Future(Result(String, HttpError), IoExn))
+  ) -> Impl(Future(Result(Result(String, HttpError), AnyError), Io))
 )(
   // The future borrows `stream` (a `File`/`TcpStream` is move-only); await it
   // where it is made.
-  io.async({ stream : &stream.*, max_bytes, kind, carry : &carry.* }(e : IoExn) => {
+  io.async({ stream : &stream.*, max_bytes, kind, carry : &carry.* }(e : Io) => { e_exn := Exception(throw : (err -> unwind(.Err(err)))); e_bundle := IoExn(io : e, exn : e_exn);
     buf_size := usize(8192);
     // An OWNED buffer, not a raw malloc. The future can be ABORTED mid-read
     // (a `fetch` deadline wins `timeout`'s race and aborts the exchange parked
@@ -667,7 +667,7 @@ read_http_message_buffered :: (
       // The pointer is re-read from the OWNER at every read, so `buf_store`
       // is live across this suspension and the state machine keeps it (see
       // the comment at its declaration).
-      n := e.io.await(stream.read(_read_buf_ptr(&buf_store), buf_size, e.io), e);
+      n := e.await(stream.read(_read_buf_ptr(&buf_store), buf_size, e), e_bundle);
       cond(
         // 0 bytes means the peer closed the connection. A negative count is
         // no longer representable: NetError.check throws on error, so read()
@@ -798,7 +798,7 @@ read_http_message_buffered :: (
       },
       true => Result(String, HttpError).Ok(String.from_bytes(result))
     );
-    _framed_out
+    .Ok(_framed_out)
   })
 );
 /// Read exactly one HTTP message off `stream`. For a connection used once:
@@ -807,11 +807,11 @@ read_http_message_buffered :: (
 /// is about to be reused — use `read_http_message_buffered` there.
 read_http_message :: (
   fn(generic(R : Type), stream : &R, max_bytes : usize, kind : MessageKind, io : Io, where(R <: Reader)) ->
-    Impl(Future(Result(String, HttpError), IoExn))
+    Impl(Future(Result(Result(String, HttpError), AnyError), Io))
 )(
-  io.async({ stream : &stream.*, max_bytes, kind }(e : IoExn) => {
-    framed := e.io.await(read_http_message_buffered(stream, max_bytes, kind, Rc.new(RefCell(ArrayList(u8)).new(ArrayList(u8).new())), e.io), e);
-    framed
+  io.async({ stream : &stream.*, max_bytes, kind }(e : Io) => { e_exn := Exception(throw : (err -> unwind(.Err(err)))); e_bundle := IoExn(io : e, exn : e_exn);
+    framed := e.await(read_http_message_buffered(stream, max_bytes, kind, Rc.new(RefCell(ArrayList(u8)).new(ArrayList(u8).new())), e), e_bundle);
+    .Ok(framed)
   })
 );
 export(
