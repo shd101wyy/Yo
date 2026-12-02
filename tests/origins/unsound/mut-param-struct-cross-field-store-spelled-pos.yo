@@ -1,0 +1,22 @@
+// expect: accept
+// The positive twin of `mut-param-struct-cross-field-store-spelled-distinct`: `Feed(p)` types both fields over one
+// origin, so `s.out.* = .Some(s.world)` stores within it.
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+Feed :: (fn(comptime(z) : Origin) -> comptime(Type))(
+  struct(world : &(ArrayList(i64), z), out : &mut Option(&(ArrayList(i64), z)))
+);
+stash :: (fn(generic(p : Origin), s : &mut Feed(p)) -> unit)({
+  s.out.* = .Some(s.world);
+});
+main :: (fn() -> unit)({
+  mut(w) := ArrayList(i64).new();
+  w.push(i64(77));
+  mut(seen) := Option(&ArrayList(i64)).None;
+  {
+    mut(f) := Feed(w)(world : &w, out : &mut seen);
+    stash(&mut f);
+  };
+  match(seen, .Some(r) => println(`elem: ${r(usize(0))}`), .None => println(`none`));
+});
+export(main);

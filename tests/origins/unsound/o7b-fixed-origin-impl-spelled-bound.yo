@@ -1,0 +1,37 @@
+// expect: E0602
+// GitHub #2215 ruling 1 (O7-b): against a bound that SPELLS the argument's origin, `Resume(&(ArrayList(i64), q))`,
+// `Keep(p)`'s fixed-origin impl is E0602 until Q4's model rows land (the fixed-origin reading is reserved).
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+Step :: (fn(comptime(Y) : Type, comptime(T) : Type) -> comptime(Type))(enum(Yielded(value : Y), Complete(value : T)));
+Resume :: (fn(comptime(R) : Type) -> comptime(Trait))(
+  trait(
+    Yield : Type,
+    Return : Type,
+    resume : (fn(self : &mut Self, arg : R) -> Step(Self.Yield, Self.Return))
+  )
+);
+Keep :: (fn(comptime(p) : Origin) -> comptime(Type))(struct(kept : Option(&(ArrayList(i64), p))));
+impl(
+  generic(p : Origin),
+  Keep(p),
+  Resume(&(ArrayList(i64), p))(
+    Yield : usize,
+    Return : unit,
+    resume : (fn(self : &mut Self, arg : &(ArrayList(i64), p)) -> Step(usize, unit))({
+      self.kept = .Some(arg);
+      .Yielded(arg.len())
+    })
+  )
+);
+drive :: (fn(generic(C : Type, q : Origin), c : &mut C, b : &(ArrayList(i64), q), where(C <: Resume(&(ArrayList(i64), q))(Yield := usize, Return := unit))) -> unit)({
+  match(c.resume(b), .Yielded(n) => println(`b has ${n}`), .Complete(_) => ());
+});
+main :: (fn() -> unit)({
+  mut(b) := ArrayList(i64).new();
+  b.push(i64(42));
+  mut(k) := Keep(b)(kept : .None);
+  drive(&mut k, &b);
+  match(k.kept, .Some(r) => println(`elem: ${r(usize(0))}`), .None => println(`none`));
+});
+export(main);

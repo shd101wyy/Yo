@@ -1,0 +1,43 @@
+// expect: accept
+// GitHub #2215 Finding 1's positive control: an impl whose argument origin is elided (fresh at each call) satisfies
+// the per-call bound, and the consumer lends a local for one call (the audit's probe1 shape, by `&mut`: resumed with
+// `&mut a`, an inner-scope `&mut b`, `a` mutated between, then `&mut a` again).
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+Step :: (fn(comptime(Y) : Type, comptime(T) : Type) -> comptime(Type))(enum(Yielded(value : Y), Complete(value : T)));
+Resume :: (fn(comptime(R) : Type) -> comptime(Trait))(
+  trait(
+    Yield : Type,
+    Return : Type,
+    resume : (fn(self : &mut Self, arg : R) -> Step(Self.Yield, Self.Return))
+  )
+);
+Count :: struct(n : usize);
+impl(
+  Count,
+  Resume(&mut ArrayList(i64))(
+    Yield : usize,
+    Return : unit,
+    resume : (fn(self : &mut Self, arg : &mut ArrayList(i64)) -> Step(usize, unit))({
+      arg.push(i64(1));
+      self.n = (self.n + usize(1));
+      .Yielded(arg.len())
+    })
+  )
+);
+drive :: (fn(generic(C : Type), c : &mut C, a : &mut ArrayList(i64), where(C <: Resume(&mut ArrayList(i64))(Yield := usize, Return := unit))) -> unit)({
+  match(c.resume(a), .Yielded(n) => println(`a has ${n}`), .Complete(_) => ());
+  {
+    mut(b) := ArrayList(i64).new();
+    match(c.resume(&mut b), .Yielded(n) => println(`b has ${n}`), .Complete(_) => ());
+  };
+  a.push(i64(5));
+  match(c.resume(a), .Yielded(n) => println(`a has ${n}`), .Complete(_) => ());
+});
+main :: (fn() -> unit)({
+  mut(a) := ArrayList(i64).new();
+  mut(c) := Count(n : usize(0));
+  drive(&mut c, &mut a);
+  println(`resumed ${c.n} times`);
+});
+export(main);
