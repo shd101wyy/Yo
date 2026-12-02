@@ -24,7 +24,7 @@ this PR.
 writable in Yo today: the audit wrote and ran, end to end, a working
 metacircular evaluator (SICP §4.1's `eval`/`apply` over a symbol-keyed
 environment of frames, an `if`/`lambda`/application core, and a primitive
-procedure table) in ~200 lines of Yo, plus the chapter-1–3 programme —
+procedure table) in 182 lines of Yo (with an `if` form and a name-keyed frame chain; `define`/`set!` are `HashMap` operations, section 6), plus the chapter-1–3 programme —
 `good-enough?`/`improve`/`sqrt` as capturing closures, rational arithmetic,
 cons cells over a recursive enum, `make-account`'s two closures over one
 `Rc(RefCell(T))`, `set!`-able variables as cells, memoized `delay`/`force`
@@ -130,7 +130,7 @@ on the v0.2.82 seed. The chapter numbers are SICP's.
 | §3.5.2–3.5.5 | `stream-map`, `stream-filter`, infinite streams | the audit ran `integers-from` and `take`; the same thunk shape covers map/filter |
 | §4.1.1 | the metacircular evaluator: `eval`/`apply` over `Value` | **works, run**: a ~200-line evaluator evaluated `(+ 20 22)` to `42` and `((lambda (x) (+ x 1)) 41)` to `42`. `Value :: enum(Num, Sym, Bool, Nil, Cons, Prim(Rc(Dyn(Fn(…)))), Closure(params, body, frames))`; frames are `ArrayList(Rc(RefCell(HashMap(String, Value))))`, innermost first |
 | §4.1.2 | `apply` dispatch on a primitive vs a compound procedure | works: `match` on `Value.Prim` / `Value.Closure` |
-| §4.1.3–4.1.7 | data abstraction of the evaluator, `define`/`set!`, analysis | the evaluator ran; `define` is `HashMap.insert`, `set!` needs a cell keyed by name |
+| §4.1.3–4.1.7 | data abstraction of the evaluator, `define`/`set!`, analysis | `define` ran through the frame table (`define(&frame, &key, v)`); `set!` on a bound name needs a cell where `define` stored a value, which the §3.1 cell probe covers. The analysis pass is not built |
 | §4.2 | a lazy evaluator | **partly**: the language's evaluation order is eager; a lazy evaluator is an interpreter of thunks (the §3.4 shape), writable but verbose |
 | §4.3 | `amb` and backtracking | **not writable as the text writes it**: no `amb`-style non-determinism, no continuations. The book's `amb` is a control operator; Yo has no continuations (see section 5), and `Rc`/`Vec` do not make one |
 | §4.4 | the query language | **writable as an interpreter** (match/unify over `Value`), which is what §4 itself is; not as a library with the book's syntax |
