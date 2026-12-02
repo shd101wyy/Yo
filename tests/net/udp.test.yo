@@ -41,7 +41,7 @@ test("UdpSocket bind and close", {
   sock := io.await(UdpSocket.bind(SocketAddr.loopback(u16(0)), io), io).expect("unexpected error");
   unsafe(printf("  socket fd = %d\n", sock.fd()));
   assert(sock.fd() >= i32(0), "fd should be valid");
-  match(io.await(sock.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
+  match(io.await(sock.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
   unsafe(printf("  close ok\n"));
 });
 test("UdpSocket local_addr", {
@@ -58,7 +58,7 @@ test("UdpSocket local_addr", {
   la := sock.local_addr();
   unsafe(printf("  local_addr = %s\n", la.to_string().to_cstr().ptr().unwrap()));
   assert(la.ip.is_loopback(), "should be loopback");
-  match(io.await(sock.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
+  match(io.await(sock.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
 });
 test("UdpSocket send_to and recv", {
   exn := Exception(
@@ -86,7 +86,7 @@ test("UdpSocket send_to and recv", {
   assert(n == usize(5), "should send 5 bytes");
   // Server receives
   recv_buf := (*u8)(malloc(usize(256)).unwrap());
-  nr := match(io.await(server.recv(recv_buf, usize(256), io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
+  nr := match(io.await(server.recv(recv_buf, usize(256), io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
   unsafe(printf("  received = %zu\n", nr));
   assert(nr == usize(5), "should receive 5 bytes");
   assert((recv_buf.add(usize(0))).* == u8(72), "H");
@@ -95,8 +95,8 @@ test("UdpSocket send_to and recv", {
   assert((recv_buf.add(usize(3))).* == u8(108), "l");
   assert((recv_buf.add(usize(4))).* == u8(111), "o");
   free(.Some((*void)(recv_buf)));
-  match(io.await(client.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
-  match(io.await(server.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
+  match(io.await(client.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  match(io.await(server.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
 });
 test("UdpSocket recv_from gets source address", {
   exn := Exception(
@@ -121,7 +121,7 @@ test("UdpSocket recv_from gets source address", {
   // sockaddr buffer and its length used to be raw out-params the caller had to
   // malloc, pre-set to 128, pass in, decode with IO_tcp.get_* and free.
   recv_buf := (*u8)(malloc(usize(256)).unwrap());
-  got := match(io.await(server.recv_from(recv_buf, usize(256), io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
+  got := match(io.await(server.recv_from(recv_buf, usize(256), io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
   unsafe(printf("  received = %zu\n", got.0));
   assert(got.0 == usize(2), "should receive 2 bytes");
   assert((recv_buf.add(usize(0))).* == u8(65), "A");
@@ -129,8 +129,8 @@ test("UdpSocket recv_from gets source address", {
   assert(got.1.port == u16(19913), "src port should be 19913");
   assert(got.1.ip == IpAddr.loopback_v4(), "src ip is the loopback the client bound");
   free(.Some((*void)(recv_buf)));
-  match(io.await(client.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
-  match(io.await(server.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
+  match(io.await(client.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  match(io.await(server.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
 });
 test("UdpSocket recv_from_bytes needs no raw pointers at all", {
   exn := Exception(
@@ -153,13 +153,13 @@ test("UdpSocket recv_from_bytes needs no raw pointers at all", {
   match(io.await(client.send_to(&data, server_addr, io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
   // `send_to` has always taken an ArrayList; every RECEIVE took a *(u8), so a
   // program without Pragma.AllowUnsafe could send a datagram and not read one.
-  got := match(io.await(server.recv_from_bytes(usize(256), io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
+  got := match(io.await(server.recv_from_bytes(usize(256), io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
   assert(got.0.len() == usize(3), "truncated to the 3 bytes actually received");
   assert(got.0(usize(0)) == u8(120), "x");
   assert(got.0(usize(2)) == u8(122), "z");
   assert(got.1.port == u16(19917), "and the sender's port came back decoded");
-  match(io.await(client.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
-  match(io.await(server.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
+  match(io.await(client.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  match(io.await(server.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
 });
 test("UdpSocket recv_bytes over a connected socket", {
   exn := Exception(
@@ -175,15 +175,15 @@ test("UdpSocket recv_bytes over a connected socket", {
   server := io.await(UdpSocket.bind(server_addr, io), io).expect("unexpected error");
   client_addr := SocketAddr.loopback(u16(19919));
   client := io.await(UdpSocket.bind(client_addr, io), io).expect("unexpected error");
-  match(io.await(client.connect(server_addr, io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
+  match(io.await(client.connect(server_addr, io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
   mut(data) := ArrayList(u8).new();
   data.push(u8(7));
   match(io.await(client.send(&data, io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
-  got := match(io.await(server.recv_bytes(usize(64), io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
+  got := match(io.await(server.recv_bytes(usize(64), io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
   assert(got.len() == usize(1), "one byte, and the list is truncated to it");
   assert(got(usize(0)) == u8(7), "the byte that was sent");
-  match(io.await(client.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
-  match(io.await(server.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
+  match(io.await(client.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  match(io.await(server.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
 });
 test("UdpSocket set_broadcast", {
   exn := Exception(
@@ -196,9 +196,9 @@ test("UdpSocket set_broadcast", {
   );
   ioe := IoExn(io : io, exn : exn);
   sock := io.await(UdpSocket.bind(SocketAddr.loopback(u16(0)), io), io).expect("unexpected error");
-  match(io.await(sock.set_broadcast(true, io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
+  match(io.await(sock.set_broadcast(true, io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
   unsafe(printf("  broadcast ok\n"));
-  match(io.await(sock.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
+  match(io.await(sock.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
 });
 test("UDP bind to a non-local IPv6 address must fail (was: sockaddr hardcoded ::1)", {
   // plans/archive/STD_API_AUDIT.md C2: udp's _make_sockaddr had the same hardcoded
@@ -229,7 +229,7 @@ test("UDP bind to a non-local IPv6 address must fail (was: sockaddr hardcoded ::
       return(());
     }
   );
-  match(io.await(sock.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
+  match(io.await(sock.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
   assert(false, "UDP bind to non-local 2001:db8::1 must fail — the sockaddr was hardcoded to ::1");
 });
 // `bind` used to ECHO its argument as `_local_addr`, so a port-0 (ephemeral)
@@ -250,7 +250,7 @@ test("UdpSocket.bind to port 0 reports the kernel-assigned port", {
   la := sock.local_addr();
   assert(la.port != u16(0), "an ephemeral bind must report the real port");
   assert(la.ip.is_loopback(), "and the real address");
-  match(io.await(sock.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
+  match(io.await(sock.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
 });
 // `send`/`recv` documented "requires prior connect" — and no `connect` existed,
 // so they could only ever fail with ENOTCONN.
@@ -266,25 +266,25 @@ test("UdpSocket.connect makes send and recv usable", {
   ioe := IoExn(io : io, exn : exn);
   server := io.await(UdpSocket.bind(SocketAddr.loopback(u16(0)), io), io).expect("unexpected error");
   client := io.await(UdpSocket.bind(SocketAddr.loopback(u16(0)), io), io).expect("unexpected error");
-  match(io.await(client.connect(server.local_addr(), io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
-  match(io.await(server.connect(client.local_addr(), io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
+  match(io.await(client.connect(server.local_addr(), io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  match(io.await(server.connect(client.local_addr(), io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
   mut(msg) := ArrayList(u8).new();
   msg.push(u8(104));
   msg.push(u8(105));
   sent := match(io.await(client.send(&msg, io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
   assert(sent == usize(2), "send on a connected socket sends the datagram");
   buf := (*u8)(malloc(usize(16)).unwrap());
-  got := match(io.await(server.recv(buf, usize(16), io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
+  got := match(io.await(server.recv(buf, usize(16), io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
   assert(got == usize(2), "recv on the connected peer gets it");
   assert(((buf.add(usize(0))).* == u8(104)) && ((buf.add(usize(1))).* == u8(105)), "payload intact");
   mut(reply) := ArrayList(u8).new();
   reply.push(u8(33));
   _r := match(io.await(server.send(&reply, io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
-  got2 := match(io.await(client.recv(buf, usize(16), io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
+  got2 := match(io.await(client.recv(buf, usize(16), io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
   assert((got2 == usize(1)) && ((buf.add(usize(0))).* == u8(33)), "the reply comes back over the connected pair");
   free(.Some((*void)(buf)));
-  match(io.await(client.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
-  match(io.await(server.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
+  match(io.await(client.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  match(io.await(server.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
 });
 
 test("a quiet recv_from parks the task, not the event loop", {
@@ -326,7 +326,7 @@ test("a quiet recv_from parks the task, not the event loop", {
       // `recv_from`'s future borrows the socket (moved into this task), so
       // its bundle must be a place.
       task_ioe := IoExn(io : io, exn : task_exn);
-      got := match(io.await(server.recv_from(recv_buf, usize(64), io), task_ioe.io), .Ok(v) => v, .Err(err) => task_ioe.exn.throw(err));
+      got := match(io.await(server.recv_from(recv_buf, usize(64), io), task_ioe.io), .Ok(v) => v, .Err(err) => task_ioe.exn.throw(dyn(Box.new(err))));
       (n, from) := got;
       assert(n == usize(5), "the datagram arrived whole");
       assert(from.ip.is_loopback(), "the sender address was decoded");
@@ -354,5 +354,5 @@ test("a quiet recv_from parks the task, not the event loop", {
   assert(sent == usize(5), "send_to delivered 5 bytes");
 
   recv_task.await(io);
-  match(io.await(client.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
+  match(io.await(client.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
 });

@@ -118,7 +118,7 @@ impl(
       raw_fd := e.await(IO_unix.socket_stream(e), e);
       fd := try(NetError.check(raw_fd));
       path_s := path_owned.to_string();
-      cstr_bytes := match(path_s.to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(IoError.InvalidInput)));
+      cstr_bytes := match(path_s.to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(NetError.Io(err : IoError.InvalidInput))));
       addr := IO_unix.make_sockaddr_un(cstr_bytes.ptr().unwrap());
       addr_buf := match(
         addr.buf,
@@ -126,7 +126,6 @@ impl(
         .None => {
           e.await(IO_unix.close(fd, e), e);
           return(.Err(NetError.from_io(IoError.NotSupported)));
-          (*u8)("")
         }
       );
       bind_result := e.await(IO_unix.bind(fd, addr_buf, addr.len, e), e);
@@ -215,7 +214,7 @@ impl(
         true => ()
       );
       path_s := path_owned.to_string();
-      cstr_bytes := match(path_s.to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(IoError.InvalidInput)));
+      cstr_bytes := match(path_s.to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(NetError.Io(err : IoError.InvalidInput))));
       addr := _OwnedUnixAddr(_addr : IO_unix.make_sockaddr_un(cstr_bytes.ptr().unwrap()));
       addr_buf := match(
         addr._addr.buf,
@@ -224,7 +223,6 @@ impl(
           sock._is_closed = true;
           e.await(IO_unix.close(fd, e), e);
           return(.Err(NetError.from_io(IoError.NotSupported)));
-          (*u8)("")
         }
       );
       conn_result := e.await(IO_unix.connect(fd, addr_buf, addr._addr.len, e), e);
@@ -291,7 +289,7 @@ impl(
       io.async({ self : &self.*, buf, size }(e : IoExn) => {
         fd := self._cell.*._fd;
         r := e.io.await(IO_unix.recv(fd, buf, size, i32(0), e.io), e.io);
-        usize(match(NetError.check(r), .Ok(v) => v, .Err(err) => e.exn.throw(err)))
+        usize(match(NetError.check(r), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err)))))
       })
     )
   )
@@ -308,7 +306,7 @@ impl(
       io.async({ self : &self.*, buf, size }(e : IoExn) => {
         fd := self._cell.*._fd;
         r := e.io.await(IO_unix.stream_write(fd, buf, size, e.io), e.io);
-        usize(match(NetError.check(r), .Ok(v) => v, .Err(err) => e.exn.throw(err)))
+        usize(match(NetError.check(r), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err)))))
       })
     ),
     flush : (fn(self : &Self, io : Io) -> Impl(Future(unit, IoExn)))(
