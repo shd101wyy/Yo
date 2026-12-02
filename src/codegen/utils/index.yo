@@ -266,14 +266,17 @@ impl(
 /// parent must start as a cell: one whose effect row is not exactly `Io`
 /// (the E-6 ruling, which widens ERRORS_AS_VALUES amendment 4) or that
 /// installs a handler which unwinds. `io_field` is the frame's `Io` slot,
-/// written by one typed assignment when the child starts.
+/// written by one typed assignment when the child starts. `cell_dispose` is
+/// the cell's dispose, which a sync-context await calls on a cell it built in
+/// its own C frame (`<prefix>_init`) instead of allocating one.
 FrameInfo :: struct(
   prefix : String,
   result_c_type : String,
   is_sync : bool,
   embeddable : bool,
   io_field : Option(String),
-  io_c_type : String
+  io_c_type : String,
+  cell_dispose : String
 );
 derive(FrameInfo, Clone);
 /// A child frame a parent's await embeds: in the parent's frame union
@@ -2174,6 +2177,8 @@ register_future_value :: (fn(info : FutureValueInfo, context : &mut CodeGenConte
   // Every start site may precede the constructor's definition (a `fn`
   // value's thunk is emitted where the value is taken).
   context.emitter.emit_declaration_string_line(`${info.cell_struct.clone()}* ${info.constructor.clone()}(${cn.clone()} __value);`);
+  // The cell built in place, in memory the caller owns (AFA-3).
+  context.emitter.emit_declaration_string_line(`void ${info.cell_struct.clone()}_init(${info.cell_struct.clone()}* sm, ${cn.clone()} __value);`);
   context.future_values.insert(cn.clone(), info);
   if(context.type_declaration_passes_done, {
     ensure_future_value_struct(&cn, context);

@@ -39,7 +39,8 @@
 {
   is_io_future_type,
   uses_generic_future_interface,
-  emit_future_effect_injection_line
+  emit_future_effect_injection_line,
+  _embeddable_child
 } :: import("../async/state-machine.yo");
 { FunctionGenerationContext } :: import("../functions/context.yo");
 {
@@ -417,9 +418,33 @@ generate_await :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
   context.base.emitter.emit_string_line(`${indent.clone()}// Synchronous await (io.await outside state machine)`);
   // An `io.async` future's value starts here: its constructor makes the
   // cell `run_until` drives (AFA-2).
-  started_code := future_start_code_of_c_type(&future_type_name, &future_code, &context.base);
-  cell_type_name := future_cell_c_type_of_c_type(&future_type_name, &context.base);
-  context.base.emitter.emit_string_line(`${indent.clone()}${cell_type_name} ${sync_future_var.clone()} = ${started_code};`);
+  // A static `io.async` operand whose body has the row `Io` (the frames a
+  // parent embeds) needs no allocation either: its cell lives in this C
+  // frame, `run_until` drives it, and its dispose runs at the end of the
+  // await (plans/backlog/ALLOCATION_FREE_ASYNC.md §3, AFA-3).
+  // No parent frame: a cycle cannot form through this C frame.
+  no_parent := String.new();
+  stack_cell := match(
+    future_value_info(&future_type, &mut context.base),
+    .Some(sfv) => match(_embeddable_child(&future_type_name, args.get_cloned(usize(1)), &no_parent, context), .Some(sfi) => Option(Tuple(String, String)).Some((sfv.cell_struct.clone(), sfi.cell_dispose.clone())), .None => Option(Tuple(String, String)).None),
+    .None => Option(Tuple(String, String)).None
+  );
+  release_code := match(
+    &stack_cell,
+    .Some(sc) => {
+      stack_var := `__yo_stack_cell_${name_suffix.clone()}`;
+      context.base.emitter.emit_string_line(`${indent.clone()}${sc.0.clone()} ${stack_var.clone()};`);
+      context.base.emitter.emit_string_line(`${indent.clone()}${sc.0.clone()}_init(&${stack_var.clone()}, ${future_code.clone()});`);
+      context.base.emitter.emit_string_line(`${indent.clone()}${sc.0.clone()}* ${sync_future_var.clone()} = &${stack_var};`);
+      `__yo_sm_stack_release((void*)${sync_future_var.clone()}, ${sc.1.clone()}, sizeof(${sc.0.clone()}));`
+    },
+    .None => {
+      started_code := future_start_code_of_c_type(&future_type_name, &future_code, &context.base);
+      cell_type_name := future_cell_c_type_of_c_type(&future_type_name, &context.base);
+      context.base.emitter.emit_string_line(`${indent.clone()}${cell_type_name} ${sync_future_var.clone()} = ${started_code};`);
+      `__yo_decr_rc((void*)${sync_future_var.clone()});`
+    }
+  );
   context.base.emitter.emit_string_line(`${indent.clone()}int ${pre_await_state_var.clone()} = ${sync_future_var.clone()}->state;`);
   // Only cold-start state-machine futures; Io futures are already submitted.
   is_io_future := is_io_future_type(&future_type);
@@ -441,7 +466,7 @@ generate_await :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
   // or propagated).
   context.base.emitter.emit_string_line(`${indent.clone()}    __yo_task_abort_take_unwind((void*)${sync_future_var.clone()});`);
   // The await consumed the future (decision 13): release it on this exit too.
-  context.base.emitter.emit_string_line(`${indent.clone()}    __yo_decr_rc((void*)${sync_future_var.clone()});`);
+  context.base.emitter.emit_string_line(`${indent.clone()}    ${release_code.clone()}`);
   // One abort semantics (plans/archive/ASYNC_IO_API_AUDIT.md A2, decision Q1): an
   // aborted future propagates its abort to this awaiter, whether it was
   // aborted before the await started or while it waited, and whether or not
@@ -543,10 +568,10 @@ generate_await :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
     if(type_contains_rc_cell_or_move_only(&result_type), {
       context.base.emitter.emit_string_line(`${indent.clone()}${sync_future_var.clone()}->state = -3;`);
     });
-    context.base.emitter.emit_string_line(`${indent.clone()}__yo_decr_rc((void*)${sync_future_var.clone()});`);
+    context.base.emitter.emit_string_line(`${indent.clone()}${release_code.clone()}`);
     return(result_var);
   });
-  context.base.emitter.emit_string_line(`${indent.clone()}__yo_decr_rc((void*)${sync_future_var.clone()});`);
+  context.base.emitter.emit_string_line(`${indent.clone()}${release_code}`);
   String.from("")
 });
 /// `io.state` — read a Future's raw state, mapped to the FutureState enum

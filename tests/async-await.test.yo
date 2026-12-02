@@ -2341,6 +2341,39 @@ test("Test an awaited io.async child runs in its parent's frame", {
   assert(r == i32(118), "the chain's value");
   assert(g_aw_disposed == (b0 + i32(3)), "each leaf's local and mid's capture, once");
 });
+// An await outside `io.async` builds the task's cell in its own C frame
+// (AFA-3): `run_until` drives it and the await disposes it. In a loop each
+// iteration's cell is a new one; a sync helper's await nests in the caller's.
+_aw_sync_sum :: (fn(n : i32, io : Io) -> i32)({
+  (mut(i) : i32) = i32(0);
+  (mut(acc) : i32) = i32(0);
+  while(i < n, i = (i + i32(1)), {
+    acc = (acc + io.await(_aw_mid(i, _AwRes(n : i32(0)), io), io));
+  });
+  acc
+});
+test("Test an await outside io.async runs its task in the caller's frame", {
+  b0 := g_aw_disposed;
+  r := io.await(_aw_mid(i32(1), _AwRes(n : i32(100)), io), io);
+  assert(r == i32(118), "the chain's value");
+  assert(g_aw_disposed == (b0 + i32(3)), "each leaf's local and mid's capture, once");
+  b1 := g_aw_disposed;
+  // The reference: the same sum, awaited in an io.async body.
+  s := _aw_sync_sum(i32(20), io);
+  t := io.await(
+    io.async((io : Io) => {
+      (mut(i) : i32) = i32(0);
+      (mut(acc) : i32) = i32(0);
+      while(i < i32(20), i = (i + i32(1)), {
+        acc = (acc + io.await(_aw_mid(i, _AwRes(n : i32(0)), io), io));
+      });
+      acc
+    }),
+    io
+  );
+  assert(s == t, "a sync helper's awaits agree with an io.async body's");
+  assert(g_aw_disposed == (b1 + i32(120)), "three drops per chain, in both");
+});
 // The loop keeps it from fusing into its caller; the sleep is an op the
 // abort takes back, so the walk runs at the abort, not at a completion.
 _aw_parked :: (fn(io : Io) -> Impl(Future(i32, Io)))(
