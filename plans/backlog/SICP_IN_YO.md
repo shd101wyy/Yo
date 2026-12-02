@@ -66,16 +66,24 @@ list with a recommendation each:
    language feature (section 4 G2).
 3. **Local definitions.** SICP's chapters use internal definitions
    (`(define (sqrt x) (define (good-enough? guess) …) …)`) in nearly every
-   section. In Yo a **block-level `::` definition cannot read the enclosing
-   function's parameters or locals** — `bump :: (fn() -> i32)((k + 1))` inside
-   `outer(k)` is E0401 "Variable k not found" — while the same body as a
-   capturing closure is accepted. Filed as
-   `issues/2026-12-03-a-local-definition-cannot-see-the-enclosing-parameters-or-locals.md`
+   section. In Yo a `fn` definition written in a block body is a compile-time
+   item with no environment, **by design**: it does not read the enclosing
+   function's run-time parameters or locals. `bump :: (fn() -> i32)(k + 1)`
+   inside `outer(k)` is E0401 "Variable k not found" today, and it silently
+   reads a module-level `k` when there is one. The book spells an internal
+   definition as a closure (`f := Impl(Fn(…) -> R)(body)`, which captures by
+   value) or as an item that takes the frame's values as parameters. The design
+   ruling adds E0408 for the rejected and the silent shape; filed as
+   `issues/2026-12-03-a-local-fn-definition-silently-reads-a-shadowed-module-level-name.md`
    (S2). Two further behaviours of local definitions are consistent with the
    documented "block statements are ordered" rule but are worth knowing:
    **no forward reference** to a later sibling (`even` calling `odd` defined
    below it is E0401), and **no self-reference by name** (`fact` calling `fact`
-   is E0401; the spelling is `recur`). Section 4 G1.
+   is E0401; the spelling is `recur`, and a follow-up bug is filed:
+   `issues/2026-12-03-a-local-fn-definition-cannot-call-itself-by-name.md`, S2).
+   Mutually recursive local helpers are declared first and assigned after
+   (`comptime(f) : (fn(…) -> R);` … `f = _(body);`, the form
+   `tests/fn.test.yo:641` tests), or go to module level. Section 4 G1.
 
 Everything else the book needs — mutable pairs, assignment, closures,
 higher-order functions, recursion, ADTs, `match`, `Option`/`Result` — is in the
@@ -111,7 +119,7 @@ on the v0.2.82 seed. The chapter numbers are SICP's.
 
 | SICP | Shape | Yo result |
 | --- | --- | --- |
-| §1.1.7 | `sqrt` as `good-enough?` / `improve` / `sqrt-iter`, internal definitions | **Works in the closure spelling, with `while` for the iteration**: the audit ran it (`sqrt(16) > 3.9`). A local `::` definition cannot see `x` (issue filed), and iterating with `recur` inside the closures hits the other filed bug. |
+| §1.1.7 | `sqrt` as `good-enough?` / `improve` / `sqrt-iter`, internal definitions | **Works in the closure spelling, with `while` for the iteration**: the audit ran it (`sqrt(16) > 3.9`). A local `fn` definition does not capture `x`, by design (E0408 to come; issue filed), so the book spells `good-enough?` and `improve` as closures over `x`, or as items that take `x` as a parameter. Iterating with `recur` inside the capturing closures hits the other filed bug, which is the blocker for this section in the closure spelling. |
 | §1.2.1 | `fact` by recursion, `recur` for a self-call | `(fn(n : i32) -> i32)(cond((n <= 1) => 1, true => (n * fact(n - 1))))` works; `recur` works at module level and in a non-capturing closure; **`recur` inside a capturing closure is a C-compile failure** (issue filed). |
 | §1.3 | higher-order functions: `sum`, `compose`, `map`, `filter` over procedure arguments | `Impl(Fn(…) -> …)` slots take closures bare, and hand-written `sum`/`compose` over them ran. The std adapters need a manual `next` loop: `ys.iter().map(f)` is an `IterMap` whose `next` steps it (audit ran `map`), while `for(ys.iter().map(f), v => …)` is E0610 "No method `into_iter`" — the open [`blanket-into-iter-is-not-an-intoiterator-impl.md`](../issues/blanket-into-iter-is-not-an-intoiterator-impl.md) (S2) |
 | §2.1.1 | rational numbers as a data abstraction with `add-rat`, `make-rat` | works: `Rat :: struct(num : i64, den : i64)` + plain functions |
@@ -182,7 +190,7 @@ the book needs it for, and the recommendation. "Today" means the audit's finding
 
 | # | Gap | Kind | Needed for | Today | Recommendation |
 | --- | --- | --- | --- | --- | --- |
-| G1 | A block-level `::` definition does not close over the enclosing function's parameters/locals | language (evaluator) | §1.1.7 and every chapter's internal definitions | E0401, issue filed | **Fix the evaluator** (parent the block frame to the call frame). Highest value: no new syntax, and it removes the one place a block's constructs disagree about scoping. |
+| G1 | A block-level `fn` definition does not capture the enclosing function's parameters/locals, and the miss is a bare E0401 (or a silent read of a shadowed module-level name) | diagnostic | §1.1.7 and every chapter's internal definitions | E0401 or a silent rebinding, issue filed | **By design; add E0408.** A `fn` literal is a compile-time item with one C function and no environment; the closure `f := Impl(Fn(…) -> R)(body)` is the capturing twin. Re-parenting the block frame would pass `yo check` and emit a C function naming an undeclared local. |
 | G2 | `Rc::ptr_eq` (identity comparison) is missing; `Weak::ptr_eq` exists | std | §2.3.1 `eq?`, §3.3's sharing examples, any "is this the same object" exercise | `Rc` `==` is payload equality; `Weak.ptr_eq` is the workaround | **Add `Rc::ptr_eq` and `Arc::ptr_eq`** (a one-line wrapper over the cell pointer, as `Weak::ptr_eq` is). Rust's name; small, additive, and every SICP-style identity check needs it. |
 | G3 | No tail-call elimination | language (codegen) | Ch. 1's iterative processes, Ch. 5's "tail calls are jumps" | measured: a 60,000,000-deep tail loop aborts rc=138 at `-O0` and `-O2`; docs state no TCO | **Decide, and record the decision.** See section 5; the recommendation is a `recur`-only tail-jump in codegen (not general TCO), which is the same shape Rust chose and which keeps the language's stated rule. |
 | G4 | No continuations, so `call/cc` and `amb` are not expressible | language | §4.3 (`amb`, backtracking), §5's `call/cc` exercises | absent; GENERATORS §0 rules "no continuation is a value" | **Do not add.** §4.3 is writable as an explicit search loop, which is a legitimate way to teach the same idea; a `call/cc` is a language-wide design commitment (one-shot vs multi-shot, stack copying) the roadmap does not have. Record it as a non-goal for the book. |
@@ -200,7 +208,7 @@ filed:
 
 - `recur` in a capturing closure emits a call with no closure context —
   `issues/2026-12-03-recur-in-a-capturing-closure-emits-a-call-missing-its-closure-context.md` (S2). Blocks §1.2's iterative processes written with `recur` inside a closure.
-- A block-level definition cannot see the enclosing frame — the G1 issue above (S2). Blocks the book's natural internal-definition spelling.
+- A local `fn` definition silently reads a shadowed module-level name, and is a bare E0401 otherwise — the G1 issue above (S2, E0408 to come). Not a blocker: the book spells internal definitions as closures. The blocker for §1.1.7 in the closure spelling is the `recur` bug above.
 
 Two things the audit could not classify, and asks rather than files:
 
@@ -280,7 +288,7 @@ teaches the target language badly. The audit's proposal:
   | SICP (Scheme) | Yo |
   | --- | --- |
   | `(define (f x) …)` at top level | `f :: (fn(x : T) -> R)(…)` |
-  | internal `(define (g x) …)` | `(g : Impl(Fn(x : T) -> R)) = ({ x }(x : T) => …)` until G1 lands, then a local `::` |
+  | internal `(define (g x) …)` | `g := Impl(Fn(x : T) -> R)(body)` (a closure; it captures), or `g :: (fn(x : T, k : K) -> R)(body)` taking the frame's values as parameters; mutually recursive helpers declare first, assign after |
   | `(lambda (x) …)` | `({ caps }(x : T) => …)` |
   | `(set! x v)` on a captured variable | `cell.*.replace(v)` where `cell : Rc(RefCell(T))`, or `.with_mut` |
   | `(cons a b)` | `Pair(a : Rc.new(a), b : Rc.new(b))` over an enum, or `Rc(RefCell(…))` for mutation |
@@ -315,7 +323,7 @@ estimates from what the probes needed.
 
 | Work | Estimate | Why |
 | --- | --- | --- |
-| G1 (block definitions see the enclosing frame) | 1–2 days + tests | one evaluator path, but it changes what a block body's scope is; the closure path already builds the environment it needs |
+| G1 (E0408, the diagnostic) | 1–2 days + tests, low to moderate risk | a definition-site environment on the function-body context, one check on name resolution and on the assignment path, the explain entry in two languages, a cli-case; no accepted program changes unless it has the shadowing shape |
 | G2 (`Rc::ptr_eq`, `Arc::ptr_eq`) | hours | one wrapper each, beside `Weak::ptr_eq` |
 | G3 (`recur` tail jump) | 3–5 days | codegen for the jump, the parameter-assignment order, a liveness pass, and a `-O0`/`-O2` differential test; the largest of the three |
 | G7 (`Rational`) | 1 day | `i64`/`i64`, reduced, `gcd`; `BigInt` is its own week if required |
@@ -332,9 +340,10 @@ a roadmap item. Section 8 says what the plan recommends if it is taken up.
 
 1. **Do not schedule a SICP port as language work.** The audit establishes that
    Yo expresses the book's programs; the port is a writing project.
-2. **Land G2 (`Rc::ptr_eq`) and fix G1 now if the book is meant to be written
-   this cycle**, because both change what the book's examples look like, and
-   neither is large. G1 is a real defect regardless of the book.
+2. **Land G2 (`Rc::ptr_eq`) and G1's diagnostic (E0408) now if the book is meant
+   to be written this cycle**, because both change what the book's examples look
+   like, and neither is large. G1 is a real defect regardless of the book: an
+   invalid program is accepted and reads the wrong variable.
 3. **Treat G3 (tail calls) as its own decision, not as part of the book.** If
    the maintainer wants the book to demonstrate iterative processes the way the
    Scheme text does, a `recur`-only tail jump is the cheapest answer and the
@@ -350,10 +359,12 @@ a roadmap item. Section 8 says what the plan recommends if it is taken up.
 
 ## 9. What this audit changed in the tree
 
-- Two issue docs, both S2, with `issues/repros/` files:
-  `issues/2026-12-03-recur-in-a-capturing-closure-emits-a-call-missing-its-closure-context.md`
-  and
-  `issues/2026-12-03-a-local-definition-cannot-see-the-enclosing-parameters-or-locals.md`.
+- Four issue docs with `issues/repros/` files. S2:
+  `issues/2026-12-03-recur-in-a-capturing-closure-emits-a-call-missing-its-closure-context.md`,
+  `issues/2026-12-03-a-local-fn-definition-silently-reads-a-shadowed-module-level-name.md`
+  (the G1 issue; its design ruling is E0408) and
+  `issues/2026-12-03-a-local-fn-definition-cannot-call-itself-by-name.md`. S3:
+  `issues/2026-12-03-the-e0401-did-you-mean-help-suggests-operator-names.md`.
 - This doc, and its line in [`../ROADMAP.md`](../ROADMAP.md)'s backlog table.
 
 Nothing else. No `std/` or `src/` change is in this PR.
