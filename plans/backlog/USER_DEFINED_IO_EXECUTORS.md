@@ -7,6 +7,14 @@ date. Everything else starts after v0.3.0, and EX-3 starts after
 [`ALLOCATION_FREE_ASYNC`](ALLOCATION_FREE_ASYNC.md) AFA-8.** The fact base is
 `origin/develop` `620a59523`. *Judgment* marks an assessment.
 
+**Amended 2026-12-02 (§15, with
+[`ZIG_STYLE_ALLOCATORS`](ZIG_STYLE_ALLOCATORS.md) §8):** at EX-3 a Yo-written
+`Io` is built from an `IoOps` impl by `Io.from`, which requires a static
+state, or by the pragma-gated `Io.from_raw`. The value, its layout and D1 to
+D12 are unchanged. D3's last sentence, two rules of §5, one bullet of §8, R2
+and R3 are marked where they stand. One point of that amendment waits for the
+maintainer's confirmation (§15.7).
+
 The maintainer asked, on 2026-12-02:
 
 > What if we want to support users defining their own Io in the future, like
@@ -188,7 +196,7 @@ to K4, plus K2's blocking operations.
 | --- | --- |
 | **D1** | `Future(T)`, `Future(T, p)`, `BoxFuture(T)`, `io.async`, `io.await(f)` and `io.spawn(f)` keep the E-6 ruling's shape. No type gains an executor parameter |
 | **D2** | **Rule 3 stays.** An `Io` value is valid on one thread. A multi-threaded executor gives each worker its own `Io` value, whose `ctx` names that worker |
-| **D3** | **`io.spawn` and `io.spawn_scoped` never leave the calling thread, on every `Io`.** This is a contract on the `spawn` entry, written into its doc comment. The compiler cannot check a user's table, and building a table already needs `pragma(Pragma.AllowUnsafe)` |
+| **D3** | **`io.spawn` and `io.spawn_scoped` never leave the calling thread, on every `Io`.** This is a contract on the `spawn` entry, written into its doc comment. The compiler cannot check a user's table, and building a table already needs `pragma(Pragma.AllowUnsafe)` *(from EX-3 the contract sits on `IoOps`'s `spawn` member, and it is implementing the trait that needs the pragma: §15.1)* |
 | **D4** | **The cross-thread entry is `io.spawn_send(f) -> JoinHandle(T)`**, with `f : Impl(Future(T), Send)` and `T <: Send`. The bound is in the entry's type, so it holds for every implementation, the native single-threaded one included |
 | **D5** | **Only cold values cross.** `spawn_send` moves the cold future to the worker inside a `Send` job. The worker starts it with `wio.spawn`, so the task block is allocated, run and released on the worker |
 | **D6** | **A task on a worker receives the worker's `Io`.** The E-6 sentence "the receiver is the `Io` the task runs under" holds unchanged: on the worker, the receiver is the worker's `Io`. A future that captures an `Io` is `!Send`, so `spawn_send` rejects it at the call |
@@ -226,7 +234,7 @@ main :: (fn(io : Io) -> unit)({
 // K3: a user executor that owns the thread. No native loop is asked for.
 main :: (fn() -> unit)({
   ex := MyExecutor.new();
-  io := ex.io();                      // built under Pragma.AllowUnsafe, inside my-executor
+  io := ex.io();                      // built inside my-executor (§15: Io.from over a static state)
   io.await(app(io));                  // MyExecutor's run_until
 });
 ```
@@ -249,6 +257,8 @@ most of EX-3's runtime work.
 
 - `ex.io()` is the one place the user executor's module builds an `Io`. The
   module carries `pragma(Pragma.AllowUnsafe)`; the program's `main` does not.
+  *(Amended, §15: `ex.io()` is `Io.from(&STATE)` over a static state, and the
+  pragma is for the module's `IoOps` impl.)*
 - `Thread(T).spawn` and the pool keep handing out a native `Io` (the pool's
   variant of it after EX-2, §7). A target without the native runtime has no
   `Thread`.
@@ -257,6 +267,8 @@ most of EX-3's runtime work.
 - An `Io` is two `Copy` words with no origin, so nothing stops a copy from
   outliving the executor its `ctx` points to. An `Allocator` has the same
   exposure, and `Io` takes the same answer: a documented contract (risk R3).
+  *(Amended, §15: `Io.from` takes a static state, so a value it made cannot
+  outlive its executor. The contract remains for `Io.from_raw` only.)*
 
 **Rejected for `main`.**
 
@@ -459,7 +471,9 @@ impl(Task,
 - **No `Executor` trait now.** `IoVTable` is the interface, as Zig's vtable
   is, and a struct literal already forces every entry to be filled. A trait
   that generates the table and its `ctx` casts is sugar; it is considered
-  after two in-tree executors show what repeats.
+  after two in-tree executors show what repeats. *(Amended, §15: the trait
+  that fills the table, `IoOps`, lands with those two executors. It is still
+  not the interface: no signature is generic over it but `Io.from`'s.)*
 - **Completing an operation** (`op.complete(result)`, handing back the `Task`
   to schedule) is designed with AFA-8's `IoOp`, not before: guard rail 5
   already holds operation decorators for that.
@@ -547,7 +561,7 @@ Sizes are rough and count compiler, runtime C, std and tests together.
 | **EX-0** | v0.2.84 | no | This plan. §10's three requests, carried by the AFA and E-6 lanes | docs, plus about 30 lines in those lanes | The `spawn` doc comment states D3; `BoxFuture`'s markers are explicit; `io_offset` survives E-6c |
 | **EX-1** | after AFA-7 and E-6c (one lowering, no row) | A | A cold future's `Send` and `Sync` derived from its capture struct; `Impl(Future(T), Send)` as a bound; E0602 names the capture | about 300 lines | §0's program type-checks and runs under TSan; a future capturing an `Rc`, an `Io` or a borrow is rejected with the capture named |
 | **EX-2** | after EX-1 | A, then B | `submit` in the native table (A), then in the prelude with `io.spawn_send` and `pool.io` (B); the worker loop interleaves; `join_all` counts tasks; both doc languages | about 1,000 lines, two releases | A `spawn_send` fan-out on a pool of 4 uses 4 threads and joins every result; the same program on the native `Io` runs on one. Abort of a proxy aborts the worker's task. `tests/thread-pool*.test.yo` and the TSan leg stay green. `async-chain`'s `spawn` row is no worse |
-| **EX-3** | after AFA-8 | A, B, C | `std/async/executor` (`Task`), `schedule` and `post`, operation completion on `IoOp`, wake routing with the native fast path, the reactor linked on demand, guard rail 5 amended. Two in-tree executors as the proof: a deterministic simulation executor in `std/io/sim` (virtual time, a seeded schedule) and a blocking `Io` | 2,000 to 3,000 lines, three releases | The async suites pass unchanged on the simulation executor. A program with a sync `main` and the blocking `Io` links no reactor (checked on the emitted C). `async-chain` rows are within noise of their AFA-8 numbers on the native `Io` |
+| **EX-3** | after AFA-8 | A, B, C | `std/async/executor` (`Task`; `IoOps`, `Io.from` and `Io.from_raw`, §15), `schedule` and `post`, operation completion on `IoOp`, wake routing with the native fast path, the reactor linked on demand, guard rail 5 amended. Two in-tree executors as the proof: a deterministic simulation executor in `std/io/sim` (virtual time, a seeded schedule) and a blocking `Io` | 2,000 to 3,000 lines, three releases | The async suites pass unchanged on the simulation executor. A program with a sync `main` and the blocking `Io` links no reactor (checked on the emitted C). `async-chain` rows are within noise of their AFA-8 numbers on the native `Io` |
 | **EX-4** | deferred | | K5: the IO plan's §7 prerequisites, in its order | unsized | A measured workload the per-thread model cannot serve |
 
 EX-1 and EX-2 do not wait for AFA-8. EX-3 does: before it, an operation is a
@@ -558,8 +572,8 @@ heap cell whose shape AFA-8 replaces.
 | | Risk | Answer |
 | --- | --- | --- |
 | R1 | **Wake routing slows the native path.** One load and one compare per wake | AFA-3 already removes most wakes: an embedded child returns to its parent by a direct call. Measured on `async-chain`'s `pingpong` and `spawn` rows in EX-3; the stage does not land with a regression |
-| R2 | **D3 is a contract the compiler cannot check.** A user `spawn` that hands a task to another thread is a data race on a non-atomic header | Building a table needs the pragma. The entry's doc comment states it. In-tree executors run the async suite under TSan |
-| R3 | **An `Io` can outlive its executor** (§5) | The contract [`ALLOCATOR_PLACEMENT`](../reference/ALLOCATOR_PLACEMENT.md) ("Lifetime") gives an `Allocator`: the state outlives every copy of the value and does not move while one exists. `Io` is escapable by design and gets no origin |
+| R2 | **D3 is a contract the compiler cannot check.** A user `spawn` that hands a task to another thread is a data race on a non-atomic header | Building a table needs the pragma (from EX-3, implementing `IoOps` does, §15). The entry's doc comment states it. In-tree executors run the async suite under TSan |
+| R3 | **An `Io` can outlive its executor** (§5) | The contract [`ALLOCATOR_PLACEMENT`](../reference/ALLOCATOR_PLACEMENT.md) ("Lifetime") gives an `Allocator`: the state outlives every copy of the value and does not move while one exists. `Io` is escapable by design and gets no origin. *(Amended, §15: the origin is checked where the value is made. `Io.from` takes a static state and a local is E0923; the contract is left to `Io.from_raw`.)* |
 | R4 | **A decorator does not follow a `spawn_send` task.** The worker starts it under the worker's own `Io` | Accepted. A simulation is single-threaded (the pool plan already says so). An executor that wants decoration on its workers builds each worker's `Io` itself |
 | R5 | **A user executor must redo the native loop's liveness rules**: the live-waker count, the blocking bracket, quiescing foreign posters (D7) | `post`'s contract names them. The simulation executor is the worked example. A hang in a user executor is that executor's bug, and the native loop's wake-deadlock report does not cover it |
 | R6 | **Each new table entry is a Generation A and B pair**: the native table is filled by label from the prelude's declaration, and an unknown label is an internal compiler error | EX-2 and EX-3 schedule the pair. `submit`, `schedule` and `post` are three entries in two stages, not one per release |
@@ -596,7 +610,8 @@ heap cell whose shape AFA-8 replaces.
   all to save one small allocation per hop.
 - **A `Send` `JoinHandle`.** It needs an atomic task kind. The proxy gives
   the same surface with what exists.
-- **An `Executor` trait as the interface** (§8), **`error.Canceled`** (§9),
+- **An `Executor` trait as the interface** (§8; §15's `IoOps` fills a
+  table and is not an interface), **`error.Canceled`** (§9),
   **an `Init` for `main`** and **a program-wide default executor** (§5).
 - **Stackful fibers, fiber stealing, and an `Io` whose `io.async` body runs
   on another thread**: rejected by the IO plan's §7, unchanged.
@@ -618,3 +633,190 @@ Nothing is edited by this PR. On adoption:
 - `plans/ROADMAP.md` and `plans/README.md` gain this plan's line.
 - `docs/*/ASYNC_AWAIT.md` and `docs/*/PARALLELISM.md` change with EX-2 and
   EX-3, in both languages, not before.
+- From §15, at EX-3: the IO plan's §2.2 ("It hands `Io(ctx : &self, vtable :
+  &MY_VTABLE)` to the code under test") becomes `Io.from` over a static
+  state, rule 4 names `IoOps` as how a Yo-written `Io` fills its table, and
+  guard rail 1 admits `std/async/executor`. The allocator half of the same
+  amendment edits `ALLOCATOR_PLACEMENT.md` §11.1 at
+  [`ZIG_STYLE_ALLOCATORS`](ZIG_STYLE_ALLOCATORS.md) A1.
+
+## 15. Amendment: a Yo-written `Io` is built from an `IoOps` impl
+
+**Status: amendment, proposed 2026-12-02 (Fable 5.2). The maintainer asked
+whether a vtable value, and not a trait, is the right interface for
+`Allocator` and `Io`, and approved the answer's direction: keep the value,
+declare a trait, build the value from an impl, change no layout. The shared
+design is [`ZIG_STYLE_ALLOCATORS`](ZIG_STYLE_ALLOCATORS.md) §8: the reasons
+the value stays `{ctx, vtable}`, the decisions T1 to T8, the probe, the
+verdict against `Dyn`, the origin rule and the cost. This section holds what
+is specific to `Io`. It is built at EX-3, and nothing changes before that.**
+
+**In one paragraph.** `Io` stays the two-word struct of §0, and D1 to D12
+stand. At EX-3 a trait, `IoOps` (a working name), has one member per `IoVTable`
+entry. `Io.from(&state)` builds the table from an impl and requires the state
+to have the empty origin (`static`); `Io.from_raw(state)` does the same under
+`pragma(Pragma.AllowUnsafe)` with no lifetime check. Both are std functions.
+The native `Io` is untouched.
+
+### 15.1 What this changes in the sections above
+
+| Where | It says | It becomes |
+| --- | --- | --- |
+| D3 | The compiler cannot check a user's table, and building one needs the pragma | The contract sits on `IoOps`'s `spawn` member, in its doc comment. Implementing `IoOps` needs the pragma, because its receiver is a raw pointer. Building an `Io` from an impl does not |
+| §5, first rule | `ex.io()` is the one place the executor's module builds an `Io`, under the pragma | `ex.io()` is `Io.from(&STATE)`. The module still carries the pragma, for its impl |
+| §5, last rule; R3 | An `Io` has no origin, so a copy can outlive its executor; the answer is a documented contract | The value still has no origin (D1; the allocators plan's §8.6). A value made by `Io.from` cannot outlive its state, because the state is static. The contract remains for `Io.from_raw` only |
+| §8, "No `Executor` trait now" | A trait that generates the table is sugar, considered after two in-tree executors | `IoOps` lands with EX-3's two in-tree executors, which are its first two impls |
+| §13, "An `Executor` trait as the interface" | Rejected | Still rejected. `IoVTable` is the interface and `Io` is the only type a signature names. `IoOps` is how a table is filled; no function but `Io.from` and `Io.from_raw` is generic over it |
+| R2 | Building a table needs the pragma | Implementing the trait does |
+
+### 15.2 `IoOps`
+
+```yo ignore
+// std/async/executor (EX-3). One member per `IoVTable` entry, same labels;
+// `state : *Self` where the entry has `ctx : ?*void`.
+IoOps :: trait(
+  /// The `Io` a provided member forwards to: the one a decorator wraps.
+  /// `.None` for a complete executor.
+  inner : (fn(state : *Self) -> Option(Io)),
+  /// Start a cold task on this thread. Never hand it to another thread (D3).
+  (spawn : (fn(state : *Self, fut : *void) -> unit)) ?=
+    ((state, fut) -> match(Self.inner(state), .Some(i) => unsafe(i.vtable.*.spawn(i.ctx, fut)), .None => panic("spawn: this Io has no executor"))),
+  (sleep : (fn(state : *Self, milliseconds : u64) -> IoFuture)) ?=
+    ((state, milliseconds) -> match(Self.inner(state), .Some(i) => unsafe(i.vtable.*.sleep(i.ctx, milliseconds)), .None => IoFuture.completed(-ENOSYS)))
+  // … one provided member per entry, in the two shapes above
+);
+impl(
+  Io,
+  from : (fn(generic(T : Type), state : &(T, static), where(T <: IoOps)) -> Io)(…),
+  from_raw : (fn(generic(T : Type), state : *T, where(T <: IoOps)) -> Io)(…)
+);
+```
+
+- **The receiver is `state : *Self`**, as `GlobalAlloc`'s and `AllocOps`'s
+  are. A `&Self` receiver reaches a method by value, and `&mut Self` would
+  claim an exclusive access that a `Copy` handle and a re-entrant
+  `run_until` contradict (the allocators plan's §8.5).
+- **Every entry has a provided body that forwards to `inner`, with the
+  inner `Io`'s own `ctx`.** A decorator writes `inner` and the entries it
+  changes. Today's decorator copies the native table and so hands its own
+  `ctx` to native entries, which works only because they ignore it; a
+  decorator over a decorator needs the forward.
+- **A decorator that leaves `spawn` and `run_until` alone obeys guard rail 5
+  by construction**: the provided bodies only forward `fut`.
+- **A complete executor returns `.None`** and overrides what it serves. An
+  operation it does not serve completes with `-ENOSYS`, which is the right
+  answer on a target with no file system. An executor entry it forgot is a
+  panic that names the entry, where a struct literal gave a compile error.
+  EX-3's acceptance (the async suites on the simulation executor) is what
+  catches that.
+- **No bound on `T` but `IoOps`.** `Io` is `!Send`, so `Io.from` asks for no
+  `Sync` (`Allocator.from` does, T7). The thread rule is D2's and stays a
+  contract: every member but `post` is called on the owner thread.
+
+*Judgment:* the provided-forward shape at about 0.6 until the two in-tree
+executors are written against it.
+
+### 15.3 Where an `Io` goes, and why none of it needs an origin
+
+The value carries no origin (T4), so no rule is added at any use. Each row
+says what makes the use sound.
+
+| Where the `Io` goes | What holds |
+| --- | --- |
+| An embedded frame's `Io io;` slot (AFA-3, E-6) | A two-word copy, written from the await's receiver. It lives as long as its task's block |
+| `io.spawn(f)` | The task is detached: its frames keep the receiver after the spawner has returned. Sound because the receiver's state is static (`Io.from`), is the thread's loop (`Io.native()`), or is under `from_raw`'s contract: the state outlives every task started under it |
+| `io.spawn_scoped(f)` | The child lives in its parent's block. The same |
+| `io.spawn_send(f)` (§7) | The `Io` does not cross. It is `!Send`, a future that captured it is E0602 at the call, and the worker's task runs under the worker's `Io` (D6). `submit`'s job is a `Dyn(FnOnce(io : Io) -> unit, Send)`, a trait object over the empty origin, which an origin-free `Io` parameter satisfies |
+| A `Waker` token (EX-3: it names the `Io` that made the park) | A token crosses threads and outlives frames, and `post`'s contract asks for "the proof that `ctx` outlives every token" (§6). A static state is that proof |
+| A decorator's `inner : Io` field | A copy by value (§15.4) |
+
+**Nothing here requires a static origin at the use; `Io.from` required it
+once.** Had `Io` carried an origin, `io.spawn`'s receiver would have had to
+be `Io(static)`, and every function on a path to a spawn would have had to
+say so (the allocators plan's §8.6).
+
+| Written | Result |
+| --- | --- |
+| `Io.from(&STATE)`, `STATE` an unmarked module-level binding | Accepted: the empty origin (decision 47) |
+| `Io.from(&local)` | **E0923**, at the argument |
+| `Io.from(&MG)`, `mut(MG)` at module level | **E0916** |
+| `Io.from_raw(addr_of(local))` | Accepted in a file with the pragma |
+| A future that captured an `Io`, at `io.spawn_send` | E0602, as §7 has it |
+
+No error code is new, and O10 (`Escapable`) gains no position: `Io` stays
+`Escapable`, which is what `io.spawn`'s task, a module-level binding and a
+capture require of it.
+
+**Threads.** A module-level state is reachable by name from every thread.
+PARALLELISM_RULES D1 already covers the common case: a `Send` closure may not
+reach a module-level binding whose type is not `Send`, and a state that holds
+an `Io` is not `Send`. A complete executor's state declares `impl(…,
+!Send())` unless its members are thread-safe; `IoOps`'s doc comment says so.
+
+### 15.4 Decorators
+
+A decorator holds its inner `Io` by value: `Counted :: struct(inner : Io,
+sleeps : Cell(i32))`.
+
+- **`Io.from` works on it unchanged.** `Io` has no origin, so the state's
+  type has none. `from` reads one thing, the place the state lives in, and
+  that place must be static.
+- **A chain is sound link by link.** The inner `Io` is the native one, or
+  came through a door itself. A link made by `from_raw` carries its author's
+  contract and nothing weaker follows from wrapping it.
+- **A decorator on the stack is E0923 at `Io.from`.** That is today's test
+  pattern (`tests/async/io-interface.test.yo`; the IO plan's §2.2,
+  `Io(ctx : &self, vtable : &MY_VTABLE)`), and it is exactly the case that
+  dangles: a task spawned through the decorator keeps its `ctx` after the
+  frame is gone. A test declares the state at module level, or uses
+  `Io.from_raw` in a file with the pragma and joins every task it spawned,
+  as that test does. `std/io/sim` keeps its state static.
+
+### 15.5 The native `Io`, and cost
+
+- **The native `Io` has no `IoOps` impl.** Its table is emitted C, filled by
+  label from the prelude's declaration, and `Io.native()` returns it. It is
+  one of the three hand-written tables T6 keeps. R6 is unchanged: a new
+  entry is still a Generation A and B pair for the native table. For a
+  Yo-written `Io` a new entry is a new provided member, and no impl breaks.
+- **Cost.** The table is an ordinary `IoVTable` and the call site is
+  unchanged (the allocators plan's §8.7). A provided forward is what a
+  hand-written decorator entry does: read the inner `Io`, one indirect call.
+  `.None` costs a complete executor one predicted branch per forwarded
+  entry, and it forwards none it serves. An `io.await` inside a task still
+  calls no entry, and R1 (wake routing) is unchanged: a decorator's table is
+  not the native one, so its wakes take the `schedule` path, as §8 says.
+
+### 15.6 Stage, and the lanes in flight
+
+- **EX-3 gains** `IoOps`, `Io.from` and `Io.from_raw` in
+  `std/async/executor`. Its two in-tree executors are `IoOps` impls.
+  `tests/async/io-interface.test.yo` moves to an impl. The IO plan's guard
+  rail 1 (no `io.vtable.<op>` call outside `std/sys`) admits
+  `std/async/executor` as a second home. *Judgment:* 150 to 300 lines on top
+  of EX-3's size.
+- **It waits for AFA-8 with the rest of EX-3.** AFA-8 changes the shape of
+  the operation entries, and a trait of 49 members written before it would
+  be written twice. Until then a Yo-written `Io` is built as today, under
+  the pragma.
+- **EX-0 gains no fourth request.** AFA-3, AFA-4, AFA-5 and E-6a to E-6c do
+  nothing for this amendment. Two facts they already keep must stay true:
+  the fields are named `ctx` and `vtable`, and every `IoVTable` entry takes
+  `ctx : ?*void` first (codegen refuses a field that does not).
+- **A per-worker state** (K4 written by a user) is made at run time, so it
+  needs a safe source of `static` that is not a module-level binding: the
+  allocators plan's §8.9, item 4 (`Box.leak`). Whether a lend of a
+  `thread_local` binding may count as static is checked at EX-3; it must
+  never be `Send`.
+
+### 15.7 Open, for the maintainer
+
+1. **The origin is checked at `from`; the value carries none.** The
+   allocators plan's §8.9, item 1. *Recommendation:* confirm.
+2. **`inner : Option(Io)` with a provided forward on every entry** (§15.2),
+   against a trait with no provided member, which keeps the compile error
+   for a forgotten entry and makes every decorator write 49 forwards.
+   *Recommendation:* the provided forwards. Decorators are the common case.
+3. **A decorator-only `IoOps` before AFA-8**, so tests drop the pragma
+   sooner. *Recommendation:* no. The operation members would be rewritten at
+   AFA-8, and the tests that build an `Io` are few.

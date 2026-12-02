@@ -124,6 +124,27 @@ request: "does it fit, and how long").** *Judgment* marks an estimate.
   separate agents (they are independent modules). The whole plan is 2.5 to
   3.5 months, and A4 sets the end date.
 
+**Amended 2026-12-02 (typed tables, §8; shared with
+[`USER_DEFINED_IO_EXECUTORS`](USER_DEFINED_IO_EXECUTORS.md) §15):** the
+maintainer asked whether a vtable value, and not a trait, is the right
+interface for `Allocator` and `Io`, and approved the answer's direction.
+
+- **The value does not change.** `Allocator` stays `{ctx, vtable}`, two
+  words, with version 2's table and the owner prefix. `global_allocator`
+  keeps its static dispatch through `GlobalAlloc` (§7.4).
+- **A1 starts with a trait and two doors**: `AllocOps`, the safe
+  `Allocator.from(&state)` and the pragma-gated `Allocator.from_raw(state)`
+  (§8.3). Both are std functions, and no compiler change is needed (§8.4,
+  probed).
+- **No allocator in §3 writes a table.** Where a section below says "an
+  `Allocator` value made by a `.allocator()` method on a state value", that
+  method's body is one of the two doors.
+- **The value carries no origin.** `from` accepts a state with the empty
+  origin (`static`) only, and a local is E0923 there. A state on the stack
+  uses `from_raw` and keeps `ALLOCATOR_PLACEMENT.md` §11.1's contract (§8.6).
+  This corrects one sentence of the approved direction and waits for the
+  maintainer's confirmation (§8.9, item 1).
+
 The sections below keep their 2026-10-21 text otherwise.
 
 ## 0. Verdict
@@ -443,7 +464,7 @@ The first exists from phase A3; the second from A4.
 | --- | --- | --- | --- |
 | C0 | the root `global_allocator :: <value>` declaration and the `GlobalAlloc` trait; `std/heap/{system,mimalloc,tlsf,debug}.yo` as its first implementors; `--allocator` (compile and build), `--heap-size`, `--debug-heap` and `build.AllocatorKind` deleted (§7) | a seed that carries Generation A (Generation B declares `global_allocator` in `src/main.yo`) | §7.2 |
 | A0 | the allocator interface, version 2 (alignment; sized `free`) — already queued in `VALUES_BY_DEFAULT.md` §6 after V2b; this plan adds nothing to it | V2b | that item's tests |
-| A1 | `std/heap/`: `PageAllocator`, `FixedBufferAllocator` (+ the thread-safe variant, `StackFallbackAllocator`), `CAllocator`, `FailingAllocator`, `LoggingAllocator`, `ThreadSafeAllocator`; `FixedBufferAllocator` is new (`std/arena` was deleted 2026-10-24, nothing moves) | A0 for page alignment (the rest can land on version 1 with the 16-byte contract) | each allocator's unit tests; every existing counting-allocator test; a cli-case under `--allocator fixed` using `CAllocator` |
+| A1 | `AllocOps`, `Allocator.from` and `Allocator.from_raw` in `std/allocator.yo` first (§8, added 2026-12-02). Then `std/heap/`, each allocator an `AllocOps` impl: `PageAllocator`, `FixedBufferAllocator` (+ the thread-safe variant, `StackFallbackAllocator`), `CAllocator`, `FailingAllocator`, `LoggingAllocator`, `ThreadSafeAllocator`; `FixedBufferAllocator` is new (`std/arena` was deleted 2026-10-24, nothing moves) | A0 for page alignment (the rest can land on version 1 with the 16-byte contract) | each allocator's unit tests; every existing counting-allocator test, moved to the doors; a cli-case under `--allocator fixed` using `CAllocator`; §8's gates: a local at `from` is E0923, a chunked build gives one table per implementor (TR3), no `AllocatorVTable(` literal outside `std/allocator.yo` and the one test of the raw literal |
 | A2 | `DebugAllocator`, `--allocator debug`, `yo test --allocator debug` (Z11) | Z4 for sites, optional | the leak gates in the tree switch to it; a double-free and a size-mismatch abort test |
 | A3 | `ArenaAllocator` over a backing allocator with the three reset modes; `TlsfAllocator` over a region | A1 | reset-while-live panics; `Arc` dropped on another thread into an arena chunk; TLSF's stress harness over a page block |
 | A4 | the real arena (§4): `std/heap/bump.yo`, `alloc` with `TrivialDrop`, `alloc_list`, `alloc_dropping` | REFERENCES_AND_ORIGINS N2 | a dangling arena handle is E0911 at `reset`, at drop and at return; a cycle among arena values frees with the chunks; a tokenizer benchmark against A3's `ArenaAllocator` and the global heap, numbers recorded here |
@@ -848,3 +869,332 @@ allocate. It would serve real-time code and fixed-region users. A `noalloc` func
 functions and may create no block. A `dyn` or function-pointer call is not `noalloc` unless its type says so. It
 is designed after decision 43 N1 (`plans/backlog/REFERENCES_AND_ORIGINS.md`), whose function-type machinery it
 reuses. Nothing is scheduled.
+
+## 8. Typed tables: the `AllocOps` trait and `Allocator.from` (shared with `Io`)
+
+**Status: amendment, proposed 2026-12-02 (Fable 5.2). The maintainer approved
+the direction the same day: keep the `{ctx, vtable}` value, declare a trait,
+build the value from an impl, change no layout. T4 corrects one sentence of
+that direction and waits for the maintainer's confirmation (§8.9). Nothing is
+built. A1 builds the allocator half. EX-3 of
+[`USER_DEFINED_IO_EXECUTORS`](USER_DEFINED_IO_EXECUTORS.md) builds the `Io`
+half, and that plan's §15 holds what is specific to `Io`.** The fact base is
+`origin/develop` `1a24acfbc`. *Judgment* marks an assessment.
+
+The maintainer asked, on 2026-12-02:
+
+> For Allocator and Io, we are using an interface of vtable instead of a trait
+> like Rust. Is that a good design?
+
+**The answer.** Yes, for the value. Its weak spot is how a value is built, and
+a trait fixes that without changing the value.
+
+1. `Io` and the placement `Allocator` stay two-word `{ctx, vtable}` structs
+   (§8.1).
+2. Each table gets a trait with one member per entry: `AllocOps` here, `IoOps`
+   in the executors plan (working names).
+3. `Allocator.from(&state)` and `Io.from(&state)` build the value from an
+   impl. They are std functions, not builtins: no compiler change is needed
+   (§8.4, probed).
+4. The value carries no origin. `from` takes `&(T, static)`, so the lifetime
+   is checked once, where the value is made (§8.6).
+5. `from_raw` is the same construction for a state that is not static. It
+   needs `pragma(Pragma.AllowUnsafe)` and keeps today's lifetime contract.
+
+### 8.1 Why the value stays a `{ctx, vtable}` pair
+
+- **No generic contagion.** A trait parameter would put the implementation
+  in every type that holds one: `ArrayList(T, A)`, `Future(T, X)`. Both are
+  rejected (`ALLOCATOR_PLACEMENT.md` §8, `Vec<T, A>`; the executors plan's
+  §13). With a value, std is compiled once, not once per implementation.
+- **One concrete type where it is stored.** `Future(T)` has no `Io`
+  parameter (E-6), an embedded frame has a fixed `Io io;` slot (AFA-3), and
+  a placed block's prefix stores its owner as two words
+  (`std/allocator.yo`).
+- **Chosen at run time.** A simulated `Io`, a decorator, and `alloc :
+  .Some(a)` at one creation site. (The scope `with_allocator` is deleted;
+  the argument is the run-time choice.)
+- **A C ABI.** The native `Io` table is emitted C
+  (`__yo_io_native_vtable`), and emitted C calls the allocator slots when
+  it releases a placed block.
+- **The hot path does not pay.** An `io.await` inside a task calls no entry
+  (the IO plan's §2.1). An allocation is one indirect call.
+
+**Static dispatch stays where the choice is fixed for the whole program:**
+`global_allocator` with the `GlobalAlloc` trait (§7.4), direct calls, no
+table.
+
+### 8.2 The weak spot
+
+`tests/fixtures/counting-allocator.yo` and `tests/async/io-interface.test.yo`
+show today's way to build a value:
+
+- **The table is filled by hand.** Each entry takes `ctx : ?*void` and casts
+  it back. Nothing ties the type behind `ctx` to the functions in the table.
+- **`ctx` is a raw address with no lifetime.** The value is `Copy` and
+  escapable, so `Io(ctx : &self, vtable : &MY_VTABLE)` over a stack `self`
+  (the IO plan's §2.2) dangles if a copy outlives the frame. The rule is a
+  documented contract (`ALLOCATOR_PLACEMENT.md` §11.1 "Lifetime"; the
+  executors plan's R3).
+- **Every module that builds a value needs the pragma**, because a struct
+  literal with a raw-pointer field does: std, 12 test files, and the
+  examples in `docs/*/EXPLICIT_ALLOCATORS.md`.
+- **A decorator copies the native table** and swaps entries. The entries it
+  did not swap then receive the decorator's `ctx`. That works only because
+  the native wrappers ignore `ctx` (`emit_io_native_definitions`,
+  `src/codegen/functions/generation.yo`), so a decorator over a decorator
+  cannot be built that way.
+
+### 8.3 Decisions
+
+| | Decision |
+| --- | --- |
+| **T1** | **`Allocator` and `Io` stay named structs.** Neither becomes `Dyn(AllocOps)` or `Dyn(IoOps)` (§8.5). Layout, field names, size, `Copy`, the `Send`/`Sync` impls and every call site are unchanged |
+| **T2** | **One trait per table, one member per entry, same labels.** The receiver is `state : *Self` where the entry has `ctx : ?*void`, as `GlobalAlloc`'s is (§7.3 C6). Implementing the trait needs the pragma, because its receiver is a raw pointer |
+| **T3** | **`from` is the safe door**: `Allocator.from(state : &(T, static))` with `T <: AllocOps`. It is a generic std function. Its body builds the table, one `static` instance of the declared table struct per `T`, and packs the state's address with it |
+| **T4** | **The value carries no origin.** The origin of `&state` is checked at `from` and must be empty (`static`); a local is E0923 there. The value stays `Escapable`, so every place that stores one (a block prefix, a task frame, a module-level binding) accepts it as today |
+| **T5** | **`from_raw(state : *T)` is the unsafe door.** It builds the same table from the same impl and checks no lifetime. Its contract is `ALLOCATOR_PLACEMENT.md` §11.1 "Lifetime", unchanged. A state on the stack uses it |
+| **T6** | **A hand-written table stays legal under the pragma**, which it already needs. std keeps three: the global table (`_GLOBAL_VTABLE`, whose shape codegen reads), the native `Io` table (emitted C), and the value std rebuilds from a block's prefix. A grep gate holds the rest of `std/` and `tests/` to the doors |
+| **T7** | **`Allocator.from` also requires `T <: Sync`.** `Allocator` is `Send + Sync` unconditionally and `free` can arrive on any thread, so the safe door asks the state's type to say so. A single-threaded state uses `from_raw`, or `ThreadSafeAllocator` (§3.8) |
+| **T8** | **`GlobalAlloc` and `AllocOps` stay two traits.** They are the two interfaces of the 2026-10-25 amendment: an unsized `free` for untagged global blocks, a sized one for placed blocks. One type may implement both |
+
+*Judgment:* T1 to T3, T5, T6 and T8 at about 0.9. T4 at about 0.85; it is the
+point the maintainer has not seen in this form. T7 at about 0.7.
+
+### 8.4 The door
+
+The block below is complete and runs today. Probed 2026-12-02 with a `yo
+0.2.82` built that day from a develop-based branch (`4c7d908a7`), against this
+tree's `std/`: it prints `1` and `7`.
+
+```yo
+pragma(Pragma.AllowUnsafe);
+{ GlobalAllocator } :: import("std/allocator");
+{ println } :: import("std/fmt");
+{ AtomicUsize, MemoryOrder } :: import("std/sync/atomic");
+
+// std/allocator.yo (A1). One method per `AllocatorVTable` entry, same labels, `state : *Self` for `ctx`.
+AllocOps :: trait(
+  alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void),
+  realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void),
+  free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)
+);
+// `Allocator.from` in A1; a free function here so the block runs on today's std.
+allocator_from :: (fn(generic(T : Type), state : &(T, static), where(T <: (AllocOps, Sync))) -> Allocator)({
+  // One table per `T`: the generic body is specialized per type, and `addr_of` of a `::` value is a C static.
+  table :: AllocatorVTable(
+    alloc : ((ctx : ?*void, size : usize, align : usize) -> T.alloc((*T)(ctx.unwrap()), size, align)),
+    realloc : ((ctx : ?*void, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> T.realloc((*T)(ctx.unwrap()), ptr, old_size, new_size, align)),
+    free : ((ctx : ?*void, ptr : ?*void, size : usize, align : usize) -> T.free((*T)(ctx.unwrap()), ptr, size, align))
+  );
+  // `&(T, static)` reaches C as a pointer, so this is the state's own address.
+  Allocator(ctx : .Some((*void)(addr_of(state.*))), vtable : addr_of(table))
+});
+
+// An implementor: the pragma is here, with the raw receiver, and nowhere else.
+Counting :: struct(live : AtomicUsize);
+impl(
+  Counting,
+  AllocOps(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
+      unsafe(state.*.live.fetch_add(usize(1), MemoryOrder.Relaxed));
+      GlobalAllocator.aligned_alloc(align, size)
+    }),
+    realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(.None),
+    free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)({
+      unsafe(state.*.live.fetch_sub(usize(1), MemoryOrder.Relaxed));
+      GlobalAllocator.aligned_free(ptr);
+    })
+  )
+);
+COUNTING := Counting(live : AtomicUsize.new(usize(0)));
+
+main :: (fn() -> unit)({
+  a := allocator_from(&COUNTING); // a module-level binding: the empty origin
+  b := Box.new(i32(7), alloc : .Some(a));
+  live := COUNTING.live.load(MemoryOrder.Relaxed);
+  println(&live); // 1
+  println(&b.*); // 7
+});
+export(main);
+```
+
+What the probe showed:
+
+- **The table is the declared struct.** The emitted C has one `static`
+  `AllocatorVTable` per implementor (two implementors gave two tables, and
+  each dispatched to its own impl). An entry is a `static inline` function
+  with the entry's own signature, whose body is the cast and one direct call
+  to the impl's method.
+- **`ctx` is the state's own address.** A `&(T, static)` parameter reaches C
+  as a pointer (`_slot_spells_static` in `fn_param_is_ptr_borrow`,
+  `src/types/utils.yo`). A plain `&T` parameter reaches C by value, and its
+  `addr_of` is E0921 (§7.3 C6), so the `static` in the signature is
+  load-bearing twice: for the lifetime and for the address.
+- **The checker already guards the door** (§8.6): a local is E0923, a
+  `mut(G)` binding is E0916, a state that is not `Sync` is E0602.
+- **The table must be built in the generic body.** The same table returned
+  from a `(fn(comptime(T) : Type) -> comptime(AllocatorVTable))` function
+  passes `yo check` and fails in the C compiler
+  (`issues/2026-12-02-a-closure-in-a-comptime-function-that-names-its-type-parameter-emits-the-parameter-unresolved.md`).
+
+`from_raw` is the same body over `state : *T`, with no `Sync` bound.
+
+### 8.5 Why not `Dyn`
+
+A trait object in Yo is already a `{data, vtable}` pair, so the question is
+fair. `Dyn(T)` itself is unsized (by value it is E0619). The two-word form is
+the reference `&Dyn(T)`, made only by `dyn(&v)`.
+
+| | `&Dyn(AllocOps)`, `&Dyn(IoOps)` | The named struct and `from` |
+| --- | --- | --- |
+| The value in C | `{void* data; const <Dyn>_vtable* vtable;}`: the same two words in the same order | `{ctx, vtable}` |
+| The table in C | Compiler-private: `__yo_type_id`, `size`, `align`, `drop_in_place`, `clone_into` and four cell slots come before the first method (`generate_dyn_vtables`, `src/codegen/functions/dyn.yo`) | The declared struct, filled by label. The native `Io` table and the placed-block release path are emitted C written against it |
+| The receiver | Object safety needs `self : &Self` or `&mut Self`. A `&Self` receiver reaches the method by value (decision 34): the dyn wrapper passes `*(T*)data`, a copy of the state on every call, and a write to it is lost. That is why `Cell` boxes its slot and `GlobalAlloc` takes `*Self`. `&mut Self` claims an exclusive access that a `Copy` handle and a re-entrant `run_until` contradict | `state : *Self`. Such a member has no dyn slot (E0614); a thunk calls it directly |
+| `Copy` | `&Dyn(T)` is `Copy`; `&mut Dyn(T)` is not | derived, as today |
+| `Send` and `Sync` | `&X` is `Send` when `X` is `Sync`, so `&Dyn(IoOps)` is `!Send` with nothing written. `Allocator` would be `&Dyn(AllocOps, Sync)` | the written impls, as today |
+| The native implementation | `dyn(&v)` needs a Yo value `v`. The native `Io` has none: its `ctx` is the thread's loop and its table is defined in C. The type id, size and drop slots would have nothing to hold | `Io.native()` and `Allocator.global()` stay as they are |
+| The block prefix | std rebuilds an `Allocator` from two raw words it reads back from a block. A reference cannot be rebuilt from words | a struct literal under the pragma, as today |
+| Versioning | The dyn table's layout changes with codegen and has no version | `AllocatorVTable` version 2 is frozen. A version 3 changes the struct, the trait and `from` in one PR, and every impl stops compiling until it follows |
+| A static origin | Expressible: `&(Dyn(T), static)`. This is not the obstacle. `Dyn(Trait, p)`, the payload bound, is not built (the evaluator answers "arrives with first-class storage"); only the reference carries an origin | `from` takes `&(T, static)` |
+| What the compiler recognizes | — | `Io` by name: the `main` wrapper, `entry_param_c_value`, `io_native_needs_reactor`, the `io.async`/`await`/`spawn` markers |
+
+**Verdict: named structs.** The value's two words match a trait object's; the
+table, the receiver, the native implementation and the prefix do not. What
+`from` takes from `Dyn` is the idea of a thunk that casts the data word and
+forwards, and a generic function body already writes that.
+
+### 8.6 Origins: checked at the door, not carried
+
+The approved direction said the value "carries the origin of `&impl`, the way
+`Dyn(...)` already does". Checked against the plans, the value cannot carry
+one, and it does not need to.
+
+**Where a trait object's origin lives.** On the reference: `dyn(&v)` is
+`&(Dyn(T), v)`. To carry an origin, `Allocator` and `Io` would each need an
+origin parameter (a hidden one, as any struct with a `&` field has).
+
+**What an origin parameter would cost.**
+
+| Where a value goes | With an origin parameter `p` |
+| --- | --- |
+| A placed block's prefix | Two raw words. No origin can follow them; `ALLOCATOR_PLACEMENT.md` §11.1 says so and calls the value "escapable by design" |
+| Across a thread (`Allocator` is `Send + Sync`) | A type with an origin parameter is not `Send` (O4) |
+| `io.spawn`: the task's frames hold the receiver in their `Io io;` slots and the task is detached | The receiver must be `Io(static)` (O10: a spawned value is `Escapable`). By O2 every `io : Io` in a signature is then a fresh, rigid origin, so every function on a path to a spawn must spell `Io(static)`. That is a function color, and the contagion §8.1 exists to avoid. `io.spawn(` appears in 6 std files and 61 files of `src/` and `tests/` |
+| A module-level binding, an `Rc` or `Arc` payload, an `extern` signature | Rejected (O4), and so is every struct that has an `Io` or `Allocator` field |
+
+**So the origin is checked once, where the value is made** (T4).
+
+| Written | Result |
+| --- | --- |
+| `Allocator.from(&G)`, `G` an unmarked module-level binding | Accepted. A lend of a never-written module-level binding has the empty origin (decision 47). The state changes through atomics, a lock, or raw stores in the impl |
+| `Allocator.from(&local)` | **E0923**, at the argument: "its type is declared over the empty origin `static` […] and the value holds `local`" |
+| `Allocator.from(&MG)`, `mut(MG)` at module level | **E0916**: a mutable module-level binding is lent to a call |
+| `Allocator.from(&G)`, `G`'s type not `Sync` | **E0602**, naming the bound (T7; `Io.from` has no such bound) |
+| `Allocator.from_raw(addr_of(local))` | Accepted in a file with the pragma. The contract is the author's |
+| `Allocator(ctx : …, vtable : …)` | As today: legal only where a raw pointer is, which is a file with the pragma |
+
+- **No `Escapable` bound is needed on `T`.** A module-level binding accepts
+  no origin parameter (O4), so a state behind `&(T, static)` borrows nothing
+  shorter than the program.
+- **O10 is untouched.** `Allocator` and `Io` stay `Escapable`, and
+  `&(T, static)` is `Escapable` too (O1). No position is added, and no error
+  code.
+- **A block's prefix needs nothing.** The value it erases has nothing to
+  lose: the state is immortal, or the value came through `from_raw`.
+
+**What the door does not cover.** A state that lives on the stack: a
+`FixedBufferAllocator` over a borrowed buffer, a `StackFallbackAllocator`, a
+test's counting allocator declared in a function. Its type may carry an origin
+(the buffer's), and its place is a local, so `from` rejects it both ways. It
+uses `from_raw` inside its own `.allocator()` method, as §3 has it today, and
+the rule stays `ALLOCATOR_PLACEMENT.md` §11.1's: the state outlives every
+block and every copy of the value, it does not move, and its `Drop` panics
+with a block live. So A1 still owns the stale-state decision of the
+"Checked 2026-11-15" note above. This amendment removes the hand-written
+table from that decision. It does not remove the lifetime.
+
+**Rejected: an origin parameter on `Allocator` alone** (`fba.allocator()`
+typed `Allocator(self)`). It would catch a value that outlives its state,
+which the contract only documents. It would not catch a block that does: the
+prefix erases the origin, so `Drop` stays the backstop. It also ends
+`Allocator`'s unconditional `Send`, and gives every wrapper that holds a
+backing allocator an origin parameter. It is additive later (an origin is
+erased from layout and from type identity, O1), so nothing in A1 has to
+prepare for it.
+
+### 8.7 Performance
+
+- **The value and the call site are unchanged**: two words, one load and one
+  indirect call.
+- **The table is the same struct**, one `static` instance per implementor
+  type. It has no type id, no size and no drop slot.
+- **An entry is the hand-written entry.** Today's entry casts `ctx` in its
+  first line and does the work. The generated entry casts `ctx` and calls
+  the impl's method, and both are `static inline` in one translation unit,
+  so at `--optimize 1` and above they are one function.
+- **What differs.** At `--optimize 0` an entry costs one extra direct call.
+  The probe's `ctx.unwrap()` is a null test per call; `from` never stores
+  `.None`, so A1 writes the conversion unchecked and confirms it on the
+  emitted C. Under `--emit-chunks` the thunk and the method may sit in
+  different chunks; the thin LTO that the flag implies joins them (to
+  confirm in A1).
+
+### 8.8 Stages, and what v0.2.84 to v0.2.86 must do
+
+| Piece | Stage | Seed | Content |
+| --- | --- | --- | --- |
+| `AllocOps`, `Allocator.from`, `Allocator.from_raw` | **A1** (v0.2.85), first commit | none: std only, in `std/allocator.yo`, where `Allocator`'s methods already live. *Judgment:* it uses nothing the v0.2.82 seed lacks; A1 confirms with `yo check ./std` under the seed | A1's allocators implement `AllocOps`. The counting allocators of 12 test files and both `docs/*/EXPLICIT_ALLOCATORS.md` move to it. T6's grep gate. `ALLOCATOR_PLACEMENT.md` §11.1's example is rewritten |
+| `IoOps`, `Io.from`, `Io.from_raw` | **EX-3** (after AFA-8) | none expected | The executors plan's §15 |
+| "A hand-written table needs the pragma" | no stage | | True today: a struct literal with a raw-pointer field needs it. What the two stages change is that nothing else has to write one |
+
+**What the lanes in flight must do.**
+
+- **A1 (v0.2.85)** starts with the trait and the two doors, and adds no
+  hand-written `AllocatorVTable` literal to `std/heap`. It decides T7 with
+  its first single-threaded allocator.
+- **A6** (`MemoryPool(T)`) is not an `Allocator` value in §3.10. If it gains
+  an `.allocator()`, it uses the doors.
+- **C0** (v0.2.87) keeps `GlobalAlloc`'s `state : *Self` receiver, which T2
+  copies, and keeps the two traits apart (T8).
+- **AFA-3, AFA-4, AFA-5 and E-6a to E-6c: nothing.** `Io` keeps its two
+  words, so the frame's `Io io;` slot, `io_offset` and `BoxFuture` are
+  untouched.
+- **Nobody renames `ctx` or `vtable`, or retypes `ctx : ?*void`.** Codegen
+  reads both fields by label (`emit_io_native_definitions`), std reads them
+  back from a prefix, `std/sys` calls through them at 62 sites, and
+  `Allocator.global()` uses `ctx : .None`.
+- **Every table entry keeps `ctx : ?*void` first.** Codegen already refuses
+  an `IoVTable` field that does not; the doors rely on the same rule for
+  `AllocatorVTable`, and for `submit`, `schedule` and `post` when they
+  arrive.
+
+### 8.9 Risks and open questions
+
+| | Risk | Answer |
+| --- | --- | --- |
+| TR1 | **The safe door covers static states only**, so the allocators people write first (a buffer on the stack) still end in `from_raw` and a contract | Stated in §8.6. The door still removes every hand-written table, and it makes a module-level allocator (§3.1's `PAGE_ALLOCATOR`, a counting allocator) safe end to end |
+| TR2 | **The thread contract is declared, not proved.** A member writes through a raw `state`, so `Sync` on the type is the author's claim | The same claim `impl(Allocator, Sync())` makes for everyone today. T7 moves it to the type that can answer for it |
+| TR3 | **One table per implementor across translation units.** `Allocator.same` compares the `vtable` word; under `--emit-chunks` a table must not be emitted once per chunk | A1 adds a chunked cli-case: two calls of `from` for one `T` in two modules give `same == true` |
+| TR4 | **The table cannot be factored into a comptime function** until the filed codegen issue is fixed (§8.4) | Build it in `from`'s body. `from_raw` shares it through a private generic function |
+| TR5 | **A seed older than the forms §8.4 uses** would fail `yo check ./std` | A1's first gate |
+
+**Open, for the maintainer**, each with a recommendation:
+
+1. **T4: the origin is checked at `from` and the value carries none.** This
+   replaces "the value carries the origin of `&impl`". *Recommendation:*
+   confirm. The cost is TR1.
+2. **T7: a `Sync` bound on `Allocator.from`.** *Recommendation:* yes. Without
+   it the safe door hands out a `Send + Sync` value over a state that never
+   claimed either.
+3. **The names** `AllocOps`, `IoOps`, `from`, `from_raw`. *Recommendation:*
+   keep them. `Alloc` would read as `GlobalAlloc`'s twin and invite
+   implementing the wrong one.
+4. **A second safe source of `static`: `Box.leak(b) -> &(T, static)`**, for a
+   state made at run time (one executor state per worker). It is not in the
+   prelude. *Recommendation:* add it with the first implementor that needs
+   it, which is EX-3, not A1. `yo test --allocator debug` must then treat a
+   leaked state as reachable, as it treats what a module-level global holds.
+5. **An origin parameter on `Allocator` for stack states** (§8.6,
+   "Rejected"). *Recommendation:* no. Revisit only if A1's stale-state
+   decision asks for it.
