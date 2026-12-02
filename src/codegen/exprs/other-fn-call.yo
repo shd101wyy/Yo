@@ -1850,19 +1850,29 @@ _call_is_handler_installation :: (fn(key : ExprId, func_ei : &ExprInfo, function
   });
   result
 });
-/// "(<T>)" when a future-typed call result initializes a temp declared with
-/// the stamped (interface) type: every async SM struct begins with the future
-/// interface's prefix, so concrete-SM* → iface* is the design's own
-/// conversion — but C requires the cast spelled, and clang 16+ C hard-errors
-/// on the bare incompatible-pointer initializer (the windows-arm cross-emit
-/// leg; a warning on every other leg). Empty for everything else.
-_future_init_cast :: (fn(ty : &TypeValue, context : &mut FunctionGenerationContext) -> String)({
-  if(!type_implements_future(ty), {
-    return(String.new());
-  });
-  fic_ct := get_type_string(ty, &mut context.base);
-  if(fic_ct.ends_with("*"), `(${fic_ct})`, String.new())
-});
+/// The C of the call `call` whose result, typed `ty`, initializes a place of
+/// C type `decl`. A future typed by its erased interface (the declared
+/// result of a trait method, read in a trait's default body) is a cell
+/// pointer, and every cell begins with the interface's prefix, so the cell
+/// is cast to it; C requires the cast spelled (clang 16+ hard-errors on the
+/// bare incompatible-pointer initializer, the windows-arm cross-emit leg). A
+/// callee `callee_fid` that returns an `io.async` future's VALUE (AFA-2,
+/// plans/backlog/ALLOCATION_FREE_ASYNC.md) has no cell yet: the value is
+/// started, as at every slot that erases its future. Anything else is
+/// `call`.
+_future_call_result_code :: (fn(ty : &TypeValue, decl : &String, callee_fid : &Option(String), call : String, context : &mut FunctionGenerationContext) -> String)(
+  cond(
+    !(type_implements_future(ty) && decl.ends_with("*")) => call,
+    true => {
+      started := match(
+        callee_fid,
+        .Some(fid) => match(emitted_return_type_string(fid, &mut context.base), .Some(rc) => future_start_code_of_c_type(&rc, &call, &context.base), .None => call.clone()),
+        .None => call.clone()
+      );
+      `(${decl.*})${started}`
+    }
+  )
+);
 /// The fat pointer `F` a Dyn dispatch reads off its receiver `recv`, whose C
 /// is `code`. A receiver typed as the Dyn is a place, `(*F)` over its fat
 /// pointer (decision 49 S2), so the place folds to `F`. A receiver typed as a
@@ -2162,8 +2172,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
           mut(dmd) := indent.clone();
           dmd.push_string(get_variable_type_string(&ei.ty(), tv.clone(), &mut context.base));
           dmd.push_str(" = ");
-          dmd.push_string(_future_init_cast(&ei.ty(), context));
-          dmd.push_string(&dm_call);
+          dmd.push_string(_future_call_result_code(&ei.ty(), &get_type_string(&ei.ty(), &mut context.base), &Option(String).None, dm_call.clone(), context));
           dmd.push_str(";");
           context.base.emitter.emit_string_line(&dmd);
           _store_temp_var_to_state_machine_if_needed(tv.clone(), indent.clone(), context);
@@ -2305,6 +2314,8 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
           ),
           .None => ()
         );
+        // The callee, for its emitted result (`_future_call_result_code`).
+        cm_fid := match(method_fv.clone(), .Some(Rc(.FuncVal(__fvcm, _))) => Option(String).Some(__fvcm.*.func_id.clone()), _ => Option(String).None);
         match(
           mc_name,
           .Some(cn) => {
@@ -2426,8 +2437,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
                 mut(cmd) := indent.clone();
                 cmd.push_string(get_variable_type_string(&ei.ty(), tv.clone(), &mut context.base));
                 cmd.push_str(" = ");
-                cmd.push_string(_future_init_cast(&ei.ty(), context));
-                cmd.push_string(&cm_call);
+                cmd.push_string(_future_call_result_code(&ei.ty(), &get_type_string(&ei.ty(), &mut context.base), &cm_fid, cm_call.clone(), context));
                 cmd.push_str(";");
                 context.base.emitter.emit_string_line(&cmd);
                 _store_temp_var_to_state_machine_if_needed(tv.clone(), indent.clone(), context);
@@ -2439,7 +2449,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
               // around the expression here; the may-unwind check requires a
               // temp var, so this exit stays uncheckable — acceptable only for
               // non-unwinding calls.
-              .None => return(Option(String).Some(cm_call))
+              .None => return(Option(String).Some(_future_call_result_code(&ei.ty(), &get_type_string(&ei.ty(), &mut context.base), &cm_fid, cm_call, context)))
             );
           },
           .None => ()
@@ -2539,8 +2549,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
                 mut(rmd) := indent.clone();
                 rmd.push_string(get_variable_type_string(&ei.ty(), tv.clone(), &mut context.base));
                 rmd.push_str(" = ");
-                rmd.push_string(_future_init_cast(&ei.ty(), context));
-                rmd.push_string(&rm_call);
+                rmd.push_string(_future_call_result_code(&ei.ty(), &get_type_string(&ei.ty(), &mut context.base), &Option(String).Some(rm_fid.clone()), rm_call.clone(), context));
                 rmd.push_str(";");
                 context.base.emitter.emit_string_line(&rmd);
                 _store_temp_var_to_state_machine_if_needed(tv.clone(), indent.clone(), context);
@@ -2548,7 +2557,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
                 if(rm_may_unwind, emit_effect_unwind_check(indent.clone(), context, rm_is_install, expr));
                 return(Option(String).Some(tv.clone()));
               },
-              .None => return(Option(String).Some(rm_call))
+              .None => return(Option(String).Some(_future_call_result_code(&ei.ty(), &get_type_string(&ei.ty(), &mut context.base), &Option(String).Some(rm_fid.clone()), rm_call, context)))
             );
           },
           .None => ()
@@ -3318,16 +3327,11 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
                 // spelling (trait-dispatched callee with no side-table
                 // entry), the bare initializer is an
                 // incompatible-pointer-types diagnostic that clang 16+ C
-                // treats as an ERROR (the windows-arm cross-emit leg).
-                if(type_implements_future(&result_type) && c_type.ends_with("*"), {
-                  line.push_str("(");
-                  line.push_string(&c_type);
-                  line.push_str(")");
-                });
-                line.push_string(&c_func_name);
-                line.push_str("(");
-                line.push_string(&casted);
-                line.push_str(");");
+                // treats as an ERROR (the windows-arm cross-emit leg). A
+                // callee that returns an `io.async` future's VALUE is started
+                // (`_future_call_result_code`).
+                line.push_string(_future_call_result_code(&result_type, &c_type, &Option(String).Some(fid.clone()), `${c_func_name}(${casted})`, context));
+                line.push_str(";");
                 context.base.emitter.emit_string_line(&line);
                 // The result temp's deferred drop reads its `sm->var_<id>`
                 // slot inside a state machine (`String.from_cstr(p).unwrap()`

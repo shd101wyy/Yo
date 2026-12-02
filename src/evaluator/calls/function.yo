@@ -10086,6 +10086,13 @@ _evaluate_funcval_runtime_call :: (
               resolved_ret = t_with_resolution(&resolved_ret, &rb_conc);
               out_rt.set_ty(Rc.clone(resolved_ret));
               out_rt.set_value(Option(EvalValue).Some(_call_result_unknown(&resolved_ret, env)));
+              // The result's temp was attached before this re-bridge, with
+              // the first bridge's type: re-type it, or its drops read a
+              // type this call's C does not have. Since an `io.async`
+              // future's value is its captures (AFA-2), the stale type
+              // dropped the value as a cell
+              // (issues/fixed/2026-12-03-a-future-value-is-handled-as-a-cell-where-its-type-is-the-declared-result.md).
+              attach_temp_variable_to_expr(expr, true, ctx);
             });
           },
           .None => ()
