@@ -479,9 +479,7 @@ export(main);
   starts. `io.await` suspends only when written in the `io.async` body
   itself; in a function the task calls, it blocks. A future's type names the
   bundle its body reads:
-  `-> Impl(Future(T, Io))` for an `(io : Io) =>` body, or `Impl(Future(T))`,
-  which means the row `Io`; `io.await(f)` is `io.await(f, io)` (E-6a).
-  `Dyn(Future(...))` is
+  `-> Impl(Future(T, Io))` for an `(io : Io) =>` body. `Dyn(Future(...))` is
   E0614: keep different tasks as `ArrayList(JoinHandle(T))` (`join_all`).
 - `io : Io` is a value: `main`, a `Thread` and a pool task are handed their
   thread's one. Everything that suspends or submits takes it (`File.open`,
