@@ -1,8 +1,8 @@
 pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
 { RefCell } :: import("std/sync/refcell");
-// Read by the "function scope" arm below: module-level names that an enclosing
-// parameter or local shadows.
+// Read by the "function scope" arm below: a module-level name that an enclosing
+// parameter shadows.
 fn_scope_k :: i32(100);
 test("Test simple functions", {
   {
@@ -153,23 +153,17 @@ test("Test simple functions", {
       );
       read_a()
     });
-    // A module-level name shadowed by an enclosing parameter or local is not
-    // read past it: `fn_scope_k` is bound above this test, `fn_scope_late`
-    // below it.
+    // A module-level name shadowed by an enclosing parameter is not read past
+    // it (`fn_scope_k`, bound above this test). The same shape through a local
+    // is the cli-case check-fn-definition-reads-a-shadowed-module-level-name: a
+    // test batch binds every module-level name first, and a `:=` local may not
+    // shadow one the module already holds.
     shadowed_param :: (fn(fn_scope_k : i32) -> i32)({
       bump :: (fn() -> i32)({
         comptime_expect_error(fn_scope_k + i32(1), "A `fn` definition cannot capture outer runtime variables: fn_scope_k.");
         i32(0)
       });
       fn_scope_k
-    });
-    shadowed_local :: (fn() -> i32)({
-      fn_scope_late := i32(7);
-      bump :: (fn() -> i32)({
-        comptime_expect_error(fn_scope_late + i32(1), "A `fn` definition cannot capture outer runtime variables: fn_scope_late.");
-        i32(0)
-      });
-      fn_scope_late
     });
     // Accepted: a `comptime` parameter, a `generic(...)` binder, the item's own
     // parameter named like the enclosing one, a compile-time local of a middle
@@ -310,7 +304,6 @@ test("Test simple functions", {
     comptime_assert(y == 16);
   };
 });
-fn_scope_late :: i32(500);
 test("Test function default parameters", {
   {
     // Default parameters
