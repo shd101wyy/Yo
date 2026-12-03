@@ -39,7 +39,7 @@
 } :: import("../expr.yo");
 { ExprInfo, expr_info_table_get, has_any_control_flow, lookup_method_callee_type, expr_info_closure_function_value }
 :: import("../expr-info.yo");
-{ Variable, Environment, get_variables_from_env, snapshot_env, variable_value_type, variable_inout_borrow_root_id } :: import("../env.yo");
+{ Variable, Environment, get_variables_from_env, snapshot_env, variable_value_type, variable_inout_borrow_root_id, is_closure_param_frame } :: import("../env.yo");
 { format_error_message, error_message_text, YoError } :: import("../error.yo");
 { Exception, AnyError } :: import("std/error");
 { is_type_val } :: import("../value.yo");
@@ -258,13 +258,19 @@ _unwrap_begin_blocks :: (fn(expr : &AstExpr) -> AstExpr)({
 _info :: (fn(ctx : &EvalContext, expr : &AstExpr) -> Option(ExprInfo))(
   expr_info_table_get(&ctx.expr_info_table, ast_expr_id(expr))
 );
+/// `v` is a parameter of a body: a named function's (the binding's flag), or
+/// a closure or `io.async` literal's, which binds its parameters as locals of
+/// its marked parameter frame (`is_body_parameter`, evaluator/utils.yo).
+_is_body_parameter :: (fn(v : &Variable, env : &Environment) -> bool)(
+  v.*.*.is_parameter() || match(env.frame_at(v.*.*.frame_level), .Some(fr) => is_closure_param_frame(fr.id()), .None => false)
+);
 /// R1 for the binding `v` a name resolves to.
 _flowable_binding :: (fn(v : &Variable, env : &Environment, opts : &FlowOptions, depth : u32) -> bool)({
   if(v.*.*.is_ref(), {
     // A local reference binding holds what its place holds: with
     // `ground_local_references` it is judged by the binding the place roots
     // at. A root the environment no longer holds is not trusted.
-    if(opts.ground_local_references && !v.*.*.is_parameter(), {
+    if(opts.ground_local_references && !_is_body_parameter(v, env), {
       if(depth > u32(8), {
         return(false);
       });
@@ -291,7 +297,7 @@ _flowable_binding :: (fn(v : &Variable, env : &Environment, opts : &FlowOptions,
     });
   });
   // R1'' (slice-flowability): a parameter of the enclosing function.
-  if(opts.allow_parameter_source && v.*.*.is_parameter(), {
+  if(opts.allow_parameter_source && _is_body_parameter(v, env), {
     return(true);
   });
   // R1''' (slice-flowability): a comptime-bound name (static storage).

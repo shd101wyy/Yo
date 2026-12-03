@@ -136,6 +136,7 @@ pragma(Pragma.AllowUnsafe);
   borrow_capture_outer,
   BorrowCaptureOuter,
   find_variable_by_id,
+  is_body_parameter,
   access_place,
   local_borrow_place_of_variable,
   local_borrow_place_text,
@@ -789,10 +790,13 @@ _raw_store_meet :: (fn(a : &FlowOptions, b : &FlowOptions) -> FlowOptions)({
   )
 });
 /// Storage the caller of the body that binds the parameter `v` provides:
-/// it outlives every binding at or above the parameter's frame.
+/// it outlives every binding at or above the parameter's frame. A closure
+/// literal's parameter (bound unflagged, in its marked frame) may be called
+/// from anywhere, so its caller's storage outlives no local at all: below
+/// its frame are the definer's bindings and the literal's captures.
 _raw_store_caller_storage :: (fn(v : &Variable, own : bool) -> FlowOptions)(
   cond(
-    (v.*.*.frame_level == usize(0)) => FlowOptions(
+    ((v.*.*.frame_level == usize(0)) || !v.*.*.is_parameter()) => FlowOptions(
       allow_same_frame_local : false,
       allow_parameter_source : own,
       allow_comptime_source : true,
@@ -817,7 +821,7 @@ _raw_store_binding_options :: (fn(v : &Variable, env : &Environment, ctx : &Eval
     // A `&mut` capture-list borrow: the place it captured.
     _mut_capture_of(v).is_some() => _raw_store_reference_options(v, env, ctx, depth),
     // A reference parameter: the caller's storage.
-    (v.*.*.is_ref() && v.*.*.is_parameter()) => _raw_store_caller_storage(v, own),
+    (v.*.*.is_ref() && is_body_parameter(v, env)) => _raw_store_caller_storage(v, own),
     // A local reference: the places its borrow and its re-points reach.
     v.*.*.is_ref() => _raw_store_reference_options(v, env, ctx, (depth + u32(1))),
     true => _raw_store_at_level(v.*.*.frame_level, own)
@@ -905,9 +909,22 @@ _raw_store_place_options :: (fn(place : &AstExpr, env : &Environment, ctx : &Eva
       .Some(vv) => _raw_store_reference_options(&vv, env, ctx, u32(0)),
       .None => _raw_store_targets_options(&store_via_targets(&via, env, ctx), env, ctx, u32(0))
     ),
-    .None => match(local_borrow_place_of(&p, env, ctx), .Some(lp) => _raw_store_root_options(&lp, env, ctx, u32(0)), .None => _raw_store_static())
+    // A place in a `&mut` capture's referent (`k`, `self.inner` under
+    // `{ self : &mut self.* }`): `local_borrow_place_of` reads it as the
+    // captured place itself, which the literal's parameters are judged
+    // against as the capture (`_raw_store_reference_options`).
+    .None => match(
+      get_variables_from_env(env, _via_root_name(&p)).last_cloned(),
+      .Some(rv) => if(_mut_capture_of(&rv).is_some(), _raw_store_reference_options(&rv, env, ctx, u32(0)), _raw_store_unnamed_via_options(&p, env, ctx)),
+      .None => _raw_store_unnamed_via_options(&p, env, ctx)
+    )
   )
 });
+/// The destination a write of the place `p` that goes through no reference
+/// lands in: its root binding's storage.
+_raw_store_unnamed_via_options :: (fn(p : &AstExpr, env : &Environment, ctx : &EvalContext) -> FlowOptions)(
+  match(local_borrow_place_of(p, env, ctx), .Some(lp) => _raw_store_root_options(&lp, env, ctx, u32(0)), .None => _raw_store_static())
+);
 /// Push the places a value `e` holds a `&mut` loan to as destinations of the
 /// gate, at argument index `at`: its origin's `&mut` roots, and the `&mut`
 /// capture-list borrows its type records (a closure literal, or a binding
@@ -1032,7 +1049,7 @@ require_raw_ptr_arguments_outlive_written_places :: (
       if(ast_expr_is_atom(&c) && !plain_fn, {
         match(
           get_variables_from_env(env, ast_expr_token(&c).*.value.*.clone()).last_cloned(),
-          .Some(cv) => if(cv.*.is_parameter(), {
+          .Some(cv) => if(is_body_parameter(&cv, env), {
             dest_at.push(args.len());
             dest_opts.push(_raw_store_caller_storage(&cv, match(_own_frame_floor(ctx), .Some(floor) => (cv.*.frame_level >= floor), .None => true)));
             dest_text.push(ast_expr_to_string(&c));
