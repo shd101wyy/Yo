@@ -8,6 +8,7 @@ pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
 { sleep } :: import("std/time/sleep");
 { Duration } :: import("std/time/duration");
+{ GlobalAllocator } :: import("std/allocator");
 
 one :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));
 /// A body that reads its `io`: the box must be given one.
@@ -50,5 +51,36 @@ test("a box that is never awaited is released", {
 });
 test("a box cannot hold a future bundled with handlers", {
   comptime_expect_error(__yo_box_future_new(tells(io)), "Name the bundle");
+  assert(true, "rejected at check time");
+});
+/// `alloc : a` places the box's block in `a` (the AFA-4c ruling, Q-A).
+_BoxCounts :: struct(allocs : usize, frees : usize);
+derive(_BoxCounts, Copy, Clone);
+_box_alloc :: (fn(ctx : ?*void, size : usize, align : usize) -> ?*void)({
+  c := (*_BoxCounts)(ctx.unwrap());
+  unsafe(c.*.allocs = (c.*.allocs + usize(1)));
+  GlobalAllocator.malloc(size)
+});
+_box_realloc :: (fn(ctx : ?*void, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(GlobalAllocator.realloc(ptr, new_size));
+_box_free :: (fn(ctx : ?*void, ptr : ?*void, size : usize, align : usize) -> unit)({
+  c := (*_BoxCounts)(ctx.unwrap());
+  unsafe(c.*.frees = (c.*.frees + usize(1)));
+  GlobalAllocator.free(ptr);
+});
+_BOX_VTABLE := AllocatorVTable(alloc : _box_alloc, realloc : _box_realloc, free : _box_free);
+test("a box placed by its alloc argument goes back to it", {
+  counts := _BoxCounts(allocs : usize(0), frees : usize(0));
+  heap := Allocator(ctx : .Some((*void)(addr_of(counts))), vtable : addr_of(_BOX_VTABLE));
+  {
+    a := io.await(__yo_box_future_new(slow_two(io), alloc : .Some(heap)));
+    h := io.spawn(__yo_box_future_new(one(io), alloc : .Some(heap)));
+    b := match(h.await(io), .Some(v) => v, .None => i32(0));
+    _cold := __yo_box_future_new(slow_two(io), alloc : .Some(heap));
+    assert((a == i32(2)) && (b == i32(1)), "awaited and spawned");
+  };
+  assert((counts.allocs == usize(3)) && (counts.frees == usize(3)), "three blocks placed, three returned");
+});
+test("a box of a box takes no alloc", {
+  comptime_expect_error(__yo_box_future_new(__yo_box_future_new(one(io)), alloc : .None), "cannot place this box");
   assert(true, "rejected at check time");
 });

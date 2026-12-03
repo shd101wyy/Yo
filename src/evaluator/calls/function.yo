@@ -23,7 +23,8 @@ pragma(Pragma.AllowUnsafe);
   ast_rewritten_node,
   note_rewritten_node,
   ast_has_rewrite,
-  note_io_spawn_alloc,
+  note_io_call_alloc,
+  ast_call_args_unmarked,
   next_global_expr_id,
   alloc_global_expr_id,
   ast_expr_is_fn_call_of,
@@ -83,7 +84,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../../env.yo");
 { some_t_bounds, t_static_str_ref, TypeValue, TypeValueNode, FuncMeta, t_refine_inner, shared_list, no_types, no_labels, no_levels, SharedList, no_flags, slot_pointee_at, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_reference, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, t_slot_is_borrow, fn_param_slots, is_origin_kind, t_origin_kind, t_origin_named, t_origin_spelled_names, fn_result_slot } :: import("../../types/definitions.yo");
 { get_func_param_defaults, get_func_param_default_exprs, default_param_eval_env, get_func_param_comptime, register_func_param_comptime, is_param_quoted, is_macro_fn, macro_return_is_unquote, evaluate_function_return_type_again, get_func_return_type_expr, get_func_variadic_param, get_func_param_type_exprs, get_func_where_clause_exprs, evaluate_function_parameter_type_again, _collect_type_arg_somes, _resolve_some_types_deep, collect_wrapper_trait_somes, evaluate_origin_argument } :: import("../types/function.yo");
-{ is_io_async_call, is_io_await_call, is_io_state_call, is_io_spawn_call, is_join_handle_await_call, is_box_future_new_call, IO_BUILTIN_NONE, await_graph_enter_async, await_graph_leave_async, await_graph_note_await, await_graph_note_instance, await_graph_note_function } :: import("../async/await-analysis.yo");
+{ is_io_async_call, is_io_await_call, is_io_state_call, is_io_spawn_call, is_join_handle_await_call, is_box_future_new_call, IO_BUILTIN_NONE, await_graph_instance_of, await_graph_enter_async, await_graph_leave_async, await_graph_note_await, await_graph_note_instance, await_graph_note_function } :: import("../async/await-analysis.yo");
 { Substitution, subst_new, subst_add, substitute } :: import("../../types/substitution.yo");
 { t_unit, t_type, t_usize, t_comptime_int, t_type_app, t_expr_t, generate_some_type_id, resolve_enum_shell, resolve_struct_shell, UNFRAMED_BINDER_LEVEL, t_with_resolution, enum_phantom_positions } :: import("../../types/creators.yo");
 { Token, TokenKind, string_is_operator, intern_token_str, TokenData } :: import("../../token.yo");
@@ -1150,33 +1151,30 @@ _synth_name_atom :: (fn(name : &(str, static), at : &Token) -> AstExpr)(
 /// (`__yo_cell(V)(v, alloc)`, plans/archive/VALUES_BY_DEFAULT.md §3.5): the prelude's
 /// own instantiation, evaluated in `env` from names synthesized at `at`. Both
 /// names are prelude exports, which no module can shadow.
-/// `io.spawn(f, e, alloc : a)` or `io.spawn(f, alloc : a)` (plans/backlog/ALLOCATION_FREE_ASYNC.md
-/// §2, AFA-4): the allocator places the task block, as `Box.new`'s does
-/// (plans/reference/ALLOCATOR_PLACEMENT.md). `a` is checked as an
-/// `Option(Allocator)` and recorded under the call's id
-/// (`note_io_spawn_alloc`); the result is the call without it, which the
+/// `io.spawn(f, e, alloc : a)`, `io.spawn(f, alloc : a)` and
+/// `__yo_box_future_new(f, alloc : a)` (plans/backlog/ALLOCATION_FREE_ASYNC.md
+/// §2, AFA-4; the AFA-4c ruling, Q-A): the allocator places the task block,
+/// as `Box.new`'s does (plans/reference/ALLOCATOR_PLACEMENT.md). `a` is
+/// checked as an `Option(Allocator)` and recorded under the call's id
+/// (`note_io_call_alloc`); the result is the call without it, which the
 /// caller dispatches. `.None` when the last argument is not `alloc : a`.
-/// A box's block exists before the spawn, so it is placed where it is made,
-/// not here.
-_io_spawn_without_alloc :: (fn(expr : &AstExpr, args : &ArrayList(AstExpr), env : &Environment, ctx : &mut EvalContext, exn : Exception) -> Option(AstExpr))({
+/// The argument goes by label, as on `Box.new`: a positional third argument
+/// of `io.spawn` would be ambiguous while `io.spawn(f, e)` is accepted.
+_io_call_without_alloc :: (fn(expr : &AstExpr, args : &ArrayList(AstExpr), env : &Environment, ctx : &mut EvalContext, exn : Exception) -> Option(AstExpr))({
   if(args.len() < usize(2), {
     return(Option(AstExpr).None);
   });
-  last := args(args.len() - usize(1));
+  last := Rc.clone(args(args.len() - usize(1)));
   if(!ast_expr_is_fn_call_of(&last, ":", Option(usize).Some(usize(2))), {
     return(Option(AstExpr).None);
   });
   label := match(&last, Rc(.FnCall(_, _, Rc(la), _, _)) => la.get_cloned(usize(0)), Rc(.Atom(_, _)) => Option(AstExpr).None);
-  is_alloc := match(label, .Some(Rc(.Atom(_, lt))) => (lt.*.*.value.* == "alloc"), _ => false);
+  is_alloc := match(label, .Some(l) => (ast_expr_is_atom(&l) && (ast_expr_token(&l).*.value.* == "alloc")), .None => false);
   if(!is_alloc, {
     return(Option(AstExpr).None);
   });
   tok := ast_expr_token(&last);
-  fut_arg := _unlabeled_argument(&args(usize(0)));
-  if(is_box_future_new_call(&fut_arg), {
-    exn.throw(dyn(Box.new(format_error_message(tok, String.from("`io.spawn` of a box takes no `alloc`: the box's task block already exists, and the spawn makes it the task. Place it where the box is made.")))));
-  });
-  opt_ty := _cell_allocator_type(tok, env, ctx, exn);
+  opt_ty := _cell_allocator_type(&tok, env, ctx, exn);
   saved_expected := ctx.expected_type.clone();
   ctx.expected_type = Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : Rc.clone(opt_ty), env : Rc.clone(env.*)));
   alloc_out := ArrayList(AstExpr).new();
@@ -1186,9 +1184,9 @@ _io_spawn_without_alloc :: (fn(expr : &AstExpr, args : &ArrayList(AstExpr), env 
   alloc_expr := match(alloc_out.get_cloned(usize(0)), .Some(a) => a, .None => return(Option(AstExpr).None));
   alloc_ty := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&alloc_expr)), .Some(ai) => Rc.clone(ai.ty()), .None => Rc.new(TypeValueNode.Unit));
   if(!are_types_compatible(&alloc_ty, &opt_ty), {
-    exn.throw(dyn(Box.new(format_error_message(tok, `\`io.spawn\`'s \`alloc\` is an \`Option(Allocator)\`, got \`${type_to_string(&alloc_ty)}\`.`))));
+    exn.throw(dyn(Box.new(format_error_message(&tok, `\`alloc\` is an \`Option(Allocator)\`, got \`${type_to_string(&alloc_ty)}\`.`))));
   });
-  note_io_spawn_alloc(expr, &alloc_expr);
+  note_io_call_alloc(expr, &alloc_expr);
   rest := ArrayList(AstExpr).new();
   (ri : usize) = usize(0);
   while(ri < (args.len() - usize(1)), ri = (ri + usize(1)), {
@@ -1199,6 +1197,29 @@ _io_spawn_without_alloc :: (fn(expr : &AstExpr, args : &ArrayList(AstExpr), env 
     Rc(.FnCall(sa_id, sa_fb, _, sa_infix, sa_tok)) => Option(AstExpr).Some(Rc.new(AstExprNode.FnCall(sa_id.*, Rc.clone(sa_fb.*), Rc.new(rest), sa_infix.*, Rc.clone(sa_tok.*)))),
     Rc(.Atom(_, _)) => Option(AstExpr).None
   )
+});
+/// The AFA-4c ruling's D1: an `alloc` places only a cold `io.async` future,
+/// whose value has a constructor. An operand that is already a block (a box,
+/// any other erased future, an `IoFuture`) does not resolve to an `io.async`
+/// instance (`await_graph_instance_of`), and its block cannot be placed
+/// again. Judged after the call (`call`, without the `alloc`) is dispatched,
+/// on its future operand's type; reported at the written `alloc` argument.
+_reject_alloc_of_a_block :: (fn(written : &AstExpr, call : &AstExpr, marker : &String, ctx : &EvalContext, exn : Exception) -> unit)({
+  w_args := ast_call_args_unmarked(written);
+  at := match(w_args.last_cloned(), .Some(a) => a, .None => return(()));
+  fut_ty := match(
+    ast_call_args_unmarked(call).get_cloned(usize(0)),
+    .Some(f) => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&_unlabeled_argument(&f))), .Some(fi) => Rc.clone(fi.ty()), .None => return(())),
+    .None => return(())
+  );
+  if(await_graph_instance_of(&fut_ty).is_some(), {
+    return(());
+  });
+  (msg : String) = cond(
+    (marker.* == "__yo_box_future_new") => String.from("`alloc` cannot place this box: its future is already a block (a boxed or erased future, or an `IoFuture`), and boxing it makes that block the box without allocating"),
+    true => String.from("`alloc` cannot place this task: its future is already a block (a boxed or erased future, or an `IoFuture`), and `io.spawn` makes that block the task without allocating")
+  );
+  exn.throw(dyn(Box.new(format_error_message_with_help(ast_expr_token(&at), &msg, Option(String).Some(String.from("place the block where it is made (`__yo_box_future_new(f, alloc : .Some(a))`), or spawn the future before it is boxed"))))));
 });
 _cell_allocator_type :: (fn(at : &Token, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> TypeValue)({
   ty_args := ArrayList(AstExpr).new();
@@ -13276,15 +13297,17 @@ _evaluate_function_call_unanchored :: (
       ),
       .None => ()
     );
-    // `io.spawn(f, e, alloc : a)` places the task block in `a`: the call is
-    // dispatched without the allocator, which is recorded for codegen
-    // (`_io_spawn_without_alloc`).
-    if(iob_marker == "__yo_io_spawn", {
+    // `io.spawn(f, e, alloc : a)` and `__yo_box_future_new(f, alloc : a)`
+    // place the task block in `a`: the call is dispatched without the
+    // allocator, which is recorded for codegen (`_io_call_without_alloc`).
+    if((iob_marker == "__yo_io_spawn") || (iob_marker == "__yo_box_future_new"), {
       match(
-        _io_spawn_without_alloc(expr, &args, env, ctx, exn),
+        _io_call_without_alloc(expr, &args, env, ctx, exn),
         .Some(sa_call) => {
           note_rewritten_node(&sa_call);
-          return(_evaluate_function_call_unanchored(&sa_call, env, given_type, given_value, ctx, exn));
+          sa_out := _evaluate_function_call_unanchored(&sa_call, env, given_type, given_value, ctx, exn);
+          _reject_alloc_of_a_block(expr, &ast_rewritten_node(expr), &iob_marker, ctx, exn);
+          return(sa_out);
         },
         .None => ()
       );
