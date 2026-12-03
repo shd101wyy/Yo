@@ -15,17 +15,23 @@ pull-only (`POST_VBD_PLAN.md` rule 4). *Judgment* marks an assessment.
 
 **Sources and their limits.** The Effect claims were read on 2026-12-03 from
 effect.website and from the `Effect-TS/effect` repository; the list is at the
-end and each candidate names its page. Three limits. The website documents
-v3 and says so on each page, while the repository's `main` is 4.x ("a
-long-term support (LTS) release"), so every v4 claim comes from
-`MIGRATION.md`, the `migration/` directory and module doc comments on `main`.
-The website has no page on the interruption model or on STM; interruption is
-read from the fibers, scope and forking pages, STM from `STM.ts` on the `v3`
-branch and `TxRef.ts` on `main`. What could not be read is marked *(from
+end and each candidate names its page. Three limits. The pages cited are the
+website's default set, which documents v3, while the repository's `main` is
+4.x ("a long-term support (LTS) release"), so every v4 claim comes from
+`MIGRATION.md`, the `migration/` directory and module doc comments on `main`,
+and every quotation of a page is v3 text. The site also serves a v4 set under
+`/docs/v4/`. Six of its pages were compared afterwards (two error types, basic
+concurrency, fibers, scope, default services, `TestClock`): they make the
+claims cited here, with the forks renamed and the first two reworded, except
+that the v4 page on basic concurrency no longer has the sentence on
+`raceFirst` waiting for its loser. The other v4 pages were not read. No
+website page on the interruption model or on STM was found; interruption is
+read from the fibers, scope and forking pages, STM from `STM.ts` on the
+`v3` branch and `TxRef.ts` on `main`. What could not be read is marked *(from
 memory)*. Every "Yo today" claim was checked on develop `55ae1f102` by grep,
 and the ones marked *probe* by a program run through a develop-built binary
-(`49b26f1f4`) with the tree's std (`p1`–`p6`, `m1`–`m6` in the coordinator's
-`effect-ts-research-scratch/` directory, not in the repo). Two branches in
+(`49b26f1f4`) with the tree's std (`p1`–`p6`, `m1`–`m6`, `app` in the
+coordinator's `effect-ts-research-scratch/` directory, not in the repo). Two branches in
 flight are cited by name and commit, because they change the facts this
 document compares against. A claim marked *(verify)* was not run to ground and
 the adopting PR must.
@@ -63,7 +69,7 @@ each is a std module, a derive rule or a tool report.
 | FX1 | `derive(E, From(A, B))`: error enums compose without hand-written conversions | the `E` channel's automatic union, `catchTag` | **Adopt** | S, std (prototyped) | `ERRORS_AS_VALUES` E-3 and E-4, E0935 | v0.2.85, beside E-4c/d |
 | FX2 | A retry policy is an iterator of delays: `Backoff`, `retry` | `Schedule`, `Effect.retry` | **Adopt** | S, std (prototyped) | `PACKAGE_SOURCES_AND_MIRRORS` stage 1; G-1 for user-written policies | v0.2.85; needs no generator |
 | FX3 | A clock read beside a timer goes through `io` | the `Clock` service, `TestClock` | **Adopt** | S | `IO_INTERFACE_AND_STD_RUNTIME` rule 2, `USER_DEFINED_IO_EXECUTORS` EX-3 | any release before EX-3; a filler from v0.2.85 |
-| FX4 | Bounded fan-out: `map_concurrent(items, limit, f)` | `Effect.forEach(…, { concurrency: n })` | **Adopt**, on K1 | S–M, std | Kotlin K1 `TaskScope`, AFA-6 | with K1 |
+| FX4 | Bounded fan-out: `map_concurrent(items, limit, f)` | `Effect.forEach(…, { concurrency: n })` | **Adopt**, on K1 | S–M, std | Kotlin K1 `TaskScope`, AFA-6 | with K1 (v0.3.1 unless pulled) |
 | FX5 | A decode error says where; one representation for a serialized enum; refinements at the boundary | `Schema` | **Adapt** | M, std | `DERIVE_TRAITS`, `std/encoding/json`, `std/spec/refine` | after 0.3; the enum question (Q5) is cheap to answer now |
 | FX6 | Name the ambient set, then let `yo effects` report it | the five default services that are not in `R` | **Adopt** the list (S); the report later (M) | S, then M | E-5's `CAPABILITIES.md`, `yo effects` | the list with E-5 (v0.2.86) |
 | FX7 | Two drivers for a request/response `coro` | a program as a description, run by an interpreter; `TestServices` | **Adopt** with C-4 | S, std | `COROUTINES` C-1, C-4, Q6 | v0.2.90 (C-4); nothing ships before C-1 |
@@ -166,8 +172,9 @@ record as well, the row in `Future(T, Io)`.
 
 **They overlap more than the table suggests.** An `Io` is what Effect calls a
 service: an interface (`IoVTable`), found through a value, replaceable for a
-test. `Io.from(&state)` over an `IoOps` impl is `Layer.succeed`. The
-difference is only who carries it: Effect's runtime, or the argument list.
+test. `Io.from(&state)` over an `IoOps` impl (EX-3, planned) is
+`Layer.succeed`. The difference is only who carries it: Effect's runtime, or
+the argument list.
 
 **Where Effect's experience supports Yo's side.** Three things.
 
@@ -187,9 +194,10 @@ difference is only who carries it: Effect's runtime, or the argument list.
    ([migration: layer memoization][e-m-memo]). A value built once in `main` and
    passed down has no memoization rule, because there is nothing to resolve.
 3. **Effect 4 reduced the machinery.** `Runtime<R>` is gone ("you can use
-   `Context<R>` instead", [migration: Runtime][e-m-runtime]); the accessor
-   proxies that hid the lookup have no v4 equivalent *(from the search summary
-   of `migration/services.md`, not read in full)*.
+   `Context<R>` instead", [migration: Runtime][e-m-runtime]). So are the
+   accessor proxies that let a call skip the lookup: "In v4, accessors are
+   removed", because through the proxy "generic methods lost their type
+   parameters" ([migration: services][e-m-services]).
 
 **Where it cuts against Yo.** Row three of the table. In an Effect program a
 new dependency deep in the tree costs one `yield*` and one `provide`. In Yo it
@@ -209,9 +217,9 @@ App :: struct(io : Io, db : &Db, mail : &Mailer);
 
 The record is `Context` with the lookup done by the type checker. It is a
 convention and needs no feature (*probe* `app`: the record, built in `main`
-and lent to a handler as `&App`, checks and runs). The Kotlin document rejects context
-parameters and says "Reopen only with a measured boilerplate count after
-E-6"; Effect adds nothing that would reopen it sooner.
+and lent to a handler as `&App`, checks and runs). The Kotlin document rejects
+context parameters and says "Reopen only with a measured boilerplate count
+after E-6"; Effect adds nothing that would reopen it sooner.
 
 **On E-6 itself.** Effect keeps `R` on every effect type because `R` is its
 only way to pass a capability. Yo passes capabilities as values, so the row
@@ -322,8 +330,8 @@ positions follow.
 2. **A `coro` is the one place a program can be a description.** A body that
    yields a request and receives the answer can be run by more than one
    driver: a socket, a blocking reader, a test script. That is the part of
-   "an Effect is a description that a runtime interprets" worth having, and it
-   is FX7. It stays one frame deep, as `COROUTINES` §0 says.
+   Effect's idea, a program as a description that something else runs, worth
+   having, and it is FX7. It stays one frame deep, as `COROUTINES` §0 says.
 3. **A retry policy and a sink are suspendable bodies.** Effect's `Schedule`
    "is stepped with an input value" and each step "either stops or produces an
    output together with the delay before the next step"
@@ -354,7 +362,7 @@ Listed so nobody proposes it again.
 | `Either` renamed `Result` in v4 ([migration: yieldable][e-m-yield]) | `Result(T, E)` | `std/prelude.yo` |
 | `Data.TaggedError`, `Data.TaggedEnum`, `Data.struct` for structural equality ([Data][e-data]) | `enum`, `derive(E, Error(…))`, `derive(T, Eq(T), Hash, Clone)` | `plans/reference/DERIVE_TRAITS.md` |
 | `Match.exhaustive`: a missing case means "TypeScript will produce a type error" ([pattern matching][e-match]) | `match`: E0607 names the missing case | `plans/reference/MATCH_PATTERN_MATCHING.md` |
-| `Brand`, `Schema.filter` | `newtype(...)`; `Refine(T, p)`, `NonZero(T)`, proved by the verifier | `std/spec/refine.yo` |
+| `Brand`, `Schema.filter` *(names from memory)* | `newtype(...)`; `Refine(T, p)`, `NonZero(T)`, proved by the verifier | `std/spec/refine.yo` |
 | `Effect.fork`, `Fiber.join`, `Fiber.await`, `Fiber.interrupt` | `io.spawn`, `h.join(io)`, `h.await(io)`, `h.abort()` | `std/async/index.yo` |
 | `Effect.all`, `race`, `raceFirst`, `timeout` | `join_all`, `any`, `race_first`, `timeout`, `select` | `std/async/index.yo` |
 | `Effect.acquireRelease`; finalizers in reverse order; run on interruption | `Drop`, in reverse declaration order; the abort walk drops live locals | `plans/reference/VALUES_AND_OWNERSHIP.md` decision 45; VERDICTS-83 |
@@ -369,7 +377,7 @@ Listed so nobody proposes it again.
 | `Schema.decode`, `encode` | `derive(T, ToJson, FromJson)`, `decode(T, &s)`, `s.parse(T)`. FX5 is the gap | `std/encoding/json.yo` |
 | `Logger`: levels, a replaceable logger, a minimum level | `std/log`: `set_level`, `Sink`, targets, `*_lazy`, `YO_LOG` | `std/log.yo` |
 | `Duration`: "non-negative spans of time" ([Duration][e-duration]) | `Duration`, signed today; the open question is `issues/stddoc-io-negative-duration-sleeps-forever.md` | `std/time/duration.yo` |
-| `Effect.cached`, `once` | `Once`, `OnceLock` | `std/sync/once.yo` |
+| `Effect.cached`, `once` *(names from memory)* | `Once`, `OnceLock` | `std/sync/once.yo` |
 | JavaScript is single-threaded, so fibers interleave only at suspension points | One event loop per thread; "async state needs no mutexes or atomics" | `pack/context.md` |
 | One version number for every package in v4 ([`MIGRATION.md`][e-migration]) | std is bundled with the compiler binary | `AGENTS.md`, "Build & test" |
 | Every documented example is type-checked (`@effect/docgen`, *from memory*) | Every complete ` ```yo ` block in `docs/` is compiled by CI | `documentation.instructions.md` |
@@ -672,9 +680,9 @@ impl(
   that `io`.* `Instant.now()` stays what rule 2 made it, a blocking syscall
   for code with no loop, and stays right for a benchmark.
 - **The sites.** The three above change to `Instant.now_on(io)`.
-- **The gate.** A grep in `scripts/`, in the style of the `io.vtable` gate
-  the IO plan already has: `Instant.now()` inside a std function that has an
-  `io` parameter is listed for review.
+- **The gate.** One more rule in `scripts/check-io-guard-rails.sh`, beside
+  the `io.vtable` one: `Instant.now()` inside a std function that has an `io`
+  parameter is listed for review.
 
 **Where it lands.** `std/sys/clock.yo`, `std/time/instant.yo`, three call
 sites, one script. No compiler change: the entry and the native
@@ -838,9 +846,9 @@ predicate is one the verifier already knows, which Effect cannot offer.
 - **Transformations** as a combinator. A type whose wire form differs from its
   value implements the two traits by hand.
 
-**Where it lands.** `std/encoding/json.yo` (and `toml.yo` for steps 1 and 3);
-`docs/*/DERIVE_TRAITS.md`. The module is `unstable`, so the new variant is
-allowed.
+**Where it lands.** `std/encoding/json.yo`; `docs/*/DERIVE_TRAITS.md`. The
+module is `unstable`, so the new variant is allowed. `std/encoding/toml.yo`
+has no typed decode today and gains one only if FX9 reads files.
 
 **Cost.** M in all; S for step 1 alone.
 
@@ -918,7 +926,7 @@ runtime's services and runs the same description: no socket, no clock
 
 **Yo today.** A protocol is written inside an `io.async` body and can be
 tested only against an `Io`: a real socket pair, or a decorator that scripts
-the peer (`USER_DEFINED_IO_EXECUTORS` K1). `COROUTINES` §1 already has the
+the peer (the decorator row of `USER_DEFINED_IO_EXECUTORS` §3). `COROUTINES` §1 already has the
 other shape, `handshake`: a `coro` that yields the line to send and receives
 the peer's reply, with no `io` in it. C-4 plans to rewrite `std/http/wire.yo`
 that way. What is missing is the pair of functions that run such a body.
@@ -1037,8 +1045,9 @@ five variables.
 **Effect.** A request "describes one logical piece of work without performing
 it" ([`Request.ts`][e-src-request]), and a `RequestResolver` describes "how to
 collect request entries, group them into batches, run backend work, and
-complete each waiting entry" ([`RequestResolver.ts`][e-src-resolver]). The page's example turns one
-call per item into a fixed number of calls ([batching][e-batching]).
+complete each waiting entry" ([`RequestResolver.ts`][e-src-resolver]). The
+website's example turns one call per item into a fixed number of calls
+([batching][e-batching]).
 
 **Yo today.** Nothing. A single-threaded loop makes it a small library: every
 `load` made before the loop next turns can be seen together, with no lock.
@@ -1110,8 +1119,8 @@ one caller. **What would decide it:** that second user.
 
 **Effect.** A `Stream` "can emit zero or more values" ([Stream][e-stream]). A
 `Sink<A, In, L, E, R>` consumes elements, and `L` is for "leftover elements,
-if any, that are not consumed" ([Sink][e-sink]). The operator count
-is in the hundreds *(from memory)*.
+if any, that are not consumed" ([Sink][e-sink]). The operator count is in the
+hundreds *(from memory)*.
 
 **Yo today.** The `Stream` trait with `map`, `filter`, `filter_map`, `take`,
 `skip`, `for_each`, `collect` (`std/async/stream.yo`). No way to combine two
@@ -1127,10 +1136,10 @@ deferred (`GENERATORS` Q9, G-6).
    stream.
 3. **`timeout_each(d)`, `debounce(d)`, `chunks_within(n, d)`** (M): the ones
    with a clock in them. They read it through `io` (FX3).
-4. **A sink is a `coro`** (C-1, v0.2.89). `Coroutine(In)(Yield := unit, Return
-   := Tuple(A, Option(In)))`: resumed with each element, it yields to ask for
-   the next and completes with its result and the leftover. One driver feeds a
-   stream into it:
+4. **A sink is a `coro`** (C-1, v0.2.89). `Coroutine(Option(In))(Yield :=
+   unit, Return := Tuple(A, Option(In)))`: resumed with `.Some(x)` for each
+   element and `.None` at the end, it yields to ask for the next and completes
+   with its result and the leftover. One driver feeds a stream into it:
 
    ```yo ignore
    (header, rest) := io.await(s.feed(parse_header(), io));
@@ -1155,14 +1164,14 @@ watcher needs two sources. **What would decide it:** a caller.
 | Effect | Owner | What Effect adds |
 | --- | --- | --- |
 | `Effect.addFinalizer`: a cleanup that is told the `Exit` and may do I/O ([Scope][e-scope]) | Zig Z1, `defer` and `errdefer` | Two data points. `errdefer` is the finalizer that reads the `Exit`. And a `defer` body inside an `io.async` body should be allowed to `io.await`: it then covers the graceful close on every exit that is not an abort, which `Drop` cannot. On abort it does not run and `Drop` does. Z1's test list already names "`await` inside the scope" |
-| `FiberSet`, `FiberMap`, `FiberHandle` ([`FiberSet.ts`][e-src-fiberset]) | Kotlin K1, `TaskScope` | `FiberSet` is K1 with the `supervisorScope` policy fixed: one fiber's "success or failure does not interrupt the other fibers". `FiberHandle` (at most one task, a new one replaces and aborts the old) is the shape of a debounced or restartable job: a 30-line type over K1, on demand |
+| `FiberSet`, `FiberMap`, `FiberHandle` ([`FiberSet.ts`][e-src-fiberset]) | Kotlin K1, `TaskScope` | `FiberSet` is K1 with the `supervisorScope` policy fixed: one fiber's "success or failure does not interrupt the other fibers". `FiberHandle` (at most one task, a new one replaces and aborts the old; *from memory*) is the shape of a debounced or restartable job: a 30-line type over K1, on demand |
 | `Effect.forkChild` as the default | Kotlin K1's Q2 | §1.3: evidence for naming ownership, not for changing the default |
 | `Schedule`'s `Out` used for logging each attempt (`tapOutput`) | FX2 | `retry`'s closure can log; no hook is proposed |
 | Log annotations and spans ([logging][e-logging]) | `std/log` | `annotateLogs` "propagate[s] to all logs generated within nested or downstream effects" through fiber-local context, which §5 rejects. The part that needs no context: key and value fields on a line (`Sink.write_line` takes a rendered `&String` today, `std/log.yo:122`), and a span as a value whose `Drop` logs its duration. S each, on demand |
 | A `JsonSchema` derived from a `Schema` | `DERIVE_TRAITS.md` | A third derive rule over the same `TypeInfo` as `ToJson`: an API or tool description that cannot drift from the type. On demand; FX5 step 2 first, because it fixes what an enum looks like on the wire |
 | `Arbitrary` from a `Schema` | Rust T4, the fuzzing harness | `derive(T, Arbitrary)` over a seeded `Rng` is the generator half of a property test. Yo has the other half in a stronger form (the verifier); rank it below T4 |
-| `Effect.partition`, `validate`: collect every failure | Rust S1, iterator adapters | `Iterator.partition` exists. `collect` into `Result(ArrayList(T), E)` (stop at the first `.Err`) is the missing adapter, and is Rust's |
-| Tracing ([tracing][e-tracing]) | `USER_DEFINED_IO_EXECUTORS` K1 | A decorator `Io` already sees every operation and can time it with no change to the program: Yo's tracer for I/O. An application span is the value in the logging row |
+| `Effect.partition`, `validate` *(names from memory)*: collect every failure | Rust S1, iterator adapters | `Iterator.partition` exists. `collect` into `Result(ArrayList(T), E)` (stop at the first `.Err`) is the missing adapter, and is Rust's |
+| Tracing ([tracing][e-tracing]) | `USER_DEFINED_IO_EXECUTORS` §3, the decorator row | A decorator `Io` already sees every operation and can time it with no change to the program: Yo's tracer for I/O. An application span is the value in the logging row |
 
 ## 5. Rejected
 
@@ -1173,10 +1182,10 @@ watcher needs two sources. **What would decide it:** a caller.
 | An inferred error union, and narrowing by `catchTag` | Needs anonymous sum types and a signature that is computed, where "every function writes its full signature" (`yo-syntax`). FX1 takes the boilerplate; the declared enum stays |
 | `Cause` as a tree; `sandbox`; `catchAllDefect` | §1.1. A defect is `panic`; an interruption is not a value the task sees; v4 flattened the tree and removed `catchSomeDefect` ([migration: error handling][e-m-err]) |
 | Fiber-local context: `FiberRef`, v4's `Context.Reference`; `concurrency: "inherit"`; `annotateLogs` | Dynamic scoping: a value read from whichever fiber happens to be running. `ALLOCATOR_PLACEMENT.md` §0 deleted the same property from allocators and the IO plan from the event loop. v4 kept the mechanism and renamed it ([migration: FiberRef][e-m-fiberref]) |
-| Interruption that runs effectful finalizers; `uninterruptible` regions; `disconnect`; `Fiber.interrupt` that waits | `USER_DEFINED_IO_EXECUTORS` D9, and §1.3 for the price. `abort()` then `join` is the composition, as D9 says |
+| Interruption that runs effectful finalizers; `uninterruptible` regions; `disconnect` *(from memory)*; `Fiber.interrupt` that waits | `USER_DEFINED_IO_EXECUTORS` D9, and §1.3 for the price. `abort()` then `join` is the composition, as D9 says |
 | `Scope` as a first-class value with a run-time list of finalizers | A stored cleanup closure with `mut` captures is second-class (decision 38 A, the reason Z1 is a statement and not a std type). `Drop` order is static and the abort walk is generated from it |
 | Supervision by default: every fork is a child of the forking fiber | Ownership is in the name (§1.3). `io.spawn` detaches, as Tokio's does, and std is aligned to Rust |
-| `STM`; v4's `TxRef` and `Effect.tx` | On one loop a section with no `await` in it is already atomic, which is the pack's "async state needs no mutexes or atomics". STM's remaining feature, "retry when what I read changes", is a wait on a cell: a `Watch(T)` over `Park`, on demand. Across threads the answer is `Mutex`. v4 itself dropped the `STM` type for transactional references read inside one combinator ([`TxRef.ts`][e-src-txref]) |
+| `STM`; v4's `TxRef` and `Effect.tx` | On one loop a section with no `await` in it is already atomic, which is the pack's "async state needs no mutexes or atomics". STM's remaining feature, a transaction that retries when what it read changes, is a wait on a cell: a `Watch(T)` over `Park`, on demand. Across threads the answer is `Mutex`. v4 itself dropped the `STM` type for transactional references read inside one combinator ([`TxRef.ts`][e-src-txref]) |
 | `pipe`, and every function in data-first and data-last form | Two spellings of each call. Methods chain; "one canonical spelling" |
 | `Effect.gen` as do-notation; "everything is yieldable" | §1.4. The direct style is native, and v4 withdrew the second half |
 | `Schema` as a run-time value with its own AST | FX5: the type is the description and derive rules are the products |
@@ -1184,7 +1193,7 @@ watcher needs two sources. **What would decide it:** a caller.
 | A `Sink` type | FX12: a `coro` |
 | `Match`, `Data`, `Brand`, `Either`, `Option`, `Chunk`, `HashMap`, `Equal`, `Hash` | §2: the language has each. They exist in Effect because TypeScript has none of them |
 | Metrics: `Counter`, `Gauge`, `Histogram` ([metrics][e-metrics]); an OpenTelemetry exporter | A package. A counter is an integer. What std owes is the hook, and the decorator `Io` (§4) is it |
-| `Micro`, the small second runtime | Removed in v4, where the core became small enough. Do not ship two runtimes |
+| `Micro`, the small second runtime | Gone from `main`, where a minimal program "bundles to 7.1 kB" ([`MIGRATION.md`][e-migration]). Do not ship two runtimes |
 | `ExecutionPlan`: fall back through a list of providers, each a layer | Built on `Layer`. The Yo form is a `for` over the candidates with FX2's `retry` inside |
 | Async `Semaphore`, `PubSub`, `SubscriptionRef`, dropping and sliding queues, `KeyedPool`, `RcRef` | Not rejected for cause. Each is a `std/async` twin of something, and `GENERATORS` §12 counts those (T_m is 2). std gains one when a program in the tree needs it, never as a set |
 | RPC, cluster, workflow, SQL and AI packages; the platform packages | An ecosystem, not a std |
@@ -1272,8 +1281,7 @@ Read 2026-12-03. Effect documentation (v3; each page notes that v4 exists):
 The repository, <https://github.com/Effect-TS/effect>, branch `main` (4.x) and
 branch `v3`: [`MIGRATION.md`][e-migration]; `migration/cause.md`,
 `forking.md`, `layer-memoization.md`, `yieldable.md`, `error-handling.md`,
-`runtime.md`, `fiberref.md` (read in full); `migration/services.md` (from a
-search summary only); the module doc comments of `Schedule.ts`,
+`runtime.md`, `fiberref.md`, `services.md`; the module doc comments of `Schedule.ts`,
 `RequestResolver.ts`, `Request.ts`, `Pool.ts`, `FiberSet.ts`, `Latch.ts`,
 `Pull.ts`, `Scope.ts`, `TxRef.ts`, `ExecutionPlan.ts` on `main` and of `STM.ts`
 on `v3`; and the two directory listings of `packages/effect/src`, which show
@@ -1327,6 +1335,7 @@ before any PR acts on them. The two in-flight branches cited (`v0284/afa-4c`,
 [e-m-yield]: https://github.com/Effect-TS/effect/blob/main/migration/yieldable.md
 [e-m-err]: https://github.com/Effect-TS/effect/blob/main/migration/error-handling.md
 [e-m-runtime]: https://github.com/Effect-TS/effect/blob/main/migration/runtime.md
+[e-m-services]: https://github.com/Effect-TS/effect/blob/main/migration/services.md
 [e-m-fiberref]: https://github.com/Effect-TS/effect/blob/main/migration/fiberref.md
 [e-src-schedule]: https://github.com/Effect-TS/effect/blob/main/packages/effect/src/Schedule.ts
 [e-src-request]: https://github.com/Effect-TS/effect/blob/main/packages/effect/src/Request.ts
