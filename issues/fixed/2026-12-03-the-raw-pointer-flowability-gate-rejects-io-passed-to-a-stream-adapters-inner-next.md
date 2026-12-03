@@ -87,11 +87,11 @@ error: Passing 'io' (type 'Io') to a call that can store it through 'v => ((v.(*
 ## Root cause
 
 1. **A `&mut` capture was not judged as the place it captured.** The store
-   `self._inner.next(io)` goes through the capture `self`. The gate judged
-   the capture binding by its local-borrow targets
-   (`variable_holder_roots`). A capture-list borrow records its outer place in
-   `BorrowCaptureOuter` instead, so the destination admitted none of the
-   body's parameters, and the body's `io` was not flowable.
+   `self._inner.next(io)` goes through the capture `self`.
+   `local_borrow_place_of` reads that place as the captured one, rooted at
+   the enclosing function's `self` parameter. Relative to the literal's body,
+   that parameter is not the body's own, so the destination admitted none of
+   the body's parameters, and the body's `io` was not flowable.
 
    Yet a `&mut` capture is the literal's reference into storage its definer
    lends it, just as a `&mut` parameter is the caller's reference. The gate
