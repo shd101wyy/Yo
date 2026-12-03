@@ -23,6 +23,7 @@ pragma(Pragma.AllowUnsafe);
   ast_rewritten_node,
   note_rewritten_node,
   ast_has_rewrite,
+  note_io_spawn_alloc,
   next_global_expr_id,
   alloc_global_expr_id,
   ast_expr_is_fn_call_of,
@@ -129,7 +130,7 @@ pragma(Pragma.AllowUnsafe);
 { check_literal_fits, comptime_int_value_misfit } :: import("../values/integer.yo");
 { type_id_or_empty, get_type_trait_methods_by_name, get_assoc_type_entries, MethodEntry } :: import("../values/type-trait-methods.yo");
 { evaluate_comptime_fn_call, resolve_recursive_type_ref, canonicalize_instantiation_via_ctfe_memo } :: import("./comptime-fn.yo");
-{ evaluate_expression, evaluate_expression_raw } :: import("../exprs/expr.yo");
+{ evaluate_expression, evaluate_expression_raw, evaluate_expression_guarded } :: import("../exprs/expr.yo");
 { generate_expr_from_code, synthesized_drop_expr } :: import("../../parser.yo");
 { evaluate_begin_expression } :: import("../exprs/begin.yo");
 { try_to_implement_function_by_function_type } :: import("./function-type.yo");
@@ -1149,6 +1150,56 @@ _synth_name_atom :: (fn(name : &(str, static), at : &Token) -> AstExpr)(
 /// (`__yo_cell(V)(v, alloc)`, plans/archive/VALUES_BY_DEFAULT.md §3.5): the prelude's
 /// own instantiation, evaluated in `env` from names synthesized at `at`. Both
 /// names are prelude exports, which no module can shadow.
+/// `io.spawn(f, e, alloc : a)` or `io.spawn(f, alloc : a)` (plans/backlog/ALLOCATION_FREE_ASYNC.md
+/// §2, AFA-4): the allocator places the task block, as `Box.new`'s does
+/// (plans/reference/ALLOCATOR_PLACEMENT.md). `a` is checked as an
+/// `Option(Allocator)` and recorded under the call's id
+/// (`note_io_spawn_alloc`); the result is the call without it, which the
+/// caller dispatches. `.None` when the last argument is not `alloc : a`.
+/// A box's block exists before the spawn, so it is placed where it is made,
+/// not here.
+_io_spawn_without_alloc :: (fn(expr : &AstExpr, args : &ArrayList(AstExpr), env : &Environment, ctx : &mut EvalContext, exn : Exception) -> Option(AstExpr))({
+  if(args.len() < usize(2), {
+    return(Option(AstExpr).None);
+  });
+  last := args(args.len() - usize(1));
+  if(!ast_expr_is_fn_call_of(&last, ":", Option(usize).Some(usize(2))), {
+    return(Option(AstExpr).None);
+  });
+  label := match(&last, Rc(.FnCall(_, _, Rc(la), _, _)) => la.get_cloned(usize(0)), Rc(.Atom(_, _)) => Option(AstExpr).None);
+  is_alloc := match(label, .Some(Rc(.Atom(_, lt))) => (lt.*.*.value.* == "alloc"), _ => false);
+  if(!is_alloc, {
+    return(Option(AstExpr).None);
+  });
+  tok := ast_expr_token(&last);
+  fut_arg := _unlabeled_argument(&args(usize(0)));
+  if(is_box_future_new_call(&fut_arg), {
+    exn.throw(dyn(Box.new(format_error_message(tok, String.from("`io.spawn` of a box takes no `alloc`: the box's task block already exists, and the spawn makes it the task. Place it where the box is made.")))));
+  });
+  opt_ty := _cell_allocator_type(tok, env, ctx, exn);
+  saved_expected := ctx.expected_type.clone();
+  ctx.expected_type = Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : Rc.clone(opt_ty), env : Rc.clone(env.*)));
+  alloc_out := ArrayList(AstExpr).new();
+  alloc_err := evaluate_expression_guarded(&_unlabeled_argument(&last), env, ctx, &mut alloc_out);
+  ctx.expected_type = saved_expected;
+  match(alloc_err, .Some(ae) => exn.throw(ae), .None => ());
+  alloc_expr := match(alloc_out.get_cloned(usize(0)), .Some(a) => a, .None => return(Option(AstExpr).None));
+  alloc_ty := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&alloc_expr)), .Some(ai) => Rc.clone(ai.ty()), .None => Rc.new(TypeValueNode.Unit));
+  if(!are_types_compatible(&alloc_ty, &opt_ty), {
+    exn.throw(dyn(Box.new(format_error_message(tok, `\`io.spawn\`'s \`alloc\` is an \`Option(Allocator)\`, got \`${type_to_string(&alloc_ty)}\`.`))));
+  });
+  note_io_spawn_alloc(expr, &alloc_expr);
+  rest := ArrayList(AstExpr).new();
+  (ri : usize) = usize(0);
+  while(ri < (args.len() - usize(1)), ri = (ri + usize(1)), {
+    rest.push(Rc.clone(args(ri)));
+  });
+  match(
+    expr,
+    Rc(.FnCall(sa_id, sa_fb, _, sa_infix, sa_tok)) => Option(AstExpr).Some(Rc.new(AstExprNode.FnCall(sa_id.*, Rc.clone(sa_fb.*), Rc.new(rest), sa_infix.*, Rc.clone(sa_tok.*)))),
+    Rc(.Atom(_, _)) => Option(AstExpr).None
+  )
+});
 _cell_allocator_type :: (fn(at : &Token, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> TypeValue)({
   ty_args := ArrayList(AstExpr).new();
   ty_args.push(_synth_name_atom("Allocator", at));
@@ -13225,6 +13276,19 @@ _evaluate_function_call_unanchored :: (
       ),
       .None => ()
     );
+    // `io.spawn(f, e, alloc : a)` places the task block in `a`: the call is
+    // dispatched without the allocator, which is recorded for codegen
+    // (`_io_spawn_without_alloc`).
+    if(iob_marker == "__yo_io_spawn", {
+      match(
+        _io_spawn_without_alloc(expr, &args, env, ctx, exn),
+        .Some(sa_call) => {
+          note_rewritten_node(&sa_call);
+          return(_evaluate_function_call_unanchored(&sa_call, env, given_type, given_value, ctx, exn));
+        },
+        .None => ()
+      );
+    });
     // `io.await(f)` and `io.spawn(f)` take the receiver as the bundle: the
     // call is `io.await(f, io)` (the E-6 ruling, step E-6a; a bundle-less
     // `Future(T)` means the row `Io`). The call is recorded as rewritten

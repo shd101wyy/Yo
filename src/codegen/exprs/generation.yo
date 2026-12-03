@@ -89,6 +89,7 @@
   ast_expr_is_atom,
   ast_expr_is_local_borrow_mode_call,
   io_call_args,
+  io_spawn_alloc_arg,
   BF_SIZE_OF_VAL,
   BF_ALIGN_OF_VAL,
   BF_UNSIZE,
@@ -128,9 +129,9 @@
 { generate_consume } :: import("./consume.yo");
 { generate_op_and, generate_op_or } :: import("./and-or.yo");
 { generate_match_expression } :: import("./match.yo");
-{ generate_other_function_call, _store_temp_var_to_state_machine_if_needed, sequence_operand } :: import("./other-fn-call.yo");
+{ generate_other_function_call, _store_temp_var_to_state_machine_if_needed, sequence_operand, _cell_alloc_scope } :: import("./other-fn-call.yo");
 { is_closure_construction, generate_closure_construction, generate_yo_capture_field } :: import("./closures.yo");
-{ get_variable_name_for_codegen, get_variable_type_string, get_type_string, is_function_value_with_only_builtin_yo_inline_function_call, _checked_fixed_array_subscript, _idx_c_string_literal, get_variable_name_for_codegen_at, future_start_code_of_c_type, future_cell_c_type_of_c_type } :: import("../utils/index.yo");
+{ get_variable_name_for_codegen, get_variable_type_string, get_type_string, is_function_value_with_only_builtin_yo_inline_function_call, _checked_fixed_array_subscript, _idx_c_string_literal, get_variable_name_for_codegen_at, future_start_code_of_c_type, future_placed_start_code_of_c_type, future_cell_c_type_of_c_type } :: import("../utils/index.yo");
 { sm_temp_slot_of } :: import("../async/state-machine-naming.yo");
 { is_arg_temp_across_suspension } :: import("../../evaluator/shared/suspension-analysis.yo");
 { guard_site_is_proved, index_unchecked_twin_of } :: import("../../evaluator/builtins/contracts.yo");
@@ -391,8 +392,22 @@ _generate_io_spawn :: (fn(expr : &AstExpr, indent : &String, context : &mut Func
   spawn_var := `__spawn_future_${spawn_suffix.clone()}`;
   context.base.emitter.emit_string_line(`${indent.clone()}// io.spawn — start cold Future, return JoinHandle`);
   // An `io.async` future's value starts here: its constructor makes the
-  // task's cell (AFA-2).
-  context.base.emitter.emit_string_line(`${indent.clone()}${future_cell_c_type_of_c_type(&future_type_name, &context.base)} ${spawn_var.clone()} = ${future_start_code_of_c_type(&future_type_name, &future_code, &context.base)};`);
+  // task's cell (AFA-2), or its placed constructor, in the `alloc : a`
+  // argument's allocator (AFA-4; the evaluator recorded the argument,
+  // `io_spawn_alloc_arg`).
+  start_code := match(
+    io_spawn_alloc_arg(expr),
+    .Some(alloc_arg) => {
+      scope := _cell_alloc_scope(&alloc_arg, expr, indent, context);
+      match(
+        future_placed_start_code_of_c_type(&future_type_name, &future_code, &scope, &context.base),
+        .Some(placed) => placed,
+        .None => return(codegen_fatal_expr(String.from("`io.spawn`'s `alloc` reached codegen for a future that is not an `io.async` value")))
+      )
+    },
+    .None => future_start_code_of_c_type(&future_type_name, &future_code, &context.base)
+  );
+  context.base.emitter.emit_string_line(`${indent.clone()}${future_cell_c_type_of_c_type(&future_type_name, &context.base)} ${spawn_var.clone()} = ${start_code};`);
   // An already-aborted future is not started (the table's `spawn` starts only
   // a cold one); its handle reads `.None` like any aborted task's
   // (plans/archive/ASYNC_IO_API_AUDIT.md A2).

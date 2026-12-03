@@ -1711,6 +1711,23 @@ ast_call_args_unmarked :: (fn(e : &AstExpr) -> ArrayList(AstExpr))(
 /// reads as `io.await(f, io)`, its receiver the bundle (the E-6 ruling, step
 /// E-6a; recorded with `note_rewritten_node`).
 io_call_args :: (fn(e : &AstExpr) -> ArrayList(AstExpr))(ast_call_args_unmarked(&ast_rewritten_node(e)));
+/// The `alloc : a` argument of `io.spawn` calls, evaluated, by the call's id
+/// (plans/backlog/ALLOCATION_FREE_ASYNC.md, AFA-4). The evaluator dispatches
+/// the call without it (`note_rewritten_node`), so the builtin's signature
+/// stays `(f, e)`, and codegen places the task block with it.
+(g_io_spawn_allocs : RefCell(HashMap(ExprId, AstExpr))) = RefCell(HashMap(ExprId, AstExpr)).new(HashMap(ExprId, AstExpr).new());
+/// Record `alloc` as the evaluated allocator argument of the spawn `call`.
+note_io_spawn_alloc :: (fn(call : &AstExpr, alloc : &AstExpr) -> unit)({
+  sa_id := ast_expr_id(call);
+  sa_node := alloc.clone();
+  _old := g_io_spawn_allocs.with_mut({ sa_id, sa_node }(m) => m.insert(sa_id, sa_node));
+  ()
+});
+/// The evaluated `alloc : a` argument of the spawn `call` (`note_io_spawn_alloc`).
+io_spawn_alloc_arg :: (fn(call : &AstExpr) -> Option(AstExpr))({
+  sa_id := ast_expr_id(call);
+  g_io_spawn_allocs.with({ sa_id }(m) => m.get_cloned(&sa_id))
+});
 /// A place as the user writes it, for diagnostics: `x`, `self.*.buf`,
 /// `xs(i).name`. `ast_expr_to_string` parenthesizes every operator node
 /// (`((self.(*)).buf)`), which reads badly in a message that tells the user
@@ -3561,7 +3578,7 @@ desugar_program_if_calls :: (fn(program : &ArrayList(AstExpr)) -> ArrayList(AstE
 });
 export(ast_expr_is_atom_of, ast_expr_is_atom_of_any);
 export(ast_expr_is_fn_call_of, ast_expr_is_fn_call_of_any);
-export(ast_call_args_unmarked, io_call_args, ast_expr_is_size_of_call, ast_expr_is_align_of_call, ast_expr_is_type_of_call, ast_expr_is_type_id_call, ast_expr_is_address_of_call, ast_expr_is_inout_mode_call, ast_expr_is_old_mode_spelling, old_mode_spelling_message, deleted_mode_spelling_error, reject_old_mode_spelling, ast_place_text, ast_expr_strip_borrow_marker, ast_expr_is_capture_mode_entry, ast_expr_is_capture_list_params, ast_expr_is_local_borrow_mode_call);
+export(ast_call_args_unmarked, io_call_args, note_io_spawn_alloc, io_spawn_alloc_arg, ast_expr_is_size_of_call, ast_expr_is_align_of_call, ast_expr_is_type_of_call, ast_expr_is_type_id_call, ast_expr_is_address_of_call, ast_expr_is_inout_mode_call, ast_expr_is_old_mode_spelling, old_mode_spelling_message, deleted_mode_spelling_error, reject_old_mode_spelling, ast_place_text, ast_expr_strip_borrow_marker, ast_expr_is_capture_mode_entry, ast_expr_is_capture_list_params, ast_expr_is_local_borrow_mode_call);
 export(desugar_if_calls, desugar_program_if_calls);
 export(exprs_are_equal);
 export(expect_expr_to_be_fn_call_of, expect_expr_to_be_fn_call_of_any);

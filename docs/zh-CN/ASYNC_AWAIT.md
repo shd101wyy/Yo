@@ -213,6 +213,7 @@ io.async(fn)                  // 创建冷 Future（惰性，不会立即启动�
 io.await(future, io)          // 消耗 Future：若为冷任务则启动，等待完成，返回（移出）结果
 io.state(&future)             // 查询 Future 的当前状态（返回 FutureState）；借用它
 io.spawn(future, io)          // 消耗冷 Future 并启动但不等待，返回 JoinHandle(T)
+io.spawn(future, io, alloc : .Some(a)) // 同上，任务块从分配器 `a`（一个 `Allocator`）分配
 handle.await(io)       // 消耗句柄：等待已 spawn 的任务，返回 Option(T)（unwind 时返回 .None）；阻塞等待，用于 main / 普通 fn
 handle.join(io)        // 消耗句柄，得到同样 Option(T) 的 Future（std/async）：任务内部用这个
 handle.state()         // 借用句柄：任务的 FutureState（is_finished()、abort()、as_ptr() 同样借用）
@@ -1218,6 +1219,8 @@ future 再次调用则复用其中一份。
 - 每个跨越 `await` 仍然存活的局部变量占一个字段。
 
 只在两个 await 之间使用的局部变量仍是 C resume 函数的局部变量，不占任务的空间。存活区间互不重叠、C 类型相同的局部变量共用一个字段，持有堆内存的值也不例外。在 x86_64 上实测：一个 await、捕获很少的任务为 88 字节；十六个顺序 await、结果全部在最后才相加的任务为 152 字节，其中 60 字节是尚待相加的十五个结果。
+
+`io.spawn(future, e, alloc : .Some(a))` 改从分配器 `a` 取任务块，与 `Box.new(v, alloc : .Some(a))` 相同，任务释放时把块还给 `a`。默认是 `alloc : .None`。这个参数只放置冷的 `io.async` future：box 的块在 spawn 之前就已存在，所以对 box 带 `alloc` 调用 `io.spawn` 是错误。
 
 ## 性能特征
 

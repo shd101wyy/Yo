@@ -2156,6 +2156,13 @@ future_start_code_of_c_type :: (fn(c_type : &String, code : &String, context : &
 );
 /// The C type of the cell a future whose C type is `c_type` starts as
 /// (`future_start_code`).
+/// `future_start_code_of_c_type` placed by the allocator scope `alloc` (a
+/// `__yo_alloc_scope_t` expression): the value's placed constructor
+/// (`<constructor>_in`, AFA-4). `.None` when `c_type` is not a future value,
+/// whose cell, if any, already exists.
+future_placed_start_code_of_c_type :: (fn(c_type : &String, code : &String, alloc : &String, context : &CodeGenContext) -> Option(String))(
+  match(context.future_values.get_cloned(c_type.clone()), .Some(fv) => Option(String).Some(`${fv.constructor}_in(${alloc.*}, ${code.*})`), .None => Option(String).None)
+);
 future_cell_c_type_of_c_type :: (fn(c_type : &String, context : &CodeGenContext) -> String)(
   match(context.future_values.get_cloned(c_type.clone()), .Some(fv) => `${fv.cell_struct}*`, .None => c_type.clone())
 );
@@ -2174,6 +2181,8 @@ register_future_value :: (fn(info : FutureValueInfo, context : &mut CodeGenConte
   // Every start site may precede the constructor's definition (a `fn`
   // value's thunk is emitted where the value is taken).
   context.emitter.emit_declaration_string_line(`${info.cell_struct.clone()}* ${info.constructor.clone()}(${cn.clone()} __value);`);
+  // Its placed twin, for `io.spawn(f, e, alloc : a)` (AFA-4).
+  context.emitter.emit_declaration_string_line(`${info.cell_struct.clone()}* ${info.constructor.clone()}_in(__yo_alloc_scope_t __yo_sc, ${cn.clone()} __value);`);
   // The cell built in place, in memory the caller owns, and its dispose
   // (AFA-3): a sync-context await keeps the cell in its C frame.
   context.emitter.emit_declaration_string_line(`void ${info.cell_struct.clone()}_init(${info.cell_struct.clone()}* sm, ${cn.clone()} __value);`);
@@ -2808,6 +2817,7 @@ export(
   future_value_info,
   future_start_code,
   future_start_code_of_c_type,
+  future_placed_start_code_of_c_type,
   future_cell_c_type_of_c_type,
   register_future_value,
   ensure_future_value_field,
