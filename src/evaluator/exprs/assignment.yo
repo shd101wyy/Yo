@@ -991,7 +991,8 @@ _raw_store_unlabeled :: (fn(a : &AstExpr) -> AstExpr)(
 /// value, when the callee is one: its body may store its parameters through
 /// its `&mut` capture-list borrows (`_raw_store_reference_options`), so the
 /// places those reach are destinations too, and a closure the body receives
-/// as a parameter stores into its caller's storage. A temporary argument at a
+/// as a parameter stores into its caller's storage (unless the body holds it
+/// through a shared reference). A temporary argument at a
 /// `&mut` parameter (a closure literal) is no destination of its own: only
 /// the places its `&mut` loans reach are.
 require_raw_ptr_arguments_outlive_written_places :: (
@@ -1049,7 +1050,10 @@ require_raw_ptr_arguments_outlive_written_places :: (
       if(ast_expr_is_atom(&c) && !plain_fn, {
         match(
           get_variables_from_env(env, ast_expr_token(&c).*.value.*.clone()).last_cloned(),
-          .Some(cv) => if(is_body_parameter(&cv, env), {
+          // Reached through a shared reference, the closure can write no
+          // `&mut` capture (`&Impl(Fn(...))`; an `FnMut` is called through
+          // `&mut`), so its caller's storage is no destination.
+          .Some(cv) => if(is_body_parameter(&cv, env) && !(t_slot_is_borrow(&variable_value_type(&cv)) && !t_slot_is_mut_ref(&variable_value_type(&cv))), {
             dest_at.push(args.len());
             dest_opts.push(_raw_store_caller_storage(&cv, match(_own_frame_floor(ctx), .Some(floor) => (cv.*.frame_level >= floor), .None => true)));
             dest_text.push(ast_expr_to_string(&c));
