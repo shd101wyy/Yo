@@ -3,9 +3,12 @@
 **Severity:** S1. Valid programs are rejected, and `std/async/stream.yo`'s
 own `StreamTake.next` fails to check once it is instantiated.
 `tests/async/combinators.test.yo` fails to compile as a whole (0 of 77 tests
-run). With `Mutex.with_lock` (the second shape below), the same gate also
-fails `tests/async-mutex.test.yo`, `tests/async/channel.test.yo` and
-`tests/fs/watch.test.yo` on every platform of native battery 46925946867.
+run). The same gate, through both shapes below, also fails
+`tests/async-mutex.test.yo`, `tests/async/channel.test.yo`,
+`tests/fs/watch.test.yo`, `tests/net/tcp.test.yo` and
+`tests/move-only-collections.test.yo` (develop batteries 46925946867 and
+46978630185). The last one is not about `Io`: there the closure literal is
+`HashMapEntry.and_modify`'s, with the entry as the source.
 Seed v0.2.82 and the AFA-2 compiler before #2247 accept both shapes.
 
 **Introduced by:** #2247 (the raw-pointer flowability gate judges the place a
@@ -101,8 +104,13 @@ error: Passing 'io' (type 'Io') to a call that can store it through 'v => ((v.(*
    rejects every local and parameter. A temporary dies with the call's
    statement, so anything a callee stores in it lands only where its `&mut`
    loans reach.
-3. **No call of a closure judged its arguments against its captures.**
-   Accepting (1) is sound only if every call of the literal checks its
+3. **A closure literal's parameters were not parameters.** A literal binds
+   its parameters unflagged, in its marked parameter frame
+   (`is_body_parameter`). `_flowable_binding` read only the flag. A literal's
+   parameter was therefore never a flowable source, even when stored through
+   another of its own `&mut` parameters.
+4. **No call of a closure judged its arguments against its captures.**
+   Accepting (1) and (3) is sound only if every call of the literal checks its
    arguments against the captured places. The gate returned early for a call
    with fewer than two arguments, never looked at the callee, and never read
    the capture borrows a closure argument's type records.
@@ -111,6 +119,12 @@ error: Passing 'io' (type 'Io') to a call that can store it through 'v => ((v.(*
 
 The changes are in `src/evaluator/exprs/assignment.yo`.
 
+- **Closure literal parameters.** `_flowable_binding`
+  (`src/types/flowability.yo`) and the gate's reference-parameter case count
+  a literal's parameters as body parameters. A literal's `&mut` parameter
+  refers to storage of whoever calls it, so it admits the literal's
+  parameters and no local: below its frame are the definer's bindings and
+  the literal's captures (`_raw_store_caller_storage`).
 - **`&mut` capture as destination.** A store through a `&mut` capture-list
   borrow is judged as the binding it captured (`BorrowCaptureOuter.outer`),
   and it admits the literal body's parameters (`_raw_store_reference_options`).
@@ -139,6 +153,13 @@ The changes are in `src/evaluator/exprs/assignment.yo`.
   the whole file through its one batch).
 - `tests/allocator-parameter.test.yo`:
   - Both shapes pass with `Allocator` and with `Io`.
-  - The gate still rejects three closure use-after-frees: a local closure
-    called directly, a literal handed to a function that calls it, and a
-    closure parameter called with a local's handle.
+  - A literal stores one of its parameters through another.
+  - The gate still rejects four closure use-after-frees:
+    - a local closure called directly;
+    - a literal handed to a function that calls it;
+    - a closure parameter called with a local's handle;
+    - a literal storing a captured local's handle through its `&mut`
+      parameter.
+- `tests/async-mutex.test.yo`, `tests/async/channel.test.yo`,
+  `tests/fs/watch.test.yo`, `tests/net/tcp.test.yo`,
+  `tests/move-only-collections.test.yo`.

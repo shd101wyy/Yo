@@ -196,7 +196,10 @@ impl(
 );
 _FlOuter :: struct(inner : _FlInner);
 _fl_call1 :: (fn(f : &mut Impl(FnMut(b : Allocator) -> i32), a : Allocator) -> i32)(f(a));
-impl(_FlOuter, run : (fn(self : &mut Self, a : Allocator) -> i32)(_fl_call1({ self : &mut self.* }(b : Allocator) => self.inner.keep(b), a)));
+impl(
+  _FlOuter,
+  run : (fn(self : &mut Self, a : Allocator) -> i32)(_fl_call1({ self : &mut self.* }(b : Allocator) => self.inner.keep(b), a))
+);
 _FlIoInner :: struct(n : i32);
 impl(
   _FlIoInner,
@@ -206,12 +209,24 @@ impl(
   })
 );
 _FlIoOuter :: struct(inner : _FlIoInner);
-impl(_FlIoOuter, run : (fn(self : &mut Self, io : Io) -> Impl(Future(i32, Io)))(io.async({ self : &mut self.* }(io : Io) => self.inner.step(io))));
+impl(
+  _FlIoOuter,
+  run : (fn(self : &mut Self, io : Io) -> Impl(Future(i32, Io)))(io.async({ self : &mut self.* }(io : Io) => self.inner.step(io)))
+);
 // `Mutex.with_lock`'s shape (std/async/mutex.yo): a closure literal at a
 // `&mut` parameter beside a raw-pointer-carrying argument.
 _FlCell :: struct(v : i64);
 impl(_FlCell, with : (fn(generic(R : Type), self : &mut Self, body : &mut Impl(FnMut(v : &mut i64) -> R), a : Allocator) -> R)(body(&mut self.v)));
+// A literal's own parameters are parameters: one may be stored through
+// another, a `&mut` one, whose referent its caller provides.
+_fl_give :: (fn(xs : &mut ArrayList(Allocator), f : Impl(FnMut(ys : &mut ArrayList(Allocator), b : Allocator) -> unit)) -> unit)({
+  mut(g) := f;
+  g(xs, counting_allocator());
+});
 test("a closure stores its parameter through a &mut capture; a closure literal is no destination", {
+  mut(held) := ArrayList(Allocator).new();
+  _fl_give(&mut held, (ys : &mut ArrayList(Allocator), b : Allocator) => ys.push(b));
+  assert(held.len() == usize(1), "the literal stored its parameter through its other one");
   mut(o) := _FlOuter(inner : _FlInner(n : i32(3), kept : .None));
   assert(o.run(counting_allocator()) == i32(3), "the closure ran");
   assert(o.inner.kept.is_some(), "and stored its parameter through its capture");
@@ -254,4 +269,16 @@ comptime_expect_error(
     f(c.allocator());
   }),
   "to a call that can store it through 'f'"
+);
+// A literal's `&mut` parameter refers to its caller's storage, which may
+// outlive every binding the literal's definer has: a captured local's
+// `Allocator` cannot be stored there.
+_fl_run :: (fn(f : Impl(FnMut(xs : &mut ArrayList(Allocator)) -> unit)) -> unit)(());
+comptime_expect_error(
+  (fn() -> unit)({
+    mut(c) := Counting.new();
+    a := c.allocator();
+    _fl_run({ a }(xs : &mut ArrayList(Allocator)) => xs.push(a));
+  }),
+  "to a call that can store it through 'xs'"
 );
