@@ -36,16 +36,21 @@ error: Passing 'io' (type 'Io') to a call that can store it through 'cb': the va
 `require_raw_ptr_arguments_outlive_written_places`
 (`src/evaluator/exprs/assignment.yo`) treats a called closure that is a
 parameter of the body as a store into its caller's storage, because its
-`&mut` captures may reach there. A closure reached through a shared reference
-cannot write through a capture: an `Fn` closure's captures are read-only, and
-an `FnMut` is called through `&mut`. The gate added the destination
-regardless of how the body holds the closure.
+`&mut` captures may reach there. Inside the closure literal, `cb` is a
+capture of the reference and is typed `Impl(Fn(Io) -> unit + Send)`; it
+counts as a body parameter, so its call made `io`, the literal's own
+parameter, a store into the outer function's caller storage. A direct
+`cb(io)` in the outer body is accepted, because there `io` is a parameter
+of the same function. An `Fn` closure writes no `&mut` capture: one that
+does is an `FnMut` (decision 37). The gate added the destination whatever
+the closure's trait.
 
 ## Fix
 
-The caller's-storage destination is added only when the closure parameter is
-not a shared reference. A `&mut Impl(FnMut(...))` or by-value closure
-parameter is still judged as before.
+The caller's-storage destination is added only when the closure parameter's
+trait is not `Fn` (`_raw_store_callee_is_fn`, through a reference, a type
+variable or a `Dyn`). `FnMut` and `FnOnce` closure parameters are judged as
+before, and #2250's `comptime_expect_error` cases still hold.
 
 Test: `tests/allocator-parameter.test.yo`, "a closure held through a shared
 reference is no destination" (fails before, passes after), plus
