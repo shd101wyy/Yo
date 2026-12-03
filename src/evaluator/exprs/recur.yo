@@ -50,7 +50,8 @@ import("std/fmt");
   is_unknown_val
 } :: import("../../value.yo");
 { attach_temp_variable_to_expr } :: import("../utils.yo");
-{ format_error_message } :: import("../../error.yo");
+{ format_error_message, format_error_message_with_help, with_code } :: import("../../error.yo");
+{ E_CLOSURE_TRAIT_TOO_WEAK } :: import("../../diagnostics.yo");
 { Exception } :: import("std/error");
 { evaluate_function_call } :: import("../calls/function.yo");
 { try_to_call_function_with_arguments } :: import("../calls/helper.yo");
@@ -107,6 +108,29 @@ evaluate_recur :: (
           format_error_message(
             ast_expr_token(expr),
             `Expected recur, got:\n${ast_expr_to_string(expr)}`
+          )
+        )
+      )
+    );
+  });
+  // ------------------------------------------------------------------
+  // Guard 2b: not in a body that owns its captures. An `FnOnce(...)`
+  // closure with a capture list owns its by-value captures and drops the
+  // ones it does not move when its call ends (decision 37), so a `recur`
+  // would run the body again over captures the inner call already moved
+  // or dropped: a second call of a closure that is called once.
+  // ------------------------------------------------------------------
+  if(ctx.captures_owned_by_body, {
+    exn.throw(
+      dyn(
+        Box.new(
+          with_code(
+            format_error_message_with_help(
+              ast_expr_token(expr),
+              String.from("`recur` cannot call an `FnOnce(...)` closure again: its call consumes the closure and the body owns its captures, so a second call would reuse captures the first one moved or dropped."),
+              Option(String).Some(String.from("type the closure `Fn(...)` or `FnMut(...)` if its body moves no capture out, or recurse through a named function (a module-level `fn`, or a method) that takes the captures as parameters"))
+            ),
+            E_CLOSURE_TRAIT_TOO_WEAK
           )
         )
       )
