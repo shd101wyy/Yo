@@ -282,3 +282,16 @@ comptime_expect_error(
   }),
   "to a call that can store it through 'xs'"
 );
+// A closure the body holds through a shared reference (`&Impl(Fn(...))`)
+// writes no `&mut` capture, so calling it, here from a closure literal that
+// captures it, stores nothing in its caller's storage (`Thread(T).spawn`'s
+// shape in tests/thread-safety.test.yo;
+// issues/fixed/2026-12-03-the-raw-pointer-flowability-gate-rejects-an-argument-to-a-closure-held-through-a-shared-reference.md).
+_fl_take :: (fn(f : Impl(Fn(b : Allocator) -> usize), a : Allocator) -> usize)(f(a));
+_fl_call_shared :: (fn(f : &Impl(Fn(b : Allocator) -> usize)) -> usize)(
+  _fl_take((b : Allocator) => f(b), counting_allocator())
+);
+test("a closure held through a shared reference is no destination", {
+  (g : Impl(Fn(b : Allocator) -> usize)) = ((b : Allocator) => usize(1));
+  assert(_fl_call_shared(&g) == usize(1), "the closure ran");
+});

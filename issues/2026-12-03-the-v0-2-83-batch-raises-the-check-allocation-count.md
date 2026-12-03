@@ -24,6 +24,10 @@ Not pinned. The evaluator-side candidates in the larger step are:
 
 Each of these does new work per call site or per specialization. The next step is a sampling allocation profile: `alloc_sample.c` and `prof_analyze.py`, as used in #2148, on the stage-2 C of 3a218d061 against abce3de78.
 
+## Max RSS
+
+The same batch also crossed the max-RSS band: the battery at 1c4e3ee90 (run 47036290048) measured 2447372 kB against a 2222504 kB baseline (+10.1%; the ceiling was 2444754 kB). That row was re-baselined under the same policy. #2250's closure-capture walk is a further candidate for this part.
+
 ## Status
 
 Open. The baseline was moved; the cost is not yet recovered.
