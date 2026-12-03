@@ -69,12 +69,12 @@ list with a recommendation each:
    section. In Yo a `fn` definition written in a block body is a compile-time
    item with no environment, **by design**: it does not read the enclosing
    function's run-time parameters or locals. `bump :: (fn() -> i32)(k + 1)`
-   inside `outer(k)` is E0401 "Variable k not found" today, and it silently
-   reads a module-level `k` when there is one. The book spells an internal
+   inside `outer(k)` was E0401 "Variable k not found", and it silently read a
+   module-level `k` when there was one; both are E0408 now. The book spells an internal
    definition as a closure (`f := Impl(Fn(…) -> R)(body)`, which captures by
    value) or as an item that takes the frame's values as parameters. The design
-   ruling adds E0408 for the rejected and the silent shape; filed as
-   `issues/2026-12-03-a-local-fn-definition-silently-reads-a-shadowed-module-level-name.md`
+   ruling's E0408 covers the rejected and the silent shape; fixed as
+   `issues/fixed/2026-12-03-a-local-fn-definition-silently-reads-a-shadowed-module-level-name.md`
    (S2). Two further behaviours of local definitions are consistent with the
    documented "block statements are ordered" rule but are worth knowing:
    **no forward reference** to a later sibling (`even` calling `odd` defined
@@ -190,7 +190,7 @@ the book needs it for, and the recommendation. "Today" means the audit's finding
 
 | # | Gap | Kind | Needed for | Today | Recommendation |
 | --- | --- | --- | --- | --- | --- |
-| G1 | A block-level `fn` definition does not capture the enclosing function's parameters/locals, and the miss is a bare E0401 (or a silent read of a shadowed module-level name) | diagnostic | §1.1.7 and every chapter's internal definitions | E0401 or a silent rebinding, issue filed | **By design; add E0408.** A `fn` literal is a compile-time item with one C function and no environment; the closure `f := Impl(Fn(…) -> R)(body)` is the capturing twin. Re-parenting the block frame would pass `yo check` and emit a C function naming an undeclared local. |
+| G1 | A block-level `fn` definition does not capture the enclosing function's parameters/locals, and the miss is a bare E0401 (or a silent read of a shadowed module-level name) | diagnostic | §1.1.7 and every chapter's internal definitions | E0401 or a silent rebinding, issue filed | **By design; E0408 added (fixed).** A `fn` literal is a compile-time item with one C function and no environment; the closure `f := Impl(Fn(…) -> R)(body)` is the capturing twin. Re-parenting the block frame would pass `yo check` and emit a C function naming an undeclared local. |
 | G2 | `Rc::ptr_eq` (identity comparison) is missing; `Weak::ptr_eq` exists | std | §2.3.1 `eq?`, §3.3's sharing examples, any "is this the same object" exercise | `Rc` `==` is payload equality; `Weak.ptr_eq` is the workaround | **Add `Rc::ptr_eq` and `Arc::ptr_eq`** (a one-line wrapper over the cell pointer, as `Weak::ptr_eq` is). Rust's name; small, additive, and every SICP-style identity check needs it. |
 | G3 | No tail-call elimination | language (codegen) | Ch. 1's iterative processes, Ch. 5's "tail calls are jumps" | measured: a 60,000,000-deep tail loop aborts rc=138 at `-O0` and `-O2`; docs state no TCO | **Decide, and record the decision.** See section 5; the recommendation is a `recur`-only tail-jump in codegen (not general TCO), which is the same shape Rust chose and which keeps the language's stated rule. |
 | G4 | No continuations, so `call/cc` and `amb` are not expressible | language | §4.3 (`amb`, backtracking), §5's `call/cc` exercises | absent; GENERATORS §0 rules "no continuation is a value" | **Do not add.** §4.3 is writable as an explicit search loop, which is a legitimate way to teach the same idea; a `call/cc` is a language-wide design commitment (one-shot vs multi-shot, stack copying) the roadmap does not have. Record it as a non-goal for the book. |
@@ -208,7 +208,7 @@ filed:
 
 - `recur` in a capturing closure emits a call with no closure context —
   `issues/fixed/2026-12-03-recur-in-a-capturing-closure-emits-a-call-missing-its-closure-context.md` (S2, fixed in v0.2.84). It blocked §1.2's iterative processes written with `recur` inside a closure.
-- A local `fn` definition silently reads a shadowed module-level name, and is a bare E0401 otherwise — the G1 issue above (S2, E0408 to come). Not a blocker: the book spells internal definitions as closures. The blocker for §1.1.7 in the closure spelling is the `recur` bug above.
+- A local `fn` definition silently reads a shadowed module-level name, and is a bare E0401 otherwise — the G1 issue above (S2, fixed by E0408). Not a blocker: the book spells internal definitions as closures. The blocker for §1.1.7 in the closure spelling is the `recur` bug above.
 
 Two things the audit could not classify, and asks rather than files:
 
@@ -343,7 +343,8 @@ a roadmap item. Section 8 says what the plan recommends if it is taken up.
 2. **Land G2 (`Rc::ptr_eq`) and G1's diagnostic (E0408) now if the book is meant
    to be written this cycle**, because both change what the book's examples look
    like, and neither is large. G1 is a real defect regardless of the book: an
-   invalid program is accepted and reads the wrong variable.
+   invalid program is accepted and reads the wrong variable. (G1's E0408 has
+   landed.)
 3. **Treat G3 (tail calls) as its own decision, not as part of the book.** If
    the maintainer wants the book to demonstrate iterative processes the way the
    Scheme text does, a `recur`-only tail jump is the cheapest answer and the
@@ -361,7 +362,7 @@ a roadmap item. Section 8 says what the plan recommends if it is taken up.
 
 - Four issue docs with `issues/repros/` files. S2:
   `issues/fixed/2026-12-03-recur-in-a-capturing-closure-emits-a-call-missing-its-closure-context.md`,
-  `issues/2026-12-03-a-local-fn-definition-silently-reads-a-shadowed-module-level-name.md`
+  `issues/fixed/2026-12-03-a-local-fn-definition-silently-reads-a-shadowed-module-level-name.md`
   (the G1 issue; its design ruling is E0408) and
   `issues/2026-12-03-a-local-fn-definition-cannot-call-itself-by-name.md`. S3:
   `issues/2026-12-03-the-e0401-did-you-mean-help-suggests-operator-names.md`.
