@@ -231,11 +231,10 @@ The question is always: does the battery I am about to trust cover the code I am
 
     Send `tag_name` on every draft PATCH (a body-only PATCH resets it to `untagged-…`, and the publish job finds the draft by `tag_name == "v<version>" and .draft`). Re-read it and confirm `draft: true`.
 - **Update `plans/ROADMAP.md` right after publishing, in a docs PR.**
-  - Mark the release's row `Published YYYY-MM-DD.` and say what actually shipped.
+  - Remove the release's row from the "Now" table and update the `Last published:` line (version, date, release-notes link); the roadmap keeps no table of shipped releases.
   - Move each item that slipped to the next release's row, and update its plan doc's status line in the same PR.
-  - Move the row to the shipped table once the "Now" table no longer needs it.
   - Bump the `**Updated**` date.
-  - A release is not finished until its roadmap row says it shipped.
+  - A release is not finished until its row is gone and `Last published:` names it.
 - **Curate the release notes right after publishing.** The workflow writes line 1 (`Patch|Minor release vX.Y.Z`), a `## Changes` holding only the last squash commit's raw message, and the fixed `## Native bundles (bootstrap seed chain)` section. Rewrite only `## Changes` (model: `gh release view v0.2.38 --json body --jq .body`):
 
   ```bash
