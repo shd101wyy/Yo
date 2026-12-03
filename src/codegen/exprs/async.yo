@@ -84,7 +84,8 @@
   EmbeddedChild,
   SmStructText,
   future_value_info,
-  register_future_value
+  register_future_value,
+  c_field_name
 } :: import("../utils/index.yo");
 { Environment } :: import("../../env.yo");
 {
@@ -425,12 +426,38 @@ _capitalize_last_segment :: (fn(label : &String) -> String)({
   head.push_string(last.substring(first_end, last.len()));
   head
 });
+/// The label of the `Io` field of the struct bundle `bundle`: the field named
+/// `io` when its type is the prelude's `Io`, else the only field of that
+/// type; `.None` when there is no such field or more than one.
+_bundle_io_field :: (fn(bundle : &TypeValue) -> Option(String))(
+  match(
+    bundle,
+    Rc(.Struct({ field_labels : labels, field_types : types })) => {
+      io_labels := ArrayList(String).new();
+      (i : usize) = usize(0);
+      while(i < types.len(), i = (i + usize(1)), {
+        if(match(types.get(i), .Some(ft) => is_prelude_io_struct(&ft), .None => false), {
+          io_labels.push(match(labels.get_cloned(i), .Some(l) => l, .None => String.new()));
+        });
+      });
+      cond(
+        io_labels.contains(&String.from("io")) => Option(String).Some(String.from("io")),
+        (io_labels.len() == usize(1)) => io_labels.get_cloned(usize(0)),
+        true => Option(String).None
+      )
+    },
+    _ => Option(String).None
+  )
+);
 /// Emit the future's `set_effect` callback: a `strcmp(field, …)` chain that copies
 /// each injected effect handler into the SM struct (each label→access-path
 /// mapping with name aliases). A whole bundle goes through the type's vtable
 /// instead (`__yo_future_set_bundle`): the returned text is the vtable's
-/// `bundle_offset, bundle_size` pair — the sync-param slot, else the bundle
-/// field, else `0, 0` (the type takes no bundle).
+/// `bundle_offset, bundle_size, io_offset` triple — the sync-param slot, else
+/// the bundle field, else `0, 0` (the type takes no bundle); `io_offset` is
+/// where the task's `Io` is, the bundle itself when it is an `Io`, its `Io`
+/// field when it is a struct, else `(size_t)-1`
+/// (plans/backlog/USER_DEFINED_IO_EXECUTORS.md §10, EX-0 request 1).
 generate_future_effect_setter :: (
   fn(
     struct_name : &String,
@@ -453,7 +480,23 @@ generate_future_effect_setter :: (
     .Some(slot) => Option(String).Some(slot.field_name.clone()),
     .None => if(has_bundle_case && _first_struct_effect_type(future_trait_type).is_some(), bundle_field, Option(String).None)
   );
-  vt_bundle := match(bundle_slot, .Some(f) => `offsetof(${struct_name}, ${f}), sizeof(((${struct_name}*)0)->${f})`, .None => String.from("0, 0"));
+  io_offset := match(
+    &bundle_slot,
+    .Some(f) => match(
+      _first_struct_effect_type(future_trait_type),
+      .Some(bt) => cond(
+        is_prelude_io_struct(&bt) => `offsetof(${struct_name}, ${f})`,
+        true => match(
+          _bundle_io_field(&bt),
+          .Some(lbl) => `offsetof(${struct_name}, ${f}) + offsetof(${get_type_string(&bt, &mut context.base)}, ${c_field_name(&bt, &lbl)})`,
+          .None => String.from("(size_t)-1")
+        )
+      ),
+      .None => String.from("(size_t)-1")
+    ),
+    .None => String.from("(size_t)-1")
+  );
+  vt_bundle := match(bundle_slot, .Some(f) => `offsetof(${struct_name}, ${f}), sizeof(((${struct_name}*)0)->${f}), ${io_offset}`, .None => `0, 0, ${io_offset}`);
   context.base.emitter.emit_declaration_string_line(`void ${set_effect_function_name}(void* ptr, const char* field, void* value) {`);
   context.base.emitter.emit_declaration_string_line(`  ${struct_name}* sm = (${struct_name}*)ptr;`);
   if(mappings.len() == usize(0), {

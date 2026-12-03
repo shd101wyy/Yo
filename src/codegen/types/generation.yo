@@ -1183,7 +1183,8 @@ ${alloc_in_fn}`
 //     continuation_fn, continuation_sm }; the _Static_asserts below pin the
 //     four offsets every future kind shares.
 //   * Per-type future vtable: __yo_future_vtable_t = { resume, set_effect,
-//     cancel_pending, bundle_offset, bundle_size }, one static table per type.
+//     cancel_pending, bundle_offset, bundle_size, io_offset }, one static
+//     table per type.
 //   * Continuation protocol: an awaiter reads state, cold-starts a 0 and
 //     writes itself into the single continuation slot. Completion sets -1,
 //     schedules the continuation on its thread's queue and releases one
@@ -1208,7 +1209,10 @@ ${alloc_in_fn}`
 // (one static table per type, not three pointers per instance): \`resume\`
 // starts or continues it, \`set_effect\` injects one effect handler by its
 // field name, \`bundle_offset\`/\`bundle_size\` say where a whole effect
-// bundle goes (__yo_future_set_bundle; size 0: nowhere), and
+// bundle goes (__yo_future_set_bundle; size 0: nowhere), \`io_offset\` where
+// the task's \`Io\` is (the bundle when it is an \`Io\`, the bundle's \`Io\`
+// field, or (size_t)-1: the type holds none), so an erased start can give the
+// task its \`Io\` and an executor can find it, and
 // \`cancel_pending\` is the abort hook, called with the pre-abort state once
 // the future is marked -2 to cancel what the task is suspended on and wake
 // its waiters; it answers false, leaving the future -4 with its waiters
@@ -1223,6 +1227,7 @@ typedef struct __yo_future_vtable_t {
   bool (*cancel_pending)(void*, int);
   size_t bundle_offset;
   size_t bundle_size;
+  size_t io_offset;
 } __yo_future_vtable_t;
 #define __YO_FUTURE_PREFIX \\
   __yo_ref_header_t header; \\
@@ -1269,12 +1274,13 @@ static inline void __yo_future_set_bundle(void* fut, const void* value) {
   const __yo_future_vtable_t* vt = ((__yo_future_header_t*)fut)->vt;
   if (vt && vt->bundle_size) memcpy((char*)fut + vt->bundle_offset, value, vt->bundle_size);
 }
-// A future awaited or spawned through a bundle-less \`Future(T)\` view takes
-// the call's \`Io\` when its type's bundle is one (E-6a: \`Future(T)\` means
-// the row \`Io\`). A bundle of another size is not an \`Io\` and takes none.
+// A future awaited or spawned through a bundle-less \`Future(T)\` view (an
+// erased \`__yo_box_future_new\` block included) takes the call's \`Io\` at its
+// type's \`io_offset\` (E-6a: \`Future(T)\` means the row \`Io\`). A type that
+// holds no \`Io\` takes none.
 static inline void __yo_future_set_io(void* fut, const void* io, size_t size) {
   const __yo_future_vtable_t* vt = ((__yo_future_header_t*)fut)->vt;
-  if (vt && vt->bundle_size == size) memcpy((char*)fut + vt->bundle_offset, io, size);
+  if (vt && vt->io_offset != (size_t)-1) memcpy((char*)fut + vt->io_offset, io, size);
 }
 // Per-type pools of released state machines
 // (plans/archive/ASYNC_STATE_MACHINE_GENERATION.md phase 7). A task's memory goes back

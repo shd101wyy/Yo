@@ -1,0 +1,54 @@
+//! The erased future's builtin (plans/backlog/ALLOCATION_FREE_ASYNC.md,
+//! AFA-4): `__yo_box_future_new(f)` allocates `f`'s task block, cold, and
+//! erases its type. An await starts the task in that block, a spawn makes the
+//! block the task, and the await or spawn gives it the receiver's `Io` at its
+//! type's `io_offset`. AFA-5 declares `BoxFuture(T)` over the builtin; until
+//! then the tests call it directly.
+pragma(Pragma.AllowUnsafe);
+{ assert } :: import("std/assert");
+{ sleep } :: import("std/time/sleep");
+{ Duration } :: import("std/time/duration");
+
+one :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));
+/// A body that reads its `io`: the box must be given one.
+slow_two :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    io.await(sleep(Duration.from_millis(i64(1)), io));
+    i32(2)
+  })
+);
+/// A handler bundle: the box names no bundle, so it cannot hold this.
+Tell :: (fn(x : i32) -> i32);
+TellCtx :: struct(io : Io, tell : Tell);
+tells :: (fn(io : Io) -> Impl(Future(i32, TellCtx)))(
+  io.async((ctx : TellCtx) => ctx.tell(i32(3)))
+);
+test("a box awaits to its future's value", {
+  assert(io.await(__yo_box_future_new(one(io))) == i32(1), "a no-await body");
+  assert(io.await(__yo_box_future_new(slow_two(io))) == i32(2), "a body that reads its io");
+});
+test("a spawned box is its own task", {
+  h := io.spawn(__yo_box_future_new(slow_two(io)));
+  assert(match(h.await(io), .Some(v) => v, .None => i32(0)) == i32(2), "the spawned box's result");
+});
+test("a box is awaited and spawned inside a task", {
+  outer := io.async((io : Io) => {
+    a := io.await(__yo_box_future_new(slow_two(io)));
+    b := match(io.spawn(__yo_box_future_new(one(io))).await(io), .Some(v) => v, .None => i32(0));
+    (a + b)
+  });
+  assert(io.await(outer) == i32(3), "awaited and spawned in a task");
+});
+test("boxes of different bodies fit one slot", {
+  (flag : bool) = true;
+  b := cond(flag => __yo_box_future_new(slow_two(io)), true => __yo_box_future_new(one(io)));
+  assert(io.await(b) == i32(2), "the arm that ran");
+});
+test("a box that is never awaited is released", {
+  _b := __yo_box_future_new(slow_two(io));
+  assert(true, "dropped cold");
+});
+test("a box cannot hold a future bundled with handlers", {
+  comptime_expect_error(__yo_box_future_new(tells(io)), "Name the bundle");
+  assert(true, "rejected at check time");
+});

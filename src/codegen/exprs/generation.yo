@@ -153,7 +153,8 @@
   is_io_await_call,
   is_io_state_call,
   is_io_spawn_call,
-  is_join_handle_await_call
+  is_join_handle_await_call,
+  is_box_future_new_call
 } :: import("../../evaluator/async/await-analysis.yo");
 { panic, assert } :: import("std/assert");
 { replace } :: import("std/mem");
@@ -357,6 +358,20 @@ _passthrough_first_arg :: (fn(expr : &AstExpr, indent : &String, context : &mut 
 _anon_fn_value :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext, err : &(str, static)) -> String)(
   match(context.base.get_expr_info(expr), .Some(ei) => match(ei.value(), .Some(v) => if(is_func_val(&v), generate_comptime_value(&v, &ei.ty(), &mut context.base), codegen_fatal_expr(String.from(err))), .None => codegen_fatal_expr(String.from(err))), .None => codegen_fatal_expr(String.from(err)))
 );
+/// `__yo_box_future_new(f)` (plans/backlog/ALLOCATION_FREE_ASYNC.md, AFA-4):
+/// `f`'s task block, allocated cold by its value's constructor, as the
+/// erased future pointer the call's type names. The block keeps its type's
+/// table in the prefix, so an await starts it in place and a spawn makes it
+/// the task. A future with no value constructor (one already erased, or a
+/// raw I/O future) is a block already.
+_generate_box_future_new :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
+  args := match(expr, Rc(.FnCall(_, _, _, _, _)) => io_call_args(expr), _ => return(codegen_fatal_expr(String.from("__yo_box_future_new requires a Future argument"))));
+  future_arg := match(args.get_cloned(usize(0)), .Some(a) => a, .None => return(codegen_fatal_expr(String.from("__yo_box_future_new requires a Future argument"))));
+  future_code := _call_generate_expr(&future_arg, indent.clone(), context);
+  future_type_name := match(context.base.get_expr_info(&future_arg), .Some(ei) => get_type_string(&ei.ty(), &mut context.base), .None => String.from("void*"));
+  box_type_name := match(context.base.get_expr_info(expr), .Some(ei) => get_type_string(&ei.ty(), &mut context.base), .None => String.from("void*"));
+  `((${box_type_name})${future_start_code_of_c_type(&future_type_name, &future_code, &context.base)})`
+});
 /// `io.spawn(future)` — start a cold Future and return a JoinHandle (non-owning
 /// view).
 _generate_io_spawn :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
@@ -804,6 +819,7 @@ generate_func_call :: (fn(expr : &AstExpr, indent : &String, context : &mut Func
   if(is_io_await_call(expr), return(generate_await(expr, indent.clone(), context)));
   if(is_io_state_call(expr), return(generate_state(expr, indent.clone(), context)));
   if(is_io_spawn_call(expr), return(_generate_io_spawn(expr, indent.clone(), context)));
+  if(is_box_future_new_call(expr), return(_generate_box_future_new(expr, indent.clone(), context)));
   if(is_join_handle_await_call(expr), return(generate_join_handle_await(expr, indent.clone(), context)));
   if(ast_expr_is_fn_call_of(expr, BK_DYN_LOWER, Option(usize).None), return(generate_dyn_call(expr, indent.clone(), context)));
   if(ast_expr_is_fn_call_of(expr, BK_RETURN, Option(usize).None), return(generate_return(expr, indent.clone(), context)));
