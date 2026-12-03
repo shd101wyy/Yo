@@ -1711,19 +1711,20 @@ ast_call_args_unmarked :: (fn(e : &AstExpr) -> ArrayList(AstExpr))(
 /// reads as `io.await(f, io)`, its receiver the bundle (the E-6 ruling, step
 /// E-6a; recorded with `note_rewritten_node`).
 io_call_args :: (fn(e : &AstExpr) -> ArrayList(AstExpr))(ast_call_args_unmarked(&ast_rewritten_node(e)));
-/// The `alloc : a` argument of `io.spawn` calls, evaluated, by the call's id
-/// (plans/backlog/ALLOCATION_FREE_ASYNC.md, AFA-4). The evaluator dispatches
-/// the call without it (`note_rewritten_node`), so the builtin's signature
-/// stays `(f, e)`, and codegen places the task block with it.
+/// The `alloc : a` argument of `io.spawn` and `__yo_box_future_new` calls,
+/// evaluated, by the call's id (plans/backlog/ALLOCATION_FREE_ASYNC.md,
+/// AFA-4). The evaluator dispatches the call without it
+/// (`note_rewritten_node`), so the builtins' signatures do not change, and
+/// codegen places the task block with it.
 (g_io_call_allocs : RefCell(HashMap(ExprId, AstExpr))) = RefCell(HashMap(ExprId, AstExpr)).new(HashMap(ExprId, AstExpr).new());
-/// Record `alloc` as the evaluated allocator argument of the spawn `call`.
+/// Record `alloc` as the evaluated allocator argument of the io builtin `call`.
 note_io_call_alloc :: (fn(call : &AstExpr, alloc : &AstExpr) -> unit)({
   sa_id := ast_expr_id(call);
   sa_node := alloc.clone();
   _old := g_io_call_allocs.with_mut({ sa_id, sa_node }(m) => m.insert(sa_id, sa_node));
   ()
 });
-/// The evaluated `alloc : a` argument of the spawn `call` (`note_io_call_alloc`).
+/// The evaluated `alloc : a` argument of the io builtin `call` (`note_io_call_alloc`).
 io_call_alloc_arg :: (fn(call : &AstExpr) -> Option(AstExpr))({
   sa_id := ast_expr_id(call);
   g_io_call_allocs.with({ sa_id }(m) => m.get_cloned(&sa_id))
