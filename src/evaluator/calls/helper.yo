@@ -44,7 +44,7 @@ pragma(Pragma.AllowUnsafe);
   projection_tail_diag_token,
   alloc_global_expr_id
 } :: import("../../expr.yo");
-{ evaluated_body_contains_unwind } :: import("../../expr-traversal.yo");
+{ evaluated_body_contains_unwind, note_io_async_body_site } :: import("../../expr-traversal.yo");
 {
   Environment,
   Variable,
@@ -115,9 +115,10 @@ pragma(Pragma.AllowUnsafe);
   escapable_bound_error,
   type_is_sized,
   unsized_by_value_error,
-  is_static_view_slot
+  is_static_view_slot,
+  is_scoped_join_handle_type
 } :: import("../../types/utils.yo");
-{ is_some_type, is_function_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_unit_type, is_type_0, is_type_kind, is_void_type, is_type_hierarchy_type, is_type_parameter_type, is_fn_trait_type, is_never_type, is_pointer_type, is_str_reference_type, is_unsized_str_type, is_prelude_io_struct, is_struct_type } :: import("../../types/guards.yo");
+{ is_some_type, is_function_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_unit_type, is_type_0, is_type_kind, is_void_type, is_type_hierarchy_type, is_type_parameter_type, is_fn_trait_type, is_never_type, is_pointer_type, is_str_reference_type, is_unsized_str_type, is_prelude_io_struct, is_struct_type, is_future_trait_type } :: import("../../types/guards.yo");
 { convert_comptime_type_to_runtime_type_with_expected, get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
 {
   type_implements_future,
@@ -137,7 +138,7 @@ pragma(Pragma.AllowUnsafe);
   type_contains_some_type_for_codegen_param,
   is_escapable_trait
 } :: import("../trait-checking.yo");
-{ is_io_async_call, is_io_await_call, is_io_state_call, is_io_spawn_call, is_join_handle_await_call, await_graph_enter_async, await_graph_leave_async } :: import("../async/await-analysis.yo");
+{ is_io_async_call, is_io_await_call, is_io_state_call, is_io_spawn_call, is_io_spawn_scoped_call, is_io_task_start_call, is_scoped_join_handle_await_call, is_join_handle_await_call, await_graph_enter_async, await_graph_leave_async } :: import("../async/await-analysis.yo");
 {
   EvalValue,
   EvalValueNode,
@@ -1576,6 +1577,13 @@ consume_argument_for_parameter :: (
 ///   operand borrows. A non-generic function's body is checked once, at its
 ///   definition, where no operand borrows anything: its future could not
 ///   carry the borrow, so it is not a combinator slot;
+/// - `io.spawn_scoped`'s future (plans/backlog/ALLOCATION_FREE_ASYNC.md §2,
+///   AFA-4): the child runs in the calling frame, its handle cannot leave it,
+///   and it is joined on every path out of its block;
+/// - a `ScopedJoinHandle` moved into the receiver of `join`, or into any
+///   by-value parameter whose function's result is a future (the future
+///   holds it and is second-class in turn, the AFA-4c ruling's rule 2), and
+///   into the end of the join (`__yo_scoped_join_handle_await`);
 /// - `io.spawn` written under `unsafe(...)` in an unsafe-capable file: the
 ///   code vouches that the task ends before the borrow does, which is how
 ///   `std/async`'s `timeout` and `select` run their operands as scoped child
@@ -1583,7 +1591,8 @@ consume_argument_for_parameter :: (
 ///   combinator's own future is dropped).
 _param_accepts_second_class :: (fn(call : &AstExpr, ptype : &TypeValue, result_ty : &TypeValue, callee_is_generic : bool, ctx : &EvalContext) -> bool)(
   cond(
-    (is_io_async_call(call) || is_io_await_call(call)) => true,
+    (is_io_async_call(call) || is_io_await_call(call) || is_io_spawn_scoped_call(call) || is_scoped_join_handle_await_call(call)) => true,
+    (is_scoped_join_handle_type(ptype) && (is_future_value_type(result_ty) || is_future_trait_type(result_ty))) => true,
     is_io_spawn_call(call) => (ctx.unsafe_context && is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(call).*.module_path.*.clone()))),
     true => (callee_is_generic && (is_future_value_type(ptype) && is_future_value_type(result_ty)))
   )
@@ -9260,13 +9269,14 @@ try_to_call_function_with_arguments :: (
       (h_ag_depth : Option(usize)) = Option(usize).None;
       if(is_io_async_call(expr), {
         ctx.is_inside_io_async_call = true;
+        note_io_async_body_site(expr);
         h_ag_depth = .Some(await_graph_enter_async());
       });
       // io-builtin args (io.await/io.state/io.spawn/JoinHandle.await) must be
       // evaluated WITHOUT an expected type so the future arg keeps its natural
       // type. There is no `ioBuiltin` marker, so detect the call structurally
       // here (once).
-      io_builtin_skip_expected := (is_io_await_call(expr) || is_io_state_call(expr) || is_io_spawn_call(expr) || is_join_handle_await_call(expr));
+      io_builtin_skip_expected := (is_io_await_call(expr) || is_io_state_call(expr) || is_io_task_start_call(expr) || is_join_handle_await_call(expr) || is_scoped_join_handle_await_call(expr));
       // io.async params use the (per-call freshened) declared type DIRECTLY —
       // but ONLY when the call has NO Future-carrying expected type. WITH a
       // return constraint, Step-6b above pre-bound `E` (and a concrete `T`)
@@ -9598,7 +9608,7 @@ try_to_call_function_with_arguments :: (
       // layout and stays legal, per std/error's documented construction).
       // Non-struct/unresolved sides skip — def-time generic bodies re-check
       // at each concrete call.
-      if((is_io_await_call(expr) || is_io_spawn_call(expr)) && (arg_vals.len() >= usize(2)), {
+      if((is_io_await_call(expr) || is_io_task_start_call(expr)) && (arg_vals.len() >= usize(2)), {
         ebc_fut_ty := match(arg_vals.get_cloned(usize(0)), .Some(ebc_f) => Rc.clone(ebc_f.arg_type), .None => t_unit());
         ebc_eff_ty := match(arg_vals.get_cloned(usize(1)), .Some(ebc_e) => Rc.clone(ebc_e.arg_type), .None => t_unit());
         match(

@@ -28,7 +28,7 @@
 { stable_position_id, debug_knob, is_temp_variable_name, is_any_temp_variable_name } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
 { TokenKind } :: import("../../token.yo");
-{ await_fusion_candidate, expr_contains_await } :: import("../../expr-traversal.yo");
+{ await_fusion_candidate, expr_contains_await, unwind_catches_of_body } :: import("../../expr-traversal.yo");
 { TypeValue, TypeValueNode, no_types, no_labels, t_slot_is_mut_ref, slot_pointee_at, t_slot_pointee } :: import("../../types/definitions.yo");
 {
   is_function_type,
@@ -37,9 +37,10 @@
   is_some_type,
   is_dyn_type,
   is_rc_type,
-  is_prelude_io_struct
+  is_prelude_io_struct,
+  frame_row_is_io
 } :: import("../../types/guards.yo");
-{ type_contains_rc_cell_or_move_only, capture_struct_borrows, type_requires_explicit_copy, fn_abi_param_is_ptr } :: import("../../types/utils.yo");
+{ type_contains_rc_cell_or_move_only, capture_struct_borrows, type_requires_explicit_copy, fn_abi_param_is_ptr, type_holds_scoped_handle } :: import("../../types/utils.yo");
 { sequence_operand, operand_hold_type, operand_hold_field } :: import("./other-fn-call.yo");
 {
   CapturedVariable,
@@ -52,7 +53,7 @@
 {
   is_io_async_call,
   is_io_await_call,
-  is_io_spawn_call,
+  is_io_task_start_call,
   get_closure_await_analysis
 } :: import("../../evaluator/async/await-analysis.yo");
 { get_func_type, mark_io_async_sm_closure, register_io_async_closure_fid, lookup_io_async_closure_fid, is_fnonce_capture_struct } :: import("../../function-value.yo");
@@ -118,7 +119,7 @@
 { _c_string_literal } :: import("./comptime-value.yo");
 { codegen_fatal, codegen_fatal_expr, codegen_user_error, codegen_report_error } :: import("../constants.yo");
 { yo_error_from_diagnostics } :: import("../../error.yo");
-{ SmUnwindCatch, unwind_catches_of_body, unwind_catch_condition } :: import("./async-completion.yo");
+{ SmUnwindCatch, unwind_catch_condition } :: import("./async-completion.yo");
 { panic, assert } :: import("std/assert");
 { replace } :: import("std/mem");
 /// One injectable effect-field mapping: the effect label (possibly dotted for
@@ -1023,15 +1024,6 @@ emit_max_frame_size_assert :: (fn(frame_t : &String, site : &String, context : &
     context.base.emitter.emit_declaration_string_line(`_Static_assert(sizeof(${frame_t.*}) <= ${n}, ${msg});`);
   })
 );
-/// Whether a future's effect row is exactly `Io` (the E-6 ruling: AFA-3
-/// embeds only such bodies; any other row keeps the cell until AFA-7).
-_frame_row_is_io :: (fn(future_trait_type : &TypeValue) -> bool)(
-  match(
-    future_trait_type,
-    Rc(.FutureTraitT({ effect_types : ets })) => ((ets.len() == usize(1)) && match(ets.get(usize(0)), .Some(e0) => is_prelude_io_struct(&e0), .None => false)),
-    _ => false
-  )
-);
 /// Declare the frame type of the state machine `prefix` (its cell struct)
 /// and the functions that run it in place
 /// (plans/backlog/ALLOCATION_FREE_ASYNC.md §3, AFA-3):
@@ -1142,7 +1134,7 @@ _emit_sync_frame :: (
       prefix : struct_name.clone(),
       result_c_type : result_c,
       is_sync : true,
-      embeddable : (io_slot.is_some() && slot0_is_io && _frame_row_is_io(future_trait_type)),
+      embeddable : (io_slot.is_some() && slot0_is_io && frame_row_is_io(future_trait_type)),
       io_field : match(&io_slot, .Some(sl) => Option(String).Some(sl.field_name.clone()), .None => Option(String).None),
       io_c_type : match(&io_slot, .Some(sl) => sl.c_type.clone(), .None => String.new())
     )
@@ -1676,6 +1668,11 @@ generate_async_block_state_dispose_function :: (
   // dispose calls it on the root frame; a parent calls it on a child frame
   // it embeds once the child has finished.
   context.base.emitter.emit_string_line(`// Release of a finished frame of async block ${async_block_id.clone()}`);
+  // Captures that hold a scoped task's handle (the AFA-4c ruling, §4): the
+  // abort walk drops them, as its last and oldest entry, because their drop
+  // aborts the child and the walk must wait for it; a finished frame's
+  // release drops them only when the walk has not.
+  caps_hold_handle := match(capture_type, .Some(ch_ty) => type_holds_scoped_handle(&ch_ty.*), .None => false);
   context.base.emitter.emit_string_line(`void ${struct_name.clone()}_frame_release(${frame_t.clone()}* sm, int aborted) {`);
   context.base.emitter.emit_line("  (void)sm; (void)aborted;");
   // Drop the capture struct. Every capture with drop glue was moved into it
@@ -1684,17 +1681,9 @@ generate_async_block_state_dispose_function :: (
   // inline fallback below emitted nothing for Option/String-shaped fields and
   // every io.async closure leaked its captures
   // (issues/fixed/io-async-closure-captures-never-released.md).
-  match(
-    capture_type,
-    .Some(cap_ty) => if(type_contains_rc_cell_or_move_only(&cap_ty.*), {
-      if(!_capture_type_entry_exists(&cap_ty.*, context), {
-        codegen_fatal(String.from("the capture struct type of an async block is not registered, so its captures cannot be released"));
-      }, {
-        _emit_inline_capture_field_drops(&cap_ty.*, context);
-      });
-    }),
-    .None => ()
-  );
+  if(!caps_hold_handle, {
+    _emit_frame_capture_drops(capture_type, context);
+  });
   context.base.emitter.emit_line("");
   // Drop cross-boundary locals when unwind aborted the SM (state == -2). Normal
   // completion drops locals inline in the final state. Newest first: the
@@ -1760,10 +1749,19 @@ generate_async_block_state_dispose_function :: (
     );
   });
   children := match(context.base.frame_children.get_cloned(struct_name.clone()), .Some(c) => c, .None => ArrayList(EmbeddedChild).new());
-  if((local_drop_lines.len() > usize(0)) || (children.len() > usize(0)), {
+  if((local_drop_lines.len() > usize(0)) || (children.len() > usize(0)) || caps_hold_handle, {
     context.base.emitter.emit_line("  // The locals the abort walk has not dropped (an escape does not walk)");
     context.base.emitter.emit_line("  if (aborted) {");
     context.base.emitter.emit_string_line(`    __yo_sm_drop_locals((void*)sm, ${struct_name.clone()}_frame_walk);`);
+    context.base.emitter.emit_line("  }");
+  });
+  // The captures that hold a handle, unless the walk dropped them (its
+  // entry after the locals').
+  caps_walk_n := (local_drop_lines.len() + usize(1)).to_string();
+  if(caps_hold_handle, {
+    context.base.emitter.emit_string_line(`  if (sm->__yo_walk < ${caps_walk_n}) {`);
+    _emit_frame_capture_drops(capture_type, context);
+    context.base.emitter.emit_string_line(`    sm->__yo_walk = ${caps_walk_n};`);
     context.base.emitter.emit_line("  }");
   });
   // A fused site's fields (await-site fusion): released only while the site
@@ -1810,6 +1808,9 @@ generate_async_block_state_dispose_function :: (
   context.base.emitter.emit_string_line(`bool ${struct_name.clone()}_frame_walk(void* sm_ptr) {`);
   context.base.emitter.emit_string_line(`  ${frame_t.clone()}* sm = (${frame_t.clone()}*)sm_ptr;`);
   context.base.emitter.emit_line("  if (sm->__yo_await_slot != NULL) { __yo_decr_rc(sm->__yo_await_slot); sm->__yo_await_slot = NULL; }");
+  // A release that aborted what does not retire at once stops the walk
+  // before the next drop (the AFA-4c ruling, §4).
+  context.base.emitter.emit_line("  if (__yo_abort_walk_lingers()) return false;");
   if(children.len() > usize(0), {
     context.base.emitter.emit_line("  if (sm->__yo_child_live) {");
     context.base.emitter.emit_line("    switch (sm->__yo_fs) {");
@@ -1827,6 +1828,10 @@ generate_async_block_state_dispose_function :: (
     context.base.emitter.emit_line("        break;");
     context.base.emitter.emit_line("    }");
     context.base.emitter.emit_line("    sm->__yo_child_live = 0;");
+    // The child's release dropped its captures; one that aborted what does
+    // not retire at once (a scoped child's handle) stops the walk here. The
+    // child is no longer live, so a resumed walk does not release it twice.
+    context.base.emitter.emit_line("    if (__yo_abort_walk_lingers()) return false;");
     context.base.emitter.emit_line("  }");
   });
   (mut(j) : usize) = usize(0);
@@ -1845,9 +1850,35 @@ generate_async_block_state_dispose_function :: (
     );
     j = (j + usize(1));
   });
+  // The captures that hold a scoped task's handle: the walk's last entry,
+  // counted and checked like a local (the AFA-4c ruling, §4). Dropping the
+  // handle aborts the child, and the walk waits until the child retires.
+  if(caps_hold_handle, {
+    context.base.emitter.emit_string_line(`  if (sm->__yo_walk < ${caps_walk_n}) {`);
+    _emit_frame_capture_drops(capture_type, context);
+    context.base.emitter.emit_string_line(`    sm->__yo_walk = ${caps_walk_n};`);
+    context.base.emitter.emit_line("    if (__yo_abort_walk_lingers()) return false;");
+    context.base.emitter.emit_line("  }");
+  });
   context.base.emitter.emit_line("  return true;");
   context.base.emitter.emit_line("}");
 });
+/// Drop a frame's capture struct `capture_type` (`sm->__capture`): every
+/// field with drop glue, skipping a moved-out capture of an owned capture
+/// list.
+_emit_frame_capture_drops :: (fn(capture_type : &Option(TypeValue), context : &mut FunctionGenerationContext) -> unit)(
+  match(
+    capture_type,
+    .Some(cap_ty) => if(type_contains_rc_cell_or_move_only(&cap_ty.*), {
+      if(!_capture_type_entry_exists(&cap_ty.*, context), {
+        codegen_fatal(String.from("the capture struct type of an async block is not registered, so its captures cannot be released"));
+      }, {
+        _emit_inline_capture_field_drops(&cap_ty.*, context);
+      });
+    }),
+    .None => ()
+  )
+);
 /// The drop of the shared RC slot `field_name` (`compute_overlapping_slots`),
 /// once: it is non-zero only while it owns its current member's value (every
 /// drop and move of it zeroes it).
@@ -3476,7 +3507,7 @@ generate_async_block :: (fn(expr : &AstExpr, io_async_body : &Option(AstExpr), a
     .Some(fv) => {
       io_slot := match(&closure_param_slots_opt, .Some(cps) => if(cps.len() == usize(1), cps.get_cloned(usize(0)), Option(ClosureParamSlot).None), .None => Option(ClosureParamSlot).None);
       io_is_prelude := match(&io_slot, .Some(sl) => is_prelude_io_struct(&sl.param_type), .None => false);
-      embeddable := (io_is_prelude && _frame_row_is_io(&future_trait_type) && (unwind_catches_of_body(&body_expr).len() == usize(0)));
+      embeddable := (io_is_prelude && frame_row_is_io(&future_trait_type) && (unwind_catches_of_body(&body_expr).len() == usize(0)));
       context.base.frame_infos.insert(
         fv.c_name.clone(),
         FrameInfo(
@@ -4114,7 +4145,7 @@ preregister_async_blocks_in_expr :: (fn(expr : &AstExpr, context : &mut Function
     );
   });
   // io.await / io.spawn both need the async runtime.
-  if(is_io_await_call(expr) || is_io_spawn_call(expr), {
+  if(is_io_await_call(expr) || is_io_task_start_call(expr), {
     context.uses_async = true;
   });
   // extern "yo" call into the async runtime (__yo_poll_/__yo_fs_event_/__yo_async_).

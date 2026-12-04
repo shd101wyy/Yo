@@ -14150,6 +14150,29 @@ JoinHandle :: (fn(comptime(T) : Type) -> comptime(Type))(
 impl(generic(T : Type), JoinHandle(T), !Send());
 impl(generic(T : Type), JoinHandle(T), !Sync());
 export(JoinHandle);
+/// ScopedJoinHandle — the handle of a scoped child task, started by
+/// `io.spawn_scoped(f)` (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, AFA-4).
+///
+/// The child runs in the frame that started it, so its future may borrow
+/// that frame's locals, and its handle is bound to the frame: it is
+/// second-class whatever the future borrows. It is bound with `:=`, lent,
+/// joined (`io.await(h.join(io))`), captured by an `io.async` body and
+/// passed to a combinator's future slot, and never returned, stored, boxed,
+/// assigned to an existing place or passed by value anywhere else. It is
+/// joined on every path out of the block that binds it; to stop the child
+/// first, `h.abort()` and then join it. An aborted parent drops it in its
+/// abort walk, which aborts the child and waits until the child's I/O can no
+/// longer touch what it borrows.
+ScopedJoinHandle :: (fn(comptime(T) : Type) -> comptime(Type))(
+  struct(
+    /// Raw pointer to the child's task (uses `*(T)` so the type parameter is visible).
+    __future : *T
+  )
+);
+// Like a `JoinHandle`, it names a task on the spawner's event-loop thread.
+impl(generic(T : Type), ScopedJoinHandle(T), !Send());
+impl(generic(T : Type), ScopedJoinHandle(T), !Sync());
+export(ScopedJoinHandle);
 /// The opaque C type behind `IoFuture`: an operation's future, laid out like
 /// an async state machine (`plans/reference/IO_INTERFACE_AND_STD_RUNTIME.md`
 /// §3).
@@ -14296,6 +14319,7 @@ extern(
   __yo_io_await : (fn(generic(T : Type, E : Type.Struct), fut : Impl(Future(T, E)), e : E) -> T),
   __yo_io_state : (fn(generic(T : Type, E : Type.Struct), fut : &Impl(Future(T, E))) -> FutureState),
   __yo_io_spawn : (fn(generic(T : Type, E : Type.Struct), fut : Impl(Future(T, E)), e : E) -> JoinHandle(T)),
+  __yo_io_spawn_scoped : (fn(generic(T : Type, E : Type.Struct), fut : Impl(Future(T, E)), e : E) -> ScopedJoinHandle(T)),
   __yo_io_native : (fn() -> Io)
 );
 impl(
@@ -14313,6 +14337,12 @@ impl(
   /// Spawn a `Future` as an independent task on this `Io`'s loop
   /// (`IoVTable.spawn`), returning a `JoinHandle`.
   spawn : __yo_io_spawn,
+  /// Start a `Future` as a scoped child of the calling task
+  /// (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, AFA-4), returning a
+  /// `ScopedJoinHandle` bound to the calling frame. Written only in an
+  /// `io.async` body whose row is `Io`; the child is joined on every path
+  /// out of the block that binds its handle.
+  spawn_scoped : __yo_io_spawn_scoped,
   /// The calling thread's native `Io`: its loop and the compiler's native
   /// table. It is what `main`, a `Thread` and a pool worker are handed, and
   /// what a program that drives async code from a sync `main` builds. It is a
@@ -14404,6 +14434,44 @@ impl(
   /// was joining through a handle keeps running. A raw `IoFuture` spawned
   /// directly is cancelled the same way.
   abort : (fn(self : &JoinHandle(T)) -> unit)(
+    __yo_join_handle_abort_raw((*void)(self.__future))
+  )
+);
+/// The end of a scoped child's join (`ScopedJoinHandle.join`, `std/async`):
+/// once the child is terminal, its result moves out (`.None` when it was
+/// aborted) and the handle's reference is released. It consumes the handle.
+extern(
+  "Yo",
+  __yo_scoped_join_handle_await : (fn(generic(T : Type), self : ScopedJoinHandle(T), io : Io) -> Option(T))
+);
+impl(
+  generic(T : Type),
+  ScopedJoinHandle(T),
+  /// Only an aborted parent's abort walk drops a handle (every other path
+  /// joins it): the drop aborts the child, which the walk waits for while
+  /// the child's operation is in flight, and releases the handle's
+  /// reference.
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      __yo_join_handle_abort_raw((*void)(self.__future));
+      __yo_join_handle_release_raw((*void)(self.__future));
+    })
+  )
+);
+impl(
+  generic(T : Type),
+  ScopedJoinHandle(T),
+  /// The child's current `FutureState`, read without blocking.
+  state : (fn(self : &ScopedJoinHandle(T)) -> FutureState)(
+    __yo_join_handle_state_raw((*void)(self.__future))
+  ),
+  /// The child's task as an untyped pointer, for the runtime externs that
+  /// take a task (`std/async`'s join waits). Valid while the handle is.
+  as_ptr : (fn(self : &ScopedJoinHandle(T)) -> *void)((*void)(self.__future)),
+  /// Cancel the child, as `JoinHandle.abort` does. The handle still has to
+  /// be joined: the join returns `.None` once the child's operation can no
+  /// longer touch what the child borrows.
+  abort : (fn(self : &ScopedJoinHandle(T)) -> unit)(
     __yo_join_handle_abort_raw((*void)(self.__future))
   )
 );

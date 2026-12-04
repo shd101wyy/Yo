@@ -3918,3 +3918,33 @@ is_maybe_sized_kind_spelling :: (fn(e : &AstExpr) -> bool)(
   )
 );
 export(is_maybe_sized_kind_spelling);
+/// The `return` nodes `try(...)` expands to, by id: an exit there is spelled
+/// `try` in a diagnostic (the AFA-4c ruling's D3), since the node itself is
+/// a `return` placed at the operand's end.
+(g_try_returns : RefCell(HashMap(usize, bool))) = RefCell(HashMap(usize, bool)).new(HashMap(usize, bool).new());
+/// Record every `return` in the expansion `e` of a `try(...)`.
+note_try_returns :: (fn(e : &AstExpr) -> unit)(
+  match(
+    e,
+    Rc(.FnCall(_, f, Rc(args), _, _)) => {
+      if(ast_expr_is_fn_call_of(e, BK_RETURN, Option(usize).None), {
+        id := ast_expr_id(e);
+        g_try_returns.with_mut({ id }(m) => {
+          _old := m.insert(id, true);
+        });
+      });
+      recur(&f.*);
+      (i : usize) = usize(0);
+      while(i < args.len(), i = (i + usize(1)), {
+        match(args.get_cloned(i), .Some(a) => recur(&a), .None => ());
+      });
+    },
+    Rc(.Atom(_, _)) => ()
+  )
+);
+/// `e` is a `return` a `try(...)` expanded to.
+is_try_return :: (fn(e : &AstExpr) -> bool)({
+  id := ast_expr_id(e);
+  g_try_returns.with({ id }(m) => m.contains_key(&id))
+});
+export(note_try_returns, is_try_return);

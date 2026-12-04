@@ -104,7 +104,8 @@
   no_origin_position_error,
   type_is_sized,
   unsized_by_value_error,
-  type_spells_checked_static
+  type_spells_checked_static,
+  type_holds_scoped_handle
 } :: import("../../types/utils.yo");
 { convert_comptime_type_to_runtime_type } :: import("../../types/env-lookup.yo");
 { type_to_string, register_type_display_name, type_display_name } :: import("../../types/string.yo");
@@ -2941,7 +2942,9 @@ Use \`::\` for compile-time definitions inside impl.`
     // bound to a value whose type carries an origin freezes the places those
     // origins name, from its initialization to its last use — the E0911
     // machinery sees the contract exactly as a `y := &x` binding's.
-    if(!effective_is_compile_time_only && ctx.is_evaluating_function_body_or_async_block.is_some() && (type_carries_origin(&final_lhs_type) || type_spells_checked_static(&final_lhs_type)), {
+    // A value holding a scoped task's handle freezes what the task borrows
+    // (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, rule 4).
+    if(!effective_is_compile_time_only && ctx.is_evaluating_function_body_or_async_block.is_some() && (type_carries_origin(&final_lhs_type) || (type_spells_checked_static(&final_lhs_type) || type_holds_scoped_handle(&final_lhs_type))), {
       bind(expr, &rhs, &var_name, &actual_lhs_tok, &env, ctx, exn);
     });
     if(!effective_is_compile_time_only && type_carries_origin(&final_lhs_type), {
@@ -3084,7 +3087,7 @@ Use \`::\` for compile-time definitions inside impl.`
           while(rdi < rds.len(), {
             match(
               rds.get_cloned(rdi),
-              .Some(rd) => if(type_carries_origin(&rd.ty) && !(rd.variable_name == ""), {
+              .Some(rd) => if((type_carries_origin(&rd.ty) || type_holds_scoped_handle(&rd.ty)) && !(rd.variable_name == ""), {
                 match(
                   get_variables_from_env(&env, rd.variable_name.clone()).last_cloned(),
                   .Some(rd_var) => bind(expr, &rhs, &rd.variable_name, &rd_var.*.token, &env, ctx, exn),

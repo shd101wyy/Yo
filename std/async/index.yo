@@ -79,6 +79,24 @@ impl(
     })
   )
 );
+impl(
+  generic(T : Type),
+  ScopedJoinHandle(T),
+  /// Wait for the scoped child: a future that resolves to the child's result
+  /// (`.None` if it was aborted), `io.await(h.join(io), io)`. It consumes
+  /// the handle, which the future holds until the child is terminal:
+  /// aborting the joining task aborts the child and waits for it
+  /// (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, AFA-4).
+  join : (fn(self : Self, io : Io) -> Impl(Future(Option(T), Io)))(
+    io.async({ self }(io : Io) => {
+      w := IO_future.park(io);
+      unsafe(__yo_join_wait_add(&w, self.as_ptr()));
+      _w := io.await(w, io);
+      // Terminal now: this read returns without driving the loop.
+      __yo_scoped_join_handle_await(self, io)
+    })
+  )
+);
 /// The tasks of `handles`, as the raw pointers the join wait takes. The list
 /// keeps owning the handles; a pointer is valid while its handle is alive.
 _task_ptrs :: (fn(generic(T : Type), handles : &ArrayList(JoinHandle(T))) -> ArrayList(*void))({
