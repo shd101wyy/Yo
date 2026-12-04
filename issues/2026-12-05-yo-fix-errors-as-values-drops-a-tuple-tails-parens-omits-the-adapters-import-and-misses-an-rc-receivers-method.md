@@ -57,15 +57,15 @@ error[E0605]: Failed to call the type. Too many members provided. Expected 1 arg
 
 All three are in `src/fix-errors-as-values.yo`:
 
-1. The tail wrap writes `.Ok(` + the tail's source text + `)`; a tail that is a
-   parenthesized tuple loses its own parentheses to the wrap (the text between
-   them is spliced in) instead of being kept as one argument.
-2. The adapter insertion adds the adapter's lines but only `AnyError` to the
-   module's `std/error` import pick list; `Exception` is added only when the
-   module already names it.
-3. The call-site rewrite resolves a method call's receiver type without
-   looking through `.*` of an `Rc`, so the callee is not matched to the
-   converted definition.
+1. The tail walk wraps the tail with `_ev_wrap(st, a, b, ".Ok(", ")")`; for a
+   parenthesized tuple the wrapped range ends up inside the tuple's own
+   parentheses, so they are lost (the output is `.Ok(x, x)`). Not traced past
+   the tail walk.
+2. `_ev_import_any_error` adds only `AnyError` to the import that brings
+   `Exception` or `IoExn`; when that import brings only `IoExn`, the
+   `Exception(...)` of an inserted adapter has no binding.
+3. Not traced: the call-site matcher does not resolve a method call whose
+   receiver is `rc.*` to the converted definition.
 
 ## Fix
 
