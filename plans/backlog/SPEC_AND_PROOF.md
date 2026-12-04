@@ -1,6 +1,6 @@
 # Spec and proof: `logic` and `lemma` replace `ghost_fn`
 
-**Status:** BACKLOG — decided 2026-11-27 by VERDICTS-91 (Fable 5.2) and adopted by the maintainer the same day ("update the backlog directly with Fable's recommendation"). The spec-function form is spelled `logic` by VERDICTS-92 (Fable 5.2, adopted by the maintainer 2026-11-27: "lets go logic"), which replaced VERDICTS-91's `spec_fn`; no rule changed. PR 0 filed the seven false-proof S1s this verdict found (§2.1); PR 1a and 1b closed them under the `ghost_fn` spelling (v0.2.81). PR 2, Generation A (`logic` and `lemma`, `ghost_fn` read under std/ only, E0933 elsewhere), lands in v0.2.83; PR 4, Generation B, waits for a seed that carries it.
+**Status:** BACKLOG — decided 2026-11-27 by VERDICTS-91 (Fable 5.2) and adopted by the maintainer the same day ("update the backlog directly with Fable's recommendation"). The spec-function form is spelled `logic` by VERDICTS-92 (Fable 5.2, adopted by the maintainer 2026-11-27: "lets go logic"), which replaced VERDICTS-91's `spec_fn`; no rule changed. PR 0 filed the seven false-proof S1s this verdict found (§2.1); PR 1a and 1b closed them under the `ghost_fn` spelling (v0.2.81). PR 2, Generation A (`logic` and `lemma`, `ghost_fn` read under std/ only, E0933 elsewhere) and PR 3 (a lemma's labelled ghost value, `unproven` caps) landed; PR 4, Generation B (`std/spec`'s eight lines are `logic`; `BF_GHOST_FN`, the `std/` exception and E0933 are deleted, so `ghost_fn` is an ordinary unbound name), lands in v0.2.84 once `SEED_VERSION` is v0.2.83. Every PR of §8 has landed; the lemma library (T1) and `assert_by` remain.
 
 Fact base: `docs/en-US/FORMAL_VERIFICATION.md`, `plans/backlog/FORMAL_VERIFICATION.md`, `THEOREM_PROVING_DIRECTION.md`, `THEOREM_PROVING_NEXT.md`, `DEFAULT_ON_VERIFICATION.md`, `BEND_LAWS_AND_AGENT_LOOP_LESSONS.md` §A2, `std/spec/`, `src/verifier/vc.yo` and `src/evaluator/builtins/contracts.yo` on develop `a471c290c`, a census of every `ghost_fn` in the tree (§6), and 37 probes in `~/Workspace/Yo-wt/v0273/probe-ghost/` (29 `yo verify` runs, 8 compiled and executed) with the installed v0.2.80 and Z3 5.1.0 (§11). Nothing in the repository was edited or filed. *Judgment* marks an assessment.
 
@@ -292,7 +292,7 @@ Every row is an evaluator error, so `yo check` reports it in every mode. Codes a
 | 12 | a `logic` function called from exec (exists today) | reworded for `logic` | none |
 | 13 | `assumed()` on a `logic` function; a non-`()` body on an `assumed()` lemma | nothing to assume / an axiom has no proof | none |
 | 14 | `refine(T, p)` with `p` not a `logic` function (exists today) | reworded | none |
-| 15 | `ghost_fn` outside `std/` (Generation A only, §7) | not a builtin; `logic` or `lemma` | rename by shape |
+| 15 | `ghost_fn` outside `std/` (Generation A only, §7; E0933, deleted by Generation B, PR 4) | not a builtin; `logic` or `lemma` | rename by shape |
 
 Verifier reports that change: a `while` without `decreases` in a lemma is a subset error naming the loop; "not spec-transparent" gains the reasons "its body can panic" and "its body has a loop"; a recursive `logic` function without `decreases` keeps today's subset error, reworded.
 
