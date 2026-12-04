@@ -13,7 +13,11 @@ E-6a: `Future(T)` means the row `Io`, `io.await(f)` and `io.spawn(f)` take
 the receiver as the bundle, and `yo fix --future-io-row` drops the spelled
 row. AFA-4b adds the box builtin, `__yo_box_future_new(f)` (one type
 parameter; one task block per box, which an await starts in place and a spawn
-makes the task), and a per-type `io_offset` in every task header's table.** The fact base is `origin/develop`
+makes the task), and a per-type `io_offset` in every task header's table.
+AFA-4c starts with the `alloc` argument: `io.spawn(f, e, alloc : .Some(a))`
+and `__yo_box_future_new(f, alloc : .Some(a))` place the task block in `a`,
+which takes it back on release; an operand that is already a block is a
+check-time error (the AFA-4c ruling of 2026-12-03, Q-A).** The fact base is `origin/develop`
 `1ce232268`. The probes ran on a develop binary carrying the E0614 rider
 (VERDICTS-80), with its own std; their sources and logs are the
 `v81-probes/` directory of the verdict (`MEASURED.txt`).

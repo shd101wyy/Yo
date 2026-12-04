@@ -8,6 +8,7 @@ import("std/libc/stdio");
 { ArrayList } :: import("std/collections/array-list");
 { sleep } :: import("std/sys/timer");
 { RefCell } :: import("std/sync/refcell");
+{ GlobalAllocator } :: import("std/allocator");
 
 // ---------------------------------------------------------------------------
 // 1. state() on a completed task reads Completed without blocking
@@ -360,4 +361,66 @@ test("Option.take moves a handle out of an optional slot", {
     .None => assert(false, "the slot held a handle")
   );
   assert(slot.is_none(), "take left .None");
+});
+
+// ---------------------------------------------------------------------------
+// `io.spawn(f, e, alloc : a)` places the task block (plans/backlog/ALLOCATION_FREE_ASYNC.md
+// §2, AFA-4): the block comes from `a` and goes back to it on release.
+// ---------------------------------------------------------------------------
+_Placed :: struct(allocs : usize, frees : usize);
+derive(_Placed, Copy, Clone);
+_placed_alloc :: (fn(ctx : ?*void, size : usize, align : usize) -> ?*void)({
+  c := (*_Placed)(ctx.unwrap());
+  unsafe(c.*.allocs = (c.*.allocs + usize(1)));
+  GlobalAllocator.malloc(size)
+});
+_placed_realloc :: (fn(ctx : ?*void, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(GlobalAllocator.realloc(ptr, new_size));
+_placed_free :: (fn(ctx : ?*void, ptr : ?*void, size : usize, align : usize) -> unit)({
+  c := (*_Placed)(ctx.unwrap());
+  unsafe(c.*.frees = (c.*.frees + usize(1)));
+  GlobalAllocator.free(ptr);
+});
+_PLACED_VTABLE := AllocatorVTable(alloc : _placed_alloc, realloc : _placed_realloc, free : _placed_free);
+_placed_one :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));
+_placed_slow :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    io.await(sleep(u64(1), io));
+    i32(2)
+  })
+);
+test("A spawn's alloc places the task block and takes it back", {
+  counts := _Placed(allocs : usize(0), frees : usize(0));
+  heap := Allocator(ctx : .Some((*void)(addr_of(counts))), vtable : addr_of(_PLACED_VTABLE));
+  {
+    h1 := io.spawn(_placed_one(io), io, alloc : .Some(heap));
+    h2 := io.spawn(_placed_slow(io), alloc : .Some(heap));
+    assert(counts.allocs == usize(2), "both blocks from the allocator");
+    assert(match(h1.await(io), .Some(v) => v, .None => i32(0)) == i32(1), "a body with no await");
+    assert(match(h2.await(io), .Some(v) => v, .None => i32(0)) == i32(2), "a body that parks");
+  };
+  assert(counts.frees == usize(2), "both blocks went back to the allocator");
+});
+test("A spawn's alloc : .None is the global allocator", {
+  counts := _Placed(allocs : usize(0), frees : usize(0));
+  h := io.spawn(_placed_one(io), io, alloc : .None);
+  assert(match(h.await(io), .Some(v) => v, .None => i32(0)) == i32(1), "the result");
+  assert(counts.allocs == usize(0), "nothing placed");
+});
+test("A placed task spawned inside a task, and an aborted one", {
+  counts := _Placed(allocs : usize(0), frees : usize(0));
+  heap := Allocator(ctx : .Some((*void)(addr_of(counts))), vtable : addr_of(_PLACED_VTABLE));
+  {
+    outer := io.async((io : Io) => match(io.spawn(_placed_slow(io), io, alloc : .Some(heap)).await(io), .Some(v) => v, .None => i32(0)));
+    assert(io.await(outer) == i32(2), "spawned and joined in a task");
+    h := io.spawn(_placed_slow(io), io, alloc : .Some(heap));
+    h.abort();
+    assert(h.await(io).is_none(), "the aborted placed task reads .None");
+  };
+  assert((counts.allocs == usize(2)) && (counts.frees == usize(2)), "each placed block went back once");
+});
+test("A spawn's alloc is checked", {
+  comptime_expect_error(io.spawn(_placed_one(io), io, alloc : i32(1)), "is an `Option(Allocator)`");
+  // The AFA-4c ruling's D1: a box is a block already.
+  comptime_expect_error(io.spawn(__yo_box_future_new(_placed_one(io)), io, alloc : .None), "cannot place this task");
+  assert(true, "rejected at check time");
 });

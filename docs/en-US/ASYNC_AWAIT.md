@@ -217,6 +217,7 @@ io.async(fn)                  // Create a cold Future (lazy, doesn't start)
 io.await(future, e)           // Consume the Future: start it if cold, wait, return (move out) its result
 io.state(&future)             // Query the current state of a Future (returns FutureState); borrows it
 io.spawn(future, e)           // Consume a cold Future and start it without waiting, returns JoinHandle(T)
+io.spawn(future, e, alloc : .Some(a)) // The same, with the task's block allocated from `a` (an `Allocator`)
 handle.await(io)              // Consume the handle: wait for the task, return Option(T) (.None on unwind); a BLOCKING wait for main / plain fns
 handle.join(io)               // Consume the handle into a Future of the same Option(T) (std/async): the form for inside a task
 handle.state()                // Borrow the handle: the task's FutureState (also is_finished(), abort(), as_ptr())
@@ -1367,6 +1368,12 @@ share one field when their C type is the same, heap-owning values included.
 Measured on x86_64, a task with one await and a small capture is 88 bytes.
 Sixteen sequential awaits whose results are all used at the end take 152
 bytes, of which 60 are the fifteen results still waiting to be added.
+
+`io.spawn(future, e, alloc : .Some(a))` takes the task's block from the
+allocator `a` instead, as `Box.new(v, alloc : .Some(a))` does, and gives it
+back to `a` when the task is released. `alloc : .None` is the default. The
+argument places only a cold `io.async` future: a box's block already exists,
+so `io.spawn` of a box with `alloc` is an error.
 
 ## Performance Characteristics
 

@@ -1872,6 +1872,23 @@ _push_shared_slot_drop :: (fn(field_name : &String, overlapping_slots : &ArrayLi
     );
   });
 });
+/// The placed constructor of the future value `fv` whose cell is
+/// `struct_name`: `<constructor>_in(alloc, value)` (plans/backlog/ALLOCATION_FREE_ASYNC.md
+/// §2, AFA-4), what `io.spawn(f, e, alloc : .Some(a))` starts the task with.
+/// The cell comes from `a` with the owner prefix in front
+/// (`__yo_rc_alloc_in`), and the header's tag bit sends its release back to
+/// `a` (`__yo_sm_give` keeps no tagged block; `__yo_rc_free`). A NULL vtable,
+/// `alloc : .None`, is the plain constructor. `stat` is the cell counter.
+_placed_future_constructor :: (fn(struct_name : &String, fv : &FutureValueInfo, stat : &String) -> String)(
+  `${struct_name.*}* ${fv.constructor.clone()}_in(__yo_alloc_scope_t __yo_sc, ${fv.c_name.clone()} __value) {
+  if (__yo_sc.vtable == NULL) return ${fv.constructor.clone()}(__value);
+  ${struct_name.*}* sm = (${struct_name.*}*)__yo_rc_alloc_in(__yo_sc, sizeof(${struct_name.*}), _Alignof(${struct_name.*}));
+  __YO_ASYNC_STAT(${stat.*});
+  ${struct_name.*}_init(sm, __value);
+  sm->header.ref_count |= __YO_RC_TAG;  // released through its allocator
+  return sm;
+}`
+);
 /// The allocation of a future of type `struct_name`: one from its type's pool
 /// (phase 7; the dispose dispatch gives released ones back). A task is never
 /// placed: it is global, as every creation without an `alloc` argument is
@@ -2005,6 +2022,16 @@ generate_async_block_constructor :: (
   context.base.emitter.emit_line("");
   context.base.emitter.emit_line("  return sm;");
   context.base.emitter.emit_line("}");
+  match(
+    &future_value,
+    .Some(fv) => {
+      // Declared here, not with the value (`register_future_value`), whose
+      // prototypes precede the allocator types; every start site is code.
+      context.base.emitter.emit_declaration_string_line(`${struct_name.*}* ${fv.constructor.clone()}_in(__yo_alloc_scope_t __yo_sc, ${fv.c_name.clone()} __value);`);
+      context.base.emitter.emit_string_line(_placed_future_constructor(struct_name, fv, &String.from("__YO_AS_SM_CELLS")));
+    },
+    .None => ()
+  );
   context.base.emitter.emit_line("");
 });
 /// The read of the enclosing state machine's slot `sm_code` that a nested
@@ -4586,6 +4613,7 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
   context.base.emitter.emit_declaration_string_line(`  ${struct_name.clone()}_init(sm, __value);`);
   context.base.emitter.emit_declaration_line("  return sm;");
   context.base.emitter.emit_declaration_line("}");
+  context.base.emitter.emit_declaration_string_line(_placed_future_constructor(&struct_name, &fv, &String.from("__YO_AS_SYNC_CELLS")));
   context.base.emitter.emit_declaration_line("");
   sync_site := _block_site(expr);
   _emit_sync_frame(&struct_name, &fv, &sync_site, &result_type, &result_type_c_name, &ccn, &eff_capture_type, &sync_param_slots, &cfn, &closure_param_args, &capture_inline_lines, &future_trait_type, closure_call_type, context);
