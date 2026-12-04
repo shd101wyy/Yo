@@ -87,7 +87,6 @@ _deps1 :: (fn(a : &String) -> ArrayList(String))({
 /// becomes the helper's result (the loud handlers in the test below unwind
 /// unit for the same reason).
 _resolve_default_or_error :: (fn(io : Io) -> Result(String, String))({
-  
   Result(String, String).Ok(match(_resolve_c_compiler(&Option(String).None, io), .Ok(v) => v, .Err(err) => return(Result(String, String).Err(err.*.to_string()))))
 });
 test("build_dag: empty step produces a single-node DAG", {
@@ -443,7 +442,6 @@ test("the build's default C compiler is probed, not the literal clang", {
   // `_resolve_default_or_error`, whose handler unwinds past IT with the
   // error string.
 
-  
   cwd_str := match(current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
   // Arm the child gate AFTER this body's own check has run: every probe
   // child inherits it and exits at the gate instead of re-running the file.
@@ -472,10 +470,14 @@ test("the build's default C compiler is probed, not the literal clang", {
   );
   cur_path := match(env.var(`PATH`), .Ok(pv) => pv, .Err(_) => String.new());
   _sp := env.set_var(String.from("PATH"), scratch.clone());
-  cc_only := match(_resolve_c_compiler(&Option(String).None, io), .Ok(v) => v, .Err(err) => {
-        assert(false, `unexpected error while resolving the default cc: ${err.*.to_string()}`);
-        return(());
-      });
+  cc_only := match(
+    _resolve_c_compiler(&Option(String).None, io),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, `unexpected error while resolving the default cc: ${err.*.to_string()}`);
+      return(());
+    }
+  );
   // clang present again: the probe's first candidate must win over cc.
   match(
     io.await(
@@ -488,15 +490,23 @@ test("the build's default C compiler is probed, not the literal clang", {
       return(());
     }
   );
-  clang_first := match(_resolve_c_compiler(&Option(String).None, io), .Ok(v) => v, .Err(err) => {
-        assert(false, `unexpected error while resolving the default cc: ${err.*.to_string()}`);
-        return(());
-      });
+  clang_first := match(
+    _resolve_c_compiler(&Option(String).None, io),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, `unexpected error while resolving the default cc: ${err.*.to_string()}`);
+      return(());
+    }
+  );
   // An explicit --cc wins without probing: gcc is NOT on the masked PATH.
-  explicit := match(_resolve_c_compiler(&Option(String).Some(String.from("gcc")), io), .Ok(v) => v, .Err(err) => {
-        assert(false, `unexpected error while resolving the default cc: ${err.*.to_string()}`);
-        return(());
-      });
+  explicit := match(
+    _resolve_c_compiler(&Option(String).Some(String.from("gcc")), io),
+    .Ok(v) => v,
+    .Err(err) => {
+      assert(false, `unexpected error while resolving the default cc: ${err.*.to_string()}`);
+      return(());
+    }
+  );
   // No compiler anywhere: the same named error `yo compile` raises, not a
   // bare ENOENT from the first child spawn.
   _sp2 := env.set_var(String.from("PATH"), empty.clone());

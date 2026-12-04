@@ -360,7 +360,8 @@ set_tree_writable :: (
         try(e.await(set_permissions(&p, FilePermission(mode : new_bits), e), e));
       });
     });
-   .Ok(()) })
+    .Ok(())
+  })
 });
 /// Is the tree at `dir` still writable at its root (a tree landed before
 /// store trees were made read-only)?
@@ -378,7 +379,8 @@ remove_store_tree :: (fn(dir : &String, io : Io) -> Impl(Future(Result(unit, Any
   io.async((e : Io) => {
     try(e.await(set_tree_writable(owned_dir.clone(), true, e), e));
     try(e.await(remove_dir_all(Path.new(owned_dir.clone()), e), e));
-   .Ok(()) })
+    .Ok(())
+  })
 });
 // ---------------------------------------------------------------------------
 // Git children
@@ -506,7 +508,8 @@ release_store_lock :: (
   io.async({ lock : &lock.* }(e : Io) => {
     _ := flock(lock.file.fd(), LOCK_UN);
     try(e.await(lock.file.close(e), e));
-   .Ok(()) })
+    .Ok(())
+  })
 );
 /// A fresh name component for a temporary directory inside the store.
 _random_suffix :: (fn() -> String)({
@@ -633,7 +636,8 @@ _mirror_fetch :: (
       .None => ()
     );
     _ := try(e.await(cmd.status(e), e));
-   .Ok(()) })
+    .Ok(())
+  })
 });
 /// Bring `commit` into the mirror: nothing when it is already there, else a
 /// full `fetch origin` (every ref, incremental), else a direct fetch of the
@@ -671,18 +675,21 @@ ensure_commit :: (
     try(e.await(_mirror_fetch(owned_mirror.clone(), Option(String).Some(owned_commit.clone()), e), e));
     has_after_direct := try(e.await(_mirror_has_commit(owned_mirror.clone(), owned_commit.clone(), e), e));
     if(!has_after_direct, {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_coded_error(
-              E_DEP_FETCH_FAILED,
-              `commit ${owned_commit} of ${owned_url} could not be fetched (not reachable from any ref, and the remote refuses direct commit fetches)`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_coded_error(
+                E_DEP_FETCH_FAILED,
+                `commit ${owned_commit} of ${owned_url} could not be fetched (not reachable from any ref, and the remote refuses direct commit fetches)`
+              )
             )
           )
         )
-      ));
+      );
     });
-   .Ok(()) })
+    .Ok(())
+  })
 });
 /// Write the tree at `commit` into `dest` (created here) through a throwaway
 /// index, so the bare mirror stays untouched. `.git` never enters the store.
@@ -719,7 +726,8 @@ _extract_tree :: (
     if(!status.success(), {
       return(.Err(dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, `git checkout of ${owned_commit} failed`)))));
     });
-   .Ok(()) })
+    .Ok(())
+  })
 });
 // ---------------------------------------------------------------------------
 // The tag index
@@ -758,7 +766,8 @@ write_tags_index :: (
   io.async((e : Io) => {
     try(e.await(create_dir_all(Path.new(get_index_dir(owned_cache_root.clone())), e), e));
     try(e.await(write_string(Path.new(tags_index_path(&owned_cache_root, &owned_url)), &owned_text, e), e));
-   .Ok(()) })
+    .Ok(())
+  })
 });
 // ---------------------------------------------------------------------------
 // The projects registry
@@ -809,7 +818,8 @@ _write_projects :: (
       i = (i + usize(1));
     });
     try(e.await(write_string(Path.new(projects_registry_path(&owned_cache_root)), &text, e), e));
-   .Ok(()) })
+    .Ok(())
+  })
 });
 _contains_string :: (fn(list : &ArrayList(String), item : &String) -> bool)({
   (i : usize) = usize(0);
@@ -839,7 +849,8 @@ record_project :: (
     });
     projects.push(owned_project_dir.clone());
     try(e.await(_write_projects(&owned_cache_root, &projects, e), e));
-   .Ok(()) })
+    .Ok(())
+  })
 });
 // ---------------------------------------------------------------------------
 // Fetching one package
@@ -916,9 +927,11 @@ fetch_package :: (
       commit = match(&from_mirror, .Some(c) => c.clone(), .None => String.new());
     });
     if(needs_ls_remote && offline && (commit.len() == usize(0)), {
-      return(.Err(
-        dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, `--offline: resolving "${owned_name}" (${owned_url} @ ${owned_ref}) to a commit needs the network`)))
-      ));
+      return(
+        .Err(
+          dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, `--offline: resolving "${owned_name}" (${owned_url} @ ${owned_ref}) to a commit needs the network`)))
+        )
+      );
     });
     if(needs_ls_remote && !offline, {
       if(verbose, {
@@ -971,16 +984,18 @@ fetch_package :: (
       try(e.await(set_tree_writable(known_dir.clone(), false, e), e));
     });
     if(have_tree && !rehash_matches && !repair, {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_coded_error(
-              E_STORE_INTEGRITY_MISMATCH,
-              `the store tree of "${owned_name}" was modified after it was fetched: ${known_dir} hashes to ${actual_hash}, and yo.lock records ${expected}. Run \`yo install\` to re-fetch it.`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_coded_error(
+                E_STORE_INTEGRITY_MISMATCH,
+                `the store tree of "${owned_name}" was modified after it was fetched: ${known_dir} hashes to ${actual_hash}, and yo.lock records ${expected}. Run \`yo install\` to re-fetch it.`
+              )
             )
           )
         )
-      ));
+      );
     });
     if(have_tree && !rehash_matches, {
       println(`  ${owned_name}: the stored tree ${expected} does not hash to its name — re-fetching`);
@@ -1007,16 +1022,18 @@ fetch_package :: (
     if(mismatch, {
       try(e.await(remove_dir_all(Path.new(tmp.clone()), e), e));
       try(e.await(release_store_lock(&lock, e), e));
-      return(.Err(
-        dyn(
-          Box.new(
-            format_coded_error(
-              E_STORE_INTEGRITY_MISMATCH,
-              `integrity mismatch for "${owned_name}" at ${commit}: yo.lock records ${expected}, the fetched tree hashes to ${integrity}. If the dependency's history was rewritten, run \`yo update ${owned_name}\`.`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_coded_error(
+                E_STORE_INTEGRITY_MISMATCH,
+                `integrity mismatch for "${owned_name}" at ${commit}: yo.lock records ${expected}, the fetched tree hashes to ${integrity}. If the dependency's history was rewritten, run \`yo update ${owned_name}\`.`
+              )
             )
           )
         )
-      ));
+      );
     });
     final_dir := match(
       store_tree_dir(owned_cache_root.clone(), integrity.clone()),
@@ -1205,15 +1222,17 @@ gc_store :: (
     indexes_removed := try(e.await(_sweep_dir(get_index_dir(owned_cache_root.clone()), String.from(".tags"), &remote_keys, false, e), e));
     context_removed := try(e.await(_sweep_dir(get_context_dir(owned_cache_root.clone()), String.new(), &owned_context_keep, true, e), e));
     try(e.await(release_store_lock(&lock, e), e));
-    .Ok(GcReport(
-      projects_kept : kept_projects.len(),
-      projects_forgotten : (projects.len() - kept_projects.len()),
-      trees_kept : trees_kept,
-      trees_removed : trees_removed_dirs,
-      mirrors_removed : mirrors_removed,
-      indexes_removed : indexes_removed,
-      context_dirs_removed : context_removed
-    ))
+    .Ok(
+      GcReport(
+        projects_kept : kept_projects.len(),
+        projects_forgotten : (projects.len() - kept_projects.len()),
+        trees_kept : trees_kept,
+        trees_removed : trees_removed_dirs,
+        mirrors_removed : mirrors_removed,
+        indexes_removed : indexes_removed,
+        context_dirs_removed : context_removed
+      )
+    )
   })
 });
 // ---------------------------------------------------------------------------

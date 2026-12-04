@@ -1067,7 +1067,8 @@ _add_requirement :: (
       state.*.*.packages.with_mut({ pkg }(ps) => ps.push(pkg));
     }
   );
- .Ok(()) });
+  .Ok(())
+});
 /// Drop every requirement `requirer` contributed (before it is re-expanded).
 _drop_requirements_of :: (fn(state : &Rc(_State), requirer : &String) -> unit)({
   rq := requirer.clone();
@@ -1121,7 +1122,8 @@ _expand_package :: (
   state.*.*.packages.with_mut({ pi, pkg_dir }(ps) => {
     ps(pi).expanded_dir = pkg_dir;
   });
- .Ok(()) });
+  .Ok(())
+});
 /// The choice a reused lock entry stands for: its ref, as a version when
 /// it parses as one (so the lock keeps its `version`), else as an exact ref
 /// (a tag that is not a version, a commit, or a branch name whose commit the
@@ -1247,9 +1249,11 @@ _resolve_package :: (
       indexed = from_index;
     });
     if(fetch_tags && state.*.options.offline && indexed.is_none(), {
-      return(.Err(
-        dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, `--offline: resolving "${pkg.name}" needs the tags of ${pkg.url}, and the cache has no tag list for it`)))
-      ));
+      return(
+        .Err(
+          dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, `--offline: resolving "${pkg.name}" needs the tags of ${pkg.url}, and the cache has no tag list for it`)))
+        )
+      );
     });
     if(fetch_tags && state.*.options.offline, {
       t_url := pkg.url.clone();
@@ -1314,9 +1318,11 @@ _resolve_package :: (
     cached_branch := _cached_branch(&state, pkg.url.clone());
     resolve_branch := (is_default && (ref_text.len() == usize(0)) && cached_branch.is_none());
     if(resolve_branch && state.*.options.offline, {
-      return(.Err(
-        dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, `--offline: resolving the default branch of ${pkg.url} ("${pkg.name}") needs the network`)))
-      ));
+      return(
+        .Err(
+          dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, `--offline: resolving the default branch of ${pkg.url} ("${pkg.name}") needs the network`)))
+        )
+      );
     });
     if(resolve_branch, {
       branch := try(e.await(resolve_default_branch(remote.clone(), e), e));
@@ -1340,22 +1346,24 @@ _resolve_package :: (
     from_lock := (reuse && (old_ref == ref_text));
     locked_commit := if(from_lock, Option(String).Some(old_commit.clone()), Option(String).None);
     expected_integrity := if(from_lock, Option(String).Some(old_integrity.clone()), Option(String).None);
-    fetched := try(e.await(
-      fetch_package(
-        state.*.cache_root.clone(),
-        pkg.name.clone(),
-        remote.clone(),
-        ref_text.clone(),
-        &locked_commit,
-        &expected_integrity,
-        refresh && chosen.is_branch(),
-        state.*.options.offline,
-        state.*.options.repair_store,
-        verbose,
+    fetched := try(
+      e.await(
+        fetch_package(
+          state.*.cache_root.clone(),
+          pkg.name.clone(),
+          remote.clone(),
+          ref_text.clone(),
+          &locked_commit,
+          &expected_integrity,
+          refresh && chosen.is_branch(),
+          state.*.options.offline,
+          state.*.options.repair_store,
+          verbose,
+          e
+        ),
         e
-      ),
-      e
-    ));
+      )
+    );
     new_dir := if(pkg.subdir.len() > usize(0), abs_under(fetched.dir.clone(), pkg.subdir.clone()), fetched.dir.clone());
     if(!file_exists_sync(new_dir.clone()), {
       return(.Err(dyn(Box.new(`Error: dependency "${pkg.name}": ${pkg.url} @ ${ref_text} has no directory "${pkg.subdir}"`))));
@@ -1483,9 +1491,11 @@ resolve_and_fetch :: (
       .None => ()
     );
     if(options.locked && read.absent, {
-      return(.Err(
-        dyn(Box.new(format_coded_error(E_LOCK_MISMATCH, String.from("--locked: there is no yo.lock to obey. Run 'yo install' once without --locked."))))
-      ));
+      return(
+        .Err(
+          dyn(Box.new(format_coded_error(E_LOCK_MISMATCH, String.from("--locked: there is no yo.lock to obey. Run 'yo install' once without --locked."))))
+        )
+      );
     });
     state := Rc.new(
       _State(
@@ -1525,16 +1535,18 @@ resolve_and_fetch :: (
     new_lock := _build_lock(&state);
     unchanged := lock_files_equal(&read.lock, &new_lock);
     if(options.locked && !unchanged, {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_coded_error(
-              E_LOCK_MISMATCH,
-              `--locked: yo.lock is out of date:${_lock_diff(&read.lock, &new_lock)}\nRun 'yo install' without --locked to update it.`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_coded_error(
+                E_LOCK_MISMATCH,
+                `--locked: yo.lock is out of date:${_lock_diff(&read.lock, &new_lock)}\nRun 'yo install' without --locked to update it.`
+              )
             )
           )
         )
-      ));
+      );
     });
     write_lock := (!unchanged || read.absent);
     if(write_lock, {

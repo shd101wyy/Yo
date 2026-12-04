@@ -4512,7 +4512,6 @@ _physical_memory_mb :: (fn() -> usize)(
 /// Linux: `MemTotal` from /proc/meminfo, then the cgroup v2 `memory.max` of
 /// this process's cgroup when that is a number.
 _physical_memory_mb_linux :: (fn() -> usize)({
-  
   (total_mb : usize) = usize(0);
   lines := String.from_bytes(match(read_file_sync(String.from("/proc/meminfo")), .Ok(v) => v, .Err(_err) => return(usize(0)))).split(String.from("\n"));
   (li : usize) = usize(0);
@@ -6820,7 +6819,6 @@ _peak_rss_mb :: (fn() -> usize)(
   )
 );
 _peak_rss_mb_linux :: (fn() -> usize)({
-  
   status := String.from_bytes(match(read_file_sync(String.from("/proc/self/status")), .Ok(v) => v, .Err(_err) => return(usize(0))));
   lines := status.split(String.from("\n"));
   (li : usize) = usize(0);
@@ -6839,7 +6837,6 @@ _peak_rss_mb_linux :: (fn() -> usize)({
 });
 /// Linux: field 2 of `/proc/self/statm` is the resident page count.
 _current_rss_mb_linux :: (fn() -> usize)({
-  
   statm_bytes := match(read_file_sync(String.from("/proc/self/statm")), .Ok(v) => v, .Err(_err) => return(usize(0)));
   fields := String.from_bytes(statm_bytes).split(String.from(" "));
   match(
@@ -7094,7 +7091,6 @@ _test_fork_wait_any_posix :: (fn() -> _TestForkExit)({
 });
 /// A whole file's bytes as text, or "" when it cannot be read.
 _test_fork_slurp :: (fn(path : &String) -> String)({
-  
   String.from_bytes(match(read_file_sync(path), .Ok(v) => v, .Err(_err) => return(String.new())))
 });
 _test_fork_unlink :: (fn(path : &String) -> unit)({
@@ -9203,21 +9199,25 @@ run_add_cmd :: (
   if(!package_seen, {
     exn.throw(dyn(Box.new(`add: missing package. ${usage}`)));
   });
-  match(io.await(
-    run_add(
-      AddOptions(
-        package_spec : package_spec,
-        dev : dev,
-        subdir : subdir,
-        name : name,
-        branch : branch,
-        rev : rev,
-        verbose : verbose
+  match(
+    io.await(
+      run_add(
+        AddOptions(
+          package_spec : package_spec,
+          dev : dev,
+          subdir : subdir,
+          name : name,
+          branch : branch,
+          rev : rev,
+          verbose : verbose
+        ),
+        io
       ),
       io
     ),
-    io
-  ), .Ok(v) => v, .Err(err) => exn.throw(err));
+    .Ok(v) => v,
+    .Err(err) => exn.throw(err)
+  );
 });
 /// Run the `remove` subcommand — delete a dependency from `yo.toml` and prune
 /// it from `yo.lock`.
@@ -9300,13 +9300,17 @@ run_install_cmd :: (
     );
     ai = (ai + usize(1));
   });
-  match(io.await(
-    run_install(
-      InstallOptions(update : false, names : ArrayList(String).new(), latest : false, locked : locked, offline : offline, verbose : verbose),
+  match(
+    io.await(
+      run_install(
+        InstallOptions(update : false, names : ArrayList(String).new(), latest : false, locked : locked, offline : offline, verbose : verbose),
+        io
+      ),
       io
     ),
-    io
-  ), .Ok(v) => v, .Err(err) => exn.throw(err));
+    .Ok(v) => v,
+    .Err(err) => exn.throw(err)
+  );
 });
 /// Run the `update` subcommand — re-resolve dependencies within their
 /// requirements (all, or the named ones) and rewrite `yo.lock`.
@@ -9344,10 +9348,14 @@ run_update_cmd :: (
     );
     ai = (ai + usize(1));
   });
-  match(io.await(
-    run_install(InstallOptions(update : true, names : names, latest : latest, locked : false, offline : offline, verbose : verbose), io),
-    io
-  ), .Ok(v) => v, .Err(err) => exn.throw(err));
+  match(
+    io.await(
+      run_install(InstallOptions(update : true, names : names, latest : latest, locked : false, offline : offline, verbose : verbose), io),
+      io
+    ),
+    .Ok(v) => v,
+    .Err(err) => exn.throw(err)
+  );
 });
 /// Run the `build` subcommand — evaluate `build.yo` and execute the requested
 /// steps (default: `install`).
@@ -9376,11 +9384,15 @@ _build_round_watch :: (fn(opts : &mut BuildOptions, io : Io) -> bool)({
     .None => mm_set_shared_expr_info_table(expr_info_table_new()),
     .Some(_) => ()
   );
-  
-  match(io.await(run_build(opts, io), io), .Ok(v) => v, .Err(err) => {
-        eprintln(`build: FAILED — ${err.*.to_string()}`);
-        return(false)
-      });
+
+  match(
+    io.await(run_build(opts, io), io),
+    .Ok(v) => v,
+    .Err(err) => {
+      eprintln(`build: FAILED — ${err.*.to_string()}`);
+      return(false)
+    }
+  );
   true
 });
 /// `-j N` — nodes per DAG level (§4.8). Zero, a non-number or a negative
@@ -10082,13 +10094,11 @@ _read_update_cache :: (fn(io : Io) -> Option(LatestRelease))({
 /// Record an answer; a cache that cannot be written only costs the next
 /// command a refresh.
 _record_latest_release :: (fn(r : &LatestRelease, io : Io) -> unit)({
-  
   match(io.await(write_latest_release(r, io), io), .Ok(v) => v, .Err(_e) => return(()));
 });
 /// The `.yo-version` pin governing `cwd`, or `.None` (also for an unreadable
 /// or invalid file: the pre-dispatch reports those).
 _project_pin :: (fn(cwd : &String, io : Io) -> Option(String))({
-  
   match(io.await(read_yo_version(Path.new(cwd.clone()), io), io), .Ok(v) => v, .Err(_e) => return(Option(String).None))
 });
 /// True when argv asks for machine-readable output: a `--json…`/`…-json`
@@ -10164,7 +10174,6 @@ _update_notice :: (
 /// the answer. Prints nothing. On a failure the stamped old answer stands for
 /// a day.
 run_update_check_refresh :: (fn(io : Io) -> unit)({
-  
   previous := match(
     _read_update_cache(io),
     .Some(r) => r,
@@ -12066,7 +12075,7 @@ main :: (fn(io : Io) -> unit)({
       .Ok(oc) => oc,
       .Err(_) => match(current_dir(), .Ok(cp) => cp.to_string(), .Err(_) => String.from("."))
     );
-    
+
     pinned_opt := match(io.await(read_yo_version(Path.new(dispatch_cwd.clone()), io), io), .Ok(v) => v, .Err(_pe) => return(()));
     if(!subcmd.starts_with("__"), {
       _update_notice(&argv, &err_format, &pinned_opt, io);

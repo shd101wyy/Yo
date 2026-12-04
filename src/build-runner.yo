@@ -603,7 +603,8 @@ _evaluate_dependency_build_file :: (
   owned_build_file := build_file.clone();
   owned_dep_name := dep_name.clone();
   owned_defines := defines.clone();
-  io.async((e : Io) => { e_exn := Exception(throw : (err -> unwind(.Err(err))));
+  io.async((e : Io) => {
+    e_exn := Exception(throw : (err -> unwind(.Err(err))));
     mut(scratch) := BuildRegistry.new();
     scratch.cli_options = _namespaced_defines(owned_dep_name.clone(), &owned_defines);
     dep_manifest_opt := try(project_manifest(owned_dep_dir.clone()));
@@ -664,11 +665,13 @@ _evaluate_dependency_builds :: (
       );
       build_file := `${dir}/build.yo`;
       if(!file_exists_sync(build_file.clone()), {
-        return(.Err(
-          dyn(
-            Box.new(`Error: dependency "${r.dependency_name}" has no build.yo, so .artifact("${r.artifact_name}") has nothing to build (looked for ${build_file}).`)
+        return(
+          .Err(
+            dyn(
+              Box.new(`Error: dependency "${r.dependency_name}" has no build.yo, so .artifact("${r.artifact_name}") has nothing to build (looked for ${build_file}).`)
+            )
           )
-        ));
+        );
       });
       // Already merged by an earlier reference to the same artifact.
       merged := match(
@@ -677,10 +680,12 @@ _evaluate_dependency_builds :: (
         .None => false
       );
       if(!merged, {
-        dep_reg := try(e.await(
-          _evaluate_dependency_build_file(r.dependency_name.clone(), dir.clone(), build_file.clone(), &owned_defines, e),
-          e
-        ));
+        dep_reg := try(
+          e.await(
+            _evaluate_dependency_build_file(r.dependency_name.clone(), dir.clone(), build_file.clone(), &owned_defines, e),
+            e
+          )
+        );
         art := match(
           dep_reg.find_artifact(r.artifact_name.clone()),
           .Some(a) => a,
@@ -690,11 +695,13 @@ _evaluate_dependency_builds :: (
         );
         is_lib := match(art.kind, .StaticLibrary => true, _ => false);
         if(!is_lib, {
-          return(.Err(
-            dyn(
-              Box.new(`Error: dependency "${r.dependency_name}": "${r.artifact_name}" is not a static library, and only a static library can be linked into this project.`)
+          return(
+            .Err(
+              dyn(
+                Box.new(`Error: dependency "${r.dependency_name}": "${r.artifact_name}" is not a static library, and only a static library can be linked into this project.`)
+              )
             )
-          ));
+          );
         });
         _record_package_import_lines(dir.clone(), try(_dependency_import_lines(dir.clone(), lock_text.clone())));
         link_err := registry.register_static_library(
@@ -728,11 +735,13 @@ _evaluate_dependency_builds :: (
         dep_unknown := undeclared_options(&dep_reg);
         if(dep_unknown.len() > usize(0), {
           dep_joined := dep_unknown.join(`", "`);
-          return(.Err(
-            dyn(
-              Box.new(`Error: -D${r.dependency_name}."${dep_joined}" is not an option of dependency "${r.dependency_name}" (${build_file}).`)
+          return(
+            .Err(
+              dyn(
+                Box.new(`Error: -D${r.dependency_name}."${dep_joined}" is not an option of dependency "${r.dependency_name}" (${build_file}).`)
+              )
             )
-          ));
+          );
         });
         // The system libraries the dependency's build file declared, so the
         // consumer's link line can resolve what its archive needs.
@@ -1177,11 +1186,13 @@ expand_workspace_members :: (
       parent_rel := split.parent.clone();
       leaf := split.leaf.clone();
       if(parent_rel.contains("*"), {
-        return(.Err(
-          dyn(
-            Box.new(`workspace member "${pattern}": only the last path segment may contain "*" — a member is a path into the workspace, not a tree search`)
+        return(
+          .Err(
+            dyn(
+              Box.new(`workspace member "${pattern}": only the last path segment may contain "*" — a member is a path into the workspace, not a tree search`)
+            )
           )
-        ));
+        );
       });
       parent_abs := if(
         parent_rel.len() == usize(0),
@@ -1213,11 +1224,13 @@ expand_workspace_members :: (
       }, {
         cand := Path.new(owned_dir.clone()).join(Path.new(pattern.clone())).normalize().to_string();
         if(!file_exists_sync(Path.new(cand.clone()).join(Path.new(String.from(MANIFEST_FILENAME))).to_string()), {
-          return(.Err(
-            dyn(
-              Box.new(`workspace member "${pattern}" has no ${MANIFEST_FILENAME} (looked in ${cand}). Every member is a package; remove the entry or add a manifest.`)
+          return(
+            .Err(
+              dyn(
+                Box.new(`workspace member "${pattern}" has no ${MANIFEST_FILENAME} (looked in ${cand}). Every member is a package; remove the entry or add a manifest.`)
+              )
             )
-          ));
+          );
         });
         _push_unique_string(&mut out, &cand);
       });
@@ -1249,11 +1262,13 @@ _resolve_workspace_member :: (
     );
     root := try(load_manifest(root_manifest_path.clone()));
     if(root.workspace_members.len() == usize(0), {
-      return(.Err(
-        dyn(
-          Box.new(`-p ${name}: ${root_manifest_path} declares no [workspace] members, so it is a single package rather than a workspace`)
+      return(
+        .Err(
+          dyn(
+            Box.new(`-p ${name}: ${root_manifest_path} declares no [workspace] members, so it is a single package rather than a workspace`)
+          )
         )
-      ));
+      );
     });
     members := try(e.await(expand_workspace_members(&root, e), e));
     available := ArrayList(String).new();
@@ -1269,11 +1284,13 @@ _resolve_workspace_member :: (
       mi = (mi + usize(1));
     });
     sep := String.from(", ");
-    return(.Err(
-      dyn(
-        Box.new(`-p ${name}: no workspace member is named that. Members of ${root_manifest_path}: ${available.join(&sep)}`)
+    return(
+      .Err(
+        dyn(
+          Box.new(`-p ${name}: no workspace member is named that. Members of ${root_manifest_path}: ${available.join(&sep)}`)
+        )
       )
-    ))
+    )
   })
 });
 /// Append `v` to `out` unless it is already there.
@@ -1520,7 +1537,9 @@ _collect_solver_notice :: (fn(path : &String) -> unit)({
 /// the next build recompiles and proves them. A dangling `YO_Z3_PATH` or a
 /// solver that cannot run is not replaced, and `--offline` fetches nothing.
 _fetch_solver_on_first_need :: (fn(offline : bool, io : Io) -> Impl(Future(Result(unit, AnyError), Io)))(
-  io.async((e : Io) => { e_exn := Exception(throw : (err -> unwind(.Err(err)))); e_bundle := IoExn(io : e, exn : e_exn);
+  io.async((e : Io) => {
+    e_exn := Exception(throw : (err -> unwind(.Err(err))));
+    e_bundle := IoExn(io : e, exn : e_exn);
     if(!g_build_solver_needed || g_build_solver_fetch_tried, {
       return(.Ok(()));
     });
@@ -1541,7 +1560,8 @@ _fetch_solver_on_first_need :: (fn(offline : bool, io : Io) -> Impl(Future(Resul
       .Ok(path) => eprintln(`verify: installed ${path}; the next build proves these modules`),
       .Err(why) => eprintln(`verify: could not fetch Z3 ${Z3_VERSION}: ${why}`)
     );
-   .Ok(()) })
+    .Ok(())
+  })
 );
 /// The artifact's input stamp, or "" when stamping failed or the cache is off.
 ///
@@ -1784,7 +1804,8 @@ compile_artifact :: (
     io : Io
   ) -> Impl(Future(Result(Result(unit, String), AnyError), Io))
 )(
-  io.async((e : Io) => { e_exn := Exception(throw : (err -> unwind(.Err(err))));
+  io.async((e : Io) => {
+    e_exn := Exception(throw : (err -> unwind(.Err(err))));
     effective_target := match(
       &ctx.*.target_triple,
       .Some(t) => t.clone(),
@@ -2192,18 +2213,20 @@ compile_artifact :: (
     link_inputs.extend(shared_files.clone());
     link_entries := e.await(_file_stamp_entries(&link_inputs, e), e);
     manifest_entries.extend(link_entries);
-    stamp_raw := try(e.await(
-      artifact_input_stamp(
-        &stamp_inputs,
-        ctx.*.project_dir.clone(),
-        depfile_path.clone(),
-        cache_enabled,
-        false,
-        manifest_entries.clone(),
+    stamp_raw := try(
+      e.await(
+        artifact_input_stamp(
+          &stamp_inputs,
+          ctx.*.project_dir.clone(),
+          depfile_path.clone(),
+          cache_enabled,
+          false,
+          manifest_entries.clone(),
+          e
+        ),
         e
-      ),
-      e
-    ));
+      )
+    );
     stamp := cond(
       cache_enabled => stamp_raw,
       true => String.new()
@@ -2295,18 +2318,20 @@ compile_artifact :: (
     // recorded as though it had been compiled, the next build matched, and the
     // stale artifact was served forever
     // (issues/fixed/yo-build-artifact-cache-serves-a-stale-binary.md).
-    post_stamp := try(e.await(
-      artifact_input_stamp(
-        &stamp_inputs,
-        ctx.*.project_dir.clone(),
-        depfile_path.clone(),
-        cache_enabled,
-        true,
-        manifest_entries.clone(),
+    post_stamp := try(
+      e.await(
+        artifact_input_stamp(
+          &stamp_inputs,
+          ctx.*.project_dir.clone(),
+          depfile_path.clone(),
+          cache_enabled,
+          true,
+          manifest_entries.clone(),
+          e
+        ),
         e
-      ),
-      e
-    ));
+      )
+    );
     // The write decision is DATA, not a branch: an empty stamp (cache off or
     // stamping failed) is written as-is and truncates — see _write_stamp.
     stamp_to_write := cond(
@@ -2695,13 +2720,15 @@ execute_node :: (
         );
       }
     );
-    .Ok(StepResult(
-      name : node.name.clone(),
-      kind : node.kind,
-      success : success,
-      duration_ms : i64(0),
-      description : description
-    ))
+    .Ok(
+      StepResult(
+        name : node.name.clone(),
+        kind : node.kind,
+        success : success,
+        duration_ms : i64(0),
+        description : description
+      )
+    )
   })
 );
 // ---------------------------------------------------------------------------
@@ -2742,13 +2769,15 @@ _execute_node_unless_blocked :: (
     if(blocked, {
       println(`Skipping ${node.name}: a step it depends on failed`);
       return(
-        .Ok(StepResult(
-          name : node.name.clone(),
-          kind : node.kind,
-          success : false,
-          duration_ms : i64(0),
-          description : `skipped ${node.name}`
-        ))
+        .Ok(
+          StepResult(
+            name : node.name.clone(),
+            kind : node.kind,
+            success : false,
+            duration_ms : i64(0),
+            description : `skipped ${node.name}`
+          )
+        )
       );
     });
     node_t0 := Instant.now();
@@ -3067,11 +3096,13 @@ _plan_step :: (
   dag := build_dag_checked(&ctx.registry, step_name.clone(), &mut missing);
   if(missing.len() > usize(0), {
     joined := missing.join(`", "`);
-    return(.Err(
-      dyn(
-        Box.new(`Error: step "${step_name}" depends on "${joined}", which no artifact, test, run, doc or step defines.`)
+    return(
+      .Err(
+        dyn(
+          Box.new(`Error: step "${step_name}" depends on "${joined}", which no artifact, test, run, doc or step defines.`)
+        )
       )
-    ));
+    );
   });
   match(
     detect_cycle(&dag),
@@ -3161,7 +3192,8 @@ execute_step :: (
         unsafe(exit(int(1)));
       });
     });
-   .Ok(()) })
+    .Ok(())
+  })
 });
 // ---------------------------------------------------------------------------
 /// Byte-for-byte `print_steps` output: the header wording,
@@ -3290,7 +3322,8 @@ evaluate_build_file :: (
   owned_build_file := build_file.clone();
   owned_defines := defines.clone();
   owned_manifest_opt := manifest_opt.clone();
-  io.async({ owned_manifest_opt, owned_build_file, owned_defines }(e : Io) => { e_exn := Exception(throw : (err -> unwind(.Err(err))));
+  io.async({ owned_manifest_opt, owned_build_file, owned_defines }(e : Io) => {
+    e_exn := Exception(throw : (err -> unwind(.Err(err))));
     clear_build_registry();
     // Seed `-Dname=value` overrides BEFORE evaluating: `build.option(...)`
     // reads `cli_options` at evaluation time and returns the override in place
@@ -3334,9 +3367,11 @@ _resolve_c_compiler :: (
       _find_available_compiler(io),
       .Some(found) => .Ok(found),
       .None => {
-        return(.Err(
-          dyn(Box.new(`Error: No C compiler found. Please install a C compiler (cc, gcc, clang, or zig) or specify one using the -cc/--c-compiler flag.`))
-        ))
+        return(
+          .Err(
+            dyn(Box.new(`Error: No C compiler found. Please install a C compiler (cc, gcc, clang, or zig) or specify one using the -cc/--c-compiler flag.`))
+          )
+        )
       }
     )
   )
@@ -3387,15 +3422,17 @@ run_build :: (
     // evaluator — `load_manifest` parses TOML.
     manifest_opt := try(project_manifest(project_dir.clone()));
     // Evaluate build.yo to populate the registry.
-    mut(registry) := try(e.await(
-      evaluate_build_file(
-        build_file_path.to_string(),
-        &owned_options.defines,
-        &manifest_opt,
+    mut(registry) := try(
+      e.await(
+        evaluate_build_file(
+          build_file_path.to_string(),
+          &owned_options.defines,
+          &manifest_opt,
+          e
+        ),
         e
-      ),
-      e
-    ));
+      )
+    );
     if(owned_options.list_steps, {
       print_steps(&registry);
       return(.Ok(()));
@@ -3407,11 +3444,13 @@ run_build :: (
     unknown_opts := undeclared_options(&registry);
     if(unknown_opts.len() > usize(0), {
       joined := unknown_opts.join(`", "`);
-      return(.Err(
-        dyn(
-          Box.new(`Error: -D"${joined}" is not an option of this build file. Run 'yo build --list-options' to see the ones it declares.`)
+      return(
+        .Err(
+          dyn(
+            Box.new(`Error: -D"${joined}" is not an option of this build file. Run 'yo build --list-options' to see the ones it declares.`)
+          )
         )
-      ));
+      );
     });
     // Fetching the git dependencies the manifest declares runs before the
     // single evaluator reset that follows (see evaluate_build_file).
@@ -3527,7 +3566,8 @@ run_build :: (
       try(e.await(execute_step(&step_name, Rc.clone(ctx), owned_options.dry_run, e), e));
       i = (i + usize(1));
     });
-   .Ok(()) })
+    .Ok(())
+  })
 });
 // ---------------------------------------------------------------------------
 export(BuildOptions);
