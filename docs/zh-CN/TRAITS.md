@@ -107,6 +107,33 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
+### 泛型函数体中的整数字面量：`FromIntLiteral`
+
+字面量不会取类型参数的类型，因此泛型函数体通过 prelude trait `FromIntLiteral` 书写字面量：
+
+```yo ignore
+FromIntLiteral :: trait(
+  from_int_literal : (fn(comptime(value) : comptime_int) -> Self)
+);
+```
+
+十种整数类型、`f32` 与 `f64` 实现了它。在带 `where(T <: FromIntLiteral)` 约束的函数体中，`T.from_int_literal(0)` 就是作为 `T` 的 `0`。该值是编译期参数，按实例化类型的取值范围检查，因此 `T = u8` 时 `T.from_int_literal(300)` 报 E1102：错误报在函数体中，并在调用处附一条 `instantiated here` 注记。
+
+```yo
+{ println } :: import("std/fmt");
+
+// `T.from_int_literal(0)` 就是作为 `T` 的字面量 `0`。
+clamp_to_zero :: (fn(generic(T : Type), x : T, where(T <: (Ord(T), FromIntLiteral))) -> T)({
+  zero := T.from_int_literal(0);
+  cond((x < zero) => zero, true => x)
+});
+
+main :: (fn() -> unit)({
+  println(`${clamp_to_zero(i32(-5))} ${clamp_to_zero(u8(7))} ${clamp_to_zero(f64(-2.5))}`); // 0 7 0
+});
+export(main);
+```
+
 ### trait 的 `where` 子句与关联类型
 
 trait 要先声明关联类型，再声明引用它的成员（先写 `Item : Type`，再写 `next : (fn(...) -> Option(Self.Item))`）。它的 `where` 子句可以借助自身的投影去约束**另一个**类型，`IntoIterator` 的 `where(Self.IntoIter <: Iterator(Item := Self.Item))` 就是如此。但不能把 `Self` 本身的关联类型绑定到 `Self` 自己的投影上：
