@@ -42,22 +42,23 @@ pragma(Pragma.AllowUnsafe);
 Refine :: (fn(comptime(T) : Type, comptime(p) : (fn(v : &T) -> bool)) -> comptime(Type))(refine(T, p));
 export(Refine);
 
-/// `NonZero(T)` — values of `T` that are not zero. The predicate is a
-/// ghost spelled INSIDE this alias body: each `NonZero(i32)` evaluation
-/// binds `T := i32` there, creating a fully concrete predicate.
-NonZero :: (fn(comptime(T) : Type) -> comptime(Type))(refine(T, logic((fn(x : &T) -> bool)(x.* != T(0)))));
+/// `NonZero(T)` — values of an integer type `T` that are not zero. The
+/// predicate is a ghost spelled INSIDE this alias body: each `NonZero(i32)`
+/// evaluation binds `T := i32` there, creating a fully concrete predicate.
+NonZero :: (fn(comptime(T) : Type, where(T <: Integer)) -> comptime(Type))(refine(T, logic((fn(x : &T) -> bool)(x.* != T(0)))));
 export(NonZero);
 
 /// `Bounded(T, lo, hi)` — values of `T` in the closed range `[lo, hi]`.
 /// The predicate captures this alias's comptime value parameters, so the
 /// bounds are compile-time-known at every use site. `T` must be `Comptime`
-/// so the bounds can be compile-time-known.
+/// so the bounds can be compile-time-known, and `Ord(T)` so the predicate
+/// can compare.
 Bounded :: (
   fn(
     comptime(T) : Type,
     comptime(lo) : T,
     comptime(hi) : T,
-    where(T <: Comptime)
+    where(T <: (Comptime, Ord(T)))
   ) -> comptime(Type)
 )(refine(T, logic((fn(x : &T) -> bool)((x.* >= lo) && (x.* <= hi)))));
 export(Bounded);
@@ -106,7 +107,7 @@ export(unchecked);
 /// so the family check restates it — the verifier proves `x != 0` on the
 /// `Some` arm's path either way).
 check_non_zero :: (
-  fn(generic(T : Type), x : &T) -> Option(NonZero(T))
+  fn(generic(T : Type), x : &T, where(T <: Integer)) -> Option(NonZero(T))
 )(
   if(
     x.* != T(0),
@@ -119,7 +120,7 @@ export(check_non_zero);
 /// `unchecked_non_zero(x, &(x))` — the `NonZero` family's trusted cast. The
 /// `witness` pointer is the privilege token; see `unchecked`.
 unchecked_non_zero :: (
-  fn(generic(T : Type), x : &T, witness : &*T) -> NonZero(T)
+  fn(generic(T : Type), x : &T, witness : &*T, where(T <: Integer)) -> NonZero(T)
 )(x.*);
 export(unchecked_non_zero);
 
@@ -129,7 +130,8 @@ check_bounded :: (
     generic(T : Type),
     x : &T,
     comptime(lo) : T,
-    comptime(hi) : T
+    comptime(hi) : T,
+    where(T <: (Comptime, Ord(T)))
   ) -> Option(Bounded(T, lo, hi))
 )(
   if(
@@ -148,7 +150,8 @@ unchecked_bounded :: (
     x : &T,
     comptime(lo) : T,
     comptime(hi) : T,
-    witness : &*T
+    witness : &*T,
+    where(T <: (Comptime, Ord(T)))
   ) -> Bounded(T, lo, hi)
 )(x.*);
 export(unchecked_bounded);
