@@ -161,7 +161,7 @@ export(main);
 它不是通用的提速手段：全局分配器（mimalloc）的快速路径已经很快，在期待提速之前先
 测量。
 
-std 不提供 arena 或固定缓冲区分配器：请按[编写自己的分配器](#编写自己的分配器)写出你需要的分配器。
+std 不提供 arena 或固定缓冲区分配器：请按[编写自己的分配器](#编写自己的分配器)写出你需要的分配器。若要通过裸指针处理大量同一类型的值，`MemoryPool(T)` 会循环使用等大的槽位（[单一类型的对象池](#单一类型的对象池memorypool)）。
 
 ## 线程与异步任务
 
@@ -290,6 +290,47 @@ vtable 必须比它分配出去的每个块活得更久，模块级的 `:=` 绑�
 `realloc` 和 `free` 通过所有者前缀找到分配器，所以不接收分配器参数；它们接收该块分配
 时的大小和对齐，并转告给分配器。不要把不是来自 `Allocator.alloc`/`realloc` 的指针、
 或与该块不符的大小或对齐传给它们，也不要用 `GlobalAllocator.free` 释放这样的块。
+
+## 单一类型的对象池：`MemoryPool`
+
+`std/heap/pool` 的 `MemoryPool(T)` 对应 Zig 的 `std.heap.MemoryPool`：为同一类型的值提供等大的槽位，每个元素不带头部。`create(v)` 把 `v` 移入一个空闲槽位，并以 `*T` 返回其地址；`destroy(p)` 原地析构该值并归还槽位，下一次 `create` 会复用它。两者都是 O(1)。元素是裸指针，所以文件需要 `pragma(Pragma.AllowUnsafe);`：
+
+```yo
+pragma(Pragma.AllowUnsafe);
+{ println } :: import("std/fmt");
+{ MemoryPool } :: import("std/heap/pool");
+
+Node :: struct(value : i64, next : ?*void);
+
+two_nodes :: (fn() -> Result(unit, AllocError))({
+  mut(pool) := try(MemoryPool(Node).bounded(usize(2)));
+  a := try(pool.create(Node(value : i64(1), next : .None)));
+  b := try(pool.create(Node(value : i64(2), next : .Some((*void)(a)))));
+  full := pool.create(Node(value : i64(3), next : .None));
+  println(`${full.is_err()} ${pool.live()}`); // true 2
+  pool.destroy(b);
+  pool.destroy(a);
+  .Ok(())
+});
+
+main :: (fn() -> unit)({
+  match(two_nodes(), .Ok(_) => (), .Err(_) => println("out of memory"));
+});
+export(main);
+```
+
+| 调用 | 作用 |
+| --- | --- |
+| `MemoryPool(T).new(alloc : .Some(a))` | 一个空池，按块从 `a` 增长（不传参数时为全局分配器）：首块 8 个槽位，之后每块使池容量翻倍。 |
+| `MemoryPool(T).bounded(n, alloc : .Some(a))` | 恰好 `n` 个槽位的池，立即从 `a` 取得，永不增长。块分配被拒绝时为 `.Err(AllocError.OutOfMemory)`。 |
+| `pool.create(v)` | 把 `v` 移入空闲槽位：`Result(*T, AllocError)`。有界池已满或后备分配器拒绝分配块时为 `.Err(AllocError.OutOfMemory)`，此时 `v` 被析构。 |
+| `pool.destroy(p)` | 析构 `p` 处的值并释放其槽位。`p` 必须来自本池的 `create` 且尚未销毁。 |
+| `pool.live()`、`pool.capacity()` | 已创建且未销毁的元素数；持有的槽位数（无论是否在用）。 |
+
+- **槽位就是元素本身。** 槽位大小为 `size_of(T)` 字节，至少一个指针宽，因此相邻元素紧挨排列。空闲槽位存放空闲链表的链接。每个块带一个小头部及其分配器的所有者前缀。
+- **元素先于池消亡。** 在仍有元素存活时析构池会 panic。析构会把每个块归还给后备分配器。移动池不会移动其中的元素。
+- **单线程。** `create` 与 `destroy` 接收 `&mut self`。当 `T` 为 `Send` 时池也是 `Send`。
+- **不是 `Allocator`。** 池没有 `allocator()` 方法，所以不能把 `Box` 或容器放置在其中。
 
 ## 调试：泄漏报告
 
