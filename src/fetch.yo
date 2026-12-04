@@ -341,7 +341,7 @@ set_tree_writable :: (
   owned_dir := dir.clone();
   io.async((e : IoExn) => {
     opts := WalkOptions(max_depth : .None, follow_symlinks : false, include_dirs : true, pattern : .None);
-    entries := e.io.await(walk_with(Path.new(owned_dir.clone()), &opts, e.io), e);
+    entries := match(e.io.await(walk_with(Path.new(owned_dir.clone()), &opts, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     paths := ArrayList(Path).new();
     paths.push(Path.new(owned_dir.clone()));
     for(&entries, entry => {
@@ -354,11 +354,11 @@ set_tree_writable :: (
     while(i < paths.len(), {
       p := paths(i).clone();
       i = (i + usize(1));
-      md := e.io.await(symlink_metadata(&p, e.io), e);
+      md := match(e.io.await(symlink_metadata(&p, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
       bits := (md.mode() & u32(0o7777));
       new_bits := if(writable, (bits | u32(0o200)), (bits & u32(0o7555)));
       if(new_bits != bits, {
-        e.io.await(set_permissions(&p, FilePermission(mode : new_bits), e.io), e);
+        match(e.io.await(set_permissions(&p, FilePermission(mode : new_bits), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
       });
     });
   })
@@ -368,7 +368,7 @@ set_tree_writable :: (
 _tree_root_writable :: (fn(dir : &String, io : Io) -> Impl(Future(bool, IoExn)))({
   owned_dir := dir.clone();
   io.async((e : IoExn) => {
-    md := e.io.await(symlink_metadata(Path.new(owned_dir.clone()), e.io), e);
+    md := match(e.io.await(symlink_metadata(Path.new(owned_dir.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     ((md.mode() & u32(0o222)) != u32(0))
   })
 });
@@ -378,7 +378,7 @@ remove_store_tree :: (fn(dir : &String, io : Io) -> Impl(Future(unit, IoExn)))({
   owned_dir := dir.clone();
   io.async((e : IoExn) => {
     e.io.await(set_tree_writable(owned_dir.clone(), true, e.io), e);
-    e.io.await(remove_dir_all(Path.new(owned_dir.clone()), e.io), e);
+    match(e.io.await(remove_dir_all(Path.new(owned_dir.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
   })
 });
 // ---------------------------------------------------------------------------
@@ -1057,7 +1057,7 @@ fetch_package :: (
     if(!landed, {
       e.io.await(set_tree_writable(final_dir.clone(), false, e.io), e);
     });
-    e.io.await(write_string(Path.new(store_verified_marker(final_dir.clone())), `${integrity}\n`, e.io), e);
+    match(e.io.await(write_string(Path.new(store_verified_marker(final_dir.clone())), `${integrity}\n`, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     e.io.await(release_store_lock(&lock, e.io, e.exn), e);
     if(verbose, {
       println(`  ${owned_name}: stored as ${integrity}`);
