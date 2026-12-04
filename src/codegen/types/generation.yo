@@ -1439,8 +1439,8 @@ _pointee_spelling_newtype :: (fn(p : &TypeValue) -> Option(TypeValue))(
 /// The newtype a pointer field's pointee is spelled by: the field is a pointer
 /// (`*NT`, `*Option(NT)`) or an enum optimized as a nullable pointer to one
 /// (`?*NT`, `?*Option(NT)`; `_pointee_spelling_newtype`). A newtype is spelled
-/// by its typedef, which cannot be forward-declared, so the field's struct
-/// follows it. `?*Option(NT)` is an `ArrayList(Option(Rc(T)))` buffer once
+/// by its typedef, which cannot be forward-declared, so the struct holding the
+/// field, or the enum or tuple holding it as a payload or element, follows it. `?*Option(NT)` is an `ArrayList(Option(Rc(T)))` buffer once
 /// `Rc` is a newtype over its cell (V5,
 /// `issues/fixed/2026-11-02-a-retyped-rc-surfaces-cell-handle-view-gaps.md`).
 _walk_pointee_newtype :: (fn(ft : &TypeValue) -> Option(TypeValue))(
@@ -2130,7 +2130,16 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
                 nvf := vfs.len();
                 (vfi : usize) = usize(0);
                 while(vfi < nvf, {
-                  match(vfs.get(vfi), .Some(ft) => _walk_by_value_dep(&mut dset, &ft, e.type_id.clone(), false, &cname_to_typeid, context), .None => ());
+                  match(
+                    vfs.get(vfi),
+                    .Some(ft) => {
+                      // A pointer payload (`*NT`, `?*NT`) names its newtype
+                      // pointee's typedef, as a struct's pointer field does.
+                      match(_walk_pointee_newtype(&ft), .Some(p) => _walk_add_dep(&mut dset, &p, e.type_id.clone(), &cname_to_typeid, context), .None => ());
+                      _walk_by_value_dep(&mut dset, &ft, e.type_id.clone(), false, &cname_to_typeid, context);
+                    },
+                    .None => ()
+                  );
                   vfi = (vfi + usize(1));
                 });
                 vi = (vi + usize(1));
@@ -2144,7 +2153,14 @@ generate_type_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
               nft := field_types.len();
               (ti : usize) = usize(0);
               while(ti < nft, {
-                match(field_types.get(ti), .Some(ft) => _walk_by_value_dep(&mut dset, &ft, e.type_id.clone(), false, &cname_to_typeid, context), .None => ());
+                match(
+                  field_types.get(ti),
+                  .Some(ft) => {
+                    match(_walk_pointee_newtype(&ft), .Some(p) => _walk_add_dep(&mut dset, &p, e.type_id.clone(), &cname_to_typeid, context), .None => ());
+                    _walk_by_value_dep(&mut dset, &ft, e.type_id.clone(), false, &cname_to_typeid, context);
+                  },
+                  .None => ()
+                );
                 ti = (ti + usize(1));
               });
             },
