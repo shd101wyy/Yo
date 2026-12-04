@@ -1,6 +1,6 @@
 //! Async directory operations — create, remove, read, link, rename.
 //!
-//! Wraps low-level `std/sys/dir` with typed APIs using the `Exception` effect.
+//! Wraps low-level `std/sys/dir` with typed APIs that return `Result(_, IoError)`.
 //!
 //! ## Example
 //!
@@ -42,7 +42,6 @@ pragma(Pragma.AllowUnsafe);
 { String } :: import("../string");
 { Path } :: import("../path");
 { IoError } :: import("../sys/errors");
-{ Error, AnyError, Exception, IoExn } :: import("../error");
 { EEXIST, ENOENT } :: import("../libc/errno");
 IO_dir :: import("../sys/dir");
 IO_file :: import("../sys/file");
@@ -357,9 +356,9 @@ file_type :: (fn(path : &Path, io : Io) -> Impl(Future(Result(FileType, IoError)
     buf := (*u8)(malloc(buf_size).unwrap());
     result := e.await(IO_file.statx(AT_FDCWD, cstr, AT_SYMLINK_NOFOLLOW | AT_STATX_SYNC_AS_STAT, STATX_BASIC_STATS, buf, e), e);
     // The buffer must be freed on BOTH paths, so the classification happens
-    // before the free and the throw after it. Both `cond`s are statements
-    // and the body's tail is the bare `ft`: a value-position `cond` whose
-    // other arm throws emitted a read of an undeclared C temp here
+    // before the free and the error return after it. Both `cond`s are statements
+    // and the body's tail is the `.Ok(ft)`: a value-position `cond` whose
+    // other arm threw emitted a read of an undeclared C temp here
     // (issues/fixed/async-cond-value-with-throwing-arm-after-await-undeclared-temp.md).
     (mut(ft) : FileType) = FileType.Other;
     cond(
@@ -374,7 +373,7 @@ file_type :: (fn(path : &Path, io : Io) -> Impl(Future(Result(FileType, IoError)
     .Ok(ft)
   })
 });
-/// `file_type`, degrading to `.Other` instead of throwing — the form
+/// `file_type`, degrading to `.Other` instead of returning an `.Err` — the form
 /// `read_dir` uses for its `DT_UNKNOWN` fallback. An entry the directory
 /// listed but that cannot be stat'ed (removed under us, or a parent that is
 /// readable but not searchable) keeps the `.Other` it has always had, so one
