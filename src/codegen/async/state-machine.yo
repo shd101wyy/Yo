@@ -27,6 +27,7 @@
 {
   FunctionGenerationContext,
   InAsyncStateMachine,
+  FusedSiteExit,
   InlineSmLowering,
   InlineSuspension,
   InlineAwaitResultField,
@@ -2123,6 +2124,9 @@ generate_async_block_resume_function_inline :: (
   p_smv := replace(&mut context.state_machine_variables, Option(HashMap(String, CapturedVariable)).None);
   p_vr := replace(&mut context.variable_id_remapping, Option(HashMap(String, String)).None);
   p_pdd := replace(&mut context.pending_deferred_drops, Option(ArrayList(AstExpr)).None);
+  // A `return` in this block completes this block's machine, whatever fused
+  // site encloses the generation.
+  p_fx := replace(&mut context.fused_site_exit, Option(FusedSiteExit).None);
   context.in_async_state_machine = Option(InAsyncStateMachine).Some(InAsyncStateMachine(future_type : Rc.clone(future_type)));
   context.variable_id_remapping = Option(HashMap(String, String)).Some(analysis.variable_id_remapping.clone());
   context.state_machine_variables = Option(HashMap(String, CapturedVariable)).Some(_build_combined_sm_variables(analysis, capture_type));
@@ -2223,6 +2227,7 @@ generate_async_block_resume_function_inline :: (
   context.state_machine_variables = p_smv;
   context.variable_id_remapping = p_vr;
   context.pending_deferred_drops = p_pdd;
+  context.fused_site_exit = p_fx;
   context.base.emitter.emit_string_line(`  return __YO_STEP_PENDING;`);
   context.base.emitter.emit_string_line(`__yo_dispatch:`);
   context.base.emitter.emit_string_line(`  switch (sm->__yo_fs) {`);
