@@ -2,7 +2,7 @@ pragma(Pragma.AllowUnsafe);
 { assert, assert_approx } :: import("std/assert");
 { rune, String, StringBuilder, ParseFloatError } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ GlobalAllocator } :: import("std/allocator");
+{ AllocOps, GlobalAllocator } :: import("std/allocator");
 // ===== Construction Tests =====
 test("String.new creates empty string", {
   s := String.new();
@@ -2539,37 +2539,38 @@ test("clone copies the bytes into a buffer of its own", {
 // A counting allocator: forwards to the global allocator and counts the
 // blocks it holds (`live`) and the alloc/realloc requests it served.
 _Counts :: struct(live : usize, requests : usize);
-_count_alloc :: (fn(ctx : ?*void, size : usize, align : usize) -> ?*void)({
-  c := (*_Counts)(ctx.unwrap());
-  unsafe(c.*.live = (c.*.live + usize(1)));
-  unsafe(c.*.requests = (c.*.requests + usize(1)));
-  GlobalAllocator.malloc(size)
-});
-_count_realloc :: (fn(ctx : ?*void, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)({
-  c := (*_Counts)(ctx.unwrap());
-  unsafe(c.*.requests = (c.*.requests + usize(1)));
-  cond(
-    ptr.is_none() => {
-      unsafe(c.*.live = (c.*.live + usize(1)));
-    },
-    true => ()
-  );
-  GlobalAllocator.realloc(ptr, new_size)
-});
-_count_free :: (fn(ctx : ?*void, ptr : ?*void, size : usize, align : usize) -> unit)({
-  cond(
-    ptr.is_some() => {
-      c := (*_Counts)(ctx.unwrap());
-      unsafe(c.*.live = (c.*.live - usize(1)));
-    },
-    true => ()
-  );
-  GlobalAllocator.free(ptr);
-});
-_COUNT_VTABLE := AllocatorVTable(alloc : _count_alloc, realloc : _count_realloc, free : _count_free);
+impl(
+  _Counts,
+  AllocOps(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
+    unsafe(state.*.live = (state.*.live + usize(1)));
+    unsafe(state.*.requests = (state.*.requests + usize(1)));
+    GlobalAllocator.malloc(size)
+  }),
+    realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)({
+    unsafe(state.*.requests = (state.*.requests + usize(1)));
+    cond(
+      ptr.is_none() => {
+        unsafe(state.*.live = (state.*.live + usize(1)));
+      },
+      true => ()
+    );
+    GlobalAllocator.realloc(ptr, new_size)
+  }),
+    free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)({
+    cond(
+      ptr.is_some() => {
+        unsafe(state.*.live = (state.*.live - usize(1)));
+      },
+      true => ()
+    );
+    GlobalAllocator.free(ptr);
+  })
+  )
+);
 _counts :: (fn() -> _Counts)(_Counts(live : usize(0), requests : usize(0)));
 // An `Allocator` over `c`, which must outlive every block it hands out.
-_counting :: (fn(c : *_Counts) -> Allocator)(Allocator(ctx : .Some((*void)(c)), vtable : addr_of(_COUNT_VTABLE)));
+_counting :: (fn(c : *_Counts) -> Allocator)(Allocator.from_raw(c));
 // `ArrayList.clone` and `to_bytes` already placed theirs; it used to land in
 // the caller's current scope, so a string in an explicit allocator cloned
 // outside any scope came back on the global heap.

@@ -8,7 +8,7 @@ import("std/libc/stdio");
 { ArrayList } :: import("std/collections/array-list");
 { sleep } :: import("std/sys/timer");
 { RefCell } :: import("std/sync/refcell");
-{ GlobalAllocator } :: import("std/allocator");
+{ AllocOps, GlobalAllocator } :: import("std/allocator");
 
 // ---------------------------------------------------------------------------
 // 1. state() on a completed task reads Completed without blocking
@@ -369,18 +369,20 @@ test("Option.take moves a handle out of an optional slot", {
 // ---------------------------------------------------------------------------
 _Placed :: struct(allocs : usize, frees : usize);
 derive(_Placed, Copy, Clone);
-_placed_alloc :: (fn(ctx : ?*void, size : usize, align : usize) -> ?*void)({
-  c := (*_Placed)(ctx.unwrap());
-  unsafe(c.*.allocs = (c.*.allocs + usize(1)));
-  GlobalAllocator.malloc(size)
-});
-_placed_realloc :: (fn(ctx : ?*void, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(GlobalAllocator.realloc(ptr, new_size));
-_placed_free :: (fn(ctx : ?*void, ptr : ?*void, size : usize, align : usize) -> unit)({
-  c := (*_Placed)(ctx.unwrap());
-  unsafe(c.*.frees = (c.*.frees + usize(1)));
-  GlobalAllocator.free(ptr);
-});
-_PLACED_VTABLE := AllocatorVTable(alloc : _placed_alloc, realloc : _placed_realloc, free : _placed_free);
+impl(
+  _Placed,
+  AllocOps(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
+    unsafe(state.*.allocs = (state.*.allocs + usize(1)));
+    GlobalAllocator.malloc(size)
+  }),
+    realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(GlobalAllocator.realloc(ptr, new_size)),
+    free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)({
+    unsafe(state.*.frees = (state.*.frees + usize(1)));
+    GlobalAllocator.free(ptr);
+  })
+  )
+);
 _placed_one :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));
 _placed_slow :: (fn(io : Io) -> Impl(Future(i32)))(
   io.async((io : Io) => {
@@ -390,7 +392,7 @@ _placed_slow :: (fn(io : Io) -> Impl(Future(i32)))(
 );
 test("A spawn's alloc places the task block and takes it back", {
   counts := _Placed(allocs : usize(0), frees : usize(0));
-  heap := Allocator(ctx : .Some((*void)(addr_of(counts))), vtable : addr_of(_PLACED_VTABLE));
+  heap := Allocator.from_raw(addr_of(counts));
   {
     h1 := io.spawn(_placed_one(io), io, alloc : .Some(heap));
     h2 := io.spawn(_placed_slow(io), alloc : .Some(heap));
@@ -408,7 +410,7 @@ test("A spawn's alloc : .None is the global allocator", {
 });
 test("A placed task spawned inside a task, and an aborted one", {
   counts := _Placed(allocs : usize(0), frees : usize(0));
-  heap := Allocator(ctx : .Some((*void)(addr_of(counts))), vtable : addr_of(_PLACED_VTABLE));
+  heap := Allocator.from_raw(addr_of(counts));
   {
     outer := io.async((io : Io) => match(io.spawn(_placed_slow(io), io, alloc : .Some(heap)).await(io), .Some(v) => v, .None => i32(0)));
     assert(io.await(outer) == i32(2), "spawned and joined in a task");

@@ -11,7 +11,7 @@ pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ GlobalAllocator } :: import("std/allocator");
+{ AllocOps, GlobalAllocator } :: import("std/allocator");
 { Thread } :: import("std/thread");
 // A cell copies only explicitly: a second handle is a new count, retained
 // as `Rc.clone` does it and read back as the cell `Rc.from_raw` reads
@@ -198,37 +198,38 @@ test("an atomic cell is counted atomically and shared across a thread", {
 // A counting allocator: forwards to the global allocator and counts the
 // blocks it holds (`live`) and the alloc/realloc requests it served.
 _Counts :: struct(live : usize, requests : usize);
-_count_alloc :: (fn(ctx : ?*void, size : usize, align : usize) -> ?*void)({
-  c := (*_Counts)(ctx.unwrap());
-  unsafe(c.*.live = (c.*.live + usize(1)));
-  unsafe(c.*.requests = (c.*.requests + usize(1)));
-  GlobalAllocator.malloc(size)
-});
-_count_realloc :: (fn(ctx : ?*void, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)({
-  c := (*_Counts)(ctx.unwrap());
-  unsafe(c.*.requests = (c.*.requests + usize(1)));
-  cond(
-    ptr.is_none() => {
-      unsafe(c.*.live = (c.*.live + usize(1)));
-    },
-    true => ()
-  );
-  GlobalAllocator.realloc(ptr, new_size)
-});
-_count_free :: (fn(ctx : ?*void, ptr : ?*void, size : usize, align : usize) -> unit)({
-  cond(
-    ptr.is_some() => {
-      c := (*_Counts)(ctx.unwrap());
-      unsafe(c.*.live = (c.*.live - usize(1)));
-    },
-    true => ()
-  );
-  GlobalAllocator.free(ptr);
-});
-_COUNT_VTABLE := AllocatorVTable(alloc : _count_alloc, realloc : _count_realloc, free : _count_free);
+impl(
+  _Counts,
+  AllocOps(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
+    unsafe(state.*.live = (state.*.live + usize(1)));
+    unsafe(state.*.requests = (state.*.requests + usize(1)));
+    GlobalAllocator.malloc(size)
+  }),
+    realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)({
+    unsafe(state.*.requests = (state.*.requests + usize(1)));
+    cond(
+      ptr.is_none() => {
+        unsafe(state.*.live = (state.*.live + usize(1)));
+      },
+      true => ()
+    );
+    GlobalAllocator.realloc(ptr, new_size)
+  }),
+    free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)({
+    cond(
+      ptr.is_some() => {
+        unsafe(state.*.live = (state.*.live - usize(1)));
+      },
+      true => ()
+    );
+    GlobalAllocator.free(ptr);
+  })
+  )
+);
 _counts :: (fn() -> _Counts)(_Counts(live : usize(0), requests : usize(0)));
 // An `Allocator` over `c`, which must outlive every block it hands out.
-_counting :: (fn(c : *_Counts) -> Allocator)(Allocator(ctx : .Some((*void)(c)), vtable : addr_of(_COUNT_VTABLE)));
+_counting :: (fn(c : *_Counts) -> Allocator)(Allocator.from_raw(c));
 test("alloc : .Some(a) places the cell in a, and .None is global", {
   counts := _counts();
   heap := _counting(addr_of(counts));
@@ -252,23 +253,25 @@ test("alloc : .Some(a) places the cell in a, and .None is global", {
 // the cell calls `a`'s vtable directly, as `box` does, so the callback's own
 // `ArrayList` goes to the global heap instead of recursing into `a`.
 _ReentCounts :: struct(allocs : usize, frees : usize);
-_reent_alloc :: (fn(ctx : ?*void, size : usize, align : usize) -> ?*void)({
-  c := (*_ReentCounts)(ctx.unwrap());
-  unsafe(c.*.allocs = (c.*.allocs + usize(1)));
-  mut(scratch) := ArrayList(usize).new();
-  scratch.push(size);
-  GlobalAllocator.malloc(size)
-});
-_reent_realloc :: (fn(ctx : ?*void, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(GlobalAllocator.realloc(ptr, new_size));
-_reent_free :: (fn(ctx : ?*void, ptr : ?*void, size : usize, align : usize) -> unit)({
-  c := (*_ReentCounts)(ctx.unwrap());
-  unsafe(c.*.frees = (c.*.frees + usize(1)));
-  GlobalAllocator.free(ptr);
-});
+impl(
+  _ReentCounts,
+  AllocOps(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
+    unsafe(state.*.allocs = (state.*.allocs + usize(1)));
+    mut(scratch) := ArrayList(usize).new();
+    scratch.push(size);
+    GlobalAllocator.malloc(size)
+  }),
+    realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(GlobalAllocator.realloc(ptr, new_size)),
+    free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)({
+    unsafe(state.*.frees = (state.*.frees + usize(1)));
+    GlobalAllocator.free(ptr);
+  })
+  )
+);
 test("an allocator whose callback allocates does not recurse", {
-  vt := AllocatorVTable(alloc : _reent_alloc, realloc : _reent_realloc, free : _reent_free);
   counts := _ReentCounts(allocs : usize(0), frees : usize(0));
-  a := Allocator(ctx : .Some((*void)(addr_of(counts))), vtable : addr_of(vt));
+  a := Allocator.from_raw(addr_of(counts));
   {
     c := __yo_cell(i32)(i32(1), .Some(a));
     d := __yo_atomic_cell(i32)(i32(2), .Some(a));

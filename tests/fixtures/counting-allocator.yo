@@ -8,35 +8,45 @@
 //! names the `Counting` value's own storage, so the raw-pointer flowability
 //! gate must keep that `Allocator` inside the value's scope.
 pragma(Pragma.AllowUnsafe);
-{ GlobalAllocator } :: import("std/allocator");
+{ AllocOps, GlobalAllocator } :: import("std/allocator");
 { AtomicUsize, MemoryOrder } :: import("std/sync/atomic");
-_LIVE := AtomicUsize.new(usize(0));
-_counting_alloc :: (fn(ctx : ?*void, size : usize, align : usize) -> ?*void)({
-  _LIVE.fetch_add(usize(1), MemoryOrder.AcqRel);
-  GlobalAllocator.malloc(size)
-});
-_counting_realloc :: (fn(ctx : ?*void, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)({
-  if(ptr.is_none(), {
-    _LIVE.fetch_add(usize(1), MemoryOrder.AcqRel);
-  });
-  GlobalAllocator.realloc(ptr, new_size)
-});
-_counting_free :: (fn(ctx : ?*void, ptr : ?*void, size : usize, align : usize) -> unit)({
-  if(ptr.is_some(), {
-    _LIVE.fetch_sub(usize(1), MemoryOrder.AcqRel);
-  });
-  GlobalAllocator.free(ptr);
-});
-_COUNTING_VTABLE := AllocatorVTable(alloc : _counting_alloc, realloc : _counting_realloc, free : _counting_free);
+// The counting allocator's state: static, so `Allocator.from` builds the
+// value (the safe door), and `Sync` because its one field is an atomic.
+_Live :: struct(n : AtomicUsize);
+impl(
+  _Live,
+  AllocOps(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
+      unsafe(state.*.n.fetch_add(usize(1), MemoryOrder.AcqRel));
+      GlobalAllocator.malloc(size)
+    }),
+    realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)({
+      if(ptr.is_none(), {
+        unsafe(state.*.n.fetch_add(usize(1), MemoryOrder.AcqRel));
+      });
+      GlobalAllocator.realloc(ptr, new_size)
+    }),
+    free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)({
+      if(ptr.is_some(), {
+        unsafe(state.*.n.fetch_sub(usize(1), MemoryOrder.AcqRel));
+      });
+      GlobalAllocator.free(ptr);
+    })
+  )
+);
+_LIVE := _Live(n : AtomicUsize.new(usize(0)));
 /// The counting allocator. Every value shares one count.
-counting_allocator :: (fn() -> Allocator)(Allocator(ctx : .None, vtable : addr_of(_COUNTING_VTABLE)));
+counting_allocator :: (fn() -> Allocator)(Allocator.from(&_LIVE));
 /// The blocks the counting allocator holds right now.
-counting_live :: (fn() -> usize)(_LIVE.load(MemoryOrder.Acquire));
+counting_live :: (fn() -> usize)(_LIVE.n.load(MemoryOrder.Acquire));
 /// A struct whose representation carries a raw pointer: the safe side's
 /// parameter gate must still reject it.
 RawHolder :: struct(p : ?*u8);
 /// The address-as-`ctx` allocator (ALLOCATOR_PLACEMENT.md §11.1, reduced):
 /// `ctx` is the address of the `Counting` value, and every call counts there.
+/// Its table is written by hand on purpose: it is the tree's one test of the
+/// raw `AllocatorVTable` literal (plans/backlog/ZIG_STYLE_ALLOCATORS.md §8.3
+/// T6), which a file with the pragma may still write.
 Counting :: struct(live : usize);
 _ctx_alloc :: (fn(ctx : ?*void, size : usize, align : usize) -> ?*void)({
   s := (*Counting)(ctx.unwrap());
