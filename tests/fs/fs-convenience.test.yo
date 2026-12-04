@@ -157,21 +157,30 @@ test("copy copies contents, permission bits and returns the byte count", {
   // fixes since). The permission-bit round-trip is POSIX-only: Windows'
   // _wchmod keeps just the read-only bit, so a copied mode reads back 0o666,
   // never 0o600 (issues/fixed/s3-fs-wrappers-windows-semantics-audit.md).
+  exn := Exception(
+    throw : (
+      err -> {
+        assert(false, "unexpected exception");
+        unwind(());
+      }
+    )
+  );
+  e := IoExn(io : io, exn : exn);
   base := temp_dir();
   src_p := Path.new(path_join(base.clone(), `s3_copy_src.txt`.to_string()));
   dst_p := Path.new(path_join(base.clone(), `s3_copy_dst.txt`.to_string()));
-  io.await(fs_file.write_string(&src_p, `copy me, préserve me`.to_string(), io), io).expect("unexpected error");
-  io.await(fs_file.set_permissions(&src_p, fs_file.FilePermission(mode : u32(384)), io), io).expect("unexpected error");
-  n := io.await(fs_file.copy(&src_p, &dst_p, io), io).expect("unexpected error");
+  match(io.await(fs_file.write_string(&src_p, `copy me, préserve me`.to_string(), io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  match(io.await(fs_file.set_permissions(&src_p, fs_file.FilePermission(mode : u32(384)), io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  n := match(io.await(fs_file.copy(&src_p, &dst_p, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
   assert(n == u64(21), "byte count (multibyte é = 2 bytes)");
-  got := io.await(fs_file.read_to_string(&dst_p, io), io).expect("unexpected error");
+  got := match(io.await(fs_file.read_to_string(&dst_p, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
   assert(got == `copy me, préserve me`, "contents copied");
   if(platform != Platform.Windows, {
-    md := io.await(fs_metadata.metadata(&dst_p, io), io).expect("unexpected error");
+    md := match(io.await(fs_metadata.metadata(&dst_p, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     assert((md.mode() & u32(4095)) == u32(384), "0o600 permission bits copied");
   });
-  io.await(fs_dir.remove_file(&src_p, io), io).expect("unexpected error");
-  io.await(fs_dir.remove_file(&dst_p, io), io).expect("unexpected error");
+  match(io.await(fs_dir.remove_file(&src_p, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  match(io.await(fs_dir.remove_file(&dst_p, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
 });
 test("remove_dir_all removes a nested tree (files, subdirs, symlink as link)", {
   // The plain nested tree is removed on EVERY platform. The symlink-as-link
@@ -180,25 +189,34 @@ test("remove_dir_all removes a nested tree (files, subdirs, symlink as link)", {
   // is a directory the walker would follow into the target, so the
   // link-not-target contract is not expressible
   // (issues/fixed/s3-fs-wrappers-windows-semantics-audit.md).
+  exn := Exception(
+    throw : (
+      err -> {
+        assert(false, "unexpected exception");
+        unwind(());
+      }
+    )
+  );
+  e := IoExn(io : io, exn : exn);
   base := temp_dir();
   root := Path.new(path_join(base.clone(), `s3_rda_root`.to_string()));
   sub := Path.new(path_join(base.clone(), `s3_rda_root/sub/deeper`.to_string()));
-  io.await(fs_dir.create_dir_all(&sub, io), io).expect("unexpected error");
-  io.await(fs_file.write_string(Path.new(path_join(base.clone(), `s3_rda_root/a.txt`.to_string())), `a`.to_string(), io), io).expect("unexpected error");
-  io.await(fs_file.write_string(Path.new(path_join(base.clone(), `s3_rda_root/sub/deeper/b.txt`.to_string())), `b`.to_string(), io), io).expect("unexpected error");
+  match(io.await(fs_dir.create_dir_all(&sub, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  match(io.await(fs_file.write_string(Path.new(path_join(base.clone(), `s3_rda_root/a.txt`.to_string())), `a`.to_string(), io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  match(io.await(fs_file.write_string(Path.new(path_join(base.clone(), `s3_rda_root/sub/deeper/b.txt`.to_string())), `b`.to_string(), io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
   if(platform != Platform.Windows, {
     // A symlink to a file OUTSIDE the tree: it must be removed as a LINK.
     outside := Path.new(path_join(base.clone(), `s3_rda_outside.txt`.to_string()));
-    io.await(fs_file.write_string(&outside, `survives`.to_string(), io), io).expect("unexpected error");
-    io.await(fs_dir.symlink(&outside, Path.new(path_join(base.clone(), `s3_rda_root/sub/link`.to_string())), io), io).expect("unexpected error");
+    match(io.await(fs_file.write_string(&outside, `survives`.to_string(), io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    match(io.await(fs_dir.symlink(&outside, Path.new(path_join(base.clone(), `s3_rda_root/sub/link`.to_string())), io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
   });
-  io.await(fs_walker.remove_dir_all(&root, io), io).expect("unexpected error");
+  match(io.await(fs_walker.remove_dir_all(&root, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
   gone := io.await(fs_file.exists(&root, io), io);
   assert(gone == false, "tree fully removed");
   if(platform != Platform.Windows, {
     still := io.await(fs_file.exists(Path.new(path_join(base.clone(), `s3_rda_outside.txt`.to_string())), io), io);
     assert(still, "symlink TARGET untouched");
-    io.await(fs_dir.remove_file(Path.new(path_join(base.clone(), `s3_rda_outside.txt`.to_string())), io), io).expect("unexpected error");
+    match(io.await(fs_dir.remove_file(Path.new(path_join(base.clone(), `s3_rda_outside.txt`.to_string())), io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
   });
 });
 test("read_link returns the link target", {
@@ -207,35 +225,53 @@ test("read_link returns the link target", {
   // form); read_link must answer the TARGET the link stores, not the link's
   // own path (issues/fixed/s3-fs-wrappers-windows-semantics-audit.md).
   if(platform == Platform.Windows, {
+    exn := Exception(
+      throw : (
+        err -> {
+          assert(false, "unexpected exception");
+          unwind(());
+        }
+      )
+    );
+    e := IoExn(io : io, exn : exn);
     base := temp_dir();
     target := Path.new(path_join(base.clone(), `s3_rl_target_dir`.to_string()));
     link := Path.new(path_join(base.clone(), `s3_rl_junction`.to_string()));
     _remove_stale_dir(&link, io);
     _remove_stale_dir(&target, io);
-    io.await(fs_dir.create_dir(&target, io), io).expect("unexpected error");
+    io.await(fs_dir.create_dir(&target, io), e);
     ok := _make_junction(&link, &target, io);
     assert(ok, "mklink /J created the junction");
-    got := io.await(fs_dir.read_link(&link, io), io).expect("unexpected error");
+    got := io.await(fs_dir.read_link(&link, io), e);
     // Path.to_string renders `/`-separated on every platform, and mklink
     // stored the backslash spelling of the SAME target, so the plain
     // comparison (like the POSIX arm below) is the right one.
     assert(got.to_string() == target.to_string(), "junction target read back");
-    io.await(fs_dir.remove_dir(&link, io), io).expect("unexpected error");
+    io.await(fs_dir.remove_dir(&link, io), e);
     // Removing a junction removes the LINK, never the target.
     still := io.await(fs_file.exists(&target, io), io);
     assert(still, "junction target untouched by remove_dir");
-    io.await(fs_dir.remove_dir(&target, io), io).expect("unexpected error");
+    io.await(fs_dir.remove_dir(&target, io), e);
     return(());
   });
+  exn := Exception(
+    throw : (
+      err -> {
+        assert(false, "unexpected exception");
+        unwind(());
+      }
+    )
+  );
+  e := IoExn(io : io, exn : exn);
   base := temp_dir();
   target := Path.new(path_join(base.clone(), `s3_rl_target.txt`.to_string()));
   link := Path.new(path_join(base.clone(), `s3_rl_link`.to_string()));
-  io.await(fs_file.write_string(&target, `t`.to_string(), io), io).expect("unexpected error");
-  io.await(fs_dir.symlink(&target, &link, io), io).expect("unexpected error");
-  got := io.await(fs_dir.read_link(&link, io), io).expect("unexpected error");
+  match(io.await(fs_file.write_string(&target, `t`.to_string(), io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  match(io.await(fs_dir.symlink(&target, &link, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  got := match(io.await(fs_dir.read_link(&link, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
   assert(got.to_string() == target.to_string(), "target read back");
-  io.await(fs_dir.remove_file(&link, io), io).expect("unexpected error");
-  io.await(fs_dir.remove_file(&target, io), io).expect("unexpected error");
+  match(io.await(fs_dir.remove_file(&link, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  match(io.await(fs_dir.remove_file(&target, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
 });
 test("read_link on a non-link is an Err", {
   // Runs on EVERY platform: a regular file is not a reparse point, so
@@ -272,11 +308,11 @@ test("try_exists: true, false for absent, an Err for a denied parent", {
   e := IoExn(io : io, exn : exn);
   base := temp_dir();
   here := Path.new(path_join(base.clone(), `s3_te_here.txt`.to_string()));
-  io.await(fs_file.write_string(&here, `x`.to_string(), io), io).expect("unexpected error");
-  assert(io.await(fs_file.try_exists(&here, io), io).expect("unexpected error"), "present is true");
+  match(io.await(fs_file.write_string(&here, `x`.to_string(), io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  assert(match(io.await(fs_file.try_exists(&here, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err)))), "present is true");
   absent := Path.new(path_join(base.clone(), `s3_te_absent.txt`.to_string()));
-  assert(io.await(fs_file.try_exists(&absent, io), io).expect("unexpected error") == false, "absent is false, not an error");
-  io.await(fs_dir.remove_file(&here, io), io).expect("unexpected error");
+  assert(match(io.await(fs_file.try_exists(&absent, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err)))) == false, "absent is false, not an error");
+  match(io.await(fs_dir.remove_file(&here, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
 });
 test("try_exists is an Err for a denied parent instead of answering false", {
   // POSIX-only: the contract is built on a chmod-0 directory, which Windows
@@ -299,12 +335,12 @@ test("try_exists is an Err for a denied parent instead of answering false", {
   base := temp_dir();
   // 0o000 directory: plain exists() would lie `false`; try_exists is an Err.
   denied_dir := Path.new(path_join(base.clone(), `s3_te_denied`.to_string()));
-  io.await(fs_dir.create_dir(&denied_dir, io), io).expect("unexpected error");
-  io.await(fs_file.set_permissions(&denied_dir, fs_file.FilePermission(mode : u32(0)), io), io).expect("unexpected error");
+  match(io.await(fs_dir.create_dir(&denied_dir, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  match(io.await(fs_file.set_permissions(&denied_dir, fs_file.FilePermission(mode : u32(0)), io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
   child := Path.new(path_join(base.clone(), `s3_te_denied/child.txt`.to_string()));
   denied := io.await(fs_file.try_exists(&child, io), io).is_err();
   // Restore the permissions first so the temp dir stays removable either way.
-  io.await(fs_file.set_permissions(&denied_dir, fs_file.FilePermission(mode : u32(448)), io), io).expect("unexpected error");
+  match(io.await(fs_file.set_permissions(&denied_dir, fs_file.FilePermission(mode : u32(448)), io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
   assert(denied, "a denied parent is an Err (EACCES)");
 });
 test("try_exists denied-dir cleanup", {
@@ -325,7 +361,7 @@ test("try_exists denied-dir cleanup", {
   e := IoExn(io : io, exn : e0);
   base := temp_dir();
   denied_dir := Path.new(path_join(base.clone(), `s3_te_denied`.to_string()));
-  io.await(fs_file.set_permissions(&denied_dir, fs_file.FilePermission(mode : u32(448)), io), io).expect("unexpected error");
-  io.await(fs_dir.remove_dir(&denied_dir, io), io).expect("unexpected error");
+  match(io.await(fs_file.set_permissions(&denied_dir, fs_file.FilePermission(mode : u32(448)), io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  match(io.await(fs_dir.remove_dir(&denied_dir, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
   assert(true, "cleaned");
 });

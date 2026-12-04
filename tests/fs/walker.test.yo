@@ -5,7 +5,7 @@ pragma(Pragma.SkipWasm32Wasi); // Emscripten syscalls (__syscall_*) not availabl
 { String } :: import("std/string");
 { Path } :: import("std/path");
 { IoError } :: import("std/sys/errors");
-{ Error, AnyError, Exception } :: import("std/error");
+{ Error, AnyError, Exception, IoExn } :: import("std/error");
 fs_walker :: import("std/fs/walker");
 { WalkEntry, WalkOptions } :: import("std/fs/walker");
 { FileType } :: import("std/fs/dir");
@@ -242,25 +242,34 @@ test("walk_with follow_symlinks descends through directory symlinks", {
 // pattern option + glob() expansion (plans/archive/STD_API_AUDIT.md D8 glob row)
 // ============================================================================
 test("walk_with pattern filters relative paths; glob() expands", {
+  exn := Exception(
+    throw : (
+      err -> {
+        assert(false, "unexpected exception");
+        unwind(());
+      }
+    )
+  );
+  e := IoExn(io : io, exn : exn);
   base := temp_dir();
   root := path_join(&base, `yo_glob_root`.to_string());
-  io.await(fs_dir.create_dir_all(Path.new(path_join(root.clone(), `sub/inner`.to_string())), io), io).expect("unexpected error");
-  io.await(fs_file.write_string(Path.new(path_join(root.clone(), `a.txt`.to_string())), `a`.to_string(), io), io).expect("unexpected error");
-  io.await(fs_file.write_string(Path.new(path_join(root.clone(), `b.log`.to_string())), `b`.to_string(), io), io).expect("unexpected error");
-  io.await(fs_file.write_string(Path.new(path_join(root.clone(), `sub/inner/c.txt`.to_string())), `c`.to_string(), io), io).expect("unexpected error");
+  match(io.await(fs_dir.create_dir_all(Path.new(path_join(root.clone(), `sub/inner`.to_string())), io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  match(io.await(fs_file.write_string(Path.new(path_join(root.clone(), `a.txt`.to_string())), `a`.to_string(), io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  match(io.await(fs_file.write_string(Path.new(path_join(root.clone(), `b.log`.to_string())), `b`.to_string(), io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  match(io.await(fs_file.write_string(Path.new(path_join(root.clone(), `sub/inner/c.txt`.to_string())), `c`.to_string(), io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
   // Shallow pattern: only the root-level .txt file.
   opts := WalkOptions(max_depth : .None, follow_symlinks : false, include_dirs : true, pattern : .Some(`*.txt`.to_string()));
-  shallow := io.await(fs_walker.walk_with(Path.new(root.clone()), &opts, io), io).expect("unexpected error");
+  shallow := match(io.await(fs_walker.walk_with(Path.new(root.clone()), &opts, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
   assert(shallow.len() == usize(1), "only a.txt matches *.txt");
   assert(shallow(usize(0)).name == `a.txt`, "the right file");
   // Deep pattern: ** crosses directories.
   opts2 := WalkOptions(max_depth : .None, follow_symlinks : false, include_dirs : true, pattern : .Some(`**.txt`.to_string()));
-  deep := io.await(fs_walker.walk_with(Path.new(root.clone()), &opts2, io), io).expect("unexpected error");
+  deep := match(io.await(fs_walker.walk_with(Path.new(root.clone()), &opts2, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
   assert(deep.len() == usize(2), "a.txt and sub/inner/c.txt");
   // glob(): pattern carries the static base.
-  found := io.await(fs_walker.glob(`${root}/**.txt`.to_string(), io), io).expect("unexpected error");
+  found := match(io.await(fs_walker.glob(`${root}/**.txt`.to_string(), io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
   assert(found.len() == usize(2), "glob finds both txt files");
-  found2 := io.await(fs_walker.glob(`${root}/*.log`.to_string(), io), io).expect("unexpected error");
+  found2 := match(io.await(fs_walker.glob(`${root}/*.log`.to_string(), io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
   assert(found2.len() == usize(1), "glob finds the log");
-  io.await(fs_walker.remove_dir_all(Path.new(&root), io), io).expect("unexpected error");
+  match(io.await(fs_walker.remove_dir_all(Path.new(&root), io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
 });

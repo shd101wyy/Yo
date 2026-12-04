@@ -9,7 +9,7 @@
 //! allocator and the extraction already had.
 pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
-{ IoExn } :: import("std/error");
+{ IoExn, Exception } :: import("std/error");
 
 Sink :: trait(
   put : (fn(self : &Self, v : u8, io : Io) -> Impl(Future(usize, IoExn))),
@@ -60,10 +60,19 @@ outer_unit :: (fn(io : Io) -> Impl(Future(unit, Io)))(
   io.async((io2 : Io) => io2.await(inner_unit(io), io2))
 );
 test("generic tail await of a unit trait default compiles and runs", {
+  t_exn := Exception(
+    throw : (
+      err -> {
+        assert(false, "unexpected exception");
+        unwind(());
+      }
+    )
+  );
+  t_e := IoExn(io : io, exn : t_exn);
   g_tally_count = u8(0);
   t := Tally();
-  io.await(put_all_generic(&t, u8(5), io), io).expect("unexpected error");
-  io.await(put_all_generic(&t, u8(7), io), io).expect("unexpected error");
+  io.await(put_all_generic(&t, u8(5), io), t_e);
+  io.await(put_all_generic(&t, u8(7), io), t_e);
   assert(g_tally_count == u8(12), "both puts landed");
 });
 test("concrete unit tail await control still works", {
