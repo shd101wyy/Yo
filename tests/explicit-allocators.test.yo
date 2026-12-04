@@ -34,31 +34,31 @@ impl(
   _Counts,
   AllocOps(
     alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
-    unsafe(state.*.allocs = (state.*.allocs + usize(1)));
-    unsafe(state.*.live = (state.*.live + usize(1)));
-    unsafe(state.*.bytes = (state.*.bytes + size));
-    GlobalAllocator.malloc(size)
-  }),
+      unsafe(state.*.allocs = (state.*.allocs + usize(1)));
+      unsafe(state.*.live = (state.*.live + usize(1)));
+      unsafe(state.*.bytes = (state.*.bytes + size));
+      GlobalAllocator.malloc(size)
+    }),
     realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)({
-    unsafe(state.*.reallocs = (state.*.reallocs + usize(1)));
-    cond(
-      ptr.is_none() => {
-        unsafe(state.*.live = (state.*.live + usize(1)));
-      },
-      true => ()
-    );
-    GlobalAllocator.realloc(ptr, new_size)
-  }),
+      unsafe(state.*.reallocs = (state.*.reallocs + usize(1)));
+      cond(
+        ptr.is_none() => {
+          unsafe(state.*.live = (state.*.live + usize(1)));
+        },
+        true => ()
+      );
+      GlobalAllocator.realloc(ptr, new_size)
+    }),
     free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)({
-    unsafe(state.*.frees = (state.*.frees + usize(1)));
-    cond(
-      ptr.is_some() => {
-        unsafe(state.*.live = (state.*.live - usize(1)));
-      },
-      true => ()
-    );
-    GlobalAllocator.free(ptr);
-  })
+      unsafe(state.*.frees = (state.*.frees + usize(1)));
+      cond(
+        ptr.is_some() => {
+          unsafe(state.*.live = (state.*.live - usize(1)));
+        },
+        true => ()
+      );
+      GlobalAllocator.free(ptr);
+    })
   )
 );
 _counts :: (fn() -> _Counts)(_Counts(live : usize(0), allocs : usize(0), frees : usize(0), reallocs : usize(0), bytes : usize(0)));
@@ -572,31 +572,31 @@ impl(
   _Ledger,
   AllocOps(
     alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
-    p := GlobalAllocator.aligned_alloc(align, size);
-    if(p.is_some(), _ledger_put(state, p, size, align));
-    p
-  }),
+      p := GlobalAllocator.aligned_alloc(align, size);
+      if(p.is_some(), _ledger_put(state, p, size, align));
+      p
+    }),
     realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)({
-    q := GlobalAllocator.aligned_alloc(align, new_size);
-    match(
-      q,
-      .Some(qp) => {
-        n := cond((old_size < new_size) => old_size, true => new_size);
-        // SAFETY: `ptr` holds `old_size` bytes (the ledger checks it), `qp`
-        // `new_size`.
-        unsafe(memcpy(qp, ptr.unwrap(), n));
-        _ledger_take(state, ptr, old_size, align);
-        GlobalAllocator.aligned_free(ptr);
-        _ledger_put(state, q, new_size, align);
-      },
-      .None => ()
-    );
-    q
-  }),
+      q := GlobalAllocator.aligned_alloc(align, new_size);
+      match(
+        q,
+        .Some(qp) => {
+          n := cond((old_size < new_size) => old_size, true => new_size);
+          // SAFETY: `ptr` holds `old_size` bytes (the ledger checks it), `qp`
+          // `new_size`.
+          unsafe(memcpy(qp, ptr.unwrap(), n));
+          _ledger_take(state, ptr, old_size, align);
+          GlobalAllocator.aligned_free(ptr);
+          _ledger_put(state, q, new_size, align);
+        },
+        .None => ()
+      );
+      q
+    }),
     free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)({
-    _ledger_take(state, ptr, size, align);
-    GlobalAllocator.aligned_free(ptr);
-  })
+      _ledger_take(state, ptr, size, align);
+      GlobalAllocator.aligned_free(ptr);
+    })
   )
 );
 _new_ledger :: (fn() -> _Ledger)(
@@ -702,49 +702,49 @@ impl(
   _Pool,
   AllocOps(
     alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
-    c := _pool_class(size);
-    cond(
-      ((c == _POOL_CLASSES) || (align > usize(16))) => {
-        unsafe(state.*.refused = (state.*.refused + usize(1)));
-        .None
-      },
-      true => {
-        unsafe(state.*.allocs(c) = (state.*.allocs(c) + usize(1)));
-        match(
-          unsafe(state.*.heads(c)),
-          .Some(h) => {
-            // SAFETY: a free block's first word is the next free block.
-            unsafe(state.*.heads(c) = (*?*void)(h).*);
-            .Some(h)
-          },
-          .None => GlobalAllocator.malloc(usize(64) << c)
-        )
-      }
-    )
-  }),
-    realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(
-    cond(
-      (_pool_class(old_size) == _pool_class(new_size)) => ptr,
-      true => match(
-        _Pool.alloc(state, new_size, align),
-        .Some(q) => {
-          n := cond((old_size < new_size) => old_size, true => new_size);
-          // SAFETY: distinct blocks of at least `n` bytes.
-          unsafe(memcpy(q, ptr.unwrap(), n));
-          _Pool.free(state, ptr, old_size, align);
-          .Some(q)
+      c := _pool_class(size);
+      cond(
+        ((c == _POOL_CLASSES) || (align > usize(16))) => {
+          unsafe(state.*.refused = (state.*.refused + usize(1)));
+          .None
         },
-        .None => .None
+        true => {
+          unsafe(state.*.allocs(c) = (state.*.allocs(c) + usize(1)));
+          match(
+            unsafe(state.*.heads(c)),
+            .Some(h) => {
+              // SAFETY: a free block's first word is the next free block.
+              unsafe(state.*.heads(c) = (*?*void)(h).*);
+              .Some(h)
+            },
+            .None => GlobalAllocator.malloc(usize(64) << c)
+          )
+        }
       )
-    )
-  ),
+    }),
+    realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(
+      cond(
+        (_pool_class(old_size) == _pool_class(new_size)) => ptr,
+        true => match(
+          _Pool.alloc(state, new_size, align),
+          .Some(q) => {
+            n := cond((old_size < new_size) => old_size, true => new_size);
+            // SAFETY: distinct blocks of at least `n` bytes.
+            unsafe(memcpy(q, ptr.unwrap(), n));
+            _Pool.free(state, ptr, old_size, align);
+            .Some(q)
+          },
+          .None => .None
+        )
+      )
+    ),
     free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)({
-    c := _pool_class(size);
-    unsafe(state.*.frees(c) = (state.*.frees(c) + usize(1)));
-    // SAFETY: `ptr` is a block of class `c` (the size says so), at least a word.
-    unsafe((*?*void)(ptr.unwrap()).* = state.*.heads(c));
-    unsafe(state.*.heads(c) = ptr);
-  })
+      c := _pool_class(size);
+      unsafe(state.*.frees(c) = (state.*.frees(c) + usize(1)));
+      // SAFETY: `ptr` is a block of class `c` (the size says so), at least a word.
+      unsafe((*?*void)(ptr.unwrap()).* = state.*.heads(c));
+      unsafe(state.*.heads(c) = ptr);
+    })
   )
 );
 test("A header-free pool allocator frees by the size it is given", {
