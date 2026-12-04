@@ -15,12 +15,10 @@
 //! ```yo
 //! { UdpSocket } :: import("std/net/udp");
 //! { SocketAddr } :: import("std/net/addr");
-//! { IoExn } :: import("std/error");
 //!
-//! e := IoExn(io : io, exn : exn);
-//! sock := io.await(UdpSocket.bind(SocketAddr.loopback(u16(0)), io), e);
-//! got := io.await(sock.recv_from_bytes(usize(1500), io), e);
-//! io.await(sock.close(io), e);
+//! sock := try(io.await(UdpSocket.bind(SocketAddr.loopback(u16(0)), io), io));
+//! got := try(io.await(sock.recv_from_bytes(usize(1500), io), io));
+//! try(io.await(sock.close(io), io));
 //! ```
 //!
 //! ## Stability
@@ -99,8 +97,8 @@ _recv_from :: (fn(fd : i32, buf : *u8, size : usize, io : Io) -> Impl(Future(Res
     sa_len := (*u32)(malloc(usize(4)).unwrap());
     sa_len.* = u32(128);
     r := e.await(IO_udp.recvfrom(fd, buf, size, i32(0), sa_buf, sa_len, e), e);
-    // Decode BEFORE the throw check would abandon the buffers: on an error
-    // there is nothing to decode, so free and let `check` throw.
+    // Free the address buffers before returning an error: on an error there
+    // is nothing to decode, and `check` turns the errno into the `.Err`.
     cond(
       (r < i32(0)) => {
         free(.Some((*void)(sa_buf)));

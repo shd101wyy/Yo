@@ -576,12 +576,10 @@ _frame_status :: (fn(data : &ArrayList(u8), kind : MessageKind) -> _FrameStatus)
 /// The three framing defects — `HttpError.ResponseTooLarge` past `max_bytes`
 /// (0 = no ceiling), `MalformedChunkedBody` on broken chunk framing and
 /// `MalformedContentLength` on a `Content-Length` that is not a single
-/// non-negative integer — come back as the `.Err`, not as a throw: a SERVER
-/// must be able to answer a bad client and keep serving, and a throw would
-/// take the whole `serve` loop down with the one connection (D13: the pure
-/// decoder returns `Result`; the client throws the `.Err` at its call site —
-/// issues/fixed/one-malformed-request-killed-http-server-serve.md). I/O
-/// failures on the stream itself still throw through `io`'s exception.
+/// non-negative integer — come back as the inner `.Err`, and the stream's own
+/// I/O failures as the outer one: a SERVER must be able to answer a bad client
+/// and keep serving (D13; the client returns the defect from `fetch` —
+/// issues/fixed/one-malformed-request-killed-http-server-serve.md).
 /// The keep-alive form: `carry` holds whatever a previous call read PAST the
 /// previous message on this connection, and on return holds whatever this call
 /// read past THIS message. One list per connection, reused across its

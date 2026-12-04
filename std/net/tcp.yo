@@ -1,24 +1,20 @@
 //! Async TCP networking — typed `TcpListener` and `TcpStream` objects over
-//! `std/sys/tcp`, with Exception-based error handling.
+//! `std/sys/tcp`.
 //!
 //! Every operation that touches the network is an `io.async` future, so it
 //! runs on the ONE event-loop thread: awaiting a `read` parks this task and
 //! lets every other task on the loop run, and nothing here blocks a thread.
-//! Kernel failures are thrown as `IoExn` carrying an `IoError` (D1) instead
-//! of being returned, which is why a resolved byte count is always a real
-//! count and never a negative errno.
+//! A kernel failure is the call's `.Err(IoError)` (D1) rather than a negative
+//! count, so a resolved byte count is always a real count; the `Reader` and
+//! `Writer` impls throw the same `IoError` through `IoExn`.
 //!
 //! ```yo
 //! { TcpListener, TcpStream } :: import("std/net/tcp");
 //! { SocketAddr } :: import("std/net/addr");
-//! { Exception, IoExn } :: import("std/error");
 //!
-//! main :: (fn(io : Io, exn : Exception) -> unit)({
-//!   e := IoExn(io : io, exn : exn);
-//!   listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(8080)), io), e);
-//!   stream := io.await(listener.accept(io), e);
-//!   io.await(stream.write_str("pong", io), e);
-//! });
+//! listener := try(io.await(TcpListener.bind(SocketAddr.loopback(u16(8080)), io), io));
+//! stream := try(io.await(listener.accept(io), io));
+//! try(io.await(stream.write_str("pong", io), io));
 //! ```
 //!
 //! ## Stability
@@ -312,9 +308,8 @@ impl(
       io.async({ self : &mut self.* }(io : Io) => {
         (mut(out) : Option(Result(TcpStream, IoError))) = Option(Result(TcpStream, IoError)).None;
         if(!self._listener._cell.*._is_closed, {
-          // The raw accept, not the throwing `accept` method: this stream
-          // reports failure IN the item, and an `Exception` handler cannot be
-          // installed across a suspension inside an async body.
+          // The raw accept: this stream reports failure IN the item, built
+          // from the errno below.
           addr_buf := (*u8)(malloc(usize(128)).unwrap());
           addr_len := (*u32)(malloc(usize(4)).unwrap());
           addr_len.* = u32(128);
