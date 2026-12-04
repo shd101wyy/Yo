@@ -382,6 +382,31 @@ test("artifact stamp: installing or replacing the solver is a different stamp", 
   assert(!(without1 == with_solver), "installing a solver must not match a stamp recorded without one");
   assert(without1 == without2, "the same solver state reproduces the stamp");
 });
+test("artifact stamp: an input the depfile names that is gone disables the cache", {
+  /// The DECISION pass re-hashes every input the last depfile names; one that
+  /// cannot be read (deleted since) must disable the cache (an empty stamp),
+  /// not be hashed as empty bytes. `yo fix --errors-as-values` turned the
+  /// read task's swallowing `unwind` into a `return` of an empty list, so the
+  /// failure read as a successful empty read
+  /// (issues/2026-12-04-yo-fix-errors-as-values-turns-an-unwind-that-aborts-a-task-into-a-return.md).
+  dir := `/tmp/yo_build_stamp_missing_input_fixture`;
+  io.await(create_dir_all(Path.new(dir.clone()), io), io).expect("create the fixture dir");
+  depfile := `${dir}/app.deps`;
+  io.await(write_string(Path.new(depfile.clone()), `0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef ${dir}/gone.yo\n`, io), io).expect("write the depfile");
+  mut(argv) := ArrayList(String).new();
+  argv.push(String.from("compile"));
+  argv.push(String.from("./src/main.yo"));
+  set_compiler_identity(String.from("compiler-A"));
+  exn := Exception(
+    throw : (
+      err -> {
+        assert(false, `test io failed: ${err.*}`);
+      }
+    )
+  );
+  stamp := io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, false, ArrayList(String).new(), io), IoExn(io : io, exn : exn));
+  assert(stamp.len() == usize(0), "a vanished input disables the cache");
+});
 /// Remove a fixture dir, tolerating absence (an `unwind` exits this helper,
 /// not the test body).
 _remove_tolerant :: (fn(path : &String, io : Io) -> unit)({
