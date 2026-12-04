@@ -174,7 +174,10 @@ _EvCatch :: struct(
   /// The binding statement through its `;`.
   stmt : _EvR,
   uses : usize,
-  converted : usize
+  converted : usize,
+  /// The edits that close each converted call's `match` with a copy of the
+  /// body: rewritten to throw through the handler when it stays.
+  arms : ArrayList(usize)
 );
 derive(_EvCatch, Clone);
 /// Where the walk is.
@@ -756,7 +759,7 @@ _ev_catch_binding :: (fn(st : &_EvState, a : usize, b : usize, depth : usize) ->
   if(!_ev_all_unwind(st, &body), {
     return(Option(_EvCatch).None);
   });
-  Option(_EvCatch).Some(_EvCatch(name : st.toks(a).text.clone(), param : st.toks(la).text.clone(), body : body, depth : depth, stmt : _EvR(a : a, b : b), uses : usize(0), converted : usize(0)))
+  Option(_EvCatch).Some(_EvCatch(name : st.toks(a).text.clone(), param : st.toks(la).text.clone(), body : body, depth : depth, stmt : _EvR(a : a, b : b), uses : usize(0), converted : usize(0), arms : ArrayList(usize).new()))
 });
 /// A handler body that leaves only through `unwind(...)`: `unwind(v)`, or a
 /// block whose last statement is one.
@@ -771,6 +774,24 @@ _ev_all_unwind :: (fn(st : &_EvState, r : &_EvR) -> bool)({
   });
   hi := _ev_tail_call_head(st, r.a, r.b);
   (hi == r.a) && _ev_is_ident(st, hi, "unwind")
+});
+/// Each `unwind(v)` in `r` becomes `unwind(.Ok(v))`: a catch handler that
+/// stays in a converted definition's own frame ends a frame that now
+/// returns a `Result`.
+_ev_ok_unwinds :: (fn(st : &mut _EvState, r : &_EvR) -> unit)({
+  (mut(i) : usize) = r.a;
+  while(i < r.b, i = (i + usize(1)), {
+    g := _ev_call_group(st, i);
+    if(_ev_is_ident(st, i, "unwind") && (g != _EV_NONE), {
+      close := st.toks(g).close;
+      if(close == (g + usize(1)), {
+        _ev_edit(st, st.toks(close).start, st.toks(close).start, String.from(".Ok(())"), i64(0));
+      }, {
+        _ev_wrap(st, (g + usize(1)), close, String.from(".Ok("), String.from(")"), i64(8));
+      });
+      i = close;
+    });
+  });
 });
 /// A catch handler's body as a `match` arm's: each `unwind(` becomes
 /// `return(`, wrapped in `.Ok(...)` when the frame returns a `Result`.
@@ -963,6 +984,22 @@ _ev_walk_list :: (fn(st : &mut _EvState, a : usize, b : usize, ctx : &_EvCtx) ->
     _ev_walk(st, parts(pi).a, parts(pi).b, ctx, false);
   });
 });
+/// The statement `[a, b)` is a `throw` of the converted definition's own
+/// handler in its own frame (`exn.throw(x)`, or `e.exn.throw(x)` in an
+/// `io.async` body), the call that `_ev_throw` turns into `return(.Err(x))`.
+_ev_is_own_throw :: (fn(st : &_EvState, a : usize, b : usize, ctx : &_EvCtx) -> bool)({
+  if(!(ctx.conv && ctx.own) || (st.toks((b - usize(1))).kind != TokenKind.RParen), {
+    return(false);
+  });
+  (mut(g) : usize) = _EV_NONE;
+  if((ctx.h_name.len() > usize(0)) && _ev_is_ident(st, a, ctx.h_name.as_str()) && _ev_is_kind(st, (a + usize(1)), TokenKind.Dot) && _ev_is_ident(st, (a + usize(2)), "throw"), {
+    g = (a + usize(3));
+  });
+  if((ctx.bundle.len() > usize(0)) && _ev_is_ident(st, a, ctx.bundle.as_str()) && _ev_is_kind(st, (a + usize(1)), TokenKind.Dot) && _ev_is_ident(st, (a + usize(2)), "exn") && _ev_is_kind(st, (a + usize(3)), TokenKind.Dot) && _ev_is_ident(st, (a + usize(4)), "throw"), {
+    g = (a + usize(5));
+  });
+  (g != _EV_NONE) && (g < b) && (st.toks(g).kind == TokenKind.LParen) && (st.toks(g).close == (b - usize(1)))
+});
 /// A block `{ … }` opening at `lc`.
 _ev_block :: (fn(st : &mut _EvState, lc : usize, ctx : &_EvCtx, tail : bool) -> unit)({
   ia := (lc + usize(1));
@@ -970,6 +1007,8 @@ _ev_block :: (fn(st : &mut _EvState, lc : usize, ctx : &_EvCtx, tail : bool) -> 
   stmts := _ev_split(st, ia, ib, TokenKind.Semicolon);
   ends_semi := ((ib > ia) && (st.toks((ib - usize(1))).kind == TokenKind.Semicolon));
   mark := st.catches.len();
+  // Set when an own `throw` became the block's `return`: the rest is gone.
+  (mut(cut) : bool) = false;
   (mut(si) : usize) = usize(0);
   while(si < stmts.len(), si = (si + usize(1)), {
     r := stmts(si).clone();
@@ -984,10 +1023,21 @@ _ev_block :: (fn(st : &mut _EvState, lc : usize, ctx : &_EvCtx, tail : bool) -> 
         });
         st.catches.push(c2);
       },
-      .None => _ev_walk(st, r.a, r.b, ctx, tail && is_last && !ends_semi)
+      .None => {
+        _ev_walk(st, r.a, r.b, ctx, tail && is_last && !ends_semi);
+        // The own `throw` statement is now `return(.Err(x))`, which must end
+        // its block: what follows it is dead (a value that only gave the old
+        // arm its type), so it goes with the `;`, unwalked, and the block
+        // yields the `return`.
+        if(!is_last && _ev_is_own_throw(st, r.a, r.b, ctx), {
+          _ev_edit(st, st.toks(r.b).start, st.toks((ib - usize(1))).end, String.new(), i64(0));
+          cut = true;
+          si = stmts.len();
+        });
+      }
     );
   });
-  if(tail && ctx.own && ctx.fallible && (ends_semi || (stmts.len() == usize(0))), {
+  if(!cut && tail && ctx.own && ctx.fallible && (ends_semi || (stmts.len() == usize(0))), {
     last_div := ((stmts.len() > usize(0)) && _ev_diverges(st, stmts((stmts.len() - usize(1))).a, stmts((stmts.len() - usize(1))).b, ctx));
     cond(
       last_div => (),
@@ -996,12 +1046,22 @@ _ev_block :: (fn(st : &mut _EvState, lc : usize, ctx : &_EvCtx, tail : bool) -> 
     );
   });
   // The catch handlers bound here: delete each one every use of which was
-  // rewritten.
+  // rewritten. One that stays is thrown through at each converted call, so
+  // its body is not copied into every `match`.
   while(st.catches.len() > mark, {
     match(
       st.catches.pop(),
       .Some(c) => if((c.uses > usize(0)) && (c.uses == c.converted), {
         _ev_edit(st, st.toks(c.stmt.a).start, st.toks((c.stmt.b - usize(1))).end, String.new(), i64(0));
+      }, {
+        (mut(ki) : usize) = usize(0);
+        while(ki < c.arms.len(), ki = (ki + usize(1)), {
+          st.edits(c.arms(ki)).text = `, .Ok(v) => v, .Err(${c.param}) => ${c.name}.throw(${c.param}))`;
+        });
+        // Its `unwind` ends this frame, whose result is now a `Result`.
+        if(ctx.conv && ctx.own && ctx.fallible, {
+          _ev_ok_unwinds(st, &c.body);
+        });
       }),
       .None => ()
     );
@@ -1123,6 +1183,9 @@ _EvH :: enum(
   Own,
   /// A catch handler bound in this frame: `match` with the handler's body.
   Catch(ix : usize),
+  /// A handler literal at the call, `Exception(throw : (p -> body))`, whose
+  /// body does not leave the frame: `match` with its body as the `Err` arm.
+  Inline(param : String, body : String),
   /// Anything else: `match` that throws through `text`.
   Through(text : String)
 );
@@ -1147,7 +1210,41 @@ _ev_classify_handler :: (fn(st : &mut _EvState, r : &_EvR, ctx : &_EvCtx) -> _Ev
       });
     });
   });
-  _EvH.Through(text)
+  match(
+    _ev_inline_handler(st, r.a, r.b),
+    .Some(ih) => ih,
+    .None => _EvH.Through(text)
+  )
+});
+/// `Exception(throw : (p -> body))` spanning `[a, b)`, written at the call:
+/// its parameter and body when the body neither unwinds nor returns (either
+/// would leave the frame that installed it, which the `Err` arm is not).
+_ev_inline_handler :: (fn(st : &_EvState, a : usize, b : usize) -> Option(_EvH))({
+  if(!(_ev_is_ident(st, a, "Exception") && _ev_is_group(st, (a + usize(1)), b, TokenKind.LParen)), {
+    return(Option(_EvH).None);
+  });
+  ia := (a + usize(2));
+  ib := (b - usize(1));
+  if(!(_ev_is_ident(st, ia, "throw") && _ev_is_op(st, (ia + usize(1)), ":")), {
+    return(Option(_EvH).None);
+  });
+  (mut(la) : usize) = (ia + usize(2));
+  (mut(lb) : usize) = ib;
+  if(_ev_is_group(st, la, lb, TokenKind.LParen), {
+    la = (la + usize(1));
+    lb = (lb - usize(1));
+  });
+  k := _ev_top_arrow(st, la, lb);
+  if((k == _EV_NONE) || ((k - la) != usize(1)) || (st.toks(la).kind != TokenKind.Identifier) || ((k + usize(1)) >= lb), {
+    return(Option(_EvH).None);
+  });
+  (mut(i) : usize) = (k + usize(1));
+  while(i < lb, i = (i + usize(1)), {
+    if(_ev_is_ident(st, i, "unwind") || _ev_is_ident(st, i, "return"), {
+      return(Option(_EvH).None);
+    });
+  });
+  Option(_EvH).Some(_EvH.Inline(param : st.toks(la).text.clone(), body : _ev_text(st, (k + usize(1)), lb)))
 });
 /// Wrap the call `[cs, ce)` of a fallible converted callee for handler `h`.
 _ev_wrap_for :: (fn(st : &mut _EvState, cs : usize, ce : usize, h : &_EvH, ctx : &_EvCtx) -> unit)({
@@ -1158,6 +1255,14 @@ _ev_wrap_for :: (fn(st : &mut _EvState, cs : usize, ce : usize, h : &_EvH, ctx :
       c := st.catches(ci.*).clone();
       arm := _ev_catch_arm(st, &c, ctx.own && ctx.fallible);
       _ev_wrap(st, cs, ce, String.from("match("), `, .Ok(v) => v, .Err(${c.param}) => ${arm})`, i64(4));
+      if(st.emit, {
+        st.catches(ci.*).arms.push(st.edits.len() - usize(1));
+      });
+    },
+    .Inline(p, body) => {
+      pp := p.clone();
+      bb := body.clone();
+      _ev_wrap(st, cs, ce, String.from("match("), `, .Ok(v) => v, .Err(${pp}) => ${bb})`, i64(4));
     },
     .Through(t) => {
       tt := t.clone();
@@ -1222,7 +1327,11 @@ _ev_call :: (fn(st : &mut _EvState, cs : usize, hi : usize, ctx : &_EvCtx, tail 
   if(ctx.conv, {
     _ev_check_one_handler(st, hi, &args, ctx);
   });
-  dix := _ev_resolved_def(st, hi);
+  // `recur(...)` names the enclosing function, and the evaluator records no
+  // callee for it: in a converted sync definition's own frame it is a call
+  // of that definition.
+  is_own_recur := ((head == "recur") && !is_method && ctx.conv && ctx.own && !st.defs(ctx.def_ix).is_async);
+  dix := if(is_own_recur, ctx.def_ix, _ev_resolved_def(st, hi));
   if(dix == _EV_NONE, {
     _ev_walk_list(st, (g + usize(1)), st.toks(g).close, ctx);
     return(());

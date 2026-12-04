@@ -92,3 +92,48 @@ body (the statements the expansion adds after the user's body) and the async
 state-machine tail emitter (`src/codegen/async/`), which must stop at an
 always-exiting statement the same way. The fix's tests cover all three
 repros.
+
+## Also seen (2026-12-04, lane v84-e4b, ERRORS_AS_VALUES E-4b)
+
+The same stop, in a match arm: `yo fix --errors-as-values` turned the two
+`e.exn.throw(...)` branches of an `if` in `src/resolver.yo`'s `choose_ref`
+arm into `return(.Err(...))`, leaving the dead `ChosenRef.DefaultBranch`
+after the `if` statement. `yo check ./src` passed; the stage-1 C build
+failed inside the `io.async` state machine:
+
+```text
+yo.c:2201465:35: error: initializing '__yo_t_10799556986149790657' (aka 'struct __yo_t_10799556986149790657_struct') with an expression of incompatible type 'void'
+ 2201465 |       __yo_t_10799556986149790657 __yo_arm_5 = // Failed to transpile (ChosenRef.DefaultBranch);
+```
+
+A synchronous reproducer (v0.2.83: `yo check` OK, `yo compile` fails with
+"the body of yo_id_… failed to transpile"; deleting `Pick.A` compiles and
+prints `positive`):
+
+```yo
+{ String } :: import("std/string");
+{ println } :: import("std/fmt");
+Pick :: enum(A, B(n : i32));
+choose :: (fn(x : i32) -> Result(Pick, String))({
+  p := match(
+    if(x > i32(5), Option(i32).Some(x), Option(i32).None),
+    .Some(n) => Pick.B(n : n),
+    .None => {
+      if(x > i32(0), {
+        return(.Err(String.from("positive")));
+      }, {
+        return(.Err(String.from("not positive")));
+      });
+      Pick.A
+    }
+  );
+  .Ok(p)
+});
+main :: (fn() -> unit)({
+  match(choose(i32(1)), .Ok(_) => println("ok"), .Err(m) => println(&m));
+});
+export(main);
+```
+
+E-4b binds the error once and returns it (`src/resolver.yo`); the compiler
+defect stays open here.

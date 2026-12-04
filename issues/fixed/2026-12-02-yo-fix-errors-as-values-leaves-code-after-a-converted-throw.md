@@ -3,7 +3,9 @@
 **Severity:** S3 — the migration tool writes a program that fails `yo check`; the site is easy to fix by hand, and the check names it.
 
 - Filed: 2026-12-02 by lane v84-e3 (ERRORS_AS_VALUES E-3), converting `std/process/command.yo` with the tool of E-2 (`src/fix-errors-as-values.yo`, built from `cfe828df9`).
-- Status: open. E-3 fixed its three sites by hand (`Child.write_stdin`, `take_stdout`'s and `take_stderr`'s neighbours in `std/process/command.yo`).
+- Status: fixed 2026-12-04 by lane v84-e4b (ERRORS_AS_VALUES E-4b, branch `v0284/e4b-build`). E-3 fixed its three sites by hand (`Child.write_stdin`, `take_stdout`'s and `take_stderr`'s neighbours in `std/process/command.yo`).
+  E-4b's own run left 27 such sites in `src/` (dropped by hand before the fix).
+  Three further shapes E-3c recorded here (a tuple tail, the adapter's import, an `Rc` receiver's method) are a separate open issue: `issues/2026-12-05-yo-fix-errors-as-values-drops-a-tuple-tails-parens-omits-the-adapters-import-and-misses-an-rc-receivers-method.md`.
 
 ## Reproducer
 
@@ -53,21 +55,18 @@ same block, drop the rest of the block (it is dead after the `return`), or
 make the `return` the block's value when the block is an arm. A cli-case with
 the reproducer goes with the fix.
 
-## Three more shapes the rewrite gets wrong (E-3c, `std/net`, `std/http`)
+## Fix
 
-Found converting `std/net`, `std/crypto/tls`, `std/http` and `std/url`; each fixed by hand there.
+`_ev_block` in `src/fix-errors-as-values.yo` checks each statement it walks:
+when it is a `throw` of the converted definition's own handler in its own
+frame (`exn.throw(x)`, `e.exn.throw(x)`) and not the block's last, the `;` and
+every statement after it are deleted unwalked, and the block yields the
+`return(.Err(x))`; the tail check that adds `.Ok(())` is skipped for that
+block. The `fix-errors-as-values` cli-case's fixture has such an arm
+(`first_or_throw`), and the rewritten tree checks.
 
-1. **A tuple tail loses its parentheses.** A body whose value is a tuple,
-   `(usize(r), from)`, becomes `.Ok(usize(r), from)`, a two-argument variant
-   call (E0605 "Too many members provided"). It must be `.Ok((usize(r), from))`.
-   Sites: `UdpSocket.recv_from`'s two tails, `HttpServer._accept_request`.
-2. **The adapter is inserted without its import.** A converted `io.async`
-   body that keeps calling a handler-style callee starts with
-   `e_exn := Exception(...)`, but the module's `{ ... } :: import("../error")`
-   gains only `AnyError`; `std/http/wire.yo` then fails with E0401
-   (`Variable "Exception" not found`).
-3. **A method reached through an `Rc` is not rewritten.** In
-   `std/http/server.yo`, `e.await(listener.*.accept(e), e_bundle)` and
-   `e.await(listener.*.close(e), e_bundle)` (`listener : Rc(TcpListener)`) are
-   reported as "a call of a converted function the rewrite does not reach"
-   instead of becoming `try(e.await(listener.*.accept(e), e))`.
+Not covered: a statement that only diverges as a whole, like an `if` whose
+two branches both throw, followed by a dead value. The rewrite checks there
+(each `return` ends its own branch), and the dead value then breaks the C
+build: `issues/2026-10-23-a-statement-after-an-always-exiting-statement-in-a-loop-body-leaves-the-function-untranspiled.md`
+(E-4b hit it in `src/resolver.yo`).

@@ -67,7 +67,7 @@ test("the --sanitize address probe consults the chosen --c-compiler, not the sys
       log_path := String.from("tmp-asan-probe-it/fake-cc.log");
       prev := if(
         file_exists_sync(log_path.clone()),
-        String.from_bytes(read_file_sync(log_path.clone(), child_exn)),
+        String.from_bytes(match(read_file_sync(log_path.clone()), .Ok(v) => v, .Err(err) => child_exn.throw(err))),
         String.new()
       );
       marker := if(saw_asan_flag, String.from("asan"), String.from("plain"));
@@ -148,7 +148,7 @@ test("the --sanitize address probe consults the chosen --c-compiler, not the sys
   compile_argv.push(`${scratch}/fx-out.exe`);
   _sv := env.set_var(String.from("YO_FAKE_CC_MODE"), String.from("1"));
   run_compile(&compile_argv, io, exn);
-  log := String.from_bytes(read_file_sync(log_path.clone(), exn));
+  log := String.from_bytes(match(read_file_sync(log_path.clone()), .Ok(v) => v, .Err(err) => exn.throw(err)));
   assert(
     log == String.from("asan\nplain\n"),
     `the fake cc must see the probe's -fsanitize=address invocation (asan) followed by the un-sanitized driver invocation (plain); got "${log}"`
@@ -214,7 +214,7 @@ test("a value enum's drop and dup are one function each, not a switch per site",
   compile_argv.push(String.from("-o"));
   compile_argv.push(`${scratch}/fx`);
   run_compile(&compile_argv, io, exn);
-  c_text := String.from_bytes(read_file_sync(`${scratch}/fx.c`, exn));
+  c_text := String.from_bytes(match(read_file_sync(`${scratch}/fx.c`), .Ok(v) => v, .Err(err) => exn.throw(err)));
   lines := c_text.split("\n");
   (mut(hold_cases) : usize) = usize(0);
   (mut(drop_defs) : usize) = usize(0);
@@ -272,7 +272,7 @@ test("a specialization reached through a call gets the hashed C name, not its ra
   compile_argv.push(String.from("-o"));
   compile_argv.push(`${scratch}/fx`);
   run_compile(&compile_argv, io, exn);
-  c_text := String.from_bytes(read_file_sync(`${scratch}/fx.c`, exn));
+  c_text := String.from_bytes(match(read_file_sync(`${scratch}/fx.c`), .Ok(v) => v, .Err(err) => exn.throw(err)));
   // The longest run of identifier characters that starts a `yo_id_` name.
   n := c_text.len();
   (mut(longest) : usize) = usize(0);
@@ -383,9 +383,9 @@ test("a compile splices only its own spill, by its byte count, and removes dead 
   compile_argv.push(String.from("-o"));
   compile_argv.push(`${scratch}/fx`);
   run_compile(&compile_argv, io, exn);
-  c_text := String.from_bytes(read_file_sync(`${scratch}/fx.c`, exn));
+  c_text := String.from_bytes(match(read_file_sync(`${scratch}/fx.c`), .Ok(v) => v, .Err(err) => exn.throw(err)));
   assert(!c_text.contains("a spill this compile never wrote"), "no planted spill is spliced into the C");
-  assert(file_exists_sync(own.clone()) && (String.from_bytes(read_file_sync(own.clone(), exn)) == planted), "the file at this live process's spill path is left alone");
-  assert(file_exists_sync(shared.clone()) && (String.from_bytes(read_file_sync(shared.clone(), exn)) == planted), "the file at the old shared path is left alone");
+  assert(file_exists_sync(own.clone()) && (String.from_bytes(match(read_file_sync(own.clone()), .Ok(v) => v, .Err(err) => exn.throw(err))) == planted), "the file at this live process's spill path is left alone");
+  assert(file_exists_sync(shared.clone()) && (String.from_bytes(match(read_file_sync(shared.clone()), .Ok(v) => v, .Err(err) => exn.throw(err))) == planted), "the file at the old shared path is left alone");
   assert(!file_exists_sync(dead.clone()), "a spill of a compile whose process is gone is removed");
 });
