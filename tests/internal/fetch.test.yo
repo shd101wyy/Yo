@@ -488,12 +488,12 @@ test("resolve_git_ref: a tag the remote lacks is reported as one, not as a commi
       assert(!msg.contains(String.from("commit")), msg.clone());
     }
   );
+  // A commit id, full or abbreviated, stands for itself.
   match(
-    io.await(resolve_git_ref(fx.repo.clone(), String.from("abc1234"), io), io),
-    .Ok(c) => panic(`an abbreviated id resolved to ${c}`),
-    .Err(err) => assert(err.to_string().contains(String.from("full 40-digit id")), err.to_string())
+    io.await(resolve_git_ref(fx.repo.clone(), fx.sha.substring(usize(0), usize(10)), io), io),
+    .Ok(c) => assert(c == fx.sha.substring(usize(0), usize(10)), "the abbreviated id itself"),
+    .Err(err) => panic(`an abbreviated id failed: ${err.to_string()}`)
   );
-  // A full commit id stands for itself.
   match(
     io.await(resolve_git_ref(fx.repo.clone(), fx.sha.clone(), io), io),
     .Ok(c) => assert(c == fx.sha, "the commit id itself"),
@@ -536,5 +536,17 @@ test("fetch_package: one commit is fetched at depth 1 into a bare repository", {
   cnt = cnt.arg(String.from("--all"));
   out := match(io.await(cnt.output(io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   assert(String.from_bytes(out.stdout.clone()).trim() == "1", `the mirror holds one commit: ${String.from_bytes(out.stdout.clone())}`);
+  // An abbreviated rev: not fetchable by its id, so the branches and tags
+  // are fetched; the lock gets the full id.
+  short_rev := fx.sha.substring(usize(0), usize(10));
+  by_short := match(
+    io.await(
+      fetch_package(fx.cache.clone(), String.from("fmdep"), fx.repo.clone(), &short_rev, &no_lock, &no_lock, false, false, true, false, io),
+      ioexn.io
+    ),
+    .Ok(v) => v,
+    .Err(err) => ioexn.exn.throw(err)
+  );
+  assert(by_short.commit == fx.sha, `the full id: ${by_short.commit}`);
   match(io.await(remove_store_tree(root.to_string(), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
 });

@@ -759,10 +759,11 @@ commit_from_ls_remote :: (fn(text : &String) -> Option(String))({
 is_commit_id :: (fn(ref_ : &String) -> bool)(
   ((ref_.len() == usize(40)) || (ref_.len() == usize(64))) && _is_hex(ref_)
 );
-/// Is `s` non-empty and all hex digits?
+/// Is `s` at least four characters and all hex digits (what git accepts as
+/// an abbreviated commit id)?
 _is_hex :: (fn(s : &String) -> bool)({
   n := s.len();
-  if(n == usize(0), return(false));
+  if(n < usize(4), return(false));
   (i : usize) = usize(0);
   while(i < n, {
     b := s.byte_at(i);
@@ -819,21 +820,11 @@ resolve_git_ref :: (
       return(.Err(dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, `git ls-remote failed for ${owned_url}: ${remote_failure_detail(&owned_url, &out)}`)))));
     });
     text := String.from_bytes(out.stdout.clone()).trim();
-    // No ref of that name: a commit id stands for itself; anything else is a
-    // tag or branch the remote does not have.
-    if((text.len() == usize(0)) && is_commit_id(&owned_ref), {
-      return(.Ok(owned_ref.clone()));
-    });
+    // No ref of that name: a commit id (full, or abbreviated: `fetch_package`
+    // expands it once fetched) stands for itself; anything else is a tag or
+    // branch the remote does not have.
     if((text.len() == usize(0)) && _is_hex(&owned_ref), {
-      return(
-        .Err(
-          dyn(
-            Box.new(
-              format_coded_error(E_DEP_FETCH_FAILED, `\`${owned_ref}\` is no tag or branch at ${owned_url}, and a commit must be named by its full 40-digit id to be fetched`)
-            )
-          )
-        )
-      );
+      return(.Ok(owned_ref.clone()));
     });
     if(text.len() == usize(0), {
       return(.Err(dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, `tag or branch \`${owned_ref}\` not found at ${owned_url}`)))));
@@ -1471,7 +1462,16 @@ fetch_package :: (
     remote_lock := try(e.await(acquire_lock_file(remote_lock_path(&owned_cache_root, &owned_url), e), e));
     mirror := try(e.await(ensure_mirror(owned_cache_root.clone(), owned_url.clone(), offline, e), e));
     try(e.await(ensure_commit(mirror.clone(), owned_url.clone(), commit.clone(), owned_ref.clone(), offline, verbose, e), e));
-    tmp := `${store_staging_prefix(&owned_cache_root)}${commit.substring(usize(0), usize(12))}-${_random_suffix()}`;
+    // An abbreviated `rev` becomes the full id the lock records.
+    full := try(e.await(mirror_rev_parse(mirror.clone(), commit.clone(), e), e));
+    match(
+      full,
+      .Some(c) => {
+        commit = c;
+      },
+      .None => ()
+    );
+    tmp := `${store_staging_prefix(&owned_cache_root)}${commit.substring(usize(0), if(commit.len() < usize(12), commit.len(), usize(12)))}-${_random_suffix()}`;
     try(e.await(_extract_tree(mirror.clone(), commit.clone(), tmp.clone(), e), e));
     try(e.await(release_store_lock(&remote_lock, e), e));
     // A v2 lock's tree is checked with the v2 hash; anything else is yo1.
