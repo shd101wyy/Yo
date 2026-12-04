@@ -3,8 +3,8 @@
 **Severity:** S2 — a valid program that recurses with `recur` inside a closure that has captures fails at the C compiler ("too few arguments to function call, expected 2, have 1"). Calling the closure by its own name is not available (it is anonymous), so the workaround is to restructure the recursion, or to use a `fn` literal with an implicit capture, which is not the same program.
 
 - Filed: 2026-12-03, finding 1 of the SICP feasibility audit (`plans/backlog/SICP_IN_YO.md`). Found while writing a SICP chapter-1 iterative process (`sqrt`'s `good-enough?`/`improve` pair) as nested local closures.
-- Status: open.
-- No duplicate: no doc under `issues/` names `recur` and `closure_context` together. The nearest neighbour is [`2026-10-24-recur-lends-a-local-mut-by-value-in-c.md`](2026-10-24-recur-lends-a-local-mut-by-value-in-c.md), which is about argument *modes* in `generate_recur`, not the callee's hidden first parameter.
+- Status: fixed, see "Fix" below.
+- No duplicate: no doc under `issues/` names `recur` and `closure_context` together. The nearest neighbour is [`2026-10-24-recur-lends-a-local-mut-by-value-in-c.md`](../2026-10-24-recur-lends-a-local-mut-by-value-in-c.md), which is about argument *modes* in `generate_recur`, not the callee's hidden first parameter.
 
 ## Reproducer
 
@@ -78,3 +78,15 @@ In `generate_recur`, when the current function is a closure, emit the self-call 
 ## Test
 
 The reproducer becomes `tests/recur.test.yo`'s capturing-closure case (it currently covers only module-level and non-capturing forms). The test fails at the C compiler before the fix and passes after it.
+
+## Fix
+
+Fixed 2026-12-03 on branch `v0284/recur-closure-ctx`.
+
+- `FunctionGenerationContext` carries `current_function_is_closure`, set from `is_closure_fn(func_id)` where `generation.yo` opens a function definition (the one place that emits a closure's C function, next to the capture-context fields, and restored after the body). `generate_recur` emits `closure_context` as the first argument when it is set and appends the user arguments after it, so `_apply_ref_amp`'s `abi_is_ptr` (built from the closure's own `current_function_type`) still lines up. The flag is not derived from `current_closure_captures`: an empty capture list `{}` and an `io.async` lambda also take `void* closure_context`.
+- The context is the one the closure was called with: the same capture record, lent to the inner call. Nothing is dup'd or dropped for it; an `Rc` capture's count is unchanged across the recursion and released once with the closure (test below), and ASan (`--optimize 2 --sanitize address --allocator system`) is clean on the reproducer and on the by-value `String`, returned `Impl(Fn)`/`Box(Dyn(Fn))`, generic, `io.async`-nested and `FnMut` shapes.
+- `FnOnce`: a capture-list closure typed `FnOnce(...)` owns its by-value captures and drops the ones it did not move when its call ends (the emitted body ends with the capture's drop through `closure_context`), so a `recur` would drop or move them in the inner call and reuse them in the outer one. `evaluate_recur` rejects `recur` in such a body (`ctx.captures_owned_by_body`, which a nested function body resets) with E0913, whose `yo explain` summary now names the case. The same rule covers an `io.async` lambda with a capture list, which owns its entries; an `io.async` lambda over implicit captures recurses as documented in `ASYNC_AWAIT.md`.
+
+Shapes checked (each failed at the C compiler on v0.2.82 and runs after the fix): by-value, empty `{}`, implicit, `&`, `&mut` (`FnMut`), by-value `FnMut` state shared by every level, moved `String`, returned `Impl(Fn)`, `Box(Dyn(Fn))` (the context is the box payload), a closure in a generic function at two instantiations, a closure inside an awaiting `io.async` body, and the `io.async` lambda itself.
+
+Tests: `tests/closure-capture-list.test.yo`, the five `recur` tests at the end of the file (the issue named `tests/recur.test.yo`, which does not exist; the capture-shape file is the home). On the v0.2.82 seed the codegen tests fail with the verbatim "too few arguments to function call, expected 2, have 1", and the `FnOnce` test fails because nothing rejects it.

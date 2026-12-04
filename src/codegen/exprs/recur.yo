@@ -68,6 +68,17 @@ generate_recur :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
       });
       call_code := context.base.current_function_name.clone();
       call_code.push_str("(");
+      // A closure's C function takes `void* closure_context` first
+      // (`generate_function_prototype`). A `recur` calls the closure itself,
+      // so it hands on the context it was called with: the same capture
+      // record, lent for the call, neither dup'd nor dropped
+      // (issues/fixed/2026-12-03-recur-in-a-capturing-closure-emits-a-call-missing-its-closure-context.md).
+      if(context.current_function_is_closure, {
+        call_code.push_str("closure_context");
+        if(amped.len() > usize(0), {
+          call_code.push_str(", ");
+        });
+      });
       call_code.push_string(&args_list);
       call_code.push_str(")");
       // Result-temp: emit `<cType> <temp> = <call>;` then return the temp.
