@@ -1,6 +1,8 @@
 # An async `BufReader.lines` needs a non-throwing read
 
-> **2026-11-28: dissolves at E-3 of [`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md)** (v0.2.84). `ctl` and `unwind` are deleted and std's `io` path returns `Result`, so `read_line` returns a `Result` and an async `lines()` yields it as its item. No separate `Reader` decision is needed; close this doc when E-3 lands.
+> **CLOSED 2026-12-04 (E-3d of [`ERRORS_AS_VALUES`](../backlog/ERRORS_AS_VALUES.md), v0.2.84).** Dissolved as its banner below says: `Reader.read` returns `Result(usize, IoError)` and `BufReader.read_line` returns `Result(Option(String), IoError)`, so nothing throws. `BufReader.lines` as a `Stream` with `Item : Result(String, IoError)` is additive follow-up F-4 of the E-3d ruling (v0.2.85).
+
+> **2026-11-28: dissolves at E-3 of [`ERRORS_AS_VALUES`](../backlog/ERRORS_AS_VALUES.md)** (v0.2.84). `ctl` and `unwind` are deleted and std's `io` path returns `Result`, so `read_line` returns a `Result` and an async `lines()` yields it as its item. No separate `Reader` decision is needed; close this doc when E-3 lands.
 
 > **Trued 2026-11-07 (plans audit after VBD):** BACKLOG, re-checked 2026-11-07: still blocked on the `Reader` primitive. Amended: under the no-compatibility rule, option 1 is a single Gen A/B change (`try_read` becomes the required method and `read` a default), with no deprecation window. Sequence it with IO_INTERFACE_AND_STD_RUNTIME, which reshapes `Io`.
 

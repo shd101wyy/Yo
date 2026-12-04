@@ -150,10 +150,10 @@ export(main);
 - **交出所有权。** `BufReader(File).new(f)` 和 `TcpListener.incoming()` 取得所有权（`sink`）；`get_ref()` 和 `Incoming.listener()` 把它借回来，`BufReader.into_inner()` / `BufWriter.into_parts()` 按值把它交还。要在派生的任务中服务一个套接字，把它移入该任务。
 - **丢弃即释放。** 未经 `wait()` 就被丢弃的 `Child` 会关闭它仍持有的管道端（但不等待进程）。
 
-每个 I/O 方法的 future 都借用资源直到完成，因为它使用的描述符会在资源被丢弃时关闭。这包括上述资源上的所有读、写、`close`、`flush`、`set_len`、`metadata`、`accept`、`connect`（UDP）、`send`/`recv`、`shutdown` 和套接字选项，`BufReader.read_line`，`Child.wait` 及其管道读写，`HttpClient.fetch`，`Watcher.next`，`Reader`/`Writer` 的默认方法（`read_to_end`、`read_to_string`、`write_all`），以及基于它们的自由函数（`io.copy`、`read_http_message`）。借用型 future 遵守 §3.13 A2 的规则：
+每个 I/O 方法的 future 都借用资源直到完成，因为它使用的描述符会在资源被丢弃时关闭。这包括上述资源上的所有读、写、`close`、`flush`、`sync_all`、`set_len`、`metadata`、`accept`、`connect`（UDP）、`send`/`recv`、`shutdown` 和套接字选项，`BufReader.read_line`，`Child.wait` 及其管道读写，`HttpClient.fetch`，`Watcher.next`，`Reader`/`Writer` 的默认方法（`read_to_end`、`read_to_string`、`write_all`），以及基于它们的自由函数（`io.copy`、`read_http_message`）。借用型 future 遵守 §3.13 A2 的规则：
 
 - 在创建它的地方 await。它不能被绑定到名字、被 spawn 或被返回（E0909）。
-- 它的 effect bundle 必须是一个位置。写成 `b := IoExn(io : io, exn : exn); io.await(f.read_to_string(io), b)`；在 `io.await` 里内联 `IoExn(...)` 是 E0910。
+- 它的 effect bundle 必须是一个位置：传入 `io`，或先绑定到名字上的捆绑记录（`b := Ctx(io : io, raise : raise); io.await(fut, b)`）。在 `io.await` 里内联构造的记录是 E0910。
 - 被借用的资源不能位于 `Rc` 载荷之内或指针解引用之后（E0909）：改为借出句柄。
 
 出于同样的原因，没有 `Dyn(Reader)` 和 `Dyn(Writer)`。这两个 trait 的默认方法（`read_to_end`、`read_to_string`、`write_all`）返回借用 reader 或 writer 的 future，而 vtable 的 future 类型不携带借用，因此对任何实现者，把 `dyn(r)` 当作这两种 trait 对象都是 E0909。请改用泛型 `Impl(Reader)` / `Impl(Writer)` 参数。

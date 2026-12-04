@@ -30,11 +30,10 @@
 >   and `plans/archive/FOR_AWAIT_NEEDS_MACRO_AWARE_ASYNC_TRANSFORM.md`.
 >   `for_each` + `take` and the hand-written `while` loop cover the ground
 >   meanwhile.
-> - **`BufReader.lines` (item 5, second half) needs a non-throwing read.** A
->   stream reports failure in the ITEM, `read_line` THROWS, and a `ctl` handler
->   cannot be installed across a suspension or stored in a `ref` struct — so the
->   blocker is `Reader`'s error style, not the stream protocol:
->   `plans/backlog/ASYNC_LINES_NEEDS_A_NONTHROWING_READ.md`.
+> - **`BufReader.lines` (item 5, second half)** waited on a non-throwing read
+>   (`plans/archive/ASYNC_LINES_NEEDS_A_NONTHROWING_READ.md`). Since E-3d
+>   (v0.2.84) `read_line` returns `Result(Option(String), IoError)`; `lines()`
+>   as a `Stream` of `Result(String, IoError)` is follow-up F-4 (v0.2.85).
 >
 > **Two corrections to the design below**, both measured:
 >

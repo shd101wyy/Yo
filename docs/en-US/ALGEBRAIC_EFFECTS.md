@@ -2,10 +2,10 @@
 
 ## Overview
 
-Yo's capabilities are explicit: a function that can fail or perform I/O
-takes the capability as a parameter, and its caller passes it by name. A
-**handler** is a function passed as such a parameter; its type is a
-control function, `ctl(args) -> ret`. Inside a handler, `return(value)`
+Yo's capabilities are explicit: a function receives what it may use as
+parameters, and its caller passes them by name. A **handler** is a function
+passed as such a parameter; its type is a control function,
+`ctl(args) -> ret`. Inside a handler, `return(value)`
 answers the call, and the caller continues with `value`.
 `unwind(value)` ends the function that built the handler, with `value`
 as that function's result. No continuation is captured: a handler runs
@@ -232,9 +232,12 @@ generic E bound to one), so that callers can pass a struct value
 containing the actual handlers:
 
 ```yo
+Raise :: (ctl(msg : String) -> i32);
+Ctx :: struct(io : Io, raise : Raise);
+
 // Single bundle (most common)
-fut1 : Impl(Future(i32, IoExn)); // IoExn = { io, exn }
-y := io.await(fut1, .{ io, exn });
+fut1 : Impl(Future(i32, Ctx));
+y := io.await(fut1, Ctx(io : io, raise : raise));
 
 // Single-effect future — pass the effect value directly
 fut2 : Impl(Future(i32, Io));
@@ -259,20 +262,18 @@ result := io.await(fut, effects);
 ```
 
 ```yo
-{ Exception, IoExn } :: import("std/error");
-
 // Inside a function with annotated return type — the return type
 // pins E, so `(e)` without an annotation is fine:
-do_work :: (fn(io : Io) -> Impl(Future(unit, IoExn)))(
+do_work :: (fn(io : Io) -> Impl(Future(i32, Ctx)))(
   io.async(e => {
     e.io.await(some_io_call(...), e.io);
-    e.exn.throw(...);
+    e.raise(`failed`)
   })
 );
 ```
 
 Width matching is **strict** — Yo structs are nominal. If a caller
-holds `e : IoExn` but a nested future only needs `Io`, project:
+holds `e : Ctx` but a nested future only needs `Io`, project:
 
 ```yo
 // fut needs Io; project to e.io
@@ -455,8 +456,8 @@ struct field of `ctl` type behaves the same way once accessed.
 
 Effects can be grouped into struct records. The handler fields use
 `ctl(...)` types so the struct value can install them via local
-binding. Common bundles (e.g., `Exception`, `IoExn`) live in
-`std/error.yo`:
+binding. `Exception` and `ResumableException(T)` in `std/error` are
+records of this shape:
 
 ```yo
 Logger :: struct(
@@ -486,6 +487,62 @@ log_and_check :: (fn(x : i32, logger : Logger) -> i32)({
 );
 
 result := log_and_check(42, my_logger);
+```
+
+## `Exception` and `ResumableException`
+
+`std/error` declares two handler records whose `throw` field takes an
+`AnyError`. `Exception`'s `throw` cannot be resumed: its resume type is a type
+variable each throw site picks, so a handler must `unwind`, diverge or fall
+through with `()`. A handler that `return`s, with a value or with `()`, is
+E0627, which points at `ResumableException`.
+
+```yo
+{ Exception } :: import("std/error");
+
+safe_divide :: (fn(x : i32, y : i32, exn : Exception) -> i32)(
+  cond(
+    (y == i32(0)) => exn.throw(dyn(Box.new(`division by zero`))),
+    true => (x / y)
+  )
+);
+
+(exn : Exception) = Exception(
+  throw : (
+    err -> {
+      println(`Error: ${err}`);
+      unwind(()); // discard the continuation, return from the installer
+    }
+  )
+);
+
+result := safe_divide(6, 3, exn); // result = 2
+safe_divide(10, 0, exn); // the handler unwinds: code after this is not reached
+```
+
+`ResumableException(ResumeType)` fixes the resume type when the record is
+built, so its handler may `return` a recovery value to the throw site:
+
+```yo
+{ ResumableException } :: import("std/error");
+
+safe_divide :: (fn(x : i32, y : i32, exn : ResumableException(i32)) -> i32)(
+  cond(
+    (y == i32(0)) => exn.throw(dyn(Box.new(`division by zero`))),
+    true => (x / y)
+  )
+);
+
+(exn : ResumableException(i32)) = ResumableException(i32)(
+  throw : (
+    err -> {
+      println(`Error: ${err}`);
+      return(i32(0)); // resume with the recovery value 0
+    }
+  )
+);
+
+result := safe_divide(10, 0, exn); // the handler resumes with 0: result = 0
 ```
 
 ## Handler Functions Are Not Closures
@@ -525,18 +582,16 @@ standalone, not closures" is the implementation-side statement of the same rule.
   **resolves that block's future**, so it must have the block's result type:
 
   ```yo
-  guarded := io.async((e : IoExn) => {
-    local := Exception(
-      throw : (
-        err -> {
-          unwind(Result(String, String).Err(err.to_string()));
-        }
-      )
+  guarded := io.async((e : Ctx) => {
+    (local : Raise) = (
+      msg -> {
+        unwind(Result(i32, String).Err(msg));
+      }
     );
-    raw := e.io.await(may_fail(e.io), IoExn(io : e.io, exn : local));
-    Result(String, String).Ok(raw)
+    v := e.io.await(may_fail(e.io), Ctx(io : e.io, raise : local));
+    Result(i32, String).Ok(v)
   });
-  // .Err("...") when may_fail threw: the error is caught per task.
+  // .Err("...") when may_fail raised: the failure is caught per task.
   r := io.await(guarded, e);
   ```
 
@@ -594,8 +649,8 @@ lib.yo
   add: (none)
   parse_or_throw: exn : Exception [ctl]
   tick: io : Io [io]
-  run: e : IoExn [io, ctl]
-  later: io : Io [io]; future IoExn [io, ctl]
+  run: e : Ctx [io, ctl]
+  later: io : Io [io]; future Ctx [io, ctl]
 ```
 
 A parameter is an effect when its type is, transitively through struct

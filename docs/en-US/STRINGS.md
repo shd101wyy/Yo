@@ -334,7 +334,7 @@ A string that names something at a C boundary (a path, a host name, an
 environment variable, a program argument) goes through `to_cstr_checked()`. C
 ends a string at its first NUL, so `"/tmp/a\0/etc"` would otherwise act on
 `/tmp/a`. std's file system, network, environment and process APIs do this:
-such a path or name throws `IoError.InvalidInput` (`exists`, `is_file` and
+such a path or name fails with `IoError.InvalidInput` (`exists`, `is_file` and
 `is_dir` answer `false`, `env.var` answers `Err(VarError.NotPresent)`), and never reaches the
 prefix.
 

@@ -56,7 +56,7 @@ The review also asked for a test where `body` unwinds. That path is not
 reachable through this signature: `body` is an `Impl(Fn(...))` closure, which
 cannot capture a control-bound handler, so it cannot raise an effect, and
 `unwind(())` inside it returns from the closure
-(`issues/questions/with-lock-and-with-permit-cannot-see-an-unwind.md`). The
+(`issues/retired/with-lock-and-with-permit-cannot-see-an-unwind.md`). The
 unlocker covers it structurally anyway. A cross-thread "the waiter parks
 instead of blocking" test needs a timing assertion and was not added; the
 same-thread probe above is the deterministic witness.

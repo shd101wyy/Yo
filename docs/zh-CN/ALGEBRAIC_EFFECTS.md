@@ -2,7 +2,7 @@
 
 ## 概述
 
-Yo 的能力是显式的：可能失败或执行 I/O 的函数把能力作为参数接收，
+Yo 的能力是显式的：函数把它可以使用的东西作为参数接收，
 调用方按名字传入。**处理器**就是作为这种参数传入的函数，其类型是控制
 函数 `ctl(args) -> ret`。在处理器中，`return(value)` 回答这次调用，
 调用方以 `value` 继续执行；`unwind(value)` 结束构造该处理器的函数，
@@ -213,9 +213,12 @@ result := run(pure_func, .{});
 处理器的结构体值：
 
 ```yo
+Raise :: (ctl(msg : String) -> i32);
+Ctx :: struct(io : Io, raise : Raise);
+
 // 单个捆绑（最常见）
-fut1 : Impl(Future(i32, IoExn)); // IoExn = { io, exn }
-y := io.await(fut1, .{ io, exn });
+fut1 : Impl(Future(i32, Ctx));
+y := io.await(fut1, Ctx(io : io, raise : raise));
 
 // 单效应 future — 直接传递效应值
 fut2 : Impl(Future(i32, Io));
@@ -239,19 +242,17 @@ result := io.await(fut, effects);
 ```
 
 ```yo
-{ Exception, IoExn } :: import("std/error");
-
 // 函数体内、返回类型已标注 — E 由返回类型固定，闭包参数可不标注：
-do_work :: (fn(io : Io) -> Impl(Future(unit, IoExn)))(
+do_work :: (fn(io : Io) -> Impl(Future(i32, Ctx)))(
   io.async(e => {
     e.io.await(some_io_call(...), e.io);
-    e.exn.throw(...);
+    e.raise(`failed`)
   })
 );
 ```
 
 宽度匹配是**严格**的 — Yo 的结构体是名义类型。如果调用方持有
-`e : IoExn` 但嵌套 future 只需要 `Io`，必须显式投影：
+`e : Ctx` 但嵌套 future 只需要 `Io`，必须显式投影：
 
 ```yo
 // fut 需要 Io；投影到 e.io
@@ -411,8 +412,8 @@ Exception :: struct(
 ## 结构体效应记录
 
 效应可以组织为结构体记录。处理器字段使用 `ctl(...)` 类型，结构体
-值可通过本地绑定安装它们。常见捆绑（如 `Exception`、`IoExn`）位于
-`std/error.yo`：
+值可通过本地绑定安装它们。`std/error` 中的 `Exception` 与
+`ResumableException(T)` 就是这种形状的记录：
 
 ```yo
 Logger :: struct(
@@ -444,6 +445,61 @@ log_and_check :: (fn(x : i32, logger : Logger) -> i32)({
 result := log_and_check(42, my_logger);
 ```
 
+## `Exception` 与 `ResumableException`
+
+`std/error` 声明了两个处理器记录，其 `throw` 字段接收一个 `AnyError`。`Exception` 的
+`throw` 不能被恢复：它的恢复类型是一个由每个 throw 点各自选定的类型变量，因此处理器必须
+`unwind`、发散，或以 `()` 落空返回。带值或带 `()` 执行 `return` 的处理器是 E0627，
+该诊断会指向 `ResumableException`。
+
+```yo
+{ Exception } :: import("std/error");
+
+safe_divide :: (fn(x : i32, y : i32, exn : Exception) -> i32)(
+  cond(
+    (y == i32(0)) => exn.throw(dyn(Box.new(`division by zero`))),
+    true => (x / y)
+  )
+);
+
+(exn : Exception) = Exception(
+  throw : (
+    err -> {
+      println(`Error: ${err}`);
+      unwind(()); // 丢弃续延，从安装者返回
+    }
+  )
+);
+
+result := safe_divide(6, 3, exn); // result = 2
+safe_divide(10, 0, exn); // 处理器执行 unwind：之后的代码不会执行
+```
+
+`ResumableException(ResumeType)` 在构造记录时就固定了恢复类型，因此它的处理器可以
+`return` 一个恢复值给 throw 点：
+
+```yo
+{ ResumableException } :: import("std/error");
+
+safe_divide :: (fn(x : i32, y : i32, exn : ResumableException(i32)) -> i32)(
+  cond(
+    (y == i32(0)) => exn.throw(dyn(Box.new(`division by zero`))),
+    true => (x / y)
+  )
+);
+
+(exn : ResumableException(i32)) = ResumableException(i32)(
+  throw : (
+    err -> {
+      println(`Error: ${err}`);
+      return(i32(0)); // 以恢复值 0 继续
+    }
+  )
+);
+
+result := safe_divide(10, 0, exn); // 处理器以 0 恢复：result = 0
+```
+
 ## 处理器函数不是闭包
 
 效应处理器函数 — 无论是结构体记录形式还是 `fn` 类型形式 — 都通过证据传递（evidence
@@ -472,18 +528,16 @@ standalone, not closures" 一节是同一条规则在实现层面的表述。）
   `io.async` 块时，这个值会**兑现该块的 future**，因此它必须是该块的结果类型：
 
   ```yo
-  guarded := io.async((e : IoExn) => {
-    local := Exception(
-      throw : (
-        err -> {
-          unwind(Result(String, String).Err(err.to_string()));
-        }
-      )
+  guarded := io.async((e : Ctx) => {
+    (local : Raise) = (
+      msg -> {
+        unwind(Result(i32, String).Err(msg));
+      }
     );
-    raw := e.io.await(may_fail(e.io), IoExn(io : e.io, exn : local));
-    Result(String, String).Ok(raw)
+    v := e.io.await(may_fail(e.io), Ctx(io : e.io, raise : local));
+    Result(i32, String).Ok(v)
   });
-  // may_fail 抛出时得到 .Err("...")：错误按任务被捕获。
+  // may_fail 调用 raise 时得到 .Err("...")：失败按任务被捕获。
   r := io.await(guarded, e);
   ```
 
@@ -526,8 +580,8 @@ lib.yo
   add: (none)
   parse_or_throw: exn : Exception [ctl]
   tick: io : Io [io]
-  run: e : IoExn [io, ctl]
-  later: io : Io [io]; future IoExn [io, ctl]
+  run: e : Ctx [io, ctl]
+  later: io : Io [io]; future Ctx [io, ctl]
 ```
 
 当参数类型（沿结构体字段传递地）是处理器记录（带 `ctl(...)` 字段的结构体——

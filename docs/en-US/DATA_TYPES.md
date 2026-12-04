@@ -705,7 +705,7 @@ The standard library keeps Rust's method names (`push`, `pop`, `len`, `insert`, 
 | `Not` | `LogicalNot` / `BitNot` | Two operators where Rust has one: `!` is `LogicalNot`, on `bool` only (test a number with `x == 0`); `~` is `BitNot`. |
 | `collect::<Vec<_>>()`, `parse::<i32>()`, `into()` | `it.collect(ArrayList(i32))`, `s.parse(i32)`, `x.into(i64)` | The type is an argument: Yo does not infer from the result type. |
 | `lock()`, `borrow()` / `borrow_mut()`, `Cell` | `m.with_lock(v => ..)`, `c.with(v => ..)` / `c.with_mut(v => ..)` on `RefCell` | Access is scoped to a closure; there are no guards and no lock poisoning. |
-| `io::Result<T>`, `thread::spawn`, `JoinHandle<T>` | `exn : Exception` and `io : Io`, `Thread(T).spawn((io : Io) => ..)`, `t.join()` | I/O and threads are effects. |
+| `io::Result<T>`, `thread::spawn`, `JoinHandle<T>` | `Result(T, IoError)` and `io : Io`, `Thread(T).spawn((io : Io) => ..)`, `t.join()` | I/O and threads are effects. |
 | `sync::Weak`, `atomic::Ordering` | `ArcWeak`, `MemoryOrder` | One flat prelude namespace: `Weak` and `Ordering` are taken. |
 | `Duration` over `u64` / `u128` | `Duration` over `i64`, `as_millis() -> i64` | There are no 128-bit integers, and a negative span is representable. |
 | `serde_json::from_str`, `to_string` | `parse`, `stringify` (`json`, `toml`) | One verb pair for every text format. |
