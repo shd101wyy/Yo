@@ -207,7 +207,7 @@ Two more findings are **bugs found by the audit, not language gaps**, and are
 filed:
 
 - `recur` in a capturing closure emits a call with no closure context —
-  `issues/2026-12-03-recur-in-a-capturing-closure-emits-a-call-missing-its-closure-context.md` (S2). Blocks §1.2's iterative processes written with `recur` inside a closure.
+  `issues/fixed/2026-12-03-recur-in-a-capturing-closure-emits-a-call-missing-its-closure-context.md` (S2, fixed in v0.2.84). It blocked §1.2's iterative processes written with `recur` inside a closure.
 - A local `fn` definition silently reads a shadowed module-level name, and is a bare E0401 otherwise — the G1 issue above (S2, E0408 to come). Not a blocker: the book spells internal definitions as closures. The blocker for §1.1.7 in the closure spelling is the `recur` bug above.
 
 Two things the audit could not classify, and asks rather than files:
@@ -360,7 +360,7 @@ a roadmap item. Section 8 says what the plan recommends if it is taken up.
 ## 9. What this audit changed in the tree
 
 - Four issue docs with `issues/repros/` files. S2:
-  `issues/2026-12-03-recur-in-a-capturing-closure-emits-a-call-missing-its-closure-context.md`,
+  `issues/fixed/2026-12-03-recur-in-a-capturing-closure-emits-a-call-missing-its-closure-context.md`,
   `issues/2026-12-03-a-local-fn-definition-silently-reads-a-shadowed-module-level-name.md`
   (the G1 issue; its design ruling is E0408) and
   `issues/2026-12-03-a-local-fn-definition-cannot-call-itself-by-name.md`. S3:
