@@ -28,6 +28,7 @@ pragma(Pragma.AllowUnsafe);
   ast_expr_is_atom,
   ast_expr_is_atom_of,
   ast_expr_is_fn_call_of,
+  ast_call_args_unmarked,
   is_function_boundary_arrow,
   make_err_expr,
   BF_UNWIND,
@@ -39,7 +40,7 @@ pragma(Pragma.AllowUnsafe);
   BK_WHILE
 } :: import("./expr.yo");
 { lookup_macro_expansion } :: import("./expr-info.yo");
-{ codegen_tables_enabled } :: import("./utils.yo");
+{ codegen_tables_enabled, fnv1a64, canonical_module_path } :: import("./utils.yo");
 { is_io_await_call, is_io_async_call } :: import("./evaluator/async/await-analysis.yo");
 { RefCell } :: import("std/sync/refcell");
 /// Traverse an evaluated expression tree checking for an `unwind` usage.
@@ -775,8 +776,147 @@ await_fusion_candidate :: (fn(call : &AstExpr) -> Option(FusionCandidate))(
     .None => Option(FusionCandidate).None
   )
 );
+// ---------------------------------------------------------------------------
+// The handlers whose `unwind` a frame catches. Shared by the evaluator (the
+// AFA-4c ruling's D5: `io.spawn_scoped` is not written in a body that catches
+// an unwind) and codegen (an unwind's identity, a frame's catch list, and
+// AFA-3's embedding test), so check and lowering cannot disagree.
+// ---------------------------------------------------------------------------
+/// The identity of an `unwind`'s handler: the C constant `__yo_unwind_target`
+/// holds while that unwind is in flight. `body` is the handler literal's body,
+/// and the id is its source position, so the literal found in its installer's
+/// AST and the function generated from it agree however the two were reached.
+unwind_origin_id :: (fn(body : &AstExpr) -> String)({
+  tok := ast_expr_token(body);
+  h := fnv1a64(`${canonical_module_path(&tok.*.module_path.*)}:${tok.*.row.to_string()}:${tok.*.column.to_string()}`);
+  if(h == u64(0), {
+    h = u64(1);
+  });
+  `${h.to_string()}ULL`
+});
+/// The body of a function-boundary node (`is_function_boundary_arrow`):
+/// the last argument of `params -> body` / `=>`, the only one of
+/// `(fn(...) -> T)(body)`.
+function_boundary_body :: (fn(e : &AstExpr) -> Option(AstExpr))(
+  match(
+    e,
+    Rc(.FnCall(_, func_box, Rc(args), _, _)) => match(
+      func_box,
+      Rc(.Atom(_, _)) => if(args.len() > usize(0), args.last_cloned(), Option(AstExpr).None),
+      Rc(.FnCall(_, _, _, _, _)) => args.get_cloned(usize(0))
+    ),
+    Rc(.Atom(_, _)) => Option(AstExpr).None
+  )
+);
+/// Visit the sub-expressions of `e` that belong to the same function: every
+/// argument, and for `cond`/`match` both halves of each branch arrow (which is
+/// not a function boundary).
+_same_frame_children :: (fn(e : &AstExpr) -> ArrayList(AstExpr))({
+  out := ArrayList(AstExpr).new();
+  match(
+    e,
+    Rc(.FnCall(_, func_box, Rc(args), _, _)) => {
+      out.push(Rc.clone(func_box.*));
+      is_branching := (ast_expr_is_fn_call_of(e, BK_COND, .None) || ast_expr_is_fn_call_of(e, BK_MATCH, .None));
+      (i : usize) = usize(0);
+      while(i < args.len(), {
+        match(
+          args.get_cloned(i),
+          .Some(a) => if(is_branching && ast_expr_is_fn_call_of(&a, "=>", .None), {
+            match(
+              a,
+              Rc(.FnCall(_, _, Rc(parts), _, _)) => {
+                (j : usize) = usize(0);
+                while(j < parts.len(), {
+                  match(parts.get_cloned(j), .Some(pa) => out.push(pa), .None => ());
+                  j = (j + usize(1));
+                });
+              },
+              Rc(.Atom(_, _)) => ()
+            );
+          }, out.push(a)),
+          .None => ()
+        );
+        i = (i + usize(1));
+      });
+    },
+    Rc(.Atom(_, _)) => ()
+  );
+  out
+});
+_collect_unwind_catches :: (fn(e : &AstExpr, out : &mut ArrayList(String)) -> unit)({
+  if(is_function_boundary_arrow(e) && !(ast_expr_is_fn_call_of(e, BK_COND, .None) || ast_expr_is_fn_call_of(e, BK_MATCH, .None)), {
+    match(
+      function_boundary_body(e),
+      .Some(body) => {
+        if(evaluated_body_contains_unwind(&body), {
+          out.push(unwind_origin_id(&body));
+        });
+      },
+      .None => ()
+    );
+    return(());
+  });
+  kids := _same_frame_children(e);
+  (i : usize) = usize(0);
+  while(i < kids.len(), {
+    match(kids.get_cloned(i), .Some(k) => _collect_unwind_catches(&k, out), .None => ());
+    i = (i + usize(1));
+  });
+});
+/// The handler literals written directly in the function body `body` (not in
+/// a nested closure) whose `unwind` exits that function. An unwind carries its
+/// handler's id at run time; a frame catches exactly the unwinds whose id is
+/// in its own list, so an unwind is caught by the frame that installed its
+/// handler and typed by that frame, never by whichever frame happens to see
+/// the abort first
+/// (issues/fixed/unwind-from-a-handler-installed-inside-io-async-exits-main-with-rc-0.md).
+unwind_catches_of_body :: (fn(body : &AstExpr) -> ArrayList(String))({
+  out := ArrayList(String).new();
+  _collect_unwind_catches(body, &mut out);
+  out
+});
+/// The bodies of the `io.async` calls the evaluator has entered, by source
+/// position: the closure literal an `io.async` call is written with. A
+/// body is evaluated more than once (its definition, and a clone for
+/// codegen), and each evaluation of it sees the same position.
+(g_io_async_body_sites : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
+_body_site_key :: (fn(body : &AstExpr) -> String)({
+  tok := ast_expr_token(body);
+  `${canonical_module_path(&tok.*.module_path.*)}:${tok.*.row.to_string()}:${tok.*.column.to_string()}`
+});
+/// Record the closure body of the `io.async` call `call`, which the
+/// evaluator is about to evaluate.
+note_io_async_body_site :: (fn(call : &AstExpr) -> unit)(
+  match(
+    ast_call_args_unmarked(call).get_cloned(usize(0)),
+    .Some(closure) => if(is_function_boundary_arrow(&closure), {
+      match(
+        function_boundary_body(&closure),
+        .Some(body) => {
+          k := _body_site_key(&body);
+          g_io_async_body_sites.with_mut({ k }(m) => {
+            _old := m.insert(k, true);
+          });
+        },
+        .None => ()
+      );
+    }),
+    .None => ()
+  )
+);
+/// `body` is the body of an `io.async` call's closure (`note_io_async_body_site`).
+is_io_async_body_site :: (fn(body : &AstExpr) -> bool)({
+  k := _body_site_key(body);
+  g_io_async_body_sites.with({ k }(m) => m.contains_key(&k))
+});
 export(
   evaluated_body_contains_unwind,
+  note_io_async_body_site,
+  is_io_async_body_site,
+  unwind_origin_id,
+  unwind_catches_of_body,
+  function_boundary_body,
   expr_tree_contains_return,
   expr_contains_loop_terminator,
   expr_contains_await,
