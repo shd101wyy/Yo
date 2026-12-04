@@ -10088,7 +10088,7 @@ _read_update_cache :: (fn(io : Io) -> Option(LatestRelease))({
   path := update_check_cache_path();
   present := io.await(exists(Path.new(&path), io), io);
   if(!present, return(Option(LatestRelease).None));
-  text := io.await(read_to_string(Path.new(&path), io), IoExn(io : io, exn : quiet));
+  text := match(io.await(read_to_string(Path.new(&path), io), io), .Ok(v) => v, .Err(err) => quiet.throw(err));
   decode_latest_release(&text)
 });
 /// Record an answer; a cache that cannot be written only costs the next
@@ -10135,7 +10135,7 @@ _spawn_update_refresh :: (fn(io : Io) -> unit)({
   cmd = cmd.stderr(Stdio.Null);
   // Dropping the `Child` closes nothing it has (all three streams are null)
   // and does not wait: the refresh outlives this command.
-  _child := io.await(cmd.spawn(io), IoExn(io : io, exn : quiet));
+  _child := match(io.await(cmd.spawn(io), io), .Ok(v) => v, .Err(err) => quiet.throw(dyn(Box.new(err))));
 });
 /// The update notice: at most one line on stderr, read from
 /// `<cache>/latest.json`, never a wait on the network. A missing or stale
@@ -10251,7 +10251,7 @@ run_version_check :: (fn(offline : bool, cwd : &String, io : Io, exn : Exception
 /// `.None` when nothing is there.
 _link_kind :: (fn(path : &String, io : Io) -> Option(bool))({
   quiet := Exception(throw : (_e -> unwind(Option(bool).None)));
-  md := io.await(symlink_metadata(Path.new(path.clone()), io), IoExn(io : io, exn : quiet));
+  md := match(io.await(symlink_metadata(Path.new(path.clone()), io), io), .Ok(v) => v, .Err(err) => quiet.throw(dyn(Box.new(err))));
   Option(bool).Some(md.is_symlink())
 });
 /// Point `<prefix>/bin/yo` at `exe` the way the install scripts do: a symlink
@@ -10260,11 +10260,11 @@ _link_kind :: (fn(path : &String, io : Io) -> Option(bool))({
 /// not a symlink was not made by the install script and is not replaced.
 _relink_default_yo :: (fn(prefix : &String, exe : &String, io : Io, exn : Exception) -> unit)({
   bin_dir := `${prefix}/bin`;
-  io.await(create_dir_all(Path.new(&bin_dir), io), IoExn(io : io, exn : exn));
+  match(io.await(create_dir_all(Path.new(&bin_dir), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
   if(platform == Platform.Windows, {
     shim := `${bin_dir}/yo.cmd`;
     win_exe := exe.replace(String.from("/"), String.from("\\"));
-    io.await(write_string(Path.new(&shim), `@echo off\r\n"${win_exe}" %*\r\nexit /b %ERRORLEVEL%\r\n`, io), IoExn(io : io, exn : exn));
+    match(io.await(write_string(Path.new(&shim), `@echo off\r\n"${win_exe}" %*\r\nexit /b %ERRORLEVEL%\r\n`, io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
     println(tr(`Wrote ${shim} -> ${exe}`, `已写入 ${shim} -> ${exe}`));
     return(());
   });
@@ -10286,8 +10286,8 @@ _relink_default_yo :: (fn(prefix : &String, exe : &String, io : Io, exn : Except
     .None => ()
   );
   tmp_link := `${link}.${process_id().to_string()}.tmp`;
-  io.await(symlink(Path.new(exe.clone()), Path.new(&tmp_link), io), IoExn(io : io, exn : exn));
-  io.await(rename(Path.new(&tmp_link), Path.new(&link), io), IoExn(io : io, exn : exn));
+  match(io.await(symlink(Path.new(exe.clone()), Path.new(&tmp_link), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+  match(io.await(rename(Path.new(&tmp_link), Path.new(&link), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
   println(tr(`Linked ${link} -> ${exe}`, `已链接 ${link} -> ${exe}`));
 });
 /// `yo upgrade`: install the newest release and make it the default `yo`, the
