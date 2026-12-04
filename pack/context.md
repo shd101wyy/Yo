@@ -352,8 +352,8 @@ export(main);
   API (`split`, `trim`, `parse`) is `str`'s.
 - `Option(T)` (`.Some(v)` / `.None`) is absence; `Result(T, E)` is a
   recoverable failure with a real error enum (`derive(E, Error(...))`), never
-  `Result(_, String)`. I/O reports failure through the `exn : Exception`
-  effect (below); what it throws implements `Error` (a string does not).
+  `Result(_, String)`; an error type implements `Error` (a string does not).
+  std's I/O fails with `IoError`.
 - `try(r)` is Rust's `r?`: the `.Ok` value, or `return(.Err(e))` from the
   enclosing fn, closure or `io.async` body (`From`-converted, else E0935); on
   an `Option`, the `.Some` value or `return(.None)`. The body returns the same
@@ -471,15 +471,14 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-- std's exception effect: `exn := Exception(throw : (e -> unwind(.None)));`
-  catches what `exn.throw(dyn(Box.new(err)))` raises (`std/error`).
 - Async runs on ONE event-loop thread per thread and a task never migrates:
   async state needs no mutexes or atomics. `io.async((io : Io) => body)`
   builds a lazy future that `io.await(f, io)` runs once or `io.spawn(f, io)`
   starts. `io.await` suspends only when written in the `io.async` body
   itself; in a function the task calls, it blocks. A future's type names the
   bundle its body reads:
-  `-> Impl(Future(T, Io))` for an `(io : Io) =>` body. `Dyn(Future(...))` is
+  `-> Impl(Future(T, Io))` for an `(io : Io) =>` body; a fallible one is
+  `Future(Result(T, E), Io)`, read with `try(io.await(f, io))`. `Dyn(Future(...))` is
   E0614: keep different tasks as `ArrayList(JoinHandle(T))` (`join_all`).
 - `io : Io` is a value: `main`, a `Thread` and a pool task are handed their
   thread's one. Everything that suspends or submits takes it (`File.open`,
@@ -559,7 +558,7 @@ name that does not resolve (E0401) gets a help line naming the Yo spelling.
 | `m.lock()`, `c.borrow_mut()` | `m.with_lock(v => ..)`, `c.with_mut(v => ..)` on `RefCell`; no guards |
 | `thread::spawn`, `JoinHandle<T>` | `Thread(T).spawn((io : Io) => ..)`, `t.join()` |
 | `expr?` | `try(expr)`: a builtin, not an operator |
-| `io::Result<T>` | `exn : Exception` and `io : Io`, `-> Impl(Future(T, IoExn))` |
+| `io::Result<T>` | `Result(T, IoError)`, `io : Io` |
 | `sync::Weak`, `atomic::Ordering` | `ArcWeak`, `MemoryOrder` |
 | `Duration` over `u64`/`u128` | `Duration` over `i64`; `as_millis() -> i64` |
 | `serde_json::from_str`/`to_string` | `parse`/`stringify` (`json`, `toml`) |

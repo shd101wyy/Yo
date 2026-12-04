@@ -1522,10 +1522,9 @@ impl(
 ```
 
 A stream whose items can FAIL carries the failure IN the item — `Item =
-Result(T, E)`, the way `incoming` yields `Result(TcpStream, IoError)`. That
-is why `next`'s future is `Future(_, Io)` and not `Future(_, IoExn)`: **a
-stream never throws**, so one failed item does not end the sequence and a
-consumer needs no `Exception` handler.
+Result(T, E)`, the way `incoming` yields `Result(TcpStream, IoError)`. One
+failed item does not end the sequence: the consumer decides, item by item,
+whether to go on.
 
 ### Four things to know before writing one
 
@@ -2077,8 +2076,8 @@ nothing, and it never wakes without a reason.
   `recv`.
 - **Aborting a task cancels the operation it is suspended in**, so an aborted
   `recv` never consumes data a later `recv` should see.
-- **A `std/net` stream write to a peer that has closed throws**
-  (`IoError.BrokenPipe`, or a reset) instead of raising `SIGPIPE`, whose
+- **A `std/net` stream write to a peer that has closed fails**
+  (`.Err(IoError.BrokenPipe)`, or a reset) instead of raising `SIGPIPE`, whose
   default action kills the process. `TcpStream`/`UnixStream` writes go
   through `std/sys`'s `stream_write`: `write(2)` on macOS, where std sets
   `SO_NOSIGPIPE` on every stream it connects or accepts, and

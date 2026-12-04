@@ -82,7 +82,7 @@ per the ratchet, #1742.
 | **C** | Performance | P-PERF (§3.3): `EVALUATOR_MEMORY_REDUCTION.md`, `CODEGEN_MEMORY_REDUCTION.md`, `PARALLEL_COMPILATION.md`, `CODEGEN_PERFORMANCE.md` |
 | **D** | Docs and the agent loop | `AGENT_KNOWLEDGE_CONSOLIDATION.md` (K2–K7), `OWNERSHIP_AND_BORROWING_DOC_DRAFT.md` (promoted to `docs/en-US/OWNERSHIP_AND_BORROWING.md` in v0.2.80), `RUST_REFERENCE_PATTERNS.md` (the porting guide), `BEND_LAWS_AND_AGENT_LOOP_LESSONS.md` (B4 evals, B5, `yo gate`) |
 | **E** | Verification | `SAFE_MODE.md`, `SAFE_MODE_5B_VERIFIED_GUARD_ELISION.md`, `SELF_VERIFICATION.md`, `FORMAL_VERIFICATION.md` (open tail), `THEOREM_PROVING_DIRECTION.md` (ranking), `ADA_SPARK_LESSONS.md`, `DEFAULT_ON_VERIFICATION.md` (the lane's first track), `PROVEN_CORE.md` (its own track) |
-| **F** | std features and ecosystem | `ASYNC_DEADLINE_COMBINATOR.md`, `ASYNC_LINES_NEEDS_A_NONTHROWING_READ.md`, `RAW_AND_FENCED_STRING_LITERALS.md`, `MODULE_PREFIX_STUTTER_REMAINDER.md`, `LANGUAGE_FEATURE_CANDIDATES.md`, `PACKAGE_MANAGER_DISTRIBUTION.md`, `SEED_VERSION_AUTOMATION.md` (ledger) |
+| **F** | std features and ecosystem | `ASYNC_DEADLINE_COMBINATOR.md`, `RAW_AND_FENCED_STRING_LITERALS.md`, `MODULE_PREFIX_STUTTER_REMAINDER.md`, `LANGUAGE_FEATURE_CANDIDATES.md`, `PACKAGE_MANAGER_DISTRIBUTION.md`, `SEED_VERSION_AUTOMATION.md` (ledger) |
 
 Lane F is the filler lane: an agent whose own lane is waiting on a seed or a
 battery takes the next lane-F item.

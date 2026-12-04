@@ -29,7 +29,7 @@ Confidence (*Judgment*): 85% that the state-machine route is the right one if ha
 | Generators | Hand-written `next` state machines: 84 in `std/` (34 in the prelude), 0 `Iterator` impls in `src/` | **Yes, the clearest gain.** Straight-line code instead of a state struct. Rust's `gen` blocks are still unstable (unstable book, checked 2026-11-28) |
 | Iterators | The `Iterator` trait and its adapters | Only through generators |
 | Coroutines: an incremental parser, a protocol state machine, a game script | Nothing. Each is written as an explicit state enum | **Yes, the systems case.** A fixed-size frame, no allocation, no runtime |
-| Code after the resume: a bracket, a scope that sees how the rest ended | Not expressible. `issues/questions/with-lock-and-with-permit-cannot-see-an-unwind.md` is this gap | Useful, not urgent |
+| Code after the resume: a bracket, a scope that sees how the rest ended | Not expressible. `issues/retired/with-lock-and-with-permit-cannot-see-an-unwind.md` is this gap | Useful, not urgent |
 | A stateful capability (count, log, inject) | A closure: `&mut Impl(FnMut(...))` (VERDICTS-94 p04) | No |
 | Async as a library | Built in, fused with I/O at 1.00–1.01 of the raw operation; AFA in flight | No. Rebuilding it gains nothing a user sees |
 | Schedulers, channels, mutexes | `Park` and `Waker` (`std/async/waker.yo`): a first-class one-shot continuation of a task. `Channel` and `Mutex` are library code on it; a simulated `Io` is an interface value | No. Yo has this already |

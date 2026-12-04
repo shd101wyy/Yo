@@ -131,9 +131,10 @@ not rewritten.
 
 `yo fix <path>... --errors-as-values [--callers <path>]...` rewrites
 handler-style functions as `Result`-returning ones. A definition in the paths
-is converted when it takes one `exn : Exception` parameter or returns
-`Impl(Future(T, IoExn))` from an `io.async` body (or from a call of another
-converted function): the parameter goes, or the row becomes `Io` and the
+is converted when it takes one `exn : Exception` parameter or returns, from an
+`io.async` body (or from a call of another converted function), a future whose
+row is `std/error`'s bundle of an `Io` and an `Exception` (fields `io` and
+`exn`): the parameter goes, or the row becomes `Io` and the
 body's `e.io` is `e`; the result becomes `Result(T, AnyError)` and each tail
 value and `return(v)` becomes `.Ok(v)`; `exn.throw(x)` becomes
 `return(.Err(x))`; a call that passes the handler on becomes `try(f(a))`, and
@@ -150,7 +151,7 @@ uses it in a nested closure, starts with
 names it `e_exn`). Calls are resolved by the evaluator, so every file must
 check first, and a method call is matched by the method the evaluator chose,
 not by its name. A definition with a contract clause, more than one
-`Exception` parameter, or both a parameter and an `IoExn` row is listed and
+`Exception` parameter, or both a parameter and such a row is listed and
 left as it is; a site the rules do not cover (a call inside a template
 string, a spawned converted future, an argument count that does not match) is
 reported with its line, and the run then exits non-zero. Rewritten files are

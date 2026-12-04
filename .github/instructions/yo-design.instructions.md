@@ -208,8 +208,8 @@ The core rule (`return(expr)` in a handler resumes, `unwind(expr)` discards the 
 ## Futures, `io.async` and `io.await`
 
 - `Future(T)` or `Future(T, E)`: `E` is ONE type, typically a struct bundling every effect the async body needs (`Ctx :: struct(io : Io, raise : Raise)`). A function using `io : Io` that runs an async body names the bundle in its return type: `Impl(Future(Result(T, E), Ctx))`, and `Impl(Future(T, Io))` for an `(io : Io) =>` body. `Future(T)` means the row `Io` (E-6a): an `Io`-bundled future fits it, and an await or spawn through it injects the call's `Io`; a future whose bundle holds more than an `Io` is never viewed as `Future(T)` (E0605). A raw `IoFuture` flows into any bundle. `io.await(f)` / `io.spawn(f)` take the receiver as the bundle (`io.await(f, io)`). `sleep`, `yield` and the async `Mutex`/channel methods return `Impl(Future(T, Io))`: a struct-bundled task awaits them with its `Io`, `ctx.io.await(sleep(d, ctx.io))`. `yo fix --future-io-row` drops the spelled `Io` row.
-- `io.async` takes one closure typed `Impl(FnOnce(e : E) -> T)` and returns `Impl(Future(T, E))` (`std/prelude.yo`). The closure takes exactly ONE parameter, the effects struct: `(io : Io) =>` for an `Io`-only future, `(e : IoExn) =>` when it also throws, with every operation through `e.io` / `e.exn`. The body must NOT capture `io` or `exn` from the enclosing scope (control-bound values cannot be captured).
-- `io.await(future, e)` takes the future's effects type: `Future(T, Io)` → `io.await(future, io)`; `Future(T, IoExn)` → `e.io.await(future, e)`; low-level IO futures (`IO_*`, e.g. `IO_dir.mkdir`) take the `Io` last and are awaited where they are made: `io.await(IO_dir.mkdir(fd, path, mode, io), io)`.
+- `io.async` takes one closure typed `Impl(FnOnce(e : E) -> T)` and returns `Impl(Future(T, E))` (`std/prelude.yo`). The closure takes exactly ONE parameter, the effects struct: `(io : Io) =>` for an `Io`-only future (every std future), `(ctx : Ctx) =>` for a struct bundle, with every operation through `ctx.io` / `ctx.raise`. The body must NOT capture `io` or a handler from the enclosing scope (control-bound values cannot be captured). A fallible body returns a `Result` and reads a fallible future with `try(io.await(f, io))`.
+- `io.await(future, e)` takes the future's effects type: `Future(T, Io)` → `io.await(future, io)`; `Future(T, Ctx)` → `ctx.io.await(future, ctx)`; low-level IO futures (`IO_*`, e.g. `IO_dir.mkdir`) take the `Io` last and are awaited where they are made: `io.await(IO_dir.mkdir(fd, path, mode, io), io)`.
 - Return `io.async(...)` directly as the last expression, or through a local that a later statement returns (or that is the body tail); both infer the closure's bare-variant tail from the function's result type (`issues/fixed/io-async-variant-inference-passes-check-but-fails-compile.md`):
 
 ```yo
@@ -231,14 +231,16 @@ my_fn :: (fn(io : Io) -> Impl(Future(Result(i32, String), Io)))({
 });
 
 // WRONG — two parameters; WRONG — the body captures the enclosing `io`:
-// io.async((io, exn) => { ... });
-// io.async((e : IoExn) => { io.await(future, io); });
+// io.async((io, raise) => { ... });
+// io.async((ctx : Ctx) => { io.await(future, io); });
 
-// CORRECT — all effects through e:
-io.async((e : IoExn) => {
-  e.io.await(create_dir_all(path, e.io), e);
-  e.exn.throw(dyn(Box.new(`error`)));
-});
+// CORRECT — all effects through the one parameter; `try` passes an IoError on:
+my_fn :: (fn(path : Path, io : Io) -> Impl(Future(Result(unit, IoError), Io)))(
+  io.async((io : Io) => {
+    try(io.await(create_dir_all(path, io), io));
+    .Ok(())
+  })
+);
 ```
 
 ## Async iteration: the `Stream` trait (`std/async/stream.yo`)
@@ -252,7 +254,7 @@ Stream :: trait(
 );
 ```
 
-- **The future's bundle is `Io`, never `IoExn`: a stream does not throw.** A fallible stream puts the failure IN the item (`Item = Result(T, E)`, e.g. `TcpListener.incoming`'s `Result(TcpStream, IoError)`), so one bad item does not end the sequence and no consumer installs a handler. An API that throws (`Reader.read`, `BufReader.read_line`) cannot become a stream until it can return its failure (`plans/backlog/ASYNC_LINES_NEEDS_A_NONTHROWING_READ.md`).
+- **The future's bundle is `Io`.** A fallible stream puts the failure IN the item (`Item = Result(T, E)`, e.g. `TcpListener.incoming`'s `Result(TcpStream, IoError)`), so one bad item does not end the sequence.
 - `next`'s future borrows the source, so it is awaited where it is made.
 - **`.None` is terminal and stays terminal.** Every combinator preserves it.
 - **The associated type is named `Item`.** The assoc-type registry is keyed by (type id, label) with no trait discrimination, so a type implementing both `Stream` and `Iterator` must give them the SAME `Item` (`FromIterator` uses `Elem` to dodge this).
@@ -431,23 +433,22 @@ An enum variant may declare the instantiation it produces with `-> recur(...)` (
 - Exhaustiveness excludes variants the scrutinee's type cannot hold (`BoolVal` when matching `Value(i32)`).
 - The runtime representation is identical to a regular enum; all GADT logic is erased at compile time.
 
-## std error handling: three blessed styles, no fourth
+## std error handling: two styles
 
-Decided in `plans/archive/STD_API_AUDIT.md` D1. When you add or change a fallible std API, pick from exactly these three; if none fits, that is a design discussion, not a licence to invent a fourth.
+When you add or change a fallible std API, pick one of these two; if neither fits, that is a design discussion.
 
 | Situation | Style |
 | --- | --- |
-| I/O, and anything on the `io` path (fs, net, http, process) | **effects** — `exn : Exception` / `IoExn` |
-| pure fallible transforms: parsing, decoding, conversion | **`Result(T, TypedError)`** |
+| a failure, on any path: I/O (fs, net, http, process), parsing, decoding, conversion | **`Result(T, TypedError)`**; async: `Impl(Future(Result(T, E), Io))` |
 | lookups where absence is not an error | **`Option(T)`** |
 
-**No new `exn` parameter and no new `ctl` type in `std/` or `src/`; a new fallible API returns `Result(T, TypedError)` on any path, the `io` path included.** `ctl` and `unwind` are being deleted and errors become values (`plans/backlog/ERRORS_AS_VALUES.md`): std's `io` path moves to `Result` at E-3 (v0.2.84) and `src/` at E-4. The effects row of the table describes the existing `io` API until then; it is not a style for new code.
+The error type is a real enum where one covers the function (`IoError` for files, processes, sockets and the `Reader`/`Writer` traits), `AnyError` where failures come from several sources. **No `exn` parameter and no `ctl` type in `std/` or new `src/` code.** `ctl` and `unwind` are being deleted (`plans/backlog/ERRORS_AS_VALUES.md`); `src/`'s own handler-style functions move to `Result` at E-4.
 
-`try(expr)` propagates a `Result`'s `.Err` (through `From` when the error types differ) or an `Option`'s `.None` with an ordinary `return(...)` (E-1, `src/evaluator/builtins/try.yo`; E0934, E0935). It is Generation A: tests and user code may use it, but `std/` and `src/` write the `match` by hand until `SEED_VERSION` is a release whose compiler has `try` (the seed compiles both trees).
+`try(expr)` propagates a `Result`'s `.Err` (through `From` when the error types differ) or an `Option`'s `.None` with an ordinary `return(...)` (`src/evaluator/builtins/try.yo`; E0934, E0935). In an `io.async` body, `try(io.await(f, io))`.
 
 Rules that follow from it:
 
-- **`Result(_, String)` is banned.** An error type is a real enum implementing `Error()`: a string error cannot be matched on, downcast or wrapped. The `Error()` marker is enforced: `dyn(Box.new(x))` checks that `x`'s type implements every required trait of the target `Dyn`, so `exn.throw(dyn(Box.new(e)))` on an error enum without `impl(E, Error())` is a compile error at the `dyn(...)` token. `AnyError` is `Box(Dyn(Error, Clone))` (`std/error.yo`), so the type must be `Clone` too (`derive(E, Clone)`; the `Clone` bound is an interim, not a decision). `throw` takes the error BY VALUE: a handler owns the error it catches, keeps it by moving it (`unwind(.Some(e))`, `xs.push(e)`) and lends it with `&e` to a read-only helper.
+- **`Result(_, String)` is banned.** An error type is a real enum implementing `Error()`: a string error cannot be matched on, downcast or wrapped. The `Error()` marker is enforced: `dyn(Box.new(x))` checks that `x`'s type implements every required trait of the target `Dyn`, so `dyn(Box.new(e))` on an error enum without `impl(E, Error())` is a compile error at the `dyn(...)` token. `AnyError` is `Box(Dyn(Error, Clone))` (`std/error.yo`), so the type must be `Clone` too (`derive(E, Clone)`; the `Clone` bound is an interim, not a decision). An error moves BY VALUE: the arm that matches `.Err(e)` owns it, keeps it by moving it (`return(.Err(e))`, `xs.push(e)`) and lends it with `&e` to a read-only helper.
 - **Spell an error enum with `derive(T, Error)`, not two hand-written impls.** One message per variant, in DECLARATION ORDER, emits `Display` and `Error` together; each message is checked against its variant, so a renamed/added/removed/reordered variant is a compile error.
 
   ```yo
@@ -503,7 +504,7 @@ Decided in `plans/archive/STD_API_AUDIT.md` D2: one name per concept across the 
 | `collect::<T>()`, `parse::<T>()`, `into()` | `collect(T)`, `parse(T)`, `into(T)` | the type is an argument: Yo does not infer from the result type |
 | `lock()`, `borrow()`/`borrow_mut()` | `with_lock(v => ..)`, `with_read`/`with_write`, `with`/`with_mut` | closure-scoped access; a guard cannot have `g.*` outside the prelude (E0622); no poisoning |
 | `Cell<T>` | `Cell(T)` (`std/sync/cell`, `T <: Copy`): `get`, `set`, `replace`, `take` | copy in, copy out: nothing is lent, so there is no mark and no panic; `!Sync` |
-| `io::Result<T>`, blocking calls, `thread::spawn`, `JoinHandle<T>` | `exn : Exception`, `io : Io`, `-> Impl(Future(T, IoExn))`, `Thread(T).spawn((io : Io) => ..)`, `join() -> T` | effects and the `Io` interface |
+| `io::Result<T>`, blocking calls, `thread::spawn`, `JoinHandle<T>` | `Result(T, IoError)`, `io : Io`, `-> Impl(Future(Result(T, IoError), Io))`, `Thread(T).spawn((io : Io) => ..)`, `join() -> T` | effects and the `Io` interface |
 | `sync::Weak`, `atomic::Ordering` | `ArcWeak`, `MemoryOrder` | one flat prelude namespace: `Weak` and `Ordering` are taken |
 | `Duration` over `u64`/`u128` | `Duration` over `i64`; `as_millis() -> i64` | no 128-bit integers; a negative span is representable |
 | serde's `from_str`/`to_string` | `json`/`toml` `parse`/`stringify` | one verb pair for every text format |
