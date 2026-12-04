@@ -1,5 +1,9 @@
 # Should a generic body be checked against its `where` bounds (Ada's contract model) rather than only at instantiation?
 
+## Verdict
+
+**2026-12-04: the contract model is adopted** ([`plans/backlog/GENERIC_CONTRACT_MODEL.md`](../../plans/backlog/GENERIC_CONTRACT_MODEL.md)). A type variable provides exactly what its kind and its `where` bounds declare, and a generic body is checked once at its definition. A parameter whose body inspects it at compile time opts out per binder with a `duck(T)` clause in the signature and is checked at each instantiation as today. A bounded generic writes a literal as `T.from_int_literal(0)`, from the new prelude trait `FromIntLiteral`. Schedule: GCM-0 (v0.2.84: `std/spec` families declare their bounds, `FromIntLiteral`, `duck(T)` accepted), GCM-1 (v0.2.85: the check behind a census knob), GCM-2 (v0.2.86: warning on by default, `duck` enforced), GCM-3 (v0.2.87, Generation B: an error), GCM-4 (v0.2.88: abstract verification covers bound members). The recommendation below was a two-step Generation A / B plan; the adopted schedule keeps that shape but does not ship the check in v0.2.84, because the definition-time trial is silent on the question's own example.
+
 **Kind:** design question — an open decision, not a defect. Filed 2026-11-04 from the Ada/SPARK lessons audit (`plans/backlog/ADA_SPARK_LESSONS.md`, language item 4).
 
 ## The question

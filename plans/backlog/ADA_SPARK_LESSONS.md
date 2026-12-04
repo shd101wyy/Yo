@@ -7,7 +7,7 @@
 **Filed from this audit:**
 - `issues/fixed/2026-11-04-the-verifier-walks-past-a-panic-so-a-diverging-path-refutes-or-is-ill-sorted.md` (S2)
 - `issues/fixed/2026-11-04-the-verify-cache-stores-wall-clock-unknown-verdicts-and-keys-on-the-pinned-z3-version-not-the-binary.md` (S3)
-- `issues/questions/2026-11-04-should-a-generic-body-be-checked-against-its-where-bounds.md`
+- `issues/fixed/2026-11-04-should-a-generic-body-be-checked-against-its-where-bounds.md`
 - a new reproducer appended to `issues/generic-trial-degrades-a-failed-evaluation-to-unit.md`
 
 **Maintainer decision (2026-11-04):** keep Z3 as the one user-facing solver. Multi-solver work stops at the CI-only cvc5 oracle (§2 phases 0–2) until the phase-3 trigger fires.
@@ -80,7 +80,7 @@ It is incomplete, not unsound, so I'd file it as S2. The plan text also misstate
 | 1 | Executable refinements | A predicate is checked at subtype conversion (RM 3.2.4(31/5)) | In runtime mode, the compiler splices the `ghost_fn` predicate in as an entry assert; `verify+` erases it once proved | M–L, Gen A/B, question first | High |
 | 2 | Checked narrowing | Out of range raises Constraint_Error (RM 4.6(57/5)) | Std `TryFrom` impls for narrowing pairs, `x.narrow(u8)`, `x.truncate(u8)` | S, std only | Medium |
 | 3 | Type invariants at the `_` boundary | Type_Invariant on private types, checked at boundary exits (RM 7.3.2(15/5)-(19/5)) | `type_invariant(T, ghost_fn)`, legal when T has a `_` field | L, after VBD | Medium |
-| 4 | Template vs. contract model for `where` (`issues/questions/2026-11-04-should-a-generic-body-be-checked-against-its-where-bounds.md`) | Generic bodies are checked against the formals (RM 12.3(11/5)) | Warning, then error, for an op on T that no bound provides | Question S; check L | Medium |
+| 4 | Template vs. contract model for `where` (`issues/fixed/2026-11-04-should-a-generic-body-be-checked-against-its-where-bounds.md`) | Generic bodies are checked against the formals (RM 12.3(11/5)) | Warning, then error, for an op on T that no bound provides | Adopted 2026-12-04: [`GENERIC_CONTRACT_MODEL`](GENERIC_CONTRACT_MODEL.md), GCM-0 to GCM-4 in v0.2.84 to v0.2.88; check L | Medium |
 | 5 | Static "potentially blocking" check in `io.async` | Nonblocking aspect (RM 9.5(20/5),(34/5)) | A body call-graph walk seeded from `__yo_mutex_lock` and friends; `spawn_blocking` exempt | M | Medium |
 | 6 | Arithmetic derives on `newtype` | Derived types inherit their operators (RM 3.4) | `derive(Meters, Add(Meters), …)`, Self-only | S, std only | Low |
 | 7 | `--deny recursion` | No_Recursion (RM 13.12.1) | SCC check, conservative on `dyn` calls | M | Low |
@@ -161,7 +161,7 @@ type_invariant(Span, _span_ok); // proved at exits of public fns returning Span 
 - Fix the panic bug (`issues/fixed/2026-11-04-the-verifier-walks-past-a-panic-so-a-diverging-path-refutes-or-is-ill-sorted.md`): the `k2`/`k3`/`kb` fixtures and a bugged twin, plus the plan-text correction.
 - Phase 0: Z1 with no caching of wall-clock unknowns, Z2, the solver-identity cache key, the musl fix.
 - Std-only K3 narrowing and newtype derives.
-- File the remaining questions: executable refinements and `panic-unreachable`. The `where` contract model is already filed (`issues/questions/2026-11-04-should-a-generic-body-be-checked-against-its-where-bounds.md`).
+- File the remaining questions: executable refinements and `panic-unreachable`. The `where` contract model was adopted on 2026-12-04 (`issues/fixed/2026-11-04-should-a-generic-body-be-checked-against-its-where-bounds.md`; plan: [`GENERIC_CONTRACT_MODEL`](GENERIC_CONTRACT_MODEL.md)).
 
 **v0.2.76–0.2.77:**
 - Phase 1–2: `--emit-smt`, the solver-neutral encoding, the cvc5 oracle and the D2 trigger paragraph.
