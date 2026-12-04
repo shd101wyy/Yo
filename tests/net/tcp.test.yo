@@ -40,83 +40,47 @@ comptime_assert(!Type.impls(TcpStream, Sync), "a TcpStream is not Sync");
 // TcpListener tests
 // ============================================================================
 test("TcpListener bind and close", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io), io).expect("unexpected error");
   unsafe(printf("  listener fd = %d\n", listener.fd()));
   assert(listener.fd() >= i32(0), "fd should be valid");
-  match(io.await(listener.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(listener.close(io), io).expect("unexpected error");
   unsafe(printf("  close ok\n"));
 });
 test("TcpListener local_addr returns bound address", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io), io).expect("unexpected error");
   la := listener.local_addr();
   unsafe(printf("  local_addr = %s\n", la.to_string().to_cstr().ptr().unwrap()));
   assert(la.ip.is_loopback(), "should be loopback");
-  match(io.await(listener.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(listener.close(io), io).expect("unexpected error");
 });
 // ============================================================================
 // TcpStream tests
 // ============================================================================
 test("TCP connect to listener and accept", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   addr := SocketAddr.loopback(u16(19900));
   listener := io.await(TcpListener.bind(addr, io), io).expect("unexpected error");
   unsafe(printf("  listener fd = %d\n", listener.fd()));
   client := io.await(TcpStream.connect(addr, io), io).expect("unexpected error");
   unsafe(printf("  client fd = %d\n", client.fd()));
-  server_stream := match(io.await(listener.accept(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  server_stream := io.await(listener.accept(io), io).expect("unexpected error");
   unsafe(printf("  accepted fd = %d\n", server_stream.fd()));
   assert(server_stream.fd() >= i32(0), "accepted fd should be valid");
-  match(io.await(server_stream.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-  match(io.await(client.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-  match(io.await(listener.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(server_stream.close(io), io).expect("unexpected error");
+  io.await(client.close(io), io).expect("unexpected error");
+  io.await(listener.close(io), io).expect("unexpected error");
 });
 test("TCP echo with write_str and read", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   addr := SocketAddr.loopback(u16(19901));
   listener := io.await(TcpListener.bind(addr, io), io).expect("unexpected error");
   client := io.await(TcpStream.connect(addr, io), io).expect("unexpected error");
-  server_stream := match(io.await(listener.accept(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  server_stream := io.await(listener.accept(io), io).expect("unexpected error");
   // Client sends
-  n := match(io.await(client.write_str("Hello Net!", io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  n := io.await(client.write_str("Hello Net!", io), io).expect("unexpected error");
   unsafe(printf("  sent = %zu\n", n));
   assert(n == usize(10), "should send 10 bytes");
   // Server reads
   recv_buf := (*u8)(malloc(usize(256)).unwrap());
-  nr := io.await(server_stream.read(recv_buf, usize(256), io), ioe);
+  nr := io.await(server_stream.read(recv_buf, usize(256), io), io).expect("unexpected error");
   unsafe(printf("  received = %zu\n", nr));
   assert(nr == usize(10), "should receive 10 bytes");
   assert((recv_buf.add(usize(0))).* == u8(72), "H");
@@ -125,65 +89,47 @@ test("TCP echo with write_str and read", {
   assert((recv_buf.add(usize(3))).* == u8(108), "l");
   assert((recv_buf.add(usize(4))).* == u8(111), "o");
   free(.Some((*void)(recv_buf)));
-  match(io.await(server_stream.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-  match(io.await(client.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-  match(io.await(listener.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(server_stream.close(io), io).expect("unexpected error");
+  io.await(client.close(io), io).expect("unexpected error");
+  io.await(listener.close(io), io).expect("unexpected error");
 });
 test("TCP echo with write String", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   addr := SocketAddr.loopback(u16(19902));
   listener := io.await(TcpListener.bind(addr, io), io).expect("unexpected error");
   client := io.await(TcpStream.connect(addr, io), io).expect("unexpected error");
-  server_stream := match(io.await(listener.accept(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  server_stream := io.await(listener.accept(io), io).expect("unexpected error");
   // Write using String
   msg := `Hello String!`;
-  n := match(io.await(client.write_string(&msg, io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  n := io.await(client.write_string(&msg, io), io).expect("unexpected error");
   unsafe(printf("  sent = %zu\n", n));
   assert(n == usize(13), "should send 13 bytes");
   // Server reads
   recv_buf := (*u8)(malloc(usize(256)).unwrap());
-  nr := io.await(server_stream.read(recv_buf, usize(256), io), ioe);
+  nr := io.await(server_stream.read(recv_buf, usize(256), io), io).expect("unexpected error");
   unsafe(printf("  received = %zu\n", nr));
   assert(nr == usize(13), "should receive 13 bytes");
   free(.Some((*void)(recv_buf)));
-  match(io.await(server_stream.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-  match(io.await(client.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-  match(io.await(listener.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(server_stream.close(io), io).expect("unexpected error");
+  io.await(client.close(io), io).expect("unexpected error");
+  io.await(listener.close(io), io).expect("unexpected error");
 });
 test("TCP write_bytes", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   addr := SocketAddr.loopback(u16(19903));
   listener := io.await(TcpListener.bind(addr, io), io).expect("unexpected error");
   client := io.await(TcpStream.connect(addr, io), io).expect("unexpected error");
-  server_stream := match(io.await(listener.accept(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  server_stream := io.await(listener.accept(io), io).expect("unexpected error");
   // Write bytes
   mut(data) := ArrayList(u8).new();
   data.push(u8(1));
   data.push(u8(2));
   data.push(u8(3));
   data.push(u8(4));
-  n := match(io.await(client.write_bytes(&data, io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  n := io.await(client.write_bytes(&data, io), io).expect("unexpected error");
   unsafe(printf("  sent = %zu\n", n));
   assert(n == usize(4), "should send 4 bytes");
   // Server reads
   recv_buf := (*u8)(malloc(usize(256)).unwrap());
-  nr := io.await(server_stream.read(recv_buf, usize(256), io), ioe);
+  nr := io.await(server_stream.read(recv_buf, usize(256), io), io).expect("unexpected error");
   unsafe(printf("  received = %zu\n", nr));
   assert(nr == usize(4), "should receive 4 bytes");
   assert((recv_buf.add(usize(0))).* == u8(1), "byte 0");
@@ -191,60 +137,33 @@ test("TCP write_bytes", {
   assert((recv_buf.add(usize(2))).* == u8(3), "byte 2");
   assert((recv_buf.add(usize(3))).* == u8(4), "byte 3");
   free(.Some((*void)(recv_buf)));
-  match(io.await(server_stream.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-  match(io.await(client.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-  match(io.await(listener.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(server_stream.close(io), io).expect("unexpected error");
+  io.await(client.close(io), io).expect("unexpected error");
+  io.await(listener.close(io), io).expect("unexpected error");
 });
 test("TCP set_nodelay and set_keepalive", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   addr := SocketAddr.loopback(u16(19904));
   listener := io.await(TcpListener.bind(addr, io), io).expect("unexpected error");
   client := io.await(TcpStream.connect(addr, io), io).expect("unexpected error");
-  match(io.await(client.set_nodelay(true, io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(client.set_nodelay(true, io), io).expect("unexpected error");
   unsafe(printf("  nodelay ok\n"));
-  match(io.await(client.set_keepalive(true, io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(client.set_keepalive(true, io), io).expect("unexpected error");
   unsafe(printf("  keepalive ok\n"));
-  match(io.await(client.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-  match(io.await(listener.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(client.close(io), io).expect("unexpected error");
+  io.await(listener.close(io), io).expect("unexpected error");
 });
 test("TCP shutdown", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   addr := SocketAddr.loopback(u16(19905));
   listener := io.await(TcpListener.bind(addr, io), io).expect("unexpected error");
   client := io.await(TcpStream.connect(addr, io), io).expect("unexpected error");
-  server_stream := match(io.await(listener.accept(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-  match(io.await(client.shutdown(Shutdown.Both, io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  server_stream := io.await(listener.accept(io), io).expect("unexpected error");
+  io.await(client.shutdown(Shutdown.Both, io), io).expect("unexpected error");
   unsafe(printf("  shutdown ok\n"));
-  match(io.await(server_stream.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-  match(io.await(client.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-  match(io.await(listener.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(server_stream.close(io), io).expect("unexpected error");
+  io.await(client.close(io), io).expect("unexpected error");
+  io.await(listener.close(io), io).expect("unexpected error");
 });
 test("TCP peer_addr returns remote address", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   addr := SocketAddr.loopback(u16(19906));
   listener := io.await(TcpListener.bind(addr, io), io).expect("unexpected error");
   client := io.await(TcpStream.connect(addr, io), io).expect("unexpected error");
@@ -252,28 +171,19 @@ test("TCP peer_addr returns remote address", {
   unsafe(printf("  peer_addr = %s\n", pa.to_string().to_cstr().ptr().unwrap()));
   assert(pa.ip.is_loopback(), "peer should be loopback");
   assert(pa.port == u16(19906), "peer port should be 19906");
-  match(io.await(client.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-  match(io.await(listener.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(client.close(io), io).expect("unexpected error");
+  io.await(listener.close(io), io).expect("unexpected error");
 });
 test("TCP read_to_end gets all data", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   addr := SocketAddr.loopback(u16(19907));
   listener := io.await(TcpListener.bind(addr, io), io).expect("unexpected error");
   client := io.await(TcpStream.connect(addr, io), io).expect("unexpected error");
-  server_stream := match(io.await(listener.accept(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  server_stream := io.await(listener.accept(io), io).expect("unexpected error");
   // Client sends data then closes write side
-  match(io.await(client.write_str("ABCDE", io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-  match(io.await(client.shutdown(Shutdown.Write, io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(client.write_str("ABCDE", io), io).expect("unexpected error");
+  io.await(client.shutdown(Shutdown.Write, io), io).expect("unexpected error");
   // Server reads all
-  data := io.await(server_stream.read_to_end(io), ioe);
+  data := io.await(server_stream.read_to_end(io), io).expect("unexpected error");
   unsafe(printf("  read_to_end len = %lld\n", i64(data.len())));
   assert(data.len() == usize(5), "should be 5 bytes");
   assert(data(usize(0)) == u8(65), "A");
@@ -281,9 +191,9 @@ test("TCP read_to_end gets all data", {
   assert(data(usize(2)) == u8(67), "C");
   assert(data(usize(3)) == u8(68), "D");
   assert(data(usize(4)) == u8(69), "E");
-  match(io.await(server_stream.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-  match(io.await(client.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-  match(io.await(listener.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(server_stream.close(io), io).expect("unexpected error");
+  io.await(client.close(io), io).expect("unexpected error");
+  io.await(listener.close(io), io).expect("unexpected error");
 });
 test("IPv6 loopback connect round-trip", {
   // The only IPv6 CLIENT connect in the suite. Windows routes stream connects
@@ -321,20 +231,20 @@ test("IPv6 loopback connect round-trip", {
   e := IoExn(io : io, exn : exn);
   port := listener.local_addr().port;
   assert(port != u16(0), "v6 ephemeral bind must report a real port");
-  client := match(io.await(TcpStream.connect(SocketAddr.new(IpAddr.V6(v6_loopback), port), io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  server_stream := match(io.await(listener.accept(io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  n := match(io.await(client.write_str("v6!", io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  client := io.await(TcpStream.connect(SocketAddr.new(IpAddr.V6(v6_loopback), port), io), io).expect("unexpected error");
+  server_stream := io.await(listener.accept(io), io).expect("unexpected error");
+  n := io.await(client.write_str("v6!", io), io).expect("unexpected error");
   assert(n == usize(3), "should send 3 bytes over IPv6");
   recv_buf := (*u8)(malloc(usize(16)).unwrap());
-  nr := io.await(server_stream.read(recv_buf, usize(16), io), e);
+  nr := io.await(server_stream.read(recv_buf, usize(16), io), io).expect("unexpected error");
   assert(nr == usize(3), "should receive 3 bytes over IPv6");
   assert((recv_buf.add(usize(0))).* == u8(118), "v");
   assert((recv_buf.add(usize(1))).* == u8(54), "6");
   assert((recv_buf.add(usize(2))).* == u8(33), "!");
   free(.Some((*void)(recv_buf)));
-  match(io.await(server_stream.close(io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  match(io.await(client.close(io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  match(io.await(listener.close(io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  io.await(server_stream.close(io), io).expect("unexpected error");
+  io.await(client.close(io), io).expect("unexpected error");
+  io.await(listener.close(io), io).expect("unexpected error");
 });
 test("bind to a non-local IPv6 address must fail (was: sockaddr hardcoded ::1)", {
   // plans/archive/STD_API_AUDIT.md C2: _make_sockaddr used to map EVERY V6 address to
@@ -374,58 +284,31 @@ test("bind to a non-local IPv6 address must fail (was: sockaddr hardcoded ::1)",
 test("ephemeral bind reports the real port via local_addr", {
   // plans/archive/STD_API_AUDIT.md C2: local_addr echoed the BIND argument, so a
   // port-0 bind reported port 0 instead of the kernel-assigned port.
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io), io).expect("unexpected error");
   la := listener.local_addr();
   unsafe(printf("  local_addr = %s\n", la.to_string().to_cstr().ptr().unwrap()));
   assert(la.port != u16(0), "port-0 bind must report the kernel-assigned port, not echo 0");
-  match(io.await(listener.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(listener.close(io), io).expect("unexpected error");
 });
 test("accept reports the real peer address", {
   // plans/archive/STD_API_AUDIT.md C2: accept fabricated the peer as 0.0.0.0 (it read
   // only the port out of the sockaddr the kernel filled in).
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   addr := SocketAddr.loopback(u16(19910));
   listener := io.await(TcpListener.bind(addr, io), io).expect("unexpected error");
   client := io.await(TcpStream.connect(addr, io), io).expect("unexpected error");
-  server_stream := match(io.await(listener.accept(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  server_stream := io.await(listener.accept(io), io).expect("unexpected error");
   pa := server_stream.peer_addr();
   unsafe(printf("  peer_addr = %s\n", pa.to_string().to_cstr().ptr().unwrap()));
   assert(pa.ip.is_loopback(), "accepted peer must be 127.0.0.1, not a fabricated 0.0.0.0");
-  match(io.await(client.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-  match(io.await(server_stream.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-  match(io.await(listener.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(client.close(io), io).expect("unexpected error");
+  io.await(server_stream.close(io), io).expect("unexpected error");
+  io.await(listener.close(io), io).expect("unexpected error");
 });
 test("one listener accepts three sequential connections", {
   // issues/fixed/d6-schannel-hangs-the-windows-test-legs-for-four-hours.md: the
   // http redirect test hangs on Windows while single-accept TCP passes there.
   // This is the first half of that shape in isolation — accept, exchange a
   // byte, close, and accept AGAIN on the same listener.
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   addr := SocketAddr.loopback(u16(19911));
   listener := io.await(TcpListener.bind(addr, io), io).expect("unexpected error");
   mut(round) := 0;
@@ -433,19 +316,19 @@ test("one listener accepts three sequential connections", {
     unsafe(printf("  round %d: connect\n", round));
     client := io.await(TcpStream.connect(addr, io), io).expect("unexpected error");
     unsafe(printf("  round %d: accept\n", round));
-    server_stream := match(io.await(listener.accept(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-    n := match(io.await(client.write_str("x", io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+    server_stream := io.await(listener.accept(io), io).expect("unexpected error");
+    n := io.await(client.write_str("x", io), io).expect("unexpected error");
     assert(n == usize(1), "should send 1 byte");
     buf := (*u8)(malloc(usize(8)).unwrap());
-    nr := io.await(server_stream.read(buf, usize(8), io), ioe);
+    nr := io.await(server_stream.read(buf, usize(8), io), io).expect("unexpected error");
     assert(nr == usize(1), "server should read the 1 byte");
     free(.Some((*void)(buf)));
-    match(io.await(server_stream.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-    match(io.await(client.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+    io.await(server_stream.close(io), io).expect("unexpected error");
+    io.await(client.close(io), io).expect("unexpected error");
     unsafe(printf("  round %d: done\n", round));
     round = (round + 1);
   });
-  match(io.await(listener.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(listener.close(io), io).expect("unexpected error");
 });
 test("client reads to EOF after the server closes, twice on one listener", {
   // Second half of the redirect shape: the SERVER writes and closes first, the
@@ -465,17 +348,17 @@ test("client reads to EOF after the server closes, twice on one listener", {
   mut(round) := 0;
   while(round < 2, {
     client := io.await(TcpStream.connect(addr, io), io).expect("unexpected error");
-    server_stream := match(io.await(listener.accept(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-    match(io.await(server_stream.write_str("HTTP/1.1 302 Found\r\nContent-Length: 0\r\n\r\n", io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-    match(io.await(server_stream.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+    server_stream := io.await(listener.accept(io), io).expect("unexpected error");
+    io.await(server_stream.write_str("HTTP/1.1 302 Found\r\nContent-Length: 0\r\n\r\n", io), io).expect("unexpected error");
+    io.await(server_stream.close(io), io).expect("unexpected error");
     unsafe(printf("  round %d: server closed, client read_to_end\n", round));
-    body := io.await(client.read_to_end(io), ioe);
+    body := io.await(client.read_to_end(io), io).expect("unexpected error");
     unsafe(printf("  round %d: got %zu bytes\n", round, body.len()));
     assert(body.len() == usize(41), "client must see the whole response then EOF");
-    match(io.await(client.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+    io.await(client.close(io), io).expect("unexpected error");
     round = (round + 1);
   });
-  match(io.await(listener.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(listener.close(io), io).expect("unexpected error");
 });
 // ---------------------------------------------------------------------------
 // The shape that deadlocked Windows for four hours, pinned in raw TCP
@@ -556,12 +439,12 @@ test("accept pending in a spawned task before the client connects", {
   eprintln(`  client: connecting while the server task's accept is pending`);
   client := io.await(TcpStream.connect(addr, io), io).expect("unexpected error");
   eprintln(`  client: connected, writing the request`);
-  _n := match(io.await(client.write_str("GET /one HTTP/1.1\r\nHost: x\r\n\r\n", io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  _n := io.await(client.write_str("GET /one HTTP/1.1\r\nHost: x\r\n\r\n", io), io).expect("unexpected error");
   eprintln(`  client: written, reading to EOF`);
-  body := io.await(client.read_to_end(io), ioe);
+  body := io.await(client.read_to_end(io), io).expect("unexpected error");
   eprintln(`  client: got ${body.len()} bytes`);
   assert(body.len() == usize(59), "the whole response, then EOF from the server's close");
-  match(io.await(client.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(client.close(io), io).expect("unexpected error");
   server.await(io);
   assert(seen.*.with(xs => xs.len()) == usize(1), "one request seen");
   assert(seen.*.with(xs => (xs(usize(0))).clone()).starts_with(`GET /one`), "the request line");
@@ -584,30 +467,21 @@ test("three request/response rounds against a spawned scripted server", {
   while(round < 3, {
     eprintln(`  client: round ${round} connect`);
     client := io.await(TcpStream.connect(addr, io), io).expect("unexpected error");
-    _n := match(io.await(client.write_str("GET /hop HTTP/1.1\r\nHost: x\r\n\r\n", io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-    body := io.await(client.read_to_end(io), ioe);
+    _n := io.await(client.write_str("GET /hop HTTP/1.1\r\nHost: x\r\n\r\n", io), io).expect("unexpected error");
+    body := io.await(client.read_to_end(io), io).expect("unexpected error");
     eprintln(`  client: round ${round} got ${body.len()} bytes`);
     assert(body.len() == usize(59), "each hop's whole response");
-    match(io.await(client.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+    io.await(client.close(io), io).expect("unexpected error");
     round = (round + 1);
   });
   server.await(io);
   assert(seen.*.with(xs => xs.len()) == usize(3), "three requests seen");
 });
 test("TCP local_addr is this end, and it is the peer's peer_addr", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   addr := SocketAddr.loopback(u16(19934));
   listener := io.await(TcpListener.bind(addr, io), io).expect("unexpected error");
   client := io.await(TcpStream.connect(addr, io), io).expect("unexpected error");
-  server_stream := match(io.await(listener.accept(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  server_stream := io.await(listener.accept(io), io).expect("unexpected error");
   cl := client.local_addr();
   // The kernel picks the source port, so the value cannot be predicted — but
   // it must be a real ephemeral port on the loopback interface, and it must
@@ -619,24 +493,15 @@ test("TCP local_addr is this end, and it is the peer's peer_addr", {
   assert(server_stream.peer_addr() == cl, "the server's peer_addr is the client's local_addr");
   // And the accepted socket's local address is the listener's.
   assert(server_stream.local_addr().port == u16(19934), "the accepted socket is bound to the listening port");
-  match(io.await(server_stream.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-  match(io.await(client.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-  match(io.await(listener.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(server_stream.close(io), io).expect("unexpected error");
+  io.await(client.close(io), io).expect("unexpected error");
+  io.await(listener.close(io), io).expect("unexpected error");
 });
 // ============================================================================
 // TcpListener.incoming — the listener as a `Stream`
 // (plans/reference/ASYNC_ITERATION_STREAM.md)
 // ============================================================================
 test("TcpListener.incoming is a Stream of accepted connections", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io), io).expect("unexpected error");
   bound := listener.local_addr();
   // The chain is built here, not inside the task: a closure argument written
@@ -667,22 +532,13 @@ test("TcpListener.incoming is a Stream of accepted connections", {
     match(second, .Some(.Ok(st)) => (st.fd() >= i32(0)), _ => false),
     "so is the second — the failure lives IN the item, so one bad accept would not end the stream"
   );
-  match(io.await(client1.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-  match(io.await(client2.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(client1.close(io), io).expect("unexpected error");
+  io.await(client2.close(io), io).expect("unexpected error");
   // `incoming()` took the listener; it closes when the stream drops.
 });
 test("a closed listener's incoming stream is finished", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io), io).expect("unexpected error");
-  match(io.await(listener.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(listener.close(io), io).expect("unexpected error");
   mut(conns) := listener.incoming();
   first := io.await(conns.next(io), io);
   assert(first.is_none(), "a closed listener accepts nothing more, so the stream is over");
@@ -742,8 +598,8 @@ test("a consumer loop over incoming serves each connection in turn", {
   assert(fds.*.with(l => l.len()) == usize(2), "the body ran once per connection");
   assert(fds.*.with(l => l(usize(0))) >= i32(0), "first connection was accepted, not an error item");
   assert(fds.*.with(l => l(usize(1))) >= i32(0), "second too");
-  match(io.await(client1.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-  match(io.await(client2.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(client1.close(io), io).expect("unexpected error");
+  io.await(client2.close(io), io).expect("unexpected error");
   // `incoming()` took the listener; it closes when the stream drops.
 });
 
@@ -884,41 +740,23 @@ _tcp_write_until_error :: (fn(s : &TcpStream, io : Io) -> bool)({
   false
 });
 test("a TcpStream write to a peer that has closed is an Err instead of killing the process", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  e := IoExn(io : io, exn : exn);
-  listener := match(io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  client := match(io.await(TcpStream.connect(listener.local_addr(), io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  server := match(io.await(listener.accept(io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  match(io.await(client.close(io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io), io).expect("unexpected error");
+  client := io.await(TcpStream.connect(listener.local_addr(), io), io).expect("unexpected error");
+  server := io.await(listener.accept(io), io).expect("unexpected error");
+  io.await(client.close(io), io).expect("unexpected error");
   assert(_tcp_write_until_error(&server, io), "a write to the closed peer reported an error");
-  match(io.await(server.close(io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  match(io.await(listener.close(io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  io.await(server.close(io), io).expect("unexpected error");
+  io.await(listener.close(io), io).expect("unexpected error");
 });
 // The same from the connecting end: `connect` and `accept` each make their
 // stream safe for the stream-write op (on macOS, plain write(2) with
 // SO_NOSIGPIPE set), so each end needs its own pin.
 test("a connected TcpStream write to an accepted peer that has closed is an Err instead of killing the process", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  e := IoExn(io : io, exn : exn);
-  listener := match(io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  client := match(io.await(TcpStream.connect(listener.local_addr(), io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  server := match(io.await(listener.accept(io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  match(io.await(server.close(io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io), io).expect("unexpected error");
+  client := io.await(TcpStream.connect(listener.local_addr(), io), io).expect("unexpected error");
+  server := io.await(listener.accept(io), io).expect("unexpected error");
+  io.await(server.close(io), io).expect("unexpected error");
   assert(_tcp_write_until_error(&client, io), "a write to the closed peer reported an error");
-  match(io.await(client.close(io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  match(io.await(listener.close(io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  io.await(client.close(io), io).expect("unexpected error");
+  io.await(listener.close(io), io).expect("unexpected error");
 });

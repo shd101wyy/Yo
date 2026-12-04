@@ -5,7 +5,7 @@ pragma(Pragma.SkipWasm32Wasi); // Emscripten syscalls (__syscall_*) not availabl
 { String } :: import("std/string");
 { Path } :: import("std/path");
 { IoError } :: import("std/sys/errors");
-{ Error, AnyError, Exception, IoExn } :: import("std/error");
+{ Error, AnyError } :: import("std/error");
 fs_metadata :: import("std/fs/metadata");
 { Metadata } :: import("std/fs/metadata");
 fs_file :: import("std/fs/file");
@@ -142,79 +142,52 @@ test("File.metadata fstats THIS descriptor: a from_fd handle reports the file, n
   // `File.from_fd` owns a raw descriptor and has no path; an empty `Path`
   // renders as ".", so re-stat-by-path answered about the CURRENT DIRECTORY
   // — a directory, with the directory's size and times, and no error.
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  e := IoExn(io : io, exn : exn);
   tmp := temp_dir();
   fpath := Path.new(path_join(&tmp, `yo_fs_meta_from_fd.txt`));
-  match(io.await(fs_file.write_string(&fpath, String.from("0123456789"), io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  io.await(fs_file.write_string(&fpath, String.from("0123456789"), io), io).expect("unexpected error");
   { File } :: import("std/fs/file");
-  opened := match(io.await(File.open(&fpath, .Read, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  opened := io.await(File.open(&fpath, .Read, io), io).expect("unexpected error");
   // Ownership of the descriptor MOVES to the wrapped handle (from_fd's
   // documented contract) — retire the original so it cannot double-close.
   wrapped := File.from_fd(opened.into_fd());
-  m := match(io.await(wrapped.metadata(io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  m := io.await(wrapped.metadata(io), io).expect("unexpected error");
   unsafe(printf("  from_fd metadata size = %lld\n", m.len()));
   assert(m.len() == i64(10), "size is the FILE's 10 bytes, not the cwd's");
   assert(m.is_file(), "from_fd metadata is a regular file");
   assert(!m.is_dir(), "from_fd metadata is NOT the current directory");
   assert(m.ino() > u64(0), "inode is the file's");
-  match(io.await(wrapped.close(io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  match(io.await(fs_dir.remove_file(&fpath, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  io.await(wrapped.close(io), io).expect("unexpected error");
+  io.await(fs_dir.remove_file(&fpath, io), io).expect("unexpected error");
 });
 test("File.metadata follows the descriptor across a rename, not the path", {
   // The descriptor names the inode; the path does not. A handle whose file
   // was renamed after the open still describes the open file — re-stat by
   // path threw ENOENT here.
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  e := IoExn(io : io, exn : exn);
   tmp := temp_dir();
   before := Path.new(path_join(&tmp, `yo_fs_meta_rename_a.txt`));
   after := Path.new(path_join(&tmp, `yo_fs_meta_rename_b.txt`));
-  match(io.await(fs_file.write_string(&before, String.from("12345"), io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  io.await(fs_file.write_string(&before, String.from("12345"), io), io).expect("unexpected error");
   { File } :: import("std/fs/file");
-  f := match(io.await(File.open(&before, .Read, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  match(io.await(fs_dir.rename(&before, &after, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  m := match(io.await(f.metadata(io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  f := io.await(File.open(&before, .Read, io), io).expect("unexpected error");
+  io.await(fs_dir.rename(&before, &after, io), io).expect("unexpected error");
+  m := io.await(f.metadata(io), io).expect("unexpected error");
   unsafe(printf("  renamed-open metadata size = %lld\n", m.len()));
   assert(m.len() == i64(5), "size of the still-open inode");
   assert(m.is_file(), "still a regular file");
-  match(io.await(f.close(io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  match(io.await(fs_dir.remove_file(&after, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  io.await(f.close(io), io).expect("unexpected error");
+  io.await(fs_dir.remove_file(&after, io), io).expect("unexpected error");
 });
 test("File.metadata returns correct info", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   tmp := temp_dir();
   fpath := Path.new(path_join(&tmp, `yo_fs_meta_file_method.txt`));
   io.await(fs_file.write_string(&fpath, String.from("file meta"), io), io).expect("unexpected error");
   { File } :: import("std/fs/file");
   f := io.await(File.open(&fpath, .Read, io), io).expect("unexpected error");
-  m := match(io.await(f.metadata(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  m := io.await(f.metadata(io), io).expect("unexpected error");
   unsafe(printf("  File.metadata size = %lld\n", m.len()));
   assert(m.len() == i64(9), "size should be 9");
   assert(m.is_file(), "should be file");
-  match(io.await(f.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(f.close(io), io).expect("unexpected error");
   io.await(fs_dir.remove_file(&fpath, io), io).expect("unexpected error");
 });
 // ============================================================================
