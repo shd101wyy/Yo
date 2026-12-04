@@ -1431,14 +1431,14 @@ terminal, and it stays terminal.
 { TcpListener } :: import("std/net/tcp");
 
 conns := listener.incoming().take(usize(3)); // a Stream, lazily
-accepted := io.await(conns.collect(io), io); // ArrayList(Result(TcpStream, NetError))
+accepted := io.await(conns.collect(io), io); // ArrayList(Result(TcpStream, IoError))
 ```
 
 ### Who implements it
 
 | type | its stream |
 | --- | --- |
-| `TcpListener.incoming()` (`std/net/tcp`) | `Item = Result(TcpStream, NetError)` — one connection per item |
+| `TcpListener.incoming()` (`std/net/tcp`) | `Item = Result(TcpStream, IoError)` — one connection per item |
 | `Watcher` (`std/fs/watch`) | `Item = FsEvent` — `.None` once the watcher is closed and drained |
 | `Channel(T)` (`std/async/channel`) | `Item = T` — `next` IS `recv`; `.None` once closed AND drained |
 
@@ -1522,7 +1522,7 @@ impl(
 ```
 
 A stream whose items can FAIL carries the failure IN the item — `Item =
-Result(T, E)`, the way `incoming` yields `Result(TcpStream, NetError)`. That
+Result(T, E)`, the way `incoming` yields `Result(TcpStream, IoError)`. That
 is why `next`'s future is `Future(_, Io)` and not `Future(_, IoExn)`: **a
 stream never throws**, so one failed item does not end the sequence and a
 consumer needs no `Exception` handler.

@@ -1277,14 +1277,14 @@ Stream :: trait(
 { TcpListener } :: import("std/net/tcp");
 
 conns := listener.incoming().take(usize(3)); // 惰性的 Stream
-accepted := io.await(conns.collect(io), io); // ArrayList(Result(TcpStream, NetError))
+accepted := io.await(conns.collect(io), io); // ArrayList(Result(TcpStream, IoError))
 ```
 
 ### 谁实现了它
 
 | 类型 | 它的流 |
 | --- | --- |
-| `TcpListener.incoming()`（`std/net/tcp`） | `Item = Result(TcpStream, NetError)` —— 每一项是一条连接 |
+| `TcpListener.incoming()`（`std/net/tcp`） | `Item = Result(TcpStream, IoError)` —— 每一项是一条连接 |
 | `Watcher`（`std/fs/watch`） | `Item = FsEvent` —— watcher 关闭且队列排空后为 `.None` |
 | `Channel(T)`（`std/async/channel`） | `Item = T` —— `next` 就是 `recv`；关闭且排空后为 `.None` |
 
@@ -1365,7 +1365,7 @@ impl(
 ```
 
 如果流的项**可能失败**，就把失败装进项里 —— `Item = Result(T, E)`，正如
-`incoming` 产出 `Result(TcpStream, NetError)`。这也是 `next` 的 future 是
+`incoming` 产出 `Result(TcpStream, IoError)`。这也是 `next` 的 future 是
 `Future(_, Io)` 而不是 `Future(_, IoExn)` 的原因：**流从不抛异常**，所以单项失败
 不会结束整个序列，消费者也不需要 `Exception` 处理器。
 
