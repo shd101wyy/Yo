@@ -16,6 +16,9 @@ pragma(Pragma.SkipWasm32Wasi); // the store-reuse test spawns native git childre
   is_local_git_path,
   git_remote_url,
   commit_from_ls_remote,
+  is_commit_id,
+  commit_of_tag,
+  resolve_git_ref,
   https_authority,
   git_token_var,
   git_auth_for_url,
@@ -27,6 +30,7 @@ pragma(Pragma.SkipWasm32Wasi); // the store-reuse test spawns native git childre
   remove_store_tree
 } :: import("../../src/fetch.yo");
 { assert, panic } :: import("std/assert");
+{ url_key } :: import("../../src/cache.yo");
 // ---------------------------------------------------------------------------
 // normalize_line_endings
 // ---------------------------------------------------------------------------
@@ -176,6 +180,20 @@ test("commit_from_ls_remote: blank lines are skipped", {
 });
 test("commit_from_ls_remote: empty output is None", {
   assert(_commit_or("", "none") == "none", "nothing to resolve");
+});
+test("is_commit_id: a full 40- or 64-digit hex id only", {
+  assert(is_commit_id(String.from("451ebe4672aa451ebe4672aa451ebe4672aa451e")), "40 hex");
+  assert(is_commit_id(String.from("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")), "64 hex");
+  assert(!is_commit_id(String.from("451ebe4")), "abbreviated");
+  assert(!is_commit_id(String.from("v1.0.0")), "a tag");
+  assert(!is_commit_id(String.from("g51ebe4672aa451ebe4672aa451ebe4672aa451e")), "40 chars, not hex");
+});
+test("commit_of_tag: the tag list names the commit (peeled for an annotated tag)", {
+  text := String.from("d5db8fb1d0850000000000000000000000000000\trefs/tags/v1.0.0\n451ebe4672aa0000000000000000000000000000\trefs/tags/v1.0.0^{}\naaaa000000000000000000000000000000000000\trefs/tags/v1.0.10\nbbbb000000000000000000000000000000000000\trefs/tags/v2.0.0\n");
+  assert(commit_of_tag(&text, String.from("v1.0.0")).unwrap() == "451ebe4672aa0000000000000000000000000000", "annotated: the peeled commit");
+  assert(commit_of_tag(&text, String.from("v2.0.0")).unwrap() == "bbbb000000000000000000000000000000000000", "lightweight");
+  assert(commit_of_tag(&text, String.from("v1.0.1")).is_none(), "a prefix of v1.0.10 is not v1.0.10");
+  assert(commit_of_tag(&text, String.from("v9")).is_none(), "absent");
 });
 // ---------------------------------------------------------------------------
 // Tokens for HTTPS remotes (stage 1 item 2)
@@ -447,5 +465,76 @@ test("fetch_package: a landed tree is read-only; a mutated one is detected and r
   assert(text.contains(String.from("1.0.0")), "the mutated inner file was re-fetched pristine");
   assert(!text.contains(String.from("9.9.9")), "no mutated byte survives the reuse");
   assert(_fm_read_only(`${third.dir}/lib.yo`, io, ioexn), "the re-fetched tree is read-only again");
+  match(io.await(remove_store_tree(root.to_string(), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+});
+test("resolve_git_ref: a tag the remote lacks is reported as one, not as a commit", {
+  root := temp_dir().join(Path.new(String.from("yo_fm_mistyped_tag")));
+  mk := Exception(
+    throw : (
+      err -> {
+        assert(false, `fixture io failed: ${err.*}`);
+        unwind(());
+      }
+    )
+  );
+  ioexn := IoExn(io : io, exn : mk);
+  fx := _fm_fixture(&root, io, ioexn);
+  match(
+    io.await(resolve_git_ref(fx.repo.clone(), String.from("v9.9.9"), io), io),
+    .Ok(c) => panic(`a missing tag resolved to ${c}`),
+    .Err(err) => {
+      msg := err.to_string();
+      assert(msg.contains(String.from("tag or branch `v9.9.9` not found")), msg.clone());
+      assert(!msg.contains(String.from("commit")), msg.clone());
+    }
+  );
+  match(
+    io.await(resolve_git_ref(fx.repo.clone(), String.from("abc1234"), io), io),
+    .Ok(c) => panic(`an abbreviated id resolved to ${c}`),
+    .Err(err) => assert(err.to_string().contains(String.from("full 40-digit id")), err.to_string())
+  );
+  // A full commit id stands for itself.
+  match(
+    io.await(resolve_git_ref(fx.repo.clone(), fx.sha.clone(), io), io),
+    .Ok(c) => assert(c == fx.sha, "the commit id itself"),
+    .Err(err) => panic(`a commit id failed: ${err.to_string()}`)
+  );
+  match(io.await(remove_store_tree(root.to_string(), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+});
+test("fetch_package: one commit is fetched at depth 1 into a bare repository", {
+  root := temp_dir().join(Path.new(String.from("yo_fm_shallow")));
+  mk := Exception(
+    throw : (
+      err -> {
+        assert(false, `fixture io failed: ${err.*}`);
+        unwind(());
+      }
+    )
+  );
+  ioexn := IoExn(io : io, exn : mk);
+  fx := _fm_fixture(&root, io, ioexn);
+  // A second commit: the first must arrive without it.
+  match(io.await(write_string(Path.new(`${fx.repo}/two.yo`), String.from("TWO :: 2;\n"), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  _fm_git(&fx.repo, io, ioexn, "add", "two.yo");
+  _fm_git(&fx.repo, io, ioexn, "commit", "--quiet", "-m two");
+  no_lock := Option(String).None;
+  fetched := match(
+    io.await(
+      fetch_package(fx.cache.clone(), String.from("fmdep"), fx.repo.clone(), fx.sha.clone(), &no_lock, &no_lock, false, false, true, false, io),
+      ioexn.io
+    ),
+    .Ok(v) => v,
+    .Err(err) => ioexn.exn.throw(err)
+  );
+  assert(fetched.commit == fx.sha, "the asked-for commit");
+  assert(!io.await(exists(Path.new(`${fetched.dir}/two.yo`), io), io), "the later commit's file is not in the tree");
+  mut(cnt) := git_command();
+  cnt = cnt.arg(String.from("--git-dir"));
+  cnt = cnt.arg(`${fx.cache}/git/${url_key(&fx.repo)}.git`);
+  cnt = cnt.arg(String.from("rev-list"));
+  cnt = cnt.arg(String.from("--count"));
+  cnt = cnt.arg(String.from("--all"));
+  out := match(io.await(cnt.output(io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  assert(String.from_bytes(out.stdout.clone()).trim() == "1", `the mirror holds one commit: ${String.from_bytes(out.stdout.clone())}`);
   match(io.await(remove_store_tree(root.to_string(), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
 });
