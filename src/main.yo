@@ -19,26 +19,38 @@ pragma(Pragma.AllowUnsafe);
 { stdout, stderr, fflush } :: import("std/libc/stdio");
 { env : proc_env } :: import("std/env");
 { CURRENT_YO_VERSION, read_yo_version } :: import("./version.yo");
+{ DateTime } :: import("std/time/datetime");
 {
   cached_binary_path,
   is_version_cached,
   list_cached_versions,
   clean_version_cache,
   ensure_cached_version,
-  fetch_remote_versions
+  fetch_remote_versions,
+  compare_semver,
+  download_version_to,
+  LatestRelease,
+  update_check_cache_path,
+  decode_latest_release,
+  unix_now,
+  is_update_check_stale,
+  update_notice_text,
+  update_notice_off_reason,
+  fetch_latest_release,
+  write_latest_release
 } :: import("./version-cache.yo");
 { Regex } :: import("std/regex");
 { run_lsp_server } :: import("./lsp/server.yo");
 { Path } :: import("std/path");
-{ File, read, write_string, exists } :: import("std/fs/file");
+{ File, read, read_to_string, write_string, exists } :: import("std/fs/file");
 { sha256_hex } :: import("std/crypto/sha256");
-{ metadata } :: import("std/fs/metadata");
-{ read_dir, FileType, remove_file, create_dir_all, rename } :: import("std/fs/dir");
+{ metadata, symlink_metadata } :: import("std/fs/metadata");
+{ read_dir, FileType, remove_file, create_dir_all, rename, symlink } :: import("std/fs/dir");
 { sleep_blocking } :: import("std/time/sleep");
 { Duration } :: import("std/time/duration");
 { Instant } :: import("std/time/instant");
 { available_parallelism } :: import("std/thread");
-{ supports_color, Stream } :: import("std/term");
+{ supports_color, is_terminal, Stream } :: import("std/term");
 {
   profile_set_enabled,
   profile_reset,
@@ -60,7 +72,7 @@ pragma(Pragma.AllowUnsafe);
   profile_fn_at_collect,
   profile_fn_std
 } :: import("./utils.yo");
-{ Command, ExitStatus } :: import("std/process/command");
+{ Command, ExitStatus, Stdio } :: import("std/process/command");
 { platform, Platform, id : process_id } :: import("std/process");
 { exit } :: import("std/libc/stdlib");
 { environ, execve } :: import("std/libc/unistd");
@@ -74,7 +86,15 @@ pragma(Pragma.AllowUnsafe);
 { parse, Parser } :: import("./parser.yo");
 { tokenize } :: import("./lexer.yo");
 { InitOptions, init_project, install_agent_files } :: import("./init.yo");
-{ get_global_cache_dir, get_git_mirrors_dir, get_index_dir, store_lock_path, projects_registry_path } :: import("./cache.yo");
+{
+  get_global_cache_dir,
+  get_git_mirrors_dir,
+  get_index_dir,
+  store_lock_path,
+  projects_registry_path,
+  get_install_versions_dir,
+  install_tag_dir_name
+} :: import("./cache.yo");
 { AddOptions, run_add, run_remove, InstallOptions, run_install } :: import("./install-command.yo");
 { BuildOptions, run_build, expand_workspace_members, set_in_process_compile_fn } :: import("./build-runner.yo");
 { file_exists_sync } :: import("./manifest.yo");
@@ -9830,12 +9850,17 @@ run_version_cmd :: (
   (action : String) = String.from("");
   (value : String) = String.from("");
   (remote : bool) = false;
+  (offline : bool) = false;
   (vi : usize) = usize(2);
   while(vi < argv.len(), {
     a := argv(vi).clone();
     cond(
       (a == "--remote") => {
         remote = true;
+        vi = (vi + usize(1));
+      },
+      (a == "--offline") => {
+        offline = true;
         vi = (vi + usize(1));
       },
       a.starts_with("-") => {
@@ -9968,17 +9993,299 @@ run_version_cmd :: (
         });
       });
     },
+    (action == "check") => {
+      if(value != "", {
+        exn.throw(dyn(Box.new(`version: unexpected extra argument '${value}'. Usage: yo version check [--offline]`)));
+      });
+      run_version_check(offline, &version_cwd, io, exn);
+    },
     true => {
-      exn.throw(dyn(Box.new(`Unknown action: ${action}\nAvailable actions: pin, install, list, clean`)));
+      exn.throw(dyn(Box.new(`Unknown action: ${action}\nAvailable actions: pin, install, list, clean, check`)));
     }
   );
+});
+// ---------------------------------------------------------------------------
+// The update check: the notice, `yo version check`, `yo upgrade`
+// (plans/reference/VERSION_MANAGEMENT.md, "Update notice and yo upgrade")
+// ---------------------------------------------------------------------------
+/// The recorded answer in `<cache>/latest.json`, or `.None` when there is
+/// none or it is damaged. Never throws.
+_read_update_cache :: (fn(io : Io) -> Option(LatestRelease))({
+  quiet := Exception(throw : (_e -> unwind(Option(LatestRelease).None)));
+  path := update_check_cache_path();
+  present := io.await(exists(Path.new(&path), io), io);
+  if(!present, return(Option(LatestRelease).None));
+  text := io.await(read_to_string(Path.new(&path), io), IoExn(io : io, exn : quiet));
+  decode_latest_release(&text)
+});
+/// Record an answer; a cache that cannot be written only costs the next
+/// command a refresh.
+_record_latest_release :: (fn(r : &LatestRelease, io : Io) -> unit)({
+  quiet := Exception(throw : (_e -> unwind(())));
+  io.await(write_latest_release(r, io), IoExn(io : io, exn : quiet));
+});
+/// The `.yo-version` pin governing `cwd`, or `.None` (also for an unreadable
+/// or invalid file: the pre-dispatch reports those).
+_project_pin :: (fn(cwd : &String, io : Io) -> Option(String))({
+  quiet := Exception(throw : (_e -> unwind(Option(String).None)));
+  io.await(read_yo_version(Path.new(cwd.clone()), io, quiet), IoExn(io : io, exn : quiet))
+});
+/// True when argv asks for machine-readable output: a `--json…`/`…-json`
+/// flag, or a `--format`/`-f` value of json, ndjson, jsonl or sarif. The scan
+/// stops at `--` (what follows belongs to a program).
+_argv_wants_machine_output :: (fn(argv : &ArrayList(String)) -> bool)({
+  (i : usize) = usize(2);
+  while(i < argv.len(), {
+    a := argv(i).clone();
+    if(a == "--", return(false));
+    if(a.starts_with("--") && a.contains(String.from("json")), return(true));
+    has_next := ((i + usize(1)) < argv.len());
+    format_value := cond(
+      (((a == "--format") || (a == "-f")) && has_next) => argv(i + usize(1)).clone(),
+      a.starts_with("--format=") => a.substring(usize(9), a.len()),
+      true => String.new()
+    );
+    if((format_value == "json") || (format_value == "ndjson") || (format_value == "jsonl") || (format_value == "sarif"), return(true));
+    i = (i + usize(1));
+  });
+  false
+});
+/// Start `yo __update-check` detached: no stdio, not waited for. A failure
+/// to start it is silent; the next command tries again.
+_spawn_update_refresh :: (fn(io : Io) -> unit)({
+  quiet := Exception(throw : (_e -> unwind(())));
+  exe := match(current_exe(), .Ok(p) => p.to_string(), .Err(_) => return(()));
+  mut(cmd) := Command.new(&exe);
+  cmd = cmd.arg(String.from("__update-check"));
+  cmd = cmd.stdin(Stdio.Null);
+  cmd = cmd.stdout(Stdio.Null);
+  cmd = cmd.stderr(Stdio.Null);
+  // Dropping the `Child` closes nothing it has (all three streams are null)
+  // and does not wait: the refresh outlives this command.
+  _child := io.await(cmd.spawn(io), IoExn(io : io, exn : quiet));
+});
+/// The update notice: at most one line on stderr, read from
+/// `<cache>/latest.json`, never a wait on the network. A missing or stale
+/// answer starts a detached refresh whose answer a later command shows. Off
+/// under `YO_NO_UPDATE_CHECK`, `CI`, a non-terminal stderr, a non-human
+/// `--error-format` and machine-readable output flags; the `yo` children of
+/// this process inherit `YO_NO_UPDATE_CHECK=1` from here, so one command
+/// prints it once.
+_update_notice :: (
+  fn(
+    argv : &ArrayList(String),
+    err_format : &String,
+    pinned : &Option(String),
+    io : Io
+  ) -> unit
+)({
+  if(update_notice_off_reason(is_terminal(Stream.Stderr)).is_some(), return(()));
+  if(!(err_format.is_empty() || (err_format.* == "human")) || _argv_wants_machine_output(argv), return(()));
+  _quiet_children := proc_env.set_var(String.from("YO_NO_UPDATE_CHECK"), String.from("1"));
+  cached := _read_update_cache(io);
+  stale := match(&cached, .Some(r) => is_update_check_stale(r.checked_at, unix_now()), .None => true);
+  if(stale, {
+    _spawn_update_refresh(io);
+  });
+  match(
+    &cached,
+    .Some(r) => match(
+      update_notice_text(String.from(CURRENT_YO_VERSION), r, pinned),
+      .Some(line) => eprintln(&line),
+      .None => ()
+    ),
+    .None => ()
+  );
+});
+/// `yo __update-check`, the detached refresh: stamp the recorded answer with
+/// the current time first (so the commands started in the next seconds do
+/// not start another refresh), then ask GitHub with a 10 s timeout and record
+/// the answer. Prints nothing. On a failure the stamped old answer stands for
+/// a day.
+run_update_check_refresh :: (fn(io : Io) -> unit)({
+  quiet := Exception(throw : (_e -> unwind(())));
+  previous := match(
+    _read_update_cache(io),
+    .Some(r) => r,
+    .None => LatestRelease(version : String.new(), url : String.new(), checked_at : i64(0))
+  );
+  stamped := LatestRelease(version : previous.version.clone(), url : previous.url.clone(), checked_at : unix_now());
+  io.await(write_latest_release(&stamped, io), IoExn(io : io, exn : quiet));
+  latest := io.await(fetch_latest_release(i64(10), io), IoExn(io : io, exn : quiet));
+  io.await(write_latest_release(&latest, io), IoExn(io : io, exn : quiet));
+});
+/// The line about a project pin that differs from `latest`, if any.
+_print_pin_advice :: (fn(pinned : &Option(String), latest : &String) -> unit)(
+  match(
+    pinned,
+    .Some(pin) => if(compare_semver(latest, pin) > i64(0), {
+      println(
+        tr(
+          `This project pins ${pin} in .yo-version, and the pin wins here: run \`yo version pin ${latest}\` to move it.`,
+          `本项目在 .yo-version 中锁定 ${pin}，在这里锁定版本优先：运行 \`yo version pin ${latest}\` 来更新它。`
+        )
+      );
+    }),
+    .None => ()
+  )
+);
+/// `yo version check [--offline]`: this yo against the newest release (asked
+/// now, or the recorded answer with `--offline`), the project's pin, and
+/// whether the update notice is on. Exit 0; 1 only when the release cannot
+/// be reached.
+run_version_check :: (fn(offline : bool, cwd : &String, io : Io, exn : Exception) -> unit)({
+  current := String.from(CURRENT_YO_VERSION);
+  recorded := _read_update_cache(io);
+  latest := cond(
+    offline => match(
+      recorded,
+      .Some(r) => if(r.version.is_empty(), Option(LatestRelease).None, Option(LatestRelease).Some(r)),
+      .None => Option(LatestRelease).None
+    ),
+    true => {
+      fresh := io.await(fetch_latest_release(i64(15), io), IoExn(io : io, exn : exn));
+      _record_latest_release(&fresh, io);
+      Option(LatestRelease).Some(fresh)
+    }
+  );
+  println(tr(`yo ${current} (this binary)`, `yo ${current}（本程序）`));
+  match(
+    latest,
+    .None => println(
+      tr(
+        `No update check is recorded yet; run \`yo version check\` without --offline.`,
+        `尚无更新检查记录；请不带 --offline 运行 \`yo version check\`。`
+      )
+    ),
+    .Some(r) => {
+      checked := DateTime.from_unix(r.checked_at, i64(0)).to_string();
+      println(tr(`Latest release: v${r.version} (checked ${checked}) ${r.url}`, `最新 release：v${r.version}（检查于 ${checked}）${r.url}`));
+      if(compare_semver(&r.version, &current) > i64(0), {
+        println(tr(`An update is available: run \`yo upgrade\`.`, `有可用更新：运行 \`yo upgrade\`。`));
+      }, {
+        println(tr(`This yo is up to date.`, `本 yo 已是最新。`));
+      });
+      _print_pin_advice(&_project_pin(cwd, io), &r.version);
+    }
+  );
+  match(
+    update_notice_off_reason(is_terminal(Stream.Stderr)),
+    .Some(why) => println(tr(`Update notice: off (${why})`, `更新提示：关闭（${why}）`)),
+    .None => println(tr(`Update notice: on`, `更新提示：开启`))
+  );
+});
+/// `.Some(is_symlink)` for a path that exists (a dangling link included),
+/// `.None` when nothing is there.
+_link_kind :: (fn(path : &String, io : Io) -> Option(bool))({
+  quiet := Exception(throw : (_e -> unwind(Option(bool).None)));
+  md := io.await(symlink_metadata(Path.new(path.clone()), io), IoExn(io : io, exn : quiet));
+  Option(bool).Some(md.is_symlink())
+});
+/// Point `<prefix>/bin/yo` at `exe` the way the install scripts do: a symlink
+/// replaced atomically (a new link renamed over the old one) on unix, the
+/// `yo.cmd` shim `install.ps1` writes on Windows. A `<prefix>/bin/yo` that is
+/// not a symlink was not made by the install script and is not replaced.
+_relink_default_yo :: (fn(prefix : &String, exe : &String, io : Io, exn : Exception) -> unit)({
+  bin_dir := `${prefix}/bin`;
+  io.await(create_dir_all(Path.new(&bin_dir), io), IoExn(io : io, exn : exn));
+  if(platform == Platform.Windows, {
+    shim := `${bin_dir}/yo.cmd`;
+    win_exe := exe.replace(String.from("/"), String.from("\\"));
+    io.await(write_string(Path.new(&shim), `@echo off\r\n"${win_exe}" %*\r\nexit /b %ERRORLEVEL%\r\n`, io), IoExn(io : io, exn : exn));
+    println(tr(`Wrote ${shim} -> ${exe}`, `已写入 ${shim} -> ${exe}`));
+    return(());
+  });
+  link := `${bin_dir}/yo`;
+  match(
+    _link_kind(&link, io),
+    .Some(is_link) => if(!is_link, {
+      exn.throw(
+        dyn(
+          Box.new(
+            tr(
+              `${link} is not the symlink the install script makes, so it was left alone. The new version is installed: point ${link} at ${exe} yourself.`,
+              `${link} 不是安装脚本创建的符号链接，因此未改动。新版本已安装；请自行把 ${link} 指向 ${exe}。`
+            )
+          )
+        )
+      );
+    }),
+    .None => ()
+  );
+  tmp_link := `${link}.${process_id().to_string()}.tmp`;
+  io.await(symlink(Path.new(exe.clone()), Path.new(&tmp_link), io), IoExn(io : io, exn : exn));
+  io.await(rename(Path.new(&tmp_link), Path.new(&link), io), IoExn(io : io, exn : exn));
+  println(tr(`Linked ${link} -> ${exe}`, `已链接 ${link} -> ${exe}`));
+});
+/// `yo upgrade`: install the newest release and make it the default `yo`, the
+/// way `scripts/install.sh` does (`<prefix>/lib/yo/v<version>`, then
+/// `<prefix>/bin/yo` relinked). Only a script-installed `yo` is replaced; the
+/// version cache is never the default (`yo version clean` may delete it).
+run_upgrade_cmd :: (fn(argv : &ArrayList(String), io : Io, exn : Exception) -> unit)({
+  if(argv.len() > usize(2), {
+    exn.throw(dyn(Box.new(tr(`upgrade: unexpected argument '${argv(usize(2))}'. Usage: yo upgrade`, `upgrade：多余的参数 '${argv(usize(2))}'。用法：yo upgrade`))));
+  });
+  current := String.from(CURRENT_YO_VERSION);
+  cwd := match(
+    proc_env.var(`YO_ORIGINAL_CWD`),
+    .Ok(oc) => oc,
+    .Err(_) => match(current_dir(), .Ok(cp) => cp.to_string(), .Err(_) => String.from("."))
+  );
+  pinned := _project_pin(&cwd, io);
+  latest := io.await(fetch_latest_release(i64(15), io), IoExn(io : io, exn : exn));
+  _record_latest_release(&latest, io);
+  if(compare_semver(&latest.version, &current) <= i64(0), {
+    println(tr(`yo ${current} is the newest release.`, `yo ${current} 已是最新 release。`));
+    _print_pin_advice(&pinned, &latest.version);
+    return(());
+  });
+  root := match(
+    get_install_versions_dir(),
+    .Some(r) => r,
+    .None => {
+      exe_text := match(current_exe(), .Ok(p) => p.to_string(), .Err(_) => String.from("yo"));
+      exn.throw(
+        dyn(
+          Box.new(
+            tr(
+              `v${latest.version} is available, but this yo (${exe_text}) was not installed by the install script, so yo upgrade does not replace it. Install the release with the install script (curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh), your package manager, or 'yo version install ${latest.version}' plus 'yo version pin ${latest.version}' in a project.`,
+              `v${latest.version} 已发布，但本 yo（${exe_text}）不是由安装脚本安装的，yo upgrade 不会替换它。请用安装脚本（curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh）、你的包管理器，或在项目中运行 'yo version install ${latest.version}' 加 'yo version pin ${latest.version}' 来安装。`
+            )
+          )
+        )
+      );
+      String.new()
+    }
+  );
+  dest := `${root}/${install_tag_dir_name(&latest.version)}`;
+  new_exe := cached_binary_path(&dest);
+  have := io.await(exists(Path.new(&new_exe), io), io);
+  if(have, {
+    println(tr(`v${latest.version} is already installed at ${dest}.`, `v${latest.version} 已安装在 ${dest}。`));
+  }, {
+    _dir := io.await(download_version_to(&latest.version, &dest, io, exn), IoExn(io : io, exn : exn));
+  });
+  // <prefix>/lib/yo -> <prefix>
+  prefix := match(
+    Path.new(&root).parent(),
+    .Some(lib_dir) => match(lib_dir.parent(), .Some(p) => p.to_string(), .None => lib_dir.to_string()),
+    .None => root.clone()
+  );
+  _relink_default_yo(&prefix, &new_exe, io, exn);
+  println(
+    tr(
+      `yo is now v${latest.version}; v${current} stays installed under ${root}. Release notes: ${latest.url}`,
+      `yo 现在是 v${latest.version}；v${current} 仍保留在 ${root} 下。发布说明：${latest.url}`
+    )
+  );
+  _print_pin_advice(&pinned, &latest.version);
 });
 /// The top-level usage text (the `help` cli-case golden pins this output).
 /// Every subcommand `main` dispatches, in the order the top-level help lists
 /// them. The unknown-subcommand error prints this list; it must name exactly
 /// the subcommands the dispatch below answers (a phantom `fetch` sat here
 /// for months after the subcommand was folded into `install`).
-SUBCOMMAND_NAMES :: "compile|build|init|add|remove|install|update|cache|test|check|fix|fmt|verify|doc|effects|explain|lsp|unsafe-report|public-safe-report|version|context";
+SUBCOMMAND_NAMES :: "compile|build|init|add|remove|install|update|cache|test|check|fix|fmt|verify|doc|effects|explain|lsp|unsafe-report|public-safe-report|version|upgrade|context";
 _top_level_help_text :: (fn() -> String)({
   (h : String) = String.from("The Yo Programming Language ");
   h.push_str(CURRENT_YO_VERSION);
@@ -10071,6 +10378,9 @@ Examples:
   $ yo version install 0.1.12      Pre-download a version
   $ yo version list                List cached versions
   $ yo version clean               Remove all cached versions
+  $ yo version check               Compare with the newest release
+
+yo upgrade                       Install the newest release as the default yo
 
 yo effects <path> [--json]       Which effect capabilities each exported fn requires
 yo explain <CODE>                Explain a diagnostic code offline (--list, --format json)
@@ -10169,6 +10479,9 @@ yo version                       管理 Yo 版本
   $ yo version install 0.1.12      预下载某个版本
   $ yo version list                列出已缓存的版本
   $ yo version clean               删除所有缓存的版本
+  $ yo version check               与最新 release 比较
+
+yo upgrade                       安装最新 release 并设为默认 yo
 
 yo effects <path> [--json]       列出每个导出函数需要的效果能力
 yo explain <CODE>                离线解释诊断代码（--list、--format json）
@@ -11104,19 +11417,33 @@ Actions:
                             is validated against the published releases)
   install <version>         Pre-download a version into the version cache
   list                      List cached versions
-  list --remote             List published releases (GitHub Releases);
-                            marks (current) and (cached)
+  list --remote             List published releases (the release tags, via
+                            git ls-remote); marks (current) and (cached)
   clean [version]           Remove one cached version, or all of them
+  check                     Ask GitHub now for the newest release and compare
+                            it with this yo and the project's pin; says
+                            whether the update notice is on. Exits 1 only
+                            when the release cannot be reached
 
 Options:
   --remote                  With 'list': query the published releases
+  --offline                 With 'check': read the last recorded answer
+                            (<cache>/latest.json) instead of asking
+
+The update notice: when a newer release exists, other commands print one line
+on stderr. It is read from <cache>/latest.json, refreshed at most once a day by
+a background yo, and never waits on the network. It is off when
+YO_NO_UPDATE_CHECK=1 or CI is set, when stderr is not a terminal, for machine
+output (--format json, --json, --error-format json), and in yo lsp, yo version
+and yo upgrade.
 
 Examples:
   $ yo version
   $ yo version pin 0.2.16
   $ yo version list --remote
   $ yo version install 0.2.16
-  $ yo version clean 0.2.14`,
+  $ yo version clean 0.2.14
+  $ yo version check`,
         `用法：yo version [action] [options]
 
 查看或管理 Yo 工具链版本。不带动作时，打印当前版本和项目的
@@ -11128,19 +11455,65 @@ Examples:
                             release 做校验）
   install <version>         预先把某个版本下载到版本缓存
   list                      列出已缓存的版本
-  list --remote             列出已发布的 release（GitHub Releases）；
-                            标注（current）和（cached）
+  list --remote             列出已发布的 release（release 标签，经由
+                            git ls-remote）；标注（current）和（cached）
   clean [version]           删除某个缓存版本，或全部删除
+  check                     立即向 GitHub 查询最新 release，并与本 yo 及
+                            项目的锁定版本比较；同时说明更新提示是否开启。
+                            只有无法连到 release 时才以 1 退出
 
 选项：
   --remote                  配合 'list'：查询已发布的 release
+  --offline                 配合 'check'：读取上次记录的结果
+                            （<cache>/latest.json），不联网
+
+更新提示：有更新的 release 时，其他命令会在 stderr 上打印一行。它读取
+<cache>/latest.json，由后台 yo 每天至多刷新一次，从不等待网络。设置
+YO_NO_UPDATE_CHECK=1 或 CI、stderr 不是终端、机器可读输出（--format json、
+--json、--error-format json），以及 yo lsp、yo version、yo upgrade 中都不显示。
 
 示例：
   $ yo version
   $ yo version pin 0.2.16
   $ yo version list --remote
   $ yo version install 0.2.16
-  $ yo version clean 0.2.14`
+  $ yo version clean 0.2.14
+  $ yo version check`
+      )
+    ),
+    "upgrade" => Option(String).Some(
+      tr(
+        `Usage: yo upgrade
+
+Install the newest Yo release and make it the default yo, the way the install
+script does: the bundle goes to <prefix>/lib/yo/v<version>, and <prefix>/bin/yo
+(yo.cmd on Windows) is pointed at it. The previous version stays installed.
+
+Only a yo the install script installed is replaced. Any other yo (a package
+manager's, a source build, a cached version) is left alone, and the command
+says how to install the release instead.
+
+A project's .yo-version pin still wins inside that project: run
+'yo version pin <version>' there to move it.
+
+Examples:
+  $ yo upgrade
+  $ yo version check            Only compare, install nothing`,
+        `用法：yo upgrade
+
+安装最新的 Yo release 并设为默认 yo，做法与安装脚本相同：release 包放到
+<prefix>/lib/yo/v<version>，<prefix>/bin/yo（Windows 上为 yo.cmd）指向它。
+旧版本保留不删。
+
+只替换由安装脚本安装的 yo。其他来源的 yo（包管理器安装的、从源码构建的、
+缓存中的版本）保持不变，命令会说明如何安装该 release。
+
+项目的 .yo-version 锁定在该项目内仍然优先：在项目中运行
+'yo version pin <version>' 来更新它。
+
+示例：
+  $ yo upgrade
+  $ yo version check            只比较，不安装`
       )
     ),
     "effects" => Option(String).Some(
@@ -11607,7 +11980,12 @@ main :: (fn(io : Io) -> unit)({
   // subcommand runs, a project pinning a DIFFERENT version re-dispatches to
   // that version's cached native binary. Skipped for `version` itself, for
   // --help/--version (handled above), and when already dispatched.
-  if((subcmd != "version") && (subcmd != "lsp") && match(proc_env.var(`YO_VERSION_DISPATCHED`), .Ok(dv) => (dv != "1"), .Err(_) => true), {
+  // `upgrade` and the internal `__update-check` are answered by THIS binary
+  // too: a pinned version may predate them.
+  // The update notice (`_update_notice`) runs at the same point, so it knows
+  // the pin, and only in the undispatched process: a dispatched child of a
+  // pinned project must not repeat it.
+  if((subcmd != "version") && (subcmd != "lsp") && (subcmd != "upgrade") && (subcmd != "__update-check") && match(proc_env.var(`YO_VERSION_DISPATCHED`), .Ok(dv) => (dv != "1"), .Err(_) => true), {
     dispatch_cwd := match(
       proc_env.var(`YO_ORIGINAL_CWD`),
       .Ok(oc) => oc,
@@ -11615,6 +11993,9 @@ main :: (fn(io : Io) -> unit)({
     );
     pin_exn := Exception(throw : (_pe -> unwind(())));
     pinned_opt := io.await(read_yo_version(Path.new(dispatch_cwd.clone()), io, pin_exn), IoExn(io : io, exn : pin_exn));
+    if(!subcmd.starts_with("__"), {
+      _update_notice(&argv, &err_format, &pinned_opt, io);
+    });
     match(
       pinned_opt,
       .Some(pinned_v) => if(pinned_v != String.from(CURRENT_YO_VERSION), {
@@ -11737,9 +12118,13 @@ main :: (fn(io : Io) -> unit)({
     run_context(&argv, io, exn);
   }, if(subcmd == "version", {
     run_version_cmd(&argv, io, exn);
+  }, if(subcmd == "upgrade", {
+    run_upgrade_cmd(&argv, io, exn);
+  }, if(subcmd == "__update-check", {
+    run_update_check_refresh(io);
   }, {
     exn.throw(dyn(Box.new(tr(`unknown subcommand '${subcmd}'. Usage: yo <${SUBCOMMAND_NAMES}> ... (yo --help lists them)`, `未知子命令 '${subcmd}'。用法：yo <${SUBCOMMAND_NAMES}> ...（yo --help 列出全部）`))));
-  }))))))))))))))))))))));
+  }))))))))))))))))))))))));
   print_spec_report_if_requested();
   print_rprobe_stats_if_requested();
   print_await_graph_if_requested();

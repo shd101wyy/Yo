@@ -1,5 +1,11 @@
 # Yo Version Management (`.yo-version`)
 
+**Status: landed.** The sections from "Problem" to "Future Considerations" are the
+original (TypeScript-era, npm-based) design record; the native-bundle cache replaced
+the npm channel (`plans/archive/P3_DISTRIBUTION.md` item 2). The last section,
+"Update notice and `yo upgrade`" (v0.2.84), is current. The user manual is
+`docs/en-US/VERSION_MANAGEMENT.md`.
+
 ## Problem
 
 When users pin their projects to a specific Yo version, the toolchain (CLI, LSP) must use
@@ -262,3 +268,56 @@ Installed Yo v0.1.12 to ~/.cache/yo/versions/0.1.12/
 - **CI integration**: `yo version install` pre-downloads for offline CI.
 - **Multiple version files**: Like `.nvmrc`, we only look for `.yo-version`.
   No support for `package.json` engines field or similar.
+
+## Update notice and `yo upgrade` (v0.2.84, approved 2026-12-02)
+
+The maintainer approved an update notice that is on by default, with `yo version check`
+and `yo upgrade` beside it.
+
+**Source.** The newest release is read from the `Location` of
+`https://github.com/<repo>/releases/latest` (a HEAD, redirects not followed:
+`…/releases/tag/vX.Y.Z`). It is the web route, not the REST API, so it does not count
+against the 60-requests-an-hour anonymous limit. It needs no workflow change and sends a
+generic user agent (`yo`) and nothing that identifies the user. No telemetry is
+collected. `yo version list --remote` moved off the REST API too: it reads the `vX.Y.Z`
+tags with `git ls-remote --tags` (every release has its tag and a draft has none; on
+2026-12-02 the tags and the API listed the same 142 releases). The releases Atom feed was
+rejected because it lists only the newest ten.
+
+**Never slows a command.** A command reads `<cache>/latest.json`
+(`{"latest","url","checked_at"}`). When the answer is missing or at least 24 h old, the
+command spawns `yo __update-check` detached (stdio null, not waited for). The child
+first restamps the old answer, so the commands of the next seconds do not each spawn
+one. It then asks with a 10 s timeout and rewrites the file atomically (temp file and
+rename). The notice is shown from the file on a later run, never by waiting.
+
+**Quiet where it would be noise.** The notice is off when `YO_NO_UPDATE_CHECK` is set
+(any value but empty, `0` or `false`) or `CI` is set, when stderr is not a terminal,
+under a non-human `--error-format` or a `--json…`/`--format json|sarif` flag, in
+`yo lsp`, `yo version …`, `yo upgrade` and internal `__` subcommands, and in a process
+re-dispatched by a `.yo-version` pin. The process that decides sets
+`YO_NO_UPDATE_CHECK=1` for its children, so a `yo build` or `yo test` that runs `yo`
+prints it at most once. `yo version check` prints whether the notice is on and why not.
+
+**Respects pins.** The notice runs where the pre-dispatch has read `.yo-version`. In a
+pinned project it compares the newest release with the pin and says
+`yo version pin <latest>`, not `yo upgrade`.
+
+**`yo upgrade` replaces only what the install script made.** `scripts/install.sh`
+installs to `<prefix>/lib/yo/v<version>/` and symlinks `<prefix>/bin/yo`, and
+`install.ps1` writes a `<prefix>\bin\yo.cmd` shim. `yo upgrade` does the same: it
+downloads the bundle into the install root (staged beside it, so the move is a rename),
+then replaces the symlink atomically or rewrites the shim. A binary that is not
+script-installed (`get_install_versions_dir` is `.None`: a package manager's, a source
+build, a version-cache copy) is not touched. The command then exits 1 with the install
+options. The version cache is never made the default, because `yo version clean`
+deletes it. A `<prefix>/bin/yo` that is a regular file is not overwritten. The old
+version stays installed.
+
+**Tests without the network.** `yo version check --offline` prints the recorded answer.
+The cli-cases point `YO_CACHE_DIR` at a fixture `latest.json`. That makes the
+comparison, the pin advice and every suppression reason deterministic, and it adds no
+test-only switch to the binary. The pure pieces (redirect parsing, the cache file
+codec, staleness, the notice text) are unit-tested in
+`tests/internal/version-cache-names.test.yo`. The network paths (`yo version check`,
+the background refresh, `yo upgrade`) are verified by hand.

@@ -23,7 +23,11 @@ pragma(Pragma.AllowUnsafe);
 { Path } :: import("std/path");
 { exists, write_string } :: import("std/fs/file");
 { FetchOptions, fetch_with } :: import("std/http/client");
-{ StatusCode } :: import("std/http/http");
+{ HttpMethod } :: import("std/http/http");
+{ env } :: import("std/env");
+{ id : process_id } :: import("std/process");
+{ DateTime } :: import("std/time/datetime");
+{ Duration } :: import("std/time/duration");
 { tls_available } :: import("std/crypto/tls");
 {
   FileType,
@@ -45,19 +49,23 @@ pragma(Pragma.AllowUnsafe);
   arch_to_str
 } :: import("./target.yo");
 {
+  get_global_cache_dir,
   get_global_versions_cache_dir,
   get_version_cache_dir,
   get_install_versions_dir,
-  get_install_version_dir
+  get_install_version_dir,
+  install_tag_dir_name,
+  version_of_install_dir_name
 } :: import("./cache.yo");
 { yo_github_repo, yo_releases_download_url } :: import("./version.yo");
+{ ls_remote_tags, semver_tags_from_ls_remote, parse_semver } :: import("./resolver.yo");
+{ tr } :: import("./cli-lang.yo");
 { try_fetch_z3_release } :: import("./verifier/z3.yo");
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
 /// The first release that ships native bundles for all platforms.
 MIN_BUNDLE_VERSION :: "0.2.1";
-_releases_api_url :: (fn() -> String)(`https://api.github.com/repos/${yo_github_repo()}/releases`);
 // ---------------------------------------------------------------------------
 // Local helpers
 // ---------------------------------------------------------------------------
@@ -385,9 +393,12 @@ _scan_versions_root :: (
           if(match(entry.file_type, .Directory => true, _ => false), {
             entry_path := `${owned_versions_dir}/${entry.file_name}`;
             bin_exists := e.io.await(exists(Path.new(cached_binary_path(&entry_path)), e.io), e.io);
+            // The install root names a version by its tag (`v0.2.81`), the
+            // cache by the bare version: list both as the bare version.
+            name := version_of_install_dir_name(&entry.file_name);
             // A version present in BOTH roots must appear once.
-            if(bin_exists && !_contains_version(&owned_known, entry.file_name.clone()) && !_contains_version(&found, entry.file_name.clone()), {
-              found.push(entry.file_name.clone());
+            if(bin_exists && !_contains_version(&owned_known, &name) && !_contains_version(&found, &name), {
+              found.push(name);
             });
           });
         }
@@ -456,37 +467,6 @@ clean_version_cache :: (
     );
   })
 });
-/// HTTP GET via std/http (D6 PR-3 — the curl shell-out is gone), sending
-/// the headers GitHub's API requires. Follows redirects. Returns the
-/// response body as a String. HTTP 403 throws the rate-limit message, any
-/// other status >= 400 throws `HTTP <code> fetching <url>`. (The old
-/// signature also declared an `exn` parameter no call site ever passed —
-/// the arity mismatch was invisible to `check` because def-time trial
-/// failures are swallowed.)
-_http_get :: (
-  fn(url : &String, io : Io) -> Impl(Future(String, IoExn))
-)({
-  owned_url := url.clone();
-  io.async((e : IoExn) => {
-    opts := FetchOptions.new();
-    opts = opts.with_header(`User-Agent`, `yo-version-cache`);
-    opts = opts.with_header(`Accept`, `application/vnd.github+json`);
-    opts = opts.with_max_redirects(usize(5));
-    resp := e.io.await(fetch_with(&owned_url, &opts, e.io), e);
-    if(resp.status == StatusCode.FORBIDDEN(), {
-      // Unauthenticated GitHub API rate limit (60 requests/hour/IP).
-      e.exn.throw(
-        dyn(
-          Box.new(`GitHub API rate limit reached (HTTP 403). Wait a bit and retry, or check https://github.com/${yo_github_repo()}/releases in a browser.`)
-        )
-      );
-    });
-    if(resp.status.is_error(), {
-      e.exn.throw(dyn(Box.new(`HTTP ${resp.status} fetching ${owned_url}`)));
-    });
-    resp.body.clone()
-  })
-});
 /// Download a URL to `dest_path` via std/http (D6 PR-3). Follows redirects.
 /// Returns the final HTTP status code as a 3-digit String (e.g. "200",
 /// "404") so the caller can map statuses to messages. Like the curl
@@ -512,83 +492,6 @@ _download_file :: (
     e.io.await(write_string(Path.new(&owned_dest_path), &resp.body, e.io), e);
     `${resp.status}`
   })
-});
-/// One page of the GitHub Releases API scan: the non-draft, non-prerelease
-/// tag names (leading "v" stripped) plus the TOTAL count of top-level
-/// objects seen (drafts included) — the <100 early-stop signal.
-_ReleasePage :: struct(tags : ArrayList(String), object_count : i64);
-/// Byte-level scanner for one GitHub Releases API response page (a
-/// top-level JSON ARRAY of release objects). Walks the bytes tracking
-/// string/escape state and brace depth; each depth-1 object span is
-/// sliced out (byte-level, so non-ASCII release bodies cannot skew
-/// rune-based indices) and probed for `tag_name` / `draft` / `prerelease`.
-/// Both `"key":value` and `"key": value` spacings are handled.
-_scan_release_page :: (fn(json : &String) -> _ReleasePage)({
-  tags := ArrayList(String).new();
-  object_count := i64(0);
-  bytes := json.to_bytes();
-  n := bytes.len();
-  pos := usize(0);
-  in_string := false;
-  skip_next := false;
-  obj_depth := i32(0);
-  obj_start := usize(0);
-  while(pos < n, {
-    b := match(bytes.get(pos), .None => u8(0), .Some(x) => x);
-    cond(
-      skip_next => {
-        skip_next = false;
-      },
-      in_string => cond(
-        // '\' escapes the next byte inside a string
-        (b == u8(92)) => {
-          skip_next = true;
-        },
-        // closing '"'
-        (b == u8(34)) => {
-          in_string = false;
-        },
-        true => ()
-      ),
-      // opening '"'
-      (b == u8(34)) => {
-        in_string = true;
-      },
-      // '{'
-      (b == u8(123)) => {
-        if(obj_depth == i32(0), {
-          obj_start = pos;
-        });
-        obj_depth = (obj_depth + i32(1));
-      },
-      // '}'
-      (b == u8(125)) => {
-        obj_depth = (obj_depth - i32(1));
-        if(obj_depth == i32(0), {
-          object_count = (object_count + i64(1));
-          span := String.from_bytes(bytes.slice_copy(obj_start .. (pos + usize(1))));
-          is_draft := (span.contains(String.from("\"draft\":true")) || span.contains(String.from("\"draft\": true")));
-          is_prerelease := (span.contains(String.from("\"prerelease\":true")) || span.contains(String.from("\"prerelease\": true")));
-          if(!(is_draft || is_prerelease), {
-            match(
-              _json_string_for_key(&span, String.from("tag_name")),
-              .None => (),
-              .Some(tag) => {
-                cleaned := cond(
-                  tag.starts_with(String.from("v")) => tag.substring(usize(1), tag.len()),
-                  true => tag
-                );
-                tags.push(cleaned);
-              }
-            );
-          });
-        });
-      },
-      true => ()
-    );
-    pos = (pos + usize(1));
-  });
-  _ReleasePage(tags : tags, object_count : object_count)
 });
 /// Failure cleanup for `download_version`: remove the (possibly partial)
 /// version dir and the staging dir.
@@ -617,8 +520,21 @@ download_version :: (
     io : Io,
     exn : Exception
   ) -> Impl(Future(String, IoExn))
+)(download_version_to(version, get_version_cache_dir(version), io, exn));
+/// Download a version's native bundle and extract it to `dest_dir` (the
+/// version cache's `<version>/`, or `yo upgrade`'s `<prefix>/lib/yo/v<version>`).
+/// The extraction is staged in a temp directory beside `dest_dir`, so the
+/// final move is a same-filesystem rename. Returns `dest_dir`.
+download_version_to :: (
+  fn(
+    version : &String,
+    dest_dir : &String,
+    io : Io,
+    exn : Exception
+  ) -> Impl(Future(String, IoExn))
 )({
   owned_version := version.clone();
+  owned_dest := dest_dir.clone();
   io.async((e : IoExn) => {
     min_version := String.from(MIN_BUNDLE_VERSION);
     if(compare_semver(&owned_version, &min_version) < i64(0), {
@@ -645,10 +561,11 @@ download_version :: (
     // installable, and is removable once nothing in use predates it
     // (plans/reference/RELEASE_ASSET_TRIPLES.md).
     (bundle_name : String) = host_bundle_triple_name(&owned_version, e.exn);
-    version_dir := get_version_cache_dir(&owned_version);
+    version_dir := owned_dest.clone();
+    staging_root := match(Path.new(&version_dir).parent(), .Some(p) => p.to_string(), .None => get_global_versions_cache_dir());
     // 1. Download the tarball to a temp directory. The EXTRACTION STAGING
-    // dir lives INSIDE the versions cache (~/.cache/yo/versions/), not the
-    // system temp root: the final move into the version directory is a
+    // dir lives BESIDE the destination (inside ~/.cache/yo/versions/ for the
+    // cache, <prefix>/lib/yo/ for `yo upgrade`), not the system temp root: the final move into the version directory is a
     // rename(2), which fails with EXDEV across filesystems — tmpfs `/tmp` +
     // disk `$HOME` is the common Linux desktop layout, and it aborted every
     // `yo version install` after a completed download+extraction
@@ -656,8 +573,8 @@ download_version :: (
     // makes the rename structural, with no cross-device fallback needed
     // (catch-and-continue inside io.async closures is not expressible:
     // `unwind` from a handler aborts the closure rather than resuming it).
-    e.io.await(create_dir_all(Path.new(get_global_versions_cache_dir()), e.io), e);
-    tmp_dir := e.io.await(TempDir.new_in(Path.new(get_global_versions_cache_dir()), e.io), e);
+    e.io.await(create_dir_all(Path.new(&staging_root), e.io), e);
+    tmp_dir := e.io.await(TempDir.new_in(Path.new(&staging_root), e.io), e);
     tmp_path_str := tmp_dir.path().to_string();
     (url : String) = `${yo_releases_download_url()}/v${owned_version}/${bundle_name}.tar.gz`;
     (tarball_path : String) = `${tmp_path_str}/${bundle_name}.tar.gz`;
@@ -789,9 +706,15 @@ ensure_cached_version :: (
     e.io.await(download_version(&owned_version, e.io, e.exn), e)
   })
 });
-/// Fetch all published Yo versions from the GitHub Releases API.
-/// Returns a semver-sorted ArrayList of version strings (tags with the `v`
-/// prefix stripped); drafts and prereleases are excluded.
+/// Every published Yo version, semver-sorted ascending (tags with the `v`
+/// stripped; pre-releases excluded).
+///
+/// The list comes from `git ls-remote --tags` on the release repository, not
+/// the GitHub REST API: the API allows 60 unauthenticated requests an hour per
+/// IP, which shared addresses (CI runners, offices, NAT) exhaust, and the
+/// releases Atom feed lists only the newest ten. Every release is published
+/// with its `vX.Y.Z` tag, and a draft has none, so the semver tags are exactly
+/// the published releases (checked 2026-12-02: 142 of each).
 fetch_remote_versions :: (
   fn(
     io : Io,
@@ -799,45 +722,207 @@ fetch_remote_versions :: (
   ) -> Impl(Future(ArrayList(String), IoExn))
 )(
   io.async((e : IoExn) => {
-    // Same TLS gate as download_version: the GitHub API is HTTPS-only.
-    if(!tls_available(), {
-      e.exn.throw(
-        dyn(
-          Box.new(`TLS is unavailable in this build, and listing remote versions requires HTTPS. Install OpenSSL (macOS: brew install openssl@3; the Windows Schannel backend is still pending) and retry.`)
-        )
-      );
-    });
+    repo_url := `https://github.com/${yo_github_repo()}.git`;
+    listed := e.io.await(ls_remote_tags(&repo_url, e.io, e.exn), e);
+    text := match(
+      listed,
+      .Ok(t) => t,
+      .Err(why) => {
+        e.exn.throw(dyn(Box.new(`Could not list the published Yo releases: ${why}`)));
+        String.new()
+      }
+    );
     versions := ArrayList(String).new();
-    // The API pages at 100 releases; three pages is far beyond the horizon.
-    page := i64(1);
-    done := false;
-    while((page <= i64(3)) && !done, {
-      url := `${_releases_api_url()}?per_page=100&page=${page}`;
-      body := e.io.await(_http_get(&url, e.io), e);
-      trimmed := body.trim();
-      if(!trimmed.starts_with(String.from("[")), {
-        e.exn.throw(dyn(Box.new(`Unexpected GitHub Releases API response shape.`)));
+    tags := semver_tags_from_ls_remote(&text);
+    for(&tags, t => {
+      if(t.pre.is_empty(), {
+        name := t.version_text();
+        if(!_contains_version(&versions, &name), {
+          versions.push(name);
+        });
       });
-      scanned := _scan_release_page(&body);
-      i := usize(0);
-      while(i < scanned.tags.len(), {
-        match(
-          scanned.tags.get_cloned(i),
-          .None => (),
-          .Some(t) => {
-            versions.push(t);
-          }
-        );
-        i = (i + usize(1));
-      });
-      if(scanned.object_count < i64(100), {
-        done = true;
-      });
-      page = (page + i64(1));
     });
     _sort_by_semver(&versions)
   })
 );
+// ---------------------------------------------------------------------------
+// The update check (plans/reference/VERSION_MANAGEMENT.md, "Update notice")
+//
+// A command never waits on the network for it: the notice is read from the
+// answer recorded in `<cache>/latest.json`, and a stale answer is refreshed
+// by a detached `yo __update-check` child that a LATER command reads.
+// ---------------------------------------------------------------------------
+/// How long a recorded answer is trusted before a command refreshes it.
+UPDATE_CHECK_INTERVAL_SECS :: i64(86400);
+/// One answer to "what is the newest release", as `<cache>/latest.json` holds
+/// it. `version` is empty in the marker a refresh writes before its request.
+LatestRelease :: struct(version : String, url : String, checked_at : i64);
+derive(LatestRelease, Clone);
+/// `<cache>/latest.json`.
+update_check_cache_path :: (fn() -> String)(`${get_global_cache_dir()}/latest.json`);
+/// The page whose redirect names the newest release: GitHub answers
+/// `/releases/latest` with a 302 to `/releases/tag/vX.Y.Z`. It is the web
+/// route, not the REST API, so it has no hourly request budget.
+latest_release_probe_url :: (fn() -> String)(`https://github.com/${yo_github_repo()}/releases/latest`);
+/// The release-notes page of a version.
+release_notes_url :: (fn(version : &String) -> String)(`https://github.com/${yo_github_repo()}/releases/tag/v${version}`);
+/// The version a `/releases/latest` redirect names (`…/releases/tag/v0.2.85`
+/// gives `0.2.85`), or `.None` for any other target, a pre-release included.
+version_from_release_location :: (fn(location : &String) -> Option(String))({
+  marker := String.from("/releases/tag/");
+  at := match(location.find(&marker), .Some(i) => i, .None => return(Option(String).None));
+  tag := location.substring(at + marker.len(), location.len()).trim();
+  match(
+    parse_semver(&tag),
+    .Some(sv) => if(sv.pre.is_empty(), Option(String).Some(sv.version_text()), Option(String).None),
+    .None => Option(String).None
+  )
+});
+/// The integer value of a JSON field named `key` (`"key":123`, spaces
+/// allowed after the colon), or `.None`.
+_json_int_for_key :: (fn(json : &String, key : &String) -> Option(i64))({
+  pat := `"${key}":`;
+  at := match(json.find(&pat), .Some(i) => i, .None => return(Option(i64).None));
+  rest := json.substring(at + pat.len(), json.len()).trim();
+  (n : usize) = usize(0);
+  while((n < rest.len()) && (rest.byte_at(n) >= u8(48)) && (rest.byte_at(n) <= u8(57)), {
+    n = (n + usize(1));
+  });
+  if(n == usize(0), return(Option(i64).None));
+  rest.substring(usize(0), n).parse(i64).ok()
+});
+/// True when every byte of `s` is printable ASCII other than `"` and `\`:
+/// what this file writes, and what a notice may print to a terminal.
+_is_plain_text :: (fn(s : &String) -> bool)({
+  (i : usize) = usize(0);
+  while(i < s.len(), {
+    b := s.byte_at(i);
+    if((b < u8(32)) || (b > u8(126)) || (b == u8(34)) || (b == u8(92)), return(false));
+    i = (i + usize(1));
+  });
+  true
+});
+/// The cache file's text: one JSON object on one line.
+encode_latest_release :: (fn(r : &LatestRelease) -> String)(
+  `{"latest":"${r.version}","url":"${r.url}","checked_at":${r.checked_at}}\n`
+);
+/// Parse the cache file. `.None` for anything this file would not have
+/// written (a missing field, a version that is not `X.Y.Z`, a URL with a
+/// control character or a quote), so a damaged file is treated as absent.
+decode_latest_release :: (fn(text : &String) -> Option(LatestRelease))({
+  version := match(_json_string_for_key(text, String.from("latest")), .Some(v) => v, .None => return(Option(LatestRelease).None));
+  url := match(_json_string_for_key(text, String.from("url")), .Some(u) => u, .None => return(Option(LatestRelease).None));
+  checked_at := match(_json_int_for_key(text, String.from("checked_at")), .Some(n) => n, .None => return(Option(LatestRelease).None));
+  version_ok := (version.is_empty() || match(parse_semver(&version), .Some(sv) => sv.pre.is_empty(), .None => false));
+  if(!version_ok || !_is_plain_text(&url), return(Option(LatestRelease).None));
+  Option(LatestRelease).Some(LatestRelease(version : version, url : url, checked_at : checked_at))
+});
+/// Seconds since the Unix epoch, now.
+unix_now :: (fn() -> i64)(DateTime.now_utc().to_unix_utc());
+/// True when an answer recorded at `checked_at` is older than the interval
+/// (or stamped in the future, i.e. the clock moved back).
+is_update_check_stale :: (fn(checked_at : i64, now : i64) -> bool)(
+  ((now - checked_at) >= UPDATE_CHECK_INTERVAL_SECS) || (checked_at > now)
+);
+/// The one-line notice for `latest` against the running version, or `.None`
+/// when there is nothing newer. Inside a project whose `.yo-version` pins a
+/// version, the pin is what runs, so the notice compares against it and says
+/// how to move the pin instead of how to upgrade.
+update_notice_text :: (
+  fn(
+    current : &String,
+    latest : &LatestRelease,
+    pinned : &Option(String)
+  ) -> Option(String)
+)({
+  if(latest.version.is_empty(), return(Option(String).None));
+  match(
+    pinned,
+    .Some(pin) => {
+      if(compare_semver(&latest.version, pin) <= i64(0), return(Option(String).None));
+      Option(String).Some(
+        tr(
+          `yo: v${latest.version} is available; this project pins v${pin} (yo version pin ${latest.version}).`,
+          `yo：v${latest.version} 已发布；本项目锁定在 v${pin}（yo version pin ${latest.version}）。`
+        )
+      )
+    },
+    .None => {
+      if(compare_semver(&latest.version, current) <= i64(0), return(Option(String).None));
+      Option(String).Some(
+        tr(
+          `yo: v${latest.version} is available (you have v${current}). Run \`yo upgrade\`, or see ${latest.url}.`,
+          `yo：v${latest.version} 已发布（当前为 v${current}）。运行 \`yo upgrade\` 升级，或查看 ${latest.url}。`
+        )
+      )
+    }
+  )
+});
+/// An environment flag counts as set unless it is absent, empty, `0` or
+/// `false`.
+_env_flag_set :: (fn(name : &String) -> bool)(
+  match(
+    env.var(name),
+    .Ok(v) => !(v.is_empty() || (v == "0") || (v.to_lowercase() == "false")),
+    .Err(_) => false
+  )
+);
+/// Why the update notice is off for this process, or `.None` when it is on.
+/// Checked in this order: `YO_NO_UPDATE_CHECK`, `CI`, then whether stderr (the
+/// notice's stream) is a terminal. A `yo` that a `yo` runs inherits
+/// `YO_NO_UPDATE_CHECK=1` from its parent, so a command prints the notice once.
+update_notice_off_reason :: (fn(stderr_is_terminal : bool) -> Option(String))(
+  cond(
+    _env_flag_set(String.from("YO_NO_UPDATE_CHECK")) => Option(String).Some(String.from("YO_NO_UPDATE_CHECK is set")),
+    _env_flag_set(String.from("CI")) => Option(String).Some(String.from("CI is set")),
+    !stderr_is_terminal => Option(String).Some(String.from("stderr is not a terminal")),
+    true => Option(String).None
+  )
+);
+/// Ask GitHub for the newest release: a HEAD of `/releases/latest`, redirects
+/// NOT followed, and the version read off the `Location` header. A generic
+/// user agent, no cookies, no identifiers: the request says nothing about who
+/// asks. Throws on a network failure, a timeout, or an answer that names no
+/// release.
+fetch_latest_release :: (fn(timeout_secs : i64, io : Io) -> Impl(Future(LatestRelease, IoExn)))(
+  io.async((e : IoExn) => {
+    if(!tls_available(), {
+      e.exn.throw(dyn(Box.new(`TLS is unavailable in this build, and checking for a newer Yo release requires HTTPS.`)));
+    });
+    probe := latest_release_probe_url();
+    opts := FetchOptions.new();
+    opts = opts.with_method(HttpMethod.HEAD);
+    opts = opts.with_header(`User-Agent`, `yo`);
+    opts = opts.with_max_redirects(usize(0));
+    opts = opts.with_timeout(Duration.from_secs(timeout_secs));
+    resp := e.io.await(fetch_with(&probe, &opts, e.io), e);
+    location := match(resp.get_header(`Location`), .Some(l) => l, .None => String.new());
+    version := match(
+      version_from_release_location(&location),
+      .Some(v) => v,
+      .None => {
+        e.exn.throw(dyn(Box.new(`${probe} answered HTTP ${resp.status} without naming a release`)));
+        String.new()
+      }
+    );
+    // Keep the redirect target only when it is a plain https URL; otherwise
+    // name the release page ourselves.
+    url := if(location.starts_with("https://") && _is_plain_text(&location), location.trim(), release_notes_url(&version));
+    LatestRelease(version : version, url : url, checked_at : unix_now())
+  })
+);
+/// Write `<cache>/latest.json` atomically: a temp file in the same directory,
+/// then a rename over the old one, so a reader never sees half a file.
+write_latest_release :: (fn(r : &LatestRelease, io : Io) -> Impl(Future(unit, IoExn)))({
+  text := encode_latest_release(r);
+  io.async({ text }(e : IoExn) => {
+    e.io.await(create_dir_all(Path.new(get_global_cache_dir()), e.io), e);
+    final_path := update_check_cache_path();
+    tmp_path := `${final_path}.${process_id().to_string()}.tmp`;
+    e.io.await(write_string(Path.new(&tmp_path), &text, e.io), e);
+    e.io.await(rename(Path.new(&tmp_path), Path.new(&final_path), e.io), e);
+  })
+});
 // ---------------------------------------------------------------------------
 // Exports
 // ---------------------------------------------------------------------------
@@ -852,5 +937,20 @@ export(
   clean_version_cache,
   download_version,
   ensure_cached_version,
-  fetch_remote_versions
+  download_version_to,
+  fetch_remote_versions,
+  UPDATE_CHECK_INTERVAL_SECS,
+  LatestRelease,
+  update_check_cache_path,
+  latest_release_probe_url,
+  release_notes_url,
+  version_from_release_location,
+  encode_latest_release,
+  decode_latest_release,
+  unix_now,
+  is_update_check_stale,
+  update_notice_text,
+  update_notice_off_reason,
+  fetch_latest_release,
+  write_latest_release
 );

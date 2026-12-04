@@ -8,12 +8,27 @@
 //!
 //! Both are host-dependent, so the assertions branch on the running platform
 //! rather than hardcoding one triple.
+//!
+//! The second half covers the other names and texts the version manager
+//! derives without the network: the install root's `v<version>` directories
+//! and the update check's redirect parsing, cache file and notice line
+//! (plans/reference/VERSION_MANAGEMENT.md, "Update notice and yo upgrade").
 { String } :: import("std/string");
 import("std/fmt");
 { assert } :: import("std/assert");
 { Exception } :: import("std/error");
 { platform, Platform, arch, Arch } :: import("std/process");
-{ host_bundle_name, host_bundle_triple_name } :: import("../../src/version-cache.yo");
+{
+  host_bundle_name,
+  host_bundle_triple_name,
+  LatestRelease,
+  version_from_release_location,
+  encode_latest_release,
+  decode_latest_release,
+  is_update_check_stale,
+  update_notice_text
+} :: import("../../src/version-cache.yo");
+{ install_tag_dir_name, version_of_install_dir_name } :: import("../../src/cache.yo");
 
 test("host_bundle_triple_name is the canonical triple for this host", {
   t_exn := Exception(
@@ -98,4 +113,69 @@ test("the two names differ — the fallback is a real second URL", {
     triple_name != short_name,
     `triple (${triple_name}) must differ from short (${short_name})`
   );
+});
+test("the install root names a version by its tag", {
+  // scripts/install.sh and install.ps1 install to <prefix>/lib/yo/v<version>.
+  // A bare `<root>/0.2.81` never existed, so a pin could not see a
+  // script-installed version (issues/fixed/2026-12-02-the-version-manager-looks-for-script-installed-versions-without-their-v.md).
+  assert(install_tag_dir_name(String.from("0.2.81")) == "v0.2.81", "tag dir is v-prefixed");
+  assert(version_of_install_dir_name(String.from("v0.2.81")) == "0.2.81", "tag dir lists as the bare version");
+  assert(version_of_install_dir_name(String.from("0.2.80")) == "0.2.80", "a cache dir name is kept");
+});
+test("the /releases/latest redirect names the newest release", {
+  location := String.from("https://github.com/shd101wyy/Yo/releases/tag/v0.2.85");
+  match(
+    version_from_release_location(&location),
+    .Some(v) => assert(v == "0.2.85", `expected 0.2.85, got ${v}`),
+    .None => assert(false, "a tag redirect must parse")
+  );
+  // A repository with no release redirects to the release list; a
+  // pre-release is never the newest release.
+  assert(version_from_release_location(String.from("https://github.com/o/r/releases")).is_none(), "no tag, no version");
+  assert(version_from_release_location(String.from("https://github.com/o/r/releases/tag/v1.0.0-rc.1")).is_none(), "pre-release refused");
+  assert(version_from_release_location(String.from("https://github.com/o/r/releases/tag/nightly")).is_none(), "non-semver refused");
+});
+test("the cache file round-trips and refuses damage", {
+  r := LatestRelease(version : String.from("0.2.85"), url : String.from("https://github.com/o/r/releases/tag/v0.2.85"), checked_at : i64(1764700000));
+  text := encode_latest_release(&r);
+  match(
+    decode_latest_release(&text),
+    .Some(back) => {
+      assert(back.version == "0.2.85", "version survives");
+      assert(back.url == r.url, "url survives");
+      assert(back.checked_at == i64(1764700000), "checked_at survives");
+    },
+    .None => assert(false, `round trip failed for ${text}`)
+  );
+  // The marker a refresh writes before asking has no version yet.
+  assert(decode_latest_release(String.from("{\"latest\":\"\",\"url\":\"\",\"checked_at\":5}")).is_some(), "empty marker parses");
+  assert(decode_latest_release(String.from("{\"latest\":\"0.2.x\",\"url\":\"\",\"checked_at\":5}")).is_none(), "bad version refused");
+  assert(decode_latest_release(String.from("{\"latest\":\"0.2.85\",\"url\":\"\",\"checked_at\":}")).is_none(), "missing time refused");
+  assert(decode_latest_release(String.from("garbage")).is_none(), "garbage refused");
+});
+test("an answer is stale after a day, or when stamped in the future", {
+  assert(!is_update_check_stale(i64(1000), i64(1000 + 86399)), "fresh within a day");
+  assert(is_update_check_stale(i64(1000), i64(1000 + 86400)), "stale after a day");
+  assert(is_update_check_stale(i64(5000), i64(1000)), "a future stamp is stale");
+});
+test("the notice compares against the pin when there is one", {
+  latest := LatestRelease(version : String.from("0.2.85"), url : String.from("https://example.invalid/v0.2.85"), checked_at : i64(0));
+  none := Option(String).None;
+  match(
+    update_notice_text(String.from("0.2.83"), &latest, &none),
+    .Some(line) => assert(line == "yo: v0.2.85 is available (you have v0.2.83). Run `yo upgrade`, or see https://example.invalid/v0.2.85.", &line),
+    .None => assert(false, "an older yo gets the notice")
+  );
+  assert(update_notice_text(String.from("0.2.85"), &latest, &none).is_none(), "the newest yo gets none");
+  assert(update_notice_text(String.from("0.2.90"), &latest, &none).is_none(), "a newer yo gets none");
+  pin := Option(String).Some(String.from("0.2.83"));
+  match(
+    update_notice_text(String.from("0.2.85"), &latest, &pin),
+    .Some(line) => assert(line == "yo: v0.2.85 is available; this project pins v0.2.83 (yo version pin 0.2.85).", &line),
+    .None => assert(false, "an older pin gets the pin notice")
+  );
+  pin_new := Option(String).Some(String.from("0.2.85"));
+  assert(update_notice_text(String.from("0.2.80"), &latest, &pin_new).is_none(), "a pin at the newest release gets none");
+  marker := LatestRelease(version : String.new(), url : String.new(), checked_at : i64(0));
+  assert(update_notice_text(String.from("0.2.80"), &marker, &none).is_none(), "no answer yet, no notice");
 });

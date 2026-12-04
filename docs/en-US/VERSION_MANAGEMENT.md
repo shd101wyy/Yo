@@ -22,6 +22,12 @@ yo version list
 
 # List all published releases
 yo version list --remote
+
+# Compare this yo with the newest release
+yo version check
+
+# Install the newest release as the default yo
+yo upgrade
 ```
 
 ## `.yo-version` File
@@ -107,11 +113,14 @@ Cached versions:
   0.2.9
 ```
 
-With `--remote`, list every version published on GitHub Releases:
+With `--remote`, list every published release. The list is the repository's
+`vX.Y.Z` tags, read with `git ls-remote --tags` (so it needs `git`); the GitHub
+REST API is not used, because its 60 anonymous requests an hour per address
+run out on shared networks and CI:
 
 ```
 $ yo version list --remote
-Available versions:
+Available releases:
   0.0.2
   0.0.3
   ...
@@ -126,6 +135,70 @@ Remove cached versions:
 yo version clean 0.2.4   # remove specific version
 yo version clean           # remove ALL cached versions
 ```
+
+### `yo version check [--offline]`
+
+Ask GitHub now for the newest release and compare it with the running `yo` and
+the project's pin:
+
+```
+$ yo version check
+yo 0.2.83 (this binary)
+Latest release: v0.2.85 (checked 2026-12-02T09:14:03Z) https://github.com/shd101wyy/Yo/releases/tag/v0.2.85
+An update is available: run `yo upgrade`.
+This project pins 0.2.83 in .yo-version, and the pin wins here: run `yo version pin 0.2.85` to move it.
+Update notice: on
+```
+
+It exits 0 whatever the answer, and 1 only when the release cannot be reached.
+`--offline` prints the last recorded answer (`<cache>/latest.json`) without
+asking. The last line says whether the update notice is on, and if not, why.
+
+## `yo upgrade`
+
+`yo upgrade` installs the newest release and makes it the default `yo`, the
+same way the install script does: the bundle goes to
+`<prefix>/lib/yo/v<version>/` and `<prefix>/bin/yo` (the `yo.cmd` shim on
+Windows) is pointed at it. The previous version stays installed beside it.
+
+- Only a `yo` that the install script installed is replaced. A `yo` from a
+  package manager, a source build or the version cache is left alone, and
+  `yo upgrade` says how to install the release instead (the install script, or
+  `yo version install <version>` plus `yo version pin <version>`).
+- A `<prefix>/bin/yo` that is a regular file rather than the script's symlink
+  is not overwritten.
+- A project's `.yo-version` pin still wins inside that project; `yo upgrade`
+  prints the `yo version pin <version>` that moves it.
+
+## Update notice
+
+When a newer release exists, other commands print one line on stderr:
+
+```
+yo: v0.2.85 is available (you have v0.2.83). Run `yo upgrade`, or see https://github.com/shd101wyy/Yo/releases/tag/v0.2.85.
+```
+
+Inside a project that pins an older version, the line names the pin instead:
+`yo: v0.2.85 is available; this project pins v0.2.83 (yo version pin 0.2.85).`
+
+The notice never slows a command. A command only reads `<cache>/latest.json`
+(the newest version, when it was checked and its release-notes URL). When that
+answer is missing or more than a day old, the command starts a detached
+background `yo` that asks GitHub with a 10-second timeout and rewrites the file
+atomically; a later command shows what it found. The question is a request for
+`https://github.com/<repo>/releases/latest`, whose redirect names the newest tag:
+it is not the REST API, it sends a generic user agent and no identifiers, and
+nothing else is reported.
+
+The notice is off:
+
+- when `YO_NO_UPDATE_CHECK=1` is set (also the way to turn it off for good);
+- when `CI` is set;
+- when stderr is not a terminal (a pipe, a file, an editor);
+- for machine-readable output: `--format json`, `--json`, `--error-format json`
+  and the like;
+- in `yo lsp`, `yo version …` and `yo upgrade`, and in a `yo` started by another
+  `yo` (each command prints it at most once).
 
 ## `yo init` Integration
 
@@ -169,7 +242,7 @@ The cache location can be customized with environment variables:
 ## Notes
 
 - The `latest` keyword is **not** supported in `.yo-version`. Always use a concrete version number.
-- Version dispatch is skipped for the `yo version` and `yo lsp` subcommands and for `--help` / `--version`.
+- Version dispatch is skipped for the `yo version`, `yo upgrade` and `yo lsp` subcommands and for `--help` / `--version`.
 - Versions are downloaded from [GitHub Releases](https://github.com/shd101wyy/Yo/releases) as the native bundle for the host platform. Set `$YO_REPO` to point at a fork.
 - Releases from `0.2.1` on can be installed; earlier ones have no native bundle.
 - The download needs `tar` on the `PATH`. The HTTP itself is spoken by the compiler through `std/http` and the compiler-emitted TLS backend, so `curl` is not needed. **Windows speaks TLS through Schannel** (SSPI), which ships with the OS — nothing to install. On a unix machine without OpenSSL the remote subcommands report `TLS is unavailable in this build` with install guidance (`brew install openssl@3`, or your distribution's `libssl-dev`). Node.js and Bun are **not** required.

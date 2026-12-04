@@ -22,6 +22,12 @@ yo version list
 
 # 列出所有已发布的版本
 yo version list --remote
+
+# 将本 yo 与最新 release 比较
+yo version check
+
+# 安装最新 release 并设为默认 yo
+yo upgrade
 ```
 
 ## `.yo-version` 文件
@@ -106,11 +112,13 @@ Cached versions:
   0.2.9
 ```
 
-使用 `--remote` 列出 GitHub Releases 上发布的所有版本：
+使用 `--remote` 列出所有已发布的 release。该列表来自仓库的 `vX.Y.Z` 标签，用
+`git ls-remote --tags` 读取（因此需要 `git`）；不使用 GitHub REST API，因为它对每个
+地址每小时只允许 60 次匿名请求，在共享网络和 CI 上很快耗尽：
 
 ```
 $ yo version list --remote
-Available versions:
+Available releases:
   0.0.2
   0.0.3
   ...
@@ -125,6 +133,62 @@ Available versions:
 yo version clean 0.2.4   # 删除特定版本
 yo version clean           # 删除所有缓存版本
 ```
+
+### `yo version check [--offline]`
+
+立即向 GitHub 查询最新 release，并与正在运行的 `yo` 及项目的锁定版本比较：
+
+```
+$ yo version check
+yo 0.2.83 (this binary)
+Latest release: v0.2.85 (checked 2026-12-02T09:14:03Z) https://github.com/shd101wyy/Yo/releases/tag/v0.2.85
+An update is available: run `yo upgrade`.
+This project pins 0.2.83 in .yo-version, and the pin wins here: run `yo version pin 0.2.85` to move it.
+Update notice: on
+```
+
+无论结果如何都以 0 退出，只有连不到 release 时才以 1 退出。`--offline` 打印上次
+记录的结果（`<cache>/latest.json`），不联网。最后一行说明更新提示是否开启，关闭时
+给出原因。
+
+## `yo upgrade`
+
+`yo upgrade` 安装最新 release 并把它设为默认 `yo`，做法与安装脚本相同：release 包
+放到 `<prefix>/lib/yo/v<version>/`，`<prefix>/bin/yo`（Windows 上为 `yo.cmd` 包装
+脚本）指向它。旧版本保留在旁边。
+
+- 只替换由安装脚本安装的 `yo`。来自包管理器、源码构建或版本缓存的 `yo` 保持不变，
+  `yo upgrade` 会说明如何安装该 release（安装脚本，或 `yo version install <version>`
+  加 `yo version pin <version>`）。
+- 如果 `<prefix>/bin/yo` 是普通文件而不是脚本创建的符号链接，不会覆盖它。
+- 项目的 `.yo-version` 锁定在该项目内仍然优先；`yo upgrade` 会打印用来更新它的
+  `yo version pin <version>`。
+
+## 更新提示
+
+有更新的 release 时，其他命令会在 stderr 上打印一行：
+
+```
+yo：v0.2.85 已发布（当前为 v0.2.83）。运行 `yo upgrade` 升级，或查看 https://github.com/shd101wyy/Yo/releases/tag/v0.2.85。
+```
+
+（`--lang zh-CN` 或 `YO_LANG=zh-CN` 时为中文，否则为英文。）在锁定了旧版本的项目中，
+这一行改为指出锁定版本：`yo：v0.2.85 已发布；本项目锁定在 v0.2.83（yo version pin 0.2.85）。`
+
+更新提示从不拖慢命令。命令只读取 `<cache>/latest.json`（最新版本、检查时间和发布
+说明地址）。该结果缺失或超过一天时，命令会启动一个分离的后台 `yo`，以 10 秒超时
+向 GitHub 查询，并原子地重写该文件；之后的命令再显示查询结果。查询的是
+`https://github.com/<repo>/releases/latest`，其重定向指出最新标签：这不是 REST API，
+请求使用通用的 user agent，不携带任何标识，也不上报其他任何信息。
+
+以下情况不显示更新提示：
+
+- 设置了 `YO_NO_UPDATE_CHECK=1`（也是永久关闭它的方法）；
+- 设置了 `CI`；
+- stderr 不是终端（管道、文件、编辑器）；
+- 机器可读输出：`--format json`、`--json`、`--error-format json` 等；
+- `yo lsp`、`yo version …`、`yo upgrade` 中，以及由另一个 `yo` 启动的 `yo`
+  中（每条命令至多打印一次）。
 
 ## `yo init` 集成
 
@@ -168,7 +232,7 @@ yo version pin
 ## 注意事项
 
 - `.yo-version` 中**不支持** `latest` 关键字，请始终使用具体的版本号。
-- `yo version`、`yo lsp` 子命令以及 `--help` / `--version` 会跳过版本调度。
+- `yo version`、`yo upgrade`、`yo lsp` 子命令以及 `--help` / `--version` 会跳过版本调度。
 - 版本以对应宿主平台的原生发布包形式从 [GitHub Releases](https://github.com/shd101wyy/Yo/releases) 下载。设置 `$YO_REPO` 可以指向某个 fork。
 - 可以安装 `0.2.1` 及之后的版本；更早的版本没有原生发布包。
 - 下载需要 `PATH` 中有 `tar`。HTTP 请求由编译器通过 `std/http` 和编译器内置生成的 TLS 后端直接完成，因此不需要 `curl`。**Windows 通过 Schannel（SSPI）支持 TLS**，它随操作系统提供，无需安装任何东西。在没有 OpenSSL 的 unix 机器上，远程子命令会报告 `TLS is unavailable in this build` 并给出安装指引（`brew install openssl@3`，或发行版的 `libssl-dev`）。**不需要** Node.js 或 Bun。
