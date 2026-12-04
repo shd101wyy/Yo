@@ -93,6 +93,7 @@
   ShadowBinding,
   ClosureParamSlot,
   DeferredAsyncBlock,
+  FusedSiteExit,
   DeferredAsyncBlockData,
   sm_owns_fnonce_captures,
   sm_lowering_analysis,
@@ -2925,20 +2926,30 @@ emit_fused_await :: (fn(await_expr : &AstExpr, indent : &String, context : &mut 
   mut(pdd) := ArrayList(AstExpr).new();
   match(context.base.get_expr_info(&site.block.*.body_expr), .Some(bei) => match(&bei.deferred_drop_expressions(), .Some(d) => _append_expr_list(&mut pdd, &d.*), .None => ()), .None => ());
   context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(pdd);
-  tail := _emit_fused_statements(_fused_statements(&site.block.*.body_expr), inner.clone(), context);
-  (mut(out) : String) = String.from("");
-  match(
-    outer_field,
-    .Some(rf) => if(tail.len() > usize(0), {
-      context.base.emitter.emit_string_line(`${inner}sm->${rf.name} = ${tail};`);
-      out = `sm->${rf.name}`;
-    }),
-    .None => if((outer_local.len() > usize(0)) && (tail.len() > usize(0)), {
-      context.base.emitter.emit_string_line(`${inner}${outer_local} = ${tail};`);
-      out = outer_local;
-    })
+  // A `return` in the block (`try`'s failure arm is one) leaves the
+  // wrapper's block, not the caller: it gives the site its value and jumps to
+  // the site's exit, past the block's own scope-end drops (§3.1 rule 6).
+  exit_target := match(
+    &outer_field,
+    .Some(rf) => `sm->${rf.name}`,
+    .None => outer_local.clone()
   );
+  exit_label := fresh_local_name(String.from("__yo_fz_exit"), context.base.current_function_name.clone());
+  saved_exit := replace(
+    &mut context.fused_site_exit,
+    Option(FusedSiteExit).Some(FusedSiteExit(label : exit_label.clone(), target : exit_target.clone(), output : Rc.clone(site.block.*.result_type), used : false))
+  );
+  tail := _emit_fused_statements(_fused_statements(&site.block.*.body_expr), inner.clone(), context);
+  if((exit_target.len() > usize(0)) && (tail.len() > usize(0)), {
+    context.base.emitter.emit_string_line(`${inner}${exit_target} = ${tail};`);
+  });
   generate_deferred_drop_expressions(&site.block.*.body_expr, inner.clone(), context);
+  exit_used := match(replace(&mut context.fused_site_exit, saved_exit), .Some(fx) => fx.used, .None => false);
+  if(exit_used, {
+    context.base.emitter.emit_string_line(`${exit_label}: ;`);
+  });
+  // The site's value: the tail's, or a `return`'s.
+  out := if((exit_target.len() > usize(0)) && ((tail.len() > usize(0)) || exit_used), exit_target, String.from(""));
   _emit_fused_site_end_releases(&site, &inner, context);
   context.base.emitter.emit_string_line(`${indent}}`);
   context.declared_temp_vars = saved_temps2;
