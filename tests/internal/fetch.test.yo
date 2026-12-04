@@ -2,7 +2,7 @@ pragma(Pragma.SkipWasm32Emscripten); // the store-reuse test spawns native git c
 pragma(Pragma.SkipWasm32Wasi); // the store-reuse test spawns native git children
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ DirEntry, FileType, create_dir_all } :: import("std/fs/dir");
+{ DirEntry, FileType, create_dir_all, symlink } :: import("std/fs/dir");
 { write_string, read_to_string, exists } :: import("std/fs/file");
 { symlink_metadata } :: import("std/fs/metadata");
 { Path } :: import("std/path");
@@ -11,6 +11,8 @@ pragma(Pragma.SkipWasm32Wasi); // the store-reuse test spawns native git childre
 {
   normalize_line_endings,
   sort_dir_entries,
+  TreeHash,
+  compute_content_hash,
   is_local_git_path,
   git_remote_url,
   commit_from_ls_remote,
@@ -169,6 +171,80 @@ test("commit_from_ls_remote: blank lines are skipped", {
 });
 test("commit_from_ls_remote: empty output is None", {
   assert(_commit_or("", "none") == "none", "nothing to resolve");
+});
+// ---------------------------------------------------------------------------
+// compute_content_hash — the yo1 tree hash (lock v3)
+// ---------------------------------------------------------------------------
+/// Write each `(path, contents)` pair under a fresh `root/<name>` and return
+/// that directory.
+_ch_tree :: (fn(name : &(str, static), files : &ArrayList(String), io : Io) -> String)({
+  dir := temp_dir().join(Path.new(String.from("yo_ch_trees"))).join(Path.new(String.from(name))).to_string();
+  if(io.await(exists(Path.new(dir.clone()), io), io), {
+    match(io.await(remove_store_tree(dir.clone(), io), io), .Ok(_) => (), .Err(_) => panic("could not clear the fixture"));
+  });
+  (i : usize) = usize(0);
+  while(i < files.len(), {
+    rel := files(i).clone();
+    contents := files(i + usize(1)).clone();
+    i = (i + usize(2));
+    full := Path.new(`${dir}/${rel}`);
+    parent := match(full.parent(), .Some(pp) => pp, .None => Path.new(dir.clone()));
+    match(io.await(create_dir_all(&parent, io), io), .Ok(_) => (), .Err(_) => panic("create_dir_all failed"));
+    match(io.await(write_string(&full, &contents, io), io), .Ok(_) => (), .Err(_) => panic("write_string failed"));
+  });
+  dir
+});
+_ch_hash :: (fn(dir : &String, io : Io) -> TreeHash)(
+  match(
+    io.await(compute_content_hash(dir, io), io),
+    .Ok(h) => h,
+    .Err(err) => {
+      panic(`compute_content_hash failed: ${err.to_string()}`);
+      TreeHash(integrity : String.new(), size : i64(0))
+    }
+  )
+);
+_ch_files :: (fn(a : &(str, static), b : &(str, static), (c : &(str, static)) ?= "", (d : &(str, static)) ?= "") -> ArrayList(String))({
+  out := ArrayList(String).new();
+  out.push(String.from(a));
+  out.push(String.from(b));
+  if(c.len() > usize(0), {
+    out.push(String.from(c));
+    out.push(String.from(d));
+  });
+  out
+});
+test("compute_content_hash: the yo1 line format, sorted by path", {
+  // sha256 of "<sha256(X)>  a\n<sha256(Y)>  b\n", computed independently.
+  h := _ch_hash(_ch_tree("ab", _ch_files("b", "Y", "a", "X"), io), io);
+  assert(h.integrity == "yo1-sha256-6a79e43609f2cf938d9dbbd56354df751a0764ad9293c203097e529d69ac8047", `yo1 value: ${h.integrity}`);
+  assert(h.size == i64(2), "size is the hashed bytes");
+});
+test("compute_content_hash: contents cannot imitate a file header", {
+  // `a`=`X`, `b`=`Y` against one file `a`=`Xfile:b\nY`: one value under v2.
+  two := _ch_hash(_ch_tree("forge2", _ch_files("a", "X", "b", "Y"), io), io);
+  one := _ch_hash(_ch_tree("forge1", _ch_files("a", "Xfile:b\nY"), io), io);
+  assert(one.integrity == "yo1-sha256-45e237db9082462bd140ccd64d921a8091d6e53cba54f3b9839a956d37d9279c", `one-file value: ${one.integrity}`);
+  assert(two.integrity != one.integrity, "two trees, two hashes");
+});
+test("compute_content_hash: CR-LF is not folded", {
+  crlf := _ch_hash(_ch_tree("crlf", _ch_files("blob.bin", "A\r\nB"), io), io);
+  lf := _ch_hash(_ch_tree("lf", _ch_files("blob.bin", "A\nB"), io), io);
+  assert(crlf.integrity != lf.integrity, "a binary file's CR is part of its identity");
+  assert(crlf.size == i64(4), "four bytes hashed");
+});
+test("compute_content_hash: a dot-directory is hashed", {
+  one := _ch_hash(_ch_tree("dot1", _ch_files(".h/x", "one", "lib.yo", "v"), io), io);
+  two := _ch_hash(_ch_tree("dot2", _ch_files(".h/x", "two", "lib.yo", "v"), io), io);
+  assert(one.integrity == "yo1-sha256-0625e31f1f530137b007e84d7c1470942f332f09fa1644d8f7788162b71363d4", `dot-dir value: ${one.integrity}`);
+  assert(one.integrity != two.integrity, "a file under .h/ is part of the tree");
+});
+test("compute_content_hash: a symlink is hashed as its target text", {
+  dir := _ch_tree("link", _ch_files("t", "target bytes"), io);
+  match(io.await(symlink(Path.new(String.from("t")), Path.new(`${dir}/l`), io), io), .Ok(_) => (), .Err(_) => panic("symlink failed"));
+  linked := _ch_hash(&dir, io);
+  plain := _ch_hash(_ch_tree("link-as-file", _ch_files("t", "target bytes", "l", "t"), io), io);
+  assert(linked.integrity == plain.integrity, "a link and a plain file holding its target hash alike");
 });
 // ---------------------------------------------------------------------------
 // fetch_package store reuse: a mutated inner file is detected
