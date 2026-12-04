@@ -41,7 +41,7 @@ set operations `-> Self`, `shrink_to_fit -> unit`, `replace_first`/`replace_all`
 S-4b is built (branch `wip/v0281-s4b`, on S-1): §3.7's env, thread, fs and process rows (`env.var -> Result(String, VarError)` with
 `VarError{NotPresent, NotUnicode}`, `set_var`, `remove_var`, `current_dir`, `set_current_dir`; `home_dir`/`config_dir`/`cache_dir -> Option(Path)`,
 `temp_dir -> Path`; `available_parallelism`, `thread_id`, `cpu_id`; `Metadata.len()`, the `DirEntry` field `file_name`, `process.id()` and
-`Child.id()` beside it). S-5, S-6 and P-1 to P-4 are not started. L-1 is built as [`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) E-1 (v0.2.83): the `try(expr)` builtin, E0934 and E0935.
+`Child.id()` beside it). S-5 is built (branch `v0284/s5`; it builds with the v0.2.82 seed): §3.2 stage 1 — the read family's bodies are `str`'s and `String` forwards through `as_str()`; `Pattern` matches a `&str` haystack; `FromString`/`from_string` → `FromStr`/`from_str(s : &str)`; `parse_i64_radix_res`/`parse_u64_radix_res` → `i64.from_str_radix`/`u64.from_str_radix`; `chars`/`bytes`/`char_indices`/`lines` borrow (`StringChars(p)` and its siblings hold `&(str, p)`, `String.into_iter` is gone, and the `s.clone().chars()` sites became `s.chars()`); `str.bytes(i)` → `as_bytes()(i)`, with `as_bytes -> &[u8]` in the prelude and `[u8]`'s `Index(usize)` (a generic `[T]` impl is typed as its `T`: `issues/2026-12-02-a-generic-index-impl-on-a-slice-types-the-element-as-the-impls-type-parameter.md`). The `Option`-returning `parse_*` were already gone. P-1 to P-4 are not started. L-1 is built as [`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) E-1 (v0.2.83): the `try(expr)` builtin, E0934 and E0935.
 
 ## 1. Headline
 

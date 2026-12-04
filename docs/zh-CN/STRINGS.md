@@ -7,7 +7,7 @@ Go 的模型相同。这条规则贯穿日常代码里会遇到的所有字符�
 | 类型 | `len()` | 切片 | 元素访问 |
 | --- | --- | --- | --- |
 | `String`（`std/string`） | 字节数，O(1) | `&s(a..b)` —— 借用 `s` 的 `&str`；`substring(a, b)` —— 独立的拷贝 | `byte_at(i)` → `u8`，`get_byte(i)` → `Option(u8)`，`at(i)` → `Option(rune)` |
-| `&str`（prelude；字符串字面量为 `&(str, static)`） | 字节数 | `&s(a..b)` —— 指向同一段字节的 `&str` | `bytes(i)` → `u8`（越界即中止） |
+| `&str`（prelude；字符串字面量为 `&(str, static)`） | 字节数 | `&s(a..b)` —— 指向同一段字节的 `&str` | `as_bytes()(i)` → `u8`（越界即中止） |
 | `StringBuilder`（`std/string`） | 字节数 | — | — |
 | `comptime_str`（编译期） | 字节数 | `slice(a, b)` / `s(a..b)` —— 字节 | `s(i)` → 单 rune 的 `comptime_str` |
 
@@ -224,6 +224,40 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
+## 读取 API 位于 `str` 上
+
+读取文本的方法属于 `str`，`String` 通过同名的单行方法转发到 `s.as_str()` 来使用每一个：`is_empty`、
+`is_ascii`、`is_char_boundary`、`contains`、`starts_with`、`ends_with`、`find`、`rfind`、`split`、
+`splitn`、`rsplit`、`split_once`、`split_whitespace`、`lines`、`chars`、`bytes`、`char_indices`、
+`trim`、`trim_start`、`trim_end`、`trim_matches`、`trim_start_matches`、`trim_end_matches`、
+`strip_prefix`、`strip_suffix`、`replace`、`replacen`、`to_uppercase`、`to_lowercase`、
+`to_ascii_uppercase`、`to_ascii_lowercase`、`eq_ignore_ascii_case`、`repeat`、`parse`、`to_owned` 与
+`as_bytes`。因此字面量和 `&str` 参数与 `String` 一样可以调用它们：`"a,b".split(",")`、`v.trim()`、
+`"42".parse(i32)`。
+
+构造文本的方法仍然返回拥有所有权的 `String`（`trim`、`replace`、`to_uppercase`），`split`、`lines` 与
+`split_whitespace` 给出拥有所有权的片段；视图（`&str` 结果）以后再引入。`Pattern` trait 在 `&str`
+被搜索串上匹配，`parse(T)` 要求 `T <: FromStr`，其 `from_str(s : &str)` 与 Rust 相同。
+`i64.from_str_radix(s, radix)` 与 `u64.from_str_radix(s, radix)` 按 2 到 36 的进制解析。
+
+`chars()`、`bytes()`、`char_indices()` 与 `lines()` 借用字符串，与 Rust 一致：迭代器持有一个 `&str`，
+因此迭代器存活期间字符串被冻结，之后字符串仍然存在。`s.as_bytes()` 以 `&[u8]` 借出字节，
+`s.as_bytes()(i)` 读取第 `i` 个字节。
+
+```yo
+{ String } :: import("std/string");
+
+count_words :: (fn(text : &str) -> usize)(text.split_whitespace().len());
+
+main :: (fn() -> unit)({
+  s := String.from("  one two  ");
+  n := count_words(s.as_str()); // 2
+  first := s.chars().next(); // 字符串仍归 `s` 所有
+  _ := (n, first, " x ".trim() == "x", "7f".len(), i64.from_str_radix("7f", u32(16)), s.len());
+});
+export(main);
+```
+
 ## 副本、克隆与字节列表
 
 每个修改方法（`push_str`、`push_string`、`push_byte`、`push`、`reserve`、
@@ -250,7 +284,7 @@ export(main);
 | `to_cstr_checked()` | 字节加上结尾的 `\0`，用于 C 边界；字符串含 NUL 字节时返回 `Err(.InteriorNul(index))` |
 | `to_cstr()` | 字节加上结尾的 `\0`，不检查：遇到内部 NUL 时 C 只看到它之前的前缀 |
 
-读取字节用 `len()`、`byte_at(i)`、`get_byte(i)` 或 `bytes()` 迭代器，它们都不复制。
+读取字节用 `len()`、`byte_at(i)`、`get_byte(i)`、`as_bytes()` 或 `bytes()` 迭代器，它们都不复制。
 
 std 中暴露值内部所存字符串的 getter 返回它的借用（投影，`-> &String` 或
 `-> &Option(String)`），而不是副本：`Url.scheme`、`path`、`host`、`query`、

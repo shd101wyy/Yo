@@ -7,7 +7,7 @@ ordinary code and at compile time:
 | type | `len()` | slicing | element access |
 | --- | --- | --- | --- |
 | `String` (`std/string`) | bytes, O(1) | `&s(a..b)` — a `&str` borrowed from `s`; `substring(a, b)` — an owned copy | `byte_at(i)` → `u8`, `get_byte(i)` → `Option(u8)`, `at(i)` → `Option(rune)` |
-| `&str` (prelude; string literals are `&(str, static)`) | bytes | `&s(a..b)` — a `&str` over the same bytes | `bytes(i)` → `u8` (aborts out of range) |
+| `&str` (prelude; string literals are `&(str, static)`) | bytes | `&s(a..b)` — a `&str` over the same bytes | `as_bytes()(i)` → `u8` (aborts out of range) |
 | `StringBuilder` (`std/string`) | bytes | — | — |
 | `comptime_str` (compile time) | bytes | `slice(a, b)` / `s(a..b)` — bytes | `s(i)` → 1-rune `comptime_str` |
 
@@ -249,6 +249,45 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
+## The read API lives on `str`
+
+The methods that read text are `str`'s, and `String` reaches each through a
+one-line method of the same name that forwards to `s.as_str()`: `is_empty`,
+`is_ascii`, `is_char_boundary`, `contains`, `starts_with`, `ends_with`, `find`,
+`rfind`, `split`, `splitn`, `rsplit`, `split_once`, `split_whitespace`,
+`lines`, `chars`, `bytes`, `char_indices`, `trim`, `trim_start`, `trim_end`,
+`trim_matches`, `trim_start_matches`, `trim_end_matches`, `strip_prefix`,
+`strip_suffix`, `replace`, `replacen`, `to_uppercase`, `to_lowercase`,
+`to_ascii_uppercase`, `to_ascii_lowercase`, `eq_ignore_ascii_case`, `repeat`,
+`parse`, `to_owned` and `as_bytes`. So a literal and a `&str` parameter take
+them as a `String` does: `"a,b".split(",")`, `v.trim()`, `"42".parse(i32)`.
+
+A method that builds text still returns an owned `String` (`trim`, `replace`,
+`to_uppercase`), and `split`, `lines` and `split_whitespace` give owned pieces;
+views (`&str` results) come later. The `Pattern` trait matches against a `&str`
+haystack, and `parse(T)` needs `T <: FromStr`, whose `from_str(s : &str)` is
+Rust's. `i64.from_str_radix(s, radix)` and `u64.from_str_radix(s, radix)` parse
+in a radix from 2 to 36.
+
+`chars()`, `bytes()`, `char_indices()` and `lines()` borrow the string, as
+Rust's do: the iterator holds a `&str`, so the string stays frozen while it
+lives and is still there afterwards. `s.as_bytes()` lends the bytes as a
+`&[u8]`, and `s.as_bytes()(i)` reads byte `i`.
+
+```yo
+{ String } :: import("std/string");
+
+count_words :: (fn(text : &str) -> usize)(text.split_whitespace().len());
+
+main :: (fn() -> unit)({
+  s := String.from("  one two  ");
+  n := count_words(s.as_str()); // 2
+  first := s.chars().next(); // the string is still `s`'s
+  _ := (n, first, " x ".trim() == "x", "7f".len(), i64.from_str_radix("7f", u32(16)), s.len());
+});
+export(main);
+```
+
 ## Copies, clones and the byte list
 
 Every mutator (`push_str`, `push_string`, `push_byte`, `push`,
@@ -277,8 +316,8 @@ moved, never lent:
 | `to_cstr_checked()` | the bytes plus a terminating `\0`, for a C boundary; `Err(.InteriorNul(index))` when the string holds a NUL byte |
 | `to_cstr()` | the bytes plus a terminating `\0`, unchecked: C sees only the prefix before an interior NUL |
 
-To read bytes, use `len()`, `byte_at(i)`, `get_byte(i)` or the `bytes()`
-iterator, which copy nothing.
+To read bytes, use `len()`, `byte_at(i)`, `get_byte(i)`, `as_bytes()` or the
+`bytes()` iterator, which copy nothing.
 
 std getters that expose a string a value stores return a borrow of it (a
 projection, `-> &String` or `-> &Option(String)`), not a copy:

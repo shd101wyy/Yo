@@ -1,5 +1,5 @@
 { assert } :: import("std/assert");
-{ String, FromString } :: import("std/string");
+{ String, FromStr } :: import("std/string");
 import("std/math");
 // === parse(i32) tests ===
 test("String parse(i32) positive", {
@@ -244,18 +244,18 @@ test("String parse(u32) rejects overflow instead of wrapping", {
   assert(`4294967296`.parse(u32).is_err(), "u32.MAX + 1");
   assert(`18446744073709551616`.parse(u32).is_err(), "2^64 (was Some(0))");
 });
-/// `parse(i64)` and `parse_i64_radix_res(10)` must answer identically — they used
+/// `parse(i64)` and `i64.from_str_radix(s, 10)` must answer identically — they used
 /// to disagree on every overflowing input, which is why the former delegates.
 _agree :: (fn(s : &(str, static)) -> bool)({
   a := String.from(s).parse(i64).ok();
-  b := String.from(s).parse_i64_radix_res(u32(10)).ok();
+  b := i64.from_str_radix(s, u32(10)).ok();
   match(
     a,
     .Some(x) => match(b, .Some(y) => (x == y), .None => false),
     .None => b.is_none()
   )
 });
-test("String parse(i64) agrees with parse_i64_radix_res(10) everywhere", {
+test("String parse(i64) agrees with i64.from_str_radix(s, 10) everywhere", {
   assert(_agree("42"), "42");
   assert(_agree("-42"), "-42");
   assert(_agree("+42"), "+42");
@@ -267,15 +267,15 @@ test("String parse(i64) agrees with parse_i64_radix_res(10) everywhere", {
   assert(_agree(""), "empty");
   assert(_agree("abc"), "letters");
 });
-// === FromString on every numeric primitive (D12 coverage) ===
+// === FromStr on every numeric primitive (D12 coverage) ===
 //
-// `FromString` was implemented for i64/u64/i32/u32/f64/bool only, so
+// `FromStr` was implemented for i64/u64/i32/u32/f64/bool only, so
 // `s.parse(usize)` — the width that indexes every collection — did not
 // compile. All thirteen numeric primitives now have it, each rejecting
 // out-of-range input with the side-specific overflow variant rather than a
 // truncated value. `usize`/`isize` bounds come from the width-aware
 // `MIN`/`MAX` constants, so these assertions hold on a 32-bit target too.
-test("FromString on usize and isize", {
+test("FromStr on usize and isize", {
   assert(`42`.parse(usize).unwrap() == usize(42), "usize 42");
   assert(`0`.parse(usize).unwrap() == usize(0), "usize 0");
   assert(usize.MAX.to_string().parse(usize).unwrap() == usize.MAX, "usize.MAX round-trips");
@@ -285,7 +285,7 @@ test("FromString on usize and isize", {
   assert(isize.MAX.to_string().parse(isize).unwrap() == isize.MAX, "isize.MAX round-trips");
   assert(isize.MIN.to_string().parse(isize).unwrap() == isize.MIN, "isize.MIN round-trips");
 });
-test("FromString on the narrow integers reports which side overflowed", {
+test("FromStr on the narrow integers reports which side overflowed", {
   assert(`127`.parse(i8).unwrap() == i8(127), "i8.MAX");
   assert(`-128`.parse(i8).unwrap() == i8(-128), "i8.MIN");
   assert(
@@ -317,7 +317,7 @@ test("FromString on the narrow integers reports which side overflowed", {
     "u16.MAX + 1 is PosOverflow"
   );
 });
-test("FromString on f32 shares f64's grammar and saturates on overflow", {
+test("FromStr on f32 shares f64's grammar and saturates on overflow", {
   assert(`1.5`.parse(f32).unwrap() == f32(1.5), "f32 1.5");
   assert(`-0.25`.parse(f32).unwrap() == f32(-0.25), "f32 -0.25");
   assert(

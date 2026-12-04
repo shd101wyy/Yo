@@ -1,5 +1,5 @@
-//! Growable UTF-8 strings: `String`, its four iterators, and the `Pattern`
-//! and `FromString` traits.
+//! Growable UTF-8 strings: `String`, the read API on `str`, the four string
+//! iterators, and the `Pattern` and `FromStr` traits.
 //!
 //! `String` owns heap bytes and is MUTABLE — `push_str` / `push_string` /
 //! `push_byte` / `push` / `insert` / `insert_str` / `remove` / `pop` /
@@ -94,6 +94,321 @@ _release_bytes :: (fn(sink(_b) : ArrayList(u8)) -> unit)(());
 /// An empty string allocates nothing (its `ArrayList(u8)` has no buffer yet).
 String :: newtype(
   _bytes : ArrayList(u8)
+);
+/// The read API on `str` (plans/backlog/STD_RUST_ALIGNMENT.md §3.2, stage 1):
+/// the bodies live here and `String`'s methods of the same names forward to
+/// `self.as_str()`. A method that builds text returns an owned `String`, as
+/// `String`'s did; the views (`&str` results) are stage 2.
+///
+/// **Every index is a BYTE offset**, as on `String`.
+impl(
+  str,
+  /// Whether the string has no bytes.
+  is_empty : (fn(self : &Self) -> bool)(
+    self.len() == usize(0)
+  ),
+  /// True when byte offset `index` sits on a rune boundary — Rust's
+  /// `str::is_char_boundary`. `0` and `len()` always are; an index past the
+  /// end never is.
+  is_char_boundary : (fn(self : &Self, index : usize) -> bool)({
+    n := self.len();
+    cond(
+      (index == usize(0)) => true,
+      (index == n) => true,
+      (index > n) => false,
+      true => utf8.is_boundary(self.as_bytes()(index))
+    )
+  }),
+  // The rune that starts at byte `byte_index`, or `.None` past the end, inside
+  // a rune, or on bytes that do not decode.
+  _decode_rune_at : (fn(self : &Self, byte_index : usize) -> Option(rune))(
+    match(
+      utf8.decode_str(self, byte_index),
+      .Ok(d) => .Some(d.code),
+      .Err(_) => .None
+    )
+  ),
+  // An owned copy of the bytes `[start, end)`; the caller keeps the range
+  // inside `len()` and on rune boundaries.
+  _owned : (fn(self : &Self, start : usize, end : usize) -> String)({
+    if(start >= end, {
+      return(String(_bytes : ArrayList(u8).new()));
+    });
+    (count : usize) = (end - start);
+    mut(buf) := ArrayList(u8).with_capacity(count);
+    buf.extend_from_ptr(self.ptr().add(start), count);
+    String(_bytes : buf)
+  }),
+  /// An owned `String` with the same text — Rust's `to_owned`.
+  to_owned : (fn(self : &Self) -> String)(
+    self._owned(usize(0), self.len())
+  ),
+  /// Whether every byte is ASCII (< 0x80) — Rust's `is_ascii`.
+  is_ascii : (fn(self : &Self) -> bool)({
+    bs := self.as_bytes();
+    n := bs.len();
+    (mut(i) : usize) = usize(0);
+    while(i < n, i = (i + usize(1)), {
+      if(bs(i) >= u8(128), {
+        return(false);
+      });
+    });
+    true
+  }),
+  /// ASCII-case-insensitive equality — Rust's `eq_ignore_ascii_case`. Only
+  /// A-Z/a-z fold; every other byte must match exactly, so this is a byte
+  /// comparison and never allocates.
+  eq_ignore_ascii_case : (fn(self : &Self, other : &str) -> bool)({
+    n := self.len();
+    if(n != other.len(), {
+      return(false);
+    });
+    a_bs := self.as_bytes();
+    b_bs := other.as_bytes();
+    (mut(i) : usize) = usize(0);
+    while(i < n, i = (i + usize(1)), {
+      a := a_bs(i);
+      b := b_bs(i);
+      fa := cond(((a >= u8(65)) && (a <= u8(90))) => (a + u8(32)), true => a);
+      fb := cond(((b >= u8(65)) && (b <= u8(90))) => (b + u8(32)), true => b);
+      if(fa != fb, {
+        return(false);
+      });
+    });
+    true
+  }),
+  // Do the `len` bytes at `at` equal `other`'s first `len`? The caller keeps
+  // `at + len <= self.len()` and `len <= other.len()`.
+  _bytes_equal_at : (fn(self : &Self, at : usize, other : &str, len : usize) -> bool)(
+    cond(
+      (len == usize(0)) => true,
+      // SAFETY: both runs are inside their strings (the caller's bounds).
+      true => (unsafe(memcmp((*void)(self.ptr().add(at)), (*void)(other.ptr()), len)) == int(0))
+    )
+  ),
+  /// Byte offset of the first occurrence of `substr` at or after `from_index`
+  /// (`find`'s body). `from_index` needs no boundary check: UTF-8 is
+  /// self-synchronizing, so a valid-UTF-8 needle never matches starting at a
+  /// continuation byte. The EMPTY needle matches everywhere and answers
+  /// `.Some(from_index)` verbatim, even inside a rune or past `len()`.
+  _index_of_impl : (fn(self : &Self, substr : &str, (from_index : usize) ?= 0) -> Option(usize))({
+    (sub_bytes : usize) = substr.len();
+    if(sub_bytes == usize(0), {
+      return(.Some(from_index));
+    });
+    (self_bytes : usize) = self.len();
+    if((sub_bytes > self_bytes) || (from_index > (self_bytes - sub_bytes)), {
+      return(.None);
+    });
+    (last_start : usize) = (self_bytes - sub_bytes);
+    (mut(at) : usize) = from_index;
+    while(at <= last_start, at = (at + usize(1)), {
+      if(self._bytes_equal_at(at, substr, sub_bytes), {
+        return(.Some(at));
+      });
+    });
+    .None
+  }),
+  /// Byte offset of the LAST occurrence of `substr` starting at or before
+  /// `from_index` (`rfind`'s body; `usize.MAX` means anywhere). The empty
+  /// needle answers `len()` regardless of `from_index` (Rust's `rfind("")`).
+  _last_index_of_impl : (fn(self : &Self, substr : &str, (from_index : usize) ?= usize.MAX) -> Option(usize))({
+    (sub_bytes : usize) = substr.len();
+    (self_bytes : usize) = self.len();
+    if(sub_bytes == usize(0), {
+      return(.Some(self_bytes));
+    });
+    if(sub_bytes > self_bytes, {
+      return(.None);
+    });
+    (last_start : usize) = (self_bytes - sub_bytes);
+    (highest : usize) = cond((from_index > last_start) => last_start, true => from_index);
+    // `cursor` is one past the candidate, so candidate 0 is examined without
+    // underflowing.
+    (mut(cursor) : usize) = (highest + usize(1));
+    while(cursor > usize(0), {
+      cursor = (cursor - usize(1));
+      if(self._bytes_equal_at(cursor, substr, sub_bytes), {
+        return(.Some(cursor));
+      });
+    });
+    .None
+  }),
+  /// Does `prefix` occur at byte offset `position`? Never boundary-checked: a
+  /// valid-UTF-8 prefix cannot match at a continuation byte. An empty prefix
+  /// is present anywhere, past the end included.
+  _has_prefix : (fn(self : &Self, prefix : &str, (position : usize) ?= 0) -> bool)({
+    (prefix_bytes : usize) = prefix.len();
+    (self_bytes : usize) = self.len();
+    cond(
+      (prefix_bytes == usize(0)) => true,
+      // Ordered so `position + prefix_bytes` cannot overflow.
+      (position > self_bytes) => false,
+      ((position + prefix_bytes) > self_bytes) => false,
+      true => self._bytes_equal_at(position, prefix, prefix_bytes)
+    )
+  }),
+  /// Do the first `end_position` bytes (clamped to `len()`; `usize.MAX` means
+  /// all of them) end with `suffix`?
+  _ends_with_impl : (fn(self : &Self, suffix : &str, (end_position : usize) ?= usize.MAX) -> bool)({
+    (suffix_bytes : usize) = suffix.len();
+    (self_bytes : usize) = self.len();
+    (effective_end : usize) = cond((end_position > self_bytes) => self_bytes, true => end_position);
+    cond(
+      (suffix_bytes == usize(0)) => true,
+      (suffix_bytes > effective_end) => false,
+      true => self._bytes_equal_at(effective_end - suffix_bytes, suffix, suffix_bytes)
+    )
+  }),
+  /// The pieces between occurrences of `separator`, in order. The EMPTY
+  /// separator splits into runes (a byte split would hand back fragments that
+  /// are not UTF-8); splitting the empty string gives one empty piece.
+  _split_impl : (fn(self : &Self, separator : &str) -> ArrayList(String))({
+    mut(result) := ArrayList(String).new();
+    total := self.len();
+    if(separator.is_empty(), {
+      bs := self.as_bytes();
+      (mut(pos) : usize) = usize(0);
+      while(pos < total, {
+        (w : usize) = utf8.step_len(bs(pos));
+        (stop : usize) = cond(((pos + w) > total) => total, true => (pos + w));
+        result.push(self._owned(pos, stop));
+        pos = stop;
+      });
+      return(result);
+    });
+    (sep_bytes : usize) = separator.len();
+    (mut(start) : usize) = usize(0);
+    (mut(at) : usize) = usize(0);
+    while((at + sep_bytes) <= total, {
+      cond(
+        self._bytes_equal_at(at, separator, sep_bytes) => {
+          result.push(self._owned(start, at));
+          at = (at + sep_bytes);
+          start = at;
+        },
+        true => {
+          at = (at + usize(1));
+        }
+      );
+    });
+    result.push(self._owned(start, total));
+    result
+  }),
+  /// Uppercase using the full Unicode 15.1 case mapping (all scripts, plus the
+  /// one-to-many expansions such as `ß` → `SS` and `ﬁ` → `FI`). Locale-independent
+  /// (never consults the C locale). Context-sensitive rules (Greek final sigma,
+  /// Turkish dotted i) are not applied — the mapping is per code point, like
+  /// Go's `strings.ToUpper`. ASCII input keeps a byte-wise fast path.
+  to_uppercase : (fn(self : &Self) -> String)({
+    src := self.to_owned();
+    String(_bytes : unicode_case.to_uppercase_bytes(&src._bytes))
+  }),
+  /// Lowercase using the full Unicode 15.1 case mapping (all scripts, plus the
+  /// `İ` → `i̇` expansion). Locale-independent. ASCII input keeps a byte-wise
+  /// fast path.
+  to_lowercase : (fn(self : &Self) -> String)({
+    src := self.to_owned();
+    String(_bytes : unicode_case.to_lowercase_bytes(&src._bytes))
+  }),
+  /// Uppercase ASCII letters A-Z only (byte-wise); all other bytes pass through
+  /// unchanged. The explicitly-ASCII counterpart to `to_uppercase` for when the
+  /// Unicode mapping must not apply (identifiers, protocol tokens, …).
+  to_ascii_uppercase : (fn(self : &Self) -> String)({
+    bs := self.as_bytes();
+    (total : usize) = bs.len();
+    mut(new_bytes) := ArrayList(u8).with_capacity(total);
+    (mut(i) : usize) = usize(0);
+    while(i < total, i = (i + usize(1)), {
+      byte := bs(i);
+      new_bytes.push(cond(((byte >= u8(0x61)) && (byte <= u8(0x7A))) => (byte - u8(0x20)), true => byte));
+    });
+    String(_bytes : new_bytes)
+  }),
+  /// Lowercase ASCII letters A-Z only (byte-wise); all other bytes pass through
+  /// unchanged. The explicitly-ASCII counterpart to `to_lowercase`.
+  to_ascii_lowercase : (fn(self : &Self) -> String)({
+    bs := self.as_bytes();
+    (total : usize) = bs.len();
+    mut(new_bytes) := ArrayList(u8).with_capacity(total);
+    (mut(i) : usize) = usize(0);
+    while(i < total, i = (i + usize(1)), {
+      byte := bs(i);
+      new_bytes.push(cond(((byte >= u8(0x41)) && (byte <= u8(0x5A))) => (byte + u8(0x20)), true => byte));
+    });
+    String(_bytes : new_bytes)
+  }),
+  /// ASCII whitespace: space, tab, newline, carriage return, form feed and
+  /// vertical tab.
+  _is_whitespace_byte : (fn(byte : u8) -> bool)(
+    (byte == u8(0x20)) || (byte == u8(0x09)) || (byte == u8(0x0A)) || (byte == u8(0x0D)) || (byte == u8(0x0C)) || (byte == u8(0x0B))
+  ),
+  // The first byte offset at or after `from` that is not ASCII whitespace.
+  _skip_whitespace : (fn(self : &Self, from : usize) -> usize)({
+    bs := self.as_bytes();
+    n := bs.len();
+    (mut(i) : usize) = from;
+    while((i < n) && Self._is_whitespace_byte(bs(i)), i = (i + usize(1)), ());
+    i
+  }),
+  // One past the last byte before `to` that is not ASCII whitespace, never
+  // below `floor`.
+  _skip_whitespace_back : (fn(self : &Self, floor : usize, to : usize) -> usize)({
+    bs := self.as_bytes();
+    (mut(i) : usize) = to;
+    while((i > floor) && Self._is_whitespace_byte(bs(i - usize(1))), i = (i - usize(1)), ());
+    i
+  }),
+  /// Remove ASCII whitespace from both ends — Rust's `trim` (ASCII whitespace
+  /// only).
+  trim : (fn(self : &Self) -> String)({
+    start := self._skip_whitespace(usize(0));
+    self._owned(start, self._skip_whitespace_back(start, self.len()))
+  }),
+  /// Remove ASCII whitespace from the start — Rust's `trim_start`.
+  trim_start : (fn(self : &Self) -> String)(
+    self._owned(self._skip_whitespace(usize(0)), self.len())
+  ),
+  /// Remove ASCII whitespace from the end — Rust's `trim_end`.
+  trim_end : (fn(self : &Self) -> String)(
+    self._owned(usize(0), self._skip_whitespace_back(usize(0), self.len()))
+  ),
+  /// Split on runs of ASCII whitespace, discarding empty pieces — Rust's
+  /// `split_whitespace`. Leading and trailing whitespace produce no empty
+  /// entries, which is what separates this from `split(" ")`.
+  split_whitespace : (fn(self : &Self) -> ArrayList(String))({
+    mut(out) := ArrayList(String).new();
+    n := self.len();
+    (mut(i) : usize) = self._skip_whitespace(usize(0));
+    while(i < n, {
+      (mut(end) : usize) = i;
+      bs := self.as_bytes();
+      while((end < n) && !Self._is_whitespace_byte(bs(end)), end = (end + usize(1)), ());
+      out.push(self._owned(i, end));
+      i = self._skip_whitespace(end);
+    });
+    out
+  }),
+  /// `n` copies of `self` — Rust's `repeat`. Empty when `n == 0` or `self` is
+  /// empty.
+  ///
+  /// ## Example
+  /// ```yo
+  /// assert(`ab`.repeat(usize(3)) == `ababab`, "repeat");
+  /// assert(`x`.repeat(usize(0)) == ``, "repeat 0");
+  /// ```
+  repeat : (fn(self : &Self, n : usize) -> String)({
+    (len : usize) = self.len();
+    if((n == usize(0)) || (len == usize(0)), {
+      return(String(_bytes : ArrayList(u8).new()));
+    });
+    mut(buf) := ArrayList(u8).with_capacity(len * n);
+    (mut(i) : usize) = usize(0);
+    while(i < n, i = (i + usize(1)), {
+      buf.extend_from_ptr(self.ptr(), len);
+    });
+    String(_bytes : buf)
+  })
 );
 impl(
   String,
@@ -220,7 +535,7 @@ impl(
   len : (fn(self : &Self) -> usize)(
     self._bytes.len()
   ),
-  /// Check if the string is empty
+  /// Whether the string is empty — `str`'s `is_empty`.
   is_empty : (fn(self : &Self) -> bool)(
     self._bytes.len() == usize(0)
   ),
@@ -259,32 +574,20 @@ impl(
   ptr : (fn(self : &Self) -> ?*u8)(
     self._bytes.ptr()
   ),
-  /// Decode a UTF-8 encoded rune starting at the given byte index
-  /// Internal helper method
-  _decode_rune_at : (fn(self : &Self, byte_index : usize) -> Option(rune))(
-    match(
-      utf8.decode(&self._bytes, byte_index),
-      .Ok(d) => .Some(d.code),
-      .Err(_) => .None
-    )
+  /// True when byte offset `index` sits on a rune boundary — `str`'s
+  /// `is_char_boundary`.
+  is_char_boundary : (fn(self : &Self, index : usize) -> bool)(
+    self.as_str().is_char_boundary(index)
   ),
-  /// True when byte offset `index` sits on a rune boundary.
-  ///
-  /// `0` and `len()` are always boundaries; an index past the end never is.
-  /// Mirrors Rust's `str::is_char_boundary`. (Defined here, beside `at` and
-  /// `substring`, because an `impl` block cannot call forward into a later
-  /// one and both of those need it.)
-  is_char_boundary : (fn(self : &Self, index : usize) -> bool)({
+  // `is_char_boundary` read from the byte list: the `str` view `as_str`
+  // builds checks its ends with it, so it cannot go through `as_str`.
+  _on_boundary : (fn(self : &Self, index : usize) -> bool)({
     n := self._bytes.len();
     cond(
       (index == usize(0)) => true,
       (index == n) => true,
       (index > n) => false,
-      true => match(
-        self._bytes.get(index),
-        .Some(b) => utf8.is_boundary(b),
-        .None => false
-      )
+      true => utf8.is_boundary(self._bytes(index))
     )
   }),
   /// The string's bytes as a `&str` borrowed from the string — Rust's
@@ -302,10 +605,10 @@ impl(
     total := self._bytes.len();
     e := cond((end > total) => total, true => end);
     st := cond((start > e) => e, true => start);
-    if(!self.is_char_boundary(st), {
+    if(!self._on_boundary(st), {
       __yo_panic("String range: start is not on a UTF-8 character boundary");
     });
-    if(!self.is_char_boundary(e), {
+    if(!self._on_boundary(e), {
       __yo_panic("String range: end is not on a UTF-8 character boundary");
     });
     base := match(self._bytes.ptr(), .Some(p) => p, .None => "".ptr());
@@ -328,7 +631,7 @@ impl(
   /// yields `.None` at each of them — use `char_indices()` (or `chars()`) to
   /// walk runes.
   at : (fn(self : &Self, index : usize) -> Option(rune))(
-    self._decode_rune_at(index)
+    self.as_str()._decode_rune_at(index)
   ),
   /// Concatenate two strings (like JavaScript +)
   concat : (fn(self : &Self, other : &Self) -> Self)({
@@ -438,10 +741,10 @@ impl(
       (end > total_bytes) => total_bytes,
       true => end
     );
-    if(!self.is_char_boundary(start_byte), {
+    if(!self._on_boundary(start_byte), {
       __yo_panic("String.substring: start is not on a UTF-8 character boundary");
     });
-    if(!self.is_char_boundary(end_byte), {
+    if(!self._on_boundary(end_byte), {
       __yo_panic("String.substring: end is not on a UTF-8 character boundary");
     });
     if(start_byte >= end_byte, {
@@ -456,596 +759,28 @@ impl(
     );
     Self(_bytes : new_bytes)
   }),
-  /// Byte offset of the first occurrence of `substr` at or after `from_index`.
-  ///
-  /// **BYTE basis, in AND out** (`plans/archive/STD_API_AUDIT_D4_PLAN.md` D4 PR 3 —
-  /// both were rune indices before the flip). `from_index` is a byte offset;
-  /// the returned index is the byte offset the match starts at, so it can be
-  /// fed straight back into `substring`.
-  ///
-  /// `from_index` needs no boundary check and gets none: UTF-8 is
-  /// self-synchronizing, so a valid-UTF-8 needle can never match starting at a
-  /// continuation byte. Starting the scan mid-rune therefore cannot invent a
-  /// match, and for a NON-EMPTY needle every index this returns is a rune
-  /// boundary at or before `len()`.
-  ///
-  /// **The empty needle is the one exception, and it is deliberate.** It
-  /// matches everywhere, so `find(``, i)` answers `.Some(i)` verbatim —
-  /// including an `i` inside a rune and an `i` past `len()` (JavaScript's
-  /// `indexOf("")` clamps to the length; this does not, and neither did the
-  /// pre-D4 rune-indexed version). An offset past the end is harmless
-  /// downstream because `substring` clamps, but a MID-RUNE one is not:
-  /// `substring` panics there. Callers that feed a search result straight back
-  /// into a slice and can be handed an empty needle should go through
-  /// `try_substring`, or snap with `floor_char_boundary`.
-  /// Not called directly — go through `find`.
-  _index_of_impl : (fn(self : &Self, substr : &Self, (from_index : usize) ?= 0) -> Option(usize))(
-    cond(
-      substr.is_empty() => .Some(from_index),
-      true => {
-        (self_bytes : usize) = self._bytes.len();
-        (sub_bytes : usize) = substr._bytes.len();
-        cond(
-          (sub_bytes > self_bytes) => .None,
-          (from_index > (self_bytes - sub_bytes)) => .None,
-          true => {
-            self_al := &self._bytes;
-            {
-              sub_al := &substr._bytes;
-              (last_start : usize) = (self_bytes - sub_bytes);
-              mut(byte_index) := from_index;
-              while(byte_index <= last_start, byte_index = (byte_index + usize(1)), {
-                mut(matches) := true;
-                mut(j) := usize(0);
-                while(j < sub_bytes, j = (j + usize(1)), {
-                  self_byte_opt := self_al.get(byte_index + j);
-                  sub_byte_opt := sub_al.get(j);
-                  match(
-                    self_byte_opt,
-                    .Some(self_byte) =>
-                      match(
-                        sub_byte_opt,
-                        .Some(sub_byte) => {
-                          cond(
-                            (self_byte != sub_byte) => {
-                              matches = false;
-                              break;
-                            },
-                            true => ()
-                          );
-                        },
-                        .None => {
-                          matches = false;
-                          break;
-                        }
-                      ),
-                    .None => {
-                      matches = false;
-                      break;
-                    }
-                  );
-                });
-                cond(
-                  matches => {
-                    return(.Some(byte_index));
-                  },
-                  true => ()
-                );
-              });
-              return(.None);
-
-            }
-          }
-        )
-      }
-    )
-  ),
-  /// Private: is `substr` present at or after BYTE offset `from_index`?
-  ///
-  /// **BYTE basis** for `from_index` (`plans/archive/STD_API_AUDIT_D4_PLAN.md` D4
-  /// PR 3 — it was a rune index before the flip). Not called directly — go
-  /// through `contains`.
-  _contains_impl : (fn(self : &Self, substr : &Self, (from_index : usize) ?= 0) -> bool)(
-    match(
-      self._index_of_impl(substr, from_index),
-      .Some(_) => true,
-      .None => false
-    )
-  ),
-  /// Split the string by a separator into an array of strings (like JavaScript split)
-  /// Returns an ArrayList of String
-  _split_impl : (fn(self : &Self, separator : &Self) -> ArrayList(Self))({
-    mut(result) := ArrayList(Self).new();
-    cond(
-      // The empty separator means "split into CHARACTERS", and it has to keep
-      // meaning that after `plans/archive/STD_API_AUDIT_D4_PLAN.md` rebases `len()`
-      // and `substring` onto bytes — a byte split would hand back fragments
-      // that are not valid UTF-8. Pinned to the rune vocabulary (§5.2 S5).
-      separator.is_empty() => {
-        // One `utf8.step_len` pass: each rune's slice runs from its own byte
-        // offset to the next rune's, so this is O(n) where the old per-index
-        // rune-slice loop re-walked from the start each time (O(n^2)).
-        // Inlined rather than `char_indices()` because that iterator lives in
-        // a LATER impl block, and impl blocks cannot call forward.
-        {
-          al := &self._bytes;
-          total := al.len();
-          (mut(pos) : usize) = usize(0);
-          while(pos < total, {
-            (w : usize) = utf8.step_len(al(pos));
-            result.push(self.substring(pos, pos + w));
-            pos = (pos + w);
-          });
-          return(result);
-
-        };
-      },
-      self.is_empty() => {
-        result.push(new());
-        return(result);
-      },
-      true => {
-        self_al := &self._bytes;
-        {
-          sep_al := &separator._bytes;
-          self_bytes := self_al.len();
-          sep_bytes := sep_al.len();
-          mut(current_bytes) := ArrayList(u8).new();
-          mut(byte_index) := usize(0);
-          while(byte_index < self_bytes, byte_index = (byte_index + usize(1)), {
-            mut(matches) := true;
-            cond(
-              ((byte_index + sep_bytes) <= self_bytes) => {
-                mut(j) := usize(0);
-                while(j < sep_bytes, j = (j + usize(1)), {
-                  self_byte_opt := self_al.get(byte_index + j);
-                  sep_byte_opt := sep_al.get(j);
-                  match(
-                    self_byte_opt,
-                    .Some(self_byte) =>
-                      match(
-                        sep_byte_opt,
-                        .Some(sep_byte) => {
-                          cond(
-                            (self_byte != sep_byte) => {
-                              matches = false;
-                              break;
-                            },
-                            true => ()
-                          );
-                        },
-                        .None => {
-                          matches = false;
-                          break;
-                        }
-                      ),
-                    .None => {
-                      matches = false;
-                      break;
-                    }
-                  );
-                });
-              },
-              true => {
-                matches = false;
-              }
-            );
-            cond(
-              matches => {
-                cond(
-                  (current_bytes.len() == usize(0)) => result.push(Self(_bytes : ArrayList(u8).new())),
-                  true => result.push(Self(_bytes : current_bytes))
-                );
-                current_bytes = ArrayList(u8).new();
-                byte_index = ((byte_index + sep_bytes) - usize(1));
-              },
-              true => {
-                byte_opt := self_al.get(byte_index);
-                match(
-                  byte_opt,
-                  .Some(byte) => {
-                    current_bytes.push(byte);
-                  },
-                  .None => ()
-                );
-              }
-            );
-          });
-          cond(
-            (current_bytes.len() == usize(0)) => result.push(Self(_bytes : ArrayList(u8).new())),
-            true => result.push(Self(_bytes : current_bytes))
-          );
-          return(result);
-
-        }
-      }
-    )
-  }),
-  /// Byte offset of the LAST occurrence of `substr` starting at or before
-  /// `from_index`.
-  ///
-  /// **BYTE basis, in AND out** (`plans/archive/STD_API_AUDIT_D4_PLAN.md` D4 PR 3 —
-  /// both were rune indices before the flip). `from_index` is the highest byte
-  /// offset a match is allowed to START at; the default `usize.MAX` means
-  /// "anywhere". The result is the byte offset of the match, and for a
-  /// non-empty needle it is always a rune boundary.
-  ///
-  /// **The empty needle answers `len()` regardless of `from_index`** (Rust's
-  /// `rfind("")` shape), so it is the one case where the result can exceed the
-  /// cap the caller asked for. That is the pre-D4 behaviour carried over
-  /// unchanged — only the unit changed, from a rune count to a byte count.
-  /// Not called directly — go through `rfind`.
-  _last_index_of_impl : (fn(self : &Self, substr : &Self, (from_index : usize) ?= usize.MAX) -> Option(usize))(
-    cond(
-      substr.is_empty() => .Some(self.len()),
-      true => {
-        self_al := &self._bytes;
-        {
-          sub_al := &substr._bytes;
-          self_bytes := self_al.len();
-          sub_bytes := sub_al.len();
-          cond(
-            (sub_bytes > self_bytes) => .None,
-            true => {
-              (last_start : usize) = (self_bytes - sub_bytes);
-              (highest : usize) = cond(
-                (from_index > last_start) => last_start,
-                true => from_index
-              );
-              // Walk DOWN from the highest allowed start, so the first hit is
-              // the last occurrence. `cursor` is one past the candidate so
-              // that candidate 0 is still examined without underflowing.
-              mut(cursor) := (highest + usize(1));
-              while(cursor > usize(0), {
-                cursor = (cursor - usize(1));
-                mut(matches) := true;
-                mut(j) := usize(0);
-                while(j < sub_bytes, j = (j + usize(1)), {
-                  self_byte_opt := self_al.get(cursor + j);
-                  sub_byte_opt := sub_al.get(j);
-                  match(
-                    self_byte_opt,
-                    .Some(self_byte) =>
-                      match(
-                        sub_byte_opt,
-                        .Some(sub_byte) => {
-                          cond(
-                            (self_byte != sub_byte) => {
-                              matches = false;
-                              break;
-                            },
-                            true => ()
-                          );
-                        },
-                        .None => {
-                          matches = false;
-                          break;
-                        }
-                      ),
-                    .None => {
-                      matches = false;
-                      break;
-                    }
-                  );
-                });
-                cond(
-                  matches => {
-                    return(.Some(cursor));
-                  },
-                  true => ()
-                );
-              });
-              return(.None);
-            }
-          )
-        }
-      }
-    )
-  ),
-  /// Private: does this string have `prefix` starting at BYTE offset
-  /// `position`?
-  ///
-  /// **BYTE basis** (`plans/archive/STD_API_AUDIT_D4_PLAN.md` D4 PR 3). Before the
-  /// flip `position` was walked rune-by-rune — and walked WRONG: the counter
-  /// advanced on a lead byte while the loop also stepped one byte, so
-  /// `"你好".starts_with("好", 1)` stopped at byte 1, in the middle of `你`.
-  /// That is §1.3(a) of the plan, and byte indexing removes the walk that
-  /// caused it rather than repairing it.
-  ///
-  /// `position` is never boundary-checked: a valid-UTF-8 prefix cannot match
-  /// starting at a continuation byte, so a mid-rune `position` simply answers
-  /// `false`. An empty prefix is present anywhere, including past the end.
-  ///
-  /// The UTF-8-aware byte-compare reused by the `Pattern` impls behind the
-  /// generic `starts_with<P : Pattern>` (see
-  /// plans/archive/OVERLOADING_REDESIGN.md §4). Not called directly — go
-  /// through `starts_with`.
-  _has_prefix : (fn(self : &Self, prefix : &Self, (position : usize) ?= 0) -> bool)({
-    (prefix_bytes : usize) = prefix._bytes.len();
-    (self_bytes : usize) = self._bytes.len();
-    cond(
-      (prefix_bytes == usize(0)) => true,
-      // Ordered so `position + prefix_bytes` cannot overflow: the first arm
-      // has already rejected every `position` beyond the byte length.
-      (position > self_bytes) => false,
-      ((position + prefix_bytes) > self_bytes) => false,
-      true => {
-        self_al := &self._bytes;
-        {
-          prefix_al := &prefix._bytes;
-          mut(i) := usize(0);
-          mut(matches) := true;
-          while(i < prefix_bytes, i = (i + usize(1)), {
-            self_byte_opt := self_al.get(position + i);
-            prefix_byte_opt := prefix_al.get(i);
-            match(
-              self_byte_opt,
-              .Some(self_byte) =>
-                match(
-                  prefix_byte_opt,
-                  .Some(prefix_byte) => {
-                    cond(
-                      (self_byte != prefix_byte) => {
-                        matches = false;
-                        break;
-                      },
-                      true => ()
-                    );
-                  },
-                  .None => {
-                    matches = false;
-                    break;
-                  }
-                ),
-              .None => {
-                matches = false;
-                break;
-              }
-            );
-          });
-          return(matches);
-
-        }
-      }
-    )
-  }),
-  /// Private: does the first `end_position` BYTES of this string end with
-  /// `suffix`?
-  ///
-  /// **BYTE basis** (`plans/archive/STD_API_AUDIT_D4_PLAN.md` D4 PR 3 —
-  /// `end_position` was a rune count before the flip). The default
-  /// `usize.MAX` means "the whole string"; anything past `len()` clamps to it.
-  /// Like `_has_prefix`, a mid-rune `end_position` needs no rejection: a
-  /// valid-UTF-8 suffix cannot end there, so the answer is simply `false`.
-  ///
-  /// Not called directly — go through `ends_with`.
-  _ends_with_impl : (fn(self : &Self, suffix : &Self, (end_position : usize) ?= usize.MAX) -> bool)({
-    (suffix_bytes : usize) = suffix._bytes.len();
-    (self_bytes : usize) = self._bytes.len();
-    (effective_end : usize) = cond(
-      (end_position > self_bytes) => self_bytes,
-      true => end_position
-    );
-    cond(
-      (suffix_bytes == usize(0)) => true,
-      (suffix_bytes > effective_end) => false,
-      true => {
-        self_al := &self._bytes;
-        {
-          suffix_al := &suffix._bytes;
-          offset := (effective_end - suffix_bytes);
-          mut(i) := usize(0);
-          mut(matches) := true;
-          while(i < suffix_bytes, i = (i + usize(1)), {
-            self_byte_opt := self_al.get(offset + i);
-            suffix_byte_opt := suffix_al.get(i);
-            match(
-              self_byte_opt,
-              .Some(self_byte) =>
-                match(
-                  suffix_byte_opt,
-                  .Some(suffix_byte) => {
-                    cond(
-                      (self_byte != suffix_byte) => {
-                        matches = false;
-                        break;
-                      },
-                      true => ()
-                    );
-                  },
-                  .None => {
-                    matches = false;
-                    break;
-                  }
-                ),
-              .None => {
-                matches = false;
-                break;
-              }
-            );
-          });
-          return(matches);
-
-        }
-      }
-    )
-  }),
-  /// Uppercase using the full Unicode 15.1 case mapping (all scripts, plus the
-  /// one-to-many expansions such as `ß` → `SS` and `ﬁ` → `FI`). Locale-independent
-  /// (never consults the C locale). Context-sensitive rules (Greek final sigma,
-  /// Turkish dotted i) are not applied — the mapping is per code point, like
-  /// Go's `strings.ToUpper`. ASCII input keeps a byte-wise fast path.
-  to_uppercase : (fn(self : &Self) -> Self)(
-    String.from_bytes(unicode_case.to_uppercase_bytes(&self._bytes))
-  ),
-  /// Lowercase using the full Unicode 15.1 case mapping (all scripts, plus the
-  /// `İ` → `i̇` expansion). Locale-independent. ASCII input keeps a byte-wise
-  /// fast path.
-  to_lowercase : (fn(self : &Self) -> Self)(
-    String.from_bytes(unicode_case.to_lowercase_bytes(&self._bytes))
-  ),
-  /// Uppercase ASCII letters A-Z only (byte-wise); all other bytes pass through
-  /// unchanged. The explicitly-ASCII counterpart to `to_uppercase` for when the
-  /// Unicode mapping must not apply (identifiers, protocol tokens, …).
-  to_ascii_uppercase : (fn(self : &Self) -> Self)({
-    al := &self._bytes;
-    (total : usize) = al.len();
-    mut(new_bytes) := ArrayList(u8).with_capacity(total);
-    mut(i) := usize(0);
-    while(i < total, i = (i + usize(1)), {
-      byte_opt := al.get(i);
-      match(
-        byte_opt,
-        .Some(byte) => {
-          new_byte := cond(
-            ((byte >= u8(0x61)) && (byte <= u8(0x7A))) => (byte - u8(0x20)),
-            true => byte
-          );
-          new_bytes.push(new_byte);
-        },
-        .None => ()
-      );
-    });
-    Self(_bytes : new_bytes)
-  }),
-  /// Lowercase ASCII letters A-Z only (byte-wise); all other bytes pass through
-  /// unchanged. The explicitly-ASCII counterpart to `to_lowercase`.
-  to_ascii_lowercase : (fn(self : &Self) -> Self)({
-    al := &self._bytes;
-    (total : usize) = al.len();
-    mut(new_bytes) := ArrayList(u8).with_capacity(total);
-    mut(i) := usize(0);
-    while(i < total, i = (i + usize(1)), {
-      byte_opt := al.get(i);
-      match(
-        byte_opt,
-        .Some(byte) => {
-          new_byte := cond(
-            ((byte >= u8(0x41)) && (byte <= u8(0x5A))) => (byte + u8(0x20)),
-            true => byte
-          );
-          new_bytes.push(new_byte);
-        },
-        .None => ()
-      );
-    });
-    Self(_bytes : new_bytes)
-  }),
-  /// Helper to check if a byte is ASCII whitespace
-  /// Space (0x20), Tab (0x09), Newline (0x0A), Carriage Return (0x0D), Form Feed (0x0C), Vertical Tab (0x0B)
-  _is_whitespace_byte : (fn(byte : u8) -> bool)(
-    (byte == u8(0x20)) || (byte == u8(0x09)) || (byte == u8(0x0A)) || (byte == u8(0x0D)) || (byte == u8(0x0C)) || (byte == u8(0x0B))
-  ),
-  /// Remove whitespace from both ends of the string (like JavaScript trim)
-  trim : (fn(self : &Self) -> Self)({
-    al := &self._bytes;
-    total_bytes := al.len();
-    if(total_bytes == usize(0), {
-      return(Self(_bytes : ArrayList(u8).new()));
-    });
-    (mut(start_idx) : usize) = usize(0);
-    while(start_idx < total_bytes, {
-      (b : u8) = al(start_idx);
-      if(!Self._is_whitespace_byte(b), {
-        break;
-      });
-      start_idx = (start_idx + usize(1));
-    });
-    (mut(end_idx) : usize) = total_bytes;
-    while(end_idx > start_idx, {
-      (b : u8) = al(end_idx - usize(1));
-      if(!Self._is_whitespace_byte(b), {
-        break;
-      });
-      end_idx = (end_idx - usize(1));
-    });
-    if(start_idx >= end_idx, {
-      return(Self(_bytes : ArrayList(u8).new()));
-    });
-    (count : usize) = (end_idx - start_idx);
-    mut(new_bytes) := ArrayList(u8).with_capacity(count);
-    match(
-      al.ptr(),
-      .Some(p) => new_bytes.extend_from_ptr(p.add(start_idx), count),
-      .None => ()
-    );
-    Self(_bytes : new_bytes)
-  }),
-  /// Remove whitespace from the start of the string (like JavaScript trimStart)
-  trim_start : (fn(self : &Self) -> Self)({
-    al := &self._bytes;
-    total_bytes := al.len();
-    cond(
-      (total_bytes == usize(0)) => Self(_bytes : ArrayList(u8).new()),
-      true => {
-        mut(start_idx) := usize(0);
-        while(start_idx < total_bytes, start_idx = (start_idx + usize(1)), {
-          byte_opt := al.get(start_idx);
-          match(
-            byte_opt,
-            .Some(byte) => {
-              is_ws := Self._is_whitespace_byte(byte);
-              cond(
-                !is_ws => break,
-                true => ()
-              );
-            },
-            .None => break
-          );
-        });
-        cond(
-          (start_idx >= total_bytes) => Self(_bytes : ArrayList(u8).new()),
-          true => {
-            (count : usize) = (total_bytes - start_idx);
-            mut(new_bytes) := ArrayList(u8).with_capacity(count);
-            match(
-              al.ptr(),
-              .Some(p) => new_bytes.extend_from_ptr(p.add(start_idx), count),
-              .None => ()
-            );
-            Self(_bytes : new_bytes)
-          }
-        )
-      }
-    )
-  }),
-  /// Remove whitespace from the end of the string (like JavaScript trimEnd)
-  trim_end : (fn(self : &Self) -> Self)({
-    al := &self._bytes;
-    total_bytes := al.len();
-    cond(
-      (total_bytes == usize(0)) => Self(_bytes : ArrayList(u8).new()),
-      true => {
-        mut(end_idx) := total_bytes;
-        while(end_idx > usize(0), end_idx = (end_idx - usize(1)), {
-          byte_opt := al.get(end_idx - usize(1));
-          match(
-            byte_opt,
-            .Some(byte) => {
-              is_ws := Self._is_whitespace_byte(byte);
-              cond(
-                !is_ws => break,
-                true => ()
-              );
-            },
-            .None => break
-          );
-        });
-        cond(
-          (end_idx == usize(0)) => Self(_bytes : ArrayList(u8).new()),
-          true => {
-            mut(new_bytes) := ArrayList(u8).with_capacity(end_idx);
-            match(
-              al.ptr(),
-              .Some(p) => new_bytes.extend_from_ptr(p, end_idx),
-              .None => ()
-            );
-            Self(_bytes : new_bytes)
-          }
-        )
-      }
-    )
-  })
+  /// The full Unicode uppercase — `str`'s `to_uppercase`.
+  to_uppercase : (fn(self : &Self) -> Self)(self.as_str().to_uppercase()),
+  /// The full Unicode lowercase — `str`'s `to_lowercase`.
+  to_lowercase : (fn(self : &Self) -> Self)(self.as_str().to_lowercase()),
+  /// ASCII A-Z uppercased — `str`'s `to_ascii_uppercase`.
+  to_ascii_uppercase : (fn(self : &Self) -> Self)(self.as_str().to_ascii_uppercase()),
+  /// ASCII a-z lowercased — `str`'s `to_ascii_lowercase`.
+  to_ascii_lowercase : (fn(self : &Self) -> Self)(self.as_str().to_ascii_lowercase()),
+  /// ASCII whitespace removed from both ends — `str`'s `trim`.
+  trim : (fn(self : &Self) -> Self)(self.as_str().trim()),
+  /// ASCII whitespace removed from the start — `str`'s `trim_start`.
+  trim_start : (fn(self : &Self) -> Self)(self.as_str().trim_start()),
+  /// ASCII whitespace removed from the end — `str`'s `trim_end`.
+  trim_end : (fn(self : &Self) -> Self)(self.as_str().trim_end()),
+  /// The pieces between runs of ASCII whitespace — `str`'s `split_whitespace`.
+  split_whitespace : (fn(self : &Self) -> ArrayList(String))(self.as_str().split_whitespace()),
+  /// Whether every byte is ASCII — `str`'s `is_ascii`.
+  is_ascii : (fn(self : &Self) -> bool)(self.as_str().is_ascii()),
+  /// ASCII-case-insensitive equality — `str`'s `eq_ignore_ascii_case`.
+  eq_ignore_ascii_case : (fn(self : &Self, other : &Self) -> bool)(self.as_str().eq_ignore_ascii_case(other.as_str())),
+  /// An owned copy — `str`'s `to_owned` (the same as `clone()`).
+  to_owned : (fn(self : &Self) -> Self)(self.as_str().to_owned())
 );
 /// Defines `s.*`, the string's bytes as a `str`: `&s.*` lends them as a
 /// `&str` (the same view as `s.as_str()`), and `s.*.m()` calls a `str` method
@@ -1240,11 +975,11 @@ impl(
     })
   )
 );
-/// `Pattern` — a value usable as a search pattern against a `String` haystack
+/// `Pattern` — a value usable as a search pattern against a `str` haystack
 /// (mirrors Rust's `core::str::pattern::Pattern`). The PATTERN type implements the
 /// match, so a single generic method per operation accepts any pattern type with no
-/// overload resolution. Implemented by `str` and `String` (and, later, `char`).
-/// See plans/archive/OVERLOADING_REDESIGN.md §4.
+/// overload resolution. Implemented by `str`, `String` and `rune` here, and by
+/// `Regex` in std/regex. See plans/archive/OVERLOADING_REDESIGN.md §4.
 ///
 /// **Every index in this trait is a BYTE offset into `haystack`**, in both
 /// directions (`plans/archive/STD_API_AUDIT_D4_PLAN.md` D4 PR 3 — they were rune
@@ -1254,95 +989,93 @@ impl(
 /// producing a bogus hit.
 Pattern :: trait(
   /// BYTE offset in `haystack` to test the prefix at.
-  is_prefix_of : (fn(self : &Self, haystack : &String, position : usize) -> bool),
+  is_prefix_of : (fn(self : &Self, haystack : &str, position : usize) -> bool),
   /// Number of BYTES of `haystack` to consider; `usize.MAX` means all of it.
-  is_suffix_of : (fn(self : &Self, haystack : &String, end_position : usize) -> bool),
+  is_suffix_of : (fn(self : &Self, haystack : &str, end_position : usize) -> bool),
   /// BYTE offset in `haystack` to start searching from.
-  is_contained_in : (fn(self : &Self, haystack : &String, from_index : usize) -> bool),
+  is_contained_in : (fn(self : &Self, haystack : &str, from_index : usize) -> bool),
   /// BYTE offset in AND out: searches from byte `from_index`, answers with the
   /// byte offset of the match.
-  index_in : (fn(self : &Self, haystack : &String, from_index : usize) -> Option(usize)),
+  index_in : (fn(self : &Self, haystack : &str, from_index : usize) -> Option(usize)),
   /// BYTE offset in AND out: the highest byte offset a match may start at,
   /// answering with the byte offset of the last such match.
-  last_index_in : (fn(self : &Self, haystack : &String, from_index : usize) -> Option(usize)),
+  last_index_in : (fn(self : &Self, haystack : &str, from_index : usize) -> Option(usize)),
   /// Number of BYTES the match STARTING EXACTLY at byte offset `at` occupies
   /// — 0 when no match starts there. `replace`, `replacen`, `split_once`
   /// and `strip_prefix` cut the haystack by it; a zero-width pattern (empty
   /// string, empty-matching regex) legitimately answers 0.
-  length_in : (fn(self : &Self, haystack : &String, at : usize) -> usize),
+  length_in : (fn(self : &Self, haystack : &str, at : usize) -> usize),
   /// Every piece of `haystack` between occurrences of this pattern, in order.
   /// The only `Pattern` method with no offset argument — it always covers the
   /// whole haystack — and the only one an implementation may give a shape of
   /// its own: `String` / `str` treat an EMPTY pattern as "split into runes"
-  /// (see `String.split`), which no offset-based method can express.
-  split_of : (fn(self : &Self, haystack : &String) -> ArrayList(String))
+  /// (see `str.split`), which no offset-based method can express.
+  split_of : (fn(self : &Self, haystack : &str) -> ArrayList(String))
 );
 impl(
-  String,
+  str,
   Pattern(
-    is_prefix_of : (fn(self : &Self, haystack : &String, position : usize) -> bool)(
+    is_prefix_of : (fn(self : &Self, haystack : &str, position : usize) -> bool)(
       haystack._has_prefix(self, position)
     ),
-    is_suffix_of : (fn(self : &Self, haystack : &String, end_position : usize) -> bool)(
+    is_suffix_of : (fn(self : &Self, haystack : &str, end_position : usize) -> bool)(
       haystack._ends_with_impl(self, end_position)
     ),
-    is_contained_in : (fn(self : &Self, haystack : &String, from_index : usize) -> bool)(
-      haystack._contains_impl(self, from_index)
+    is_contained_in : (fn(self : &Self, haystack : &str, from_index : usize) -> bool)(
+      haystack._index_of_impl(self, from_index).is_some()
     ),
-    index_in : (fn(self : &Self, haystack : &String, from_index : usize) -> Option(usize))(
+    index_in : (fn(self : &Self, haystack : &str, from_index : usize) -> Option(usize))(
       haystack._index_of_impl(self, from_index)
     ),
-    last_index_in : (fn(self : &Self, haystack : &String, from_index : usize) -> Option(usize))(
+    last_index_in : (fn(self : &Self, haystack : &str, from_index : usize) -> Option(usize))(
       haystack._last_index_of_impl(self, from_index)
     ),
-    length_in : (fn(self : &Self, haystack : &String, at : usize) -> usize)(
+    length_in : (fn(self : &Self, haystack : &str, at : usize) -> usize)(
       cond(
         haystack._has_prefix(self, at) => self.len(),
         true => usize(0)
       )
     ),
-    split_of : (fn(self : &Self, haystack : &String) -> ArrayList(String))(
+    split_of : (fn(self : &Self, haystack : &str) -> ArrayList(String))(
       haystack._split_impl(self)
     )
   )
 );
+/// A `String` pattern matches as its text does.
 impl(
-  str,
+  String,
   Pattern(
-    is_prefix_of : (fn(self : &Self, haystack : &String, position : usize) -> bool)(
-      haystack._has_prefix(String.from(self), position)
+    is_prefix_of : (fn(self : &Self, haystack : &str, position : usize) -> bool)(
+      self.as_str().is_prefix_of(haystack, position)
     ),
-    is_suffix_of : (fn(self : &Self, haystack : &String, end_position : usize) -> bool)(
-      haystack._ends_with_impl(String.from(self), end_position)
+    is_suffix_of : (fn(self : &Self, haystack : &str, end_position : usize) -> bool)(
+      self.as_str().is_suffix_of(haystack, end_position)
     ),
-    is_contained_in : (fn(self : &Self, haystack : &String, from_index : usize) -> bool)(
-      haystack._contains_impl(String.from(self), from_index)
+    is_contained_in : (fn(self : &Self, haystack : &str, from_index : usize) -> bool)(
+      self.as_str().is_contained_in(haystack, from_index)
     ),
-    index_in : (fn(self : &Self, haystack : &String, from_index : usize) -> Option(usize))(
-      haystack._index_of_impl(String.from(self), from_index)
+    index_in : (fn(self : &Self, haystack : &str, from_index : usize) -> Option(usize))(
+      self.as_str().index_in(haystack, from_index)
     ),
-    last_index_in : (fn(self : &Self, haystack : &String, from_index : usize) -> Option(usize))(
-      haystack._last_index_of_impl(String.from(self), from_index)
+    last_index_in : (fn(self : &Self, haystack : &str, from_index : usize) -> Option(usize))(
+      self.as_str().last_index_in(haystack, from_index)
     ),
-    length_in : (fn(self : &Self, haystack : &String, at : usize) -> usize)(
-      cond(
-        haystack._has_prefix(String.from(self), at) => String.from(self).len(),
-        true => usize(0)
-      )
+    length_in : (fn(self : &Self, haystack : &str, at : usize) -> usize)(
+      self.as_str().length_in(haystack, at)
     ),
-    split_of : (fn(self : &Self, haystack : &String) -> ArrayList(String))(
-      haystack._split_impl(String.from(self))
+    split_of : (fn(self : &Self, haystack : &str) -> ArrayList(String))(
+      self.as_str().split_of(haystack)
     )
   )
 );
 /// A single `rune` is a pattern: it matches exactly one occurrence of that
 /// code point, on a rune boundary. `s.contains(rune(0x00E9))`,
-/// `s.split(rune(c))`, `s.replace(rune(c), String.from("-"))` all dispatch
-/// through this impl.
+/// `s.split(rune(c))`, `s.replace(rune(c), "-")` all dispatch through this
+/// impl.
 impl(
   rune,
   Pattern(
-    is_prefix_of : (fn(self : Self, haystack : &String, position : usize) -> bool)(
+    is_prefix_of : (fn(self : Self, haystack : &str, position : usize) -> bool)(
       match(
         haystack._decode_rune_at(position),
         .Some(r) => (r == self),
@@ -1351,13 +1084,12 @@ impl(
     ),
     /// A rune match must END exactly at `end_position` (clamped to `len()`),
     /// so a mid-rune `end_position` can never match.
-    is_suffix_of : (fn(self : Self, haystack : &String, end_position : usize) -> bool)({
+    is_suffix_of : (fn(self : Self, haystack : &str, end_position : usize) -> bool)({
       (n : usize) = haystack.len();
       (eff : usize) = if(end_position > n, n, end_position);
-      bytes := &haystack._bytes;
       mut(pos) := usize(0);
       while(pos < eff, {
-        d := utf8.decode_lossy(&bytes.*, pos);
+        d := utf8.decode_str_lossy(haystack, pos);
         cond(
           ((d.code == self) && ((pos + d.width) == eff)) => {
             return(true);
@@ -1368,15 +1100,14 @@ impl(
       });
       false
     }),
-    index_in : (fn(self : Self, haystack : &String, from_index : usize) -> Option(usize))({
-      bytes := &haystack._bytes;
-      n := bytes.len();
+    index_in : (fn(self : Self, haystack : &str, from_index : usize) -> Option(usize))({
+      n := haystack.len();
       mut(pos) := from_index;
       // A mid-rune `from_index` answers .None, not a bogus hit: skip to the
       // next boundary before scanning.
       while((pos < n) && !haystack.is_char_boundary(pos), pos = (pos + usize(1)), ());
       while(pos < n, {
-        d := utf8.decode_lossy(&bytes.*, pos);
+        d := utf8.decode_str_lossy(haystack, pos);
         cond(
           (d.code == self) => {
             return(.Some(pos));
@@ -1387,21 +1118,16 @@ impl(
       });
       .None
     }),
-    is_contained_in : (fn(self : Self, haystack : &String, from_index : usize) -> bool)(
-      match(
-        self.index_in(haystack, from_index),
-        .Some(_) => true,
-        .None => false
-      )
+    is_contained_in : (fn(self : Self, haystack : &str, from_index : usize) -> bool)(
+      self.index_in(haystack, from_index).is_some()
     ),
-    last_index_in : (fn(self : Self, haystack : &String, from_index : usize) -> Option(usize))({
-      bytes := &haystack._bytes;
-      n := bytes.len();
+    last_index_in : (fn(self : Self, haystack : &str, from_index : usize) -> Option(usize))({
+      n := haystack.len();
       lim := if(from_index > n, n, from_index);
       mut(pos) := usize(0);
       (mut(last) : Option(usize)) = .None;
       while(pos < n, {
-        d := utf8.decode_lossy(&bytes.*, pos);
+        d := utf8.decode_str_lossy(haystack, pos);
         cond(
           ((d.code == self) && (pos <= lim)) => {
             last = .Some(pos);
@@ -1412,32 +1138,29 @@ impl(
       });
       last
     }),
-    length_in : (fn(self : Self, haystack : &String, at : usize) -> usize)({
-      bytes := &haystack._bytes;
+    length_in : (fn(self : Self, haystack : &str, at : usize) -> usize)(
       cond(
-        (at < bytes.len()) =>
-          match(
-            utf8.decode(&bytes.*, at),
-            .Ok(d) => cond(
-              (d.code == self) => d.width,
-              true => usize(0)
-            ),
-            .Err(_) => usize(0)
+        (at < haystack.len()) => match(
+          utf8.decode_str(haystack, at),
+          .Ok(d) => cond(
+            (d.code == self) => d.width,
+            true => usize(0)
           ),
+          .Err(_) => usize(0)
+        ),
         true => usize(0)
       )
-    }),
-    split_of : (fn(self : Self, haystack : &String) -> ArrayList(String))({
+    ),
+    split_of : (fn(self : Self, haystack : &str) -> ArrayList(String))({
       mut(parts) := ArrayList(String).new();
-      bytes := &haystack._bytes;
-      n := bytes.len();
+      n := haystack.len();
       mut(seg_start) := usize(0);
       mut(pos) := usize(0);
       while(pos < n, {
-        d := utf8.decode_lossy(&bytes.*, pos);
+        d := utf8.decode_str_lossy(haystack, pos);
         cond(
           (d.code == self) => {
-            parts.push(haystack.substring(seg_start, pos));
+            parts.push(haystack._owned(seg_start, pos));
             pos = (pos + d.width);
             seg_start = pos;
           },
@@ -1446,22 +1169,21 @@ impl(
           }
         );
       });
-      parts.push(haystack.substring(seg_start, n));
+      parts.push(haystack._owned(seg_start, n));
       parts
     })
   )
 );
 /// The pattern-search methods — ONE generic method each over `Pattern` (Rust's
-/// `str::starts_with<P : Pattern>` family). These replace the old inherent
-/// `X(arg : String)` + `StrPattern.X(arg : str)` overload pairs: `s.X("lit")`
-/// (P = str) and `s.X(other)` (P = String) both resolve to the one generic method via
-/// trait dispatch — no overload resolution. See plans/archive/OVERLOADING_REDESIGN.md §4.
+/// `str::starts_with<P : Pattern>` family): `s.X("lit")` (P = str),
+/// `s.X(other)` (P = String), `s.X(rune(c))` and `s.X(re)` all resolve to it
+/// through trait dispatch. See plans/archive/OVERLOADING_REDESIGN.md §4.
 ///
 /// **Every index below is a BYTE offset** (`plans/archive/STD_API_AUDIT_D4_PLAN.md`
 /// D4 PR 3), matching `len()` and `substring`, so `find`'s answer can be
 /// fed straight back into `substring` with nothing in between.
 impl(
-  String,
+  str,
   /// Does `self` have `prefix` starting at BYTE offset `position` (default 0)?
   starts_with : (fn(generic(P : ?Sized), self : &Self, prefix : &P, (position : usize) ?= 0, where(P <: Pattern)) -> bool)(
     prefix.is_prefix_of(self, position)
@@ -1487,35 +1209,6 @@ impl(
   rfind : (fn(generic(P : ?Sized), self : &Self, substr : &P, (from_index : usize) ?= usize.MAX, where(P <: Pattern)) -> Option(usize))(
     substr.last_index_in(self, from_index)
   ),
-  /// Split on runs of ASCII whitespace, discarding empty pieces — Rust's
-  /// `split_whitespace`. Leading and trailing whitespace produce no empty
-  /// entries, which is what separates this from `split(" ")`.
-  split_whitespace : (fn(self : &Self) -> ArrayList(String))({
-    mut(out) := ArrayList(String).new();
-    n := self.len();
-    (mut(i) : usize) = usize(0);
-    (mut(start) : usize) = usize(0);
-    (mut(in_word) : bool) = false;
-    while(i < n, {
-      is_ws := Self._is_whitespace_byte(self.byte_at(i));
-      cond(
-        (is_ws && in_word) => {
-          out.push(self.substring(start, i));
-          in_word = false;
-        },
-        (!is_ws && !in_word) => {
-          start = i;
-          in_word = true;
-        },
-        true => ()
-      );
-      i = (i + usize(1));
-    });
-    if(in_word, {
-      out.push(self.substring(start, n));
-    });
-    out
-  }),
   /// Split on `separator`, at most `n` pieces — the final piece keeps the rest
   /// of the string, separators included. Rust's `splitn`. `n == 0` yields
   /// nothing, as in Rust.
@@ -1523,81 +1216,27 @@ impl(
     fn(generic(P : ?Sized), self : &Self, n : usize, separator : &P, where(P <: Pattern)) -> ArrayList(String)
   )({
     mut(out) := ArrayList(String).new();
-    cond(
-      (n == usize(0)) => out,
-      true => {
-        (mut(rest) : String) = self.clone();
-        (mut(made) : usize) = usize(1);
-        (mut(go) : bool) = true;
-        while(go && (made < n), {
-          match(
-            rest.find(separator),
-            .Some(at) => {
-              out.push(rest.substring(usize(0), at));
-              rest = rest.substring(at + separator.length_in(&rest, at), rest.len());
-              made = (made + usize(1));
-            },
-            .None => {
-              go = false;
-            }
-          );
-        });
-        out.push(rest);
-        out
-      }
-    )
-  }),
-  /// Whether every byte is ASCII (< 0x80) — Rust's `is_ascii`.
-  is_ascii : (fn(self : &Self) -> bool)({
-    n := self.len();
-    (mut(i) : usize) = usize(0);
-    (mut(all_ascii) : bool) = true;
-    while((i < n) && all_ascii, {
-      if(self.byte_at(i) >= u8(128), {
-        all_ascii = false;
-      });
-      i = (i + usize(1));
+    if(n == usize(0), {
+      return(out);
     });
-    all_ascii
-  }),
-  /// ASCII-case-insensitive equality — Rust's `eq_ignore_ascii_case`. Only
-  /// A-Z/a-z fold; every other byte must match exactly, so this is a byte
-  /// comparison and never allocates.
-  eq_ignore_ascii_case : (fn(self : &Self, other : &Self) -> bool)({
-    n := self.len();
-    cond(
-      (n != other.len()) => false,
-      true => {
-        (mut(i) : usize) = usize(0);
-        (mut(same) : bool) = true;
-        while((i < n) && same, {
-          a := self.byte_at(i);
-          b := other.byte_at(i);
-          fa := cond(((a >= u8(65)) && (a <= u8(90))) => (a + u8(32)), true => a);
-          fb := cond(((b >= u8(65)) && (b <= u8(90))) => (b + u8(32)), true => b);
-          if(fa != fb, {
-            same = false;
-          });
-          i = (i + usize(1));
-        });
-        same
-      }
-    )
-  }),
-  /// Shorten to `new_len` BYTES, panicking if that is not a char boundary —
-  /// Rust's `truncate`. A longer `new_len` is a no-op.
-  truncate : (fn(self : &mut Self, new_len : usize) -> unit)({
-    cond(
-      (new_len >= self.len()) => (),
-      true => {
-        if(!self.is_char_boundary(new_len), {
-          __yo_panic("String.truncate: new_len is not a char boundary");
-        });
-        // In place, like `clear`: no copy of the kept prefix (the compiler
-        // truncates its ~110 MB code buffer this way).
-        self._bytes.truncate(new_len);
-      }
-    );
+    (mut(start) : usize) = usize(0);
+    (mut(made) : usize) = usize(1);
+    while(made < n, {
+      rest := &self(start .. self.len());
+      match(
+        separator.index_in(rest, usize(0)),
+        .Some(at) => {
+          out.push(rest._owned(usize(0), at));
+          start = (start + (at + separator.length_in(rest, at)));
+          made = (made + usize(1));
+        },
+        .None => {
+          made = n;
+        }
+      );
+    });
+    out.push(self._owned(start, self.len()));
+    out
   }),
   /// `self` with every leading occurrence of `pat` removed — Rust's
   /// `trim_start_matches`. Repeats, so `"aaab".trim_start_matches("a")` is
@@ -1605,56 +1244,46 @@ impl(
   ///
   /// A ZERO-WIDTH pattern (the empty string, a regex matching empty) strips
   /// nothing and terminates rather than spinning.
-  trim_start_matches : (fn(generic(P : ?Sized), self : &Self, pat : &P, where(P <: Pattern)) -> Self)({
-    (mut(out) : Self) = self.substring(usize(0), self.len());
+  trim_start_matches : (fn(generic(P : ?Sized), self : &Self, pat : &P, where(P <: Pattern)) -> String)({
+    (mut(start) : usize) = usize(0);
     while(true, {
-      before := out.len();
-      match(
-        out.strip_prefix(pat),
-        .Some(rest) => {
-          out = rest;
-        },
-        .None => {
-          break;
-        }
-      );
-      cond(
-        (out.len() == before) => {
-          break;
-        },
-        true => ()
-      );
+      rest := &self(start .. self.len());
+      if(!pat.is_prefix_of(rest, usize(0)), {
+        break;
+      });
+      w := pat.length_in(rest, usize(0));
+      if(w == usize(0), {
+        break;
+      });
+      start = (start + w);
     });
-    out
+    self._owned(start, self.len())
   }),
   /// `self` with every trailing occurrence of `pat` removed — Rust's
   /// `trim_end_matches`. Repeats, and terminates on a zero-width pattern.
-  trim_end_matches : (fn(generic(P : ?Sized), self : &Self, pat : &P, where(P <: Pattern)) -> Self)({
-    (mut(out) : Self) = self.substring(usize(0), self.len());
+  trim_end_matches : (fn(generic(P : ?Sized), self : &Self, pat : &P, where(P <: Pattern)) -> String)({
+    (mut(end) : usize) = self.len();
     while(true, {
-      before := out.len();
+      head := &self(usize(0) .. end);
       match(
-        out.strip_suffix(pat),
-        .Some(rest) => {
-          out = rest;
+        pat.last_index_in(head, usize.MAX),
+        .Some(at) => {
+          if(((at + pat.length_in(head, at)) != end) || (at == end), {
+            break;
+          });
+          end = at;
         },
         .None => {
           break;
         }
       );
-      cond(
-        (out.len() == before) => {
-          break;
-        },
-        true => ()
-      );
     });
-    out
+    self._owned(usize(0), end)
   }),
   /// `self` with every leading AND trailing occurrence of `pat` removed —
   /// Rust's `trim_matches`.
-  trim_matches : (fn(generic(P : ?Sized), self : &Self, pat : &P, where(P <: Pattern)) -> Self)(
-    self.trim_start_matches(pat).trim_end_matches(pat)
+  trim_matches : (fn(generic(P : ?Sized), self : &Self, pat : &P, where(P <: Pattern)) -> String)(
+    self.trim_start_matches(pat).as_str().trim_end_matches(pat)
   ),
   /// `self` cut at every occurrence of `separator` — Rust's `str::split`,
   /// but EAGER: the pieces come back as an `ArrayList(String)`, not a lazy
@@ -1670,20 +1299,233 @@ impl(
   /// (JavaScript's `"abc".split("")`), so `"abc".split("")` is
   /// `["a", "b", "c"]` — not Rust's `["", "a", "b", "c", ""]`. It is pinned to
   /// the rune vocabulary on purpose: a byte-wise split would hand back
-  /// fragments that are not valid UTF-8 now that `len()` counts bytes.
+  /// fragments that are not valid UTF-8.
   split : (fn(generic(P : ?Sized), self : &Self, separator : &P, where(P <: Pattern)) -> ArrayList(String))(
     separator.split_of(self)
   ),
-  /// `split`'s pieces from the RIGHT — Rust's `rsplit`.
-  ///
-  /// The pieces are the same ones `split` produces; only the ORDER is
-  /// reversed, so `"a.b.c".rsplit(".")` is `["c", "b", "a"]`. (Rust's returns
-  /// a lazy iterator; Yo's `split` already returns the whole list, so this
-  /// reverses it.)
+  /// `split`'s pieces from the RIGHT — Rust's `rsplit`: the same pieces in
+  /// reverse order, so `"a.b.c".rsplit(".")` is `["c", "b", "a"]`.
   rsplit : (fn(generic(P : ?Sized), self : &Self, separator : &P, where(P <: Pattern)) -> ArrayList(String))({
     mut(parts) := self.split(separator);
     parts.reverse();
     parts
+  }),
+  /// Split at the FIRST occurrence of `separator`: `.Some((before; after))`
+  /// with the separator itself removed, or `.None` when it never occurs.
+  /// Rust's `str::split_once`. A zero-width separator (empty string pattern,
+  /// regex matching empty) splits before the first rune.
+  split_once : (
+    fn(generic(P : ?Sized), self : &Self, separator : &P, where(P <: Pattern)) -> Option(
+      (
+        String;
+        String
+      )
+    )
+  )(
+    match(
+      separator.index_in(self, usize(0)),
+      .Some(at) => .Some((self._owned(usize(0), at), self._owned(at + separator.length_in(self, at), self.len()))),
+      .None => .None
+    )
+  ),
+  /// `self` without `prefix`, or `.None` when `self` does not start with it.
+  /// Rust's `str::strip_prefix`.
+  strip_prefix : (fn(generic(P : ?Sized), self : &Self, prefix : &P, where(P <: Pattern)) -> Option(String))(
+    cond(
+      prefix.is_prefix_of(self, usize(0)) => .Some(self._owned(prefix.length_in(self, usize(0)), self.len())),
+      true => .None
+    )
+  ),
+  /// `self` without `suffix`, or `.None` when `self` does not end with it.
+  /// Rust's `str::strip_suffix`. The LAST starting occurrence of the suffix
+  /// is the one stripped (so `"aaa".strip_suffix("aa")` is `.Some("a")`,
+  /// like Rust).
+  strip_suffix : (fn(generic(P : ?Sized), self : &Self, suffix : &P, where(P <: Pattern)) -> Option(String))(
+    match(
+      suffix.last_index_in(self, usize.MAX),
+      .Some(at) => cond(
+        ((at + suffix.length_in(self, at)) == self.len()) => .Some(self._owned(usize(0), at)),
+        true => .None
+      ),
+      .None => .None
+    )
+  ),
+  // The left-to-right scanner behind `replace` and `replacen`. When `bounded`
+  // it stops after `limit` replacements and copies the rest verbatim;
+  // `limit == 0` with `bounded` replaces nothing.
+  _replace_scan : (
+    fn(
+      generic(P : ?Sized),
+      self : &Self,
+      search_value : &P,
+      new_value : &str,
+      limit : usize,
+      bounded : bool,
+      where(P <: Pattern)
+    ) -> String
+  )({
+    (n : usize) = self.len();
+    mut(out) := ArrayList(u8).new();
+    (mut(cut) : usize) = usize(0);
+    (mut(done) : usize) = usize(0);
+    mut(pos) := usize(0);
+    while(pos <= n, {
+      cond(
+        // Budget spent: leave the loop so the tail copy below runs from `cut`.
+        (bounded && (done >= limit)) => {
+          pos = (n + usize(1));
+        },
+        true => match(
+          search_value.index_in(self, pos),
+          .Some(at) => {
+            if(at > cut, {
+              out.extend_from_ptr(self.ptr().add(cut), at - cut);
+            });
+            if(new_value.len() > usize(0), {
+              out.extend_from_ptr(new_value.ptr(), new_value.len());
+            });
+            done = (done + usize(1));
+            mlen := search_value.length_in(self, at);
+            (after : usize) = (at + mlen);
+            cut = after;
+            cond(
+              // Zero-width match: step one rune past it so the scan always
+              // makes progress.
+              (mlen == usize(0)) => {
+                cond(
+                  (after >= n) => {
+                    pos = (after + usize(1));
+                  },
+                  true => {
+                    pos = (after + utf8.decode_str_lossy(self, after).width);
+                  }
+                );
+              },
+              true => {
+                pos = after;
+              }
+            );
+          },
+          .None => {
+            pos = (n + usize(1));
+          }
+        )
+      );
+    });
+    if(cut < n, {
+      out.extend_from_ptr(self.ptr().add(cut), n - cut);
+    });
+    String(_bytes : out)
+  }),
+  /// Replace EVERY occurrence of `search_value` with `new_value` (D10 —
+  /// Rust's `str::replace`).
+  ///
+  /// `search_value` is any `Pattern` — a `str`, a `String`, a single `rune`, or
+  /// a compiled `Regex`. A zero-width match inserts `new_value` between every
+  /// pair of runes and at both ends — Rust's `"abc".replace("", "-") ==
+  /// "-a-b-c-"` — by stepping one rune past each zero-width match so the scan
+  /// always advances. Returns `self` unchanged when the pattern never matches.
+  replace : (fn(generic(P : ?Sized), self : &Self, search_value : &P, new_value : &str, where(P <: Pattern)) -> String)(
+    self._replace_scan(search_value, new_value, usize(0), false)
+  ),
+  /// Replace the first `count` occurrences of `search_value` with `new_value`,
+  /// leaving any later ones alone — Rust's `str::replacen`. `count == 0`
+  /// returns `self` unchanged.
+  replacen : (
+    fn(
+      generic(P : ?Sized),
+      self : &Self,
+      search_value : &P,
+      new_value : &str,
+      count : usize,
+      where(P <: Pattern)
+    ) -> String
+  )(
+    self._replace_scan(search_value, new_value, count, true)
+  )
+);
+/// `String`'s pattern-search methods: each reads the string's text, so it
+/// forwards to the `str` method of the same name.
+impl(
+  String,
+  starts_with : (fn(generic(P : ?Sized), self : &Self, prefix : &P, (position : usize) ?= 0, where(P <: Pattern)) -> bool)(
+    self.as_str().starts_with(prefix, position)
+  ),
+  ends_with : (fn(generic(P : ?Sized), self : &Self, suffix : &P, (end_position : usize) ?= usize.MAX, where(P <: Pattern)) -> bool)(
+    self.as_str().ends_with(suffix, end_position)
+  ),
+  contains : (fn(generic(P : ?Sized), self : &Self, substr : &P, (from_index : usize) ?= 0, where(P <: Pattern)) -> bool)(
+    self.as_str().contains(substr, from_index)
+  ),
+  find : (fn(generic(P : ?Sized), self : &Self, substr : &P, (from_index : usize) ?= 0, where(P <: Pattern)) -> Option(usize))(
+    self.as_str().find(substr, from_index)
+  ),
+  rfind : (fn(generic(P : ?Sized), self : &Self, substr : &P, (from_index : usize) ?= usize.MAX, where(P <: Pattern)) -> Option(usize))(
+    self.as_str().rfind(substr, from_index)
+  ),
+  splitn : (fn(generic(P : ?Sized), self : &Self, n : usize, separator : &P, where(P <: Pattern)) -> ArrayList(String))(
+    self.as_str().splitn(n, separator)
+  ),
+  trim_start_matches : (fn(generic(P : ?Sized), self : &Self, pat : &P, where(P <: Pattern)) -> Self)(
+    self.as_str().trim_start_matches(pat)
+  ),
+  trim_end_matches : (fn(generic(P : ?Sized), self : &Self, pat : &P, where(P <: Pattern)) -> Self)(
+    self.as_str().trim_end_matches(pat)
+  ),
+  trim_matches : (fn(generic(P : ?Sized), self : &Self, pat : &P, where(P <: Pattern)) -> Self)(
+    self.as_str().trim_matches(pat)
+  ),
+  split : (fn(generic(P : ?Sized), self : &Self, separator : &P, where(P <: Pattern)) -> ArrayList(String))(
+    self.as_str().split(separator)
+  ),
+  rsplit : (fn(generic(P : ?Sized), self : &Self, separator : &P, where(P <: Pattern)) -> ArrayList(String))(
+    self.as_str().rsplit(separator)
+  ),
+  split_once : (
+    fn(generic(P : ?Sized), self : &Self, separator : &P, where(P <: Pattern)) -> Option(
+      (
+        String;
+        String
+      )
+    )
+  )(
+    self.as_str().split_once(separator)
+  ),
+  strip_prefix : (fn(generic(P : ?Sized), self : &Self, prefix : &P, where(P <: Pattern)) -> Option(Self))(
+    self.as_str().strip_prefix(prefix)
+  ),
+  strip_suffix : (fn(generic(P : ?Sized), self : &Self, suffix : &P, where(P <: Pattern)) -> Option(Self))(
+    self.as_str().strip_suffix(suffix)
+  ),
+  replace : (fn(generic(P : ?Sized), self : &Self, search_value : &P, new_value : &Self, where(P <: Pattern)) -> Self)(
+    self.as_str().replace(search_value, new_value.as_str())
+  ),
+  replacen : (
+    fn(
+      generic(P : ?Sized),
+      self : &Self,
+      search_value : &P,
+      new_value : &Self,
+      count : usize,
+      where(P <: Pattern)
+    ) -> Self
+  )(
+    self.as_str().replacen(search_value, new_value.as_str(), count)
+  ),
+  /// Shorten to `new_len` BYTES, panicking if that is not a char boundary —
+  /// Rust's `truncate`. A longer `new_len` is a no-op.
+  truncate : (fn(self : &mut Self, new_len : usize) -> unit)({
+    cond(
+      (new_len >= self.len()) => (),
+      true => {
+        if(!self._on_boundary(new_len), {
+          __yo_panic("String.truncate: new_len is not a char boundary");
+        });
+        // In place, like `clear`: no copy of the kept prefix (the compiler
+        // truncates its ~110 MB code buffer this way).
+        self._bytes.truncate(new_len);
+      }
+    );
   }),
   /// Insert `s` at BYTE index `idx`, shifting the rest right — Rust's
   /// `insert_str`.
@@ -1695,7 +1537,7 @@ impl(
     if(idx > self.len(), {
       __yo_panic("String.insert_str: index out of bounds");
     });
-    if(!self.is_char_boundary(idx), {
+    if(!self._on_boundary(idx), {
       __yo_panic("String.insert_str: index is not a char boundary");
     });
     head := self.substring(usize(0), idx);
@@ -1743,7 +1585,7 @@ impl(
     // block and a forward method reference across impl blocks is not resolved
     // yet, so the walk is inlined here.
     (mut(start) : usize) = (self.len() - usize(1));
-    while((start > usize(0)) && !self.is_char_boundary(start), {
+    while((start > usize(0)) && !self._on_boundary(start), {
       start = (start - usize(1));
     });
     r := match(
@@ -1753,169 +1595,7 @@ impl(
     );
     self.truncate(start);
     Option(rune).Some(r)
-  }),
-  /// Split at the FIRST occurrence of `separator`: `.Some((before; after))`
-  /// with the separator itself removed, or `.None` when it never occurs.
-  /// Rust's `str::split_once`. A zero-width separator (empty string pattern,
-  /// regex matching empty) splits before the first rune.
-  split_once : (
-    fn(generic(P : ?Sized), self : &Self, separator : &P, where(P <: Pattern)) -> Option(
-      (
-        String;
-        String
-      )
-    )
-  )({
-    (first : Option(usize)) = separator.index_in(self, usize(0));
-    match(
-      first,
-      .Some(at) => {
-        (after : usize) = (at + separator.length_in(self, at));
-        .Some((self.substring(usize(0), at), self.substring(after, self.len())))
-      },
-      .None => .None
-    )
-  }),
-  /// `self` without `prefix`, or `.None` when `self` does not start with it.
-  /// Rust's `str::strip_prefix`.
-  strip_prefix : (fn(generic(P : ?Sized), self : &Self, prefix : &P, where(P <: Pattern)) -> Option(Self))({
-    (hit : bool) = prefix.is_prefix_of(self, usize(0));
-    cond(
-      hit => .Some(self.substring(prefix.length_in(self, usize(0)), self.len())),
-      true => .None
-    )
-  }),
-  /// `self` without `suffix`, or `.None` when `self` does not end with it.
-  /// Rust's `str::strip_suffix`. The LAST starting occurrence of the suffix
-  /// is the one stripped (so `"aaa".strip_suffix("aa")` is `.Some("a")`,
-  /// like Rust).
-  strip_suffix : (fn(generic(P : ?Sized), self : &Self, suffix : &P, where(P <: Pattern)) -> Option(Self))({
-    (last : Option(usize)) = suffix.last_index_in(self, usize.MAX);
-    match(
-      last,
-      .Some(at) => {
-        (end : usize) = (at + suffix.length_in(self, at));
-        cond(
-          (end == self.len()) => .Some(self.substring(usize(0), at)),
-          true => .None
-        )
-      },
-      .None => .None
-    )
-  }),
-  /// Shared left-to-right scanner behind `replace` and `replacen`. When `bounded` is true it stops after `limit`
-  /// replacements and copies the rest of the string verbatim; `limit == 0`
-  /// with `bounded` replaces nothing.
-  _replace_scan : (
-    fn(
-      generic(P : ?Sized),
-      self : &Self,
-      search_value : &P,
-      new_value : &Self,
-      limit : usize,
-      bounded : bool,
-      where(P <: Pattern)
-    ) -> Self
-  )({
-    self_bytes := &self._bytes;
-    (n : usize) = self_bytes.len();
-    mut(out) := ArrayList(u8).new();
-    nv_bytes := &new_value._bytes;
-    (mut(cut) : usize) = usize(0);
-    (mut(done) : usize) = usize(0);
-    mut(pos) := usize(0);
-    while(pos <= n, {
-      cond(
-        // Budget spent: leave the loop so the tail copy below runs. It
-        // copies from `cut`, which is exactly the unreplaced remainder.
-        (bounded && (done >= limit)) => {
-          pos = (n + usize(1));
-        },
-        true => match(
-          search_value.index_in(self, pos),
-          .Some(at) => {
-            // bytes between the last cut and this match
-            if(at > cut, {
-              match(
-                self_bytes.ptr(),
-                .Some(p) => out.extend_from_ptr(p.add(cut), at - cut),
-                .None => ()
-              );
-            });
-            match(
-              nv_bytes.ptr(),
-              .Some(p) => out.extend_from_ptr(p, nv_bytes.len()),
-              .None => ()
-            );
-            done = (done + usize(1));
-            mlen := search_value.length_in(self, at);
-            (after : usize) = (at + mlen);
-            cut = after;
-            cond(
-              // Zero-width match: advance one rune so the next scan starts
-              // after the character the insertion sits beside — and the loop
-              // always makes progress.
-              (mlen == usize(0)) => {
-                cond(
-                  (after >= n) => {
-                    pos = (after + usize(1));
-                  },
-                  true => {
-                    d := utf8.decode_lossy(&self_bytes.*, after);
-                    pos = (after + d.width);
-                  }
-                );
-              },
-              true => {
-                pos = after;
-              }
-            );
-          },
-          .None => {
-            pos = (n + usize(1));
-          }
-        )
-      );
-    });
-    if(cut < n, {
-      match(
-        self_bytes.ptr(),
-        .Some(p) => out.extend_from_ptr(p.add(cut), n - cut),
-        .None => ()
-      );
-    });
-    String.from_bytes(out)
-  }),
-  /// Replace EVERY occurrence of `search_value` with `new_value` (D10 —
-  /// Rust's `str::replace`).
-  ///
-  /// `search_value` is any `Pattern` — a `str`, a `String`, a single `rune`, or
-  /// a compiled `Regex`. A zero-width match inserts `new_value` between every
-  /// pair of runes and at both ends — Rust's `"abc".replace("", "-") ==
-  /// "-a-b-c-"` — by stepping one rune past each zero-width match so the scan
-  /// always advances. Returns `self` unchanged when the pattern never matches.
-  ///
-  /// `replacen` is the bounded count.
-  replace : (fn(generic(P : ?Sized), self : &Self, search_value : &P, new_value : &Self, where(P <: Pattern)) -> Self)(
-    Self._replace_scan(self, search_value, new_value, usize(0), false)
-  ),
-  /// Replace the first `count` occurrences of `search_value` with `new_value`,
-  /// leaving any later ones alone — Rust's `str::replacen`.
-  ///
-  /// `replacen(p, v, usize(1))` replaces the first occurrence only.
-  /// `count == 0` returns `self` unchanged.
-  replacen : (
-    fn(
-      generic(P : ?Sized),
-      self : &Self,
-      search_value : &P,
-      new_value : &Self,
-      count : usize,
-      where(P <: Pattern)
-    ) -> Self
-  )(
-    Self._replace_scan(self, search_value, new_value, count, true)
-  )
+  })
 );
 /// Hash trait implementation — FNV-1a hash over the string's bytes.
 /// Bytes are read through the raw buffer pointer (same pattern as `==`'s
@@ -1952,169 +1632,139 @@ impl(
 /// `next_back` half of the string iterators: UTF-8 is self-synchronising, so
 /// walking back over continuation bytes finds the previous rune's first byte
 /// without any table.
-_prev_rune_start :: (fn(s : &String, at : usize) -> usize)({
+_prev_rune_start :: (fn(s : &str, at : usize) -> usize)({
   (mut(i) : usize) = (at - usize(1));
   while((i > usize(0)) && !s.is_char_boundary(i), {
     i = (i - usize(1));
   });
   i
 });
-/// Rune iterator for `String` — yields decoded runes. Produced by `chars()`
-/// and by `into_iter()`, and double-ended (`next_back`), so `.rev()` works.
-/// Built on `std/encoding/utf8`, and inherits its malformed-input behaviour:
-/// iteration STOPS at the first byte sequence that will not decode rather
-/// than substituting a replacement character.
-StringChars :: struct(
-  _string : String,
-  _byte_index : usize,
-  /// Exclusive BACK cursor, moved by `next_back`. The two ends have met when
-  /// `_end <= _byte_index`, which is what makes forward and backward
-  /// iteration composable on one iterator.
-  _end : usize
+/// Rune iterator over a borrowed `str` — Rust's `Chars<'a>`. Produced by
+/// `chars()`, and double-ended (`next_back`), so `.rev()` works. The string is
+/// frozen while the iterator lives. Built on `std/encoding/utf8`: iteration
+/// STOPS at the first byte sequence that will not decode rather than
+/// substituting a replacement character.
+StringChars :: (fn(comptime(p) : Origin) -> comptime(Type))(
+  struct(
+    _str : &(str, p),
+    _byte_index : usize,
+    /// Exclusive BACK cursor, moved by `next_back`. The two ends have met when
+    /// `_end <= _byte_index`, which is what makes forward and backward
+    /// iteration composable on one iterator.
+    _end : usize
+  )
 );
-derive(StringChars, Clone);
 impl(
-  StringChars,
+  generic(p : Origin),
+  StringChars(p),
   Iterator(
     Item : rune,
-    next : (fn(self : &mut Self) -> Option(rune))({
-      al := &self._string._bytes;
+    next : (fn(self : &mut Self) -> Option(rune))(
       cond(
         (self._byte_index >= self._end) => .None,
         true => {
-          first_byte_opt := al.get(self._byte_index);
-          match(
-            first_byte_opt,
-            .Some(first_byte) => {
-              (byte_len : usize) = utf8.step_len(first_byte);
-              r := self._string._decode_rune_at(self._byte_index);
-              self._byte_index = (self._byte_index + byte_len);
-              r
-            },
-            .None => .None
-          )
+          at := self._byte_index;
+          (byte_len : usize) = utf8.step_len(self._str.as_bytes()(at));
+          self._byte_index = (at + byte_len);
+          self._str._decode_rune_at(at)
         }
       )
-    })
+    )
   )
 );
 /// `chars()` from the back — this is what makes `s.chars().rev()` work, via
 /// the prelude's blanket `rev` over `DoubleEndedIterator` (promised by D4).
 impl(
-  StringChars,
+  generic(p : Origin),
+  StringChars(p),
   DoubleEndedIterator(
     Item : rune,
     next_back : (fn(self : &mut Self) -> Option(rune))(
       cond(
-        (self._end <= self._byte_index) => Option(rune).None,
+        (self._end <= self._byte_index) => .None,
         true => {
-          start := _prev_rune_start(&self._string, self._end);
-          r := self._string._decode_rune_at(start);
+          start := _prev_rune_start(self._str, self._end);
           self._end = start;
-          r
+          self._str._decode_rune_at(start)
         }
       )
     )
   )
 );
-/// Byte iterator for `String` — yields raw UTF-8 bytes.
-/// Used by `bytes()`.
-StringBytes :: struct(
-  _string : String,
-  _index : usize,
-  /// Exclusive BACK cursor — see `StringChars._end`.
-  _end : usize
-);
-impl(
-  StringBytes,
-  Iterator(
-    Item : u8,
-    next : (fn(self : &mut Self) -> Option(u8))({
-      al := &self._string._bytes;
-      cond(
-        (self._index >= self._end) => .None,
-        true => {
-          byte_opt := al.get(self._index);
-          self._index = (self._index + usize(1));
-          byte_opt
-        }
-      )
-    })
+/// Byte iterator over a borrowed `str` — Rust's `Bytes<'a>`, yielding the raw
+/// UTF-8 bytes. Produced by `bytes()`.
+StringBytes :: (fn(comptime(p) : Origin) -> comptime(Type))(
+  struct(
+    _str : &(str, p),
+    _index : usize,
+    /// Exclusive BACK cursor — see `StringChars._end`.
+    _end : usize
   )
 );
 impl(
-  StringBytes,
+  generic(p : Origin),
+  StringBytes(p),
+  Iterator(
+    Item : u8,
+    next : (fn(self : &mut Self) -> Option(u8))(
+      cond(
+        (self._index >= self._end) => .None,
+        true => {
+          at := self._index;
+          self._index = (at + usize(1));
+          .Some(self._str.as_bytes()(at))
+        }
+      )
+    )
+  )
+);
+impl(
+  generic(p : Origin),
+  StringBytes(p),
   DoubleEndedIterator(
     Item : u8,
     next_back : (fn(self : &mut Self) -> Option(u8))(
       cond(
-        (self._end <= self._index) => Option(u8).None,
+        (self._end <= self._index) => .None,
         true => {
           self._end = (self._end - usize(1));
-          {
-            al := &self._string._bytes;
-            al.get(self._end)
-          }
+          .Some(self._str.as_bytes()(self._end))
         }
       )
     )
   )
 );
-/// `(byte_offset, rune)` iterator for `String` — yields each rune together with
-/// the byte offset it starts at. Used by `char_indices()`.
+/// `(byte_offset, rune)` iterator over a borrowed `str` — Rust's
+/// `CharIndices<'a>`, yielding each rune with the byte offset it starts at.
+/// Produced by `char_indices()`.
 ///
 /// Walks in lockstep with `StringChars`: same runes, same stopping point on
 /// malformed input. The offsets it yields are exactly the indices
 /// `is_char_boundary` answers `true` for (on well-formed UTF-8).
-StringCharIndices :: struct(
-  _string : String,
-  _byte_index : usize,
-  /// Exclusive BACK cursor — see `StringChars._end`.
-  _end : usize
+StringCharIndices :: (fn(comptime(p) : Origin) -> comptime(Type))(
+  struct(
+    _str : &(str, p),
+    _byte_index : usize,
+    /// Exclusive BACK cursor — see `StringChars._end`.
+    _end : usize
+  )
 );
 impl(
-  StringCharIndices,
+  generic(p : Origin),
+  StringCharIndices(p),
   Iterator(
     Item : Tuple(usize, rune),
-    next : (fn(self : &mut Self) -> Option(Tuple(usize, rune)))({
-      al := &self._string._bytes;
+    next : (fn(self : &mut Self) -> Option(Tuple(usize, rune)))(
       cond(
         (self._byte_index >= self._end) => .None,
         true => {
           offset := self._byte_index;
-          first_byte_opt := al.get(offset);
+          (byte_len : usize) = utf8.step_len(self._str.as_bytes()(offset));
+          self._byte_index = (offset + byte_len);
           match(
-            first_byte_opt,
-            .Some(first_byte) => {
-              (byte_len : usize) = utf8.step_len(first_byte);
-              self._byte_index = (offset + byte_len);
-              match(
-                self._string._decode_rune_at(offset),
-                .Some(r) => .Some((offset, r)),
-                .None => .None
-              )
-            },
+            self._str._decode_rune_at(offset),
+            .Some(r) => .Some((offset, r)),
             .None => .None
-          )
-        }
-      )
-    })
-  )
-);
-impl(
-  StringCharIndices,
-  DoubleEndedIterator(
-    Item : Tuple(usize, rune),
-    next_back : (fn(self : &mut Self) -> Option(Tuple(usize, rune)))(
-      cond(
-        (self._end <= self._byte_index) => Option(Tuple(usize, rune)).None,
-        true => {
-          start := _prev_rune_start(&self._string, self._end);
-          self._end = start;
-          match(
-            self._string._decode_rune_at(start),
-            .Some(r) => Option(Tuple(usize, rune)).Some((start, r)),
-            .None => Option(Tuple(usize, rune)).None
           )
         }
       )
@@ -2122,26 +1772,152 @@ impl(
   )
 );
 impl(
+  generic(p : Origin),
+  StringCharIndices(p),
+  DoubleEndedIterator(
+    Item : Tuple(usize, rune),
+    next_back : (fn(self : &mut Self) -> Option(Tuple(usize, rune)))(
+      cond(
+        (self._end <= self._byte_index) => .None,
+        true => {
+          start := _prev_rune_start(self._str, self._end);
+          self._end = start;
+          match(
+            self._str._decode_rune_at(start),
+            .Some(r) => .Some((start, r)),
+            .None => .None
+          )
+        }
+      )
+    )
+  )
+);
+/// Line iterator over a borrowed `str` — Rust's `Lines<'a>`: one line at a
+/// time, split on `\n`, without the newline and without ONE trailing `\r`
+/// (so a Windows `\r\n` ends a line as `\n` does). Each line is an owned
+/// `String` until stage 2 (plans/backlog/STD_RUST_ALIGNMENT.md §3.2).
+/// Produced by `lines()`.
+StringLines :: (fn(comptime(p) : Origin) -> comptime(Type))(
+  struct(
+    _str : &(str, p),
+    _byte_index : usize,
+    /// Exclusive BACK cursor — see `StringChars._end`.
+    _end : usize
+  )
+);
+/// A line's content, with ONE trailing `\r` dropped: only one goes, since
+/// `"a\r\r\n"` really does end with a `\r`.
+_line_slice :: (fn(s : &str, start : usize, stop : usize) -> String)({
+  (mut(cut) : usize) = stop;
+  if((cut > start) && (s.as_bytes()(cut - usize(1)) == u8(13)), {
+    cut = (cut - usize(1));
+  });
+  s._owned(start, cut)
+});
+impl(
+  generic(p : Origin),
+  StringLines(p),
+  Iterator(
+    Item : String,
+    next : (fn(self : &mut Self) -> Option(String))({
+      stop := self._end;
+      if(self._byte_index >= stop, {
+        return(.None);
+      });
+      bs := self._str.as_bytes();
+      start := self._byte_index;
+      (mut(i) : usize) = start;
+      while((i < stop) && (bs(i) != u8(10)), i = (i + usize(1)), ());
+      self._byte_index = cond(
+        (i < stop) => (i + usize(1)),
+        true => stop
+      );
+      .Some(_line_slice(self._str, start, i))
+    })
+  )
+);
+/// `lines()` from the back.
+///
+/// The mirror of `next`'s rule that a trailing `\n` TERMINATES the last line
+/// rather than starting an empty one after it: the first thing `next_back`
+/// does is step over one such newline.
+impl(
+  generic(p : Origin),
+  StringLines(p),
+  DoubleEndedIterator(
+    Item : String,
+    next_back : (fn(self : &mut Self) -> Option(String))({
+      if(self._end <= self._byte_index, {
+        return(.None);
+      });
+      bs := self._str.as_bytes();
+      (mut(stop) : usize) = self._end;
+      if(bs(stop - usize(1)) == u8(10), {
+        stop = (stop - usize(1));
+      });
+      // Scan back for the newline that ends the PREVIOUS line; the line we
+      // are yielding starts just after it.
+      (mut(line_start) : usize) = self._byte_index;
+      (mut(k) : usize) = stop;
+      while(k > self._byte_index, {
+        k = (k - usize(1));
+        if(bs(k) == u8(10), {
+          line_start = (k + usize(1));
+          break;
+        });
+      });
+      self._end = cond(
+        (line_start > self._byte_index) => (line_start - usize(1)),
+        true => self._byte_index
+      );
+      .Some(_line_slice(self._str, line_start, stop))
+    })
+  )
+);
+impl(
+  str,
+  /// The runes, decoded — Rust's `chars()`. The iterator borrows the string.
+  /// The rune count is `s.chars().count()` (O(n)).
+  chars : (fn(self : &Self) -> StringChars(self))(
+    StringChars(self)(_str : self, _byte_index : usize(0), _end : self.len())
+  ),
+  /// The raw UTF-8 bytes — Rust's `bytes()`. The iterator borrows the string;
+  /// `s.as_bytes()(i)` reads one byte.
+  bytes : (fn(self : &Self) -> StringBytes(self))(
+    StringBytes(self)(_str : self, _index : usize(0), _end : self.len())
+  ),
+  /// `(byte_offset, rune)` pairs — Rust's `char_indices()`: `_0` is the byte
+  /// offset the rune starts at, `_1` the rune. The iterator borrows the string.
+  char_indices : (fn(self : &Self) -> StringCharIndices(self))(
+    StringCharIndices(self)(_str : self, _byte_index : usize(0), _end : self.len())
+  ),
+  /// The lines — Rust's `lines()`: split on `\n`, each without its newline
+  /// and without one trailing `\r`. The iterator borrows the string.
+  ///
+  /// ## Example
+  /// ```yo
+  /// s := `hello\nworld`;
+  /// mut(iter) := s.lines();
+  /// assert(iter.next() == .Some(`hello`), "first line");
+  /// assert(iter.next() == .Some(`world`), "second line");
+  /// assert(iter.next() == .None, "done");
+  /// ```
+  lines : (fn(self : &Self) -> StringLines(self))(
+    StringLines(self)(_str : self, _byte_index : usize(0), _end : self.len())
+  )
+);
+impl(
   String,
-  /// Returns a rune iterator over the string's Unicode characters. The
-  /// iterator owns the string: `chars` takes it by value (lookahead D20), so
-  /// a string read again afterwards is walked as `s.clone().chars()` once
-  /// `String` is a value type; until then the by-value receiver shares it.
-  chars : (fn(self : Self) -> StringChars)({
-    n := self.len();
-    StringChars(_string : self, _byte_index : usize(0), _end : n)
-  }),
-  /// Returns a byte iterator over the string's raw UTF-8 bytes. Consumes the
-  /// string, as `chars` does.
-  bytes : (fn(self : Self) -> StringBytes)({
-    n := self.len();
-    StringBytes(_string : self, _index : usize(0), _end : n)
-  }),
-  /// Consume the string and return a rune iterator (default iteration)
-  into_iter : (fn(self : Self) -> StringChars)({
-    n := self.len();
-    StringChars(_string : self, _byte_index : usize(0), _end : n)
-  })
+  /// The runes — `str`'s `chars()` on the string's text.
+  chars : (fn(self : &Self) -> StringChars(self))(self.as_str().chars()),
+  /// The bytes — `str`'s `bytes()` on the string's text.
+  bytes : (fn(self : &Self) -> StringBytes(self))(self.as_str().bytes()),
+  /// The `(byte_offset, rune)` pairs — `str`'s `char_indices()`.
+  char_indices : (fn(self : &Self) -> StringCharIndices(self))(self.as_str().char_indices()),
+  /// The lines — `str`'s `lines()`.
+  lines : (fn(self : &Self) -> StringLines(self))(self.as_str().lines()),
+  /// `n` copies of the string — `str`'s `repeat`.
+  repeat : (fn(self : &Self, n : usize) -> Self)(self.as_str().repeat(n))
 );
 /// === Rune-aware indexing (D4 vocabulary) ===
 ///
@@ -2154,28 +1930,8 @@ impl(
 /// no char-indexed slicing and no second length method; `is_char_boundary`
 /// / `floor_char_boundary` / `ceil_char_boundary` / `try_substring` are how
 /// byte arithmetic stays on boundaries.
-///
-/// `char_indices` is built on `std/encoding/utf8` and — like `chars()` —
-/// stops at the first byte sequence that will not decode. The boundary
-/// functions and `try_substring` are pure byte classification
-/// (`utf8.is_boundary`) and cannot fail.
-///
-/// (`is_char_boundary` is NOT defined here — it lives beside `at` in the main
-/// `impl` block, because an `impl` block cannot call forward into a later one
-/// and `at`/`substring` need it.)
 impl(
   String,
-  /// Iterate `(byte_offset, rune)` pairs — Rust's `char_indices()`.
-  ///
-  /// `_0` is the byte offset the rune starts at, `_1` is the rune. This is
-  /// the replacement for the `while(i < s.len()) { s.at(i) }` shape, which
-  /// now visits continuation bytes and hands back `.None` at each of them.
-  ///
-  /// Consumes the string, as `chars` does (lookahead D20).
-  char_indices : (fn(self : Self) -> StringCharIndices)({
-    n := self.len();
-    StringCharIndices(_string : self, _byte_index : usize(0), _end : n)
-  }),
   /// The largest byte offset `<= index` that sits on a rune boundary.
   ///
   /// `index` is clamped to `len()` first, so the answer is always a
@@ -2237,10 +1993,10 @@ impl(
     if(end > n, {
       return(.None);
     });
-    if(!self.is_char_boundary(start), {
+    if(!self._on_boundary(start), {
       return(.None);
     });
-    if(!self.is_char_boundary(end), {
+    if(!self._on_boundary(end), {
       return(.None);
     });
     if(start == end, {
@@ -2258,196 +2014,6 @@ impl(
     };
     .Some(Self(_bytes : new_bytes))
   })
-);
-// === String utility methods ===
-/// Line iterator for `String` — yields one line at a time (split on `\n`).
-/// The trailing newline is not included in each yielded line.
-/// Used by `lines()`.
-StringLines :: struct(
-  _string : String,
-  _byte_index : usize,
-  /// Exclusive BACK cursor — see `StringChars._end`.
-  _end : usize
-);
-derive(StringLines, Clone);
-/// A line's content, with ONE trailing `\r` dropped.
-///
-/// `lines()` splits on `\n` and must not leave the carriage return of a
-/// Windows `\r\n` at the end of the line — Rust's `str::lines` strips it, and
-/// a reader that forgot to would silently compare unequal against every
-/// literal. Only one `\r` goes: `"a\r\r\n"` really does end with a `\r`.
-_line_slice :: (fn(al : &ArrayList(u8), start : usize, stop : usize) -> String)({
-  (mut(cut) : usize) = stop;
-  cond(
-    (cut > start) => match(
-      al.get(cut - usize(1)),
-      .Some(last) => cond(
-        (last == u8(13)) => {
-          cut = (cut - usize(1));
-        },
-        true => ()
-      ),
-      .None => ()
-    ),
-    true => ()
-  );
-  cond(
-    (cut <= start) => String(_bytes : ArrayList(u8).new()),
-    true => {
-      mut(buf) := ArrayList(u8).with_capacity(cut - start);
-      (mut(j) : usize) = start;
-      while(j < cut, j = (j + usize(1)), {
-        match(
-          al.get(j),
-          .Some(b) => {
-            buf.push(b);
-          },
-          .None => ()
-        );
-      });
-      String(_bytes : buf)
-    }
-  )
-});
-impl(
-  StringLines,
-  Iterator(
-    Item : String,
-    next : (fn(self : &mut Self) -> Option(String))({
-      al := &self._string._bytes;
-      stop := self._end;
-      cond(
-        (self._byte_index >= stop) => .None,
-        true => {
-          start := self._byte_index;
-          mut(i) := start;
-          while(i < stop, i = (i + usize(1)), {
-            byte_opt := al.get(i);
-            match(
-              byte_opt,
-              .Some(b) => {
-                cond(
-                  (b == u8(10)) => {
-                    break;
-                  },
-                  true => ()
-                );
-              },
-              .None => ()
-            );
-          });
-          self._byte_index = cond(
-            (i < stop) => (i + usize(1)),
-            true => stop
-          );
-          .Some(_line_slice(&al.*, start, i))
-        }
-      )
-    })
-  )
-);
-/// `lines()` from the back.
-///
-/// The mirror of `next`'s rule that a trailing `\n` TERMINATES the last line
-/// rather than starting an empty one after it: the first thing `next_back`
-/// does is step over one such newline.
-impl(
-  StringLines,
-  DoubleEndedIterator(
-    Item : String,
-    next_back : (fn(self : &mut Self) -> Option(String))({
-      al := &self._string._bytes;
-      cond(
-        (self._end <= self._byte_index) => Option(String).None,
-        true => {
-          (mut(stop) : usize) = self._end;
-          cond(
-            match(al.get(stop - usize(1)), .Some(b) => (b == u8(10)), .None => false) => {
-              stop = (stop - usize(1));
-            },
-            true => ()
-          );
-          // Scan back for the newline that ends the PREVIOUS line; the line
-          // we are yielding starts just after it.
-          (mut(line_start) : usize) = self._byte_index;
-          (mut(k) : usize) = stop;
-          while(k > self._byte_index, {
-            k = (k - usize(1));
-            cond(
-              match(al.get(k), .Some(b) => (b == u8(10)), .None => false) => {
-                line_start = (k + usize(1));
-                break;
-              },
-              true => ()
-            );
-          });
-          self._end = cond(
-            (line_start > self._byte_index) => (line_start - usize(1)),
-            true => self._byte_index
-          );
-          Option(String).Some(_line_slice(&al.*, line_start, stop))
-        }
-      )
-    })
-  )
-);
-impl(
-  String,
-  /// Returns a line iterator over the string.
-  /// Each call to `next()` yields the next line (without the trailing `\n`).
-  ///
-  /// ## Example
-  /// ```yo
-  /// s := `hello\nworld`;
-  /// iter := s.lines();
-  /// assert(iter.next() == .Some(`hello`), "first line");
-  /// assert(iter.next() == .Some(`world`), "second line");
-  /// assert(iter.next() == .None, "done");
-  /// ```
-  ///
-  /// Consumes the string, as `chars` does (lookahead D20).
-  lines : (fn(self : Self) -> StringLines)({
-    n := self.len();
-    StringLines(_string : self, _byte_index : usize(0), _end : n)
-  }),
-  /// Returns a new string containing `n` copies of `self`.
-  /// Returns an empty string when `n == 0` or `self` is empty.
-  ///
-  /// ## Example
-  /// ```yo
-  /// assert(`ab`.repeat(usize(3)) == `ababab`, "repeat");
-  /// assert(`x`.repeat(usize(0)) == ``, "repeat 0");
-  /// ```
-  repeat : (fn(self : &Self, n : usize) -> Self)(
-    cond(
-      (n == usize(0)) => Self(_bytes : ArrayList(u8).new()),
-      self.is_empty() => Self(_bytes : ArrayList(u8).new()),
-      true => {
-        self_byte_len := self.len();
-        total := (self_byte_len * n);
-        mut(buf) := ArrayList(u8).with_capacity(total);
-        mut(i) := usize(0);
-        while(i < n, i = (i + usize(1)), {
-          {
-            al := &self._bytes;
-            mut(j) := usize(0);
-            while(j < self_byte_len, j = (j + usize(1)), {
-              byte_opt := al.get(j);
-              match(
-                byte_opt,
-                .Some(b) => {
-                  buf.push(b);
-                },
-                .None => ()
-              );
-            });
-
-          };
-        });
-        Self(_bytes : buf)
-      }
-    )
-  )
 );
 /// The read API on a run of strings — Rust's `[String]::join` / `concat`.
 impl(
@@ -2498,37 +2064,14 @@ impl(
 );
 // === Numeric parsing helpers ===
 /// `true` / `false` exactly (lowercase), `.None` for anything else; `bool`'s
-/// `FromString` reports the failure.
-_parse_bool :: (fn(s : &String) -> Option(bool))({
-  al := &s._bytes;
-  total_bytes := al.len();
+/// `FromStr` reports the failure.
+_parse_bool :: (fn(s : &str) -> Option(bool))(
   cond(
-    (total_bytes == usize(4)) => {
-      b0 := al.get(usize(0)).unwrap_or(u8(0));
-      b1 := al.get(usize(1)).unwrap_or(u8(0));
-      b2 := al.get(usize(2)).unwrap_or(u8(0));
-      b3 := al.get(usize(3)).unwrap_or(u8(0));
-      cond(
-        ((b0 == u8(116)) && (b1 == u8(114)) && (b2 == u8(117)) && (b3 == u8(101))) =>
-          .Some(true),
-        true => .None
-      )
-    },
-    (total_bytes == usize(5)) => {
-      b0 := al.get(usize(0)).unwrap_or(u8(0));
-      b1 := al.get(usize(1)).unwrap_or(u8(0));
-      b2 := al.get(usize(2)).unwrap_or(u8(0));
-      b3 := al.get(usize(3)).unwrap_or(u8(0));
-      b4 := al.get(usize(4)).unwrap_or(u8(0));
-      cond(
-        ((b0 == u8(102)) && (b1 == u8(97)) && (b2 == u8(108)) && (b3 == u8(115)) && (b4 == u8(101))) =>
-          .Some(false),
-        true => .None
-      )
-    },
+    (s == "true") => .Some(true),
+    (s == "false") => .Some(false),
     true => .None
   )
-});
+);
 // ============================================================================
 // Float + radix parsing
 //
@@ -2549,7 +2092,7 @@ _lc_ascii :: (fn(b : u8) -> u8)(
 /// `[+-]? ( digits ('.' digits?)? | '.' digits ) ([eE][+-]?digits)?`
 /// — with at least one digit in the significand — or `[+-]?(inf|infinity|nan)`
 /// (case-insensitive). No whitespace, no hex floats, no trailing garbage.
-_f64_grammar_ok :: (fn(bytes : &ArrayList(u8)) -> bool)({
+_f64_grammar_ok :: (fn(bytes : &[u8]) -> bool)({
   (n : usize) = bytes.len();
   if(n == usize(0), {
     return(false);
@@ -2708,35 +2251,31 @@ ParseBoolError :: enum(
   Invalid
 );
 derive(ParseBoolError, Copy, Clone);
-/// `FromString` — parse a value of this type out of a `String`. Yo's
-/// counterpart to Rust's `core::str::FromStr`.
+/// `FromStr` — parse a value of this type out of a `str` — Rust's
+/// `core::str::FromStr`.
 ///
-/// NAMED FOR THE TYPE IT CONVERTS FROM, which is what Rust's name does too —
-/// `FromStr` there takes a `&str`. `s.parse(T)`'s receiver is a `String`, so
-/// this trait takes one; it becomes `FromStr` over `&str` once `str` carries
-/// the read API (plans/backlog/STD_RUST_ALIGNMENT.md §3.2, S-5).
-///
-/// Call it as `s.parse(T)`, which forwards to `T.from_string(s)`:
+/// Call it as `s.parse(T)` on a `str` or a `String`, which forwards to
+/// `T.from_str(s)`:
 ///
 /// ```yo
-/// match(`42`.parse(i32), .Ok(v) => v, .Err(e) => i32(0));
+/// match("42".parse(i32), .Ok(v) => v, .Err(e) => i32(0));
 /// ```
 ///
 /// `Err` is the type's own error, so a caller can tell an EMPTY string from
 /// garbage from an out-of-range value — the distinction the older
 /// `parse_*() -> Option(T)` methods threw away (D12).
-FromString :: trait(
+FromStr :: trait(
   /// What this type reports when the string is not a valid value.
   Err : Type,
   /// Parse the whole of `s` as a `Self`. Implementations reject trailing
   /// junk and surrounding whitespace rather than stopping early, so a `.Ok`
   /// means the entire string was consumed. Reached as `s.parse(T)`.
-  from_string : (fn(s : &String) -> Result(Self, Self.Err))
+  from_str : (fn(s : &str) -> Result(Self, Self.Err))
 );
 /// Magnitude scanner shared by every integer parser. Distinguishes an empty
 /// digit run, a non-digit and an overflow — the whole point of D12.
 _radix_magnitude_res :: (
-  fn(s : &String, radix : u32, start : usize) -> Result(u64, ParseIntError)
+  fn(s : &str, radix : u32, start : usize) -> Result(u64, ParseIntError)
 )({
   cond(
     ((radix < u32(2)) || (radix > u32(36))) => {
@@ -2744,7 +2283,7 @@ _radix_magnitude_res :: (
     },
     true => ()
   );
-  bytes := &s._bytes;
+  bytes := s.as_bytes();
   (n : usize) = bytes.len();
   if(start >= n, {
     return(.Err(ParseIntError.Empty));
@@ -2771,7 +2310,7 @@ _radix_magnitude_res :: (
 /// Signed core: sign, then magnitude, then the i64 range check. The sign is
 /// what turns a magnitude overflow into Pos- or NegOverflow.
 _parse_i64_radix_res :: (
-  fn(s : &String, radix : u32) -> Result(i64, ParseIntError)
+  fn(s : &str, radix : u32) -> Result(i64, ParseIntError)
 )({
   cond(
     ((radix < u32(2)) || (radix > u32(36))) => {
@@ -2779,7 +2318,7 @@ _parse_i64_radix_res :: (
     },
     true => ()
   );
-  bytes := &s._bytes;
+  bytes := s.as_bytes();
   (n : usize) = bytes.len();
   if(n == usize(0), {
     return(.Err(ParseIntError.Empty));
@@ -2819,7 +2358,7 @@ _parse_i64_radix_res :: (
 /// Unsigned core: an optional `+`, then the magnitude. A leading `-` is a
 /// digit error, not a negative number — same as Rust.
 _parse_u64_radix_res :: (
-  fn(s : &String, radix : u32) -> Result(u64, ParseIntError)
+  fn(s : &str, radix : u32) -> Result(u64, ParseIntError)
 )({
   cond(
     ((radix < u32(2)) || (radix > u32(36))) => {
@@ -2827,7 +2366,7 @@ _parse_u64_radix_res :: (
     },
     true => ()
   );
-  bytes := &s._bytes;
+  bytes := s.as_bytes();
   (n : usize) = bytes.len();
   if(n == usize(0), {
     return(.Err(ParseIntError.Empty));
@@ -2843,12 +2382,12 @@ _parse_u64_radix_res :: (
 /// with optional fraction and exponent, or `inf`/`infinity`/`nan`
 /// (case-insensitive). Leading/trailing whitespace and hex floats are NOT
 /// accepted. `.None` when the string is not a valid number.
-_parse_f64 :: (fn(s : &String) -> Option(f64))({
-  (ok : bool) = _f64_grammar_ok(&s._bytes);
+_parse_f64 :: (fn(s : &str) -> Option(f64))({
+  (ok : bool) = _f64_grammar_ok(s.as_bytes());
   cond(
     ok => {
       // to_cstr() gives a NUL-terminated buffer — exactly what atof reads
-      c := s.to_cstr();
+      c := s.to_owned().to_cstr();
       p := (*char)(c.ptr().unwrap());
       .Some(unsafe(atof(p)))
     },
@@ -2856,31 +2395,31 @@ _parse_f64 :: (fn(s : &String) -> Option(f64))({
   )
 });
 // ============================================================================
-// FromString impls + `s.parse(T)` (D12)
+// FromStr impls + `s.parse(T)` (D12)
 // ============================================================================
 impl(
   i64,
-  FromString(
+  FromStr(
     Err : ParseIntError,
-    from_string : (fn(s : &String) -> Result(i64, ParseIntError))(
+    from_str : (fn(s : &str) -> Result(i64, ParseIntError))(
       _parse_i64_radix_res(s, u32(10))
     )
   )
 );
 impl(
   u64,
-  FromString(
+  FromStr(
     Err : ParseIntError,
-    from_string : (fn(s : &String) -> Result(u64, ParseIntError))(
+    from_str : (fn(s : &str) -> Result(u64, ParseIntError))(
       _parse_u64_radix_res(s, u32(10))
     )
   )
 );
 impl(
   i32,
-  FromString(
+  FromStr(
     Err : ParseIntError,
-    from_string : (fn(s : &String) -> Result(i32, ParseIntError))(
+    from_str : (fn(s : &str) -> Result(i32, ParseIntError))(
       match(
         _parse_i64_radix_res(s, u32(10)),
         .Ok(v) => cond(
@@ -2895,9 +2434,9 @@ impl(
 );
 impl(
   u32,
-  FromString(
+  FromStr(
     Err : ParseIntError,
-    from_string : (fn(s : &String) -> Result(u32, ParseIntError))(
+    from_str : (fn(s : &str) -> Result(u32, ParseIntError))(
       match(
         _parse_u64_radix_res(s, u32(10)),
         .Ok(v) => cond(
@@ -2915,9 +2454,9 @@ impl(
 /// accepts it.
 impl(
   usize,
-  FromString(
+  FromStr(
     Err : ParseIntError,
-    from_string : (fn(s : &String) -> Result(usize, ParseIntError))(
+    from_str : (fn(s : &str) -> Result(usize, ParseIntError))(
       match(
         _parse_u64_radix_res(s, u32(10)),
         .Ok(v) => cond(
@@ -2931,9 +2470,9 @@ impl(
 );
 impl(
   isize,
-  FromString(
+  FromStr(
     Err : ParseIntError,
-    from_string : (fn(s : &String) -> Result(isize, ParseIntError))(
+    from_str : (fn(s : &str) -> Result(isize, ParseIntError))(
       match(
         _parse_i64_radix_res(s, u32(10)),
         .Ok(v) => cond(
@@ -2948,9 +2487,9 @@ impl(
 );
 impl(
   i16,
-  FromString(
+  FromStr(
     Err : ParseIntError,
-    from_string : (fn(s : &String) -> Result(i16, ParseIntError))(
+    from_str : (fn(s : &str) -> Result(i16, ParseIntError))(
       match(
         _parse_i64_radix_res(s, u32(10)),
         .Ok(v) => cond(
@@ -2965,9 +2504,9 @@ impl(
 );
 impl(
   u16,
-  FromString(
+  FromStr(
     Err : ParseIntError,
-    from_string : (fn(s : &String) -> Result(u16, ParseIntError))(
+    from_str : (fn(s : &str) -> Result(u16, ParseIntError))(
       match(
         _parse_u64_radix_res(s, u32(10)),
         .Ok(v) => cond(
@@ -2981,9 +2520,9 @@ impl(
 );
 impl(
   i8,
-  FromString(
+  FromStr(
     Err : ParseIntError,
-    from_string : (fn(s : &String) -> Result(i8, ParseIntError))(
+    from_str : (fn(s : &str) -> Result(i8, ParseIntError))(
       match(
         _parse_i64_radix_res(s, u32(10)),
         .Ok(v) => cond(
@@ -2998,9 +2537,9 @@ impl(
 );
 impl(
   u8,
-  FromString(
+  FromStr(
     Err : ParseIntError,
-    from_string : (fn(s : &String) -> Result(u8, ParseIntError))(
+    from_str : (fn(s : &str) -> Result(u8, ParseIntError))(
       match(
         _parse_u64_radix_res(s, u32(10)),
         .Ok(v) => cond(
@@ -3019,9 +2558,9 @@ impl(
 /// 60559 (C Annex F), so it saturates to ±infinity instead of trapping.
 impl(
   f32,
-  FromString(
+  FromStr(
     Err : ParseFloatError,
-    from_string : (fn(s : &String) -> Result(f32, ParseFloatError))(
+    from_str : (fn(s : &str) -> Result(f32, ParseFloatError))(
       cond(
         (s.len() == usize(0)) => .Err(ParseFloatError.Empty),
         true => match(
@@ -3035,9 +2574,9 @@ impl(
 );
 impl(
   f64,
-  FromString(
+  FromStr(
     Err : ParseFloatError,
-    from_string : (fn(s : &String) -> Result(f64, ParseFloatError))(
+    from_str : (fn(s : &str) -> Result(f64, ParseFloatError))(
       cond(
         (s.len() == usize(0)) => .Err(ParseFloatError.Empty),
         true => match(_parse_f64(s), .Some(v) => .Ok(v), .None => .Err(ParseFloatError.Invalid))
@@ -3047,36 +2586,49 @@ impl(
 );
 impl(
   bool,
-  FromString(
+  FromStr(
     Err : ParseBoolError,
-    from_string : (fn(s : &String) -> Result(bool, ParseBoolError))(
+    from_str : (fn(s : &str) -> Result(bool, ParseBoolError))(
       match(_parse_bool(s), .Some(v) => .Ok(v), .None => .Err(ParseBoolError.Invalid))
     )
   )
 );
 impl(
-  String,
+  str,
   /// Parse this string as a `T` — Rust's `str::parse::<T>()` (D12).
   ///
   /// ```yo
-  /// match(`42`.parse(i32), .Ok(v) => v, .Err(_) => i32(0));
+  /// match("42".parse(i32), .Ok(v) => v, .Err(_) => i32(0));
   /// ```
   ///
   /// The error is `T`'s own, so a caller can tell an empty string from garbage
   /// from an out-of-range value. `T` is written out because it cannot be
   /// inferred from the arguments — only from the result, which Yo does not do.
-  parse : (fn(self : &Self, comptime(T) : Type, where(T <: FromString)) -> Result(T, T.Err))(
-    T.from_string(self)
-  ),
-  /// Parse a signed integer in `radix` (2..=36) — Rust's `i64::from_str_radix`,
-  /// reporting WHY it failed.
-  parse_i64_radix_res : (fn(self : &Self, radix : u32) -> Result(i64, ParseIntError))(
-    _parse_i64_radix_res(self, radix)
-  ),
+  parse : (fn(self : &Self, comptime(T) : Type, where(T <: FromStr)) -> Result(T, T.Err))(
+    T.from_str(self)
+  )
+);
+impl(
+  String,
+  /// Parse the string's text as a `T` — `str`'s `parse`.
+  parse : (fn(self : &Self, comptime(T) : Type, where(T <: FromStr)) -> Result(T, T.Err))(
+    self.as_str().parse(T)
+  )
+);
+impl(
+  i64,
+  /// Parse a signed integer in `radix` (2..=36) — Rust's
+  /// `i64::from_str_radix`: an optional sign, then digits, nothing else.
+  from_str_radix : (fn(s : &str, radix : u32) -> Result(i64, ParseIntError))(
+    _parse_i64_radix_res(s, radix)
+  )
+);
+impl(
+  u64,
   /// Parse an unsigned integer in `radix` (2..=36) — Rust's
-  /// `u64::from_str_radix`, reporting WHY it failed.
-  parse_u64_radix_res : (fn(self : &Self, radix : u32) -> Result(u64, ParseIntError))(
-    _parse_u64_radix_res(self, radix)
+  /// `u64::from_str_radix`: an optional `+`, then digits, nothing else.
+  from_str_radix : (fn(s : &str, radix : u32) -> Result(u64, ParseIntError))(
+    _parse_u64_radix_res(s, radix)
   )
 );
 /// Byte index: `s(i)` reads the byte at offset `i` and panics out of bounds,
@@ -3169,7 +2721,7 @@ export(
   StringBytes,
   StringLines,
   Pattern,
-  FromString,
+  FromStr,
   ParseIntError,
   ParseFloatError,
   ParseBoolError
