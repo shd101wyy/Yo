@@ -31,7 +31,7 @@ fcntl_io :: import("std/sys/fcntl");
 { timeout, Selected } :: import("std/async");
 { yield_now } :: import("std/async/waker");
 { Duration } :: import("std/time/duration");
-{ __yo_join_wait_add } :: import("std/sys/externs.yo");
+_externs :: import("std/sys/externs");
 IO_future :: import("std/sys/future.yo");
 { ArrayList } :: import("std/collections/array-list");
 { TcpListener, TcpStream } :: import("std/net/tcp");
@@ -66,10 +66,10 @@ _sselect :: (
         true => {
           w := IO_future.park(io);
           if(sa != FutureState.Aborted, {
-            unsafe(__yo_join_wait_add(&w, a.as_ptr()));
+            unsafe(_externs.__yo_join_wait_add(&w, a.as_ptr()));
           });
           if(sb != FutureState.Aborted, {
-            unsafe(__yo_join_wait_add(&w, b.as_ptr()));
+            unsafe(_externs.__yo_join_wait_add(&w, b.as_ptr()));
           });
           _w := io.await(w);
         }
@@ -97,8 +97,8 @@ _stimeout :: (fn(generic(T : Type), fut : Impl(Future(T, Io)), ms : u64, io : Io
     child := io.spawn_scoped(fut);
     deadline := io.spawn_scoped(io.async((io : Io) => io.await(sleep(ms, io))));
     w := IO_future.park(io);
-    unsafe(__yo_join_wait_add(&w, child.as_ptr()));
-    unsafe(__yo_join_wait_add(&w, deadline.as_ptr()));
+    unsafe(_externs.__yo_join_wait_add(&w, child.as_ptr()));
+    unsafe(_externs.__yo_join_wait_add(&w, deadline.as_ptr()));
     _w := io.await(w);
     s := child.state();
     if((s != FutureState.Completed) && (s != FutureState.Aborted), {
