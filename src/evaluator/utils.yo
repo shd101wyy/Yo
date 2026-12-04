@@ -9984,7 +9984,17 @@ _origin_of_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out
   // declared type carries an origin or holds binders (a generic
   // specialization, `IterZip(Self, B)`) continues too: its specialization
   // may carry what the recorded node-level type dropped.
-  if(!type_carries_origin(&fi.ty()), {
+  // A value holding a scoped task's handle holds what the task's future
+  // borrows (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, rule 4): the
+  // `io.spawn_scoped` call's recorded roots, and otherwise the rules below
+  // (a holder's entries, a composite's parts), though its type carries no
+  // origin.
+  (holds_scoped : bool) = (!is_future_value_type(&fi.ty()) && type_holds_scoped_handle(&fi.ty()));
+  if(holds_scoped && future_roots_of(ast_expr_id(&stripped)).is_some(), {
+    _future_value_roots_into(&stripped, env, ctx, out, depth);
+    return(());
+  });
+  if(!holds_scoped && !type_carries_origin(&fi.ty()), {
     (callee_result_may_carry : bool) = match(
       &stripped,
       Rc(.FnCall(_, _, _, cnr_infix, _)) => (

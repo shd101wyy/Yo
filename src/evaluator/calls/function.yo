@@ -4896,7 +4896,7 @@ _flush_deferred_sibling_rules_here :: (fn(expr : &AstExpr, ctx : &EvalContext, e
 /// unwound frame is not walked, so its handle would be dropped without
 /// waiting for the child). The handle's type then gets its reserved borrow
 /// entry (`note_scoped_handle_type`), which makes it second-class.
-_note_scoped_spawn :: (fn(expr : &AstExpr, out_expr : &AstExpr, ctx : &EvalContext, exn : Exception) -> unit)({
+_note_scoped_spawn :: (fn(expr : &AstExpr, out_expr : &AstExpr, env : &Environment, ctx : &EvalContext, exn : Exception) -> unit)({
   tok := ast_expr_token(expr);
   (body : Option(AstExpr)) = .None;
   (closure_ty : Option(TypeValue)) = .None;
@@ -4930,10 +4930,52 @@ _note_scoped_spawn :: (fn(expr : &AstExpr, out_expr : &AstExpr, ctx : &EvalConte
     .Some(ss_info) => match(resolve_struct_shell(&ss_info.ty()), Rc(.Struct({ id : ss_sid })) => note_scoped_handle_type(&ss_sid.*), _ => ()),
     .None => ()
   );
+  // The handle holds what the task's future borrows (rule 4): a binding of
+  // it freezes those places until the handle is joined, as a binding of the
+  // future itself would until it is awaited.
+  match(
+    ast_call_args_unmarked(&ast_rewritten_node(expr)).get_cloned(usize(0)),
+    .Some(ss_fut) => {
+      ss_roots := ArrayList(FutureRoot).new();
+      _origin_future_roots_into(&_unlabeled_argument(&ss_fut), env, ctx, &mut ss_roots);
+      note_future_roots(ast_expr_id(out_expr), &ss_roots);
+      note_future_roots(ast_expr_id(expr), &ss_roots);
+    },
+    .None => ()
+  );
+});
+/// `origin_of(e)` as the places a borrowing future holds.
+_origin_future_roots_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalContext, out : &mut ArrayList(FutureRoot)) -> unit)({
+  ors := origin_of(e, env, ctx);
+  (oi : usize) = usize(0);
+  while(oi < ors.len(), oi = (oi + usize(1)), {
+    orp := ors(oi).clone();
+    out.push(FutureRoot(name : orp.place.root_name.clone(), path : orp.place.steps.clone(), is_mut : orp.is_mut, text : orp.place.text.clone()));
+  });
+});
+/// The places a future made by a call holds through its by-value operands
+/// that hold a scoped task's handle (the receiver of `h.join(io)`, a handle
+/// passed to a function that joins it): what each handle's task borrows.
+_scoped_handle_operand_roots_into :: (fn(op_callee : &AstExpr, op_args : &ArrayList(AstExpr), env : &Environment, ctx : &EvalContext, out : &mut ArrayList(FutureRoot)) -> unit)({
+  operands := ArrayList(AstExpr).new();
+  if(ast_expr_is_fn_call_of(op_callee, BF_DOT, Option(usize).Some(usize(2))), {
+    match(op_callee, Rc(.FnCall(_, _, Rc(d_args), _, _)) => match(d_args.get_cloned(usize(0)), .Some(r) => operands.push(r), .None => ()), Rc(.Atom(_, _)) => ());
+  });
+  (ai : usize) = usize(0);
+  while(ai < op_args.len(), ai = (ai + usize(1)), {
+    match(op_args.get_cloned(ai), .Some(oa) => operands.push(_unlabeled_argument(&oa)), .None => ());
+  });
+  (oi : usize) = usize(0);
+  while(oi < operands.len(), oi = (oi + usize(1)), {
+    o := operands(oi).clone();
+    if(match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&o)), .Some(o_info) => (!is_future_value_type(&o_info.ty()) && type_holds_scoped_handle(&o_info.ty())), .None => false), {
+      _origin_future_roots_into(&o, env, ctx, out);
+    });
+  });
 });
 _note_future_producing_call :: (fn(expr : &AstExpr, out_expr : &AstExpr, env : &Environment, ctx : &EvalContext, exn : Exception) -> unit)({
   if(is_io_spawn_scoped_call(expr), {
-    _note_scoped_spawn(expr, out_expr, ctx, exn);
+    _note_scoped_spawn(expr, out_expr, env, ctx, exn);
   });
   // A box erases its future's type, and with it the fact that the future
   // holds a scoped task's handle (the AFA-4c ruling's D2).
@@ -5090,6 +5132,7 @@ _note_future_producing_call :: (fn(expr : &AstExpr, out_expr : &AstExpr, env : &
   while(li < lends.len(), li = (li + usize(1)), {
     roots.push(FutureRoot(name : ast_expr_token(&lends(li).place.root).*.value.*.clone(), path : lends(li).place.path.clone(), is_mut : lends(li).is_mut, text : lends(li).text.clone()));
   });
+  _scoped_handle_operand_roots_into(&op_callee, &op_args, env, ctx, &mut roots);
   note_future_roots(call_id, &roots);
   note_future_roots(ast_expr_id(expr), &roots);
 });

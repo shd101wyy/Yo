@@ -408,6 +408,28 @@ _borrowing_parent :: (fn(io : Io) -> Impl(Future(i32, Io)))(
 test("a scoped child borrows a local of its parent's frame and is joined before the parent reads it", {
   assert(io.await(_borrowing_parent(io)) == i32(42), "the child wrote the parent's local");
 });
+/// The places a scoped child borrows stay frozen while its handle, or the
+/// future its join makes, is live (rule 4), and are free after the join.
+_ScopedCounter :: struct(n : i32);
+_bump_counter :: (fn(c : &mut _ScopedCounter, io : Io) -> Impl(Future(unit, Io)))(
+  io.async({ c : &mut c.* }(e : Io) => {
+    e.await(yield_now(e));
+    c.n = (c.n + i32(1));
+  })
+);
+_frozen_until_join :: (fn(io : Io) -> Impl(Future(i32, Io)))(
+  io.async((e : Io) => {
+    mut(c) := _ScopedCounter(n : i32(0));
+    h := e.spawn_scoped(_bump_counter(&mut c, e));
+    j := h.join(e);
+    _r := e.await(j);
+    c.n = (c.n + i32(10));
+    c.n
+  })
+);
+test("the places a scoped child borrows are free again after its join", {
+  assert(io.await(_frozen_until_join(io)) == i32(11), "the child bumped once, the parent added ten after the join");
+});
 /// A child aborted first and then joined reads `.None`; a finished one its
 /// value.
 _abort_then_join :: (fn(io : Io) -> Impl(Future(i32, Io)))(
@@ -447,4 +469,31 @@ test("a scoped child's handle stays in its frame and is joined on every path", {
     );
     io.await(f(io));
   }, "holds a `ScopedJoinHandle`");
+  // Rule 4: the child's borrows stay frozen while its handle is live ...
+  comptime_expect_error({
+    f :: (fn(io : Io) -> Impl(Future(i32, Io)))(
+      io.async((e : Io) => {
+        mut(c) := _ScopedCounter(n : i32(0));
+        h := e.spawn_scoped(_bump_counter(&mut c, e));
+        c.n = i32(5);
+        _r := e.await(h.join(e));
+        c.n
+      })
+    );
+    io.await(f(io));
+  }, "Cannot write `c.n` here");
+  // ... and while the future its join makes is.
+  comptime_expect_error({
+    f :: (fn(io : Io) -> Impl(Future(i32, Io)))(
+      io.async((e : Io) => {
+        mut(c) := _ScopedCounter(n : i32(0));
+        h := e.spawn_scoped(_bump_counter(&mut c, e));
+        j := h.join(e);
+        c.n = i32(5);
+        _r := e.await(j);
+        c.n
+      })
+    );
+    io.await(f(io));
+  }, "Cannot write `c.n` here");
 });

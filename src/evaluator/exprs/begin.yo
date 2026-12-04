@@ -691,6 +691,10 @@ _is_fn_signature_with_result :: (fn(e : &AstExpr) -> bool)(
     Rc(.Atom(_, _)) => false
   )
 );
+/// An exit at which a value holding a scoped task's handle would be dropped
+/// (the AFA-4c ruling's D3), found by `_attach_if_cleanup_needs_drop`.
+_UnjoinedExit :: struct(v : Variable, exit : AstExpr);
+(g_unjoined_exits : RefCell(ArrayList(_UnjoinedExit))) = RefCell(ArrayList(_UnjoinedExit)).new(ArrayList(_UnjoinedExit).new());
 /// If `variable` is still initialized at `cleanup_point` on the `expr`
 /// return/unwind path, and its init is at-or-before that point which is strictly
 /// before its consumption on that path (`consumed`; `.None` when no move lies
@@ -740,10 +744,6 @@ _attach_if_cleanup_needs_drop :: (fn(expr : &AstExpr, cleanup_point : &Token, va
     }
   );
 });
-/// An exit at which a value holding a scoped task's handle would be dropped
-/// (the AFA-4c ruling's D3), found by `_attach_if_cleanup_needs_drop`.
-_UnjoinedExit :: struct(v : Variable, exit : AstExpr);
-(g_unjoined_exits : RefCell(ArrayList(_UnjoinedExit))) = RefCell(ArrayList(_UnjoinedExit)).new(ArrayList(_UnjoinedExit).new());
 /// Report the first exit `_attach_if_cleanup_needs_drop` found since the
 /// last flush (D3), and forget the rest.
 _flush_unjoined_exits :: (fn(ctx : &EvalContext, exn : Exception) -> unit)({
