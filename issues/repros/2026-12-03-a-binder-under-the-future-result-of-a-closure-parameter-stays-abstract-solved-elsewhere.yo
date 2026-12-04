@@ -1,0 +1,15 @@
+// `T` is solved by `fallback` (the note says `T = i32`), and the awaited value is still `Option(T)`.
+// Expected output: 1
+{ println } :: import("std/fmt");
+or_else :: (fn(generic(T : Type), fallback : T, f : Impl(Fn() -> Impl(Future(Option(T), Io))), io : Io) -> Impl(Future(T, Io)))(
+  io.async({ f, fallback }(io : Io) => {
+    r := io.await(f(), io);
+    r.unwrap_or(fallback)
+  })
+);
+one :: (fn(io : Io) -> Impl(Future(Option(i32), Io)))(io.async((io : Io) => Option(i32).Some(i32(1))));
+main :: (fn(io : Io) -> unit)({
+  v := io.await(or_else(i32(7), { io }() => one(io), io), io);
+  println(`${v}`);
+});
+export(main);
