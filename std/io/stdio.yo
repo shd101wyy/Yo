@@ -39,7 +39,6 @@
 //! to keep their names.
 pragma(Pragma.AllowUnsafe);
 { Reader, Writer } :: import("./index");
-{ IoExn } :: import("../error");
 { IoError } :: import("../sys/errors");
 IO_file :: import("../sys/file");
 
@@ -83,10 +82,10 @@ impl(
 impl(
   Stdin,
   Reader(
-    read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(usize, IoExn)))(
-      io.async(e => {
-        result := e.io.await(IO_file.read(i32(0), buf, u32(size), u64.MAX, e.io), e.io);
-        usize(match(IoError.check(result), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err)))))
+    read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError), Io)))(
+      io.async((io : Io) => {
+        result := io.await(IO_file.read(i32(0), buf, u32(size), u64.MAX, io), io);
+        .Ok(usize(try(IoError.check(result))))
       })
     )
   )
@@ -94,28 +93,28 @@ impl(
 impl(
   Stdout,
   Writer(
-    write : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(usize, IoExn)))(
-      io.async(e => {
-        result := e.io.await(IO_file.write(i32(1), buf, u32(size), u64.MAX, e.io), e.io);
-        usize(match(IoError.check(result), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err)))))
+    write : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError), Io)))(
+      io.async((io : Io) => {
+        result := io.await(IO_file.write(i32(1), buf, u32(size), u64.MAX, io), io);
+        .Ok(usize(try(IoError.check(result))))
       })
     ),
-    flush : (fn(self : &Self, io : Io) -> Impl(Future(unit, IoExn)))(
-      io.async(e => ())
+    flush : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, IoError), Io)))(
+      io.async((io : Io) => .Ok(()))
     )
   )
 );
 impl(
   Stderr,
   Writer(
-    write : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(usize, IoExn)))(
-      io.async(e => {
-        result := e.io.await(IO_file.write(i32(2), buf, u32(size), u64.MAX, e.io), e.io);
-        usize(match(IoError.check(result), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err)))))
+    write : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError), Io)))(
+      io.async((io : Io) => {
+        result := io.await(IO_file.write(i32(2), buf, u32(size), u64.MAX, io), io);
+        .Ok(usize(try(IoError.check(result))))
       })
     ),
-    flush : (fn(self : &Self, io : Io) -> Impl(Future(unit, IoExn)))(
-      io.async(e => ())
+    flush : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, IoError), Io)))(
+      io.async((io : Io) => .Ok(()))
     )
   )
 );

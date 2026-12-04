@@ -9,6 +9,7 @@ Yo 程序如何报告与处理失败。可能失败的函数返回 `Result(T, E)
 
 ```yo
 { assert } :: import("std/assert");
+{ println } :: import("std/fmt");
 
 DivisionError :: enum(DivideByZero, Overflow);
 
@@ -103,6 +104,7 @@ entries := match(
 
 ```yo
 { Error, AnyError } :: import("std/error");
+{ Display, println } :: import("std/fmt");
 
 // `derive(Error)` 由每个变体一条消息（按声明顺序列出）同时提供 Display 与 Error。
 // 变体自己的字段可按名字插值：

@@ -30,7 +30,7 @@ pragma(Pragma.AllowUnsafe);
 { ArrayList } :: import("../collections/array-list");
 { RefCell } :: import("../sync/refcell");
 { GlobalAllocator } :: import("../allocator");
-{ AnyError, Exception, IoExn } :: import("../error");
+{ AnyError } :: import("../error");
 { Reader } :: import("../io");
 { HttpError } :: import("./http.yo");
 // ============================================================================
@@ -616,8 +616,6 @@ read_http_message_buffered :: (
   // The future borrows `stream` (a `File`/`TcpStream` is move-only); await it
   // where it is made.
   io.async({ stream : &stream.*, max_bytes, kind, carry : &carry.* }(e : Io) => {
-    e_exn := Exception(throw : (err -> unwind(.Err(err))));
-    e_bundle := IoExn(io : e, exn : e_exn);
     buf_size := usize(8192);
     // An OWNED buffer, not a raw malloc. The future can be ABORTED mid-read
     // (a `fetch` deadline wins `timeout`'s race and aborts the exchange parked
@@ -667,7 +665,7 @@ read_http_message_buffered :: (
       // The pointer is re-read from the OWNER at every read, so `buf_store`
       // is live across this suspension and the state machine keeps it (see
       // the comment at its declaration).
-      n := e.await(stream.read(_read_buf_ptr(&buf_store), buf_size, e), e_bundle);
+      n := try(e.await(stream.read(_read_buf_ptr(&buf_store), buf_size, e), e));
       cond(
         // 0 bytes means the peer closed the connection. A negative count is
         // not representable: read() fails with an `IoError` instead, so it

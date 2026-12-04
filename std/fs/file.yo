@@ -7,18 +7,22 @@
 //!
 //! ```yo
 //! { File, read_to_string, write_string, OpenMode } :: import("std/fs/file");
+//! { IoError } :: import("std/sys/errors");
 //!
-//! run :: (fn(io : Io) -> Impl(Future(Result(unit, AnyError), Io)))(
-//!   io.async(e => {
+//! run :: (fn(io : Io) -> Impl(Future(Result(unit, IoError), Io)))(
+//!   io.async((io : Io) => {
+//!     path := Path.new(`test.txt`);
+//!     text := `hello world`;
 //!     // Write a file
-//!     try(e.await(write_string(Path.new(`test.txt`), `hello world`, e), e));
+//!     try(io.await(write_string(&path, &text, io), io));
 //!
 //!     // Read it back
-//!     content := try(e.await(read_to_string(Path.new(`test.txt`), e), e));
+//!     content := try(io.await(read_to_string(&path, io), io));
 //!     println(&content);
 //!
 //!     // Open with OpenMode
-//!     f := try(e.await(File.open(Path.new(`test.txt`), .Read, e), e));
+//!     f := try(io.await(File.open(&path, &OpenMode.Read, io), io));
+//!     try(io.await(f.close(io), io));
 //!     .Ok(())
 //!   })
 //! );
@@ -43,21 +47,15 @@
 //! method takes `self : &Self`), or share one handle as `Rc(File)` on one
 //! thread. A `File` is `Send` but never `Sync` (see the type's doc): move it
 //! to another thread, or share it as `Arc(Mutex(File))`. A method's future borrows the file until it is awaited
-//! (`read`, `write_*`, `flush`, `set_len`, `metadata`, `close`): await it
-//! where it is made,
-//! `io.await(f.read_to_string(io), b)`, with the bundle `b` a variable.
+//! (`read`, `write_*`, `sync_all`, `set_len`, `metadata`, `close`): await it
+//! where it is made, `io.await(f.read_to_string(io), io)`.
 //!
 //! ## Stability
 //!
-//! unstable — `flush` names the wrong operation. The inherent
-//! `File.flush(io)` is an `fsync`, which is Rust's `File::sync_all`, while
-//! this file's `io.Writer` impl gives the same spelling Rust's
-//! `Write::flush` meaning: a no-op, because an fd write is unbuffered. So
-//! `f.flush(io)` costs a disk barrier while the identical call inside a
-//! function bounded on `Writer` costs nothing, and nothing in the signature
-//! says which one a reader is looking at. Freezing follows splitting those
-//! into `sync_all` / `sync_data` (`fdatasync`) with `flush` left to the
-//! trait, not a release count.
+//! unstable — `sync_data` (`fdatasync`) is not there yet, and `read_exact`
+//! is a `BufReader` method rather than a `Reader` default. `flush` is the
+//! `Writer` trait's (a no-op: an fd write is unbuffered); the disk barrier is
+//! the inherent `sync_all`.
 pragma(Pragma.AllowUnsafe);
 { GlobalAllocator } :: import("../allocator");
 { malloc, free } :: GlobalAllocator;
@@ -67,7 +65,7 @@ import("../fmt");
 { Path } :: import("../path");
 { IoError } :: import("../sys/errors");
 { EINVAL } :: import("../libc/errno");
-{ Error, AnyError, Exception, IoExn, Context } :: import("../error");
+{ Error, AnyError, Context } :: import("../error");
 { Metadata } :: import("./metadata");
 _metadata_mod :: import("./metadata");
 { Statx } :: import("../sys/statx");
@@ -266,12 +264,11 @@ impl(
       ))
   ),
   /// `fsync` this descriptor: block until the file's data AND metadata have
-  /// reached the storage device. This is Rust's `File::sync_all`, NOT Rust's
-  /// `Write::flush` — there is no user-space buffer in a `File` to flush, so
-  /// the `io.Writer` impl below deliberately makes the trait's `flush` a
-  /// no-op. Reach for this one only when durability is the point; it is by
+  /// reached the storage device (Rust's `File::sync_all`). The `Writer`
+  /// trait's `flush` is a no-op on a `File`: there is no user-space buffer to
+  /// push. Reach for this one only when durability is the point; it is by
   /// far the most expensive call on the type.
-  flush : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, IoError), Io)))(
+  sync_all : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, IoError), Io)))(
     io.async({ self : &self.* }(e : Io) => {
       fd := self._cell.*._fd;
       result := e.await(IO_file.fsync(fd, e), e);
@@ -388,13 +385,13 @@ impl(
   IoTraits.Reader(
     /// Read up to `size` bytes into the buffer `buf`, at the file's
     /// position, and advance it. Returns the number of bytes actually read.
-    read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(usize, IoExn)))(
-      io.async({ self : &self.*, buf, size }(e : IoExn) => {
+    read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError), Io)))(
+      io.async({ self : &self.*, buf, size }(io : Io) => {
         st := self._st();
-        result := e.io.await(IO_file.read(self._cell.*._fd, buf, u32(size), self._cell.*._pos, e.io), e.io);
-        n := match(IoError.check(result), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+        result := io.await(IO_file.read(self._cell.*._fd, buf, u32(size), self._cell.*._pos, io), io);
+        n := try(IoError.check(result));
         unsafe(consume(st.*._pos = (st.*._pos + u64(n))));
-        usize(n)
+        .Ok(usize(n))
       })
     )
   )
@@ -404,28 +401,28 @@ impl(
   IoTraits.Writer(
     /// Write up to `size` raw bytes from `buf` at the file's current
     /// position, and advance it. Returns the number of bytes written.
-    write : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(usize, IoExn)))(
-      io.async({ self : &self.*, buf, size }(e : IoExn) => {
+    write : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError), Io)))(
+      io.async({ self : &self.*, buf, size }(io : Io) => {
         st := self._st();
-        result := e.io.await(IO_file.write(self._cell.*._fd, buf, u32(size), self._cell.*._pos, e.io), e.io);
-        n := match(IoError.check(result), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+        result := io.await(IO_file.write(self._cell.*._fd, buf, u32(size), self._cell.*._pos, io), io);
+        n := try(IoError.check(result));
         unsafe(consume(st.*._pos = (st.*._pos + u64(n))));
-        usize(n)
+        .Ok(usize(n))
       })
     ),
     /// A no-op — Rust's `Write::flush` for `File`. An fd write has no
-    /// user-space buffer behind it, so there is nothing to push. The
-    /// inherent `File.flush` is an `fsync` instead; see its doc.
-    flush : (fn(self : &Self, io : Io) -> Impl(Future(unit, IoExn)))(
-      io.async(e => ())
+    /// user-space buffer behind it, so there is nothing to push. The disk
+    /// barrier is the inherent `File.sync_all`.
+    flush : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, IoError), Io)))(
+      io.async((io : Io) => .Ok(()))
     )
   )
 );
 impl(
   File,
   IoTraits.Seek(SeekFrom)(
-    seek : (fn(self : &Self, offset : i64, from : SeekFrom, exn : Exception) -> i64)(
-      match(self.seek(offset, from), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))))
+    seek : (fn(self : &Self, offset : i64, from : &SeekFrom) -> Result(i64, IoError))(
+      self.seek(offset, from.*)
     ),
     position : (fn(self : &Self) -> i64)(
       self.position()
@@ -436,43 +433,39 @@ impl(
 // Convenience functions
 // ============================================================================
 /// Read an entire file into a `String`.
-read_to_string :: (fn(path : &Path, io : Io) -> Impl(Future(Result(String, AnyError), Io)))({
+read_to_string :: (fn(path : &Path, io : Io) -> Impl(Future(Result(String, IoError), Io)))({
   path_owned := path.clone();
   io.async(e => {
-    e_exn := Exception(throw : (err -> unwind(.Err(err))));
-    e_bundle := IoExn(io : e, exn : e_exn);
     file := try(e.await(File.open(&path_owned, .Read, io), e));
-    content := e.await(file.read_to_string(io), e_bundle);
+    content := try(e.await(file.read_to_string(io), e));
     try(e.await(file.close(io), e));
     return(.Ok(content));
   })
 });
 /// Read an entire file into a `String` (`str` path variant).
-read_to_string_str :: (fn(path : &str, io : Io) -> Impl(Future(Result(String, AnyError), Io)))(
+read_to_string_str :: (fn(path : &str, io : Io) -> Impl(Future(Result(String, IoError), Io)))(
   read_to_string(Path.new(String.from(path)), io)
 );
 /// Read an entire file into a `String` (C string path variant).
-read_to_string_cstr :: (fn(path : *u8, io : Io) -> Impl(Future(Result(String, AnyError), Io)))(
+read_to_string_cstr :: (fn(path : *u8, io : Io) -> Impl(Future(Result(String, IoError), Io)))(
   read_to_string(Path.from_cstr(path), io)
 );
 /// Read an entire file into a byte list (`ArrayList(u8)`).
-read :: (fn(path : &Path, io : Io) -> Impl(Future(Result(ArrayList(u8), AnyError), Io)))({
+read :: (fn(path : &Path, io : Io) -> Impl(Future(Result(ArrayList(u8), IoError), Io)))({
   path_owned := path.clone();
   io.async(e => {
-    e_exn := Exception(throw : (err -> unwind(.Err(err))));
-    e_bundle := IoExn(io : e, exn : e_exn);
     file := try(e.await(File.open(&path_owned, .Read, io), e));
-    content := e.await(file.read_to_end(io), e_bundle);
+    content := try(e.await(file.read_to_end(io), e));
     try(e.await(file.close(io), e));
     return(.Ok(content));
   })
 });
 /// Read an entire file into bytes (`str` path variant).
-read_str :: (fn(path : &str, io : Io) -> Impl(Future(Result(ArrayList(u8), AnyError), Io)))(
+read_str :: (fn(path : &str, io : Io) -> Impl(Future(Result(ArrayList(u8), IoError), Io)))(
   read(Path.new(String.from(path)), io)
 );
 /// Read an entire file into bytes (C string path variant).
-read_cstr :: (fn(path : *u8, io : Io) -> Impl(Future(Result(ArrayList(u8), AnyError), Io)))(
+read_cstr :: (fn(path : *u8, io : Io) -> Impl(Future(Result(ArrayList(u8), IoError), Io)))(
   read(Path.from_cstr(path), io)
 );
 /// Write a `String` to a file, creating or truncating it.
@@ -599,7 +592,7 @@ set_permissions_str :: (fn(path : &str, perm : FilePermission, io : Io) -> Impl(
 /// Copy a file's CONTENTS and permission bits from `from` to `to`
 /// (`std::fs::copy`), resolving to the number of bytes copied. `to` is
 /// created or truncated.
-copy :: (fn(from : &Path, to : &Path, io : Io) -> Impl(Future(Result(u64, AnyError), Io)))({
+copy :: (fn(from : &Path, to : &Path, io : Io) -> Impl(Future(Result(u64, IoError), Io)))({
   from_owned := from.clone();
   to_owned := to.clone();
   io.async(e => {
@@ -611,7 +604,7 @@ copy :: (fn(from : &Path, to : &Path, io : Io) -> Impl(Future(Result(u64, AnyErr
   })
 });
 /// `copy` (`str` path variant).
-copy_str :: (fn(from : &str, to : &str, io : Io) -> Impl(Future(Result(u64, AnyError), Io)))(
+copy_str :: (fn(from : &str, to : &str, io : Io) -> Impl(Future(Result(u64, IoError), Io)))(
   copy(Path.new(String.from(from)), Path.new(String.from(to)), io)
 );
 

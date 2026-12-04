@@ -79,7 +79,6 @@
 pragma(Pragma.AllowUnsafe);
 { ArrayList } :: import("../collections/array-list");
 { String } :: import("../string");
-{ AnyError, Exception, IoExn } :: import("../error");
 { IoError } :: import("../sys/errors");
 IO_process :: import("../sys/process");
 IO_file :: import("../sys/file");
@@ -794,19 +793,18 @@ impl(
   IoTraits.Writer(
     /// Write up to `size` bytes. Returns the number written.
     /// The future borrows the handle, so the fd cannot be closed under it.
-    write : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(usize, IoExn)))(
-      io.async({ self : &self.*, buf, size, io }(e : IoExn) => {
+    write : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError), Io)))(
+      io.async({ self : &self.*, buf, size }(io : Io) => {
         raw := cond(self._cell.*._closed => i32(-1), true => self._cell.*._fd);
-        n := match(e.io.await(_pipe_write(raw, buf, size, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-        n
+        io.await(_pipe_write(raw, buf, size, io), io)
       })
     ),
     /// A no-op that always succeeds: a pipe write goes straight to the
     /// kernel, so there is nothing held here to push. Everything `write`
     /// reported as written is already visible to the child, and flushing
     /// is NOT what delivers EOF — `close` (or dropping the handle) is.
-    flush : (fn(self : &Self, io : Io) -> Impl(Future(unit, IoExn)))(
-      io.async(e => ())
+    flush : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, IoError), Io)))(
+      io.async((io : Io) => .Ok(()))
     )
   )
 );
@@ -818,15 +816,13 @@ impl(
   ChildStdin,
   /// Write a `String`, in full. `File.write_string` spells the same
   /// convenience.
-  write_string : (fn(self : &Self, data : &String, io : Io) -> Impl(Future(Result(usize, AnyError), Io)))(
+  write_string : (fn(self : &Self, data : &String, io : Io) -> Impl(Future(Result(usize, IoError), Io)))(
     io.async({ self : &self.*, data : &data.* }(e : Io) => {
-      e_exn := Exception(throw : (err -> unwind(.Err(err))));
-      e_bundle := IoExn(io : e, exn : e_exn);
       bytes := &data.*;
       cond(
         (bytes.len() == usize(0)) => .Ok(usize(0)),
         true => {
-          e.await(self.write_all(bytes.ptr().unwrap(), bytes.len(), e), e_bundle);
+          try(e.await(self.write_all(bytes.ptr().unwrap(), bytes.len(), e), e));
           .Ok(bytes.len())
         }
       )
@@ -852,11 +848,10 @@ impl(
   IoTraits.Reader(
     /// Read up to `size` bytes. Returns the number read; 0 means EOF.
     /// The future borrows the handle, so the fd cannot be closed under it.
-    read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(usize, IoExn)))(
-      io.async({ self : &self.*, buf, size, io }(e : IoExn) => {
+    read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError), Io)))(
+      io.async({ self : &self.*, buf, size }(io : Io) => {
         raw := cond(self._cell.*._closed => i32(-1), true => self._cell.*._fd);
-        n := match(e.io.await(_pipe_read(raw, buf, size, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-        n
+        io.await(_pipe_read(raw, buf, size, io), io)
       })
     )
   )
@@ -880,11 +875,10 @@ impl(
   IoTraits.Reader(
     /// Read up to `size` bytes. Returns the number read; 0 means EOF.
     /// The future borrows the handle, so the fd cannot be closed under it.
-    read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(usize, IoExn)))(
-      io.async({ self : &self.*, buf, size, io }(e : IoExn) => {
+    read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError), Io)))(
+      io.async({ self : &self.*, buf, size }(io : Io) => {
         raw := cond(self._cell.*._closed => i32(-1), true => self._cell.*._fd);
-        n := match(e.io.await(_pipe_read(raw, buf, size, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-        n
+        io.await(_pipe_read(raw, buf, size, io), io)
       })
     )
   )
