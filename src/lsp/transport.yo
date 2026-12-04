@@ -19,7 +19,7 @@ pragma(Pragma.AllowUnsafe);
 { Stdin } :: import("std/io/stdio");
 { print } :: import("std/fmt");
 { fflush, stdout } :: import("std/libc/stdio");
-{ AnyError, Exception, IoExn } :: import("std/error");
+{ AnyError } :: import("std/error");
 { Instant } :: import("std/time/instant");
 { Duration } :: import("std/time/duration");
 { sleep_blocking } :: import("std/time/sleep");
@@ -33,15 +33,11 @@ pragma(Pragma.AllowUnsafe);
 read_lsp_message :: (
   fn(reader : &BufReader(Stdin), io : Io) -> Result(Option(String), AnyError)
 )({
-  exn := Exception(throw : (err -> unwind(.Err(err))));
-  // `read_line`'s future borrows the reader, so its bundle must be a place
-  // (E0910).
-  b := IoExn(io : io, exn : exn);
   (content_len : usize) = usize(0);
   (saw_header : bool) = false;
   (done_headers : bool) = false;
   while(!done_headers, {
-    line_opt := io.await(reader.read_line(io), b);
+    line_opt := try(io.await(reader.read_line(io), io));
     match(
       line_opt,
       .Some(raw_line) => {
@@ -87,11 +83,11 @@ read_lsp_message :: (
   if(content_len == usize(0), {
     return(.Err(dyn(Box.new(`lsp: frame without a Content-Length header`))));
   });
-  bytes_opt := io.await(reader.read_exact(content_len, io), b);
   match(
-    bytes_opt,
-    .Some(bytes) => .Ok(Option(String).Some(String.from_bytes(bytes))),
-    .None => .Err(dyn(Box.new(`lsp: EOF inside a message frame's body (expected ${content_len} bytes)`)))
+    io.await(reader.read_exact(content_len, io), io),
+    .Ok(bytes) => .Ok(Option(String).Some(String.from_bytes(bytes))),
+    .Err(.UnexpectedEof) => .Err(dyn(Box.new(`lsp: EOF inside a message frame's body (expected ${content_len} bytes)`))),
+    .Err(err) => .Err(dyn(Box.new(err)))
   )
 });
 
