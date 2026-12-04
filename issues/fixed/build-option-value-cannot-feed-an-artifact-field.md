@@ -109,4 +109,4 @@ The 2026-12-02 build-system audit saw the reproducer stop erroring on 0.2.82; ve
 - The fix is the `str` flip, decision 49 S2 (`916b279c1`, 2026-11-17, first released in v0.2.79): a `str` whose value is a known literal now satisfies `comptime_str`, and `ce2cb69a8` (#2000) makes `option` and `env` declare `comptime(comptime_str)` results. The `docs/*/BUILD_SYSTEM.md` "Known limitation" paragraph is removed with this move.
 - Regression gate: the cli-case `tests/cli-cases/build-option-feeds-artifact-field` (an option feeding an artifact's `name` and `root`, and a step description, through `build --dry-run` and `--list-steps`).
 
-While verifying the dependency form, a stale executable showed up when the dependency's library changed between two builds: that is `issues/2026-12-02-an-executable-is-not-relinked-when-a-static-library-it-links-changes.md`, not this issue.
+While verifying the dependency form, a stale executable showed up when the dependency's library changed between two builds: that is `issues/fixed/2026-12-02-an-executable-is-not-relinked-when-a-static-library-it-links-changes.md`, not this issue.

@@ -24,7 +24,12 @@
 #   tests/cli-cases/<name>/
 #     cmd        REQUIRED. One command per line; each line is a shell-quoted
 #                argv appended to the compiler binary, run in the sandbox
-#                project dir. `#` comments and blank lines are ignored.
+#                project dir. `#` comments and blank lines are ignored. A line
+#                starting with `!` is instead a bash command run in the
+#                sandbox project dir with the sandbox HOME — the edit between
+#                two builds that an argv cannot make (a source file, `yo.toml`,
+#                a store tree). Its output and rc are recorded like a
+#                command's; keep it portable (no `sed -i`).
 #     fixture/   OPTIONAL. Copied into the sandbox project dir before running.
 #                Files named `*.fixture` are copied with that suffix STRIPPED
 #                (`messy.yo.fixture` → `messy.yo`) — for fixtures that must be
@@ -160,7 +165,7 @@ RECORD=0
 declare -a WANTED=()
 SHARD=""
 
-usage() { sed -n '2,116p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,121p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -511,6 +516,17 @@ run_case() {
   : > "$sand/stdout.raw"
   while IFS= read -r line; do
     [[ -z "$line" || "$line" == \#* ]] && continue
+    if [[ "$line" == \!* ]]; then
+      local shcmd="${line#\!}"
+      {
+        echo "\$ !${shcmd}"
+        ( cd "$proj" && HOME="$home" bash -c "$shcmd" 2>&1 < /dev/null )
+        rc=$?
+        echo "rc=$rc"
+      } >> "$sand/stdout.raw"
+      [[ $rc -ne 0 ]] && break
+      continue
+    fi
     local -a argv=()
     eval "argv=($line)"
     {
@@ -566,7 +582,7 @@ for cdir in "${CASES[@]}"; do
       COUNT[FRAMING]=$(( COUNT[FRAMING] + 1 ))
       REPORT+=("FRAMING|$name|strict LSP framing check failed on the raw stream")
       echo "── FRAMING  $name  (strict LSP framing check failed on the raw stream)" >&2
-      if [[ $KEEP -eq 1 ]]; then echo "  kept sandbox: $work" >&2; else rm -rf "$work"; fi
+      if [[ $KEEP -eq 1 ]]; then echo "  kept sandbox: $work" >&2; else chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"; fi
       continue
     fi
   fi
@@ -581,7 +597,7 @@ for cdir in "${CASES[@]}"; do
     COUNT[NO-GOLDEN]=$(( COUNT[NO-GOLDEN] + 1 ))
     REPORT+=("NO-GOLDEN|$name|stdout_keep_match matched nothing — vacuous")
     echo "── NO-GOLDEN  $name  (stdout_keep_match matched nothing — vacuous)" >&2
-    if [[ $KEEP -eq 1 ]]; then echo "  kept sandbox: $work" >&2; else rm -rf "$work"; fi
+    if [[ $KEEP -eq 1 ]]; then echo "  kept sandbox: $work" >&2; else chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"; fi
     continue
   fi
 
@@ -647,6 +663,8 @@ for cdir in "${CASES[@]}"; do
   if [[ $KEEP -eq 1 ]]; then
     echo "  kept sandbox: $work" >&2
   else
+    # Store trees land read-only; restore write permission so rm can unlink.
+    chmod -R u+w "$work" 2>/dev/null
     rm -rf "$work"
   fi
 done

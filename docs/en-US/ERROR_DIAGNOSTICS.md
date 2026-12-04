@@ -271,7 +271,7 @@ failures an agent hits on a fresh clone:
 | E1501 | a dependency could not be fetched (`--offline` with nothing cached, an unreachable repository, a failed clone) |
 | E1502 | no `yo.toml` at or above the working directory |
 | E1503 | `yo.lock` disagrees with `yo.toml` (out of date, absent or unusable under `--locked`) |
-| E1504 | the fetched dependency tree does not hash to what `yo.lock` records |
+| E1504 | a dependency tree (just fetched, or in the store) does not hash to what `yo.lock` records |
 | E1505 | no tag of the dependency satisfies every requirement on it |
 | E1506 | a package name (`[package] name`, a dependency key, `yo add --name`) outside `[A-Za-z0-9_-]+` |
 

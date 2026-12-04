@@ -24,7 +24,7 @@ not a gate.
 
 | Release | Content |
 | --- | --- |
-| v0.2.84 | E-3, E-4a/b, E-6a (the future's effect row, step 1); AFA-3, AFA-4; [`STD_RUST_ALIGNMENT`](backlog/STD_RUST_ALIGNMENT.md) S-5 and the S-0 `as_str` repair (built); SPEC_AND_PROOF PR 4 (done); [`DEFAULT_ON_VERIFICATION`](backlog/DEFAULT_ON_VERIFICATION.md) SD starts; [`PACKAGE_SOURCES_AND_MIRRORS`](backlog/PACKAGE_SOURCES_AND_MIRRORS.md) stage 0 (build correctness: stale link, `--locked` pin, read-only verified store) |
+| v0.2.84 | E-3, E-4a/b, E-6a (the future's effect row, step 1); AFA-3, AFA-4; [`STD_RUST_ALIGNMENT`](backlog/STD_RUST_ALIGNMENT.md) S-5 and the S-0 `as_str` repair (built); SPEC_AND_PROOF PR 4 (done); [`DEFAULT_ON_VERIFICATION`](backlog/DEFAULT_ON_VERIFICATION.md) SD starts; [`PACKAGE_SOURCES_AND_MIRRORS`](backlog/PACKAGE_SOURCES_AND_MIRRORS.md) stage 0 (build correctness: stale link, `--locked` pin, read-only verified store; landed) |
 | v0.2.85 | E-4c/d, E-6b; AFA-5, AFA-6; STD_RUST_ALIGNMENT P-2 starts; [`ZIG_STYLE_ALLOCATORS`](backlog/ZIG_STYLE_ALLOCATORS.md) A1 and A6; DEFAULT_ON_VERIFICATION S4 starts; [`GENERATORS`](backlog/GENERATORS.md) G-0d; PACKAGE_SOURCES_AND_MIRRORS stage 1 (lock v3 hash, token + retry, CI store cache) |
 | v0.2.86 | E-5 (errors as values done: `ctl`/`unwind` deleted), E-6c (the row deleted); AFA-7; the generators decision; P-1 and P-4 |
 | v0.2.87 | AFA-8; G-1 (the general suspendable body); P-2 and P-1 end; ZIG_STYLE_ALLOCATORS C0 Generation A |

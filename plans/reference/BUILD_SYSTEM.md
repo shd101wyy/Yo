@@ -1071,6 +1071,13 @@ This section documents features the build system does not yet support, organized
 
 **Zig reference**: Zig uses a global artifact cache with hash-based invalidation. Artifacts are identified by their full set of inputs.
 
+**Landed form**: a per-artifact stamp (`<output>.inputs-sha256`) over the
+argv, the files the previous compile opened (`--emit-deps`), `yo.toml` /
+`yo.lock`, and — since v0.2.84 — the bytes of everything the artifact links
+(`--extern` C sources and archives, linked shared libraries), so a rebuilt
+library relinks its consumers. User reference: `docs/*/BUILD_SYSTEM.md`
+"Incremental builds".
+
 #### 11.1.2 Parallel Artifact Compilation
 
 **Problem**: Artifacts are compiled sequentially because the evaluator has global state (prelude env, module caches, impl registries). Independent artifacts that don't depend on each other could compile in parallel.

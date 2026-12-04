@@ -143,6 +143,15 @@ hash = "sha256:a1b2c3d4e5f6..."
 | `yo fetch`         | Re-fetch if `build.yo` deps changed; update lock      | Fetch all deps; create lock  |
 | `yo fetch --force` | Re-fetch everything; update lock                      | Fetch all; create lock       |
 
+> **Today (v0.2.84).** The v1 table above is history. `yo build` runs the
+> same resolution as `yo install` on every build of a project that declares
+> a dependency or has a `yo.lock`: a lock that satisfies `yo.toml` is used
+> without the network, a changed manifest is re-resolved and the lock
+> rewritten (`--locked`: E1503), a missing tree is fetched, and every store
+> tree is re-hashed against the lock before the build reads it (a modified
+> tree: E1504). Store trees land read-only. User reference:
+> `docs/*/BUILD_SYSTEM.md` "Cache Integrity".
+
 ### 2.3 Cache Directory
 
 ```

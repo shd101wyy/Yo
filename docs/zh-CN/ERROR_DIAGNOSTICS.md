@@ -120,7 +120,7 @@ help: rename it `string-util.yo`: `yo fix . --module-names` renames every such f
 | E1501 | 依赖无法获取（`--offline` 且缓存为空、仓库不可达、clone 失败） |
 | E1502 | 工作目录及其上级目录中没有 `yo.toml` |
 | E1503 | `yo.lock` 与 `yo.toml` 不一致（`--locked` 下过期、缺失或不可用） |
-| E1504 | 获取到的依赖树哈希与 `yo.lock` 记录不符 |
+| E1504 | 依赖树（刚获取的，或存储中的）哈希与 `yo.lock` 记录不符 |
 | E1505 | 依赖没有任何标签能满足对它的全部要求 |
 | E1506 | 包名（`[package] name`、依赖键、`yo add --name`）不在 `[A-Za-z0-9_-]+` 之内 |
 

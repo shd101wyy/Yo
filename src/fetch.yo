@@ -16,9 +16,11 @@ pragma(Pragma.AllowUnsafe);
 { AnyError, Exception, IoExn } :: import("std/error");
 { ArrayList } :: import("std/collections/array-list");
 { Path } :: import("std/path");
-{ File, OpenMode, read, read_to_string, write_string, exists } :: import("std/fs/file");
+{ File, OpenMode, read, read_to_string, write_string, exists, set_permissions } :: import("std/fs/file");
 { DirEntry, FileType, read_dir, remove_file, rename, create_dir_all } :: import("std/fs/dir");
-{ remove_dir_all } :: import("std/fs/walker");
+{ remove_dir_all, walk_with, WalkOptions } :: import("std/fs/walker");
+{ symlink_metadata } :: import("std/fs/metadata");
+{ FilePermission } :: import("std/fs/types");
 { flock, LOCK_EX, LOCK_UN } :: import("std/sys/lock");
 { Rng } :: import("std/rand");
 { Sha256 } :: import("std/crypto/sha256");
@@ -315,6 +317,68 @@ compute_content_hash :: (
     result := String.from("sha256-");
     result.push_string(&hex_str);
     result
+  })
+});
+// ---------------------------------------------------------------------------
+// Store trees are read-only
+// ---------------------------------------------------------------------------
+/// Clear (`writable == false`) or restore the owner's (`writable == true`)
+/// write permission on `dir` and everything under it. A store tree is named
+/// by the hash of its contents, so it lands read-only: a tool that writes
+/// into one fails loudly instead of changing what every project on the
+/// machine compiles
+/// (issues/fixed/2026-12-02-yo-build-uses-a-modified-store-tree-and-trees-are-writable.md).
+/// Symlinks are skipped: `chmod` follows them, and the target is not the
+/// tree's to change. Windows honours only the file read-only attribute,
+/// which is why removal restores it on files as well as directories.
+set_tree_writable :: (
+  fn(
+    dir : &String,
+    writable : bool,
+    io : Io
+  ) -> Impl(Future(unit, IoExn))
+)({
+  owned_dir := dir.clone();
+  io.async((e : IoExn) => {
+    opts := WalkOptions(max_depth : .None, follow_symlinks : false, include_dirs : true, pattern : .None);
+    entries := e.io.await(walk_with(Path.new(owned_dir.clone()), &opts, e.io), e);
+    paths := ArrayList(Path).new();
+    paths.push(Path.new(owned_dir.clone()));
+    for(&entries, entry => {
+      is_link := match(entry.file_type, .Symlink => true, _ => false);
+      if(!is_link, {
+        paths.push(entry.path.clone());
+      });
+    });
+    (i : usize) = usize(0);
+    while(i < paths.len(), {
+      p := paths(i).clone();
+      i = (i + usize(1));
+      md := e.io.await(symlink_metadata(&p, e.io), e);
+      bits := (md.mode() & u32(0o7777));
+      new_bits := if(writable, (bits | u32(0o200)), (bits & u32(0o7555)));
+      if(new_bits != bits, {
+        e.io.await(set_permissions(&p, FilePermission(mode : new_bits), e.io), e);
+      });
+    });
+  })
+});
+/// Is the tree at `dir` still writable at its root (a tree landed before
+/// store trees were made read-only)?
+_tree_root_writable :: (fn(dir : &String, io : Io) -> Impl(Future(bool, IoExn)))({
+  owned_dir := dir.clone();
+  io.async((e : IoExn) => {
+    md := e.io.await(symlink_metadata(Path.new(owned_dir.clone()), e.io), e);
+    ((md.mode() & u32(0o222)) != u32(0))
+  })
+});
+/// Remove a store tree (or any directory holding one): write permission is
+/// restored first, since a read-only directory's entries cannot be unlinked.
+remove_store_tree :: (fn(dir : &String, io : Io) -> Impl(Future(unit, IoExn)))({
+  owned_dir := dir.clone();
+  io.async((e : IoExn) => {
+    e.io.await(set_tree_writable(owned_dir.clone(), true, e.io), e);
+    e.io.await(remove_dir_all(Path.new(owned_dir.clone()), e.io), e);
   })
 });
 // ---------------------------------------------------------------------------
@@ -825,15 +889,17 @@ git_remote_url :: (fn(project_dir : &String, url : &String) -> String)(
 /// the lock's `locked_commit` unless `refresh` (`yo update`), else `git
 /// ls-remote` for `ref` — then, when the lock names the tree
 /// (`expected_integrity`) and the store has it, reuse it after a full re-hash
-/// (a tree that does not hash to its name is removed and re-fetched; the
-/// `.verified` marker no longer skips the hash — see the 2026-11-01 store
-/// corruption). Anything else is
+/// (the `.verified` marker no longer skips the hash — see the 2026-11-01
+/// store corruption). A stored tree that does not hash to its name is
+/// removed and re-fetched when `repair` (`yo install`), and is an E1504
+/// error naming the repair otherwise (`yo build`: a tree something wrote
+/// into is reported, not silently replaced). Anything else is
 /// brought into the remote's bare mirror, extracted under a temporary name,
-/// hashed, and renamed to `store/sha256/<hash>`; a fetched tree whose hash
-/// disagrees with the lock is an integrity error. Under `offline` any step
-/// that would touch the network is an error instead. `url` is what git is
-/// given (`git_remote_url`). Every await is a top-level statement of the
-/// body.
+/// hashed, renamed to `store/sha256/<hash>` and made read-only
+/// (`set_tree_writable`); a fetched tree whose hash disagrees with the lock
+/// is an integrity error. Under `offline` any step that would touch the
+/// network is an error instead. `url` is what git is given
+/// (`git_remote_url`). Every await is a top-level statement of the body.
 fetch_package :: (
   fn(
     cache_root : &String,
@@ -844,6 +910,7 @@ fetch_package :: (
     expected_integrity : &Option(String),
     refresh : bool,
     offline : bool,
+    repair : bool,
     verbose : bool,
     io : Io,
     exn : Exception
@@ -902,16 +969,40 @@ fetch_package :: (
     // compiling the mutated bytes for every project on the machine (the
     // 2026-11-01 store corruption; the marker's old skip role is the hole).
     (rehash_matches : bool) = false;
+    (actual_hash : String) = String.new();
     if(have_tree, {
       actual := e.io.await(compute_content_hash(known_dir.clone(), e.io, e.exn), e);
-      rehash_matches = (actual == expected);
+      actual_hash = actual;
+      rehash_matches = (actual_hash == expected);
     });
     if(have_tree && rehash_matches, {
       e.io.await(write_string(Path.new(store_verified_marker(known_dir.clone())), `${expected}\n`, e.io), e);
     });
+    // A tree landed before store trees were made read-only is made read-only
+    // the first time it verifies.
+    (root_writable : bool) = false;
+    if(have_tree && rehash_matches, {
+      w := e.io.await(_tree_root_writable(known_dir.clone(), e.io), e);
+      root_writable = w;
+    });
+    if(root_writable, {
+      e.io.await(set_tree_writable(known_dir.clone(), false, e.io), e);
+    });
+    if(have_tree && !rehash_matches && !repair, {
+      e.exn.throw(
+        dyn(
+          Box.new(
+            format_coded_error(
+              E_STORE_INTEGRITY_MISMATCH,
+              `the store tree of "${owned_name}" was modified after it was fetched: ${known_dir} hashes to ${actual_hash}, and yo.lock records ${expected}. Run \`yo install\` to re-fetch it.`
+            )
+          )
+        )
+      );
+    });
     if(have_tree && !rehash_matches, {
       println(`  ${owned_name}: the stored tree ${expected} does not hash to its name — re-fetching`);
-      e.io.await(remove_dir_all(Path.new(known_dir.clone()), e.io), e);
+      e.io.await(remove_store_tree(known_dir.clone(), e.io), e);
       have_tree = false;
     });
     if(have_tree, {
@@ -960,6 +1051,12 @@ fetch_package :: (
     }, {
       e.io.await(rename(Path.new(tmp.clone()), Path.new(final_dir.clone()), e.io), e);
     });
+    // Read-only once it has its name (not before the rename: moving a
+    // directory to another parent rewrites its `..`, which needs write
+    // permission on it). Still under the store lock.
+    if(!landed, {
+      e.io.await(set_tree_writable(final_dir.clone(), false, e.io), e);
+    });
     e.io.await(write_string(Path.new(store_verified_marker(final_dir.clone())), `${integrity}\n`, e.io), e);
     e.io.await(release_store_lock(&lock, e.io, e.exn), e);
     if(verbose, {
@@ -1001,7 +1098,8 @@ _lock_references :: (fn(lock : &LockFile, project_dir : &String, tree_names : &m
   });
 });
 /// The entries of `dir` whose base name (before `strip`) is not in `keep`,
-/// removed (directories recursively). Returns how many ITEMS were removed:
+/// removed (directories recursively, through `remove_store_tree`: a store
+/// tree is read-only). Returns how many ITEMS were removed:
 /// with `count_dirs` the directories (a store tree, a mirror — the marker
 /// beside a tree is a companion, not an item), else the files (tag lists).
 _sweep_dir :: (
@@ -1033,7 +1131,7 @@ _sweep_dir :: (
       keep_it := _contains_string(&owned_keep, &base);
       full := `${owned_dir}/${name}`;
       if(!keep_it && is_dir, {
-        e.io.await(remove_dir_all(Path.new(full.clone()), e.io), e);
+        e.io.await(remove_store_tree(full.clone(), e.io), e);
       });
       if(!keep_it && !is_dir, {
         e.io.await(remove_file(Path.new(full.clone()), e.io), e);
@@ -1145,6 +1243,8 @@ gc_store :: (
 // ---------------------------------------------------------------------------
 export(
   remove_dir_all,
+  set_tree_writable,
+  remove_store_tree,
   FetchedPackage,
   normalize_line_endings,
   sort_dir_entries,

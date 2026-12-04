@@ -706,7 +706,7 @@ Options:
   --list-steps           List available build steps
   --list-options         List the options this build file declares
   -j, --jobs <N>         Run up to N nodes of a DAG level at once (default 1)
-  --locked               Fail if fetching dependencies would change yo.lock
+  --locked               Fail if resolving dependencies would change yo.lock
   --offline              Fail if fetching dependencies would need the network
   --frozen               --locked and --offline
   --require-solver       Fail when proofs are due and no Z3 solver runs (also YO_REQUIRE_SOLVER=1)
@@ -722,8 +722,11 @@ An artifact is recompiled only when one of its **inputs** changed. The inputs
 are the files the previous compile actually opened — every `.yo` module it
 reached, and nothing else — plus the compile's own argument list, the compiler
 version, the compiler binary itself (its path, size and modification time), the
-Z3 solver it would prove with (its `--version` line, or that there is none), and
-the project's `yo.toml` and `yo.lock`.
+Z3 solver it would prove with (its `--version` line, or that there is none),
+the project's `yo.toml` and `yo.lock`, and the bytes of everything the artifact
+links: each C source and static-library archive it is handed, and each shared
+library it links. An edit to a linked library's source rebuilds the library,
+and the changed archive relinks every executable that links it.
 
 The child compile records that list with `yo compile --emit-deps <file>`, which
 writes one path per line beside the artifact (`<output>.deps`). The next build
@@ -1096,7 +1099,7 @@ Error: no tag of https://github.com/user/utils satisfies every requirement on "u
   - json-yo requires version "^1"
 ```
 
-One flat import namespace per project means one version per dependency name, so pin one of them (`tag = "…"`) or raise the other's range. The chosen trees are fetched into the global cache and recorded in `yo.lock`. A lock entry that still satisfies every requirement on it is reused **without touching the network**, so `yo install` is what a fresh checkout runs to get exactly the recorded commits; `yo update` is what moves them. `yo build` runs the same step automatically for dependencies the cache lacks.
+One flat import namespace per project means one version per dependency name, so pin one of them (`tag = "…"`) or raise the other's range. The chosen trees are fetched into the global cache and recorded in `yo.lock`. A lock entry that still satisfies every requirement on it is reused **without touching the network**, so `yo install` is what a fresh checkout runs to get exactly the recorded commits; `yo update` is what moves them. `yo build` runs the same resolution on every build of a project that declares a dependency or has a `yo.lock`: a lock that still satisfies `yo.toml` is used without the network, a manifest that changed is re-resolved and the lock rewritten (as `yo install` would), and a dependency the cache lacks is fetched.
 
 | flag | meaning |
 | --- | --- |
@@ -1105,7 +1108,7 @@ One flat import namespace per project means one version per dependency name, so 
 | `--frozen` | Both |
 | `yo update --latest` | Before resolving, look up each named dependency's newest release and, when it is outside the current `version` range, rewrite the range in `yo.toml` to `^X.Y.Z` |
 
-`yo build` accepts `--locked`, `--offline` and `--frozen` too, for the fetch it runs on a fresh checkout.
+`yo build` accepts `--locked`, `--offline` and `--frozen` too, with the same meaning: `yo build --locked` fails with E1503 when `yo.lock` no longer satisfies `yo.toml`, exactly as `yo install --locked` does.
 
 `yo.lock` records the resolved graph — commit it to version control. Entries for packages nothing depends on any more are pruned on the next `yo install`.
 
@@ -1183,7 +1186,7 @@ The layout under the cache root:
 
 ```
 ~/.cache/yo/
-├── store/sha256/<hash>/          # one extracted package tree per content hash (the lock's `integrity`)
+├── store/sha256/<hash>/          # one extracted package tree per content hash (the lock's `integrity`), read-only
 ├── store/sha256/<hash>.verified  # written after a full hash confirmed the tree
 ├── git/<sha256(url)>.git/        # a bare mirror per remote, fetched incrementally
 ├── index/<sha256(url)>.tags      # the last `git ls-remote --tags` answer per remote (the tag source under --offline)
@@ -1231,9 +1234,9 @@ integrity = "sha256-9a0b2e..."
 
 `source` is `git+<url>#<ref>` or `path+<path relative to yo.toml>`; `version` is the semver of a chosen tag (absent for a branch, a commit or a path); `dependencies` lists the package's own dependency names. A path package has no commit or hash — it is live.
 
-1. **At fetch time** — `yo install` brings the commit into the remote's bare mirror (`git clone --mirror` once, `git fetch` after), extracts the tree under a temporary name in the store, walks it and computes a SHA-256 hash of all file names and contents, then renames it to `store/sha256/<hash>` and writes the `.verified` marker. The hash is the lock entry's `integrity`. A fetched tree whose hash disagrees with the lock's is an integrity error — the dependency's history was rewritten, and `yo update <name>` is the way to accept the new tree.
+1. **At fetch time** — `yo install` brings the commit into the remote's bare mirror (`git clone --mirror` once, `git fetch` after), extracts the tree under a temporary name in the store, walks it and computes a SHA-256 hash of all file names and contents, then renames it to `store/sha256/<hash>`, makes it read-only (files and directories, like Go's module cache) and writes the `.verified` marker. The hash is the lock entry's `integrity`. A fetched tree whose hash disagrees with the lock's is an integrity error — the dependency's history was rewritten, and `yo update <name>` is the way to accept the new tree.
 
-2. **At install time** — a package whose lock entry is reused is looked up by its hash: a stored tree with its `.verified` marker is used as is (no network, no hashing); a tree without the marker (an interrupted install, a hand-edited store) is re-hashed first, and one that no longer hashes to its name is removed and fetched again.
+2. **At every use** — a package whose lock entry is reused is looked up by its hash, and the stored tree is re-hashed each time, by `yo install` and by every `yo build` (the `.verified` marker records only that the tree hashed right when it landed). A tree that no longer hashes to its name was written into after it landed: `yo install` removes it and fetches it again; `yo build` stops with E1504 and the repair command (`yo install`) instead of compiling the modified source. The re-hash costs about 60 ms of CPU for a 3.7 MB dependency (markdown-yo, 134 files). `yo cache clean` and `yo cache gc` restore write permission before they delete a tree; to delete one by hand, `chmod -R u+w` it first.
 
 **Cross-platform stability:** the hash normalizes `\r\n` → `\n`, so the same dependency hashes identically on Windows and Linux, and file names are sorted with locale-independent ordering. This follows Zig's model of hashing the extracted content rather than archive bytes.
 
