@@ -6,7 +6,7 @@
 //! condition after each awaited `yield_now` — a poll-until-finished race must
 //! actually finish.
 { assert } :: import("std/assert");
-{ Exception, IoExn } :: import("std/error");
+{ IoExn } :: import("std/error");
 { Duration } :: import("std/time/duration");
 { sleep } :: import("std/time/sleep");
 { yield_now } :: import("std/async/waker");
@@ -83,34 +83,16 @@ race_rev :: (fn(limit : Option(Duration), io : Io) -> Impl(Future(i32, IoExn)))(
   })
 );
 test("plain arm awaits once, looping arm polls to completion", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  e := IoExn(io : io, exn : exn);
-  a := io.await(race(Option(Duration).None, io), e);
+  a := io.await(race(Option(Duration).None, io), io).expect("unexpected error");
   assert(a == i32(7), "plain arm returns the awaited value");
-  b := io.await(race(Option(Duration).Some(Duration.from_millis(i64(5000))), io), e);
+  b := io.await(race(Option(Duration).Some(Duration.from_millis(i64(5000))), io), io).expect("unexpected error");
   assert(b == i32(101), "work (200ms) finishes before the 5s deadline, after at least one yield");
-  c := io.await(race(Option(Duration).Some(Duration.from_millis(i64(1))), io), e);
+  c := io.await(race(Option(Duration).Some(Duration.from_millis(i64(1))), io), io).expect("unexpected error");
   assert(c == i32(200), "a 1ms deadline beats the 200ms work");
 });
 test("looping arm listed first", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  e := IoExn(io : io, exn : exn);
-  a := io.await(race_rev(Option(Duration).None, io), e);
+  a := io.await(race_rev(Option(Duration).None, io), io).expect("unexpected error");
   assert(a == i32(7), "plain arm (second) returns the awaited value");
-  b := io.await(race_rev(Option(Duration).Some(Duration.from_millis(i64(5000))), io), e);
+  b := io.await(race_rev(Option(Duration).Some(Duration.from_millis(i64(5000))), io), io).expect("unexpected error");
   assert(b == i32(100), "looping arm (first) completes");
 });

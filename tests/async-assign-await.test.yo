@@ -10,7 +10,7 @@
 //! generate_await_expression and generate_cond_branch_with_await
 //! (state-code-gen.yo).
 { assert } :: import("std/assert");
-{ IoExn, Exception } :: import("std/error");
+{ IoExn } :: import("std/error");
 
 give_a :: (fn(io : Io) -> Impl(Future(usize, IoExn)))(
   io.async(e => usize(11))
@@ -57,32 +57,14 @@ lin :: (fn(io : Io) -> Impl(Future(usize, IoExn)))(
   })
 );
 test("await re-assigned into an existing var runs its cond branch", {
-  t_exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  t_e := IoExn(io : io, exn : t_exn);
-  a := io.await(pick(usize(1), io), t_e);
+  a := io.await(pick(usize(1), io), io).expect("unexpected error");
   assert(a == usize(11), "branch 1 awaited give_a");
-  b := io.await(pick(usize(2), io), t_e);
+  b := io.await(pick(usize(2), io), io).expect("unexpected error");
   assert(b == usize(107), "branch 2 awaited give_b");
-  c := io.await(pick(usize(3), io), t_e);
+  c := io.await(pick(usize(3), io), io).expect("unexpected error");
   assert(c == usize(999), "fallthrough untouched");
 });
 test("linear re-assignment of an await result lands", {
-  t_exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  t_e := IoExn(io : io, exn : t_exn);
-  a := io.await(lin(io), t_e);
+  a := io.await(lin(io), io).expect("unexpected error");
   assert(a == usize(12), "await result written then incremented");
 });

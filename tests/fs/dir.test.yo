@@ -6,7 +6,7 @@ pragma(Pragma.SkipWasm32Wasi); // Emscripten syscalls (__syscall_*) not availabl
 { Path } :: import("std/path");
 { arch, Arch, platform, Platform } :: import("std/process");
 { IoError } :: import("std/sys/errors");
-{ Error, AnyError, Exception, IoExn } :: import("std/error");
+{ Error, AnyError } :: import("std/error");
 fs_dir :: import("std/fs/dir");
 { FileType, DirEntry } :: import("std/fs/dir");
 fs_file :: import("std/fs/file");
@@ -327,26 +327,17 @@ test("read_dir on nonexistent returns error", {
 // left before std ever sees it — so what is pinned here is the FALLBACK
 // ITSELF: the very function `read_dir` calls for such an entry.
 test("file_type classifies file and directory", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  e := IoExn(io : io, exn : exn);
   tmp := temp_dir();
   fpath := Path.new(path_join(&tmp, `yo_fs_ft_file.txt`));
   dpath := Path.new(path_join(&tmp, `yo_fs_ft_dir`));
-  match(io.await(fs_file.write_string(&fpath, String.from("ft"), io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  match(io.await(fs_dir.create_dir_all(&dpath, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  ft_file := match(io.await(fs_dir.file_type(&fpath, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  io.await(fs_file.write_string(&fpath, String.from("ft"), io), io).expect("unexpected error");
+  io.await(fs_dir.create_dir_all(&dpath, io), io).expect("unexpected error");
+  ft_file := io.await(fs_dir.file_type(&fpath, io), io).expect("unexpected error");
   assert(match(ft_file, .File => true, _ => false), "regular file is .File");
-  ft_dir := match(io.await(fs_dir.file_type(&dpath, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  ft_dir := io.await(fs_dir.file_type(&dpath, io), io).expect("unexpected error");
   assert(match(ft_dir, .Directory => true, _ => false), "directory is .Directory");
-  match(io.await(fs_dir.remove_dir(&dpath, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  match(io.await(fs_dir.remove_file(&fpath, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  io.await(fs_dir.remove_dir(&dpath, io), io).expect("unexpected error");
+  io.await(fs_dir.remove_file(&fpath, io), io).expect("unexpected error");
 });
 test("file_type does NOT follow a symlink: a link is .Symlink", {
   // lstat semantics, deliberately: `d_type` reports DT_LNK for a symlink, so
@@ -357,47 +348,38 @@ test("file_type does NOT follow a symlink: a link is .Symlink", {
     unsafe(printf("  skipped on windows (symlinks need admin/Developer Mode)\n"));
     return(());
   });
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  e := IoExn(io : io, exn : exn);
   tmp := temp_dir();
   target := Path.new(path_join(&tmp, `yo_fs_ft_target.txt`));
   link := Path.new(path_join(&tmp, `yo_fs_ft_link`));
   dir_target := Path.new(path_join(&tmp, `yo_fs_ft_dtarget`));
   dir_link := Path.new(path_join(&tmp, `yo_fs_ft_dlink`));
-  match(io.await(fs_file.write_string(&target, String.from("t"), io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  match(io.await(fs_dir.create_dir_all(&dir_target, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  io.await(fs_file.write_string(&target, String.from("t"), io), io).expect("unexpected error");
+  io.await(fs_dir.create_dir_all(&dir_target, io), io).expect("unexpected error");
   // The temp dir is shared and survives a failed run, so clear the links
   // before creating them — `symlink` onto an existing name is EEXIST. The
   // targets are made first so `exists` (which follows the link) sees them.
   cond(
     io.await(fs_file.exists(&link, io), io) => {
-      match(io.await(fs_dir.remove_file(&link, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+      io.await(fs_dir.remove_file(&link, io), io).expect("unexpected error");
     },
     true => ()
   );
   cond(
     io.await(fs_file.exists(&dir_link, io), io) => {
-      match(io.await(fs_dir.remove_file(&dir_link, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+      io.await(fs_dir.remove_file(&dir_link, io), io).expect("unexpected error");
     },
     true => ()
   );
-  match(io.await(fs_dir.symlink(&target, &link, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  match(io.await(fs_dir.symlink(&dir_target, &dir_link, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  ft_link := match(io.await(fs_dir.file_type(&link, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  io.await(fs_dir.symlink(&target, &link, io), io).expect("unexpected error");
+  io.await(fs_dir.symlink(&dir_target, &dir_link, io), io).expect("unexpected error");
+  ft_link := io.await(fs_dir.file_type(&link, io), io).expect("unexpected error");
   assert(match(ft_link, .Symlink => true, _ => false), "link to a file is .Symlink, not .File");
-  ft_dir_link := match(io.await(fs_dir.file_type(&dir_link, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  ft_dir_link := io.await(fs_dir.file_type(&dir_link, io), io).expect("unexpected error");
   assert(match(ft_dir_link, .Symlink => true, _ => false), "link to a dir is .Symlink, not .Directory");
-  match(io.await(fs_dir.remove_file(&dir_link, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  match(io.await(fs_dir.remove_file(&link, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  match(io.await(fs_dir.remove_dir(&dir_target, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  match(io.await(fs_dir.remove_file(&target, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  io.await(fs_dir.remove_file(&dir_link, io), io).expect("unexpected error");
+  io.await(fs_dir.remove_file(&link, io), io).expect("unexpected error");
+  io.await(fs_dir.remove_dir(&dir_target, io), io).expect("unexpected error");
+  io.await(fs_dir.remove_file(&target, io), io).expect("unexpected error");
 });
 test("file_type on a missing path is an Err", {
   missing := Path.new(`/nonexistent/yo_fs_ft_nope`);
