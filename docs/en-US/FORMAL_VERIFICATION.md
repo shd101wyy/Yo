@@ -562,10 +562,14 @@ binds the refinement type itself).
 `Bounded(T, lo, hi)`, `Positive(T)`, `Even(T)`, … attach concrete
 predicates by spelling the predicate ghost INSIDE the alias body — the
 alias's comptime parameters are in scope at ghost creation, so each
-`NonZero(i32)` evaluation creates a fully concrete predicate:
+`NonZero(i32)` evaluation creates a fully concrete predicate. Each family
+and its gate declare the bound their predicate needs: `NonZero`, `Positive`,
+`Negative`, `NonNegative`, `NonPositive`, `Even` and `Odd` take
+`where(T <: Integer)`, and `Bounded` takes `where(T <: (Comptime, Ord(T)))`,
+so `Positive(bool)` or `Positive(f64)` is E0602 at the use:
 
 ```yo
-NonZero :: (fn(comptime(T) : Type) -> comptime(Type))(refine(T, logic((fn(x : T) -> bool)(x != T(0)))));
+NonZero :: (fn(comptime(T) : Type, where(T <: Integer)) -> comptime(Type))(refine(T, logic((fn(x : T) -> bool)(x != T(0)))));
 ```
 
 Composition — `refine(refine(T, p), q)` — acts as the conjunction: the
