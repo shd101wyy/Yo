@@ -538,10 +538,6 @@ test("File.open_opts create_new fails on an existing path", {
   tmp := temp_dir();
   fpath := Path.new(path_join(&tmp, `yo_fs_open_opts_excl.txt`));
   io.await(fs_file.write_string(&fpath, String.from("x"), io), io).expect("unexpected exception during setup");
-  // Effect handlers are capture-free, so the expectation is asserted INSIDE
-  // the handler and the line after the guarded call is the failure case —
-  // the same shape as the OpenMode.CreateNew test above.
-
   match(
     io.await(
       File.open_opts(&fpath, OpenOptions.new().write(true).create_new(true), io),
@@ -553,9 +549,9 @@ test("File.open_opts create_new fails on an existing path", {
       return(());
     }
   );
-  assert(false, "O_CREAT|O_EXCL on an existing file must throw");
+  assert(false, "O_CREAT|O_EXCL on an existing file must be an Err");
 });
-test("File.open_opts throws a Context naming the rejected combination", {
+test("File.open_opts returns a Context naming the rejected combination", {
   tmp := temp_dir();
   fpath := Path.new(path_join(&tmp, `yo_fs_open_opts_bad.txt`));
 
@@ -568,14 +564,14 @@ test("File.open_opts throws a Context naming the rejected combination", {
     .Err(err) => {
       msg := err.*.to_string();
       eprintln(`  rejected with: ${msg}`);
-      assert(msg.contains("truncate needs write access"), "the explanation survives the throw");
+      assert(msg.contains("truncate needs write access"), "the explanation survives in the Err");
       // The Context wraps an IoError, so the KIND Rust would report is
       // still reachable through the chain.
       assert(msg.contains("invalid input"), "and the underlying IoError kind is chained");
       return(());
     }
   );
-  assert(false, "a contradictory OpenOptions must throw");
+  assert(false, "a contradictory OpenOptions must be an Err");
 });
 // ============================================================================
 // Seek trait + rewind
