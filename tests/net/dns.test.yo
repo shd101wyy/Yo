@@ -16,15 +16,7 @@ import("std/fmt");
 // DNS tests
 // ============================================================================
 test("lookup_host localhost returns loopback", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "lookup_host localhost should succeed");
-        unwind(());
-      }
-    )
-  );
-  addrs := io.await(lookup_host(`localhost`, io), IoExn(io : io, exn : exn));
+  addrs := io.await(lookup_host(`localhost`, io), io).expect("lookup_host localhost should succeed");
   unsafe(printf("  addrs.len = %zu\n", addrs.len()));
   assert(addrs.len() > usize(0), "should resolve at least one address");
   // Check that at least one address is loopback
@@ -44,28 +36,19 @@ test("lookup_host localhost returns loopback", {
   assert(found_loopback, "at least one result should be loopback");
 });
 test("lookup_host invalid host fails", {
-  exn := Exception(
-    throw : (
-      err -> {
-        unsafe(printf("  expected error from invalid host\n"));
-        unwind(());
-      }
-    )
+  addrs := match(
+    io.await(lookup_host(`this.host.does.not.exist.invalid`, io), io),
+    .Ok(v) => v,
+    .Err(err) => {
+      unsafe(printf("  expected error from invalid host\n"));
+      return(());
+    }
   );
-  addrs := io.await(lookup_host(`this.host.does.not.exist.invalid`, io), IoExn(io : io, exn : exn));
   // Some systems may resolve any domain; if so, skip assertion
   unsafe(printf("  unexpectedly resolved %zu addresses\n", addrs.len()));
 });
 test("resolve localhost returns socket addresses", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "resolve localhost should succeed");
-        unwind(());
-      }
-    )
-  );
-  addrs := io.await(resolve(`localhost`, u16(8080), io), IoExn(io : io, exn : exn));
+  addrs := io.await(resolve(`localhost`, u16(8080), io), io).expect("resolve localhost should succeed");
   unsafe(printf("  addrs.len = %zu\n", addrs.len()));
   assert(addrs.len() > usize(0), "should resolve at least one address");
   mut(i) := usize(0);
@@ -84,15 +67,8 @@ test("lookup_host returns IPv6 results (was: AAAA records dropped)", {
   // silently skipped every non-AF_INET entry, so all IPv6 results vanished.
   // The "::1" literal resolves numerically (no resolver query) and is
   // AF_INET6-only, so pre-fix this returned an EMPTY list.
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "lookup_host(::1) should succeed");
-        unwind(());
-      }
-    )
-  );
-  addrs := io.await(lookup_host(`::1`, io), IoExn(io : io, exn : exn));
+
+  addrs := io.await(lookup_host(`::1`, io), io).expect("lookup_host(::1) should succeed");
   unsafe(printf("  addrs.len = %zu\n", addrs.len()));
   assert(addrs.len() > usize(0), "the ::1 literal must yield at least one address");
   mut(found_v6) := false;
@@ -116,34 +92,29 @@ test("lookup_host returns IPv6 results (was: AAAA records dropped)", {
 // plans/archive/ASYNC_IO_API_AUDIT.md A4). `.invalid` is reserved and never resolves;
 // a resolver that wildcards NXDOMAIN answers anyway, which reads as 0 here.
 /// 1 NotFound, 2 TryAgain, 3 Fail, 4 NoMemory, 5 Other, 9 not a DNS failure.
-_dns_reason_code :: (fn(err : &AnyError) -> i32)(
+_dns_reason_code :: (fn(ne : &NetError) -> i32)(
   match(
-    downcast(&err.*, NetError),
-    .Some(ne) => match(
-      ne,
-      .DNSFailed(host : _h, reason : r) => match(
-        r,
-        .NotFound => i32(1),
-        .TryAgain => i32(2),
-        .Fail => i32(3),
-        .NoMemory => i32(4),
-        .Other => i32(5)
-      ),
-      _ => i32(9)
+    ne,
+    .DNSFailed(host : _h, reason : r) => match(
+      r,
+      .NotFound => i32(1),
+      .TryAgain => i32(2),
+      .Fail => i32(3),
+      .NoMemory => i32(4),
+      .Other => i32(5)
     ),
-    .None => i32(9)
+    _ => i32(9)
   )
 );
-/// 0 when `host` resolved, else the reason code of the throw.
+/// 0 when `host` resolved, else the reason code of the `.Err`.
 _lookup_reason :: (fn(host : &String, io : Io) -> i32)({
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(_dns_reason_code(&err));
-      }
-    )
+  _addrs := match(
+    io.await(lookup_host(host, io), io),
+    .Ok(v) => v,
+    .Err(err) => {
+      return(_dns_reason_code(&err));
+    }
   );
-  _addrs := io.await(lookup_host(host, io), IoExn(io : io, exn : exn));
   i32(0)
 });
 test("lookup_host of a nonexistent name fails with a classified DnsError", {

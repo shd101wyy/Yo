@@ -488,7 +488,7 @@ _download_file :: (
     // Release bundles are tens of MiB; give them ample headroom over the
     // 64 MiB default response cap.
     opts = opts.with_max_response_bytes(usize(536870912));
-    resp := e.io.await(fetch_with(&owned_url, &opts, e.io), e);
+    resp := match(e.io.await(fetch_with(&owned_url, &opts, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
     match(e.io.await(write_string(Path.new(&owned_dest_path), &resp.body, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     `${resp.status}`
   })
@@ -895,7 +895,7 @@ fetch_latest_release :: (fn(timeout_secs : i64, io : Io) -> Impl(Future(LatestRe
     opts = opts.with_header(`User-Agent`, `yo`);
     opts = opts.with_max_redirects(usize(0));
     opts = opts.with_timeout(Duration.from_secs(timeout_secs));
-    resp := e.io.await(fetch_with(&probe, &opts, e.io), e);
+    resp := match(e.io.await(fetch_with(&probe, &opts, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
     location := match(resp.get_header(`Location`), .Some(l) => l, .None => String.new());
     version := match(
       version_from_release_location(&location),

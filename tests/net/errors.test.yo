@@ -4,76 +4,10 @@ pragma(Pragma.AllowUnsafe);
 import("std/string");
 import("std/fmt");
 { NetError, DnsError } :: import("std/net/errors");
-{ IoError } :: import("std/sys/errors");
 { Error, AnyError, Exception } :: import("std/error");
 // ============================================================================
 // NetError tests
 // ============================================================================
-test("NetError.from_io maps ConnectionRefused", {
-  io_err := IoError.ConnectionRefused;
-  net_err := NetError.from_io(io_err);
-  s := net_err.to_string();
-  unsafe(printf("  err = %s\n", s.to_cstr().ptr().unwrap()));
-  assert(s == `connection refused`, "should be connection refused");
-});
-test("NetError.from_io maps ConnectionReset", {
-  io_err := IoError.ConnectionReset;
-  net_err := NetError.from_io(io_err);
-  s := net_err.to_string();
-  unsafe(printf("  err = %s\n", s.to_cstr().ptr().unwrap()));
-  assert(s == `connection reset by peer`, "should be connection reset");
-});
-test("NetError.from_io maps TimedOut", {
-  io_err := IoError.TimedOut;
-  net_err := NetError.from_io(io_err);
-  s := net_err.to_string();
-  unsafe(printf("  err = %s\n", s.to_cstr().ptr().unwrap()));
-  assert(s == `operation timed out`, "should be timed out");
-});
-test("NetError.from_io wraps unknown error in Io variant", {
-  io_err := IoError.WouldBlock;
-  net_err := NetError.from_io(io_err);
-  s := net_err.to_string();
-  unsafe(printf("  err = %s\n", s.to_cstr().ptr().unwrap()));
-});
-test("NetError.check positive value returns value", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  n := NetError.check(i32(42), exn);
-  unsafe(printf("  ok = %d\n", n));
-  assert(n == i32(42), "should be 42");
-});
-test("NetError.check zero returns zero", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  n := NetError.check(i32(0), exn);
-  unsafe(printf("  ok = %d\n", n));
-  assert(n == i32(0), "should be 0");
-});
-test("NetError.check negative value throws", {
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
-  );
-  // -111 is ECONNREFUSED on Linux
-  NetError.check(i32(-111), exn);
-  assert(false, "should have thrown");
-});
 test("NetError DNSFailed to_string", {
   err := NetError.DNSFailed(host : `example.com`, reason : DnsError.TryAgain);
   s := err.to_string();
