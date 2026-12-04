@@ -1183,6 +1183,9 @@ _EvH :: enum(
   Own,
   /// A catch handler bound in this frame: `match` with the handler's body.
   Catch(ix : usize),
+  /// A handler literal at the call, `Exception(throw : (p -> body))`, whose
+  /// body does not leave the frame: `match` with its body as the `Err` arm.
+  Inline(param : String, body : String),
   /// Anything else: `match` that throws through `text`.
   Through(text : String)
 );
@@ -1207,7 +1210,41 @@ _ev_classify_handler :: (fn(st : &mut _EvState, r : &_EvR, ctx : &_EvCtx) -> _Ev
       });
     });
   });
-  _EvH.Through(text)
+  match(
+    _ev_inline_handler(st, r.a, r.b),
+    .Some(ih) => ih,
+    .None => _EvH.Through(text)
+  )
+});
+/// `Exception(throw : (p -> body))` spanning `[a, b)`, written at the call:
+/// its parameter and body when the body neither unwinds nor returns (either
+/// would leave the frame that installed it, which the `Err` arm is not).
+_ev_inline_handler :: (fn(st : &_EvState, a : usize, b : usize) -> Option(_EvH))({
+  if(!(_ev_is_ident(st, a, "Exception") && _ev_is_group(st, (a + usize(1)), b, TokenKind.LParen)), {
+    return(Option(_EvH).None);
+  });
+  ia := (a + usize(2));
+  ib := (b - usize(1));
+  if(!(_ev_is_ident(st, ia, "throw") && _ev_is_op(st, (ia + usize(1)), ":")), {
+    return(Option(_EvH).None);
+  });
+  (mut(la) : usize) = (ia + usize(2));
+  (mut(lb) : usize) = ib;
+  if(_ev_is_group(st, la, lb, TokenKind.LParen), {
+    la = (la + usize(1));
+    lb = (lb - usize(1));
+  });
+  k := _ev_top_arrow(st, la, lb);
+  if((k == _EV_NONE) || ((k - la) != usize(1)) || (st.toks(la).kind != TokenKind.Identifier) || ((k + usize(1)) >= lb), {
+    return(Option(_EvH).None);
+  });
+  (mut(i) : usize) = (k + usize(1));
+  while(i < lb, i = (i + usize(1)), {
+    if(_ev_is_ident(st, i, "unwind") || _ev_is_ident(st, i, "return"), {
+      return(Option(_EvH).None);
+    });
+  });
+  Option(_EvH).Some(_EvH.Inline(param : st.toks(la).text.clone(), body : _ev_text(st, (k + usize(1)), lb)))
 });
 /// Wrap the call `[cs, ce)` of a fallible converted callee for handler `h`.
 _ev_wrap_for :: (fn(st : &mut _EvState, cs : usize, ce : usize, h : &_EvH, ctx : &_EvCtx) -> unit)({
@@ -1221,6 +1258,11 @@ _ev_wrap_for :: (fn(st : &mut _EvState, cs : usize, ce : usize, h : &_EvH, ctx :
       if(st.emit, {
         st.catches(ci.*).arms.push(st.edits.len() - usize(1));
       });
+    },
+    .Inline(p, body) => {
+      pp := p.clone();
+      bb := body.clone();
+      _ev_wrap(st, cs, ce, String.from("match("), `, .Ok(v) => v, .Err(${pp}) => ${bb})`, i64(4));
     },
     .Through(t) => {
       tt := t.clone();

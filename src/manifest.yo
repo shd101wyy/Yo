@@ -67,8 +67,8 @@ file_exists_sync :: (fn(path : &String) -> bool)({
   status == int(0)
 });
 { last_errno } :: import("std/libc/errno");
-/// Read a whole file synchronously. Errors (a missing file, a permission
-/// failure) are thrown as the libc `IoError`.
+/// Read a whole file synchronously. An error (a missing file, a permission
+/// failure) is the libc `IoError`, boxed.
 read_file_sync :: (fn(path : &String) -> Result(ArrayList(u8), AnyError))({
   // Module-qualified so the name says which `open` this is: libc's, not
   // `std/fs`'s `File.open`.
@@ -398,7 +398,7 @@ _invalid_package_name_message :: (fn(what : &String, name : &String) -> String)(
   `${what} "${name}" is not a valid package name: use only ASCII letters, digits, "_" and "-" (package names are kebab-case by convention, e.g. "markdown-yo")`
 );
 /// The manifest parser's E1506 error. Its errors are plain messages every
-/// caller prefixes and re-throws, so the code rides in the `yo explain` tail
+/// caller prefixes and returns, so the code rides in the `yo explain` tail
 /// the coded renderer prints (`format_coded_error`).
 _invalid_package_name_error :: (fn(where_ : &String, what : &String, name : &String) -> String)(
   `${where_}: ${_invalid_package_name_message(what, name)}\nhelp: run \`yo explain ${E_INVALID_PACKAGE_NAME}\` for more information`
@@ -603,7 +603,8 @@ parse_manifest :: (fn(text : &String, path : &String) -> Result(Manifest, String
     )
   )
 });
-/// Read and parse the manifest at `path` (absolute).
+/// Read and parse the manifest at `path` (absolute). The `.Err` is a read
+/// failure or the parser's message.
 load_manifest :: (fn(path : &String) -> Result(Manifest, AnyError))(
   match(
     parse_manifest(String.from_bytes(try(read_file_sync(path.clone()))), path),
@@ -811,9 +812,10 @@ _register_package_roots :: (
 /// error — `yo check` of a file that never imports it must still work.
 ///
 /// `root_lock_text` is the ROOT project's `yo.lock` (`.None` when there is
-/// none); git dependencies of dependencies are looked up there. `exn`
-/// carries the I/O failure of a dependency manifest that exists but cannot
-/// be read.
+/// none); git dependencies of dependencies are looked up there. The `.Err`
+/// is an I/O failure of a dependency manifest that exists but cannot be
+/// read, or a resolution error (a name reaching two roots, a dependency
+/// manifest that does not parse).
 resolve_import_roots :: (
   fn(
     manifest : &Manifest,
