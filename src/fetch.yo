@@ -195,7 +195,7 @@ compute_content_hash :: (
   io.async((e : Io) => {
     mut(hasher) := Sha256.new();
     // Bootstrap: push root entries in reversed sorted order so LIFO pop gives forward order
-    root_entries := match(e.await(read_dir(Path.new(&owned_dir_path), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    root_entries := try(e.await(read_dir(Path.new(&owned_dir_path), e), e));
     root_sorted := sort_dir_entries(&root_entries);
     stack := ArrayList(_HashWorkItem).new();
     // Push root entries in reversed sorted order
@@ -255,7 +255,7 @@ compute_content_hash :: (
           abs_sub := item.abs_path.clone();
           abs_sub.push_str("/");
           abs_sub.push_string(&entry_name);
-          sub_entries := match(e.await(read_dir(Path.new(&abs_sub), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+          sub_entries := try(e.await(read_dir(Path.new(&abs_sub), e), e));
           sub_sorted := sort_dir_entries(&sub_entries);
           si := sub_sorted.len();
           while(si > usize(0), {
@@ -299,7 +299,7 @@ compute_content_hash :: (
         abs_file := item.abs_path.clone();
         abs_file.push_str("/");
         abs_file.push_string(&entry_name);
-        content := match(e.await(read(Path.new(&abs_file), e), e), .Ok(v) => v, .Err(err) => return(.Err(err)));
+        content := try(e.await(read(Path.new(&abs_file), e), e));
         normalized := normalize_line_endings(&content);
         hasher.update(&normalized);
       });
@@ -340,7 +340,7 @@ set_tree_writable :: (
   owned_dir := dir.clone();
   io.async((e : Io) => {
     opts := WalkOptions(max_depth : .None, follow_symlinks : false, include_dirs : true, pattern : .None);
-    entries := match(e.await(walk_with(Path.new(owned_dir.clone()), &opts, e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    entries := try(e.await(walk_with(Path.new(owned_dir.clone()), &opts, e), e));
     paths := ArrayList(Path).new();
     paths.push(Path.new(owned_dir.clone()));
     for(&entries, entry => {
@@ -353,11 +353,11 @@ set_tree_writable :: (
     while(i < paths.len(), {
       p := paths(i).clone();
       i = (i + usize(1));
-      md := match(e.await(symlink_metadata(&p, e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+      md := try(e.await(symlink_metadata(&p, e), e));
       bits := (md.mode() & u32(0o7777));
       new_bits := if(writable, (bits | u32(0o200)), (bits & u32(0o7555)));
       if(new_bits != bits, {
-        match(e.await(set_permissions(&p, FilePermission(mode : new_bits), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+        try(e.await(set_permissions(&p, FilePermission(mode : new_bits), e), e));
       });
     });
    .Ok(()) })
@@ -367,7 +367,7 @@ set_tree_writable :: (
 _tree_root_writable :: (fn(dir : &String, io : Io) -> Impl(Future(Result(bool, AnyError), Io)))({
   owned_dir := dir.clone();
   io.async((e : Io) => {
-    md := match(e.await(symlink_metadata(Path.new(owned_dir.clone()), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    md := try(e.await(symlink_metadata(Path.new(owned_dir.clone()), e), e));
     (.Ok((md.mode() & u32(0o222)) != u32(0)))
   })
 });
@@ -377,7 +377,7 @@ remove_store_tree :: (fn(dir : &String, io : Io) -> Impl(Future(Result(unit, Any
   owned_dir := dir.clone();
   io.async((e : Io) => {
     try(e.await(set_tree_writable(owned_dir.clone(), true, e), e));
-    match(e.await(remove_dir_all(Path.new(owned_dir.clone()), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    try(e.await(remove_dir_all(Path.new(owned_dir.clone()), e), e));
    .Ok(()) })
 });
 // ---------------------------------------------------------------------------
@@ -454,7 +454,7 @@ resolve_git_ref :: (
     // Ask for the PEELED ref too: without a pattern matching it, git omits the
     // `<ref>^{}` line and an annotated tag answers with its tag OBJECT alone.
     cmd = cmd.arg(`${owned_ref}^{}`);
-    out := match(e.await(cmd.output(e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    out := try(e.await(cmd.output(e), e));
     text := String.from_bytes(out.stdout.clone()).trim();
     if(text.len() == usize(0), {
       // Assume ref is already a commit SHA
@@ -488,7 +488,7 @@ acquire_store_lock :: (
   owned_cache_root := cache_root.clone();
   io.async((e : Io) => {
     lock_path := store_lock_path(&owned_cache_root);
-    file := match(e.await(File.open(Path.new(lock_path.clone()), OpenMode.Append, e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    file := try(e.await(File.open(Path.new(lock_path.clone()), OpenMode.Append, e), e));
     status := flock(file.fd(), LOCK_EX);
     if(status < i32(0), {
       return(.Err(dyn(Box.new(`Error: could not lock ${lock_path} (errno ${(i32(0) - status).to_string()})`))));
@@ -505,7 +505,7 @@ release_store_lock :: (
 )(
   io.async({ lock : &lock.* }(e : Io) => {
     _ := flock(lock.file.fd(), LOCK_UN);
-    match(e.await(lock.file.close(e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    try(e.await(lock.file.close(e), e));
    .Ok(()) })
 );
 /// A fresh name component for a temporary directory inside the store.
@@ -550,11 +550,11 @@ ensure_mirror :: (
     cmd = cmd.arg(String.from("--"));
     cmd = cmd.arg(owned_url.clone());
     cmd = cmd.arg(tmp.clone());
-    status := match(e.await(cmd.status(e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    status := try(e.await(cmd.status(e), e));
     if(!status.success(), {
       return(.Err(dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, `git clone --mirror failed for ${owned_url}`)))));
     });
-    match(e.await(rename(Path.new(&tmp), Path.new(mirror.clone()), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    try(e.await(rename(Path.new(&tmp), Path.new(mirror.clone()), e), e));
     .Ok(mirror)
   })
 });
@@ -578,7 +578,7 @@ mirror_rev_parse :: (
     cmd = cmd.arg(String.from("--verify"));
     cmd = cmd.arg(String.from("--quiet"));
     cmd = cmd.arg(`${owned_ref}^{commit}`);
-    out := match(e.await(cmd.output(e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    out := try(e.await(cmd.output(e), e));
     text := String.from_bytes(out.stdout.clone()).trim();
     if(!out.status.success() || (text.len() == usize(0)), .Ok(Option(String).None), .Ok(Option(String).Some(text)))
   })
@@ -603,7 +603,7 @@ _mirror_has_commit :: (
     // `.output()`, not `.status()`: a MISS is the normal pre-fetch answer, and
     // `.status()` inherits stderr, so git's `fatal: Not a valid object name`
     // printed straight into the install output.
-    out := match(e.await(cmd.output(e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    out := try(e.await(cmd.output(e), e));
     .Ok(out.status.success())
   })
 });
@@ -632,7 +632,7 @@ _mirror_fetch :: (
       },
       .None => ()
     );
-    _ := match(e.await(cmd.status(e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    _ := try(e.await(cmd.status(e), e));
    .Ok(()) })
 });
 /// Bring `commit` into the mirror: nothing when it is already there, else a
@@ -698,7 +698,7 @@ _extract_tree :: (
   owned_dest := dest.clone();
   owned_commit := commit.clone();
   io.async((e : Io) => {
-    match(e.await(create_dir_all(Path.new(owned_dest.clone()), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    try(e.await(create_dir_all(Path.new(owned_dest.clone()), e), e));
     index := `${owned_dest}.index`;
     mut(cmd) := git_command();
     cmd = cmd.env(String.from("GIT_INDEX_FILE"), index.clone());
@@ -711,10 +711,10 @@ _extract_tree :: (
     cmd = cmd.arg(owned_commit.clone());
     cmd = cmd.arg(String.from("--"));
     cmd = cmd.arg(String.from("."));
-    status := match(e.await(cmd.status(e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    status := try(e.await(cmd.status(e), e));
     index_present := e.await(exists(Path.new(index.clone()), e), e);
     if(index_present, {
-      match(e.await(remove_file(Path.new(&index), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+      try(e.await(remove_file(Path.new(&index), e), e));
     });
     if(!status.success(), {
       return(.Err(dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, `git checkout of ${owned_commit} failed`)))));
@@ -738,7 +738,7 @@ read_tags_index :: (
     path := tags_index_path(&owned_cache_root, &owned_url);
     present := e.await(exists(Path.new(path.clone()), e), e);
     if(!present, .Ok(Option(String).None), {
-      text := match(e.await(read_to_string(Path.new(&path), e), e), .Ok(v) => v, .Err(err) => return(.Err(err)));
+      text := try(e.await(read_to_string(Path.new(&path), e), e));
       .Ok(Option(String).Some(text))
     })
   })
@@ -756,8 +756,8 @@ write_tags_index :: (
   owned_text := text.clone();
   owned_url := url.clone();
   io.async((e : Io) => {
-    match(e.await(create_dir_all(Path.new(get_index_dir(owned_cache_root.clone())), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
-    match(e.await(write_string(Path.new(tags_index_path(&owned_cache_root, &owned_url)), &owned_text, e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    try(e.await(create_dir_all(Path.new(get_index_dir(owned_cache_root.clone())), e), e));
+    try(e.await(write_string(Path.new(tags_index_path(&owned_cache_root, &owned_url)), &owned_text, e), e));
    .Ok(()) })
 });
 // ---------------------------------------------------------------------------
@@ -778,7 +778,7 @@ _read_projects :: (
     if(!present, {
       return(.Ok(out));
     });
-    text := match(e.await(read_to_string(Path.new(&path), e), e), .Ok(v) => v, .Err(err) => return(.Err(err)));
+    text := try(e.await(read_to_string(Path.new(&path), e), e));
     lines := text.split(String.from("\n"));
     (i : usize) = usize(0);
     while(i < lines.len(), {
@@ -808,7 +808,7 @@ _write_projects :: (
       text.push_str("\n");
       i = (i + usize(1));
     });
-    match(e.await(write_string(Path.new(projects_registry_path(&owned_cache_root)), &text, e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    try(e.await(write_string(Path.new(projects_registry_path(&owned_cache_root)), &text, e), e));
    .Ok(()) })
 });
 _contains_string :: (fn(list : &ArrayList(String), item : &String) -> bool)({
@@ -958,7 +958,7 @@ fetch_package :: (
       rehash_matches = (actual_hash == expected);
     });
     if(have_tree && rehash_matches, {
-      match(e.await(write_string(Path.new(store_verified_marker(known_dir.clone())), `${expected}\n`, e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+      try(e.await(write_string(Path.new(store_verified_marker(known_dir.clone())), `${expected}\n`, e), e));
     });
     // A tree landed before store trees were made read-only is made read-only
     // the first time it verifies.
@@ -1005,7 +1005,7 @@ fetch_package :: (
     integrity := try(e.await(compute_content_hash(tmp.clone(), e), e));
     mismatch := ((expected.len() > usize(0)) && (expected != integrity));
     if(mismatch, {
-      match(e.await(remove_dir_all(Path.new(tmp.clone()), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+      try(e.await(remove_dir_all(Path.new(tmp.clone()), e), e));
       try(e.await(release_store_lock(&lock, e), e));
       return(.Err(
         dyn(
@@ -1028,9 +1028,9 @@ fetch_package :: (
     landed := e.await(exists(Path.new(final_dir.clone()), e), e);
     if(landed, {
       // Another install landed the same tree meanwhile.
-      match(e.await(remove_dir_all(Path.new(tmp.clone()), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+      try(e.await(remove_dir_all(Path.new(tmp.clone()), e), e));
     }, {
-      match(e.await(rename(Path.new(tmp.clone()), Path.new(final_dir.clone()), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+      try(e.await(rename(Path.new(tmp.clone()), Path.new(final_dir.clone()), e), e));
     });
     // Read-only once it has its name (not before the rename: moving a
     // directory to another parent rewrites its `..`, which needs write
@@ -1038,7 +1038,7 @@ fetch_package :: (
     if(!landed, {
       try(e.await(set_tree_writable(final_dir.clone(), false, e), e));
     });
-    match(e.await(write_string(Path.new(store_verified_marker(final_dir.clone())), `${integrity}\n`, e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    try(e.await(write_string(Path.new(store_verified_marker(final_dir.clone())), `${integrity}\n`, e), e));
     try(e.await(release_store_lock(&lock, e), e));
     if(verbose, {
       println(`  ${owned_name}: stored as ${integrity}`);
@@ -1100,7 +1100,7 @@ _sweep_dir :: (
     if(!present, {
       return(.Ok(usize(0)));
     });
-    entries := match(e.await(read_dir(Path.new(owned_dir.clone()), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    entries := try(e.await(read_dir(Path.new(owned_dir.clone()), e), e));
     (removed : usize) = usize(0);
     (i : usize) = usize(0);
     while(i < entries.len(), {
@@ -1114,7 +1114,7 @@ _sweep_dir :: (
         try(e.await(remove_store_tree(full.clone(), e), e));
       });
       if(!keep_it && !is_dir, {
-        match(e.await(remove_file(Path.new(full.clone()), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+        try(e.await(remove_file(Path.new(full.clone()), e), e));
       });
       if(!keep_it && (is_dir == count_dirs), {
         removed = (removed + usize(1));
@@ -1138,7 +1138,7 @@ _count_kept :: (
     if(!present, {
       return(.Ok(usize(0)));
     });
-    entries := match(e.await(read_dir(Path.new(owned_dir.clone()), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    entries := try(e.await(read_dir(Path.new(owned_dir.clone()), e), e));
     (kept : usize) = usize(0);
     (i : usize) = usize(0);
     while(i < entries.len(), {
@@ -1183,7 +1183,7 @@ gc_store :: (
       has_lock := e.await(exists(Path.new(lock_path.clone()), e), e);
       (text : String) = String.new();
       if(has_lock, {
-        read_text := match(e.await(read_to_string(Path.new(lock_path.clone()), e), e), .Ok(v) => v, .Err(err) => return(.Err(err)));
+        read_text := try(e.await(read_to_string(Path.new(lock_path.clone()), e), e));
         text = read_text;
       });
       if(has_lock, {

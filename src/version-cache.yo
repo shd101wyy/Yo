@@ -192,8 +192,7 @@ _host_bundle_name_base :: (fn(version : &String) -> Result(String, AnyError))({
         dyn(
           Box.new(`Unsupported platform for Yo release bundles: ${platform_str}. Available targets: linux-x64-musl, linux-arm64-musl, macos-arm64, macos-x64, windows-x64.`)
         )
-      ));
-      String.new()
+      ))
     }
   );
   arch_name := match(
@@ -204,8 +203,7 @@ _host_bundle_name_base :: (fn(version : &String) -> Result(String, AnyError))({
       arch_str := String.from(arch_to_str(target.arch));
       return(.Err(
         dyn(Box.new(`Unsupported CPU architecture for Yo release bundles: ${arch_str}. Available: x64, arm64.`))
-      ));
-      String.new()
+      ))
     }
   );
   .Ok(`yo-v${version}-${os_name}-${arch_name}`)
@@ -380,7 +378,7 @@ _scan_versions_root :: (
     if(!root_exists, {
       return(.Ok(found));
     });
-    entries := match(e.await(read_dir(Path.new(owned_versions_dir.clone()), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    entries := try(e.await(read_dir(Path.new(owned_versions_dir.clone()), e), e));
     i := usize(0);
     while(i < entries.len(), {
       match(
@@ -449,14 +447,14 @@ clean_version_cache :: (
         version_dir := get_version_cache_dir(&version.*);
         dir_exists := e.await(exists(Path.new(&version_dir), e), e);
         if(dir_exists, {
-          match(e.await(remove_dir_all(Path.new(&version_dir), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+          try(e.await(remove_dir_all(Path.new(&version_dir), e), e));
         });
       },
       .None => {
         versions_dir := get_global_versions_cache_dir();
         dir_exists := e.await(exists(Path.new(&versions_dir), e), e);
         if(dir_exists, {
-          match(e.await(remove_dir_all(Path.new(&versions_dir), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+          try(e.await(remove_dir_all(Path.new(&versions_dir), e), e));
         });
       }
     );
@@ -484,7 +482,7 @@ _download_file :: (
     // 64 MiB default response cap.
     opts = opts.with_max_response_bytes(usize(536870912));
     resp := try(e.await(fetch_with(&owned_url, &opts, e), e));
-    match(e.await(write_string(Path.new(&owned_dest_path), &resp.body, e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    try(e.await(write_string(Path.new(&owned_dest_path), &resp.body, e), e));
     .Ok(`${resp.status}`)
   })
 });
@@ -501,9 +499,9 @@ _cleanup_failed_download :: (
   io.async({ owned_version_dir, tmp_path : &tmp_path.* }(e : Io) => {
     ver_exists := e.await(exists(Path.new(&owned_version_dir), e), e);
     if(ver_exists, {
-      match(e.await(remove_dir_all(Path.new(&owned_version_dir), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+      try(e.await(remove_dir_all(Path.new(&owned_version_dir), e), e));
     });
-    match(e.await(remove_dir_all(tmp_path, e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    try(e.await(remove_dir_all(tmp_path, e), e));
    .Ok(()) })
 });
 /// Download a specific Yo version's native bundle from GitHub Releases and
@@ -565,8 +563,8 @@ download_version_to :: (
     // makes the rename structural, with no cross-device fallback needed
     // (catch-and-continue inside io.async closures is not expressible:
     // `unwind` from a handler aborts the closure rather than resuming it).
-    match(e.await(create_dir_all(Path.new(&staging_root), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
-    tmp_dir := match(e.await(TempDir.new_in(Path.new(&staging_root), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    try(e.await(create_dir_all(Path.new(&staging_root), e), e));
+    tmp_dir := try(e.await(TempDir.new_in(Path.new(&staging_root), e), e));
     tmp_path_str := tmp_dir.path().to_string();
     (url : String) = `${yo_releases_download_url()}/v${owned_version}/${bundle_name}.tar.gz`;
     (tarball_path : String) = `${tmp_path_str}/${bundle_name}.tar.gz`;
@@ -621,7 +619,7 @@ download_version_to :: (
     tar_cmd = tar_cmd.arg(&tarball_path);
     tar_cmd = tar_cmd.arg(String.from("-C"));
     tar_cmd = tar_cmd.arg(&tmp_path_str);
-    tar_out := match(e.await(tar_cmd.output(e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    tar_out := try(e.await(tar_cmd.output(e), e));
     if(!tar_out.status.success(), {
       try(e.await(_cleanup_failed_download(&version_dir, tmp_dir.path(), e), e));
       return(.Err(dyn(Box.new(`Failed to extract ${bundle_name}.tar.gz for Yo v${owned_version}`))));
@@ -634,7 +632,7 @@ download_version_to :: (
     // conventional name only for the error message.
     (extracted_dir : String) = `${tmp_path_str}/${bundle_name}`;
     (found_root : bool) = false;
-    entries := match(e.await(read_dir(Path.new(&tmp_path_str), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    entries := try(e.await(read_dir(Path.new(&tmp_path_str), e), e));
     (ei : usize) = usize(0);
     while((ei < entries.len()) && (found_root == false), {
       cand := `${tmp_path_str}/${entries(ei).file_name}`;
@@ -654,12 +652,12 @@ download_version_to :: (
     // entry), then MOVE the extracted bundle root to the version directory.
     ver_exists := e.await(exists(Path.new(&version_dir), e), e);
     if(ver_exists, {
-      match(e.await(remove_dir_all(Path.new(&version_dir), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+      try(e.await(remove_dir_all(Path.new(&version_dir), e), e));
     });
-    match(e.await(rename(Path.new(&extracted_dir), Path.new(&version_dir), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    try(e.await(rename(Path.new(&extracted_dir), Path.new(&version_dir), e), e));
     println(`Installed Yo v${owned_version} to ${version_dir}`);
     // 4. Clean up the temp directory (the tarball stays behind in it).
-    match(e.await(remove_dir_all(tmp_dir.path(), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    try(e.await(remove_dir_all(tmp_dir.path(), e), e));
     // 5. The release's Z3 solver comes with the compiler
     // (plans/backlog/DEFAULT_ON_VERIFICATION.md, step SD). A release that
     // publishes none, or a failed download, is a note, not a failed install:
@@ -718,8 +716,7 @@ fetch_remote_versions :: (
       listed,
       .Ok(t) => t,
       .Err(why) => {
-        return(.Err(dyn(Box.new(`Could not list the published Yo releases: ${why}`))));
-        String.new()
+        return(.Err(dyn(Box.new(`Could not list the published Yo releases: ${why}`))))
       }
     );
     versions := ArrayList(String).new();
@@ -891,8 +888,7 @@ fetch_latest_release :: (fn(timeout_secs : i64, io : Io) -> Impl(Future(Result(L
       version_from_release_location(&location),
       .Some(v) => v,
       .None => {
-        return(.Err(dyn(Box.new(`${probe} answered HTTP ${resp.status} without naming a release`))));
-        String.new()
+        return(.Err(dyn(Box.new(`${probe} answered HTTP ${resp.status} without naming a release`))))
       }
     );
     // Keep the redirect target only when it is a plain https URL; otherwise
@@ -906,11 +902,11 @@ fetch_latest_release :: (fn(timeout_secs : i64, io : Io) -> Impl(Future(Result(L
 write_latest_release :: (fn(r : &LatestRelease, io : Io) -> Impl(Future(Result(unit, AnyError), Io)))({
   text := encode_latest_release(r);
   io.async({ text }(e : Io) => {
-    match(e.await(create_dir_all(Path.new(get_global_cache_dir()), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    try(e.await(create_dir_all(Path.new(get_global_cache_dir()), e), e));
     final_path := update_check_cache_path();
     tmp_path := `${final_path}.${process_id().to_string()}.tmp`;
-    match(e.await(write_string(Path.new(&tmp_path), &text, e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
-    match(e.await(rename(Path.new(&tmp_path), Path.new(&final_path), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    try(e.await(write_string(Path.new(&tmp_path), &text, e), e));
+    try(e.await(rename(Path.new(&tmp_path), Path.new(&final_path), e), e));
    .Ok(()) })
 });
 // ---------------------------------------------------------------------------

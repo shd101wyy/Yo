@@ -602,7 +602,7 @@ ls_remote_tags :: (
     cmd = cmd.arg(owned_url.clone());
     // Nonzero exit (repository not found / not accessible) yields Err below;
     // spawn failure (git missing) propagates through the ambient handler.
-    out := match(e.await(cmd.output(e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    out := try(e.await(cmd.output(e), e));
     if(!out.status.success(), {
       return(.Ok(Result(String, String).Err(`Repository not found or not accessible: ${owned_url}`)));
     });
@@ -627,7 +627,7 @@ resolve_default_branch :: (
     cmd = cmd.arg(String.from("HEAD"));
     // Nonzero exit (unreachable repo / no HEAD symref) falls back to "main";
     // spawn failure (git missing) propagates through the ambient handler.
-    out := match(e.await(cmd.output(e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    out := try(e.await(cmd.output(e), e));
     if(!out.status.success(), return(.Ok(String.from("main"))));
     text := String.from_bytes(out.stdout.clone()).trim();
     lines := text.split(String.from("\n"));

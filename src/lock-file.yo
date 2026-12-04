@@ -275,7 +275,7 @@ read_lock_file :: (
     if(!file_exists, {
       return(.Ok(LockRead(lock : LockFile.empty(), absent : true, problem : Option(String).None)));
     });
-    content := match(e.await(read_to_string(&lock_path, e), e), .Ok(v) => v, .Err(err) => return(.Err(err)));
+    content := try(e.await(read_to_string(&lock_path, e), e));
     match(
       parse_lock_file(&content),
       .Ok(lock) => .Ok(LockRead(lock : lock, absent : false, problem : Option(String).None)),
@@ -295,8 +295,8 @@ save_lock_file :: (
     lock_path := project_dir.join(Path.new(String.from(LOCK_FILE_NAME)));
     tmp_path := project_dir.join(Path.new(String.from("yo.lock.tmp")));
     content := write_lock_file_content(lock);
-    match(e.await(write_string(&tmp_path, &content, e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
-    match(e.await(rename(&tmp_path, &lock_path, e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    try(e.await(write_string(&tmp_path, &content, e), e));
+    try(e.await(rename(&tmp_path, &lock_path, e), e));
    .Ok(()) })
 );
 // ---------------------------------------------------------------------------

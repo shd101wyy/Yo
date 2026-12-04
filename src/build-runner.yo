@@ -477,11 +477,11 @@ _link_store_trees :: (
     if(!has_git, {
       return(.Ok(()));
     });
-    match(e.await(create_dir_all(Path.new(deps_dir.clone()), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    try(e.await(create_dir_all(Path.new(deps_dir.clone()), e), e));
     // What is in `yo-out/deps` now — a dangling link is not `exists`, so the
     // directory listing (which reports a link as a link) is what says whether
     // a name has to be unlinked before it can be linked again.
-    entries := match(e.await(read_dir(Path.new(deps_dir.clone()), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    entries := try(e.await(read_dir(Path.new(deps_dir.clone()), e), e));
     (pi : usize) = usize(0);
     while(pi < lock.packages.len(), {
       entry := lock.packages(pi).clone();
@@ -490,10 +490,10 @@ _link_store_trees :: (
       link := `${deps_dir}/${entry.name}`;
       is_link := _names_a_symlink(&entries, entry.name.clone());
       if((tree.len() > usize(0)) && is_link, {
-        match(e.await(remove_file(Path.new(link.clone()), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+        try(e.await(remove_file(Path.new(link.clone()), e), e));
       });
       if(tree.len() > usize(0), {
-        match(e.await(symlink(Path.new(tree.clone()), Path.new(link.clone()), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+        try(e.await(symlink(Path.new(tree.clone()), Path.new(link.clone()), e), e));
       });
     });
     .Ok(())
@@ -1405,7 +1405,7 @@ _compiler_identity :: (fn(io : Io) -> Impl(Future(Result(String, AnyError), Io))
     if(exe_path.len() == usize(0), {
       return(.Ok(String.from("unknown")));
     });
-    md := match(e.await(metadata(Path.new(exe_path.clone()), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    md := try(e.await(metadata(Path.new(exe_path.clone()), e), e));
     mt := md.modified();
     id := `${exe_path}:${md.len().to_string()}:${mt.secs.to_string()}.${mt.nanos.to_string()}`;
     g_compiler_identity = Option(String).Some(id.clone());
@@ -1802,7 +1802,7 @@ compile_artifact :: (
     // Without this the compiler is handed `-o <missing dir>/<name>` and dies with
     // a bare ENOENT — "file or directory not found" — with nothing to say which
     // path was missing. `yo build` could not build ANYTHING in a fresh project.
-    match(e.await(create_dir_all(Path.new(output_dir.clone()), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    try(e.await(create_dir_all(Path.new(output_dir.clone()), e), e));
     output_name := get_artifact_output_file_name(
       artifact.kind,
       artifact.name.clone(),
@@ -2273,7 +2273,7 @@ compile_artifact :: (
         .None => false
       );
     }, {
-      st := match(e.await(cmd.status(e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+      st := try(e.await(cmd.status(e), e));
       compile_ok = st.success();
       if(!compile_ok, {
         fail_code = st.code().unwrap_or(i32(-1));
@@ -2321,7 +2321,7 @@ compile_artifact :: (
     if(!compile_ok, {
       stale_artifact := `${output_path.to_string()}${lib_suffix}`;
       if(e.await(exists(Path.new(&stale_artifact), e), e), {
-        match(e.await(remove_file(Path.new(&stale_artifact), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+        try(e.await(remove_file(Path.new(&stale_artifact), e), e));
       });
     });
     cond(
@@ -2394,7 +2394,7 @@ run_executable :: (
     });
     // Streamed, not captured: the program the user asked to run must write
     // to the user's terminal. Capturing swallowed its output entirely.
-    st := match(e.await(cmd.status(e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    st := try(e.await(cmd.status(e), e));
     _cd_back := set_current_dir(Path.new(&prev_dir));
     if(st.success(), .Ok(Result(unit, String).Ok(())), {
       code := st.code().unwrap_or(i32(-1));
@@ -2437,7 +2437,7 @@ run_verify_step :: (
       cmd = cmd.arg(String.from("--strict"));
     });
     // Streamed, not captured — the per-function report is the point.
-    st := match(e.await(cmd.status(e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    st := try(e.await(cmd.status(e), e));
     if(st.success(), .Ok(Result(unit, String).Ok(())), {
       code := st.code().unwrap_or(i32(-1));
       .Ok(Result(unit, String).Err(`Verification failed (exit ${code})`))
@@ -2502,7 +2502,7 @@ run_test_suite :: (
     });
     // Streamed, not captured — the test runner's own report is the point of
     // running it.
-    st := match(e.await(cmd.status(e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    st := try(e.await(cmd.status(e), e));
     if(st.success(), .Ok(Result(unit, String).Ok(())), {
       code := st.code().unwrap_or(i32(-1));
       .Ok(Result(unit, String).Err(`Tests failed (exit ${code})`))
@@ -3336,8 +3336,7 @@ _resolve_c_compiler :: (
       .None => {
         return(.Err(
           dyn(Box.new(`Error: No C compiler found. Please install a C compiler (cc, gcc, clang, or zig) or specify one using the -cc/--c-compiler flag.`))
-        ));
-        .Ok(String.new())
+        ))
       }
     )
   )
