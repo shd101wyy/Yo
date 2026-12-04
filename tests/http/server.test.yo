@@ -203,7 +203,9 @@ test("a request that does not parse gets 400 with the reason, handler not called
     server.clone().serve_once(req => {
       seen.*.with_mut(l => l.push(i32(1)));
       HttpResponse.with_status(StatusCode.OK())
-    }, io), io);
+    }, io),
+    io
+  );
   s := io.await(TcpStream.connect(SocketAddr.loopback(u16(19973)), io), io).expect("unexpected error");
   _w := match(io.await(s.write_string(`BREW /pot HTTP/1.1\r\nHost: x\r\n\r\n`, io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
   raw := io.await(_read_all(&s, io), ioe);
@@ -239,7 +241,9 @@ test("serve loops until stop(); local_addr reports the bound port", {
         true => ()
       );
       HttpResponse.with_status(StatusCode.OK()).with_body(`n=${seen.*.with(l => l.len())}`)
-    }, io), io);
+    }, io),
+    io
+  );
   r1 := io.await(fetch(`http://127.0.0.1:19974/a`, io), io).expect("unexpected error");
   r2 := io.await(fetch(`http://127.0.0.1:19974/b`, io), io).expect("unexpected error");
   r3 := io.await(fetch(`http://127.0.0.1:19974/last`, io), io).expect("unexpected error");
@@ -266,7 +270,9 @@ test("the server round-trips a binary request body byte-for-byte", {
     srv.clone().serve_once(req => {
       resp := HttpResponse.with_status(StatusCode.OK()).with_body(&req.body);
       resp
-    }, io), io);
+    }, io),
+    io
+  );
   mut(payload) := ArrayList(u8).new();
   payload.push(u8(0x80));
   payload.push(u8(0));
@@ -321,7 +327,9 @@ test("Content-Length framing: OWS after the colon is optional, and only a real f
         true => req.body.clone()
       );
       HttpResponse.with_status(StatusCode.OK()).with_body(`${n}|${tail}`)
-    }, io), io);
+    }, io),
+    io
+  );
   body := _big_body();
   want := `12000|23456789`;
   // No OWS at all — the shape that used to lose the value's first digit.
@@ -372,7 +380,9 @@ test("only a real Transfer-Encoding field line turns on chunked decoding", {
         true => ()
       );
       HttpResponse.with_status(StatusCode.OK()).with_body(`${req.path} body=[${req.body}]`)
-    }, io), io);
+    }, io),
+    io
+  );
   r1 := io.await(
     _raw_exchange(u16(19981), `POST /transfer-encoding:chunked HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\nzz`, io),
     IoExn(io : io, exn : exn)
@@ -413,7 +423,9 @@ test("a request with an unreadable Content-Length gets 400 and serve keeps servi
         true => ()
       );
       HttpResponse.with_status(StatusCode.OK()).with_body(`ok`)
-    }, io), io);
+    }, io),
+    io
+  );
   s := io.await(TcpStream.connect(SocketAddr.loopback(u16(19976)), io), io).expect("unexpected error");
   _w := match(io.await(s.write_string(`POST /x HTTP/1.1\r\nHost: x\r\nContent-Length: abc\r\n\r\n`, io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
   raw := io.await(_read_all(&s, io), ioe);
@@ -449,7 +461,9 @@ test("a request over max_request_bytes gets 413 and serve keeps serving", {
         true => ()
       );
       HttpResponse.with_status(StatusCode.OK()).with_body(`ok`)
-    }, io), io);
+    }, io),
+    io
+  );
   s := io.await(TcpStream.connect(SocketAddr.loopback(u16(19977)), io), io).expect("unexpected error");
   big := `GET /aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa HTTP/1.1\r\nHost: x\r\n\r\n`;
   _w := match(io.await(s.write_string(&big, io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));

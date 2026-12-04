@@ -75,7 +75,9 @@ test("with_max_response_bytes drives an over-cap body to ResponseTooLarge", {
     server.clone().serve(req => {
       stopper.stop();
       HttpResponse.with_status(StatusCode.OK()).with_body(`0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef`)
-    }, io), io);
+    }, io),
+    io
+  );
   opts := FetchOptions.new().with_max_response_bytes(usize(16));
   err := _fetch_error(`http://127.0.0.1:19989/`, &opts, io);
   assert(match(&err, .Some(m) => m.contains(`too large`), .None => false), `fetch must be a ResponseTooLarge Err over a 16-byte cap, got: ${match(err, .Some(m) => m, .None => String.from("no error"))}`);
@@ -138,7 +140,9 @@ test("a redirect chain over the cap is a TooManyRedirects Err", {
         true => ()
       );
       _redirect_hop(req)
-    }, io), io);
+    }, io),
+    io
+  );
   threw := _fetch_throws_too_many_redirects(`http://127.0.0.1:19985/r/15`, io);
   assert(threw, "a 15-hop redirect must be a TooManyRedirects Err");
   task.await(io);
@@ -167,7 +171,9 @@ test("a redirect chain under the cap is followed to its 200", {
         true => ()
       );
       _redirect_hop(req)
-    }, io), io);
+    }, io),
+    io
+  );
   r := io.await(fetch(`http://127.0.0.1:19986/r/3`, io), io).expect("unexpected error");
   assert(r.status == StatusCode.OK(), `expected a 200 after following 3 redirects, got ${r.status}`);
   assert(r.body == "done", `expected the final body, got ${r.body}`);
@@ -229,7 +235,9 @@ test("a `../` Location climbs a directory instead of being pasted verbatim", {
         true => ()
       );
       _dotdot_redirect(req)
-    }, io), io);
+    }, io),
+    io
+  );
   r := io.await(fetch(`http://127.0.0.1:19987/a/b/c`, io), io).expect("unexpected error");
   assert(r.status == StatusCode.OK(), `expected a 200 at /a/x, got ${r.status}`);
   assert(r.body == "landed", `expected the /a/x body, got ${r.body}`);
