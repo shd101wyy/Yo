@@ -87,4 +87,4 @@ Regression tests are in `tests/async/fusion.test.yo`:
 - explicit `return`s before and after the await, with a local the exits release.
 - a closure's own `return` inside a fused block, which leaves only the closure.
 
-The `async-await-fusion-*` cli-cases now report their early-return wrapper as fused.
+The `async-await-fusion-*` cli-cases now report their early-return wrapper as fused. `a-box-future-is-one-task-block` now counts the await of std's `sleep` (whose block ends in `return(())`) as a fused await instead of an embedded frame; the cell counts are unchanged.
