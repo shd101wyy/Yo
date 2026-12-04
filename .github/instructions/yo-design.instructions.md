@@ -331,11 +331,11 @@ IntoIterator :: trait(
 
 ## Trait method disambiguation with where-clause constraints
 
-When a type implements several traits with a same-named method, `where(T <: T1)` makes `self.m()` dispatch to `T1`'s, and `(T <: T2).m(self)` selects `T2`'s explicitly (syntax and examples: yo-syntax "Trait method dispatch"). Implementation:
+A method called on a value whose type is a type parameter is one of the methods its bounds supply (Rust's rule): `where(T <: T1)` makes `self.m()` dispatch to `T1`'s, even when the type a call binds `T` to has an inherent `m` or another trait's `m`, and `(T <: T2).m(self)` selects `T2`'s explicitly (syntax and examples: yo-syntax "Trait method dispatch"). A receiver whose type the body names keeps inherent-first. Implementation:
 
-- Where-clause constraints are applied BEFORE argument binding, so the SomeType has its trait constraints during method lookup.
-- Runtime parameters with a constrained SomeType stay typed as the SomeType (not the concrete argument type) to preserve trait filtering.
-- `get_receiver_methods_by_name_from_env` (`src/env.yo`) filters impl'd traits by the SomeType's where-clause constraint ids.
+- The generic body is checked with `T` abstract (a SomeType): `get_receiver_methods_by_name_from_env` (`src/env.yo`) finds `m` through the SomeType's bounds and where-clause constraints, and `_find_receiver_method_of` (`src/evaluator/calls/function.yo`) records the traits it came from at the call site (`g_bound_method_sites`, keyed by the method name's `module:row:col`, which every specialization's clone of the body shares).
+- A specialization evaluates that clone with `T` bound concrete, so the receiver's type is the concrete type. At a recorded site the lookup is `get_receiver_methods_of_bounds_from_env`: the candidates are the receiver's methods of the recorded traits; its inherent methods are not candidates (`issues/fixed/2026-12-03-a-generic-impl-body-calls-the-specializations-inherent-method-instead-of-the-bound-traits.md`).
+- Where-clause constraints are applied BEFORE argument binding, so the SomeType has its trait constraints during method lookup. Between same-signature methods of several traits, the specialization's where-clause trait ids (`active_where_trait_ids`) pick in `_select_matching_overload`.
 - Concrete FunctionValues are resolved from trait impls for static dispatch in codegen (no vtable).
 
 ## No overloading; comptime variants are named
