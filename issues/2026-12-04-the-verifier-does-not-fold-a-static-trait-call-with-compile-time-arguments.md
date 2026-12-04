@@ -1,0 +1,40 @@
+# The verifier does not fold a static trait call whose arguments are all compile-time
+
+**Severity:** S3 — a spec that reads a literal through a trait (`T.from_int_literal(0)`) makes its callers' proofs `n/a` instead of `ok`; nothing is wrong at run time, and a trait constant or `T(0)` still proves
+
+**Status:** OPEN
+**Found:** 2026-12-04, GENERIC_CONTRACT_MODEL audit (`plans/backlog/GENERIC_CONTRACT_MODEL.md`, measurement M10).
+**Measured:** published seed `yo 0.2.83`, `yo verify tmp/gcm/fixme.yo --std-path ./std`.
+
+## Symptom
+
+`FromIntLiteral` is the prelude trait GCM-0b adds so that a bounded generic can write a literal. `std/spec`'s families would move from `T(0)` to `T.from_int_literal(0)`; the verifier cannot read the result.
+
+```yo
+FromIntLiteral :: trait(
+  from_int_literal : (fn(comptime(value) : comptime_int) -> Self)
+);
+impl(i32, FromIntLiteral(from_int_literal : (fn(comptime(value) : comptime_int) -> Self)(i32(value))));
+Pos :: (fn(comptime(T) : Type, where(T <: (Ord(T), FromIntLiteral))) -> comptime(Type))(
+  refine(T, logic((fn(x : &T) -> bool)(x.* > T.from_int_literal(0))))
+);
+recip :: (fn(x : Pos(i32)) -> i32)(i32(1) / x);
+```
+
+`yo verify` prints:
+
+```text
+verify: target: tmp/gcm/fixme.yo (1 .yo file(s), mode verify)
+  n/a      fn@tmp/gcm/fixme.yo:7 [verify] — no contracts; body outside the verifiable subset: call to a callee without contracts (not spec-transparent: its body is outside the verifier subset (unbound runtime name '0'))
+verify: 0 ok, 0 assumed, 1 outside-subset, 0 unproven, 0 infeasible, 0 contradictory, 0 refuted, 0 solver-error, 0 subset-error (0 of the ok vacuous) — 0 queries, 0 cached, 0 folded, 0 probe queries (0 cached), 0 ms
+```
+
+The same file with `where(T <: Integer)` and `T(0)` in place of the trait call reports `ok  fn@tmp/gcm/fixme-t0.yo:7 [verify] — 1 obligation(s) proved`. A trait constant (`T.ZERO`) proves too.
+
+## Root cause
+
+The verifier inlines a callee's body when it is spec-transparent. The body of `from_int_literal` for `i32` is `i32(value)`, where `value` is a `comptime(value) : comptime_int` parameter, and the call's argument is the literal `0`. The inlined body reaches the atom `0` with no folded compile-time value recorded for it, so the term builder takes its runtime path, looks `0` up among the bound names and fails with `unbound runtime name '0'` (the `_fail_subset` in the atom case of `src/verifier/vc.yo`, near line 2226). A static trait call whose arguments are all compile-time values should be evaluated to the constant it denotes before the body is walked, the way a literal conversion already is.
+
+## Fix and test
+
+The fix folds a static trait call whose arguments are all compile-time values to the constant it evaluates to, in the verifier's call walk. It blocks `std/spec`'s move to `from_int_literal` (GCM-1 lists it). A test that fails before the fix and passes after it goes in `tests/spec/`: the file above, expecting `ok` for `recip`. It is added with the fix.

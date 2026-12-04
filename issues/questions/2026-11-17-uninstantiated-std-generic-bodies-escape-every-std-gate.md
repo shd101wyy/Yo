@@ -12,7 +12,7 @@ No gate today walks std's exported generics at a probe type. The language suite 
 
 - **A probe test file per std family.** Add a `tests/std_generic_probe.test.yo` that calls every exported generic method at a representative set of types: the integer batteries at all ten widths, the collections at a move-only and a `Clone` payload, and the refine and numeric gates. It is cheap and needs no compiler work. It is a list that someone must keep complete, and a new export is not covered until somebody adds it.
 - **A `check` mode that instantiates generics at a probe.** `yo check --probe-generics ./std` would instantiate each exported generic whose bounds a known type satisfies (`i32`, `u8` and `usize` for `Integer`; a `String` payload; a move-only struct) and report body errors there. It is complete by construction for every bound that has a known witness. It costs compiler work: picking a witness per bound, plus a fallback report for bounds with none.
-- **The contract model.** `issues/questions/2026-11-04-should-a-generic-body-be-checked-against-its-where-bounds.md` would check a body once against its bounds, with no instantiation needed. It is the complete answer, and also the largest change.
+- **The contract model.** `issues/fixed/2026-11-04-should-a-generic-body-be-checked-against-its-where-bounds.md` was adopted on 2026-12-04 (`plans/backlog/GENERIC_CONTRACT_MODEL.md`): a body is checked once against its bounds, with no instantiation needed. It is the complete answer, and also the largest change.
 
 ## Recommendation
 

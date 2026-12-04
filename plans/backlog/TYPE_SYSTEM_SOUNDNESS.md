@@ -880,6 +880,8 @@ is clean for the accepted variants.
 
 The largest and last phase, because Phases 1–5 shrink it.
 
+**Under [`GENERIC_CONTRACT_MODEL`](GENERIC_CONTRACT_MODEL.md) (adopted 2026-12-04) each kept `dg`/`dgc` error stops being a legitimate deferral and becomes a bound, a trial fix or a `duck(T)` binder** (that plan's risk 1; its GCM-1 takes over this part of the kept-swallow kinds).
+
 1. Classify every trial-evaluation swallow site (`_trial_eval_anon_body`, the named-fn def-eval
    trial, the anonymous-module trial, the derive guard) by why it swallows. Legitimate reason: a
    body that cannot be typed until a SomeT is resolved at a call. Illegitimate: anything else.

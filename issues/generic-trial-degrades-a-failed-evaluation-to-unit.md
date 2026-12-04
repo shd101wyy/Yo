@@ -122,5 +122,49 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-`undefined_name` resolves under no instantiation, so this is the "re-raise a swallow with no SomeT involvement" case of this doc. The related question, whether a generic body may use operations its `where` bounds do not provide at all, is `issues/questions/2026-11-04-should-a-generic-body-be-checked-against-its-where-bounds.md`.
+`undefined_name` resolves under no instantiation, so this is the "re-raise a swallow with no SomeT involvement" case of this doc. The related question, whether a generic body may use operations its `where` bounds do not provide at all, is `issues/fixed/2026-11-04-should-a-generic-body-be-checked-against-its-where-bounds.md`.
 
+
+## Trial fidelity: four silent cases and one false failure (2026-12-04, GENERIC_CONTRACT_MODEL audit)
+
+The contract model ([`plans/backlog/GENERIC_CONTRACT_MODEL.md`](../plans/backlog/GENERIC_CONTRACT_MODEL.md)) would turn the definition-time trial's verdict into a diagnostic, so the trial has to be exact in both directions. Measured with the published seed `yo 0.2.83` (`--std-path ./std`) and `YO_DEBUG_SWALLOW=1`, which prints a `[swallow]` line for every error the trial hides and a `[kept]` line when the error is kept. The reproducer is the reduction of the audit's seventeen-definition probe:
+
+```yo
+{ println } :: import("std/fmt");
+// 1. no bound provides `>` or `T(...)`
+gt0 :: (fn(generic(T : Type), x : T) -> bool)(x > T(0));
+// 2. `Eq` provides no `+`
+add0 :: (fn(generic(T : Type), x : T, y : T, where(T <: Eq(T))) -> T)(x + y);
+// 3. no `Clone` bound
+meth0 :: (fn(generic(T : Type), x : &T) -> T)(x.clone());
+// 4. no `Default` bound
+def0 :: (fn(generic(T : Type)) -> T)(T.default());
+// 5. correctly bounded: `ByteWidth` provides `BYTES`
+by1 :: (fn(generic(T : Type), where(T <: ByteWidth)) -> usize)(T.BYTES);
+main :: (fn() -> unit)({
+  println("ok");
+});
+export(main);
+```
+
+`yo check` accepts the file. The trial output for it:
+
+```text
+[trial] tmp/gcm/trial.yo:2:72
+[trial] tmp/gcm/trial.yo:3:47
+[trial] tmp/gcm/trial.yo:4:38
+[trial] tmp/gcm/trial.yo:5:64
+[swallow] error: Last expression in "begin" is not evaluated correctly:
+(T.BYTES)
+  --> tmp/gcm/trial.yo:6:65
+  |
+6 | by1 :: (fn(generic(T : Type), where(T <: ByteWidth)) -> usize)(T.BYTES);
+  |                                                                 ^
+[kept] site=dg code=- owner=tmp/gcm/trial.yo:5:64
+```
+
+- **Silent (M3).** Cases 1 to 4 each print a `[trial]` line and nothing else: the trial finds no error in a body that uses an operator, a method or an associated function no bound provides. Each is an error under the contract model; none is reported today.
+- **False failure (M4).** Case 5 is correct code. The trial fails it (`Last expression in "begin" is not evaluated correctly`), and the error is kept only because `dg` keeps it silently. A diagnostic built on the trial would reject a correctly bounded generic.
+- The same probe shows `x > T(0)` under `where(T <: Ord(T))` as a kept E0606, and `(z : T) = 0` under `where(T <: Integer)` as a hard E0604 at the definition (`Expected: T : (Integer)`, `Given  : i32`), so a literal does not adopt a type variable.
+
+Cause (reasoned from the output, not yet traced through `src/evaluator/`): the trial evaluates the body with the type variable as an unresolved `SomeT`, and an operation on it that resolves through no bound is not reported, while the trial cannot evaluate the `T.BYTES` read of a bound that does provide it. GCM-1 has to make the trial exact in both directions (the silent cases, the false failures and rigid binders, M13) before any diagnostic is shown. A test that fails before that fix and passes after it is added with the fix.
