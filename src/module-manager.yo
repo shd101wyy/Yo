@@ -2162,22 +2162,20 @@ _register_manifest_import_roots :: (fn(fs_path : &String, exn : Exception) -> un
     .None => (),
     .Some(manifest_path) => {
       manifest := match(
-        match(load_manifest(manifest_path.clone()), .Ok(v) => v, .Err(err) => exn.throw(err)),
+        load_manifest(manifest_path.clone()),
         .Ok(m) => m,
-        .Err(msg) => {
+        .Err(err) => {
           // Forget the failed registration so a corrected manifest is re-read.
           g_manifest_roots_for = Option(String).None;
-          exn.throw(dyn(Box.new(msg)));
-          match(load_manifest(&manifest_path), .Ok(v) => v, .Err(err) => exn.throw(err)).unwrap()
+          exn.throw(err)
         }
       );
       roots := match(
-        match(resolve_import_roots(&manifest, match(read_lock_text(&manifest), .Ok(v) => v, .Err(err) => exn.throw(err))), .Ok(v) => v, .Err(err) => exn.throw(err)),
+        resolve_import_roots(&manifest, match(read_lock_text(&manifest), .Ok(v) => v, .Err(err) => exn.throw(err))),
         .Ok(r) => r,
-        .Err(msg) => {
+        .Err(err) => {
           g_manifest_roots_for = Option(String).None;
-          exn.throw(dyn(Box.new(`${manifest.path}: ${msg}`)));
-          match(resolve_import_roots(&manifest, Option(String).None), .Ok(v) => v, .Err(err) => exn.throw(err)).unwrap()
+          exn.throw(dyn(Box.new(`${manifest.path}: ${err.*.to_string()}`)))
         }
       );
       (i : usize) = usize(0);

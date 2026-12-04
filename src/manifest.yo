@@ -604,8 +604,12 @@ parse_manifest :: (fn(text : &String, path : &String) -> Result(Manifest, String
   )
 });
 /// Read and parse the manifest at `path` (absolute).
-load_manifest :: (fn(path : &String) -> Result(Result(Manifest, String), AnyError))(
-  .Ok(parse_manifest(String.from_bytes(try(read_file_sync(path.clone()))), path))
+load_manifest :: (fn(path : &String) -> Result(Manifest, AnyError))(
+  match(
+    parse_manifest(String.from_bytes(try(read_file_sync(path.clone()))), path),
+    .Ok(m) => .Ok(m),
+    .Err(msg) => .Err(dyn(Box.new(msg)))
+  )
 );
 // ---------------------------------------------------------------------------
 // Module roots
@@ -814,7 +818,7 @@ resolve_import_roots :: (
   fn(
     manifest : &Manifest,
     root_lock_text : &Option(String)
-  ) -> Result(Result(ImportRoots, String), AnyError)
+  ) -> Result(ImportRoots, AnyError)
 )({
   out := ImportRoots(roots : ArrayList(ImportRoot).new(), unavailable : ArrayList(UnavailableImport).new());
   root_entry := _ClosureEntry(name : manifest.name.clone(), dir : manifest.dir.clone(), manifest : Option(Manifest).Some(manifest.clone()));
@@ -822,7 +826,7 @@ resolve_import_roots :: (
     _register_package_roots(&root_entry, true, &mut out, manifest.path.clone()),
     .Ok(_) => (),
     .Err(msg) => {
-      return(.Ok(Result(ImportRoots, String).Err(msg)));
+      return(.Err(dyn(Box.new(msg))));
     }
   );
   pending := ArrayList(_ClosureEntry).new();
@@ -862,7 +866,7 @@ resolve_import_roots :: (
           parse_manifest(String.from_bytes(try(read_file_sync(dep_manifest_path.clone()))), dep_manifest_path.clone()),
           .Ok(m) => Option(Manifest).Some(m),
           .Err(msg) => {
-            return(.Ok(Result(ImportRoots, String).Err(`dependency "${dep.name}": ${msg}`)));
+            return(.Err(dyn(Box.new(`dependency "${dep.name}": ${msg}`))));
           }
         );
       });
@@ -871,7 +875,7 @@ resolve_import_roots :: (
         _register_package_roots(&entry, false, &mut out, `${current_manifest.path} → ${dep.name}`),
         .Ok(_) => (),
         .Err(msg) => {
-          return(.Ok(Result(ImportRoots, String).Err(msg)));
+          return(.Err(dyn(Box.new(msg))));
         }
       );
       // Expand each package once, whichever path reached it.
@@ -889,7 +893,7 @@ resolve_import_roots :: (
       });
     });
   });
-  .Ok(Result(ImportRoots, String).Ok(out))
+  .Ok(out)
 });
 /// The text of `<manifest dir>/yo.lock`, or `.None` when there is no lock.
 read_lock_text :: (fn(manifest : &Manifest) -> Result(Option(String), AnyError))({

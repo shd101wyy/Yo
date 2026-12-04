@@ -1590,12 +1590,9 @@ _run_module_names :: (
     m_path := manifests(mj).clone();
     m_dir := _mn_parent(&m_path);
     pkg := match(
-      match(load_manifest(m_path.clone()), .Ok(v) => v, .Err(err) => exn.throw(err)),
+      load_manifest(m_path.clone()),
       .Ok(m) => m.name.clone(),
-      .Err(msg) => {
-        exn.throw(dyn(Box.new(`fix: ${msg}`)));
-        String.new()
-      }
+      .Err(err) => exn.throw(dyn(Box.new(`fix: ${err.*.to_string()}`)))
     );
     text := String.from_bytes(match(io.await(read(Path.new(m_path.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err)));
     mut(lines) := text.split(String.from("\n"));
@@ -6503,12 +6500,9 @@ _collect_workspace_test_files :: (
     }
   );
   root := match(
-    match(load_manifest(root_path.clone()), .Ok(v) => v, .Err(err) => exn.throw(err)),
+    load_manifest(root_path.clone()),
     .Ok(m) => m,
-    .Err(msg) => {
-      exn.throw(dyn(Box.new(msg)));
-      return(ArrayList(String).new())
-    }
+    .Err(err) => exn.throw(err)
   );
   if(root.workspace_members.len() == usize(0), {
     exn.throw(

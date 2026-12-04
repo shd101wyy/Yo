@@ -337,24 +337,18 @@ project_manifest :: (fn(project_dir : &String) -> Result(Option(Manifest), AnyEr
     find_manifest(project_dir),
     .None => .Ok(Option(Manifest).None),
     .Some(path) => match(
-      try(load_manifest(&path)),
+      load_manifest(&path),
       .Ok(m) => .Ok(Option(Manifest).Some(m)),
-      .Err(msg) => {
-        return(.Err(dyn(Box.new(`Error: ${msg}`))));
-        .Ok(Option(Manifest).None)
-      }
+      .Err(err) => .Err(dyn(Box.new(`Error: ${err.*.to_string()}`)))
     )
   )
 );
 /// The manifest's import-root closure, or the build error it reports.
 _manifest_roots :: (fn(manifest : &Manifest) -> Result(ImportRoots, AnyError))(
   match(
-    try(resolve_import_roots(manifest, try(read_lock_text(manifest)))),
+    resolve_import_roots(manifest, try(read_lock_text(manifest))),
     .Ok(r) => .Ok(r),
-    .Err(msg) => {
-      return(.Err(dyn(Box.new(`Error: ${manifest.path}: ${msg}`))));
-      .Ok(ImportRoots(roots : ArrayList(ImportRoot).new(), unavailable : ArrayList(UnavailableImport).new()))
-    }
+    .Err(err) => .Err(dyn(Box.new(`Error: ${manifest.path}: ${err.*.to_string()}`)))
   )
 );
 /// A copy of `g_import_lines` for a compile (a module-level container is
@@ -658,16 +652,14 @@ _evaluate_dependency_builds :: (
         manifest.find_dependency(r.dependency_name.clone()),
         .Some(d) => d,
         .None => {
-          return(.Err(dyn(Box.new(`Error: build.dependency("${r.dependency_name}") is not declared in ${manifest.path}. Add it with 'yo add'.`))));
-          return(.Ok(registry));
+          return(.Err(dyn(Box.new(`Error: build.dependency("${r.dependency_name}") is not declared in ${manifest.path}. Add it with 'yo add'.`))))
         }
       );
       dir := match(
         dependency_dir(&dep, manifest.dir.clone(), lock_text.clone()),
         .Ok(d) => d,
         .Err(u) => {
-          return(.Err(dyn(Box.new(`Error: dependency "${r.dependency_name}": ${u.reason}`))));
-          String.new()
+          return(.Err(dyn(Box.new(`Error: dependency "${r.dependency_name}": ${u.reason}`))))
         }
       );
       build_file := `${dir}/build.yo`;
@@ -693,8 +685,7 @@ _evaluate_dependency_builds :: (
           dep_reg.find_artifact(r.artifact_name.clone()),
           .Some(a) => a,
           .None => {
-            return(.Err(dyn(Box.new(`Error: dependency "${r.dependency_name}" defines no artifact "${r.artifact_name}" in ${build_file}.`))));
-            return(.Ok(registry));
+            return(.Err(dyn(Box.new(`Error: dependency "${r.dependency_name}" defines no artifact "${r.artifact_name}" in ${build_file}.`))))
           }
         );
         is_lib := match(art.kind, .StaticLibrary => true, _ => false);
@@ -762,12 +753,9 @@ _dependency_import_lines :: (
   lines := ArrayList(String).new();
   dep_manifest := match(try(project_manifest(dep_dir.clone())), .Some(m) => m, .None => return(.Ok(lines)));
   roots := match(
-    try(resolve_import_roots(&dep_manifest, root_lock_text)),
+    resolve_import_roots(&dep_manifest, root_lock_text),
     .Ok(r) => r,
-    .Err(msg) => {
-      return(.Err(dyn(Box.new(`Error: ${dep_dir}/${MANIFEST_FILENAME}: ${msg}`))));
-      return(.Ok(lines))
-    }
+    .Err(err) => return(.Err(dyn(Box.new(`Error: ${dep_dir}/${MANIFEST_FILENAME}: ${err.*.to_string()}`))))
   );
   (i : usize) = usize(0);
   while(i < roots.roots.len(), {
@@ -1256,18 +1244,10 @@ _resolve_workspace_member :: (
       find_manifest(cwd_str.clone()),
       .Some(p) => p.clone(),
       .None => {
-        return(.Err(dyn(Box.new(`-p ${name}: no ${MANIFEST_FILENAME} here or above, so there is no workspace to take a member from`))));
-        String.new()
+        return(.Err(dyn(Box.new(`-p ${name}: no ${MANIFEST_FILENAME} here or above, so there is no workspace to take a member from`))))
       }
     );
-    root := match(
-      try(load_manifest(root_manifest_path.clone())),
-      .Ok(m) => m,
-      .Err(msg) => {
-        return(.Err(dyn(Box.new(msg))));
-        return(.Ok(Option(String).None))
-      }
-    );
+    root := try(load_manifest(root_manifest_path.clone()));
     if(root.workspace_members.len() == usize(0), {
       return(.Err(
         dyn(
@@ -1281,18 +1261,11 @@ _resolve_workspace_member :: (
     while(mi < members.len(), {
       dir := members(mi).clone();
       mpath := Path.new(dir.clone()).join(Path.new(String.from(MANIFEST_FILENAME))).to_string();
-      match(
-        try(load_manifest(mpath.clone())),
-        .Ok(mm) => {
-          available.push(mm.name.clone());
-          if(mm.name == name, {
-            return(.Ok(Option(String).Some(Path.new(dir.clone()).join(Path.new(String.from("build.yo"))).to_string())));
-          });
-        },
-        .Err(msg) => {
-          return(.Err(dyn(Box.new(msg))));
-        }
-      );
+      mm := try(load_manifest(mpath.clone()));
+      available.push(mm.name.clone());
+      if(mm.name == name, {
+        return(.Ok(Option(String).Some(Path.new(dir.clone()).join(Path.new(String.from("build.yo"))).to_string())));
+      });
       mi = (mi + usize(1));
     });
     sep := String.from(", ");
@@ -1300,8 +1273,7 @@ _resolve_workspace_member :: (
       dyn(
         Box.new(`-p ${name}: no workspace member is named that. Members of ${root_manifest_path}: ${available.join(&sep)}`)
       )
-    ));
-    .Ok(Option(String).None)
+    ))
   })
 });
 /// Append `v` to `out` unless it is already there.
@@ -2788,8 +2760,8 @@ _execute_node_unless_blocked :: (
 /// Run a batch of ready nodes CONCURRENTLY and collect their results in the
 /// batch's own order (plans/archive/BUILD_AND_DEPENDENCY_SYSTEM_REDESIGN.md §4.8). Each
 /// node is a task; the compile/test/run children they spawn are what actually
-/// overlap. A task that unwinds is recorded as a failure rather than losing
-/// the node.
+/// overlap. A task that aborts is recorded as a failure rather than losing
+/// the node; a step that returns an error ends the batch with it.
 ///
 /// The batch's results come back in batch order for the caller to record.
 /// `results` is read before the task starts (which nodes a failed dependency
@@ -2810,13 +2782,13 @@ _execute_batch :: (
   for(&owned_batch, node => {
     owned_blocked.push(_dependency_failed(&node.*, results));
   });
-  io.async((e : Io) => { e_exn := Exception(throw : (err -> unwind(.Err(err)))); e_bundle := IoExn(io : e, exn : e_exn);
-    handles := ArrayList(JoinHandle(StepResult)).new();
+  io.async((e : Io) => {
+    handles := ArrayList(JoinHandle(Result(StepResult, AnyError))).new();
     (i : usize) = usize(0);
     while(i < owned_batch.len(), {
       node := owned_batch(i).clone();
       blocked := owned_blocked(i);
-      handles.push(e.spawn(_execute_node_unless_blocked(node, blocked, Rc.clone(ctx), e), e_bundle));
+      handles.push(e.spawn(_execute_node_unless_blocked(node, blocked, Rc.clone(ctx), e), e));
       i = (i + usize(1));
     });
     // `join_all` is a future (plans/archive/ASYNC_IO_API_AUDIT.md A1): awaiting it
@@ -2830,7 +2802,10 @@ _execute_batch :: (
       node := owned_batch(i).clone();
       result := match(
         outs.get_cloned(i),
-        .Some(.Some(r)) => r,
+        .Some(.Some(.Ok(r))) => r,
+        // A failing step's error ends the build as its throw did, after the
+        // batch's other tasks have finished.
+        .Some(.Some(.Err(err))) => return(.Err(err)),
         .Some(.None) => StepResult(
           name : node.name.clone(),
           kind : node.kind,
