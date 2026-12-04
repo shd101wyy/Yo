@@ -562,7 +562,11 @@ git_token_var :: (fn(authority : &String) -> String)({
   while(i < upper.len(), {
     b := upper.byte_at(i);
     alnum := (((b >= u8(48)) && (b <= u8(57))) || ((b >= u8(65)) && (b <= u8(90))));
-    out.push_str(if(alnum, upper.substring(i, i + usize(1)), String.from("_")));
+    if(alnum, {
+      out.push_string(upper.substring(i, i + usize(1)));
+    }, {
+      out.push_str("_");
+    });
     i = (i + usize(1));
   });
   out
@@ -592,13 +596,17 @@ git_auth_for_url :: (fn(url : &String) -> Option(GitAuth))({
   match(
     token,
     .None => Option(GitAuth).None,
-    .Some(t) => Option(GitAuth).Some(
-      GitAuth(
-        config_key : `http.https://${authority}/.extraheader`,
-        header : `Authorization: Basic ${base64.encode(`x-access-token:${t}`.to_bytes())}`,
-        source_var : source_var
+    .Some(t) => {
+      credentials := `x-access-token:${t}`;
+      encoded := base64.encode(credentials.to_bytes());
+      Option(GitAuth).Some(
+        GitAuth(
+          config_key : `http.https://${authority}/.extraheader`,
+          header : `Authorization: Basic ${encoded}`,
+          source_var : source_var
+        )
       )
-    )
+    }
   )
 });
 /// `git_command()` for a child that talks to the remote `url`, carrying the
