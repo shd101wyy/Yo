@@ -692,3 +692,34 @@ test("an early return in a fused block leaves the wrapper", {
   assert(io.await(_early_caller(i32(-4), io), io) == usize(1007), "the return before the await");
   assert(io.await(_early_caller(i32(200), io), io) == usize(1022), "the return after the await");
 });
+// A closure's own `return` in a fused block leaves only the closure.
+_with_closure :: (fn(n : i32, io : Io) -> Impl(Future(Result(i32, String), Io)))(
+  io.async(e => {
+    (clamp : Impl(Fn(x : i32) -> i32)) = (
+      x => {
+        cond(
+          (x < i32(0)) => return(i32(0)),
+          true => ()
+        );
+        x
+      }
+    );
+    r := e.await(_leaf(n, e), e);
+    cond(
+      (r > i32(100)) => return(.Err(String.from("big"))),
+      true => ()
+    );
+    .Ok(clamp(r) + i32(1))
+  })
+);
+_closure_caller :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+  io.async(e => {
+    v := match(e.await(_with_closure(n, e), e), .Ok(x) => x, .Err(s) => i32(s.len()));
+    v * i32(10)
+  })
+);
+test("a closure's return in a fused block leaves the closure, not the block", {
+  assert(io.await(_closure_caller(i32(4), io), io) == i32(50), "(4 + 1) * 10");
+  assert(io.await(_closure_caller(i32(-4), io), io) == i32(10), "the closure returns 0, then (0 + 1) * 10");
+  assert(io.await(_closure_caller(i32(200), io), io) == i32(30), "the block returns .Err(big)");
+});
