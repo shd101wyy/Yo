@@ -53,7 +53,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../../expr.yo");
 { is_auto_generated_expansion, is_implicitly_unsafe_capable_file, is_class1_panic_method_name, is_class1_panic_receiver_type, is_class1_panic_exempt_file, is_std_module_path } :: import("../memory-safety.yo");
 { D3PendingInout, d3_record_inout_place, d3_check_pending, d3_check_pending_unresolved_callee, require_no_inout_write_through_borrow, shared_borrow_param_root_of_place, reject_write_through_shared_borrow_param, require_raw_ptr_arguments_outlive_written_places } :: import("../exprs/assignment.yo");
-{ ExprInfo, is_thread_local, is_mut_global, new_expr_info, expr_info_closure_function_value, expr_info_table_get, expr_info_table_set, record_method_callee_type, lookup_method_callee_type, record_generic_callee_type, record_method_callee_value, lookup_method_callee_value, record_io_builtin_call, record_macro_expansion, lookup_macro_expansion, record_fid_rtcall, active_where_trait_ids, record_fid_spec, lookup_struct_ctor_fid, struct_effective_ctor_fid, struct_fully_concrete_instance, adopt_receiver_struct_instance, mark_node_preevaluated, unmark_node_preevaluated, note_mut_lend_value, expr_info_adopt_env, expr_info_capture_type, expr_info_comptime_ref, expr_info_index_method_type, expr_info_index_method_value, expr_info_set_comptime_ref, expr_info_set_index_method_type, expr_info_set_index_method_value, expr_info_set_index_trait_ptr_type, expr_info_set_macro_expansion, some_resolution, purge_executed_clone_metadata, mark_fnonce_post_call_release, expr_info_converted_runtime_type, expr_info_set_converted_runtime_type, is_reference_self_place, note_self_lend_operand, note_self_lend_forced, path_collection_new } :: import("../../expr-info.yo");
+{ ExprInfo, is_thread_local, is_mut_global, new_expr_info, expr_info_closure_function_value, expr_info_table_get, expr_info_table_set, record_method_callee_type, lookup_method_callee_type, record_generic_callee_type, record_method_callee_value, lookup_method_callee_value, record_io_builtin_call, record_macro_expansion, lookup_macro_expansion, record_fid_rtcall, active_where_trait_ids, lookup_trait_ctor_fid, record_fid_spec, lookup_struct_ctor_fid, struct_effective_ctor_fid, struct_fully_concrete_instance, adopt_receiver_struct_instance, mark_node_preevaluated, unmark_node_preevaluated, note_mut_lend_value, expr_info_adopt_env, expr_info_capture_type, expr_info_comptime_ref, expr_info_index_method_type, expr_info_index_method_value, expr_info_set_comptime_ref, expr_info_set_index_method_type, expr_info_set_index_method_value, expr_info_set_index_trait_ptr_type, expr_info_set_macro_expansion, some_resolution, purge_executed_clone_metadata, mark_fnonce_post_call_release, expr_info_converted_runtime_type, expr_info_set_converted_runtime_type, is_reference_self_place, note_self_lend_operand, note_self_lend_forced, path_collection_new } :: import("../../expr-info.yo");
 {
   Variable,
   Environment,
@@ -63,6 +63,7 @@ pragma(Pragma.AllowUnsafe);
   get_variables_from_env,
   make_err_variable,
   get_receiver_methods_by_name_from_env,
+  get_receiver_methods_of_bounds_from_env,
   get_type_trait_methods_by_name_from_env,
   snapshot_env,
   capture_env_for,
@@ -239,6 +240,52 @@ _SaiMemo :: struct(epoch : u64, arg_keys : ArrayList(Option(String)), receiver :
 /// The receiver slot types R-PROBE tried for a `.` callee whose lookup found
 /// no method, by the callee's id: E0610's "probed" line.
 (g_probed_receiver_slots : RefCell(HashMap(usize, String))) = RefCell(HashMap(usize, String)).new(HashMap(usize, String).new());
+/// Method resolution in a generic body (Rust's rule): a method called on a
+/// value whose type is a type parameter is one of the methods its bounds
+/// supply, never an inherent method of the type a specialization binds the
+/// parameter to. A specialization evaluates a clone of the body with the
+/// parameter bound concrete, so the receiver no longer shows it was a type
+/// parameter. The body's check with the parameter abstract records, per call
+/// site, the traits the bounds supplied the method from; a specialization's
+/// lookup at the same site takes its candidates from those traits only.
+/// Keyed like `trial_body_site`: the method name's source position
+/// (`module:row:col`), which every clone of the body shares.
+(g_bound_method_sites : RefCell(HashMap(String, ArrayList(String)))) = RefCell(HashMap(String, ArrayList(String))).new(HashMap(String, ArrayList(String)).new());
+_bound_method_site :: (fn(method_tok : &Token) -> String)(
+  `${method_tok.*.*.module_path.*}:${method_tok.*.*.row.to_string()}:${method_tok.*.*.column.to_string()}`
+);
+/// A receiver whose type is a type parameter, or a reference to one.
+_is_type_parameter_receiver :: (fn(t : &TypeValue) -> bool)({
+  (cur : TypeValue) = Rc.clone(t);
+  while(t_slot_is_borrow(&cur), {
+    cur = t_slot_pointee(&cur);
+  });
+  is_some_type(&cur)
+});
+/// Record the traits of `hits` (each trait's id and, for a parameterized
+/// trait, its constructor's, the key of the generic registry) at `site`.
+_record_bound_method_site :: (fn(site : &String, hits : &ArrayList(MethodEntry)) -> unit)({
+  tids := ArrayList(String).new();
+  (i : usize) = usize(0);
+  while(i < hits.len(), {
+    match(
+      hits.get_cloned(i),
+      .Some(h) => if(h.source_trait_id != "", {
+        tids.push(h.source_trait_id.clone());
+        match(lookup_trait_ctor_fid(&h.source_trait_id), .Some(cf) => tids.push(cf), .None => ());
+      }),
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  if(tids.len() > usize(0), {
+    site_owned := site.clone();
+    g_bound_method_sites.with_mut({ site_owned, tids }(m) => m.insert(site_owned.clone(), tids.clone()));
+  });
+});
+_bound_method_site_traits :: (fn(site : &String) -> ArrayList(String))(
+  match(g_bound_method_sites.with({ site : &site.* }(m) => m.get_cloned(site.clone())), .Some(ts) => ts, .None => ArrayList(String).new())
+);
 /// The io builtin a resolved method IS: the marker of an `extern("Yo")`
 /// `__yo_io_async` / `__yo_io_await` / `__yo_io_state` / `__yo_io_spawn` the
 /// method is bound to (`impl(Io, async : __yo_io_async, ...)`), `.None` for
@@ -1581,7 +1628,7 @@ _method_entry_identity :: (fn(e : &MethodEntry) -> String)(
 /// by probe step (`_r_probe_rank`, stable). `ranks` is parallel to `hits`.
 _RProbe :: struct(hits : ArrayList(MethodEntry), ranks : ArrayList(usize), receivers : ArrayList(TypeValue));
 _r_probe_candidates :: (
-  fn(base_hits : &ArrayList(MethodEntry), base : &TypeValue, ref_mode : Option(bool), method_name : &String, env : &Environment, probe_refs : bool) -> _RProbe
+  fn(base_hits : &ArrayList(MethodEntry), base : &TypeValue, ref_mode : Option(bool), method_name : &String, env : &Environment, probe_refs : bool, bound_traits : &ArrayList(String)) -> _RProbe
 )({
   pool := ArrayList(MethodEntry).new();
   pool_receivers := ArrayList(TypeValue).new();
@@ -1607,7 +1654,7 @@ _r_probe_candidates :: (
   (mi : usize) = usize(0);
   while(probe_refs && (mi < usize(2)), {
     ref_ty := t_reference(base, (mi == usize(1)));
-    ref_hits := get_receiver_methods_by_name_from_env(env, method_name.clone(), &ref_ty, false);
+    ref_hits := get_receiver_methods_of_bounds_from_env(env, method_name.clone(), &ref_ty, false, bound_traits);
     (ri : usize) = usize(0);
     while(ri < ref_hits.len(), {
       match(
@@ -1670,9 +1717,9 @@ _r_probe_candidates :: (
 /// (identities, in order) differs from the gated one (VERDICTS-50: the
 /// regression test for invariant I when a receiver-pattern shape is added).
 _rprobe_audit_gate :: (
-  fn(gated : &_RProbe, base_hits : &ArrayList(MethodEntry), base : &TypeValue, ref_mode : Option(bool), method_name : &String, env : &Environment, at : Token) -> unit
+  fn(gated : &_RProbe, base_hits : &ArrayList(MethodEntry), base : &TypeValue, ref_mode : Option(bool), method_name : &String, env : &Environment, at : Token, bound_traits : &ArrayList(String)) -> unit
 )({
-  full := _r_probe_candidates(base_hits, base, ref_mode, method_name, env, true);
+  full := _r_probe_candidates(base_hits, base, ref_mode, method_name, env, true, bound_traits);
   (same : bool) = (full.hits.len() == gated.hits.len());
   (ai : usize) = usize(0);
   while(same && (ai < full.hits.len()), {
@@ -1790,15 +1837,28 @@ _find_receiver_method_of :: (
     ),
     true => Rc.clone(receiver_type)
   );
+  // A type-parameter receiver records the traits its bounds supply the
+  // method from; a concrete receiver at a site where one was recorded is a
+  // specialization's, and takes its candidates from those traits.
+  bound_site := _bound_method_site(&method_tok);
+  recv_is_type_param := (!is_static && _is_type_parameter_receiver(&receiver_type));
+  (bound_traits : ArrayList(String)) = cond(
+    (is_static || recv_is_type_param) => ArrayList(String).new(),
+    true => _bound_method_site_traits(&bound_site)
+  );
   (hits : ArrayList(MethodEntry)) = cond(
     is_static => get_type_trait_methods_by_name_from_env(env, method_name.clone(), &lookup_ty),
-    true => get_receiver_methods_by_name_from_env(
+    true => get_receiver_methods_of_bounds_from_env(
       env,
       method_name.clone(),
       &receiver_type,
-      false
+      false,
+      &bound_traits
     )
   );
+  if(recv_is_type_param, {
+    _record_bound_method_site(&bound_site, &hits);
+  });
   // Lazy impls (plans/reference/LAZY_TOPLEVEL_BINDINGS.md §4.4): a miss on a NAMED
   // receiver type may be answered by an `impl` of that type placed later in
   // its module — force those impls and look up once more. A miss is an error
@@ -1809,7 +1869,7 @@ _find_receiver_method_of :: (
       .Forced => {
         hits = cond(
           is_static => get_type_trait_methods_by_name_from_env(env, method_name.clone(), &lookup_ty),
-          true => get_receiver_methods_by_name_from_env(env, method_name.clone(), &receiver_type, false)
+          true => get_receiver_methods_of_bounds_from_env(env, method_name.clone(), &receiver_type, false, &bound_traits)
         );
       },
       .Error({ msg : impl_force_msg }) => {
@@ -1869,13 +1929,13 @@ _find_receiver_method_of :: (
     // The base hits are the lookup above unless the receiver is a reference or
     // a pending impl was forced since.
     probe_base_hits := cond(
-      t_slot_is_borrow(&receiver_type) => get_receiver_methods_by_name_from_env(env, method_name.clone(), &probe_base, false),
-      forced => get_receiver_methods_by_name_from_env(env, method_name.clone(), &receiver_type, false),
+      t_slot_is_borrow(&receiver_type) => get_receiver_methods_of_bounds_from_env(env, method_name.clone(), &probe_base, false, &bound_traits),
+      forced => get_receiver_methods_of_bounds_from_env(env, method_name.clone(), &receiver_type, false, &bound_traits),
       true => hits.clone()
     );
-    probed := _r_probe_candidates(&probe_base_hits, &probe_base, probe_ref, &method_name, env, probe_refs);
+    probed := _r_probe_candidates(&probe_base_hits, &probe_base, probe_ref, &method_name, env, probe_refs, &bound_traits);
     if(!probe_refs && debug_knob(`YO_DEBUG_RPROBE_AUDIT`).is_some(), {
-      _rprobe_audit_gate(&probed, &probe_base_hits, &probe_base, probe_ref, &method_name, env, ast_expr_token(callee));
+      _rprobe_audit_gate(&probed, &probe_base_hits, &probe_base, probe_ref, &method_name, env, ast_expr_token(callee), &bound_traits);
     });
     // A receiver that is a reference VALUE (`rr.*` with `rr : &&C`, a call
     // returning `&C`) is not a place of `C`: a method registered on `C`

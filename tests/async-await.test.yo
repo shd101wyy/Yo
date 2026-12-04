@@ -2313,6 +2313,52 @@ test("Test a trait default awaits a generic impl's io.async method through Self"
   assert(io.await(a.step(i32(1), io), io) == i32(4), "the direct call");
   assert(io.await(a.twice(i32(1), io), io) == i32(7), "through the default body");
 });
+// A generic impl awaits its field's future-returning method, where the field's
+// type parameter is bounded by a trait and the concrete type also has an
+// inherent method of the same name (std/io/bufio's `BufWriter(File).flush`).
+// The method call on the field is the bound trait's, as is the trait-qualified
+// call (issues/fixed/2026-12-03-a-generic-impl-body-calls-the-specializations-inherent-method-instead-of-the-bound-traits.md,
+// issues/fixed/2026-12-03-a-trait-qualified-call-of-a-future-returning-member-emits-c-that-does-not-compile.md).
+_FbPinger :: trait(
+  ping : (fn(self : &Self, io : Io) -> Impl(Future(i32, Io)))
+);
+_FbDog :: struct(n : i32);
+impl(
+  _FbDog,
+  ping : (fn(self : &Self, io : Io) -> Impl(Future(i32, Io)))(
+    io.async({ self : &self.* }(e : Io) => {
+      e.await(yield_now(e), e);
+      (self.n + i32(1))
+    })
+  )
+);
+impl(
+  _FbDog,
+  _FbPinger(
+    ping : (fn(self : &Self, io : Io) -> Impl(Future(i32, Io)))(
+      io.async(e => i32(2))
+    )
+  )
+);
+_FbWrap :: (fn(comptime(T) : Type) -> comptime(Type))(struct(inner : T));
+impl(
+  generic(T : Type),
+  where(T <: _FbPinger),
+  _FbWrap(T),
+  method_ping : (fn(self : &Self, io : Io) -> Impl(Future(i32, Io)))(
+    io.async({ self : &self.*, io }(e : Io) => e.await(self.inner.ping(io), e))
+  ),
+  qualified_ping : (fn(self : &Self, io : Io) -> Impl(Future(i32, Io)))(
+    io.async({ self : &self.*, io }(e : Io) => e.await((T <: _FbPinger).ping(&self.inner, io), e))
+  )
+);
+test("Test a generic impl awaits its bound's future-returning method on a field, not the inherent one", {
+  w := _FbWrap(_FbDog)(inner : _FbDog(n : i32(40)));
+  assert(io.await(w.method_ping(io), io) == i32(2), "the method call on the field");
+  assert(io.await(w.qualified_ping(io), io) == i32(2), "the trait-qualified call");
+  d := _FbDog(n : i32(40));
+  assert(io.await(d.ping(io), io) == i32(41), "a concrete receiver calls the inherent ping");
+});
 // ---------------------------------------------------------------------------
 // 69. io.state — query a Future's state without awaiting
 // ---------------------------------------------------------------------------

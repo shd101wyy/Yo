@@ -209,6 +209,36 @@ test("Test trait method disambiguation with where-clause constraints", {
   assert(use_trait_b(&p) == 20, "use_trait_b should dispatch to TraitDisambigB.get_number (returns y)");
   assert(use_trait_b_explicit(&p) == 20, "use_trait_b_explicit should dispatch to TraitDisambigB.get_number (returns y)");
 });
+// A method called on a type-parameter receiver is the bound trait's, even when
+// the type a specialization binds has an inherent method of the same name
+// (issues/fixed/2026-12-03-a-generic-impl-body-calls-the-specializations-inherent-method-instead-of-the-bound-traits.md).
+BoundSpeak :: trait(
+  say : (fn(self : &Self) -> i32)
+);
+BoundDog :: struct(n : i32);
+impl(BoundDog, say : (fn(self : &Self) -> i32)(i32(1)));
+impl(BoundDog, BoundSpeak(say : (fn(self : &Self) -> i32)(i32(2))));
+BoundWrap :: (fn(comptime(T) : Type) -> comptime(Type))(struct(inner : T));
+impl(
+  generic(T : Type),
+  where(T <: BoundSpeak),
+  BoundWrap(T),
+  get : (fn(self : &Self) -> i32)(self.inner.say())
+);
+bound_say_ref :: (fn(generic(T : Type), x : &T, where(T <: BoundSpeak)) -> i32)(x.say());
+bound_say_val :: (fn(generic(T : Type), x : T, where(T <: BoundSpeak)) -> i32)(x.say());
+bound_say_beside :: (fn(generic(T : Type), x : &T, d : &BoundDog, where(T <: BoundSpeak)) -> i32)(
+  ((x.say() * i32(10)) + d.say())
+);
+test("A type-parameter receiver calls its bound's method, not the inherent one of the same name", {
+  d := BoundDog(n : i32(0));
+  w := BoundWrap(BoundDog)(inner : BoundDog(n : i32(0)));
+  assert(w.get() == i32(2), "a generic impl's field of type T calls BoundSpeak.say");
+  assert(bound_say_ref(&d) == i32(2), "a &T parameter calls BoundSpeak.say");
+  assert(bound_say_val(BoundDog(n : i32(0))) == i32(2), "a T parameter calls BoundSpeak.say");
+  assert(bound_say_beside(&d, &d) == i32(21), "the T receiver calls BoundSpeak.say, the BoundDog receiver its inherent say");
+  assert(d.say() == i32(1), "a concrete receiver calls the inherent say");
+});
 // Regression: issues/fixed/heterogeneous-eq-overload-dispatch.md.
 // A second same-name trait-method overload from a PARAMETRIC trait
 // (Eq(str) beside Eq(HeteroEqW)) whose impl annotation names a
