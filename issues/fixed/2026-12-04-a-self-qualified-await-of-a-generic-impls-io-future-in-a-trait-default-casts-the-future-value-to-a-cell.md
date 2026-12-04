@@ -4,7 +4,7 @@
 
 - Filed: 2026-12-04 by lane v84-e3d (ERRORS_AS_VALUES E-3d), with the stage 1 `yo-e3b-07a6dc06b`; reproduces with the AFA-4c stage 1 (`v84-afa4c`) too.
 - Related: `issues/fixed/2026-12-03-a-trait-qualified-call-of-a-future-returning-member-emits-c-that-does-not-compile.md` (E-3b, `(W <: Writer).flush(&x, io)`, the same C error, not reduced); likely one root cause: the trait-qualified call path does not resolve the callee's AFA-2 future value.
-- Reproducer: [`repros/2026-12-04-a-self-qualified-await-of-a-generic-impls-io-future-in-a-trait-default-casts-the-future-value-to-a-cell.yo`](repros/2026-12-04-a-self-qualified-await-of-a-generic-impls-io-future-in-a-trait-default-casts-the-future-value-to-a-cell.yo):
+- Reproducer: [`repros/2026-12-04-a-self-qualified-await-of-a-generic-impls-io-future-in-a-trait-default-casts-the-future-value-to-a-cell.yo`](../repros/2026-12-04-a-self-qualified-await-of-a-generic-impls-io-future-in-a-trait-default-casts-the-future-value-to-a-cell.yo):
   `yo compile <repro> -o m`.
 
 ## What fails
@@ -55,11 +55,19 @@ E-3d's `Reader`/`Writer` defaults (`read_to_end`, `read_to_string`,
 `write_all`) and `BufReader`/`BufWriter`'s internal calls awaited
 `Self.read(self, …)` / `Self._fill(self, io)`; `tests/io/bufio.test.yo`, which
 calls `br.read(…)` directly and the defaults on the same `BufReader(File)`,
-failed to compile. std now spells those calls `self.read(…)`; the defect
-stands for any user trait default.
+failed to compile. std spells those calls `self.read(…)`.
+
+## Fixed
+
+The reproducer compiles and prints `direct 31` / `total 32` with a stage 1 of
+develop `755cc0f26` + E-3b/E-3c/E-3d (`8059e02aa`); it failed with
+`yo-e3b-07a6dc06b`. The fix came with develop's bound-trait dispatch for
+type-parameter receivers (#2269) and the fused-wrapper exit fix (#2270), the
+two changes between those trees that touch this path.
 
 ## Test
 
-The fix adds the reproducer as a test that awaits both the direct call and
-the default on a generic implementer, and keeps one `Self.member(self, …)`
-await in a trait default.
+`tests/generic-impl-async-self.test.yo`, "a Self-qualified await of a generic
+implementor's Io future in a trait default": a generic implementer whose
+member is called directly and through a trait default that awaits
+`Self.read_q(self, …)` twice with `try`.
