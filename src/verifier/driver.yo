@@ -532,7 +532,7 @@ _solver_identity :: (fn(binary : &String) -> Option(String))({
 /// under the first stage). The final stage's answer caches when
 /// `solver_answer_of_response` calls it reproducible, under the key of the
 /// solver that ran. A satisfiability probe (S2) and an automatic obligation
-/// in `verify+` (S4-4) run under `_small_budget_config` and pass
+/// in `verify+` (S4-4) run under `small_budget_config` and pass
 /// `escalate : false`: their `unknown` only leaves a contract unchecked or
 /// a guard kept, which is not worth the 20× budget a written obligation
 /// gets.
@@ -576,7 +576,7 @@ run_vc_query :: (fn(q : &VcQuery, cfg : &VerifyRunConfig, binary : &String, (esc
 /// at the escalated budget, and the answers are stored and returned in order
 /// (S4-2; plans/backlog/DEFAULT_ON_VERIFICATION.md §5 item 5). A query whose
 /// `small` entry is set runs as `run_vc_query` runs it under
-/// `_small_budget_config` without escalation (S4-4). Each query is its own
+/// `small_budget_config` without escalation (S4-4). Each query is its own
 /// process under a deterministic budget, so the verdicts are
 /// `run_vc_query`'s one at a time. A query whose key an earlier query of the
 /// batch already has is answered as the cache would answer it on its turn:
@@ -585,7 +585,7 @@ _pool_queries :: (
   fn(queries : &ArrayList(VcQuery), small : &ArrayList(bool), cfg : &VerifyRunConfig, binary : &String) -> ArrayList(VerifyResult)
 )({
   solver_id := if(cfg.no_cache, Option(String).None, _solver_identity(binary));
-  small_cfg := _small_budget_config(cfg);
+  small_cfg := small_budget_config(cfg);
   mut(cqs) := ArrayList(CanonicalQuery).new();
   keys := ArrayList(Option(String)).new();
   hits := ArrayList(Option(VerifyVerdict)).new();
@@ -1191,7 +1191,7 @@ _walk_window :: (
         for(&body.obligations, obl => {
           if(_is_solver_obligation(obl), {
             queries.push(obl.query.clone());
-            small.push(_runs_small(obl.automatic, &tasks(ti).mode));
+            small.push(runs_small_budget(obl.automatic, &tasks(ti).mode));
           });
         });
       });
@@ -1365,7 +1365,7 @@ verify_and_strip_tasks :: (
               if(body_res.obligations(bi).probe.is_none(), {
                 source_index.push(bi);
                 pooled := match(pool_answers.get_cloned(bi), .Some(a) => a, .None => Option(VerifyResult).None);
-                small := _runs_small(body_res.obligations(bi).automatic, &t.mode);
+                small := runs_small_budget(body_res.obligations(bi).automatic, &t.mode);
                 obligations.push(_discharge(&body_res.obligations(bi), cfg, binary, &t.fn_id, pooled, small));
               });
               bi = (bi + usize(1));
@@ -1547,7 +1547,7 @@ _discharge :: (
         pooled,
         .Some(p) => p,
         .None => cond(
-          small => run_vc_query(&obl.query, &_small_budget_config(cfg), binary.clone(), false),
+          small => run_vc_query(&obl.query, &small_budget_config(cfg), binary.clone(), false),
           true => run_vc_query(&obl.query, cfg, binary.clone())
         )
       );
@@ -1650,9 +1650,9 @@ SMALL_BUDGET_DIVISOR :: usize(25);
 ///   quantified path can make the solver search for until the budget runs
 ///   out (`dml-sorted-insert.yo`'s calls: 1.8 s each at the full budget); a
 ///   probe that gives up only leaves a contract unchecked.
-/// - an automatic obligation in `verify+` (S4-4, `_runs_small`): one that
-///   gives up only keeps its guard.
-_small_budget_config :: (fn(cfg : &VerifyRunConfig) -> VerifyRunConfig)(
+/// - an automatic obligation in `verify+` (S4-4, `runs_small_budget`): one
+///   that gives up only keeps its guard.
+small_budget_config :: (fn(cfg : &VerifyRunConfig) -> VerifyRunConfig)(
   VerifyRunConfig(
     solver_path : cfg.solver_path.clone(),
     encode_opts : EncodeOptions(
@@ -1673,7 +1673,7 @@ _small_budget_config :: (fn(cfg : &VerifyRunConfig) -> VerifyRunConfig)(
 /// (`verify+`); in `verify` an `unknown` fails the build, so every obligation
 /// there keeps the full budget and its escalation. The budget is in the
 /// cache key (`rlimit=`), so the two classes never share an entry.
-_runs_small :: (fn(automatic : bool, mode : &String) -> bool)((automatic && (mode.* == "verify+")));
+runs_small_budget :: (fn(automatic : bool, mode : &String) -> bool)((automatic && (mode.* == "verify+")));
 /// `q` asking whether its assumptions are satisfiable at all: the goal
 /// `false` holds (unsat) exactly when they contradict each other.
 _with_goal_false :: (fn(q : &VcQuery, name : &String) -> VcQuery)({
@@ -1712,7 +1712,7 @@ _probe_assumed_contract :: (
   (oi : usize) = usize(0);
   while(oi < res.obligations.len(), {
     if(res.obligations(oi).probe.is_some(), {
-      r := run_vc_query(&res.obligations(oi).query, &_small_budget_config(cfg), binary.clone(), false);
+      r := run_vc_query(&res.obligations(oi).query, &small_budget_config(cfg), binary.clone(), false);
       queries = (queries + usize(1));
       if(r.cached, {
         cached = (cached + usize(1));
@@ -1752,7 +1752,7 @@ _run_call_probes :: (
   ) -> ArrayList(VerifyProbeReport)
 )({
   out := ArrayList(VerifyProbeReport).new();
-  pcfg := _small_budget_config(cfg);
+  pcfg := small_budget_config(cfg);
   (pi : usize) = usize(0);
   while(pi < all.len(), {
     match(
@@ -2013,5 +2013,7 @@ export(
   verify_and_strip_tasks,
   record_elidable_guard_sites,
   unmangle_for_display,
+  small_budget_config,
+  runs_small_budget,
   _proved_ensures
 );
