@@ -15,7 +15,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { HashSet } :: import("std/collections/hash-set");
 { HashMap } :: import("std/collections/hash-map");
-{ AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_text, make_err_expr, BK_BEGIN, BF_DOT, is_mut_binding } :: import("../../expr.yo");
+{ AstExpr, ast_expr_id, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_text, make_err_expr, BK_BEGIN, BK_RETURN, BF_DOT, is_mut_binding } :: import("../../expr.yo");
 { EvalValue } :: import("../../value.yo");
 { TypeValue, TypeValueNode, no_types, no_labels, SharedList, t_slot_is_borrow, t_slot_pointee } :: import("../../types/definitions.yo");
 {
@@ -490,7 +490,16 @@ generate_case_body :: (fn(body_expr : &AstExpr, indent : &String, context : &mut
       ),
       final_code0
     );
-    generate_deferred_drop_expressions(body_expr, indent.clone(), context);
+    // A tail `return(…)` already released the arm's drops: they ride the
+    // pending list, which the return flushes before it hands back its
+    // `return …` text. The caller emits that text after this point, so a
+    // flush here runs the same drops a second time, before the return (a
+    // consuming arm's binding freed twice:
+    // issues/fixed/2026-12-04-a-match-arm-block-ending-in-return-drops-its-bindings-twice.md).
+    tail_returns := ((n > usize(0)) && match(begin_args.get_cloned(n - usize(1)), .Some(fe) => ast_expr_is_fn_call_of(&fe, BK_RETURN, Option(usize).None), .None => false));
+    if(!tail_returns, {
+      generate_deferred_drop_expressions(body_expr, indent.clone(), context);
+    });
     context.pending_deferred_drops = prev_pending;
     context.consumed_var_pending_drops = prev_consumed;
     final_code
