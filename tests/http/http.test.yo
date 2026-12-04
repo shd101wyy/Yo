@@ -136,7 +136,7 @@ test("HttpMethod enum values", {
 });
 test("fetch still refuses an unsupported scheme", {
   // http and https are supported (https over TLS as of D6); anything else
-  // must throw UnsupportedScheme BEFORE any DNS or socket work. ftp:// to
+  // must be a UnsupportedScheme Err BEFORE any DNS or socket work. ftp:// to
   // 127.0.0.1:1 would be an instant connection-refused if it slipped past
   // the scheme check.
 
@@ -149,7 +149,7 @@ test("fetch still refuses an unsupported scheme", {
       return(());
     }
   );
-  assert(false, "fetch(ftp) must throw UnsupportedScheme");
+  assert(false, "fetch(ftp) must be a UnsupportedScheme Err");
 });
 test("fetch over https returns a real response (mandatory under CI)", {
   // https speaks TLS (D6: OpenSSL on unix, Schannel on Windows). A box with
@@ -306,7 +306,7 @@ test("fetch follows redirects, resolving relative and absolute-path Locations", 
   assert(seen.*.with(xs => (xs(usize(2))).clone()).starts_with(`GET /final HTTP/1.1`), `absolute-path Location must resolve against the origin: ${seen.*.with(xs => (xs(usize(2))).clone())}`);
   server.await(io);
 });
-test("fetch throws TooManyRedirects past max_redirects", {
+test("fetch is a TooManyRedirects Err past max_redirects", {
   exn := Exception(
     throw : (
       err -> {
@@ -317,15 +317,7 @@ test("fetch throws TooManyRedirects past max_redirects", {
     )
   );
   addr := SocketAddr.loopback(u16(19961));
-  listener := match(
-    io.await(TcpListener.bind(addr, io), io),
-    .Ok(v) => v,
-    .Err(err) => {
-      msg := err.to_string();
-      assert(msg.contains(`Too many redirects`), `expected TooManyRedirects, got: ${msg}`);
-      return(());
-    }
-  );
+  listener := io.await(TcpListener.bind(addr, io), io).expect("bind the test listener");
   mut(responses) := ArrayList(String).new();
   responses.push(_redirect_to(`/again`));
   responses.push(_redirect_to(`/again`));
@@ -343,7 +335,7 @@ test("fetch throws TooManyRedirects past max_redirects", {
       return(());
     }
   );
-  assert(false, "fetch must throw TooManyRedirects");
+  assert(false, "fetch must be a TooManyRedirects Err");
 });
 test("fetch with max_redirects 0 returns the 3xx verbatim", {
   exn := Exception(
@@ -367,7 +359,7 @@ test("fetch with max_redirects 0 returns the 3xx verbatim", {
   assert(seen.*.with(xs => xs.len()) == usize(1), "exactly one request");
   server.await(io);
 });
-test("fetch throws ResponseTooLarge past max_response_bytes", {
+test("fetch is a ResponseTooLarge Err past max_response_bytes", {
   exn := Exception(
     throw : (
       err -> {
@@ -378,15 +370,7 @@ test("fetch throws ResponseTooLarge past max_response_bytes", {
     )
   );
   addr := SocketAddr.loopback(u16(19963));
-  listener := match(
-    io.await(TcpListener.bind(addr, io), io),
-    .Ok(v) => v,
-    .Err(err) => {
-      msg := err.to_string();
-      assert(msg.contains(`Response too large`), `expected ResponseTooLarge, got: ${msg}`);
-      return(());
-    }
-  );
+  listener := io.await(TcpListener.bind(addr, io), io).expect("bind the test listener");
   mut(body) := String.new();
   mut(i) := usize(0);
   while(i < usize(300), {
@@ -407,7 +391,7 @@ test("fetch throws ResponseTooLarge past max_response_bytes", {
       return(());
     }
   );
-  assert(false, "fetch must throw ResponseTooLarge");
+  assert(false, "fetch must be a ResponseTooLarge Err");
 });
 test("fetch default response ceiling is 64 MiB and 0 lifts it", {
   d := FetchOptions.new();
@@ -428,7 +412,7 @@ _serve_silent :: (fn(sink(listener) : TcpListener, hold : Duration, io : Io) -> 
     return(());
   })
 );
-test("fetch throws Timeout when the server never answers", {
+test("fetch is a Timeout Err when the server never answers", {
   exn := Exception(
     throw : (
       err -> {
@@ -439,15 +423,7 @@ test("fetch throws Timeout when the server never answers", {
     )
   );
   addr := SocketAddr.loopback(u16(19964));
-  listener := match(
-    io.await(TcpListener.bind(addr, io), io),
-    .Ok(v) => v,
-    .Err(err) => {
-      msg := err.to_string();
-      assert(msg.contains(`timed out`), `expected Timeout, got: ${msg}`);
-      return(());
-    }
-  );
+  listener := io.await(TcpListener.bind(addr, io), io).expect("bind the test listener");
   server := io.spawn(_serve_silent(listener, Duration.from_millis(i64(400)), io), IoExn(io : io, exn : exn));
   opts := FetchOptions.new().with_timeout(Duration.from_millis(i64(100)));
   _r := match(
@@ -459,7 +435,7 @@ test("fetch throws Timeout when the server never answers", {
       return(());
     }
   );
-  assert(false, "fetch must throw Timeout");
+  assert(false, "fetch must be a Timeout Err");
 });
 // ============================================================================
 // Transfer-Encoding: chunked (plans/archive/STD_API_AUDIT.md §7 P1 "chunked client";
@@ -563,7 +539,7 @@ test("a malformed chunk size is a typed HttpError, not a garbage body", {
 // heap-use-after-free behind the Linux crash of this file's sweep. The client
 // runs as its own task so the test body survives the throw and the task's
 // dispose happens while the test is still watching.
-test("fetch throws Other on a garbage status line, and the aborted task disposes cleanly", {
+test("fetch is an Other Err on a garbage status line, and the aborted task disposes cleanly", {
   exn := Exception(
     throw : (
       err -> {
@@ -762,6 +738,10 @@ test("bytes after a Content-Length body are not part of the body", {
   body := match(outcome, .Some(.Ok(r)) => r.body.clone(), _ => `<client failed>`);
   assert(body == "hello", `body must stop at Content-Length, got [${body}]`);
 });
+/// Is `r` the Err a malformed `Content-Length` produces?
+_is_malformed_content_length :: (fn(r : Result(HttpResponse, AnyError)) -> bool)(
+  match(r, .Ok(_) => false, .Err(err) => err.*.to_string().contains(`Malformed Content-Length`))
+);
 // RFC 9112 §6.3: a Content-Length that is present but unreadable is an
 // unrecoverable framing error. It used to fall back to -1 — "no such header" —
 // so the message was framed by whatever the peer did next.
@@ -774,16 +754,6 @@ test("an unreadable Content-Length is a typed HttpError, not a silent absence", 
       }
     )
   );
-  // Capture-free by design (handlers are frame-bound): it can only unwind.
-  bad_cl_exn := Exception(
-    throw : (
-      err -> {
-        msg := err.*.to_string();
-        assert(msg.contains(`Malformed Content-Length`), `expected MalformedContentLength, got: ${msg}`);
-        unwind(());
-      }
-    )
-  );
   addr := SocketAddr.loopback(u16(19976));
   listener := io.await(TcpListener.bind(addr, io), io).expect("unexpected error");
   mut(responses) := ArrayList(String).new();
@@ -792,16 +762,13 @@ test("an unreadable Content-Length is a typed HttpError, not a silent absence", 
   responses.push(`HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 9\r\nConnection: close\r\n\r\nhello`);
   seen := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
   server := io.spawn(_serve_scripted(listener, responses, Rc.clone(seen), io), IoExn(io : io, exn : exn));
-  c1 := io.spawn(fetch_with(`http://127.0.0.1:19976/garbage`, FetchOptions.new(), io), io);
-  o1 := c1.await(io);
-  c2 := io.spawn(fetch_with(`http://127.0.0.1:19976/negative`, FetchOptions.new(), io), io);
-  o2 := c2.await(io);
-  c3 := io.spawn(fetch_with(`http://127.0.0.1:19976/conflict`, FetchOptions.new(), io), io);
-  o3 := c3.await(io);
+  r1 := io.await(fetch_with(`http://127.0.0.1:19976/garbage`, FetchOptions.new(), io), io);
+  r2 := io.await(fetch_with(`http://127.0.0.1:19976/negative`, FetchOptions.new(), io), io);
+  r3 := io.await(fetch_with(`http://127.0.0.1:19976/conflict`, FetchOptions.new(), io), io);
   server.await(io);
-  assert(match(o1, .None => true, .Some(r) => false), `"abc" is not a length and must throw (task unwound → None)`);
-  assert(match(o2, .None => true, .Some(r) => false), `a negative Content-Length must throw`);
-  assert(match(o3, .None => true, .Some(r) => false), `two Content-Length lines that disagree must throw`);
+  assert(_is_malformed_content_length(r1), `"abc" is not a length: a MalformedContentLength Err`);
+  assert(_is_malformed_content_length(r2), `a negative Content-Length is a MalformedContentLength Err`);
+  assert(_is_malformed_content_length(r3), `two Content-Length lines that disagree are a MalformedContentLength Err`);
   assert(seen.*.with(xs => xs.len()) == usize(3), `the server saw three requests, not ${seen.*.with(xs => xs.len())}`);
 });
 // ============================================================================
