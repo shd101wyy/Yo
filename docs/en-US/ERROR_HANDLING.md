@@ -11,6 +11,7 @@ out-of-bounds and the like: [SYNTAX.md](./SYNTAX.md#arithmetic-and-failure-seman
 
 ```yo
 { assert } :: import("std/assert");
+{ println } :: import("std/fmt");
 
 DivisionError :: enum(DivideByZero, Overflow);
 
@@ -115,6 +116,7 @@ than one source, the way Rust programs use `Box<dyn Error>` or `anyhow::Error`.
 
 ```yo
 { Error, AnyError } :: import("std/error");
+{ Display, println } :: import("std/fmt");
 
 // `derive(Error)` supplies Display and Error from one message per variant,
 // listed in declaration order. A variant's own fields interpolate by name:
