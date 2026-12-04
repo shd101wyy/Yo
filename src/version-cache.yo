@@ -511,9 +511,8 @@ _cleanup_failed_download :: (
 download_version :: (
   fn(
     version : &String,
-    io : Io,
-    exn : Exception
-  ) -> Impl(Future(String, IoExn))
+    io : Io
+  ) -> Impl(Future(Result(String, AnyError), Io))
 )(download_version_to(version, get_version_cache_dir(version), io));
 /// Download a version's native bundle and extract it to `dest_dir` (the
 /// version cache's `<version>/`, or `yo upgrade`'s `<prefix>/lib/yo/v<version>`).
@@ -683,7 +682,7 @@ ensure_cached_version :: (
   ) -> Impl(Future(Result(String, AnyError), Io))
 )({
   owned_version := version.clone();
-  io.async((e : Io) => { e_exn := Exception(throw : (err -> unwind(.Err(err)))); e_bundle := IoExn(io : e, exn : e_exn);
+  io.async((e : Io) => {
     // Arity fix (2026-08-30): this call passed TWO args to the THREE-param
     // is_version_cached for its entire life — the def-eval swallow accepts
     // wrong-arity calls, and the missing `exn` record made `cached` read
@@ -695,7 +694,7 @@ ensure_cached_version :: (
     if(cached, {
       return(.Ok(get_version_cache_dir(&owned_version)));
     });
-    .Ok(e.await(download_version(&owned_version, e, e_exn), e_bundle))
+    e.await(download_version(&owned_version, e), e)
   })
 });
 /// Every published Yo version, semver-sorted ascending (tags with the `v`
