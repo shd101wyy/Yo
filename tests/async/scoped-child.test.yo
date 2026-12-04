@@ -446,6 +446,7 @@ test("a scoped child aborted before its join reads .None; a finished one its val
   assert(io.await(_abort_then_join(io)) == i32(11), "1 from the finished child, 10 for the aborted one");
 });
 /// The diagnostics (the AFA-4c ruling's D2 to D5).
+_maybe :: (fn(ok : bool) -> Result(i32, i32))(if(ok, Result(i32, i32).Ok(i32(1)), Result(i32, i32).Err(i32(0))));
 _escapes :: (fn(io : Io) -> Impl(Future(unit, Io)))(
   io.async((e : Io) => {
     h := e.spawn_scoped(_ready_now(e));
@@ -496,4 +497,107 @@ test("a scoped child's handle stays in its frame and is joined on every path", {
     );
     io.await(f(io));
   }, "Cannot write `c.n` here");
+  // D3, at every kind of exit.
+  comptime_expect_error({
+    f :: (fn(io : Io, early : bool) -> Impl(Future(i32, Io)))(
+      io.async({ early }(e : Io) => {
+        h := e.spawn_scoped(_ready_now(e));
+        if(early, {
+          return(i32(0));
+        });
+        match(e.await(h.join(e)), .Some(v) => v, .None => i32(0))
+      })
+    );
+    io.await(f(io, false));
+  }, "is still live at this `return`");
+  comptime_expect_error({
+    f :: (fn(io : Io) -> Impl(Future(unit, Io)))(
+      io.async((e : Io) => {
+        (mut(i) : i32) = i32(0);
+        while(i < i32(3), {
+          i = (i + i32(1));
+          h := e.spawn_scoped(_ready_now(e));
+          if(i == i32(2), {
+            break;
+          });
+          _r := e.await(h.join(e));
+        });
+      })
+    );
+    io.await(f(io));
+  }, "is still live at this `break`");
+  comptime_expect_error({
+    f :: (fn(io : Io) -> Impl(Future(unit, Io)))(
+      io.async((e : Io) => {
+        (mut(i) : i32) = i32(0);
+        while(i < i32(3), {
+          i = (i + i32(1));
+          h := e.spawn_scoped(_ready_now(e));
+          if(i == i32(2), {
+            continue;
+          });
+          _r := e.await(h.join(e));
+        });
+      })
+    );
+    io.await(f(io));
+  }, "is still live at this `continue`");
+  comptime_expect_error({
+    f :: (fn(io : Io, ok : bool) -> Impl(Future(Result(i32, i32), Io)))(
+      io.async({ ok }(e : Io) => {
+        h := e.spawn_scoped(_ready_now(e));
+        n := try(_maybe(ok));
+        r := e.await(h.join(e));
+        .Ok(n + match(r, .Some(v) => v, .None => i32(0)))
+      })
+    );
+    _r := io.await(f(io, true));
+  }, "which may return here");
+  comptime_expect_error({
+    f :: (fn(io : Io) -> Impl(Future(unit, Io)))(
+      io.async((e : Io) => {
+        e.spawn_scoped(_ready_now(e));
+      })
+    );
+    io.await(f(io));
+  }, "the end of this statement");
+  comptime_expect_error({
+    f :: (fn(io : Io) -> Impl(Future(unit, Io)))(
+      io.async((e : Io) => {
+        h := e.spawn_scoped(_ready_now(e));
+      })
+    );
+    io.await(f(io));
+  }, "the end of its block");
+  comptime_expect_error({
+    f :: (fn(io : Io) -> Impl(Future(unit, Io)))(
+      io.async((e : Io) => {
+        h := e.spawn_scoped(_ready_now(e));
+        j := h.join(e);
+      })
+    );
+    io.await(f(io));
+  }, "is dropped here without being awaited");
+  // Rule 3: bound once.
+  comptime_expect_error({
+    f :: (fn(io : Io) -> Impl(Future(unit, Io)))(
+      io.async((e : Io) => {
+        mut(h) := e.spawn_scoped(_ready_now(e));
+        h = e.spawn_scoped(_ready_now(e));
+        _r := e.await(h.join(e));
+      })
+    );
+    io.await(f(io));
+  }, "assigned to an existing place");
+  // D2: boxed.
+  comptime_expect_error({
+    f :: (fn(io : Io) -> Impl(Future(unit, Io)))(
+      io.async((e : Io) => {
+        h := e.spawn_scoped(_ready_now(e));
+        b := __yo_box_future_new(h.join(e));
+        _r := e.await(b);
+      })
+    );
+    io.await(f(io));
+  }, "cannot be boxed");
 });
