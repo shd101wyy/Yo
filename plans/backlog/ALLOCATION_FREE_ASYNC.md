@@ -11,7 +11,9 @@ walks the frames on abort (`async-chain` 1,436 → 346 instructions per
 iteration); AFA-3b keeps a sync-context await's cell on the C stack. AFA-4a carries
 E-6a: `Future(T)` means the row `Io`, `io.await(f)` and `io.spawn(f)` take
 the receiver as the bundle, and `yo fix --future-io-row` drops the spelled
-row.** The fact base is `origin/develop`
+row. AFA-4b adds the box builtin, `__yo_box_future_new(f)` (one type
+parameter; one task block per box, which an await starts in place and a spawn
+makes the task), and a per-type `io_offset` in every task header's table.** The fact base is `origin/develop`
 `1ce232268`. The probes ran on a develop binary carrying the E0614 rider
 (VERDICTS-80), with its own std; their sources and logs are the
 `v81-probes/` directory of the verdict (`MEASURED.txt`).

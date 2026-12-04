@@ -1,0 +1,19 @@
+//! Two boxed futures: one awaited, one spawned.
+pragma(Pragma.AllowUnsafe);
+{ println } :: import("std/fmt");
+{ sleep } :: import("std/time/sleep");
+{ Duration } :: import("std/time/duration");
+one :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));
+two :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    io.await(sleep(Duration.from_millis(i64(1)), io));
+    i32(2)
+  })
+);
+main :: (fn(io : Io) -> unit)({
+  a := io.await(__yo_box_future_new(one(io)));
+  h := io.spawn(__yo_box_future_new(two(io)));
+  b := match(h.await(io), .Some(v) => v, .None => i32(0));
+  println(`result: ${a} ${b}`);
+});
+export(main);
