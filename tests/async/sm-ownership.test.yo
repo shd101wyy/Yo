@@ -1410,3 +1410,29 @@ _caught_failed_rename :: (fn(io : Io) -> bool)({
 test("a failed rename fused after an earlier await releases each caller temp once", {
   assert(_caught_failed_rename(io), "renaming a path that is not there throws");
 });
+// issues/fixed/2026-12-04-a-same-named-match-binding-later-in-a-task-keeps-an-earlier-one-in-a-slot.md
+// `.Ok(v) => v` twice in one task (what `yo fix --errors-as-values` writes
+// for every converted call): the second, unit-typed `v` made the first one
+// look live across the await between them, so it got a task slot, and its
+// move into `s` left the slot owning the string. Aborting the task at the
+// await freed it twice.
+_owned_text :: (fn(io : Io) -> Impl(Future(Result(String, i32), Io)))(
+  io.async((e : Io) => .Ok(String.from("a heap string that is long enough to allocate")))
+);
+_unit_step :: (fn(io : Io) -> Impl(Future(Result(unit, i32), Io)))(
+  io.async((e : Io) => .Ok(()))
+);
+_two_ok_v :: (fn(io : Io) -> Impl(Future(Result(usize, i32), Io)))(
+  io.async((e : Io) => {
+    s := match(e.await(_owned_text(e), e), .Ok(v) => v, .Err(c) => return(.Err(c)));
+    e.await(sleep(u64(50), e), e);
+    match(e.await(_unit_step(e), e), .Ok(v) => v, .Err(c) => return(.Err(c)));
+    .Ok(s.len())
+  })
+);
+test("an aborted task frees a local moved out of an earlier same-named match binding once", {
+  h := io.spawn(_two_ok_v(io), io);
+  io.await(yield_now(io), io);
+  h.abort();
+  assert(h.await(io).is_none(), "the task was aborted");
+});

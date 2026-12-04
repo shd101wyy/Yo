@@ -580,3 +580,33 @@ test("a call argument naming a shadowing arm binding passes the arm's value", {
   assert(got_r == "INNER-read", "the read argument is the arm's");
   assert(r == "OUTER-read", "the outer local is untouched by the read");
 });
+// A consuming arm whose block ENDS in `return(…)` (no `;` after it): the
+// return released the arm's binding and the block's locals, then the arm's
+// end-of-block flush released them again before the `return` ran
+// (issues/fixed/2026-12-04-a-match-arm-block-ending-in-return-drops-its-bindings-twice.md).
+_tail_return_err :: (fn(r : Result(i32, Box(i32))) -> i32)({
+  x := match(
+    r,
+    .Ok(v) => v,
+    .Err(err) => {
+      t := Box.new(i32(5));
+      assert(t.* == i32(5), "the block's local is live");
+      return(err.*)
+    }
+  );
+  x + i32(100)
+});
+_tail_return_some :: (fn(o : Option(String)) -> bool)({
+  _x := match(
+    o,
+    .Some(s) => { return(s.len() > usize(0)) },
+    .None => i32(0)
+  );
+  false
+});
+test("a consuming arm block ending in return releases its binding once", {
+  assert(_tail_return_err(.Err(Box.new(i32(7)))) == i32(7), "the Err arm returns its payload");
+  assert(_tail_return_err(.Ok(i32(1))) == i32(101), "the Ok arm falls through");
+  assert(_tail_return_some(.Some(String.from("a heap string that is long enough"))), "the Some arm returns");
+  assert(!_tail_return_some(.None), "the None arm falls through");
+});
