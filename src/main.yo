@@ -6792,13 +6792,13 @@ _copy_code_spill_into :: (fn(src_path : &String, expected : usize, dst : &File, 
   (copied : usize) = usize(0);
   (going : bool) = true;
   while(going, {
-    n := io.await(src.read(buf, chunk, io), b);
+    n := match(io.await(src.read(buf, chunk, io), io), .Ok(v) => v, .Err(err) => b.exn.throw(dyn(Box.new(err))));
     if(n == usize(0), {
       going = false;
     }, {
       (done : usize) = usize(0);
       while(done < n, {
-        w := io.await(dst.write(buf.add(done), n - done, io), b);
+        w := match(io.await(dst.write(buf.add(done), n - done, io), io), .Ok(v) => v, .Err(err) => b.exn.throw(dyn(Box.new(err))));
         done = (done + w);
       });
       copied = (copied + n);
@@ -11609,8 +11609,8 @@ Report which effect capabilities each EXPORTED top-level fn requires, read
 off the function types the type checker computed: a parameter whose type is
 a handler record (a struct with a ctl(...) field — Exception,
 ResumableException(T)) is kind 'ctl'; the prelude Io is kind 'io'; an
-effects-row implicit is kind 'row'. Bundles such as IoExn report every
-member's kind. A returned Impl(Future(T, E)) reports E under 'future'.
+effects-row implicit is kind 'row'. A struct bundling several of them
+reports every member's kind. A returned Impl(Future(T, E)) reports E under 'future'.
 A fn with no effect parameters is pure with respect to capabilities.
 
 Options:
@@ -11628,7 +11628,7 @@ Examples:
 报告每个导出的顶层函数需要哪些效果能力，直接读取类型检查器算出的函数类型：
 参数类型是处理器记录（带 ctl(...) 字段的结构体——Exception、
 ResumableException(T)）时为 'ctl'；prelude 的 Io 为 'io'；效果行隐式参数为
-'row'。IoExn 这类捆绑会报告每个成员的种类。返回 Impl(Future(T, E)) 时把 E
+'row'。把其中几种捆绑在一起的结构体会报告每个成员的种类。返回 Impl(Future(T, E)) 时把 E
 列在 'future' 下。没有效果参数的函数在能力意义上是纯函数。
 
 选项：
