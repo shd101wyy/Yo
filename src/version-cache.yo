@@ -186,25 +186,23 @@ _host_bundle_name_base :: (fn(version : &String) -> Result(String, AnyError))({
     is_target_macos(&target) => `macos`,
     is_target_linux(&target) => `linux`,
     is_target_windows(&target) => `windows`,
-    true => {
-      platform_str := String.from(os_to_str(target.os));
-      return(.Err(
+    true => return(
+      .Err(
         dyn(
-          Box.new(`Unsupported platform for Yo release bundles: ${platform_str}. Available targets: linux-x64-musl, linux-arm64-musl, macos-arm64, macos-x64, windows-x64.`)
+          Box.new(`Unsupported platform for Yo release bundles: ${String.from(os_to_str(target.os))}. Available targets: linux-x64-musl, linux-arm64-musl, macos-arm64, macos-x64, windows-x64.`)
         )
-      ))
-    }
+      )
+    )
   );
   arch_name := match(
     target.arch,
     .X86_64 => `x64`,
     .Aarch64 => `arm64`,
-    _ => {
-      arch_str := String.from(arch_to_str(target.arch));
-      return(.Err(
-        dyn(Box.new(`Unsupported CPU architecture for Yo release bundles: ${arch_str}. Available: x64, arm64.`))
-      ))
-    }
+    _ => return(
+      .Err(
+        dyn(Box.new(`Unsupported CPU architecture for Yo release bundles: ${String.from(arch_to_str(target.arch))}. Available: x64, arm64.`))
+      )
+    )
   );
   .Ok(`yo-v${version}-${os_name}-${arch_name}`)
 });
@@ -713,9 +711,7 @@ fetch_remote_versions :: (
     text := match(
       listed,
       .Ok(t) => t,
-      .Err(why) => {
-        return(.Err(dyn(Box.new(`Could not list the published Yo releases: ${why}`))))
-      }
+      .Err(why) => return(.Err(dyn(Box.new(`Could not list the published Yo releases: ${why}`))))
     );
     versions := ArrayList(String).new();
     tags := semver_tags_from_ls_remote(&text);
@@ -885,9 +881,7 @@ fetch_latest_release :: (fn(timeout_secs : i64, io : Io) -> Impl(Future(Result(L
     version := match(
       version_from_release_location(&location),
       .Some(v) => v,
-      .None => {
-        return(.Err(dyn(Box.new(`${probe} answered HTTP ${resp.status} without naming a release`))))
-      }
+      .None => return(.Err(dyn(Box.new(`${probe} answered HTTP ${resp.status} without naming a release`))))
     );
     // Keep the redirect target only when it is a plain https URL; otherwise
     // name the release page ourselves.

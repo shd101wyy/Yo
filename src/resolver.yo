@@ -1104,9 +1104,7 @@ _expand_package :: (
     dep_manifest := match(
       parse_manifest(String.from_bytes(try(read_file_sync(manifest_path.clone()))), manifest_path.clone()),
       .Ok(m) => m,
-      .Err(msg) => {
-        return(.Err(dyn(Box.new(`Error: dependency "${pkg_name}": ${msg}`))))
-      }
+      .Err(msg) => return(.Err(dyn(Box.new(`Error: dependency "${pkg_name}": ${msg}`))))
     );
     (i : usize) = usize(0);
     while(i < dep_manifest.dependencies.len(), {
@@ -1171,6 +1169,19 @@ _cached_branch :: (fn(state : &Rc(_State), url : &String) -> Option(String))(
 /// loops until a round changes nothing. Every await is a top-level
 /// statement. The body reads a snapshot of the package and writes its
 /// results back by index once the fetch is done.
+/// `choose_ref`'s failure as the resolver's error. `choose_ref` reports two
+/// families through one String: no tag fits every requirement (E1505 — the
+/// message the requirement's author can act on), and requirer conflicts
+/// ("pinned two different ways"), which stay uncoded prose. The prefix is this
+/// module's own sentence (choose_ref's ranges-only miss), not a guess over
+/// foreign text.
+_choose_ref_error :: (fn(msg : &String) -> AnyError)(
+  if(
+    msg.starts_with(String.from("no tag of ")),
+    dyn(Box.new(format_coded_error(E_NO_MATCHING_VERSION, msg))),
+    dyn(Box.new(`Error: ${msg}`))
+  )
+);
 _resolve_package :: (
   fn(
     sink(state) : Rc(_State),
@@ -1271,9 +1282,7 @@ _resolve_package :: (
       text := match(
         listed,
         .Ok(t) => t.clone(),
-        .Err(msg) => {
-          return(.Err(dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, &msg)))))
-        }
+        .Err(msg) => return(.Err(dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, &msg)))))
       );
       try(e.await(write_tags_index(state.*.cache_root.clone(), remote.clone(), text.clone(), e), e));
       l_url := pkg.url.clone();
@@ -1293,20 +1302,7 @@ _resolve_package :: (
       match(
         choose_ref(pkg.name.clone(), pkg.url.clone(), &tags, &pkg.requirements),
         .Ok(c) => c,
-        .Err(msg) => {
-          // choose_ref reports two families through one String: no tag fits
-          // every requirement (E1505 — the message the requirement's author
-          // can act on), and requirer conflicts ("pinned two different
-          // ways"), which stay uncoded prose. The prefix is this module's
-          // own sentence (choose_ref's ranges-only miss), not a guess over
-          // foreign text.
-          (err : AnyError) = if(
-            msg.starts_with(String.from("no tag of ")),
-            dyn(Box.new(format_coded_error(E_NO_MATCHING_VERSION, &msg))),
-            dyn(Box.new(`Error: ${msg}`))
-          );
-          return(.Err(err))
-        }
+        .Err(msg) => return(.Err(_choose_ref_error(&msg)))
       )
     );
     // The default branch's NAME, once per URL (network) — or the lock's.

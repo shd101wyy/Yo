@@ -652,16 +652,12 @@ _evaluate_dependency_builds :: (
       dep := match(
         manifest.find_dependency(r.dependency_name.clone()),
         .Some(d) => d,
-        .None => {
-          return(.Err(dyn(Box.new(`Error: build.dependency("${r.dependency_name}") is not declared in ${manifest.path}. Add it with 'yo add'.`))))
-        }
+        .None => return(.Err(dyn(Box.new(`Error: build.dependency("${r.dependency_name}") is not declared in ${manifest.path}. Add it with 'yo add'.`))))
       );
       dir := match(
         dependency_dir(&dep, manifest.dir.clone(), lock_text.clone()),
         .Ok(d) => d,
-        .Err(u) => {
-          return(.Err(dyn(Box.new(`Error: dependency "${r.dependency_name}": ${u.reason}`))))
-        }
+        .Err(u) => return(.Err(dyn(Box.new(`Error: dependency "${r.dependency_name}": ${u.reason}`))))
       );
       build_file := `${dir}/build.yo`;
       if(!file_exists_sync(build_file.clone()), {
@@ -689,9 +685,7 @@ _evaluate_dependency_builds :: (
         art := match(
           dep_reg.find_artifact(r.artifact_name.clone()),
           .Some(a) => a,
-          .None => {
-            return(.Err(dyn(Box.new(`Error: dependency "${r.dependency_name}" defines no artifact "${r.artifact_name}" in ${build_file}.`))))
-          }
+          .None => return(.Err(dyn(Box.new(`Error: dependency "${r.dependency_name}" defines no artifact "${r.artifact_name}" in ${build_file}.`))))
         );
         is_lib := match(art.kind, .StaticLibrary => true, _ => false);
         if(!is_lib, {
@@ -1256,9 +1250,7 @@ _resolve_workspace_member :: (
     root_manifest_path := match(
       find_manifest(cwd_str.clone()),
       .Some(p) => p.clone(),
-      .None => {
-        return(.Err(dyn(Box.new(`-p ${name}: no ${MANIFEST_FILENAME} here or above, so there is no workspace to take a member from`))))
-      }
+      .None => return(.Err(dyn(Box.new(`-p ${name}: no ${MANIFEST_FILENAME} here or above, so there is no workspace to take a member from`))))
     );
     root := try(load_manifest(root_manifest_path.clone()));
     if(root.workspace_members.len() == usize(0), {
@@ -1284,11 +1276,9 @@ _resolve_workspace_member :: (
       mi = (mi + usize(1));
     });
     sep := String.from(", ");
-    return(
-      .Err(
-        dyn(
-          Box.new(`-p ${name}: no workspace member is named that. Members of ${root_manifest_path}: ${available.join(&sep)}`)
-        )
+    .Err(
+      dyn(
+        Box.new(`-p ${name}: no workspace member is named that. Members of ${root_manifest_path}: ${available.join(&sep)}`)
       )
     )
   })
@@ -3366,13 +3356,7 @@ _resolve_c_compiler :: (
     .None => match(
       _find_available_compiler(io),
       .Some(found) => .Ok(found),
-      .None => {
-        return(
-          .Err(
-            dyn(Box.new(`Error: No C compiler found. Please install a C compiler (cc, gcc, clang, or zig) or specify one using the -cc/--c-compiler flag.`))
-          )
-        )
-      }
+      .None => return(.Err(dyn(Box.new(`Error: No C compiler found. Please install a C compiler (cc, gcc, clang, or zig) or specify one using the -cc/--c-compiler flag.`))))
     )
   )
 );

@@ -173,20 +173,7 @@ load_project_manifest :: (fn() -> Result(Manifest, AnyError))({
   path := match(
     find_manifest(start.clone()),
     .Some(p) => p,
-    .None => {
-      return(
-        .Err(
-          dyn(
-            Box.new(
-              format_coded_error(
-                E_MANIFEST_NOT_FOUND,
-                `no ${MANIFEST_FILENAME} found in ${start} or any directory above it. Run 'yo init' to create a project.`
-              )
-            )
-          )
-        )
-      )
-    }
+    .None => return(.Err(dyn(Box.new(format_coded_error(E_MANIFEST_NOT_FOUND, `no ${MANIFEST_FILENAME} found in ${start} or any directory above it. Run 'yo init' to create a project.`)))))
   );
   match(
     load_manifest(&path),
@@ -273,9 +260,7 @@ run_add :: (
     manifest := try(load_project_manifest());
     parsed := match(
       parse_package_specifier(options.package_spec.clone()),
-      .Err(msg) => {
-        return(.Err(dyn(Box.new(`Error: ${msg}`))))
-      },
+      .Err(msg) => return(.Err(dyn(Box.new(`Error: ${msg}`)))),
       .Ok(p) => p
     );
     if(options.branch.is_some() && options.rev.is_some(), {
@@ -361,9 +346,7 @@ run_add :: (
       latest := try(e.await(resolve_latest_tag(git_url.clone(), options.verbose, e), e));
       source = match(
         latest,
-        .Err(msg) => {
-          return(.Err(dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, `${msg}\nEnsure the repository exists and is accessible: ${git_url}`)))))
-        },
+        .Err(msg) => return(.Err(dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, `${msg}\nEnsure the repository exists and is accessible: ${git_url}`))))),
         .Ok(tag_opt) => match(
           tag_opt,
           .Some(tag) => {
@@ -413,9 +396,7 @@ run_add :: (
     edited := match(
       set_entry(&text, table.clone(), dep_name.clone(), value.clone()),
       .Ok(t) => t,
-      .Err(msg) => {
-        return(.Err(dyn(Box.new(`Error: ${manifest.path}: ${msg}`))))
-      }
+      .Err(msg) => return(.Err(dyn(Box.new(`Error: ${manifest.path}: ${msg}`))))
     );
     try(e.await(write_string(Path.new(manifest.path.clone()), &edited, e), e));
     println(`Added ${dep_name} = ${value} to [${table}] in ${MANIFEST_FILENAME}`);
@@ -560,17 +541,13 @@ _bump_ranges_to_latest :: (
         tags_text := match(
           listed,
           .Ok(t) => t,
-          .Err(msg) => {
-            return(.Err(dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, &msg)))))
-          }
+          .Err(msg) => return(.Err(dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, &msg)))))
         );
         newest := latest_release(semver_tags_from_ls_remote(&tags_text));
         req := match(
           parse_version_req(range_text.clone()),
           .Ok(r) => r,
-          .Err(msg) => {
-            return(.Err(dyn(Box.new(`Error: ${owned_manifest.path}: dependency "${dep.name}": version requirement "${range_text}": ${msg}`))))
-          }
+          .Err(msg) => return(.Err(dyn(Box.new(`Error: ${owned_manifest.path}: dependency "${dep.name}": version requirement "${range_text}": ${msg}`))))
         );
         match(
           newest,
@@ -586,9 +563,7 @@ _bump_ranges_to_latest :: (
             edited = match(
               set_entry(edited.clone(), &table, dep.name.clone(), &value),
               .Ok(t) => t,
-              .Err(msg) => {
-                return(.Err(dyn(Box.new(`Error: ${owned_manifest.path}: ${msg}`))))
-              }
+              .Err(msg) => return(.Err(dyn(Box.new(`Error: ${owned_manifest.path}: ${msg}`))))
             );
             changed = true;
             println(`  ${dep.name}: "${range_text}" → "${new_range}" (${sv.tag})`);
