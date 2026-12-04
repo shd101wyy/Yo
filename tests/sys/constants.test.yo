@@ -95,8 +95,7 @@ test("IoError.from_result splits a raw answer into Ok and a classified Err", {
   bad := IoError.from_result(i32(0) - i32(ENOENT));
   assert(match(bad, .Ok(_) => false, .Err(e) => match(e, .NotFound => true, _ => false)), "-ENOENT is Err(NotFound)");
 });
-/// `IoError.check` under a handler that unwinds `-1`: the answer itself when
-/// it is non-negative, `-1` when check threw.
+/// `IoError.check`'s answer when it is non-negative, `-1` when it is an Err.
 _check_or_minus_one :: (fn(r : i32) -> i32)({
   match(
     IoError.check(r),
@@ -106,9 +105,9 @@ _check_or_minus_one :: (fn(r : i32) -> i32)({
     }
   )
 });
-test("IoError.check returns a non-negative answer and throws a negative one", {
+test("IoError.check returns a non-negative answer and an Err for a negative one", {
   { ENOENT } :: import("std/libc/errno");
   assert(_check_or_minus_one(i32(5)) == i32(5), "a non-negative answer passes through");
   assert(_check_or_minus_one(i32(0)) == i32(0), "zero passes through");
-  assert(_check_or_minus_one(i32(0) - i32(ENOENT)) == i32(-1), "a negative answer throws");
+  assert(_check_or_minus_one(i32(0) - i32(ENOENT)) == i32(-1), "a negative answer is an Err");
 });

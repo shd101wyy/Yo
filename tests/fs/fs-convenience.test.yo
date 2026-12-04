@@ -17,24 +17,6 @@ fs_metadata :: import("std/fs/metadata");
 { Command } :: import("std/process/command");
 // Probe wrappers: the expected-throw tests await through a SEPARATE handler,
 // and a top-level await's IoExn arm needs a fn boundary for unwind to land in.
-read_link_probe :: (fn(p : &Path, io : Io) -> Impl(Future(unit, IoExn)))({
-  // The future owns a copy of the path: an implicit capture of `p` would
-  // move the `Path` out of the borrow.
-  owned := p.clone();
-  io.async(e => {
-    _t := match(e.io.await(fs_dir.read_link(&owned, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-    ()
-  })
-});
-try_exists_probe :: (fn(p : &Path, io : Io) -> Impl(Future(unit, IoExn)))({
-  // The future owns a copy of the path: an implicit capture of `p` would
-  // move the `Path` out of the borrow.
-  owned := p.clone();
-  io.async(e => {
-    _t := match(e.io.await(fs_file.try_exists(&owned, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-    ()
-  })
-});
 // Windows link tests use JUNCTIONS: creating a symlink needs
 // SeCreateSymbolicLinkPrivilege there, but `cmd /c mklink /J` creates a
 // mount-point reparse point with no privilege at all. mklink parses a
@@ -156,10 +138,10 @@ test("canonical resolves dot-dot segments", {
   io.await(fs_dir.remove_dir(&sub_path, io), io).expect("unexpected error");
   io.await(fs_dir.remove_dir(&dir_path, io), io).expect("unexpected error");
 });
-test("canonical throws for nonexistent path", {
+test("canonical is an Err for a nonexistent path", {
   fpath := Path.new(`/nonexistent/yo_fs_conv_canonical_missing`);
 
-  assert(io.await(fs_file.canonicalize(&fpath, io), io).is_err(), "should have thrown");
+  assert(io.await(fs_file.canonicalize(&fpath, io), io).is_err(), "a missing path is an Err");
 });
 
 // ============================================================================
@@ -291,20 +273,12 @@ test("read_link returns the link target", {
   match(io.await(fs_dir.remove_file(&link, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
   match(io.await(fs_dir.remove_file(&target, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
 });
-test("read_link on a non-link throws", {
+test("read_link on a non-link is an Err", {
   // Runs on EVERY platform: a regular file is not a reparse point, so
   // FSCTL_GET_REPARSE_POINT reports ERROR_NOT_A_REPARSE_POINT -> EINVAL
   // (Windows), readlink answers EINVAL (POSIX). Before the Windows fix the
   // shim answered the file's own \\?\-prefixed path instead of throwing
   // (issues/fixed/s3-fs-wrappers-windows-semantics-audit.md).
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(true, "threw as expected (EINVAL)");
-        unwind(());
-      }
-    )
-  );
   base := temp_dir();
   plain := Path.new(path_join(base.clone(), `s3_rl_plain.txt`.to_string()));
 
@@ -316,10 +290,9 @@ test("read_link on a non-link throws", {
       return(());
     }
   );
-  io.await(read_link_probe(&plain, io), IoExn(io : io, exn : exn));
-  assert(false, "read_link on a regular file must throw");
+  assert(io.await(fs_dir.read_link(&plain, io), io).is_err(), "read_link on a regular file is an Err (EINVAL)");
 });
-test("try_exists: true, false for absent, THROWS for a denied parent", {
+test("try_exists: true, false for absent, an Err for a denied parent", {
   // Present/absent run on EVERY platform. The denied-parent arm is inside
   // the POSIX-only block below: a chmod-0 directory does not deny traversal
   // under Windows ACLs, so the contract is not expressible there
@@ -341,10 +314,10 @@ test("try_exists: true, false for absent, THROWS for a denied parent", {
   assert(match(io.await(fs_file.try_exists(&absent, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err)))) == false, "absent is false, not an error");
   match(io.await(fs_dir.remove_file(&here, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
 });
-test("try_exists THROWS for a denied parent instead of answering false", {
+test("try_exists is an Err for a denied parent instead of answering false", {
   // POSIX-only: the contract is built on a chmod-0 directory, which Windows
   // ACLs do not express (a mode-0 dir there still allows enumeration, so
-  // try_exists correctly answers false rather than throwing)
+  // try_exists correctly answers false rather than failing)
   // (issues/fixed/s3-fs-wrappers-windows-semantics-audit.md).
   if(platform == Platform.Windows, {
     unsafe(printf("  skipped on windows\n"));
@@ -360,24 +333,15 @@ test("try_exists THROWS for a denied parent instead of answering false", {
   );
   e := IoExn(io : io, exn : e0);
   base := temp_dir();
-  // 0o000 directory: plain exists() would lie `false`; try_exists throws.
+  // 0o000 directory: plain exists() would lie `false`; try_exists is an Err.
   denied_dir := Path.new(path_join(base.clone(), `s3_te_denied`.to_string()));
   match(io.await(fs_dir.create_dir(&denied_dir, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
   match(io.await(fs_file.set_permissions(&denied_dir, fs_file.FilePermission(mode : u32(0)), io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
   child := Path.new(path_join(base.clone(), `s3_te_denied/child.txt`.to_string()));
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(true, "threw as expected (EACCES)");
-        unwind(());
-      }
-    )
-  );
-  io.await(try_exists_probe(&child, io), IoExn(io : io, exn : exn));
-  // NOTE: reached only if try_exists did NOT throw — restore perms so the
-  // temp dir stays removable either way, then fail.
+  denied := io.await(fs_file.try_exists(&child, io), io).is_err();
+  // Restore the permissions first so the temp dir stays removable either way.
   match(io.await(fs_file.set_permissions(&denied_dir, fs_file.FilePermission(mode : u32(448)), io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  assert(false, "denied parent must throw");
+  assert(denied, "a denied parent is an Err (EACCES)");
 });
 test("try_exists denied-dir cleanup", {
   // POSIX-only companion of the test above (the denied dir only exists

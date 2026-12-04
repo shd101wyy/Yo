@@ -236,9 +236,9 @@ test("a signal death is code None, not exit 0", {
   assert(st.signal() == i32(9), "SIGKILL recorded");
   assert(st.success() == false, "not a success");
 });
-test("Child.kill after the child was reaped throws ESRCH as an IoError", {
+test("Child.kill after the child was reaped returns ESRCH as an IoError", {
   // issues/fixed/child-kill-returned-a-raw-errno.md — `kill` handed back the
-  // raw -errno; now the failure is thrown through the caller's Exception.
+  // raw -errno; now the failure is an `IoError` in the returned `Result`.
   // POSIX-only like the other spawn tests here (/bin/sleep; posix_spawn plumbing).
   if(platform == Platform.Windows, {
     return(());
@@ -258,7 +258,7 @@ test("Child.kill after the child was reaped throws ESRCH as an IoError", {
   child := match(io.await(cmd.spawn(io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
   _st := match(io.await(child.wait(io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
   // The pid is reaped: a signal to it has nobody to reach.
-  assert(child.kill(i32(15)).is_err(), "kill on a reaped child must throw");
+  assert(child.kill(i32(15)).is_err(), "kill on a reaped child must be an Err");
 });
 test("Stdio.Null discards child stdout", {
   // POSIX-only (the Child/spawn plumbing is posix_spawn + pipes + fcntl;
