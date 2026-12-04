@@ -3,7 +3,7 @@
 **Severity:** S2 — a valid program fails at the C compiler (rc 1); the method-call spelling `self.member(…)` of the same call compiles.
 
 - Filed: 2026-12-04 by lane v84-e3d (ERRORS_AS_VALUES E-3d), with the stage 1 `yo-e3b-07a6dc06b`; reproduces with the AFA-4c stage 1 (`v84-afa4c`) too.
-- Related: `issues/2026-12-03-a-trait-qualified-call-of-a-future-returning-member-emits-c-that-does-not-compile.md` (E-3b, `(W <: Writer).flush(&x, io)`, the same C error, not reduced); likely one root cause: the trait-qualified call path does not resolve the callee's AFA-2 future value.
+- Related: `issues/fixed/2026-12-03-a-trait-qualified-call-of-a-future-returning-member-emits-c-that-does-not-compile.md` (E-3b, `(W <: Writer).flush(&x, io)`, the same C error, not reduced); likely one root cause: the trait-qualified call path does not resolve the callee's AFA-2 future value.
 - Reproducer: [`repros/2026-12-04-a-self-qualified-await-of-a-generic-impls-io-future-in-a-trait-default-casts-the-future-value-to-a-cell.yo`](repros/2026-12-04-a-self-qualified-await-of-a-generic-impls-io-future-in-a-trait-default-casts-the-future-value-to-a-cell.yo):
   `yo compile <repro> -o m`.
 
