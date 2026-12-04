@@ -19,7 +19,10 @@ test("mismatched effect records are rejected at check time", {
   comptime_expect_error(io.await(give(io), .{ io }));
   // A bare Io for an IoExn future: wrong layout.
   comptime_expect_error(io.await(give(io), io));
-  assert(true, "both rejected");
+  // The receiver of a one-argument await is an Io: wrong layout too.
+  comptime_expect_error(io.await(give(io)));
+  comptime_expect_error(io.spawn(give(io)));
+  assert(true, "all rejected");
 });
 test("matching bundles still pass", {
   exn := Exception(
@@ -36,12 +39,14 @@ test("matching bundles still pass", {
   assert((a == usize(11)) && (b == usize(11)), "typed and structural bundles both work");
 });
 // ---------------------------------------------------------------------------
-// A bundled future is never viewed as a bundle-less `Future(T)`, whatever its
-// bundle: an await through the view injects nothing, and the body called a
-// null handler
-// (issues/fixed/a-bundled-future-viewed-as-future-t-runs-with-a-zeroed-bundle-and-segfaults.md);
-// an `Io` bundle is no exception, the body reads its `io` from the bundle
-// (VERDICTS-68, issues/questions/2026-11-19-a-future-viewed-as-bundle-less-runs-with-a-zeroed-io.md).
+// A future bundled with handlers is never viewed as a bundle-less
+// `Future(T)`: an await through the view injects only an `Io`, and the body
+// called a null handler
+// (issues/fixed/a-bundled-future-viewed-as-future-t-runs-with-a-zeroed-bundle-and-segfaults.md).
+// A bundle-less `Future(T)` means the row `Io` (the E-6 ruling, step E-6a,
+// issues/fixed/2026-11-28-does-future-keep-an-effect-row.md): an `Io`-bundled
+// future fits it, and an await or spawn through it injects the call's `Io`
+// (VERDICTS-68's zeroed `Io` cannot happen).
 // ---------------------------------------------------------------------------
 /// A handler bundle: `tell` is called through by the body.
 Tell :: (fn(x : i32) -> i32);
@@ -56,32 +61,57 @@ spawn_view :: (fn(sink(f) : Impl(Future(i32)), io : Io) -> JoinHandle(i32))(io.s
 /// An `Io`-bundled future, typed with its bundle.
 io_only :: (fn(io : Io) -> Impl(Future(i32, Io)))(io.async((io : Io) => i32(4)));
 test("a handler-bundled future cannot be viewed as Future(T)", {
-  comptime_expect_error(await_view(tells(io), io));
+  comptime_expect_error(await_view(tells(io), io), "Name the bundle");
   assert(true, "rejected at check time");
 });
-test("an Io-bundled future cannot be viewed as Future(T)", {
+/// An `Io`-bundled future whose body reads its `io`: it sleeps.
+io_sleeps :: (fn(io : Io) -> Impl(Future(i32, Io)))(
+  io.async((io : Io) => {
+    io.await(sleep(Duration.from_millis(i64(1)), io));
+    i32(5)
+  })
+);
+/// The return-position view.
+_ret_view :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    io.await(sleep(Duration.from_millis(i64(1)), io));
+    i32(6)
+  })
+);
+test("an Io-bundled future fits Future(T) and takes the call's Io (E-6a)", {
   // The parameter view.
-  comptime_expect_error(await_view(io_only(io), io), "Name the bundle");
+  assert(await_view(io_only(io), io) == i32(4), "awaited through the parameter view");
+  assert(await_view(io_sleeps(io), io) == i32(5), "a body that reads its io, awaited through the view");
   // A spawn through the view.
-  comptime_expect_error(spawn_view(io_only(io), io), "Name the bundle");
+  h := spawn_view(io_sleeps(io), io);
+  assert(match(h.await(io), .Some(v) => v, .None => i32(0)) == i32(5), "spawned through the view");
   // The return-position view.
-  comptime_expect_error((fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(4))), "Name the bundle");
-  // A `Dyn(Future(T))` slot: no `Dyn` lists `Future` (E0614, VERDICTS-80).
-  f := io_only(io);
-  comptime_expect_error({
-    (_d : Dyn(Future(i32))) = dyn(&f);
-  }, "cannot be made: `Future` has no vtable slot");
+  assert(io.await(_ret_view(io)) == i32(6), "awaited through the return-position view");
   // A local annotation.
-  comptime_expect_error({
-    (_f : Impl(Future(i32))) = io_only(io);
-  }, "Name the bundle");
+  (f : Impl(Future(i32))) = io_sleeps(io);
+  assert(io.await(f) == i32(5), "awaited through a local annotation");
   // A generic `R` returned through `with_lock`'s `Impl(Future(R, Io))`.
   m := Mutex(i32).new(i32(1));
-  comptime_expect_error(_lock_view(&m, &mut (v => (v.* + i32(1))), io));
-  assert(true, "every view rejected at check time");
+  assert(io.await(_lock_view(&m, &mut (v => (v.* + i32(1))), io)) == i32(2), "the generic view over with_lock");
+  // A `Dyn(Future(T))` slot: no `Dyn` lists `Future` (E0614, VERDICTS-80).
+  g := io_only(io);
+  comptime_expect_error({
+    (_d : Dyn(Future(i32))) = dyn(&g);
+  }, "cannot be made: `Future` has no vtable slot");
 });
-/// A generic view over `Mutex.with_lock`'s `Impl(Future(R, Io))`: rejected
-/// at each concrete `R`.
+test("io.await(f) and io.spawn(f) take the receiver as the bundle (E-6a)", {
+  assert(io.await(io_sleeps(io)) == i32(5), "a one-argument await");
+  h := io.spawn(io_sleeps(io));
+  assert(match(h.await(io), .Some(v) => v, .None => i32(0)) == i32(5), "a one-argument spawn");
+  // Inside a task, the receiver is the task's own `io`.
+  outer := io.async((io : Io) => {
+    a := io.await(io_sleeps(io));
+    b := match(io.spawn(io_only(io)).await(io), .Some(v) => v, .None => i32(0));
+    a + b
+  });
+  assert(io.await(outer) == i32(9), "one-argument awaits and spawns in a task");
+});
+/// A generic view over `Mutex.with_lock`'s `Impl(Future(R, Io))`.
 _lock_view :: (fn(generic(R : Type), m : &Mutex(i32), body : &mut Impl(FnMut(v : &mut i32) -> R), io : Io) -> Impl(Future(R)))(
   m.with_lock(body, io)
 );

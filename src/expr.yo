@@ -810,6 +810,8 @@ _recorded_rewrite :: (fn(e : &AstExpr) -> Option(AstExpr))(
     Rc(.FnCall(rn_id, _, _, _, _)) => g_rewritten_nodes.with(m => m.get_cloned(&rn_id.*))
   )
 );
+/// Whether the evaluator recorded a rewrite of `e` (`note_rewritten_node`).
+ast_has_rewrite :: (fn(e : &AstExpr) -> bool)(_recorded_rewrite(e).is_some());
 /// `e` as the evaluator rewrote it (`note_rewritten_node`), or `e` itself.
 /// Its children are as built; a walk that recurses reads each through here.
 ast_rewritten_node :: (fn(e : &AstExpr) -> AstExpr)({
@@ -1704,6 +1706,11 @@ ast_call_args_unmarked :: (fn(e : &AstExpr) -> ArrayList(AstExpr))(
     Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
   )
 );
+/// An io builtin call's arguments (`ast_call_args_unmarked`) as the
+/// evaluator left the call: a one-argument `io.await(f)` / `io.spawn(f)`
+/// reads as `io.await(f, io)`, its receiver the bundle (the E-6 ruling, step
+/// E-6a; recorded with `note_rewritten_node`).
+io_call_args :: (fn(e : &AstExpr) -> ArrayList(AstExpr))(ast_call_args_unmarked(&ast_rewritten_node(e)));
 /// A place as the user writes it, for diagnostics: `x`, `self.*.buf`,
 /// `xs(i).name`. `ast_expr_to_string` parenthesizes every operator node
 /// (`((self.(*)).buf)`), which reads badly in a message that tells the user
@@ -3554,12 +3561,12 @@ desugar_program_if_calls :: (fn(program : &ArrayList(AstExpr)) -> ArrayList(AstE
 });
 export(ast_expr_is_atom_of, ast_expr_is_atom_of_any);
 export(ast_expr_is_fn_call_of, ast_expr_is_fn_call_of_any);
-export(ast_call_args_unmarked, ast_expr_is_size_of_call, ast_expr_is_align_of_call, ast_expr_is_type_of_call, ast_expr_is_type_id_call, ast_expr_is_address_of_call, ast_expr_is_inout_mode_call, ast_expr_is_old_mode_spelling, old_mode_spelling_message, deleted_mode_spelling_error, reject_old_mode_spelling, ast_place_text, ast_expr_strip_borrow_marker, ast_expr_is_capture_mode_entry, ast_expr_is_capture_list_params, ast_expr_is_local_borrow_mode_call);
+export(ast_call_args_unmarked, io_call_args, ast_expr_is_size_of_call, ast_expr_is_align_of_call, ast_expr_is_type_of_call, ast_expr_is_type_id_call, ast_expr_is_address_of_call, ast_expr_is_inout_mode_call, ast_expr_is_old_mode_spelling, old_mode_spelling_message, deleted_mode_spelling_error, reject_old_mode_spelling, ast_place_text, ast_expr_strip_borrow_marker, ast_expr_is_capture_mode_entry, ast_expr_is_capture_list_params, ast_expr_is_local_borrow_mode_call);
 export(desugar_if_calls, desugar_program_if_calls);
 export(exprs_are_equal);
 export(expect_expr_to_be_fn_call_of, expect_expr_to_be_fn_call_of_any);
 export(is_function_boundary_arrow);
-export(alloc_global_expr_id, next_global_expr_id, clone_expr_fresh_ids, cloned_expr_node_count, note_rewritten_node, note_rewritten_node_as, ast_call_is_deref_read, note_owner_deref, owner_deref_object, make_owner_deref_call, ast_rewritten_node, ast_rewritten_view);
+export(alloc_global_expr_id, next_global_expr_id, clone_expr_fresh_ids, cloned_expr_node_count, note_rewritten_node, note_rewritten_node_as, ast_call_is_deref_read, note_owner_deref, owner_deref_object, make_owner_deref_call, ast_rewritten_node, ast_rewritten_view, ast_has_rewrite);
 /// Wrap `body` in a synthetic `begin(body)` call when it is not already a
 /// `begin(...)` node. The wrap gives even a bare-atom body the begin
 /// machinery — in particular the begin-tail ownership pass, which a

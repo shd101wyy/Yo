@@ -204,6 +204,7 @@ json :: import("std/encoding/json");
 } :: import("./diagnostics-registry.yo");
 { format_yo_source, format_yo_files, FormatYoFilesOptions } :: import("./formatter.yo");
 { run_fix_errors_as_values } :: import("./fix-errors-as-values.yo");
+{ run_fix_future_io_row } :: import("./fix-future-io-row.yo");
 { host_target, set_current_target, get_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_macos, is_target_wasm, is_target_standalone_wasi, _find_available_compiler } :: import("./target.yo");
 { set_target_pointer_size, type_lacks_clone } :: import("./types/utils.yo");
 { TypeValue, TypeValueNode, SharedList, no_types, no_labels, slot_pointee_at, t_slot_pointee } :: import("./types/definitions.yo");
@@ -1877,12 +1878,13 @@ run_fix :: (
   ) -> unit
 )({
   if(argv.len() < usize(3), {
-    exn.throw(dyn(Box.new(`fix: missing input file. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--errors-as-values [--callers PATH]...]`)));
+    exn.throw(dyn(Box.new(`fix: missing input file. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--future-io-row] [--errors-as-values [--callers PATH]...]`)));
   });
   target_paths := ArrayList(String).new();
   (dry_run : bool) = false;
   (module_names : bool) = false;
   (errors_as_values : bool) = false;
+  (future_io_row : bool) = false;
   mut(caller_paths) := ArrayList(String).new();
   (target_triple : String) = String.new();
   excludes := ArrayList(String).new();
@@ -1910,6 +1912,10 @@ run_fix :: (
         errors_as_values = true;
         ai = (ai + usize(1));
       },
+      (a == "--future-io-row") => {
+        future_io_row = true;
+        ai = (ai + usize(1));
+      },
       (a == "--callers") => {
         next_c := (ai + usize(1));
         if(next_c >= argv.len(), {
@@ -1928,7 +1934,7 @@ run_fix :: (
         });
       },
       a.starts_with(String.from("-")) => {
-        exn.throw(dyn(Box.new(`fix: unknown option '${a}'. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--errors-as-values [--callers PATH]...]`)));
+        exn.throw(dyn(Box.new(`fix: unknown option '${a}'. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--future-io-row] [--errors-as-values [--callers PATH]...]`)));
       },
       true => {
         target_paths.push(a.clone());
@@ -1979,6 +1985,22 @@ run_fix :: (
   });
   if(files.len() == usize(0), {
     exn.throw(dyn(Box.new(`fix: no .yo files found at ${target_path}`)));
+  });
+  // `--future-io-row` drops the spelled `Io` row (the E-6 ruling, step
+  // E-6a; src/fix-future-io-row.yo).
+  if(future_io_row, {
+    rewritten_io := run_fix_future_io_row(&files, dry_run, io, exn);
+    if(!dry_run, {
+      (rii : usize) = usize(0);
+      while(rii < rewritten_io.len(), rii = (rii + usize(1)), {
+        mut(fmt_argv_io) := ArrayList(String).new();
+        fmt_argv_io.push(String.from("yo"));
+        fmt_argv_io.push(String.from("fmt"));
+        fmt_argv_io.push(rewritten_io(rii).clone());
+        run_fmt(&fmt_argv_io, io, exn);
+      });
+    });
+    return(());
   });
   // `--errors-as-values` converts the definitions in the paths and adapts
   // their calls there and under `--callers` (plans/backlog/ERRORS_AS_VALUES.md
@@ -10970,6 +10992,11 @@ Options:
                             longer resolves is pointed at the one module
                             its kebab-case spelling reaches. Prints the
                             rename map
+  --future-io-row           Drop the spelled Io row: Future(T, Io) becomes
+                            Future(T), and a.await(f, b) / a.spawn(f, b)
+                            with b an Io becomes b.await(f) / b.spawn(f).
+                            Sites are found by the evaluator; one it cannot
+                            place is reported, and the run exits non-zero
   --errors-as-values        Convert the handler-style functions in the
                             paths to Result-returning ones: an Exception
                             parameter or an IoExn future row goes, the
@@ -10990,6 +11017,7 @@ Examples:
   $ yo fix ./src
   $ yo fix main.yo --dry-run
   $ yo fix . --module-names --dry-run
+  $ yo fix . --future-io-row
   $ yo fix std/fs --errors-as-values --callers src`,
         `用法：yo fix <file-or-dir>... [options]
 
@@ -11006,6 +11034,11 @@ Examples:
                             并改写指向它们的 import、[modules] 条目与
                             build.yo 的 root；不再能解析的 import 改为指向其
                             kebab-case 写法所指的唯一模块。打印重命名映射
+  --future-io-row           去掉显式写出的 Io 行：Future(T, Io) 改为
+                            Future(T)，b 为 Io 时 a.await(f, b) /
+                            a.spawn(f, b) 改为 b.await(f) / b.spawn(f)。
+                            位置由求值器找出；无法定位的位置会逐一报告，
+                            并以非零状态退出
   --errors-as-values        把路径中处理器风格的函数改写为返回 Result 的
                             函数：去掉 Exception 参数或 IoExn future 行，
                             结果变为 Result(T, AnyError)，throw 改为返回
@@ -11022,6 +11055,7 @@ Examples:
   $ yo fix ./src
   $ yo fix main.yo --dry-run
   $ yo fix . --module-names --dry-run
+  $ yo fix . --future-io-row
   $ yo fix std/fs --errors-as-values --callers src`
       )
     ),
