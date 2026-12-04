@@ -531,9 +531,11 @@ _solver_identity :: (fn(binary : &String) -> Option(String))({
 /// ~10⁸ rlimit / ~80 s and proves, while every small goal finishes far
 /// under the first stage). The final stage's answer caches when
 /// `solver_answer_of_response` calls it reproducible, under the key of the
-/// solver that ran. A satisfiability probe (S2) passes `escalate : false`:
-/// its `unknown` only leaves a contract unchecked, which is not worth the
-/// 20× budget a written obligation gets.
+/// solver that ran. A satisfiability probe (S2) and an automatic obligation
+/// in `verify+` (S4-4) run under `_small_budget_config` and pass
+/// `escalate : false`: their `unknown` only leaves a contract unchecked or
+/// a guard kept, which is not worth the 20× budget a written obligation
+/// gets.
 run_vc_query :: (fn(q : &VcQuery, cfg : &VerifyRunConfig, binary : &String, (escalate : bool) ?= true) -> VerifyResult)({
   mut(cq) := canonical_query(q);
   solver_id := if(cfg.no_cache, Option(String).None, _solver_identity(binary));
@@ -568,17 +570,22 @@ run_vc_query :: (fn(q : &VcQuery, cfg : &VerifyRunConfig, binary : &String, (esc
   );
   VerifyResult(query_name : q.name.clone(), verdict : _restore_verdict(&answer.verdict, &cq.renaming), cached : false)
 });
-/// `run_vc_query` (with escalation) over `queries`, their misses solved by
-/// the pool of `cfg.jobs` solver processes: the cache is read for all of
-/// them, the misses are solved together, the ones left unproven are retried
-/// together at the escalated budget, and the answers are stored and
-/// returned in order (S4-2; plans/backlog/DEFAULT_ON_VERIFICATION.md §5
-/// item 5). Each query is its own process under a deterministic budget, so
-/// the verdicts are `run_vc_query`'s one at a time. A query whose key an
-/// earlier query of the batch already has is answered as the cache would
-/// answer it on its turn: from that query's answer when it was stored.
-_pool_queries :: (fn(queries : &ArrayList(VcQuery), cfg : &VerifyRunConfig, binary : &String) -> ArrayList(VerifyResult))({
+/// `run_vc_query` over `queries`, their misses solved by the pool of
+/// `cfg.jobs` solver processes: the cache is read for all of them, the
+/// misses are solved together, the ones left unproven are retried together
+/// at the escalated budget, and the answers are stored and returned in order
+/// (S4-2; plans/backlog/DEFAULT_ON_VERIFICATION.md §5 item 5). A query whose
+/// `small` entry is set runs as `run_vc_query` runs it under
+/// `_small_budget_config` without escalation (S4-4). Each query is its own
+/// process under a deterministic budget, so the verdicts are
+/// `run_vc_query`'s one at a time. A query whose key an earlier query of the
+/// batch already has is answered as the cache would answer it on its turn:
+/// from that query's answer when it was stored.
+_pool_queries :: (
+  fn(queries : &ArrayList(VcQuery), small : &ArrayList(bool), cfg : &VerifyRunConfig, binary : &String) -> ArrayList(VerifyResult)
+)({
   solver_id := if(cfg.no_cache, Option(String).None, _solver_identity(binary));
+  small_cfg := _small_budget_config(cfg);
   mut(cqs) := ArrayList(CanonicalQuery).new();
   keys := ArrayList(Option(String)).new();
   hits := ArrayList(Option(VerifyVerdict)).new();
@@ -589,7 +596,8 @@ _pool_queries :: (fn(queries : &ArrayList(VcQuery), cfg : &VerifyRunConfig, bina
   for(queries, q => {
     i := cqs.len();
     cq := canonical_query(q);
-    key := match(&solver_id, .Some(id) => Option(String).Some(_cache_key_of(&cq.content, cfg, id)), .None => Option(String).None);
+    qcfg := if(small(i), &small_cfg, cfg);
+    key := match(&solver_id, .Some(id) => Option(String).Some(_cache_key_of(&cq.content, qcfg, id)), .None => Option(String).None);
     hit := match(&key, .Some(k) => _cache_lookup(k), .None => Option(VerifyVerdict).None);
     owner := match(&key, .Some(k) => seen.get_cloned(k.clone()), .None => Option(usize).None);
     is_first := owner.is_none();
@@ -611,12 +619,14 @@ _pool_queries :: (fn(queries : &ArrayList(VcQuery), cfg : &VerifyRunConfig, bina
   answers := HashMap(usize, SolverAnswer).new();
   scripts := ArrayList(String).new();
   for(&misses, i => {
-    scripts.push(_script_of(&queries(i.*), &mut cqs(i.*).renaming, cfg.encode_opts));
+    opts := if(small(i.*), small_cfg.encode_opts, cfg.encode_opts);
+    scripts.push(_script_of(&queries(i.*), &mut cqs(i.*).renaming, opts));
   });
   runs := run_z3_scripts(binary, &scripts, cfg.jobs);
   (mi : usize) = usize(0);
   for(&runs, run => {
-    _ := answers.insert(misses(mi), _answer_of(run.clone(), &cfg.encode_opts));
+    opts := if(small(misses(mi)), small_cfg.encode_opts, cfg.encode_opts);
+    _ := answers.insert(misses(mi), _answer_of(run.clone(), &opts));
     mi = (mi + usize(1));
   });
   retry := ArrayList(usize).new();
@@ -625,9 +635,9 @@ _pool_queries :: (fn(queries : &ArrayList(VcQuery), cfg : &VerifyRunConfig, bina
       answers.get_cloned(i),
       .Some(a) => match(
         &a.verdict,
-        .Unproven(_) => {
+        .Unproven(_) => if(!small(i.*), {
           retry.push(i.*);
-        },
+        }),
         _ => ()
       ),
       .None => ()
@@ -1172,6 +1182,7 @@ _walk_window :: (
   target := (cfg.jobs * usize(4));
   walked := ArrayList(usize).new();
   queries := ArrayList(VcQuery).new();
+  small := ArrayList(bool).new();
   (ti : usize) = from;
   while((ti < tasks.len()) && (queries.len() < target), {
     if(_task_needs_walk(&tasks(ti)), {
@@ -1180,6 +1191,7 @@ _walk_window :: (
         for(&body.obligations, obl => {
           if(_is_solver_obligation(obl), {
             queries.push(obl.query.clone());
+            small.push(_runs_small(obl.automatic, &tasks(ti).mode));
           });
         });
       });
@@ -1188,7 +1200,7 @@ _walk_window :: (
     });
     ti = (ti + usize(1));
   });
-  answers := _pool_queries(&queries, cfg, binary);
+  answers := _pool_queries(&queries, &small, cfg, binary);
   (ai : usize) = usize(0);
   for(&walked, wi => {
     match(
@@ -1353,7 +1365,8 @@ verify_and_strip_tasks :: (
               if(body_res.obligations(bi).probe.is_none(), {
                 source_index.push(bi);
                 pooled := match(pool_answers.get_cloned(bi), .Some(a) => a, .None => Option(VerifyResult).None);
-                obligations.push(_discharge(&body_res.obligations(bi), cfg, binary, &t.fn_id, pooled));
+                small := _runs_small(body_res.obligations(bi).automatic, &t.mode);
+                obligations.push(_discharge(&body_res.obligations(bi), cfg, binary, &t.fn_id, pooled, small));
               });
               bi = (bi + usize(1));
             });
@@ -1510,7 +1523,7 @@ _unproven_lemma_on_path :: (
 /// `pooled` is the pool's answer when the obligation was solved ahead of its
 /// turn (`_walk_window`).
 _discharge :: (
-  fn(obl : &VcObligation, cfg : &VerifyRunConfig, binary : &String, fn_id : &String, pooled : Option(VerifyResult)) -> VerifyFnObligation
+  fn(obl : &VcObligation, cfg : &VerifyRunConfig, binary : &String, fn_id : &String, pooled : Option(VerifyResult), small : bool) -> VerifyFnObligation
 )(
   match(
     obl.pre,
@@ -1530,7 +1543,14 @@ _discharge :: (
       uses : obl.uses.clone()
     ),
     .None => {
-      r := match(pooled, .Some(p) => p, .None => run_vc_query(&obl.query, cfg, binary.clone()));
+      r := match(
+        pooled,
+        .Some(p) => p,
+        .None => cond(
+          small => run_vc_query(&obl.query, &_small_budget_config(cfg), binary.clone(), false),
+          true => run_vc_query(&obl.query, cfg, binary.clone())
+        )
+      );
       // Counter-examples carry source names: unmangle the model's
       // `__yo_v<fn>_<name> = value` pairs against this function's id at
       // report-construction time, so every consumer (text, JSON, tests)
@@ -1619,18 +1639,24 @@ _probe_detail_of :: (fn(v : &VerifyVerdict) -> String)(
     _ => String.new()
   )
 );
-/// The budget a probe runs under: a twenty-fifth of the run's `rlimit`
+/// The divisor of the small budget: a twenty-fifth of the run's `rlimit`
 /// (200,000 at the default, about a second of solving, §2.2 of
-/// plans/backlog/DEFAULT_ON_VERIFICATION.md). Showing a path satisfiable
-/// means finding a model, which a quantified path can make the solver
-/// search for until the budget runs out (`dml-sorted-insert.yo`'s calls:
-/// 1.8 s each at the full budget); a probe that gives up only leaves a
-/// contract unchecked, so it gets the small budget, deterministically.
-_probe_run_config :: (fn(cfg : &VerifyRunConfig) -> VerifyRunConfig)(
+/// plans/backlog/DEFAULT_ON_VERIFICATION.md), where the slow proofs of §2.2
+/// took 3 to 5 s at the full budget and most obligations 25 to 200 ms.
+SMALL_BUDGET_DIVISOR :: usize(25);
+/// The small budget, which an answer that only leaves something unchecked
+/// runs under, deterministically and without escalation:
+/// - a probe (S2). Showing a path satisfiable means finding a model, which a
+///   quantified path can make the solver search for until the budget runs
+///   out (`dml-sorted-insert.yo`'s calls: 1.8 s each at the full budget); a
+///   probe that gives up only leaves a contract unchecked.
+/// - an automatic obligation in `verify+` (S4-4, `_runs_small`): one that
+///   gives up only keeps its guard.
+_small_budget_config :: (fn(cfg : &VerifyRunConfig) -> VerifyRunConfig)(
   VerifyRunConfig(
     solver_path : cfg.solver_path.clone(),
     encode_opts : EncodeOptions(
-      rlimit : (cfg.encode_opts.rlimit / usize(25)),
+      rlimit : (cfg.encode_opts.rlimit / SMALL_BUDGET_DIVISOR),
       random_seed : cfg.encode_opts.random_seed,
       timeout_ms : cfg.encode_opts.timeout_ms,
       want_unsat_core : cfg.encode_opts.want_unsat_core,
@@ -1641,6 +1667,13 @@ _probe_run_config :: (fn(cfg : &VerifyRunConfig) -> VerifyRunConfig)(
     jobs : cfg.jobs
   )
 );
+/// S4-4 (§5 item 7 of plans/backlog/DEFAULT_ON_VERIFICATION.md): whether an
+/// obligation runs under the small budget. An automatic one
+/// (`VcObligation.automatic`) does in a mode where its `unknown` is not fatal
+/// (`verify+`); in `verify` an `unknown` fails the build, so every obligation
+/// there keeps the full budget and its escalation. The budget is in the
+/// cache key (`rlimit=`), so the two classes never share an entry.
+_runs_small :: (fn(automatic : bool, mode : &String) -> bool)((automatic && (mode.* == "verify+")));
 /// `q` asking whether its assumptions are satisfiable at all: the goal
 /// `false` holds (unsat) exactly when they contradict each other.
 _with_goal_false :: (fn(q : &VcQuery, name : &String) -> VcQuery)({
@@ -1679,7 +1712,7 @@ _probe_assumed_contract :: (
   (oi : usize) = usize(0);
   while(oi < res.obligations.len(), {
     if(res.obligations(oi).probe.is_some(), {
-      r := run_vc_query(&res.obligations(oi).query, &_probe_run_config(cfg), binary.clone(), false);
+      r := run_vc_query(&res.obligations(oi).query, &_small_budget_config(cfg), binary.clone(), false);
       queries = (queries + usize(1));
       if(r.cached, {
         cached = (cached + usize(1));
@@ -1719,7 +1752,7 @@ _run_call_probes :: (
   ) -> ArrayList(VerifyProbeReport)
 )({
   out := ArrayList(VerifyProbeReport).new();
-  pcfg := _probe_run_config(cfg);
+  pcfg := _small_budget_config(cfg);
   (pi : usize) = usize(0);
   while(pi < all.len(), {
     match(

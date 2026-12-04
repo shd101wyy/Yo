@@ -821,6 +821,12 @@ verify: no Z3 solver found — verify+ contracts keep their runtime asserts, so 
 `UNPROVEN  unknown: rlimit exhausted (…)` 结束时，就调高 `--rlimit`；预算是缓存键的一部分，因此重新
 运行会再次询问求解器。
 
+在 `Pragma.VerifyOrAssert` 下，自动义务只得到这一预算的二十五分之一（默认为
+200000），且不重试。自动义务是指运行时守卫的义务（`index-in-bounds`、
+`divisor-nonzero`、`shift-in-width`、溢出义务）或调用处的 `refine#N`，且所在函数
+没有写 `requires`、`ensures` 或精化参数。求解器对它放弃时，守卫保留。
+`Pragma.Verify` 为每个义务保留完整预算与重试，因为在那里 `unknown` 会使构建失败。
+
 ```bash
 yo verify ./src --solver-path /usr/bin/z3 --rlimit 20000000
 ```

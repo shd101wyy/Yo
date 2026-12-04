@@ -27,9 +27,9 @@
   set_verify_target_paths,
   take_verify_tasks
 } :: import("../../src/evaluator/builtins/contracts.yo");
-{ default_verify_run_config, verify_cache_key } :: import("../../src/verifier/driver.yo");
+{ default_verify_run_config, verify_cache_key, _runs_small, _small_budget_config } :: import("../../src/verifier/driver.yo");
 { VerifyFnInput, verify_function_body } :: import("../../src/verifier/vc.yo");
-{ VcSortNode, VcTermNode, VcTerm, VcOp, new_vc_query, vc_eq } :: import("../../src/verifier/terms.yo");
+{ VcQuery, VcSortNode, VcTermNode, VcTerm, VcOp, new_vc_query, vc_eq } :: import("../../src/verifier/terms.yo");
 {
   mangle_vc_name,
   new_smt_renaming,
@@ -41,9 +41,11 @@
 
 _SOLVER :: "Z3 version 5.1.0 - 64 bit";
 
-/// The cache key of every obligation the solver would be asked, in walk
-/// order, for each verify task of the module at `path`.
-_module_keys :: (fn(path : &String, io : Io) -> ArrayList(String))({
+/// Every obligation the solver would be asked, in walk order, for each
+/// verify task of the module at `path`, with its task's mode.
+_ModuleObligation :: struct(name : String, query : VcQuery, automatic : bool, mode : String);
+derive(_ModuleObligation, Clone);
+_module_obligations :: (fn(path : &String, io : Io) -> ArrayList(_ModuleObligation))({
   exn := Exception(
     throw : (
       err -> {
@@ -70,9 +72,7 @@ _module_keys :: (fn(path : &String, io : Io) -> ArrayList(String))({
       assert(outcome.ok, `${path} must evaluate cleanly`);
     }
   );
-  cfg := default_verify_run_config();
-  solver := String.from(_SOLVER);
-  mut(keys) := ArrayList(String).new();
+  mut(out) := ArrayList(_ModuleObligation).new();
   tasks := take_verify_tasks();
   for(&tasks, t => {
     res := verify_function_body(
@@ -94,9 +94,21 @@ _module_keys :: (fn(path : &String, io : Io) -> ArrayList(String))({
     );
     for(&res.obligations, obl => {
       if(obl.pre.is_none(), {
-        keys.push(verify_cache_key(&obl.query, &cfg, &solver));
+        out.push(_ModuleObligation(name : obl.name.clone(), query : obl.query.clone(), automatic : obl.automatic, mode : t.mode.clone()));
       });
     });
+  });
+  out
+});
+
+/// The cache key of every obligation the solver would be asked, in walk
+/// order, for each verify task of the module at `path`.
+_module_keys :: (fn(path : &String, io : Io) -> ArrayList(String))({
+  cfg := default_verify_run_config();
+  solver := String.from(_SOLVER);
+  mut(keys) := ArrayList(String).new();
+  for(&_module_obligations(path, io), mo => {
+    keys.push(verify_cache_key(&mo.query, &cfg, &solver));
   });
   keys
 });
@@ -195,4 +207,53 @@ test("a query declares only the sorts and datatypes it names", {
   assert(content.contains("(declare-sort __yo_T_U_8 0)"), `a kept datatype's field sort stays, got: ${content}`);
   assert(content.contains("(__yo_dm_C_r1c0 0)"), `a datatype named only through its constructor stays, got: ${content}`);
   assert(!content.contains("List_bv8"), `an unnamed datatype is not declared, got: ${content}`);
+});
+
+/// S4-4's module: rows 3 and 7 have no contract; every other function writes
+/// a `requires`, an `ensures` or a refined parameter.
+_BUDGETS_MODULE :: "pragma(Pragma.VerifyOrAssert);\n\nnon_zero :: logic((fn(x : i32) -> bool)(x != i32(0)));\nbare_div :: (fn(a : i32, b : i32) -> i32)((a / b));\nrequired_div :: (fn(a : i32, b : i32, requires(b > i32(0))) -> i32)((a / b));\nensured_div :: (fn(a : u32, b : u32, ensures(r <= a)) -> (r : u32))((a / b));\nrefined_div :: (fn(num : i32, denom : &refine(i32, non_zero)) -> i32)((num / denom.*));\nbare_caller :: (fn(x : i32) -> i32)(refined_div(i32(7), &x));\nrequired_caller :: (fn(x : i32, requires(x != i32(0))) -> i32)(refined_div(i32(7), &x));\n";
+
+/// The obligation of `obls` whose name has `part`.
+_obligation_named :: (fn(obls : &ArrayList(_ModuleObligation), part : &String) -> _ModuleObligation)({
+  for(obls, mo => {
+    if(mo.name.contains(part), {
+      return(mo.clone());
+    });
+  });
+  assert(false, `no obligation named like ${part.*}`);
+  obls(usize(0)).clone()
+});
+
+test("S4-4: a guard or refine obligation of a function without a contract is automatic and runs under the small budget in verify+ only", {
+  path := _z3_temp_path(String.from("yo"));
+  _ := _z3_write_file_sync(&path, &String.from(_BUDGETS_MODULE));
+  obls := _module_obligations(&path, io);
+  _z3_unlink_sync(&path);
+  // (name part, automatic)
+  expect := ArrayList(String).new();
+  expect.push(String.from(":3/divisor-nonzero 1"));
+  expect.push(String.from(":4/divisor-nonzero 0"));
+  expect.push(String.from(":5/divisor-nonzero 0"));
+  expect.push(String.from(":5/ensures#0 0"));
+  expect.push(String.from(":6/divisor-nonzero 0"));
+  expect.push(String.from(":7/refine#0 1"));
+  expect.push(String.from(":8/refine#0 0"));
+  for(&expect, e => {
+    part := e.substring(usize(0), (e.len() - usize(2)));
+    automatic := e.ends_with(" 1");
+    mo := _obligation_named(&obls, &part);
+    assert(mo.mode == "verify+", `the module is verify+, got ${mo.mode}`);
+    assert(mo.automatic == automatic, `${part}: automatic should be ${automatic.to_string()}`);
+    assert(_runs_small(mo.automatic, &mo.mode) == automatic, `${part}: in verify+ the small budget follows the class`);
+    assert(!_runs_small(mo.automatic, &String.from("verify")), `${part}: verify keeps the full budget for every obligation`);
+  });
+  cfg := default_verify_run_config();
+  small := _small_budget_config(&cfg);
+  assert(small.encode_opts.rlimit == (cfg.encode_opts.rlimit / usize(25)), "the small budget is a twenty-fifth of the run's");
+  bare := _obligation_named(&obls, &String.from(":3/divisor-nonzero"));
+  solver := String.from(_SOLVER);
+  assert(
+    verify_cache_key(&bare.query, &cfg, &solver) != verify_cache_key(&bare.query, &small, &solver),
+    "the two budgets never share a cache entry"
+  );
 });

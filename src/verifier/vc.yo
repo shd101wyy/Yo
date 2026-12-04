@@ -749,7 +749,12 @@ VcObligation :: struct(
   uses : ArrayList(String),
   /// S2: the names of the `call-feasible` probes whose callee's `ensures`
   /// are on this obligation's path.
-  after_probes : ArrayList(String)
+  after_probes : ArrayList(String),
+  /// S4-4 of plans/backlog/DEFAULT_ON_VERIFICATION.md: an AUTOMATIC
+  /// obligation, one the compiler added and whose failure costs only a kept
+  /// guard: a guard-site obligation or a `refine#N`, in a function with no
+  /// contract (`VcCtx.has_contract`). Every other obligation is written.
+  (automatic : bool) ?= false
 );
 /// S2 of plans/backlog/DEFAULT_ON_VERIFICATION.md: a satisfiability PROBE.
 /// It rides the obligation list with the goal `false`, so "proved" (unsat)
@@ -950,7 +955,11 @@ VcCtx :: struct(
   /// `logic` function, a refinement predicate, a definition walked for its
   /// meaning): a `return` there leaves that body, which the walk does not
   /// model.
-  foreign_body_depth : usize
+  foreign_body_depth : usize,
+  /// The verified function writes a `requires`, an `ensures` or a refined
+  /// parameter (D6 of plans/backlog/DEFAULT_ON_VERIFICATION.md): none of its
+  /// obligations is automatic (`VcObligation.automatic`).
+  (has_contract : bool) ?= false
 );
 derive(ForFrame, Clone);
 _new_vc_ctx :: (fn(table : &ExprInfoTable, fn_name : &String, func_id : &String) -> VcCtx)(
@@ -1659,7 +1668,8 @@ _emit :: (
       elision_only : elision_only,
       probe : probe,
       uses : uses,
-      after_probes : after_probes
+      after_probes : after_probes,
+      automatic : (!ctx.has_contract && probe.is_none() && (site.is_some() || label.starts_with("refine#")))
     )
   );
   ()
@@ -8068,6 +8078,12 @@ _enter_function :: (fn(input : &VerifyFnInput) -> VcCtx)({
   ctx.body_abstract = input.body_abstract;
   // V6 task 3: this fn's per-parameter refinement predicates ("" = none).
   param_pred_ids := get_func_refined_params(input.func_id.clone());
+  ctx.has_contract = ((input.requires_exprs.len() > usize(0)) || (input.ensures_exprs.len() > usize(0)));
+  for(&param_pred_ids, pid => {
+    if(pid.len() > usize(0), {
+      ctx.has_contract = true;
+    });
+  });
   // Bind params as declared vars.
   (i : usize) = usize(0);
   while(i < input.param_names.len(), {

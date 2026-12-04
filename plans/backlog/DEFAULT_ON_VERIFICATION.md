@@ -265,7 +265,8 @@ of about 3 minutes:
 | full coverage, after S4, one function edited | under a second of solving |
 
 "After S4" assumes its three parts (§5 items 5 to 7) and position-independent
-cache keys (item 12). None is built. Memory is the other open cost: `yo verify
+cache keys (item 12). Items 5, 7 and 12 are built (§3.2); item 6 is measured
+and not needed yet. Memory is the other open cost: `yo verify
 ./src` peaked at 9.33 GB in September (§2) with almost everything outside the
 subset, and was not re-measured here.
 
@@ -307,7 +308,7 @@ In order. S0, S2 and SD need nothing else and start at v0.2.80. S1 followed S0 (
 | **SD** | Solver distribution (D9): a static build of the pinned Z3 for each release target, published with the release, and an install that keeps only that binary; the installer and `yo version install` fetch it with the compiler, and `yo build` fetches it on first need; a missing solver and one that cannot execute are probed once and reported in one line for the build; `--require-solver` / `YO_REQUIRE_SOLVER=1` for CI; solver presence in the artifact's input stamp (§5 items 8 and 9). **Built** (2026-11-26; on develop's tree and green in CI on all six targets 2026-12-01, `solver.yml` run 46578727733): `scripts/build-static-z3.sh`, `.github/workflows/solver.yml` (called by `release.yml`), `scripts/solver-smoke.sh`; what was decided is in §5 items 8 and 9 | M | nothing |
 | **S2** | **Done.** A proved result is capped by what it rests on: the satisfiability probe per `assumed()` contract (`contradictory`, a failure in every mode), the feasibility probe after a call to an `assumed()` callee (`infeasible`: the proofs on that path are voided, a failure in `verify`, the assert kept in `verify+`), and `ok` naming the assumed contracts it used (`assumes`, transitively through the run's verified callees). Cost and design: §3.1. Not in it: the entry-premise and conclusion probes of [`SELF_VERIFICATION.md`](SELF_VERIFICATION.md)'s vacuity gate | about a week | nothing |
 | **S3** | std bodies the verifier walks instead of `assumed()` | weeks; it is the shared bottleneck of [`POST_VBD_PLAN.md`](POST_VBD_PLAN.md) phase 4, item 1 | the raw-buffer model ([`THEOREM_PROVING_DIRECTION.md`](THEOREM_PROVING_DIRECTION.md) R1) |
-| **S4** | Incremental verification: an edit re-proves only the functions it changed, and a default-on `yo check` does not hold every function's state at once. Its three parts by §2.2: a solver pool, a per-function cache key, and a small budget for automatic obligations (§5 items 5 to 7), on position-independent cache keys (item 12). **S4-1, the keys, and S4-2, the pool, are built**; the rest is in §3.2 | L (SELF_VERIFICATION lever L8) | nothing |
+| **S4** | Incremental verification: an edit re-proves only the functions it changed, and a default-on `yo check` does not hold every function's state at once. Its three parts by §2.2: a solver pool, a per-function cache key, and a small budget for automatic obligations (§5 items 5 to 7), on position-independent cache keys (item 12). **S4-1, the keys, S4-2, the pool, and S4-4, the budgets, are built**; S4-3 is measured and not needed yet (§3.2) | L (SELF_VERIFICATION lever L8) | nothing |
 | **S5** | Subset growth until the coverage gate holds: strings, early return as an exit path ([`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) E-1v, **landed in v0.2.83**; it replaces "exceptions as exit paths", lever L2, withdrawn), trees as datatypes, collections through contracts | L (SELF_VERIFICATION levers L1, L3, L4) | S3 for L4 |
 | **S6a** | **Report by default** (D7). One PR, seed-gated where it adds or renames a pragma | M, plus the tree sweep below | S0, S4, SD; gates G3, G5, G6 |
 | **S6b** | **Erase by default** (D7). One PR, seed-gated where it removes a pragma name | S | S6a; gates G1, G2 |
@@ -412,7 +413,7 @@ What S6b contains:
 
 S4 is four PRs: S4-1 position-independent cache keys (§5 item 12), S4-2 the solver
 pool (item 5), S4-3 the per-function cache (item 6), S4-4 the two budgets (item 7).
-Item 6 is measured and not needed yet; item 7 is decided and not built.
+Item 6 is measured and not needed yet; item 7 is built (v0.2.85).
 
 **S4-1, as built (v0.2.83 lane `s4`).** The query the solver gets, and the text the
 cache key hashes, no longer depend on where the function sits, on the path its
@@ -602,8 +603,8 @@ roadmap that says Yo code is verified by default.
    contract. *Judgment:* the default mode gives automatic obligations a small
    `rlimit` (the 200,000 of §2.2 is about one second) and keeps 5,000,000 for
    written `requires`, `ensures` and `invariant` clauses and for the strict
-   pragma. Both are deterministic, so G5 holds. **Decided, not built: §3.2,
-   S4-4.**
+   pragma. Both are deterministic, so G5 holds. **Built (S4-4,
+   §3.2).**
 8. **Decided in principle 2026-11-15: D9, step SD; the details below are SD's to
    confirm.** What a missing solver means under the default. *Judgment:*
    - never an error in the default mode, and never silent: the build keeps

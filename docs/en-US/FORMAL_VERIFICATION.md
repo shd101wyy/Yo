@@ -1050,6 +1050,15 @@ it is reported `unproven`. Raise `--rlimit` for a large goal that ends
 `UNPROVEN  unknown: rlimit exhausted (…)`; the budget is part of the cache key, so the re-run
 asks the solver again.
 
+In `Pragma.VerifyOrAssert` an automatic obligation gets a twenty-fifth of
+that budget (200000 at the default) and no retry. An automatic obligation
+is a runtime guard's (`index-in-bounds`, `divisor-nonzero`,
+`shift-in-width`, the overflow obligations) or a `refine#N` at a call, in a
+function that writes no `requires`, `ensures` or refined parameter. When the
+solver gives up on one, the guard stays. `Pragma.Verify` gives every
+obligation the full budget and the retry, because there an `unknown` fails
+the build.
+
 ```bash
 yo verify ./src --solver-path /usr/bin/z3 --rlimit 20000000
 ```
