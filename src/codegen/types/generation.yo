@@ -1233,6 +1233,34 @@ typedef struct __yo_future_vtable_t {
 typedef struct __yo_future_header_t {
   __YO_FUTURE_PREFIX
 } __yo_future_header_t;
+// A frame's step (plans/backlog/ALLOCATION_FREE_ASYNC.md §3, AFA-3):
+// \`<block>_step(frame, result, task)\` runs a frame to its next suspension and
+// answers pending (whoever it waits on resumes \`task\`, the block it runs in),
+// ready (the result is stored) or aborted (an awaited future was aborted, or
+// an effect unwound out of it). A task's resume steps its root frame; a
+// parent steps the child frame embedded in its await slot with a direct call.
+#define __YO_STEP_PENDING 0
+#define __YO_STEP_READY 1
+#define __YO_STEP_ABORTED 2
+// AddressSanitizer: a child frame embedded in its parent's await slot is
+// poisoned once it has finished, so a stale pointer into it is reported
+// (the slot's memory belongs to a live block, which ASan cannot see).
+#if defined(__SANITIZE_ADDRESS__)
+#define __YO_FRAME_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define __YO_FRAME_ASAN 1
+#endif
+#endif
+#ifdef __YO_FRAME_ASAN
+void __asan_poison_memory_region(void const volatile* addr, size_t size);
+void __asan_unpoison_memory_region(void const volatile* addr, size_t size);
+#define __YO_FRAME_POISON(p, n) __asan_poison_memory_region((p), (n))
+#define __YO_FRAME_UNPOISON(p, n) __asan_unpoison_memory_region((p), (n))
+#else
+#define __YO_FRAME_POISON(p, n) ((void)0)
+#define __YO_FRAME_UNPOISON(p, n) ((void)0)
+#endif
 // Inject an effect bundle (\`io.await(f, bundle)\`, \`io.spawn(f, bundle)\`):
 // copy it into the slot the future's type reads it from, with no lookup by
 // name (plans/archive/ASYNC_STATE_MACHINE_GENERATION.md phase 3 item 5). A future

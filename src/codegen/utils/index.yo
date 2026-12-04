@@ -255,6 +255,44 @@ impl(
     )
   )
 );
+/// The frame of one `io.async` instance (plans/backlog/ALLOCATION_FREE_ASYNC.md
+/// §3, AFA-3): the state machine without the task prefix, which a parent
+/// embeds in its await slot instead of starting a cell. `prefix` is the
+/// instance's cell struct; the frame's C names are built from it
+/// (`<prefix>_frame`, `<prefix>_step`, `<prefix>_frame_init`,
+/// `<prefix>_frame_release`, `<prefix>_frame_abort`, `<prefix>_frame_walk`).
+/// A frame with no await (`is_sync`) runs to its end in one step, so a parent
+/// keeps it in a C local of its step. `embeddable` is false for a body a
+/// parent must start as a cell: one whose effect row is not exactly `Io`
+/// (the E-6 ruling, which widens ERRORS_AS_VALUES amendment 4) or that
+/// installs a handler which unwinds. `io_field` is the frame's `Io` slot,
+/// written by one typed assignment when the child starts.
+FrameInfo :: struct(
+  prefix : String,
+  result_c_type : String,
+  is_sync : bool,
+  embeddable : bool,
+  io_field : Option(String),
+  io_c_type : String
+);
+derive(FrameInfo, Clone);
+/// A child frame a parent's await embeds: in the parent's frame union
+/// `__yo_child` as `member`, while the parent is in `state`.
+EmbeddedChild :: struct(state : usize, member : String, child : FrameInfo);
+derive(EmbeddedChild, Clone);
+/// The definition of one state machine's frame and cell, emitted once every
+/// body is generated (`flush_sm_struct_definitions`, exprs/async.yo): the
+/// frame's union of embedded children is known only then.
+SmStructText :: struct(
+  struct_name : String,
+  comment : String,
+  frame_lines : ArrayList(String),
+  result_line : String,
+  move_flags : ArrayList(String),
+  /// The block's position, for the `--max-frame-size` assertion.
+  site : String
+);
+derive(SmStructText, Clone);
 /// The base C code generation context. See header above.
 CodeGenContext :: struct(
   /// Collected types that need to be generated (keyed by TypeId string).
@@ -459,7 +497,20 @@ CodeGenContext :: struct(
   /// (`<block>_fut_t`; plans/backlog/ALLOCATION_FREE_ASYNC.md §3, AFA-2):
   /// the captures, by value. Its cell is made by `constructor` when the
   /// future starts (`future_start_code`).
-  future_values : HashMap(String, FutureValueInfo)
+  future_values : HashMap(String, FutureValueInfo),
+  /// The frame of each `io.async` instance a parent may embed, by its future
+  /// value's C name (`FrameInfo`, AFA-3).
+  frame_infos : HashMap(String, FrameInfo),
+  /// The child frames each state machine's awaits embed, by the parent's
+  /// cell struct name, in emission order.
+  frame_children : HashMap(String, ArrayList(EmbeddedChild)),
+  /// The state machines' struct definitions, emitted after every body
+  /// (`SmStructText`), in their dependency order.
+  sm_struct_texts : HashMap(String, SmStructText),
+  sm_struct_order : ArrayList(String),
+  /// `--max-frame-size N`: every async frame is asserted to fit in N bytes
+  /// (0: no limit).
+  max_frame_size : usize
 );
 impl(
   CodeGenContext,
@@ -527,7 +578,12 @@ impl(
       value_enum_rc_fns : HashSet(String).new(),
       value_enum_rc_protos : String.new(),
       value_enum_rc_defs : String.new(),
-      future_values : HashMap(String, FutureValueInfo).new()
+      future_values : HashMap(String, FutureValueInfo).new(),
+      frame_infos : HashMap(String, FrameInfo).new(),
+      frame_children : HashMap(String, ArrayList(EmbeddedChild)).new(),
+      sm_struct_texts : HashMap(String, SmStructText).new(),
+      sm_struct_order : ArrayList(String).new(),
+      max_frame_size : usize(0)
     )
   ),
   /// Emit a `__yo_typeid_*` static char whose ADDRESS is the runtime TypeId.
@@ -2742,6 +2798,9 @@ export(
   type_key,
   get_type_string,
   FutureValueInfo,
+  FrameInfo,
+  EmbeddedChild,
+  SmStructText,
   future_value_info,
   future_start_code,
   future_start_code_of_c_type,

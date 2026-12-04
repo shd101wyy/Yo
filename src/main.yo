@@ -4899,6 +4899,10 @@ run_compile :: (
   (heap_size_raw : String) = String.new();
   (heap_size : usize) = usize(16777216);
   (debug_heap : bool) = false;
+  // `--max-frame-size <bytes>`: every async frame is asserted to fit
+  // (plans/backlog/ALLOCATION_FREE_ASYNC.md §3, AFA-3); 0 = no limit.
+  (max_frame_size_raw : String) = String.new();
+  (max_frame_size : usize) = usize(0);
   (emit_chunks : usize) = usize(0);
   // `--emit-chunks auto` (Phase 1, plans/reference/INCREMENTAL_COMPILATION_ZIG_LESSONS.md
   // §4): N is resolved AFTER emission, from the actual emitted bytes —
@@ -5062,6 +5066,10 @@ run_compile :: (
       },
       (a_name == "--heap-size") => {
         heap_size_raw = _opt_value(argv, ai, a_name.clone(), a_val.clone(), exn);
+        ai = (ai + _opt_step(&a_val));
+      },
+      (a_name == "--max-frame-size") => {
+        max_frame_size_raw = _opt_value(argv, ai, a_name.clone(), a_val.clone(), exn);
         ai = (ai + _opt_step(&a_val));
       },
       (a_name == "--debug-heap") => {
@@ -5331,6 +5339,19 @@ run_compile :: (
       },
       .Err(why) => {
         exn.throw(dyn(Box.new(`compile: invalid --heap-size "${heap_size_raw}": ${why}`)));
+      }
+    );
+  });
+  if(max_frame_size_raw.len() > usize(0), {
+    match(
+      max_frame_size_raw.parse(usize),
+      .Ok(n) => if(n == usize(0), {
+        exn.throw(dyn(Box.new(`compile: invalid --max-frame-size "${max_frame_size_raw}": a size in bytes, at least 1`)));
+      }, {
+        max_frame_size = n;
+      }),
+      .Err(_) => {
+        exn.throw(dyn(Box.new(`compile: invalid --max-frame-size "${max_frame_size_raw}": a size in bytes, at least 1`)));
       }
     );
   });
@@ -5780,7 +5801,7 @@ run_compile :: (
     // decision 28's value-root rule rejects once it lands with V2b.
     info_table := ctx.expr_info_table.clone();
     (c_spilled_bytes : usize) = usize(0);
-    c_parts := compile_module(&module_value, &mut info_table, &target, allocator.clone(), heap_size, debug_heap, debug_parallelism, debug_async_await, is_library_build, &mut ctx, &env, exn, &mut chunk_parts, emit_chunks, chunk_auto_cap, chunk_by_module, code_spill_path.clone(), line_directives, line_c_name.clone(), line_chunk_base.clone(), &mut c_spilled_bytes);
+    c_parts := compile_module(&module_value, &mut info_table, &target, allocator.clone(), heap_size, max_frame_size, debug_heap, debug_parallelism, debug_async_await, is_library_build, &mut ctx, &env, exn, &mut chunk_parts, emit_chunks, chunk_auto_cap, chunk_by_module, code_spill_path.clone(), line_directives, line_c_name.clone(), line_chunk_base.clone(), &mut c_spilled_bytes);
     ctx.expr_info_table = info_table;
     // Whether the code spilled is the emitter's own count, never the state of
     // the path: a file that is missing or holds other bytes is a lost part of
@@ -10665,6 +10686,7 @@ Options:
                             a run that ends with live blocks
   --heap-size <size>        Fixed-region heap, e.g. 16M (only with --allocator fixed; 64K..4G)
   --debug-heap              Print heap stats + live-at-exit leak oracle at exit (fixed only)
+  --max-frame-size <bytes>  Fail the C compile when an async frame is larger
   --emit-c                  Print the generated C to stdout and stop
   --emit-c-to <path>        Write the generated C to <path> instead of <output>.c
   --emit-deps <path>        Write the files this compile read, one per line
@@ -10725,6 +10747,7 @@ Examples:
                             退出仍有存活块的运行失败
   --heap-size <size>        固定区域堆大小，如 16M（仅 --allocator fixed；64K..4G）
   --debug-heap              退出时打印堆统计与存活块泄漏检查（仅 fixed）
+  --max-frame-size <bytes>  异步帧大于此字节数时让 C 编译失败
   --emit-c                  把生成的 C 打印到 stdout 然后停止
   --emit-c-to <path>        把生成的 C 写到 <path>，代替 <output>.c
   --emit-deps <path>        把本次编译读取的文件逐行写入该文件
