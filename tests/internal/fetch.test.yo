@@ -239,12 +239,16 @@ test("compute_content_hash: a dot-directory is hashed", {
   assert(one.integrity == "yo1-sha256-0625e31f1f530137b007e84d7c1470942f332f09fa1644d8f7788162b71363d4", `dot-dir value: ${one.integrity}`);
   assert(one.integrity != two.integrity, "a file under .h/ is part of the tree");
 });
-test("compute_content_hash: a symlink is hashed as its target text", {
+test("compute_content_hash: a symbolic link in a tree is an error", {
+  // `_extract_tree` writes links as plain files (`core.symlinks=false`), so a
+  // link is something written in later, and it would let a read leave the tree.
   dir := _ch_tree("link", _ch_files("t", "target bytes"), io);
   match(io.await(symlink(Path.new(String.from("t")), Path.new(`${dir}/l`), io), io), .Ok(_) => (), .Err(_) => panic("symlink failed"));
-  linked := _ch_hash(&dir, io);
-  plain := _ch_hash(_ch_tree("link-as-file", _ch_files("t", "target bytes", "l", "t"), io), io);
-  assert(linked.integrity == plain.integrity, "a link and a plain file holding its target hash alike");
+  match(
+    io.await(compute_content_hash(&dir, io), io),
+    .Ok(h) => panic(`a tree with a link hashed to ${h.integrity}`),
+    .Err(err) => assert(err.to_string().contains(String.from("symbolic link")), err.to_string())
+  );
 });
 // ---------------------------------------------------------------------------
 // fetch_package store reuse: a mutated inner file is detected
@@ -299,6 +303,11 @@ _fm_fixture :: (fn(root : &Path, io : Io, ioexn : IoExn) -> _FmFixture)({
   match(io.await(create_dir_all(Path.new(`${cache}/git`), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   _FmFixture(repo : repo, cache : cache, sha : sha)
 });
+/// `path`'s permission bits.
+_fm_mode :: (fn(path : &String, io : Io, ioexn : IoExn) -> u32)({
+  md := match(io.await(symlink_metadata(Path.new(path.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  (md.mode() & u32(0o7777))
+});
 /// Is `path`'s owner-write bit clear?
 _fm_read_only :: (fn(path : &String, io : Io, ioexn : IoExn) -> bool)({
   md := match(io.await(symlink_metadata(Path.new(path.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
@@ -334,6 +343,9 @@ test("fetch_package: a landed tree is read-only; a mutated one is detected and r
   );
   assert(_fm_read_only(`${first.dir}/lib.yo`, io, ioexn), "a landed file is read-only");
   assert(_fm_read_only(&first.dir, io, ioexn), "a landed directory is read-only");
+  // Exact modes: a store tree carries no mode bits of its own.
+  assert(_fm_mode(`${first.dir}/lib.yo`, io, ioexn) == u32(0o444), "a landed file is 0444");
+  assert(_fm_mode(&first.dir, io, ioexn) == u32(0o555), "a landed directory is 0555");
   locked_commit := Option(String).Some(fx.sha.clone());
   locked_integrity := Option(String).Some(first.integrity.clone());
   second := match(

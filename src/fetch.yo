@@ -17,7 +17,7 @@ pragma(Pragma.AllowUnsafe);
 { ArrayList } :: import("std/collections/array-list");
 { Path } :: import("std/path");
 { File, OpenMode, read, read_to_string, write_string, exists, set_permissions } :: import("std/fs/file");
-{ DirEntry, FileType, read_dir, read_link, remove_file, rename, create_dir_all } :: import("std/fs/dir");
+{ DirEntry, FileType, read_dir, remove_file, rename, create_dir_all } :: import("std/fs/dir");
 { remove_dir_all, walk_with, WalkOptions } :: import("std/fs/walker");
 { symlink_metadata } :: import("std/fs/metadata");
 { FilePermission } :: import("std/fs/types");
@@ -349,12 +349,16 @@ _TreeFile :: struct(path : String, digest : String);
 /// SHA-256 of those lines is `yo1-sha256-<hex>`. Every file is hashed,
 /// dot-directories included, and its bytes exactly as they are (no CR-LF
 /// folding: `_extract_tree` checks out with `core.autocrlf=false` and
-/// `core.eol=lf`, which is what makes the bytes the same on every host). A
-/// symbolic link is hashed as its target text, which is also what a checkout
-/// without symlink support writes into a plain file. Mode bits are not hashed:
-/// the filesystem cannot report git's executable bit on Windows. A path
-/// containing a newline is an error (it would forge a line). The `size` is the
-/// sum of the hashed contents' lengths.
+/// `core.eol=lf`, which is what makes the bytes the same on every host).
+/// No mode bits are hashed, and a store tree carries none: every file lands
+/// `0444` and every directory `0555` (`set_tree_writable`), so a tree is a
+/// function of its hash on every host (a filesystem cannot report git's
+/// executable bit on Windows, and builds re-hash the store from the
+/// filesystem). A symbolic link is an error: `_extract_tree` writes links as
+/// plain files holding their target (`core.symlinks=false`), so a link in a
+/// tree is something written into it afterwards, and one would let a module
+/// read leave the hashed tree. A path containing a newline is an error (it
+/// would forge a line). The `size` is the sum of the hashed contents' lengths.
 compute_content_hash :: (
   fn(
     dir_path : &String,
@@ -392,12 +396,11 @@ compute_content_hash :: (
         kind := match(de.file_type, .Directory => _Yo1Kind.Dir, .Symlink => _Yo1Kind.Link, _ => _Yo1Kind.File);
         stack.push(_Yo1Item(abs_path : `${item.abs_path}/${de.file_name}`, rel_path : rel, kind : kind));
       });
-      (content : ArrayList(u8)) = ArrayList(u8).new();
       if(is_link, {
-        target := try(e.await(read_link(Path.new(&item.abs_path), e), e));
-        content = target.to_string().to_bytes();
+        return(.Err(dyn(Box.new(`${owned_dir_path}: "${item.rel_path}" is a symbolic link, which a store tree never holds`))));
       });
-      if(!is_dir && !is_link, {
+      (content : ArrayList(u8)) = ArrayList(u8).new();
+      if(!is_dir, {
         bytes := try(e.await(read(Path.new(&item.abs_path), e), e));
         content = bytes;
       });
@@ -442,12 +445,17 @@ _tree_hash_like :: (
 // ---------------------------------------------------------------------------
 // Store trees are read-only
 // ---------------------------------------------------------------------------
-/// Clear (`writable == false`) or restore the owner's (`writable == true`)
-/// write permission on `dir` and everything under it. A store tree is named
-/// by the hash of its contents, so it lands read-only: a tool that writes
-/// into one fails loudly instead of changing what every project on the
-/// machine compiles
+/// Make `dir` and everything under it a landed store tree's exact modes
+/// (`writable == false`: every file `0444`, every directory `0555`), or
+/// restore the owner's write permission (`writable == true`, before removal).
+/// A store tree is named by the hash of its contents, so it lands read-only:
+/// a tool that writes into one fails loudly instead of changing what every
+/// project on the machine compiles
 /// (issues/fixed/2026-12-02-yo-build-uses-a-modified-store-tree-and-trees-are-writable.md).
+/// And since the yo1 hash carries no mode bits, neither does the tree: no
+/// file is executable, so a tree is a function of its hash on every host
+/// (the first of two commits differing only in a `chmod +x` cannot decide
+/// what the second is served).
 /// Symlinks are skipped: `chmod` follows them, and the target is not the
 /// tree's to change. Windows honours only the file read-only attribute,
 /// which is why removal restores it on files as well as directories.
@@ -476,7 +484,11 @@ set_tree_writable :: (
       i = (i + usize(1));
       md := try(e.await(symlink_metadata(&p, e), e));
       bits := (md.mode() & u32(0o7777));
-      new_bits := if(writable, (bits | u32(0o200)), (bits & u32(0o7555)));
+      new_bits := cond(
+        writable => (bits | u32(0o200)),
+        md.is_dir() => u32(0o555),
+        true => u32(0o444)
+      );
       if(new_bits != bits, {
         try(e.await(set_permissions(&p, FilePermission(mode : new_bits), e), e));
       });
@@ -835,6 +847,11 @@ _extract_tree :: (
     cmd = cmd.arg(String.from("core.autocrlf=false"));
     cmd = cmd.arg(String.from("-c"));
     cmd = cmd.arg(String.from("core.eol=lf"));
+    // A link is written as a plain file holding its target (what a checkout
+    // on a host without symlinks does anyway): nothing in the store points
+    // outside it.
+    cmd = cmd.arg(String.from("-c"));
+    cmd = cmd.arg(String.from("core.symlinks=false"));
     cmd = cmd.arg(String.from("--git-dir"));
     cmd = cmd.arg(&owned_mirror);
     cmd = cmd.arg(String.from("--work-tree"));

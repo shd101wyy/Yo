@@ -155,8 +155,9 @@ before the fix.
    bytes. New versioned hash `yo1-sha256-…`, built the way Go's `h1:` is
    ([dirhash](https://pkg.go.dev/golang.org/x/mod/sumdb/dirhash)): one line per
    file, `<sha256 of the content>  <path>\n`, sorted, then hashed, over every
-   file including dot-directories, carrying the executable bit, with no CR-LF
-   folding. Identical bytes on Windows come from extracting with
+   file including dot-directories, with no mode bits (a store tree carries none: every
+   file lands `0444` and every directory `0555`, so a tree is a function of its hash on
+   every host), with no CR-LF folding. Identical bytes on Windows come from extracting with
    `-c core.autocrlf=false`, not from normalizing in the hash. The lock becomes
    v3 (it also records the tree's `size`); a v2 hash is recomputed by the next
    `yo install`.
