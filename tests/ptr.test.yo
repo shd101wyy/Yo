@@ -3,6 +3,7 @@ pragma(Pragma.AllowUnsafe);
 { printf } :: import("std/libc/stdio.yo");
 { GlobalAllocator } :: import("std/allocator");
 { malloc, free } :: GlobalAllocator;
+{ String } :: import("std/string");
 MyBox :: struct(
   (*) : i32
 );
@@ -69,4 +70,25 @@ _addr_of_param :: (fn(generic(T : Type), v : T) -> T)({
 test("&param in a generic fn called with a literal", {
   assert(_addr_of_param(u64(6)) == u64(6), "the literal's value through its parameter's address");
   assert(_addr_of_param(u64(9)) == u64(9), "a second literal, one specialization");
+});
+// A raw pointer payload whose pointee is spelled by a newtype typedef
+// (`String`, `Box`, `Rc`) names that typedef, so the enum is declared after it
+// (issues/fixed/2026-12-04-an-enum-with-a-raw-pointer-payload-to-a-newtype-is-declared-before-the-newtype.md).
+_PtrRefs :: enum(ToString(p : *String), ToBox(p : *Box(_PtrLater)), ToRc(p : *Rc(_PtrLater)), Empty);
+_PtrLater :: struct(n : i32);
+_PtrSlot :: (fn(comptime(T) : Type) -> comptime(Type))(struct(slot : *T));
+impl(
+  generic(T : Type),
+  _PtrSlot(T),
+  get : (fn(self : &Self) -> Result(*T, i32))(.Ok(self.slot))
+);
+test("a raw pointer to a newtype is a valid enum payload", {
+  s := String.from("ab");
+  b := Box.new(_PtrLater(n : i32(4)));
+  r := Rc.new(_PtrLater(n : i32(5)));
+  assert(match(_PtrRefs.ToString(addr_of(s)), .ToString(p) => (unsafe(p.*.len()) == usize(2)), _ => false), "a String pointee");
+  assert(match(_PtrRefs.ToBox(addr_of(b)), .ToBox(p) => (unsafe(p.*.*.n) == i32(4)), _ => false), "a Box pointee");
+  assert(match(_PtrRefs.ToRc(addr_of(r)), .ToRc(p) => (unsafe(p.*.*.n) == i32(5)), _ => false), "an Rc pointee");
+  slot := _PtrSlot(String)(slot : addr_of(s));
+  assert(match(slot.get(), .Ok(p) => (unsafe(p.*.len()) == usize(2)), .Err(_) => false), "Result(*String, i32) from a generic body");
 });
