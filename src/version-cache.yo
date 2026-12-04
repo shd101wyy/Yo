@@ -573,8 +573,8 @@ download_version_to :: (
     // makes the rename structural, with no cross-device fallback needed
     // (catch-and-continue inside io.async closures is not expressible:
     // `unwind` from a handler aborts the closure rather than resuming it).
-    e.io.await(create_dir_all(Path.new(&staging_root), e.io), e);
-    tmp_dir := e.io.await(TempDir.new_in(Path.new(&staging_root), e.io), e);
+    match(e.io.await(create_dir_all(Path.new(&staging_root), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    tmp_dir := match(e.io.await(TempDir.new_in(Path.new(&staging_root), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     tmp_path_str := tmp_dir.path().to_string();
     (url : String) = `${yo_releases_download_url()}/v${owned_version}/${bundle_name}.tar.gz`;
     (tarball_path : String) = `${tmp_path_str}/${bundle_name}.tar.gz`;
@@ -916,11 +916,11 @@ fetch_latest_release :: (fn(timeout_secs : i64, io : Io) -> Impl(Future(LatestRe
 write_latest_release :: (fn(r : &LatestRelease, io : Io) -> Impl(Future(unit, IoExn)))({
   text := encode_latest_release(r);
   io.async({ text }(e : IoExn) => {
-    e.io.await(create_dir_all(Path.new(get_global_cache_dir()), e.io), e);
+    match(e.io.await(create_dir_all(Path.new(get_global_cache_dir()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     final_path := update_check_cache_path();
     tmp_path := `${final_path}.${process_id().to_string()}.tmp`;
-    e.io.await(write_string(Path.new(&tmp_path), &text, e.io), e);
-    e.io.await(rename(Path.new(&tmp_path), Path.new(&final_path), e.io), e);
+    match(e.io.await(write_string(Path.new(&tmp_path), &text, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    match(e.io.await(rename(Path.new(&tmp_path), Path.new(&final_path), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
   })
 });
 // ---------------------------------------------------------------------------
