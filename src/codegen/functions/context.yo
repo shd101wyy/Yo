@@ -60,6 +60,14 @@ DeferredAsyncBlockData :: struct(
 DeferredAsyncBlock :: Rc(DeferredAsyncBlockData);
 InAsyncStateMachine :: struct(future_type : TypeValue);
 derive(InAsyncStateMachine, Clone);
+/// Where a `return` in a fused wrapper's block goes
+/// (plans/reference/ASYNC_AWAIT_SITE_FUSION.md §3.1 rule 6): it leaves the
+/// WRAPPER's block, so it ends the fused site, not the caller's state machine.
+/// `target` is the C lvalue that receives the site's value (empty when the
+/// caller does not read it), `output` the wrapper block's own result type,
+/// and `label` the site's exit; `used` records that a `return` jumped to it.
+FusedSiteExit :: struct(label : String, target : String, output : TypeValue, used : bool);
+derive(FusedSiteExit, Clone);
 /// One suspension point the single-pass lowering emitted
 /// (plans/archive/ASYNC_STATE_MACHINE_GENERATION.md phase 5): what the abort hook needs
 /// to cancel the future the task is suspended on in state `state`.
@@ -231,6 +239,9 @@ FunctionGenerationContext :: struct(
   /// keys that block's awaits in `InlineSmLowering.emitted` per site.
   /// Empty outside a fused block.
   fusion_field_prefix : String,
+  /// The exit of the fused wrapper block being emitted: a `return` in it
+  /// ends the site. `.None` outside a fused block.
+  fused_site_exit : Option(FusedSiteExit),
   /// Variables captured in the async state machine (variable id → captured
   /// variable). Read by atom emission to access `sm->var_<id>` / `sm->__capture.<name>`.
   state_machine_variables : Option(HashMap(String, CapturedVariable)),
@@ -323,6 +334,7 @@ impl(
       sm_inline_lowering : Option(InlineSmLowering).None,
       sm_capture_slot : String.from("__capture"),
       fusion_field_prefix : String.from(""),
+      fused_site_exit : Option(FusedSiteExit).None,
       state_machine_variables : Option(HashMap(String, CapturedVariable)).None,
       state_machine_field_aliases : Option(HashMap(String, String)).None,
       sm_operand_holds : Option(HashSet(usize)).None,
@@ -637,6 +649,7 @@ export(
   InlineAwaitResultField,
   InlineSmLowering,
   InAsyncStateMachine,
+  FusedSiteExit,
   ClosureParamSlot,
   DeferredAsyncBlock,
   DeferredAsyncBlockData
