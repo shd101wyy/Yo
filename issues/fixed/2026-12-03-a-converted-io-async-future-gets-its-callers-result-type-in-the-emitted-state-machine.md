@@ -78,12 +78,13 @@ The plan's §3.1 rule 6, implemented. While `emit_fused_await` (`src/codegen/exp
 3. It stores the value in the site's lvalue.
 4. It jumps to the label.
 
-The label stands after the block's scope-end drops and before the site's end releases. Explicit `return`s use the same path, so the verdict now rejects only an `unwind` ("the block unwinds"), which still leaves the enclosing function.
+The label stands after the block's scope-end drops and before the site's end releases. A block's own state machine clears the exit while it is generated, so a `return` there still completes that machine. Explicit `return`s use the same path, so the verdict now rejects only an `unwind` ("the block unwinds"), which still leaves the enclosing function.
 
 Regression tests are in `tests/async/fusion.test.yo`:
 
 - a `try` exit to a caller with another result type, both inline and after a real suspension;
 - a `try` exit to a caller with the same result type;
 - explicit `return`s before and after the await, with a local the exits release.
+- a closure's own `return` inside a fused block, which leaves only the closure.
 
 The `async-await-fusion-*` cli-cases now report their early-return wrapper as fused.
