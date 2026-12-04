@@ -419,6 +419,43 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
+## 局部定义
+
+在另一个函数体内定义的函数 `name :: (fn(...) -> R)(body)` 是编译期条目：一个没有
+环境的 C 函数，无论用 `::` 还是 `:=` 绑定。它的函数体能看到模块级名字、外层作用域
+的编译期名字（`comptime` 参数、`generic(...)` 绑定、更早的局部 `::` 常量或类型）以及
+它自己的参数。它不捕获外层函数的运行期参数和局部变量：读取或写入其中任何一个都是
+E0408，即使存在同名的模块级绑定也是如此。请把值作为参数传入，或写一个按值捕获的
+闭包：`f := Impl(Fn(...) -> R)(body)`。
+
+```yo
+scale_then_add :: (fn(comptime(n) : i32, k : i32) -> i32)({
+  times_n :: (fn(x : i32) -> i32)(x * n); // `n` 是编译期名字：可见
+  add_k := Impl(Fn(x : i32) -> i32)(x + k); // `k` 是运行期名字：由闭包捕获
+  add_k(times_n(k))
+});
+```
+
+```yo ignore
+outer :: (fn(k : i32) -> i32)({
+  bump :: (fn() -> i32)(k + i32(1)); // E0408：`k` 是 `outer` 的参数
+  bump()
+});
+```
+
+块中的语句是有序的，所以局部定义从它所在的那一行起才可见。局部函数用 `recur`（见下文）
+调用自身：它自己的名字在函数体内不在作用域中。相互调用的局部函数先声明、后赋值：
+
+```yo
+parity :: (fn(k : i32) -> bool)({
+  comptime(is_even) : (fn(n : i32) -> bool);
+  comptime(is_odd) : (fn(n : i32) -> bool);
+  is_even = _(cond((n == i32(0)) => true, true => is_odd(n - i32(1))));
+  is_odd = _(cond((n == i32(0)) => false, true => is_even(n - i32(1))));
+  is_even(k)
+});
+```
+
 ## recur
 
 `::` 函数按名字调用自身或同一模块的其他函数，这就是普通递归，不需要特殊形式：

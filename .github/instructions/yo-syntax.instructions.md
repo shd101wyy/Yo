@@ -822,8 +822,11 @@ main :: (fn() -> unit)({
 - **Binding a closure to a local needs the expected type** and parentheses:
   `(cb : Impl(Fn(x : i32) -> i32)) = (x => (x + base));`; `cb := (x => ...)` fails with "Expected a function
   type, got: …".
-- **A `fn` literal does NOT capture**: naming an enclosing local inside `(fn(...) -> T)(body)` is E0401
-  `Variable "m" not found` at the use. Pass the value in as a parameter, or use a `=>` closure.
+- **A `fn` literal does NOT capture**: naming an enclosing run-time parameter or local inside
+  `(fn(...) -> T)(body)` (bound with `::` or `:=`) is E0408 at the use, for a read or a write. A module-level
+  binding of the same name is NOT read instead: that is E0408 too. Compile-time names of the enclosing scope
+  (`comptime` parameters, `generic(...)` binders, earlier local `::` constants and types) stay visible. Pass the
+  value in as a parameter, or write a closure: `f := Impl(Fn(...) -> R)(body)` or `=>`.
 - **Closures capture BY VALUE**: an implicit capture copies a `Copy` value (an `i32` counter mutated inside
   never comes back out) and moves anything else. To share state, capture a second handle:
 

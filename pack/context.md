@@ -68,9 +68,9 @@ export(main);
   a module; `main` returns `unit` and is exported.
 - Parenthesize wherever two different operators meet, including the right side
   of `:=`, `=`, a field's `:` and an arm's or closure's `=>` (`x := (a + b);`,
-  `.{ x : (a + b) }`, `.Some(q) => (q != u8(0))`), or it is E0003. The
-  operator set is closed: `**x` is two `*`s (a power is `x.pow(n)`). Yo has no
-  compound assignment: `x += 1` is E0010, written `x = (x + 1)`.
+  `.Some(q) => (q != u8(0))`), or it is E0003. The operator set is closed:
+  `**x` is two `*`s (a power is `x.pow(n)`). Yo has no compound assignment:
+  `x += 1` is E0010, written `x = (x + 1)`.
 - A bare `{ ... }` in expression position is a block (`{}` is unit); a `,` or
   `label : value` inside one is E0007. `(a, b)` is a tuple (`Tuple(A, B)`,
   `t.0`, `(a, b) := t`; `(lo : a, hi : b)` is an error: use a struct). `[x,]`
@@ -329,14 +329,14 @@ export(main);
   `name : expr` (`{ h : Rc.clone(&h) }`); `{}` captures nothing. Captured
   places stay frozen while the closure lives.
 - `Fn` reads its captures, `FnMut` writes them (call it through a `mut`
-  binding or `&mut Impl(FnMut(...))`), `FnOnce` moves one out (`Thread.spawn`
-  and `io.async` bodies).
+  binding or `&mut`), `FnOnce` moves one out (`Thread.spawn` and `io.async`
+  bodies).
 - Combinator closures take the item as Rust's do: by value (`opt.map(v => …)`,
   `it.fold(…)`), lent for `filter`, `min_by_key`, `max_by_key`, `partition`
   (`x : &A`). `Option`/`Result` combinators consume their receiver;
   `opt.as_ref().map(…)` borrows. `zip`/`enumerate` yield a `Tuple`.
-- Only `=>` closures capture, and one cannot fill a bare `fn(...)` slot
-  (E0605): take `Impl(Fn(...))`.
+- Only `=>` closures capture (in a `fn` item an outer run-time local is
+  E0408); none fills a `fn(...)` slot (E0605): take `Impl(Fn(...))`.
 
 ## Strings, Option, Result, errors
 

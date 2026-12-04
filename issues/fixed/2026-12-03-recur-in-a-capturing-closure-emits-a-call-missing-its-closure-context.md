@@ -51,7 +51,7 @@ int32_t _file____User_temp_… = closure_yo_id_11372390721360982749000000(
     ((int32_t)__yo_sub_chk_s((long long)(__yo_v_n), (long long)(1), …)));
 ```
 
-A `fn` literal with an **implicit** capture (`(fn(n : i32) -> i32)(cond(… recur(…) …))` over an outer `k`) is rejected earlier, at `yo check`, with E0401 "Variable k not found" — that is the separate finding filed as `2026-12-03-a-local-fn-definition-silently-reads-a-shadowed-module-level-name.md`.
+A `fn` literal with an **implicit** capture (`(fn(n : i32) -> i32)(cond(… recur(…) …))` over an outer `k`) is rejected earlier, at `yo check`, with E0408 ("A `fn` definition cannot capture outer runtime variables: k."; E0401 "Variable k not found" before it) — that is the separate finding, fixed as `issues/fixed/2026-12-03-a-local-fn-definition-silently-reads-a-shadowed-module-level-name.md`.
 
 ## Root cause
 

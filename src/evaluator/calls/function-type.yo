@@ -95,6 +95,9 @@ pragma(Pragma.AllowUnsafe);
   set_evaluate_fn_body_fn,
   set_in_def_time_trial,
   create_function_body_evaluation_context,
+  FnDefSite,
+  fn_def_site_at,
+  set_fn_def_site,
   hard_swallow_diagnostic_in_generic_trial,
   forward_ref_diagnostic,
   publish_pending_phase_a,
@@ -1175,6 +1178,10 @@ _rerun_pending_def_evals :: (fn(caller_env : &Environment, ctx : &EvalContext) -
           eprintln(`[fbctx-fnty-rp]`);
         });
         rp_ctx := create_function_body_evaluation_context(&pd.function_type, &rp_fv, &rp_env, ctx);
+        // No E0408 check: `caller_env` is where the forward declaration was
+        // filled, not where the body was defined, and the first evaluation,
+        // at the definition, already checked the body's names.
+        set_fn_def_site(&mut rp_ctx, Option(FnDefSite).None);
         rp_out := ArrayList(AstExpr).new();
         rp_prev_trial := set_in_def_time_trial(true);
         rp_depths := forcing_depths();
@@ -1979,6 +1986,9 @@ Result type: ${type_to_string(&result_box)}`
             eprintln(`[fbctx-fnty-flow]`);
           });
           flow_ctx := create_function_body_evaluation_context(function_type, &flow_fv, &flow_env, ctx);
+          // E0408: the body is evaluated here, at the definition, so the
+          // caller's live frames are the definition's scope.
+          set_fn_def_site(&mut flow_ctx, fn_def_site_at(caller_env, ctx, &fn_val_id));
           flow_out := ArrayList(AstExpr).new();
           // Thread the fn's where-constraint trait ids to the overload
           // selector during the DEF-time body eval (same channel as the
@@ -2467,6 +2477,7 @@ Result type: ${type_to_string(&result_box)}`
               )
             );
             dg_ctx := create_function_body_evaluation_context(function_type, &dg_fv, &dg_env, ctx);
+            set_fn_def_site(&mut dg_ctx, fn_def_site_at(caller_env, ctx, &fn_val_id));
             dg_out := ArrayList(AstExpr).new();
             dg_fv_was := flow_violation_pending();
             // Same where-trait channel as the flow path: the DEFERRED trial

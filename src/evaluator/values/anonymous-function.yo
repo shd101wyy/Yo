@@ -158,7 +158,7 @@ pragma(Pragma.AllowUnsafe);
 { OriginRootPlace, origin_of, variable_holder_roots, reference_binding_referents, binder_read_mark, binder_read_clear, reference_binding_read_type, variable_is_mut_borrow, note_reference_read } :: import("../utils.yo");
 { type_carries_origin, is_dyn_fn_slot, is_future_value_type } :: import("../../types/utils.yo");
 { with_code } :: import("../../error.yo");
-{ E_USE_OF_MOVED_VALUE, E_ORIGIN_MISMATCH, E_CTL_GENERIC_RESUME } :: import("../../diagnostics.yo");
+{ E_USE_OF_MOVED_VALUE, E_ORIGIN_MISMATCH, E_CTL_GENERIC_RESUME, E_FN_DEFINITION_CAPTURES } :: import("../../diagnostics.yo");
 { is_some_type, is_unit_type, is_void_type, is_never_type, is_type_hierarchy_type, is_comptime_string_type, is_comptime_int_type, is_comptime_float_type, is_fn_trait_type } :: import("../../types/guards.yo");
 { type_to_string } :: import("../../types/string.yo");
 { synthesize_types, SynthesizeOptions, TypePair } :: import("../types/synthesizer.yo");
@@ -821,17 +821,22 @@ _check_anon_fn_captures :: (
       // (else it emits `return outer_val;` referencing an undeclared
       // outer variable; the algebraic_effects cee block).
       mark_fn_unemittable(func_id.clone());
+      // E0408, the code a `(fn(...) -> R)(body)` definition's capture
+      // carries too (`raise_fn_definition_capture`): one rule, two forms.
       exn.throw(
         dyn(
           Box.new(
-            format_error_message(
-              tok,
-              `A regular function (using ->) cannot capture outer runtime variables: ${names}.
+            with_code(
+              format_error_message(
+                tok,
+                `A regular function (using ->) cannot capture outer runtime variables: ${names}.
 Use a closure (=> syntax) instead, or refactor the handler to not reference outer variables.
 If this is an effect handler (e.g. Exception.throw), the handler type only accepts -> functions:
 handlers are capture-free by design (docs/en-US/ALGEBRAIC_EFFECTS.md), so a handler body may use
 its own parameters and locals, comptime constants, and builtins (panic, unwind) — record the
 outcome after the guarded call instead (e.g. a result the handler unwinds past).`
+              ),
+              E_FN_DEFINITION_CAPTURES
             )
           )
         )

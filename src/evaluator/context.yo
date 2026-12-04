@@ -17,7 +17,7 @@
 { trial_flag_get, trial_flag_set, t_unit, t_ptr, type_binding_name } :: import("../types/creators.yo");
 { note_move_only_possible, is_drop_trait_name } :: import("../types/utils.yo");
 { EvalValue } :: import("../value.yo");
-{ Environment, make_environment, Variable, Frame, _frame_first_position, snapshot_env, add_variable_to_env, get_variables_from_frame, invalidate_frame_index, new_frame, value_cell_of, variable_value_type, variable_set_value_type, new_environment } :: import("../env.yo");
+{ Environment, make_environment, Variable, Frame, _frame_first_position, snapshot_env, find_variable_in_env, add_variable_to_env, get_variables_from_frame, invalidate_frame_index, new_frame, value_cell_of, variable_value_type, variable_set_value_type, new_environment } :: import("../env.yo");
 {
   AstExpr,
   ExprId,
@@ -145,6 +145,30 @@ SpecContext :: enum(
   Proof
 );
 derive(SpecContext, Copy, Clone);
+/// Where a `fn` definition written in a function body was defined (E0408,
+/// `fn_definition_capture`). Its body env is the caller's env with the
+/// run-time bindings stripped (`_share_def_time_frames`, calls/function-type.yo),
+/// so a read of an enclosing parameter or local misses, or finds a
+/// module-level binding of the same name. This record keeps the scope the
+/// definition is written in, so name resolution can tell those cases apart.
+FnDefSite :: struct(
+  /// The enclosing scope at the definition, unstripped. The caller's live
+  /// frames: the body is evaluated at the definition, before any later
+  /// statement of the caller binds. For a definition inside another one, the
+  /// outer definition's frames for the shared prefix and the middle body's
+  /// own frames above it.
+  env : Environment,
+  /// The caller's frame count: a body-env frame below it is the stripped copy
+  /// of a caller frame, one at or above it belongs to the definition itself.
+  frame_count : usize,
+  /// The id of the caller's innermost frame, which the body env's frame at
+  /// `frame_count - 1` carries too. An env that does not carry it (another
+  /// function's body, evaluated under this context) is not checked.
+  top_frame_id : usize,
+  /// The definition's fid, marked unemittable when the error is raised.
+  fn_id : String
+);
+derive(FnDefSite, Clone);
 /// Evaluation sub-context for a function body or async / test block.
 FuncOrAsyncBlockCtx :: struct(
   kind : FuncOrAsyncBlockKind,
@@ -163,7 +187,10 @@ FuncOrAsyncBlockCtx :: struct(
   (ctfe_live : bool) ?= false,
   /// `EvalContext.ctfe_untaken_arm_depth` at this body's entry: a panic at
   /// a deeper count sits in an arm the execution does not take.
-  (ctfe_arm_depth : usize) ?= usize(0)
+  (ctfe_arm_depth : usize) ?= usize(0),
+  /// Set while the body of a `fn` definition written in a function body is
+  /// evaluated, and inherited by the closures and blocks inside it (E0408).
+  (fn_def_site : Option(FnDefSite)) ?= Option(FnDefSite).None
 );
 derive(FuncOrAsyncBlockCtx, Clone);
 // ---------------------------------------------------------------------------
@@ -1210,7 +1237,10 @@ _hard_swallow_classes :: (fn(msg : &String, include_generated : bool) -> Option(
         // Fifth class: E0619 (decision 49). A `?Sized` binder's misuse is
         // judged at the DEFINITION: the trial is where a `T` bound, returned or
         // stored by value is seen, before any call instantiates the body.
-        ((include_generated && msg.contains(String.from("--> auto-generated://"))) || msg.contains(String.from("Argument count mismatch")) || (msg.contains(String.from("Variable \"")) && msg.contains(String.from("\" not found."))) || msg.contains(String.from("[E0619]"))) => {
+        // Sixth class: E0408, a `fn` definition naming a run-time binding of
+        // the function it is written in. Like the unbound name, it is a fact
+        // of the definition's scope that no call changes.
+        ((include_generated && msg.contains(String.from("--> auto-generated://"))) || msg.contains(String.from("Argument count mismatch")) || (msg.contains(String.from("Variable \"")) && msg.contains(String.from("\" not found."))) || msg.contains(String.from("[E0619]")) || msg.contains(String.from("[E0408]"))) => {
           // The swallowed dyn-message often already carries an "Error: " or
           // "error[E0401]: " prefix; format_error_message adds its own —
           // strip one to avoid "Error: Error:" / "error[E0401]: error[E0401]:".
@@ -4135,6 +4165,91 @@ in_ghost_context :: (fn(ctx : &EvalContext) -> bool)(
     .Proof => true
   )
 );
+/// The `FnDefSite` of a `fn` definition evaluated at `caller_env` under
+/// `ctx`, or `.None` outside a function body (a module-level definition
+/// strips nothing). `fn_id` is the definition's fid.
+fn_def_site_at :: (fn(caller_env : &Environment, ctx : &EvalContext, fn_id : &String) -> Option(FnDefSite))({
+  n := caller_env.frames_len();
+  if(ctx.is_evaluating_function_body_or_async_block.is_none() || (n == usize(0)), {
+    return(Option(FnDefSite).None);
+  });
+  top_id := match(caller_env.frame_at(n - usize(1)), .Some(f) => f.id(), .None => usize(0));
+  // Nested: the caller is itself a definition's body, whose frames below
+  // its own `frame_count` are stripped copies. Its site's frames stand in
+  // for them.
+  site_env := match(
+    match(&ctx.is_evaluating_function_body_or_async_block, .Some(fb) => fb.fn_def_site.clone(), .None => Option(FnDefSite).None),
+    .Some(outer) => if(fn_def_site_applies(&outer, caller_env), {
+      frames := ArrayList(Frame).new();
+      (i : usize) = usize(0);
+      while(i < n, {
+        match(
+          if(i < outer.frame_count, outer.env.frame_at(i), caller_env.frame_at(i)),
+          .Some(f) => frames.push(f),
+          .None => ()
+        );
+        i = (i + usize(1));
+      });
+      make_environment(
+        frames : Rc.new(frames),
+        module_path : Rc.clone(caller_env.module_path()),
+        function_declaration_frame_level : caller_env.function_declaration_frame_level(),
+        frozen : false
+      )
+    }, snapshot_env(caller_env)),
+    .None => snapshot_env(caller_env)
+  );
+  Option(FnDefSite).Some(FnDefSite(env : site_env, frame_count : n, top_frame_id : top_id, fn_id : fn_id.clone()))
+});
+/// Whether `env` is a body env of the definition `site` describes, or a
+/// scope inside it: its frame at `site.frame_count - 1` is the caller's
+/// innermost frame (a stripped copy keeps the frame id).
+fn_def_site_applies :: (fn(site : &FnDefSite, env : &Environment) -> bool)(
+  (site.frame_count > usize(0)) && (env.frames_len() >= site.frame_count) && match(env.frame_at(site.frame_count - usize(1)), .Some(f) => (f.id() == site.top_frame_id), .None => false)
+);
+/// Replace the `FnDefSite` of the body `ctx` evaluates.
+set_fn_def_site :: (fn(ctx : &mut EvalContext, site : Option(FnDefSite)) -> unit)({
+  match(
+    ctx.is_evaluating_function_body_or_async_block.clone(),
+    .Some(fb) => {
+      nfb := fb.clone();
+      nfb.fn_def_site = site;
+      ctx.is_evaluating_function_body_or_async_block = Option(FuncOrAsyncBlockCtx).Some(nfb);
+    },
+    .None => ()
+  );
+});
+/// E0408: the enclosing run-time binding a name read or written in a `fn`
+/// definition's body names, or `.None`. `found` is what the body env's
+/// lookup returned and `found_idx` the frame it was found in (`.None` for a
+/// miss). A binding in the definition's own frames is never one; otherwise
+/// the name is resolved lexically at the definition site, as if nothing had
+/// been stripped, and a run-time parameter or local found there that is not
+/// `found` itself is the capture.
+fn_definition_capture :: (
+  fn(name : &String, found : &Option(Variable), found_idx : Option(usize), env : &Environment, ctx : &EvalContext) -> Option(Variable)
+)(
+  match(
+    &ctx.is_evaluating_function_body_or_async_block,
+    .Some(fb) => match(
+      &fb.fn_def_site,
+      .Some(site) => cond(
+        (match(found_idx, .Some(i) => (i >= site.frame_count), .None => false) || !fn_def_site_applies(site, env)) => Option(Variable).None,
+        true => match(
+          find_variable_in_env(&site.env, name),
+          .Some(d) => cond(
+            (d.*.is_compile_time_only() || d.*.is_module_level()) => Option(Variable).None,
+            match(found, .Some(v) => (v.*.*.id() == d.*.id()), .None => false) => Option(Variable).None,
+            true => Option(Variable).Some(d)
+          ),
+          .None => Option(Variable).None
+        )
+      ),
+      .None => Option(Variable).None
+    ),
+    .None => Option(Variable).None
+  )
+);
 create_function_body_evaluation_context :: (
   fn(
     function_type : &TypeValue,
@@ -4148,7 +4263,11 @@ create_function_body_evaluation_context :: (
     kind : FuncOrAsyncBlockKind.FunctionBody,
     func_type : Option(TypeValue).Some(Rc.clone(function_type)),
     func_value : Option(EvalValue).Some(Rc.clone(function_value.*)),
-    eval_env : snapshot_env(env)
+    eval_env : snapshot_env(env),
+    // A closure or block inside a `fn` definition's body reads the same
+    // enclosing scope; a definition's own site replaces it
+    // (`set_fn_def_site`, calls/function-type.yo).
+    fn_def_site : match(&ctx.is_evaluating_function_body_or_async_block, .Some(fb) => fb.fn_def_site.clone(), .None => Option(FnDefSite).None)
   );
   // Compute enclosing function's return type.
   // If the parent is a function body, the enclosing return type is its return type.
@@ -4279,6 +4398,11 @@ export(
   LoadModuleResult,
   FuncOrAsyncBlockKind,
   FuncOrAsyncBlockCtx,
+  FnDefSite,
+  fn_def_site_at,
+  fn_def_site_applies,
+  set_fn_def_site,
+  fn_definition_capture,
   SpecContext,
   in_ghost_context,
   fn_ctx_returns_comptime,

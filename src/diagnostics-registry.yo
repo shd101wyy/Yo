@@ -34,6 +34,7 @@ json :: import("std/encoding/json");
   E_NOT_DEFINED,
   E_PRIVATE_MEMBER,
   E_RESERVED_NAME,
+  E_FN_DEFINITION_CAPTURES,
   E_INCOMPATIBLE_TYPES,
   E_TRAIT_NOT_IMPLEMENTED,
   E_ARGUMENT_COUNT_MISMATCH,
@@ -412,6 +413,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "pragma(Pragma.AllowUnsafe);\nextern(\"Yo\", mylib_retain : (fn(cell : *void) -> *void));\nmain :: (fn() -> unit)(());\nexport(main);\n",
       "`__yo_incr_rc` is the compiler's reference-count builtin: a call reaches the builtin, never this declaration. A symbol of your own library takes its own name.",
       "`__yo_incr_rc` 是编译器的引用计数内建：调用到达的是内建，而不是这条声明。你自己库中的符号应使用自己的名字。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_FN_DEFINITION_CAPTURES,
+      "a `fn` definition does not capture",
+      "`fn` 定义不捕获",
+      "A function definition names a run-time parameter or local of the function it is written in.",
+      "函数定义使用了它所在函数的运行期参数或局部变量。",
+      "A `(fn(...) -> R)(body)` or `->` function is a compile-time item, one C function with no environment, whether it is bound with `::` or `:=`. Its body sees module-level names, the compile-time names of the enclosing scope (a `comptime` parameter, a `generic(...)` binder, an earlier local `::` constant or type) and its own parameters. A run-time name of the enclosing function is not skipped in favour of a module-level binding of the same name: it is this error, for a read and for a write. Pass the value in as a parameter, or write a closure, which captures by value: `f := Impl(Fn(...) -> R)(body)`, or `(f : Impl(Fn(...) -> R)) = ((...) => body)`. There are two repairs, so `yo fix` offers none.",
+      "`(fn(...) -> R)(body)` 或 `->` 函数是编译期条目：一个没有环境的 C 函数，无论用 `::` 还是 `:=` 绑定。它的函数体能看到模块级名字、外层作用域的编译期名字（`comptime` 参数、`generic(...)` 绑定、更早的局部 `::` 常量或类型）以及它自己的参数。外层函数的运行期名字不会被跳过而改用同名的模块级绑定：无论读还是写，都是这个错误。请把值作为参数传入，或写一个按值捕获的闭包：`f := Impl(Fn(...) -> R)(body)`，或 `(f : Impl(Fn(...) -> R)) = ((...) => body)`。修复方式有两种，所以 `yo fix` 不提供修复。",
+      "outer :: (fn(k : i32) -> i32)({\n  bump :: (fn() -> i32)(k + i32(1));\n  bump()\n});\nmain :: (fn() -> unit)({\n  _r := outer(i32(7));\n});\nexport(main);\n",
+      "outer :: (fn(k : i32) -> i32)({\n  bump := Impl(Fn() -> i32)(k + i32(1));\n  bump()\n});\nmain :: (fn() -> unit)({\n  _r := outer(i32(7));\n});\nexport(main);\n",
+      "`k` is a parameter of `outer`; `bump` is a `fn` definition with no environment to hold it. The closure `Impl(Fn() -> i32)(...)` captures `k` by value.",
+      "`k` 是 `outer` 的参数；`bump` 是一个 `fn` 定义，没有可以保存它的环境。闭包 `Impl(Fn() -> i32)(...)` 按值捕获 `k`。"
     )
   );
   out.push(
