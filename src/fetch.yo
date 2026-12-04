@@ -12,7 +12,11 @@
 pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { println } :: import("std/fmt");
-{ Command } :: import("std/process/command");
+{ Command, Output } :: import("std/process/command");
+{ env } :: import("std/env");
+base64 :: import("std/encoding/base64");
+{ Duration } :: import("std/time/duration");
+{ sleep } :: import("std/time/sleep");
 { AnyError, Exception, IoExn } :: import("std/error");
 { ArrayList } :: import("std/collections/array-list");
 { Path } :: import("std/path");
@@ -526,6 +530,182 @@ git_command :: (fn() -> Command)({
   cmd = cmd.env(String.from("GIT_ASKPASS"), String.from("echo"));
   cmd
 });
+/// The credentials sent to one HTTPS remote: git reads `config_key` =
+/// `header` from the environment (`GIT_CONFIG_COUNT`), so the token appears in
+/// no argument list.
+GitAuth :: struct(
+  /// `http.https://<host>/.extraheader`.
+  config_key : String,
+  /// `Authorization: Basic <base64 of x-access-token:<token>>`.
+  header : String,
+  /// The environment variable the token came from (named in errors; the
+  /// token itself never is).
+  source_var : String
+);
+/// The `host[:port]` of an `https://` URL, lower-cased, or `.None` for any
+/// other URL and for one that already carries credentials (`user@host`).
+https_authority :: (fn(url : &String) -> Option(String))({
+  prefix := String.from("https://");
+  if(!url.to_lowercase().starts_with(prefix.clone()), return(Option(String).None));
+  rest := url.substring(prefix.len(), url.len());
+  authority := match(rest.find(String.from("/")), .Some(k) => rest.substring(usize(0), k), .None => rest);
+  if(authority.contains(String.from("@")) || (authority.len() == usize(0)), return(Option(String).None));
+  Option(String).Some(authority.to_lowercase())
+});
+/// `YO_GIT_TOKEN_<HOST>`: the host (no port) upper-cased, every byte that is
+/// not a letter or digit written `_` (`codeberg.org` → `YO_GIT_TOKEN_CODEBERG_ORG`).
+git_token_var :: (fn(authority : &String) -> String)({
+  host := match(authority.find(String.from(":")), .Some(k) => authority.substring(usize(0), k), .None => authority.clone());
+  out := String.from("YO_GIT_TOKEN_");
+  upper := host.to_uppercase();
+  (i : usize) = usize(0);
+  while(i < upper.len(), {
+    b := upper.byte_at(i);
+    alnum := (((b >= u8(48)) && (b <= u8(57))) || ((b >= u8(65)) && (b <= u8(90))));
+    out.push_str(if(alnum, upper.substring(i, i + usize(1)), String.from("_")));
+    i = (i + usize(1));
+  });
+  out
+});
+/// A non-empty environment variable, or `.None`.
+_env_nonempty :: (fn(name : &String) -> Option(String))(
+  match(env.var(name), .Ok(v) => if(v.len() > usize(0), Option(String).Some(v), Option(String).None), .Err(_) => Option(String).None)
+);
+/// The token sent to `url` (plans/backlog/PACKAGE_SOURCES_AND_MIRRORS.md,
+/// stage 1 item 2): `YO_GIT_TOKEN_<HOST>` for any HTTPS host, else, for
+/// `github.com`, `GITHUB_TOKEN` and then `GH_TOKEN` (the variables the
+/// installers and GitHub Actions use). Nothing for ssh, local and `file://`
+/// remotes, or a URL that names its own user.
+git_auth_for_url :: (fn(url : &String) -> Option(GitAuth))({
+  authority := match(https_authority(url), .Some(a) => a, .None => return(Option(GitAuth).None));
+  host_var := git_token_var(&authority);
+  (source_var : String) = host_var.clone();
+  (token : Option(String)) = _env_nonempty(&host_var);
+  if(token.is_none() && (authority == "github.com"), {
+    source_var = String.from("GITHUB_TOKEN");
+    token = _env_nonempty(&source_var);
+  });
+  if(token.is_none() && (authority == "github.com"), {
+    source_var = String.from("GH_TOKEN");
+    token = _env_nonempty(&source_var);
+  });
+  match(
+    token,
+    .None => Option(GitAuth).None,
+    .Some(t) => Option(GitAuth).Some(
+      GitAuth(
+        config_key : `http.https://${authority}/.extraheader`,
+        header : `Authorization: Basic ${base64.encode(`x-access-token:${t}`.to_bytes())}`,
+        source_var : source_var
+      )
+    )
+  )
+});
+/// `git_command()` for a child that talks to the remote `url`, carrying the
+/// remote's token when the environment has one (`git_auth_for_url`).
+git_remote_command :: (fn(url : &String) -> Command)({
+  mut(cmd) := git_command();
+  match(
+    git_auth_for_url(url),
+    .Some(auth) => {
+      cmd = cmd.env(String.from("GIT_CONFIG_COUNT"), String.from("1"));
+      cmd = cmd.env(String.from("GIT_CONFIG_KEY_0"), auth.config_key.clone());
+      cmd = cmd.env(String.from("GIT_CONFIG_VALUE_0"), auth.header.clone());
+    },
+    .None => ()
+  );
+  cmd
+});
+/// Did git's stderr say the remote wants credentials it was not given (or
+/// refused the ones it was)? Prompts are disabled, so an HTTPS remote that
+/// asks for a login fails with one of these.
+is_auth_refusal :: (fn(stderr : &String) -> bool)({
+  text := stderr.to_lowercase();
+  markers := ArrayList(String).new();
+  markers.push(String.from("authentication failed"));
+  markers.push(String.from("could not read username"));
+  markers.push(String.from("could not read password"));
+  markers.push(String.from("terminal prompts disabled"));
+  markers.push(String.from("invalid username or password"));
+  markers.push(String.from("http basic: access denied"));
+  markers.push(String.from("the requested url returned error: 401"));
+  markers.push(String.from("the requested url returned error: 403"));
+  for(&markers, m => {
+    if(text.contains(m.clone()), return(true));
+  });
+  false
+});
+/// What to tell the user when `url` asked for authentication.
+auth_refusal_message :: (fn(url : &String) -> String)(
+  match(
+    git_auth_for_url(url),
+    .Some(auth) => `the remote ${url} refused the token in ${auth.source_var}: check that it can read the repository, or use an ssh URL`,
+    .None => match(
+      https_authority(url),
+      .Some(a) => if(
+        a == "github.com",
+        `the remote ${url} asked for authentication: set GITHUB_TOKEN (or ${git_token_var(&a)}) or use an ssh URL`,
+        `the remote ${url} asked for authentication: set ${git_token_var(&a)} or use an ssh URL`
+      ),
+      .None => `the remote ${url} asked for authentication: configure git credentials for it, or use an ssh URL`
+    )
+  )
+);
+/// The last non-empty line of git's stderr ("" when it said nothing).
+_last_stderr_line :: (fn(out : &Output) -> String)({
+  lines := String.from_bytes(out.stderr.clone()).split(String.from("\n"));
+  (last : String) = String.new();
+  for(&lines, l => {
+    t := l.trim();
+    if(t.len() > usize(0), {
+      last = t;
+    });
+  });
+  last
+});
+/// Why a remote git child failed, for an error message: the authentication
+/// advice, or git's own last line.
+remote_failure_detail :: (fn(url : &String, out : &Output) -> String)(
+  if(
+    is_auth_refusal(String.from_bytes(out.stderr.clone())),
+    auth_refusal_message(url),
+    {
+      line := _last_stderr_line(out);
+      if(line.len() == usize(0), String.from("git said nothing"), line)
+    }
+  )
+);
+/// Is `url` reached over a network (not a local path or `file://`)? Only
+/// those are retried.
+_is_network_remote :: (fn(url : &String) -> bool)(
+  !is_local_git_path(url) && !url.starts_with(String.from("file://"))
+);
+/// `git <args>` against the remote `url` (`git_remote_command`), stdout and
+/// stderr captured. A failure over the network that is not an authentication
+/// refusal is tried once more after two seconds: a busy forge's transient
+/// refusal is the common case, and one retry is all a CI run can afford.
+git_remote_output :: (
+  fn(
+    url : &String,
+    args : &ArrayList(String),
+    io : Io
+  ) -> Impl(Future(Result(Output, AnyError), Io))
+)({
+  owned_url := url.clone();
+  owned_args := args.clone();
+  io.async((e : Io) => {
+    first_cmd := git_remote_command(&owned_url).args(&owned_args);
+    first := try(e.await(first_cmd.output(e), e));
+    retry := (!first.status.success() && _is_network_remote(&owned_url) && !is_auth_refusal(String.from_bytes(first.stderr.clone())));
+    if(!retry, {
+      return(.Ok(first));
+    });
+    e.await(sleep(Duration.from_secs(i64(2)), e), e);
+    second_cmd := git_remote_command(&owned_url).args(&owned_args);
+    second := try(e.await(second_cmd.output(e), e));
+    .Ok(second)
+  })
+});
 /// The commit SHA named by `git ls-remote` output for ONE ref.
 ///
 /// An ANNOTATED tag answers on two lines — `<tagobj>\trefs/tags/v1` and the
@@ -579,15 +759,18 @@ resolve_git_ref :: (
   owned_url := url.clone();
   owned_ref := ref_.clone();
   io.async((e : Io) => {
-    mut(cmd) := git_command();
-    cmd = cmd.arg(String.from("ls-remote"));
-    cmd = cmd.arg(String.from("--"));
-    cmd = cmd.arg(&owned_url);
-    cmd = cmd.arg(owned_ref.clone());
+    args := ArrayList(String).new();
+    args.push(String.from("ls-remote"));
+    args.push(String.from("--"));
+    args.push(owned_url.clone());
+    args.push(owned_ref.clone());
     // Ask for the PEELED ref too: without a pattern matching it, git omits the
     // `<ref>^{}` line and an annotated tag answers with its tag OBJECT alone.
-    cmd = cmd.arg(`${owned_ref}^{}`);
-    out := try(e.await(cmd.output(e), e));
+    args.push(`${owned_ref}^{}`);
+    out := try(e.await(git_remote_output(&owned_url, &args, e), e));
+    if(!out.status.success(), {
+      return(.Err(dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, `git ls-remote failed for ${owned_url}: ${remote_failure_detail(&owned_url, &out)}`)))));
+    });
     text := String.from_bytes(out.stdout.clone()).trim();
     if(text.len() == usize(0), {
       // Assume ref is already a commit SHA
@@ -675,16 +858,16 @@ ensure_mirror :: (
       println(`  mirroring ${owned_url}...`);
     });
     tmp := `${mirror}.tmp-${_random_suffix()}`;
-    mut(cmd) := git_command();
-    cmd = cmd.arg(String.from("clone"));
-    cmd = cmd.arg(String.from("--mirror"));
-    cmd = cmd.arg(String.from("--quiet"));
-    cmd = cmd.arg(String.from("--"));
-    cmd = cmd.arg(owned_url.clone());
-    cmd = cmd.arg(tmp.clone());
-    status := try(e.await(cmd.status(e), e));
-    if(!status.success(), {
-      return(.Err(dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, `git clone --mirror failed for ${owned_url}`)))));
+    args := ArrayList(String).new();
+    args.push(String.from("clone"));
+    args.push(String.from("--mirror"));
+    args.push(String.from("--quiet"));
+    args.push(String.from("--"));
+    args.push(owned_url.clone());
+    args.push(tmp.clone());
+    out := try(e.await(git_remote_output(&owned_url, &args, e), e));
+    if(!out.status.success(), {
+      return(.Err(dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, `git clone --mirror failed for ${owned_url}: ${remote_failure_detail(&owned_url, &out)}`)))));
     });
     try(e.await(rename(Path.new(&tmp), Path.new(mirror.clone()), e), e));
     .Ok(mirror)
@@ -739,33 +922,37 @@ _mirror_has_commit :: (
     .Ok(out.status.success())
   })
 });
-/// Run one `git --git-dir <mirror> fetch --quiet origin [what]`; the exit
-/// status is not an error by itself (the commit check afterwards decides).
+/// Run one `git --git-dir <mirror> fetch --quiet origin [what]` (`url` is the
+/// mirror's origin, for its token and retry); the exit status is not an error
+/// by itself (the commit check afterwards decides), so the output is returned
+/// for the message.
 _mirror_fetch :: (
   fn(
     mirror : &String,
+    url : &String,
     what : &Option(String),
     io : Io
-  ) -> Impl(Future(Result(unit, AnyError), Io))
+  ) -> Impl(Future(Result(Output, AnyError), Io))
 )({
   owned_what := what.clone();
   owned_mirror := mirror.clone();
+  owned_url := url.clone();
   io.async((e : Io) => {
-    mut(cmd) := git_command();
-    cmd = cmd.arg(String.from("--git-dir"));
-    cmd = cmd.arg(&owned_mirror);
-    cmd = cmd.arg(String.from("fetch"));
-    cmd = cmd.arg(String.from("--quiet"));
-    cmd = cmd.arg(String.from("origin"));
+    args := ArrayList(String).new();
+    args.push(String.from("--git-dir"));
+    args.push(owned_mirror.clone());
+    args.push(String.from("fetch"));
+    args.push(String.from("--quiet"));
+    args.push(String.from("origin"));
     match(
       &owned_what,
       .Some(w) => {
-        cmd = cmd.arg(w.clone());
+        args.push(w.clone());
       },
       .None => ()
     );
-    _ := try(e.await(cmd.status(e), e));
-    .Ok(())
+    out := try(e.await(git_remote_output(&owned_url, &args, e), e));
+    .Ok(out)
   })
 });
 /// Bring `commit` into the mirror: nothing when it is already there, else a
@@ -796,13 +983,20 @@ ensure_commit :: (
     if(verbose, {
       println(`  fetching ${owned_url}...`);
     });
-    try(e.await(_mirror_fetch(owned_mirror.clone(), Option(String).None, e), e));
+    all_refs := try(e.await(_mirror_fetch(owned_mirror.clone(), owned_url.clone(), Option(String).None, e), e));
+    // A refused login is not a missing commit: say so before trying more.
+    if(!all_refs.status.success() && is_auth_refusal(String.from_bytes(all_refs.stderr.clone())), {
+      return(.Err(dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, auth_refusal_message(&owned_url))))));
+    });
     has_after_fetch := try(e.await(_mirror_has_commit(owned_mirror.clone(), owned_commit.clone(), e), e));
     if(has_after_fetch, {
       return(.Ok(()));
     });
-    try(e.await(_mirror_fetch(owned_mirror.clone(), Option(String).Some(owned_commit.clone()), e), e));
+    direct := try(e.await(_mirror_fetch(owned_mirror.clone(), owned_url.clone(), Option(String).Some(owned_commit.clone()), e), e));
     has_after_direct := try(e.await(_mirror_has_commit(owned_mirror.clone(), owned_commit.clone(), e), e));
+    if(!has_after_direct && !all_refs.status.success(), {
+      return(.Err(dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, `git fetch failed for ${owned_url}: ${remote_failure_detail(&owned_url, &all_refs)}`)))));
+    });
     if(!has_after_direct, {
       return(
         .Err(
@@ -810,7 +1004,7 @@ ensure_commit :: (
             Box.new(
               format_coded_error(
                 E_DEP_FETCH_FAILED,
-                `commit ${owned_commit} of ${owned_url} could not be fetched (not reachable from any ref, and the remote refuses direct commit fetches)`
+                `commit ${owned_commit} of ${owned_url} could not be fetched (not reachable from any ref, and the remote refuses direct commit fetches: ${remote_failure_detail(&owned_url, &direct)})`
               )
             )
           )
@@ -1392,6 +1586,15 @@ export(
   compute_content_hash,
   compute_v2_content_hash,
   git_command,
+  GitAuth,
+  https_authority,
+  git_token_var,
+  git_auth_for_url,
+  git_remote_command,
+  is_auth_refusal,
+  auth_refusal_message,
+  remote_failure_detail,
+  git_remote_output,
   commit_from_ls_remote,
   resolve_git_ref,
   StoreLock,

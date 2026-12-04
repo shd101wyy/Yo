@@ -1112,6 +1112,17 @@ One flat import namespace per project means one version per dependency name, so 
 
 `yo.lock` records the resolved graph — commit it to version control. Entries for packages nothing depends on any more are pruned on the next `yo install`.
 
+#### Authentication and retries
+
+`yo` runs `git` with prompts disabled, so a remote that asks for a login fails instead of waiting for an answer. For an HTTPS remote, `yo` sends a token from the environment when one is set:
+
+| Variable | Sent to |
+| --- | --- |
+| `YO_GIT_TOKEN_<HOST>` | that host; `<HOST>` is the host name upper-cased with every other character as `_` (`YO_GIT_TOKEN_CODEBERG_ORG` for `codeberg.org`) |
+| `GITHUB_TOKEN`, then `GH_TOKEN` | `github.com` (in GitHub Actions, `GITHUB_TOKEN: ${{ github.token }}` in the step's `env`) |
+
+The token reaches `git` through the environment as an `Authorization` header, never on a command line, and no message prints it. A remote that still asks for a login fails with E1501 saying which variable to set, or that the remote refused the token it was given; an ssh URL (`git@github.com:user/repo.git`) uses your ssh keys instead. Your own git configuration (credential helpers, `url.<base>.insteadOf`) is still consulted. A network fetch that fails for any other reason is tried once more after two seconds.
+
 ### Path Dependencies (Local)
 
 ```toml
