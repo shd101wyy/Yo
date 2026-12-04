@@ -91,7 +91,7 @@ pragma(Pragma.AllowUnsafe);
 { is_flowable_expr, flow_options_default, FlowOptions }
 :: import("../../types/flowability.yo");
 { throw_unwind_type_mismatch, UNWIND_WITHOUT_ENCLOSING_FN } :: import("./unwind.yo");
-{ type_representation_contains_raw_ptr, type_needs_drop, type_requires_explicit_copy, type_is_second_class, is_future_value_type, type_carries_origin } :: import("../../types/utils.yo");
+{ type_representation_contains_raw_ptr, type_needs_drop, type_requires_explicit_copy, type_is_second_class, is_future_value_type, type_carries_origin, type_holds_scoped_handle } :: import("../../types/utils.yo");
 { is_temp_variable_name, is_any_temp_variable_name, debug_knob } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
 { synthesized_drop_expr } :: import("../../parser.yo");
@@ -133,8 +133,12 @@ pragma(Pragma.AllowUnsafe);
   deref_exempt_mark,
   deref_exempt_clear,
   audit_copy_trait_enabled,
-  audit_print_implicit_copy
+  audit_print_implicit_copy,
+  reject_unjoined_scoped_handle,
+  scoped_handle_exit_phrase
 } :: import("../utils.yo");
+{ RefCell } :: import("std/sync/refcell");
+{ replace } :: import("std/mem");
 { Token } :: import("../../token.yo");
 { Exception } :: import("std/error");
 // ---------------------------------------------------------------------------
@@ -688,6 +692,11 @@ _is_fn_signature_with_result :: (fn(e : &AstExpr) -> bool)(
     Rc(.Atom(_, _)) => false
   )
 );
+/// An exit at which a value holding a scoped task's handle would be dropped
+/// (the AFA-4c ruling's D3), found by `_attach_if_cleanup_needs_drop`.
+_UnjoinedExit :: struct(v : Variable, exit : AstExpr);
+derive(_UnjoinedExit, Clone);
+(g_unjoined_exits : RefCell(ArrayList(_UnjoinedExit))) = RefCell(ArrayList(_UnjoinedExit)).new(ArrayList(_UnjoinedExit).new());
 /// If `variable` is still initialized at `cleanup_point` on the `expr`
 /// return/unwind path, and its init is at-or-before that point which is strictly
 /// before its consumption on that path (`consumed`; `.None` when no move lies
@@ -711,6 +720,11 @@ _attach_if_cleanup_needs_drop :: (fn(expr : &AstExpr, cleanup_point : &Token, va
       init_ok := (latest.*.is_parameter() || _m3_token_is_at_or_before(init_tok, cleanup_point));
       before_move := match(consumed, .Some(ct) => _m3_token_is_before(cleanup_point, &ct.*), .None => true);
       if(init_ok && before_move, {
+        // The AFA-4c ruling's D3, at this exit: reported by the driver,
+        // which holds the exception (`_flush_unjoined_exits`).
+        if(type_holds_scoped_handle(&variable_value_type(variable)), {
+          g_unjoined_exits.with_mut({ variable : variable.clone(), ex : Rc.clone(expr.*) }(xs) => xs.push(_UnjoinedExit(v : variable, exit : ex)));
+        });
         existing := match(expr_info_early_return_only_deferred_drop_expressions(&ei), .Some(l) => l, .None => ArrayList(AstExpr).new());
         (found : bool) = false;
         (fi : usize) = usize(0);
@@ -731,6 +745,15 @@ _attach_if_cleanup_needs_drop :: (fn(expr : &AstExpr, cleanup_point : &Token, va
       });
     }
   );
+});
+/// Report the first exit `_attach_if_cleanup_needs_drop` found since the
+/// last flush (D3), and forget the rest.
+_flush_unjoined_exits :: (fn(ctx : &EvalContext, exn : Exception) -> unit)({
+  if(g_unjoined_exits.with(xs => xs.len()) == usize(0), {
+    return(());
+  });
+  xs := g_unjoined_exits.with_mut(xs => replace(xs, ArrayList(_UnjoinedExit).new()));
+  match(xs.get_cloned(usize(0)), .Some(u) => reject_unjoined_scoped_handle(&u.v, &scoped_handle_exit_phrase(&u.exit), ast_expr_token(&u.exit), ctx, exn), .None => ());
 });
 /// Recursively attach `drop_expr` (for `variable`) to every return/unwind in
 /// `expr` where the variable is live-but-not-yet-consumed.
@@ -1453,6 +1476,10 @@ _schedule_scope_end_drops :: (
     match(
       to_drop.get_cloned(di),
       .Some(v) => {
+        // The AFA-4c ruling's D3: a scoped task's handle is joined, never
+        // dropped at a block's end. An unbound temporary ends with its
+        // statement.
+        reject_unjoined_scoped_handle(&v, &if(is_any_temp_variable_name(&v.*.name), String.from("the end of this statement"), String.from("the end of its block")), &v.*.token, ctx, exn);
         drop_expr := synthesized_drop_expr(&v.*.name, exn);
         evaluated := evaluate_expression_raw(&drop_expr, env, ctx, exn);
         deferred.push(evaluated);
@@ -2980,6 +3007,7 @@ _evaluate_begin_expression_impl :: (
                   match(begin_args.get_cloned(cdai), .Some(carg) => _attach_early_return_only_drop_to_returns(&carg, &cv, &c_drop, ctx), .None => ());
                   cdai = (cdai + usize(1));
                 });
+                _flush_unjoined_exits(ctx, exn);
               }),
               .None => ()
             );
@@ -3056,6 +3084,7 @@ _evaluate_begin_expression_impl :: (
                 );
                 dai = (dai + usize(1));
               });
+              _flush_unjoined_exits(ctx, exn);
             });
           },
           .None => ()
@@ -3098,6 +3127,7 @@ _evaluate_begin_expression_impl :: (
                   match(begin_args.get_cloned(pdai), .Some(parg) => _attach_early_return_only_drop_to_returns(&parg, &pev, &p_evaluated, ctx), .None => ());
                   pdai = (pdai + usize(1));
                 });
+                _flush_unjoined_exits(ctx, exn);
               });
             },
             .None => ()
@@ -3352,6 +3382,7 @@ attach_consumed_binding_exit_drops :: (fn(body : &AstExpr, v : &Variable, env : 
   evaluated := evaluate_expression_raw(synthesized_drop_expr(&v.*.*.name, exn), env, ctx, exn);
   _attach_early_return_only_drop_to_returns(body, v, &evaluated, ctx);
   _attach_consumed_drop_to_loop_exits(body, v, &evaluated, ctx);
+  _flush_unjoined_exits(ctx, exn);
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(body)),
     .Some(bi) => {

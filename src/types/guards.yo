@@ -102,6 +102,17 @@ is_prelude_io_struct :: (fn(t : &TypeValue) -> bool)(
     _ => false
   )
 );
+/// Whether a future's effect row is exactly `Io` (the E-6 ruling): AFA-3
+/// embeds only such bodies, any other row keeps the cell until AFA-7, and
+/// only such a body starts a scoped child (the AFA-4c ruling's D5). Shared by
+/// the evaluator and codegen, so check and embedding cannot disagree.
+frame_row_is_io :: (fn(future_trait_type : &TypeValue) -> bool)(
+  match(
+    future_trait_type,
+    Rc(.FutureTraitT({ effect_types : ets })) => ((ets.len() == usize(1)) && match(ets.get(usize(0)), .Some(e0) => is_prelude_io_struct(&e0), .None => false)),
+    _ => false
+  )
+);
 /// Whether `t` is the prelude's `Allocator` struct: two raw words (a context
 /// and a vtable) that safe code holds and passes on as an opaque handle, as
 /// the placement argument `(alloc : Option(Allocator)) ?= .None`
@@ -1359,6 +1370,7 @@ export(
   enum_decls_differ,
   type_decl_module,
   is_prelude_io_struct,
+  frame_row_is_io,
   is_prelude_allocator_struct,
   AdoptedExternCType,
   register_adopted_extern_c_type,

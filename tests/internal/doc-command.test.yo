@@ -13,7 +13,7 @@
 /// to their types (issues/fixed/yo-doc-without-std-path-silently-emits-token-only-docs.md).
 { String } :: import("std/string");
 { Path } :: import("std/path");
-{ Exception, IoExn } :: import("std/error");
+{ Exception } :: import("std/error");
 { write_string, read, exists } :: import("std/fs/file");
 { create_dir_all } :: import("std/fs/dir");
 { TempDir } :: import("std/fs/temp");
@@ -22,8 +22,8 @@
 /// Write `text` to `<root>/<rel>`, creating parent directories.
 _put :: (fn(root : &String, rel : &String, text : &String, io : Io, exn : Exception) -> unit)({
   path := Path.new(root).join(Path.new(rel));
-  io.await(create_dir_all(path.parent().unwrap_or(Path.new(String.from("."))), io), IoExn(io : io, exn : exn));
-  io.await(write_string(&path, text, io), IoExn(io : io, exn : exn));
+  match(io.await(create_dir_all(path.parent().unwrap_or(Path.new(String.from("."))), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+  match(io.await(write_string(&path, text, io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
 });
 /// A directory with one loadable module and one that fails evaluation (an
 /// unbound name) but lexes fine, so the token-only fallback documents it.
@@ -85,7 +85,7 @@ test("a degraded module fails the run unless --allow-token-only is passed", {
       }
     )
   );
-  td := io.await(TempDir.new(io), IoExn(io : io, exn : exn));
+  td := match(io.await(TempDir.new(io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
   base := td.path().to_string();
   root := _write_fixture(base.clone(), io, exn);
   out := `${base}/out`;
@@ -117,7 +117,7 @@ test("--allow-token-only renders, with members on their types and no unexported 
       }
     )
   );
-  td := io.await(TempDir.new(io), IoExn(io : io, exn : exn));
+  td := match(io.await(TempDir.new(io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
   base := td.path().to_string();
   root := _write_fixture(base.clone(), io, exn);
   out := `${base}/out2`;
@@ -125,7 +125,7 @@ test("--allow-token-only renders, with members on their types and no unexported 
   json_path := Path.new(out.clone()).join(Path.new(String.from("doc.json")));
   wrote := io.await(exists(&json_path, io), io);
   assert(wrote, "the opt-in run renders its output");
-  json := String.from_bytes(io.await(read(&json_path, io), IoExn(io : io, exn : exn)));
+  json := String.from_bytes(match(io.await(read(&json_path, io), io), .Ok(v) => v, .Err(err) => exn.throw(err)));
   // The loadable module documents through the evaluator.
   assert(json.contains(String.from("\"name\": \"fine\"")), "ok.yo's export is documented");
   // The degraded module's type entry carries its own and its members' docs.
@@ -146,7 +146,7 @@ test("a fully loadable tree never needs the flag", {
       }
     )
   );
-  td := io.await(TempDir.new(io), IoExn(io : io, exn : exn));
+  td := match(io.await(TempDir.new(io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
   base := td.path().to_string();
   root := `${base}/clean`;
   _put(

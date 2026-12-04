@@ -529,6 +529,136 @@ register_capture_borrows :: (fn(struct_id : &String, borrows : &ArrayList(Captur
   struct_id_owned := struct_id.clone();
   g_capture_borrows.with_mut({ borrows_owned, struct_id_owned }(m) => m.insert(struct_id_owned, borrows_owned.clone()));
 });
+/// The root name of the borrow entry every `ScopedJoinHandle` carries (the
+/// AFA-4c ruling, D2; plans/backlog/ALLOCATION_FREE_ASYNC.md §2): "the frame
+/// that started its task". It names no binding, so no place is frozen by it
+/// and no parameter roots it; it makes the handle second-class whatever the
+/// task's future borrows, and it is how a value that holds a handle (a
+/// field, a capture, the future `join` returns) is recognized: the entry
+/// travels with the existing propagation of capture-list borrows.
+SCOPED_TASK_ROOT :: "__yo_scoped_task";
+/// The reserved entry `SCOPED_TASK_ROOT`.
+scoped_task_borrow :: (fn() -> CaptureBorrow)(
+  CaptureBorrow(
+    label : String.from(SCOPED_TASK_ROOT),
+    is_mut : false,
+    root_id : usize(0),
+    root_name : String.from(SCOPED_TASK_ROOT),
+    path : ArrayList(String).new(),
+    root_is_value_param : false,
+    through_value : false,
+    assumed : false,
+    site : String.new()
+  )
+);
+/// The `ScopedJoinHandle` instances `note_scoped_handle_type` has seen, by
+/// struct id. Empty in a program that starts no scoped child, which keeps
+/// `type_holds_scoped_handle` free there.
+(g_scoped_handle_types : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
+/// The struct `struct_id` is a `ScopedJoinHandle` instance: give it the
+/// reserved entry (`SCOPED_TASK_ROOT`). Called where `io.spawn_scoped` makes
+/// one, which also arms the fast path of every second-class check.
+note_scoped_handle_type :: (fn(struct_id : &String) -> unit)({
+  if(capture_struct_borrows(struct_id).is_some(), {
+    return(());
+  });
+  bs := ArrayList(CaptureBorrow).new();
+  bs.push(scoped_task_borrow());
+  register_capture_borrows(struct_id, &bs);
+  sid := struct_id.clone();
+  g_scoped_handle_types.with_mut({ sid }(m) => {
+    _old := m.insert(sid, true);
+  });
+});
+/// `t` is a `ScopedJoinHandle` itself, not a value holding one: the struct
+/// `note_scoped_handle_type` recorded at an `io.spawn_scoped` call (a
+/// type-function instance carries no name of its own to match).
+is_scoped_join_handle_type :: (fn(t : &TypeValue) -> bool)(
+  (g_scoped_handle_types.with(m => m.len()) > usize(0)) && match(
+    resolve_struct_shell(t),
+    Rc(.Struct({ id : sj_sid })) => g_scoped_handle_types.with({ sj_sid : sj_sid.clone() }(m) => m.contains_key(&sj_sid)),
+    _ => false
+  )
+);
+/// The borrow entry `b` is the reserved one of a `ScopedJoinHandle`.
+is_scoped_task_borrow :: (fn(b : &CaptureBorrow) -> bool)(b.root_name == SCOPED_TASK_ROOT);
+/// A value of `ty` holds a `ScopedJoinHandle` (the AFA-4c ruling, §2): the
+/// handle itself, or a value reaching one through a field, a capture or a
+/// future's captures.
+type_holds_scoped_handle :: (fn(ty : &TypeValue) -> bool)({
+  if(g_scoped_handle_types.with(m => m.len()) == usize(0), {
+    return(false);
+  });
+  seen := ArrayList(String).new();
+  _holds_scoped_inner(ty, &mut seen, u32(0))
+});
+/// `type_holds_scoped_handle`'s walk, the paths `_collect_type_borrows_inner`
+/// takes: a future's origin, struct and record fields, tuple and array
+/// elements, enum payloads, a resolved type variable. Each nominal is
+/// visited once; a pointer or a cell stops the walk.
+_holds_scoped_inner :: (fn(ty_in : &TypeValue, seen : &mut ArrayList(String), depth : u32) -> bool)({
+  ty := resolve_enum_shell(resolve_struct_shell(ty_in));
+  if(is_future_value_type(&ty), {
+    match(
+      future_origin_names(&ty),
+      .Some(ns) => {
+        (ni : usize) = usize(0);
+        while(ni < ns.len(), ni = (ni + usize(1)), {
+          if(match(ns.get_cloned(ni), .Some(n) => (n == SCOPED_TASK_ROOT), .None => false), {
+            return(true);
+          });
+        });
+      },
+      .None => ()
+    );
+    return(false);
+  });
+  if((depth > u32(12)) || is_rc_type(&ty), {
+    return(false);
+  });
+  match(
+    &ty,
+    Rc(.SliceT(elem)) => recur(&elem.*, seen, depth + u32(1)),
+    Rc(.Array(element : elem, length : _)) => recur(&elem.*, seen, depth + u32(1)),
+    Rc(.Tuple({ field_types : fields })) => _any_holds_scoped(&fields.*, seen, depth),
+    Rc(.Struct({ id : sid, field_types : fields })) => cond(
+      g_scoped_handle_types.with({ sid : &sid.* }(m) => m.contains_key(sid)) => true,
+      ((sid.len() > usize(0)) && seen.contains(&sid.*)) => false,
+      true => {
+        if(sid.len() > usize(0), {
+          seen.push(sid.clone());
+        });
+        _any_holds_scoped(&fields.*, seen, depth)
+      }
+    ),
+    Rc(.EnumT({ id : eid, variant_fields : all_fields })) => {
+      if((eid.len() > usize(0)) && seen.contains(&eid.*), {
+        return(false);
+      });
+      if(eid.len() > usize(0), {
+        seen.push(eid.clone());
+      });
+      (vi : usize) = usize(0);
+      while(vi < all_fields.len(), vi = (vi + usize(1)), {
+        if(_any_holds_scoped(&match(all_fields.get(vi), .Some(f) => f, .None => no_types()), seen, depth), {
+          return(true);
+        });
+      });
+      false
+    },
+    Rc(.SomeT({ resolution : rc })) => match(rc, .Some(concrete) => recur(&concrete.*, seen, depth + u32(1)), .None => false),
+    _ => false
+  )
+});
+_any_holds_scoped :: (fn(ts : &SharedList(TypeValue), seen : &mut ArrayList(String), depth : u32) -> bool)({
+  (i : usize) = usize(0);
+  while(i < ts.len(), i = (i + usize(1)), {
+    if(_holds_scoped_inner(&match(ts.get(i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit)), seen, depth + u32(1)), {
+      return(true);
+    });
+  });
+  false
+});
 /// The borrow entries recorded for the capture struct `struct_id`.
 capture_struct_borrows :: (fn(struct_id : &String) -> Option(ArrayList(CaptureBorrow)))(
   cond(
@@ -4732,6 +4862,7 @@ type_may_provide_slice_source :: (fn(ty : &TypeValue) -> bool)({
   _type_provides_slice_source(ty, usize(1024))
 });
 export(enum_phantom_type_arg_somes, enum_phantom_type_args_masked);
+export(SCOPED_TASK_ROOT, scoped_task_borrow, note_scoped_handle_type, is_scoped_task_borrow, type_holds_scoped_handle, is_scoped_join_handle_type);
 export(CaptureBorrow, register_capture_borrows, capture_struct_borrows, capture_borrows_exist, capture_borrow_place_string, collect_type_borrows, type_is_second_class, type_first_mut_borrow, type_pointee_second_class);
 export(future_origin_names, note_future_origins_exist, note_unreturnable_future, future_unreturnable_borrow);
 export(type_carries_origin, nominal_has_hidden_origin, fn_param_origin_links, fn_param_origins_narrower, type_reaches_user_drop, type_nominal_drop_uses_roots, DropUsesRootsFn, set_drop_uses_roots_fn, type_is_escapable, type_is_sized, is_static_view_slot, unsized_by_value_error, escapable_bound_error, note_origin_types_exist, origin_value_phase_message, reject_origin_carrying_signature, no_origin_position_error, origin_beyond_n2b, origin_beyond_n2b_error, static_origin_marks_differ, static_origin_marks_text, type_spells_checked_static, join_static_bit);

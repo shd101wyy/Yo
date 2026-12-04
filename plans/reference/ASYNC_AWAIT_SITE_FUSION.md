@@ -203,9 +203,18 @@ yet; F2's first commit checks each one.
   caller slots, initialized from the prologue that ran in the caller.
 - **`low.emitted` is keyed by (await node id, fused site).** The key stays
   a single node id for unfused awaits.
-- **v1 rejects a `return` in the block** (it would complete the caller).
-  §3.1 rule 6's exit label is a follow-up once the census shows a wrapper
-  that needs it.
+- **A `return` in the block leaves the site** (§3.1 rule 6, 2026-12-04).
+  v1 rejected one, but its check walked the AST and did not see the `return`
+  that `try` expands to. Once ERRORS_AS_VALUES converted std's wrappers
+  (`.Ok(usize(try(IoError.check(n))))`), such a block was fused and its
+  `try` completed the CALLER with the wrapper's value
+  (`issues/fixed/2026-12-03-a-converted-io-async-future-gets-its-callers-result-type-in-the-emitted-state-machine.md`).
+  Now the emitter sets `FunctionGenerationContext.fused_site_exit` while it
+  lowers a fused block. A `return` there stores its value in the site's
+  result field or local, runs its own drops, and jumps to the site's
+  `__yo_fz_exit_N` label. That label stands after the block's scope-end
+  drops and before the site's end releases. Only an `unwind` still rejects
+  a block ("the block unwinds").
 
 ## 3. Design
 

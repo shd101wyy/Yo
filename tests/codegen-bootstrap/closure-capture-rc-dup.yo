@@ -8,21 +8,20 @@
 // "Called unwrap on a None value" rc=134 abort that blocked `compile -o` /
 // `test` in the self-compiled compiler).
 { Command, ExitStatus } :: import("std/process/command");
-{ Exception, AnyError, IoExn } :: import("std/error");
+{ AnyError } :: import("std/error");
 import("std/string");
 { println } :: import("std/fmt");
 
 main :: (fn(io : Io) -> unit)({
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
-  );
   mut(cmd) := Command.new(`echo`);
   cmd = cmd.arg(`capture_ok`);
-  st := io.await(cmd.status(io), IoExn(io : io, exn : exn));
+  st := match(
+    io.await(cmd.status(io), io),
+    .Ok(v) => v,
+    .Err(err) => {
+      return(());
+    }
+  );
   println(`rc=${st.code().unwrap_or(i32(-1))}`);
 });
 export(main);

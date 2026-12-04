@@ -417,10 +417,13 @@ caller :: (fn(x : i32, requires(x != i32(0))) -> (r : i32))(safe_div(i32(7), x))
 `Bounded(T, lo, hi)`、`Positive(T)`、`Even(T)`……通过在别名体内书写
 谓词 ghost 来附着具体谓词 —— 别名的 comptime 参数（`T`、`lo`、`hi`）
 在 ghost 创建时就在作用域内，因此每次 `NonZero(i32)` 求值都会创建一个
-完全具体的谓词：
+完全具体的谓词。每个族及其闸门都声明其谓词所需的约束：`NonZero`、
+`Positive`、`Negative`、`NonNegative`、`NonPositive`、`Even` 和 `Odd`
+带 `where(T <: Integer)`，`Bounded` 带 `where(T <: (Comptime, Ord(T)))`，
+因此 `Positive(bool)` 或 `Positive(f64)` 在使用处报 E0602：
 
 ```yo
-NonZero :: (fn(comptime(T) : Type) -> comptime(Type))(refine(T, logic((fn(x : T) -> bool)(x != T(0)))));
+NonZero :: (fn(comptime(T) : Type, where(T <: Integer)) -> comptime(Type))(refine(T, logic((fn(x : T) -> bool)(x != T(0)))));
 ```
 
 组合 —— `refine(refine(T, p), q)` —— 表现为合取：验证器对链上每一条

@@ -17,7 +17,7 @@
 { scope_variables } :: import("../../expr-info.yo");
 { EvalValue } :: import("../../value.yo");
 { TypeValue, TypeValueNode, t_refine_inner } :: import("../../types/definitions.yo");
-{ type_is_sized } :: import("../../types/utils.yo");
+{ type_is_sized, type_holds_scoped_handle } :: import("../../types/utils.yo");
 { is_array_type, is_some_type, is_tuple_type } :: import("../../types/guards.yo");
 { type_implements_future } :: import("../../evaluator/trait-checking.yo");
 { parse_raw_int } :: import("../../utils.yo");
@@ -193,11 +193,19 @@ generate_yo_dyn_drop :: (fn(expr : &AstExpr, indent : &String, context : &mut Fu
     .None => codegen_fatal_expr(String.from("__yo_dyn_drop requires exactly 1 argument"))
   )
 );
-/// `__yo_drop(<value>)` generic drop hook.
+/// `__yo_drop(<value>)` generic drop hook. The evaluator never schedules
+/// one for a value that holds a scoped task's handle: such a value is
+/// joined on every path, and only the abort walk drops it (the AFA-4c
+/// ruling's rule 4, D3). A drop of one reaching codegen would abort the child
+/// without waiting for it, so it is an internal error.
 generate_drop :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)(
   match(
     _arg(expr, usize(0)),
-    .Some(value_arg) => generate_drop_of_operand(&value_arg, indent, context),
+    .Some(value_arg) => if(
+      type_holds_scoped_handle(&_ty(&value_arg, context)),
+      codegen_fatal_expr(String.from("a drop of a value that holds a scoped task's handle reached codegen outside the abort walk (the evaluator requires it to be joined)")),
+      generate_drop_of_operand(&value_arg, indent, context)
+    ),
     .None => codegen_fatal_expr(`${BF_DROP} requires exactly 1 argument`)
   )
 );

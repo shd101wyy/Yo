@@ -189,6 +189,20 @@ is_io_state_call :: (fn(expr : &AstExpr) -> bool)(
 is_io_spawn_call :: (fn(expr : &AstExpr) -> bool)(
   _is_builtin_call(expr, "__yo_io_spawn", _is_dot_access(expr, "io", "spawn"))
 );
+/// Checks if an expression is an `io.spawn_scoped(future)` call: a scoped
+/// child (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, AFA-4). Only the
+/// recorded marker names it: the seed's prelude has no such method.
+is_io_spawn_scoped_call :: (fn(expr : &AstExpr) -> bool)(
+  _is_builtin_call(expr, "__yo_io_spawn_scoped", false)
+);
+/// `io.spawn` or `io.spawn_scoped`: a call that starts its future as a task.
+is_io_task_start_call :: (fn(expr : &AstExpr) -> bool)(is_io_spawn_call(expr) || is_io_spawn_scoped_call(expr));
+/// Checks if an expression is the end of a scoped child's join,
+/// `__yo_scoped_join_handle_await(h, io)` (`ScopedJoinHandle.join`,
+/// `std/async`). Only the recorded marker names it.
+is_scoped_join_handle_await_call :: (fn(expr : &AstExpr) -> bool)(
+  _is_builtin_call(expr, "__yo_scoped_join_handle_await", false)
+);
 /// Checks if an expression is a JoinHandle.await(io, JoinHandle) call.
 /// Structurally: any `x.await(..., x)` where x is NOT "io".
 is_join_handle_await_call :: (fn(expr : &AstExpr) -> bool)({
@@ -1159,6 +1173,9 @@ export(
   is_io_await_call,
   is_io_state_call,
   is_io_spawn_call,
+  is_io_spawn_scoped_call,
+  is_io_task_start_call,
+  is_scoped_join_handle_await_call,
   is_join_handle_await_call,
   IO_BUILTIN_NONE,
   // Named-future resolution (codegen's dispatch-mode cond awaits resolve each

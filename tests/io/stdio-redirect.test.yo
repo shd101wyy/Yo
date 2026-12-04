@@ -79,7 +79,7 @@ test("two stdout() handles append to a redirected stdout instead of overwriting"
   n2 := io.await(o2.write((*u8)("BBBB"), usize(4), io), t_e);
   n3 := io.await(o1.write((*u8)("CC"), usize(2), io), t_e);
   _restore(saved, i32(1));
-  got := io.await(read_to_string(&_path_of(template_path), io), t_e);
+  got := match(io.await(read_to_string(&_path_of(template_path), io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
   io.await(file.close(fd, io), io);
   io.await(dir.unlink(AT_FDCWD, template_path, i32(0), io), io);
   assert((n1 == usize(4)) && (n2 == usize(4)) && (n3 == usize(2)), "each write should report its full length");
@@ -110,7 +110,7 @@ test("stdout and stderr redirected to one file (2>&1) share its position", {
   _n3 := io.await(o.write((*u8)("end"), usize(3), io), t_e);
   _restore(saved_err, i32(2));
   _restore(saved_out, i32(1));
-  got := io.await(read_to_string(&_path_of(template_path), io), t_e);
+  got := match(io.await(read_to_string(&_path_of(template_path), io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
   io.await(file.close(fd, io), io);
   io.await(dir.unlink(AT_FDCWD, template_path, i32(0), io), io);
   assert(got == `out:err:end`, `stdout and stderr must interleave in write order, got "${got}"`);
@@ -137,7 +137,7 @@ test("a stdout() handle appends after flushed libc output instead of overwriting
   o := stdout();
   _n := io.await(o.write((*u8)("+handle"), usize(7), io), t_e);
   _restore(saved, i32(1));
-  got := io.await(read_to_string(&_path_of(template_path), io), t_e);
+  got := match(io.await(read_to_string(&_path_of(template_path), io), t_e.io), .Ok(v) => v, .Err(err) => t_e.exn.throw(err));
   io.await(file.close(fd, io), io);
   io.await(dir.unlink(AT_FDCWD, template_path, i32(0), io), io);
   assert(got == `from print+handle`, `the handle must append after libc's bytes, got "${got}"`);

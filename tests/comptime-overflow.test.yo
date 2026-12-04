@@ -117,3 +117,33 @@ test("shifts, negation and division fold like the run time", {
   comptime_expect_error(mod_min :: ((i64(-9223372036854775807) - i64(1)) % i64(-1)), "does not fit in i64");
   assert(true, "rejected");
 });
+
+// `FromIntLiteral` writes a literal in a bounded generic body; the literal is
+// range-checked against the instantiated type, so an out-of-range literal is
+// E1102 at the instantiation (plans/backlog/GENERIC_CONTRACT_MODEL.md GCM-0b).
+_fil_clamp_to_zero :: (fn(generic(T : Type), x : T, where(T <: (Ord(T), FromIntLiteral))) -> T)({
+  zero := T.from_int_literal(0);
+  cond((x < zero) => zero, true => x)
+});
+_fil_lit :: (fn(generic(T : Type), comptime(n) : comptime_int, where(T <: FromIntLiteral)) -> T)(T.from_int_literal(n));
+_fil_300 :: (fn(generic(T : Type), where(T <: FromIntLiteral)) -> T)(T.from_int_literal(300));
+
+test("FromIntLiteral writes a literal in a bounded generic body", {
+  assert(_fil_clamp_to_zero(i32(-5)) == i32(0), "i32 clamps to 0");
+  assert(_fil_clamp_to_zero(i64(9)) == i64(9), "i64 keeps 9");
+  assert(_fil_clamp_to_zero(f64(-2.5)) == f64(0.0), "f64 clamps to 0.0");
+  assert(_fil_lit(generic(i8), -128) == i8(-128), "i8");
+  assert(_fil_lit(generic(i16), 300) == i16(300), "i16");
+  assert(_fil_lit(generic(isize), -7) == isize(-7), "isize");
+  assert(_fil_lit(generic(u8), 255) == u8(255), "u8");
+  assert(_fil_lit(generic(u16), 65535) == u16(65535), "u16");
+  assert(_fil_lit(generic(u32), 4294967295) == u32(4294967295), "u32");
+  assert(_fil_lit(generic(u64), 9223372036854775808) == u64(9223372036854775808), "u64 above i64::MAX");
+  assert(_fil_lit(generic(usize), 3) == usize(3), "usize");
+  assert(_fil_lit(generic(f32), 2) == f32(2.0), "f32");
+  assert(_fil_300(generic(i32)) == i32(300), "300 fits in i32");
+  // Out of range for the instantiated type: E1102.
+  comptime_expect_error(_fil_300(generic(u8)), "the compile-time value 300 does not fit in u8");
+  comptime_expect_error(_fil_lit(generic(i8), 128), "does not fit in i8");
+  comptime_expect_error(_fil_lit(generic(u32), -1), "does not fit in u32");
+});

@@ -196,7 +196,7 @@ compute_content_hash :: (
   io.async((e : IoExn) => {
     mut(hasher) := Sha256.new();
     // Bootstrap: push root entries in reversed sorted order so LIFO pop gives forward order
-    root_entries := e.io.await(read_dir(Path.new(&owned_dir_path), e.io), e);
+    root_entries := match(e.io.await(read_dir(Path.new(&owned_dir_path), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     root_sorted := sort_dir_entries(&root_entries);
     stack := ArrayList(_HashWorkItem).new();
     // Push root entries in reversed sorted order
@@ -256,7 +256,7 @@ compute_content_hash :: (
           abs_sub := item.abs_path.clone();
           abs_sub.push_str("/");
           abs_sub.push_string(&entry_name);
-          sub_entries := e.io.await(read_dir(Path.new(&abs_sub), e.io), e);
+          sub_entries := match(e.io.await(read_dir(Path.new(&abs_sub), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
           sub_sorted := sort_dir_entries(&sub_entries);
           si := sub_sorted.len();
           while(si > usize(0), {
@@ -300,7 +300,7 @@ compute_content_hash :: (
         abs_file := item.abs_path.clone();
         abs_file.push_str("/");
         abs_file.push_string(&entry_name);
-        content := e.io.await(read(Path.new(&abs_file), e.io), e);
+        content := match(e.io.await(read(Path.new(&abs_file), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
         normalized := normalize_line_endings(&content);
         hasher.update(&normalized);
       });
@@ -341,7 +341,7 @@ set_tree_writable :: (
   owned_dir := dir.clone();
   io.async((e : IoExn) => {
     opts := WalkOptions(max_depth : .None, follow_symlinks : false, include_dirs : true, pattern : .None);
-    entries := e.io.await(walk_with(Path.new(owned_dir.clone()), &opts, e.io), e);
+    entries := match(e.io.await(walk_with(Path.new(owned_dir.clone()), &opts, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     paths := ArrayList(Path).new();
     paths.push(Path.new(owned_dir.clone()));
     for(&entries, entry => {
@@ -354,11 +354,11 @@ set_tree_writable :: (
     while(i < paths.len(), {
       p := paths(i).clone();
       i = (i + usize(1));
-      md := e.io.await(symlink_metadata(&p, e.io), e);
+      md := match(e.io.await(symlink_metadata(&p, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
       bits := (md.mode() & u32(0o7777));
       new_bits := if(writable, (bits | u32(0o200)), (bits & u32(0o7555)));
       if(new_bits != bits, {
-        e.io.await(set_permissions(&p, FilePermission(mode : new_bits), e.io), e);
+        match(e.io.await(set_permissions(&p, FilePermission(mode : new_bits), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
       });
     });
   })
@@ -368,7 +368,7 @@ set_tree_writable :: (
 _tree_root_writable :: (fn(dir : &String, io : Io) -> Impl(Future(bool, IoExn)))({
   owned_dir := dir.clone();
   io.async((e : IoExn) => {
-    md := e.io.await(symlink_metadata(Path.new(owned_dir.clone()), e.io), e);
+    md := match(e.io.await(symlink_metadata(Path.new(owned_dir.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     ((md.mode() & u32(0o222)) != u32(0))
   })
 });
@@ -378,7 +378,7 @@ remove_store_tree :: (fn(dir : &String, io : Io) -> Impl(Future(unit, IoExn)))({
   owned_dir := dir.clone();
   io.async((e : IoExn) => {
     e.io.await(set_tree_writable(owned_dir.clone(), true, e.io), e);
-    e.io.await(remove_dir_all(Path.new(owned_dir.clone()), e.io), e);
+    match(e.io.await(remove_dir_all(Path.new(owned_dir.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
   })
 });
 // ---------------------------------------------------------------------------
@@ -456,7 +456,7 @@ resolve_git_ref :: (
     // Ask for the PEELED ref too: without a pattern matching it, git omits the
     // `<ref>^{}` line and an annotated tag answers with its tag OBJECT alone.
     cmd = cmd.arg(`${owned_ref}^{}`);
-    out := e.io.await(cmd.output(e.io), e);
+    out := match(e.io.await(cmd.output(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     text := String.from_bytes(out.stdout.clone()).trim();
     if(text.len() == usize(0), {
       // Assume ref is already a commit SHA
@@ -492,7 +492,7 @@ acquire_store_lock :: (
   owned_cache_root := cache_root.clone();
   io.async((e : IoExn) => {
     lock_path := store_lock_path(&owned_cache_root);
-    file := e.io.await(File.open(Path.new(lock_path.clone()), OpenMode.Append, e.io), e);
+    file := match(e.io.await(File.open(Path.new(lock_path.clone()), OpenMode.Append, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     status := flock(file.fd(), LOCK_EX);
     if(status < i32(0), {
       e.exn.throw(dyn(Box.new(`Error: could not lock ${lock_path} (errno ${(i32(0) - status).to_string()})`)));
@@ -510,7 +510,7 @@ release_store_lock :: (
 )(
   io.async({ lock : &lock.* }(e : IoExn) => {
     _ := flock(lock.file.fd(), LOCK_UN);
-    e.io.await(lock.file.close(e.io), e);
+    match(e.io.await(lock.file.close(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
   })
 );
 /// A fresh name component for a temporary directory inside the store.
@@ -556,11 +556,11 @@ ensure_mirror :: (
     cmd = cmd.arg(String.from("--"));
     cmd = cmd.arg(owned_url.clone());
     cmd = cmd.arg(tmp.clone());
-    status := e.io.await(cmd.status(e.io), e);
+    status := match(e.io.await(cmd.status(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     if(!status.success(), {
       e.exn.throw(dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, `git clone --mirror failed for ${owned_url}`))));
     });
-    e.io.await(rename(Path.new(&tmp), Path.new(mirror.clone()), e.io), e);
+    match(e.io.await(rename(Path.new(&tmp), Path.new(mirror.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     mirror
   })
 });
@@ -585,7 +585,7 @@ mirror_rev_parse :: (
     cmd = cmd.arg(String.from("--verify"));
     cmd = cmd.arg(String.from("--quiet"));
     cmd = cmd.arg(`${owned_ref}^{commit}`);
-    out := e.io.await(cmd.output(e.io), e);
+    out := match(e.io.await(cmd.output(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     text := String.from_bytes(out.stdout.clone()).trim();
     if(!out.status.success() || (text.len() == usize(0)), Option(String).None, Option(String).Some(text))
   })
@@ -611,7 +611,7 @@ _mirror_has_commit :: (
     // `.output()`, not `.status()`: a MISS is the normal pre-fetch answer, and
     // `.status()` inherits stderr, so git's `fatal: Not a valid object name`
     // printed straight into the install output.
-    out := e.io.await(cmd.output(e.io), e);
+    out := match(e.io.await(cmd.output(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     out.status.success()
   })
 });
@@ -641,7 +641,7 @@ _mirror_fetch :: (
       },
       .None => ()
     );
-    _ := e.io.await(cmd.status(e.io), e);
+    _ := match(e.io.await(cmd.status(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
   })
 });
 /// Bring `commit` into the mirror: nothing when it is already there, else a
@@ -709,7 +709,7 @@ _extract_tree :: (
   owned_dest := dest.clone();
   owned_commit := commit.clone();
   io.async((e : IoExn) => {
-    e.io.await(create_dir_all(Path.new(owned_dest.clone()), e.io), e);
+    match(e.io.await(create_dir_all(Path.new(owned_dest.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     index := `${owned_dest}.index`;
     mut(cmd) := git_command();
     cmd = cmd.env(String.from("GIT_INDEX_FILE"), index.clone());
@@ -722,10 +722,10 @@ _extract_tree :: (
     cmd = cmd.arg(owned_commit.clone());
     cmd = cmd.arg(String.from("--"));
     cmd = cmd.arg(String.from("."));
-    status := e.io.await(cmd.status(e.io), e);
+    status := match(e.io.await(cmd.status(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     index_present := e.io.await(exists(Path.new(index.clone()), e.io), e.io);
     if(index_present, {
-      e.io.await(remove_file(Path.new(&index), e.io), e);
+      match(e.io.await(remove_file(Path.new(&index), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     });
     if(!status.success(), {
       e.exn.throw(dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, `git checkout of ${owned_commit} failed`))));
@@ -750,7 +750,7 @@ read_tags_index :: (
     path := tags_index_path(&owned_cache_root, &owned_url);
     present := e.io.await(exists(Path.new(path.clone()), e.io), e.io);
     if(!present, Option(String).None, {
-      text := e.io.await(read_to_string(Path.new(&path), e.io), e);
+      text := match(e.io.await(read_to_string(Path.new(&path), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
       Option(String).Some(text)
     })
   })
@@ -769,8 +769,8 @@ write_tags_index :: (
   owned_text := text.clone();
   owned_url := url.clone();
   io.async((e : IoExn) => {
-    e.io.await(create_dir_all(Path.new(get_index_dir(owned_cache_root.clone())), e.io), e);
-    e.io.await(write_string(Path.new(tags_index_path(&owned_cache_root, &owned_url)), &owned_text, e.io), e);
+    match(e.io.await(create_dir_all(Path.new(get_index_dir(owned_cache_root.clone())), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    match(e.io.await(write_string(Path.new(tags_index_path(&owned_cache_root, &owned_url)), &owned_text, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
   })
 });
 // ---------------------------------------------------------------------------
@@ -792,7 +792,7 @@ _read_projects :: (
     if(!present, {
       return(out);
     });
-    text := e.io.await(read_to_string(Path.new(&path), e.io), e);
+    text := match(e.io.await(read_to_string(Path.new(&path), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
     lines := text.split(String.from("\n"));
     (i : usize) = usize(0);
     while(i < lines.len(), {
@@ -823,7 +823,7 @@ _write_projects :: (
       text.push_str("\n");
       i = (i + usize(1));
     });
-    e.io.await(write_string(Path.new(projects_registry_path(&owned_cache_root)), &text, e.io), e);
+    match(e.io.await(write_string(Path.new(projects_registry_path(&owned_cache_root)), &text, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
   })
 });
 _contains_string :: (fn(list : &ArrayList(String), item : &String) -> bool)({
@@ -976,7 +976,7 @@ fetch_package :: (
       rehash_matches = (actual_hash == expected);
     });
     if(have_tree && rehash_matches, {
-      e.io.await(write_string(Path.new(store_verified_marker(known_dir.clone())), `${expected}\n`, e.io), e);
+      match(e.io.await(write_string(Path.new(store_verified_marker(known_dir.clone())), `${expected}\n`, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     });
     // A tree landed before store trees were made read-only is made read-only
     // the first time it verifies.
@@ -1023,7 +1023,7 @@ fetch_package :: (
     integrity := e.io.await(compute_content_hash(tmp.clone(), e.io, e.exn), e);
     mismatch := ((expected.len() > usize(0)) && (expected != integrity));
     if(mismatch, {
-      e.io.await(remove_dir_all(Path.new(tmp.clone()), e.io), e);
+      match(e.io.await(remove_dir_all(Path.new(tmp.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
       e.io.await(release_store_lock(&lock, e.io, e.exn), e);
       e.exn.throw(
         dyn(
@@ -1047,9 +1047,9 @@ fetch_package :: (
     landed := e.io.await(exists(Path.new(final_dir.clone()), e.io), e.io);
     if(landed, {
       // Another install landed the same tree meanwhile.
-      e.io.await(remove_dir_all(Path.new(tmp.clone()), e.io), e);
+      match(e.io.await(remove_dir_all(Path.new(tmp.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     }, {
-      e.io.await(rename(Path.new(tmp.clone()), Path.new(final_dir.clone()), e.io), e);
+      match(e.io.await(rename(Path.new(tmp.clone()), Path.new(final_dir.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     });
     // Read-only once it has its name (not before the rename: moving a
     // directory to another parent rewrites its `..`, which needs write
@@ -1057,7 +1057,7 @@ fetch_package :: (
     if(!landed, {
       e.io.await(set_tree_writable(final_dir.clone(), false, e.io), e);
     });
-    e.io.await(write_string(Path.new(store_verified_marker(final_dir.clone())), `${integrity}\n`, e.io), e);
+    match(e.io.await(write_string(Path.new(store_verified_marker(final_dir.clone())), `${integrity}\n`, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     e.io.await(release_store_lock(&lock, e.io, e.exn), e);
     if(verbose, {
       println(`  ${owned_name}: stored as ${integrity}`);
@@ -1120,7 +1120,7 @@ _sweep_dir :: (
     if(!present, {
       return(usize(0));
     });
-    entries := e.io.await(read_dir(Path.new(owned_dir.clone()), e.io), e);
+    entries := match(e.io.await(read_dir(Path.new(owned_dir.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     (removed : usize) = usize(0);
     (i : usize) = usize(0);
     while(i < entries.len(), {
@@ -1134,7 +1134,7 @@ _sweep_dir :: (
         e.io.await(remove_store_tree(full.clone(), e.io), e);
       });
       if(!keep_it && !is_dir, {
-        e.io.await(remove_file(Path.new(full.clone()), e.io), e);
+        match(e.io.await(remove_file(Path.new(full.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
       });
       if(!keep_it && (is_dir == count_dirs), {
         removed = (removed + usize(1));
@@ -1159,7 +1159,7 @@ _count_kept :: (
     if(!present, {
       return(usize(0));
     });
-    entries := e.io.await(read_dir(Path.new(owned_dir.clone()), e.io), e);
+    entries := match(e.io.await(read_dir(Path.new(owned_dir.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     (kept : usize) = usize(0);
     (i : usize) = usize(0);
     while(i < entries.len(), {
@@ -1205,7 +1205,7 @@ gc_store :: (
       has_lock := e.io.await(exists(Path.new(lock_path.clone()), e.io), e.io);
       (text : String) = String.new();
       if(has_lock, {
-        read_text := e.io.await(read_to_string(Path.new(lock_path.clone()), e.io), e);
+        read_text := match(e.io.await(read_to_string(Path.new(lock_path.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
         text = read_text;
       });
       if(has_lock, {

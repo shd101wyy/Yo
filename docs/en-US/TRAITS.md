@@ -109,6 +109,33 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
+### Integer literals in a generic body: `FromIntLiteral`
+
+A literal does not take the type of a type parameter, so a generic body writes one through the prelude trait `FromIntLiteral`:
+
+```yo ignore
+FromIntLiteral :: trait(
+  from_int_literal : (fn(comptime(value) : comptime_int) -> Self)
+);
+```
+
+The ten integer types, `f32` and `f64` implement it. `T.from_int_literal(0)` in a body bounded by `where(T <: FromIntLiteral)` is `0` as a `T`. The value is a compile-time parameter checked against the instantiated type's range, so `T.from_int_literal(300)` with `T = u8` is E1102, reported in the body with an `instantiated here` note at the call.
+
+```yo
+{ println } :: import("std/fmt");
+
+// `T.from_int_literal(0)` is the literal `0` as a `T`.
+clamp_to_zero :: (fn(generic(T : Type), x : T, where(T <: (Ord(T), FromIntLiteral))) -> T)({
+  zero := T.from_int_literal(0);
+  cond((x < zero) => zero, true => x)
+});
+
+main :: (fn() -> unit)({
+  println(`${clamp_to_zero(i32(-5))} ${clamp_to_zero(u8(7))} ${clamp_to_zero(f64(-2.5))}`); // 0 7 0
+});
+export(main);
+```
+
 ### Associated types in a trait's `where` clause
 
 A trait declares an associated type before the members that name it (`Item : Type` first, then `next : (fn(...) -> Option(Self.Item))`). Its `where` clause may use its own projections to constrain a DIFFERENT type, as `IntoIterator` does with `where(Self.IntoIter <: Iterator(Item := Self.Item))`. It may not bind an associated type of `Self` itself to one of `Self`'s own projections:

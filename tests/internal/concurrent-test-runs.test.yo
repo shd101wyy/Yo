@@ -29,14 +29,13 @@ pragma(Pragma.SkipWasm32Wasi); // spawns native child processes
 /// lock: a leftover fixture from a previous suite run (or a batch artifact
 /// still held by a reaper) must not fail the setup of THIS run.
 _remove_tolerant :: (fn(path : &String, io : Io) -> unit)({
-  swallow := Exception(
-    throw : (
-      _e -> {
-        unwind(());
-      }
-    )
+  match(
+    io.await(remove_dir_all(Path.new(path.clone()), io), io),
+    .Ok(v) => v,
+    .Err(_e) => {
+      return(());
+    }
   );
-  io.await(remove_dir_all(Path.new(path.clone()), io), IoExn(io : io, exn : swallow));
 });
 /// Write one fixture test file: two trivial asserts, so a runner child spends
 /// its time in the batch compile/run cycle (where the collision lives), not
@@ -52,9 +51,13 @@ test("${name} two", {
   assert((2 * 3) == 6, "times works");
 });
 `;
-  io.await(
-    write_string(Path.new(`${dir}/${name}.test.yo`), &src, io),
-    e
+  match(
+    io.await(
+      write_string(Path.new(`${dir}/${name}.test.yo`), &src, io),
+      e.io
+    ),
+    .Ok(v) => v,
+    .Err(err) => e.exn.throw(dyn(Box.new(err)))
   );
 });
 test("two concurrent yo test runs over one directory both finish green", {
@@ -78,7 +81,7 @@ test("two concurrent yo test runs over one directory both finish green", {
   // window in which the pre-fix shared names collided.
   fixture := `tmp/yo-runner-conc-fixture`;
   _remove_tolerant(fixture.clone(), io);
-  io.await(create_dir_all(Path.new(fixture.clone()), io), e);
+  match(io.await(create_dir_all(Path.new(fixture.clone()), io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
   mut(names) := ArrayList(String).new();
   names.push(`a`);
   names.push(`b`);
@@ -106,10 +109,10 @@ test("two concurrent yo test runs over one directory both finish green", {
   run_b = run_b.arg(String.from("test"));
   run_b = run_b.arg(fixture.clone());
   run_b = run_b.arg(String.from("--disable-sanitize"));
-  child_a := io.await(run_a.spawn(io), e);
-  child_b := io.await(run_b.spawn(io), e);
-  status_a := io.await(child_a.wait(io), e);
-  status_b := io.await(child_b.wait(io), e);
+  child_a := match(io.await(run_a.spawn(io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  child_b := match(io.await(run_b.spawn(io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  status_a := match(io.await(child_a.wait(io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  status_b := match(io.await(child_b.wait(io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
   // Each child's summary is its exit code: the runner exits 0 only when
   // every test in every file passed, and the collision killed a child
   // mid-directory (rc=1, no summary for the file it died on).

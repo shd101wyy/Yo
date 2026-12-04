@@ -1,6 +1,6 @@
 //! Async directory operations — create, remove, read, link, rename.
 //!
-//! Wraps low-level `std/sys/dir` with typed APIs using the `Exception` effect.
+//! Wraps low-level `std/sys/dir` with typed APIs that return `Result(_, IoError)`.
 //!
 //! ## Example
 //!
@@ -8,17 +8,19 @@
 //! { create_dir, remove_dir, read_dir } :: import("std/fs/dir");
 //! { Path } :: import("std/path");
 //!
-//! main :: (fn(io : Io, exn : Exception) -> unit)({
-//!   io.await(create_dir(Path.new(`/tmp/yo_test`), io), { io, exn });
-//!   entries := io.await(read_dir(Path.new(`/tmp/yo_test`), io), { io, exn });
-//!   io.await(remove_dir(Path.new(`/tmp/yo_test`), io), { io, exn });
-//! });
+//! run :: (fn(io : Io) -> Impl(Future(Result(unit, IoError), Io)))(
+//!   io.async(e => {
+//!     try(e.await(create_dir(Path.new(`/tmp/yo_test`), e), e));
+//!     entries := try(e.await(read_dir(Path.new(`/tmp/yo_test`), e), e));
+//!     try(e.await(remove_dir(Path.new(`/tmp/yo_test`), e), e));
+//!     .Ok(())
+//!   })
+//! );
 //! ```
 //!
 //! Every operation here is async: it submits to the single-threaded event
-//! loop and must be awaited, and it reports failure by throwing `IoExn`
-//! carrying the OS `errno` as an `IoError` (D1), never by returning a
-//! `Result`. Each `Path`-taking function has a `_str` twin that differs only
+//! loop and must be awaited, and it reports failure as an `.Err(IoError)`
+//! carrying the OS `errno`. Each `Path`-taking function has a `_str` twin that differs only
 //! in accepting a borrowed `str` literal.
 //!
 //! ## Stability
@@ -40,7 +42,6 @@ pragma(Pragma.AllowUnsafe);
 { String } :: import("../string");
 { Path } :: import("../path");
 { IoError } :: import("../sys/errors");
-{ Error, AnyError, Exception, IoExn } :: import("../error");
 { EEXIST, ENOENT } :: import("../libc/errno");
 IO_dir :: import("../sys/dir");
 IO_file :: import("../sys/file");
@@ -108,37 +109,37 @@ export(DirEntry);
 // Directory operations
 // ============================================================================
 /// Create a directory at the given path.
-create_dir :: (fn(path : &Path, io : Io) -> Impl(Future(unit, IoExn)))({
+create_dir :: (fn(path : &Path, io : Io) -> Impl(Future(Result(unit, IoError), Io)))({
   path_owned := path.clone();
   io.async(e => {
-    cstr_bytes := match(path_owned.to_string().to_cstr_checked(), .Ok(b) => b, .Err(_) => e.exn.throw(dyn(Box.new(IoError.InvalidInput))));
+    cstr_bytes := match(path_owned.to_string().to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(IoError.InvalidInput)));
     cstr := cstr_bytes.ptr().unwrap();
-    result := e.io.await(IO_dir.mkdir(AT_FDCWD, cstr, i32(DEFAULT_DIR_MODE), e.io), e.io);
-    IoError.check(result, e.exn);
-    ()
+    result := e.await(IO_dir.mkdir(AT_FDCWD, cstr, i32(DEFAULT_DIR_MODE), e), e);
+    try(IoError.check(result));
+    .Ok(())
   })
 });
 /// Create a directory (`str` path variant).
-create_dir_str :: (fn(path : &str, io : Io) -> Impl(Future(unit, IoExn)))(
+create_dir_str :: (fn(path : &str, io : Io) -> Impl(Future(Result(unit, IoError), Io)))(
   create_dir(Path.new(String.from(path)), io)
 );
 /// Create a directory and all missing parent directories.
 /// Does not error if the directory already exists.
-create_dir_all :: (fn(path : &Path, io : Io) -> Impl(Future(unit, IoExn)))({
+create_dir_all :: (fn(path : &Path, io : Io) -> Impl(Future(Result(unit, IoError), Io)))({
   path_owned := path.clone();
   io.async(e => {
     path_s := path_owned.to_string();
-    cstr_bytes := match(path_s.to_cstr_checked(), .Ok(b) => b, .Err(_) => e.exn.throw(dyn(Box.new(IoError.InvalidInput))));
+    cstr_bytes := match(path_s.to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(IoError.InvalidInput)));
     cstr := cstr_bytes.ptr().unwrap();
     // Try creating the directory directly first
-    result := e.io.await(IO_dir.mkdir(AT_FDCWD, cstr, i32(DEFAULT_DIR_MODE), e.io), e.io);
+    result := e.await(IO_dir.mkdir(AT_FDCWD, cstr, i32(DEFAULT_DIR_MODE), e), e);
     cond(
-      (result >= i32(0)) => (),
+      (result >= i32(0)) => .Ok(()),
       true => {
         errno := (i32(0) - result);
         cond(
           // Already exists is OK
-          (errno == i32(EEXIST)) => (),
+          (errno == i32(EEXIST)) => .Ok(()),
           // ENOENT - try to create parents
           (errno == i32(ENOENT)) => {
             // Walk the path and create each component
@@ -174,11 +175,11 @@ create_dir_all :: (fn(path : &Path, io : Io) -> Impl(Future(unit, IoExn)))({
                   // A prefix of the path checked above: no interior NUL.
                   prefix_cstr_bytes := prefix.to_cstr();
                   prefix_cstr := prefix_cstr_bytes.ptr().unwrap();
-                  r := e.io.await(IO_dir.mkdir(AT_FDCWD, prefix_cstr, i32(DEFAULT_DIR_MODE), e.io), e.io);
+                  r := e.await(IO_dir.mkdir(AT_FDCWD, prefix_cstr, i32(DEFAULT_DIR_MODE), e), e);
                   // Ignore EEXIST errors
                   cond(
                     ((r < i32(0)) && ((i32(0) - r) != i32(EEXIST))) => {
-                      e.exn.throw(dyn(Box.new(IoError.from_errno(i32(0) - r))));
+                      return(.Err(IoError.from_errno(i32(0) - r)));
                     },
                     true => ()
                   );
@@ -188,30 +189,30 @@ create_dir_all :: (fn(path : &Path, io : Io) -> Impl(Future(unit, IoExn)))({
               i = (i + usize(1));
             });
             // Create the final directory
-            final_result := e.io.await(IO_dir.mkdir(AT_FDCWD, cstr, i32(DEFAULT_DIR_MODE), e.io), e.io);
+            final_result := e.await(IO_dir.mkdir(AT_FDCWD, cstr, i32(DEFAULT_DIR_MODE), e), e);
             cond(
-              (final_result >= i32(0)) => (),
+              (final_result >= i32(0)) => .Ok(()),
               true => {
                 final_errno := (i32(0) - final_result);
                 cond(
-                  (final_errno == i32(EEXIST)) => (),
-                  true => e.exn.throw(dyn(Box.new(IoError.from_errno(final_errno))))
+                  (final_errno == i32(EEXIST)) => .Ok(()),
+                  true => return(.Err(IoError.from_errno(final_errno)))
                 )
               }
             )
           },
-          true => e.exn.throw(dyn(Box.new(IoError.from_errno(errno))))
+          true => return(.Err(IoError.from_errno(errno)))
         )
       }
     )
   })
 });
 /// Create a directory and all missing parents (`str` path variant).
-create_dir_all_str :: (fn(path : &str, io : Io) -> Impl(Future(unit, IoExn)))(
+create_dir_all_str :: (fn(path : &str, io : Io) -> Impl(Future(Result(unit, IoError), Io)))(
   create_dir_all(Path.new(String.from(path)), io)
 );
-/// Remove an empty directory. Throws if the directory is not empty.
-remove_dir :: (fn(path : &Path, io : Io) -> Impl(Future(unit, IoExn)))({
+/// Remove an empty directory. `.Err` if the directory is not empty.
+remove_dir :: (fn(path : &Path, io : Io) -> Impl(Future(Result(unit, IoError), Io)))({
   path_owned := path.clone();
   io.async(e => {
     // No consuming `match` here while `SEED_VERSION` is v0.2.73: `remove_dir_all`
@@ -220,86 +221,86 @@ remove_dir :: (fn(path : &Path, io : Io) -> Impl(Future(unit, IoExn)))({
     // (issues/fixed/2026-10-31-a-wrapper-whose-match-is-fused-at-two-awaits-redefines-its-c-labels.md).
     cstr_res := path_owned.to_string().to_cstr_checked();
     if(cstr_res.is_err(), {
-      e.exn.throw(dyn(Box.new(IoError.InvalidInput)));
+      return(.Err(IoError.InvalidInput));
     });
     cstr_bytes := cstr_res.unwrap_or(ArrayList(u8).new());
     cstr := cstr_bytes.ptr().unwrap();
-    result := e.io.await(IO_dir.unlink(AT_FDCWD, cstr, AT_REMOVEDIR, e.io), e.io);
-    IoError.check(result, e.exn);
-    ()
+    result := e.await(IO_dir.unlink(AT_FDCWD, cstr, AT_REMOVEDIR, e), e);
+    try(IoError.check(result));
+    .Ok(())
   })
 });
 /// `remove_dir` (`str` path variant).
-remove_dir_str :: (fn(path : &str, io : Io) -> Impl(Future(unit, IoExn)))(
+remove_dir_str :: (fn(path : &str, io : Io) -> Impl(Future(Result(unit, IoError), Io)))(
   remove_dir(Path.new(String.from(path)), io)
 );
 /// Remove a file at the given path.
-remove_file :: (fn(path : &Path, io : Io) -> Impl(Future(unit, IoExn)))({
+remove_file :: (fn(path : &Path, io : Io) -> Impl(Future(Result(unit, IoError), Io)))({
   path_owned := path.clone();
   io.async(e => {
-    cstr_bytes := match(path_owned.to_string().to_cstr_checked(), .Ok(b) => b, .Err(_) => e.exn.throw(dyn(Box.new(IoError.InvalidInput))));
+    cstr_bytes := match(path_owned.to_string().to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(IoError.InvalidInput)));
     cstr := cstr_bytes.ptr().unwrap();
-    result := e.io.await(IO_dir.unlink(AT_FDCWD, cstr, i32(0), e.io), e.io);
-    IoError.check(result, e.exn);
-    ()
+    result := e.await(IO_dir.unlink(AT_FDCWD, cstr, i32(0), e), e);
+    try(IoError.check(result));
+    .Ok(())
   })
 });
 /// `remove_file` (`str` path variant).
-remove_file_str :: (fn(path : &str, io : Io) -> Impl(Future(unit, IoExn)))(remove_file(Path.new(String.from(path)), io));
+remove_file_str :: (fn(path : &str, io : Io) -> Impl(Future(Result(unit, IoError), Io)))(remove_file(Path.new(String.from(path)), io));
 /// Rename or move a file or directory from `from` to `to`.
-rename :: (fn(from : &Path, to : &Path, io : Io) -> Impl(Future(unit, IoExn)))({
+rename :: (fn(from : &Path, to : &Path, io : Io) -> Impl(Future(Result(unit, IoError), Io)))({
   from_owned := from.clone();
   to_owned := to.clone();
   io.async(e => {
-    from_cstr_bytes := match(from_owned.to_string().to_cstr_checked(), .Ok(b) => b, .Err(_) => e.exn.throw(dyn(Box.new(IoError.InvalidInput))));
+    from_cstr_bytes := match(from_owned.to_string().to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(IoError.InvalidInput)));
     from_cstr := from_cstr_bytes.ptr().unwrap();
-    to_cstr_bytes := match(to_owned.to_string().to_cstr_checked(), .Ok(b) => b, .Err(_) => e.exn.throw(dyn(Box.new(IoError.InvalidInput))));
+    to_cstr_bytes := match(to_owned.to_string().to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(IoError.InvalidInput)));
     to_cstr := to_cstr_bytes.ptr().unwrap();
-    result := e.io.await(IO_dir.rename(AT_FDCWD, from_cstr, AT_FDCWD, to_cstr, e.io), e.io);
-    IoError.check(result, e.exn);
-    ()
+    result := e.await(IO_dir.rename(AT_FDCWD, from_cstr, AT_FDCWD, to_cstr, e), e);
+    try(IoError.check(result));
+    .Ok(())
   })
 });
 /// `rename` (`str` path variant).
-rename_str :: (fn(from : &str, to : &str, io : Io) -> Impl(Future(unit, IoExn)))(rename(Path.new(String.from(from)), Path.new(String.from(to)), io));
+rename_str :: (fn(from : &str, to : &str, io : Io) -> Impl(Future(Result(unit, IoError), Io)))(rename(Path.new(String.from(from)), Path.new(String.from(to)), io));
 /// Create a hard link from `src` to `dst`.
-hard_link :: (fn(src : &Path, dst : &Path, io : Io) -> Impl(Future(unit, IoExn)))({
+hard_link :: (fn(src : &Path, dst : &Path, io : Io) -> Impl(Future(Result(unit, IoError), Io)))({
   src_owned := src.clone();
   dst_owned := dst.clone();
   io.async(e => {
-    src_cstr_bytes := match(src_owned.to_string().to_cstr_checked(), .Ok(b) => b, .Err(_) => e.exn.throw(dyn(Box.new(IoError.InvalidInput))));
+    src_cstr_bytes := match(src_owned.to_string().to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(IoError.InvalidInput)));
     src_cstr := src_cstr_bytes.ptr().unwrap();
-    dst_cstr_bytes := match(dst_owned.to_string().to_cstr_checked(), .Ok(b) => b, .Err(_) => e.exn.throw(dyn(Box.new(IoError.InvalidInput))));
+    dst_cstr_bytes := match(dst_owned.to_string().to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(IoError.InvalidInput)));
     dst_cstr := dst_cstr_bytes.ptr().unwrap();
-    result := e.io.await(IO_dir.link(AT_FDCWD, src_cstr, AT_FDCWD, dst_cstr, i32(0), e.io), e.io);
-    IoError.check(result, e.exn);
-    ()
+    result := e.await(IO_dir.link(AT_FDCWD, src_cstr, AT_FDCWD, dst_cstr, i32(0), e), e);
+    try(IoError.check(result));
+    .Ok(())
   })
 });
 /// `hard_link` (`str` path variant).
-hard_link_str :: (fn(src : &str, dst : &str, io : Io) -> Impl(Future(unit, IoExn)))(hard_link(Path.new(String.from(src)), Path.new(String.from(dst)), io));
+hard_link_str :: (fn(src : &str, dst : &str, io : Io) -> Impl(Future(Result(unit, IoError), Io)))(hard_link(Path.new(String.from(src)), Path.new(String.from(dst)), io));
 /// Create a symbolic link at `dst` pointing to `src`.
-symlink :: (fn(src : &Path, dst : &Path, io : Io) -> Impl(Future(unit, IoExn)))({
+symlink :: (fn(src : &Path, dst : &Path, io : Io) -> Impl(Future(Result(unit, IoError), Io)))({
   src_owned := src.clone();
   dst_owned := dst.clone();
   io.async(e => {
-    src_cstr_bytes := match(src_owned.to_string().to_cstr_checked(), .Ok(b) => b, .Err(_) => e.exn.throw(dyn(Box.new(IoError.InvalidInput))));
+    src_cstr_bytes := match(src_owned.to_string().to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(IoError.InvalidInput)));
     src_cstr := src_cstr_bytes.ptr().unwrap();
-    dst_cstr_bytes := match(dst_owned.to_string().to_cstr_checked(), .Ok(b) => b, .Err(_) => e.exn.throw(dyn(Box.new(IoError.InvalidInput))));
+    dst_cstr_bytes := match(dst_owned.to_string().to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(IoError.InvalidInput)));
     dst_cstr := dst_cstr_bytes.ptr().unwrap();
-    result := e.io.await(IO_dir.symlink(src_cstr, AT_FDCWD, dst_cstr, e.io), e.io);
-    IoError.check(result, e.exn);
-    ()
+    result := e.await(IO_dir.symlink(src_cstr, AT_FDCWD, dst_cstr, e), e);
+    try(IoError.check(result));
+    .Ok(())
   })
 });
 /// `symlink` (`str` path variant).
-symlink_str :: (fn(src : &str, dst : &str, io : Io) -> Impl(Future(unit, IoExn)))(symlink(Path.new(String.from(src)), Path.new(String.from(dst)), io));
-/// Read a symlink's target (`std::fs::read_link`). Throws for a path that is
+symlink_str :: (fn(src : &str, dst : &str, io : Io) -> Impl(Future(Result(unit, IoError), Io)))(symlink(Path.new(String.from(src)), Path.new(String.from(dst)), io));
+/// Read a symlink's target (`std::fs::read_link`). `.Err` for a path that is
 /// not a symlink (EINVAL) — like Rust.
-read_link :: (fn(path : &Path, io : Io) -> Impl(Future(Path, IoExn)))({
+read_link :: (fn(path : &Path, io : Io) -> Impl(Future(Result(Path, IoError), Io)))({
   path_owned := path.clone();
   io.async(e => {
-    cstr_bytes := match(path_owned.to_string().to_cstr_checked(), .Ok(b) => b, .Err(_) => e.exn.throw(dyn(Box.new(IoError.InvalidInput))));
+    cstr_bytes := match(path_owned.to_string().to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(IoError.InvalidInput)));
     cstr := cstr_bytes.ptr().unwrap();
     bufsize := usize(4096);
     buf := (*u8)(malloc(bufsize).unwrap());
@@ -307,7 +308,7 @@ read_link :: (fn(path : &Path, io : Io) -> Impl(Future(Path, IoExn)))({
     cond(
       (n < i32(0)) => {
         free(.Some((*void)(buf)));
-        e.exn.throw(dyn(Box.new(IoError.from_errno(i32(0) - n))))
+        return(.Err(IoError.from_errno(i32(0) - n)))
       },
       true => {
         mut(target_bytes) := ArrayList(u8).with_capacity(usize(n));
@@ -316,13 +317,13 @@ read_link :: (fn(path : &Path, io : Io) -> Impl(Future(Path, IoExn)))({
           target_bytes.push((buf.add(rli)).*);
         });
         free(.Some((*void)(buf)));
-        Path.new(String.from_bytes(target_bytes))
+        .Ok(Path.new(String.from_bytes(target_bytes)))
       }
     )
   })
 });
 /// `read_link` (`str` path variant).
-read_link_str :: (fn(path : &str, io : Io) -> Impl(Future(Path, IoExn)))(read_link(Path.new(String.from(path)), io));
+read_link_str :: (fn(path : &str, io : Io) -> Impl(Future(Result(Path, IoError), Io)))(read_link(Path.new(String.from(path)), io));
 
 // ============================================================================
 // File type by path
@@ -345,19 +346,19 @@ _statx_file_type :: (fn(buf : *u8, buf_size : usize) -> FileType)({
 /// type. That is the same view `readdir`'s `d_type` gives, so a walk sees one
 /// consistent answer whatever the filesystem reports, and
 /// `WalkOptions.follow_symlinks` — not the stat — stays in charge of descent.
-/// Throws when the path cannot be stat'ed.
-file_type :: (fn(path : &Path, io : Io) -> Impl(Future(FileType, IoExn)))({
+/// `.Err` when the path cannot be stat'ed.
+file_type :: (fn(path : &Path, io : Io) -> Impl(Future(Result(FileType, IoError), Io)))({
   path_owned := path.clone();
   io.async(e => {
-    cstr_bytes := match(path_owned.to_string().to_cstr_checked(), .Ok(b) => b, .Err(_) => e.exn.throw(dyn(Box.new(IoError.InvalidInput))));
+    cstr_bytes := match(path_owned.to_string().to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(IoError.InvalidInput)));
     cstr := cstr_bytes.ptr().unwrap();
     buf_size := __yo_statx_buf_size();
     buf := (*u8)(malloc(buf_size).unwrap());
-    result := e.io.await(IO_file.statx(AT_FDCWD, cstr, AT_SYMLINK_NOFOLLOW | AT_STATX_SYNC_AS_STAT, STATX_BASIC_STATS, buf, e.io), e.io);
+    result := e.await(IO_file.statx(AT_FDCWD, cstr, AT_SYMLINK_NOFOLLOW | AT_STATX_SYNC_AS_STAT, STATX_BASIC_STATS, buf, e), e);
     // The buffer must be freed on BOTH paths, so the classification happens
-    // before the free and the throw after it. Both `cond`s are statements
-    // and the body's tail is the bare `ft`: a value-position `cond` whose
-    // other arm throws emitted a read of an undeclared C temp here
+    // before the free and the error return after it. Both `cond`s are statements
+    // and the body's tail is the `.Ok(ft)`: a value-position `cond` whose
+    // other arm threw emitted a read of an undeclared C temp here
     // (issues/fixed/async-cond-value-with-throwing-arm-after-await-undeclared-temp.md).
     (mut(ft) : FileType) = FileType.Other;
     cond(
@@ -367,12 +368,12 @@ file_type :: (fn(path : &Path, io : Io) -> Impl(Future(FileType, IoExn)))({
       true => ()
     );
     free(.Some((*void)(buf)));
-    IoError.check(result, e.exn);
+    try(IoError.check(result));
     ();
-    ft
+    .Ok(ft)
   })
 });
-/// `file_type`, degrading to `.Other` instead of throwing — the form
+/// `file_type`, degrading to `.Other` instead of returning an `.Err` — the form
 /// `read_dir` uses for its `DT_UNKNOWN` fallback. An entry the directory
 /// listed but that cannot be stat'ed (removed under us, or a parent that is
 /// readable but not searchable) keeps the `.Other` it has always had, so one
@@ -398,14 +399,14 @@ _file_type_or_other :: (fn(path : &Path, io : Io) -> Impl(Future(FileType, Io)))
 // ============================================================================
 /// Read all entries from a directory, returning an `ArrayList(DirEntry)`.
 /// Skips the `.` and `..` entries.
-read_dir :: (fn(path : &Path, io : Io) -> Impl(Future(ArrayList(DirEntry), IoExn)))({
+read_dir :: (fn(path : &Path, io : Io) -> Impl(Future(Result(ArrayList(DirEntry), IoError), Io)))({
   path_owned := path.clone();
   io.async(e => {
-    cstr_bytes := match(path_owned.to_string().to_cstr_checked(), .Ok(b) => b, .Err(_) => e.exn.throw(dyn(Box.new(IoError.InvalidInput))));
+    cstr_bytes := match(path_owned.to_string().to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(IoError.InvalidInput)));
     cstr := cstr_bytes.ptr().unwrap();
     // Open the directory
-    fd_result := e.io.await(IO_file.openat(AT_FDCWD, cstr, O_RDONLY | O_DIRECTORY, i32(0), e.io), e.io);
-    IoError.check(fd_result, e.exn);
+    fd_result := e.await(IO_file.openat(AT_FDCWD, cstr, O_RDONLY | O_DIRECTORY, i32(0), e), e);
+    try(IoError.check(fd_result));
     ();
     fd := fd_result;
     // Pass 1 — drain the kernel's dirent buffers, keeping `d_type` RAW.
@@ -418,12 +419,12 @@ read_dir :: (fn(path : &Path, io : Io) -> Impl(Future(ArrayList(DirEntry), IoExn
     buf_size := u32(4096);
     buf := (*u8)(malloc(usize(buf_size)).unwrap());
     while(true, {
-      n := e.io.await(IO_dir.getdents(fd, buf, buf_size, e.io), e.io);
+      n := e.await(IO_dir.getdents(fd, buf, buf_size, e), e);
       cond(
         (n < i32(0)) => {
           free(.Some((*void)(buf)));
-          e.io.await(IO_file.close(fd, e.io), e.io);
-          e.exn.throw(dyn(Box.new(IoError.from_errno(i32(0) - n))));
+          e.await(IO_file.close(fd, e), e);
+          return(.Err(IoError.from_errno(i32(0) - n)));
         },
         (n == i32(0)) => {
           break;
@@ -451,7 +452,7 @@ read_dir :: (fn(path : &Path, io : Io) -> Impl(Future(ArrayList(DirEntry), IoExn
       );
     });
     free(.Some((*void)(buf)));
-    e.io.await(IO_file.close(fd, e.io), e.io);
+    e.await(IO_file.close(fd, e), e);
     // Pass 2 — `d_type` to `FileType`.
     mut(entries) := ArrayList(DirEntry).new();
     (mut(i) : usize) = usize(0);
@@ -486,7 +487,7 @@ read_dir :: (fn(path : &Path, io : Io) -> Impl(Future(ArrayList(DirEntry), IoExn
       // Keep this form until SEED_VERSION carries the fix.
       cond(
         (dt == DT_UNKNOWN) => {
-          ft = e.io.await(_file_type_or_other(path_owned.join(Path.new(&name)), e.io), e.io);
+          ft = e.await(_file_type_or_other(path_owned.join(Path.new(&name)), e), e);
         },
         true => ()
       );
@@ -500,11 +501,11 @@ read_dir :: (fn(path : &Path, io : Io) -> Impl(Future(ArrayList(DirEntry), IoExn
       );
       i = (i + usize(1));
     });
-    entries
+    .Ok(entries)
   })
 });
 /// `read_dir` (`str` path variant).
-read_dir_str :: (fn(path : &str, io : Io) -> Impl(Future(ArrayList(DirEntry), IoExn)))(read_dir(Path.new(String.from(path)), io));
+read_dir_str :: (fn(path : &str, io : Io) -> Impl(Future(Result(ArrayList(DirEntry), IoError), Io)))(read_dir(Path.new(String.from(path)), io));
 export(
   create_dir,
   create_dir_str,

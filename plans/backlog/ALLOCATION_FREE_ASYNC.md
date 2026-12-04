@@ -17,7 +17,13 @@ makes the task), and a per-type `io_offset` in every task header's table.
 AFA-4c starts with the `alloc` argument: `io.spawn(f, e, alloc : .Some(a))`
 and `__yo_box_future_new(f, alloc : .Some(a))` place the task block in `a`,
 which takes it back on release; an operand that is already a block is a
-check-time error (the AFA-4c ruling of 2026-12-03, Q-A).** The fact base is `origin/develop`
+check-time error (the AFA-4c ruling of 2026-12-03, Q-A). AFA-4d adds the
+scoped child: `io.spawn_scoped(f)` returns a `ScopedJoinHandle(T)`, one
+pointer to the child's task block (one heap block per child until AFA-6
+embeds it, Q-C), bound to the calling frame whatever `f` borrows (Q-B) and
+joined on every path out of its block (Q-D (a)); the abort walk drops a
+handle the frame holds in a local or a capture, which aborts the child and
+lingers until it retires.** The fact base is `origin/develop`
 `1ce232268`. The probes ran on a develop binary carrying the E0614 rider
 (VERDICTS-80), with its own std; their sources and logs are the
 `v81-probes/` directory of the verdict (`MEASURED.txt`).
@@ -136,7 +142,7 @@ operations cold like every other future.
   task header plus frame embedded in the combinator's own frame, started
   through one builtin, `io.spawn_scoped` (§2). Its handle cannot leave the
   frame, which the second-class rules of VALUES_BY_DEFAULT §3.13 A2 already
-  express. It replaces std's three `unsafe(io.spawn(...))` and `_Scoped`, so
+  express, and it is joined on every path out of its block. It replaces std's three `unsafe(io.spawn(...))` and `_Scoped`, so
   a borrowing operand becomes safe by construction instead of by convention.
 - **`join_all`, `race`.** A run-time number of tasks: `ArrayList(JoinHandle(T))`,
   one block per task. This is the "where possible" limit of the design.
@@ -231,9 +237,27 @@ hs.push(io.spawn(one(io)));
   `alloc` argument with a `FixedBufferAllocator` or `MemoryPool`; a typed
   `TaskPool(F, N)` needs a way to name an async function's future type and
   waits for an embedded target to ask for it (Q7).
-- `io.spawn_scoped(f, e)` starts a scoped child in the calling frame and
-  returns a handle that cannot leave the frame. `select`, `timeout` and
-  `both` stay std functions built on it (Q3).
+- `io.spawn_scoped(f)` (or `io.spawn_scoped(f, e)`) starts a scoped child in
+  the calling frame and returns a `ScopedJoinHandle(T)`. `select`, `timeout`
+  and `both` stay std functions built on it (Q3). The rules (the AFA-4c
+  ruling of 2026-12-03; "holds a handle" means the handle itself, or a value
+  reaching one through a field, a capture or a future's captures):
+  1. **Where.** It is written directly in an `io.async` body whose row is
+     exactly `Io` and that catches no unwind (an unwound frame is not walked).
+  2. **Confined.** A value that holds a handle is second-class whatever `f`
+     borrows: it is bound with `:=`, lent, moved into `join`'s receiver,
+     `io.await`, `io.spawn_scoped`, an `io.async` capture list or a
+     combinator's future slot, and never returned, stored, boxed or otherwise
+     erased, made a type argument, passed to `io.spawn` or passed by value
+     elsewhere (E0909). The places `f` borrows stay frozen while such a
+     value is live, as for a bound borrowing future.
+  3. **Bound once.** It is never assigned to an existing place, so one child
+     per site is live at a time.
+  4. **Joined.** On every path out of the block that binds it, other than an
+     abort, it has been consumed: `io.await(h.join(io))`, after `h.abort()`
+     when the work is unwanted. A path where it would be dropped is an error
+     at that exit. Only the abort walk drops a handle; its drop aborts the
+     child, and the walk lingers until the child retires.
 - `io.state(&f)` on a future always answers `Cold` under this design, so it is
   deleted; `JoinHandle.state()` stays (Q4).
 
@@ -386,9 +410,9 @@ name std must spell (`BoxFuture`, `io.spawn_scoped`, `alloc` on `spawn`,
 | **AFA-2** | v0.2.83 | no | Codegen: the future value is the capture struct; the frame cell is allocated at the start | A future made and dropped costs 0 cells. The async suites. `async-chain` no slower |
 | **AFA-3** | v0.2.83–84 | no | Embedding: the child frame in the await-slot union for a static, acyclic operand; `resume(frame, task)`; the static abort walk; stack frames for sync-context awaits; ASan poisoning; `--max-frame-size`. A cycle still falls back to a cell, and so does a body whose row is not exactly `Io`, or that names a handler type in a literal: no unwind is ported into embedded frames, and any other row stays a cell until AFA-7 ([`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) amendment 4, widened by E-6). The embedded frame's `Io` slot is written from the await's receiver at child start. `YO_ASYNC_EMBED=0` for one release | `async-chain` ≤ 400 instructions per iteration (model 160). 0 cells per await at static sites. Pools off under valgrind: allocations = tasks + a constant. `std-vs-raw` stays 1.00–1.01; `bench-vs-libuv.sh` rows and `io-floors.env` no worse. Then measure fusion off: if within noise, delete fusion |
 | **AFA-4** | with AFA-3 | A | `BoxFuture` in the compiler (one type parameter, `BoxFuture(T)`): the builtins, await in the box, `io.spawn` of a box reuses its block; `io.spawn_scoped` and the `alloc` argument of `io.spawn`. It carries E-6a ([`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md)): `io.await(f)` and `io.spawn(f)` inject the receiver, both spellings accepted. The abort walk aborts each live `io.spawn_scoped` child of the frame, and the block lingers until every one it could not take back retires (VERDICTS-83) | Tests call the `__yo_*` builtins directly; a cli-case. VERDICTS-83's abort reproducers on `io.spawn_scoped` children, io_uring and epoll: `p1` (safe `select(timeout(read_line), ready)`, then the buffer is freed), `p4` (the holder is aborted while `select` joins its aborted loser), `p5` (`timeout(read)`), `q6h` (`select(read)`), each 0 bytes written after the abort is observed |
-| **AFA-5** | next release, with E-6b | B | The prelude declares `BoxFuture(T)` (E-6 is decided, arity one); `std/`, `src/` and tests box their recursion (`yo fix`). The compiler rejects: an unboxed cycle, two futures at one slot, an `Impl(Future)` field, a `Dyn` method or function-pointer type returning `Impl(Future)`. That rejection deletes the interim `fix/dyn-fn-future-result` lowering: the `Dyn(Fn)` call wrappers' future-result upcast (`src/codegen/functions/dyn.yo`) and its `Box(Dyn(Fn(...) -> Impl(Future(...))))` test in `tests/async-await.test.yo` | The four issues move to `issues/fixed/`. cli goldens for the four diagnostics |
-| **AFA-6** | with AFA-5 | B | std: `select`, `timeout` and `both` on scoped children; `_Scoped` and the three `unsafe` go; the prelude's `spawn` takes `alloc` | `select` and `timeout`: 0 cells (today, read from `std/async/index.yo`: a task cell per operand, a join-wait cell per wait, two join futures, and for `timeout` a deadline task, its timer and an `Rc`; AFA-0 counts them). The timeout bench |
-| **AFA-7** | next, after E-5 of [`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) | C | Delete the cell fallback (cycles and handler-naming bodies), the erased-parameter lowering, `_future_field_upcast`, `YO_ASYNC_EMBED` | `check ./src`; the same files |
+| **AFA-5** | next release, with E-6b | B | The prelude declares `BoxFuture(T)` (E-6 is decided, arity one); `std/`, `src/` and tests box their recursion (`yo fix`). The compiler rejects: an unboxed cycle, two futures at one slot, an `Impl(Future)` field, a `Dyn` method or function-pointer type returning `Impl(Future)`. That rejection deletes the interim `fix/dyn-fn-future-result` lowering: the `Dyn(Fn)` call wrappers' future-result upcast (`src/codegen/functions/dyn.yo`) and its `Box(Dyn(Fn(...) -> Impl(Future(...))))` test in `tests/async-await.test.yo`. Codes, registry entries (both languages) and `yo explain` text for the AFA-4c ruling's D1, D3, D4 and D5, raised uncoded in AFA-4c/4d; the public spelling of `io.spawn_scoped` and `ScopedJoinHandle` in both doc languages and the pack (with AFA-6) | The four issues move to `issues/fixed/`. cli goldens for the four diagnostics |
+| **AFA-6** | with AFA-5 | B | std: `select`, `timeout` and `both` on scoped children; `_Scoped` and the three `unsafe` go; the prelude's `spawn` takes `alloc`. Embedding a scoped child in the parent's slot union is lowering-only: rules 2–4 of the AFA-4c ruling make one live child per site structural. Its "0 cells" also counts join-wait and timer cells that AFA-8 owns, to be restated when AFA-6 starts | `select` and `timeout`: 0 cells (today, read from `std/async/index.yo`: a task cell per operand, a join-wait cell per wait, two join futures, and for `timeout` a deadline task, its timer and an `Rc`; AFA-0 counts them). The timeout bench |
+| **AFA-7** | next, after E-5 of [`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) | C | Delete the cell fallback (cycles and handler-naming bodies), the erased-parameter lowering, `_future_field_upcast`, `YO_ASYNC_EMBED`, and the AFA-4c ruling's D5 (`io.spawn_scoped` in a body that takes a handler bundle or catches an unwind) | `check ./src`; the same files |
 | **AFA-8** | after AFA-7 | A, B, C | In-place operations for the executor entries: `IoOp`, `yield`, `park`, `sleep`, the join wait. The lingering rule | Channel ping-pong, `Mutex.lock` and a `yield` loop: 1 cell per operation → 0 |
 | **AFA-9** | gated on AFA-8's numbers | A, B, C | The ~90 backend entries on four backends, ordered against NO_LIBC P4 | Mallocs per std I/O call 1 → 0; `bench-vs-libuv.sh`; `LINUX_ASYNC_IO_PERFORMANCE.md` §4 |
 
@@ -522,6 +546,11 @@ Answers are the maintainer's adoption of 2026-11-25.
 | **Q5** | Is 0 mallocs per syscall-bound operation worth ~90 entries on four backends? | Decided on AFA-8's numbers; the maintainer leans towards allocation-free, so AFA-9 is the default unless the numbers show no gain |
 | **Q6** | Lingering | The rule of §4 is confirmed, and today's io_uring behaviour on abort is investigated now (a potential S1, its own lane) |
 | **Q7** | Static task slots wait for an embedded target (§2) | Agreed |
+| **Q-A** | `io.spawn(box, alloc : …)` (the AFA-4c ruling, 2026-12-03) | A check-time error for every operand that is already a block (a box, any other erased future, an `IoFuture`); `__yo_box_future_new` takes the same `alloc` |
+| **Q-B** | Is the handle of a non-borrowing future confined? | Always: a `ScopedJoinHandle` is second-class whatever `f` borrows; a task that outlives the frame is `io.spawn` with a `JoinHandle` |
+| **Q-C** | One heap block per scoped child until AFA-6 | Agreed; reassigning a handle is an error (rule 3), so AFA-6 embeds as a lowering-only change |
+| **Q-D** | The normal scope end | (a), a static rule: the handle is joined on every path out of its block. (b), a scope end that waits, stays possible as a strict relaxation and is filed as `issues/questions/2026-12-03-should-a-scope-end-wait-for-an-unjoined-scoped-task.md`; (c) is rejected |
+| **Q-E** | `io.spawn_scoped` outside an `io.async` body (a sync frame with a blocking join) | Rejected for now (the ruling's D4, conservative); revisited when a user asks |
 
 **Documentation that changes when AFA lands** (not edited by AFA-0; the user
 docs describe only the current language): `docs/en-US/ASYNC_AWAIT.md` and its

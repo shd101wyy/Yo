@@ -8,9 +8,6 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { Emitter } :: import("../../emitter.yo");
-{ AstExpr, ast_expr_token, ast_expr_is_fn_call_of, is_function_boundary_arrow, BK_COND, BK_MATCH } :: import("../../expr.yo");
-{ evaluated_body_contains_unwind } :: import("../../expr-traversal.yo");
-{ fnv1a64, canonical_module_path } :: import("../../utils.yo");
 /// Emits the C code to complete an async block's frame, in its step function
 /// (`<block>_step(sm, __yo_res, __yo_task)`, plans/backlog/ALLOCATION_FREE_ASYNC.md §3):
 ///   1. Optionally store the result value
@@ -73,100 +70,6 @@ emit_async_future_escape :: (
   emitter.emit_string_line(`${indent}sm->__yo_fs = -2;  // -2 = escaped`);
   emitter.emit_string_line(`${indent}return __YO_STEP_ABORTED;`);
 });
-/// The identity of an `unwind`'s handler: the C constant `__yo_unwind_target`
-/// holds while that unwind is in flight. `body` is the handler literal's body,
-/// and the id is its source position, so the literal found in its installer's
-/// AST and the function generated from it agree however the two were reached.
-unwind_origin_id :: (fn(body : &AstExpr) -> String)({
-  tok := ast_expr_token(body);
-  h := fnv1a64(`${canonical_module_path(&tok.*.module_path.*)}:${tok.*.row.to_string()}:${tok.*.column.to_string()}`);
-  if(h == u64(0), {
-    h = u64(1);
-  });
-  `${h.to_string()}ULL`
-});
-/// The body of a function-boundary node (`is_function_boundary_arrow`):
-/// the last argument of `params -> body` / `=>`, the only one of
-/// `(fn(...) -> T)(body)`.
-_boundary_body :: (fn(e : &AstExpr) -> Option(AstExpr))(
-  match(
-    e,
-    Rc(.FnCall(_, func_box, Rc(args), _, _)) => match(
-      func_box,
-      Rc(.Atom(_, _)) => if(args.len() > usize(0), args.last_cloned(), Option(AstExpr).None),
-      Rc(.FnCall(_, _, _, _, _)) => args.get_cloned(usize(0))
-    ),
-    Rc(.Atom(_, _)) => Option(AstExpr).None
-  )
-);
-/// Visit the sub-expressions of `e` that belong to the same function: every
-/// argument, and for `cond`/`match` both halves of each branch arrow (which is
-/// not a function boundary).
-_same_frame_children :: (fn(e : &AstExpr) -> ArrayList(AstExpr))({
-  out := ArrayList(AstExpr).new();
-  match(
-    e,
-    Rc(.FnCall(_, func_box, Rc(args), _, _)) => {
-      out.push(Rc.clone(func_box.*));
-      is_branching := (ast_expr_is_fn_call_of(e, BK_COND, .None) || ast_expr_is_fn_call_of(e, BK_MATCH, .None));
-      (i : usize) = usize(0);
-      while(i < args.len(), {
-        match(
-          args.get_cloned(i),
-          .Some(a) => if(is_branching && ast_expr_is_fn_call_of(&a, "=>", .None), {
-            match(
-              a,
-              Rc(.FnCall(_, _, Rc(parts), _, _)) => {
-                (j : usize) = usize(0);
-                while(j < parts.len(), {
-                  match(parts.get_cloned(j), .Some(pa) => out.push(pa), .None => ());
-                  j = (j + usize(1));
-                });
-              },
-              Rc(.Atom(_, _)) => ()
-            );
-          }, out.push(a)),
-          .None => ()
-        );
-        i = (i + usize(1));
-      });
-    },
-    Rc(.Atom(_, _)) => ()
-  );
-  out
-});
-_collect_unwind_catches :: (fn(e : &AstExpr, out : &mut ArrayList(String)) -> unit)({
-  if(is_function_boundary_arrow(e) && !(ast_expr_is_fn_call_of(e, BK_COND, .None) || ast_expr_is_fn_call_of(e, BK_MATCH, .None)), {
-    match(
-      _boundary_body(e),
-      .Some(body) => {
-        if(evaluated_body_contains_unwind(&body), {
-          out.push(unwind_origin_id(&body));
-        });
-      },
-      .None => ()
-    );
-    return(());
-  });
-  kids := _same_frame_children(e);
-  (i : usize) = usize(0);
-  while(i < kids.len(), {
-    match(kids.get_cloned(i), .Some(k) => _collect_unwind_catches(&k, out), .None => ());
-    i = (i + usize(1));
-  });
-});
-/// The handler literals written directly in the function body `body` (not in
-/// a nested closure) whose `unwind` exits that function. An unwind carries its
-/// handler's id at run time; a frame catches exactly the unwinds whose id is
-/// in its own list, so an unwind is caught by the frame that installed its
-/// handler and typed by that frame, never by whichever frame happens to see
-/// the abort first
-/// (issues/fixed/unwind-from-a-handler-installed-inside-io-async-exits-main-with-rc-0.md).
-unwind_catches_of_body :: (fn(body : &AstExpr) -> ArrayList(String))({
-  out := ArrayList(String).new();
-  _collect_unwind_catches(body, &mut out);
-  out
-});
 /// `(__yo_unwind_target == id1 || ...)` for `catches`, or `.None` when empty.
 unwind_catch_condition :: (fn(catches : &ArrayList(String)) -> Option(String))({
   if(catches.len() == usize(0), {
@@ -222,4 +125,4 @@ emit_sm_unwind_catch :: (fn(emitter : &mut Emitter, indent : &String, catch : &O
     .None => ()
   )
 );
-export(emit_async_future_completion, emit_async_future_escape, unwind_origin_id, unwind_catches_of_body, unwind_catch_condition, SmUnwindCatch, emit_sm_unwind_catch);
+export(emit_async_future_completion, emit_async_future_escape, unwind_catch_condition, SmUnwindCatch, emit_sm_unwind_catch);

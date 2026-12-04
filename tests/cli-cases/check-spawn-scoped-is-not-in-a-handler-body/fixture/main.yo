@@ -1,0 +1,15 @@
+//! The AFA-4c ruling's D5: a scoped child starts only in a body whose row is
+//! `Io`; this body takes a handler bundle.
+Tell :: (fn(x : i32) -> i32);
+TellCtx :: struct(io : Io, tell : Tell);
+one :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));
+tells :: (fn(io : Io) -> Impl(Future(i32, TellCtx)))(
+  io.async((ctx : TellCtx) => {
+    h := ctx.io.spawn_scoped(one(ctx.io));
+    match(ctx.io.await(h.join(ctx.io)), .Some(v) => ctx.tell(v), .None => i32(0))
+  })
+);
+main :: (fn(io : Io) -> unit)({
+  _r := io.await(tells(io), TellCtx(io : io, tell : (x => x)));
+});
+export(main);
