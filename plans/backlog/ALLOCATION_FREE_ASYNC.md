@@ -249,7 +249,8 @@ hs.push(io.spawn(one(io)));
      `io.await`, `io.spawn_scoped`, an `io.async` capture list or a
      combinator's future slot, and never returned, stored, boxed or otherwise
      erased, made a type argument, passed to `io.spawn` or passed by value
-     elsewhere (E0909).
+     elsewhere (E0909). The places `f` borrows stay frozen while such a
+     value is live, as for a bound borrowing future.
   3. **Bound once.** It is never assigned to an existing place, so one child
      per site is live at a time.
   4. **Joined.** On every path out of the block that binds it, other than an

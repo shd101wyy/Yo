@@ -115,9 +115,10 @@ pragma(Pragma.AllowUnsafe);
   escapable_bound_error,
   type_is_sized,
   unsized_by_value_error,
-  is_static_view_slot
+  is_static_view_slot,
+  type_holds_scoped_handle
 } :: import("../../types/utils.yo");
-{ is_some_type, is_function_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_unit_type, is_type_0, is_type_kind, is_void_type, is_type_hierarchy_type, is_type_parameter_type, is_fn_trait_type, is_never_type, is_pointer_type, is_str_reference_type, is_unsized_str_type, is_prelude_io_struct, is_struct_type, is_prelude_scoped_join_handle } :: import("../../types/guards.yo");
+{ is_some_type, is_function_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_unit_type, is_type_0, is_type_kind, is_void_type, is_type_hierarchy_type, is_type_parameter_type, is_fn_trait_type, is_never_type, is_pointer_type, is_str_reference_type, is_unsized_str_type, is_prelude_io_struct, is_struct_type, is_prelude_scoped_join_handle, type_decl_module, is_future_trait_type } :: import("../../types/guards.yo");
 { convert_comptime_type_to_runtime_type_with_expected, get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
 {
   type_implements_future,
@@ -1588,14 +1589,20 @@ consume_argument_for_parameter :: (
 ///   `std/async`'s `timeout` and `select` run their operands as scoped child
 ///   tasks (aborted and joined on every path, and aborted when the
 ///   combinator's own future is dropped).
-_param_accepts_second_class :: (fn(call : &AstExpr, ptype : &TypeValue, result_ty : &TypeValue, callee_is_generic : bool, ctx : &EvalContext) -> bool)(
+_param_accepts_second_class :: (fn(call : &AstExpr, ptype : &TypeValue, result_ty : &TypeValue, callee_is_generic : bool, ctx : &EvalContext) -> bool)({
+  if(debug_knob(`YO_DEBUG_SCOPED_SLOT`).is_some(), {
+    d_shell := match(ptype, Rc(.Struct({ id : d_sid, name : d_sn })) => d_sn.clone(), _ => String.from("-"));
+    d_res := match(resolve_struct_shell(ptype), Rc(.Struct({ name : d_rsn })) => d_rsn.clone(), _ => String.from("-"));
+    d_mod := match(resolve_struct_shell(ptype), Rc(.Struct({ id : d_rsid })) => match(type_decl_module(d_rsid.clone()), .Some(m) => m, .None => String.from("none")), _ => String.from("-"));
+    eprintln(`[scoped-slot] ptype=${type_to_string(ptype)} shell=${d_shell} resolved=${d_res} module=${d_mod} sjh=${is_prelude_scoped_join_handle(ptype).to_string()} holds=${type_holds_scoped_handle(ptype).to_string()} result=${type_to_string(result_ty)} fut=${is_future_value_type(result_ty).to_string()}`);
+  });
   cond(
     (is_io_async_call(call) || is_io_await_call(call) || is_io_spawn_scoped_call(call) || is_scoped_join_handle_await_call(call)) => true,
-    (is_prelude_scoped_join_handle(ptype) && is_future_value_type(result_ty)) => true,
+    ((is_prelude_scoped_join_handle(ptype) || type_holds_scoped_handle(ptype)) && (is_future_value_type(result_ty) || is_future_trait_type(result_ty))) => true,
     is_io_spawn_call(call) => (ctx.unsafe_context && is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(call).*.module_path.*.clone()))),
     true => (callee_is_generic && (is_future_value_type(ptype) && is_future_value_type(result_ty)))
   )
-);
+});
 /// Report `msg` at `tok`, flagging the flow-violation channel first so a
 /// definition-time swallow re-raises it at `check` time (outside trials, cee
 /// propagate mode, and when a flag is already pending).
