@@ -145,7 +145,7 @@ export(main);
   `T <: (A, B)`. A name's `:` takes a type, never a trait: `where(T : Tr)` is
   E0624, `a : Tr` E0625; a value: `Impl(Tr)`, `&Dyn(Tr)` (`dyn(&x)`).
   `Tr.m(c)` is E0628 (use `(C <: Tr).m`).
-  A literal of type `T`: `T.from_int_literal(0)`.
+  A `T` literal: `T.from_int_literal(0)`.
 - A generic type is a compile-time function, used as `Pair(i32)`:
   `Pair :: (fn(comptime(A) : Type) -> comptime(Type))(struct(a : A, b : A));`
 - A function returning a compile-time value (`-> comptime(T)`, `-> Type`)
@@ -379,7 +379,7 @@ derive(
 
 first_digit :: (fn(s : &str) -> Result(u8, ParseError))({
   if(s.len() == usize(0), return(.Err(.Empty)));
-  c := s.bytes(usize(0));
+  c := s.as_bytes()(usize(0));
   cond(
     ((c >= u8(48)) && (c <= u8(57))) => .Ok(c - u8(48)),
     true => .Err(.BadDigit(at : usize(0)))
