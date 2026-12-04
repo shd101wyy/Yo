@@ -15,7 +15,7 @@
 //! Deciding that, and saying so here, is what freezing this module means.
 { String } :: import("../string");
 { Display } :: import("../fmt");
-{ Error, AnyError, Exception } :: import("../error");
+{ Error, AnyError } :: import("../error");
 { ENOENT, EPERM, EACCES, EEXIST, ENOTDIR, EISDIR, ENOTEMPTY, EPIPE, EAGAIN, EWOULDBLOCK, EINVAL, EINTR, EMFILE, ENFILE, EFBIG, ENOSPC, EROFS, EXDEV, EMLINK, ENAMETOOLONG, ENOTSUP, EOPNOTSUPP, ETIMEDOUT, EBUSY, ECONNREFUSED, ECONNRESET, ECONNABORTED, ENOTCONN, EADDRINUSE, EADDRNOTAVAIL, ENETUNREACH, EHOSTUNREACH, ENETDOWN, EISCONN, EBADF, EIO } :: import("../libc/errno");
 // ============================================================================
 // IoError - I/O error type
@@ -240,11 +240,11 @@ derive(
 impl(AnyError, From(IoError)(from : (e -> dyn(Box.new(e)))));
 impl(
   IoError,
-  // Check a raw result code, throwing on error via Exception effect.
-  check : (fn(result : i32, exn : Exception) -> i32)(
+  // Check a raw result code: a negative one is `-errno`, returned as `.Err`.
+  check : (fn(result : i32) -> Result(i32, IoError))(
     cond(
-      (result >= i32(0)) => result,
-      true => exn.throw(dyn(Box.new(Self.from_errno(i32(0) - result))))
+      (result >= i32(0)) => .Ok(result),
+      true => return(.Err(Self.from_errno(i32(0) - result)))
     )
   )
 );

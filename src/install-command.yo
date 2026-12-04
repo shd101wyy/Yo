@@ -417,7 +417,7 @@ run_add :: (
       }),
       .None => ()
     );
-    text := e.io.await(read_to_string(Path.new(manifest.path.clone()), e.io), e);
+    text := match(e.io.await(read_to_string(Path.new(manifest.path.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
     edited := match(
       set_entry(&text, table.clone(), dep_name.clone(), value.clone()),
       .Ok(t) => t,
@@ -426,7 +426,7 @@ run_add :: (
         String.new()
       }
     );
-    e.io.await(write_string(Path.new(manifest.path.clone()), &edited, e.io), e);
+    match(e.io.await(write_string(Path.new(manifest.path.clone()), &edited, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     println(`Added ${dep_name} = ${value} to [${table}] in ${MANIFEST_FILENAME}`);
     // Re-read: the edit is the source of truth for what gets fetched.
     updated := match(
@@ -461,7 +461,7 @@ run_remove :: (
     if(manifest.find_dependency(owned_name.clone()).is_none(), {
       e.exn.throw(dyn(Box.new(`Error: ${manifest.path} declares no dependency "${owned_name}"`)));
     });
-    text := e.io.await(read_to_string(Path.new(manifest.path.clone()), e.io), e);
+    text := match(e.io.await(read_to_string(Path.new(manifest.path.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
     (edited : String) = text.clone();
     (removed_from : String) = String.new();
     match(
@@ -491,7 +491,7 @@ run_remove :: (
     if(removed_from.len() == usize(0), {
       e.exn.throw(dyn(Box.new(`Error: ${manifest.path}: could not locate the entry for "${owned_name}"`)));
     });
-    e.io.await(write_string(Path.new(manifest.path.clone()), &edited, e.io), e);
+    match(e.io.await(write_string(Path.new(manifest.path.clone()), &edited, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     println(`Removed ${owned_name} from [${removed_from}] in ${MANIFEST_FILENAME}`);
     updated := match(
       load_manifest(manifest.path.clone(), e.exn),
@@ -541,7 +541,7 @@ _bump_ranges_to_latest :: (
   owned_names := names.clone();
   owned_manifest := manifest.clone();
   io.async({ owned_manifest, owned_names, verbose }(e : IoExn) => {
-    text := e.io.await(read_to_string(Path.new(owned_manifest.path.clone()), e.io), e);
+    text := match(e.io.await(read_to_string(Path.new(owned_manifest.path.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
     (edited : String) = text;
     (changed : bool) = false;
     deps := owned_manifest.git_dependencies();
@@ -621,7 +621,7 @@ _bump_ranges_to_latest :: (
     if(!changed, {
       return(owned_manifest);
     });
-    e.io.await(write_string(Path.new(owned_manifest.path.clone()), &edited, e.io), e);
+    match(e.io.await(write_string(Path.new(owned_manifest.path.clone()), &edited, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     match(
       load_manifest(owned_manifest.path.clone(), e.exn),
       .Ok(m) => m,

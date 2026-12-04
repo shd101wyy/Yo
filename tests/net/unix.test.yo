@@ -77,7 +77,7 @@ test("bind, connect, accept, echo round-trip", {
   io.await(server.close(io), e);
   io.await(client.close(io), e);
   io.await(listener.close(io), e);
-  io.await(remove_file(&path, io), e);
+  match(io.await(remove_file(&path, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
 });
 test("UnixStream satisfies the Reader/Writer bounds (D5)", {
   taker_r :: (fn(generic(R : Type), r : &R, where(R <: Reader)) -> bool)(true);
@@ -135,12 +135,11 @@ test("dup.sock cleanup", {
     )
   );
   e := IoExn(io : io, exn : e0);
-  io.await(remove_file(_sock("dup.sock"), io), e);
+  match(io.await(remove_file(_sock("dup.sock"), io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
   assert(true, "cleaned");
 });
 _remove_stale :: (fn(path : &Path, io : Io) -> unit)({
-  quiet := Exception(throw : (_err -> unwind(())));
-  io.await(remove_file(path, io), IoExn(io : io, exn : quiet));
+  match(io.await(remove_file(path, io), io), .Ok(v) => v, .Err(_err) => return(()));
 });
 // A write to a peer that has closed must THROW (EPIPE), not raise SIGPIPE,
 // whose default action killed the whole process
@@ -182,7 +181,7 @@ test("a UnixStream write to a peer that has closed throws instead of killing the
   assert(_unix_write_until_error(&server, io), "a write to the closed peer reported an error");
   io.await(server.close(io), e);
   io.await(listener.close(io), e);
-  io.await(remove_file(&path, io), e);
+  match(io.await(remove_file(&path, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
 });
 // The same from the connecting end, which `connect` (not `accept`) makes safe
 // for the stream-write op.
@@ -205,7 +204,7 @@ test("a connected UnixStream write to an accepted peer that has closed throws in
   assert(_unix_write_until_error(&client, io), "a write to the closed peer reported an error");
   io.await(client.close(io), e);
   io.await(listener.close(io), e);
-  io.await(remove_file(&path, io), e);
+  match(io.await(remove_file(&path, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
 });
 // The D6 shape for Unix-domain sockets
 // (issues/fixed/2026-10-14-windows-af-unix-accept-blocks-the-event-loop.md):
@@ -278,7 +277,7 @@ test("accept pending in a spawned task before the client connects", {
   assert(reply(usize(3)) == u8(103), "g");
   server.await(io);
   io.await(client.close(io), e);
-  io.await(remove_file(&path, io), e);
+  match(io.await(remove_file(&path, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
 });
 // The same pending accept, never answered: aborting its task must take the
 // accept back (on Windows it runs on a worker that cannot be recalled, so the
@@ -301,6 +300,6 @@ test("aborting a task whose accept is pending releases it", {
   io.await(yield_now(io), io);
   server.abort();
   _r := server.await(io);
-  io.await(remove_file(&path, io), e);
+  match(io.await(remove_file(&path, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
   assert(true, "the aborted accept did not hold the loop");
 });

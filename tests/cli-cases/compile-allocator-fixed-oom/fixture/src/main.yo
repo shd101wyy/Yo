@@ -9,7 +9,7 @@
 // PARENT, which exits 0 portably, prints the child's diagnostic line.
 { assert } :: import("std/assert");
 { Command } :: import("std/process/command");
-{ Exception, AnyError, IoExn } :: import("std/error");
+{ AnyError } :: import("std/error");
 { String } :: import("std/string");
 { println } :: import("std/fmt");
 { env, args } :: import("std/env");
@@ -24,13 +24,7 @@ Node :: struct(
 main :: (fn(io : Io) -> unit)({
   // exn is bound here, not taken as a parameter: the runtime provides main
   // with `io : Io` only (safe-mode D7 / the main-signature rule).
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
-  );
+
   match(
     env.var(String.from("YO_FIXED_OOM_CHILD")),
     .Ok(_) => {
@@ -52,7 +46,13 @@ main :: (fn(io : Io) -> unit)({
   _s := env.set_var(String.from("YO_FIXED_OOM_CHILD"), String.from("1"));
   argv := args();
   cmd := Command.new(&argv(usize(0)));
-  out := io.await(cmd.output(io), IoExn(io : io, exn : exn));
+  out := match(
+    io.await(cmd.output(io), io),
+    .Ok(v) => v,
+    .Err(err) => {
+      return(());
+    }
+  );
   assert(!out.status.success(), "the OOM child must die, not exit 0");
   text := String.from_bytes(out.stderr.clone());
   lines := text.split("\n");

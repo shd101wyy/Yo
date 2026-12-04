@@ -117,7 +117,7 @@ _collect_index_files :: (
     exn : Exception
   ) -> unit
 )({
-  entries := io.await(read_dir(Path.new(dir.clone()), io), IoExn(io : io, exn : exn));
+  entries := match(io.await(read_dir(Path.new(dir.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
   (i : usize) = usize(0);
   while(i < entries.len(), {
     i = (i + usize(1));
@@ -192,7 +192,7 @@ _files_digest :: (fn(root : &String, io : Io, exn : Exception) -> String)({
       files.get_cloned(fi),
       .Some(file) => {
         rel := Path.new(&file).relative_to(Path.new(root)).to_string();
-        bytes := io.await(read(Path.new(file.clone()), io), IoExn(io : io, exn : exn));
+        bytes := match(io.await(read(Path.new(file.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
         digest.push_string(`${rel} ${sha256_hex(&bytes)}\n`);
       },
       .None => ()
@@ -295,9 +295,9 @@ _doc_first_line :: (fn(doc : &Option(String)) -> String)(
 /// holds it while it sweeps `context/`, so no reader ever sees a directory
 /// that is half built or half deleted.
 context_lock :: (fn(cache_root : &String, io : Io, exn : Exception) -> File)({
-  io.await(create_dir_all(Path.new(context_dir(cache_root.clone())), io), IoExn(io : io, exn : exn));
+  match(io.await(create_dir_all(Path.new(context_dir(cache_root.clone())), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
   lock_path := Path.new(context_dir(cache_root)).join(Path.new(String.from("context.lock"))).to_string();
-  lock_file := io.await(File.open(Path.new(lock_path.clone()), OpenMode.Append, io), IoExn(io : io, exn : exn));
+  lock_file := match(io.await(File.open(Path.new(lock_path.clone()), OpenMode.Append, io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
   status := flock(lock_file.fd(), LOCK_EX);
   if(status < i32(0), {
     exn.throw(dyn(Box.new(`context: could not lock ${lock_path} (errno ${(i32(0) - status).to_string()})`)));
@@ -348,13 +348,13 @@ context_index_ensure :: (
     return(key);
   });
   if(has_manifest, {
-    io.await(remove_file(Path.new(manifest.clone()), io), IoExn(io : io, exn : exn));
+    match(io.await(remove_file(Path.new(manifest.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
   });
   eprintln(`Building the context index for ${root} (key ${key})...`);
   files := ArrayList(String).new();
   _collect_index_files(root.clone(), root.clone(), &mut files, io, exn);
   files.sort();
-  io.await(create_dir_all(Path.new(idx_dir.clone()).join(Path.new(String.from("modules"))), io), IoExn(io : io, exn : exn));
+  match(io.await(create_dir_all(Path.new(idx_dir.clone()).join(Path.new(String.from("modules"))), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
   std_path := corpus_std_root(root.clone());
   _enter_std_root(&std_path);
   index_txt := String.new();
@@ -402,8 +402,8 @@ context_index_ensure :: (
             modules_txt.push_string(`${module}\t${desc}\t${entries.len().to_string()}\t${cond(d.degraded => `degraded`, true => `ok`)}\n`);
             md := render_module_md(&m);
             md_dir := module_md_dir(idx_dir.clone(), module.clone());
-            io.await(create_dir_all(Path.new(md_dir.clone()), io), IoExn(io : io, exn : exn));
-            io.await(write_string(Path.new(&md_dir).join(Path.new(`${module_leaf(&module)}.md`)), &md, io), IoExn(io : io, exn : exn));
+            match(io.await(create_dir_all(Path.new(md_dir.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+            match(io.await(write_string(Path.new(&md_dir).join(Path.new(`${module_leaf(&module)}.md`)), &md, io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
           }
         );
       },
@@ -412,12 +412,12 @@ context_index_ensure :: (
     fi = (fi + usize(1));
     eprintln(`  [${fi.to_string()}/${files.len().to_string()}] indexed`);
   });
-  io.await(write_string(Path.new(idx_dir.clone()).join(Path.new(String.from("index.txt"))), &index_txt, io), IoExn(io : io, exn : exn));
-  io.await(write_string(Path.new(idx_dir.clone()).join(Path.new(String.from("modules.txt"))), &modules_txt, io), IoExn(io : io, exn : exn));
+  match(io.await(write_string(Path.new(idx_dir.clone()).join(Path.new(String.from("index.txt"))), &index_txt, io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+  match(io.await(write_string(Path.new(idx_dir.clone()).join(Path.new(String.from("modules.txt"))), &modules_txt, io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
   // No absolute path and no timestamp: identical inputs give byte-identical
   // caches (D3).
   manifest_txt := `format=${INDEX_FORMAT_VERSION}\nname=${context_corpus_name(root.clone(), prefix.clone())}\nkey=${key}\nfiles=${files.len().to_string()}\nyo=${String.from(CURRENT_YO_VERSION)}\n`;
-  io.await(write_string(Path.new(manifest.clone()), &manifest_txt, io), IoExn(io : io, exn : exn));
+  match(io.await(write_string(Path.new(manifest.clone()), &manifest_txt, io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
   if(degraded_count > usize(0), {
     eprintln(`Warning: ${degraded_count.to_string()} module(s) fell back to token-only docs (marked "(untyped)" in --list).`);
   });
@@ -786,7 +786,7 @@ _mark_barrel_origins :: (
     exn : Exception
   ) -> unit
 )({
-  bytes := io.await(read(Path.new(file_path.clone()), io), IoExn(io : io, exn : exn));
+  bytes := match(io.await(read(Path.new(file_path.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
   source := String.from_bytes(bytes);
   spreads := _barrel_spreads(&source);
   // The barrel's directory: everything up to the last `/`.
@@ -859,7 +859,7 @@ context_index_load :: (
 )({
   idx_dir := context_index_dir(cache_root.clone(), key.clone());
   path := Path.new(idx_dir.clone()).join(Path.new(String.from("index.txt"))).to_string();
-  bytes := io.await(read(Path.new(path.clone()), io), IoExn(io : io, exn : exn));
+  bytes := match(io.await(read(Path.new(path.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
   content := String.from_bytes(bytes);
   entries := ArrayList(ContextIndexEntry).new();
   lines := content.split(String.from("\n"));
@@ -908,7 +908,7 @@ context_index_load_modules :: (
 )({
   idx_dir := context_index_dir(cache_root.clone(), key.clone());
   path := Path.new(idx_dir.clone()).join(Path.new(String.from("modules.txt"))).to_string();
-  bytes := io.await(read(Path.new(path.clone()), io), IoExn(io : io, exn : exn));
+  bytes := match(io.await(read(Path.new(path.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
   content := String.from_bytes(bytes);
   mods := ArrayList(ContextIndexModule).new();
   lines := content.split(String.from("\n"));

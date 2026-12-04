@@ -13,7 +13,6 @@ log :: import("std/log");
 { Path } :: import("std/path");
 fs_dir :: import("std/fs/dir");
 fs_file :: import("std/fs/file");
-{ Exception, IoExn } :: import("std/error");
 { temp_dir, path_join } :: import("./helper");
 test("Thread spawn and join without captures", {
   thread := Thread(unit).spawn(
@@ -455,41 +454,47 @@ test("Test a spawned thread joins a thread of its own, 5000 times", {
 // directory and the second create_dir threw EEXIST.
 _dir_iter_roundtrip :: (fn(k : i32, io : Io) -> unit)({
   task := io.async((io : Io) => {
-    exn := Exception(
-      throw : (
-        err -> {
-          assert(false, "unexpected exception");
-          unwind(());
-        }
-      )
-    );
     tmp := temp_dir();
     base := path_join(&tmp, `yo_thread_dir_iter_${k}`);
     dpath := Path.new(base.clone());
-    io.await(fs_dir.create_dir(&dpath, io), IoExn(io : io, exn : exn));
+    io.await(fs_dir.create_dir(&dpath, io), io).expect("unexpected error");
     (mut(i) : usize) = usize(0);
     while(i < usize(5), {
-      io.await(
-        fs_file.write_string(Path.new(path_join(base.clone(), `f${i}.txt`)), String.from("x"), io),
-        IoExn(io : io, exn : exn)
+      match(
+        io.await(
+          fs_file.write_string(Path.new(path_join(base.clone(), `f${i}.txt`)), String.from("x"), io),
+          io
+        ),
+        .Ok(v) => v,
+        .Err(err) => {
+          assert(false, "unexpected exception");
+          return(());
+        }
       );
       i = (i + usize(1));
     });
     (mut(n) : i64) = i64(0);
     while(n < i64(40), {
-      entries := io.await(fs_dir.read_dir(&dpath, io), IoExn(io : io, exn : exn));
+      entries := io.await(fs_dir.read_dir(&dpath, io), io).expect("unexpected error");
       assert(entries.len() == usize(5), "expected the 5 files back");
       n = (n + i64(1));
     });
     (mut(j) : usize) = usize(0);
     while(j < usize(5), {
-      io.await(
-        fs_dir.remove_file(Path.new(path_join(base.clone(), `f${j}.txt`)), io),
-        IoExn(io : io, exn : exn)
+      match(
+        io.await(
+          fs_dir.remove_file(Path.new(path_join(base.clone(), `f${j}.txt`)), io),
+          io
+        ),
+        .Ok(v) => v,
+        .Err(err) => {
+          assert(false, "unexpected exception");
+          return(());
+        }
       );
       j = (j + usize(1));
     });
-    io.await(fs_dir.remove_dir(&dpath, io), IoExn(io : io, exn : exn));
+    io.await(fs_dir.remove_dir(&dpath, io), io).expect("unexpected error");
   });
   io.await(task, io);
 });

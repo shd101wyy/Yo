@@ -497,7 +497,7 @@ _walk_yo_files :: (fn(root : &String, io : Io, exn : Exception) -> Impl(Future(A
       // Unreadable/missing root → skip.
       return(ArrayList(String).new());
     });
-    md := e.io.await(fs_metadata.metadata(Path.new(walk_root.clone()), e.io), e);
+    md := match(e.io.await(fs_metadata.metadata(Path.new(walk_root.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     if(!md.is_dir(), {
       if(owned_root.ends_with(`.yo`), {
         single := ArrayList(String).new();
@@ -506,7 +506,7 @@ _walk_yo_files :: (fn(root : &String, io : Io, exn : Exception) -> Impl(Future(A
       });
       return(ArrayList(String).new());
     });
-    entries := e.io.await(fs_walker.walk(Path.new(walk_root.clone()), e.io), e);
+    entries := match(e.io.await(fs_walker.walk(Path.new(walk_root.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     root_prefix_len := walk_root.len();
     collected := ArrayList(String).new();
     (i : usize) = usize(0);
@@ -556,7 +556,7 @@ generate_unsafe_report :: (fn(root_path : &String, io : Io, exn : Exception) -> 
     file_srcs := ArrayList(String).new();
     (fi : usize) = usize(0);
     while(fi < yo_files.len(), {
-      src := e.io.await(fs_file.read_to_string(Path.new(yo_files(fi).clone()), e.io), e);
+      src := match(e.io.await(fs_file.read_to_string(Path.new(yo_files(fi).clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
       file_srcs.push(src);
       fi = (fi + usize(1));
     });
