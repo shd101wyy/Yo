@@ -1517,6 +1517,25 @@ static void __yo_sm_drop_locals(void* sm, bool (*walk)(void*)) {
   __yo_abort_walk_gate = outer;
 }
 
+// The end of a task cell a sync-context await built in its own C frame
+// (plans/backlog/ALLOCATION_FREE_ASYNC.md §3, AFA-3): \`run_until\` returned,
+// so the task is terminal and its own reference is gone; the awaiter's is the
+// last. Its dispose runs here instead of the pool's, and the stack bytes the
+// frames poisoned are handed back to the C frame.
+static void __yo_sm_stack_release(void* sm, void (*dispose)(void*), size_t size) {
+  __yo_ref_header_t* h = (__yo_ref_header_t*)sm;
+  if ((h->ref_count & __YO_RC_COUNT) != 1 || h->borrow_count) {
+    fflush(stdout); fprintf(stderr,
+      "panic: a task that an io.await outside io.async ran in place is still "
+      "referenced after the await (an Io whose run_until returned before the "
+      "task ended, or kept a reference to it)\\n");
+    fflush(stderr);
+    __yo_abort();
+  }
+  dispose(sm);
+  __YO_FRAME_UNPOISON(sm, size);
+}
+
 // Cancel a spawned task (JoinHandle.abort).
 static void __yo_join_handle_abort_raw(void* fut) {
   (void)__yo_future_abort(fut);
