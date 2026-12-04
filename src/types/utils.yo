@@ -561,21 +561,89 @@ note_scoped_handle_type :: (fn(struct_id : &String) -> unit)({
   bs := ArrayList(CaptureBorrow).new();
   bs.push(scoped_task_borrow());
   register_capture_borrows(struct_id, &bs);
+  sid := struct_id.clone();
+  g_scoped_handle_types.with_mut({ sid }(m) => {
+    _old := m.insert(sid, true);
+  });
 });
+/// The `ScopedJoinHandle` instances `note_scoped_handle_type` has seen, by
+/// struct id. Empty in a program that starts no scoped child, which keeps
+/// `type_holds_scoped_handle` free there.
+(g_scoped_handle_types : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
 /// The borrow entry `b` is the reserved one of a `ScopedJoinHandle`.
 is_scoped_task_borrow :: (fn(b : &CaptureBorrow) -> bool)(b.root_name == SCOPED_TASK_ROOT);
 /// A value of `ty` holds a `ScopedJoinHandle` (the AFA-4c ruling, §2): the
 /// handle itself, or a value reaching one through a field, a capture or a
 /// future's captures.
 type_holds_scoped_handle :: (fn(ty : &TypeValue) -> bool)({
-  if(!capture_borrows_exist(), {
+  if(g_scoped_handle_types.with(m => m.len()) == usize(0), {
     return(false);
   });
-  bs := ArrayList(CaptureBorrow).new();
-  _collect_type_borrows_inner(ty, &mut bs, u32(0));
+  seen := ArrayList(String).new();
+  _holds_scoped_inner(ty, &mut seen, u32(0))
+});
+/// `type_holds_scoped_handle`'s walk, the paths `_collect_type_borrows_inner`
+/// takes: a future's origin, struct and record fields, tuple and array
+/// elements, enum payloads, a resolved type variable. Each nominal is
+/// visited once; a pointer or a cell stops the walk.
+_holds_scoped_inner :: (fn(ty_in : &TypeValue, seen : &mut ArrayList(String), depth : u32) -> bool)({
+  ty := resolve_enum_shell(resolve_struct_shell(ty_in));
+  if(is_future_value_type(&ty), {
+    match(
+      future_origin_names(&ty),
+      .Some(ns) => {
+        (ni : usize) = usize(0);
+        while(ni < ns.len(), ni = (ni + usize(1)), {
+          if(match(ns.get_cloned(ni), .Some(n) => (n == SCOPED_TASK_ROOT), .None => false), {
+            return(true);
+          });
+        });
+      },
+      .None => ()
+    );
+    return(false);
+  });
+  if((depth > u32(12)) || is_rc_type(&ty), {
+    return(false);
+  });
+  match(
+    ty,
+    Rc(.SliceT(elem)) => recur(&elem, seen, depth + u32(1)),
+    Rc(.Array(element : elem, length : _)) => recur(&elem, seen, depth + u32(1)),
+    Rc(.Tuple({ field_types : fields })) => _any_holds_scoped(&fields.*, seen, depth),
+    Rc(.Struct({ id : sid, field_types : fields })) => cond(
+      g_scoped_handle_types.with({ &sid }(m) => m.contains_key(sid)) => true,
+      ((sid.len() > usize(0)) && seen.contains(&sid.*)) => false,
+      true => {
+        if(sid.len() > usize(0), {
+          seen.push(sid.clone());
+        });
+        _any_holds_scoped(&fields.*, seen, depth)
+      }
+    ),
+    Rc(.EnumT({ id : eid, variant_fields : all_fields })) => {
+      if((eid.len() > usize(0)) && seen.contains(&eid.*), {
+        return(false);
+      });
+      if(eid.len() > usize(0), {
+        seen.push(eid.clone());
+      });
+      (vi : usize) = usize(0);
+      while(vi < all_fields.len(), vi = (vi + usize(1)), {
+        if(_any_holds_scoped(&match(all_fields.get(vi), .Some(f) => f, .None => no_types()), seen, depth), {
+          return(true);
+        });
+      });
+      false
+    },
+    Rc(.SomeT({ resolution : rc })) => match(rc, .Some(concrete) => recur(&concrete, seen, depth + u32(1)), .None => false),
+    _ => false
+  )
+});
+_any_holds_scoped :: (fn(ts : &SharedList(TypeValue), seen : &mut ArrayList(String), depth : u32) -> bool)({
   (i : usize) = usize(0);
-  while(i < bs.len(), i = (i + usize(1)), {
-    if(is_scoped_task_borrow(&bs(i)), {
+  while(i < ts.len(), i = (i + usize(1)), {
+    if(_holds_scoped_inner(&match(ts.get(i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit)), seen, depth + u32(1)), {
       return(true);
     });
   });
