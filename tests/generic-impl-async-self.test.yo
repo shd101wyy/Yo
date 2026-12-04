@@ -8,6 +8,7 @@
 // See issues/fixed/generic-implementor-async-method-awaiting-self-emits-uncompilable-c.md.
 { assert } :: import("std/assert");
 { IoExn, Exception } :: import("std/error");
+{ IoError } :: import("std/sys/errors");
 AR :: trait(
   read : (fn(self : &Self, io : Io) -> Impl(Future(usize, IoExn))),
   twice : (fn(self : &Self, io : Io) -> Impl(Future(usize, IoExn)))
@@ -141,4 +142,51 @@ test("two-type-argument generic implementor", {
   p := Pair2(usize, bool)(a : usize(2), b : true);
   v := io.await(p.twice(io), t_e);
   assert(v == usize(42), "Pair2(usize, bool).twice: 21 + 21");
+});
+// A `Self.read(self, ...)` await in a trait default, on a GENERIC implementor
+// whose member is also called directly, with `Io`-row `Result` futures: the
+// default's await cast the callee's future value to a cell pointer (clang
+// "operand of type '..._fut_t' where arithmetic or pointer type is required").
+// See issues/fixed/2026-12-04-a-self-qualified-await-of-a-generic-impls-io-future-in-a-trait-default-casts-the-future-value-to-a-cell.md.
+SrcQ :: trait(
+  read_q : (fn(self : &Self, n : usize, io : Io) -> Impl(Future(Result(usize, IoError), Io))),
+  (total_q : (fn(self : &Self, io : Io) -> Impl(Future(Result(usize, IoError), Io)))) ?=
+    (
+      (self, io) ->
+        io.async({ self : &self.* }(io : Io) => {
+          a := try(io.await(Self.read_q(self, usize(1), io), io));
+          b := try(io.await(Self.read_q(self, usize(2), io), io));
+          .Ok(a + b)
+        })
+    )
+);
+NumQ :: struct(k : usize);
+impl(
+  NumQ,
+  SrcQ(
+    read_q : (fn(self : &Self, n : usize, io : Io) -> Impl(Future(Result(usize, IoError), Io)))(
+      io.async({ self : &self.*, n }(io : Io) => .Ok(self.k * n))
+    )
+  )
+);
+WrapQ :: (fn(comptime(R) : Type) -> comptime(Type))(struct(inner : R));
+impl(
+  generic(R : Type),
+  where(R <: SrcQ),
+  WrapQ(R),
+  SrcQ(
+    read_q : (fn(self : &Self, n : usize, io : Io) -> Impl(Future(Result(usize, IoError), Io)))(
+      io.async({ self : &self.*, n }(io : Io) => {
+        v := try(io.await(self.inner.read_q(n, io), io));
+        .Ok(v + usize(1))
+      })
+    )
+  )
+);
+test("a Self-qualified await of a generic implementor's Io future in a trait default", {
+  x := WrapQ(NumQ)(inner : NumQ(k : usize(10)));
+  d := match(io.await(x.read_q(usize(3), io), io), .Ok(v) => v, .Err(_) => usize(0));
+  t := match(io.await(x.total_q(io), io), .Ok(v) => v, .Err(_) => usize(0));
+  assert(d == usize(31), "the direct call: 10 * 3 + 1");
+  assert(t == usize(32), "the default: (10 + 1) + (20 + 1)");
 });
