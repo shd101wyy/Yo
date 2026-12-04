@@ -984,6 +984,22 @@ _ev_walk_list :: (fn(st : &mut _EvState, a : usize, b : usize, ctx : &_EvCtx) ->
     _ev_walk(st, parts(pi).a, parts(pi).b, ctx, false);
   });
 });
+/// The statement `[a, b)` is a `throw` of the converted definition's own
+/// handler in its own frame (`exn.throw(x)`, or `e.exn.throw(x)` in an
+/// `io.async` body), the call that `_ev_throw` turns into `return(.Err(x))`.
+_ev_is_own_throw :: (fn(st : &_EvState, a : usize, b : usize, ctx : &_EvCtx) -> bool)({
+  if(!(ctx.conv && ctx.own) || (st.toks((b - usize(1))).kind != TokenKind.RParen), {
+    return(false);
+  });
+  (mut(g) : usize) = _EV_NONE;
+  if((ctx.h_name.len() > usize(0)) && _ev_is_ident(st, a, ctx.h_name.as_str()) && _ev_is_kind(st, (a + usize(1)), TokenKind.Dot) && _ev_is_ident(st, (a + usize(2)), "throw"), {
+    g = (a + usize(3));
+  });
+  if((ctx.bundle.len() > usize(0)) && _ev_is_ident(st, a, ctx.bundle.as_str()) && _ev_is_kind(st, (a + usize(1)), TokenKind.Dot) && _ev_is_ident(st, (a + usize(2)), "exn") && _ev_is_kind(st, (a + usize(3)), TokenKind.Dot) && _ev_is_ident(st, (a + usize(4)), "throw"), {
+    g = (a + usize(5));
+  });
+  (g != _EV_NONE) && (g < b) && (st.toks(g).kind == TokenKind.LParen) && (st.toks(g).close == (b - usize(1)))
+});
 /// A block `{ … }` opening at `lc`.
 _ev_block :: (fn(st : &mut _EvState, lc : usize, ctx : &_EvCtx, tail : bool) -> unit)({
   ia := (lc + usize(1));
@@ -991,6 +1007,8 @@ _ev_block :: (fn(st : &mut _EvState, lc : usize, ctx : &_EvCtx, tail : bool) -> 
   stmts := _ev_split(st, ia, ib, TokenKind.Semicolon);
   ends_semi := ((ib > ia) && (st.toks((ib - usize(1))).kind == TokenKind.Semicolon));
   mark := st.catches.len();
+  // Set when an own `throw` became the block's `return`: the rest is gone.
+  (mut(cut) : bool) = false;
   (mut(si) : usize) = usize(0);
   while(si < stmts.len(), si = (si + usize(1)), {
     r := stmts(si).clone();
@@ -1005,10 +1023,21 @@ _ev_block :: (fn(st : &mut _EvState, lc : usize, ctx : &_EvCtx, tail : bool) -> 
         });
         st.catches.push(c2);
       },
-      .None => _ev_walk(st, r.a, r.b, ctx, tail && is_last && !ends_semi)
+      .None => {
+        _ev_walk(st, r.a, r.b, ctx, tail && is_last && !ends_semi);
+        // The own `throw` statement is now `return(.Err(x))`, which must end
+        // its block: what follows it is dead (a value that only gave the old
+        // arm its type), so it goes with the `;`, unwalked, and the block
+        // yields the `return`.
+        if(!is_last && _ev_is_own_throw(st, r.a, r.b, ctx), {
+          _ev_edit(st, st.toks(r.b).start, st.toks((ib - usize(1))).end, String.new(), i64(0));
+          cut = true;
+          si = stmts.len();
+        });
+      }
     );
   });
-  if(tail && ctx.own && ctx.fallible && (ends_semi || (stmts.len() == usize(0))), {
+  if(!cut && tail && ctx.own && ctx.fallible && (ends_semi || (stmts.len() == usize(0))), {
     last_div := ((stmts.len() > usize(0)) && _ev_diverges(st, stmts((stmts.len() - usize(1))).a, stmts((stmts.len() - usize(1))).b, ctx));
     cond(
       last_div => (),
