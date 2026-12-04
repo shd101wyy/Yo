@@ -644,3 +644,24 @@ test("a static method over an Impl(Fn) parameter's type dispatches, per closure"
   assert(_open_keep_inferred(x => (x + base)) == i32(4), "_OpenKeep.keep(f, n) infers T");
   assert(_open_keep_inferred(x => (x * i32(5))) == i32(15), "a second closure type");
 });
+// A static member of a generic impl (no `self` parameter) whose signature
+// does not mention the impl's binder is specialized per instance, not once
+// for all of them
+// (issues/fixed/2026-12-05-a-static-generic-impl-member-is-specialized-once-for-every-instance.md).
+_SzOf :: (fn(comptime(T) : Type) -> comptime(Type))(struct(x : u8));
+impl(
+  generic(T : Type),
+  _SzOf(T),
+  size : (fn() -> usize)(size_of(T)),
+  twice : (fn(n : usize) -> usize)(n * size_of(T)),
+  size_of_self : (fn(self : &Self) -> usize)(size_of(T))
+);
+test("a static generic-impl member is specialized per instance", {
+  assert(_SzOf(u64).size() == usize(8), "u64");
+  assert(_SzOf(u8).size() == usize(1), "u8 after u64");
+  assert(_SzOf(u16).size() == usize(2), "u16");
+  assert(_SzOf(u64).twice(usize(3)) == usize(24), "a parameter that does not mention T, u64");
+  assert(_SzOf(u8).twice(usize(3)) == usize(3), "the same, u8");
+  a := _SzOf(u8)(x : u8(0));
+  assert(a.size_of_self() == usize(1), "a member with self");
+});
