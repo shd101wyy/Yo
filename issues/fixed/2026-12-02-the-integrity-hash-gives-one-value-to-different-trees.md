@@ -90,3 +90,13 @@ A new versioned hash (`yo1-sha256-…`) built the way Go's `h1:` is: one line pe
 ## Test (to land with the fix)
 
 A `tests/internal/fetch.test.yo` case hashing the three pairs above (as directories built in `temp_dir()`) and asserting each pair differs. It fails today (each pair is equal).
+
+## Fix (v0.2.85, PACKAGE_SOURCES_AND_MIRRORS stage 1 item 1)
+
+`compute_content_hash` (`src/fetch.yo`) is now the yo1 hash: one line `<hex sha256 of the bytes>  <path>\n` per file, sorted by path, hashed again into `yo1-sha256-<hex>`; every file counts, dot-directories included; no CR-LF folding (`_extract_tree` checks out with `-c core.autocrlf=false -c core.eol=lf`); a symlink counts as its target text; a path holding a newline is an error. It also returns the hashed `size`. `yo.lock` is format 3 (`integrity = "yo1-sha256-…"`, `size = …`).
+
+Mode bits are NOT hashed, unlike the fix direction above: the filesystem cannot report git's executable bit on Windows (the CRT synthesises it from the extension), and markdown-yo's tree has eleven executable scripts, so a hash carrying the bit would give a Windows host a different value for the same tree and every Windows `yo install --locked` would fail with E1504. Raised as a design question with the change.
+
+A format 2 lock is still read: its `sha256-…` trees are verified with the old hash (`compute_v2_content_hash`), `yo install` rewrites the lock as format 3, and `yo build` and `--locked` leave it alone. That reading stays only while the seed writes format 2, since CI runs the seed's `yo install --locked` on the repository's own `yo.lock`.
+
+Tests: `tests/internal/fetch.test.yo` (the three pairs hash apart; the line format against an independently computed value; a symlink hashes as its target text), `tests/cli-cases/install-tree-hash-distinct` (the six packages above land in six store directories; the v0.2.83 seed prints `store trees: 3` on the same case).
