@@ -638,12 +638,8 @@ mm_module_source :: (fn(fs_path : &String) -> Option(String))({
     },
     .None => ()
   );
-  read_exn := Exception(
-    throw : (
-      _err -> unwind(Option(String).None)
-    )
-  );
-  Option(String).Some(String.from_bytes(read_file_sync(fs_path, read_exn)))
+  
+  Option(String).Some(String.from_bytes(match(read_file_sync(fs_path), .Ok(v) => v, .Err(_err) => return(Option(String).None))))
 });
 /// Phase 3b (plans/reference/INCREMENTAL_COMPILATION_ZIG_LESSONS.md §6 step 4): the
 /// parse-only diff of one changed file WITH the per-definition detail the
@@ -2092,7 +2088,7 @@ _load_imports_file :: (fn(exn : Exception) -> unit)({
     imports_override,
     .None => (),
     .Some(p) => {
-      text := String.from_bytes(read_file_sync(p.clone(), exn));
+      text := String.from_bytes(match(read_file_sync(p.clone()), .Ok(v) => v, .Err(err) => exn.throw(err)));
       clear_import_roots();
       cwd_str := match(process_current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
       lines := text.split("\n");
@@ -2166,22 +2162,22 @@ _register_manifest_import_roots :: (fn(fs_path : &String, exn : Exception) -> un
     .None => (),
     .Some(manifest_path) => {
       manifest := match(
-        load_manifest(manifest_path.clone(), exn),
+        match(load_manifest(manifest_path.clone()), .Ok(v) => v, .Err(err) => exn.throw(err)),
         .Ok(m) => m,
         .Err(msg) => {
           // Forget the failed registration so a corrected manifest is re-read.
           g_manifest_roots_for = Option(String).None;
           exn.throw(dyn(Box.new(msg)));
-          load_manifest(&manifest_path, exn).unwrap()
+          match(load_manifest(&manifest_path), .Ok(v) => v, .Err(err) => exn.throw(err)).unwrap()
         }
       );
       roots := match(
-        resolve_import_roots(&manifest, read_lock_text(&manifest, exn), exn),
+        match(resolve_import_roots(&manifest, match(read_lock_text(&manifest), .Ok(v) => v, .Err(err) => exn.throw(err))), .Ok(v) => v, .Err(err) => exn.throw(err)),
         .Ok(r) => r,
         .Err(msg) => {
           g_manifest_roots_for = Option(String).None;
           exn.throw(dyn(Box.new(`${manifest.path}: ${msg}`)));
-          resolve_import_roots(&manifest, Option(String).None, exn).unwrap()
+          match(resolve_import_roots(&manifest, Option(String).None), .Ok(v) => v, .Err(err) => exn.throw(err)).unwrap()
         }
       );
       (i : usize) = usize(0);
@@ -2253,16 +2249,12 @@ _eval_module_exprs_capturing_error :: (
 /// handler can outlive the frame that installed it
 /// (plans/backlog/TYPE_SYSTEM_SOUNDNESS.md Phase 5.5).
 _read_source_capturing_error :: (fn(fs_path : &String, out : &mut ArrayList(ArrayList(u8))) -> bool)({
-  local_exn := Exception(
-    throw : (
-      err -> {
+  
+  out.push(match(read_file_sync(fs_path), .Ok(v) => v, .Err(err) => {
         _stash_load_error(render_any_error(&err));
         stash_error_diagnostics(&err);
-        unwind(false)
-      }
-    )
-  );
-  out.push(read_file_sync(fs_path, local_exn));
+        return(false)
+      }));
   true
 });
 /// Parse `src` as the module `module_path`, capturing a parse error the same
@@ -3038,7 +3030,7 @@ mm_load_file :: (
   // run_build's async task, where the async read's blocking poll loop would
   // nest the event loop (C37/C42).
   entry_touch_mark := module_load_begin();
-  src_bytes := read_file_sync(input_path.clone(), exn);
+  src_bytes := match(read_file_sync(input_path.clone()), .Ok(v) => v, .Err(err) => exn.throw(err));
   record_input_file(
     input_path.clone(),
     cond(

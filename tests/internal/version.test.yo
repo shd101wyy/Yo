@@ -274,7 +274,7 @@ test("read_yo_version: reads and parses .yo-version", {
   match(io.await(fs_dir.create_dir_all(Path.new(base.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   vfile := path_join(base.clone(), `.yo-version`);
   match(io.await(fs_file.write_string(Path.new(vfile.clone()), String.from("v0.1.12\n"), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
-  got := io.await(read_yo_version(Path.new(base.clone()), io, exn), ioexn);
+  got := match(io.await(read_yo_version(Path.new(base.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
   match(
     got,
     .Some(v) => assert(v == `0.1.12`, "parsed and v-prefix stripped"),
@@ -296,7 +296,7 @@ test("read_yo_version: returns None when no file exists", {
   ioexn := IoExn(io : io, exn : exn);
   base := path_join(temp_dir(), `yo_ver_read_none`);
   match(io.await(fs_dir.create_dir_all(Path.new(base.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
-  got := io.await(read_yo_version(Path.new(base.clone()), io, exn), ioexn);
+  got := match(io.await(read_yo_version(Path.new(base.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
   assert(match(got, .None => true, .Some(_) => false), "no file → None");
   match(io.await(fs_dir.remove_dir(Path.new(&base), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
 });
@@ -317,13 +317,9 @@ test("read_yo_version: throws on invalid content", {
   match(io.await(fs_file.write_string(Path.new(vfile.clone()), String.from("not-a-version\n"), io), cleanup_ioexn.io), .Ok(v) => v, .Err(err) => cleanup_ioexn.exn.throw(dyn(Box.new(err))));
   // The throw handler unwinds the test body, skipping the trailing
   // assert(false) — reaching it means read_yo_version accepted bad content.
-  throw_exn := Exception(
-    throw : (
-      _err -> {
-        unwind(());
-      }
-    )
-  );
-  io.await(read_yo_version(Path.new(base.clone()), io, throw_exn), IoExn(io : io, exn : throw_exn));
+  
+  match(io.await(read_yo_version(Path.new(base.clone()), io), io), .Ok(v) => v, .Err(_err) => {
+        return(());
+      });
   assert(false, "expected read_yo_version to throw on invalid content");
 });

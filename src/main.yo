@@ -690,7 +690,7 @@ _index_std_dir :: (
     if(spec == "std/prelude", {
       continue;
     });
-    text := String.from_bytes(read_file_sync(full.clone(), exn));
+    text := String.from_bytes(match(read_file_sync(full.clone()), .Ok(v) => v, .Err(err) => exn.throw(err)));
     lines := text.split(String.from("\n"));
     (buf : String) = String.new();
     (collecting : bool) = false;
@@ -1590,7 +1590,7 @@ _run_module_names :: (
     m_path := manifests(mj).clone();
     m_dir := _mn_parent(&m_path);
     pkg := match(
-      load_manifest(m_path.clone(), exn),
+      match(load_manifest(m_path.clone()), .Ok(v) => v, .Err(err) => exn.throw(err)),
       .Ok(m) => m.name.clone(),
       .Err(msg) => {
         exn.throw(dyn(Box.new(`fix: ${msg}`)));
@@ -2250,7 +2250,7 @@ _check_files_may_verify :: (fn(files : &ArrayList(String), exn : Exception) -> b
   );
   (fi : usize) = usize(0);
   while(fi < files.len(), {
-    src := String.from_bytes(read_file_sync(files(fi).clone(), exn));
+    src := String.from_bytes(match(read_file_sync(files(fi).clone()), .Ok(v) => v, .Err(err) => exn.throw(err)));
     tokens := tokenize(&src, &files(fi), lex_exn);
     (code : ArrayList(Token)) = ArrayList(Token).new();
     (ti : usize) = usize(0);
@@ -4280,8 +4280,8 @@ run_warm_selfcheck_compile :: (fn(argv : &ArrayList(String), io : Io, exn : Exce
     eprintln(String.from("warm-selfcheck: pass 2 emitted nothing (it failed — see the error above)"));
     unsafe(exit(int(1)));
   });
-  a := String.from_bytes(read_file_sync(out_a.clone(), exn));
-  b := String.from_bytes(read_file_sync(out_b.clone(), exn));
+  a := String.from_bytes(match(read_file_sync(out_a.clone()), .Ok(v) => v, .Err(err) => exn.throw(err)));
+  b := String.from_bytes(match(read_file_sync(out_b.clone()), .Ok(v) => v, .Err(err) => exn.throw(err)));
   (identical : bool) = (a == b);
   // Count "Failed to transpile" markers in the WARM emission.
   (ftt : usize) = usize(0);
@@ -4515,9 +4515,9 @@ _physical_memory_mb :: (fn() -> usize)(
 /// Linux: `MemTotal` from /proc/meminfo, then the cgroup v2 `memory.max` of
 /// this process's cgroup when that is a number.
 _physical_memory_mb_linux :: (fn() -> usize)({
-  swallow := Exception(throw : (_err -> unwind(usize(0))));
+  
   (total_mb : usize) = usize(0);
-  lines := String.from_bytes(read_file_sync(String.from("/proc/meminfo"), swallow)).split(String.from("\n"));
+  lines := String.from_bytes(match(read_file_sync(String.from("/proc/meminfo")), .Ok(v) => v, .Err(_err) => return(usize(0)))).split(String.from("\n"));
   (li : usize) = usize(0);
   while(li < lines.len(), {
     line := match(lines.get_cloned(li), .Some(l) => l, .None => String.new());
@@ -4527,11 +4527,11 @@ _physical_memory_mb_linux :: (fn() -> usize)({
     });
     li = (li + usize(1));
   });
-  cg_lines := String.from_bytes(read_file_sync(String.from("/proc/self/cgroup"), swallow)).split(String.from("\n"));
+  cg_lines := String.from_bytes(match(read_file_sync(String.from("/proc/self/cgroup")), .Ok(v) => v, .Err(_err) => return(usize(0)))).split(String.from("\n"));
   match(
     cg_lines.get_cloned(usize(0)),
     .Some(cg) => if(cg.starts_with(String.from("0::")), {
-      max_text := String.from_bytes(read_file_sync(`/sys/fs/cgroup${cg.substring(usize(3), cg.len())}/memory.max`, swallow)).trim();
+      max_text := String.from_bytes(match(read_file_sync(`/sys/fs/cgroup${cg.substring(usize(3), cg.len())}/memory.max`), .Ok(v) => v, .Err(_err) => return(usize(0)))).trim();
       match(
         max_text.parse(u64).ok(),
         .Some(limit) => {
@@ -4920,7 +4920,7 @@ run_cc_plan_cmd :: (fn(argv : &ArrayList(String), io : Io, exn : Exception) -> u
       String.new()
     }
   );
-  plan := _cc_plan_parse(String.from_bytes(read_file_sync(plan_path.clone(), exn)), exn);
+  plan := _cc_plan_parse(String.from_bytes(match(read_file_sync(plan_path.clone()), .Ok(v) => v, .Err(err) => exn.throw(err))), exn);
   _rm := match(io.await(remove_file(Path.new(plan_path.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
   _run_cc_plan(&plan, io, exn);
 });
@@ -6503,7 +6503,7 @@ _collect_workspace_test_files :: (
     }
   );
   root := match(
-    load_manifest(root_path.clone(), exn),
+    match(load_manifest(root_path.clone()), .Ok(v) => v, .Err(err) => exn.throw(err)),
     .Ok(m) => m,
     .Err(msg) => {
       exn.throw(dyn(Box.new(msg)));
@@ -6515,7 +6515,7 @@ _collect_workspace_test_files :: (
       dyn(Box.new(`test --workspace: ${root_path} declares no [workspace] members, so it is a single package — run \`yo test\` without --workspace`))
     );
   });
-  members := io.await(expand_workspace_members(&root, io), IoExn(io : io, exn : exn));
+  members := match(io.await(expand_workspace_members(&root, io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
   out := ArrayList(String).new();
   (i : usize) = usize(0);
   while(i < members.len(), {
@@ -6826,8 +6826,8 @@ _peak_rss_mb :: (fn() -> usize)(
   )
 );
 _peak_rss_mb_linux :: (fn() -> usize)({
-  swallow := Exception(throw : (_err -> unwind(usize(0))));
-  status := String.from_bytes(read_file_sync(String.from("/proc/self/status"), swallow));
+  
+  status := String.from_bytes(match(read_file_sync(String.from("/proc/self/status")), .Ok(v) => v, .Err(_err) => return(usize(0))));
   lines := status.split(String.from("\n"));
   (li : usize) = usize(0);
   while(li < lines.len(), {
@@ -6845,8 +6845,8 @@ _peak_rss_mb_linux :: (fn() -> usize)({
 });
 /// Linux: field 2 of `/proc/self/statm` is the resident page count.
 _current_rss_mb_linux :: (fn() -> usize)({
-  swallow := Exception(throw : (_err -> unwind(usize(0))));
-  statm_bytes := read_file_sync(String.from("/proc/self/statm"), swallow);
+  
+  statm_bytes := match(read_file_sync(String.from("/proc/self/statm")), .Ok(v) => v, .Err(_err) => return(usize(0)));
   fields := String.from_bytes(statm_bytes).split(String.from(" "));
   match(
     fields.get_cloned(usize(1)),
@@ -7100,8 +7100,8 @@ _test_fork_wait_any_posix :: (fn() -> _TestForkExit)({
 });
 /// A whole file's bytes as text, or "" when it cannot be read.
 _test_fork_slurp :: (fn(path : &String) -> String)({
-  swallow := Exception(throw : (_err -> unwind(String.new())));
-  String.from_bytes(read_file_sync(path, swallow))
+  
+  String.from_bytes(match(read_file_sync(path), .Ok(v) => v, .Err(_err) => return(String.new())))
 });
 _test_fork_unlink :: (fn(path : &String) -> unit)({
   { unlink } :: import("std/libc/unistd");
@@ -9098,7 +9098,7 @@ _cache_clean :: (
     d_present := io.await(exists(Path.new(d.clone()), io), io);
     // `remove_store_tree`: the store's trees are read-only.
     if(d_present, {
-      io.await(remove_store_tree(&d, io), e);
+      match(io.await(remove_store_tree(&d, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
     });
   });
   files := ArrayList(String).new();
@@ -9137,7 +9137,7 @@ _cache_gc :: (
   context_keep := ArrayList(String).new();
   context_keep.push(String.from("context.lock"));
   context_keep.push(context_tree_key(resolve_std_path(), String.new(), io, exn));
-  report := io.await(gc_store(cache_dir.clone(), &context_keep, io, exn), IoExn(io : io, exn : exn));
+  report := match(io.await(gc_store(cache_dir.clone(), &context_keep, io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
   context_unlock(&ctx_lock);
   println(`Kept ${report.trees_kept.to_string()} tree(s) referenced by ${report.projects_kept.to_string()} project(s); removed ${report.trees_removed.to_string()} tree(s), ${report.mirrors_removed.to_string()} mirror(s), ${report.indexes_removed.to_string()} tag list(s), ${report.context_dirs_removed.to_string()} context index(es); forgot ${report.projects_forgotten.to_string()} project(s) whose yo.lock is gone.`);
 });
@@ -9209,7 +9209,7 @@ run_add_cmd :: (
   if(!package_seen, {
     exn.throw(dyn(Box.new(`add: missing package. ${usage}`)));
   });
-  io.await(
+  match(io.await(
     run_add(
       AddOptions(
         package_spec : package_spec,
@@ -9220,11 +9220,10 @@ run_add_cmd :: (
         rev : rev,
         verbose : verbose
       ),
-      io,
-      exn
+      io
     ),
-    IoExn(io : io, exn : exn)
-  );
+    io
+  ), .Ok(v) => v, .Err(err) => exn.throw(err));
 });
 /// Run the `remove` subcommand — delete a dependency from `yo.toml` and prune
 /// it from `yo.lock`.
@@ -9264,7 +9263,7 @@ run_remove_cmd :: (
   if(!name_seen, {
     exn.throw(dyn(Box.new(`remove: missing dependency name. ${usage}`)));
   });
-  io.await(run_remove(&name, verbose, io, exn), IoExn(io : io, exn : exn));
+  match(io.await(run_remove(&name, verbose, io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
 });
 /// Run the `install` subcommand — fetch every git dependency `yo.toml` names
 /// into the global cache and write `yo.lock`.
@@ -9307,14 +9306,13 @@ run_install_cmd :: (
     );
     ai = (ai + usize(1));
   });
-  io.await(
+  match(io.await(
     run_install(
       InstallOptions(update : false, names : ArrayList(String).new(), latest : false, locked : locked, offline : offline, verbose : verbose),
-      io,
-      exn
+      io
     ),
-    IoExn(io : io, exn : exn)
-  );
+    io
+  ), .Ok(v) => v, .Err(err) => exn.throw(err));
 });
 /// Run the `update` subcommand — re-resolve dependencies within their
 /// requirements (all, or the named ones) and rewrite `yo.lock`.
@@ -9352,10 +9350,10 @@ run_update_cmd :: (
     );
     ai = (ai + usize(1));
   });
-  io.await(
-    run_install(InstallOptions(update : true, names : names, latest : latest, locked : false, offline : offline, verbose : verbose), io, exn),
-    IoExn(io : io, exn : exn)
-  );
+  match(io.await(
+    run_install(InstallOptions(update : true, names : names, latest : latest, locked : false, offline : offline, verbose : verbose), io),
+    io
+  ), .Ok(v) => v, .Err(err) => exn.throw(err));
 });
 /// Run the `build` subcommand — evaluate `build.yo` and execute the requested
 /// steps (default: `install`).
@@ -9384,15 +9382,11 @@ _build_round_watch :: (fn(opts : &mut BuildOptions, io : Io) -> bool)({
     .None => mm_set_shared_expr_info_table(expr_info_table_new()),
     .Some(_) => ()
   );
-  swallow := Exception(
-    throw : (
-      err -> {
+  
+  match(io.await(run_build(opts, io), io), .Ok(v) => v, .Err(err) => {
         eprintln(`build: FAILED — ${err.*.to_string()}`);
-        unwind(false)
-      }
-    )
-  );
-  io.await(run_build(opts, io, swallow), IoExn(io : io, exn : swallow));
+        return(false)
+      });
   true
 });
 /// `-j N` — nodes per DAG level (§4.8). Zero, a non-number or a negative
@@ -9632,7 +9626,7 @@ run_build_cmd :: (
     package : package
   );
   if(!watch, {
-    io.await(run_build(&opts, io, exn), IoExn(io : io, exn : exn));
+    match(io.await(run_build(&opts, io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
     return(());
   });
   // `yo build --watch` (Phase C, plans/reference/INCREMENTAL_COMPILATION.md): a thin
@@ -9961,7 +9955,7 @@ run_version_cmd :: (
   if(action == "", {
     current := String.from(CURRENT_YO_VERSION);
     println(`Yo ${current}`);
-    pinned := io.await(read_yo_version(Path.new(version_cwd.clone()), io, exn), IoExn(io : io, exn : exn));
+    pinned := match(io.await(read_yo_version(Path.new(version_cwd.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
     match(
       pinned,
       .Some(pv) => if(pv == current, {
@@ -9977,7 +9971,7 @@ run_version_cmd :: (
     (action == "pin") => {
       version_to_pin := if(value == "", String.from(CURRENT_YO_VERSION), value.clone());
       if(value != "", {
-        remote_versions := io.await(fetch_remote_versions(io, exn), IoExn(io : io, exn : exn));
+        remote_versions := match(io.await(fetch_remote_versions(io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
         (found_pin : bool) = false;
         (rvi : usize) = usize(0);
         while(rvi < remote_versions.len(), {
@@ -10001,24 +9995,24 @@ run_version_cmd :: (
       if(value == "", {
         exn.throw(dyn(Box.new(String.from("Error: Specify a version to install.\nUsage: yo version install <version>"))));
       });
-      already := io.await(is_version_cached(value.clone(), io, exn), IoExn(io : io, exn : exn));
+      already := io.await(is_version_cached(value.clone(), io), io);
       if(already, {
         println(`Yo v${value} is already cached.`);
       }, {
-        _dir := io.await(ensure_cached_version(value.clone(), io, exn), IoExn(io : io, exn : exn));
+        _dir := match(io.await(ensure_cached_version(value.clone(), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
       });
     },
     (action == "list") => {
       current_v := String.from(CURRENT_YO_VERSION);
       if(remote, {
-        remote_versions := io.await(fetch_remote_versions(io, exn), IoExn(io : io, exn : exn));
+        remote_versions := match(io.await(fetch_remote_versions(io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
         println(String.from("Available releases:"));
         (li : usize) = usize(0);
         while(li < remote_versions.len(), {
           match(
             remote_versions.get_cloned(li),
             .Some(rv) => {
-              cached_mark := if(io.await(is_version_cached(rv.clone(), io, exn), IoExn(io : io, exn : exn)), String.from(" (cached)"), String.from(""));
+              cached_mark := if(io.await(is_version_cached(rv.clone(), io), io), String.from(" (cached)"), String.from(""));
               current_mark := if(rv == current_v, String.from(" (current)"), String.from(""));
               println(`  ${rv}${current_mark}${cached_mark}`);
             },
@@ -10027,7 +10021,7 @@ run_version_cmd :: (
           li = (li + usize(1));
         });
       }, {
-        cached_list := io.await(list_cached_versions(io, exn), IoExn(io : io, exn : exn));
+        cached_list := match(io.await(list_cached_versions(io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
         if(cached_list.len() == usize(0), {
           println(String.from("No cached versions. Use `yo version install <version>` to cache a version."));
         }, {
@@ -10049,19 +10043,19 @@ run_version_cmd :: (
     },
     (action == "clean") => {
       if(value != "", {
-        was_cached := io.await(is_version_cached(value.clone(), io, exn), IoExn(io : io, exn : exn));
+        was_cached := io.await(is_version_cached(value.clone(), io), io);
         if(!was_cached, {
           println(`Yo v${value} is not cached.`);
         }, {
-          io.await(clean_version_cache(Option(String).Some(value.clone()), io, exn), IoExn(io : io, exn : exn));
+          match(io.await(clean_version_cache(Option(String).Some(value.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
           println(`Removed cached Yo v${value}.`);
         });
       }, {
-        cached_list2 := io.await(list_cached_versions(io, exn), IoExn(io : io, exn : exn));
+        cached_list2 := match(io.await(list_cached_versions(io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
         if(cached_list2.len() == usize(0), {
           println(String.from("No cached versions to remove."));
         }, {
-          io.await(clean_version_cache(Option(String).None, io, exn), IoExn(io : io, exn : exn));
+          match(io.await(clean_version_cache(Option(String).None, io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
           println(`Removed ${cached_list2.len().to_string()} cached version(s).`);
         });
       });
@@ -10094,14 +10088,14 @@ _read_update_cache :: (fn(io : Io) -> Option(LatestRelease))({
 /// Record an answer; a cache that cannot be written only costs the next
 /// command a refresh.
 _record_latest_release :: (fn(r : &LatestRelease, io : Io) -> unit)({
-  quiet := Exception(throw : (_e -> unwind(())));
-  io.await(write_latest_release(r, io), IoExn(io : io, exn : quiet));
+  
+  match(io.await(write_latest_release(r, io), io), .Ok(v) => v, .Err(_e) => return(()));
 });
 /// The `.yo-version` pin governing `cwd`, or `.None` (also for an unreadable
 /// or invalid file: the pre-dispatch reports those).
 _project_pin :: (fn(cwd : &String, io : Io) -> Option(String))({
-  quiet := Exception(throw : (_e -> unwind(Option(String).None)));
-  io.await(read_yo_version(Path.new(cwd.clone()), io, quiet), IoExn(io : io, exn : quiet))
+  
+  match(io.await(read_yo_version(Path.new(cwd.clone()), io), io), .Ok(v) => v, .Err(_e) => return(Option(String).None))
 });
 /// True when argv asks for machine-readable output: a `--json…`/`…-json`
 /// flag, or a `--format`/`-f` value of json, ndjson, jsonl or sarif. The scan
@@ -10176,16 +10170,16 @@ _update_notice :: (
 /// the answer. Prints nothing. On a failure the stamped old answer stands for
 /// a day.
 run_update_check_refresh :: (fn(io : Io) -> unit)({
-  quiet := Exception(throw : (_e -> unwind(())));
+  
   previous := match(
     _read_update_cache(io),
     .Some(r) => r,
     .None => LatestRelease(version : String.new(), url : String.new(), checked_at : i64(0))
   );
   stamped := LatestRelease(version : previous.version.clone(), url : previous.url.clone(), checked_at : unix_now());
-  io.await(write_latest_release(&stamped, io), IoExn(io : io, exn : quiet));
-  latest := io.await(fetch_latest_release(i64(10), io), IoExn(io : io, exn : quiet));
-  io.await(write_latest_release(&latest, io), IoExn(io : io, exn : quiet));
+  match(io.await(write_latest_release(&stamped, io), io), .Ok(v) => v, .Err(_e) => return(()));
+  latest := match(io.await(fetch_latest_release(i64(10), io), io), .Ok(v) => v, .Err(_e) => return(()));
+  match(io.await(write_latest_release(&latest, io), io), .Ok(v) => v, .Err(_e) => return(()));
 });
 /// The line about a project pin that differs from `latest`, if any.
 _print_pin_advice :: (fn(pinned : &Option(String), latest : &String) -> unit)(
@@ -10216,7 +10210,7 @@ run_version_check :: (fn(offline : bool, cwd : &String, io : Io, exn : Exception
       .None => Option(LatestRelease).None
     ),
     true => {
-      fresh := io.await(fetch_latest_release(i64(15), io), IoExn(io : io, exn : exn));
+      fresh := match(io.await(fetch_latest_release(i64(15), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
       _record_latest_release(&fresh, io);
       Option(LatestRelease).Some(fresh)
     }
@@ -10305,7 +10299,7 @@ run_upgrade_cmd :: (fn(argv : &ArrayList(String), io : Io, exn : Exception) -> u
     .Err(_) => match(current_dir(), .Ok(cp) => cp.to_string(), .Err(_) => String.from("."))
   );
   pinned := _project_pin(&cwd, io);
-  latest := io.await(fetch_latest_release(i64(15), io), IoExn(io : io, exn : exn));
+  latest := match(io.await(fetch_latest_release(i64(15), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
   _record_latest_release(&latest, io);
   if(compare_semver(&latest.version, &current) <= i64(0), {
     println(tr(`yo ${current} is the newest release.`, `yo ${current} 已是最新 release。`));
@@ -10336,7 +10330,7 @@ run_upgrade_cmd :: (fn(argv : &ArrayList(String), io : Io, exn : Exception) -> u
   if(have, {
     println(tr(`v${latest.version} is already installed at ${dest}.`, `v${latest.version} 已安装在 ${dest}。`));
   }, {
-    _dir := io.await(download_version_to(&latest.version, &dest, io, exn), IoExn(io : io, exn : exn));
+    _dir := match(io.await(download_version_to(&latest.version, &dest, io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
   });
   // <prefix>/lib/yo -> <prefix>
   prefix := match(
@@ -12078,15 +12072,15 @@ main :: (fn(io : Io) -> unit)({
       .Ok(oc) => oc,
       .Err(_) => match(current_dir(), .Ok(cp) => cp.to_string(), .Err(_) => String.from("."))
     );
-    pin_exn := Exception(throw : (_pe -> unwind(())));
-    pinned_opt := io.await(read_yo_version(Path.new(dispatch_cwd.clone()), io, pin_exn), IoExn(io : io, exn : pin_exn));
+    
+    pinned_opt := match(io.await(read_yo_version(Path.new(dispatch_cwd.clone()), io), io), .Ok(v) => v, .Err(_pe) => return(()));
     if(!subcmd.starts_with("__"), {
       _update_notice(&argv, &err_format, &pinned_opt, io);
     });
     match(
       pinned_opt,
       .Some(pinned_v) => if(pinned_v != String.from(CURRENT_YO_VERSION), {
-        cached_dir := io.await(ensure_cached_version(pinned_v.clone(), io, exn), IoExn(io : io, exn : exn));
+        cached_dir := match(io.await(ensure_cached_version(pinned_v.clone(), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
         bin_path := cached_binary_path(&cached_dir);
         bin_found := io.await(exists(Path.new(bin_path.clone()), io), io);
         if(!bin_found, {

@@ -21,7 +21,7 @@
 { rune, String } :: import("std/string");
 { println } :: import("std/fmt");
 { Path } :: import("std/path");
-{ Exception, IoExn } :: import("std/error");
+{ AnyError, Exception, IoExn } :: import("std/error");
 { ArrayList } :: import("std/collections/array-list");
 { replace } :: import("std/mem");
 { RefCell } :: import("std/sync/refcell");
@@ -590,12 +590,11 @@ select_version :: (fn(tags : &ArrayList(SemVer), req : &VersionReq) -> Option(Se
 ls_remote_tags :: (
   fn(
     url : &String,
-    io : Io,
-    exn : Exception
-  ) -> Impl(Future(Result(String, String), IoExn))
+    io : Io
+  ) -> Impl(Future(Result(Result(String, String), AnyError), Io))
 )({
   owned_url := url.clone();
-  io.async((e : IoExn) => {
+  io.async((e : Io) => {
     mut(cmd) := git_command();
     cmd = cmd.arg(String.from("ls-remote"));
     cmd = cmd.arg(String.from("--tags"));
@@ -603,11 +602,11 @@ ls_remote_tags :: (
     cmd = cmd.arg(owned_url.clone());
     // Nonzero exit (repository not found / not accessible) yields Err below;
     // spawn failure (git missing) propagates through the ambient handler.
-    out := match(e.io.await(cmd.output(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    out := match(e.await(cmd.output(e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
     if(!out.status.success(), {
-      return(Result(String, String).Err(`Repository not found or not accessible: ${owned_url}`));
+      return(.Ok(Result(String, String).Err(`Repository not found or not accessible: ${owned_url}`)));
     });
-    Result(String, String).Ok(String.from_bytes(out.stdout.clone()))
+    .Ok(Result(String, String).Ok(String.from_bytes(out.stdout.clone())))
   })
 });
 /// The remote's default branch (`git ls-remote --symref <url> HEAD`), or
@@ -615,12 +614,11 @@ ls_remote_tags :: (
 resolve_default_branch :: (
   fn(
     url : &String,
-    io : Io,
-    exn : Exception
-  ) -> Impl(Future(String, IoExn))
+    io : Io
+  ) -> Impl(Future(Result(String, AnyError), Io))
 )({
   owned_url := url.clone();
-  io.async((e : IoExn) => {
+  io.async((e : Io) => {
     mut(cmd) := git_command();
     cmd = cmd.arg(String.from("ls-remote"));
     cmd = cmd.arg(String.from("--symref"));
@@ -629,8 +627,8 @@ resolve_default_branch :: (
     cmd = cmd.arg(String.from("HEAD"));
     // Nonzero exit (unreachable repo / no HEAD symref) falls back to "main";
     // spawn failure (git missing) propagates through the ambient handler.
-    out := match(e.io.await(cmd.output(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-    if(!out.status.success(), return(String.from("main")));
+    out := match(e.await(cmd.output(e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    if(!out.status.success(), return(.Ok(String.from("main"))));
     text := String.from_bytes(out.stdout.clone()).trim();
     lines := text.split(String.from("\n"));
     prefix := String.from("ref: refs/heads/");
@@ -651,7 +649,7 @@ resolve_default_branch :: (
       });
       i = (i + usize(1));
     });
-    result
+    .Ok(result)
   })
 });
 /// The latest release tag of `url` (`.Ok(.None)` when it has no semver tags),
@@ -660,17 +658,16 @@ resolve_latest_tag :: (
   fn(
     url : &String,
     verbose : bool,
-    io : Io,
-    exn : Exception
-  ) -> Impl(Future(Result(Option(String), String), IoExn))
+    io : Io
+  ) -> Impl(Future(Result(Result(Option(String), String), AnyError), Io))
 )({
   owned_url := url.clone();
-  io.async((e : IoExn) => {
-    listed := e.io.await(ls_remote_tags(owned_url.clone(), e.io, e.exn), e);
+  io.async((e : Io) => {
+    listed := try(e.await(ls_remote_tags(owned_url.clone(), e), e));
     text := match(
       listed,
       .Err(msg) => {
-        return(Result(Option(String), String).Err(msg));
+        return(.Ok(Result(Option(String), String).Err(msg)));
       },
       .Ok(t) => t
     );
@@ -682,7 +679,7 @@ resolve_latest_tag :: (
         .None => println("  No semver tags found")
       );
     });
-    Result(Option(String), String).Ok(match(latest, .Some(t) => Option(String).Some(t.tag.clone()), .None => Option(String).None))
+    .Ok(Result(Option(String), String).Ok(match(latest, .Some(t) => Option(String).Some(t.tag.clone()), .None => Option(String).None)))
   })
 });
 // ---------------------------------------------------------------------------
@@ -1008,9 +1005,8 @@ _add_requirement :: (
     requirer : &String,
     dep : &ManifestDependency,
     declaring_dir : &String,
-    root_dir : &String,
-    exn : Exception
-  ) -> unit
+    root_dir : &String
+  ) -> Result(unit, AnyError)
 )({
   (is_path : bool) = false;
   (url : String) = String.new();
@@ -1045,7 +1041,7 @@ _add_requirement :: (
       if(!same, {
         first_via := if(existing.requirements.len() > usize(0), existing.requirements(usize(0)).requirer.clone(), String.from("<root>"));
         existing_text := if(existing.is_path, `path ${existing.dir}`, if(existing.subdir.len() > usize(0), `${existing.url} (path ${existing.subdir})`, existing.url.clone()));
-        exn.throw(dyn(Box.new(`Error: dependency name "${dep.name}" refers to two different packages: ${existing_text} (via ${first_via}) and ${_source_text(dep)} (via ${requirer}). One import name means one package.`)));
+        return(.Err(dyn(Box.new(`Error: dependency name "${dep.name}" refers to two different packages: ${existing_text} (via ${first_via}) and ${_source_text(dep)} (via ${requirer}). One import name means one package.`))));
       });
       rq := requirer.clone();
       state.*.*.packages.with_mut({ pi, rq, req }(ps) => _replace_requirement(&mut ps(pi).requirements, &rq, req));
@@ -1071,7 +1067,7 @@ _add_requirement :: (
       state.*.*.packages.with_mut({ pkg }(ps) => ps.push(pkg));
     }
   );
-});
+ .Ok(()) });
 /// Drop every requirement `requirer` contributed (before it is re-expanded).
 _drop_requirements_of :: (fn(state : &Rc(_State), requirer : &String) -> unit)({
   rq := requirer.clone();
@@ -1093,9 +1089,8 @@ _drop_requirements_of :: (fn(state : &Rc(_State), requirer : &String) -> unit)({
 _expand_package :: (
   fn(
     state : &Rc(_State),
-    pi : usize,
-    exn : Exception
-  ) -> unit
+    pi : usize
+  ) -> Result(unit, AnyError)
 )({
   pkg_name := state.*.*.packages.with(ps => ps(pi).name.clone());
   pkg_dir := state.*.*.packages.with(ps => ps(pi).dir.clone());
@@ -1106,10 +1101,10 @@ _expand_package :: (
   manifest_path := abs_under(pkg_dir.clone(), String.from(MANIFEST_FILENAME));
   if(file_exists_sync(manifest_path.clone()), {
     dep_manifest := match(
-      parse_manifest(String.from_bytes(read_file_sync(manifest_path.clone(), exn)), manifest_path.clone()),
+      parse_manifest(String.from_bytes(try(read_file_sync(manifest_path.clone()))), manifest_path.clone()),
       .Ok(m) => m,
       .Err(msg) => {
-        exn.throw(dyn(Box.new(`Error: dependency "${pkg_name}": ${msg}`)));
+        return(.Err(dyn(Box.new(`Error: dependency "${pkg_name}": ${msg}`))));
         state.*.*.manifest.clone()
       }
     );
@@ -1119,7 +1114,7 @@ _expand_package :: (
       if(!d.dev, {
         dep_name := d.name.clone();
         state.*.*.packages.with_mut({ pi, dep_name }(ps) => ps(pi).dependencies.push(dep_name));
-        _add_requirement(state, pkg_name.clone(), &d, dep_manifest.dir.clone(), state.*.*.manifest.dir.clone(), exn);
+        try(_add_requirement(state, pkg_name.clone(), &d, dep_manifest.dir.clone(), state.*.*.manifest.dir.clone()));
       });
       i = (i + usize(1));
     });
@@ -1127,7 +1122,7 @@ _expand_package :: (
   state.*.*.packages.with_mut({ pi, pkg_dir }(ps) => {
     ps(pi).expanded_dir = pkg_dir;
   });
-});
+ .Ok(()) });
 /// The choice a reused lock entry stands for: its ref, as a version when
 /// it parses as one (so the lock keeps its `version`), else as an exact ref
 /// (a tag that is not a version, a commit, or a branch name whose commit the
@@ -1179,11 +1174,10 @@ _resolve_package :: (
   fn(
     sink(state) : Rc(_State),
     pi : usize,
-    io : Io,
-    exn : Exception
-  ) -> Impl(Future(bool, IoExn))
+    io : Io
+  ) -> Impl(Future(Result(bool, AnyError), Io))
 )(
-  io.async({ state : Rc.clone(state), pi }(e : IoExn) => {
+  io.async({ state : Rc.clone(state), pi }(e : Io) => {
     pkg := state.*.packages.with(ps => ps(pi).clone());
     verbose := state.*.options.verbose;
     // A path package: its directory is fixed; expand once (or again if the
@@ -1191,13 +1185,13 @@ _resolve_package :: (
     // read every run anyway).
     if(pkg.is_path, {
       if(!file_exists_sync(pkg.dir.clone()), {
-        e.exn.throw(dyn(Box.new(`Error: path dependency "${pkg.name}" points at ${pkg.dir}, which does not exist`)));
+        return(.Err(dyn(Box.new(`Error: path dependency "${pkg.name}" points at ${pkg.dir}, which does not exist`))));
       });
       if(pkg.expanded_dir == pkg.dir, {
-        return(false);
+        return(.Ok(false));
       });
-      _expand_package(&state, pi, e.exn);
-      return(true);
+      try(_expand_package(&state, pi));
+      return(.Ok(true));
     });
     refresh := _refresh_requested(&state, pkg.name.clone());
     // Lock reuse: an entry that still satisfies every requirement is the
@@ -1250,13 +1244,13 @@ _resolve_package :: (
     // remote, or nothing; online it is fetched once per run and recorded.
     (indexed : Option(String)) = Option(String).None;
     if(fetch_tags && state.*.options.offline, {
-      from_index := e.io.await(read_tags_index(state.*.cache_root.clone(), remote.clone(), e.io, e.exn), e);
+      from_index := try(e.await(read_tags_index(state.*.cache_root.clone(), remote.clone(), e), e));
       indexed = from_index;
     });
     if(fetch_tags && state.*.options.offline && indexed.is_none(), {
-      e.exn.throw(
+      return(.Err(
         dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, `--offline: resolving "${pkg.name}" needs the tags of ${pkg.url}, and the cache has no tag list for it`)))
-      );
+      ));
     });
     if(fetch_tags && state.*.options.offline, {
       t_url := pkg.url.clone();
@@ -1270,16 +1264,16 @@ _resolve_package :: (
       if(verbose, {
         println(`  ${pkg.name}: listing the tags of ${pkg.url}...`);
       });
-      listed := e.io.await(ls_remote_tags(remote.clone(), e.io, e.exn), e);
+      listed := try(e.await(ls_remote_tags(remote.clone(), e), e));
       text := match(
         listed,
         .Ok(t) => t.clone(),
         .Err(msg) => {
-          e.exn.throw(dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, &msg))));
+          return(.Err(dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, &msg)))));
           String.new()
         }
       );
-      e.io.await(write_tags_index(state.*.cache_root.clone(), remote.clone(), text.clone(), e.io, e.exn), e);
+      try(e.await(write_tags_index(state.*.cache_root.clone(), remote.clone(), text.clone(), e), e));
       l_url := pkg.url.clone();
       state.*.remote.with_mut({ l_url, text }(r) => {
         r.tag_urls.push(l_url);
@@ -1305,9 +1299,9 @@ _resolve_package :: (
           // own sentence (choose_ref's ranges-only miss), not a guess over
           // foreign text.
           if(msg.starts_with(String.from("no tag of ")), {
-            e.exn.throw(dyn(Box.new(format_coded_error(E_NO_MATCHING_VERSION, &msg))));
+            return(.Err(dyn(Box.new(format_coded_error(E_NO_MATCHING_VERSION, &msg)))));
           }, {
-            e.exn.throw(dyn(Box.new(`Error: ${msg}`)));
+            return(.Err(dyn(Box.new(`Error: ${msg}`))));
           });
           ChosenRef.DefaultBranch
         }
@@ -1322,12 +1316,12 @@ _resolve_package :: (
     cached_branch := _cached_branch(&state, pkg.url.clone());
     resolve_branch := (is_default && (ref_text.len() == usize(0)) && cached_branch.is_none());
     if(resolve_branch && state.*.options.offline, {
-      e.exn.throw(
+      return(.Err(
         dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, `--offline: resolving the default branch of ${pkg.url} ("${pkg.name}") needs the network`)))
-      );
+      ));
     });
     if(resolve_branch, {
-      branch := e.io.await(resolve_default_branch(remote.clone(), e.io, e.exn), e);
+      branch := try(e.await(resolve_default_branch(remote.clone(), e), e));
       b_url := pkg.url.clone();
       state.*.remote.with_mut({ b_url, branch }(r) => {
         r.branch_urls.push(b_url);
@@ -1339,7 +1333,7 @@ _resolve_package :: (
     });
     // Already fetched at this ref in this run? Nothing to do.
     if((pkg.ref_text == ref_text) && (pkg.commit.len() > usize(0)) && (pkg.expanded_dir == pkg.dir), {
-      return(false);
+      return(.Ok(false));
     });
     if(verbose, {
       how := if(reuse, String.from("from yo.lock"), String.from("resolved"));
@@ -1348,7 +1342,7 @@ _resolve_package :: (
     from_lock := (reuse && (old_ref == ref_text));
     locked_commit := if(from_lock, Option(String).Some(old_commit.clone()), Option(String).None);
     expected_integrity := if(from_lock, Option(String).Some(old_integrity.clone()), Option(String).None);
-    fetched := e.io.await(
+    fetched := try(e.await(
       fetch_package(
         state.*.cache_root.clone(),
         pkg.name.clone(),
@@ -1360,14 +1354,13 @@ _resolve_package :: (
         state.*.options.offline,
         state.*.options.repair_store,
         verbose,
-        e.io,
-        e.exn
+        e
       ),
       e
-    );
+    ));
     new_dir := if(pkg.subdir.len() > usize(0), abs_under(fetched.dir.clone(), pkg.subdir.clone()), fetched.dir.clone());
     if(!file_exists_sync(new_dir.clone()), {
-      e.exn.throw(dyn(Box.new(`Error: dependency "${pkg.name}": ${pkg.url} @ ${ref_text} has no directory "${pkg.subdir}"`)));
+      return(.Err(dyn(Box.new(`Error: dependency "${pkg.name}": ${pkg.url} @ ${ref_text} has no directory "${pkg.subdir}"`))));
     });
     w_ref := ref_text.clone();
     w_commit := fetched.commit.clone();
@@ -1379,19 +1372,18 @@ _resolve_package :: (
       ps(pi).integrity = w_integrity;
       ps(pi).dir = new_dir;
     });
-    _expand_package(&state, pi, e.exn);
-    true
+    try(_expand_package(&state, pi));
+    .Ok(true)
   })
 );
 /// One round over every package (its own async body: one loop with awaits).
 _resolve_round :: (
   fn(
     sink(state) : Rc(_State),
-    io : Io,
-    exn : Exception
-  ) -> Impl(Future(bool, IoExn))
+    io : Io
+  ) -> Impl(Future(Result(bool, AnyError), Io))
 )(
-  io.async({ state : Rc.clone(state) }(e : IoExn) => {
+  io.async({ state : Rc.clone(state) }(e : Io) => {
     (changed : bool) = false;
     (i : usize) = usize(0);
     // `packages` may grow during the round (expansion adds packages); the
@@ -1399,12 +1391,12 @@ _resolve_round :: (
     while(i < state.*.packages.with(_packages_len), {
       pi := i;
       i = (i + usize(1));
-      step := e.io.await(_resolve_package(Rc.clone(state), pi, e.io, e.exn), e);
+      step := try(e.await(_resolve_package(Rc.clone(state), pi, e), e));
       if(step, {
         changed = true;
       });
     });
-    changed
+    .Ok(changed)
   })
 );
 /// `_build_lock`'s body over the package list (seed window: a capture-free
@@ -1474,29 +1466,28 @@ resolve_and_fetch :: (
   fn(
     manifest : &Manifest,
     sink(options) : ResolveOptions,
-    io : Io,
-    exn : Exception
-  ) -> Impl(Future(LockFile, IoExn))
+    io : Io
+  ) -> Impl(Future(Result(LockFile, AnyError), Io))
 )({
   manifest_owned := manifest.clone();
-  io.async({ manifest_owned, options }(e : IoExn) => {
+  io.async({ manifest_owned, options }(e : Io) => {
     root_dir := manifest_owned.dir.clone();
-    cache_root := e.io.await(ensure_cache_layout(e.io, e.exn), e);
-    read := e.io.await(read_lock_file(Path.new(root_dir.clone()), e.io, e.exn), e);
+    cache_root := try(e.await(ensure_cache_layout(e), e));
+    read := try(e.await(read_lock_file(Path.new(root_dir.clone()), e), e));
     match(
       &read.problem,
       .Some(msg) => {
         if(options.locked, {
-          e.exn.throw(dyn(Box.new(format_coded_error(E_LOCK_MISMATCH, `--locked: ${msg}`))));
+          return(.Err(dyn(Box.new(format_coded_error(E_LOCK_MISMATCH, `--locked: ${msg}`)))));
         });
         println(`Note: ${msg} — regenerating it.`);
       },
       .None => ()
     );
     if(options.locked && read.absent, {
-      e.exn.throw(
+      return(.Err(
         dyn(Box.new(format_coded_error(E_LOCK_MISMATCH, String.from("--locked: there is no yo.lock to obey. Run 'yo install' once without --locked."))))
-      );
+      ));
     });
     state := Rc.new(
       _State(
@@ -1518,7 +1509,7 @@ resolve_and_fetch :: (
     // The root's requirements (its dev-dependencies included).
     (di : usize) = usize(0);
     while(di < state.*.manifest.dependencies.len(), {
-      _add_requirement(&state, String.from("<root>"), &state.*.manifest.dependencies(di), root_dir.clone(), root_dir.clone(), e.exn);
+      try(_add_requirement(&state, String.from("<root>"), &state.*.manifest.dependencies(di), root_dir.clone(), root_dir.clone()));
       di = (di + usize(1));
     });
     // Rounds until a fixpoint: a later requirer may move an earlier choice,
@@ -1527,16 +1518,16 @@ resolve_and_fetch :: (
     (changed : bool) = true;
     while(changed && (round < usize(64)), {
       round = (round + usize(1));
-      progressed := e.io.await(_resolve_round(Rc.clone(state), e.io, e.exn), e);
+      progressed := try(e.await(_resolve_round(Rc.clone(state), e), e));
       changed = progressed;
     });
     if(changed, {
-      e.exn.throw(dyn(Box.new(String.from("Error: dependency resolution did not converge after 64 rounds — two dependencies keep moving each other's version; pin one with tag = \"…\"."))));
+      return(.Err(dyn(Box.new(String.from("Error: dependency resolution did not converge after 64 rounds — two dependencies keep moving each other's version; pin one with tag = \"…\".")))));
     });
     new_lock := _build_lock(&state);
     unchanged := lock_files_equal(&read.lock, &new_lock);
     if(options.locked && !unchanged, {
-      e.exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_coded_error(
@@ -1545,11 +1536,11 @@ resolve_and_fetch :: (
             )
           )
         )
-      );
+      ));
     });
     write_lock := (!unchanged || read.absent);
     if(write_lock, {
-      e.io.await(save_lock_file(Path.new(root_dir.clone()), &new_lock, e.io, e.exn), e);
+      try(e.await(save_lock_file(Path.new(root_dir.clone()), &new_lock, e), e));
     });
     if(write_lock, {
       println(`Wrote yo.lock (${new_lock.packages.len().to_string()} package(s)).`);
@@ -1561,9 +1552,9 @@ resolve_and_fetch :: (
     // so gc keeps them; a project of path packages alone references nothing.
     uses_store := _lock_uses_store(&new_lock);
     if(uses_store, {
-      e.io.await(record_project(cache_root.clone(), root_dir.clone(), e.io, e.exn), e);
+      try(e.await(record_project(cache_root.clone(), root_dir.clone(), e), e));
     });
-    new_lock
+    .Ok(new_lock)
   })
 });
 export(

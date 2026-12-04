@@ -19,7 +19,7 @@
 { env } :: import("std/env");
 { current_dir } :: import("std/env");
 { Path } :: import("std/path");
-{ Exception, IoExn } :: import("std/error");
+{ AnyError, Exception, IoExn } :: import("std/error");
 { ArrayList } :: import("std/collections/array-list");
 { exists, read_to_string, write_string } :: import("std/fs/file");
 { LockFile } :: import("./lock-file.yo");
@@ -168,13 +168,13 @@ _user_cwd :: (fn() -> String)(
 );
 /// The manifest governing the user's cwd (the nearest `yo.toml` at or above
 /// it), loaded. An error when there is none or it does not parse.
-load_project_manifest :: (fn(exn : Exception) -> Manifest)({
+load_project_manifest :: (fn() -> Result(Manifest, AnyError))({
   start := _user_cwd();
   path := match(
     find_manifest(start.clone()),
     .Some(p) => p,
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_coded_error(
@@ -183,15 +183,15 @@ load_project_manifest :: (fn(exn : Exception) -> Manifest)({
             )
           )
         )
-      );
+      ));
       String.new()
     }
   );
   match(
-    load_manifest(&path, exn),
-    .Ok(m) => m,
+    try(load_manifest(&path)),
+    .Ok(m) => .Ok(m),
     .Err(msg) => {
-      exn.throw(dyn(Box.new(`Error: ${msg}`)));
+      return(.Err(dyn(Box.new(`Error: ${msg}`))));
       // unreachable — the throw unwinds; the diverging arm satisfies the
       // type without an unwrap (safe-mode D7)
       __yo_panic("install: unreachable — exn.throw above unwinds")
@@ -230,15 +230,14 @@ install_dependencies :: (
     locked : bool,
     offline : bool,
     verbose : bool,
-    io : Io,
-    exn : Exception
-  ) -> Impl(Future(LockFile, IoExn))
+    io : Io
+  ) -> Impl(Future(Result(LockFile, AnyError), Io))
 )({
   owned_mode := mode.clone();
   owned_manifest := manifest.clone();
-  io.async((e : IoExn) => {
+  io.async((e : Io) => {
     options := ResolveOptions(mode : owned_mode.clone(), locked : locked, offline : offline, verbose : verbose, quiet : false, repair_store : true);
-    lock := e.io.await(resolve_and_fetch(&owned_manifest, options, e.io, e.exn), e);
+    lock := try(e.await(resolve_and_fetch(&owned_manifest, options, e), e));
     for(&lock.packages, p => {
       where_ := cond(
         p.is_git() => `${p.ref()} (${p.commit.substring(usize(0), usize(12))})`,
@@ -246,7 +245,7 @@ install_dependencies :: (
       );
       println(`  ${p.name} → ${where_}`);
     });
-    lock
+    .Ok(lock)
   })
 });
 // ---------------------------------------------------------------------------
@@ -271,22 +270,21 @@ AddOptions :: struct(
 run_add :: (
   fn(
     sink(options) : AddOptions,
-    io : Io,
-    exn : Exception
-  ) -> Impl(Future(unit, IoExn))
+    io : Io
+  ) -> Impl(Future(Result(unit, AnyError), Io))
 )(
-  io.async({ options }(e : IoExn) => {
-    manifest := load_project_manifest(e.exn);
+  io.async({ options }(e : Io) => {
+    manifest := try(load_project_manifest());
     parsed := match(
       parse_package_specifier(options.package_spec.clone()),
       .Err(msg) => {
-        e.exn.throw(dyn(Box.new(`Error: ${msg}`)));
+        return(.Err(dyn(Box.new(`Error: ${msg}`))));
         ParsedPackage.Path(String.new(), String.new())
       },
       .Ok(p) => p
     );
     if(options.branch.is_some() && options.rev.is_some(), {
-      e.exn.throw(dyn(Box.new(String.from("Error: --branch and --rev cannot be combined"))));
+      return(.Err(dyn(Box.new(String.from("Error: --branch and --rev cannot be combined")))));
     });
     // Plain locals for the async body's awaits (each await is a top-level
     // statement below).
@@ -302,7 +300,7 @@ run_add :: (
       .Path(p_name, p_rel_path) => {
         is_path = true;
         if(options.branch.is_some() || options.rev.is_some() || options.subdir.is_some(), {
-          e.exn.throw(dyn(Box.new(String.from("Error: --branch, --rev and --path apply to git dependencies only"))));
+          return(.Err(dyn(Box.new(String.from("Error: --branch, --rev and --path apply to git dependencies only")))));
         });
         dep_name = match(&options.name, .Some(n) => n.clone(), .None => p_name.clone());
         // Stored relative to the manifest's directory, however it was typed.
@@ -324,7 +322,7 @@ run_add :: (
           &options.rev,
           .Some(r) => {
             if(g_requirement.is_some(), {
-              e.exn.throw(dyn(Box.new(String.from("Error: --rev cannot be combined with an @version"))));
+              return(.Err(dyn(Box.new(String.from("Error: --rev cannot be combined with an @version")))));
             });
             Option(GitRequirement).Some(GitRequirement.Rev(r.clone()))
           },
@@ -332,7 +330,7 @@ run_add :: (
             &options.branch,
             .Some(b) => {
               if(g_requirement.is_some(), {
-                e.exn.throw(dyn(Box.new(String.from("Error: --branch cannot be combined with an @version"))));
+                return(.Err(dyn(Box.new(String.from("Error: --branch cannot be combined with an @version")))));
               });
               Option(GitRequirement).Some(GitRequirement.Branch(b.clone()))
             },
@@ -351,25 +349,25 @@ run_add :: (
       }
     );
     if(dep_name.len() == usize(0), {
-      e.exn.throw(dyn(Box.new(String.from("Error: cannot derive a dependency name from the specifier; pass --name <name>"))));
+      return(.Err(dyn(Box.new(String.from("Error: cannot derive a dependency name from the specifier; pass --name <name>")))));
     });
     if(!_is_valid_package_name(&dep_name), {
       what := String.from("dependency name");
-      e.exn.throw(dyn(Box.new(format_coded_error(E_INVALID_PACKAGE_NAME, `${_invalid_package_name_message(&what, &dep_name)}; pass --name <name> to choose a valid one`))));
+      return(.Err(dyn(Box.new(format_coded_error(E_INVALID_PACKAGE_NAME, `${_invalid_package_name_message(&what, &dep_name)}; pass --name <name> to choose a valid one`)))));
     });
     if(is_path, {
-      present := e.io.await(exists(Path.new(git_url.clone()), e.io), e.io);
+      present := e.await(exists(Path.new(git_url.clone()), e), e);
       if(!present, {
-        e.exn.throw(dyn(Box.new(`Error: Path does not exist: ${git_url}`)));
+        return(.Err(dyn(Box.new(`Error: Path does not exist: ${git_url}`))));
       });
     });
     if(needs_latest, {
       println(`Resolving latest version for ${dep_name}...`);
-      latest := e.io.await(resolve_latest_tag(git_url.clone(), options.verbose, e.io, e.exn), e);
+      latest := try(e.await(resolve_latest_tag(git_url.clone(), options.verbose, e), e));
       source = match(
         latest,
         .Err(msg) => {
-          e.exn.throw(dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, `${msg}\nEnsure the repository exists and is accessible: ${git_url}`))));
+          return(.Err(dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, `${msg}\nEnsure the repository exists and is accessible: ${git_url}`)))));
           Option(DependencySource).None
         },
         .Ok(tag_opt) => match(
@@ -395,7 +393,7 @@ run_add :: (
     if(needs_latest && source.is_none(), {
       // No release tags: pin the default branch by name; the lock pins the
       // commit.
-      branch := e.io.await(resolve_default_branch(git_url.clone(), e.io, e.exn), e);
+      branch := try(e.await(resolve_default_branch(git_url.clone(), e), e));
       source = Option(DependencySource).Some(DependencySource.Git(git_url.clone(), GitRequirement.Branch(branch), git_subdir.clone()));
     });
     // source is Some here: resolved from the tag above, or the needs_latest
@@ -413,33 +411,33 @@ run_add :: (
     match(
       manifest.find_dependency(dep_name.clone()),
       .Some(existing) => if(existing.dev != options.dev, {
-        e.exn.throw(dyn(Box.new(`Error: "${dep_name}" is already declared in [${other_table}]; run 'yo remove ${dep_name}' first`)));
+        return(.Err(dyn(Box.new(`Error: "${dep_name}" is already declared in [${other_table}]; run 'yo remove ${dep_name}' first`))));
       }),
       .None => ()
     );
-    text := match(e.io.await(read_to_string(Path.new(manifest.path.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+    text := match(e.await(read_to_string(Path.new(manifest.path.clone()), e), e), .Ok(v) => v, .Err(err) => return(.Err(err)));
     edited := match(
       set_entry(&text, table.clone(), dep_name.clone(), value.clone()),
       .Ok(t) => t,
       .Err(msg) => {
-        e.exn.throw(dyn(Box.new(`Error: ${manifest.path}: ${msg}`)));
+        return(.Err(dyn(Box.new(`Error: ${manifest.path}: ${msg}`))));
         String.new()
       }
     );
-    match(e.io.await(write_string(Path.new(manifest.path.clone()), &edited, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    match(e.await(write_string(Path.new(manifest.path.clone()), &edited, e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
     println(`Added ${dep_name} = ${value} to [${table}] in ${MANIFEST_FILENAME}`);
     // Re-read: the edit is the source of truth for what gets fetched.
     updated := match(
-      load_manifest(manifest.path.clone(), e.exn),
+      try(load_manifest(manifest.path.clone())),
       .Ok(m) => m,
       .Err(msg) => {
-        e.exn.throw(dyn(Box.new(`Error: ${msg}`)));
+        return(.Err(dyn(Box.new(`Error: ${msg}`))));
         manifest
       }
     );
-    _ := e.io.await(install_dependencies(&updated, ResolveMode.Install, false, false, options.verbose, e.io, e.exn), e);
+    _ := try(e.await(install_dependencies(&updated, ResolveMode.Install, false, false, options.verbose, e), e));
     println(`Done. Import it with import("${dep_name}").`);
-    ()
+    .Ok(())
   })
 );
 // ---------------------------------------------------------------------------
@@ -451,17 +449,16 @@ run_remove :: (
   fn(
     name : &String,
     verbose : bool,
-    io : Io,
-    exn : Exception
-  ) -> Impl(Future(unit, IoExn))
+    io : Io
+  ) -> Impl(Future(Result(unit, AnyError), Io))
 )({
   owned_name := name.clone();
-  io.async((e : IoExn) => {
-    manifest := load_project_manifest(e.exn);
+  io.async((e : Io) => {
+    manifest := try(load_project_manifest());
     if(manifest.find_dependency(owned_name.clone()).is_none(), {
-      e.exn.throw(dyn(Box.new(`Error: ${manifest.path} declares no dependency "${owned_name}"`)));
+      return(.Err(dyn(Box.new(`Error: ${manifest.path} declares no dependency "${owned_name}"`))));
     });
-    text := match(e.io.await(read_to_string(Path.new(manifest.path.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+    text := match(e.await(read_to_string(Path.new(manifest.path.clone()), e), e), .Ok(v) => v, .Err(err) => return(.Err(err)));
     (edited : String) = text.clone();
     (removed_from : String) = String.new();
     match(
@@ -472,7 +469,7 @@ run_remove :: (
       },
       .Ok(.None) => (),
       .Err(msg) => {
-        e.exn.throw(dyn(Box.new(`Error: ${manifest.path}: ${msg}`)));
+        return(.Err(dyn(Box.new(`Error: ${manifest.path}: ${msg}`))));
       }
     );
     if(removed_from.len() == usize(0), {
@@ -484,27 +481,27 @@ run_remove :: (
         },
         .Ok(.None) => (),
         .Err(msg) => {
-          e.exn.throw(dyn(Box.new(`Error: ${manifest.path}: ${msg}`)));
+          return(.Err(dyn(Box.new(`Error: ${manifest.path}: ${msg}`))));
         }
       );
     });
     if(removed_from.len() == usize(0), {
-      e.exn.throw(dyn(Box.new(`Error: ${manifest.path}: could not locate the entry for "${owned_name}"`)));
+      return(.Err(dyn(Box.new(`Error: ${manifest.path}: could not locate the entry for "${owned_name}"`))));
     });
-    match(e.io.await(write_string(Path.new(manifest.path.clone()), &edited, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    match(e.await(write_string(Path.new(manifest.path.clone()), &edited, e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
     println(`Removed ${owned_name} from [${removed_from}] in ${MANIFEST_FILENAME}`);
     updated := match(
-      load_manifest(manifest.path.clone(), e.exn),
+      try(load_manifest(manifest.path.clone())),
       .Ok(m) => m,
       .Err(msg) => {
-        e.exn.throw(dyn(Box.new(`Error: ${msg}`)));
+        return(.Err(dyn(Box.new(`Error: ${msg}`))));
         manifest
       }
     );
     // Prunes the lock entry; nothing is fetched that is already cached.
-    _ := e.io.await(install_dependencies(&updated, ResolveMode.Install, false, false, verbose, e.io, e.exn), e);
+    _ := try(e.await(install_dependencies(&updated, ResolveMode.Install, false, false, verbose, e), e));
     println("Done.");
-    ()
+    .Ok(())
   })
 });
 // ---------------------------------------------------------------------------
@@ -534,14 +531,13 @@ _bump_ranges_to_latest :: (
     manifest : &Manifest,
     names : &ArrayList(String),
     verbose : bool,
-    io : Io,
-    exn : Exception
-  ) -> Impl(Future(Manifest, IoExn))
+    io : Io
+  ) -> Impl(Future(Result(Manifest, AnyError), Io))
 )({
   owned_names := names.clone();
   owned_manifest := manifest.clone();
-  io.async({ owned_manifest, owned_names, verbose }(e : IoExn) => {
-    text := match(e.io.await(read_to_string(Path.new(owned_manifest.path.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+  io.async({ owned_manifest, owned_names, verbose }(e : Io) => {
+    text := match(e.await(read_to_string(Path.new(owned_manifest.path.clone()), e), e), .Ok(v) => v, .Err(err) => return(.Err(err)));
     (edited : String) = text;
     (changed : bool) = false;
     deps := owned_manifest.git_dependencies();
@@ -573,12 +569,12 @@ _bump_ranges_to_latest :: (
       });
       wanted := (named && (range_text.len() > usize(0)));
       if(wanted, {
-        listed := e.io.await(ls_remote_tags(url.clone(), e.io, e.exn), e);
+        listed := try(e.await(ls_remote_tags(url.clone(), e), e));
         tags_text := match(
           listed,
           .Ok(t) => t,
           .Err(msg) => {
-            e.exn.throw(dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, &msg))));
+            return(.Err(dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, &msg)))));
             String.new()
           }
         );
@@ -587,7 +583,7 @@ _bump_ranges_to_latest :: (
           parse_version_req(range_text.clone()),
           .Ok(r) => r,
           .Err(msg) => {
-            e.exn.throw(dyn(Box.new(`Error: ${owned_manifest.path}: dependency "${dep.name}": version requirement "${range_text}": ${msg}`)));
+            return(.Err(dyn(Box.new(`Error: ${owned_manifest.path}: dependency "${dep.name}": version requirement "${range_text}": ${msg}`))));
             // unreachable — the throw unwinds; "*" always parses, and the
             // diverging arm satisfies the type without an unwrap (safe-mode D7)
             __yo_panic("install: unreachable — exn.throw above unwinds")
@@ -608,7 +604,7 @@ _bump_ranges_to_latest :: (
               set_entry(edited.clone(), &table, dep.name.clone(), &value),
               .Ok(t) => t,
               .Err(msg) => {
-                e.exn.throw(dyn(Box.new(`Error: ${owned_manifest.path}: ${msg}`)));
+                return(.Err(dyn(Box.new(`Error: ${owned_manifest.path}: ${msg}`))));
                 String.new()
               }
             );
@@ -619,15 +615,15 @@ _bump_ranges_to_latest :: (
       });
     });
     if(!changed, {
-      return(owned_manifest);
+      return(.Ok(owned_manifest));
     });
-    match(e.io.await(write_string(Path.new(owned_manifest.path.clone()), &edited, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    match(e.await(write_string(Path.new(owned_manifest.path.clone()), &edited, e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
     match(
-      load_manifest(owned_manifest.path.clone(), e.exn),
-      .Ok(m) => m,
+      try(load_manifest(owned_manifest.path.clone())),
+      .Ok(m) => .Ok(m),
       .Err(msg) => {
-        e.exn.throw(dyn(Box.new(`Error: ${msg}`)));
-        owned_manifest
+        return(.Err(dyn(Box.new(`Error: ${msg}`))));
+        .Ok(owned_manifest)
       }
     )
   })
@@ -639,27 +635,26 @@ _bump_ranges_to_latest :: (
 run_install :: (
   fn(
     sink(options) : InstallOptions,
-    io : Io,
-    exn : Exception
-  ) -> Impl(Future(unit, IoExn))
+    io : Io
+  ) -> Impl(Future(Result(unit, AnyError), Io))
 )(
-  io.async({ options }(e : IoExn) => {
-    manifest := load_project_manifest(e.exn);
+  io.async({ options }(e : Io) => {
+    manifest := try(load_project_manifest());
     (ni : usize) = usize(0);
     while(ni < options.names.len(), {
       if(manifest.find_dependency(&options.names(ni)).is_none(), {
-        e.exn.throw(dyn(Box.new(`Error: ${manifest.path} declares no dependency "${options.names(ni)}"`)));
+        return(.Err(dyn(Box.new(`Error: ${manifest.path} declares no dependency "${options.names(ni)}"`))));
       });
       ni = (ni + usize(1));
     });
     if(options.latest && !options.update, {
-      e.exn.throw(dyn(Box.new(String.from("Error: --latest belongs to `yo update`"))));
+      return(.Err(dyn(Box.new(String.from("Error: --latest belongs to `yo update`")))));
     });
     if(options.latest && options.locked, {
-      e.exn.throw(dyn(Box.new(String.from("Error: --latest edits yo.toml and yo.lock; it cannot be combined with --locked"))));
+      return(.Err(dyn(Box.new(String.from("Error: --latest edits yo.toml and yo.lock; it cannot be combined with --locked")))));
     });
     if(options.latest && options.offline, {
-      e.exn.throw(dyn(Box.new(String.from("Error: --latest needs the network; it cannot be combined with --offline"))));
+      return(.Err(dyn(Box.new(String.from("Error: --latest needs the network; it cannot be combined with --offline")))));
     });
     if(manifest.dependencies.len() == usize(0), {
       println(`No dependencies declared in ${manifest.path}.`);
@@ -692,7 +687,7 @@ run_install :: (
     (current : Manifest) = manifest;
     if(options.latest, {
       println("Checking for newer releases...");
-      bumped := e.io.await(_bump_ranges_to_latest(&current, &options.names, options.verbose, e.io, e.exn), e);
+      bumped := try(e.await(_bump_ranges_to_latest(&current, &options.names, options.verbose, e), e));
       current = bumped;
     });
     mode := cond(
@@ -704,9 +699,9 @@ run_install :: (
       println("Updating: re-resolving refs to the latest satisfying commits...");
     });
     println("Resolving dependencies...");
-    _ := e.io.await(install_dependencies(&current, &mode, options.locked, options.offline, options.verbose, e.io, e.exn), e);
+    _ := try(e.await(install_dependencies(&current, &mode, options.locked, options.offline, options.verbose, e), e));
     println("Done.");
-    ()
+    .Ok(())
   })
 );
 // ---------------------------------------------------------------------------

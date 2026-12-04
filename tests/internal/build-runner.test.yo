@@ -87,12 +87,8 @@ _deps1 :: (fn(a : &String) -> ArrayList(String))({
 /// becomes the helper's result (the loud handlers in the test below unwind
 /// unit for the same reason).
 _resolve_default_or_error :: (fn(io : Io) -> Result(String, String))({
-  catch_exn := Exception(
-    throw : (
-      err -> unwind(Result(String, String).Err(err.*.to_string()))
-    )
-  );
-  Result(String, String).Ok(_resolve_c_compiler(&Option(String).None, io, catch_exn))
+  
+  Result(String, String).Ok(match(_resolve_c_compiler(&Option(String).None, io), .Ok(v) => v, .Err(err) => return(Result(String, String).Err(err.*.to_string()))))
 });
 test("build_dag: empty step produces a single-node DAG", {
   mut(reg) := BuildRegistry.new();
@@ -327,11 +323,11 @@ test("artifact stamp: a different compiler binary is a different stamp", {
   argv.push(String.from("compile"));
   argv.push(String.from("./src/main.yo"));
   set_compiler_identity(String.from("compiler-A"));
-  a1 := io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, true, ArrayList(String).new(), io), ioexn);
+  a1 := match(io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, true, ArrayList(String).new(), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
   set_compiler_identity(String.from("compiler-B"));
-  b := io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, true, ArrayList(String).new(), io), ioexn);
+  b := match(io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, true, ArrayList(String).new(), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
   set_compiler_identity(String.from("compiler-A"));
-  a2 := io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, true, ArrayList(String).new(), io), ioexn);
+  a2 := match(io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, true, ArrayList(String).new(), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
   assert(a1.len() > usize(0), "the record pass produced a stamp");
   assert(!(a1 == b), "a different compiler binary must not match the recorded stamp");
   assert(a1 == a2, "the same compiler and inputs reproduce the stamp");
@@ -361,13 +357,13 @@ test("artifact stamp: installing or replacing the solver is a different stamp", 
   saved_z3_path := env.var(String.from("YO_Z3_PATH"));
   _ := env.set_var(String.from("YO_Z3_PATH"), String.from("/nonexistent/yo-stamp-z3"));
   forget_solver_probe();
-  without1 := io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, true, ArrayList(String).new(), io), ioexn);
+  without1 := match(io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, true, ArrayList(String).new(), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
   _ := env.set_var(String.from("YO_Z3_PATH"), String.from("/bin/echo"));
   forget_solver_probe();
-  with_solver := io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, true, ArrayList(String).new(), io), ioexn);
+  with_solver := match(io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, true, ArrayList(String).new(), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
   _ := env.set_var(String.from("YO_Z3_PATH"), String.from("/nonexistent/yo-stamp-z3"));
   forget_solver_probe();
-  without2 := io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, true, ArrayList(String).new(), io), ioexn);
+  without2 := match(io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, true, ArrayList(String).new(), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
   match(
     saved_z3_path,
     .Ok(p) => {
@@ -404,7 +400,7 @@ test("artifact stamp: an input the depfile names that is gone disables the cache
       }
     )
   );
-  stamp := io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, false, ArrayList(String).new(), io), IoExn(io : io, exn : exn));
+  stamp := match(io.await(artifact_input_stamp(argv.clone(), dir.clone(), depfile.clone(), true, false, ArrayList(String).new(), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
   assert(stamp.len() == usize(0), "a vanished input disables the cache");
 });
 /// Remove a fixture dir, tolerating absence (an `unwind` exits this helper,
@@ -447,14 +443,7 @@ test("the build's default C compiler is probed, not the literal clang", {
   // `_resolve_default_or_error`, whose handler unwinds past IT with the
   // error string.
 
-  loud_cc_exn := Exception(
-    throw : (
-      err -> {
-        assert(false, `unexpected error while resolving the default cc: ${err.*.to_string()}`);
-        unwind(());
-      }
-    )
-  );
+  
   cwd_str := match(current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
   // Arm the child gate AFTER this body's own check has run: every probe
   // child inherits it and exits at the gate instead of re-running the file.
@@ -483,7 +472,10 @@ test("the build's default C compiler is probed, not the literal clang", {
   );
   cur_path := match(env.var(`PATH`), .Ok(pv) => pv, .Err(_) => String.new());
   _sp := env.set_var(String.from("PATH"), scratch.clone());
-  cc_only := _resolve_c_compiler(&Option(String).None, io, loud_cc_exn);
+  cc_only := match(_resolve_c_compiler(&Option(String).None, io), .Ok(v) => v, .Err(err) => {
+        assert(false, `unexpected error while resolving the default cc: ${err.*.to_string()}`);
+        return(());
+      });
   // clang present again: the probe's first candidate must win over cc.
   match(
     io.await(
@@ -496,9 +488,15 @@ test("the build's default C compiler is probed, not the literal clang", {
       return(());
     }
   );
-  clang_first := _resolve_c_compiler(&Option(String).None, io, loud_cc_exn);
+  clang_first := match(_resolve_c_compiler(&Option(String).None, io), .Ok(v) => v, .Err(err) => {
+        assert(false, `unexpected error while resolving the default cc: ${err.*.to_string()}`);
+        return(());
+      });
   // An explicit --cc wins without probing: gcc is NOT on the masked PATH.
-  explicit := _resolve_c_compiler(&Option(String).Some(String.from("gcc")), io, loud_cc_exn);
+  explicit := match(_resolve_c_compiler(&Option(String).Some(String.from("gcc")), io), .Ok(v) => v, .Err(err) => {
+        assert(false, `unexpected error while resolving the default cc: ${err.*.to_string()}`);
+        return(());
+      });
   // No compiler anywhere: the same named error `yo compile` raises, not a
   // bare ENOENT from the first child spawn.
   _sp2 := env.set_var(String.from("PATH"), empty.clone());

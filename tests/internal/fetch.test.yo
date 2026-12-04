@@ -198,7 +198,7 @@ _fm_git :: (fn(dir : &String, io : Io, e : IoExn, (a : &(str, static)) ?= "", (b
 _FmFixture :: struct(repo : String, cache : String, sha : String);
 _fm_fixture :: (fn(root : &Path, io : Io, ioexn : IoExn) -> _FmFixture)({
   if(io.await(exists(root.clone(), io), io), {
-    io.await(remove_store_tree(root.to_string(), io), ioexn);
+    match(io.await(remove_store_tree(root.to_string(), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
   });
   repo := root.join(Path.new(String.from("repo"))).to_string();
   match(io.await(create_dir_all(Path.new(repo.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
@@ -248,31 +248,31 @@ test("fetch_package: a landed tree is read-only; a mutated one is detected and r
   ioexn := IoExn(io : io, exn : mk);
   fx := _fm_fixture(&root, io, ioexn);
   no_lock := Option(String).None;
-  first := io.await(
-    fetch_package(fx.cache.clone(), String.from("fmdep"), fx.repo.clone(), fx.sha.clone(), &no_lock, &no_lock, false, false, true, false, io, mk),
-    ioexn
-  );
+  first := match(io.await(
+    fetch_package(fx.cache.clone(), String.from("fmdep"), fx.repo.clone(), fx.sha.clone(), &no_lock, &no_lock, false, false, true, false, io),
+    ioexn.io
+  ), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
   assert(_fm_read_only(`${first.dir}/lib.yo`, io, ioexn), "a landed file is read-only");
   assert(_fm_read_only(&first.dir, io, ioexn), "a landed directory is read-only");
   locked_commit := Option(String).Some(fx.sha.clone());
   locked_integrity := Option(String).Some(first.integrity.clone());
-  second := io.await(
-    fetch_package(fx.cache.clone(), String.from("fmdep"), fx.repo.clone(), fx.sha.clone(), &locked_commit, &locked_integrity, false, false, true, false, io, mk),
-    ioexn
-  );
+  second := match(io.await(
+    fetch_package(fx.cache.clone(), String.from("fmdep"), fx.repo.clone(), fx.sha.clone(), &locked_commit, &locked_integrity, false, false, true, false, io),
+    ioexn.io
+  ), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
   landed := io.await(exists(Path.new(`${second.dir}/lib.yo`), io), io);
   assert(landed, "the locked reuse found the landed tree");
   // The corruption: a writer that restores write permission, then writes
   // into the STORED tree, marker and all.
-  io.await(set_tree_writable(&second.dir, true, io), ioexn);
+  match(io.await(set_tree_writable(&second.dir, true, io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
   match(io.await(write_string(Path.new(`${second.dir}/lib.yo`), String.from("VERSION :: `9.9.9`;\n"), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
-  third := io.await(
-    fetch_package(fx.cache.clone(), String.from("fmdep"), fx.repo.clone(), fx.sha.clone(), &locked_commit, &locked_integrity, false, false, true, false, io, mk),
-    ioexn
-  );
+  third := match(io.await(
+    fetch_package(fx.cache.clone(), String.from("fmdep"), fx.repo.clone(), fx.sha.clone(), &locked_commit, &locked_integrity, false, false, true, false, io),
+    ioexn.io
+  ), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
   text := match(io.await(read_to_string(Path.new(`${third.dir}/lib.yo`), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
   assert(text.contains(String.from("1.0.0")), "the mutated inner file was re-fetched pristine");
   assert(!text.contains(String.from("9.9.9")), "no mutated byte survives the reuse");
   assert(_fm_read_only(`${third.dir}/lib.yo`, io, ioexn), "the re-fetched tree is read-only again");
-  io.await(remove_store_tree(root.to_string(), io), ioexn);
+  match(io.await(remove_store_tree(root.to_string(), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
 });

@@ -177,22 +177,21 @@ find_yo_version_file :: (
 read_yo_version :: (
   fn(
     start_dir : &Path,
-    io : Io,
-    exn : Exception
-  ) -> Impl(Future(Option(String), IoExn))
+    io : Io
+  ) -> Impl(Future(Result(Option(String), AnyError), Io))
 )({
   start_owned := start_dir.clone();
-  io.async({ start_owned }(e : IoExn) => {
-    path_opt := e.io.await(find_yo_version_file(&start_owned, e.io), e.io);
+  io.async({ start_owned }(e : Io) => {
+    path_opt := e.await(find_yo_version_file(&start_owned, e), e);
     match(
       path_opt,
-      .None => Option(String).None,
+      .None => .Ok(Option(String).None),
       .Some(path) => {
-        content := match(e.io.await(read_to_string(&path, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+        content := match(e.await(read_to_string(&path, e), e), .Ok(v) => v, .Err(err) => return(.Err(err)));
         match(
           parse_yo_version(&content),
-          .Err(msg) => e.exn.throw(dyn(Box.new(msg))),
-          .Ok(version) => .Some(version)
+          .Err(msg) => return(.Err(dyn(Box.new(msg)))),
+          .Ok(version) => .Ok(.Some(version))
         )
       }
     )

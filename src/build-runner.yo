@@ -10,7 +10,7 @@ _(env : warm_dbg_env) :: import("std/env");
 { println, eprintln } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
-{ Exception, IoExn } :: import("std/error");
+{ AnyError, Exception, IoExn } :: import("std/error");
 { Path } :: import("std/path");
 { metadata } :: import("std/fs/metadata");
 { current_dir, set_current_dir, current_exe } :: import("std/env");
@@ -195,14 +195,13 @@ ExecutionContext :: struct(
 _git_version :: (
   fn(
     project_dir : &String,
-    io : Io,
-    exn : Exception
-  ) -> Impl(Future(Option(String), IoExn))
+    io : Io
+  ) -> Impl(Future(Option(String), Io))
 )({
   // The task owns its copy of the directory: a borrowed parameter cannot be
   // captured by the task.
   git_dir := project_dir.clone();
-  io.async((e : IoExn) => {
+  io.async((e : Io) => {
     // `git -C <dir>` rather than a cwd on the Command — `std/process/command.yo`
     // has no `current_dir`. A missing git or a failed spawn is `.None`, never
     // the build's error.
@@ -212,7 +211,7 @@ _git_version :: (
     cmd = cmd.arg(String.from("describe"));
     cmd = cmd.arg(String.from("--tags"));
     cmd = cmd.arg(String.from("--always"));
-    out := match(e.io.await(cmd.output(e.io), e.io), .Ok(o) => o, .Err(_e) => return(Option(String).None));
+    out := match(e.await(cmd.output(e), e), .Ok(o) => o, .Err(_e) => return(Option(String).None));
     if(!out.status.success(), return(Option(String).None));
     v := String.from_bytes(out.stdout.clone()).trim();
     if(v.len() == usize(0), Option(String).None, Option(String).Some(v))
@@ -333,28 +332,28 @@ _artifact_output_dir :: (
 /// The project's manifest — the nearest `yo.toml` at or above `project_dir`
 /// — or `.None` when it has none. A manifest that does not parse fails the
 /// build with its message.
-project_manifest :: (fn(project_dir : &String, exn : Exception) -> Option(Manifest))(
+project_manifest :: (fn(project_dir : &String) -> Result(Option(Manifest), AnyError))(
   match(
     find_manifest(project_dir),
-    .None => Option(Manifest).None,
+    .None => .Ok(Option(Manifest).None),
     .Some(path) => match(
-      load_manifest(&path, exn),
-      .Ok(m) => Option(Manifest).Some(m),
+      try(load_manifest(&path)),
+      .Ok(m) => .Ok(Option(Manifest).Some(m)),
       .Err(msg) => {
-        exn.throw(dyn(Box.new(`Error: ${msg}`)));
-        Option(Manifest).None
+        return(.Err(dyn(Box.new(`Error: ${msg}`))));
+        .Ok(Option(Manifest).None)
       }
     )
   )
 );
 /// The manifest's import-root closure, or the build error it reports.
-_manifest_roots :: (fn(manifest : &Manifest, exn : Exception) -> ImportRoots)(
+_manifest_roots :: (fn(manifest : &Manifest) -> Result(ImportRoots, AnyError))(
   match(
-    resolve_import_roots(manifest, read_lock_text(manifest, exn), exn),
-    .Ok(r) => r,
+    try(resolve_import_roots(manifest, try(read_lock_text(manifest)))),
+    .Ok(r) => .Ok(r),
     .Err(msg) => {
-      exn.throw(dyn(Box.new(`Error: ${manifest.path}: ${msg}`)));
-      ImportRoots(roots : ArrayList(ImportRoot).new(), unavailable : ArrayList(UnavailableImport).new())
+      return(.Err(dyn(Box.new(`Error: ${manifest.path}: ${msg}`))));
+      .Ok(ImportRoots(roots : ArrayList(ImportRoot).new(), unavailable : ArrayList(UnavailableImport).new()))
     }
   )
 );
@@ -389,29 +388,28 @@ resolve_build_import_roots :: (
     locked : bool,
     offline : bool,
     verbose : bool,
-    io : Io,
-    exn : Exception
-  ) -> Impl(Future(unit, IoExn))
+    io : Io
+  ) -> Impl(Future(Result(unit, AnyError), Io))
 )({
   // The async body outlives the borrow of `registry`, so it owns a copy of
   // the one list it reads.
   referenced := registry.referenced_dependencies.clone();
   owned_manifest_opt := manifest_opt.clone();
-  io.async({ owned_manifest_opt, referenced, locked, offline, verbose }(e : IoExn) => {
+  io.async({ owned_manifest_opt, referenced, locked, offline, verbose }(e : Io) => {
     g_import_lines.with_mut(xs => xs.clear());
     has_manifest := owned_manifest_opt.is_some();
     if(!has_manifest && (referenced.len() > usize(0)), {
-      e.exn.throw(dyn(Box.new(`Error: build.dependency("${referenced(usize(0))}") needs a ${MANIFEST_FILENAME} declaring it, and this project has none.`)));
+      return(.Err(dyn(Box.new(`Error: build.dependency("${referenced(usize(0))}") needs a ${MANIFEST_FILENAME} declaring it, and this project has none.`))));
     });
     if(!has_manifest, {
-      return(());
+      return(.Ok(()));
     });
     manifest := owned_manifest_opt.unwrap();
     (ri : usize) = usize(0);
     while(ri < referenced.len(), {
       dep_name := referenced(ri).clone();
       if(manifest.find_dependency(dep_name.clone()).is_none(), {
-        e.exn.throw(dyn(Box.new(`Error: build.dependency("${dep_name}") is not declared in ${manifest.path}. Add it with 'yo add'.`)));
+        return(.Err(dyn(Box.new(`Error: build.dependency("${dep_name}") is not declared in ${manifest.path}. Add it with 'yo add'.`))));
       });
       ri = (ri + usize(1));
     });
@@ -422,11 +420,11 @@ resolve_build_import_roots :: (
     needs_resolve := ((manifest.dependencies.len() > usize(0)) || lock_present);
     if(needs_resolve, {
       options := ResolveOptions(mode : ResolveMode.Install, locked : locked, offline : offline, verbose : verbose, quiet : true, repair_store : false);
-      _ := e.io.await(resolve_and_fetch(&manifest, options, e.io, e.exn), e);
+      _ := try(e.await(resolve_and_fetch(&manifest, options, e), e));
     });
-    final_roots := _manifest_roots(&manifest, e.exn);
+    final_roots := try(_manifest_roots(&manifest));
     if(final_roots.unavailable.len() > usize(0), {
-      e.exn.throw(dyn(Box.new(`Error: dependency "${final_roots.unavailable(usize(0)).name}": ${final_roots.unavailable(usize(0)).reason}`)));
+      return(.Err(dyn(Box.new(`Error: dependency "${final_roots.unavailable(usize(0)).name}": ${final_roots.unavailable(usize(0)).reason}`))));
     });
     lines := ArrayList(String).new();
     (li : usize) = usize(0);
@@ -440,8 +438,8 @@ resolve_build_import_roots :: (
     // would still own (and drop) the moved elements
     // (issues/fixed/2026-11-03-an-implicit-capture-lent-mut-in-a-closure-is-a-copy-under-the-seed.md).
     g_import_lines.with_mut({ lines }(xs) => xs.extend(lines));
-    e.io.await(_link_store_trees(&manifest, e.io, e.exn), e);
-    ()
+    try(e.await(_link_store_trees(&manifest, e), e));
+    .Ok(())
   })
 });
 /// The editor's view of the store (plans/archive/BUILD_AND_DEPENDENCY_SYSTEM_REDESIGN.md
@@ -453,24 +451,23 @@ resolve_build_import_roots :: (
 _link_store_trees :: (
   fn(
     manifest : &Manifest,
-    io : Io,
-    exn : Exception
-  ) -> Impl(Future(unit, IoExn))
+    io : Io
+  ) -> Impl(Future(Result(unit, AnyError), Io))
 )({
   owned_manifest := manifest.clone();
-  io.async((e : IoExn) => {
+  io.async((e : Io) => {
     if(platform == Platform.Windows, {
-      return(());
+      return(.Ok(()));
     });
-    lock_text := match(read_lock_text(&owned_manifest, e.exn), .Some(t) => t.clone(), .None => String.new());
+    lock_text := match(try(read_lock_text(&owned_manifest)), .Some(t) => t.clone(), .None => String.new());
     if(lock_text.len() == usize(0), {
-      return(());
+      return(.Ok(()));
     });
     lock := match(
       parse_lock_file(&lock_text),
       .Ok(l) => l,
       .Err(_) => {
-        return(());
+        return(.Ok(()));
       }
     );
     cache_root := get_global_cache_dir();
@@ -484,13 +481,13 @@ _link_store_trees :: (
       i = (i + usize(1));
     });
     if(!has_git, {
-      return(());
+      return(.Ok(()));
     });
-    match(e.io.await(create_dir_all(Path.new(deps_dir.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    match(e.await(create_dir_all(Path.new(deps_dir.clone()), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
     // What is in `yo-out/deps` now — a dangling link is not `exists`, so the
     // directory listing (which reports a link as a link) is what says whether
     // a name has to be unlinked before it can be linked again.
-    entries := match(e.io.await(read_dir(Path.new(deps_dir.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    entries := match(e.await(read_dir(Path.new(deps_dir.clone()), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
     (pi : usize) = usize(0);
     while(pi < lock.packages.len(), {
       entry := lock.packages(pi).clone();
@@ -499,13 +496,13 @@ _link_store_trees :: (
       link := `${deps_dir}/${entry.name}`;
       is_link := _names_a_symlink(&entries, entry.name.clone());
       if((tree.len() > usize(0)) && is_link, {
-        match(e.io.await(remove_file(Path.new(link.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+        match(e.await(remove_file(Path.new(link.clone()), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
       });
       if(tree.len() > usize(0), {
-        match(e.io.await(symlink(Path.new(tree.clone()), Path.new(link.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+        match(e.await(symlink(Path.new(tree.clone()), Path.new(link.clone()), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
       });
     });
-    ()
+    .Ok(())
   })
 });
 /// Is `name` a symbolic link among `entries`?
@@ -605,21 +602,20 @@ _evaluate_dependency_build_file :: (
     dep_dir : &String,
     build_file : &String,
     defines : &HashMap(String, String),
-    io : Io,
-    exn : Exception
-  ) -> Impl(Future(BuildRegistry, IoExn))
+    io : Io
+  ) -> Impl(Future(Result(BuildRegistry, AnyError), Io))
 )({
   owned_dep_dir := dep_dir.clone();
   owned_build_file := build_file.clone();
   owned_dep_name := dep_name.clone();
   owned_defines := defines.clone();
-  io.async((e : IoExn) => {
+  io.async((e : Io) => { e_exn := Exception(throw : (err -> unwind(.Err(err))));
     mut(scratch) := BuildRegistry.new();
     scratch.cli_options = _namespaced_defines(owned_dep_name.clone(), &owned_defines);
-    dep_manifest_opt := project_manifest(owned_dep_dir.clone(), e.exn);
+    dep_manifest_opt := try(project_manifest(owned_dep_dir.clone()));
     scratch.manifest_fields = _manifest_fields(&dep_manifest_opt);
     saved := swap_build_registry(scratch);
-    outcome := mm_load_yo_file(owned_build_file.clone(), e.io, e.exn);
+    outcome := mm_load_yo_file(owned_build_file.clone(), e, e_exn);
     load_error := _take_load_error();
     evaluated := restore_build_registry(saved);
     if(!outcome.ok, {
@@ -628,9 +624,9 @@ _evaluate_dependency_build_file :: (
         .Some(rendered) => emit_rendered_text(&rendered),
         .None => eprintln(`build: error in: ${owned_build_file} (no diagnostic recorded)`)
       );
-      e.exn.throw(dyn(Box.new(`Error: dependency "${owned_dep_name}": failed to evaluate ${owned_build_file}`)));
+      return(.Err(dyn(Box.new(`Error: dependency "${owned_dep_name}": failed to evaluate ${owned_build_file}`))));
     });
-    evaluated
+    .Ok(evaluated)
   })
 });
 /// §4.5.2: every `dep.artifact("name")` this build file named becomes a REAL
@@ -645,16 +641,15 @@ _evaluate_dependency_builds :: (
     manifest : &Manifest,
     sink(registry) : BuildRegistry,
     defines : &HashMap(String, String),
-    io : Io,
-    exn : Exception
-  ) -> Impl(Future(BuildRegistry, IoExn))
+    io : Io
+  ) -> Impl(Future(Result(BuildRegistry, AnyError), Io))
 )({
   owned_defines := defines.clone();
-  io.async({ registry, manifest : &manifest.*, owned_defines }(e : IoExn) => {
+  io.async({ registry, manifest : &manifest.*, owned_defines }(e : Io) => {
     if(registry.dependency_artifacts.len() == usize(0), {
-      return(registry);
+      return(.Ok(registry));
     });
-    lock_text := read_lock_text(manifest, e.exn);
+    lock_text := try(read_lock_text(manifest));
     (i : usize) = usize(0);
     while(i < registry.dependency_artifacts.len(), {
       r := registry.dependency_artifacts(i).clone();
@@ -663,25 +658,25 @@ _evaluate_dependency_builds :: (
         manifest.find_dependency(r.dependency_name.clone()),
         .Some(d) => d,
         .None => {
-          e.exn.throw(dyn(Box.new(`Error: build.dependency("${r.dependency_name}") is not declared in ${manifest.path}. Add it with 'yo add'.`)));
-          return(registry);
+          return(.Err(dyn(Box.new(`Error: build.dependency("${r.dependency_name}") is not declared in ${manifest.path}. Add it with 'yo add'.`))));
+          return(.Ok(registry));
         }
       );
       dir := match(
         dependency_dir(&dep, manifest.dir.clone(), lock_text.clone()),
         .Ok(d) => d,
         .Err(u) => {
-          e.exn.throw(dyn(Box.new(`Error: dependency "${r.dependency_name}": ${u.reason}`)));
+          return(.Err(dyn(Box.new(`Error: dependency "${r.dependency_name}": ${u.reason}`))));
           String.new()
         }
       );
       build_file := `${dir}/build.yo`;
       if(!file_exists_sync(build_file.clone()), {
-        e.exn.throw(
+        return(.Err(
           dyn(
             Box.new(`Error: dependency "${r.dependency_name}" has no build.yo, so .artifact("${r.artifact_name}") has nothing to build (looked for ${build_file}).`)
           )
-        );
+        ));
       });
       // Already merged by an earlier reference to the same artifact.
       merged := match(
@@ -690,27 +685,27 @@ _evaluate_dependency_builds :: (
         .None => false
       );
       if(!merged, {
-        dep_reg := e.io.await(
-          _evaluate_dependency_build_file(r.dependency_name.clone(), dir.clone(), build_file.clone(), &owned_defines, e.io, e.exn),
+        dep_reg := try(e.await(
+          _evaluate_dependency_build_file(r.dependency_name.clone(), dir.clone(), build_file.clone(), &owned_defines, e),
           e
-        );
+        ));
         art := match(
           dep_reg.find_artifact(r.artifact_name.clone()),
           .Some(a) => a,
           .None => {
-            e.exn.throw(dyn(Box.new(`Error: dependency "${r.dependency_name}" defines no artifact "${r.artifact_name}" in ${build_file}.`)));
-            return(registry);
+            return(.Err(dyn(Box.new(`Error: dependency "${r.dependency_name}" defines no artifact "${r.artifact_name}" in ${build_file}.`))));
+            return(.Ok(registry));
           }
         );
         is_lib := match(art.kind, .StaticLibrary => true, _ => false);
         if(!is_lib, {
-          e.exn.throw(
+          return(.Err(
             dyn(
               Box.new(`Error: dependency "${r.dependency_name}": "${r.artifact_name}" is not a static library, and only a static library can be linked into this project.`)
             )
-          );
+          ));
         });
-        _record_package_import_lines(dir.clone(), _dependency_import_lines(dir.clone(), lock_text.clone(), e.exn));
+        _record_package_import_lines(dir.clone(), try(_dependency_import_lines(dir.clone(), lock_text.clone())));
         link_err := registry.register_static_library(
           BuildArtifact(
             kind : ArtifactKind.StaticLibrary,
@@ -737,16 +732,16 @@ _evaluate_dependency_builds :: (
             package_name : r.dependency_name.clone()
           )
         );
-        match(link_err, .Some(m) => e.exn.throw(dyn(Box.new(m))), .None => ());
+        match(link_err, .Some(m) => return(.Err(dyn(Box.new(m)))), .None => ());
         // A `-D<dep>.<opt>` the dependency does not declare is a typo too.
         dep_unknown := undeclared_options(&dep_reg);
         if(dep_unknown.len() > usize(0), {
           dep_joined := dep_unknown.join(`", "`);
-          e.exn.throw(
+          return(.Err(
             dyn(
               Box.new(`Error: -D${r.dependency_name}."${dep_joined}" is not an option of dependency "${r.dependency_name}" (${build_file}).`)
             )
-          );
+          ));
         });
         // The system libraries the dependency's build file declared, so the
         // consumer's link line can resolve what its archive needs.
@@ -755,23 +750,23 @@ _evaluate_dependency_builds :: (
         });
       });
     });
-    registry
+    .Ok(registry)
   })
 });
 /// A dependency package's own import closure, as `name=<root file>` lines. Its
 /// manifest names its modules and its dependencies; the LOCK is the root
 /// project's — dependencies' git dependencies are recorded there.
 _dependency_import_lines :: (
-  fn(dep_dir : &String, root_lock_text : &Option(String), exn : Exception) -> ArrayList(String)
+  fn(dep_dir : &String, root_lock_text : &Option(String)) -> Result(ArrayList(String), AnyError)
 )({
   lines := ArrayList(String).new();
-  dep_manifest := match(project_manifest(dep_dir.clone(), exn), .Some(m) => m, .None => return(lines));
+  dep_manifest := match(try(project_manifest(dep_dir.clone())), .Some(m) => m, .None => return(.Ok(lines)));
   roots := match(
-    resolve_import_roots(&dep_manifest, root_lock_text, exn),
+    try(resolve_import_roots(&dep_manifest, root_lock_text)),
     .Ok(r) => r,
     .Err(msg) => {
-      exn.throw(dyn(Box.new(`Error: ${dep_dir}/${MANIFEST_FILENAME}: ${msg}`)));
-      return(lines)
+      return(.Err(dyn(Box.new(`Error: ${dep_dir}/${MANIFEST_FILENAME}: ${msg}`))));
+      return(.Ok(lines))
     }
   );
   (i : usize) = usize(0);
@@ -779,7 +774,7 @@ _dependency_import_lines :: (
     lines.push(`${roots.roots(i).name}=${roots.roots(i).root}`);
     i = (i + usize(1));
   });
-  lines
+  .Ok(lines)
 });
 // ---------------------------------------------------------------------------
 // Linked static libraries
@@ -1180,11 +1175,11 @@ _split_member_pattern :: (fn(pattern : &String) -> _MemberSplit)(
   )
 );
 expand_workspace_members :: (
-  fn(manifest : &Manifest, io : Io) -> Impl(Future(ArrayList(String), IoExn))
+  fn(manifest : &Manifest, io : Io) -> Impl(Future(Result(ArrayList(String), AnyError), Io))
 )({
   owned_patterns := manifest.workspace_members.clone();
   owned_dir := manifest.dir.clone();
-  io.async((e : IoExn) => {
+  io.async((e : Io) => {
     out := ArrayList(String).new();
     patterns := owned_patterns.clone();
     (pi : usize) = usize(0);
@@ -1194,11 +1189,11 @@ expand_workspace_members :: (
       parent_rel := split.parent.clone();
       leaf := split.leaf.clone();
       if(parent_rel.contains("*"), {
-        e.exn.throw(
+        return(.Err(
           dyn(
             Box.new(`workspace member "${pattern}": only the last path segment may contain "*" — a member is a path into the workspace, not a tree search`)
           )
-        );
+        ));
       });
       parent_abs := if(
         parent_rel.len() == usize(0),
@@ -1207,7 +1202,7 @@ expand_workspace_members :: (
       );
       if(leaf.contains("*"), {
         // A glob whose parent is missing matches nothing.
-        entries := match(e.io.await(read_dir(Path.new(parent_abs.clone()), e.io), e.io), .Ok(es) => es, .Err(_e) => ArrayList(DirEntry).new());
+        entries := match(e.await(read_dir(Path.new(parent_abs.clone()), e), e), .Ok(es) => es, .Err(_e) => ArrayList(DirEntry).new());
         names := ArrayList(String).new();
         (ei : usize) = usize(0);
         while(ei < entries.len(), {
@@ -1230,17 +1225,17 @@ expand_workspace_members :: (
       }, {
         cand := Path.new(owned_dir.clone()).join(Path.new(pattern.clone())).normalize().to_string();
         if(!file_exists_sync(Path.new(cand.clone()).join(Path.new(String.from(MANIFEST_FILENAME))).to_string()), {
-          e.exn.throw(
+          return(.Err(
             dyn(
               Box.new(`workspace member "${pattern}" has no ${MANIFEST_FILENAME} (looked in ${cand}). Every member is a package; remove the entry or add a manifest.`)
             )
-          );
+          ));
         });
         _push_unique_string(&mut out, &cand);
       });
       pi = (pi + usize(1));
     });
-    out
+    .Ok(out)
   })
 });
 /// Resolve `-p <name>` to that member's build file (§4.6), or `.None` when no
@@ -1251,62 +1246,62 @@ expand_workspace_members :: (
 /// declares, is an error that LISTS what is available — a mistyped member name
 /// should say what the choices were, not "build file not found".
 _resolve_workspace_member :: (
-  fn(package : &Option(String), io : Io, exn : Exception) -> Impl(Future(Option(String), IoExn))
+  fn(package : &Option(String), io : Io) -> Impl(Future(Result(Option(String), AnyError), Io))
 )({
   owned_package := package.clone();
-  io.async((e : IoExn) => {
-    name := match(&owned_package, .Some(n) => n.clone(), .None => return(Option(String).None));
+  io.async((e : Io) => {
+    name := match(&owned_package, .Some(n) => n.clone(), .None => return(.Ok(Option(String).None)));
     cwd_str := match(current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
     root_manifest_path := match(
       find_manifest(cwd_str.clone()),
       .Some(p) => p.clone(),
       .None => {
-        e.exn.throw(dyn(Box.new(`-p ${name}: no ${MANIFEST_FILENAME} here or above, so there is no workspace to take a member from`)));
+        return(.Err(dyn(Box.new(`-p ${name}: no ${MANIFEST_FILENAME} here or above, so there is no workspace to take a member from`))));
         String.new()
       }
     );
     root := match(
-      load_manifest(root_manifest_path.clone(), e.exn),
+      try(load_manifest(root_manifest_path.clone())),
       .Ok(m) => m,
       .Err(msg) => {
-        e.exn.throw(dyn(Box.new(msg)));
-        return(Option(String).None)
+        return(.Err(dyn(Box.new(msg))));
+        return(.Ok(Option(String).None))
       }
     );
     if(root.workspace_members.len() == usize(0), {
-      e.exn.throw(
+      return(.Err(
         dyn(
           Box.new(`-p ${name}: ${root_manifest_path} declares no [workspace] members, so it is a single package rather than a workspace`)
         )
-      );
+      ));
     });
-    members := e.io.await(expand_workspace_members(&root, e.io), e);
+    members := try(e.await(expand_workspace_members(&root, e), e));
     available := ArrayList(String).new();
     (mi : usize) = usize(0);
     while(mi < members.len(), {
       dir := members(mi).clone();
       mpath := Path.new(dir.clone()).join(Path.new(String.from(MANIFEST_FILENAME))).to_string();
       match(
-        load_manifest(mpath.clone(), e.exn),
+        try(load_manifest(mpath.clone())),
         .Ok(mm) => {
           available.push(mm.name.clone());
           if(mm.name == name, {
-            return(Option(String).Some(Path.new(dir.clone()).join(Path.new(String.from("build.yo"))).to_string()));
+            return(.Ok(Option(String).Some(Path.new(dir.clone()).join(Path.new(String.from("build.yo"))).to_string())));
           });
         },
         .Err(msg) => {
-          e.exn.throw(dyn(Box.new(msg)));
+          return(.Err(dyn(Box.new(msg))));
         }
       );
       mi = (mi + usize(1));
     });
     sep := String.from(", ");
-    e.exn.throw(
+    return(.Err(
       dyn(
         Box.new(`-p ${name}: no workspace member is named that. Members of ${root_manifest_path}: ${available.join(&sep)}`)
       )
-    );
-    Option(String).None
+    ));
+    .Ok(Option(String).None)
   })
 });
 /// Append `v` to `out` unless it is already there.
@@ -1328,10 +1323,10 @@ _push_unique_string :: (fn(out : &mut ArrayList(String), v : &String) -> unit)({
 /// than pushing into a caller's: a collection it captured is its own copy
 /// once collections are values (plans/archive/VALUES_BY_DEFAULT.md §3.13).
 _cache_collect_yo_files :: (
-  fn(dir : &String, io : Io) -> Impl(Future(ArrayList(String), IoExn))
+  fn(dir : &String, io : Io) -> Impl(Future(ArrayList(String), Io))
 )({
   owned_dir := dir.clone();
-  io.async((e : IoExn) => {
+  io.async((e : Io) => {
     out := ArrayList(String).new();
     work := ArrayList(String).new();
     work.push(owned_dir.clone());
@@ -1339,7 +1334,7 @@ _cache_collect_yo_files :: (
     while(wi < work.len(), {
       d := work(wi).clone();
       wi = (wi + usize(1));
-      entries := match(e.io.await(read_dir(Path.new(d.clone()), e.io), e.io), .Ok(es) => es, .Err(_e) => ArrayList(DirEntry).new());
+      entries := match(e.await(read_dir(Path.new(d.clone()), e), e), .Ok(es) => es, .Err(_e) => ArrayList(DirEntry).new());
       names := ArrayList(String).new();
       (i : usize) = usize(0);
       while(i < entries.len(), {
@@ -1387,12 +1382,12 @@ _cache_collect_yo_files :: (
 /// Read a file into the stamp accumulator; `.None` (file vanished mid-walk)
 /// disables the cache for this artifact rather than mis-stamping it.
 _cache_read_file :: (
-  fn(path : &String, io : Io) -> Impl(Future(Option(ArrayList(u8)), IoExn))
+  fn(path : &String, io : Io) -> Impl(Future(Option(ArrayList(u8)), Io))
 )({
   owned_path := path.clone();
-  io.async((e : IoExn) => {
+  io.async((e : Io) => {
     match(
-      e.io.await(read(Path.new(owned_path.clone()), e.io), e.io),
+      e.await(read(Path.new(owned_path.clone()), e), e),
       .Ok(bytes) => Option(ArrayList(u8)).Some(bytes),
       .Err(_e) => Option(ArrayList(u8)).None
     )
@@ -1424,25 +1419,25 @@ _stamp_push_str :: (fn(dst : &mut ArrayList(u8), s2 : &String) -> unit)({
 set_compiler_identity :: (fn(id : &String) -> unit)({
   g_compiler_identity = Option(String).Some(id.clone());
 });
-_compiler_identity :: (fn(io : Io) -> Impl(Future(String, IoExn)))(
-  io.async((e : IoExn) => {
+_compiler_identity :: (fn(io : Io) -> Impl(Future(Result(String, AnyError), Io)))(
+  io.async((e : Io) => {
     pinned_identity := g_compiler_identity.clone();
     match(
       pinned_identity,
       .Some(known) => {
-        return(known);
+        return(.Ok(known));
       },
       .None => ()
     );
     exe_path := match(current_exe(), .Ok(exe) => exe.to_string(), .Err(_) => String.new());
     if(exe_path.len() == usize(0), {
-      return(String.from("unknown"));
+      return(.Ok(String.from("unknown")));
     });
-    md := match(e.io.await(metadata(Path.new(exe_path.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    md := match(e.await(metadata(Path.new(exe_path.clone()), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
     mt := md.modified();
     id := `${exe_path}:${md.len().to_string()}:${mt.secs.to_string()}.${mt.nanos.to_string()}`;
     g_compiler_identity = Option(String).Some(id.clone());
-    id
+    .Ok(id)
   })
 );
 /// Split a depfile line `<sha256> <path>` at the FIRST space. Returns
@@ -1477,10 +1472,10 @@ _split_dep_entry :: (fn(line : &String) -> _DepEntry)({
 /// Hashed ONCE before the child compile and shared by both stamp passes, so
 /// an edit during the compile cannot be absorbed into the recorded stamp.
 _file_stamp_entries :: (
-  fn(paths : &ArrayList(String), io : Io) -> Impl(Future(ArrayList(String), IoExn))
+  fn(paths : &ArrayList(String), io : Io) -> Impl(Future(ArrayList(String), Io))
 )({
   owned_paths := paths.clone();
-  io.async((e : IoExn) => {
+  io.async((e : Io) => {
     out := ArrayList(String).new();
     (i : usize) = usize(0);
     while(i < owned_paths.len(), {
@@ -1490,7 +1485,7 @@ _file_stamp_entries :: (
       // scrutinee — invalid C, caught only by the C compiler
       // (.github/instructions/debugging.instructions.md; the same rule the
       // per-file loop below follows).
-      bytes_opt := e.io.await(_cache_read_file(p.clone(), e.io), e);
+      bytes_opt := e.await(_cache_read_file(p.clone(), e), e);
       match(
         bytes_opt,
         .Some(bytes) => {
@@ -1507,7 +1502,7 @@ _file_stamp_entries :: (
 /// are legitimately optional. They are resolution inputs: changing either
 /// changes what `import("dep")` means.
 _manifest_stamp_entries :: (
-  fn(project_dir : &String, io : Io) -> Impl(Future(ArrayList(String), IoExn))
+  fn(project_dir : &String, io : Io) -> Impl(Future(ArrayList(String), Io))
 )({
   paths := ArrayList(String).new();
   paths.push(Path.new(project_dir.clone()).join(Path.new(String.from("yo.toml"))).to_string());
@@ -1552,29 +1547,29 @@ _collect_solver_notice :: (fn(path : &String) -> unit)({
 /// keeps its runtime checks; the solver is part of every artifact's stamp, so
 /// the next build recompiles and proves them. A dangling `YO_Z3_PATH` or a
 /// solver that cannot run is not replaced, and `--offline` fetches nothing.
-_fetch_solver_on_first_need :: (fn(offline : bool, io : Io) -> Impl(Future(unit, IoExn)))(
-  io.async((e : IoExn) => {
+_fetch_solver_on_first_need :: (fn(offline : bool, io : Io) -> Impl(Future(Result(unit, AnyError), Io)))(
+  io.async((e : Io) => { e_exn := Exception(throw : (err -> unwind(.Err(err)))); e_bundle := IoExn(io : e, exn : e_exn);
     if(!g_build_solver_needed || g_build_solver_fetch_tried, {
-      return(());
+      return(.Ok(()));
     });
     g_build_solver_fetch_tried = true;
     is_missing := match(probe_solver(&Option(String).None), .Missing => true, _ => false);
     if(!is_missing, {
-      return(());
+      return(.Ok(()));
     });
     if(offline, {
       eprintln(`verify: --offline, so Z3 ${Z3_VERSION} is not fetched`);
-      return(());
+      return(.Ok(()));
     });
     version := String.from(CURRENT_YO_VERSION);
     eprintln(`verify: fetching Z3 ${Z3_VERSION} from ${z3_release_asset_url(&version)}`);
-    fetched := e.io.await(try_fetch_z3_release(&version, e.io), e);
+    fetched := e.await(try_fetch_z3_release(&version, e), e_bundle);
     match(
       fetched,
       .Ok(path) => eprintln(`verify: installed ${path}; the next build proves these modules`),
       .Err(why) => eprintln(`verify: could not fetch Z3 ${Z3_VERSION}: ${why}`)
     );
-  })
+   .Ok(()) })
 );
 /// The artifact's input stamp, or "" when stamping failed or the cache is off.
 ///
@@ -1607,19 +1602,19 @@ artifact_input_stamp :: (
     use_recorded_hashes : bool,
     manifest_entries : &ArrayList(String),
     io : Io
-  ) -> Impl(Future(String, IoExn))
+  ) -> Impl(Future(Result(String, AnyError), Io))
 )({
   owned_depfile_path := depfile_path.clone();
   owned_project_dir := project_dir.clone();
   owned_argv := argv.clone();
   owned_manifest_entries := manifest_entries.clone();
-  io.async((e : IoExn) => {
+  io.async((e : Io) => {
     if(!cache_enabled, {
-      return(String.new());
+      return(.Ok(String.new()));
     });
     acc := ArrayList(u8).new();
     _stamp_push_str(&mut acc, `yo-version ${CURRENT_YO_VERSION}`);
-    compiler_id := e.io.await(_compiler_identity(e.io), e);
+    compiler_id := try(e.await(_compiler_identity(e), e));
     _stamp_push_str(&mut acc, `yo-binary ${compiler_id}`);
     // The solver is an input of every compile that verifies: an artifact
     // built without it (its proofs skipped, its runtime checks kept) is not
@@ -1642,12 +1637,12 @@ artifact_input_stamp :: (
     // bytes it read. Consume them verbatim — no disk reads at all, which is
     // also strictly cheaper than the re-hash this replaces.
     if(use_recorded_hashes, {
-      recorded := e.io.await(_read_depfile(owned_depfile_path.clone(), e.io), e);
+      recorded := e.await(_read_depfile(owned_depfile_path.clone(), e), e);
       if(recorded.len() == usize(0), {
         // The child wrote no depfile (it died early, or --emit-deps was not
         // passed). Nothing sound to record; leave the cache off for this
         // artifact so the next build recompiles.
-        return(String.new());
+        return(.Ok(String.new()));
       });
       (ri : usize) = usize(0);
       while(ri < recorded.len(), {
@@ -1658,7 +1653,7 @@ artifact_input_stamp :: (
         if(h.len() == usize(0), {
           // Legacy or hash-less depfile: refuse to record a stamp we cannot
           // trust. One recompile follows and rewrites it in the new format.
-          return(String.new());
+          return(.Ok(String.new()));
         });
         _stamp_push_str(&mut acc, `${pth} ${h}`);
         ri = (ri + usize(1));
@@ -1668,7 +1663,7 @@ artifact_input_stamp :: (
         _stamp_push_str(&mut acc, &owned_manifest_entries(mi));
         mi = (mi + usize(1));
       });
-      return(sha256_hex(&acc));
+      return(.Ok(sha256_hex(&acc)));
     });
     files := ArrayList(String).new();
     // §4.9: the PREVIOUS build's `--emit-deps` list is exactly what the
@@ -1679,7 +1674,7 @@ artifact_input_stamp :: (
     // without an OLD input changing: something has to import it, and that
     // importer is on the list. Conversely a file that left the closure only
     // over-invalidates once, and the next build's depfile no longer names it.
-    listed_raw := e.io.await(_read_depfile(owned_depfile_path.clone(), e.io), e);
+    listed_raw := e.await(_read_depfile(owned_depfile_path.clone(), e), e);
     have_depfile := (listed_raw.len() > usize(0));
     // Lines are `<sha256> <path>`; the DECISION pass wants the paths only — it
     // re-hashes them from disk, which is exactly the question it is asking.
@@ -1691,12 +1686,12 @@ artifact_input_stamp :: (
     // No depfile yet — hash every `.yo` under the project and the whole std
     // tree, which is what every build used to do, per artifact (audit B10).
     if(!have_depfile, {
-      project_files := e.io.await(_cache_collect_yo_files(owned_project_dir.clone(), e.io), e);
+      project_files := e.await(_cache_collect_yo_files(owned_project_dir.clone(), e), e);
       files.extend(project_files);
     });
     std_root := resolve_std_path();
     if(!have_depfile && (std_root.len() > usize(0)), {
-      std_files := e.io.await(_cache_collect_yo_files(std_root.replace(String.from("file://"), String.new()), e.io), e);
+      std_files := e.await(_cache_collect_yo_files(std_root.replace(String.from("file://"), String.new()), e), e);
       files.extend(std_files);
     });
     // The manifest and the lock are inputs to RESOLUTION, not to evaluation, so
@@ -1705,12 +1700,12 @@ artifact_input_stamp :: (
     // pass); an empty list means this call is responsible for them itself.
     (shared_manifest : ArrayList(String)) = owned_manifest_entries.clone();
     if(shared_manifest.len() == usize(0), {
-      shared_manifest = e.io.await(_manifest_stamp_entries(owned_project_dir.clone(), e.io), e);
+      shared_manifest = e.await(_manifest_stamp_entries(owned_project_dir.clone(), e), e);
     });
     (fi : usize) = usize(0);
     while(fi < files.len(), {
       fpath := files(fi).clone();
-      bytes_opt := e.io.await(_cache_read_file(fpath.clone(), e.io), e);
+      bytes_opt := e.await(_cache_read_file(fpath.clone(), e), e);
       match(
         bytes_opt,
         .Some(bytes) => {
@@ -1722,7 +1717,7 @@ artifact_input_stamp :: (
           // has since been DELETED lands here too, and disabling the cache is
           // the right answer — the closure changed.
           if(!(fpath.ends_with(String.from("yo.lock")) || fpath.ends_with(String.from("yo.toml"))), {
-            return(String.new());
+            return(.Ok(String.new()));
           });
         }
       );
@@ -1733,18 +1728,18 @@ artifact_input_stamp :: (
       _stamp_push_str(&mut acc, &shared_manifest(smi));
       smi = (smi + usize(1));
     });
-    sha256_hex(&acc)
+    .Ok(sha256_hex(&acc))
   })
 });
 /// Read a `--emit-deps` depfile: one input path per line, blank lines ignored.
 /// An absent or empty file yields an EMPTY list, which is the caller's signal
 /// to fall back to the whole-tree walk
 /// (plans/archive/BUILD_AND_DEPENDENCY_SYSTEM_REDESIGN.md §4.9).
-_read_depfile :: (fn(path : &String, io : Io) -> Impl(Future(ArrayList(String), IoExn)))({
+_read_depfile :: (fn(path : &String, io : Io) -> Impl(Future(ArrayList(String), Io)))({
   owned_path := path.clone();
-  io.async((e : IoExn) => {
+  io.async((e : Io) => {
     out := ArrayList(String).new();
-    bytes_opt := e.io.await(_cache_read_file(owned_path.clone(), e.io), e);
+    bytes_opt := e.await(_cache_read_file(owned_path.clone(), e), e);
     // No consuming `match` here while `SEED_VERSION` is v0.2.73:
     // `artifact_input_stamp` awaits this wrapper twice, and that seed's fused
     // lowering emits such a match's C labels twice in one function
@@ -1761,11 +1756,11 @@ _read_depfile :: (fn(path : &String, io : Io) -> Impl(Future(ArrayList(String), 
   })
 });
 /// Read the recorded stamp next to an output, `.None` when absent.
-_read_stamp :: (fn(path : &String, io : Io) -> Impl(Future(Option(String), IoExn)))({
+_read_stamp :: (fn(path : &String, io : Io) -> Impl(Future(Option(String), Io)))({
   owned_path := path.clone();
-  io.async((e : IoExn) => {
+  io.async((e : Io) => {
     match(
-      e.io.await(read(Path.new(owned_path.clone()), e.io), e.io),
+      e.await(read(Path.new(owned_path.clone()), e), e),
       .Ok(bytes) => Option(String).Some(String.from_bytes(bytes)),
       .Err(_e) => Option(String).None
     )
@@ -1775,12 +1770,12 @@ _read_stamp :: (fn(path : &String, io : Io) -> Impl(Future(Option(String), IoExn
 /// An EMPTY stamp (cache disabled or stamping failed) is still written: it
 /// truncates the previous stamp, making the next build a guaranteed cache
 /// miss — which is the correct outcome in both of those cases anyway.
-_write_stamp :: (fn(path : &String, stamp : &String, io : Io) -> Impl(Future(unit, IoExn)))({
+_write_stamp :: (fn(path : &String, stamp : &String, io : Io) -> Impl(Future(unit, Io)))({
   owned_path := path.clone();
   owned_stamp := stamp.clone();
-  io.async((e : IoExn) => {
+  io.async((e : Io) => {
     match(
-      e.io.await(write_string(Path.new(owned_path.clone()), owned_stamp.clone(), e.io), e.io),
+      e.await(write_string(Path.new(owned_path.clone()), owned_stamp.clone(), e), e),
       .Ok(_u) => (),
       .Err(_e) => ()
     )
@@ -1814,11 +1809,10 @@ compile_artifact :: (
   fn(
     sink(artifact) : BuildArtifact,
     sink(ctx) : Rc(ExecutionContext),
-    io : Io,
-    exn : Exception
-  ) -> Impl(Future(Result(unit, String), IoExn))
+    io : Io
+  ) -> Impl(Future(Result(Result(unit, String), AnyError), Io))
 )(
-  io.async((e : IoExn) => {
+  io.async((e : Io) => { e_exn := Exception(throw : (err -> unwind(.Err(err))));
     effective_target := match(
       &ctx.*.target_triple,
       .Some(t) => t.clone(),
@@ -1836,7 +1830,7 @@ compile_artifact :: (
     // Without this the compiler is handed `-o <missing dir>/<name>` and dies with
     // a bare ENOENT — "file or directory not found" — with nothing to say which
     // path was missing. `yo build` could not build ANYTHING in a fresh project.
-    match(e.io.await(create_dir_all(Path.new(output_dir.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    match(e.await(create_dir_all(Path.new(output_dir.clone()), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
     output_name := get_artifact_output_file_name(
       artifact.kind,
       artifact.name.clone(),
@@ -1864,7 +1858,7 @@ compile_artifact :: (
       (ctx.*.registry.modules.len() > usize(0)) => ctx.*.registry.modules(usize(0)).name.clone(),
       true => artifact.name.clone()
     );
-    git_v := e.io.await(_git_version(package_dir.clone(), e.io, e.exn), e);
+    git_v := e.await(_git_version(package_dir.clone(), e), e);
     version_suffix := match(
       git_v,
       .Some(v) => ` ${v}`,
@@ -1887,7 +1881,7 @@ compile_artifact :: (
     imports_path := `${output_path.to_string()}.imports`;
     nl := String.from("\n");
     imports_text := if(import_lines.len() > usize(0), `${import_lines.join(&nl)}\n`, String.new());
-    e.io.await(_write_stamp(imports_path.clone(), imports_text.clone(), e.io), e);
+    e.await(_write_stamp(imports_path.clone(), imports_text.clone(), e), e);
     mut(cmd) := Command.new(_self_exe());
     cmd = cmd.arg(String.from("compile"));
     if(import_lines.len() > usize(0), {
@@ -2207,7 +2201,7 @@ compile_artifact :: (
     // here, before the child runs, and give the same values to both the
     // decision pass and the record pass
     // (issues/fixed/yo-build-artifact-cache-serves-a-stale-binary.md).
-    manifest_entries := e.io.await(_manifest_stamp_entries(ctx.*.project_dir.clone(), e.io), e);
+    manifest_entries := e.await(_manifest_stamp_entries(ctx.*.project_dir.clone(), e), e);
     // What the child LINKS is an input too, and no depfile names it: every
     // `--extern` file (a C source, the archive of a linked static library)
     // and every linked shared library. Their PATHS ride in argv, but a path
@@ -2224,9 +2218,9 @@ compile_artifact :: (
       li = (li + usize(1));
     });
     link_inputs.extend(shared_files.clone());
-    link_entries := e.io.await(_file_stamp_entries(&link_inputs, e.io), e);
+    link_entries := e.await(_file_stamp_entries(&link_inputs, e), e);
     manifest_entries.extend(link_entries);
-    stamp_raw := e.io.await(
+    stamp_raw := try(e.await(
       artifact_input_stamp(
         &stamp_inputs,
         ctx.*.project_dir.clone(),
@@ -2234,10 +2228,10 @@ compile_artifact :: (
         cache_enabled,
         false,
         manifest_entries.clone(),
-        e.io
+        e
       ),
       e
-    );
+    ));
     stamp := cond(
       cache_enabled => stamp_raw,
       true => String.new()
@@ -2246,13 +2240,13 @@ compile_artifact :: (
     // The static-library child appends `.a` itself (the same suffix the
     // Building line shows), so the existence probe must too — without it a
     // static-library artifact could never cache-hit.
-    out_exists := e.io.await(exists(Path.new(`${output_path.to_string()}${lib_suffix}`), e.io), e.io);
-    prev_stamp := e.io.await(_read_stamp(stamp_path.clone(), e.io), e);
+    out_exists := e.await(exists(Path.new(`${output_path.to_string()}${lib_suffix}`), e), e);
+    prev_stamp := e.await(_read_stamp(stamp_path.clone(), e), e);
     stamp_matches := match(prev_stamp, .Some(prev) => (prev == stamp), .None => false);
     use_cache := (cache_enabled && (stamp.len() > usize(0)) && out_exists && stamp_matches);
     if(use_cache, {
       println(`  (cached: inputs unchanged, skipping compile)`);
-      return(Result(unit, String).Ok(()));
+      return(.Ok(Result(unit, String).Ok(())));
     });
     (compile_ok : bool) = false;
     (fail_code : i32) = i32(-1);
@@ -2303,11 +2297,11 @@ compile_artifact :: (
       filtered.push(String.from("--compile-watch-mode"));
       compile_ok = match(
         ctx.*.in_process_compile_fn,
-        .Some(f) => f(&filtered, e.io, e.exn),
+        .Some(f) => f(&filtered, e, e_exn),
         .None => false
       );
     }, {
-      st := match(e.io.await(cmd.status(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+      st := match(e.await(cmd.status(e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
       compile_ok = st.success();
       if(!compile_ok, {
         fail_code = st.code().unwrap_or(i32(-1));
@@ -2329,7 +2323,7 @@ compile_artifact :: (
     // recorded as though it had been compiled, the next build matched, and the
     // stale artifact was served forever
     // (issues/fixed/yo-build-artifact-cache-serves-a-stale-binary.md).
-    post_stamp := e.io.await(
+    post_stamp := try(e.await(
       artifact_input_stamp(
         &stamp_inputs,
         ctx.*.project_dir.clone(),
@@ -2337,30 +2331,30 @@ compile_artifact :: (
         cache_enabled,
         true,
         manifest_entries.clone(),
-        e.io
+        e
       ),
       e
-    );
+    ));
     // The write decision is DATA, not a branch: an empty stamp (cache off or
     // stamping failed) is written as-is and truncates — see _write_stamp.
     stamp_to_write := cond(
       (compile_ok && cache_enabled && (post_stamp.len() > usize(0))) => post_stamp.clone(),
       true => String.new()
     );
-    e.io.await(_write_stamp(stamp_path.clone(), &stamp_to_write, e.io), e);
+    e.await(_write_stamp(stamp_path.clone(), &stamp_to_write, e), e);
     // A failed compile leaves no artifact: the previous binary would
     // otherwise be what a later `build run`, or a script, launches as though
     // this build had produced it
     // (issues/fixed/yo-build-artifact-cache-serves-a-stale-binary.md).
     if(!compile_ok, {
       stale_artifact := `${output_path.to_string()}${lib_suffix}`;
-      if(e.io.await(exists(Path.new(&stale_artifact), e.io), e.io), {
-        match(e.io.await(remove_file(Path.new(&stale_artifact), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+      if(e.await(exists(Path.new(&stale_artifact), e), e), {
+        match(e.await(remove_file(Path.new(&stale_artifact), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
       });
     });
     cond(
-      compile_ok => Result(unit, String).Ok(()),
-      true => Result(unit, String).Err(`Compilation failed (exit ${fail_code.to_string()})`)
+      compile_ok => .Ok(Result(unit, String).Ok(())),
+      true => .Ok(Result(unit, String).Err(`Compilation failed (exit ${fail_code.to_string()})`))
     )
   })
 );
@@ -2372,12 +2366,11 @@ run_executable :: (
     sink(artifact) : BuildArtifact,
     args : &ArrayList(String),
     sink(ctx) : Rc(ExecutionContext),
-    io : Io,
-    exn : Exception
-  ) -> Impl(Future(Result(unit, String), IoExn))
+    io : Io
+  ) -> Impl(Future(Result(Result(unit, String), AnyError), Io))
 )({
   owned_args := args.clone();
-  io.async((e : IoExn) => {
+  io.async((e : Io) => {
     effective_target := match(
       &ctx.*.target_triple,
       .Some(t) => t.clone(),
@@ -2395,9 +2388,9 @@ run_executable :: (
     // Missing-binary pre-flight: a step chain that
     // skipped the compile must fail HERE with a diagnostic, not with the
     // shell's exec error.
-    exe_found := e.io.await(exists(Path.new(exe_path.to_string()), e.io), e.io);
+    exe_found := e.await(exists(Path.new(exe_path.to_string()), e), e);
     if(!exe_found, {
-      return(Result(unit, String).Err(`Error: Compiled executable not found at ${exe_path.to_string()}`));
+      return(.Ok(Result(unit, String).Err(`Error: Compiled executable not found at ${exe_path.to_string()}`)));
     });
     // The program runs with cwd = project dir. `Command` has no cwd builder,
     // so chdir around the spawn — the runner is single-threaded, and the exe
@@ -2429,11 +2422,11 @@ run_executable :: (
     });
     // Streamed, not captured: the program the user asked to run must write
     // to the user's terminal. Capturing swallowed its output entirely.
-    st := match(e.io.await(cmd.status(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    st := match(e.await(cmd.status(e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
     _cd_back := set_current_dir(Path.new(&prev_dir));
-    if(st.success(), Result(unit, String).Ok(()), {
+    if(st.success(), .Ok(Result(unit, String).Ok(())), {
       code := st.code().unwrap_or(i32(-1));
-      Result(unit, String).Err(`Executable exited with code ${code}`)
+      .Ok(Result(unit, String).Err(`Executable exited with code ${code}`))
     })
   })
 });
@@ -2448,11 +2441,10 @@ run_verify_step :: (
   fn(
     sink(cfg) : BuildVerifyConfig,
     sink(ctx) : Rc(ExecutionContext),
-    io : Io,
-    exn : Exception
-  ) -> Impl(Future(Result(unit, String), IoExn))
+    io : Io
+  ) -> Impl(Future(Result(Result(unit, String), AnyError), Io))
 )(
-  io.async((e : IoExn) => {
+  io.async((e : Io) => {
     target := Path.new(&ctx.*.project_dir).join(Path.new(&cfg.root));
     mut(cmd) := Command.new(_self_exe());
     cmd = cmd.arg(String.from("verify"));
@@ -2473,10 +2465,10 @@ run_verify_step :: (
       cmd = cmd.arg(String.from("--strict"));
     });
     // Streamed, not captured — the per-function report is the point.
-    st := match(e.io.await(cmd.status(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-    if(st.success(), Result(unit, String).Ok(()), {
+    st := match(e.await(cmd.status(e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    if(st.success(), .Ok(Result(unit, String).Ok(())), {
       code := st.code().unwrap_or(i32(-1));
-      Result(unit, String).Err(`Verification failed (exit ${code})`)
+      .Ok(Result(unit, String).Err(`Verification failed (exit ${code})`))
     })
   })
 );
@@ -2487,11 +2479,10 @@ run_test_suite :: (
   fn(
     sink(suite) : BuildTestSuite,
     sink(ctx) : Rc(ExecutionContext),
-    io : Io,
-    exn : Exception
-  ) -> Impl(Future(Result(unit, String), IoExn))
+    io : Io
+  ) -> Impl(Future(Result(Result(unit, String), AnyError), Io))
 )(
-  io.async((e : IoExn) => {
+  io.async((e : Io) => {
     test_path := Path.new(&ctx.*.project_dir).join(Path.new(&suite.root));
     mut(cmd) := Command.new(_self_exe());
     cmd = cmd.arg(String.from("test"));
@@ -2539,10 +2530,10 @@ run_test_suite :: (
     });
     // Streamed, not captured — the test runner's own report is the point of
     // running it.
-    st := match(e.io.await(cmd.status(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-    if(st.success(), Result(unit, String).Ok(()), {
+    st := match(e.await(cmd.status(e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    if(st.success(), .Ok(Result(unit, String).Ok(())), {
       code := st.code().unwrap_or(i32(-1));
-      Result(unit, String).Err(`Tests failed (exit ${code})`)
+      .Ok(Result(unit, String).Err(`Tests failed (exit ${code})`))
     })
   })
 );
@@ -2581,11 +2572,10 @@ execute_node :: (
   fn(
     sink(node) : DAGNode,
     sink(ctx) : Rc(ExecutionContext),
-    io : Io,
-    exn : Exception
-  ) -> Impl(Future(StepResult, IoExn))
+    io : Io
+  ) -> Impl(Future(Result(StepResult, AnyError), Io))
 )(
-  io.async((e : IoExn) => {
+  io.async((e : Io) => {
     description := node.name.clone();
     success := true;
     match(
@@ -2602,7 +2592,7 @@ execute_node :: (
               .Executable => "exe"
             );
             description = `compile ${kind_label} ${artifact.name}`;
-            result := e.io.await(compile_artifact(artifact.clone(), Rc.clone(ctx), e.io, e.exn), e);
+            result := try(e.await(compile_artifact(artifact.clone(), Rc.clone(ctx), e), e));
             match(
               result,
               .Ok(_) => (),
@@ -2624,7 +2614,7 @@ execute_node :: (
           // frees the binding twice (plans/backlog/SEED_VERSION_AUTOMATION.md).
           .Some(test_suite) => {
             description = `test ${test_suite.name}`;
-            result := e.io.await(run_test_suite(test_suite.clone(), Rc.clone(ctx), e.io, e.exn), e);
+            result := try(e.await(run_test_suite(test_suite.clone(), Rc.clone(ctx), e), e));
             match(
               result,
               .Ok(_) => (),
@@ -2661,7 +2651,7 @@ execute_node :: (
                   run_argv.push(ctx.*.run_args(ra_i).clone());
                   ra_i = (ra_i + usize(1));
                 });
-                result := e.io.await(run_executable(artifact.clone(), &run_argv, Rc.clone(ctx), e.io, e.exn), e);
+                result := try(e.await(run_executable(artifact.clone(), &run_argv, Rc.clone(ctx), e), e));
                 match(
                   result,
                   .Ok(_) => (),
@@ -2682,7 +2672,7 @@ execute_node :: (
           .None => (),
           .Some(vcfg) => {
             description = `verify ${vcfg.name}`;
-            result := e.io.await(run_verify_step(vcfg.clone(), Rc.clone(ctx), e.io, e.exn), e);
+            result := try(e.await(run_verify_step(vcfg.clone(), Rc.clone(ctx), e), e));
             match(
               result,
               .Ok(_) => (),
@@ -2733,13 +2723,13 @@ execute_node :: (
         );
       }
     );
-    StepResult(
+    .Ok(StepResult(
       name : node.name.clone(),
       kind : node.kind,
       success : success,
       duration_ms : i64(0),
       description : description
-    )
+    ))
   })
 );
 // ---------------------------------------------------------------------------
@@ -2773,27 +2763,26 @@ _execute_node_unless_blocked :: (
     sink(node) : DAGNode,
     blocked : bool,
     sink(ctx) : Rc(ExecutionContext),
-    io : Io,
-    exn : Exception
-  ) -> Impl(Future(StepResult, IoExn))
+    io : Io
+  ) -> Impl(Future(Result(StepResult, AnyError), Io))
 )(
-  io.async((e : IoExn) => {
+  io.async((e : Io) => {
     if(blocked, {
       println(`Skipping ${node.name}: a step it depends on failed`);
       return(
-        StepResult(
+        .Ok(StepResult(
           name : node.name.clone(),
           kind : node.kind,
           success : false,
           duration_ms : i64(0),
           description : `skipped ${node.name}`
-        )
+        ))
       );
     });
     node_t0 := Instant.now();
-    r := e.io.await(execute_node(node.clone(), Rc.clone(ctx), e.io, e.exn), e);
+    r := try(e.await(execute_node(node.clone(), Rc.clone(ctx), e), e));
     r.duration_ms = node_t0.elapsed().as_millis();
-    r
+    .Ok(r)
   })
 );
 /// Run a batch of ready nodes CONCURRENTLY and collect their results in the
@@ -2811,9 +2800,8 @@ _execute_batch :: (
     batch : &ArrayList(DAGNode),
     results : &HashMap(String, StepResult),
     sink(ctx) : Rc(ExecutionContext),
-    io : Io,
-    exn : Exception
-  ) -> Impl(Future(ArrayList(StepResult), IoExn))
+    io : Io
+  ) -> Impl(Future(Result(ArrayList(StepResult), AnyError), Io))
 )({
   owned_batch := batch.clone();
   // Which nodes a failed dependency blocks is decided here, before the task
@@ -2822,20 +2810,20 @@ _execute_batch :: (
   for(&owned_batch, node => {
     owned_blocked.push(_dependency_failed(&node.*, results));
   });
-  io.async((e : IoExn) => {
+  io.async((e : Io) => { e_exn := Exception(throw : (err -> unwind(.Err(err)))); e_bundle := IoExn(io : e, exn : e_exn);
     handles := ArrayList(JoinHandle(StepResult)).new();
     (i : usize) = usize(0);
     while(i < owned_batch.len(), {
       node := owned_batch(i).clone();
       blocked := owned_blocked(i);
-      handles.push(e.io.spawn(_execute_node_unless_blocked(node, blocked, Rc.clone(ctx), e.io, e.exn), e));
+      handles.push(e.spawn(_execute_node_unless_blocked(node, blocked, Rc.clone(ctx), e), e_bundle));
       i = (i + usize(1));
     });
     // `join_all` is a future (plans/archive/ASYNC_IO_API_AUDIT.md A1): awaiting it
     // suspends `_execute_batch` while the step tasks run, so it no longer
     // nests the event loop the way the blocking `JoinHandle.await` did
     // (issues/fixed/build-scheduler-join-all-nests-the-event-loop.md).
-    outs := e.io.await(join_all(handles, e.io), e.io);
+    outs := e.await(join_all(handles, e), e);
     batch_results := ArrayList(StepResult).new();
     i = usize(0);
     while(i < owned_batch.len(), {
@@ -2861,22 +2849,21 @@ _execute_batch :: (
       batch_results.push(result);
       i = (i + usize(1));
     });
-    batch_results
+    .Ok(batch_results)
   })
 });
 execute_dag :: (
   fn(
     dag : &ArrayList(DAGNode),
     sink(ctx) : Rc(ExecutionContext),
-    io : Io,
-    exn : Exception
-  ) -> Impl(Future(HashMap(String, StepResult), IoExn))
+    io : Io
+  ) -> Impl(Future(Result(HashMap(String, StepResult), AnyError), Io))
 )({
   owned_dag := dag.clone();
-  io.async((e : IoExn) => {
+  io.async((e : Io) => {
     results := HashMap(String, StepResult).new();
     n := owned_dag.len();
-    if(n == usize(0), return(results));
+    if(n == usize(0), return(.Ok(results)));
     in_degree := HashMap(String, i32).new();
     completed := HashMap(String, bool).new();
     // Compute initial in-degrees
@@ -2919,7 +2906,7 @@ execute_dag :: (
         i = (i + usize(1));
       });
       if(ready.len() == usize(0), {
-        e.exn.throw(dyn(Box.new(String.from("Error: Build DAG stalled — possible undetected cycle."))));
+        return(.Err(dyn(Box.new(String.from("Error: Build DAG stalled — possible undetected cycle.")))));
       });
       // Execute the ready nodes, `ctx.jobs` at a time (§4.8). The default is
       // 1: the nodes' output streams to the user's terminal in DAG order, and
@@ -2937,7 +2924,7 @@ execute_dag :: (
           bi = (bi + usize(1));
         });
         k = (k + batch.len());
-        batch_results := e.io.await(_execute_batch(&batch, &results, Rc.clone(ctx), e.io, e.exn), e);
+        batch_results := try(e.await(_execute_batch(&batch, &results, Rc.clone(ctx), e), e));
         (ri : usize) = usize(0);
         while(ri < batch_results.len(), {
           br := batch_results(ri).clone();
@@ -2971,7 +2958,7 @@ execute_dag :: (
         k = (k + usize(1));
       });
     });
-    results
+    .Ok(results)
   })
 });
 // ---------------------------------------------------------------------------
@@ -3083,7 +3070,7 @@ print_build_summary :: (
 /// B7: it used to print a line per requested step without building a DAG,
 /// validating the step or detecting a cycle).
 _plan_step :: (
-  fn(step_name : &String, ctx : &ExecutionContext, exn : Exception) -> ArrayList(DAGNode)
+  fn(step_name : &String, ctx : &ExecutionContext) -> Result(ArrayList(DAGNode), AnyError)
 )({
   match(
     ctx.registry.find_step(step_name.clone()),
@@ -3097,7 +3084,7 @@ _plan_step :: (
         i = (i + usize(1));
       });
       if(names_str.len() == usize(0), names_str.push_str("(none)"));
-      exn.throw(dyn(Box.new(`Error: Unknown step "${step_name}". Available: ${names_str}`)));
+      return(.Err(dyn(Box.new(`Error: Unknown step "${step_name}". Available: ${names_str}`))));
     },
     .Some(_) => ()
   );
@@ -3105,20 +3092,20 @@ _plan_step :: (
   dag := build_dag_checked(&ctx.registry, step_name.clone(), &mut missing);
   if(missing.len() > usize(0), {
     joined := missing.join(`", "`);
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(`Error: step "${step_name}" depends on "${joined}", which no artifact, test, run, doc or step defines.`)
       )
-    );
+    ));
   });
   match(
     detect_cycle(&dag),
     .Some(cycle_node) => {
-      exn.throw(dyn(Box.new(`Error: Cycle in build DAG involving "${cycle_node}"`)));
+      return(.Err(dyn(Box.new(`Error: Cycle in build DAG involving "${cycle_node}"`))));
     },
     .None => ()
   );
-  dag
+  .Ok(dag)
 });
 /// Print a resolved graph, one node per line in dependency order — what
 /// `--dry-run` shows instead of building.
@@ -3151,25 +3138,24 @@ execute_step :: (
     step_name : &String,
     sink(ctx) : Rc(ExecutionContext),
     dry_run : bool,
-    io : Io,
-    exn : Exception
-  ) -> Impl(Future(unit, IoExn))
+    io : Io
+  ) -> Impl(Future(Result(unit, AnyError), Io))
 )({
   owned_step_name := step_name.clone();
-  io.async((e : IoExn) => {
+  io.async((e : Io) => {
     // Planning is the same work either way — the step must exist, every
     // dependency name must resolve and the graph must be acyclic — so
     // `--dry-run` is a REAL resolution that stops here (the plan's B7).
     // The early return keeps the await below a top-level statement: an await
     // nested in an if-branch loses its continuation
     // (issues/retired/async-await-nested-if-lost-continuation.md).
-    dag := _plan_step(owned_step_name.clone(), &ctx.*, e.exn);
+    dag := try(_plan_step(owned_step_name.clone(), &ctx.*));
     if(dry_run, {
       _print_plan(owned_step_name.clone(), &dag);
-      return(());
+      return(.Ok(()));
     });
-    results := e.io.await(execute_dag(&dag, Rc.clone(ctx), e.io, e.exn), e);
-    e.io.await(_fetch_solver_on_first_need(ctx.*.offline, e.io), e);
+    results := try(e.await(execute_dag(&dag, Rc.clone(ctx), e), e));
+    try(e.await(_fetch_solver_on_first_need(ctx.*.offline, e), e));
     if(ctx.*.summary, print_build_summary(&results, &dag, &owned_step_name));
     // A failed step must fail the build. execute_node folds per-step errors
     // into StepResult.success so the DAG finishes and the summary can show
@@ -3200,7 +3186,7 @@ execute_step :: (
         unsafe(exit(int(1)));
       });
     });
-  })
+   .Ok(()) })
 });
 // ---------------------------------------------------------------------------
 /// Byte-for-byte `print_steps` output: the header wording,
@@ -3323,21 +3309,20 @@ evaluate_build_file :: (
     build_file : &String,
     defines : &HashMap(String, String),
     manifest_opt : &Option(Manifest),
-    io : Io,
-    exn : Exception
-  ) -> Impl(Future(BuildRegistry, IoExn))
+    io : Io
+  ) -> Impl(Future(Result(BuildRegistry, AnyError), Io))
 )({
   owned_build_file := build_file.clone();
   owned_defines := defines.clone();
   owned_manifest_opt := manifest_opt.clone();
-  io.async({ owned_manifest_opt, owned_build_file, owned_defines }(e : IoExn) => {
+  io.async({ owned_manifest_opt, owned_build_file, owned_defines }(e : Io) => { e_exn := Exception(throw : (err -> unwind(.Err(err))));
     clear_build_registry();
     // Seed `-Dname=value` overrides BEFORE evaluating: `build.option(...)`
     // reads `cli_options` at evaluation time and returns the override in place
     // of its declared default. The manifest's `[package]` table goes in the
     // same way — `build.manifest.name` reads it during evaluation.
     seed_build_registry(owned_defines.clone(), _manifest_fields(&owned_manifest_opt));
-    outcome := mm_load_yo_file(&owned_build_file, e.io, e.exn);
+    outcome := mm_load_yo_file(&owned_build_file, e, e_exn);
     load_error := _take_load_error();
     // No `mm_reset()` here: the caller resets once, after the manifest's
     // import roots are resolved. Re-loading the prelude after a reset
@@ -3350,9 +3335,9 @@ evaluate_build_file :: (
         .Some(rendered) => emit_rendered_text(&rendered),
         .None => eprintln(`build: error in: ${owned_build_file} (no diagnostic recorded)`)
       );
-      e.exn.throw(dyn(Box.new(`Error: Failed to evaluate build file ${owned_build_file}`)));
+      return(.Err(dyn(Box.new(`Error: Failed to evaluate build file ${owned_build_file}`))));
     });
-    take_build_registry()
+    .Ok(take_build_registry())
   })
 });
 // ---------------------------------------------------------------------------
@@ -3365,19 +3350,19 @@ evaluate_build_file :: (
 /// step (issues/fixed/2026-10-31-yo-build-defaults-to-clang-and-dies-on-clang-less-boxes.md).
 /// No compiler anywhere is the same named error `yo compile` raises.
 _resolve_c_compiler :: (
-  fn(explicit : &Option(String), io : Io, exn : Exception) -> String
+  fn(explicit : &Option(String), io : Io) -> Result(String, AnyError)
 )(
   match(
     explicit,
-    .Some(cc) => cc.clone(),
+    .Some(cc) => .Ok(cc.clone()),
     .None => match(
       _find_available_compiler(io),
-      .Some(found) => found,
+      .Some(found) => .Ok(found),
       .None => {
-        exn.throw(
+        return(.Err(
           dyn(Box.new(`Error: No C compiler found. Please install a C compiler (cc, gcc, clang, or zig) or specify one using the -cc/--c-compiler flag.`))
-        );
-        String.new()
+        ));
+        .Ok(String.new())
       }
     )
   )
@@ -3386,22 +3371,21 @@ export(_resolve_c_compiler);
 run_build :: (
   fn(
     options : &BuildOptions,
-    io : Io,
-    exn : Exception
-  ) -> Impl(Future(unit, IoExn))
+    io : Io
+  ) -> Impl(Future(Result(unit, AnyError), Io))
 )({
   owned_options := options.clone();
-  io.async((e : IoExn) => {
+  io.async((e : Io) => {
     // §4.6: `-p <name>` names a WORKSPACE MEMBER. Resolving it to that member's
     // build file is the whole implementation — `project_dir` is this file's
     // parent, and every path downstream derives from it, so the member builds
     // exactly as it would if you had cd'd into it.
-    member_build_file := e.io.await(_resolve_workspace_member(owned_options.package.clone(), e.io, e.exn), e);
+    member_build_file := try(e.await(_resolve_workspace_member(owned_options.package.clone(), e), e));
     effective_build_file := match(member_build_file, .Some(bf) => bf, .None => owned_options.build_file.clone());
     build_file_path := Path.new(effective_build_file.clone());
-    build_file_exists := e.io.await(exists(&build_file_path, e.io), e.io);
+    build_file_exists := e.await(exists(&build_file_path, e), e);
     if(!build_file_exists, {
-      e.exn.throw(dyn(Box.new(`Error: Build file not found: ${build_file_path.to_string()}`)));
+      return(.Err(dyn(Box.new(`Error: Build file not found: ${build_file_path.to_string()}`))));
     });
     // `project_dir` follows `path.dirname` semantics ("foo" → "."): Yo's
     // `Path.parent()` follows Rust — `Path::new("foo").parent()` is `Some("")` —
@@ -3421,50 +3405,49 @@ run_build :: (
     // `_resolve_c_compiler`. The literal "clang" this replaces died with a
     // bare ENOENT on any box whose PATH had no clang
     // (issues/fixed/2026-10-31-yo-build-defaults-to-clang-and-dies-on-clang-less-boxes.md).
-    c_compiler := _resolve_c_compiler(&owned_options.c_compiler, e.io, e.exn);
+    c_compiler := try(_resolve_c_compiler(&owned_options.c_compiler, e));
     // The project's manifest (yo.toml): its `[package]` table is what
     // `build.manifest` reads during the evaluation below, its dependency
     // closure is what every artifact's `import("name")` resolves through, and
     // its git dependencies are fetched further down. Reading it needs no
     // evaluator — `load_manifest` parses TOML.
-    manifest_opt := project_manifest(project_dir.clone(), e.exn);
+    manifest_opt := try(project_manifest(project_dir.clone()));
     // Evaluate build.yo to populate the registry.
-    mut(registry) := e.io.await(
+    mut(registry) := try(e.await(
       evaluate_build_file(
         build_file_path.to_string(),
         &owned_options.defines,
         &manifest_opt,
-        e.io,
-        e.exn
+        e
       ),
       e
-    );
+    ));
     if(owned_options.list_steps, {
       print_steps(&registry);
-      return(());
+      return(.Ok(()));
     });
     if(owned_options.list_options, {
       print_options(&registry);
-      return(());
+      return(.Ok(()));
     });
     unknown_opts := undeclared_options(&registry);
     if(unknown_opts.len() > usize(0), {
       joined := unknown_opts.join(`", "`);
-      e.exn.throw(
+      return(.Err(
         dyn(
           Box.new(`Error: -D"${joined}" is not an option of this build file. Run 'yo build --list-options' to see the ones it declares.`)
         )
-      );
+      ));
     });
     // Fetching the git dependencies the manifest declares runs before the
     // single evaluator reset that follows (see evaluate_build_file).
-    e.io.await(resolve_build_import_roots(&manifest_opt, &registry, owned_options.locked, owned_options.offline, owned_options.verbose, e.io, e.exn), e);
+    try(e.await(resolve_build_import_roots(&manifest_opt, &registry, owned_options.locked, owned_options.offline, owned_options.verbose, e), e));
     // Every `dep.artifact(...)` this build file named becomes a real artifact
     // of ours, built from the dependency's own build.yo (§4.5.2). Runs after
     // the fetch above, so a git dependency's sources are on disk.
     registry = match(
       &manifest_opt,
-      .Some(m) => e.io.await(_evaluate_dependency_builds(&m.*, registry, &owned_options.defines, e.io, e.exn), e),
+      .Some(m) => try(e.await(_evaluate_dependency_builds(&m.*, registry, &owned_options.defines, e), e)),
       .None => registry
     );
     project_name := match(manifest_opt, .Some(m) => m.name.clone(), .None => String.new());
@@ -3520,7 +3503,7 @@ run_build :: (
                 });
               });
             }, {
-              sys_flags := e.io.await(resolve_all_system_libraries(&linked, owned_options.verbose, e.io, e.exn), e);
+              sys_flags := try(e.await(resolve_all_system_libraries(&linked, owned_options.verbose, e), e));
               _push_all_strings(&mut art.include_paths, &sys_flags.include_paths);
               _push_all_strings(&mut art.library_paths, &sys_flags.library_paths);
               _push_all_strings(&mut art.link_libraries, &sys_flags.link_libraries);
@@ -3567,10 +3550,10 @@ run_build :: (
       // graph without running it", and printing one line per requested step
       // promised nothing (the plan's B7). `execute_step` itself branches,
       // after planning and before its only await.
-      e.io.await(execute_step(&step_name, Rc.clone(ctx), owned_options.dry_run, e.io, e.exn), e);
+      try(e.await(execute_step(&step_name, Rc.clone(ctx), owned_options.dry_run, e), e));
       i = (i + usize(1));
     });
-  })
+   .Ok(()) })
 });
 // ---------------------------------------------------------------------------
 export(BuildOptions);

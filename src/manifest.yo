@@ -36,7 +36,7 @@ pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { Path } :: import("std/path");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 { Display } :: import("std/fmt");
 { parse, TomlValue } :: import("std/encoding/toml");
 { parse_lock_file, find_lock_entry } :: import("./lock-file.yo");
@@ -69,7 +69,7 @@ file_exists_sync :: (fn(path : &String) -> bool)({
 { last_errno } :: import("std/libc/errno");
 /// Read a whole file synchronously. Errors (a missing file, a permission
 /// failure) are thrown as the libc `IoError`.
-read_file_sync :: (fn(path : &String, exn : Exception) -> ArrayList(u8))({
+read_file_sync :: (fn(path : &String) -> Result(ArrayList(u8), AnyError))({
   // Module-qualified so the name says which `open` this is: libc's, not
   // `std/fs`'s `File.open`.
   fcntl :: import("std/libc/fcntl");
@@ -81,7 +81,7 @@ read_file_sync :: (fn(path : &String, exn : Exception) -> ArrayList(u8))({
   cstr := path_c.ptr().unwrap();
   fd := unsafe(fcntl.open((*char)(cstr), int(fcntl.O_RDONLY)));
   if(fd < int(0), {
-    exn.throw(dyn(Box.new(IoError.from_errno(last_errno()))));
+    return(.Err(dyn(Box.new(IoError.from_errno(last_errno())))));
   });
   result := ArrayList(u8).new();
   buf := (*u8)(malloc(usize(4096)).unwrap());
@@ -94,7 +94,7 @@ read_file_sync :: (fn(path : &String, exn : Exception) -> ArrayList(u8))({
       (n < i64(0)) => {
         free(.Some((*void)(buf)));
         unsafe(unistd.close(fd));
-        exn.throw(dyn(Box.new(IoError.from_errno(last_errno()))));
+        return(.Err(dyn(Box.new(IoError.from_errno(last_errno())))));
       },
       (n == i64(0)) => break,
       true => {
@@ -109,7 +109,7 @@ read_file_sync :: (fn(path : &String, exn : Exception) -> ArrayList(u8))({
   });
   free(.Some((*void)(buf)));
   unsafe(unistd.close(fd));
-  result
+  .Ok(result)
 });
 // ---------------------------------------------------------------------------
 // Data types
@@ -604,8 +604,8 @@ parse_manifest :: (fn(text : &String, path : &String) -> Result(Manifest, String
   )
 });
 /// Read and parse the manifest at `path` (absolute).
-load_manifest :: (fn(path : &String, exn : Exception) -> Result(Manifest, String))(
-  parse_manifest(String.from_bytes(read_file_sync(path.clone(), exn)), path)
+load_manifest :: (fn(path : &String) -> Result(Result(Manifest, String), AnyError))(
+  .Ok(parse_manifest(String.from_bytes(try(read_file_sync(path.clone()))), path))
 );
 // ---------------------------------------------------------------------------
 // Module roots
@@ -813,9 +813,8 @@ _register_package_roots :: (
 resolve_import_roots :: (
   fn(
     manifest : &Manifest,
-    root_lock_text : &Option(String),
-    exn : Exception
-  ) -> Result(ImportRoots, String)
+    root_lock_text : &Option(String)
+  ) -> Result(Result(ImportRoots, String), AnyError)
 )({
   out := ImportRoots(roots : ArrayList(ImportRoot).new(), unavailable : ArrayList(UnavailableImport).new());
   root_entry := _ClosureEntry(name : manifest.name.clone(), dir : manifest.dir.clone(), manifest : Option(Manifest).Some(manifest.clone()));
@@ -823,7 +822,7 @@ resolve_import_roots :: (
     _register_package_roots(&root_entry, true, &mut out, manifest.path.clone()),
     .Ok(_) => (),
     .Err(msg) => {
-      return(Result(ImportRoots, String).Err(msg));
+      return(.Ok(Result(ImportRoots, String).Err(msg)));
     }
   );
   pending := ArrayList(_ClosureEntry).new();
@@ -860,10 +859,10 @@ resolve_import_roots :: (
       (dep_manifest : Option(Manifest)) = Option(Manifest).None;
       if(file_exists_sync(dep_manifest_path.clone()), {
         dep_manifest = match(
-          parse_manifest(String.from_bytes(read_file_sync(dep_manifest_path.clone(), exn)), dep_manifest_path.clone()),
+          parse_manifest(String.from_bytes(try(read_file_sync(dep_manifest_path.clone()))), dep_manifest_path.clone()),
           .Ok(m) => Option(Manifest).Some(m),
           .Err(msg) => {
-            return(Result(ImportRoots, String).Err(`dependency "${dep.name}": ${msg}`));
+            return(.Ok(Result(ImportRoots, String).Err(`dependency "${dep.name}": ${msg}`)));
           }
         );
       });
@@ -872,7 +871,7 @@ resolve_import_roots :: (
         _register_package_roots(&entry, false, &mut out, `${current_manifest.path} → ${dep.name}`),
         .Ok(_) => (),
         .Err(msg) => {
-          return(Result(ImportRoots, String).Err(msg));
+          return(.Ok(Result(ImportRoots, String).Err(msg)));
         }
       );
       // Expand each package once, whichever path reached it.
@@ -890,12 +889,12 @@ resolve_import_roots :: (
       });
     });
   });
-  Result(ImportRoots, String).Ok(out)
+  .Ok(Result(ImportRoots, String).Ok(out))
 });
 /// The text of `<manifest dir>/yo.lock`, or `.None` when there is no lock.
-read_lock_text :: (fn(manifest : &Manifest, exn : Exception) -> Option(String))({
+read_lock_text :: (fn(manifest : &Manifest) -> Result(Option(String), AnyError))({
   lock_path := abs_under(manifest.dir.clone(), String.from(LOCK_FILENAME));
-  if(file_exists_sync(lock_path.clone()), Option(String).Some(String.from_bytes(read_file_sync(&lock_path, exn))), Option(String).None)
+  if(file_exists_sync(lock_path.clone()), .Ok(Option(String).Some(String.from_bytes(try(read_file_sync(&lock_path))))), .Ok(Option(String).None))
 });
 export(
   MANIFEST_FILENAME,

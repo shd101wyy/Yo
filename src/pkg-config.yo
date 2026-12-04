@@ -5,7 +5,7 @@
 /// (common on Windows).
 { String } :: import("std/string");
 { Command, ExitStatus, Output } :: import("std/process/command");
-{ Exception, IoExn } :: import("std/error");
+{ AnyError, Exception, IoExn } :: import("std/error");
 { ArrayList } :: import("std/collections/array-list");
 { BuildSystemLibrary } :: import("./evaluator/builtins/build.yo");
 /// Resolved compiler and linker flags for a system library.
@@ -186,15 +186,14 @@ _merge_into :: (fn(dst : &mut PkgConfigResult, src : &PkgConfigResult) -> unit)(
 /// Check if `pkg-config` is available on this system.
 is_pkg_config_available :: (
   fn(
-    io : Io,
-    exn : Exception
-  ) -> Impl(Future(bool, IoExn))
+    io : Io
+  ) -> Impl(Future(Result(bool, AnyError), Io))
 )(
-  io.async((e : IoExn) => {
+  io.async((e : Io) => {
     mut(cmd) := Command.new(String.from("pkg-config"));
     cmd = cmd.arg(String.from("--version"));
-    status := match(e.io.await(cmd.status(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-    status.success()
+    status := match(e.await(cmd.status(e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    .Ok(status.success())
   })
 );
 /// Query pkg-config for a library's compile and link flags.
@@ -202,35 +201,34 @@ is_pkg_config_available :: (
 query_pkg_config :: (
   fn(
     pkg_name : &String,
-    io : Io,
-    exn : Exception
-  ) -> Impl(Future(Option(PkgConfigResult), IoExn))
+    io : Io
+  ) -> Impl(Future(Result(Option(PkgConfigResult), AnyError), Io))
 )({
   // The async body owns its copy of the name (a borrowed parameter
   // cannot be captured by a closure that outlives the call).
   name_own := pkg_name.clone();
-  io.async({ name_own }(e : IoExn) => {
+  io.async({ name_own }(e : Io) => {
     // Run pkg-config --cflags
     mut(cflags_cmd) := Command.new(String.from("pkg-config"));
     cflags_cmd = cflags_cmd.arg(String.from("--cflags"));
     cflags_cmd = cflags_cmd.arg(&name_own);
-    cflags_out := match(e.io.await(cflags_cmd.output(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    cflags_out := match(e.await(cflags_cmd.output(e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
     if(!cflags_out.status.success(), {
-      return(Option(PkgConfigResult).None);
+      return(.Ok(Option(PkgConfigResult).None));
     });
     // Run pkg-config --libs
     mut(ldflags_cmd) := Command.new(String.from("pkg-config"));
     ldflags_cmd = ldflags_cmd.arg(String.from("--libs"));
     ldflags_cmd = ldflags_cmd.arg(&name_own);
-    ldflags_out := match(e.io.await(ldflags_cmd.output(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    ldflags_out := match(e.await(ldflags_cmd.output(e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
     if(!ldflags_out.status.success(), {
-      return(Option(PkgConfigResult).None);
+      return(.Ok(Option(PkgConfigResult).None));
     });
     cflags_raw := String.from_bytes(cflags_out.stdout.clone()).trim();
     ldflags_raw := String.from_bytes(ldflags_out.stdout.clone()).trim();
     result := parse_cflags(&cflags_raw);
     result_with_ld := parse_ldflags_into(&ldflags_raw, result);
-    Option(PkgConfigResult).Some(result_with_ld)
+    .Ok(Option(PkgConfigResult).Some(result_with_ld))
   })
 });
 /// Resolve a single system library to its compiler/linker flags.
@@ -239,24 +237,23 @@ resolve_system_library :: (
   fn(
     sink(lib) : BuildSystemLibrary,
     verbose : bool,
-    io : Io,
-    exn : Exception
-  ) -> Impl(Future(PkgConfigResult, IoExn))
+    io : Io
+  ) -> Impl(Future(Result(PkgConfigResult, AnyError), Io))
 )(
-  io.async({ lib }(e : IoExn) => {
-    pkg_available := e.io.await(is_pkg_config_available(e.io, e.exn), e);
+  io.async({ lib }(e : Io) => {
+    pkg_available := try(e.await(is_pkg_config_available(e), e));
     if(pkg_available, {
-      pkg_result := e.io.await(query_pkg_config(&lib.name, e.io, e.exn), e);
+      pkg_result := try(e.await(query_pkg_config(&lib.name, e), e));
       match(
         pkg_result,
         .Some(r) => {
-          return(apply_system_library_metadata(&lib, r));
+          return(.Ok(apply_system_library_metadata(&lib, r)));
         },
         .None => ()
       );
     });
     // pkg-config failed or unavailable — use fallback
-    apply_system_library_metadata(&lib, build_fallback(&lib))
+    .Ok(apply_system_library_metadata(&lib, build_fallback(&lib)))
   })
 );
 /// Resolve all system libraries and merge their flags into a single result.
@@ -264,9 +261,8 @@ resolve_all_system_libraries :: (
   fn(
     libs : &ArrayList(BuildSystemLibrary),
     verbose : bool,
-    io : Io,
-    exn : Exception
-  ) -> Impl(Future(PkgConfigResult, IoExn))
+    io : Io
+  ) -> Impl(Future(Result(PkgConfigResult, AnyError), Io))
 )({
   // The async body cannot capture a borrowed parameter (a closure that
   // outlives the call), so it owns a copy of the libraries.
@@ -274,7 +270,7 @@ resolve_all_system_libraries :: (
   for(&libs, l => {
     libs_own.push(l.clone());
   });
-  io.async({ libs_own, verbose }(e : IoExn) => {
+  io.async({ libs_own, verbose }(e : Io) => {
     merged := _empty_result();
     mut(k) := usize(0);
     n := libs_own.len();
@@ -288,11 +284,11 @@ resolve_all_system_libraries :: (
         },
         .Some(p) => p
       );
-      resolved := e.io.await(resolve_system_library(lib, verbose, e.io, e.exn), e);
+      resolved := try(e.await(resolve_system_library(lib, verbose, e), e));
       _merge_into(&mut merged, &resolved);
       k = (k + usize(1));
     });
-    merged
+    .Ok(merged)
   })
 });
 export(

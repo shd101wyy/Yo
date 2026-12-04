@@ -31,15 +31,11 @@ import("std/fmt");
 { install_tag_dir_name, version_of_install_dir_name } :: import("../../src/cache.yo");
 
 test("host_bundle_triple_name is the canonical triple for this host", {
-  t_exn := Exception(
-    throw : (
-      err -> {
+  
+  name := match(host_bundle_triple_name(String.from("9.9.9")), .Ok(v) => v, .Err(err) => {
         assert(false, "bundle-name helpers must not throw on a supported host");
-        unwind(());
-      }
-    )
-  );
-  name := host_bundle_triple_name(String.from("9.9.9"), t_exn);
+        return(());
+      });
   expected := cond(
     (platform == Platform.Macos) =>
       cond(
@@ -61,17 +57,13 @@ test("host_bundle_triple_name is the canonical triple for this host", {
   assert(name == expected, `triple name should be ${expected}, got ${name}`);
 });
 test("host_bundle_name keeps the pre-triple short form", {
-  t_exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "bundle-name helpers must not throw on a supported host");
-        unwind(());
-      }
-    )
-  );
+  
   // The fallback for every release up to and including v0.2.18. It must NOT
   // start speaking triples, or those releases become unreachable.
-  name := host_bundle_name(String.from("9.9.9"), t_exn);
+  name := match(host_bundle_name(String.from("9.9.9")), .Ok(v) => v, .Err(err) => {
+        assert(false, "bundle-name helpers must not throw on a supported host");
+        return(());
+      });
   expected := cond(
     (platform == Platform.Macos) =>
       cond(
@@ -94,21 +86,20 @@ test("host_bundle_name keeps the pre-triple short form", {
   assert(name == expected, `short name should be ${expected}, got ${name}`);
 });
 test("the two names differ — the fallback is a real second URL", {
-  t_exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "bundle-name helpers must not throw on a supported host");
-        unwind(());
-      }
-    )
-  );
+  
   // If these ever coincide, `download_version`'s retry is a no-op that hides a
   // genuine 404 behind a second identical request.
   // NB: not `short` — that is a C type name in scope, and a local shadowing it
   // fails with "Cannot unify incompatible types: String and Type"
   // (issues/fixed/builtin-name-shadows-user-definition.md).
-  triple_name := host_bundle_triple_name(String.from("9.9.9"), t_exn);
-  short_name := host_bundle_name(String.from("9.9.9"), t_exn);
+  triple_name := match(host_bundle_triple_name(String.from("9.9.9")), .Ok(v) => v, .Err(err) => {
+        assert(false, "bundle-name helpers must not throw on a supported host");
+        return(());
+      });
+  short_name := match(host_bundle_name(String.from("9.9.9")), .Ok(v) => v, .Err(err) => {
+        assert(false, "bundle-name helpers must not throw on a supported host");
+        return(());
+      });
   assert(
     triple_name != short_name,
     `triple (${triple_name}) must differ from short (${short_name})`

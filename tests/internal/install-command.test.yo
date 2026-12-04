@@ -196,9 +196,8 @@ test("load_project_manifest outside a project fails as error[E1502]", {
   ioexn := IoExn(io : io, exn : mk);
   match(io.await(create_dir_all(root.clone(), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   _ := env.set_var(String.from("YO_ORIGINAL_CWD"), root.to_string());
-  exn := Exception(
-    throw : (
-      err -> {
+  
+  match(load_project_manifest(), .Ok(v) => v, .Err(err) => {
         match(
           downcast(&err.*, YoError),
           .Some(ye) => match(
@@ -212,10 +211,7 @@ test("load_project_manifest outside a project fails as error[E1502]", {
           ),
           .None => assert(false, `the no-manifest failure must be a coded YoError, got: ${err.*}`)
         );
-        unwind(());
-      }
-    )
-  );
-  load_project_manifest(exn);
+        return(());
+      });
   assert(false, "load_project_manifest must throw outside a project");
 });
