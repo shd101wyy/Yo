@@ -1005,6 +1005,8 @@ install.depend_on(exe);
 
 git 条目最多锁定 `version` / `tag` / `branch` / `rev` 之一；只有 `git` 时跟随远端默认分支。其他任何键都是错误——拼写错误永远不会悄悄变成"默认分支"。
 
+同一远端的两种写法指同一个包：协议名与主机名按小写比较，末尾的 `/` 以及随后的 `.git` 被忽略，因此 `https://GitHub.com/user/repo.git/` 与 `https://github.com/user/repo` 共用一个锁条目、一个镜像和一份标签列表。本地路径保留其 `.git`（在本地，`x.git` 与 `x` 可能是两个不同的目录）。
+
 ### 版本范围
 
 范围语法与 Cargo 相同：
@@ -1025,7 +1027,7 @@ git 条目最多锁定 `version` / `tag` / `branch` / `rev` 之一；只有 `git
 yo add shd101wyy/raylib-yo        # 最新发布标签，写成 version = "^X.Y.Z"
 yo add user/json-yo@^1.2          # 一个范围
 yo add user/json-yo@v1.2.0        # 一个精确标签
-yo add github.com/user/repo       # 显式主机；https://… 与 git@host:path 也可以
+yo add codeberg.org/user/repo     # 任意主机，写作 host/owner/repo；https://… 与 git@host:path 也可以
 yo add user/mono --path packages/utils --name utils   # 仓库内的一个包
 yo add user/tool --branch main    # 跟随分支
 yo add user/tool --rev 0123abcd   # 锁定提交
@@ -1266,7 +1268,8 @@ yo add <spec> [options]
   user/repo                  GitHub 简写
   user/repo@^1.2             semver 范围（^、~、=、>=、<、*，或裸版本号）
   user/repo@v1.2.0           精确标签
-  github.com/user/repo、https://…、git@host:path
+  host/owner/repo            任意主机（codeberg.org/user/repo、git.sr.ht/~user/repo）
+  https://…、git@host:path   完整的远端地址
   ./path/to/dep              本地路径依赖
 
 选项：
