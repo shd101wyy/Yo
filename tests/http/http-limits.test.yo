@@ -55,7 +55,7 @@ test("with_timeout drives a too-short deadline to HttpError.Timeout", {
   listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(19988)), io), io).expect("unexpected error");
   opts := FetchOptions.new().with_timeout(Duration.from_millis(i64(1)));
   err := _fetch_error(`http://127.0.0.1:19988/`, &opts, io);
-  assert(match(&err, .Some(m) => m.contains(`timed out`), .None => false), `fetch must throw Timeout under a 1ms deadline against a silent peer, got: ${match(err, .Some(m) => m, .None => String.from("no error"))}`);
+  assert(match(&err, .Some(m) => m.contains(`timed out`), .None => false), `fetch must be a Timeout Err under a 1ms deadline against a silent peer, got: ${match(err, .Some(m) => m, .None => String.from("no error"))}`);
   match(io.await(listener.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
 });
 test("with_max_response_bytes drives an over-cap body to ResponseTooLarge", {
@@ -78,7 +78,7 @@ test("with_max_response_bytes drives an over-cap body to ResponseTooLarge", {
     }, io), io);
   opts := FetchOptions.new().with_max_response_bytes(usize(16));
   err := _fetch_error(`http://127.0.0.1:19989/`, &opts, io);
-  assert(match(&err, .Some(m) => m.contains(`too large`), .None => false), `fetch must throw ResponseTooLarge over a 16-byte cap, got: ${match(err, .Some(m) => m, .None => String.from("no error"))}`);
+  assert(match(&err, .Some(m) => m.contains(`too large`), .None => false), `fetch must be a ResponseTooLarge Err over a 16-byte cap, got: ${match(err, .Some(m) => m, .None => String.from("no error"))}`);
   task.await(io);
   match(io.await(server.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
 });
@@ -109,7 +109,7 @@ _fetch_throws_too_many_redirects :: (fn(url : &String, io : Io) -> bool)({
   );
   false
 });
-test("a redirect chain over the cap throws TooManyRedirects", {
+test("a redirect chain over the cap is a TooManyRedirects Err", {
   // 15 hops against the default cap of 10: the client follows ten 302s and
   // throws on the eleventh, so the server sees exactly eleven requests
   // (/r/15 … /r/5) and stops itself after the last one.
@@ -122,14 +122,7 @@ test("a redirect chain over the cap throws TooManyRedirects", {
     )
   );
   ioe := IoExn(io : io, exn : exn);
-  server := match(
-    io.await(HttpServer.bind(SocketAddr.loopback(u16(19985)), io), io),
-    .Ok(v) => v,
-    .Err(err) => {
-      assert(err.*.to_string().contains(`Too many redirects`), `expected TooManyRedirects, got: ${err.*.to_string()}`);
-      return(());
-    }
-  );
+  server := io.await(HttpServer.bind(SocketAddr.loopback(u16(19985)), io), io).expect("bind the test listener");
   // The handler and the test both read the count: a shared cell, since a
   // list is a value (B8) and the handler owns what it captures.
   served := Rc.new(RefCell(ArrayList(i32)).new(ArrayList(i32).new()));
@@ -147,7 +140,7 @@ test("a redirect chain over the cap throws TooManyRedirects", {
       _redirect_hop(req)
     }, io), io);
   threw := _fetch_throws_too_many_redirects(`http://127.0.0.1:19985/r/15`, io);
-  assert(threw, "a 15-hop redirect must throw TooManyRedirects");
+  assert(threw, "a 15-hop redirect must be a TooManyRedirects Err");
   task.await(io);
   n_served := served.*.with(l => l.len());
   assert(n_served == usize(11), `the client must stop after the eleventh 302, served ${n_served}`);

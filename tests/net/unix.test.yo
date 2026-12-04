@@ -93,35 +93,21 @@ test("UnixStream satisfies the Reader/Writer bounds (D5)", {
   );
   assert(true, "trait registration type-checks");
 });
-test("binding an existing path throws AddressInUse", {
+test("binding an existing path is an AddressInUse Err", {
   // Runs on every platform: the Windows async runtime's winsock error sites
   // translate WSAEADDRINUSE to EADDRINUSE
   // (issues/fixed/s3-fs-wrappers-windows-semantics-audit.md) — until that
   // table existed, the second bind here reported "unknown I/O error" with a
   // raw os error 10048.
-  e0 := Exception(
-    throw : (
-      err0 -> {
-        assert(false, "setup failed");
-        unwind(());
-      }
-    )
-  );
-  e := IoExn(io : io, exn : e0);
   path := _sock("dup.sock");
   _remove_stale(&path, io);
-  first := match(io.await(UnixListener.bind(&path, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-
-  second := match(
+  first := io.await(UnixListener.bind(&path, io), io).expect("the first bind");
+  match(
     io.await(UnixListener.bind(&path, io), io),
-    .Ok(v) => v,
-    .Err(err) => {
-      msg := err.to_string();
-      assert(msg.contains(`in use`) || msg.contains(`already`), `expected AddressInUse, got: ${msg}`);
-      return(());
-    }
+    .Ok(_second) => assert(false, "a second bind must be an Err"),
+    .Err(err) => assert(match(err, .AddressInUse => true, _ => false), `expected AddressInUse, got: ${err}`)
   );
-  assert(false, "second bind must throw");
+  io.await(first.close(io), io).expect("close the first listener");
 });
 test("dup.sock cleanup", {
   // The socket file the AddressInUse test above leaves behind (it unwinds
@@ -161,7 +147,7 @@ _unix_write_until_error :: (fn(s : &UnixStream, io : Io) -> bool)({
   });
   false
 });
-test("a UnixStream write to a peer that has closed throws instead of killing the process", {
+test("a UnixStream write to a peer that has closed is an Err instead of killing the process", {
   exn := Exception(
     throw : (
       err -> {
@@ -185,7 +171,7 @@ test("a UnixStream write to a peer that has closed throws instead of killing the
 });
 // The same from the connecting end, which `connect` (not `accept`) makes safe
 // for the stream-write op.
-test("a connected UnixStream write to an accepted peer that has closed throws instead of killing the process", {
+test("a connected UnixStream write to an accepted peer that has closed is an Err instead of killing the process", {
   exn := Exception(
     throw : (
       err -> {
