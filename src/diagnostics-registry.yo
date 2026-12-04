@@ -66,6 +66,7 @@ json :: import("std/encoding/json");
   E_VARIANT_PATTERN_SHAPE,
   E_CTL_GENERIC_RESUME,
   E_TRAIT_MEMBER_UNQUALIFIED,
+  E_DUCK_NOT_A_TYPE_BINDER,
   E_NEVER_FULLY_EVALUATED,
   E_FORWARD_REFERENCE,
   E_MOVED_ON_SOME_PATHS,
@@ -1402,6 +1403,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "C :: struct(v : i32);\nderive(C, Copy, Clone);\nView :: trait(view : (fn(self : Self) -> i32));\nimpl(C, View(view : (fn(self : Self) -> i32)(self.v)));\nread :: (fn(c : C) -> i32)((C <: View).view(c));\nexport(read);\n",
       "`(C <: View)` names the implementing type, so the call reaches `impl(C, View)`'s `view`; `c.view()` does the same.",
       "`(C <: View)` 写出了实现类型，因此调用到达 `impl(C, View)` 的 `view`；`c.view()` 效果相同。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_DUCK_NOT_A_TYPE_BINDER,
+      "`duck(...)` names something that is not a type binder of its signature",
+      "`duck(...)` 列出的不是其签名的类型参数",
+      "A `duck(...)` clause lists type binders the same signature declares, and one of its entries is not one, or the clause is empty.",
+      "`duck(...)` 子句列出同一签名声明的类型参数，而它的某一项不是，或者子句为空。",
+      "`duck(T)` is a signature clause of a function, of a type constructor and of an `impl` header. Each entry names a type binder that signature declares: a `generic(T : Type)` binder, a `comptime(T) : Type` parameter, or an impl's `generic(...)` type binder. A value parameter, a value binder such as `generic(n : usize)`, an origin, a name the signature does not declare and an empty `duck()` are rejected. The body's use of a `duck` binder is checked at each instantiation, which is how every generic body is checked today, so the clause has no other effect.",
+      "`duck(T)` 是函数、类型构造器和 `impl` 头部的签名子句。每一项都指向该签名声明的类型参数：`generic(T : Type)` 参数、`comptime(T) : Type` 参数，或 impl 的 `generic(...)` 类型参数。值参数、`generic(n : usize)` 这样的值参数、origin、签名未声明的名字以及空的 `duck()` 都会被拒绝。函数体对 `duck` 参数的使用在每次实例化时检查，这正是目前每个泛型函数体的检查方式，因此该子句没有其他效果。",
+      "show :: (fn(generic(T : Type), x : &T, duck(x)) -> usize)(size_of(T));\nexport(show);\n",
+      "show :: (fn(generic(T : Type), x : &T, duck(T)) -> usize)(size_of(T));\nexport(show);\n",
+      "`T` is the type binder `generic(T : Type)` declares; `x` is a value parameter.",
+      "`T` 是 `generic(T : Type)` 声明的类型参数；`x` 是值参数。"
     )
   );
   // ── Internal codegen (E13xx) and CLI/build/deps (E15xx) ──────────────────

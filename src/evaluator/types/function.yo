@@ -29,6 +29,7 @@ pragma(Pragma.AllowUnsafe);
   make_err_expr,
   BK_GENERIC,
   BK_WHERE,
+  BK_DUCK,
   BK_COMPTIME,
   BK_QUOTE,
   BK_IMM,
@@ -90,7 +91,7 @@ pragma(Pragma.AllowUnsafe);
 { format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code, YoError } :: import("../../error.yo");
 { Span, E_COMPTIME_PARAM_DEFAULT, E_ORIGIN_NAMES_ITSELF, E_LOCAL_BORROW_ESCAPES, E_TRAIT_BOUND_FORM, E_CTL_GENERIC_RESUME } :: import("../../diagnostics.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ is_valid_variable_name, check_where_clause_form, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type, trait_constructor_params_of, trait_constructor_spelling, trait_as_value_type_error, source_matching_paren_byte, source_span_from_anchor, source_operand_after } :: import("../utils.yo");
+{ is_valid_variable_name, check_where_clause_form, check_duck_clause, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type, trait_constructor_params_of, trait_constructor_spelling, trait_as_value_type_error, source_matching_paren_byte, source_span_from_anchor, source_operand_after } :: import("../utils.yo");
 { debug_knob } :: import("../../utils.yo");
 { type_implements_trait, TraitCheckResult, resolve_assoc_type_for_target, is_escapable_trait, bound_origin_tie_reason } :: import("../trait-checking.yo");
 { Exception } :: import("std/error");
@@ -1769,13 +1770,14 @@ _is_dots_atom :: (fn(expr : &AstExpr) -> bool)(
 // Phase 0 of plans/backlog/FORMAL_VERIFICATION.md: canonical signature clause order.
 // Each parameter belongs to an ordered "zone"; zones must appear
 // non-decreasing left-to-right:
-//   generic(0) -> regular params (1) -> where(2) -> requires(3) -> ensures(4)
+//   generic(0) -> regular params (1) -> where and duck(2) -> requires(3) -> ensures(4)
 // ---------------------------------------------------------------------------
 /// The clause zone of a parameter expression.
 _clause_zone :: (fn(e : &AstExpr) -> usize)(
   cond(
     ast_expr_is_fn_call_of(e, BK_GENERIC, Option(usize).None) => usize(0),
     ast_expr_is_fn_call_of(e, BK_WHERE, Option(usize).None) => usize(2),
+    ast_expr_is_fn_call_of(e, BK_DUCK, Option(usize).None) => usize(2),
     ast_expr_is_fn_call_of(e, BF_REQUIRES, Option(usize).None) => usize(3),
     ast_expr_is_fn_call_of(e, BF_ENSURES, Option(usize).None) => usize(4),
     ast_expr_is_fn_call_of(e, BF_DECREASES, Option(usize).None) => usize(5),
@@ -1788,6 +1790,7 @@ _clause_name :: (fn(e : &AstExpr) -> String)(
   cond(
     ast_expr_is_fn_call_of(e, BK_GENERIC, Option(usize).None) => String.from("generic(...)"),
     ast_expr_is_fn_call_of(e, BK_WHERE, Option(usize).None) => String.from("where(...)"),
+    ast_expr_is_fn_call_of(e, BK_DUCK, Option(usize).None) => String.from("duck(...)"),
     ast_expr_is_fn_call_of(e, BF_REQUIRES, Option(usize).None) => String.from("requires(...)"),
     ast_expr_is_fn_call_of(e, BF_ENSURES, Option(usize).None) => String.from("ensures(...)"),
     ast_expr_is_fn_call_of(e, BF_DECREASES, Option(usize).None) => String.from("decreases(...)"),
@@ -4586,7 +4589,7 @@ evaluate_function_parameters :: (
           Box.new(
             format_error_message(
               ast_expr_token(&z_expr),
-              `${z_name} appears after ${max_name} in the function signature. The canonical clause order is: generic(...), parameters, where(...), requires(...), ensures(...), decreases(...), assumed(). Move ${z_name} before ${_zone_label(max_zone)}.`
+              `${z_name} appears after ${max_name} in the function signature. The canonical clause order is: generic(...), parameters, where(...) and duck(...), requires(...), ensures(...), decreases(...), assumed(). Move ${z_name} before ${_zone_label(max_zone)}.`
             )
           )
         )
@@ -4776,6 +4779,9 @@ evaluate_function_parameters :: (
   // Pass 3 — pre-add all comptime parameters to env (so where clauses can ref them)
   // --------------------------------------------------------------------------
   (pre_added_indices : ArrayList(usize)) = ArrayList(usize).new();
+  // The `comptime(T) : K` parameters whose kind is a type kind: with the
+  // `generic(...)` type binders, the names a `duck(...)` clause may list.
+  (comptime_type_binders : ArrayList(String)) = ArrayList(String).new();
   (pi3 : usize) = usize(0);
   while(pi3 < param_exprs.len(), {
     param_expr := match(param_exprs.get_cloned(pi3), .Some(e) => e, .None => make_err_expr());
@@ -4788,8 +4794,9 @@ evaluate_function_parameters :: (
     if(ast_expr_is_fn_call_of(&param_expr, BK_GENERIC, Option(usize).None) ||
       ast_expr_is_fn_call_of(&param_expr, "using", Option(usize).None) ||
         ast_expr_is_fn_call_of(&param_expr, BK_WHERE, Option(usize).None) ||
-          ast_expr_is_fn_call_of(&param_expr, "...", Option(usize).None) ||
-            _is_contract_clause(&param_expr), {
+          ast_expr_is_fn_call_of(&param_expr, BK_DUCK, Option(usize).None) ||
+            ast_expr_is_fn_call_of(&param_expr, "...", Option(usize).None) ||
+              _is_contract_clause(&param_expr), {
       continue;
     });
     ct_info := extract_comptime_parameter_info(&param_expr);
@@ -4815,6 +4822,9 @@ evaluate_function_parameters :: (
           env_mut.frames_len() - usize(1),
           usize(0)
         );
+        if(is_type_kind(&param_type), {
+          comptime_type_binders.push(info.name.clone());
+        });
         val := if(
           is_type_kind(&param_type),
           create_type_value(t_some_t_of_kind(&info.name, ct_frame_level, &param_type)),
@@ -4839,6 +4849,29 @@ evaluate_function_parameters :: (
       },
       .None => ()
     );
+  });
+  // --------------------------------------------------------------------------
+  // Pass 3b — `duck(...)` names type binders of this signature. It has no
+  // other effect: every generic body is checked at each instantiation
+  // (plans/backlog/GENERIC_CONTRACT_MODEL.md GCM-0c).
+  // --------------------------------------------------------------------------
+  (signature_type_binders : ArrayList(String)) = comptime_type_binders.clone();
+  (fti : usize) = usize(0);
+  while(fti < forall_params.len(), fti = (fti + usize(1)), {
+    match(
+      forall_params.get_cloned(fti),
+      .Some(fp) => if(is_type_kind(&fp.ty), {
+        signature_type_binders.push(fp.label.clone());
+      }),
+      .None => ()
+    );
+  });
+  (dpi : usize) = usize(0);
+  while(dpi < param_exprs.len(), dpi = (dpi + usize(1)), {
+    duck_param := match(param_exprs.get_cloned(dpi), .Some(e) => e, .None => make_err_expr());
+    if(ast_expr_is_fn_call_of(&duck_param, BK_DUCK, Option(usize).None), {
+      check_duck_clause(&duck_param, &signature_type_binders, exn);
+    });
   });
   // --------------------------------------------------------------------------
   // Pass 4 — scan where clause and try constraints (with pending retry)
@@ -4909,6 +4942,10 @@ evaluate_function_parameters :: (
     // validated up front by the zone check in pass 2b, so no positional check
     // is needed here.
     if(ast_expr_is_fn_call_of(&param_expr, BK_WHERE, Option(usize).None), {
+      continue;
+    });
+    // Skip duck clause (checked in pass 3b).
+    if(ast_expr_is_fn_call_of(&param_expr, BK_DUCK, Option(usize).None), {
       continue;
     });
     // Skip Phase-0 contract clauses (requires/ensures). They were extracted in

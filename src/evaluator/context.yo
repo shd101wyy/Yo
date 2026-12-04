@@ -39,6 +39,7 @@
   BK_IMPORT,
   BK_GENERIC,
   BK_WHERE,
+  BK_DUCK,
   BK_BEGIN,
   BF_DOT,
   BF_ADDRESS_OF,
@@ -2672,8 +2673,12 @@ classify_pending_def :: (fn(e : &AstExpr, index : usize) -> Option(PendingDef))(
             // Case 2 (`impl(generic(...), Receiver, ...)`) names the receiver
             // second; Case 3 (`impl(Receiver, ...)`) first.
             a0 := match(iargs.get_cloned(usize(0)), .Some(a) => a, .None => Rc.clone(e.*));
+            // A `duck(...)` clause between `generic(...)` and the receiver
+            // is not the receiver.
+            (recv_i : usize) = usize(1);
+            while(match(iargs.get_cloned(recv_i), .Some(a) => ast_expr_is_fn_call_of(&a, BK_DUCK, .None), .None => false), recv_i = (recv_i + usize(1)), ());
             recv := cond(
-              ast_expr_is_fn_call_of(&a0, BK_GENERIC, .None) => match(iargs.get_cloned(usize(1)), .Some(a) => a, .None => Rc.clone(e.*)),
+              ast_expr_is_fn_call_of(&a0, BK_GENERIC, .None) => match(iargs.get_cloned(recv_i), .Some(a) => a, .None => Rc.clone(e.*)),
               true => a0
             );
             if(_is_reference_impl_receiver(&recv), {

@@ -187,6 +187,25 @@ y := identity(true); // 类型推断：y: bool
 泛型函数体在特化时做类型检查：每个实例化处，函数体的结果都必须与声明的返回类型一致
 （`(fn(generic(T : Type), x : T) -> i32)(true)` 在第一次调用处报 E0604）。
 
+`duck(T, ...)` 子句与 `where(...)` 写在一起，列出若干类型参数：函数体对它们的使用在每次实例化时检查。
+每个泛型函数体都是这样检查的，因此该子句没有其他效果。函数签名、类型构造器签名和 `impl` 头部都接受它
+（`impl(generic(T : Type), duck(T), Soa(T), ...)`）。每一项都必须是该签名声明的类型参数：`generic(...)`
+中的类型参数或 `comptime(T) : Type` 参数。值参数、值或 origin 参数、未声明的名字以及空的 `duck()` 都报 E0629。
+
+```yo
+{ println } :: import("std/fmt");
+
+size_twice :: (fn(generic(T : Type), x : &T, duck(T)) -> usize)(size_of(T) * usize(2));
+Soa :: (fn(comptime(T) : Type, duck(T)) -> comptime(Type))(struct(a : T, b : T));
+
+main :: (fn() -> unit)({
+  n := i32(1);
+  s := Soa(i64)(a : i64(1), b : i64(2));
+  println(`${size_twice(&n)} ${s.b}`); // 8 2
+});
+export(main);
+```
+
 在一次调用中，一个类型参数只代表**一个**类型，由调用的实参共同决定，与实参顺序无关：
 
 ```yo

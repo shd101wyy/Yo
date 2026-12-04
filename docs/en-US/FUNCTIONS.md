@@ -197,6 +197,27 @@ A generic body is type-checked when it is specialized: its result must match the
 result type at every instantiation (`(fn(generic(T : Type), x : T) -> i32)(true)` is an E0604 at
 the first call).
 
+A `duck(T, ...)` clause, written beside `where(...)`, lists type binders whose uses in the body are
+checked at each instantiation. That is how every generic body is checked, so the clause has no other
+effect. It is accepted in a function's signature, a type constructor's and an `impl` header
+(`impl(generic(T : Type), duck(T), Soa(T), ...)`). Each entry must be a type binder that signature
+declares: a `generic(...)` type binder or a `comptime(T) : Type` parameter. A value parameter, a value
+or origin binder, an undeclared name and an empty `duck()` are E0629.
+
+```yo
+{ println } :: import("std/fmt");
+
+size_twice :: (fn(generic(T : Type), x : &T, duck(T)) -> usize)(size_of(T) * usize(2));
+Soa :: (fn(comptime(T) : Type, duck(T)) -> comptime(Type))(struct(a : T, b : T));
+
+main :: (fn() -> unit)({
+  n := i32(1);
+  s := Soa(i64)(a : i64(1), b : i64(2));
+  println(`${size_twice(&n)} ${s.b}`); // 8 2
+});
+export(main);
+```
+
 A type parameter stands for ONE type in a call, and the call's arguments, not their order,
 decide it:
 

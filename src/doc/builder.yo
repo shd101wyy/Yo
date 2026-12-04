@@ -567,6 +567,12 @@ _parse_source_param :: (
     )
   )
 });
+/// True when `toks(i)` opens a `where(...)` or `duck(...)` signature clause
+/// (the word followed by `(`; a member named `duck : ...` is not one).
+_is_signature_clause_at :: (fn(toks : &ArrayList(Token), i : usize) -> bool)({
+  is_word := match(toks.get_cloned(i), .Some(t) => ((t.*.kind == TokenKind.Identifier) && ((t.*.value.* == `where`) || (t.*.value.* == `duck`))), .None => false);
+  is_word && match(toks.get_cloned(i + usize(1)), .Some(t) => (t.*.kind == TokenKind.LParen), .None => false)
+});
 /// Parse a `(fn(...) -> Ret)` type-paren group starting at `type_start` (the
 /// `(` before `fn`) into a SourceSignatureInfo.
 ///
@@ -659,6 +665,8 @@ _parse_source_fn_signature :: (
       },
       // Constraint clause — kept out of the parameter tables (see above).
       ((first.*.kind == TokenKind.Identifier) && (first.*.value.* == `where`) && second_is_lparen) => (),
+      // `duck(...)` names type binders already listed; not a parameter.
+      ((first.*.kind == TokenKind.Identifier) && (first.*.value.* == `duck`) && second_is_lparen) => (),
       true => {
         match(
           _parse_source_param(toks, p, arg_end - usize(1)),
@@ -1040,13 +1048,8 @@ extract_trait_impls_from_tokens :: (
         .None => ()
       );
     });
-    // Skip `where(...)` if present.
-    is_where := match(
-      toks.get_cloned(j),
-      .Some(t) => ((t.*.kind == TokenKind.Identifier) && (t.*.value.* == `where`)),
-      .None => false
-    );
-    if(is_where, {
+    // Skip the `where(...)` and `duck(...)` clauses if present.
+    while(_is_signature_clause_at(&toks, j), {
       j = _skip_balanced_parens(&toks, j + usize(1));
       match(
         toks.get_cloned(j),
@@ -1369,13 +1372,8 @@ extract_impl_info_from_tokens :: (
         .None => ()
       );
     });
-    // `where(...)` before the receiver.
-    is_where := match(
-      toks.get_cloned(current),
-      .Some(t) => ((t.*.kind == TokenKind.Identifier) && (t.*.value.* == `where`)),
-      .None => false
-    );
-    if(is_where, {
+    // `where(...)` and `duck(...)` before the receiver.
+    while(_is_signature_clause_at(&toks, current), {
       where_end := _skip_balanced_parens(&toks, current + usize(1));
       signature_parts.push(_slice_token_text(&toks, current, where_end - usize(1)));
       current = where_end;
@@ -1404,13 +1402,9 @@ extract_impl_info_from_tokens :: (
       }),
       .None => ()
     );
-    // `where(...)` AFTER the receiver — inserted before it in the signature.
-    is_where2 := match(
-      toks.get_cloned(current),
-      .Some(t) => ((t.*.kind == TokenKind.Identifier) && (t.*.value.* == `where`)),
-      .None => false
-    );
-    if(is_where2, {
+    // `where(...)` and `duck(...)` AFTER the receiver — inserted before it in
+    // the signature.
+    while(_is_signature_clause_at(&toks, current), {
       where_end := _skip_balanced_parens(&toks, current + usize(1));
       receiver_part := match(signature_parts.pop(), .Some(p) => p, .None => String.new());
       signature_parts.push(_slice_token_text(&toks, current, where_end - usize(1)));

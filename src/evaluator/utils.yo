@@ -139,7 +139,7 @@ pragma(Pragma.AllowUnsafe);
   with_primary_repair_at_token
 } :: import("../error.yo");
 { raise_flow_violation } :: import("../types/flowability.yo");
-{ suggest_name, Span, E_TYPE_MISMATCH, E_UNSIZED_BY_VALUE, E_INCOMPATIBLE_TYPES, E_USE_OF_MOVED_VALUE, E_MOVED_ON_SOME_PATHS, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_WRITE_THROUGH_BORROW, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_CLOSURE_TRAIT_TOO_WEAK, E_BARE_CALLABLE_INTO_DYN, E_GLOBAL_LENT_TO_CALL, E_IMMUTABLE_BINDING_WRITE, E_RC_PAYLOAD_WRITE, E_REFERENCE_READ_WITHOUT_DEREF, E_ORIGIN_MISMATCH, E_TRAIT_BOUND_FORM, E_TRAIT_AS_VALUE_TYPE, E_ARGUMENT_COUNT_MISMATCH, E_CANNOT_INFER } :: import("../diagnostics.yo");
+{ suggest_name, Span, E_TYPE_MISMATCH, E_UNSIZED_BY_VALUE, E_INCOMPATIBLE_TYPES, E_USE_OF_MOVED_VALUE, E_MOVED_ON_SOME_PATHS, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_WRITE_THROUGH_BORROW, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_CLOSURE_TRAIT_TOO_WEAK, E_BARE_CALLABLE_INTO_DYN, E_GLOBAL_LENT_TO_CALL, E_IMMUTABLE_BINDING_WRITE, E_RC_PAYLOAD_WRITE, E_REFERENCE_READ_WITHOUT_DEREF, E_ORIGIN_MISMATCH, E_TRAIT_BOUND_FORM, E_TRAIT_AS_VALUE_TYPE, E_ARGUMENT_COUNT_MISMATCH, E_CANNOT_INFER, E_DUCK_NOT_A_TYPE_BINDER } :: import("../diagnostics.yo");
 { Exception } :: import("std/error");
 { generate_new_temp_variable_name, is_temp_variable_name, is_any_temp_variable_name, debug_knob, display_module_path, canonical_module_path }
 :: import("../utils.yo");
@@ -515,6 +515,59 @@ is_valid_variable_name :: (fn(expr : &AstExpr) -> bool)({
   (ast_expr_is_atom(expr) && (tok.*.kind == TokenKind.Identifier)) ||
     (tok.*.kind == TokenKind.Operator)
   });
+// ---------------------------------------------------------------------------
+// check_duck_clause
+// ---------------------------------------------------------------------------
+/// The binder name a `duck(...)` entry spells: an identifier atom.
+_duck_entry_name :: (fn(entry : &AstExpr) -> Option(String))({
+  if(!ast_expr_is_atom(entry), {
+    return(Option(String).None);
+  });
+  tok := ast_expr_token(entry);
+  cond(
+    (tok.*.kind == TokenKind.Identifier) => Option(String).Some(tok.*.value.*.clone()),
+    true => Option(String).None
+  )
+});
+/// E0629 unless every entry of the `duck(...)` clause `duck_expr` is the name
+/// of one of `type_binders`, the type binders its signature declares
+/// (`generic(T : Type)`, `comptime(T) : Type`, an impl's `generic(...)`
+/// type binder). An empty `duck()` is the same error
+/// (plans/backlog/GENERIC_CONTRACT_MODEL.md GCM-0c).
+check_duck_clause :: (fn(duck_expr : &AstExpr, type_binders : &ArrayList(String), exn : Exception) -> unit)({
+  entries := match(
+    duck_expr,
+    Rc(.FnCall(_, _, Rc(da), _, _)) => da.clone(),
+    Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+  );
+  shown := cond(
+    (type_binders.len() == usize(0)) => String.from("this signature declares no type binder"),
+    true => `its type binders are \`${type_binders.join(String.from("`, `"))}\``
+  );
+  if(entries.len() == usize(0), {
+    exn.throw(dyn(Box.new(with_code(format_error_message(ast_expr_token(duck_expr), `\`duck()\` lists no binder: it names type binders of its signature, as in \`duck(T)\` (${shown}).`), E_DUCK_NOT_A_TYPE_BINDER))));
+  });
+  (i : usize) = usize(0);
+  while(i < entries.len(), i = (i + usize(1)), {
+    entry := match(entries.get_cloned(i), .Some(e) => e, .None => make_err_expr());
+    is_binder := match(_duck_entry_name(&entry), .Some(name) => type_binders.contains(&name), .None => false);
+    if(!is_binder, {
+      exn.throw(
+        dyn(
+          Box.new(
+            with_code(
+              format_error_message(
+                ast_expr_token(&entry),
+                `\`duck(...)\` names type binders declared by its own signature, and \`${ast_expr_to_string(&entry)}\` is not one of them (${shown}).`
+              ),
+              E_DUCK_NOT_A_TYPE_BINDER
+            )
+          )
+        )
+      );
+    });
+  });
+});
 // ---------------------------------------------------------------------------
 // check_where_clause_form
 // ---------------------------------------------------------------------------
@@ -6376,7 +6429,7 @@ reject_generic_fn_item_at_slot :: (
 export(is_uninstantiated_generic_fn, generic_fn_item_slot_help, generic_fn_item_help_for, generic_fn_item_uninferred_error, reject_generic_fn_item_at_slot);
 export(reject_dyn_place_by_value, legacy_box_dyn_lend);
 export(in_compile_time_fn_body);
-export(check_where_clause_form, witness_as_bool_note, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type, trait_constructor_params_of, trait_constructor_spelling, bare_trait_constructor_bound_error, non_trait_bound_error, trait_as_value_type_error, source_expr_end_byte, source_matching_paren_byte, source_span_from_anchor, source_operand_after);
+export(check_where_clause_form, check_duck_clause, witness_as_bool_note, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type, trait_constructor_params_of, trait_constructor_spelling, bare_trait_constructor_bound_error, non_trait_bound_error, trait_as_value_type_error, source_expr_end_byte, source_matching_paren_byte, source_span_from_anchor, source_operand_after);
 export(throw_expr_is_implicit_variable_error);
 export(require_expr_not_consumed);
 export(move_only_help, move_only_type_help, use_of_moved_value_error, moved_value_type, move_captured_explicit_copy_variable, consume_called_fnonce_closure, is_own_fnonce_capture, _owning_param_binding_for_capture_move, transfer_explicit_copy_value);
