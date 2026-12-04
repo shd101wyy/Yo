@@ -252,7 +252,7 @@ Stream :: trait(
 );
 ```
 
-- **The future's bundle is `Io`, never `IoExn`: a stream does not throw.** A fallible stream puts the failure IN the item (`Item = Result(T, E)`, e.g. `TcpListener.incoming`'s `Result(TcpStream, NetError)`), so one bad item does not end the sequence and no consumer installs a handler. An API that throws (`Reader.read`, `BufReader.read_line`) cannot become a stream until it can return its failure (`plans/backlog/ASYNC_LINES_NEEDS_A_NONTHROWING_READ.md`).
+- **The future's bundle is `Io`, never `IoExn`: a stream does not throw.** A fallible stream puts the failure IN the item (`Item = Result(T, E)`, e.g. `TcpListener.incoming`'s `Result(TcpStream, IoError)`), so one bad item does not end the sequence and no consumer installs a handler. An API that throws (`Reader.read`, `BufReader.read_line`) cannot become a stream until it can return its failure (`plans/backlog/ASYNC_LINES_NEEDS_A_NONTHROWING_READ.md`).
 - `next`'s future borrows the source, so it is awaited where it is made.
 - **`.None` is terminal and stays terminal.** Every combinator preserves it.
 - **The associated type is named `Item`.** The assoc-type registry is keyed by (type id, label) with no trait discrimination, so a type implementing both `Stream` and `Iterator` must give them the SAME `Item` (`FromIterator` uses `Elem` to dodge this).

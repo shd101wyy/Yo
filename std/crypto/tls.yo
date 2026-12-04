@@ -45,7 +45,6 @@ pragma(Pragma.AllowUnsafe);
 { IoError } :: import("../sys/errors");
 { Error, AnyError, Exception, IoExn } :: import("../error");
 { TcpStream, _close_stream_in_place } :: import("../net/tcp");
-{ NetError } :: import("../net/errors");
 IO_tcp :: import("../sys/tcp");
 { SocketAddr, IpAddr } :: import("../net/addr");
 { lookup_host } :: import("../net/dns");
@@ -187,7 +186,7 @@ _flush_wbio :: (fn(t : _TlsIo, io : Io) -> Impl(Future(Result(unit, AnyError), I
           (want : usize) = usize(n);
           while(sent < want, {
             r := e.await(IO_tcp.stream_write(t._fd, buf.ptr().unwrap().add(sent), want - sent, e), e);
-            w := usize(try(NetError.check(r)));
+            w := usize(try(IoError.check(r)));
             sent = (sent + w);
           });
         },
@@ -204,7 +203,7 @@ _feed_rbio :: (fn(t : _TlsIo, io : Io) -> Impl(Future(Result(usize, AnyError), I
     mut(buf) := ArrayList(u8).with_capacity(_PUMP_CAP());
     buf.resize_with_byte(_PUMP_CAP(), int(0));
     r := e.await(IO_tcp.recv(t._fd, buf.ptr().unwrap(), _PUMP_CAP(), i32(0), e), e);
-    n := usize(try(NetError.check(r)));
+    n := usize(try(IoError.check(r)));
     cond(
       (n > usize(0)) => {
         _w := unsafe(__yo_tls_bio_write(t._rbio, (*void)(buf.ptr().unwrap()), int(n)));
