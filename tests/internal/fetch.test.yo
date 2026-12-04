@@ -219,13 +219,13 @@ _fm_fixture :: (fn(root : &Path, io : Io, ioexn : IoExn) -> _FmFixture)({
   cache := root.join(Path.new(String.from("cache"))).to_string();
   // The resolver's `ensure_cache_layout` normally creates these before any
   // fetch: the store (the lock file and the landed trees), the bare mirrors.
-  io.await(create_dir_all(Path.new(`${cache}/store`), io), ioexn);
-  io.await(create_dir_all(Path.new(`${cache}/git`), io), ioexn);
+  match(io.await(create_dir_all(Path.new(`${cache}/store`), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  match(io.await(create_dir_all(Path.new(`${cache}/git`), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   _FmFixture(repo : repo, cache : cache, sha : sha)
 });
 /// Is `path`'s owner-write bit clear?
 _fm_read_only :: (fn(path : &String, io : Io, ioexn : IoExn) -> bool)({
-  md := io.await(symlink_metadata(Path.new(path.clone()), io), ioexn);
+  md := match(io.await(symlink_metadata(Path.new(path.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   ((md.mode() & u32(0o200)) == u32(0))
 });
 test("fetch_package: a landed tree is read-only; a mutated one is detected and re-fetched", {
@@ -265,7 +265,7 @@ test("fetch_package: a landed tree is read-only; a mutated one is detected and r
   // The corruption: a writer that restores write permission, then writes
   // into the STORED tree, marker and all.
   io.await(set_tree_writable(&second.dir, true, io), ioexn);
-  io.await(write_string(Path.new(`${second.dir}/lib.yo`), String.from("VERSION :: `9.9.9`;\n"), io), ioexn);
+  match(io.await(write_string(Path.new(`${second.dir}/lib.yo`), String.from("VERSION :: `9.9.9`;\n"), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   third := io.await(
     fetch_package(fx.cache.clone(), String.from("fmdep"), fx.repo.clone(), fx.sha.clone(), &locked_commit, &locked_integrity, false, false, true, false, io, mk),
     ioexn
