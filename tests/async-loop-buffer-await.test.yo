@@ -11,7 +11,7 @@
 pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
 { ArrayList } :: import("std/collections/array-list");
-{ IoExn } :: import("std/error");
+{ IoExn, Exception } :: import("std/error");
 
 Reader :: trait(
   read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(usize, IoExn))),
@@ -143,27 +143,63 @@ impl(
   )
 );
 test("generic-impl single buffer-taking await (the shadow-registration face)", {
+  t_exn := Exception(
+    throw : (
+      err -> {
+        assert(false, "unexpected exception");
+        unwind(());
+      }
+    )
+  );
+  t_e := IoExn(io : io, exn : t_exn);
   w := Wrap(TenSrc)(_inner : _ten_src());
-  n := io.await(w.fill_once(io), io).expect("unexpected error");
+  n := io.await(w.fill_once(io), t_e);
   assert(n == usize(8), "eight bytes on the first fill");
 });
 test("generic-impl loop over a buffer-taking await (the BufReader shape)", {
+  t_exn := Exception(
+    throw : (
+      err -> {
+        assert(false, "unexpected exception");
+        unwind(());
+      }
+    )
+  );
+  t_e := IoExn(io : io, exn : t_exn);
   w := Wrap(TenSrc)(_inner : _ten_src());
-  all := io.await(w.drain(io), io).expect("unexpected error");
+  all := io.await(w.drain(io), t_e);
   assert(all.len() == usize(10), "ten bytes drained");
   assert(all(usize(0)) == u8(1), "first byte");
   assert(all(usize(9)) == u8(10), "last byte");
 });
 test("trait-default read_to_end loops a buffer-taking await", {
+  t_exn := Exception(
+    throw : (
+      err -> {
+        assert(false, "unexpected exception");
+        unwind(());
+      }
+    )
+  );
+  t_e := IoExn(io : io, exn : t_exn);
   src := _ten_src();
-  all := io.await(src.read_to_end(io), io).expect("unexpected error");
+  all := io.await(src.read_to_end(io), t_e);
   assert(all.len() == usize(10), "ten bytes total");
   assert(all(usize(0)) == u8(1), "first byte");
   assert(all(usize(9)) == u8(10), "last byte");
 });
 test("free generic read_to_end loops a buffer-taking await", {
+  t_exn := Exception(
+    throw : (
+      err -> {
+        assert(false, "unexpected exception");
+        unwind(());
+      }
+    )
+  );
+  t_e := IoExn(io : io, exn : t_exn);
   src := _ten_src();
-  all := io.await(read_to_end_free(&src, io), io).expect("unexpected error");
+  all := io.await(read_to_end_free(&src, io), t_e);
   assert(all.len() == usize(10), "ten bytes total");
   assert(all(usize(4)) == u8(5), "middle byte");
 });
@@ -205,9 +241,18 @@ sm_arg_collect :: (fn(io : Io) -> Impl(Future(usize, IoExn)))(
   })
 );
 test("a struct-literal call argument in an async loop is released with its list", {
+  t_exn := Exception(
+    throw : (
+      err -> {
+        assert(false, "unexpected exception");
+        unwind(());
+      }
+    )
+  );
+  t_e := IoExn(io : io, exn : t_exn);
   before := g_sm_arg_disposed;
   {
-    n := io.await(sm_arg_collect(io), io).expect("unexpected error");
+    n := io.await(sm_arg_collect(io), t_e);
     assert(n == usize(3), "three values pushed");
   };
   assert(g_sm_arg_disposed == (before + i32(3)), "each pushed value is disposed exactly once");

@@ -7,7 +7,7 @@ pragma(Pragma.SkipWasm32Wasi); // Emscripten syscalls (__syscall_*) not availabl
 { malloc, free } :: GlobalAllocator;
 { Path } :: import("std/path");
 { IoError } :: import("std/sys/errors");
-{ Error, AnyError, Exception, IoExn } :: import("std/error");
+{ Error, AnyError } :: import("std/error");
 fs_file :: import("std/fs/file");
 { File, OpenMode, OpenOptions, FilePermission, SeekFrom } :: import("std/fs/file");
 { Metadata } :: import("std/fs/metadata");
@@ -93,14 +93,6 @@ test("exists returns true for existing file", {
   io.await(fs_dir.remove_file(&fpath, io), io).expect("unexpected error");
 });
 test("exists returns false for nonexistent file", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
   fpath := Path.new(`/nonexistent/path/yo_fs_no_such_file.txt`);
   e := io.await(fs_file.exists(&fpath, io), io);
   unsafe(printf("  exists = %d\n", cond(e => i32(1), true => i32(0))));
@@ -451,16 +443,6 @@ test("File.open_opts returns a Context naming the rejected combination", {
 // Seek trait + rewind
 // ============================================================================
 test("File.rewind returns to the beginning", {
-  exn := Exception(
-    throw : (
-      err -> {
-        eprintln(`  rewind error: ${err.*}`);
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   tmp := temp_dir();
   fpath := Path.new(path_join(&tmp, `yo_fs_rewind.txt`));
   io.await(fs_file.write_string(&fpath, String.from("abcdef"), io), io).expect("unexpected error");
@@ -481,27 +463,18 @@ test("File.rewind returns to the beginning", {
 // and it is the only thing that proves the impl is actually registered
 // (an inherent `seek` would satisfy the call sites above on its own).
 _skip_forward :: (
-  fn(generic(S : Type), s : &S, by : i64, exn : Exception, where(S <: IoTraits.Seek(SeekFrom))) -> i64
+  fn(generic(S : Type), s : &S, by : i64, where(S <: IoTraits.Seek(SeekFrom))) -> Result(i64, IoError)
 )(
-  S.seek(s, by, SeekFrom.Current, exn)
+  S.seek(s, by, &SeekFrom.Current)
 );
 test("File satisfies the Seek trait bound", {
-  exn := Exception(
-    throw : (
-      err -> {
-        eprintln(`  seek-bound error: ${err.*}`);
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   tmp := temp_dir();
   fpath := Path.new(path_join(&tmp, `yo_fs_seek_trait.txt`));
   io.await(fs_file.write_string(&fpath, String.from("0123456789"), io), io).expect("unexpected error");
   f := io.await(File.open(&fpath, .Read, io), io).expect("unexpected error");
-  assert(_skip_forward(&f, i64(4), exn) == i64(4), "generic Seek call moved the position");
-  assert(_skip_forward(&f, i64(3), exn) == i64(7), "and it is relative to Current");
+  assert(_skip_forward(&f, i64(4)).expect("unexpected error") == i64(4), "generic Seek call moved the position");
+  assert(_skip_forward(&f, i64(3)).expect("unexpected error") == i64(7), "and it is relative to Current");
+  assert(match(_skip_forward(&f, i64(-100)), .Err(.InvalidInput) => true, _ => false), "a negative target is Err(InvalidInput)");
   buf := (*u8)(malloc(usize(1)).unwrap());
   io.await(f.read(buf, usize(1), io), io).expect("unexpected error");
   assert((buf).* == u8(55), "the byte at offset 7 is '7'");

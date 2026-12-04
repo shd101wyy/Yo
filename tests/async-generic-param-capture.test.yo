@@ -14,7 +14,7 @@ pragma(Pragma.AllowUnsafe);
 { temp_dir, path_join } :: import("./helper");
 { ArrayList } :: import("std/collections/array-list");
 { RefCell } :: import("std/sync/refcell");
-{ IoExn } :: import("std/error");
+{ IoError } :: import("std/sys/errors");
 { Reader, Writer } :: import("std/io");
 { File, OpenMode } :: import("std/fs/file");
 { Path } :: import("std/path");
@@ -25,11 +25,11 @@ pragma(Pragma.AllowUnsafe);
 // closure, no hoist-to-locals workaround. The capture list lends `r`/`w` (a
 // `File` is move-only, so the future borrows it) and copies the rest.
 read_once_params :: (
-  fn(generic(R : Type), r : &R, buf : *u8, size : usize, io : Io, where(R <: Reader)) -> Impl(Future(usize, IoExn))
-)(io.async({ r : &r.*, buf, size, io }(e : IoExn) => e.io.await(r.read(buf, size, io), e)));
+  fn(generic(R : Type), r : &R, buf : *u8, size : usize, io : Io, where(R <: Reader)) -> Impl(Future(Result(usize, IoError), Io))
+)(io.async({ r : &r.*, buf, size, io }(e : Io) => e.await(r.read(buf, size, io), e)));
 write_once_params :: (
-  fn(generic(W : Type), w : &W, buf : *u8, size : usize, io : Io, where(W <: Writer)) -> Impl(Future(usize, IoExn))
-)(io.async({ w : &w.*, buf, size, io }(e : IoExn) => e.io.await(w.write(buf, size, io), e)));
+  fn(generic(W : Type), w : &W, buf : *u8, size : usize, io : Io, where(W <: Writer)) -> Impl(Future(Result(usize, IoError), Io))
+)(io.async({ w : &w.*, buf, size, io }(e : Io) => e.await(w.write(buf, size, io), e)));
 // The same shape with NO capture list, which is the path the fix repaired:
 // the generic parameters are captured implicitly. A `File`'s future borrows
 // the file, so it needs the list above; a reader passed BY VALUE (`r : R`)
@@ -39,8 +39,8 @@ MemSrc :: struct(data : ArrayList(u8), pos : RefCell(usize));
 impl(
   MemSrc,
   Reader(
-    read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(usize, IoExn)))(
-      io.async({ src : &self.*, buf, size }(e : IoExn) => {
+    read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError), Io)))(
+      io.async({ src : &self.*, buf, size }(e : Io) => {
         mut(n) := usize(0);
         while((n < size) && (src.pos.with(p => p.*) < src.data.len()), {
           at := src.pos.with(p => p.*);
@@ -48,18 +48,18 @@ impl(
           src.pos.replace(at + usize(1));
           n = (n + usize(1));
         });
-        n
+        .Ok(n)
       })
     )
   )
 );
 read_once_implicit :: (
-  fn(generic(R : Type), r : R, buf : *u8, size : usize, io : Io, where(R <: Reader)) -> Impl(Future(usize, IoExn))
-)(io.async(e => e.io.await(r.read(buf, size, io), e)));
+  fn(generic(R : Type), r : R, buf : *u8, size : usize, io : Io, where(R <: Reader)) -> Impl(Future(Result(usize, IoError), Io))
+)(io.async((e : Io) => e.await(r.read(buf, size, io), e)));
 // Non-generic control of the same shape — always worked; pins that the fix
 // did not disturb the plain path.
-write_once_file :: (fn(f : &File, buf : *u8, size : usize, io : Io) -> Impl(Future(usize, IoExn)))(
-  io.async({ f : &f.*, buf, size, io }(e : IoExn) => e.io.await(f.write(buf, size, io), e))
+write_once_file :: (fn(f : &File, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError), Io)))(
+  io.async({ f : &f.*, buf, size, io }(e : Io) => e.await(f.write(buf, size, io), e))
 );
 
 test("generic fn async closure captures the enclosing params", {

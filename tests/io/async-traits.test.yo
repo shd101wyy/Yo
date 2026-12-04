@@ -15,7 +15,7 @@ pragma(Pragma.AllowUnsafe);
 { printf, EOF } :: import("std/libc/stdio");
 { ArrayList } :: import("std/collections/array-list");
 { String } :: import("std/string");
-{ IoExn, Exception } :: import("std/error");
+{ IoError } :: import("std/sys/errors");
 { Reader, Writer, copy } :: import("std/io");
 { BufReader } :: import("std/io/bufio");
 { RefCell } :: import("std/sync/refcell");
@@ -30,31 +30,31 @@ pragma(Pragma.AllowUnsafe);
 // The future borrows the reader (a `File` is move-only): the capture list
 // lends `r` and copies the plain parameters.
 read_once :: (
-  fn(generic(R : Type), r : &R, buf : *u8, size : usize, io : Io, where(R <: Reader)) -> Impl(Future(usize, IoExn))
+  fn(generic(R : Type), r : &R, buf : *u8, size : usize, io : Io, where(R <: Reader)) -> Impl(Future(Result(usize, IoError), Io))
 )(
-  io.async({ r : &r.*, buf, size }(e : IoExn) => e.io.await(r.read(buf, size, e.io), e))
+  io.async({ r : &r.*, buf, size }(io : Io) => io.await(r.read(buf, size, io), io))
 );
 write_once :: (
-  fn(generic(W : Type), w : &W, buf : *u8, size : usize, io : Io, where(W <: Writer)) -> Impl(Future(usize, IoExn))
+  fn(generic(W : Type), w : &W, buf : *u8, size : usize, io : Io, where(W <: Writer)) -> Impl(Future(Result(usize, IoError), Io))
 )(
-  io.async({ w : &w.*, buf, size }(e : IoExn) => e.io.await(w.write(buf, size, e.io), e))
+  io.async({ w : &w.*, buf, size }(io : Io) => io.await(w.write(buf, size, io), io))
 );
 
 // Slice-2 generic helpers: the defaults reached through where bounds.
 read_all_generic :: (
-  fn(generic(R : Type), r : &R, io : Io, where(R <: Reader)) -> Impl(Future(ArrayList(u8), IoExn))
+  fn(generic(R : Type), r : &R, io : Io, where(R <: Reader)) -> Impl(Future(Result(ArrayList(u8), IoError), Io))
 )(
-  io.async({ r : &r.*, io }(e : IoExn) => e.io.await(r.read_to_end(io), e))
+  io.async({ r : &r.* }(io : Io) => io.await(r.read_to_end(io), io))
 );
 read_string_generic :: (
-  fn(generic(R : Type), r : &R, io : Io, where(R <: Reader)) -> Impl(Future(String, IoExn))
+  fn(generic(R : Type), r : &R, io : Io, where(R <: Reader)) -> Impl(Future(Result(String, IoError), Io))
 )(
-  io.async({ r : &r.*, io }(e : IoExn) => e.io.await(r.read_to_string(io), e))
+  io.async({ r : &r.* }(io : Io) => io.await(r.read_to_string(io), io))
 );
 write_all_generic :: (
-  fn(generic(W : Type), w : &W, buf : *u8, size : usize, io : Io, where(W <: Writer)) -> Impl(Future(unit, IoExn))
+  fn(generic(W : Type), w : &W, buf : *u8, size : usize, io : Io, where(W <: Writer)) -> Impl(Future(Result(unit, IoError), Io))
 )(
-  io.async({ w : &w.*, buf, size, io }(e : IoExn) => e.io.await(w.write_all(buf, size, io), e))
+  io.async({ w : &w.*, buf, size }(io : Io) => io.await(w.write_all(buf, size, io), io))
 );
 test("read_to_end default loops chunks; write_all default delivers everything", {
   path := Path.new(path_join(temp_dir(), `yo_d5s2_defaults.bin`.to_string()));
@@ -118,7 +118,7 @@ test("copy drains a Reader into a Writer and counts bytes", {
   io.await(remove_file(&pa, io), io).expect("unexpected error");
   io.await(remove_file(&pb, io), io).expect("unexpected error");
 });
-test("read_to_string throws IoError.InvalidData on malformed UTF-8", {
+test("read_to_string is Err(IoError.InvalidData) on malformed UTF-8", {
   path := Path.new(path_join(temp_dir(), `yo_d5s2_badutf8.bin`.to_string()));
   mut(bad) := ArrayList(u8).new();
   bad.push(u8(0xFF));
@@ -126,22 +126,12 @@ test("read_to_string throws IoError.InvalidData on malformed UTF-8", {
   fw := io.await(File.open(&path, OpenMode.Write, io), io).expect("unexpected error");
   io.await(fw.write(bad.ptr().unwrap(), bad.len(), io), io).expect("unexpected error");
   io.await(fw.close(io), io).expect("unexpected error");
-  exn := Exception(
-    throw : (
-      err -> {
-        msg := err.*.to_string();
-        assert(msg.contains(`malformed data`), `expected InvalidData, got: ${msg}`);
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   // Called directly on a File (no where-bound): this is the Reader trait
   // DEFAULT — File's inherent duplicate was deleted (D5/D2 closeout, one
-  // spelling per operation) — exercised through the throw handler.
+  // spelling per operation).
   r := io.await(File.open(&path, OpenMode.Read, io), io).expect("unexpected error");
-  s := io.await(r.read_to_string(io), ioe);
-  assert(false, `read_to_string must throw on malformed UTF-8, got: ${s}`);
+  got := io.await(r.read_to_string(io), io);
+  assert(match(got, .Err(.InvalidData) => true, _ => false), "read_to_string must be Err(InvalidData) on malformed UTF-8");
 });
 test("File implements Reader and Writer — trait-dispatched round trip", {
   path := Path.new(path_join(temp_dir(), `yo_d5_traits_roundtrip.bin`.to_string()));
@@ -243,8 +233,8 @@ mem_source :: (fn(text : &String) -> MemSource)(
 impl(
   MemSource,
   Reader(
-    read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(usize, IoExn)))(
-      io.async({ src : &self.*, buf, size }(e : IoExn) => {
+    read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError), Io)))(
+      io.async({ src : &self.*, buf, size }(io : Io) => {
         room := size;
         mut(n) := usize(0);
         while((n < room) && (src.pos.with(p => p.*) < src.data.len()), {
@@ -253,7 +243,7 @@ impl(
           src.pos.replace(at + usize(1));
           n = (n + usize(1));
         });
-        n
+        .Ok(n)
       })
     )
   )
