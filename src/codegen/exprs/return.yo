@@ -15,7 +15,7 @@
 { expr_info_early_return_only_deferred_drop_expressions, some_resolution, scope_variables, scope_release_mode, scope_release_note_mismatch, is_fnonce_capture_drop, arg_move_region_holds } :: import("../../expr-info.yo");
 { TypeValue, t_slot_pointee, t_slot_is_borrow, fn_result_pointee, fn_result_is_ref } :: import("../../types/definitions.yo");
 { type_is_sized } :: import("../../types/utils.yo");
-{ FunctionGenerationContext, resolve_var_name_in_context, sm_owns_fnonce_captures } :: import("../functions/context.yo");
+{ FunctionGenerationContext, FusedSiteExit, resolve_var_name_in_context, sm_owns_fnonce_captures } :: import("../functions/context.yo");
 { _call_generate_expr } :: import("./dispatch.yo");
 { emit_async_future_escape, emit_async_future_completion, emit_sm_unwind_catch } :: import("./async-completion.yo");
 { resolve_some_type_to_concrete } :: import("./closures.yo");
@@ -723,6 +723,26 @@ generate_consumed_var_drops_for_escape :: (fn(indent : &String, context : &mut F
     .None => ()
   )
 );
+/// A `return` in a fused wrapper's block
+/// (plans/reference/ASYNC_AWAIT_SITE_FUSION.md §3.1 rule 6): it leaves the
+/// wrapper's block, not the caller, so its value becomes the fused site's and
+/// it jumps to the site's exit, where the site's fields are released. Its
+/// drops are already emitted.
+_emit_fused_site_return :: (fn(value : Option(String), indent : &String, context : &mut FunctionGenerationContext) -> unit)({
+  mut(fx) := match(context.fused_site_exit.clone(), .Some(f) => f, .None => return(()));
+  match(
+    value,
+    .Some(v) => if(fx.target.len() > usize(0), {
+      context.base.emitter.emit_string_line(`${indent.clone()}${fx.target.clone()} = ${v};`);
+    }, {
+      context.base.emitter.emit_string_line(`${indent.clone()}(void)${v};`);
+    }),
+    .None => ()
+  );
+  context.base.emitter.emit_string_line(`${indent.clone()}goto ${fx.label.clone()};  // leave the fused wrapper's block`);
+  fx.used = true;
+  context.fused_site_exit = Option(FusedSiteExit).Some(fx);
+});
 /// Generate a `return` statement.
 generate_return :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext) -> String)({
   ei := match(context.base.get_expr_info(expr), .Some(e) => e, .None => return(codegen_fatal_expr(String.from("return expression missing metadata"))));
@@ -920,10 +940,15 @@ generate_return :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
       match(
         &context.in_async_state_machine,
         .Some(snap_sm) => {
+          // In a fused wrapper's block the value is the WRAPPER block's.
           snap_child := match(
-            extract_future_trait_from_type(&snap_sm.future_type),
-            .Some(snap_ftt) => match(snap_ftt, Rc(.FutureTraitT({ output : snap_o })) => snap_o.clone(), _ => t_unit()),
-            .None => t_unit()
+            &context.fused_site_exit,
+            .Some(snap_fx) => Rc.clone(snap_fx.output),
+            .None => match(
+              extract_future_trait_from_type(&snap_sm.future_type),
+              .Some(snap_ftt) => match(snap_ftt, Rc(.FutureTraitT({ output : snap_o })) => snap_o.clone(), _ => t_unit()),
+              .None => t_unit()
+            )
           );
           if(!is_unit_type(&snap_child), {
             snap_value := match(
@@ -941,6 +966,12 @@ generate_return :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
       );
       generate_deferred_drop_expressions(expr, indent.clone(), context);
       generate_early_return_only_deferred_drop_expressions(expr, indent.clone(), context);
+      // A return in a fused wrapper's block ends the fused site.
+      if(context.fused_site_exit.is_some(), {
+        generate_pending_deferred_drops(indent.clone(), context, expr, true, false, false, Option(HashSet(String)).None, Option(String).None);
+        _emit_fused_site_return(sm_result_snapshot.clone(), indent, context);
+        return(String.from(""));
+      });
       // Async state-machine return: complete the Future instead of emitting a
       // C `return <value>` — store the result on the SM,
       // set state -1, spawn the continuation. Without this the closure's tail
@@ -1055,6 +1086,18 @@ generate_return :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
       // Unit return (no argument).
       generate_deferred_drop_expressions(expr, indent.clone(), context);
       generate_early_return_only_deferred_drop_expressions(expr, indent.clone(), context);
+      // A return in a fused wrapper's block ends the fused site; a non-unit
+      // block output gets a zeroed value, as a completion does below.
+      match(
+        context.fused_site_exit.clone(),
+        .Some(fx_u) => {
+          generate_pending_deferred_drops(indent.clone(), context, expr, true, false, false, Option(HashSet(String)).None, Option(String).None);
+          zero_u := if(is_unit_type(&fx_u.output), Option(String).None, Option(String).Some(`(${get_type_string(&fx_u.output, &mut context.base)}){0}`));
+          _emit_fused_site_return(zero_u, indent, context);
+          return(String.from(""));
+        },
+        .None => ()
+      );
       // Async state-machine early unit return: complete the Future.
       // A non-unit future output completes with a zeroed result.
       match(
