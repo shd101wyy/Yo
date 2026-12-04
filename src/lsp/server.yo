@@ -9,10 +9,9 @@
 //! so requests arriving mid-edit are answered from the last parsed outcome
 //! instead of queueing behind a full evaluation.
 //!
-//! Every message is handled inside `_handle_message`, whose LOCAL exception
-//! handler turns a malformed frame or JSON body into a skipped message
-//! instead of a dead server (`unwind` exits the INSTALLING function, so the
-//! handler must live in the per-message helper, not the loop).
+//! Every message is handled inside `_handle_message`, which turns a
+//! malformed JSON body into a skipped message instead of a dead server; a
+//! malformed frame is `read_lsp_message`'s `.Err`, which ends the server.
 //!
 //! Positions cross this file in the CLIENT's encoding and leave it as RUNE
 //! columns (`_rune_position`); handlers emit ranges through `j_range_in`,
@@ -22,7 +21,7 @@
 { replace } :: import("std/mem");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
-{ Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { eprintln } :: import("std/fmt");
 json :: import("std/encoding/json");
 { JsonValue } :: import("std/encoding/json");
@@ -561,16 +560,11 @@ _initialize_result :: (fn(params : &JsonValue) -> JsonValue)({
 
 /// Whole-document formatting via `yo fmt`'s format_yo_source. Returns the
 /// LSP result: an ARRAY with one whole-document TextEdit, an EMPTY array
-/// when already canonical, or Null (own unwind frame) when the source does
+/// when already canonical, or Null (`format_yo_source`'s `.Err`) when the source does
 /// not lex, or renders different but does not parse (`_fmt_parse_gate`) —
 /// the client keeps the buffer untouched.
 _format_document :: (fn(text : &String, doc_abs : &String) -> JsonValue)({
-  fmt_exn := Exception(
-    throw : (
-      _err -> unwind(JsonValue.Null)
-    )
-  );
-  formatted := format_yo_source(text.clone(), doc_abs.clone(), fmt_exn);
+  formatted := match(format_yo_source(text.clone(), doc_abs.clone()), .Ok(v) => v, .Err(_err) => return(JsonValue.Null));
   if(formatted == text.*, {
     return(JsonValue.Array(items : ArrayList(JsonValue).new()));
   });
@@ -1319,7 +1313,7 @@ _handle_message :: (
 });
 
 /// `yo lsp` entry: serve LSP over stdio until `exit` or EOF.
-run_lsp_server :: (fn(io : Io, exn : Exception) -> unit)({
+run_lsp_server :: (fn(io : Io) -> Result(unit, AnyError))({
   // Windows text-mode stdout would corrupt every frame header
   // (issues/fixed/lsp-windows-text-mode-framing-breaks-every-client.md) — flip it
   // to binary before anything can be written.
@@ -1353,7 +1347,7 @@ run_lsp_server :: (fn(io : Io, exn : Exception) -> unit)({
         .Readable => ()
       );
     });
-    msg_opt := read_lsp_message(&reader, io, exn);
+    msg_opt := try(read_lsp_message(&reader, io));
     match(
       msg_opt,
       .None => {
@@ -1380,7 +1374,8 @@ run_lsp_server :: (fn(io : Io, exn : Exception) -> unit)({
     _flush_pending_analyses(std_path.clone(), &mut docs, &mut pending, io);
   });
   if(exit_code != i32(0), {
-    exn.throw(dyn(Box.new(`lsp: exit notification received without a shutdown request`)));
+    return(.Err(dyn(Box.new(`lsp: exit notification received without a shutdown request`))));
   });
+  .Ok(())
 });
 export(run_lsp_server);

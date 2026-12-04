@@ -19,7 +19,7 @@ pragma(Pragma.AllowUnsafe);
 { Stdin } :: import("std/io/stdio");
 { print } :: import("std/fmt");
 { fflush, stdout } :: import("std/libc/stdio");
-{ Exception, IoExn } :: import("std/error");
+{ AnyError, Exception, IoExn } :: import("std/error");
 { Instant } :: import("std/time/instant");
 { Duration } :: import("std/time/duration");
 { sleep_blocking } :: import("std/time/sleep");
@@ -29,10 +29,11 @@ pragma(Pragma.AllowUnsafe);
 /// Returns `.Some(body)` for a complete message, `.None` on clean EOF
 /// (the client closed the pipe before any header — how editors that skip
 /// the `exit` notification terminate a server). A malformed frame
-/// (headers without Content-Length, or EOF mid-frame) throws.
+/// (headers without Content-Length, or EOF mid-frame) is an `.Err`.
 read_lsp_message :: (
-  fn(reader : &BufReader(Stdin), io : Io, exn : Exception) -> Option(String)
+  fn(reader : &BufReader(Stdin), io : Io) -> Result(Option(String), AnyError)
 )({
+  exn := Exception(throw : (err -> unwind(.Err(err))));
   // `read_line`'s future borrows the reader, so its bundle must be a place
   // (E0910).
   b := IoExn(io : io, exn : exn);
@@ -66,7 +67,7 @@ read_lsp_message :: (
                   content_len = usize(n);
                 },
                 .None => {
-                  exn.throw(dyn(Box.new(`lsp: malformed Content-Length header: ${line}`)));
+                  return(.Err(dyn(Box.new(`lsp: malformed Content-Length header: ${line}`))));
                 }
               );
             });
@@ -77,23 +78,20 @@ read_lsp_message :: (
       .None => {
         // EOF.
         if(saw_header, {
-          exn.throw(dyn(Box.new(`lsp: EOF inside a message frame's headers`)));
+          return(.Err(dyn(Box.new(`lsp: EOF inside a message frame's headers`))));
         });
-        return(Option(String).None);
+        return(.Ok(Option(String).None));
       }
     );
   });
   if(content_len == usize(0), {
-    exn.throw(dyn(Box.new(`lsp: frame without a Content-Length header`)));
+    return(.Err(dyn(Box.new(`lsp: frame without a Content-Length header`))));
   });
   bytes_opt := io.await(reader.read_exact(content_len, io), b);
   match(
     bytes_opt,
-    .Some(bytes) => Option(String).Some(String.from_bytes(bytes)),
-    .None => {
-      exn.throw(dyn(Box.new(`lsp: EOF inside a message frame's body (expected ${content_len} bytes)`)));
-      return(Option(String).None)
-    }
+    .Some(bytes) => .Ok(Option(String).Some(String.from_bytes(bytes))),
+    .None => .Err(dyn(Box.new(`lsp: EOF inside a message frame's body (expected ${content_len} bytes)`)))
   )
 });
 

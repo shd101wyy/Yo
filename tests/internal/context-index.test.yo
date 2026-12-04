@@ -79,16 +79,16 @@ test("context_tree_key: stable, moves on a content edit, moves with the corpus n
   );
   td := match(io.await(TempDir.new(io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
   root := _write_fixture(td.path().to_string(), io, exn);
-  k1 := context_tree_key(root.clone(), String.new(), io, exn);
-  k2 := context_tree_key(root.clone(), String.new(), io, exn);
+  k1 := match(context_tree_key(root.clone(), String.new(), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+  k2 := match(context_tree_key(root.clone(), String.new(), io), .Ok(v) => v, .Err(err) => exn.throw(err));
   assert(k1 == k2, "the same tree keys the same");
   assert(k1.len() == usize(12), `a 12-hex key, got ${k1}`);
   // The same bytes under another corpus name index DIFFERENTLY: every
   // module name in the index carries the name.
-  named := context_tree_key(root.clone(), String.from("utils"), io, exn);
+  named := match(context_tree_key(root.clone(), String.from("utils"), io), .Ok(v) => v, .Err(err) => exn.throw(err));
   assert(named != k1, "a dependency prefix is part of the key");
   _put(root.clone(), String.from("beta.yo"), String.from("//! Beta, edited.\nbeta_hi :: (fn() -> unit)(());\nexport(beta_hi);\n"), io, exn);
-  k3 := context_tree_key(&root, String.new(), io, exn);
+  k3 := match(context_tree_key(&root, String.new(), io), .Ok(v) => v, .Err(err) => exn.throw(err));
   assert(k3 != k1, "one content edit moves the key");
 });
 test("context_module_name: the corpus name prefixes, index.yo collapses", {
@@ -115,8 +115,8 @@ test("context_index_ensure: round-trip, barrel origin=, reuse without refresh, b
   base := td.path().to_string();
   root := _write_fixture(base.clone(), io, exn);
   cache := `${base}/cache`;
-  key := context_index_ensure(root.clone(), cache.clone(), false, String.new(), io, exn);
-  entries := context_index_load(cache.clone(), key.clone(), io, exn);
+  key := match(context_index_ensure(root.clone(), cache.clone(), false, String.new(), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+  entries := match(context_index_load(cache.clone(), key.clone(), io), .Ok(v) => v, .Err(err) => exn.throw(err));
   add := match(_find_entry(&entries, `t/alpha_api`, `alpha_add`), .Some(e) => e, .None => __yo_panic("alpha_add is indexed"));
   assert(add.kind == "fn", `alpha_add is a fn, got ${add.kind}`);
   assert(add.signature.contains(String.from("i32")), "signature carries the param types");
@@ -126,7 +126,7 @@ test("context_index_ensure: round-trip, barrel origin=, reuse without refresh, b
   assert(_find_entry(&entries, `t/beta`, `beta_hi`).is_some(), "beta_hi is indexed");
   barrel := match(_find_entry(&entries, `t/alpha`, `alpha_add`), .Some(e) => e, .None => __yo_panic("the barrel re-export is indexed"));
   assert(barrel.origin == "t/alpha_api", `barrel origin= t/alpha_api, got '${barrel.origin}'`);
-  mods := context_index_load_modules(cache.clone(), key.clone(), io, exn);
+  mods := match(context_index_load_modules(cache.clone(), key.clone(), io), .Ok(v) => v, .Err(err) => exn.throw(err));
   assert(mods.len() == usize(3), `three modules, got ${mods.len().to_string()}`);
   (mut(saw_alpha) : bool) = false;
   (mut(i) : usize) = usize(0);
@@ -161,13 +161,13 @@ test("context_index_ensure: round-trip, barrel origin=, reuse without refresh, b
   // a refresh must replace it.
   index_path := Path.new(idx_dir.clone()).join(Path.new(String.from("index.txt"))).to_string();
   match(io.await(write_string(Path.new(&index_path), String.from("t/x\tsentinel\tfn\t()\t\n"), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
-  key2 := context_index_ensure(root.clone(), cache.clone(), false, String.new(), io, exn);
+  key2 := match(context_index_ensure(root.clone(), cache.clone(), false, String.new(), io), .Ok(v) => v, .Err(err) => exn.throw(err));
   assert(key2 == key, "reuse keeps the key");
-  reused := context_index_load(cache.clone(), key.clone(), io, exn);
+  reused := match(context_index_load(cache.clone(), key.clone(), io), .Ok(v) => v, .Err(err) => exn.throw(err));
   assert(_find_entry(&reused, `t/x`, `sentinel`).is_some(), "without refresh the index is not rebuilt");
-  key3 := context_index_ensure(&root, cache.clone(), true, String.new(), io, exn);
+  key3 := match(context_index_ensure(&root, cache.clone(), true, String.new(), io), .Ok(v) => v, .Err(err) => exn.throw(err));
   assert(key3 == key, "refresh keeps the key");
-  rebuilt := context_index_load(&cache, &key, io, exn);
+  rebuilt := match(context_index_load(&cache, &key, io), .Ok(v) => v, .Err(err) => exn.throw(err));
   assert(_find_entry(&rebuilt, `t/x`, `sentinel`).is_none(), "refresh rebuilds the index");
   (mut(fj) : usize) = usize(0);
   while(fj < files.len(), {
@@ -192,8 +192,8 @@ test("a module the evaluator cannot load is marked degraded", {
   _put(root.clone(), String.from("ok.yo"), String.from("//! Fine.\nfine :: (fn() -> i32)(i32(1));\nexport(fine);\n"), io, exn);
   _put(root.clone(), String.from("broken.yo"), String.from("//! Broken.\nbroken :: (fn() -> i32)(no_such_name);\nexport(broken);\n"), io, exn);
   cache := `${base}/cache`;
-  key := context_index_ensure(&root, cache.clone(), false, String.new(), io, exn);
-  mods := context_index_load_modules(&cache, &key, io, exn);
+  key := match(context_index_ensure(&root, cache.clone(), false, String.new(), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+  mods := match(context_index_load_modules(&cache, &key, io), .Ok(v) => v, .Err(err) => exn.throw(err));
   (mut(i) : usize) = usize(0);
   (mut(saw) : usize) = usize(0);
   while(i < mods.len(), {
@@ -355,10 +355,10 @@ test("context_tree_key: moves with the std the corpus is evaluated against; a st
   _put(base.clone(), String.from("std_a/a.yo"), String.from("a :: (fn() -> i32)(i32(1));\nexport(a);\n"), io, exn);
   _put(base.clone(), String.from("std_b/a.yo"), String.from("a :: (fn() -> i32)(i32(2));\nexport(a);\n"), io, exn);
   set_std_path_override(`${base}/std_a`);
-  k_a := context_tree_key(root.clone(), String.new(), io, exn);
-  k_a2 := context_tree_key(root.clone(), String.new(), io, exn);
+  k_a := match(context_tree_key(root.clone(), String.new(), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+  k_a2 := match(context_tree_key(root.clone(), String.new(), io), .Ok(v) => v, .Err(err) => exn.throw(err));
   set_std_path_override(`${base}/std_b`);
-  k_b := context_tree_key(root.clone(), String.new(), io, exn);
+  k_b := match(context_tree_key(root.clone(), String.new(), io), .Ok(v) => v, .Err(err) => exn.throw(err));
   set_std_path_override(&original);
   assert(k_a == k_a2, "same tree, same std: same key");
   assert(k_a != k_b, "same tree, a different std: a different key");

@@ -61,20 +61,10 @@ _doc_options :: (fn(input : &String, output_dir : &String, allow_token_only : bo
     allow_token_only : allow_token_only
   )
 );
-/// Run `run_doc`, unwinding any thrown error's text out as `.Some` (a
-/// handler is capture-free by design, so the outcome travels as the
-/// function's value, not through an outer variable).
-_run_doc_catching :: (fn(options : &DocCommandOptions, io : Io) -> Option(String))({
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(Option(String).Some(err.*.to_string()));
-      }
-    )
-  );
-  run_doc(options, io, exn);
-  Option(String).None
-});
+/// Run `run_doc`; its error's text as `.Some`, `.None` when it succeeds.
+_run_doc_catching :: (fn(options : &DocCommandOptions, io : Io) -> Option(String))(
+  match(run_doc(options, io), .Ok(_) => Option(String).None, .Err(err) => Option(String).Some(err.*.to_string()))
+);
 test("a degraded module fails the run unless --allow-token-only is passed", {
   // An IO failure fails the test. Each test binds its own handler: a fn may
   // not return one (a `ctl` handler cannot outlive its frame).
@@ -121,7 +111,7 @@ test("--allow-token-only renders, with members on their types and no unexported 
   base := td.path().to_string();
   root := _write_fixture(base.clone(), io, exn);
   out := `${base}/out2`;
-  run_doc(_doc_options(root.clone(), out.clone(), true), io, exn);
+  match(run_doc(_doc_options(root.clone(), out.clone(), true), io), .Ok(v) => v, .Err(err) => exn.throw(err));
   json_path := Path.new(out.clone()).join(Path.new(String.from("doc.json")));
   wrote := io.await(exists(&json_path, io), io);
   assert(wrote, "the opt-in run renders its output");
