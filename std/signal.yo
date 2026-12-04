@@ -10,7 +10,7 @@
 //! handler :: (fn(data : *u8) -> unit)({
 //!   println(`Caught SIGINT`);
 //! });
-//! on_signal(.Interrupt, handler);
+//! try(on_signal(.Interrupt, handler));
 //! ```
 //!
 //! ## Stability
@@ -30,7 +30,7 @@
 { IoError } :: import("./sys/errors");
 { on_signal : _on_signal, off_signal : _off_signal, SignalHandler } :: import("./sys/signal");
 { platform, Platform } :: import("./process");
-{ Error, AnyError, Exception } :: import("./error");
+{ Error, AnyError } :: import("./error");
 // ============================================================================
 // Signal enum
 // ============================================================================
@@ -95,25 +95,21 @@ _signal_num :: (fn(sig : &Signal) -> i32)(
 // on_signal / off_signal
 // ============================================================================
 /// Register a handler for the given signal.
-on_signal :: (fn(sig : &Signal, handler : SignalHandler, exn : Exception) -> unit)({
+on_signal :: (fn(sig : &Signal, handler : SignalHandler) -> Result(unit, IoError))({
   num := _signal_num(sig);
   r := _on_signal(num, handler);
   cond(
-    (r < i32(0)) => {
-      exn.throw(dyn(Box.new(IoError.from_errno(i32(0) - r))));
-    },
-    true => ()
-  );
+    (r < i32(0)) => .Err(IoError.from_errno(i32(0) - r)),
+    true => .Ok(())
+  )
 });
 /// Remove the handler for the given signal.
-off_signal :: (fn(sig : &Signal, exn : Exception) -> unit)({
+off_signal :: (fn(sig : &Signal) -> Result(unit, IoError))({
   num := _signal_num(sig);
   r := _off_signal(num);
   cond(
-    (r < i32(0)) => {
-      exn.throw(dyn(Box.new(IoError.from_errno(i32(0) - r))));
-    },
-    true => ()
-  );
+    (r < i32(0)) => .Err(IoError.from_errno(i32(0) - r)),
+    true => .Ok(())
+  )
 });
 export(SignalHandler, on_signal, off_signal);

@@ -7,17 +7,8 @@
 //! ```yo
 //! json :: import("std/encoding/json");
 //! { JsonValue } :: import("std/encoding/json");
-//! { Exception } :: import("std/error");
 //!
-//! exn := Exception(
-//!   throw : (
-//!     err -> {
-//!       unwind(());
-//!     }
-//!   )
-//! );
-//! v := json.parse(`{"x": 1}`);
-//! println(json.stringify(v));
+//! match(json.parse(`{"x": 1}`), .Ok(v) => println(json.stringify(&v)), .Err(_) => println("not JSON"));
 //! ```
 //!
 //! ## Which parse to call
@@ -25,10 +16,8 @@
 //! Three entry points, differing only in what they take: `json.parse(str)`
 //! for a literal, `json.parse_string(String)` for runtime text, and
 //! `json.parse_bytes(ArrayList(u8))` for a network body. All three funnel into
-//! one parser over BYTES and all three return `Result(JsonValue, JsonError)`.
-//! Each has a `*_exn` twin that throws through an `Exception` instead — take
-//! those only when the caller is already inside an effect scope, since D13
-//! makes the `Result` form the primary one.
+//! one parser over BYTES and all three return `Result(JsonValue, JsonError)`;
+//! `try(json.parse_string(&body))` passes a failure on.
 //!
 //! Parsing rejects trailing content: `[1,2][3,4]` is an error, not `[1,2]`.
 //!
@@ -53,7 +42,7 @@ pragma(Pragma.AllowMacroDef);
 { HashMap } :: import("../collections/hash-map");
 { assert } :: import("../assert");
 { snprintf } :: import("../libc/stdio");
-{ Error, AnyError, Exception } :: import("../error");
+{ Error, AnyError } :: import("../error");
 { Display } :: import("../fmt");
 utf8 :: import("./utf8");
 // ============================================================================
@@ -86,6 +75,8 @@ derive(
     .Other => `JSON error: ${msg}`
   )
 );
+/// `try` passes a `JsonError` on from a body whose error type is `AnyError`.
+impl(AnyError, From(JsonError)(from : (e -> dyn(Box.new(e)))));
 export(JsonError);
 // ============================================================================
 // JsonValue
@@ -1197,27 +1188,7 @@ parse :: (fn(s : &str) -> Result(JsonValue, JsonError))({
 parse_string :: (fn(s : &String) -> Result(JsonValue, JsonError))(
   parse_bytes(s.to_bytes())
 );
-/// `parse_bytes` as an effect, for callers already inside an effect
-/// scope. Same for the two below.
-parse_bytes_exn :: (fn(bytes : &ArrayList(u8), exn : Exception) -> JsonValue)(
-  match(parse_bytes(bytes), .Ok(v) => v, .Err(e) => exn.throw(dyn(Box.new(e))))
-);
-/// `parse` as an effect.
-parse_exn :: (fn(s : &str, exn : Exception) -> JsonValue)(
-  match(parse(s), .Ok(v) => v, .Err(e) => exn.throw(dyn(Box.new(e))))
-);
-/// `parse_string` as an effect.
-parse_string_exn :: (fn(s : &String, exn : Exception) -> JsonValue)(
-  match(parse_string(s), .Ok(v) => v, .Err(e) => exn.throw(dyn(Box.new(e))))
-);
-export(
-  parse,
-  parse_bytes,
-  parse_string,
-  parse_exn,
-  parse_bytes_exn,
-  parse_string_exn
-);
+export(parse, parse_bytes, parse_string);
 // ============================================================================
 // Serialisation
 // ============================================================================

@@ -21,7 +21,6 @@
 //! test that pins `Rng.new(42)`'s first draws must keep passing, so the
 //! algorithm and its constants will not change under a patch release.
 { ArrayList } :: import("./collections/array-list");
-{ Exception } :: import("./error");
 { random_u64 } :: import("./crypto/random");
 
 _PCG_MULT :: u64(6364136223846793005);
@@ -197,21 +196,14 @@ export(Rng);
 // ============================================================================
 /// 64 bits from the OS entropy source, or a fixed fallback if it fails.
 ///
-/// The fallback exists because seeding must not be able to throw — a
-/// `rand_u32()` that propagates an `Exception` would be unusable as the
+/// The fallback exists because seeding must not be able to fail — a
+/// `rand_u32()` that returns a `Result` would be unusable as the
 /// convenience it is meant to be. On every supported platform the entropy
 /// source is `getrandom`/`arc4random`/`BCryptGenRandom`, which do not fail
 /// for a process that is otherwise healthy.
-_entropy_u64 :: (fn() -> u64)({
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(_PCG_MULT);
-      }
-    )
-  );
-  random_u64(exn)
-});
+_entropy_u64 :: (fn() -> u64)(
+  random_u64().unwrap_or(_PCG_MULT)
+);
 /// The per-thread generator. Each thread gets its OWN `_RngState`, seeded from
 /// OS entropy on that thread's first draw — Rust's `thread_rng`, and what the
 /// `rand_*` functions below draw from.
