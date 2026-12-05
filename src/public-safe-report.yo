@@ -22,7 +22,7 @@ pragma(Pragma.AllowUnsafe);
 fs_file :: import("std/fs/file");
 fs_metadata :: import("std/fs/metadata");
 fs_walker :: import("std/fs/walker");
-{ Exception, IoExn } :: import("std/error");
+{ AnyError, Exception, IoExn } :: import("std/error");
 { current_dir : env_cwd } :: import("std/env");
 { is_class1_panic_method_name } :: import("./evaluator/memory-safety.yo");
 PublicSafeFinding :: struct(
@@ -718,25 +718,25 @@ scan_class1_extractions :: (fn(file : &String, src_str : &String, out : &mut Arr
 });
 /// The same .yo tree walk as unsafe-report.yo's (see its comment for the `.`
 /// and skip-set handling); deliberately duplicated rather than shared.
-_psr_walk_yo_files :: (fn(root : &String, io : Io, exn : Exception) -> Impl(Future(ArrayList(String), IoExn)))({
+_psr_walk_yo_files :: (fn(root : &String, io : Io) -> Impl(Future(Result(ArrayList(String), AnyError), Io)))({
   owned_root := root.clone();
-  io.async((e : IoExn) => {
+  io.async((e : Io) => {
     is_dot := (owned_root == ".");
     walk_root := if(is_dot, match(env_cwd(), .Ok(cp) => cp.to_string(), .Err(_) => String.from(".")), owned_root.clone());
-    exists := e.io.await(fs_file.exists(Path.new(walk_root.clone()), e.io), e.io);
+    exists := e.await(fs_file.exists(Path.new(walk_root.clone()), e), e);
     if(!exists, {
-      return(ArrayList(String).new());
+      return(.Ok(ArrayList(String).new()));
     });
-    md := match(e.io.await(fs_metadata.metadata(Path.new(walk_root.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    md := match(e.await(fs_metadata.metadata(Path.new(walk_root.clone()), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
     if(!md.is_dir(), {
       if(owned_root.ends_with(`.yo`), {
         single := ArrayList(String).new();
         single.push(owned_root.clone());
-        return(single);
+        return(.Ok(single));
       });
-      return(ArrayList(String).new());
+      return(.Ok(ArrayList(String).new()));
     });
-    entries := match(e.io.await(fs_walker.walk(Path.new(walk_root.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    entries := match(e.await(fs_walker.walk(Path.new(walk_root.clone()), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
     root_prefix_len := walk_root.len();
     collected := ArrayList(String).new();
     (i : usize) = usize(0);
@@ -764,14 +764,14 @@ _psr_walk_yo_files :: (fn(root : &String, io : Io, exn : Exception) -> Impl(Futu
       i = (i + usize(1));
     });
     collected.sort();
-    collected
+    .Ok(collected)
   })
 });
 /// Generate the report.
-generate_public_safe_report :: (fn(root_path : &String, io : Io, exn : Exception) -> Impl(Future(PublicSafeReport, IoExn)))({
+generate_public_safe_report :: (fn(root_path : &String, io : Io) -> Impl(Future(Result(PublicSafeReport, AnyError), Io)))({
   owned_root_path := root_path.clone();
-  io.async((e : IoExn) => {
-    files := e.io.await(_psr_walk_yo_files(owned_root_path.clone(), e.io, e.exn), e);
+  io.async((e : Io) => {
+    files := try(e.await(_psr_walk_yo_files(owned_root_path.clone(), e), e));
     findings := ArrayList(PublicSafeFinding).new();
     class1 := ArrayList(Class1Extraction).new();
     (public_decls_scanned : usize) = usize(0);
@@ -781,7 +781,7 @@ generate_public_safe_report :: (fn(root_path : &String, io : Io, exn : Exception
       file := files(fi).clone();
       if(!_should_skip_file(file.clone()), {
         files_scanned = (files_scanned + usize(1));
-        src := match(e.io.await(fs_file.read_to_string(Path.new(file.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+        src := match(e.await(fs_file.read_to_string(Path.new(file.clone()), e), e), .Ok(v) => v, .Err(err) => return(.Err(err)));
         decls := _extract_top_level_fn_decls(src.to_bytes());
         for(&decls, decl => {
           if(!decl.name.starts_with(`_`) && !_name_is_raw_pointer_api(decl.name.clone()), {
@@ -810,11 +810,11 @@ generate_public_safe_report :: (fn(root_path : &String, io : Io, exn : Exception
       findings : findings.len(),
       class1_ungated : class1_ungated
     );
-    PublicSafeReport(
+    .Ok(PublicSafeReport(
       findings : findings,
       class1 : class1,
       totals : totals
-    )
+    ))
   })
 });
 /// The class-1 section of the human format; empty when no scanned file has

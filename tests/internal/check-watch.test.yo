@@ -40,7 +40,7 @@ _round :: (
 )({
   mut(changed) := ArrayList(String).new();
   changed.push(lib_path.clone());
-  watch_round(&changed, files, std_path, io, exn)
+  match(watch_round(&changed, files, std_path, io), .Ok(v) => v, .Err(err) => exn.throw(err))
 });
 
 test("Phase C: watch_round rechecks the reverse closure, error -> fix -> clean", {
@@ -70,8 +70,8 @@ test("Phase C: watch_round rechecks the reverse closure, error -> fix -> clean",
   files.push(app_path.clone());
   files.push(lib_path.clone());
   // Initial pass: both clean, both cached (mm_load_file registers entries).
-  assert(mm_load_file(app_path.clone(), std_path.clone(), true, io, exn).ok, "initial app check should pass");
-  assert(mm_load_file(lib_path.clone(), std_path.clone(), true, io, exn).ok, "initial lib check should pass");
+  assert(match(mm_load_file(app_path.clone(), std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err)).ok, "initial app check should pass");
+  assert(match(mm_load_file(lib_path.clone(), std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err)).ok, "initial lib check should pass");
   // 1. Break lib on DISK (rename the export) -> the round must recheck the
   //    reverse closure and fail exactly the importer.
   match(io.await(write_string(Path.new(lib_path.clone()), String.from(_LIB_RENAMED), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
@@ -141,7 +141,7 @@ test("Phase 3a: mm_definitions_changed — comment/whitespace edits are no-ops, 
   _p1 := mm_invalidate_document(lib_path.clone());
   _p2 := mm_invalidate_document(app_path.clone());
   // Initial pass records the def hashes of the last walk.
-  assert(mm_load_file(app_path.clone(), std_path.clone(), true, io, exn).ok, "initial app check should pass");
+  assert(match(mm_load_file(app_path.clone(), std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err)).ok, "initial app check should pass");
   // 1. Same content on disk: no change.
   assert(
     match(
@@ -235,7 +235,7 @@ test("Phase 3a: mm_definitions_changed — comment/whitespace edits are no-ops, 
   files.push(lib_path.clone());
   mut(changed) := ArrayList(String).new();
   changed.push(lib_path.clone());
-  failed := watch_round(&changed, &files, std_path.clone(), io, exn);
+  failed := match(watch_round(&changed, &files, std_path.clone(), io), .Ok(v) => v, .Err(err) => exn.throw(err));
   assert(failed == usize(0), "comment-only round must not fail anything");
 });
 
@@ -279,7 +279,7 @@ test("Phase 3b: a body edit re-evaluates only the changed def + its dependents",
   _p2 := mm_invalidate_document(app_path.clone());
   mut(files) := ArrayList(String).new();
   files.push(app_path.clone());
-  assert(mm_load_file(app_path.clone(), std_path.clone(), true, io, exn).ok, "initial app check should pass");
+  assert(match(mm_load_file(app_path.clone(), std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err)).ok, "initial app check should pass");
   // Body edit: answer's constant moves. Per-def must re-evaluate exactly
   // `answer` (lib) and `main` (app, the def-edge dependent) — NOT `helper`
   // (unchanged, no dependent edge).
@@ -343,7 +343,7 @@ test("Phase 3b: a re-forced dependent reads its reference with .* as written", {
   _pre2 := mm_invalidate_document(app_path.clone());
   mut(files) := ArrayList(String).new();
   files.push(app_path.clone());
-  assert(mm_load_file(app_path.clone(), std_path.clone(), true, io, exn).ok, "initial app check should pass");
+  assert(match(mm_load_file(app_path.clone(), std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err)).ok, "initial app check should pass");
   // Body edit of `helper`: the round re-forces `walk`, which reads it.
   match(io.await(write_string(Path.new(lib_path.clone()), String.from(_DEREF_LIB_V2), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   failed := _round(lib_path.clone(), &files, std_path.clone(), io, exn);
@@ -376,7 +376,7 @@ test("Phase 3b: a signature edit takes the per-def path and the re-forced depend
   _pre2 := mm_invalidate_document(app_path.clone());
   mut(files) := ArrayList(String).new();
   files.push(app_path.clone());
-  assert(mm_load_file(app_path.clone(), std_path.clone(), true, io, exn).ok, "initial app check should pass");
+  assert(match(mm_load_file(app_path.clone(), std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err)).ok, "initial app check should pass");
   // Signature edit: answer takes a parameter now. The round re-forces exactly
   // `answer` and its def-edge dependent `main`; `main`'s trial re-derives the
   // call against the PATCHED slot (the importer's `lib_mod` shares the cached
@@ -455,9 +455,9 @@ test("Phase 3b: a DIRECTORY check attributes destructured reads to the right mod
   // sns registration is correct while lib is the latest mint), then mid is
   // checked as its own entry (its mint used to OVERWRITE the shared id),
   // then second's destructure of the cached lib looks the id up.
-  assert(mm_load_file(first_path.clone(), std_path.clone(), true, io, exn).ok, "first should pass");
-  assert(mm_load_file(mid_path.clone(), std_path.clone(), true, io, exn).ok, "mid should pass");
-  assert(mm_load_file(second_path.clone(), std_path.clone(), true, io, exn).ok, "second should pass");
+  assert(match(mm_load_file(first_path.clone(), std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err)).ok, "first should pass");
+  assert(match(mm_load_file(mid_path.clone(), std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err)).ok, "mid should pass");
+  assert(match(mm_load_file(second_path.clone(), std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err)).ok, "second should pass");
   // Body edit: the plan must treat BOTH destructured importers as
   // ordered-reader fallbacks — their copies cannot be patched in place.
   match(io.await(write_string(Path.new(lib_path.clone()), String.from(_P3B_LIB_V2), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
@@ -514,7 +514,7 @@ test("Phase 3b: a struct-field edit (type producer) falls back to file-level", {
   _p2 := mm_invalidate_document(app_path.clone());
   mut(files) := ArrayList(String).new();
   files.push(app_path.clone());
-  assert(mm_load_file(app_path.clone(), std_path.clone(), true, io, exn).ok, "initial app check should pass");
+  assert(match(mm_load_file(app_path.clone(), std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err)).ok, "initial app check should pass");
   // `P`'s field type moves: P is a type producer, so the round must take the
   // FILE-LEVEL path — zero per-def forces, app re-checked from a full reload.
   match(
@@ -617,7 +617,7 @@ test("Phase 3 re-bind: a destructured importer is re-bound, not dropped, and its
   _r3 := mm_invalidate_document(app_path.clone());
   mut(files) := ArrayList(String).new();
   files.push(app_path.clone());
-  assert(mm_load_file(app_path.clone(), std_path.clone(), true, io, exn).ok, "initial app check should pass");
+  assert(match(mm_load_file(app_path.clone(), std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err)).ok, "initial app check should pass");
   reader_key := `file://${reader_path}`;
   before_value := _def_int_value(reader_key.clone(), String.from("doubled"));
   assert(before_value == "2", `doubled should start at 2, was ${before_value}`);
@@ -667,7 +667,7 @@ test("Phase 3 re-bind: an import RENAME falls back instead of re-binding", {
   _n3 := mm_invalidate_document(app_path.clone());
   mut(files) := ArrayList(String).new();
   files.push(app_path.clone());
-  assert(mm_load_file(app_path.clone(), std_path.clone(), true, io, exn).ok, "initial renamed-import app check should pass");
+  assert(match(mm_load_file(app_path.clone(), std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err)).ok, "initial renamed-import app check should pass");
   match(io.await(write_string(Path.new(lib_path.clone()), String.from(_RB_LIB_V2), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   failed := _round(lib_path.clone(), &files, std_path.clone(), io, exn);
   assert(failed == usize(0), `renamed-import round must not fail: ${failed.to_string()}`);
@@ -697,7 +697,7 @@ test("Phase 3 re-bind: an ordered statement that computed with the old value fal
   _o3 := mm_invalidate_document(app_path.clone());
   mut(files) := ArrayList(String).new();
   files.push(app_path.clone());
-  assert(mm_load_file(app_path.clone(), std_path.clone(), true, io, exn).ok, "initial ordered-reader app check should pass");
+  assert(match(mm_load_file(app_path.clone(), std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err)).ok, "initial ordered-reader app check should pass");
   match(io.await(write_string(Path.new(lib_path.clone()), String.from(_RB_LIB_V2), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   failed := _round(lib_path.clone(), &files, std_path.clone(), io, exn);
   assert(failed == usize(0), `ordered-reader round must not fail: ${failed.to_string()}`);
@@ -736,7 +736,7 @@ test("Phase 3b: rule D1 re-judges a re-forced body — the reach memo answers on
   // `work` lives in lib.yo, whose table is gone once it loads: the spawned
   // closure in app.yo is judged from lib's end-of-load summary
   // (issues/fixed/check-cannot-see-function-bodies-from-other-modules.md).
-  assert(mm_load_file(app_path.clone(), std_path.clone(), true, io, exn).ok, "a thread closure calling a clean imported function must pass check");
+  assert(match(mm_load_file(app_path.clone(), std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err)).ok, "a thread closure calling a clean imported function must pass check");
   // `work` now pushes to the non-Send global `g`. The edit re-forces `work`
   // (same func id: definition ids are stable) and `main`; the reach memo of
   // the old body must not answer for the new one
@@ -787,7 +787,7 @@ test("Phase 3b: an edit re-judges the edited definition's same-module callers, t
   _p2 := mm_invalidate_document(app_path.clone());
   mut(files) := ArrayList(String).new();
   files.push(app_path.clone());
-  assert(mm_load_file(app_path.clone(), std_path.clone(), true, io, exn).ok, "initial same-module app check should pass");
+  assert(match(mm_load_file(app_path.clone(), std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err)).ok, "initial same-module app check should pass");
   match(io.await(write_string(Path.new(lib_path.clone()), String.from(_SMC_LIB_SIG), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   failed := _round(lib_path.clone(), &files, std_path.clone(), io, exn);
   assert(failed == usize(1), `a same-module caller of a re-typed definition must fail the round, failed=${failed.to_string()}`);
@@ -806,7 +806,7 @@ test("Phase 3b: an edit re-judges the edited definition's same-module callers, t
   _p4 := mm_invalidate_document(app_d1.clone());
   mut(files_d1) := ArrayList(String).new();
   files_d1.push(app_d1.clone());
-  assert(mm_load_file(app_d1.clone(), std_path.clone(), true, io, exn).ok, "initial same-module D1 app check should pass");
+  assert(match(mm_load_file(app_d1.clone(), std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err)).ok, "initial same-module D1 app check should pass");
   match(io.await(write_string(Path.new(lib_d1.clone()), String.from(_SMC_D1_REACH), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   failed3 := _round(lib_d1.clone(), &files_d1, std_path.clone(), io, exn);
   assert(failed3 == usize(1), `a thread closure reaching g through mid -> callee must fail the round, failed=${failed3.to_string()}`);
@@ -837,19 +837,19 @@ test("build --watch: invalidate_changed_files makes an edited import re-read on 
   _r1 := mm_invalidate_document(lib_path.clone());
   _r2 := mm_invalidate_document(reader_path.clone());
   _r3 := mm_invalidate_document(app_path.clone());
-  assert(mm_load_file(app_path.clone(), std_path.clone(), true, io, exn).ok, "initial app load should pass");
+  assert(match(mm_load_file(app_path.clone(), std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err)).ok, "initial app load should pass");
   reader_key := `file://${reader_path}`;
   assert(_def_int_value(reader_key.clone(), String.from("doubled")) == "2", "doubled starts at 2");
   match(io.await(write_string(Path.new(lib_path.clone()), String.from(_RB_LIB_V2), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   // The premise the watch loop has to handle: the warm cache serves the
   // edited import unchanged until something invalidates it.
-  assert(mm_load_file(app_path.clone(), std_path.clone(), true, io, exn).ok, "a warm reload should pass");
+  assert(match(mm_load_file(app_path.clone(), std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err)).ok, "a warm reload should pass");
   assert(_def_int_value(reader_key.clone(), String.from("doubled")) == "2", "without invalidation the cache still serves the old import");
   mut(changed) := ArrayList(String).new();
   changed.push(lib_path.clone());
   dropped := invalidate_changed_files(&changed, std_path.clone());
   assert(dropped >= usize(2), `the edited import and its importer must leave the cache, dropped ${dropped.to_string()}`);
-  assert(mm_load_file(app_path.clone(), std_path.clone(), true, io, exn).ok, "the reload after invalidation should pass");
+  assert(match(mm_load_file(app_path.clone(), std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err)).ok, "the reload after invalidation should pass");
   after := _def_int_value(reader_key.clone(), String.from("doubled"));
   assert(after == "4", `the reloaded importer must see helper() == 2, so doubled == 4, got ${after}`);
 });
@@ -875,7 +875,7 @@ test("watch: an edit that moves an inherent impl member to another line is not a
   _p1 := mm_invalidate_document(app_path.clone());
   mut(files) := ArrayList(String).new();
   files.push(app_path.clone());
-  assert(mm_load_file(app_path.clone(), std_path.clone(), true, io, exn).ok, "initial impl app check should pass");
+  assert(match(mm_load_file(app_path.clone(), std_path.clone(), true, io), .Ok(v) => v, .Err(err) => exn.throw(err)).ok, "initial impl app check should pass");
   sites_before := inherent_method_site_count();
   // `b` now starts one line lower: its previous site must not answer as a
   // first definition.

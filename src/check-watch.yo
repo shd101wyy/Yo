@@ -34,7 +34,7 @@ pragma(Pragma.AllowUnsafe);
 { HashSet } :: import("std/collections/hash-set");
 { metadata } :: import("std/fs/metadata");
 { Path } :: import("std/path");
-{ IoExn, Exception } :: import("std/error");
+{ AnyError, IoExn, Exception } :: import("std/error");
 { exit } :: import("std/process");
 { stdout, fflush } :: import("std/libc/stdio");
 env_mod :: import("std/env");
@@ -67,9 +67,8 @@ watch_round :: (
     changed : &ArrayList(String),
     files : &ArrayList(String),
     std_path : &String,
-    io : Io,
-    exn : Exception
-  ) -> usize
+    io : Io
+  ) -> Result(usize, AnyError)
 )({
   round_t0 := Instant.now();
   removed := HashSet(String).new();
@@ -247,7 +246,7 @@ watch_round :: (
         key := mm_resolve_entry_abs(fp.clone(), std_path.clone());
         if(removed.contains(&key), {
           rechecked = (rechecked + usize(1));
-          ok := mm_load_file(fp.clone(), std_path.clone(), true, io, exn).ok;
+          ok := try(mm_load_file(fp.clone(), std_path.clone(), true, io)).ok;
           cond(
             ok => println(`watch: ${fp} — OK`),
             true => {
@@ -278,7 +277,7 @@ watch_round :: (
   // Surface this round's warnings with the round's report; the stash is
   // taken, so the next round collects fresh (a fixed file stops warning).
   flush_user_warnings(std_path.clone(), get_global_cache_dir());
-  failed
+  .Ok(failed)
 });
 /// Read changed paths from stdin (one per line, until EOF), run ONE round,
 /// exit with the round's failure count. The harness-facing `--watch-once`.
@@ -286,10 +285,9 @@ run_watch_once :: (
   fn(
     files : &ArrayList(String),
     std_path : &String,
-    io : Io,
-    exn : Exception
-  ) -> unit
-)({
+    io : Io
+  ) -> Result(unit, AnyError)
+)({ exn := Exception(throw : (err -> unwind(.Err(err))));
   changed := ArrayList(String).new();
   rd := BufReader(Stdin).new(stdin());
   // `read_line`'s future borrows `rd`, so its bundle must be a place (E0910).
@@ -312,7 +310,7 @@ run_watch_once :: (
       }
     );
   });
-  failed := watch_round(&changed, files, std_path, io, exn);
+  failed := try(watch_round(&changed, files, std_path, io));
   exit(failed);
 });
 /// Fill `stats` with the current `"${mtime}:${size}"` per path.
@@ -388,9 +386,8 @@ run_check_watch :: (
     files : &ArrayList(String),
     std_path : &String,
     poll_ms : u64,
-    io : Io,
-    exn : Exception
-  ) -> unit
+    io : Io
+  ) -> Result(unit, AnyError)
 )({
   stats := HashMap(String, String).new();
   watch_snapshot(files, &mut stats, io);
@@ -418,10 +415,10 @@ run_check_watch :: (
       println(String.from("watch: a std/prelude file changed — restart the watch (the cached prelude env cannot be invalidated in-process)"));
       exit(usize(2));
     });
-    _r := watch_round(&changed, files, std_path, io, exn);
+    _r := try(watch_round(&changed, files, std_path, io));
     ()
   });
-});
+ .Ok(()) });
 /// `yo build --watch`'s round preparation: drop every changed file's module
 /// and its reverse import closure (B1 + B2) from the warm module cache, so the
 /// round's in-process artifact compiles re-read them. Without it the round

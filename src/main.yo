@@ -457,10 +457,9 @@ collect_module_deps :: (
     std_base : &String,
     visited : &mut ArrayList(String),
     all_exprs : &mut ArrayList(AstExpr),
-    io : Io,
-    exn : Exception
-  ) -> unit
-)({
+    io : Io
+  ) -> Result(unit, AnyError)
+)({ exn := Exception(throw : (err -> unwind(.Err(err))));
   // Standard library imports: when std_base is empty, skip (legacy behavior —
   // codegen handles std symbols via the C preamble). When std_base is set,
   // rewrite `std/foo` → `{std_base}/foo` and follow it like a regular dep so
@@ -469,7 +468,7 @@ collect_module_deps :: (
   (effective_base : String) = base_dir.clone();
   if(path_str.starts_with("std/"), {
     if(std_base.len() == usize(0), {
-      return(());
+      return(.Ok(()));
     });
     rest := path_str.substring(usize(4), path_str.len());
     effective_path = rest.clone();
@@ -488,7 +487,7 @@ collect_module_deps :: (
   // set, std/ resolves into std_base and these paths should be followed.
   if((std_base.len() == usize(0)) &&
     abs_path_raw.clone().starts_with(String.from("std/")), {
-    return(());
+    return(.Ok(()));
   });
   // Handle directory modules: if path.yo doesn't exist but path/index.yo does, use the latter.
   (abs_path : String) = abs_path_raw.clone();
@@ -504,7 +503,7 @@ collect_module_deps :: (
         abs_path = index_path;
       },
       true => {
-        return(());
+        return(.Ok(()));
       }
     );
   });
@@ -525,7 +524,7 @@ collect_module_deps :: (
     );
   });
   if(already_visited, {
-    return(());
+    return(.Ok(()));
   });
   // Mark as visited before recursing (prevents infinite loops on cycles)
   visited.push(abs_path.clone());
@@ -536,7 +535,7 @@ collect_module_deps :: (
     .Some(p) => p.to_string()
   );
   // Read and parse the imported module
-  src_bytes := match(io.await(read(Path.new(abs_path.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+  src_bytes := match(io.await(read(Path.new(abs_path.clone()), io), io), .Ok(v) => v, .Err(err) => return(.Err(err)));
   src := String.from_bytes(src_bytes);
   mod_exprs := parse(&src, mod_base_dir.clone(), exn);
   // Recursively collect dependencies of this module first (post-order DFS)
@@ -551,15 +550,14 @@ collect_module_deps :: (
         extract_import_path(&e),
         .None => (),
         .Some(child_path) => {
-          recur(
+          try(recur(
             child_path.clone(),
             mod_base_dir.clone(),
             std_base,
             visited,
             all_exprs,
-            io,
-            exn
-          );
+            io
+          ));
         }
       )
     );
@@ -576,7 +574,7 @@ collect_module_deps :: (
       }
     );
   });
-});
+ .Ok(()) });
 /// Resolve a path for exclude comparison: make it absolute against the cwd,
 /// normalize separators to `/`, and fold `.`/`..` segments.
 _resolve_for_match :: (fn(p : &String) -> String)({
@@ -631,17 +629,17 @@ _resolve_for_match :: (fn(p : &String) -> String)({
 /// may be replaced: in-process compiles (`build --watch`, `YO_TEST_IN_PROCESS`,
 /// the warm selfcheck) must come back to their caller.
 (mut(g_compile_may_exec_cc) : bool) = false;
-_index_std_exports :: (fn(std_path : &String, io : Io, exn : Exception) -> unit)({
+_index_std_exports :: (fn(std_path : &String, io : Io) -> Result(unit, AnyError))({
   if(g_std_exports_indexed, {
-    return(());
+    return(.Ok(()));
   });
   g_std_exports_indexed = true;
-  _index_std_dir(std_path.clone(), std_path.clone(), io, exn);
-});
+  try(_index_std_dir(std_path.clone(), std_path.clone(), io));
+ .Ok(()) });
 _index_std_dir :: (
-  fn(root : &String, dir : &String, io : Io, exn : Exception) -> unit
+  fn(root : &String, dir : &String, io : Io) -> Result(unit, AnyError)
 )({
-  entries := match(io.await(read_dir(Path.new(dir.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+  entries := match(io.await(read_dir(Path.new(dir.clone()), io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
   files := ArrayList(String).new();
   dirs := ArrayList(String).new();
   (has_index : bool) = false;
@@ -690,7 +688,7 @@ _index_std_dir :: (
     if(spec == "std/prelude", {
       continue;
     });
-    text := String.from_bytes(match(read_file_sync(full.clone()), .Ok(v) => v, .Err(err) => exn.throw(err)));
+    text := String.from_bytes(match(read_file_sync(full.clone()), .Ok(v) => v, .Err(err) => return(.Err(err))));
     lines := text.split(String.from("\n"));
     (buf : String) = String.new();
     (collecting : bool) = false;
@@ -726,10 +724,10 @@ _index_std_dir :: (
   });
   (di : usize) = usize(0);
   while(di < dirs.len(), {
-    match(dirs.get_cloned(di), .Some(d) => recur(root.clone(), `${dir}/${d}`, io, exn), .None => ());
+    match(dirs.get_cloned(di), .Some(d) => try(recur(root.clone(), `${dir}/${d}`, io)), .None => ());
     di = (di + usize(1));
   });
-});
+ .Ok(()) });
 /// In-place insertion sort — the lists are directory listings.
 _sort_strings :: (fn(xs : &mut ArrayList(String)) -> unit)({
   (i : usize) = usize(1);
@@ -748,11 +746,10 @@ _walk_check_dir :: (
   fn(
     dir : &String,
     out : &mut ArrayList(String),
-    io : Io,
-    exn : Exception
-  ) -> unit
+    io : Io
+  ) -> Result(unit, AnyError)
 )({
-  entries := match(io.await(read_dir(Path.new(dir.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+  entries := match(io.await(read_dir(Path.new(dir.clone()), io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
   (n : usize) = entries.len();
   (i : usize) = usize(0);
   while(i < n, {
@@ -775,7 +772,7 @@ _walk_check_dir :: (
               true => false
             );
             if(!skip, {
-              recur(&full, out, io, exn);
+              try(recur(&full, out, io));
             });
           },
           .File => {
@@ -792,7 +789,7 @@ _walk_check_dir :: (
       }
     );
   });
-});
+ .Ok(()) });
 /// Collect every `.yo` file at or under `path_str`. If `path_str` is a
 /// file, returns `[path_str]`. If it's a directory, walks recursively
 /// and returns sorted absolute paths. `.test.yo` files are included
@@ -803,19 +800,18 @@ collect_check_files :: (
   fn(
     path_str : &String,
     excludes : &ArrayList(String),
-    io : Io,
-    exn : Exception
-  ) -> ArrayList(String)
+    io : Io
+  ) -> Result(ArrayList(String), AnyError)
 )({
   raw := ArrayList(String).new();
-  meta := match(io.await(metadata(Path.new(path_str.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+  meta := match(io.await(metadata(Path.new(path_str.clone()), io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
   cond(
     meta.is_file() => {
       if(path_str.ends_with(String.from(".yo")) || path_str.ends_with(String.from(".test.yo")), {
         raw.push(path_str.clone());
       });
     },
-    meta.is_dir() => _walk_check_dir(path_str, &mut raw, io, exn),
+    meta.is_dir() => try(_walk_check_dir(path_str, &mut raw, io)),
     true => ()
   );
   // ANCHORED exclude matching: both sides resolve against the cwd, and a file
@@ -857,7 +853,7 @@ collect_check_files :: (
   // prelude was reached as a target before its dependents — a lottery.
   // See issues/fixed/seed-built-stage1-array-fill-method-miss.md.
   out.sort();
-  out
+  .Ok(out)
 });
 /// Run the evaluator against a single `.yo` file. Returns `true` on
 /// success; on any thrown evaluator error, `mm_load_file`'s local exception
@@ -891,7 +887,7 @@ collect_check_files :: (
 /// annotated std/collections made every tier-1 `check ./std` red in
 /// solver-less environments).
 _run_contract_verification :: (
-  fn(io : Io, exn : Exception, strict_missing_solver : bool, record_guard_sites : bool, jobs : usize) -> bool
+  fn(io : Io, strict_missing_solver : bool, record_guard_sites : bool, jobs : usize) -> bool
 )({
   // 5b: every compile starts with an empty proved-site table (watch rounds).
   clear_proved_guard_sites();
@@ -967,9 +963,8 @@ check_single_file :: (
   fn(
     input_path : &String,
     std_path : &String,
-    io : Io,
-    exn : Exception
-  ) -> bool
+    io : Io
+  ) -> Result(bool, AnyError)
 )({
   // V3: arm this file as THE verification target (both path spellings —
   // Token.module_path is the path exactly as passed in, imported modules'
@@ -980,7 +975,7 @@ check_single_file :: (
   targets.push(input_path.clone());
   targets.push(mm_resolve_entry_abs(input_path.clone(), std_path.clone()));
   set_verify_target_paths(&targets);
-  outcome := mm_load_file(input_path, std_path, true, io, exn);
+  outcome := try(mm_load_file(input_path, std_path, true, io));
   if(!outcome.ok, {
     // The loader's handlers only stash the rendered diagnostic (the P1
     // single-print rule, plans/reference/ERROR_DIAGNOSTICS_OVERHAUL.md D2) — check's
@@ -990,11 +985,11 @@ check_single_file :: (
       .Some(rendered) => emit_rendered_text(&rendered),
       .None => eprintln(`check: error in: ${input_path} (no diagnostic recorded)`)
     );
-    return(false);
+    return(.Ok(false));
   });
   // check measures evaluator coverage — solver-less environments pass the
   // verify-mode files with the loud hint (see the header comment).
-  _run_contract_verification(io, exn, false, false, available_parallelism())
+  .Ok(_run_contract_verification(io, false, false, available_parallelism()))
 });
 /// The argv entry following index `i` (the value of a `--flag value` pair), or
 /// "" if `i` is the last argument. Used by the `compile` flag parser.
@@ -1005,13 +1000,12 @@ _arg_val :: (fn(argv : &ArrayList(String), i : usize) -> String)(
 /// (`yo compile -o` with nothing after silently produced an empty output name
 /// and a `.c` sidecar named `.c`).
 _arg_val_req :: (
-  fn(argv : &ArrayList(String), i : usize, flag : &String, exn : Exception) -> String
+  fn(argv : &ArrayList(String), i : usize, flag : &String) -> Result(String, AnyError)
 )({
   if((i + usize(1)) < argv.len(), {
-    return(argv(i + usize(1)).clone());
+    return(.Ok(argv(i + usize(1)).clone()));
   });
-  exn.throw(dyn(Box.new(`compile: option '${flag}' requires a value`)));
-  String.from("")
+  return(.Err(dyn(Box.new(`compile: option '${flag}' requires a value`))))
 });
 /// Run the `check` subcommand — evaluator-only.
 ///
@@ -1062,12 +1056,12 @@ derive(_PendingFix, Clone);
 /// position backwards so an earlier edit cannot invalidate a later span.
 /// Returns the number applied.
 _apply_fixes_to_file :: (
-  fn(path : &String, fixes : &mut ArrayList(_PendingFix), io : Io, exn : Exception) -> usize
+  fn(path : &String, fixes : &mut ArrayList(_PendingFix), io : Io) -> Result(usize, AnyError)
 )({
   if(fixes.len() == usize(0), {
-    return(usize(0));
+    return(.Ok(usize(0)));
   });
-  src := String.from_bytes(match(io.await(read(Path.new(path.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err)));
+  src := String.from_bytes(match(io.await(read(Path.new(path.clone()), io), io), .Ok(v) => v, .Err(err) => return(.Err(err))));
   lines := src.split(String.from("\n"));
   // Descending by (row, col): a later edit on the same line must be applied
   // before an earlier one, or its column would have shifted.
@@ -1106,8 +1100,8 @@ _apply_fixes_to_file :: (
     );
     fi = (fi + usize(1));
   });
-  match(io.await(write_string(Path.new(path.clone()), lines.join(String.from("\n")), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
-  applied
+  match(io.await(write_string(Path.new(path.clone()), lines.join(String.from("\n")), io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+  .Ok(applied)
 });
 /// `parse`, or `.None` when the file does not parse.
 _parse_or_none :: (fn(src : &String, file : &String) -> Option(ArrayList(AstExpr)))({
@@ -1487,7 +1481,7 @@ _mn_new_path :: (fn(p : &String, ren : &HashMap(String, String)) -> String)({
 /// refused before anything is written (plans/archive/KEBAB_CASE_NAMES.md
 /// Part C, VERDICTS-67).
 _run_module_names :: (
-  fn(target_paths : &ArrayList(String), excludes : &ArrayList(String), dry_run : bool, io : Io, exn : Exception) -> unit
+  fn(target_paths : &ArrayList(String), excludes : &ArrayList(String), dry_run : bool, io : Io) -> Result(unit, AnyError)
 )({
   // The files, each with the directory its names are counted from (a file
   // target names only itself).
@@ -1498,7 +1492,7 @@ _run_module_names :: (
   (mut(ti) : usize) = usize(0);
   while(ti < target_paths.len(), ti = (ti + usize(1)), {
     target_abs := _resolve_for_match(&target_paths(ti));
-    found := collect_check_files(&target_paths(ti), excludes, io, exn);
+    found := try(collect_check_files(&target_paths(ti), excludes, io));
     is_file_target := ((found.len() == usize(1)) && (_resolve_for_match(&found(usize(0))) == target_abs));
     (mut(fi) : usize) = usize(0);
     while(fi < found.len(), fi = (fi + usize(1)), {
@@ -1512,7 +1506,7 @@ _run_module_names :: (
     });
   });
   if(files.len() == usize(0), {
-    exn.throw(dyn(Box.new(`fix: no .yo files found`)));
+    return(.Err(dyn(Box.new(`fix: no .yo files found`))));
   });
   // The rename map: old absolute path → new name, for files and
   // directories; `ren_order` keeps the discovery order for printing.
@@ -1592,9 +1586,9 @@ _run_module_names :: (
     pkg := match(
       load_manifest(m_path.clone()),
       .Ok(m) => m.name.clone(),
-      .Err(err) => exn.throw(dyn(Box.new(`fix: ${err.*.to_string()}`)))
+      .Err(err) => return(.Err(dyn(Box.new(`fix: ${err.*.to_string()}`))))
     );
-    text := String.from_bytes(match(io.await(read(Path.new(m_path.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err)));
+    text := String.from_bytes(match(io.await(read(Path.new(m_path.clone()), io), io), .Ok(v) => v, .Err(err) => return(.Err(err))));
     mut(lines) := text.split(String.from("\n"));
     entries := _mn_modules_lines(&lines);
     keys := ArrayList(String).new();
@@ -1633,13 +1627,13 @@ _run_module_names :: (
     while(ck < conflicts.len(), ck = (ck + usize(1)), {
       println(&conflicts(ck));
     });
-    exn.throw(dyn(Box.new(`fix: ${conflicts.len().to_string()} name(s) cannot be renamed; nothing was written`)));
+    return(.Err(dyn(Box.new(`fix: ${conflicts.len().to_string()} name(s) cannot be renamed; nothing was written`))));
   });
   // Resolve as the evaluator resolves: the std the files would import and
   // the manifest's import roots.
   prefer_entry_std_root(&files);
   std_abs := _resolve_for_match(resolve_std_path());
-  mm_register_manifest_import_roots(files(usize(0)).clone(), exn);
+  try(mm_register_manifest_import_roots(files(usize(0)).clone()));
   // The edits, per file, and what each rewritten import must reach after
   // the renames.
   edits_per_file := ArrayList(ArrayList(_PendingFix)).new();
@@ -1655,7 +1649,7 @@ _run_module_names :: (
   while(fk < files.len(), fk = (fk + usize(1)), {
     file := files(fk).clone();
     fixes := ArrayList(_PendingFix).new();
-    src := String.from_bytes(match(io.await(read(Path.new(file.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err)));
+    src := String.from_bytes(match(io.await(read(Path.new(file.clone()), io), io), .Ok(v) => v, .Err(err) => return(.Err(err))));
     match(
       _parse_or_none(&src, &file),
       .None => {
@@ -1781,13 +1775,13 @@ _run_module_names :: (
     while(wk < files.len(), wk = (wk + usize(1)), {
       if(edits_per_file(wk).len() > usize(0), {
         mut(file_fixes) := edits_per_file(wk).clone();
-        _apply_fixes_to_file(files(wk).clone(), &mut file_fixes, io, exn);
+        try(_apply_fixes_to_file(files(wk).clone(), &mut file_fixes, io));
       });
     });
     (mut(wm) : usize) = usize(0);
     while(wm < manifests.len(), wm = (wm + usize(1)), {
       if(!manifest_texts(wm).is_empty(), {
-        match(io.await(write_string(Path.new(manifests(wm).clone()), manifest_texts(wm).clone(), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+        match(io.await(write_string(Path.new(manifests(wm).clone()), manifest_texts(wm).clone(), io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
       });
     });
     order := ArrayList(String).new();
@@ -1820,15 +1814,15 @@ _run_module_names :: (
       if(_mn_base(&old_).to_lowercase() == nm, {
         // Two steps, so a case-insensitive filesystem sees a real move.
         tmp := `${dst}.yo-rename-tmp`;
-        match(io.await(rename(&Path.new(old_.clone()), &Path.new(tmp.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
-        match(io.await(rename(&Path.new(&tmp), &Path.new(&dst), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+        match(io.await(rename(&Path.new(old_.clone()), &Path.new(tmp.clone()), io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+        match(io.await(rename(&Path.new(&tmp), &Path.new(&dst), io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
       }, {
-        match(io.await(rename(&Path.new(old_.clone()), &Path.new(&dst), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+        match(io.await(rename(&Path.new(old_.clone()), &Path.new(&dst), io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
       });
     });
     // Every rewritten import must reach the renamed file from the renamed
     // importer, through the rewritten manifest.
-    mm_register_manifest_import_roots(_mn_new_path(&files(usize(0)), &ren), exn);
+    try(mm_register_manifest_import_roots(_mn_new_path(&files(usize(0)), &ren)));
     (mut(n_bad) : usize) = usize(0);
     (mut(vk) : usize) = usize(0);
     while(vk < verify_file.len(), vk = (vk + usize(1)), {
@@ -1844,7 +1838,7 @@ _run_module_names :: (
       });
     });
     if(n_bad > usize(0), {
-      exn.throw(dyn(Box.new(`fix: ${n_bad.to_string()} rewritten import(s) do not resolve; see above`)));
+      return(.Err(dyn(Box.new(`fix: ${n_bad.to_string()} rewritten import(s) do not resolve; see above`))));
     });
   });
   verb := if(dry_run, String.from("would rename"), String.from("renamed"));
@@ -1855,9 +1849,9 @@ _run_module_names :: (
     `fix: ${verb} ${n_files.to_string()} file(s) and ${n_dirs.to_string()} directory(ies); ${verb2} ${n_imports.to_string()} import(s)${repointed_part}, ${n_modules.to_string()} [modules] entry(ies) and ${n_roots.to_string()} build.yo root(s)`
   );
   if(n_unparsed > usize(0), {
-    exn.throw(dyn(Box.new(`fix: ${n_unparsed.to_string()} file(s) do not parse; their imports were not rewritten`)));
+    return(.Err(dyn(Box.new(`fix: ${n_unparsed.to_string()} file(s) do not parse; their imports were not rewritten`))));
   });
-});
+ .Ok(()) });
 /// `yo fix <path> [--dry-run]` — apply the mechanical repairs the compiler
 /// already computed (plans/archive/LLM_FRIENDLY_TOOLCHAIN_AND_SYNTAX.md §2).
 ///
@@ -1870,12 +1864,11 @@ _run_module_names :: (
 run_fix :: (
   fn(
     argv : &ArrayList(String),
-    io : Io,
-    exn : Exception
-  ) -> unit
+    io : Io
+  ) -> Result(unit, AnyError)
 )({
   if(argv.len() < usize(3), {
-    exn.throw(dyn(Box.new(`fix: missing input file. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--future-io-row] [--errors-as-values [--callers PATH]...]`)));
+    return(.Err(dyn(Box.new(`fix: missing input file. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--future-io-row] [--errors-as-values [--callers PATH]...]`))));
   });
   target_paths := ArrayList(String).new();
   (dry_run : bool) = false;
@@ -1896,7 +1889,7 @@ run_fix :: (
       (a == "--target") => {
         next_t := (ai + usize(1));
         if(next_t >= argv.len(), {
-          exn.throw(dyn(Box.new(`fix: --target takes a target triple, e.g. x86_64-pc-windows-msvc`)));
+          return(.Err(dyn(Box.new(`fix: --target takes a target triple, e.g. x86_64-pc-windows-msvc`))));
         });
         target_triple = argv(next_t).clone();
         ai = (ai + usize(2));
@@ -1916,7 +1909,7 @@ run_fix :: (
       (a == "--callers") => {
         next_c := (ai + usize(1));
         if(next_c >= argv.len(), {
-          exn.throw(dyn(Box.new(`fix: --callers takes a path whose calls of the converted functions are adapted`)));
+          return(.Err(dyn(Box.new(`fix: --callers takes a path whose calls of the converted functions are adapted`))));
         });
         caller_paths.push(argv(next_c).clone());
         ai = (ai + usize(2));
@@ -1931,7 +1924,7 @@ run_fix :: (
         });
       },
       a.starts_with(String.from("-")) => {
-        exn.throw(dyn(Box.new(`fix: unknown option '${a}'. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--future-io-row] [--errors-as-values [--callers PATH]...]`)));
+        return(.Err(dyn(Box.new(`fix: unknown option '${a}'. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--future-io-row] [--errors-as-values [--callers PATH]...]`))));
       },
       true => {
         target_paths.push(a.clone());
@@ -1940,13 +1933,13 @@ run_fix :: (
     );
   });
   if(target_paths.len() == usize(0), {
-    exn.throw(dyn(Box.new(`fix: missing input file. Usage: yo fix <input.yo | dir>... [--dry-run]`)));
+    return(.Err(dyn(Box.new(`fix: missing input file. Usage: yo fix <input.yo | dir>... [--dry-run]`))));
   });
   // `--module-names` renames files and rewrites the path strings that reach
   // them; it evaluates nothing, so it runs before the prelude is loaded.
   if(module_names, {
-    _run_module_names(&target_paths, &excludes, dry_run, io, exn);
-    return(());
+    try(_run_module_names(&target_paths, &excludes, dry_run, io));
+    return(.Ok(()));
   });
   // Evaluate for TARGET, as `compile --target` does: std's
   // `cond(platform == ...)` arms are selected during evaluation, so a repair
@@ -1958,7 +1951,7 @@ run_fix :: (
         set_current_target(&t);
         set_target_pointer_size(t.pointer_size_bits);
       },
-      .Err(e) => exn.throw(dyn(Box.new(`fix: ${e}`)))
+      .Err(e) => return(.Err(dyn(Box.new(`fix: ${e}`))))
     );
   });
   // Several paths are evaluated in ONE session.
@@ -1971,7 +1964,7 @@ run_fix :: (
       target_path.push_str(" ");
     });
     target_path.push_string(&target_paths(tpi));
-    found := collect_check_files(&target_paths(tpi), &excludes, io, exn);
+    found := try(collect_check_files(&target_paths(tpi), &excludes, io));
     (fdi : usize) = usize(0);
     while(fdi < found.len(), fdi = (fdi + usize(1)), {
       if(!seen_files.contains(&found(fdi)), {
@@ -1981,12 +1974,12 @@ run_fix :: (
     });
   });
   if(files.len() == usize(0), {
-    exn.throw(dyn(Box.new(`fix: no .yo files found at ${target_path}`)));
+    return(.Err(dyn(Box.new(`fix: no .yo files found at ${target_path}`))));
   });
   // `--future-io-row` drops the spelled `Io` row (the E-6 ruling, step
   // E-6a; src/fix-future-io-row.yo).
   if(future_io_row, {
-    rewritten_io := run_fix_future_io_row(&files, dry_run, io, exn);
+    rewritten_io := try(run_fix_future_io_row(&files, dry_run, io));
     if(!dry_run, {
       (rii : usize) = usize(0);
       while(rii < rewritten_io.len(), rii = (rii + usize(1)), {
@@ -1994,10 +1987,10 @@ run_fix :: (
         fmt_argv_io.push(String.from("yo"));
         fmt_argv_io.push(String.from("fmt"));
         fmt_argv_io.push(rewritten_io(rii).clone());
-        run_fmt(&fmt_argv_io, io, exn);
+        try(run_fmt(&fmt_argv_io, io));
       });
     });
-    return(());
+    return(.Ok(()));
   });
   // `--errors-as-values` converts the definitions in the paths and adapts
   // their calls there and under `--callers` (plans/backlog/ERRORS_AS_VALUES.md
@@ -2006,7 +1999,7 @@ run_fix :: (
     mut(callers) := ArrayList(String).new();
     (cpi : usize) = usize(0);
     while(cpi < caller_paths.len(), cpi = (cpi + usize(1)), {
-      found_c := collect_check_files(&caller_paths(cpi), &excludes, io, exn);
+      found_c := try(collect_check_files(&caller_paths(cpi), &excludes, io));
       (fci : usize) = usize(0);
       while(fci < found_c.len(), fci = (fci + usize(1)), {
         if(!seen_files.contains(&found_c(fci)), {
@@ -2022,26 +2015,26 @@ run_fix :: (
           set_current_target(&t);
           set_target_pointer_size(t.pointer_size_bits);
         },
-        .Err(e) => exn.throw(dyn(Box.new(`fix: ${e}`)))
+        .Err(e) => return(.Err(dyn(Box.new(`fix: ${e}`))))
       );
     });
-    rewritten := run_fix_errors_as_values(&files, &callers, dry_run, io, exn);
+    rewritten := try(run_fix_errors_as_values(&files, &callers, dry_run, io));
     if(!dry_run, {
       (rwi : usize) = usize(0);
       while(rwi < rewritten.len(), rwi = (rwi + usize(1)), {
-        fixed_src := String.from_bytes(match(io.await(read(Path.new(rewritten(rwi).clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err)));
+        fixed_src := String.from_bytes(match(io.await(read(Path.new(rewritten(rwi).clone()), io), io), .Ok(v) => v, .Err(err) => return(.Err(err))));
         if(_parse_or_none(&fixed_src, &rewritten(rwi)).is_some(), {
           mut(fmt_argv) := ArrayList(String).new();
           fmt_argv.push(String.from("yo"));
           fmt_argv.push(String.from("fmt"));
           fmt_argv.push(rewritten(rwi).clone());
-          run_fmt(&fmt_argv, io, exn);
+          try(run_fmt(&fmt_argv, io));
         }, {
           println(`fix: errors-as-values: ${rewritten(rwi)} does not parse after the rewrite; fix it by hand`);
         });
       });
     });
-    return(());
+    return(.Ok(()));
   });
   // Same rule as `check`: a std tree is evaluated against its own root, not
   // the std the resolver found beside the binary
@@ -2053,10 +2046,10 @@ run_fix :: (
   // env: the reload then failed before reaching the target file, so the only
   // stashed diagnostics belonged to another path and `fix` reported "nothing
   // to fix" on a file `check` rejects.
-  if(!mm_preload_prelude(std_path.clone(), false, io, exn), {
-    exn.throw(dyn(Box.new(`fix: could not load the prelude from ${std_path}`)));
+  if(!try(mm_preload_prelude(std_path.clone(), false, io)), {
+    return(.Err(dyn(Box.new(`fix: could not load the prelude from ${std_path}`))));
   });
-  _index_std_exports(std_path.clone(), io, exn);
+  try(_index_std_exports(std_path.clone(), io));
   (total_applied : usize) = usize(0);
   (pass : usize) = usize(0);
   (progress : bool) = true;
@@ -2101,7 +2094,7 @@ run_fix :: (
     while(fi < files.len(), {
       file := match(files.get_cloned(fi), .Some(f) => f, .None => String.new());
       fi = (fi + usize(1));
-      outcome := mm_load_file(file.clone(), std_path.clone(), false, io, exn);
+      outcome := try(mm_load_file(file.clone(), std_path.clone(), false, io));
       fix_dbg := proc_env.var(`YO_DEBUG_FIX`).is_ok();
       if(outcome.ok, {
         if(fix_dbg, {
@@ -2192,7 +2185,7 @@ run_fix :: (
         );
       });
       if(!dry_run && (pending.len() > usize(0)), {
-        n_applied := _apply_fixes_to_file(file.clone(), &mut pending, io, exn);
+        n_applied := try(_apply_fixes_to_file(file.clone(), &mut pending, io));
         if(n_applied > usize(0), {
           total_applied = (total_applied + announced.len());
           progress = true;
@@ -2206,13 +2199,13 @@ run_fix :: (
           // the next one (two compound assignments, E0010), and `fmt` exits
           // the process on a file it cannot parse: the pass whose repair
           // makes the file parse formats it.
-          fixed_src := String.from_bytes(match(io.await(read(Path.new(file.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err)));
+          fixed_src := String.from_bytes(match(io.await(read(Path.new(file.clone()), io), io), .Ok(v) => v, .Err(err) => return(.Err(err))));
           if(_parse_or_none(&fixed_src, &file).is_some(), {
             fmt_argv := ArrayList(String).new();
             fmt_argv.push(String.from("yo"));
             fmt_argv.push(String.from("fmt"));
             fmt_argv.push(file.clone());
-            run_fmt(&fmt_argv, io, exn);
+            try(run_fmt(&fmt_argv, io));
           });
         });
       });
@@ -2224,30 +2217,30 @@ run_fix :: (
     true => println(`fix: applied ${total_applied.to_string()} repair(s) in ${pass.to_string()} pass(es)`)
   );
   if(!dry_run && (still_failing > usize(0)), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(`fix: ${still_failing.to_string()} file(s) still do not evaluate — run \`yo check ${target_path}\` for the remaining diagnostics`)
       )
-    );
+    ));
   });
-});
+ .Ok(()) });
 /// May one of `check`'s target files run in verify mode? A file can only
 /// verify through its own `Pragma.Verify` / `Pragma.VerifyOrAssert` pragma
 /// (`check` takes no `--verify-mode`), so a target whose TOKENS never spell
 /// `Pragma` `.` `Verify…` cannot verify. Tokens, not raw text: a comment or a
 /// string literal naming the pragma (this one does) must not switch the arms
 /// table on. A file that fails to lex answers `true`, the safe side.
-_check_files_may_verify :: (fn(files : &ArrayList(String), exn : Exception) -> bool)({
+_check_files_may_verify :: (fn(files : &ArrayList(String)) -> Result(bool, AnyError))({
   lex_exn := Exception(
     throw : (
       err -> {
-        unwind(true);
+        unwind(.Ok(true));
       }
     )
   );
   (fi : usize) = usize(0);
   while(fi < files.len(), {
-    src := String.from_bytes(match(read_file_sync(files(fi).clone()), .Ok(v) => v, .Err(err) => exn.throw(err)));
+    src := String.from_bytes(match(read_file_sync(files(fi).clone()), .Ok(v) => v, .Err(err) => return(.Err(err))));
     tokens := tokenize(&src, &files(fi), lex_exn);
     (code : ArrayList(Token)) = ArrayList(Token).new();
     (ti : usize) = usize(0);
@@ -2265,13 +2258,13 @@ _check_files_may_verify :: (fn(files : &ArrayList(String), exn : Exception) -> b
           (code(ci + usize(1)).*.kind == TokenKind.Dot) &&
             (code(ci + usize(2)).*.kind == TokenKind.Identifier) &&
               code(ci + usize(2)).*.value.*.starts_with(String.from("Verify")), {
-        return(true);
+        return(.Ok(true));
       });
       ci = (ci + usize(1));
     });
     fi = (fi + usize(1));
   });
-  false
+  .Ok(false)
 });
 /// Is a token of this kind source code, rather than whitespace or a comment?
 _token_is_code :: (fn(kind : TokenKind) -> bool)(
@@ -2290,12 +2283,11 @@ _token_is_code :: (fn(kind : TokenKind) -> bool)(
 run_check :: (
   fn(
     argv : &ArrayList(String),
-    io : Io,
-    exn : Exception
-  ) -> unit
+    io : Io
+  ) -> Result(unit, AnyError)
 )({
   if(argv.len() < usize(3), {
-    exn.throw(dyn(Box.new(`check: missing input file. Usage: yo check <input.yo | dir>...`)));
+    return(.Err(dyn(Box.new(`check: missing input file. Usage: yo check <input.yo | dir>...`))));
   });
   // Positionals (each a file or a directory) + `--exclude <path>`
   // (repeatable) in any order; unknown options are errors (strict parsing).
@@ -2335,12 +2327,12 @@ run_check :: (
         ai = (ai + usize(1));
       },
       (a == "--poll-ms") => {
-        pv := _arg_val_req(argv, ai, String.from("--poll-ms"), exn);
+        pv := try(_arg_val_req(argv, ai, String.from("--poll-ms")));
         poll_ms = match(pv.parse(u64).ok(), .Some(n) => n, .None => u64(200));
         ai = (ai + usize(2));
       },
       a.starts_with(String.from("-")) => {
-        exn.throw(dyn(Box.new(`check: unknown option '${a}'. Usage: yo check <input.yo | dir>... [--exclude PATH] [--test-bodies] [--require-solver] [--watch | --watch-once] [--poll-ms N]`)));
+        return(.Err(dyn(Box.new(`check: unknown option '${a}'. Usage: yo check <input.yo | dir>... [--exclude PATH] [--test-bodies] [--require-solver] [--watch | --watch-once] [--poll-ms N]`))));
       },
       true => {
         target_paths.push(a.clone());
@@ -2349,7 +2341,7 @@ run_check :: (
     );
   });
   if(target_paths.len() == usize(0), {
-    exn.throw(dyn(Box.new(`check: missing input file. Usage: yo check <input.yo | dir>...`)));
+    return(.Err(dyn(Box.new(`check: missing input file. Usage: yo check <input.yo | dir>...`))));
   });
   // Every path is checked, in argument order, each file once
   // (issues/fixed/2026-11-26-yo-check-with-several-file-arguments-checks-only-the-last-and-exits-0.md).
@@ -2362,7 +2354,7 @@ run_check :: (
       target_path.push_str(" ");
     });
     target_path.push_string(&target_paths(tpi));
-    found := collect_check_files(&target_paths(tpi), &excludes, io, exn);
+    found := try(collect_check_files(&target_paths(tpi), &excludes, io));
     (fdi : usize) = usize(0);
     while(fdi < found.len(), fdi = (fdi + usize(1)), {
       if(seen_files.insert(_resolve_for_match(&found(fdi))), {
@@ -2371,7 +2363,7 @@ run_check :: (
     });
   });
   if(files.len() == usize(0), {
-    exn.throw(dyn(Box.new(`check: no .yo files found at ${target_path}`)));
+    return(.Err(dyn(Box.new(`check: no .yo files found at ${target_path}`))));
   });
   // `--test-bodies`: stop SWALLOWING errors from the test-body trial. Off by
   // default because that trial has known false positives (it takes a
@@ -2393,7 +2385,7 @@ run_check :: (
   set_retain_walk_contexts(watch || watch_once);
   set_owner_logs_enabled(watch || watch_once);
   set_codegen_tables_enabled(false);
-  set_match_arms_table_enabled(watch || watch_once || _check_files_may_verify(&files, exn));
+  set_match_arms_table_enabled(watch || watch_once || try(_check_files_may_verify(&files)));
   // A std tree must be checked against ITSELF: when every entry lives inside
   // one std root while the resolver picked another (an installed binary
   // finds its bundled std beside the exe before ./std), the run evaluates
@@ -2412,10 +2404,10 @@ run_check :: (
   // Same rule as the compile path: a broken prelude makes every per-file
   // result below a restatement of one fault, so stop at the root cause
   // (issues/fixed/failed-prelude-load-prints-twice-and-continues.md).
-  if(!mm_preload_prelude(std_path.clone(), true, io, exn), {
+  if(!try(mm_preload_prelude(std_path.clone(), true, io)), {
     unsafe(exit(int(1)));
   });
-  _index_std_exports(std_path.clone(), io, exn);
+  try(_index_std_exports(std_path.clone(), io));
   (failed : usize) = usize(0);
   (fi : usize) = usize(0);
   total := files.len();
@@ -2424,7 +2416,7 @@ run_check :: (
       files.get_cloned(fi),
       .None => (),
       .Some(file_path) => {
-        if(!check_single_file(&file_path, std_path.clone(), io, exn), {
+        if(!try(check_single_file(&file_path, std_path.clone(), io)), {
           failed = (failed + usize(1));
         });
       }
@@ -2442,15 +2434,15 @@ run_check :: (
   // Watch modes survive a failing initial pass — that is their whole point.
   // (Phase C, plans/reference/INCREMENTAL_COMPILATION.md; src/check-watch.yo.)
   if(watch_once, {
-    run_watch_once(&files, std_path.clone(), io, exn);
+    try(run_watch_once(&files, std_path.clone(), io));
   });
   if(watch, {
-    run_check_watch(&files, std_path.clone(), poll_ms, io, exn);
+    try(run_check_watch(&files, std_path.clone(), poll_ms, io));
   });
   if(failed > usize(0), {
-    exn.throw(dyn(Box.new(`check: ${failed.to_string()} file(s) failed evaluator coverage`)));
+    return(.Err(dyn(Box.new(`check: ${failed.to_string()} file(s) failed evaluator coverage`))));
   });
-});
+ .Ok(()) });
 /// Run the `verify` subcommand — the compile-time verifier driver
 /// (V2+V3 of plans/backlog/FORMAL_VERIFICATION.md).
 ///
@@ -2464,9 +2456,8 @@ run_check :: (
 run_verify_cmd :: (
   fn(
     argv : &ArrayList(String),
-    io : Io,
-    exn : Exception
-  ) -> unit
+    io : Io
+  ) -> Result(unit, AnyError)
 )({
   (target_path : String) = String.new();
   (solver_path : Option(String)) = Option(String).None;
@@ -2502,7 +2493,7 @@ run_verify_cmd :: (
     });
     cond(
       ((a_name == "--verify-mode") || (a_name == "--solver-path")) => {
-        v := _opt_value(argv, ai, a_name.clone(), a_val.clone(), exn);
+        v := try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
         if(a_name == "--verify-mode", {
           mode_str = v;
         }, {
@@ -2511,27 +2502,27 @@ run_verify_cmd :: (
         ai = (ai + _opt_step(&a_val));
       },
       (a_name == "--rlimit") => {
-        v2 := _opt_value(argv, ai, a_name.clone(), a_val.clone(), exn);
+        v2 := try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
         match(
           v2.parse(u64).ok(),
           .Some(n) => {
             rlimit_opt = Option(usize).Some(usize(n));
           },
           .None => {
-            exn.throw(dyn(Box.new(`verify: --rlimit expects a non-negative integer, got '${v2}'`)));
+            return(.Err(dyn(Box.new(`verify: --rlimit expects a non-negative integer, got '${v2}'`))));
           }
         );
         ai = (ai + _opt_step(&a_val));
       },
       (a_name == "--format") => {
-        v3 := _opt_value(argv, ai, a_name.clone(), a_val.clone(), exn);
+        v3 := try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
         if(v3 == "json", {
           format_json = true;
         }, {
           if(v3 == "text", {
             format_json = false;
           }, {
-            exn.throw(dyn(Box.new(`verify: --format expects 'text' or 'json', got '${v3}'`)));
+            return(.Err(dyn(Box.new(`verify: --format expects 'text' or 'json', got '${v3}'`))));
           });
         });
         ai = (ai + _opt_step(&a_val));
@@ -2541,17 +2532,17 @@ run_verify_cmd :: (
         ai = (ai + usize(1));
       },
       (a_name == "--jobs") => {
-        vj := _opt_value(argv, ai, a_name.clone(), a_val.clone(), exn);
+        vj := try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
         match(
           vj.parse(u64).ok(),
           .Some(n) => {
             if(n == u64(0), {
-              exn.throw(dyn(Box.new(`verify: --jobs expects a positive integer, got '${vj}'`)));
+              return(.Err(dyn(Box.new(`verify: --jobs expects a positive integer, got '${vj}'`))));
             });
             jobs_opt = Option(usize).Some(usize(n));
           },
           .None => {
-            exn.throw(dyn(Box.new(`verify: --jobs expects a positive integer, got '${vj}'`)));
+            return(.Err(dyn(Box.new(`verify: --jobs expects a positive integer, got '${vj}'`))));
           }
         );
         ai = (ai + _opt_step(&a_val));
@@ -2576,7 +2567,7 @@ run_verify_cmd :: (
         ai = (ai + usize(1));
       },
       (a_name == "--deny") => {
-        v4 := _opt_value(argv, ai, a_name.clone(), a_val.clone(), exn);
+        v4 := try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
         (start : usize) = usize(0);
         (di : usize) = usize(0);
         while(di <= v4.len(), {
@@ -2585,11 +2576,11 @@ run_verify_cmd :: (
             piece := v4.substring(start, di).trim();
             if(piece.len() > usize(0), {
               if(!is_verify_outcome_name(piece.clone()), {
-                exn.throw(
+                return(.Err(
                   dyn(
                     Box.new(`verify: --deny does not know the outcome '${piece}' — expected one of ${_verify_join_strs(verify_outcome_names(), String.from(", "))}`)
                   )
-                );
+                ));
               });
               denied.push(piece);
             });
@@ -2600,19 +2591,19 @@ run_verify_cmd :: (
         ai = (ai + _opt_step(&a_val));
       },
       (a_name == "--explain") => {
-        explain_fn = Option(String).Some(_opt_value(argv, ai, a_name.clone(), a_val.clone(), exn));
+        explain_fn = Option(String).Some(try(_opt_value(argv, ai, a_name.clone(), a_val.clone())));
         ai = (ai + _opt_step(&a_val));
       },
       a.starts_with(String.from("-")) => {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(`verify: unknown option '${a}'. Usage: yo verify [path] [--verify-mode runtime|verify|verify+] [--solver-path PATH] [--rlimit N] [--format text|json] [--explain FN] [--no-cache] [--elision] [--strict] [--deny <outcomes>]`)
           )
-        );
+        ));
       },
       true => {
         if(target_path.len() > usize(0), {
-          exn.throw(dyn(Box.new(`verify: multiple paths given ('${target_path}' and '${a}') — verify one path per invocation`)));
+          return(.Err(dyn(Box.new(`verify: multiple paths given ('${target_path}' and '${a}') — verify one path per invocation`))));
         });
         target_path = a.clone();
         ai = (ai + usize(1));
@@ -2631,18 +2622,18 @@ run_verify_cmd :: (
     verify_mode_of_string(mode_str.clone()),
     .Some(_) => (),
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(Box.new(`verify: --verify-mode expects 'runtime', 'verify', or 'verify+', got '${mode_str}'`))
-      );
+      ));
     }
   );
   // Validate the target path up front (fail fast on a typo).
   if(target_path.len() == usize(0), {
-    exn.throw(dyn(Box.new(`verify: missing input file. Usage: yo verify <input.yo | dir> [options]`)));
+    return(.Err(dyn(Box.new(`verify: missing input file. Usage: yo verify <input.yo | dir> [options]`))));
   });
-  files := collect_check_files(target_path.clone(), ArrayList(String).new(), io, exn);
+  files := try(collect_check_files(target_path.clone(), ArrayList(String).new(), io));
   if(files.len() == usize(0), {
-    exn.throw(dyn(Box.new(`verify: no .yo files found at ${target_path}`)));
+    return(.Err(dyn(Box.new(`verify: no .yo files found at ${target_path}`))));
   });
   cfg := default_verify_run_config();
   cfg.solver_path = solver_path;
@@ -2669,14 +2660,12 @@ run_verify_cmd :: (
     resolve_solver_sync(&cfg),
     .Resolved(path) => path,
     .InvalidPath(path) => {
-      exn.throw(dyn(Box.new(`verify: solver path '${path}' does not exist`)));
-      String.new()
+      return(.Err(dyn(Box.new(`verify: solver path '${path}' does not exist`))))
     },
     .Unusable(path, detail) => {
-      exn.throw(dyn(Box.new(`verify: the Z3 solver at '${path}' cannot run (${detail}). Point YO_Z3_PATH at a working z3, or remove it and run 'yo verify' again to fetch Z3 ${Z3_VERSION}.`)));
-      String.new()
+      return(.Err(dyn(Box.new(`verify: the Z3 solver at '${path}' cannot run (${detail}). Point YO_Z3_PATH at a working z3, or remove it and run 'yo verify' again to fetch Z3 ${Z3_VERSION}.`))))
     },
-    .Installable => io.await(ensure_z3(io, exn), IoExn(io : io, exn : exn))
+    .Installable => try(io.await(ensure_z3(io), io))
   );
   results := verifier_harness_self_test(&cfg, binary.clone());
   // Harness health: obligation 1 must PROVE, obligation 2 must REFUTE with
@@ -2738,17 +2727,17 @@ run_verify_cmd :: (
   set_verify_mode_override(Option(String).Some(mode_str.clone()));
   set_verify_target_paths(abs_targets.clone());
   clear_module_cache();
-  if(!mm_preload_prelude(std_path.clone(), true, io, exn), {
+  if(!try(mm_preload_prelude(std_path.clone(), true, io)), {
     unsafe(exit(int(1)));
   });
-  _index_std_exports(std_path.clone(), io, exn);
+  try(_index_std_exports(std_path.clone(), io));
   (eval_failed : usize) = usize(0);
   (fi2 : usize) = usize(0);
   while(fi2 < files.len(), {
     match(
       files.get_cloned(fi2),
       .Some(fp) => {
-        outcome := mm_load_file(fp.clone(), std_path.clone(), true, io, exn);
+        outcome := try(mm_load_file(fp.clone(), std_path.clone(), true, io));
         if(!outcome.ok, {
           eval_failed = (eval_failed + usize(1));
           match(
@@ -2763,7 +2752,7 @@ run_verify_cmd :: (
     fi2 = (fi2 + usize(1));
   });
   if(eval_failed > usize(0), {
-    exn.throw(dyn(Box.new(`verify: ${eval_failed.to_string()} file(s) failed evaluation`)));
+    return(.Err(dyn(Box.new(`verify: ${eval_failed.to_string()} file(s) failed evaluation`))));
   });
   // D4 (BEND_LAWS_AND_AGENT_LOOP_LESSONS.md): the summary reports wall time
   // and query count, so checker speed is a number the campaign can improve
@@ -2783,7 +2772,7 @@ run_verify_cmd :: (
       all_reports.retain({ pat : &pat.* }(rp) => rp.fn_id.contains(pat.clone()));
       reports = all_reports;
       if(reports.len() == usize(0), {
-        exn.throw(dyn(Box.new(`verify: --explain '${pat}' matched no verified function (of ${n_all.to_string()})`)));
+        return(.Err(dyn(Box.new(`verify: --explain '${pat}' matched no verified function (of ${n_all.to_string()})`))));
       });
     },
     .None => {
@@ -2864,16 +2853,16 @@ run_verify_cmd :: (
     );
   });
   if(!harness_ok, {
-    exn.throw(dyn(Box.new(String.from("verify: solver harness self-test failed"))));
+    return(.Err(dyn(Box.new(String.from("verify: solver harness self-test failed")))));
   });
   if(bad > usize(0), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(`verify: ${bad.to_string()} function(s) not verified (${refuted_n.to_string()} refuted) — see the report above`)
       )
-    );
+    ));
   });
-});
+ .Ok(()) });
 /// The one-line run summary. Every count is printed even when zero so the
 /// line is greppable, and it carries the wall time and query count that make
 /// checker speed measurable (D4,
@@ -3301,9 +3290,9 @@ _opt_step :: (fn(attached : &Option(String)) -> usize)(
 /// The value of a value option: the attached `=value` when present, else the
 /// (required) next argv entry.
 _opt_value :: (
-  fn(argv : &ArrayList(String), i : usize, flag : &String, attached : &Option(String), exn : Exception) -> String
+  fn(argv : &ArrayList(String), i : usize, flag : &String, attached : &Option(String)) -> Result(String, AnyError)
 )(
-  match(attached, .Some(v) => v.clone(), .None => _arg_val_req(argv, i, flag, exn))
+  match(attached, .Some(v) => .Ok(v.clone()), .None => .Ok(try(_arg_val_req(argv, i, flag))))
 );
 /// `--heap-size <n>[K|M|G]` (suffix case-insensitive) -> bytes, validated:
 /// 64 KiB minimum (the TLSF control block alone needs ~8 KiB), 4 GiB maximum
@@ -3843,9 +3832,8 @@ _compile_chunks_parallel :: (
     force_recompile : bool,
     hits_out : &mut ArrayList(usize),
     verbose : bool,
-    io : Io,
-    exn : Exception
-  ) -> ArrayList(String)
+    io : Io
+  ) -> Result(ArrayList(String), AnyError)
 )({
   objs := ArrayList(String).new();
   no_cache := (force_recompile || match(proc_env.var(`YO_BUILD_NO_CACHE`), .Ok(v) => (v == "1"), .Err(_) => false));
@@ -3899,7 +3887,7 @@ _compile_chunks_parallel :: (
   hits_out.push(hits);
   println(`chunks: ${chunk_c_files.len().to_string()} unit(s), ${hits.to_string()} cached, ${lines.len().to_string()} to compile (jobs=${jobs.to_string()})`);
   if(lines.len() == usize(0), {
-    return(objs);
+    return(.Ok(objs));
   });
   windows_host := is_target_windows(host_target());
   cond(
@@ -3914,10 +3902,9 @@ _compile_chunks_parallel :: (
         seq = seq.arg(cf.clone());
         seq = seq.arg(String.from("-o"));
         seq = seq.arg(obj.clone());
-        sst := match(io.await(seq.status(io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+        sst := match(io.await(seq.status(io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
         if(sst.raw != i32(0), {
-          exn.throw(dyn(Box.new(`compile: C compiler failed (exit ${sst.code().unwrap_or(i32(-1)).to_string()}) on ${cf}`)));
-          return(objs);
+          return(.Err(dyn(Box.new(`compile: C compiler failed (exit ${sst.code().unwrap_or(i32(-1)).to_string()}) on ${cf}`))))
         });
         li = (li + usize(1));
       });
@@ -3940,13 +3927,12 @@ _compile_chunks_parallel :: (
       });
       script.push_str("for p in $pids; do wait $p || rc=1; done\nexit $rc\n");
       script_path := `${out_base}_chunks_compile.sh`;
-      match(io.await(write_string(Path.new(script_path.clone()), &script, io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+      match(io.await(write_string(Path.new(script_path.clone()), &script, io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
       mut(shcmd) := Command.new(String.from("sh"));
       shcmd = shcmd.arg(script_path.clone());
-      shst := match(io.await(shcmd.status(io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+      shst := match(io.await(shcmd.status(io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
       if(shst.raw != i32(0), {
-        exn.throw(dyn(Box.new(`compile: C compiler failed (exit ${shst.code().unwrap_or(i32(-1)).to_string()}) compiling chunks — see ${script_path}`)));
-        return(objs);
+        return(.Err(dyn(Box.new(`compile: C compiler failed (exit ${shst.code().unwrap_or(i32(-1)).to_string()}) compiling chunks — see ${script_path}`))))
       });
     }
   );
@@ -3961,7 +3947,7 @@ _compile_chunks_parallel :: (
     );
     wi = (wi + usize(1));
   });
-  objs
+  .Ok(objs)
 });
 /// Nanoseconds → "1234.5 ms" (one decimal, integer arithmetic — no float
 /// formatting drift between builds).
@@ -4013,12 +3999,11 @@ _json_escape :: (fn(s : &String) -> String)({
 _print_compile_profile :: (
   fn(
     json_path : &String,
-    io : Io,
-    exn : Exception
-  ) -> unit
+    io : Io
+  ) -> Result(unit, AnyError)
 )({
   if(!profile_enabled(), {
-    return(());
+    return(.Ok(()));
   });
   eprintln(String.from("profile: phases"));
   (i : usize) = usize(0);
@@ -4139,9 +4124,9 @@ _print_compile_profile :: (
     js.push_str(",\"minted_during_emission\":");
     js.push_string((profile_fn_total() - profile_fn_at_collect()).to_string());
     js.push_str("}}\n");
-    match(io.await(write_string(Path.new(json_path.clone()), &js, io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+    match(io.await(write_string(Path.new(json_path.clone()), &js, io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
   });
-});
+ .Ok(()) });
 /// Write the evaluation's input list for `--emit-deps`
 /// (plans/archive/BUILD_AND_DEPENDENCY_SYSTEM_REDESIGN.md §4.9): one absolute path per
 /// line, in first-open order, newline-terminated. Deliberately NOT make's
@@ -4150,11 +4135,11 @@ _print_compile_profile :: (
 /// Write the depfile: one `<sha256> <absolute path>` line per input, in
 /// first-open order. `files` is `input_file_entries()`, already formatted.
 _write_depfile :: (
-  fn(path : &String, files : &ArrayList(String), io : Io, exn : Exception) -> Impl(Future(unit, IoExn))
+  fn(path : &String, files : &ArrayList(String), io : Io) -> Impl(Future(Result(unit, AnyError), Io))
 )({
   owned_path := path.clone();
   owned_files := files.clone();
-  io.async((e : IoExn) => {
+  io.async((e : Io) => {
     body := String.new();
     (i : usize) = usize(0);
     while(i < owned_files.len(), {
@@ -4168,7 +4153,7 @@ _write_depfile :: (
       );
       i = (i + usize(1));
     });
-    match(e.io.await(write_string(Path.new(owned_path.clone()), &body, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))))
+    match(e.await(write_string(Path.new(owned_path.clone()), &body, e), e), .Ok(v) => .Ok(v), .Err(err) => return(.Err(dyn(Box.new(err)))))
   })
 });
 /// Run the `compile` subcommand.
@@ -4209,22 +4194,22 @@ _bundled_mimalloc_dir :: (fn(std_root : &String) -> String)(`${std_root}/../vend
 /// The message names both spellings of the system allocator because it also
 /// reaches `yo build` users through the child compile, and `yo build` has no
 /// `--allocator` flag: there the choice lives in `build.yo`.
-_require_bundled_mimalloc :: (fn(command : String, std_root : &String, exn : Exception) -> unit)({
+_require_bundled_mimalloc :: (fn(command : String, std_root : &String) -> Result(unit, AnyError))({
   mim_static := `${_bundled_mimalloc_dir(std_root)}/src/static.c`;
   if(!file_exists_sync(mim_static.clone()), {
     // Display only: the check above reads the path as the C compiler will.
     shown := Path.new(mim_static.clone()).normalize().to_string();
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(`${command}: --allocator mimalloc needs the bundled mimalloc, and ${shown} does not exist. In a source checkout, run \`git -c protocol.file.allow=always submodule update --init\`; a source install built from the published yo.c ships no mimalloc. Otherwise use the system allocator: ${_system_allocator_remedy}.`)
       )
-    );
+    ));
   });
-});
+ .Ok(()) });
 /// How to ask for the system allocator, from `yo compile`/`yo test` and from a
 /// `build.yo` artifact (whose child compile reports the error).
 _system_allocator_remedy :: "pass `--allocator system`, or set `allocator : build.AllocatorKind.System` in build.yo";
-run_warm_selfcheck_compile :: (fn(argv : &ArrayList(String), io : Io, exn : Exception) -> unit)({
+run_warm_selfcheck_compile :: (fn(argv : &ArrayList(String), io : Io) -> Result(unit, AnyError))({
   input := match(
     argv.get_cloned(usize(2)),
     .Some(x) => x.clone(),
@@ -4253,19 +4238,19 @@ run_warm_selfcheck_compile :: (fn(argv : &ArrayList(String), io : Io, exn : Exce
   // only when present: an unwind-swallow handler here would abort this
   // whole orchestrator silently (the unwind discards its continuation).
   if(file_exists_sync(out_a.clone()), {
-    _rm_a := match(io.await(remove_file(Path.new(out_a.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+    _rm_a := match(io.await(remove_file(Path.new(out_a.clone()), io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
   });
   if(file_exists_sync(out_b.clone()), {
-    _rm_b := match(io.await(remove_file(Path.new(out_b.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+    _rm_b := match(io.await(remove_file(Path.new(out_b.clone()), io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
   });
   t0 := Instant.now();
-  run_compile(&argv_a, io, exn);
+  try(run_compile(&argv_a, io));
   // Pass1's duration must be captured HERE: `t1.elapsed()` interpolated in
   // the print below runs after pass2, so it measured pass1+pass2. The
   // unused-variable lint (D15) is what surfaced this.
   pass1_ms := t0.elapsed().as_millis().to_string();
   t1 := Instant.now();
-  run_compile(&argv_b, io, exn);
+  try(run_compile(&argv_b, io));
   pass2_ms := t1.elapsed().as_millis().to_string();
   exists_a := file_exists_sync(out_a.clone());
   if(!exists_a, {
@@ -4277,8 +4262,8 @@ run_warm_selfcheck_compile :: (fn(argv : &ArrayList(String), io : Io, exn : Exce
     eprintln(String.from("warm-selfcheck: pass 2 emitted nothing (it failed — see the error above)"));
     unsafe(exit(int(1)));
   });
-  a := String.from_bytes(match(read_file_sync(out_a.clone()), .Ok(v) => v, .Err(err) => exn.throw(err)));
-  b := String.from_bytes(match(read_file_sync(out_b.clone()), .Ok(v) => v, .Err(err) => exn.throw(err)));
+  a := String.from_bytes(match(read_file_sync(out_a.clone()), .Ok(v) => v, .Err(err) => return(.Err(err))));
+  b := String.from_bytes(match(read_file_sync(out_b.clone()), .Ok(v) => v, .Err(err) => return(.Err(err))));
   (identical : bool) = (a == b);
   // Count "Failed to transpile" markers in the WARM emission.
   (ftt : usize) = usize(0);
@@ -4295,7 +4280,7 @@ run_warm_selfcheck_compile :: (fn(argv : &ArrayList(String), io : Io, exn : Exce
     unsafe(exit(int(1)));
   });
   unsafe(exit(int(0)));
-});
+ .Ok(()) });
 /// The C-compiler step of `yo compile`, as data: every argv `run_compile`
 /// derived from the evaluated program, so the step can run in a FRESH process
 /// image. `yo compile` otherwise waits on cc with the whole evaluator and
@@ -4423,11 +4408,11 @@ _cc_plan_serialize :: (fn(plan : &CcPlan) -> String)({
   _cc_plan_push_list(&mut out, "chunk_hash", &plan.chunk_hashes);
   out
 });
-_cc_plan_parse :: (fn(text : &String, exn : Exception) -> CcPlan)({
+_cc_plan_parse :: (fn(text : &String) -> Result(CcPlan, AnyError))({
   plan := _new_cc_plan(_CC_PLAN_EXE, String.new(), String.new(), String.new());
   lines := text.split(String.from("\n"));
   if(match(lines.get_cloned(usize(0)), .Some(l) => (l != "yo-cc-plan 1"), .None => true), {
-    exn.throw(dyn(Box.new(String.from("compile: not a yo-cc-plan 1 file"))));
+    return(.Err(dyn(Box.new(String.from("compile: not a yo-cc-plan 1 file")))));
   });
   (li : usize) = usize(1);
   while(li < lines.len(), {
@@ -4485,14 +4470,14 @@ _cc_plan_parse :: (fn(text : &String, exn : Exception) -> CcPlan)({
             plan.chunk_hashes.push(val);
           },
           true => {
-            exn.throw(dyn(Box.new(`compile: unknown yo-cc-plan key "${key}"`)));
+            return(.Err(dyn(Box.new(`compile: unknown yo-cc-plan key "${key}"`))));
           }
         );
       },
       .None => ()
     );
   });
-  plan
+  .Ok(plan)
 });
 /// Physical memory in MB, lowered to this process's cgroup limit on Linux
 /// (a CI runner or container can cap far below the machine). 0 when unknown.
@@ -4758,16 +4743,15 @@ _report_captured_cc_stderr :: (fn(captured_err : &ArrayList(u8)) -> unit)({
 });
 /// Run a plan: the C-compiler half of `run_compile`, unchanged in behaviour
 /// wherever it runs.
-_run_cc_plan :: (fn(plan : &CcPlan, io : Io, exn : Exception) -> unit)({
+_run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
   cc := plan.cc.clone();
   if(plan.mode == _CC_PLAN_STATIC_LIB, {
     if(plan.verbose, {
       _print_cc_argv(cc.clone(), &plan.argv);
     });
-    cst := match(io.await(_cc_command(cc.clone(), &plan.argv).status(io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+    cst := match(io.await(_cc_command(cc.clone(), &plan.argv).status(io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
     if(cst.raw != i32(0), {
-      exn.throw(dyn(Box.new(`compile: C compiler failed (exit ${cst.code().unwrap_or(i32(-1)).to_string()}) on ${plan.c_path}`)));
-      return(())
+      return(.Err(dyn(Box.new(`compile: C compiler failed (exit ${cst.code().unwrap_or(i32(-1)).to_string()}) on ${plan.c_path}`))))
     });
     mut(arcmd) := Command.new(String.from("ar"));
     arcmd = arcmd.arg(String.from("rcs"));
@@ -4780,11 +4764,11 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io, exn : Exception) -> unit)({
       ar_argv.push(plan.obj_path.clone());
       _print_cc_argv(String.from("ar"), &ar_argv);
     });
-    ast := match(io.await(arcmd.status(io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+    ast := match(io.await(arcmd.status(io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
     if(ast.raw != i32(0), {
-      exn.throw(dyn(Box.new(`compile: ar failed (exit ${ast.code().unwrap_or(i32(-1)).to_string()}) creating ${plan.ar_out}`)));
+      return(.Err(dyn(Box.new(`compile: ar failed (exit ${ast.code().unwrap_or(i32(-1)).to_string()}) creating ${plan.ar_out}`))));
     });
-    return(())
+    return(.Ok(()))
   });
   chunked := (plan.mode == _CC_PLAN_CHUNKED);
   chunk_jobs := if(plan.jobs_memory_capped, _chunk_jobs_for_memory(plan.jobs, plan.chunk_max_bytes), plan.jobs);
@@ -4794,7 +4778,7 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io, exn : Exception) -> unit)({
     // line already names every chunk's object.
     chunk_hits := ArrayList(usize).new();
     prof_cc_t0 := Instant.now();
-    _objs := _compile_chunks_parallel(
+    _objs := try(_compile_chunks_parallel(
       cc.clone(),
       &plan.chunk_flags,
       &plan.chunk_files,
@@ -4804,9 +4788,8 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io, exn : Exception) -> unit)({
       false,
       &mut chunk_hits,
       plan.verbose,
-      io,
-      exn
-    );
+      io
+    ));
     profile_record_phase(String.from("cc compile (chunks)"), prof_cc_t0.elapsed().as_nanos());
     chunk_used_cache = match(chunk_hits.get(usize(0)), .Some(h) => (h > usize(0)), .None => false);
   });
@@ -4819,7 +4802,7 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io, exn : Exception) -> unit)({
     _print_cc_argv(cc.clone(), &plan.argv);
   });
   if(plan.capture_cc, {
-    cap := match(io.await(_cc_command(cc.clone(), &plan.argv).output(io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+    cap := match(io.await(_cc_command(cc.clone(), &plan.argv).output(io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
     link_st = cap.status;
     if(link_st.raw != i32(0), {
       _report_captured_cc_stderr(cap.stderr.clone());
@@ -4832,7 +4815,7 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io, exn : Exception) -> unit)({
       });
     });
   }, {
-    link_st = match(io.await(_cc_command(cc.clone(), &plan.argv).status(io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+    link_st = match(io.await(_cc_command(cc.clone(), &plan.argv).status(io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
   });
   profile_record_phase(
     if(chunked, String.from("link"), String.from("cc compile+link")),
@@ -4847,7 +4830,7 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io, exn : Exception) -> unit)({
     if(chunk_used_cache, {
       eprintln(String.from("compile: link failed with cached chunk objects — recompiling all chunks and retrying"));
       retry_hits := ArrayList(usize).new();
-      _r := _compile_chunks_parallel(
+      _r := try(_compile_chunks_parallel(
         cc.clone(),
         &plan.chunk_flags,
         &plan.chunk_files,
@@ -4857,21 +4840,20 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io, exn : Exception) -> unit)({
         true,
         &mut retry_hits,
         plan.verbose,
-        io,
-        exn
-      );
+        io
+      ));
       if(plan.verbose, {
         _print_cc_argv(cc.clone(), &plan.argv);
       });
-      st2 := match(io.await(_cc_command(cc.clone(), &plan.argv).status(io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+      st2 := match(io.await(_cc_command(cc.clone(), &plan.argv).status(io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
       if(st2.raw != i32(0), {
-        exn.throw(dyn(Box.new(`compile: C compiler failed (exit ${st2.code().unwrap_or(i32(-1)).to_string()}) on ${plan.c_path}`)));
+        return(.Err(dyn(Box.new(`compile: C compiler failed (exit ${st2.code().unwrap_or(i32(-1)).to_string()}) on ${plan.c_path}`))));
       });
-      return(())
+      return(.Ok(()))
     });
-    exn.throw(dyn(Box.new(`compile: C compiler failed (exit ${link_st.code().unwrap_or(i32(-1)).to_string()}) on ${plan.c_path}`)));
+    return(.Err(dyn(Box.new(`compile: C compiler failed (exit ${link_st.code().unwrap_or(i32(-1)).to_string()}) on ${plan.c_path}`))));
   });
-});
+ .Ok(()) });
 /// Hand the C-compiler step to a fresh image when this process may be
 /// replaced, else run it here. The fresh image is this same `yo` binary
 /// (`__cc-plan <file>`, `run_cc_plan_cmd`): execve keeps the pid, the open
@@ -4880,14 +4862,14 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io, exn : Exception) -> unit)({
 /// before cc starts. Not taken on Windows (no execve that keeps the waiting
 /// parent), under `--profile` (the phase table lives in this process), or with
 /// `YO_CC_IN_PROCESS=1`.
-_finish_cc_plan :: (fn(plan : &CcPlan, profile_json : &String, io : Io, exn : Exception) -> unit)({
+_finish_cc_plan :: (fn(plan : &CcPlan, profile_json : &String, io : Io) -> Result(unit, AnyError))({
   may_exec := (g_compile_may_exec_cc && !(platform == Platform.Windows) && (!profile_enabled() && proc_env.var(String.from("YO_CC_IN_PROCESS")).is_err()));
   if(may_exec, {
     match(
       current_exe(),
       .Ok(exe) => {
         plan_path := `${plan.output}.ccplan`;
-        match(io.await(write_string(Path.new(plan_path.clone()), _cc_plan_serialize(plan), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+        match(io.await(write_string(Path.new(plan_path.clone()), _cc_plan_serialize(plan), io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
         // What `main` would have printed at exit must not die with this image.
         flush_user_warnings(resolve_std_path(), get_global_cache_dir());
         unsafe(fflush(.Some(stdout)));
@@ -4902,33 +4884,31 @@ _finish_cc_plan :: (fn(plan : &CcPlan, profile_json : &String, io : Io, exn : Ex
       .Err(_) => ()
     );
   });
-  _run_cc_plan(plan, io, exn);
-  _print_compile_profile(profile_json.clone(), io, exn);
-});
+  try(_run_cc_plan(plan, io));
+  try(_print_compile_profile(profile_json.clone(), io));
+ .Ok(()) });
 /// `yo __cc-plan <file>`: run a C-compiler plan written by `_finish_cc_plan`
 /// in this fresh image, then remove the file. Not a user command.
-run_cc_plan_cmd :: (fn(argv : &ArrayList(String), io : Io, exn : Exception) -> unit)({
+run_cc_plan_cmd :: (fn(argv : &ArrayList(String), io : Io) -> Result(unit, AnyError))({
   plan_path := match(
     argv.get_cloned(usize(2)),
     .Some(p) => p,
     .None => {
-      exn.throw(dyn(Box.new(String.from("compile: __cc-plan needs a plan file"))));
-      String.new()
+      return(.Err(dyn(Box.new(String.from("compile: __cc-plan needs a plan file")))))
     }
   );
-  plan := _cc_plan_parse(String.from_bytes(match(read_file_sync(plan_path.clone()), .Ok(v) => v, .Err(err) => exn.throw(err))), exn);
-  _rm := match(io.await(remove_file(Path.new(plan_path.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
-  _run_cc_plan(&plan, io, exn);
-});
+  plan := try(_cc_plan_parse(String.from_bytes(match(read_file_sync(plan_path.clone()), .Ok(v) => v, .Err(err) => return(.Err(err))))));
+  _rm := match(io.await(remove_file(Path.new(plan_path.clone()), io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+  try(_run_cc_plan(&plan, io));
+ .Ok(()) });
 run_compile :: (
   fn(
     argv : &ArrayList(String),
-    io : Io,
-    exn : Exception
-  ) -> unit
-)({
+    io : Io
+  ) -> Result(unit, AnyError)
+)({ exn := Exception(throw : (err -> unwind(.Err(err))));
   if(argv.len() < usize(3), {
-    exn.throw(dyn(Box.new(`compile: missing input file. Usage: yo compile <input.yo> [-o out] [--c-compiler cc] [--target <triple>] [--emit-c]`)));
+    return(.Err(dyn(Box.new(`compile: missing input file. Usage: yo compile <input.yo> [-o out] [--c-compiler cc] [--target <triple>] [--emit-c]`))));
   });
   // Parse args — the `compile` command options for the clang/gcc/zig path.
   (input_path : String) = String.from("");
@@ -5066,23 +5046,23 @@ run_compile :: (
     });
     cond(
       (a_name == "-o") => {
-        output = _opt_value(argv, ai, a_name.clone(), a_val.clone(), exn);
+        output = try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
         ai = (ai + _opt_step(&a_val));
       },
       ((a_name == "--c-compiler") || (a_name == "--cc") || (a_name == "-cc")) => {
-        cc = _opt_value(argv, ai, a_name.clone(), a_val.clone(), exn);
+        cc = try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
         ai = (ai + _opt_step(&a_val));
       },
       ((a_name == "--target") || (a_name == "-t")) => {
-        target_triple = _opt_value(argv, ai, a_name.clone(), a_val.clone(), exn);
+        target_triple = try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
         ai = (ai + _opt_step(&a_val));
       },
       (a_name == "--sysroot") => {
-        sysroot = _opt_value(argv, ai, a_name.clone(), a_val.clone(), exn);
+        sysroot = try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
         ai = (ai + _opt_step(&a_val));
       },
       (a_name == "--emcc-environment") => {
-        emcc_environment = _opt_value(argv, ai, a_name.clone(), a_val.clone(), exn);
+        emcc_environment = try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
         ai = (ai + _opt_step(&a_val));
       },
       (a_name == "--no-verify") => {
@@ -5090,7 +5070,7 @@ run_compile :: (
         ai = (ai + usize(1));
       },
       (a_name == "--compile-timeout-ms") => {
-        compile_timeout_ms = _opt_value(argv, ai, a_name.clone(), a_val.clone(), exn);
+        compile_timeout_ms = try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
         ai = (ai + _opt_step(&a_val));
       },
       (a_name == "--profile") => {
@@ -5098,7 +5078,7 @@ run_compile :: (
         ai = (ai + usize(1));
       },
       (a_name == "--profile-json") => {
-        profile_json = _opt_value(argv, ai, a_name.clone(), a_val.clone(), exn);
+        profile_json = try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
         ai = (ai + _opt_step(&a_val));
       },
       ((a_name == "-v") || (a_name == "--verbose")) => {
@@ -5106,15 +5086,15 @@ run_compile :: (
         ai = (ai + usize(1));
       },
       (a_name == "--allocator") => {
-        allocator = _opt_value(argv, ai, a_name.clone(), a_val.clone(), exn);
+        allocator = try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
         ai = (ai + _opt_step(&a_val));
       },
       (a_name == "--heap-size") => {
-        heap_size_raw = _opt_value(argv, ai, a_name.clone(), a_val.clone(), exn);
+        heap_size_raw = try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
         ai = (ai + _opt_step(&a_val));
       },
       (a_name == "--max-frame-size") => {
-        max_frame_size_raw = _opt_value(argv, ai, a_name.clone(), a_val.clone(), exn);
+        max_frame_size_raw = try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
         ai = (ai + _opt_step(&a_val));
       },
       (a_name == "--debug-heap") => {
@@ -5122,22 +5102,22 @@ run_compile :: (
         ai = (ai + usize(1));
       },
       (a_name == "--optimize") => {
-        optimize = _opt_value(argv, ai, a_name.clone(), a_val.clone(), exn);
+        optimize = try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
         ai = (ai + _opt_step(&a_val));
       },
       (a_name == "--sanitize") => {
-        sanitize = _opt_value(argv, ai, a_name.clone(), a_val.clone(), exn);
+        sanitize = try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
         ai = (ai + _opt_step(&a_val));
       },
       (a_name == "--cflags") => {
-        cflags = _opt_value(argv, ai, a_name.clone(), a_val.clone(), exn);
+        cflags = try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
         ai = (ai + _opt_step(&a_val));
       },
       // Array options. Space/`=` forms are GREEDY: following non-dash args
       // join the list (`-I a b` = two include paths — previously `b` silently
       // became input_path, a wrong-file success).
       ((a_name == "-D") || (a_name == "--define")) => {
-        defines.push(_opt_value(argv, ai, a_name.clone(), a_val.clone(), exn));
+        defines.push(try(_opt_value(argv, ai, a_name.clone(), a_val.clone())));
         ai = (ai + _opt_step(&a_val));
         while((ai < argv.len()) && !argv(ai).starts_with("-"), {
           defines.push(argv(ai).clone());
@@ -5145,7 +5125,7 @@ run_compile :: (
         });
       },
       (a_name == "-I") => {
-        include_paths.push(_opt_value(argv, ai, a_name.clone(), a_val.clone(), exn));
+        include_paths.push(try(_opt_value(argv, ai, a_name.clone(), a_val.clone())));
         ai = (ai + _opt_step(&a_val));
         while((ai < argv.len()) && !argv(ai).starts_with("-"), {
           include_paths.push(argv(ai).clone());
@@ -5153,7 +5133,7 @@ run_compile :: (
         });
       },
       (a_name == "-L") => {
-        library_paths.push(_opt_value(argv, ai, a_name.clone(), a_val.clone(), exn));
+        library_paths.push(try(_opt_value(argv, ai, a_name.clone(), a_val.clone())));
         ai = (ai + _opt_step(&a_val));
         while((ai < argv.len()) && !argv(ai).starts_with("-"), {
           library_paths.push(argv(ai).clone());
@@ -5161,7 +5141,7 @@ run_compile :: (
         });
       },
       (a_name == "-l") => {
-        libraries.push(_opt_value(argv, ai, a_name.clone(), a_val.clone(), exn));
+        libraries.push(try(_opt_value(argv, ai, a_name.clone(), a_val.clone())));
         ai = (ai + _opt_step(&a_val));
         while((ai < argv.len()) && !argv(ai).starts_with("-"), {
           libraries.push(argv(ai).clone());
@@ -5169,7 +5149,7 @@ run_compile :: (
         });
       },
       (a_name == "--extern") => {
-        externs.push(_opt_value(argv, ai, a_name.clone(), a_val.clone(), exn));
+        externs.push(try(_opt_value(argv, ai, a_name.clone(), a_val.clone())));
         ai = (ai + _opt_step(&a_val));
         while((ai < argv.len()) && !argv(ai).starts_with("-"), {
           externs.push(argv(ai).clone());
@@ -5218,7 +5198,7 @@ run_compile :: (
       // (issues/fixed/yo-build-artifact-cache-serves-a-stale-binary.md). Hashing is
       // enabled only here, so `check`, `test` and the LSP never pay for it.
       (a_name == "--emit-deps") => {
-        emit_deps_to = _opt_value(argv, ai, a_name.clone(), a_val.clone(), exn);
+        emit_deps_to = try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
         set_input_hashing(true);
         ai = (ai + _opt_step(&a_val));
       },
@@ -5226,7 +5206,7 @@ run_compile :: (
       // copy), so the C compiler consumes this same path. Distinct from
       // `--emit-c`, which only prints to stdout.
       (a_name == "--emit-c-to") => {
-        emit_c_to = _opt_value(argv, ai, a_name.clone(), a_val.clone(), exn);
+        emit_c_to = try(_opt_value(argv, ai, a_name.clone(), a_val.clone()));
         ai = (ai + _opt_step(&a_val));
       },
       (a_name == "--skip-c-compiler") => {
@@ -5246,7 +5226,7 @@ run_compile :: (
       // `--solver-notice <path>` (`yo build`'s compiles): write the missing-
       // solver line to <path> instead of stderr; the build prints it once.
       (a_name == "--solver-notice") => {
-        solver_notice_to = Option(String).Some(_opt_value(argv, ai, a_name.clone(), a_val.clone(), exn));
+        solver_notice_to = Option(String).Some(try(_opt_value(argv, ai, a_name.clone(), a_val.clone())));
         ai = (ai + _opt_step(&a_val));
       },
       // Internal to `--warm-selfcheck` (never user-facing): skip the
@@ -5272,7 +5252,7 @@ run_compile :: (
         // Removed 2026-08-28: it was a pure alias of `--optimize 2` (no
         // profile, no NDEBUG, no warning difference). Say so instead of
         // failing as an unknown flag.
-        exn.throw(dyn(Box.new(String.from("compile: --release was removed; use --optimize 2 (it was exactly that)"))));
+        return(.Err(dyn(Box.new(String.from("compile: --release was removed; use --optimize 2 (it was exactly that)")))));
       },
       (a == "--line-directives") => {
         line_directives = true;
@@ -5283,12 +5263,12 @@ run_compile :: (
         ai = (ai + usize(1));
       },
       (a == "--jobs") => {
-        jv := _arg_val_req(argv, ai, String.from("--jobs"), exn);
+        jv := try(_arg_val_req(argv, ai, String.from("--jobs")));
         jobs = match(jv.parse(u64).ok(), .Some(n) => if(n > u64(0), usize(n), usize(1)), .None => usize(8));
         ai = (ai + usize(2));
       },
       (a == "--chunk-by") => {
-        cbv := _arg_val_req(argv, ai, String.from("--chunk-by"), exn);
+        cbv := try(_arg_val_req(argv, ai, String.from("--chunk-by")));
         cond(
           (cbv == "module") => {
             chunk_by_module = true;
@@ -5297,13 +5277,13 @@ run_compile :: (
             chunk_by_module = false;
           },
           true => {
-            exn.throw(dyn(Box.new(`compile: --chunk-by expects 'module' or 'name', got '${cbv}'`)));
+            return(.Err(dyn(Box.new(`compile: --chunk-by expects 'module' or 'name', got '${cbv}'`))));
           }
         );
         ai = (ai + usize(2));
       },
       (a == "--emit-chunks") => {
-        ecv := _arg_val_req(argv, ai, String.from("--emit-chunks"), exn);
+        ecv := try(_arg_val_req(argv, ai, String.from("--emit-chunks")));
         cond(
           (ecv == "auto") => {
             emit_chunks_auto = true;
@@ -5351,11 +5331,10 @@ run_compile :: (
         // Strict parsing: an unknown option is an
         // error. The old silent catch-all dropped mistyped flags — a
         // `--sanitizer address` typo compiled unsanitized with rc=0.
-        exn.throw(dyn(Box.new(`compile: unknown option '${a}'`)));
-        ai = (ai + usize(1));
+        return(.Err(dyn(Box.new(`compile: unknown option '${a}'`))))
       },
       (input_path.len() > usize(0)) => {
-        exn.throw(dyn(Box.new(`compile: one input file per run, got '${input_path}' and '${a}'`)));
+        return(.Err(dyn(Box.new(`compile: one input file per run, got '${input_path}' and '${a}'`))));
       },
       true => {
         input_path = a;
@@ -5365,17 +5344,17 @@ run_compile :: (
   });
   // ---- choices validation ----
   if((cc != "") && (cc != "cc") && (cc != "gcc") && (cc != "clang") && (cc != "zig") && (cc != "emcc"), {
-    exn.throw(dyn(Box.new(`compile: invalid --c-compiler "${cc}". Choices: cc, gcc, clang, zig, emcc`)));
+    return(.Err(dyn(Box.new(`compile: invalid --c-compiler "${cc}". Choices: cc, gcc, clang, zig, emcc`))));
   });
   if((allocator != "mimalloc") && (allocator != "system") && (allocator != "fixed") && (allocator != "debug"), {
-    exn.throw(dyn(Box.new(`compile: invalid --allocator "${allocator}". Choices: mimalloc, system, fixed, debug`)));
+    return(.Err(dyn(Box.new(`compile: invalid --allocator "${allocator}". Choices: mimalloc, system, fixed, debug`))));
   });
   // --heap-size / --debug-heap belong to the fixed-region allocator only
   // (plans/reference/FIXED_REGION_ALLOCATOR.md §2.2/§2.4): a silent ignore would
   // let a build believe it has a bounded heap while it runs on libc malloc.
   if(heap_size_raw.len() > usize(0), {
     if(allocator != "fixed", {
-      exn.throw(dyn(Box.new(String.from("compile: --heap-size requires --allocator fixed"))));
+      return(.Err(dyn(Box.new(String.from("compile: --heap-size requires --allocator fixed")))));
     });
     match(
       _parse_heap_size(heap_size_raw.clone()),
@@ -5383,7 +5362,7 @@ run_compile :: (
         heap_size = bytes;
       },
       .Err(why) => {
-        exn.throw(dyn(Box.new(`compile: invalid --heap-size "${heap_size_raw}": ${why}`)));
+        return(.Err(dyn(Box.new(`compile: invalid --heap-size "${heap_size_raw}": ${why}`))));
       }
     );
   });
@@ -5391,44 +5370,44 @@ run_compile :: (
     match(
       max_frame_size_raw.parse(usize),
       .Ok(n) => if(n == usize(0), {
-        exn.throw(dyn(Box.new(`compile: invalid --max-frame-size "${max_frame_size_raw}": a size in bytes, at least 1`)));
+        return(.Err(dyn(Box.new(`compile: invalid --max-frame-size "${max_frame_size_raw}": a size in bytes, at least 1`))));
       }, {
         max_frame_size = n;
       }),
       .Err(_) => {
-        exn.throw(dyn(Box.new(`compile: invalid --max-frame-size "${max_frame_size_raw}": a size in bytes, at least 1`)));
+        return(.Err(dyn(Box.new(`compile: invalid --max-frame-size "${max_frame_size_raw}": a size in bytes, at least 1`))));
       }
     );
   });
   if(debug_heap && (allocator != "fixed"), {
-    exn.throw(dyn(Box.new(String.from("compile: --debug-heap requires --allocator fixed"))));
+    return(.Err(dyn(Box.new(String.from("compile: --debug-heap requires --allocator fixed")))));
   });
   // "s" is -Os (optimize for size): clang, gcc, zig cc and emcc all accept
   // it, so unlike a "z" level it needs no per-compiler gate (gcc has no -Oz).
   // It is what the build system's release-small level forwards.
   if((optimize != "") && (optimize != "0") && (optimize != "1") && (optimize != "2") && (optimize != "3") && (optimize != "s"), {
-    exn.throw(dyn(Box.new(`compile: invalid --optimize "${optimize}". Choices: 0, 1, 2, 3, s`)));
+    return(.Err(dyn(Box.new(`compile: invalid --optimize "${optimize}". Choices: 0, 1, 2, 3, s`))));
   });
   if((sanitize != "") && (sanitize != "address") && (sanitize != "leak") && (sanitize != "thread") && (sanitize != "undefined"), {
-    exn.throw(dyn(Box.new(`compile: invalid --sanitize "${sanitize}". Choices: address, leak, thread, undefined`)));
+    return(.Err(dyn(Box.new(`compile: invalid --sanitize "${sanitize}". Choices: address, leak, thread, undefined`))));
   });
   if((emcc_environment != "") && (emcc_environment != "web") && (emcc_environment != "node"), {
-    exn.throw(dyn(Box.new(`compile: invalid --emcc-environment "${emcc_environment}". Choices: web, node`)));
+    return(.Err(dyn(Box.new(`compile: invalid --emcc-environment "${emcc_environment}". Choices: web, node`))));
   });
   // Chunked emission drives multiple TU inputs through the executable link
   // line; the static-library path compiles ONE input to ONE `.o`.
   if(((emit_chunks >= usize(1)) || emit_chunks_auto) && static_library, {
-    exn.throw(dyn(Box.new(String.from("compile: --emit-chunks is not supported with --static-library"))));
+    return(.Err(dyn(Box.new(String.from("compile: --emit-chunks is not supported with --static-library")))));
   });
   if(static_library && shared_library, {
-    exn.throw(dyn(Box.new(String.from("compile: --static-library and --shared-library are mutually exclusive"))));
+    return(.Err(dyn(Box.new(String.from("compile: --static-library and --shared-library are mutually exclusive")))));
   });
   // Both flags decide what C files get WRITTEN, so the combination is
   // ambiguous rather than merely redundant: `--emit-c-to` names ONE file, and
   // the chunked path writes a header plus N chunks. (`--emit-c`, which only
   // PRINTS the single-file equivalent, stays allowed.)
   if(((emit_chunks >= usize(1)) || emit_chunks_auto) && (emit_c_to.len() > usize(0)), {
-    exn.throw(dyn(Box.new(String.from("compile: --emit-c-to writes one C file and --emit-chunks writes a header plus N chunks — pass only one"))));
+    return(.Err(dyn(Box.new(String.from("compile: --emit-c-to writes one C file and --emit-chunks writes a header plus N chunks — pass only one")))));
   });
   // `--emit-chunks auto` cap (Phase 1): YO_JOBS wins when set to a usable
   // value, else the hardware thread count. A malformed YO_JOBS warns and
@@ -5475,7 +5454,7 @@ run_compile :: (
         cc = found_cc;
       },
       .None => {
-        exn.throw(dyn(Box.new(String.from("Error: No C compiler found. Please install a C compiler (cc, gcc, clang, or zig) or specify one using the -cc/--c-compiler flag."))));
+        return(.Err(dyn(Box.new(String.from("Error: No C compiler found. Please install a C compiler (cc, gcc, clang, or zig) or specify one using the -cc/--c-compiler flag.")))));
       }
     );
   });
@@ -5505,8 +5484,7 @@ run_compile :: (
     ),
     .Ok(t) => t,
     .Err(e) => {
-      exn.throw(dyn(Box.new(`compile: ${e}`)));
-      return(())
+      return(.Err(dyn(Box.new(`compile: ${e}`))))
     }
   );
   // Publish the resolved target BEFORE the module is evaluated, so the
@@ -5518,7 +5496,7 @@ run_compile :: (
   // The fixed-region heap becomes a size_t-typed static array in the emitted
   // C; a 32-bit target's size_t cannot hold a 4 GiB byte count.
   if((allocator == "fixed") && (target.pointer_size_bits == u32(32)) && (heap_size > usize(4294967295)), {
-    exn.throw(dyn(Box.new(`compile: --heap-size ${_format_heap_size(heap_size)} does not fit a 32-bit target (max 4294967295 bytes)`)));
+    return(.Err(dyn(Box.new(`compile: --heap-size ${_format_heap_size(heap_size)} does not fit a 32-bit target (max 4294967295 bytes)`))));
   });
   // The pointer-size global feeds get_size_of_type's sizeof/alignof folding.
   // Without it, sizeof folds 64-bit pointer
@@ -5551,7 +5529,7 @@ run_compile :: (
   // mimalloc does not build for wasm. An explicit request for it is an error,
   // not a silent switch to the system allocator (see `_require_bundled_mimalloc`).
   if((allocator == "mimalloc") && is_target_wasm(&target), {
-    exn.throw(dyn(Box.new(`compile: --allocator mimalloc is not available on wasm targets (${target.triple}). Use the system allocator: ${_system_allocator_remedy}.`)));
+    return(.Err(dyn(Box.new(`compile: --allocator mimalloc is not available on wasm targets (${target.triple}). Use the system allocator: ${_system_allocator_remedy}.`))));
   });
   // Same rule as `check`: compiling a module that lives inside a std tree
   // must resolve std to THAT tree, not the bundle an installed binary finds
@@ -5566,7 +5544,7 @@ run_compile :: (
   // after minutes of codegen. `--skip-c-compiler` links nothing; the C it
   // writes stops at an `#error` when compiled without mimalloc's headers.
   if((allocator == "mimalloc") && !skip_cc, {
-    _require_bundled_mimalloc(String.from("compile"), &std_path, exn);
+    try(_require_bundled_mimalloc(String.from("compile"), &std_path));
   });
   // Create the shared ExprInfoTable BEFORE loading the prelude, and publish it
   // via g_shared_expr_info_table now (not after the prelude load). The prelude
@@ -5703,15 +5681,15 @@ run_compile :: (
     // The prelude load is a phase of its own: every child compile, every test
     // batch and every artifact re-pays it (Phase 0's first question).
     prof_prelude_t0 := Instant.now();
-    if(!mm_preload_prelude(std_path.clone(), false, io, exn), {
+    if(!try(mm_preload_prelude(std_path.clone(), false, io)), {
       _compile_fail(watch_mode, int(1));
-      return(());
+      return(.Ok(()));
     });
-    _index_std_exports(std_path.clone(), io, exn);
+    try(_index_std_exports(std_path.clone(), io));
     profile_record_phase(String.from("prelude evaluation"), prof_prelude_t0.elapsed().as_nanos());
     // Read + parse the input module.
     prof_parse_t0 := Instant.now();
-    src_bytes := match(io.await(read(Path.new(input_path.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+    src_bytes := match(io.await(read(Path.new(input_path.clone()), io), io), .Ok(v) => v, .Err(err) => return(.Err(err)));
     // The entry is read HERE, not through `mm_load_file`, so it reports its own
     // open — otherwise the depfile would omit the one file the artifact is
     // named after.
@@ -5741,7 +5719,7 @@ run_compile :: (
       set_verify_target_paths(&v_targets);
     });
     prof_eval_t0 := Instant.now();
-    outcome := mm_eval_entry_exprs(&entry_abs, std_path.clone(), &exprs, exn);
+    outcome := try(mm_eval_entry_exprs(&entry_abs, std_path.clone(), &exprs));
     // Wall, not exclusive: the entry's evaluation includes every demand load
     // it triggered (the per-module rows decompose this same wall exclusively).
     profile_record_phase(String.from("entry module evaluation"), prof_eval_t0.elapsed().as_nanos());
@@ -5758,19 +5736,19 @@ run_compile :: (
         evaluator_deadline_tripped() => {
           emit_rendered_text(evaluator_deadline_message());
           _compile_fail(watch_mode, int(1));
-          return(());
+          return(.Ok(()));
         },
         true => match(
           _take_load_error(),
           .Some(rendered) => {
             emit_rendered_text(&rendered);
             _compile_fail(watch_mode, int(1));
-            return(());
+            return(.Ok(()));
           },
-          .None => exn.throw(dyn(Box.new(`compile: failed to evaluate module "${input_path}"`)))
+          .None => return(.Err(dyn(Box.new(`compile: failed to evaluate module "${input_path}"`))))
         )
       );
-      return(());
+      return(.Ok(()));
     });
     // `ctx` is written below (codegen takes it `&mut`), so it is moved out of
     // the outcome rather than bound by the destructuring, which borrows.
@@ -5785,22 +5763,22 @@ run_compile :: (
     // Written before codegen so `--skip-codegen` and `--skip-c-compiler`
     // callers get a depfile too.
     if(emit_deps_to.len() > usize(0), {
-      io.await(_write_depfile(emit_deps_to.clone(), input_file_entries(), io, exn), IoExn(io : io, exn : exn));
+      try(io.await(_write_depfile(emit_deps_to.clone(), input_file_entries(), io), io));
     });
     // V3: contract verification runs BEFORE codegen (the verify+ strip
     // rewrites function bodies in place); a failure exits 1 — the
     // per-function lines are already printed by the helper.
     prof_verify_t0 := Instant.now();
     set_solver_notice_file(solver_notice_to.clone());
-    if(!_run_contract_verification(io, exn, true, !no_guard_elision, jobs), {
+    if(!_run_contract_verification(io, true, !no_guard_elision, jobs), {
       _compile_fail(watch_mode, int(1));
-      return(());
+      return(.Ok(()));
     });
     profile_record_phase(String.from("contract verification"), prof_verify_t0.elapsed().as_nanos());
     // --skip-codegen: evaluate only (type-check), emit no C.
     if(skip_codegen, {
-      _print_compile_profile(profile_json.clone(), io, exn);
-      return(());
+      try(_print_compile_profile(profile_json.clone(), io));
+      return(.Ok(()));
     });
     // Generate C11 from the evaluated module. A LIBRARY — static or shared —
     // has no main() wrapper and gives its top-level exports plain, externally
@@ -5846,20 +5824,20 @@ run_compile :: (
     // decision 28's value-root rule rejects once it lands with V2b.
     info_table := ctx.expr_info_table.clone();
     (c_spilled_bytes : usize) = usize(0);
-    c_parts := match(compile_module(&module_value, &mut info_table, &target, allocator.clone(), heap_size, max_frame_size, debug_heap, debug_parallelism, debug_async_await, is_library_build, &mut ctx, &env, &mut chunk_parts, emit_chunks, chunk_auto_cap, chunk_by_module, code_spill_path.clone(), line_directives, line_c_name.clone(), line_chunk_base.clone(), &mut c_spilled_bytes), .Ok(v) => v, .Err(err) => exn.throw(err));
+    c_parts := match(compile_module(&module_value, &mut info_table, &target, allocator.clone(), heap_size, max_frame_size, debug_heap, debug_parallelism, debug_async_await, is_library_build, &mut ctx, &env, &mut chunk_parts, emit_chunks, chunk_auto_cap, chunk_by_module, code_spill_path.clone(), line_directives, line_c_name.clone(), line_chunk_base.clone(), &mut c_spilled_bytes), .Ok(v) => v, .Err(err) => return(.Err(err)));
     ctx.expr_info_table = info_table;
     // Whether the code spilled is the emitter's own count, never the state of
     // the path: a file that is missing or holds other bytes is a lost part of
     // the C, which must fail the compile instead of being skipped or spliced.
     (c_spill_exists : bool) = (c_spilled_bytes > usize(0));
     if(c_spill_exists, {
-      _check_code_spill(code_spill_path.clone(), c_spilled_bytes, io, exn);
+      try(_check_code_spill(code_spill_path.clone(), c_spilled_bytes, io));
     });
     // `--emit-c` (a debug path) reads the spill whole to print it; the file
     // write below copies it in pieces.
     (c_spilled : String) = String.new();
     if(emit_c && c_spill_exists, {
-      c_spilled = String.from_bytes(match(io.await(read(Path.new(code_spill_path.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err)));
+      c_spilled = String.from_bytes(match(io.await(read(Path.new(code_spill_path.clone()), io), io), .Ok(v) => v, .Err(err) => return(.Err(err))));
     });
     // `--emit-chunks auto` resolved its N inside compile_module (from the
     // actual emitted bytes); read it back so every later decision — the
@@ -5898,7 +5876,7 @@ run_compile :: (
       match(
         Path.new(c_path.clone()).parent(),
         .Some(pdir) => {
-          match(io.await(create_dir_all(&pdir, io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+          match(io.await(create_dir_all(&pdir, io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
         },
         .None => ()
       );
@@ -5920,7 +5898,7 @@ run_compile :: (
             io
           ),
           .Ok(v) => v,
-          .Err(err) => exn.throw(dyn(Box.new(err)))
+          .Err(err) => return(.Err(dyn(Box.new(err))))
         );
         (pi2 : usize) = usize(1);
         while(pi2 < chunk_parts.len(), {
@@ -5930,7 +5908,7 @@ run_compile :: (
           cbody.push_string(shared_h_base.clone());
           cbody.push_str("\"\n");
           cbody.push_string(match(chunk_parts.get_cloned(pi2), .Some(x) => x, .None => String.new()));
-          match(io.await(write_string(Path.new(cf.clone()), cbody.clone(), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+          match(io.await(write_string(Path.new(cf.clone()), cbody.clone(), io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
           chunk_c_files.push(cf);
           chunk_text_hashes.push(sha256_hex(cbody.to_bytes()));
           unit_bytes := (cbody.len() + match(chunk_parts.get_cloned(usize(0)), .Some(h) => h.len(), .None => usize(0)));
@@ -5945,14 +5923,14 @@ run_compile :: (
         // One file, the parts written in order (the spilled code before the
         // last one): no concatenated copy of the whole C text
         // (plans/backlog/CODEGEN_MEMORY_REDUCTION.md §0.6).
-        c_file := match(io.await(File.open(Path.new(c_path.clone()), .Write, io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+        c_file := match(io.await(File.open(Path.new(c_path.clone()), .Write, io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
         // A `File` method's future borrows the file, so its bundle must be a
         // place (E0910).
         c_b := IoExn(io : io, exn : exn);
         (pw : usize) = usize(0);
         while(pw < c_parts.len(), {
           if((pw == usize(4)) && c_spill_exists, {
-            _copy_code_spill_into(code_spill_path.clone(), c_spilled_bytes, &c_file, io, exn);
+            try(_copy_code_spill_into(code_spill_path.clone(), c_spilled_bytes, &c_file, io));
           });
           match(
             c_parts.get_cloned(pw),
@@ -5967,7 +5945,7 @@ run_compile :: (
       }
     );
     if(c_spill_exists, {
-      match(io.await(remove_file(Path.new(code_spill_path.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+      match(io.await(remove_file(Path.new(code_spill_path.clone()), io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
     });
     profile_record_phase(String.from("write C"), prof_write_t0.elapsed().as_nanos());
   };
@@ -5987,8 +5965,8 @@ run_compile :: (
   });
   // --skip-c-compiler: write the C and stop.
   if(skip_cc, {
-    _print_compile_profile(profile_json.clone(), io, exn);
-    return(());
+    try(_print_compile_profile(profile_json.clone(), io));
+    return(.Ok(()));
   });
   // ----- assemble the C-compiler invocation ---
   std_root := resolve_std_path();
@@ -6345,8 +6323,8 @@ run_compile :: (
     lib_plan.obj_path = obj_path;
     lib_plan.ar_out = if(output.clone().ends_with(".a"), output.clone(), `${output}.a`);
     lib_plan.verbose = verbose;
-    _finish_cc_plan(&lib_plan, profile_json.clone(), io, exn);
-    return(())
+    try(_finish_cc_plan(&lib_plan, profile_json.clone(), io));
+    return(.Ok(()))
   });
   // The OpenSSL probe's INCLUDE flags must precede the chunk compiles below —
   // a chunk that pulls `openssl/ssl.h` is compiled with `cmd.recorded` as it
@@ -6474,8 +6452,8 @@ run_compile :: (
   plan.jobs_memory_capped = jobs_defaulted;
   plan.capture_cc = line_directives;
   plan.verbose = verbose;
-  _finish_cc_plan(&plan, profile_json.clone(), io, exn);
-});
+  try(_finish_cc_plan(&plan, profile_json.clone(), io));
+ .Ok(()) });
 // Exported for tests/internal/compile.test.yo, which drives the compile
 // command in-process (the test runner's own child compiles are separate yo
 // processes, so the corpus has no other handle on this entry point).
@@ -6487,32 +6465,31 @@ export(run_compile, code_spill_path_for, _check_code_spill, _copy_code_spill_int
 /// anything else is an error rather than a silent single-package run, because
 /// `--workspace` in a non-workspace is always a mistake.
 _collect_workspace_test_files :: (
-  fn(excludes : &ArrayList(String), io : Io, exn : Exception) -> ArrayList(String)
+  fn(excludes : &ArrayList(String), io : Io) -> Result(ArrayList(String), AnyError)
 )({
   cwd_str := match(current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
   root_path := match(
     find_manifest(cwd_str.clone()),
     .Some(p) => p,
     .None => {
-      exn.throw(dyn(Box.new(`test --workspace: no ${MANIFEST_FILENAME} here or above, so there is no workspace to test`)));
-      String.new()
+      return(.Err(dyn(Box.new(`test --workspace: no ${MANIFEST_FILENAME} here or above, so there is no workspace to test`))))
     }
   );
   root := match(
     load_manifest(root_path.clone()),
     .Ok(m) => m,
-    .Err(err) => exn.throw(err)
+    .Err(err) => return(.Err(err))
   );
   if(root.workspace_members.len() == usize(0), {
-    exn.throw(
+    return(.Err(
       dyn(Box.new(`test --workspace: ${root_path} declares no [workspace] members, so it is a single package — run \`yo test\` without --workspace`))
-    );
+    ));
   });
-  members := match(io.await(expand_workspace_members(&root, io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+  members := match(io.await(expand_workspace_members(&root, io), io), .Ok(v) => v, .Err(err) => return(.Err(err)));
   out := ArrayList(String).new();
   (i : usize) = usize(0);
   while(i < members.len(), {
-    found := _collect_test_files(&members(i), excludes, io, exn);
+    found := try(_collect_test_files(&members(i), excludes, io));
     (j : usize) = usize(0);
     while(j < found.len(), {
       out.push(found(j).clone());
@@ -6520,15 +6497,14 @@ _collect_workspace_test_files :: (
     });
     i = (i + usize(1));
   });
-  out
+  .Ok(out)
 });
 _collect_test_files :: (
   fn(
     path_str : &String,
     excludes : &ArrayList(String),
-    io : Io,
-    exn : Exception
-  ) -> ArrayList(String)
+    io : Io
+  ) -> Result(ArrayList(String), AnyError)
 )({
   // `excludes` has the same semantics as `check --exclude`: a path is skipped if
   // it equals an exclude or lives under one. Needed so `test ./tests` can skip
@@ -6547,7 +6523,7 @@ _collect_test_files :: (
   // into a test file. The batch inlines the module's other top-level
   // statements exactly as it does for a `.test.yo`, so the tests see the
   // module's private helpers too.
-  all := collect_check_files(path_str, excludes, io, exn);
+  all := try(collect_check_files(path_str, excludes, io));
   out := ArrayList(String).new();
   (i : usize) = usize(0);
   while(i < all.len(), {
@@ -6558,7 +6534,7 @@ _collect_test_files :: (
           out.push(f.clone());
         },
         true => {
-          if(_module_has_inline_tests(f.clone(), io, exn), {
+          if(try(_module_has_inline_tests(f.clone(), io)), {
             out.push(f.clone());
           });
         }
@@ -6567,16 +6543,16 @@ _collect_test_files :: (
     );
     i = (i + usize(1));
   });
-  out
+  .Ok(out)
 });
 /// True when the plain module at `path` declares a top-level `test(...)`.
 /// The textual pre-filter (a line starting with `test(`) keeps the walk cheap;
 /// the parse behind it is what decides, so a `test(` inside a multi-line
 /// string literal cannot turn a fixture into a test file.
-_module_has_inline_tests :: (fn(path : &String, io : Io, exn : Exception) -> bool)({
-  src := String.from_bytes(match(io.await(read(Path.new(path.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err)));
+_module_has_inline_tests :: (fn(path : &String, io : Io) -> Result(bool, AnyError))({ exn := Exception(throw : (err -> unwind(.Err(err))));
+  src := String.from_bytes(match(io.await(read(Path.new(path.clone()), io), io), .Ok(v) => v, .Err(err) => return(.Err(err))));
   if(!(src.starts_with(String.from("test(")) || src.contains(String.from("\ntest("))), {
-    return(false);
+    return(.Ok(false));
   });
   prog := parse(&src, path, exn);
   (found : bool) = false;
@@ -6591,7 +6567,7 @@ _module_has_inline_tests :: (fn(path : &String, io : Io, exn : Exception) -> boo
     );
     pi = (pi + usize(1));
   });
-  found
+  .Ok(found)
 });
 /// A module's OWN `main :: …` — the batch supplies its `main`, so a program
 /// that carries in-file tests must not bring a second one along.
@@ -6768,23 +6744,23 @@ _lost_code_spill_error :: (fn(path : &String, found : &String, expected : usize)
 /// the emitter wrote. Anything else would splice a stranger's bytes into the
 /// C or leave out every spilled function body and the runtime emitted ahead
 /// of them (issues/fixed/2026-10-23-concurrent-compiles-of-one-output-share-the-code-spill-file.md).
-_check_code_spill :: (fn(path : &String, expected : usize, io : Io, exn : Exception) -> unit)({
+_check_code_spill :: (fn(path : &String, expected : usize, io : Io) -> Result(unit, AnyError))({ exn := Exception(throw : (err -> unwind(.Err(err))));
   if(!io.await(exists(Path.new(path), io), io), {
-    exn.throw(dyn(Box.new(_lost_code_spill_error(path, String.from("is gone"), expected))));
+    return(.Err(dyn(Box.new(_lost_code_spill_error(path, String.from("is gone"), expected)))));
   });
   b := IoExn(io : io, exn : exn);
   src := match(io.await(File.open(Path.new(path), .Read, io), b.io), .Ok(v) => v, .Err(err) => b.exn.throw(dyn(Box.new(err))));
   size := src.size();
   match(io.await(src.close(io), b.io), .Ok(v) => v, .Err(err) => b.exn.throw(dyn(Box.new(err))));
   if(size != i64(expected), {
-    exn.throw(dyn(Box.new(_lost_code_spill_error(path, `holds ${size.to_string()} bytes`, expected))));
+    return(.Err(dyn(Box.new(_lost_code_spill_error(path, `holds ${size.to_string()} bytes`, expected)))));
   });
-});
+ .Ok(()) });
 /// Append the code spill at `src_path` to `dst` in 4 MiB pieces
 /// (plans/backlog/CODEGEN_MEMORY_REDUCTION.md §3 lever 3: reading it whole would put
 /// the ~110 MB of function bodies back in memory at the end), failing unless
 /// exactly the `expected` bytes the emitter spilled were copied.
-_copy_code_spill_into :: (fn(src_path : &String, expected : usize, dst : &File, io : Io, exn : Exception) -> unit)({
+_copy_code_spill_into :: (fn(src_path : &String, expected : usize, dst : &File, io : Io) -> Result(unit, AnyError))({ exn := Exception(throw : (err -> unwind(.Err(err))));
   chunk := usize(4194304);
   b := IoExn(io : io, exn : exn);
   src := match(io.await(File.open(Path.new(src_path), .Read, io), b.io), .Ok(v) => v, .Err(err) => b.exn.throw(dyn(Box.new(err))));
@@ -6807,9 +6783,9 @@ _copy_code_spill_into :: (fn(src_path : &String, expected : usize, dst : &File, 
   valve_free(.Some((*void)(buf)));
   match(io.await(src.close(io), b.io), .Ok(v) => v, .Err(err) => b.exn.throw(dyn(Box.new(err))));
   if(copied != expected, {
-    exn.throw(dyn(Box.new(_lost_code_spill_error(src_path, `yielded ${copied.to_string()} bytes`, expected))));
+    return(.Err(dyn(Box.new(_lost_code_spill_error(src_path, `yielded ${copied.to_string()} bytes`, expected)))));
   });
-});
+ .Ok(()) });
 /// The process's peak resident set so far (`--profile` marks). Linux reads
 /// `VmHWM` from `/proc/self/status`; elsewhere 0 (the marks' rss still reads).
 _peak_rss_mb :: (fn() -> usize)(
@@ -7197,10 +7173,9 @@ _test_fork_settle :: (fn(pool : &mut _TestForkPool, max_running : usize, bail : 
 run_test :: (
   fn(
     argv : &ArrayList(String),
-    io : Io,
-    exn : Exception
-  ) -> unit
-)({
+    io : Io
+  ) -> Result(unit, AnyError)
+)({ exn := Exception(throw : (err -> unwind(.Err(err))));
   // The positional path defaults to "." — a bare `yo test` runs the current
   // directory.
   (target_path : String) = String.from(".");
@@ -7279,7 +7254,7 @@ run_test :: (
         ai = (ai + usize(2));
       },
       (a == "--compile-timeout-ms") => {
-        test_compile_timeout_ms = _arg_val_req(argv, ai, a.clone(), exn);
+        test_compile_timeout_ms = try(_arg_val_req(argv, ai, a.clone()));
         ai = (ai + usize(2));
       },
       ((a == "--parallel") || (a == "-p")) => {
@@ -7295,19 +7270,19 @@ run_test :: (
         ai = (ai + usize(1));
       },
       ((a == "--cc") || (a == "--c-compiler")) => {
-        test_cc = _arg_val_req(argv, ai, a.clone(), exn);
+        test_cc = try(_arg_val_req(argv, ai, a.clone()));
         ai = (ai + usize(2));
       },
       (a == "--target") => {
-        test_target = _arg_val_req(argv, ai, a.clone(), exn);
+        test_target = try(_arg_val_req(argv, ai, a.clone()));
         ai = (ai + usize(2));
       },
       (a == "--allocator") => {
-        test_allocator = _arg_val_req(argv, ai, a.clone(), exn);
+        test_allocator = try(_arg_val_req(argv, ai, a.clone()));
         ai = (ai + usize(2));
       },
       (a == "--heap-size") => {
-        test_heap_size_raw = _arg_val_req(argv, ai, a.clone(), exn);
+        test_heap_size_raw = try(_arg_val_req(argv, ai, a.clone()));
         ai = (ai + usize(2));
       },
       (a == "--debug-heap") => {
@@ -7315,16 +7290,16 @@ run_test :: (
         ai = (ai + usize(1));
       },
       (a == "--test-batch-size") => {
-        bs_raw := _arg_val_req(argv, ai, a.clone(), exn);
+        bs_raw := try(_arg_val_req(argv, ai, a.clone()));
         match(
           bs_raw.parse(u32).ok(),
           .Some(bsv) => if(bsv > u32(0), {
             batch_size = usize(bsv);
           }, {
-            exn.throw(dyn(Box.new(`test: --test-batch-size must be a positive integer, got '${bs_raw}'`)));
+            return(.Err(dyn(Box.new(`test: --test-batch-size must be a positive integer, got '${bs_raw}'`))));
           }),
           .None => {
-            exn.throw(dyn(Box.new(`test: --test-batch-size must be a positive integer, got '${bs_raw}'`)));
+            return(.Err(dyn(Box.new(`test: --test-batch-size must be a positive integer, got '${bs_raw}'`))));
           }
         );
         ai = (ai + usize(2));
@@ -7373,10 +7348,10 @@ run_test :: (
         ai = (ai + usize(2));
       },
       (a == "--shard") => {
-        spec := _arg_val_req(argv, ai, a.clone(), exn);
+        spec := try(_arg_val_req(argv, ai, a.clone()));
         slash := spec.find(String.from("/"));
         if(slash.is_none(), {
-          exn.throw(dyn(Box.new(`test: --shard expects <index>/<total>, got '${spec}'`)));
+          return(.Err(dyn(Box.new(`test: --shard expects <index>/<total>, got '${spec}'`))));
         });
         cut := match(slash, .Some(k) => k, .None => usize(0));
         idx_raw := spec.substring(usize(0), cut);
@@ -7386,10 +7361,10 @@ run_test :: (
           .Some(t) => if(t > u32(0), {
             shard_total = usize(t);
           }, {
-            exn.throw(dyn(Box.new(`test: --shard total must be at least 1, got '${spec}'`)));
+            return(.Err(dyn(Box.new(`test: --shard total must be at least 1, got '${spec}'`))));
           }),
           .None => {
-            exn.throw(dyn(Box.new(`test: --shard expects <index>/<total>, got '${spec}'`)));
+            return(.Err(dyn(Box.new(`test: --shard expects <index>/<total>, got '${spec}'`))));
           }
         );
         match(
@@ -7397,20 +7372,20 @@ run_test :: (
           .Some(i2) => if(usize(i2) < shard_total, {
             shard_index = usize(i2);
           }, {
-            exn.throw(dyn(Box.new(`test: --shard index must be below the total, got '${spec}'`)));
+            return(.Err(dyn(Box.new(`test: --shard index must be below the total, got '${spec}'`))));
           }),
           .None => {
-            exn.throw(dyn(Box.new(`test: --shard expects <index>/<total>, got '${spec}'`)));
+            return(.Err(dyn(Box.new(`test: --shard expects <index>/<total>, got '${spec}'`))));
           }
         );
         ai = (ai + usize(2));
       },
       a.starts_with(String.from("-")) => {
         // Strict parsing: an unknown option is an error, never a path.
-        exn.throw(dyn(Box.new(`test: unknown option '${a}'. Usage: yo test [path] [--bail] [--test-name-pattern REGEX] [--exclude PATH] [--shard I/N] [--workspace] [--list] [--json] — see 'yo test --help'`)));
+        return(.Err(dyn(Box.new(`test: unknown option '${a}'. Usage: yo test [path] [--bail] [--test-name-pattern REGEX] [--exclude PATH] [--shard I/N] [--workspace] [--list] [--json] — see 'yo test --help'`))));
       },
       path_given => {
-        exn.throw(dyn(Box.new(`test: one path per run, got '${target_path}' and '${a}'. Run each separately, or pass their common directory (with --exclude for what to skip)`)));
+        return(.Err(dyn(Box.new(`test: one path per run, got '${target_path}' and '${a}'. Run each separately, or pass their common directory (with --exclude for what to skip)`))));
       },
       true => {
         target_path = a.clone();
@@ -7433,7 +7408,7 @@ run_test :: (
         name_regex = Option(Regex).Some(re);
       },
       .Err(re_err) => {
-        exn.throw(dyn(Box.new(`test: invalid regex pattern '${name_pattern}': ${re_err}`)));
+        return(.Err(dyn(Box.new(`test: invalid regex pattern '${name_pattern}': ${re_err}`))));
       }
     );
     if(human, {
@@ -7446,12 +7421,12 @@ run_test :: (
   (test_heap_size : usize) = usize(16777216);
   if(test_allocator.len() > usize(0), {
     if((test_allocator != "mimalloc") && (test_allocator != "system") && (test_allocator != "fixed") && (test_allocator != "debug"), {
-      exn.throw(dyn(Box.new(`test: invalid --allocator "${test_allocator}". Choices: mimalloc, system, fixed, debug`)));
+      return(.Err(dyn(Box.new(`test: invalid --allocator "${test_allocator}". Choices: mimalloc, system, fixed, debug`))));
     });
   });
   if(test_heap_size_raw.len() > usize(0), {
     if(test_allocator != "fixed", {
-      exn.throw(dyn(Box.new(String.from("test: --heap-size requires --allocator fixed"))));
+      return(.Err(dyn(Box.new(String.from("test: --heap-size requires --allocator fixed")))));
     });
     match(
       _parse_heap_size(test_heap_size_raw.clone()),
@@ -7459,12 +7434,12 @@ run_test :: (
         test_heap_size = bytes;
       },
       .Err(why) => {
-        exn.throw(dyn(Box.new(`test: invalid --heap-size "${test_heap_size_raw}": ${why}`)));
+        return(.Err(dyn(Box.new(`test: invalid --heap-size "${test_heap_size_raw}": ${why}`))));
       }
     );
   });
   if(test_debug_heap && (test_allocator != "fixed"), {
-    exn.throw(dyn(Box.new(String.from("test: --debug-heap requires --allocator fixed"))));
+    return(.Err(dyn(Box.new(String.from("test: --debug-heap requires --allocator fixed")))));
   });
   // YO_TEST_FORK=N: up to N files at a time in forked workers (see
   // `_TestForkPool`). A worker compiles in process, so the knob turns the
@@ -7478,7 +7453,7 @@ run_test :: (
         fork_workers = usize(fw_n);
       },
       .None => {
-        exn.throw(dyn(Box.new(`test: YO_TEST_FORK must be a worker count, got '${fw_raw}'`)));
+        return(.Err(dyn(Box.new(`test: YO_TEST_FORK must be a worker count, got '${fw_raw}'`))));
       }
     ),
     .Err(_) => ()
@@ -7515,8 +7490,8 @@ run_test :: (
   // ordering is the sorted member order, so the report is stable.
   all_files := if(
     workspace,
-    _collect_workspace_test_files(&excludes, io, exn),
-    _collect_test_files(&target_path, &excludes, io, exn)
+    try(_collect_workspace_test_files(&excludes, io)),
+    try(_collect_test_files(&target_path, &excludes, io))
   );
   // `--shard i/n`: stripe the SORTED collection. `_collect_test_files` already
   // returns sorted paths, so the partition is deterministic across shards and
@@ -7597,8 +7572,7 @@ run_test :: (
       parse_target(wasm_target_kind.clone()),
       .Ok(t) => t,
       .Err(e) => {
-        exn.throw(dyn(Box.new(`test: ${e}`)));
-        host_target()
+        return(.Err(dyn(Box.new(`test: ${e}`))))
       }
     );
     targeted_variant := if(
@@ -7612,7 +7586,7 @@ run_test :: (
     while(sfi < files.len(), {
       sf := match(files.get_cloned(sfi), .Some(f) => f, .None => String.from(""));
       sfi = (sfi + usize(1));
-      sf_bytes := match(io.await(read(Path.new(sf.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+      sf_bytes := match(io.await(read(Path.new(sf.clone()), io), io), .Ok(v) => v, .Err(err) => return(.Err(err)));
       sf_src := String.from_bytes(sf_bytes);
       sf_lines := sf_src.split("\n");
       (skip_this : bool) = false;
@@ -7652,7 +7626,7 @@ run_test :: (
     while(wfi < files.len(), {
       wf := match(files.get_cloned(wfi), .Some(f) => f, .None => String.from(""));
       wfi = (wfi + usize(1));
-      wf_bytes := match(io.await(read(Path.new(wf.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+      wf_bytes := match(io.await(read(Path.new(wf.clone()), io), io), .Ok(v) => v, .Err(err) => return(.Err(err)));
       wf_src := String.from_bytes(wf_bytes);
       wf_lines := wf_src.split("\n");
       (win_skip : bool) = false;
@@ -7716,7 +7690,7 @@ run_test :: (
     while(nfi < files.len(), {
       nf := match(files.get_cloned(nfi), .Some(f) => f, .None => String.from(""));
       nfi = (nfi + usize(1));
-      nf_bytes := match(io.await(read(Path.new(nf.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+      nf_bytes := match(io.await(read(Path.new(nf.clone()), io), io), .Ok(v) => v, .Err(err) => return(.Err(err)));
       nf_src := String.from_bytes(nf_bytes);
       nf_lines := nf_src.split("\n");
       (nlv_skip : bool) = false;
@@ -7749,7 +7723,7 @@ run_test :: (
     if(json_lines, {
       println(`{"event":"summary","passed":0,"failed":0,"total":0}`);
     });
-    return(());
+    return(.Ok(()));
   });
   // Same rule as `check`: test files that live inside a std tree (std's own
   // sibling *.test.yo files) must run against THAT tree, not the bundled std
@@ -7762,10 +7736,10 @@ run_test :: (
   // The batch compiles would each fail on these; fail once, before any runs.
   if(test_allocator == "mimalloc", {
     if(wasm_target_kind != "", {
-      exn.throw(dyn(Box.new(`test: --allocator mimalloc is not available on wasm targets (${wasm_target_kind}). Pass \`--allocator system\`.`)));
+      return(.Err(dyn(Box.new(`test: --allocator mimalloc is not available on wasm targets (${wasm_target_kind}). Pass \`--allocator system\`.`))));
     });
     test_std_root := resolve_std_path();
-    _require_bundled_mimalloc(String.from("test"), &test_std_root, exn);
+    try(_require_bundled_mimalloc(String.from("test"), &test_std_root));
   });
   // §7 items 3+4: the counts START from the restart's forwarded totals when
   // the RSS valve resumed this process (see --resume-from).
@@ -7856,7 +7830,7 @@ run_test :: (
       println(``);
       println(`${file}`);
     });
-    src_bytes := match(io.await(read(Path.new(file.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+    src_bytes := match(io.await(read(Path.new(file.clone()), io), io), .Ok(v) => v, .Err(err) => return(.Err(err)));
     src := String.from_bytes(src_bytes);
     // The RAW parse: the batch is source text rendered from this tree and
     // parsed again, so it must keep what the desugar strips and records by
@@ -8028,7 +8002,7 @@ run_test :: (
         // that was never written throws `file or directory not found` and
         // aborts the rest of the cleanup with it.
         tmp_c := if(run_is_wasi || run_is_emcc, `${batch_base}.c`, `${tmp_bin}.c`);
-        match(io.await(write_string(Path.new(tmp_yo.clone()), prog_src.clone(), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+        match(io.await(write_string(Path.new(tmp_yo.clone()), prog_src.clone(), io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
         // HISTORICAL (2026-08-05 → 2026-09-17): batches compiled in CHILD
         // processes because a second in-process compile emitted 47 FTT
         // markers (issues/fixed/yo-self-second-batch-in-process-ftt.md) —
@@ -8212,7 +8186,7 @@ run_test :: (
         (batch_failed : bool) = false;
         if(test_in_process, {
           g_compile_watch_failed = false;
-          run_compile(&cargv, io, exn);
+          try(run_compile(&cargv, io));
           batch_failed = g_compile_watch_failed;
         }, {
           // DEFAULT: the proven child-process spawn — one fresh evaluator
@@ -8230,7 +8204,7 @@ run_test :: (
             );
             cai = (cai + usize(1));
           });
-          cst := match(io.await(ccmd.status(io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+          cst := match(io.await(ccmd.status(io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
           batch_failed = (cst.raw != i32(0));
         });
         if(batch_failed, {
@@ -8306,7 +8280,7 @@ run_test :: (
           // macOS: suppress the well-known system-library leak reports.
           if(is_target_macos(&host_ti), {
             lsan_supp_file = `${tmp_bin}.lsan_supp.txt`;
-            match(io.await(write_string(Path.new(lsan_supp_file.clone()), String.from("leak:libobjc\nleak:libdyld\nleak:libxpc\nleak:libsystem_malloc\nleak:dyld"), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+            match(io.await(write_string(Path.new(lsan_supp_file.clone()), String.from("leak:libobjc\nleak:libdyld\nleak:libxpc\nleak:libsystem_malloc\nleak:dyld"), io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
             _sv_lsan := proc_env.set_var(String.from("LSAN_OPTIONS"), `suppressions=${lsan_supp_file}`);
           });
           // Windows + clang: the ASan runtime DLL directory must be on PATH.
@@ -8366,7 +8340,7 @@ run_test :: (
             true => Command.new(tmp_bin.clone())
           );
           test_t0 := Instant.now();
-          tout := match(io.await(tcmd.output(io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+          tout := match(io.await(tcmd.output(io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
           (combined : String) = String.from_bytes(tout.stdout.clone());
           combined.push_string(String.from_bytes(tout.stderr.clone()));
           (t_status : i32) = tout.status.raw;
@@ -8377,7 +8351,7 @@ run_test :: (
           if(use_asan && combined.contains("detect_leaks is not supported"), {
             _sv_asan2 := proc_env.set_var(String.from("ASAN_OPTIONS"), String.from("detect_leaks=0"));
             tcmd2 := Command.new(tmp_bin.clone());
-            tout2 := match(io.await(tcmd2.output(io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+            tout2 := match(io.await(tcmd2.output(io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
             combined = String.from_bytes(tout2.stdout.clone());
             combined.push_string(String.from_bytes(tout2.stderr.clone()));
             t_status = tout2.status.raw;
@@ -8445,7 +8419,7 @@ run_test :: (
           ri = (ri + usize(1));
         });
         if(lsan_supp_file != "", {
-          match(io.await(remove_file(Path.new(lsan_supp_file.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+          match(io.await(remove_file(Path.new(lsan_supp_file.clone()), io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
         });
         // Clean up the batch artifacts — they live in
         // the test file's directory, not /tmp. Debug affordance:
@@ -8563,7 +8537,7 @@ run_test :: (
   });
   // `--list` ran nothing: no verdicts, no summary.
   if(list_only, {
-    return(());
+    return(.Ok(()));
   });
   if(bailed && human, {
     println(``);
@@ -8595,9 +8569,9 @@ run_test :: (
     // `unsafe(exit(int(1)))` runs in the ctl-handler context, which exits
     // cleanly); a plain exit() here on the normal path aborts under the
     // self-compiled runtime (SIGABRT in teardown).
-    exn.throw(dyn(Box.new(`${failed.to_string()} test(s) failed`)));
+    return(.Err(dyn(Box.new(`${failed.to_string()} test(s) failed`))));
   });
-});
+ .Ok(()) });
 /// `yo effects <path> [--exclude P] [--json]` — which effect capabilities each
 /// EXPORTED top-level fn of each module requires (audit §3.6, the
 /// ZEROLANG "adopt" item): an agent or a sandbox answers "may this program
@@ -8616,9 +8590,8 @@ run_test :: (
 run_effects :: (
   fn(
     argv : &ArrayList(String),
-    io : Io,
-    exn : Exception
-  ) -> unit
+    io : Io
+  ) -> Result(unit, AnyError)
 )({
   (target_path : String) = String.new();
   (as_json : bool) = false;
@@ -8632,14 +8605,14 @@ run_effects :: (
         ai = (ai + usize(1));
       },
       (a == "--exclude") => {
-        excludes.push(_arg_val_req(argv, ai, a.clone(), exn));
+        excludes.push(try(_arg_val_req(argv, ai, a.clone())));
         ai = (ai + usize(2));
       },
       a.starts_with(String.from("-")) => {
-        exn.throw(dyn(Box.new(`effects: unknown option '${a}'. Usage: yo effects <file-or-dir> [--exclude PATH] [--json]`)));
+        return(.Err(dyn(Box.new(`effects: unknown option '${a}'. Usage: yo effects <file-or-dir> [--exclude PATH] [--json]`))));
       },
       (target_path.len() > usize(0)) => {
-        exn.throw(dyn(Box.new(`effects: one path per run, got '${target_path}' and '${a}'. Usage: yo effects <file-or-dir> [--exclude PATH] [--json]`)));
+        return(.Err(dyn(Box.new(`effects: one path per run, got '${target_path}' and '${a}'. Usage: yo effects <file-or-dir> [--exclude PATH] [--json]`))));
       },
       true => {
         target_path = a.clone();
@@ -8648,18 +8621,18 @@ run_effects :: (
     );
   });
   if(target_path.len() == usize(0), {
-    exn.throw(dyn(Box.new(String.from("effects: missing input file. Usage: yo effects <file-or-dir> [--exclude PATH] [--json]"))));
+    return(.Err(dyn(Box.new(String.from("effects: missing input file. Usage: yo effects <file-or-dir> [--exclude PATH] [--json]")))));
   });
-  files := collect_check_files(target_path.clone(), &excludes, io, exn);
+  files := try(collect_check_files(target_path.clone(), &excludes, io));
   if(files.len() == usize(0), {
-    exn.throw(dyn(Box.new(`effects: no .yo files found at ${target_path}`)));
+    return(.Err(dyn(Box.new(`effects: no .yo files found at ${target_path}`))));
   });
   // Same rule as `check`: a std tree is evaluated against its own root
   // (issues/fixed/check-std-in-a-checkout-evaluates-two-copies-of-std.md).
   prefer_entry_std_root(&files);
   std_path := resolve_std_path();
-  if(!mm_preload_prelude(std_path.clone(), false, io, exn), {
-    exn.throw(dyn(Box.new(`effects: could not load the prelude from ${std_path}`)));
+  if(!try(mm_preload_prelude(std_path.clone(), false, io)), {
+    return(.Err(dyn(Box.new(`effects: could not load the prelude from ${std_path}`))));
   });
   (failed : usize) = usize(0);
   if(as_json, {
@@ -8669,7 +8642,7 @@ run_effects :: (
   while(fi < files.len(), {
     file := match(files.get_cloned(fi), .Some(f) => f, .None => String.new());
     fi = (fi + usize(1));
-    outcome := mm_load_file(file.clone(), std_path.clone(), false, io, exn);
+    outcome := try(mm_load_file(file.clone(), std_path.clone(), false, io));
     sep := if(fi < files.len(), String.from(","), String.new());
     if(!outcome.ok, {
       failed = (failed + usize(1));
@@ -8792,9 +8765,9 @@ run_effects :: (
     println(String.from("]"));
   });
   if(failed > usize(0), {
-    exn.throw(dyn(Box.new(`effects: ${failed.to_string()} file(s) failed to evaluate`)));
+    return(.Err(dyn(Box.new(`effects: ${failed.to_string()} file(s) failed to evaluate`))));
   });
-});
+ .Ok(()) });
 /// The effect kinds a parameter of type `t` hands its callee: `ctl` (a struct
 /// with a `ctl(...)` field — a handler record), `io` (the prelude `Io`),
 /// `row` (an effects row). Struct fields are searched two levels deep so a
@@ -8917,9 +8890,8 @@ _json_string_list :: (fn(xs : &ArrayList(String)) -> String)({
 run_init :: (
   fn(
     argv : &ArrayList(String),
-    io : Io,
-    exn : Exception
-  ) -> unit
+    io : Io
+  ) -> Result(unit, AnyError)
 )({
   (dir : String) = String.from(".");
   (dir_seen : bool) = false;
@@ -8930,7 +8902,7 @@ run_init :: (
     cond(
       (arg == "--name") => {
         if((ai + usize(1)) >= argv.len(), {
-          exn.throw(dyn(Box.new(String.from("init: --name requires a value"))));
+          return(.Err(dyn(Box.new(String.from("init: --name requires a value")))));
         });
         name = Option(String).Some(argv(ai + usize(1)).clone());
         ai = (ai + usize(1));
@@ -8939,10 +8911,10 @@ run_init :: (
         name = Option(String).Some(arg.substring(usize(7), arg.len()));
       },
       arg.starts_with(String.from("-")) => {
-        exn.throw(dyn(Box.new(`init: unknown option '${arg}'. Usage: yo init [dir] [--name <name>]`)));
+        return(.Err(dyn(Box.new(`init: unknown option '${arg}'. Usage: yo init [dir] [--name <name>]`))));
       },
       dir_seen => {
-        exn.throw(dyn(Box.new(`init: unexpected extra argument '${arg}'. Usage: yo init [dir] [--name <name>]`)));
+        return(.Err(dyn(Box.new(`init: unexpected extra argument '${arg}'. Usage: yo init [dir] [--name <name>]`))));
       },
       true => {
         dir = arg;
@@ -8951,18 +8923,17 @@ run_init :: (
     );
     ai = (ai + usize(1));
   });
-  project_dir := io.await(init_project(InitOptions(dir : dir, name : name), io, exn), IoExn(io : io, exn : exn));
+  project_dir := try(io.await(init_project(InitOptions(dir : dir, name : name), io), io));
   // Agent scaffolding (AGENTS.md, CLAUDE.md) runs AFTER the scaffold itself.
   // install_agent_files is SYNC (blocking awaits inside) — a plain call, no
   // io.await.
-  install_agent_files(&project_dir, io, exn);
-});
+  try(install_agent_files(&project_dir, io));
+ .Ok(()) });
 run_fmt :: (
   fn(
     argv : &ArrayList(String),
-    io : Io,
-    exn : Exception
-  ) -> unit
+    io : Io
+  ) -> Result(unit, AnyError)
 )({
   // Parse arguments — collect positional paths, detect --check flag.
   input_paths := ArrayList(String).new();
@@ -8976,7 +8947,7 @@ run_fmt :: (
       },
       arg.starts_with(String.from("-")) => {
         // Strict parsing: an unknown option is an error, never a path.
-        exn.throw(dyn(Box.new(`fmt: unknown option '${arg}'. Usage: yo fmt [paths...] [--check]`)));
+        return(.Err(dyn(Box.new(`fmt: unknown option '${arg}'. Usage: yo fmt [paths...] [--check]`))));
       },
       true => {
         input_paths.push(arg);
@@ -8999,7 +8970,7 @@ run_fmt :: (
     .Err(fmt_err) => {
       eprintln(`${fmt_err.*.to_string()}`);
       unsafe(exit(int(1)));
-      return();
+      return(.Ok(()));
     }
   );
   // Report: check mode lists cwd-relative paths on
@@ -9029,7 +9000,7 @@ run_fmt :: (
       });
     }
   );
-});
+ .Ok(()) });
 /// Run the `cache` subcommand — inspect or clear the global dependency cache.
 ///
 /// Flag contract:
@@ -9037,42 +9008,40 @@ run_fmt :: (
 run_cache :: (
   fn(
     argv : &ArrayList(String),
-    io : Io,
-    exn : Exception
-  ) -> unit
+    io : Io
+  ) -> Result(unit, AnyError)
 )({
   usage := "Usage: yo cache <path|clean|gc>";
   if(argv.len() < usize(3), {
-    exn.throw(dyn(Box.new(`cache: missing action. ${usage}`)));
+    return(.Err(dyn(Box.new(`cache: missing action. ${usage}`))));
   });
   action := argv(usize(2)).clone();
   if(argv.len() > usize(3), {
-    exn.throw(dyn(Box.new(`cache: unexpected extra argument '${argv(usize(3))}'. ${usage}`)));
+    return(.Err(dyn(Box.new(`cache: unexpected extra argument '${argv(usize(3))}'. ${usage}`))));
   });
   cache_dir := get_global_cache_dir();
   cond(
     (action == "path") => println(&cache_dir),
-    (action == "clean") => _cache_clean(&cache_dir, io, exn),
-    (action == "gc") => _cache_gc(&cache_dir, io, exn),
+    (action == "clean") => try(_cache_clean(&cache_dir, io)),
+    (action == "gc") => try(_cache_gc(&cache_dir, io)),
     true => {
-      exn.throw(dyn(Box.new(`cache: unknown action '${action}'. ${usage}`)));
+      return(.Err(dyn(Box.new(`cache: unknown action '${action}'. ${usage}`))));
     }
   );
-});
+ .Ok(()) });
 /// `yo cache clean`: remove the dependency store — `store/`, `git/`, `index/`,
 /// the store lock and the projects registry — and nothing else; `versions/`
 /// belongs to `yo version clean`.
 _cache_clean :: (
   fn(
     cache_dir : &String,
-    io : Io,
-    exn : Exception
-  ) -> unit
-)({
+    io : Io
+  ) -> Result(unit, AnyError)
+)({ exn := Exception(throw : (err -> unwind(.Err(err))));
   present := io.await(exists(Path.new(cache_dir.clone()), io), io);
   if(!present, {
     println(`Cache directory does not exist: ${cache_dir}`);
-    return(());
+    return(.Ok(()));
   });
   e := IoExn(io : io, exn : exn);
   // `store/` (the parent of `store/sha256`), the mirrors and the tag index.
@@ -9103,33 +9072,32 @@ _cache_clean :: (
     });
   });
   println(`Removed the dependency store under ${cache_dir} (store/, git/, index/). versions/ is kept — 'yo version clean' removes it.`);
-});
+ .Ok(()) });
 /// `yo cache gc`: drop every store tree, mirror and tag list no recorded
 /// project's `yo.lock` references.
 _cache_gc :: (
   fn(
     cache_dir : &String,
-    io : Io,
-    exn : Exception
-  ) -> unit
+    io : Io
+  ) -> Result(unit, AnyError)
 )({
   present := io.await(exists(Path.new(cache_dir.clone()), io), io);
   if(!present, {
     println(`Cache directory does not exist: ${cache_dir}`);
-    return(());
+    return(.Ok(()));
   });
   // `yo context`'s cache: hold its lock across the sweep, and keep the lock
   // file and the running toolchain's own std index (the one every bare
   // `yo context` query reads). Everything else under `context/` is pure and
   // goes.
-  ctx_lock := match(context_lock(cache_dir.clone(), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+  ctx_lock := match(context_lock(cache_dir.clone(), io), .Ok(v) => v, .Err(err) => return(.Err(err)));
   context_keep := ArrayList(String).new();
   context_keep.push(String.from("context.lock"));
-  context_keep.push(match(context_tree_key(resolve_std_path(), String.new(), io), .Ok(v) => v, .Err(err) => exn.throw(err)));
-  report := match(io.await(gc_store(cache_dir.clone(), &context_keep, io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+  context_keep.push(match(context_tree_key(resolve_std_path(), String.new(), io), .Ok(v) => v, .Err(err) => return(.Err(err))));
+  report := match(io.await(gc_store(cache_dir.clone(), &context_keep, io), io), .Ok(v) => v, .Err(err) => return(.Err(err)));
   context_unlock(&ctx_lock);
   println(`Kept ${report.trees_kept.to_string()} tree(s) referenced by ${report.projects_kept.to_string()} project(s); removed ${report.trees_removed.to_string()} tree(s), ${report.mirrors_removed.to_string()} mirror(s), ${report.indexes_removed.to_string()} tag list(s), ${report.context_dirs_removed.to_string()} context index(es); forgot ${report.projects_forgotten.to_string()} project(s) whose yo.lock is gone.`);
-});
+ .Ok(()) });
 /// Run the `add` subcommand — declare a dependency in `yo.toml`, resolve and
 /// fetch it, write `yo.lock`.
 ///
@@ -9137,9 +9105,8 @@ _cache_gc :: (
 run_add_cmd :: (
   fn(
     argv : &ArrayList(String),
-    io : Io,
-    exn : Exception
-  ) -> unit
+    io : Io
+  ) -> Result(unit, AnyError)
 )({
   usage := "Usage: yo add <spec> [--dev] [--path <subdir>] [--name <name>] [--branch <branch>] [--rev <sha>] [--verbose]";
   (package_spec : String) = String.new();
@@ -9157,7 +9124,7 @@ run_add_cmd :: (
     cond(
       needs_value => {
         if((ai + usize(1)) >= argv.len(), {
-          exn.throw(dyn(Box.new(`add: ${arg} requires a value. ${usage}`)));
+          return(.Err(dyn(Box.new(`add: ${arg} requires a value. ${usage}`))));
         });
         value := argv(ai + usize(1)).clone();
         cond(
@@ -9183,10 +9150,10 @@ run_add_cmd :: (
         verbose = true;
       },
       arg.starts_with(String.from("-")) => {
-        exn.throw(dyn(Box.new(`add: unknown option '${arg}'. ${usage}`)));
+        return(.Err(dyn(Box.new(`add: unknown option '${arg}'. ${usage}`))));
       },
       package_seen => {
-        exn.throw(dyn(Box.new(`add: unexpected extra argument '${arg}'. ${usage}`)));
+        return(.Err(dyn(Box.new(`add: unexpected extra argument '${arg}'. ${usage}`))));
       },
       true => {
         package_spec = arg;
@@ -9196,7 +9163,7 @@ run_add_cmd :: (
     ai = (ai + usize(1));
   });
   if(!package_seen, {
-    exn.throw(dyn(Box.new(`add: missing package. ${usage}`)));
+    return(.Err(dyn(Box.new(`add: missing package. ${usage}`))));
   });
   match(
     io.await(
@@ -9215,9 +9182,9 @@ run_add_cmd :: (
       io
     ),
     .Ok(v) => v,
-    .Err(err) => exn.throw(err)
+    .Err(err) => return(.Err(err))
   );
-});
+ .Ok(()) });
 /// Run the `remove` subcommand — delete a dependency from `yo.toml` and prune
 /// it from `yo.lock`.
 ///
@@ -9225,9 +9192,8 @@ run_add_cmd :: (
 run_remove_cmd :: (
   fn(
     argv : &ArrayList(String),
-    io : Io,
-    exn : Exception
-  ) -> unit
+    io : Io
+  ) -> Result(unit, AnyError)
 )({
   usage := "Usage: yo remove <name> [--verbose]";
   (name : String) = String.new();
@@ -9241,10 +9207,10 @@ run_remove_cmd :: (
         verbose = true;
       },
       arg.starts_with(String.from("-")) => {
-        exn.throw(dyn(Box.new(`remove: unknown option '${arg}'. ${usage}`)));
+        return(.Err(dyn(Box.new(`remove: unknown option '${arg}'. ${usage}`))));
       },
       name_seen => {
-        exn.throw(dyn(Box.new(`remove: unexpected extra argument '${arg}'. ${usage}`)));
+        return(.Err(dyn(Box.new(`remove: unexpected extra argument '${arg}'. ${usage}`))));
       },
       true => {
         name = arg;
@@ -9254,10 +9220,10 @@ run_remove_cmd :: (
     ai = (ai + usize(1));
   });
   if(!name_seen, {
-    exn.throw(dyn(Box.new(`remove: missing dependency name. ${usage}`)));
+    return(.Err(dyn(Box.new(`remove: missing dependency name. ${usage}`))));
   });
-  match(io.await(run_remove(&name, verbose, io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
-});
+  match(io.await(run_remove(&name, verbose, io), io), .Ok(v) => v, .Err(err) => return(.Err(err)));
+ .Ok(()) });
 /// Run the `install` subcommand — fetch every git dependency `yo.toml` names
 /// into the global cache and write `yo.lock`.
 ///
@@ -9265,9 +9231,8 @@ run_remove_cmd :: (
 run_install_cmd :: (
   fn(
     argv : &ArrayList(String),
-    io : Io,
-    exn : Exception
-  ) -> unit
+    io : Io
+  ) -> Result(unit, AnyError)
 )({
   usage := "Usage: yo install [--locked] [--offline] [--verbose]";
   (verbose : bool) = false;
@@ -9291,10 +9256,10 @@ run_install_cmd :: (
         offline = true;
       },
       arg.starts_with(String.from("-")) => {
-        exn.throw(dyn(Box.new(`install: unknown option '${arg}'. ${usage}`)));
+        return(.Err(dyn(Box.new(`install: unknown option '${arg}'. ${usage}`))));
       },
       true => {
-        exn.throw(dyn(Box.new(`install: unexpected argument '${arg}'. \`yo install\` fetches what yo.toml declares; add a dependency with \`yo add ${arg}\`.`)));
+        return(.Err(dyn(Box.new(`install: unexpected argument '${arg}'. \`yo install\` fetches what yo.toml declares; add a dependency with \`yo add ${arg}\`.`))));
       }
     );
     ai = (ai + usize(1));
@@ -9308,9 +9273,9 @@ run_install_cmd :: (
       io
     ),
     .Ok(v) => v,
-    .Err(err) => exn.throw(err)
+    .Err(err) => return(.Err(err))
   );
-});
+ .Ok(()) });
 /// Run the `update` subcommand — re-resolve dependencies within their
 /// requirements (all, or the named ones) and rewrite `yo.lock`.
 ///
@@ -9318,9 +9283,8 @@ run_install_cmd :: (
 run_update_cmd :: (
   fn(
     argv : &ArrayList(String),
-    io : Io,
-    exn : Exception
-  ) -> unit
+    io : Io
+  ) -> Result(unit, AnyError)
 )({
   usage := "Usage: yo update [name...] [--latest] [--offline] [--verbose]";
   names := ArrayList(String).new();
@@ -9341,7 +9305,7 @@ run_update_cmd :: (
         offline = true;
       },
       arg.starts_with(String.from("-")) => {
-        exn.throw(dyn(Box.new(`update: unknown option '${arg}'. ${usage}`)));
+        return(.Err(dyn(Box.new(`update: unknown option '${arg}'. ${usage}`))));
       },
       true => names.push(arg)
     );
@@ -9353,9 +9317,9 @@ run_update_cmd :: (
       io
     ),
     .Ok(v) => v,
-    .Err(err) => exn.throw(err)
+    .Err(err) => return(.Err(err))
   );
-});
+ .Ok(()) });
 /// Run the `build` subcommand — evaluate `build.yo` and execute the requested
 /// steps (default: `install`).
 ///
@@ -9396,16 +9360,14 @@ _build_round_watch :: (fn(opts : &mut BuildOptions, io : Io) -> bool)({
 /// `-j N` — nodes per DAG level (§4.8). Zero, a non-number or a negative
 /// value is an error rather than a silent 1: a mistyped `-j` should not look
 /// like a sequential build.
-_parse_jobs :: (fn(value : &String, exn : Exception) -> usize)(
+_parse_jobs :: (fn(value : &String) -> Result(usize, AnyError))(
   match(
     value.parse(u64).ok(),
-    .Some(n) => if(n > u64(0), usize(n), {
-      exn.throw(dyn(Box.new(`build: -j needs a positive number of jobs, got "${value}"`)));
-      usize(1)
+    .Some(n) => if(n > u64(0), .Ok(usize(n)), {
+      return(.Err(dyn(Box.new(`build: -j needs a positive number of jobs, got "${value}"`))))
     }),
     .None => {
-      exn.throw(dyn(Box.new(`build: -j needs a positive number of jobs, got "${value}"`)));
-      usize(1)
+      return(.Err(dyn(Box.new(`build: -j needs a positive number of jobs, got "${value}"`))))
     }
   )
 );
@@ -9413,9 +9375,8 @@ _parse_jobs :: (fn(value : &String, exn : Exception) -> usize)(
 run_build_cmd :: (
   fn(
     argv : &ArrayList(String),
-    io : Io,
-    exn : Exception
-  ) -> unit
+    io : Io
+  ) -> Result(unit, AnyError)
 )({
   steps := ArrayList(String).new();
   defines := HashMap(String, String).new();
@@ -9450,28 +9411,28 @@ run_build_cmd :: (
     cond(
       ((arg == "--cc") || (arg == "--c-compiler")) => {
         if((ai + usize(1)) >= argv.len(), {
-          exn.throw(dyn(Box.new(String.from("build: --cc requires a value"))));
+          return(.Err(dyn(Box.new(String.from("build: --cc requires a value")))));
         });
         c_compiler = Option(String).Some(argv(ai + usize(1)).clone());
         ai = (ai + usize(1));
       },
       ((arg == "-t") || (arg == "--target")) => {
         if((ai + usize(1)) >= argv.len(), {
-          exn.throw(dyn(Box.new(String.from("build: --target requires a value"))));
+          return(.Err(dyn(Box.new(String.from("build: --target requires a value")))));
         });
         target_triple = Option(String).Some(argv(ai + usize(1)).clone());
         ai = (ai + usize(1));
       },
       (arg == "--sysroot") => {
         if((ai + usize(1)) >= argv.len(), {
-          exn.throw(dyn(Box.new(String.from("build: --sysroot requires a value"))));
+          return(.Err(dyn(Box.new(String.from("build: --sysroot requires a value")))));
         });
         sysroot = Option(String).Some(argv(ai + usize(1)).clone());
         ai = (ai + usize(1));
       },
       (arg == "--build-file") => {
         if((ai + usize(1)) >= argv.len(), {
-          exn.throw(dyn(Box.new(String.from("build: --build-file requires a value"))));
+          return(.Err(dyn(Box.new(String.from("build: --build-file requires a value")))));
         });
         build_file = argv(ai + usize(1)).clone();
         ai = (ai + usize(1));
@@ -9493,13 +9454,13 @@ run_build_cmd :: (
       },
       ((arg == "-j") || (arg == "--jobs")) => {
         if((ai + usize(1)) >= argv.len(), {
-          exn.throw(dyn(Box.new(String.from("build: -j requires a value"))));
+          return(.Err(dyn(Box.new(String.from("build: -j requires a value")))));
         });
-        jobs = _parse_jobs(&argv(ai + usize(1)), exn);
+        jobs = try(_parse_jobs(&argv(ai + usize(1))));
         ai = (ai + usize(1));
       },
       arg.starts_with(String.from("--jobs=")) => {
-        jobs = _parse_jobs(arg.substring(usize(7), arg.len()), exn);
+        jobs = try(_parse_jobs(arg.substring(usize(7), arg.len())));
       },
       (arg == "--list-steps") => {
         list_steps = true;
@@ -9522,7 +9483,7 @@ run_build_cmd :: (
       // `build.dependency("name")`).
       ((arg == "-p") || (arg == "--package")) => {
         if((ai + usize(1)) >= argv.len(), {
-          exn.throw(dyn(Box.new(String.from("build: -p requires a workspace member name"))));
+          return(.Err(dyn(Box.new(String.from("build: -p requires a workspace member name")))));
         });
         package = Option(String).Some(argv(ai + usize(1)).clone());
         ai = (ai + usize(1));
@@ -9554,12 +9515,12 @@ run_build_cmd :: (
       // artifact cache makes the fresh image's first round cheap (unchanged
       // artifacts are inputs-sha256 hits). Default 0 = off (opt-in).
       (arg == "--max-rss-mb") => {
-        mv := _arg_val_req(argv, ai, String.from("--max-rss-mb"), exn);
+        mv := try(_arg_val_req(argv, ai, String.from("--max-rss-mb")));
         max_rss_mb = match(mv.parse(u64).ok(), .Some(n) => usize(n), .None => usize(0));
         ai = (ai + usize(1));
       },
       (arg == "--poll-ms") => {
-        pv := _arg_val_req(argv, ai, String.from("--poll-ms"), exn);
+        pv := try(_arg_val_req(argv, ai, String.from("--poll-ms")));
         poll_ms = match(pv.parse(u64).ok(), .Some(n) => n, .None => u64(200));
         ai = (ai + usize(1));
       },
@@ -9577,7 +9538,7 @@ run_build_cmd :: (
         );
       },
       arg.starts_with(String.from("-")) => {
-        exn.throw(dyn(Box.new(`build: unknown option '${arg}'. Usage: yo build [steps..] [--build-file <path>] [--list-steps] [--list-options] [-p <member>] [-j N] [--dry-run] [--locked] [--offline] [--require-solver] [--verbose] [--summary] [-- <run args>]`)));
+        return(.Err(dyn(Box.new(`build: unknown option '${arg}'. Usage: yo build [steps..] [--build-file <path>] [--list-steps] [--list-options] [-p <member>] [-j N] [--dry-run] [--locked] [--offline] [--require-solver] [--verbose] [--summary] [-- <run args>]`))));
       },
       true => {
         steps.push(arg);
@@ -9605,7 +9566,7 @@ run_build_cmd :: (
     set_in_process_compile_fn(
       (fn(argv : &ArrayList(String), io : Io, exn : Exception) -> bool)({
         g_compile_watch_failed = false;
-        run_compile(argv, io, exn);
+        try(run_compile(argv, io));
         !g_compile_watch_failed
       })
     );
@@ -9630,8 +9591,8 @@ run_build_cmd :: (
     package : package
   );
   if(!watch, {
-    match(io.await(run_build(&opts, io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
-    return(());
+    match(io.await(run_build(&opts, io), io), .Ok(v) => v, .Err(err) => return(.Err(err)));
+    return(.Ok(()));
   });
   // `yo build --watch` (Phase C, plans/reference/INCREMENTAL_COMPILATION.md): a thin
   // loop — every round is a full `run_build`, and the Phase A inputs-sha256
@@ -9653,7 +9614,7 @@ run_build_cmd :: (
   if(profile, {
     eprintln(`profile: watch round 1 rss=${_current_rss_mb().to_string()}MB`);
   });
-  watch_files := collect_check_files(String.from("."), ArrayList(String).new(), io, exn);
+  watch_files := try(collect_check_files(String.from("."), ArrayList(String).new(), io));
   stats := HashMap(String, String).new();
   watch_snapshot(&watch_files, &mut stats, io);
   println(`build: watching ${watch_files.len().to_string()} file(s), polling every ${poll_ms.to_string()}ms — Ctrl-C to exit`);
@@ -9686,7 +9647,7 @@ run_build_cmd :: (
     });
     ()
   });
-});
+ .Ok(()) });
 /// Parse `yo doc [path] [options]` argv and run the doc command. Flag
 /// surface ("doc [path]"):
 /// positional path (default "."), -o/--output (default "yo-out/doc"),
@@ -9699,9 +9660,8 @@ run_build_cmd :: (
 run_unsafe_report_cmd :: (
   fn(
     argv : &ArrayList(String),
-    io : Io,
-    exn : Exception
-  ) -> unit
+    io : Io
+  ) -> Result(unit, AnyError)
 )({
   (target : String) = String.from(".");
   (target_seen : bool) = false;
@@ -9714,7 +9674,7 @@ run_unsafe_report_cmd :: (
         as_json = true;
       },
       target_seen => {
-        exn.throw(dyn(Box.new(`unsafe-report: one path per run, got '${target}' and '${arg}'. Usage: yo unsafe-report [path] [--json]`)));
+        return(.Err(dyn(Box.new(`unsafe-report: one path per run, got '${target}' and '${arg}'. Usage: yo unsafe-report [path] [--json]`))));
       },
       true => {
         target = arg.clone();
@@ -9727,24 +9687,23 @@ run_unsafe_report_cmd :: (
   target_exists := if(target == ".", true, io.await(exists(Path.new(target.clone()), io), io));
   if(!target_exists, {
     eprintln(`unsafe-report: path does not exist: ${target}`);
-    exn.throw(dyn(Box.new(`unsafe-report: path does not exist`)));
+    return(.Err(dyn(Box.new(`unsafe-report: path does not exist`))));
   });
-  report := io.await(generate_unsafe_report(target.clone(), io, exn), IoExn(io : io, exn : exn));
+  report := try(io.await(generate_unsafe_report(target.clone(), io), io));
   if(as_json, {
     println(unsafe_report_to_json(&report));
   }, {
     println(format_unsafe_report(&report));
   });
-});
+ .Ok(()) });
 /// `yo public-safe-report [path] [--json]` — the public-signature raw-
 /// pointer lint (scanning lives in
 /// public-safe-report.yo). Informational: findings do NOT fail the exit.
 run_public_safe_report_cmd :: (
   fn(
     argv : &ArrayList(String),
-    io : Io,
-    exn : Exception
-  ) -> unit
+    io : Io
+  ) -> Result(unit, AnyError)
 )({
   (target : String) = String.from("./std");
   (target_seen : bool) = false;
@@ -9757,7 +9716,7 @@ run_public_safe_report_cmd :: (
         as_json = true;
       },
       target_seen => {
-        exn.throw(dyn(Box.new(`public-safe-report: one path per run, got '${target}' and '${arg}'. Usage: yo public-safe-report [path] [--json]`)));
+        return(.Err(dyn(Box.new(`public-safe-report: one path per run, got '${target}' and '${arg}'. Usage: yo public-safe-report [path] [--json]`))));
       },
       true => {
         target = arg.clone();
@@ -9770,21 +9729,20 @@ run_public_safe_report_cmd :: (
   target_exists := if(target == ".", true, io.await(exists(Path.new(target.clone()), io), io));
   if(!target_exists, {
     eprintln(`public-safe-report: path does not exist: ${target}`);
-    exn.throw(dyn(Box.new(`public-safe-report: path does not exist`)));
+    return(.Err(dyn(Box.new(`public-safe-report: path does not exist`))));
   });
-  report := io.await(generate_public_safe_report(target.clone(), io, exn), IoExn(io : io, exn : exn));
+  report := try(io.await(generate_public_safe_report(target.clone(), io), io));
   if(as_json, {
     println(public_safe_report_to_json(&report));
   }, {
     println(format_public_safe_report(&report));
   });
-});
+ .Ok(()) });
 run_doc_cmd :: (
   fn(
     argv : &ArrayList(String),
-    io : Io,
-    exn : Exception
-  ) -> unit
+    io : Io
+  ) -> Result(unit, AnyError)
 )({
   (input : String) = String.from(".");
   (output_dir : String) = String.from("yo-out/doc");
@@ -9807,7 +9765,7 @@ run_doc_cmd :: (
     cond(
       ((arg == "-o") || (arg == "--output")) => {
         if((ai + usize(1)) >= argv.len(), {
-          exn.throw(dyn(Box.new(String.from("doc: --output requires a value"))));
+          return(.Err(dyn(Box.new(String.from("doc: --output requires a value")))));
         });
         output_dir = argv(ai + usize(1)).clone();
         ai = (ai + usize(1));
@@ -9817,7 +9775,7 @@ run_doc_cmd :: (
       },
       (arg == "--title") => {
         if((ai + usize(1)) >= argv.len(), {
-          exn.throw(dyn(Box.new(String.from("doc: --title requires a value"))));
+          return(.Err(dyn(Box.new(String.from("doc: --title requires a value")))));
         });
         title = argv(ai + usize(1)).clone();
         ai = (ai + usize(1));
@@ -9833,7 +9791,7 @@ run_doc_cmd :: (
       },
       ((arg == "-f") || (arg == "--format")) => {
         if((ai + usize(1)) >= argv.len(), {
-          exn.throw(dyn(Box.new(String.from("doc: --format requires a value"))));
+          return(.Err(dyn(Box.new(String.from("doc: --format requires a value")))));
         });
         format = argv(ai + usize(1)).clone();
         ai = (ai + usize(1));
@@ -9843,7 +9801,7 @@ run_doc_cmd :: (
       },
       (arg == "--version") => {
         if((ai + usize(1)) >= argv.len(), {
-          exn.throw(dyn(Box.new(String.from("doc: --version requires a value"))));
+          return(.Err(dyn(Box.new(String.from("doc: --version requires a value")))));
         });
         version = argv(ai + usize(1)).clone();
         ai = (ai + usize(1));
@@ -9853,7 +9811,7 @@ run_doc_cmd :: (
       },
       (arg == "--logo") => {
         if((ai + usize(1)) >= argv.len(), {
-          exn.throw(dyn(Box.new(String.from("doc: --logo requires a value"))));
+          return(.Err(dyn(Box.new(String.from("doc: --logo requires a value")))));
         });
         logo = argv(ai + usize(1)).clone();
         ai = (ai + usize(1));
@@ -9863,7 +9821,7 @@ run_doc_cmd :: (
       },
       (arg == "--favicon") => {
         if((ai + usize(1)) >= argv.len(), {
-          exn.throw(dyn(Box.new(String.from("doc: --favicon requires a value"))));
+          return(.Err(dyn(Box.new(String.from("doc: --favicon requires a value")))));
         });
         favicon = argv(ai + usize(1)).clone();
         ai = (ai + usize(1));
@@ -9875,11 +9833,11 @@ run_doc_cmd :: (
         allow_token_only = true;
       },
       arg.starts_with(String.from("-")) => {
-        exn.throw(dyn(Box.new(`doc: unknown option '${arg}'. Usage: yo doc [path] [-o <dir>] [--title <t>] [--document-private] [-v] [-f html|markdown|json] [--version <v>] [--logo <path>] [--favicon <path>] [--allow-token-only]`)));
+        return(.Err(dyn(Box.new(`doc: unknown option '${arg}'. Usage: yo doc [path] [-o <dir>] [--title <t>] [--document-private] [-v] [-f html|markdown|json] [--version <v>] [--logo <path>] [--favicon <path>] [--allow-token-only]`))));
       },
       true => {
         if(saw_input, {
-          exn.throw(dyn(Box.new(`doc: unexpected extra positional '${arg}'`)));
+          return(.Err(dyn(Box.new(`doc: unexpected extra positional '${arg}'`))));
         });
         input = arg.clone();
         saw_input = true;
@@ -9888,7 +9846,7 @@ run_doc_cmd :: (
     ai = (ai + usize(1));
   });
   if(!((format == "html") || (format == "markdown") || (format == "json")), {
-    exn.throw(dyn(Box.new(`doc: invalid --format '${format}' (choices: html, markdown, json)`)));
+    return(.Err(dyn(Box.new(`doc: invalid --format '${format}' (choices: html, markdown, json)`))));
   });
   match(
     run_doc(
@@ -9907,9 +9865,9 @@ run_doc_cmd :: (
       io
     ),
     .Ok(v) => v,
-    .Err(err) => exn.throw(err)
+    .Err(err) => return(.Err(err))
   );
-});
+ .Ok(()) });
 /// The `version` subcommand — `version [action] [value]`:
 /// no action prints the current + pinned version; pin/install/list/clean
 /// manage the GitHub-Releases-backed native-bundle cache
@@ -9917,9 +9875,8 @@ run_doc_cmd :: (
 run_version_cmd :: (
   fn(
     argv : &ArrayList(String),
-    io : Io,
-    exn : Exception
-  ) -> unit
+    io : Io
+  ) -> Result(unit, AnyError)
 )({
   (action : String) = String.from("");
   (value : String) = String.from("");
@@ -9938,8 +9895,7 @@ run_version_cmd :: (
         vi = (vi + usize(1));
       },
       a.starts_with("-") => {
-        exn.throw(dyn(Box.new(`version: unknown option '${a}'`)));
-        vi = (vi + usize(1));
+        return(.Err(dyn(Box.new(`version: unknown option '${a}'`))))
       },
       (action == "") => {
         action = a.clone();
@@ -9950,7 +9906,7 @@ run_version_cmd :: (
         vi = (vi + usize(1));
       },
       true => {
-        exn.throw(dyn(Box.new(`version: unexpected extra argument '${a}'. Usage: yo version [action] [version] (see yo version --help)`)));
+        return(.Err(dyn(Box.new(`version: unexpected extra argument '${a}'. Usage: yo version [action] [version] (see yo version --help)`))));
       }
     );
   });
@@ -9962,7 +9918,7 @@ run_version_cmd :: (
   if(action == "", {
     current := String.from(CURRENT_YO_VERSION);
     println(`Yo ${current}`);
-    pinned := match(io.await(read_yo_version(Path.new(version_cwd.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+    pinned := match(io.await(read_yo_version(Path.new(version_cwd.clone()), io), io), .Ok(v) => v, .Err(err) => return(.Err(err)));
     match(
       pinned,
       .Some(pv) => if(pv == current, {
@@ -9972,13 +9928,13 @@ run_version_cmd :: (
       }),
       .None => println(String.from("No .yo-version file found in project."))
     );
-    return(());
+    return(.Ok(()));
   });
   cond(
     (action == "pin") => {
       version_to_pin := if(value == "", String.from(CURRENT_YO_VERSION), value.clone());
       if(value != "", {
-        remote_versions := match(io.await(fetch_remote_versions(io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+        remote_versions := match(io.await(fetch_remote_versions(io), io), .Ok(v) => v, .Err(err) => return(.Err(err)));
         (found_pin : bool) = false;
         (rvi : usize) = usize(0);
         while(rvi < remote_versions.len(), {
@@ -9992,27 +9948,27 @@ run_version_cmd :: (
           rvi = (rvi + usize(1));
         });
         if(!found_pin, {
-          exn.throw(dyn(Box.new(`Error: Yo version ${version_to_pin} is not available. Run \`yo version list --remote\` to see the published releases.`)));
+          return(.Err(dyn(Box.new(`Error: Yo version ${version_to_pin} is not available. Run \`yo version list --remote\` to see the published releases.`))));
         });
       });
-      match(io.await(write_string(Path.new(`${version_cwd}/.yo-version`), `${version_to_pin}\n`, io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+      match(io.await(write_string(Path.new(`${version_cwd}/.yo-version`), `${version_to_pin}\n`, io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
       println(`Pinned Yo version to ${version_to_pin} in .yo-version`);
     },
     (action == "install") => {
       if(value == "", {
-        exn.throw(dyn(Box.new(String.from("Error: Specify a version to install.\nUsage: yo version install <version>"))));
+        return(.Err(dyn(Box.new(String.from("Error: Specify a version to install.\nUsage: yo version install <version>")))));
       });
       already := io.await(is_version_cached(value.clone(), io), io);
       if(already, {
         println(`Yo v${value} is already cached.`);
       }, {
-        _dir := match(io.await(ensure_cached_version(value.clone(), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+        _dir := match(io.await(ensure_cached_version(value.clone(), io), io), .Ok(v) => v, .Err(err) => return(.Err(err)));
       });
     },
     (action == "list") => {
       current_v := String.from(CURRENT_YO_VERSION);
       if(remote, {
-        remote_versions := match(io.await(fetch_remote_versions(io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+        remote_versions := match(io.await(fetch_remote_versions(io), io), .Ok(v) => v, .Err(err) => return(.Err(err)));
         println(String.from("Available releases:"));
         (li : usize) = usize(0);
         while(li < remote_versions.len(), {
@@ -10028,7 +9984,7 @@ run_version_cmd :: (
           li = (li + usize(1));
         });
       }, {
-        cached_list := match(io.await(list_cached_versions(io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+        cached_list := match(io.await(list_cached_versions(io), io), .Ok(v) => v, .Err(err) => return(.Err(err)));
         if(cached_list.len() == usize(0), {
           println(String.from("No cached versions. Use `yo version install <version>` to cache a version."));
         }, {
@@ -10054,30 +10010,30 @@ run_version_cmd :: (
         if(!was_cached, {
           println(`Yo v${value} is not cached.`);
         }, {
-          match(io.await(clean_version_cache(Option(String).Some(value.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+          match(io.await(clean_version_cache(Option(String).Some(value.clone()), io), io), .Ok(v) => v, .Err(err) => return(.Err(err)));
           println(`Removed cached Yo v${value}.`);
         });
       }, {
-        cached_list2 := match(io.await(list_cached_versions(io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+        cached_list2 := match(io.await(list_cached_versions(io), io), .Ok(v) => v, .Err(err) => return(.Err(err)));
         if(cached_list2.len() == usize(0), {
           println(String.from("No cached versions to remove."));
         }, {
-          match(io.await(clean_version_cache(Option(String).None, io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+          match(io.await(clean_version_cache(Option(String).None, io), io), .Ok(v) => v, .Err(err) => return(.Err(err)));
           println(`Removed ${cached_list2.len().to_string()} cached version(s).`);
         });
       });
     },
     (action == "check") => {
       if(value != "", {
-        exn.throw(dyn(Box.new(`version: unexpected extra argument '${value}'. Usage: yo version check [--offline]`)));
+        return(.Err(dyn(Box.new(`version: unexpected extra argument '${value}'. Usage: yo version check [--offline]`))));
       });
-      run_version_check(offline, &version_cwd, io, exn);
+      try(run_version_check(offline, &version_cwd, io));
     },
     true => {
-      exn.throw(dyn(Box.new(`Unknown action: ${action}\nAvailable actions: pin, install, list, clean, check`)));
+      return(.Err(dyn(Box.new(`Unknown action: ${action}\nAvailable actions: pin, install, list, clean, check`))));
     }
   );
-});
+ .Ok(()) });
 // ---------------------------------------------------------------------------
 // The update check: the notice, `yo version check`, `yo upgrade`
 // (plans/reference/VERSION_MANAGEMENT.md, "Update notice and yo upgrade")
@@ -10204,7 +10160,7 @@ _print_pin_advice :: (fn(pinned : &Option(String), latest : &String) -> unit)(
 /// now, or the recorded answer with `--offline`), the project's pin, and
 /// whether the update notice is on. Exit 0; 1 only when the release cannot
 /// be reached.
-run_version_check :: (fn(offline : bool, cwd : &String, io : Io, exn : Exception) -> unit)({
+run_version_check :: (fn(offline : bool, cwd : &String, io : Io) -> Result(unit, AnyError))({
   current := String.from(CURRENT_YO_VERSION);
   recorded := _read_update_cache(io);
   latest := cond(
@@ -10214,7 +10170,7 @@ run_version_check :: (fn(offline : bool, cwd : &String, io : Io, exn : Exception
       .None => Option(LatestRelease).None
     ),
     true => {
-      fresh := match(io.await(fetch_latest_release(i64(15), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+      fresh := match(io.await(fetch_latest_release(i64(15), io), io), .Ok(v) => v, .Err(err) => return(.Err(err)));
       _record_latest_release(&fresh, io);
       Option(LatestRelease).Some(fresh)
     }
@@ -10244,7 +10200,7 @@ run_version_check :: (fn(offline : bool, cwd : &String, io : Io, exn : Exception
     .Some(why) => println(tr(`Update notice: off (${why})`, `更新提示：关闭（${why}）`)),
     .None => println(tr(`Update notice: on`, `更新提示：开启`))
   );
-});
+ .Ok(()) });
 /// `.Some(is_symlink)` for a path that exists (a dangling link included),
 /// `.None` when nothing is there.
 _link_kind :: (fn(path : &String, io : Io) -> Option(bool))({
@@ -10256,21 +10212,21 @@ _link_kind :: (fn(path : &String, io : Io) -> Option(bool))({
 /// replaced atomically (a new link renamed over the old one) on unix, the
 /// `yo.cmd` shim `install.ps1` writes on Windows. A `<prefix>/bin/yo` that is
 /// not a symlink was not made by the install script and is not replaced.
-_relink_default_yo :: (fn(prefix : &String, exe : &String, io : Io, exn : Exception) -> unit)({
+_relink_default_yo :: (fn(prefix : &String, exe : &String, io : Io) -> Result(unit, AnyError))({
   bin_dir := `${prefix}/bin`;
-  match(io.await(create_dir_all(Path.new(&bin_dir), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+  match(io.await(create_dir_all(Path.new(&bin_dir), io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
   if(platform == Platform.Windows, {
     shim := `${bin_dir}/yo.cmd`;
     win_exe := exe.replace(String.from("/"), String.from("\\"));
-    match(io.await(write_string(Path.new(&shim), `@echo off\r\n"${win_exe}" %*\r\nexit /b %ERRORLEVEL%\r\n`, io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+    match(io.await(write_string(Path.new(&shim), `@echo off\r\n"${win_exe}" %*\r\nexit /b %ERRORLEVEL%\r\n`, io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
     println(tr(`Wrote ${shim} -> ${exe}`, `已写入 ${shim} -> ${exe}`));
-    return(());
+    return(.Ok(()));
   });
   link := `${bin_dir}/yo`;
   match(
     _link_kind(&link, io),
     .Some(is_link) => if(!is_link, {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             tr(
@@ -10279,22 +10235,22 @@ _relink_default_yo :: (fn(prefix : &String, exe : &String, io : Io, exn : Except
             )
           )
         )
-      );
+      ));
     }),
     .None => ()
   );
   tmp_link := `${link}.${process_id().to_string()}.tmp`;
-  match(io.await(symlink(Path.new(exe.clone()), Path.new(&tmp_link), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
-  match(io.await(rename(Path.new(&tmp_link), Path.new(&link), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+  match(io.await(symlink(Path.new(exe.clone()), Path.new(&tmp_link), io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+  match(io.await(rename(Path.new(&tmp_link), Path.new(&link), io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
   println(tr(`Linked ${link} -> ${exe}`, `已链接 ${link} -> ${exe}`));
-});
+ .Ok(()) });
 /// `yo upgrade`: install the newest release and make it the default `yo`, the
 /// way `scripts/install.sh` does (`<prefix>/lib/yo/v<version>`, then
 /// `<prefix>/bin/yo` relinked). Only a script-installed `yo` is replaced; the
 /// version cache is never the default (`yo version clean` may delete it).
-run_upgrade_cmd :: (fn(argv : &ArrayList(String), io : Io, exn : Exception) -> unit)({
+run_upgrade_cmd :: (fn(argv : &ArrayList(String), io : Io) -> Result(unit, AnyError))({
   if(argv.len() > usize(2), {
-    exn.throw(dyn(Box.new(tr(`upgrade: unexpected argument '${argv(usize(2))}'. Usage: yo upgrade`, `upgrade：多余的参数 '${argv(usize(2))}'。用法：yo upgrade`))));
+    return(.Err(dyn(Box.new(tr(`upgrade: unexpected argument '${argv(usize(2))}'. Usage: yo upgrade`, `upgrade：多余的参数 '${argv(usize(2))}'。用法：yo upgrade`)))));
   });
   current := String.from(CURRENT_YO_VERSION);
   cwd := match(
@@ -10303,19 +10259,19 @@ run_upgrade_cmd :: (fn(argv : &ArrayList(String), io : Io, exn : Exception) -> u
     .Err(_) => match(current_dir(), .Ok(cp) => cp.to_string(), .Err(_) => String.from("."))
   );
   pinned := _project_pin(&cwd, io);
-  latest := match(io.await(fetch_latest_release(i64(15), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+  latest := match(io.await(fetch_latest_release(i64(15), io), io), .Ok(v) => v, .Err(err) => return(.Err(err)));
   _record_latest_release(&latest, io);
   if(compare_semver(&latest.version, &current) <= i64(0), {
     println(tr(`yo ${current} is the newest release.`, `yo ${current} 已是最新 release。`));
     _print_pin_advice(&pinned, &latest.version);
-    return(());
+    return(.Ok(()));
   });
   root := match(
     get_install_versions_dir(),
     .Some(r) => r,
     .None => {
       exe_text := match(current_exe(), .Ok(p) => p.to_string(), .Err(_) => String.from("yo"));
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             tr(
@@ -10324,8 +10280,7 @@ run_upgrade_cmd :: (fn(argv : &ArrayList(String), io : Io, exn : Exception) -> u
             )
           )
         )
-      );
-      String.new()
+      ))
     }
   );
   dest := `${root}/${install_tag_dir_name(&latest.version)}`;
@@ -10334,7 +10289,7 @@ run_upgrade_cmd :: (fn(argv : &ArrayList(String), io : Io, exn : Exception) -> u
   if(have, {
     println(tr(`v${latest.version} is already installed at ${dest}.`, `v${latest.version} 已安装在 ${dest}。`));
   }, {
-    _dir := match(io.await(download_version_to(&latest.version, &dest, io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+    _dir := match(io.await(download_version_to(&latest.version, &dest, io), io), .Ok(v) => v, .Err(err) => return(.Err(err)));
   });
   // <prefix>/lib/yo -> <prefix>
   prefix := match(
@@ -10342,7 +10297,7 @@ run_upgrade_cmd :: (fn(argv : &ArrayList(String), io : Io, exn : Exception) -> u
     .Some(lib_dir) => match(lib_dir.parent(), .Some(p) => p.to_string(), .None => lib_dir.to_string()),
     .None => root.clone()
   );
-  _relink_default_yo(&prefix, &new_exe, io, exn);
+  try(_relink_default_yo(&prefix, &new_exe, io));
   println(
     tr(
       `yo is now v${latest.version}; v${current} stays installed under ${root}. Release notes: ${latest.url}`,
@@ -10350,7 +10305,7 @@ run_upgrade_cmd :: (fn(argv : &ArrayList(String), io : Io, exn : Exception) -> u
     )
   );
   _print_pin_advice(&pinned, &latest.version);
-});
+ .Ok(()) });
 /// The top-level usage text (the `help` cli-case golden pins this output).
 /// Every subcommand `main` dispatches, in the order the top-level help lists
 /// them. The unknown-subcommand error prints this list; it must name exactly
@@ -10590,7 +10545,7 @@ _print_indented :: (fn(text : &String) -> unit)({
 /// env var) selects the Chinese prose. Exit 0 when found; an unknown code
 /// exits 1 with a did-you-mean over the registry.
 run_explain :: (
-  fn(argv : &ArrayList(String), io : Io, exn : Exception) -> unit
+  fn(argv : &ArrayList(String), io : Io) -> Result(unit, AnyError)
 )({
   (show_list : bool) = false;
   (as_json : bool) = false;
@@ -10614,7 +10569,7 @@ run_explain :: (
           ai = (ai + usize(1));
         }, {
           if(target.len() > usize(0), {
-            exn.throw(dyn(Box.new(`explain: one error code per run, got '${target}' and '${a}'. Usage: yo explain <CODE> | yo explain --list`)));
+            return(.Err(dyn(Box.new(`explain: one error code per run, got '${target}' and '${a}'. Usage: yo explain <CODE> | yo explain --list`))));
           });
           target = a.clone();
           ai = (ai + usize(1));
@@ -10643,19 +10598,19 @@ run_explain :: (
       );
       ei = (ei + usize(1));
     });
-    return(());
+    return(.Ok(()));
   });
   if(target.len() == usize(0), {
-    exn.throw(
+    return(.Err(
       dyn(Box.new(`explain: missing error code. Usage: yo explain <CODE> | yo explain --list`))
-    );
+    ));
   });
   match(
     lookup_explain(&target),
     .Some(e) => {
       if(as_json, {
         println(explain_to_json(&e));
-        return(());
+        return(.Ok(()));
       });
       if(lang == "zh-CN", {
         println(`${e.code} — ${e.title_zh}`);
@@ -10688,20 +10643,20 @@ run_explain :: (
       hint := suggest_code(&target);
       match(
         hint,
-        .Some(h) => exn.throw(
+        .Some(h) => return(.Err(
           dyn(
             Box.new(`explain: unknown error code '${target}'\nhelp: did you mean '${h}'? Run 'yo explain --list' for all codes.`)
           )
-        ),
-        .None => exn.throw(
+        )),
+        .None => return(.Err(
           dyn(
             Box.new(`explain: unknown error code '${target}'. Run 'yo explain --list' for all codes.`)
           )
-        )
+        ))
       );
     }
   );
-});
+ .Ok(()) });
 _subcommand_help_text :: (fn(subcmd : &String) -> Option(String))(
   match(
     subcmd,
@@ -12166,7 +12121,7 @@ main :: (fn(io : Io) -> unit)({
     (subcmd == "check") || (subcmd == "compile") || (subcmd == "build")
   );
   if(subcmd == "explain", {
-    run_explain(&argv, io, exn);
+    match(run_explain(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
   }, if(subcmd == "lsp", {
     // LSP frames are a PROTOCOL channel — ANSI in a diagnostic text would
     // corrupt the client's rendering, so the LSP ignores --color entirely
@@ -12191,63 +12146,63 @@ main :: (fn(io : Io) -> unit)({
       wi = (wi + usize(1));
     });
     if(warm_gate, {
-      run_warm_selfcheck_compile(&argv, io, exn);
+      match(run_warm_selfcheck_compile(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
     }, {
       // The top-level compile is the one process that may hand its C-compiler
       // step to a fresh image (`_finish_cc_plan`). Nothing invalidates a module
       // in it either, so it records no owner logs (memory plan §0.15).
       g_compile_may_exec_cc = true;
       set_owner_logs_enabled(false);
-      run_compile(&argv, io, exn);
+      match(run_compile(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
     });
   }, if(subcmd == "__cc-plan", {
-    run_cc_plan_cmd(&argv, io, exn);
+    match(run_cc_plan_cmd(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
   }, if(subcmd == "test", {
-    run_test(&argv, io, exn);
+    match(run_test(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
   }, if(subcmd == "fmt", {
-    run_fmt(&argv, io, exn);
+    match(run_fmt(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
   }, if(subcmd == "fix", {
-    run_fix(&argv, io, exn);
+    match(run_fix(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
   }, if(subcmd == "check", {
-    run_check(&argv, io, exn);
+    match(run_check(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
   }, if(subcmd == "verify", {
     set_owner_logs_enabled(false);
     // The verifier's match walk reads the compiled Pattern IR
     // (`lookup_match_arms`) — the one codegen-side table verify needs, so
     // the tables stay ON here (unlike check/lsp/doc). Nothing invalidates
     // in a one-shot run, so no owner log is required.
-    run_verify_cmd(&argv, io, exn);
+    match(run_verify_cmd(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
   }, if(subcmd == "init", {
-    run_init(&argv, io, exn);
+    match(run_init(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
   }, if(subcmd == "build", {
-    run_build_cmd(&argv, io, exn);
+    match(run_build_cmd(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
   }, if(subcmd == "add", {
-    run_add_cmd(&argv, io, exn);
+    match(run_add_cmd(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
   }, if(subcmd == "remove", {
-    run_remove_cmd(&argv, io, exn);
+    match(run_remove_cmd(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
   }, if(subcmd == "install", {
-    run_install_cmd(&argv, io, exn);
+    match(run_install_cmd(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
   }, if(subcmd == "update", {
-    run_update_cmd(&argv, io, exn);
+    match(run_update_cmd(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
   }, if(subcmd == "cache", {
-    run_cache(&argv, io, exn);
+    match(run_cache(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
   }, if(subcmd == "effects", {
-    run_effects(&argv, io, exn);
+    match(run_effects(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
   }, if(subcmd == "doc", {
     set_owner_logs_enabled(false);
     set_codegen_tables_enabled(false);
     set_match_arms_table_enabled(false);
-    run_doc_cmd(&argv, io, exn);
+    match(run_doc_cmd(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
   }, if(subcmd == "unsafe-report", {
-    run_unsafe_report_cmd(&argv, io, exn);
+    match(run_unsafe_report_cmd(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
   }, if(subcmd == "public-safe-report", {
-    run_public_safe_report_cmd(&argv, io, exn);
+    match(run_public_safe_report_cmd(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
   }, if(subcmd == "context", {
-    run_context(&argv, io, exn);
+    match(run_context(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
   }, if(subcmd == "version", {
-    run_version_cmd(&argv, io, exn);
+    match(run_version_cmd(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
   }, if(subcmd == "upgrade", {
-    run_upgrade_cmd(&argv, io, exn);
+    match(run_upgrade_cmd(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
   }, if(subcmd == "__update-check", {
     run_update_check_refresh(io);
   }, {

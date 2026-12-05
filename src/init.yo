@@ -230,17 +230,16 @@ _create_agent_file :: (
     project_dir : &Path,
     name : String,
     content : String,
-    io : Io,
-    exn : Exception
-  ) -> unit
+    io : Io
+  ) -> Result(unit, AnyError)
 )({
   file_path := project_dir.join(Path.new(name.clone()));
   file_exists := io.await(exists(file_path.clone(), io), io);
   if(!file_exists, {
-    match(io.await(write_string(&file_path, &content, io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+    match(io.await(write_string(&file_path, &content, io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
     println(`  create     ${name}`);
   });
-});
+ .Ok(()) });
 /// Post-scaffold agent setup, run by `yo init`: write `AGENTS.md` and a
 /// one-line `CLAUDE.md` into `project_dir`, each only when it does not
 /// already exist. Sync (blocking awaits): called from `run_init` after
@@ -248,13 +247,12 @@ _create_agent_file :: (
 install_agent_files :: (
   fn(
     project_dir : &Path,
-    io : Io,
-    exn : Exception
-  ) -> unit
+    io : Io
+  ) -> Result(unit, AnyError)
 )({
-  _create_agent_file(project_dir, String.from("AGENTS.md"), generate_agents_md(), io, exn);
-  _create_agent_file(project_dir, String.from("CLAUDE.md"), generate_claude_md(), io, exn);
-});
+  try(_create_agent_file(project_dir, String.from("AGENTS.md"), generate_agents_md(), io));
+  try(_create_agent_file(project_dir, String.from("CLAUDE.md"), generate_claude_md(), io));
+ .Ok(()) });
 // ---------------------------------------------------------------------------
 // Main init function
 // ---------------------------------------------------------------------------
@@ -267,11 +265,10 @@ install_agent_files :: (
 init_project :: (
   fn(
     sink(options) : InitOptions,
-    io : Io,
-    exn : Exception
-  ) -> Impl(Future(Path, IoExn))
+    io : Io
+  ) -> Impl(Future(Result(Path, AnyError), Io))
 )(
-  io.async({ options }(e : IoExn) => {
+  io.async({ options }(e : Io) => {
     // Resolve user CWD (yo-cli overrides this env var when it changes directory)
     user_cwd_str := match(
       env.var(String.from("YO_ORIGINAL_CWD")),
@@ -305,62 +302,62 @@ init_project :: (
       true => sanitized
     );
     // Create directory structure
-    match(e.io.await(create_dir_all(&project_dir, e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-    match(e.io.await(create_dir_all(project_dir.join(Path.new(String.from("src"))), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-    match(e.io.await(create_dir_all(project_dir.join(Path.new(String.from("tests"))), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-    match(e.io.await(create_dir_all(project_dir.join(Path.new(String.from("spec"))), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    match(e.await(create_dir_all(&project_dir, e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    match(e.await(create_dir_all(project_dir.join(Path.new(String.from("src"))), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    match(e.await(create_dir_all(project_dir.join(Path.new(String.from("tests"))), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    match(e.await(create_dir_all(project_dir.join(Path.new(String.from("spec"))), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
     // build.yo — abort if already exists
     build_yo_path := project_dir.join(Path.new(String.from("build.yo")));
-    build_yo_exists := e.io.await(exists(&build_yo_path, e.io), e.io);
+    build_yo_exists := e.await(exists(&build_yo_path, e), e);
     cond(
       build_yo_exists => {
-        e.exn.throw(dyn(Box.new(`Error: ${build_yo_path.to_string()} already exists. Aborting.`)));
+        return(.Err(dyn(Box.new(`Error: ${build_yo_path.to_string()} already exists. Aborting.`))));
       },
       true => ()
     );
-    match(e.io.await(write_string(&build_yo_path, generate_build_yo(&project_name), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    match(e.await(write_string(&build_yo_path, generate_build_yo(&project_name), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
     // yo.toml
     yo_toml_path := project_dir.join(Path.new(String.from("yo.toml")));
-    yo_toml_exists := e.io.await(exists(&yo_toml_path, e.io), e.io);
+    yo_toml_exists := e.await(exists(&yo_toml_path, e), e);
     cond(
       !yo_toml_exists => {
-        match(e.io.await(write_string(&yo_toml_path, generate_yo_toml(&project_name), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+        match(e.await(write_string(&yo_toml_path, generate_yo_toml(&project_name), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
       },
       true => ()
     );
     // src/main.yo
     main_path := project_dir.join(Path.new(String.from("src/main.yo")));
-    main_exists := e.io.await(exists(&main_path, e.io), e.io);
+    main_exists := e.await(exists(&main_path, e), e);
     cond(
       !main_exists => {
-        match(e.io.await(write_string(&main_path, String.from(generate_main_source()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+        match(e.await(write_string(&main_path, String.from(generate_main_source()), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
       },
       true => ()
     );
     // src/lib.yo
     lib_path := project_dir.join(Path.new(String.from("src/lib.yo")));
-    lib_exists := e.io.await(exists(&lib_path, e.io), e.io);
+    lib_exists := e.await(exists(&lib_path, e), e);
     cond(
       !lib_exists => {
-        match(e.io.await(write_string(&lib_path, String.from(generate_lib_source()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+        match(e.await(write_string(&lib_path, String.from(generate_lib_source()), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
       },
       true => ()
     );
     // tests/main.test.yo
     test_path := project_dir.join(Path.new(String.from("tests/main.test.yo")));
-    test_exists := e.io.await(exists(&test_path, e.io), e.io);
+    test_exists := e.await(exists(&test_path, e), e);
     cond(
       !test_exists => {
-        match(e.io.await(write_string(&test_path, String.from(generate_test_file()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+        match(e.await(write_string(&test_path, String.from(generate_test_file()), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
       },
       true => ()
     );
     // tests/lib.test.yo
     lib_test_path := project_dir.join(Path.new(String.from("tests/lib.test.yo")));
-    lib_test_exists := e.io.await(exists(&lib_test_path, e.io), e.io);
+    lib_test_exists := e.await(exists(&lib_test_path, e), e);
     cond(
       !lib_test_exists => {
-        match(e.io.await(write_string(&lib_test_path, generate_lib_test_file(project_name.clone()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+        match(e.await(write_string(&lib_test_path, generate_lib_test_file(project_name.clone()), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
       },
       true => ()
     );
@@ -368,36 +365,36 @@ init_project :: (
     // the `yo verify ./spec --strict` line AGENTS.md teaches is green (not
     // a "no .yo files found" error) on a fresh project.
     spec_readme_path := project_dir.join(Path.new(String.from("spec/README.md")));
-    spec_readme_exists := e.io.await(exists(&spec_readme_path, e.io), e.io);
+    spec_readme_exists := e.await(exists(&spec_readme_path, e), e);
     cond(
       !spec_readme_exists => {
-        match(e.io.await(write_string(&spec_readme_path, generate_spec_readme(), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+        match(e.await(write_string(&spec_readme_path, generate_spec_readme(), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
       },
       true => ()
     );
     spec_example_path := project_dir.join(Path.new(String.from("spec/example.yo")));
-    spec_example_exists := e.io.await(exists(&spec_example_path, e.io), e.io);
+    spec_example_exists := e.await(exists(&spec_example_path, e), e);
     cond(
       !spec_example_exists => {
-        match(e.io.await(write_string(&spec_example_path, generate_spec_example_law(), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+        match(e.await(write_string(&spec_example_path, generate_spec_example_law(), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
       },
       true => ()
     );
     // .gitignore
     gitignore_path := project_dir.join(Path.new(String.from(".gitignore")));
-    gitignore_exists := e.io.await(exists(&gitignore_path, e.io), e.io);
+    gitignore_exists := e.await(exists(&gitignore_path, e), e);
     cond(
       !gitignore_exists => {
-        match(e.io.await(write_string(&gitignore_path, String.from(generate_gitignore()), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+        match(e.await(write_string(&gitignore_path, String.from(generate_gitignore()), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
       },
       true => ()
     );
     // README.md
     readme_path := project_dir.join(Path.new(String.from("README.md")));
-    readme_exists := e.io.await(exists(&readme_path, e.io), e.io);
+    readme_exists := e.await(exists(&readme_path, e), e);
     cond(
       !readme_exists => {
-        match(e.io.await(write_string(&readme_path, generate_readme(&project_name), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+        match(e.await(write_string(&readme_path, generate_readme(&project_name), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
       },
       true => ()
     );
@@ -427,7 +424,7 @@ init_project :: (
     );
     println(String.from("    yo build run"));
     println(String.from(""));
-    project_dir
+    .Ok(project_dir)
   })
 );
 export(
