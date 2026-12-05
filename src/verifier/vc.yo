@@ -6919,12 +6919,31 @@ _logic_fn_app_term :: (
   // reaches the specialization at its value, whose body has that value
   // folded in (`T.from_int_literal(0)` is `i32(value)` at `value = 0`).
   // Passing it would need a sort for `comptime_int`, which has none.
+  // The flags are keyed by the generic definition's id; a specialization
+  // reads its base's. An argument of a compile-time-only type
+  // (`comptime_int`, `comptime_float`) can only fill a `comptime` slot.
   ct_flags := get_func_param_comptime(fid.clone());
+  if(ct_flags.len() == usize(0), {
+    match(
+      specialized_base_of(fid.clone()),
+      .Some(ct_base) => {
+        ct_flags = get_func_param_comptime(ct_base.clone());
+      },
+      .None => ()
+    );
+  });
   rt_params := ArrayList(String).new();
   rt_args := ArrayList(AstExpr).new();
   (cti : usize) = usize(0);
   while(cti < params.len(), cti = (cti + usize(1)), {
-    is_ct := match(ct_flags.get_cloned(cti), .Some(c) => c, .None => false);
+    ct_arg := args.get_cloned(cti).unwrap();
+    is_ct := (
+      match(ct_flags.get_cloned(cti), .Some(c) => c, .None => false) || match(
+        expr_info_table_get(&ctx.table, ast_expr_id(&ct_arg)),
+        .Some(ct_info) => match(ct_info.ty(), Rc(.ComptimeInt) => true, Rc(.ComptimeFloat) => true, _ => false),
+        .None => false
+      )
+    );
     if(!is_ct, {
       rt_params.push(params.get_cloned(cti).unwrap());
       rt_args.push(args.get_cloned(cti).unwrap());
