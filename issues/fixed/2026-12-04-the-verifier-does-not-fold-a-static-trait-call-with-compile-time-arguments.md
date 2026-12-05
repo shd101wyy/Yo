@@ -47,10 +47,21 @@ the specialization of `from_int_literal` at `value = 0`, whose body `i32(value)`
 already carries the folded value `0`. The walk failed because
 `_logic_fn_app_term` (`src/verifier/vc.yo`) passed the comptime actual `0` as an
 argument of the uninterpreted definition: `comptime_int` has no SMT sort, so the
-atom fell through to the runtime-name lookup. A comptime parameter is now no
-argument of the definition: the walk drops it and its actual, and the
-specialization's body defines the function.
+atom fell through to the runtime-name lookup.
 
-Test: `tests/spec/fixtures/valid/refine-from-int-literal.yo`, asserted by
-`tests/internal/verifier-refine.test.yo` ("a refinement predicate that reads its
-literal through FromIntLiteral proves"): `recip` and `caller` are both `ok`.
+A comptime parameter is now not an argument of the definition: the walk drops it
+and its actual, and the specialization's body defines the function. The
+parameter counts as comptime when its flag says so, or when the actual has a
+compile-time-only type (`comptime_int`, `comptime_float`). The flag is read under
+the specialization's id, else under its base's id; the flags are keyed by the
+generic definition. A definition left with no runtime parameter is a constant,
+and its axiom is the equation `f == body` (SMT-LIB has no `forall` over an empty
+variable list). Each value is its own specialization, so `from_int_literal(0)`
+and `from_int_literal(5)` are two constants.
+
+Tests, both asserted by `tests/internal/verifier-refine.test.yo`:
+
+- `tests/spec/fixtures/valid/refine-from-int-literal.yo`: `recip` and `caller`
+  are both `ok`.
+- `tests/spec/fixtures/negative/refine-from-int-literal-two-values.yo`:
+  `x > 0` does not give `x > 5`, so `from_pos` refutes.

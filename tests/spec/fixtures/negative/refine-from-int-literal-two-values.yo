@@ -1,0 +1,26 @@
+// Two refinement families whose literals go through `FromIntLiteral` at two
+// different values. Each value reaches its own specialization of
+// `from_int_literal`, so the two definitions are two constants, not one
+// function equal to both `0` and `5` (which would make every obligation
+// vacuously true). `from_pos` must refute: `x > 0` does not give `x > 5`
+// (issues/fixed/2026-12-04-the-verifier-does-not-fold-a-static-trait-call-with-compile-time-arguments.md).
+pragma(Pragma.Verify);
+
+Pos :: (fn(comptime(T) : Type, where(T <: (Ord(T), FromIntLiteral))) -> comptime(Type))(
+  refine(T, logic((fn(x : &T) -> bool)(x.* > T.from_int_literal(0))))
+);
+
+Big :: (fn(comptime(T) : Type, where(T <: (Ord(T), FromIntLiteral))) -> comptime(Type))(
+  refine(T, logic((fn(x : &T) -> bool)(x.* > T.from_int_literal(5))))
+);
+
+need_big :: (fn(x : &Big(i32)) -> i32)(x.*);
+
+from_pos :: (fn(x : &Pos(i32)) -> i32)({
+  (y : i32) = x.*;
+  need_big(&y)
+});
+
+from_six :: (fn(v : i32, requires(v > i32(5))) -> i32)(need_big(&v));
+
+export(from_pos, from_six);
