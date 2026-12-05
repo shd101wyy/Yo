@@ -2720,7 +2720,7 @@ _sai_try_candidate :: (
         // A parameter's type is its slot (`&T` is `Reference(T)`); the
         // argument binds the pointee.
         pt := _sai_normalize_binder_levels(&t_slot_pointee(&pt_raw), &c.binder_names, &c.binder_types);
-        if(_sai_mentions_binder(&pt, &c.binder_names), {
+        if(_sai_mentions_binder(&pt, &c.binder_names) || _sai_future_output_mentions_binder(&pt, &c.binder_names), {
           match(
             _sai_arg_type(args, ai, nodes, tys, env, ctx, exn),
             .Some(arg_ty0) => match(
@@ -2806,6 +2806,17 @@ _sai_try_candidate :: (
     .None => _SaiOutcome.Unbound(binder : match(c.binder_names.get_cloned(usize(0)), .Some(n) => n, .None => String.new()))
   )
 });
+/// Does the parameter type `pt`, an `Impl(Future(X))`, mention one of the
+/// binders `names` in its output `X`? A type variable's bounds are not part
+/// of `_sai_mentions_binder`'s walk, so `f : Impl(Future(T))` reaches the
+/// binder only through its future trait.
+_sai_future_output_mentions_binder :: (fn(pt : &TypeValue, names : &ArrayList(String)) -> bool)(
+  is_some_type(pt) && match(
+    extract_future_trait_from_type(pt),
+    .Some(Rc(.FutureTraitT({ output : fo }))) => _sai_mentions_binder(&fo, names),
+    _ => false
+  )
+);
 /// The bindings one argument of type `given` gives a candidate's binders
 /// through the parameter type `pt`. An `Impl(Future(X))` parameter binds
 /// through the argument's future trait (`extract_future_trait_from_type`,
