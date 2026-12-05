@@ -298,6 +298,7 @@ vtable 必须比它分配出去的每个块活得更久，模块级的 `:=` 绑�
 ```yo
 pragma(Pragma.AllowUnsafe);
 { println } :: import("std/fmt");
+{ AllocError } :: import("std/allocator");
 { MemoryPool } :: import("std/heap/pool");
 
 Node :: struct(value : i64, next : ?*void);

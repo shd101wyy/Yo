@@ -340,6 +340,7 @@ The items are raw pointers, so the file needs `pragma(Pragma.AllowUnsafe);`:
 ```yo
 pragma(Pragma.AllowUnsafe);
 { println } :: import("std/fmt");
+{ AllocError } :: import("std/allocator");
 { MemoryPool } :: import("std/heap/pool");
 
 Node :: struct(value : i64, next : ?*void);
