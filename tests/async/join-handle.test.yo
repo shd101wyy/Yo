@@ -424,3 +424,15 @@ test("A spawn's alloc is checked", {
   comptime_expect_error(io.spawn(__yo_box_future_new(_placed_one(io)), io, alloc : .None), "cannot place this task");
   assert(true, "rejected at check time");
 });
+_spawn_countdown :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+  io.async({ n }(e : Io) => cond(
+    (n <= i32(0)) => i32(0),
+    true => {
+      h := e.spawn(_spawn_countdown(n - i32(1), e));
+      match(h.await(e), .Some(v) => (v + i32(1)), .None => i32(-1000))
+    }
+  ))
+);
+test("an io.async body that spawns its own function's future starts it", {
+  assert(io.await(_spawn_countdown(i32(5), io)) == i32(5), "every level completed");
+});
