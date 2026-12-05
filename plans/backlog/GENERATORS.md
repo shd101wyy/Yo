@@ -10,7 +10,7 @@ Related: [`CAPABILITIES_AND_HANDLERS`](../archive/CAPABILITIES_AND_HANDLERS.md) 
 
 ## 0. Scope
 
-**Generators plus explicit capabilities are Yo's complete answer. Yo will not add algebraic effects or general handlers.** The maintainer agreed to this position on 2026-11-28.
+**Yo's handlers are lexical ([`LEXICAL_HANDLERS`](LEXICAL_HANDLERS.md)): a trait value passed by argument, and a `gen` or `coro` body stepped by its holder. No continuation is a value apart from the coroutine itself, and no function is suspendable because of a parameter.** This replaces the position of 2026-11-28 ("Generators plus explicit capabilities are Yo's complete answer. Yo will not add algebraic effects or general handlers."); the maintainer decided the replacement on 2026-12-05 (LEXICAL_HANDLERS M7).
 
 - **The accepted cost** is the absence of effect polymorphism ("colouring"): the sync, async and fallible variants of a combinator are written separately.
 - **What would reopen it:** that bridging duplication keeps growing in std after E-3 and AFA. §12 makes it measurable.

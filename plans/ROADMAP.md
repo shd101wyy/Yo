@@ -1,6 +1,6 @@
 # Yo Roadmap
 
-**Updated 2026-12-04.** One line per item. The linked doc holds the detail,
+**Updated 2026-12-05.** One line per item. The linked doc holds the detail,
 the status and the history. A PR that lands, starts, slips or adds an item
 updates its line here in the same PR.
 
@@ -25,12 +25,12 @@ not a gate.
 | Release | Content |
 | --- | --- |
 | v0.2.84 | E-3, E-4a/b, E-6a (the future's effect row, step 1); AFA-3 (3a: embedded frames and the abort walk; 3b: sync-context stack cells), AFA-4 (4a: E-6a; 4b: the `BoxFuture` builtins; 4c: `alloc` places the task block; 4d: `io.spawn_scoped`, landed); [`STD_RUST_ALIGNMENT`](backlog/STD_RUST_ALIGNMENT.md) S-5 and the S-0 `as_str` repair (both landed); SPEC_AND_PROOF PR 4 (done); [`PACKAGE_SOURCES_AND_MIRRORS`](backlog/PACKAGE_SOURCES_AND_MIRRORS.md) stage 0 (build correctness: stale link, `--locked` pin, read-only verified store; landed); update notice, `yo version check`, `yo upgrade` ([`VERSION_MANAGEMENT`](reference/VERSION_MANAGEMENT.md)); [`GENERIC_CONTRACT_MODEL`](backlog/GENERIC_CONTRACT_MODEL.md) GCM-0: `std/spec` families declare their bounds (`Positive(bool)` is E0602 at the use), `FromIntLiteral`, `duck(T)` accepted |
-| v0.2.85 | E-4c/d, E-6b; AFA-5, AFA-6; STD_RUST_ALIGNMENT P-2 starts; [`ZIG_STYLE_ALLOCATORS`](backlog/ZIG_STYLE_ALLOCATORS.md) A1 and A6; DEFAULT_ON_VERIFICATION S4 starts; [`GENERATORS`](backlog/GENERATORS.md) G-0d; PACKAGE_SOURCES_AND_MIRRORS stage 1 (lock v3 hash, token + retry, CI store cache); GCM-1: the bound check behind a census knob, counted over std, src and tests; `Integer` declares its operations; the verifier folds `from_int_literal` |
+| v0.2.85 | E-4c/d, E-6b; AFA-5, AFA-6; STD_RUST_ALIGNMENT P-2 starts; [`ZIG_STYLE_ALLOCATORS`](backlog/ZIG_STYLE_ALLOCATORS.md) A1 and A6; DEFAULT_ON_VERIFICATION S4 starts; [`GENERATORS`](backlog/GENERATORS.md) G-0d; PACKAGE_SOURCES_AND_MIRRORS stage 1 (lock v3 hash, token + retry, CI store cache); GCM-1: the bound check behind a census knob, counted over std, src and tests; `Integer` declares its operations; the verifier folds `from_int_literal`; [`LEXICAL_HANDLERS`](backlog/LEXICAL_HANDLERS.md) LH-0a (plan adopted) and LH-0b (an inherited trait contract is asserted at run time; the S1 fix, landing v0.2.84/85) |
 | v0.2.86 | E-5 (errors as values done: `ctl`/`unwind` deleted), E-6c (the row deleted); AFA-7; the generators decision; P-1 and P-4; GCM-2: std and src clean; the missing-bound warning on by default; `duck` enforced and contagious; `yo fix --generic-bounds` |
 | v0.2.87 | AFA-8; G-1 (the general suspendable body); P-2 and P-1 end; ZIG_STYLE_ALLOCATORS C0 Generation A; GCM-3 (Generation B): an operation no bound provides is an error at the definition; docs state the contract model |
-| v0.2.88 | AFA-9 if adopted; G-2, G-3, and beside G-2 the `Box(C) <: Coroutine(R)` matcher fix; C0 Generation B, A3; the extended prelude (VERDICTS-78 Q3); P-3 and P-5 if N2 landed (std done); S4 ends, strings in the verifier's subset; GCM-4: abstract verification of a generic body covers its bounds' members |
-| v0.2.89 | AFA-9 ends; G-4; [`COROUTINES`](backlog/COROUTINES.md) C-1 (with the coroutine benchmarks as its gate), C-3; ZIG_STYLE_ALLOCATORS A4 if N2 landed |
-| v0.2.90 | C-2, C-4; the 0.3 feature freeze; DEFAULT_ON_VERIFICATION S6a (report by default) if G3/G5/G6 hold |
+| v0.2.88 | AFA-9 if adopted; G-2, G-3, and beside G-2 the `Box(C) <: Coroutine(R)` matcher fix; C0 Generation B, A3; the extended prelude (VERDICTS-78 Q3); P-3 and P-5 if N2 landed (std done); S4 ends, strings in the verifier's subset; GCM-4: abstract verification of a generic body covers its bounds' members; LH-1 (a handler is a trait value, and a performer is proved against the interface's contract, inside GCM-4), LH-2 (observers; yields to G-3, CV-1 and S4) |
+| v0.2.89 | AFA-9 ends; G-4; [`COROUTINES`](backlog/COROUTINES.md) C-1 (with the coroutine benchmarks as its gate), C-3; ZIG_STYLE_ALLOCATORS A4 if N2 landed; LH-3 (the handler literal `impl(closure)`) if its authorship eval LH-E shows a gain, else v0.3.1 |
+| v0.2.90 | C-2, C-4; LH-4 (the resuming tier on `coro`), LH-5 (docs); the 0.3 feature freeze; DEFAULT_ON_VERIFICATION S6a (report by default) if G3/G5/G6 hold |
 | v0.3.0 | A label release after the freeze (~early January 2027): whole-series notes and a docs pass. The soundness claim (S) only if the open S1s are closed, and that is not a gate |
 
 **v0.3.0 is the final 0.3 surface:** values and origins, errors as values with
@@ -60,7 +60,12 @@ Six lanes, at most four at once
   gated on the model, the benchmarks and the eval; G-1 (v0.2.87) builds the
   general suspendable body. Coroutines
   ([`COROUTINES`](backlog/COROUTINES.md)): `coro` adopted; C-1 in v0.2.89,
-  gated on the typing model and on `gen` working.
+  gated on the typing model and on `gen` working. Lexical handlers
+  ([`LEXICAL_HANDLERS`](backlog/LEXICAL_HANDLERS.md)): adopted 2026-12-05; a handler is a trait
+  value passed by argument and proved against its interface's contract
+  (v0.2.88, with GCM-4), a resuming one is a `coro` and its driver, the
+  handler literal `impl(closure)` in v0.2.89 if its eval shows a gain; no new
+  control mechanism.
 - **B. Runtime.** Allocation-free async ([`ALLOCATION_FREE_ASYNC`](backlog/ALLOCATION_FREE_ASYNC.md);
   AFA-1 and AFA-2 in v0.2.83: future parameters specialized, the await graph
   recorded; a future is its captures until it starts, so one dropped cold
