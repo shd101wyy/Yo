@@ -9,6 +9,8 @@ import("std/fmt");
   store_verified_marker,
   get_git_mirrors_dir,
   url_key,
+  canonical_remote,
+  same_remote,
   git_mirror_dir,
   get_index_dir,
   tags_index_path,
@@ -111,4 +113,16 @@ test("store and versions are children of the cache root", {
   root := get_global_cache_dir();
   assert(get_store_dir(root.clone()).starts_with(root.clone()), "store dir is under cache root");
   assert(get_global_versions_cache_dir().starts_with(&root), "versions dir is under cache root");
+});
+test("canonical_remote: host lower-cased, a trailing / and .git dropped", {
+  assert(canonical_remote(String.from("https://GitHub.com/User/Repo.git/")) == "https://github.com/User/Repo", "https");
+  assert(canonical_remote(String.from("HTTPS://github.com/u/r")) == "https://github.com/u/r", "scheme lower-cased");
+  assert(canonical_remote(String.from("ssh://Git@Example.ORG:2222/a/b.git")) == "ssh://Git@example.org:2222/a/b", "the user name is kept as written");
+  assert(canonical_remote(String.from("git@GitHub.com:u/r.git")) == "git@github.com:u/r", "scp-style");
+  assert(canonical_remote(String.from("./remote.git/")) == "./remote.git", "a local path keeps .git");
+  assert(canonical_remote(String.from("/srv/x.git")) == "/srv/x.git", "absolute path");
+  assert(canonical_remote(String.from("file:///srv/x.git/")) == "file:///srv/x.git", "file:// keeps .git");
+  assert(same_remote(String.from("https://github.com/u/r"), String.from("https://github.com/u/r.git")), "one remote");
+  assert(!same_remote(String.from("https://github.com/u/r"), String.from("https://github.com/u/r2")), "two remotes");
+  assert(url_key(String.from("https://github.com/u/r.git")) == url_key(String.from("https://GITHUB.com/u/r/")), "one key per remote");
 });

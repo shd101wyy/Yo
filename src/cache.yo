@@ -150,10 +150,64 @@ store_verified_marker :: (fn(tree_dir : &String) -> String)(
 get_git_mirrors_dir :: (fn(cache_root : &String) -> String)(
   cache_root.concat(String.from("/git"))
 );
-/// The hex SHA-256 of a remote URL — the file-system name every per-remote
-/// artifact (mirror, tag index) is filed under.
+/// `s` without every trailing `/`.
+_trim_slashes :: (fn(s : &String) -> String)({
+  out := s.clone();
+  while((out.len() > usize(1)) && out.ends_with("/"), {
+    out = out.substring(usize(0), out.len() - usize(1));
+  });
+  out
+});
+/// A remote path without its trailing `/` and then one trailing `.git`.
+_trim_repo_suffix :: (fn(path : &String) -> String)({
+  p := _trim_slashes(path);
+  if(p.ends_with(".git") && (p.len() > usize(4)), _trim_slashes(p.substring(usize(0), p.len() - usize(4))), p)
+});
+/// One spelling per repository, for comparing two remotes and for keying
+/// what is kept per remote: the scheme and host lower-cased (a user name
+/// before `@` is kept as written), a trailing `/` and then a trailing `.git`
+/// dropped — `https://GitHub.com/u/r.git/` and `https://github.com/u/r` are one
+/// remote. `user@host:path` is treated the same way. A local path (and a
+/// `file://` URL) only loses its trailing `/`: there `x.git` and `x` can be two
+/// directories.
+canonical_remote :: (fn(url : &String) -> String)({
+  sep := String.from("://");
+  match(
+    url.find(sep.clone()),
+    .Some(k) => {
+      scheme := url.substring(usize(0), k).to_lowercase();
+      rest := url.substring(k + sep.len(), url.len());
+      slash := match(rest.find("/"), .Some(j) => j, .None => rest.len());
+      authority := rest.substring(usize(0), slash);
+      path := rest.substring(slash, rest.len());
+      host_at := match(authority.rfind("@"), .Some(j) => (j + usize(1)), .None => usize(0));
+      authority_c := `${authority.substring(usize(0), host_at)}${authority.substring(host_at, authority.len()).to_lowercase()}`;
+      path_c := if(scheme == "file", _trim_slashes(&path), _trim_repo_suffix(&path));
+      `${scheme}://${authority_c}${path_c}`
+    },
+    .None => {
+      local := (url.starts_with("/") || url.starts_with("./") || url.starts_with("../") || (url.* == ".") || (url.* == ".."));
+      colon := url.find(":");
+      first_slash := url.find("/");
+      c := match(colon, .Some(k) => k, .None => url.len());
+      scp := ((c < url.len()) && !local && match(first_slash, .None => true, .Some(f) => (c < f)));
+      if(!scp, _trim_slashes(url), {
+        authority := url.substring(usize(0), c);
+        host_at := match(authority.rfind("@"), .Some(j) => (j + usize(1)), .None => usize(0));
+        `${authority.substring(usize(0), host_at)}${authority.substring(host_at, authority.len()).to_lowercase()}:${_trim_repo_suffix(url.substring(c + usize(1), url.len()))}`
+      })
+    }
+  )
+});
+/// Do `a` and `b` name one repository (`canonical_remote`)?
+same_remote :: (fn(a : &String, b : &String) -> bool)(
+  canonical_remote(a) == canonical_remote(b)
+);
+/// The hex SHA-256 of a remote's canonical spelling (`canonical_remote`) —
+/// the file-system name every per-remote artifact (mirror, lock file, tag
+/// index) is filed under, so two spellings of one remote share them.
 url_key :: (fn(url : &String) -> String)(
-  sha256_hex(url.to_bytes())
+  sha256_hex(canonical_remote(url).to_bytes())
 );
 /// `<cache_root>/git/<sha256(url)>.git` — the bare mirror of `url`.
 git_mirror_dir :: (fn(cache_root : &String, url : &String) -> String)({
@@ -292,6 +346,8 @@ export(
   store_tree_dir,
   store_verified_marker,
   get_git_mirrors_dir,
+  canonical_remote,
+  same_remote,
   url_key,
   git_mirror_dir,
   get_index_dir,

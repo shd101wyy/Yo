@@ -1048,6 +1048,8 @@ A dependency is a table key (its import name, a package name: kebab-case by conv
 
 A git entry pins at most one of `version` / `tag` / `branch` / `rev`; `git` alone follows the remote's default branch. Any other key is an error — a typo never silently means "default branch".
 
+Two spellings of one remote name one package: the scheme and host are compared lower-cased and a trailing `/` and then `.git` are ignored, so `https://GitHub.com/user/repo.git/` and `https://github.com/user/repo` share one lock entry, one mirror and one tag list. A local path keeps its `.git` (there `x.git` and `x` can be different directories).
+
 ### Version ranges
 
 The range grammar is Cargo's:
@@ -1068,7 +1070,7 @@ Pre-release tags (`v1.0.0-rc.1`) are versions, but a range only accepts a pre-re
 yo add shd101wyy/raylib-yo        # latest release tag, written as version = "^X.Y.Z"
 yo add user/json-yo@^1.2          # a range
 yo add user/json-yo@v1.2.0        # an exact tag
-yo add github.com/user/repo       # explicit host; https://… and git@host:path work too
+yo add codeberg.org/user/repo     # any host, as host/owner/repo; https://… and git@host:path work too
 yo add user/mono --path packages/utils --name utils   # a package inside a repository
 yo add user/tool --branch main    # follow a branch
 yo add user/tool --rev 0123abcd   # pin a commit
@@ -1309,7 +1311,8 @@ Specs:
   user/repo                  GitHub shorthand
   user/repo@^1.2             Semver range (^, ~, =, >=, <, *, or a bare version)
   user/repo@v1.2.0           Exact tag
-  github.com/user/repo, https://…, git@host:path
+  host/owner/repo            Any host (codeberg.org/user/repo, git.sr.ht/~user/repo)
+  https://…, git@host:path   A full remote URL
   ./path/to/dep              Local path dependency
 
 Options:
