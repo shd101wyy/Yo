@@ -4,48 +4,48 @@ html :: import("std/encoding/html");
 { from_code_point, is_valid_entity_code } :: import("std/encoding/html");
 { Thread } :: import("std/thread");
 test("named entities decode", {
-  assert(html.decode(String.from("a &amp; b")) == `a & b`, "amp");
-  assert(html.decode(String.from("&lt;p&gt;")) == `<p>`, "lt/gt");
-  assert(html.decode(String.from("&quot;x&quot;")) == `"x"`, "quot");
+  assert(html.decode("a &amp; b") == `a & b`, "amp");
+  assert(html.decode("&lt;p&gt;") == `<p>`, "lt/gt");
+  assert(html.decode("&quot;x&quot;") == `"x"`, "quot");
 });
 test("entities from the static table decode", {
-  assert(html.decode(String.from("&forall;x")) == `∀x`, "forall (was mangled to `generic` in the old table)");
-  assert(html.decode(String.from("&AElig;")) == `Æ`, "first table entry");
-  assert(html.decode(String.from("&zwnj;")) == from_code_point(i32(8204)), "last table entry");
+  assert(html.decode("&forall;x") == `∀x`, "forall (was mangled to `generic` in the old table)");
+  assert(html.decode("&AElig;") == `Æ`, "first table entry");
+  assert(html.decode("&zwnj;") == from_code_point(i32(8204)), "last table entry");
   assert(
-    html.decode(String.from("&NotEqualTilde;")) == (from_code_point(i32(8770)) + from_code_point(i32(824))),
+    html.decode("&NotEqualTilde;") == (from_code_point(i32(8770)) + from_code_point(i32(824))),
     "two-code-point entity"
   );
 });
 test("legacy entities decode without semicolon by longest prefix", {
-  assert(html.decode(String.from("&amp!")) == `&!`, "legacy amp, no semicolon");
-  assert(html.decode(String.from("&notin")) == `¬in`, "notin is not legacy; not is - longest legacy prefix wins");
-  assert(html.decode(String.from("&bogus")) == `&bogus`, "unknown name with no legacy prefix stays literal");
+  assert(html.decode("&amp!") == `&!`, "legacy amp, no semicolon");
+  assert(html.decode("&notin") == `¬in`, "notin is not legacy; not is - longest legacy prefix wins");
+  assert(html.decode("&bogus") == `&bogus`, "unknown name with no legacy prefix stays literal");
 });
 test("decimal numeric entities decode", {
-  assert(html.decode(String.from("&#65;")) == `A`, "decimal with semicolon");
-  assert(html.decode(String.from("&#65&#66;")) == `AB`, "unterminated decimal still decodes");
-  assert(html.decode(String.from("x&#65Zy")) == `xAZy`, "decimal terminated by non-digit");
+  assert(html.decode("&#65;") == `A`, "decimal with semicolon");
+  assert(html.decode("&#65&#66;") == `AB`, "unterminated decimal still decodes");
+  assert(html.decode("x&#65Zy") == `xAZy`, "decimal terminated by non-digit");
 });
 test("hex numeric entities decode", {
-  assert(html.decode(String.from("&#x41;")) == `A`, "hex with semicolon");
-  assert(html.decode(String.from("&#X41;")) == `A`, "capital X form");
-  assert(html.decode(String.from("x&#x41Zy")) == `xAZy`, "hex terminated by non-digit");
-  assert(html.decode(String.from("&#x1F600;")) == `😀`, "supplementary-plane hex");
+  assert(html.decode("&#x41;") == `A`, "hex with semicolon");
+  assert(html.decode("&#X41;") == `A`, "capital X form");
+  assert(html.decode("x&#x41Zy") == `xAZy`, "hex terminated by non-digit");
+  assert(html.decode("&#x1F600;") == `😀`, "supplementary-plane hex");
 });
 test("digits running to end of input decode", {
-  assert(html.decode(String.from("&#65")) == `A`, "decimal at EOF");
-  assert(html.decode(String.from("&#x41")) == `A`, "hex at EOF");
+  assert(html.decode("&#65") == `A`, "decimal at EOF");
+  assert(html.decode("&#x41") == `A`, "hex at EOF");
 });
 test("malformed numeric entities stay literal", {
-  assert(html.decode(String.from("&#x;")) == `&#x;`, "hex marker with no digits");
-  assert(html.decode(String.from("&#;")) == `&#;`, "no digits at all");
-  assert(html.decode(String.from("a & b")) == `a & b`, "bare ampersand passes through");
-  assert(html.decode(String.from("&")) == `&`, "trailing ampersand");
-  assert(html.decode(String.from("&#")) == `&#`, "trailing numeric marker");
+  assert(html.decode("&#x;") == `&#x;`, "hex marker with no digits");
+  assert(html.decode("&#;") == `&#;`, "no digits at all");
+  assert(html.decode("a & b") == `a & b`, "bare ampersand passes through");
+  assert(html.decode("&") == `&`, "trailing ampersand");
+  assert(html.decode("&#") == `&#`, "trailing numeric marker");
 });
 test("invalid code points keep the original entity text", {
-  assert(html.decode(String.from("&#xD800;")) == `&#xD800;`, "surrogate kept literal");
+  assert(html.decode("&#xD800;") == `&#xD800;`, "surrogate kept literal");
 });
 test("is_valid_entity_code rejects negative code points", {
   // A negative is not a code point at all. The predicate is EXPORTED, so a
@@ -84,13 +84,13 @@ test("an over-long numeric reference saturates instead of wrapping", {
   // prescribes, but this module deliberately does not follow WHATWG here, so
   // the old output was luck rather than conformance and was INCONSISTENT with
   // the surrogate case beside it.
-  assert(html.decode(String.from("&#xFFFF0000;")) == `&#xFFFF0000;`, "over-long hex kept literal");
-  assert(html.decode(String.from("&#x110000;")) == `&#x110000;`, "just past U+10FFFF kept literal");
-  assert(html.decode(String.from("&#99999999999;")) == `&#99999999999;`, "over-long decimal kept literal");
+  assert(html.decode("&#xFFFF0000;") == `&#xFFFF0000;`, "over-long hex kept literal");
+  assert(html.decode("&#x110000;") == `&#x110000;`, "just past U+10FFFF kept literal");
+  assert(html.decode("&#99999999999;") == `&#99999999999;`, "over-long decimal kept literal");
   // Values that still fit are unaffected by the saturation guard.
-  assert(html.decode(String.from("&#x10FFFD;")) == from_code_point(i32(1114109)), "U+10FFFD still decodes");
-  assert(html.decode(String.from("&#65;")) == `A`, "short decimal still decodes");
-  assert(html.decode(String.from("&#x41;")) == `A`, "short hex still decodes");
+  assert(html.decode("&#x10FFFD;") == from_code_point(i32(1114109)), "U+10FFFD still decodes");
+  assert(html.decode("&#65;") == `A`, "short decimal still decodes");
+  assert(html.decode("&#x41;") == `A`, "short hex still decodes");
 });
 // D4 (plans/archive/STD_API_AUDIT_D4_PLAN.md §5.2 S1). Every test above puts multibyte
 // content only in the DECODER'S OUTPUT; the INPUT is pure ASCII, so the
@@ -99,43 +99,43 @@ test("an over-long numeric reference saturates instead of wrapping", {
 // index — so these run multibyte text through the scanner itself, on both
 // sides of every entity form and in every backtracking arm.
 test("entities decode with multibyte text around them", {
-  assert(html.decode(String.from("中文 &amp; 日本語")) == `中文 & 日本語`, "named, CJK on both sides");
-  assert(html.decode(String.from("é&lt;é&gt;é")) == `é<é>é`, "2-byte runes between entities");
-  assert(html.decode(String.from("𝄞&#65;𝄞")) == `𝄞A𝄞`, "decimal between 4-byte runes");
-  assert(html.decode(String.from("𝄞&#x41;𝄞")) == `𝄞A𝄞`, "hex between 4-byte runes");
-  assert(html.decode(String.from("aé中𝄞&amp;aé中𝄞")) == `aé中𝄞&aé中𝄞`, "all four widths");
-  assert(html.decode(String.from("😀&#x1F600;😀")) == `😀😀😀`, "astral in and out");
-  assert(html.decode(String.from("é&#x4E2D;é")) == `é中é`, "hex naming a 3-byte rune");
+  assert(html.decode("中文 &amp; 日本語") == `中文 & 日本語`, "named, CJK on both sides");
+  assert(html.decode("é&lt;é&gt;é") == `é<é>é`, "2-byte runes between entities");
+  assert(html.decode("𝄞&#65;𝄞") == `𝄞A𝄞`, "decimal between 4-byte runes");
+  assert(html.decode("𝄞&#x41;𝄞") == `𝄞A𝄞`, "hex between 4-byte runes");
+  assert(html.decode("aé中𝄞&amp;aé中𝄞") == `aé中𝄞&aé中𝄞`, "all four widths");
+  assert(html.decode("😀&#x1F600;😀") == `😀😀😀`, "astral in and out");
+  assert(html.decode("é&#x4E2D;é") == `é中é`, "hex naming a 3-byte rune");
 });
 test("the legacy backtracking arm survives multibyte input", {
   // `&notin` decodes as `not` + `in`; the walk-back over `try_end` is the
   // rune-indexed loop that a byte basis would break.
-  assert(html.decode(String.from("中&notin中")) == `中¬in中`, "longest legacy prefix, CJK around it");
-  assert(html.decode(String.from("é&bogus;é")) == `é&bogus;é`, "unknown named entity stays literal");
-  assert(html.decode(String.from("中&amp!中")) == `中&!中`, "legacy amp with no semicolon");
+  assert(html.decode("中&notin中") == `中¬in中`, "longest legacy prefix, CJK around it");
+  assert(html.decode("é&bogus;é") == `é&bogus;é`, "unknown named entity stays literal");
+  assert(html.decode("中&amp!中") == `中&!中`, "legacy amp with no semicolon");
 });
 test("invalid code points keep their original text with multibyte around them", {
   // The `keep original entity text` arm re-slices the INPUT between two
   // scanner positions — the one place a wrong basis would corrupt bytes it
   // never decoded.
-  assert(html.decode(String.from("𝄞&#xD800;𝄞")) == `𝄞&#xD800;𝄞`, "surrogate kept, astral around it");
-  assert(html.decode(String.from("中&#xDFFF;中")) == `中&#xDFFF;中`, "high surrogate kept");
+  assert(html.decode("𝄞&#xD800;𝄞") == `𝄞&#xD800;𝄞`, "surrogate kept, astral around it");
+  assert(html.decode("中&#xDFFF;中") == `中&#xDFFF;中`, "high surrogate kept");
 });
 test("truncated entities at the end of multibyte input", {
-  assert(html.decode(String.from("é&")) == `é&`, "trailing ampersand after a 2-byte rune");
-  assert(html.decode(String.from("中&#")) == `中&#`, "trailing numeric marker");
-  assert(html.decode(String.from("𝄞&#x")) == `𝄞&#x`, "trailing hex marker");
-  assert(html.decode(String.from("aé中𝄞")) == `aé中𝄞`, "no entity at all is returned unchanged");
+  assert(html.decode("é&") == `é&`, "trailing ampersand after a 2-byte rune");
+  assert(html.decode("中&#") == `中&#`, "trailing numeric marker");
+  assert(html.decode("𝄞&#x") == `𝄞&#x`, "trailing hex marker");
+  assert(html.decode("aé中𝄞") == `aé中𝄞`, "no entity at all is returned unchanged");
 });
 
 test("html.encode escapes the five XSS-critical characters and nothing else", {
-  assert(html.encode(`<a href="x">&'s</a>`.to_string()) == `&lt;a href=&quot;x&quot;&gt;&amp;&#39;s&lt;/a&gt;`, "all five escaped");
+  assert(html.encode("<a href=\"x\">&'s</a>") == `&lt;a href=&quot;x&quot;&gt;&amp;&#39;s&lt;/a&gt;`, "all five escaped");
   plain := `héllo 你好 plain-text_09.~`.to_string();
-  assert(html.encode(plain.clone()) == plain, "multibyte and unreserved pass through");
+  assert(html.encode(plain.as_str()) == plain, "multibyte and unreserved pass through");
 });
-test("html.decode(html.encode(s)) is the identity", {
+test("html.decode(html.encode(s.as_str()).as_str()) is the identity", {
   s := `<script>alert("x & 'y' < z >")</script> é你`.to_string();
-  assert(html.decode(html.encode(s.clone())) == s, "round trip");
+  assert(html.decode(html.encode(s.as_str()).as_str()) == s, "round trip");
 });
 test("html.decode is a single pass: a 20k-entity document decodes promptly and in order", {
   // plans/archive/STD_API_STABILIZATION.md §3 item 14: `result` was rebuilt through a
@@ -146,7 +146,7 @@ test("html.decode is a single pass: a 20k-entity document decodes promptly and i
   while(i < usize(20000), i = (i + usize(1)), {
     _a := src.push_str("x&amp;y&#60;&#x3E;é ");
   });
-  out := html.decode(&src);
+  out := html.decode(src.as_str());
   unit_len := `x&y<>é `.to_string().len();
   assert(out.len() == (usize(20000) * unit_len), "every entity decoded, nothing dropped");
   assert(out.starts_with(`x&y<>é x&y<>é `), "decoded in order");
@@ -164,7 +164,7 @@ test("two threads decode entities at once", {
     (mut(n) : i32) = i32(0);
     (mut(i) : i32) = i32(0);
     while(i < i32(2000), {
-      if(html.decode(String.from("&forall;&amp;&AElig;")) == `∀&Æ`, {
+      if(html.decode("&forall;&amp;&AElig;") == `∀&Æ`, {
         n = (n + i32(1));
       });
       i = (i + i32(1));
@@ -174,7 +174,7 @@ test("two threads decode entities at once", {
   (mut(m) : i32) = i32(0);
   (mut(j) : i32) = i32(0);
   while(j < i32(2000), {
-    if(html.decode(String.from("&lt;&copy;&gt")) == `<©>`, {
+    if(html.decode("&lt;&copy;&gt") == `<©>`, {
       m = (m + i32(1));
     });
     j = (j + i32(1));
