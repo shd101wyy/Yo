@@ -119,7 +119,7 @@ export(LogOutput);
 /// lines from interleaving. A sink must therefore not log, directly or
 /// indirectly: that would deadlock.
 Sink :: trait(
-  write_line : (fn(self : &mut Self, level : Level, target : &String, msg : &String) -> unit)
+  write_line : (fn(self : &mut Self, level : Level, target : &str, msg : &str) -> unit)
 );
 export(Sink);
 /// Parse a level name, case-insensitively — `trace`, `debug`, `info`, `warn`,
@@ -127,7 +127,7 @@ export(Sink);
 ///
 /// `warning` is accepted for `warn` because it is the spelling people reach
 /// for, and rejecting it silently would be the worst of the three options.
-level_from_string :: (fn(name : &String) -> Option(Level))({
+level_from_string :: (fn(name : &str) -> Option(Level))({
   lowered := name.trim().to_ascii_lowercase();
   cond(
     (lowered == "trace") => Option(Level).Some(Level.Trace),
@@ -221,7 +221,7 @@ init_from_env :: (fn() -> Level)({
       String.from_cstr((*u8)(ptr)),
       .Err(_) => get_level(),
       .Ok(text) => match(
-        level_from_string(&text),
+        level_from_string(text.as_str()),
         .None => get_level(),
         .Some(level) => {
           set_level(level);
@@ -249,12 +249,10 @@ enabled :: (fn(level : Level) -> bool)({
   on
 });
 export(enabled);
-_write_string :: (fn(s : &String, dest : *FILE) -> unit)({
-  bytes := &s.*;
+_write_str :: (fn(s : &str, dest : *FILE) -> unit)({
   cond(
-    (bytes.len() > usize(0)) => {
-      ptr := bytes.ptr().unwrap();
-      unsafe(fwrite((*void)(ptr), usize(1), bytes.len(), dest));
+    (s.len() > usize(0)) => {
+      unsafe(fwrite((*void)(s.ptr()), usize(1), s.len(), dest));
     },
     true => ()
   );
@@ -262,7 +260,7 @@ _write_string :: (fn(s : &String, dest : *FILE) -> unit)({
 /// Emit one already-rendered line: `[TS ]?[LEVEL] [target ]?msg\n`. The
 /// filter check and the whole write are under one lock, so concurrent
 /// threads never interleave a line.
-_emit :: (fn(level : Level, target : &String, msg : &String) -> unit)({
+_emit :: (fn(level : Level, target : &str, msg : &str) -> unit)({
   unsafe(__yo_mutex_lock(addr_of(_log_mutex)));
   cond(
     !_enabled_locked(level) => {
@@ -289,39 +287,39 @@ _emit :: (fn(level : Level, target : &String, msg : &String) -> unit)({
   cond(
     _global_timestamps => {
       ts := DateTime.now_utc();
-      _write_string(ts.to_string(), dest);
-      _write_string(String.from(" "), dest);
+      _write_str(ts.to_string().as_str(), dest);
+      _write_str(" ", dest);
     },
     true => ()
   );
-  _write_string(String.from("["), dest);
-  _write_string(level.to_string(), dest);
-  _write_string(String.from("] "), dest);
+  _write_str("[", dest);
+  _write_str(level.to_string().as_str(), dest);
+  _write_str("] ", dest);
   cond(
     (target.len() > usize(0)) => {
-      _write_string(String.from("["), dest);
-      _write_string(target, dest);
-      _write_string(String.from("] "), dest);
+      _write_str("[", dest);
+      _write_str(target, dest);
+      _write_str("] ", dest);
     },
     true => ()
   );
-  _write_string(msg, dest);
-  _write_string(String.from("\n"), dest);
+  _write_str(msg, dest);
+  _write_str("\n", dest);
   unsafe(__yo_mutex_unlock(addr_of(_log_mutex)));
 });
 /// Log a `Display` value at `level`.
 log :: (fn(generic(T : ?Sized), level : Level, msg : &T, where(T <: Display)) -> unit)(
-  _emit(level, String.new(), msg.to_string())
+  _emit(level, "", msg.to_string().as_str())
 );
 /// Log a `Display` value at `level`, tagged with a `target`/module string.
 log_target :: (fn(generic(T : ?Sized), level : Level, target : &str, msg : &T, where(T <: Display)) -> unit)(
-  _emit(level, String.from(target), msg.to_string())
+  _emit(level, target, msg.to_string().as_str())
 );
 /// Log at `level`, building the message from `make` ONLY when it passes the
 /// filter — for messages that are costly to construct.
 log_lazy :: (fn(level : Level, make : &mut Impl(FnMut() -> String)) -> unit)(
   cond(
-    enabled(level) => _emit(level, String.new(), make()),
+    enabled(level) => _emit(level, "", make().as_str()),
     true => ()
   )
 );
