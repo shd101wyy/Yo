@@ -1365,9 +1365,8 @@ impl(
 ```
 
 如果流的项**可能失败**，就把失败装进项里 —— `Item = Result(T, E)`，正如
-`incoming` 产出 `Result(TcpStream, IoError)`。这也是 `next` 的 future 是
-`Future(_, Io)` 而不是 `Future(_, IoExn)` 的原因：**流从不抛异常**，所以单项失败
-不会结束整个序列，消费者也不需要 `Exception` 处理器。
+`incoming` 产出 `Result(TcpStream, IoError)`。单项失败不会结束整个序列：由消费者
+逐项决定是否继续。
 
 ### 动手前需要知道的四件事
 
@@ -1851,7 +1850,7 @@ kqueue 后端遵循同样的“不经事件循环就完成”原则，并额外�
   `recv`。
 - **中止任务会取消它正挂起其中的操作**，因此被中止的 `recv` 不会吞掉本应由
   后续 `recv` 读到的数据。
-- **`std/net` 流向已关闭的对端写入时会抛出错误**（`IoError.BrokenPipe` 或连
+- **`std/net` 流向已关闭的对端写入时会失败**（`.Err(IoError.BrokenPipe)` 或连
   接重置），而不是触发默认动作为终止进程的 `SIGPIPE`。`TcpStream`/`UnixStream`
   的写入经由 `std/sys` 的 `stream_write`：在 macOS 上是 `write(2)`，std 会为
   它连接或接受的每个流设置 `SO_NOSIGPIPE`；在 Linux 上是

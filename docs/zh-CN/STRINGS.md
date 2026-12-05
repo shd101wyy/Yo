@@ -298,7 +298,7 @@ std 中暴露值内部所存字符串的 getter 返回它的借用（投影，`-
 在 C 边界上用来指名的字符串（路径、主机名、环境变量、程序参数）要经过
 `to_cstr_checked()`。C 在第一个 NUL 处结束字符串，所以 `"/tmp/a\0/etc"`
 否则会作用于 `/tmp/a`。std 的文件系统、网络、环境变量和进程 API 都这样做：这样的
-路径或名字会抛出 `IoError.InvalidInput`（`exists`、`is_file`、`is_dir` 返回
+路径或名字会以 `IoError.InvalidInput` 失败（`exists`、`is_file`、`is_dir` 返回
 `false`，`env.var` 返回 `Err(VarError.NotPresent)`），永远不会落到前缀上。
 
 ## 编译期字符串共享同一基准

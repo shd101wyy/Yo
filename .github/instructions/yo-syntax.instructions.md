@@ -12,7 +12,7 @@ description: "Use when writing or editing Yo code: how everything is spelled —
 - **A record value is always `.{ … }`**: `.{ x : 1, y : 2 }`, `.{ x, y }` (puns), `.{ x }`, `.{}` (empty
   record), `.{ &y }`, `.{ ...base, x : 1 }`. With an expected struct type it is that type's value
   (`(p : Point) = .{ x : 1, y : 2 }`), as `.Some(x)` is the expected enum's; with none it is an anonymous
-  record. Effect records and build options too: `io.await(fut, .{ io, exn })`,
+  record. Effect records and build options too: `io.await(fut, .{ io, raise })`,
   `build.executable(.{ name : "n", root : "r" })`.
 - **A bare `{ … }` in expression position is a block**: `{ e }` yields `e`, `{ s; e }` yields `e`, `{ s; }`
   and `{}` yield unit. A `,` or `label : value` directly inside a bare expression brace is E0007 (its
@@ -377,7 +377,7 @@ Tagged :: (fn(comptime(T) : Type) -> comptime(Type))(
   type; an annotated one spells them (`(v : &mut i32) => …`).
 - `fn` and `Fn` parameters always need labels: `Fn(s : &String) -> usize`, never `Fn(&String)`.
 - `&mut` cannot combine with `sink(...)` or with `generic`/`using` parameters (erased at run time).
-- Effect records (`io : Io`, `exn : Exception`, `e : IoExn`) and `Copy` scalars are passed by value, never
+- Effect records (`io : Io`, `exn : Exception`, a bundle struct) and `Copy` scalars are passed by value, never
   `&`.
 - The storing std APIs take their value by value (`push(value : T)`, `insert(key : K, value : V)`, `send`,
   `Mutex.new`).

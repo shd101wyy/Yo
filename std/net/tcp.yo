@@ -5,8 +5,7 @@
 //! runs on the ONE event-loop thread: awaiting a `read` parks this task and
 //! lets every other task on the loop run, and nothing here blocks a thread.
 //! A kernel failure is the call's `.Err(IoError)` (D1) rather than a negative
-//! count, so a resolved byte count is always a real count; the `Reader` and
-//! `Writer` impls throw the same `IoError` through `IoExn`.
+//! count, so a resolved byte count is always a real count.
 //!
 //! ```yo
 //! { TcpListener, TcpStream } :: import("std/net/tcp");
@@ -39,7 +38,6 @@ pragma(Pragma.AllowUnsafe);
 import("../fmt");
 { IoError } :: import("../sys/errors");
 { IpAddr, SocketAddr } :: import("./addr");
-{ IoExn } :: import("../error");
 IO_tcp :: import("../sys/tcp");
 IoTraits :: import("../io");
 { Stream } :: import("../async/stream");
@@ -281,8 +279,7 @@ impl(TcpListener, !Sync());
 /// single failed `accept` (a client that vanished between the SYN and the
 /// accept, a per-process descriptor limit) is ONE bad connection, not the end
 /// of the listener. Carrying the failure in the item is what lets the stream
-/// survive it — and it is why `Stream.next` needs no `Exception` handler
-/// (`std/async/stream.yo`).
+/// survive it (`std/async/stream.yo`).
 ///
 /// The error is an `IoError`, the same type `accept` returns, so moving a
 /// server loop from `accept` to `incoming` does not change its error
@@ -648,19 +645,19 @@ impl(
     /// number actually read. `0` — and only `0` — means the peer closed its end;
     /// a SHORT count is ordinary on a stream socket and says nothing about
     /// end-of-stream, so a caller that needs `size` bytes loops. Awaiting parks
-    /// this task on the event loop until the kernel has bytes; a failure throws
-    /// `IoExn` rather than resolving to a negative count.
+    /// this task on the event loop until the kernel has bytes; a failure is
+    /// its `.Err(IoError)`, never a negative count.
     ///
     /// `buf` must have room for `size` bytes, and raw pointers are unavailable
     /// in safe code, so calling this directly needs
     /// `pragma(Pragma.AllowUnsafe)`. Safe code uses the `Reader` defaults
     /// (`read_to_end`, `read_to_string`) or wraps the stream in
     /// `BufReader(TcpStream)`.
-    read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(usize, IoExn)))(
-      io.async({ self : &self.*, buf, size }(e : IoExn) => {
+    read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError), Io)))(
+      io.async({ self : &self.*, buf, size }(io : Io) => {
         fd := self._cell.*._fd;
-        r := e.io.await(IO_tcp.recv(fd, buf, size, i32(0), e.io), e.io);
-        usize(match(IoError.check(r), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err)))))
+        r := io.await(IO_tcp.recv(fd, buf, size, i32(0), io), io);
+        .Ok(usize(try(IoError.check(r))))
       })
     )
   )
@@ -671,18 +668,18 @@ impl(
     /// Write up to `size` raw bytes from `buf`, resolving to the number the
     /// kernel accepted — which may be LESS than `size`. A caller that must
     /// deliver everything loops, or takes the `Writer` trait's `write_all`.
-    /// Awaiting parks this task until the socket is writable; a failure throws
-    /// `IoExn`. Needs `pragma(Pragma.AllowUnsafe)` for the raw pointer —
+    /// Awaiting parks this task until the socket is writable; a failure is its
+    /// `.Err(IoError)`. Needs `pragma(Pragma.AllowUnsafe)` for the raw pointer —
     /// `write_bytes` / `write_str` / `write_string` are the safe spellings.
-    write : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(usize, IoExn)))(
-      io.async({ self : &self.*, buf, size }(e : IoExn) => {
+    write : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError), Io)))(
+      io.async({ self : &self.*, buf, size }(io : Io) => {
         fd := self._cell.*._fd;
-        r := e.io.await(IO_tcp.stream_write(fd, buf, size, e.io), e.io);
-        usize(match(IoError.check(r), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err)))))
+        r := io.await(IO_tcp.stream_write(fd, buf, size, io), io);
+        .Ok(usize(try(IoError.check(r))))
       })
     ),
-    flush : (fn(self : &Self, io : Io) -> Impl(Future(unit, IoExn)))(
-      io.async(e => ())
+    flush : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, IoError), Io)))(
+      io.async((io : Io) => .Ok(()))
     )
   )
 );

@@ -20,6 +20,7 @@ _wire :: import("std/http/wire.yo");
 { malloc, free } :: GlobalAllocator;
 { TcpListener, TcpStream, Shutdown } :: import("std/net/tcp");
 { Reader } :: import("std/io");
+{ IoError } :: import("std/sys/errors");
 { SocketAddr } :: import("std/net/addr");
 { NetError } :: import("std/net/errors");
 { Duration } :: import("std/time/duration");
@@ -231,7 +232,7 @@ _read_request :: (fn(stream : &TcpStream, io : Io) -> Impl(Future(String, IoExn)
     mut(bytes) := ArrayList(u8).new();
     mut(eof) := false;
     while(!eof && !_ends_headers(&bytes), {
-      n := e.io.await(stream.read(buf, usize(4096), e.io), e);
+      n := match(e.io.await(stream.read(buf, usize(4096), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
       cond(
         (n == usize(0)) => {
           eof = true;
@@ -1581,14 +1582,14 @@ _pipe :: (fn(text : &String) -> _PipeReader)(
 );
 impl(
   _PipeReader,
-  read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(usize, IoExn)))({
+  read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError), Io)))({
     // `size` is copied to a body-local before it is used in a branch: a
     // captured parameter read in a `cond`'s SECOND arm was emitted
     // unrewritten before the "one capture predicate" codegen fix, and this
     // file has to build under an older seed as well.
     room := size;
-    io.async({ self, buf, room }(e : IoExn) => {
-      self.state.with_mut(st => {
+    io.async({ self, buf, room }(e : Io) => {
+      n := self.state.with_mut(st => {
         st.reads = (st.reads + usize(1));
         mut(n) := usize(0);
         while((n < room) && (st.pos < st.data.len()), {
@@ -1597,14 +1598,15 @@ impl(
           n = (n + usize(1));
         });
         n
-      })
+      });
+      .Ok(n)
     })
   })
 );
 impl(
   _PipeReader,
   Reader(
-    read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(usize, IoExn)))(
+    read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError), Io)))(
       self.read(buf, size, io)
     )
   )
@@ -1695,14 +1697,14 @@ _serve_until_hangup :: (fn(sink(listener) : TcpListener, io : Io) -> Impl(Future
     stream := match(e.io.await(listener.accept(e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     mut(buf) := ArrayList(u8).with_capacity(usize(4096));
     buf.resize_with_byte(usize(4096), int(0));
-    _req := e.io.await(stream.read(buf.ptr().unwrap(), usize(4096), e.io), e);
+    _req := match(e.io.await(stream.read(buf.ptr().unwrap(), usize(4096), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     // 0: the client hung up; 1: the connection was still open after 2 s.
     r := e.io.await(
       timeout(
         e.io.async({ &stream, &buf }(io : Io) => {
           rexn := Exception(throw : (err -> unwind(usize(1))));
           rb := IoExn(io : io, exn : rexn);
-          io.await(stream.read(buf.ptr().unwrap(), usize(4096), io), rb)
+          match(io.await(stream.read(buf.ptr().unwrap(), usize(4096), io), rb.io), .Ok(v) => v, .Err(err) => rb.exn.throw(dyn(Box.new(err))))
         }),
         Duration.from_secs(i64(2)),
         e.io

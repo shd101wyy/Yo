@@ -691,7 +691,7 @@ cond(
 | `Not` | `LogicalNot` / `BitNot` | Rust 的一个运算符在 Yo 中是两个：`!` 是 `LogicalNot`，只用于 `bool`（数值判零写 `x == 0`）；`~` 是 `BitNot`。 |
 | `collect::<Vec<_>>()`、`parse::<i32>()`、`into()` | `it.collect(ArrayList(i32))`、`s.parse(i32)`、`x.into(i64)` | 类型是一个参数：Yo 不会根据结果类型推断。 |
 | `lock()`、`borrow()` / `borrow_mut()`、`Cell` | `m.with_lock(v => ..)`，`RefCell` 的 `c.with(v => ..)` / `c.with_mut(v => ..)` | 访问限定在闭包内；没有守卫，也没有锁中毒。 |
-| `io::Result<T>`、`thread::spawn`、`JoinHandle<T>` | `exn : Exception` 与 `io : Io`、`Thread(T).spawn((io : Io) => ..)`、`t.join()` | I/O 和线程是效应。 |
+| `io::Result<T>`、`thread::spawn`、`JoinHandle<T>` | `Result(T, IoError)` 与 `io : Io`、`Thread(T).spawn((io : Io) => ..)`、`t.join()` | I/O 和线程是效应。 |
 | `sync::Weak`、`atomic::Ordering` | `ArcWeak`、`MemoryOrder` | prelude 是一个扁平的命名空间：`Weak` 和 `Ordering` 已被占用。 |
 | 基于 `u64` / `u128` 的 `Duration` | 基于 `i64` 的 `Duration`，`as_millis() -> i64` | 没有 128 位整数，并且负的时间跨度可以表示。 |
 | `serde_json::from_str`、`to_string` | `parse`、`stringify`（`json`、`toml`） | 所有文本格式使用同一对动词。 |

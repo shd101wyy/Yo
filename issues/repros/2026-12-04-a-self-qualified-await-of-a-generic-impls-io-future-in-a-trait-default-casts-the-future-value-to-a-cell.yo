@@ -1,0 +1,46 @@
+{ println } :: import("std/fmt");
+{ IoError } :: import("std/sys/errors");
+
+Src :: trait(
+  read : (fn(self : &Self, n : usize, io : Io) -> Impl(Future(Result(usize, IoError), Io))),
+  (total : (fn(self : &Self, io : Io) -> Impl(Future(Result(usize, IoError), Io)))) ?=
+    (
+      (self, io) ->
+        io.async({ self : &self.* }(io : Io) => {
+          a := try(io.await(Self.read(self, usize(1), io), io));
+          b := try(io.await(Self.read(self, usize(2), io), io));
+          .Ok(a + b)
+        })
+    )
+);
+Num :: struct(k : usize);
+impl(
+  Num,
+  Src(
+    read : (fn(self : &Self, n : usize, io : Io) -> Impl(Future(Result(usize, IoError), Io)))(
+      io.async({ self : &self.*, n }(io : Io) => .Ok(self.k * n))
+    )
+  )
+);
+Wrap :: (fn(comptime(R) : Type) -> comptime(Type))(struct(inner : R));
+impl(
+  generic(R : Type),
+  where(R <: Src),
+  Wrap(R),
+  Src(
+    read : (fn(self : &Self, n : usize, io : Io) -> Impl(Future(Result(usize, IoError), Io)))(
+      io.async({ self : &self.*, n }(io : Io) => {
+        v := try(io.await(self.inner.read(n, io), io));
+        .Ok(v + usize(1))
+      })
+    )
+  )
+);
+main :: (fn(io : Io) -> unit)({
+  x := Wrap(Num)(inner : Num(k : usize(10)));
+  d := io.await(x.read(usize(3), io), io);
+  r := io.await(x.total(io), io);
+  match(d, .Ok(v) => println(`direct ${v}`), .Err(_) => println("err"));
+  match(r, .Ok(v) => println(`total ${v}`), .Err(_) => println("err"));
+});
+export(main);

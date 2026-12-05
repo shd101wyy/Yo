@@ -347,10 +347,9 @@ it out (`xs.pop()`).
 **`Send` and `Sync` come from the trait list.** `Box(Dyn(T, Send))` may move to another thread.
 `Arc(Dyn(...))` needs a list that says `Send, Sync`. `Rc(Dyn(...))` is neither.
 
-**Errors are thrown by value.** `Exception.throw` and `ResumableException(T).throw` take
-`error : AnyError` by value, so a handler owns the error it catches and keeps it (stores it,
-returns it, wraps it in a `Context`) by moving it, and lends it to a function that only reads it.
-`AnyError` is `Box(Dyn(Error, Clone))`.
+**Errors move by value.** A `Result(T, AnyError)` owns its error, so the caller that matches
+`.Err(err)` keeps it (stores it, returns it, wraps it in a `Context`) by moving it, and lends it to
+a function that only reads it. `AnyError` is `Box(Dyn(Error, Clone))`.
 
 ## Summary of Design
 

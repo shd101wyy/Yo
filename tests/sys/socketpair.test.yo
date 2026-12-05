@@ -537,18 +537,12 @@ test("an aborted task's pending named recv does not write into its released fram
 // reuse and cannot see a kernel write
 // (issues/fixed/2026-11-25-aborting-a-task-that-awaits-timeout-or-select-returns-its-join-while-the-operands-read-is-in-flight.md).
 _line_of :: (fn(r : &BufReader(TcpStream), io : Io) -> Impl(Future(bool, Io)))(
-  io.async({ r : &r.* }(e : Io) => {
-    exn := Exception(
-      throw : (
-        err -> {
-          unwind(false);
-        }
-      )
-    );
-    ioe := IoExn(io : e, exn : exn);
-    got := e.await(r.read_line(e), ioe);
-    got.is_some()
-  })
+  io.async({ r : &r.* }(e : Io) =>
+    match(
+      e.await(r.read_line(e), e),
+      .Ok(got) => got.is_some(),
+      .Err(_) => false
+    ))
 );
 _seven :: (fn(io : Io) -> Impl(Future(i32, Io)))(
   io.async((e : Io) => i32(7))

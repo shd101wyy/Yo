@@ -536,7 +536,7 @@ collect_module_deps :: (
     .Some(p) => p.to_string()
   );
   // Read and parse the imported module
-  src_bytes := match(io.await(read(Path.new(abs_path.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+  src_bytes := match(io.await(read(Path.new(abs_path.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
   src := String.from_bytes(src_bytes);
   mod_exprs := parse(&src, mod_base_dir.clone(), exn);
   // Recursively collect dependencies of this module first (post-order DFS)
@@ -1067,7 +1067,7 @@ _apply_fixes_to_file :: (
   if(fixes.len() == usize(0), {
     return(usize(0));
   });
-  src := String.from_bytes(match(io.await(read(Path.new(path.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err)));
+  src := String.from_bytes(match(io.await(read(Path.new(path.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err)))));
   lines := src.split(String.from("\n"));
   // Descending by (row, col): a later edit on the same line must be applied
   // before an earlier one, or its column would have shifted.
@@ -1594,7 +1594,7 @@ _run_module_names :: (
       .Ok(m) => m.name.clone(),
       .Err(err) => exn.throw(dyn(Box.new(`fix: ${err.*.to_string()}`)))
     );
-    text := String.from_bytes(match(io.await(read(Path.new(m_path.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err)));
+    text := String.from_bytes(match(io.await(read(Path.new(m_path.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err)))));
     mut(lines) := text.split(String.from("\n"));
     entries := _mn_modules_lines(&lines);
     keys := ArrayList(String).new();
@@ -1655,7 +1655,7 @@ _run_module_names :: (
   while(fk < files.len(), fk = (fk + usize(1)), {
     file := files(fk).clone();
     fixes := ArrayList(_PendingFix).new();
-    src := String.from_bytes(match(io.await(read(Path.new(file.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err)));
+    src := String.from_bytes(match(io.await(read(Path.new(file.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err)))));
     match(
       _parse_or_none(&src, &file),
       .None => {
@@ -2029,7 +2029,7 @@ run_fix :: (
     if(!dry_run, {
       (rwi : usize) = usize(0);
       while(rwi < rewritten.len(), rwi = (rwi + usize(1)), {
-        fixed_src := String.from_bytes(match(io.await(read(Path.new(rewritten(rwi).clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err)));
+        fixed_src := String.from_bytes(match(io.await(read(Path.new(rewritten(rwi).clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err)))));
         if(_parse_or_none(&fixed_src, &rewritten(rwi)).is_some(), {
           mut(fmt_argv) := ArrayList(String).new();
           fmt_argv.push(String.from("yo"));
@@ -2206,7 +2206,7 @@ run_fix :: (
           // the next one (two compound assignments, E0010), and `fmt` exits
           // the process on a file it cannot parse: the pass whose repair
           // makes the file parse formats it.
-          fixed_src := String.from_bytes(match(io.await(read(Path.new(file.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err)));
+          fixed_src := String.from_bytes(match(io.await(read(Path.new(file.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err)))));
           if(_parse_or_none(&fixed_src, &file).is_some(), {
             fmt_argv := ArrayList(String).new();
             fmt_argv.push(String.from("yo"));
@@ -5711,7 +5711,7 @@ run_compile :: (
     profile_record_phase(String.from("prelude evaluation"), prof_prelude_t0.elapsed().as_nanos());
     // Read + parse the input module.
     prof_parse_t0 := Instant.now();
-    src_bytes := match(io.await(read(Path.new(input_path.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+    src_bytes := match(io.await(read(Path.new(input_path.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
     // The entry is read HERE, not through `mm_load_file`, so it reports its own
     // open — otherwise the depfile would omit the one file the artifact is
     // named after.
@@ -5859,7 +5859,7 @@ run_compile :: (
     // write below copies it in pieces.
     (c_spilled : String) = String.new();
     if(emit_c && c_spill_exists, {
-      c_spilled = String.from_bytes(match(io.await(read(Path.new(code_spill_path.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err)));
+      c_spilled = String.from_bytes(match(io.await(read(Path.new(code_spill_path.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err)))));
     });
     // `--emit-chunks auto` resolved its N inside compile_module (from the
     // actual emitted bytes); read it back so every later decision — the
@@ -6574,7 +6574,7 @@ _collect_test_files :: (
 /// the parse behind it is what decides, so a `test(` inside a multi-line
 /// string literal cannot turn a fixture into a test file.
 _module_has_inline_tests :: (fn(path : &String, io : Io, exn : Exception) -> bool)({
-  src := String.from_bytes(match(io.await(read(Path.new(path.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err)));
+  src := String.from_bytes(match(io.await(read(Path.new(path.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err)))));
   if(!(src.starts_with(String.from("test(")) || src.contains(String.from("\ntest("))), {
     return(false);
   });
@@ -6792,13 +6792,13 @@ _copy_code_spill_into :: (fn(src_path : &String, expected : usize, dst : &File, 
   (copied : usize) = usize(0);
   (going : bool) = true;
   while(going, {
-    n := io.await(src.read(buf, chunk, io), b);
+    n := match(io.await(src.read(buf, chunk, io), io), .Ok(v) => v, .Err(err) => b.exn.throw(dyn(Box.new(err))));
     if(n == usize(0), {
       going = false;
     }, {
       (done : usize) = usize(0);
       while(done < n, {
-        w := io.await(dst.write(buf.add(done), n - done, io), b);
+        w := match(io.await(dst.write(buf.add(done), n - done, io), io), .Ok(v) => v, .Err(err) => b.exn.throw(dyn(Box.new(err))));
         done = (done + w);
       });
       copied = (copied + n);
@@ -7612,7 +7612,7 @@ run_test :: (
     while(sfi < files.len(), {
       sf := match(files.get_cloned(sfi), .Some(f) => f, .None => String.from(""));
       sfi = (sfi + usize(1));
-      sf_bytes := match(io.await(read(Path.new(sf.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+      sf_bytes := match(io.await(read(Path.new(sf.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
       sf_src := String.from_bytes(sf_bytes);
       sf_lines := sf_src.split("\n");
       (skip_this : bool) = false;
@@ -7652,7 +7652,7 @@ run_test :: (
     while(wfi < files.len(), {
       wf := match(files.get_cloned(wfi), .Some(f) => f, .None => String.from(""));
       wfi = (wfi + usize(1));
-      wf_bytes := match(io.await(read(Path.new(wf.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+      wf_bytes := match(io.await(read(Path.new(wf.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
       wf_src := String.from_bytes(wf_bytes);
       wf_lines := wf_src.split("\n");
       (win_skip : bool) = false;
@@ -7716,7 +7716,7 @@ run_test :: (
     while(nfi < files.len(), {
       nf := match(files.get_cloned(nfi), .Some(f) => f, .None => String.from(""));
       nfi = (nfi + usize(1));
-      nf_bytes := match(io.await(read(Path.new(nf.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+      nf_bytes := match(io.await(read(Path.new(nf.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
       nf_src := String.from_bytes(nf_bytes);
       nf_lines := nf_src.split("\n");
       (nlv_skip : bool) = false;
@@ -7856,7 +7856,7 @@ run_test :: (
       println(``);
       println(`${file}`);
     });
-    src_bytes := match(io.await(read(Path.new(file.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+    src_bytes := match(io.await(read(Path.new(file.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
     src := String.from_bytes(src_bytes);
     // The RAW parse: the batch is source text rendered from this tree and
     // parsed again, so it must keep what the desugar strips and records by
@@ -10089,7 +10089,7 @@ _read_update_cache :: (fn(io : Io) -> Option(LatestRelease))({
   path := update_check_cache_path();
   present := io.await(exists(Path.new(&path), io), io);
   if(!present, return(Option(LatestRelease).None));
-  text := match(io.await(read_to_string(Path.new(&path), io), io), .Ok(v) => v, .Err(err) => quiet.throw(err));
+  text := match(io.await(read_to_string(Path.new(&path), io), io), .Ok(v) => v, .Err(err) => quiet.throw(dyn(Box.new(err))));
   decode_latest_release(&text)
 });
 /// Record an answer; a cache that cannot be written only costs the next
@@ -11609,8 +11609,8 @@ Report which effect capabilities each EXPORTED top-level fn requires, read
 off the function types the type checker computed: a parameter whose type is
 a handler record (a struct with a ctl(...) field — Exception,
 ResumableException(T)) is kind 'ctl'; the prelude Io is kind 'io'; an
-effects-row implicit is kind 'row'. Bundles such as IoExn report every
-member's kind. A returned Impl(Future(T, E)) reports E under 'future'.
+effects-row implicit is kind 'row'. A struct bundling several of them
+reports every member's kind. A returned Impl(Future(T, E)) reports E under 'future'.
 A fn with no effect parameters is pure with respect to capabilities.
 
 Options:
@@ -11628,7 +11628,7 @@ Examples:
 报告每个导出的顶层函数需要哪些效果能力，直接读取类型检查器算出的函数类型：
 参数类型是处理器记录（带 ctl(...) 字段的结构体——Exception、
 ResumableException(T)）时为 'ctl'；prelude 的 Io 为 'io'；效果行隐式参数为
-'row'。IoExn 这类捆绑会报告每个成员的种类。返回 Impl(Future(T, E)) 时把 E
+'row'。把其中几种捆绑在一起的结构体会报告每个成员的种类。返回 Impl(Future(T, E)) 时把 E
 列在 'future' 下。没有效果参数的函数在能力意义上是纯函数。
 
 选项：

@@ -7,7 +7,7 @@ pragma(Pragma.SkipWasm32Wasi); // Emscripten syscalls (__syscall_*) not availabl
 { malloc, free } :: GlobalAllocator;
 { Path } :: import("std/path");
 { IoError } :: import("std/sys/errors");
-{ Error, AnyError, Exception, IoExn } :: import("std/error");
+{ Error, AnyError } :: import("std/error");
 fs_file :: import("std/fs/file");
 { File, OpenMode, OpenOptions, FilePermission, SeekFrom } :: import("std/fs/file");
 { Metadata } :: import("std/fs/metadata");
@@ -93,14 +93,6 @@ test("exists returns true for existing file", {
   io.await(fs_dir.remove_file(&fpath, io), io).expect("unexpected error");
 });
 test("exists returns false for nonexistent file", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
   fpath := Path.new(`/nonexistent/path/yo_fs_no_such_file.txt`);
   e := io.await(fs_file.exists(&fpath, io), io);
   unsafe(printf("  exists = %d\n", cond(e => i32(1), true => i32(0))));
@@ -110,29 +102,19 @@ test("exists returns false for nonexistent file", {
 // File object tests
 // ============================================================================
 test("File.open write and read_to_string", {
-  exn := Exception(
-    throw : (
-      err -> {
-        println(`  unexpected error: ${err.*}`);
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   tmp := temp_dir();
   fpath := Path.new(path_join(&tmp, `yo_fs_file_obj_rw.txt`));
   // Open for writing
   f := io.await(File.open(&fpath, .Write, io), io).expect("unexpected error");
-  n := match(io.await(f.write_string(`file object test`, io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  n := io.await(f.write_string(`file object test`, io), io).expect("unexpected error");
   unsafe(printf("  wrote %d bytes\n", n));
-  match(io.await(f.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(f.close(io), io).expect("unexpected error");
   // Open for reading
   f2 := io.await(File.open(&fpath, .Read, io), io).expect("unexpected error");
-  s := io.await(f2.read_to_string(io), ioe);
+  s := io.await(f2.read_to_string(io), io).expect("unexpected error");
   unsafe(printf("  read: %s\n", s.to_cstr().ptr().unwrap()));
   assert(s == `file object test`, "File read content mismatch");
-  match(io.await(f2.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(f2.close(io), io).expect("unexpected error");
   io.await(fs_dir.remove_file(&fpath, io), io).expect("unexpected error");
 });
 test("File.open nonexistent returns error", {
@@ -141,15 +123,6 @@ test("File.open nonexistent returns error", {
   assert(io.await(File.open(&fpath, .Read, io), io).is_err(), "should not open nonexistent file");
 });
 test("File.size returns correct size", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   tmp := temp_dir();
   fpath := Path.new(path_join(&tmp, `yo_fs_file_size.txt`));
   io.await(fs_file.write_string(&fpath, String.from("twelve chars"), io), io).expect("unexpected error");
@@ -157,19 +130,10 @@ test("File.size returns correct size", {
   sz := f.size();
   unsafe(printf("  size = %lld\n", sz));
   assert(sz == i64(12), "size should be 12");
-  match(io.await(f.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(f.close(io), io).expect("unexpected error");
   io.await(fs_dir.remove_file(&fpath, io), io).expect("unexpected error");
 });
 test("File.path returns correct path", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   tmp := temp_dir();
   fpath := Path.new(path_join(&tmp, `yo_fs_file_path.txt`));
   io.await(fs_file.write_string(&fpath, String.from("x"), io), io).expect("unexpected error");
@@ -178,7 +142,7 @@ test("File.path returns correct path", {
   expected := fpath.to_string();
   unsafe(printf("  path = %s\n", p.to_cstr().ptr().unwrap()));
   assert(p == expected, "path mismatch");
-  match(io.await(f.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(f.close(io), io).expect("unexpected error");
   io.await(fs_dir.remove_file(&fpath, io), io).expect("unexpected error");
 });
 test("OpenMode.CreateNew fails if file exists", {
@@ -192,15 +156,6 @@ test("OpenMode.CreateNew fails if file exists", {
   assert(io.await(File.open(&fpath, .CreateNew, io), io).is_err(), "CreateNew should fail on existing file");
 });
 test("OpenMode.CreateNew succeeds on new file", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   tmp := temp_dir();
   fpath := Path.new(path_join(&tmp, `yo_fs_file_create_new2.txt`));
   // Ensure doesn't exist
@@ -212,29 +167,20 @@ test("OpenMode.CreateNew succeeds on new file", {
   );
   f := io.await(File.open(&fpath, .CreateNew, io), io).expect("unexpected error");
   unsafe(printf("  CreateNew succeeded\n"));
-  match(io.await(f.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(f.close(io), io).expect("unexpected error");
   io.await(fs_dir.remove_file(&fpath, io), io).expect("unexpected error");
 });
 test("File.open_cstr convenience", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   tmp := temp_dir();
   fpath := Path.new(path_join(&tmp, `yo_fs_file_open_str.txt`));
   fpath_cstr := fpath.to_string().to_cstr();
   fpath_c := fpath_cstr.ptr().unwrap();
   io.await(fs_file.write_string(&fpath, String.from("open_str test"), io), io).expect("unexpected error");
   f := io.await(File.open_cstr(fpath_c, .Read, io), io).expect("unexpected error");
-  s := io.await(f.read_to_string(io), ioe);
+  s := io.await(f.read_to_string(io), io).expect("unexpected error");
   unsafe(printf("  read: %s\n", s.to_cstr().ptr().unwrap()));
   assert(s == `open_str test`, "open_str content mismatch");
-  match(io.await(f.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(f.close(io), io).expect("unexpected error");
   io.await(fs_dir.remove_file(&fpath, io), io).expect("unexpected error");
 });
 // ============================================================================
@@ -245,65 +191,35 @@ test("File.open_cstr convenience", {
 // issues/fixed/file-read-write-ignore-position-always-offset-zero.md
 // ============================================================================
 test("File sequential write_string calls advance the position", {
-  exn := Exception(
-    throw : (
-      err -> {
-        println(`  unexpected error: ${err.*}`);
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   tmp := temp_dir();
   fpath := Path.new(path_join(&tmp, `yo_fs_file_pos_write.txt`));
   f := io.await(File.open(&fpath, .Write, io), io).expect("unexpected error");
-  match(io.await(f.write_string(`AAA`, io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-  match(io.await(f.write_string(`BBB`, io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-  match(io.await(f.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(f.write_string(`AAA`, io), io).expect("unexpected error");
+  io.await(f.write_string(`BBB`, io), io).expect("unexpected error");
+  io.await(f.close(io), io).expect("unexpected error");
   s := io.await(fs_file.read_to_string(&fpath, io), io).expect("unexpected error");
   assert(s == `AAABBB`, "second write must APPEND, not overwrite at offset 0");
   io.await(fs_dir.remove_file(&fpath, io), io).expect("unexpected error");
 });
 test("File sequential read calls advance the position", {
-  exn := Exception(
-    throw : (
-      err -> {
-        println(`  unexpected error: ${err.*}`);
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   tmp := temp_dir();
   fpath := Path.new(path_join(&tmp, `yo_fs_file_pos_read.txt`));
   io.await(fs_file.write_string(&fpath, `ABCDEF`, io), io).expect("unexpected error");
   f := io.await(File.open(&fpath, .Read, io), io).expect("unexpected error");
   buf := (*u8)(malloc(usize(8)).unwrap());
-  n1 := io.await(f.read(buf, usize(3), io), ioe);
+  n1 := io.await(f.read(buf, usize(3), io), io).expect("unexpected error");
   assert(n1 == usize(3), "first read should return 3 bytes");
   first := (((buf).* == u8(65)) && ((buf.add(usize(1))).* == u8(66)) && ((buf.add(usize(2))).* == u8(67)));
   assert(first, "first read should be ABC");
-  n2 := io.await(f.read(buf, usize(3), io), ioe);
+  n2 := io.await(f.read(buf, usize(3), io), io).expect("unexpected error");
   assert(n2 == usize(3), "second read should return 3 bytes");
   second := (((buf).* == u8(68)) && ((buf.add(usize(1))).* == u8(69)) && ((buf.add(usize(2))).* == u8(70)));
   assert(second, "second read must be DEF — the position must advance");
   free(.Some((*void)(buf)));
-  match(io.await(f.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(f.close(io), io).expect("unexpected error");
   io.await(fs_dir.remove_file(&fpath, io), io).expect("unexpected error");
 });
 test("File.seek positions the next read", {
-  exn := Exception(
-    throw : (
-      err -> {
-        println(`  unexpected error: ${err.*}`);
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   tmp := temp_dir();
   fpath := Path.new(path_join(&tmp, `yo_fs_file_pos_seek.txt`));
   io.await(fs_file.write_string(&fpath, `0123456789`, io), io).expect("unexpected error");
@@ -311,57 +227,37 @@ test("File.seek positions the next read", {
   moved := f.seek(i64(5), .Start).expect("unexpected error");
   assert(moved == i64(5), "seek should report the new offset");
   buf := (*u8)(malloc(usize(8)).unwrap());
-  n := io.await(f.read(buf, usize(3), io), ioe);
+  n := io.await(f.read(buf, usize(3), io), io).expect("unexpected error");
   assert(n == usize(3), "read after seek should return 3 bytes");
   got := (((buf).* == u8(53)) && ((buf.add(usize(1))).* == u8(54)) && ((buf.add(usize(2))).* == u8(55)));
   assert(got, "read after seek(5) must be 567, not 012");
   free(.Some((*void)(buf)));
-  match(io.await(f.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(f.close(io), io).expect("unexpected error");
   io.await(fs_dir.remove_file(&fpath, io), io).expect("unexpected error");
 });
 // ============================================================================
 // set_len / from_fd
 // ============================================================================
 test("File.set_len truncates a longer file", {
-  exn := Exception(
-    throw : (
-      err -> {
-        eprintln(`  set_len-truncates error: ${err.*}`);
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   tmp := temp_dir();
   fpath := Path.new(path_join(&tmp, `yo_fs_set_len_trunc.txt`));
   io.await(fs_file.write_string(&fpath, String.from("0123456789"), io), io).expect("unexpected error");
   // .ReadWrite, NOT .Write: .Write is create-or-OVERWRITE and would empty the
   // file before set_len ever runs.
   f := io.await(File.open(&fpath, .ReadWrite, io), io).expect("unexpected error");
-  match(io.await(f.set_len(i64(4), io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-  match(io.await(f.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(f.set_len(i64(4), io), io).expect("unexpected error");
+  io.await(f.close(io), io).expect("unexpected error");
   s := io.await(fs_file.read_to_string(&fpath, io), io).expect("unexpected error");
   assert(s == `0123`, "truncated to 4 bytes");
   io.await(fs_dir.remove_file(&fpath, io), io).expect("unexpected error");
 });
 test("File.set_len extends with zeroes", {
-  exn := Exception(
-    throw : (
-      err -> {
-        eprintln(`  set_len-extends error: ${err.*}`);
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   tmp := temp_dir();
   fpath := Path.new(path_join(&tmp, `yo_fs_set_len_ext.txt`));
   io.await(fs_file.write_string(&fpath, String.from("ab"), io), io).expect("unexpected error");
   f := io.await(File.open(&fpath, .ReadWrite, io), io).expect("unexpected error");
-  match(io.await(f.set_len(i64(5), io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-  match(io.await(f.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(f.set_len(i64(5), io), io).expect("unexpected error");
+  io.await(f.close(io), io).expect("unexpected error");
   bytes := io.await(fs_file.read(&fpath, io), io).expect("unexpected error");
   assert(bytes.len() == usize(5), "extended to 5 bytes");
   b0 := bytes.get(usize(0)).unwrap_or(u8(255));
@@ -371,16 +267,6 @@ test("File.set_len extends with zeroes", {
   io.await(fs_dir.remove_file(&fpath, io), io).expect("unexpected error");
 });
 test("File.from_fd wraps an existing descriptor", {
-  exn := Exception(
-    throw : (
-      err -> {
-        eprintln(`  from-fd error: ${err.*}`);
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   tmp := temp_dir();
   fpath := Path.new(path_join(&tmp, `yo_fs_from_fd.txt`));
   io.await(fs_file.write_string(&fpath, String.from("wrapped!"), io), io).expect("unexpected error");
@@ -390,12 +276,12 @@ test("File.from_fd wraps an existing descriptor", {
   // double-close the fd.
   wrapped := File.from_fd(opened.into_fd());
   buf := (*u8)(malloc(usize(8)).unwrap());
-  n := io.await(wrapped.read(buf, usize(8), io), ioe);
+  n := io.await(wrapped.read(buf, usize(8), io), io).expect("unexpected error");
   assert(n == usize(8), "read through the wrapped handle");
   assert((buf).* == u8(119), "first byte is 'w'");
   assert((buf.add(usize(7))).* == u8(33), "last byte is '!'");
   free(.Some((*void)(buf)));
-  match(io.await(wrapped.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(wrapped.close(io), io).expect("unexpected error");
   io.await(fs_dir.remove_file(&fpath, io), io).expect("unexpected error");
 });
 // ============================================================================
@@ -453,16 +339,6 @@ test("OpenOptions setters do not mutate the value they were called on", {
   assert((base.to_flags().unwrap() & O_RDWR) == i32(0), "and the base is untouched");
 });
 test("File.open_opts read+append writes at the end and reads from the start", {
-  exn := Exception(
-    throw : (
-      err -> {
-        eprintln(`  open_opts error: ${err.*}`);
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   tmp := temp_dir();
   fpath := Path.new(path_join(&tmp, `yo_fs_open_opts_ra.txt`));
   io.await(fs_file.write_string(&fpath, String.from("head"), io), io).expect("unexpected error");
@@ -479,23 +355,13 @@ test("File.open_opts read+append writes at the end and reads from the start", {
       return(());
     }
   );
-  match(io.await(f.write_string(String.from("-tail"), io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-  match(io.await(f.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(f.write_string(String.from("-tail"), io), io).expect("unexpected error");
+  io.await(f.close(io), io).expect("unexpected error");
   content := io.await(fs_file.read_to_string(&fpath, io), io).expect("unexpected error");
   assert(content == String.from("head-tail"), "append landed after the existing content");
   io.await(fs_dir.remove_file(&fpath, io), io).expect("unexpected error");
 });
 test("File.open_opts create without truncate keeps existing content", {
-  exn := Exception(
-    throw : (
-      err -> {
-        eprintln(`  open_opts create error: ${err.*}`);
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   tmp := temp_dir();
   fpath := Path.new(path_join(&tmp, `yo_fs_open_opts_create.txt`));
   io.await(fs_file.write_string(&fpath, String.from("keepme"), io), io).expect("unexpected error");
@@ -512,7 +378,7 @@ test("File.open_opts create without truncate keeps existing content", {
     }
   );
   assert(f.size() == i64(6), "the file was not truncated");
-  match(io.await(f.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(f.close(io), io).expect("unexpected error");
   // The same options on a MISSING path create it.
   gpath := Path.new(path_join(&tmp, `yo_fs_open_opts_new.txt`));
   g := match(
@@ -527,8 +393,8 @@ test("File.open_opts create without truncate keeps existing content", {
       return(());
     }
   );
-  match(io.await(g.write_string(String.from("fresh"), io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-  match(io.await(g.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(g.write_string(String.from("fresh"), io), io).expect("unexpected error");
+  io.await(g.close(io), io).expect("unexpected error");
   fresh := io.await(fs_file.read_to_string(&gpath, io), io).expect("unexpected error");
   assert(fresh == String.from("fresh"), "created and written");
   io.await(fs_dir.remove_file(&fpath, io), io).expect("unexpected error");
@@ -577,62 +443,43 @@ test("File.open_opts returns a Context naming the rejected combination", {
 // Seek trait + rewind
 // ============================================================================
 test("File.rewind returns to the beginning", {
-  exn := Exception(
-    throw : (
-      err -> {
-        eprintln(`  rewind error: ${err.*}`);
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   tmp := temp_dir();
   fpath := Path.new(path_join(&tmp, `yo_fs_rewind.txt`));
   io.await(fs_file.write_string(&fpath, String.from("abcdef"), io), io).expect("unexpected error");
   f := io.await(File.open(&fpath, .Read, io), io).expect("unexpected error");
   buf := (*u8)(malloc(usize(3)).unwrap());
-  io.await(f.read(buf, usize(3), io), ioe);
+  io.await(f.read(buf, usize(3), io), io).expect("unexpected error");
   assert(f.position() == i64(3), "three bytes consumed");
   f.rewind().expect("unexpected error");
   assert(f.position() == i64(0), "back at the start");
-  n := io.await(f.read(buf, usize(3), io), ioe);
+  n := io.await(f.read(buf, usize(3), io), io).expect("unexpected error");
   assert(n == usize(3), "read again from the start");
   assert((buf).* == u8(97), "first byte is 'a' again");
   free(.Some((*void)(buf)));
-  match(io.await(f.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(f.close(io), io).expect("unexpected error");
   io.await(fs_dir.remove_file(&fpath, io), io).expect("unexpected error");
 });
 // A generic function bounded on `Seek` — this is what the trait exists for,
 // and it is the only thing that proves the impl is actually registered
 // (an inherent `seek` would satisfy the call sites above on its own).
 _skip_forward :: (
-  fn(generic(S : Type), s : &S, by : i64, exn : Exception, where(S <: IoTraits.Seek(SeekFrom))) -> i64
+  fn(generic(S : Type), s : &S, by : i64, where(S <: IoTraits.Seek(SeekFrom))) -> Result(i64, IoError)
 )(
-  S.seek(s, by, SeekFrom.Current, exn)
+  S.seek(s, by, &SeekFrom.Current)
 );
 test("File satisfies the Seek trait bound", {
-  exn := Exception(
-    throw : (
-      err -> {
-        eprintln(`  seek-bound error: ${err.*}`);
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
   tmp := temp_dir();
   fpath := Path.new(path_join(&tmp, `yo_fs_seek_trait.txt`));
   io.await(fs_file.write_string(&fpath, String.from("0123456789"), io), io).expect("unexpected error");
   f := io.await(File.open(&fpath, .Read, io), io).expect("unexpected error");
-  assert(_skip_forward(&f, i64(4), exn) == i64(4), "generic Seek call moved the position");
-  assert(_skip_forward(&f, i64(3), exn) == i64(7), "and it is relative to Current");
+  assert(_skip_forward(&f, i64(4)).expect("unexpected error") == i64(4), "generic Seek call moved the position");
+  assert(_skip_forward(&f, i64(3)).expect("unexpected error") == i64(7), "and it is relative to Current");
+  assert(match(_skip_forward(&f, i64(-100)), .Err(.InvalidInput) => true, _ => false), "a negative target is Err(InvalidInput)");
   buf := (*u8)(malloc(usize(1)).unwrap());
-  io.await(f.read(buf, usize(1), io), ioe);
+  io.await(f.read(buf, usize(1), io), io).expect("unexpected error");
   assert((buf).* == u8(55), "the byte at offset 7 is '7'");
   free(.Some((*void)(buf)));
-  match(io.await(f.close(io), ioe.io), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
+  io.await(f.close(io), io).expect("unexpected error");
   io.await(fs_dir.remove_file(&fpath, io), io).expect("unexpected error");
 });
 // A path with an interior NUL is rejected, never truncated to its prefix: the
@@ -643,7 +490,7 @@ _nul_read_throws_invalid_input :: (fn(p : &Path, io : Io) -> bool)({
     io.await(fs_file.read_to_string(p, io), io),
     .Ok(v) => v,
     .Err(err) => {
-      return(err.*.to_string().contains("invalid input"));
+      return(err.to_string().contains("invalid input"));
     }
   );
   false

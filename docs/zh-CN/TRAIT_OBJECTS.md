@@ -267,7 +267,7 @@ d.*.speak(); // error[E0901]: use of moved value: `d`
 
 **`Send` 和 `Sync` 来自 trait 列表。** `Box(Dyn(T, Send))` 可以移动到另一个线程。`Arc(Dyn(...))` 需要写明 `Send, Sync` 的列表。`Rc(Dyn(...))` 两者都不是。
 
-**错误按值抛出。** `Exception.throw` 和 `ResumableException(T).throw` 按值接收 `error : AnyError`，所以处理器拥有它捕获的错误，并通过移动来保留它（存储、返回、包进 `Context`），只读取该错误的函数则借用它。`AnyError` 是 `Box(Dyn(Error, Clone))`。
+**错误按值移动。** `Result(T, AnyError)` 拥有它的错误，所以匹配 `.Err(err)` 的调用者通过移动来保留它（存储、返回、包进 `Context`），只读取该错误的函数则借用它。`AnyError` 是 `Box(Dyn(Error, Clone))`。
 
 ## 设计总结
 

@@ -28,7 +28,6 @@ pragma(Pragma.AllowUnsafe);
 { String } :: import("../string");
 { Path } :: import("../path");
 { IoError } :: import("../sys/errors");
-{ IoExn } :: import("../error");
 IO_unix :: import("../sys/unix");
 SockInfo :: import("../sys/sockinfo");
 IoTraits :: import("../io");
@@ -281,14 +280,14 @@ impl(
     /// read. `0` — and only `0` — means the peer closed; a SHORT count is
     /// ordinary on a stream socket and is not end-of-stream, so a caller that
     /// needs `size` bytes loops. Awaiting parks this task on the event loop
-    /// until the kernel has bytes; a failure throws `IoExn`. The raw pointer
+    /// until the kernel has bytes; a failure is its `.Err(IoError)`. The raw pointer
     /// needs `pragma(Pragma.AllowUnsafe)` — safe code uses the `Reader`
     /// defaults (`read_to_end`, `read_to_string`) or `BufReader(UnixStream)`.
-    read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(usize, IoExn)))(
-      io.async({ self : &self.*, buf, size }(e : IoExn) => {
+    read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError), Io)))(
+      io.async({ self : &self.*, buf, size }(io : Io) => {
         fd := self._cell.*._fd;
-        r := e.io.await(IO_unix.recv(fd, buf, size, i32(0), e.io), e.io);
-        usize(match(IoError.check(r), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err)))))
+        r := io.await(IO_unix.recv(fd, buf, size, i32(0), io), io);
+        .Ok(usize(try(IoError.check(r))))
       })
     )
   )
@@ -301,15 +300,15 @@ impl(
     /// deliver everything loops or takes the `Writer` trait's `write_all`.
     /// Needs `pragma(Pragma.AllowUnsafe)`; `write_bytes` / `write_str` /
     /// `write_string` are the safe spellings.
-    write : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(usize, IoExn)))(
-      io.async({ self : &self.*, buf, size }(e : IoExn) => {
+    write : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError), Io)))(
+      io.async({ self : &self.*, buf, size }(io : Io) => {
         fd := self._cell.*._fd;
-        r := e.io.await(IO_unix.stream_write(fd, buf, size, e.io), e.io);
-        usize(match(IoError.check(r), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err)))))
+        r := io.await(IO_unix.stream_write(fd, buf, size, io), io);
+        .Ok(usize(try(IoError.check(r))))
       })
     ),
-    flush : (fn(self : &Self, io : Io) -> Impl(Future(unit, IoExn)))(
-      io.async(e => ())
+    flush : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, IoError), Io)))(
+      io.async((io : Io) => .Ok(()))
     )
   )
 );

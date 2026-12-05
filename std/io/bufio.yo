@@ -14,30 +14,25 @@
 //! bytes still in the writer when it is dropped are LOST. Call `flush(io)`
 //! before letting it go.
 //!
-//! There is no `lines()`. The async iterator protocol is `std/async/stream.yo`;
-//! what blocks `lines()` is that a `Stream` reports failure IN its item while
-//! `read_line` THROWS, and a `ctl` handler can neither be installed across a
-//! suspension nor stored in a struct field. So the line primitive is
-//! `read_line` (`.None` on clean EOF), and the fix is a `Reader` that can
-//! return its failure — `plans/backlog/ASYNC_LINES_NEEDS_A_NONTHROWING_READ.md`.
+//! Every operation resolves to a `Result(T, IoError)`. The line primitive is
+//! `read_line` (`.Ok(.None)` on clean end-of-stream); there is no `lines()`
+//! stream yet.
 //!
 //! ## Stability
 //!
-//! unstable — one thing here is expected to move and one thing is waiting on
-//! the language. `read_exact` is a `BufReader` METHOD returning
-//! `Option(ArrayList(u8))`, where Rust's is a `Read` trait method: the
-//! Rust-shaped end state is a `Reader` default (so a `File` or `TcpStream`
-//! gets it unbuffered too), which would leave two spellings of one operation
-//! unless this one is removed — a breaking change, so it waits for a window.
-//! And `lines()` cannot exist until Yo has an async iterator protocol, which
-//! is why `read_line` is the primitive; adding `lines()` later is additive,
-//! but it may well change what shape `read_line` wants to be. The
+//! unstable — two things here are expected to move. `read_exact` is a
+//! `BufReader` METHOD, where Rust's is a `Read` trait method: the Rust-shaped
+//! end state is a `Reader` default (so a `File` or `TcpStream` gets it
+//! unbuffered too), which would leave two spellings of one operation unless
+//! this one is removed — a breaking change, so it waits for a window. And
+//! `read_line` returns a fresh `String`, where Rust's appends to a caller's
+//! buffer; `lines()` as a `Stream` is additive. The
 //! no-flush-on-drop rule for `BufWriter` is NOT an open question — it is a
 //! deliberate match for tokio's `BufWriter` (a `Drop` cannot await), and
 //! it is documented above because callers must act on it.
 pragma(Pragma.AllowUnsafe);
 { Reader, Writer } :: import("./index");
-{ IoExn } :: import("../error");
+{ IoError } :: import("../sys/errors");
 { ArrayList } :: import("../collections/array-list");
 { String } :: import("../string");
 
@@ -112,24 +107,25 @@ impl(
     self._st.*._filled - self._st.*._pos
   ),
   /// Refill the internal buffer from the inner reader. Resolves to the
-  /// number of bytes now buffered; `0` means the inner reader hit EOF.
-  _fill : (fn(self : &Self, io : Io) -> Impl(Future(usize, IoExn)))(
-    io.async({ self : &self.*, io }(e : IoExn) => {
+  /// number of bytes now buffered; `.Ok(0)` means the inner reader hit EOF.
+  _fill : (fn(self : &Self, io : Io) -> Impl(Future(Result(usize, IoError), Io)))(
+    io.async({ self : &self.* }(io : Io) => {
       st := self._state();
       p := match(self._st.*._buf.ptr(), .Some(q) => q, .None => (*u8)(""));
-      n := e.io.await(self._inner.read(p, self._st.*._capacity, io), e);
+      n := try(io.await(self._inner.read(p, self._st.*._capacity, io), io));
       unsafe(consume(st.*._pos = usize(0)));
       unsafe(consume(st.*._filled = n));
-      n
+      .Ok(n)
     })
   ),
   /// Read one line (up to and including `\n`; the `\n` is consumed and NOT
-  /// included). Resolves to `.None` on clean EOF with no pending bytes.
+  /// included). Resolves to `.Ok(.None)` on clean EOF with no pending bytes;
+  /// a last line without `\n` is `.Ok(.Some(line))`.
   /// The bytes are handed back UNVALIDATED via the unchecked constructor —
   /// framing protocols read ASCII headers; validate with `String.from_utf8`
   /// where the content is untrusted.
-  read_line : (fn(self : &Self, io : Io) -> Impl(Future(Option(String), IoExn)))(
-    io.async({ self : &self.*, io }(e : IoExn) => {
+  read_line : (fn(self : &Self, io : Io) -> Impl(Future(Result(Option(String), IoError), Io)))(
+    io.async({ self : &self.* }(io : Io) => {
       st := self._state();
       mut(line_bytes) := ArrayList(u8).new();
       (mut(found_newline) : bool) = false;
@@ -153,7 +149,7 @@ impl(
             unsafe(consume(st.*._pos = scan));
           },
           true => {
-            n := e.io.await(Self._fill(self, io), e);
+            n := try(io.await(self._fill(io), io));
             if(n == usize(0), {
               hit_eof = true;
             });
@@ -163,17 +159,18 @@ impl(
       at_end := (hit_eof && (line_bytes.len() == usize(0)));
       line := String.from_bytes(line_bytes);
       cond(
-        at_end => Option(String).None,
-        true => Option(String).Some(line)
+        at_end => .Ok(Option(String).None),
+        true => .Ok(Option(String).Some(line))
       )
     })
   ),
   /// Read EXACTLY `n` bytes, looping over short reads — the operation a
   /// framed protocol needs (`Content-Length: N` then N body bytes).
-  /// Resolves to `.None` when EOF arrives first; the partial bytes are
-  /// discarded with the broken frame.
-  read_exact : (fn(self : &Self, n : usize, io : Io) -> Impl(Future(Option(ArrayList(u8)), IoExn)))(
-    io.async({ self : &self.*, n, io }(e : IoExn) => {
+  /// Resolves to `.Err(IoError.UnexpectedEof)` when the stream ends first;
+  /// the partial bytes are discarded with the broken frame. `n == 0` is
+  /// `.Ok` of an empty list.
+  read_exact : (fn(self : &Self, n : usize, io : Io) -> Impl(Future(Result(ArrayList(u8), IoError), Io)))(
+    io.async({ self : &self.*, n }(io : Io) => {
       st := self._state();
       mut(result) := ArrayList(u8).new();
       (mut(hit_eof) : bool) = false;
@@ -186,7 +183,7 @@ impl(
             });
           },
           true => {
-            got := e.io.await(Self._fill(self, io), e);
+            got := try(io.await(self._fill(io), io));
             if(got == usize(0), {
               hit_eof = true;
             });
@@ -194,8 +191,8 @@ impl(
         );
       });
       cond(
-        hit_eof => Option(ArrayList(u8)).None,
-        true => Option(ArrayList(u8)).Some(result)
+        hit_eof => .Err(IoError.UnexpectedEof),
+        true => .Ok(result)
       )
     })
   )
@@ -205,8 +202,8 @@ impl(
   where(R <: Reader),
   BufReader(R),
   Reader(
-    read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(usize, IoExn)))(
-      io.async({ self : &self.*, buf, size, io }(e : IoExn) => {
+    read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError), Io)))(
+      io.async({ self : &self.*, buf, size }(io : Io) => {
         st := self._state();
         (mut(out) : usize) = usize(0);
         (mut(done) : bool) = false;
@@ -228,7 +225,7 @@ impl(
         // Empty buffer + large read: bypass the buffer entirely.
         cond(
           (!done && (size >= self._st.*._capacity)) => {
-            out = e.io.await(self._inner.read(buf, size, io), e);
+            out = try(io.await(self._inner.read(buf, size, io), io));
             done = true;
           },
           true => ()
@@ -236,7 +233,7 @@ impl(
         // Empty buffer + small read: refill, then serve.
         cond(
           !done => {
-            got := e.io.await(Self._fill(self, io), e);
+            got := try(io.await(self._fill(io), io));
             to_copy := cond((got < size) => got, true => size);
             (mut(j) : usize) = usize(0);
             while(j < to_copy, j = (j + usize(1)), {
@@ -247,7 +244,7 @@ impl(
           },
           true => ()
         );
-        out
+        .Ok(out)
       })
     )
   )
@@ -286,47 +283,47 @@ impl(
   /// primitive; this is the form callers actually want, and the fd-based
   /// `std/sys/bufio` writer this module replaced had it — dropping it would
   /// have made "write a string to a buffered writer" a pointer exercise.
-  write_string : (fn(self : &Self, s : &String, io : Io) -> Impl(Future(unit, IoExn)))(
-    io.async({ self : &self.*, s : &s.*, io }(e : IoExn) => {
+  write_string : (fn(self : &Self, s : &String, io : Io) -> Impl(Future(Result(unit, IoError), Io)))(
+    io.async({ self : &self.*, s : &s.* }(io : Io) => {
       bytes := &s.*;
       n := bytes.len();
       cond(
         (n > usize(0)) => {
           p := match(bytes.ptr(), .Some(q) => q, .None => (*u8)(""));
-          e.io.await(Self.write_all(self, p, n, io), e);
+          try(io.await(self.write_all(p, n, io), io));
         },
         true => ()
       );
-      ()
+      .Ok(())
     })
   ),
   /// Buffer an `ArrayList(u8)`. Companion to `write_string`, same rationale.
-  write_bytes : (fn(self : &Self, data : &ArrayList(u8), io : Io) -> Impl(Future(unit, IoExn)))(
-    io.async({ self : &self.*, data : &data.*, io }(e : IoExn) => {
+  write_bytes : (fn(self : &Self, data : &ArrayList(u8), io : Io) -> Impl(Future(Result(unit, IoError), Io)))(
+    io.async({ self : &self.*, data : &data.* }(io : Io) => {
       n := data.len();
       cond(
         (n > usize(0)) => {
           p := match(data.ptr(), .Some(q) => q, .None => (*u8)(""));
-          e.io.await(Self.write_all(self, p, n, io), e);
+          try(io.await(self.write_all(p, n, io), io));
         },
         true => ()
       );
-      ()
+      .Ok(())
     })
   ),
   /// Deliver the buffered bytes to the inner writer (without flushing IT).
-  _flush_buf : (fn(self : &Self, io : Io) -> Impl(Future(unit, IoExn)))(
-    io.async({ self : &self.*, io }(e : IoExn) => {
+  _flush_buf : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, IoError), Io)))(
+    io.async({ self : &self.* }(io : Io) => {
       st := self._state();
       cond(
         (self._st.*._buf.len() > usize(0)) => {
           p := match(self._st.*._buf.ptr(), .Some(q) => q, .None => (*u8)(""));
-          e.io.await(self._inner.write_all(p, self._st.*._buf.len(), io), e);
+          try(io.await(self._inner.write_all(p, self._st.*._buf.len(), io), io));
           unsafe(st.*._buf.clear());
         },
         true => ()
       );
-      ()
+      .Ok(())
     })
   )
 );
@@ -335,15 +332,15 @@ impl(
   where(W <: Writer),
   BufWriter(W),
   Writer(
-    write : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(usize, IoExn)))(
-      io.async({ self : &self.*, buf, size, io }(e : IoExn) => {
+    write : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError), Io)))(
+      io.async({ self : &self.*, buf, size }(io : Io) => {
         st := self._state();
         (mut(src_pos) : usize) = usize(0);
         while(src_pos < size, {
           space := (self._st.*._capacity - self._st.*._buf.len());
           cond(
             (space == usize(0)) => {
-              e.io.await(Self._flush_buf(self, io), e);
+              try(io.await(self._flush_buf(io), io));
             },
             true => {
               remaining := (size - src_pos);
@@ -356,14 +353,13 @@ impl(
             }
           );
         });
-        size
+        .Ok(size)
       })
     ),
-    flush : (fn(self : &Self, io : Io) -> Impl(Future(unit, IoExn)))(
-      io.async({ self : &self.*, io }(e : IoExn) => {
-        e.io.await(Self._flush_buf(self, io), e);
-        e.io.await(self._inner.flush(io), e);
-        ()
+    flush : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, IoError), Io)))(
+      io.async({ self : &self.* }(io : Io) => {
+        try(io.await(self._flush_buf(io), io));
+        io.await(self._inner.flush(io), io)
       })
     )
   )

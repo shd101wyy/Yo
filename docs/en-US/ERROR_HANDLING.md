@@ -1,49 +1,47 @@
 # Error Handling
 
-How a Yo program reports and handles failure: `Result` values and `try`, the
-`Error` trait and `AnyError`, and the `Exception` and `ResumableException` handlers.
-Handlers in general are in [ALGEBRAIC_EFFECTS.md](./ALGEBRAIC_EFFECTS.md); the
-runtime aborts (overflow, out-of-bounds) are in
-[SYNTAX.md](./SYNTAX.md#arithmetic-and-failure-semantics).
+How a Yo program reports and handles failure. A function that can fail
+returns a `Result(T, E)`; a value that may be absent is an `Option(T)`;
+`try(expr)` passes a failure on; the `Error` trait and `AnyError` carry an
+error whose type the caller does not need to know. A failure the program
+cannot continue past is a panic (the runtime aborts on overflow,
+out-of-bounds and the like: [SYNTAX.md](./SYNTAX.md#arithmetic-and-failure-semantics)).
 
-## Overview
-
-Yo provides two approaches to error handling:
-
-1. **Result ADT** — explicit `Result(T, E)` values, handled with pattern matching and propagated with `try`
-2. **Exception / ResumableException** — handlers passed as parameters, for exception-like control flow
-
-## Result Type
-
-The `Result` type is an algebraic data type for functions that can fail:
+## Result
 
 ```yo
-// Define an error type
-DivisionError :: enum(
-  DivideByZero,
-  Overflow
-);
+{ assert } :: import("std/assert");
+{ println } :: import("std/fmt");
 
-// Function that can fail
+DivisionError :: enum(DivideByZero, Overflow);
+
 safe_div :: (fn(a : i32, b : i32) -> Result(i32, DivisionError))(
   cond(
-    (b == i32(0)) => .Error(.DivideByZero),
+    (b == i32(0)) => .Err(.DivideByZero),
     true => .Ok(a / b)
   )
 );
 
-// Handle errors with pattern matching
-result := safe_div(10, 2);
-match(
-  result,
-  .Ok(value) => printf("Result: %d\n", value),
-  .Error(error) => match(
-    error,
-    .DivideByZero => printf("Error: Cannot divide by zero\n"),
-    .Overflow => printf("Error: Overflow\n")
-  )
-);
+main :: (fn() -> unit)({
+  match(
+    safe_div(i32(10), i32(2)),
+    .Ok(value) => assert(value == i32(5), "10 / 2"),
+    .Err(.DivideByZero) => println("cannot divide by zero"),
+    .Err(.Overflow) => println("overflow")
+  );
+  // The methods Rust has: unwrap, expect, unwrap_or, map, map_err, and_then, ok, is_err, ...
+  assert(safe_div(i32(1), i32(0)).unwrap_or(i32(-1)) == i32(-1), "fallback");
+});
+export(main);
 ```
+
+The standard library returns `Result` from everything that can fail, with a
+real error enum where one covers the function (`IoError` for files,
+processes, sockets and every `Reader` and `Writer`, `NetError` for address
+parsing and name lookup, `CryptoError`, `JsonError`, `EncodingError`,
+`UrlError`, …). An asynchronous function
+returns a future of a `Result`, `Impl(Future(Result(T, E), Io))`, and is
+awaited with `io.await(f, io)`.
 
 ## Propagating with `try`
 
@@ -98,19 +96,32 @@ from the function around it; in an `io.async` body it works over an awaited
 result, `try(io.await(f, io))`. A `test(...)` body returns no value, so `try`
 is not available there: `match` the value, or call `expect`.
 
-## Error Trait and AnyError
+To recover instead of passing the failure on, `match` at the call. The arms
+see the caller's locals:
 
-The standard library defines an `Error` trait and `AnyError` type for dynamic error handling:
+```yo ignore
+entries := match(
+  io.await(read_dir(Path.new(dir.clone()), io), io),
+  .Ok(entries) => entries,
+  .Err(_) => ArrayList(DirEntry).new()
+);
+```
+
+## The `Error` trait and `AnyError`
+
+`Error` is the trait an error type implements (it requires `Display`).
+`AnyError` is `Box(Dyn(Error, Clone))`: an owned error of any type that
+implements `Error` and `Clone`, for a function whose failures come from more
+than one source, the way Rust programs use `Box<dyn Error>` or `anyhow::Error`.
 
 ```yo
 { Error, AnyError } :: import("std/error");
+{ Display, println } :: import("std/fmt");
 
-// Error trait requires Display. `derive(Error)` supplies both from one
-// message per variant, listed in declaration order:
-MathError :: enum(
-  DivisionByZero,
-  NegativeSqrt
-);
+// `derive(Error)` supplies Display and Error from one message per variant,
+// listed in declaration order. A variant's own fields interpolate by name:
+//   .NotFound(path : String)  =>  `not found: ${path}`
+MathError :: enum(DivisionByZero, NegativeSqrt);
 derive(
   MathError,
   Error(
@@ -118,93 +129,36 @@ derive(
     .NegativeSqrt => `Square root of a negative number`
   )
 );
-// An AnyError's payload is Clone (see below):
 derive(MathError, Clone);
+// `try` passes a MathError on from a body whose error type is AnyError:
+impl(AnyError, From(MathError)(from : (e -> dyn(Box.new(e)))));
 
-// The message is ordinary Yo, spliced into the arm that binds the payload, so
-// a variant's own fields interpolate by name:
-//   .NotFound(path : String)  =>  `not found: ${path}`
-// Writing the two impls by hand still works, and is the way to go when the
-// message is not a simple per-variant string.
-// AnyError is Box(Dyn(Error, Clone)) — any type implementing Error and
-// Clone can be wrapped with dyn(Box.new(e)). It owns its payload
-// uniquely, and `throw` passes the error by value, so a handler keeps a caught
-// error by moving it.
-(err : AnyError) = dyn(Box.new(MathError.DivisionByZero));
-
-// Downcast back to the concrete type, borrowing it:
-match(
-  downcast(&err.*, MathError),
-  .Some(math_err) => printf("Got MathError\n"),
-  .None => printf("Not a MathError\n")
-);
-```
-
-## Exception (Non-Resumable)
-
-`Exception` is an effect bundle for non-resumable exception handling.
-Its `throw` field is a `ctl(...) -> ret` handler — calling
-`unwind(...)` inside its body discards the continuation and returns
-from the enclosing function:
-
-```yo
-{ Exception } :: import("std/error");
-
-safe_divide :: (fn(x : i32, y : i32, exn : Exception) -> i32)(
-  cond(
-    (y == i32(0)) => exn.throw(dyn(Box.new(MathError.DivisionByZero))),
-    true => (x / y)
-  )
+checked_div :: (fn(a : i32, b : i32) -> Result(i32, MathError))(
+  cond((b == i32(0)) => .Err(.DivisionByZero), true => .Ok(a / b))
 );
 
-// Install the handler — note the outer parens around the lambda
-// (Yo has no operator precedence).
-(exn : Exception) = Exception(
-  throw : (
-    err -> {
-      println(`Error: ${err}`); // prints "Error: Division by zero"
-      unwind(()); // discard continuation, return from enclosing fn
+run :: (fn(a : i32, b : i32) -> Result(i32, AnyError))({
+  q := try(checked_div(a, b));
+  .Ok(q + i32(1))
+});
+
+main :: (fn() -> unit)({
+  match(
+    run(i32(1), i32(0)),
+    .Ok(v) => println(`${v}`),
+    .Err(err) => {
+      println(`error: ${err.*}`); // error: Division by zero
+      // Downcast back to the concrete type, borrowing it:
+      match(downcast(&err.*, MathError), .Some(_) => println("a MathError"), .None => ());
     }
-  )
-);
-
-result := safe_divide(6, 3, exn); // result = 2
-safe_divide(10, 0, exn); // handler fires, unwinds — code after this is unreached
+  );
+});
+export(main);
 ```
 
-An `Exception` handler cannot resume the throw with a value. `throw`'s
-resume type is a type variable that each throw site picks, so a handler
-must `unwind`, diverge, or fall through with `()`. A handler that
-`return`s, with a value (`err -> { return(i32(7)); }`) or with `()`,
-is E0627, which points at `ResumableException`.
+Every error enum the standard library returns has its `From` impl into
+`AnyError`, so `try` passes it on from an `AnyError` body. `root_cause` and
+`error_chain` (`std/error`) walk an error's `source()` chain, and `Context`
+wraps an error with a message.
 
-## ResumableException
-
-`ResumableException(ResumeType)` is for resumable exception handling.
-When the handler calls `return`, it resumes the continuation with a
-recovery value:
-
-```yo
-{ ResumableException } :: import("std/error");
-
-safe_divide :: (fn(x : i32, y : i32, exn : ResumableException(i32)) -> i32)(
-  cond(
-    (y == i32(0)) => exn.throw(dyn(Box.new(`division by zero`))),
-    true => (x / y)
-  )
-);
-
-(exn : ResumableException(i32)) = ResumableException(i32)(
-  throw : (
-    err -> {
-      println(`Error: ${err}`);
-      return(i32(0)); // resume with recovery value 0
-    }
-  )
-);
-
-result := safe_divide(6, 3, exn); // result = 2
-result2 := safe_divide(10, 0, exn); // handler resumes with 0, result2 = 0
-```
-
-For more examples, see `tests/error.test.yo`.
+For more examples, see `tests/error.test.yo` and `tests/try.test.yo`.

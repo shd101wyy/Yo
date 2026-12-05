@@ -41,8 +41,8 @@ Yo 手册的总览：每一页讲什么、按什么顺序阅读，以及没有�
 - [TRAIT_OBJECTS](./TRAIT_OBJECTS.md)：`Dyn` trait 对象、`dyn(...)`、对象安全、
   `downcast`/`upcast` 与存在类型。
 - [ADVANCED_TYPES](./ADVANCED_TYPES.md)：高阶类型、GADTs 与类型状态。
-- [ERROR_HANDLING](./ERROR_HANDLING.md)：`Result` 与 `try`、`Error`/`AnyError`、`Exception` 与
-  `ResumableException`。
+- [ERROR_HANDLING](./ERROR_HANDLING.md)：`Result` 与 `try`、`Error` trait、`From` 与
+  `AnyError`。
 - [MODULES](./MODULES.md)：`import`/`export`、模块级绑定与顺序无关的定义。
 - [TESTING](./TESTING.md)：`test(...)`、断言、预期的编译错误与测试文件。
 - [STRINGS](./STRINGS.md)：以字节偏移索引的 UTF-8 字符串、`str`、`String` 与模板字符串。
@@ -62,7 +62,7 @@ Yo 手册的总览：每一页讲什么、按什么顺序阅读，以及没有�
 - [WEAK](./WEAK.md)：`Weak(T)` 与 `ArcWeak(T)`，打破循环的非拥有句柄。
 - [EXPLICIT_ALLOCATORS](./EXPLICIT_ALLOCATORS.md)：用 `alloc :` 参数选择对象的字节存放在哪里。
 - [ALGEBRAIC_EFFECTS](./ALGEBRAIC_EFFECTS.md)：处理器（`ctl`）、`return`（回答调用）与
-  `unwind`（结束构造该处理器的函数）。
+  `unwind`（结束构造该处理器的函数），以及 `Exception` 与 `ResumableException`。
 - [ASYNC_AWAIT](./ASYNC_AWAIT.md)：单线程事件循环上的 `io.async`/`io.await`。
 - [STD_SYS_MODULE](./STD_SYS_MODULE.md)：事件循环背后的各平台异步 I/O 后端。
 - [PARALLELISM](./PARALLELISM.md)：`Thread(T)` 与 `ThreadPool`。

@@ -46,7 +46,8 @@ pragma(Pragma.AllowUnsafe);
 { String } :: import("../string");
 { ArrayList } :: import("../collections/array-list");
 { RefCell } :: import("../sync/refcell");
-{ AnyError, IoExn } :: import("../error");
+{ AnyError } :: import("../error");
+{ IoError } :: import("../sys/errors");
 { TcpStream } :: import("../net/tcp");
 { TlsStream } :: import("../crypto/tls");
 { IpAddr, SocketAddr } :: import("../net/addr");
@@ -194,19 +195,19 @@ impl(
 impl(
   _Transport,
   Reader(
-    read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(usize, IoExn)))(
-      io.async({ self : &self.*, buf, size }(e : IoExn) => {
+    read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError), Io)))(
+      io.async({ self : &self.*, buf, size }(io : Io) => {
         (mut(n) : usize) = usize(0);
         match(
           self,
           .Plain(stream) => {
-            n = e.io.await(stream.read(buf, size, e.io), e);
+            n = try(io.await(stream.read(buf, size, io), io));
           },
           .Secure(stream) => {
-            n = e.io.await(stream.read(buf, size, e.io), e);
+            n = try(io.await(stream.read(buf, size, io), io));
           }
         );
-        n
+        .Ok(n)
       })
     )
   )

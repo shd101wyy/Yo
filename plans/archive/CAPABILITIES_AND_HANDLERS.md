@@ -309,7 +309,7 @@ item that is not ready slides to the next row.
    - `issues/retired/2026-10-14-effect-operation-contracts.md`: operation
      contracts, VERDICTS-95 §2.6;
    - `issues/retired/by-value-effect-rows-with-ctl-carrying-handlers.md`: K-7;
-   - `issues/questions/with-lock-and-with-permit-cannot-see-an-unwind.md`: H-2's
+   - `issues/retired/with-lock-and-with-permit-cannot-see-an-unwind.md`: H-2's
      code after the resume;
    - `issues/retired/2026-10-23-should-a-test-whose-unwind-escaped-the-body-fail.md`:
      yes.

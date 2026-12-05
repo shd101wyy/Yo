@@ -3,8 +3,10 @@
 //! `Reader` and `Writer` are the async byte-stream interfaces every I/O
 //! source/sink implements: `File` (std/fs), `TcpStream` (std/net), and the
 //! `Stdin`/`Stdout`/`Stderr` handles in `std/io/stdio`. All methods run on
-//! the single-threaded async event loop and report failure by throwing
-//! `IoExn` (D1 style 1 — everything on the `io` path throws).
+//! the single-threaded async event loop and resolve to a
+//! `Result(T, IoError)`: every implementer classifies its failure into
+//! `IoError` (`TlsStream` included), so code bounded on the trait can act on
+//! the kind (`.Interrupted`, `.BrokenPipe`, ...) without knowing the type.
 //!
 //! The raw `read`/`write` take a caller buffer as `*(u8)` + length — the
 //! same shape `TcpStream.read` and the sys layer already speak. Raw
@@ -34,13 +36,6 @@
 //! not I/O. Implemented by `File`; see the trait's own doc for why it takes
 //! the reference-point type as a parameter and has no `rewind`.
 //!
-//! STILL TO COME: a buffered `lines()`. The async iterator protocol is
-//! `std/async/stream.yo`; the blocker is this trait's own error style: a
-//! `Stream` reports failure in its
-//! ITEM and `read`/`read_line` THROW, which cannot be caught inside an async
-//! body. See `plans/backlog/ASYNC_LINES_NEEDS_A_NONTHROWING_READ.md` for the
-//! `try_read` proposal.
-//!
 //! ## Stability
 //!
 //! unstable — the traits' core signature is the open question. `read` and
@@ -52,28 +47,27 @@
 //! implement these traits at all today, only consume them through the
 //! pointer-free defaults. Two smaller items ride along: `read_exact` is a
 //! `BufReader` method rather than the `Reader` default Rust has, and
-//! `lines()` waits on the non-throwing read named above. `copy`, and
+//! `BufReader` has no `lines()` stream yet. `copy`, and
 //! the `read_to_end`/`read_to_string`/`write_all` defaults, are expected to
 //! keep their names and meanings.
 pragma(Pragma.AllowUnsafe);
-{ IoExn, Exception } :: import("../error");
 { IoError } :: import("../sys/errors");
 { ArrayList } :: import("../collections/array-list");
 { String } :: import("../string");
 
 /// An async source of bytes.
 Reader :: trait(
-  /// Read up to `size` bytes into `buf`. Resolves to the number of bytes
-  /// actually read; `0` means end-of-stream. Throws `IoExn` on failure.
-  read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(usize, IoExn))),
+  /// Read up to `size` bytes into `buf`. Resolves to `.Ok` of the number of
+  /// bytes actually read; `.Ok(0)` means end-of-stream.
+  read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError), Io))),
   /// Read until end-of-stream, resolving to all remaining bytes. Loops the
   /// raw `read` straight into the result's spare capacity, doubling it
   /// whenever it fills (Rust's `default_read_to_end`), so implementors get it
   /// for free and callers never touch a raw pointer.
-  (read_to_end : (fn(self : &Self, io : Io) -> Impl(Future(ArrayList(u8), IoExn)))) ?=
+  (read_to_end : (fn(self : &Self, io : Io) -> Impl(Future(Result(ArrayList(u8), IoError), Io)))) ?=
     (
       (self, io) ->
-        io.async({ self : &self.*, io }(e : IoExn) => {
+        io.async({ self : &self.* }(io : Io) => {
           // It used to read into a separate 4 KiB chunk (filled first with
           // 4096 pushes) and copy every byte over with its own `push`: a 16 KiB
           // file cost five reads and ~20k contract-checked pushes.
@@ -84,59 +78,57 @@ Reader :: trait(
               out.reserve(out.capacity());
             });
             spare := out.spare_capacity().unwrap();
-            n := e.io.await(Self.read(self, spare, out.capacity() - out.len(), io), e);
+            n := try(io.await(self.read(spare, out.capacity() - out.len(), io), io));
             if(n == usize(0), {
               done = true;
             }, {
               out.assume_init(n, spare);
             });
           });
-          out
+          .Ok(out)
         })
     ),
   /// Read until end-of-stream and decode as UTF-8. Unlike the UNCHECKED
   /// per-type conveniences that predate D5, this validates: malformed bytes
-  /// throw `IoError.InvalidData` (use `read_to_end` + `String.from_utf8`
+  /// are `.Err(IoError.InvalidData)` (use `read_to_end` + `String.from_utf8`
   /// to see the exact offset).
-  (read_to_string : (fn(self : &Self, io : Io) -> Impl(Future(String, IoExn)))) ?=
+  (read_to_string : (fn(self : &Self, io : Io) -> Impl(Future(Result(String, IoError), Io)))) ?=
     (
       (self, io) ->
-        io.async({ self : &self.*, io }(e : IoExn) => {
-          bytes := e.io.await(Self.read_to_end(self, io), e);
+        io.async({ self : &self.* }(io : Io) => {
+          bytes := try(io.await(self.read_to_end(io), io));
           match(
             String.from_utf8(bytes),
-            .Ok(s) => s,
-            .Err(_) => e.exn.throw(dyn(Box.new(IoError.InvalidData)))
+            .Ok(s) => .Ok(s),
+            .Err(_) => .Err(IoError.InvalidData)
           )
         })
     )
 );
 /// An async sink of bytes.
 Writer :: trait(
-  /// Write up to `size` bytes from `buf`. Resolves to the number of bytes
-  /// actually written (which may be less than `size`). Throws `IoExn` on
-  /// failure.
-  write : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(usize, IoExn))),
+  /// Write up to `size` bytes from `buf`. Resolves to `.Ok` of the number of
+  /// bytes actually written (which may be less than `size`).
+  write : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError), Io))),
   /// Flush any buffered bytes through to the underlying sink. Unbuffered
   /// writers resolve immediately.
-  flush : (fn(self : &Self, io : Io) -> Impl(Future(unit, IoExn))),
+  flush : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, IoError), Io))),
   /// Write ALL `size` bytes from `buf`, looping the raw `write` over short
-  /// counts. Throws `IoError.WriteZero` if the sink stops accepting bytes
+  /// counts. `.Err(IoError.WriteZero)` if the sink stops accepting bytes
   /// before everything is delivered.
-  (write_all : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(unit, IoExn)))) ?=
+  (write_all : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(unit, IoError), Io)))) ?=
     (
       (self, buf, size, io) ->
-        io.async({ self : &self.*, buf, size, io }(e : IoExn) => {
+        io.async({ self : &self.*, buf, size }(io : Io) => {
           (mut(written) : usize) = usize(0);
           while(written < size, {
-            n := e.io.await(Self.write(self, buf.add(written), size - written, io), e);
-            cond(
-              (n == usize(0)) => e.exn.throw(dyn(Box.new(IoError.WriteZero))),
-              true => ()
-            );
+            n := try(io.await(self.write(buf.add(written), size - written, io), io));
+            if(n == usize(0), {
+              return(.Err(IoError.WriteZero));
+            });
             written = (written + n);
           });
-          ()
+          .Ok(())
         })
     )
 );
@@ -154,14 +146,14 @@ Writer :: trait(
 ///
 /// There is deliberately no `rewind` (Rust has one): every absolute move needs
 /// a `From` VALUE naming the beginning, and a trait generic over `From` cannot
-/// name one. A default `rewind(self, from, exn)` would make the caller pass the
+/// name one. A default `rewind(self, from)` would make the caller pass the
 /// very thing `rewind` exists to hide, so the convenience lives on the concrete
 /// type instead — see `File.rewind`.
 Seek :: (fn(comptime(From) : Type) -> comptime(Trait))(
   trait(
     /// Move to `offset` relative to `from` and return the new absolute byte
-    /// offset. Throws when the target would be negative.
-    seek : (fn(self : &Self, offset : i64, from : &From, exn : Exception) -> i64),
+    /// offset; `.Err(IoError.InvalidInput)` when the target would be negative.
+    seek : (fn(self : &Self, offset : i64, from : &From) -> Result(i64, IoError)),
     /// The current absolute byte offset.
     position : (fn(self : &Self) -> i64)
   )
@@ -171,9 +163,9 @@ export(Seek);
 /// resolving to the total number of bytes copied (`u64` so totals larger
 /// than a 32-bit `usize` cannot overflow). Does NOT flush `w`.
 copy :: (
-  fn(generic(R : Type, W : Type), r : &R, w : &W, io : Io, where(R <: Reader, W <: Writer)) -> Impl(Future(u64, IoExn))
+  fn(generic(R : Type, W : Type), r : &R, w : &W, io : Io, where(R <: Reader, W <: Writer)) -> Impl(Future(Result(u64, IoError), Io))
 )(
-  io.async({ r : &r.*, w : &w.* }(e : IoExn) => {
+  io.async({ r : &r.*, w : &w.* }(io : Io) => {
     (mut(total) : u64) = u64(0);
     mut(chunk) := ArrayList(u8).with_capacity(usize(4096));
     (mut(ci) : usize) = usize(0);
@@ -183,15 +175,15 @@ copy :: (
     p := match(chunk.ptr(), .Some(q) => q, .None => (*u8)(""));
     (mut(done) : bool) = false;
     while(!done, {
-      n := e.io.await(r.read(p, usize(4096), e.io), e);
+      n := try(io.await(r.read(p, usize(4096), io), io));
       if(n == usize(0), {
         done = true;
       }, {
-        e.io.await(w.write_all(p, n, e.io), e);
+        try(io.await(w.write_all(p, n, io), io));
         total = (total + u64(n));
       });
     });
-    total
+    .Ok(total)
   })
 );
 export(Reader, Writer, copy);

@@ -56,7 +56,7 @@ test("bind, connect, accept, echo round-trip", {
   while(i < usize(32), i = (i + usize(1)), {
     buf.push(u8(0));
   });
-  got := io.await(server.read(buf.ptr().unwrap(), usize(32), io), e);
+  got := match(io.await(server.read(buf.ptr().unwrap(), usize(32), io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
   assert(got == usize(11), "read the 11 bytes");
   assert(buf(usize(0)) == u8(104), "h");
   // Echo back through write_bytes.
@@ -72,7 +72,7 @@ test("bind, connect, accept, echo round-trip", {
   while(k < usize(32), k = (k + usize(1)), {
     buf2.push(u8(0));
   });
-  rn := io.await(client.read(buf2.ptr().unwrap(), usize(32), io), e);
+  rn := match(io.await(client.read(buf2.ptr().unwrap(), usize(32), io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
   assert(rn == usize(11), "client read the echo");
   match(io.await(server.close(io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
   match(io.await(client.close(io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
@@ -210,7 +210,7 @@ _reads_exactly :: (fn(s : &UnixStream, want : usize, io : Io) -> Impl(Future(Arr
     });
     mut(eof) := false;
     while(!eof && (got.len() < want), {
-      n := e.io.await(s.read(buf.ptr().unwrap(), want - got.len(), e.io), e);
+      n := match(e.io.await(s.read(buf.ptr().unwrap(), want - got.len(), e.io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
       cond(
         (n == usize(0)) => {
           eof = true;

@@ -13,6 +13,7 @@ pragma(Pragma.AllowUnsafe); // pointer writes into the reader's buffer
 { RefCell } :: import("std/sync/refcell");
 { Exception, IoExn } :: import("std/error");
 { Reader } :: import("std/io");
+{ IoError } :: import("std/sys/errors");
 { println } :: import("std/fmt");
 wire :: import("std/http/wire.yo");
 { parse_response } :: import("std/http/http.yo");
@@ -34,8 +35,8 @@ _scripted :: (fn(text : &String, chunk : usize) -> _ScriptedReader)(
 impl(
   _ScriptedReader,
   Reader(
-    read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(usize, IoExn)))(
-      io.async({ src : &self.*, buf, size }(e : IoExn) => {
+    read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError), Io)))(
+      io.async({ src : &self.*, buf, size }(e : Io) => {
         src.reads.replace_with(k => (k.* + usize(1)));
         limit := cond((src.chunk < size) => src.chunk, true => size);
         mut(n) := usize(0);
@@ -45,7 +46,7 @@ impl(
           src.pos.replace(at + usize(1));
           n = (n + usize(1));
         });
-        n
+        .Ok(n)
       })
     )
   )

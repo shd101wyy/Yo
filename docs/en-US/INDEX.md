@@ -45,8 +45,8 @@ any page named here; `yo context --docs` lists them.
   safety, `downcast`/`upcast` and existential types.
 - [ADVANCED_TYPES](./ADVANCED_TYPES.md): higher-kinded types, GADTs and
   typestate.
-- [ERROR_HANDLING](./ERROR_HANDLING.md): `Result` and `try`, `Error`/`AnyError`,
-  `Exception` and `ResumableException`.
+- [ERROR_HANDLING](./ERROR_HANDLING.md): `Result` and `try`, the `Error` trait,
+  `From` and `AnyError`.
 - [MODULES](./MODULES.md): `import`/`export`, module-level bindings and
   order-independent definitions.
 - [TESTING](./TESTING.md): `test(...)`, assertions, expected compile errors and
@@ -73,7 +73,8 @@ any page named here; `yo context --docs` lists them.
 - [EXPLICIT_ALLOCATORS](./EXPLICIT_ALLOCATORS.md): choosing where an object's
   bytes live with an `alloc :` argument.
 - [ALGEBRAIC_EFFECTS](./ALGEBRAIC_EFFECTS.md): handlers (`ctl`), `return`
-  (answer the call) and `unwind` (end the function that built the handler).
+  (answer the call) and `unwind` (end the function that built the handler),
+  `Exception` and `ResumableException`.
 - [ASYNC_AWAIT](./ASYNC_AWAIT.md): `io.async`/`io.await` on a single-threaded
   event loop.
 - [STD_SYS_MODULE](./STD_SYS_MODULE.md): the platform async-I/O backends behind

@@ -1,48 +1,43 @@
 # 错误处理
 
-Yo 程序如何报告与处理失败：`Result` 值与 `try`、`Error` trait 与 `AnyError`，以及
-`Exception` 与 `ResumableException` 处理器。处理器的一般说明见
-[ALGEBRAIC_EFFECTS.md](./ALGEBRAIC_EFFECTS.md)；运行时中止（溢出、越界）见
-[SYNTAX.md](./SYNTAX.md#算术与失败语义)。
+Yo 程序如何报告与处理失败。可能失败的函数返回 `Result(T, E)`；可能不存在的值是
+`Option(T)`；`try(expr)` 把失败传递出去；`Error` trait 与 `AnyError` 承载调用者不需要
+知道具体类型的错误。程序无法继续执行下去的失败是 panic（运行时在溢出、越界等情况下中止：
+[SYNTAX.md](./SYNTAX.md#算术与失败语义)）。
 
-## 概述
-
-Yo 提供了两种错误处理方式：
-
-1. **Result ADT** — 显式的 `Result(T, E)` 值，用模式匹配处理、用 `try` 传播
-2. **Exception / ResumableException** — 作为参数传入的处理器，用于异常式控制流
-
-## Result 类型
-
-`Result` 类型是一个代数数据类型，用于可能失败的函数：
+## Result
 
 ```yo
-// 定义一个错误类型
-DivisionError :: enum(
-  DivideByZero,
-  Overflow
-);
+{ assert } :: import("std/assert");
+{ println } :: import("std/fmt");
 
-// 可能失败的函数
+DivisionError :: enum(DivideByZero, Overflow);
+
 safe_div :: (fn(a : i32, b : i32) -> Result(i32, DivisionError))(
   cond(
-    (b == i32(0)) => .Error(.DivideByZero),
+    (b == i32(0)) => .Err(.DivideByZero),
     true => .Ok(a / b)
   )
 );
 
-// 使用模式匹配处理错误
-result := safe_div(10, 2);
-match(
-  result,
-  .Ok(value) => printf("Result: %d\n", value),
-  .Error(error) => match(
-    error,
-    .DivideByZero => printf("Error: Cannot divide by zero\n"),
-    .Overflow => printf("Error: Overflow\n")
-  )
-);
+main :: (fn() -> unit)({
+  match(
+    safe_div(i32(10), i32(2)),
+    .Ok(value) => assert(value == i32(5), "10 / 2"),
+    .Err(.DivideByZero) => println("cannot divide by zero"),
+    .Err(.Overflow) => println("overflow")
+  );
+  // 与 Rust 相同的方法：unwrap、expect、unwrap_or、map、map_err、and_then、ok、is_err……
+  assert(safe_div(i32(1), i32(0)).unwrap_or(i32(-1)) == i32(-1), "fallback");
+});
+export(main);
 ```
+
+标准库中凡是可能失败的函数都返回 `Result`；有一个错误枚举能覆盖该函数时，使用这个
+真实的错误枚举（文件、进程、套接字以及所有 `Reader` 与 `Writer` 用 `IoError`，地址解析
+与域名查询用 `NetError`，以及
+`CryptoError`、`JsonError`、`EncodingError`、`UrlError` 等）。异步函数返回一个
+`Result` 的 future，即 `Impl(Future(Result(T, E), Io))`，用 `io.await(f, io)` 等待。
 
 ## 用 `try` 传播
 
@@ -91,19 +86,30 @@ export(main);
 而不是从外围的函数返回；在 `io.async` 体内它也可用于等待得到的结果，即 `try(io.await(f, io))`。
 `test(...)` 体不返回值，因此其中不能使用 `try`：请 `match` 该值，或调用 `expect`。
 
-## Error Trait 和 AnyError
+若要就地恢复而不是把失败传递出去，就在调用处 `match`。各分支能看到调用者的局部变量：
 
-标准库定义了用于动态错误处理的 `Error` trait 和 `AnyError` 类型：
+```yo ignore
+entries := match(
+  io.await(read_dir(Path.new(dir.clone()), io), io),
+  .Ok(entries) => entries,
+  .Err(_) => ArrayList(DirEntry).new()
+);
+```
+
+## `Error` trait 与 `AnyError`
+
+`Error` 是错误类型实现的 trait（它要求 `Display`）。`AnyError` 是
+`Box(Dyn(Error, Clone))`：任何实现了 `Error` 与 `Clone` 的类型的一个自有错误，用于失败
+来自多个来源的函数，相当于 Rust 程序中的 `Box<dyn Error>` 或 `anyhow::Error`。
 
 ```yo
 { Error, AnyError } :: import("std/error");
+{ Display, println } :: import("std/fmt");
 
-// Error trait 要求实现 Display。`derive(Error)` 只需按声明顺序为每个变体
-// 写一条消息，即可同时生成两者：
-MathError :: enum(
-  DivisionByZero,
-  NegativeSqrt
-);
+// `derive(Error)` 由每个变体一条消息（按声明顺序列出）同时提供 Display 与 Error。
+// 变体自己的字段可按名字插值：
+//   .NotFound(path : String)  =>  `not found: ${path}`
+MathError :: enum(DivisionByZero, NegativeSqrt);
 derive(
   MathError,
   Error(
@@ -111,87 +117,35 @@ derive(
     .NegativeSqrt => `Square root of a negative number`
   )
 );
-// AnyError 的载荷必须实现 Clone（见下）：
 derive(MathError, Clone);
+// `try` 可以把 MathError 从错误类型为 AnyError 的体中传递出去：
+impl(AnyError, From(MathError)(from : (e -> dyn(Box.new(e)))));
 
-// 消息就是普通的 Yo 代码，会被拼接进绑定负载的那条 match 分支，因此变体自己的
-// 字段可以按名字插值：
-//   .NotFound(path : String)  =>  `not found: ${path}`
-// 手写这两个 impl 依然可用；当消息不是简单的「每个变体一条字符串」时，就该那么写。
-// AnyError 是 Box(Dyn(Error, Clone)) — 任何实现了 Error 和 Clone 的类型都
-// 可以用 dyn(Box.new(e)) 包装。它独占其载荷，而 `throw`
-// 按值传递错误，所以处理器通过移动来保留捕获的错误。
-(err : AnyError) = dyn(Box.new(MathError.DivisionByZero));
-
-// 向下转型回具体类型，借用它：
-match(
-  downcast(&err.*, MathError),
-  .Some(math_err) => printf("Got MathError\n"),
-  .None => printf("Not a MathError\n")
-);
-```
-
-## Exception（不可恢复异常）
-
-`Exception` 是用于不可恢复异常处理的效应捆绑。它的 `throw` 字段
-是一个 `ctl(...) -> ret` 处理器 — 调用 `unwind(...)` 会丢弃续延，
-从外围函数返回：
-
-```yo
-{ Exception } :: import("std/error");
-
-safe_divide :: (fn(x : i32, y : i32, exn : Exception) -> i32)(
-  cond(
-    (y == i32(0)) => exn.throw(dyn(Box.new(MathError.DivisionByZero))),
-    true => (x / y)
-  )
+checked_div :: (fn(a : i32, b : i32) -> Result(i32, MathError))(
+  cond((b == i32(0)) => .Err(.DivisionByZero), true => .Ok(a / b))
 );
 
-// 安装处理器 — 注意 lambda 外层的括号（Yo 没有运算符优先级）。
-(exn : Exception) = Exception(
-  throw : (
-    err -> {
-      println(`Error: ${err}`); // 打印 "Error: Division by zero"
-      unwind(()); // 丢弃续延，从外围函数返回
+run :: (fn(a : i32, b : i32) -> Result(i32, AnyError))({
+  q := try(checked_div(a, b));
+  .Ok(q + i32(1))
+});
+
+main :: (fn() -> unit)({
+  match(
+    run(i32(1), i32(0)),
+    .Ok(v) => println(`${v}`),
+    .Err(err) => {
+      println(`error: ${err.*}`); // error: Division by zero
+      // 向下转换回具体类型（借用）：
+      match(downcast(&err.*, MathError), .Some(_) => println("a MathError"), .None => ());
     }
-  )
-);
-
-result := safe_divide(6, 3); // result = 2
-safe_divide(10, 0, exn); // 处理器触发，unwind — 之后的代码不会执行
+  );
+});
+export(main);
 ```
 
-`Exception` 的处理器不能带着值恢复 throw。`throw` 的恢复类型是一个由每个
-throw 点各自选定的类型变量，所以处理器只能 `unwind`、发散，或以 `()` 结束。
-`return` 的处理器（带值，如 `err -> { return(i32(7)); }`，或带 `()`）
-是 E0627，错误信息会指向 `ResumableException`。
+标准库返回的每个错误枚举都有到 `AnyError` 的 `From` 实现，因此 `try` 能从错误类型为
+`AnyError` 的体中把它传递出去。`root_cause` 与 `error_chain`（`std/error`）沿错误的
+`source()` 链遍历，`Context` 为错误附加一条消息。
 
-## ResumableException
-
-`ResumableException(ResumeType)` 用于可恢复异常处理。当处理器调用
-`return` 时，它会以恢复值恢复续延：
-
-```yo
-{ ResumableException } :: import("std/error");
-
-safe_divide :: (fn(x : i32, y : i32, exn : ResumableException(i32)) -> i32)(
-  cond(
-    (y == i32(0)) => exn.throw(dyn(Box.new(`division by zero`))),
-    true => (x / y)
-  )
-);
-
-(exn : ResumableException(i32)) = ResumableException(i32)(
-  throw : (
-    err -> {
-      println(`Error: ${err}`);
-      return(i32(0)); // 以恢复值 0 恢复续延
-    }
-  )
-);
-
-result := safe_divide(6, 3, exn); // result = 2
-result2 := safe_divide(10, 0, exn); // 处理器以 0 恢复续延，result2 = 0
-```
-
-更多示例请参阅 `tests/error.test.yo`。
+更多示例见 `tests/error.test.yo` 与 `tests/try.test.yo`。
