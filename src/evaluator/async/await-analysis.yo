@@ -1214,8 +1214,17 @@ AwaitGraphCycle :: struct(token : Token, operand_expr : AstExpr, chain : ArrayLi
 _ag_operand_name :: (fn(e : &AstExpr) -> String)(
   match(
     e,
-    Rc(.FnCall(_, callee, _, _, _)) => ast_expr_to_string(&callee.*),
-    Rc(.Atom(_, _)) => ast_expr_to_string(e)
+    Rc(.FnCall(_, callee, _, _, _)) => ast_expr_to_string(callee),
+    _ => ast_expr_to_string(e)
+  )
+);
+/// Whether await `a` is written before await `b`: by module path, then row,
+/// then column.
+_ag_site_before :: (fn(a : &AwaitGraphSite, b : &AwaitGraphSite) -> bool)(
+  cond(
+    (a.token.*.module_path.* != b.token.*.module_path.*) => (a.token.*.module_path.* < b.token.*.module_path.*),
+    (a.token.*.row != b.token.*.row) => (a.token.*.row < b.token.*.row),
+    true => (a.token.*.column < b.token.*.column)
   )
 );
 /// The first await of `node` (by site) whose instance is in `members`, with
@@ -1227,8 +1236,8 @@ _ag_edge_into :: (fn(node : &AwaitGraphNode, members : &HashSet(String)) -> Opti
     a := node.awaits(i).clone();
     match(
       _ag_site_instance(&a),
-      .Some(t) => if(members.contains(t), {
-        better := match(&best, .Some(b) => (a.site < b.site), .None => true);
+      .Some(t) => if(members.contains(&t), {
+        better := match(&best, .Some(b) => _ag_site_before(&a, b), .None => true);
         if(better, {
           best = Option(AwaitGraphSite).Some(a);
         });
@@ -1251,7 +1260,7 @@ await_graph_next_cycle :: (fn() -> Option(AwaitGraphCycle))({
   });
   nodes := g_ag_nodes.with(m => m.clone());
   (found : Option(AwaitGraphCycle)) = Option(AwaitGraphCycle).None;
-  (found_site : String) = String.new();
+  (found_first : Option(AwaitGraphSite)) = Option(AwaitGraphSite).None;
   (ci : usize) = usize(0);
   while(ci < cycles.len(), ci = (ci + usize(1)), {
     scc := cycles(ci).clone();
@@ -1271,7 +1280,7 @@ await_graph_next_cycle :: (fn() -> Option(AwaitGraphCycle))({
         .Some(n) => match(
           _ag_edge_into(&n, &members),
           .Some(e) => {
-            better := match(&edge, .Some(b) => (e.site < b.site), .None => true);
+            better := match(&edge, .Some(b) => _ag_site_before(&e, b), .None => true);
             if(better, {
               edge = Option(AwaitGraphSite).Some(e);
               from = scc(ki).clone();
@@ -1286,7 +1295,7 @@ await_graph_next_cycle :: (fn() -> Option(AwaitGraphCycle))({
       edge,
       .Some(e) => {
         current := (e.generation == _ag_current_generation());
-        earlier := (found_site.len() > usize(0)) && !(e.site < found_site);
+        earlier := match(&found_first, .Some(f) => !_ag_site_before(&e, f), .None => false);
         if(current && !earlier, {
           // Walk the cycle from the closing await back to its body.
           names := ArrayList(String).new();
@@ -1309,7 +1318,7 @@ await_graph_next_cycle :: (fn() -> Option(AwaitGraphCycle))({
           chain := ArrayList(String).new();
           chain.push(names(names.len() - usize(1)).clone());
           chain.extend(names);
-          found_site = e.site.clone();
+          found_first = Option(AwaitGraphSite).Some(e.clone());
           found = Option(AwaitGraphCycle).Some(AwaitGraphCycle(token : Rc.clone(e.token), operand_expr : Rc.clone(e.operand_expr), chain : chain));
         });
       },
