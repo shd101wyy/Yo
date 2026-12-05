@@ -2726,29 +2726,6 @@ mm_load_prelude_file :: (
   });
   true
 });
-/// Evaluate the already-parsed top-level `exprs` of the entry module at
-/// `entry_abs`, with the demand loader wired in. Shared by every caller that
-/// has its own parse step (`check`, `compile`, and the library front doors).
-/// `main` MUST return `unit` — the rule the docs and `yo init` have always
-/// stated, now enforced.
-///
-/// The entry point's result has nowhere to go: the program body runs on a
-/// worker thread for its 1 GiB stack and the C `main` wrapper returns a
-/// literal 0, so a value returned from Yo's `main` was computed and dropped.
-/// That silence was the defect — a CLI reporting failure through its exit
-/// status always succeeded, and eight `issues/repros/*.yo` signalled pass/fail
-/// that way and could never fail
-/// (`issues/fixed/main-return-value-is-discarded-so-a-main-computed-exit-code-is-always-zero.md`,
-/// which lists rejecting the signature as one of the two defensible fixes;
-/// the maintainer chose it 2026-09-16). A process exit status comes from
-/// `exit(code)` in `std/process`.
-///
-/// Placed here because both `check` (via `mm_load_file`, whose fresh path
-/// delegates to this function) and `compile` (directly) evaluate the entry
-/// module through it, so the rule cannot be green under one and red under the
-/// other. The span is the body's own token — a real position in the right
-/// file. Only the ENTRY module is inspected: a library module that happens to
-/// export a function named `main` is not an entry point.
 /// Rejection 1 (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, E0936): a cycle
 /// of the await graph, an `io.async` future that awaits itself by value.
 /// Its frame would contain its own frame, so the recursive call is boxed;
@@ -2785,6 +2762,29 @@ _reject_unboxed_await_cycle :: (fn(exn : Exception) -> unit)(
     .None => ()
   )
 );
+/// Evaluate the already-parsed top-level `exprs` of the entry module at
+/// `entry_abs`, with the demand loader wired in. Shared by every caller that
+/// has its own parse step (`check`, `compile`, and the library front doors).
+/// `main` MUST return `unit` — the rule the docs and `yo init` have always
+/// stated, now enforced.
+///
+/// The entry point's result has nowhere to go: the program body runs on a
+/// worker thread for its 1 GiB stack and the C `main` wrapper returns a
+/// literal 0, so a value returned from Yo's `main` was computed and dropped.
+/// That silence was the defect — a CLI reporting failure through its exit
+/// status always succeeded, and eight `issues/repros/*.yo` signalled pass/fail
+/// that way and could never fail
+/// (`issues/fixed/main-return-value-is-discarded-so-a-main-computed-exit-code-is-always-zero.md`,
+/// which lists rejecting the signature as one of the two defensible fixes;
+/// the maintainer chose it 2026-09-16). A process exit status comes from
+/// `exit(code)` in `std/process`.
+///
+/// Placed here because both `check` (via `mm_load_file`, whose fresh path
+/// delegates to this function) and `compile` (directly) evaluate the entry
+/// module through it, so the rule cannot be green under one and red under the
+/// other. The span is the body's own token — a real position in the right
+/// file. Only the ENTRY module is inspected: a library module that happens to
+/// export a function named `main` is not an entry point.
 _reject_non_unit_main :: (fn(module_value : &EvalValue, exn : Exception) -> unit)({
   match(
     module_value,
