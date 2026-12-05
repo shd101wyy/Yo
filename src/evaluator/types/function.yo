@@ -95,6 +95,7 @@ pragma(Pragma.AllowUnsafe);
 { debug_knob } :: import("../../utils.yo");
 { type_implements_trait, TraitCheckResult, resolve_assoc_type_for_target, is_escapable_trait, bound_origin_tie_reason } :: import("../trait-checking.yo");
 { Exception } :: import("std/error");
+{ reject_fn_pointer_future_result } :: import("../async/await-analysis.yo");
 { evaluate_expression, evaluate_expression_raw } :: import("../exprs/expr.yo");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
@@ -2929,6 +2930,11 @@ evaluate_function_parameter :: (
   if(!is_compile_time_only && !is_parameter_comptime_by_default && !is_param_ref && !has_imm_wrapper && !t_slot_is_borrow(&final_param_type) && !type_is_sized(&final_param_type), {
     exn.throw(dyn(Box.new(unsized_by_value_error(&final_param_type, &`the by-value parameter \`${match(&label, .Some(l) => l.clone(), .None => String.from("?"))}\``, &Option(String).None, &match(type_expr.clone(), .Some(e) => ast_expr_token(&e), .None => ast_expr_token(expr))))));
   });
+  // A parameter typed `fn(...) -> Impl(Future(...))` (rejection 4 of
+  // plans/backlog/ALLOCATION_FREE_ASYNC.md §2, E0632).
+  if(!is_compile_time_only, {
+    reject_fn_pointer_future_result(&final_param_type, &`the parameter \`${match(&label, .Some(l) => l.clone(), .None => String.from("?"))}\``, &match(type_expr.clone(), .Some(e) => ast_expr_token(&e), .None => ast_expr_token(expr)), exn);
+  });
   // `?Sized` is a binder's kind (decision 49): only a `generic(...)` binder
   // or a type constructor's `comptime(V)` has one.
   if(is_maybe_sized_kind(&final_param_type) && !is_parameter_comptime_by_default && !is_compile_time_only, {
@@ -5640,6 +5646,10 @@ evaluate_function_type :: (
   // projection (`-> &T`) returns the place.
   if(!is_return_comptime_only && !is_return_type_ref && !t_slot_is_borrow(&return_type) && !type_is_sized(&return_type), {
     exn.throw(dyn(Box.new(unsized_by_value_error(&return_type, &String.from("a by-value result"), &Option(String).None, &ast_expr_token(&return_type_expr)))));
+  });
+  // A result typed `fn(...) -> Impl(Future(...))` (rejection 4, E0632).
+  if(!is_return_comptime_only, {
+    reject_fn_pointer_future_result(&return_type, &String.from("a function's result"), ast_expr_token(&return_type_expr), exn);
   });
   // A `comptime(p) : Origin` parameter belongs to a type constructor (decision
   // 43 step 3, N2a): the type it returns carries the origin. A function is

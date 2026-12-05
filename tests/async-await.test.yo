@@ -7571,28 +7571,14 @@ test("an Impl(Fn) parameter captured inside a no-await io.async block", {
   assert(io.await(_if_relay(() => i32(42), io), io) == i32(42), "the callback's value");
 });
 // ---------------------------------------------------------------------------
-// An `Impl(Future(T, E))` struct field: the field is the type-erased future
-// interface, and the concrete future stored into it is upcast (at the
-// constructor and at a reassignment).
-// issues/fixed/impl-future-struct-field-emits-incompatible-pointer.md
+// An `Impl(Future(T))` struct field is rejected (E0631, rejection 3 of
+// plans/backlog/ALLOCATION_FREE_ASYNC.md §2): a field has one type, and a
+// future's own type cannot be written. The erased future is `BoxFuture(T)`.
+// issues/fixed/2026-11-25-an-arraylist-of-a-struct-with-an-impl-future-field-fails-to-compile.md
 // ---------------------------------------------------------------------------
-// A future is move-only (§3.13 A1): the holder is a value, and awaiting its
-// future consumes the whole holder.
-_IfHolder :: struct(fut : Impl(Future(i32, Io)));
-_if_await :: (fn(sink(h) : _IfHolder, io : Io) -> i32)(match(h, _IfHolder(fut : f) => io.await(f, io)));
-_if_mk :: (fn(v : i32, io : Io) -> Impl(Future(i32, Io)))(io.async((io2 : Io) => v));
-_if_mk_awaiting :: (fn(v : i32, io : Io) -> Impl(Future(i32, Io)))(
-  io.async((io2 : Io) => {
-    io2.await(yield_now(io2), io2);
-    v + i32(1)
-  })
-);
-test("an Impl(Future) struct field is stored, reassigned and awaited", {
-  h := _IfHolder(fut : _if_mk(i32(41), io));
-  assert(_if_await(h, io) == i32(41), "a sync future through the field");
-  mut(h2) := _IfHolder(fut : _if_mk(i32(0), io));
-  h2.fut = _if_mk_awaiting(i32(1), io);
-  assert(_if_await(h2, io) == i32(2), "a state machine through the field");
+test("an Impl(Future) struct field is rejected", {
+  comptime_expect_error(struct(fut : Impl(Future(i32))), "cannot be typed `Impl(Future(i32))`");
+  assert(true, "rejected at check time");
 });
 // ---------------------------------------------------------------------------
 // `inout` bindings in an io.async body that awaits. E0904 rejected them: the
@@ -8609,28 +8595,17 @@ test("Test an await inside a later template part", {
   assert(s == `a1b2c`, "both awaits resolve, in order");
 });
 // ---------------------------------------------------------------------------
-// A closure returning a future behind `Box(Dyn(Fn(...) -> Impl(Future(T, E))))`:
-// the closure takes on the `Dyn`'s payload wrapper resolved to its capture
-// struct, so the vtable's call slot calls it and upcasts the concrete future
-// to the slot's interface pointer. It returned NULL, and the await read
-// `->state` at address 8
-// (issues/fixed/2026-11-25-a-closure-returning-a-future-behind-a-box-dyn-fn-is-called-through-a-zeroed-stub.md).
+// A `Dyn(Fn(...))` or a function-pointer type whose result is
+// `Impl(Future(T))` is rejected (E0632, rejection 4 of
+// plans/backlog/ALLOCATION_FREE_ASYNC.md §2): each closure or function behind
+// the slot returns its own future. The slot returns `BoxFuture(T)`.
+// issues/fixed/2026-11-25-a-named-async-fn-behind-a-box-dyn-fn-fails-in-clang.md,
+// issues/fixed/2026-10-25-a-list-of-async-function-values-does-not-compile.md
 // ---------------------------------------------------------------------------
-_dfr_later :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
-  io.async({ n }(io : Io) => {
-    io.await(yield_now(io), io);
-    (n + i32(1))
-  })
-);
-test("a closure returning a future behind a Box(Dyn(Fn)) is called and awaited", {
-  (mk : Box(Dyn(Fn(io : Io) -> Impl(Future(i32, Io))))) = dyn(Box.new((io : Io) => io.async((io : Io) => i32(1))));
-  assert(io.await(mk(io), io) == i32(1), "a sync future through the slot");
-  (mk2 : Box(Dyn(Fn(io : Io) -> Impl(Future(i32, Io))))) = dyn(Box.new((io : Io) => _dfr_later(i32(41), io)));
-  assert(io.await(mk2(io), io) == i32(42), "a state machine through the slot");
-  k := i32(6);
-  (mk3 : Box(Dyn(Fn(io : Io) -> Impl(Future(i32, Io))))) = dyn(Box.new({ k }(io : Io) => _dfr_later(k, io)));
-  assert(io.await(mk3(io), io) == i32(7), "a capturing closure");
-  assert(io.await(mk3(io), io) == i32(7), "called twice");
+test("a Dyn(Fn) or a function-pointer type cannot return an Impl(Future)", {
+  comptime_expect_error(Dyn(Fn(io : Io) -> Impl(Future(i32))), "cannot return `Impl(Future(i32))`");
+  comptime_expect_error(ArrayList((fn(x : i32, io : Io) -> Impl(Future(i32)))), "cannot return `Impl(Future(i32))`");
+  assert(true, "rejected at check time");
 });
 // A typed `Impl(Fn(...) -> Impl(Future(...)))` local holding a closure: the
 // local is the closure's capture struct, and the call goes through the

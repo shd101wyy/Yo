@@ -84,7 +84,7 @@ pragma(Pragma.AllowUnsafe);
 { TypeValue, TypeValueNode, t_refine_inner, t_slot_is_mut_ref, fn_param_by_value_flags, t_slot_pointee, t_slot_is_borrow } :: import("../../types/definitions.yo");
 { t_unit, t_ptr } :: import("../../types/creators.yo");
 { is_some_type, is_struct_type } :: import("../../types/guards.yo");
-{ is_io_async_call } :: import("../async/await-analysis.yo");
+{ is_io_async_call, futures_differ, raise_two_futures_in_one_slot } :: import("../async/await-analysis.yo");
 { are_types_compatible, impl_dispatch_hint } :: import("../../types/compatibility.yo");
 { synthesize_types, TypePair, SynthesizeOptions } :: import("../types/synthesizer.yo");
 { type_to_string } :: import("../../types/string.yo");
@@ -2184,6 +2184,12 @@ _evaluate_begin_expression_impl :: (
                   match(
                     ir_list.get_cloned(usize(0)),
                     .Some(ir_first) => {
+                      // Two `return`s of one function give it two
+                      // different futures (rejection 2 of
+                      // plans/backlog/ALLOCATION_FREE_ASYNC.md §2, E0630).
+                      if(futures_differ(&ir_first.concrete_type, &ret_info.ty()), {
+                        raise_two_futures_in_one_slot(ast_expr_token(&expr_to_eval), &ret_info.ty(), exn);
+                      });
                       if(!are_types_compatible(&ir_first.concrete_type, &ret_info.ty()), {
                         ir_entries := ArrayList(TokenAndError).new();
                         ir_entries.push(
