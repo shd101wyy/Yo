@@ -44,7 +44,9 @@ pragma(Pragma.AllowUnsafe);
   is_type_hierarchy_type
 } :: import("../types/guards.yo");
 { are_types_compatible, set_compat_type_implements_trait_fn } :: import("../types/compatibility.yo");
-{ resolve_enum_shell, resolve_struct_shell, type_binding_name } :: import("../types/creators.yo");
+{ resolve_enum_shell, resolve_struct_shell, type_binding_name, t_future_trait_simple } :: import("../types/creators.yo");
+{ is_box_future_type, box_future_output } :: import("../types/guards.yo");
+{ BK_FUTURE } :: import("../expr.yo");
 {
   get_trait_type_from_env,
   get_value_of_some_type_from_env
@@ -3360,6 +3362,8 @@ bound_origin_tie_reason :: (fn(target : &TypeValue, trait_ty : &TypeValue, env :
 type_implements_future :: (fn(ty : &TypeValue) -> bool)(
   match(
     ty,
+    // The erased future, `BoxFuture(T)` (ALLOCATION_FREE_ASYNC §2).
+    Rc(.Struct(_)) => is_box_future_type(ty),
     Rc(.SomeT(_, _, _, _, required_trait_types_bounds, _, _)) => {
       required_trait_types := required_trait_types_bounds.required();
       n := required_trait_types.len();
@@ -3595,6 +3599,9 @@ extract_future_trait_from_type :: (fn(ty : &TypeValue) -> Option(TypeValue))(
   match(
     ty.clone(),
     Rc(.FutureTraitT(base_name : _)) => Option(TypeValue).Some(Rc.clone(ty)),
+    // `BoxFuture(T)` is a `Future(T)`: its row is `Io`, as every bundle-less
+    // future's (the E-6 ruling).
+    Rc(.Struct(_)) => match(box_future_output(ty), .Some(bo) => Option(TypeValue).Some(t_future_trait_simple(&String.from(BK_FUTURE), &bo)), .None => Option(TypeValue).None),
     Rc(.SomeT(_, _, _, _, required_trait_types_bounds, _, _)) => {
       required_trait_types := required_trait_types_bounds.required();
       n := required_trait_types.len();

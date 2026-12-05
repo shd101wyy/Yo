@@ -85,7 +85,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../../env.yo");
 { some_t_bounds, t_static_str_ref, TypeValue, TypeValueNode, FuncMeta, t_refine_inner, shared_list, no_types, no_labels, no_levels, SharedList, no_flags, slot_pointee_at, t_slot_pointee, t_slot_is_mut_ref, t_slot_is_by_value, t_reference, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, t_slot_is_borrow, fn_param_slots, is_origin_kind, t_origin_kind, t_origin_named, t_origin_spelled_names, fn_result_slot } :: import("../../types/definitions.yo");
 { get_func_param_defaults, get_func_param_default_exprs, default_param_eval_env, get_func_param_comptime, register_func_param_comptime, is_param_quoted, is_macro_fn, macro_return_is_unquote, evaluate_function_return_type_again, get_func_return_type_expr, get_func_variadic_param, get_func_param_type_exprs, get_func_where_clause_exprs, evaluate_function_parameter_type_again, _collect_type_arg_somes, _resolve_some_types_deep, collect_wrapper_trait_somes, evaluate_origin_argument } :: import("../types/function.yo");
-{ is_io_async_call, is_io_await_call, is_io_state_call, is_io_spawn_call, is_io_spawn_scoped_call, is_io_task_start_call, is_join_handle_await_call, is_scoped_join_handle_await_call, is_box_future_new_call, IO_BUILTIN_NONE, await_graph_instance_of, await_graph_enter_async, await_graph_leave_async, await_graph_note_await, await_graph_note_instance, await_graph_note_function, await_graph_note_erased } :: import("../async/await-analysis.yo");
+{ is_io_async_call, is_io_await_call, is_io_state_call, is_io_spawn_call, is_io_spawn_scoped_call, is_io_task_start_call, is_join_handle_await_call, is_scoped_join_handle_await_call, is_box_future_new_call, IO_BUILTIN_NONE, await_graph_instance_of, await_graph_enter_async, await_graph_leave_async, await_graph_note_await, await_graph_note_instance, await_graph_note_function } :: import("../async/await-analysis.yo");
 { Substitution, subst_new, subst_add, substitute } :: import("../../types/substitution.yo");
 { t_unit, t_type, t_usize, t_comptime_int, t_type_app, t_expr_t, generate_some_type_id, resolve_enum_shell, resolve_struct_shell, UNFRAMED_BINDER_LEVEL, t_with_resolution, enum_phantom_positions } :: import("../../types/creators.yo");
 { Token, TokenKind, string_is_operator, intern_token_str, TokenData } :: import("../../token.yo");
@@ -1263,10 +1263,10 @@ _reject_alloc_of_a_block :: (fn(written : &AstExpr, call : &AstExpr, marker : &S
     return(());
   });
   (msg : String) = cond(
-    (marker.* == "__yo_box_future_new") => String.from("`alloc` cannot place this box: its future is already a block (a boxed or erased future, or an `IoFuture`), and boxing it makes that block the box without allocating"),
-    true => String.from("`alloc` cannot place this task: its future is already a block (a boxed or erased future, or an `IoFuture`), and `io.spawn` makes that block the task without allocating")
+    (marker.* == "__yo_box_future_new") => String.from("`alloc` cannot place this box: its future is already a block (a boxed future or an `IoFuture`), and boxing it makes that block the box without allocating"),
+    true => String.from("`alloc` cannot place this task: its future is already a block (a boxed future or an `IoFuture`), and `io.spawn` makes that block the task without allocating")
   );
-  exn.throw(dyn(Box.new(with_code(format_error_message_with_help(ast_expr_token(&at), &msg, Option(String).Some(String.from("place the block where it is made (`__yo_box_future_new(f, alloc : .Some(a))`), or spawn the future before it is boxed"))), E_ALLOC_OF_A_BLOCK))));
+  exn.throw(dyn(Box.new(with_code(format_error_message_with_help(ast_expr_token(&at), &msg, Option(String).Some(String.from("place the block where it is made (`BoxFuture.new(f, alloc : .Some(a))`), or spawn the future before it is boxed"))), E_ALLOC_OF_A_BLOCK))));
 });
 _cell_allocator_type :: (fn(at : &Token, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> TypeValue)({
   ty_args := ArrayList(AstExpr).new();
@@ -4680,7 +4680,7 @@ _note_await_graph :: (fn(expr : &AstExpr, ret_ty : &TypeValue, args : &ArrayList
         fut := _unlabeled_argument(&fut_arg);
         match(
           expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&fut)),
-          .Some(fi) => await_graph_note_await(&site, &fi.ty(), &_await_operand_callee(&fut, ctx)),
+          .Some(fi) => await_graph_note_await(&site, &fi.ty(), &_await_operand_callee(&fut, ctx), &tok, &fut),
           .None => ()
         );
       },
@@ -7255,33 +7255,6 @@ _adopt_deep_resolution :: (fn(original : &TypeValue, resolved : &TypeValue) -> b
     true => (collect_wrapper_trait_somes(resolved).len() < collect_wrapper_trait_somes(original).len())
   )
 );
-/// The type of a `__yo_box_future_new(f)` call (the erased future,
-/// plans/backlog/ALLOCATION_FREE_ASYNC.md AFA-4): fresh per call, as an
-/// `io.async` result is (`_freshen_io_async_result`), with `f`'s output as its
-/// output's resolution, so the box's C type is the interface of
-/// `Future(<f's output>)` and an await of it yields that type.
-_box_future_result :: (fn(ret : &TypeValue, args : &ArrayList(AstExpr), ctx : &EvalContext) -> TypeValue)({
-  fresh := _freshen_io_async_result(ret);
-  arg_ty := match(
-    args.get_cloned(usize(0)),
-    .Some(a) => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&_unlabeled_argument(&a))), .Some(ai) => Option(TypeValue).Some(Rc.clone(ai.ty())), .None => Option(TypeValue).None),
-    .None => Option(TypeValue).None
-  );
-  output := match(
-    arg_ty,
-    .Some(at) => match(
-      extract_future_trait_from_type(&at),
-      .Some(Rc(.FutureTraitT({ output : o }))) => match(some_resolution(&o), .Some(r) => Option(TypeValue).Some(r), .None => if(is_some_type(&o), Option(TypeValue).None, Option(TypeValue).Some(Rc.clone(o)))),
-      _ => Option(TypeValue).None
-    ),
-    .None => Option(TypeValue).None
-  );
-  boxed := match(output, .Some(o) => _with_future_output_resolution(&fresh, &o), .None => fresh);
-  // The box is the erased future: it is no `io.async` instance, and every
-  // box has this one identity in an `Impl(Future)` slot (rejection 2).
-  match(&boxed, Rc(.SomeT({ id : bid })) => await_graph_note_erased(&bid.*), _ => ());
-  boxed
-});
 /// Per-call whole-callee freshening for io.async: rebuild each FORALL SomeT (`T`, `E`) with a fresh id + no
 /// resolution and substitute it CONSISTENTLY through the callee's param
 /// AND return types. This closes the per-call lineage end-to-end: the action
@@ -16919,9 +16892,6 @@ Fix: wrap the call:
             .None => ()
           );
         });
-        if(is_box_future_new_call(expr), {
-          ret_type_rt = _box_future_result(&ret_type_rt, &args, ctx);
-        });
         if(is_io_await_call(expr), {
           match(
             some_resolution(&ret_type_rt),
@@ -17689,9 +17659,6 @@ Fix: wrap the call:
               ),
               .None => ()
             );
-          });
-          if(is_box_future_new_call(expr), {
-            ret_type_none = _box_future_result(&ret_type_none, &args, ctx);
           });
           if(is_io_await_call(expr), {
             match(

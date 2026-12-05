@@ -21,7 +21,7 @@
 { AstExpr, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_text, ast_expr_id, ast_expr_to_string, BF_DROP, DROP_GLUE_METHOD_LABEL } :: import("../../expr.yo");
 { EvalValue } :: import("../../value.yo");
 { TypeValue, no_types, no_labels, slot_pointee_at } :: import("../../types/definitions.yo");
-{ is_array_type, is_tuple_type, is_dyn_type, is_atomic_reference_enum_type, is_reference_enum_type, is_struct_type, is_enum_type, is_some_type, is_newtype_type, is_unique_box_type, is_cell_primitive_type, is_counted_handle_type, is_atomic_counted_handle_type, cell_handle_view } :: import("../../types/guards.yo");
+{ is_array_type, is_tuple_type, is_dyn_type, is_atomic_reference_enum_type, is_reference_enum_type, is_struct_type, is_enum_type, is_some_type, is_newtype_type, is_unique_box_type, is_cell_primitive_type, is_counted_handle_type, is_atomic_counted_handle_type, cell_handle_view, is_box_future_type } :: import("../../types/guards.yo");
 { type_contains_rc_cell_or_move_only, is_bound_closure_identity, resolve_cell_chain, is_closure_capture_struct, is_value_nominal_type, fn_abi_param_is_ptr } :: import("../../types/utils.yo");
 { type_implements_future } :: import("../../evaluator/trait-checking.yo");
 { debug_knob } :: import("../../utils.yo");
@@ -313,7 +313,9 @@ generate_drop_code_for_value :: (fn(value_code : &String, value_type : &TypeValu
       ),
       .None => String.from("")
     ),
-    (is_some_type(&concrete_type) && type_implements_future(&concrete_type)) => {
+    // A started or erased future's cell, and `BoxFuture(T)`'s block
+    // (ALLOCATION_FREE_ASYNC §2): released, and freed at the last release.
+    ((is_some_type(&concrete_type) || is_box_future_type(&concrete_type)) && type_implements_future(&concrete_type)) => {
       mut(out) := String.from("if (");
       out.push_string(value_code.clone());
       out.push_str(" != NULL) { __yo_decr_rc((void*)");
