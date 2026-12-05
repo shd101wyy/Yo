@@ -5,6 +5,7 @@
 - Filed: 2026-12-02 by lane v84-e3 (ERRORS_AS_VALUES E-3), converting `std/process/command.yo` with the tool of E-2 (`src/fix-errors-as-values.yo`, built from `cfe828df9`).
 - Status: fixed 2026-12-04 by lane v84-e4b (ERRORS_AS_VALUES E-4b, branch `v0284/e4b-build`). E-3 fixed its three sites by hand (`Child.write_stdin`, `take_stdout`'s and `take_stderr`'s neighbours in `std/process/command.yo`).
   E-4b's own run left 27 such sites in `src/` (dropped by hand before the fix).
+  E-4a's run (lane v84-e4a, 2026-12-02) left one: `read_lsp_message` in `src/lsp/transport.yo`, whose `.None` arm was `exn.throw(...); return(Option(String).None)`; fixed by hand.
   Three further shapes E-3c recorded here (a tuple tail, the adapter's import, an `Rc` receiver's method) are a separate open issue: `issues/2026-12-05-yo-fix-errors-as-values-drops-a-tuple-tails-parens-omits-the-adapters-import-and-misses-an-rc-receivers-method.md`.
 
 ## Reproducer

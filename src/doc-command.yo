@@ -10,7 +10,7 @@
 { println, eprintln } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { Path } :: import("std/path");
-{ Exception, IoExn } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 { read, write_string, exists } :: import("std/fs/file");
 { metadata } :: import("std/fs/metadata");
 { read_dir, create_dir_all } :: import("std/fs/dir");
@@ -57,17 +57,17 @@ DocCommandOptions :: struct(
 /// `path.resolve(p)`: absolute paths are folded lexically; relative paths are
 /// joined onto the current working directory and then folded (`Path` itself
 /// records `..` as written, so the fold is the explicit `normalize()`).
-_resolve_path :: (fn(p : &String, exn : Exception) -> String)({
+_resolve_path :: (fn(p : &String) -> Result(String, AnyError))({
   path := Path.new(p.clone());
   if(path.is_absolute(), {
-    return(path.normalize().to_string());
+    return(.Ok(path.normalize().to_string()));
   });
   base := match(
     current_dir(),
     .Ok(c) => c,
-    .Err(e) => exn.throw(dyn(Box.new(`doc: cannot determine cwd: ${e.to_string()}`)))
+    .Err(e) => return(.Err(dyn(Box.new(`doc: cannot determine cwd: ${e.to_string()}`))))
   );
-  base.join(&path).normalize().to_string()
+  .Ok(base.join(&path).normalize().to_string())
 });
 /// One `git -C <dir> <args...>` invocation → trimmed stdout, or `.None` on
 /// failure/empty (mirrors `detect_git_version`'s catch).
@@ -75,9 +75,8 @@ _run_git :: (
   fn(
     dir : &String,
     git_args : &ArrayList(String),
-    io : Io,
-    exn : Exception
-  ) -> Option(String)
+    io : Io
+  ) -> Result(Option(String), AnyError)
 )({
   mut(cmd) := Command.new(String.from("git"));
   cmd = cmd.arg(String.from("-C"));
@@ -93,7 +92,7 @@ _run_git :: (
     );
     ai = (ai + usize(1));
   });
-  out := match(io.await(cmd.output(io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+  out := try(io.await(cmd.output(io), io));
   // git's stderr is dropped. The probe is optional version detection, and a
   // failure (outside a repository, no tag, no git) simply falls back to the
   // next source. Passing `fatal: not a git repository` through was noise,
@@ -101,32 +100,32 @@ _run_git :: (
   // goldens machine-dependent
   // (issues/fixed/cli-goldens-doc-and-fixed-oom-shapes-fail-outside-ci.md).
   if(!out.status.success(), {
-    return(Option(String).None);
+    return(.Ok(Option(String).None));
   });
   v := String.from_bytes(out.stdout.clone()).trim();
-  if(v.len() == usize(0), Option(String).None, Option(String).Some(v))
+  if(v.len() == usize(0), .Ok(Option(String).None), .Ok(Option(String).Some(v)))
 });
 /// Detect version from git: prefer an exact tag on HEAD, fall back to the
 /// short commit hash. `git -C <dir>` because std's Command has no
 /// current_dir (same route as build_runner's `_git_version`).
 detect_git_version :: (
-  fn(dir : &String, io : Io, exn : Exception) -> Option(String)
+  fn(dir : &String, io : Io) -> Result(Option(String), AnyError)
 )({
   describe_args := ArrayList(String).new();
   describe_args.push(String.from("describe"));
   describe_args.push(String.from("--tags"));
   describe_args.push(String.from("--exact-match"));
   describe_args.push(String.from("HEAD"));
-  exact := _run_git(dir.clone(), &describe_args, io, exn);
+  exact := try(_run_git(dir.clone(), &describe_args, io));
   match(
     exact,
-    .Some(v) => Option(String).Some(v),
+    .Some(v) => .Ok(Option(String).Some(v)),
     .None => {
       rev_args := ArrayList(String).new();
       rev_args.push(String.from("rev-parse"));
       rev_args.push(String.from("--short"));
       rev_args.push(String.from("HEAD"));
-      _run_git(dir, &rev_args, io, exn)
+      _run_git(dir, &rev_args, io)
     }
   )
 });
@@ -137,11 +136,10 @@ _collect_yo_files :: (
   fn(
     dir : &String,
     files : &mut ArrayList(String),
-    io : Io,
-    exn : Exception
-  ) -> unit
+    io : Io
+  ) -> Result(unit, AnyError)
 )({
-  entries := match(io.await(read_dir(Path.new(dir.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+  entries := try(io.await(read_dir(Path.new(dir.clone()), io), io));
   (i : usize) = usize(0);
   while(i < entries.len(), {
     i = (i + usize(1));
@@ -161,7 +159,7 @@ _collect_yo_files :: (
           full := Path.new(dir.clone()).join(Path.new(entry.file_name.clone())).to_string();
           match(
             entry.file_type,
-            .Directory => recur(&full, files, io, exn),
+            .Directory => try(recur(&full, files, io)),
             .File => {
               if(entry.file_name.ends_with(String.from(".yo")) && !entry.file_name.ends_with(String.from(".test.yo")), {
                 files.push(full);
@@ -174,33 +172,34 @@ _collect_yo_files :: (
       }
     );
   });
+  .Ok(())
 });
 /// Find all `.yo` source files to document: a file input must be a `.yo`
 /// file; a directory is walked recursively; results are sorted.
 _find_yo_files :: (
-  fn(input_path : &String, io : Io, exn : Exception) -> ArrayList(String)
+  fn(input_path : &String, io : Io) -> Result(ArrayList(String), AnyError)
 )({
-  abs := _resolve_path(input_path, exn);
+  abs := try(_resolve_path(input_path));
   path_exists := io.await(exists(Path.new(abs.clone()), io), io);
   if(!path_exists, {
-    exn.throw(dyn(Box.new(`Path does not exist: ${abs}`)));
+    return(.Err(dyn(Box.new(`Path does not exist: ${abs}`))));
   });
-  meta := match(io.await(metadata(Path.new(abs.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+  meta := try(io.await(metadata(Path.new(abs.clone()), io), io));
   if(meta.is_file(), {
     if(!abs.ends_with(String.from(".yo")), {
-      exn.throw(dyn(Box.new(`Not a .yo file: ${abs}`)));
+      return(.Err(dyn(Box.new(`Not a .yo file: ${abs}`))));
     });
     single := ArrayList(String).new();
     single.push(abs.clone());
-    return(single);
+    return(.Ok(single));
   });
   if(!meta.is_dir(), {
-    exn.throw(dyn(Box.new(`Not a file or directory: ${abs}`)));
+    return(.Err(dyn(Box.new(`Not a file or directory: ${abs}`))));
   });
   files := ArrayList(String).new();
-  _collect_yo_files(&abs, &mut files, io, exn);
+  try(_collect_yo_files(&abs, &mut files, io));
   files.sort();
-  files
+  .Ok(files)
 });
 /// Derive a module name from a file path relative to the project root.
 _module_name_from_path :: (fn(file_path : &String, base_path : &String) -> String)({
@@ -295,29 +294,22 @@ _scan_quoted_value_after :: (fn(content : &String, marker : &String, connector :
 /// after the directory would hide a broken `yo.toml` behind a plausible-looking
 /// site (issues/fixed/yo-doc-infers-the-project-name-from-package-json.md).
 _infer_project_name :: (
-  fn(base_path : &String, io : Io, exn : Exception) -> String
+  fn(base_path : &String, io : Io) -> Result(String, AnyError)
 )({
   manifest_path := Path.new(base_path.clone()).join(Path.new(String.from(MANIFEST_FILENAME))).to_string();
   if(file_exists_sync(manifest_path.clone()), {
-    match(
-      load_manifest(manifest_path.clone()),
-      .Ok(m) => {
-        return(m.name.clone());
-      },
-      .Err(err) => {
-        exn.throw(err);
-      }
-    );
+    m := try(load_manifest(manifest_path.clone()));
+    return(.Ok(m.name.clone()));
   });
   pkg_path := Path.new(base_path.clone()).join(Path.new(String.from("package.json")));
   pkg_exists := io.await(exists(&pkg_path, io), io);
   if(pkg_exists, {
-    pkg_bytes := match(io.await(read(Path.new(base_path.clone()).join(Path.new(String.from("package.json"))), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+    pkg_bytes := try(io.await(read(Path.new(base_path.clone()).join(Path.new(String.from("package.json"))), io), io));
     content := String.from_bytes(pkg_bytes);
     match(
       _scan_quoted_value_after(&content, `"name"`, `:`),
       .Some(n) => {
-        return(n);
+        return(.Ok(n));
       },
       .None => ()
     );
@@ -325,20 +317,20 @@ _infer_project_name :: (
   build_path := Path.new(base_path.clone()).join(Path.new(String.from("build.yo")));
   build_exists := io.await(exists(&build_path, io), io);
   if(build_exists, {
-    build_bytes := match(io.await(read(Path.new(base_path.clone()).join(Path.new(String.from("build.yo"))), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+    build_bytes := try(io.await(read(Path.new(base_path.clone()).join(Path.new(String.from("build.yo"))), io), io));
     content := String.from_bytes(build_bytes);
     match(
       _scan_quoted_value_after(&content, `.name`, `=`),
       .Some(n) => {
-        return(n);
+        return(.Ok(n));
       },
       .None => ()
     );
   });
   match(
     Path.new(base_path.clone()).file_name(),
-    .Some(n) => n,
-    .None => base_path.clone()
+    .Some(n) => .Ok(n),
+    .None => .Ok(base_path.clone())
   )
 });
 /// One documented file: the DocModule plus whether the evaluator load failed
@@ -366,21 +358,21 @@ document_one_file :: (
     base_path : &String,
     std_path : &String,
     verbose : bool,
-    io : Io,
-    exn : Exception
-  ) -> Option(DocumentedFile)
+    io : Io
+  ) -> Result(Option(DocumentedFile), AnyError)
 )({
+  exn := Exception(throw : (err -> unwind(.Err(err))));
   module_name := _module_name_from_path(file_path.clone(), base_path.clone());
   if(verbose, {
     println(`  Documenting: ${module_name}`);
   });
-  src_bytes := match(io.await(read(Path.new(file_path.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
+  src_bytes := try(io.await(read(Path.new(file_path.clone()), io), io));
   src := String.from_bytes(src_bytes);
   // A lexer failure is caught locally so the walk continues.
   lex_exn := Exception(
     throw : (
       err -> {
-        unwind(Option(DocumentedFile).None);
+        unwind(.Ok(Option(DocumentedFile).None));
       }
     )
   );
@@ -399,49 +391,50 @@ document_one_file :: (
       _ => ()
     );
     return(
-      Option(DocumentedFile).Some(
-        DocumentedFile(
-          doc_module : build_doc_module(
-            module_name.clone(),
-            module_name.clone(),
-            &outcome.module_value,
-            &outcome.module_type,
-            &extraction,
-            &tokens,
-            &outcome.env
-          ),
-          degraded : false,
-          export_labels : labels.*.items.clone(),
-          export_types : types.*.items.clone()
+      .Ok(
+        Option(DocumentedFile).Some(
+          DocumentedFile(
+            doc_module : build_doc_module(
+              module_name.clone(),
+              module_name.clone(),
+              &outcome.module_value,
+              &outcome.module_type,
+              &extraction,
+              &tokens,
+              &outcome.env
+            ),
+            degraded : false,
+            export_labels : labels.*.items.clone(),
+            export_types : types.*.items.clone()
+          )
         )
       )
     );
   });
   eprintln(`  Warning: ${module_name} evaluation failed, using token-only docs`);
-  Option(DocumentedFile).Some(
-    DocumentedFile(
-      doc_module : build_doc_module_from_tokens(module_name.clone(), module_name.clone(), &extraction, &tokens),
-      degraded : true,
-      export_labels : ArrayList(String).new(),
-      export_types : ArrayList(TypeValue).new()
+  .Ok(
+    Option(DocumentedFile).Some(
+      DocumentedFile(
+        doc_module : build_doc_module_from_tokens(module_name.clone(), module_name.clone(), &extraction, &tokens),
+        degraded : true,
+        export_labels : ArrayList(String).new(),
+        export_types : ArrayList(TypeValue).new()
+      )
     )
   )
 });
 /// Render the Markdown site: README.md index + one page per module under
 /// module/.
 _render_markdown_site :: (
-  fn(model : &DocModel, out_dir : &String, io : Io, exn : Exception) -> unit
+  fn(model : &DocModel, out_dir : &String, io : Io) -> Result(unit, AnyError)
 )({
-  ioexn := IoExn(io : io, exn : exn);
-  match(io.await(create_dir_all(Path.new(out_dir.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
-  match(io.await(create_dir_all(Path.new(out_dir.clone()).join(Path.new(String.from("module"))), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
-  match(
+  try(io.await(create_dir_all(Path.new(out_dir.clone()), io), io));
+  try(io.await(create_dir_all(Path.new(out_dir.clone()).join(Path.new(String.from("module"))), io), io));
+  try(
     io.await(
       write_string(Path.new(out_dir.clone()).join(Path.new(String.from("README.md"))), render_index_md(model), io),
-      ioexn.io
-    ),
-    .Ok(v) => v,
-    .Err(err) => ioexn.exn.throw(dyn(Box.new(err)))
+      io
+    )
   );
   (i : usize) = usize(0);
   while(i < model.modules.len(), {
@@ -455,28 +448,29 @@ _render_markdown_site :: (
         match(
           target.parent(),
           .Some(parent_dir) => {
-            match(io.await(create_dir_all(&parent_dir, io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+            try(io.await(create_dir_all(&parent_dir, io), io));
           },
           .None => ()
         );
-        match(io.await(write_string(&target, &page, io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+        try(io.await(write_string(&target, &page, io), io));
       },
       .None => ()
     );
     i = (i + usize(1));
   });
+  .Ok(())
 });
 /// Main entry point for the `yo doc` command.
 run_doc :: (
-  fn(options : &DocCommandOptions, io : Io, exn : Exception) -> unit
+  fn(options : &DocCommandOptions, io : Io) -> Result(unit, AnyError)
 )({
   start := Instant.now();
-  input_abs := _resolve_path(options.input.clone(), exn);
+  input_abs := try(_resolve_path(options.input.clone()));
   input_exists := io.await(exists(Path.new(input_abs.clone()), io), io);
   if(!input_exists, {
-    exn.throw(dyn(Box.new(`Path does not exist: ${input_abs}`)));
+    return(.Err(dyn(Box.new(`Path does not exist: ${input_abs}`))));
   });
-  input_meta := match(io.await(metadata(Path.new(input_abs.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+  input_meta := try(io.await(metadata(Path.new(input_abs.clone()), io), io));
   base_path := if(
     input_meta.is_dir(),
     input_abs.clone(),
@@ -487,14 +481,14 @@ run_doc :: (
     )
   );
   println(`Finding .yo source files...`);
-  files := _find_yo_files(options.input.clone(), io, exn);
+  files := try(_find_yo_files(options.input.clone(), io));
   if(files.len() == usize(0), {
     println(`No .yo files found to document.`);
-    return(());
+    return(.Ok(()));
   });
   plural := if(files.len() == usize(1), String.new(), `s`);
   println(`Found ${files.len()} file${plural}`);
-  project_name := if(options.title.len() > usize(0), options.title.clone(), _infer_project_name(base_path.clone(), io, exn));
+  project_name := if(options.title.len() > usize(0), options.title.clone(), try(_infer_project_name(base_path.clone(), io)));
   // Same rule as `check`: documenting a std tree (`yo doc ./std`) must
   // evaluate it against its own root, not the bundled std an installed
   // binary finds beside itself
@@ -509,7 +503,7 @@ run_doc :: (
     match(
       files.get_cloned(fi),
       .Some(file) => match(
-        document_one_file(&file, base_path.clone(), std_path.clone(), options.verbose, io, exn),
+        try(document_one_file(&file, base_path.clone(), std_path.clone(), options.verbose, io)),
         .Some(df) => {
           modules.push(df.doc_module.clone());
           if(df.degraded, {
@@ -547,9 +541,11 @@ run_doc :: (
       ` (and ${(degraded.len() - shown).to_string()} more)`,
       String.new()
     );
-    exn.throw(
-      dyn(
-        Box.new(`doc: ${degraded.len().to_string()} of ${modules.len().to_string()} module(s) failed to evaluate and would be documented from tokens only (no signatures, members untyped): ${names.join(String.from(", "))}${more}. Pass --allow-token-only to accept token-only docs, or evaluate against the std tree these sources belong to (--std-path <dir>).`)
+    return(
+      .Err(
+        dyn(
+          Box.new(`doc: ${degraded.len().to_string()} of ${modules.len().to_string()} module(s) failed to evaluate and would be documented from tokens only (no signatures, members untyped): ${names.join(String.from(", "))}${more}. Pass --allow-token-only to accept token-only docs, or evaluate against the std tree these sources belong to (--std-path <dir>).`)
+        )
       )
     );
   });
@@ -560,13 +556,13 @@ run_doc :: (
   });
   if(modules.len() == usize(0), {
     println(`No documentable modules found.`);
-    return(());
+    return(.Ok(()));
   });
   build_cross_references(&mut modules);
   resolved_version := if(
     options.version.len() > usize(0),
     Option(String).Some(options.version.clone()),
-    detect_git_version(base_path.clone(), io, exn)
+    try(detect_git_version(base_path.clone(), io))
   );
   model := DocModel(
     name : project_name,
@@ -575,32 +571,30 @@ run_doc :: (
     logo : if(options.logo.len() == usize(0), Option(String).None, Option(String).Some(options.logo.clone())),
     favicon : if(options.favicon.len() == usize(0), Option(String).None, Option(String).Some(options.favicon.clone()))
   );
-  abs_output_dir := _resolve_path(options.output_dir.clone(), exn);
+  abs_output_dir := try(_resolve_path(options.output_dir.clone()));
   (output_file : String) = String.from("index.html");
   cond(
     (options.format == "markdown") => {
       println(`Rendering Markdown to ${abs_output_dir}...`);
-      _render_markdown_site(&model, abs_output_dir.clone(), io, exn);
+      try(_render_markdown_site(&model, abs_output_dir.clone(), io));
       output_file = String.from("README.md");
     },
     (options.format == "json") => {
       println(`Rendering JSON to ${abs_output_dir}...`);
-      match(io.await(create_dir_all(Path.new(abs_output_dir.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+      try(io.await(create_dir_all(Path.new(abs_output_dir.clone()), io), io));
       json := render_doc_json_string(&model, true);
-      match(
+      try(
         io.await(
           write_string(Path.new(abs_output_dir.clone()).join(Path.new(String.from("doc.json"))), &json, io),
           io
-        ),
-        .Ok(v) => v,
-        .Err(err) => exn.throw(dyn(Box.new(err)))
+        )
       );
       output_file = String.from("doc.json");
     },
     true => {
       // html (the default).
       println(`Rendering HTML to ${abs_output_dir}...`);
-      render_doc_site(&model, abs_output_dir.clone(), io, IoExn(io : io, exn : exn));
+      try(render_doc_site(&model, abs_output_dir.clone(), io));
     }
   );
   elapsed_ms := start.elapsed().as_millis();
@@ -625,5 +619,6 @@ run_doc :: (
   println(`Documentation generated successfully!`);
   println(`  ${modules.len()} module${m_plural}, ${total_items} item${i_plural} documented in ${elapsed}s`);
   println(`  Output: ${abs_output_dir}/${output_file}`);
+  .Ok(())
 });
 export(DocCommandOptions, run_doc, detect_git_version, DocumentedFile, document_one_file);

@@ -8991,18 +8991,17 @@ run_fmt :: (
     .Ok(oc) => oc,
     .Err(_) => match(current_dir(), .Ok(cp) => cp.to_string(), .Err(_) => String.from("."))
   );
-  // Errors print the BARE message — no `yo: error:` prefix.
-  fmt_exn := Exception(
-    throw : (
-      fmt_err -> {
-        eprintln(`${fmt_err.*.to_string()}`);
-        unsafe(exit(int(1)));
-        unwind();
-      }
-    )
-  );
   options := FormatYoFilesOptions(check : check_mode, cwd : fmt_cwd.clone());
-  result := format_yo_files(&input_paths, &options, io, fmt_exn);
+  // Errors print the BARE message — no `yo: error:` prefix.
+  result := match(
+    format_yo_files(&input_paths, &options, io),
+    .Ok(v) => v,
+    .Err(fmt_err) => {
+      eprintln(`${fmt_err.*.to_string()}`);
+      unsafe(exit(int(1)));
+      return();
+    }
+  );
   // Report: check mode lists cwd-relative paths on
   // STDERR under a header and exits 1; write mode prints one summary line.
   cn := result.changed.len();
@@ -9123,10 +9122,10 @@ _cache_gc :: (
   // file and the running toolchain's own std index (the one every bare
   // `yo context` query reads). Everything else under `context/` is pure and
   // goes.
-  ctx_lock := context_lock(cache_dir.clone(), io, exn);
+  ctx_lock := match(context_lock(cache_dir.clone(), io), .Ok(v) => v, .Err(err) => exn.throw(err));
   context_keep := ArrayList(String).new();
   context_keep.push(String.from("context.lock"));
-  context_keep.push(context_tree_key(resolve_std_path(), String.new(), io, exn));
+  context_keep.push(match(context_tree_key(resolve_std_path(), String.new(), io), .Ok(v) => v, .Err(err) => exn.throw(err)));
   report := match(io.await(gc_store(cache_dir.clone(), &context_keep, io), io), .Ok(v) => v, .Err(err) => exn.throw(err));
   context_unlock(&ctx_lock);
   println(`Kept ${report.trees_kept.to_string()} tree(s) referenced by ${report.projects_kept.to_string()} project(s); removed ${report.trees_removed.to_string()} tree(s), ${report.mirrors_removed.to_string()} mirror(s), ${report.indexes_removed.to_string()} tag list(s), ${report.context_dirs_removed.to_string()} context index(es); forgot ${report.projects_forgotten.to_string()} project(s) whose yo.lock is gone.`);
@@ -9891,21 +9890,24 @@ run_doc_cmd :: (
   if(!((format == "html") || (format == "markdown") || (format == "json")), {
     exn.throw(dyn(Box.new(`doc: invalid --format '${format}' (choices: html, markdown, json)`)));
   });
-  run_doc(
-    DocCommandOptions(
-      input : input,
-      output_dir : output_dir,
-      include_private : include_private,
-      verbose : verbose,
-      title : title,
-      format : format,
-      version : version,
-      logo : logo,
-      favicon : favicon,
-      allow_token_only : allow_token_only
+  match(
+    run_doc(
+      DocCommandOptions(
+        input : input,
+        output_dir : output_dir,
+        include_private : include_private,
+        verbose : verbose,
+        title : title,
+        format : format,
+        version : version,
+        logo : logo,
+        favicon : favicon,
+        allow_token_only : allow_token_only
+      ),
+      io
     ),
-    io,
-    exn
+    .Ok(v) => v,
+    .Err(err) => exn.throw(err)
   );
 });
 /// The `version` subcommand — `version [action] [value]`:
@@ -12172,7 +12174,7 @@ main :: (fn(io : Io) -> unit)({
     set_color_enabled(false);
     set_codegen_tables_enabled(false);
     set_match_arms_table_enabled(false);
-    run_lsp_server(io, exn);
+    match(run_lsp_server(io), .Ok(v) => v, .Err(err) => exn.throw(err));
   }, if(subcmd == "compile", {
     // The Phase-4 warm gate intercepts before run_compile ever sees the
     // flag (it strips it by building fresh argvs).

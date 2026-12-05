@@ -11,15 +11,14 @@
 { YoError } :: import("../../src/error.yo");
 { assert, panic } :: import("std/assert");
 _fmt :: (fn(src : &String) -> String)({
-  exn := Exception(
-    throw : (
-      _err -> {
-        assert(false, "formatter threw");
-        unwind(String.new());
-      }
-    )
-  );
-  format_yo_source(src, `<formatter-test>`, exn)
+  match(
+    format_yo_source(src, `<formatter-test>`),
+    .Ok(v) => v,
+    .Err(_err) => {
+      assert(false, "formatter threw");
+      String.new()
+    }
+  )
 });
 test("format_yo_source: empty input", {
   assert(_fmt(String.from("")) == "", "empty stays empty");
@@ -217,34 +216,30 @@ test("format_yo_source: refuses a changed rendering of source the parser rejects
   // so it "formatted" (rc=0, file rewritten) source the parser rejects: a
   // backtick closing the template string mid-line leaves `abc`yo test`def`,
   // a token sandwich fmt spaced out while `yo check` fails E0008. The parse
-  // gate must throw through the caller's exn — the same shape a lexer error
-  // already has (bare diagnostic, `yo fmt` exit 1) — instead of returning a
+  // gate must return the parse error as the `.Err` — the same shape a lexer
+  // error already has (bare diagnostic, `yo fmt` exit 1) — instead of returning a
   // changed rendering that launders the break into an fmt-idempotent file.
-  exn := Exception(
-    throw : (
-      err -> {
-        match(
-          downcast(&err.*, YoError),
-          .Some(ye) => {
-            s := ye.to_string();
-            assert(
-              s.contains(`paren-less function and operator calls`),
-              "the parse diagnostic surfaces"
-            );
-            assert(s.contains(`--> <formatter-test>:1:11`), "anchored at the offending token");
-          },
-          .None => assert(false, "expected a YoError diagnostic")
-        );
-        unwind(());
-      }
-    )
+  match(
+    format_yo_source(
+      String.from("x := `abc`yo test`def`;\n"),
+      `<formatter-test>`
+    ),
+    .Ok(_) => assert(false, "expected a parse error to be raised"),
+    .Err(err) => {
+      match(
+        downcast(&err.*, YoError),
+        .Some(ye) => {
+          s := ye.to_string();
+          assert(
+            s.contains(`paren-less function and operator calls`),
+            "the parse diagnostic surfaces"
+          );
+          assert(s.contains(`--> <formatter-test>:1:11`), "anchored at the offending token");
+        },
+        .None => assert(false, "expected a YoError diagnostic")
+      );
+    }
   );
-  format_yo_source(
-    String.from("x := `abc`yo test`def`;\n"),
-    `<formatter-test>`,
-    exn
-  );
-  assert(false, "expected a parse error to be raised");
 });
 test("format_yo_source: parse-invalid but already-canonical source passes through", {
   // The gate fires only when the rendering CHANGES. Source that does not
@@ -564,16 +559,8 @@ test("collect_yo_files skips dot-prefixed files in a directory walk", {
   // `.fmt_walk_ignored.yo` below is the committed probe: canonical content,
   // so even a walker that regresses cannot reformat it — only this list
   // membership check can see the skip.
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected io error");
-        unwind(());
-      }
-    )
-  );
   mut(files) := ArrayList(String).new();
-  collect_yo_files(Path.new(String.from("tests/internal/formatter_fixtures")), &mut files, io, exn);
+  assert(collect_yo_files(Path.new(String.from("tests/internal/formatter_fixtures")), &mut files, io).is_ok(), "unexpected io error");
   (mut(saw_dot_file) : bool) = false;
   (mut(i) : usize) = usize(0);
   while(i < files.len(), {
@@ -585,25 +572,22 @@ test("collect_yo_files skips dot-prefixed files in a directory walk", {
   assert(!saw_dot_file, "the dot-prefixed probe must be skipped by the walk");
   // Explicit intent still formats a dot file handed to the walker directly.
   mut(direct) := ArrayList(String).new();
-  collect_yo_files(
-    Path.new(String.from("tests/internal/formatter_fixtures/.fmt_walk_ignored.yo")),
-    &mut direct,
-    io,
-    exn
+  assert(
+    collect_yo_files(Path.new(String.from("tests/internal/formatter_fixtures/.fmt_walk_ignored.yo")), &mut direct, io).is_ok(),
+    "unexpected io error"
   );
   assert(direct.len() == usize(1), "an explicitly-passed dot file is still collected");
 });
 
 _fences :: (fn(src : &String, in_comment : bool) -> String)({
-  exn := Exception(
-    throw : (
-      _err -> {
-        assert(false, "fence formatter threw");
-        unwind(String.new());
-      }
-    )
-  );
-  format_yo_fences(src, `<fence-test>`, in_comment, exn)
+  match(
+    format_yo_fences(src, `<fence-test>`, in_comment),
+    .Ok(v) => v,
+    .Err(_err) => {
+      assert(false, "fence formatter threw");
+      String.new()
+    }
+  )
 });
 test("format_yo_fences: a ```yo block in Markdown is formatted", {
   src := String.from("# T\n\n```yo\nf :: (fn(a : i32) -> i32)((a + a));\nx := f(i32(1));   // aligned\n```\n");
