@@ -603,7 +603,7 @@ trait_constructor_params_of :: (fn(value : &Option(EvalValue), ty : &TypeValue) 
 );
 /// `Eq(Rhs)` for the trait constructor `name` with parameters `params`.
 trait_constructor_spelling :: (fn(name : &String, params : &ArrayList(String)) -> String)(
-  `${name}(${params.join(String.from(", "))})`
+  `${name}(${params.join(", ")})`
 );
 /// E0603 at a bound whose right side is a trait constructor given no
 /// arguments: `T <: Eq` is `T <: Eq(T)` (VERDICTS-84 §4). The example
@@ -620,7 +620,7 @@ bare_trait_constructor_bound_error :: (fn(tok : &Token, lhs : &String, name : &S
   with_code(
     format_error_message(
       tok,
-      `\`${name}\` takes ${count}, \`${trait_constructor_spelling(name, params)}\`, and none was given: a bound names the trait applied, as in \`${lhs} <: ${name}(${args.join(String.from(", "))})\`.`
+      `\`${name}\` takes ${count}, \`${trait_constructor_spelling(name, params)}\`, and none was given: a bound names the trait applied, as in \`${lhs} <: ${name}(${args.join(", ")})\`.`
     ),
     E_ARGUMENT_COUNT_MISMATCH
   )
@@ -1015,7 +1015,7 @@ require_expr_not_consumed :: (
           // expression node (a call node is re-evaluated when it becomes
           // the receiver/argument of an enclosing call). A genuine
           // use-after-move always has a
-          // DIFFERENT move site. Without this, `v1_copy.concat(v2).len()`
+          // DIFFERENT move site. Without this, `v1_copy.concat(v2.as_str()).len()`
           // reported 'use of moved value' with BOTH carets on the same
           // token (tests/imm_vec arms 14/17, surfaced by the Step-4a port).
           same_site := (
@@ -2872,7 +2872,7 @@ _arg_places :: (fn(arg : &AstExpr, named : bool, env : &Environment, ctx : &Eval
           path.push(match(fields_rev.get_cloned(ri), .Some(f) => f, .None => String.new()));
         });
         text := String.from("`");
-        text.push_string(ast_expr_to_string(arg));
+        text.push_str(ast_expr_to_string(arg).as_str());
         text.push_str("`");
         out.push(_ArgPlace(root_id : rv.*.id(), path : path, text : text, from_capture : false));
       }),
@@ -3237,7 +3237,7 @@ global_place_path :: (fn(place : &AstExpr, ctx : &EvalContext) -> GlobalPlacePat
   (ri : usize) = rev.len();
   while(ri > usize(0), {
     ri = (ri - usize(1));
-    path.push_string(&match(rev.get_cloned(ri), .Some(f) => f, .None => String.new()));
+    path.push_str(match(rev.get_cloned(ri), .Some(f) => f, .None => String.new()).as_str());
     path.push_str(".");
   });
   GlobalPlacePath(path : path, heap : heap, through_handle : through)
@@ -3267,7 +3267,7 @@ _global_path_display :: (fn(name : &String, path : &String) -> String)(
 /// `loc`) invalidates.
 _global_handle_conflict :: (fn(gv : &Variable, l : &GlobalHandleLend, what : &String, loc : &String, ctx : &EvalContext, exn : Exception) -> unit)({
   if(g_audit_global_lend, {
-    global_lend_audit_print(&`${global_lend_location(&l.at)} [global-conflict] global=${gv.*.*.name} key=${global_lend_key(&gv.*.*.token, &gv.*.*.name)} lend=${l.text.replace(" ", String.from("_"))} at=${loc}`);
+    global_lend_audit_print(&`${global_lend_location(&l.at)} [global-conflict] global=${gv.*.*.name} key=${global_lend_key(&gv.*.*.token, &gv.*.*.name)} lend=${l.text.replace(" ", "_")} at=${loc}`);
     return(());
   });
   raise_flow_violation(
@@ -3393,7 +3393,7 @@ global_require_mut :: (fn(gv : &Variable, tok : &Token, how : &String, ctx : &Ev
   if(g_audit_global_lend, {
     kind := if(_lb_is_cell_type(&variable_value_type(gv)), "handle", "value");
     storage := if(is_thread_local(&gv.*.*.token.*.module_path.*, &gv.*.*.name), "thread_local", "static");
-    global_lend_audit_print(&`${global_lend_location(tok)} [global-write] how=${how.replace(" ", String.from("-"))} kind=${kind} storage=${storage} marked=${if(marked, "yes", "no")} global=${gv.*.*.name} key=${global_lend_key(&gv.*.*.token, &gv.*.*.name)}`);
+    global_lend_audit_print(&`${global_lend_location(tok)} [global-write] how=${how.replace(" ", "-")} kind=${kind} storage=${storage} marked=${if(marked, "yes", "no")} global=${gv.*.*.name} key=${global_lend_key(&gv.*.*.token, &gv.*.*.name)}`);
   });
   if(marked, {
     return(());
@@ -3466,7 +3466,7 @@ judge_capture_fnmut_at_fn_slot :: (fn(tok : &Token, slot : &TypeValue, closure_t
         if(!names.is_empty(), {
           names.push_str(",");
         });
-        names.push_string(&`\`${b.label}\``);
+        names.push_str(`\`${b.label}\``.as_str());
       }),
       .None => ()
     );
@@ -3570,7 +3570,7 @@ binding_require_mut :: (fn(v : &Variable, tok : &Token, how : &String, ctx : &Ev
   });
   marked := is_mut_binding(&v.*.*.token, &v.*.*.name);
   if(g_audit_mut_bindings, {
-    global_lend_audit_print(&`${global_lend_location(tok)} [mut-binding] how=${how.replace(" ", String.from("-"))} kind=${_mut_binding_kind(v)} marked=${if(marked, "yes", "no")} binding=${v.*.*.name} key=${global_lend_key(&v.*.*.token, &v.*.*.name)}`);
+    global_lend_audit_print(&`${global_lend_location(tok)} [mut-binding] how=${how.replace(" ", "-")} kind=${_mut_binding_kind(v)} marked=${if(marked, "yes", "no")} binding=${v.*.*.name} key=${global_lend_key(&v.*.*.token, &v.*.*.name)}`);
     return(());
   });
   if(marked, {
@@ -4025,7 +4025,7 @@ audit_record_copy_trait :: (
     true => text
   );
   first := match(needs.get_cloned(usize(0)), .Some(n) => n, .None => String.new());
-  line := `${display_module_path(&site_tok.*.*.module_path.*)}:${(site_tok.*.*.row + u32(1)).to_string()}:${(site_tok.*.*.column + u32(1)).to_string()} [copy-trait] ${first} ${type_to_string(ty).replace(" ", String.from(""))} ${copy_path} source=${kind} needs=${needs.join(String.from(","))} \`${shown_text.replace("\n", String.from(" "))}\``;
+  line := `${display_module_path(&site_tok.*.*.module_path.*)}:${(site_tok.*.*.row + u32(1)).to_string()}:${(site_tok.*.*.column + u32(1)).to_string()} [copy-trait] ${first} ${type_to_string(ty).replace(" ", "")} ${copy_path} source=${kind} needs=${needs.join(",")} \`${shown_text.replace("\n", " ")}\``;
   match(
     pending_id,
     .Some(vid) => {
@@ -6136,7 +6136,7 @@ parse_raw_float :: (fn(raw : &String) -> Option(f64))({
   // loops, but C `atof` stops at the first `_` — strip them the way
   // `parse_raw_int` does (src/utils.yo), or `1_000.5` parses as `1.0`
   // (issues/fixed/an-underscore-in-a-float-literal-silently-truncates-the-value.md).
-  stripped := raw.replace(`_`, ``);
+  stripped := raw.replace(`_`, "");
   cs := stripped.to_cstr();
   match(
     cs.ptr(),
@@ -6369,7 +6369,7 @@ generic_fn_item_slot_help :: (fn(slot : &TypeValue, fn_text : &String) -> String
       names.push_str(", ");
     });
     lbl := match(labels.get_cloned(k), .Some(l) => l, .None => String.new());
-    names.push_string(if(lbl.len() > usize(0), lbl, if(labels.len() == usize(1), String.from("v"), `v${k.to_string()}`)));
+    names.push_str(if(lbl.len() > usize(0), lbl, if(labels.len() == usize(1), String.from("v"), `v${k.to_string()}`)).as_str());
   });
   params := if(labels.len() == usize(1), names.clone(), `(${names})`);
   `a generic function is instantiated only by a call; pass a closure that calls it: \`${params} => ${fn_text}(${names})\``
@@ -7583,7 +7583,7 @@ cell_rooted_place_of :: (fn(e0 : &AstExpr, env : &Environment, ctx : &EvalContex
   (ci : usize) = usize(0);
   while(ci < cell.len(), {
     cell_text.push_str(".");
-    cell_text.push_string(match(cell.get_cloned(ci), .Some(s) => s, .None => String.new()));
+    cell_text.push_str(match(cell.get_cloned(ci), .Some(s) => s, .None => String.new()).as_str());
     ci = (ci + usize(1));
   });
   Option(CellRootedPlace).Some(
@@ -7881,7 +7881,7 @@ _lb_raise_conflict :: (
                 if(keep.len() > usize(0), {
                   keep.push_str(", ");
                 });
-                keep.push_string(&l);
+                keep.push_str(l.as_str());
               }),
               .None => ()
             );
@@ -9150,7 +9150,7 @@ _bare_projection_tail_text :: (fn(e : &AstExpr) -> String)({
         if(i > usize(0), {
           arg_txts.push_str(", ");
         });
-        match(pargs.get_cloned(i), .Some(a) => arg_txts.push_string(ast_expr_to_string(&ast_expr_strip_borrow_marker(&a))), .None => ());
+        match(pargs.get_cloned(i), .Some(a) => arg_txts.push_str(ast_expr_to_string(&ast_expr_strip_borrow_marker(&a)).as_str()), .None => ());
         i = (i + usize(1));
       });
       `${callee_txt}(${arg_txts})`
@@ -9599,7 +9599,7 @@ _future_value_roots_into :: (fn(e : &AstExpr, env : &Environment, ctx : &EvalCon
               while(pi < fr.path.len(), pi = (pi + usize(1)), {
                 place.steps.push(fr.path(pi).clone());
                 place.text.push_str(".");
-                place.text.push_string(&fr.path(pi));
+                place.text.push_str(fr.path(pi).as_str());
               });
               out.push(OriginRootPlace(place : place, is_mut : fr.is_mut));
             },
@@ -9793,7 +9793,7 @@ n2b_roots_text :: (fn(roots : &ArrayList(OriginRootPlace)) -> String)({
     match(
       roots.get_cloned(i),
       .Some(r) => {
-        t.push_string(&r.place.root_name);
+        t.push_str(r.place.root_name.as_str());
         t.push_str("(");
         t.push_str(cond(r.is_mut => "mut", true => "imm"));
         t.push_str(")");
@@ -12603,7 +12603,7 @@ _join_comma :: (fn(parts : &ArrayList(String)) -> String)({
     if(i > usize(0), {
       out.push_str(", ");
     });
-    match(parts.get_cloned(i), .Some(x) => out.push_string(&x), .None => ());
+    match(parts.get_cloned(i), .Some(x) => out.push_str(x.as_str()), .None => ());
     i = (i + usize(1));
   });
   out
@@ -14521,7 +14521,7 @@ _check_drop_param_yield :: (fn(rv : &Variable, segs : &ArrayList(String), e : &A
       .Some(nt) => {
         cur = Rc.clone(nt);
         field_text.push_str(".");
-        field_text.push_string(&seg);
+        field_text.push_str(seg.as_str());
         if(type_nominal_drop_uses_roots(&cur, &ctx.std_path), {
           drops = true;
         });
@@ -14859,7 +14859,7 @@ _origin_list_text :: (fn(names : &SharedList(String)) -> String)({
     if(i > usize(0), {
       out.push_str(", ");
     });
-    out.push_string(match(names.get_cloned(i), .Some(n) => n, .None => String.new()));
+    out.push_str(match(names.get_cloned(i), .Some(n) => n, .None => String.new()).as_str());
   });
   out
 });

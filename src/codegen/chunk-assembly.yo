@@ -788,7 +788,7 @@ assemble_chunks :: (
       if(match(assigned.get_cloned(gi), .Some(x) => (x == mi), .None => false), {
         match(
           fn_ranges.get_cloned(gi),
-          .Some(fr) => body.push_string(_ca_dequalify_statics(_ca_slice(&code_bytes, fr.start_b, fr.end_b), &header_defined)),
+          .Some(fr) => body.push_str(_ca_dequalify_statics(_ca_slice(&code_bytes, fr.start_b, fr.end_b), &header_defined).as_str()),
           .None => ()
         );
       });
@@ -832,7 +832,7 @@ assemble_chunks :: (
         match(
           proto_map.get_cloned(&pname),
           .Some(sig) => {
-            protos.push_string(&sig);
+            protos.push_str(sig.as_str());
             protos.push_str(";\n");
           },
           .None => ()
@@ -848,17 +848,17 @@ assemble_chunks :: (
   //    verbatim (constructor block, RC helpers).
   decl_split := _ca_split_decl_defs(_ca_dequalify_statics(declarations.clone(), &header_defined));
   header_text := String.new();
-  header_text.push_string(headers.clone());
+  header_text.push_str(headers.as_str());
   header_text.push_str("\n");
-  header_text.push_string(decl_split.header_part.clone());
+  header_text.push_str(decl_split.header_part.as_str());
   header_text.push_str("\n");
-  header_text.push_string(&protos);
+  header_text.push_str(protos.as_str());
   header_text.push_str("\n");
   (h2 : usize) = usize(0);
   while(h2 < header_ranges.len(), {
     match(
       header_ranges.get_cloned(h2),
-      .Some(hr) => header_text.push_string(_ca_slice(&code_bytes, hr.start_b, hr.end_b)),
+      .Some(hr) => header_text.push_str(_ca_slice(&code_bytes, hr.start_b, hr.end_b).as_str()),
       .None => ()
     );
     h2 = (h2 + usize(1));
@@ -868,7 +868,7 @@ assemble_chunks :: (
     match(
       fn_ranges.get_cloned(r2),
       .Some(fr) => if(_ca_is_rc_helper(fr.c_name.clone()), {
-        header_text.push_string(_ca_slice(&code_bytes, fr.start_b, fr.end_b));
+        header_text.push_str(_ca_slice(&code_bytes, fr.start_b, fr.end_b).as_str());
       }),
       .None => ()
     );
@@ -880,24 +880,24 @@ assemble_chunks :: (
   while(ci2 < n, {
     body := String.new();
     if(ci2 == usize(0), {
-      body.push_string(globals.clone());
+      body.push_str(globals.as_str());
       body.push_str("\n");
-      body.push_string(residue_deq.clone());
+      body.push_str(residue_deq.as_str());
       // The relocated declarations-buffer definitions go LAST in chunk 0:
       // they call residue runtime functions, and following the residue means
       // every such definition precedes its use in this TU regardless of
       // whether a prototype was generated for it.
       body.push_str("\n");
-      body.push_string(decl_split.moved_part.clone());
+      body.push_str(decl_split.moved_part.as_str());
     });
     match(
       fns_texts.get_cloned(ci2),
-      .Some(ft) => body.push_string(&ft),
+      .Some(ft) => body.push_str(ft.as_str()),
       .None => ()
     );
     if(chunk_base.len() > usize(0), {
       cfile := chunk_base.clone();
-      cfile.push_string(_ca_pad3(ci2));
+      cfile.push_str(_ca_pad3(ci2).as_str());
       cfile.push_str(".c");
       match(
         _ca_patch_chunk_markers(&body, &cfile),

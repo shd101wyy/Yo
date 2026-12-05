@@ -112,13 +112,13 @@ _pad_runes :: (fn(out : &mut String, r : rune, count : usize) -> unit)({
 /// (lookahead D20), and a copy per measurement would land on every spec'd
 /// interpolation. A rune starts at every byte that is not a UTF-8
 /// continuation byte (`10xxxxxx`).
-_rune_start :: (fn(s : &String, p : usize) -> Option(usize))({
+_rune_start :: (fn(s : &str, p : usize) -> Option(usize))({
   n := s.len();
   (mut(i) : usize) = usize(0);
   (mut(seen) : usize) = usize(0);
   (mut(found) : Option(usize)) = .None;
   while((i < n) && found.is_none(), i = (i + usize(1)), {
-    if((s.byte_at(i) & u8(0xC0)) != u8(0x80), {
+    if((s.as_bytes()(i) & u8(0xC0)) != u8(0x80), {
       if(seen == p, {
         found = .Some(i);
       });
@@ -128,12 +128,12 @@ _rune_start :: (fn(s : &String, p : usize) -> Option(usize))({
   found
 });
 /// The number of runes in `s`, counted in place (see `_rune_start`).
-_rune_count :: (fn(s : &String) -> usize)({
+_rune_count :: (fn(s : &str) -> usize)({
   n := s.len();
   (mut(i) : usize) = usize(0);
   (mut(count) : usize) = usize(0);
   while(i < n, i = (i + usize(1)), {
-    if((s.byte_at(i) & u8(0xC0)) != u8(0x80), {
+    if((s.as_bytes()(i) & u8(0xC0)) != u8(0x80), {
       count = (count + usize(1));
     });
   });
@@ -375,7 +375,7 @@ _expected_from_stage :: (fn(stage : usize) -> String)({
       .Some(s) => s,
       .None => String.new()
     );
-    out.push_string(&p);
+    out.push_str(p.as_str());
   });
   out
 });
@@ -383,31 +383,31 @@ _expected_from_stage :: (fn(stage : usize) -> String)({
 /// truncate: `precision` means decimal places for numbers and a truncation
 /// length for text, so only the text path may apply it.
 _apply_width_into :: (
-  fn(out : &mut String, fill : rune, align : Option(Alignment), width : usize, text : &String, dflt : Alignment) -> unit
+  fn(out : &mut String, fill : rune, align : Option(Alignment), width : usize, text : &str, dflt : Alignment) -> unit
 )({
   // `width` is a CHARACTER count (the field doc says so, and Rust counts
   // chars here too), so the measurement is a rune count — otherwise
   // D4's byte flip would silently start padding `é` to two columns.
   len := _rune_count(text);
   cond(
-    (len >= width) => out.push_string(text),
+    (len >= width) => out.push_str(text),
     true => {
       padding := (width - len);
       al := match(align, .Some(a) => a, .None => dflt);
       match(
         al,
         .Left => {
-          out.push_string(text);
+          out.push_str(text);
           _pad_runes(out, fill, padding);
         },
         .Right => {
           _pad_runes(out, fill, padding);
-          out.push_string(text);
+          out.push_str(text);
         },
         .Center => {
           left := (padding / usize(2));
           _pad_runes(out, fill, left);
-          out.push_string(text);
+          out.push_str(text);
           _pad_runes(out, fill, padding - left);
         }
       );
@@ -444,7 +444,7 @@ impl(
   /// template's LITERAL spec (`` `${x:spec}` ``), where the spec was
   /// written; a spec computed at run time goes to `parse` (through
   /// `spec_begin`), which stays total.
-  validate : (fn(s : &String) -> Option(SpecInvalid))({
+  validate : (fn(s : &str) -> Option(SpecInvalid))({
     (mut(sink) : Self) = Self.empty();
     stop := _scan_spec(s, &mut sink);
     cond(
@@ -464,13 +464,13 @@ impl(
   /// Apply width/fill/alignment (and text truncation) to an already-rendered
   /// body. `dflt` is the alignment used when the spec did not give one —
   /// `Left` for text, `Right` for numbers, as in Rust.
-  pad : (fn(self : Self, body : &String, dflt : Alignment) -> String)({
+  pad : (fn(self : Self, body : &str, dflt : Alignment) -> String)({
     mut(out) := String.new();
     self.pad_into(&mut out, body, dflt);
     out
   }),
   /// `pad`, appending to `out` instead of returning a new `String`.
-  pad_into : (fn(self : Self, out : &mut String, body : &String, dflt : Alignment) -> unit)(
+  pad_into : (fn(self : Self, out : &mut String, body : &str, dflt : Alignment) -> unit)(
     match(
       self.precision,
       // `.N` on text is a truncation length in CHARACTERS. `_rune_start(body, p)` hands
@@ -481,10 +481,7 @@ impl(
       .Some(p) =>
         match(
           _rune_start(body, p),
-          .Some(cut) => {
-            text := body.substring(usize(0), cut);
-            _apply_width_into(out, self.fill, self.align, self.width, &text, dflt)
-          },
+          .Some(cut) => _apply_width_into(out, self.fill, self.align, self.width, &body(usize(0) .. cut), dflt),
           .None => _apply_width_into(out, self.fill, self.align, self.width, body, dflt)
         ),
       .None => _apply_width_into(out, self.fill, self.align, self.width, body, dflt)
@@ -494,13 +491,13 @@ impl(
   /// fill goes BETWEEN the sign/prefix and the digits, so `-0042` and
   /// `0x0000002a` are reachable. Otherwise this is ordinary right-aligned
   /// padding over the whole rendering.
-  pad_numeric : (fn(self : Self, sign : &String, prefix : &String, digits : &String) -> String)({
+  pad_numeric : (fn(self : Self, sign : &str, prefix : &str, digits : &str) -> String)({
     mut(out) := String.new();
     self.pad_numeric_into(&mut out, sign, prefix, digits);
     out
   }),
   /// `pad_numeric`, appending to `out` instead of returning a new `String`.
-  pad_numeric_into : (fn(self : Self, out : &mut String, sign : &String, prefix : &String, digits : &String) -> unit)({
+  pad_numeric_into : (fn(self : Self, out : &mut String, sign : &str, prefix : &str, digits : &str) -> unit)({
     // Same CHARACTER basis as `_apply_width_into` — the two are compared
     // against the same `self.width`, so they must measure the same thing.
     head_len := (_rune_count(sign) + _rune_count(prefix));
@@ -508,17 +505,17 @@ impl(
     use_zero := (self.zero && self.align.is_none());
     cond(
       (use_zero && (self.width > total_len)) => {
-        out.push_string(sign);
-        out.push_string(prefix);
+        out.push_str(sign);
+        out.push_str(prefix);
         _pad_runes(out, rune(u32(0x30)), self.width - total_len);
-        out.push_string(digits);
+        out.push_str(digits);
       },
       true => {
         (mut(whole) : String) = String.new();
-        whole.push_string(sign);
-        whole.push_string(prefix);
-        whole.push_string(digits);
-        _apply_width_into(out, self.fill, self.align, self.width, &whole, Alignment.Right)
+        whole.push_str(sign);
+        whole.push_str(prefix);
+        whole.push_str(digits);
+        _apply_width_into(out, self.fill, self.align, self.width, whole.as_str(), Alignment.Right)
       }
     );
   })

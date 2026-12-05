@@ -414,8 +414,8 @@ Tagged :: (fn(comptime(T) : Type) -> comptime(Type))(
   (`xs.push(xs.len())`), as is a write to a disjoint field. Move a copy (`eat(a.clone())`) or compute the
   later argument first (`k := reset(&mut p); peek(&p.s, k)`).
 - Two lends of one call may not overlap when one is `&mut` and both are rooted at the same value local
-  (either order): `s.push_string(&s)`, `f(&mut p, &p.name)`, `f(&mut p.name, &p)` — copy one side first
-  (`t := s.clone(); s.push_string(&t)`). Two `&` lends and disjoint fields pass; an `Rc` root is not a value
+  (either order): `s.push_str(s.as_str())`, `f(&mut p, &p.name)`, `f(&mut p.name, &p)` — copy one side first
+  (`t := s.clone(); s.push_str(t.as_str())`). Two `&` lends and disjoint fields pass; an `Rc` root is not a value
   root (`_check_call_value_root_overlap`, `src/evaluator/calls/function.yo`).
 
 ### `&mut` parameters

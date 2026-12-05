@@ -306,10 +306,10 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
       cond(
         (is_str_type(ty) || _is_comptime_string(ty)) => {
           lit := String.from("(__yo_str){ .ptr = (const uint8_t*)");
-          lit.push_string(_c_string_literal(raw.clone()));
+          lit.push_str(_c_string_literal(raw.clone()).as_str());
           lit.push_str(", .len = ");
           // __yo_str .len is BYTES.
-          lit.push_string(raw.len().to_string());
+          lit.push_str(raw.len().to_string().as_str());
           lit.push_str(" }");
           lit
         },
@@ -364,10 +364,10 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
                     any_field = true;
                     flabel := match(vflabels.get_cloned(fi), .Some(l) => l, .None => String.from(""));
                     inits.push_str(".");
-                    inits.push_string(sanitize_for_c_identifier(&flabel, false));
+                    inits.push_str(sanitize_for_c_identifier(&flabel, false).as_str());
                     inits.push_str(" = ");
-                    inits.push_string(fcode.clone());
-                    positional.push_string(&fcode);
+                    inits.push_str(fcode.as_str());
+                    positional.push_str(fcode.as_str());
                   });
                   fi = (fi + usize(1));
                 });
@@ -379,24 +379,24 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
           cond(
             is_ref => {
               out := String.from("__yo_new_");
-              out.push_string(&c_name);
+              out.push_str(c_name.as_str());
               out.push_str("_");
-              out.push_string(variant.clone());
+              out.push_str(variant.as_str());
               out.push_str("(");
-              out.push_string(&positional);
+              out.push_str(positional.as_str());
               out.push_str(")");
               out
             },
             true => {
               out := String.from("(");
-              out.push_string(&c_name);
+              out.push_str(c_name.as_str());
               out.push_str("){ .tag = ");
-              out.push_string(&variant_tag);
+              out.push_str(variant_tag.as_str());
               if(any_field, {
                 out.push_str(", .data = { .");
-                out.push_string(c_variant_member_name(variant.clone()));
+                out.push_str(c_variant_member_name(variant.clone()).as_str());
                 out.push_str(" = { ");
-                out.push_string(&inits);
+                out.push_str(inits.as_str());
                 out.push_str(" } }");
               });
               out.push_str(" }");
@@ -410,7 +410,7 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
       ty,
       Rc(.Tuple({ field_types })) => {
         out := String.from("(");
-        out.push_string(get_type_string(ty, context));
+        out.push_str(get_type_string(ty, context).as_str());
         out.push_str("){ ");
         n := fields.len();
         (i : usize) = usize(0);
@@ -425,9 +425,9 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
             });
             any_elem = true;
             out.push_str("._");
-            out.push_string(i.to_string());
+            out.push_str(i.to_string().as_str());
             out.push_str(" = ");
-            match(fields.get(i), .Some(fv) => out.push_string(recur(&fv, &fty, context)), .None => ());
+            match(fields.get(i), .Some(fv) => out.push_str(recur(&fv, &fty, context).as_str()), .None => ());
           });
           i = (i + usize(1));
         });
@@ -442,12 +442,12 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
       // (types/generation.yo), so the literal is the empty struct.
       Rc(.Array({ element })) => if(is_unit_type(&element.*), {
         out := String.from("(");
-        out.push_string(get_type_string(ty, context));
+        out.push_str(get_type_string(ty, context).as_str());
         out.push_str("){ }");
         out
       }, {
         out := String.from("(");
-        out.push_string(get_type_string(ty, context));
+        out.push_str(get_type_string(ty, context).as_str());
         out.push_str("){ .data = { ");
         n := elements.len();
         (i : usize) = usize(0);
@@ -455,7 +455,7 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
           if(i > usize(0), {
             out.push_str(", ");
           });
-          match(elements.get(i), .Some(ev) => out.push_string(recur(&ev, &element.*, context)), .None => ());
+          match(elements.get(i), .Some(ev) => out.push_str(recur(&ev, &element.*, context).as_str()), .None => ());
           i = (i + usize(1));
         });
         out.push_str(" } }");
@@ -484,15 +484,15 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
             uty := match(field_types.get(usize(0)), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
             uval := match(field_values.get(usize(0)), .Some(v) => v, .None => Rc.new(EvalValueNode.UnitVal));
             out := String.from("((");
-            out.push_string(&c_name);
+            out.push_str(c_name.as_str());
             out.push_str(")(");
-            out.push_string(recur(&uval, &uty, context));
+            out.push_str(recur(&uval, &uty, context).as_str());
             out.push_str("))");
             out
           },
           is_reference_semantics.* => {
             out := String.from("__yo_new_");
-            out.push_string(&c_name);
+            out.push_str(c_name.as_str());
             out.push_str("(");
             nf := field_types.len();
             (i : usize) = usize(0);
@@ -518,7 +518,7 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
                   out.push_str(", ");
                 });
                 any_arg = true;
-                match(field_values.get(i), .Some(fv) => out.push_string(recur(&fv, &fty, context)), .None => ());
+                match(field_values.get(i), .Some(fv) => out.push_str(recur(&fv, &fty, context).as_str()), .None => ());
               });
               i = (i + usize(1));
             });
@@ -527,7 +527,7 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
           },
           true => {
             out := String.from("(");
-            out.push_string(&c_name);
+            out.push_str(c_name.as_str());
             out.push_str("){ ");
             n := field_names.len();
             (i : usize) = usize(0);
@@ -546,9 +546,9 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
                 any = true;
                 flabel := match(field_names.get_cloned(i), .Some(l) => l, .None => String.from(""));
                 out.push_str(".");
-                out.push_string(c_field_name(ty, &flabel));
+                out.push_str(c_field_name(ty, &flabel).as_str());
                 out.push_str(" = ");
-                match(field_values.get(i), .Some(fv) => out.push_string(recur(&fv, &fty, context)), .None => ());
+                match(field_values.get(i), .Some(fv) => out.push_str(recur(&fv, &fty, context).as_str()), .None => ());
               });
               i = (i + usize(1));
             });
@@ -585,7 +585,7 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
         .Some(cn) => cn,
         .None => {
           c := String.from("/* Error: no C type name for ");
-          c.push_string(type_to_string(&t.*));
+          c.push_str(type_to_string(&t.*).as_str());
           c.push_str(" */");
           c
         }
@@ -600,7 +600,7 @@ generate_comptime_value :: (fn(value : &EvalValue, ty : &TypeValue, context : &m
       .Some(cn) => cn,
       .None => {
         c := String.from("/* Error: no C function name for func value ");
-        c.push_string(&__fvd1.*.*.func_id);
+        c.push_str(__fvd1.*.*.func_id.as_str());
         c.push_str(" */");
         c
       }

@@ -46,7 +46,7 @@ get_global_cache_dir :: (fn() -> String)({
     .Err(_) => {
       match(
         env.var(String.from("XDG_CACHE_HOME")),
-        .Ok(d) => d.concat(String.from("/yo")),
+        .Ok(d) => d.concat("/yo"),
         .Err(_) =>
           cond(
             (platform == Platform.Windows) => {
@@ -55,15 +55,15 @@ get_global_cache_dir :: (fn() -> String)({
                 .Ok(p) => p,
                 .Err(_) => match(
                   home_dir(),
-                  .Some(h) => h.to_string().concat(String.from("/AppData/Local")),
+                  .Some(h) => h.to_string().concat("/AppData/Local"),
                   .None => String.from("C:/Users/Default/AppData/Local")
                 )
               );
-              local_app_data.concat(String.from("/yo/cache"))
+              local_app_data.concat("/yo/cache")
             },
             true => match(
               home_dir(),
-              .Some(h) => h.to_string().concat(String.from("/.cache/yo")),
+              .Some(h) => h.to_string().concat("/.cache/yo"),
               .None => String.from("~/.cache/yo")
             )
           )
@@ -81,7 +81,7 @@ get_context_dir :: (fn(cache_root : &String) -> String)(
 INTEGRITY_PREFIX :: "sha256-";
 /// `<cache_root>/store/sha256` — the package trees, one directory per hash.
 get_store_dir :: (fn(cache_root : &String) -> String)(
-  cache_root.concat(String.from("/store/sha256"))
+  cache_root.concat("/store/sha256")
 );
 _is_lower_hex :: (fn(s : &String) -> bool)({
   bytes := s.clone();
@@ -113,7 +113,7 @@ store_tree_dir :: (fn(cache_root : &String, integrity : &String) -> Result(Strin
   });
   dir := get_store_dir(cache_root);
   dir.push_str("/");
-  dir.push_string(&hex);
+  dir.push_str(hex.as_str());
   Result(String, String).Ok(dir)
 });
 /// `<tree dir>.verified` — a sibling file written after a full hash of the
@@ -122,11 +122,11 @@ store_tree_dir :: (fn(cache_root : &String, integrity : &String) -> Result(Strin
 /// re-hashes a stored tree on EVERY reuse — a marker standing beside a
 /// mutated inner file used to make `yo install --locked` trust the mutation.
 store_verified_marker :: (fn(tree_dir : &String) -> String)(
-  tree_dir.concat(String.from(".verified"))
+  tree_dir.concat(".verified")
 );
 /// `<cache_root>/git` — the bare mirrors.
 get_git_mirrors_dir :: (fn(cache_root : &String) -> String)(
-  cache_root.concat(String.from("/git"))
+  cache_root.concat("/git")
 );
 /// The hex SHA-256 of a remote URL — the file-system name every per-remote
 /// artifact (mirror, tag index) is filed under.
@@ -137,13 +137,13 @@ url_key :: (fn(url : &String) -> String)(
 git_mirror_dir :: (fn(cache_root : &String, url : &String) -> String)({
   dir := get_git_mirrors_dir(cache_root);
   dir.push_str("/");
-  dir.push_string(url_key(url));
+  dir.push_str(url_key(url).as_str());
   dir.push_str(".git");
   dir
 });
 /// `<cache_root>/index` — the per-remote `ls-remote` answers.
 get_index_dir :: (fn(cache_root : &String) -> String)(
-  cache_root.concat(String.from("/index"))
+  cache_root.concat("/index")
 );
 /// `<cache_root>/index/<sha256(url)>.tags` — the last `git ls-remote --tags`
 /// output for `url`, rewritten every online run and the ONLY tag source under
@@ -151,20 +151,20 @@ get_index_dir :: (fn(cache_root : &String) -> String)(
 tags_index_path :: (fn(cache_root : &String, url : &String) -> String)({
   p := get_index_dir(cache_root);
   p.push_str("/");
-  p.push_string(url_key(url));
+  p.push_str(url_key(url).as_str());
   p.push_str(".tags");
   p
 });
 /// `<cache_root>/store.lock` — held (`flock`) around every store and mirror
 /// mutation, so two installs never extract into the same name at once.
 store_lock_path :: (fn(cache_root : &String) -> String)(
-  cache_root.concat(String.from("/store.lock"))
+  cache_root.concat("/store.lock")
 );
 /// `<cache_root>/projects` — one absolute project directory per line, every
 /// project `yo install` has resolved; `yo cache gc` keeps what their locks
 /// reference and forgets projects that no longer exist.
 projects_registry_path :: (fn(cache_root : &String) -> String)(
-  cache_root.concat(String.from("/projects"))
+  cache_root.concat("/projects")
 );
 /// Create the store, mirror and index directories and return the cache root.
 ensure_cache_layout :: (fn(io : Io) -> Impl(Future(Result(String, AnyError), Io)))(
@@ -178,11 +178,11 @@ ensure_cache_layout :: (fn(io : Io) -> Impl(Future(Result(String, AnyError), Io)
 );
 /// Return the global versioned Yo installations cache directory (`<cache_root>/versions`).
 get_global_versions_cache_dir :: (fn() -> String)(
-  get_global_cache_dir().concat(String.from("/versions"))
+  get_global_cache_dir().concat("/versions")
 );
 /// Return the cache directory for a specific Yo version.
 get_version_cache_dir :: (fn(version : &String) -> String)(
-  get_global_versions_cache_dir().concat(String.from("/")).concat(version)
+  get_global_versions_cache_dir().concat("/").concat(version.as_str())
 );
 /// Return the INSTALL root that `scripts/install.sh` lays versions out under —
 /// `<prefix>/lib/yo` — or `.None` when this binary was not script-installed.

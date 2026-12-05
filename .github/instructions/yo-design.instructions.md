@@ -37,7 +37,7 @@ Spelling (what parses) lives in `yo-syntax.instructions.md`; this file holds sem
 - A `"..."` literal is `str` (a builtin byte view; never use `str` as a name). A template string is a `String` (UTF-8, owned); `${...}` takes any `Display` value. Literal typing and escapes: yo-syntax "Strings".
 - **`String` is a value; copies are explicit `clone()`; copy-on-write is out** (`plans/archive/STRING_VALUE_SEMANTICS.md`).
   - `String` is `newtype(_bytes : ArrayList(u8))`. `t := s` moves (a later use of `s` is E0901 naming `s.clone()`); nothing shares a buffer; `String` is `Send`/`Sync`.
-  - Every mutator (`push_str`, `push_string`, `push_byte`, `push`, `reserve`, `clear`, `truncate`, `insert_str`, `insert`, `remove`, `pop`) takes `self : &mut Self` and writes in place.
+  - Every mutator (`push_str`, `push_byte`, `push`, `reserve`, `clear`, `truncate`, `insert_str`, `insert`, `remove`, `pop`) takes `self : &mut Self` and writes in place.
   - Writing through a borrowed copy (a by-value parameter, a `for`/`match` binding) is E0908: take `x : &mut String`, return the new string, or clone into a local. `for(&mut xs, s => s.push_str("!"))` and `xs(i).push_str("!")` write elements in place.
   - Bytes are copied or moved, never lent: `to_bytes()` (copy), `into_bytes()` (moves out), `from_bytes(sink(bytes))` / `from_utf8(sink(bytes))`; read in place with `len()`, `byte_at(i)`, `get_byte(i) -> Option(u8)`, `bytes()`. `String`'s `Index(usize)` is read-only (`s(i)` reads a byte; `s(i) = b` is an error naming `IndexMut`, since a byte write could break UTF-8).
   - A template string of two or more parts is one `Formatter`: every part writes into it through `Display.fmt` (a `String` part by borrow); a one-part template is `to_string()`.

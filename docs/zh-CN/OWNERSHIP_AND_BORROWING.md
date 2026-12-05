@@ -415,10 +415,10 @@ reset :: (fn(p : &Point) -> unit)({
 - 后面的实参不能**移动**该位置、给它赋值或以 `&mut` 借出它（E0910）：在 `sync(&mut a, eat(a))` 中，
   被调用方会在 `eat` 消耗了 `a` 之后看到它。请在调用之前算好这样的实参：
   `n := eat(a.clone()); sync(&mut a, n)`。
-- 同一次调用借出的两个位置，当其中之一以 `&mut` 借出时不能重叠（E0910）：`s.push_string(&s)`、
+- 同一次调用借出的两个位置，当其中之一以 `&mut` 借出时不能重叠（E0910）：`s.push_str(s.as_str())`、
   `f(&mut p, &p.name)` 与 `swap(&mut x, &mut x)` 都被拒绝，因为被调用方会在读取一个的同时写另一个。
   两个 `&` 借出可以重叠，不相交的字段互相独立（`f(&mut p.a, &p.b)`）。先拷贝其中一侧：
-  `t := s.clone(); s.push_string(&t)`。
+  `t := s.clone(); s.push_str(t.as_str())`。
 
 ### 重新指向：游标遍历
 
