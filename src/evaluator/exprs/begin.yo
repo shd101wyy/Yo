@@ -1717,6 +1717,18 @@ _stmt_always_exits :: (fn(e : &AstExpr) -> bool)(
     )
   )
 );
+/// A `cond` or `match` statement (an `if` through its recorded expansion)
+/// whose evaluation recorded a control flow: every arm the evaluator kept
+/// leaves the block, so the statement produces no value even though it types
+/// as what it returns. `_stmt_always_exits` reads the source form and cannot
+/// see this when a compile-time condition dropped the arms that fall through:
+/// `if(platform == Platform.Windows, { return(.Ok(())); })` built for Windows
+/// keeps only its returning arm.
+_evaluated_branch_always_exits :: (fn(evaluated : &AstExpr, info : &ExprInfo) -> bool)({
+  node := match(_expansion_of(evaluated, info), .Some(x) => x, .None => Rc.clone(evaluated.*));
+  is_branch := (ast_expr_is_fn_call_of(&node, BK_COND, .None) || ast_expr_is_fn_call_of(&node, BK_MATCH, .None));
+  is_branch && has_any_control_flow(info.control_flow())
+});
 _must_use_kind :: (fn(stmt : &AstExpr, ty : &TypeValue) -> Option(String))({
   if(ast_expr_is_fn_call_of(stmt, BK_ASSIGN, .None) || ast_expr_is_fn_call_of(stmt, BK_INIT_ASSIGN, .None) || ast_expr_is_fn_call_of(stmt, BK_CONST, .None), {
     return(Option(String).None);
@@ -2523,7 +2535,7 @@ _evaluate_begin_expression_impl :: (
           match(
             &ev_info_opt,
             .Some(mu_info) => match(
-              _must_use_kind(&evaluated, &mu_info.ty()),
+              if(_evaluated_branch_always_exits(&evaluated, mu_info), Option(String).None, _must_use_kind(&evaluated, &mu_info.ty())),
               .Some(mu_kind) => {
                 // A borrowing future cannot be discarded (§3.13 A2): `_ :=`
                 // binds it, which is an error of its own.
