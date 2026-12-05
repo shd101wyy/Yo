@@ -10,9 +10,9 @@
 //! scoped children, plus the three windows of the ruling's §4: a parent
 //! aborted while it joins a child that is mid-read, a `timeout` of a join
 //! that elapses while the child is mid-read, and a handle captured by an
-//! `io.async` body that is aborted before it joins. `_sselect` and
-//! `_stimeout` are `select` and `timeout` written on scoped children, as
-//! AFA-6 writes std's. Each case runs on io_uring and on the epoll fallback.
+//! `io.async` body that is aborted before it joins. They run through
+//! `std/async`'s `select` and `timeout`, whose operands are scoped children
+//! (AFA-6). Each case runs on io_uring and on the epoll fallback.
 //! A read whose cancellation is asynchronous (io_uring) is the window: before
 //! the walk waited for it, the kernel wrote the pipe's bytes into the buffer
 //! after the holder's join returned.
@@ -28,86 +28,15 @@ fcntl_io :: import("std/sys/fcntl");
 { O_NONBLOCK } :: import("std/sys/constants");
 { sleep } :: import("std/sys/timer");
 { write, read } :: import("std/libc/unistd");
-{ timeout, Selected } :: import("std/async");
+{ timeout, select } :: import("std/async");
 { yield_now } :: import("std/async/waker");
 { Duration } :: import("std/time/duration");
-_externs :: import("std/sys/externs");
-IO_future :: import("std/sys/future.yo");
 { ArrayList } :: import("std/collections/array-list");
 { TcpListener, TcpStream } :: import("std/net/tcp");
 { SocketAddr } :: import("std/net/addr");
 { BufReader } :: import("std/io/bufio");
 { RefCell } :: import("std/sync/refcell");
 
-/// `select` on scoped children: the first operand to complete wins, the
-/// other is aborted, and both are joined before the future resolves.
-_sselect :: (
-  fn(generic(A : Type, B : Type), first : Impl(Future(A, Io)), second : Impl(Future(B, Io)), io : Io) -> Impl(Future(Option(Selected(A, B)), Io))
-)(
-  io.async({ first, second }(io : Io) => {
-    a := io.spawn_scoped(first);
-    b := io.spawn_scoped(second);
-    // 0: undecided, 1: the first completed, 2: the second, 3: both aborted.
-    (mut(decided) : u8) = u8(0);
-    while(decided == u8(0), {
-      sa := a.state();
-      sb := b.state();
-      cond(
-        (sa == FutureState.Completed) => {
-          decided = u8(1);
-        },
-        (sb == FutureState.Completed) => {
-          decided = u8(2);
-        },
-        ((sa == FutureState.Aborted) && (sb == FutureState.Aborted)) => {
-          decided = u8(3);
-        },
-        true => {
-          w := IO_future.park(io);
-          if(sa != FutureState.Aborted, {
-            unsafe(_externs.__yo_join_wait_add(&w, a.as_ptr()));
-          });
-          if(sb != FutureState.Aborted, {
-            unsafe(_externs.__yo_join_wait_add(&w, b.as_ptr()));
-          });
-          _w := io.await(w);
-        }
-      );
-    });
-    if(decided != u8(1), {
-      a.abort();
-    });
-    if(decided != u8(2), {
-      b.abort();
-    });
-    ra := io.await(a.join(io));
-    rb := io.await(b.join(io));
-    cond(
-      (decided == u8(1)) => match(ra, .Some(v) => .Some(.First(v)), .None => .None),
-      (decided == u8(2)) => match(rb, .Some(v) => .Some(.Second(v)), .None => .None),
-      true => .None
-    )
-  })
-);
-/// `timeout` on scoped children: `.Some(v)` when `fut` finishes within
-/// `ms`, `.None` when the deadline fires first and the operand is aborted.
-_stimeout :: (fn(generic(T : Type), fut : Impl(Future(T, Io)), ms : u64, io : Io) -> Impl(Future(Option(T), Io)))(
-  io.async({ fut, ms }(io : Io) => {
-    child := io.spawn_scoped(fut);
-    deadline := io.spawn_scoped(io.async((io : Io) => io.await(sleep(ms, io))));
-    w := IO_future.park(io);
-    unsafe(_externs.__yo_join_wait_add(&w, child.as_ptr()));
-    unsafe(_externs.__yo_join_wait_add(&w, deadline.as_ptr()));
-    _w := io.await(w);
-    s := child.state();
-    if((s != FutureState.Completed) && (s != FutureState.Aborted), {
-      child.abort();
-    });
-    deadline.abort();
-    _d := io.await(deadline.join(io));
-    io.await(child.join(io))
-  })
-);
 _read_into :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32, Io)))(
   io.async((e : Io) => e.await(file.read(fd, buf, u32(256), u64.MAX, e), e))
 );
@@ -120,17 +49,17 @@ _nap_long :: (fn(io : Io) -> Impl(Future(i32, Io)))(
 );
 /// `q6h`: the holder awaits a scoped `select` whose read operand is queued.
 _select_holder :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32, Io)))(
-  io.async((e : Io) => match(e.await(_sselect(_read_into(fd, buf, e), _nap_long(e), e)), .Some(_) => i32(1), .None => i32(0)))
+  io.async((e : Io) => match(e.await(select(_read_into(fd, buf, e), _nap_long(e), e)), .Some(_) => i32(1), .None => i32(0)))
 );
 /// `p4`, the join window: the other operand completes at once, so the
 /// `select` has aborted its read and is JOINING it when the holder is
 /// aborted: the join future holds the read's handle as a capture.
 _join_window_holder :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32, Io)))(
-  io.async((e : Io) => match(e.await(_sselect(_read_into(fd, buf, e), _ready_now(e), e)), .Some(_) => i32(1), .None => i32(0)))
+  io.async((e : Io) => match(e.await(select(_read_into(fd, buf, e), _ready_now(e), e)), .Some(_) => i32(1), .None => i32(0)))
 );
 /// `p5`: the holder awaits a scoped `timeout` of the read.
 _timeout_holder :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32, Io)))(
-  io.async((e : Io) => match(e.await(_stimeout(_read_into(fd, buf, e), u64(1000), e)), .Some(_) => i32(1), .None => i32(0)))
+  io.async((e : Io) => match(e.await(timeout(_read_into(fd, buf, e), Duration.from_millis(i64(1000)), e)), .Ok(_) => i32(1), .Err(_) => i32(0)))
 );
 /// The ruling's §4, item 2: the holder is aborted while it awaits the join of
 /// a child that is mid-read and was not aborted first.
@@ -345,7 +274,7 @@ _nested_select_read_does_not_write_after_select :: (fn(io : Io) -> unit)({
       }
     );
     reader := BufReader(TcpStream).with_capacity(s, usize(4096));
-    r := io.await(_sselect(_stimeout(_line_of(&reader, io), u64(1000), io), _seven(io), io));
+    r := io.await(select(timeout(_line_of(&reader, io), Duration.from_millis(i64(1000)), io), _seven(io), io));
     assert(match(r, .Some(.Second(v)) => (v == i32(7)), _ => false), "the ready operand wins");
     // The select is over: nothing borrows the reader. Free its buffer.
     back := reader.into_inner();

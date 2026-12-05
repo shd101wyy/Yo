@@ -1037,13 +1037,12 @@ instantiation like any generic, so its body can only await the operand or
 capture it into the Future it returns. A by-value Future parameter of a
 function that does not return a Future still rejects one (E0909).
 
-`timeout` and `select` start their operands with `unsafe(io.spawn(fut, io))`.
-Spawning a borrowing Future is E0909 in safe code, because the task could
-outlive the borrow. Inside an `unsafe(...)` region, in a file that declares
-`pragma(Pragma.AllowUnsafe)`, `io.spawn` accepts one: the code vouches that
-the task ends before the borrow does, as `std/async`'s scoped child tasks do
-by aborting and joining the task on every path and aborting it when the
-combinator's own Future is dropped.
+`timeout` and `select` start their operands with `io.spawn_scoped(fut)`.
+A scoped child's handle stays in the frame that started it and is joined on
+every path out of its block, so the child cannot outlive what its Future
+borrows. Its task block is a field of that frame, so starting it allocates
+nothing. Spawning a borrowing Future with `io.spawn` is E0909, because that
+task could outlive the borrow.
 
 ## Event Loop
 

@@ -907,11 +907,10 @@ export(main);
 像所有泛型一样按实例检查，所以它的函数体只能 await 这个操作数，或者把它捕获进自己返回的
 Future。结果不是 Future 的函数的按值 Future 参数仍然拒绝借用的 Future（E0909）。
 
-`timeout` 和 `select` 用 `unsafe(io.spawn(fut, io))` 启动它们的操作数。在安全代码中 spawn
-借用的 Future 是 E0909，因为任务可能比借用活得更久。在声明了 `pragma(Pragma.AllowUnsafe)`
-的文件中，`unsafe(...)` 区域内的 `io.spawn` 接受借用的 Future：由代码保证任务在借用结束之前
-结束，`std/async` 的有作用域子任务就是这样做的：在每条路径上 abort 并 join 该任务，并在组合器
-自己的 Future 被丢弃时 abort 它。
+`timeout` 和 `select` 用 `io.spawn_scoped(fut)` 启动它们的操作数。有作用域子任务的句柄留在
+启动它的帧里，并在离开其所在块的每条路径上被 join，所以子任务不会比它的 Future 所借用的东西
+活得更久。它的任务块是该帧的一个字段，所以启动它不分配内存。用 `io.spawn` spawn 借用的
+Future 是 E0909，因为那个任务可能比借用活得更久。
 
 ## 事件循环
 
