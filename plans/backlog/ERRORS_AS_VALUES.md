@@ -320,7 +320,7 @@ the pack; `issues/2026-12-02-a-one-element-array-literal-is-read-as-a-slice-type
 | statements that pass a local handler together with another handler (F1) | 0 |
 | `Drop` impls that install a handler or unwind (F5) | 0 |
 | definitions with a contract clause and an `unwind(` (F8; `tests/` too) | 0 |
-| uses of `IoExn` in `src/` (`git grep -nw IoExn -- src`, comments excluded) | falls to 0; baseline 72 at E-3d (after E-4b) |
+| uses of `IoExn` in `src/` (`git grep -nw IoExn -- src`, comments excluded) | falls to 0; baseline 64 at E-3d (after E-4a and E-4b) |
 
 The baseline on `06c6306f3`: 97 handler installs and 152 uses in `src/`, 1 and
 1 in `std/`, and the three zeros. The installs fall to 0 as each directory
