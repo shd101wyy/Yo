@@ -17,7 +17,7 @@
 { read_file_sync } :: import("../manifest.yo");
 { Emitter } :: import("../emitter.yo");
 { is_newtype_type } :: import("../types/guards.yo");
-{ AnyError, Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { Environment } :: import("../env.yo");
 { EvalContext, force_pending_count } :: import("../evaluator/context.yo");
 { CodeGenContext, set_on_demand_declare_fn, can_optimize_as_nullable_pointer, can_optimize_as_simple_enum, std_io_type } :: import("./utils/index.yo");
@@ -294,8 +294,8 @@ static inline void __yo_sm_pools_drain(void) {
 MIN_CHUNK_BYTES :: usize(4194304);
 compile_module :: (fn(module_value : &EvalValue, info : &mut ExprInfoTable, target : &TargetInfo, allocator : &String, heap_size : usize, max_frame_size : usize, debug_heap : bool, debug_parallelism : bool, debug_async_await : bool, is_library : bool, eval_ctx : &mut EvalContext, module_env : &Environment, chunk_parts_out : &mut ArrayList(String), emit_chunks : usize, chunk_auto_cap : usize, chunk_by_module : bool, code_spill_path : &String, line_directives : bool, line_c_name : &String, chunk_name_base : &String, code_spilled_out : &mut usize) -> Result(ArrayList(String), AnyError))({
   // Emitters record their errors (codegen_fatal, codegen_user_error); each
-  // emission phase below ends with `raise_codegen_error(exn)`, which throws
-  // the first one through this compile's exn (a clean rc=1).
+  // emission phase below ends with `try(raise_codegen_error())`, which
+  // returns the first one as this compile's `Err` (a clean rc=1).
   clear_codegen_error();
   // Wire the mutual-recursion indirections before any collection / body walk.
   register_collect_type();
@@ -375,7 +375,7 @@ compile_module :: (fn(module_value : &EvalValue, info : &mut ExprInfoTable, targ
     debug_knob(`YO_CODEGEN_KEEP`),
     .Some(keep_path) => {
       keep := HashSet(usize).new();
-      keep_text := String.from_bytes(match(read_file_sync(&keep_path), .Ok(v) => v, .Err(err) => return(.Err(err))));
+      keep_text := String.from_bytes(try(read_file_sync(&keep_path)));
       keep_lines := keep_text.split(String.from("\n"));
       (kli : usize) = usize(0);
       while(kli < keep_lines.len(), {
@@ -430,7 +430,7 @@ typedef enum {
   );
   // Auto-derive the __yo_drop_glue (recursive RC-field drop) for RC struct types lacking
   // one, so freeing them drops their RC fields (runtime calls header.dispose_fn). The
-  // RC-function synthesis is deferred until here; it runs with the threaded ctx/exn. Must precede
+  // RC-function synthesis is deferred until here; it runs with the threaded ctx. Must precede
   // function declarations + constructor emission (which read get_dispose_function_for_type).
   try(collect_dispose_methods(&mut ctx.base, eval_ctx, module_env, info));
   // A `Drop` body, and every function only it reaches, is first registered by

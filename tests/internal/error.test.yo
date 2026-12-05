@@ -16,7 +16,6 @@ import("std/fmt");
 { TokenKind, Token, TokenData } :: import("../../src/token.yo");
 json :: import("std/encoding/json");
 { assert, panic } :: import("std/assert");
-{ Exception } :: import("std/error");
 { codegen_fatal, raise_codegen_error, clear_codegen_error } :: import("../../src/codegen/constants.yo");
 {
   TokenAndError,
@@ -193,10 +192,9 @@ test("format_coded_error carries the raise site's code with no span block", {
 test("codegen_fatal records an E1301-coded diagnostic", {
   clear_codegen_error();
   codegen_fatal(`emitter reached a builtin with the wrong arity`);
-
   match(
     raise_codegen_error(),
-    .Ok(v) => v,
+    .Ok(()) => assert(false, "raise_codegen_error must return the recorded error"),
     .Err(err) => {
       clear_codegen_error();
       match(
@@ -218,10 +216,8 @@ test("codegen_fatal records an E1301-coded diagnostic", {
         ),
         .None => assert(false, `the ICE must be a coded YoError, got: ${err.*}`)
       );
-      return(());
     }
   );
-  assert(false, "raise_codegen_error must throw once an error is recorded");
 });
 // ─── the code field renders as [EXXXX] (filled by P2) ────────────────────────
 test("a coded diagnostic renders error[E0308] in both renderers", {
