@@ -1544,12 +1544,15 @@ static void __yo_sm_stack_release(void* sm, void (*dispose)(void*), size_t size)
 // whoever drops it, runs its dispose and hands the bytes to this owner, whose
 // free gives nothing back (the bytes are the frame's): it marks the slot
 // empty (a zero count) and poisons it under ASan.
+static inline void __yo_scoped_slot_empty(void* obj, size_t span, size_t size) {
+  ((__yo_ref_header_t*)obj)->ref_count = 0;
+  __YO_FRAME_POISON((char*)obj - span, span + size);
+}
 static void __yo_scoped_slot_free(void* ctx, void* raw, size_t size, size_t align) {
   (void)ctx;
   // \`align\` is the block's (__yo_rc_cell_block_align), which gives the span.
   size_t span = align > __YO_RC_CELL_PREFIX_SIZE ? align : __YO_RC_CELL_PREFIX_SIZE;
-  ((__yo_ref_header_t*)((char*)raw + span))->ref_count = 0;
-  __YO_FRAME_POISON(raw, size);
+  __yo_scoped_slot_empty((char*)raw + span, span, size - span);
 }
 static const __yo_alloc_vtable_t __yo_scoped_slot_vtable = { NULL, NULL, __yo_scoped_slot_free };
 
@@ -1579,7 +1582,7 @@ static inline bool __yo_task_in_frame_slot(void* fut) {
 // A frame with a scoped child's slot is released: the child was joined, or
 // the abort walk dropped its handle and waited until it was released, so the
 // slot is empty. The bytes go back unpoisoned, like the await slot's union.
-static void __yo_scoped_slot_release(void* slot, size_t size, size_t align) {
+static inline void __yo_scoped_slot_release(void* slot, size_t size, size_t align) {
   size_t span = __YO_SCOPED_SLOT_SPAN(align);
   __YO_FRAME_UNPOISON(slot, span + size);
   if (((__yo_ref_header_t*)((char*)slot + span))->ref_count & __YO_RC_COUNT) {
@@ -1594,16 +1597,22 @@ static void __yo_scoped_slot_release(void* slot, size_t size, size_t align) {
 // The consumed ScopedJoinHandle's reference, at the end of its join. An
 // embedded child has been released by everything else by then (an aborted
 // one retires only once released, see the abort hook), so the handle holds
-// its last reference.
+// its last reference: the child's dispose runs here and its slot is empty.
 static void __yo_scoped_join_release(void* fut) {
-  if (__yo_task_in_frame_slot(fut) && (((__yo_ref_header_t*)fut)->ref_count & __YO_RC_COUNT) != 1) {
+  if (!__yo_task_in_frame_slot(fut)) {
+    __yo_decr_rc(fut);
+    return;
+  }
+  if ((((__yo_ref_header_t*)fut)->ref_count & __YO_RC_COUNT) != 1) {
     fflush(stdout); fprintf(stderr,
       "panic: a scoped child task is still referenced after its join (an Io "
       "whose spawn deferred the task, or kept a reference to it)\\n");
     fflush(stderr);
     __yo_abort();
   }
-  __yo_decr_rc(fut);
+  (void)__yo_dispose_dispatch(fut);  // keeps no tagged block
+  const __yo_alloc_extent_t* ext = (const __yo_alloc_extent_t*)((char*)fut - __YO_RC_CELL_PREFIX_SIZE);
+  __yo_scoped_slot_empty(fut, __yo_rc_cell_prefix_span(ext->align), ext->size);
 }
 
 // Cancel a spawned task (JoinHandle.abort).
