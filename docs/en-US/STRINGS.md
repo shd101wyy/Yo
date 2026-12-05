@@ -215,6 +215,11 @@ Nothing converts a `&String` to a `&str` at a parameter: `takes(&s)` where
 `takes` wants a `&str` is E0601, and its repair writes `takes(s.as_str())`
 (`yo fix` applies it; a `&String` value `r` becomes `r.as_str()` the same way).
 
+std's own text parameters are `&str`: `push_str`, `concat`, `insert_str`,
+`replace`'s new value, the separator of `join`, `StringBuilder.write_str` and
+`write_line`, and `std/fmt`'s padding. A literal fits as it is
+(`items.join(", ")`) and a `String` lends its text (`s.push_str(t.as_str())`).
+
 The view borrows the string. While it is live the string is frozen: a write
 such as `push_str`, a move or a `drop` is E0911. A function returns it as a
 `&str` borrowed from its `&String` parameter. It is never `&(str, static)`: a
