@@ -584,16 +584,16 @@ The following standard library types implement the `Index` trait:
 (mut(list) : ArrayList(i32)) = ArrayList(i32).new();
 list.push(i32(42));
 v := list(usize(0)); // 42
-addr_of(list(usize(0))).* = i32(99); // mutate in place
+list(usize(0)) = i32(99); // mutate in place
 ```
 
 #### HashMap(K, V) — `Index(K)`
 
 ```yo
-(map : HashMap(i32, i32)) = HashMap(i32, i32).new();
+(mut(map) : HashMap(i32, i32)) = HashMap(i32, i32).new();
 map.insert(i32(1), i32(100));
 v := map(i32(1)); // 100
-addr_of(map(i32(1))).* = i32(999); // mutate in place
+map(i32(1)) = i32(999); // mutate in place
 // map(i32(99))                 // panics: key not found
 ```
 
@@ -602,10 +602,10 @@ Requires `K <: (Eq(K), Hash)`.
 #### BTreeMap(K, V) — `Index(K)`
 
 ```yo
-(map : BTreeMap(i32, i32)) = BTreeMap(i32, i32).new();
+(mut(map) : BTreeMap(i32, i32)) = BTreeMap(i32, i32).new();
 map.insert(i32(5), i32(500));
 v := map(i32(5)); // 500
-addr_of(map(i32(5))).* = i32(77); // mutate in place
+map(i32(5)) = i32(77); // mutate in place
 // map(i32(99))                 // panics: key not found
 ```
 
@@ -614,11 +614,11 @@ Requires `K <: Ord(K)`.
 #### Deque(T) — `Index(usize)`
 
 ```yo
-(d : Deque(i32)) = Deque(i32).new();
+(mut(d) : Deque(i32)) = Deque(i32).new();
 d.push_back(i32(10));
 d.push_back(i32(20));
 v := d(usize(0)); // 10
-addr_of(d(usize(0))).* = i32(555); // mutate in place
+d(usize(0)) = i32(555); // mutate in place
 ```
 
 O(1) random access, correctly handles ring buffer wrapping.
