@@ -19,7 +19,7 @@ fs_dir :: import("std/fs/dir");
 fs_file :: import("std/fs/file");
 fs_metadata :: import("std/fs/metadata");
 fs_walker :: import("std/fs/walker");
-{ AnyError, Exception, IoExn } :: import("std/error");
+{ AnyError } :: import("std/error");
 { current_dir : env_cwd } :: import("std/env");
 /// Sub-classification for `unsafe(...)` sites: "extern-call", "deref",
 /// "arith", "addr-of", or "other". Plain `String` here so the JSON
@@ -497,7 +497,7 @@ _walk_yo_files :: (fn(root : &String, io : Io) -> Impl(Future(Result(ArrayList(S
       // Unreadable/missing root → skip.
       return(.Ok(ArrayList(String).new()));
     });
-    md := match(e.await(fs_metadata.metadata(Path.new(walk_root.clone()), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    md := try(e.await(fs_metadata.metadata(Path.new(walk_root.clone()), e), e));
     if(!md.is_dir(), {
       if(owned_root.ends_with(`.yo`), {
         single := ArrayList(String).new();
@@ -506,7 +506,7 @@ _walk_yo_files :: (fn(root : &String, io : Io) -> Impl(Future(Result(ArrayList(S
       });
       return(.Ok(ArrayList(String).new()));
     });
-    entries := match(e.await(fs_walker.walk(Path.new(walk_root.clone()), e), e), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    entries := try(e.await(fs_walker.walk(Path.new(walk_root.clone()), e), e));
     root_prefix_len := walk_root.len();
     collected := ArrayList(String).new();
     (i : usize) = usize(0);
@@ -556,7 +556,7 @@ generate_unsafe_report :: (fn(root_path : &String, io : Io) -> Impl(Future(Resul
     file_srcs := ArrayList(String).new();
     (fi : usize) = usize(0);
     while(fi < yo_files.len(), {
-      src := match(e.await(fs_file.read_to_string(Path.new(yo_files(fi).clone()), e), e), .Ok(v) => v, .Err(err) => return(.Err(err)));
+      src := try(e.await(fs_file.read_to_string(Path.new(yo_files(fi).clone()), e), e));
       file_srcs.push(src);
       fi = (fi + usize(1));
     });
@@ -687,12 +687,14 @@ generate_unsafe_report :: (fn(root_path : &String, io : Io) -> Impl(Future(Resul
       asm_sites : n_asm,
       extern_sites : n_extern
     );
-    .Ok(UnsafeReport(
-      privileged_files : privileged_files,
-      findings : findings,
-      totals : totals,
-      top_extern_callees : top
-    ))
+    .Ok(
+      UnsafeReport(
+        privileged_files : privileged_files,
+        findings : findings,
+        totals : totals,
+        top_extern_callees : top
+      )
+    )
   })
 });
 /// Format the report for human consumption.

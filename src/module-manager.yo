@@ -2088,7 +2088,7 @@ _load_imports_file :: (fn() -> Result(unit, AnyError))({
     imports_override,
     .None => (),
     .Some(p) => {
-      text := String.from_bytes(match(read_file_sync(p.clone()), .Ok(v) => v, .Err(err) => return(.Err(err))));
+      text := String.from_bytes(try(read_file_sync(p.clone())));
       clear_import_roots();
       cwd_str := match(process_current_dir(), .Ok(c) => c.to_string(), .Err(_) => String.from("."));
       lines := text.split("\n");
@@ -2120,7 +2120,8 @@ _load_imports_file :: (fn() -> Result(unit, AnyError))({
       });
     }
   );
- .Ok(()) });
+  .Ok(())
+});
 /// The manifest whose import-root closure is registered: its path, or "" when
 /// the last entry had none above it. One process serves many entries (`check
 /// ./src`, the test runner's batches, an LSP session) that share a manifest,
@@ -2161,23 +2162,17 @@ _register_manifest_import_roots :: (fn(fs_path : &String) -> Result(unit, AnyErr
     found,
     .None => (),
     .Some(manifest_path) => {
-      manifest := match(
-        load_manifest(manifest_path.clone()),
-        .Ok(m) => m,
-        .Err(err) => {
-          // Forget the failed registration so a corrected manifest is re-read.
-          g_manifest_roots_for = Option(String).None;
-          return(.Err(err))
-        }
-      );
-      roots := match(
-        resolve_import_roots(&manifest, match(read_lock_text(&manifest), .Ok(v) => v, .Err(err) => return(.Err(err)))),
-        .Ok(r) => r,
-        .Err(err) => {
-          g_manifest_roots_for = Option(String).None;
-          return(.Err(dyn(Box.new(`${manifest.path}: ${err.*.to_string()}`))))
-        }
-      );
+      manifest_r := load_manifest(manifest_path.clone());
+      // Forget the failed registration so a corrected manifest is re-read.
+      if(manifest_r.is_err(), {
+        g_manifest_roots_for = Option(String).None;
+      });
+      manifest := try(manifest_r);
+      roots_r := resolve_import_roots(&manifest, try(read_lock_text(&manifest)));
+      if(roots_r.is_err(), {
+        g_manifest_roots_for = Option(String).None;
+      });
+      roots := match(roots_r, .Ok(r) => r, .Err(err) => return(.Err(dyn(Box.new(`${manifest.path}: ${err.*.to_string()}`)))));
       (i : usize) = usize(0);
       while(i < roots.roots.len(), {
         set_import_root(roots.roots(i).name.clone(), roots.roots(i).root.clone());
@@ -2190,14 +2185,16 @@ _register_manifest_import_roots :: (fn(fs_path : &String) -> Result(unit, AnyErr
       });
     }
   );
- .Ok(()) });
+  .Ok(())
+});
 /// Register the import roots of the manifest above `fs_path`, re-reading it
 /// even when the same manifest was registered before: `yo fix
 /// --module-names` rewrites `[modules]` and then resolves through it again.
 mm_register_manifest_import_roots :: (fn(fs_path : &String) -> Result(unit, AnyError))({
   g_manifest_roots_for = Option(String).None;
   try(_register_manifest_import_roots(fs_path));
- .Ok(()) });
+  .Ok(())
+});
 // ---------------------------------------------------------------------------
 // The demand loader
 // ---------------------------------------------------------------------------
@@ -2617,7 +2614,8 @@ mm_load_prelude_file :: (
     std_path : &String,
     exprs : &ArrayList(AstExpr)
   ) -> Result(bool, AnyError)
-)({ local_exn := Exception(throw : (err -> unwind(.Err(err))));
+)({
+  local_exn := Exception(throw : (err -> unwind(.Err(err))));
   prelude_env := new_environment(Rc.new(input_path.clone()));
   prelude_ctx := eval_context_new(std_path.clone(), input_path.clone());
   prelude_ctx.is_executing = true;
@@ -2745,7 +2743,7 @@ mm_load_prelude_file :: (
 /// other. The span is the body's own token — a real position in the right
 /// file. Only the ENTRY module is inspected: a library module that happens to
 /// export a function named `main` is not an entry point.
-_reject_non_unit_main :: (fn(module_value : &EvalValue) -> Result(unit, AnyError))({ exn := Exception(throw : (err -> unwind(.Err(err))));
+_reject_non_unit_main :: (fn(module_value : &EvalValue) -> Result(unit, AnyError))({
   match(
     module_value,
     Rc(.StructVal(_, labels, values)) => {
@@ -2764,16 +2762,18 @@ _reject_non_unit_main :: (fn(module_value : &EvalValue) -> Result(unit, AnyError
                   _ => t_unit()
                 );
                 if(!is_unit_type(&main_result), {
-                  return(.Err(
-                    dyn(
-                      Box.new(
-                        format_error_message(
-                          ast_expr_token(&__main_fvd.*.body),
-                          `"main" must return unit, but this one returns ${type_to_string(&main_result)}. The entry point's result is discarded — it can never become the process exit status. Write \`-> unit\` and call \`exit(code)\` from "std/process" to set a status.`
+                  return(
+                    .Err(
+                      dyn(
+                        Box.new(
+                          format_error_message(
+                            ast_expr_token(&__main_fvd.*.body),
+                            `"main" must return unit, but this one returns ${type_to_string(&main_result)}. The entry point's result is discarded — it can never become the process exit status. Write \`-> unit\` and call \`exit(code)\` from "std/process" to set a status.`
+                          )
                         )
                       )
                     )
-                  ));
+                  );
                 });
                 // The C main wrapper zero-initializes every parameter
                 // (`_main_call_args` emits `(T){0}`), and only the `Io`
@@ -2796,16 +2796,18 @@ _reject_non_unit_main :: (fn(module_value : &EvalValue) -> Result(unit, AnyError
                             _ => false
                           );
                           if(!pt_is_io, {
-                            return(.Err(
-                              dyn(
-                                Box.new(
-                                  format_error_message(
-                                    ast_expr_token(&__main_fvd.*.body),
-                                    `"main" accepts at most an \`io : Io\` parameter, but this one takes ${type_to_string(&pt)}. The runtime can only provide the Io record; any other effect record would carry NULL handler pointers and crash on first use. Bind handlers inside main instead (for example: exn := Exception(throw : ((err) -> { unwind(()); }));).`
+                            return(
+                              .Err(
+                                dyn(
+                                  Box.new(
+                                    format_error_message(
+                                      ast_expr_token(&__main_fvd.*.body),
+                                      `"main" accepts at most an \`io : Io\` parameter, but this one takes ${type_to_string(&pt)}. The runtime can only provide the Io record; any other effect record would carry NULL handler pointers and crash on first use. Bind handlers inside main instead (for example: exn := Exception(throw : ((err) -> { unwind(()); }));).`
+                                    )
                                   )
                                 )
                               )
-                            ));
+                            );
                           });
                         },
                         .None => ()
@@ -2826,7 +2828,8 @@ _reject_non_unit_main :: (fn(module_value : &EvalValue) -> Result(unit, AnyError
     },
     _ => ()
   );
- .Ok(()) });
+  .Ok(())
+});
 mm_eval_entry_exprs :: (
   fn(
     entry_abs : &String,
@@ -2882,13 +2885,15 @@ mm_eval_entry_exprs :: (
     out_vals.get_cloned(usize(0)),
     .Some(mv) => {
       try(_reject_non_unit_main(&mv));
-      .Ok(ModuleLoadOutcome(
-        ok : true,
-        module_value : mv,
-        module_type : match(out_tys.get_cloned(usize(0)), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit)),
-        env : env,
-        ctx : ctx
-      ))
+      .Ok(
+        ModuleLoadOutcome(
+          ok : true,
+          module_value : mv,
+          module_type : match(out_tys.get_cloned(usize(0)), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit)),
+          env : env,
+          ctx : ctx
+        )
+      )
     },
     // Not ok, but with the REAL env/ctx: the evaluation stopped at its first
     // error, and everything it recorded before that — the ExprInfo of every
@@ -2896,13 +2901,15 @@ mm_eval_entry_exprs :: (
     // serves hover/completion/signature help from that table while the
     // document has an error (issues/fixed/lsp-analysis-state-lost-on-parse-and-eval-errors.md);
     // `check`/`build` read only `ok` on this path.
-    .None => .Ok(ModuleLoadOutcome(
-      ok : false,
-      module_value : Rc.new(EvalValueNode.UnitVal),
-      module_type : Rc.new(TypeValueNode.Unit),
-      env : env,
-      ctx : ctx
-    ))
+    .None => .Ok(
+      ModuleLoadOutcome(
+        ok : false,
+        module_value : Rc.new(EvalValueNode.UnitVal),
+        module_type : Rc.new(TypeValueNode.Unit),
+        env : env,
+        ctx : ctx
+      )
+    )
   )
 });
 /// The load outcome for `std/prelude.yo`, built from the CACHED env rather
@@ -3013,13 +3020,15 @@ mm_load_file :: (
     });
     mm_hit := load_module_from_cache(mm_hit_abs.clone());
     return(
-      .Ok(ModuleLoadOutcome(
-        ok : true,
-        module_value : Rc.clone(mm_hit.module_value),
-        module_type : Rc.clone(mm_hit.module_type),
-        env : match(g_cached_prelude_env.clone(), .Some(pe) => Rc.clone(pe), .None => new_environment(Rc.new(input_path.clone()))),
-        ctx : eval_context_new(std_path.clone(), input_path.clone())
-      ))
+      .Ok(
+        ModuleLoadOutcome(
+          ok : true,
+          module_value : Rc.clone(mm_hit.module_value),
+          module_type : Rc.clone(mm_hit.module_type),
+          env : match(g_cached_prelude_env.clone(), .Some(pe) => Rc.clone(pe), .None => new_environment(Rc.new(input_path.clone()))),
+          ctx : eval_context_new(std_path.clone(), input_path.clone())
+        )
+      )
     );
   });
   if(verbose, {
@@ -3030,7 +3039,7 @@ mm_load_file :: (
   // run_build's async task, where the async read's blocking poll loop would
   // nest the event loop (C37/C42).
   entry_touch_mark := module_load_begin();
-  src_bytes := match(read_file_sync(input_path.clone()), .Ok(v) => v, .Err(err) => return(.Err(err)));
+  src_bytes := try(read_file_sync(input_path.clone()));
   record_input_file(
     input_path.clone(),
     cond(

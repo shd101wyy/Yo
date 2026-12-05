@@ -15,7 +15,7 @@
 //! Release bundles carry `pack/` as a sibling of `std/`.
 { String } :: import("std/string");
 { println } :: import("std/fmt");
-{ AnyError, Exception, IoExn } :: import("std/error");
+{ AnyError } :: import("std/error");
 { Path } :: import("std/path");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
@@ -167,7 +167,7 @@ _is_dir :: (
   if(!found, {
     return(.Ok(false));
   });
-  md := match(io.await(metadata(p.clone(), io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+  md := try(io.await(metadata(p.clone(), io), io));
   .Ok(md.is_dir())
 });
 /// Does `p` exist and name a plain file?
@@ -178,7 +178,7 @@ _is_file :: (
   if(!found, {
     return(.Ok(false));
   });
-  md := match(io.await(metadata(p.clone(), io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+  md := try(io.await(metadata(p.clone(), io), io));
   .Ok(md.is_file())
 });
 /// The pack's `pack-version: N` citation, or `.None` when the file carries
@@ -234,7 +234,8 @@ _fail :: (fn(code : i32, message : &String) -> Result(unit, AnyError))({
 /// A usage error (exit 2), with the grammar appended.
 _usage_error :: (fn(en : &String, zh : &String) -> Result(unit, AnyError))({
   try(_fail(_EXIT_USAGE, tr(`context: ${en}. Usage: ${_USAGE}`, `context：${zh}。用法：${_USAGE}`)));
- .Ok(()) });
+  .Ok(())
+});
 /// Options parsed from `yo context`'s arguments. Absent strings are "".
 ContextQuery :: struct(
   /// `--list`: the module index of the corpus.
@@ -365,10 +366,12 @@ _parse_context_query :: (
       (q.item.len() == usize(0)) => {
         q.item = a.clone();
       },
-      true => try(_usage_error(
-        `too many positional arguments ('${q.subject}', '${q.item}', '${a}')`,
-        `位置参数过多（'${q.subject}'、'${q.item}'、'${a}'）`
-      ))
+      true => try(
+        _usage_error(
+          `too many positional arguments ('${q.subject}', '${q.item}', '${a}')`,
+          `位置参数过多（'${q.subject}'、'${q.item}'、'${a}'）`
+        )
+      )
     );
     ai = (ai + step);
   });
@@ -442,7 +445,7 @@ _dep_corpora :: (
   if(!io.await(exists(Path.new(lock_path.clone()), io), io), {
     try(_fail(_EXIT_USAGE, tr(`context: --deps: ${lock_path} does not exist. Run yo install.`, `context：--deps：${lock_path} 不存在。请运行 yo install。`)));
   });
-  text := match(io.await(read_to_string(Path.new(lock_path.clone()), io), io), .Ok(v) => v, .Err(err) => return(.Err(err)));
+  text := try(io.await(read_to_string(Path.new(lock_path.clone()), io), io));
   lock := match(
     parse_lock_file(&text),
     .Ok(l) => l,
@@ -460,13 +463,15 @@ _dep_corpora :: (
         store_tree_dir(get_global_cache_dir(), pkg.integrity.clone()),
         .Ok(tree) => {
           if(!io.await(exists(Path.new(tree.clone()), io), io), {
-            try(_fail(
-              _EXIT_USAGE,
-              tr(
-                `context: dependency '${pkg.name}' is not installed (its store tree is missing). Run yo install.`,
-                `context：依赖 '${pkg.name}' 未安装（存储树缺失）。请运行 yo install。`
+            try(
+              _fail(
+                _EXIT_USAGE,
+                tr(
+                  `context: dependency '${pkg.name}' is not installed (its store tree is missing). Run yo install.`,
+                  `context：依赖 '${pkg.name}' 未安装（存储树缺失）。请运行 yo install。`
+                )
               )
-            ));
+            );
           });
           out.push(Corpus(root : tree, prefix : pkg.name.clone()));
         },
@@ -507,15 +512,15 @@ _load_world :: (
     });
   });
   cache_root := context_cache_root(io);
-  lock := match(context_lock(cache_root.clone(), io), .Ok(v) => v, .Err(err) => return(.Err(err)));
+  lock := try(context_lock(cache_root.clone(), io));
   (ci : usize) = usize(0);
   while(ci < corpora.len(), {
-    key := match(context_index_ensure(&corpora(ci).root, cache_root.clone(), q.refresh, &corpora(ci).prefix, io), .Ok(v) => v, .Err(err) => return(.Err(err)));
+    key := try(context_index_ensure(&corpora(ci).root, cache_root.clone(), q.refresh, &corpora(ci).prefix, io));
     ci = (ci + usize(1));
     idx_dir := context_index_dir(cache_root.clone(), key.clone());
-    centries := match(context_index_load(cache_root.clone(), key.clone(), io), .Ok(v) => v, .Err(err) => return(.Err(err)));
+    centries := try(context_index_load(cache_root.clone(), key.clone(), io));
     world.entries.extend(centries);
-    cmods := match(context_index_load_modules(cache_root.clone(), &key, io), .Ok(v) => v, .Err(err) => return(.Err(err)));
+    cmods := try(context_index_load_modules(cache_root.clone(), &key, io));
     (j : usize) = usize(0);
     while(j < cmods.len(), {
       cmods.with(j, { d : idx_dir.clone() }(m) => {
@@ -613,7 +618,8 @@ _miss :: (
     i = (i + usize(1));
   });
   try(_fail(code, &text));
- .Ok(()) });
+  .Ok(())
+});
 // ---------------------------------------------------------------------------
 // Did-you-mean
 // ---------------------------------------------------------------------------
@@ -898,7 +904,7 @@ _module_page :: (fn(mods : &ArrayList(ContextIndexModule), module : &String, io 
       if(!io.await(exists(path.clone(), io), io), {
         return(.Ok(String.new()));
       });
-      return(.Ok(String.from_bytes(match(io.await(read(&path, io), io), .Ok(v) => v, .Err(err) => return(.Err(err))))));
+      return(.Ok(String.from_bytes(try(io.await(read(&path, io), io)))));
     });
   });
   .Ok(String.new())
@@ -1121,12 +1127,14 @@ _search_entries :: (
 _run_context_search :: (fn(q : &ContextQuery, world : &LoadedWorld, io : Io) -> Result(unit, AnyError))({
   hits := try(_search_entries(q.search.clone(), q.deep, world, io));
   if(hits.len() == usize(0), {
-    try(_miss(
-      _EXIT_NO_MATCH,
-      tr(`context: no matches for '${q.search}'`, `context：没有与 '${q.search}' 匹配的条目`),
-      _did_you_mean(_entry_names(&world.entries, String.new()), q.search.clone()),
-      q.as_json
-    ));
+    try(
+      _miss(
+        _EXIT_NO_MATCH,
+        tr(`context: no matches for '${q.search}'`, `context：没有与 '${q.search}' 匹配的条目`),
+        _did_you_mean(_entry_names(&world.entries, String.new()), q.search.clone()),
+        q.as_json
+      )
+    );
   });
   if(q.as_json, {
     arr := ArrayList(JsonValue).new();
@@ -1155,7 +1163,8 @@ _run_context_search :: (fn(q : &ContextQuery, world : &LoadedWorld, io : Io) -> 
     println(tr(`... ${(hits.len() - usize(50)).to_string()} more (narrow the query)`, `……另有 ${(hits.len() - usize(50)).to_string()} 条（请缩小查询范围）`));
   });
   println(tr(`— ${hits.len().to_string()} hit(s)`, `—— 共 ${hits.len().to_string()} 条结果`));
- .Ok(()) });
+  .Ok(())
+});
 // ---------------------------------------------------------------------------
 // Describe
 // ---------------------------------------------------------------------------
@@ -1248,7 +1257,8 @@ _print_item :: (
     },
     true => ()
   );
- .Ok(()) });
+  .Ok(())
+});
 /// The item's JSON: its entry object plus `text`, the rendered section.
 _item_json :: (
   fn(e : &ContextIndexEntry, world : &LoadedWorld, cache : &mut HashMap(String, ArrayList(PageSection)), io : Io) -> Result(JsonValue, AnyError)
@@ -1295,12 +1305,14 @@ _run_context_describe_item :: (
     });
   });
   if(matches.len() == usize(0), {
-    try(_miss(
-      _EXIT_NO_MATCH,
-      tr(`context: no item '${item}' in ${module}`, `context：${module} 中没有条目 '${item}'`),
-      _did_you_mean(_entry_names(&world.entries, module.clone()), item.clone()),
-      as_json
-    ));
+    try(
+      _miss(
+        _EXIT_NO_MATCH,
+        tr(`context: no item '${item}' in ${module}`, `context：${module} 中没有条目 '${item}'`),
+        _did_you_mean(_entry_names(&world.entries, module.clone()), item.clone()),
+        as_json
+      )
+    );
   });
   if(matches.len() > usize(1), {
     anchors := ArrayList(String).new();
@@ -1312,12 +1324,14 @@ _run_context_describe_item :: (
       });
       s = (s + usize(1));
     });
-    try(_miss(
-      _EXIT_NO_MATCH,
-      tr(`context: '${item}' names ${matches.len().to_string()} items in ${module} — qualify it`, `context：'${item}' 在 ${module} 中对应 ${matches.len().to_string()} 个条目——请加上类型限定`),
-      &anchors,
-      as_json
-    ));
+    try(
+      _miss(
+        _EXIT_NO_MATCH,
+        tr(`context: '${item}' names ${matches.len().to_string()} items in ${module} — qualify it`, `context：'${item}' 在 ${module} 中对应 ${matches.len().to_string()} 个条目——请加上类型限定`),
+        &anchors,
+        as_json
+      )
+    );
   });
   e := (matches(usize(0))).clone();
   if(as_json, {
@@ -1325,7 +1339,8 @@ _run_context_describe_item :: (
     return(.Ok(()));
   });
   try(_print_item(&e, world, &mut cache, io));
- .Ok(()) });
+  .Ok(())
+});
 /// `yo context <name>` when the name is no module: one hit prints its full
 /// entry; several print the ranked hit list (the full entries of the top
 /// three with `--verbose`); none exits 1 with did-you-mean names. A barrel
@@ -1405,14 +1420,15 @@ _run_context_describe_bare :: (fn(q : &ContextQuery, world : &LoadedWorld, io : 
       v = (v + usize(1));
     });
   });
- .Ok(()) });
+  .Ok(())
+});
 // ---------------------------------------------------------------------------
 // Manuals: `--docs` and `--doc <name>`
 // ---------------------------------------------------------------------------
 /// The manuals in `dir`: every `*.md` file's name without the extension,
 /// sorted.
 _doc_names :: (fn(dir : &Path, io : Io) -> Result(ArrayList(String), AnyError))({
-  entries := match(io.await(read_dir(dir.clone(), io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+  entries := try(io.await(read_dir(dir.clone(), io), io));
   names := ArrayList(String).new();
   (i : usize) = usize(0);
   while(i < entries.len(), {
@@ -1447,20 +1463,24 @@ _require_docs_dir :: (fn(io : Io) -> Result(Path, AnyError))(
     .None => {
       match(
         env.var(String.from("YO_CONTEXT_DOCS")),
-        .Ok(v) => try(_fail(
-          _EXIT_USAGE,
-          tr(
-            `context: $YO_CONTEXT_DOCS='${v}' names no directory. No fallback is attempted for an explicit pin.`,
-            `context：$YO_CONTEXT_DOCS='${v}' 不是一个目录。显式指定的路径无效时不会回退。`
+        .Ok(v) => try(
+          _fail(
+            _EXIT_USAGE,
+            tr(
+              `context: $YO_CONTEXT_DOCS='${v}' names no directory. No fallback is attempted for an explicit pin.`,
+              `context：$YO_CONTEXT_DOCS='${v}' 不是一个目录。显式指定的路径无效时不会回退。`
+            )
           )
-        )),
-        .Err(_) => try(_fail(
-          _EXIT_USAGE,
-          tr(
-            `context: could not locate the bundled manuals (looked for docs/en-US/ beside the executable, then beside the working directory). This is likely a packaging issue — please file a bug report.`,
-            `context：找不到随发行版捆绑的手册（依次查找 docs/en-US/：可执行文件旁、工作目录旁）。这通常是打包问题——请提交 bug 报告。`
+        ),
+        .Err(_) => try(
+          _fail(
+            _EXIT_USAGE,
+            tr(
+              `context: could not locate the bundled manuals (looked for docs/en-US/ beside the executable, then beside the working directory). This is likely a packaging issue — please file a bug report.`,
+              `context：找不到随发行版捆绑的手册（依次查找 docs/en-US/：可执行文件旁、工作目录旁）。这通常是打包问题——请提交 bug 报告。`
+            )
           )
-        ))
+        )
       );
       .Ok(Path.new(String.new()))
     }
@@ -1473,7 +1493,7 @@ _run_context_docs_list :: (fn(as_json : bool, io : Io) -> Result(unit, AnyError)
   titles := ArrayList(String).new();
   (i : usize) = usize(0);
   while(i < names.len(), {
-    content := match(io.await(read_to_string(dir.join(Path.new(`${names(i)}.md`)), io), io), .Ok(v) => v, .Err(err) => return(.Err(err)));
+    content := try(io.await(read_to_string(dir.join(Path.new(`${names(i)}.md`)), io), io));
     titles.push(_doc_title(&content));
     i = (i + usize(1));
   });
@@ -1497,7 +1517,8 @@ _run_context_docs_list :: (fn(as_json : bool, io : Io) -> Result(unit, AnyError)
     println(`${names(k)} — ${titles(k)}`);
     k = (k + usize(1));
   });
- .Ok(()) });
+  .Ok(())
+});
 /// `yo context --doc <name>`: print one manual, case-insensitively, with or
 /// without its `.md`. A miss exits 1 with the closest names.
 _run_context_doc :: (fn(query : &String, as_json : bool, io : Io) -> Result(unit, AnyError))({
@@ -1519,16 +1540,18 @@ _run_context_doc :: (fn(query : &String, as_json : bool, io : Io) -> Result(unit
     found,
     .Some(n) => n,
     .None => {
-      try(_miss(
-        _EXIT_NO_MATCH,
-        tr(`context: no manual named '${query}' (yo context --docs lists them)`, `context：没有名为 '${query}' 的手册（yo context --docs 列出全部）`),
-        _did_you_mean(&names, query.clone()),
-        as_json
-      ));
+      try(
+        _miss(
+          _EXIT_NO_MATCH,
+          tr(`context: no manual named '${query}' (yo context --docs lists them)`, `context：没有名为 '${query}' 的手册（yo context --docs 列出全部）`),
+          _did_you_mean(&names, query.clone()),
+          as_json
+        )
+      );
       String.new()
     }
   );
-  content := match(io.await(read_to_string(dir.join(Path.new(`${name}.md`)), io), io), .Ok(v) => v, .Err(err) => return(.Err(err)));
+  content := try(io.await(read_to_string(dir.join(Path.new(`${name}.md`)), io), io));
   if(as_json, {
     o := JsonValue.object();
     o.insert(String.from("name"), _jstr(name.clone()));
@@ -1542,7 +1565,8 @@ _run_context_doc :: (fn(query : &String, as_json : bool, io : Io) -> Result(unit
   // Citation header, like the pack's: which toolchain's copy this is.
   println(`yo ${String.from(CURRENT_YO_VERSION)} — doc: ${name}`);
   println(&content);
- .Ok(()) });
+  .Ok(())
+});
 // ---------------------------------------------------------------------------
 // Entry point
 // ---------------------------------------------------------------------------
@@ -1571,10 +1595,12 @@ run_context :: (
   has_query := (q.list || (q.search.len() > usize(0)) || (q.subject.len() > usize(0)));
   has_query_flag := ((q.path.len() > usize(0)) || q.refresh || q.deps || q.deep || q.verbose || q.as_json);
   if(!has_query && has_query_flag, {
-    try(_usage_error(
-      `--path, --refresh, --deps, --deep, --verbose and --format qualify a query: add --list, --search <query>, <module> or <name>`,
-      `--path、--refresh、--deps、--deep、--verbose 和 --format 用于修饰查询：请加上 --list、--search <query>、<module> 或 <name>`
-    ));
+    try(
+      _usage_error(
+        `--path, --refresh, --deps, --deep, --verbose and --format qualify a query: add --list, --search <query>, <module> or <name>`,
+        `--path、--refresh、--deps、--deep、--verbose 和 --format 用于修饰查询：请加上 --list、--search <query>、<module> 或 <name>`
+      )
+    );
   });
   if(q.list && ((q.search.len() > usize(0)) || (q.subject.len() > usize(0))), {
     try(_usage_error(`--list takes no other query`, `--list 不能与其他查询同时使用`));
@@ -1594,12 +1620,14 @@ run_context :: (
       true => match(
         _resolve_module(&world.mods, q.subject.clone()),
         .Found(m) => _run_context_describe_module(&m, &world, q.as_json),
-        .Ambiguous(c) => try(_miss(
-          _EXIT_NO_MATCH,
-          tr(`context: '${q.subject}' matches ${c.len().to_string()} modules — spell more of the path`, `context：'${q.subject}' 匹配 ${c.len().to_string()} 个模块——请写出更多路径`),
-          &c,
-          q.as_json
-        )),
+        .Ambiguous(c) => try(
+          _miss(
+            _EXIT_NO_MATCH,
+            tr(`context: '${q.subject}' matches ${c.len().to_string()} modules — spell more of the path`, `context：'${q.subject}' 匹配 ${c.len().to_string()} 个模块——请写出更多路径`),
+            &c,
+            q.as_json
+          )
+        ),
         .NotFound => try(_run_context_describe_bare(&q, &world, io))
       )
     );
@@ -1614,28 +1642,33 @@ run_context :: (
         env.var(String.from("YO_CONTEXT_PACK")),
         // An AUTHORITATIVE pin that names nothing: say which path was
         // rejected.
-        .Ok(v) => try(_fail(
-          _EXIT_USAGE,
-          tr(
-            `context: $YO_CONTEXT_PACK='${v}' names no ${PACK_FILENAME} (a file, or a directory containing one). No fallback is attempted for an explicit pin.`,
-            `context：$YO_CONTEXT_PACK='${v}' 未指向 ${PACK_FILENAME}（文件，或包含该文件的目录）。显式指定的路径无效时不会回退。`
+        .Ok(v) => try(
+          _fail(
+            _EXIT_USAGE,
+            tr(
+              `context: $YO_CONTEXT_PACK='${v}' names no ${PACK_FILENAME} (a file, or a directory containing one). No fallback is attempted for an explicit pin.`,
+              `context：$YO_CONTEXT_PACK='${v}' 未指向 ${PACK_FILENAME}（文件，或包含该文件的目录）。显式指定的路径无效时不会回退。`
+            )
           )
-        )),
-        .Err(_) => try(_fail(
-          _EXIT_USAGE,
-          tr(
-            `context: could not locate the bundled context pack (looked for pack/${PACK_FILENAME} beside the executable, then beside the working directory). This is likely a packaging issue — please file a bug report.`,
-            `context：找不到随发行版捆绑的上下文包（依次查找 pack/${PACK_FILENAME}：可执行文件旁、工作目录旁）。这通常是打包问题——请提交 bug 报告。`
+        ),
+        .Err(_) => try(
+          _fail(
+            _EXIT_USAGE,
+            tr(
+              `context: could not locate the bundled context pack (looked for pack/${PACK_FILENAME} beside the executable, then beside the working directory). This is likely a packaging issue — please file a bug report.`,
+              `context：找不到随发行版捆绑的上下文包（依次查找 pack/${PACK_FILENAME}：可执行文件旁、工作目录旁）。这通常是打包问题——请提交 bug 报告。`
+            )
           )
-        ))
+        )
       );
       Path.new(String.new())
     }
   );
-  content := match(io.await(read_to_string(&pack_path, io), io), .Ok(v) => v, .Err(err) => return(.Err(err)));
+  content := try(io.await(read_to_string(&pack_path, io), io));
   // Citation header first (D2): which toolchain version and which pack
   // revision produced this text, so an agent can cite what it read.
   println(`yo ${String.from(CURRENT_YO_VERSION)} — ${_pack_version_line(&content).unwrap_or(String.from("pack-version: unknown"))}`);
   println(&content);
- .Ok(()) });
+  .Ok(())
+});
 export(run_context, search_score, _search_entries, LoadedWorld);
