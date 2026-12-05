@@ -746,6 +746,18 @@ _attach_if_cleanup_needs_drop :: (fn(expr : &AstExpr, cleanup_point : &Token, va
     }
   );
 });
+/// Add `drop` (of `v`, consumed in the block) to the block's effect-escape
+/// drops, unless `v` holds a scoped task's handle: only the abort walk drops
+/// one (the AFA-4c ruling, rule 4), and no effect escape leaves a frame that
+/// holds one, because `io.spawn_scoped` is written only in a body whose row is
+/// `Io` and that catches no unwind (D5). Codegen rejects a handle's drop
+/// (`generate_drop`), so recording it made every block nested in such a body
+/// that bound a handle an internal error.
+_push_escape_drop :: (fn(drops : &mut ArrayList(AstExpr), v : &Variable, drop : &AstExpr) -> unit)(
+  if(!type_holds_scoped_handle(&variable_value_type(v)), {
+    drops.push(Rc.clone(drop.*));
+  })
+);
 /// Report the first exit `_attach_if_cleanup_needs_drop` found since the
 /// last flush (D3), and forget the rest.
 _flush_unjoined_exits :: (fn(ctx : &EvalContext, exn : Exception) -> unit)({
@@ -3001,7 +3013,7 @@ _evaluate_begin_expression_impl :: (
               .Some(cv) => if(cv.*.consumed_at_token().is_some() && cv.*.is_owning_the_rc_value() && _variable_can_need_drop_ignoring_consumed(&cv), {
                 c_drop := evaluate_expression_raw(synthesized_drop_expr(&cv.*.name, exn), &env, ctx, exn);
                 mark_fnonce_capture_drop(ast_expr_id(&c_drop));
-                consumed_escape_drops.push(Rc.clone(c_drop));
+                _push_escape_drop(&mut consumed_escape_drops, &cv, &c_drop);
                 (cdai : usize) = usize(0);
                 while(cdai < begin_args.len(), {
                   match(begin_args.get_cloned(cdai), .Some(carg) => _attach_early_return_only_drop_to_returns(&carg, &cv, &c_drop, ctx), .None => ());
@@ -3069,7 +3081,7 @@ _evaluate_begin_expression_impl :: (
             if(eligible && init_ok, {
               drop_expr := synthesized_drop_expr(&ev.*.name, exn);
               evaluated := evaluate_expression_raw(&drop_expr, &env, ctx, exn);
-              consumed_escape_drops.push(Rc.clone(evaluated));
+              _push_escape_drop(&mut consumed_escape_drops, &ev, &evaluated);
               _m3_note_arg_move_region_in(&begin_args, &ev, ctx);
               (dai : usize) = usize(0);
               ev_init := match(ev.*.initialized_at_token(), .Some(it) => it, .None => Rc.clone(begin_tok));
@@ -3115,7 +3127,7 @@ _evaluate_begin_expression_impl :: (
               if(p_eligible, {
                 p_drop_expr := synthesized_drop_expr(&pev.*.name, exn);
                 p_evaluated := evaluate_expression_raw(&p_drop_expr, &env, ctx, exn);
-                consumed_escape_drops.push(Rc.clone(p_evaluated));
+                _push_escape_drop(&mut consumed_escape_drops, &pev, &p_evaluated);
                 _m3_note_arg_move_region_in(&begin_args, &pev, ctx);
                 // An early `return` that precedes the parameter's move must
                 // release it too, as the M3 driver above does for locals: the
