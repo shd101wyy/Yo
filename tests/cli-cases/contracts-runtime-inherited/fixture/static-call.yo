@@ -1,0 +1,23 @@
+// The trait's `ensures` is owed by an implementation that does not repeat it.
+{ println } :: import("std/fmt");
+Clock :: trait(
+  now : (fn(self : &Self, floor : i64, ensures(t >= floor)) -> (t : i64))
+);
+// Keeps the contract, renames the parameter and declares no clause.
+Good :: struct(at : i64);
+impl(Good, Clock(now : (fn(self : &Self, lo : i64) -> i64)(lo + self.at)));
+// Repeats the clause: unchanged.
+Repeats :: struct(at : i64);
+impl(Repeats, Clock(now : (fn(self : &Self, floor : i64, ensures(t >= floor)) -> (t : i64))(floor + self.at)));
+// Breaks the contract and declares no clause.
+Broken :: struct(at : i64);
+impl(Broken, Clock(now : (fn(self : &Self, floor : i64) -> (t : i64))(self.at)));
+main :: (fn() -> unit)({
+  g := Good(at : i64(1));
+  println(`good: ${g.now(i64(100))}`);
+  r := Repeats(at : i64(2));
+  println(`repeats: ${r.now(i64(100))}`);
+  b := Broken(at : i64(1));
+  println(`broken: ${b.now(i64(100))}`);
+});
+export(main);

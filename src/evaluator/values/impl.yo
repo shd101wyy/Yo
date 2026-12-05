@@ -93,7 +93,7 @@ pragma(Pragma.AllowUnsafe);
   owner_visible_from_current,
   visibility_report_enabled
 } :: import("./type-trait-methods.yo");
-{ register_impl_inheritance_task, register_impl_variance_task } :: import("../builtins/contracts.yo");
+{ register_impl_inheritance_task, register_impl_variance_task, inherited_contract_for } :: import("../builtins/contracts.yo");
 { is_origin_kind, is_static_origin, some_t_bounds, FuncMeta, TypeValue, TypeValueNode, t_refine_inner, no_types, no_flags, shared_list, SharedList, fn_param_mut_ref_at, fn_param_by_value_at, slot_pointee_at, t_slot_pointee, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_result_is_ref, fn_result_origin_names, fn_param_slots, fn_param_in_result_origin, t_slot_is_borrow, t_origin_kind, t_origin_named, t_maybe_sized_kind, is_maybe_sized_kind, fn_result_slot, fn_result_composite_origin_names, fn_param_pointee_in_result_origin, t_slot_is_by_value } :: import("../../types/definitions.yo");
 { type_to_string, type_key_epoch } :: import("../../types/string.yo");
 { t_unit, t_type, t_some_t, t_some_t_of_kind, t_usize, register_some_binder_kind, clear_some_binder_kind, generate_some_type_id, enum_phantom_positions } :: import("../../types/creators.yo");
@@ -110,6 +110,7 @@ pragma(Pragma.AllowUnsafe);
   EvalContext,
   copy_eval_context,
   ExpectedTypeCtx,
+  InheritedContract,
   create_function_body_evaluation_context,
   in_def_time_trial,
   set_in_def_time_trial,
@@ -5076,7 +5077,14 @@ _c3_eval_colon_pair :: (
     .Some(t) => Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : Rc.clone(t), env : Rc.clone(st.env))),
     .None => Option(ExpectedTypeCtx).None
   );
+  saved_inh2 := ctx.inherited_contract.clone();
+  ctx.inherited_contract = match(
+    current_trait_ty,
+    .Some(inh_tt) => inherited_contract_for(&type_id_or_empty(&inh_tt.*), &method_name, &expected_method_ty, ast_expr_id(&val_expr)),
+    .None => Option(InheritedContract).None
+  );
   eval_val := evaluate_expression_raw(&val_expr, &st.env, ctx, exn);
+  ctx.inherited_contract = saved_inh2;
   ctx.expected_type = saved2;
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_val)),
@@ -5442,7 +5450,14 @@ _c2_eval_inner_field :: (
     .Some(t) => Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : Rc.clone(t), env : Rc.clone(st.env))),
     .None => Option(ExpectedTypeCtx).None
   );
+  saved_inh4 := ctx.inherited_contract.clone();
+  ctx.inherited_contract = match(
+    &st.current_trait_ty,
+    .Some(g_inh_tt) => inherited_contract_for(&type_id_or_empty(&g_inh_tt.*), &g_mname, &_trait_field_type_by_label(&st.current_trait_ty, &g_mname), ast_expr_id(&g_val_expr)),
+    .None => Option(InheritedContract).None
+  );
   eval_gval := evaluate_expression_raw(&g_val_expr, &st.env, ctx, exn);
+  ctx.inherited_contract = saved_inh4;
   ctx.expected_type = saved4;
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_gval)),

@@ -191,6 +191,38 @@ test("trait contract INHERITANCE: the impl's own proof needs the trait's require
   });
 });
 
+test("an inherited contract in verify+: the impl's own task reports subset, the caller proves from it", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _load_reports(
+    String.from("./tests/spec/fixtures/negative/trait-inherit-verify-plus-subset.yo"),
+    io,
+    true
+  );
+  (mut(own_subset) : bool) = false;
+  (mut(share_ok) : bool) = false;
+  (mut(i) : usize) = usize(0);
+  while(i < reports.len(), {
+    match(
+      reports.get_cloned(i),
+      .Some(rp) => {
+        assert(!rp.fn_id.contains(String.from("impl-inherits@")), `the literal carries the contract itself, no impl-inherits task: [${_reports_dump(&reports)}]`);
+        if(rp.fn_id.contains(String.from(":18")) && (rp.outcome == "subset"), {
+          own_subset = true;
+        });
+        if(rp.fn_id.contains(String.from(":25")) && (rp.outcome == "ok"), {
+          share_ok = true;
+        });
+      },
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  assert(own_subset, `the implementation's own task reports subset (its asserts stay): [${_reports_dump(&reports)}]`);
+  assert(share_ok, `share proves from the inherited ensures: [${_reports_dump(&reports)}]`);
+});
+
 // ---------------------------------------------------------------------------
 // The INLINE spelling — an impl method whose fn-type carries its clauses
 // inline inside the trait entry — used to hard-throw "Cannot unify bool and

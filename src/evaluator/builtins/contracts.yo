@@ -68,7 +68,7 @@
 { ExprInfo, ExprInfoTable, new_expr_info, expr_info_table_get, expr_info_table_set }
 :: import("../../expr-info.yo");
 { snapshot_env, Environment, add_variable_to_env, variable_set_is_ref, variable_set_is_imm_borrow } :: import("../../env.yo");
-{ EvalContext, SpecContext, in_ghost_context, note_unlabeled_ensures_atom, is_module_erased_fn_def } :: import("../context.yo");
+{ EvalContext, SpecContext, InheritedContract, in_ghost_context, note_unlabeled_ensures_atom, is_module_erased_fn_def } :: import("../context.yo");
 { EvalValue, EvalValueNode, create_unknown_val } :: import("../../value.yo");
 { TypeValue, TypeValueNode, t_refine_inner, slot_pointee_at, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref } :: import("../../types/definitions.yo");
 { get_func_type } :: import("../../function-value.yo");
@@ -2257,6 +2257,165 @@ take_verify_tasks :: (fn() -> ArrayList(VerifyTask))({
   out := g_verify_tasks.with_mut(xs => xs.split_off(usize(0)));
   out
 });
+/// The clause nodes `inherited_contract_clauses` minted: the contract of a
+/// literal that implements a trait member without repeating its clauses. The
+/// variance gate reads it: an inherited contract is the trait's own, so both
+/// implications are reflexive.
+(g_inherited_clause_ids : RefCell(HashSet(ExprId))) = RefCell(HashSet(ExprId)).new(HashSet(ExprId).new());
+/// The contract the function literal `target` owes as the implementation of
+/// the trait member `trait_id::label` whose declared type is `member_ty`:
+/// `.None` when the member declares no clause.
+inherited_contract_for :: (
+  fn(trait_id : &String, label : &String, member_ty : &Option(TypeValue), target : ExprId) -> Option(InheritedContract)
+)({
+  reqs := trait_method_requires(trait_id.clone(), label.clone());
+  enss := trait_method_ensures(trait_id.clone(), label.clone());
+  if((reqs.len() == usize(0)) && (enss.len() == usize(0)), {
+    return(Option(InheritedContract).None);
+  });
+  labels := match(
+    member_ty,
+    .Some(Rc(.Func({ meta : ic_m }))) => ic_m.*.*.param_labels.*.items.clone(),
+    _ => ArrayList(String).new()
+  );
+  Option(InheritedContract).Some(
+    InheritedContract(
+      target : target,
+      requires : reqs,
+      ensures : enss,
+      return_label : trait_method_return_label(trait_id.clone(), label.clone()),
+      param_labels : labels
+    )
+  )
+});
+/// The contract `ic` asks of `expr` when `expr` is its target literal
+/// (`.None` otherwise: a literal nested in the target's body owes nothing).
+inherited_contract_of :: (fn(ic : &Option(InheritedContract), expr : &AstExpr) -> Option(InheritedContract))(
+  match(
+    ic,
+    .Some(c) => cond(
+      (c.target == ast_expr_id(expr)) => Option(InheritedContract).Some(c.clone()),
+      true => Option(InheritedContract).None
+    ),
+    .None => Option(InheritedContract).None
+  )
+);
+/// The clauses and the return label an inheriting literal checks and proves.
+InheritedClauses :: struct(
+  requires : ArrayList(AstExpr),
+  ensures : ArrayList(AstExpr),
+  return_label : Option(String)
+);
+/// `ic`'s clauses as the literal spells them: fresh nodes, each trait
+/// parameter name renamed to the literal's parameter at the same position
+/// (`own_labels`) and the trait's return label to the literal's own
+/// (`own_return_label`) when it names one. The arguments reach the literal
+/// by position, so the clause about the trait's i-th parameter is about the
+/// literal's i-th.
+inherited_contract_clauses :: (
+  fn(ic : &InheritedContract, own_labels : &ArrayList(String), own_return_label : &Option(String)) -> InheritedClauses
+)({
+  (from : ArrayList(String)) = ArrayList(String).new();
+  (to : ArrayList(String)) = ArrayList(String).new();
+  (i : usize) = usize(0);
+  while((i < ic.param_labels.len()) && (i < own_labels.len()), {
+    t_name := match(ic.param_labels.get_cloned(i), .Some(x) => x, .None => String.new());
+    o_name := match(own_labels.get_cloned(i), .Some(x) => x, .None => String.new());
+    if((t_name.len() > usize(0)) && (o_name.len() > usize(0)) && (t_name != o_name), {
+      from.push(t_name);
+      to.push(o_name);
+    });
+    i = (i + usize(1));
+  });
+  ret := match(
+    &ic.return_label,
+    .Some(t_ret) => match(
+      own_return_label,
+      .Some(o_ret) => {
+        if(t_ret.* != o_ret.*, {
+          from.push(t_ret.clone());
+          to.push(o_ret.clone());
+        });
+        Option(String).Some(o_ret.clone())
+      },
+      .None => Option(String).Some(t_ret.clone())
+    ),
+    .None => own_return_label.clone()
+  );
+  reqs := ArrayList(AstExpr).new();
+  (ri : usize) = usize(0);
+  while(ri < ic.requires.len(), {
+    reqs.push(_inherited_clause(&ic.requires(ri), &from, &to));
+    ri = (ri + usize(1));
+  });
+  enss := ArrayList(AstExpr).new();
+  (ei : usize) = usize(0);
+  while(ei < ic.ensures.len(), {
+    enss.push(_inherited_clause(&ic.ensures(ei), &from, &to));
+    ei = (ei + usize(1));
+  });
+  InheritedClauses(requires : reqs, ensures : enss, return_label : ret)
+});
+_inherited_clause :: (fn(p : &AstExpr, from : &ArrayList(String), to : &ArrayList(String)) -> AstExpr)({
+  out := _rename_names_fresh(p, from, to);
+  out_id := ast_expr_id(&out);
+  g_inherited_clause_ids.with_mut({ out_id }(s) => s.insert(out_id));
+  out
+});
+/// `e` with fresh node ids and every identifier `from[i]` renamed to `to[i]`
+/// (one pass, so a swap renames correctly). A member name (`x.name`) and a
+/// named argument's label (`f(name : v)`) are not references.
+_rename_names_fresh :: (fn(e : &AstExpr, from : &ArrayList(String), to : &ArrayList(String)) -> AstExpr)(
+  match(
+    e,
+    Rc(.Atom(_, tok)) => {
+      (k : usize) = usize(0);
+      (hit : Option(String)) = Option(String).None;
+      if(tok.*.*.kind == TokenKind.Identifier, {
+        while((k < from.len()) && hit.is_none(), {
+          if(tok.*.*.value.* == from(k), {
+            hit = to.get_cloned(k);
+          });
+          k = (k + usize(1));
+        });
+      });
+      match(
+        hit,
+        .Some(n) => _synth_atom(&n, TokenKind.Identifier, tok),
+        .None => clone_expr_fresh_ids(e)
+      )
+    },
+    Rc(.FnCall(_, rn_f, Rc(rn_args), rn_infix, rn_tok)) => {
+      is_member := ast_expr_is_fn_call_of(e, ".", Option(usize).Some(usize(2)));
+      is_label := ast_expr_is_fn_call_of(e, BK_COLON, Option(usize).Some(usize(2)));
+      new_args := ArrayList(AstExpr).new();
+      (k : usize) = usize(0);
+      while(k < rn_args.len(), {
+        a := Rc.clone(rn_args(k));
+        new_args.push(
+          cond(
+            (is_member && (k == usize(1))) => clone_expr_fresh_ids(&a),
+            (is_label && (k == usize(0)) && ast_expr_is_atom(&a)) => clone_expr_fresh_ids(&a),
+            true => recur(&a, from, to)
+          )
+        );
+        k = (k + usize(1));
+      });
+      Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), recur(&rn_f.*, from, to), Rc.new(new_args), rn_infix.*, Rc.clone(rn_tok.*)))
+    }
+  )
+);
+/// Whether every node of `xs` is an inherited clause (vacuous when empty).
+_all_inherited_clauses :: (fn(xs : &ArrayList(AstExpr)) -> bool)({
+  (i : usize) = usize(0);
+  (all : bool) = true;
+  while((i < xs.len()) && all, {
+    x_id := ast_expr_id(&xs(i));
+    all = g_inherited_clause_ids.with({ x_id }(s) => s.contains(&x_id));
+    i = (i + usize(1));
+  });
+  all
+});
 /// V6 task 1 (FORMAL_VERIFICATION.md): trait-contract INHERITANCE at impl
 /// registration. An impl method declaring NO contracts of its own inherits
 /// the trait method's, in two pieces:
@@ -2954,6 +3113,12 @@ register_impl_variance_task :: (
   // the impl's predicate nodes ARE the trait's own — both implications
   // reflexive; the body proof is the inherit task's job.
   if(_same_expr_ids(__i_reqs.clone(), __t_reqs.clone()) && _same_expr_ids(__i_enss.clone(), __t_enss.clone()), {
+    return(());
+  });
+  // INHERITED by a literal that does not repeat the clauses
+  // (`inherited_contract_clauses`): the trait's own clauses in the literal's
+  // spelling, so both implications are reflexive too.
+  if(_all_inherited_clauses(&__i_reqs) && _all_inherited_clauses(&__i_enss), {
     return(());
   });
   // The synthetic task's signature: the impl method's params (labels +
@@ -4055,7 +4220,11 @@ wrap_function_body_with_contracts :: (
     /// (`ensures_is_runtime_checkable`). Only those are ever spliced: a
     /// quantified clause or one that calls a `logic` function is proof-only in
     /// every mode.
-    ensures_checkable : &ArrayList(bool)
+    ensures_checkable : &ArrayList(bool),
+    /// A verify task proves the `ensures` against this body in `verify` mode
+    /// (a `fn(...)` literal's own task). A closure literal has none, so its
+    /// `ensures` asserts stay in every mode.
+    ensures_proved_by_task : bool
   ) -> AstExpr
 )({
   if((requires_exprs.len() == usize(0)) && (ensures_exprs.len() == usize(0)), {
@@ -4120,7 +4289,7 @@ wrap_function_body_with_contracts :: (
     // (issues/fixed/verify-mode-requires-is-unchecked-when-the-caller-is-outside-the-subset.md).
     // The predicates were still type-checked at signature evaluation, so
     // malformed ones error either way.
-    if(mode == "verify", {
+    if((mode == "verify") && ensures_proved_by_task, {
       splice_ensures = ArrayList(AstExpr).new();
     });
   });
@@ -4588,6 +4757,7 @@ evaluate_law :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext,
   Rc.clone(expr.*)
 });
 export(evaluate_law, evaluate_logic, evaluate_lemma, evaluate_old, evaluate_forall, evaluate_exists, evaluate_implies);
+export(inherited_contract_for, inherited_contract_of, InheritedClauses, inherited_contract_clauses);
 export(wrap_function_body_with_contracts, reject_ensures_on_unwinding_installer, check_contracted_macro_expansion, inherit_contracted_site, _is_contract_assert_call);
 export(
   VerifyTask,
