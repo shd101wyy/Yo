@@ -55,8 +55,7 @@ pragma(Pragma.AllowUnsafe);
 { Url, UrlError } :: import("../url");
 { Duration } :: import("../time/duration");
 { Instant } :: import("../time/instant");
-IO_timer :: import("../sys/timer");
-{ _scope, _scoped_state, _scoped_abort, _scoped_wait_either, _scoped_join } :: import("../async/index");
+{ timeout, TimeoutError } :: import("../async/index");
 { Reader } :: import("../io");
 { HttpMethod, HttpHeader, HeaderMap, StatusCode, HttpRequest, HttpResponse, HttpError, parse_response } :: import("./http.yo");
 { read_http_message_buffered, MessageKind } :: import("./wire.yo");
@@ -906,54 +905,6 @@ _fetch_follow :: (
     match(result, .Some(r) => .Ok(r), .None => .Ok(HttpResponse.new(StatusCode.OK(), ``)))
   })
 });
-// ============================================================================
-// Internal: the deadline race
-// ============================================================================
-/// The request task `h` raced against `limit`: `.Done(response)`, or
-/// `.Elapsed` once the deadline fired first (the task is aborted and joined,
-/// so its connection is closed by its `Drop`), or `.Aborted` when the task
-/// was aborted on its own. `std/async`'s `timeout` takes an `Io` future, and
-/// the exchange needs this task's exception handler, which a closure cannot
-/// capture, so the request runs as a task spawned with this task's bundle
-/// and is raced here the way `timeout` races its operand.
-///
-/// The request task is a SCOPED child (`std/async`'s `_Scoped`), as
-/// `timeout`'s operand is: it holds a raw pointer to the client's pool and
-/// borrows the caller's URL and options, so it must never outlive this
-/// future. If the `fetch` future is itself aborted or dropped (a caller's own
-/// `timeout`), dropping this one aborts the request task instead of
-/// detaching it; a detached exchange went on to pool its connection into a
-/// client that had been dropped in the meantime (a heap use-after-free).
-_DeadlineOutcome :: enum(Done(response : Result(HttpResponse, AnyError)), Elapsed, Aborted);
-_deadline_join :: (fn(h : JoinHandle(Result(HttpResponse, AnyError)), limit : Duration, io : Io) -> Impl(Future(_DeadlineOutcome, Io)))({
-  ms := Rc(u64).new(u64(limit.as_millis()));
-  io.async({ h, ms : Rc.clone(ms) }(io : Io) => {
-    // Scoped before the first suspension: the future is awaited where it is
-    // made, so nothing can drop it between the spawn and this line.
-    mut(child) := _scope(h);
-    deadline_fut := io.async((io : Io) => {
-      io.await(IO_timer.sleep(ms.*, io), io);
-      return(());
-    });
-    mut(deadline) := _scope(io.spawn(deadline_fut, io));
-    _w := io.await(_scoped_wait_either(&child, &deadline, io), io);
-    s := _scoped_state(&child);
-    elapsed := ((s != FutureState.Completed) && (s != FutureState.Aborted));
-    if(elapsed, {
-      _scoped_abort(&child);
-    });
-    _scoped_abort(&deadline);
-    _deadline_r := io.await(_scoped_join(&mut deadline, io), io);
-    match(
-      io.await(_scoped_join(&mut child, io), io),
-      .Some(resp) => _DeadlineOutcome.Done(resp),
-      .None => cond(
-        elapsed => _DeadlineOutcome.Elapsed,
-        true => _DeadlineOutcome.Aborted
-      )
-    )
-  })
-});
 // The whole exchange — redirects included — against `opts.timeout`. Shared by
 // the free `fetch_with` and by `HttpClient.fetch_with`; the only difference
 // between them is `pool`.
@@ -971,28 +922,29 @@ _fetch_deadline :: (
         result = try(e.await(_fetch_follow(&url_str_owned, &opts_owned, pool, e), e));
       },
       .Some(limit) => {
-        // Run the whole exchange as a spawned TASK raced against the
-        // deadline (`_deadline_join`), so the deadline can cut it off
-        // mid-connect or mid-read — an elapsed-time check inside the read
-        // loop could only fire BETWEEN awaits, which is exactly not the
-        // hung-server case a deadline exists for. The race is a future that
-        // suspends this task (it does not nest the event loop), aborts the
-        // request on the deadline and cancels its own timer when the request
-        // wins (plans/archive/ASYNC_IO_API_AUDIT.md A1). The body is the top-level
+        // The whole exchange is `timeout`'s operand, a scoped child of the
+        // race, so the deadline can cut it off mid-connect or mid-read: an
+        // elapsed-time check inside the read loop could only fire BETWEEN
+        // awaits, which is exactly not the hung-server case a deadline
+        // exists for. The race suspends this task (it does not nest the
+        // event loop), aborts the request on the deadline and cancels its
+        // own timer when the request wins. The operand borrows this frame's
+        // URL and options and holds a raw pointer to the client's pool, and
+        // the scoped child is joined before `timeout` resolves, so none of
+        // them is touched after this await. The body is the top-level
         // `_fetch_follow`, not a closure nested here (C22).
         //
         // A connection cut off here is owned by the aborted state machine, so
         // its `Drop` closes it — it never reaches the pool.
-        h := e.spawn(_fetch_follow(&url_str_owned, &opts_owned, pool, e), e);
         match(
-          e.await(_deadline_join(h, limit, e), e),
-          .Done(resp) => {
+          e.await(timeout(_fetch_follow(&url_str_owned, &opts_owned, pool, e), limit, e)),
+          .Ok(resp) => {
             result = try(resp);
           },
-          .Elapsed => {
+          .Err(TimeoutError.Elapsed) => {
             return(.Err(dyn(Box.new(HttpError.Timeout))));
           },
-          .Aborted => {
+          .Err(TimeoutError.Aborted) => {
             return(.Err(dyn(Box.new(HttpError.Other(`request task was aborted`)))));
           }
         );
