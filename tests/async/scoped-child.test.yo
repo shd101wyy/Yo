@@ -623,3 +623,72 @@ _nested_scoped :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
 test("a scoped child bound in a nested block, a loop body or a cond arm is joined there", {
   assert(io.await(_nested_scoped(i32(3), io)) == i32(5), "one child in the block, three in the loop, one in the arm");
 });
+/// The scoped child's task block is a field of the frame that starts it
+/// (plans/backlog/ALLOCATION_FREE_ASYNC.md, AFA-6). Rules 3 and 4 make one
+/// child of a site live at a time, so a site in a loop starts each
+/// iteration's child in the same field, after the previous one was joined.
+_after_yield :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+  io.async({ n }(e : Io) => {
+    e.await(yield_now(e));
+    n
+  })
+);
+_scoped_in_loop :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+  io.async({ n }(e : Io) => {
+    (mut(acc) : i32) = i32(0);
+    (mut(i) : i32) = i32(0);
+    while(i < n, i = (i + i32(1)), {
+      h := e.spawn_scoped(_after_yield(i, e));
+      acc = (acc + match(e.await(h.join(e)), .Some(v) => v, .None => i32(-1000)));
+    });
+    acc
+  })
+);
+test("a scoped child started in a loop reuses the frame's field for each iteration's child", {
+  assert(io.await(_scoped_in_loop(i32(10), io)) == i32(45), "every child completed and was joined");
+});
+/// A scoped child that awaits a boxed future (a cell, not a frame it embeds)
+/// is owed a resume when it is aborted: the boxed future wakes it to release
+/// it. It reads Aborting until that resume has released it, so its join, and
+/// an abort walk that drops its handle, resume only after the release: its
+/// bytes are the parent frame's.
+_boxed_nap :: (fn(io : Io) -> Impl(Future(i32, Io)))(
+  io.async((e : Io) => e.await(__yo_box_future_new(_nap_long(e))))
+);
+_abort_boxed_then_join :: (fn(io : Io) -> Impl(Future(i32, Io)))(
+  io.async((e : Io) => {
+    h := e.spawn_scoped(_boxed_nap(e));
+    h.abort();
+    match(e.await(h.join(e)), .Some(v) => v, .None => i32(-1))
+  })
+);
+test("an aborted scoped child that is owed a resume is joined once it is released", {
+  assert(io.await(_abort_boxed_then_join(io)) == i32(-1), "the child was aborted");
+});
+_boxed_nap_holder :: (fn(io : Io) -> Impl(Future(i32, Io)))(
+  io.async((e : Io) => {
+    h := e.spawn_scoped(_boxed_nap(e));
+    match(e.await(h.join(e)), .Some(v) => v, .None => i32(-1))
+  })
+);
+test("an aborted parent's walk waits until the scoped child it aborts is released", {
+  h := io.spawn(_boxed_nap_holder(io));
+  io.await(yield_now(io));
+  h.abort();
+  assert(h.await(io).is_none(), "the holder was aborted");
+});
+/// A scoped child whose future is its parent's own instance cannot be a
+/// field of the parent's frame (that frame would contain itself): it starts
+/// as its own block.
+_scoped_countdown :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+  io.async({ n }(e : Io) => cond(
+    (n <= i32(0)) => i32(0),
+    true => {
+      h := e.spawn_scoped(_scoped_countdown(n - i32(1), e));
+      match(e.await(h.join(e)), .Some(v) => (v + i32(1)), .None => i32(-1000))
+    }
+  ))
+);
+test("a recursive scoped child starts as its own block", {
+  assert(io.await(_scoped_countdown(i32(5), io)) == i32(5), "every level completed");
+});
