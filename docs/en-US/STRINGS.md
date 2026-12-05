@@ -477,8 +477,7 @@ export(main);
 
 Because nothing outside a `String` may write its buffer, the byte API copies or
 moves instead of lending: `to_bytes()` returns an independent `ArrayList(u8)`,
-`into_bytes()` consumes the string and moves the buffer out (no copy when no
-other copy shares it), and `from_bytes(sink(bytes))` / `from_utf8(sink(bytes))`
+`into_bytes()` consumes the string and moves the buffer out (no copy), and `from_bytes(sink(bytes))` / `from_utf8(sink(bytes))`
 take the list over. Bytes are read in place with `len()`, `byte_at(i)`,
 `get_byte(i)` and `bytes()`; a runtime `String` has no `s(i)` (see
 [Element access](#element-access-si-and-byte_ati)).

@@ -311,28 +311,9 @@ use_cond :: (fn(x : i32) -> unit)(
 
 `if(condition, then, else)`
 
-`if` 是 `cond` 的语法糖：编译器在解析阶段将每个 `if(...)` 调用脱糖为
-`cond(condition => then, true => else)`，因此后续所有编译阶段（包括
-async 状态机）看到的是真正的 `cond` 节点。prelude 中仍保留等价的宏定义，
-作为语义规范以及动态构造 AST 的回退路径（参见 `std/prelude.yo`）：
-
-```yo ignore
-// prelude.yo 中的定义（规范/回退 —— 正常情况下在解析阶段脱糖）
-if :: (
-  fn(
-    quote(condition) : Expr,
-    quote(then) : Expr,
-    (quote(else) : Expr) ?= quote(())
-  ) -> unquote(Expr)
-)(
-  quote(
-    cond(
-      unquote(condition) => unquote(then),
-      true => unquote(else)
-    )
-  )
-);
-```
+`if` 是内置形式，是 `cond` 的语法糖：编译器在解析阶段将每个 `if(...)`
+调用脱糖为 `cond(condition => then, true => else)`，因此后续所有编译阶段
+（包括 async 状态机）看到的是真正的 `cond` 节点。
 
 用法：
 
@@ -428,16 +409,16 @@ IntoIterator :: trait(
 );
 ```
 
-`for` 宏提供了迭代的语法糖。它在循环中调用 `.next()` 并对 `Option` 进行模式匹配：
+`for` 是内置形式，编译器在解析阶段把它脱糖为一个 `while` 循环：循环中调用 `.next()`，并对其返回的 `Option` 进行模式匹配：
 
 ```yo
 // for 循环语法
-for(iter_expr, variable => .{
+for(iter_expr, variable => {
   // 循环体
 });
 ```
 
-`for` 宏**按值**迭代 —— `for(coll, (x) => body)` 展开为 `coll.into_iter()` 后接标准的 `next()` 循环。`into_iter` 按值接收集合，所以值形式会**消耗** `coll`：迭代器拥有它。循环之后还要读取的集合，用下文的 `for(&coll, x => body)` 就地遍历，或迭代一份副本 `for(coll.clone(), x => body)`。其他持有源的迭代器同理：映射的 `into_keys()` 与 `into_values()`，列表的 `chunks(n)` 与 `windows(n)`。`String` 或 `str` 的 `chars()`、`bytes()`、`char_indices()` 与 `lines()` 则是借用：迭代器借用该字符串，迭代器存活期间字符串被冻结。集合与 `String` 都是值类型，因此之后再使用被循环消耗的那一个是 E0901。集合的 `iter()` 则是借用：它就是下文以迭代器形式给出的读遍历，每个元素是 `&T`（映射的是 `Tuple(&K, &V)`；`keys()` 与 `values()` 借出键或值），`iter_mut()`（映射上是 `values_mut()`）是写遍历；迭代器存活期间集合被冻结。`iter().cloned()` 与 `iter().copied()` 把引用变成值。`iter_raw()` 产出指向其存储的裸指针，持有的是存储而非集合本身：它只用于 `pragma(Pragma.AllowUnsafe)` 代码，且集合必须比遍历活得更久。值类型的元素是借用的：通过 `x` 写入其中的引用计数数据（`String` 元素、结构体元素的 `String` 字段）是 E0908。值类型元素的就地变异使用下文的借用形式 `for(&mut coll, x => body)`，或索引循环 + 索引写：
+`for` **按值**迭代 —— `for(coll, (x) => body)` 展开为 `coll.into_iter()` 后接标准的 `next()` 循环。`into_iter` 按值接收集合，所以值形式会**消耗** `coll`：迭代器拥有它。循环之后还要读取的集合，用下文的 `for(&coll, x => body)` 就地遍历，或迭代一份副本 `for(coll.clone(), x => body)`。其他持有源的迭代器同理：映射的 `into_keys()` 与 `into_values()`，列表的 `chunks(n)` 与 `windows(n)`。`String` 或 `str` 的 `chars()`、`bytes()`、`char_indices()` 与 `lines()` 则是借用：迭代器借用该字符串，迭代器存活期间字符串被冻结。集合与 `String` 都是值类型，因此之后再使用被循环消耗的那一个是 E0901。集合的 `iter()` 则是借用：它就是下文以迭代器形式给出的读遍历，每个元素是 `&T`（映射的是 `Tuple(&K, &V)`；`keys()` 与 `values()` 借出键或值），`iter_mut()`（映射上是 `values_mut()`）是写遍历；迭代器存活期间集合被冻结。`iter().cloned()` 与 `iter().copied()` 把引用变成值。`iter_raw()` 产出指向其存储的裸指针，持有的是存储而非集合本身：它只用于 `pragma(Pragma.AllowUnsafe)` 代码，且集合必须比遍历活得更久。值类型的元素是借用的：通过 `x` 写入其中的数据（`String` 元素、结构体元素的 `String` 字段）是 E0908。值类型元素的就地变异使用下文的借用形式 `for(&mut coll, x => body)`，或索引循环 + 索引写：
 
 ```yo
 // 值形式 — 每个 `x` 按值产出。

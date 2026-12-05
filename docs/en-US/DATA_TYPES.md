@@ -107,7 +107,7 @@ On `[T]` the standard library provides `len`, `is_empty`, `contains`, `==` and h
 
 #### Value Types and Shared Cells
 
-**Value Types** (stack-allocated, copied on assignment):
+**Value Types** (stack-allocated; assignment copies a `Copy` type and moves any other):
 
 - Primitive types: `i32`, `bool`, `f32`, etc.
 - Structs defined with `struct(...)`

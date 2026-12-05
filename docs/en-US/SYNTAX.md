@@ -337,30 +337,9 @@ use_cond :: (fn(x : i32) -> unit)(
 
 `if(condition, then, else)`
 
-`if` is sugar for `cond`: the compiler desugars every `if(...)` call to
-`cond(condition => then, true => else)` at parse time, so downstream
-passes (including the async state machine) see a real `cond` node. The
-prelude still carries the equivalent macro definition as the
-specification and as a fallback for dynamically constructed ASTs (see
-`std/prelude.yo`):
-
-```yo ignore
-// Definition in prelude.yo (spec/fallback — normally desugared at parse time)
-if :: (
-  fn(
-    quote(condition) : Expr,
-    quote(then) : Expr,
-    (quote(else) : Expr) ?= quote(())
-  ) -> unquote(Expr)
-)(
-  quote(
-    cond(
-      unquote(condition) => unquote(then),
-      true => unquote(else)
-    )
-  )
-);
-```
+`if` is a builtin, sugar for `cond`: the compiler desugars every `if(...)`
+call to `cond(condition => then, true => else)` at parse time, so every
+later pass (including the async state machine) sees a real `cond` node.
 
 Usage:
 
@@ -456,16 +435,16 @@ IntoIterator :: trait(
 );
 ```
 
-The `for` macro provides syntactic sugar for iterating. It calls `.next()` in a loop and pattern-matches on `Option`:
+`for` is a builtin that the compiler desugars at parse time into a `while` loop that calls `.next()` and pattern-matches on the `Option` it returns:
 
 ```yo
 // for loop syntax
-for(iter_expr, variable => .{
+for(iter_expr, variable => {
   // body
 });
 ```
 
-The `for` macro iterates **by value** — `for(coll, (x) => body)` lowers to `coll.into_iter()` followed by a standard `next()`-loop. `into_iter` takes the collection by value, so the value form **consumes** `coll`: the iterator owns it. A collection that is read again after the loop is walked in place with `for(&coll, x => body)` (below), or iterated as a copy, `for(coll.clone(), x => body)`. The same holds for the other iterators that hold their source: `into_keys()` and `into_values()` on a map, `chunks(n)` and `windows(n)` on a list. `chars()`, `bytes()`, `char_indices()` and `lines()` on a `String` or a `str` lend instead: the iterator borrows the string, which stays frozen while it lives. The collections and `String` are values, so a later use of one the loop consumed is E0901. A collection's `iter()` lends instead: it is the read walk below as an iterator, each element a `&T` (a map's a `Tuple(&K, &V)`; `keys()` and `values()` lend the keys or the values), and `iter_mut()` (`values_mut()` on a map) is the write walk; the collection is frozen while the iterator lives. `iter().cloned()` and `iter().copied()` turn the references into values. `iter_raw()` yields raw pointers into the storage and holds the storage, not the collection: it is for `pragma(Pragma.AllowUnsafe)` code, and the collection must outlive the walk. A value element is borrowed: writing its data through `x` (a `String` element, a struct element's `String` field) is E0908. In-place mutation of value elements uses the borrow form `for(&mut coll, x => body)` below, or an index loop with index writes:
+`for` iterates **by value** — `for(coll, (x) => body)` lowers to `coll.into_iter()` followed by a standard `next()`-loop. `into_iter` takes the collection by value, so the value form **consumes** `coll`: the iterator owns it. A collection that is read again after the loop is walked in place with `for(&coll, x => body)` (below), or iterated as a copy, `for(coll.clone(), x => body)`. The same holds for the other iterators that hold their source: `into_keys()` and `into_values()` on a map, `chunks(n)` and `windows(n)` on a list. `chars()`, `bytes()`, `char_indices()` and `lines()` on a `String` or a `str` lend instead: the iterator borrows the string, which stays frozen while it lives. The collections and `String` are values, so a later use of one the loop consumed is E0901. A collection's `iter()` lends instead: it is the read walk below as an iterator, each element a `&T` (a map's a `Tuple(&K, &V)`; `keys()` and `values()` lend the keys or the values), and `iter_mut()` (`values_mut()` on a map) is the write walk; the collection is frozen while the iterator lives. `iter().cloned()` and `iter().copied()` turn the references into values. `iter_raw()` yields raw pointers into the storage and holds the storage, not the collection: it is for `pragma(Pragma.AllowUnsafe)` code, and the collection must outlive the walk. A value element is borrowed: writing its data through `x` (a `String` element, a struct element's `String` field) is E0908. In-place mutation of value elements uses the borrow form `for(&mut coll, x => body)` below, or an index loop with index writes:
 
 ```yo
 // Value form — each `x` is yielded by value.

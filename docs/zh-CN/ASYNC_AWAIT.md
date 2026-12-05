@@ -233,7 +233,7 @@ yield_now()                   // （std/async/waker）创建预完成的 Future�
 9. Future 只 await **一次**：第二次 `io.await`（或 `io.spawn` 之后再 await）是 E0901。`JoinHandle` 也一样：第二次 `await` 或 `join` 是 E0901。多个任务都需要的结果只 join 一次再共享（`Rc(T)`、channel）
 10. 任务 await 期间被中止的 Future 会把中止传播给该任务（见"已中止的 Future"），而中止任务也会中止它正在 await 的 Future
 11. `io.spawn(future, e)` 在返回之前会**内联运行任务直到它的第一个挂起点**；spawn 本身不是调用方的挂起点
-12. 效应包 `e` 在 Future **冷启动时被复制进 Future**（第一次 `io.await` 或 `io.spawn`）；函数体就运行在这个包之下。由于一个包会启动许多 Future，包的每个字段都必须可以隐式复制：只能移动的字段、或没有 `Copy` 的纯数据字段，在 `io.await`/`io.spawn` 处报错（§3.13 A6），计数句柄（`Rc` 或 `Arc` 字段）也一样：效应包不持有任何拥有的值。共享状态通过任务的捕获列表传给任务（`io.async({ st : Rc.clone(st) }(e : Io) => ...)`），或作为效应调用的参数传给处理器。
+12. 效应包 `e` 在 Future **冷启动时被复制进 Future**（第一次 `io.await` 或 `io.spawn`）；函数体就运行在这个包之下。由于一个包会启动许多 Future，包的每个字段都必须可以隐式复制：只能移动的字段、或没有 `Copy` 的纯数据字段，在 `io.await`/`io.spawn` 处报错，计数句柄（`Rc` 或 `Arc` 字段）也一样：效应包不持有任何拥有的值。共享状态通过任务的捕获列表传给任务（`io.async({ st : Rc.clone(st) }(e : Io) => ...)`），或作为效应调用的参数传给处理器。
 
 ### 执行模型
 
@@ -535,7 +535,7 @@ f := io.async((io : Io) => {
   io.await(sleep(u64(50), io), io);
   i32(7)
 });
-// 等待的任务拥有 `f`（捕获列表把它移入，§3.13 A1）。
+// 等待的任务拥有 `f`（捕获列表把它移入）。
 a := io.async({ f }(io : Io) => io.await(f, io));
 ha := io.spawn(a, io);
 io.await(yield_now(io), io);
@@ -549,7 +549,7 @@ assert(ha.await(io).is_none(), "the aborted task reads .None");
 Future 来设置超时，即 `timeout(h.join(io), d, io)`，结果为 `Ok(Option(T))`。到期时它会丢弃
 join Future 以及其中的句柄，从而让任务脱离（detach）：任务会继续运行，与 Tokio 中被丢弃的
 `JoinHandle` 相同。若希望到期时取消这项工作，请直接把工作自己的 Future 交给 `timeout`，而不要
-先 spawn 它。在 §3.13 A4 之前，`timeout` 接受的是 `JoinHandle`，并在到期时 abort 该任务。
+先 spawn 它。
 
 **Future 状态机的状态：**
 
@@ -898,7 +898,7 @@ main :: (fn(io : Io) -> unit)({
 export(main);
 ```
 
-组合器的 Future 于是借用它的操作数所借用的东西，A2 的规则同样适用于它：在创建处被 await，
+组合器的 Future 于是借用它的操作数所借用的东西，借用型 Future 的规则同样适用于它：在创建处被 await，
 不能绑定、存储或 spawn，并且它的 `io.await` 的效应包必须是一个位置。同一调用的两个操作数在
 任一方是 `&mut` 时不能借出重叠的位置（E0910）：`select(s.next(io), s.next(io), io)`
 是错误，而对同一位置的两个 `&` 借用没有问题。

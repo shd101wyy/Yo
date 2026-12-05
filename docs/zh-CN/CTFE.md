@@ -339,7 +339,7 @@ quote((0, unquote_splicing(list.get_args()), 4)); // 元组 (0, 1, 2, 3, 4)
 宏函数使用 `quote` 和 `unquote` 进行代码生成。宏就是带有两个签名标记之一
 （或两者）的普通 comptime 函数：`quote(name) : Expr` 参数（调用方的原始
 AST 不经求值直接绑定）和 `-> unquote(Expr)` 返回类型（返回的 AST 拼接回
-调用点）。实际示例请参阅 `std/prelude.yo`，例如 `if` 宏。
+调用点）。`if`、`for` 与 `try` 是内置形式而不是宏，std 中没有定义任何宏。
 
 - `quote(...)` : 引用一个表达式
 - `unquote(...)` : 在引用的表达式中取消引用
@@ -349,7 +349,7 @@ AST 不经求值直接绑定）和 `-> unquote(Expr)` 返回类型（返回的 A
 
 **定义宏需要在文件顶部声明 `pragma(Pragma.AllowMacroDef);`** —— 与指针
 操作的 `Pragma.AllowUnsafe` 一样，定义宏是按文件粒度的显式选择（宏不
-卫生、且会向调用方拼接代码，因此定义能力受门控）。*调用*宏（`if`、`for`、集合字面量）不需要该
+卫生、且会向调用方拼接代码，因此定义能力受门控）。*调用*宏不需要该
 pragma；在 comptime 函数中操作引用的 `Expr` 值（`derive_rule` 使用的机
 制）同样不需要。
 
@@ -364,32 +364,14 @@ unless :: (fn(quote(condition) : Expr, quote(do) : Expr) -> unquote(Expr))(
 );
 ```
 
-prelude 的 `if` 宏是标准示例（当前编译器在解析阶段将 `if(...)` 调用脱糖
-为 `cond(...)`，该定义作为规范/回退保留）：
+调用时实参不经求值直接传入，因此只有条件为假时才会执行 `do`：
 
 ```yo
-if :: (
-  fn(
-    quote(condition) : Expr,
-    quote(then) : Expr,
-    (quote(else) : Expr) ?= quote(())
-  ) -> unquote(Expr)
-)(
-  quote(
-    cond(
-      unquote(condition) => unquote(then),
-      true => unquote(else)
-    )
-  )
-);
-
-// 用法
-if(true, {
-  println("true");
+unless(n > 3, {
+  println("small");
 });
 ```
 
-> std 没有 `try` 宏。请改用对 `Result` 的 `match`。
 
 ## 编译时求值
 

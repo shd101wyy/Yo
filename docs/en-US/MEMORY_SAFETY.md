@@ -47,7 +47,7 @@ main :: (fn() -> unit)({
 });
 ```
 
-The `for` macro iterates by value (`(item) => …` calls `.into_iter()` under the hood, which consumes the collection; read one in place with `for(&coll, item => …)`). To change the elements, borrow each one with `for(&mut coll, item => …)`, where an assignment to `item` writes the element in place, or write back with index assignment (`coll(i) = v`).
+`for` iterates by value (`(item) => …` calls `.into_iter()` under the hood, which consumes the collection; read one in place with `for(&coll, item => …)`). To change the elements, borrow each one with `for(&mut coll, item => …)`, where an assignment to `item` writes the element in place, or write back with index assignment (`coll(i) = v`).
 
 ## What Safe Code Cannot Do
 

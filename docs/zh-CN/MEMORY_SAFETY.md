@@ -47,7 +47,7 @@ main :: (fn() -> unit)({
 });
 ```
 
-`for` 宏按值迭代（`(item) => …` 底层调用 `.into_iter()`，它会消耗集合；就地读取用 `for(&coll, item => …)`）。要修改元素，可以用 `for(&mut coll, item => …)` 逐个借用，对 `item` 赋值即原地写入元素；也可以用索引赋值写回（`coll(i) = v`）。
+`for` 按值迭代（`(item) => …` 底层调用 `.into_iter()`，它会消耗集合；就地读取用 `for(&coll, item => …)`）。要修改元素，可以用 `for(&mut coll, item => …)` 逐个借用，对 `item` 赋值即原地写入元素；也可以用索引赋值写回（`coll(i) = v`）。
 
 ## 安全代码不能做什么
 
