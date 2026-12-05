@@ -8303,10 +8303,10 @@ test("a generic io.async body's capture move flag belongs to its specialization"
   b := io.await(_a2_gen_push(ArrayList(String).new(), String.from("q"), io), io);
   assert((a + b) == usize(2), "both specializations push once");
 });
-// A `Dyn` vtable slot's future type carries no borrows, so `dyn(v)` rejects a
-// `v` whose method in the vtable returns a borrowing future, and a future made
-// through a `Dyn` is first-class
-// (issues/fixed/a-dyn-method-future-carries-no-borrows.md).
+// A `Dyn` trait whose method returns `Impl(Future(...))` is rejected: each
+// implementation's method returns the future of its own body, so the vtable
+// slot has no one result type (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, rule
+// 4). The method is still called on the concrete type.
 _A2Bump :: trait(bump : (fn(self : &mut Self, io : Io) -> Impl(Future(i32, Io))));
 _A2DynBorrowing :: struct(n : i32);
 impl(
@@ -8335,14 +8335,11 @@ impl(
     })
   )
 );
-test("dyn(v) rejects a v whose method returns a borrowing future (§3.13 A2)", {
-  comptime_expect_error({
-    (d : Box(Dyn(_A2Bump))) = dyn(Box.new(_A2DynBorrowing(n : i32(41))));
-    ()
-  }, "returns a future that borrows");
-  (d : Box(Dyn(_A2Bump))) = dyn(Box.new(_A2DynByValue(n : i32(41))));
-  h := io.spawn(d.*.bump(io), io);
-  assert(h.await(io) == .Some(i32(42)), "a by-value future made through the vtable is spawned");
+test("a Dyn trait whose method returns Impl(Future) is rejected; the concrete type's method is called", {
+  comptime_expect_error(Dyn(_A2Bump), "cannot return `Impl(Future(i32))`");
+  mut(bv) := _A2DynByValue(n : i32(41));
+  h := io.spawn(bv.bump(io), io);
+  assert(h.await(io) == .Some(i32(42)), "a by-value future made by the method is spawned");
   mut(cb) := _A2DynBorrowing(n : i32(1));
   assert(io.await(cb.bump(io), io) == i32(2), "the borrowing method is called on the concrete type");
 });
