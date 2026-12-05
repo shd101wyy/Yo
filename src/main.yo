@@ -459,7 +459,8 @@ collect_module_deps :: (
     all_exprs : &mut ArrayList(AstExpr),
     io : Io
   ) -> Result(unit, AnyError)
-)({ exn := Exception(throw : (err -> unwind(.Err(err))));
+)({
+  exn := Exception(throw : (err -> unwind(.Err(err))));
   // Standard library imports: when std_base is empty, skip (legacy behavior —
   // codegen handles std symbols via the C preamble). When std_base is set,
   // rewrite `std/foo` → `{std_base}/foo` and follow it like a regular dep so
@@ -535,7 +536,7 @@ collect_module_deps :: (
     .Some(p) => p.to_string()
   );
   // Read and parse the imported module
-  src_bytes := match(io.await(read(Path.new(abs_path.clone()), io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+  src_bytes := try(io.await(read(Path.new(abs_path.clone()), io)));
   src := String.from_bytes(src_bytes);
   mod_exprs := parse(&src, mod_base_dir.clone(), exn);
   // Recursively collect dependencies of this module first (post-order DFS)
@@ -550,14 +551,16 @@ collect_module_deps :: (
         extract_import_path(&e),
         .None => (),
         .Some(child_path) => {
-          try(recur(
-            child_path.clone(),
-            mod_base_dir.clone(),
-            std_base,
-            visited,
-            all_exprs,
-            io
-          ));
+          try(
+            recur(
+              child_path.clone(),
+              mod_base_dir.clone(),
+              std_base,
+              visited,
+              all_exprs,
+              io
+            )
+          );
         }
       )
     );
@@ -574,7 +577,8 @@ collect_module_deps :: (
       }
     );
   });
- .Ok(()) });
+  .Ok(())
+});
 /// Resolve a path for exclude comparison: make it absolute against the cwd,
 /// normalize separators to `/`, and fold `.`/`..` segments.
 _resolve_for_match :: (fn(p : &String) -> String)({
@@ -635,11 +639,12 @@ _index_std_exports :: (fn(std_path : &String, io : Io) -> Result(unit, AnyError)
   });
   g_std_exports_indexed = true;
   try(_index_std_dir(std_path.clone(), std_path.clone(), io));
- .Ok(()) });
+  .Ok(())
+});
 _index_std_dir :: (
   fn(root : &String, dir : &String, io : Io) -> Result(unit, AnyError)
 )({
-  entries := match(io.await(read_dir(Path.new(dir.clone()), io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+  entries := try(io.await(read_dir(Path.new(dir.clone()), io)));
   files := ArrayList(String).new();
   dirs := ArrayList(String).new();
   (has_index : bool) = false;
@@ -688,7 +693,7 @@ _index_std_dir :: (
     if(spec == "std/prelude", {
       continue;
     });
-    text := String.from_bytes(match(read_file_sync(full.clone()), .Ok(v) => v, .Err(err) => return(.Err(err))));
+    text := String.from_bytes(try(read_file_sync(full.clone())));
     lines := text.split(String.from("\n"));
     (buf : String) = String.new();
     (collecting : bool) = false;
@@ -727,7 +732,8 @@ _index_std_dir :: (
     match(dirs.get_cloned(di), .Some(d) => try(recur(root.clone(), `${dir}/${d}`, io)), .None => ());
     di = (di + usize(1));
   });
- .Ok(()) });
+  .Ok(())
+});
 /// In-place insertion sort — the lists are directory listings.
 _sort_strings :: (fn(xs : &mut ArrayList(String)) -> unit)({
   (i : usize) = usize(1);
@@ -749,7 +755,7 @@ _walk_check_dir :: (
     io : Io
   ) -> Result(unit, AnyError)
 )({
-  entries := match(io.await(read_dir(Path.new(dir.clone()), io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+  entries := try(io.await(read_dir(Path.new(dir.clone()), io)));
   (n : usize) = entries.len();
   (i : usize) = usize(0);
   while(i < n, {
@@ -789,7 +795,8 @@ _walk_check_dir :: (
       }
     );
   });
- .Ok(()) });
+  .Ok(())
+});
 /// Collect every `.yo` file at or under `path_str`. If `path_str` is a
 /// file, returns `[path_str]`. If it's a directory, walks recursively
 /// and returns sorted absolute paths. `.test.yo` files are included
@@ -804,7 +811,7 @@ collect_check_files :: (
   ) -> Result(ArrayList(String), AnyError)
 )({
   raw := ArrayList(String).new();
-  meta := match(io.await(metadata(Path.new(path_str.clone()), io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+  meta := try(io.await(metadata(Path.new(path_str.clone()), io)));
   cond(
     meta.is_file() => {
       if(path_str.ends_with(String.from(".yo")) || path_str.ends_with(String.from(".test.yo")), {
@@ -1061,7 +1068,7 @@ _apply_fixes_to_file :: (
   if(fixes.len() == usize(0), {
     return(.Ok(usize(0)));
   });
-  src := String.from_bytes(match(io.await(read(Path.new(path.clone()), io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err))))));
+  src := String.from_bytes(try(io.await(read(Path.new(path.clone()), io))));
   lines := src.split(String.from("\n"));
   // Descending by (row, col): a later edit on the same line must be applied
   // before an earlier one, or its column would have shifted.
@@ -1100,7 +1107,7 @@ _apply_fixes_to_file :: (
     );
     fi = (fi + usize(1));
   });
-  match(io.await(write_string(Path.new(path.clone()), lines.join(String.from("\n")), io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+  try(io.await(write_string(Path.new(path.clone()), lines.join(String.from("\n")), io)));
   .Ok(applied)
 });
 /// `parse`, or `.None` when the file does not parse.
@@ -1588,7 +1595,7 @@ _run_module_names :: (
       .Ok(m) => m.name.clone(),
       .Err(err) => return(.Err(dyn(Box.new(`fix: ${err.*.to_string()}`))))
     );
-    text := String.from_bytes(match(io.await(read(Path.new(m_path.clone()), io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err))))));
+    text := String.from_bytes(try(io.await(read(Path.new(m_path.clone()), io))));
     mut(lines) := text.split(String.from("\n"));
     entries := _mn_modules_lines(&lines);
     keys := ArrayList(String).new();
@@ -1649,7 +1656,7 @@ _run_module_names :: (
   while(fk < files.len(), fk = (fk + usize(1)), {
     file := files(fk).clone();
     fixes := ArrayList(_PendingFix).new();
-    src := String.from_bytes(match(io.await(read(Path.new(file.clone()), io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err))))));
+    src := String.from_bytes(try(io.await(read(Path.new(file.clone()), io))));
     match(
       _parse_or_none(&src, &file),
       .None => {
@@ -1781,7 +1788,7 @@ _run_module_names :: (
     (mut(wm) : usize) = usize(0);
     while(wm < manifests.len(), wm = (wm + usize(1)), {
       if(!manifest_texts(wm).is_empty(), {
-        match(io.await(write_string(Path.new(manifests(wm).clone()), manifest_texts(wm).clone(), io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+        try(io.await(write_string(Path.new(manifests(wm).clone()), manifest_texts(wm).clone(), io)));
       });
     });
     order := ArrayList(String).new();
@@ -1814,10 +1821,10 @@ _run_module_names :: (
       if(_mn_base(&old_).to_lowercase() == nm, {
         // Two steps, so a case-insensitive filesystem sees a real move.
         tmp := `${dst}.yo-rename-tmp`;
-        match(io.await(rename(&Path.new(old_.clone()), &Path.new(tmp.clone()), io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
-        match(io.await(rename(&Path.new(&tmp), &Path.new(&dst), io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+        try(io.await(rename(&Path.new(old_.clone()), &Path.new(tmp.clone()), io)));
+        try(io.await(rename(&Path.new(&tmp), &Path.new(&dst), io)));
       }, {
-        match(io.await(rename(&Path.new(old_.clone()), &Path.new(&dst), io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+        try(io.await(rename(&Path.new(old_.clone()), &Path.new(&dst), io)));
       });
     });
     // Every rewritten import must reach the renamed file from the renamed
@@ -1851,7 +1858,8 @@ _run_module_names :: (
   if(n_unparsed > usize(0), {
     return(.Err(dyn(Box.new(`fix: ${n_unparsed.to_string()} file(s) do not parse; their imports were not rewritten`))));
   });
- .Ok(()) });
+  .Ok(())
+});
 /// `yo fix <path> [--dry-run]` — apply the mechanical repairs the compiler
 /// already computed (plans/archive/LLM_FRIENDLY_TOOLCHAIN_AND_SYNTAX.md §2).
 ///
@@ -2022,7 +2030,7 @@ run_fix :: (
     if(!dry_run, {
       (rwi : usize) = usize(0);
       while(rwi < rewritten.len(), rwi = (rwi + usize(1)), {
-        fixed_src := String.from_bytes(match(io.await(read(Path.new(rewritten(rwi).clone()), io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err))))));
+        fixed_src := String.from_bytes(try(io.await(read(Path.new(rewritten(rwi).clone()), io))));
         if(_parse_or_none(&fixed_src, &rewritten(rwi)).is_some(), {
           mut(fmt_argv) := ArrayList(String).new();
           fmt_argv.push(String.from("yo"));
@@ -2199,7 +2207,7 @@ run_fix :: (
           // the next one (two compound assignments, E0010), and `fmt` exits
           // the process on a file it cannot parse: the pass whose repair
           // makes the file parse formats it.
-          fixed_src := String.from_bytes(match(io.await(read(Path.new(file.clone()), io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err))))));
+          fixed_src := String.from_bytes(try(io.await(read(Path.new(file.clone()), io))));
           if(_parse_or_none(&fixed_src, &file).is_some(), {
             fmt_argv := ArrayList(String).new();
             fmt_argv.push(String.from("yo"));
@@ -2217,13 +2225,16 @@ run_fix :: (
     true => println(`fix: applied ${total_applied.to_string()} repair(s) in ${pass.to_string()} pass(es)`)
   );
   if(!dry_run && (still_failing > usize(0)), {
-    return(.Err(
-      dyn(
-        Box.new(`fix: ${still_failing.to_string()} file(s) still do not evaluate — run \`yo check ${target_path}\` for the remaining diagnostics`)
+    return(
+      .Err(
+        dyn(
+          Box.new(`fix: ${still_failing.to_string()} file(s) still do not evaluate — run \`yo check ${target_path}\` for the remaining diagnostics`)
+        )
       )
-    ));
+    );
   });
- .Ok(()) });
+  .Ok(())
+});
 /// May one of `check`'s target files run in verify mode? A file can only
 /// verify through its own `Pragma.Verify` / `Pragma.VerifyOrAssert` pragma
 /// (`check` takes no `--verify-mode`), so a target whose TOKENS never spell
@@ -2240,7 +2251,7 @@ _check_files_may_verify :: (fn(files : &ArrayList(String)) -> Result(bool, AnyEr
   );
   (fi : usize) = usize(0);
   while(fi < files.len(), {
-    src := String.from_bytes(match(read_file_sync(files(fi).clone()), .Ok(v) => v, .Err(err) => return(.Err(err))));
+    src := String.from_bytes(try(read_file_sync(files(fi).clone())));
     tokens := tokenize(&src, &files(fi), lex_exn);
     (code : ArrayList(Token)) = ArrayList(Token).new();
     (ti : usize) = usize(0);
@@ -2442,7 +2453,8 @@ run_check :: (
   if(failed > usize(0), {
     return(.Err(dyn(Box.new(`check: ${failed.to_string()} file(s) failed evaluator coverage`))));
   });
- .Ok(()) });
+  .Ok(())
+});
 /// Run the `verify` subcommand — the compile-time verifier driver
 /// (V2+V3 of plans/backlog/FORMAL_VERIFICATION.md).
 ///
@@ -2576,11 +2588,13 @@ run_verify_cmd :: (
             piece := v4.substring(start, di).trim();
             if(piece.len() > usize(0), {
               if(!is_verify_outcome_name(piece.clone()), {
-                return(.Err(
-                  dyn(
-                    Box.new(`verify: --deny does not know the outcome '${piece}' — expected one of ${_verify_join_strs(verify_outcome_names(), String.from(", "))}`)
+                return(
+                  .Err(
+                    dyn(
+                      Box.new(`verify: --deny does not know the outcome '${piece}' — expected one of ${_verify_join_strs(verify_outcome_names(), String.from(", "))}`)
+                    )
                   )
-                ));
+                );
               });
               denied.push(piece);
             });
@@ -2595,11 +2609,13 @@ run_verify_cmd :: (
         ai = (ai + _opt_step(&a_val));
       },
       a.starts_with(String.from("-")) => {
-        return(.Err(
-          dyn(
-            Box.new(`verify: unknown option '${a}'. Usage: yo verify [path] [--verify-mode runtime|verify|verify+] [--solver-path PATH] [--rlimit N] [--format text|json] [--explain FN] [--no-cache] [--elision] [--strict] [--deny <outcomes>]`)
+        return(
+          .Err(
+            dyn(
+              Box.new(`verify: unknown option '${a}'. Usage: yo verify [path] [--verify-mode runtime|verify|verify+] [--solver-path PATH] [--rlimit N] [--format text|json] [--explain FN] [--no-cache] [--elision] [--strict] [--deny <outcomes>]`)
+            )
           )
-        ));
+        );
       },
       true => {
         if(target_path.len() > usize(0), {
@@ -2622,9 +2638,11 @@ run_verify_cmd :: (
     verify_mode_of_string(mode_str.clone()),
     .Some(_) => (),
     .None => {
-      return(.Err(
-        dyn(Box.new(`verify: --verify-mode expects 'runtime', 'verify', or 'verify+', got '${mode_str}'`))
-      ));
+      return(
+        .Err(
+          dyn(Box.new(`verify: --verify-mode expects 'runtime', 'verify', or 'verify+', got '${mode_str}'`))
+        )
+      );
     }
   );
   // Validate the target path up front (fail fast on a typo).
@@ -2659,12 +2677,8 @@ run_verify_cmd :: (
   binary := match(
     resolve_solver_sync(&cfg),
     .Resolved(path) => path,
-    .InvalidPath(path) => {
-      return(.Err(dyn(Box.new(`verify: solver path '${path}' does not exist`))))
-    },
-    .Unusable(path, detail) => {
-      return(.Err(dyn(Box.new(`verify: the Z3 solver at '${path}' cannot run (${detail}). Point YO_Z3_PATH at a working z3, or remove it and run 'yo verify' again to fetch Z3 ${Z3_VERSION}.`))))
-    },
+    .InvalidPath(path) => return(.Err(dyn(Box.new(`verify: solver path '${path}' does not exist`)))),
+    .Unusable(path, detail) => return(.Err(dyn(Box.new(`verify: the Z3 solver at '${path}' cannot run (${detail}). Point YO_Z3_PATH at a working z3, or remove it and run 'yo verify' again to fetch Z3 ${Z3_VERSION}.`)))),
     .Installable => try(io.await(ensure_z3(io), io))
   );
   results := verifier_harness_self_test(&cfg, binary.clone());
@@ -2856,13 +2870,16 @@ run_verify_cmd :: (
     return(.Err(dyn(Box.new(String.from("verify: solver harness self-test failed")))));
   });
   if(bad > usize(0), {
-    return(.Err(
-      dyn(
-        Box.new(`verify: ${bad.to_string()} function(s) not verified (${refuted_n.to_string()} refuted) — see the report above`)
+    return(
+      .Err(
+        dyn(
+          Box.new(`verify: ${bad.to_string()} function(s) not verified (${refuted_n.to_string()} refuted) — see the report above`)
+        )
       )
-    ));
+    );
   });
- .Ok(()) });
+  .Ok(())
+});
 /// The one-line run summary. Every count is printed even when zero so the
 /// line is greppable, and it carries the wall time and query count that make
 /// checker speed measurable (D4,
@@ -3902,7 +3919,7 @@ _compile_chunks_parallel :: (
         seq = seq.arg(cf.clone());
         seq = seq.arg(String.from("-o"));
         seq = seq.arg(obj.clone());
-        sst := match(io.await(seq.status(io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+        sst := try(io.await(seq.status(io)));
         if(sst.raw != i32(0), {
           return(.Err(dyn(Box.new(`compile: C compiler failed (exit ${sst.code().unwrap_or(i32(-1)).to_string()}) on ${cf}`))))
         });
@@ -3927,10 +3944,10 @@ _compile_chunks_parallel :: (
       });
       script.push_str("for p in $pids; do wait $p || rc=1; done\nexit $rc\n");
       script_path := `${out_base}_chunks_compile.sh`;
-      match(io.await(write_string(Path.new(script_path.clone()), &script, io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+      try(io.await(write_string(Path.new(script_path.clone()), &script, io)));
       mut(shcmd) := Command.new(String.from("sh"));
       shcmd = shcmd.arg(script_path.clone());
-      shst := match(io.await(shcmd.status(io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+      shst := try(io.await(shcmd.status(io)));
       if(shst.raw != i32(0), {
         return(.Err(dyn(Box.new(`compile: C compiler failed (exit ${shst.code().unwrap_or(i32(-1)).to_string()}) compiling chunks — see ${script_path}`))))
       });
@@ -4124,9 +4141,10 @@ _print_compile_profile :: (
     js.push_str(",\"minted_during_emission\":");
     js.push_string((profile_fn_total() - profile_fn_at_collect()).to_string());
     js.push_str("}}\n");
-    match(io.await(write_string(Path.new(json_path.clone()), &js, io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    try(io.await(write_string(Path.new(json_path.clone()), &js, io)));
   });
- .Ok(()) });
+  .Ok(())
+});
 /// Write the evaluation's input list for `--emit-deps`
 /// (plans/archive/BUILD_AND_DEPENDENCY_SYSTEM_REDESIGN.md §4.9): one absolute path per
 /// line, in first-open order, newline-terminated. Deliberately NOT make's
@@ -4199,13 +4217,16 @@ _require_bundled_mimalloc :: (fn(command : String, std_root : &String) -> Result
   if(!file_exists_sync(mim_static.clone()), {
     // Display only: the check above reads the path as the C compiler will.
     shown := Path.new(mim_static.clone()).normalize().to_string();
-    return(.Err(
-      dyn(
-        Box.new(`${command}: --allocator mimalloc needs the bundled mimalloc, and ${shown} does not exist. In a source checkout, run \`git -c protocol.file.allow=always submodule update --init\`; a source install built from the published yo.c ships no mimalloc. Otherwise use the system allocator: ${_system_allocator_remedy}.`)
+    return(
+      .Err(
+        dyn(
+          Box.new(`${command}: --allocator mimalloc needs the bundled mimalloc, and ${shown} does not exist. In a source checkout, run \`git -c protocol.file.allow=always submodule update --init\`; a source install built from the published yo.c ships no mimalloc. Otherwise use the system allocator: ${_system_allocator_remedy}.`)
+        )
       )
-    ));
+    );
   });
- .Ok(()) });
+  .Ok(())
+});
 /// How to ask for the system allocator, from `yo compile`/`yo test` and from a
 /// `build.yo` artifact (whose child compile reports the error).
 _system_allocator_remedy :: "pass `--allocator system`, or set `allocator : build.AllocatorKind.System` in build.yo";
@@ -4238,10 +4259,10 @@ run_warm_selfcheck_compile :: (fn(argv : &ArrayList(String), io : Io) -> Result(
   // only when present: an unwind-swallow handler here would abort this
   // whole orchestrator silently (the unwind discards its continuation).
   if(file_exists_sync(out_a.clone()), {
-    _rm_a := match(io.await(remove_file(Path.new(out_a.clone()), io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    _rm_a := try(io.await(remove_file(Path.new(out_a.clone()), io)));
   });
   if(file_exists_sync(out_b.clone()), {
-    _rm_b := match(io.await(remove_file(Path.new(out_b.clone()), io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    _rm_b := try(io.await(remove_file(Path.new(out_b.clone()), io)));
   });
   t0 := Instant.now();
   try(run_compile(&argv_a, io));
@@ -4262,8 +4283,8 @@ run_warm_selfcheck_compile :: (fn(argv : &ArrayList(String), io : Io) -> Result(
     eprintln(String.from("warm-selfcheck: pass 2 emitted nothing (it failed — see the error above)"));
     unsafe(exit(int(1)));
   });
-  a := String.from_bytes(match(read_file_sync(out_a.clone()), .Ok(v) => v, .Err(err) => return(.Err(err))));
-  b := String.from_bytes(match(read_file_sync(out_b.clone()), .Ok(v) => v, .Err(err) => return(.Err(err))));
+  a := String.from_bytes(try(read_file_sync(out_a.clone())));
+  b := String.from_bytes(try(read_file_sync(out_b.clone())));
   (identical : bool) = (a == b);
   // Count "Failed to transpile" markers in the WARM emission.
   (ftt : usize) = usize(0);
@@ -4280,7 +4301,8 @@ run_warm_selfcheck_compile :: (fn(argv : &ArrayList(String), io : Io) -> Result(
     unsafe(exit(int(1)));
   });
   unsafe(exit(int(0)));
- .Ok(()) });
+  .Ok(())
+});
 /// The C-compiler step of `yo compile`, as data: every argv `run_compile`
 /// derived from the evaluated program, so the step can run in a FRESH process
 /// image. `yo compile` otherwise waits on cc with the whole evaluator and
@@ -4749,7 +4771,7 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
     if(plan.verbose, {
       _print_cc_argv(cc.clone(), &plan.argv);
     });
-    cst := match(io.await(_cc_command(cc.clone(), &plan.argv).status(io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    cst := try(io.await(_cc_command(cc.clone(), &plan.argv).status(io)));
     if(cst.raw != i32(0), {
       return(.Err(dyn(Box.new(`compile: C compiler failed (exit ${cst.code().unwrap_or(i32(-1)).to_string()}) on ${plan.c_path}`))))
     });
@@ -4764,7 +4786,7 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
       ar_argv.push(plan.obj_path.clone());
       _print_cc_argv(String.from("ar"), &ar_argv);
     });
-    ast := match(io.await(arcmd.status(io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    ast := try(io.await(arcmd.status(io)));
     if(ast.raw != i32(0), {
       return(.Err(dyn(Box.new(`compile: ar failed (exit ${ast.code().unwrap_or(i32(-1)).to_string()}) creating ${plan.ar_out}`))));
     });
@@ -4778,18 +4800,20 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
     // line already names every chunk's object.
     chunk_hits := ArrayList(usize).new();
     prof_cc_t0 := Instant.now();
-    _objs := try(_compile_chunks_parallel(
-      cc.clone(),
-      &plan.chunk_flags,
-      &plan.chunk_files,
-      &plan.chunk_hashes,
-      plan.output.clone(),
-      chunk_jobs,
-      false,
-      &mut chunk_hits,
-      plan.verbose,
-      io
-    ));
+    _objs := try(
+      _compile_chunks_parallel(
+        cc.clone(),
+        &plan.chunk_flags,
+        &plan.chunk_files,
+        &plan.chunk_hashes,
+        plan.output.clone(),
+        chunk_jobs,
+        false,
+        &mut chunk_hits,
+        plan.verbose,
+        io
+      )
+    );
     profile_record_phase(String.from("cc compile (chunks)"), prof_cc_t0.elapsed().as_nanos());
     chunk_used_cache = match(chunk_hits.get(usize(0)), .Some(h) => (h > usize(0)), .None => false);
   });
@@ -4802,7 +4826,7 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
     _print_cc_argv(cc.clone(), &plan.argv);
   });
   if(plan.capture_cc, {
-    cap := match(io.await(_cc_command(cc.clone(), &plan.argv).output(io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    cap := try(io.await(_cc_command(cc.clone(), &plan.argv).output(io)));
     link_st = cap.status;
     if(link_st.raw != i32(0), {
       _report_captured_cc_stderr(cap.stderr.clone());
@@ -4815,7 +4839,7 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
       });
     });
   }, {
-    link_st = match(io.await(_cc_command(cc.clone(), &plan.argv).status(io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    link_st = try(io.await(_cc_command(cc.clone(), &plan.argv).status(io)));
   });
   profile_record_phase(
     if(chunked, String.from("link"), String.from("cc compile+link")),
@@ -4830,22 +4854,24 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
     if(chunk_used_cache, {
       eprintln(String.from("compile: link failed with cached chunk objects — recompiling all chunks and retrying"));
       retry_hits := ArrayList(usize).new();
-      _r := try(_compile_chunks_parallel(
-        cc.clone(),
-        &plan.chunk_flags,
-        &plan.chunk_files,
-        &plan.chunk_hashes,
-        plan.output.clone(),
-        chunk_jobs,
-        true,
-        &mut retry_hits,
-        plan.verbose,
-        io
-      ));
+      _r := try(
+        _compile_chunks_parallel(
+          cc.clone(),
+          &plan.chunk_flags,
+          &plan.chunk_files,
+          &plan.chunk_hashes,
+          plan.output.clone(),
+          chunk_jobs,
+          true,
+          &mut retry_hits,
+          plan.verbose,
+          io
+        )
+      );
       if(plan.verbose, {
         _print_cc_argv(cc.clone(), &plan.argv);
       });
-      st2 := match(io.await(_cc_command(cc.clone(), &plan.argv).status(io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+      st2 := try(io.await(_cc_command(cc.clone(), &plan.argv).status(io)));
       if(st2.raw != i32(0), {
         return(.Err(dyn(Box.new(`compile: C compiler failed (exit ${st2.code().unwrap_or(i32(-1)).to_string()}) on ${plan.c_path}`))));
       });
@@ -4853,7 +4879,8 @@ _run_cc_plan :: (fn(plan : &CcPlan, io : Io) -> Result(unit, AnyError))({
     });
     return(.Err(dyn(Box.new(`compile: C compiler failed (exit ${link_st.code().unwrap_or(i32(-1)).to_string()}) on ${plan.c_path}`))));
   });
- .Ok(()) });
+  .Ok(())
+});
 /// Hand the C-compiler step to a fresh image when this process may be
 /// replaced, else run it here. The fresh image is this same `yo` binary
 /// (`__cc-plan <file>`, `run_cc_plan_cmd`): execve keeps the pid, the open
@@ -4869,7 +4896,7 @@ _finish_cc_plan :: (fn(plan : &CcPlan, profile_json : &String, io : Io) -> Resul
       current_exe(),
       .Ok(exe) => {
         plan_path := `${plan.output}.ccplan`;
-        match(io.await(write_string(Path.new(plan_path.clone()), _cc_plan_serialize(plan), io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+        try(io.await(write_string(Path.new(plan_path.clone()), _cc_plan_serialize(plan), io)));
         // What `main` would have printed at exit must not die with this image.
         flush_user_warnings(resolve_std_path(), get_global_cache_dir());
         unsafe(fflush(.Some(stdout)));
@@ -4886,27 +4913,28 @@ _finish_cc_plan :: (fn(plan : &CcPlan, profile_json : &String, io : Io) -> Resul
   });
   try(_run_cc_plan(plan, io));
   try(_print_compile_profile(profile_json.clone(), io));
- .Ok(()) });
+  .Ok(())
+});
 /// `yo __cc-plan <file>`: run a C-compiler plan written by `_finish_cc_plan`
 /// in this fresh image, then remove the file. Not a user command.
 run_cc_plan_cmd :: (fn(argv : &ArrayList(String), io : Io) -> Result(unit, AnyError))({
   plan_path := match(
     argv.get_cloned(usize(2)),
     .Some(p) => p,
-    .None => {
-      return(.Err(dyn(Box.new(String.from("compile: __cc-plan needs a plan file")))))
-    }
+    .None => return(.Err(dyn(Box.new(String.from("compile: __cc-plan needs a plan file")))))
   );
-  plan := try(_cc_plan_parse(String.from_bytes(match(read_file_sync(plan_path.clone()), .Ok(v) => v, .Err(err) => return(.Err(err))))));
-  _rm := match(io.await(remove_file(Path.new(plan_path.clone()), io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+  plan := try(_cc_plan_parse(String.from_bytes(try(read_file_sync(plan_path.clone())))));
+  _rm := try(io.await(remove_file(Path.new(plan_path.clone()), io)));
   try(_run_cc_plan(&plan, io));
- .Ok(()) });
+  .Ok(())
+});
 run_compile :: (
   fn(
     argv : &ArrayList(String),
     io : Io
   ) -> Result(unit, AnyError)
-)({ exn := Exception(throw : (err -> unwind(.Err(err))));
+)({
+  exn := Exception(throw : (err -> unwind(.Err(err))));
   if(argv.len() < usize(3), {
     return(.Err(dyn(Box.new(`compile: missing input file. Usage: yo compile <input.yo> [-o out] [--c-compiler cc] [--target <triple>] [--emit-c]`))));
   });
@@ -5327,12 +5355,10 @@ run_compile :: (
       (a == "--disable-sanitize") => {
         ai = (ai + usize(1));
       },
-      a.starts_with("-") => {
-        // Strict parsing: an unknown option is an
-        // error. The old silent catch-all dropped mistyped flags — a
-        // `--sanitizer address` typo compiled unsanitized with rc=0.
-        return(.Err(dyn(Box.new(`compile: unknown option '${a}'`))))
-      },
+      // Strict parsing: an unknown option is an
+      // error. The old silent catch-all dropped mistyped flags — a
+      // `--sanitizer address` typo compiled unsanitized with rc=0.
+      a.starts_with("-") => return(.Err(dyn(Box.new(`compile: unknown option '${a}'`)))),
       (input_path.len() > usize(0)) => {
         return(.Err(dyn(Box.new(`compile: one input file per run, got '${input_path}' and '${a}'`))));
       },
@@ -5483,9 +5509,7 @@ run_compile :: (
       true => parse_target(&target_triple)
     ),
     .Ok(t) => t,
-    .Err(e) => {
-      return(.Err(dyn(Box.new(`compile: ${e}`))))
-    }
+    .Err(e) => return(.Err(dyn(Box.new(`compile: ${e}`))))
   );
   // Publish the resolved target BEFORE the module is evaluated, so the
   // comptime `__yo_process_platform`/`_arch`/`_pointer_size_bits` builtins
@@ -5689,7 +5713,7 @@ run_compile :: (
     profile_record_phase(String.from("prelude evaluation"), prof_prelude_t0.elapsed().as_nanos());
     // Read + parse the input module.
     prof_parse_t0 := Instant.now();
-    src_bytes := match(io.await(read(Path.new(input_path.clone()), io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    src_bytes := try(io.await(read(Path.new(input_path.clone()), io)));
     // The entry is read HERE, not through `mm_load_file`, so it reports its own
     // open — otherwise the depfile would omit the one file the artifact is
     // named after.
@@ -5824,7 +5848,7 @@ run_compile :: (
     // decision 28's value-root rule rejects once it lands with V2b.
     info_table := ctx.expr_info_table.clone();
     (c_spilled_bytes : usize) = usize(0);
-    c_parts := match(compile_module(&module_value, &mut info_table, &target, allocator.clone(), heap_size, max_frame_size, debug_heap, debug_parallelism, debug_async_await, is_library_build, &mut ctx, &env, &mut chunk_parts, emit_chunks, chunk_auto_cap, chunk_by_module, code_spill_path.clone(), line_directives, line_c_name.clone(), line_chunk_base.clone(), &mut c_spilled_bytes), .Ok(v) => v, .Err(err) => return(.Err(err)));
+    c_parts := try(compile_module(&module_value, &mut info_table, &target, allocator.clone(), heap_size, max_frame_size, debug_heap, debug_parallelism, debug_async_await, is_library_build, &mut ctx, &env, &mut chunk_parts, emit_chunks, chunk_auto_cap, chunk_by_module, code_spill_path.clone(), line_directives, line_c_name.clone(), line_chunk_base.clone(), &mut c_spilled_bytes));
     ctx.expr_info_table = info_table;
     // Whether the code spilled is the emitter's own count, never the state of
     // the path: a file that is missing or holds other bytes is a lost part of
@@ -5837,7 +5861,7 @@ run_compile :: (
     // write below copies it in pieces.
     (c_spilled : String) = String.new();
     if(emit_c && c_spill_exists, {
-      c_spilled = String.from_bytes(match(io.await(read(Path.new(code_spill_path.clone()), io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err))))));
+      c_spilled = String.from_bytes(try(io.await(read(Path.new(code_spill_path.clone()), io))));
     });
     // `--emit-chunks auto` resolved its N inside compile_module (from the
     // actual emitted bytes); read it back so every later decision — the
@@ -5876,7 +5900,7 @@ run_compile :: (
       match(
         Path.new(c_path.clone()).parent(),
         .Some(pdir) => {
-          match(io.await(create_dir_all(&pdir, io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+          try(io.await(create_dir_all(&pdir, io)));
         },
         .None => ()
       );
@@ -5892,12 +5916,9 @@ run_compile :: (
         // directory prefix). Every chunk file becomes a cc input.
         shared_h := `${c_base}_shared.h`;
         shared_h_base := match(Path.new(shared_h.clone()).file_name(), .Some(bn) => bn, .None => shared_h.clone());
-        match(
+        try(
           io.await(
-            write_string(Path.new(shared_h.clone()), match(chunk_parts.get_cloned(usize(0)), .Some(x) => x, .None => String.new()), io)
-          ),
-          .Ok(v) => v,
-          .Err(err) => return(.Err(dyn(Box.new(err))))
+            write_string(Path.new(shared_h.clone()), match(chunk_parts.get_cloned(usize(0)), .Some(x) => x, .None => String.new()), io))
         );
         (pi2 : usize) = usize(1);
         while(pi2 < chunk_parts.len(), {
@@ -5907,7 +5928,7 @@ run_compile :: (
           cbody.push_string(shared_h_base.clone());
           cbody.push_str("\"\n");
           cbody.push_string(match(chunk_parts.get_cloned(pi2), .Some(x) => x, .None => String.new()));
-          match(io.await(write_string(Path.new(cf.clone()), cbody.clone(), io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+          try(io.await(write_string(Path.new(cf.clone()), cbody.clone(), io)));
           chunk_c_files.push(cf);
           chunk_text_hashes.push(sha256_hex(cbody.to_bytes()));
           unit_bytes := (cbody.len() + match(chunk_parts.get_cloned(usize(0)), .Some(h) => h.len(), .None => usize(0)));
@@ -5922,10 +5943,7 @@ run_compile :: (
         // One file, the parts written in order (the spilled code before the
         // last one): no concatenated copy of the whole C text
         // (plans/backlog/CODEGEN_MEMORY_REDUCTION.md §0.6).
-        c_file := match(io.await(File.open(Path.new(c_path.clone()), .Write, io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
-        // A `File` method's future borrows the file, so its bundle must be a
-        // place (E0910).
-        c_b := IoExn(io : io, exn : exn);
+        c_file := try(io.await(File.open(Path.new(c_path.clone()), .Write, io)));
         (pw : usize) = usize(0);
         while(pw < c_parts.len(), {
           if((pw == usize(4)) && c_spill_exists, {
@@ -5934,17 +5952,17 @@ run_compile :: (
           match(
             c_parts.get_cloned(pw),
             .Some(part) => {
-              _pw_n := match(c_b.io.await(c_file.write_string(&part, io)), .Ok(v) => v, .Err(err) => c_b.exn.throw(dyn(Box.new(err))));
+              _pw_n := try(io.await(c_file.write_string(&part, io)));
             },
             .None => ()
           );
           pw = (pw + usize(1));
         });
-        match(c_b.io.await(c_file.close(io)), .Ok(v) => v, .Err(err) => c_b.exn.throw(dyn(Box.new(err))));
+        try(io.await(c_file.close(io)));
       }
     );
     if(c_spill_exists, {
-      match(io.await(remove_file(Path.new(code_spill_path.clone()), io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+      try(io.await(remove_file(Path.new(code_spill_path.clone()), io)));
     });
     profile_record_phase(String.from("write C"), prof_write_t0.elapsed().as_nanos());
   };
@@ -6452,7 +6470,8 @@ run_compile :: (
   plan.capture_cc = line_directives;
   plan.verbose = verbose;
   try(_finish_cc_plan(&plan, profile_json.clone(), io));
- .Ok(()) });
+  .Ok(())
+});
 // Exported for tests/internal/compile.test.yo, which drives the compile
 // command in-process (the test runner's own child compiles are separate yo
 // processes, so the corpus has no other handle on this entry point).
@@ -6470,9 +6489,7 @@ _collect_workspace_test_files :: (
   root_path := match(
     find_manifest(cwd_str.clone()),
     .Some(p) => p,
-    .None => {
-      return(.Err(dyn(Box.new(`test --workspace: no ${MANIFEST_FILENAME} here or above, so there is no workspace to test`))))
-    }
+    .None => return(.Err(dyn(Box.new(`test --workspace: no ${MANIFEST_FILENAME} here or above, so there is no workspace to test`))))
   );
   root := match(
     load_manifest(root_path.clone()),
@@ -6480,11 +6497,13 @@ _collect_workspace_test_files :: (
     .Err(err) => return(.Err(err))
   );
   if(root.workspace_members.len() == usize(0), {
-    return(.Err(
-      dyn(Box.new(`test --workspace: ${root_path} declares no [workspace] members, so it is a single package — run \`yo test\` without --workspace`))
-    ));
+    return(
+      .Err(
+        dyn(Box.new(`test --workspace: ${root_path} declares no [workspace] members, so it is a single package — run \`yo test\` without --workspace`))
+      )
+    );
   });
-  members := match(io.await(expand_workspace_members(&root, io)), .Ok(v) => v, .Err(err) => return(.Err(err)));
+  members := try(io.await(expand_workspace_members(&root, io)));
   out := ArrayList(String).new();
   (i : usize) = usize(0);
   while(i < members.len(), {
@@ -6549,7 +6568,7 @@ _collect_test_files :: (
 /// the parse behind it is what decides, so a `test(` inside a multi-line
 /// string literal cannot turn a fixture into a test file.
 _module_has_inline_tests :: (fn(path : &String, io : Io) -> Result(bool, AnyError))({ exn := Exception(throw : (err -> unwind(.Err(err))));
-  src := String.from_bytes(match(io.await(read(Path.new(path.clone()), io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err))))));
+  src := String.from_bytes(try(io.await(read(Path.new(path.clone()), io))));
   if(!(src.starts_with(String.from("test(")) || src.contains(String.from("\ntest("))), {
     return(.Ok(false));
   });
@@ -6743,26 +6762,27 @@ _lost_code_spill_error :: (fn(path : &String, found : &String, expected : usize)
 /// the emitter wrote. Anything else would splice a stranger's bytes into the
 /// C or leave out every spilled function body and the runtime emitted ahead
 /// of them (issues/fixed/2026-10-23-concurrent-compiles-of-one-output-share-the-code-spill-file.md).
-_check_code_spill :: (fn(path : &String, expected : usize, io : Io) -> Result(unit, AnyError))({ exn := Exception(throw : (err -> unwind(.Err(err))));
+_check_code_spill :: (fn(path : &String, expected : usize, io : Io) -> Result(unit, AnyError))({
   if(!io.await(exists(Path.new(path), io)), {
     return(.Err(dyn(Box.new(_lost_code_spill_error(path, String.from("is gone"), expected)))));
   });
-  b := IoExn(io : io, exn : exn);
-  src := match(b.io.await(File.open(Path.new(path), .Read, io)), .Ok(v) => v, .Err(err) => b.exn.throw(dyn(Box.new(err))));
+  src := try(io.await(File.open(Path.new(path), .Read, io)));
   size := src.size();
-  match(b.io.await(src.close(io)), .Ok(v) => v, .Err(err) => b.exn.throw(dyn(Box.new(err))));
+  try(io.await(src.close(io)));
   if(size != i64(expected), {
     return(.Err(dyn(Box.new(_lost_code_spill_error(path, `holds ${size.to_string()} bytes`, expected)))));
   });
- .Ok(()) });
+  .Ok(())
+});
 /// Append the code spill at `src_path` to `dst` in 4 MiB pieces
 /// (plans/backlog/CODEGEN_MEMORY_REDUCTION.md §3 lever 3: reading it whole would put
 /// the ~110 MB of function bodies back in memory at the end), failing unless
 /// exactly the `expected` bytes the emitter spilled were copied.
-_copy_code_spill_into :: (fn(src_path : &String, expected : usize, dst : &File, io : Io) -> Result(unit, AnyError))({ exn := Exception(throw : (err -> unwind(.Err(err))));
+_copy_code_spill_into :: (fn(src_path : &String, expected : usize, dst : &File, io : Io) -> Result(unit, AnyError))({
+  exn := Exception(throw : (err -> unwind(.Err(err))));
   chunk := usize(4194304);
   b := IoExn(io : io, exn : exn);
-  src := match(b.io.await(File.open(Path.new(src_path), .Read, io)), .Ok(v) => v, .Err(err) => b.exn.throw(dyn(Box.new(err))));
+  src := try(io.await(File.open(Path.new(src_path), .Read, io)));
   buf := (*u8)(valve_malloc(chunk).unwrap());
   (copied : usize) = usize(0);
   (going : bool) = true;
@@ -6780,11 +6800,12 @@ _copy_code_spill_into :: (fn(src_path : &String, expected : usize, dst : &File, 
     });
   });
   valve_free(.Some((*void)(buf)));
-  match(b.io.await(src.close(io)), .Ok(v) => v, .Err(err) => b.exn.throw(dyn(Box.new(err))));
+  try(io.await(src.close(io)));
   if(copied != expected, {
     return(.Err(dyn(Box.new(_lost_code_spill_error(src_path, `yielded ${copied.to_string()} bytes`, expected)))));
   });
- .Ok(()) });
+  .Ok(())
+});
 /// The process's peak resident set so far (`--profile` marks). Linux reads
 /// `VmHWM` from `/proc/self/status`; elsewhere 0 (the marks' rss still reads).
 _peak_rss_mb :: (fn() -> usize)(
@@ -7174,7 +7195,8 @@ run_test :: (
     argv : &ArrayList(String),
     io : Io
   ) -> Result(unit, AnyError)
-)({ exn := Exception(throw : (err -> unwind(.Err(err))));
+)({
+  exn := Exception(throw : (err -> unwind(.Err(err))));
   // The positional path defaults to "." — a bare `yo test` runs the current
   // directory.
   (target_path : String) = String.from(".");
@@ -7570,9 +7592,7 @@ run_test :: (
     wt_parsed := match(
       parse_target(wasm_target_kind.clone()),
       .Ok(t) => t,
-      .Err(e) => {
-        return(.Err(dyn(Box.new(`test: ${e}`))))
-      }
+      .Err(e) => return(.Err(dyn(Box.new(`test: ${e}`))))
     );
     targeted_variant := if(
       is_target_standalone_wasi(&wt_parsed),
@@ -7585,7 +7605,7 @@ run_test :: (
     while(sfi < files.len(), {
       sf := match(files.get_cloned(sfi), .Some(f) => f, .None => String.from(""));
       sfi = (sfi + usize(1));
-      sf_bytes := match(io.await(read(Path.new(sf.clone()), io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+      sf_bytes := try(io.await(read(Path.new(sf.clone()), io)));
       sf_src := String.from_bytes(sf_bytes);
       sf_lines := sf_src.split("\n");
       (skip_this : bool) = false;
@@ -7625,7 +7645,7 @@ run_test :: (
     while(wfi < files.len(), {
       wf := match(files.get_cloned(wfi), .Some(f) => f, .None => String.from(""));
       wfi = (wfi + usize(1));
-      wf_bytes := match(io.await(read(Path.new(wf.clone()), io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+      wf_bytes := try(io.await(read(Path.new(wf.clone()), io)));
       wf_src := String.from_bytes(wf_bytes);
       wf_lines := wf_src.split("\n");
       (win_skip : bool) = false;
@@ -7689,7 +7709,7 @@ run_test :: (
     while(nfi < files.len(), {
       nf := match(files.get_cloned(nfi), .Some(f) => f, .None => String.from(""));
       nfi = (nfi + usize(1));
-      nf_bytes := match(io.await(read(Path.new(nf.clone()), io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+      nf_bytes := try(io.await(read(Path.new(nf.clone()), io)));
       nf_src := String.from_bytes(nf_bytes);
       nf_lines := nf_src.split("\n");
       (nlv_skip : bool) = false;
@@ -7829,7 +7849,7 @@ run_test :: (
       println(``);
       println(`${file}`);
     });
-    src_bytes := match(io.await(read(Path.new(file.clone()), io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    src_bytes := try(io.await(read(Path.new(file.clone()), io)));
     src := String.from_bytes(src_bytes);
     // The RAW parse: the batch is source text rendered from this tree and
     // parsed again, so it must keep what the desugar strips and records by
@@ -8001,7 +8021,7 @@ run_test :: (
         // that was never written throws `file or directory not found` and
         // aborts the rest of the cleanup with it.
         tmp_c := if(run_is_wasi || run_is_emcc, `${batch_base}.c`, `${tmp_bin}.c`);
-        match(io.await(write_string(Path.new(tmp_yo.clone()), prog_src.clone(), io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+        try(io.await(write_string(Path.new(tmp_yo.clone()), prog_src.clone(), io)));
         // HISTORICAL (2026-08-05 → 2026-09-17): batches compiled in CHILD
         // processes because a second in-process compile emitted 47 FTT
         // markers (issues/fixed/yo-self-second-batch-in-process-ftt.md) —
@@ -8203,7 +8223,7 @@ run_test :: (
             );
             cai = (cai + usize(1));
           });
-          cst := match(io.await(ccmd.status(io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+          cst := try(io.await(ccmd.status(io)));
           batch_failed = (cst.raw != i32(0));
         });
         if(batch_failed, {
@@ -8279,7 +8299,7 @@ run_test :: (
           // macOS: suppress the well-known system-library leak reports.
           if(is_target_macos(&host_ti), {
             lsan_supp_file = `${tmp_bin}.lsan_supp.txt`;
-            match(io.await(write_string(Path.new(lsan_supp_file.clone()), String.from("leak:libobjc\nleak:libdyld\nleak:libxpc\nleak:libsystem_malloc\nleak:dyld"), io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+            try(io.await(write_string(Path.new(lsan_supp_file.clone()), String.from("leak:libobjc\nleak:libdyld\nleak:libxpc\nleak:libsystem_malloc\nleak:dyld"), io)));
             _sv_lsan := proc_env.set_var(String.from("LSAN_OPTIONS"), `suppressions=${lsan_supp_file}`);
           });
           // Windows + clang: the ASan runtime DLL directory must be on PATH.
@@ -8339,7 +8359,7 @@ run_test :: (
             true => Command.new(tmp_bin.clone())
           );
           test_t0 := Instant.now();
-          tout := match(io.await(tcmd.output(io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+          tout := try(io.await(tcmd.output(io)));
           (combined : String) = String.from_bytes(tout.stdout.clone());
           combined.push_string(String.from_bytes(tout.stderr.clone()));
           (t_status : i32) = tout.status.raw;
@@ -8350,7 +8370,7 @@ run_test :: (
           if(use_asan && combined.contains("detect_leaks is not supported"), {
             _sv_asan2 := proc_env.set_var(String.from("ASAN_OPTIONS"), String.from("detect_leaks=0"));
             tcmd2 := Command.new(tmp_bin.clone());
-            tout2 := match(io.await(tcmd2.output(io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+            tout2 := try(io.await(tcmd2.output(io)));
             combined = String.from_bytes(tout2.stdout.clone());
             combined.push_string(String.from_bytes(tout2.stderr.clone()));
             t_status = tout2.status.raw;
@@ -8418,7 +8438,7 @@ run_test :: (
           ri = (ri + usize(1));
         });
         if(lsan_supp_file != "", {
-          match(io.await(remove_file(Path.new(lsan_supp_file.clone()), io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+          try(io.await(remove_file(Path.new(lsan_supp_file.clone()), io)));
         });
         // Clean up the batch artifacts — they live in
         // the test file's directory, not /tmp. Debug affordance:
@@ -8570,7 +8590,8 @@ run_test :: (
     // self-compiled runtime (SIGABRT in teardown).
     return(.Err(dyn(Box.new(`${failed.to_string()} test(s) failed`))));
   });
- .Ok(()) });
+  .Ok(())
+});
 /// `yo effects <path> [--exclude P] [--json]` — which effect capabilities each
 /// EXPORTED top-level fn of each module requires (audit §3.6, the
 /// ZEROLANG "adopt" item): an agent or a sandbox answers "may this program
@@ -8766,7 +8787,8 @@ run_effects :: (
   if(failed > usize(0), {
     return(.Err(dyn(Box.new(`effects: ${failed.to_string()} file(s) failed to evaluate`))));
   });
- .Ok(()) });
+  .Ok(())
+});
 /// The effect kinds a parameter of type `t` hands its callee: `ctl` (a struct
 /// with a `ctl(...)` field — a handler record), `io` (the prelude `Io`),
 /// `row` (an effects row). Struct fields are searched two levels deep so a
@@ -8927,7 +8949,8 @@ run_init :: (
   // install_agent_files is SYNC (blocking awaits inside) — a plain call, no
   // io.await.
   try(install_agent_files(&project_dir, io));
- .Ok(()) });
+  .Ok(())
+});
 run_fmt :: (
   fn(
     argv : &ArrayList(String),
@@ -8999,7 +9022,8 @@ run_fmt :: (
       });
     }
   );
- .Ok(()) });
+  .Ok(())
+});
 /// Run the `cache` subcommand — inspect or clear the global dependency cache.
 ///
 /// Flag contract:
@@ -9027,7 +9051,8 @@ run_cache :: (
       return(.Err(dyn(Box.new(`cache: unknown action '${action}'. ${usage}`))));
     }
   );
- .Ok(()) });
+  .Ok(())
+});
 /// `yo cache clean`: remove the dependency store — `store/`, `git/`, `index/`,
 /// the store lock and the projects registry — and nothing else; `versions/`
 /// belongs to `yo version clean`.
@@ -9036,13 +9061,12 @@ _cache_clean :: (
     cache_dir : &String,
     io : Io
   ) -> Result(unit, AnyError)
-)({ exn := Exception(throw : (err -> unwind(.Err(err))));
+)({
   present := io.await(exists(Path.new(cache_dir.clone()), io));
   if(!present, {
     println(`Cache directory does not exist: ${cache_dir}`);
     return(.Ok(()));
   });
-  e := IoExn(io : io, exn : exn);
   // `store/` (the parent of `store/sha256`), the mirrors and the tag index.
   dirs := ArrayList(String).new();
   dirs.push(cache_dir.concat(String.from("/store")));
@@ -9055,7 +9079,7 @@ _cache_clean :: (
     d_present := io.await(exists(Path.new(d.clone()), io));
     // `remove_store_tree`: the store's trees are read-only.
     if(d_present, {
-      match(e.io.await(remove_store_tree(&d, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+      try(io.await(remove_store_tree(&d, io)));
     });
   });
   files := ArrayList(String).new();
@@ -9067,11 +9091,12 @@ _cache_clean :: (
     j = (j + usize(1));
     f_present := io.await(exists(Path.new(f.clone()), io));
     if(f_present, {
-      match(e.io.await(remove_file(Path.new(&f), io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+      try(io.await(remove_file(Path.new(&f), io)));
     });
   });
   println(`Removed the dependency store under ${cache_dir} (store/, git/, index/). versions/ is kept — 'yo version clean' removes it.`);
- .Ok(()) });
+  .Ok(())
+});
 /// `yo cache gc`: drop every store tree, mirror and tag list no recorded
 /// project's `yo.lock` references.
 _cache_gc :: (
@@ -9089,14 +9114,15 @@ _cache_gc :: (
   // file and the running toolchain's own std index (the one every bare
   // `yo context` query reads). Everything else under `context/` is pure and
   // goes.
-  ctx_lock := match(context_lock(cache_dir.clone(), io), .Ok(v) => v, .Err(err) => return(.Err(err)));
+  ctx_lock := try(context_lock(cache_dir.clone(), io));
   context_keep := ArrayList(String).new();
   context_keep.push(String.from("context.lock"));
-  context_keep.push(match(context_tree_key(resolve_std_path(), String.new(), io), .Ok(v) => v, .Err(err) => return(.Err(err))));
-  report := match(io.await(gc_store(cache_dir.clone(), &context_keep, io)), .Ok(v) => v, .Err(err) => return(.Err(err)));
+  context_keep.push(try(context_tree_key(resolve_std_path(), String.new(), io)));
+  report := try(io.await(gc_store(cache_dir.clone(), &context_keep, io)));
   context_unlock(&ctx_lock);
   println(`Kept ${report.trees_kept.to_string()} tree(s) referenced by ${report.projects_kept.to_string()} project(s); removed ${report.trees_removed.to_string()} tree(s), ${report.mirrors_removed.to_string()} mirror(s), ${report.indexes_removed.to_string()} tag list(s), ${report.context_dirs_removed.to_string()} context index(es); forgot ${report.projects_forgotten.to_string()} project(s) whose yo.lock is gone.`);
- .Ok(()) });
+  .Ok(())
+});
 /// Run the `add` subcommand — declare a dependency in `yo.toml`, resolve and
 /// fetch it, write `yo.lock`.
 ///
@@ -9164,7 +9190,7 @@ run_add_cmd :: (
   if(!package_seen, {
     return(.Err(dyn(Box.new(`add: missing package. ${usage}`))));
   });
-  match(
+  try(
     io.await(
       run_add(
         AddOptions(
@@ -9177,12 +9203,10 @@ run_add_cmd :: (
           verbose : verbose
         ),
         io
-      )
-    ),
-    .Ok(v) => v,
-    .Err(err) => return(.Err(err))
+      ))
   );
- .Ok(()) });
+  .Ok(())
+});
 /// Run the `remove` subcommand — delete a dependency from `yo.toml` and prune
 /// it from `yo.lock`.
 ///
@@ -9220,8 +9244,9 @@ run_remove_cmd :: (
   if(!name_seen, {
     return(.Err(dyn(Box.new(`remove: missing dependency name. ${usage}`))));
   });
-  match(io.await(run_remove(&name, verbose, io)), .Ok(v) => v, .Err(err) => return(.Err(err)));
- .Ok(()) });
+  try(io.await(run_remove(&name, verbose, io)));
+  .Ok(())
+});
 /// Run the `install` subcommand — fetch every git dependency `yo.toml` names
 /// into the global cache and write `yo.lock`.
 ///
@@ -9262,17 +9287,15 @@ run_install_cmd :: (
     );
     ai = (ai + usize(1));
   });
-  match(
+  try(
     io.await(
       run_install(
         InstallOptions(update : false, names : ArrayList(String).new(), latest : false, locked : locked, offline : offline, verbose : verbose),
         io
-      )
-    ),
-    .Ok(v) => v,
-    .Err(err) => return(.Err(err))
+      ))
   );
- .Ok(()) });
+  .Ok(())
+});
 /// Run the `update` subcommand — re-resolve dependencies within their
 /// requirements (all, or the named ones) and rewrite `yo.lock`.
 ///
@@ -9308,14 +9331,12 @@ run_update_cmd :: (
     );
     ai = (ai + usize(1));
   });
-  match(
+  try(
     io.await(
-      run_install(InstallOptions(update : true, names : names, latest : latest, locked : false, offline : offline, verbose : verbose), io)
-    ),
-    .Ok(v) => v,
-    .Err(err) => return(.Err(err))
+      run_install(InstallOptions(update : true, names : names, latest : latest, locked : false, offline : offline, verbose : verbose), io))
   );
- .Ok(()) });
+  .Ok(())
+});
 /// Run the `build` subcommand — evaluate `build.yo` and execute the requested
 /// steps (default: `install`).
 ///
@@ -9359,12 +9380,8 @@ _build_round_watch :: (fn(opts : &mut BuildOptions, io : Io) -> bool)({
 _parse_jobs :: (fn(value : &String) -> Result(usize, AnyError))(
   match(
     value.parse(u64).ok(),
-    .Some(n) => if(n > u64(0), .Ok(usize(n)), {
-      return(.Err(dyn(Box.new(`build: -j needs a positive number of jobs, got "${value}"`))))
-    }),
-    .None => {
-      return(.Err(dyn(Box.new(`build: -j needs a positive number of jobs, got "${value}"`))))
-    }
+    .Some(n) => if(n > u64(0), .Ok(usize(n)), .Err(dyn(Box.new(`build: -j needs a positive number of jobs, got "${value}"`)))),
+    .None => .Err(dyn(Box.new(`build: -j needs a positive number of jobs, got "${value}"`)))
   )
 );
 ///            [--summary] [-D<name>=<value>]
@@ -9560,10 +9577,10 @@ run_build_cmd :: (
     // replays the hashes its load recorded (input-record.yo).
     set_input_hashing(true);
     set_in_process_compile_fn(
-      (fn(argv : &ArrayList(String), io : Io, exn : Exception) -> bool)({
+      (fn(argv : &ArrayList(String), io : Io) -> Result(bool, AnyError))({
         g_compile_watch_failed = false;
         try(run_compile(argv, io));
-        !g_compile_watch_failed
+        .Ok(!g_compile_watch_failed)
       })
     );
   });
@@ -9587,7 +9604,7 @@ run_build_cmd :: (
     package : package
   );
   if(!watch, {
-    match(io.await(run_build(&opts, io)), .Ok(v) => v, .Err(err) => return(.Err(err)));
+    try(io.await(run_build(&opts, io)));
     return(.Ok(()));
   });
   // `yo build --watch` (Phase C, plans/reference/INCREMENTAL_COMPILATION.md): a thin
@@ -9643,7 +9660,8 @@ run_build_cmd :: (
     });
     ()
   });
- .Ok(()) });
+  .Ok(())
+});
 /// Parse `yo doc [path] [options]` argv and run the doc command. Flag
 /// surface ("doc [path]"):
 /// positional path (default "."), -o/--output (default "yo-out/doc"),
@@ -9691,7 +9709,8 @@ run_unsafe_report_cmd :: (
   }, {
     println(format_unsafe_report(&report));
   });
- .Ok(()) });
+  .Ok(())
+});
 /// `yo public-safe-report [path] [--json]` — the public-signature raw-
 /// pointer lint (scanning lives in
 /// public-safe-report.yo). Informational: findings do NOT fail the exit.
@@ -9733,7 +9752,8 @@ run_public_safe_report_cmd :: (
   }, {
     println(format_public_safe_report(&report));
   });
- .Ok(()) });
+  .Ok(())
+});
 run_doc_cmd :: (
   fn(
     argv : &ArrayList(String),
@@ -9844,7 +9864,7 @@ run_doc_cmd :: (
   if(!((format == "html") || (format == "markdown") || (format == "json")), {
     return(.Err(dyn(Box.new(`doc: invalid --format '${format}' (choices: html, markdown, json)`))));
   });
-  match(
+  try(
     run_doc(
       DocCommandOptions(
         input : input,
@@ -9859,11 +9879,10 @@ run_doc_cmd :: (
         allow_token_only : allow_token_only
       ),
       io
-    ),
-    .Ok(v) => v,
-    .Err(err) => return(.Err(err))
+    )
   );
- .Ok(()) });
+  .Ok(())
+});
 /// The `version` subcommand — `version [action] [value]`:
 /// no action prints the current + pinned version; pin/install/list/clean
 /// manage the GitHub-Releases-backed native-bundle cache
@@ -9890,9 +9909,7 @@ run_version_cmd :: (
         offline = true;
         vi = (vi + usize(1));
       },
-      a.starts_with("-") => {
-        return(.Err(dyn(Box.new(`version: unknown option '${a}'`))))
-      },
+      a.starts_with("-") => return(.Err(dyn(Box.new(`version: unknown option '${a}'`)))),
       (action == "") => {
         action = a.clone();
         vi = (vi + usize(1));
@@ -9914,7 +9931,7 @@ run_version_cmd :: (
   if(action == "", {
     current := String.from(CURRENT_YO_VERSION);
     println(`Yo ${current}`);
-    pinned := match(io.await(read_yo_version(Path.new(version_cwd.clone()), io)), .Ok(v) => v, .Err(err) => return(.Err(err)));
+    pinned := try(io.await(read_yo_version(Path.new(version_cwd.clone()), io)));
     match(
       pinned,
       .Some(pv) => if(pv == current, {
@@ -9930,7 +9947,7 @@ run_version_cmd :: (
     (action == "pin") => {
       version_to_pin := if(value == "", String.from(CURRENT_YO_VERSION), value.clone());
       if(value != "", {
-        remote_versions := match(io.await(fetch_remote_versions(io)), .Ok(v) => v, .Err(err) => return(.Err(err)));
+        remote_versions := try(io.await(fetch_remote_versions(io)));
         (found_pin : bool) = false;
         (rvi : usize) = usize(0);
         while(rvi < remote_versions.len(), {
@@ -9947,7 +9964,7 @@ run_version_cmd :: (
           return(.Err(dyn(Box.new(`Error: Yo version ${version_to_pin} is not available. Run \`yo version list --remote\` to see the published releases.`))));
         });
       });
-      match(io.await(write_string(Path.new(`${version_cwd}/.yo-version`), `${version_to_pin}\n`, io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+      try(io.await(write_string(Path.new(`${version_cwd}/.yo-version`), `${version_to_pin}\n`, io)));
       println(`Pinned Yo version to ${version_to_pin} in .yo-version`);
     },
     (action == "install") => {
@@ -9958,13 +9975,13 @@ run_version_cmd :: (
       if(already, {
         println(`Yo v${value} is already cached.`);
       }, {
-        _dir := match(io.await(ensure_cached_version(value.clone(), io)), .Ok(v) => v, .Err(err) => return(.Err(err)));
+        _dir := try(io.await(ensure_cached_version(value.clone(), io)));
       });
     },
     (action == "list") => {
       current_v := String.from(CURRENT_YO_VERSION);
       if(remote, {
-        remote_versions := match(io.await(fetch_remote_versions(io)), .Ok(v) => v, .Err(err) => return(.Err(err)));
+        remote_versions := try(io.await(fetch_remote_versions(io)));
         println(String.from("Available releases:"));
         (li : usize) = usize(0);
         while(li < remote_versions.len(), {
@@ -9980,7 +9997,7 @@ run_version_cmd :: (
           li = (li + usize(1));
         });
       }, {
-        cached_list := match(io.await(list_cached_versions(io)), .Ok(v) => v, .Err(err) => return(.Err(err)));
+        cached_list := try(io.await(list_cached_versions(io)));
         if(cached_list.len() == usize(0), {
           println(String.from("No cached versions. Use `yo version install <version>` to cache a version."));
         }, {
@@ -10006,15 +10023,15 @@ run_version_cmd :: (
         if(!was_cached, {
           println(`Yo v${value} is not cached.`);
         }, {
-          match(io.await(clean_version_cache(Option(String).Some(value.clone()), io)), .Ok(v) => v, .Err(err) => return(.Err(err)));
+          try(io.await(clean_version_cache(Option(String).Some(value.clone()), io)));
           println(`Removed cached Yo v${value}.`);
         });
       }, {
-        cached_list2 := match(io.await(list_cached_versions(io)), .Ok(v) => v, .Err(err) => return(.Err(err)));
+        cached_list2 := try(io.await(list_cached_versions(io)));
         if(cached_list2.len() == usize(0), {
           println(String.from("No cached versions to remove."));
         }, {
-          match(io.await(clean_version_cache(Option(String).None, io)), .Ok(v) => v, .Err(err) => return(.Err(err)));
+          try(io.await(clean_version_cache(Option(String).None, io)));
           println(`Removed ${cached_list2.len().to_string()} cached version(s).`);
         });
       });
@@ -10029,7 +10046,8 @@ run_version_cmd :: (
       return(.Err(dyn(Box.new(`Unknown action: ${action}\nAvailable actions: pin, install, list, clean, check`))));
     }
   );
- .Ok(()) });
+  .Ok(())
+});
 // ---------------------------------------------------------------------------
 // The update check: the notice, `yo version check`, `yo upgrade`
 // (plans/reference/VERSION_MANAGEMENT.md, "Update notice and yo upgrade")
@@ -10166,7 +10184,7 @@ run_version_check :: (fn(offline : bool, cwd : &String, io : Io) -> Result(unit,
       .None => Option(LatestRelease).None
     ),
     true => {
-      fresh := match(io.await(fetch_latest_release(i64(15), io)), .Ok(v) => v, .Err(err) => return(.Err(err)));
+      fresh := try(io.await(fetch_latest_release(i64(15), io)));
       _record_latest_release(&fresh, io);
       Option(LatestRelease).Some(fresh)
     }
@@ -10196,7 +10214,8 @@ run_version_check :: (fn(offline : bool, cwd : &String, io : Io) -> Result(unit,
     .Some(why) => println(tr(`Update notice: off (${why})`, `更新提示：关闭（${why}）`)),
     .None => println(tr(`Update notice: on`, `更新提示：开启`))
   );
- .Ok(()) });
+  .Ok(())
+});
 /// `.Some(is_symlink)` for a path that exists (a dangling link included),
 /// `.None` when nothing is there.
 _link_kind :: (fn(path : &String, io : Io) -> Option(bool))({
@@ -10210,11 +10229,11 @@ _link_kind :: (fn(path : &String, io : Io) -> Option(bool))({
 /// not a symlink was not made by the install script and is not replaced.
 _relink_default_yo :: (fn(prefix : &String, exe : &String, io : Io) -> Result(unit, AnyError))({
   bin_dir := `${prefix}/bin`;
-  match(io.await(create_dir_all(Path.new(&bin_dir), io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+  try(io.await(create_dir_all(Path.new(&bin_dir), io)));
   if(platform == Platform.Windows, {
     shim := `${bin_dir}/yo.cmd`;
     win_exe := exe.replace(String.from("/"), String.from("\\"));
-    match(io.await(write_string(Path.new(&shim), `@echo off\r\n"${win_exe}" %*\r\nexit /b %ERRORLEVEL%\r\n`, io), io), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    try(io.await(write_string(Path.new(&shim), `@echo off\r\n"${win_exe}" %*\r\nexit /b %ERRORLEVEL%\r\n`, io), io));
     println(tr(`Wrote ${shim} -> ${exe}`, `已写入 ${shim} -> ${exe}`));
     return(.Ok(()));
   });
@@ -10222,24 +10241,40 @@ _relink_default_yo :: (fn(prefix : &String, exe : &String, io : Io) -> Result(un
   match(
     _link_kind(&link, io),
     .Some(is_link) => if(!is_link, {
-      return(.Err(
-        dyn(
-          Box.new(
-            tr(
-              `${link} is not the symlink the install script makes, so it was left alone. The new version is installed: point ${link} at ${exe} yourself.`,
-              `${link} 不是安装脚本创建的符号链接，因此未改动。新版本已安装；请自行把 ${link} 指向 ${exe}。`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              tr(
+                `${link} is not the symlink the install script makes, so it was left alone. The new version is installed: point ${link} at ${exe} yourself.`,
+                `${link} 不是安装脚本创建的符号链接，因此未改动。新版本已安装；请自行把 ${link} 指向 ${exe}。`
+              )
             )
           )
         )
-      ));
+      );
     }),
     .None => ()
   );
   tmp_link := `${link}.${process_id().to_string()}.tmp`;
-  match(io.await(symlink(Path.new(exe.clone()), Path.new(&tmp_link), io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
-  match(io.await(rename(Path.new(&tmp_link), Path.new(&link), io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+  try(io.await(symlink(Path.new(exe.clone()), Path.new(&tmp_link), io)));
+  try(io.await(rename(Path.new(&tmp_link), Path.new(&link), io)));
   println(tr(`Linked ${link} -> ${exe}`, `已链接 ${link} -> ${exe}`));
- .Ok(()) });
+  .Ok(())
+});
+/// `yo upgrade`'s error when this binary was not installed by the install
+/// script, so there is no versions directory to install the release into.
+_upgrade_not_script_installed :: (fn(version : &String) -> AnyError)({
+  exe_text := match(current_exe(), .Ok(p) => p.to_string(), .Err(_) => String.from("yo"));
+  dyn(
+    Box.new(
+      tr(
+        `v${version} is available, but this yo (${exe_text}) was not installed by the install script, so yo upgrade does not replace it. Install the release with the install script (curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh), your package manager, or 'yo version install ${version}' plus 'yo version pin ${version}' in a project.`,
+        `v${version} 已发布，但本 yo（${exe_text}）不是由安装脚本安装的，yo upgrade 不会替换它。请用安装脚本（curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh）、你的包管理器，或在项目中运行 'yo version install ${version}' 加 'yo version pin ${version}' 来安装。`
+      )
+    )
+  )
+});
 /// `yo upgrade`: install the newest release and make it the default `yo`, the
 /// way `scripts/install.sh` does (`<prefix>/lib/yo/v<version>`, then
 /// `<prefix>/bin/yo` relinked). Only a script-installed `yo` is replaced; the
@@ -10255,37 +10290,21 @@ run_upgrade_cmd :: (fn(argv : &ArrayList(String), io : Io) -> Result(unit, AnyEr
     .Err(_) => match(current_dir(), .Ok(cp) => cp.to_string(), .Err(_) => String.from("."))
   );
   pinned := _project_pin(&cwd, io);
-  latest := match(io.await(fetch_latest_release(i64(15), io)), .Ok(v) => v, .Err(err) => return(.Err(err)));
+  latest := try(io.await(fetch_latest_release(i64(15), io)));
   _record_latest_release(&latest, io);
   if(compare_semver(&latest.version, &current) <= i64(0), {
     println(tr(`yo ${current} is the newest release.`, `yo ${current} 已是最新 release。`));
     _print_pin_advice(&pinned, &latest.version);
     return(.Ok(()));
   });
-  root := match(
-    get_install_versions_dir(),
-    .Some(r) => r,
-    .None => {
-      exe_text := match(current_exe(), .Ok(p) => p.to_string(), .Err(_) => String.from("yo"));
-      return(.Err(
-        dyn(
-          Box.new(
-            tr(
-              `v${latest.version} is available, but this yo (${exe_text}) was not installed by the install script, so yo upgrade does not replace it. Install the release with the install script (curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh), your package manager, or 'yo version install ${latest.version}' plus 'yo version pin ${latest.version}' in a project.`,
-              `v${latest.version} 已发布，但本 yo（${exe_text}）不是由安装脚本安装的，yo upgrade 不会替换它。请用安装脚本（curl -sSL https://shd101wyy.github.io/Yo/install.sh | sh）、你的包管理器，或在项目中运行 'yo version install ${latest.version}' 加 'yo version pin ${latest.version}' 来安装。`
-            )
-          )
-        )
-      ))
-    }
-  );
+  root := match(get_install_versions_dir(), .Some(r) => r, .None => return(.Err(_upgrade_not_script_installed(&latest.version))));
   dest := `${root}/${install_tag_dir_name(&latest.version)}`;
   new_exe := cached_binary_path(&dest);
   have := io.await(exists(Path.new(&new_exe), io));
   if(have, {
     println(tr(`v${latest.version} is already installed at ${dest}.`, `v${latest.version} 已安装在 ${dest}。`));
   }, {
-    _dir := match(io.await(download_version_to(&latest.version, &dest, io)), .Ok(v) => v, .Err(err) => return(.Err(err)));
+    _dir := try(io.await(download_version_to(&latest.version, &dest, io)));
   });
   // <prefix>/lib/yo -> <prefix>
   prefix := match(
@@ -10301,7 +10320,8 @@ run_upgrade_cmd :: (fn(argv : &ArrayList(String), io : Io) -> Result(unit, AnyEr
     )
   );
   _print_pin_advice(&pinned, &latest.version);
- .Ok(()) });
+  .Ok(())
+});
 /// The top-level usage text (the `help` cli-case golden pins this output).
 /// Every subcommand `main` dispatches, in the order the top-level help lists
 /// them. The unknown-subcommand error prints this list; it must name exactly
@@ -10597,9 +10617,11 @@ run_explain :: (
     return(.Ok(()));
   });
   if(target.len() == usize(0), {
-    return(.Err(
-      dyn(Box.new(`explain: missing error code. Usage: yo explain <CODE> | yo explain --list`))
-    ));
+    return(
+      .Err(
+        dyn(Box.new(`explain: missing error code. Usage: yo explain <CODE> | yo explain --list`))
+      )
+    );
   });
   match(
     lookup_explain(&target),
@@ -10639,20 +10661,25 @@ run_explain :: (
       hint := suggest_code(&target);
       match(
         hint,
-        .Some(h) => return(.Err(
-          dyn(
-            Box.new(`explain: unknown error code '${target}'\nhelp: did you mean '${h}'? Run 'yo explain --list' for all codes.`)
+        .Some(h) => return(
+          .Err(
+            dyn(
+              Box.new(`explain: unknown error code '${target}'\nhelp: did you mean '${h}'? Run 'yo explain --list' for all codes.`)
+            )
           )
-        )),
-        .None => return(.Err(
-          dyn(
-            Box.new(`explain: unknown error code '${target}'. Run 'yo explain --list' for all codes.`)
+        ),
+        .None => return(
+          .Err(
+            dyn(
+              Box.new(`explain: unknown error code '${target}'. Run 'yo explain --list' for all codes.`)
+            )
           )
-        ))
+        )
       );
     }
   );
- .Ok(()) });
+  .Ok(())
+});
 _subcommand_help_text :: (fn(subcmd : &String) -> Option(String))(
   match(
     subcmd,
@@ -11787,50 +11814,49 @@ $YO_CONTEXT_CACHE 可覆盖索引的缓存位置。
     _ => Option(String).None
   )
 );
-main :: (fn(io : Io) -> unit)({
-  exn := Exception(
-    throw : (
-      err -> {
-        // A structured YoError renders itself in the process's format
-        // (--error-format) on the right stream. Anything else keeps the
-        // yo: error: wrapper, unless it is a rendered diagnostic rethrown
-        // as a string — no doubled prefixes (P1, D4).
-        // Warnings emitted before the failure surface first — a check of
-        // several files should not lose file 1's warnings because file 2
-        // errored. A no-op when the stash is empty (arg errors, lsp, ...).
-        flush_user_warnings(resolve_std_path(), get_global_cache_dir());
-        // A command that owns its exit code (ExitWith) — `yo context`'s
-        // no-match = 1 / usage = 2 — prints its message the same way and
-        // exits with that code.
-        (code : int) = int(1);
-        match(
-          downcast(&err.*, ExitWith),
-          .Some(ew) => {
-            code = int(ew.code);
-            if(ew.message.len() > usize(0), {
-              eprintln(`yo: error: ${ew.message}`);
-            });
-          },
-          .None => match(
-            downcast(&err.*, YoError),
-            .Some(ye) => {
-              emit_rendered_text(render_diagnostics_for_mode(&ye.diagnostics));
-            },
-            .None => {
-              text := err.*.to_string();
-              if(text.starts_with(String.from("error: ")), {
-                emit_rendered_text(&text);
-              }, {
-                eprintln(`yo: error: ${text}`);
-              });
-            }
-          )
-        );
-        unsafe(exit(code));
-        unwind();
+/// Report the error that ended a `yo` command and exit: a structured
+/// `YoError` in the process's format, an `ExitWith` with its own code,
+/// anything else behind `yo: error:`.
+_exit_on_error :: (fn(err : AnyError) -> unit)({
+  // A structured YoError renders itself in the process's format
+  // (--error-format) on the right stream. Anything else keeps the
+  // yo: error: wrapper, unless it is a rendered diagnostic rethrown
+  // as a string — no doubled prefixes (P1, D4).
+  // Warnings emitted before the failure surface first — a check of
+  // several files should not lose file 1's warnings because file 2
+  // errored. A no-op when the stash is empty (arg errors, lsp, ...).
+  flush_user_warnings(resolve_std_path(), get_global_cache_dir());
+  // A command that owns its exit code (ExitWith) — `yo context`'s
+  // no-match = 1 / usage = 2 — prints its message the same way and
+  // exits with that code.
+  (code : int) = int(1);
+  match(
+    downcast(&err.*, ExitWith),
+    .Some(ew) => {
+      code = int(ew.code);
+      if(ew.message.len() > usize(0), {
+        eprintln(`yo: error: ${ew.message}`);
+      });
+    },
+    .None => match(
+      downcast(&err.*, YoError),
+      .Some(ye) => {
+        emit_rendered_text(render_diagnostics_for_mode(&ye.diagnostics));
+      },
+      .None => {
+        text := err.*.to_string();
+        if(text.starts_with(String.from("error: ")), {
+          emit_rendered_text(&text);
+        }, {
+          eprintln(`yo: error: ${text}`);
+        });
       }
     )
   );
+  unsafe(exit(code));
+});
+/// The `yo` command line; its error is reported by `main`.
+_run_main :: (fn(io : Io) -> Result(unit, AnyError))({
   // The error-rendering format: `--error-format human|short|json` (global,
   // stripped before subcommand dispatch, like --std-path) or the
   // YO_ERROR_FORMAT env var (lower precedence). Set BEFORE anything can
@@ -11850,7 +11876,7 @@ main :: (fn(io : Io) -> unit)({
         err_format = raw_argv0(ai0 + usize(1)).clone();
         ai0 = (ai0 + usize(1));
       }, {
-        exn.throw(dyn(Box.new(`--error-format requires a value: human, short, json or sarif`)));
+        return(.Err(dyn(Box.new(`--error-format requires a value: human, short, json or sarif`))));
       });
     }, {
       if(a0.starts_with(String.from("--error-format=")), {
@@ -11863,9 +11889,11 @@ main :: (fn(io : Io) -> unit)({
   });
   if(err_format.len() > usize(0), {
     if(!((err_format == "human") || (err_format == "short") || (err_format == "json") || (err_format == "sarif")), {
-      exn.throw(
-        dyn(
-          Box.new(`Invalid --error-format '${err_format}' (expected: human, short, json or sarif). Set --error-format or YO_ERROR_FORMAT.`)
+      return(
+        .Err(
+          dyn(
+            Box.new(`Invalid --error-format '${err_format}' (expected: human, short, json or sarif). Set --error-format or YO_ERROR_FORMAT.`)
+          )
         )
       );
     });
@@ -11892,7 +11920,7 @@ main :: (fn(io : Io) -> unit)({
         color_mode = argv0(ci0 + usize(1)).clone();
         ci0 = (ci0 + usize(1));
       }, {
-        exn.throw(dyn(Box.new(`--color requires a value: auto, always or never`)));
+        return(.Err(dyn(Box.new(`--color requires a value: auto, always or never`))));
       });
     }, {
       if(c0.starts_with(String.from("--color=")), {
@@ -11905,9 +11933,11 @@ main :: (fn(io : Io) -> unit)({
   });
   if(color_mode.len() > usize(0), {
     if(!((color_mode == "auto") || (color_mode == "always") || (color_mode == "never")), {
-      exn.throw(
-        dyn(
-          Box.new(`Invalid --color '${color_mode}' (expected: auto, always or never). Set --color or YO_COLOR.`)
+      return(
+        .Err(
+          dyn(
+            Box.new(`Invalid --color '${color_mode}' (expected: auto, always or never). Set --color or YO_COLOR.`)
+          )
         )
       );
     });
@@ -11933,7 +11963,7 @@ main :: (fn(io : Io) -> unit)({
         set_std_path_override(raw_argv(ai + usize(1)).clone());
         ai = (ai + usize(1));
       }, {
-        exn.throw(dyn(Box.new(`--std-path requires a directory argument`)));
+        return(.Err(dyn(Box.new(`--std-path requires a directory argument`))));
       });
     }, {
       // Global `--imports <file>`: the build runner's per-artifact
@@ -11944,7 +11974,7 @@ main :: (fn(io : Io) -> unit)({
           set_imports_file_override(raw_argv(ai + usize(1)).clone());
           ai = (ai + usize(1));
         }, {
-          exn.throw(dyn(Box.new(`--imports requires a file argument`)));
+          return(.Err(dyn(Box.new(`--imports requires a file argument`))));
         });
       }, {
         if(a == "--lang", {
@@ -11952,7 +11982,7 @@ main :: (fn(io : Io) -> unit)({
             set_cli_lang_override(raw_argv(ai + usize(1)).clone());
             ai = (ai + usize(1));
           }, {
-            exn.throw(dyn(Box.new(tr(`--lang requires a language code (e.g. en, zh-CN)`, `--lang 需要一个语言代码（例如 en、zh-CN）`))));
+            return(.Err(dyn(Box.new(tr(`--lang requires a language code (e.g. en, zh-CN)`, `--lang 需要一个语言代码（例如 en、zh-CN）`)))));
           });
         }, {
           if(a.starts_with(String.from("--lang=")), {
@@ -11969,11 +11999,11 @@ main :: (fn(io : Io) -> unit)({
   // demand so `yo --help` exits 0 with the usage text instead of erroring.
   if((argv.len() >= usize(2)) && ((argv(usize(1)) == "--help") || (argv(usize(1)) == "-h")), {
     println(_top_level_help_text());
-    return(());
+    return(.Ok(()));
   });
   if((argv.len() >= usize(2)) && (argv(usize(1)) == "--version"), {
     println(`yo ${String.from(CURRENT_YO_VERSION)}`);
-    return(());
+    return(.Ok(()));
   });
   // A bare `yo` prints the FULL help to stderr and exits 1. The one-line
   // "no subcommand given" error this replaced named the subcommands but
@@ -12012,7 +12042,7 @@ main :: (fn(io : Io) -> unit)({
       .Some(t) => println(&t),
       .None => println(_top_level_help_text())
     );
-    return(());
+    return(.Ok(()));
   });
   // .yo-version PRE-DISPATCH: before any
   // subcommand runs, a project pinning a DIFFERENT version re-dispatches to
@@ -12030,18 +12060,18 @@ main :: (fn(io : Io) -> unit)({
       .Err(_) => match(current_dir(), .Ok(cp) => cp.to_string(), .Err(_) => String.from("."))
     );
 
-    pinned_opt := match(io.await(read_yo_version(Path.new(dispatch_cwd.clone()), io)), .Ok(v) => v, .Err(_pe) => return(()));
+    pinned_opt := match(io.await(read_yo_version(Path.new(dispatch_cwd.clone()), io)), .Ok(v) => v, .Err(_pe) => return(.Ok(())));
     if(!subcmd.starts_with("__"), {
       _update_notice(&argv, &err_format, &pinned_opt, io);
     });
     match(
       pinned_opt,
       .Some(pinned_v) => if(pinned_v != String.from(CURRENT_YO_VERSION), {
-        cached_dir := match(io.await(ensure_cached_version(pinned_v.clone(), io)), .Ok(v) => v, .Err(err) => exn.throw(err));
+        cached_dir := try(io.await(ensure_cached_version(pinned_v.clone(), io)));
         bin_path := cached_binary_path(&cached_dir);
         bin_found := io.await(exists(Path.new(bin_path.clone()), io));
         if(!bin_found, {
-          exn.throw(dyn(Box.new(`Error: Cached Yo v${pinned_v} is missing its compiler binary at ${bin_path}`)));
+          return(.Err(dyn(Box.new(`Error: Cached Yo v${pinned_v} is missing its compiler binary at ${bin_path}`))));
         });
         _e1 := proc_env.set_var(String.from("YO_VERSION_DISPATCHED"), String.from("1"));
         _e2 := proc_env.set_var(String.from("YO_ORIGINAL_CWD"), dispatch_cwd.clone());
@@ -12054,46 +12084,7 @@ main :: (fn(io : Io) -> unit)({
         dst := match(
           io.await(dcmd.status(io)),
           .Ok(v) => v,
-          .Err(io_err) => {
-            (err : AnyError) = dyn(Box.new(io_err));
-            // A structured YoError renders itself in the process's format
-            // (--error-format) on the right stream. Anything else keeps the
-            // yo: error: wrapper, unless it is a rendered diagnostic rethrown
-            // as a string — no doubled prefixes (P1, D4).
-            // Warnings emitted before the failure surface first — a check of
-            // several files should not lose file 1's warnings because file 2
-            // errored. A no-op when the stash is empty (arg errors, lsp, ...).
-            flush_user_warnings(resolve_std_path(), get_global_cache_dir());
-            // A command that owns its exit code (ExitWith) — `yo context`'s
-            // no-match = 1 / usage = 2 — prints its message the same way and
-            // exits with that code.
-            (code : int) = int(1);
-            match(
-              downcast(&err.*, ExitWith),
-              .Some(ew) => {
-                code = int(ew.code);
-                if(ew.message.len() > usize(0), {
-                  eprintln(`yo: error: ${ew.message}`);
-                });
-              },
-              .None => match(
-                downcast(&err.*, YoError),
-                .Some(ye) => {
-                  emit_rendered_text(render_diagnostics_for_mode(&ye.diagnostics));
-                },
-                .None => {
-                  text := err.*.to_string();
-                  if(text.starts_with(String.from("error: ")), {
-                    emit_rendered_text(&text);
-                  }, {
-                    eprintln(`yo: error: ${text}`);
-                  });
-                }
-              )
-            );
-            unsafe(exit(code));
-            return();
-          }
+          .Err(io_err) => return(.Err(dyn(Box.new(io_err))))
         );
         // Exit with the child's DECODED status: `raw` is the encoded wait
         // status (`code << 8`), and `exit` keeps only its low 8 bits, so a
@@ -12119,7 +12110,7 @@ main :: (fn(io : Io) -> unit)({
     (subcmd == "check") || (subcmd == "compile") || (subcmd == "build")
   );
   if(subcmd == "explain", {
-    match(run_explain(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
+    try(run_explain(&argv, io));
   }, if(subcmd == "lsp", {
     // LSP frames are a PROTOCOL channel — ANSI in a diagnostic text would
     // corrupt the client's rendering, so the LSP ignores --color entirely
@@ -12127,7 +12118,7 @@ main :: (fn(io : Io) -> unit)({
     set_color_enabled(false);
     set_codegen_tables_enabled(false);
     set_match_arms_table_enabled(false);
-    match(run_lsp_server(io), .Ok(v) => v, .Err(err) => exn.throw(err));
+    try(run_lsp_server(io));
   }, if(subcmd == "compile", {
     // The Phase-4 warm gate intercepts before run_compile ever sees the
     // flag (it strips it by building fresh argvs).
@@ -12144,71 +12135,75 @@ main :: (fn(io : Io) -> unit)({
       wi = (wi + usize(1));
     });
     if(warm_gate, {
-      match(run_warm_selfcheck_compile(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
+      try(run_warm_selfcheck_compile(&argv, io));
     }, {
       // The top-level compile is the one process that may hand its C-compiler
       // step to a fresh image (`_finish_cc_plan`). Nothing invalidates a module
       // in it either, so it records no owner logs (memory plan §0.15).
       g_compile_may_exec_cc = true;
       set_owner_logs_enabled(false);
-      match(run_compile(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
+      try(run_compile(&argv, io));
     });
   }, if(subcmd == "__cc-plan", {
-    match(run_cc_plan_cmd(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
+    try(run_cc_plan_cmd(&argv, io));
   }, if(subcmd == "test", {
-    match(run_test(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
+    try(run_test(&argv, io));
   }, if(subcmd == "fmt", {
-    match(run_fmt(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
+    try(run_fmt(&argv, io));
   }, if(subcmd == "fix", {
-    match(run_fix(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
+    try(run_fix(&argv, io));
   }, if(subcmd == "check", {
-    match(run_check(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
+    try(run_check(&argv, io));
   }, if(subcmd == "verify", {
     set_owner_logs_enabled(false);
     // The verifier's match walk reads the compiled Pattern IR
     // (`lookup_match_arms`) — the one codegen-side table verify needs, so
     // the tables stay ON here (unlike check/lsp/doc). Nothing invalidates
     // in a one-shot run, so no owner log is required.
-    match(run_verify_cmd(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
+    try(run_verify_cmd(&argv, io));
   }, if(subcmd == "init", {
-    match(run_init(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
+    try(run_init(&argv, io));
   }, if(subcmd == "build", {
-    match(run_build_cmd(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
+    try(run_build_cmd(&argv, io));
   }, if(subcmd == "add", {
-    match(run_add_cmd(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
+    try(run_add_cmd(&argv, io));
   }, if(subcmd == "remove", {
-    match(run_remove_cmd(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
+    try(run_remove_cmd(&argv, io));
   }, if(subcmd == "install", {
-    match(run_install_cmd(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
+    try(run_install_cmd(&argv, io));
   }, if(subcmd == "update", {
-    match(run_update_cmd(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
+    try(run_update_cmd(&argv, io));
   }, if(subcmd == "cache", {
-    match(run_cache(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
+    try(run_cache(&argv, io));
   }, if(subcmd == "effects", {
-    match(run_effects(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
+    try(run_effects(&argv, io));
   }, if(subcmd == "doc", {
     set_owner_logs_enabled(false);
     set_codegen_tables_enabled(false);
     set_match_arms_table_enabled(false);
-    match(run_doc_cmd(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
+    try(run_doc_cmd(&argv, io));
   }, if(subcmd == "unsafe-report", {
-    match(run_unsafe_report_cmd(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
+    try(run_unsafe_report_cmd(&argv, io));
   }, if(subcmd == "public-safe-report", {
-    match(run_public_safe_report_cmd(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
+    try(run_public_safe_report_cmd(&argv, io));
   }, if(subcmd == "context", {
-    match(run_context(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
+    try(run_context(&argv, io));
   }, if(subcmd == "version", {
-    match(run_version_cmd(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
+    try(run_version_cmd(&argv, io));
   }, if(subcmd == "upgrade", {
-    match(run_upgrade_cmd(&argv, io), .Ok(v) => v, .Err(err) => exn.throw(err));
+    try(run_upgrade_cmd(&argv, io));
   }, if(subcmd == "__update-check", {
     run_update_check_refresh(io);
   }, {
-    exn.throw(dyn(Box.new(tr(`unknown subcommand '${subcmd}'. Usage: yo <${SUBCOMMAND_NAMES}> ... (yo --help lists them)`, `未知子命令 '${subcmd}'。用法：yo <${SUBCOMMAND_NAMES}> ...（yo --help 列出全部）`))));
+    return(.Err(dyn(Box.new(tr(`unknown subcommand '${subcmd}'. Usage: yo <${SUBCOMMAND_NAMES}> ... (yo --help lists them)`, `未知子命令 '${subcmd}'。用法：yo <${SUBCOMMAND_NAMES}> ...（yo --help 列出全部）`)))));
   }))))))))))))))))))))))));
   print_spec_report_if_requested();
   print_rprobe_stats_if_requested();
   print_await_graph_if_requested();
   flush_user_warnings(resolve_std_path(), get_global_cache_dir());
+  .Ok(())
 });
+main :: (fn(io : Io) -> unit)(
+  match(_run_main(io), .Ok(_) => (), .Err(err) => _exit_on_error(err))
+);
 export(main);

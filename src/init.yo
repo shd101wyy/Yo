@@ -14,7 +14,7 @@
 { println } :: import("std/fmt");
 { env } :: import("std/env");
 { Path } :: import("std/path");
-{ AnyError, Exception, IoExn } :: import("std/error");
+{ AnyError } :: import("std/error");
 { current_dir } :: import("std/env");
 { exists, write_string } :: import("std/fs/file");
 { create_dir_all } :: import("std/fs/dir");
@@ -236,10 +236,11 @@ _create_agent_file :: (
   file_path := project_dir.join(Path.new(name.clone()));
   file_exists := io.await(exists(file_path.clone(), io));
   if(!file_exists, {
-    match(io.await(write_string(&file_path, &content, io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    try(io.await(write_string(&file_path, &content, io)));
     println(`  create     ${name}`);
   });
- .Ok(()) });
+  .Ok(())
+});
 /// Post-scaffold agent setup, run by `yo init`: write `AGENTS.md` and a
 /// one-line `CLAUDE.md` into `project_dir`, each only when it does not
 /// already exist. Sync (blocking awaits): called from `run_init` after
@@ -252,7 +253,8 @@ install_agent_files :: (
 )({
   try(_create_agent_file(project_dir, String.from("AGENTS.md"), generate_agents_md(), io));
   try(_create_agent_file(project_dir, String.from("CLAUDE.md"), generate_claude_md(), io));
- .Ok(()) });
+  .Ok(())
+});
 // ---------------------------------------------------------------------------
 // Main init function
 // ---------------------------------------------------------------------------
@@ -302,10 +304,10 @@ init_project :: (
       true => sanitized
     );
     // Create directory structure
-    match(e.await(create_dir_all(&project_dir, e)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
-    match(e.await(create_dir_all(project_dir.join(Path.new(String.from("src"))), e)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
-    match(e.await(create_dir_all(project_dir.join(Path.new(String.from("tests"))), e)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
-    match(e.await(create_dir_all(project_dir.join(Path.new(String.from("spec"))), e)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    try(e.await(create_dir_all(&project_dir, e)));
+    try(e.await(create_dir_all(project_dir.join(Path.new(String.from("src"))), e)));
+    try(e.await(create_dir_all(project_dir.join(Path.new(String.from("tests"))), e)));
+    try(e.await(create_dir_all(project_dir.join(Path.new(String.from("spec"))), e)));
     // build.yo — abort if already exists
     build_yo_path := project_dir.join(Path.new(String.from("build.yo")));
     build_yo_exists := e.await(exists(&build_yo_path, e));
@@ -315,13 +317,13 @@ init_project :: (
       },
       true => ()
     );
-    match(e.await(write_string(&build_yo_path, generate_build_yo(&project_name), e)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    try(e.await(write_string(&build_yo_path, generate_build_yo(&project_name), e)));
     // yo.toml
     yo_toml_path := project_dir.join(Path.new(String.from("yo.toml")));
     yo_toml_exists := e.await(exists(&yo_toml_path, e));
     cond(
       !yo_toml_exists => {
-        match(e.await(write_string(&yo_toml_path, generate_yo_toml(&project_name), e)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+        try(e.await(write_string(&yo_toml_path, generate_yo_toml(&project_name), e)));
       },
       true => ()
     );
@@ -330,7 +332,7 @@ init_project :: (
     main_exists := e.await(exists(&main_path, e));
     cond(
       !main_exists => {
-        match(e.await(write_string(&main_path, String.from(generate_main_source()), e)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+        try(e.await(write_string(&main_path, String.from(generate_main_source()), e)));
       },
       true => ()
     );
@@ -339,7 +341,7 @@ init_project :: (
     lib_exists := e.await(exists(&lib_path, e));
     cond(
       !lib_exists => {
-        match(e.await(write_string(&lib_path, String.from(generate_lib_source()), e)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+        try(e.await(write_string(&lib_path, String.from(generate_lib_source()), e)));
       },
       true => ()
     );
@@ -348,7 +350,7 @@ init_project :: (
     test_exists := e.await(exists(&test_path, e));
     cond(
       !test_exists => {
-        match(e.await(write_string(&test_path, String.from(generate_test_file()), e)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+        try(e.await(write_string(&test_path, String.from(generate_test_file()), e)));
       },
       true => ()
     );
@@ -357,7 +359,7 @@ init_project :: (
     lib_test_exists := e.await(exists(&lib_test_path, e));
     cond(
       !lib_test_exists => {
-        match(e.await(write_string(&lib_test_path, generate_lib_test_file(project_name.clone()), e)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+        try(e.await(write_string(&lib_test_path, generate_lib_test_file(project_name.clone()), e)));
       },
       true => ()
     );
@@ -368,7 +370,7 @@ init_project :: (
     spec_readme_exists := e.await(exists(&spec_readme_path, e));
     cond(
       !spec_readme_exists => {
-        match(e.await(write_string(&spec_readme_path, generate_spec_readme(), e)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+        try(e.await(write_string(&spec_readme_path, generate_spec_readme(), e)));
       },
       true => ()
     );
@@ -376,7 +378,7 @@ init_project :: (
     spec_example_exists := e.await(exists(&spec_example_path, e));
     cond(
       !spec_example_exists => {
-        match(e.await(write_string(&spec_example_path, generate_spec_example_law(), e)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+        try(e.await(write_string(&spec_example_path, generate_spec_example_law(), e)));
       },
       true => ()
     );
@@ -385,7 +387,7 @@ init_project :: (
     gitignore_exists := e.await(exists(&gitignore_path, e));
     cond(
       !gitignore_exists => {
-        match(e.await(write_string(&gitignore_path, String.from(generate_gitignore()), e)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+        try(e.await(write_string(&gitignore_path, String.from(generate_gitignore()), e)));
       },
       true => ()
     );
@@ -394,7 +396,7 @@ init_project :: (
     readme_exists := e.await(exists(&readme_path, e));
     cond(
       !readme_exists => {
-        match(e.await(write_string(&readme_path, generate_readme(&project_name), e)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+        try(e.await(write_string(&readme_path, generate_readme(&project_name), e)));
       },
       true => ()
     );

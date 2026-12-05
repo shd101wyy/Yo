@@ -22,7 +22,7 @@ pragma(Pragma.AllowUnsafe);
 fs_file :: import("std/fs/file");
 fs_metadata :: import("std/fs/metadata");
 fs_walker :: import("std/fs/walker");
-{ AnyError, Exception, IoExn } :: import("std/error");
+{ AnyError } :: import("std/error");
 { current_dir : env_cwd } :: import("std/env");
 { is_class1_panic_method_name } :: import("./evaluator/memory-safety.yo");
 PublicSafeFinding :: struct(
@@ -727,7 +727,7 @@ _psr_walk_yo_files :: (fn(root : &String, io : Io) -> Impl(Future(Result(ArrayLi
     if(!exists, {
       return(.Ok(ArrayList(String).new()));
     });
-    md := match(e.await(fs_metadata.metadata(Path.new(walk_root.clone()), e)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    md := try(e.await(fs_metadata.metadata(Path.new(walk_root.clone()), e)));
     if(!md.is_dir(), {
       if(owned_root.ends_with(`.yo`), {
         single := ArrayList(String).new();
@@ -736,7 +736,7 @@ _psr_walk_yo_files :: (fn(root : &String, io : Io) -> Impl(Future(Result(ArrayLi
       });
       return(.Ok(ArrayList(String).new()));
     });
-    entries := match(e.await(fs_walker.walk(Path.new(walk_root.clone()), e)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+    entries := try(e.await(fs_walker.walk(Path.new(walk_root.clone()), e)));
     root_prefix_len := walk_root.len();
     collected := ArrayList(String).new();
     (i : usize) = usize(0);
@@ -781,7 +781,7 @@ generate_public_safe_report :: (fn(root_path : &String, io : Io) -> Impl(Future(
       file := files(fi).clone();
       if(!_should_skip_file(file.clone()), {
         files_scanned = (files_scanned + usize(1));
-        src := match(e.await(fs_file.read_to_string(Path.new(file.clone()), e)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
+        src := try(e.await(fs_file.read_to_string(Path.new(file.clone()), e)));
         decls := _extract_top_level_fn_decls(src.to_bytes());
         for(&decls, decl => {
           if(!decl.name.starts_with(`_`) && !_name_is_raw_pointer_api(decl.name.clone()), {
@@ -810,11 +810,13 @@ generate_public_safe_report :: (fn(root_path : &String, io : Io) -> Impl(Future(
       findings : findings.len(),
       class1_ungated : class1_ungated
     );
-    .Ok(PublicSafeReport(
-      findings : findings,
-      class1 : class1,
-      totals : totals
-    ))
+    .Ok(
+      PublicSafeReport(
+        findings : findings,
+        class1 : class1,
+        totals : totals
+      )
+    )
   })
 });
 /// The class-1 section of the human format; empty when no scanned file has
