@@ -193,7 +193,7 @@ _files_digest :: (fn(root : &String, io : Io) -> Result(String, AnyError))({
       .Some(file) => {
         rel := Path.new(&file).relative_to(Path.new(root)).to_string();
         bytes := try(io.await(read(Path.new(file.clone()), io)));
-        digest.push_string(`${rel} ${sha256_hex(&bytes)}\n`);
+        digest.push_str(`${rel} ${sha256_hex(&bytes)}\n`.as_str());
       },
       .None => ()
     );
@@ -239,7 +239,7 @@ context_tree_key :: (
 )({
   std_identity := try(_std_identity(root, io));
   corpus := `name ${context_corpus_name(root.clone(), prefix)}\nformat ${INDEX_FORMAT_VERSION}\nyo ${String.from(CURRENT_YO_VERSION)}\nstd ${std_identity}\n`;
-  corpus.push_string(try(_files_digest(root, io)));
+  corpus.push_str(try(_files_digest(root, io)).as_str());
   .Ok(sha256_hex(corpus.to_bytes()).substring(usize(0), usize(12)))
 });
 /// Collapse runs of whitespace to single spaces and trim — the TSV fields
@@ -387,7 +387,7 @@ context_index_ensure :: (
               match(
                 entries.get_cloned(ei),
                 .Some(e) => {
-                  index_txt.push_string(_entry_line(&e));
+                  index_txt.push_str(_entry_line(&e).as_str());
                   index_txt.push_str("\n");
                 },
                 .None => ()
@@ -399,7 +399,7 @@ context_index_ensure :: (
               degraded_count = (degraded_count + usize(1));
               desc = `${desc} (untyped)`;
             });
-            modules_txt.push_string(`${module}\t${desc}\t${entries.len().to_string()}\t${cond(d.degraded => `degraded`, true => `ok`)}\n`);
+            modules_txt.push_str(`${module}\t${desc}\t${entries.len().to_string()}\t${cond(d.degraded => `degraded`, true => `ok`)}\n`.as_str());
             md := render_module_md(&m);
             md_dir := module_md_dir(idx_dir.clone(), module.clone());
             try(io.await(create_dir_all(Path.new(md_dir.clone()), io)));

@@ -290,7 +290,7 @@ export(main);
 
 ## Copies, clones and the byte list
 
-Every mutator (`push_str`, `push_string`, `push_byte`, `push`,
+Every mutator (`push_str`, `push_byte`, `push`,
 `reserve`, `clear`, `truncate`, `insert_str`, `insert`, `remove`, `pop`)
 takes `self : &mut Self` and writes in place. A `String` owns its bytes: it is
 a value (`newtype(_bytes : ArrayList(u8))`), never shared. `t := s` MOVES the
@@ -386,7 +386,7 @@ s3 := (*u8)("Hi"); // Or use a pointer cast to get a C string pointer.
 ## String (Growable UTF-8 String)
 
 Heap-allocated, growable UTF-8 string — the same shape as Rust's `String`. It is
-NOT immutable: `push_str`, `push_string`, `push_byte`, `push`, `reserve`,
+NOT immutable: `push_str`, `push_byte`, `push`, `reserve`,
 `clear`, `truncate`, `insert_str`, `insert`, `remove` and `pop` take
 `self : &mut Self` and mutate in place. Operators like `+` still produce a new string.
 

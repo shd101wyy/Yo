@@ -561,7 +561,7 @@ _record_package_import_lines :: (fn(package_dir : &String, lines : &ArrayList(St
 /// options — its build file declared its own names.
 _namespaced_defines :: (fn(dep_name : &String, defines : &HashMap(String, String)) -> HashMap(String, String))({
   out := HashMap(String, String).new();
-  prefix := dep_name.concat(String.from("."));
+  prefix := dep_name.concat(".");
   iter := defines.keys().cloned().collect(ArrayList(String)).into_iter();
   more := true;
   while(more, {
@@ -727,7 +727,7 @@ _evaluate_dependency_builds :: (
         // A `-D<dep>.<opt>` the dependency does not declare is a typo too.
         dep_unknown := undeclared_options(&dep_reg);
         if(dep_unknown.len() > usize(0), {
-          dep_joined := dep_unknown.join(`", "`);
+          dep_joined := dep_unknown.join("\", \"");
           return(
             .Err(
               dyn(
@@ -1277,7 +1277,7 @@ _resolve_workspace_member :: (
     sep := String.from(", ");
     .Err(
       dyn(
-        Box.new(`-p ${name}: no workspace member is named that. Members of ${root_manifest_path}: ${available.join(&sep)}`)
+        Box.new(`-p ${name}: no workspace member is named that. Members of ${root_manifest_path}: ${available.join(sep.as_str())}`)
       )
     )
   })
@@ -1603,7 +1603,7 @@ artifact_input_stamp :: (
     // is replaced (plans/backlog/DEFAULT_ON_VERIFICATION.md §5 item 8).
     _stamp_push_str(&mut acc, `solver ${_build_solver_identity()}`);
     sep := String.from(" ");
-    _stamp_push_str(&mut acc, `argv ${owned_argv.join(&sep)}`);
+    _stamp_push_str(&mut acc, `argv ${owned_argv.join(sep.as_str())}`);
     // §5.4: every `build.env` read the build file made. The invoking shell is
     // an INPUT once a build file branches on it, so a changed variable must
     // rebuild rather than serve a stale artifact. Recorded as `name=value`
@@ -1672,7 +1672,7 @@ artifact_input_stamp :: (
     });
     std_root := resolve_std_path();
     if(!have_depfile && (std_root.len() > usize(0)), {
-      std_files := e.await(_cache_collect_yo_files(std_root.replace(String.from("file://"), String.new()), e));
+      std_files := e.await(_cache_collect_yo_files(std_root.replace(String.from("file://"), ""), e));
       files.extend(std_files);
     });
     // The manifest and the lock are inputs to RESOLUTION, not to evaluation, so
@@ -1862,7 +1862,7 @@ compile_artifact :: (
     import_lines := _package_import_lines(artifact.package_dir.clone());
     imports_path := `${output_path.to_string()}.imports`;
     nl := String.from("\n");
-    imports_text := if(import_lines.len() > usize(0), `${import_lines.join(&nl)}\n`, String.new());
+    imports_text := if(import_lines.len() > usize(0), `${import_lines.join(nl.as_str())}\n`, String.new());
     e.await(_write_stamp(imports_path.clone(), imports_text.clone(), e));
     mut(cmd) := Command.new(_self_exe());
     cmd = cmd.arg(String.from("compile"));
@@ -2139,7 +2139,7 @@ compile_artifact :: (
       i = (i + usize(1));
     });
     if(all_cflags.len() > usize(0), {
-      joined := all_cflags.join(` `);
+      joined := all_cflags.join(" ");
       cmd = cmd.arg(String.from("--cflags"));
       cmd = cmd.arg(&joined);
     });
@@ -3070,7 +3070,7 @@ _plan_step :: (
       (i : usize) = usize(0);
       while(i < available.len(), {
         if(i > usize(0), names_str.push_str(", "));
-        names_str.push_string(available(i).clone());
+        names_str.push_str(available(i).as_str());
         i = (i + usize(1));
       });
       if(names_str.len() == usize(0), names_str.push_str("(none)"));
@@ -3081,7 +3081,7 @@ _plan_step :: (
   missing := ArrayList(String).new();
   dag := build_dag_checked(&ctx.registry, step_name.clone(), &mut missing);
   if(missing.len() > usize(0), {
-    joined := missing.join(`", "`);
+    joined := missing.join("\", \"");
     return(
       .Err(
         dyn(
@@ -3120,7 +3120,7 @@ _print_plan :: (fn(step_name : &String, dag : &ArrayList(DAGNode)) -> unit)({
     // issues/fixed/nested-template-in-an-interpolation-takes-the-auto-import.md,
     // and the SEED builds this file.
     sep := String.from(", ");
-    deps := if(node.depends_on.len() == usize(0), String.new(), ` <- ${node.depends_on.join(&sep)}`);
+    deps := if(node.depends_on.len() == usize(0), String.new(), ` <- ${node.depends_on.join(sep.as_str())}`);
     println(`[dry-run]   ${kind_label} ${node.name}${deps}`);
     i = (i + usize(1));
   });
@@ -3422,7 +3422,7 @@ run_build :: (
     });
     unknown_opts := undeclared_options(&registry);
     if(unknown_opts.len() > usize(0), {
-      joined := unknown_opts.join(`", "`);
+      joined := unknown_opts.join("\", \"");
       return(
         .Err(
           dyn(

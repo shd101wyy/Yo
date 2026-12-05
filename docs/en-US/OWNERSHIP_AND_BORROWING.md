@@ -484,11 +484,11 @@ from the moment that argument is evaluated until the call returns. So:
   `eat` consumed it. Compute such an argument before the call:
   `n := eat(a.clone()); sync(&mut a, n)`.
 - Two places one call lends may not overlap when one of them is lent `&mut`
-  (E0910): `s.push_string(&s)`, `f(&mut p, &p.name)` and `swap(&mut x, &mut x)`
+  (E0910): `s.push_str(s.as_str())`, `f(&mut p, &p.name)` and `swap(&mut x, &mut x)`
   are rejected, because the callee would write one while reading the other.
   Two `&` lends may overlap, and disjoint fields are independent
   (`f(&mut p.a, &p.b)`). Copy one side first:
-  `t := s.clone(); s.push_string(&t)`.
+  `t := s.clone(); s.push_str(t.as_str())`.
 
 ### Re-pointing: the cursor walk
 

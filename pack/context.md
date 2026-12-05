@@ -214,7 +214,7 @@ export(main);
   use of `m` is E0901), and `a := &mut m.*` reborrows instead.
 - Writing through `&` is E0908. A later argument may read what an earlier one
   lends (`xs.push(xs.len())`) but not move or `&mut`-lend it; overlapping
-  lends with a `&mut` (`s.push_string(&s)`) are E0910.
+  lends with a `&mut` (`s.push_str(s.as_str())`) are E0910.
 - A function may return `&T`/`&mut T` rooted at a reference parameter (the
   argument stays frozen while the result lives); a reference to a local cannot
   escape (E0912).

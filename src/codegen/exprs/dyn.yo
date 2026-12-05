@@ -56,7 +56,7 @@ _dyn_c_name :: (fn(dyn_type : &TypeValue, context : &FunctionGenerationContext) 
     .Some(cn) => cn,
     .None => {
       mut(out) := String.from("__yo_dyn_");
-      out.push_string(type_id_or_empty(dyn_type));
+      out.push_str(type_id_or_empty(dyn_type).as_str());
       out
     }
   )
@@ -74,13 +74,13 @@ _concrete_c_name :: (fn(concrete_type : &TypeValue, context : &FunctionGeneratio
         .Some(fcn) => fcn,
         .None => {
           mut(out) := String.from("unknown_");
-          out.push_string(type_id_or_empty(concrete_type));
+          out.push_str(type_id_or_empty(concrete_type).as_str());
           out
         }
       ),
       .None => {
         mut(out) := String.from("unknown_");
-        out.push_string(type_id_or_empty(concrete_type));
+        out.push_str(type_id_or_empty(concrete_type).as_str());
         out
       }
     )
@@ -98,8 +98,8 @@ _generate_dyn_over_lend :: (fn(expr : &AstExpr, dyn_type : &TypeValue, trait_val
   concrete_type_c_name := _concrete_c_name(&resolved, context);
   impl_key := concrete_type_c_name.clone();
   impl_key.push_str("_");
-  impl_key.push_string(dyn_type_c_name.clone());
-  impl_key.push_string(dyn_impl_key_suffix(true, &resolved));
+  impl_key.push_str(dyn_type_c_name.as_str());
+  impl_key.push_str(dyn_impl_key_suffix(true, &resolved).as_str());
   context.base.register_dyn_impl(impl_key.clone(), DynImplEntry(dyn_type : Rc.clone(dyn_type), concrete_type : pointee, data_type : Rc.clone(resolved), trait_values : trait_values.clone(), payload_convention : true));
   ptr_code := _pointer_arg_code(lend_expr, indent, context);
   `((${dyn_type_c_name}){ .data = (void*)(${ptr_code}), .vtable = &__yo_vtable_${impl_key} })`
@@ -136,8 +136,8 @@ generate_dyn_call :: (fn(expr : &AstExpr, indent : &String, context : &mut Funct
       b_dyn_c := _dyn_c_name(&dyn_type, context);
       b_key := _concrete_c_name(&resolved_bv, context);
       b_key.push_str("_");
-      b_key.push_string(b_dyn_c.clone());
-      b_key.push_string(dyn_impl_key_suffix(true, &resolved_bv));
+      b_key.push_str(b_dyn_c.as_str());
+      b_key.push_str(dyn_impl_key_suffix(true, &resolved_bv).as_str());
       context.base.register_dyn_impl(b_key.clone(), DynImplEntry(dyn_type : Rc.clone(dyn_type), concrete_type : bv, data_type : Rc.clone(resolved_bv), trait_values : trait_values.clone(), payload_convention : true));
       b_code := _call_generate_expr(&value_expr, indent.clone(), context);
       if(b_code.starts_with("// Failed to transpile"), {
@@ -184,11 +184,11 @@ generate_dyn_call :: (fn(expr : &AstExpr, indent : &String, context : &mut Funct
   concrete_type_c_name := _concrete_c_name(&resolved_concrete_type, context);
   impl_key := concrete_type_c_name.clone();
   impl_key.push_str("_");
-  impl_key.push_string(dyn_type_c_name.clone());
+  impl_key.push_str(dyn_type_c_name.as_str());
   // An atomically boxed payload (`Arc(V)`) needs its own vtable: its
   // retain/release are the atomic RC functions, and its wrappers read the
   // `Arc(V)` box.
-  impl_key.push_string(dyn_impl_key_suffix(false, &value_type));
+  impl_key.push_str(dyn_impl_key_suffix(false, &value_type).as_str());
   context.base.register_dyn_impl(impl_key.clone(), DynImplEntry(dyn_type : dyn_type, concrete_type : concrete_type, data_type : Rc.clone(value_type), trait_values : trait_values, payload_convention : false));
   (value_code : String) = _call_generate_expr(&value_expr, indent.clone(), context);
   // DEGRADED dyn when the INNER value failed to transpile (e.g. a
@@ -199,7 +199,7 @@ generate_dyn_call :: (fn(expr : &AstExpr, indent : &String, context : &mut Funct
   // FTT marker — same convention as the return/tail/assignment degrades.
   if(value_code.starts_with("// Failed to transpile"), {
     ftl := indent.clone();
-    ftl.push_string(&value_code);
+    ftl.push_str(value_code.as_str());
     context.base.emitter.emit_string_line(&ftl);
     return(`// Failed to transpile ${ast_expr_to_string(expr)}`);
   });
@@ -215,9 +215,9 @@ generate_dyn_call :: (fn(expr : &AstExpr, indent : &String, context : &mut Funct
       if(!(value_code == vn_c), {
         var_type_and_name := get_variable_type_string(&value_type, vn.clone(), &mut context.base);
         line := indent.clone();
-        line.push_string(&var_type_and_name);
+        line.push_str(var_type_and_name.as_str());
         line.push_str(" = ");
-        line.push_string(value_code.clone());
+        line.push_str(value_code.as_str());
         line.push_str(";");
         context.base.emitter.emit_string_line(&line);
         value_code = vn_c;
@@ -227,7 +227,7 @@ generate_dyn_call :: (fn(expr : &AstExpr, indent : &String, context : &mut Funct
   );
   temp_var_name := match(&ei.variable_name(), .Some(tv) => tv.clone(), .None => return(String.from("/* Error: dyn() expression missing temp variable name */")));
   vtable_name := String.from("__yo_vtable_");
-  vtable_name.push_string(&impl_key);
+  vtable_name.push_str(impl_key.as_str());
   // Track the temp var (SM-field routing is Phase 5, gated dead here).
   already := match(&context.declared_temp_vars, .Some(s) => s.contains(temp_var_name.clone()), .None => false);
   if(
@@ -235,19 +235,19 @@ generate_dyn_call :: (fn(expr : &AstExpr, indent : &String, context : &mut Funct
     record_declared_temp_var(context, temp_var_name.clone())
   );
   l1 := indent.clone();
-  l1.push_string(&dyn_type_c_name);
+  l1.push_str(dyn_type_c_name.as_str());
   l1.push_str(" ");
-  l1.push_string(temp_var_name.clone());
+  l1.push_str(temp_var_name.as_str());
   l1.push_str(" = {");
   context.base.emitter.emit_string_line(&l1);
   l2 := indent.clone();
   l2.push_str("  .data = ");
-  l2.push_string(&value_code);
+  l2.push_str(value_code.as_str());
   l2.push_str(",");
   context.base.emitter.emit_string_line(&l2);
   l3 := indent.clone();
   l3.push_str("  .vtable = &");
-  l3.push_string(&vtable_name);
+  l3.push_str(vtable_name.as_str());
   context.base.emitter.emit_string_line(&l3);
   l4 := indent.clone();
   l4.push_str("};");

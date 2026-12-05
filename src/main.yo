@@ -586,7 +586,7 @@ _resolve_for_match :: (fn(p : &String) -> String)({
   if(!is_abs, {
     joined = `${cwd_str}/${p}`;
   });
-  norm := joined.replace(String.from("\\"), String.from("/"));
+  norm := joined.replace(String.from("\\"), "/");
   parts := norm.split("/");
   kept := ArrayList(String).new();
   (pi : usize) = usize(0);
@@ -607,8 +607,8 @@ _resolve_for_match :: (fn(p : &String) -> String)({
   (ki : usize) = usize(0);
   while(ki < kept.len(), {
     seg := match(kept.get_cloned(ki), .Some(s) => s, .None => String.from(""));
-    rebuilt.push_string(String.from("/"));
-    rebuilt.push_string(&seg);
+    rebuilt.push_str("/");
+    rebuilt.push_str(seg.as_str());
     ki = (ki + usize(1));
   });
   if(rebuilt.len() == usize(0), {
@@ -704,7 +704,7 @@ _index_std_dir :: (
       }, {
         if(collecting, {
           buf.push_str(" ");
-          buf.push_string(t.clone());
+          buf.push_str(t.as_str());
         });
       });
       if(collecting && buf.contains(String.from(")")), {
@@ -1038,7 +1038,7 @@ _splice_runes :: (
       it.next(),
       .Some(r) => {
         if(i == col, {
-          out.push_string(replacement.clone());
+          out.push_str(replacement.as_str());
         });
         if((i < col) || (i >= (col + len)), {
           out.push(r);
@@ -1051,7 +1051,7 @@ _splice_runes :: (
     );
   });
   if(i <= col, {
-    out.push_string(replacement.clone());
+    out.push_str(replacement.as_str());
   });
   out
 });
@@ -1106,7 +1106,7 @@ _apply_fixes_to_file :: (
     );
     fi = (fi + usize(1));
   });
-  match(io.await(write_string(Path.new(path.clone()), lines.join(String.from("\n")), io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+  match(io.await(write_string(Path.new(path.clone()), lines.join("\n"), io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
   applied
 });
 /// `parse`, or `.None` when the file does not parse.
@@ -1166,7 +1166,7 @@ warn_module_names :: (fn(paths : &ArrayList(String), anchor : &String) -> unit)(
   if(!warnings_enabled(), {
     return;
   });
-  anchor_abs := _resolve_for_match(anchor.replace(String.from("file://"), String.new()));
+  anchor_abs := _resolve_for_match(anchor.replace(String.from("file://"), ""));
   root := match(
     find_manifest(&_mn_parent(&anchor_abs)),
     .Some(m) => _mn_parent(&_resolve_for_match(&m)),
@@ -1179,7 +1179,7 @@ warn_module_names :: (fn(paths : &ArrayList(String), anchor : &String) -> unit)(
   seen := HashSet(String).new();
   (mut(i) : usize) = usize(0);
   while(i < paths.len(), i = (i + usize(1)), {
-    abs := _resolve_for_match(paths(i).replace(String.from("file://"), String.new()));
+    abs := _resolve_for_match(paths(i).replace(String.from("file://"), ""));
     if(!abs.ends_with(".yo") || !abs.starts_with(`${root}/`) || abs.starts_with(`${cache_root}/`) || _module_name_exempt(&abs), {
       continue;
     });
@@ -1362,7 +1362,7 @@ _mn_walk :: (
     out.push(new_seg);
     cur = next;
   });
-  if(changed, Option(String).Some(out.join(String.from("/"))), Option(String).None)
+  if(changed, Option(String).Some(out.join("/")), Option(String).None)
 });
 /// The new spelling of the import path `spec` written in a file in
 /// `file_dir`, or `.None` when it reaches nothing the fix renames. The
@@ -1626,7 +1626,7 @@ _run_module_names :: (
         lines(en.row) = `${line.substring(usize(0), en.key_start)}${new_key}${line.substring(en.key_end, en.val_start)}${new_value}${line.substring(en.val_end, line.len())}`;
       });
     });
-    manifest_texts.push(if(changed, lines.join(String.from("\n")), String.new()));
+    manifest_texts.push(if(changed, lines.join("\n"), String.new()));
   });
   if(conflicts.len() > usize(0), {
     (mut(ck) : usize) = usize(0);
@@ -1693,7 +1693,7 @@ _run_module_names :: (
           // file counts as not resolving.
           reach = match(
             resolve_module_path_ex(spec.clone(), file_dir.clone(), std_abs.clone(), true),
-            .Found(p) => if(file_exists_sync(p.replace(String.from("file://"), String.new())), p, String.new()),
+            .Found(p) => if(file_exists_sync(p.replace(String.from("file://"), "")), p, String.new()),
             _ => String.new()
           );
           // An exempt file (a cli-case fixture) keeps a broken import as
@@ -1712,7 +1712,7 @@ _run_module_names :: (
               );
             });
             if(cands.len() > usize(1), {
-              println(`fix: ${_mn_display(&file)}:${(lit.row + usize(1)).to_string()}:${(lit.col + usize(1)).to_string()}: import("${spec}") does not resolve and several modules match its kebab-case spelling (${cands.join(String.from(", "))}); left as written`);
+              println(`fix: ${_mn_display(&file)}:${(lit.row + usize(1)).to_string()}:${(lit.col + usize(1)).to_string()}: import("${spec}") does not resolve and several modules match its kebab-case spelling (${cands.join(", ")}); left as written`);
             });
           });
           if(!reach.is_empty(), {
@@ -1726,7 +1726,7 @@ _run_module_names :: (
               n_imports = (n_imports + usize(1));
               verify_file.push(file.clone());
               verify_spec.push(new_spec);
-              verify_target.push(_mn_new_path(&_resolve_for_match(reach.replace(String.from("file://"), String.new())), &ren));
+              verify_target.push(_mn_new_path(&_resolve_for_match(reach.replace(String.from("file://"), "")), &ren));
               verify_at.push(`${_mn_display(&file)}:${(lit.row + usize(1)).to_string()}:${(lit.col + usize(1)).to_string()}`);
             });
           });
@@ -1835,7 +1835,7 @@ _run_module_names :: (
       new_file := _mn_new_path(&verify_file(vk), &ren);
       reached := match(
         resolve_module_path_ex(verify_spec(vk).clone(), _mn_parent(&new_file), std_abs.clone(), true),
-        .Found(p) => _resolve_for_match(p.replace(String.from("file://"), String.new())),
+        .Found(p) => _resolve_for_match(p.replace(String.from("file://"), "")),
         _ => String.new()
       );
       if(reached != verify_target(vk), {
@@ -1970,7 +1970,7 @@ run_fix :: (
     if(tpi > usize(0), {
       target_path.push_str(" ");
     });
-    target_path.push_string(&target_paths(tpi));
+    target_path.push_str(target_paths(tpi).as_str());
     found := collect_check_files(&target_paths(tpi), &excludes, io, exn);
     (fdi : usize) = usize(0);
     while(fdi < found.len(), fdi = (fdi + usize(1)), {
@@ -2200,7 +2200,7 @@ run_fix :: (
           // must leave the cache — and nothing else may. See the note at the
           // top of the pass loop for why a full clear is wrong here.
           mm_invalidate_document(
-            mm_resolve_entry_abs(file.clone(), std_path.clone()).replace(String.from("file://"), String.new())
+            mm_resolve_entry_abs(file.clone(), std_path.clone()).replace(String.from("file://"), "")
           );
           // A parse-error repair can leave the file failing to parse at
           // the next one (two compound assignments, E0010), and `fmt` exits
@@ -2361,7 +2361,7 @@ run_check :: (
     if(tpi > usize(0), {
       target_path.push_str(" ");
     });
-    target_path.push_string(&target_paths(tpi));
+    target_path.push_str(target_paths(tpi).as_str());
     found := collect_check_files(&target_paths(tpi), &excludes, io, exn);
     (fdi : usize) = usize(0);
     while(fdi < found.len(), fdi = (fdi + usize(1)), {
@@ -2881,26 +2881,25 @@ run_verify_cmd :: (
 _verify_summary_line :: (fn(sum : &VerifySummary, elapsed_ms : i64) -> String)({
   names := verify_outcome_names();
   sb := StringBuilder.new();
-  sb.write_string(String.from("verify: "));
+  sb.write_str("verify: ");
   (i : usize) = usize(0);
   while(i < names.len(), {
     match(
       names.get_cloned(i),
       .Some(nm) => {
         if(i > usize(0), {
-          sb.write_string(String.from(", "));
+          sb.write_str(", ");
         });
-        sb.write_string(verify_summary_count(sum, nm.clone()).to_string());
-        sb.write_string(String.from(" "));
-        sb.write_string(&nm);
+        sb.write_str(verify_summary_count(sum, nm.clone()).to_string().as_str());
+        sb.write_str(" ");
+        sb.write_str(nm.as_str());
       },
       .None => ()
     );
     i = (i + usize(1));
   });
-  sb.write_string(
-    ` (${sum.vacuous.to_string()} of the ok vacuous) — ${sum.queries.to_string()} queries, ${sum.cached.to_string()} cached${_verify_hit_rate(sum)}, ${sum.folded.to_string()} folded, ${sum.probe_queries.to_string()} probe queries (${sum.probe_cached.to_string()} cached), ${elapsed_ms.to_string()} ms`
-  );
+  sb.write_str(
+    ` (${sum.vacuous.to_string()} of the ok vacuous) — ${sum.queries.to_string()} queries, ${sum.cached.to_string()} cached${_verify_hit_rate(sum)}, ${sum.folded.to_string()} folded, ${sum.probe_queries.to_string()} probe queries (${sum.probe_cached.to_string()} cached), ${elapsed_ms.to_string()} ms`.as_str());
   sb.to_string()
 });
 /// `(NN%)` cache hit rate for the summary line — empty when nothing was
@@ -3283,9 +3282,9 @@ _verify_join_strs :: (fn(ss : &ArrayList(String), sep : &String) -> String)({
       ss.get_cloned(i),
       .Some(s) => {
         if(i > usize(0), {
-          sb.write_string(sep);
+          sb.write_str(sep.as_str());
         });
-        sb.write_string(&s);
+        sb.write_str(s.as_str());
       },
       .None => ()
     );
@@ -3394,7 +3393,7 @@ windows_path_with_dir_first :: (fn(path : &String, dir : &String) -> String)({
   entries := path.split(";");
   (i : usize) = usize(0);
   while(i < entries.len(), {
-    present := match(entries.get_cloned(i), .Some(e) => e.trim_end_matches("\\").eq_ignore_ascii_case(want.clone()), .None => false);
+    present := match(entries.get_cloned(i), .Some(e) => e.trim_end_matches("\\").eq_ignore_ascii_case(want.as_str()), .None => false);
     if(present, {
       return(path.clone());
     });
@@ -3779,7 +3778,7 @@ _cc_command :: (fn(program : &String, argv : &ArrayList(String)) -> Command)({
 /// a flag's arrival at the C compiler assertable from a log: a silently
 /// dropped `-fsanitize=…` is otherwise indistinguishable from a clean run.
 _print_cc_argv :: (fn(program : &String, argv : &ArrayList(String)) -> unit)(
-  println(`Compiling with: ${program} ${argv.join(String.from(" "))}`)
+  println(`Compiling with: ${program} ${argv.join(" ")}`)
 );
 /// Single-quote `s` for POSIX `sh`, escaping embedded single quotes as
 /// `'\''`. Flag values can carry user text (`-D`, `-I`, `--cflags`), so the
@@ -3849,7 +3848,7 @@ _compile_chunks_parallel :: (
 )({
   objs := ArrayList(String).new();
   no_cache := (force_recompile || match(proc_env.var(`YO_BUILD_NO_CACHE`), .Ok(v) => (v == "1"), .Err(_) => false));
-  flags_key := flags.join(String.from(" "));
+  flags_key := flags.join(" ");
   // Per-chunk decision: reuse the cached `.o`, or add a compile line.
   lines := ArrayList(String).new();
   stamps := ArrayList(String).new();
@@ -3873,17 +3872,17 @@ _compile_chunks_parallel :: (
     cached := (!no_cache && (obj_exists && match(_chunk_read_stamp(stamp_path.clone(), io), .Some(prev) => (prev == stamp), .None => false)));
     if(!cached, {
       cmdline := String.new();
-      cmdline.push_string(_sh_quote(cc.clone()));
+      cmdline.push_str(_sh_quote(cc.clone()).as_str());
       (fi : usize) = usize(0);
       while(fi < flags.len(), {
         cmdline.push_str(" ");
-        cmdline.push_string(_sh_quote(match(flags.get_cloned(fi), .Some(f) => f, .None => String.new())));
+        cmdline.push_str(_sh_quote(match(flags.get_cloned(fi), .Some(f) => f, .None => String.new())).as_str());
         fi = (fi + usize(1));
       });
       cmdline.push_str(" -c ");
-      cmdline.push_string(_sh_quote(cf.clone()));
+      cmdline.push_str(_sh_quote(cf.clone()).as_str());
       cmdline.push_str(" -o ");
-      cmdline.push_string(_sh_quote(obj.clone()));
+      cmdline.push_str(_sh_quote(obj.clone()).as_str());
       // [`-v/--verbose`] Print the UNQUOTED form (the other invocation sites'
       // shape), not the `sh`-quoted `cmdline` below it.
       if(verbose, {
@@ -3929,7 +3928,7 @@ _compile_chunks_parallel :: (
       (li : usize) = usize(0);
       (in_wave : usize) = usize(0);
       while(li < lines.len(), {
-        script.push_string(match(lines.get_cloned(li), .Some(l) => l, .None => String.new()));
+        script.push_str(match(lines.get_cloned(li), .Some(l) => l, .None => String.new()).as_str());
         script.push_str(" & pids=\"$pids $!\"\n");
         in_wave = (in_wave + usize(1));
         if(in_wave >= jobs, {
@@ -4109,9 +4108,9 @@ _print_compile_profile :: (
         js.push_str(",");
       });
       js.push_str("\"");
-      js.push_string(_json_escape(profile_phase_name_at(pi)));
+      js.push_str(_json_escape(profile_phase_name_at(pi)).as_str());
       js.push_str("\":");
-      js.push_string(profile_phase_nanos_at(pi).to_string());
+      js.push_str(profile_phase_nanos_at(pi).to_string().as_str());
       pi = (pi + usize(1));
     });
     js.push_str("},\"modules\":{");
@@ -4122,22 +4121,22 @@ _print_compile_profile :: (
         js.push_str(",");
       });
       js.push_str("\"");
-      js.push_string(_json_escape(profile_module_path_at(idx)));
+      js.push_str(_json_escape(profile_module_path_at(idx)).as_str());
       js.push_str("\":{\"parse_ns\":");
-      js.push_string(profile_module_parse_ns_at(idx).to_string());
+      js.push_str(profile_module_parse_ns_at(idx).to_string().as_str());
       js.push_str(",\"eval_ns\":");
-      js.push_string(profile_module_eval_ns_at(idx).to_string());
+      js.push_str(profile_module_eval_ns_at(idx).to_string().as_str());
       js.push_str("}");
       oi2 = (oi2 + usize(1));
     });
     js.push_str("},\"functions\":{\"total\":");
-    js.push_string(profile_fn_total().to_string());
+    js.push_str(profile_fn_total().to_string().as_str());
     js.push_str(",\"std\":");
-    js.push_string(profile_fn_std().to_string());
+    js.push_str(profile_fn_std().to_string().as_str());
     js.push_str(",\"project\":");
-    js.push_string((profile_fn_total() - profile_fn_std()).to_string());
+    js.push_str((profile_fn_total() - profile_fn_std()).to_string().as_str());
     js.push_str(",\"minted_during_emission\":");
-    js.push_string((profile_fn_total() - profile_fn_at_collect()).to_string());
+    js.push_str((profile_fn_total() - profile_fn_at_collect()).to_string().as_str());
     js.push_str("}}\n");
     match(io.await(write_string(Path.new(json_path.clone()), &js, io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
   });
@@ -4161,7 +4160,7 @@ _write_depfile :: (
       match(
         owned_files.get_cloned(i),
         .Some(f) => {
-          body.push_string(f.clone());
+          body.push_str(f.as_str());
           body.push_str("\n");
         },
         .None => ()
@@ -4397,7 +4396,7 @@ _cc_plan_push_list :: (fn(out : &mut String, key : &(str, static), items : &Arra
   while(i < items.len(), {
     out.push_str(key);
     out.push_str(" ");
-    out.push_string(_cc_plan_escape(match(items.get_cloned(i), .Some(x) => x, .None => String.new())));
+    out.push_str(_cc_plan_escape(match(items.get_cloned(i), .Some(x) => x, .None => String.new())).as_str());
     out.push_str("\n");
     i = (i + usize(1));
   });
@@ -4406,17 +4405,17 @@ _cc_plan_push_list :: (fn(out : &mut String, key : &(str, static), items : &Arra
 /// scalar and per list item.
 _cc_plan_serialize :: (fn(plan : &CcPlan) -> String)({
   out := String.from("yo-cc-plan 1\n");
-  out.push_string(`mode ${plan.mode.to_string()}\n`);
-  out.push_string(`jobs ${plan.jobs.to_string()}\n`);
-  out.push_string(`chunk_max_bytes ${plan.chunk_max_bytes.to_string()}\n`);
-  out.push_string(`jobs_memory_capped ${if(plan.jobs_memory_capped, String.from("1"), String.from("0"))}\n`);
-  out.push_string(`capture_cc ${if(plan.capture_cc, String.from("1"), String.from("0"))}\n`);
-  out.push_string(`verbose ${if(plan.verbose, String.from("1"), String.from("0"))}\n`);
-  out.push_string(`cc ${_cc_plan_escape(&plan.cc)}\n`);
-  out.push_string(`c_path ${_cc_plan_escape(&plan.c_path)}\n`);
-  out.push_string(`output ${_cc_plan_escape(&plan.output)}\n`);
-  out.push_string(`obj_path ${_cc_plan_escape(&plan.obj_path)}\n`);
-  out.push_string(`ar_out ${_cc_plan_escape(&plan.ar_out)}\n`);
+  out.push_str(`mode ${plan.mode.to_string()}\n`.as_str());
+  out.push_str(`jobs ${plan.jobs.to_string()}\n`.as_str());
+  out.push_str(`chunk_max_bytes ${plan.chunk_max_bytes.to_string()}\n`.as_str());
+  out.push_str(`jobs_memory_capped ${if(plan.jobs_memory_capped, String.from("1"), String.from("0"))}\n`.as_str());
+  out.push_str(`capture_cc ${if(plan.capture_cc, String.from("1"), String.from("0"))}\n`.as_str());
+  out.push_str(`verbose ${if(plan.verbose, String.from("1"), String.from("0"))}\n`.as_str());
+  out.push_str(`cc ${_cc_plan_escape(&plan.cc)}\n`.as_str());
+  out.push_str(`c_path ${_cc_plan_escape(&plan.c_path)}\n`.as_str());
+  out.push_str(`output ${_cc_plan_escape(&plan.output)}\n`.as_str());
+  out.push_str(`obj_path ${_cc_plan_escape(&plan.obj_path)}\n`.as_str());
+  out.push_str(`ar_out ${_cc_plan_escape(&plan.ar_out)}\n`.as_str());
   _cc_plan_push_list(&mut out, "argv", &plan.argv);
   _cc_plan_push_list(&mut out, "chunk_flag", &plan.chunk_flags);
   _cc_plan_push_list(&mut out, "chunk_file", &plan.chunk_files);
@@ -4741,7 +4740,7 @@ _report_captured_cc_stderr :: (fn(captured_err : &ArrayList(u8)) -> unit)({
           diags.push(d);
         },
         .None => if(line.len() > usize(0), {
-          raw.push_string(line.clone());
+          raw.push_str(line.as_str());
           raw.push_str("\n");
         })
       ),
@@ -5926,9 +5925,9 @@ run_compile :: (
           cf := `${c_base}_chunk${_pad3(pi2 - usize(1))}.c`;
           cbody := String.new();
           cbody.push_str("#include \"");
-          cbody.push_string(shared_h_base.clone());
+          cbody.push_str(shared_h_base.as_str());
           cbody.push_str("\"\n");
-          cbody.push_string(match(chunk_parts.get_cloned(pi2), .Some(x) => x, .None => String.new()));
+          cbody.push_str(match(chunk_parts.get_cloned(pi2), .Some(x) => x, .None => String.new()).as_str());
           match(io.await(write_string(Path.new(cf.clone()), cbody.clone(), io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
           chunk_c_files.push(cf);
           chunk_text_hashes.push(sha256_hex(cbody.to_bytes()));
@@ -6632,7 +6631,7 @@ _export_without_main :: (fn(e : &AstExpr) -> Option(String))({
   );
   cond(
     (kept.len() == usize(0)) => Option(String).None,
-    true => Option(String).Some(String.from("export(") + kept.join(String.from(", ")) + String.from(")"))
+    true => Option(String).Some(String.from("export(") + kept.join(", ") + String.from(")"))
   )
 });
 /// One extracted `test("name", { body })` declaration (source-string form).
@@ -7622,7 +7621,7 @@ run_test :: (
         // Whitespace-stripped `contains` tolerates arbitrary
         // intra-call whitespace; the trailing `)` in the needle
         // keeps `SkipWasm32Wasi` from matching the bare `SkipWasm` needle.
-        stripped := sline.replace(String.from(" "), String.from("")).replace(String.from("\t"), String.from(""));
+        stripped := sline.replace(String.from(" "), "").replace(String.from("\t"), "");
         if(stripped.contains("pragma(Pragma.SkipWasm)") || stripped.contains(targeted_variant.clone()), {
           skip_this = true;
         });
@@ -7659,7 +7658,7 @@ run_test :: (
       while((wli < wf_lines.len()) && ((wli < usize(50)) && !win_skip), {
         wline := match(wf_lines.get_cloned(wli), .Some(l) => l, .None => String.from(""));
         wli = (wli + usize(1));
-        wstripped := wline.replace(String.from(" "), String.from("")).replace(String.from("\t"), String.from(""));
+        wstripped := wline.replace(String.from(" "), "").replace(String.from("\t"), "");
         if(wstripped.contains("pragma(Pragma.SkipWindows)"), {
           win_skip = true;
         });
@@ -7723,7 +7722,7 @@ run_test :: (
       while((nli < nf_lines.len()) && ((nli < usize(50)) && !nlv_skip), {
         nline := match(nf_lines.get_cloned(nli), .Some(l) => l, .None => String.from(""));
         nli = (nli + usize(1));
-        nstripped := nline.replace(String.from(" "), String.from("")).replace(String.from("\t"), String.from(""));
+        nstripped := nline.replace(String.from(" "), "").replace(String.from("\t"), "");
         if(nstripped.contains("pragma(Pragma.NeedsLeakVerdict)"), {
           nlv_skip = true;
         });
@@ -7943,7 +7942,7 @@ run_test :: (
           match(
             non_test.get_cloned(ni),
             .Some(l) => {
-              prog_src.push_string(l.clone());
+              prog_src.push_str(l.as_str());
               prog_src.push_str(";\n");
             },
             .None => ()
@@ -7967,9 +7966,9 @@ run_test :: (
         while(ti < batch_end, {
           t := match(tests.get_cloned(ti), .Some(x) => x, .None => TestDecl(name : String.from(""), body_src : String.from("()")));
           prog_src.push_str("      (_yo_test_idx == `");
-          prog_src.push_string((ti - batch_start).to_string());
+          prog_src.push_str((ti - batch_start).to_string().as_str());
           prog_src.push_str("`) => { ");
-          prog_src.push_string(t.body_src.clone());
+          prog_src.push_str(t.body_src.as_str());
           prog_src.push_str("; },\n");
           ti = (ti + usize(1));
         });
@@ -7994,7 +7993,7 @@ run_test :: (
             minted_names.get_cloned(mn_i),
             .Some(mn) => {
               prog_src.push_str(" ");
-              prog_src.push_string(&mn);
+              prog_src.push_str(mn.as_str());
             },
             .None => ()
           );
@@ -8367,7 +8366,7 @@ run_test :: (
           test_t0 := Instant.now();
           tout := match(io.await(tcmd.output(io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
           (combined : String) = String.from_bytes(tout.stdout.clone());
-          combined.push_string(String.from_bytes(tout.stderr.clone()));
+          combined.push_str(String.from_bytes(tout.stderr.clone()).as_str());
           (t_status : i32) = tout.status.raw;
           // The decoded exit code (`t_status` is the raw wait status).
           (t_exit : Option(i32)) = tout.status.code();
@@ -8378,7 +8377,7 @@ run_test :: (
             tcmd2 := Command.new(tmp_bin.clone());
             tout2 := match(io.await(tcmd2.output(io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
             combined = String.from_bytes(tout2.stdout.clone());
-            combined.push_string(String.from_bytes(tout2.stderr.clone()));
+            combined.push_str(String.from_bytes(tout2.stderr.clone()).as_str());
             t_status = tout2.status.raw;
             t_exit = tout2.status.code();
             _sv_asan3 := proc_env.set_var(String.from("ASAN_OPTIONS"), if(leak_verdict, String.from("detect_leaks=1"), String.from("detect_leaks=0")));
@@ -8884,7 +8883,7 @@ _join_strings :: (fn(xs : &ArrayList(String), sep : &(str, static)) -> String)({
     if(i > usize(0), {
       out.push_str(sep);
     });
-    out.push_string(xs(i).clone());
+    out.push_str(xs(i).as_str());
     i = (i + usize(1));
   });
   out
@@ -8897,7 +8896,7 @@ _json_string_list :: (fn(xs : &ArrayList(String)) -> String)({
       out.push_str(",");
     });
     out.push_str("\"");
-    out.push_string(_json_escape(xs(i).clone()));
+    out.push_str(_json_escape(xs(i).clone()).as_str());
     out.push_str("\"");
     i = (i + usize(1));
   });
@@ -9076,7 +9075,7 @@ _cache_clean :: (
   e := IoExn(io : io, exn : exn);
   // `store/` (the parent of `store/sha256`), the mirrors and the tag index.
   dirs := ArrayList(String).new();
-  dirs.push(cache_dir.concat(String.from("/store")));
+  dirs.push(cache_dir.concat("/store"));
   dirs.push(get_git_mirrors_dir(cache_dir.clone()));
   dirs.push(get_index_dir(cache_dir.clone()));
   (i : usize) = usize(0);
@@ -10257,7 +10256,7 @@ _relink_default_yo :: (fn(prefix : &String, exe : &String, io : Io, exn : Except
   match(io.await(create_dir_all(Path.new(&bin_dir), io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
   if(platform == Platform.Windows, {
     shim := `${bin_dir}/yo.cmd`;
-    win_exe := exe.replace(String.from("/"), String.from("\\"));
+    win_exe := exe.replace(String.from("/"), "\\");
     match(io.await(write_string(Path.new(&shim), `@echo off\r\n"${win_exe}" %*\r\nexit /b %ERRORLEVEL%\r\n`, io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
     println(tr(`Wrote ${shim} -> ${exe}`, `已写入 ${shim} -> ${exe}`));
     return(());
@@ -10356,7 +10355,7 @@ SUBCOMMAND_NAMES :: "compile|build|init|add|remove|install|update|cache|test|che
 _top_level_help_text :: (fn() -> String)({
   (h : String) = String.from("The Yo Programming Language ");
   h.push_str(CURRENT_YO_VERSION);
-  h.push_string(
+  h.push_str(
     tr(
       `
 Usage:
@@ -10560,8 +10559,7 @@ yo public-safe-report [path]     列出暴露裸指针的公开函数
 yo --help                        显示本帮助
 yo <subcommand> --help           显示子命令帮助
 yo --version                     显示版本号`
-    )
-  );
+    ).as_str());
   h
 });
 /// Per-subcommand help text (`yo <subcommand> --help`). Returns `.None` for

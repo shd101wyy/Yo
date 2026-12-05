@@ -1412,7 +1412,7 @@ _bind_forall_from_type_args :: (
                     match(
                       cell_seen.get_cloned(cwi),
                       .Some(cs) => {
-                        cw_ids.push_string(&cs);
+                        cw_ids.push_str(cs.as_str());
                         cw_ids.push_str(">");
                       },
                       .None => ()
@@ -1699,8 +1699,8 @@ try_match_generic_impl :: (
       match(
         unify_env.frame_at(tmf_i),
         .Some(tmf_f) => {
-          tmf_ids.push_string(tmf_f.id().to_string());
-          tmf_ids.push_string(String.from(","));
+          tmf_ids.push_str(tmf_f.id().to_string().as_str());
+          tmf_ids.push_str(",");
         },
         .None => ()
       );
@@ -2849,7 +2849,7 @@ _decl_identity_key_of_list :: (fn(ts : &ArrayList(TypeValue), depth : usize) -> 
   out := String.new();
   (di_i : usize) = usize(0);
   while(di_i < ts.len(), di_i = (di_i + usize(1)), {
-    match(ts.get_cloned(di_i), .Some(di_t) => out.push_string(_decl_identity_key_of(&di_t, depth)), .None => ());
+    match(ts.get_cloned(di_i), .Some(di_t) => out.push_str(_decl_identity_key_of(&di_t, depth).as_str()), .None => ());
   });
   out
 });
@@ -2971,7 +2971,7 @@ _check_generic_impl_coherence :: (fn(entry : &GenericImplEntry, env : &Environme
     // The receiver keys by declaration identity (`_decl_identity_key_of`): a
     // printed name splits one declaration's spellings apart (an alias, a
     // binder rename) and merges two modules' same-named types.
-    inh_shape := `${_decl_identity_key_of(substitute(&mut canon_k, &entry.receiver_type_pattern), usize(0))}\n${bounds.join(String.from(", "))}`;
+    inh_shape := `${_decl_identity_key_of(substitute(&mut canon_k, &entry.receiver_type_pattern), usize(0))}\n${bounds.join(", ")}`;
     (fi : usize) = usize(0);
     while(fi < entry.field_names.len(), {
       f_name := match(entry.field_names.get_cloned(fi), .Some(n) => n, .None => String.new());
@@ -3169,7 +3169,7 @@ _inject_forall_captures :: (
           (mk_i : usize) = usize(0);
           while(mk_i < bindings.len(), {
             memo_key.push_str("|");
-            memo_key.push_string(type_key(match(bindings.get_cloned(mk_i), .Some(t) => t, .None => t_unit())));
+            memo_key.push_str(type_key(match(bindings.get_cloned(mk_i), .Some(t) => t, .None => t_unit())).as_str());
             mk_i = (mk_i + usize(1));
           });
           (mk_v : usize) = usize(0);
@@ -3178,7 +3178,7 @@ _inject_forall_captures :: (
               binding_vals.get_cloned(mk_v),
               .Some(Rc(.IntLit(bv_r))) => {
                 memo_key.push_str("#");
-                memo_key.push_string(bv_r.clone());
+                memo_key.push_str(bv_r.as_str());
               },
               .Some(_) => (),
               .None => ()
@@ -3193,7 +3193,7 @@ _inject_forall_captures :: (
             self_receiver,
             .Some(sr) => {
               memo_key.push_str("|S=");
-              memo_key.push_string(type_key(&sr.*));
+              memo_key.push_str(type_key(&sr.*).as_str());
             },
             .None => ()
           );
@@ -3702,11 +3702,11 @@ _fmg_cache_usable :: (fn() -> bool)(
 _fmg_cache_key :: (fn(resolved : &TypeValue, method_name : &String, owner : &String) -> String)({
   key := type_key(resolved);
   key.push_byte(u8(1));
-  key.push_string(static_origin_marks_text(resolved));
+  key.push_str(static_origin_marks_text(resolved).as_str());
   key.push_byte(u8(1));
-  key.push_string(method_name.clone());
+  key.push_str(method_name.as_str());
   key.push_byte(u8(1));
-  key.push_string(owner.clone());
+  key.push_str(owner.as_str());
   key
 });
 _fmg_cache_clear_fast :: (fn() -> unit)({
@@ -4054,7 +4054,7 @@ _format_generic_impl_signature :: (fn(entry : &GenericImplEntry) -> String)({
       fa_parts.push(`${fa_name} : ${fa_ty}`);
       fi = (fi + usize(1));
     });
-    parts.push(`generic(${fa_parts.join(String.from(", "))})`);
+    parts.push(`generic(${fa_parts.join(", ")})`);
   });
   if(entry.where_constraint_some_types.len() > usize(0), {
     w_parts := ArrayList(String).new();
@@ -4073,13 +4073,13 @@ _format_generic_impl_signature :: (fn(entry : &GenericImplEntry) -> String)({
       w_parts.push(`${w_name} <: ${w_trait}`);
       wi = (wi + usize(1));
     });
-    parts.push(`where(${w_parts.join(String.from(", "))})`);
+    parts.push(`where(${w_parts.join(", ")})`);
   });
   parts.push(type_to_string(&entry.receiver_type_pattern));
   if(_type_name_for_doc(&entry.trait_type).len() > usize(0), {
     parts.push(type_to_string(&entry.trait_type));
   });
-  `impl(${parts.join(String.from(", "))})`
+  `impl(${parts.join(", ")})`
 });
 /// The VALUE (normally a `FuncVal`) an impl block provides for method `name`
 /// on `concrete_type`, searching the generic-impl registry with the same
@@ -4243,7 +4243,7 @@ get_generic_impl_doc_entries :: (
             signature := _format_generic_impl_signature(&entry);
             // Dedup key: `${signature}\0${methodNames.join("\0")}`.
             nul_sep := `\0`;
-            key := `${signature}\0${method_names.join(&nul_sep)}`;
+            key := `${signature}\0${method_names.join(nul_sep.as_str())}`;
             (already : bool) = false;
             (si : usize) = usize(0);
             while((si < seen.len()) && !already, {
@@ -5046,7 +5046,7 @@ fn_result_origin_wider :: (fn(actual : &TypeValue, expected : &TypeValue) -> Opt
       if(extra.len() > usize(0), {
         extra.push_str(", ");
       });
-      extra.push_string(`\`${match(labels.get_cloned(idx), .Some(l) => l, .None => String.from("?"))}\``);
+      extra.push_str(`\`${match(labels.get_cloned(idx), .Some(l) => l, .None => String.from("?"))}\``.as_str());
     });
   });
   (an : usize) = usize(0);
@@ -5056,7 +5056,7 @@ fn_result_origin_wider :: (fn(actual : &TypeValue, expected : &TypeValue) -> Opt
       if(extra.len() > usize(0), {
         extra.push_str(", ");
       });
-      extra.push_string(`\`${nm}\``);
+      extra.push_str(`\`${nm}\``.as_str());
     });
   });
   if(extra.len() == usize(0), Option(String).None, Option(String).Some(extra))
@@ -5934,7 +5934,7 @@ _impl_bound_not_on_a_binder_error :: (fn(lhs : &AstExpr, forall_names : &ArrayLi
   lhs_text := ast_expr_to_string(lhs);
   shown := cond(
     (forall_names.len() == usize(0)) => String.from("this impl declares no `generic(...)` binder"),
-    true => `its binders are \`${forall_names.join(String.from("`, `"))}\``
+    true => `its binders are \`${forall_names.join("`, `")}\``
   );
   example := match(forall_names.get_cloned(usize(0)), .Some(n) => n, .None => String.from("T"));
   with_code(
@@ -8394,7 +8394,7 @@ instance_constructor_fid :: (fn(ty : &TypeValue) -> String)(
   match(
     ty,
     Rc(.Struct({ id : _ })) => struct_effective_ctor_fid(ty),
-    Rc(.EnumT({ id : ic_eid })) => lookup_enum_cfid(ic_eid.replace(String.from("__self_shell"), String.from(""))),
+    Rc(.EnumT({ id : ic_eid })) => lookup_enum_cfid(ic_eid.replace(String.from("__self_shell"), "")),
     _ => String.new()
   )
 );
