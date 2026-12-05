@@ -1,5 +1,7 @@
 # Macro Policy — keep, gate, and shrink the expansion tax
 
+> **Superseded by REMOVE_MACROS (adopted 2026-12-06; in full when RM-3 lands):** [`REMOVE_MACROS`](../backlog/REMOVE_MACROS.md) is adopted: macro definitions go in v0.2.85 (RM-1) and the quote layer in v0.2.87 (RM-3). Until then this policy describes the tree.
+
 **Status:** IMPLEMENTED 2026-08-21 (single PR: the `AllowMacroDef` gate, the
 `if`→`cond` parse-time desugar, and the `try` removal — see "What actually
 landed" at the bottom for the deltas versus the original proposal)

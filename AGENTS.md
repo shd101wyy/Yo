@@ -94,7 +94,7 @@ The linked doc is authoritative.
 - **Brace groups**: `.{ … }` builds a record, `{ names }` on a binding side picks fields, every other `{ … }` is a block (`{ e }` yields `e`, `{}` is unit) (`plans/reference/BRACE_BLOCKS.md`).
 - **No function overloading** (`plans/reference/FUNCTION_OVERLOADING_POLICY.md`); the prelude's operator pairs are the only exported multi-candidate `Call` tuples.
 - **No operator precedence**: parenthesize mixed adjacent operators (`a && b || c` is a parse error). A chain of ONE operator left-associates (`a - b - c` is `((a - b) - c)`) and `yo fmt` drops the redundant parens; parens on a RIGHT operand are kept (`plans/reference/OPERATOR_SET_AND_PRECEDENCE.md`).
-- **Macros are gated**: definitions need `Pragma.AllowMacroDef`; `if(...)` desugars to `cond(...)` at parse time (`plans/reference/MACRO_POLICY.md`).
+- **Macros are gated**: definitions need `Pragma.AllowMacroDef`; `if(...)` desugars to `cond(...)` at parse time (`plans/reference/MACRO_POLICY.md`) (being removed: `plans/backlog/REMOVE_MACROS.md`).
 - **`::` definitions and `impl` registration are order-independent within a module** (`plans/reference/LAZY_TOPLEVEL_BINDINGS.md`).
 - **`--target` is the canonical Rust triple**, no aliases (`plans/reference/TARGET_TRIPLES.md`).
 - **`--allocator fixed`** is a TLSF allocator over one static region sized by `--heap-size` (`plans/reference/FIXED_REGION_ALLOCATOR.md`).
