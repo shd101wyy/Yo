@@ -250,13 +250,16 @@ _operator_method_builtin :: (fn(fv : &EvalValue, depth : usize) -> Option(String
   forwarded := match(
     Rc.clone(body),
     Rc(.FnCall(_, mfunc, Rc(margs), false, _)) => if(
-      ast_expr_is_fn_call_of(&mfunc.*, BF_DOT, Option(usize).Some(usize(2))),
+      ast_expr_is_fn_call_of(&mfunc, BF_DOT, Option(usize).Some(usize(2))),
       match(
-        Rc.clone(mfunc.*),
+        Rc.clone(mfunc),
         Rc(.FnCall(_, _, Rc(dargs), _, _)) => {
           names := ArrayList(AstExpr).new();
           match(dargs.get_cloned(usize(0)), .Some(recv) => names.push(recv), .None => return(.None));
-          for(&margs, a => names.push(Rc.clone(a.*)));
+          (mi : usize) = usize(0);
+          while(mi < margs.len(), mi = (mi + usize(1)), {
+            match(margs.get_cloned(mi), .Some(ma) => names.push(ma), .None => return(.None));
+          });
           names
         },
         Rc(.Atom(_, _)) => return(.None)
@@ -268,11 +271,8 @@ _operator_method_builtin :: (fn(fv : &EvalValue, depth : usize) -> Option(String
   if(forwarded.len() != params.len(), return(.None));
   (i : usize) = usize(0);
   while(i < params.len(), i = (i + usize(1)), {
-    match(
-      Rc.clone(forwarded(i)),
-      Rc(.Atom(_, tok)) => if(tok.*.value.* != params(i), return(.None)),
-      Rc(.FnCall(_, _, _, _, _)) => return(.None)
-    );
+    fwd_name := match(forwarded.get_cloned(i), .Some(Rc(.Atom(_, tok))) => tok.*.value.*.clone(), _ => return(.None));
+    if(match(params.get_cloned(i), .Some(pn) => (pn != fwd_name), .None => true), return(.None));
   });
   match(lookup_method_callee_value(ast_expr_id(&body)), .Some(next) => _operator_method_builtin(&next, (depth - usize(1))), .None => .None)
 });
@@ -299,7 +299,8 @@ _operator_call_runs_builtin :: (fn(expr : &AstExpr, inline_name : &String, conte
   );
   if(debug_knob(`YO_DEBUG_OPERATOR_LOWERING`).is_some(), {
     otk := ast_expr_token(expr);
-    ceg_eprintln(`operator: ${otk.*.module_path.*}:${otk.*.row.to_string()}:${otk.*.column.to_string()} ${_func_name(expr)} ${if(runs, `builtin ${inline_name.*}`, `impl body`)}`);
+    verdict := cond(runs => `builtin ${inline_name.*}`, true => String.from("impl body"));
+    ceg_eprintln(`operator: ${otk.*.module_path.*}:${otk.*.row.to_string()}:${otk.*.column.to_string()} ${_func_name(expr)} ${verdict}`);
   });
   runs
 });

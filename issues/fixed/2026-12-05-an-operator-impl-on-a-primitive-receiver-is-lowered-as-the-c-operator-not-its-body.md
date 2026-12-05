@@ -69,3 +69,34 @@ Take the inline path only when the selected impl's method body is the
 call, not the operand type. Every other impl goes through the trait-method
 call. The test is the two reproducers above, in `tests/`, printing `30` and
 `3 6`.
+
+## Fix (2026-12-05)
+
+**Status:** FIXED on `fix/primitive-operator-impl-body`.
+
+The unary gate had the same defect: `impl(u8, Neg(Output : u8, neg : (self ->
+(u8(100) - self))))` made `-(x)` print `251` (C's `-5`), and
+`LogicalNot`/`BitNot` impls on `i32`/`bool` were C's `!`/`~`. A user
+`Shl(u32)` on `i32` whose body prints is the binary case: its body never ran.
+
+Both gates (`_is_primitive_infix_operator`, `_is_primitive_unary_operator`)
+now also require `_operator_call_runs_builtin`. That predicate reads the
+method the evaluator resolved for the call, which is stamped on the callee
+node, and lowers the call to the C operator only when that method lowers to
+the same `__yo_op_*` builtin (`_operator_method_builtin`). The method lowers to
+it when its body is the builtin applied to its parameters
+(`is_function_value_with_only_builtin_yo_inline_function_call`), or when its
+body forwards its parameters, in order, to a method that does. The forwarded
+call's method is the evaluator's `lookup_method_callee_value`. This is the
+unary case: the operator module's `neg` candidate is
+`{ return(self.neg()); }`. Every other call takes the trait-method path and
+runs the impl's body. All 198 runtime primitive operator impls in
+`std/prelude.yo` are builtin-shaped, so `i32 + i32` and the rest still emit the
+C operator with their overflow and shift checks.
+`YO_DEBUG_OPERATOR_LOWERING=1` reports the verdict per call.
+
+Tests: `tests/primitive-operator-impl-body.test.yo` (binary impls with `bool`,
+struct and other-integer right operands, unary `Neg`/`LogicalNot`/`BitNot`, and
+a guard over the prelude's own operators) and the cli-case
+`tests/cli-cases/primitive-operator-lowering` (the verdicts:
+`builtin __yo_op_*` for the prelude's operators, `impl body` for the user's).
