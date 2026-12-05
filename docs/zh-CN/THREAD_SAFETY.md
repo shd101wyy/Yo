@@ -78,8 +78,6 @@ assert(ready.*.load(MemoryOrder.Acquire), "the thread stored true");
 
 `Channel(T)` 本身就是句柄：它持有队列的 `Arc`，所以 `ch.clone()` 是同一个队列上的另一个句柄，队列随最后一个句柄释放。隐式复制在这里同样是 E0901。`Sender(T)` 的克隆会挂上一个被计数的生产者，而 `Receiver(T)` 既不能克隆也不能复制（[PARALLELISM.md](PARALLELISM.md)）。
 
-早期版本中这些类型是原子计数单元之上的句柄，所以 `m2 := m` 指向同一把锁；现在这样的复制是 E0901。
-
 ## 安全代码中禁止原子字段修改
 
 在安全代码中，通过原子对象写入是**编译时错误** —— 字段与索引赋值，以及任何进入它的、其被调用者可能通过该参数写入的 `&mut` 路径（传给 `&mut T` 参数的实参，或接收者为 `self : &mut Self` 的方法）：

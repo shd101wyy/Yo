@@ -310,8 +310,8 @@ TaskCtx :: struct(io : Io, raise : Raise, log : Log);
 **匹配规则**
 
 1. **按效应包类型相等。** 当 `E1` 与 `E2` 兼容时，`Future(T, E1)` 与
-   `Future(T, E2)` 匹配。不存在「顺序无关的集合匹配」——没有集合，
-   只有一个效应包。
+   `Future(T, E2)` 匹配。效应包是一个类型而不是集合，
+   因此不存在「顺序无关的匹配」。
 2. **`Future(T)` 表示 `Io` 行。** 返回 `io.async((io : Io) => ...)` 的函数
    可以写成 `-> Impl(Future(T))`，也可以写成 `-> Impl(Future(T, Io))`；两种
    写法都被接受，通过 `Future(T)` 类型进行的 await 或 spawn 会把调用处的
@@ -1697,8 +1697,6 @@ handle.await(io);
 ### 已知限制
 
 1. **效应处理器不是闭包** — 处理器函数是独立的 C 函数，无法捕获外部作用域的变量。请通过显式参数或 `Rc` 传递状态。参见 `docs/en-US/ALGEBRAIC_EFFECTS.md`。
-
-本文档早期版本列出的限制——异步中的三参数 `while`、二元表达式作为异步返回值，以及一个从未有过 issue 记录、也无法复现的"异步 unwind 引用计数双重递减"——都已不存在。参见 `issues/fixed/async-while-3arg-form.md` 和 `issues/fixed/async-sm-result-type-binary-expr.md`。
 
 ## 总结
 

@@ -110,9 +110,6 @@ handle on the same queue, and the queue is freed with the last one. An implicit 
 here too. A `Sender(T)` clone attaches a counted producer, and a `Receiver(T)` can be neither
 cloned nor copied ([PARALLELISM.md](PARALLELISM.md)).
 
-Earlier releases made these types handles over an atomically counted cell, so `m2 := m` named
-the same lock; that copy is now E0901.
-
 ## Atomic Field Mutation is Forbidden in Safe Code
 
 Writes through an `atomic object` are **compile-time errors** in safe code — field and index

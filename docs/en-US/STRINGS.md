@@ -372,8 +372,8 @@ Two comptime-specific points:
   or `ceil_char_boundary`.
 - When you mean "how many characters", say `s.chars().count()`. When you
   mean "how big is the buffer", say `s.len()`.
-- `Content-Length`-style protocol fields count bytes; `len()` is now the
-  right answer by default.
+- `Content-Length`-style protocol fields count bytes, which is what `len()`
+  returns.
 
 ## String literal as `&str` or C string pointer
 

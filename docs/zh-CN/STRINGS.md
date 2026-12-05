@@ -331,7 +331,7 @@ comptime_assert(s(3 .. 6) == "中"); // 字节区间
   `ceil_char_boundary`。
 - 想表达"有多少个字符"时，写 `s.chars().count()`；想表达"缓冲区多大"时，写
   `s.len()`。
-- `Content-Length` 这类协议字段数的是字节；如今 `len()` 默认就是正确答案。
+- `Content-Length` 这类协议字段数的是字节，这正是 `len()` 返回的值。
 
 ## 字符串字面量作为 `&str` 或 C 字符串指针
 

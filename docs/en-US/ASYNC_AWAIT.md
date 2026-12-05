@@ -321,8 +321,8 @@ TaskCtx :: struct(io : Io, raise : Raise, log : Log);
 **Matching rules**
 
 1. **Type equality on the bundle.** `Future(T, E1)` matches `Future(T, E2)` when
-   `E1` and `E2` are compatible types. There is no order-independent set matching
-   anymore — there is no set, just one bundle.
+   `E1` and `E2` are compatible types. A bundle is one type, not a set, so there is
+   no order-independent matching.
 2. **`Future(T)` means the row `Io`.** A function returning
    `io.async((io : Io) => ...)` may be typed `-> Impl(Future(T))` or
    `-> Impl(Future(T, Io))`; both spellings are accepted, and an await or
@@ -1899,12 +1899,6 @@ parameters via `e : E`, and callers inject handlers at `io.await` or
 1. **Effect handlers are not closures** — handler functions are standalone C
    functions and cannot capture variables from the enclosing scope. Pass state
    via explicit parameters or an `Rc`. See `docs/en-US/ALGEBRAIC_EFFECTS.md`.
-
-Limitations listed in earlier revisions of this document — the 3-argument
-`while` in async, a binary expression as an async return value, and an
-"async unwind RC double-decrement" that never had an issue record and does
-not reproduce — are gone. See `issues/fixed/async-while-3arg-form.md` and
-`issues/fixed/async-sm-result-type-binary-expr.md`.
 
 ## Summary
 
