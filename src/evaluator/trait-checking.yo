@@ -1782,6 +1782,17 @@ type_implements_trait :: (
       );
     });
   });
+  // `BoxFuture(X)`, the erased future (plans/backlog/ALLOCATION_FREE_ASYNC.md
+  // §2), is a `Future(X)` with the row `Io`: its block carries its own table,
+  // so no impl names it.
+  if(is_future_trait_type(trait_type) && is_box_future_type(&target), {
+    bf_ok := match(
+      trait_type,
+      Rc(.FutureTraitT({ output : bf_want })) => (is_some_type(bf_want) || match(box_future_output(&target), .Some(bf_have) => are_types_compatible(&bf_have, bf_want), .None => false)),
+      _ => false
+    );
+    return(TraitCheckResult(implemented : bf_ok, env : Rc.clone(env)));
+  });
   // An extern opaque type (`ExternOpaqueT`: `atomic_bool`, `FILE`) is a C
   // value that holds no Yo-managed reference: it is a runtime type, `Send`
   // (its thread-safety is the C library's contract, as for the C11 atomics
