@@ -104,3 +104,42 @@ test("a box of a box takes no alloc", {
   comptime_expect_error(BoxFuture.new(BoxFuture.new(one(io)), alloc : .None), "cannot place this box");
   assert(true, "rejected at check time");
 });
+/// A box holds a future that borrows nothing: `BoxFuture(T)` has no origin,
+/// so a borrowing future stays where it is made (E0909).
+_bump :: (fn(c : &mut i32, io : Io) -> Impl(Future(i32)))(
+  io.async({ c : &mut c.* }(io : Io) => {
+    io.await(sleep(Duration.from_millis(i64(1)), io));
+    c.* = (c.* + i32(1));
+    c.*
+  })
+);
+test("a box holds no borrowing future", {
+  mut(x) := i32(1);
+  comptime_expect_error(BoxFuture.new(_bump(&mut x, io)), "cannot be spawned or moved into a by-value parameter");
+  assert(io.await(_bump(&mut x, io)) == i32(2), "awaited where it is made");
+});
+/// The repairs of the slot rejections (E0630–E0632, E0936): a recursive call
+/// boxed, a struct field, a function pointer and a `Dyn` method that hold or
+/// return a `BoxFuture`.
+_fib :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async({ n }(io : Io) => cond(
+    (n < i32(2)) => n,
+    true => (io.await(BoxFuture.new(_fib(n - i32(1), io))) + io.await(BoxFuture.new(_fib(n - i32(2), io))))
+  ))
+);
+_Job :: struct(fut : BoxFuture(i32));
+_boxed_one :: (fn(io : Io) -> BoxFuture(i32))(BoxFuture.new(one(io)));
+_boxed_two :: (fn(io : Io) -> BoxFuture(i32))(BoxFuture.new(slow_two(io)));
+_Make :: trait(make : (fn(self : &Self, io : Io) -> BoxFuture(i32)));
+_MakeTwo :: struct(n : i32);
+impl(_MakeTwo, _Make(make : (fn(self : &Self, io : Io) -> BoxFuture(i32))(BoxFuture.new(slow_two(io)))));
+test("a boxed recursion, field, function pointer and Dyn method", {
+  assert(io.await(_fib(i32(10), io)) == i32(55), "fib(10) through boxed calls");
+  j := _Job(fut : BoxFuture.new(slow_two(io)));
+  assert(match(j, _Job(fut : f) => io.await(f)) == i32(2), "a field holds a box");
+  (mut(mk) : (fn(io : Io) -> BoxFuture(i32))) = _boxed_one;
+  mk = _boxed_two;
+  assert(io.await(mk(io)) == i32(2), "a function pointer returns a box");
+  (d : Box(Dyn(_Make))) = dyn(Box.new(_MakeTwo(n : i32(0))));
+  assert(io.await(d.*.make(io)) == i32(2), "a Dyn method returns a box");
+});
