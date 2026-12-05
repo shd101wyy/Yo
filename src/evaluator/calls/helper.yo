@@ -3968,6 +3968,43 @@ create_specialized_function_inline :: (
         ret_sig_ty = Option(TypeValue).Some(Rc.clone(ret_probe));
         compile_time_args.push(Rc.new(EvalValueNode.TypeVal(ret_probe)));
       };
+      // A STATIC member of a generic impl (no `self` parameter) is one
+      // FuncVal across the impl's instances too: its receiver reaches it only
+      // as the "Self" capture `_inject_forall_captures` (impl.yo) appends, and
+      // nothing in its parameter types tells two instances apart. When its
+      // result does not mention the impl's binders either
+      // (`_slot_size : (fn() -> usize)(size_of(T))`), the return probe above
+      // is the same for every receiver, and the first instance's
+      // specialization served all of them: `Sz(u8).size()` returned
+      // `size_of(u64)` after `Sz(u64).size()`
+      // (issues/fixed/2026-12-05-a-static-generic-impl-member-is-specialized-once-for-every-instance.md).
+      // Key it on the captured receiver, as the return probe keys a generic
+      // result: an extra compile-time value and a sig segment.
+      (self_sig_ty : Option(TypeValue)) = Option(TypeValue).None;
+      {
+        (has_self_param : bool) = false;
+        (sp_i : usize) = usize(0);
+        while(sp_i < params.len(), {
+          if(match(params.get_cloned(sp_i), .Some(l) => (l == "self"), .None => false), {
+            has_self_param = true;
+          });
+          sp_i = (sp_i + usize(1));
+        });
+        if(!has_self_param && fv_capture_has_name(__fvm2.as_ref(), String.from("Self")), {
+          match(
+            get_variables_from_env(callee_env, String.from("Self")).last_cloned(),
+            .Some(self_var) => match(
+              self_var.*.value().get(usize(0)),
+              .Some(Rc(.TypeVal(self_ty))) => {
+                self_sig_ty = Option(TypeValue).Some(Rc.clone(self_ty));
+                compile_time_args.push(Rc.new(EvalValueNode.TypeVal(Rc.clone(self_ty))));
+              },
+              _ => ()
+            ),
+            .None => ()
+          );
+        });
+      };
       // Closure-identity cache keys. FnTraitT compares STRUCTURALLY, so
       // `Thread(unit).spawn(c1)` / `Thread(unit).spawn(c2)` collided on
       // ONE cached spec — the second call site passed its own capture struct
@@ -4047,6 +4084,16 @@ create_specialized_function_inline :: (
             .Some(rt_sig2) => {
               sig.push_str("_ret_");
               sig.push_string(sanitize_for_sig(type_key(&rt_sig2)));
+            },
+            .None => ()
+          );
+          // Receiver segment of a static generic-impl member — varies
+          // exactly with the cache-key extra above (same gate).
+          match(
+            self_sig_ty,
+            .Some(self_sig) => {
+              sig.push_str("_self_");
+              sig.push_string(sanitize_for_sig(type_key(&self_sig)));
             },
             .None => ()
           );
