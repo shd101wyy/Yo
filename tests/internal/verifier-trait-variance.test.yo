@@ -223,6 +223,32 @@ test("an inherited contract in verify+: the impl's own task reports subset, the 
   assert(share_ok, `share proves from the inherited ensures: [${_reports_dump(&reports)}]`);
 });
 
+test("a verified caller sees the contract an implementation in a runtime-mode module inherits", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _load_reports(
+    String.from("./tests/spec/fixtures/negative/trait-inherit-cross-module.yo"),
+    io,
+    true
+  );
+  (mut(share_ok) : bool) = false;
+  (mut(i) : usize) = usize(0);
+  while(i < reports.len(), {
+    match(
+      reports.get_cloned(i),
+      .Some(rp) => {
+        if(rp.fn_id.contains(String.from(":9")) && (rp.outcome == "ok"), {
+          share_ok = true;
+        });
+      },
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  assert(share_ok, `share's divisor is proved from the inherited ensures: [${_reports_dump(&reports)}]`);
+});
+
 // ---------------------------------------------------------------------------
 // The INLINE spelling — an impl method whose fn-type carries its clauses
 // inline inside the trait entry — used to hard-throw "Cannot unify bool and
