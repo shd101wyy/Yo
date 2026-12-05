@@ -8362,12 +8362,38 @@ synthesize_impl_binders :: (fn(names : &ArrayList(String), somes : &ArrayList(Ty
         // A type variable stays open, except an `Impl(Fn(...))` parameter's
         // type, which is a type in its own right (`_is_open_fn_param_slot`):
         // `Rc.new(f)` is `Rc(type_of(f)).new(f)`.
-        .Some(b) => if(is_some_type(&b) && !_is_open_fn_param_slot(&b), Option(TypeValue).None, Option(TypeValue).Some(b)),
+        .Some(b) => {
+          rb := _binding_through_resolution(&b);
+          if(is_some_type(&rb) && !_is_open_fn_param_slot(&rb), Option(TypeValue).None, Option(TypeValue).Some(rb))
+        },
         .None => Option(TypeValue).None
       )
     );
   });
   .Some(out)
+});
+/// A binder's binding read through its resolution: a type variable a value
+/// has already resolved (a future's output, `T := i32`) binds that type. An
+/// open `Impl(Fn(...))` parameter type and a closure identity are kept, as
+/// types in their own right.
+_binding_through_resolution :: (fn(b : &TypeValue) -> TypeValue)({
+  if(_is_open_fn_param_slot(b) || is_bound_closure_identity(b), {
+    return(Rc.clone(b));
+  });
+  (cur : TypeValue) = Rc.clone(b);
+  (hops : usize) = usize(0);
+  while(hops < usize(64), hops = (hops + usize(1)), {
+    match(
+      some_resolution(&cur),
+      .Some(r) => {
+        cur = r;
+      },
+      .None => {
+        return(cur);
+      }
+    );
+  });
+  cur
 });
 /// A where-clause of `entry` that `bindings` (one per binder, `.None` where
 /// open) fails, judged as `try_match_generic_impl` judges a constructed

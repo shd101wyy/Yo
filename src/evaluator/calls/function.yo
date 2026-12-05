@@ -2724,7 +2724,7 @@ _sai_try_candidate :: (
           match(
             _sai_arg_type(args, ai, nodes, tys, env, ctx, exn),
             .Some(arg_ty0) => match(
-              synthesize_impl_binders(&c.binder_names, &c.binder_types, &pt, &_sai_binder_arg_type(args, ai, &pt_raw, &pt, &arg_ty0, nodes, ctx), env),
+              _sai_synthesize_param(c, &pt, &_sai_binder_arg_type(args, ai, &pt_raw, &pt, &arg_ty0, nodes, ctx), env),
               .Some(got) => {
                 (gi : usize) = usize(0);
                 while(gi < got.len(), gi = (gi + usize(1)), {
@@ -2806,6 +2806,23 @@ _sai_try_candidate :: (
     .None => _SaiOutcome.Unbound(binder : match(c.binder_names.get_cloned(usize(0)), .Some(n) => n, .None => String.new()))
   )
 });
+/// The bindings one argument of type `given` gives a candidate's binders
+/// through the parameter type `pt`. An `Impl(Future(X))` parameter binds
+/// through the argument's future trait (`extract_future_trait_from_type`,
+/// which follows a future instance's resolution to its `Future(T)`): the
+/// argument's own type carries the trait only through that resolution, so
+/// `BoxFuture.new(f)` binds `T` to `f`'s output.
+_sai_synthesize_param :: (fn(c : &CtorMethodImpl, pt : &TypeValue, given : &TypeValue, env : &Environment) -> Option(ArrayList(Option(TypeValue))))(
+  match(
+    if(is_some_type(pt), extract_future_trait_from_type(pt), Option(TypeValue).None),
+    .Some(pt_fut) => match(
+      extract_future_trait_from_type(given),
+      .Some(given_fut) => synthesize_impl_binders(&c.binder_names, &c.binder_types, &pt_fut, &given_fut, env),
+      .None => synthesize_impl_binders(&c.binder_names, &c.binder_types, pt, given, env)
+    ),
+    .None => synthesize_impl_binders(&c.binder_names, &c.binder_types, pt, given, env)
+  )
+);
 /// The type argument `ai` gives a by-value parameter typed by a bare binder
 /// (`value : T`) of a static call's candidate, `arg_ty` being the type it was
 /// evaluated at with no expected type. A lend `&x` / `&mut x` there is `&X` /
@@ -10587,6 +10604,39 @@ _probe_operand_type :: (
     .None => ()
   );
 });
+/// The async builtins codegen lowers at their call (`io.async`, `io.await`,
+/// `io.state`, `io.spawn`, `io.spawn_scoped`, the join handles' `await`, the
+/// box): each call records its extern name as the call's io-builtin marker.
+_is_lowered_async_builtin :: (fn(name : &String) -> bool)(
+  (name.* == "__yo_io_async") || (name.* == "__yo_io_await") || (name.* == "__yo_io_state") || (name.* == "__yo_io_spawn") || (name.* == "__yo_io_spawn_scoped") || (name.* == "__yo_join_handle_await") || (name.* == "__yo_scoped_join_handle_await") || (name.* == "__yo_box_future_new")
+);
+/// Rule D6's sanctioned static member: a member of a type, written through
+/// the type (`BoxFuture.new(f)`, the prelude's `impl(BoxFuture(T), new :
+/// __yo_box_future_new)`), bound to a builtin codegen lowers. Such a call is
+/// the language surface, as `io.await` is, not a runtime entry point.
+_d6_is_builtin_static_member :: (fn(callee_ty : &TypeValue, func_expr : &AstExpr, ctx : &EvalContext) -> bool)({
+  lowered := match(
+    callee_ty,
+    Rc(.Func({ meta : bsm_m })) => match(&bsm_m.*.*.extern_name, .Some(bsm_n) => _is_lowered_async_builtin(&bsm_n.*), .None => false),
+    _ => false
+  );
+  if(!lowered, {
+    return(false);
+  });
+  match(
+    func_expr,
+    Rc(.FnCall(_, _, Rc(bsm_args), _, _)) => match(
+      bsm_args.get_cloned(usize(0)),
+      .Some(bsm_recv) => match(
+        expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&bsm_recv)),
+        .Some(bsm_ri) => match(bsm_ri.value(), .Some(Rc(.TypeVal(_))) => true, _ => false),
+        .None => false
+      ),
+      .None => false
+    ),
+    _ => false
+  )
+});
 /// Rule D6: is this callee expression a runtime extern named directly — a
 /// bare identifier (a destructured import), a field of a MODULE value, or a
 /// static member of a TYPE bound to the extern (`Io.native()`, the prelude's
@@ -13428,9 +13478,7 @@ _evaluate_function_call_unanchored :: (
         &iob_ci.ty(),
         Rc(.Func({ meta : iob_m })) => match(
           &iob_m.*.*.extern_name,
-          .Some(iob_en) => if((iob_en.* == "__yo_io_async") || (iob_en.* == "__yo_io_await")
-          || (iob_en.* == "__yo_io_state") || (iob_en.* == "__yo_io_spawn") || (iob_en.* == "__yo_io_spawn_scoped")
-          || (iob_en.* == "__yo_join_handle_await") || (iob_en.* == "__yo_scoped_join_handle_await") || (iob_en.* == "__yo_box_future_new"), {
+          .Some(iob_en) => if(_is_lowered_async_builtin(&iob_en.*), {
             iob_marker = iob_en.clone();
           }),
           .None => ()
@@ -13603,7 +13651,7 @@ _evaluate_function_call_unanchored :: (
     Rc(.Func({ meta : __fm_d6 })) => match(&__fm_d6.*.*.is_extern, .Some(lang) => (lang.* != "c"), .None => false),
     _ => false
   );
-  if(gate_is_extern_runtime && _d6_callee_is_by_name(&func_expr, ctx) && !gate_in_autogen && !is_implicitly_unsafe_capable_file(Option(String).Some(tok.*.module_path.*.clone())), {
+  if(gate_is_extern_runtime && !_d6_is_builtin_static_member(&callee_ty_for_gate, &func_expr, ctx) && _d6_callee_is_by_name(&func_expr, ctx) && !gate_in_autogen && !is_implicitly_unsafe_capable_file(Option(String).Some(tok.*.module_path.*.clone())), {
     exn.throw(
       dyn(
         Box.new(
