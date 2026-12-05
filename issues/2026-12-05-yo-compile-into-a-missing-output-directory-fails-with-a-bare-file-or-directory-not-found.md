@@ -13,7 +13,9 @@ an hour each) and then printed only the line below.
 
 ```yo
 { println } :: import("std/fmt");
-main :: (fn() -> unit)({ println("hi"); });
+main :: (fn() -> unit)({
+  println("hi");
+});
 export(main);
 ```
 
