@@ -317,6 +317,10 @@ its message. Arithmetic that wraps by design calls `wrapping_add`,
 `wrapping_sub` or `wrapping_mul`. See [MEMORY_SAFETY.md](MEMORY_SAFETY.md) for
 the full rules, including the `unwrap` ban.
 
+The count of `<<` and `>>` is either the operand's own type or a `u32`, as in Rust:
+`i8(1) << i8(3)` and `i8(1) << u32(3)` both give `8`. A `where(T <: Integer)` body
+shifts by a `u32`, the one count type every integer accepts.
+
 ## Control Flow
 
 ### cond

@@ -48,7 +48,7 @@ writes `T.from_int_literal(0)`.
 | GCM-0a | v0.2.84 | `std/spec` families and gates declare `where(T <: Integer)`; `Bounded` adds `Ord(T)` |
 | GCM-0b | v0.2.84 | `FromIntLiteral` in the prelude |
 | GCM-0c | v0.2.84 | `duck(T)` accepted and name-checked, no other effect (the seed gate for std's sweep) |
-| GCM-1 | v0.2.85 | the check behind a census knob; counts recorded below; `Integer` declares supertraits, `MIN`/`MAX`/`BITS`, conversions, `FromIntLiteral`; the verifier folds compile-time static trait calls |
+| GCM-1 | v0.2.85 | the check behind a census knob; counts recorded below; `Integer` declares supertraits, `MIN`/`MAX`/`BITS`, `FromIntLiteral` (below); the verifier folds compile-time static trait calls |
 | GCM-2 | v0.2.86 | std and src at zero; one coded diagnostic, severity warning, on by default; `duck` enforced; `yo fix --generic-bounds` |
 | GCM-3 | v0.2.87 | Generation B: the same code is an error; the warning path is deleted; docs rewritten |
 | GCM-4 | v0.2.88 | the verifier's abstract scope for a generic body covers bound members (today: equality only) |
@@ -57,6 +57,24 @@ Hard stop for GCM-3: the v0.2.90 freeze. The warning is a sweep instrument, not 
 
 Seed gate: adding a `where` bound or using a prelude trait compiles with the previous seed. `duck(T)`
 in std or src needs a seed that accepts it, which is GCM-0c's whole purpose.
+
+## `Integer`'s declaration (GCM-1b)
+
+`Integer` declares `MIN : Self`, `MAX : Self`, `BITS : u32` (inherent copies deleted) and the
+supertraits `Add`, `Sub`, `Mul`, `Div`, `Rem`, `BitAnd`, `BitOr`, `BitXor` `(Self)(Output := Self)`,
+`Shl(u32)`, `Shr(u32)` `(Output := Self)`, `BitNot(Output := Self)`, `Eq(Self)`, `Ord(Self)`, `Hash`,
+`Copy`, `FromIntLiteral`; every integer implements `Shl(u32)`/`Shr(u32)`; no conversion member. The
+`T`/`T.Unsigned`/`u64` casts of the bit and byte batteries are `UnsignedCounterpart`'s contract:
+counted in the census, decided in GCM-2.
+
+GCM-1b lands the constants, `Shl(u32)`/`Shr(u32)` (with their `Comptime` twins) on every integer,
+and the supertraits a `where(Self <: ...)` clause accepts today: `BitNot`, `Shl(u32)`, `Shr(u32)`,
+`Hash`, `Copy`, `FromIntLiteral`. The ten `X(Self)` supertraits wait for
+`issues/2026-11-26-a-supertrait-clause-applying-a-parametric-trait-to-self-is-unsatisfiable.md` and a
+seed carrying its fix, because the seed evaluates the prelude; if the fix misses the v0.2.84 cut,
+they slip to v0.2.86. `Integer` does not require `Shl(Self)` as well: two `Shl` bounds on one `T`
+make `x << n` ambiguous (E0604). Whether the integers keep `Shl(Self)` at all is
+`issues/questions/2026-12-05-should-the-integers-keep-shl-self-and-shr-self.md`.
 
 ## Measurements (seed v0.2.83, tree `d4f312586`)
 
@@ -95,4 +113,6 @@ GCM-1 fills in: missing-bound sites per operation class in std, src, tests; `duc
 
 - `issues/generic-trial-degrades-a-failed-evaluation-to-unit.md`: the trial's silent cases and false failure (GCM-1's fidelity work).
 - `issues/2026-12-04-the-verifier-does-not-fold-a-static-trait-call-with-compile-time-arguments.md`: the verifier fold that gates `std/spec`'s move to `from_int_literal`.
+- `issues/2026-12-05-an-operator-impl-on-a-primitive-receiver-is-lowered-as-the-c-operator-not-its-body.md`: codegen lowers a primitive operator by its symbol, so an operator body on a primitive receiver never runs (GCM-1b's shift bodies call the builtin and agree with it).
+- `issues/2026-12-05-an-impl-above-the-impl-of-its-supertrait-is-e0602.md`: why the ten `Integer` impls stay below the impls their supertraits need.
 - `issues/questions/2026-12-04-should-a-spec-equality-on-a-type-variable-agree-with-a-hand-written-eq-impl.md`: `==` on an opaque type variable in a spec.

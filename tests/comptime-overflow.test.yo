@@ -112,6 +112,57 @@ test("shifts, negation and division fold like the run time", {
   comptime_expect_error(shl_count :: (i32(1) << i32(40)), "shift count 40 is out of range for i32");
   comptime_expect_error(shr_count :: (u8(1) >> u8(8)), "shift count 8 is out of range for u8");
   comptime_expect_error(shl_negative :: (i32(1) << i32(-1)), "shift count -1 is out of range");
+  // A `u32` count folds like a `Self` one, checked against the receiver's
+  // width (GENERIC_CONTRACT_MODEL GCM-1b).
+  u32_count :: (i32(1) << u32(4));
+  assert(u32_count == i32(16), "i32(1) << u32(4)");
+  u32_shr :: (i8(-64) >> u32(3));
+  assert(u32_shr == i8(-8), "an i8 >> by a u32 count is arithmetic");
+  comptime_expect_error(u32_count_oob :: (i8(1) << u32(8)), "shift count 8 is out of range for i8");
+  // An untyped literal count takes the receiver's type (its `Shl(Self)` is
+  // selected first), for every integer: `1` folds, `-1` is an out-of-range
+  // count on a signed type and an out-of-range literal on an unsigned one,
+  // and `200` is out of range everywhere (and no `i8` literal).
+  lit_i8 :: (i8(3) << 1);
+  assert(lit_i8 == i8(6), "i8(3) << 1");
+  lit_i16 :: (i16(3) << 1);
+  assert(lit_i16 == i16(6), "i16(3) << 1");
+  lit_i32 :: (i32(3) << 1);
+  assert(lit_i32 == i32(6), "i32(3) << 1");
+  lit_i64 :: (i64(3) << 1);
+  assert(lit_i64 == i64(6), "i64(3) << 1");
+  lit_isize :: (isize(3) << 1);
+  assert(lit_isize == isize(6), "isize(3) << 1");
+  lit_u8 :: (u8(3) << 1);
+  assert(lit_u8 == u8(6), "u8(3) << 1");
+  lit_u16 :: (u16(3) << 1);
+  assert(lit_u16 == u16(6), "u16(3) << 1");
+  lit_u32 :: (u32(3) << 1);
+  assert(lit_u32 == u32(6), "u32(3) << 1");
+  lit_u64 :: (u64(3) << 1);
+  assert(lit_u64 == u64(6), "u64(3) << 1");
+  lit_usize :: (usize(3) << 1);
+  assert(lit_usize == usize(6), "usize(3) << 1");
+  comptime_expect_error(neg_i8 :: (i8(3) << -1), "shift count -1 is out of range for i8");
+  comptime_expect_error(neg_i16 :: (i16(3) << -1), "shift count -1 is out of range for i16");
+  comptime_expect_error(neg_i32 :: (i32(3) << -1), "shift count -1 is out of range for i32");
+  comptime_expect_error(neg_i64 :: (i64(3) << -1), "shift count -1 is out of range for i64");
+  comptime_expect_error(neg_isize :: (isize(3) << -1), "shift count -1 is out of range for isize");
+  comptime_expect_error(neg_u8 :: (u8(3) << -1), "the literal -1 does not fit in u8");
+  comptime_expect_error(neg_u16 :: (u16(3) << -1), "the literal -1 does not fit in u16");
+  comptime_expect_error(neg_u32 :: (u32(3) << -1), "the literal -1 does not fit in u32");
+  comptime_expect_error(neg_u64 :: (u64(3) << -1), "the literal -1 does not fit in u64");
+  comptime_expect_error(neg_usize :: (usize(3) << -1), "the literal -1 does not fit in usize");
+  comptime_expect_error(big_i8 :: (i8(1) << 200), "the literal 200 does not fit in i8");
+  comptime_expect_error(big_i16 :: (i16(1) << 200), "shift count 200 is out of range for i16");
+  comptime_expect_error(big_i32 :: (i32(1) << 200), "shift count 200 is out of range for i32");
+  comptime_expect_error(big_i64 :: (i64(1) << 200), "shift count 200 is out of range for i64");
+  comptime_expect_error(big_isize :: (isize(1) << 200), "shift count 200 is out of range for isize");
+  comptime_expect_error(big_u8 :: (u8(1) << 200), "shift count 200 is out of range for u8");
+  comptime_expect_error(big_u16 :: (u16(1) << 200), "shift count 200 is out of range for u16");
+  comptime_expect_error(big_u32 :: (u32(1) << 200), "shift count 200 is out of range for u32");
+  comptime_expect_error(big_u64 :: (u64(1) << 200), "shift count 200 is out of range for u64");
+  comptime_expect_error(big_usize :: (usize(1) << 200), "shift count 200 is out of range for usize");
   comptime_expect_error(neg_min :: -i8(-128), "does not fit in i8");
   comptime_expect_error(div_min :: (i32(-2147483648) / i32(-1)), "does not fit in i32");
   comptime_expect_error(mod_min :: ((i64(-9223372036854775807) - i64(1)) % i64(-1)), "does not fit in i64");
