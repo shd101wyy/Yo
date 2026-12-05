@@ -305,7 +305,7 @@ export(main);
 `Future(T)` can carry an effect row, the bundle of capabilities the task receives. The shape is:
 
 ```yo ignore
-Future(T)        // No effects
+Future(T)        // the bundle is `Io`
 Future(T, E)     // Future yielding T with effect bundle E
 ```
 

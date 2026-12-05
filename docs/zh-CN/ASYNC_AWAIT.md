@@ -294,7 +294,7 @@ export(main);
 `Future(T)` 可以携带效应行，即任务接收的能力集合。形态为：
 
 ```yo ignore
-Future(T)        // 无效应
+Future(T)        // 效应包为 `Io`
 Future(T, E)     // 携带效应包 E 的 Future，产出 T
 ```
 
