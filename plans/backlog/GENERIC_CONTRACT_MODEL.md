@@ -94,5 +94,5 @@ GCM-1 fills in: missing-bound sites per operation class in std, src, tests; `duc
 ## Related records
 
 - `issues/generic-trial-degrades-a-failed-evaluation-to-unit.md`: the trial's silent cases and false failure (GCM-1's fidelity work).
-- `issues/2026-12-04-the-verifier-does-not-fold-a-static-trait-call-with-compile-time-arguments.md`: the verifier fold that gates `std/spec`'s move to `from_int_literal`.
+- `issues/fixed/2026-12-04-the-verifier-does-not-fold-a-static-trait-call-with-compile-time-arguments.md`: the verifier fold that gated `std/spec`'s move to `from_int_literal` (fixed in GCM-1a).
 - `issues/questions/2026-12-04-should-a-spec-equality-on-a-type-variable-agree-with-a-hand-written-eq-impl.md`: `==` on an opaque type variable in a spec.

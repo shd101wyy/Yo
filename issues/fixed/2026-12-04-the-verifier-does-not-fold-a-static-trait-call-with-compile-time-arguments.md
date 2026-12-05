@@ -2,7 +2,7 @@
 
 **Severity:** S3 — a spec that reads a literal through a trait (`T.from_int_literal(0)`) makes its callers' proofs `n/a` instead of `ok`; nothing is wrong at run time, and a trait constant or `T(0)` still proves
 
-**Status:** OPEN
+**Status:** FIXED (GENERIC_CONTRACT_MODEL GCM-1a)
 **Found:** 2026-12-04, GENERIC_CONTRACT_MODEL audit (`plans/backlog/GENERIC_CONTRACT_MODEL.md`, measurement M10).
 **Measured:** published seed `yo 0.2.83`, `yo verify tmp/gcm/fixme.yo --std-path ./std`.
 
@@ -38,3 +38,19 @@ The verifier inlines a callee's body when it is spec-transparent. The body of `f
 ## Fix and test
 
 The fix folds a static trait call whose arguments are all compile-time values to the constant it evaluates to, in the verifier's call walk. It blocks `std/spec`'s move to `from_int_literal` (GCM-1 lists it). A test that fails before the fix and passes after it goes in `tests/spec/`: the file above, expecting `ok` for `recip`. It is added with the fix.
+
+## Resolution
+
+The call does not need a constant fold. A `comptime` parameter makes every call
+reach the specialization at its value: `T.from_int_literal(0)` at `T = i32` calls
+the specialization of `from_int_literal` at `value = 0`, whose body `i32(value)`
+already carries the folded value `0`. The walk failed because
+`_logic_fn_app_term` (`src/verifier/vc.yo`) passed the comptime actual `0` as an
+argument of the uninterpreted definition: `comptime_int` has no SMT sort, so the
+atom fell through to the runtime-name lookup. A comptime parameter is now no
+argument of the definition: the walk drops it and its actual, and the
+specialization's body defines the function.
+
+Test: `tests/spec/fixtures/valid/refine-from-int-literal.yo`, asserted by
+`tests/internal/verifier-refine.test.yo` ("a refinement predicate that reads its
+literal through FromIntLiteral proves"): `recip` and `caller` are both `ok`.

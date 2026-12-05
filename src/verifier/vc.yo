@@ -7056,11 +7056,18 @@ _logic_fn_app_term :: (
       body_t,
       .Some(bt) => {
         lhs := Rc.new(VcTermNode.Ctor(name : fname.clone(), args : binder_terms));
-        triggers := ArrayList(VcTerm).new();
-        triggers.push(Rc.clone(lhs));
-        ctx.axioms.push(
-          Rc.new(VcTermNode.Quant(kind : VcQuantKind.Forall, names : binder_names, sorts : _sorts_copy(&arg_sorts), body : _app2(VcOp.EqOp, &lhs, &bt), triggers : triggers))
-        );
+        // A definition with no runtime parameter (every one was `comptime`)
+        // is a constant: its axiom is the equation itself, since SMT-LIB
+        // has no quantifier over an empty variable list.
+        if(binder_names.len() == usize(0), {
+          ctx.axioms.push(_app2(VcOp.EqOp, &lhs, &bt));
+        }, {
+          triggers := ArrayList(VcTerm).new();
+          triggers.push(Rc.clone(lhs));
+          ctx.axioms.push(
+            Rc.new(VcTermNode.Quant(kind : VcQuantKind.Forall, names : binder_names, sorts : _sorts_copy(&arg_sorts), body : _app2(VcOp.EqOp, &lhs, &bt), triggers : triggers))
+          );
+        });
       },
       .None => {
         return(Option(VcTerm).None);
