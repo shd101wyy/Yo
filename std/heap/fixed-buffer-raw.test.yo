@@ -62,12 +62,12 @@ test("exhaustion is .None, and alignment 64 holds over a misaligned buffer start
   Allocator.free(.Some(p), usize(8), usize(64));
 });
 test("a dropped allocator's Allocator is not the next one's, though the slot is reused", {
-  mut(old) := Allocator.global();
+  mut(prev) := Allocator.global();
   mut(old_ticket) := usize(0);
   {
     mut(buf) := Array(u8, 64).fill(u8(0));
     fba := FixedBufferAllocator.new(&mut buf.*);
-    old = fba.allocator();
+    prev = fba.allocator();
     old_ticket = fba.ticket;
   };
   mut(buf) := Array(u8, 64).fill(u8(0));
@@ -75,5 +75,5 @@ test("a dropped allocator's Allocator is not the next one's, though the slot is 
   index_mask := ((usize(1) << ((size_of(usize) * usize(8)) / usize(2))) - usize(1));
   assert((next.ticket & index_mask) == (old_ticket & index_mask), "the vacant slot is reused");
   assert(next.ticket != old_ticket, "at the next generation");
-  assert(!next.allocator().same(old), "the old Allocator value is not the new allocator's");
+  assert(!next.allocator().same(prev), "the old Allocator value is not the new allocator's");
 });

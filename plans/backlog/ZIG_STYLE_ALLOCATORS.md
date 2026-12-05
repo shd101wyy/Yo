@@ -304,7 +304,7 @@ and the drop hold the slot's spinlock. A slot whose generations run out is
 retired. This is the mechanism the deleted `std/arena` had; an address in
 `ctx` is unsound for std because an `Allocator` value can outlive the state
 or watch it move (VERDICTS-79 hazards 2 and 3,
-`issues/2026-11-24-an-allocator-value-outlives-its-state-through-a-reference-store-a-call-argument-or-a-push.md`).
+`issues/fixed/2026-11-24-an-allocator-value-outlives-its-state-through-a-reference-store-a-call-argument-or-a-push.md`).
 
 `FixedBufferAllocator` (`std/heap/fixed-buffer.yo`) is a bump allocator over
 a BORROWED buffer: `struct(buf : &mut [u8], ticket : usize)` with a `Drop`
