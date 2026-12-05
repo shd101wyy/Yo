@@ -1,0 +1,88 @@
+//! An implementation owes its trait member's `requires` and `ensures` whether
+//! or not it repeats them: a literal that declares no clause runs the trait's,
+//! spelled with its own parameter names and return label
+//! (issues/fixed/2026-12-05-an-inherited-trait-contract-is-not-asserted-at-run-time.md).
+//! The runs that break an inherited clause stop at its assert
+//! (tests/cli-cases/contracts-runtime-inherited); here every implementation
+//! keeps the contract, through each way of calling it.
+{ assert } :: import("std/assert");
+
+Clock :: trait(
+  now : (fn(self : &Self, floor : i64, ensures(t >= floor)) -> (t : i64))
+);
+Ratio :: trait(
+  ratio : (fn(self : &Self, d : i64, requires(d != i64(0))) -> i64)
+);
+Ticker :: trait(
+  base : (fn(self : &Self) -> i64),
+  (next : (fn(self : &Self, floor : i64, ensures(t >= floor)) -> (t : i64))) ?= ((self, floor) -> (floor + self.base()))
+);
+
+/// Renames the parameter and the return label, declares no clause.
+_InhRenamed :: struct(at : i64);
+impl(_InhRenamed, Clock(now : (fn(self : &Self, lo : i64) -> (r : i64))(lo + self.at)));
+/// No return label at all.
+_InhUnlabeled :: struct(at : i64);
+impl(_InhUnlabeled, Clock(now : (fn(self : &Self, floor : i64) -> i64)(floor + self.at)));
+/// A closure literal.
+_InhClosure :: struct(at : i64);
+impl(_InhClosure, Clock(now : ((self, lo) -> (lo + self.at))));
+/// Repeats the clause.
+_InhRepeats :: struct(at : i64);
+impl(_InhRepeats, Clock(now : (fn(self : &Self, floor : i64, ensures(t >= floor)) -> (t : i64))(floor + self.at)));
+/// An inherited `requires`, under the implementation's parameter name.
+_InhRatio :: struct(n : i64);
+impl(_InhRatio, Ratio(ratio : (fn(self : &Self, den : i64) -> i64)(self.n / den)));
+/// An early return under an inherited `ensures`.
+_InhEarly :: struct(at : i64);
+impl(
+  _InhEarly,
+  Clock(
+    now : (fn(self : &Self, floor : i64) -> i64)({
+      if(self.at < i64(0), {
+        return(floor);
+      });
+      (floor + self.at)
+    })
+  )
+);
+/// Takes the `?=` default.
+_InhTicker :: struct(b : i64);
+impl(_InhTicker, Ticker(base : (fn(self : &Self) -> i64)(self.b)));
+
+_inh_through_dyn :: (fn(clock : &Dyn(Clock), floor : i64) -> i64)(clock.now(floor));
+_inh_through_bound :: (fn(generic(H : Type), clock : &H, floor : i64, where(H <: Clock)) -> i64)(clock.now(floor));
+
+test("an inheriting implementation that keeps the contract runs, called statically", {
+  r := _InhRenamed(at : i64(1));
+  assert(r.now(i64(100)) == i64(101), "renamed parameter and label");
+  u := _InhUnlabeled(at : i64(2));
+  assert(u.now(i64(100)) == i64(102), "no return label");
+  c := _InhClosure(at : i64(3));
+  assert(c.now(i64(100)) == i64(103), "closure literal");
+  p := _InhRepeats(at : i64(4));
+  assert(p.now(i64(100)) == i64(104), "repeats the clause");
+});
+
+test("an inheriting implementation runs through &Dyn(Clock) and a where(H <: Clock) caller", {
+  r := _InhRenamed(at : i64(1));
+  assert(_inh_through_dyn(dyn(&r), i64(7)) == i64(8), "dyn");
+  assert(_inh_through_bound(&r, i64(7)) == i64(8), "generic");
+  c := _InhClosure(at : i64(2));
+  assert(_inh_through_dyn(dyn(&c), i64(7)) == i64(9), "dyn, closure literal");
+  assert(_inh_through_bound(&c, i64(7)) == i64(9), "generic, closure literal");
+});
+
+test("an inherited requires and an early return under an inherited ensures", {
+  q := _InhRatio(n : i64(12));
+  assert(q.ratio(i64(4)) == i64(3), "requires");
+  e := _InhEarly(at : i64(-1));
+  assert(e.now(i64(9)) == i64(9), "the early return");
+  f := _InhEarly(at : i64(1));
+  assert(f.now(i64(9)) == i64(10), "the tail");
+});
+
+test("a trait's ?= default owes the member's clause and keeps it", {
+  t := _InhTicker(b : i64(5));
+  assert(t.next(i64(10)) == i64(15), "default");
+});
