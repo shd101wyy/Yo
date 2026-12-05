@@ -510,7 +510,7 @@ _materialize_arg :: (fn(arg : &AstExpr, param_is_ref : bool, expr : &AstExpr, in
         // `(*name)` inline.
         deref_form := {
           mut(d) := String.from("(*");
-          d.push_string(sanitized.clone());
+          d.push_str(sanitized.as_str());
           d.push_str(")");
           d
         };
@@ -539,12 +539,12 @@ _materialize_arg :: (fn(arg : &AstExpr, param_is_ref : bool, expr : &AstExpr, in
         if(!(arg_code == vname_c) && !is_comptime_only && !is_sm && !param_is_ref && !is_deref_read && !already_in_scope, {
           if(!(arg_code == sanitized), {
             mut(line) := indent.clone();
-            line.push_string(get_variable_type_string(&arg_ei.ty(), vname.clone(), &mut context.base));
+            line.push_str(get_variable_type_string(&arg_ei.ty(), vname.clone(), &mut context.base).as_str());
             line.push_str(" = ");
             // Decision 49: an UNSIZED operand's `(*X)` deref code names the
             // fat pair `X` — a fat temp cannot be initialized from a struct
             // deref (a Box's `b.*` over a Dyn payload).
-            line.push_string(if((!type_is_sized(&arg_ei.ty()) && arg_code.starts_with("(*") && arg_code.ends_with(")")), arg_code.substring(usize(2), arg_code.len() - usize(1)), arg_code.clone()));
+            line.push_str(if((!type_is_sized(&arg_ei.ty()) && arg_code.starts_with("(*") && arg_code.ends_with(")")), arg_code.substring(usize(2), arg_code.len() - usize(1)), arg_code.clone()).as_str());
             line.push_str(";");
             context.base.emitter.emit_string_line(&line);
             emitted = true;
@@ -1240,14 +1240,14 @@ _apply_ref_amp :: (fn(args : &ArrayList(String), param_is_ref : &ArrayList(bool)
           if(_is_bare_literal(&c), {
             cty := match(runtime_args.get_cloned(i), .Some(ra) => match(context.base.get_expr_info(&ra), .Some(rei) => get_type_string(&rei.ty(), &mut context.base), .None => String.from("size_t")), .None => String.from("size_t"));
             mut(w) := String.from("(&((");
-            w.push_string(&cty);
+            w.push_str(cty.as_str());
             w.push_str("){");
-            w.push_string(&c);
+            w.push_str(c.as_str());
             w.push_str("}))");
             w
           }, if(_is_addressable_c_expr(c.clone()) && !arg_is_tag_constant, {
             mut(w) := String.from("(&(");
-            w.push_string(match(_sm_lent_temp_slot(&c, context), .Some(slot) => slot, .None => c.clone()));
+            w.push_str(match(_sm_lent_temp_slot(&c, context), .Some(slot) => slot, .None => c.clone()).as_str());
             w.push_str("))");
             w
           }, {
@@ -1255,17 +1255,17 @@ _apply_ref_amp :: (fn(args : &ArrayList(String), param_is_ref : &ArrayList(bool)
             mut(spill) := String.from("__yo_ref_spill_");
             spill_n := g_ref_spill_counter;
             g_ref_spill_counter = (spill_n + usize(1));
-            spill.push_string(spill_n.to_string());
+            spill.push_str(spill_n.to_string().as_str());
             mut(decl) := indent.clone();
-            decl.push_string(&cty);
+            decl.push_str(cty.as_str());
             decl.push_str(" ");
-            decl.push_string(spill.clone());
+            decl.push_str(spill.as_str());
             decl.push_str(" = ");
-            decl.push_string(&c);
+            decl.push_str(c.as_str());
             decl.push_str(";");
             context.base.emitter.emit_string_line(&decl);
             mut(w) := String.from("(&(");
-            w.push_string(&spill);
+            w.push_str(spill.as_str());
             w.push_str("))");
             w
           }))
@@ -1343,7 +1343,7 @@ _lend_field_addr :: (fn(a : &AstExpr, code : &String, context : &FunctionGenerat
       expr_info_converted_runtime_type(&lei),
       .Some(Rc(.Reference(lf_p, _, _))) => if(!type_is_sized(&lf_p), unsized_place_fat_code(code), {
         mut(w) := String.from("(&(");
-        w.push_string(code);
+        w.push_str(code.as_str());
         w.push_str("))");
         w
       }),
@@ -1498,7 +1498,7 @@ _per_arg_cast :: (fn(args_list : String, param_types : &ArrayList(TypeValue), pa
           .None => false
         ), {
           // By-value aggregate: pass through bare (see _no_cast_by_value_param).
-          out.push_string(match(parts.get_cloned(i), .Some(p) => p, .None => String.from("")));
+          out.push_str(match(parts.get_cloned(i), .Some(p) => p, .None => String.from("")).as_str());
         }, {
           // A BY-VALUE `unit` parameter is spelled as the one-byte placeholder in
           // the prototype, so its cast must agree; a REF one stays `void` + `*`.
@@ -1508,9 +1508,9 @@ _per_arg_cast :: (fn(args_list : String, param_types : &ArrayList(TypeValue), pa
             .None => if(pref, String.from("void**"), String.from("void*"))
           );
           out.push_str("(");
-          out.push_string(&base_str);
+          out.push_str(base_str.as_str());
           out.push_str(")(");
-          out.push_string(match(parts.get_cloned(i), .Some(p) => p, .None => String.from("")));
+          out.push_str(match(parts.get_cloned(i), .Some(p) => p, .None => String.from("")).as_str());
           out.push_str(")");
         });
         i = (i + usize(1));
@@ -1528,7 +1528,7 @@ _join_args :: (fn(args : &ArrayList(String)) -> String)({
     if(i > usize(0), {
       out.push_str(", ");
     });
-    out.push_string(match(args.get_cloned(i), .Some(a) => a, .None => String.from("")));
+    out.push_str(match(args.get_cloned(i), .Some(a) => a, .None => String.from("")).as_str());
     i = (i + usize(1));
   });
   out
@@ -1691,10 +1691,10 @@ _generate_runtime_enum_construct :: (
                 any_field = true;
                 flabel := match(vflabels.get_cloned(i), .Some(l) => l, .None => String.from(""));
                 inits.push_str(".");
-                inits.push_string(sanitize_for_c_identifier(&flabel, false));
+                inits.push_str(sanitize_for_c_identifier(&flabel, false).as_str());
                 inits.push_str(" = ");
-                inits.push_string(fcode.clone());
-                positional.push_string(&fcode);
+                inits.push_str(fcode.as_str());
+                positional.push_str(fcode.as_str());
               });
               i = (i + usize(1));
             });
@@ -1706,24 +1706,24 @@ _generate_runtime_enum_construct :: (
       cond(
         is_ref => {
           mut(out) := String.from("__yo_new_");
-          out.push_string(&c_name);
+          out.push_str(c_name.as_str());
           out.push_str("_");
-          out.push_string(variant.clone());
+          out.push_str(variant.as_str());
           out.push_str("(");
-          out.push_string(&positional);
+          out.push_str(positional.as_str());
           out.push_str(")");
           out
         },
         true => {
           mut(out) := String.from("(");
-          out.push_string(&c_name);
+          out.push_str(c_name.as_str());
           out.push_str("){ .tag = ");
-          out.push_string(&variant_tag);
+          out.push_str(variant_tag.as_str());
           if(any_field, {
             out.push_str(", .data = { .");
-            out.push_string(c_variant_member_name(variant.clone()));
+            out.push_str(c_variant_member_name(variant.clone()).as_str());
             out.push_str(" = { ");
-            out.push_string(&inits);
+            out.push_str(inits.as_str());
             out.push_str(" } }");
           });
           out.push_str(" }");
@@ -1952,9 +1952,9 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
         &ei.variable_name(),
         .Some(tv) => {
           mut(edecl) := indent.clone();
-          edecl.push_string(get_variable_type_string(&ei.ty(), tv.clone(), &mut context.base));
+          edecl.push_str(get_variable_type_string(&ei.ty(), tv.clone(), &mut context.base).as_str());
           edecl.push_str(" = ");
-          edecl.push_string(&enum_code);
+          edecl.push_str(enum_code.as_str());
           edecl.push_str(";");
           context.base.emitter.emit_string_line(&edecl);
           _store_temp_var_to_state_machine_if_needed(tv.clone(), indent.clone(), context);
@@ -2057,9 +2057,9 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
         &ei.variable_name(),
         .Some(dc_tv) => {
           mut(dc_decl) := indent.clone();
-          dc_decl.push_string(get_variable_type_string(&ei.ty(), dc_tv.clone(), &mut context.base));
+          dc_decl.push_str(get_variable_type_string(&ei.ty(), dc_tv.clone(), &mut context.base).as_str());
           dc_decl.push_str(" = ");
-          dc_decl.push_string(&dc_call);
+          dc_decl.push_str(dc_call.as_str());
           dc_decl.push_str(";");
           context.base.emitter.emit_string_line(&dc_decl);
           _store_temp_var_to_state_machine_if_needed(dc_tv.clone(), indent.clone(), context);
@@ -2077,11 +2077,11 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
       recv_code := sequence_operand(&recv_expr, _dyn_receiver_fat_code(&recv_expr, &_call_generate_expr(&recv_expr, indent.clone(), context), context), &dm_runtime, usize(0), false, indent, context);
       method_name := sanitize_for_c_identifier(ast_expr_token(match(dmethod_args.get_cloned(usize(1)), .Some(ma) => ma, .None => make_err_expr())).*.value.*, false);
       mut(dm_call) := String.from("(");
-      dm_call.push_string(recv_code.clone());
+      dm_call.push_str(recv_code.as_str());
       dm_call.push_str(").vtable->");
-      dm_call.push_string(&method_name);
+      dm_call.push_str(method_name.as_str());
       dm_call.push_str("((");
-      dm_call.push_string(&recv_code);
+      dm_call.push_str(recv_code.as_str());
       dm_call.push_str(").data");
       // The slot's own `inout` flags (`[receiver, explicit...]`, like
       // `dm_runtime`): an `inout` explicit argument passes the address of its
@@ -2122,7 +2122,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
       (mut(dma) : usize) = usize(0);
       while(dma < dm_amped.len(), {
         dm_call.push_str(", ");
-        match(dm_amped.get_cloned(dma), .Some(dac) => dm_call.push_string(&dac), .None => ());
+        match(dm_amped.get_cloned(dma), .Some(dac) => dm_call.push_str(dac.as_str()), .None => ());
         dma = (dma + usize(1));
       });
       dm_call.push_str(")");
@@ -2144,11 +2144,11 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
           &ei.variable_name(),
           .Some(ptv) => {
             mut(pdl) := indent.clone();
-            pdl.push_string(_projection_result_unsized_c_type(&ei.ty(), context));
+            pdl.push_str(_projection_result_unsized_c_type(&ei.ty(), context).as_str());
             pdl.push_str(" ");
-            pdl.push_string(ptv.clone());
+            pdl.push_str(ptv.as_str());
             pdl.push_str(" = ");
-            pdl.push_string(&dm_call);
+            pdl.push_str(dm_call.as_str());
             pdl.push_str(";");
             context.base.emitter.emit_string_line(&pdl);
             _store_temp_var_to_state_machine_if_needed(ptv.clone(), indent.clone(), context);
@@ -2160,7 +2160,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
       });
       if(is_unit_type(&ei.ty()), {
         mut(dml) := indent.clone();
-        dml.push_string(&dm_call);
+        dml.push_str(dm_call.as_str());
         dml.push_str(";");
         context.base.emitter.emit_string_line(&dml);
         generate_deferred_drop_expressions(expr, indent.clone(), context, true);
@@ -2170,9 +2170,9 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
         &ei.variable_name(),
         .Some(tv) => {
           mut(dmd) := indent.clone();
-          dmd.push_string(get_variable_type_string(&ei.ty(), tv.clone(), &mut context.base));
+          dmd.push_str(get_variable_type_string(&ei.ty(), tv.clone(), &mut context.base).as_str());
           dmd.push_str(" = ");
-          dmd.push_string(_future_call_result_code(&ei.ty(), &get_type_string(&ei.ty(), &mut context.base), &Option(String).None, dm_call.clone(), context));
+          dmd.push_str(_future_call_result_code(&ei.ty(), &get_type_string(&ei.ty(), &mut context.base), &Option(String).None, dm_call.clone(), context).as_str());
           dmd.push_str(";");
           context.base.emitter.emit_string_line(&dmd);
           _store_temp_var_to_state_machine_if_needed(tv.clone(), indent.clone(), context);
@@ -2360,7 +2360,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
             cm_arg_list = _apply_ref_amp(&cm_arg_list, &cm_abi_ptr, &cm_ptypes, &dm_runtime, indent.clone(), context);
             mut(cm_call) := cn.clone();
             cm_call.push_str("(");
-            cm_call.push_string(_join_args(&cm_arg_list));
+            cm_call.push_str(_join_args(&cm_arg_list).as_str());
             cm_call.push_str(")");
             // Effect-unwind coverage for METHOD calls: a method call goes
             // through the SAME checked call path as plain calls, so
@@ -2421,7 +2421,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
                 context.base.emitter.emit_string_line(`${indent.clone()}__yo_effect_escaped = 0;`);
               });
               mut(cml) := indent.clone();
-              cml.push_string(&cm_call);
+              cml.push_str(cm_call.as_str());
               cml.push_str(";");
               context.base.emitter.emit_string_line(&cml);
               generate_call_deferred_drops(expr, indent.clone(), context, cm_may_unwind);
@@ -2435,9 +2435,9 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
                   context.base.emitter.emit_string_line(`${indent.clone()}__yo_effect_escaped = 0;`);
                 });
                 mut(cmd) := indent.clone();
-                cmd.push_string(get_variable_type_string(&ei.ty(), tv.clone(), &mut context.base));
+                cmd.push_str(get_variable_type_string(&ei.ty(), tv.clone(), &mut context.base).as_str());
                 cmd.push_str(" = ");
-                cmd.push_string(_future_call_result_code(&ei.ty(), &get_type_string(&ei.ty(), &mut context.base), &cm_fid, cm_call.clone(), context));
+                cmd.push_str(_future_call_result_code(&ei.ty(), &get_type_string(&ei.ty(), &mut context.base), &cm_fid, cm_call.clone(), context).as_str());
                 cmd.push_str(";");
                 context.base.emitter.emit_string_line(&cmd);
                 _store_temp_var_to_state_machine_if_needed(tv.clone(), indent.clone(), context);
@@ -2522,7 +2522,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
             rm_args = _apply_ref_amp(&rm_args, &rm_abi_ptr, &rm_ptypes, &rm_runtime, indent.clone(), context);
             mut(rm_call) := rmcn.clone();
             rm_call.push_str("(");
-            rm_call.push_string(_join_args(&rm_args));
+            rm_call.push_str(_join_args(&rm_args).as_str());
             rm_call.push_str(")");
             rm_may_unwind := _call_may_unwind(Option(EvalValue).Some(Rc.clone(rmv)), &rm_mft, &rm_ptypes.*.items, false);
             rm_install_ei := new_expr_info(&ei.env(), &rm_mft);
@@ -2533,7 +2533,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
                 context.base.emitter.emit_string_line(`${indent.clone()}__yo_effect_escaped = 0;`);
               });
               mut(rml) := indent.clone();
-              rml.push_string(&rm_call);
+              rml.push_str(rm_call.as_str());
               rml.push_str(";");
               context.base.emitter.emit_string_line(&rml);
               generate_call_deferred_drops(expr, indent.clone(), context, rm_may_unwind);
@@ -2547,9 +2547,9 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
                   context.base.emitter.emit_string_line(`${indent.clone()}__yo_effect_escaped = 0;`);
                 });
                 mut(rmd) := indent.clone();
-                rmd.push_string(get_variable_type_string(&ei.ty(), tv.clone(), &mut context.base));
+                rmd.push_str(get_variable_type_string(&ei.ty(), tv.clone(), &mut context.base).as_str());
                 rmd.push_str(" = ");
-                rmd.push_string(_future_call_result_code(&ei.ty(), &get_type_string(&ei.ty(), &mut context.base), &Option(String).Some(rm_fid.clone()), rm_call.clone(), context));
+                rmd.push_str(_future_call_result_code(&ei.ty(), &get_type_string(&ei.ty(), &mut context.base), &Option(String).Some(rm_fid.clone()), rm_call.clone(), context).as_str());
                 rmd.push_str(";");
                 context.base.emitter.emit_string_line(&rmd);
                 _store_temp_var_to_state_machine_if_needed(tv.clone(), indent.clone(), context);
@@ -2731,7 +2731,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
                 cond(
                   field_is_unit => if(cc.len() > usize(0), {
                     mut(stmt) := indent.clone();
-                    stmt.push_string(&cc);
+                    stmt.push_str(cc.as_str());
                     stmt.push_str(";");
                     context.base.emitter.emit_string_line(&stmt);
                   }),
@@ -2740,7 +2740,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
                       ctor_list.push_str(", ");
                     });
                     any_ctor_arg = true;
-                    ctor_list.push_string(&cc);
+                    ctor_list.push_str(cc.as_str());
                   }
                 );
               },
@@ -2763,22 +2763,22 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
             mut(with_scope) := scope.clone();
             if(ctor_list.len() > usize(0), {
               with_scope.push_str(", ");
-              with_scope.push_string(&ctor_list);
+              with_scope.push_str(ctor_list.as_str());
             });
             ctor_list = with_scope;
           });
           mut(ctor_call) := String.from("__yo_new_");
-          ctor_call.push_string(&cname);
+          ctor_call.push_str(cname.as_str());
           ctor_call.push_str("(");
-          ctor_call.push_string(&ctor_list);
+          ctor_call.push_str(ctor_list.as_str());
           ctor_call.push_str(")");
           match(
             &ei.variable_name(),
             .Some(tv) => {
               mut(decl) := indent.clone();
-              decl.push_string(get_variable_type_string(&ei.ty(), tv.clone(), &mut context.base));
+              decl.push_str(get_variable_type_string(&ei.ty(), tv.clone(), &mut context.base).as_str());
               decl.push_str(" = ");
-              decl.push_string(&ctor_call);
+              decl.push_str(ctor_call.as_str());
               decl.push_str(";");
               context.base.emitter.emit_string_line(&decl);
               _store_temp_var_to_state_machine_if_needed(tv.clone(), indent.clone(), context);
@@ -2807,19 +2807,19 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
                 u_label := ast_expr_text(&u_label_e).*.clone();
                 u_code := _call_generate_expr(&u_field_e, indent.clone(), context);
                 mut(u_value) := String.from("(");
-                u_value.push_string(u_cname.clone());
+                u_value.push_str(u_cname.as_str());
                 u_value.push_str("){ .");
-                u_value.push_string(sanitize_for_c_identifier(&u_label, false));
+                u_value.push_str(sanitize_for_c_identifier(&u_label, false).as_str());
                 u_value.push_str(" = ");
-                u_value.push_string(&u_code);
+                u_value.push_str(u_code.as_str());
                 u_value.push_str(" }");
                 match(
                   &ei.variable_name(),
                   .Some(u_tv) => {
                     mut(u_decl) := indent.clone();
-                    u_decl.push_string(get_variable_type_string(&ei.ty(), u_tv.clone(), &mut context.base));
+                    u_decl.push_str(get_variable_type_string(&ei.ty(), u_tv.clone(), &mut context.base).as_str());
                     u_decl.push_str(" = ");
-                    u_decl.push_string(&u_value);
+                    u_decl.push_str(u_value.as_str());
                     u_decl.push_str(";");
                     context.base.emitter.emit_string_line(&u_decl);
                     _store_temp_var_to_state_machine_if_needed(u_tv.clone(), indent.clone(), context);
@@ -2857,15 +2857,15 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
             (vs_is_newtype && (rt_fields.len() == usize(1)) && (vs_args.len() == usize(1))) => {
               inner := match(vs_args.get_cloned(usize(0)), .Some(a) => _lend_field_addr(&a, &_call_generate_expr(&a, indent.clone(), context), context), .None => String.from(""));
               mut(nt_out) := String.from("((");
-              nt_out.push_string(vs_cname.clone());
+              nt_out.push_str(vs_cname.as_str());
               nt_out.push_str(")(");
-              nt_out.push_string(&inner);
+              nt_out.push_str(inner.as_str());
               nt_out.push_str("))");
               nt_out
             },
             true => {
               mut(cl_out) := String.from("(");
-              cl_out.push_string(vs_cname.clone());
+              cl_out.push_str(vs_cname.as_str());
               cl_out.push_str("){ ");
               nrf := rt_fields.len();
               (mut(rfi) : usize) = usize(0);
@@ -2881,7 +2881,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
                       u_code := _call_generate_expr(&a, indent.clone(), context);
                       if(u_code.len() > usize(0), {
                         mut(u_stmt) := indent.clone();
-                        u_stmt.push_string(&u_code);
+                        u_stmt.push_str(u_code.as_str());
                         u_stmt.push_str(";");
                         context.base.emitter.emit_string_line(&u_stmt);
                       });
@@ -2895,7 +2895,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
                   any_init = true;
                   flabel := match(rt_fields.get_cloned(rfi), .Some(f) => f.label.clone(), .None => String.from(""));
                   cl_out.push_str(".");
-                  cl_out.push_string(c_field_name(&wrapped, &flabel));
+                  cl_out.push_str(c_field_name(&wrapped, &flabel).as_str());
                   cl_out.push_str(" = ");
                   // RC-managed args: the EVALUATOR decided each store
                   // (transfer_value_into at the ctor-arg site,
@@ -2918,7 +2918,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
                         sequence_operand(&a, _lend_field_addr(&a, &_call_generate_expr(&a, indent.clone(), context), context), &vs_args, rfi, _is_recorded_lend(&a, context), indent, context),
                         context
                       );
-                      cl_out.push_string(&vs_fv);
+                      cl_out.push_str(vs_fv.as_str());
                     },
                     .None => ()
                   );
@@ -2933,9 +2933,9 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
             &ei.variable_name(),
             .Some(tv) => {
               mut(vs_decl) := indent.clone();
-              vs_decl.push_string(get_variable_type_string(&ei.ty(), tv.clone(), &mut context.base));
+              vs_decl.push_str(get_variable_type_string(&ei.ty(), tv.clone(), &mut context.base).as_str());
               vs_decl.push_str(" = ");
-              vs_decl.push_string(&vs_value);
+              vs_decl.push_str(vs_value.as_str());
               vs_decl.push_str(";");
               context.base.emitter.emit_string_line(&vs_decl);
               // A constructor's result temp declared as a C local may own a
@@ -2972,7 +2972,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
           if(idx_code.len() > usize(0), {
             mut(idx_stmt) := indent.clone();
             idx_stmt.push_str("(void)(");
-            idx_stmt.push_string(&idx_code);
+            idx_stmt.push_str(idx_code.as_str());
             idx_stmt.push_str(");");
             context.base.emitter.emit_string_line(&idx_stmt);
           });
@@ -2986,7 +2986,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
         // fixed-array-oob-panics cli-case caught it: `never=132116096`).
         // Same guarded index the inline arm uses; in-bounds literals still
         // fold to the bare subscript.
-        out.push_string(_checked_fixed_array_subscript(_call_generate_expr(&idx_expr, indent.clone(), context), &function_type, expr));
+        out.push_str(_checked_fixed_array_subscript(_call_generate_expr(&idx_expr, indent.clone(), context), &function_type, expr).as_str());
         out.push_str("]");
         return(Option(String).Some(out));
       },
@@ -3094,9 +3094,9 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
           });
           if(is_unit_type(&r), {
             mut(line) := indent.clone();
-            line.push_string(&name);
+            line.push_str(name.as_str());
             line.push_str("(");
-            line.push_string(args_list.clone());
+            line.push_str(args_list.as_str());
             line.push_str(");");
             context.base.emitter.emit_string_line(&line);
             generate_deferred_drop_expressions(expr, indent.clone(), context, true);
@@ -3110,7 +3110,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
           // stored name to `f(a)` and the next call to `f` emits `f(a)(b)`.
           mut(out) := name.clone();
           out.push_str("(");
-          out.push_string(args_list.clone());
+          out.push_str(args_list.as_str());
           out.push_str(")");
           if(is_c && get_c_include_for_extern(&name).is_some(), {
             out = _c_pointer_result_as_declared(&r, out, context);
@@ -3259,9 +3259,9 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
               context.base.emitter.emit_string_line(`${indent.clone()}__yo_effect_escaped = 0;`);
             });
             mut(line) := indent.clone();
-            line.push_string(&c_func_name);
+            line.push_str(c_func_name.as_str());
             line.push_str("(");
-            line.push_string(&casted);
+            line.push_str(casted.as_str());
             line.push_str(");");
             context.base.emitter.emit_string_line(&line);
             generate_call_deferred_drops(expr, indent.clone(), context, ou_may_unwind);
@@ -3315,9 +3315,9 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
                   context.base.emitter.emit_string_line(`${indent.clone()}__yo_effect_escaped = 0;`);
                 });
                 mut(line) := indent.clone();
-                line.push_string(&c_type);
+                line.push_str(c_type.as_str());
                 line.push_str(" ");
-                line.push_string(tv.clone());
+                line.push_str(tv.as_str());
                 line.push_str(" = ");
                 // Future-typed results: cast the call to the DECLARED type.
                 // Every async SM struct begins with the future interface's
@@ -3330,7 +3330,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
                 // treats as an ERROR (the windows-arm cross-emit leg). A
                 // callee that returns an `io.async` future's VALUE is started
                 // (`_future_call_result_code`).
-                line.push_string(_future_call_result_code(&result_type, &c_type, &Option(String).Some(fid.clone()), `${c_func_name}(${casted})`, context));
+                line.push_str(_future_call_result_code(&result_type, &c_type, &Option(String).Some(fid.clone()), `${c_func_name}(${casted})`, context).as_str());
                 line.push_str(";");
                 context.base.emitter.emit_string_line(&line);
                 // The result temp's deferred drop reads its `sm->var_<id>`
@@ -3353,9 +3353,9 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
             // See issues/fixed/async-match-arm-early-return-drops-call-result.md.
             .None => {
               mut(inline_call) := String.new();
-              inline_call.push_string(&c_func_name);
+              inline_call.push_str(c_func_name.as_str());
               inline_call.push_str("(");
-              inline_call.push_string(&casted);
+              inline_call.push_str(casted.as_str());
               inline_call.push_str(")");
               return(Option(String).Some(inline_call));
             }
@@ -3397,11 +3397,11 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
     .Some(mp) => {
       mut(cc) := mp.function_c_name.clone();
       cc.push_str("(&(");
-      cc.push_string(func_code.clone());
+      cc.push_str(func_code.as_str());
       cc.push_str(")");
       if(args_list.len() > usize(0), {
         cc.push_str(", ");
-        cc.push_string(args_list.clone());
+        cc.push_str(args_list.as_str());
       });
       cc.push_str(")");
       cc
@@ -3443,13 +3443,13 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
       if(dyn_fn_callee, {
         func_code = match(dyn_fn_box, .Some(fbt) => unsized_place_fat_code(&box_payload_place_code(&fbt, &func_code, &mut context.base)), .None => unsized_place_fat_code(&func_code));
         mut(o2) := String.from("(");
-        o2.push_string(func_code.clone());
+        o2.push_str(func_code.as_str());
         o2.push_str(").vtable->call((");
-        o2.push_string(func_code.clone());
+        o2.push_str(func_code.as_str());
         o2.push_str(").data");
         if(args_list.len() > usize(0), {
           o2.push_str(", ");
-          o2.push_string(args_list.clone());
+          o2.push_str(args_list.as_str());
         });
         o2.push_str(")");
         arm_out = o2;
@@ -3490,7 +3490,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
           )
         );
         mut(cast) := String.from("(");
-        cast.push_string(&ret_str);
+        cast.push_str(ret_str.as_str());
         cast.push_str(" (*)(");
         npt := param_types.len();
         (mut(pi) : usize) = usize(0);
@@ -3505,7 +3505,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
           // and called an `int32_t*` function through a by-value pointer type,
           // truncating the address
           // (issues/fixed/inout-call-through-a-fn-value-loses-the-mutation.md).
-          cast.push_string(_fn_pointer_param_type_string(&param_types, pi, match(abi_is_ptr.get(pi), .Some(b) => b, .None => false), context));
+          cast.push_str(_fn_pointer_param_type_string(&param_types, pi, match(abi_is_ptr.get(pi), .Some(b) => b, .None => false), context).as_str());
           pi = (pi + usize(1));
         });
         cast.push_str("))");
@@ -3556,9 +3556,9 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
               );
               fa_part := match(fa_parts.get_cloned(fa_i), .Some(x) => x, .None => String.new());
               fa_out.push_str("(");
-              fa_out.push_string(&fa_pt);
+              fa_out.push_str(fa_pt.as_str());
               fa_out.push_str(")(");
-              fa_out.push_string(&fa_part);
+              fa_out.push_str(fa_part.as_str());
               fa_out.push_str(")");
               fa_i = (fa_i + usize(1));
             });
@@ -3566,10 +3566,10 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
           });
         });
         mut(o) := String.from("((");
-        o.push_string(&cast);
-        o.push_string(func_code.clone());
+        o.push_str(cast.as_str());
+        o.push_str(func_code.as_str());
         o.push_str(")(");
-        o.push_string(&casted_args);
+        o.push_str(casted_args.as_str());
         o.push_str("))");
         arm_out = o;
       });
@@ -3667,7 +3667,7 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
       context.base.emitter.emit_string_line(`${indent.clone()}__yo_effect_escaped = 0;`);
     });
     mut(ucall) := indent.clone();
-    ucall.push_string(out.clone());
+    ucall.push_str(out.as_str());
     ucall.push_str(";");
     context.base.emitter.emit_string_line(&ucall);
     generate_call_deferred_drops(expr, indent.clone(), context, ou_may_unwind);
@@ -3703,9 +3703,9 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
         context.base.emitter.emit_string_line(`${indent.clone()}${out.clone()};`);
       }, {
         fline := indent.clone();
-        fline.push_string(fpc.clone());
+        fline.push_str(fpc.as_str());
         fline.push_str(" ");
-        fline.push_string(fp_tv.clone());
+        fline.push_str(fp_tv.as_str());
         fline.push_str(" = ");
         // Future-typed result under the unwind-check path: cast to the
         // DECLARED type. The concrete state machine's struct begins with the
@@ -3715,10 +3715,10 @@ generate_other_function_call :: (fn(expr : &AstExpr, indent : &String, context :
         // a warning everywhere else).
         if(type_implements_future(&result_type) && fpc.ends_with("*"), {
           fline.push_str("(");
-          fline.push_string(fpc.clone());
+          fline.push_str(fpc.as_str());
           fline.push_str(")");
         });
-        fline.push_string(out.clone());
+        fline.push_str(out.as_str());
         fline.push_str(";");
         context.base.emitter.emit_string_line(&fline);
       });

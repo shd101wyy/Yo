@@ -425,7 +425,7 @@ _capitalize_last_segment :: (fn(label : &String) -> String)({
   });
   first_end := last.ceil_char_boundary(usize(1));
   mut(head) := last.substring(usize(0), first_end).to_uppercase();
-  head.push_string(last.substring(first_end, last.len()));
+  head.push_str(last.substring(first_end, last.len()).as_str());
   head
 });
 /// The label of the `Io` field of the struct bundle `bundle`: the field named
@@ -519,14 +519,14 @@ generate_future_effect_setter :: (
           cap_last := _capitalize_last_segment(m.effect_label.clone());
           // Build the OR'd strcmp condition over the unique aliases.
           mut(cond_) := String.from("");
-          cond_.push_string(`strcmp(field, ${_c_string_literal(m.effect_label.clone())}) == 0`);
+          cond_.push_str(`strcmp(field, ${_c_string_literal(m.effect_label.clone())}) == 0`.as_str());
           if(last_seg != m.effect_label, {
             cond_.push_str(" || ");
-            cond_.push_string(`strcmp(field, ${_c_string_literal(last_seg.clone())}) == 0`);
+            cond_.push_str(`strcmp(field, ${_c_string_literal(last_seg.clone())}) == 0`.as_str());
           });
           if((cap_last != m.effect_label) && (cap_last != last_seg), {
             cond_.push_str(" || ");
-            cond_.push_string(`strcmp(field, ${_c_string_literal(&cap_last)}) == 0`);
+            cond_.push_str(`strcmp(field, ${_c_string_literal(&cap_last)}) == 0`.as_str());
           });
           context.base.emitter.emit_declaration_string_line(`  ${keyword} (${cond_}) {`);
           context.base.emitter.emit_declaration_string_line(`    sm->${m.access_path} = value;`);
@@ -583,7 +583,7 @@ _find_capture_type_c_name :: (fn(capture_type : &TypeValue, context : &FunctionG
     .None => {
       cap_id := match(capture_type, Rc(.Struct({ id : sid })) => sid.clone(), _ => String.from(""));
       mut(o) := String.from("async_capture_");
-      o.push_string(&cap_id);
+      o.push_str(cap_id.as_str());
       o
     }
   )
@@ -596,7 +596,7 @@ _join_names :: (fn(names : &ArrayList(String)) -> String)({
     if(i > usize(0), {
       out.push_str(", ");
     });
-    match(names.get_cloned(i), .Some(n) => out.push_string(n.clone()), .None => ());
+    match(names.get_cloned(i), .Some(n) => out.push_str(n.as_str()), .None => ());
     i = (i + usize(1));
   });
   out
@@ -1413,7 +1413,7 @@ _inline_rc_field_drop_line :: (fn(field_ref : &String, field_type : &TypeValue, 
           if(out.len() > usize(0), {
             out.push_str("\n");
           });
-          out.push_string(`${indent.clone()}${l.trim()}`);
+          out.push_str(`${indent.clone()}${l.trim()}`.as_str());
         }),
         .None => ()
       );
@@ -1423,7 +1423,7 @@ _inline_rc_field_drop_line :: (fn(field_ref : &String, field_type : &TypeValue, 
     if(out.len() > usize(0), {
       out.push_str("\n");
     });
-    out.push_string(`${indent.clone()}${code};`);
+    out.push_str(`${indent.clone()}${code};`.as_str());
   });
   if(out.len() > usize(0), Option(String).Some(out), Option(String).None)
 });
@@ -2582,7 +2582,7 @@ _emit_fused_sites_dispose :: (fn(sites : &ArrayList(FusedAwaitSite), context : &
       for(&slfs, f => {
         if(f.field_name == lf.field_name, {
           if(guard.len() > usize(0), guard.push_str(" || "));
-          guard.push_string(&`sm->${site.prefix}live`);
+          guard.push_str(`sm->${site.prefix}live`.as_str());
         });
       });
     });
@@ -3372,7 +3372,7 @@ generate_async_block :: (fn(expr : &AstExpr, io_async_body : &Option(AstExpr), a
   _rsid_base := match(&result_type, Rc(.SomeT({ id : i })) => i.clone(), _ => String.from(""));
   mut(_per_clone_rsid) := _rsid_base.clone();
   _per_clone_rsid.push_str("@@");
-  _per_clone_rsid.push_string(async_block_id.clone());
+  _per_clone_rsid.push_str(async_block_id.as_str());
   if(is_some_type(&result_type), {
     match(
       g_async_block_result_types.with({ &_per_clone_rsid }(m) => m.get_cloned(_per_clone_rsid.clone())),
@@ -4276,7 +4276,7 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
   );
   per_clone_key := output_some_id.clone();
   per_clone_key.push_str("@@");
-  per_clone_key.push_string(ab_id.clone());
+  per_clone_key.push_str(ab_id.as_str());
   if(is_some_type(&result_type), {
     match(
       g_async_block_result_types.with({ &per_clone_key }(m) => m.get_cloned(per_clone_key.clone())),
@@ -4673,7 +4673,7 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
     cap_labels := match(&eff_capture_type, .Some(ct) => match(ct, Rc(.Struct({ field_labels : fl })) => Rc.clone(fl), _ => no_labels()), .None => no_labels());
     cap_types := match(&eff_capture_type, .Some(ct) => match(ct, Rc(.Struct({ field_types : ftys })) => Rc.clone(ftys), _ => no_types()), .None => no_types());
     lit := String.from("(");
-    lit.push_string(ccn.clone());
+    lit.push_str(ccn.as_str());
     lit.push_str("){ ");
     (cli : usize) = usize(0);
     (lit_first : bool) = true;
@@ -4690,7 +4690,7 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
       lbl := match(cap_labels.get_cloned(cli), .Some(l) => l, .None => String.from(""));
       lbl_c := sanitize_for_c_identifier(lbl.clone(), false);
       lit.push_str(".");
-      lit.push_string(lbl_c.clone());
+      lit.push_str(lbl_c.as_str());
       lit.push_str(" = ");
       // A captured field is normally the same-named variable in scope at the
       // io.async call site. When the call sits INSIDE another closure whose
@@ -4724,7 +4724,7 @@ generate_io_async_sync_call :: (fn(expr : &AstExpr, indent : &String, context : 
           .None => lbl_c.clone()
         )
       );
-      lit.push_string(&lbl_read);
+      lit.push_str(lbl_read.as_str());
       cli = (cli + usize(1));
     });
     lit.push_str(" }");

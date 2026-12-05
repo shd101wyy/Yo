@@ -124,16 +124,16 @@ impl(
     self._spec = FormatSpec.empty();
     cond(
       ((sp.width == usize(0)) && sp.precision.is_none()) => self._out.push_str(s),
-      true => sp.pad_into(&mut self._out, &String.from(s), Alignment.Left)
+      true => sp.pad_into(&mut self._out, s, Alignment.Left)
     );
   }),
   /// Write a number's `sign`, radix `prefix` and `digits` under the current
   /// spec (right-aligned by default; with `0`, zeros go between the prefix
   /// and the digits) and consume the spec.
   pad_numeric : (fn(self : &mut Self, sign : &str, prefix : &str, digits : &str) -> unit)(
-    self._pad_numeric_strings(&String.from(sign), &String.from(prefix), &String.from(digits))
+    self._pad_numeric_strings(sign, prefix, digits)
   ),
-  _pad_numeric_strings : (fn(self : &mut Self, sign : &String, prefix : &String, digits : &String) -> unit)({
+  _pad_numeric_strings : (fn(self : &mut Self, sign : &str, prefix : &str, digits : &str) -> unit)({
     sp := self._spec;
     self._spec = FormatSpec.empty();
     sp.pad_numeric_into(&mut self._out, sign, prefix, digits);
@@ -159,7 +159,7 @@ impl(
       true => {
         body := self._out.substring(frame._start, self._out.len());
         self._out.truncate(frame._start);
-        sp.pad_into(&mut self._out, &body, Alignment.Left);
+        sp.pad_into(&mut self._out, body.as_str(), Alignment.Left);
       }
     );
   })
@@ -294,7 +294,7 @@ _fmt_int_spec :: (fn(f : &mut Formatter, neg : bool, mag : u64) -> unit)({
   s := f._spec;
   radix := _radix_of(s.kind);
   digits := _to_radix(mag, radix, s.kind.char == u32(0x58));
-  f._pad_numeric_strings(&_sign_of(neg, s.plus), &_prefix_of(radix, s.alt), &digits);
+  f._pad_numeric_strings(_sign_of(neg, s.plus).as_str(), _prefix_of(radix, s.alt).as_str(), digits.as_str());
 });
 /// `f64` and `f32` under a non-empty spec: `.N` is that many decimal places.
 _fmt_f64_spec :: (fn(v : f64, f : &mut Formatter) -> unit)({
@@ -320,7 +320,7 @@ _fmt_f64_spec :: (fn(v : f64, f : &mut Formatter) -> unit)({
       g.finish()
     }
   );
-  f._pad_numeric_strings(&_sign_of(neg, s.plus), &String.new(), &body);
+  f._pad_numeric_strings(_sign_of(neg, s.plus).as_str(), "", body.as_str());
 });
 // === Signed Integer Implementations ===
 impl(
@@ -585,7 +585,7 @@ impl(
 impl(
   String,
   Display(
-    fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(f._out.push_string(self)),
+    fmt : (fn(self : &Self, f : &mut Formatter) -> unit)(f._out.push_str(self.as_str())),
     // An owned result of a borrowed receiver is a copy (B8,
     // plans/reference/VALUES_AND_OWNERSHIP.md): `String` owns its buffer.
     to_string : (fn(self : &Self) -> String)(self.clone())

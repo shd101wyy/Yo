@@ -138,7 +138,7 @@ _one_arg_call :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionG
     .Some(self_arg) => {
       out := String.from(wrapper);
       out.push_str("(");
-      out.push_string(_rc_operand(&self_arg, indent, context));
+      out.push_str(_rc_operand(&self_arg, indent, context).as_str());
       out.push_str(")");
       out
     },
@@ -173,7 +173,7 @@ generate_yo_rc_forget_payload :: (fn(expr : &AstExpr, indent : &String, context 
     .Some(lent) => {
       handle := ast_expr_strip_borrow_marker(&lent);
       out := String.from("__yo_rc_forget_payload(");
-      out.push_string(_rc_operand(&handle, indent, context));
+      out.push_str(_rc_operand(&handle, indent, context).as_str());
       out.push_str(")");
       out
     },
@@ -186,7 +186,7 @@ generate_yo_dyn_drop :: (fn(expr : &AstExpr, indent : &String, context : &mut Fu
     _arg(expr, usize(0)),
     .Some(self_arg) => {
       out := String.from("__yo_decr_rc((void*)(");
-      out.push_string(_rc_operand(&self_arg, indent, context));
+      out.push_str(_rc_operand(&self_arg, indent, context).as_str());
       out.push_str(").data)");
       out
     },
@@ -395,27 +395,27 @@ generate_yo_drop_array_element :: (fn(expr : &AstExpr, indent : &String, context
       });
       loop_var := fresh_local_name(String.from("i_"), &context.base.current_function_name);
       hdr := String.from("for (size_t ");
-      hdr.push_string(loop_var.clone());
+      hdr.push_str(loop_var.as_str());
       hdr.push_str(" = 0; ");
-      hdr.push_string(loop_var.clone());
+      hdr.push_str(loop_var.as_str());
       hdr.push_str(" < ");
-      hdr.push_string(nlen.to_string());
+      hdr.push_str(nlen.to_string().as_str());
       hdr.push_str("; ");
-      hdr.push_string(loop_var.clone());
+      hdr.push_str(loop_var.as_str());
       hdr.push_str("++) {");
       context.base.emitter.emit_string_line(&hdr);
       nested := String.from("(");
-      nested.push_string(array_code.clone());
+      nested.push_str(array_code.as_str());
       nested.push_str(").data[");
-      nested.push_string(index_code.clone());
+      nested.push_str(index_code.as_str());
       nested.push_str("].data[");
-      nested.push_string(loop_var.clone());
+      nested.push_str(loop_var.as_str());
       nested.push_str("]");
       context.base.emitter.emit_string_line(String.from("  { // drop nested array element"));
       drop_code := generate_drop_code_for_value(&nested, &child.*, context);
       if(drop_code.len() > usize(0), {
         line := String.from("    ");
-        line.push_string(&drop_code);
+        line.push_str(drop_code.as_str());
         line.push_str(";");
         context.base.emitter.emit_string_line(&line);
       });
@@ -445,9 +445,9 @@ generate_yo_drop_tuple_element :: (fn(expr : &AstExpr, indent : &String, context
   });
   element_type := match(field_types.get(usize(index_i64)), .Some(et) => et, .None => return(codegen_fatal_expr(String.from("__yo_drop_tuple_element index out of bounds"))));
   access := String.from("(");
-  access.push_string(&tuple_code);
+  access.push_str(tuple_code.as_str());
   access.push_str(")._");
-  access.push_string(&raw);
+  access.push_str(raw.as_str());
   if(
     is_tuple_type(&element_type),
     generate_drop_code_for_value(&access, &element_type, context),
@@ -469,9 +469,9 @@ generate_yo_sometype_drop :: (fn(expr : &AstExpr, indent : &String, context : &m
           return(generate_drop_code_for_value(&self_code, &arg_type, context));
         });
         out := String.from("if (");
-        out.push_string(self_code.clone());
+        out.push_str(self_code.as_str());
         out.push_str(" != NULL) { __yo_decr_rc((void*)");
-        out.push_string(&self_code);
+        out.push_str(self_code.as_str());
         out.push_str("); }");
         return(out);
       });

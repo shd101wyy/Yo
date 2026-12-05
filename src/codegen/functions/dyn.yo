@@ -318,9 +318,9 @@ generate_dyn_slot_functions :: (fn(context : &mut FunctionGenerationContext) -> 
 /// future's value and the slot its cell (AFA-2).
 _emit_wrapper_call :: (fn(em : &mut Emitter, cname : &String, first_arg : &String, n_params : usize, is_void : bool, arg_casts : &ArrayList(String), ret_cast : &String, ret_ctor : &Option(String)) -> unit)({
   mut(call) := String.from("");
-  call.push_string(cname.clone());
+  call.push_str(cname.as_str());
   call.push_str("(");
-  call.push_string(first_arg);
+  call.push_str(first_arg.as_str());
   (mut(j) : usize) = usize(1);
   while(j < n_params, {
     call.push_str(", ");
@@ -328,13 +328,13 @@ _emit_wrapper_call :: (fn(em : &mut Emitter, cname : &String, first_arg : &Strin
       arg_casts.get_cloned(j - usize(1)),
       .Some(c) => if(c.len() > usize(0), {
         call.push_str("(");
-        call.push_string(c.clone());
+        call.push_str(c.as_str());
         call.push_str(")");
       }),
       .None => ()
     );
     call.push_str("arg");
-    call.push_string(j.to_string());
+    call.push_str(j.to_string().as_str());
     j = (j + usize(1));
   });
   call.push_str(")");
@@ -350,11 +350,11 @@ _emit_wrapper_call :: (fn(em : &mut Emitter, cname : &String, first_arg : &Strin
     line.push_str("return ");
     if(ret_cast.len() > usize(0), {
       line.push_str("(");
-      line.push_string(ret_cast.clone());
+      line.push_str(ret_cast.as_str());
       line.push_str(")");
     });
   });
-  line.push_string(&call);
+  line.push_str(call.as_str());
   line.push_str(";");
   em.emit_declaration_string_line(&line);
 });
@@ -430,9 +430,9 @@ _wrapper_params_abi :: (fn(slot_ft : &TypeValue, n : usize, start : usize, conte
   (mut(j) : usize) = start;
   while(j < n, {
     out.push_str(", ");
-    out.push_string(dyn_slot_param_abi_string(slot_ft, j, &mut context.base));
+    out.push_str(dyn_slot_param_abi_string(slot_ft, j, &mut context.base).as_str());
     out.push_str(" arg");
-    out.push_string(((j - start) + usize(1)).to_string());
+    out.push_str(((j - start) + usize(1)).to_string().as_str());
     j = (j + usize(1));
   });
   out
@@ -635,19 +635,19 @@ generate_dyn_wrapper_functions :: (fn(context : &mut FunctionGenerationContext) 
                       p_drops_after := (is_call_once && !match(&cc_info, .Some(mp) => is_fnonce_closure_fn(mp.closure_fid.clone()), .None => false));
                       call_p := String.from("  ");
                       if(!is_void, {
-                        call_p.push_string(if(p_drops_after, `${return_str} __yo_once_r = `, String.from("return ")));
+                        call_p.push_str(if(p_drops_after, `${return_str} __yo_once_r = `, String.from("return ")).as_str());
                       });
-                      call_p.push_string(&fut_open);
-                      call_p.push_string(&cc_fn_p);
+                      call_p.push_str(fut_open.as_str());
+                      call_p.push_str(cc_fn_p.as_str());
                       call_p.push_str("(self_ptr");
                       (cpi : usize) = usize(0);
                       while(cpi < ncp, {
                         call_p.push_str(", arg");
-                        call_p.push_string((cpi + usize(1)).to_string());
+                        call_p.push_str((cpi + usize(1)).to_string().as_str());
                         cpi = (cpi + usize(1));
                       });
                       call_p.push_str(")");
-                      call_p.push_string(&fut_close);
+                      call_p.push_str(fut_close.as_str());
                       call_p.push_str(";");
                       context.base.emitter.emit_declaration_string_line(&call_p);
                       if(p_drops_after, {
@@ -670,9 +670,9 @@ generate_dyn_wrapper_functions :: (fn(context : &mut FunctionGenerationContext) 
                       if(!is_void, {
                         pcall.push_str("return ");
                       });
-                      pcall.push_string(&fut_open);
+                      pcall.push_str(fut_open.as_str());
                       pcall.push_str("((");
-                      pcall.push_string(generate_function_prototype(&pf_fn, String.from("(*)"), &mut context.base, Option(String).None, false));
+                      pcall.push_str(generate_function_prototype(&pf_fn, String.from("(*)"), &mut context.base, Option(String).None, false).as_str());
                       pcall.push_str(")(*(void**)self_ptr))(");
                       (pfi : usize) = usize(0);
                       while(pfi < ncp, {
@@ -681,19 +681,18 @@ generate_dyn_wrapper_functions :: (fn(context : &mut FunctionGenerationContext) 
                         });
                         p_slot_is_ptr := match(fn_abi_param_is_ptr(&rt).get(pfi), .Some(b) => b, .None => false);
                         p_fn_is_ptr := match(pf_ptr.get(pfi), .Some(b) => b, .None => false);
-                        pcall.push_string(
+                        pcall.push_str(
                           cond(
                             (p_slot_is_ptr && !p_fn_is_ptr) => String.from("*"),
                             (!p_slot_is_ptr && p_fn_is_ptr) => String.from("&"),
                             true => String.from("")
-                          )
-                        );
+                          ).as_str());
                         pcall.push_str("arg");
-                        pcall.push_string((pfi + usize(1)).to_string());
+                        pcall.push_str((pfi + usize(1)).to_string().as_str());
                         pfi = (pfi + usize(1));
                       });
                       pcall.push_str(")");
-                      pcall.push_string(&fut_close);
+                      pcall.push_str(fut_close.as_str());
                       pcall.push_str(";");
                       context.base.emitter.emit_declaration_string_line(&pcall);
                     });
@@ -704,20 +703,20 @@ generate_dyn_wrapper_functions :: (fn(context : &mut FunctionGenerationContext) 
                     cc_fn := match(&cc_info, .Some(mp) => mp.function_c_name.clone(), .None => String.from(""));
                     call := String.from("  ");
                     if(!is_void, {
-                      call.push_string(if(is_call_once, `${return_str} __yo_once_r = `, String.from("return ")));
+                      call.push_str(if(is_call_once, `${return_str} __yo_once_r = `, String.from("return ")).as_str());
                     });
-                    call.push_string(&fut_open);
-                    call.push_string(&cc_fn);
+                    call.push_str(fut_open.as_str());
+                    call.push_str(cc_fn.as_str());
                     call.push_str("((void*)&box->");
-                    call.push_string(field_name.clone());
+                    call.push_str(field_name.as_str());
                     (cai : usize) = usize(0);
                     while(cai < ncp, {
                       call.push_str(", arg");
-                      call.push_string((cai + usize(1)).to_string());
+                      call.push_str((cai + usize(1)).to_string().as_str());
                       cai = (cai + usize(1));
                     });
                     call.push_str(")");
-                    call.push_string(&fut_close);
+                    call.push_str(fut_close.as_str());
                     call.push_str(";");
                     context.base.emitter.emit_declaration_string_line(&call);
                     if(is_call_once, {
@@ -756,13 +755,13 @@ generate_dyn_wrapper_functions :: (fn(context : &mut FunctionGenerationContext) 
                     context.base.emitter.emit_declaration_string_line(`  ${boxed_cname}* box = (${boxed_cname}*)self_ptr;`);
                     call := String.from("  ");
                     if(!is_void, {
-                      call.push_string(if(is_call_once, `${return_str} __yo_once_r = `, String.from("return ")));
+                      call.push_str(if(is_call_once, `${return_str} __yo_once_r = `, String.from("return ")).as_str());
                     });
-                    call.push_string(&fut_open);
+                    call.push_str(fut_open.as_str());
                     call.push_str("((");
-                    call.push_string(generate_function_prototype(&pay_fn, String.from("(*)"), &mut context.base, Option(String).None, false));
+                    call.push_str(generate_function_prototype(&pay_fn, String.from("(*)"), &mut context.base, Option(String).None, false).as_str());
                     call.push_str(")box->");
-                    call.push_string(field_name.clone());
+                    call.push_str(field_name.as_str());
                     call.push_str(")(");
                     (fai : usize) = usize(0);
                     while(fai < ncp, {
@@ -771,19 +770,18 @@ generate_dyn_wrapper_functions :: (fn(context : &mut FunctionGenerationContext) 
                       });
                       slot_is_ptr := match(fn_abi_param_is_ptr(&rt).get(fai), .Some(b) => b, .None => false);
                       fn_is_ptr := match(pay_ptr.get(fai), .Some(b) => b, .None => false);
-                      call.push_string(
+                      call.push_str(
                         cond(
                           (slot_is_ptr && !fn_is_ptr) => String.from("*"),
                           (!slot_is_ptr && fn_is_ptr) => String.from("&"),
                           true => String.from("")
-                        )
-                      );
+                        ).as_str());
                       call.push_str("arg");
-                      call.push_string((fai + usize(1)).to_string());
+                      call.push_str((fai + usize(1)).to_string().as_str());
                       fai = (fai + usize(1));
                     });
                     call.push_str(")");
-                    call.push_string(&fut_close);
+                    call.push_str(fut_close.as_str());
                     call.push_str(";");
                     context.base.emitter.emit_declaration_string_line(&call);
                     if(is_call_once, {
@@ -811,14 +809,14 @@ generate_dyn_wrapper_functions :: (fn(context : &mut FunctionGenerationContext) 
                       call.push_str("return ");
                     });
                     call.push_str("box->");
-                    call.push_string(field_name.clone());
+                    call.push_str(field_name.as_str());
                     call.push_str(".call(box->");
-                    call.push_string(field_name.clone());
+                    call.push_str(field_name.as_str());
                     call.push_str(".data");
                     (ai : usize) = usize(0);
                     while(ai < ncp, {
                       call.push_str(", arg");
-                      call.push_string((ai + usize(1)).to_string());
+                      call.push_str((ai + usize(1)).to_string().as_str());
                       ai = (ai + usize(1));
                     });
                     call.push_str(");");
