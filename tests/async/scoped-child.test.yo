@@ -336,24 +336,15 @@ _not_filled :: (fn(b : &ArrayList(u8)) -> usize)({
   bad
 });
 _nested_select_read_does_not_write_after_select :: (fn(io : Io) -> unit)({
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
-  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io), ioe);
-  client := io.await(TcpStream.connect(listener.local_addr(), io), ioe);
-  server0 := io.await(listener.accept(io), ioe);
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io), io).expect("bind");
+  client := io.await(TcpStream.connect(listener.local_addr(), io), io).expect("connect");
+  server0 := io.await(listener.accept(io), io).expect("accept");
   mut(server) := Option(TcpStream).Some(server0);
   (mut(total) : usize) = usize(0);
   (mut(k) : i32) = i32(0);
   while(k < i32(20), k = (k + i32(1)), {
     // 32 bytes, no newline: the line read would keep waiting.
-    _w := io.await(client.write_str("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", io), ioe);
+    _w := io.await(client.write_str("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", io), io).expect("write");
     io.await(yield_now(io));
     s := match(
       server.take(),
