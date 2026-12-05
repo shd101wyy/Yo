@@ -592,3 +592,34 @@ test("a scoped child's handle stays in its frame and is joined on every path", {
     io.await(f(io));
   }, "cannot be boxed");
 });
+/// A scoped child bound in a nested block, a loop body or a `cond` arm is
+/// joined there. No drop of its handle is recorded for an effect escape,
+/// which no frame that holds one can take
+/// (issues/fixed/2026-12-05-a-scoped-handle-bound-in-a-nested-block-is-an-internal-compiler-error.md).
+_nested_scoped :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+  io.async({ n }(e : Io) => {
+    (mut(acc) : i32) = i32(0);
+    {
+      h := e.spawn_scoped(_ready_now(e));
+      acc = (acc + match(e.await(h.join(e)), .Some(v) => v, .None => i32(-100)));
+    };
+    (mut(i) : i32) = i32(0);
+    while(i < n, i = (i + i32(1)), {
+      h := e.spawn_scoped(_ready_now(e));
+      acc = (acc + match(e.await(h.join(e)), .Some(v) => v, .None => i32(-100)));
+    });
+    acc = (
+      acc + cond(
+        (n > i32(0)) => {
+          h := e.spawn_scoped(_ready_now(e));
+          match(e.await(h.join(e)), .Some(v) => v, .None => i32(-100))
+        },
+        true => i32(0)
+      )
+    );
+    acc
+  })
+);
+test("a scoped child bound in a nested block, a loop body or a cond arm is joined there", {
+  assert(io.await(_nested_scoped(i32(3), io)) == i32(5), "one child in the block, three in the loop, one in the arm");
+});
