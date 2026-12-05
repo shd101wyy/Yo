@@ -50,6 +50,7 @@ import("std/fmt");
 { E_COMPTIME_RUNTIME_BINDING, E_TRAIT_AS_VALUE_TYPE } :: import("../../diagnostics.yo");
 { type_implements_comptime, type_implements_runtime_full } :: import("../trait-checking.yo");
 { Exception } :: import("std/error");
+{ reject_fn_pointer_future_result } :: import("../async/await-analysis.yo");
 { evaluate_expression_raw } :: import("./expr.yo");
 { reject_annotation_naming_its_binding } :: import("../types/function.yo");
 { is_valid_variable_name, in_compile_time_fn_body, reject_malformed_mut_marker, is_bare_trait_type, trait_as_value_type_error } :: import("../utils.yo");
@@ -338,6 +339,11 @@ evaluate_binding :: (
       );
     });
     exn.throw(dyn(Box.new(trait_as_value_type_error(ast_expr_token(&lhs), &bt_trait, &`the binding \`${bt_name}\``))));
+  });
+  // A binding typed `fn(...) -> Impl(Future(...))` (rejection 4 of
+  // plans/backlog/ALLOCATION_FREE_ASYNC.md §2, E0632).
+  if(!is_compile_time_only, {
+    reject_fn_pointer_future_result(&user_defined_type, &`the binding \`${ast_expr_to_string(&lhs)}\``, ast_expr_token(&lhs), exn);
   });
   // Reject type annotations that require comptime but binding is runtime.
   // Env-aware fallback for COMPOUND comptime-only types — see the twin gate

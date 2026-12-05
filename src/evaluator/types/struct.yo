@@ -26,7 +26,7 @@ import("std/fmt");
 { EvalValue, EvalValueNode, create_type_value } :: import("../../value.yo");
 { TypeValue, TypeValueNode, register_struct_field_comptime_flags, shared_list, no_types, no_labels } :: import("../../types/definitions.yo");
 { type_of_type } :: import("../../types/hierarchy.yo");
-{ format_error_message, format_error_message_with_help } :: import("../../error.yo");
+{ format_error_message, format_error_message_with_help, with_code } :: import("../../error.yo");
 { type_to_string } :: import("../../types/string.yo");
 { Exception } :: import("std/error");
 {
@@ -47,7 +47,9 @@ import("std/fmt");
 { type_key } :: import("../../types/type-key.yo");
 { is_implicitly_unsafe_capable_file } :: import("../memory-safety.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ type_is_comptime_only_full } :: import("../trait-checking.yo");
+{ type_is_comptime_only_full, type_implements_future, extract_future_trait_from_type } :: import("../trait-checking.yo");
+{ future_slot_identity, reject_fn_pointer_future_result } :: import("../async/await-analysis.yo");
+{ E_IMPL_FUTURE_FIELD } :: import("../../diagnostics.yo");
 { _ctfe_args_equal } :: import("../calls/comptime-fn.yo");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
@@ -188,6 +190,32 @@ evaluate_struct_type :: (
     // `struct(v : Tr)` (VERDICTS-84 §4, E0625): a field has one type.
     if(!field.is_comptime && is_bare_trait_type(&field.ty), {
       exn.throw(dyn(Box.new(trait_as_value_type_error(&ast_expr_token(&arg), &type_to_string(&field.ty), &`the field \`${field.label}\``))));
+    });
+    // `struct(f : Impl(Future(T)))` (rejection 3 of
+    // plans/backlog/ALLOCATION_FREE_ASYNC.md §2, E0631): a field has one
+    // type, and a future's own type cannot be written. A field of an
+    // `io.async` instance's type (a generic struct's `T`), of an extern
+    // future or of a box names one future and is accepted.
+    if(!field.is_comptime && type_implements_future(&field.ty) && future_slot_identity(&field.ty).is_none(), {
+      out := match(extract_future_trait_from_type(&field.ty), .Some(Rc(.FutureTraitT({ output : fo }))) => type_to_string(&fo), _ => String.from("T"));
+      exn.throw(
+        dyn(
+          Box.new(
+            with_code(
+              format_error_message_with_help(
+                ast_expr_token(&arg),
+                &`The field \`${field.label}\` cannot be typed \`Impl(Future(${out}))\`: a field has one type, and \`Impl(Future(${out}))\` is the one future of a function or an \`io.async\` block, whose type cannot be written`,
+                Option(String).Some(`store a \`BoxFuture(${out})\` (\`BoxFuture.new(f)\`), or a \`JoinHandle(${out})\` for a running task (\`io.spawn(f)\`)`)
+              ),
+              E_IMPL_FUTURE_FIELD
+            )
+          )
+        )
+      );
+    });
+    // A field typed `fn(...) -> Impl(Future(...))` (rejection 4, E0632).
+    if(!field.is_comptime, {
+      reject_fn_pointer_future_result(&field.ty, &`the field \`${field.label}\``, ast_expr_token(&arg), exn);
     });
     // A reference (or atomic) object outlives any one frame, so it cannot
     // hold a `ctl` handler: the handler unwinds into the frame that installed
