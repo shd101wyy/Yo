@@ -934,7 +934,7 @@ while(i < rest.len(), i = (i + usize(1)), {
 ```yo
 { assert } :: import("std/assert");
 { yield_now } :: import("std/async/waker");
-_async :: import("std/async");
+import("std/async");
 
 fill :: (fn(buf : &mut i32, io : Io) -> Impl(Future(unit)))(
   io.async({ buf : &mut buf.* }(io : Io) => {
