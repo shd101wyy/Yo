@@ -10638,17 +10638,20 @@ _probe_operand_type :: (
 _is_lowered_async_builtin :: (fn(name : &String) -> bool)(
   (name.* == "__yo_io_async") || (name.* == "__yo_io_await") || (name.* == "__yo_io_state") || (name.* == "__yo_io_spawn") || (name.* == "__yo_io_spawn_scoped") || (name.* == "__yo_join_handle_await") || (name.* == "__yo_scoped_join_handle_await") || (name.* == "__yo_box_future_new")
 );
+/// Is `ty` the type of a builtin codegen lowers at its call?
+_is_lowered_async_builtin_type :: (fn(ty : &TypeValue) -> bool)(
+  match(
+    ty,
+    Rc(.Func({ meta : lbt_m })) => match(&lbt_m.*.*.extern_name, .Some(lbt_n) => _is_lowered_async_builtin(&lbt_n.*), .None => false),
+    _ => false
+  )
+);
 /// Rule D6's sanctioned static member: a member of a type, written through
 /// the type (`BoxFuture.new(f)`, the prelude's `impl(BoxFuture(T), new :
 /// __yo_box_future_new)`), bound to a builtin codegen lowers. Such a call is
 /// the language surface, as `io.await` is, not a runtime entry point.
 _d6_is_builtin_static_member :: (fn(callee_ty : &TypeValue, func_expr : &AstExpr, ctx : &EvalContext) -> bool)({
-  lowered := match(
-    callee_ty,
-    Rc(.Func({ meta : bsm_m })) => match(&bsm_m.*.*.extern_name, .Some(bsm_n) => _is_lowered_async_builtin(&bsm_n.*), .None => false),
-    _ => false
-  );
-  if(!lowered, {
+  if(!_is_lowered_async_builtin_type(callee_ty), {
     return(false);
   });
   match(
@@ -17031,6 +17034,31 @@ Fix: wrap the call:
         _try_find_receiver_method(&evaluated_callee, &callee_env, ctx),
         .Some(fm0) => if(_io_builtin_method_marker(&fm0.method_ty).is_some(), Option(ReceiverMethodResult).None, Option(ReceiverMethodResult).Some(fm0)),
         .None => Option(ReceiverMethodResult).None
+      );
+      // `BoxFuture.new(f)`: once the receiver is inferred (`BoxFuture(T)`),
+      // the member is a builtin codegen lowers (`__yo_box_future_new`), so
+      // the call is evaluated again as the written `BoxFuture(T).new(f)` is:
+      // the builtin's path records its marker and takes an `alloc : a`
+      // placement. The receiver and the arguments inference evaluated are not
+      // evaluated again.
+      match(
+        &method_info_opt0,
+        .Some(lb_m) => if(uc_inf.bound && _is_lowered_async_builtin_type(&lb_m.method_ty), {
+          lb_recv := ast_expr_id(&lb_m.receiver_expr);
+          mark_node_preevaluated(lb_recv);
+          (lb_pi : usize) = usize(0);
+          while(lb_pi < uc_inf.preevaluated.len(), lb_pi = (lb_pi + usize(1)), {
+            match(uc_inf.preevaluated.get(lb_pi), .Some(lb_id) => mark_node_preevaluated(lb_id), .None => ());
+          });
+          lb_out := _evaluate_function_call_unanchored(expr, env, given_type, given_value, ctx, exn);
+          unmark_node_preevaluated(lb_recv);
+          (lb_ui : usize) = usize(0);
+          while(lb_ui < uc_inf.preevaluated.len(), lb_ui = (lb_ui + usize(1)), {
+            match(uc_inf.preevaluated.get(lb_ui), .Some(lb_id) => unmark_node_preevaluated(lb_id), .None => ());
+          });
+          return(lb_out);
+        }),
+        .None => ()
       );
       // A payload retry records the callee as rewritten (`w.m` → `w.*.m`,
       // `note_rewritten_node`): the rest of the call reads it so.
