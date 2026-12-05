@@ -1457,13 +1457,30 @@ _compat_impl :: (
     // Falls back to the name when either id is absent: the simple creators
     // (`t_trait`, `t_trait_simple`) mint ids as "", and traits compared by name
     // alone kept working that way before this.
-    Rc(.TraitT(name : aname, id : aid)) => match(
+    // An associated-type binding both sides spell must agree too:
+    // `Iterator(Item := i32)` is not `Iterator(Item := bool)`, so
+    // `Dyn(Iterator(Item := bool))` is not the CTFE memo's earlier
+    // `Dyn(Iterator(Item := i32))`. A label one side leaves open is not
+    // judged here (the trait check binds it).
+    Rc(.TraitT(name : aname, id : aid, assoc_constraint_labels : aacl, assoc_constraint_types : aact)) => match(
       expected,
-      Rc(.TraitT(name : ename, id : eid)) => if(
-        (aid.len() > usize(0)) && (eid.len() > usize(0)),
-        aid.* == eid.*,
-        aname.* == ename.*
-      ),
+      Rc(.TraitT(name : ename, id : eid, assoc_constraint_labels : eacl, assoc_constraint_types : eact)) => {
+        same_trait := if(
+          (aid.len() > usize(0)) && (eid.len() > usize(0)),
+          aid.* == eid.*,
+          aname.* == ename.*
+        );
+        (ai : usize) = usize(0);
+        while(same_trait && (ai < aacl.len()), ai = (ai + usize(1)), {
+          (ej : usize) = usize(0);
+          while(same_trait && (ej < eacl.len()), ej = (ej + usize(1)), {
+            if(match(aacl.get_cloned(ai), .Some(al) => match(eacl.get_cloned(ej), .Some(el) => (al == el), .None => false), .None => false), {
+              same_trait = recur(&match(aact.get(ai), .Some(v) => v, .None => Rc.new(TypeValueNode.Unit)), &match(eact.get(ej), .Some(v) => v, .None => Rc.new(TypeValueNode.Unit)), mode, visited);
+            });
+          });
+        });
+        same_trait
+      },
       _ => false
     ),
     // SomeT: name + frame_level identity (no env resolution — `_compat_impl`

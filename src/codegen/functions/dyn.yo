@@ -21,6 +21,7 @@
 { FunctionGenerationContext } :: import("./context.yo");
 { DynImplEntry, type_key, get_type_string, dyn_slot_param_abi_string, dyn_slot_result_abi_string, dyn_concrete_func_type, dyn_concrete_c_name, dyn_impl_key_suffix, sanitize_for_c_identifier, ImplClosureCallInfo, CodegenFunctionEntry, erased_future_result_type_string } :: import("../utils/index.yo");
 { generate_drop_code_for_value } :: import("../exprs/drop-dup.yo");
+{ trait_member_type_under_bindings } :: import("../../types/substitution.yo");
 { DROP_GLUE_METHOD_LABEL } :: import("../../expr.yo");
 { dyn_impl_clone_fid, clone_fn_takes_self_by_ptr } :: import("../exprs/downcast.yo");
 { type_contains_rc_cell_or_move_only, dyn_member_is_method, dyn_member_unsafe_reason, is_destructor_trait_member, fn_abi_param_is_ptr, dyn_type_lists_clone } :: import("../../types/utils.yo");
@@ -874,7 +875,7 @@ generate_dyn_wrapper_functions :: (fn(context : &mut FunctionGenerationContext) 
                     (slot_ty : Option(TypeValue)) = match(
                       req_traits.get(mi),
                       .Some(rt) => match(
-                        rt,
+                        &rt,
                         Rc(.TraitT({ body : tfl_body })) => {
                           tfl := tfl_body.field_labels();
                           tft := tfl_body.field_types();
@@ -882,7 +883,7 @@ generate_dyn_wrapper_functions :: (fn(context : &mut FunctionGenerationContext) 
                           (sl_j : usize) = usize(0);
                           while((sl_j < tfl.len()) && sl_found.is_none(), {
                             if(match(tfl.get_cloned(sl_j), .Some(l) => (l == label), .None => false), {
-                              sl_ty := match(tft.get_cloned(sl_j), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+                              sl_ty := trait_member_type_under_bindings(&rt, &match(tft.get_cloned(sl_j), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit)));
                               if(dyn_member_is_method(&sl_ty) && dyn_member_unsafe_reason(&sl_ty).is_none(), {
                                 sl_found = Option(TypeValue).Some(sl_ty);
                               });

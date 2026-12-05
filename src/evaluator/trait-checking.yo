@@ -871,6 +871,47 @@ _assoc_synth_env :: (
   );
   Option(Environment).Some(Rc.clone(sr.expected_env))
 });
+/// The associated type `label` of `trait_type` that a type variable or an
+/// opaque `Impl(...)` type is known to have by its own bound: a target typed
+/// `Impl(Iterator(Item := i32))`, or a `T` with `where(T <: Iterator(Item :=
+/// i32))`, has `Item = i32` with no impl to read it from. `.None` when the
+/// target is no `SomeT` or no bound of that trait spells the label. An
+/// empty `trait_id` takes the label from any bound.
+_bound_assoc_type :: (fn(target_type : &TypeValue, trait_id : &String, label : &String, env : &Environment) -> Option(TypeValue))({
+  bounds := match(target_type, Rc(.SomeT({ bounds : bat_bnd })) => bat_bnd.required(), _ => return(Option(TypeValue).None));
+  match(
+    get_where_clause_constraints_for_some_type(env, target_type),
+    .Some(wcc) => {
+      (wi : usize) = usize(0);
+      while(wi < wcc.required_traits().len(), wi = (wi + usize(1)), {
+        match(wcc.required_traits().get_cloned(wi), .Some(t) => bounds.push(t), .None => ());
+      });
+    },
+    .None => ()
+  );
+  (bi : usize) = usize(0);
+  while(bi < bounds.len(), bi = (bi + usize(1)), {
+    match(
+      bounds.get_cloned(bi),
+      .Some(b) => if((trait_id.len() == usize(0)) || (_trait_type_id(&b) == trait_id.*), {
+        match(
+          &b,
+          Rc(.TraitT({ assoc_constraint_labels : bl, assoc_constraint_types : bt })) => {
+            (k : usize) = usize(0);
+            while(k < bl.len(), k = (k + usize(1)), {
+              if(match(bl.get_cloned(k), .Some(l) => (l == label.*), .None => false), {
+                return(bt.get(k));
+              });
+            });
+          },
+          _ => ()
+        );
+      }),
+      .None => ()
+    );
+  });
+  Option(TypeValue).None
+});
 /// Resolve one associated type (`label`) for `target_type` through the SAME
 /// two channels `_check_associated_type_constraints` uses: the type-trait-
 /// methods registry (durable impl-provided assoc registrations) first, then
@@ -881,8 +922,8 @@ _assoc_synth_env :: (
 resolve_assoc_type_for_target :: (
   fn(target_type : &TypeValue, label : &String, env : &Environment) -> Option(TypeValue)
 )({
-  (resolved_opt : Option(TypeValue)) = Option(TypeValue).None;
-  {
+  (resolved_opt : Option(TypeValue)) = _bound_assoc_type(target_type, &String.new(), label, env);
+  if(resolved_opt.is_none(), {
     rat_tid := type_id_or_empty(target_type);
     if(rat_tid != "", {
       rat_entries := get_assoc_type_entries(target_type, label.clone());
@@ -903,7 +944,7 @@ resolve_assoc_type_for_target :: (
         rat_i = (rat_i + usize(1));
       });
     });
-  };
+  });
   if(resolved_opt.is_none(), {
     resolved_opt = find_associated_type_from_generic_impls(target_type, label, env);
   });
@@ -955,8 +996,10 @@ _check_associated_type_constraints :: (
     // through to the GENERIC-impl registry only and reported e.g.
     // `CountIter <: Iterator(Item := A)` as unimplemented
     // (tests/iter_filter_closure — the batch `filter` where-clause).
-    (resolved_opt : Option(TypeValue)) = Option(TypeValue).None;
-    {
+    // Step 0: a type variable's or an opaque type's own bound
+    // (`Impl(Iterator(Item := i32))`) spells it.
+    (resolved_opt : Option(TypeValue)) = _bound_assoc_type(target_type, &_trait_type_id(trait_type), &label, &cur_env);
+    if(resolved_opt.is_none(), {
       atc_tid := type_id_or_empty(target_type);
       if(atc_tid != "", {
         atc_entries := get_assoc_type_entries(target_type, label.clone());
@@ -977,7 +1020,7 @@ _check_associated_type_constraints :: (
           ae_i = (ae_i + usize(1));
         });
       });
-    };
+    });
     // Step 2: the generic impl registry (see the note above).
     if(resolved_opt.is_none(), {
       resolved_opt = find_associated_type_from_generic_impls(target_type, &label, &cur_env);
@@ -2286,7 +2329,41 @@ type_implements_trait :: (
         .None => ()
       );
       if(found_req, {
-        return(TraitCheckResult(implemented : !found_neg, env : Rc.clone(env)));
+        if(found_neg, {
+          return(TraitCheckResult(implemented : false, env : Rc.clone(env)));
+        });
+        // The query's `Item := A` against the bound's own `Item := i32`:
+        // a mismatch is no implementation, a match binds `A`. A label the
+        // bound leaves unspelled stays unjudged, as before.
+        (sb_env : Environment) = Rc.clone(env);
+        match(
+          trait_type,
+          Rc(.TraitT({ assoc_constraint_labels : sb_l, assoc_constraint_types : sb_t })) => {
+            (sb_i : usize) = usize(0);
+            while(sb_i < sb_l.len(), sb_i = (sb_i + usize(1)), {
+              sb_label := match(sb_l.get_cloned(sb_i), .Some(l) => l, .None => String.new());
+              match(
+                _bound_assoc_type(&target, &_trait_type_id(trait_type), &sb_label, &sb_env),
+                .Some(sb_have) => {
+                  sb_want := match(sb_t.get(sb_i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+                  if(!are_types_compatible(&sb_have, &sb_want), {
+                    return(TraitCheckResult(implemented : false, env : Rc.clone(env)));
+                  });
+                  match(
+                    _assoc_synth_env(&sb_want, &sb_have, &sb_env),
+                    .Some(e2) => {
+                      sb_env = e2;
+                    },
+                    .None => ()
+                  );
+                },
+                .None => ()
+              );
+            });
+          },
+          _ => ()
+        );
+        return(TraitCheckResult(implemented : true, env : sb_env));
       }, {
         if(found_neg, {
           return(TraitCheckResult(implemented : false, env : Rc.clone(env)));
