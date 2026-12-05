@@ -53,6 +53,19 @@ error[E0605]: Failed to call the type. Too many members provided. Expected 1 arg
    reported as "a call of a converted function the rewrite does not reach"
    instead of becoming `try(e.await(listener.*.accept(e), e))`.
 
+## A fourth shape (E-4c-2, 2026-12-05)
+
+4. **A template string's literal text that spells the handler's name is
+   reported as a use.** `src/module-manager.yo`'s `_reject_non_unit_main`
+   holds the diagnostic text `` `… (for example: exn := Exception(throw :
+   ((err) -> { unwind(()); }));).` ``. The run reported "the handler is used
+   inside a template string's interpolation; rewrite that use by hand"
+   (`module-manager.yo:2805`), exited 1, and kept an adapter in the converted
+   definition that nothing uses. `_ev_template` searches the whole raw
+   template token (`_ev_names(&raw, &ctx.h_name)`) instead of only its
+   `${…}` interpolations. E-4c-2 dropped the unused adapter by hand. The fix
+   is to search only the interpolations; the fixture gains such a string.
+
 ## Root cause
 
 All three are in `src/fix-errors-as-values.yo`:
