@@ -26,7 +26,7 @@
 //! port = 8080
 //! `
 //! ).unwrap();
-//! println(doc.get(`server`).unwrap().get(`port`).unwrap().as_int().unwrap());
+//! println(doc.get("server").unwrap().get("port").unwrap().as_int().unwrap());
 //! println(toml.stringify(doc));
 //! ```
 //!
@@ -270,7 +270,7 @@ impl(
     Self.Array(items : ArrayList(TomlValue).new())
   ),
   /// Look up a value by key in a table. Returns `.None` if not a table or key is missing.
-  get : (fn(self : &Self, key : &String) -> Option(TomlValue))(
+  get : (fn(self : &Self, key : &str) -> Option(TomlValue))(
     match(
       self,
       .Table(keys, values) => {
@@ -289,7 +289,7 @@ impl(
     )
   ),
   /// Check whether the table contains the given key.
-  has_key : (fn(self : &Self, key : &String) -> bool)(
+  has_key : (fn(self : &Self, key : &str) -> bool)(
     self.get(key).is_some()
   ),
   /// Set `key` to `value`, returning the value it REPLACED (`.None` when the
@@ -459,14 +459,14 @@ _Parser :: struct(
 /// no two distinct key sequences can encode to the same string (a plain `.`
 /// separator would make `["a.b"]` and `["a", "b"]` collide, and TOML keeps
 /// those distinct).
-_path_key :: (fn(prefix : &String, key : &String) -> String)({
+_path_key :: (fn(prefix : &str, key : &str) -> String)({
   n := key.len().to_string();
   `${prefix}${n}:${key}`
 });
 /// Append an array-of-tables ELEMENT index to an encoded path. `@…;` cannot
 /// collide with `_path_key`'s `<len>:<key>`, which always starts with a
 /// digit.
-_path_index :: (fn(prefix : &String, idx : usize) -> String)({
+_path_index :: (fn(prefix : &str, idx : usize) -> String)({
   n := idx.to_string();
   `${prefix}@${n};`
 });
@@ -607,7 +607,7 @@ impl(
   /// How the table at `path` was created, or `.None` when this parse never
   /// created it — which for an EXISTING table means it came from an inline
   /// table value and is therefore closed.
-  kind_of : (fn(self : &mut Self, path : &String) -> Option(_TableKind))({
+  kind_of : (fn(self : &mut Self, path : &str) -> Option(_TableKind))({
     (mut(found) : Option(_TableKind)) = Option(_TableKind).None;
     mut(i) := usize(0);
     while(i < self.paths.len(), i = (i + usize(1)), {
@@ -620,7 +620,7 @@ impl(
     });
     found
   }),
-  set_kind : (fn(self : &mut Self, path : &String, kind : _TableKind) -> unit)({
+  set_kind : (fn(self : &mut Self, path : &str, kind : _TableKind) -> unit)({
     (mut(replaced) : bool) = false;
     mut(i) := usize(0);
     while(i < self.paths.len(), i = (i + usize(1)), {
@@ -634,7 +634,7 @@ impl(
     });
     cond(
       !replaced => {
-        self.paths.push(path.clone());
+        self.paths.push(path.to_owned());
         self.kinds.push(kind);
       },
       true => ()
@@ -1207,8 +1207,8 @@ _scan_token :: (fn(p : &mut _Parser) -> String)({
 /// Classify a scanned numeric token: `inf`/`nan` with an optional sign, a
 /// `0x`/`0o`/`0b` integer (no sign — TOML's prefixed integers are
 /// unsigned in the grammar), or a decimal integer/float.
-_classify_number :: (fn(tok : &String, start : usize) -> Result(TomlValue, TomlError))({
-  b := tok.to_bytes();
+_classify_number :: (fn(tok : &str, start : usize) -> Result(TomlValue, TomlError))({
+  b := String.from(tok).into_bytes();
   n := b.len();
   bad := Result(TomlValue, TomlError).Err(TomlError.InvalidNumber(pos : start));
   cond(
@@ -1627,7 +1627,7 @@ _Slot :: enum(
 );
 derive(_Slot, Copy, Clone);
 /// The position of `key` in a table's key list, or `.None`.
-_key_index :: (fn(keys : &ArrayList(String), key : &String) -> Option(usize))({
+_key_index :: (fn(keys : &ArrayList(String), key : &str) -> Option(usize))({
   mut(i) := usize(0);
   while(i < keys.len(), i = (i + usize(1)), {
     cond(
@@ -1652,14 +1652,14 @@ _slot_of :: (fn(v : &TomlValue) -> _Slot)(
 /// descends by borrow, so no part of the tree is copied out. Every path a
 /// walk follows was resolved or created by that walk, so a step that does
 /// not resolve is a parser bug, not bad input.
-_probe_at :: (fn(t : &TomlValue, steps : &ArrayList(_Step), si : usize, key : &String) -> _Slot)(
+_probe_at :: (fn(t : &TomlValue, steps : &ArrayList(_Step), si : usize, key : &str) -> _Slot)(
   cond(
     (si < steps.len()) => match(
       &steps(si),
       .Key(name) => match(
         t,
         .Table(tkeys, values) => match(
-          _key_index(&tkeys.*, &name.*),
+          _key_index(&tkeys.*, name.as_str()),
           .Some(j) => recur(&values(j), steps, si + usize(1), key),
           .None => __yo_panic("toml: a parser path names a missing key")
         ),
@@ -1703,7 +1703,7 @@ _store_at :: (
       .Key(name) => match(
         t,
         .Table(tkeys, values) => match(
-          _key_index(&tkeys.*, &name.*),
+          _key_index(&tkeys.*, name.as_str()),
           .Some(j) => {
             // Called by name, not `recur`: `recur(&mut child, …)` passes the
             // local by value in the emitted C
@@ -1762,9 +1762,9 @@ _insert_inline :: (
   mut(i) := usize(0);
   while(i < last, i = (i + usize(1)), {
     k := keys(i).clone();
-    child_path := _path_key(&path, &k);
+    child_path := _path_key(path.as_str(), k.as_str());
     match(
-      _probe_at(table, &steps, usize(0), &k),
+      _probe_at(table, &steps, usize(0), k.as_str()),
       .Missing => {
         _store_at(table, &steps, usize(0), Option(String).Some(k.clone()), TomlValue.new_table());
         dotted.push(child_path.clone());
@@ -1796,7 +1796,7 @@ _insert_inline :: (
   });
   final_key := keys(last).clone();
   match(
-    _probe_at(table, &steps, usize(0), &final_key),
+    _probe_at(table, &steps, usize(0), final_key.as_str()),
     .Missing => (),
     _ => {
       return(Result(unit, TomlError).Err(TomlError.DuplicateKey(key : final_key, pos : pos)));
@@ -1980,7 +1980,7 @@ _parse_value :: (fn(p : &mut _Parser) -> Result(TomlValue, TomlError))({
       cond(
         (tok == `true`) => Result(TomlValue, TomlError).Ok(TomlValue.Bool(true)),
         (tok == `false`) => Result(TomlValue, TomlError).Ok(TomlValue.Bool(false)),
-        true => _classify_number(&tok, start)
+        true => _classify_number(tok.as_str(), start)
       )
     }
   )
@@ -2007,18 +2007,18 @@ _walk_header_path :: (
   mut(i) := usize(0);
   while(i < upto, i = (i + usize(1)), {
     k := keys(i).clone();
-    child_path := _path_key(&path, &k);
+    child_path := _path_key(path.as_str(), k.as_str());
     (mut(next_path) : String) = child_path.clone();
     match(
-      _probe_at(root, steps, usize(0), &k),
+      _probe_at(root, steps, usize(0), k.as_str()),
       .Missing => {
         _store_at(root, steps, usize(0), Option(String).Some(k.clone()), TomlValue.new_table());
-        p.set_kind(&child_path, _TableKind.Implicit);
+        p.set_kind(child_path.as_str(), _TableKind.Implicit);
         steps.push(_Step.Key(k));
       },
       .Table => {
         extendable := match(
-          p.kind_of(&child_path),
+          p.kind_of(child_path.as_str()),
           .Some(kk) => match(
             kk,
             .Explicit => true,
@@ -2037,7 +2037,7 @@ _walk_header_path :: (
       },
       .Array(n) => {
         is_aot := match(
-          p.kind_of(&child_path),
+          p.kind_of(child_path.as_str()),
           .Some(kk2) => match(kk2, .ArrayOfTables => true, _ => false),
           .None => false
         );
@@ -2046,7 +2046,7 @@ _walk_header_path :: (
             idx := (n - usize(1));
             steps.push(_Step.Key(k));
             steps.push(_Step.Elem(idx));
-            next_path = _path_index(&child_path, idx);
+            next_path = _path_index(child_path.as_str(), idx);
           },
           true => {
             return(Result(String, TomlError).Err(TomlError.RedefinedTable(key : k, pos : pos)));
@@ -2109,8 +2109,8 @@ _parse_header :: (fn(p : &mut _Parser, root : &mut TomlValue) -> Result(unit, To
     }
   );
   k := keys(last).clone();
-  child_path := _path_key(&table_path, &k);
-  slot := _probe_at(root, &steps, usize(0), &k);
+  child_path := _path_key(table_path.as_str(), k.as_str());
+  slot := _probe_at(root, &steps, usize(0), k.as_str());
   cond(
     is_array => match(
       slot,
@@ -2118,9 +2118,9 @@ _parse_header :: (fn(p : &mut _Parser, root : &mut TomlValue) -> Result(unit, To
         mut(items) := ArrayList(TomlValue).new();
         items.push(TomlValue.new_table());
         _store_at(root, &steps, usize(0), Option(String).Some(k.clone()), TomlValue.Array(items));
-        p.set_kind(&child_path, _TableKind.ArrayOfTables);
-        elem_path := _path_index(&child_path, usize(0));
-        p.set_kind(&elem_path, _TableKind.ArrayElem);
+        p.set_kind(child_path.as_str(), _TableKind.ArrayOfTables);
+        elem_path := _path_index(child_path.as_str(), usize(0));
+        p.set_kind(elem_path.as_str(), _TableKind.ArrayElem);
         steps.push(_Step.Key(k));
         steps.push(_Step.Elem(usize(0)));
         p.cur = steps;
@@ -2128,7 +2128,7 @@ _parse_header :: (fn(p : &mut _Parser, root : &mut TomlValue) -> Result(unit, To
       },
       .Array(n) => {
         is_aot := match(
-          p.kind_of(&child_path),
+          p.kind_of(child_path.as_str()),
           .Some(kk) => match(kk, .ArrayOfTables => true, _ => false),
           .None => false
         );
@@ -2136,8 +2136,8 @@ _parse_header :: (fn(p : &mut _Parser, root : &mut TomlValue) -> Result(unit, To
           is_aot => {
             steps.push(_Step.Key(k));
             _store_at(root, &steps, usize(0), Option(String).None, TomlValue.new_table());
-            elem_path := _path_index(&child_path, n);
-            p.set_kind(&elem_path, _TableKind.ArrayElem);
+            elem_path := _path_index(child_path.as_str(), n);
+            p.set_kind(elem_path.as_str(), _TableKind.ArrayElem);
             steps.push(_Step.Elem(n));
             p.cur = steps;
             p.cur_path = elem_path;
@@ -2156,7 +2156,7 @@ _parse_header :: (fn(p : &mut _Parser, root : &mut TomlValue) -> Result(unit, To
       slot,
       .Missing => {
         _store_at(root, &steps, usize(0), Option(String).Some(k.clone()), TomlValue.new_table());
-        p.set_kind(&child_path, _TableKind.Explicit);
+        p.set_kind(child_path.as_str(), _TableKind.Explicit);
         steps.push(_Step.Key(k));
         p.cur = steps;
         p.cur_path = child_path;
@@ -2166,13 +2166,13 @@ _parse_header :: (fn(p : &mut _Parser, root : &mut TomlValue) -> Result(unit, To
         // opened by its own header; everything else — a second `[a]`, a
         // dotted key's table, an inline table — is a redefinition.
         promotable := match(
-          p.kind_of(&child_path),
+          p.kind_of(child_path.as_str()),
           .Some(kk) => match(kk, .Implicit => true, _ => false),
           .None => false
         );
         cond(
           promotable => {
-            p.set_kind(&child_path, _TableKind.Explicit);
+            p.set_kind(child_path.as_str(), _TableKind.Explicit);
             steps.push(_Step.Key(k));
             p.cur = steps;
             p.cur_path = child_path;
@@ -2207,16 +2207,16 @@ _insert_keyval :: (
   mut(i) := usize(0);
   while(i < last, i = (i + usize(1)), {
     k := keys(i).clone();
-    child_path := _path_key(&path, &k);
+    child_path := _path_key(path.as_str(), k.as_str());
     match(
-      _probe_at(root, &steps, usize(0), &k),
+      _probe_at(root, &steps, usize(0), k.as_str()),
       .Missing => {
         _store_at(root, &steps, usize(0), Option(String).Some(k.clone()), TomlValue.new_table());
-        p.set_kind(&child_path, _TableKind.Dotted);
+        p.set_kind(child_path.as_str(), _TableKind.Dotted);
       },
       .Table => {
         reopenable := match(
-          p.kind_of(&child_path),
+          p.kind_of(child_path.as_str()),
           .Some(kk) => match(kk, .Dotted => true, _ => false),
           .None => false
         );
@@ -2236,7 +2236,7 @@ _insert_keyval :: (
   });
   final_key := keys(last).clone();
   match(
-    _probe_at(root, &steps, usize(0), &final_key),
+    _probe_at(root, &steps, usize(0), final_key.as_str()),
     .Missing => (),
     _ => {
       return(Result(unit, TomlError).Err(TomlError.DuplicateKey(key : final_key, pos : pos)));
@@ -2332,19 +2332,19 @@ _parse_document :: (fn(p : &mut _Parser) -> Result(TomlValue, TomlError))({
 /// Parse a TOML document into a `TomlValue` tree (D13 — a pure transform
 /// returns a `Result`). The root is always a `.Table`; `.Err` carries the
 /// byte offset of the fault.
-parse :: (fn(input : &String) -> Result(TomlValue, TomlError))({
-  mut(p) := _Parser.new(input.to_bytes());
+parse :: (fn(input : &str) -> Result(TomlValue, TomlError))({
+  mut(p) := _Parser.new(String.from(input).into_bytes());
   _parse_document(&mut p)
 });
 export(parse);
 // ============================================================================
 // Serialization
 // ============================================================================
-_push_string :: (fn(s : &String, out : &mut ArrayList(u8)) -> unit)({
-  b := &s.*;
+_push_string :: (fn(s : &str, out : &mut ArrayList(u8)) -> unit)({
+  b := s.as_bytes();
   mut(i) := usize(0);
   while(i < b.len(), i = (i + usize(1)), {
-    out.push(b.byte_at(i));
+    out.push(b(i));
   });
 });
 _push_lit :: (fn(s : &str, out : &mut ArrayList(u8)) -> unit)({
@@ -2370,12 +2370,12 @@ _write_u_escape :: (fn(b : u8, out : &mut ArrayList(u8)) -> unit)({
 /// The writer never emits a multi-line or literal string: one output form
 /// round-trips every input form, and choosing between them would only make
 /// the output prettier, never more correct.
-_write_basic_string :: (fn(s : &String, out : &mut ArrayList(u8)) -> unit)({
+_write_basic_string :: (fn(s : &str, out : &mut ArrayList(u8)) -> unit)({
   out.push(_QUOTE);
-  b := &s.*;
+  b := s.as_bytes();
   mut(i) := usize(0);
   while(i < b.len(), i = (i + usize(1)), {
-    c := b.byte_at(i);
+    c := b(i);
     cond(
       (c == _QUOTE) => {
         out.push(_BACKSLASH);
@@ -2412,8 +2412,8 @@ _write_basic_string :: (fn(s : &String, out : &mut ArrayList(u8)) -> unit)({
   out.push(_QUOTE);
 });
 /// May `key` be written bare?
-_is_bare_key :: (fn(key : &String) -> bool)({
-  b := &key.*;
+_is_bare_key :: (fn(key : &str) -> bool)({
+  b := key.as_bytes();
   cond(
     (b.len() == usize(0)) => {
       return(false);
@@ -2424,7 +2424,7 @@ _is_bare_key :: (fn(key : &String) -> bool)({
   mut(i) := usize(0);
   while(i < b.len(), i = (i + usize(1)), {
     cond(
-      !_is_bare_key_byte(b.byte_at(i)) => {
+      !_is_bare_key_byte(b(i)) => {
         ok = false;
       },
       true => ()
@@ -2432,13 +2432,13 @@ _is_bare_key :: (fn(key : &String) -> bool)({
   });
   ok
 });
-_write_key :: (fn(key : &String, out : &mut ArrayList(u8)) -> unit)(
+_write_key :: (fn(key : &str, out : &mut ArrayList(u8)) -> unit)(
   cond(
     _is_bare_key(key) => _push_string(key, out),
     true => _write_basic_string(key, out)
   )
 );
-_key_string :: (fn(key : &String) -> String)({
+_key_string :: (fn(key : &str) -> String)({
   mut(out) := ArrayList(u8).new();
   _write_key(key, &mut out);
   String.from_bytes(out)
@@ -2497,7 +2497,7 @@ _write_f64 :: (fn(v : f64, out : &mut ArrayList(u8)) -> unit)({
       true => ()
     );
   });
-  _push_string(&text, out);
+  _push_string(text.as_str(), out);
   cond(
     needs_point => _push_lit(".0", out),
     true => ()
@@ -2515,7 +2515,7 @@ _write_datetime :: (fn(d : TomlDateTime, out : &mut ArrayList(u8)) -> unit)({
       dbuf := Array(u8, usize(32)).fill(u8(0));
       dptr := addr_of(dbuf(usize(0)));
       unsafe(snprintf((*char)(dptr), usize(32), "%04d-%02u-%02u", v.year, v.month, v.day));
-      _push_string(String.from_cstr(dptr).unwrap(), out);
+      _push_string(String.from_cstr(dptr).unwrap().as_str(), out);
     },
     true => ()
   );
@@ -2528,7 +2528,7 @@ _write_datetime :: (fn(d : TomlDateTime, out : &mut ArrayList(u8)) -> unit)({
       tbuf := Array(u8, usize(32)).fill(u8(0));
       tptr := addr_of(tbuf(usize(0)));
       unsafe(snprintf((*char)(tptr), usize(32), "%02u:%02u:%02u", v.hour, v.minute, v.second));
-      _push_string(String.from_cstr(tptr).unwrap(), out);
+      _push_string(String.from_cstr(tptr).unwrap().as_str(), out);
       cond(
         (v.nanosecond != u32(0)) => {
           fbuf := Array(u8, usize(16)).fill(u8(0));
@@ -2574,7 +2574,7 @@ _write_datetime :: (fn(d : TomlDateTime, out : &mut ArrayList(u8)) -> unit)({
             (mag % i32(3600)) / i32(60)
           )
         );
-        _push_string(String.from_cstr(optr).unwrap(), out);
+        _push_string(String.from_cstr(optr).unwrap().as_str(), out);
       }
     ),
     true => ()
@@ -2585,8 +2585,8 @@ _write_datetime :: (fn(d : TomlDateTime, out : &mut ArrayList(u8)) -> unit)({
 _write_inline :: (fn(value : &TomlValue, out : &mut ArrayList(u8)) -> unit)(
   match(
     value,
-    .Str(s) => _write_basic_string(&s.*, out),
-    .Int(n) => _push_string(n.to_string(), out),
+    .Str(s) => _write_basic_string(s.as_str(), out),
+    .Int(n) => _push_string(n.to_string().as_str(), out),
     .Float(f) => _write_f64(f.*, out),
     .Bool(b) => cond(
       b.* => _push_lit("true", out),
@@ -2613,7 +2613,7 @@ _write_inline :: (fn(value : &TomlValue, out : &mut ArrayList(u8)) -> unit)(
           (i > usize(0)) => _push_lit(", ", out),
           true => _push_lit(" ", out)
         );
-        _write_key(&keys(i), out);
+        _write_key(keys(i).as_str(), out);
         _push_lit(" = ", out);
         recur(&values(i), out);
       });
@@ -2661,7 +2661,7 @@ _is_array_of_tables :: (fn(value : &TomlValue) -> bool)(
 /// be read back into the WRONG table — the output must put every scalar
 /// before the first header. Within each pass the order is the table's own
 /// insertion order, so the rendering is a deterministic function of the tree.
-_write_table_body :: (fn(table : &TomlValue, prefix : &String, out : &mut ArrayList(u8)) -> unit)(
+_write_table_body :: (fn(table : &TomlValue, prefix : &str, out : &mut ArrayList(u8)) -> unit)(
   match(
     table,
     .Table(keys, values) => {
@@ -2671,7 +2671,7 @@ _write_table_body :: (fn(table : &TomlValue, prefix : &String, out : &mut ArrayL
         cond(
           (v.is_table() || _is_array_of_tables(&v)) => (),
           true => {
-            _write_key(&keys(i), out);
+            _write_key(keys(i).as_str(), out);
             _push_lit(" = ", out);
             _write_inline(&v, out);
             out.push(_LF);
@@ -2681,7 +2681,7 @@ _write_table_body :: (fn(table : &TomlValue, prefix : &String, out : &mut ArrayL
       mut(j) := usize(0);
       while(j < keys.len(), j = (j + usize(1)), {
         v2 := values(j).clone();
-        key_text := _key_string(&keys(j));
+        key_text := _key_string(keys(j).as_str());
         child_prefix := cond(
           prefix.is_empty() => key_text,
           true => `${prefix}.${key_text}`
@@ -2693,10 +2693,10 @@ _write_table_body :: (fn(table : &TomlValue, prefix : &String, out : &mut ArrayL
               true => ()
             );
             out.push(_LBRACKET);
-            _push_string(&child_prefix, out);
+            _push_string(child_prefix.as_str(), out);
             out.push(_RBRACKET);
             out.push(_LF);
-            recur(&v2, &child_prefix, out);
+            recur(&v2, child_prefix.as_str(), out);
           },
           _is_array_of_tables(&v2) => {
             items := match(v2.as_array(), .Some(xs) => xs, .None => ArrayList(TomlValue).new());
@@ -2707,10 +2707,10 @@ _write_table_body :: (fn(table : &TomlValue, prefix : &String, out : &mut ArrayL
                 true => ()
               );
               _push_lit("[[", out);
-              _push_string(&child_prefix, out);
+              _push_string(child_prefix.as_str(), out);
               _push_lit("]]", out);
               out.push(_LF);
-              recur(&items(k), &child_prefix, out);
+              recur(&items(k), child_prefix.as_str(), out);
             });
           },
           true => ()
@@ -2727,7 +2727,7 @@ _write_table_body :: (fn(table : &TomlValue, prefix : &String, out : &mut ArrayL
 stringify :: (fn(value : &TomlValue) -> String)({
   mut(out) := ArrayList(u8).new();
   cond(
-    value.is_table() => _write_table_body(value, String.new(), &mut out),
+    value.is_table() => _write_table_body(value, "", &mut out),
     true => _write_inline(value, &mut out)
   );
   String.from_bytes(out)

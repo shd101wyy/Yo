@@ -47,14 +47,14 @@ test("hex.encode sequential bytes", {
 });
 // ===== Decoding Tests =====
 test("hex.decode returns bytes on valid input", {
-  assert(hex.decode(``).unwrap().len() == usize(0), "empty string decodes to 0 bytes");
-  lower := hex.decode(`deadbeef`).unwrap();
+  assert(hex.decode("").unwrap().len() == usize(0), "empty string decodes to 0 bytes");
+  lower := hex.decode("deadbeef").unwrap();
   assert(lower.len() == usize(4), "deadbeef decodes to 4 bytes");
   assert(lower(usize(0)) == u8(0xDE), "first byte");
   assert(lower(usize(1)) == u8(0xAD), "second byte");
   assert(lower(usize(2)) == u8(0xBE), "third byte");
   assert(lower(usize(3)) == u8(0xEF), "fourth byte");
-  upper := hex.decode(`DEADBEEF`).unwrap();
+  upper := hex.decode("DEADBEEF").unwrap();
   assert(upper.len() == usize(4), "uppercase decodes too");
   assert(upper(usize(0)) == u8(0xDE), "first byte");
   assert(upper(usize(3)) == u8(0xEF), "fourth byte");
@@ -62,7 +62,7 @@ test("hex.decode returns bytes on valid input", {
 test("hex.decode reports WHICH error (D13)", {
   assert(
     match(
-      hex.decode(`abc`),
+      hex.decode("abc"),
       .Ok(_) => false,
       .Err(e) => match(e, .OddLength({ len }) => (len == usize(3)), _ => false)
     ),
@@ -70,7 +70,7 @@ test("hex.decode reports WHICH error (D13)", {
   );
   assert(
     match(
-      hex.decode(`xxyz`),
+      hex.decode("xxyz"),
       .Ok(_) => false,
       .Err(e) => match(e, .InvalidChar({ ch }) => (ch == u8(120)), _ => false)
     ),
@@ -86,7 +86,7 @@ test("hex roundtrip", {
   data.push(u8(0x6C));
   data.push(u8(0x6F));
   encoded := hex.encode(&data);
-  decoded := hex.decode(&encoded).unwrap();
+  decoded := hex.decode(encoded.as_str()).unwrap();
   assert(decoded.len() == usize(5), "roundtrip should preserve length");
   assert(decoded(usize(0)) == u8(0x48), "roundtrip byte 0");
   assert(decoded(usize(1)) == u8(0x65), "roundtrip byte 1");
@@ -100,7 +100,7 @@ test("hex.decode reports WHERE the bad digit was", {
   // enough to report, highlight, or skip past.
   assert(
     match(
-      hex.decode(`00ff2g11`),
+      hex.decode("00ff2g11"),
       .Ok(_) => false,
       // The 'g' is the 6th byte of the input, index 5.
       .Err(e) => match(e, .InvalidChar({ ch, pos }) => ((ch == u8(103)) && (pos == usize(5))), _ => false)
@@ -111,7 +111,7 @@ test("hex.decode reports WHERE the bad digit was", {
   // pair's — the two nibbles are read separately and each passes its position.
   assert(
     match(
-      hex.decode(`00zf`),
+      hex.decode("00zf"),
       .Ok(_) => false,
       .Err(e) => match(e, .InvalidChar({ pos }) => (pos == usize(2)), _ => false)
     ),
@@ -119,11 +119,11 @@ test("hex.decode reports WHERE the bad digit was", {
   );
   // And `pos()` gives it without matching, for the variants that have one.
   assert(
-    match(hex.decode(`0z`), .Ok(_) => false, .Err(e) => (e.pos().unwrap() == usize(1))),
+    match(hex.decode("0z"), .Ok(_) => false, .Err(e) => (e.pos().unwrap() == usize(1))),
     "EncodingError.pos() reads the offset"
   );
   assert(
-    match(hex.decode(`abc`), .Ok(_) => false, .Err(e) => e.pos().is_none()),
+    match(hex.decode("abc"), .Ok(_) => false, .Err(e) => e.pos().is_none()),
     "a whole-input length complaint has no single position"
   );
 });
