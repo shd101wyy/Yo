@@ -7,38 +7,39 @@ pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
 { String } :: import("std/string");
 { Display } :: import("std/fmt");
-{ GlobalAllocator } :: import("std/allocator");
+{ AllocOps, GlobalAllocator } :: import("std/allocator");
 // A counting allocator: forwards to the global allocator and counts the
 // blocks it holds (`live`).
 _Counts :: struct(live : usize);
-_count_alloc :: (fn(ctx : ?*void, size : usize, align : usize) -> ?*void)({
-  c := (*_Counts)(ctx.unwrap());
-  unsafe(c.*.live = (c.*.live + usize(1)));
-  GlobalAllocator.malloc(size)
-});
-_count_realloc :: (fn(ctx : ?*void, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)({
-  c := (*_Counts)(ctx.unwrap());
-  cond(
-    ptr.is_none() => {
-      unsafe(c.*.live = (c.*.live + usize(1)));
-    },
-    true => ()
-  );
-  GlobalAllocator.realloc(ptr, new_size)
-});
-_count_free :: (fn(ctx : ?*void, ptr : ?*void, size : usize, align : usize) -> unit)({
-  cond(
-    ptr.is_some() => {
-      c := (*_Counts)(ctx.unwrap());
-      unsafe(c.*.live = (c.*.live - usize(1)));
-    },
-    true => ()
-  );
-  GlobalAllocator.free(ptr);
-});
-_COUNT_VTABLE := AllocatorVTable(alloc : _count_alloc, realloc : _count_realloc, free : _count_free);
+impl(
+  _Counts,
+  AllocOps(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
+      unsafe(state.*.live = (state.*.live + usize(1)));
+      GlobalAllocator.malloc(size)
+    }),
+    realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)({
+      cond(
+        ptr.is_none() => {
+          unsafe(state.*.live = (state.*.live + usize(1)));
+        },
+        true => ()
+      );
+      GlobalAllocator.realloc(ptr, new_size)
+    }),
+    free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)({
+      cond(
+        ptr.is_some() => {
+          unsafe(state.*.live = (state.*.live - usize(1)));
+        },
+        true => ()
+      );
+      GlobalAllocator.free(ptr);
+    })
+  )
+);
 // An `Allocator` over `c`, which must outlive every block it hands out.
-_counting :: (fn(c : *_Counts) -> Allocator)(Allocator(ctx : .Some((*void)(c)), vtable : addr_of(_COUNT_VTABLE)));
+_counting :: (fn(c : *_Counts) -> Allocator)(Allocator.from_raw(c));
 test("Rc(T).new builds a cell with one owner", {
   a := Rc(i32).new(i32(42));
   assert(a.* == i32(42), "the payload");

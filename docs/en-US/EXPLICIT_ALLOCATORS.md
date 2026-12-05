@@ -215,87 +215,99 @@ sites, as anywhere else.
 
 ## Writing your own allocator
 
-An allocator is a context pointer plus a table of three functions. Both types
-are in the prelude, so they need no import; their methods (`Allocator.global()`,
-`alloc`, `free`, …) come with `std/allocator`:
+An `Allocator` is two words: a context pointer and a table of three
+functions. You write neither by hand. You implement `AllocOps` (from
+`std/allocator`) on your allocator's state, and a door builds the value:
 
-```yo
-AllocatorVTable :: struct(
-  alloc : (fn(ctx : ?*void, size : usize, align : usize) -> ?*void),
-  realloc : (fn(ctx : ?*void, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void),
-  free : (fn(ctx : ?*void, ptr : ?*void, size : usize, align : usize) -> unit)
+```yo ignore
+AllocOps :: trait(
+  alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void),
+  realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void),
+  free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)
 );
-Allocator :: struct(ctx : ?*void, vtable : *AllocatorVTable);
 ```
 
 This is interface version 2, the calls of Zig's `std.mem.Allocator`. The
 contract:
 
-- `alloc(ctx, size, align)` returns a block of at least `size` bytes aligned
-  to `align`, or `.None`. `align` is a power of two, at least 16.
-- `realloc(ctx, ptr, old_size, new_size, align)` resizes a block this
-  vtable's `alloc` returned for `old_size` bytes at `align`, keeping its first
-  `min(old_size, new_size)` bytes. On `.None` the original block is untouched
-  and still owned by the caller.
-- `free(ctx, ptr, size, align)` releases such a block. `size` and `align` are
-  the values the block was allocated (or last reallocated) with, so a
+- `alloc(state, size, align)` returns a block of at least `size` bytes
+  aligned to `align`, or `.None`. `align` is a power of two, at least 16.
+- `realloc(state, ptr, old_size, new_size, align)` resizes a block this
+  allocator's `alloc` returned for `old_size` bytes at `align`, keeping its
+  first `min(old_size, new_size)` bytes. On `.None` the original block is
+  untouched and still owned by the caller.
+- `free(state, ptr, size, align)` releases such a block. `size` and `align`
+  are the values the block was allocated (or last reallocated) with, so a
   size-class allocator, such as a pool, needs no header of its own.
 - A block can be freed on another thread (an `Arc` dropped there), so an
   allocator shared across threads makes its `free` thread-safe.
-- The callbacks may allocate: a creation without an `alloc` argument goes to
-  the global allocator wherever it runs, so it never calls back into yours.
+- The calls may allocate: a creation without an `alloc` argument goes to the
+  global allocator wherever it runs, so it never calls back into yours.
   Get memory for the blocks you hand out from `GlobalAllocator` or from a
   buffer you own, as the example below does.
+
+There are two doors:
+
+| Call | Takes | Checked |
+| --- | --- | --- |
+| `Allocator.from(&STATE)` | a module-level binding (`::`, or `:=` without `mut`) whose type is `Sync` | The compiler rejects a local (E0923), a `mut` module-level binding (E0916) and a type that is not `Sync` (E0602). Such a state lives as long as the program, so the value and its blocks can go anywhere. |
+| `Allocator.from_raw(p)` | a raw pointer to any state: a local, a field | Nothing. The state must outlive every block it hands out and every copy of the value, and must not move while either exists. |
+
+Each implementor gets one table, which both doors share, so two values over
+one state are `same`.
 
 Your functions never see the owner prefix: `std/allocator` asks your `alloc`
 for the prefix (`max(16, align)` bytes) plus what the caller wanted, aligned
 to `max(16, align)`, and manages the prefix itself. A reference-counted cell
 placed by an `alloc` argument carries 16 more bytes in front of the owner,
 recording the cell's size and alignment for its release, so its prefix is
-`max(32, align)` bytes. Implementing an allocator handles raw pointers, so the
-file needs `pragma(Pragma.AllowUnsafe);`. Using one, through an `alloc`
-argument, does not.
+`max(32, align)` bytes. Implementing `AllocOps` handles raw pointers, so the
+file needs `pragma(Pragma.AllowUnsafe);`. Using an allocator, through an
+`alloc` argument, does not, and neither does `Allocator.from`.
 
-A counting allocator that forwards to the global allocator:
+A counting allocator that forwards to the global allocator, over a local
+state:
 
 ```yo
 pragma(Pragma.AllowUnsafe);
 { println } :: import("std/fmt");
-{ GlobalAllocator } :: import("std/allocator");
+{ AllocOps, GlobalAllocator } :: import("std/allocator");
 { memcpy } :: import("std/libc/string");
 
 Point :: struct(x : i32, y : i32);
-_Counts :: struct(allocs : usize, frees : usize);
+Counts :: struct(allocs : usize, frees : usize);
 
 // The global allocator's aligned family serves every alignment, and is told
 // the alignment again on release.
-_count_alloc :: (fn(ctx : ?*void, size : usize, align : usize) -> ?*void)({
-  c := (*_Counts)(ctx.unwrap());
-  unsafe(c.*.allocs = (c.*.allocs + usize(1)));
-  GlobalAllocator.aligned_alloc(align, size)
-});
-_count_realloc :: (fn(ctx : ?*void, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(
-  match(
-    GlobalAllocator.aligned_alloc(align, new_size),
-    .Some(q) => {
-      n := cond((old_size < new_size) => old_size, true => new_size);
-      unsafe(memcpy(q, ptr.unwrap(), n));
+impl(
+  Counts,
+  AllocOps(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
+      unsafe(state.*.allocs = (state.*.allocs + usize(1)));
+      GlobalAllocator.aligned_alloc(align, size)
+    }),
+    realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(
+      match(
+        GlobalAllocator.aligned_alloc(align, new_size),
+        .Some(q) => {
+          n := cond((old_size < new_size) => old_size, true => new_size);
+          unsafe(memcpy(q, ptr.unwrap(), n));
+          GlobalAllocator.aligned_free(ptr);
+          .Some(q)
+        },
+        .None => .None
+      )
+    ),
+    free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)({
+      unsafe(state.*.frees = (state.*.frees + usize(1)));
       GlobalAllocator.aligned_free(ptr);
-      .Some(q)
-    },
-    .None => .None
+    })
   )
 );
-_count_free :: (fn(ctx : ?*void, ptr : ?*void, size : usize, align : usize) -> unit)({
-  c := (*_Counts)(ctx.unwrap());
-  unsafe(c.*.frees = (c.*.frees + usize(1)));
-  GlobalAllocator.aligned_free(ptr);
-});
-_COUNT_VTABLE := AllocatorVTable(alloc : _count_alloc, realloc : _count_realloc, free : _count_free);
 
 main :: (fn() -> unit)({
-  counts := _Counts(allocs : usize(0), frees : usize(0));
-  a := Allocator(ctx : .Some((*void)(addr_of(counts))), vtable : addr_of(_COUNT_VTABLE));
+  mut(counts) := Counts(allocs : usize(0), frees : usize(0));
+  a := Allocator.from_raw(addr_of(counts));
   {
     p := Rc.new(Point(x : i32(3), y : i32(4)), alloc : .Some(a));
     println(`${p.*.x}`);
@@ -305,9 +317,10 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-The vtable must outlive every block it handed out, which a module-level `:=`
-binding does. The context must too: here `counts` lives until `main` returns,
-after the inner block released `p`.
+`counts` lives until `main` returns, after the inner block released `p`,
+which is what `from_raw` asks. A state declared at module level
+(`COUNTS := …`, with atomic counters to make the type `Sync`) would use
+`Allocator.from(&COUNTS)` instead, and the compiler would check it.
 
 ## The low-level `Allocator` API
 
