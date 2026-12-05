@@ -19,7 +19,6 @@ externs :: import("std/sys/externs");
 { sleep } :: import("std/sys/timer");
 { Instant } :: import("std/time/instant");
 { Duration } :: import("std/time/duration");
-{ Exception, IoExn } :: import("std/error");
 { env } :: import("std/env");
 { AF_INET, IPPROTO_TCP, TCP_NODELAY } :: import("std/sys/socket");
 { getsockname } :: import("std/sys/sockinfo");
@@ -130,8 +129,6 @@ _echo_bench :: (fn(conns : usize, rounds : usize, key : &(str, static), io : Io)
   tcp.free_sockaddr(laddr);
 });
 main :: (fn(io : Io) -> unit)({
-  exn := Exception(throw : (_e -> unwind(())));
-
   // --- socketpair ping-pong, every op completing at once ----------------------
   // AF_UNIX, not TCP: the backends' per-op overhead, not a network stack.
   sv := (*i32)(MaybeUninit(Array(i32, usize(2))).new().as_ptr());
@@ -196,7 +193,7 @@ main :: (fn(io : Io) -> unit)({
   t1 := Instant.now();
   i = usize(0);
   while(i < TIMER_TICKS, {
-    io.await(sleep(u64(0), io), IoExn(io : io, exn : exn));
+    io.await(sleep(u64(0), io), io);
     i = (i + usize(1));
   });
   timer_us := Instant.now().duration_since(t1).as_micros();
@@ -217,8 +214,8 @@ main :: (fn(io : Io) -> unit)({
   t2 := Instant.now();
   i = usize(0);
   while(i < FILE_ITERS, {
-    io.await(write_string(&path, &data, io), IoExn(io : io, exn : exn));
-    io.await(read_to_string(&path, io), IoExn(io : io, exn : exn));
+    match(io.await(write_string(&path, &data, io), io), .Ok(_) => (), .Err(_) => return(()));
+    match(io.await(read_to_string(&path, io), io), .Ok(_) => (), .Err(_) => return(()));
     i = (i + usize(1));
   });
   file_us := Instant.now().duration_since(t2).as_micros();
