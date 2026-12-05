@@ -584,14 +584,15 @@ SAME tree (one built before a merge silently drops the other side's changes).
 - the verification hello world in `scripts/install.sh` and `scripts/install.ps1`;
 - the post-install smokes in `.github/workflows/install-scripts.yml` (POSIX and Windows);
 - the bundle smokes in `.github/workflows/release.yml`;
-- the recursion probe in `scripts/bootstrap/probe-stack-sizing.sh`.
+- the recursion probe in `scripts/bootstrap/probe-stack-sizing.sh`;
+- compiled only: the Docker default-seccomp probe in `test.yml`, `scripts/build-site.yo` (the `docs-site`
+  job) and `scripts/bench/io-budget.yo` / `io-bench.yo` (the I/O budget job).
 
 Their own workflows are path-filtered or release-only, so a removed language form would break the
 installer for users (`issues/fixed/installer-verification-snippet-is-outside-every-per-pr-gate.md`).
 `scripts/check-embedded-yo.sh <path-to-yo>` extracts, compiles and runs each and compares its stdout; it
-is GATE 8 of `gates_fast.sh`. **A language sweep must grep scripts and workflows too.**
-`scripts/build-site.yo` is Yo outside the checked directories as well: `test.yml`'s `docs-site` job
-compiles it (with stage-1, or the seed on a docs-only change). Sweep it by hand.
+is GATE 8 of `gates_fast.sh`. **A language sweep must grep scripts and workflows too**, and every other
+`scripts/**.yo` is checked by nothing.
 
 ## Bootstrap fixpoint
 

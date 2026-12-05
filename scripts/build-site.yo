@@ -30,7 +30,7 @@ pragma(Pragma.AllowUnsafe);
 { FileType, create_dir_all, read_dir, remove_dir, remove_file } :: import("std/fs/dir");
 { Command } :: import("std/process/command");
 { exit } :: import("std/libc/stdlib");
-{ Exception, IoExn } :: import("std/error");
+{ AnyError } :: import("std/error");
 { markdown_to_html, Options, default_options } :: import("markdown-yo");
 
 GITHUB_REPO :: "https://github.com/shd101wyy/Yo";
@@ -53,9 +53,8 @@ _git :: (fn(root : String, git_args : ArrayList(String), io : Io) -> Option(Stri
     );
     i = (i + usize(1));
   });
-  // Any process failure unwinds _git with None (TS try/catch-to-undefined).
-  silent := Exception(throw : (_err -> unwind(Option(String).None)));
-  out := io.await(cmd.output(io), IoExn(io : io, exn : silent));
+  // Any process failure is None (TS try/catch-to-undefined).
+  out := match(io.await(cmd.output(io), io), .Ok(o) => o, .Err(_e) => return(Option(String).None));
   if(!out.status.success(), Option(String).None, {
     s := String.from_bytes(out.stdout.clone());
     t := s.trim();
@@ -521,14 +520,14 @@ ${body_html}
 });
 
 // ── Filesystem helpers ───────────────────────────────────────────────
-_copy_file :: (fn(src : String, dest : String, ie : IoExn) -> unit)({
+_copy_file :: (fn(src : String, dest : String, io : Io) -> Result(unit, AnyError))({
   // Binary-safe: assets include PNGs — `read_to_string` validates UTF-8 and
   // dies on them ("stream contained malformed data").
-  _n := ie.io.await(copy(Path.new(src.clone()), Path.new(dest.clone()), ie.io), ie);
-  ()
+  _n := try(io.await(copy(&Path.new(&src), &Path.new(&dest), io), io));
+  .Ok(())
 });
-_remove_dir_recursive :: (fn(dir : String, ie : IoExn) -> unit)({
-  entries := ie.io.await(read_dir(Path.new(dir.clone()), ie.io), ie);
+_remove_dir_recursive :: (fn(dir : String, io : Io) -> Result(unit, AnyError))({
+  entries := try(io.await(read_dir(&Path.new(&dir), io), io));
   (mut(i) : usize) = usize(0);
   while(i < entries.len(), {
     match(
@@ -537,9 +536,9 @@ _remove_dir_recursive :: (fn(dir : String, ie : IoExn) -> unit)({
         child := `${dir}/${e.file_name}`;
         match(
           e.file_type,
-          .Directory => recur(child, ie),
+          .Directory => try(recur(child, io)),
           _ => {
-            ie.io.await(remove_file(Path.new(child.clone()), ie.io), ie);
+            try(io.await(remove_file(&Path.new(&child), io), io));
           }
         );
       },
@@ -547,12 +546,12 @@ _remove_dir_recursive :: (fn(dir : String, ie : IoExn) -> unit)({
     );
     i = (i + usize(1));
   });
-  ie.io.await(remove_dir(Path.new(dir.clone()), ie.io), ie);
-  ()
+  try(io.await(remove_dir(&Path.new(&dir), io), io));
+  .Ok(())
 });
-_dir_size_kb :: (fn(dir : String, ie : IoExn) -> u64)({
+_dir_size_kb :: (fn(dir : String, io : Io) -> Result(u64, AnyError))({
   (mut(total) : u64) = u64(0);
-  entries := ie.io.await(read_dir(Path.new(dir.clone()), ie.io), ie);
+  entries := try(io.await(read_dir(&Path.new(&dir), io), io));
   (mut(i) : usize) = usize(0);
   while(i < entries.len(), {
     match(
@@ -562,12 +561,12 @@ _dir_size_kb :: (fn(dir : String, ie : IoExn) -> u64)({
         match(
           e.file_type,
           .Directory => {
-            total = (total + recur(child, ie));
+            total = (total + try(recur(child, io)));
           },
           _ => {
             // Size from metadata — reading CONTENTS died on binary assets
             // (read_to_string validates UTF-8; the tree has PNGs).
-            md := ie.io.await(metadata(Path.new(child.clone()), ie.io), ie);
+            md := try(io.await(metadata(&Path.new(&child), io), io));
             total = (total + u64(md.len()));
           }
         );
@@ -576,13 +575,13 @@ _dir_size_kb :: (fn(dir : String, ie : IoExn) -> u64)({
     );
     i = (i + usize(1));
   });
-  total
+  .Ok(total)
 });
 /// Inject the "← Home" link into a generated doc page's sidebar header.
-_inject_home_link :: (fn(file : String, home_href : &(str, static), ie : IoExn) -> unit)({
-  file_exists := ie.io.await(exists(Path.new(file.clone()), ie.io), ie.io);
+_inject_home_link :: (fn(file : String, home_href : &(str, static), io : Io) -> Result(unit, AnyError))({
+  file_exists := io.await(exists(&Path.new(&file), io), io);
   if(file_exists, {
-    content := ie.io.await(read_to_string(Path.new(file.clone()), ie.io), ie);
+    content := try(io.await(read_to_string(&Path.new(&file), io), io));
     marker := String.from("<div class=\"sidebar-header\">");
     link := `<a href="${home_href}" style="display:block;margin-bottom:8px;font-size:0.85em;color:var(--text-secondary);text-decoration:none;">← Home</a>`;
     match(
@@ -592,33 +591,30 @@ _inject_home_link :: (fn(file : String, home_href : &(str, static), ie : IoExn) 
         updated.push_string(content.substring(usize(0), at + marker.len()));
         updated.push_string(`\n  ${link}`);
         updated.push_string(content.substring(at + marker.len(), content.len()));
-        ie.io.await(write_string(Path.new(file.clone()), &updated, ie.io), ie);
+        try(io.await(write_string(&Path.new(&file), &updated, io), io));
       },
       .None => ()
     );
   });
-  ()
+  .Ok(())
 });
 
 // ── Main ─────────────────────────────────────────────────────────────
-main :: (fn(io : Io) -> unit)({
-  exn := Exception(
-    throw : (
-      err -> {
-        eprintln(`build-site: error: ${err.*.to_string()}`);
-        unsafe(exit(int(1)));
-        unwind();
-      }
-    )
-  );
-  ie := IoExn(io : io, exn : exn);
+main :: (fn(io : Io) -> unit)(
+  match(
+    _build_site(io),
+    .Ok(_) => (),
+    .Err(err) => {
+      eprintln(`build-site: error: ${err.*.to_string()}`);
+      unsafe(exit(int(1)));
+    }
+  )
+);
+_build_site :: (fn(io : Io) -> Result(unit, AnyError))({
   root := match(
     current_dir(),
     .Ok(p) => p.to_string(),
-    .Err(e) => {
-      exn.throw(dyn(Box.new(`build-site: cannot determine cwd: ${e}`)));
-      String.new()
-    }
+    .Err(e) => return(.Err(dyn(Box.new(`build-site: cannot determine cwd: ${e}`))))
   );
   (mut(output_dir) : String) = `${root}/site`;
   (mut(site_version) : Option(String)) = Option(String).None;
@@ -679,14 +675,14 @@ main :: (fn(io : Io) -> unit)({
   println(String.from("Building documentation site..."));
   println(`  Output: ${output_dir}`);
   // Clean and create the output directory.
-  out_exists := io.await(exists(Path.new(output_dir.clone()), io), io);
+  out_exists := io.await(exists(&Path.new(&output_dir), io), io);
   if(out_exists, {
-    _remove_dir_recursive(output_dir.clone(), ie);
+    try(_remove_dir_recursive(output_dir.clone(), io));
   });
-  io.await(create_dir_all(Path.new(output_dir.clone()), io), ie);
+  try(io.await(create_dir_all(&Path.new(&output_dir), io), io));
   // ── Step 1: README.md → homepage ──
   println(String.from("\n[1/3] Rendering homepage from README.md..."));
-  readme_src := io.await(read_to_string(Path.new(`${root}/README.md`), io), ie);
+  readme_src := try(io.await(read_to_string(&Path.new(&`${root}/README.md`), io), io));
   (mut(opts) : Options) = default_options();
   opts.html = true;
   opts.enable_subscript = true;
@@ -705,14 +701,14 @@ main :: (fn(io : Io) -> unit)({
   readme_html = _rewrite_attr(readme_html.clone(), "href", github_blob.clone(), false);
   readme_html = _rewrite_attr(readme_html.clone(), "src", github_blob.clone(), true);
   homepage := _wrap_homepage(String.from("Yo Programming Language"), readme_html, _homepage_css(), site_version.clone(), github_blob.clone());
-  io.await(write_string(Path.new(`${output_dir}/index.html`), &homepage, io), ie);
+  try(io.await(write_string(&Path.new(&`${output_dir}/index.html`), &homepage, io), io));
   println(String.from("  ✓ index.html"));
   // ── Step 2: static assets ──
   println(String.from("\n[2/3] Copying static assets..."));
   logo := `${root}/Yo_logo.png`;
-  logo_exists := io.await(exists(Path.new(logo.clone()), io), io);
+  logo_exists := io.await(exists(&Path.new(&logo), io), io);
   if(logo_exists, {
-    _copy_file(logo.clone(), `${output_dir}/Yo_logo.png`, ie);
+    try(_copy_file(logo.clone(), `${output_dir}/Yo_logo.png`, io));
     println(String.from("  ✓ Yo_logo.png"));
   });
   // Installers at the site ROOT — FAIL LOUDLY if missing: a silently absent
@@ -724,11 +720,11 @@ main :: (fn(io : Io) -> unit)({
   while(ii < installers.len(), {
     inst := match(installers.get_cloned(ii), .Some(x) => x, .None => String.new());
     src := `${root}/scripts/${inst}`;
-    src_exists := io.await(exists(Path.new(src.clone()), io), io);
+    src_exists := io.await(exists(&Path.new(&src), io), io);
     if(!src_exists, {
-      exn.throw(dyn(Box.new(`build-site: scripts/${inst} is missing. The published site would serve a 404 at /${inst}, and the documented one-liner pipes that into a shell. Refusing to build.`)));
+      return(.Err(dyn(Box.new(`build-site: scripts/${inst} is missing. The published site would serve a 404 at /${inst}, and the documented one-liner pipes that into a shell. Refusing to build.`))));
     });
-    _copy_file(src.clone(), `${output_dir}/${inst}`, ie);
+    try(_copy_file(src.clone(), `${output_dir}/${inst}`, io));
     println(`  ✓ ${inst}`);
     ii = (ii + usize(1));
   });
@@ -748,18 +744,18 @@ main :: (fn(io : Io) -> unit)({
     },
     .None => ()
   );
-  doc_status := io.await(doc_cmd.status(io), ie);
+  doc_status := try(io.await(doc_cmd.status(io), io));
   if(!doc_status.success(), {
-    exn.throw(dyn(Box.new(`build-site: '${yo_bin} doc std/' failed with exit code ${doc_status.code().to_string()}`)));
+    return(.Err(dyn(Box.new(`build-site: '${yo_bin} doc std/' failed with exit code ${doc_status.code().to_string()}`))));
   });
   println(String.from("  ✓ Standard library docs generated"));
   // Post-process: "← Home" links in the sidebar headers.
-  _inject_home_link(`${std_out}/index.html`, "../index.html", ie);
+  try(_inject_home_link(`${std_out}/index.html`, "../index.html", io));
   module_dir := `${std_out}/module`;
-  module_dir_exists := io.await(exists(Path.new(module_dir.clone()), io), io);
+  module_dir_exists := io.await(exists(&Path.new(&module_dir), io), io);
   (mut(module_count) : usize) = usize(0);
   if(module_dir_exists, {
-    entries := io.await(read_dir(Path.new(module_dir.clone()), io), ie);
+    entries := try(io.await(read_dir(&Path.new(&module_dir), io), io));
     module_count = entries.len();
     (mut(mi) : usize) = usize(0);
     while(mi < entries.len(), {
@@ -767,7 +763,7 @@ main :: (fn(io : Io) -> unit)({
         entries.get_cloned(mi),
         .Some(e) => {
           if(e.file_name.ends_with(".html"), {
-            _inject_home_link(`${module_dir}/${e.file_name}`, "../../index.html", ie);
+            try(_inject_home_link(`${module_dir}/${e.file_name}`, "../../index.html", io));
           });
         },
         .None => ()
@@ -779,8 +775,8 @@ main :: (fn(io : Io) -> unit)({
   println(String.from("\n✓ Site built successfully!"));
   println(`  Homepage: ${output_dir}/index.html`);
   println(`  Std docs: ${std_out}/index.html (${module_count.to_string()} modules)`);
-  size_kb := (_dir_size_kb(output_dir.clone(), ie) / u64(1024));
+  size_kb := (try(_dir_size_kb(output_dir.clone(), io)) / u64(1024));
   println(`  Total size: ${size_kb.to_string()} KB`);
-  ()
+  .Ok(())
 });
 export(main);

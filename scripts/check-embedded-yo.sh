@@ -164,5 +164,32 @@ awk "/cat > \"\\\$WORK\/probe.yo\" <<'YO'\$/{f=1;next} f&&/^YO\$/{exit} f" \
   scripts/bootstrap/probe-stack-sizing.sh > "$WORK/probe_stack.yo"
 check "probe-stack-sizing.sh probe" "ok, sum = 125000750000" "$WORK/probe_stack.yo"
 
-echo "EMBEDDED_YO: sites=$((2 + 2 + site_count + 1)) failures=$fails"
+# Compiled, not run: CI runs these only where this box cannot (a Docker
+# container as root; the site build; the I/O budget and bench jobs), and none
+# is under the directories `yo check` and the suites cover. E-3b removed the
+# `IoExn` forms all four used and develop went red on two jobs
+# (issues/fixed/2026-12-05-yo-compiled-by-ci-outside-the-checked-directories-kept-the-removed-ioexn-forms.md).
+compiles() {
+  label=$1 src=$2
+  if [ ! -s "$src" ]; then
+    fail "$label: extraction produced nothing — the surrounding markers moved; update this script"
+    return
+  fi
+  if ! "$YO" compile "$src" --skip-c-compiler -o "$WORK/compile-only" > "$WORK/compile-only.log" 2>&1; then
+    fail "$label: does not compile"
+    sed 's/^/    /' "$WORK/compile-only.log"
+    return
+  fi
+  echo "ok: $label (compiles)"
+}
+awk "/cat > \/tmp\/probe.yo <<'EOF'\$/{f=1;next} f&&/^ *EOF\$/{exit} f" \
+  .github/workflows/test.yml > "$WORK/docker_probe.raw"
+dedent "$WORK/docker_probe.raw" > "$WORK/docker_probe.yo"
+compiles "test.yml Docker default-seccomp probe" "$WORK/docker_probe.yo"
+compile_only_files="scripts/build-site.yo scripts/bench/io-budget.yo scripts/bench/io-bench.yo"
+for f in $compile_only_files; do
+  compiles "$f" "$f"
+done
+
+echo "EMBEDDED_YO: sites=$((2 + 2 + site_count + 1 + 1 + $(echo $compile_only_files | wc -w))) failures=$fails"
 [ "$fails" = "0" ] || exit 1

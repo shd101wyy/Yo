@@ -14,7 +14,6 @@ externs :: import("std/sys/externs");
 { malloc } :: GlobalAllocator;
 { sleep } :: import("std/sys/timer");
 { panic } :: import("std/assert");
-{ Exception, IoExn } :: import("std/error");
 
 N_ECHO :: usize(200);
 N_TIMERS :: usize(50);
@@ -54,8 +53,6 @@ _echo_side :: (fn(fd : i32, server : bool, rounds : usize, io : Io) -> Impl(Futu
 _syscalls :: (fn() -> u64)(externs.__yo_io_stats_kernel_enters() + externs.__yo_io_stats_io_syscalls());
 
 main :: (fn(io : Io) -> unit)({
-  exn := Exception(throw : (_e -> unwind(())));
-
   // --- Budget A: an N-round socketpair ping-pong whose every op can complete
   // at once (each send precedes its recv) is LINEAR in the syscall total —
   // no storms, batching preserved. Expected: ONE syscall per op on both
@@ -123,7 +120,7 @@ main :: (fn(io : Io) -> unit)({
   before = _syscalls();
   i = usize(0);
   while(i < N_TIMERS, {
-    io.await(sleep(u64(1), io), IoExn(io : io, exn : exn));
+    io.await(sleep(u64(1), io), io);
     i = (i + usize(1));
   });
   b_delta := (_syscalls() - before);
@@ -147,7 +144,7 @@ main :: (fn(io : Io) -> unit)({
   parked := tcp.recv(parked_a, buf, usize(64), i32(0), io);
   before = _syscalls();
   before_zt := externs.__yo_io_stats_zero_timeout_enters();
-  io.await(sleep(u64(150), io), IoExn(io : io, exn : exn));
+  io.await(sleep(u64(150), io), io);
   c_delta := (_syscalls() - before);
   c_zt := (externs.__yo_io_stats_zero_timeout_enters() - before_zt);
   println(`budget C (150 ms blocked window, one parked recv): syscalls=${c_delta} zero_timeout=${c_zt} (both must be <= 8)`);
