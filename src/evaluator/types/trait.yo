@@ -849,7 +849,7 @@ _evaluate_trait_field :: (
       old_self_trait_type := ctx.self_trait_type.clone();
       ctx.self_type = .Some(Rc.clone(self_type));
       ctx.self_trait_type = .Some(Rc.clone(trait_ty));
-      // A `?=` default implements the member it defaults: it owes the
+      // A function value bound to the member implements it: it owes the
       // member's contract.
       old_inherited_contract := ctx.inherited_contract.clone();
       ctx.inherited_contract = match(
@@ -952,8 +952,17 @@ _evaluate_trait_field :: (
       old_self_trait_type := ctx.self_trait_type.clone();
       ctx.self_type = .Some(Rc.clone(self_type));
       ctx.self_trait_type = .Some(Rc.clone(trait_ty));
+      // A `?=` default implements the member it defaults: it owes the
+      // member's contract.
+      old_dv_inherited_contract := ctx.inherited_contract.clone();
+      ctx.inherited_contract = match(
+        trait_ty,
+        Rc(.TraitT(_, _, dv_tid, _, _, _)) => inherited_contract_for(dv_tid, &label_str, &field_expected_ty_opt, ast_expr_id(&dv_expr)),
+        _ => Option(InheritedContract).None
+      );
       evaluated_dv_gout := ArrayList(AstExpr).new();
       evaluated_dv_gerr := evaluate_expression_guarded(&dv_expr, env_mut, ctx, &mut evaluated_dv_gout);
+      ctx.inherited_contract = old_dv_inherited_contract;
       ctx.expected_type = old_expected_type.clone();
       ctx.self_type = old_self_type;
       ctx.self_trait_type = old_self_trait_type;
