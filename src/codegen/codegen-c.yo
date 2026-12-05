@@ -17,7 +17,7 @@
 { read_file_sync } :: import("../manifest.yo");
 { Emitter } :: import("../emitter.yo");
 { is_newtype_type } :: import("../types/guards.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 { Environment } :: import("../env.yo");
 { EvalContext, force_pending_count } :: import("../evaluator/context.yo");
 { CodeGenContext, set_on_demand_declare_fn, can_optimize_as_nullable_pointer, can_optimize_as_simple_enum, std_io_type } :: import("./utils/index.yo");
@@ -292,7 +292,7 @@ static inline void __yo_sm_pools_drain(void) {
 /// 4 MB keeps every such small program at N=1 while large programs still
 /// saturate the core count.
 MIN_CHUNK_BYTES :: usize(4194304);
-compile_module :: (fn(module_value : &EvalValue, info : &mut ExprInfoTable, target : &TargetInfo, allocator : &String, heap_size : usize, max_frame_size : usize, debug_heap : bool, debug_parallelism : bool, debug_async_await : bool, is_library : bool, eval_ctx : &mut EvalContext, module_env : &Environment, exn : Exception, chunk_parts_out : &mut ArrayList(String), emit_chunks : usize, chunk_auto_cap : usize, chunk_by_module : bool, code_spill_path : &String, line_directives : bool, line_c_name : &String, chunk_name_base : &String, code_spilled_out : &mut usize) -> ArrayList(String))({
+compile_module :: (fn(module_value : &EvalValue, info : &mut ExprInfoTable, target : &TargetInfo, allocator : &String, heap_size : usize, max_frame_size : usize, debug_heap : bool, debug_parallelism : bool, debug_async_await : bool, is_library : bool, eval_ctx : &mut EvalContext, module_env : &Environment, chunk_parts_out : &mut ArrayList(String), emit_chunks : usize, chunk_auto_cap : usize, chunk_by_module : bool, code_spill_path : &String, line_directives : bool, line_c_name : &String, chunk_name_base : &String, code_spilled_out : &mut usize) -> Result(ArrayList(String), AnyError))({
   // Emitters record their errors (codegen_fatal, codegen_user_error); each
   // emission phase below ends with `raise_codegen_error(exn)`, which throws
   // the first one through this compile's exn (a clean rc=1).
@@ -375,7 +375,7 @@ compile_module :: (fn(module_value : &EvalValue, info : &mut ExprInfoTable, targ
     debug_knob(`YO_CODEGEN_KEEP`),
     .Some(keep_path) => {
       keep := HashSet(usize).new();
-      keep_text := String.from_bytes(match(read_file_sync(&keep_path), .Ok(v) => v, .Err(err) => exn.throw(err)));
+      keep_text := String.from_bytes(match(read_file_sync(&keep_path), .Ok(v) => v, .Err(err) => return(.Err(err))));
       keep_lines := keep_text.split(String.from("\n"));
       (kli : usize) = usize(0);
       while(kli < keep_lines.len(), {
@@ -432,7 +432,7 @@ typedef enum {
   // one, so freeing them drops their RC fields (runtime calls header.dispose_fn). The
   // RC-function synthesis is deferred until here; it runs with the threaded ctx/exn. Must precede
   // function declarations + constructor emission (which read get_dispose_function_for_type).
-  collect_dispose_methods(&mut ctx.base, eval_ctx, module_env, info, exn);
+  try(collect_dispose_methods(&mut ctx.base, eval_ctx, module_env, info));
   // A `Drop` body, and every function only it reaches, is first registered by
   // the dispose synthesis, after the type walk above: walk their types (which
   // registers the closures they construct), and synthesize the disposes of
@@ -444,7 +444,7 @@ typedef enum {
     fns_before := ctx.base.functions.len();
     types_before := ctx.base.types.len();
     collect_types_of_registered_functions(&mut ctx.base, info, &mut type_walked_fns, Option(SkipEmissionFn).Some(should_skip_function_codegen));
-    collect_dispose_methods(&mut ctx.base, eval_ctx, module_env, info, exn);
+    try(collect_dispose_methods(&mut ctx.base, eval_ctx, module_env, info));
     dispose_round = ((ctx.base.functions.len() != fns_before) || (ctx.base.types.len() != types_before));
   });
   collect_pointer_pointees(&mut ctx.base);
@@ -477,7 +477,7 @@ typedef enum {
   });
   // Second pass: type declarations (runtime preamble + topo-sorted types).
   generate_type_declarations(&mut ctx.base);
-  raise_codegen_error(exn);
+  try(raise_codegen_error());
   profile_memory_mark("emit: type declarations");
   // Upcast target impls first (they re-key with the rest), then re-key dyn
   // impls to C names (now available), then emit dyn box types.
@@ -515,7 +515,7 @@ static Slice_uint8_t_u42_ __yo_args;
   // The native Io's prototype (and table), ahead of every entry point that
   // calls `__yo_io_native()`.
   emit_io_native_declarations(&mut ctx.base);
-  raise_codegen_error(exn);
+  try(raise_codegen_error());
   profile_memory_mark("emit: function declarations");
   // Register Impl(Fn) closure → impl-fn mappings BEFORE function bodies, so a
   // specialized callee whose body calls a closure (e.g. Thread.spawn →
@@ -523,7 +523,7 @@ static Slice_uint8_t_u42_ __yo_args;
   register_impl_closure_call_mappings(&mut ctx);
   // Fourth pass: function bodies (the dispatcher was registered above).
   generate_all_functions(&mut ctx);
-  raise_codegen_error(exn);
+  try(raise_codegen_error());
   profile_memory_mark("emit: function bodies");
   // Dyn dispatch scaffolding (box ctor/dispose, wrapper functions, typeid
   // vtables, and RC drop).
@@ -536,7 +536,7 @@ static Slice_uint8_t_u42_ __yo_args;
   // Deferred async-block implementations (resume / set_effect / dispose / ctor),
   // after all regular + dyn functions to avoid nesting.
   generate_deferred_async_blocks(&mut ctx);
-  raise_codegen_error(exn);
+  try(raise_codegen_error());
   profile_memory_mark("emit: deferred async blocks");
   // Module-level mutable variable declarations (file-scope statics). Emitted for
   // both executable and library builds so the C symbols exist. Returns the
@@ -555,7 +555,7 @@ static Slice_uint8_t_u42_ __yo_args;
   // Type-tag dispose dispatch switch.
   emit_dispose_dispatch(&mut ctx.base);
   emit_sm_pools(&mut ctx.base, ctx.uses_async);
-  raise_codegen_error(exn);
+  try(raise_codegen_error());
   // Per-type value-enum drop/dup functions (exprs/drop-dup.yo
   // `_value_enum_rc_fn`): the prototypes name no type, so they go to the
   // headers, ahead of every caller; the definitions need the complete enum
@@ -662,6 +662,6 @@ static Slice_uint8_t_u42_ __yo_args;
   scope_release_report();
   ctx.base.emitter.close_code_spill();
   code_spilled_out.* = ctx.base.emitter.code_spilled_bytes;
-  ctx.base.emitter.sections()
+  .Ok(ctx.base.emitter.sections())
 });
 export(emit_dispose_dispatch, compile_module);

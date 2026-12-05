@@ -193,34 +193,34 @@ test("format_coded_error carries the raise site's code with no span block", {
 test("codegen_fatal records an E1301-coded diagnostic", {
   clear_codegen_error();
   codegen_fatal(`emitter reached a builtin with the wrong arity`);
-  exn := Exception(
-    throw : (
-      err -> {
-        clear_codegen_error();
-        match(
-          downcast(&err.*, YoError),
-          .Some(ye) => match(
-            ye.diagnostics.get_cloned(usize(0)),
-            .Some(d) => {
-              match(
-                &d.code,
-                .Some(c) => assert(c.* == "E1301", `the ICE is E1301, got ${c}`),
-                .None => assert(false, "the ICE carries no code")
-              );
-              assert(
-                d.message.contains(String.from("internal compiler error")),
-                "the ICE prefix is kept"
-              );
-            },
-            .None => assert(false, "a diagnostic group must have an entry")
-          ),
-          .None => assert(false, `the ICE must be a coded YoError, got: ${err.*}`)
-        );
-        unwind(());
-      }
-    )
+
+  match(
+    raise_codegen_error(),
+    .Ok(v) => v,
+    .Err(err) => {
+      clear_codegen_error();
+      match(
+        downcast(&err.*, YoError),
+        .Some(ye) => match(
+          ye.diagnostics.get_cloned(usize(0)),
+          .Some(d) => {
+            match(
+              &d.code,
+              .Some(c) => assert(c.* == "E1301", `the ICE is E1301, got ${c}`),
+              .None => assert(false, "the ICE carries no code")
+            );
+            assert(
+              d.message.contains(String.from("internal compiler error")),
+              "the ICE prefix is kept"
+            );
+          },
+          .None => assert(false, "a diagnostic group must have an entry")
+        ),
+        .None => assert(false, `the ICE must be a coded YoError, got: ${err.*}`)
+      );
+      return(());
+    }
   );
-  raise_codegen_error(exn);
   assert(false, "raise_codegen_error must throw once an error is recorded");
 });
 // ─── the code field renders as [EXXXX] (filled by P2) ────────────────────────
