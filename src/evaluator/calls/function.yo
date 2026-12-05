@@ -10671,10 +10671,26 @@ _no_method_receiver_type :: (fn(func_expr : &AstExpr, ctx : &EvalContext) -> Str
   )
 );
 /// The help line of a method miss (`_no_method_message`): the Rust-name hints
-/// of plans/backlog/STD_RUST_ALIGNMENT.md §3.6 that apply to the receiver.
-_no_method_help :: (fn(func_expr : &AstExpr, ctx : &EvalContext) -> Option(String))(
-  float_method_import_hint(&_no_method_receiver_type(func_expr, ctx))
-);
+/// of plans/backlog/STD_RUST_ALIGNMENT.md §3.6 that apply to the receiver, and
+/// for the `into_iter()` a `for` lowers to (R-FOR), what the loop can walk
+/// instead: a `String` has no `IntoIterator`, its walks are `chars()` and
+/// `bytes()`.
+_no_method_help :: (fn(func_expr : &AstExpr, ctx : &EvalContext) -> Option(String))({
+  recv_ty_str := _no_method_receiver_type(func_expr, ctx);
+  is_for_walk := (
+    match(
+      func_expr,
+      Rc(.FnCall(_, _, Rc(a), _, _)) => match(a.get_cloned(usize(1)), .Some(m) => (ast_expr_to_string(&m) == "into_iter"), .None => false),
+      _ => false
+    ) && for_desugar_site_of(&ast_expr_token(func_expr)).is_some()
+  );
+  cond(
+    is_for_walk => .Some(
+      `\`for(xs, …)\`, \`for(&xs, …)\` and \`for(&mut xs, …)\` walk what \`into_iter()\` returns, and \`${recv_ty_str}\` implements no \`IntoIterator\`. Walk a \`String\`'s characters with \`for(s.chars(), c => …)\` and its bytes with \`for(s.bytes(), b => …)\`.`
+    ),
+    true => float_method_import_hint(&recv_ty_str)
+  )
+});
 _no_method_message :: (fn(func_expr : &AstExpr, ctx : &EvalContext) -> String)({
   recv_ty_str := _no_method_receiver_type(func_expr, ctx);
   method_name := match(
