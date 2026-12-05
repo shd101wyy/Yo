@@ -282,9 +282,10 @@ main :: (fn(io : Io) -> unit)({
 ```
 
 `Future` cannot be listed in a `Dyn`:
-`Dyn(Future(T, E))` is E0614 in every position. One future is typed `Impl(Future(T, E))` (a
-parameter, a result or a struct field). Several different tasks go into one collection as their
-handles: spawn each and keep an `ArrayList(JoinHandle(T))`, which `join_all` and `race` take.
+`Dyn(Future(T, E))` is E0614 in every position. One future is typed `Impl(Future(T))` (a
+parameter or a result). Several different futures go into one collection boxed, as
+`ArrayList(BoxFuture(T))` (below), or, already running, as their handles: spawn each and keep an
+`ArrayList(JoinHandle(T))`, which `join_all` and `race` take.
 
 ```yo
 { ArrayList } :: import("std/collections/array-list");
@@ -296,6 +297,68 @@ main :: (fn(io : Io) -> unit)({
   hs.push(io.spawn(one(io), io));
   hs.push(io.spawn(add(i32(41), io), io));
   rs := io.await(join_all(hs, io), io); // ArrayList(Option(i32)): .Some(1), .Some(42)
+});
+export(main);
+```
+
+#### One future per slot, and `BoxFuture`
+
+`Impl(Future(T))` is one concrete future, chosen at compile time, like every `Impl(Trait)`:
+every `io.async` block is a type of its own. A slot that would hold the futures of two
+different blocks is an error, with the erased future as its repair:
+
+- two arms of a `cond` or `match`, a reassigned local, or two `return`s of one function that
+  give one slot two different futures (E0630);
+- a struct field typed `Impl(Future(T))` (E0631);
+- a `Dyn(Fn(...))`, or a `Dyn` method, that returns `Impl(Future(T))`, and a function-pointer
+  type `fn(...) -> Impl(Future(T))` written for a parameter, a result, a binding, a field or a
+  type argument (E0632). An `Impl(Fn(...) -> Impl(Future(T)))` parameter is one closure or
+  function, specialized at each call, and is accepted;
+- an `io.async` future that awaits itself by value, directly or through other futures
+  (E0936): its frame would contain its own frame.
+
+`BoxFuture(T)` holds any future whose output is `T`: one owning pointer to a block laid out
+like a task, which carries its own table, so it is not a `Dyn` (Rust's
+`Pin<Box<dyn Future<Output = T>>>`). `BoxFuture.new(f)` allocates the block and moves `f`'s
+captures in without starting it, and `alloc : .Some(a)` places the block in an allocator
+`a`. `io.await(b)` starts it in its block, `io.spawn(b)` makes that block the task without a
+second allocation, and a box dropped cold drops `f`'s captures and frees the block. A
+recursive call is boxed, and `yo fix` writes that repair for E0936:
+
+```yo
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+{ yield_now } :: import("std/async/waker");
+
+one :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));
+later :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async({ n }(io : Io) => {
+    io.await(yield_now(io));
+    n + i32(1)
+  })
+);
+fib :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async({ n }(io : Io) => cond(
+    (n < i32(2)) => n,
+    true => (io.await(BoxFuture.new(fib(n - i32(1), io))) + io.await(BoxFuture.new(fib(n - i32(2), io))))
+  ))
+);
+
+main :: (fn(io : Io) -> unit)({
+  mut(jobs) := ArrayList(BoxFuture(i32)).new(); // two bodies, not started
+  jobs.push(BoxFuture.new(one(io)));
+  jobs.push(BoxFuture.new(later(i32(41), io)));
+  (mut(sum) : i32) = i32(0);
+  while(true, {
+    match(
+      jobs.pop(),
+      .Some(b) => {
+        sum = (sum + io.await(b));
+      },
+      .None => break
+    );
+  });
+  println(`${sum} ${io.await(fib(i32(10), io))}`); // 43 55
 });
 export(main);
 ```
@@ -820,7 +883,7 @@ count_down :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
     (io : Io) =>
       cond(
         (n == i32(0)) => i32(0),
-        true => (io.await(count_down(n - i32(1), io), io) + i32(1))
+        true => (io.await(BoxFuture.new(count_down(n - i32(1), io))) + i32(1))
       )
   )
 );
@@ -832,11 +895,11 @@ main :: (fn(io : Io) -> unit)({
 export(main);
 ```
 
-Every level is its own future, and all of them stay alive until the innermost
-one completes, so memory grows linearly with the depth. Measured on Linux
-x86-64: 100,000 levels peak at 35 MB, 1,000,000 levels at 316 MB
-(about 310 bytes per level; no stack overflow, since the futures live on the
-heap).
+The recursive call is boxed (`BoxFuture.new`): a frame cannot contain its own
+frame, so an unboxed recursive await is E0936, and `yo fix` writes the box.
+Every level is its own block, and all of them stay alive until the innermost
+one completes, so memory grows linearly with the depth (no stack overflow,
+since the blocks live on the heap).
 
 When the depth is data-dependent (a directory tree, a graph), keep an explicit
 worklist instead: one future in total, and the pending work is an `ArrayList`.
@@ -977,6 +1040,58 @@ while(i < rest.len(), i = (i + usize(1)), {
 completion or abort wakes (a park made through the task's `io`, with
 `__yo_join_wait_add` from `std/sys/externs`); `race`, `timeout` and `select`
 add several tasks to one wait.
+
+### Scoped children: `io.spawn_scoped`
+
+`io.spawn_scoped(f)` starts `f` as a child of the calling task and returns a
+`ScopedJoinHandle(T)`. The child runs in the frame that started it, so `f`
+may borrow that frame's locals, and its handle is bound to the frame:
+
+- it is written directly in an `io.async` body whose row is `Io` and that
+  catches no unwind (elsewhere E0939; in a body that takes a handler bundle,
+  E0940);
+- a value that holds the handle (the handle, the future `h.join(io)`
+  returns, a block that captured `h`) is bound with `:=`, lent, joined,
+  awaited, captured by an `io.async` body or passed to a combinator's future
+  slot, and never returned, stored, boxed, assigned to an existing place or
+  passed by value elsewhere (E0909);
+- it is joined on every path out of the block that binds it,
+  `io.await(h.join(io))`, and a path where it would be dropped is E0938 at
+  that exit (the end of the block, a `return`, a `break`, a `continue`, a
+  `try`). To stop work that is no longer wanted, call `h.abort()` and then
+  join: the join waits until the child's I/O can no longer write into what it
+  borrows;
+- while the handle is live, the places `f` borrows stay frozen.
+
+An aborted parent drops the handle in its abort walk, which aborts the child
+and waits until it retires. A task that must outlive the frame is
+`io.spawn(f)`, whose `JoinHandle` can be returned and stored.
+
+```yo
+{ assert } :: import("std/assert");
+{ yield_now } :: import("std/async/waker");
+_async :: import("std/async");
+
+fill :: (fn(buf : &mut i32, io : Io) -> Impl(Future(unit)))(
+  io.async({ buf : &mut buf.* }(io : Io) => {
+    io.await(yield_now(io));
+    buf.* = i32(42);
+  })
+);
+outer :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    mut(x) := i32(0);
+    h := io.spawn_scoped(fill(&mut x, io)); // the child borrows `x`
+    _r := io.await(h.join(io)); // joined before `x` is read again
+    x
+  })
+);
+
+main :: (fn(io : Io) -> unit)({
+  assert(io.await(outer(io)) == i32(42), "the child wrote through its borrow");
+});
+export(main);
+```
 
 ### Timeouts and select over borrowing Futures
 
@@ -1312,9 +1427,9 @@ copies, and calling it again with the same future reuses one.
 1. **The value and the cell**: `io.async(fn)` returns the closure's captures by value, like a
    closure; nothing is allocated. The first `io.await` or `io.spawn` of the future hands them to
    the block's constructor, which allocates the state machine (from a per-type pool) and moves
-   them in. A future dropped before it starts drops its captures and never allocates. A slot that
-   erases its future — a struct field typed `Impl(Future(T, E))`, the result of a function
-   pointer or of a `Dyn(Fn(...))` call — holds the started cell. The cell is on the heap because:
+   them in. A future dropped before it starts drops its captures and never allocates. A
+   `BoxFuture(T)` is allocated by `BoxFuture.new`, cold, and its await or spawn starts it in that
+   block. The cell is on the heap because:
 
    - Futures suspend and resume across C stack frames — the state machine must outlive the frame that created it
    - The event loop queues continuations as `(resume_fn, state_machine_ptr)` pairs — stable addresses are required
@@ -1344,8 +1459,8 @@ copies, and calling it again with the same future reuses one.
    `Io`, its locals across awaits) is built in the parent's await slot, a union shared by every
    await of the parent, and the parent's step runs the child's step directly. A child with no
    await runs in C locals of the parent's step. An abort of the parent drops the child's locals
-   with its own. A future with another row (one that names a handler type), a recursive one,
-   and one awaited through an erased slot keep their own cell. `YO_ASYNC_EMBED=0` at compile
+   with its own. A future with another row (one that names a handler type) keeps its own cell,
+   and a boxed one (`BoxFuture`, which every recursion is) its block. `YO_ASYNC_EMBED=0` at compile
    time turns the embedding off. `yo compile --max-frame-size N` fails the C compile when any
    frame (a cell's or an embedded one) is larger than `N` bytes, naming the block's source line.
 

@@ -106,7 +106,7 @@ int32_t r = d.vtable->speak(d.data);
 
 只有这些方法拥有虚表槽位。通过 `Dyn` 调用其他方法会在调用处报错 E0614（`yo explain E0614`）。带有按值 `self` 方法的 trait 完全不能放到 `Dyn` 后面，无论载荷是什么：按值接收操作数的运算符 trait（`LogicalNot`、`Neg`、`Add` 等）都在此列。
 
-`Future` 同样不能出现在 `Dyn` 中，任何位置都不行（在写出该类型的地方报 E0614）。future 本身就是指向其状态机的一个指针，await 或 spawn 会消耗它（`io.await(f, e)`、`io.spawn(f, e)`）。单个 future 的类型写作 `Impl(Future(T, E))`。多个不同的运行中任务保存为 `JoinHandle(T)`：逐个 spawn，把句柄收集到 `ArrayList(JoinHandle(T))` 中，`std/async` 中的 `join_all` 和 `race` 接受这个列表。
+`Future` 同样不能出现在 `Dyn` 中，任何位置都不行（在写出该类型的地方报 E0614）。future 本身就是指向其状态机的一个指针，await 或 spawn 会消耗它（`io.await(f)`、`io.spawn(f)`）。单个 future 的类型写作 `Impl(Future(T))`；任何输出为 `T` 的 future 擦除后是 `BoxFuture(T)`，它的块自带函数表，因此多个不同的、尚未启动的 future 保存为 `ArrayList(BoxFuture(T))`。多个不同的运行中任务保存为 `JoinHandle(T)`：逐个 spawn，把句柄收集到 `ArrayList(JoinHandle(T))` 中，`std/async` 中的 `join_all` 和 `race` 接受这个列表。
 
 ```yo ignore
 Sp :: trait(speak : (fn(self : &Self) -> i32), me : (fn(self : &Self) -> Self));
@@ -380,9 +380,9 @@ use_mk :: (fn(generic(G : Type), mk : &Impl(Fn(x : i32) -> G), v : i32, where(G 
 ```
 
 要在一个槽里存放闭包结果各不相同的函数，请返回 `Box(Dyn(Fn(...)))`（一种装箱
-表示）。不被拒绝的情形：`Impl(Future(...))`（每个 future 都是指向状态机的
-同一种指针，所以 `fn(x : i32, io : Io) -> Impl(Future(i32, Io))` 是合法的参数
-类型）；`comptime(f)` 参数（按值特化）；局部标注
+表示）。结果为 `Impl(Future(...))` 的函数指针类型或 `Dyn` 同样会被拒绝
+（E0632）：它背后的每个函数都返回自己函数体的 future；这样的槽返回被擦除的
+future `BoxFuture(T)`。不被拒绝的情形：`comptime(f)` 参数（按值特化）；局部标注
 `(h : (fn(x : i32) -> Impl(Fn() -> i32))) = mk`，它取 `mk` 自己的函数类型，
 就像 `Impl(Fn(...))` 标注取其闭包的类型一样（之后用闭包结果不同的函数执行
 `h = other` 会报 E0601）。
