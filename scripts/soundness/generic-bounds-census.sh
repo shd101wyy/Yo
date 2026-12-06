@@ -15,10 +15,15 @@
 # binder is listed in a `duck(...)` clause. `resolved` is what the evaluator
 # found at the site, so `bound` with `resolved=0` (classes op, method, smember,
 # field) is a correctly bounded use the trial cannot resolve today.
-# `direct=0`: the receiver is a type built from a type variable (`Option(T)`),
-# judged by what the evaluator resolved. `site` and `owner` are relative to
-# the cwd; `owner` is the signature whose trial reached the site (a nested
-# closure's owner is the outermost trial). With the knob off nothing prints.
+# The census judges a site whose receiver IS a type variable (`direct=1`).
+# It does not judge two kinds, which the table keeps out of its counts:
+# `direct=0`, a receiver that is a type BUILT from one (`x.unwrap()` on an
+# `Option(T)`: the line carries what the evaluator resolved), and
+# `verdict=indirect`, a type built from one passed where the callee requires a
+# bound (`Option(T)` into `where(U <: Clone)`: a blanket impl decides).
+# `site` and `owner` are relative to the cwd; `owner` is the signature whose
+# trial reached the site (a nested closure's owner is the outermost trial).
+# With the knob off nothing prints.
 #
 # This script runs `yo check` with the knob on over each target and prints, per
 # target, the sites by class and verdict, and the signatures that need a bound
@@ -95,7 +100,8 @@ export YO OUT STD
 
 # report <file with distinct [gb] lines> : the sites by class and verdict.
 # A site is counted under each verdict it printed (a body can be trialled with
-# different binders); the `missing` column is the sweep's size.
+# different binders); the `missing` column is the sweep's size. Sites the
+# census does not judge are counted apart and in no verdict.
 report() {
   awk '
     function val(tok,   a) { split(tok, a, "="); return a[2] }
@@ -110,34 +116,40 @@ report() {
         else if ($i ~ /^owner=/) owner = val($i)
       }
       key = cls SUBSEP site
-      if (ver == "missing") {
+      if (ver == "indirect") ind[key] = 1
+      else if (dir == "0") built[key] = 1
+      else if (ver == "missing") {
         miss[key] = 1
-        if (owner != "-" && owner != "") { sigof[key] = owner; sigs[owner] = 1 }
-      } else if (ver == "bound") bnd[key] = 1
-      else if (ver == "duck") { dck[key] = 1; if (owner != "-" && owner != "") ducksig[owner] = 1 }
-      if (ver == "bound" && res == "0" && dir == "1" && (cls == "op" || cls == "method" || cls == "smember" || cls == "field")) unres[key] = 1
-      if (dir == "0") { ind[key] = 1; if (ver == "bound") indb[key] = 1 }
+        if (owner != "-" && owner != "") sigs[owner] = 1
+      } else if (ver == "bound") {
+        bnd[key] = 1
+        if (res == "0" && (cls == "op" || cls == "method" || cls == "smember" || cls == "field")) unres[key] = 1
+      } else if (ver == "duck") {
+        dck[key] = 1
+        if (owner != "-" && owner != "") ducksig[owner] = 1
+      }
       seen[key] = 1
     }
     END {
       n = split("op method field smember ctor conv copy callee", classes, " ")
-      printf("   %-22s %8s %8s %8s %16s %18s\n", "class", "missing", "bound", "duck", "bound-unresolved", "indirect(miss/bnd)")
-      tm = tb = td = tu = tim = tib = 0
+      printf("   %-10s %8s %8s %8s %16s %12s %10s\n", "class", "missing", "bound", "duck", "bound-unresolved", "built-from", "indirect")
+      tm = tb = td = tu = tk = ti = 0
       for (c = 1; c <= n; c++) {
-        m = b = d = u = im = ib = 0
-        for (k in seen) {
-          if (index(k, classes[c] SUBSEP) != 1) continue
-          if (k in miss) m++
-          if (k in bnd) b++
-          if (k in dck) d++
-          if (k in unres) u++
-          if (k in ind) { im++; if (k in indb) ib++ }
+        m = b = d = u = k = q = 0
+        for (key in seen) {
+          if (index(key, classes[c] SUBSEP) != 1) continue
+          if (key in miss) m++
+          if (key in bnd) b++
+          if (key in dck) d++
+          if (key in unres) u++
+          if (key in built) k++
+          if (key in ind) q++
         }
-        tm += m; tb += b; td += d; tu += u; tim += im; tib += ib
-        if (m + b + d > 0)
-          printf("   %-22s %8d %8d %8d %16d %8d/%d\n", classes[c], m, b, d, u, im, ib)
+        tm += m; tb += b; td += d; tu += u; tk += k; ti += q
+        if (m + b + d + k + q > 0)
+          printf("   %-10s %8d %8d %8d %16d %12d %10d\n", classes[c], m, b, d, u, k, q)
       }
-      printf("   %-22s %8d %8d %8d %16d %8d/%d\n", "total", tm, tb, td, tu, tim, tib)
+      printf("   %-10s %8d %8d %8d %16d %12d %10d\n", "total", tm, tb, td, tu, tk, ti)
       nsig = 0
       for (o in sigs) { nsig++; f = o; sub(/:[0-9]+:[0-9]+$/, "", f); file[f]++ }
       printf("   signatures with a missing-bound site (the duck candidates): %d\n", nsig)
