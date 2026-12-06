@@ -90,3 +90,15 @@ A new versioned hash (`yo1-sha256-…`) built the way Go's `h1:` is: one line pe
 ## Test (to land with the fix)
 
 A `tests/internal/fetch.test.yo` case hashing the three pairs above (as directories built in `temp_dir()`) and asserting each pair differs. It fails today (each pair is equal).
+
+## Fix (v0.2.85, PACKAGE_SOURCES_AND_MIRRORS stage 1 item 1)
+
+`compute_content_hash` (`src/fetch.yo`) is now the yo1 hash: one line `<hex sha256 of the bytes>  <path>\n` per file, sorted by path, hashed again into `yo1-sha256-<hex>`; every file counts, dot-directories included; no CR-LF folding (`_extract_tree` checks out with `-c core.autocrlf=false -c core.eol=lf`); a path holding a newline is an error. It also returns the hashed `size`. `yo.lock` is format 3 (`integrity = "yo1-sha256-…"`, `size = …`).
+
+Mode bits are NOT hashed, unlike the fix direction above (Fable ruling 2026-12-04, adopted): the filesystem cannot report git's executable bit on Windows (the CRT synthesises it from the extension), and builds re-hash the store from the filesystem, so a hash carrying the bit would give a Windows host another value for the same tree (markdown-yo's tree has eleven executable scripts). Instead a store tree carries no mode bits either: `set_tree_writable` lands every file `0444` and every directory `0555`, so two commits that differ only in a `chmod +x` share one store directory and neither decides what the other is served. A dependency's script runs through its interpreter.
+
+A fourth way, found while fixing (read, not reproduced on 0.2.82): the old hash read a symbolic link's target bytes, so a link and a plain file could hash alike, and a real link in a store tree lets a module read leave the hashed tree. `_extract_tree` now checks out with `-c core.symlinks=false` (a link becomes a plain file holding its target, as on a host without symlinks), and a link found in a tree is a hash error.
+
+A format 2 lock is still read: its `sha256-…` trees are verified with the old hash (`compute_v2_content_hash`), `yo install` rewrites the lock as format 3, and `yo build` and `--locked` leave it alone. That reading stays only while the seed writes format 2, since CI runs the seed's `yo install --locked` on the repository's own `yo.lock`.
+
+Tests: `tests/internal/fetch.test.yo` (the three pairs hash apart; the line format against an independently computed value; a symlink in a tree is an error; a landed tree is exactly `0444`/`0555`), `tests/package-tree-hash.test.yo` (a pinned yo1 value for a tree with a `100755` script, run by every native leg), `tests/cli-cases/install-tree-hash-distinct` (the six packages above land in six store directories, and two remotes differing only in an executable bit share a seventh with no executable file in the store; the v0.2.83 seed prints `store trees: 3` for the six).

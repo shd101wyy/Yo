@@ -5,6 +5,7 @@ import("std/fmt");
   get_global_cache_dir,
   get_store_dir,
   store_tree_dir,
+  is_v2_integrity,
   store_verified_marker,
   get_git_mirrors_dir,
   url_key,
@@ -23,37 +24,46 @@ HEX64 :: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 test("get_store_dir: <root>/store/sha256", {
   assert(get_store_dir(String.from("/c")) == "/c/store/sha256", "store dir");
 });
-test("store_tree_dir: sha256-<64 hex> maps to <root>/store/sha256/<hex>", {
-  r := store_tree_dir(String.from("/c"), `sha256-${HEX64}`);
+test("store_tree_dir: yo1-sha256-<64 hex> maps to <root>/store/sha256/<hex>", {
+  r := store_tree_dir(String.from("/c"), `yo1-sha256-${HEX64}`);
   match(
     r,
     .Ok(d) => assert(d == `/c/store/sha256/${HEX64}`, "tree dir is the hex under the store"),
     .Err(m) => panic(`unexpected error: ${m}`)
   );
 });
-test("store_tree_dir: a value without the sha256- prefix is an error naming it", {
+test("store_tree_dir: a lock v2 sha256-<64 hex> maps to the same place", {
+  match(
+    store_tree_dir(String.from("/c"), `sha256-${HEX64}`),
+    .Ok(d) => assert(d == `/c/store/sha256/${HEX64}`, "the v2 tree dir"),
+    .Err(m) => panic(`unexpected error: ${m}`)
+  );
+  assert(is_v2_integrity(`sha256-${HEX64}`), "sha256- is a v2 value");
+  assert(!is_v2_integrity(`yo1-sha256-${HEX64}`), "yo1-sha256- is not");
+});
+test("store_tree_dir: a value without a known prefix is an error naming it", {
   match(
     store_tree_dir(String.from("/c"), String.from(HEX64)),
     .Ok(_) => panic("accepted a bare hex"),
-    .Err(m) => assert(m.contains(String.from("does not start with \"sha256-\"")), &m)
+    .Err(m) => assert(m.contains(String.from("does not start with \"yo1-sha256-\"")), &m)
   );
 });
 test("store_tree_dir: a short hash is an error", {
   match(
-    store_tree_dir(String.from("/c"), String.from("sha256-abc")),
+    store_tree_dir(String.from("/c"), String.from("yo1-sha256-abc")),
     .Ok(_) => panic("accepted a short hash"),
     .Err(m) => assert(m.contains(String.from("64 lowercase hex digits")), &m)
   );
 });
 test("store_tree_dir: uppercase or non-hex digits are an error (no path escape)", {
-  mut(bad) := String.from("sha256-");
+  mut(bad) := String.from("yo1-sha256-");
   bad.push_str("../../../../../../../../../../../../../../../../../../../../../../../../../../../../../../../../////////");
   match(
     store_tree_dir(String.from("/c"), &bad),
     .Ok(_) => panic("accepted a path-escaping value"),
     .Err(m) => assert(m.contains(String.from("64 lowercase hex digits")), &m)
   );
-  mut(upper) := String.from("sha256-");
+  mut(upper) := String.from("yo1-sha256-");
   upper.push_str("0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef");
   match(
     store_tree_dir(String.from("/c"), &upper),
