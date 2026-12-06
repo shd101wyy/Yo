@@ -484,11 +484,11 @@ from the moment that argument is evaluated until the call returns. So:
   `eat` consumed it. Compute such an argument before the call:
   `n := eat(a.clone()); sync(&mut a, n)`.
 - Two places one call lends may not overlap when one of them is lent `&mut`
-  (E0910): `s.push_string(&s)`, `f(&mut p, &p.name)` and `swap(&mut x, &mut x)`
+  (E0910): `s.push_str(s.as_str())`, `f(&mut p, &p.name)` and `swap(&mut x, &mut x)`
   are rejected, because the callee would write one while reading the other.
   Two `&` lends may overlap, and disjoint fields are independent
   (`f(&mut p.a, &p.b)`). Copy one side first:
-  `t := s.clone(); s.push_string(&t)`.
+  `t := s.clone(); s.push_str(t.as_str())`.
 
 ### Re-pointing: the cursor walk
 
@@ -1042,7 +1042,7 @@ says who owns it: `Box(Dyn(Trait))` owns it, `Rc(Dyn(Trait))` shares it, and
 
 ### Futures
 
-- A future is move-only. `io.await(f, io)` and `io.spawn(f, io)` consume it;
+- A future is move-only. `io.await(f)` and `io.spawn(f)` consume it;
   a future cannot be awaited twice.
 - The `io.async` body is a by-value `FnOnce`: it owns its captures.
 - A future may borrow. A function whose future captures its `&`/`&mut`
@@ -1053,7 +1053,7 @@ says who owns it: `Box(Dyn(Trait))` owns it, `Rc(Dyn(Trait))` shares it, and
 { assert } :: import("std/assert");
 
 Counter :: struct(n : i32);
-bump :: (fn(c : &mut Counter, io : Io) -> Impl(Future(unit, Io)))(
+bump :: (fn(c : &mut Counter, io : Io) -> Impl(Future(unit)))(
   io.async({ c : &mut c.* }(io : Io) => {
     c.n = (c.n + i32(1));
   })
@@ -1062,7 +1062,7 @@ bump :: (fn(c : &mut Counter, io : Io) -> Impl(Future(unit, Io)))(
 main :: (fn(io : Io) -> unit)({
   mut(c) := Counter(n : i32(0));
   f := bump(&mut c, io); // f borrows c until its last use
-  io.await(f, io); // a write of c before this line is E0911
+  io.await(f); // a write of c before this line is E0911
   assert(c.n == i32(1), "the future wrote c");
 });
 export(main);
@@ -1149,7 +1149,8 @@ Run tests under `--sanitize address` when a change leans on the borrow rules.
 | match on an owned value | consumes; `match(&x, …)` borrows | default binding modes |
 | closure capture | capture list `{ x, &y, &mut z }` | `move` or inferred |
 | trait object | `Box(Dyn(Trait))`, `Rc(Dyn(Trait))`, `&Dyn(Trait)` | `Box<dyn T>`, `Rc<dyn T>`, `&dyn T` |
-| pinning | none needed: a value never holds a reference into itself | `Pin` |
+| pinning | none needed: a value never holds a reference into itself, and a started future is not a value (`io.await` and `io.spawn` consume it into a place that never moves) | `Pin` |
+| erased future | `BoxFuture(T)`; `BoxFuture.new(f)` | `Pin<Box<dyn Future<Output = T>>>` |
 
 ## Further reading
 

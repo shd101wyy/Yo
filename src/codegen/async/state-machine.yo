@@ -8,7 +8,7 @@
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
 { TypeValue, TypeValueNode, no_types, no_labels, no_flags, fn_param_mut_ref_flags } :: import("../../types/definitions.yo");
-{ is_some_type, is_struct_type, is_function_type, is_dyn_type, is_unit_type, is_prelude_io_struct } :: import("../../types/guards.yo");
+{ is_some_type, is_struct_type, is_function_type, is_dyn_type, is_unit_type, is_prelude_io_struct, is_box_future_type } :: import("../../types/guards.yo");
 { type_implements_future, extract_future_trait_from_type, extract_fn_trait_from_type } :: import("../../evaluator/trait-checking.yo");
 { lookup_macro_expansion, lookup_method_callee_value, some_resolution, scope_variables, scope_release_note_hard, lookup_local_borrow_step_pin, is_fnonce_capture_drop, emitted_block_statements } :: import("../../expr-info.yo");
 { AwaitAnalysisResult, AwaitPoint, CapturedVariable, CapturedVariableKind } :: import("../../evaluator/async/await-analysis-types.yo");
@@ -972,7 +972,7 @@ compute_overlapping_slots :: (
         group_var_ids := match(color_to_vars.get_cloned(&col), .Some(g) => g, .None => ArrayList(String).new());
         if(group_var_ids.len() >= usize(2), {
           field_name := String.from("slot_");
-          field_name.push_string(next_slot_index.to_string());
+          field_name.push_str(next_slot_index.to_string().as_str());
           var_names := ArrayList(String).new();
           (slot_ty : TypeValue) = Rc.new(TypeValueNode.Unit);
           (vni : usize) = usize(0);
@@ -1003,6 +1003,10 @@ compute_overlapping_slots :: (
   OverlappingStorageResult(slot_aliases : slot_aliases, slots : slots)
 });
 uses_generic_future_interface :: (fn(future_type : &TypeValue, context : &FunctionGenerationContext) -> bool)({
+  // `BoxFuture(T)` is the generic interface pointer (ALLOCATION_FREE_ASYNC §2).
+  if(is_box_future_type(future_type), {
+    return(true);
+  });
   if(!(is_some_type(future_type) && type_implements_future(future_type)), {
     return(false);
   });
@@ -1076,7 +1080,7 @@ resolve_effect_field_from_sm_scope :: (
         is_outer := match(cv.kind, .Outer => true, .Local => false);
         if((cv.base.name == field_label.*) && is_outer, {
           s := `sm->${context.sm_capture_slot}.`;
-          s.push_string(sanitize_for_c_identifier(field_label.clone(), false));
+          s.push_str(sanitize_for_c_identifier(field_label.clone(), false).as_str());
           return(Option(String).Some(s));
         });
       });
@@ -1221,7 +1225,7 @@ emit_effect_record_injection_for_sm :: (
             is_outer := match(cv.kind, .Outer => true, .Local => false);
             if((cv.base.name == flabel) && is_outer, {
               s := `sm->${context.sm_capture_slot}.`;
-              s.push_string(sanitize_for_c_identifier(flabel.clone(), false));
+              s.push_str(sanitize_for_c_identifier(flabel.clone(), false).as_str());
               member_code = Option(String).Some(s);
               break;
             });

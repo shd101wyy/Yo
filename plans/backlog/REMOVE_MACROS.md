@@ -1,6 +1,6 @@
 # Remove macros: no macro definitions, no quote layer, `derive` a compiler builtin
 
-**Status: Adopted 2026-12-06 (maintainer: M1, M2, M4–M6 as recommended; M3 amended: derivation stays extensible, planned in EXTENSIBLE_DERIVE), not started.** The maintainer decided on 2026-12-05 to plan the full removal of macros (`quote`/`unquote` macro definitions and the `Pragma.AllowMacroDef` gate) so that `PHILOSOPHY.md` can say "No macros". This document is that plan (Fable 5.2), adopted whole on 2026-12-06. It **supersedes Part C of** [`MACRO_AND_ISO_REMOVAL`](MACRO_AND_ISO_REMOVAL.md) (C1–C4 and C6 never landed) and reverses [`MACRO_POLICY`](../reference/MACRO_POLICY.md) (2026-08-21, "keep, gate, shrink"). §11 is the decision record. One item is outside RM-1–RM-5: letting a user derive their own traits (D-M3, §3.5, Q1), planned in [`EXTENSIBLE_DERIVE`](EXTENSIBLE_DERIVE.md) (shape forms in v0.2.88–89, then the one-word `derive(T, MyTrait)`; neither gates the 0.3 freeze).
+**Status: Adopted 2026-12-06 (maintainer: M1, M2, M4–M6 as recommended; M3 amended: derivation stays extensible, planned in EXTENSIBLE_DERIVE). RM-1 landed 2026-12-06 (v0.2.85); the later stages are scheduled in §9. Re-decided the same day ([VERDICTS-99](../verdicts/VERDICTS-99.md)): the builtin `derive` stays over a closed list of **seven** traits (`Error` and JSON leave it), RM-2c is deleted, RM-3 also rewrites the `Error` and JSON derivations as written impls, and user derivation is a written `impl` whose body is a shape form (no one-word `derive(T, MyTrait)`).** The maintainer decided on 2026-12-05 to plan the full removal of macros (`quote`/`unquote` macro definitions and the `Pragma.AllowMacroDef` gate) so that `PHILOSOPHY.md` can say "No macros". This document is that plan (Fable 5.2), adopted whole on 2026-12-06. It **supersedes Part C of** [`MACRO_AND_ISO_REMOVAL`](MACRO_AND_ISO_REMOVAL.md) (C1–C4 and C6 never landed) and reverses [`MACRO_POLICY`](../reference/MACRO_POLICY.md) (2026-08-21, "keep, gate, shrink"). §11 is the decision record. One item is outside RM-1–RM-5: letting a user derive their own traits (D-M3, §3.5, Q1), planned in [`EXTENSIBLE_DERIVE`](EXTENSIBLE_DERIVE.md) (shape forms in v0.2.88–89; they do not gate the 0.3 freeze).
 
 The fact base is `origin/develop` `3f0ed4b15` (2026-12-05, seed v0.2.83). Line numbers are from that tree and will drift; each PR re-runs its greps. Evidence labels: **measured** (counted or run today), **read** (from the source or a plan), **estimated**. The probes `p1`–`p6` and the timing probe ran on a develop-built v0.2.83 binary (`yo-e3d-271e3ef99`) with that tree's `std`; their sources are in the author's scratch directory `remove-macros-probes/` and are not in the tree.
 
@@ -14,11 +14,11 @@ Yo has three layers that the word "macro" covers. This plan deletes all three, i
 | --- | --- | --- | --- |
 | Macro definitions | A function whose signature has a `quote(p) : Expr` parameter or an `-> unquote(Expr)` return; its call site is replaced by the code it returns | Gated by `Pragma.AllowMacroDef`. No definition is left in `std/` or `src/`; six remain in tests | Deleted (RM-1). A coded error names the signature |
 | The quote layer | `quote`, `unquote`, `unquote_splicing`, `gensym`, the `Expr` type, six `__yo_expr_*` builtins, `s.to_expr()`, `comptime_eval(s)` | Ungated. Its only real user is `derive` | Deleted (RM-3) |
-| Derive rules | `derive_rule(Trait, f)`: a comptime function that returns the `impl` as an `Expr`, which the compiler evaluates at the `derive` call | Ten rules in `std`, written as string concatenation plus `.to_expr()` | `derive(T, Trait)` keeps its spelling and becomes a compiler builtin over a closed list of ten traits (RM-2). `derive_rule` is deleted (RM-3) |
+| Derive rules | `derive_rule(Trait, f)`: a comptime function that returns the `impl` as an `Expr`, which the compiler evaluates at the `derive` call | Ten rules in `std`, written as string concatenation plus `.to_expr()` | `derive(T, Trait)` keeps its spelling and becomes a compiler builtin over a closed list of seven traits (RM-2; re-decided 2026-12-06, VERDICTS-99: `Error` and JSON leave the list). `derive_rule` is deleted (RM-3) |
 
-Stage 1 (RM-1) is what the 2026-12-05 decision names. It is deletion only and needs no seed. Stage 2 (RM-2, RM-3) answers the question that decision left open, what `quote`, `unquote` and `Expr` become, and the maintainer adopted it on 2026-12-06 (M1): they go too, because a derive rule is a procedural macro in everything but name (§1). Stage 2 needs one seed boundary. Deleting `derive_rule` does not close user derivation for good: a reflection mechanism that is not a macro (no function receives or returns syntax) is a future item with no release (D-M3, §3.5).
+Stage 1 (RM-1) is what the 2026-12-05 decision names. It is deletion only and needs no seed. Stage 2 (RM-2, RM-3) answers the question that decision left open, what `quote`, `unquote` and `Expr` become, and the maintainer adopted it on 2026-12-06 (M1): they go too, because a derive rule is a procedural macro in everything but name (§1). Stage 2 needs one seed boundary. Deleting `derive_rule` does not close user derivation: a trait outside the list gets a written `impl` whose body is a shape form, a reflection mechanism that is not a macro (no function receives or returns syntax; D-M3, §3.5, EXTENSIBLE_DERIVE RF-1).
 
-Sizes (§4): the compiler loses about 3,600 lines and gains about 1,100 for the builtin derivations; `std` loses about 1,070; tests lose about 1,000.
+Sizes (§4): the compiler loses about 3,600 lines and gains about 850 for the builtin derivations; `std` loses about 1,070; tests lose about 1,000.
 
 ## 1. Motivation
 
@@ -65,7 +65,7 @@ A builtin is macro-shaped when it takes an operand unevaluated or produces code.
 | `try(e)` | Evaluator builtin; lowers through an internal template (`src/evaluator/builtins/try.yo`) | Stays |
 | `cond`, `match`, `while`, `&&`, `\|\|`, `the`, `unsafe(...)`, `comptime_expect_error(body, msg)`, the contract forms (`requires`, `ensures`, `old`, `forall`, …) | Builtins that read an operand as written | Stay. None hands syntax to user code as a value |
 | `derive(T, Trait…)` | Looks up a rule by the trait's spelling, calls it under CTFE, evaluates the returned `Expr` at the call site | Surface stays. The implementation becomes builtin derivations (§3.3) |
-| `derive_rule(Trait, f)` | Registers `f` under the trait's spelled name | Deleted (RM-3); user derivation returns as shape forms and the one-word `derive(T, MyTrait)`, not as a rule (§3.5, EXTENSIBLE_DERIVE) |
+| `derive_rule(Trait, f)` | Registers `f` under the trait's spelled name | Deleted (RM-3); user derivation returns as shape forms, a written `impl` whose body is a form, not as a rule (§3.5, EXTENSIBLE_DERIVE) |
 | `quote(e)`, `unquote(x)`, `unquote_splicing(xs)` | Build `Expr` values (`builtins/quote.yo`) | Deleted (RM-3) |
 | `gensym(prefix)` | Mints a fresh identifier `Expr` | Deleted (RM-3) |
 | `macro_expand(e)` | Shows an expansion; no caller anywhere | Deleted (RM-1) |
@@ -135,25 +135,25 @@ A parameter modifier `quote(name)` and a return `-> unquote(T)` are no longer pa
 
 The layer is deleted whole (D5). Keeping `Expr` "for reflection only" has no consumer: once `derive_rule` and macro definitions are gone, an `Expr` value cannot become code, and nothing in the tree inspects syntax for any other purpose. An inert value type with six builtins and a 275-line constructor is surface a model will reach for and then find leads nowhere.
 
-After RM-3, `quote`, `unquote`, `unquote_splicing`, `gensym`, `Expr`, `ExprList`, `derive_rule`, `DeriveContext`, `comptime_eval` and `macro_expand` are ordinary unbound names, as `ghost_fn` became in #2266. The unbound-name hint table (`src/diagnostics.yo`, beside the `vec` hint at `:825`) gains one line for them: Yo has no macros, and `yo explain` on the D2 code says what to write. The hint for `derive_rule` says: write the `impl`. The hint names only what exists when it ships: RF-1 extends it to "write the `impl` with a shape form", and RF-2 to "`derive(T, MyTrait)` with the trait's derive template" (EXTENSIBLE_DERIVE). It never claims user derivation is impossible (§3.5).
+After RM-3, `quote`, `unquote`, `unquote_splicing`, `gensym`, `Expr`, `ExprList`, `derive_rule`, `DeriveContext`, `comptime_eval` and `macro_expand` are ordinary unbound names, as `ghost_fn` became in #2266. The unbound-name hint table (`src/diagnostics.yo`, beside the `vec` hint at `:825`) gains one line for them: Yo has no macros, and `yo explain` on the D2 code says what to write. The hint for `derive_rule` says: write the `impl`. The hint names only what exists when it ships: RF-1 extends it to "write the `impl` with a shape form" (EXTENSIBLE_DERIVE). It never claims user derivation is impossible (§3.5).
 
 ### 3.3 `derive` is a compiler builtin over a closed list
 
-**Surface: unchanged.** Every `derive(...)` call in the tree keeps compiling as written, including `derive(generic(T : Type), where(T <: Clone), Wrapper(T), Clone)` and the `Error` arms. No `yo fix` is needed (D10).
+**Surface: unchanged for the listed traits.** Every `derive(...)` call of a listed trait keeps compiling as written, including `derive(generic(T : Type), where(T <: Clone), Wrapper(T), Clone)`. No `yo fix` is needed (D10). The 29 `Error` and 6 JSON derivations are rewritten as written impls by RM-3 (re-decided 2026-12-06, VERDICTS-99 Q3, Q4).
 
-**The list (D7).** `Copy`, `Clone`, `Eq`, `Hash`, `Ord`, `Default` (prelude); `Debug` (`std/fmt`); `Error` (`std/error`); `ToJson`, `FromJson` (`std/encoding/json`). `derive(T, X)` for any other trait is a coded error that says to write the `impl`.
+**The list (D7).** Seven traits: `Copy`, `Clone`, `Eq`, `Hash`, `Ord`, `Default` (prelude); `Debug` (`std/fmt`). `derive(T, X)` for any other trait is a coded error that says to write the `impl`. (Re-decided 2026-12-06, VERDICTS-99: `Error`, `ToJson` and `FromJson` were on the list as first adopted.)
 
-**Identity, not spelling (D8).** `derive` evaluates the trait argument to the trait value and matches it against a table of (canonical defining module, declared name) pairs. The prelude half has a precedent, `_is_prelude_trait_named` (`src/evaluator/trait-checking.yo:2404`), which already identifies `Copy`, `Clone` and `Drop` this way; the four traits outside the prelude (`Debug`, `Error`, `ToJson`, `FromJson`) extend it to three more std modules. `MyClone :: Clone; derive(P, MyClone);` works; a user trait that happens to be named `Hash` is not mistaken for std's. Module paths are canonicalized before comparison (the AGENTS.md pitfall).
+**Identity, not spelling (D8).** `derive` evaluates the trait argument to the trait value and matches it against a table of (canonical defining module, declared name) pairs. The prelude half has a precedent, `_is_prelude_trait_named` (`src/evaluator/trait-checking.yo:2404`), which already identifies `Copy`, `Clone` and `Drop` this way; the one trait outside the prelude (`Debug`) extends it to one more std module (`std/fmt`). `MyClone :: Clone; derive(P, MyClone);` works; a user trait that happens to be named `Hash` is not mistaken for std's. Module paths are canonicalized before comparison (the AGENTS.md pitfall).
 
-**Structure (D-M3).** The builtin is one entry point, `derive` resolving the trait to an identity (D8) and then selecting a *derivation source* for it. Today the only source is the closed table of ten compiler generators; each generator takes the type's reflected shape (`Type.get_info` data: fields, variants, their types) and returns the `impl` as the internal template's tokens. The ten generators share one field and variant walker, which the shape forms of [`EXTENSIBLE_DERIVE`](EXTENSIBLE_DERIVE.md) reuse. A second derivation source is needed only by that plan's RF-2 (the one-word `derive(T, MyTrait)`), which consults it when the identity is not in the table, without touching the ten generators or the surface. The "closed list" of D7 is the content of the table, not a property of the entry point.
+**Structure (D-M3).** The builtin is one entry point: `derive` resolves the trait's identity (D8) and indexes the closed table of seven compiler generators. Each generator takes the type's reflected shape (`Type.get_info` data: fields, variants, their types) and returns the `impl` as the internal template's tokens. The list is closed. The seven generators share one field and variant walker, which stays because the shape forms of [`EXTENSIBLE_DERIVE`](EXTENSIBLE_DERIVE.md) RF-1 lower through it. (Re-decided 2026-12-06, VERDICTS-99: the entry point no longer selects a *derivation source*; RF-2's second source is parked.)
 
 **Generation (D9).** Each derivation is compiler code that reads the type's fields or variants and builds the `impl` from an internal template, the way `try` does today (`generate_expr_from_code` plus `_retoken`, `builtins/try.yo:240-324`). Three properties follow that a rule could not have:
 
 - The template is compiler-synthesized `auto-generated://` code, the same class as a synthesized drop. With `s.to_expr()` and `comptime_eval` gone, no `auto-generated://` code is user-written, and the "comptime string" pseudo-path is deleted. This closes the S2 of `p4` by construction.
-- Std names the template uses (`Display`, `Formatter`, `Hasher`, `Ordering`, `JsonValue`, …) are bound in a frame the builtin pushes over the caller's scope, under hidden names. The caller needs no import and cannot capture them. This fixes `p6`.
+- Std names the template uses (`Formatter`, `Hasher`, `Ordering`, …) are bound in a frame the builtin pushes over the caller's scope, under hidden names. The caller needs no import and cannot capture them. `p6`'s reproducer is a `derive(E, Error(…))`, which has no form left after RM-3.
 - Tokens are re-anchored at the `derive` call and the field or variant concerned. A failure reads "field `children` of `Node` does not implement `Hash`" at the user's line, not a printout of generated text pointing into the prelude.
 
-**`Error`'s arms.** `derive(E, Error(.A => \`a ${code}\`, .B => \`b\`))` stays as written (D11). It is defined as a builtin form: each arm is an arm of a `match` on `self`, and the variant's payload fields are bound by their own names. The builtin writes the pattern, so it must bind a field named after a builtin type correctly; the reproducer of `issues/derive-body-field-name-collides-with-a-builtin-type.md` becomes a test of RM-2c. The arms are listed in declaration order today; whether they become keyed is Q4.
+**`Error`: not derived.** Void (re-decided 2026-12-06, VERDICTS-99 Q3; D11 and Q4 are void). An error enum writes its `Display` impl and `impl(E, Error())`; the written `match` names the payload fields the message uses, and a new variant or payload field is caught (E0607, E0626). RM-3 rewrites the 29 `derive(E, Error(…))` sites this way. As first adopted, `Error`'s arms were a builtin form of RM-2c.
 
 **What a user writes for their own trait.** The `impl`, beside the type:
 
@@ -163,23 +163,23 @@ After RM-3, `quote`, `unquote`, `unquote_splicing`, `gensym`, `Expr`, `ExprList`
 impl(P, Area(area : (self -> (self.w * self.h))));
 ```
 
-A comptime function over a reflected type remains the tool for anything that computes a value or a type from a type's shape (a field count, a layout check, a type constructor). It cannot produce a per-field body, and this plan adds nothing that can. The written `impl` is the answer, and from EXTENSIBLE_DERIVE RF-1 its body can be a shape form; §3.5 and [`EXTENSIBLE_DERIVE`](EXTENSIBLE_DERIVE.md) are the route to `derive(T, MyTrait)` for a user's own trait (RF-2).
+A comptime function over a reflected type remains the tool for anything that computes a value or a type from a type's shape (a field count, a layout check, a type constructor). It cannot produce a per-field body, and this plan adds nothing that can. The written `impl` is the answer, and from EXTENSIBLE_DERIVE RF-1 its body can be a shape form (§3.5, [`EXTENSIBLE_DERIVE`](EXTENSIBLE_DERIVE.md)).
 
 ### 3.4 The lowering channel is renamed
 
 `ExprInfo.macro_expansion` becomes `lowered_to`, `g_macro_expansions` becomes `g_lowerings`, `record_macro_expansion` and `lookup_macro_expansion` become `record_lowering` and `lookup_lowering`. `LocalBorrowInfo.macro_site`, which the `for` desugar already shares, becomes `desugar_site`; `mark_macro_pattern_binding` (`src/env.yo:1410`) becomes `mark_desugar_pattern_binding`. The consumers keep following the channel (D4). This is `MACRO_AND_ISO_REMOVAL` C3 and C4 unchanged.
 
-### 3.5 Derivation stays extensible: shape forms, then one-word `derive` (D-M3)
+### 3.5 Derivation stays extensible: shape forms (D-M3)
 
-The maintainer's 2026-12-06 ruling on M3 is "closed list now, but keep derivation extensible". The closed list (D7) is the first step, not the end state: a user must eventually be able to derive their own trait without a compiler change, spelled `derive(T, MyTrait)`. The mechanism is **reflection, not macros**: no function receives syntax and none returns syntax to be compiled, so the "No macros" sentence (§9.1) stays true. This plan adds no part of it and forecloses none of it. A Fable design round the same day settled the shape in [`EXTENSIBLE_DERIVE`](EXTENSIBLE_DERIVE.md).
+The maintainer's 2026-12-06 ruling on M3 is "closed list now, but keep derivation extensible". The closed list (D7) stays closed; a user derives their own trait without a compiler change by a written `impl` whose body is a shape form (re-decided 2026-12-06, VERDICTS-99: the one-word `derive(T, MyTrait)` is not planned). The mechanism is **reflection, not macros**: no function receives syntax and none returns syntax to be compiled, so the "No macros" sentence (§9.1) stays true. This plan adds no part of it and forecloses none of it. A Fable design round the same day settled the shape in [`EXTENSIBLE_DERIVE`](EXTENSIBLE_DERIVE.md).
 
-**Status: planned in [`EXTENSIBLE_DERIVE`](EXTENSIBLE_DERIVE.md) (RF-1 shape forms in v0.2.88–89, RF-2 the one-word `derive` after them; neither gates the 0.3 freeze); RF-2's structural bound is `Fields(B)`, per [`RF2_USER_DERIVE`](RF2_USER_DERIVE.md) (adopted 2026-12-06).** The problem was the one Fable raised against Q1 in this plan: reflective field access (a field chosen by a computed name, a loop unrolled over the fields) is checked *per instantiation*, because the body's use of `T` depends on which type `T` is, and [`GENERIC_CONTRACT_MODEL`](GENERIC_CONTRACT_MODEL.md) GCM-3 (v0.2.87) removes exactly that. The answer is not `duck(T)`, which is contagious and brings the per-instantiation errors back:
+**Status: planned in [`EXTENSIBLE_DERIVE`](EXTENSIBLE_DERIVE.md) (RF-1a and RF-1b shape forms, firm for v0.2.88 and v0.2.89; they do not gate the 0.3 freeze). The one-word `derive(T, MyTrait)` (RF-2, [`RF2_USER_DERIVE`](RF2_USER_DERIVE.md)) is a parked design record with no release (VERDICTS-99).** The problem was the one Fable raised against Q1 in this plan: reflective field access (a field chosen by a computed name, a loop unrolled over the fields) is checked *per instantiation*, because the body's use of `T` depends on which type `T` is, and [`GENERIC_CONTRACT_MODEL`](GENERIC_CONTRACT_MODEL.md) GCM-3 (v0.2.87) removes exactly that. The answer is not `duck(T)`, which is contagious and brings the per-instantiation errors back:
 
 - **Shape forms (RF-1).** A builtin form unrolls over the fields of a value at a site where the type's shape is known and calls one bounded generic helper per field, checked once at its definition; a type opts in with a written `impl` whose body is the form. Errors are at the `impl`, naming the field.
 - **A typed field-iteration builtin.** Iterating `T`'s fields is a form whose per-field operations are checked at definition under a bound such as "each field's type implements the trait being derived". More machinery, errors at the definition.
-- **One-word `derive` of a user trait (RF-2).** `derive(T, MyTrait)` is defined in terms of a user-written shape-form template for `MyTrait` instantiated at `T`, under a structural bound rather than `duck`. Constraints, kept from the earlier list: output is an `impl` the compiler checks like a written one (§6); std names are hygienic (D9); the unsafe gate cannot be bypassed (`p4`); trait identity, not spelling (D8); one definition the verifier can read.
+- **One-word `derive` of a user trait (RF-2): not planned.** Parked as a design record ([`RF2_USER_DERIVE`](RF2_USER_DERIVE.md)), reopened only when a named real trait with many implementing types shows the one-line shape-form impl is too heavy (VERDICTS-99). Whatever reopens it keeps these constraints: output is an `impl` the compiler checks like a written one (§6); std names are hygienic (D9); the unsafe gate cannot be bypassed (`p4`); trait identity, not spelling (D8); one definition the verifier can read.
 
-What RM-2 and RM-3 owe this item: one field and variant walker shared by the ten generators (RM-2), no deletion of the type reflection family `Type.get_info`, `TypeInfo`, `Type.get_struct_fields`, `Type.get_enum_variants` (D13), and a `DERIVE_TRAITS` chapter that says "write the `impl`" for a trait outside the list. The unbound-name hint for `derive_rule` (§3.2) points a user to the written `impl` and to EXTENSIBLE_DERIVE RF-2. It does not say that user derivation can never exist.
+What RM-2 and RM-3 owe this item: one field and variant walker shared by the seven generators (RM-2), no deletion of the type reflection family `Type.get_info`, `TypeInfo`, `Type.get_struct_fields`, `Type.get_enum_variants` (D13), and a `DERIVE_TRAITS` chapter that says "write the `impl`" for a trait outside the list. The unbound-name hint for `derive_rule` (§3.2) points a user to the written `impl` (with a shape form from EXTENSIBLE_DERIVE RF-1). It does not say that user derivation can never exist.
 
 ## 4. What is deleted, and how much
 
@@ -187,19 +187,19 @@ What RM-2 and RM-3 owe this item: one field and variant walker shared by the ten
 | --- | --- | --- | --- |
 | RM-1, `src/` | about 1,200 | about 40 (the D2 error) | `macro-expand.yo` 292 measured; the rest estimated from the §2.4 ranges |
 | RM-1, `std/` and tests | about 110 | 0 | The variant and its doc comment, two pragma lines, the `fill` comment, six test definitions and their cases, one cli-case, one corpus row |
-| RM-2, `src/` | 0 | about 1,100 | Estimated from the 1,004 lines of rules it replaces |
+| RM-2, `src/` | 0 | about 850 | Estimated from the 1,004 lines of rules it replaces; RM-2c (about +250) is deleted (VERDICTS-99) |
 | RM-3, `src/` | about 2,450 | about 20 (hints) | 2,036 measured as whole files and blocks; the rest estimated |
 | RM-3, `std/` | about 1,070 | 0 | 1,004 measured (the rules), plus `Expr`'s impls (`std/prelude.yo:7858-7895`), `to_expr` ×3, `join_fields`, `map_variants` |
-| RM-3, tests | about 1,000 | about 100 | `tests/internal/quote-macro-eval.test.yo` (186), `macro-helpers.test.yo` (280), `ast-reflection.test.yo` (233) deleted; the rule cases of `tests/derive.test.yo` (about 250 of 1,143) deleted or rewritten as written impls |
+| RM-3, tests | about 1,000 | about 100, plus the written `Error` and JSON impls | `tests/internal/quote-macro-eval.test.yo` (186), `macro-helpers.test.yo` (280), `ast-reflection.test.yo` (233) deleted; the rule cases of `tests/derive.test.yo` (about 250 of 1,143) deleted or rewritten as written impls |
 | RM-4, `src/` | 0 net | 0 net | A rename over 164 lines in 27 files |
 
-Net: `src/` about −2,500, `std/` about −1,070, tests about −1,000.
+Net: `src/` about −2,750, `std/` about −1,070, tests about −1,000. RM-3 also writes out the 29 `Error` and 6 JSON derivations, about +100 lines for `Error` across `std` and tests (estimated, VERDICTS-99 §4.2).
 
 ## 5. Interactions
 
 ### 5.1 `derive`
 
-Covered in §3.3. Two behaviours change on purpose and are release-noted: a trait alias derives (D8), and `derive(E, Error(...))` no longer needs `Display` imported (D9). `pack/context.md:91` and `:368-369` say the import is needed for the rule and are corrected in RM-3. The "Rule Lookup Order" of `DERIVE_TRAITS.md`, including its second step (a trait argument that evaluates to a comptime function), is deleted.
+Covered in §3.3. Behaviours that change on purpose and are release-noted: a trait alias derives (D8), and `Error`, `ToJson` and `FromJson` are no longer derivable (written impls, VERDICTS-99). `pack/context.md:91` and `:368-369` describe the `Error` rule and are corrected in RM-3. The "Rule Lookup Order" of `DERIVE_TRAITS.md`, including its second step (a trait argument that evaluates to a comptime function), is deleted.
 
 ### 5.2 CTFE and `COMPTIME_METAPROGRAMMING_AUDIT`
 
@@ -220,7 +220,7 @@ The audit's verdict stands (no capability Yo wants is lost) and three of its sta
 
 ### 5.4 `yo fix`
 
-None. A file cannot hold a macro definition without the pragma, and no file outside this repository's tests has one. The derive surface does not change. The tree's own fixtures are rewritten by hand in the PR that breaks them.
+None. A file cannot hold a macro definition without the pragma, and no file outside this repository's tests has one. The derive surface of the seven listed traits does not change; the tree's `Error` and JSON derivations are rewritten by hand in RM-3. The tree's own fixtures are rewritten by hand in the PR that breaks them.
 
 ### 5.5 Docs, pack, instructions
 
@@ -228,7 +228,7 @@ Docs describe only current features, in both languages:
 
 - `docs/*/CTFE.md`: the "Meta-programming" and "Macro functions" sections (en `:341-405`) are deleted.
 - `docs/*/SYNTAX.md` (en `:343-360`, `:459-468`) still shows a prelude `if` macro and calls `for` a macro. Both are already false; RM-1 rewrites them as builtin forms.
-- `docs/*/DERIVE_TRAITS.md`: the `derive_rule` chapter (en `:205-332`) is replaced by the list of derivable traits and "write the `impl` for any other trait" (D-M3 plans the one-word `derive` of a user trait in EXTENSIBLE_DERIVE; the chapter describes only what exists). `TYPE_REFLECTION.md` loses "Using with derive_rule", `Type.join_fields` and `Type.map_variants`.
+- `docs/*/DERIVE_TRAITS.md`: the `derive_rule` chapter (en `:205-332`) is replaced by the list of derivable traits and "write the `impl` for any other trait" (D-M3 plans shape forms for a user trait in EXTENSIBLE_DERIVE; the chapter describes only what exists). `TYPE_REFLECTION.md` loses "Using with derive_rule", `Type.join_fields` and `Type.map_variants`.
 - `GRAMMAR.md` (`:158-159`, `:276`, `:285`), `DATA_TYPES.md:43` (`Expr`), `MEMORY_SAFETY.md:50`, `FORMAL_VERIFICATION.md:626`, `INLINE_ASSEMBLY.md`, `THREAD_SAFETY.md`, `BUILD_SYSTEM.md`, `INDEX.md`: each "macro" hit is reviewed by hand ("macro" also names C macros).
 - `docs/about/*/PHILOSOPHY.md`: §9.
 - `pack/context.md`, `.github/instructions/yo-syntax.instructions.md` (`:51-54`, `:314`, `:1206`), `yo-design.instructions.md:182`, and AGENTS.md's "Macros are gated" bullet, its `macro_expansion` pitfall and its historical-names table.
@@ -240,7 +240,7 @@ Docs describe only current features, in both languages:
 | --- | --- |
 | `issues/2026-11-30-a-derive-rules-code-string-runs-raw-pointer-operations-in-a-safe-file.md` (S2) | Fixed by RM-3; its reproducer becomes a test that the names are unbound |
 | `issues/derive-clone-costs-17-ms-per-type.md` (S3) | Fixed by RM-2 if the measurement gate holds |
-| `issues/derive-body-field-name-collides-with-a-builtin-type.md` (S2) | Fixed in RM-2c; its reproducer is that PR's test |
+| `issues/derive-body-field-name-collides-with-a-builtin-type.md` (S2) | Retired at RM-3 (re-decided 2026-12-06, VERDICTS-99): its reproducer is a `derive(E, Error(…))`, which has no form left. RM-2a keeps a field named `unit` as a test of the seven |
 | `issues/a-macro-that-duplicates-an-fnonce-call-calls-it-twice.md` (S2) | Retired by RM-3: no user path can place one argument twice. RM-3 carries a probe that the `for` and `try` lowerings do not either |
 | `issues/yo-self-dup-eval-inside-macro-generated-body-corrupts-module-eval.md` (S2) | Stays open, retitled without "macro": the fragility is a nested evaluation inside a derive-generated body, and derived bodies remain |
 
@@ -252,7 +252,7 @@ Removal weakens nothing and deletes one rule.
 - **Unchanged:** the verifier follows the lowering channel in ten places (`src/verifier/vc.yo`) for `for`, `try` and clone lowerings. RM-4 renames those reads. The `tests/internal/verifier*.test.yo` files and `yo verify ./tests/spec` gate it.
 - **Unchanged:** a derived `impl` is verified as the ordinary code it is. The builtin generates the same bodies the rules do (RM-2's emit-diff gate), so no proof outcome may move; RM-2 runs `yo verify ./std/collections --format json` and `./tests/spec` before and after and requires identical per-function outcomes.
 - **Stronger by construction:** unsafe operations can no longer enter a safe file through generated code, so "this file has no `AllowUnsafe`" means what it says to the verifier's trust model.
-- **Opened, not taken:** a builtin derivation has a fixed meaning, so the verifier could later assume laws for it (`Eq` reflexive and symmetric, `x.clone() == x`) without reading the body. That belongs to GCM-4 and is not part of this plan (Q5).
+- **Opened, not taken:** a builtin derivation has a fixed meaning, so the verifier could later assume laws for it (`Eq` reflexive and symmetric, `x.clone() == x`) without reading the body. That belongs to GCM-4 and is not part of this plan: a planned item there, filed when RM-3 lands ([`GENERIC_CONTRACT_MODEL`](GENERIC_CONTRACT_MODEL.md) GCM-4; Q5).
 
 `GENERIC_CONTRACT_MODEL.md:26` ("A `derive` rule's quoted code is checked when spliced") becomes "a derived `impl` is checked like a written one". Under GCM-3 a `derive` on a generic type whose `where` clause misses a bound is a definition-time error, reported at the `derive` call.
 
@@ -265,17 +265,17 @@ Removal weakens nothing and deletes one rule.
 | **D3** | No `yo fix` migration at any stage | Proposed |
 | **D4** | The lowering channel stays and is renamed (§3.4); every consumer keeps following it | Proposed (as `MACRO_AND_ISO_REMOVAL` C3/C4) |
 | **D5** | The quote layer is deleted whole: `quote`, `unquote`, `unquote_splicing`, `gensym`, `Expr`, `ExprList`, the `__yo_expr_*` builtins, `to_expr`, `Type.join_fields`, `Type.map_variants`, `comptime_eval`. Their names become unbound | Decided (maintainer, 2026-12-06: M1) |
-| **D6** | `derive_rule` and `DeriveContext` are deleted. Until EXTENSIBLE_DERIVE lands (RF-1 shape forms, RF-2 the one-word `derive`), a trait outside the list is implemented by a written `impl` | Decided (maintainer, 2026-12-06: M1, M3 amended) |
-| **D7** | The derivable list is closed for now: `Copy`, `Clone`, `Eq`, `Hash`, `Ord`, `Default`, `Debug`, `Error`, `ToJson`, `FromJson`. Adding one is a compiler change with a plan, until EXTENSIBLE_DERIVE RF-2 lets a user trait be derived without growing the list (and RF-J later moves `ToJson` and `FromJson` out, leaving eight) | Decided (maintainer, 2026-12-06: M2) |
-| **D8** | `derive` resolves the trait by identity (canonical defining module and name), not by the spelling at the call | Proposed |
+| **D6** | `derive_rule` and `DeriveContext` are deleted. A trait outside the list is implemented by a written `impl`; from EXTENSIBLE_DERIVE RF-1 its body can be a shape form | Decided (maintainer, 2026-12-06: M1, M3 amended); re-decided 2026-12-06, VERDICTS-99: no RF-2 stage |
+| **D7** | The derivable list is closed: `Copy`, `Clone`, `Eq`, `Hash`, `Ord`, `Default` (prelude) and `Debug` (`std/fmt`). Adding one is a compiler change with a plan | Decided (maintainer, 2026-12-06: M2); re-decided 2026-12-06, VERDICTS-99: seven traits (`Error`, `ToJson`, `FromJson` leave the first-adopted ten); the list is closed, no RF-2 |
+| **D8** | `derive` resolves the trait by identity (canonical defining module and name), not by the spelling at the call. One trait is outside the prelude (`Debug`, one module) | Proposed; the list re-decided 2026-12-06, VERDICTS-99 |
 | **D9** | A derivation is compiler-synthesized code built from an internal template, with std names bound hygienically and tokens anchored at the `derive` call | Proposed |
 | **D10** | The `derive` surface does not change, the generic and `where` forms included | Proposed |
-| **D11** | `Error`'s arms keep their spelling and are defined as arms of a `match` on `self` with payload fields bound by name | Proposed |
-| **D12** | RM-2 is Generation A (the builtin wins for the ten traits; `std` keeps its rules for the seed) and RM-3 is Generation B (after `SEED_VERSION` carries RM-2). During Generation A an environment knob selects the rules for the emit-diff; RM-3 deletes the knob | Proposed |
+| **D11** | `Error`'s arms keep their spelling and are defined as arms of a `match` on `self` with payload fields bound by name | **Void** (re-decided 2026-12-06, VERDICTS-99 Q3): `Error` leaves the list; an error enum writes its `Display` impl and `impl(E, Error())` |
+| **D12** | RM-2 is Generation A (the builtin wins for the seven traits; `std` keeps its rules for the seed) and RM-3 is Generation B (after `SEED_VERSION` carries RM-2). During Generation A an environment knob selects the rules for the emit-diff; RM-3 deletes the knob | Proposed |
 | **D13** | Type reflection (`Type.get_info` and its family) is unchanged. This plan adds no field access by a computed name and no unrolled loop over fields; D-M3 plans typed shape forms instead (EXTENSIBLE_DERIVE) | Proposed; see D-M3, Q1 |
-| **D-M3** | Derivation stays extensible. The closed list is the first step. A user derives their own trait as `derive(T, MyTrait)` without a compiler change, by reflection and not macros: typed shape forms (RF-1, v0.2.88–89), then the one-word `derive` over a structural bound (RF-2), planned in [`EXTENSIBLE_DERIVE`](EXTENSIBLE_DERIVE.md). The ten generators share one field and variant walker that the shape forms reuse (§3.3). Neither stage gates the 0.3 freeze | Decided (maintainer, 2026-12-06); planned in EXTENSIBLE_DERIVE; RF-2's bound design open |
+| **D-M3** | Derivation stays extensible. A user derives their own trait with a written `impl` whose body is a shape form (RF-1, v0.2.88–89), by reflection and not macros, planned in [`EXTENSIBLE_DERIVE`](EXTENSIBLE_DERIVE.md). The seven generators share one field and variant walker that the shape forms reuse (§3.3). RF-1 does not gate the 0.3 freeze | Decided (maintainer, 2026-12-06); re-decided 2026-12-06, VERDICTS-99: no one-word `derive(T, MyTrait)` (RF-2 parked) |
 | **D14** | The "No macros" sentence enters `PHILOSOPHY.md` once, in the PR that lands RM-3 | Decided (maintainer, 2026-12-06: M5) |
-| **D15** | A `derive` written outside the declaring module (and its same-directory siblings) of a type that has a `_`-private field is E0405 at the `derive`, naming the field, for every derivation source. Today it is accepted (`issues/2026-12-06-derive-reads-and-builds-a-type-s-private-fields-from-another-module.md`) | Decided (maintainer, 2026-12-06: [`RF2_USER_DERIVE`](RF2_USER_DERIVE.md) M-h) |
+| **D15** | A `derive` written outside the declaring module (and its same-directory siblings) of a type that has a `_`-private field is E0405 at the `derive`, naming the field. Today it is accepted (`issues/2026-12-06-derive-reads-and-builds-a-type-s-private-fields-from-another-module.md`) | Decided (maintainer, 2026-12-06: [`RF2_USER_DERIVE`](RF2_USER_DERIVE.md) M-h); unchanged by VERDICTS-99, lands in RM-2a |
 
 ## 8. Staged PRs
 
@@ -284,19 +284,18 @@ Each PR merges on its Tier 1 and follows `.github/pull_request_template.md`. Hea
 | PR | Content | Size | Depends on | Seed gate |
 | --- | --- | --- | --- | --- |
 | **RM-0** | This plan into `plans/backlog/REMOVE_MACROS.md`; `MACRO_AND_ISO_REMOVAL` Part C marked superseded; `COMPTIME_METAPROGRAMMING_AUDIT` amended (§5.2); the roadmap line | S, docs | The M1–M6 rulings | None |
-| **RM-1** | Macro definitions out: everything in §2.4's first table; the D2 error; the six test definitions (§2.1); `std`'s variant, two pragma lines and the `fill` comment; docs `CTFE.md` "Macro functions", `SYNTAX.md`, the instructions | M (about −1,300) | RM-0 | None. `std` and `src` define no macro, so the v0.2.83 seed builds the tree with the variant gone (the seed reads the pragma by AST shape and never sees it) |
-| **RM-2a** | Builtin derivations for `Copy`, `Clone`, `Eq`, `Default`; the trait-identity table (D8); the hygienic frame (D9); the privacy check at the `derive` (D15); the Generation A knob | L (about +500) | None (parallel to RM-1) | None to land. It must ship in a release before RM-3 |
+| **RM-1** (landed 2026-12-06, v0.2.85) | Macro definitions out: everything in §2.4's first table; the D2 error; the six test definitions (§2.1); `std`'s variant, two pragma lines and the `fill` comment; docs `CTFE.md` "Macro functions", `SYNTAX.md`, the instructions. Landed notes for the later stages: `check_contracted_macro_expansion` and `inherit_contracted_site` stay, because `try`'s lowering (`src/evaluator/builtins/try.yo`) uses them (RM-4 renames them); E0011 says Yo has no macro functions and does not claim "no macros", which is true only after RM-3 | M (about −1,300) | RM-0 | None. `std` and `src` define no macro, so the v0.2.83 seed builds the tree with the variant gone (the seed reads the pragma by AST shape and never sees it) |
+| **RM-2a** | Builtin derivations for `Copy`, `Clone`, `Eq`, `Default`; the trait-identity table (D8); the hygienic frame (D9); the privacy check at the `derive` (D15); a test that a field named `unit` derives; the Generation A knob | L (about +500) | None (parallel to RM-1) | None to land. It must ship in a release before RM-3 |
 | **RM-2b** | `Hash`, `Ord`, `Debug` | M (about +350) | RM-2a | Same |
-| **RM-2c** | `Error`, `ToJson`, `FromJson`; the field-name fix | M (about +250) | RM-2a | Same |
-| **RM-3** | Generation B: `std` deletes its ten rules, `DeriveContext`, `Expr`'s impls, `to_expr`, `join_fields`, `map_variants`; the compiler deletes §2.4's second table and the knob; unbound-name hints; tests and docs of §4 and §5; the `PHILOSOPHY.md` sentence; issues moved (§5.6) | L (about −4,500 across the tree) | RM-1, RM-2a–c | **`SEED_VERSION` must be a release that contains RM-2a–c.** Stage 1 is the seed compiling the tree's `std`, which no longer has rules |
+| **RM-3** | Generation B: `std` deletes its ten rules, `DeriveContext`, `Expr`'s impls, `to_expr`, `join_fields`, `map_variants`; the compiler deletes §2.4's second table and the knob; unbound-name hints; the 29 `Error` derivations and the 6 JSON derivations rewritten as written impls (VERDICTS-99); tests and docs of §4 and §5; the `PHILOSOPHY.md` sentence; issues moved (§5.6) | L (about −4,500 across the tree) | RM-1, RM-2a–b | **`SEED_VERSION` must be a release that contains RM-2a–b.** Stage 1 is the seed compiling the tree's `std`, which no longer has rules |
 | **RM-4** | The channel rename (§3.4) and the per-consumer audit of `MACRO_AND_ISO_REMOVAL` C4 | M (rename, 27 files) | RM-1 | None |
 | **RM-5** | Records: the two plans to `archive/`, `plans/README.md`, `POST_VBD_PLAN.md:36`, the roadmap line removed | S, docs | RM-3 | None |
-| **RM-F** | The mechanism for user-defined derivation (D-M3, §3.5): now [`EXTENSIBLE_DERIVE`](EXTENSIBLE_DERIVE.md) (RF-0 to RF-2, RF-J) | See that plan: RF-1a, RF-1b about +400 each | RM-2 (the walker), GCM-3's rules | RF-1 in v0.2.88–89 if a lane is free; RF-2 after; none gates the freeze |
+| **RM-F** | The mechanism for user-defined derivation (D-M3, §3.5): now [`EXTENSIBLE_DERIVE`](EXTENSIBLE_DERIVE.md) (RF-0, RF-1a, RF-1b, RF-J) | See that plan: RF-1a, RF-1b about +400 each | RM-2 (the walker), GCM-3's rules | RF-1a in v0.2.88, RF-1b in v0.2.89, firm; RF-J after RF-1b; none gates the freeze |
 
 **Gates.**
 
 - **RM-1:** `yo build --std-path ./std`, both checks, `yo compile src/main.yo --skip-c-compiler` (the call path changed); `tests/contracts-every-return.test.yo`, `tests/async/channel.test.yo`, `tests/unsafe.test.yo`, `tests/derive.test.yo`, `tests/comptime.test.yo`, `tests/local-borrows.test.yo`, `tests/origins/model-corpus.test.yo`; `tests/internal/memory-safety-paths.test.yo` (its gate-path section is trimmed); `scripts/cli-diff-test.sh` (the D2 case added, `contracts-runtime-macro-early-return` deleted); `scripts/check-embedded-yo.sh`; `fixpoint_only.sh`.
-- **RM-2a–c:** the ten generators share one field and variant walker, which the shape forms reuse (§3.3; the table is consulted through one entry point); the C emit-diff, builtin against rules, over the language corpus and the compiler's stage-2 C, empty modulo ExprIds and hidden-local names; `tests/derive.test.yo`, `tests/encoding/json.test.yo`, the `Error` and `Debug` tests; `yo verify` per-function outcomes identical (§6); the derive cli-case goldens re-recorded after reading each diff (their text improves); and the measurement: the sixty-enum probe and `yo check ./src` wall time, before and after, on a stage-2 binary. Target: a builtin derivation costs at most twice the hand-written `impl`.
+- **RM-2a–b:** the seven generators share one field and variant walker, which the shape forms reuse (§3.3; the table is consulted through one entry point); the C emit-diff, builtin against rules, over the language corpus and the compiler's stage-2 C, empty modulo ExprIds and hidden-local names; `tests/derive.test.yo`, the `Debug` tests; `yo verify` per-function outcomes identical (§6); the derive cli-case goldens re-recorded after reading each diff (their text improves); and the measurement: the sixty-enum probe and `yo check ./src` wall time, before and after, on a stage-2 binary. Target: a builtin derivation costs at most twice the hand-written `impl`.
 - **RM-3:** the full Tier 1, `scripts/bootstrap/hollow_sweep69.sh` (every language test through the built binary), `fixpoint_only.sh`, `scripts/cli-diff-test.sh`, `scripts/check-embedded-yo.sh`, the docs gate, and three grep gates to zero outside `plans/archive/`, `issues/fixed/` and `issues/retired/`: `AllowMacroDef`; `derive_rule|DeriveContext|gensym|comptime_eval|macro_expand|unquote`; and `\bquote\(` in `std/`, `src/`, `docs/`, `pack/`.
 - **RM-4:** the emit-diff, empty; the verifier files and `yo verify ./tests/spec`; `fixpoint_only.sh`.
 
@@ -313,9 +312,9 @@ The roadmap's v0.2.86 is full (E-5, E-6c, AFA-7, GCM-2), and v0.2.90 is the 0.3 
 | Release | Piece |
 | --- | --- |
 | v0.2.85 | RM-0; RM-1 (no seed gate, and E-5 then has no macro arms to carry) |
-| v0.2.86 | RM-2a, RM-2b, RM-2c (Generation A). Independent of E-5 and AFA-7 |
+| v0.2.86 | RM-2a, RM-2b (Generation A). Independent of E-5 and AFA-7 |
 | v0.2.87 | RM-3 (Generation B, seed v0.2.86); RM-4; RM-5. `PHILOSOPHY.md` says "No macros". Lands beside GCM-3, which then checks derived impls as written code |
-| v0.2.88–v0.2.89 | RM-F as [`EXTENSIBLE_DERIVE`](EXTENSIBLE_DERIVE.md): RF-1a, RF-1b if a lane is free; the RF-2 design round (via Fable) after RF-1a; RF-J and RF-2 later. None gates the 0.3 freeze |
+| v0.2.88–v0.2.89 | RM-F as [`EXTENSIBLE_DERIVE`](EXTENSIBLE_DERIVE.md): RF-1a (v0.2.88), RF-1b (v0.2.89), firm; RF-J after RF-1b. None gates the 0.3 freeze |
 | Slack | One release: RM-2 may slip to v0.2.87 and RM-3 to v0.2.88. RM-3 must land by v0.2.89 so "No macros" is in the frozen 0.3 surface |
 
 If RM-3 misses the freeze, v0.3.0 ships with RM-1 only and the narrow sentence of §9.1, and RM-2 and RM-3 move to v0.3.x.
@@ -330,7 +329,7 @@ Added to "A few NO design choices" in `docs/about/en-US/PHILOSOPHY.md` when RM-3
 
 > - **没有宏**（运行的代码就是文件里写的代码：没有函数以语法形式接收参数，也没有函数返回待编译的语法；`if`、`for` 和 `try` 是内建形式，`derive` 只为固定的一组 trait 生成 `impl`）
 
-The sentence's last clause ("a fixed list of traits") is exactly true at RM-3 and is revised in the PR that lands EXTENSIBLE_DERIVE RF-2 (D-M3), which changes what `derive` can write but not that no function receives or returns syntax.
+The sentence's last clause ("a fixed list of traits") is exactly true at RM-3 and is final as RM-3 writes it: the list is closed (VERDICTS-99), and shape forms (RF-1) are builtin forms that no function receives or returns syntax through.
 
 The maintainer continued through RM-3 (M1), so the narrow form below is not used; it is kept as the record of the alternative that was weighed:
 
@@ -340,24 +339,24 @@ The maintainer continued through RM-3 (M1), so the narrow form below is not used
 
 | # | Question | Recommendation |
 | --- | --- | --- |
-| **Q1** | How does a user derive their own trait once `derive_rule` is gone: field access by a computed name and a comptime-unrolled loop over fields (Zig's `@field` and `inline for`), a typed field-iteration builtin, or something else? | **Decided as a separate plan (D-M3, maintainer 2026-12-06).** Not in this plan's PRs. Fable's design round chose a typed builtin whose per-field operations are checked under a bound (shape forms, RF-1), not `duck(T)`, and the maintainer wants the one-word `derive(T, MyTrait)` on top (RF-2); both are in [`EXTENSIBLE_DERIVE`](EXTENSIBLE_DERIVE.md). §3.5 lists the constraints |
-| **Q2** | Should JSON derivation live in the compiler? | Yes (M2). It is struct-only and about 75 lines of rule today. The alternative is that every serialized type hand-writes two impls, and a forgotten field is exactly the error a derivation prevents |
+| **Q1** | How does a user derive their own trait once `derive_rule` is gone: field access by a computed name and a comptime-unrolled loop over fields (Zig's `@field` and `inline for`), a typed field-iteration builtin, or something else? | **Decided as a separate plan (D-M3, maintainer 2026-12-06).** Not in this plan's PRs. Fable's design round chose a typed builtin whose per-field operations are checked under a bound (shape forms, RF-1), not `duck(T)`, in [`EXTENSIBLE_DERIVE`](EXTENSIBLE_DERIVE.md). The one-word `derive(T, MyTrait)` (RF-2) was adopted, then unscheduled the same day (VERDICTS-99). §3.5 lists the constraints |
+| **Q2** | Should JSON derivation live in the compiler? | **No** (re-decided 2026-12-06, VERDICTS-99 Q4, J3). JSON derivation is std code over RF-1b's forms (EXTENSIBLE_DERIVE RF-J). Superseded first answer: yes (M2), because every serialized type would otherwise hand-write two impls |
 | **Q3** | A coded error for a macro signature, or let `quote` fall to "unbound name"? | The coded error (D2). A model coming from Lisp or Rust will write the signature, and `yo explain` is where it learns the rule |
-| **Q4** | Should `Error`'s arms be matched by variant name instead of declaration order? | Yes, as a follow-up after RM-3, with a wrong or missing variant still an error. Not in RM-2: the emit-diff gate wants no behaviour change |
-| **Q5** | Should the verifier assume laws for builtin derivations? | Not here. File it under GCM-4 when RM-3 lands |
+| **Q4** | Should `Error`'s arms be matched by variant name instead of declaration order? | **Void** (VERDICTS-99 Q3): `Error` leaves the list, so there are no arms |
+| **Q5** | Should the verifier assume laws for builtin derivations? | Not here. **A planned item under [`GENERIC_CONTRACT_MODEL`](GENERIC_CONTRACT_MODEL.md) GCM-4** (decided 2026-12-06, VERDICTS-99 Q6): a derived `Eq`, `Hash` or `Ord` has a fixed meaning the verifier can assume; filed when RM-3 lands |
 | **Q6** | Should the builtin derivations build AST nodes directly instead of parsing a template? | Templates, as `try` does. One precedent, fewer lines, and positions are re-anchored either way. Revisit only if the measurement gate fails |
 | **Q7** | Does deleting `comptime_eval` lose anything? | No. One test calls it. The audit already restricted it to declarations, and a declaration computed from a string has no use once derivations are builtin |
-| **Q8** | Should RM-2 land as one PR? | No. Three PRs by trait group: `Clone` and `Copy` are about 82% of all uses and should be gated and measured alone |
+| **Q8** | Should RM-2 land as one PR? | No. Two PRs by trait group (RM-2c deleted, VERDICTS-99): `Clone` and `Copy` are about 82% of all uses and should be gated and measured alone |
 
 ## 11. Maintainer decisions (2026-12-06)
 
-The decision record. M1, M2 and M4–M6 were adopted as recommended; M3 was amended.
+The decision record. M1, M2 and M4–M6 were adopted as recommended; M3 was amended. M2 and M3 were re-decided the same day after the derive-or-delete consultation ([VERDICTS-99](../verdicts/VERDICTS-99.md)).
 
 | # | Question | Recommendation | Decided |
 | --- | --- | --- | --- |
 | **M1** | Scope: stop after RM-1 (macro definitions and the gate, as decided), or continue through RM-3 (the quote layer and `derive_rule`) | Continue. A derive rule is a procedural macro, and "No macros" with `quote` and `derive_rule` in the prelude is a claim a reader can falsify in one grep. RM-3 also closes one S2 by construction, fixes one S2 and one S3, and removes about 3,500 lines | **Continue through RM-3**, as recommended: RM-1 in v0.2.85, RM-2 in v0.2.86, RM-3 in v0.2.87 |
-| **M2** | The closed list of ten, with `Debug`, `Error`, `ToJson` and `FromJson` (traits outside the prelude) known to the compiler | Accept all ten | **Accepted**, as recommended: `Copy`, `Clone`, `Eq`, `Hash`, `Ord`, `Default`, `Debug`, `Error`, `ToJson`, `FromJson` |
-| **M3** | User-defined derivation is lost: a trait outside the list gets a written `impl` per type | Accept. No program outside the tree's tests registers a rule. Q1 is the route back if a real need appears | **Not as recommended.** Closed list now, but derivation stays extensible (D-M3): a reflection mechanism (not macros) is added later so users can derive their own traits. It came after RM-3 and needed its own design round via Fable, which produced [`EXTENSIBLE_DERIVE`](EXTENSIBLE_DERIVE.md) the same day (shape forms, then the one-word `derive(T, MyTrait)`; the maintainer chose that spelling there). RM-2's ten generators share one field and variant walker that the shape forms reuse; nothing in RM-2 or RM-3 forecloses it (§3.3, §3.5) |
+| **M2** | The closed list of ten, with `Debug`, `Error`, `ToJson` and `FromJson` (traits outside the prelude) known to the compiler | Accept all ten | **Re-decided 2026-12-06** (VERDICTS-99 Q3, Q4): seven, `Copy`, `Clone`, `Eq`, `Hash`, `Ord`, `Default` (prelude) and `Debug` (`std/fmt`); `Error` and JSON are written impls. Superseded first decision: all ten, as recommended |
+| **M3** | User-defined derivation is lost: a trait outside the list gets a written `impl` per type | Accept. No program outside the tree's tests registers a rule. Q1 is the route back if a real need appears | **Not as recommended.** Closed list now, but derivation stays extensible (D-M3): a reflection mechanism (not macros) is added later so users can derive their own traits. Its design round via Fable produced [`EXTENSIBLE_DERIVE`](EXTENSIBLE_DERIVE.md) the same day: a written `impl` whose body is a shape form (re-decided 2026-12-06, VERDICTS-99: the one-word `derive(T, MyTrait)` first chosen there is unscheduled). RM-2's seven generators share one field and variant walker that the shape forms reuse; nothing in RM-2 or RM-3 forecloses it (§3.3, §3.5) |
 | **M4** | Schedule: one extra lane across v0.2.85–v0.2.87, RM-3 before the v0.2.90 freeze | Accept. If lanes are short, RM-2 slips one release; RM-1 does not wait | **Accepted**, as recommended |
 | **M5** | When the sentence lands: once at RM-3 (strong form), or at RM-1 (narrow form) and again at RM-3 | Once, at RM-3 | **Once, at RM-3**, in the strong form (§9.1), as recommended |
 | **M6** | A permanent coded error for a macro signature (D2) | Accept | **Accepted**, as recommended: E0011 if still free at landing, with `yo explain` text in both languages |
@@ -366,14 +365,14 @@ The decision record. M1, M2 and M4–M6 were adopted as recommended; M3 was amen
 
 For `plans/ROADMAP.md`, lane A (the link below is written relative to this file; ROADMAP.md uses `backlog/REMOVE_MACROS.md`), plus `RM-1` in the v0.2.85 row, `RM-2` in v0.2.86 and `RM-3` in v0.2.87:
 
-> No macros ([`REMOVE_MACROS`](REMOVE_MACROS.md), adopted 2026-12-06): macro definitions and `Pragma.AllowMacroDef` deleted in v0.2.85 (RM-1); `derive` a compiler builtin over ten traits in v0.2.86 (RM-2, Generation A); `quote`, `Expr` and `derive_rule` deleted in v0.2.87 (RM-3, Generation B); user derivation returns as shape forms and the one-word `derive(T, MyTrait)`, planned in EXTENSIBLE_DERIVE (D-M3); supersedes MACRO_AND_ISO_REMOVAL Part C.
+> No macros ([`REMOVE_MACROS`](REMOVE_MACROS.md), adopted 2026-12-06): macro definitions and `Pragma.AllowMacroDef` deleted in v0.2.85 (RM-1); `derive` a compiler builtin over seven traits in v0.2.86 (RM-2, Generation A); `quote`, `Expr` and `derive_rule` deleted in v0.2.87 (RM-3, Generation B); user derivation returns as shape forms, planned in EXTENSIBLE_DERIVE (D-M3); supersedes MACRO_AND_ISO_REMOVAL Part C.
 
 ## 13. Rejected alternatives
 
 - **Keep the quote layer, restrict a rule's result to items** (`MACRO_AND_ISO_REMOVAL` C2). It keeps the unsafe bypass, the hygiene failures, the spelling-keyed registry and the cost, and it keeps a macro system behind the word "No macros".
 - **A rule returns source text instead of an `Expr`.** This deletes `Expr` and keeps everything else that is wrong with rules. It is what the rules already do internally.
 - **Keep `Expr` as inert reflection.** No consumer (§3.2).
-- **Reflective generic functions in place of the builtin `derive`** (Q1). Rejected as this plan's mechanism: a second mechanism, checked per instantiation, added in the release that makes generic bodies checked at their definition. Not rejected as a future extension of derivation: D-M3 plans it, as shape forms checked under a bound rather than `duck(T)`, in [`EXTENSIBLE_DERIVE`](EXTENSIBLE_DERIVE.md).
+- **Reflective generic functions in place of the builtin `derive`** (Q1). Rejected as this plan's mechanism: a second mechanism, checked per instantiation, added in the release that makes generic bodies checked at their definition. Not rejected as a future extension of derivation: D-M3 plans it, as shape forms checked under a bound rather than `duck(T)`, in [`EXTENSIBLE_DERIVE`](EXTENSIBLE_DERIVE.md); the one-word `derive(T, MyTrait)` is not planned (VERDICTS-99).
 - **Blanket impls over reflected shapes.** Implicit: a type would gain `Eq` without saying so.
 
 ## 14. Evidence

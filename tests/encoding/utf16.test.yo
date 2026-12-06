@@ -42,11 +42,11 @@ _lone_low_surrogate_rejected :: (fn() -> bool)({
 });
 // ===== UTF-8 to UTF-16 =====
 test("utf16.from_utf8 empty string", {
-  result := utf16.from_utf8(String.from(""));
+  result := utf16.from_utf8("");
   assert(result.len() == usize(0), "empty string should produce 0 code units");
 });
 test("utf16.from_utf8 ASCII", {
-  result := utf16.from_utf8(String.from("Hello"));
+  result := utf16.from_utf8("Hello");
   assert(result.len() == usize(5), "Hello should produce 5 code units");
   assert(result(usize(0)) == u16(72), "H = 72");
   assert(result(usize(1)) == u16(101), "e = 101");
@@ -57,21 +57,21 @@ test("utf16.from_utf8 ASCII", {
 test("utf16.from_utf8 two-byte UTF-8", {
   // "é" is U+00E9, encoded as 2 bytes in UTF-8 (0xC3 0xA9), 1 code unit in UTF-16
   s := _make_str_2(u8(0xC3), u8(0xA9));
-  result := utf16.from_utf8(&s);
+  result := utf16.from_utf8(s.as_str());
   assert(result.len() == usize(1), "e-acute should produce 1 code unit");
   assert(result(usize(0)) == u16(0xE9), "should be U+00E9");
 });
 test("utf16.from_utf8 three-byte UTF-8", {
   // "€" is U+20AC, encoded as 3 bytes in UTF-8 (0xE2 0x82 0xAC), 1 code unit in UTF-16
   s := _make_str_3(u8(0xE2), u8(0x82), u8(0xAC));
-  result := utf16.from_utf8(&s);
+  result := utf16.from_utf8(s.as_str());
   assert(result.len() == usize(1), "euro sign should produce 1 code unit");
   assert(result(usize(0)) == u16(0x20AC), "should be U+20AC");
 });
 test("utf16.from_utf8 four-byte UTF-8 surrogate pair", {
   // U+1F600 (grinning face) — 4 bytes in UTF-8, surrogate pair in UTF-16
   s := _make_str_4(u8(0xF0), u8(0x9F), u8(0x98), u8(0x80));
-  result := utf16.from_utf8(&s);
+  result := utf16.from_utf8(s.as_str());
   assert(result.len() == usize(2), "emoji should produce 2 code units (surrogate pair)");
   assert(result(usize(0)) == u16(0xD83D), "high surrogate");
   assert(result(usize(1)) == u16(0xDE00), "low surrogate");
@@ -119,21 +119,21 @@ test("utf16.to_utf8 surrogate pair", {
 // ===== Roundtrip =====
 test("utf16 roundtrip ASCII", {
   input := String.from("Hello, World!");
-  units := utf16.from_utf8(&input);
+  units := utf16.from_utf8(input.as_str());
   result := utf16.to_utf8(&units).unwrap();
   assert(result == input, "ASCII roundtrip should preserve string");
 });
 test("utf16 roundtrip two-byte", {
   // é = U+00E9 as UTF-8 bytes
   input := _make_str_2(u8(0xC3), u8(0xA9));
-  units := utf16.from_utf8(&input);
+  units := utf16.from_utf8(input.as_str());
   result := utf16.to_utf8(&units).unwrap();
   assert(result == input, "two-byte roundtrip should preserve string");
 });
 test("utf16 roundtrip surrogate pair", {
   // U+1F600 as UTF-8 bytes
   input := _make_str_4(u8(0xF0), u8(0x9F), u8(0x98), u8(0x80));
-  units := utf16.from_utf8(&input);
+  units := utf16.from_utf8(input.as_str());
   result := utf16.to_utf8(&units).unwrap();
   bytes := result;
   assert(bytes.len() == usize(4), "roundtrip should preserve length");

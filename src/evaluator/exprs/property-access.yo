@@ -67,7 +67,7 @@ pragma(Pragma.AllowUnsafe);
 { format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code, YoError } :: import("../../error.yo");
 { suggest_name, E_DEREF_OF_BORROW, E_DEREF_OF_VALUE, E_TRAIT_NOT_IMPLEMENTED, E_MEMBER_BEHIND_DEREF, Span } :: import("../../diagnostics.yo");
 { attach_temp_variable_to_expr, local_borrow_take_receiver, local_borrow_mark_receiver, local_borrow_clear_receiver, local_borrows_active, local_borrow_access_expr, LocalBorrowAccess, deref_exempt_mark, deref_exempt_clear, variable_is_reference_binding, variable_is_mut_borrow, deref_rule_applies, note_reference_deref_site, is_reference_deref_site, note_synthesized_deref_star, is_synthesized_deref_star, is_ctfe_reference_param, deref_reads_through_pointee, deref_exempt_take, projection_call_mode_of, note_reference_field_read, reference_field_read_type, reject_reference_field_without_deref, local_borrow_place_text, reference_read_wanted, is_reference_field_store_target } :: import("../utils.yo");
-{ is_valid_variable_name } :: import("../utils.yo");
+{ is_valid_variable_name, generic_bounds_census_on, gbc_member_site } :: import("../utils.yo");
 { is_implicitly_unsafe_capable_file, is_class1_panic_method_name, is_class1_panic_receiver_type, is_class1_panic_exempt_file, is_union_member_read_capable, union_member_read_error_message, is_std_module_path } :: import("../memory-safety.yo");
 { evaluate_expression, evaluate_expression_raw, evaluate_expression_guarded } :: import("./expr.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
@@ -224,7 +224,7 @@ _reject_gadt_unreachable_variant :: (
       if(ii > usize(0), {
         idx_s.push_str(", ");
       });
-      idx_s.push_string(type_to_string(match(idx.get_cloned(ii), .Some(t) => t, .None => t_unit())));
+      idx_s.push_str(type_to_string(match(idx.get_cloned(ii), .Some(t) => t, .None => t_unit())).as_str());
       ii = (ii + usize(1));
     });
     return(
@@ -2235,8 +2235,11 @@ Raw pointer operations may dereference invalid memory.`
     if(is_some_type(&type_val_inner), {
       if(is_valid_variable_name(&property_expr), {
         st_prop_name := ast_expr_text(&property_expr).*.clone();
+        st_prop_tok := ast_expr_token(&property_expr);
+        // A borrow: the generic-bounds census below reads `type_val_inner`
+        // after the walk.
         st_rtt := match(
-          type_val_inner,
+          &type_val_inner,
           Rc(.SomeT(_, _, _, _, rtt_bnd, _, _)) => {
             rtt := rtt_bnd.required();
             rtt
@@ -2341,9 +2344,12 @@ Raw pointer operations may dereference invalid memory.`
           st_idx = (st_idx + usize(1));
         });
         if(st_found, {
+          // The generic-bounds census: `T.member` read through a bound.
+          if(generic_bounds_census_on(), gbc_member_site("smember", &st_prop_name, &type_val_inner, &env, &st_prop_tok, ctx, usize(1)));
           return(.Ok(Rc.clone(expr.*)));
         });
         // Property not found in any constraint trait — fall through.
+        if(generic_bounds_census_on(), gbc_member_site("smember", &st_prop_name, &type_val_inner, &env, &st_prop_tok, ctx, usize(0)));
       });
     });
     // Unhandled TypeVal variant — fall through to runtime field access.
@@ -3141,6 +3147,20 @@ Raw pointer operations may dereference invalid memory.`
       .None => String.from("<no-info>")
     );
     eprintln(`[pa-fallthrough] prop=${ast_expr_token(&property_expr).*.value.*} obj_ty=${pa_obj_ty}`);
+  });
+  // The generic-bounds census: a field read on a value whose type is a type
+  // variable (a method callee falls through here too and is the call's). The
+  // object's ExprInfo names that type; `base_ty` was consumed above.
+  if(generic_bounds_census_on() && !is_dot_callee(ast_expr_id(expr)), {
+    match(
+      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&object_expr)),
+      .Some(gbc_oi) => {
+        gbc_prop_tok := ast_expr_token(&property_expr);
+        gbc_prop_name := gbc_prop_tok.*.value.*.clone();
+        gbc_member_site("field", &gbc_prop_name, &gbc_oi.ty(), &env, &gbc_prop_tok, ctx, usize(0));
+      },
+      .None => ()
+    );
   });
   .Ok(Rc.clone(expr.*))
 });

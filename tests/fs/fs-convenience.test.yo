@@ -24,7 +24,7 @@ fs_metadata :: import("std/fs/metadata");
 // read_link returns exactly the path mklink stored (issues/fixed/
 // s3-fs-wrappers-windows-semantics-audit.md).
 _winpath :: (fn(p : &Path) -> String)(
-  p.to_string().replace(String.from("/"), String.from("\\"))
+  p.to_string().replace(String.from("/"), "\\")
 );
 _make_junction :: (fn(link : &Path, target : &Path, io : Io) -> bool)({
   exn := Exception(
@@ -239,19 +239,19 @@ test("read_link returns the link target", {
     link := Path.new(path_join(base.clone(), `s3_rl_junction`.to_string()));
     _remove_stale_dir(&link, io);
     _remove_stale_dir(&target, io);
-    match(io.await(fs_dir.create_dir(&target, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    match(io.await(fs_dir.create_dir(&target, io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     ok := _make_junction(&link, &target, io);
     assert(ok, "mklink /J created the junction");
-    got := match(io.await(fs_dir.read_link(&link, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    got := match(io.await(fs_dir.read_link(&link, io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     // Path.to_string renders `/`-separated on every platform, and mklink
     // stored the backslash spelling of the SAME target, so the plain
     // comparison (like the POSIX arm below) is the right one.
     assert(got.to_string() == target.to_string(), "junction target read back");
-    match(io.await(fs_dir.remove_dir(&link, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    match(io.await(fs_dir.remove_dir(&link, io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     // Removing a junction removes the LINK, never the target.
-    still := io.await(fs_file.exists(&target, io), io);
+    still := io.await(fs_file.exists(&target, io));
     assert(still, "junction target untouched by remove_dir");
-    match(io.await(fs_dir.remove_dir(&target, io), e.io), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    match(io.await(fs_dir.remove_dir(&target, io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
     return(());
   });
   exn := Exception(

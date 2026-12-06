@@ -7,7 +7,6 @@
 // never affected; generic and non-generic impls both were.
 { assert } :: import("std/assert");
 { Display } :: import("std/fmt");
-{ IoExn, Exception } :: import("std/error");
 import("std/string");
 Counter :: struct(n : i32);
 derive(Counter, Copy, Clone);
@@ -26,7 +25,7 @@ impl(
     })
   ),
   // effectful future
-  apply_exn : (fn(self : &Self, f : &Impl(Fn(x : i32) -> i32), io : Io) -> Impl(Future(i32, IoExn)))(
+  apply_exn : (fn(self : &Self, f : &Impl(Fn(x : i32) -> i32), io : Io) -> Impl(Future(i32)))(
     io.async(e => {
       return(f(self.n + i32(1)));
     })
@@ -75,17 +74,9 @@ test("instance method: closure param + Impl(Future) return is a future of the de
   d := io.await(c.apply_async(inc, io));
   assert(d == i32(11), `named fn as the closure arg: ${d}`);
 });
-test("instance method: closure param + Impl(Future(T, IoExn)) return awaits under IoExn", {
+test("instance method: closure param + Impl(Future(T)) return awaits", {
   c := Counter(n : i32(1));
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, `unexpected: ${err.*.to_string()}`);
-        unwind(());
-      }
-    )
-  );
-  r := io.await(c.apply_exn(x -> (x * i32(10)), io), IoExn(io : io, exn : exn));
+  r := io.await(c.apply_exn(x -> (x * i32(10)), io));
   assert(r == i32(20), `apply_exn: ${r}`);
 });
 test("instance method: closure param + Impl(Display) return", {

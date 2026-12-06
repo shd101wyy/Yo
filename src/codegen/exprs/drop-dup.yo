@@ -21,7 +21,7 @@
 { AstExpr, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_text, ast_expr_id, ast_expr_to_string, BF_DROP, DROP_GLUE_METHOD_LABEL } :: import("../../expr.yo");
 { EvalValue } :: import("../../value.yo");
 { TypeValue, no_types, no_labels, slot_pointee_at } :: import("../../types/definitions.yo");
-{ is_array_type, is_tuple_type, is_dyn_type, is_atomic_reference_enum_type, is_reference_enum_type, is_struct_type, is_enum_type, is_some_type, is_newtype_type, is_unique_box_type, is_cell_primitive_type, is_counted_handle_type, is_atomic_counted_handle_type, cell_handle_view } :: import("../../types/guards.yo");
+{ is_array_type, is_tuple_type, is_dyn_type, is_atomic_reference_enum_type, is_reference_enum_type, is_struct_type, is_enum_type, is_some_type, is_newtype_type, is_unique_box_type, is_cell_primitive_type, is_counted_handle_type, is_atomic_counted_handle_type, cell_handle_view, is_box_future_type } :: import("../../types/guards.yo");
 { type_contains_rc_cell_or_move_only, is_bound_closure_identity, resolve_cell_chain, is_closure_capture_struct, is_value_nominal_type, fn_abi_param_is_ptr } :: import("../../types/utils.yo");
 { type_implements_future } :: import("../../evaluator/trait-checking.yo");
 { debug_knob } :: import("../../utils.yo");
@@ -173,7 +173,7 @@ _closure_value_type :: (fn(t : &TypeValue) -> TypeValue)({
 _value_enum_rc_fn :: (fn(concrete_type : &TypeValue, context : &mut FunctionGenerationContext) -> String)({
   c_type := get_type_string(concrete_type, &mut context.base);
   mut(fn_name) := String.from("__yo_venum_drop_");
-  fn_name.push_string(sanitize_for_c_identifier(&c_type, false));
+  fn_name.push_str(sanitize_for_c_identifier(&c_type, false).as_str());
   if(context.base.value_enum_rc_fns.contains(fn_name.clone()), {
     return(fn_name);
   });
@@ -244,7 +244,7 @@ _value_enum_rc_fn :: (fn(concrete_type : &TypeValue, context : &mut FunctionGene
   if(scratch.declarations.len() > usize(0), {
     context.base.emitter.emit_declaration_string(&scratch.declarations);
   });
-  context.base.value_enum_rc_protos.push_string(`static inline void ${fn_name.clone()}(void* __yo_p);\n`);
+  context.base.value_enum_rc_protos.push_str(`static inline void ${fn_name.clone()}(void* __yo_p);\n`.as_str());
   mut(def) := `static inline void ${fn_name.clone()}(void* __yo_p) {\n  ${c_type}* __yo_v = (${c_type}*)__yo_p;\n`;
   // Indent the body one level: emitted C closes a file-scope body with `}`
   // at column 0 and indents everything inside it (chunk assembly relies on it).
@@ -255,7 +255,7 @@ _value_enum_rc_fn :: (fn(concrete_type : &TypeValue, context : &mut FunctionGene
       body_lines.get_cloned(bi),
       .Some(bl) => if(bl.len() > usize(0), {
         def.push_str("  ");
-        def.push_string(&bl);
+        def.push_str(bl.as_str());
         def.push_str("\n");
       }),
       .None => ()
@@ -263,7 +263,7 @@ _value_enum_rc_fn :: (fn(concrete_type : &TypeValue, context : &mut FunctionGene
     bi = (bi + usize(1));
   });
   def.push_str("}\n");
-  context.base.value_enum_rc_defs.push_string(&def);
+  context.base.value_enum_rc_defs.push_str(def.as_str());
   fn_name
 });
 /// Generate drop code for a value of any type (recursive for arrays/tuples).
@@ -313,11 +313,13 @@ generate_drop_code_for_value :: (fn(value_code : &String, value_type : &TypeValu
       ),
       .None => String.from("")
     ),
-    (is_some_type(&concrete_type) && type_implements_future(&concrete_type)) => {
+    // A started or erased future's cell, and `BoxFuture(T)`'s block
+    // (ALLOCATION_FREE_ASYNC §2): released, and freed at the last release.
+    ((is_some_type(&concrete_type) || is_box_future_type(&concrete_type)) && type_implements_future(&concrete_type)) => {
       mut(out) := String.from("if (");
-      out.push_string(value_code.clone());
+      out.push_str(value_code.as_str());
       out.push_str(" != NULL) { __yo_decr_rc((void*)");
-      out.push_string(value_code.clone());
+      out.push_str(value_code.as_str());
       out.push_str("); }");
       out
     },
@@ -328,16 +330,16 @@ generate_drop_code_for_value :: (fn(value_code : &String, value_type : &TypeValu
           return(String.from("/* Error: array has non-constant length */"));
         });
         mut(hdr) := String.from("for (size_t i = 0; i < ");
-        hdr.push_string(length.to_string());
+        hdr.push_str(length.to_string().as_str());
         hdr.push_str("; i++) {");
         context.base.emitter.emit_string_line(&hdr);
         mut(ec) := String.from("(");
-        ec.push_string(value_code.clone());
+        ec.push_str(value_code.as_str());
         ec.push_str(").data[i]");
         elem_drop := recur(&ec, &element, context);
         if(elem_drop.len() > usize(0), {
           mut(line) := String.from("  ");
-          line.push_string(&elem_drop);
+          line.push_str(elem_drop.as_str());
           line.push_str(";");
           context.base.emitter.emit_string_line(&line);
         });
@@ -356,9 +358,9 @@ generate_drop_code_for_value :: (fn(value_code : &String, value_type : &TypeValu
             fts.get(i),
             .Some(ft) => if(type_contains_rc_cell_or_move_only(&ft), {
               mut(fc) := String.from("(");
-              fc.push_string(value_code.clone());
+              fc.push_str(value_code.as_str());
               fc.push_str(")._");
-              fc.push_string(i.to_string());
+              fc.push_str(i.to_string().as_str());
               fd := recur(&fc, &ft, context);
               if(fd.len() > usize(0), {
                 mut(line) := fd;
@@ -383,9 +385,9 @@ generate_drop_code_for_value :: (fn(value_code : &String, value_type : &TypeValu
     // (`__yo_dyn_release`, functions/gc-runtime.yo).
     is_dyn_type(&concrete_type) => {
       mut(out) := String.from("__yo_dyn_release((void*)(");
-      out.push_string(value_code.clone());
+      out.push_str(value_code.as_str());
       out.push_str(").data, (const void*)(");
-      out.push_string(value_code.clone());
+      out.push_str(value_code.as_str());
       out.push_str(").vtable)");
       out
     },
@@ -393,13 +395,13 @@ generate_drop_code_for_value :: (fn(value_code : &String, value_type : &TypeValu
     // ref-count directly.
     is_atomic_reference_enum_type(&concrete_type) => {
       mut(out) := String.from("__yo_decr_rc_atomic((void*)(");
-      out.push_string(value_code.clone());
+      out.push_str(value_code.as_str());
       out.push_str("))");
       out
     },
     is_reference_enum_type(&concrete_type) => {
       mut(out) := String.from("__yo_decr_rc((void*)(");
-      out.push_string(value_code.clone());
+      out.push_str(value_code.as_str());
       out.push_str("))");
       out
     },
@@ -424,9 +426,9 @@ generate_drop_code_for_value :: (fn(value_code : &String, value_type : &TypeValu
         inner_drop := recur(value_code.clone(), &inner, context);
         if(inner_drop.len() > usize(0), {
           mut(line) := String.from("if ((");
-          line.push_string(value_code.clone());
+          line.push_str(value_code.as_str());
           line.push_str(") != NULL) { ");
-          line.push_string(&inner_drop);
+          line.push_str(inner_drop.as_str());
           line.push_str("; }");
           context.base.emitter.emit_string_line(&line);
         });
@@ -467,9 +469,9 @@ generate_drop_code_for_value :: (fn(value_code : &String, value_type : &TypeValu
           vs_rfs.get_cloned(vs_fi),
           .Some(vs_f) => if(type_contains_rc_cell_or_move_only(&vs_f.ty), {
             mut(fref) := String.from("(");
-            fref.push_string(value_code.clone());
+            fref.push_str(value_code.as_str());
             fref.push_str(").");
-            fref.push_string(sanitize_for_c_identifier(vs_f.label.clone(), false));
+            fref.push_str(sanitize_for_c_identifier(vs_f.label.clone(), false).as_str());
             fd := recur(&fref, &vs_f.ty, context);
             if(fd.len() > usize(0), {
               mut(line) := fd;
@@ -712,7 +714,7 @@ generate_deferred_drop_expressions :: (
                     context.emitted_deferred_drop_ids.insert(ast_expr_id(&drop_expr));
                     if(code.len() > usize(0), {
                       line := indent.clone();
-                      line.push_string(&code);
+                      line.push_str(code.as_str());
                       line.push_str(";");
                       context.base.emitter.emit_string_line(&line);
                     });
@@ -781,7 +783,7 @@ generate_early_return_only_deferred_drop_expressions :: (fn(expr : &AstExpr, ind
                 code := _call_generate_expr(&drop_expr, indent.clone(), context);
                 if(code.len() > usize(0), {
                   line := indent.clone();
-                  line.push_string(&code);
+                  line.push_str(code.as_str());
                   line.push_str(";");
                   context.base.emitter.emit_string_line(&line);
                 });

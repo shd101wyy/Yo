@@ -214,7 +214,7 @@ export(main);
   use of `m` is E0901), and `a := &mut m.*` reborrows instead.
 - Writing through `&` is E0908. A later argument may read what an earlier one
   lends (`xs.push(xs.len())`) but not move or `&mut`-lend it; overlapping
-  lends with a `&mut` (`s.push_string(&s)`) are E0910.
+  lends with a `&mut` (`f(&mut s, &s)`) are E0910.
 - A function may return `&T`/`&mut T` rooted at a reference parameter (the
   argument stays frozen while the result lives); a reference to a local cannot
   escape (E0912).
@@ -473,32 +473,35 @@ export(main);
 
 - Async runs on ONE event-loop thread per thread and a task never migrates:
   async state needs no mutexes or atomics. `io.async((io : Io) => body)`
-  builds a lazy future that `io.await(f, io)` runs once or `io.spawn(f, io)`
+  builds a lazy future that `io.await(f)` runs once or `io.spawn(f)`
   starts. `io.await` suspends only when written in the `io.async` body
-  itself; in a function the task calls, it blocks. A future's type names the
-  bundle its body reads:
-  `-> Impl(Future(T, Io))` for an `(io : Io) =>` body; a fallible one is
-  `Future(Result(T, E), Io)`, read with `try(io.await(f, io))`. `Dyn(Future(...))` is
-  E0614: keep different tasks as `ArrayList(JoinHandle(T))` (`join_all`).
+  itself; in a function the task calls, it blocks. A future's type is
+  `Impl(Future(T))`, the row `Io`, for an `(io : Io) =>` body; a fallible one is
+  `Future(Result(T, E))`, read with `try(io.await(f))`. `Dyn(Future(...))` is
+  E0614: keep tasks as `ArrayList(JoinHandle(T))` (`join_all`).
+- `Impl(Future(T))` is one concrete future: different or recursive futures
+  are boxed, `BoxFuture.new(f)`, a `BoxFuture(T)` (E0630, E0936).
+- `io.spawn_scoped(f)`: a child that may borrow its frame; await its
+  `ScopedJoinHandle(T)` before the block ends (E0938).
 - `io : Io` is a value: `main`, a `Thread` and a pool task are handed their
-  thread's one. Everything that suspends or submits takes it (`File.open`,
-  `sleep`, every `std/sys` operation as its last argument); blocking calls
-  (`println`) do not. Pass `io` on; never build one.
+  thread's one. What suspends or submits takes it (`File.open`, `sleep`,
+  `std/sys` operations); blocking calls (`println`) do not. Pass `io` on;
+  never build one.
 
 ```yo
 { assert } :: import("std/assert");
 { yield_now } :: import("std/async/waker");
 
-double_later :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+double_later :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
   io.async((io : Io) => {
-    io.await(yield_now(io), io); // suspends this task; others run
+    io.await(yield_now(io)); // suspends this task; others run
     n * i32(2)
   })
 );
 
 main :: (fn(io : Io) -> unit)({
-  a := io.spawn(double_later(i32(1), io), io); // a JoinHandle
-  b := io.await(double_later(i32(5), io), io);
+  a := io.spawn(double_later(i32(1), io)); // a JoinHandle
+  b := io.await(double_later(i32(5), io));
   ra := match(a.await(io), .Some(v) => v, .None => i32(0)); // .None: aborted
   assert((ra == i32(2)) && (b == i32(10)), "both tasks ran");
 });
@@ -506,8 +509,7 @@ export(main);
 ```
 
 - Threads (`Thread` and `ThreadPool` in `std/thread`, `Channel` in
-  `std/sync/channel`) are for CPU parallelism; only `Send` values cross. Each
-  thread has its own event loop.
+  `std/sync/channel`) are for CPU parallelism; only `Send` values cross.
 
 ## Unsafe code and FFI
 

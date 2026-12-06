@@ -41,7 +41,7 @@ set operations `-> Self`, `shrink_to_fit -> unit`, `replace_first`/`replace_all`
 S-4b is built (branch `wip/v0281-s4b`, on S-1): §3.7's env, thread, fs and process rows (`env.var -> Result(String, VarError)` with
 `VarError{NotPresent, NotUnicode}`, `set_var`, `remove_var`, `current_dir`, `set_current_dir`; `home_dir`/`config_dir`/`cache_dir -> Option(Path)`,
 `temp_dir -> Path`; `available_parallelism`, `thread_id`, `cpu_id`; `Metadata.len()`, the `DirEntry` field `file_name`, `process.id()` and
-`Child.id()` beside it). S-5 is built (branch `v0284/s5`; it builds with the v0.2.82 seed): §3.2 stage 1 — the read family's bodies are `str`'s and `String` forwards through `as_str()`; `Pattern` matches a `&str` haystack; `FromString`/`from_string` → `FromStr`/`from_str(s : &str)`; `parse_i64_radix_res`/`parse_u64_radix_res` → `i64.from_str_radix`/`u64.from_str_radix`; `chars`/`bytes`/`char_indices`/`lines` borrow (`StringChars(p)` and its siblings hold `&(str, p)`, `String.into_iter` is gone, and the `s.clone().chars()` sites became `s.chars()`); `str.bytes(i)` → `as_bytes()(i)`, with `as_bytes -> &[u8]` in the prelude and `[u8]`'s `Index(usize)` (a generic `[T]` impl is typed as its `T`: `issues/2026-12-02-a-generic-index-impl-on-a-slice-types-the-element-as-the-impls-type-parameter.md`). The `Option`-returning `parse_*` were already gone. P-1 to P-4 are not started. L-1 is built as [`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) E-1 (v0.2.83): the `try(expr)` builtin, E0934 and E0935.
+`Child.id()` beside it). S-5 is built (branch `v0284/s5`; it builds with the v0.2.82 seed): §3.2 stage 1 — the read family's bodies are `str`'s and `String` forwards through `as_str()`; `Pattern` matches a `&str` haystack; `FromString`/`from_string` → `FromStr`/`from_str(s : &str)`; `parse_i64_radix_res`/`parse_u64_radix_res` → `i64.from_str_radix`/`u64.from_str_radix`; `chars`/`bytes`/`char_indices`/`lines` borrow (`StringChars(p)` and its siblings hold `&(str, p)`, `String.into_iter` is gone, and the `s.clone().chars()` sites became `s.chars()`); `str.bytes(i)` → `as_bytes()(i)`, with `as_bytes -> &[u8]` in the prelude and `[u8]`'s `Index(usize)` (a generic `[T]` impl is typed as its `T`: `issues/2026-12-02-a-generic-index-impl-on-a-slice-types-the-element-as-the-impls-type-parameter.md`). The `Option`-returning `parse_*` were already gone. P-2 has started: its census and the order of its groups are §5.1, and the string group is built (branch `v0285/p2-string`: `push_string` and `StringBuilder.write_string` deleted, `String`'s and `std/fmt`'s text parameters `&str`). P-1, P-3 and P-4 are not started. L-1 is built as [`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) E-1 (v0.2.83): the `try(expr)` builtin, E0934 and E0935.
 
 ## 1. Headline
 
@@ -196,13 +196,53 @@ Order inside a release is top to bottom. Every PR: `check ./src`, `check ./std`,
 | S-5 | **v0.2.84** (slipped from v0.2.82: it follows S3b-`str` PR E, a v0.2.83 item, so v0.2.83's seed is the first to carry PR E) | §3.2 stage 1, with `FromStr` and the string iterators | the seed that carries PR E and P12 | `string*`, `fmt`, `encoding/*` tests; callers change only at the `parse_*` (78 `src`), `FromString` (0/24/20) and `str.bytes(i)` (4/16/3) sites |
 | S-6 | **v0.2.81** | Q2: re-export-only `index.yo` modules for `std/collections`, `std/fs`, `std/time`, `std/sync` and `std/net`; `std/process/index.yo` already re-exports all of `std/process/command` (`Command` among it), a test pins `{ Command } :: import("std/process")`; `yo-design`'s "no catch-all `index.yo`" rule is amended in this PR to allow a re-export-only `index.yo`; the compiler's directory-import help (S-0) then applies to the directories that still have none | nothing | a test per `index.yo` (each name resolves through the barrel and through its module); `yo check ./std`; cli-diff; the load cost of a barrel measured on `yo check src/main.yo` (a barrel that costs more than noise keeps the rule and stays out) |
 | P-1 | v0.2.83+ | §3.4: a recorder binary for the typed `.get(` rewrite (F1's method), a textual one for `_cloned`; the verifier's `get` model | S-2 | the fixpoint; C emit-diff reviewed, not required empty |
-| P-2 | v0.2.83+ | §3.3: `&str` parameters by module group (string, encoding, http/url, regex, cli/log, process/env), `Borrow`, `AsPath`; `push_string` deleted | S-0's repair, S-5 | per group |
+| P-2 | v0.2.85–v0.2.87 (census and order: §5.1) | §3.3: `&str` parameters by module group (string, encoding, http/url, regex, cli/log, process/env), `Borrow`, `AsPath`; `push_string` deleted | S-0's repair, S-5 | per group |
 | P-3 | v0.2.83+ | §3.2 stage 2 and the slice views of §3.5 | N2 (collections of references) | origins corpus rows for views |
 | P-4 | v0.2.83+ | row 13 with IO-1c; row 14; row 8 when a consumed holder can return its origin | IO-1c; the parity item | — |
 | P-5 | the release after the one that carries P4-1 | the `Option`/`Result` callback slots become `f : Impl(FnOnce(...))` by value (§3.1; VERDICTS-93 §4.4); the class-D row of §4 is deleted; decide by-value `F` for the iterator consumers | `BORROW_CHECKER_COMPLETENESS.md` §7 P4-1 in the seed | the S-1 pins flip; `closure-fnonce-by-value` and its negative rows; `option-result-combinators`, `iterator-combinators`, `prelude` |
 | L-1 | first post-VBD language item (v0.2.83); the keystone of [`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) (its E-1) | Q1: the `try(expr)` builtin (`.Err(e)` returns `.Err(From.from(e))` from the enclosing `fn`, `.None` returns `.None`); not a macro, not `?`. Scope added by ERRORS_AS_VALUES (VERDICTS-94 §6): inside a closure or an `io.async` body `try` returns from that body; `try` on `Option`; the error conversion through `From` by value | S-1 (`From` by value) | seed split: the builtin lands first, the std and `src/` uses after the seed carries it; `option-result-combinators`, an error-propagation test file, `yo explain` |
 
 Why S-1 to S-4 go into v0.2.81 and not later: they are small (under 100 `src` sites each except the renames), they are what the pack and the docs teach, and v0.2.81 already rewrites the same pages for `Display`/`Debug`. Why P-1 and P-2 wait: each is a tree-wide call-site sweep, and v0.2.81–82 need quiet call sites while implicit dup and drop are deleted.
+
+### 5.1 P-2 census (2026-12-05, develop `d4141d336`)
+
+§2 row 3's "290 `&String` parameters" predates S-4/S-5 and counted `&String` only. On `d4141d336` std has **191 `&String` parameters
+outside `std/libc` and `std/sys`** (140 on public functions, 51 on private helpers; 3 more are doc-comment examples in the prelude), plus
+the `&Self` text parameters of `String`'s own methods, which the text count never saw (`concat`, `insert_str`, `eq_ignore_ascii_case`,
+`replace`/`replacen`'s new value). Counts below are `git grep` on that commit: definitions exactly; call sites as text matches in the files
+that import the group's modules, qualified by type where a method name is shared (`new`, `get`, `parse` match every type; those columns say
+"name match"). A typed census (each group's parameters retyped in a copy of std, then `check` over `src/`, std and the importing tests) was
+tried and does not measure call sites: `check` stops at the first error of a file, so the group's own bodies fail first and the failure
+cascades to every importer (`check ./src` failed 267 of 272 files for the two groups run). The typed number exists only once a group's
+bodies are retyped, so each group's PR records its own (the string group's is below).
+
+What breaks at a call site when `&String` becomes `&str`, and the repair:
+
+| The argument today | After | Repair |
+| --- | --- | --- |
+| `&s`, a field place `&p.name`, a `&String` value `r` | E0601 | `s.as_str()`: S-0's structured repair, which `yo fix` applies (one per file per pass, at most 10 passes) |
+| a `String` temporary: a template, a call's result, `x.clone()` | E0601, no repair | `` `lit` `` without `${` becomes `"lit"`; `String.from(e)` becomes `e`; otherwise `e.as_str()` (a temporary lent for the call; its drop is unchanged, checked under ASan) |
+| a literal `"..."` | was E0601 at `&String`; now fits | — |
+
+For the tree the sweep is textual first (the forms that are a `&str` for every receiver: literal-ish arguments, and every argument of a
+name only one type defines, such as `push_string`), then `check` rounds for what is left. `yo fix` is the migration for code outside the
+tree; the example repositories hold almost none of it (`markdown-yo`: 2 `push_string`, no other site).
+
+| Group | Modules | `&String` params (public / private) | Other changes | Call sites (`src` / std / `tests/internal` / `tests`) | Release |
+| --- | --- | --- | --- | --- | --- |
+| string | `std/string`, `std/fmt` | 13 / 6, and the five `&Self` text parameters | `push_string` deleted (1,191 / 34 / 39 in `tests` with `tests/internal` / 64 in docs and records); `StringBuilder.write_string` deleted for `write_str` (the same twin, 200 sites) | everything importing `std/string`: 110 / 70 / 39 / 1,122 files. Typed, as built: 122 `src`, 15 std and 44 test files change; 1,272 `push_string` and 200 `write_string` sites, 113 `concat`, about 100 `join`/`replace` separators and new values, 6 `insert_str` | **v0.2.85** (built: branch `v0285/p2-string`) |
+| cli/log | `std/cli/arg-parser`, `std/log` | 17 / 6 | `log.Sink.write_line` is a trait method: its implementors change too | none in `src`; tests: `ArgParser.new` 26, `add_*` 14, `get_*` 13 | **v0.2.85** (built: branch `v0285/p2-clilog`; `get_flag` scans the flag list by `&str` until `Borrow`) |
+| encoding | `std/encoding/*` | 20 / 22 | none | importing files 22 / 34 / 2 / 13; the decoders (`base64`, `hex`, `percent`, `html`) 2 / 32 / 0 / 119; `parse_string` 3 / 5 / 2 / 11; `toml.parse` 1 / 2 / 0 / 5; `JsonValue`/`TomlValue` `get`/`has_key`/`remove`/`pointer` by name match up to 200 / 42 / 0 / 416. Typed, as built: 57 `src` lines in 8 files (lock-file, manifest, toml-edit, the LSP, the verifier driver, comptime data), 10 test files | **v0.2.85** (built: branch `v0285/p2-encoding`; `json.parse_string` folds into `json.parse(&str)`; `html`'s entity-map helpers keep `&String` until `Borrow`) |
+| regex | `std/regex/*` | 19 / 6 | `Regex.replace`/`replace_all` take the replacement as `&str` | `Regex.new` 1 / 7 / 0 / 148, `new_with_flags` 0 / 3 / 0 / 40; the match methods in one `src` file and one test file (about 350 name matches) | v0.2.86 |
+| `Borrow` | `std/collections` map and set types | — | `Borrow(Q)` with the identity impl and `impl(String, Borrow(str))`, `impl(ArrayList(T), Borrow([T]))`; `get`/`get_mut`/`contains_key`/`remove` generic in `Q` on `HashMap`, `HashSet`, `BTreeMap` | the identity impl keeps every existing call; the gain is the `String.from(key)` lookups (§2 row 3, b1) | v0.2.86 |
+| http/url | `std/http/*`, `std/url` | 38 / 17 | — | importing files 2 / 2 / 0 / 3; `Url.parse` 0 / 4 / 0 / 44; `HttpRequest`/`HttpResponse.new` 0 / 6 / 0 / 6; headers and builders by name match up to 94 / 11 / 0 / 268 | v0.2.86, after ERRORS_AS_VALUES E-3 settles these modules |
+| process/env | `std/process/command`, `std/env` | 6 / 0 | `env.var`/`remove_var` lose `where(K <: Display)` for `name : &str` | `Command.new` 30 / 5 / 2 / 32; `.arg(` 278 / 5 / 15 / 56 (nearly all `Command.arg`) | v0.2.86, after E-3d |
+| net, tls, error, time, bench | `std/net/*`, `std/crypto/tls`, `std/error`, `std/time/datetime`, `std/testing/bench` | 15 / 1 | — | `IpAddr`/`SocketAddr.parse` 0 / 1 / 0 / 10; `lookup_host`, `resolve`, `connect`, `ContextError.new`, `DateTime.parse`, `bench` under 30 together | v0.2.86 |
+| fs/path (`AsPath`) | `std/path`, `std/fs/*`, `std/glob` | 12 / 5 | the 32 `_str`/`_cstr` twins deleted; `Path.join`/`push` lose `where(P <: Display)` | **`Path.new` 445 / 84 / 263 / 352 (1,144)**, the largest single item; `glob`/`glob_match`/`Glob.new` 1 / 2 / 0 / 42; `with_extension`/`with_file_name` 0 / 0 / 0 / 11 | v0.2.87; `AsPath`'s method is an open choice, decided before its PR |
+
+Left out of P-2: `write_string(data : &String, io)` on `File`, `TcpStream`, `UnixStream`, `TlsStream`, `ChildStdin`, `BufWriter` and the
+HTTP client's connection. Row 13 (P-4) deletes them for `Write.write_all(&[u8])`, so retyping them now would be churn on sites P-4
+rewrites again.
 
 ## 6. Questions
 
@@ -217,7 +257,7 @@ Why S-1 to S-4 go into v0.2.81 and not later: they are small (under 100 `src` si
 
 ## 7. Not verified
 
-- Counts are text matches; `.get(`, `.index_of(` and `.join(&` include receivers that are not the type named. P-1 and P-2 need a census before sizing.
+- Counts are text matches; `.get(`, `.index_of(` and `.join(&` include receivers that are not the type named. P-1 needs a census before sizing; P-2's is §5.1.
 - That the reference cursor works as a method returning `ArrayListIter(T, self)` is inferred from d1 (a free function) and from `get_or_insert -> &mut(V, self)`; not probed as a method.
 - PR E's surface (`as_str`, `String` ranges) is read from VERDICTS-74; it is not on the probe binary (`s.*` on a `String` is E0621 there, a7; `as_str` is E0610, c22). It landed in v0.2.83 (S3b-`str` PR E): `as_str`, `&s.*` and `&s(a .. b)` are `&str`s that borrow the string, and the owned copy of a range is `substring(a, b)` (`String.slice_copy` is deleted).
 - `http`, `url`, `regex`, `crypto`, `encoding`, `cli`, `log`, `rand`, `term` were read for names only. Their text parameters fall under §3.3; I found no other Rust-facing shape issue there, and did not compare `rand` to the `rand` crate.

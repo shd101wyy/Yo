@@ -12,7 +12,7 @@ pragma(Pragma.AllowUnsafe);
 { Stream } :: import("std/async/stream");
 { Duration } :: import("std/time/duration");
 { sleep } :: import("std/sys/timer");
-{ IoExn, Exception, Error } :: import("std/error");
+{ AnyError, Exception, Error } :: import("std/error");
 { Display } :: import("std/fmt");
 { String } :: import("std/string");
 { RefCell } :: import("std/sync/refcell");
@@ -162,7 +162,7 @@ test("Test timeout consumes its operand", {
     _timeout_then_await :: (fn(io : Io) -> i32)({
       f := sleepy(i32(1), u64(1), io);
       _r := io.await(timeout(f, Duration.from_millis(i64(200)), io));
-      io.await(f, io)
+      io.await(f)
     }),
     "use of moved value"
   );
@@ -780,7 +780,7 @@ test("Test a hand-written consumer loop over an empty stream", {
 // ---------------------------------------------------------------------------
 // S8. The loop of async iteration, written out (std's `for_await` macro was
 // deleted 2026-10-24, plans/reference/ASYNC_ITERATION_STREAM.md): `while` +
-// `io.await(s.next(io), io)` + `match`, with loop control in the `.Some` arm.
+// `io.await(s.next(io))` + `match`, with loop control in the `.Some` arm.
 // The await is written in the task body, so it suspends the task.
 // ---------------------------------------------------------------------------
 test("Test a stream loop from main", {
@@ -1104,20 +1104,20 @@ test("A4: two operands of one combinator may not lend overlapping places with a 
   mut(c) := _A4Counter(n : i32(0));
   d := _A4Counter(n : i32(0));
   comptime_expect_error(
-    io.await(_a4_both(_a4_bump_after(&mut c, u64(1), io), _a4_bump_after(&mut c, u64(1), io), io), io),
+    io.await(_a4_both(_a4_bump_after(&mut c, u64(1), io), _a4_bump_after(&mut c, u64(1), io), io)),
     "two operands of one combinator may not reach one place with an exclusive side"
   );
   comptime_expect_error(
-    io.await(_a4_both(_a4_read_after(&c, u64(1), io), _a4_bump_after(&mut c, u64(1), io), io), io),
+    io.await(_a4_both(_a4_read_after(&c, u64(1), io), _a4_bump_after(&mut c, u64(1), io), io)),
     "two operands of one combinator may not reach one place with an exclusive side"
   );
   // An operand and a plain `&mut` argument of one place, in either order.
   comptime_expect_error(
-    io.await(_a4_with(_a4_bump_after(&mut c, u64(1), io), &mut c, io), io),
+    io.await(_a4_with(_a4_bump_after(&mut c, u64(1), io), &mut c, io)),
     "two operands of one combinator may not reach one place with an exclusive side"
   );
   comptime_expect_error(
-    io.await(_a4_with_first(&mut c, _a4_bump_after(&mut c, u64(1), io), io), io),
+    io.await(_a4_with_first(&mut c, _a4_bump_after(&mut c, u64(1), io), io)),
     "two operands of one combinator may not reach one place with an exclusive side"
   );
   // A later argument may not overwrite the place an operand lends.
@@ -1126,8 +1126,7 @@ test("A4: two operands of one combinator may not lend overlapping places with a 
       _a4_both(_a4_bump_after(&mut c, u64(1), io), {
         c = _A4Counter(n : i32(7));
         _a4_read_after(&d, u64(0), io)
-      }, io),
-      io
+      }, io)
     ),
     "an earlier argument of the same call lends to the future"
   );
@@ -1146,7 +1145,7 @@ test("A4: a combinator over a borrowing future is itself second-class", {
   comptime_expect_error({
     f := _a4_done(_a4_bump_after(&mut c, u64(1), io), io);
     c.n = i32(5);
-    io.await(f, io)
+    io.await(f)
   }, "Cannot write `c.n` here");
   // A combinator whose callee also borrows a parameter of its own: the
   // parameters its return rule records must not displace the operand's
@@ -1155,12 +1154,12 @@ test("A4: a combinator over a borrowing future is itself second-class", {
     mut(d) := _A4Counter(n : i32(0));
     f2 := _a4_with(_a4_bump_after(&mut c, u64(1), io), &mut d, io);
     c.n = i32(5);
-    io.await(f2, io)
+    io.await(f2)
   }, "Cannot write `c.n` here");
-  comptime_expect_error(io.spawn(_a4_done(_a4_bump_after(&mut c, u64(1), io), io), io), "spawned or moved into a by-value parameter");
-  comptime_expect_error(io.spawn(_a4_bump_after(&mut c, u64(1), io), io), "spawned or moved into a by-value parameter");
+  comptime_expect_error(io.spawn(_a4_done(_a4_bump_after(&mut c, u64(1), io), io)), "spawned or moved into a by-value parameter");
+  comptime_expect_error(io.spawn(_a4_bump_after(&mut c, u64(1), io)), "spawned or moved into a by-value parameter");
   comptime_expect_error(_a4_eat(_a4_bump_after(&mut c, u64(1), io)), "spawned or moved into a by-value parameter");
-  comptime_expect_error(io.await(_a4_plus(_a4_bump_after(&mut c, u64(1), io), i32(1), io), io), "spawned or moved into a by-value parameter");
+  comptime_expect_error(io.await(_a4_plus(_a4_bump_after(&mut c, u64(1), io), i32(1), io)), "spawned or moved into a by-value parameter");
 });
 /// Under `unsafe(...)` in this unsafe-capable file, `io.spawn` accepts a
 /// borrowing future: the code vouches that the task ends before the borrow
@@ -1190,7 +1189,7 @@ test("A4: combinators over borrowing futures inside a task", {
   assert(r == i32(52), "the counter ends at 2, the read-only one at 50");
 });
 /// A combinator that RETURNS its operand's value — the tail form. A binder
-/// that lives only through the `Impl(Future(T, Io))` parameter resolves at
+/// that lives only through the `Impl(Future(T))` parameter resolves at
 /// the specialization, so the awaited result is the call's concrete `T`
 /// (issues/fixed/2026-10-16-awaiting-a-future-parameter-typed-by-a-generic-binder-emits-a-void-pointer-result.md).
 _a4_id :: (fn(generic(T : Type), op : Impl(Future(T)), io : Io) -> Impl(Future(T)))(
@@ -1228,24 +1227,18 @@ test("A4: a combinator returns its operand's value (the binder resolves through 
   assert(_a4_sync(sleepy(i32(7), u64(1), io), io) == i32(7), "a plain fn awaiting its future parameter");
 });
 /// An effect-binder operand: the bundle is generic, so the same combinator
-/// works over any bundle (`IoExn` here). The bundle type travels through the
-/// `Impl(Future(T, E))` parameter's `E`, the result through its `T`.
+/// works over any struct bundle (`_A4Ctx` here). The bundle type travels
+/// through the `Impl(Future(T, E))` parameter's `E`, the result through its `T`.
 _a4_id_exn :: (fn(generic(T : Type, E : Type.Struct), op : Impl(Future(T, E)), e : E, io : Io) -> Impl(Future(T, E)))(
   io.async({ op, io }(e : E) => io.await(op, e))
 );
-_a4_exn_int :: (fn(io : Io, exn : Exception) -> Impl(Future(i32, IoExn)))(
-  io.async((e : IoExn) => i32(5))
+_A4Ctx :: struct(io : Io, n : i32);
+_a4_ctx_int :: (fn(io : Io) -> Impl(Future(i32, _A4Ctx)))(
+  io.async((e : _A4Ctx) => (i32(5) + e.n))
 );
 test("A4: an effect-binder operand resolves through the future parameter", {
-  throw_exn := Exception(
-    throw : (
-      _err -> {
-        unwind(());
-      }
-    )
-  );
-  bundle := IoExn(io : io, exn : throw_exn);
-  got := io.await(_a4_id_exn(_a4_exn_int(io, throw_exn), bundle, io), bundle);
+  bundle := _A4Ctx(io : io, n : i32(0));
+  got := io.await(_a4_id_exn(_a4_ctx_int(io), bundle, io), bundle);
   assert(got == i32(5), "the bundle and the result resolve");
 });
 /// Two futures of ONE generic producer at two `T`s: every `JoinHandle(T).join`
@@ -1379,13 +1372,13 @@ test("N3-1: a combinator over a bound borrowing future keeps its places frozen",
     fa := _a4_bump_after(&mut p.a, u64(1), io);
     s := select(fa, _a4_read_after(&p.b, u64(5), io), io);
     p.a.n = i32(7);
-    io.await(s, io)
+    io.await(s)
   }, "Cannot write `p.a.n` here");
   comptime_expect_error({
     fb := _a4_read_after(&p.b, u64(1), io);
     s := select(_a4_bump_after(&mut p.a, u64(5), io), fb, io);
     p.b.n = i32(7);
-    io.await(s, io)
+    io.await(s)
   }, "Cannot write `p.b.n` here");
   fa := _a4_bump_after(&mut p.a, u64(1), io);
   s := select(fa, _a4_read_after(&p.b, u64(300), io), io);
@@ -1396,11 +1389,11 @@ test("N3-1: a combinator over a bound borrowing future keeps its places frozen",
 test("A4: select's two operands may not lend overlapping places with a &mut side (decision 38 B)", {
   mut(c) := _A4Counter(n : i32(0));
   comptime_expect_error(
-    io.await(select(_a4_bump_after(&mut c, u64(1), io), _a4_bump_after(&mut c, u64(1), io), io), io),
+    io.await(select(_a4_bump_after(&mut c, u64(1), io), _a4_bump_after(&mut c, u64(1), io), io)),
     "two operands of one combinator may not reach one place with an exclusive side"
   );
   comptime_expect_error(
-    io.await(select(_a4_read_after(&c, u64(1), io), _a4_bump_after(&mut c, u64(1), io), io), io),
+    io.await(select(_a4_read_after(&c, u64(1), io), _a4_bump_after(&mut c, u64(1), io), io)),
     "two operands of one combinator may not reach one place with an exclusive side"
   );
   // A later argument may not overwrite the place an operand lends.
@@ -1409,8 +1402,7 @@ test("A4: select's two operands may not lend overlapping places with a &mut side
       timeout(_a4_bump_after(&mut c, u64(1), io), {
         c = _A4Counter(n : i32(7));
         Duration.from_millis(i64(5))
-      }, io),
-      io
+      }, io)
     ),
     "an earlier argument of the same call lends to the future"
   );
@@ -1420,9 +1412,9 @@ test("A4: timeout over a borrowing future is itself second-class", {
   comptime_expect_error({
     f := timeout(_a4_bump_after(&mut c, u64(1), io), Duration.from_millis(i64(5)), io);
     c.n = i32(5);
-    io.await(f, io)
+    io.await(f)
   }, "Cannot write `c.n` here");
-  comptime_expect_error(io.spawn(timeout(_a4_bump_after(&mut c, u64(1), io), Duration.from_millis(i64(5)), io), io), "spawned or moved into a by-value parameter");
+  comptime_expect_error(io.spawn(timeout(_a4_bump_after(&mut c, u64(1), io), Duration.from_millis(i64(5)), io)), "spawned or moved into a by-value parameter");
 });
 /// `timeout` and `select` inside a task: the lent locals live in the task's
 /// state machine across the combinator's suspension.
@@ -1481,8 +1473,7 @@ test("A4: a combinator specialized for a first-class operand still checks a borr
       _a4_with_k(_a4_bump_after(&mut c, u64(1), io), {
         c = _A4Counter(n : i32(7));
         i32(5)
-      }, io),
-      io
+      }, io)
     ),
     "an earlier argument of the same call lends to the future"
   );
@@ -1491,15 +1482,14 @@ test("A4: a combinator specialized for a first-class operand still checks a borr
       _a4_with_k(_a4_bump_after(&mut c, u64(1), io), {
         drop(c);
         i32(5)
-      }, io),
-      io
+      }, io)
     ),
     "an earlier argument of the same call lends to the future"
   );
   comptime_expect_error({
     f := _a4_with_k(_a4_bump_after(&mut c, u64(1), io), i32(2), io);
     c.n = i32(5);
-    io.await(f, io)
+    io.await(f)
   }, "Cannot write `c.n` here");
   assert(io.await(_a4_with_k(_a4_bump_after(&mut c, u64(1), io), i32(2), io)) == i32(1), "the borrowing operand ran");
   assert(c.n == i32(1), "the operand wrote through its borrow");
@@ -1519,7 +1509,7 @@ test("A4: one combinator over the futures of two streams' collect gets two speci
 });
 // ---------------------------------------------------------------------------
 // Decision 49 S2's async ASan rows (VERDICTS-61 decision 15): an `AnyError`
-// (a `Box(Dyn(Error, Clone))`) thrown across an await, and an aborted task
+// (a `Box(Dyn(Error, Clone))`) returned across an await, and an aborted task
 // that owns a `Box(Dyn)`. Each counts its payload's drops.
 // ---------------------------------------------------------------------------
 (mut(g_ar_drops) : i32) = i32(0);
@@ -1538,29 +1528,26 @@ impl(_ArObj, Display(fmt : ((self, f) -> f.write(&String.from("ar")))));
 impl(_ArObj, Error());
 impl(_ArObj, Clone(clone : (fn(self : &Self) -> Self)(_ArObj(n : self.n))));
 _ar_leaf :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(io.async((e : Io) => n));
-_ar_throw :: (fn(io : Io) -> Impl(Future(i32, IoExn)))(
-  io.async(e => {
-    r := e.io.await(_ar_leaf(i32(4), e.io));
+_ar_fail :: (fn(io : Io) -> Impl(Future(Result(i32, AnyError))))(
+  io.async((io : Io) => {
+    r := io.await(_ar_leaf(i32(4), io));
     cond(
-      (r > i32(0)) => e.exn.throw(dyn(Box.new(_ArObj(n : r)))),
-      true => r
+      (r > i32(0)) => .Err(dyn(Box.new(_ArObj(n : r)))),
+      true => .Ok(r)
     )
   })
 );
-_ar_catch :: (fn(io : Io) -> i32)({
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(match(downcast(&err.*, _ArObj), .Some(a) => a.n, .None => i32(-1)));
-      }
-    )
-  );
-  io.await(_ar_throw(io), IoExn(io : io, exn : exn))
+_ar_read :: (fn(io : Io) -> i32)({
+  match(
+    io.await(_ar_fail(io)),
+    .Ok(v) => v,
+    .Err(err) => match(downcast(&err, _ArObj), .Some(a) => a.n, .None => i32(-1))
+  )
 });
-test("an AnyError thrown across an await is caught and its payload dropped once", {
+test("an AnyError returned across an await is read and its payload dropped once", {
   g_ar_drops = i32(0);
-  assert(_ar_catch(io) == i32(4), "the handler read the payload through a view");
-  assert(g_ar_drops == i32(1), "the thrown box dropped once");
+  assert(_ar_read(io) == i32(4), "the reader saw the payload through a view");
+  assert(g_ar_drops == i32(1), "the returned box dropped once");
 });
 _ar_holder :: (fn(io : Io) -> Impl(Future(i32)))(
   io.async((io : Io) => {

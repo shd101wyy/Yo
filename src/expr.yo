@@ -155,7 +155,6 @@ BF_COMPTIME_TOML_PARSE :: "comptime_toml_parse";
 BF_PANIC :: "__yo_panic";
 BF_ASM :: "asm";
 BF_GLOBAL_ASM :: "global_asm";
-BF_MACRO_EXPAND :: "macro_expand";
 BF_CONSUME :: "consume";
 /// `try(expr)`: on `.Err(e)` (`.None`) it returns `.Err(e)` converted through
 /// `From` (`.None`) from the enclosing function, closure or `io.async` body;
@@ -626,7 +625,6 @@ builtin_call_head_names :: (fn() -> ArrayList(String))({
   names.push(String.from(BF_COMPTIME_TOML_PARSE));
   names.push(String.from(BF_ASM));
   names.push(String.from(BF_GLOBAL_ASM));
-  names.push(String.from(BF_MACRO_EXPAND));
   names.push(String.from(BF_UNWIND));
   names.push(String.from(BF_CONSUME));
   names.push(String.from(BF_TRY));
@@ -865,8 +863,8 @@ _view_children :: (fn(base : &AstExpr) -> AstExpr)(
 /// Deep-clone an expression giving every node a FRESH id. The derived
 /// `AstExpr` Clone keeps ids, so a
 /// derived-clone + evaluate writes the ORIGINAL tree's ExprInfo entries
-/// (and id-0 synthesized nodes all collide); use THIS for trial dry-runs,
-/// macro templates/expansions, and quoted-argument binding.
+/// (and id-0 synthesized nodes all collide); use THIS for trial dry-runs
+/// and `quote(...)` templates.
 /// The clone is of the WRITTEN tree, never through `ast_rewritten_node`:
 /// every consumer of a fresh-id clone EVALUATES it (a specialization's body,
 /// a watch revalidation, a trial dry-run), and an evaluation re-derives each
@@ -1071,7 +1069,7 @@ ast_expr_to_string :: (fn(e : &AstExpr) -> String)(
                   sb.write_str(", ");
                 });
                 arg := match(args.get_cloned(i), .Some(a) => a, .None => make_err_expr());
-                sb.write_string(recur(&arg));
+                sb.write_str(recur(&arg).as_str());
                 i = (i + usize(1));
               });
               `${func_str}(${sb.to_string()})`
@@ -1086,7 +1084,7 @@ ast_expr_to_string :: (fn(e : &AstExpr) -> String)(
               sb.write_str(", ");
             });
             arg := match(args.get_cloned(i), .Some(a) => a, .None => make_err_expr());
-            sb.write_string(recur(&arg));
+            sb.write_str(recur(&arg).as_str());
             i = (i + usize(1));
           });
           args_str := sb.to_string();
@@ -1120,7 +1118,7 @@ ast_expr_to_string :: (fn(e : &AstExpr) -> String)(
               sb.write_str("&mut ");
             });
             arg := match(args.get_cloned(i), .Some(a) => a, .None => make_err_expr());
-            sb.write_string(recur(&arg));
+            sb.write_str(recur(&arg).as_str());
             i = (i + usize(1));
           });
           `${func_str}(${sb.to_string()})`
@@ -1753,14 +1751,14 @@ ast_place_text :: (fn(e : &AstExpr) -> String)(
         // `xs(i)` for every later evaluation of the node
         // (issues/fixed/ast-place-text-renames-the-callee-of-an-element-place.md).
         out := String.new();
-        out.push_string(recur(&pf.*));
+        out.push_str(recur(&pf.*).as_str());
         out.push_str("(");
         (pi : usize) = usize(0);
         while(pi < pargs.len(), pi = (pi + usize(1)), {
           if(pi > usize(0), {
             out.push_str(", ");
           });
-          out.push_string(ast_expr_to_string(match(pargs.get_cloned(pi), .Some(a) => a, .None => make_err_expr())));
+          out.push_str(ast_expr_to_string(match(pargs.get_cloned(pi), .Some(a) => a, .None => make_err_expr())).as_str());
         });
         out.push_str(")");
         out
@@ -1882,7 +1880,7 @@ export(BK_COMPTIME_LIST_TYPE, BK_FUTURE, BK_CONCRETE, BK_DYN_UPPER, BK_DYN_LOWER
 export(BK_OP_AND, BK_OP_OR, BK_QUOTE, BK_GENSYM, BK_COMPTIME_LIST_VAL, BK_REF, BK_OWN, BK_YO_CELL, BK_YO_ATOMIC_CELL);
 export(BF_COMPTIME_ASSERT, BF_COMPTIME_FN, BF_COMPTIME_PRINT, BF_COMPTIME_EXPECT_ERROR, BF_COMPTIME_EVAL, BF_COMPTIME_READ_FILE, BF_COMPTIME_JSON_PARSE, BF_COMPTIME_TOML_PARSE);
 export(BF_TRY, BF_TRY_MATCH);
-export(BF_PANIC, BF_ASM, BF_GLOBAL_ASM, BF_MACRO_EXPAND, BF_CONSUME, BF_DROP, DROP_GLUE_METHOD_LABEL, COMPTIME_STRING_CODE_PATH, synthesized_drop_code, BF_VA_START);
+export(BF_PANIC, BF_ASM, BF_GLOBAL_ASM, BF_CONSUME, BF_DROP, DROP_GLUE_METHOD_LABEL, COMPTIME_STRING_CODE_PATH, synthesized_drop_code, BF_VA_START);
 export(BF_REQUIRES, BF_ENSURES, BF_INVARIANT, BF_DECREASES, BF_ASSUMED, BF_LAW, BF_REFINE, BF_GHOST, BF_LOGIC, BF_LEMMA, BF_OLD, BF_FORALL, BF_EXISTS, BF_IMPLIES, BF_SEQ_UNIT, BF_SEQ_APPEND, BF_SEQ_LEN, BF_SEQ_NTH, BF_SEQ_OF, BF_PRODUCED, BF_DISTINCT, BF_STR_BYTES, BF_MS_SINGLE, BF_MS_ADD, BF_MS_COUNT, BF_MS_OF, BF_SET_SINGLE, BF_SET_ADD, BF_SET_CONTAINS);
 export(BF_UNSAFE, BF_PRAGMA);
 export(BF_ADDRESS_OF, BF_ARRAY_FILL, BF_DERIVE, BF_DERIVE_RULE, BF_THE, BF_DOWNCAST, BF_UPCAST);
@@ -2097,9 +2095,8 @@ _synth_desugar_tok_data :: (fn(kind : TokenKind, value : Rc(String), ref_tok : &
 );
 /// Unwrap an optional `label : value` wrapper on an `if` argument.
 /// `.Some(value)` when the arg is unlabeled or carries the expected label;
-/// `.None` when it carries a DIFFERENT label — the caller then bails out of
-/// the rewrite and the prelude `if` macro path reports the proper
-/// label-mismatch error.
+/// `.None` when it carries a DIFFERENT label: the caller then leaves the
+/// `if` call as written.
 _unwrap_if_label :: (fn(arg : &AstExpr, label : &(str, static)) -> Option(AstExpr))({
   if(!ast_expr_is_fn_call_of(arg, ":", .Some(usize(2))), {
     return(Option(AstExpr).Some(Rc.clone(arg.*)));
@@ -2126,22 +2123,19 @@ _unwrap_if_label :: (fn(arg : &AstExpr, label : &(str, static)) -> Option(AstExp
 /// Desugar `if(c, t)` / `if(c, t, e)` / labeled `if(c, then : t, else : e)`
 /// calls into the builtin `cond(c => t, true => e)` form, recursively,
 /// WITHOUT descending into `quote(...)` subtrees (quoted ASTs are
-/// user-visible comptime values; code spliced OUT of them is desugared at
-/// the splice sites in evaluator/calls/function.yo and
-/// evaluator/builtins/derive.yo instead).
+/// user-visible comptime values; code a `derive` splices OUT of them is
+/// desugared there, in evaluator/builtins/derive.yo, instead).
 ///
 /// This runs on every freshly parsed program (parser.yo `parse`,
 /// evaluator/index.yo `Evaluator.new`), so downstream passes — codegen,
 /// the async state machine, the dup/drop optimizer — see a real `cond`
-/// node instead of an `if` macro head and never need the
+/// node instead of an `if` call and never need the
 /// `ExprInfo.macro_expansion` side-table for `if` (plans/reference/MACRO_POLICY.md
 /// Part 3.2).
 ///
-/// Anything this walk does NOT rewrite (odd arity, mismatched labels,
-/// dynamically constructed `if` calls that reach evaluation without a
-/// splice hook) falls back to the prelude's `if` macro, which is retained
-/// for seed-generation compatibility — the failure mode is the previous
-/// behavior, never a new error.
+/// Anything this walk does NOT rewrite (odd arity, mismatched labels, a
+/// built `if` call) stays an ordinary call to the name `if`, which nothing
+/// defines: `if` is this rewrite, not a function.
 ///
 /// The rewritten node KEEPS the original call's ExprId (the rewrite runs
 /// before any ExprInfo for the node is written, and the `if` node it
@@ -3057,16 +3051,15 @@ _wrap_glob_destructure :: (fn(decl : &AstExpr) -> AstExpr)({
 // `for` (plans/backlog/MACRO_AND_ISO_REMOVAL.md Part B, B1)
 // ---------------------------------------------------------------------------
 // Every two-argument `for(coll, handle)` call is rewritten here into the loop
-// the prelude's `for` macro expands to, node for node, so the macro is never
-// reached (it stays in the prelude for the seed until Part C). The rewrite
-// runs after decision 42's sigil rewrite (`_bs_for_handle`): the borrowed
-// forms arrive as `for(coll, __yo_mut(x) => body)` / `for(coll, __yo_imm(x)
-// => body)` and the map forms as `(k, __yo_mut(v)) => body`; those lower to
-// the value form over `(&xs).into_iter()` / `(&mut xs).into_iter()` (R-FOR).
-// The built tree is the macro's quote template with the
-// caller's pieces unquoted into it; `desugar_if_calls` then recurses into it,
-// as the macro splice does into an expansion (the `&`/`&mut` local borrows,
-// the `mut(...)` binders).
+// it stands for, node for node: `for` is this rewrite, not a function. The
+// rewrite runs after decision 42's sigil rewrite (`_bs_for_handle`), so the
+// borrowed forms arrive as `for(coll, __yo_mut(x) => body)` / `for(coll,
+// __yo_imm(x) => body)` and the map forms as `(k, __yo_mut(v)) => body`;
+// those lower to the value form over `(&xs).into_iter()` / `(&mut
+// xs).into_iter()` (R-FOR).
+// The built tree is the loop's template with the caller's pieces placed into
+// it; `desugar_if_calls` then recurses into it, as into any lowering's
+// expansion (the `&`/`&mut` local borrows, the `mut(...)` binders).
 /// The `for` loops this desugar rewrote, keyed by the call's token position
 /// (`_borrowed_match_site_key`, which a cloned or rebuilt node keeps): the
 /// call as the desugar received it. Every node the desugar synthesizes
@@ -3183,7 +3176,7 @@ _fd_bind :: (fn(name : &Rc(String), value : &AstExpr, at : &Token) -> AstExpr)(
 /// A hidden local's name: the macro's `gensym` prefix and the loop's ordinal.
 _fd_hidden :: (fn(prefix : &(str, static), ordinal : usize) -> Rc(String))({
   n := String.from(prefix);
-  n.push_string(ordinal.to_string());
+  n.push_str(ordinal.to_string().as_str());
   Rc.new(n)
 });
 /// `comptime_assert(false, "message")`: what the macro's own assertion
@@ -3241,11 +3234,11 @@ _desugar_for_call :: (fn(e : &AstExpr) -> AstExpr)({
   coll := match(fargs.get_cloned(usize(0)), .Some(c) => c, .None => make_err_expr());
   handle := match(fargs.get_cloned(usize(1)), .Some(h) => h, .None => make_err_expr());
   if(!ast_expr_is_fn_call_of(&handle, "=>", .None), {
-    return(_fd_reject("for macro requires a function handle with `=>`", &tok));
+    return(_fd_reject("`for` requires a function handle with `=>`", &tok));
   });
   hargs := _bs_args(&handle);
   if(hargs.len() != usize(2), {
-    return(_fd_reject("'for' macro requires 2 arguments in the function handle", &tok));
+    return(_fd_reject("`for` requires 2 arguments in the function handle", &tok));
   });
   variable := match(hargs.get_cloned(usize(0)), .Some(v) => v, .None => make_err_expr());
   body := match(hargs.get_cloned(usize(1)), .Some(b) => b, .None => make_err_expr());
@@ -3396,8 +3389,8 @@ _desugar_walk :: (fn(e : &AstExpr) -> AstExpr)(
         .Some(mb) => return(recur(&mb)),
         .None => ()
       );
-      // `for(coll, handle)`: the loop the prelude's `for` macro expands to
-      // (macro plan B1), desugared like the macro's expansion is.
+      // `for(coll, handle)`: the loop `for` desugars to
+      // (MACRO_AND_ISO_REMOVAL B1), handled like any lowering's expansion.
       if(is_for_desugar_target(e), {
         return(recur(&_desugar_for_call(e)));
       });
@@ -3484,7 +3477,7 @@ _desugar_walk :: (fn(e : &AstExpr) -> AstExpr)(
       if(_is_return_of_await(e), {
         awaited := recur(match(args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr()));
         tmp_name := String.from("__yo_return_await_");
-        tmp_name.push_string(alloc_global_expr_id().to_string());
+        tmp_name.push_str(alloc_global_expr_id().to_string().as_str());
         tmp_cell := Rc.new(tmp_name);
         bind_args := ArrayList(AstExpr).new();
         bind_args.push(Rc.new(AstExprNode.Atom(alloc_global_expr_id(), _synth_desugar_tok_s(TokenKind.Identifier, Rc.clone(tmp_cell), &tok.*))));

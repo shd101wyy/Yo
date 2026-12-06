@@ -102,6 +102,32 @@ is_prelude_io_struct :: (fn(t : &TypeValue) -> bool)(
     _ => false
   )
 );
+/// The field of the prelude's `BoxFuture(T)`, a name no other struct
+/// declares (`__yo_` is reserved).
+BOX_FUTURE_FIELD :: "__yo_box_future";
+/// Whether `t` is the prelude's `BoxFuture(T)`, the erased future
+/// (plans/backlog/ALLOCATION_FREE_ASYNC.md §2): a struct whose one field is
+/// `__yo_box_future`, declared in the prelude. A type-function instance has
+/// no name of its own to match, so the field identifies it.
+is_box_future_type :: (fn(t : &TypeValue) -> bool)(
+  match(
+    t,
+    Rc(.Struct({ id : sid, field_labels : fls })) => (
+      (fls.len() == usize(1))
+      && match(fls.get(usize(0)), .Some(l0) => (l0 == BOX_FUTURE_FIELD), .None => false)
+      && match(type_decl_module(sid.clone()), .Some(m) => m.ends_with("prelude.yo"), .None => false)
+    ),
+    _ => false
+  )
+);
+/// The output `T` of the prelude's `BoxFuture(T)` (`is_box_future_type`).
+box_future_output :: (fn(t : &TypeValue) -> Option(TypeValue))(
+  match(
+    t,
+    Rc(.Struct({ type_arguments : tas })) => if(is_box_future_type(t), tas.get(usize(0)), Option(TypeValue).None),
+    _ => Option(TypeValue).None
+  )
+);
 /// Whether a future's effect row is exactly `Io` (the E-6 ruling): AFA-3
 /// embeds only such bodies, any other row keeps the cell until AFA-7, and
 /// only such a body starts a scoped child (the AFA-4c ruling's D5). Shared by
@@ -693,8 +719,6 @@ is_function_type_and_is_type_function :: (fn(t : &TypeValue) -> bool)(
     _ => false
   )
 );
-// Phase 2b: Func return type needs `isUnquote` flag.
-is_function_type_and_is_macro_function :: (fn(t : &TypeValue) -> bool)(false);
 /// Check if a TypeValue is comptime-only (never a runtime type).
 ///
 /// The tag-level subset that returns definitively
@@ -1189,7 +1213,7 @@ _nullable_shape_payload :: (fn(t : &TypeValue) -> Option(TypeValue))(
   )
 );
 /// The id an enum's finalized form and its `__self_shell` share.
-_enum_identity :: (fn(id : &String) -> String)(id.replace(String.from("__self_shell"), String.from("")));
+_enum_identity :: (fn(id : &String) -> String)(id.replace(String.from("__self_shell"), ""));
 /// True when the C pointer `payload` lowers to leads back to the enum
 /// `enum_id` through pointers, `Box`es and other nullable-shaped enums alone,
 /// so folding the enum into that pointer would make its C type its own
@@ -1328,7 +1352,6 @@ export(
   shared_cell_canonical_names,
   is_fn_trait_type,
   is_function_type_and_is_type_function,
-  is_function_type_and_is_macro_function,
   is_comptime_only_type_simple,
   is_function_type_and_returns_comptime_value,
   // Type universe guards
@@ -1370,6 +1393,9 @@ export(
   enum_decls_differ,
   type_decl_module,
   is_prelude_io_struct,
+  BOX_FUTURE_FIELD,
+  is_box_future_type,
+  box_future_output,
   frame_row_is_io,
   is_prelude_allocator_struct,
   AdoptedExternCType,

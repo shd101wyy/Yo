@@ -29,7 +29,7 @@ pragma(Pragma.AllowUnsafe);
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
 { AstExpr, ast_expr_token, ast_expr_id, make_err_expr, clone_expr_fresh_ids, rewrite_projection_tails, projection_tail_diag_token } :: import("../../expr.yo");
-{ copy_func_param_defaults, copy_func_param_default_exprs, copy_func_param_type_exprs, copy_func_param_comptime, copy_func_param_assigned_values, get_func_param_comptime, copy_func_return_type_expr, get_func_return_type_expr, copy_macro_registration, get_func_variadic_param, copy_func_variadic_param, copy_func_where_constraints, get_func_where_constraints, WhereConstraintEntry, get_func_requires_exprs, get_func_ensures_exprs, get_func_decreases_expr, get_func_return_label, copy_func_contract_exprs, has_func_assumed_body } :: import("../types/function.yo");
+{ copy_func_param_defaults, copy_func_param_default_exprs, copy_func_param_type_exprs, copy_func_param_comptime, copy_func_param_assigned_values, get_func_param_comptime, copy_func_return_type_expr, get_func_return_type_expr, get_func_variadic_param, copy_func_variadic_param, copy_func_where_constraints, get_func_where_constraints, WhereConstraintEntry, get_func_requires_exprs, get_func_ensures_exprs, get_func_decreases_expr, get_func_return_label, copy_func_contract_exprs, has_func_assumed_body, register_func_contracts_bundle } :: import("../types/function.yo");
 { ExprInfo, new_expr_info, expr_info_table_set, expr_info_table_get, has_control_flow, has_any_control_flow, unsize_reference_mode, push_active_where_trait_ids, pop_active_where_trait_ids, some_resolution, trial_body_site, record_generic_trial_error, clear_generic_trial_error } :: import("../../expr-info.yo");
 {
   Environment,
@@ -54,9 +54,12 @@ pragma(Pragma.AllowUnsafe);
 { t_unit, t_some_t, t_ptr, resolve_some_binder_kind, t_with_resolution, t_with_func_result, resolve_enum_shell, register_ctor_phantom_positions } :: import("../../types/creators.yo");
 { is_type_0, is_type_kind, is_some_type, is_unit_type, is_void_type, is_function_type, is_type_hierarchy_type, is_comptime_int_type, is_never_type } :: import("../../types/guards.yo");
 { adopt_never_type, is_uninstantiated_generic_fn, reject_generic_fn_item_at_slot, reject_second_class_return, reject_bare_callable_result, projection_body_mismatch_message, future_view_error } :: import("../utils.yo");
+{ generic_bounds_census_on, gbc_push_frame, gbc_pop_frame_if_on } :: import("../utils.yo");
 { comptime_int_value_misfit } :: import("../values/integer.yo");
 {
   wrap_function_body_with_contracts,
+  inherited_contract_of,
+  inherited_contract_clauses,
   reject_ensures_on_unwinding_installer,
   requires_is_runtime_checkable,
   ensures_is_runtime_checkable,
@@ -367,6 +370,9 @@ _trial_eval_fn_body :: (
   // non-def-time) throw can't be mistaken for a violation in THIS body.
   clear_flow_violation();
   _clear_trial_swallow();
+  // The generic-bounds census: this trial is a frame (`gbc_push_frame`); the
+  // `.Err` arm below pops it on the swallow path.
+  if(generic_bounds_census_on(), gbc_push_frame(env, body));
   // The trial swallows every error of the body it evaluates. A deliberate
   // flow-soundness rejection sets `flow_violation_pending()` BEFORE returning
   // it; the def-time caller re-raises it to its own caller after this returns.
@@ -409,9 +415,11 @@ _trial_eval_fn_body :: (
       });
       _flag_trial_swallow(_err.*.to_string());
       _flag_trial_swallow_diags(&_err);
+      gbc_pop_frame_if_on();
       return(());
     }
   );
+  gbc_pop_frame_if_on();
   out.push(evaluated);
 });
 /// The env value for a TYPE-kinded binder — a `comptime(T) : Type` parameter or
@@ -1389,6 +1397,18 @@ Result type: ${type_to_string(&result_box)}`
         Rc(.FnCall(_, ck_ft_box, _, _, _)) => ast_expr_id(&ck_ft_box.*).to_string(),
         Rc(.Atom(_, _)) => String.from("")
       );
+      // A literal implementing a trait member owes the member's contract
+      // whether or not it repeats the clauses: one that declares none takes
+      // the trait's, registered under its own fn type as if written there, so
+      // the splice, the FuncVal's tables and its verify task all carry them.
+      match(
+        inherited_contract_of(&ctx.inherited_contract, expr),
+        .Some(ic) => if((get_func_requires_exprs(contract_key.clone()).len() == usize(0)) && (get_func_ensures_exprs(contract_key.clone()).len() == usize(0)), {
+          inh := inherited_contract_clauses(&ic, &param_labels.*.items, &get_func_return_label(contract_key.clone()));
+          register_func_contracts_bundle(contract_key.clone(), &inh.requires, &inh.ensures, &inh.return_label);
+        }),
+        .None => ()
+      );
       ck_requires := get_func_requires_exprs(contract_key.clone());
       ck_requires_checkable := ArrayList(bool).new();
       (ckr_i : usize) = usize(0);
@@ -1418,7 +1438,8 @@ Result type: ${type_to_string(&result_box)}`
         is_unit_type(&result_box),
         in_ghost_context(ctx),
         &ck_requires_checkable,
-        &ck_ensures_checkable
+        &ck_ensures_checkable,
+        true
       );
       // Build param_type_names: for each param type, use the SomeT name (for generic
       // binding at call time) if the param type is a generic type variable, else "".
@@ -1659,7 +1680,6 @@ Result type: ${type_to_string(&result_box)}`
           copy_func_param_assigned_values(ast_expr_id(&fn_type_box.*).to_string(), fn_val_id.clone());
           copy_func_return_type_expr(ast_expr_id(&fn_type_box.*).to_string(), fn_val_id.clone());
           copy_func_variadic_param(ast_expr_id(&fn_type_box.*).to_string(), fn_val_id.clone());
-          copy_macro_registration(ast_expr_id(&fn_type_box.*).to_string(), fn_val_id.clone());
           copy_func_where_constraints(ast_expr_id(&fn_type_box.*).to_string(), fn_val_id.clone());
           copy_func_contract_exprs(ast_expr_id(&fn_type_box.*).to_string(), fn_val_id.clone());
           // S2: a caller's report names the assumed contracts its proofs

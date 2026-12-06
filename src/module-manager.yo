@@ -34,6 +34,7 @@ env_mod :: import("std/env");
   AstExpr,
   ast_expr_to_string,
   ast_expr_token,
+  ast_expr_first_token,
   ast_expr_is_atom,
   ast_expr_is_fn_call_of,
   clone_expr_fresh_ids,
@@ -100,11 +101,13 @@ env_mod :: import("std/env");
 { EvalValue, EvalValueNode, type_of_eval_value } :: import("./value.yo");
 { TypeValue, TypeValueNode, slot_pointee_at, t_slot_pointee } :: import("./types/definitions.yo");
 { clear_type_display_names, type_to_string } :: import("./types/string.yo");
-{ render_any_error, stash_error_diagnostics, format_error_message } :: import("./error.yo");
+{ render_any_error, stash_error_diagnostics, format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code } :: import("./error.yo");
+{ await_graph_begin_entry, await_graph_next_cycle } :: import("./evaluator/async/await-analysis.yo");
+{ source_expr_end_byte, source_span_from_anchor } :: import("./evaluator/utils.yo");
 { get_func_type } :: import("./function-value.yo");
 { is_unit_type } :: import("./types/guards.yo");
 { t_unit, clear_type_binding_names } :: import("./types/creators.yo");
-{ emit_rendered_text, emit_chatter } :: import("./diagnostics.yo");
+{ emit_rendered_text, emit_chatter, E_UNBOXED_AWAIT_CYCLE, Span } :: import("./diagnostics.yo");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
 /// generic over its element keeps the variable abstract through the slot, so
@@ -688,7 +691,7 @@ mm_changed_definitions :: (fn(fs_path : &String) -> Option(DefDiff))({
       .Some(e) => match(
         classify_pending_def(&e, i),
         .None => {
-          stmt_state.push_string(ast_expr_to_string(&e));
+          stmt_state.push_str(ast_expr_to_string(&e).as_str());
           stmt_state.push_str("\n");
         },
         .Some(_) => ()
@@ -2274,7 +2277,7 @@ export(_eval_module_exprs_capturing_error, _take_load_error);
 _record_static_import_edges :: (
   fn(importer : &String, exprs : &ArrayList(AstExpr), std_path : &String) -> unit
 )({
-  current_file := importer.replace(String.from("file://"), String.new());
+  current_file := importer.replace(String.from("file://"), "");
   current_dir := match(
     Path.new(&current_file).parent(),
     .Some(p) => p.to_string(),
@@ -2348,7 +2351,7 @@ _load_module_at_abs :: (fn(abs : &String) -> Option(String))({
   });
   touch_mark := module_load_begin();
   std_path := match(g_loader_std_path.clone(), .Some(s) => s, .None => String.from(""));
-  fs_path := abs.replace(String.from("file://"), String.new());
+  fs_path := abs.replace(String.from("file://"), "");
   // Phase 0: this load's read+parse / evaluation walls. `prof_t0` spans the
   // WHOLE load so the parent window subtracts the load's true total.
   prof_t0 := Instant.now();
@@ -2657,7 +2660,7 @@ mm_load_prelude_file :: (
   profile_record_module(
     mm_resolve_entry_abs(input_path.clone(), std_path.clone()).replace(
       String.from("file://"),
-      String.new()
+      ""
     ),
     i64(0),
     prof_t0.elapsed().as_nanos() - g_prof_child_load_ns
@@ -2688,6 +2691,44 @@ mm_load_prelude_file :: (
   });
   .Ok(true)
 });
+/// Rejection 1 (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, E0936): a cycle
+/// of the await graph, an `io.async` future that awaits itself by value.
+/// Its frame would contain its own frame, so the recursive call is boxed;
+/// the repair wraps the closing await's operand in `BoxFuture.new(...)` when
+/// it is written on one line.
+_reject_unboxed_await_cycle :: (fn() -> Result(unit, AnyError))(
+  match(
+    await_graph_next_cycle(),
+    .Some(c) => {
+      head := c.chain(usize(0)).clone();
+      msg := `The future of \`${head}\` awaits itself by value (${c.chain.join(" -> ")}): its frame would contain its own frame`;
+      operand_text := ast_expr_to_string(&c.operand_expr);
+      tok := ast_expr_first_token(&c.operand_expr);
+      start := usize(tok.*.byte_offset);
+      src_text := match(source_expr_end_byte(&tok.*.input.*, start), .Some(end) => Option(String).Some(tok.*.input.*.substring(start, end)), .None => Option(String).None);
+      shown := match(&src_text, .Some(t) => t.clone(), .None => operand_text);
+      help := `box the recursive call: \`io.await(BoxFuture.new(${shown}))\` (\`yo fix\` writes this)`;
+      span := match(&src_text, .Some(t) => source_span_from_anchor(&tok, start, start + t.len()), .None => Option(Span).None);
+      return(
+        .Err(
+        dyn(
+          Box.new(
+            with_code(
+              match(
+                span,
+                .Some(sp) => format_error_message_with_repair_at(&tok, &msg, &Option(String).Some(help), &sp, &`BoxFuture.new(${shown})`, &String.from("box the recursive call")),
+                .None => format_error_message_with_help(&tok, &msg, &Option(String).Some(help))
+              ),
+              E_UNBOXED_AWAIT_CYCLE
+            )
+          )
+        )
+        )
+      );
+    },
+    .None => .Ok(())
+  )
+);
 /// Evaluate the already-parsed top-level `exprs` of the entry module at
 /// `entry_abs`, with the demand loader wired in. Shared by every caller that
 /// has its own parse step (`check`, `compile`, and the library front doors).
@@ -2807,7 +2848,7 @@ mm_eval_entry_exprs :: (
 )({
   mm_set_loader_context(std_path.clone());
   try(_load_imports_file());
-  try(_register_manifest_import_roots(entry_abs.replace(String.from("file://"), String.new())));
+  try(_register_manifest_import_roots(entry_abs.replace(String.from("file://"), "")));
   env := mm_fresh_module_env(entry_abs.clone());
   ctx := eval_context_new(std_path.clone(), entry_abs.clone());
   ctx.is_executing = true;
@@ -2826,6 +2867,7 @@ mm_eval_entry_exprs :: (
   prof_t0 := Instant.now();
   g_prof_child_load_ns = i64(0);
   register_loading(entry_abs.clone(), &env);
+  await_graph_begin_entry();
   out_vals := ArrayList(EvalValue).new();
   out_tys := ArrayList(TypeValue).new();
   // check: the specializations this entry mints are cached for every later
@@ -2840,7 +2882,7 @@ mm_eval_entry_exprs :: (
     });
   });
   profile_record_module(
-    entry_abs.clone().replace(String.from("file://"), String.new()),
+    entry_abs.clone().replace(String.from("file://"), ""),
     i64(0),
     prof_t0.elapsed().as_nanos() - g_prof_child_load_ns
   );
@@ -2852,6 +2894,7 @@ mm_eval_entry_exprs :: (
     out_vals.get_cloned(usize(0)),
     .Some(mv) => {
       try(_reject_non_unit_main(&mv));
+      try(_reject_unboxed_await_cycle());
       .Ok(
         ModuleLoadOutcome(
           ok : true,
@@ -2953,7 +2996,7 @@ mm_load_file :: (
   // single-print rule, plans/reference/ERROR_DIAGNOSTICS_OVERHAUL.md D2): the
   // owning edge prints it, and the caller logs the file from `ok`.
   try(_load_imports_file());
-  try(_register_manifest_import_roots(mm_resolve_entry_abs(input_path.clone(), std_path.clone()).replace(String.from("file://"), String.new())));
+  try(_register_manifest_import_roots(mm_resolve_entry_abs(input_path.clone(), std_path.clone()).replace(String.from("file://"), "")));
   // A prelude that is already cached is a HIT — never re-evaluate it. The env
   // cache below is populate-once, but before this guard the prelude BODY was
   // still re-evaluated, registering every impl a second time into the

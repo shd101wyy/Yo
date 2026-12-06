@@ -108,19 +108,19 @@ test("pad_numeric counts its sign, prefix and digits in RUNES", {
   // pin its basis. Every expected value below differs under a byte basis
   // (shown in the comment), so a wrong basis cannot pass.
   // char: head 1+1=2, total 4, 8-4 = 4 zeros.  byte: head 2+3=5, total 7 -> 1 zero.
-  assert(FormatSpec.parse("08").pad_numeric(`é`, `中`, `12`) == `é中000012`, "multibyte sign and prefix");
+  assert(FormatSpec.parse("08").pad_numeric("é", "中", "12") == `é中000012`, "multibyte sign and prefix");
   // char: head 1+2=3, total 5, 10-5 = 5 zeros.  byte: total 9 -> 1 zero.
-  assert(FormatSpec.parse("010").pad_numeric(`-`, `0x`, `中文`) == `-0x00000中文`, "multibyte digits");
+  assert(FormatSpec.parse("010").pad_numeric("-", "0x", "中文") == `-0x00000中文`, "multibyte digits");
   // char: total 4, 4 zeros.  byte: total 10 >= 8 -> no padding at all.
-  assert(FormatSpec.parse("08").pad_numeric(``, ``, `aé中𝄞`) == `0000aé中𝄞`, "all four UTF-8 widths");
+  assert(FormatSpec.parse("08").pad_numeric("", "", "aé中𝄞") == `0000aé中𝄞`, "all four UTF-8 widths");
   // Explicit alignment takes the `_apply_width` path over the whole rendering:
   // char len 4 -> 4 spaces; byte len 7 -> 1 space.
-  assert(FormatSpec.parse(">8").pad_numeric(`é`, `中`, `12`) == `    é中12`, "explicit align, multibyte");
+  assert(FormatSpec.parse(">8").pad_numeric("é", "中", "12") == `    é中12`, "explicit align, multibyte");
   // No zero flag: same `_apply_width` path. char len 3 -> 5 spaces.
-  assert(FormatSpec.parse("8").pad_numeric(`-`, ``, `中文`) == `     -中文`, "width without the zero flag");
+  assert(FormatSpec.parse("8").pad_numeric("-", "", "中文") == `     -中文`, "width without the zero flag");
   // The rune counts are what the width promises, and the bytes are not.
-  assert(FormatSpec.parse("08").pad_numeric(`é`, `中`, `12`).chars().count() == usize(8), "eight runes wide");
-  assert(FormatSpec.parse("08").pad_numeric(`é`, `中`, `12`).len() == usize(11), "eleven bytes, not eight");
+  assert(FormatSpec.parse("08").pad_numeric("é", "中", "12").chars().count() == usize(8), "eight runes wide");
+  assert(FormatSpec.parse("08").pad_numeric("é", "中", "12").len() == usize(11), "eleven bytes, not eight");
 });
 // A user `Display` type takes a spec with no opt-in: its `fmt` ignores the
 // spec, and `spec_end` pads what it wrote.
@@ -218,7 +218,7 @@ test("every spec the grammar admits validates", {
       .None => String.new()
     );
     match(
-      FormatSpec.validate(&s),
+      FormatSpec.validate(s.as_str()),
       .Some(bad) => assert(false, `grammar-conforming spec rejected: '${s}' at rune ${bad.at.to_string()}`),
       .None => ()
     );
@@ -247,7 +247,7 @@ test("the malformed forms report the first rune that does not fit", {
       .None => (String.new(), usize(0))
     );
     match(
-      FormatSpec.validate(&s),
+      FormatSpec.validate(s.as_str()),
       .Some(v) => {
         assert((v.at == want), `'${s}' reported rune ${v.at.to_string()}, expected ${want.to_string()}`);
         assert((v.expected.len() > usize(0)), "what was expected is named");
@@ -274,7 +274,7 @@ test("the scan walks the spec's bytes in place: a multibyte fill is one rune, an
       .None => (String.new(), usize(0))
     );
     match(
-      FormatSpec.validate(&s),
+      FormatSpec.validate(s.as_str()),
       .Some(v) => assert((v.at == want), `'${s}' reported rune ${v.at.to_string()}, expected ${want.to_string()}`),
       .None => assert(false, `'${s}' accepted by validate`)
     );

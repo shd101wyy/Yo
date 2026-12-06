@@ -27,6 +27,7 @@ json :: import("std/encoding/json");
   E_CALL_SYNTAX,
   E_DELETED_SPELLING,
   E_COMPOUND_ASSIGNMENT,
+  E_MACRO_SIGNATURE,
   E_VARIABLE_NOT_FOUND,
   E_ENUM_VARIANT_NOT_FOUND,
   E_MODULE_FIELD_NOT_FOUND,
@@ -67,6 +68,10 @@ json :: import("std/encoding/json");
   E_CTL_GENERIC_RESUME,
   E_TRAIT_MEMBER_UNQUALIFIED,
   E_DUCK_NOT_A_TYPE_BINDER,
+  E_TWO_FUTURES_ONE_SLOT,
+  E_IMPL_FUTURE_FIELD,
+  E_ERASED_FUTURE_RESULT,
+  E_TRAIT_MEMBER_WITHOUT_CONTRACT,
   E_NEVER_FULLY_EVALUATED,
   E_FORWARD_REFERENCE,
   E_MOVED_ON_SOME_PATHS,
@@ -95,6 +100,11 @@ json :: import("std/encoding/json");
   E_ENSURES_ON_UNWINDING_INSTALLER,
   E_TRY_FORM,
   E_TRY_ERROR_NOT_CONVERTIBLE,
+  E_UNBOXED_AWAIT_CYCLE,
+  E_ALLOC_OF_A_BLOCK,
+  E_SCOPED_TASK_NOT_JOINED,
+  E_SPAWN_SCOPED_OUTSIDE_TASK,
+  E_SPAWN_SCOPED_IN_HANDLER_BODY,
   E_COMPTIME_ARGUMENT,
   E_COMPTIME_OVERFLOW,
   E_COMPTIME_DIVISION_BY_ZERO,
@@ -308,6 +318,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "main :: (fn() -> unit)({\n  (mut(x) : i32) = i32(4);\n  x = (x + i32(1));\n  _y := x;\n});\nexport(main);\n",
       "`x = (x + i32(1))` assigns the sum; `+=` is not an operator.",
       "`x = (x + i32(1))` 赋值为和；`+=` 不是运算符。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_MACRO_SIGNATURE,
+      "a function cannot take or return code",
+      "函数不能接收或返回代码",
+      "No function receives an argument as unevaluated code or returns code that replaces its call: `quote(x) : Expr` and `-> unquote(Expr)` are not function signatures.",
+      "没有函数能以未求值的代码作为参数，也没有函数能返回替换自身调用的代码：`quote(x) : Expr` 和 `-> unquote(Expr)` 不是函数签名。",
+      "A function receives values and returns a value. The code that runs is the code in the file: no function takes its argument as syntax (`quote(x) : Expr`, also written `:(x)`, and `...(quote(xs))` for a variadic) or returns syntax that replaces its call (`-> unquote(...)`, or `-> quote(...)` on the result). Each is this error, at the piece written. What to write instead: a function, for a value computed from its arguments; a closure parameter, or a `cond` or `match` arm at the call site, for an operand that is evaluated only when it is needed, since an arm runs only when it is chosen; and a builtin added to the compiler with a plan, for a new control form. `if(...)`, `for(...)` and `try(...)` are such builtins.",
+      "函数接收值并返回一个值。运行的代码就是文件里写的代码：没有函数以语法形式接收参数（`quote(x) : Expr`，也可写作 `:(x)`，可变参数写作 `...(quote(xs))`），也没有函数返回替换自身调用的语法（`-> unquote(...)`，或结果位置上的 `-> quote(...)`）。每种写法都在所写之处报此错误。替代写法：需要根据参数计算一个值时，写函数；需要操作数只在用到时才求值时，写闭包参数，或在调用处写 `cond` 或 `match` 的分支（分支只在被选中时才运行）；需要新的控制形式时，按计划在编译器中新增内建。`if(...)`、`for(...)` 和 `try(...)` 就是这样的内建。",
+      "double :: (fn(quote(x) : Expr) -> unquote(Expr))(\n  quote((unquote(x) + unquote(x)))\n);\nexport(double);\n",
+      "double :: (fn(x : i32) -> i32)(x + x);\nexport(double);\n",
+      "`double` is an ordinary function: it takes a value and returns one. The `quote(x) : Expr` parameter tries to make it a macro that receives code and returns code.",
+      "`double` 是一个普通函数：接收一个值并返回一个值。`quote(x) : Expr` 参数试图把它写成接收代码并返回代码的宏。"
     )
   );
   out.push(
@@ -632,8 +657,8 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "借用值逃逸",
       "A value that holds a closure's capture-list borrow (`y : &y`, `z : &mut z`) would outlive the place it borrows.",
       "一个持有闭包捕获列表借用（`y : &y`、`z : &mut z`）的值会比它借用的位置活得更久。",
-      "A closure with a `&` or `&mut` capture borrows a place, so it is second-class, and so is any value built from it: a tuple, a record, an `Option` payload, a copy, or another closure that captures it. Such a value may be bound to a local declared after (and no further out than) what it borrows, lent to a call and called. It may not be returned, stored in a field or a `Dyn`, moved into a `sink` parameter, captured by an `io.async` body, named as a type argument (`ArrayList(type_of(f))`), or carried out of the block that declares the borrowed binding. Capture a value instead (`{ s2 : s.clone() }`), or keep the closure in the scope that owns the place. A borrowing future (an `io.async` body with a borrow capture, or a call that returns one) follows the same rules and is awaited where it is made (`io.await(m.lock(io), io)`). A place lent to one may not pass through an `Rc`, a pointer or an index into a collection, because the borrow lasts across the suspension; a shared borrow may pass through `Arc` dereferences, whose payload no handle writes (`io.await(a.*.lock(io), io)` with `a : Arc(Mutex(T))`), but a `&mut` borrow may not. Nor may it be rooted in a `mut(G)` module-level or `thread_local(mut(x))` binding, which another task on the thread can reassign while this one waits: lend a local copy, or read the global by name inside the future. A global declared without `mut` is immutable and may be lent. The same code reports a reference in a position that takes none: an element of a collection (`ArrayList(&T)`, `HashMap(K, &V)`), the payload of a cell or a counted handle (`RefCell(&T)`, `Box(&T)`, `Rc(&T)`, `Arc(&T)`), a module-level binding, an `extern` signature, and a closure sent to another thread (`Thread.spawn`) that captures a reference (`{ r }` with `r := &x`, or `{ &x }`): the thread may outlive the place. Store owned values there instead (clone an element in), keep an index or key into the collection that owns the value, or share it through an `Arc`.",
-      "带有 `&` 或 `&mut` 捕获的闭包借用一个位置，因此是二等值，由它构成的任何值也是：元组、记录、`Option` 载荷、副本，或捕获它的另一个闭包。这样的值可以绑定到一个在被借用者之后声明（且不在其外层）的局部变量，可以借给调用并被调用；但不能被返回、存入字段或 `Dyn`、移入 `sink` 形参、被 `io.async` 体捕获、用作类型实参（`ArrayList(type_of(f))`），也不能被带出声明被借用绑定的代码块。请改为捕获一个值（`{ s2 : s.clone() }`），或把闭包留在拥有该位置的作用域中。借用的 Future（带借用捕获的 `io.async` 体，或返回它的调用）遵循同样的规则，要在创建处被等待（`io.await(m.lock(io), io)`）。借给它的位置不能经过 `Rc`、指针或对集合的索引，因为借用会跨越挂起点；共享借用可以经过 `Arc` 解引用，因为没有句柄会写入它的载荷（`a : Arc(Mutex(T))` 时的 `io.await(a.*.lock(io), io)`），但 `&mut` 借用不行。它也不能以 `mut(G)` 模块级绑定或 `thread_local(mut(x))` 绑定为根，因为同一线程上的另一个任务可能在本任务等待期间给它重新赋值：请借出一个局部副本，或在 Future 内按名字读取该全局变量。没有用 `mut` 声明的全局变量是不可变的，可以借出。同一错误码还报告出现在不接受引用的位置上的引用：集合的元素（`ArrayList(&T)`、`HashMap(K, &V)`）、单元或计数句柄的载荷（`RefCell(&T)`、`Box(&T)`、`Rc(&T)`、`Arc(&T)`）、模块级绑定、`extern` 签名，以及被发送到另一个线程（`Thread.spawn`）并捕获了引用（`r := &x` 时的 `{ r }`，或 `{ &x }`）的闭包：该线程可能比被借用的位置活得更久。请改为在这些位置存放拥有所有权的值（把元素克隆进去）、保存指向拥有该值的集合的索引或键，或通过 `Arc` 共享它。",
+      "A closure with a `&` or `&mut` capture borrows a place, so it is second-class, and so is any value built from it: a tuple, a record, an `Option` payload, a copy, or another closure that captures it. Such a value may be bound to a local declared after (and no further out than) what it borrows, lent to a call and called. It may not be returned, stored in a field or a `Dyn`, moved into a `sink` parameter, captured by an `io.async` body, named as a type argument (`ArrayList(type_of(f))`), or carried out of the block that declares the borrowed binding. Capture a value instead (`{ s2 : s.clone() }`), or keep the closure in the scope that owns the place. A borrowing future (an `io.async` body with a borrow capture, or a call that returns one) follows the same rules and is awaited where it is made (`io.await(m.lock(io))`). A place lent to one may not pass through an `Rc`, a pointer or an index into a collection, because the borrow lasts across the suspension; a shared borrow may pass through `Arc` dereferences, whose payload no handle writes (`io.await(a.*.lock(io))` with `a : Arc(Mutex(T))`), but a `&mut` borrow may not. Nor may it be rooted in a `mut(G)` module-level or `thread_local(mut(x))` binding, which another task on the thread can reassign while this one waits: lend a local copy, or read the global by name inside the future. A global declared without `mut` is immutable and may be lent. The same code reports a reference in a position that takes none: an element of a collection (`ArrayList(&T)`, `HashMap(K, &V)`), the payload of a cell or a counted handle (`RefCell(&T)`, `Box(&T)`, `Rc(&T)`, `Arc(&T)`), a module-level binding, an `extern` signature, and a closure sent to another thread (`Thread.spawn`) that captures a reference (`{ r }` with `r := &x`, or `{ &x }`): the thread may outlive the place. Store owned values there instead (clone an element in), keep an index or key into the collection that owns the value, or share it through an `Arc`.",
+      "带有 `&` 或 `&mut` 捕获的闭包借用一个位置，因此是二等值，由它构成的任何值也是：元组、记录、`Option` 载荷、副本，或捕获它的另一个闭包。这样的值可以绑定到一个在被借用者之后声明（且不在其外层）的局部变量，可以借给调用并被调用；但不能被返回、存入字段或 `Dyn`、移入 `sink` 形参、被 `io.async` 体捕获、用作类型实参（`ArrayList(type_of(f))`），也不能被带出声明被借用绑定的代码块。请改为捕获一个值（`{ s2 : s.clone() }`），或把闭包留在拥有该位置的作用域中。借用的 Future（带借用捕获的 `io.async` 体，或返回它的调用）遵循同样的规则，要在创建处被等待（`io.await(m.lock(io))`）。借给它的位置不能经过 `Rc`、指针或对集合的索引，因为借用会跨越挂起点；共享借用可以经过 `Arc` 解引用，因为没有句柄会写入它的载荷（`a : Arc(Mutex(T))` 时的 `io.await(a.*.lock(io))`），但 `&mut` 借用不行。它也不能以 `mut(G)` 模块级绑定或 `thread_local(mut(x))` 绑定为根，因为同一线程上的另一个任务可能在本任务等待期间给它重新赋值：请借出一个局部副本，或在 Future 内按名字读取该全局变量。没有用 `mut` 声明的全局变量是不可变的，可以借出。同一错误码还报告出现在不接受引用的位置上的引用：集合的元素（`ArrayList(&T)`、`HashMap(K, &V)`）、单元或计数句柄的载荷（`RefCell(&T)`、`Box(&T)`、`Rc(&T)`、`Arc(&T)`）、模块级绑定、`extern` 签名，以及被发送到另一个线程（`Thread.spawn`）并捕获了引用（`r := &x` 时的 `{ r }`，或 `{ &x }`）的闭包：该线程可能比被借用的位置活得更久。请改为在这些位置存放拥有所有权的值（把元素克隆进去）、保存指向拥有该值的集合的索引或键，或通过 `Arc` 共享它。",
       "keep :: (fn(sink(f) : Impl(Fn() -> i32)) -> i32)(f());\nmain :: (fn() -> unit)({\n  w := i32(1);\n  keep({ &w }() => w.*);\n});\nexport(main);\n",
       "keep :: (fn(sink(f) : Impl(Fn() -> i32)) -> i32)(f());\nmain :: (fn() -> unit)({\n  w := i32(1);\n  keep({ w }() => w);\n});\nexport(main);\n",
       "`keep` owns its argument and could keep it after `w` is gone; capturing `w` by value gives the closure its own copy.",
@@ -662,8 +687,8 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "访问与存活的借用冲突",
       "A place is used while a closure borrows it, or a call passes a closure that borrows a place next to an argument that reaches the same place.",
       "在闭包借用某个位置期间使用了该位置，或一次调用在传入借用某位置的闭包的同时，又传入了能到达同一位置的实参。",
-      "While a closure with a `z : &mut z` capture lives, `z` may not be read or written except through the closure; while one with a `y : &y` capture lives, `y` may be read but not written, moved or lent `&mut` (a `&mut` argument or receiver, a local `&mut` borrow, a `&mut` scrutinee, another closure's `&mut` entry), whatever the callee does. In Generation A the closure lives until the end of its binding's scope. Call arguments are exclusive: a `&mut` argument, or a closure holding a `&mut` capture (lent exclusively even to a read-only parameter), may not overlap any place another argument of the same call reaches; the receiver and a called closure count as arguments. The arguments are evaluated in order, so a place an argument lends (`&x`, `&mut x`, `&mut x.f`, a borrowed receiver, an operand its operator borrows as in `a == b`) is borrowed from the moment that argument is evaluated until the call returns, and a later argument may not move it, assign to it or lend it `&mut` (`f(&mut a, eat(a))`, `peek(&p.s, { p = q; k })`, in a nested call or a block too); a read, or a `&` relend of a `&` lend, is fine: move a copy (`eat(a.clone())`) or compute the later argument before the call. Two places one call lends may not overlap when one is lent `&mut` and both are rooted at the same value local, in either order: `s.push_string(&s)` and `f(&mut p, &p.name)` are rejected, while two `&` lends and disjoint fields pass; copy one side first (`t := s.clone(); s.push_string(&t)`). End the closure's scope before touching the place (put the closure and its calls in a block), pass the place through the closure alone, or split the call.",
-      "带有 `z : &mut z` 捕获的闭包存活期间，除通过该闭包外不得读写 `z`；带有 `y : &y` 捕获的闭包存活期间，可以读 `y`，但不得写入或移动它。在第一代实现中，闭包存活到其绑定作用域结束。调用实参是互斥的：`&mut` 实参，或持有 `&mut` 捕获的闭包（即使传给只读形参也按独占方式借出），不得与同一调用中其他实参能到达的任何位置重叠；接收者和被调用的闭包都算作实参。实参按顺序求值，因此某个实参借出的位置（`&x`、`&mut x`、`&mut x.f`、被借用的接收者、被运算符借用的操作数，如 `a == b` 中的 `a`）从该实参求值起直到调用返回都处于被借用状态，后续实参不得移动它、给它赋值或以 `&mut` 再借出它（`f(&mut a, eat(a))`、`peek(&p.s, { p = q; k })`，嵌套调用或代码块中同样如此）；读取，或对 `&` 借出的位置以 `&` 再借出，则允许：请移动一份副本（`eat(a.clone())`），或在调用之前先算好后续实参。同一调用借出的两个位置，若其中一个以 `&mut` 借出且两者都以同一个值局部变量为根，则不得重叠，先后顺序不限：`s.push_string(&s)` 与 `f(&mut p, &p.name)` 会被拒绝，而两个 `&` 借出以及互不重叠的字段可以；请先复制其中一方（`t := s.clone(); s.push_string(&t)`）。请在访问该位置前结束闭包的作用域（把闭包和对它的调用放进一个代码块），只通过闭包传递该位置，或拆分调用。",
+      "While a closure with a `z : &mut z` capture lives, `z` may not be read or written except through the closure; while one with a `y : &y` capture lives, `y` may be read but not written, moved or lent `&mut` (a `&mut` argument or receiver, a local `&mut` borrow, a `&mut` scrutinee, another closure's `&mut` entry), whatever the callee does. In Generation A the closure lives until the end of its binding's scope. Call arguments are exclusive: a `&mut` argument, or a closure holding a `&mut` capture (lent exclusively even to a read-only parameter), may not overlap any place another argument of the same call reaches; the receiver and a called closure count as arguments. The arguments are evaluated in order, so a place an argument lends (`&x`, `&mut x`, `&mut x.f`, a borrowed receiver, an operand its operator borrows as in `a == b`) is borrowed from the moment that argument is evaluated until the call returns, and a later argument may not move it, assign to it or lend it `&mut` (`f(&mut a, eat(a))`, `peek(&p.s, { p = q; k })`, in a nested call or a block too); a read, or a `&` relend of a `&` lend, is fine: move a copy (`eat(a.clone())`) or compute the later argument before the call. Two places one call lends may not overlap when one is lent `&mut` and both are rooted at the same value local, in either order: `s.push_str(s.as_str())` and `f(&mut p, &p.name)` are rejected, while two `&` lends and disjoint fields pass; copy one side first (`t := s.clone(); s.push_str(t.as_str())`). End the closure's scope before touching the place (put the closure and its calls in a block), pass the place through the closure alone, or split the call.",
+      "带有 `z : &mut z` 捕获的闭包存活期间，除通过该闭包外不得读写 `z`；带有 `y : &y` 捕获的闭包存活期间，可以读 `y`，但不得写入或移动它。在第一代实现中，闭包存活到其绑定作用域结束。调用实参是互斥的：`&mut` 实参，或持有 `&mut` 捕获的闭包（即使传给只读形参也按独占方式借出），不得与同一调用中其他实参能到达的任何位置重叠；接收者和被调用的闭包都算作实参。实参按顺序求值，因此某个实参借出的位置（`&x`、`&mut x`、`&mut x.f`、被借用的接收者、被运算符借用的操作数，如 `a == b` 中的 `a`）从该实参求值起直到调用返回都处于被借用状态，后续实参不得移动它、给它赋值或以 `&mut` 再借出它（`f(&mut a, eat(a))`、`peek(&p.s, { p = q; k })`，嵌套调用或代码块中同样如此）；读取，或对 `&` 借出的位置以 `&` 再借出，则允许：请移动一份副本（`eat(a.clone())`），或在调用之前先算好后续实参。同一调用借出的两个位置，若其中一个以 `&mut` 借出且两者都以同一个值局部变量为根，则不得重叠，先后顺序不限：`s.push_str(s.as_str())` 与 `f(&mut p, &p.name)` 会被拒绝，而两个 `&` 借出以及互不重叠的字段可以；请先复制其中一方（`t := s.clone(); s.push_str(t.as_str())`）。请在访问该位置前结束闭包的作用域（把闭包和对它的调用放进一个代码块），只通过闭包传递该位置，或拆分调用。",
       "bump :: (fn(f : &Impl(Fn() -> i32), z : &mut i32) -> i32)({\n  z.* = (z.* + i32(1));\n  f()\n});\nmain :: (fn() -> unit)({\n  z := i32(0);\n  bump({ &z }() => z.*, &mut z);\n});\nexport(main);\n",
       "bump :: (fn(f : &Impl(Fn() -> i32), z : &mut i32) -> i32)({\n  z.* = (z.* + i32(1));\n  f()\n});\nmain :: (fn() -> unit)({\n  mut(z) := i32(0);\n  bump({ z }() => z, &mut z);\n});\nexport(main);\n",
       "The closure reads `z` through its borrow while `bump` writes `z` through its `mut` parameter; a by-value capture copies `z` before the call.",
@@ -987,6 +1012,81 @@ registry_entries :: (fn() -> ArrayList(Explain))({
   );
   out.push(
     _mk_explain(
+      E_UNBOXED_AWAIT_CYCLE,
+      "unboxed recursive await",
+      "未装箱的递归 await",
+      "An `io.async` future awaits itself by value, directly or through other futures, so its frame would contain its own frame.",
+      "`io.async` future 按值 await 自身（直接或经由其他 future），因此它的帧会包含它自己的帧。",
+      "An awaited `io.async` future runs in its awaiter's frame: the child's frame (its captures and the locals it keeps across an await) is built in the parent's await slot. A future that awaits itself, `fib` awaiting `fib`, or `ping` awaiting `pong` awaiting `ping`, would need a frame that contains its own frame, which has no finite size. The diagnostic names the cycle (`fib -> fib`) and is reported at the await that closes it. Box the recursive call: `io.await(BoxFuture.new(fib(n - i32(1), io)))` allocates the inner future's block on its own, one block per level, and `yo fix` writes that repair. A deep or data-dependent recursion is often better written as a loop over a worklist, one future in total.",
+      "被 await 的 `io.async` future 运行在 await 它的帧中：子任务的帧（它的捕获以及跨 await 保留的局部变量）建在父任务的 await 槽里。await 自身的 future（`fib` await `fib`，或 `ping` await `pong` 再 await `ping`）需要一个包含自身的帧，这样的帧没有有限的大小。诊断会写出这个环（`fib -> fib`），并在闭合它的 await 处报告。请把递归调用装箱：`io.await(BoxFuture.new(fib(n - i32(1), io)))` 为内层 future 单独分配一个块，每层一个块，`yo fix` 会写出这个修复。较深或依赖数据的递归通常更适合写成遍历工作列表的循环，总共只需一个 future。",
+      "count :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(\n  io.async({ n }(io : Io) => cond(\n    (n == i32(0)) => i32(0),\n    true => (io.await(count(n - i32(1), io)) + i32(1))\n  ))\n);\nmain :: (fn(io : Io) -> unit)({\n  _r := io.await(count(i32(3), io));\n});\nexport(main);\n",
+      "count :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(\n  io.async({ n }(io : Io) => cond(\n    (n == i32(0)) => i32(0),\n    true => (io.await(BoxFuture.new(count(n - i32(1), io))) + i32(1))\n  ))\n);\nmain :: (fn(io : Io) -> unit)({\n  _r := io.await(count(i32(3), io));\n});\nexport(main);\n",
+      "The boxed call allocates each inner level's block on its own, so no frame contains itself.",
+      "装箱的调用为每个内层单独分配块，因此没有帧包含它自身。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_ALLOC_OF_A_BLOCK,
+      "`alloc` cannot place a block that exists",
+      "`alloc` 无法放置已存在的块",
+      "`alloc` on `io.spawn` or on `BoxFuture.new` whose future is already a block: a box or an `IoFuture`.",
+      "`io.spawn` 或 `BoxFuture.new` 的 `alloc` 所针对的 future 已经是一个块：一个 box 或 `IoFuture`。",
+      "`alloc : .Some(a)` places the block a cold `io.async` future starts in: `io.spawn` allocates that block in `a`, and `a` takes it back when the task is released. A future that is already a block (a box, or an `IoFuture`, whose operation was submitted when it was made) needs no allocation: `io.spawn` makes that block the task as it is, so there is nothing for `alloc` to place, and ignoring the argument would break its one promise. Place the block where it is made, `alloc` on the box (`BoxFuture.new(f, alloc : .Some(a))`), or spawn the `io.async` future itself with the `alloc`.",
+      "`alloc : .Some(a)` 放置冷的 `io.async` future 启动时所在的块：`io.spawn` 在 `a` 中分配这个块，任务释放时由 `a` 收回。已经是块的 future（一个 box，或在创建时就已提交操作的 `IoFuture`）不需要分配：`io.spawn` 直接把这个块变成任务，`alloc` 无物可放；忽略这个参数又会违背它唯一的承诺。请在创建块的地方放置它，即在装箱时给出 `alloc`（`BoxFuture.new(f, alloc : .Some(a))`），或者带着 `alloc` 直接 spawn 那个 `io.async` future。",
+      "one :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));\nmain :: (fn(io : Io) -> unit)({\n  h := io.spawn(BoxFuture.new(one(io)), alloc : .None);\n  _r := h.await(io);\n});\nexport(main);\n",
+      "one :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));\nmain :: (fn(io : Io) -> unit)({\n  h := io.spawn(one(io), alloc : .None);\n  _r := h.await(io);\n});\nexport(main);\n",
+      "`one(io)` is a cold `io.async` future, so the spawn allocates its block and `alloc` decides where.",
+      "`one(io)` 是冷的 `io.async` future，因此 spawn 会分配它的块，并由 `alloc` 决定放在哪里。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_SCOPED_TASK_NOT_JOINED,
+      "scoped task not joined on a path",
+      "作用域任务在某条路径上未被 join",
+      "A value holding a scoped task's handle (`io.spawn_scoped`) is still live at an exit of the block that binds it.",
+      "持有作用域任务句柄（`io.spawn_scoped`）的值在绑定它的块的某个出口处仍然存活。",
+      "A scoped child runs in the frame that started it, and its future may borrow that frame's locals. So the frame must not end while the child can still touch them: on every path out of the block that binds the handle (the end of the block, a `return`, a `break`, a `continue`, a `try` that may return, the end of a statement for an unbound temporary), the handle has been consumed by `io.await(h.join(io))`. To stop work that is no longer wanted, call `h.abort()` first and then join: the join waits until the child's I/O can no longer write into what it borrows. A future that holds the handle (the future `h.join(io)` returns, a block that captured `h`) is awaited the same way. Only an aborted parent drops a handle, in its abort walk, which waits for the child to retire.",
+      "作用域子任务运行在启动它的帧中，它的 future 可以借用该帧的局部变量。因此在子任务仍可能访问它们时，帧不能结束：在离开绑定句柄的块的每条路径上（块的末尾、`return`、`break`、`continue`、可能返回的 `try`，以及未绑定临时值所在语句的末尾），句柄都必须已被 `io.await(h.join(io))` 消耗。若不再需要这项工作，先调用 `h.abort()` 再 join：join 会等到子任务的 I/O 不再能写入它借用的内存。持有句柄的 future（`h.join(io)` 返回的 future、捕获了 `h` 的块）同样需要 await。只有被中止的父任务会在其中止遍历中丢弃句柄，并等待子任务退出。",
+      "{ sleep } :: import(\"std/sys/timer\");\none :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));\nforgets :: (fn(io : Io) -> Impl(Future(unit)))(\n  io.async((io : Io) => {\n    h := io.spawn_scoped(one(io));\n    io.await(sleep(u64(1), io));\n  })\n);\n",
+      "{ sleep } :: import(\"std/sys/timer\");\nimport(\"std/async\");\none :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));\njoins :: (fn(io : Io) -> Impl(Future(unit)))(\n  io.async((io : Io) => {\n    h := io.spawn_scoped(one(io));\n    io.await(sleep(u64(1), io));\n    _r := io.await(h.join(io));\n  })\n);\n",
+      "The handle is joined before the block ends, so the child is finished when the frame goes away.",
+      "句柄在块结束前被 join，因此帧消失时子任务已经结束。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_SPAWN_SCOPED_OUTSIDE_TASK,
+      "`io.spawn_scoped` outside an `io.async` body",
+      "`io.spawn_scoped` 不在 `io.async` 体内",
+      "`io.spawn_scoped` is called in a function that is not an `io.async` body.",
+      "在不是 `io.async` 体的函数中调用了 `io.spawn_scoped`。",
+      "A scoped child starts in the calling task's frame and is joined before that frame ends, so the call is written directly in an `io.async` body: that body is the frame the child belongs to. A plain function, `main` or a closure that is not the body of an `io.async` has no such frame. Move the code into an `io.async` body and await it, or start a task that outlives the frame with `io.spawn`, whose `JoinHandle` can be returned and stored.",
+      "作用域子任务在调用者任务的帧中启动，并在该帧结束前被 join，因此这个调用要直接写在 `io.async` 体中：那个体就是子任务所属的帧。普通函数、`main` 或不是 `io.async` 体的闭包都没有这样的帧。请把代码移入一个 `io.async` 体并 await 它，或者用 `io.spawn` 启动一个比该帧活得更久的任务，它的 `JoinHandle` 可以被返回和存储。",
+      "one :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));\nmain :: (fn(io : Io) -> unit)({\n  h := io.spawn_scoped(one(io));\n  _r := io.await(h.join(io));\n});\nexport(main);\n",
+      "one :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));\nmain :: (fn(io : Io) -> unit)({\n  h := io.spawn(one(io));\n  _r := h.await(io);\n});\nexport(main);\n",
+      "`io.spawn` starts a task with a `JoinHandle`, which a plain function may hold.",
+      "`io.spawn` 启动一个带有 `JoinHandle` 的任务，普通函数可以持有它。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_SPAWN_SCOPED_IN_HANDLER_BODY,
+      "`io.spawn_scoped` in a handler body",
+      "`io.spawn_scoped` 位于处理器体中",
+      "`io.spawn_scoped` is called in an `io.async` body that takes a handler bundle or catches an unwind.",
+      "在接收处理器包或捕获 unwind 的 `io.async` 体中调用了 `io.spawn_scoped`。",
+      "An unwind through a frame leaves it without walking it, so the scoped child's handle would be dropped without the wait that keeps the child from writing into memory the frame borrowed. So a scoped child starts only from an `io.async` body whose row is exactly `Io` and that catches no unwind. Start the child from such a body, and call it from the one that needs the handlers.",
+      "unwind 穿过一个帧时不会遍历它，作用域子任务的句柄会在没有等待的情况下被丢弃，而正是这次等待阻止子任务写入该帧借出的内存。因此作用域子任务只能从行恰好为 `Io`、且不捕获 unwind 的 `io.async` 体中启动。请从这样的体中启动子任务，再由需要处理器的体去调用它。",
+      "Tell :: (fn(x : i32) -> i32);\nTellCtx :: struct(io : Io, tell : Tell);\none :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));\ntells :: (fn(io : Io) -> Impl(Future(i32, TellCtx)))(\n  io.async((ctx : TellCtx) => {\n    h := ctx.io.spawn_scoped(one(ctx.io));\n    match(ctx.io.await(h.join(ctx.io)), .Some(v) => ctx.tell(v), .None => i32(0))\n  })\n);\n",
+      "import(\"std/async\");\none :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));\nscoped :: (fn(io : Io) -> Impl(Future(i32)))(\n  io.async((io : Io) => {\n    h := io.spawn_scoped(one(io));\n    match(io.await(h.join(io)), .Some(v) => v, .None => i32(0))\n  })\n);\n",
+      "The body's row is `Io` and it catches no unwind, so its frame is walked on every exit.",
+      "该体的行是 `Io` 且不捕获 unwind，因此它的帧在每个出口都会被遍历。"
+    )
+  );
+  out.push(
+    _mk_explain(
       E_COMPTIME_ARGUMENT,
       "comptime argument error",
       "comptime 参数错误",
@@ -1185,8 +1285,8 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       E_DYN_UNCALLABLE,
       "a trait method cannot be called through a Dyn",
       "trait 方法无法通过 Dyn 调用",
-      "A `Dyn(Trait)` value erases its concrete type and calls its methods through a vtable, one function per method. A method whose signature mentions `Self` anywhere but the receiver (a `Self` parameter, a `Self` or `Option(Self)` result) has no single C type at the call once the concrete type is erased, and a method with `generic(...)` parameters has no single function to put in the vtable. Such methods get no vtable slot, so calling one through a `Dyn` is an error. Forming the `Dyn` and calling its other methods is fine. A method that takes `self` by value has no slot either, and forming a `Dyn` over its trait is rejected for every payload: a `Dyn` is unsized and lives behind the pointer that owns it, so there is no value to hand the method, and a call would move the payload out of that pointer.\n\n`Future` cannot be listed in a `Dyn`, in any position: a parameter, a field, a list element. A future is one pointer to its state machine, and awaiting or spawning it consumes it. One future is typed `Impl(Future(T, E))`. Several different running tasks are kept as `JoinHandle(T)` (`io.spawn(f, io)`; `join_all` and `race` in `std/async` take an `ArrayList(JoinHandle(T))`).",
-      "`Dyn(Trait)` 值会擦除具体类型，并通过 vtable（每个方法一个函数）调用方法。签名中除接收者外还提到 `Self` 的方法（`Self` 参数、`Self` 或 `Option(Self)` 结果）在具体类型被擦除后，在调用处没有唯一的 C 类型；带 `generic(...)` 参数的方法也没有唯一的函数可以放进 vtable。这类方法没有 vtable 槽位，因此通过 `Dyn` 调用它们是错误。构造该 `Dyn` 并调用其他方法不受影响。按值接收 `self` 的方法同样没有槽位，并且无论载荷是什么，都不能在包含它的 trait 上构造 `Dyn`：`Dyn` 是非定长的，只能位于拥有它的指针之后，因此没有可以交给该方法的值，调用会把载荷从那个指针中移出。\n\n`Future` 不能出现在 `Dyn` 中，任何位置都不行：参数、字段、列表元素。future 本身就是指向其状态机的一个指针，await 或 spawn 会消耗它。单个 future 的类型写作 `Impl(Future(T, E))`。多个不同的运行中任务保存为 `JoinHandle(T)`（`io.spawn(f, io)`；`std/async` 中的 `join_all` 和 `race` 接受 `ArrayList(JoinHandle(T))`）。",
+      "A `Dyn(Trait)` value erases its concrete type and calls its methods through a vtable, one function per method. A method whose signature mentions `Self` anywhere but the receiver (a `Self` parameter, a `Self` or `Option(Self)` result) has no single C type at the call once the concrete type is erased, and a method with `generic(...)` parameters has no single function to put in the vtable. Such methods get no vtable slot, so calling one through a `Dyn` is an error. Forming the `Dyn` and calling its other methods is fine. A method that takes `self` by value has no slot either, and forming a `Dyn` over its trait is rejected for every payload: a `Dyn` is unsized and lives behind the pointer that owns it, so there is no value to hand the method, and a call would move the payload out of that pointer.\n\n`Future` cannot be listed in a `Dyn`, in any position: a parameter, a field, a list element. A future is one pointer to its state machine, and awaiting or spawning it consumes it. One future is typed `Impl(Future(T, E))`. Several different running tasks are kept as `JoinHandle(T)` (`io.spawn(f)`; `join_all` and `race` in `std/async` take an `ArrayList(JoinHandle(T))`).",
+      "`Dyn(Trait)` 值会擦除具体类型，并通过 vtable（每个方法一个函数）调用方法。签名中除接收者外还提到 `Self` 的方法（`Self` 参数、`Self` 或 `Option(Self)` 结果）在具体类型被擦除后，在调用处没有唯一的 C 类型；带 `generic(...)` 参数的方法也没有唯一的函数可以放进 vtable。这类方法没有 vtable 槽位，因此通过 `Dyn` 调用它们是错误。构造该 `Dyn` 并调用其他方法不受影响。按值接收 `self` 的方法同样没有槽位，并且无论载荷是什么，都不能在包含它的 trait 上构造 `Dyn`：`Dyn` 是非定长的，只能位于拥有它的指针之后，因此没有可以交给该方法的值，调用会把载荷从那个指针中移出。\n\n`Future` 不能出现在 `Dyn` 中，任何位置都不行：参数、字段、列表元素。future 本身就是指向其状态机的一个指针，await 或 spawn 会消耗它。单个 future 的类型写作 `Impl(Future(T, E))`。多个不同的运行中任务保存为 `JoinHandle(T)`（`io.spawn(f)`；`std/async` 中的 `join_all` 和 `race` 接受 `ArrayList(JoinHandle(T))`）。",
       "Call the method on a concrete value instead, or declare it so that `Self` appears only as the receiver and it takes no `generic(...)` parameters. Before this was an error the call passed `check` and failed inside the C compiler.",
       "改为在具体值上调用该方法，或把它声明为 `Self` 只作为接收者出现、且不带 `generic(...)` 参数。在这成为错误之前，这种调用能通过 `check`，却在 C 编译器中失败。",
       "Sp :: trait(speak : (fn(self : &Self) -> i32), me : (fn(self : &Self) -> Self));\nCat :: struct(n : i32);\nderive(Cat, Copy, Clone);\nimpl(Cat, Sp(speak : (fn(self : &Self) -> i32)(self.n), me : (fn(self : &Self) -> Self)(self.*)));\nmain :: (fn() -> unit)({\n  (d : Box(Dyn(Sp))) = dyn(Box.new(Cat(n : i32(3))));\n  c := d.*.me();\n});\n",
@@ -1418,6 +1518,66 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "show :: (fn(generic(T : Type), x : &T, duck(T)) -> usize)(size_of(T));\nexport(show);\n",
       "`T` is the type binder `generic(T : Type)` declares; `x` is a value parameter.",
       "`T` 是 `generic(T : Type)` 声明的类型参数；`x` 是值参数。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_TWO_FUTURES_ONE_SLOT,
+      "two different futures in one `Impl(Future)` slot",
+      "一个 `Impl(Future)` 位置中有两个不同的 future",
+      "Two arms of a `cond` or `match`, a reassigned local or two `return`s give one `Impl(Future(T))` slot two different futures.",
+      "`cond` 或 `match` 的两个分支、被重新赋值的局部变量或两个 `return` 让同一个 `Impl(Future(T))` 位置接收了两个不同的 future。",
+      "Every `io.async` block is a type of its own: its future holds that block's captures and runs that block's body. `Impl(Future(T))` is one such type, chosen at compile time, as every `Impl(Trait)` is one implementing type. A function returning `Impl(Future(T))` returns the future of one block, a local typed by its first value keeps that type, and a `cond` or `match` yields one type from all its arms. So a slot cannot hold the future of `later` on one path and the future of `quick` on another. Await in each arm, so the arms yield the values; or erase the futures: `BoxFuture(T)` holds any future whose output is `T`, one pointer to a block that carries its own table, made by `BoxFuture.new(f)`. Running tasks are kept as `JoinHandle(T)` (`io.spawn(f)`).",
+      "每个 `io.async` 块都是一个独立的类型：它的 future 持有该块的捕获并运行该块的体。`Impl(Future(T))` 就是这样一个在编译期选定的类型，正如每个 `Impl(Trait)` 都是一个实现类型。返回 `Impl(Future(T))` 的函数返回某一个块的 future，按第一个值确定类型的局部变量保持该类型，`cond` 或 `match` 的所有分支产生同一个类型。因此一个位置不能在一条路径上持有 `later` 的 future、在另一条路径上持有 `quick` 的 future。请在每个分支中 await，让分支产生值；或者擦除这些 future：`BoxFuture(T)` 可以持有任何输出为 `T` 的 future，它是指向一个自带函数表的块的单个指针，由 `BoxFuture.new(f)` 构造。运行中的任务保存为 `JoinHandle(T)`（`io.spawn(f)`）。",
+      "{ yield_now } :: import(\"std/async/waker\");\nquick :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));\nlater :: (fn(io : Io) -> Impl(Future(i32)))(\n  io.async((io : Io) => {\n    io.await(yield_now(io));\n    i32(2)\n  })\n);\npick :: (fn(b : bool, io : Io) -> i32)(io.await(cond(b => later(io), true => quick(io))));\n",
+      "{ yield_now } :: import(\"std/async/waker\");\nquick :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));\nlater :: (fn(io : Io) -> Impl(Future(i32)))(\n  io.async((io : Io) => {\n    io.await(yield_now(io));\n    i32(2)\n  })\n);\npick :: (fn(b : bool, io : Io) -> i32)(io.await(cond(b => BoxFuture.new(later(io)), true => BoxFuture.new(quick(io)))));\n",
+      "`later` and `quick` return two different futures, so one `cond` cannot yield both; boxed, both are one type, `BoxFuture(i32)`.",
+      "`later` 和 `quick` 返回两个不同的 future，一个 `cond` 不能同时产生它们；装箱后两者是同一个类型 `BoxFuture(i32)`。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_IMPL_FUTURE_FIELD,
+      "`Impl(Future)` struct field",
+      "`Impl(Future)` 结构体字段",
+      "A struct field is typed `Impl(Future(T))`, a future whose own type cannot be written.",
+      "结构体字段的类型写成了 `Impl(Future(T))`，而这个 future 自身的类型无法写出。",
+      "A field has one type. `Impl(Future(T))` is the future of one function or one `io.async` block, and that type has no name a field could be written with: a field typed `Impl(Future(T))` would hold whichever future is stored in it, of a different type each time. Store the erased future instead, `BoxFuture(T)` (`BoxFuture.new(f)`), which does not start the future; or start it and store its handle, `JoinHandle(T)` (`io.spawn(f)`). A generic struct whose field is a type parameter can hold one future: its instance names the future's type.",
+      "字段只有一种类型。`Impl(Future(T))` 是某一个函数或某一个 `io.async` 块的 future，这个类型没有可以写进字段的名字：类型为 `Impl(Future(T))` 的字段会持有存入的任意 future，每次都是不同的类型。请改为存储被擦除的 future，即 `BoxFuture(T)`（`BoxFuture.new(f)`），它不会启动 future；或者启动它并存储它的句柄 `JoinHandle(T)`（`io.spawn(f)`）。字段为类型参数的泛型结构体可以持有一个 future：它的实例写出了该 future 的类型。",
+      "Job :: struct(fut : Impl(Future(i32)));\n",
+      "Job :: struct(fut : BoxFuture(i32));\n",
+      "A boxed future has one type, `BoxFuture(i32)`, whatever its body is.",
+      "装箱的 future 只有一种类型 `BoxFuture(i32)`，无论它的体是什么。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_ERASED_FUTURE_RESULT,
+      "`Dyn` or function pointer returning `Impl(Future)`",
+      "返回 `Impl(Future)` 的 `Dyn` 或函数指针",
+      "A `Dyn` method, a `Dyn(Fn(...))` call or a function-pointer type returns `Impl(Future(T))`.",
+      "`Dyn` 的方法、`Dyn(Fn(...))` 的调用或函数指针类型返回 `Impl(Future(T))`。",
+      "A `Dyn` slot and a function pointer each stand for many functions: every payload or function behind them returns the future of its own body, a type of its own, and `Impl(Future(T))` is one type. So a `Dyn(Fn(...) -> Impl(Future(T)))`, a `Dyn(Trait)` whose trait has a method returning `Impl(Future(T))`, and a function-pointer type `fn(...) -> Impl(Future(T))` written for a parameter, a result, a binding, a field or a type argument (`ArrayList(fn(...) -> Impl(Future(T)))`) are rejected. Return the erased future, `BoxFuture(T)` (`BoxFuture.new(f)`), from such a slot; or take the function as `Impl(Fn(...) -> Impl(Future(T)))`, which is one closure or function, specialized at each call, so its result is one future.",
+      "`Dyn` 槽位和函数指针各自代表许多函数：它们背后的每个载荷或函数都返回自己函数体的 future，各有其类型，而 `Impl(Future(T))` 只是一个类型。因此 `Dyn(Fn(...) -> Impl(Future(T)))`、其 trait 含有返回 `Impl(Future(T))` 的方法的 `Dyn(Trait)`，以及为参数、返回值、绑定、字段或类型实参（`ArrayList(fn(...) -> Impl(Future(T)))`）写出的函数指针类型 `fn(...) -> Impl(Future(T))` 都会被拒绝。请让这样的槽位返回被擦除的 future，即 `BoxFuture(T)`（`BoxFuture.new(f)`）；或者把函数写成 `Impl(Fn(...) -> Impl(Future(T)))`，它是一个闭包或函数，在每次调用处特化，因此其结果是一个 future。",
+      "run :: (fn(mk : (fn(io : Io) -> Impl(Future(i32))), io : Io) -> i32)(io.await(mk(io)));\n",
+      "run :: (fn(mk : (fn(io : Io) -> BoxFuture(i32)), io : Io) -> i32)(io.await(mk(io)));\n",
+      "Every function behind the pointer returns one type, `BoxFuture(i32)`, whatever future it boxed.",
+      "指针背后的每个函数都返回同一个类型 `BoxFuture(i32)`，无论它装箱的是哪个 future。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_TRAIT_MEMBER_WITHOUT_CONTRACT,
+      "a contracted trait member is implemented by a function that declares no contract",
+      "带契约的 trait 成员由未声明契约的函数实现",
+      "A trait member declares a `requires` or an `ensures`, and the `impl` binds it to a function that declares neither.",
+      "trait 成员声明了 `requires` 或 `ensures`，而 `impl` 把它绑定到一个二者都未声明的函数上。",
+      "A function literal written in the `impl` entry inherits the trait member's contract when it declares none of its own: its entry and every `return` assert the clauses, and its own verify task proves its body against them. A named function does not. It is defined on its own and shares one body with its direct callers, so bound to a contracted member it would leave the member's contract with nothing that checks it. Write the member as a literal in the `impl`, or declare the contract on the named function; the variance obligations then check that contract against the trait's. A named function that declares the contract is accepted. This holds in every mode: the contract of a `runtime`-mode module is an assert, and it is the assert that would be missing.",
+      "`impl` 条目中写成的函数字面量在没有声明自己的契约时继承 trait 成员的契约：入口处与每个 `return` 处断言这些子句，它自己的验证任务用函数体证明它们。具名函数则不然：它单独定义，与直接调用它的调用方共用同一个函数体，把它绑定到带契约的成员上，会让该成员的契约没有任何东西检查。请把该成员在 `impl` 中写成字面量，或者在具名函数上声明契约；可变性义务随后会对照 trait 的契约检查它。声明了契约的具名函数是被接受的。该规则在任何模式下都成立：`runtime` 模式模块的契约是一条断言，缺的正是这条断言。",
+      "Clock :: trait(\n  now : (fn(self : Self, floor : i64, ensures(t >= floor)) -> (t : i64))\n);\nnow_impl :: (fn(self : i32, floor : i64) -> i64)(floor);\nimpl(i32, Clock(now : now_impl));\n",
+      "Clock :: trait(\n  now : (fn(self : Self, floor : i64, ensures(t >= floor)) -> (t : i64))\n);\nnow_impl :: (fn(self : i32, floor : i64, ensures(t >= floor)) -> (t : i64))(floor);\nimpl(i32, Clock(now : now_impl));\n",
+      "The trait's `ensures` is owed by whatever implements `now`. A literal inherits it; `now_impl` must declare it, so the assert on its `return` exists for a call through the trait and for a direct call alike.",
+      "trait 的 `ensures` 由实现 `now` 的东西承担。字面量会继承它；`now_impl` 则必须自己声明，这样无论经由 trait 调用还是直接调用，其 `return` 处的断言都存在。"
     )
   );
   // ── Internal codegen (E13xx) and CLI/build/deps (E15xx) ──────────────────

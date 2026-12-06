@@ -4,7 +4,7 @@
 pragma(Pragma.AllowUnsafe);
 pragma(Pragma.SkipWasm32Emscripten); // no AF_UNIX socket stack in WASM (same skip as tcp)
 pragma(Pragma.SkipWasm32Wasi); // no AF_UNIX in standalone WASI
-{ assert } :: import("std/assert");
+{ assert, panic } :: import("std/assert");
 { printf } :: import("std/libc/stdio");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
@@ -143,7 +143,7 @@ _unix_write_until_error :: (fn(s : &UnixStream, io : Io) -> bool)({
   (mut(i) : i32) = i32(0);
   while(i < i32(50), i = (i + i32(1)), {
     match(e.io.await(s.write_str("x", io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-    io.await(sleep(u64(2), io), e);
+    io.await(sleep(u64(2), io));
   });
   false
 });
@@ -199,8 +199,13 @@ test("a connected UnixStream write to an accepted peer that has closed is an Err
 // held the connection and a blocking accept returned at once. On Windows an
 // AF_UNIX listener has no AcceptEx, and its accept() used to block the
 // event-loop thread itself: the client's connect, on the same loop, never ran.
-_reads_exactly :: (fn(s : &UnixStream, want : usize, io : Io) -> Impl(Future(ArrayList(u8), IoExn)))(
-  io.async({ s : &s.*, want }(e : IoExn) => {
+_reads_exactly :: (fn(s : &UnixStream, want : usize, io : Io) -> Impl(Future(ArrayList(u8))))(
+  io.async({ s : &s.*, want }(io : Io) => {
+    exn := Exception(
+      throw : (
+        err -> { panic(`_reads_exactly: unexpected exception: ${err.*.to_string()}`) }
+      )
+    );
     mut(got) := ArrayList(u8).new();
     mut(buf) := ArrayList(u8).new();
     mut(i) := usize(0);
@@ -210,7 +215,7 @@ _reads_exactly :: (fn(s : &UnixStream, want : usize, io : Io) -> Impl(Future(Arr
     });
     mut(eof) := false;
     while(!eof && (got.len() < want), {
-      n := match(e.io.await(s.read(buf.ptr().unwrap(), want - got.len(), e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+      n := match(io.await(s.read(buf.ptr().unwrap(), want - got.len(), io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
       cond(
         (n == usize(0)) => {
           eof = true;
@@ -229,13 +234,18 @@ _reads_exactly :: (fn(s : &UnixStream, want : usize, io : Io) -> Impl(Future(Arr
 );
 // The task owns the listener (a move-only value), so it can be spawned; the
 // listener closes when the task ends or is aborted.
-_pending_accept_server :: (fn(sink(listener) : UnixListener, io : Io) -> Impl(Future(unit, IoExn)))(
-  io.async({ listener }(e : IoExn) => {
-    s := match(e.io.await(listener.accept(e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-    req := e.io.await(_reads_exactly(&s, usize(4), e.io), e);
+_pending_accept_server :: (fn(sink(listener) : UnixListener, io : Io) -> Impl(Future(unit)))(
+  io.async({ listener }(io : Io) => {
+    exn := Exception(
+      throw : (
+        err -> { panic(`_pending_accept_server: unexpected exception: ${err.*.to_string()}`) }
+      )
+    );
+    s := match(io.await(listener.accept(io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+    req := io.await(_reads_exactly(&s, usize(4), io));
     assert(req.len() == usize(4), "the server read the whole request");
-    _w := match(e.io.await(s.write_str("pong", e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-    match(e.io.await(s.close(e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    _w := match(io.await(s.write_str("pong", io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+    match(io.await(s.close(io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
     return(());
   })
 );
@@ -252,12 +262,12 @@ test("accept pending in a spawned task before the client connects", {
   path := _sock("pending.sock");
   _remove_stale(&path, io);
   listener := match(e.io.await(UnixListener.bind(&path, io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  server := io.spawn(_pending_accept_server(listener, io), e);
+  server := io.spawn(_pending_accept_server(listener, io));
   // Let the server task run up to its accept before the client exists.
   io.await(yield_now(io));
   client := match(e.io.await(UnixStream.connect(&path, io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
   _n := match(e.io.await(client.write_str("ping", io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  reply := io.await(_reads_exactly(&client, usize(4), io), e);
+  reply := io.await(_reads_exactly(&client, usize(4), io));
   assert(reply.len() == usize(4), "the whole reply");
   assert(reply(usize(0)) == u8(112), "p");
   assert(reply(usize(3)) == u8(103), "g");
@@ -282,7 +292,7 @@ test("aborting a task whose accept is pending releases it", {
   path := _sock("abort.sock");
   _remove_stale(&path, io);
   listener := match(e.io.await(UnixListener.bind(&path, io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-  server := io.spawn(_pending_accept_server(listener, io), e);
+  server := io.spawn(_pending_accept_server(listener, io));
   io.await(yield_now(io));
   server.abort();
   _r := server.await(io);

@@ -7,7 +7,7 @@
 // moves it, a use after the move is E0901, and its one owner disposes it
 // exactly once. `g_mo_disposed` counts the `dispose` runs of `_MoFd` and
 // `_MoLate`, and `g_mo_sum` adds up the disposed `_MoFd`s' `n`.
-{ assert } :: import("std/assert");
+{ assert, panic } :: import("std/assert");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { Deque } :: import("std/collections/deque");
@@ -16,7 +16,6 @@
 { VList } :: import("./fixtures/owned-buffer.yo");
 { RefCell } :: import("std/sync/refcell");
 { replace, take, swap } :: import("std/mem");
-{ IoExn, Exception } :: import("std/error");
 (mut(g_mo_disposed) : i32) = i32(0);
 (mut(g_mo_sum) : i32) = i32(0);
 _MoFd :: struct(n : i32);
@@ -3582,38 +3581,36 @@ test("move-only: an aborted task does not drop a local a `break` path or a branc
   _mo_abort_after(i32(2), i32(2), io);
   assert(g_mo_sum == i32(2), "one arm moves, the other keeps it: kept, dropped once");
 });
-// A task that throws before a `Box`-holding local is stored is aborted with
-// the local's slot still zeroed, and the abort drops every local slot. A
-// zeroed `Box` owns nothing, so that drop is a no-op; it used to free the
+// A task that exits before a `Box`-holding local is stored releases its
+// locals on the way out, the local's slot still zeroed. A zeroed `Box` owns
+// nothing, so that drop is a no-op; an abort of the task used to free the
 // address 16 below null and crash
 // (issues/fixed/2026-10-23-an-aborted-task-drops-a-box-local-it-never-stored.md).
 _MoBoxed :: struct(_cell : Box(_MoFd));
-_mo_boxed_make :: (fn(fail : bool, n : i32, io : Io) -> Impl(Future(_MoBoxed, IoExn)))(
-  io.async(e => {
+_mo_boxed_make :: (fn(fail : bool, n : i32, io : Io) -> Impl(Future(Result(_MoBoxed, i32))))(
+  io.async((io : Io) => {
     if(fail, {
-      e.exn.throw(dyn(Box.new(`boom`)));
+      return(.Err(i32(-1)));
     });
-    _MoBoxed(_cell : Box.new(_MoFd(n : n)))
+    .Ok(_MoBoxed(_cell : Box.new(_MoFd(n : n))))
   })
 );
-_mo_boxed_task :: (fn(fail : bool, io : Io) -> Impl(Future(i32, IoExn)))(
-  io.async(e => {
+_mo_boxed_task :: (fn(fail : bool, io : Io) -> Impl(Future(Result(i32, i32))))(
+  io.async((io : Io) => {
     // Both locals live across the second await, so both have task slots.
-    a := e.io.await(_mo_boxed_make(fail, i32(5), e.io), e);
-    b := e.io.await(_mo_boxed_make(false, i32(6), e.io), e);
-    return(a._cell.*.n + b._cell.*.n);
+    a := try(io.await(_mo_boxed_make(fail, i32(5), io)));
+    b := try(io.await(_mo_boxed_make(false, i32(6), io)));
+    .Ok(a._cell.*.n + b._cell.*.n)
   })
 );
-_mo_boxed_run :: (fn(fail : bool, io : Io) -> i32)({
-  exn := Exception(throw : (err -> unwind(i32(-1))));
-  ioe := IoExn(io : io, exn : exn);
-  io.await(_mo_boxed_task(fail, io), ioe)
-});
-test("move-only: an aborted task drops a Box-holding local it never stored as nothing", {
+_mo_boxed_run :: (fn(fail : bool, io : Io) -> i32)(
+  match(io.await(_mo_boxed_task(fail, io)), .Ok(v) => v, .Err(c) => c)
+);
+test("move-only: an early exit drops a Box-holding local it never stored as nothing", {
   before := g_mo_disposed;
-  assert(_mo_boxed_run(true, io) == i32(-1), "the task threw before storing `a`");
+  assert(_mo_boxed_run(true, io) == i32(-1), "the task exited before storing `a`");
   assert(g_mo_disposed == before, "no value was made, so none is disposed");
-  assert(_mo_boxed_run(false, io) == i32(11), "the task that does not throw adds both");
+  assert(_mo_boxed_run(false, io) == i32(11), "the task that does not exit adds both");
   assert(g_mo_disposed == (before + i32(2)), "and disposes both once");
 });
 // A move-only value with a `Clone` (B6-b): decision 20's `get_cloned` and
@@ -3685,32 +3682,26 @@ _mo_opt_fd :: (fn(io : Io) -> Impl(Future(Option(_MoFd))))(
     Option(_MoFd).Some(_MoFd(n : i32(4)))
   })
 );
-_mo_take_then_throw :: (fn(io : Io, exn : Exception) -> Impl(Future(i32, IoExn)))(
-  io.async((e : IoExn) => {
-    first := e.io.await(_mo_opt_fd(e.io));
+_mo_take_then_park :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    first := io.await(_mo_opt_fd(io));
     match(
       first,
       .None => i32(0),
       .Some(fd) => {
-        e.io.await(yield_now(e.io));
-        e.exn.throw(dyn(Box.new(String.from("abort after the move"))))
+        io.await(sleep(u64(10000), io));
+        fd.n
       }
     )
   })
 );
-_mo_run_take_then_throw :: (fn(io : Io) -> unit)({
-  throw_exn := Exception(
-    throw : (
-      _err -> {
-        unwind(());
-      }
-    )
-  );
-  _ := io.await(_mo_take_then_throw(io, throw_exn), IoExn(io : io, exn : throw_exn));
-});
 test("move-only: an aborted task drops a consuming match's moved-out payload once", {
   before := g_mo_disposed;
-  _mo_run_take_then_throw(io);
+  // The task parks in the arm that moved the payload; the abort reaches it there.
+  h := io.spawn(_mo_take_then_park(io));
+  io.await(yield_now(io));
+  h.abort();
+  assert(h.await(io).is_none(), "the task was aborted after the move");
   assert(g_mo_disposed == (before + i32(1)), `the payload is dropped once, by its binding, dropped ${(g_mo_disposed - before).to_string()}`);
 });
 // A generic function's by-value parameter whose argument is a compile-time-
@@ -3746,54 +3737,53 @@ test("move-only: a generic function moves a match binding out of a compile-time-
 _mo_res :: (fn(n : i32) -> Result(_MoFd, i32))(
   if(n > i32(0), Result(_MoFd, i32).Ok(_MoFd(n : n)), Result(_MoFd, i32).Err(n))
 );
-_mo_fused_match :: (fn(n : i32, io : Io) -> Impl(Future(i32, IoExn)))(
-  io.async(e => {
-    fd := match(_mo_res(n), .Ok(b) => b, .Err(_) => e.exn.throw(dyn(Box.new(String.from("not positive")))));
-    e.io.await(yield_now(e.io));
+_mo_fused_match :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    fd := match(_mo_res(n), .Ok(b) => b, .Err(_) => panic(String.from("not positive")));
+    io.await(yield_now(io));
     fd.n
   })
 );
-_mo_fused_twice :: (fn(io : Io) -> Impl(Future(i32, IoExn)))(
-  io.async(e => {
-    a := e.io.await(_mo_fused_match(i32(1), e.io), e);
-    b := e.io.await(_mo_fused_match(i32(2), e.io), e);
+_mo_fused_twice :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    a := io.await(_mo_fused_match(i32(1), io));
+    b := io.await(_mo_fused_match(i32(2), io));
     a + b
   })
 );
 test("move-only: a wrapper's consuming match fused at two awaits of one task", {
   before := g_mo_disposed;
   sum_before := g_mo_sum;
-  r := io.await(_mo_fused_twice(io), IoExn(io : io, exn : Exception(throw : (_err -> unwind(())))));
+  r := io.await(_mo_fused_twice(io));
   assert(r == i32(3), "both fused sites ran");
   assert(g_mo_disposed == (before + i32(2)), `each site's payload is dropped once, dropped ${(g_mo_disposed - before).to_string()}`);
   assert(g_mo_sum == (sum_before + i32(3)), "the dropped payloads are the moved ones");
 });
 // The same wrapper fused once, with an exit inside the site (after its await)
-// and after it: a site that finished leaves nothing for the dispose, a site
-// the task died in is released by the dispose once.
-_mo_fused_exit :: (fn(n : i32, fail : bool, io : Io) -> Impl(Future(i32, IoExn)))(
-  io.async(e => {
-    fd := match(_mo_res(n), .Ok(b) => b, .Err(_) => e.exn.throw(dyn(Box.new(String.from("not positive")))));
-    e.io.await(yield_now(e.io));
+// and after it: a site that finished leaves nothing to release again, a site
+// the task left is released once.
+_mo_fused_exit :: (fn(n : i32, fail : bool, io : Io) -> Impl(Future(Result(i32, i32))))(
+  io.async((io : Io) => {
+    fd := match(_mo_res(n), .Ok(b) => b, .Err(e) => return(.Err(e)));
+    io.await(yield_now(io));
     if(fail, {
-      e.exn.throw(dyn(Box.new(String.from("inside the site"))));
+      return(.Err(i32(-1)));
     });
-    fd.n
+    .Ok(fd.n)
   })
 );
-_mo_fused_once :: (fn(n : i32, fail_in : bool, fail_after : bool, io : Io) -> Impl(Future(i32, IoExn)))(
-  io.async(e => {
-    a := e.io.await(_mo_fused_exit(n, fail_in, e.io), e);
+_mo_fused_once :: (fn(n : i32, fail_in : bool, fail_after : bool, io : Io) -> Impl(Future(Result(i32, i32))))(
+  io.async((io : Io) => {
+    a := try(io.await(_mo_fused_exit(n, fail_in, io)));
     if(fail_after, {
-      e.exn.throw(dyn(Box.new(String.from("after the site"))));
+      return(.Err(i32(-1)));
     });
-    a
+    .Ok(a)
   })
 );
-_mo_run_fused_once :: (fn(io : Io, n : i32, fail_in : bool, fail_after : bool) -> i32)({
-  r := io.await(_mo_fused_once(n, fail_in, fail_after, io), IoExn(io : io, exn : Exception(throw : (_err -> unwind(i32(-1))))));
-  r
-});
+_mo_run_fused_once :: (fn(io : Io, n : i32, fail_in : bool, fail_after : bool) -> i32)(
+  match(io.await(_mo_fused_once(n, fail_in, fail_after, io)), .Ok(v) => v, .Err(c) => c)
+);
 test("move-only: a consuming match of a call result before an await in a fused wrapper drops the payload once", {
   before := g_mo_disposed;
   sum_before := g_mo_sum;
@@ -3801,17 +3791,17 @@ test("move-only: a consuming match of a call result before an await in a fused w
   assert(g_mo_disposed == (before + i32(1)), `the payload is dropped once, dropped ${(g_mo_disposed - before).to_string()}`);
   assert(g_mo_sum == (sum_before + i32(7)), "the dropped payload is the moved one");
 });
-test("move-only: a task that dies inside a fused site drops the site's payload once", {
+test("move-only: a task that leaves inside a fused site drops the site's payload once", {
   before := g_mo_disposed;
   sum_before := g_mo_sum;
-  assert(_mo_run_fused_once(io, i32(7), true, false) == i32(-1), "the site unwound");
+  assert(_mo_run_fused_once(io, i32(7), true, false) == i32(-1), "the site exited");
   assert(g_mo_disposed == (before + i32(1)), `the payload is dropped once, dropped ${(g_mo_disposed - before).to_string()}`);
   assert(g_mo_sum == (sum_before + i32(7)), "the dropped payload is the moved one");
 });
-test("move-only: a task that dies after a fused site finished does not drop the site's payload again", {
+test("move-only: a task that leaves after a fused site finished does not drop the site's payload again", {
   before := g_mo_disposed;
   sum_before := g_mo_sum;
-  assert(_mo_run_fused_once(io, i32(7), false, true) == i32(-1), "the task unwound after the site");
+  assert(_mo_run_fused_once(io, i32(7), false, true) == i32(-1), "the task exited after the site");
   assert(g_mo_disposed == (before + i32(1)), `the payload is dropped once, dropped ${(g_mo_disposed - before).to_string()}`);
   assert(g_mo_sum == (sum_before + i32(7)), "the dropped payload is the moved one");
 });
@@ -3821,40 +3811,37 @@ test("move-only: a task that dies after a fused site finished does not drop the 
 // own; a zeroed `_MoFd` would still run its `Drop`)
 // (issues/fixed/2026-10-23-an-aborted-task-runs-a-user-drop-on-a-local-it-never-stored.md,
 // issues/fixed/2026-10-24-an-aborted-task-runs-drop-on-the-zeroed-slot-of-a-moved-local.md).
-_mo_make_or_throw :: (fn(fail : bool, io : Io) -> Impl(Future(_MoFd, IoExn)))(
-  io.async(e => {
-    if(fail, {
-      e.exn.throw(dyn(Box.new(String.from("boom"))));
+/// Parks for good when `park`; otherwise makes a `_MoFd`.
+_mo_park_or_make :: (fn(park : bool, io : Io) -> Impl(Future(_MoFd)))(
+  io.async((io : Io) => {
+    if(park, {
+      io.await(sleep(u64(10000), io));
     });
     _MoFd(n : i32(7))
   })
 );
-_mo_never_stored :: (fn(fail : bool, io : Io) -> Impl(Future(i32, IoExn)))(
-  io.async(e => {
-    r := e.io.await(_mo_make_or_throw(fail, e.io), e);
-    w := e.io.await(_mo_make_or_throw(false, e.io), e);
-    v := (r.n + (w.n - i32(7)));
-    return(v);
+_mo_never_stored :: (fn(park : bool, io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    // When `park`, the task parks in this await for good: `r` is never stored.
+    r := io.await(_mo_park_or_make(park, io));
+    w := io.await(_mo_park_or_make(false, io));
+    (r.n + (w.n - i32(7)))
   })
 );
-_mo_run_never_stored :: (fn(fail : bool, io : Io) -> bool)({
-  exn := Exception(
-    throw : (
-      _err -> {
-        unwind(false);
-      }
-    )
-  );
-  ioe := IoExn(io : io, exn : exn);
-  v := io.await(_mo_never_stored(fail, io), ioe);
-  v == i32(7)
-});
 test("move-only: an aborted task does not drop a local it never stored", {
   before := g_mo_disposed;
-  assert(!_mo_run_never_stored(true, io), "the task threw");
+  {
+    h := io.spawn(_mo_never_stored(true, io));
+    io.await(yield_now(io));
+    h.abort();
+    assert(h.await(io).is_none(), "the task was aborted before storing `r`");
+  };
   assert(g_mo_disposed == before, `nothing was made, nothing is dropped, dropped ${(g_mo_disposed - before).to_string()}`);
   before2 := g_mo_disposed;
-  assert(_mo_run_never_stored(false, io), "the task completes");
+  {
+    h := io.spawn(_mo_never_stored(false, io));
+    assert(h.await(io) == Option(i32).Some(i32(7)), "the task completes");
+  };
   assert(g_mo_disposed == (before2 + i32(2)), `both locals are dropped once, dropped ${(g_mo_disposed - before2).to_string()}`);
 });
 test("move-only: an aborted task does not drop a local it moved", {

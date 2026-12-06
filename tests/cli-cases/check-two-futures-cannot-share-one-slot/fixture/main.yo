@@ -1,0 +1,17 @@
+//! Rejection 2 of the allocation-free async plan: an `Impl(Future(T))` slot
+//! holds one future, and the two arms give it two.
+{ println } :: import("std/fmt");
+{ yield_now } :: import("std/async/waker");
+quick :: (fn(k : i32, io : Io) -> Impl(Future(i32)))(io.async((io : Io) => (k * i32(10))));
+later :: (fn(k : i32, io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    io.await(yield_now(io));
+    k * i32(10)
+  })
+);
+main :: (fn(io : Io) -> unit)({
+  b := true;
+  n := io.await(cond(b => later(i32(2), io), true => quick(i32(2), io)));
+  println(&n);
+});
+export(main);

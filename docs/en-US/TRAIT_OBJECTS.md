@@ -130,9 +130,11 @@ Only these methods get a vtable slot. Calling one of the others through a `Dyn` 
 
 `Future` cannot be listed in a `Dyn` either, in any position (E0614 where the type is written). A
 future is one pointer to its state machine, and awaiting or spawning it consumes it
-(`io.await(f, e)`, `io.spawn(f, e)`). One future is typed `Impl(Future(T, E))`. Several different
-running tasks are kept as `JoinHandle(T)`: spawn each and collect the handles in an
-`ArrayList(JoinHandle(T))`, which `join_all` and `race` in `std/async` take.
+(`io.await(f)`, `io.spawn(f)`). One future is typed `Impl(Future(T))`; any future of output `T`,
+erased, is `BoxFuture(T)`, whose block carries its own table, so several different cold futures
+are kept as `ArrayList(BoxFuture(T))`. Several different running tasks are kept as
+`JoinHandle(T)`: spawn each and collect the handles in an `ArrayList(JoinHandle(T))`, which
+`join_all` and `race` in `std/async` take.
 
 ```yo ignore
 Sp :: trait(speak : (fn(self : &Self) -> i32), me : (fn(self : &Self) -> Self));
@@ -414,8 +416,8 @@ Which one to reach for:
 | You want to... | Use | What is hidden, and how |
 | --- | --- | --- |
 | store values of **different** concrete types in one variable, field or collection, and call trait methods on them | `Box(Dyn(Trait))` + `dyn(Box.new(v))`, or `&Dyn(Trait)` + `dyn(&v)` | the type is **erased**: a fat pointer `{data, vtable}`; the vtable is the only thing the consumer can use. Recover a concrete type only with `downcast(&d.*, T)`. |
-| keep several **different** futures (tasks) together | `ArrayList(JoinHandle(T))` + `io.spawn(f, io)`, joined with `join_all` or `race` (`std/async`) | each future's type and effect bundle are **erased** by the spawn: a `JoinHandle(T)` only joins and aborts. `Dyn(Future(...))` is E0614: a future is already one pointer to its state machine. |
-| return **one** concrete type without naming it (a closure, an iterator, a future) | `Impl(Trait)` in result position, `Impl(Fn(...))`, `Impl(Future(T, E))` | the type is **opaque, not erased**: every return path must produce the same concrete type, the compiler monomorphizes the callers, nothing is boxed. |
+| keep several **different** futures (tasks) together | `ArrayList(JoinHandle(T))` + `io.spawn(f)`, joined with `join_all` or `race` (`std/async`) | each future's type and effect bundle are **erased** by the spawn: a `JoinHandle(T)` only joins and aborts. `Dyn(Future(...))` is E0614: a future is already one pointer to its state machine. |
+| return **one** concrete type without naming it (a closure, an iterator, a future) | `Impl(Trait)` in result position, `Impl(Fn(...))`, `Impl(Future(T))` | the type is **opaque, not erased**: every return path must produce the same concrete type, the compiler monomorphizes the callers, nothing is boxed. |
 | hide a **length** or other value the type depends on (`[n:nat] list(a, n)` in ATS / DML) | an ordinary runtime value plus a contract: `ensures(r.len() == ...)`, `requires(i < xs.len())`, `refine(T, p)` | the witness is a **ghost** the verifier reasons about ([FORMAL_VERIFICATION.md](./FORMAL_VERIFICATION.md)); nothing exists at runtime. |
 
 ### Packed: `Dyn(Trait)`
@@ -445,7 +447,7 @@ make_counter :: (fn(start : i32) -> Impl(Fn() -> i32))(() => (start + i32(1)));
 Each closure is its own type, so one `Impl(Fn(...))` slot holds one closure
 and a container of them is `ArrayList(type_of(k))` — two different closures in
 one container need `Dyn(Fn(...))` (see [Closure Type Restrictions](./CLOSURES.md#closure-type-restrictions)).
-`Impl(Future(T, E))` is the same shape for `async` results.
+`Impl(Future(T))` is the same shape for `async` results.
 
 #### A bare function type never mentions `Impl(Fn(...))`
 
@@ -469,10 +471,11 @@ use_mk :: (fn(generic(G : Type), mk : &Impl(Fn(x : i32) -> G), v : i32, where(G 
 ```
 
 To store functions with different closure results in one slot, return
-`Box(Dyn(Fn(...)))` (one boxed representation). Not rejected: `Impl(Future(...))`
-(every future is one pointer to a state machine, so
-`fn(x : i32, io : Io) -> Impl(Future(i32, Io))` is a valid parameter type); a
-`comptime(f)` parameter (specialized per value); a local annotation
+`Box(Dyn(Fn(...)))` (one boxed representation). A function-pointer type or a
+`Dyn` whose result is `Impl(Future(...))` is rejected too (E0632): each
+function behind it returns the future of its own body; such a slot returns
+`BoxFuture(T)`, the erased future. Not rejected: a `comptime(f)` parameter
+(specialized per value); a local annotation
 `(h : (fn(x : i32) -> Impl(Fn() -> i32))) = mk`, which takes `mk`'s own
 function type the way an `Impl(Fn(...))` annotation takes its closure's (a
 later `h = other` with a different closure result is E0601).

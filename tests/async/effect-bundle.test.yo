@@ -5,37 +5,29 @@
 //! sizeof(the future's E) out of it (ASan stack-buffer-overflow on every CI
 //! test leg, 2026-08-27).
 { assert } :: import("std/assert");
-{ Exception, IoExn } :: import("std/error");
 { Mutex } :: import("std/async/mutex");
 { sleep } :: import("std/time/sleep");
 { Duration } :: import("std/time/duration");
 IO_timer :: import("std/sys/timer");
 
-give :: (fn(io : Io) -> Impl(Future(usize, IoExn)))(
-  io.async(e => usize(11))
+give :: (fn(io : Io) -> Impl(Future(usize, TellCtx)))(
+  io.async(ctx => usize(11))
 );
 test("mismatched effect records are rejected at check time", {
-  // A one-field record for an IoExn future: wrong layout.
+  // A one-field record for a two-field bundle: wrong layout.
   comptime_expect_error(io.await(give(io), .{ io }));
-  // A bare Io for an IoExn future: wrong layout.
-  comptime_expect_error(io.await(give(io), io));
+  // A bare Io for a handler bundle: wrong layout.
+  comptime_expect_error(io.await(give(io)));
   // The receiver of a one-argument await is an Io: wrong layout too.
   comptime_expect_error(io.await(give(io)));
   comptime_expect_error(io.spawn(give(io)));
   assert(true, "all rejected");
 });
 test("matching bundles still pass", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  a := io.await(give(io), IoExn(io : io, exn : exn));
+  t :: (fn(x : i32) -> i32)(x);
+  a := io.await(give(io), TellCtx(io : io, tell : t));
   // An anonymous record with EXACTLY the bundle's fields has its layout.
-  b := io.await(give(io), .{ io, exn });
+  b := io.await(give(io), .{ io, tell : t });
   assert((a == usize(11)) && (b == usize(11)), "typed and structural bundles both work");
 });
 // ---------------------------------------------------------------------------
@@ -90,7 +82,7 @@ test("an Io-bundled future fits Future(T) and takes the call's Io (E-6a)", {
   // A local annotation.
   (f : Impl(Future(i32))) = io_sleeps(io);
   assert(io.await(f) == i32(5), "awaited through a local annotation");
-  // A generic `R` returned through `with_lock`'s `Impl(Future(R, Io))`.
+  // A generic `R` returned through `with_lock`'s `Impl(Future(R))`.
   m := Mutex(i32).new(i32(1));
   assert(io.await(_lock_view(&m, &mut (v => (v.* + i32(1))), io)) == i32(2), "the generic view over with_lock");
   // A `Dyn(Future(T))` slot: no `Dyn` lists `Future` (E0614, VERDICTS-80).
@@ -111,7 +103,7 @@ test("io.await(f) and io.spawn(f) take the receiver as the bundle (E-6a)", {
   });
   assert(io.await(outer) == i32(9), "one-argument awaits and spawns in a task");
 });
-/// A generic view over `Mutex.with_lock`'s `Impl(Future(R, Io))`.
+/// A generic view over `Mutex.with_lock`'s `Impl(Future(R))`.
 _lock_view :: (fn(generic(R : Type), m : &Mutex(i32), body : &mut Impl(FnMut(v : &mut i32) -> R), io : Io) -> Impl(Future(R)))(
   m.with_lock(body, io)
 );
@@ -133,7 +125,7 @@ test("an Io-bundled future keeps its bundle in the type", {
 /// A raw `IoFuture` reads no bundle: it flows into any bundle's type.
 _raw_as_io :: (fn(f : IoFuture) -> Impl(Future(i32)))(f);
 _raw_as_ctx :: (fn(f : IoFuture) -> Impl(Future(i32, TellCtx)))(f);
-test("a raw IoFuture flows into Future(T, Io)", {
+test("a raw IoFuture flows into Future(T)", {
   assert(io.await(_raw_as_io(IO_timer.sleep(u64(0), io))) >= i32(0), "an IoFuture viewed with the Io bundle");
   t :: (fn(x : i32) -> i32)(x);
   assert(io.await(_raw_as_ctx(IO_timer.sleep(u64(0), io)), TellCtx(io : io, tell : t)) >= i32(0), "an IoFuture viewed with a handler bundle");

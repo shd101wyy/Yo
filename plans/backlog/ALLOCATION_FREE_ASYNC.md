@@ -23,7 +23,13 @@ pointer to the child's task block (one heap block per child until AFA-6
 embeds it, Q-C), bound to the calling frame whatever `f` borrows (Q-B) and
 joined on every path out of its block (Q-D (a)); the abort walk drops a
 handle the frame holds in a local or a capture, which aborts the child and
-lingers until it retires.** The fact base is `origin/develop`
+lingers until it retires. AFA-5 lands in v0.2.85 in two parts: AFA-5a
+rejects two futures at one slot (E0630), an `Impl(Future)` field (E0631)
+and a `Dyn` method or function-pointer type returning `Impl(Future)`
+(E0632), deletes the `Dyn(Fn)` future-result upcast, and codes the AFA-4c
+ruling's D1, D3, D4 and D5 (E0937–E0940); AFA-5b declares `BoxFuture(T)` in
+the prelude (`BoxFuture.new(f)`) and rejects an unboxed cycle of the await
+graph (E0936, which `yo fix` repairs by boxing the closing await).** The fact base is `origin/develop`
 `1ce232268`. The probes ran on a develop binary carrying the E0614 rider
 (VERDICTS-80), with its own std; their sources and logs are the
 `v81-probes/` directory of the verdict (`MEASURED.txt`).
@@ -188,12 +194,15 @@ function's one future. These are rejected, each with a one-line fix:
    `Impl(Future(...))`**.
 
 That closes four open issues by one rule: the `cond`-arms S2 and the list of
-async function values (`issues/2026-10-25-a-list-of-async-function-values-does-not-compile.md`),
+async function values (`issues/fixed/2026-10-25-a-list-of-async-function-values-does-not-compile.md`),
 plus VERDICTS-80's `j2` and `j3` (the `Box(Dyn(Fn(...)))` future-result pair
 filed 2026-11-25).
 
-The diagnostic texts below are drafts; their codes are assigned in AFA-5 and
-the cli goldens record the final wording.
+The codes, assigned in AFA-5: E0936 (an unboxed cycle), E0630 (two futures
+at one slot), E0631 (an `Impl(Future)` field), E0632 (a `Dyn` method or
+function-pointer type returning `Impl(Future)`); the AFA-4c ruling's D1, D3,
+D4 and D5 are E0937–E0940. The texts below are the drafts; the cli goldens
+(`tests/cli-cases/check-*` of AFA-5) record the final wording.
 
 ```text
 error: the future of `fib` awaits itself by value (fib -> fib)

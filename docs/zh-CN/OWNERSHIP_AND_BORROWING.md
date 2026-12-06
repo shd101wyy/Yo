@@ -415,10 +415,10 @@ reset :: (fn(p : &Point) -> unit)({
 - 后面的实参不能**移动**该位置、给它赋值或以 `&mut` 借出它（E0910）：在 `sync(&mut a, eat(a))` 中，
   被调用方会在 `eat` 消耗了 `a` 之后看到它。请在调用之前算好这样的实参：
   `n := eat(a.clone()); sync(&mut a, n)`。
-- 同一次调用借出的两个位置，当其中之一以 `&mut` 借出时不能重叠（E0910）：`s.push_string(&s)`、
+- 同一次调用借出的两个位置，当其中之一以 `&mut` 借出时不能重叠（E0910）：`s.push_str(s.as_str())`、
   `f(&mut p, &p.name)` 与 `swap(&mut x, &mut x)` 都被拒绝，因为被调用方会在读取一个的同时写另一个。
   两个 `&` 借出可以重叠，不相交的字段互相独立（`f(&mut p.a, &p.b)`）。先拷贝其中一侧：
-  `t := s.clone(); s.push_string(&t)`。
+  `t := s.clone(); s.push_str(t.as_str())`。
 
 ### 重新指向：游标遍历
 
@@ -905,7 +905,7 @@ export(main);
 
 ### Future
 
-- Future 只能移动。`io.await(f, io)` 与 `io.spawn(f, io)` 消耗它；一个 Future 不能被 await 两次。
+- Future 只能移动。`io.await(f)` 与 `io.spawn(f)` 消耗它；一个 Future 不能被 await 两次。
 - `io.async` 的函数体是按值的 `FnOnce`：它拥有自己的捕获。
 - Future 可以借用。若函数的 Future 捕获了它的 `&`/`&mut` 参数，它返回的就是借用式 Future；
   绑定它会像局部引用一样，在 Future 的最后一次使用之前冻结被借出的位置：
@@ -914,7 +914,7 @@ export(main);
 { assert } :: import("std/assert");
 
 Counter :: struct(n : i32);
-bump :: (fn(c : &mut Counter, io : Io) -> Impl(Future(unit, Io)))(
+bump :: (fn(c : &mut Counter, io : Io) -> Impl(Future(unit)))(
   io.async({ c : &mut c.* }(io : Io) => {
     c.n = (c.n + i32(1));
   })
@@ -923,7 +923,7 @@ bump :: (fn(c : &mut Counter, io : Io) -> Impl(Future(unit, Io)))(
 main :: (fn(io : Io) -> unit)({
   mut(c) := Counter(n : i32(0));
   f := bump(&mut c, io); // 在 f 的最后一次使用之前借用 c
-  io.await(f, io); // 在这一行之前写 c 是 E0911
+  io.await(f); // 在这一行之前写 c 是 E0911
   assert(c.n == i32(1), "Future 写入了 c");
 });
 export(main);
@@ -1001,7 +1001,8 @@ export(main);
 | 对自有值 match | 消耗；`match(&x, …)` 借用 | 默认绑定模式 |
 | 闭包捕获 | 捕获列表 `{ x, &y, &mut z }` | `move` 或推断 |
 | trait 对象 | `Box(Dyn(Trait))`、`Rc(Dyn(Trait))`、`&Dyn(Trait)` | `Box<dyn T>`、`Rc<dyn T>`、`&dyn T` |
-| 固定（pinning） | 不需要：值永远不持有指向自身的引用 | `Pin` |
+| 固定（pinning） | 不需要：值永远不持有指向自身的引用，而已启动的 future 不是值（`io.await` 和 `io.spawn` 把它消耗进一个永不移动的位置） | `Pin` |
+| 被擦除的 future | `BoxFuture(T)`；`BoxFuture.new(f)` | `Pin<Box<dyn Future<Output = T>>>` |
 
 ## 延伸阅读
 

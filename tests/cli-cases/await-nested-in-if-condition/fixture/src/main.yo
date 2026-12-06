@@ -1,6 +1,5 @@
 { String } :: import("std/string");
 { println } :: import("std/fmt");
-{ Exception, IoExn } :: import("std/error");
 { yield_now } :: import("std/async/waker");
 ready :: (fn(io : Io) -> Impl(Future(bool)))(
   io.async((io : Io) => {
@@ -8,24 +7,15 @@ ready :: (fn(io : Io) -> Impl(Future(bool)))(
     return(true);
   })
 );
-do_it :: (fn(io : Io, exn : Exception) -> Impl(Future(unit, IoExn)))(
-  io.async(e => {
-    if(!e.io.await(ready(e.io)), {
+do_it :: (fn(io : Io) -> Impl(Future(unit)))(
+  io.async((io : Io) => {
+    if(!io.await(ready(io)), {
       println(String.from("not taken"));
     });
   })
 );
 main :: (fn(io : Io) -> unit)({
-  // exn is bound here, not taken as a parameter: the runtime provides main
-  // with `io : Io` only (safe-mode D7 / the main-signature rule).
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
-  );
-  io.await(do_it(io, exn), IoExn(io : io, exn : exn));
+  io.await(do_it(io));
   println(String.from("done"));
 });
 export(main);

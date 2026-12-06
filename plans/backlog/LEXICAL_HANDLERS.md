@@ -1,6 +1,6 @@
 # Lexical handlers: a handler is a value, an operation is a trait call, resumption is a coroutine
 
-**Status: Adopted 2026-12-05 (maintainer: M1–M8 as recommended in §12), not started.** The maintainer chose the direction on 2026-12-05: lexically passed, capability-passing-style, one-shot handlers, with the constraint that they must not weaken formal verification. This document is the design (Fable 5.2); §12 records the decisions. Nothing is built. The inherited-contract defect of §7.5 (M3, LH-0b) is S1 and is being fixed (v0.2.85) on its own branch, ahead of this plan.
+**Status: Adopted 2026-12-05 (maintainer: M1–M8 as recommended in §12), not started.** The maintainer chose the direction on 2026-12-05: lexically passed, capability-passing-style, one-shot handlers, with the constraint that they must not weaken formal verification. This document is the design (Fable 5.2); §12 records the decisions. Nothing is built. The inherited-contract defect of §7.5 (M3, LH-0b) is S1; LH-0b fixes it in v0.2.85 (`issues/fixed/2026-12-05-an-inherited-trait-contract-is-not-asserted-at-run-time.md`), ahead of this plan.
 
 The fact base is `origin/develop` `8dcba322d` and 26 probe files run on a develop-built v0.2.83 binary (`yo-afa4c-cdbf3f881`) with the tree's `std` and Z3 5.1.0. Each probe named below (`p01`, `v02`, `f2`, …) is a file in the author's scratch directory `lexh-probes/`; the probe sources are not in the tree, and LH-0a's corpus (§8) is where they land. Evidence labels: **measured** (I ran it), **read** (from a plan or the source), **recalled** (another language, from memory, not re-checked today). *Judgment* marks an assessment.
 
@@ -56,7 +56,7 @@ The first row needs no continuation at all: it is a function call on a value. Th
 | A generic performer's own body, calling a bound's member, is a subset error: "call to an uncontracted, untyped callee" | `v02` (`deadline`) | measured |
 | A struct receiver, a `&Dyn(Tr)` receiver and a closure call are outside the subset | `v01`, `v05` | measured |
 | A contract that reads the handler's state through another member of the trait is a subset error | `v03` | measured |
-| **An inherited trait contract is not asserted at run time, and `verify+` says it is.** A verified caller proves a divisor from it and the program stops at that division | `v04`, `v04b`, `v04c`, `f2` | measured; §7.5 |
+| **An inherited trait contract is not asserted at run time, and `verify+` says it is.** A verified caller proves a divisor from it and the program stops at that division | `v04`, `v04b`, `v04c`, `f2` | measured; §7.5; fixed by LH-0b (v0.2.85) |
 | The handler literal's spelling parses and formats today; the only error is the evaluator's ("impl requires a receiver type and at least one field") | `s03` | measured |
 | The v01 shape of VERDICTS-96, written as a driver over a hand-written coroutine twin, trips the installer's `ensures` at run time | `t01` | measured: `ensures failed`, exit 134 |
 
@@ -255,7 +255,7 @@ counted :: (fn(inner : &mut Impl(Emit)) -> unit)({
 | **HL4, captures** | The capture list of `c` is the handler's record, and it is exhaustive: a clause reads the listed entries and module-level items only. A literal with no list captures nothing. The entry forms are a closure's: `x`, `x : e` by value, `&y`, `&mut z` (decision 35) |
 | **HL5, receiver** | A member's receiver decides what its clause may do with the record, by the closure rules: `self : &Self` is an `Fn` body (no write to an entry, no write through a `&mut` capture), `self : &mut Self` an `FnMut` body (entries are state kept across calls), `self : Self` an `FnOnce` body (may move a by-value entry out; the call consumes the handler) |
 | **HL6, origins** | `L` carries the origins of its borrowing captures, by the rules of a borrowing closure as built (E0909, E0910, E0911, E0912), and follows P4 when closures become first-class. `L` is `Escapable` iff it has no borrowing capture. `Copy`, `Send` and `Sync` are judged as a closure's with the same record and bodies, the D1 reach walk included |
-| **HL7, contracts** | A clause writes no `requires` or `ensures`. It inherits the member's, and owes it: one `impl-inherits` task per clause (§7.3) |
+| **HL7, contracts** | A clause writes no `requires` or `ensures`. It inherits the member's, and owes it in its own task, as an `impl` member written as a literal does (§7.3) |
 | **HL8, in a suspendable body** | Inside a `gen` or `coro` body a literal that borrows a body local may not be live across a `yield` (G6, C6). Inside an `io.async` body it may be live across an `await`: the frame is a started place (AFA §1) |
 | **HL9, compile time** | A literal in a `comptime` context is an error on day one |
 
@@ -468,6 +468,8 @@ work :: (fn(generic(L : Type), log : &mut L, io : Io, where(L <: Log)) -> Impl(F
 
 Nothing above is a silent `ok`. What is missing is reach, plus one soundness defect (§7.5).
 
+LH-0b (v0.2.85) moved two rows: a clause-less `impl` member written as a literal now asserts the inherited contract at run time, and its refutation is reported on the literal's own task, not an `impl-inherits@…` task; a member bound to a named function that declares no clause is E0633 (§7.3).
+
 ### 7.2 How a call through a handler is verified
 
 Let `h` have a type the body knows only through a trait: `h : &H` or `&mut H` with `where(H <: Tr)`, `&Impl(Tr)`, `&Dyn(Tr)`. Let `op` be a member of `Tr` with `requires(P)` and `ensures(Q)`. For the call `r := h.op(a)`:
@@ -487,7 +489,7 @@ On a concrete receiver (the installer's side) the contract is the implementation
 Existing machinery (V6 task 1), unchanged:
 
 - An `impl` that declares clauses owes `trait.requires ⇒ impl.requires` and `impl.ensures ⇒ trait.ensures` (the `impl-variance@…` task), and its body owes its own clauses.
-- An `impl` that declares none inherits the trait's, and its body owes them (the `impl-inherits@…` task).
+- An `impl` member written as a literal and declaring none inherits the trait's clauses, registered under the literal as declared ones: its body owes them in its own task, and asserts them at run time. A member bound to a named function cannot inherit; one that declares no clause is E0633 (LH-0b).
 - A handler literal's clause is the second case (HL7).
 
 So the proof is modular in both directions: a performer never depends on a handler, a handler never depends on a performer, and adding a handler adds only its own tasks.
@@ -537,7 +539,7 @@ D2 of DEFAULT_ON_VERIFICATION: the default mode is `verify+`, and its promise fo
 | A performer's own `ensures` | the build fails | Its assert on every `return` runs |
 | `verify` mode | the build fails | the build fails |
 
-**The second row is false today for an inherited contract.** Measured:
+**The second row was false for an inherited contract, until LH-0b (v0.2.85).** Measured before it:
 
 - `v04b`: two wrong implementations of `Clock.now` with `ensures(t >= floor)` on the trait. The one that repeats the clause stops with "ensures failed"; the one that inherits it prints `1` for a floor of 100.
 - `v04c`: the same under `Pragma.VerifyOrAssert`. The report says `subset impl-inherits@…:now` and "(verify+ fallback: the runtime assert stays)". The binary prints `d 1` and exits 0.
@@ -572,7 +574,7 @@ share :: (fn(clock : i32, total : i64, requires(total >= i64(0)), ensures(r <= t
 
 `share` is `ok`, "3 obligation(s) proved". `share(i32(0), i64(10))` stops with "integer division or remainder by zero (at main.yo:25:10)". v0.2.83 still emits that guard; S6b erases it. This is VERDICTS-96's F8 with a different exit: the verifier registers the inherited clauses for its own task, and the run-time lowering does not splice them into the method.
 
-It is not caused by this plan, and it is its first prerequisite (LH-0b). The fix: a clause-less impl method, and a literal's clause, get the trait's clauses spliced exactly as a declared clause is, on entry and on every `return`.
+It is not caused by this plan, and it is its first prerequisite (LH-0b). The fix: a clause-less impl method, and a literal's clause, get the trait's clauses spliced exactly as a declared clause is, on entry and on every `return`. LH-0b does this in v0.2.85 (`issues/fixed/2026-12-05-an-inherited-trait-contract-is-not-asserted-at-run-time.md`): a literal that declares no clause carries the trait's clauses as its own, and a member bound to a named function that declares none is E0633.
 
 ### 7.6 The resuming tier
 
@@ -589,7 +591,7 @@ It is not caused by this plan, and it is its first prerequisite (LH-0b). The fix
 | **v01, v01c.** A handler's `unwind(99)` leaves the installer past its `ensures`; under `verify+` the report says the assert stays | No handler can make a function exit. An operation returns to its call site (D2); the installer's value reaches its `ensures` on a `return` (E-0b). The driver twin fails the check (`t01`) |
 | **v02, v03.** A verified caller proves an index and a divisor from a contract a handler's `unwind` broke | A function has one kind of exit, and the `ensures` describes the value on it. The remaining instance of this shape is §7.5, which is a missing assert, not a second exit, and is fixed first |
 | **v11, v12.** An early `return` skipped the run-time `ensures` | Fixed by E-0b and E-1v; unrelated to handlers |
-| **v01's subset error at the handler literal** ("uncontracted, untyped callee") | A handler's operations are impl methods with the interface's contract. A literal's clause is an `impl-inherits` task (HL7) |
+| **v01's subset error at the handler literal** ("uncontracted, untyped callee") | A handler's operations are impl methods with the interface's contract. A literal's clause inherits the interface's contract and owes it in its own task (HL7) |
 | **"The `unwind` half is not local":** the value is produced in another function and delivered to a frame chosen at run time, so verifying the installer means tying a statement in the literal to the installer's `ensures` and forgetting everything the callee could reach | Nothing is delivered across frames. A performer either returns, and its `ensures` holds, or it is a coroutine suspended at a `yield`, a named point with a `yields` clause. The verifier never havocs "whatever the callee reached before it stopped" |
 | **"A second path that owes nothing, and the only one the program survives"** (SPEC_AND_PROOF §2.1) | No path is added. The paths are `return`, panic, and for a coroutine a `yield`, which is a return of `resume` |
 | **96 installers outside the subset; lever L2 (about 1,000 verifier lines) for the normal path only; `throws(P)` undesigned** | An installer is a function that builds a value and makes calls. No lever specific to handlers exists; LH-1 is GCM-4's widening of the abstract scope |
@@ -617,8 +619,8 @@ Sizes: S up to two days, M up to a week, L one to two weeks. Lanes are POST_VBD_
 
 | PR | Content | Size, lane | Depends on | Seed | Tests and probes |
 | --- | --- | --- | --- | --- | --- |
-| **LH-0a** | This plan in `plans/backlog/`, adopted; the amendment of §6 applied to GENERATORS §0; the roadmap and README entries. The S1 finding below is LH-0b's and is being fixed on its own branch; the two S3 findings and `tests/handlers/corpus/` with `corpus.tsv` in `today` mode, from the probes (G-0c's shape), follow as a separate PR | S, any | — | no | refs check; fmt; the corpus parses and each row gives its recorded verdict |
-| **LH-0b** | §7.5: an inherited trait contract is asserted at run time, on entry and on every `return`, for static and `Dyn` dispatch; the `verify+` report is true. A trait-dispatched call in a verified module uses the trait's contract when the implementation lives in another module | S–M, E | — | no | `v04`, `v04b`, `v04c`, `f1`, `f2` as fixtures: each wrong handler stops at its `ensures`; `scripts/verify-both-modes.py` gains a trait-inherit fixture |
+| **LH-0a** | This plan in `plans/backlog/`, adopted; the amendment of §6 applied to GENERATORS §0; the roadmap and README entries. The S1 finding below is LH-0b's, fixed in v0.2.85; the two S3 findings and `tests/handlers/corpus/` with `corpus.tsv` in `today` mode, from the probes (G-0c's shape), follow as a separate PR | S, any | — | no | refs check; fmt; the corpus parses and each row gives its recorded verdict |
+| **LH-0b** | §7.5: an inherited trait contract is asserted at run time, on entry and on every `return`, for static and `Dyn` dispatch; the `verify+` report is true. A trait-dispatched call in a verified module uses the trait's contract when the implementation lives in another module | S–M, E | — | no | `v04`, `v04b`, `v04c`, `f1`, `f2` as fixtures: each wrong handler stops at its `ensures`; `scripts/verify-both-modes.py` gains a trait-inherit fixture. Landed in v0.2.85: `tests/cli-cases/contracts-runtime-inherited`, `tests/contracts-inherited.test.yo`, `tests/internal/verifier-trait-variance.test.yo` |
 | **LH-1** | §7.2 on abstract receivers: a bound's contracted member called in a generic body, on an `Impl(Tr)` parameter and on a `&Dyn(Tr)`/`&mut Dyn(Tr)` receiver; a handler value as an opaque parameter | M, E | GCM-3 (a body's member resolves through its bound); it is the contracted-member slice of GCM-4 | no | `v01`, `v02` performers prove; a performer that breaks its own `ensures` is refuted with a counter-example; a `duck(H)` performer is reported per instantiation |
 | **LH-2** | §7.4: observers (OB1–OB4), the `&mut` receiver rebinding, the check of an observer's body at each `impl` | M, E | LH-1 | no | `v03` proves; a `tick` that adds two is refuted; an observer with a loop is a form error; the clause runs in `runtime` mode |
 | **LH-E** | The authorship eval for the literal, on G-0c's harness (`scripts/eval/generators/`): four tasks (a sink that sums, a logger with two operations and a count, a decorator that forwards, a test double for a clock), each as a named type with an `impl` and as a literal; three models of different sizes, ten samples per cell; first-attempt pass, repair rounds, lines | S, D | a draft build of LH-3 | — | decides LH-3's release (§10) |
@@ -629,12 +631,12 @@ Sizes: S up to two days, M up to a week, L one to two weeks. Lanes are POST_VBD_
 
 *Judgment on size:* LH-0b 100–200 lines; LH-1 300–500 and LH-2 300–400 in the verifier; LH-3 600–900 across the evaluator and codegen, most of it shared with closures. Not measured.
 
-**Found while probing (v0.2.83 develop build).** The first is being fixed (LH-0b, v0.2.84/85); the two S3 rows are not yet filed.
+**Found while probing (v0.2.83 develop build).** The first two are fixed by LH-0b (v0.2.85): `issues/fixed/2026-12-05-an-inherited-trait-contract-is-not-asserted-at-run-time.md` and `issues/fixed/2026-12-05-a-verified-caller-misses-the-contract-an-impl-in-a-runtime-module-inherits.md`. The third is filed as `issues/2026-12-05-a-clause-calling-a-contract-free-method-blames-a-recursive-logic-function.md`.
 
 | Finding | Probe | Severity | Blocks |
 | --- | --- | --- | --- |
-| A clause-less impl method does not assert the trait contract it inherits; `verify+` reports "the runtime assert stays"; a verified caller in the same module proves a divisor from it and the program stops at the proved division | `v04`, `v04b`, `v04c`, `f2` | **S1** (a false proof, as F8 was) | everything here; LH-0b |
-| A verified caller does not see the trait's contract when the clause-less implementation is in a `runtime`-mode module: "call to a callee without contracts" | `f1` | S3 (a lost proof, sound) | LH-0b |
+| A clause-less impl method does not assert the trait contract it inherits; `verify+` reports "the runtime assert stays"; a verified caller in the same module proves a divisor from it and the program stops at the proved division | `v04`, `v04b`, `v04c`, `f2` | **S1** (a false proof, as F8 was) | everything here; LH-0b. **Fixed in v0.2.85** |
+| A verified caller does not see the trait's contract when the clause-less implementation is in a `runtime`-mode module: "call to a callee without contracts" | `f1` | S3 (a lost proof, sound) | LH-0b. **Fixed in v0.2.85** |
 | A clause that calls a contract-free member on a concrete receiver is refused as "recursive logic function without a resolvable body": the text names the wrong cause | `v03` | S3 | LH-2 replaces it |
 
 ## 9. Deliberately excluded
@@ -696,7 +698,7 @@ The maintainer decided all eight as recommended below, on 2026-12-05. The table 
 | --- | --- | --- | --- |
 | **M1** | **Is this what "one-shot effect handlers" means for Yo?** A handler answers by returning; a computation that is resumed later is a `coro`, `gen` or `io.async` body stepped by its holder; a handler cannot suspend direct-style code (§0, §9). The alternative is the archived H-3 and H-6 | Yes. It is the only form in which a call through a handler stays an ordinary call for the verifier, and the reopening conditions of §9 are measurable. Confidence 75% that this is the right cut; the main risk is that it reads as "traits and coroutines, renamed", which is accurate and is the reason it verifies | Adopted. A handler answers by returning; a resumable computation is a `coro`, `gen` or `io.async` body stepped by its holder; no deep handlers |
 | **M2** | **The handler literal**: adopt it, spelled `impl(closure)`, and place it in 0.3 or after | Adopt, gated on LH-E. v0.2.89 if the eval shows a gain and lane A has room; otherwise v0.3.1. It is the only new syntax in the plan | Adopted: the literal is spelled `impl(closure)`, gated on LH-E (v0.2.89 if the eval shows a gain, otherwise v0.3.1) |
-| **M3** | **LH-0b now.** The inherited-contract defect of §7.5 is a false proof in shipped compilers, independent of this plan | File it as S1 and fix it in v0.2.85, whatever is decided about the rest | Adopted. The defect is S1 and is being fixed now (v0.2.84/85) on a separate branch; LH-0b is that fix |
+| **M3** | **LH-0b now.** The inherited-contract defect of §7.5 is a false proof in shipped compilers, independent of this plan | File it as S1 and fix it in v0.2.85, whatever is decided about the rest | Adopted. The defect is S1; LH-0b is that fix, in v0.2.85 |
 | **M4** | **Observers as executable members** (Q3) | Yes for v1 | Adopted: observers are executable, contract-free `&Self` members in v1 |
 | **M5** | **Lane E's order in v0.2.88–89**: LH-2 against G-3, CV-1 and S4 | LH-2 yields. Tier 1 without observers still proves stateless interfaces and every performer's own obligations | Adopted: LH-2 yields to G-3, CV-1 and S4 |
 | **M6** | **The words.** Positioning stays "explicit capabilities". The pattern is called "handlers" in the docs, on the `CAPABILITIES.md` page; "lexical handlers" where the contrast with lookup matters; never "algebraic effects" | As stated. A README sentence when v0.2.88 makes it true: "Handlers are values: a capability is a trait object you pass, and the verifier proves each use against its contract." | Adopted: docs say "handlers" and "lexical handlers", never "algebraic effects"; positioning stays "explicit capabilities" |

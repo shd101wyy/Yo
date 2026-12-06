@@ -104,9 +104,9 @@ file :: import("std/sys/file");
 { AT_FDCWD, O_RDONLY } :: import("std/sys/constants");
 
 main :: (fn(io : Io) -> unit)({
-  fd := io.await(file.openat(AT_FDCWD, (*u8)("/etc/hostname"), O_RDONLY, i32(0), io), io);
+  fd := io.await(file.openat(AT_FDCWD, (*u8)("/etc/hostname"), O_RDONLY, i32(0), io));
   if(fd >= i32(0), {
-    _c := io.await(file.close(fd, io), io);
+    _c := io.await(file.close(fd, io));
   });
 });
 export(main);
@@ -358,7 +358,7 @@ IOCP is Windows' native async I/O mechanism:
 
 ### State Machine Integration
 
-An `io.await(file.read(fd, buf, n, offset, io), io)` inside a task calls the
+An `io.await(file.read(fd, buf, n, offset, io))` inside a task calls the
 `Io`'s `read` entry, which for the native `Io` submits the operation to this
 thread's backend and returns its `IoFuture` (`__yo_io_future_t`, laid out like
 a state machine: the future prefix plus `result`). The await then reads the

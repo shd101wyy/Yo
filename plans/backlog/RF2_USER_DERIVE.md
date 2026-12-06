@@ -1,6 +1,6 @@
 # RF-2: `derive(T, MyTrait)` for a user's own trait, without macros
 
-**Status: Adopted 2026-12-06 (maintainer: M-a to M-h as recommended, §8), not started. Verdict of the feasibility study (Fable 5.2): FEASIBLE WITH CONDITIONS.** RF-2a to RF-2c are scheduled for v0.3.1 to v0.3.2; the privacy rule (M-h) lands with REMOVE_MACROS RM-2 in v0.2.86. Follows [`EXTENSIBLE_DERIVE`](EXTENSIBLE_DERIVE.md) (shape forms, RF-1) and maintainer decision M-1 (2026-12-06): the spelling is the one word `derive(T, MyTrait)`, the same as for the builtin ten.
+**Status: Design record, not scheduled (parked; re-decided 2026-12-06, [VERDICTS-99](../verdicts/VERDICTS-99.md) Q2).** Adopted earlier the same day (M-a to M-h, §8) and scheduled for v0.3.1 to v0.3.2; the maintainer then unscheduled RF-2. It stays in `backlog/` as the design to use if it is reopened, which happens only when a named real trait with many implementing types shows that the one-line shape-form impl ([`EXTENSIBLE_DERIVE`](EXTENSIBLE_DERIVE.md) RF-1) is too heavy. M-a to M-d and M-f remain the design for that case; M-e and M-g are moot (§8). **M-h (the privacy rule) and the §9 findings are unchanged**: M-h lands with REMOVE_MACROS RM-2a in v0.2.86. The `derive` list is closed at seven traits (`Copy`, `Clone`, `Eq`, `Hash`, `Ord`, `Default`, `Debug`); where this record says "the builtin ten", read the list as it was when it was written. Verdict of the feasibility study (Fable 5.2): FEASIBLE WITH CONDITIONS.
 
 Fact base: main checkout `8dcba322d`; binary `yo-e3d-271e3ef99` (develop-built) with the tree's `std`; Z3 5.1.0 from the solver cache. Probe sources were in `/tmp/rf2-probes/` and are not in the tree; the two §9 findings carry their reproducers in `issues/`. Evidence labels: **measured** (run today), **read**, **estimated**.
 
@@ -145,9 +145,9 @@ This is sound for the reason a method call through a trait bound is: the helper 
 | Trait | As a std derivation under RF-2? | Recommendation |
 | --- | --- | --- |
 | `Copy` | No: its meaning is the compiler's (bitwise copy, the `Drop` exclusion), not a member body | Compiler |
-| `Error` | No: it takes per-`derive` arms (`Error(.A => …)`), which a derivation has no place for | Compiler |
+| `Error` | No: it takes per-`derive` arms (`Error(.A => …)`), which a derivation has no place for | Compiler. Void: `Error` left the list (VERDICTS-99 Q3) |
 | `Clone`, `Eq`, `Hash`, `Ord`, `Default`, `Debug` | Expressible once RF-1b's forms exist (`Fields(Clone)`, `Fields(Eq)`, …) | **Compiler for 0.3.** `Clone` alone is 950 of the tree's 1,680 derivations; at an estimated extra 1 ms each that is about 1 s on the tree's check. The six also keep a fixed meaning for future verifier laws (`REMOVE_MACROS` Q5), and the prelude would need a seed that carries the forms. Revisit after RF-2 has a release behind it |
-| `ToJson`, `FromJson` | Yes | **Move to std derivations (M-2, RF-J).** With RF-2 the move keeps the spelling `derive(T, ToJson)`; without RF-2 it would force a written shape-form impl per type. This is RF-2's first real user and its acceptance test |
+| `ToJson`, `FromJson` | Yes | **Move to std derivations (M-2, RF-J).** With RF-2 the move keeps the spelling `derive(T, ToJson)`; without RF-2 it would force a written shape-form impl per type. This is RF-2's first real user and its acceptance test. **Void** (VERDICTS-99 Q4, J3): JSON is never builtin; it is std's per-field helpers over RF-1b's forms (`EXTENSIBLE_DERIVE` RF-J) |
 
 The compiler's builtin derive therefore does not shrink to the mechanism in 0.3. RF-1b's acceptance test (each builtin rewritten over the forms gives the same C) stays the proof that the mechanism could carry them.
 
@@ -192,6 +192,8 @@ All three work today as written code. What each needs to become `derive(T, MyTra
 
 ## 5. What changes elsewhere
 
+**Not made** (VERDICTS-99): RF-2 is parked, so none of these edits was applied; `GENERIC_CONTRACT_MODEL` carries no derivation-impl text.
+
 - **`EXTENSIBLE_DERIVE`:** RF-2's row becomes RF-2a to RF-2c below; its "L, design first" becomes three M pieces; "a trait-valued parameter in bounds (`s2`)" is no longer a dependency. M-1 is recorded as decided for the one-word spelling.
 - **`REMOVE_MACROS` §3.5:** "the structural bound RF-2 needs is design-open" becomes "`Fields(B)`, per this plan". §9.1's sentence, at RF-2c: "`derive` writes a trait `impl`, from the compiler's list or from the trait's own derivation".
 - **`GENERIC_CONTRACT_MODEL`:** "Bodies covered" gains the derivation impl; "An operation on `T`" gains "a shape form, provided by a `derive(T)` receiver and bounded by `Fields`".
@@ -203,13 +205,15 @@ All three work today as written code. What each needs to become `derive(T, MyTra
 | **RF-2a** | `Fields(B)`: the compiler-known name, its three argument forms, where it is legal, its entry in a type variable's bounds; the typing rule for a shape form on a `derive(T)` receiver, sharing RF-1's signature function; the entailment check and its diagnostic | M (about +400, estimated) | RF-1b, GCM-3 |
 | **RF-2b** | The derivation impl: the `derive(T)` receiver, rules 1 to 5, the second table keyed by `get_base_trait_key`, the definition-time check through GCM-3's path | M (about +350, estimated) | RF-2a |
 | **RF-2c** | `derive`'s second source: lookup, the privacy and per-field checks with field-named errors, instantiation into a registered impl with full-signature members, the generic-target path, the "no derivation" error; `DERIVE_TRAITS.md` and `TYPE_REFLECTION.md` in both languages, the pack, `yo explain`, cli-cases, the `PHILOSOPHY.md` clause | M to L (about +500 and docs, estimated) | RF-2b, RM-2 (the entry point) |
-| **RF-J** | `ToJson` and `FromJson` as std derivations; two rows leave the compiler's table | S | RF-2c, a seed that carries RF-2 |
+| **RF-J** | Void here: JSON is never in the compiler's table; RF-J is `EXTENSIBLE_DERIVE`'s, after RF-1b (VERDICTS-99 Q4) | | |
 
 About 1,250 compiler lines for RF-2a to RF-2c, after RF-1's 800.
 
 **Gates.** The three probes `p1` to `p3` rewritten as derivations give the same C as their hand-lowered impls, modulo names; `yo verify` gives the same per-function outcomes for both; a derivation with a helper bound outside its `Fields` is an error at the derivation with no `derive` in the file; each row of §2.3's error table is a cli-case; the 300-type probe costs at most 2.5 ms per `derive`.
 
 ## 7. Schedule
+
+**Void** (VERDICTS-99): RF-2 has no release. The table is the schedule as first adopted; RF-1a and RF-1b are now firm for v0.2.88 and v0.2.89.
 
 | Release | Piece |
 | --- | --- |
@@ -230,10 +234,10 @@ If the maintainer wants `derive(T, MyTrait)` inside 0.3.0, the path is RF-1 in v
 | **M-b** | The bound's spelling: `T <: Fields(Total)`, or a left-side form `fields(T) <: Total` | `Fields(B)`, compiler-known like `Sized`. It also takes a tuple and a trait constructor (`Fields(Eq)`), which the left-side form cannot say | Adopted, as recommended (maintainer, 2026-12-06) |
 | **M-c** | Must the `Fields` bound be written when the helper's signature already implies it | Yes. Explicit over implicit, and GCM's entailment rule | Adopted, as recommended (maintainer, 2026-12-06) |
 | **M-d** | Who may declare a derivation | The trait's defining module, once | Adopted, as recommended (maintainer, 2026-12-06) |
-| **M-e** | Do the builtin traits become std derivations | Not for 0.3. `ToJson` and `FromJson` move at RF-J (M-2) and keep their `derive` spelling; `Copy` and `Error` never move; the other six are revisited after RF-2 ships | Adopted, as recommended (maintainer, 2026-12-06) |
+| **M-e** | Do the builtin traits become std derivations | Not for 0.3. `ToJson` and `FromJson` move at RF-J (M-2) and keep their `derive` spelling; `Copy` and `Error` never move; the other six are revisited after RF-2 ships | Adopted, as recommended (maintainer, 2026-12-06). **Void** (VERDICTS-99): RF-2 is parked, `Error` and JSON left the list |
 | **M-f** | Is `Fields` legal outside a derivation (a generic function over any type whose fields implement `Tr`) | Not in the first version. Never on a bare blanket impl | Adopted, as recommended (maintainer, 2026-12-06) |
-| **M-g** | Does RF-2 gate the 0.3 freeze | No. v0.3.1 to v0.3.2 | Adopted, as recommended (maintainer, 2026-12-06) |
-| **M-h** | May a `derive` be written outside the declaring module of a type that has a private field? Today it may, for the builtin ten (`priv/main3`) | No, for builtin and user derivations alike: E0405 at the `derive`. Decide before the freeze, since it rejects code accepted today; land it with RM-2 | Adopted, as recommended (maintainer, 2026-12-06) |
+| **M-g** | Does RF-2 gate the 0.3 freeze | No. v0.3.1 to v0.3.2 | Adopted, as recommended (maintainer, 2026-12-06). **Moot** (VERDICTS-99): RF-2 has no release |
+| **M-h** | May a `derive` be written outside the declaring module of a type that has a private field? Today it may, for the builtin ten (`priv/main3`) | No, for builtin and user derivations alike: E0405 at the `derive`. Decide before the freeze, since it rejects code accepted today; land it with RM-2 | Adopted, as recommended (maintainer, 2026-12-06); unchanged by VERDICTS-99, lands in RM-2a |
 
 ## 9. Findings (filed; not RF-2's to fix)
 

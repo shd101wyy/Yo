@@ -64,3 +64,21 @@ compiles two such programs, one in each window (N = 36, N = 78). Before the
 fix both fail with the redefinitions (the v0.2.48 seed scores the case
 GOLDEN-DIFF, rc=1). After it both compile, and `cd tests && yo test
 dyn.test.yo --std-path ../std`, which failed on every run, passes 31/31.
+
+**Retired 2026-12-06 (AFA-5a, `plans/backlog/ALLOCATION_FREE_ASYNC.md` §5).**
+A `Dyn` method can no longer return `Impl(Future)` (E0632: one slot cannot
+name the future of every body behind it), so the program the case needs no
+longer type-checks: `yo compile w3.yo` stops at `dyn(Box.new(S0(n : i32(0))))`
+with E0632. The case is deleted where it stops compiling. The fix above
+stays.
+
+AFA-5b does not bring the case back. In the shape E0632 allows, a `Dyn`
+method that returns `BoxFuture(P_i)`, the vtable still resolves an on-demand
+`Future(P_i)` interface while the walk runs, so a resize can still land
+inside it; but the windows above are the old shape's, and this file's rule
+is to measure them, not assume them. The measurement needs a stage 1 built
+with the walk before the fix behind an environment variable, which prints
+the table's size and capacity around pass 5; until it is made, no program
+here is known to fail on the old walk. The tests whose vtables resolve a
+`BoxFuture` slot today are in `tests/async/box-future.test.yo`: the table
+grows in pass 5 there too.

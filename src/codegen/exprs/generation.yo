@@ -362,6 +362,19 @@ _passthrough_first_arg :: (fn(expr : &AstExpr, indent : &String, context : &mut 
 _anon_fn_value :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext, err : &(str, static)) -> String)(
   match(context.base.get_expr_info(expr), .Some(ei) => match(ei.value(), .Some(v) => if(is_func_val(&v), generate_comptime_value(&v, &ei.ty(), &mut context.base), codegen_fatal_expr(String.from(err))), .None => codegen_fatal_expr(String.from(err))), .None => codegen_fatal_expr(String.from(err)))
 );
+/// The C type of the future a box or a spawn starts. A call of a function
+/// whose body is still being emitted (`io.spawn(tree(n - 1, io))` or
+/// `BoxFuture.new(fib(n - 1, io))` inside `tree` or `fib`) carries the
+/// declared `Impl(Future(T))` type, not its instance; the function's emitted
+/// result type names the instance, as for an await
+/// (`awaited_future_c_type_override`).
+_start_operand_c_type :: (fn(future_arg : &AstExpr, context : &mut FunctionGenerationContext) -> String)(
+  match(
+    awaited_future_c_type_override(future_arg, &mut context.base),
+    .Some(o) => o,
+    .None => match(context.base.get_expr_info(future_arg), .Some(ei) => get_type_string(&ei.ty(), &mut context.base), .None => String.from("void*"))
+  )
+);
 /// `__yo_box_future_new(f)` (plans/backlog/ALLOCATION_FREE_ASYNC.md, AFA-4):
 /// `f`'s task block, allocated cold by its value's constructor, as the
 /// erased future pointer the call's type names. The block keeps its type's
@@ -372,7 +385,7 @@ _generate_box_future_new :: (fn(expr : &AstExpr, indent : &String, context : &mu
   args := match(expr, Rc(.FnCall(_, _, _, _, _)) => io_call_args(expr), _ => return(codegen_fatal_expr(String.from("__yo_box_future_new requires a Future argument"))));
   future_arg := match(args.get_cloned(usize(0)), .Some(a) => a, .None => return(codegen_fatal_expr(String.from("__yo_box_future_new requires a Future argument"))));
   future_code := _call_generate_expr(&future_arg, indent.clone(), context);
-  future_type_name := match(context.base.get_expr_info(&future_arg), .Some(ei) => get_type_string(&ei.ty(), &mut context.base), .None => String.from("void*"));
+  future_type_name := _start_operand_c_type(&future_arg, context);
   box_type_name := match(context.base.get_expr_info(expr), .Some(ei) => get_type_string(&ei.ty(), &mut context.base), .None => String.from("void*"));
   `((${box_type_name})${_io_start_code(expr, &future_type_name, &future_code, indent, context)})`
 });
@@ -405,11 +418,7 @@ _generate_io_spawn :: (fn(expr : &AstExpr, indent : &String, context : &mut Func
   // A direct call's future is the callee's emitted return, as at an await:
   // the stamped type of a call to the function being emitted (a recursive
   // `io.async`) is still its signature's erased `Impl(Future(…))`.
-  future_type_name := match(
-    awaited_future_c_type_override(&future_arg, &mut context.base),
-    .Some(o) => o,
-    .None => match(context.base.get_expr_info(&future_arg), .Some(ei) => get_type_string(&ei.ty(), &mut context.base), .None => String.from("void*"))
-  );
+  future_type_name := _start_operand_c_type(&future_arg, context);
   expr_ei := context.base.get_expr_info(expr);
   join_handle_type_name := match(&expr_ei, .Some(ei) => Option(String).Some(get_type_string(&ei.ty(), &mut context.base)), .None => Option(String).None);
   name_suffix := match(&expr_ei, .Some(ei) => match(&ei.variable_name(), .Some(n) => n.clone(), .None => String.from("")), .None => String.from(""));
@@ -630,9 +639,9 @@ _materialize_owned_rc_comptime_value :: (
   if(!is_owning, return(comptime_code.clone()));
   c_name := get_variable_name_for_codegen_at(key, var_name.clone(), Option(Environment).Some(ei.env()));
   line := indent.clone();
-  line.push_string(get_variable_type_string(&ei.ty(), c_name.clone(), &mut context.base));
+  line.push_str(get_variable_type_string(&ei.ty(), c_name.clone(), &mut context.base).as_str());
   line.push_str(" = ");
-  line.push_string(comptime_code);
+  line.push_str(comptime_code.as_str());
   line.push_str(";");
   context.base.emitter.emit_string_line(&line);
   _store_temp_var_to_state_machine_if_needed(var_name.clone(), indent.clone(), context);
@@ -774,7 +783,7 @@ generate_func_call :: (fn(expr : &AstExpr, indent : &String, context : &mut Func
       // issues/fixed/self-hosted-compile-swallows-undefined-call.md) and it is also
       // exactly what the hollow-sweep detector defines as HOLLOW.
       out := String.from("// Failed to transpile ");
-      out.push_string(ast_expr_to_string(expr));
+      out.push_str(ast_expr_to_string(expr).as_str());
       if(debug_knob(`YO_DEBUG_WARM`).is_some(), {
         ftk := ast_expr_token(expr);
         ceg_eprintln(`[fttmark] loc=${ftk.*.module_path.*}:${ftk.*.row.to_string()}:${ftk.*.column.to_string()} expr=${ast_expr_to_string(expr)}`);
@@ -998,7 +1007,7 @@ generate_func_call :: (fn(expr : &AstExpr, indent : &String, context : &mut Func
       // consume it. The entry-point check in `functions/generation.yo` is what
       // makes it fatal when it actually matters.
       out := String.from("// Failed to transpile ");
-      out.push_string(ast_expr_to_string(expr));
+      out.push_str(ast_expr_to_string(expr).as_str());
       if(debug_knob(`YO_DEBUG_WARM`).is_some(), {
         ftk2 := ast_expr_token(expr);
         ceg_eprintln(`[fttmark] loc=${ftk2.*.module_path.*}:${ftk2.*.row.to_string()}:${ftk2.*.column.to_string()} expr=${ast_expr_to_string(expr)}`);
@@ -1033,7 +1042,7 @@ _generate_expr :: (fn(expr : &AstExpr, indent : &String, context : &mut Function
         // Phase 3.6; the `__yo_panic` twin is `generate_panic`).
         ((code.len() > usize(0)) && _calls_a_never_function(expr, context)) => {
           line := indent.clone();
-          line.push_string(&code);
+          line.push_str(code.as_str());
           line.push_str(";");
           context.base.emitter.emit_string_line(&line);
           match(

@@ -1,0 +1,28 @@
+// An inherited trait contract in `verify+`
+// (issues/fixed/2026-12-05-an-inherited-trait-contract-is-not-asserted-at-run-time.md):
+// the implementation declares no clause, so it owes the trait's `ensures`, and
+// its body is outside the subset (a struct local). Its own task reports
+// `subset` and the runtime assert stays (it exists now); `share` is proved from
+// the inherited `ensures` (tests/cli-cases/contracts-runtime-inherited runs it).
+pragma(Pragma.VerifyOrAssert);
+
+Clock :: trait(
+  now : (fn(self : Self, floor : i64, ensures(t >= floor)) -> (t : i64))
+);
+
+Cell :: struct(v : i64);
+
+impl(
+  i32,
+  Clock(
+    now : (fn(self : i32, floor : i64) -> (t : i64))({
+      c := Cell(v : i64(self));
+      c.v
+    })
+  )
+);
+
+share :: (fn(clock : i32, total : i64, requires(total >= i64(0)), ensures(r <= total)) -> (r : i64))({
+  d := clock.now(i64(1));
+  total / d
+});

@@ -7,21 +7,21 @@
 //! See issues/fixed/the-io-async-capture-re-kind-pass-matches-captures-by-name.md.
 { assert, panic } :: import("std/assert");
 { String } :: import("std/string");
-{ IoExn, Exception } :: import("std/error");
+
 { sleep } :: import("std/sys/timer");
 
 // The failing shapes: a pattern binding named like a capture, read after an
 // await that really suspends (`sleep`; a future that completes inline keeps
 // the C local alive and hides the bug).
-string_binding_named_like_capture :: (fn(o : &Option(String), io : Io) -> Impl(Future(usize, IoExn)))({
+string_binding_named_like_capture :: (fn(o : &Option(String), io : Io) -> Impl(Future(usize)))({
   x := String.from("seven");
   owned_o := o.clone();
-  io.async(e => {
+  io.async((io : Io) => {
     a := x.len();
     r := match(
       &owned_o,
       .Some(x) => {
-        e.io.await(sleep(u64(1), e.io));
+        io.await(sleep(u64(1), io));
         x.len()
       },
       .None => usize(0)
@@ -30,64 +30,58 @@ string_binding_named_like_capture :: (fn(o : &Option(String), io : Io) -> Impl(F
   })
 });
 test("a String pattern binding named like a capture keeps its value across an await", {
-  exn := Exception(throw : (err -> panic("unexpected io error")));
-  e := IoExn(io : io, exn : exn);
-  n := io.await(string_binding_named_like_capture(.Some(String.from("abcdefghijkl")), io), e);
+  n := io.await(string_binding_named_like_capture(.Some(String.from("abcdefghijkl")), io));
   assert(n == usize(512), `got ${n.to_string()}`);
 });
-scalar_binding_named_like_capture :: (fn(o : Option(usize), io : Io) -> Impl(Future(usize, IoExn)))({
+scalar_binding_named_like_capture :: (fn(o : Option(usize), io : Io) -> Impl(Future(usize)))({
   n := usize(7);
-  io.async(e => {
+  io.async((io : Io) => {
     before := n;
     r := match(
       o,
       .Some(n) => {
-        e.io.await(sleep(u64(1), e.io));
+        io.await(sleep(u64(1), io));
         n * usize(10)
       },
       .None => usize(0)
     );
-    e.io.await(sleep(u64(1), e.io));
+    io.await(sleep(u64(1), io));
     return(before + r + n);
   })
 });
 test("a scalar pattern binding named like a capture, and the capture itself, after awaits", {
-  exn := Exception(throw : (err -> panic("unexpected io error")));
-  e := IoExn(io : io, exn : exn);
-  got := io.await(scalar_binding_named_like_capture(.Some(usize(100)), io), e);
+  got := io.await(scalar_binding_named_like_capture(.Some(usize(100)), io));
   assert(got == usize(1014), `got ${got.to_string()}`);
 });
 
 // Canaries: other bindings that share a capture's name.
 // A nested closure's parameter named like the capture.
-nested_closure_param_named_like_capture :: (fn(io : Io) -> Impl(Future(usize, IoExn)))({
+nested_closure_param_named_like_capture :: (fn(io : Io) -> Impl(Future(usize)))({
   x := usize(7);
-  io.async(e => {
+  io.async((io : Io) => {
     a := x;
-    e.io.await(sleep(u64(1), e.io));
+    io.await(sleep(u64(1), io));
     (f : Impl(Fn(x : usize) -> usize)) = (x => (x + usize(100)));
     return(a + f(usize(1)));
   })
 });
 // An alias reassigned inside a block from a block-scoped local, with a later
 // local of that name captured beside it.
-alias_reassigned_from_block_local :: (fn(io : Io) -> Impl(Future(usize, IoExn)))({
+alias_reassigned_from_block_local :: (fn(io : Io) -> Impl(Future(usize)))({
   (mut(sb) : String) = String.from("x");
   {
     s := String.from("ab");
     sb = s;
   };
   s := String.from("cdefgh");
-  io.async(e => {
-    e.io.await(sleep(u64(1), e.io));
+  io.async((io : Io) => {
+    io.await(sleep(u64(1), io));
     return((sb.len() * usize(10)) + s.len());
   })
 });
 test("canaries: a nested closure parameter and a block-scoped owner named like a capture", {
-  exn := Exception(throw : (err -> panic("unexpected io error")));
-  e := IoExn(io : io, exn : exn);
-  a := io.await(nested_closure_param_named_like_capture(io), e);
+  a := io.await(nested_closure_param_named_like_capture(io));
   assert(a == usize(108), `nested closure param: got ${a.to_string()}`);
-  b := io.await(alias_reassigned_from_block_local(io), e);
+  b := io.await(alias_reassigned_from_block_local(io));
   assert(b == usize(26), `block-scoped owner: got ${b.to_string()}`);
 });

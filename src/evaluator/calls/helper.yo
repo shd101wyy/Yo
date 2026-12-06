@@ -86,7 +86,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../../env.yo");
 // dup-on-store / move for owned fn-call args. utils.yo
 // imports nothing from calls/, so this is acyclic.
-{ reject_generic_fn_item_at_slot, reject_dyn_place_by_value, set_expr_as_consumed, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, binder_read_mark, binder_read_clear, variable_is_reference_binding, deref_rule_applies, is_reference_deref_site, reject_reference_without_deref, transfer_value_into, are_values_equal, require_expr_not_consumed, adopt_never_type, reject_bare_callable_into_dyn_fn, reject_bare_callable_result, reject_second_class_escape, reject_second_class_return, require_capture_borrow_exclusivity, audit_copy_trait_enabled, audit_record_copy_trait, reject_write_through_rc, _owning_param_binding_for_capture_move, reference_field_read_type, reject_write_through_shared_reference_field, is_reference_read, projection_body_mismatch_message, lend_place_reference_type, future_view_error } :: import("../utils.yo");
+{ reject_generic_fn_item_at_slot, reject_dyn_place_by_value, set_expr_as_consumed, judge_capture_fnmut_at_fn_slot, deref_exempt_mark, deref_exempt_clear, binder_read_mark, binder_read_clear, variable_is_reference_binding, deref_rule_applies, is_reference_deref_site, reject_reference_without_deref, transfer_value_into, are_values_equal, require_expr_not_consumed, adopt_never_type, reject_bare_callable_into_dyn_fn, reject_bare_callable_result, reject_second_class_escape, reject_second_class_return, require_capture_borrow_exclusivity, audit_copies_enabled, audit_record_copy_trait, generic_bounds_census_on, gbc_callee_site, reject_write_through_rc, _owning_param_binding_for_capture_move, reference_field_read_type, reject_write_through_shared_reference_field, is_reference_read, projection_body_mismatch_message, lend_place_reference_type, future_view_error } :: import("../utils.yo");
 { some_t_bounds, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, no_levels, no_flags, SharedList, slot_pointee_at, t_slot_pointee, t_slot, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_with_pointee, fn_result_is_ref, fn_result_is_mut_ref, t_slot_origin_names, is_origin_kind, t_origin_kind, t_origin_named, t_reference_with_origin, t_reference, fn_trait_base_serves, fn_trait_call_contract, fn_trait_slot_contract, t_slot_is_borrow, t_slot_is_mut_ref, t_slot_is_binder_slot, t_value_slot, fn_result_slot } :: import("../../types/definitions.yo");
 { Token, TokenKind, intern_token_str, TokenData } :: import("../../token.yo");
 { HashMap } :: import("std/collections/hash-map");
@@ -116,7 +116,8 @@ pragma(Pragma.AllowUnsafe);
   type_is_sized,
   unsized_by_value_error,
   is_static_view_slot,
-  is_scoped_join_handle_type
+  is_scoped_join_handle_type,
+  type_holds_scoped_handle
 } :: import("../../types/utils.yo");
 { is_some_type, is_function_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_unit_type, is_type_0, is_type_kind, is_void_type, is_type_hierarchy_type, is_type_parameter_type, is_fn_trait_type, is_never_type, is_pointer_type, is_str_reference_type, is_unsized_str_type, is_prelude_io_struct, is_struct_type, is_future_trait_type } :: import("../../types/guards.yo");
 { convert_comptime_type_to_runtime_type_with_expected, get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
@@ -138,7 +139,7 @@ pragma(Pragma.AllowUnsafe);
   type_contains_some_type_for_codegen_param,
   is_escapable_trait
 } :: import("../trait-checking.yo");
-{ is_io_async_call, is_io_await_call, is_io_state_call, is_io_spawn_call, is_io_spawn_scoped_call, is_io_task_start_call, is_scoped_join_handle_await_call, is_join_handle_await_call, await_graph_enter_async, await_graph_leave_async } :: import("../async/await-analysis.yo");
+{ is_io_async_call, is_io_await_call, is_io_state_call, is_io_spawn_call, is_io_spawn_scoped_call, is_io_task_start_call, is_scoped_join_handle_await_call, is_join_handle_await_call, is_box_future_new_call, await_graph_enter_async, await_graph_leave_async, reject_fn_pointer_future_result } :: import("../async/await-analysis.yo");
 {
   EvalValue,
   EvalValueNode,
@@ -1518,7 +1519,11 @@ consume_argument_for_parameter :: (
     /// reference (decision 43 step 3, T9: `slot.replace(&x)` at
     /// `value : T`, `T := &X`): the evaluated argument is the PLACE, and the
     /// value the parameter takes is a reference to it, not the place's value.
-    (param_takes_lend : bool) ?= false
+    (param_takes_lend : bool) ?= false,
+    /// What the call does with a second-class argument it rejects, for the
+    /// diagnostic ("boxed" for a box's operand). Empty: the parameter's own
+    /// move is named.
+    (second_class_how : &(str, static)) ?= ""
   ) -> Result(unit, AnyError)
 )({
   try(require_expr_not_consumed(evaled_arg, caller_env, ctx));
@@ -1527,8 +1532,17 @@ consume_argument_for_parameter :: (
   // `io.await`'s future and a combinator's future operand are the exceptions
   // (`_param_accepts_second_class`): the future a borrowing body or operand
   // makes is itself second-class, and an await finishes inside the borrow.
+  // A call that names its own move (`second_class_how`) is rejected here as
+  // well: the box's operand "cannot be boxed", as the AFA-4c ruling's D2 says
+  // of a future that holds a scoped task's handle (whose help is to join it
+  // in its frame, so it has no "awaited where it is made").
   if(param_is_owning && !param_is_ct && !second_class_slot, {
-    try(reject_second_class_escape(&arg_info.ty(), if(is_future_value_type(&arg_info.ty()), String.from("spawned or moved into a by-value parameter (a borrowing future is awaited where it is made)"), String.from("moved into a by-value (`sink`) parameter")), ast_expr_token(actual_arg), ctx));
+    second_class_text := cond(
+      (second_class_how.len() == usize(0)) => if(is_future_value_type(&arg_info.ty()), String.from("spawned or moved into a by-value parameter (a borrowing future is awaited where it is made)"), String.from("moved into a by-value (`sink`) parameter")),
+      type_holds_scoped_handle(&arg_info.ty()) => String.from(second_class_how),
+      true => `${second_class_how} (a borrowing future is awaited where it is made)`
+    );
+    try(reject_second_class_escape(&arg_info.ty(), &second_class_text, ast_expr_token(actual_arg), ctx));
   });
   // A value with nothing to transfer — no counted payload and implicitly
   // copyable, a `Copy` value — is COPIED into a by-value parameter and stays
@@ -1973,7 +1987,11 @@ check_if_function_parameter_matches_argument :: (
     (second_class_slot : bool) ?= false,
     /// The parameter's slot when it is a `&(str, static)` view
     /// (`is_static_view_slot`, decision 49 S2): it binds as that value.
-    (param_view_slot : Option(TypeValue)) ?= Option(TypeValue).None
+    (param_view_slot : Option(TypeValue)) ?= Option(TypeValue).None,
+    /// What the call does with the second-class argument it rejects, for the
+    /// diagnostic (`consume_argument_for_parameter`): "boxed" for a box's
+    /// operand.
+    (second_class_how : &(str, static)) ?= ""
   ) -> Result(CheckParamResult, AnyError)
 )({
   // Step 1: labels are readability-only (see `strip_argument_label`).
@@ -2059,9 +2077,14 @@ check_if_function_parameter_matches_argument :: (
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaled_arg)),
       .Some(us_info) => match(
         us_info.value(),
-        .Some(Rc(.TypeVal(us_t))) => if(!type_is_sized(&us_t), {
-          return(.Err(dyn(Box.new(unsized_by_value_error(&us_t, &`the type parameter \`${param_label}\``, &Option(String).Some(param_label.clone()), &ast_expr_token(&actual_arg))))));
-        }),
+        .Some(Rc(.TypeVal(us_t))) => {
+          if(!type_is_sized(&us_t), {
+            return(.Err(dyn(Box.new(unsized_by_value_error(&us_t, &`the type parameter \`${param_label}\``, &Option(String).Some(param_label.clone()), &ast_expr_token(&actual_arg))))));
+          });
+          // A type argument `fn(...) -> Impl(Future(...))` (rejection 4,
+          // E0632).
+          try(reject_fn_pointer_future_result(&us_t, &`the type parameter \`${param_label}\``, ast_expr_token(&actual_arg)));
+        },
         _ => ()
       ),
       .None => ()
@@ -2223,7 +2246,7 @@ check_if_function_parameter_matches_argument :: (
     },
     .None => ()
   );
-  try(consume_argument_for_parameter(&evaled_arg, &actual_arg, &arg_info, param_is_owning, is_ct_only, &caller_env_r, ctx, param_is_sink, second_class_slot, arg_is_t9_lend));
+  try(consume_argument_for_parameter(&evaled_arg, &actual_arg, &arg_info, param_is_owning, is_ct_only, &caller_env_r, ctx, param_is_sink, second_class_slot, arg_is_t9_lend, second_class_how));
   arg_info.set_ty(arg_ty_as_written);
   // Step 5b: assigned-value check — if the parameter has an assigned value,
   // check that the argument value matches it. This is used for overload
@@ -2747,7 +2770,7 @@ compute_compile_time_signature :: (
     });
     match(
       parts.get_cloned(pi),
-      .Some(p) => result.push_string(&p),
+      .Some(p) => result.push_str(p.as_str()),
       .None => ()
     );
     pi = (pi + usize(1));
@@ -2935,7 +2958,7 @@ _find_specialization_cache :: (
                     );
                     // Two FUTURE WRAPPERS are one argument type only when
                     // their resolution chains end in one future: two
-                    // producers' `Impl(Future(i32, Io))` results are
+                    // producers' `Impl(Future(i32))` results are
                     // compat-equal by traits, but one may borrow (§3.13 A2)
                     // and the other not. A combinator specialized for the
                     // first-class one never registered its future as
@@ -3209,9 +3232,9 @@ _impl_type_captures_sig :: (fn(fv : &EvalValue) -> String)({
         match(
           fv_source_val(&csrc, &cvs.*, i),
           .Some(Rc(.TypeVal(tv))) => {
-            out.push_string(fv_source_name(&csrc, i));
+            out.push_str(fv_source_name(&csrc, i).as_str());
             out.push_str("=");
-            out.push_string(sanitize_for_sig(value_to_signature_string(Rc.new(EvalValueNode.TypeVal(Rc.clone(tv))))));
+            out.push_str(sanitize_for_sig(value_to_signature_string(Rc.new(EvalValueNode.TypeVal(Rc.clone(tv))))).as_str());
             out.push_str(";");
           },
           .Some(_) => (),
@@ -3714,7 +3737,7 @@ _eval_and_check_specialized_body :: (
       // A bundled future returned as a bundle-less `Impl(Future(T))`
       // (VERDICTS-68). Judged before `sb_skip`, which passes every `Impl`
       // result: an instantiation is where a generic `R`'s bundle is concrete
-      // (a `-> Impl(Future(R))` over `Mutex.with_lock`'s `Impl(Future(R, Io))`).
+      // (a `-> Impl(Future(R))` over `Mutex.with_lock`'s declared `Impl(Future(R))`, `R` concrete).
       if(!has_any_control_flow(sb_info.control_flow()), {
         match(
           future_view_error(ast_expr_token(cloned_body), &`Function body has type \`${type_to_string(&sb_ty)}\`, but the declared result type is \`${type_to_string(spec_ret_ty)}\`.`, &sb_ty, spec_ret_ty),
@@ -3745,9 +3768,9 @@ _eval_and_check_specialized_body :: (
               sb_fa.value.clone(),
               .Some(sb_fv) => {
                 sb_inst.push_str(if(sb_inst.len() == usize(0), " (instantiated with ", ", "));
-                sb_inst.push_string(match(forall_names.get_cloned(sbi), .Some(n) => n, .None => String.new()));
+                sb_inst.push_str(match(forall_names.get_cloned(sbi), .Some(n) => n, .None => String.new()).as_str());
                 sb_inst.push_str(" = ");
-                sb_inst.push_string(value_to_string(&sb_fv));
+                sb_inst.push_str(value_to_string(&sb_fv).as_str());
               },
               .None => ()
             ),
@@ -4058,9 +4081,9 @@ create_specialized_function_inline :: (
                   });
                   compile_time_args.push(Rc.new(EvalValueNode.StrLit(`clfid${cfi.to_string()}_${cf_fid}`)));
                   closure_fid_sig.push_str("_cl");
-                  closure_fid_sig.push_string(cfi.to_string());
+                  closure_fid_sig.push_str(cfi.to_string().as_str());
                   closure_fid_sig.push_str("_");
-                  closure_fid_sig.push_string(sanitize_for_sig(cf_fid.clone()));
+                  closure_fid_sig.push_str(sanitize_for_sig(cf_fid.clone()).as_str());
                 },
                 // A FORWARDED closure param (`outer :: (fn(make : Impl(Fn()
                 // -> String)))(inner(Lv.A, make))`) has no FuncVal — its
@@ -4108,7 +4131,7 @@ create_specialized_function_inline :: (
             ret_sig_ty,
             .Some(rt_sig2) => {
               sig.push_str("_ret_");
-              sig.push_string(sanitize_for_sig(type_key(&rt_sig2)));
+              sig.push_str(sanitize_for_sig(type_key(&rt_sig2)).as_str());
             },
             .None => ()
           );
@@ -4118,14 +4141,14 @@ create_specialized_function_inline :: (
             self_sig_ty,
             .Some(self_sig) => {
               sig.push_str("_self_");
-              sig.push_string(sanitize_for_sig(type_key(&self_sig)));
+              sig.push_str(sanitize_for_sig(type_key(&self_sig)).as_str());
             },
             .None => ()
           );
           // Closure-identity segment — varies exactly with the clfid
           // cache-key extras above (same gate), so distinct closures get
           // distinct emitted func_ids.
-          sig.push_string(closure_fid_sig.clone());
+          sig.push_str(closure_fid_sig.as_str());
           specialized_func_id := if(
             sig.len() > usize(0),
             `${func_id}_${sig}`,
@@ -6443,9 +6466,9 @@ _instantiation_description_elided :: (fn(callee : &String, names : &ArrayList(St
         fa.value.clone(),
         .Some(fv) => {
           out.push_str(if(n_bound == usize(0), " with ", ", "));
-          out.push_string(match(names.get_cloned(i), .Some(n) => n, .None => String.new()));
+          out.push_str(match(names.get_cloned(i), .Some(n) => n, .None => String.new()).as_str());
           out.push_str(" := ");
-          out.push_string(_elide_nested_text(&value_to_string(&fv), usize(3)));
+          out.push_str(_elide_nested_text(&value_to_string(&fv), usize(3)).as_str());
           n_bound = (n_bound + usize(1));
         },
         .None => ()
@@ -6488,9 +6511,9 @@ _instantiation_description :: (fn(callee : &String, names : &ArrayList(String), 
         fa.value.clone(),
         .Some(fv) => {
           out.push_str(if(n_bound == usize(0), " with ", ", "));
-          out.push_string(match(names.get_cloned(i), .Some(n) => n, .None => String.new()));
+          out.push_str(match(names.get_cloned(i), .Some(n) => n, .None => String.new()).as_str());
           out.push_str(" = ");
-          out.push_string(value_to_string(&fv));
+          out.push_str(value_to_string(&fv).as_str());
           n_bound = (n_bound + usize(1));
         },
         .None => ()
@@ -7162,6 +7185,19 @@ validate_where_constraints_for_call :: (
       },
       _ => false
     );
+    // The generic-bounds census: a type variable passed where the callee
+    // requires a bound, whatever the trait (marker or not).
+    if(generic_bounds_census_on() && !wce.is_negated, {
+      match(
+        get_variables_from_env(callee_env, &wce.lhs_label).last_cloned(),
+        .Some(gbc_lhs) => match(
+          gbc_lhs.*.value().get(usize(0)),
+          .Some(Rc(.TypeVal(gbc_bound))) => gbc_callee_site(&wce.lhs_label, &wce.trait_ty, &gbc_bound, callee_env, tok, ctx),
+          _ => ()
+        ),
+        .None => ()
+      );
+    });
     if(!trait_is_marker, {
       wcl_i = (wcl_i + usize(1));
       continue;
@@ -7640,7 +7676,7 @@ _evaluated_expr_type :: (
 /// `check_if_function_parameter_matches_argument`: no value, a RUNTIME-ONLY
 /// UnknownVal (a runtime call's result), or a `VarRef` (a runtime binding).
 /// An ordinary UnknownVal is a compile-time placeholder — a definition-time
-/// trial's parameter, a macro body's `quote` parameter — and the operator
+/// trial's parameter, a comptime function's `Expr` parameter — and the operator
 /// overload trials rely on that distinction to pick `comptime_not` or `not`.
 /// A value of a comptime-only type is compile-time by construction, and a
 /// SomeT-typed one is still generic.
@@ -8118,6 +8154,19 @@ _impl_fn_callee_result :: (fn(callee_ty : &TypeValue, declared : &TypeValue) -> 
     icr_concrete,
     .Some(icr_c) => if(type_has_no_open_some(&icr_c), Rc.clone(icr_c), Rc.clone(declared)),
     .None => Rc.clone(declared)
+  )
+});
+/// The prelude's `Io` struct type, as `env` binds the name; unit when the name
+/// is not bound (a bundle is then never taken for it).
+_prelude_io_type :: (fn(env : &Environment) -> TypeValue)({
+  match(
+    get_variables_from_env(env, &String.from("Io")).last_cloned(),
+    .Some(pit_v) => match(
+      pit_v.*.value().get(usize(0)),
+      .Some(Rc(.TypeVal(pit_ty))) => Rc.clone(pit_ty),
+      _ => t_unit()
+    ),
+    .None => t_unit()
   )
 });
 try_to_call_function_with_arguments :: (
@@ -9562,7 +9611,11 @@ try_to_call_function_with_arguments :: (
             p_sink,
             fn_param_is_ptr_borrow(&norm_func_type2, pi),
             _param_accepts_second_class(expr, &ptype, &ret_b, ft.len() > usize(0), ctx),
-            match(pt.get(pi), .Some(pvs) => if(is_static_view_slot(&pvs), Option(TypeValue).Some(pvs), Option(TypeValue).None), .None => Option(TypeValue).None)
+            match(pt.get(pi), .Some(pvs) => if(is_static_view_slot(&pvs), Option(TypeValue).Some(pvs), Option(TypeValue).None), .None => Option(TypeValue).None),
+            // A box's operand is judged as a box: a future that holds a scoped
+            // task's handle, or a borrowing one, "cannot be boxed" (the AFA-4c
+            // ruling's D2), not "moved into a by-value parameter".
+            if(is_box_future_new_call(expr), "boxed", "")
           )
         );
         try(
@@ -9593,7 +9646,7 @@ try_to_call_function_with_arguments :: (
           });
           // YO_AUDIT_COPY_TRAIT: a plain-data argument to a by-value
           // parameter (decision 30) is a copy when the source lives on.
-          if(audit_copy_trait_enabled() && !ctx.is_in_function_call_checking_phase && !match(pref.get(pi), .Some(b) => b, .None => false) && !match(call_param_comptime.get(pi), .Some(f) => f, .None => false), {
+          if(audit_copies_enabled() && !ctx.is_in_function_call_checking_phase && !match(pref.get(pi), .Some(b) => b, .None => false) && !match(call_param_comptime.get(pi), .Some(f) => f, .None => false), {
             ct_arg := _unlabeled_argument(&parg);
             audit_record_copy_trait(ast_expr_token(&ct_arg), &pr.arg_type, "argument", &caller_env_m, &ct_arg, ctx, true);
           });
@@ -9687,6 +9740,9 @@ try_to_call_function_with_arguments :: (
       // are top-level structs, they must share the struct id or the exact
       // field-label list (an anonymous `{ io, exn }` record has IoExn's
       // layout and stays legal, per std/error's documented construction).
+      // A `Future(T)` names no bundle: its row is `Io` (the E-6 ruling), so
+      // the bundle it reads is the prelude's `Io`, and the check is the same
+      // (issues/fixed/2026-12-06-a-future-t-awaited-with-a-struct-bundle-is-accepted-and-segfaults.md).
       // Non-struct/unresolved sides skip — def-time generic bodies re-check
       // at each concrete call.
       if((is_io_await_call(expr) || is_io_task_start_call(expr)) && (arg_vals.len() >= usize(2)), {
@@ -9696,8 +9752,8 @@ try_to_call_function_with_arguments :: (
           extract_future_trait_from_type(&ebc_fut_ty),
           .Some(ebc_ft) => match(
             ebc_ft,
-            Rc(.FutureTraitT({ effect_types : ebc_ets })) => if(ebc_ets.len() == usize(1), {
-              ebc_te := match(ebc_ets.get(usize(0)), .Some(ebc_t0) => ebc_t0, .None => t_unit());
+            Rc(.FutureTraitT({ effect_types : ebc_ets })) => if((ebc_ets.len() == usize(1)) || (ebc_ets.len() == usize(0)), {
+              ebc_te := match(ebc_ets.get(usize(0)), .Some(ebc_t0) => ebc_t0, .None => _prelude_io_type(caller_env));
               match(
                 &ebc_te,
                 Rc(.Struct({ id : ebc_tid, field_labels : ebc_tlabels, field_types : ebc_ttypes })) => match(

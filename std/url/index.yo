@@ -799,13 +799,13 @@ impl(
 /// equivalents are lossy for the same reason. The raw text is the honest
 /// fallback — it is what the URL actually contains.
 _decode_lossy :: (fn(s : &String) -> String)(
-  match(percent.decode(s), .Ok(v) => v, .Err(_) => s.clone())
+  match(percent.decode(s.as_str()), .Ok(v) => v, .Err(_) => s.clone())
 );
 /// `application/x-www-form-urlencoded` decoding: `+` is a SPACE, then the
 /// percent escapes. The order matters — decoding `%2B` first would turn an
 /// encoded plus into a space.
 _form_decode :: (fn(s : &String) -> String)(
-  _decode_lossy(s.replace(`+`, ` `))
+  _decode_lossy(s.replace(`+`, " "))
 );
 // ============================================================================
 // Reference resolution (RFC 3986 §5) — `join`
@@ -1005,12 +1005,12 @@ _remove_dot_segments :: (fn(path : &String) -> String)({
   mut(j) := usize(0);
   while(j < out.len(), j = (j + usize(1)), {
     if(j > usize(0), {
-      result = result.concat(`/`);
+      result = result.concat("/");
     });
-    result = result.concat(&out(j));
+    result = result.concat(out(j).as_str());
   });
   if(trailing && (out.len() > usize(0)), {
-    result = result.concat(`/`);
+    result = result.concat("/");
   });
   result
 });
@@ -1023,7 +1023,7 @@ _merge_paths :: (fn(base : &Url, ref_path : &String) -> String)(
     (base._host.is_some() && (base._path.len() == usize(0))) => `/${ref_path}`,
     true => match(
       base._path.rfind(`/`),
-      .Some(i) => base._path.substring(usize(0), i + usize(1)).concat(ref_path),
+      .Some(i) => base._path.substring(usize(0), i + usize(1)).concat(ref_path.as_str()),
       .None => ref_path.clone()
     )
   )
@@ -1054,10 +1054,10 @@ impl(
   ///
   /// ```yo
   /// base := Url.parse("https://example.com/a/b").unwrap();
-  /// base.join(`c`).unwrap().to_string(); // https://example.com/a/c
-  /// base.join(`/c`).unwrap().to_string(); // https://example.com/c
-  /// base.join(`../c`).unwrap().to_string(); // https://example.com/c
-  /// base.join(`https://x/y`).unwrap().to_string(); // https://x/y
+  /// base.join("c").unwrap().to_string(); // https://example.com/a/c
+  /// base.join("/c").unwrap().to_string(); // https://example.com/c
+  /// base.join("../c").unwrap().to_string(); // https://example.com/c
+  /// base.join("https://x/y").unwrap().to_string(); // https://x/y
   /// ```
   join : (fn(self : &Self, reference : &String) -> Result(Url, UrlError))({
     r := _split_ref(reference);
@@ -1067,41 +1067,41 @@ impl(
     match(
       &r.scheme,
       .Some(sch) => {
-        out.write_string(`${sch}:`);
+        out.write_str(`${sch}:`.as_str());
         match(
           &r.authority,
           .Some(a) => {
-            out.write_string(`//${a}`);
+            out.write_str(`//${a}`.as_str());
           },
           .None => ()
         );
-        out.write_string(_remove_dot_segments(&r.path));
+        out.write_str(_remove_dot_segments(&r.path).as_str());
       },
       .None => {
-        out.write_string(`${self._scheme}:`);
+        out.write_str(`${self._scheme}:`.as_str());
         match(
           &r.authority,
           .Some(a) => {
-            out.write_string(`//${a}`);
-            out.write_string(_remove_dot_segments(&r.path));
+            out.write_str(`//${a}`.as_str());
+            out.write_str(_remove_dot_segments(&r.path).as_str());
           },
           .None => {
             match(
               _authority_of(self),
               .Some(a) => {
-                out.write_string(`//${a}`);
+                out.write_str(`//${a}`.as_str());
               },
               .None => ()
             );
             cond(
               (r.path.len() == usize(0)) => {
-                out.write_string(&self._path);
+                out.write_str(self._path.as_str());
               },
               r.path.starts_with(`/`) => {
-                out.write_string(_remove_dot_segments(&r.path));
+                out.write_str(_remove_dot_segments(&r.path).as_str());
               },
               true => {
-                out.write_string(_remove_dot_segments(_merge_paths(self, &r.path)));
+                out.write_str(_remove_dot_segments(_merge_paths(self, &r.path)).as_str());
               }
             );
           }
@@ -1122,7 +1122,7 @@ impl(
     match(
       eff_query,
       .Some(q) => {
-        out.write_string(`?${q}`);
+        out.write_str(`?${q}`.as_str());
       },
       .None => ()
     );
@@ -1131,7 +1131,7 @@ impl(
     match(
       &r.fragment,
       .Some(f) => {
-        out.write_string(`#${f}`);
+        out.write_str(`#${f}`.as_str());
       },
       .None => ()
     );
@@ -1216,37 +1216,37 @@ impl(
           match(
             &self._host,
             .Some(h) => {
-              result = result.concat(`//`);
+              result = result.concat("//");
               match(
                 &self._userinfo,
                 .Some(ui) => {
-                  result = result.concat(&ui.*).concat(`@`);
+                  result = result.concat(ui.*.as_str()).concat("@");
                 },
                 .None => ()
               );
-              result = result.concat(&h.*);
+              result = result.concat(h.*.as_str());
               match(
                 self._port,
                 .Some(p) => {
-                  result = result.concat(`:${p}`);
+                  result = result.concat(`:${p}`.as_str());
                 },
                 .None => ()
               );
             },
             .None => ()
           );
-          result = result.concat(&self._path);
+          result = result.concat(self._path.as_str());
           match(
             &self._query,
             .Some(q) => {
-              result = result.concat(`?`).concat(&q.*);
+              result = result.concat("?").concat(q.*.as_str());
             },
             .None => ()
           );
           match(
             &self._fragment,
             .Some(f) => {
-              result = result.concat(`#`).concat(&f.*);
+              result = result.concat("#").concat(f.*.as_str());
             },
             .None => ()
           );

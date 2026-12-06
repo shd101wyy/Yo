@@ -210,6 +210,7 @@ pragma(Pragma.AllowUnsafe);
 { parse_raw_int, debug_knob } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
 { AnyError } :: import("std/error");
+{ futures_differ, raise_two_futures_in_one_slot } :: import("../async/await-analysis.yo");
 // ---------------------------------------------------------------------------
 // throw_rhs_contains_control_flow_expression_error
 // ---------------------------------------------------------------------------
@@ -3455,6 +3456,11 @@ comptime(${variable_name}) : ${dgc_ty_str}
   // consults cond.yo's branch-group windows to exclude sibling-arm records
   // (sibling arms must not count).
   if(is_mutating_defined_variable, {
+    // A local that holds one future is reassigned another (rejection 2 of
+    // plans/backlog/ALLOCATION_FREE_ASYNC.md §2, E0630).
+    if(futures_differ(&variable_value_type(&updated_variable), &rhs_type), {
+      try(raise_two_futures_in_one_slot(ast_expr_token(&rhs_evaled), &rhs_type));
+    });
     impl_resolved := some_resolution(&variable_value_type(&updated_variable)).is_some();
     if(impl_resolved && has_dominating_branch_init(updated_variable.*.id()), {
       ra_entries := ArrayList(TokenAndError).new();

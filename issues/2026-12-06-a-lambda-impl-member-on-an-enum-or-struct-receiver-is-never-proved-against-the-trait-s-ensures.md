@@ -61,5 +61,5 @@ Tell the copied clauses (the trait's own nodes) from clauses the member
 declares, and register the `impl-inherits` body task for the former, as the
 full-signature shape gets. The test is the reproducer above in `tests/spec/`
 expecting `refuted`, plus the struct and `match` variants and a correct body
-expecting `ok`. RF-2c generates full-signature members, so it does not depend
-on this fix.
+expecting `ok`. RF-2c (parked, `plans/verdicts/VERDICTS-99.md`) would generate
+full-signature members, so it does not depend on this fix.

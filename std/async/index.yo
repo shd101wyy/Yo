@@ -15,11 +15,11 @@
 //! { join_all, race } :: import("std/async");
 //!
 //! handles := ArrayList(JoinHandle(String)).new();
-//! handles.push(io.spawn(fetch_a(io), io));
-//! handles.push(io.spawn(fetch_b(io), io));
-//! results := io.await(join_all(handles, io), io); // ArrayList(Option(String))
-//! h := io.spawn(fetch_a(io), io);
-//! one := io.await(h.join(io), io); // Option(String), from a task too
+//! handles.push(io.spawn(fetch_a(io)));
+//! handles.push(io.spawn(fetch_b(io)));
+//! results := io.await(join_all(handles, io)); // ArrayList(Option(String))
+//! h := io.spawn(fetch_a(io));
+//! one := io.await(h.join(io)); // Option(String), from a task too
 //! ```
 //!
 //! `timeout` and the two-way `select` take FUTURES (§3.13 A4), so they can
@@ -58,11 +58,11 @@ impl(
   JoinHandle(T),
   /// Wait for the task from INSIDE a task: a future that resolves to the
   /// task's result (`.None` if it was aborted) and suspends the awaiting task
-  /// until then — `io.await(h.join(io), io)`. `h.await(io)` returns the same
+  /// until then — `io.await(h.join(io))`. `h.await(io)` returns the same
   /// `Option(T)` but is a blocking poll of the event loop, which is right in
   /// `main` or any plain `fn` and nests the loop inside an `io.async` body
   /// (`YO_ASYNC_STRICT=1` panics there); `join` is the form for a task. In
-  /// `main`, `io.await(h.join(io), io)` and `h.await(io)` are equivalent.
+  /// `main`, `io.await(h.join(io))` and `h.await(io)` are equivalent.
   ///
   /// Joining CONSUMES the handle (plans/archive/VALUES_BY_DEFAULT.md §3.13 A3): the
   /// future owns it, and the result moves out of the task. A result several
@@ -83,7 +83,7 @@ impl(
   generic(T : Type),
   ScopedJoinHandle(T),
   /// Wait for the scoped child: a future that resolves to the child's result
-  /// (`.None` if it was aborted), `io.await(h.join(io), io)`. It consumes
+  /// (`.None` if it was aborted), `io.await(h.join(io))`. It consumes
   /// the handle, which the future holds until the child is terminal:
   /// aborting the joining task aborts the child and waits for it
   /// (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, AFA-4).
@@ -123,7 +123,7 @@ _wait_any :: (fn(tasks : &ArrayList(*void), io : Io) -> IoFuture)({
 /// handle is consumed by its join.
 ///
 /// ```yo
-/// results := io.await(join_all(handles, io), io); // ArrayList(Option(T))
+/// results := io.await(join_all(handles, io)); // ArrayList(Option(T))
 /// ```
 join_all :: (
   fn(generic(T : Type), handles : ArrayList(JoinHandle(T)), io : Io) -> Impl(Future(ArrayList(Option(T))))
@@ -153,7 +153,7 @@ join_all :: (
 /// you). Panics on an empty list.
 ///
 /// ```yo
-/// (w, hs) := io.await(race(handles, io), io);
+/// (w, hs) := io.await(race(handles, io));
 /// ```
 race :: (
   fn(generic(T : Type), handles : ArrayList(JoinHandle(T)), io : Io) -> Impl(Future(Tuple(usize, ArrayList(JoinHandle(T)))))
@@ -319,7 +319,7 @@ _scoped_wait_on :: (fn(generic(U : Type), s : &_Scoped(U), w : &IoFuture) -> uni
 );
 /// A join wait over two scoped tasks: it resolves when either one is
 /// terminal (at once when one already is). The caller awaits it where it is
-/// made: `io.await(_scoped_wait_either(&a, &b, io), io)`.
+/// made: `io.await(_scoped_wait_either(&a, &b, io))`.
 _scoped_wait_either :: (fn(generic(U : Type, V : Type), a : &_Scoped(U), b : &_Scoped(V), io : Io) -> IoFuture)({
   w := IO_future.park(io);
   _scoped_wait_on(a, &w);
@@ -366,7 +366,7 @@ derive(
 /// contract of `std/time/sleep`). Tokio's `time::timeout(d, fut)`.
 ///
 /// ```yo
-/// r := io.await(timeout(rx.recv(io), Duration.from_millis(i64(200)), io), io);
+/// r := io.await(timeout(rx.recv(io), Duration.from_millis(i64(200)), io));
 /// ```
 ///
 /// The operand is a FUTURE, so it may borrow (plans/archive/VALUES_BY_DEFAULT.md
@@ -456,7 +456,7 @@ Selected :: (fn(comptime(A) : Type, comptime(B) : Type) -> comptime(Type))(
 ///
 /// ```yo
 /// match(
-///   io.await(select(rx.recv(io), sleep(u64(50)), io), io),
+///   io.await(select(rx.recv(io), sleep(u64(50)), io)),
 ///   .Some(.First(msg)) => handle(msg),
 ///   .Some(.Second(_)) => println("idle"),
 ///   .None => ()
@@ -477,7 +477,7 @@ select :: (
     // from outliving this future.
     (ha : JoinHandle(A)) = unsafe(io.spawn(first));
     mut(a) := _scope(ha);
-    (hb : JoinHandle(B)) = unsafe(io.spawn(second, io));
+    (hb : JoinHandle(B)) = unsafe(io.spawn(second));
     mut(b) := _scope(hb);
     // 0: undecided, 1: the first completed, 2: the second, 3: both aborted.
     (mut(decided) : u8) = u8(0);
@@ -504,7 +504,7 @@ select :: (
           if(sb != FutureState.Aborted, {
             _scoped_wait_on(&b, &w);
           });
-          _w := io.await(w, io);
+          _w := io.await(w);
         }
       );
     });
@@ -516,8 +516,8 @@ select :: (
     if(decided != u8(2), {
       _scoped_abort(&b);
     });
-    ra := io.await(_scoped_join(&mut a, io), io);
-    rb := io.await(_scoped_join(&mut b, io), io);
+    ra := io.await(_scoped_join(&mut a, io));
+    rb := io.await(_scoped_join(&mut b, io));
     cond(
       (decided == u8(1)) => match(ra, .Some(v) => .Some(.First(v)), .None => .None),
       (decided == u8(2)) => match(rb, .Some(v) => .Some(.Second(v)), .None => .None),

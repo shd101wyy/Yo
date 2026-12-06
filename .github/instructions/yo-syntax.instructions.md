@@ -48,10 +48,10 @@ io.async((io : Io) => { cond(done => .Ok(()), true => .Err(e)) }) // a block yie
   `ctl` field such as `Exception.throw`.
 - Inside `quote(...)`: `unquote(expr)` and `unquote_splicing(exprs)` (words only; `#(expr)` / `...#(exprs)`
   are lex errors naming the word). Dynamic field access groups after the dot: `value.(unquote(field_expr))`.
-- **Defining a macro** (a `quote(...)` parameter or `unquote(...)` return type) requires
-  `pragma(Pragma.AllowMacroDef);` at the top of the file, std included (`is_macro_def_capable_file`,
-  `src/evaluator/memory-safety.yo`; `plans/reference/MACRO_POLICY.md`). Calling macros and working with
-  quoted `Expr` values is ungated. There is no std `try` macro: match on the `Result`.
+- **No macro functions**: a `quote(...)` parameter (also spelled `:(x)`), a variadic `...(quote(name))`
+  and an `unquote(...)` or `quote(...)` result, labeled or not, are E0011 in every function signature
+  (`macro_signature_error`, `src/evaluator/types/function.yo`). Working with quoted `Expr` values in
+  comptime functions is unaffected (`plans/backlog/REMOVE_MACROS.md`, RM-1).
 - `impl(...)` at top level is a statement and needs its trailing `;` (without it the next line fails as a
   paren-less call, E0008).
 
@@ -311,7 +311,8 @@ Tagged :: (fn(comptime(T) : Type) -> comptime(Type))(
 - The marker is recorded by the name's token (`register_mut_binding` / `is_mut_binding`, `src/expr.yo`;
   checks `binding_require_mut` / `place_require_mut`, `src/evaluator/utils.yo`). The rule for bindings
   below module level is not enforced in `src/`, `scripts/`, the root `build.yo`, fetched dependencies and
-  macro expansions (`is_global_mut_rule_exempt`, `src/evaluator/memory-safety.yo`). `yo fix <path>` wraps
+  compiler-synthesized code, `auto-generated://` (`is_global_mut_rule_exempt`,
+  `src/evaluator/memory-safety.yo`). `yo fix <path>` wraps
   one written binding per pass; `YO_AUDIT_MUT_BINDINGS=1` prints every write without rejecting.
 - **Module-level runtime bindings:** `mut(G) := v`, `(mut(G) : T) = v`, `thread_local(mut(x)) := v`,
   `(thread_local(mut(x)) : T) = v`. A write to an unmarked global is E0917 (reassignment, a field/element
@@ -414,8 +415,8 @@ Tagged :: (fn(comptime(T) : Type) -> comptime(Type))(
   (`xs.push(xs.len())`), as is a write to a disjoint field. Move a copy (`eat(a.clone())`) or compute the
   later argument first (`k := reset(&mut p); peek(&p.s, k)`).
 - Two lends of one call may not overlap when one is `&mut` and both are rooted at the same value local
-  (either order): `s.push_string(&s)`, `f(&mut p, &p.name)`, `f(&mut p.name, &p)` — copy one side first
-  (`t := s.clone(); s.push_string(&t)`). Two `&` lends and disjoint fields pass; an `Rc` root is not a value
+  (either order): `s.push_str(s.as_str())`, `f(&mut p, &p.name)`, `f(&mut p.name, &p)` — copy one side first
+  (`t := s.clone(); s.push_str(t.as_str())`). Two `&` lends and disjoint fields pass; an `Rc` root is not a value
   root (`_check_call_value_root_overlap`, `src/evaluator/calls/function.yo`).
 
 ### `&mut` parameters
@@ -1203,7 +1204,7 @@ q := (x + i32(1)); // runtime add: ABORTS (use x.wrapping_add(i32(1)) to wrap)
 - Safe without a wrap: `addr_of(x)`, passing/storing/returning pointers, pointer comparison (`==`, `<`, …:
   address identity), pointer-type casts (`(*u8)(p)`), and `asm(...)` / `extern(...)` / `c_include(...)`
   declarations (the declaration is the marker; the pragma is the file gate). `auto-generated://` code
-  (macro and derive expansions) bypasses the per-call wrap.
+  (a derive rule's output, a builtin's lowering) bypasses the per-call wrap.
 - **`addr_of` of a `&T` parameter** (`self : &Self` included), or of a place inside it, is E0921: the
   parameter is passed as a copy (`fn_param_is_ptr_borrow`), so the pointer would dangle. Take `x : *T` (the
   caller passes `addr_of(place)`) or `x : &mut T`. A projection's `&T` parameter is a pointer and keeps
