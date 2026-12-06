@@ -5,7 +5,7 @@ pragma(Pragma.SkipWasm32Emscripten); // no network stack in WASM
 pragma(Pragma.SkipWasm32Wasi); // no network stack in WASM
 pragma(Pragma.SkipWindows); // std/http pulls in TlsStream → openssl/ssl.h, absent on the Windows runners (same gate as http.test.yo)
 pragma(Pragma.AllowUnsafe);
-{ assert } :: import("std/assert");
+{ assert, panic } :: import("std/assert");
 { HttpServer, HttpRequest, HttpResponse, HttpMethod, fetch, fetch_with, FetchOptions, parse_request, HeaderMap, StatusCode } :: import("std/http");
 { TcpStream } :: import("std/net/tcp");
 { SocketAddr } :: import("std/net/addr");
@@ -28,13 +28,18 @@ _echo :: (fn(req : &HttpRequest) -> HttpResponse)({
   HttpResponse.with_status(StatusCode.OK()).header(`X-Echo`, `yes`).with_body(`${req.method.to_string()} ${req.path} tag=${tag} body=[${req.body}]`)
 });
 // Read one full response off a raw stream (until the server closes).
-_read_all :: (fn(stream : &TcpStream, io : Io) -> Impl(Future(String, IoExn)))(
-  io.async({ stream : &stream.* }(e : IoExn) => {
+_read_all :: (fn(stream : &TcpStream, io : Io) -> Impl(Future(String)))(
+  io.async({ stream : &stream.* }(io : Io) => {
+    exn := Exception(
+      throw : (
+        err -> { panic(`_read_all: unexpected exception: ${err.*.to_string()}`) }
+      )
+    );
     mut(out) := ArrayList(u8).new();
     buf := (*u8)(malloc(usize(4096)).unwrap());
     mut(done) := false;
     while(!done, {
-      n := match(e.io.await(stream.read(buf, usize(4096), e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+      n := match(io.await(stream.read(buf, usize(4096), io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
       cond(
         (n == usize(0)) => {
           done = true;
@@ -55,14 +60,19 @@ _read_all :: (fn(stream : &TcpStream, io : Io) -> Impl(Future(String, IoExn)))(
 // Send one raw request on a fresh connection and read the whole response.
 // The write count is asserted so a short `send` shows up as a failure here
 // rather than as the server waiting forever for the rest of the body.
-_raw_exchange :: (fn(port : u16, request : &String, io : Io) -> Impl(Future(String, IoExn)))({
+_raw_exchange :: (fn(port : u16, request : &String, io : Io) -> Impl(Future(String)))({
   owned_request := request.clone();
-  io.async(e => {
-    s := match(e.io.await(TcpStream.connect(SocketAddr.loopback(port), e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-    w := match(e.io.await(s.write_string(&owned_request, e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  io.async((io : Io) => {
+    exn := Exception(
+      throw : (
+        err -> { panic(`_raw_exchange: unexpected exception: ${err.*.to_string()}`) }
+      )
+    );
+    s := match(io.await(TcpStream.connect(SocketAddr.loopback(port), io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+    w := match(io.await(s.write_string(&owned_request, io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
     assert(w == owned_request.len(), `short write: ${w} of ${owned_request.len()} bytes`);
-    raw := e.io.await(_read_all(&s, e.io), e);
-    match(e.io.await(s.close(e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    raw := io.await(_read_all(&s, io));
+    match(io.await(s.close(io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
     raw
   })
 });
@@ -111,10 +121,7 @@ test("bytes pipelined after a body-less request are not its body", {
   ioe := IoExn(io : io, exn : exn);
   server := io.await(HttpServer.bind(SocketAddr.loopback(u16(19983)), io)).expect("unexpected error");
   task := io.spawn(server.clone().serve_once(_echo, io));
-  raw := io.await(
-    _raw_exchange(u16(19983), `GET /first HTTP/1.1\r\nHost: h\r\n\r\nGET /smuggled HTTP/1.1\r\nHost: h\r\n\r\n`, io),
-    IoExn(io : io, exn : exn)
-  );
+  raw := io.await(_raw_exchange(u16(19983), `GET /first HTTP/1.1\r\nHost: h\r\n\r\nGET /smuggled HTTP/1.1\r\nHost: h\r\n\r\n`, io));
   assert(raw.contains(`body=[]`), `the pipelined bytes leaked into the body: ${raw}`);
   assert(!raw.contains(`/smuggled`), `the smuggled request line reached the handler: ${raw}`);
   task.await(io);
@@ -179,7 +186,7 @@ test("a chunked request body is decoded before the handler sees it", {
   task := io.spawn(server.clone().serve_once(_echo, io));
   s := io.await(TcpStream.connect(SocketAddr.loopback(u16(19972)), io)).expect("unexpected error");
   _w := match(ioe.io.await(s.write_string(`PUT /c HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n`, io)), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-  raw := io.await(_read_all(&s, io), ioe);
+  raw := io.await(_read_all(&s, io));
   assert(raw.starts_with(`HTTP/1.1 200 OK\r\n`), `status line: ${raw}`);
   assert(raw.ends_with(`PUT /c tag=- body=[abcde]`), `decoded body reached the handler: ${raw}`);
   match(ioe.io.await(s.close(io)), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
@@ -207,7 +214,7 @@ test("a request that does not parse gets 400 with the reason, handler not called
   );
   s := io.await(TcpStream.connect(SocketAddr.loopback(u16(19973)), io)).expect("unexpected error");
   _w := match(ioe.io.await(s.write_string(`BREW /pot HTTP/1.1\r\nHost: x\r\n\r\n`, io)), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-  raw := io.await(_read_all(&s, io), ioe);
+  raw := io.await(_read_all(&s, io));
   assert(raw.starts_with(`HTTP/1.1 400 Bad Request\r\n`), `status line: ${raw}`);
   assert(raw.contains(`Unknown method: BREW`), `reason in body: ${raw}`);
   assert(called.*.with(l => l.len()) == usize(0), "handler must not run for a malformed request");
@@ -329,23 +336,23 @@ test("Content-Length framing: OWS after the colon is optional, and only a real f
   body := _big_body();
   want := `12000|23456789`;
   // No OWS at all — the shape that used to lose the value's first digit.
-  r1 := io.await(_raw_exchange(u16(19980), `POST /nows HTTP/1.1\r\nHost: x\r\nContent-Length:12000\r\n\r\n${body}`, io), IoExn(io : io, exn : exn));
+  r1 := io.await(_raw_exchange(u16(19980), `POST /nows HTTP/1.1\r\nHost: x\r\nContent-Length:12000\r\n\r\n${body}`, io));
   assert(r1.ends_with(&want), `Content-Length:12000 (no OWS): ${r1}`);
   // More than one space.
-  r2 := io.await(_raw_exchange(u16(19980), `POST /spaces HTTP/1.1\r\nHost: x\r\nContent-Length:   12000\r\n\r\n${body}`, io), IoExn(io : io, exn : exn));
+  r2 := io.await(_raw_exchange(u16(19980), `POST /spaces HTTP/1.1\r\nHost: x\r\nContent-Length:   12000\r\n\r\n${body}`, io));
   assert(r2.ends_with(&want), `Content-Length:   12000 (three spaces): ${r2}`);
   // A tab is OWS too.
-  r3 := io.await(_raw_exchange(u16(19980), `POST /tab HTTP/1.1\r\nHost: x\r\nContent-Length:\t12000\r\n\r\n${body}`, io), IoExn(io : io, exn : exn));
+  r3 := io.await(_raw_exchange(u16(19980), `POST /tab HTTP/1.1\r\nHost: x\r\nContent-Length:\t12000\r\n\r\n${body}`, io));
   assert(r3.ends_with(&want), `Content-Length:<TAB>12000: ${r3}`);
   // Trailing OWS is not part of the value.
-  r4 := io.await(_raw_exchange(u16(19980), `POST /trailing HTTP/1.1\r\nHost: x\r\nContent-Length: 12000 \t \r\n\r\n${body}`, io), IoExn(io : io, exn : exn));
+  r4 := io.await(_raw_exchange(u16(19980), `POST /trailing HTTP/1.1\r\nHost: x\r\nContent-Length: 12000 \t \r\n\r\n${body}`, io));
   assert(r4.ends_with(&want), `Content-Length: 12000<SP><TAB><SP>: ${r4}`);
   // A DIFFERENT field whose name ends in the one we want must not supply the
   // framing — a field name has to START its line.
-  r5 := io.await(_raw_exchange(u16(19980), `POST /hijack HTTP/1.1\r\nX-Content-Length: 3\r\nContent-Length: 12000\r\n\r\n${body}`, io), IoExn(io : io, exn : exn));
+  r5 := io.await(_raw_exchange(u16(19980), `POST /hijack HTTP/1.1\r\nX-Content-Length: 3\r\nContent-Length: 12000\r\n\r\n${body}`, io));
   assert(r5.ends_with(&want), `X-Content-Length must not frame the body: ${r5}`);
   // The canonical spelling still works (baseline against over-rejection).
-  r6 := io.await(_raw_exchange(u16(19980), `POST /last HTTP/1.1\r\nHost: x\r\nContent-Length: 12000\r\n\r\n${body}`, io), IoExn(io : io, exn : exn));
+  r6 := io.await(_raw_exchange(u16(19980), `POST /last HTTP/1.1\r\nHost: x\r\nContent-Length: 12000\r\n\r\n${body}`, io));
   assert(r6.ends_with(&want), `Content-Length: 12000 (canonical): ${r6}`);
   task.await(io);
   match(ioe.io.await(server.close(io)), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
@@ -378,15 +385,9 @@ test("only a real Transfer-Encoding field line turns on chunked decoding", {
       HttpResponse.with_status(StatusCode.OK()).with_body(`${req.path} body=[${req.body}]`)
     }, io)
   );
-  r1 := io.await(
-    _raw_exchange(u16(19981), `POST /transfer-encoding:chunked HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\nzz`, io),
-    IoExn(io : io, exn : exn)
-  );
+  r1 := io.await(_raw_exchange(u16(19981), `POST /transfer-encoding:chunked HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\nzz`, io));
   assert(r1.ends_with(`/transfer-encoding:chunked body=[zz]`), `a request target is not a header field: ${r1}`);
-  r2 := io.await(
-    _raw_exchange(u16(19981), `POST /xte HTTP/1.1\r\nX-Transfer-Encoding: chunked\r\nContent-Length: 2\r\n\r\nzz`, io),
-    IoExn(io : io, exn : exn)
-  );
+  r2 := io.await(_raw_exchange(u16(19981), `POST /xte HTTP/1.1\r\nX-Transfer-Encoding: chunked\r\nContent-Length: 2\r\n\r\nzz`, io));
   assert(r2.ends_with(`/xte body=[zz]`), `X-Transfer-Encoding is a different field: ${r2}`);
   task.await(io);
   match(ioe.io.await(server.close(io)), .Ok(v) => v, .Err(err) => ioe.exn.throw(err));
@@ -422,7 +423,7 @@ test("a request with an unreadable Content-Length gets 400 and serve keeps servi
   );
   s := io.await(TcpStream.connect(SocketAddr.loopback(u16(19976)), io)).expect("unexpected error");
   _w := match(ioe.io.await(s.write_string(`POST /x HTTP/1.1\r\nHost: x\r\nContent-Length: abc\r\n\r\n`, io)), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-  raw := io.await(_read_all(&s, io), ioe);
+  raw := io.await(_read_all(&s, io));
   assert(raw.starts_with(`HTTP/1.1 400 Bad Request\r\n`), `status line: ${raw}`);
   assert(raw.contains(`Content-Length`), `reason names the header: ${raw}`);
   match(ioe.io.await(s.close(io)), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
@@ -460,7 +461,7 @@ test("a request over max_request_bytes gets 413 and serve keeps serving", {
   s := io.await(TcpStream.connect(SocketAddr.loopback(u16(19977)), io)).expect("unexpected error");
   big := `GET /aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa HTTP/1.1\r\nHost: x\r\n\r\n`;
   _w := match(ioe.io.await(s.write_string(&big, io)), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
-  raw := io.await(_read_all(&s, io), ioe);
+  raw := io.await(_read_all(&s, io));
   assert(raw.starts_with(`HTTP/1.1 413 `), `status line: ${raw}`);
   match(ioe.io.await(s.close(io)), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
   r := io.await(fetch(`http://127.0.0.1:19977/last`, io)).expect("unexpected error");

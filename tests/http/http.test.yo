@@ -226,13 +226,18 @@ _ends_headers :: (fn(b : &ArrayList(u8)) -> bool)({
 // queue turn a later `close()` into an RST, which discards the response the
 // client has not read yet. Both make a server that answers correctly look like
 // one that did not.
-_read_request :: (fn(stream : &TcpStream, io : Io) -> Impl(Future(String, IoExn)))(
-  io.async({ stream : &stream.* }(e : IoExn) => {
+_read_request :: (fn(stream : &TcpStream, io : Io) -> Impl(Future(String)))(
+  io.async({ stream : &stream.* }(io : Io) => {
+    exn := Exception(
+      throw : (
+        err -> { panic(`_read_request: unexpected exception: ${err.*.to_string()}`) }
+      )
+    );
     buf := (*u8)(malloc(usize(4096)).unwrap());
     mut(bytes) := ArrayList(u8).new();
     mut(eof) := false;
     while(!eof && !_ends_headers(&bytes), {
-      n := match(e.io.await(stream.read(buf, usize(4096), e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+      n := match(io.await(stream.read(buf, usize(4096), io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
       cond(
         (n == usize(0)) => {
           eof = true;
@@ -257,19 +262,24 @@ _read_request :: (fn(stream : &TcpStream, io : Io) -> Impl(Future(String, IoExn)
 // `Rc`'s payload is read-only through the handle (decision 46).
 _serve_scripted :: (
   fn(sink(listener) : TcpListener, responses : ArrayList(String), seen : Rc(RefCell(ArrayList(String))), io : Io) ->
-    Impl(Future(unit, IoExn))
+    Impl(Future(unit))
 )(
-  io.async({ listener, responses, seen : Rc.clone(seen) }(e : IoExn) => {
+  io.async({ listener, responses, seen : Rc.clone(seen) }(io : Io) => {
+    exn := Exception(
+      throw : (
+        err -> { panic(`_serve_scripted: unexpected exception: ${err.*.to_string()}`) }
+      )
+    );
     mut(k) := usize(0);
     while(k < responses.len(), {
-      s := match(e.io.await(listener.accept(e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-      req := e.io.await(_read_request(&s, e.io), e);
+      s := match(io.await(listener.accept(io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+      req := io.await(_read_request(&s, io));
       seen.*.with_mut(xs => xs.push(req.clone()));
       // `write_string`'s future borrows its argument, which therefore
       // cannot be an element of a list: copy it out first.
       reply := responses(k).clone();
-      _w := match(e.io.await(s.write_string(&reply, e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-      match(e.io.await(s.close(e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+      _w := match(io.await(s.write_string(&reply, io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+      match(io.await(s.close(io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
       k = (k + usize(1));
     });
     return(());
@@ -282,14 +292,6 @@ _ok_body :: (fn(body : &String) -> String)(
   `HTTP/1.1 200 OK\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n${body}`
 );
 test("fetch follows redirects, resolving relative and absolute-path Locations", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, `unexpected exception: ${err.*.to_string()}`);
-        unwind(());
-      }
-    )
-  );
   addr := SocketAddr.loopback(u16(19960));
   listener := io.await(TcpListener.bind(addr, io)).expect("unexpected error");
   mut(responses) := ArrayList(String).new();
@@ -297,7 +299,7 @@ test("fetch follows redirects, resolving relative and absolute-path Locations", 
   responses.push(_redirect_to(`/final`)); // absolute path → /final
   responses.push(_ok_body(`done`));
   seen := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
-  server := io.spawn(_serve_scripted(listener, responses, Rc.clone(seen), io), IoExn(io : io, exn : exn));
+  server := io.spawn(_serve_scripted(listener, responses, Rc.clone(seen), io));
   resp := io.await(fetch_with(`http://127.0.0.1:19960/dir/start`, FetchOptions.new(), io)).expect("unexpected error");
   assert(resp.status == StatusCode.OK(), `final status should be 200, got ${resp.status}`);
   assert(resp.body == "done", `final body should be the last hop's, got "${resp.body}"`);
@@ -324,7 +326,7 @@ test("fetch is a TooManyRedirects Err past max_redirects", {
   responses.push(_redirect_to(`/again`));
   responses.push(_redirect_to(`/again`));
   seen := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
-  server := io.spawn(_serve_scripted(listener, responses, seen, io), IoExn(io : io, exn : exn));
+  server := io.spawn(_serve_scripted(listener, responses, seen, io));
   // max_redirects 2: hop 0 → hop 1 → hop 2 is the third 3xx, one too many.
   opts := FetchOptions.new().with_max_redirects(usize(2));
   _r := match(
@@ -352,7 +354,7 @@ test("fetch with max_redirects 0 returns the 3xx verbatim", {
   mut(responses) := ArrayList(String).new();
   responses.push(_redirect_to(`/elsewhere`));
   seen := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
-  server := io.spawn(_serve_scripted(listener, responses, Rc.clone(seen), io), IoExn(io : io, exn : exn));
+  server := io.spawn(_serve_scripted(listener, responses, Rc.clone(seen), io));
   opts := FetchOptions.new().with_max_redirects(usize(0));
   resp := io.await(fetch_with(`http://127.0.0.1:19962/start`, &opts, io)).expect("unexpected error");
   assert(resp.status == StatusCode.FOUND(), `the 3xx itself should come back, got ${resp.status}`);
@@ -381,7 +383,7 @@ test("fetch is a ResponseTooLarge Err past max_response_bytes", {
   mut(responses) := ArrayList(String).new();
   responses.push(_ok_body(&body));
   seen := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
-  server := io.spawn(_serve_scripted(listener, responses, seen, io), IoExn(io : io, exn : exn));
+  server := io.spawn(_serve_scripted(listener, responses, seen, io));
   opts := FetchOptions.new().with_max_response_bytes(usize(100));
   _r := match(
     io.await(fetch_with(`http://127.0.0.1:19963/big`, &opts, io)),
@@ -404,12 +406,17 @@ test("fetch default response ceiling is 64 MiB and 0 lifts it", {
 });
 // A server that accepts and then never answers — the case a deadline exists
 // for: fetch is parked inside a read that will not return on its own.
-_serve_silent :: (fn(sink(listener) : TcpListener, hold : Duration, io : Io) -> Impl(Future(unit, IoExn)))(
-  io.async({ listener, hold }(e : IoExn) => {
-    s := match(e.io.await(listener.accept(e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-    _req := e.io.await(_read_request(&s, e.io), e);
-    e.io.await(sleep(hold, e.io));
-    match(e.io.await(s.close(e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+_serve_silent :: (fn(sink(listener) : TcpListener, hold : Duration, io : Io) -> Impl(Future(unit)))(
+  io.async({ listener, hold }(io : Io) => {
+    exn := Exception(
+      throw : (
+        err -> { panic(`_serve_silent: unexpected exception: ${err.*.to_string()}`) }
+      )
+    );
+    s := match(io.await(listener.accept(io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+    _req := io.await(_read_request(&s, io));
+    io.await(sleep(hold, io));
+    match(io.await(s.close(io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
     return(());
   })
 );
@@ -425,7 +432,7 @@ test("fetch is a Timeout Err when the server never answers", {
   );
   addr := SocketAddr.loopback(u16(19964));
   listener := io.await(TcpListener.bind(addr, io)).expect("bind the test listener");
-  server := io.spawn(_serve_silent(listener, Duration.from_millis(i64(400)), io), IoExn(io : io, exn : exn));
+  server := io.spawn(_serve_silent(listener, Duration.from_millis(i64(400)), io));
   opts := FetchOptions.new().with_timeout(Duration.from_millis(i64(100)));
   _r := match(
     io.await(fetch_with(`http://127.0.0.1:19964/hang`, &opts, io)),
@@ -488,7 +495,7 @@ test("fetch decodes a chunked body (sizes, extensions and trailers stripped)", {
   // and sizes use UPPER-case hex — both legal per RFC 9112 §7.1.
   responses.push(`HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n7;ext=1\r\nhello, \r\nA\r\nchunked!!!\r\n0\r\n\r\n`);
   seen := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
-  server := io.spawn(_serve_scripted(listener, responses, seen, io), IoExn(io : io, exn : exn));
+  server := io.spawn(_serve_scripted(listener, responses, seen, io));
   r1 := io.await(fetch_with(`http://127.0.0.1:19965/one`, FetchOptions.new(), io)).expect("unexpected error");
   assert(r1.status == StatusCode.OK(), `status ${r1.status}`);
   assert(r1.body == "hello, chunked world — 16+ bytes so a size needs two hex digits", `decoded body, got "${r1.body}"`);
@@ -512,20 +519,13 @@ test("a malformed chunk size is a typed HttpError, not a garbage body", {
       }
     )
   );
-  // Capture-free by design (handlers are frame-bound): it can only unwind.
-  chunk_exn := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
-  );
+
   addr := SocketAddr.loopback(u16(19966));
   listener := io.await(TcpListener.bind(addr, io)).expect("unexpected error");
   mut(responses) := ArrayList(String).new();
   responses.push(`HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\nzz\r\nhello\r\n0\r\n\r\n`);
   seen := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
-  server := io.spawn(_serve_scripted(listener, responses, Rc.clone(seen), io), IoExn(io : io, exn : exn));
+  server := io.spawn(_serve_scripted(listener, responses, Rc.clone(seen), io));
   client := io.spawn(fetch_with(`http://127.0.0.1:19966/bad`, FetchOptions.new(), io));
   outcome := client.await(io);
   server.await(io);
@@ -554,7 +554,7 @@ test("fetch is an Other Err on a garbage status line, and the aborted task dispo
   mut(responses) := ArrayList(String).new();
   responses.push(`garbage\r\n\r\n`);
   seen := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
-  server := io.spawn(_serve_scripted(listener, responses, Rc.clone(seen), io), IoExn(io : io, exn : exn));
+  server := io.spawn(_serve_scripted(listener, responses, Rc.clone(seen), io));
   (mut(outcome) : Option(Result(HttpResponse, AnyError))) = Option(Result(HttpResponse, AnyError)).None;
   {
     client := io.spawn(fetch_with(`http://127.0.0.1:19967/garbage`, FetchOptions.new(), io));
@@ -593,7 +593,7 @@ test("fetch round-trips a binary body byte-for-byte", {
   mut(responses) := ArrayList(String).new();
   responses.push(`HTTP/1.1 200 OK\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n${body}`);
   seen := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
-  server := io.spawn(_serve_scripted(listener, responses, seen, io), IoExn(io : io, exn : exn));
+  server := io.spawn(_serve_scripted(listener, responses, seen, io));
   r := io.await(fetch_with(`http://127.0.0.1:19968/bin`, FetchOptions.new(), io)).expect("unexpected error");
   server.await(io);
   assert(r.status == StatusCode.OK(), "200");
@@ -626,40 +626,39 @@ test("fetch round-trips a binary body byte-for-byte", {
 // separately, so whether they reach the client in a single `read` is the
 // platform's write-coalescing decision — which is exactly how the over-read
 // below hid: it failed on one CI runner and passed on the other five.
-_serve_one_write :: (fn(sink(listener) : TcpListener, payload : String, io : Io) -> Impl(Future(unit, IoExn)))(
-  io.async({ listener, payload }(e : IoExn) => {
-    s := match(e.io.await(listener.accept(e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-    _req := e.io.await(_read_request(&s, e.io), e);
-    _w := match(e.io.await(s.write_string(&payload, e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-    match(e.io.await(s.close(e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+_serve_one_write :: (fn(sink(listener) : TcpListener, payload : String, io : Io) -> Impl(Future(unit)))(
+  io.async({ listener, payload }(io : Io) => {
+    exn := Exception(
+      throw : (
+        err -> { panic(`_serve_one_write: unexpected exception: ${err.*.to_string()}`) }
+      )
+    );
+    s := match(io.await(listener.accept(io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+    _req := io.await(_read_request(&s, io));
+    _w := match(io.await(s.write_string(&payload, io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+    match(io.await(s.close(io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
     return(());
   })
 );
 _serve_then_trailing :: (
   fn(sink(listener) : TcpListener, response : String, trailing : String, io : Io) ->
-    Impl(Future(unit, IoExn))
+    Impl(Future(unit))
 )(
-  io.async({ listener, response, trailing }(e : IoExn) => {
-    s := match(e.io.await(listener.accept(e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-    _req := e.io.await(_read_request(&s, e.io), e);
-    _w := match(e.io.await(s.write_string(&response, e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-    _t := match(e.io.await(s.write_string(&trailing, e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
-    match(e.io.await(s.close(e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+  io.async({ listener, response, trailing }(io : Io) => {
+    exn := Exception(
+      throw : (
+        err -> { panic(`_serve_then_trailing: unexpected exception: ${err.*.to_string()}`) }
+      )
+    );
+    s := match(io.await(listener.accept(io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+    _req := io.await(_read_request(&s, io));
+    _w := match(io.await(s.write_string(&response, io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+    _t := match(io.await(s.write_string(&trailing, io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+    match(io.await(s.close(io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
     return(());
   })
 );
 test("a kept-alive response is framed by a Content-Length written without OWS", {
-  // Capture-free by design (handlers are frame-bound): it can only unwind — so
-  // it PRINTS first. A silent unwind here reaches the assertion below as a bare
-  // `.None`, which says the test failed but not what threw.
-  report_exn := Exception(
-    throw : (
-      err -> {
-        println(`  [no-OWS client] ${err.*.to_string()}`);
-        unwind(());
-      }
-    )
-  );
   addr := SocketAddr.loopback(u16(19969));
   listener := io.await(TcpListener.bind(addr, io)).expect("unexpected error");
   server := io.spawn(
@@ -668,8 +667,7 @@ test("a kept-alive response is framed by a Content-Length written without OWS", 
       `HTTP/1.1 200 OK\r\nContent-Length:5\r\n\r\nhello`,
       `TRAILING-MUST-NOT-BE-READ`,
       io
-    ),
-    IoExn(io : io, exn : report_exn)
+    )
   );
   client := io.spawn(
     fetch_with(`http://127.0.0.1:19969/nows`, FetchOptions.new(), io)
@@ -682,15 +680,6 @@ test("a kept-alive response is framed by a Content-Length written without OWS", 
   );
 });
 test("only a real Content-Length field line frames a kept-alive response", {
-  // Capture-free by design (handlers are frame-bound): prints, then unwinds.
-  report_exn := Exception(
-    throw : (
-      err -> {
-        println(`  [X-CL client] ${err.*.to_string()}`);
-        unwind(());
-      }
-    )
-  );
   addr := SocketAddr.loopback(u16(19975));
   listener := io.await(TcpListener.bind(addr, io)).expect("unexpected error");
   // `X-Content-Length` ENDS with the name we want; the old unanchored match
@@ -701,8 +690,7 @@ test("only a real Content-Length field line frames a kept-alive response", {
       `HTTP/1.1 200 OK\r\nX-Content-Length: 99\r\nContent-Length: 5\r\n\r\nhello`,
       `TRAILING-MUST-NOT-BE-READ`,
       io
-    ),
-    IoExn(io : io, exn : report_exn)
+    )
   );
   client := io.spawn(
     fetch_with(`http://127.0.0.1:19975/hijack`, FetchOptions.new(), io)
@@ -719,21 +707,9 @@ test("only a real Content-Length field line frames a kept-alive response", {
 // peer sent after the body were handed on AS body — response smuggling, and a
 // heisenbug, because it only shows when the two writes coalesce into one read.
 test("bytes after a Content-Length body are not part of the body", {
-  // Capture-free by design (handlers are frame-bound): prints, then unwinds.
-  report_exn := Exception(
-    throw : (
-      err -> {
-        println(`  [smuggle client] ${err.*.to_string()}`);
-        unwind(());
-      }
-    )
-  );
   addr := SocketAddr.loopback(u16(19982));
   listener := io.await(TcpListener.bind(addr, io)).expect("unexpected error");
-  server := io.spawn(
-    _serve_one_write(listener, `HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhelloHTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nbad`, io),
-    IoExn(io : io, exn : report_exn)
-  );
+  server := io.spawn(_serve_one_write(listener, `HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhelloHTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nbad`, io));
   client := io.spawn(
     fetch_with(`http://127.0.0.1:19982/smuggle`, FetchOptions.new(), io)
   );
@@ -765,7 +741,7 @@ test("an unreadable Content-Length is a typed HttpError, not a silent absence", 
   responses.push(`HTTP/1.1 200 OK\r\nContent-Length: -5\r\nConnection: close\r\n\r\nhello`);
   responses.push(`HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 9\r\nConnection: close\r\n\r\nhello`);
   seen := Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
-  server := io.spawn(_serve_scripted(listener, responses, Rc.clone(seen), io), IoExn(io : io, exn : exn));
+  server := io.spawn(_serve_scripted(listener, responses, Rc.clone(seen), io));
   r1 := io.await(fetch_with(`http://127.0.0.1:19976/garbage`, FetchOptions.new(), io));
   r2 := io.await(fetch_with(`http://127.0.0.1:19976/negative`, FetchOptions.new(), io));
   r3 := io.await(fetch_with(`http://127.0.0.1:19976/conflict`, FetchOptions.new(), io));
@@ -1033,19 +1009,24 @@ _ka_one_shot :: (fn(mode : i32) -> bool)(
 );
 // One connection: read framed requests off it and answer each one, until the
 // peer closes (an empty framed message is EOF) or the mode says to stop.
-_ka_conn :: (fn(stream : &TcpStream, mode : i32, stats : _KaStats, io : Io) -> Impl(Future(unit, IoExn)))(
-  io.async({ stream : &stream.*, mode, stats }(e : IoExn) => {
+_ka_conn :: (fn(stream : &TcpStream, mode : i32, stats : _KaStats, io : Io) -> Impl(Future(unit)))(
+  io.async({ stream : &stream.*, mode, stats }(io : Io) => {
+    exn := Exception(
+      throw : (
+        err -> { panic(`_ka_conn: unexpected exception: ${err.*.to_string()}`) }
+      )
+    );
     // ONE carry list for the whole connection: a single `read` can deliver
     // the end of this request and the start of the next.
     carry := Rc.new(RefCell(ArrayList(u8)).new(ArrayList(u8).new()));
     mut(open) := true;
     while(open, {
       framed := match(
-        e.io.await(
-          _wire.read_http_message_buffered(stream, usize(0), _wire.MessageKind.Request, &carry, e.io)
+        io.await(
+          _wire.read_http_message_buffered(stream, usize(0), _wire.MessageKind.Request, &carry, io)
         ),
         .Ok(v) => v,
-        .Err(err) => e.exn.throw(err)
+        .Err(err) => exn.throw(err)
       );
       raw := match(framed, .Ok(x) => x, .Err(_) => String.new());
       (mut(answer) : String) = String.new();
@@ -1070,7 +1051,7 @@ _ka_conn :: (fn(stream : &TcpStream, mode : i32, stats : _KaStats, io : Io) -> I
       );
       cond(
         !answer.is_empty() => {
-          _w := match(e.io.await(stream.write_string(&answer, e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+          _w := match(io.await(stream.write_string(&answer, io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
         },
         true => ()
       );
@@ -1086,34 +1067,44 @@ _ka_conn :: (fn(stream : &TcpStream, mode : i32, stats : _KaStats, io : Io) -> I
     // `_ka_serve` at the end. Every other mode closes here.
     cond(
       (mode == _KA_HALF_CLOSE) => {
-        match(e.io.await(stream.shutdown(.Write, e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+        match(io.await(stream.shutdown(.Write, io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
       },
       true => ()
     );
     cond(
       (mode != _KA_HALF_CLOSE) => {
-        match(e.io.await(stream.close(e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+        match(io.await(stream.close(io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
       },
       true => ()
     );
     ()
   })
 );
-_ka_bind :: (fn(port : u16, io : Io) -> Impl(Future(TcpListener, IoExn)))(
-  io.async(e => {
-    listener := match(e.io.await(TcpListener.bind(SocketAddr.loopback(port), e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+_ka_bind :: (fn(port : u16, io : Io) -> Impl(Future(TcpListener)))(
+  io.async((io : Io) => {
+    exn := Exception(
+      throw : (
+        err -> { panic(`_ka_bind: unexpected exception: ${err.*.to_string()}`) }
+      )
+    );
+    listener := match(io.await(TcpListener.bind(SocketAddr.loopback(port), io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
     return(listener);
   })
 );
 _ka_serve :: (
   fn(sink(listener) : TcpListener, max_conns : usize, mode : i32, stats : _KaStats, io : Io) ->
-    Impl(Future(unit, IoExn))
+    Impl(Future(unit))
 )(
-  io.async({ listener, max_conns, mode, stats }(e : IoExn) => {
+  io.async({ listener, max_conns, mode, stats }(io : Io) => {
+    exn := Exception(
+      throw : (
+        err -> { panic(`_ka_serve: unexpected exception: ${err.*.to_string()}`) }
+      )
+    );
     mut(held) := ArrayList(TcpStream).new();
     mut(n) := usize(0);
     while(n < max_conns, {
-      stream := match(e.io.await(listener.accept(e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+      stream := match(io.await(listener.accept(io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
       stats.*.with_mut(st => {
         st.accepts = (st.accepts + usize(1));
       });
@@ -1122,11 +1113,11 @@ _ka_serve :: (
       // reconnect is REFUSED rather than left hanging.
       cond(
         (n == max_conns) => {
-          match(e.io.await(listener.close(e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+          match(io.await(listener.close(io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
         },
         true => ()
       );
-      e.io.await(_ka_conn(&stream, mode, Rc.clone(&stats), e.io), e);
+      io.await(_ka_conn(&stream, mode, Rc.clone(&stats), io));
       // `stream` is move-only: the list owns it once its exchange is done.
       held.push(stream);
     });
@@ -1134,7 +1125,7 @@ _ka_serve :: (
       match(
         held.pop(),
         .Some(s) => {
-          match(e.io.await(s.close(e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+          match(io.await(s.close(io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
         },
         .None => ()
       );
@@ -1153,8 +1144,8 @@ test("HttpClient: a second request runs on the pooled connection, with no reconn
   );
   e := IoExn(io : io, exn : exn);
   stats := _ka_stats();
-  listener := io.await(_ka_bind(u16(19840), io), e);
-  task := io.spawn(_ka_serve(listener, usize(1), _KA_KEEP, Rc.clone(&stats), io), e);
+  listener := io.await(_ka_bind(u16(19840), io));
+  task := io.spawn(_ka_serve(listener, usize(1), _KA_KEEP, Rc.clone(&stats), io));
   client := HttpClient.new();
   a := match(e.io.await(client.fetch(`http://127.0.0.1:19840/one`, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   assert(a.body == `n=1`, `first response: ${a.body}`);
@@ -1183,8 +1174,8 @@ test("HttpClient: the free fetch stays one-shot — it announces Connection: clo
   );
   e := IoExn(io : io, exn : exn);
   stats := _ka_stats();
-  listener := io.await(_ka_bind(u16(19841), io), e);
-  task := io.spawn(_ka_serve(listener, usize(2), _KA_KEEP, Rc.clone(&stats), io), e);
+  listener := io.await(_ka_bind(u16(19841), io));
+  task := io.spawn(_ka_serve(listener, usize(2), _KA_KEEP, Rc.clone(&stats), io));
   a := match(e.io.await(fetch(`http://127.0.0.1:19841/one`, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   assert(a.body == `n=1`, `first response: ${a.body}`);
   assert(stats.*.with(st => st.saw_close), "the one-shot fetch sent Connection: close");
@@ -1206,8 +1197,8 @@ test("HttpClient: Connection: close retires the connection", {
   );
   e := IoExn(io : io, exn : exn);
   stats := _ka_stats();
-  listener := io.await(_ka_bind(u16(19842), io), e);
-  task := io.spawn(_ka_serve(listener, usize(2), _KA_CLOSE, Rc.clone(&stats), io), e);
+  listener := io.await(_ka_bind(u16(19842), io));
+  task := io.spawn(_ka_serve(listener, usize(2), _KA_CLOSE, Rc.clone(&stats), io));
   client := HttpClient.new();
   a := match(e.io.await(client.fetch(`http://127.0.0.1:19842/one`, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   assert(a.body == `n=1`, `response: ${a.body}`);
@@ -1229,8 +1220,8 @@ test("HttpClient: an HTTP/1.0 response without Connection: keep-alive retires th
   );
   e := IoExn(io : io, exn : exn);
   stats := _ka_stats();
-  listener := io.await(_ka_bind(u16(19843), io), e);
-  task := io.spawn(_ka_serve(listener, usize(1), _KA_HTTP10, Rc.clone(&stats), io), e);
+  listener := io.await(_ka_bind(u16(19843), io));
+  task := io.spawn(_ka_serve(listener, usize(1), _KA_HTTP10, Rc.clone(&stats), io));
   client := HttpClient.new();
   a := match(e.io.await(client.fetch(`http://127.0.0.1:19843/one`, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   assert(a.version == `HTTP/1.0`, `the version is kept as received: ${a.version}`);
@@ -1249,8 +1240,8 @@ test("HttpClient: an HTTP/1.0 response WITH Connection: keep-alive is reused", {
   );
   e := IoExn(io : io, exn : exn);
   stats := _ka_stats();
-  listener := io.await(_ka_bind(u16(19844), io), e);
-  task := io.spawn(_ka_serve(listener, usize(1), _KA_HTTP10_KEEP, Rc.clone(&stats), io), e);
+  listener := io.await(_ka_bind(u16(19844), io));
+  task := io.spawn(_ka_serve(listener, usize(1), _KA_HTTP10_KEEP, Rc.clone(&stats), io));
   client := HttpClient.new();
   a := match(e.io.await(client.fetch(`http://127.0.0.1:19844/one`, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   assert(a.version == `HTTP/1.0`, `version: ${a.version}`);
@@ -1272,8 +1263,8 @@ test("HttpClient: a response of unknown length is close-delimited and retires th
   );
   e := IoExn(io : io, exn : exn);
   stats := _ka_stats();
-  listener := io.await(_ka_bind(u16(19845), io), e);
-  task := io.spawn(_ka_serve(listener, usize(1), _KA_UNSIZED, Rc.clone(&stats), io), e);
+  listener := io.await(_ka_bind(u16(19845), io));
+  task := io.spawn(_ka_serve(listener, usize(1), _KA_UNSIZED, Rc.clone(&stats), io));
   client := HttpClient.new();
   a := match(e.io.await(client.fetch(`http://127.0.0.1:19845/one`, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   assert(a.body == `n=1`, `the body arrived with the close: ${a.body}`);
@@ -1294,8 +1285,8 @@ test("HttpClient: a connection the server closed while idle is retried once on a
   );
   e := IoExn(io : io, exn : exn);
   stats := _ka_stats();
-  listener := io.await(_ka_bind(u16(19846), io), e);
-  task := io.spawn(_ka_serve(listener, usize(2), _KA_HALF_CLOSE, Rc.clone(&stats), io), e);
+  listener := io.await(_ka_bind(u16(19846), io));
+  task := io.spawn(_ka_serve(listener, usize(2), _KA_HALF_CLOSE, Rc.clone(&stats), io));
   client := HttpClient.new();
   a := match(e.io.await(client.fetch(`http://127.0.0.1:19846/one`, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   assert(a.body == `n=1`, `first response: ${a.body}`);
@@ -1320,8 +1311,8 @@ test("HttpClient: the idle cap is respected", {
   );
   e := IoExn(io : io, exn : exn);
   stats := _ka_stats();
-  listener := io.await(_ka_bind(u16(19847), io), e);
-  task := io.spawn(_ka_serve(listener, usize(2), _KA_KEEP, Rc.clone(&stats), io), e);
+  listener := io.await(_ka_bind(u16(19847), io));
+  task := io.spawn(_ka_serve(listener, usize(2), _KA_KEEP, Rc.clone(&stats), io));
   // `max_idle == 0` is the degenerate cap: nothing is ever pooled, so the
   // client behaves like the one-shot `fetch` while still speaking keep-alive
   // on the wire.
@@ -1346,8 +1337,8 @@ test("HttpClient: the idle age limit closes a connection instead of reusing it",
   );
   e := IoExn(io : io, exn : exn);
   stats := _ka_stats();
-  listener := io.await(_ka_bind(u16(19848), io), e);
-  task := io.spawn(_ka_serve(listener, usize(2), _KA_KEEP, Rc.clone(&stats), io), e);
+  listener := io.await(_ka_bind(u16(19848), io));
+  task := io.spawn(_ka_serve(listener, usize(2), _KA_KEEP, Rc.clone(&stats), io));
   // A 1 ms age limit expires between two requests without a sleep long
   // enough to slow the suite down.
   client := HttpClient.new().with_idle_timeout(Duration.from_millis(i64(1)));
@@ -1391,10 +1382,10 @@ test("HttpClient: dispose closes every idle connection", {
   );
   e := IoExn(io : io, exn : exn);
   stats := _ka_stats();
-  l1 := io.await(_ka_bind(u16(19849), io), e);
-  l2 := io.await(_ka_bind(u16(19855), io), e);
-  t1 := io.spawn(_ka_serve(l1, usize(1), _KA_KEEP, Rc.clone(&stats), io), e);
-  t2 := io.spawn(_ka_serve(l2, usize(1), _KA_KEEP, Rc.clone(&stats), io), e);
+  l1 := io.await(_ka_bind(u16(19849), io));
+  l2 := io.await(_ka_bind(u16(19855), io));
+  t1 := io.spawn(_ka_serve(l1, usize(1), _KA_KEEP, Rc.clone(&stats), io));
+  t2 := io.spawn(_ka_serve(l2, usize(1), _KA_KEEP, Rc.clone(&stats), io));
   client := HttpClient.new();
   a := match(e.io.await(client.fetch(`http://127.0.0.1:19849/one`, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   b := match(e.io.await(client.fetch(`http://127.0.0.1:19855/two`, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
@@ -1431,10 +1422,10 @@ test("HttpClient: the pool never crosses ports", {
   );
   e := IoExn(io : io, exn : exn);
   stats := _ka_stats();
-  l1 := io.await(_ka_bind(u16(19850), io), e);
-  l2 := io.await(_ka_bind(u16(19851), io), e);
-  t1 := io.spawn(_ka_serve(l1, usize(1), _KA_KEEP, Rc.clone(&stats), io), e);
-  t2 := io.spawn(_ka_serve(l2, usize(1), _KA_KEEP, Rc.clone(&stats), io), e);
+  l1 := io.await(_ka_bind(u16(19850), io));
+  l2 := io.await(_ka_bind(u16(19851), io));
+  t1 := io.spawn(_ka_serve(l1, usize(1), _KA_KEEP, Rc.clone(&stats), io));
+  t2 := io.spawn(_ka_serve(l2, usize(1), _KA_KEEP, Rc.clone(&stats), io));
   client := HttpClient.new();
   a := match(e.io.await(client.fetch(`http://127.0.0.1:19850/a`, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   assert(a.body == `n=1`, `first server: ${a.body}`);
@@ -1482,11 +1473,11 @@ test("HttpClient: the pool never crosses hosts", {
   );
   e := IoExn(io : io, exn : exn);
   stats := _ka_stats();
-  listener := io.await(_ka_bind(u16(19852), io), e);
+  listener := io.await(_ka_bind(u16(19852), io));
   // HALF_CLOSE so the server task FINISHES after one exchange: the throw
   // below unwinds the test body, and a server left parked on a read would
   // keep the event loop alive and stop the process from exiting.
-  task := io.spawn(_ka_serve(listener, usize(1), _KA_HALF_CLOSE, Rc.clone(&stats), io), e);
+  task := io.spawn(_ka_serve(listener, usize(1), _KA_HALF_CLOSE, Rc.clone(&stats), io));
   client := HttpClient.new();
   a := match(e.io.await(client.fetch(`http://127.0.0.1:19852/a`, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
   assert(a.body == `n=1`, `first response: ${a.body}`);
@@ -1518,8 +1509,8 @@ test("HttpClient: a 204 ends at its headers, whatever its Content-Length says", 
   );
   e := IoExn(io : io, exn : exn);
   stats := _ka_stats();
-  listener := io.await(_ka_bind(u16(19853), io), e);
-  task := io.spawn(_ka_serve(listener, usize(1), _KA_204, Rc.clone(&stats), io), e);
+  listener := io.await(_ka_bind(u16(19853), io));
+  task := io.spawn(_ka_serve(listener, usize(1), _KA_204, Rc.clone(&stats), io));
   client := HttpClient.new();
   opts := FetchOptions.new().with_timeout(Duration.from_secs(i64(10)));
   a := match(e.io.await(client.fetch_with(`http://127.0.0.1:19853/one`, &opts, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
@@ -1547,8 +1538,8 @@ test("HttpClient: a HEAD response ends at its headers and the connection is reus
   );
   e := IoExn(io : io, exn : exn);
   stats := _ka_stats();
-  listener := io.await(_ka_bind(u16(19854), io), e);
-  task := io.spawn(_ka_serve(listener, usize(1), _KA_KEEP, Rc.clone(&stats), io), e);
+  listener := io.await(_ka_bind(u16(19854), io));
+  task := io.spawn(_ka_serve(listener, usize(1), _KA_KEEP, Rc.clone(&stats), io));
   client := HttpClient.new();
   head := FetchOptions.new().with_method(.HEAD).with_timeout(Duration.from_secs(i64(10)));
   a := match(e.io.await(client.fetch_with(`http://127.0.0.1:19854/one`, &head, io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
@@ -1688,22 +1679,30 @@ test("wire: a HEAD response ignores its Content-Length and carries the tail", {
 // into the dropped client (a heap use-after-free; VBD V3 review,
 // 2026-10-25). The exchange is now a scoped child of the fetch, aborted with
 // it, so the server sees the connection close.
-_serve_until_hangup :: (fn(sink(listener) : TcpListener, io : Io) -> Impl(Future(i32, IoExn)))(
-  io.async({ listener }(e : IoExn) => {
-    stream := match(e.io.await(listener.accept(e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+_serve_until_hangup :: (fn(sink(listener) : TcpListener, io : Io) -> Impl(Future(i32)))(
+  io.async({ listener }(io : Io) => {
+    exn := Exception(
+      throw : (
+        err -> { panic(`_serve_until_hangup: unexpected exception: ${err.*.to_string()}`) }
+      )
+    );
+    stream := match(io.await(listener.accept(io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
     mut(buf) := ArrayList(u8).with_capacity(usize(4096));
     buf.resize_with_byte(usize(4096), int(0));
-    _req := match(e.io.await(stream.read(buf.ptr().unwrap(), usize(4096), e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    _req := match(io.await(stream.read(buf.ptr().unwrap(), usize(4096), io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
     // 0: the client hung up; 1: the connection was still open after 2 s.
-    r := e.io.await(
+    r := io.await(
       timeout(
-        e.io.async({ &stream, &buf }(io : Io) => {
-          rexn := Exception(throw : (err -> unwind(usize(1))));
-          rb := IoExn(io : io, exn : rexn);
-          match(rb.io.await(stream.read(buf.ptr().unwrap(), usize(4096), io)), .Ok(v) => v, .Err(err) => rb.exn.throw(dyn(Box.new(err))))
+        io.async({ &stream, &buf }(io : Io) => {
+          read_exn := Exception(
+            throw : (
+              err -> { panic(`_serve_until_hangup: unexpected exception: ${err.*.to_string()}`) }
+            )
+          );
+          match(io.await(stream.read(buf.ptr().unwrap(), usize(4096), io)), .Ok(v) => v, .Err(err) => read_exn.throw(dyn(Box.new(err))))
         }),
         Duration.from_secs(i64(2)),
-        e.io
+        io
       )
     );
     match(r, .Ok(n) => cond((n == usize(0)) => i32(0), true => i32(2)), .Err(_) => i32(1))
@@ -1721,7 +1720,7 @@ test("an aborted HttpClient fetch takes its exchange down with it", {
   ioe := IoExn(io : io, exn : exn);
   listener := match(ioe.io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)), .Ok(v) => v, .Err(err) => ioe.exn.throw(dyn(Box.new(err))));
   port := listener.local_addr().port;
-  srv := io.spawn(_serve_until_hangup(listener, io), ioe);
+  srv := io.spawn(_serve_until_hangup(listener, io));
   url := `http://127.0.0.1:${port}/x`;
   opts := FetchOptions.new().with_timeout(Duration.from_secs(i64(10)));
   {
