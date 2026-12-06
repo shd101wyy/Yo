@@ -1,0 +1,49 @@
+//! A scoped child's task block is a field of the frame that starts it
+//! (plans/backlog/ALLOCATION_FREE_ASYNC.md, AFA-6): `io.spawn_scoped` makes
+//! no cell. `pair` starts two scoped children, one with an await of its own
+//! and one without, and joins both; `pair` is awaited from `main`, so its
+//! cell lives in main's C frame (AFA-3b), and each join future is embedded
+//! in `pair`'s await slot (AFA-3). Last, a detached task is left with a
+//! scoped child asleep on a timer when `main` returns: the thread-exit
+//! release aborts both, and the child is released before the frame it is
+//! embedded in.
+{ println } :: import("std/fmt");
+{ yield_now } :: import("std/async/waker");
+{ sleep } :: import("std/sys/timer");
+import("std/async");
+
+stepped :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+  io.async({ n }(io : Io) => {
+    io.await(yield_now(io));
+    (n + i32(1))
+  })
+);
+plain :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(io.async({ n }(io : Io) => (n + i32(2))));
+pair :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+  io.async({ n }(io : Io) => {
+    a := io.spawn_scoped(stepped(n, io));
+    b := io.spawn_scoped(plain(n, io));
+    ra := io.await(a.join(io));
+    rb := io.await(b.join(io));
+    (match(ra, .Some(x) => x, .None => i32(0)) + match(rb, .Some(y) => y, .None => i32(0)))
+  })
+);
+asleep :: (fn(io : Io) -> Impl(Future(i32, Io)))(
+  io.async((io : Io) => {
+    io.await(sleep(u64(10000), io));
+    i32(0)
+  })
+);
+holder :: (fn(io : Io) -> Impl(Future(i32, Io)))(
+  io.async((io : Io) => {
+    h := io.spawn_scoped(asleep(io));
+    match(io.await(h.join(io)), .Some(v) => v, .None => i32(-1))
+  })
+);
+
+main :: (fn(io : Io) -> unit)({
+  r := io.await(pair(i32(3), io));
+  println(`result: ${r}`);
+  _detached := io.spawn(holder(io));
+});
+export(main);
