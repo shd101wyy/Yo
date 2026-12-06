@@ -14,7 +14,6 @@ pragma(Pragma.AllowUnsafe);
 { read_to_string } :: import("std/fs/file");
 { Path } :: import("std/path");
 { String } :: import("std/string");
-{ Exception, IoExn } :: import("std/error");
 { Park } :: import("std/async/waker");
 IO_future :: import("std/sys/future");
 // --- the counting decorator -------------------------------------------------
@@ -112,12 +111,13 @@ test("io.spawn and a sync await go through the receiver's table, and forward the
   assert(v == i32(2), "the awaited task's result");
   assert(h.await(io) == Option(i32).Some(i32(5)), "the forwarded task ran to completion");
 });
+/// A record whose `io` field is the receiver of the await below.
+_IoHolder :: struct(io : Io);
 /// A sync-context await from a plain function, whose receiver is a field of
-/// the bundle it hands the task.
+/// a record.
 _sync_await_through_field :: (fn(fake : Io) -> i32)({
-  exn := Exception(throw : (err -> unwind(i32(-1))));
-  b := IoExn(io : fake, exn : exn);
-  b.io.await(b.io.async((e : IoExn) => i32(7)), b)
+  b := _IoHolder(io : fake);
+  b.io.await(b.io.async((io : Io) => i32(7)))
 });
 test("a sync await through a field receiver and JoinHandle.await call the handed Io's run_until", {
   mut(c) := _counted(io);
