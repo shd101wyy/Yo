@@ -755,10 +755,12 @@ exact, and a state that dies with `live != 0` panics at the right place. Locals 
 `c.allocator()` value out of every place that outlives `c` (an assignment, a store through a reference, a call that
 can store it through a `&mut` argument, a return; placement writes no place), since
 `issues/fixed/2026-11-24-an-allocator-value-outlives-its-state-through-a-reference-store-a-call-argument-or-a-push.md`.
-A3's `ArenaAllocator` keeps the same rule, as the deleted `std/arena` did. Origins
-give a compile-time version only to the real arena (`ZIG_STYLE_ALLOCATORS.md` §4), whose handles are not
-`Escapable`. An `Allocator` value is escapable by design, so it never gets one. A generation table is not proposed:
-it was the deleted arena's, and it only turned a dangling pointer into a late panic.
+Origins give a compile-time version only to the real arena (`ZIG_STYLE_ALLOCATORS.md` §4), whose handles are not
+`Escapable`. An `Allocator` value is escapable by design, so it never gets one. A generation table is not proposed
+for a user's allocator: it only turns a dangling pointer into a late panic. std's own non-static allocators
+(`std/heap`'s `FixedBufferAllocator`, and A3's `ArenaAllocator` after it) do keep one, as the deleted `std/arena`
+did: their state sits in a slot of `std/heap/registry.yo`, `ctx` is the slot's ticket, and a stale value panics
+(`plans/verdicts/VERDICTS-79.md` Q1; `ZIG_STYLE_ALLOCATORS.md` §3.2 and §8.6).
 
 **Threads.** `Allocator` is `Send + Sync` unconditionally (`std/prelude.yo:399-400`), and that is a promise the
 implementor makes. `free` and `realloc` can be called on any thread (an `Arc` dropped elsewhere, a container moved
