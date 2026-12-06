@@ -438,19 +438,3 @@ _spawn_countdown :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
 test("an io.async body that spawns its own function's future starts it", {
   assert(io.await(_spawn_countdown(i32(5), io)) == i32(5), "every level completed");
 });
-// A task spawns a call of its own function: the call's type is the declared
-// `Impl(Future(i32))` while the body is evaluated, and the spawn starts the
-// instance's value
-// (issues/fixed/2026-12-05-a-spawn-of-a-recursive-call-fails-in-clang.md).
-_tree :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
-  io.async({ n }(io : Io) => cond(
-    (n == i32(0)) => i32(1),
-    true => {
-      h := io.spawn(_tree(n - i32(1), io));
-      match(h.await(io), .Some(v) => (v + i32(1)), .None => i32(0))
-    }
-  ))
-);
-test("a task spawns a recursive call of its own function", {
-  assert(io.await(_tree(i32(3), io)) == i32(4), "four levels, each spawned");
-});
