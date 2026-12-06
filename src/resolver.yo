@@ -26,7 +26,17 @@
 { replace } :: import("std/mem");
 { RefCell } :: import("std/sync/refcell");
 { ensure_cache_layout, is_v2_integrity } :: import("./cache.yo");
-{ fetch_package, git_command, git_remote_url, read_tags_index, write_tags_index, record_project } :: import("./fetch.yo");
+{
+  fetch_package,
+  git_remote_output,
+  is_auth_refusal,
+  auth_refusal_message,
+  remote_failure_detail,
+  git_remote_url,
+  read_tags_index,
+  write_tags_index,
+  record_project
+} :: import("./fetch.yo");
 {
   LockEntry,
   LockFile,
@@ -595,16 +605,19 @@ ls_remote_tags :: (
 )({
   owned_url := url.clone();
   io.async((e : Io) => {
-    mut(cmd) := git_command();
-    cmd = cmd.arg(String.from("ls-remote"));
-    cmd = cmd.arg(String.from("--tags"));
-    cmd = cmd.arg(String.from("--"));
-    cmd = cmd.arg(owned_url.clone());
-    // Nonzero exit (repository not found / not accessible) yields Err below;
-    // spawn failure (git missing) is the outer `.Err`.
-    out := try(e.await(cmd.output(e), e));
+    args := ArrayList(String).new();
+    args.push(String.from("ls-remote"));
+    args.push(String.from("--tags"));
+    args.push(String.from("--"));
+    args.push(owned_url.clone());
+    // Nonzero exit (repository not found / not accessible / a login refused)
+    // yields Err below; spawn failure (git missing) is the outer `.Err`.
+    out := try(e.await(git_remote_output(&owned_url, &args, e), e));
+    if(!out.status.success() && is_auth_refusal(String.from_bytes(out.stderr.clone())), {
+      return(.Ok(Result(String, String).Err(auth_refusal_message(&owned_url))));
+    });
     if(!out.status.success(), {
-      return(.Ok(Result(String, String).Err(`Repository not found or not accessible: ${owned_url}`)));
+      return(.Ok(Result(String, String).Err(`Repository not found or not accessible: ${owned_url} (${remote_failure_detail(&owned_url, &out)})`)));
     });
     .Ok(Result(String, String).Ok(String.from_bytes(out.stdout.clone())))
   })
@@ -619,15 +632,15 @@ resolve_default_branch :: (
 )({
   owned_url := url.clone();
   io.async((e : Io) => {
-    mut(cmd) := git_command();
-    cmd = cmd.arg(String.from("ls-remote"));
-    cmd = cmd.arg(String.from("--symref"));
-    cmd = cmd.arg(String.from("--"));
-    cmd = cmd.arg(&owned_url);
-    cmd = cmd.arg(String.from("HEAD"));
+    args := ArrayList(String).new();
+    args.push(String.from("ls-remote"));
+    args.push(String.from("--symref"));
+    args.push(String.from("--"));
+    args.push(owned_url.clone());
+    args.push(String.from("HEAD"));
     // Nonzero exit (unreachable repo / no HEAD symref) falls back to "main";
     // spawn failure (git missing) is the outer `.Err`.
-    out := try(e.await(cmd.output(e), e));
+    out := try(e.await(git_remote_output(&owned_url, &args, e), e));
     if(!out.status.success(), return(.Ok(String.from("main"))));
     text := String.from_bytes(out.stdout.clone()).trim();
     lines := text.split(String.from("\n"));
