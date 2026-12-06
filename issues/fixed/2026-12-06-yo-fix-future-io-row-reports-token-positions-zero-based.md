@@ -7,9 +7,9 @@ reports (`1cd734e82`, `802d043eb`) and saw their positions while recording
 their cli cases. **Status: FIXED (2026-12-06).** Fixed in the v85-fixeav lane
 (branch `v0285/fixeav-tool`): the two report lines print the 1-based row and
 column, and the two cli cases' `stdout_keep_match` starts at the file name so
-their goldens pin the positions. The coordinator assigned this fix together
-with `issues/2026-12-06-yo-fix-errors-as-values-emits-the-future-io-row-forms-e-6b-retires.md`
-(that one closed by E-4d, which retires the tool it names).
+their goldens pin the positions. The coordinator had assigned this fix
+together with the sibling issue about `yo fix --errors-as-values` emitting the
+forms E-6b retires (that one is E-4d's, which retires the tool it names).
 
 ## Reproducer
 
