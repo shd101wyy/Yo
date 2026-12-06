@@ -377,7 +377,7 @@ report_solver_unavailable :: (fn(line : &String) -> unit)({
 /// sync form): straight-line awaits on String values, the shape of
 /// `src/version-cache.yo`'s release fetch.
 fetch_z3_release :: (
-  fn(yo_version : &String, io : Io) -> Impl(Future(Result(Result(String, String), AnyError), Io))
+  fn(yo_version : &String, io : Io) -> Impl(Future(Result(Result(String, String), AnyError)))
 )({
   owned_version := yo_version.clone();
   io.async((e : Io) => {
@@ -433,23 +433,23 @@ fetch_z3_release :: (
 /// failure reads as `.Err` instead of failing the caller (`yo build`'s
 /// first-need fetch and `yo version install` must not fail over the solver).
 _z3_fetch_task :: (
-  fn(sink(version) : String, io : Io) -> Impl(Future(Result(String, String), Io))
+  fn(sink(version) : String, io : Io) -> Impl(Future(Result(String, String)))
 )(
   io.async((e : Io) => {
     // The unwind payload must match the future's payload type (see
     // `_git_output_task` in src/build-runner.yo); the task aborts either way.
 
-    match(e.await(fetch_z3_release(&version, e), e), .Ok(v) => v, .Err(_e) => return(Result(String, String).Err(String.new())))
+    match(e.await(fetch_z3_release(&version, e)), .Ok(v) => v, .Err(_e) => return(Result(String, String).Err(String.new())))
   })
 );
 try_fetch_z3_release :: (
-  fn(yo_version : &String, io : Io) -> Impl(Future(Result(String, String), Io))
+  fn(yo_version : &String, io : Io) -> Impl(Future(Result(String, String)))
 )({
   owned_version := yo_version.clone();
   io.async((e : Io) => {
     url := z3_release_asset_url(&owned_version);
     // Spawned and JOINED: `join` reads the task's abort as `.None`.
-    t := e.spawn(_z3_fetch_task(owned_version.clone(), e), e);
+    t := e.spawn(_z3_fetch_task(owned_version.clone(), e));
     out_opt := e.await(t.join(e));
     match(
       out_opt,
@@ -461,7 +461,7 @@ try_fetch_z3_release :: (
 /// Resolve the solver for `yo verify`: discovery first, then this compiler's
 /// own release asset.
 ensure_z3 :: (
-  fn(io : Io) -> Impl(Future(Result(String, AnyError), Io))
+  fn(io : Io) -> Impl(Future(Result(String, AnyError)))
 )(
   io.async((e : Io) => {
     found := discover_z3();
@@ -474,7 +474,7 @@ ensure_z3 :: (
     );
     version := String.from(CURRENT_YO_VERSION);
     eprintln(`verify: fetching Z3 ${Z3_VERSION} from ${z3_release_asset_url(&version)}`);
-    fetched := try(e.await(fetch_z3_release(&version, e), e));
+    fetched := try(e.await(fetch_z3_release(&version, e)));
     match(
       fetched,
       .Ok(p) => .Ok(p),

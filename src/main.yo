@@ -2679,7 +2679,7 @@ run_verify_cmd :: (
     .Resolved(path) => path,
     .InvalidPath(path) => return(.Err(dyn(Box.new(`verify: solver path '${path}' does not exist`)))),
     .Unusable(path, detail) => return(.Err(dyn(Box.new(`verify: the Z3 solver at '${path}' cannot run (${detail}). Point YO_Z3_PATH at a working z3, or remove it and run 'yo verify' again to fetch Z3 ${Z3_VERSION}.`)))),
-    .Installable => try(io.await(ensure_z3(io), io))
+    .Installable => try(io.await(ensure_z3(io)))
   );
   results := verifier_harness_self_test(&cfg, binary.clone());
   // Harness health: obligation 1 must PROVE, obligation 2 must REFUTE with
@@ -4153,7 +4153,7 @@ _print_compile_profile :: (
 /// Write the depfile: one `<sha256> <absolute path>` line per input, in
 /// first-open order. `files` is `input_file_entries()`, already formatted.
 _write_depfile :: (
-  fn(path : &String, files : &ArrayList(String), io : Io) -> Impl(Future(Result(unit, AnyError), Io))
+  fn(path : &String, files : &ArrayList(String), io : Io) -> Impl(Future(Result(unit, AnyError)))
 )({
   owned_path := path.clone();
   owned_files := files.clone();
@@ -5787,7 +5787,7 @@ run_compile :: (
     // Written before codegen so `--skip-codegen` and `--skip-c-compiler`
     // callers get a depfile too.
     if(emit_deps_to.len() > usize(0), {
-      try(io.await(_write_depfile(emit_deps_to.clone(), input_file_entries(), io), io));
+      try(io.await(_write_depfile(emit_deps_to.clone(), input_file_entries(), io)));
     });
     // V3: contract verification runs BEFORE codegen (the verify+ strip
     // rewrites function bodies in place); a failure exits 1 — the
@@ -5918,7 +5918,8 @@ run_compile :: (
         shared_h_base := match(Path.new(shared_h.clone()).file_name(), .Some(bn) => bn, .None => shared_h.clone());
         try(
           io.await(
-            write_string(Path.new(shared_h.clone()), match(chunk_parts.get_cloned(usize(0)), .Some(x) => x, .None => String.new()), io))
+            write_string(Path.new(shared_h.clone()), match(chunk_parts.get_cloned(usize(0)), .Some(x) => x, .None => String.new()), io)
+          )
         );
         (pi2 : usize) = usize(1);
         while(pi2 < chunk_parts.len(), {
@@ -6567,7 +6568,8 @@ _collect_test_files :: (
 /// The textual pre-filter (a line starting with `test(`) keeps the walk cheap;
 /// the parse behind it is what decides, so a `test(` inside a multi-line
 /// string literal cannot turn a fixture into a test file.
-_module_has_inline_tests :: (fn(path : &String, io : Io) -> Result(bool, AnyError))({ exn := Exception(throw : (err -> unwind(.Err(err))));
+_module_has_inline_tests :: (fn(path : &String, io : Io) -> Result(bool, AnyError))({
+  exn := Exception(throw : (err -> unwind(.Err(err))));
   src := String.from_bytes(try(io.await(read(Path.new(path.clone()), io))));
   if(!(src.starts_with(String.from("test(")) || src.contains(String.from("\ntest("))), {
     return(.Ok(false));
@@ -8942,7 +8944,7 @@ run_init :: (
     );
     ai = (ai + usize(1));
   });
-  project_dir := try(io.await(init_project(InitOptions(dir : dir, name : name), io), io));
+  project_dir := try(io.await(init_project(InitOptions(dir : dir, name : name), io)));
   // Agent scaffolding (AGENTS.md, CLAUDE.md) runs AFTER the scaffold itself.
   // install_agent_files is SYNC (blocking awaits inside) — a plain call, no
   // io.await.
@@ -9201,7 +9203,8 @@ run_add_cmd :: (
           verbose : verbose
         ),
         io
-      ))
+      )
+    )
   );
   .Ok(())
 });
@@ -9290,7 +9293,8 @@ run_install_cmd :: (
       run_install(
         InstallOptions(update : false, names : ArrayList(String).new(), latest : false, locked : locked, offline : offline, verbose : verbose),
         io
-      ))
+      )
+    )
   );
   .Ok(())
 });
@@ -9331,7 +9335,8 @@ run_update_cmd :: (
   });
   try(
     io.await(
-      run_install(InstallOptions(update : true, names : names, latest : latest, locked : false, offline : offline, verbose : verbose), io))
+      run_install(InstallOptions(update : true, names : names, latest : latest, locked : false, offline : offline, verbose : verbose), io)
+    )
   );
   .Ok(())
 });
@@ -9701,7 +9706,7 @@ run_unsafe_report_cmd :: (
     eprintln(`unsafe-report: path does not exist: ${target}`);
     return(.Err(dyn(Box.new(`unsafe-report: path does not exist`))));
   });
-  report := try(io.await(generate_unsafe_report(target.clone(), io), io));
+  report := try(io.await(generate_unsafe_report(target.clone(), io)));
   if(as_json, {
     println(unsafe_report_to_json(&report));
   }, {
@@ -9744,7 +9749,7 @@ run_public_safe_report_cmd :: (
     eprintln(`public-safe-report: path does not exist: ${target}`);
     return(.Err(dyn(Box.new(`public-safe-report: path does not exist`))));
   });
-  report := try(io.await(generate_public_safe_report(target.clone(), io), io));
+  report := try(io.await(generate_public_safe_report(target.clone(), io)));
   if(as_json, {
     println(public_safe_report_to_json(&report));
   }, {
@@ -10231,7 +10236,7 @@ _relink_default_yo :: (fn(prefix : &String, exe : &String, io : Io) -> Result(un
   if(platform == Platform.Windows, {
     shim := `${bin_dir}/yo.cmd`;
     win_exe := exe.replace(String.from("/"), String.from("\\"));
-    try(io.await(write_string(Path.new(&shim), `@echo off\r\n"${win_exe}" %*\r\nexit /b %ERRORLEVEL%\r\n`, io), io));
+    try(io.await(write_string(Path.new(&shim), `@echo off\r\n"${win_exe}" %*\r\nexit /b %ERRORLEVEL%\r\n`)));
     println(tr(`Wrote ${shim} -> ${exe}`, `已写入 ${shim} -> ${exe}`));
     return(.Ok(()));
   });
