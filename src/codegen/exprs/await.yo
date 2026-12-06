@@ -32,7 +32,7 @@
 { Variable, Environment, get_variables_from_env_by_filter } :: import("../../env.yo");
 { sm_slot_of } :: import("../async/state-machine-naming.yo");
 { scope_release_note_hard, some_resolution } :: import("../../expr-info.yo");
-{ is_io_await_call } :: import("../../evaluator/async/await-analysis.yo");
+{ is_io_await_call, is_scoped_join_handle_await_call } :: import("../../evaluator/async/await-analysis.yo");
 {
   extract_future_trait_from_type,
   type_implements_future
@@ -763,8 +763,11 @@ generate_join_handle_await :: (fn(expr : &AstExpr, indent : &String, context : &
   // A `ref` handle keeps the future referenced (its Drop releases it), so
   // awaiting it neither consumes the handle nor releases the task. A value
   // handle is consumed by the await, which releases its reference here.
+  // A scoped child's join checks that the handle's reference is its last:
+  // an embedded child's bytes are its parent frame's (AFA-6).
   if(handle_is_value, {
-    context.base.emitter.emit_string_line(`${indent.clone()}  __yo_join_handle_release_raw(${fut_var.clone()});  // the consumed handle's reference`);
+    release_fn := if(is_scoped_join_handle_await_call(expr), String.from("__yo_scoped_join_release"), String.from("__yo_join_handle_release_raw"));
+    context.base.emitter.emit_string_line(`${indent.clone()}  ${release_fn}(${fut_var.clone()});  // the consumed handle's reference`);
   });
   context.base.emitter.emit_string_line(`${indent.clone()}}`);
   // Rule 1: a result temp with a task slot is dropped through the slot, so

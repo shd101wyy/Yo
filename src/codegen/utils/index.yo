@@ -280,6 +280,16 @@ derive(FrameInfo, Clone);
 /// `__yo_child` as `member`, while the parent is in `state`.
 EmbeddedChild :: struct(state : usize, member : String, child : FrameInfo);
 derive(EmbeddedChild, Clone);
+/// A scoped child's task block a parent's `io.spawn_scoped` embeds
+/// (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, AFA-6): the whole cell of
+/// `child` (its prefix, result and root frame), in the parent's frame field
+/// `member`, with the owner prefix in front that sends the cell's release
+/// back to the frame (`__yo_scoped_slot_place`, runtime-core.yo). Rules 2–4
+/// of the AFA-4c ruling make one child per `io.spawn_scoped` site live at a
+/// time, so the site owns one field; it is not in the await slot's union,
+/// because the child runs while the parent awaits other futures.
+ScopedSlot :: struct(member : String, child : FrameInfo);
+derive(ScopedSlot, Clone);
 /// The definition of one state machine's frame and cell, emitted once every
 /// body is generated (`flush_sm_struct_definitions`, exprs/async.yo): the
 /// frame's union of embedded children is known only then.
@@ -504,6 +514,9 @@ CodeGenContext :: struct(
   /// The child frames each state machine's awaits embed, by the parent's
   /// cell struct name, in emission order.
   frame_children : HashMap(String, ArrayList(EmbeddedChild)),
+  /// The scoped children each state machine's `io.spawn_scoped` sites
+  /// embed, by the parent's cell struct name, in emission order (AFA-6).
+  frame_scoped_slots : HashMap(String, ArrayList(ScopedSlot)),
   /// The state machines' struct definitions, emitted after every body
   /// (`SmStructText`), in their dependency order.
   sm_struct_texts : HashMap(String, SmStructText),
@@ -581,6 +594,7 @@ impl(
       future_values : HashMap(String, FutureValueInfo).new(),
       frame_infos : HashMap(String, FrameInfo).new(),
       frame_children : HashMap(String, ArrayList(EmbeddedChild)).new(),
+      frame_scoped_slots : HashMap(String, ArrayList(ScopedSlot)).new(),
       sm_struct_texts : HashMap(String, SmStructText).new(),
       sm_struct_order : ArrayList(String).new(),
       max_frame_size : usize(0)
@@ -2811,6 +2825,7 @@ export(
   FutureValueInfo,
   FrameInfo,
   EmbeddedChild,
+  ScopedSlot,
   SmStructText,
   future_value_info,
   future_start_code,

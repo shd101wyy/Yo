@@ -41,7 +41,7 @@
 { is_temp_variable_name, is_any_temp_variable_name, debug_knob } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
 { codegen_fatal, codegen_user_error } :: import("../constants.yo");
-{ declare_c_var_name, get_type_string, get_variable_type_string, fresh_local_name, sanitize_for_c_identifier, get_variable_name_for_codegen, get_variable_name_for_codegen_at, future_start_code_of_c_type, future_cell_c_type_of_c_type, FrameInfo, EmbeddedChild } :: import("../utils/index.yo");
+{ declare_c_var_name, get_type_string, get_variable_type_string, fresh_local_name, sanitize_for_c_identifier, get_variable_name_for_codegen, get_variable_name_for_codegen_at, future_start_code_of_c_type, future_cell_c_type_of_c_type, FrameInfo, EmbeddedChild, ScopedSlot } :: import("../utils/index.yo");
 { get_state_machine_field_name, sm_local_field_name, register_sm_captured_names, note_await_consumed_temp, sm_slot_of } :: import("./state-machine-naming.yo");
 { is_fnonce_capture_struct, get_func_type } :: import("../../function-value.yo");
 { Emitter } :: import("../../emitter.yo");
@@ -1868,26 +1868,41 @@ _embeddable_child :: (fn(future_c_type : &String, bundle_arg : Option(AstExpr), 
     ),
     .None => ()
   );
-  if(!child.is_sync && _frame_reaches(&child.prefix, parent, &context.base.frame_children, usize(0)), {
+  if(!child.is_sync && _frame_reaches(&child.prefix, parent, context, usize(0)), {
     return(.None);
   });
   Option(FrameInfo).Some(child)
 });
 /// Whether the frame `from` embeds `to`, directly or through its children:
-/// embedding `from` into `to` would make a frame contain itself.
-_frame_reaches :: (fn(from : &String, to : &String, children : &HashMap(String, ArrayList(EmbeddedChild)), depth : usize) -> bool)({
+/// embedding `from` into `to` would make a frame contain itself. A frame
+/// embeds the children its awaits start in place (`frame_children`) and the
+/// cells of the scoped children its `io.spawn_scoped` sites start
+/// (`frame_scoped_slots`, AFA-6).
+_frame_reaches :: (fn(from : &String, to : &String, context : &FunctionGenerationContext, depth : usize) -> bool)({
   if(from.* == to.*, {
     return(true);
   });
-  if(depth > children.len(), {
+  if(depth > (context.base.frame_children.len() + context.base.frame_scoped_slots.len()), {
     return(true);
   });
   match(
-    children.get_cloned(from.clone()),
+    context.base.frame_children.get_cloned(from.clone()),
     .Some(cs) => {
       (mut(i) : usize) = usize(0);
       while(i < cs.len(), i = (i + usize(1)), {
-        if(!cs(i).child.is_sync && _frame_reaches(&cs(i).child.prefix, to, children, depth + usize(1)), {
+        if(!cs(i).child.is_sync && _frame_reaches(&cs(i).child.prefix, to, context, depth + usize(1)), {
+          return(true);
+        });
+      });
+    },
+    .None => ()
+  );
+  match(
+    context.base.frame_scoped_slots.get_cloned(from.clone()),
+    .Some(ss) => {
+      (mut(j) : usize) = usize(0);
+      while(j < ss.len(), j = (j + usize(1)), {
+        if(!ss(j).child.is_sync && _frame_reaches(&ss(j).child.prefix, to, context, depth + usize(1)), {
           return(true);
         });
       });
@@ -1895,6 +1910,50 @@ _frame_reaches :: (fn(from : &String, to : &String, children : &HashMap(String, 
     .None => ()
   );
   false
+});
+/// Place the cell of `io.spawn_scoped(f)`'s future in this frame
+/// (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, AFA-6) and declare
+/// `cell_var`, the cold cell, built from the future's value `future_code`.
+/// Rules 2–4 of the AFA-4c ruling make one child of a site live at a time,
+/// so the site owns one field of the frame (`ScopedSlot`); the cell is laid
+/// out as an explicit allocator places one, with the owner prefix in front
+/// and the header's tag bit, so its last release, whoever drops it, runs its
+/// dispose and hands the bytes back to the frame without freeing them
+/// (`__yo_scoped_slot_place`, runtime-core.yo). False, with nothing emitted,
+/// when the future starts as its own block: an operand that is already a
+/// block (an erased future, an `IoFuture`), one whose `io.async` is not
+/// emitted yet, one whose frame would contain this frame (recursion), or
+/// `YO_ASYNC_EMBED=0`.
+emit_scoped_child_place :: (fn(expr : &AstExpr, future_c_type : &String, future_code : &String, cell_var : &String, indent : &String, context : &mut FunctionGenerationContext) -> bool)({
+  if(!_async_embed_enabled(), {
+    return(false);
+  });
+  parent := match(&context.sm_inline_lowering, .Some(l) => l.struct_name.clone(), .None => return(false));
+  fv := match(context.base.future_values.get_cloned(future_c_type.clone()), .Some(f) => f, .None => return(false));
+  child := match(context.base.frame_infos.get_cloned(future_c_type.clone()), .Some(c) => c, .None => return(false));
+  if(!child.is_sync && _frame_reaches(&child.prefix, &parent, context, usize(0)), {
+    return(false);
+  });
+  member := `__yo_scoped_${ast_expr_id(expr).to_string()}`;
+  slots := match(context.base.frame_scoped_slots.get_cloned(parent.clone()), .Some(s) => s, .None => ArrayList(ScopedSlot).new());
+  (mut(known) : bool) = false;
+  (mut(i) : usize) = usize(0);
+  while(i < slots.len(), i = (i + usize(1)), {
+    if(slots(i).member == member, {
+      known = true;
+    });
+  });
+  if(!known, {
+    slots.push(ScopedSlot(member : member.clone(), child : child.clone()));
+    context.base.frame_scoped_slots.insert(parent.clone(), slots);
+  });
+  cell := fv.cell_struct.clone();
+  context.base.emitter.emit_string_line(`${indent.*}// The child's task block is a field of this frame (AFA-6): no cell`);
+  context.base.emitter.emit_string_line(`${indent.*}${cell.clone()}* ${cell_var.*} = (${cell.clone()}*)__yo_scoped_slot_place(sm->${member}, sizeof(${cell.clone()}), _Alignof(${cell.clone()}));`);
+  context.base.emitter.emit_string_line(`${indent.*}${cell}_init(${cell_var.*}, ${future_code.*});`);
+  context.base.emitter.emit_string_line(`${indent.*}${cell_var.*}->header.ref_count |= __YO_RC_TAG;  // released back to this frame`);
+  context.base.emitter.emit_string_line(`${indent.*}__YO_ASYNC_STAT(__YO_AS_EMBEDDED_STARTS);`);
+  true
 });
 /// Start the state machine `child` in this frame's await slot (the union
 /// member of state `k`) and step it; on pending this step suspends in state
@@ -2333,6 +2392,15 @@ generate_async_block_cancel_pending_function_inline :: (
   context.base.emitter.emit_line("    return false;");
   context.base.emitter.emit_line("  }");
   context.base.emitter.emit_string_line(`  if (!__yo_sm_abort_walk(${walk_args}, owed)) return false;  // a drop lingered: the walk's gate resumes this task`);
+  // A scoped child embedded in its parent's frame (AFA-6) retires only once
+  // it is released, because its bytes are the parent's: with a resume still
+  // owed (it was queued, or waits for a future that wakes it), it reads
+  // Aborting until that resume releases it, so a join or an abort walk that
+  // waits for it resumes after the release.
+  context.base.emitter.emit_line("  if (owed == 1 && __yo_task_in_frame_slot(sm_ptr)) {");
+  context.base.emitter.emit_line("    sm->state = -4;  // Aborting: the owed resume wakes the waiters and releases it");
+  context.base.emitter.emit_line("    return false;");
+  context.base.emitter.emit_line("  }");
   context.base.emitter.emit_line("  __yo_future_wake_waiters(sm_ptr);");
   context.base.emitter.emit_line("  if (owed == 0) __yo_decr_rc(sm_ptr);  // the suspended task's own reference: nothing else resumes it");
   context.base.emitter.emit_line("  return true;");
@@ -2364,6 +2432,7 @@ export(
   emit_inline_await,
   emit_view_io_injection,
   _async_embed_enabled,
+  emit_scoped_child_place,
   generate_async_block_resume_function_inline,
   generate_async_block_cancel_pending_function_inline
 );

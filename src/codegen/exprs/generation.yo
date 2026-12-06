@@ -153,10 +153,13 @@
   is_io_await_call,
   is_io_state_call,
   is_io_task_start_call,
+  is_io_spawn_scoped_call,
   is_scoped_join_handle_await_call,
   is_join_handle_await_call,
   is_box_future_new_call
 } :: import("../../evaluator/async/await-analysis.yo");
+{ emit_scoped_child_place } :: import("../async/state-machine.yo");
+{ awaited_future_c_type_override } :: import("../functions/declarations.yo");
 { panic, assert } :: import("std/assert");
 { replace } :: import("std/mem");
 /// The callee name of a FnCall (empty for an Atom).
@@ -399,7 +402,14 @@ _generate_io_spawn :: (fn(expr : &AstExpr, indent : &String, context : &mut Func
   args := match(expr, Rc(.FnCall(_, _, _, _, _)) => io_call_args(expr), _ => return(codegen_fatal_expr(String.from("spawn requires a Future argument"))));
   future_arg := match(args.get_cloned(usize(0)), .Some(a) => a, .None => return(codegen_fatal_expr(String.from("spawn requires a Future argument"))));
   future_code := _call_generate_expr(&future_arg, indent.clone(), context);
-  future_type_name := match(context.base.get_expr_info(&future_arg), .Some(ei) => get_type_string(&ei.ty(), &mut context.base), .None => String.from("void*"));
+  // A direct call's future is the callee's emitted return, as at an await:
+  // the stamped type of a call to the function being emitted (a recursive
+  // `io.async`) is still its signature's erased `Impl(Future(…))`.
+  future_type_name := match(
+    awaited_future_c_type_override(&future_arg, &mut context.base),
+    .Some(o) => o,
+    .None => match(context.base.get_expr_info(&future_arg), .Some(ei) => get_type_string(&ei.ty(), &mut context.base), .None => String.from("void*"))
+  );
   expr_ei := context.base.get_expr_info(expr);
   join_handle_type_name := match(&expr_ei, .Some(ei) => Option(String).Some(get_type_string(&ei.ty(), &mut context.base)), .None => Option(String).None);
   name_suffix := match(&expr_ei, .Some(ei) => match(&ei.variable_name(), .Some(n) => n.clone(), .None => String.from("")), .None => String.from(""));
@@ -411,10 +421,13 @@ _generate_io_spawn :: (fn(expr : &AstExpr, indent : &String, context : &mut Func
   spawn_suffix := if(name_suffix.len() > usize(0), name_suffix.clone(), `expr_${ast_expr_id(expr).to_string()}`);
   spawn_var := `__spawn_future_${spawn_suffix.clone()}`;
   context.base.emitter.emit_string_line(`${indent.clone()}// io.spawn — start cold Future, return JoinHandle`);
-  // An `io.async` future's value starts here: its constructor makes the
-  // task's cell (AFA-2), placed by an `alloc : a` argument (AFA-4).
-  start_code := _io_start_code(expr, &future_type_name, &future_code, indent, context);
-  context.base.emitter.emit_string_line(`${indent.clone()}${future_cell_c_type_of_c_type(&future_type_name, &context.base)} ${spawn_var.clone()} = ${start_code};`);
+  // A scoped child's task block is a field of the calling frame (AFA-6).
+  // Any other `io.async` future's value starts here: its constructor makes
+  // the task's cell (AFA-2), placed by an `alloc : a` argument (AFA-4).
+  if(!(is_io_spawn_scoped_call(expr) && emit_scoped_child_place(expr, &future_type_name, &future_code, &spawn_var, indent, context)), {
+    start_code := _io_start_code(expr, &future_type_name, &future_code, indent, context);
+    context.base.emitter.emit_string_line(`${indent.clone()}${future_cell_c_type_of_c_type(&future_type_name, &context.base)} ${spawn_var.clone()} = ${start_code};`);
+  });
   // An already-aborted future is not started (the table's `spawn` starts only
   // a cold one); its handle reads `.None` like any aborted task's
   // (plans/archive/ASYNC_IO_API_AUDIT.md A2).
