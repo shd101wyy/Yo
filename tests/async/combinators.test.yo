@@ -12,7 +12,7 @@ pragma(Pragma.AllowUnsafe);
 { Stream } :: import("std/async/stream");
 { Duration } :: import("std/time/duration");
 { sleep } :: import("std/sys/timer");
-{ IoExn, Exception, Error } :: import("std/error");
+{ AnyError, Exception, Error } :: import("std/error");
 { Display } :: import("std/fmt");
 { String } :: import("std/string");
 { RefCell } :: import("std/sync/refcell");
@@ -1228,24 +1228,18 @@ test("A4: a combinator returns its operand's value (the binder resolves through 
   assert(_a4_sync(sleepy(i32(7), u64(1), io), io) == i32(7), "a plain fn awaiting its future parameter");
 });
 /// An effect-binder operand: the bundle is generic, so the same combinator
-/// works over any bundle (`IoExn` here). The bundle type travels through the
-/// `Impl(Future(T, E))` parameter's `E`, the result through its `T`.
+/// works over any struct bundle (`_A4Ctx` here). The bundle type travels
+/// through the `Impl(Future(T, E))` parameter's `E`, the result through its `T`.
 _a4_id_exn :: (fn(generic(T : Type, E : Type.Struct), op : Impl(Future(T, E)), e : E, io : Io) -> Impl(Future(T, E)))(
   io.async({ op, io }(e : E) => io.await(op, e))
 );
-_a4_exn_int :: (fn(io : Io, exn : Exception) -> Impl(Future(i32, IoExn)))(
-  io.async((e : IoExn) => i32(5))
+_A4Ctx :: struct(io : Io, n : i32);
+_a4_ctx_int :: (fn(io : Io) -> Impl(Future(i32, _A4Ctx)))(
+  io.async((e : _A4Ctx) => (i32(5) + e.n))
 );
 test("A4: an effect-binder operand resolves through the future parameter", {
-  throw_exn := Exception(
-    throw : (
-      _err -> {
-        unwind(());
-      }
-    )
-  );
-  bundle := IoExn(io : io, exn : throw_exn);
-  got := io.await(_a4_id_exn(_a4_exn_int(io, throw_exn), bundle, io), bundle);
+  bundle := _A4Ctx(io : io, n : i32(0));
+  got := io.await(_a4_id_exn(_a4_ctx_int(io), bundle, io), bundle);
   assert(got == i32(5), "the bundle and the result resolve");
 });
 /// Two futures of ONE generic producer at two `T`s: every `JoinHandle(T).join`
@@ -1519,7 +1513,7 @@ test("A4: one combinator over the futures of two streams' collect gets two speci
 });
 // ---------------------------------------------------------------------------
 // Decision 49 S2's async ASan rows (VERDICTS-61 decision 15): an `AnyError`
-// (a `Box(Dyn(Error, Clone))`) thrown across an await, and an aborted task
+// (a `Box(Dyn(Error, Clone))`) returned across an await, and an aborted task
 // that owns a `Box(Dyn)`. Each counts its payload's drops.
 // ---------------------------------------------------------------------------
 (mut(g_ar_drops) : i32) = i32(0);
@@ -1538,29 +1532,26 @@ impl(_ArObj, Display(fmt : ((self, f) -> f.write(&String.from("ar")))));
 impl(_ArObj, Error());
 impl(_ArObj, Clone(clone : (fn(self : &Self) -> Self)(_ArObj(n : self.n))));
 _ar_leaf :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(io.async((e : Io) => n));
-_ar_throw :: (fn(io : Io) -> Impl(Future(i32, IoExn)))(
-  io.async(e => {
-    r := e.io.await(_ar_leaf(i32(4), e.io));
+_ar_fail :: (fn(io : Io) -> Impl(Future(Result(i32, AnyError))))(
+  io.async((io : Io) => {
+    r := io.await(_ar_leaf(i32(4), io));
     cond(
-      (r > i32(0)) => e.exn.throw(dyn(Box.new(_ArObj(n : r)))),
-      true => r
+      (r > i32(0)) => .Err(dyn(Box.new(_ArObj(n : r)))),
+      true => .Ok(r)
     )
   })
 );
-_ar_catch :: (fn(io : Io) -> i32)({
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(match(downcast(&err.*, _ArObj), .Some(a) => a.n, .None => i32(-1)));
-      }
-    )
-  );
-  io.await(_ar_throw(io), IoExn(io : io, exn : exn))
+_ar_read :: (fn(io : Io) -> i32)({
+  match(
+    io.await(_ar_fail(io)),
+    .Ok(v) => v,
+    .Err(err) => match(downcast(&err, _ArObj), .Some(a) => a.n, .None => i32(-1))
+  )
 });
-test("an AnyError thrown across an await is caught and its payload dropped once", {
+test("an AnyError returned across an await is read and its payload dropped once", {
   g_ar_drops = i32(0);
-  assert(_ar_catch(io) == i32(4), "the handler read the payload through a view");
-  assert(g_ar_drops == i32(1), "the thrown box dropped once");
+  assert(_ar_read(io) == i32(4), "the reader saw the payload through a view");
+  assert(g_ar_drops == i32(1), "the returned box dropped once");
 });
 _ar_holder :: (fn(io : Io) -> Impl(Future(i32)))(
   io.async((io : Io) => {

@@ -11,7 +11,8 @@ pragma(Pragma.AllowUnsafe);
 { ArrayList } :: import("std/collections/array-list");
 { String } :: import("std/string");
 { RefCell } :: import("std/sync/refcell");
-{ Error, Exception, IoExn } :: import("std/error");
+{ Error, Exception } :: import("std/error");
+{ IoError } :: import("std/sys/errors");
 { Display } :: import("std/fmt");
 { Path } :: import("std/path");
 { remove_file, rename } :: import("std/fs/dir");
@@ -568,8 +569,8 @@ test("aborting a task after it stored a local in a field releases the local once
   assert(g_disposed == i32(1), "the abort releases the local and the holder, and the object once");
 });
 // An awaitless `match` in a task whose `.Err` arm MOVES its payload into a
-// thrown `dyn`: the handler unwinds, and the aborted task's dispose must not
-// drop that payload a second time through the scrutinee
+// thrown `dyn`: the handler written in the task unwinds, and the task's exit
+// must not drop that payload a second time through the scrutinee
 // (issues/fixed/async-abort-dispose-double-drops-moved-enum-payload.md, the
 // move-out pair). `keep` shares the payload's Thing: exactly one release
 // leaves its count at 1, a double drop takes it to 0, a leak leaves it at 2.
@@ -583,25 +584,22 @@ impl(
   )
 );
 _classify :: (fn(t : &Thing) -> Result(i32, Oops))(Result(i32, Oops).Err(Oops(thing : Rc.clone(t))));
-_move_into_throw :: (fn(sink(t) : Thing, io : Io) -> Impl(Future(i32, IoExn)))(
-  io.async((e : IoExn) => {
-    e.io.await(yield_now(e.io));
+_move_into_throw :: (fn(sink(t) : Thing, io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    exn := Exception(throw : (_err -> unwind(i32(-1))));
+    io.await(yield_now(io));
     match(
       _classify(&t),
-      .Err(o) => e.exn.throw(dyn(Box.new(o))),
+      .Err(o) => exn.throw(dyn(Box.new(o))),
       .Ok(v) => v
     )
   })
 );
-_throw_moved :: (fn(sink(t) : Thing, io : Io) -> bool)({
-  exn := Exception(throw : (_err -> unwind(true)));
-  _v := io.await(_move_into_throw(t, io), IoExn(io : io, exn : exn));
-  false
-});
-test("an arm that moves its payload into a thrown dyn: the aborted task releases it once", {
+_throw_moved :: (fn(sink(t) : Thing, io : Io) -> bool)((io.await(_move_into_throw(t, io)) == i32(-1)));
+test("an arm that moves its payload into a thrown dyn: the task releases it once", {
   g_disposed = i32(0);
   keep := _thing(i32(7));
-  assert(_throw_moved(Rc.clone(&keep), io), "the throw unwinds to the handler");
+  assert(_throw_moved(Rc.clone(&keep), io), "the throw unwound to the handler in the task");
   assert(Rc.strong_count(&keep) == 1, "the thrown payload and the task's scrutinee released it once between them");
   assert(g_disposed == i32(0), "keep is still alive");
 });
@@ -700,8 +698,9 @@ test("an early return releases the slot local the tail would have moved", {
   assert((g_disposed - before) == i32(3), `every Thing was released once, released ${g_disposed - before}`);
 });
 // issues/fixed/async-abort-dispose-double-drops-moved-enum-payload.md
-_bound_then_moved :: (fn(bad : bool, io : Io) -> Impl(Future(Option(String), IoExn)))(
-  io.async((e : IoExn) => {
+_bound_then_moved :: (fn(bad : bool, io : Io) -> Impl(Future(Option(String))))(
+  io.async((io : Io) => {
+    exn := Exception(throw : (err -> unwind(Option(String).Some(err.*.to_string()))));
     r := cond(
       bad => Result(String, String).Err(String.from("bad input")),
       true => Result(String, String).Ok(String.from("fine"))
@@ -709,20 +708,16 @@ _bound_then_moved :: (fn(bad : bool, io : Io) -> Impl(Future(Option(String), IoE
     match(
       r,
       .Err(msg) => {
-        e.io.await(yield_now(e.io));
-        e.exn.throw(dyn(Box.new(msg)))
+        io.await(yield_now(io));
+        exn.throw(dyn(Box.new(msg)))
       },
       .Ok(v) => .Some(v)
     )
   })
 );
-_catch_bound_then_moved :: (fn(io : Io) -> String)({
-  exn := Exception(throw : (err -> unwind(err.*.to_string())));
-  _r := io.await(_bound_then_moved(true, io), IoExn(io : io, exn : exn));
-  String.from("not reached")
-});
+_catch_bound_then_moved :: (fn(io : Io) -> String)(match(io.await(_bound_then_moved(true, io)), .Some(m) => m, .None => String.from("no message")));
 test("a pattern binding moved after an await in its arm is released once", {
-  assert(_catch_bound_then_moved(io) == `bad input`, "the thrown binding reached the handler");
+  assert(_catch_bound_then_moved(io) == `bad input`, "the thrown binding reached the handler in the task");
 });
 // issues/fixed/a-closure-literal-argument-inside-an-io-async-body-never-releases-its-captures.md
 _run_now :: (fn(f : &Impl(Fn() -> i32)) -> i32)(f());
@@ -1377,37 +1372,29 @@ test("an early return after moving a task-slot local into a closure's capture dr
   io.await(task);
   assert(result.*.with(cur => cur.*) == i32(200), "the closure owned the moved local");
 });
-// A fused await site's escape releases each caller temp once
+// A fused await site's early exit releases each caller temp once
 // (issues/fixed/2026-11-07-a-fused-block-that-throws-drops-its-by-value-capture-twice.md;
 // the rest of that issue's cases are in tests/async/fusion.test.yo). This is
 // the shape of src/fetch.yo's store install: `rename` over a path that is not
 // there, after an `exists` await. It lives here because WASI has no `rename`.
-_land :: (fn(sink(tmp) : String, sink(final_dir) : String, io : Io) -> Impl(Future(unit, IoExn)))(
-  io.async(e => {
-    landed := e.io.await(exists(Path.new(final_dir.clone()), e.io));
+_land :: (fn(sink(tmp) : String, sink(final_dir) : String, io : Io) -> Impl(Future(Result(unit, IoError))))(
+  io.async((io : Io) => {
+    landed := io.await(exists(Path.new(final_dir.clone()), io));
     if(landed, {
-      match(e.io.await(remove_file(Path.new(tmp.clone()), e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+      match(io.await(remove_file(Path.new(tmp.clone()), io)), .Ok(v) => v, .Err(err) => return(.Err(err)));
     }, {
-      match(e.io.await(rename(Path.new(tmp.clone()), Path.new(final_dir.clone()), e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+      match(io.await(rename(Path.new(tmp.clone()), Path.new(final_dir.clone()), io)), .Ok(v) => v, .Err(err) => return(.Err(err)));
     });
+    .Ok(())
   })
 );
 _caught_failed_rename :: (fn(io : Io) -> bool)({
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(true);
-      }
-    )
-  );
-  e := IoExn(io : io, exn : exn);
   a := String.from("/nonexistent/yo-fusion-test/from");
   b := String.from("/nonexistent/yo-fusion-test/to");
-  io.await(_land(a, b, io), e);
-  false
+  match(io.await(_land(a, b, io)), .Ok(_) => false, .Err(_) => true)
 });
 test("a failed rename fused after an earlier await releases each caller temp once", {
-  assert(_caught_failed_rename(io), "renaming a path that is not there throws");
+  assert(_caught_failed_rename(io), "renaming a path that is not there fails");
 });
 // issues/fixed/2026-12-04-a-same-named-match-binding-later-in-a-task-keeps-an-earlier-one-in-a-slot.md
 // `.Ok(v) => v` twice in one task (what `yo fix --errors-as-values` writes
