@@ -1069,7 +1069,7 @@ and waits until it retires. A task that must outlive the frame is
 ```yo
 { assert } :: import("std/assert");
 { yield_now } :: import("std/async/waker");
-import("std/async");
+import("std/async"); // `ScopedJoinHandle`'s `join` is defined there
 
 fill :: (fn(buf : &mut i32, io : Io) -> Impl(Future(unit)))(
   io.async({ buf : &mut buf.* }(io : Io) => {
