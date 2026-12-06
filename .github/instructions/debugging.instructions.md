@@ -61,31 +61,39 @@ After a swallowed trial, a later pass over the now-hollow body can raise a DERIV
 
 ### The generic-bounds census (`YO_DEBUG_GENERIC_BOUNDS=census`)
 
-Sizes the sweep of `plans/backlog/GENERIC_CONTRACT_MODEL.md` (GCM-1c): where a generic body uses a type
-variable that none of its declared bounds provides. With the knob on, every definition-time trial of a
-body pushes a frame (`gbc_push_frame`, `src/evaluator/utils.yo`, section "The generic-bounds census")
-that records the signature's type binders with the bounds they declare, and each site the trial reaches
-where a type variable is used prints one line:
+Sizes the sweep of `plans/backlog/GENERIC_CONTRACT_MODEL.md` (GCM-1c; its counts and its per-class
+fidelity are that plan's "The census" measurements): where a generic body uses a type variable that
+none of its declared bounds provides. With the knob on, every definition-time trial of a body pushes a
+frame (`gbc_push_frame`, `src/evaluator/utils.yo`, section "The generic-bounds census") that records the
+signature's type binders with the bounds they declare, and each site the trial reaches where a type
+variable is used prints one line:
 
 ```text
-[gb] class=<op|method|field|smember|ctor|conv|copy|callee> verdict=<bound|missing|duck> member=<m> recv=<type> bounds=<declared> via=<the bound|-> resolved=<n> direct=<0|1> site=<file:line:col> owner=<file:line:col>
+[gb] class=<op|method|field|smember|ctor|conv|copy|callee> verdict=<bound|missing|duck|indirect> member=<m> recv=<type> bounds=<declared> via=<the bound|-> resolved=<n> direct=<0|1> site=<file:line:col> owner=<file:line:col>
 ```
 
-- `verdict` is the census's own, not the trial's. `missing`: no declared bound, nor one of its
-  supertraits, provides the member (`op`, `method`, `field`, `smember`), or the declared bounds do not
-  entail the trait a `copy` (needs `Copy`) or a `callee` (its `where`) requires. `T(...)` (`ctor`) and a
+- `verdict` is the census's own, not the trial's. `missing`: no declared bound, nor a supertrait of one,
+  provides the member (`op`, `method`, `field`, `smember`), or the declared bounds do not entail the
+  trait a `copy` (needs `Copy`) or a `callee` (the callee's `where`) requires. `T(...)` (`ctor`) and a
   numeric conversion of a type variable's value (`conv`) are `missing` by rule: no trait provides
-  either. `bound`: a bound provides it, named in `via`. `duck`: the binder is in a `duck(...)` clause.
-- `resolved` is what the evaluator found at the site. A `bound` line with `resolved=0` (classes `op`,
-  `method`, `smember`, `field`) is a correctly bounded use the trial cannot resolve today.
-- `direct=1`: the receiver IS the type variable, judged against its declared bounds. `direct=0`: a type
-  built from one (`Option(T)`), judged by what the evaluator resolved.
+  either. `bound`: a bound provides it, named in `via`. `duck`: the binder is in a `duck(...)` clause
+  (skipped and counted). `indirect`: a `callee` site whose argument is a type built from a type
+  variable; not judged.
+- `direct=1`: the receiver IS the type variable, judged against its declared bounds. `direct=0`: a
+  type built from one (a method on an `Option(T)` value); whether that needs `T`'s bounds is the
+  method's own `where`, so the table counts it apart and judges nothing.
+- `resolved` is what the evaluator found at the site. A `bound` line with `resolved=0` is a correctly
+  bounded use the trial cannot resolve today.
+- `op` is a binary operator with a type variable operand. A unary one (`-x`, `!x`) fails the trial at
+  its bare operator callee and prints from that failure, so `resolved` is 0 there by construction.
+- `copy` rides on the copy audit (`YO_AUDIT_COPY_TRAIT`'s hold-and-judge): a store of a variable of a
+  type variable's type that a later read needs.
 - `owner` is the site of the outermost trial on the stack: the signature a `duck` clause goes on.
-- The knob turns on the copy audit `YO_AUDIT_COPY_TRAIT` runs (the `copy` class rides on it).
-- With the knob off nothing is computed: every hook reads one module-level bool.
-- `YO=<stage-1> OUT=<dir> bash scripts/soundness/generic-bounds-census.sh` runs the census over std,
-  src and the language tests and prints the table (sites by class and verdict; the signatures that
-  need a bound, and the files with the most).
+- With the knob off nothing is computed, printed or changed: every hook reads one module-level bool.
+- `YO=<stage-1> OUT=<dir> bash scripts/soundness/generic-bounds-census.sh [./std ./src ./tests]` runs
+  the census (the tests as `check --test-bodies`, 25 files per process) and prints the table: sites by
+  class and verdict, the signatures with a missing-bound site (the `duck` candidates) and the files
+  with the most. `REPORT_ONLY=1` reprints it from the saved lines.
 
 ## Evaluator facts that mislead
 
