@@ -49,3 +49,7 @@ Accept the empty answer as a commit only when the ref is a 40- or 64-hex string;
 ## Test (to land with the fix)
 
 A `tests/internal/fetch.test.yo` (or cli-case) asserting the error names the missing tag and does not say "commit". It fails today.
+
+## Fix (v0.2.85, PACKAGE_SOURCES_AND_MIRRORS stage 1 item 3)
+
+`resolve_git_ref` (`src/fetch.yo`) takes an empty `ls-remote` answer as a commit only when the ref is hex (four digits or more: a full id, or an abbreviated one that `fetch_package` expands to the full id once fetched); any other ref is `error[E1501]: tag or branch \`v9.9.9\` not found at <url>`. Test: `tests/internal/fetch.test.yo` "resolve_git_ref: a tag the remote lacks is reported as one, not as a commit" (asserts the message names the tag and does not say "commit"). Listing the remote's tags in the message is not done.
