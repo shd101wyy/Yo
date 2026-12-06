@@ -1,0 +1,19 @@
+// A container placed in a StackFallbackAllocator is returned out of the
+// function that owns the allocator. The buffer is too small for the list, so
+// its blocks came from the fallback allocator; they belong to the allocator
+// all the same, and its drop panics while they are live.
+{ StackFallbackAllocator } :: import("std/heap/stack-fallback");
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+build_list :: (fn() -> ArrayList(i32))({
+  mut(buf) := Array(u8, 16).fill(u8(0));
+  sfa := StackFallbackAllocator.new(&mut buf.*, Allocator.global());
+  mut(xs) := ArrayList(i32).new(alloc : .Some(sfa.allocator()));
+  xs.push(i32(1));
+  xs
+});
+main :: (fn() -> unit)({
+  xs := build_list();
+  println(`unreachable: ${xs.len()}`);
+});
+export(main);

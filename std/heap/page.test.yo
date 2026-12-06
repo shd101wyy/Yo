@@ -1,0 +1,85 @@
+// PageAllocator's rows: raw blocks, their pages, alignment and resizing.
+// The module does not exist on wasm, so the file is skipped there.
+pragma(Pragma.AllowUnsafe);
+pragma(Pragma.SkipWasm);
+{ assert } :: import("../assert");
+{ ArrayList } :: import("../collections/array-list");
+{ PageAllocator } :: import("./page");
+pages :: import("../sys/pages");
+registry :: import("./registry");
+// The page size.
+_page :: (fn() -> usize)(pages.page_size());
+test("a block is whole pages, its raw start on a page boundary, and zero-filled", {
+  a := PageAllocator.allocator();
+  p := a.alloc(usize(100), usize(16)).unwrap();
+  raw := (registry.address_of(p) - usize(16));
+  assert((raw % _page()) == usize(0), "the mapping starts on a page");
+  assert(unsafe((*u8)(p).*) == u8(0), "the page is fresh");
+  unsafe((*u8)(p).* = u8(11));
+  unsafe(((*u8)(p).add(usize(99))).* = u8(12));
+  assert((unsafe((*u8)(p).*) == u8(11)) && (unsafe(((*u8)(p).add(usize(99))).*) == u8(12)), "the block is writable");
+  Allocator.free(.Some(p), usize(100), usize(16));
+});
+test("a block is page-aligned when it asks for the page size as its alignment", {
+  a := PageAllocator.allocator();
+  p := a.alloc(usize(8), _page()).unwrap();
+  assert((registry.address_of(p) % _page()) == usize(0), "the block itself starts on a page");
+  Allocator.free(.Some(p), usize(8), _page());
+});
+test("an alignment above the page size is served, and survives a grow that moves the block", {
+  a := PageAllocator.allocator();
+  above := (_page() * usize(16));
+  p := a.alloc(usize(100), above).unwrap();
+  assert((registry.address_of(p) % above) == usize(0), "aligned above the page size");
+  unsafe((*u8)(p).* = u8(21));
+  grown := Allocator.realloc(p, usize(100), usize(20000), above).unwrap();
+  assert((registry.address_of(grown) % above) == usize(0), "the grown block keeps the alignment");
+  assert(unsafe((*u8)(grown).*) == u8(21), "and its bytes");
+  Allocator.free(.Some(grown), usize(20000), above);
+});
+test("a resize within the block's pages is in place, a shrink keeps the block, a grow keeps the bytes", {
+  a := PageAllocator.allocator();
+  p := a.alloc(usize(100), usize(16)).unwrap();
+  unsafe((*u8)(p).* = u8(31));
+  same_pages := Allocator.realloc(p, usize(100), _page() - usize(96), usize(16)).unwrap();
+  assert(same_pages == p, "still one page: in place");
+  two := (_page() * usize(2));
+  grown := Allocator.realloc(same_pages, _page() - usize(96), two, usize(16)).unwrap();
+  assert(unsafe((*u8)(grown).*) == u8(31), "the grown block kept its bytes");
+  assert(((registry.address_of(grown) - usize(16)) % _page()) == usize(0), "and starts on a page");
+  unsafe(((*u8)(grown).add(two - usize(1))).* = u8(32));
+  shrunk := Allocator.realloc(grown, two, usize(100), usize(16)).unwrap();
+  assert(shrunk == grown, "a shrink keeps the block");
+  assert(unsafe((*u8)(shrunk).*) == u8(31), "and its bytes");
+  Allocator.free(.Some(shrunk), usize(100), usize(16));
+});
+test("many blocks at once are each their own pages", {
+  a := PageAllocator.allocator();
+  three := (_page() * usize(3));
+  mut(blocks) := ArrayList(*void).new();
+  mut(i) := usize(0);
+  while(i < usize(64), {
+    p := a.alloc(three, usize(16)).unwrap();
+    unsafe((*u8)(p).* = u8(3));
+    unsafe(((*u8)(p).add(three - usize(1))).* = u8(4));
+    blocks.push(p);
+    i = (i + usize(1));
+  });
+  mut(j) := usize(0);
+  while(j < blocks.len(), {
+    p := blocks(j);
+    assert((unsafe((*u8)(p).*) == u8(3)) && (unsafe(((*u8)(p).add(three - usize(1))).*) == u8(4)), "each block holds what was written at both ends");
+    Allocator.free(.Some(p), three, usize(16));
+    j = (j + usize(1));
+  });
+  assert(blocks.len() == usize(64), "64 blocks of three pages");
+});
+test("the value is one allocator, values are placed in it, and an impossible size is refused", {
+  a := PageAllocator.allocator();
+  assert(a.same(PageAllocator.allocator()), "every call gives the same allocator");
+  {
+    b := Box.new(i32(7), alloc : .Some(a));
+    assert(b.* == i32(7), "a placed box");
+  };
+  assert(a.alloc(usize.MAX - usize(32), usize(16)).is_none(), "a size that cannot be rounded up to pages is refused");
+});

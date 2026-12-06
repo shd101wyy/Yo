@@ -91,7 +91,9 @@ The type name is a literal in each kind's vtable functions. All five print `std/
 | 13 | `unwind` through the owner's frame runs the drop check | test + cli-case |
 | 14 | an aborted task that owns the buffer and the handle and has sent a placed block out through a channel | cli-case; see below |
 
-Row 14 is the one dependency. The static half assumes the handle's `Drop` runs whenever the buffer's storage goes. `issues/2026-10-24-an-aborted-task-never-drops-its-by-value-captures.md` (S2, open) is a path where a drop is skipped. I did not probe whether a task-local handle is affected. If row 14 shows a freed frame with a live slot, that issue is S1 for A1 and is fixed before the first PR merges.
+Row 14 is the one dependency. The static half assumes the handle's `Drop` runs whenever the buffer's storage goes. `issues/fixed/2026-10-24-an-aborted-task-never-drops-its-by-value-captures.md` (S2, open when this was written; found fixed 2026-12-06, since v0.2.80) was taken as a path where a drop is skipped. I did not probe whether a task-local handle is affected. If row 14 shows a freed frame with a live slot, that issue is S1 for A1 and is fixed before the first PR merges.
+
+Probed 2026-12-06 (that doc's dated note): a registry handle captured by value and a task-local `FixedBufferAllocator` are both dropped at the abort, on a yield and on a pending `accept`; the condition did not occur.
 
 ### What would change it
 
