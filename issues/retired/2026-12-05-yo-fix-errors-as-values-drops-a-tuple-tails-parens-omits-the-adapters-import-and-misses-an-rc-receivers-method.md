@@ -128,7 +128,7 @@ seed) after these hand edits; none of them is fixed in the tool, which is delete
 11. **A comment that outlives its handler.** The seed-window note "A block, not a bare `e -> unwind(...)`
     body: a seed before v0.2.73 releases a bare body's parameter …" stayed above five `match(…)`s
     whose handler the tool had just removed (`src/evaluator/calls/function.yo` twice, `calls/helper.yo`
-    twice, `values/impl.yo` once). Cosmetic; about 160 comments that described a handler, a
+    twice, `values/impl.yo` once). Cosmetic; about 180 comments that described a handler, a
     capture-free `->` body or an `unwind` that their file no longer has were rewritten by hand in E-4d.
 12. **A `throw` inside an `if` arm turns the enclosing block's tail into dead code the tool leaves.**
     `src/evaluator/types/trait.yo`'s `_parse_trait_where_clauses` had a `match` arm
