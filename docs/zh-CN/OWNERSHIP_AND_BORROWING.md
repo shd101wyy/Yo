@@ -905,7 +905,7 @@ export(main);
 
 ### Future
 
-- Future 只能移动。`io.await(f, io)` 与 `io.spawn(f, io)` 消耗它；一个 Future 不能被 await 两次。
+- Future 只能移动。`io.await(f)` 与 `io.spawn(f)` 消耗它；一个 Future 不能被 await 两次。
 - `io.async` 的函数体是按值的 `FnOnce`：它拥有自己的捕获。
 - Future 可以借用。若函数的 Future 捕获了它的 `&`/`&mut` 参数，它返回的就是借用式 Future；
   绑定它会像局部引用一样，在 Future 的最后一次使用之前冻结被借出的位置：
@@ -914,7 +914,7 @@ export(main);
 { assert } :: import("std/assert");
 
 Counter :: struct(n : i32);
-bump :: (fn(c : &mut Counter, io : Io) -> Impl(Future(unit, Io)))(
+bump :: (fn(c : &mut Counter, io : Io) -> Impl(Future(unit)))(
   io.async({ c : &mut c.* }(io : Io) => {
     c.n = (c.n + i32(1));
   })
@@ -923,7 +923,7 @@ bump :: (fn(c : &mut Counter, io : Io) -> Impl(Future(unit, Io)))(
 main :: (fn(io : Io) -> unit)({
   mut(c) := Counter(n : i32(0));
   f := bump(&mut c, io); // 在 f 的最后一次使用之前借用 c
-  io.await(f, io); // 在这一行之前写 c 是 E0911
+  io.await(f); // 在这一行之前写 c 是 E0911
   assert(c.n == i32(1), "Future 写入了 c");
 });
 export(main);

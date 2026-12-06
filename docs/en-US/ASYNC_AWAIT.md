@@ -12,16 +12,16 @@ Yo uses **async/await with state machine transformation** for efficient **single
 // All async code runs on the SAME thread
 main :: (fn(io : Io) -> unit)({
   task1 := io.async((io : Io) => {
-    io.await(yield_now(io), io);
+    io.await(yield_now(io));
     return(i32(1));
   });
   task2 := io.async((io : Io) => {
-    io.await(yield_now(io), io);
+    io.await(yield_now(io));
     return(i32(2));
   });
   // spawn starts both without waiting, returning JoinHandles
-  handle1 := io.spawn(task1, io);
-  handle2 := io.spawn(task2, io);
+  handle1 := io.spawn(task1);
+  handle2 := io.spawn(task2);
   // await on handles and extract results (Option(T))
   result1 := handle1.await(io);
   result2 := handle2.await(io);
@@ -43,8 +43,8 @@ export(main);
 main :: (fn(io : Io) -> unit)({
   a := io.async((io : Io) => { /* ... */ });
   b := io.async((io : Io) => { /* ... */ });
-  ha := io.spawn(a, io); // Start a without waiting (consumes a, returns its JoinHandle)
-  hb := io.spawn(b, io); // Start b without waiting
+  ha := io.spawn(a); // Start a without waiting (consumes a, returns its JoinHandle)
+  hb := io.spawn(b); // Start b without waiting
   _ra := ha.await(io);
   _rb := hb.await(io);
 });
@@ -77,13 +77,13 @@ main :: (fn(io : Io) -> unit)({
   // Lazy creation — neither task starts yet
   task1 := io.async({ counter : Rc.clone(counter) }(io : Io) => {
     counter.*.replace_with(v => (v.* + i32(1))); // Runs when started
-    io.await(yield_now(io), io); // Yields to event loop
+    io.await(yield_now(io)); // Yields to event loop
     counter.*.replace_with(v => (v.* + i32(1))); // Resumes after other tasks yield
   });
 
   task2 := io.async({ counter : Rc.clone(counter) }(io : Io) => {
     counter.*.replace_with(v => (v.* + i32(10)));
-    io.await(yield_now(io), io);
+    io.await(yield_now(io));
     counter.*.replace_with(v => (v.* + i32(10)));
   });
 
@@ -93,8 +93,8 @@ main :: (fn(io : Io) -> unit)({
   // spawn starts both without waiting:
   // 1. task1 runs: counter=0→1, yields
   // 2. task2 runs: counter=1→11, yields
-  handle1 := io.spawn(task1, io);
-  handle2 := io.spawn(task2, io);
+  handle1 := io.spawn(task1);
+  handle2 := io.spawn(task2);
 
   // handle.await waits for completion and returns Option(T):
   // 3. task1 resumes: counter=11→12
@@ -142,17 +142,17 @@ Yo keeps one lock-free event loop per thread, and parallelises unstarted `Send` 
 
 // Async task creation (lazy — doesn't run until awaited/spawned)
 task := io.async((io : Io) => {
-  io.await(yield_now(io), io); // Yield to event loop
+  io.await(yield_now(io)); // Yield to event loop
   return(i32(42));
 });
 
 // Sequential await: starts the task, runs to completion
-result := io.await(task, io);
+result := io.await(task);
 
 // Concurrent: spawn starts tasks without waiting, returns JoinHandle(T)
-handle1 := io.spawn(task1, io);
-handle2 := io.spawn(task2, io);
-handle3 := io.spawn(task3, io);
+handle1 := io.spawn(task1);
+handle2 := io.spawn(task2);
+handle3 := io.spawn(task3);
 
 // Then handle.await extracts results as Option(T)
 r1 := handle1.await(io);
@@ -171,16 +171,16 @@ Async operations require the `Io` effect, passed via `io : Io`:
 main :: (fn(io : Io) -> unit)({
   task := io.async((io : Io) => {
     // Can use io.await, io.async, io.spawn here
-    io.await(yield_now(io), io);
+    io.await(yield_now(io));
   });
-  io.await(task, io);
+  io.await(task);
 });
 export(main);
 
 // Test blocks automatically have `io : Io` available
 test("my test", {
   task := io.async((io : Io) => { /* ... */ });
-  io.await(task, io);
+  io.await(task);
 });
 ```
 
@@ -194,8 +194,8 @@ Io :: struct(ctx : ?*void, vtable : *IoVTable);
 ```
 
 `main` receives the calling thread's native `Io`. A `Thread` or pool task is
-handed its worker's. A task body sees the `io` its awaiter passed in the
-effect bundle.
+handed its worker's. A task body sees the `io` of the `io.await` or `io.spawn`
+that starts it.
 
 Every operation that suspends or submits goes through `io`: `File.open`,
 `TcpListener.accept`, `sleep`, `io.spawn`, `Park.new`, `fs/watch`'s `watch`.
@@ -214,18 +214,17 @@ entry points.
 
 ```yo ignore
 io.async(fn)                  // Create a cold Future (lazy, doesn't start)
-io.await(future, e)           // Consume the Future: start it if cold, wait, return (move out) its result
+io.await(future)             // Consume the Future: start it if cold, wait, return (move out) its result
 io.state(&future)             // Query the current state of a Future (returns FutureState); borrows it
-io.spawn(future, e)           // Consume a cold Future and start it without waiting, returns JoinHandle(T)
-io.spawn(future, e, alloc : .Some(a)) // The same, with the task's block allocated from `a` (an `Allocator`)
-handle.await(io)              // Consume the handle: wait for the task, return Option(T) (.None on unwind); a BLOCKING wait for main / plain fns
+io.spawn(future)              // Consume a cold Future and start it without waiting, returns JoinHandle(T)
+io.spawn(future, alloc : .Some(a)) // The same, with the task's block allocated from `a` (an `Allocator`)
+handle.await(io)              // Consume the handle: wait for the task, return Option(T) (.None on abort); a BLOCKING wait for main / plain fns
 handle.join(io)               // Consume the handle into a Future of the same Option(T) (std/async): the form for inside a task
 handle.state()                // Borrow the handle: the task's FutureState (also is_finished(), abort(), as_ptr())
 yield_now(io)                 // (std/async/waker) Create a pending Future completed by the next loop turn (yields control to the event loop)
 
-// `e` is the EFFECT RECORD the future needs. For a pure-Io task that is just
-// `io`, e.g. `io.await(fut, io)`. For a future needing several effects, bundle
-// them in a struct and pass that one value.
+// The receiver of `io.await` and `io.spawn` is the `Io` the task runs under:
+// the one it is started with.
 ```
 
 **Important Rules**:
@@ -234,15 +233,14 @@ yield_now(io)                 // (std/async/waker) Create a pending Future compl
 2. `io.await(future)` starts a cold future and runs it sequentially to completion
 3. `io.state(&future)` returns the current `FutureState` without blocking or starting the Future
 4. `io.spawn(future)` consumes a cold future and starts it without waiting — returns `JoinHandle(T)` for later awaiting
-5. `handle.await(io)` waits for a spawned task and returns `Option(T)` — `.Some(result)` on completion, `.None` on unwind (abort). A `JoinHandle` is move-only: `await` and `join` consume it, and `state`, `is_finished`, `abort` and `as_ptr` borrow it. A suspension point is an `io.await` written in the `io.async` body; an `io.await` inside a function the task calls blocks instead of suspending
+5. `handle.await(io)` waits for a spawned task and returns `Option(T)` — `.Some(result)` on completion, `.None` on abort. A `JoinHandle` is move-only: `await` and `join` consume it, and `state`, `is_finished`, `abort` and `as_ptr` borrow it. A suspension point is an `io.await` written in the `io.async` body; an `io.await` inside a function the task calls blocks instead of suspending
 6. A Future is **move-only**: `io.await` and `io.spawn` consume it, so an aborted task is reachable only through its `JoinHandle`, which reads `.None`
 7. All async code runs on the **same thread** — no thread spawning
 8. `yield_now()` suspends the current task and yields to other ready tasks in the event loop
 9. A Future is awaited **once**: a second `io.await` (or an await after `io.spawn`) is E0901. So is a `JoinHandle`: a second `await` or `join` is E0901. A result several tasks need is joined once and shared (`Rc(T)`, a channel)
 10. A Future aborted while a task awaits it propagates the abort to that task (see "Aborted Futures"), and aborting the task aborts the Future it awaits
-11. `io.spawn(future, e)` runs the task **inline up to its first suspension point** before returning; spawn is not itself a suspension point of the caller
-12. The effect bundle `e` is **copied into the future at its cold start** (the first `io.await` or `io.spawn`); that is the bundle the body runs under. Because one bundle starts many futures, every bundle field must be implicitly copyable: a move-only field, or plain data without `Copy`, is an error at the `io.await`/`io.spawn`, and so is a counted handle (an `Rc` or `Arc` field): a bundle holds no owned value. Shared state reaches a task through its capture list (`io.async({ st : Rc.clone(st) }(e : Io) => ...)`), or a handler as an argument of the effect call.
-
+11. `io.spawn(future)` runs the task **inline up to its first suspension point** before returning; spawn is not itself a suspension point of the caller
+12. The receiver of `io.await` and `io.spawn` is **copied into the future at its cold start**; that is the `Io` the body runs under. Shared state reaches a task through its capture list (`io.async({ st : Rc.clone(st) }(io : Io) => ...)`)
 ### Execution Model
 
 ```yo
@@ -257,9 +255,9 @@ main :: (fn(io : Io) -> unit)({
   // - t1 runs until first yield, suspends
   // - t2 runs until first yield, suspends
   // - t3 runs until first yield, suspends
-  h1 := io.spawn(t1, io);
-  h2 := io.spawn(t2, io);
-  h3 := io.spawn(t3, io);
+  h1 := io.spawn(t1);
+  h2 := io.spawn(t2);
+  h3 := io.spawn(t3);
 
   // handle.await waits for completion and returns Option(T):
   // - event loop resumes t1, t2, t3 in round-robin
@@ -272,7 +270,7 @@ main :: (fn(io : Io) -> unit)({
 ### Future Type
 
 ```yo
-// `io.async(fn)` returns `Impl(Future(T, E))`: the closure's captured values. The first
+// `io.async(fn)` returns `Impl(Future(T))`: the closure's captured values. The first
 // `io.await` or `io.spawn` of it allocates the state machine, which stores:
 //   - state: int (0 = cold, 1..N = intermediate, -1 = completed, -2 = aborted)
 //   - continuation_fn / continuation_sm (who to resume on completion)
@@ -282,115 +280,78 @@ main :: (fn(io : Io) -> unit)({
 ```
 
 `Future` cannot be listed in a `Dyn`:
-`Dyn(Future(T, E))` is E0614 in every position. One future is typed `Impl(Future(T, E))` (a
+`Dyn(Future(T))` is E0614 in every position. One future is typed `Impl(Future(T))` (a
 parameter, a result or a struct field). Several different tasks go into one collection as their
 handles: spawn each and keep an `ArrayList(JoinHandle(T))`, which `join_all` and `race` take.
 
 ```yo
 { ArrayList } :: import("std/collections/array-list");
 { join_all } :: import("std/async");
-one :: (fn(io : Io) -> Impl(Future(i32, Io)))(io.async((io : Io) => i32(1)));
-add :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(io.async({ n }(io : Io) => (n + i32(1))));
+one :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));
+add :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(io.async({ n }(io : Io) => (n + i32(1))));
 main :: (fn(io : Io) -> unit)({
   mut(hs) := ArrayList(JoinHandle(i32)).new();
-  hs.push(io.spawn(one(io), io));
-  hs.push(io.spawn(add(i32(41), io), io));
-  rs := io.await(join_all(hs, io), io); // ArrayList(Option(i32)): .Some(1), .Some(42)
+  hs.push(io.spawn(one(io)));
+  hs.push(io.spawn(add(i32(41), io)));
+  rs := io.await(join_all(hs, io)); // ArrayList(Option(i32)): .Some(1), .Some(42)
 });
 export(main);
 ```
 
-#### Future with Effects
+#### The `Io` a task runs under
 
-`Future(T)` can carry an effect row, the bundle of capabilities the task receives. The shape is:
+`Future(T)` means the row `Io`. `io.await(f)` and `io.spawn(f)` take their
+receiver as the `Io` the task runs under, and the body of `io.async` receives
+it as its one parameter:
 
 ```yo ignore
-Future(T)        // the bundle is `Io`
-Future(T, E)     // Future yielding T with effect bundle E
+one :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));
+two :: (fn(io : Io) -> i32)(io.await(one(io))); // the task runs under the caller's `io`
 ```
 
-`E` is a single type — typically a struct that bundles every effect the async body
-needs (handler fields plus any `Io`-like records). The author packs the bundle
-themselves; the language does not concatenate effects from multiple type arguments.
-
-```yo
-// A bundle struct carries every effect the task needs.
-TaskCtx :: struct(io : Io, raise : Raise, log : Log);
-```
-
-**Matching rules**
-
-1. **Type equality on the bundle.** `Future(T, E1)` matches `Future(T, E2)` when
-   `E1` and `E2` are compatible types. A bundle is one type, not a set, so there is
-   no order-independent matching.
-2. **`Future(T)` means the row `Io`.** A function returning
-   `io.async((io : Io) => ...)` may be typed `-> Impl(Future(T))` or
-   `-> Impl(Future(T, Io))`; both spellings are accepted, and an await or
-   spawn through a `Future(T)` type gives the task the call's `Io`. A future
-   whose bundle holds anything besides an `Io` (a handler) keeps its bundle in
-   every type it is passed as: viewing it as `Future(T)` is a `yo check` error
-   (E0605), since the view would supply only an `Io`. A future whose type names
-   no bundle (a raw `IoFuture`) is compatible with `Future(T, E)` for any `E`:
-   it reads no bundle. `io.await(f)` and `io.spawn(f)` take their receiver as
-   the bundle: `io.await(f)` is `io.await(f, io)`. `sleep`, `yield_now`,
-   `Interval.tick`, `Mutex.lock`, `Mutex.with_lock` and the channels' `send`
-   and `recv` return `Impl(Future(T, Io))`, so a task whose bundle is a struct
-   awaits them with the struct's `Io`: `ctx.io.await(sleep(d, ctx.io))`.
-   `yo fix --future-io-row` rewrites `Future(T, Io)` to `Future(T)` and
-   `a.await(f, b)` with `b` an `Io` to `b.await(f)`.
-3. **Io when the body awaits.** Any async body that calls `io.await` / `yield_now`
-   needs an `Io` in its bundle, so the bundle struct typically has an `io : Io`
-   field.
-
-**Example: bundled effects through async**
+A capability a task needs besides `io` (a logger, a clock, a record of
+closures) is a capture of the `io.async` body or a parameter of a function
+the body calls. A handler is different: it is bound to the frame that
+installs it and a closure cannot capture it, so a task installs it inside
+its own body (`ALGEBRAIC_EFFECTS.md`).
 
 ```yo
 { yield_now } :: import("std/async/waker");
 { println } :: import("std/fmt");
 { String } :: import("std/string");
 
-Raise :: (ctl(msg : String) -> i32);
-Log :: (fn(msg : String) -> unit);
-TaskCtx :: struct(io : Io, raise : Raise, log : Log);
+Log :: (fn(msg : &String) -> unit);
 
 main :: (fn(io : Io) -> unit)({
-  (raise : Raise) = (
-    msg -> {
-      return(i32(0));
-    }
-  );
   (log : Log) = (
     msg -> {
-      println(&msg);
+      println(msg);
     }
   );
-  ctx := TaskCtx(io : io, raise : raise, log : log);
-
-  (task : Impl(Future(i32, TaskCtx))) = io.async((e : TaskCtx) => {
-    e.log(`doing work`);
-    r := e.raise(`recoverable`);
-    e.io.await(yield_now(e.io), e.io);
-    r + i32(42)
+  // `log` is a capability of the task: a capture, not a type argument.
+  task := io.async({ log }(io : Io) => {
+    log(&String.from("doing work"));
+    io.await(yield_now(io));
+    i32(42)
   });
 
-  result := io.await(task, ctx);
-  println(`result ${result}`);
+  result := io.await(task);
+  println(`result ${result.to_string()}`);
 });
 export(main);
 ```
 
-The `Io` effect record is itself a plain struct, two words (`ctx` and
-`vtable`, see "An `Io` is a value"), and it rides in a bundle like any other
-field. `io.async`, `io.await`, `io.state` and `io.spawn` are its methods,
-bound to the compiler's own operations:
+The `Io` is itself a plain struct, two words (`ctx` and
+`vtable`, see "An `Io` is a value"). `io.async`, `io.await`, `io.state` and
+`io.spawn` are its methods, bound to the compiler's own operations:
 
 ```yo ignore
 impl(
   Io,
-  async : __yo_io_async,   // (action : Impl(FnOnce(e : E) -> T)) -> Impl(Future(T, E))
-  await : __yo_io_await,   // (fut : Impl(Future(T, E)), e : E) -> T
-  state : __yo_io_state,   // (fut : &Impl(Future(T, E))) -> FutureState
-  spawn : __yo_io_spawn,   // (fut : Impl(Future(T, E)), e : E) -> JoinHandle(T)
+  async : __yo_io_async,   // (action : Impl(FnOnce(io : Io) -> T)) -> Impl(Future(T))
+  await : __yo_io_await,   // (fut : Impl(Future(T))) -> T
+  state : __yo_io_state,   // (fut : &Impl(Future(T))) -> FutureState
+  spawn : __yo_io_spawn,   // (fut : Impl(Future(T))) -> JoinHandle(T)
   native : __yo_io_native  // () -> Io, under pragma(Pragma.AllowUnsafe)
 );
 ```
@@ -405,7 +366,7 @@ This is an implementation choice, not a semantic requirement.
 ### A Future Is Awaited Once
 
 A Future is a move-only value.
-`io.await(f, io)` and `io.spawn(f, io)` consume `f`, so each Future is awaited
+`io.await(f)` and `io.spawn(f)` consume `f`, so each Future is awaited
 or spawned exactly once, and `io.await` moves the result out, so a move-only
 result type works. A second await is E0901:
 
@@ -414,9 +375,9 @@ result type works. A second await is E0901:
 
 main :: (fn(io : Io) -> unit)({
   task := io.async((io : Io) => i32(42));
-  result := io.await(task, io);
+  result := io.await(task);
   assert(result == i32(42), "the await moves the result out");
-  // io.await(task, io); // E0901: `task` was moved by the await above
+  // io.await(task); // E0901: `task` was moved by the await above
 });
 export(main);
 ```
@@ -437,7 +398,7 @@ that borrows:
   as the value of an `if`/`cond`/`match` arm or a block's tail);
 - it may be the operand of a combinator, a generic function whose by-value
   parameter and result are both Futures (`both(a, b, io)` over
-  `Impl(Future(A, Io))` and `Impl(Future(B, Io))`): the combinator's own
+  `Impl(Future(A))` and `Impl(Future(B))`): the combinator's own
   Future then borrows what its operands borrow, and follows the same rules
   in turn. An operand may be a bound Future: `s := select(f, g, io)` keeps
   what `f` froze frozen until `s`'s last use. Two operands of one call may not lend overlapping places when
@@ -446,8 +407,8 @@ that borrows:
   Future, or of a non-generic function (checked once, at its definition, so
   its Future could not carry the operand's borrows), still rejects one
   (E0909). A generic combinator CAN return its operand's value: a `T` bound
-  only through the `Impl(Future(T, E))` parameter resolves at the call's
-  specialization, so `io.async({ op }(io : Io) => io.await(op, io))` hands
+  only through the `Impl(Future(T))` parameter resolves at the call's
+  specialization, so `io.async({ op }(io : Io) => io.await(op))` hands
   the operand's result back at its own `T`
   (`issues/fixed/2026-10-16-awaiting-a-future-parameter-typed-by-a-generic-binder-emits-a-void-pointer-result.md`);
   `std/async`'s `timeout` and `select` are such combinators (see [Timeouts
@@ -462,17 +423,14 @@ that borrows:
 - it may be bound with `:=`. The binding freezes every place the Future
   borrows, each in the mode it was lent in, from the binding to the Future's
   last use, as a local borrow does: `f := bump(&mut c, io);` then a write of
-  `c` before `io.await(f, io)` is E0911, and awaiting first is fine (the
-  Future's type is `Future(T, E, p)`, with `p` the origin of what it borrows). A function may also return a Future that another
+  `c` before `io.await(f)` is E0911, and awaiting first is fine (the
+  Future's type is `Future(T, p)`, with `p` the origin of what it borrows). A function may also return a Future that another
   call made over its own parameters (`f(c : &mut C, io)` returning
   `bump(&mut c.*, io)`);
 - it is never bound by a `match` arm's pattern or re-assigned with `=`,
   discarded with `_ := ...`, stored, captured by an escaping closure or
   spawned (E0909), and a Future that borrows a local of the function is not
   returned (E0912);
-- the effect bundle of its `io.await` is a place (`io`, `self.io`), not an
-  expression that runs code: the bundle is evaluated after the Future is made,
-  and could otherwise move or overwrite what the Future borrows (E0910);
 - the Future holds what the call's receiver and arguments lend from the moment
   each is evaluated, so a later argument of the same call may not move the
   lent place, assign to it or lend it `&mut` again
@@ -497,7 +455,7 @@ method's `io.async` capture what it needs by value; a Future made through a
 { assert } :: import("std/assert");
 
 Counter :: struct(n : i32);
-bump :: (fn(c : &mut Counter, io : Io) -> Impl(Future(unit, Io)))(
+bump :: (fn(c : &mut Counter, io : Io) -> Impl(Future(unit)))(
   io.async({ c : &mut c.* }(io : Io) => {
     c.n = (c.n + i32(1));
   })
@@ -505,20 +463,20 @@ bump :: (fn(c : &mut Counter, io : Io) -> Impl(Future(unit, Io)))(
 
 main :: (fn(io : Io) -> unit)({
   mut(c) := Counter(n : i32(0));
-  io.await(bump(&mut c, io), io);
-  io.await(bump(&mut c, io), io);
+  io.await(bump(&mut c, io));
+  io.await(bump(&mut c, io));
   assert(c.n == i32(2), "each await writes through the lent `&mut`");
   f := bump(&mut c, io);
   // c.n = i32(5); // E0911: `c` is frozen until `f`'s last use
-  io.await(f, io);
+  io.await(f);
   assert(c.n == i32(3), "the bound Future ran at its await");
 });
 export(main);
 ```
 
 A place lent to a borrowing Future may not pass through an `Rc`, a pointer or
-an index into a collection (`io.await(count(&h.*.items, io), io)` with `h` an
-`Rc`, and `io.await(bump(&mut xs(i), io), io)`, are E0909):
+an index into a collection (`io.await(count(&h.*.items, io))` with `h` an
+`Rc`, and `io.await(bump(&mut xs(i), io))`, are E0909):
 the borrow lasts across the suspension, and nothing would notice another task
 writing or reallocating through its own handle meanwhile. Lend the handle
 instead and read `h.*.items` inside the Future at each use, or own the value in
@@ -529,17 +487,17 @@ An `Rc` or `Arc` dereference is the exception for a shared borrow: no handle
 writes an `Rc`'s payload (E0919) or an `Arc`'s in safe code (its state changes only through a `Mutex` or
 an atomic inside it, as in Rust; a std mutator such as `a.*.o.take()` is
 rejected like a direct write, since every callee is judged by what it writes),
-and the task's own handle keeps the payload alive, so `io.await(a.*.lock(io), io)` with `a : Arc(Mutex(T))` is
-accepted, as are `io.await(count(&r.*.items, io), io)` with `r : Rc(S)` and a
+and the task's own handle keeps the payload alive, so `io.await(a.*.lock(io))` with `a : Arc(Mutex(T))` is
+accepted, as are `io.await(count(&r.*.items, io))` with `r : Rc(S)` and a
 path that crosses only `Rc` and `Arc` dereferences (`Rc.new(Arc.new(m))`). A `&mut`
 borrow through either is still rejected: E0919 for an `Rc`, E0909 for an
 `Arc`.
 
 Nor may a lent place be rooted in a mutable module-level binding, `mut(G)`,
 or a `thread_local(mut(x))`, `Arc` dereferences included
-(`io.await(bump(&mut G, io), io)` with `mut(G) := ...` at module level is
-E0909, and so are `io.await(tenfold(&G, io), io)` and
-`io.await(peek(&G.*, io), io)` with `mut(G) := Arc.new(...)`): any task on the
+(`io.await(bump(&mut G, io))` with `mut(G) := ...` at module level is
+E0909, and so are `io.await(tenfold(&G, io))` and
+`io.await(peek(&G.*, io))` with `mut(G) := Arc.new(...)`): any task on the
 thread can reach the binding by name and reassign it while this one waits,
 releasing the value the Future borrows. Lend a local copy, or read the global
 by name inside the Future, where each use reads its current value. A global
@@ -550,45 +508,29 @@ change and may be lent.
 
 ### Aborted Futures
 
-When a handler calls `unwind` inside an async task, the Future is marked as **aborted** (internal state = -2). The rest of the task does not run and no result is stored.
+A task is **aborted** when its `JoinHandle` is aborted (`handle.abort()`, `timeout`) or when it is awaiting a future that was aborted. The future's state becomes -2, the rest of the task does not run and no result is stored; [Cancelling a task](#cancelling-a-task) covers what the cancellation reaches.
 
 **With `io.await`**: the abort propagates to the awaiter. Inside an
 `io.async` body the awaiting task is aborted in turn, so a `JoinHandle.await`
-or `join` further up reads `.None`. In a plain `fn` the awaiting function
-takes over the unwind: a handler installed in that function catches it, and
-otherwise it escapes to the caller, up to `main`, where an escape prints
-`unhandled effect unwind escaped to top level` and aborts. The rule is the
-same whether the Future was aborted before the await started or while it
-waited, and whether or not its type names an effect bundle.
+or `join` further up reads `.None`.
 
-**With `handle.await`**: `JoinHandle.await` returns `Option(T)` — `.None` on abort, safely catching the unwind:
+**With `handle.await`**: `JoinHandle.await` returns `Option(T)` — `.None` on abort:
 
 ```yo
 { yield_now } :: import("std/async/waker");
 { assert } :: import("std/assert");
-{ String } :: import("std/string");
 
 main :: (fn(io : Io) -> unit)({
-  Raise :: (ctl(generic(T : Type), msg : String) -> T);
-  Ctx :: struct(io : Io, raise : Raise);
-  task := io.async((ctx : Ctx) => {
-    ctx.io.await(yield_now(ctx.io), ctx.io);
-    ctx.raise(`something went wrong`);
-    return(i32(42));
+  task := io.async((io : Io) => {
+    io.await(yield_now(io));
+    i32(42)
   });
 
-  // `spawn`/`await` take ONE effect argument. With more than one effect,
-  // bundle them into a struct and pass that.
-  (raise : Raise) =
-    (
-      msg -> {
-        unwind(());
-      }
-    );
-  handle := io.spawn(task, .{ io, raise });
+  handle := io.spawn(task);
+  handle.abort();
+  // result is Option(i32).None: the task was aborted
   result := handle.await(io);
-  // result is Option(i32).None — the task was aborted
-  assert(result.is_none(), "aborted task returns None");
+  assert(result.is_none(), "an aborted task returns .None");
 });
 export(main);
 ```
@@ -614,7 +556,7 @@ cancelled with it.
   for a cancelled read. An operation without a cancel path holds the task
   until it completes.
 - A child Future the task was awaiting is aborted in turn, recursively, when
-  the task started it: an anonymous `io.await(child(io), io)`, or a named
+  the task started it: an anonymous `io.await(child(io))`, or a named
   future this await cold-started. A named future someone else started may be
   shared with other awaiters, so it keeps running.
 - A raw `IoFuture` spawned directly is cancelled the same way, and its handle
@@ -642,13 +584,13 @@ task has been dropped, and nothing the task started touches memory any more.
 { sleep } :: import("std/sys/timer");
 
 f := io.async((io : Io) => {
-  io.await(sleep(u64(50), io), io);
+  io.await(sleep(u64(50), io));
   i32(7)
 });
 // The awaiting task owns `f` (a capture list moves it in).
-a := io.async({ f }(io : Io) => io.await(f, io));
-ha := io.spawn(a, io);
-io.await(yield_now(io), io);
+a := io.async({ f }(io : Io) => io.await(f));
+ha := io.spawn(a);
+io.await(yield_now(io));
 ha.abort();
 // Aborting the awaiter aborted the future it was awaiting, too.
 assert(ha.await(io).is_none(), "the aborted task reads .None");
@@ -670,7 +612,7 @@ Future to `timeout` instead of spawning it first.
 | 0     | Cold — not started yet                                 | `FutureState.Cold`      |
 | 1..N  | Intermediate — suspended at an await/yield point       | `FutureState.Running`   |
 | -1    | Completed — result is available                        | `FutureState.Completed` |
-| -2    | Aborted — an effect handler called `unwind`, no result | `FutureState.Aborted`   |
+| -2    | Aborted — cancelled, no result                        | `FutureState.Aborted`   |
 
 ### Querying Future State
 
@@ -684,7 +626,7 @@ FutureState :: enum(
   // In progress — suspended at an await/yield point
   Completed = -1,
   // Completed — result is available
-  Aborted = -2 // Aborted — an effect handler called unwind
+  Aborted = -2 // Aborted (cancelled)
 );
 ```
 
@@ -694,7 +636,7 @@ FutureState :: enum(
 
 main :: (fn(io : Io) -> unit)({
   task := io.async((io : Io) => {
-    io.await(yield_now(io), io);
+    io.await(yield_now(io));
     return(i32(42));
   });
 
@@ -703,11 +645,11 @@ main :: (fn(io : Io) -> unit)({
 
   // Spawning consumes the future and runs it up to its `yield_now`; its handle
   // reads the task's state from then on.
-  h := io.spawn(task, io);
+  h := io.spawn(task);
   assert(h.state() == FutureState.Running, "suspended task is Running");
 
   // Once the task has finished: Completed
-  io.await(yield_now(io), io);
+  io.await(yield_now(io));
   assert(h.state() == FutureState.Completed, "done task is Completed");
   r := h.await(io);
   assert(r == .Some(i32(42)), "the handle yields the result");
@@ -732,8 +674,8 @@ The compiler transforms async functions into state machines at each `await` poin
 
 ```yo
 task := io.async((io : Io) => {
-  response := io.await(http_get(url), io);
-  data := io.await(response.read(), io);
+  response := io.await(http_get(url));
+  data := io.await(response.read());
   return(data);
 });
 ```
@@ -779,22 +721,22 @@ itself, so nothing is lost across the suspension.
 ```yo
 cond(
   needs_write => {
-    io.await(write_string(p, data, io), io);
+    io.await(write_string(p, data, io));
   },
   true => ()
 );
-if(!io.await(exists(p, io), io), { ... }); // inside a condition
-cond(c1 => ..., io.await(f, io) => ..., true => ...); // a later cond branch
-match(io.await(num(io), io), 42 => ..., _ => ...); // a scrutinee
-x := add(io.await(a, io), io.await(b, io)); // two in one expression
-while(io.await(more(io), io), { ... });
+if(!io.await(exists(p, io)), { ... }); // inside a condition
+cond(c1 => ..., io.await(f) => ..., true => ...); // a later cond branch
+match(io.await(num(io)), 42 => ..., _ => ...); // a scrutinee
+x := add(io.await(a), io.await(b)); // two in one expression
+while(io.await(more(io)), { ... });
 while(c, {
-  t := io.await(f, io);
+  t := io.await(f);
   i = t;
 }, { ... }); // the step of a 3-arg while
 ```
 
-Evaluation order is the source order. In `add(g(), io.await(f, io))`, `g()`
+Evaluation order is the source order. In `add(g(), io.await(f))`, `g()`
 runs before the task suspends. Laziness is kept: an `await` in a later `cond`
 branch, or on the right of `&&`, runs only when that branch or operand is
 evaluated.
@@ -814,18 +756,18 @@ the outer `::` function by name instead:
 ```yo
 { println } :: import("std/fmt");
 
-count_down :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+count_down :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
   io.async(
     (io : Io) =>
       cond(
         (n == i32(0)) => i32(0),
-        true => (io.await(count_down(n - i32(1), io), io) + i32(1))
+        true => (io.await(count_down(n - i32(1), io)) + i32(1))
       )
   )
 );
 
 main :: (fn(io : Io) -> unit)({
-  r := io.await(count_down(i32(10), io), io);
+  r := io.await(count_down(i32(10), io));
   println(`count_down(10) = ${r}`); // count_down(10) = 10
 });
 export(main);
@@ -846,14 +788,14 @@ worklist instead: one future in total, and the pending work is an `ArrayList`.
 { ArrayList } :: import("std/collections/array-list");
 
 // Split `n` into halves until every piece is 1, awaiting once per piece.
-count_leaves :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+count_leaves :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
   io.async((io : Io) => {
     mut(stack) := ArrayList(i32).new();
     stack.push(n);
     (mut(leaves) : i32) = i32(0);
     while(stack.len() > usize(0), {
       cur := match(stack.pop(), .Some(k) => k, .None => i32(0));
-      io.await(yield_now(io), io); // stands in for the per-item I/O
+      io.await(yield_now(io)); // stands in for the per-item I/O
       cond(
         (cur > i32(1)) => {
           half := (cur / i32(2));
@@ -870,7 +812,7 @@ count_leaves :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
 );
 
 main :: (fn(io : Io) -> unit)({
-  r := io.await(count_leaves(i32(1000), io), io);
+  r := io.await(count_leaves(i32(1000), io));
   println(`leaves = ${r}`); // leaves = 1000
 });
 export(main);
@@ -907,25 +849,25 @@ kind, so one spelling works in `main` and inside a task alike:
 { yield_now } :: import("std/async/waker");
 { ArrayList } :: import("std/collections/array-list");
 
-work :: (fn(id : i32, io : Io) -> Impl(Future(i32, Io)))(
+work :: (fn(id : i32, io : Io) -> Impl(Future(i32)))(
   io.async((io : Io) => {
     (mut(k) : i32) = i32(0);
     while(k < i32(3), {
-      io.await(yield_now(io), io);
+      io.await(yield_now(io));
       k = (k + i32(1));
     });
     id
   })
 );
 
-run_all :: (fn(io : Io) -> Impl(Future(i32, Io)))(
+run_all :: (fn(io : Io) -> Impl(Future(i32)))(
   io.async((io : Io) => {
-    io.await(yield_now(io), io);
+    io.await(yield_now(io));
     mut(handles) := ArrayList(JoinHandle(i32)).new();
-    handles.push(io.spawn(work(i32(1), io), io));
-    handles.push(io.spawn(work(i32(2), io), io));
+    handles.push(io.spawn(work(i32(1), io)));
+    handles.push(io.spawn(work(i32(2), io)));
     // ✓ a real suspension point: the other tasks run while this one waits
-    outs := io.await(join_all(handles, io), io);
+    outs := io.await(join_all(handles, io));
     (mut(sum) : i32) = i32(0);
     (mut(i) : usize) = usize(0);
     while(i < outs.len(), {
@@ -939,9 +881,9 @@ run_all :: (fn(io : Io) -> Impl(Future(i32, Io)))(
       i = (i + usize(1));
     });
     // one handle: the same shape
-    h := io.spawn(work(i32(3), io), io);
+    h := io.spawn(work(i32(3), io));
     match(
-      io.await(h.join(io), io),
+      io.await(h.join(io)),
       .Some(v) => {
         sum = (sum + v);
       },
@@ -952,7 +894,7 @@ run_all :: (fn(io : Io) -> Impl(Future(i32, Io)))(
 );
 
 main :: (fn(io : Io) -> unit)({
-  n := io.await(run_all(io), io);
+  n := io.await(run_all(io));
   println(`sum ${n}`); // sum 6, also under YO_ASYNC_STRICT=1
 });
 export(main);
@@ -964,7 +906,7 @@ once. `join_all`, `race_first` and `any_first` consume their handles too. `race`
 the index, `(index, handles)`, so the losers can still be aborted or joined:
 
 ```yo ignore
-(w, rest) := io.await(race(handles, io), io);
+(w, rest) := io.await(race(handles, io));
 (i : usize) = usize(0);
 while(i < rest.len(), i = (i + usize(1)), {
   if(i != w, {
@@ -989,7 +931,7 @@ handles (Tokio's `time::timeout` and `select!`):
   `Some(Selected.First(a))` or `Some(Selected.Second(b))`, or `None` when both
   were aborted. When both have completed by the time it looks, the first wins.
 
-Each operand is a `Future(T, Io)` and runs as a **scoped child task**. The loser, or
+Each operand is a `Future(T)` and runs as a **scoped child task**. The loser, or
 an operand past its deadline, is aborted, and every operand is joined before
 the combinator resolves. If the task awaiting the combinator is aborted
 first, the abort aborts the operands and is not over until each has stopped;
@@ -1004,9 +946,9 @@ operand may be a borrowing Future: its borrow ends when the call does.
 { sleep } :: import("std/sys/timer");
 
 Counter :: struct(n : i32);
-bump_after :: (fn(c : &mut Counter, ms : u64, io : Io) -> Impl(Future(i32, Io)))(
+bump_after :: (fn(c : &mut Counter, ms : u64, io : Io) -> Impl(Future(i32)))(
   io.async({ c : &mut c.*, ms }(io : Io) => {
-    io.await(sleep(ms, io), io);
+    io.await(sleep(ms, io));
     c.n = (c.n + i32(1));
     c.n
   })
@@ -1015,9 +957,9 @@ bump_after :: (fn(c : &mut Counter, ms : u64, io : Io) -> Impl(Future(i32, Io)))
 main :: (fn(io : Io) -> unit)({
   mut(a) := Counter(n : i32(0));
   mut(b) := Counter(n : i32(10));
-  r := io.await(timeout(bump_after(&mut a, u64(500), io), Duration.from_millis(i64(5)), io), io);
+  r := io.await(timeout(bump_after(&mut a, u64(500), io), Duration.from_millis(i64(5)), io));
   assert(r.is_err(), "the deadline fired; the operand was aborted and joined");
-  s := io.await(select(bump_after(&mut a, u64(500), io), bump_after(&mut b, u64(1), io), io), io);
+  s := io.await(select(bump_after(&mut a, u64(500), io), bump_after(&mut b, u64(1), io), io));
   assert(match(s, .Some(.Second(v)) => (v == i32(11)), _ => false), "the faster operand won");
   assert(a.n == i32(0), "neither aborted operand wrote through its borrow");
 });
@@ -1025,9 +967,8 @@ export(main);
 ```
 
 The combinator's Future then borrows what its operands borrow, so the rules of
-a borrowing future apply to it: it is awaited where it is made, never bound, stored or spawned,
-and its `io.await` takes a bundle that is a place. Two operands of one call
-may not lend overlapping places when either side is `&mut` (E0910):
+a borrowing future apply to it: it is awaited where it is made, never bound, stored or spawned.
+Two operands of one call may not lend overlapping places when either side is `&mut` (E0910):
 `select(s.next(io), s.next(io), io)` is an error, while two
 `&` borrows of one place are fine.
 
@@ -1037,7 +978,7 @@ instantiation like any generic, so its body can only await the operand or
 capture it into the Future it returns. A by-value Future parameter of a
 function that does not return a Future still rejects one (E0909).
 
-`timeout` and `select` start their operands with `unsafe(io.spawn(fut, io))`.
+`timeout` and `select` start their operands with `unsafe(io.spawn(fut))`.
 Spawning a borrowing Future is E0909 in safe code, because the task could
 outlive the borrow. Inside an `unsafe(...)` region, in a file that declares
 `pragma(Pragma.AllowUnsafe)`, `io.spawn` accepts one: the code vouches that
@@ -1210,7 +1151,7 @@ main :: (fn(io : Io) -> unit)({
     /* work */
   });
   // task is cold (refcount=1), hasn't started yet
-  h := io.spawn(task, io);
+  h := io.spawn(task);
   // spawn consumes `task`: its reference moves into the JoinHandle, and the
   // running task (the event loop) takes +1 (refcount=2)
   _r := h.await(io);
@@ -1237,11 +1178,11 @@ export(main);
 struct that holds one reference to the task's Future: `io.spawn` consumed the
 Future, and its reference moved into the handle. The handle has no `Clone`,
 so one task has one handle. Awaiting it (`h.await(io)`, or
-`io.await(h.join(io), io)`) consumes it: the result moves out of the task, and
+`io.await(h.join(io))`) consumes it: the result moves out of the task, and
 the handle's reference is released. A handle that is dropped without being
 awaited **detaches** the task: its `Drop` releases the reference, the task
 keeps running, and it frees itself when it finishes, so a fire-and-forget
-`io.spawn(task, io);` statement leaks nothing.
+`io.spawn(task);` statement leaks nothing.
 
 **A task still pending when its thread's program body returns is aborted and
 released at thread exit.** Nothing will ever drive that thread's event loop
@@ -1304,7 +1245,7 @@ __yo_decr_rc(future);  // Release running task reference
 **`Impl(Future(T))` is static dispatch. The value is the captured values; the state machine is a heap cell with non-atomic reference counting, allocated when the future starts.**
 
 Every `io.async` block is its own concrete future type. A function that takes a future by value,
-`fn(f : Impl(Future(T, E)), ...)`, is specialized for each future type it is called with, as one
+`fn(f : Impl(Future(T)), ...)`, is specialized for each future type it is called with, as one
 that takes an `Impl(Fn(...))` is for each closure: calling it with two different futures makes two
 copies, and calling it again with the same future reuses one.
 
@@ -1312,7 +1253,7 @@ copies, and calling it again with the same future reuses one.
    closure; nothing is allocated. The first `io.await` or `io.spawn` of the future hands them to
    the block's constructor, which allocates the state machine (from a per-type pool) and moves
    them in. A future dropped before it starts drops its captures and never allocates. A slot that
-   erases its future — a struct field typed `Impl(Future(T, E))`, the result of a function
+   erases its future — a struct field typed `Impl(Future(T))`, the result of a function
    pointer or of a `Dyn(Fn(...))` call — holds the started cell. The cell is on the heap because:
 
    - Futures suspend and resume across C stack frames — the state machine must outlive the frame that created it
@@ -1338,24 +1279,24 @@ copies, and calling it again with the same future reuses one.
 
 6. **An awaited child runs in its parent's frame**: when a state machine awaits an `io.async`
    future whose type is known at the await (the block's own value, not an erased slot), whose
-   body has the effect row `Io` and nothing else, and which cannot reach the awaiting block
-   again (no recursion through the await), the child gets no cell. Its frame (its captures, its
+   body takes no parameter but `io : Io`, and which cannot reach the awaiting
+   block again (no recursion through the await), the child gets no cell. Its frame (its captures, its
    `Io`, its locals across awaits) is built in the parent's await slot, a union shared by every
    await of the parent, and the parent's step runs the child's step directly. A child with no
    await runs in C locals of the parent's step. An abort of the parent drops the child's locals
-   with its own. A future with another row (one that names a handler type), a recursive one,
-   and one awaited through an erased slot keep their own cell. `YO_ASYNC_EMBED=0` at compile
+   with its own. A future whose body declares a parameter of another type, a
+   recursive one, and one awaited through an erased slot keep their own cell. `YO_ASYNC_EMBED=0` at compile
    time turns the embedding off. `yo compile --max-frame-size N` fails the C compile when any
    frame (a cell's or an embedded one) is larger than `N` bytes, naming the block's source line.
 
-**Why not stack allocation?** A started task's cell outlives the frame that started it: it suspends, and the event loop resumes it later. The future value before it starts is its captures and moves like any value, so a future created in function `f()` may be awaited in function `g()` after `f()` has returned. The one exception is an `io.await` outside `io.async` (in `main` or a plain function) of an `io.async` future whose row is exactly `Io`: that await does not return until the task has ended, so the cell lives in the awaiting function's C frame and is disposed when the await ends.
+**Why not stack allocation?** A started task's cell outlives the frame that started it: it suspends, and the event loop resumes it later. The future value before it starts is its captures and moves like any value, so a future created in function `f()` may be awaited in function `g()` after `f()` has returned. The one exception is an `io.await` outside `io.async` (in `main` or a plain function) of an `io.async` future whose body takes no parameter but `io : Io`: that await does not return until the task has ended, so the cell lives in the awaiting function's C frame and is disposed when the await ends.
 
 ### State Machine Memory
 
 A task is one heap allocation:
 
 - a 40-byte header: the reference count, the state, a pointer to the type's
-  operations (resume, effect binding, abort hook), and the first waiter;
+  operations (resume, abort hook), and the first waiter;
 - the result;
 - the captured values, and the closure's parameters (an `Io` is 32 bytes);
 - one pointer for the future it is suspended on;
@@ -1368,7 +1309,7 @@ Measured on x86_64, a task with one await and a small capture is 88 bytes.
 Sixteen sequential awaits whose results are all used at the end take 152
 bytes, of which 60 are the fifteen results still waiting to be added.
 
-`io.spawn(future, e, alloc : .Some(a))` takes the task's block from the
+`io.spawn(future, alloc : .Some(a))` takes the task's block from the
 allocator `a` instead, as `Box.new(v, alloc : .Some(a))` does, and gives it
 back to `a` when the task is released. `alloc : .None` is the default. The
 argument places only a cold `io.async` future: a box's block already exists,
@@ -1418,7 +1359,7 @@ is both — "a value, later, repeatedly":
 ```yo
 Stream :: trait(
   Item : Type,
-  next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(Self.Item), Io)))
+  next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(Self.Item))))
 );
 ```
 
@@ -1430,7 +1371,7 @@ terminal, and it stays terminal.
 { TcpListener } :: import("std/net/tcp");
 
 conns := listener.incoming().take(usize(3)); // a Stream, lazily
-accepted := io.await(conns.collect(io), io); // ArrayList(Result(TcpStream, IoError))
+accepted := io.await(conns.collect(io)); // ArrayList(Result(TcpStream, IoError))
 ```
 
 ### Who implements it
@@ -1447,7 +1388,7 @@ Written once over `where(S <: Stream)`, mirroring the `Iterator` combinators.
 Each takes the stream and its closure by value: an adapter is a plain value
 that owns what it wraps. The consumers take the stream by value too, so the
 future they return owns it, and a task may own that future
-(`io.spawn(chain.collect(io), io)`).
+(`io.spawn(chain.collect(io))`).
 
 | lazy | what it does |
 | --- | --- |
@@ -1462,19 +1403,19 @@ future they return owns it, and a task may own that future
 | `for_each(f, io)` | drive the stream to its end, calling `f` on each item |
 | `collect(io)` | drive it to its end, gathering the items into an `ArrayList` |
 
-The loop over a stream is written out — `while` + `io.await(s.next(io), io)` +
+The loop over a stream is written out — `while` + `io.await(s.next(io))` +
 `match` — so `break`, `continue` and `return` work in its body:
 
 ```yo
 // Every third event's name, at most five of them.
 names := watcher.filter(e => (e.kind == FsEventKind.Change)).map(e => e.name).take(usize(5));
-io.await(names.for_each(n => println(&n), io), io);
+io.await(names.for_each(n => println(&n), io));
 
 // Or as a loop over a chain built the same way, which can stop early: here at
 // the first empty name.
 mut(s) := names2;
 while(true, {
-  nx := io.await(s.next(io), io);
+  nx := io.await(s.next(io));
   match(
     nx,
     .Some(n) => {
@@ -1495,7 +1436,7 @@ while(true, {
 `next` takes `self : &mut Self`, the way `Iterator` does, and its future
 borrows the stream: the body names the borrow in its capture list
 (`{ &mut self }`), so the future is second-class. It is awaited where it is
-made (`io.await(s.next(io), io)`), or returned from a function whose `&mut`
+made (`io.await(s.next(io))`), or returned from a function whose `&mut`
 parameter it borrows, and never stored or spawned. A stream source is
 therefore a plain value whose fields `next` writes through the borrow:
 
@@ -1505,7 +1446,7 @@ impl(
   Countdown,
   Stream(
     Item : i32,
-    next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(i32), Io)))(
+    next : (fn(self : &mut Self, io : Io) -> Impl(Future(Option(i32))))(
       io.async({ &mut self }(io : Io) =>
         cond(
           (self._n <= i32(0)) => Option(i32).None,
@@ -1535,7 +1476,7 @@ whether to go on.
 
    ```yo
    chain := source.map(x => f(x)); // out here
-   task := io.async({ chain }(io : Io) => io.await(chain.collect(io), io)); // awaited in there
+   task := io.async({ chain }(io : Io) => io.await(chain.collect(io))); // awaited in there
    ```
 
 2. **The loop is written out, in the task body.** Its `io.await` suspends the
@@ -1547,7 +1488,7 @@ whether to go on.
    ```yo
    mut(s) := stream;
    while(true, {
-     nx := io.await(s.next(io), io);
+     nx := io.await(s.next(io));
      match(
        nx,
        .Some(x) => .{ … },
@@ -1582,11 +1523,11 @@ task := io.async((io : Io) => {
 });
 
 // io.await: Start if cold, wait for completion, return result
-result := io.await(task, io);
+result := io.await(task);
 
 // io.spawn: Start a cold Future without waiting, returns JoinHandle(T)
-handle1 := io.spawn(task1, io);
-handle2 := io.spawn(task2, io);
+handle1 := io.spawn(task1);
+handle2 := io.spawn(task2);
 // After spawn, tasks are running — handle.await returns Option(T)
 r1 := handle1.await(io);
 r2 := handle2.await(io);
@@ -1603,21 +1544,21 @@ main :: (fn(io : Io) -> unit)({
 
   task1 := io.async({ counter : Rc.clone(counter) }(io : Io) => {
     counter.*.replace_with(v => (v.* + i32(1)));
-    io.await(yield_now(io), io);
+    io.await(yield_now(io));
     counter.*.replace_with(v => (v.* + i32(1)));
     return(counter.*.with(v => v.*));
   });
 
   task2 := io.async({ counter : Rc.clone(counter) }(io : Io) => {
     counter.*.replace_with(v => (v.* + i32(10)));
-    io.await(yield_now(io), io);
+    io.await(yield_now(io));
     counter.*.replace_with(v => (v.* + i32(10)));
     return(counter.*.with(v => v.*));
   });
 
   // Tasks are cold — counter is still 0
-  handle1 := io.spawn(task1, io);
-  handle2 := io.spawn(task2, io);
+  handle1 := io.spawn(task1);
+  handle2 := io.spawn(task2);
   // Both run via interleaved execution: counter = 22
   result1 := handle1.await(io);
   result2 := handle2.await(io);
@@ -1636,19 +1577,19 @@ main :: (fn(io : Io) -> unit)({
 
   task1 := io.async({ counter : Rc.clone(counter) }(io : Io) => {
     counter.*.replace_with(v => (v.* + i32(1)));
-    io.await(yield_now(io), io);
+    io.await(yield_now(io));
     counter.*.replace_with(v => (v.* + i32(1)));
   });
 
   task2 := io.async({ counter : Rc.clone(counter) }(io : Io) => {
     counter.*.replace_with(v => (v.* + i32(10)));
-    io.await(yield_now(io), io);
+    io.await(yield_now(io));
     counter.*.replace_with(v => (v.* + i32(10)));
   });
 
   // Without spawn: tasks run sequentially
-  io.await(task1, io); // task1 runs fully to completion
-  io.await(task2, io); // then task2 runs fully to completion
+  io.await(task1); // task1 runs fully to completion
+  io.await(task2); // then task2 runs fully to completion
   // counter = 22 either way, but no interleaving
 });
 export(main);
@@ -1667,7 +1608,7 @@ task's progress*. That needs a token the other side can fire, and
 // suspend — in that order, and with no await in between.
 p := Park.new(io);
 waiters.push(p.waker());
-io.await(p.wait(io), io);
+io.await(p.wait(io));
 
 // The signaller, from any other task:
 match(waiters.pop(), .Some(w) => w.wake(), .None => ());
@@ -1704,8 +1645,7 @@ waker:
 io.await(
   park((w : Waker) => {
     slot.* = Option(Waker).Some(w);
-  }, io),
-  io
+  }, io)
 );
 ```
 
@@ -1723,7 +1663,7 @@ longest waiter. It follows Rust's `tokio::sync::Mutex`:
   as `Arc(Mutex(T))`, each holding its own handle on the `Arc`;
 - `lock(self : &Self, io)` and `with_lock` return a Future that borrows the
   mutex, so it is awaited where it is made, through the handle:
-  `io.await(m.*.lock(io), io)` (a shared borrow through an `Arc` may cross the
+  `io.await(m.*.lock(io))` (a shared borrow through an `Arc` may cross the
   suspension, see "Borrowing Futures" above);
 - it is `Send` and `Sync` when `T` is `Send`: a short blocking guard protects
   its state, so tasks on different threads' loops may contend for one. The
@@ -1742,15 +1682,14 @@ main :: (fn(io : Io) -> unit)({
   worker := Arc.clone(m); // another handle on the same mutex
   h := io.spawn(
     io.async({ worker }(io : Io) => {
-      io.await(worker.*.lock(io), io);
+      io.await(worker.*.lock(io));
       before := worker.*.get();
-      io.await(sleep(u64(1), io), io); // the section stays exclusive across the await
+      io.await(sleep(u64(1), io)); // the section stays exclusive across the await
       worker.*.set(before + i64(1));
       worker.*.unlock();
-    }),
-    io
+    })
   );
-  io.await(m.*.lock(io), io);
+  io.await(m.*.lock(io));
   m.*.set(m.*.get() + i64(1));
   m.*.unlock();
   h.await(io);
@@ -1761,7 +1700,7 @@ export(main);
 
 `Rc(Mutex(T))`, the single-thread sharing (Rust's `Rc<Mutex<T>>`), works the
 same way: an `Rc`'s payload is read-only through its handle, so
-`io.await(r.*.lock(io), io)` with `r : Rc(Mutex(T))` is accepted.
+`io.await(r.*.lock(io))` with `r : Rc(Mutex(T))` is accepted.
 
 ### `yield_now`: a fairness yield with no timer
 
@@ -1790,123 +1729,13 @@ exactly one I/O poll in between. There is no timer under it.
 
 For parallelism, use `Thread(T).spawn` (see `PARALLELISM.md`).
 
-## Effect Injection (Runtime Effect Binding)
-
-When an async closure declares effect parameters via `e : E`, the handlers
-may not be known at `io.async` creation time. Yo supports **runtime effect
-injection**: the caller supplies concrete handlers at `io.spawn` or `io.await`
-time, and they are bound into the future's capture struct. `io.spawn` returns a `JoinHandle(T)` which can be awaited via `handle.await(io)` returning `Option(T)`.
-
-### When Is Runtime Injection Used?
-
-An effect parameter becomes a runtime `void*` field in the capture struct when
-**all** of the following are true:
-
-1. The parameter is **function-typed** (not a module like `Io`)
-2. The function type has **no `generic` parameters** (generic effects like
-   `fn(generic(T : Type), ...) -> T` are resolved at compile time instead)
-3. The handler is **not already resolved** at `io.async` creation time (no
-   `(name : Type) = handler` binding in the outer scope)
-
-If the handler IS available at creation time (via a `given` binding), it is
-resolved at compile time and the parameter remains compile-time only.
-
-### Set-Once Semantics
-
-Effect injection follows **set-once** semantics. The first `io.spawn` or
-`io.await` call that transitions a future from pending (state 0) to running
-binds the effect handlers. Subsequent calls to `io.spawn`/`io.await` with
-different `e : E` arguments have no effect — the original handlers are
-retained.
-
-```yo
-Log :: (fn(msg : String) -> unit);
-Ctx :: struct(io : Io, log : Log);
-
-task := io.async((e : Ctx) => {
-  e.log(`hello`);
-});
-
-(log1 : Log) = (
-  msg -> {
-    println(`Log1: ${msg}`);
-  }
-);
-
-// The spawn's effect argument carries log1; it is bound into the future's
-// captures when the task starts, and the JoinHandle remembers it.
-handle := io.spawn(task, Ctx(io : io, log : log1));
-
-// handle.await uses the already-bound handlers
-handle.await(io);
-// Output: "Log1: hello"
-```
-
-### How It Works (Implementation)
-
-1. **Evaluator**: Function-typed `using` parameters that are unresolved at
-   `io.async` time are added to the closure's `capturedVariablesWithValues`
-   with `isEffectParam: true` and `value: undefined`.
-
-2. **Capture struct**: Effect param fields are typed as `void*` in C and
-   NULL-initialized when the future is created.
-
-3. **Injection at spawn/await**: When `io.spawn(task, ...)` or
-   `io.await(task, ...)` is called and the future is still cold
-   (state == 0), the codegen emits assignments like:
-
-   ```c
-   future->__capture.log = (void*)fn_handler;
-   ```
-
-4. **Calling through void\***: Inside the async closure body, calls to effect
-   parameters go through a function pointer cast:
-   ```c
-   ((return_type (*)(param_types...))sm->__capture.log)(args);
-   ```
-
-### Compile-Time vs Runtime Effects
-
-| Condition                        | Resolution        | C representation      |
-| -------------------------------- | ----------------- | --------------------- |
-| `handler` in scope at `io.async` | Compile-time      | Direct function call  |
-| Generic effect (`generic(T)`)    | Compile-time      | Direct function call  |
-| Non-module (`Io`) type           | Compile-time      | No runtime field      |
-| Non-generic, unresolved handler  | Runtime injection | `void*` capture field |
-
-## Async + Handlers
-
-Handlers and async work together: async closures can declare effect
-parameters via `e : E`, and callers inject handlers at `io.await` or
-`io.spawn` time. This section covers tested scenarios and known limitations.
-
-### Tested Scenarios
-
-| Scenario                                    | Description                                                  |
-| ------------------------------------------- | ------------------------------------------------------------ |
-| Effect resume inside async closure          | Handler `return`s a value, async closure receives it         |
-| Effect resume across multiple yields        | Effect called after each `io.await(yield_now())`                 |
-| Two effects injected via `io.await`         | Two independent effect handlers injected together            |
-| Two effects injected via `io.spawn`         | Same, but via `io.spawn` + `handle.await`                    |
-| Effect resume in async while loop           | Effect called inside `while` loop body with yields           |
-| Effect resume in while loop with break      | Effect triggers `break` based on return value                |
-| Escape via injected effect aborts future    | Handler `unwind`s, future enters `Aborted` state             |
-| JoinHandle unwind via spawn-injected effect | Same but with `io.spawn`, `handle.await` returns `.None`     |
-| Given handler inside async with yields      | `given` binding defined inside async body, used after yields |
-
-### Known Limitations
-
-1. **Effect handlers are not closures** — handler functions are standalone C
-   functions and cannot capture variables from the enclosing scope. Pass state
-   via explicit parameters or an `Rc`. See `docs/en-US/ALGEBRAIC_EFFECTS.md`.
-
 ## Summary
 
 Yo's async/await provides:
 
-1. **Lazy execution** — `io.async(fn)` creates cold Futures that don't start until `io.await(f, e)` or `io.spawn(f, e)`, either of which consumes the Future
+1. **Lazy execution** — `io.async(fn)` creates cold Futures that don't start until `io.await(f)` or `io.spawn(f)`, either of which consumes the Future
 2. **Single-threaded concurrency** — all async runs on one thread
-3. **Concurrent spawn** — `io.spawn(f, e)` starts a cold Future without waiting, returns `JoinHandle(T)`
+3. **Concurrent spawn** — `io.spawn(f)` starts a cold Future without waiting, returns `JoinHandle(T)`
 4. **No thread safety concerns** — no data races possible
 5. **Explicit capabilities** — Io capabilities explicit via `io : Io`
 6. **State machine transformation** — zero-cost abstraction
@@ -1922,16 +1751,16 @@ Yo's async/await provides:
 
 // Create lazy async task
 task := io.async((io : Io) => {
-  io.await(yield_now(io), io); // Yield to event loop
+  io.await(yield_now(io)); // Yield to event loop
   return(i32(42));
 });
 
 // Sequential: start and run to completion
-result := io.await(task, io);
+result := io.await(task);
 
 // Concurrent: start tasks without waiting, then await handles
-handle1 := io.spawn(task1, io);
-handle2 := io.spawn(task2, io);
+handle1 := io.spawn(task1);
+handle2 := io.spawn(task2);
 r1 := handle1.await(io); // Option(T)
 r2 := handle2.await(io); // Option(T)
 ```
@@ -1941,7 +1770,7 @@ r2 := handle2.await(io); // Option(T)
 1. **Lazy execution** — `io.async(fn)` creates cold Futures
 2. **`io.await(task)`** — starts cold task, runs sequentially to completion
 3. **`io.spawn(task)`** — starts cold task without waiting, returns `JoinHandle(T)`
-4. **`handle.await(io)`** — waits for spawned task, returns `Option(T)` (`.None` on unwind)
+4. **`handle.await(io)`** — waits for spawned task, returns `Option(T)` (`.None` on abort)
 5. **Single-threaded** — all async code runs on the calling thread
 6. **`yield_now()` yields** — suspends task, gives control to other ready tasks
 7. **State machines** — compiler transforms each `io.await` into state transition

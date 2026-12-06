@@ -155,7 +155,6 @@ The resources in `std/` are move-only values: `File`, `TempDir`, `TempFile`, `Wa
 Every I/O method's future borrows the resource until it completes, because the descriptor it uses is closed when the resource drops. That covers every read, write, `close`, `flush`, `sync_all`, `set_len`, `metadata`, `accept`, `connect` (UDP), `send`/`recv`, `shutdown` and socket option on the resources above, `BufReader.read_line`, `Child.wait` and its pipe reads and writes, `HttpClient.fetch`, `Watcher.next`, the `Reader`/`Writer` defaults (`read_to_end`, `read_to_string`, `write_all`), and the free functions built on them (`io.copy`, `read_http_message`). A borrowing future follows these rules:
 
 - Await it where it is made. It cannot be bound to a name, spawned or returned (E0909).
-- Its effect bundle must be a place: pass `io`, or a bundle record bound to a name first (`b := Ctx(io : io, raise : raise); io.await(fut, b)`). A record built inline in the `io.await` is E0910.
 - The borrowed resource cannot live inside an `Rc` payload or behind a pointer dereference (E0909): lend the handle instead.
 
 For the same reason there is no `Dyn(Reader)` or `Dyn(Writer)`. The traits' defaults (`read_to_end`, `read_to_string`, `write_all`) return futures that borrow the reader or writer, and a vtable's future type carries no borrow, so `dyn(r)` as either trait object is E0909 for every implementor. Take one through a generic `Impl(Reader)` / `Impl(Writer)` parameter instead.

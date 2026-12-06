@@ -110,10 +110,10 @@ thread.join();
 // 派生一个支持异步 I/O 的线程
 thread := Thread(unit).spawn((io : Io) => {
   task := io.async((io : Io) => {
-    io.await(yield_now(io), io);
+    io.await(yield_now(io));
     return(i32(42));
   });
-  result := io.await(task, io);
+  result := io.await(task);
   assert(result == i32(42), "async result");
 });
 thread.join();
@@ -190,9 +190,9 @@ spawn(&pool, (io : Io) => {
 // 在线程池上运行异步任务——每个工作线程都有自己的事件循环
 spawn(&pool, (io : Io) => {
   task := io.async((io : Io) => {
-    io.await(yield_now(io), io);
+    io.await(yield_now(io));
   });
-  io.await(task, io);
+  io.await(task);
 });
 
 // 每个工作线程一个任务，各自处理自己的分片
@@ -425,9 +425,9 @@ Thread(unit).spawn(io => {
 thread := Thread(unit).spawn((io : Io) => {
   // 此线程拥有自己的事件循环
   task := io.async((io : Io) => {
-    io.await(yield_now(io), io);
+    io.await(yield_now(io));
   });
-  io.await(task, io);
+  io.await(task);
 });
 thread.join();
 
