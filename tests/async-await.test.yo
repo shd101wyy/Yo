@@ -6,7 +6,7 @@ pragma(Pragma.AllowUnsafe);
 { yield_now } :: import("std/async/waker");
 { ArrayList } :: import("std/collections/array-list");
 { RefCell } :: import("std/sync/refcell");
-{ Exception, IoExn } :: import("std/error");
+{ Exception } :: import("std/error");
 { Path } :: import("std/path");
 { exists } :: import("std/fs/file");
 { arch, Arch } :: import("std/process");
@@ -29,8 +29,8 @@ future_lt :: (fn(v : i32, limit : i32, io : Io) -> Impl(Future(bool)))({
   })
 });
 /// A `bool` future, for awaits used DIRECTLY as a condition or scrutinee.
-/// The await must BE the condition — `if(io.await(f, io), ...)`. A comparison
-/// around it (`if((io.await(f, io) == x), ...)`) nests the await inside a
+/// The await must BE the condition — `if(io.await(f), ...)`. A comparison
+/// around it (`if((io.await(f) == x), ...)`) nests the await inside a
 /// larger expression, which is unsupported; bind it to a local first.
 future_bool :: (fn(value : bool, io : Io) -> Impl(Future(bool)))({
   local := Rc(bool).new(value);
@@ -2051,7 +2051,7 @@ test("Test an awaited future is consumed: a second await is E0901", {
     _aw_twice :: (fn(io : Io) -> i32)({
       task := io.async((io : Io) => i32(42));
       _a := io.await(task);
-      io.await(task, io)
+      io.await(task)
     }),
     "use of moved value"
   );
@@ -2059,7 +2059,7 @@ test("Test an awaited future is consumed: a second await is E0901", {
     _spawn_then_await :: (fn(io : Io) -> i32)({
       task := io.async((io : Io) => i32(42));
       _h := io.spawn(task);
-      io.await(task, io)
+      io.await(task)
     }),
     "use of moved value"
   );
@@ -3338,7 +3338,7 @@ test("SM opt: nested cond-with-await, outer segment locals", {
   assert(r == i32(101), "nested cond-with-await outer locals should be 101");
 });
 test("SM opt: temp future vars aliased to await_future fields", {
-  // Phase 1b: io.await(yield_now(io), io) creates a temp var that should be aliased
+  // Phase 1b: io.await(yield_now(io)) creates a temp var that should be aliased
   // to the corresponding await_future_N field, not stored as a separate
   // struct field. This test verifies correctness with multiple temp futures.
   task := io.async((io : Io) => {
@@ -3476,7 +3476,7 @@ test("Regression: three awaits in while loop body", {
 });
 // ---------------------------------------------------------------------------
 // Regression: cond-with-await inside while loop body
-// Pattern: while { io.await(X, io); cond(flag => io.await(Y, io), true => ()) }
+// Pattern: while { io.await(X); cond(flag => io.await(Y), true => ()) }
 // The cond branch containing await must properly set up the future and
 // skip the await when the non-await branch is taken.
 // ---------------------------------------------------------------------------
@@ -4948,23 +4948,20 @@ _abort_opt_str :: (fn(io : Io) -> Impl(Future(Option(String))))(
     Option(String).Some(`   not-a-version   `)
   })
 );
-_abort_read_and_throw :: (
-  fn(
-    io : Io,
-    exn : Exception
-  ) -> Impl(Future(Option(String), IoExn))
-)(
-  io.async((e : IoExn) => {
-    first := e.io.await(_abort_opt_str(e.io));
+_abort_read_and_throw :: (fn(io : Io) -> Impl(Future(Option(String))))(
+  io.async((io : Io) => {
+    // The throw's handler is written here: a handler cannot leave its frame.
+    exn := Exception(throw : (err -> unwind(Option(String).None)));
+    first := io.await(_abort_opt_str(io));
     match(
       first,
       .None => Option(String).None,
       .Some(path_like) => {
-        second := e.io.await(_abort_opt_str(e.io));
+        second := io.await(_abort_opt_str(io));
         inner := match(second, .Some(c) => c, .None => String.new());
         match(
           _abort_parse_err(&inner),
-          .Err(msg) => e.exn.throw(dyn(Box.new(msg.clone()))),
+          .Err(msg) => exn.throw(dyn(Box.new(msg.clone()))),
           .Ok(version) => .Some(version)
         )
       }
@@ -4972,17 +4969,11 @@ _abort_read_and_throw :: (
   })
 );
 test("abort dispose skips awaitless-match pattern bindings (no double-drop)", {
-  // The throw handler unwinds the test body, skipping the trailing
-  // assert(false) — reaching it means the throw path did not run.
-  throw_exn := Exception(
-    throw : (
-      _err -> {
-        unwind(());
-      }
-    )
-  );
-  io.await(_abort_read_and_throw(io, throw_exn), IoExn(io : io, exn : throw_exn));
-  assert(false, "expected _abort_read_and_throw to throw");
+  // The handler's unwind ends the task's body before `.Some(version)`: the
+  // future resolves with the handler's `.None`, where a body that did not
+  // throw resolves with `.Some`.
+  got := io.await(_abort_read_and_throw(io));
+  assert(got.is_none(), "expected _abort_read_and_throw to throw");
 });
 /// A shared handle (`Rc`) whose payload owns heap memory, so a premature drop
 /// corrupts observable data instead of merely unbalancing a counter.
@@ -5035,14 +5026,14 @@ test("standalone await as the async body's own result", {
   // variable, so the linear-await "result unused" optimization dropped the
   // value and the empty completion segment completed the Future with
   // calloc zero. `is_version_cached` returned false for cached versions.
-  make_forty_two :: (fn(io2 : Io) -> Impl(Future(i32, IoExn)))(
-    io2.async((_e : IoExn) => i32(42))
+  make_forty_two :: (fn(io2 : Io) -> Impl(Future(i32)))(
+    io2.async((io : Io) => i32(42))
   );
-  tail_result :: (fn(io2 : Io) -> Impl(Future(i32, IoExn)))(
-    io2.async((e : IoExn) => e.io.await(make_forty_two(e.io), e))
+  tail_result :: (fn(io2 : Io) -> Impl(Future(i32)))(
+    io2.async((io : Io) => io.await(make_forty_two(io)))
   );
   exn := Exception(throw : (_err -> unwind(())));
-  got := io.await(tail_result(io), IoExn(io : io, exn : exn));
+  got := io.await(tail_result(io));
   assert(got == i32(42));
 });
 test("an async while whose body awaits then runs a nested awaiting while", {
@@ -5202,8 +5193,8 @@ test("nested awaiting whiles over real I/O futures drop outer arm locals once pe
   // timing-dependent via the inline fast-path). The slot now merges layers.
   // Real I/O futures (`exists`) are load-bearing: the same shape over `yield_now`
   // never crashed.
-  probe := (fn(io2 : Io, exn2 : Exception) -> Impl(Future(usize, IoExn)))(
-    io2.async((e : IoExn) => {
+  probe := (fn(io2 : Io, exn2 : Exception) -> Impl(Future(usize)))(
+    io2.async((io : Io) => {
       mut(outer) := ArrayList(String).new();
       outer.push(String.from("."));
       outer.push(String.from("."));
@@ -5215,7 +5206,7 @@ test("nested awaiting whiles over real I/O futures drop outer arm locals once pe
           outer.get_cloned(r),
           .None => (),
           .Some(d) => {
-            got := e.io.await(exists(Path.new(d.clone()), e.io));
+            got := io.await(exists(Path.new(d.clone()), io));
             if(got, {
               mut(inner) := ArrayList(String).new();
               inner.push(String.from("."));
@@ -5226,7 +5217,7 @@ test("nested awaiting whiles over real I/O futures drop outer arm locals once pe
                   inner.get_cloned(i),
                   .None => (),
                   .Some(f) => {
-                    hit := e.io.await(exists(Path.new(f.clone()), e.io));
+                    hit := io.await(exists(Path.new(f.clone()), io));
                     if(hit, {
                       n = (n + usize(1));
                     });
@@ -5243,7 +5234,7 @@ test("nested awaiting whiles over real I/O futures drop outer arm locals once pe
     })
   );
   exn := Exception(throw : (_err -> unwind(())));
-  got := io.await(probe(io, exn), IoExn(io : io, exn : exn));
+  got := io.await(probe(io, exn));
   assert(got == usize(6), "3 outer x 2 inner, every pair visited exactly once");
 });
 // ─── shared cond await point: branches awaiting differently-shaped futures ───
@@ -5729,30 +5720,22 @@ test("a top-level await returns as soon as its future completes, despite unrelat
   assert(elapsed_ms < i64(60), `await returned ${elapsed_ms} ms after starting; it must not wait for the unrelated 2 s timer (or kqueue's 100 ms wait timeout)`);
   parked.abort();
 });
-// C60, richer-bundle shape: a nested `e.io.async(...)` inside an IoExn-bundled
-// body binds the inner `E` from the field-access BASE (`e`), so the inner
-// future types as Future(_, IoExn) and the enclosing `e.io.await(inner, e)`
-// awaits it with the same bundle.
-test("a nested e.io.async inside an IoExn async body compiles and awaits with the enclosing bundle", {
-  t_exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  nested_with_bundle :: (fn(io : Io) -> Impl(Future(i32, IoExn)))(
-    io.async(e => {
-      inner := e.io.async(e2 => {
-        e2.io.await(sleep(u64(1), e2.io));
+// A nested `io.async(...)` inside an async body: the inner block takes its row
+// from the receiver (`io`), and the enclosing `io.await(inner)` awaits it with
+// the same bundle. (C60 settled the typing with a richer bundle whose `io`
+// field was the base; `BundleCtx` below still spells that shape.)
+test("a nested io.async inside an async body compiles and awaits with the enclosing bundle", {
+  nested_with_bundle :: (fn(io : Io) -> Impl(Future(i32)))(
+    io.async((io : Io) => {
+      inner := io.async((io : Io) => {
+        io.await(sleep(u64(1), io));
         return(i32(2));
       });
-      v := e.io.await(inner, e);
+      v := io.await(inner);
       return(v + i32(40));
     })
   );
-  got := io.await(nested_with_bundle(io), IoExn(io : io, exn : t_exn));
+  got := io.await(nested_with_bundle(io));
   assert(got == i32(42), "nested bundle chain result");
 });
 // Regression (issues/fixed/io-await-effect-bundle-ignored-inside-io-async.md, C56):
@@ -5894,26 +5877,26 @@ _NestedParsed :: enum(
   Other
 );
 derive(_NestedParsed, Clone);
-_nested_resolve :: (fn(io : Io) -> Impl(Future(String, IoExn)))(
-  io.async((e : IoExn) => {
-    e.io.await(yield_now(e.io));
+_nested_resolve :: (fn(io : Io) -> Impl(Future(String)))(
+  io.async((io : Io) => {
+    io.await(yield_now(io));
     s := String.from("resolved");
     s
   })
 );
-_nested_append :: (fn(line : &String, io : Io) -> Impl(Future(bool, IoExn)))({
+_nested_append :: (fn(line : &String, io : Io) -> Impl(Future(bool)))({
   line_owned := line.clone();
-  io.async((e : IoExn) => {
-    e.io.await(yield_now(e.io));
+  io.async((io : Io) => {
+    io.await(yield_now(io));
     line_owned.len() > usize(0)
   })
 });
 /// Shape A — the reproducer: a value-producing inner match whose `.None` arm
 /// awaits (tail await) and whose `.Some` arm is synchronous, followed by
 /// statements that use the bound value and an outer pattern binding.
-_nested_shape_a :: (fn(parsed : &_NestedParsed, io : Io) -> Impl(Future(String, IoExn)))({
+_nested_shape_a :: (fn(parsed : &_NestedParsed, io : Io) -> Impl(Future(String)))({
   parsed_owned := parsed.clone();
-  io.async((e : IoExn) => {
+  io.async((io : Io) => {
     out := match(
       &parsed_owned,
       .Other => String.from("other"),
@@ -5928,7 +5911,7 @@ _nested_shape_a :: (fn(parsed : &_NestedParsed, io : Io) -> Impl(Future(String, 
         ref_str := match(
           g_pinned_ref,
           .Some(r) => r.clone(),
-          .None => e.io.await(_nested_resolve(e.io), e)
+          .None => io.await(_nested_resolve(io))
         );
         tail := `${ref_str};${g_name}`;
         tail
@@ -5940,9 +5923,9 @@ _nested_shape_a :: (fn(parsed : &_NestedParsed, io : Io) -> Impl(Future(String, 
 /// Shape B — the `yo install` shape: the inner match, then a SECOND await
 /// bound to a local, then an `if` whose body awaits; a sibling arm binds the
 /// same local name from its own await.
-_nested_shape_b :: (fn(parsed : &_NestedParsed, io : Io) -> Impl(Future(String, IoExn)))({
+_nested_shape_b :: (fn(parsed : &_NestedParsed, io : Io) -> Impl(Future(String)))({
   parsed_owned := parsed.clone();
-  io.async((e : IoExn) => {
+  io.async((io : Io) => {
     out := match(
       &parsed_owned,
       .Other => String.from("other"),
@@ -5950,7 +5933,7 @@ _nested_shape_b :: (fn(parsed : &_NestedParsed, io : Io) -> Impl(Future(String, 
         p_name,
         p_rel
       ) => {
-        added := e.io.await(_nested_append(`${p_name} path ${p_rel}`, e.io), e);
+        added := io.await(_nested_append(`${p_name} path ${p_rel}`, io));
         if(added, `path-added:${p_name}`, `path-skipped:${p_name}`)
       },
       .Git(
@@ -5960,11 +5943,11 @@ _nested_shape_b :: (fn(parsed : &_NestedParsed, io : Io) -> Impl(Future(String, 
         ref_str := match(
           g_pinned_ref,
           .Some(r) => r.clone(),
-          .None => e.io.await(_nested_resolve(e.io), e)
+          .None => io.await(_nested_resolve(io))
         );
-        added := e.io.await(_nested_append(`${g_name}@${ref_str}`, e.io), e);
+        added := io.await(_nested_append(`${g_name}@${ref_str}`, io));
         fetched := if(added, {
-          second := e.io.await(_nested_resolve(e.io), e);
+          second := io.await(_nested_resolve(io));
           `fetched:${second}`
         }, String.from("not-fetched"));
         `${ref_str};${fetched};${g_name}`
@@ -5974,9 +5957,9 @@ _nested_shape_b :: (fn(parsed : &_NestedParsed, io : Io) -> Impl(Future(String, 
   })
 });
 /// Shape C — two nesting levels: match → match → cond with an awaiting arm.
-_nested_shape_c :: (fn(parsed : &_NestedParsed, deep : bool, io : Io) -> Impl(Future(String, IoExn)))({
+_nested_shape_c :: (fn(parsed : &_NestedParsed, deep : bool, io : Io) -> Impl(Future(String)))({
   parsed_owned := parsed.clone();
-  io.async((e : IoExn) => {
+  io.async((io : Io) => {
     out := match(
       &parsed_owned,
       .Other => String.from("other"),
@@ -5993,7 +5976,7 @@ _nested_shape_c :: (fn(parsed : &_NestedParsed, deep : bool, io : Io) -> Impl(Fu
           .Some(r) => r.clone(),
           .None => {
             picked := cond(
-              deep => e.io.await(_nested_resolve(e.io), e),
+              deep => io.await(_nested_resolve(io)),
               true => String.from("shallow")
             );
             `${picked}!`
@@ -6008,12 +5991,12 @@ _nested_shape_c :: (fn(parsed : &_NestedParsed, deep : bool, io : Io) -> Impl(Fu
 /// Shape D — a value-producing cond whose arm awaits TWICE (two plain bound
 /// awaits): the arm's tail value after the second await must reach the bound
 /// result (issues/fixed/async-cond-arm-tail-value-lost-after-second-await.md).
-_nested_two_awaits :: (fn(flag : bool, io : Io) -> Impl(Future(String, IoExn)))(
-  io.async((e : IoExn) => {
+_nested_two_awaits :: (fn(flag : bool, io : Io) -> Impl(Future(String)))(
+  io.async((io : Io) => {
     out := cond(
       flag => {
-        a := e.io.await(_nested_resolve(e.io), e);
-        b := e.io.await(_nested_append(a.clone(), e.io), e);
+        a := io.await(_nested_resolve(io));
+        b := io.await(_nested_append(a.clone(), io));
         `${a}|${b.to_string()}`
       },
       true => String.from("no")
@@ -6023,9 +6006,9 @@ _nested_two_awaits :: (fn(flag : bool, io : Io) -> Impl(Future(String, IoExn)))(
 );
 /// Shape E — an awaiting `if` STATEMENT after a bound await, then the arm's
 /// tail value (the `yo install` `.Git` arm with `if(added, { … await fetch … })`).
-_nested_if_statement :: (fn(parsed : &_NestedParsed, io : Io) -> Impl(Future(String, IoExn)))({
+_nested_if_statement :: (fn(parsed : &_NestedParsed, io : Io) -> Impl(Future(String)))({
   parsed_owned := parsed.clone();
-  io.async((e : IoExn) => {
+  io.async((io : Io) => {
     (mut(log) : String) = String.new();
     out := match(
       &parsed_owned,
@@ -6041,11 +6024,11 @@ _nested_if_statement :: (fn(parsed : &_NestedParsed, io : Io) -> Impl(Future(Str
         ref_str := match(
           g_pinned_ref,
           .Some(r) => r.clone(),
-          .None => e.io.await(_nested_resolve(e.io), e)
+          .None => io.await(_nested_resolve(io))
         );
-        added := e.io.await(_nested_append(g_name.clone(), e.io), e);
+        added := io.await(_nested_append(g_name.clone(), io));
         if(added, {
-          second := e.io.await(_nested_resolve(e.io), e);
+          second := io.await(_nested_resolve(io));
           log.push_string(`fetched:${second};`);
         });
         `${log}${ref_str};${g_name}`
@@ -6095,16 +6078,16 @@ _nested_named_mix_bound :: (fn(n : usize, rio : Io) -> Impl(Future(i32)))(
 /// Shape H — a nested cond whose arm LOOPS with an await, then statements of
 /// the enclosing arm: the loop arm's post-loop code must run for that arm
 /// only, and the enclosing statements for both nested arms.
-_nested_loop_step :: (fn(n : usize, io : Io) -> Impl(Future(usize, IoExn)))(
-  io.async((e : IoExn) => {
-    e.io.await(yield_now(e.io));
+_nested_loop_step :: (fn(n : usize, io : Io) -> Impl(Future(usize)))(
+  io.async((io : Io) => {
+    io.await(yield_now(io));
     n + usize(1)
   })
 );
-_nested_loop_arm :: (fn(mode : usize, io : Io) -> Impl(Future(String, IoExn)))(
-  io.async((e : IoExn) => {
+_nested_loop_arm :: (fn(mode : usize, io : Io) -> Impl(Future(String)))(
+  io.async((io : Io) => {
     (mut(log) : String) = String.new();
-    first := e.io.await(_nested_loop_step(usize(0), e.io), e);
+    first := io.await(_nested_loop_step(usize(0), io));
     cond(
       (mode == usize(0)) => {
         log.push_str("plain;");
@@ -6117,7 +6100,7 @@ _nested_loop_arm :: (fn(mode : usize, io : Io) -> Impl(Future(String, IoExn)))(
           true => {
             (mut(i) : usize) = first;
             while(i < usize(3), {
-              r := e.io.await(_nested_loop_step(i, e.io), e);
+              r := io.await(_nested_loop_step(i, io));
               i = r;
               log.push_string(`i=${i.to_string()};`);
             });
@@ -6133,11 +6116,11 @@ _nested_loop_arm :: (fn(mode : usize, io : Io) -> Impl(Future(String, IoExn)))(
 );
 /// Shape I — a while body that RE-ASSIGNS an outer local from an await
 /// (`i = e.io.await(...)`, not `:=`).
-_while_reassign_await :: (fn(io : Io) -> Impl(Future(usize, IoExn)))(
-  io.async((e : IoExn) => {
+_while_reassign_await :: (fn(io : Io) -> Impl(Future(usize)))(
+  io.async((io : Io) => {
     (mut(i) : usize) = usize(0);
     while(i < usize(3), {
-      i = e.io.await(_nested_loop_step(i, e.io), e);
+      i = io.await(_nested_loop_step(i, io));
     });
     i
   })
@@ -6145,37 +6128,37 @@ _while_reassign_await :: (fn(io : Io) -> Impl(Future(usize, IoExn)))(
 /// Shape J — two sibling arms whose SECOND awaits bind same-typed locals:
 /// the arm registered second lands in a chained layer of the sibling's
 /// entry, and its binding must still be assigned there.
-_sib_flag :: (fn(io : Io) -> Impl(Future(bool, IoExn)))(
-  io.async((e : IoExn) => {
-    e.io.await(yield_now(e.io));
+_sib_flag :: (fn(io : Io) -> Impl(Future(bool)))(
+  io.async((io : Io) => {
+    io.await(yield_now(io));
     true
   })
 );
-_sib_name :: (fn(io : Io) -> Impl(Future(String, IoExn)))(
-  io.async((e : IoExn) => {
-    e.io.await(yield_now(e.io));
+_sib_name :: (fn(io : Io) -> Impl(Future(String)))(
+  io.async((io : Io) => {
+    io.await(yield_now(io));
     String.from("nm")
   })
 );
 _SibKind :: enum(A, B);
 derive(_SibKind, Copy, Clone);
-_sibling_second_awaits :: (fn(k : &_SibKind, io : Io) -> Impl(Future(String, IoExn)))(
-  io.async((e : IoExn) => {
+_sibling_second_awaits :: (fn(k : &_SibKind, io : Io) -> Impl(Future(String)))(
+  io.async((io : Io) => {
     (mut(log) : String) = String.new();
     match(
       k,
       .A => {
-        present := e.io.await(_sib_flag(e.io), e);
+        present := io.await(_sib_flag(io));
         log.push_string(`A:present=${present.to_string()};`);
-        added := e.io.await(_sib_flag(e.io), e);
+        added := io.await(_sib_flag(io));
         if(added, {
           log.push_str("A:added;");
         });
       },
       .B => {
-        nm := e.io.await(_sib_name(e.io), e);
+        nm := io.await(_sib_name(io));
         log.push_string(`B:nm=${nm};`);
-        added := e.io.await(_sib_flag(e.io), e);
+        added := io.await(_sib_flag(io));
         if(added, {
           log.push_str("B:added;");
         });
@@ -6190,35 +6173,35 @@ _sibling_second_awaits :: (fn(k : &_SibKind, io : Io) -> Impl(Future(String, IoE
 /// (issues/fixed/nested-while-loops-in-an-async-body-redefine-c-labels.md).
 _NwArtifact :: struct(name : String, mods : ArrayList(String));
 derive(_NwArtifact, Clone);
-_nw_resolve :: (fn(m : &String, io : Io) -> Impl(Future(Option(String), IoExn)))({
+_nw_resolve :: (fn(m : &String, io : Io) -> Impl(Future(Option(String))))({
   m_owned := m.clone();
-  io.async((e : IoExn) => {
-    e.io.await(yield_now(e.io));
+  io.async((io : Io) => {
+    io.await(yield_now(io));
     if(m_owned.len() > usize(1), Option(String).Some(m_owned.clone()), Option(String).None)
   })
 });
-_nested_whiles :: (fn(arts : &ArrayList(_NwArtifact), io : Io) -> Impl(Future(String, IoExn)))({
+_nested_whiles :: (fn(arts : &ArrayList(_NwArtifact), io : Io) -> Impl(Future(String)))({
   arts_owned := arts.clone();
-  io.async((e : IoExn) => {
+  io.async((io : Io) => {
     (mut(log) : String) = String.new();
-    pre := e.io.await(_nw_resolve(String.from("pre"), e.io), e);
+    pre := io.await(_nw_resolve(String.from("pre"), io));
     match(pre, .Some(p) => log.push_string(`${p};`), .None => ());
     (mut(ai) : usize) = usize(0);
     while(ai < arts_owned.len(), {
       artifact := arts_owned(ai).clone();
-      head := e.io.await(_nw_resolve(artifact.name.clone(), e.io), e);
+      head := io.await(_nw_resolve(artifact.name.clone(), io));
       match(head, .Some(h) => log.push_string(`head-${h};`), .None => ());
       (mut(i) : usize) = usize(0);
       while(i < artifact.mods.len(), {
         imp := artifact.mods(i).clone();
-        r := e.io.await(_nw_resolve(imp.clone(), e.io), e);
+        r := io.await(_nw_resolve(imp.clone(), io));
         cond(
           r.is_some() => log.push_string(`${artifact.name}:${imp};`),
           true => log.push_string(`${artifact.name}:skip;`)
         );
         i = (i + usize(1));
       });
-      tail := e.io.await(_nw_resolve(artifact.name.clone(), e.io), e);
+      tail := io.await(_nw_resolve(artifact.name.clone(), io));
       match(tail, .Some(t) => log.push_string(`end-${t};`), .None => ());
       ai = (ai + usize(1));
     });
@@ -6229,18 +6212,18 @@ _nested_whiles :: (fn(arts : &ArrayList(_NwArtifact), io : Io) -> Impl(Future(St
 /// of a different type, both used after an await
 /// (issues/fixed/async-body-local-shares-its-state-machine-slot-type-with-a-same-named-struct-field.md).
 _FieldRes :: struct(root : Option(String), n : usize);
-_field_resolve :: (fn(io : Io) -> Impl(Future(_FieldRes, IoExn)))(
-  io.async((e : IoExn) => {
-    e.io.await(yield_now(e.io));
+_field_resolve :: (fn(io : Io) -> Impl(Future(_FieldRes)))(
+  io.async((io : Io) => {
+    io.await(yield_now(io));
     _FieldRes(root : Option(String).Some(String.from("/dep")), n : usize(1))
   })
 );
-_field_named_local :: (fn(io : Io) -> Impl(Future(String, IoExn)))(
-  io.async((e : IoExn) => {
+_field_named_local :: (fn(io : Io) -> Impl(Future(String)))(
+  io.async((io : Io) => {
     (mut(log) : String) = String.new();
     (mut(k) : usize) = usize(0);
     while(k < usize(2), {
-      resolution := e.io.await(_field_resolve(e.io), e);
+      resolution := io.await(_field_resolve(io));
       dep_root_opt := resolution.root.clone();
       root := match(dep_root_opt, .Some(r) => r, .None => String.from("none"));
       log.push_string(`${root};`);
@@ -6252,12 +6235,12 @@ _field_named_local :: (fn(io : Io) -> Impl(Future(String, IoExn)))(
 /// A block's result lent to a call after an await: the block's result temp
 /// is stored in its task slot, so its scope-end drop releases it
 /// (issues/fixed/2026-10-30-a-block-result-lent-to-a-call-after-an-await-leaks.md).
-_block_lent_after_await :: (fn(io : Io) -> Impl(Future(String, IoExn)))(
-  io.async((e : IoExn) => {
+_block_lent_after_await :: (fn(io : Io) -> Impl(Future(String)))(
+  io.async((io : Io) => {
     (mut(log) : String) = String.new();
     (mut(k) : usize) = usize(0);
     while(k < usize(2), {
-      e.io.await(yield_now(e.io));
+      io.await(yield_now(io));
       log.push_string({
         t := String.from("x;");
         t
@@ -6270,62 +6253,57 @@ _block_lent_after_await :: (fn(io : Io) -> Impl(Future(String, IoExn)))(
 test("a block's result lent to a call after an await is released", {
   if(arch == Arch.Wasm32, return(()));
   exn := Exception(throw : (_err -> unwind(())));
-  got := io.await(_block_lent_after_await(io), IoExn(io : io, exn : exn));
+  got := io.await(_block_lent_after_await(io));
   assert(got == "x;x;", `both blocks appended (got ${got})`);
 });
 test("an awaiting inner match inside a match arm keeps the arm's trailing statements", {
   if(arch == Arch.Wasm32, return(()));
   exn := Exception(throw : (_err -> unwind(())));
-  bundle := IoExn(io : io, exn : exn);
-  pinned := io.await(_nested_shape_a(_NestedParsed.Git(String.from("raylib"), Option(String).Some(String.from("v6"))), io), bundle);
+  pinned := io.await(_nested_shape_a(_NestedParsed.Git(String.from("raylib"), Option(String).Some(String.from("v6"))), io));
   assert(pinned == "v6;raylib", `synchronous inner arm: the trailing statements ran with the bound value (got ${pinned})`);
-  resolved := io.await(_nested_shape_a(_NestedParsed.Git(String.from("raylib"), Option(String).None), io), bundle);
+  resolved := io.await(_nested_shape_a(_NestedParsed.Git(String.from("raylib"), Option(String).None), io));
   assert(resolved == "resolved;raylib", `awaiting inner arm: the trailing statements ran after the resume (got ${resolved})`);
-  other := io.await(_nested_shape_a(_NestedParsed.Other, io), bundle);
+  other := io.await(_nested_shape_a(_NestedParsed.Other, io));
   assert(other == "other", "an unrelated arm is unaffected");
-  path := io.await(_nested_shape_a(_NestedParsed.Path(String.from("mylib"), String.from("../mylib")), io), bundle);
+  path := io.await(_nested_shape_a(_NestedParsed.Path(String.from("mylib"), String.from("../mylib")), io));
   assert(path == "mylib@../mylib", "a synchronous sibling arm is unaffected");
 });
 test("the yo install shape: inner match, a second bound await, an awaiting if, and a sibling arm binding the same name", {
   if(arch == Arch.Wasm32, return(()));
   exn := Exception(throw : (_err -> unwind(())));
-  bundle := IoExn(io : io, exn : exn);
-  pinned := io.await(_nested_shape_b(_NestedParsed.Git(String.from("raylib"), Option(String).Some(String.from("v6"))), io), bundle);
+  pinned := io.await(_nested_shape_b(_NestedParsed.Git(String.from("raylib"), Option(String).Some(String.from("v6"))), io));
   assert(pinned == "v6;fetched:resolved;raylib", `pinned ref: every statement of the arm ran (got ${pinned})`);
-  latest := io.await(_nested_shape_b(_NestedParsed.Git(String.from("raylib"), Option(String).None), io), bundle);
+  latest := io.await(_nested_shape_b(_NestedParsed.Git(String.from("raylib"), Option(String).None), io));
   assert(latest == "resolved;fetched:resolved;raylib", `resolved ref: every statement of the arm ran (got ${latest})`);
-  path := io.await(_nested_shape_b(_NestedParsed.Path(String.from("mylib"), String.from("../mylib")), io), bundle);
+  path := io.await(_nested_shape_b(_NestedParsed.Path(String.from("mylib"), String.from("../mylib")), io));
   assert(path == "path-added:mylib", `the sibling arm's own await binding is intact (got ${path})`);
 });
 test("two nesting levels: an awaiting cond inside a match inside a match arm", {
   if(arch == Arch.Wasm32, return(()));
   exn := Exception(throw : (_err -> unwind(())));
-  bundle := IoExn(io : io, exn : exn);
-  deep := io.await(_nested_shape_c(_NestedParsed.Git(String.from("n"), Option(String).None), true, io), bundle);
+  deep := io.await(_nested_shape_c(_NestedParsed.Git(String.from("n"), Option(String).None), true, io));
   assert(deep == "resolved!;n", `innermost await: both enclosing levels' trailing statements ran (got ${deep})`);
-  shallow := io.await(_nested_shape_c(_NestedParsed.Git(String.from("n"), Option(String).None), false, io), bundle);
+  shallow := io.await(_nested_shape_c(_NestedParsed.Git(String.from("n"), Option(String).None), false, io));
   assert(shallow == "shallow!;n", `innermost synchronous arm: both enclosing levels completed inline (got ${shallow})`);
-  pinned := io.await(_nested_shape_c(_NestedParsed.Git(String.from("n"), Option(String).Some(String.from("v1"))), true, io), bundle);
+  pinned := io.await(_nested_shape_c(_NestedParsed.Git(String.from("n"), Option(String).Some(String.from("v1"))), true, io));
   assert(pinned == "v1;n", `middle synchronous arm (got ${pinned})`);
 });
 test("a value-producing cond arm that awaits twice keeps its tail value", {
   if(arch == Arch.Wasm32, return(()));
   exn := Exception(throw : (_err -> unwind(())));
-  bundle := IoExn(io : io, exn : exn);
-  got := io.await(_nested_two_awaits(true, io), bundle);
+  got := io.await(_nested_two_awaits(true, io));
   assert(got == "resolved|true", `the tail value after the second await reached the bound result (got ${got})`);
-  other := io.await(_nested_two_awaits(false, io), bundle);
+  other := io.await(_nested_two_awaits(false, io));
   assert(other == "no", "the synchronous arm is unaffected");
 });
 test("an awaiting if statement after a bound await, then the arm's tail value", {
   if(arch == Arch.Wasm32, return(()));
   exn := Exception(throw : (_err -> unwind(())));
-  bundle := IoExn(io : io, exn : exn);
-  pinned := io.await(_nested_if_statement(_NestedParsed.Git(String.from("raylib"), Option(String).Some(String.from("v6"))), io), bundle);
+  pinned := io.await(_nested_if_statement(_NestedParsed.Git(String.from("raylib"), Option(String).Some(String.from("v6"))), io));
   assert(pinned == "fetched:resolved;v6;raylib", `pinned: the if body ran and the tail value reached the result (got ${pinned})`);
-  latest := io.await(_nested_if_statement(_NestedParsed.Git(String.from("raylib"), Option(String).None), io), bundle);
+  latest := io.await(_nested_if_statement(_NestedParsed.Git(String.from("raylib"), Option(String).None), io));
   assert(latest == "fetched:resolved;resolved;raylib", `resolved: the if body ran and the tail value reached the result (got ${latest})`);
-  path := io.await(_nested_if_statement(_NestedParsed.Path(String.from("mylib"), String.from("../mylib")), io), bundle);
+  path := io.await(_nested_if_statement(_NestedParsed.Path(String.from("mylib"), String.from("../mylib")), io));
   assert(path == "mylib", "a synchronous sibling arm is unaffected");
 });
 test("nested cond arms mixing a named and an anonymous future await through their own access", {
@@ -6343,23 +6321,23 @@ test("nested cond arms mixing a named and an anonymous future await through thei
 // block was a C redefinition
 // (issues/fixed/async-match-on-the-same-local-twice-redeclares-its-c-copy.md).
 _MmParsed :: enum(Git(name : String, url : String), Path(name : String, rel : String));
-_mm_probe :: (fn(what : &String, io : Io) -> Impl(Future(bool, IoExn)))({
+_mm_probe :: (fn(what : &String, io : Io) -> Impl(Future(bool)))({
   what_owned := what.clone();
-  io.async((e : IoExn) => {
-    e.io.await(yield_now(e.io));
+  io.async((io : Io) => {
+    io.await(yield_now(io));
     what_owned.len() > usize(1)
   })
 });
-_mm_latest :: (fn(url : &String, io : Io) -> Impl(Future(String, IoExn)))({
+_mm_latest :: (fn(url : &String, io : Io) -> Impl(Future(String)))({
   url_owned := url.clone();
-  io.async((e : IoExn) => {
-    e.io.await(yield_now(e.io));
+  io.async((io : Io) => {
+    io.await(yield_now(io));
     `^1.0.0(${url_owned})`
   })
 });
-_match_same_local_twice :: (fn(spec : &String, io : Io) -> Impl(Future(String, IoExn)))({
+_match_same_local_twice :: (fn(spec : &String, io : Io) -> Impl(Future(String)))({
   spec_owned := spec.clone();
-  io.async((e : IoExn) => {
+  io.async((io : Io) => {
     parsed := match(
       spec_owned.starts_with("./"),
       true => _MmParsed.Path(String.from("mylib"), spec_owned.clone()),
@@ -6384,11 +6362,11 @@ _match_same_local_twice :: (fn(spec : &String, io : Io) -> Impl(Future(String, I
     (mut(version) : String) = String.new();
     (mut(present) : bool) = false;
     if(is_path, {
-      p := e.io.await(_mm_probe(url.clone(), e.io), e);
+      p := io.await(_mm_probe(url.clone(), io));
       present = p;
     });
     if(needs_latest, {
-      v := e.io.await(_mm_latest(url.clone(), e.io), e);
+      v := io.await(_mm_latest(url.clone(), io));
       version = v;
     });
     kind := match(parsed, .Path(_, _) => "path", .Git(_, _) => "git");
@@ -6397,16 +6375,16 @@ _match_same_local_twice :: (fn(spec : &String, io : Io) -> Impl(Future(String, I
 });
 _MmSrc :: enum(Git(url : String, tag : String), Path(p : String));
 derive(_MmSrc, Clone);
-_mm_tags_of :: (fn(url : &String, io : Io) -> Impl(Future(String, IoExn)))({
+_mm_tags_of :: (fn(url : &String, io : Io) -> Impl(Future(String)))({
   url_owned := url.clone();
-  io.async((e : IoExn) => {
-    e.io.await(yield_now(e.io));
+  io.async((io : Io) => {
+    io.await(yield_now(io));
     `tags(${url_owned})`
   })
 });
-_match_loop_local_twice :: (fn(srcs : &ArrayList(_MmSrc), io : Io) -> Impl(Future(String, IoExn)))({
+_match_loop_local_twice :: (fn(srcs : &ArrayList(_MmSrc), io : Io) -> Impl(Future(String)))({
   srcs_owned := srcs.clone();
-  io.async((e : IoExn) => {
+  io.async((io : Io) => {
     mut(out) := String.new();
     (mut(i) : usize) = usize(0);
     while(i < srcs_owned.len(), {
@@ -6416,7 +6394,7 @@ _match_loop_local_twice :: (fn(srcs : &ArrayList(_MmSrc), io : Io) -> Impl(Futur
       url := match(src, .Git(u, _) => u, .Path(_) => String.from("local"));
       (mut(chosen) : String) = requirement.clone();
       if(requirement.len() == usize(0), {
-        listed := e.io.await(_mm_tags_of(url.clone(), e.io), e);
+        listed := io.await(_mm_tags_of(url.clone(), io));
         chosen = listed;
       });
       out.push_string(`${url}:${chosen};`);
@@ -6427,27 +6405,25 @@ _match_loop_local_twice :: (fn(srcs : &ArrayList(_MmSrc), io : Io) -> Impl(Futur
 test("a nested arm that loops with an await runs its post-loop code for that arm only", {
   if(arch == Arch.Wasm32, return(()));
   exn := Exception(throw : (_err -> unwind(())));
-  bundle := IoExn(io : io, exn : exn);
-  plain := io.await(_nested_loop_arm(usize(0), io), bundle);
+  plain := io.await(_nested_loop_arm(usize(0), io));
   assert(plain == "plain;end", `the plain outer arm runs nothing of the other arm (got ${plain})`);
-  no_loop := io.await(_nested_loop_arm(usize(1), io), bundle);
+  no_loop := io.await(_nested_loop_arm(usize(1), io));
   assert(no_loop == "no-loop;outer-tail;end", `the synchronous nested arm: enclosing tail, no post-loop code (got ${no_loop})`);
-  looped := io.await(_nested_loop_arm(usize(2), io), bundle);
+  looped := io.await(_nested_loop_arm(usize(2), io));
   assert(looped == "i=2;i=3;loop-done;outer-tail;end", `the looping nested arm: iterations, post-loop code, enclosing tail (got ${looped})`);
 });
 test("a while body that re-assigns an outer local from an await stores the future", {
   if(arch == Arch.Wasm32, return(()));
   exn := Exception(throw : (_err -> unwind(())));
-  got := io.await(_while_reassign_await(io), IoExn(io : io, exn : exn));
+  got := io.await(_while_reassign_await(io));
   assert(got == usize(3), `the loop advanced through the awaited values (got ${got.to_string()})`);
 });
 test("a sibling arm's second-await binding is assigned when its continuation is a chained layer", {
   if(arch == Arch.Wasm32, return(()));
   exn := Exception(throw : (_err -> unwind(())));
-  bundle := IoExn(io : io, exn : exn);
-  a := io.await(_sibling_second_awaits(_SibKind.A, io), bundle);
+  a := io.await(_sibling_second_awaits(_SibKind.A, io));
   assert(a == "A:present=true;A:added;", `the first arm binds both awaits (got ${a})`);
-  b := io.await(_sibling_second_awaits(_SibKind.B, io), bundle);
+  b := io.await(_sibling_second_awaits(_SibKind.B, io));
   assert(b == "B:nm=nm;B:added;", `the second arm's second-await binding is assigned (got ${b})`);
 });
 test("nested while loops in one async body with awaits before, inside and after the inner loop", {
@@ -6461,22 +6437,21 @@ test("nested while loops in one async body with awaits before, inside and after 
   m2.push(String.from("cc"));
   arts.push(_NwArtifact(name : String.from("AA"), mods : m1));
   arts.push(_NwArtifact(name : String.from("BB"), mods : m2));
-  got := io.await(_nested_whiles(&arts, io), IoExn(io : io, exn : exn));
+  got := io.await(_nested_whiles(&arts, io));
   assert(got == "pre;head-AA;AA:aa;AA:skip;end-AA;head-BB;BB:cc;end-BB;", `every iteration of both loops ran in order (got ${got})`);
 });
 test("a local named like a struct field read in the same async body keeps its own type", {
   if(arch == Arch.Wasm32, return(()));
   exn := Exception(throw : (_err -> unwind(())));
-  got := io.await(_field_named_local(io), IoExn(io : io, exn : exn));
+  got := io.await(_field_named_local(io));
   assert(got == "/dep;/dep;", `the local root is a String, not the field's Option (got ${got})`);
 });
 test("two matches on the same match-bound local in one async body", {
   if(arch == Arch.Wasm32, return(()));
   exn := Exception(throw : (_err -> unwind(())));
-  bundle := IoExn(io : io, exn : exn);
-  path := io.await(_match_same_local_twice(String.from("./mylib"), io), bundle);
+  path := io.await(_match_same_local_twice(String.from("./mylib"), io));
   assert(path == "path mylib ./mylib  true", `the path arm, the probe await, the third match (got ${path})`);
-  git := io.await(_match_same_local_twice(String.from("user/repo"), io), bundle);
+  git := io.await(_match_same_local_twice(String.from("user/repo"), io));
   assert(git == "git repo user/repo ^1.0.0(user/repo) false", `the git arm, the latest await, the third match (got ${git})`);
 });
 test("two matches on a loop local in an async while body", {
@@ -6486,7 +6461,7 @@ test("two matches on a loop local in an async while body", {
   srcs.push(_MmSrc.Git(String.from("u1"), String.new()));
   srcs.push(_MmSrc.Git(String.from("u2"), String.from("v2")));
   srcs.push(_MmSrc.Path(String.from("p")));
-  got := io.await(_match_loop_local_twice(&srcs, io), IoExn(io : io, exn : exn));
+  got := io.await(_match_loop_local_twice(&srcs, io));
   assert(got == "u1:tags(u1);u2:v2;local:p;", `every iteration matched its local twice and awaited when needed (got ${got})`);
 });
 // Regression: the async state-machine lowering of a cond/match whose OTHER arm
@@ -6495,20 +6470,20 @@ test("two matches on a loop local in an async while body", {
 // was owned twice and released twice at completion: the caller received an
 // empty (freed) String. The sync match emitter applied the dup all along
 // (issues/fixed/async-match-arm-borrowed-payload-released-twice.md).
-_bp_sidecar :: (fn(some : bool, io : Io) -> Impl(Future(Option(String), IoExn)))(
-  io.async((e : IoExn) => if(some, Option(String).Some(String.from("abc")), Option(String).None))
+_bp_sidecar :: (fn(some : bool, io : Io) -> Impl(Future(Option(String))))(
+  io.async((io : Io) => if(some, Option(String).Some(String.from("abc")), Option(String).None))
 );
-_bp_compute :: (fn(io : Io) -> Impl(Future(String, IoExn)))(
-  io.async((e : IoExn) => String.from("computed"))
+_bp_compute :: (fn(io : Io) -> Impl(Future(String)))(
+  io.async((io : Io) => String.from("computed"))
 );
-_bp_pick_match :: (fn(some : bool, io : Io) -> Impl(Future(String, IoExn)))(
-  io.async((e : IoExn) => {
-    o := e.io.await(_bp_sidecar(some, e.io), e);
+_bp_pick_match :: (fn(some : bool, io : Io) -> Impl(Future(String)))(
+  io.async((io : Io) => {
+    o := io.await(_bp_sidecar(some, io));
     got := match(
       o,
       .Some(h) => h,
       .None => {
-        fresh := e.io.await(_bp_compute(e.io), e);
+        fresh := io.await(_bp_compute(io));
         fresh
       }
     );
@@ -6517,11 +6492,11 @@ _bp_pick_match :: (fn(some : bool, io : Io) -> Impl(Future(String, IoExn)))(
     got
   })
 );
-_bp_pick_cond :: (fn(flag : bool, io : Io) -> Impl(Future(String, IoExn)))(
-  io.async((e : IoExn) => {
+_bp_pick_cond :: (fn(flag : bool, io : Io) -> Impl(Future(String)))(
+  io.async((io : Io) => {
     x := String.from("abc");
     got := if(flag, x, {
-      fresh := e.io.await(_bp_compute(e.io), e);
+      fresh := io.await(_bp_compute(io));
       fresh
     });
     got
@@ -6540,16 +6515,16 @@ impl(
     })
   )
 );
-_bp_make_handle :: (fn(io : Io) -> Impl(Future(_BpHandle, IoExn)))(
-  io.async((e : IoExn) => _bp_h(i32(9)))
+_bp_make_handle :: (fn(io : Io) -> Impl(Future(_BpHandle)))(
+  io.async((io : Io) => _bp_h(i32(9)))
 );
-_bp_pick_handle :: (fn(o : &Option(_BpHandle), io : Io) -> Impl(Future(_BpHandle, IoExn)))(
-  io.async({ o : o.clone() }(e : IoExn) => {
+_bp_pick_handle :: (fn(o : &Option(_BpHandle), io : Io) -> Impl(Future(_BpHandle)))(
+  io.async({ o : o.clone() }(io : Io) => {
     got := match(
       &o,
       .Some(h) => Rc.clone(h),
       .None => {
-        fresh := e.io.await(_bp_make_handle(e.io), e);
+        fresh := io.await(_bp_make_handle(io));
         fresh
       }
     );
@@ -6557,12 +6532,12 @@ _bp_pick_handle :: (fn(o : &Option(_BpHandle), io : Io) -> Impl(Future(_BpHandle
   })
 );
 // The match IS the body's tail (the completion path).
-_bp_pick_handle_tail :: (fn(o : &Option(_BpHandle), io : Io) -> Impl(Future(_BpHandle, IoExn)))(
-  io.async({ o : o.clone() }(e : IoExn) => match(
+_bp_pick_handle_tail :: (fn(o : &Option(_BpHandle), io : Io) -> Impl(Future(_BpHandle)))(
+  io.async({ o : o.clone() }(io : Io) => match(
     &o,
     .Some(h) => Rc.clone(h),
     .None => {
-      fresh := e.io.await(_bp_make_handle(e.io), e);
+      fresh := io.await(_bp_make_handle(io));
       fresh
     }
   ))
@@ -6570,39 +6545,36 @@ _bp_pick_handle_tail :: (fn(o : &Option(_BpHandle), io : Io) -> Impl(Future(_BpH
 test("borrowed arm value: a payload out of the non-awaiting arm of an awaiting match keeps its reference", {
   if(arch == Arch.Wasm32, return(()));
   exn := Exception(throw : (_err -> unwind(())));
-  b := IoExn(io : io, exn : exn);
-  some := io.await(_bp_pick_match(true, io), b);
+  some := io.await(_bp_pick_match(true, io));
   assert(some == "abc", `the Some arm's payload survives the completion drops (got "${some}")`);
-  none := io.await(_bp_pick_match(false, io), b);
+  none := io.await(_bp_pick_match(false, io));
   assert(none == "computed", `the awaiting arm still works (got "${none}")`);
 });
 test("borrowed arm value: a named local out of the non-awaiting arm of an awaiting cond keeps its reference", {
   if(arch == Arch.Wasm32, return(()));
   exn := Exception(throw : (_err -> unwind(())));
-  b := IoExn(io : io, exn : exn);
-  taken := io.await(_bp_pick_cond(true, io), b);
+  taken := io.await(_bp_pick_cond(true, io));
   assert(taken == "abc", `the local handed out of the arm survives the completion drops (got "${taken}")`);
-  other := io.await(_bp_pick_cond(false, io), b);
+  other := io.await(_bp_pick_cond(false, io));
   assert(other == "computed", `the awaiting arm still works (got "${other}")`);
 });
 test("borrowed arm value: released exactly once, in the bound and the tail shape", {
   if(arch == Arch.Wasm32, return(()));
   exn := Exception(throw : (_err -> unwind(())));
-  b := IoExn(io : io, exn : exn);
   before := g_bp_disposed;
   {
-    r := io.await(_bp_pick_handle(Option(_BpHandle).Some(_bp_h(i32(1))), io), b);
+    r := io.await(_bp_pick_handle(Option(_BpHandle).Some(_bp_h(i32(1))), io));
     assert(r.*.tag == i32(1), "the Some arm's handle");
     assert(g_bp_disposed == before, "nothing disposed while the result is live");
   };
   assert(g_bp_disposed == (before + i32(1)), "the handle is disposed exactly once after the result dies");
   {
-    r2 := io.await(_bp_pick_handle(Option(_BpHandle).None, io), b);
+    r2 := io.await(_bp_pick_handle(Option(_BpHandle).None, io));
     assert(r2.*.tag == i32(9), "the awaiting arm's handle");
   };
   assert(g_bp_disposed == (before + i32(2)), "the awaited handle is disposed exactly once");
   {
-    r3 := io.await(_bp_pick_handle_tail(Option(_BpHandle).Some(_bp_h(i32(2))), io), b);
+    r3 := io.await(_bp_pick_handle_tail(Option(_BpHandle).Some(_bp_h(i32(2))), io));
     assert(r3.*.tag == i32(2), "the tail-shape Some arm's handle");
     assert(g_bp_disposed == (before + i32(2)), "nothing disposed while the tail result is live");
   };
@@ -6626,63 +6598,62 @@ impl(
     })
   )
 );
-_cap_tick :: (fn(io : Io) -> Impl(Future(i32, IoExn)))(io.async((e : IoExn) => i32(1)));
+_cap_tick :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));
 // sync-future body (no await), a ref param captured
-_cap_sync_ref :: (fn(h : &_CapHandle, io : Io) -> Impl(Future(i32, IoExn)))(io.async({ h : Rc.clone(h) }(e : IoExn) => h.*.tag));
+_cap_sync_ref :: (fn(h : &_CapHandle, io : Io) -> Impl(Future(i32)))(io.async({ h : Rc.clone(h) }(io : Io) => h.*.tag));
 // state-machine body (awaits), a ref param captured
-_cap_sm_ref :: (fn(h : &_CapHandle, io : Io) -> Impl(Future(i32, IoExn)))(
-  io.async({ h : Rc.clone(h) }(e : IoExn) => {
-    k := e.io.await(_cap_tick(e.io), e);
+_cap_sm_ref :: (fn(h : &_CapHandle, io : Io) -> Impl(Future(i32)))(
+  io.async({ h : Rc.clone(h) }(io : Io) => {
+    k := io.await(_cap_tick(io));
     h.*.tag + k
   })
 );
 // sync-future body, an Option(ref) param captured
-_cap_sync_opt :: (fn(o : &Option(_CapHandle), io : Io) -> Impl(Future(i32, IoExn)))(
-  io.async({ o : o.clone() }(e : IoExn) => match(&o, .Some(h) => h.*.*.tag, .None => i32(0)))
+_cap_sync_opt :: (fn(o : &Option(_CapHandle), io : Io) -> Impl(Future(i32)))(
+  io.async({ o : o.clone() }(io : Io) => match(&o, .Some(h) => h.*.*.tag, .None => i32(0)))
 );
 // state-machine body, an Option(ref) param captured
-_cap_sm_opt :: (fn(o : &Option(_CapHandle), io : Io) -> Impl(Future(i32, IoExn)))(
-  io.async({ o : o.clone() }(e : IoExn) => {
-    k := e.io.await(_cap_tick(e.io), e);
+_cap_sm_opt :: (fn(o : &Option(_CapHandle), io : Io) -> Impl(Future(i32)))(
+  io.async({ o : o.clone() }(io : Io) => {
+    k := io.await(_cap_tick(io));
     match(&o, .Some(h) => (h.*.*.tag + k), .None => k)
   })
 );
 // state-machine body, a String captured and read after an await (a value-shaped capture)
-_cap_sm_str :: (fn(s : &String, io : Io) -> Impl(Future(String, IoExn)))({
+_cap_sm_str :: (fn(s : &String, io : Io) -> Impl(Future(String)))({
   s_owned := s.clone();
-  io.async((e : IoExn) => {
-    k := e.io.await(_cap_tick(e.io), e);
+  io.async((io : Io) => {
+    k := io.await(_cap_tick(io));
     `${s_owned}:${k.to_string()}`
   })
 });
 test("an io.async closure releases its captured values when the future dies", {
   if(arch == Arch.Wasm32, return(()));
   exn := Exception(throw : (_err -> unwind(())));
-  b := IoExn(io : io, exn : exn);
   before := g_cap_disposed;
   // Each await sits in its own block: a temp's release is a scope-end drop, so
   // the count is read after the scope that owned the future has closed.
   {
-    a := io.await(_cap_sync_ref(_cap_h(i32(1)), io), b);
+    a := io.await(_cap_sync_ref(_cap_h(i32(1)), io));
     assert(a == i32(1), "sync body reads the capture");
   };
   assert(g_cap_disposed == (before + i32(1)), `a ref captured by a sync-future body is released (disposed ${(g_cap_disposed - before).to_string()})`);
   {
-    c := io.await(_cap_sm_ref(_cap_h(i32(2)), io), b);
+    c := io.await(_cap_sm_ref(_cap_h(i32(2)), io));
     assert(c == i32(3), "state-machine body reads the capture after an await");
   };
   assert(g_cap_disposed == (before + i32(2)), `a ref captured by a state machine is released (disposed ${(g_cap_disposed - before).to_string()})`);
   {
-    d := io.await(_cap_sync_opt(Option(_CapHandle).Some(_cap_h(i32(3))), io), b);
+    d := io.await(_cap_sync_opt(Option(_CapHandle).Some(_cap_h(i32(3))), io));
     assert(d == i32(3), "sync body matches the captured Option");
   };
   assert(g_cap_disposed == (before + i32(3)), `an Option(ref) captured by a sync-future body is released (disposed ${(g_cap_disposed - before).to_string()})`);
   {
-    f := io.await(_cap_sm_opt(Option(_CapHandle).Some(_cap_h(i32(4))), io), b);
+    f := io.await(_cap_sm_opt(Option(_CapHandle).Some(_cap_h(i32(4))), io));
     assert(f == i32(5), "state-machine body matches the captured Option after an await");
   };
   assert(g_cap_disposed == (before + i32(4)), `an Option(ref) captured by a state machine is released (disposed ${(g_cap_disposed - before).to_string()})`);
-  g := io.await(_cap_sm_str(String.from("cap"), io), b);
+  g := io.await(_cap_sm_str(String.from("cap"), io));
   assert(g == "cap:1", `a captured String is intact after the await (got ${g})`);
 });
 // A nested bare block `{ …; }` holding an await, as a STATEMENT of an async
@@ -6694,12 +6665,12 @@ test("an io.async closure releases its captured values when the future dies", {
 // (issues/fixed/async-nested-bare-block-in-loop-arm-dropped.md). Each shape
 // below computes the same total through a nested block and flat, from sizes
 // that arrive through an await; `0` stands for a directory entry.
-_nb_size :: (fn(n : usize, io : Io) -> Impl(Future(usize, IoExn)))(
-  io.async((e : IoExn) => n)
+_nb_size :: (fn(n : usize, io : Io) -> Impl(Future(usize)))(
+  io.async((io : Io) => n)
 );
-_nb_cond_nested :: (fn(sizes : &ArrayList(usize), io : Io) -> Impl(Future(usize, IoExn)))({
+_nb_cond_nested :: (fn(sizes : &ArrayList(usize), io : Io) -> Impl(Future(usize)))({
   sizes_owned := sizes.clone();
-  io.async((e : IoExn) => {
+  io.async((io : Io) => {
     (mut(total) : usize) = usize(0);
     (mut(i) : usize) = usize(0);
     while(i < sizes_owned.len(), {
@@ -6709,7 +6680,7 @@ _nb_cond_nested :: (fn(sizes : &ArrayList(usize), io : Io) -> Impl(Future(usize,
         total = (total + usize(1000));
       }, {
         {
-          got := e.io.await(_nb_size(n, e.io), e);
+          got := io.await(_nb_size(n, io));
           total = (total + got);
         };
       });
@@ -6717,9 +6688,9 @@ _nb_cond_nested :: (fn(sizes : &ArrayList(usize), io : Io) -> Impl(Future(usize,
     total
   })
 });
-_nb_cond_flat :: (fn(sizes : &ArrayList(usize), io : Io) -> Impl(Future(usize, IoExn)))({
+_nb_cond_flat :: (fn(sizes : &ArrayList(usize), io : Io) -> Impl(Future(usize)))({
   sizes_owned := sizes.clone();
-  io.async((e : IoExn) => {
+  io.async((io : Io) => {
     (mut(total) : usize) = usize(0);
     (mut(i) : usize) = usize(0);
     while(i < sizes_owned.len(), {
@@ -6728,16 +6699,16 @@ _nb_cond_flat :: (fn(sizes : &ArrayList(usize), io : Io) -> Impl(Future(usize, I
       if(n == usize(0), {
         total = (total + usize(1000));
       }, {
-        got := e.io.await(_nb_size(n, e.io), e);
+        got := io.await(_nb_size(n, io));
         total = (total + got);
       });
     });
     total
   })
 });
-_nb_match_nested :: (fn(sizes : &ArrayList(usize), io : Io) -> Impl(Future(usize, IoExn)))({
+_nb_match_nested :: (fn(sizes : &ArrayList(usize), io : Io) -> Impl(Future(usize)))({
   sizes_owned := sizes.clone();
-  io.async((e : IoExn) => {
+  io.async((io : Io) => {
     (mut(total) : usize) = usize(0);
     (mut(i) : usize) = usize(0);
     while(i < sizes_owned.len(), {
@@ -6751,7 +6722,7 @@ _nb_match_nested :: (fn(sizes : &ArrayList(usize), io : Io) -> Impl(Future(usize
         },
         .Some(m) => {
           {
-            got := e.io.await(_nb_size(m, e.io), e);
+            got := io.await(_nb_size(m, io));
             total = (total + got);
           };
         }
@@ -6760,11 +6731,11 @@ _nb_match_nested :: (fn(sizes : &ArrayList(usize), io : Io) -> Impl(Future(usize
     total
   })
 });
-_nb_top_nested :: (fn(n : usize, io : Io) -> Impl(Future(usize, IoExn)))(
-  io.async((e : IoExn) => {
+_nb_top_nested :: (fn(n : usize, io : Io) -> Impl(Future(usize)))(
+  io.async((io : Io) => {
     (mut(total) : usize) = usize(7);
     {
-      got := e.io.await(_nb_size(n, e.io), e);
+      got := io.await(_nb_size(n, io));
       total = (total + got);
     };
     total
@@ -6779,22 +6750,19 @@ _nb_sizes :: (fn() -> ArrayList(usize))({
 });
 test("nested bare block with an await as a cond-arm statement inside a loop runs", {
   exn := Exception(throw : (_err -> unwind(())));
-  b := IoExn(io : io, exn : exn);
-  nested := io.await(_nb_cond_nested(_nb_sizes(), io), b);
-  flat := io.await(_nb_cond_flat(_nb_sizes(), io), b);
+  nested := io.await(_nb_cond_nested(_nb_sizes(), io));
+  flat := io.await(_nb_cond_flat(_nb_sizes(), io));
   assert(flat == usize(1008), `flat total (got ${flat.to_string()})`);
   assert(nested == flat, `the nested block's statements ran (nested ${nested.to_string()}, flat ${flat.to_string()})`);
 });
 test("nested bare block with an await as a match-arm statement inside a loop runs", {
   exn := Exception(throw : (_err -> unwind(())));
-  b := IoExn(io : io, exn : exn);
-  nested := io.await(_nb_match_nested(_nb_sizes(), io), b);
+  nested := io.await(_nb_match_nested(_nb_sizes(), io));
   assert(nested == usize(1008), `the nested block's statements ran (got ${nested.to_string()})`);
 });
 test("nested bare block with an await as a top-level statement of the body compiles and runs", {
   exn := Exception(throw : (_err -> unwind(())));
-  b := IoExn(io : io, exn : exn);
-  got := io.await(_nb_top_nested(usize(5), io), b);
+  got := io.await(_nb_top_nested(usize(5), io));
   assert(got == usize(12), `7 + 5 (got ${got.to_string()})`);
 });
 // issues/fixed/io-await-of-a-string-literal-task-rejects-its-str-destination.md:
@@ -7243,16 +7211,16 @@ test("a begin-block value with awaits", {
 // two awaits in the body of a nested while
 // issues/fixed/async-nested-cond-await-duplicate-while-labels.md (reproducer: issues/repros/async-nested-while-two-awaits-duplicate-labels.yo)
 // ---------------------------------------------------------------------------
-_f_dl :: (fn(v : i32, io : Io) -> Impl(Future(i32, IoExn)))(io.async(e => (v * i32(10))));
-_walk_dl :: (fn(io : Io) -> Impl(Future(i32, IoExn)))(
-  io.async(e => {
+_f_dl :: (fn(v : i32, io : Io) -> Impl(Future(i32)))(io.async(e => (v * i32(10))));
+_walk_dl :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
     (mut(total) : i32) = i32(0);
     (mut(outer) : i32) = i32(0);
     while(outer < i32(2), {
       (mut(j) : i32) = i32(0);
       while(j < i32(3), {
-        a := e.io.await(_f_dl(j, e.io), e);
-        b := e.io.await(_f_dl(a, e.io), e);
+        a := io.await(_f_dl(j, io));
+        b := io.await(_f_dl(a, io));
         total = (total + b);
         j = (j + i32(1));
       });
@@ -7262,29 +7230,23 @@ _walk_dl :: (fn(io : Io) -> Impl(Future(i32, IoExn)))(
   })
 );
 test("two awaits in the body of a nested while", {
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
-  );
-  r := io.await(_walk_dl(io), IoExn(io : io, exn : exn));
+
+  r := io.await(_walk_dl(io));
   assert(r == i32(600), "every iteration of both loops runs once");
 });
 // ---------------------------------------------------------------------------
 // two awaiting ifs after a cond in a while body
 // issues/fixed/async-postwhile-multiple-await-ifs.md (reproducer: issues/repros/async-postwhile-two-await-ifs.yo)
 // ---------------------------------------------------------------------------
-_a_pw :: (fn(v : i32, io : Io) -> Impl(Future(i32, IoExn)))(
-  io.async(e => {
-    e.io.await(yield_now(e.io));
+_a_pw :: (fn(v : i32, io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    io.await(yield_now(io));
     v + i32(1)
   })
 );
 _step_pw :: (fn(i : i32) -> i32)(i % i32(3));
-_pump_pw :: (fn(io : Io) -> Impl(Future(i32, IoExn)))(
-  io.async(e => {
+_pump_pw :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
     (mut(settled) : bool) = false;
     (mut(i) : i32) = i32(0);
     (mut(total) : i32) = i32(0);
@@ -7301,12 +7263,12 @@ _pump_pw :: (fn(io : Io) -> Impl(Future(i32, IoExn)))(
         true => ()
       );
       if(act == int(1), {
-        x := e.io.await(_a_pw(i32(10), e.io), e);
-        y := e.io.await(_a_pw(i32(20), e.io), e);
+        x := io.await(_a_pw(i32(10), io));
+        y := io.await(_a_pw(i32(20), io));
         total = (total + x + y);
       });
       if(act == int(2), {
-        z := e.io.await(_a_pw(i32(100), e.io), e);
+        z := io.await(_a_pw(i32(100), io));
         total = (total + z);
       });
       i = (i + i32(1));
@@ -7318,14 +7280,8 @@ _pump_pw :: (fn(io : Io) -> Impl(Future(i32, IoExn)))(
   })
 );
 test("two awaiting ifs after a cond in a while body", {
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
-  );
-  r := io.await(_pump_pw(io), IoExn(io : io, exn : exn));
+
+  r := io.await(_pump_pw(io));
   assert(r == i32(266), "each awaiting if runs only on its own iterations");
 });
 // ---------------------------------------------------------------------------
@@ -7365,13 +7321,13 @@ test("an await nested inside an if condition", {
 // issues/fixed/if-await-in-a-match-arm-is-rejected-as-a-later-cond-branch.md (reproducer: issues/repros/if-await-in-a-match-arm-is-rejected-as-a-later-cond-branch.yo)
 // ---------------------------------------------------------------------------
 _f_im :: (fn(d : i32, io : Io) -> Impl(Future(bool)))(io.async(io => (d > i32(1))));
-_t_im :: (fn(opt : Option(i32), io : Io) -> Impl(Future(i32, IoExn)))(
-  io.async((e : IoExn) => {
+_t_im :: (fn(opt : Option(i32), io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
     (mut(hits) : i32) = i32(0);
     match(
       opt,
       .Some(d) => {
-        if(e.io.await(_f_im(d, e.io)), {
+        if(io.await(_f_im(d, io)), {
           hits = (hits + i32(10));
         });
       },
@@ -7381,17 +7337,10 @@ _t_im :: (fn(opt : Option(i32), io : Io) -> Impl(Future(i32, IoExn)))(
   })
 );
 test("an if whose condition awaits, inside a match arm", {
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
-  );
-  b := IoExn(io : io, exn : exn);
-  assert(io.await(_t_im(.Some(i32(5)), io), b) == i32(10), "the condition holds");
-  assert(io.await(_t_im(.Some(i32(0)), io), b) == i32(0), "the condition fails");
-  assert(io.await(_t_im(.None, io), b) == i32(0), "the other arm");
+
+  assert(io.await(_t_im(.Some(i32(5)), io)) == i32(10), "the condition holds");
+  assert(io.await(_t_im(.Some(i32(0)), io)) == i32(0), "the condition fails");
+  assert(io.await(_t_im(.None, io)) == i32(0), "the other arm");
 });
 // ---------------------------------------------------------------------------
 // fn-typed locals across suspensions
@@ -7495,8 +7444,8 @@ _na_inner :: (fn(io : Io) -> Impl(Future(i32, _NaEff)))(
   })
 );
 _na_work :: (fn(io : Io) -> Impl(Future(i32, _NaEff)))(
-  io.async(e => {
-    r := e.io.await(_na_inner(io), e);
+  io.async((io : Io) => {
+    r := io.await(_na_inner(io));
     return(r);
   })
 );
@@ -7899,24 +7848,24 @@ test("a bound borrowing future freezes what it borrows until its last use (decis
   comptime_expect_error({
     h := _a2_bump(&mut c, io);
     c.n = i32(5);
-    io.await(h, io)
+    io.await(h)
   }, "Cannot write `c.n` here");
   comptime_expect_error({
     h := _a2_tenfold(&c, io);
     c.n = i32(5);
-    io.await(h, io)
+    io.await(h)
   }, "Cannot write `c.n` here");
   // Moved to another binding, the future keeps its places frozen.
   comptime_expect_error({
     h := _a2_bump(&mut c, io);
     h2 := h;
     c.n = i32(5);
-    io.await(h2, io)
+    io.await(h2)
   }, "Cannot write `c.n` here");
 });
 test("a borrowing future is never spawned or carried out of its lender's scope", {
   mut(c) := _A2Counter(n : i32(0));
-  comptime_expect_error(io.spawn(_a2_bump(&mut c, io), io), "spawned or moved into a by-value parameter");
+  comptime_expect_error(io.spawn(_a2_bump(&mut c, io)), "spawned or moved into a by-value parameter");
   comptime_expect_error({
     y := i32(1);
     io.async({ &y }(io : Io) => y.*)
@@ -7936,8 +7885,8 @@ test("a borrowing future may hold a & place lent through an Rc deref, not a &mut
   assert(io.await(_a2_items_later(&other.*.items, io)) == usize(1), "through another handle, across a suspension");
   k := Rc.new(_A2Counter(n : i32(3)));
   assert(io.await(_a2_tenfold_later(&k.*, io)) == i32(30), "the whole payload lent &");
-  comptime_expect_error(io.await(_a2_push(&mut r.*.items, io), io), "read-only through the handle");
-  comptime_expect_error(io.await(k.*.bump(io), io), "read-only through the handle");
+  comptime_expect_error(io.await(_a2_push(&mut r.*.items, io)), "read-only through the handle");
+  comptime_expect_error(io.await(k.*.bump(io)), "read-only through the handle");
   // A value field nested in the payload is lent like any other field of it
   // (the `ref`-object row that was a shared mutable cell here went with the
   // form in v0.2.79).
@@ -7979,7 +7928,7 @@ test("a borrowing method future on a handle receiver lends the handle (§3.13 A2
   assert(io.await(r.twice_later(io)) == i32(8), "the receiver spelling");
   assert(io.await(_A2RefCounter.twice_later(&r, io)) == i32(8), "the handle spelling");
   k := Rc.new(_A2Counter(n : i32(3)));
-  comptime_expect_error(io.await(k.*.bump(io), io), "read-only through the handle");
+  comptime_expect_error(io.await(k.*.bump(io)), "read-only through the handle");
 });
 // The decision 38 D check runs at the call that makes the future, so no
 // wrapper hides it: a `cond`/`if`/`match` arm or a block tail
@@ -7991,14 +7940,14 @@ test("a borrowing future made in an arm or a block tail is checked where it is m
   mut(w) := ArrayList(i32).new();
   w.push(i32(1));
   b := true;
-  comptime_expect_error(io.await(if(b, _a2_read_i32_later(&w(usize(0)), io), _a2_read_i32_later(&w(usize(0)), io)), io), "lives in a shared mutable cell");
-  comptime_expect_error(io.await(cond(b => _a2_read_i32_later(&w(usize(0)), io), true => _a2_read_i32_later(&w(usize(0)), io)), io), "lives in a shared mutable cell");
-  comptime_expect_error(io.await(match(b, true => _a2_read_i32_later(&w(usize(0)), io), false => _a2_read_i32_later(&w(usize(0)), io)), io), "lives in a shared mutable cell");
+  comptime_expect_error(io.await(if(b, _a2_read_i32_later(&w(usize(0)), io), _a2_read_i32_later(&w(usize(0)), io))), "lives in a shared mutable cell");
+  comptime_expect_error(io.await(cond(b => _a2_read_i32_later(&w(usize(0)), io), true => _a2_read_i32_later(&w(usize(0)), io))), "lives in a shared mutable cell");
+  comptime_expect_error(io.await(match(b, true => _a2_read_i32_later(&w(usize(0)), io), false => _a2_read_i32_later(&w(usize(0)), io))), "lives in a shared mutable cell");
   comptime_expect_error(
     io.await({
       u := i32(0);
       _a2_read_i32_later(&w(usize(0)), io)
-    }, io),
+    }),
     "lives in a shared mutable cell"
   );
   c := _A2Counter(n : i32(1));
@@ -8022,12 +7971,12 @@ test("a borrowing future cannot hold an element lent through an index (decision 
   // (the `io` sibling sits beside the borrow in every async call; A2 owns
   // the verdict for the places the future's captures name), so the shared
   // mutable cell diagnostic — not the grow/realloc one — fires here.
-  comptime_expect_error(io.await(_a2_bump_i32(&mut xs(usize(0)), io), io), "lives in a shared mutable cell");
+  comptime_expect_error(io.await(_a2_bump_i32(&mut xs(usize(0)), io)), "lives in a shared mutable cell");
   r := Rc.new(_A2Shared(items : ArrayList(i32).new()));
-  comptime_expect_error(io.await(_a2_bump_i32(&mut r.*.items(usize(0)), io), io), "read-only through the handle");
+  comptime_expect_error(io.await(_a2_bump_i32(&mut r.*.items(usize(0)), io)), "read-only through the handle");
   mut(r2) := _A2Shared(items : ArrayList(i32).new());
   r2.items.push(i32(1));
-  comptime_expect_error(io.await(_a2_read_i32_later(&r2.items(usize(0)), io), io), "lives in a shared mutable cell");
+  comptime_expect_error(io.await(_a2_read_i32_later(&r2.items(usize(0)), io)), "lives in a shared mutable cell");
   mut(a) := _A2Cells(cells : Array(i32, 2)(i32(4), i32(5)));
   io.await(_a2_bump_i32(&mut a.cells(usize(1)), io));
   assert(a.cells(usize(1)) == i32(6), "an element of a fixed-size array is part of the local's own storage");
@@ -8064,15 +8013,15 @@ _a2_read_i32_later :: (fn(c : &i32, io : Io) -> Impl(Future(i32)))(
   })
 );
 test("a borrowing future cannot hold a place rooted in a mut(G) or thread_local(mut(x)) binding (decision 38 D, §3.13 A2, decision 47)", {
-  comptime_expect_error(io.await(_a2_bump_i32(&mut _a2_global_n, io), io), "is a mutable module-level binding");
-  comptime_expect_error(io.await(_a2_read_i32_later(&_a2_global_n, io), io), "is a mutable module-level binding");
-  comptime_expect_error(io.await(_a2_read_i32_later(&_a2_tl_m, io), io), "is a mutable module-level binding");
+  comptime_expect_error(io.await(_a2_bump_i32(&mut _a2_global_n, io)), "is a mutable module-level binding");
+  comptime_expect_error(io.await(_a2_read_i32_later(&_a2_global_n, io)), "is a mutable module-level binding");
+  comptime_expect_error(io.await(_a2_read_i32_later(&_a2_tl_m, io)), "is a mutable module-level binding");
   fp := _a2_bump_i32;
-  comptime_expect_error(io.await(fp(&mut _a2_global_n, io), io), "is a mutable module-level binding");
+  comptime_expect_error(io.await(fp(&mut _a2_global_n, io)), "is a mutable module-level binding");
   // A shared borrow through `Arc` derefs is still rooted in the global, and
   // `_A2ArcGlobal = Arc.new(...)` during the await would release the payload.
-  comptime_expect_error(io.await(_a2_tenfold(&_A2ArcGlobal.*, io), io), "is a mutable module-level binding");
-  comptime_expect_error(io.await(_a2_read_i32_later(&_A2ArcGlobal.*.n, io), io), "is a mutable module-level binding");
+  comptime_expect_error(io.await(_a2_tenfold(&_A2ArcGlobal.*, io)), "is a mutable module-level binding");
+  comptime_expect_error(io.await(_a2_read_i32_later(&_A2ArcGlobal.*.n, io)), "is a mutable module-level binding");
   // Through a local `Arc` the lend is accepted: the handle is the task's own.
   la := Arc.new(_A2Counter(n : i32(4)));
   assert(io.await(_a2_tenfold_later(&la.*, io)) == i32(40), "a shared borrow through a local Arc crosses the suspension");
@@ -8085,10 +8034,10 @@ test("a borrowing future cannot hold a place rooted in a mut(G) or thread_local(
   assert(io.await(_A2DefaultedGlobal.plus_later(io)) == i32(1), "an unmarked global is a borrowing future's receiver");
   assert(io.await(_a2_read_i32_later(&_a2_global_cells(usize(0)), io)) == i32(4), "an element of an unmarked fixed-size array global is lent");
   assert(io.await(_a2_read_i32_later(&_a2_tl_n, io)) == i32(0), "an unmarked thread_local is lent to a borrowing future");
-  comptime_expect_error(io.await(_a2_bump(&mut _A2Global, io), io), "declared without `mut`");
-  comptime_expect_error(io.await(_A2Global.bump(io), io), "declared without `mut`");
-  comptime_expect_error(io.await(_a2_bump_i32(&mut _A2Global.n, io), io), "declared without `mut`");
-  comptime_expect_error(io.await(_a2_bump_i32(&mut _a2_tl_n, io), io), "declared without `mut`");
+  comptime_expect_error(io.await(_a2_bump(&mut _A2Global, io)), "declared without `mut`");
+  comptime_expect_error(io.await(_A2Global.bump(io)), "declared without `mut`");
+  comptime_expect_error(io.await(_a2_bump_i32(&mut _A2Global.n, io)), "declared without `mut`");
+  comptime_expect_error(io.await(_a2_bump_i32(&mut _a2_tl_n, io)), "declared without `mut`");
   // A `::` constant has no runtime storage another task could change.
   assert(io.await(_a2_tenfold(&_A2_CONST, io)) == i32(30), "a :: constant is lent freely");
   // A local copy is the task's own.
@@ -8114,13 +8063,13 @@ test("a future made through a function value is assumed to borrow what the call 
   comptime_expect_error({
     f := fp(&mut c, io);
     c.n = i32(5);
-    io.await(f, io)
+    io.await(f)
   }, "Cannot write `c.n` here");
-  comptime_expect_error(io.spawn(fp(&mut c, io), io), "spawned or moved into a by-value parameter");
+  comptime_expect_error(io.spawn(fp(&mut c, io)), "spawned or moved into a by-value parameter");
   mut(w) := ArrayList(i32).new();
   w.push(i32(1));
   gp := _a2_read_i32_later;
-  comptime_expect_error(io.await(gp(&w(usize(0)), io), io), "lives in a shared mutable cell");
+  comptime_expect_error(io.await(gp(&w(usize(0)), io)), "lives in a shared mutable cell");
   io.await(fp(&mut c, io));
   assert(c.n == i32(1), "awaited in place, the call through the function value runs");
 });
@@ -8138,12 +8087,12 @@ test("a borrowing future's io.await takes a bundle that is a place (§3.13 A2)",
   );
   comptime_expect_error(
     io.await(_a2_count(&s, io), {
-      io.await(_a2_push(&mut s, io), io);
+      io.await(_a2_push(&mut s, io));
       io
     }),
     "the bundle must be a place"
   );
-  assert(io.await(_a2_count(&s, io), io) == usize(1), "a place bundle is accepted");
+  assert(io.await(_a2_count(&s, io)) == usize(1), "a place bundle is accepted");
 });
 // A pattern binding is a binding
 // (issues/fixed/a-match-arm-binds-a-borrowing-future.md).
@@ -8154,7 +8103,7 @@ test("a match arm cannot bind a borrowing future, and _ := cannot discard one (�
       _a2_tenfold(&c, io),
       f => {
         c.n = i32(5);
-        io.await(f, io)
+        io.await(f)
       }
     ),
     "would hold a borrowing future"
@@ -8317,10 +8266,10 @@ impl(
 test("a Dyn trait whose method returns Impl(Future) is rejected; the concrete type's method is called", {
   comptime_expect_error(Dyn(_A2Bump), "cannot return `Impl(Future(i32))`");
   mut(bv) := _A2DynByValue(n : i32(41));
-  h := io.spawn(bv.bump(io), io);
+  h := io.spawn(bv.bump(io));
   assert(h.await(io) == .Some(i32(42)), "a by-value future made by the method is spawned");
   mut(cb) := _A2DynBorrowing(n : i32(1));
-  assert(io.await(cb.bump(io), io) == i32(2), "the borrowing method is called on the concrete type");
+  assert(io.await(cb.bump(io)) == i32(2), "the borrowing method is called on the concrete type");
 });
 // The future a call makes holds what its arguments lend from the moment each
 // is evaluated, so a later argument of the same call cannot move, overwrite
@@ -8354,16 +8303,14 @@ test("a later argument cannot move, overwrite or lend &mut what an earlier one l
       _a2_bump_by(&mut p, {
         p = _A2Pair(n : i32(0), m : i32(0));
         i32(1)
-      }, io),
-      io
-    ),
+      }, io)),
     "an earlier argument of the same call lends to the future the call makes"
   );
-  comptime_expect_error(io.await(_a2_bump_by(&mut p, _a2_touch_pair(&mut p), io), io), "an earlier argument of the same call lends to the future the call makes");
-  comptime_expect_error(io.await(_a2_bump_by(&mut p, p.touch(), io), io), "an earlier argument of the same call lends to the future the call makes");
+  comptime_expect_error(io.await(_a2_bump_by(&mut p, _a2_touch_pair(&mut p), io)), "an earlier argument of the same call lends to the future the call makes");
+  comptime_expect_error(io.await(_a2_bump_by(&mut p, p.touch(), io)), "an earlier argument of the same call lends to the future the call makes");
   comptime_expect_error({
     q := _A2Pair(n : i32(1), m : i32(2));
-    io.await(_a2_bump_by(&mut q, _a2_take_pair(q), io), io)
+    io.await(_a2_bump_by(&mut q, _a2_take_pair(q), io))
   }, "an earlier argument of the same call lends to the future the call makes");
   k := _a2_touch_pair(&mut p);
   assert(io.await(_a2_bump_by(&mut p, k, io)) == i32(4), "an argument computed before the statement");
