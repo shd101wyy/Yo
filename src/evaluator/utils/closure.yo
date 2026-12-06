@@ -803,7 +803,6 @@ validate_send_closure_global_reach :: (
     error_token : &Token
   ) -> Result(unit, AnyError)
 )({
-  exn := Exception(throw : (err -> unwind(.Err(err))));
   d1_note_closure_captures(closure_fid, capture_type);
   // The thread marker the slot requires (`Send` first), or "": D1 covers a
   // `Sync` closure slot as well as a `Send` one (decision 38 E).
@@ -851,7 +850,7 @@ validate_send_closure_global_reach :: (
     match(
       reach,
       .Some(reason) => if(wants_send, {
-        _raise_capture_trait_violation(ctx, exn, error_token, `This closure runs on another thread (it is bound to a ${thread_marker} closure type) but ${reason}.`);
+        try(_raise_capture_trait_violation(ctx, error_token, `This closure runs on another thread (it is bound to a ${thread_marker} closure type) but ${reason}.`));
       }),
       .None => ()
     );
@@ -876,7 +875,6 @@ validate_capture_trait_requirements :: (
     (borrows_captures : bool) ?= false
   ) -> Result(unit, AnyError)
 )({
-  exn := Exception(throw : (err -> unwind(.Err(err))));
   match(
     wrapper_type,
     Rc(.SomeT({ bounds : rtts_bounds })) => {
@@ -901,7 +899,7 @@ validate_capture_trait_requirements :: (
           // call it from several threads at once (decision 37, N1f): named
           // before its captures are judged one by one.
           if((trait_name == "Sync") && capture_struct_is_fnmut(capture_type), {
-            _raise_capture_trait_violation(ctx, exn, error_token, `This closure does not implement Sync: ${_FNMUT_NOT_SYNC}.`);
+            try(_raise_capture_trait_violation(ctx, error_token, `This closure does not implement Sync: ${_FNMUT_NOT_SYNC}.`));
           });
           // Per-variable first: each offending capture gets its own error at
           // the capture site, not the closure site.
@@ -954,11 +952,12 @@ validate_capture_trait_requirements :: (
                       match(
                         function_value_marker(&info.ty, &info.value, &trait_type, env, ctx),
                         .Some(.Some(fvm_o)) => {
-                          _raise_capture_trait_violation(
-                            ctx,
-                            exn,
-                            &info.token,
-                            `Captured variable '${var_name}' (type ${type_to_string(&_captured_var_shown_type(&var_name, &info.ty, &Option(TypeValue).Some(Rc.clone(capture_type))))}) does not implement ${trait_name}: ${fvm_o}.`
+                          try(
+                            _raise_capture_trait_violation(
+                              ctx,
+                              &info.token,
+                              `Captured variable '${var_name}' (type ${type_to_string(&_captured_var_shown_type(&var_name, &info.ty, &Option(TypeValue).Some(Rc.clone(capture_type))))}) does not implement ${trait_name}: ${fvm_o}.`
+                            )
                           );
                         },
                         .Some(.None) => (),
@@ -967,7 +966,7 @@ validate_capture_trait_requirements :: (
                           .None => (),
                           .Some(judged) => if(!type_implements_trait_bool(&judged, &trait_type, env), {
                             var_msg := `Captured variable '${var_name}' (type ${type_to_string(&_captured_var_shown_type(&var_name, &info.ty, &Option(TypeValue).Some(Rc.clone(capture_type))))}) does not implement ${trait_name}. To move it across threads, share it through an Arc (its contents must be Send + Sync), rebuild it on the other thread from ${trait_name} values, or capture a ${trait_name} projection of it instead.`;
-                            _raise_capture_trait_violation(ctx, exn, &info.token, &var_msg);
+                            try(_raise_capture_trait_violation(ctx, &info.token, &var_msg));
                           })
                         )
                       );
@@ -1005,7 +1004,7 @@ validate_capture_trait_requirements :: (
               _ => ()
             );
             agg_msg := `Closure does not implement ${trait_name} because captured variable ${details}`;
-            _raise_capture_trait_violation(ctx, exn, error_token, &agg_msg);
+            try(_raise_capture_trait_violation(ctx, error_token, &agg_msg));
           });
         });
       });

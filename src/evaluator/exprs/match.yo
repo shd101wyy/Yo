@@ -1197,7 +1197,6 @@ evaluate_match :: (
     ctx : &mut EvalContext
   ) -> Result(AstExpr, AnyError)
 )({
-  exn := Exception(throw : (err -> unwind(.Err(err))));
   (env : Environment) = Rc.clone(env_in);
   if(!(ast_expr_is_fn_call_of(expr, BK_MATCH, .None)), {
     return(
@@ -1744,7 +1743,7 @@ evaluate_match :: (
       // value it binds freezes what it borrows for the arm, and a
       // borrowing future cannot be bound at all (§3.13 A2).
       if(!b_ct_known, {
-        match(&_added, .Some(sc_var) => note_second_class_binding(&sc_var.*, &b.ty, ast_expr_token(&b.atom), &env, ctx, exn), .None => ());
+        match(&_added, .Some(sc_var) => try(note_second_class_binding(&sc_var.*, &b.ty, ast_expr_token(&b.atom), &env, ctx)), .None => ());
       });
       match(&lb_scr_source, .Some(lbs) => local_borrow_note_pattern_binding(b.name.clone(), ast_expr_token(&b.atom), &lbs.*), .None => ());
       // A binding of a `match(&x, …)`, or of a reference binding matched
@@ -1776,7 +1775,7 @@ evaluate_match :: (
               // out of the borrow: E0901, never a bitwise copy whose
               // drop would release that data (#1798's hazard).
               if(type_contains_rc_cell_or_move_only(&bind_ty), {
-                _throw_mut_match_copy(&b.atom, &bind_ty, ctx, exn);
+                try(_throw_mut_match_copy(&b.atom, &bind_ty, ctx));
               });
             }, {
               variable_set_is_borrow_match_binding(&bm_var.*, true);

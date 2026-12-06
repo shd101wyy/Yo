@@ -11981,7 +11981,6 @@ _field_path_root :: (fn(e : &AstExpr) -> Option(AstExpr))({
 _lend_write_back_into :: (
   fn(holder : &Variable, solved : &ArrayList(OriginRootPlace), stored : &ArrayList(AstExpr), at : &Token, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError)
 )({
-  exn := Exception(throw : (err -> unwind(.Err(err))));
   if(param_declared_origin_slot(holder, env, ctx).is_some(), {
     (si : usize) = usize(0);
     while(si < stored.len(), si = (si + usize(1)), {
@@ -11992,7 +11991,7 @@ _lend_write_back_into :: (
   if(solved.len() == usize(0), {
     return(.Ok(()));
   });
-  bind_join_roots_for(holder, solved, at, env, ctx, exn, kill : false);
+  try(bind_join_roots_for(holder, solved, at, env, ctx, kill : false));
   .Ok(())
 });
 /// O-2's `lend_through` (plans/backlog/BORROW_CHECKER_COMPLETENESS.md §3):
@@ -12880,7 +12879,6 @@ _evaluate_function_call_unanchored :: (
     ctx : &mut EvalContext
   ) -> Result(AstExpr, AnyError)
 )({
-  exn := Exception(throw : (err -> unwind(.Err(err))));
   given_type.*;
   tok := ast_expr_token(expr);
   // Decompose the call: func_expr = callee, args = argument list. An
@@ -15422,7 +15420,7 @@ Fix: wrap the call:
             // `&mut`, whose `addr_of` promotes), which a read projection
             // cannot yield (E0908).
             if(match(fv_param_is_ref.get(ai), .Some(r) => r, .None => false), {
-              call_promote_index_places_for_write(&evaled_arg, &arg_eval_env, ctx, exn);
+              try(call_promote_index_places_for_write(&evaled_arg, &arg_eval_env, ctx));
               // Decision 46 (E0919): an `Rc`'s payload is read-only through
               // the handle.
               try(reject_write_through_rc(&evaled_arg, if(match(fv_param_labels.get_cloned(ai), .Some(l) => (l == "self"), .None => false), "mut-recv", "mut-arg"), slot_pointee_at(&resolved_param_types, ai), ctx));

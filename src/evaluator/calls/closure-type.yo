@@ -94,7 +94,6 @@ try_to_implement_closure_by_fn_module_type :: (
     ctx : &mut EvalContext
   ) -> Result(Option(AstExpr), AnyError)
 )({
-  exn := Exception(throw : (err -> unwind(.Err(err))));
   tok := ast_expr_token(expr);
   // D6: the argument list is read where it is bound (inside each arm) — the
   // ArrayList handle never escapes the match as a copy.
@@ -340,7 +339,7 @@ try_to_implement_closure_by_fn_module_type :: (
   );
   // The capture struct owns each capture: the captures are transferred into
   // it as field stores (the same as an `=>` closure, anonymous-function.yo).
-  _ := transfer_captured_variables(&captured_vars_with_values_opt, caller_env, ctx, exn, &tok);
+  _ := try(transfer_captured_variables(&captured_vars_with_values_opt, caller_env, ctx, &tok));
   // Create the capture struct type.
   cap_result := create_capture_type_and_value(
     Option(TypeValue).None,
@@ -356,7 +355,7 @@ try_to_implement_closure_by_fn_module_type :: (
   // of the wrapper (e.g. `Send` on a spawn closure).
   match(
     capture_ty.clone(),
-    .Some(vct) => validate_capture_trait_requirements(wrapper_type.clone(), &vct, &captured_vars_with_values_opt, caller_env, ctx, &tok, exn),
+    .Some(vct) => try(validate_capture_trait_requirements(wrapper_type.clone(), &vct, &captured_vars_with_values_opt, caller_env, ctx, &tok)),
     .None => ()
   );
   try(validate_send_closure_global_reach(wrapper_type.clone(), closure_id.clone(), &evaluated_body, &capture_ty, caller_env, ctx, &tok));

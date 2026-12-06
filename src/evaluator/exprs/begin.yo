@@ -1848,7 +1848,6 @@ _evaluate_begin_expression_impl :: (
     is_evaluating_function_body_begin_block : bool
   ) -> Result(AstExpr, AnyError)
 )({
-  exn := Exception(throw : (err -> unwind(.Err(err))));
   (env : Environment) = Rc.clone(env_in);
   // Extract the list of child expressions from the begin block.
   //
@@ -2960,7 +2959,7 @@ _evaluate_begin_expression_impl :: (
   // names are still in scope). See _schedule_scope_end_drops + plans/archive/YO_SELF_NAMED_LOCAL_DROPS.md.
   (scope_end_drops : Option(ArrayList(AstExpr))) = match(
     &current_frame_opt,
-    .Some(fr) => _schedule_scope_end_drops(&fr.*, &begin_args, &last_info.variable_name(), &last_expr, &env, ctx, exn),
+    .Some(fr) => try(_schedule_scope_end_drops(&fr.*, &begin_args, &last_info.variable_name(), &last_expr, &env, ctx)),
     .None => Option(ArrayList(AstExpr)).None
   );
   // For the FUNCTION-BODY begin block, also schedule drops for the
@@ -3024,7 +3023,7 @@ _evaluate_begin_expression_impl :: (
         .Some(cap_fr) => if(is_fnonce_capture_frame(cap_fr.id()), {
           cf_found = true;
           match(
-            _schedule_scope_end_drops(&cap_fr, &begin_args, &last_info.variable_name(), &last_expr, &env, ctx, exn),
+            try(_schedule_scope_end_drops(&cap_fr, &begin_args, &last_info.variable_name(), &last_expr, &env, ctx)),
             .Some(cd_list) => {
               (merged_caps : ArrayList(AstExpr)) = match(
                 scope_end_drops,
