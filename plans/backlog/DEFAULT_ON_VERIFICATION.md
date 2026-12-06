@@ -265,7 +265,8 @@ of about 3 minutes:
 | full coverage, after S4, one function edited | under a second of solving |
 
 "After S4" assumes its three parts (§5 items 5 to 7) and position-independent
-cache keys (item 12). None is built. Memory is the other open cost: `yo verify
+cache keys (item 12). Items 5, 7 and 12 are built (§3.2); item 6 is measured
+and not needed yet. Memory is the other open cost: `yo verify
 ./src` peaked at 9.33 GB in September (§2) with almost everything outside the
 subset, and was not re-measured here.
 
@@ -307,7 +308,7 @@ In order. S0, S2 and SD need nothing else and start at v0.2.80. S1 followed S0 (
 | **SD** | Solver distribution (D9): a static build of the pinned Z3 for each release target, published with the release, and an install that keeps only that binary; the installer and `yo version install` fetch it with the compiler, and `yo build` fetches it on first need; a missing solver and one that cannot execute are probed once and reported in one line for the build; `--require-solver` / `YO_REQUIRE_SOLVER=1` for CI; solver presence in the artifact's input stamp (§5 items 8 and 9). **Built** (2026-11-26; on develop's tree and green in CI on all six targets 2026-12-01, `solver.yml` run 46578727733): `scripts/build-static-z3.sh`, `.github/workflows/solver.yml` (called by `release.yml`), `scripts/solver-smoke.sh`; what was decided is in §5 items 8 and 9 | M | nothing |
 | **S2** | **Done.** A proved result is capped by what it rests on: the satisfiability probe per `assumed()` contract (`contradictory`, a failure in every mode), the feasibility probe after a call to an `assumed()` callee (`infeasible`: the proofs on that path are voided, a failure in `verify`, the assert kept in `verify+`), and `ok` naming the assumed contracts it used (`assumes`, transitively through the run's verified callees). Cost and design: §3.1. Not in it: the entry-premise and conclusion probes of [`SELF_VERIFICATION.md`](SELF_VERIFICATION.md)'s vacuity gate | about a week | nothing |
 | **S3** | std bodies the verifier walks instead of `assumed()` | weeks; it is the shared bottleneck of [`POST_VBD_PLAN.md`](POST_VBD_PLAN.md) phase 4, item 1 | the raw-buffer model ([`THEOREM_PROVING_DIRECTION.md`](THEOREM_PROVING_DIRECTION.md) R1) |
-| **S4** | Incremental verification: an edit re-proves only the functions it changed, and a default-on `yo check` does not hold every function's state at once. Its three parts by §2.2: a solver pool, a per-function cache key, and a small budget for automatic obligations (§5 items 5 to 7), on position-independent cache keys (item 12). **S4-1, the keys, and S4-2, the pool, are built**; the rest is in §3.2 | L (SELF_VERIFICATION lever L8) | nothing |
+| **S4** | Incremental verification: an edit re-proves only the functions it changed, and a default-on `yo check` does not hold every function's state at once. Its three parts by §2.2: a solver pool, a per-function cache key, and a small budget for automatic obligations (§5 items 5 to 7), on position-independent cache keys (item 12). **S4-1, the keys, S4-2, the pool, and S4-4, the budgets, are built**; S4-3 is measured and not needed yet (§3.2) | L (SELF_VERIFICATION lever L8) | nothing |
 | **S5** | Subset growth until the coverage gate holds: strings, early return as an exit path ([`ERRORS_AS_VALUES`](ERRORS_AS_VALUES.md) E-1v, **landed in v0.2.83**; it replaces "exceptions as exit paths", lever L2, withdrawn), trees as datatypes, collections through contracts | L (SELF_VERIFICATION levers L1, L3, L4) | S3 for L4 |
 | **S6a** | **Report by default** (D7). One PR, seed-gated where it adds or renames a pragma | M, plus the tree sweep below | S0, S4, SD; gates G3, G5, G6 |
 | **S6b** | **Erase by default** (D7). One PR, seed-gated where it removes a pragma name | S | S6a; gates G1, G2 |
@@ -412,7 +413,7 @@ What S6b contains:
 
 S4 is four PRs: S4-1 position-independent cache keys (§5 item 12), S4-2 the solver
 pool (item 5), S4-3 the per-function cache (item 6), S4-4 the two budgets (item 7).
-Item 6 is measured and not needed yet; item 7 is decided and not built.
+Item 6 is measured and not needed yet; item 7 is built (v0.2.85).
 
 **S4-1, as built (v0.2.83 lane `s4`).** The query the solver gets, and the text the
 cache key hashes, no longer depend on where the function sits, on the path its
@@ -521,30 +522,67 @@ rendering, which changes between releases and carries comments.
   barrier, each `z3` start costs 12 to 14 ms, and the box was shared. Outcomes and
   `cached` counts are the same at both widths.
 
-**S4-4, the two budgets (§5 item 7): design, decided 2026-12-01, not built.**
+**S4-4, the two budgets (§5 item 7), as built (v0.2.85 lane `v85-s4`).** The design
+decided 2026-12-01, as written:
 
-- *Which obligations are automatic.* Those the compiler adds and a failure of which
-  costs a kept guard: `index-in-bounds`, `divisor-nonzero`, `shift-in-width`, the
-  overflow obligations (`no-overflow`, `neg-no-overflow`; elision-only today) and `refine#N` of an uncontracted
-  function. Written ones: `ensures#N`, a callee's `requires#N` at a call, `assert`,
-  `invariant`, `decreases` steps, and every obligation of a function that has a
-  contract (D6's "has a contract"). The class is recorded on `VcObligation` by the
-  walk, which already names each obligation by its label.
-- *Budgets.* An automatic obligation in a mode where its `unknown` is not fatal
-  (`verify+`, and report mode at S6a) runs at `rlimit / 25` (200,000 at the default
-  5,000,000) and is not escalated, the rule the S2 probes already follow. The
-  divisor is one named constant, shared with the probes. Why 25: §2.2 measured a
-  give-up at 200,000 in about 1.1 s, against 3 to 5 s for the slow proofs at the
-  full budget, while most obligations proved in 25 to 200 ms; the S2 probes
-  already run at that budget. A larger divisor turns more of the ordinary proofs
-  into give-ups, a smaller one spends seconds per kept guard. Everything else keeps the full
-  budget and the 20× retry. `verify` (strict) keeps the full budget for every
-  obligation, because there an `unknown` fails the build.
-- *Determinism (G5).* The budget is part of the key material already (`rlimit=` in
-  `_cache_key_of`), so the two classes never share an entry and both are
-  reproducible.
-- *Flags.* None new: `--rlimit` sets the full budget and the small one follows it
-  (decided: no flag of its own).
+- *Which obligations are automatic* (`VcObligation.automatic`, set by `_emit` in
+  `src/verifier/vc.yo`). A guard-site obligation (`index-in-bounds`,
+  `divisor-nonzero`, `shift-in-width`, and the elision-only `no-overflow`,
+  `neg-no-overflow` and `div-no-overflow`) or a `refine#N` at a call, when the walked
+  function has no contract: no `requires`, no `ensures` and no refined parameter
+  (`VcCtx.has_contract`, D6's "has a contract"; a `decreases` alone is not one). Every
+  other obligation is written: `ensures#N`, a callee's `requires#N`, `assert`, the
+  loop invariant and variant obligations, `decreases` steps, and every obligation of
+  a contracted function. Probes are neither: they keep their own rule.
+- *Budgets* (`src/verifier/driver.yo`). `runs_small_budget` is true for an automatic
+  obligation in `verify+`. Such an obligation runs under `small_budget_config`, at
+  `rlimit / SMALL_BUDGET_DIVISOR` (25, so 200,000 at the default), with no 20× retry.
+  The S2 probes run under the same function, so the divisor is one constant.
+  The pool (`_pool_queries`) takes the class per query: a small query
+  is keyed, run and read under its own budget and is never retried, and the one-job
+  path (`_discharge`) does the same through `run_vc_query`. `verify` keeps the full
+  budget and the retry for every obligation. S6a's report mode is meant to join
+  `verify+` here when it exists.
+- *Determinism (G5).* `rlimit=` is in `_cache_key_of`, so an automatic obligation's
+  entry in `verify+` is not the entry the same query has in `verify`. A give-up at the
+  small budget reads `unknown: rlimit exhausted (… of 200000)`; it is reproducible, so
+  it is cached.
+- *Flags.* None: `--rlimit` sets the full budget and the small one follows it.
+- *Measured 2026-12-04/05.* The stage-1 binary of `v85/s4-4` against a stage-1 binary
+  of the develop commit it is based on (`755cc0f26`). Z3 5.1.0, a fresh `YO_CACHE_DIR`
+  per run, `yo verify --format json` at the default `--jobs` (32). Solver processes
+  were counted through a wrapper named by `YO_Z3_PATH`; the counts include the
+  `--version` probe and the two self-test queries. The 32-core box ran at load 10 to
+  20. Two interleaved runs each; a second run is given after the slash.
+
+  | Input | Before: wall, CPU, solving, solver processes, `ok` | After: wall, CPU, solving, solver processes, `ok` |
+  | --- | --- | --- |
+  | 8 uncontracted `verify+` functions, each dividing by `x * y - p` (`x`, `y` two masked 17-bit factors, `p` prime) | 20.0 / 19.7 s, 63.6 / 63.2 s, 10.7 / 10.8 s, 17, 8 | 9.1 / 9.2 s, 11.0 / 11.0 s, 0.4 / 0.4 s, 11, 0 (8 `unproven`, guards kept) |
+  | the same 8 and 2 contracted twins (an `ensures`) | 23.1 / 22.8 s, 94.4 / 92.2 s, 13.8 / 13.4 s, 21, 10 | 24.7 / 20.6 s, 58.9 / 49.8 s, 13.9 / 11.8 s, 19, 2 |
+  | 140 uncontracted `verify+` functions (a division, an array index) | 9.2 / 9.9 s, 1.5 / 1.8 s solving, 143, 140 | 9.8 / 9.0 s, 1.7 / 1.6 s solving, 143, 140 |
+  | `tests/spec/fixtures/valid` | 169.9 s, 419 queries, 359, 203 | 169.5 s, 419 queries, 359, 202 (see below) |
+  | `tests/spec/fixtures/elision` | 18.7 s, 17, 18 | 18.7 s, 17, 18 |
+  | `std/collections` | 32.3 s, 0 queries, 3, 1 | 33.9 s, 0 queries, 3, 1 |
+
+  For the prime-divisor shape the full budget gives up (2 s for one query alone), and
+  the 20× retry proves it (5.2 s). The small budget gives up in about 0.2 s. With
+  `p` near 4·10⁹ the query proves at about 0.9 M, so the small budget turns an
+  ordinary proof into a kept guard: that is the cost the divisor of 25 accepts.
+  With the contracted twins, the twins' written obligations keep the full budget and
+  the retry. They set the wall time; the CPU time still falls by a third. The one
+  `ok` fewer in `tests/spec/fixtures/valid` is `spec-insertion-sort.yo:22`. It is a
+  `verify` function, so its budgets did not change. Its written
+  `loop-invariant-iterate~2` hit the 120,000 ms wall-clock backstop at 79.7 M of the
+  retry's 100 M budget on the loaded box, and a rerun gave the same `unknown`; it is
+  not cached. `tests/spec/fixtures/negative` and `invalid` stop at their first
+  rejected file in both binaries (30 s and 12 s, no solver query). No input of today's
+  tree puts an automatic obligation of `tests/spec` or `std/collections` above the
+  small budget, so their verdicts and process counts do not move.
+- *The both-modes sweep (S0).* It still finds the same proved set (89 fixtures,
+  203 = 203). Its rule "what `verify` proves, `verify+` proves" now holds for written
+  obligations only: a fixture whose automatic obligation needs more than the small
+  budget would diverge by design, as the prime-divisor module does. No fixture does
+  today.
 
 ## 4. The gates for the flip
 
@@ -602,8 +640,8 @@ roadmap that says Yo code is verified by default.
    contract. *Judgment:* the default mode gives automatic obligations a small
    `rlimit` (the 200,000 of §2.2 is about one second) and keeps 5,000,000 for
    written `requires`, `ensures` and `invariant` clauses and for the strict
-   pragma. Both are deterministic, so G5 holds. **Decided, not built: §3.2,
-   S4-4.**
+   pragma. Both are deterministic, so G5 holds. **Built (S4-4,
+   §3.2).**
 8. **Decided in principle 2026-11-15: D9, step SD; the details below are SD's to
    confirm.** What a missing solver means under the default. *Judgment:*
    - never an error in the default mode, and never silent: the build keeps
