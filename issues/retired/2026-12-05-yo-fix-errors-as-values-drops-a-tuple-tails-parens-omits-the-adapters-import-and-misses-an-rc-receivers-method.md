@@ -3,7 +3,12 @@
 **Severity:** S3 — the migration tool writes a program that fails `yo check` (shapes 1 and 2) or leaves a call unconverted with a report (shape 3); each site is easy to fix by hand, and the check or the report names it.
 
 - Filed: 2026-12-05 by lane v84-e4b, moving the three shapes lane E-3c (ERRORS_AS_VALUES E-3c, #2275) recorded in `issues/fixed/2026-12-02-yo-fix-errors-as-values-leaves-code-after-a-converted-throw.md` when E-4b fixed that issue's own shape.
-- Status: open. E-3c fixed its sites by hand while converting `std/net`, `std/crypto/tls`, `std/http` and `std/url`.
+- Status: **retired with E-4d (2026-12-06), none of the shapes fixed in the tool.** E-4d converted the
+  evaluator, the parser, the lexer, `src/expr.yo` and `src/types/`, the last definitions the tool had
+  left; `src/fix-errors-as-values.yo`, its `--errors-as-values` and `--callers` options and its two
+  cli-cases are deleted in the same PR (lane v85-e4d, branch `v0285/e4d-evaluator`). This record stays
+  for the history of the conversion. E-3c fixed its sites by hand while converting `std/net`,
+  `std/crypto/tls`, `std/http` and `std/url`; E-4a to E-4d fixed theirs by hand too.
 
 ## Reproducer (shape 1)
 
@@ -86,3 +91,42 @@ Not fixed. A fix keeps a tuple tail's parentheses (`.Ok((a, b))`), adds
 `Exception` to the pick list with the adapter, and resolves the callee through
 a `.*` receiver; the `fix-errors-as-values` cli-case's fixture gains one site
 of each.
+
+## The shapes E-4d met (2026-12-06, the evaluator sweep: 679 definitions in 144 files, 32 reports)
+
+The tool ran once over the group and once with `--callers` over the other `src/` files and
+`tests/internal/` (15,765 edits in 154 files). Its output passed `yo check ./src` (272/272 with the
+seed) after these hand edits; none of them is fixed in the tool, which is deleted.
+
+5. **A call that omits a defaulted trailing parameter is reported, not rewritten.** 30 sites, each
+   `<callee> (converted) is called with <n> argument(s); adapt this call by hand`, where the callee's
+   last parameter is `(p : T) ?= …` and the call leaves it out. The bare `exn` argument goes and the
+   call is wrapped in `try(...)` when the callee now returns a `Result`
+   (`src/evaluator/calls/closure-type.yo`'s `transfer_captured_variables` and
+   `validate_capture_trait_requirements`, for two). Not traced.
+6. **A function-TYPE alias is invisible.** A `::` definition whose value is a function TYPE
+   (`EvaluateExprRawFn` in `src/evaluator/exprs/expr.yo`, `PromoteIndexPlacesFn` and `EvaluateFnBodyFn`
+   in `src/evaluator/context.yo`) has no body for the tool to see, and the dispatcher that calls
+   through it keeps an `Exception` parameter and an adapter. Hand-converted: the alias's parameter
+   goes, its result becomes `Result(…, AnyError)`, the dispatcher returns the call's `Result`.
+7. **A catch handler the tool keeps because its own checks fail through it.** `spec_trap` in
+   `src/evaluator/calls/helper.yo`'s `_eval_and_check_specialized_body` (6 uses) stays, and its
+   `unwind(Option(AnyError).Some(e))` carries the error out of the helper. Hand-converted to
+   `return(Option(AnyError).Some(e))` — the helper already returned `Option(AnyError)`.
+8. **A tuple tail once more** (shape 1): `src/evaluator/builtins/sizeof.yo`'s `_eval_builtin_args`
+    became `(.Ok(call, out))`; the seed reports E0605 at `sizeof.yo:208`. `.Ok((call, out))` by hand.
+    The other 8 `.Ok(a, b)` sites the same grep finds are `UnicodeEscape.Ok(cp, consumed)` patterns,
+    which are correct.
+9. **A local closure named `recur` in a converted body is reported as a call that omits arguments**
+   (2 of the 32 reports are this): the report names a local, not the definition's own `recur(...)`
+   call (which the tool handles, E-4a). Nothing to edit.
+10. **The adapters a second pass would drop.** 25 definitions converted "with the adapter"; once the
+    `--callers` pass turned their callers into `try(...)`, 22 of those adapters had no use left and
+    were deleted by hand (`tools/drop_adapters.py`: a binding `h := Exception(throw : (err ->
+    unwind(.Err(err))));` with no later use of `h` in its definition). A run of the tool over the
+    same paths a second time, or a final sweep in the tool, would have removed them.
+11. **A comment that outlives its handler.** The seed-window note "A block, not a bare `e -> unwind(...)`
+    body: a seed before v0.2.73 releases a bare body's parameter …" stayed above five `match(…)`s
+    whose handler the tool had just removed (`src/evaluator/calls/function.yo` twice, `calls/helper.yo`
+    twice, `values/impl.yo` once). Cosmetic; 158 comments that described a handler, a capture-free
+    `->` body or an `unwind` the file no longer has were rewritten by hand in E-4d.

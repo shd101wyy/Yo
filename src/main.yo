@@ -203,7 +203,6 @@ json :: import("std/encoding/json");
   explain_to_json
 } :: import("./diagnostics-registry.yo");
 { format_yo_source, format_yo_files, FormatYoFilesOptions } :: import("./formatter.yo");
-{ run_fix_errors_as_values } :: import("./fix-errors-as-values.yo");
 { run_fix_future_io_row } :: import("./fix-future-io-row.yo");
 { host_target, set_current_target, get_current_target, parse_target, TargetInfo, clang_triple, is_target_linux, is_target_windows, is_target_macos, is_target_wasm, is_target_standalone_wasi, _find_available_compiler } :: import("./target.yo");
 { set_target_pointer_size, type_lacks_clone } :: import("./types/utils.yo");
@@ -1873,14 +1872,12 @@ run_fix :: (
   ) -> Result(unit, AnyError)
 )({
   if(argv.len() < usize(3), {
-    return(.Err(dyn(Box.new(`fix: missing input file. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--future-io-row] [--errors-as-values [--callers PATH]...]`))));
+    return(.Err(dyn(Box.new(`fix: missing input file. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--future-io-row]`))));
   });
   target_paths := ArrayList(String).new();
   (dry_run : bool) = false;
   (module_names : bool) = false;
-  (errors_as_values : bool) = false;
   (future_io_row : bool) = false;
-  mut(caller_paths) := ArrayList(String).new();
   (target_triple : String) = String.new();
   excludes := ArrayList(String).new();
   (ai : usize) = usize(2);
@@ -1903,21 +1900,9 @@ run_fix :: (
         module_names = true;
         ai = (ai + usize(1));
       },
-      (a == "--errors-as-values") => {
-        errors_as_values = true;
-        ai = (ai + usize(1));
-      },
       (a == "--future-io-row") => {
         future_io_row = true;
         ai = (ai + usize(1));
-      },
-      (a == "--callers") => {
-        next_c := (ai + usize(1));
-        if(next_c >= argv.len(), {
-          return(.Err(dyn(Box.new(`fix: --callers takes a path whose calls of the converted functions are adapted`))));
-        });
-        caller_paths.push(argv(next_c).clone());
-        ai = (ai + usize(2));
       },
       (a == "--exclude") => {
         next_i := (ai + usize(1));
@@ -1929,7 +1914,7 @@ run_fix :: (
         });
       },
       a.starts_with(String.from("-")) => {
-        return(.Err(dyn(Box.new(`fix: unknown option '${a}'. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--future-io-row] [--errors-as-values [--callers PATH]...]`))));
+        return(.Err(dyn(Box.new(`fix: unknown option '${a}'. Usage: yo fix <input.yo | dir>... [--exclude PATH] [--dry-run] [--target TRIPLE] [--module-names] [--future-io-row]`))));
       },
       true => {
         target_paths.push(a.clone());
@@ -1993,50 +1978,6 @@ run_fix :: (
         fmt_argv_io.push(String.from("fmt"));
         fmt_argv_io.push(rewritten_io(rii).clone());
         try(run_fmt(&fmt_argv_io, io));
-      });
-    });
-    return(.Ok(()));
-  });
-  // `--errors-as-values` converts the definitions in the paths and adapts
-  // their calls there and under `--callers` (plans/backlog/ERRORS_AS_VALUES.md
-  // §2, src/fix-errors-as-values.yo).
-  if(errors_as_values, {
-    mut(callers) := ArrayList(String).new();
-    (cpi : usize) = usize(0);
-    while(cpi < caller_paths.len(), cpi = (cpi + usize(1)), {
-      found_c := try(collect_check_files(&caller_paths(cpi), &excludes, io));
-      (fci : usize) = usize(0);
-      while(fci < found_c.len(), fci = (fci + usize(1)), {
-        if(!seen_files.contains(&found_c(fci)), {
-          seen_files.insert(found_c(fci).clone());
-          callers.push(found_c(fci).clone());
-        });
-      });
-    });
-    if(target_triple.len() > usize(0), {
-      match(
-        parse_target(&target_triple),
-        .Ok(t) => {
-          set_current_target(&t);
-          set_target_pointer_size(t.pointer_size_bits);
-        },
-        .Err(e) => return(.Err(dyn(Box.new(`fix: ${e}`))))
-      );
-    });
-    rewritten := try(run_fix_errors_as_values(&files, &callers, dry_run, io));
-    if(!dry_run, {
-      (rwi : usize) = usize(0);
-      while(rwi < rewritten.len(), rwi = (rwi + usize(1)), {
-        fixed_src := String.from_bytes(try(io.await(read(Path.new(rewritten(rwi).clone()), io))));
-        if(_parse_or_none(&fixed_src, &rewritten(rwi)).is_some(), {
-          mut(fmt_argv) := ArrayList(String).new();
-          fmt_argv.push(String.from("yo"));
-          fmt_argv.push(String.from("fmt"));
-          fmt_argv.push(rewritten(rwi).clone());
-          try(run_fmt(&fmt_argv, io));
-        }, {
-          println(`fix: errors-as-values: ${rewritten(rwi)} does not parse after the rewrite; fix it by hand`);
-        });
       });
     });
     return(.Ok(()));
@@ -11002,17 +10943,6 @@ Options:
                             with b an Io becomes b.await(f) / b.spawn(f).
                             Sites are found by the evaluator; one it cannot
                             place is reported, and the run exits non-zero
-  --errors-as-values        Convert the handler-style functions in the
-                            paths to Result-returning ones: an Exception
-                            parameter or an IoExn future row goes, the
-                            result becomes Result(T, AnyError), a throw
-                            returns .Err, a call passes on with try(...),
-                            and a local catch handler becomes a match at
-                            its call. Calls are resolved by the evaluator.
-                            Reports, and exits non-zero on, each site it
-                            leaves to a hand edit
-  --callers <path>          With --errors-as-values: also adapt the calls of
-                            the converted functions here (repeatable)
   --target <triple>         Evaluate for this target, as compile --target
                             does, so the target's platform arms are
                             repaired (default: the host)
@@ -11022,8 +10952,7 @@ Examples:
   $ yo fix ./src
   $ yo fix main.yo --dry-run
   $ yo fix . --module-names --dry-run
-  $ yo fix . --future-io-row
-  $ yo fix std/fs --errors-as-values --callers src`,
+  $ yo fix . --future-io-row`,
         `用法：yo fix <file-or-dir>... [options]
 
 应用编译器已经算出的机械修复。只有当恰好存在唯一一种修改能修复该诊断时，
@@ -11044,14 +10973,6 @@ Examples:
                             a.spawn(f, b) 改为 b.await(f) / b.spawn(f)。
                             位置由求值器找出；无法定位的位置会逐一报告，
                             并以非零状态退出
-  --errors-as-values        把路径中处理器风格的函数改写为返回 Result 的
-                            函数：去掉 Exception 参数或 IoExn future 行，
-                            结果变为 Result(T, AnyError)，throw 改为返回
-                            .Err，调用用 try(...) 向上传递，本地捕获处理器
-                            改为调用处的 match。调用由求值器解析。需要手工
-                            修改的位置会逐一报告，并以非零状态退出
-  --callers <path>          与 --errors-as-values 一起使用：同时改写此处对
-                            已转换函数的调用（可重复）
   --target <triple>         按该目标求值（同 compile --target），从而修复
                             该目标的平台分支（默认：宿主平台）
   --std-path <dir>          覆盖 std 库目录
@@ -11060,8 +10981,7 @@ Examples:
   $ yo fix ./src
   $ yo fix main.yo --dry-run
   $ yo fix . --module-names --dry-run
-  $ yo fix . --future-io-row
-  $ yo fix std/fs --errors-as-values --callers src`
+  $ yo fix . --future-io-row`
       )
     ),
     "check" => Option(String).Some(
