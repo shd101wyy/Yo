@@ -1,0 +1,19 @@
+pragma(Pragma.AllowUnsafe);
+{ MemoryPool } :: import("std/heap/pool");
+{ println } :: import("std/fmt");
+
+// The pool is dropped at the end of `fill` with one of its two items still
+// live: the drop panics instead of freeing the chunk under it.
+fill :: (fn() -> *u64)({
+  mut(pool) := MemoryPool(u64).new();
+  kept := match(pool.create(u64(7)), .Ok(p) => p, .Err(_) => __yo_panic("out of memory"));
+  gone := match(pool.create(u64(8)), .Ok(p) => p, .Err(_) => __yo_panic("out of memory"));
+  pool.destroy(gone);
+  kept
+});
+
+main :: (fn() -> unit)({
+  p := fill();
+  println(`unreachable: ${unsafe(p.*)}`);
+});
+export(main);
