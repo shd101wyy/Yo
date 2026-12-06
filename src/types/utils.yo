@@ -3843,6 +3843,30 @@ is_bound_closure_identity :: (fn(t : &TypeValue) -> bool)(
     _ => false
   )
 );
+/// An opaque VALUE type: a bound closure identity whose bounds name no `Fn`
+/// trait, i.e. an `Impl(Iterator(Item := i32))` result. It is a type of its
+/// own, known by its bounds, so a blanket impl is matched against it and a
+/// where clause over it is judged like a concrete type's. A function-typed
+/// one (a closure's `Impl(Fn(...))`) is called, not method-dispatched, and
+/// keeps the type-variable paths the closure machinery binds its signature
+/// through.
+is_opaque_value_type :: (fn(t : &TypeValue) -> bool)(
+  is_bound_closure_identity(t) && match(
+    t,
+    Rc(.SomeT({ bounds : ov_bnd })) => {
+      ov_req := ov_bnd.required();
+      (ov_fn : bool) = false;
+      (ov_i : usize) = usize(0);
+      while(ov_i < ov_req.len(), ov_i = (ov_i + usize(1)), {
+        if(match(ov_req.get_cloned(ov_i), .Some(r) => is_fn_trait_type(&r), .None => false), {
+          ov_fn = true;
+        });
+      });
+      !ov_fn
+    },
+    _ => false
+  )
+);
 /// The chain ends at a non-SomeT type with no open type variable inside
 /// (`type_has_no_open_some`): a captured `AtomicI32`'s extern `atomic_int`
 /// needs no resolution.
@@ -4921,7 +4945,7 @@ export(func_params_have_raw_some_type);
 export(fields_have_incompatible_contexts);
 export(type_somes_all_resolve_concrete);
 export(type_has_no_open_some);
-export(is_bound_closure_identity);
+export(is_bound_closure_identity, is_opaque_value_type);
 export(is_closure_capture_struct, mark_fnmut_capture_struct, capture_struct_typed_fnmut, capture_struct_is_fnmut);
 export(resolve_cell_chain, resolution_chain_end);
 export(type_contains_some_type_deep);
