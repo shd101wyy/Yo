@@ -6,7 +6,7 @@ pragma(Pragma.SkipWasm32Wasi); // the store-reuse test spawns native git childre
 { write_string, read_to_string, exists } :: import("std/fs/file");
 { symlink_metadata } :: import("std/fs/metadata");
 { Path } :: import("std/path");
-{ temp_dir } :: import("std/env");
+{ temp_dir, env } :: import("std/env");
 { Exception, IoExn } :: import("std/error");
 {
   normalize_line_endings,
@@ -16,6 +16,11 @@ pragma(Pragma.SkipWasm32Wasi); // the store-reuse test spawns native git childre
   is_local_git_path,
   git_remote_url,
   commit_from_ls_remote,
+  https_authority,
+  git_token_var,
+  git_auth_for_url,
+  is_auth_refusal,
+  auth_refusal_message,
   fetch_package,
   git_command,
   set_tree_writable,
@@ -171,6 +176,74 @@ test("commit_from_ls_remote: blank lines are skipped", {
 });
 test("commit_from_ls_remote: empty output is None", {
   assert(_commit_or("", "none") == "none", "nothing to resolve");
+});
+// ---------------------------------------------------------------------------
+// Tokens for HTTPS remotes (stage 1 item 2)
+// ---------------------------------------------------------------------------
+test("https_authority: the lower-cased host[:port] of an https URL only", {
+  assert(https_authority(String.from("https://GitHub.com/user/repo")).unwrap() == "github.com", "host lower-cased");
+  assert(https_authority(String.from("https://git.example.org:8443/a/b.git")).unwrap() == "git.example.org:8443", "port kept");
+  assert(https_authority(String.from("https://codeberg.org")).unwrap() == "codeberg.org", "no path");
+  assert(https_authority(String.from("https://user@github.com/a/b")).is_none(), "a URL with its own user gets no token");
+  assert(https_authority(String.from("git@github.com:a/b.git")).is_none(), "scp-style ssh");
+  assert(https_authority(String.from("ssh://git@github.com/a/b")).is_none(), "ssh URL");
+  assert(https_authority(String.from("http://github.com/a/b")).is_none(), "plain http never carries a token");
+  assert(https_authority(String.from("./remote.git")).is_none(), "local path");
+});
+test("git_token_var: YO_GIT_TOKEN_ and the host with non-alphanumerics as _", {
+  assert(git_token_var(String.from("codeberg.org")) == "YO_GIT_TOKEN_CODEBERG_ORG", "codeberg");
+  assert(git_token_var(String.from("git.sr.ht")) == "YO_GIT_TOKEN_GIT_SR_HT", "sourcehut");
+  assert(git_token_var(String.from("git.example.org:8443")) == "YO_GIT_TOKEN_GIT_EXAMPLE_ORG", "the port is not part of the name");
+});
+test("git_auth_for_url: a host token, else GITHUB_TOKEN / GH_TOKEN for github.com, as a Basic extraheader", {
+  _ := env.set_var("YO_GIT_TOKEN_FORGE_TEST_INVALID", "s3cret");
+  match(
+    git_auth_for_url(String.from("https://forge.test.invalid/a/b")),
+    .None => panic("the host token was not picked up"),
+    .Some(a) => {
+      assert(a.config_key == "http.https://forge.test.invalid/.extraheader", `key: ${a.config_key}`);
+      // base64("x-access-token:s3cret")
+      assert(a.header == "Authorization: Basic eC1hY2Nlc3MtdG9rZW46czNjcmV0", `header: ${a.header}`);
+      assert(a.source_var == "YO_GIT_TOKEN_FORGE_TEST_INVALID", "names its variable");
+    }
+  );
+  assert(git_auth_for_url(String.from("https://other.test.invalid/a/b")).is_none(), "no variable, no token");
+  assert(git_auth_for_url(String.from("./forge.test.invalid")).is_none(), "a local path never gets one");
+  _ := env.set_var("GITHUB_TOKEN", "");
+  _ := env.set_var("GH_TOKEN", "gh-tok");
+  match(
+    git_auth_for_url(String.from("https://github.com/user/repo")),
+    .None => panic("GH_TOKEN was not picked up"),
+    .Some(a) => assert(a.source_var == "GH_TOKEN", "an empty GITHUB_TOKEN falls through to GH_TOKEN")
+  );
+  _ := env.set_var("GITHUB_TOKEN", "gha-tok");
+  match(
+    git_auth_for_url(String.from("https://github.com/user/repo")),
+    .None => panic("GITHUB_TOKEN was not picked up"),
+    .Some(a) => assert(a.source_var == "GITHUB_TOKEN", "GITHUB_TOKEN comes first")
+  );
+  assert(git_auth_for_url(String.from("https://gitlab.com/user/repo")).is_none(), "the GitHub variables go to github.com only");
+  _ := env.set_var("GITHUB_TOKEN", "");
+  _ := env.set_var("GH_TOKEN", "");
+});
+test("is_auth_refusal: git's login failures, not other errors", {
+  assert(is_auth_refusal(String.from("fatal: could not read Username for 'https://github.com': terminal prompts disabled\n")), "prompt refused");
+  assert(is_auth_refusal(String.from("remote: Invalid username or password.\nfatal: Authentication failed for 'https://github.com/a/b/'\n")), "bad token");
+  assert(is_auth_refusal(String.from("fatal: unable to access 'https://x/': The requested URL returned error: 403\n")), "403");
+  assert(!is_auth_refusal(String.from("fatal: unable to access 'https://x/': Could not resolve host: x\n")), "DNS");
+  assert(!is_auth_refusal(String.from("fatal: repository '/tmp/nope' does not exist\n")), "missing local repo");
+});
+test("auth_refusal_message: names the variable to set, never a token", {
+  _ := env.set_var("GITHUB_TOKEN", "");
+  _ := env.set_var("GH_TOKEN", "");
+  gh := auth_refusal_message(String.from("https://github.com/a/b"));
+  assert(gh.contains(String.from("set GITHUB_TOKEN")) && gh.contains(String.from("ssh URL")), gh.clone());
+  cb := auth_refusal_message(String.from("https://codeberg.org/a/b"));
+  assert(cb.contains(String.from("set YO_GIT_TOKEN_CODEBERG_ORG")), cb.clone());
+  _ := env.set_var("YO_GIT_TOKEN_FORGE2_TEST_INVALID", "tok-123");
+  sent := auth_refusal_message(String.from("https://forge2.test.invalid/a/b"));
+  assert(sent.contains(String.from("refused the token in YO_GIT_TOKEN_FORGE2_TEST_INVALID")), sent.clone());
+  assert(!sent.contains(String.from("tok-123")), "the token is never printed");
 });
 // ---------------------------------------------------------------------------
 // compute_content_hash — the yo1 tree hash (lock v3)

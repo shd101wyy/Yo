@@ -1069,6 +1069,17 @@ Error: no tag of https://github.com/user/utils satisfies every requirement on "u
 
 `yo.lock` 记录解析出的依赖图——请提交到版本控制。不再被任何包依赖的条目会在下一次 `yo install` 时剪除。
 
+#### 认证与重试
+
+`yo` 运行 `git` 时禁用了交互提示，因此要求登录的远端会直接失败，而不是等待输入。对于 HTTPS 远端，只要环境中设置了令牌，`yo` 就会发送它：
+
+| 变量 | 发送给 |
+| --- | --- |
+| `YO_GIT_TOKEN_<HOST>` | 该主机；`<HOST>` 是主机名的大写形式，其余字符都写作 `_`（`codeberg.org` 对应 `YO_GIT_TOKEN_CODEBERG_ORG`） |
+| `GITHUB_TOKEN`，其次 `GH_TOKEN` | `github.com`（在 GitHub Actions 中，于该步骤的 `env` 写 `GITHUB_TOKEN: ${{ github.token }}`） |
+
+令牌以 `Authorization` 请求头经由环境变量交给 `git`，从不出现在命令行上，任何消息都不会打印它。仍然要求登录的远端会以 E1501 失败，并说明应设置哪个变量，或说明远端拒绝了所给的令牌；ssh 地址（`git@github.com:user/repo.git`）则改用你的 ssh 密钥。你自己的 git 配置（凭据助手、`url.<base>.insteadOf`）仍然生效。因其他原因失败的网络抓取会在两秒后再试一次。
+
 ### 路径依赖（本地）
 
 ```toml
