@@ -478,12 +478,16 @@ export(main);
   itself; in a function the task calls, it blocks. A future's type names the
   bundle its body reads:
   `-> Impl(Future(T, Io))` for an `(io : Io) =>` body; a fallible one is
-  `Future(Result(T, E), Io)`, read with `try(io.await(f, io))`. `Dyn(Future(...))` is
-  E0614: keep different tasks as `ArrayList(JoinHandle(T))` (`join_all`).
+  `Future(Result(T, E), Io)`, read with `try(io.await(f, io))`.
+- `Impl(Future(T))` is one concrete future: different or recursive futures
+  are boxed, `BoxFuture.new(f)`, a `BoxFuture(T)` (E0630, E0936);
+  `Dyn(Future(...))` is E0614.
+- `io.spawn_scoped(f)`: a child that may borrow its frame; await its
+  `ScopedJoinHandle(T)` before the block ends (E0938).
 - `io : Io` is a value: `main`, a `Thread` and a pool task are handed their
-  thread's one. Everything that suspends or submits takes it (`File.open`,
-  `sleep`, every `std/sys` operation as its last argument); blocking calls
-  (`println`) do not. Pass `io` on; never build one.
+  thread's one. What suspends or submits takes it (`File.open`, `sleep`,
+  `std/sys` operations); blocking calls (`println`) do not. Pass `io` on;
+  never build one.
 
 ```yo
 { assert } :: import("std/assert");
@@ -506,8 +510,7 @@ export(main);
 ```
 
 - Threads (`Thread` and `ThreadPool` in `std/thread`, `Channel` in
-  `std/sync/channel`) are for CPU parallelism; only `Send` values cross. Each
-  thread has its own event loop.
+  `std/sync/channel`) are for CPU parallelism; only `Send` values cross.
 
 ## Unsafe code and FFI
 
