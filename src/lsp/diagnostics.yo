@@ -111,9 +111,8 @@ lsp_severity_of :: (fn(sev : Severity) -> usize)(
 );
 export(LspDiag, RelatedInfo);
 
-/// Parse-error stash: effect handlers cannot capture outer runtime
-/// variables, so the analyzer's local exception handler records the thrown
-/// error here (the same pattern as module_manager's load-error stash).
+/// Parse-error stash: the analyzer's parse and load paths record the error
+/// here (the same pattern as module_manager's load-error stash).
 (mut(g_parse_error) : Option(String)) = Option(String).None;
 _stash_parse_error :: (fn(msg : &String) -> unit)({
   prior := g_parse_error.clone();
@@ -433,12 +432,12 @@ parse_error_text :: (
 });
 export(parse_error_text);
 
-/// Prelude bootstrap, once per process. A separate fn so its swallowing
-/// handler's `unwind(())` exits THIS unit-typed frame — `unwind` exits the
-/// function that BOUND the ctl value, and a value/frame type mismatch is a
-/// codegen-level error `check` cannot see (the handler transpiles hollow;
-/// plans/archive/P4_LSP.md slice 0 notes — this bit this very file's first draft,
-/// caught by the stage-2 hollow count).
+/// Prelude bootstrap, once per process. A separate fn so a failed load
+/// stays here: the caller sees only a not-ok prelude, and the stashed error
+/// becomes a diagnostic. (It used to hold a swallowing handler whose
+/// `unwind(())` had to match this unit-typed frame; that bit this very file's
+/// first draft — plans/archive/P4_LSP.md slice 0 notes, caught by the
+/// stage-2 hollow count.)
 _ensure_prelude :: (fn(std_path : &String, io : Io) -> unit)({
   if(mm_has_prelude_env(), {
     return(());
@@ -474,11 +473,9 @@ AnalyzeOutcome :: struct(
 );
 derive(AnalyzeOutcome, Clone);
 export(AnalyzeOutcome);
-/// Parse the document text under a swallowing handler; `.None` when it does
-/// not parse. The handler's `unwind` exits THIS Option-typed frame (see
-/// _ensure_prelude's note — the unwind value must match the frame the
-/// Exception was bound in). A separate frame from `_analyze_eval` so a
-/// failed EVALUATION cannot discard the successfully parsed program.
+/// Parse the document text, swallowing a parse error; `.None` when it does
+/// not parse. A separate frame from `_analyze_eval` so a failed EVALUATION
+/// cannot discard the successfully parsed program.
 _parse_document :: (
   fn(entry_abs : &String, text : &String) -> Option(ArrayList(AstExpr))
 )({
@@ -499,18 +496,17 @@ EvalOutcome :: struct(
   ok : bool,
   info_table : ExprInfoTable
 );
-/// A failed evaluation with nothing recorded — what the loader-thrown path
-/// (an imported file that does not parse) unwinds with. A FUNCTION because
-/// an effect handler cannot reference outer runtime variables.
+/// A failed evaluation with nothing recorded — what the loader-failed path
+/// (an imported file that does not parse) answers with.
 _failed_eval :: (fn() -> EvalOutcome)(
   EvalOutcome(ok : false, info_table : expr_info_table_new())
 );
 /// Evaluate the parsed program. Evaluation errors are captured INSIDE
 /// `mm_eval_entry_exprs` (its `_eval_module_exprs_capturing_error`), which
 /// then returns `ok : false` with the real ctx — so the ExprInfo recorded
-/// before the error survives here. Only a throw from the demand LOADER
-/// (an import whose file fails to read or parse) reaches the local handler,
-/// which unwinds with an empty table.
+/// before the error survives here. Only an error from the demand LOADER
+/// (an import whose file fails to read or parse) reaches the `.Err` arm,
+/// which answers with an empty table.
 _analyze_eval :: (
   fn(entry_abs : &String, exprs : &ArrayList(AstExpr), std_path : &String, io : Io) -> EvalOutcome
 )({
@@ -650,7 +646,7 @@ analyze_document :: (
   out_state.push(outcome);
   diags := ArrayList(LspDiag).new();
   // Drain EVERY error channel this round filled, unconditionally — a
-  // handler stashes the same error as typed diagnostics AND as rendered
+  // failing path stashes the same error as typed diagnostics AND as rendered
   // text, and a stash left behind is reported by the NEXT round as a
   // phantom diagnostic (issues/fixed/lsp-stale-parse-diagnostic-survives-the-fix.md).
   typed := take_error_diagnostics();

@@ -408,8 +408,8 @@ _parse_trait_where_clauses :: (
     c_args := _fn_call_args(&constraint_expr);
     lhs_expr := match(c_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
     rhs_expr := match(c_args.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr());
-    // Resolve LHS — when `collect_pending` is set, route failures through a
-    // local exception handler so the constraint can be retried later
+    // Resolve LHS — when `collect_pending` is set, an LHS that should wait
+    // was collected as pending above, so the constraint is retried later
     // (e.g. `Self.Output <: Comptime` references the trait's own Output
     // field which isn't bound until the body finishes processing).
     // When collecting pending constraints (first pass through a trait
@@ -563,16 +563,11 @@ _parse_trait_where_clauses :: (
   });
   .Ok(pending_traits)
 });
-/// Apply a list of where-clause constraints but swallow any throws.
+/// Apply a list of where-clause constraints but swallow any error.
 /// Used by the trait-body retry pass so a failed associated-type
 /// constraint (e.g. `Self.Output` referencing a trait field the
 /// evaluator can't resolve to a SomeT) doesn't abort the
 /// whole trait definition — pending constraints fail silently.
-///
-/// Lives in its own function because Yo effect-handler bodies cannot
-/// capture outer runtime vars — wrapping the call this way lets the
-/// `unwind(())` exit only this helper, leaving the calling loop's
-/// state untouched.
 _drop_where_constraint_failures :: (
   fn(
     retry_list : &ArrayList(AstExpr),
@@ -798,9 +793,9 @@ _evaluate_trait_field :: (
       ctx.self_type = .Some(Rc.clone(self_type));
       ctx.self_trait_type = .Some(Rc.clone(trait_ty));
       // RAW (propagating) eval, like the sibling field-type paths at 313/458:
-      // a trait method's function TYPE can throw a compile error (e.g. the
+      // a trait method's function TYPE can fail a compile check (e.g. the
       // `-> &mut T` inout-return ban in evaluate_function_type). The
-      // swallowing non-raw form ate that throw, so `comptime_expect_error` on a
+      // swallowing non-raw form ate that error, so `comptime_expect_error` on a
       // `trait(... m : (fn(...) -> &mut T))` saw success (tests/ref_return_ban).
       evaluated_te := try(evaluate_expression_raw(&type_expr, env_mut, ctx));
       ctx.expected_type = old_expected_type.clone();
@@ -1397,7 +1392,7 @@ evaluate_trait_type :: (
   });
   // Retry any pending where-clause constraints after all fields are
   // evaluated. The retry runs through `_drop_where_constraint_failures`
-  // (a unit-returning wrapper with a local Exception handler) so
+  // (a unit-returning wrapper that drops the `Err`) so
   // constraints that still can't resolve — typically because the LHS
   // references an associated type the evaluator can't yet
   // produce as a SomeT (e.g. `Self.Output`) — are silently dropped
