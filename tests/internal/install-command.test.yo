@@ -103,6 +103,38 @@ test("parse_package_specifier: user/repo@^1.2 is a version requirement", {
     .Path(_, _) => panic("expected git")
   );
 });
+test("parse_package_specifier: host/owner/repo on any host", {
+  match(
+    _git("codeberg.org/user/json-yo@^1"),
+    .Git(name, url, req) => {
+      assert(name == "json-yo", "name");
+      assert(url == "https://codeberg.org/user/json-yo", `url: ${url}`);
+      match(req.unwrap(), .Version(v) => assert(v == "^1", "range"), _ => panic("expected a version"));
+    },
+    .Path(_, _) => panic("expected git")
+  );
+  match(
+    _git("git.sr.ht/~sircmpwn/scdoc"),
+    .Git(name, url, _) => {
+      assert(name == "scdoc", "name");
+      assert(url == "https://git.sr.ht/~sircmpwn/scdoc", `url: ${url}`);
+    },
+    .Path(_, _) => panic("expected git")
+  );
+  match(
+    _git("gitlab.com/group/sub/thing"),
+    .Git(name, url, _) => {
+      assert(name == "thing", "a nested group path keeps every segment");
+      assert(url == "https://gitlab.com/group/sub/thing", `url: ${url}`);
+    },
+    .Path(_, _) => panic("expected git")
+  );
+  match(
+    parse_package_specifier(String.from("user/repo/extra")),
+    .Ok(_) => panic("three segments without a host name must not parse"),
+    .Err(msg) => assert(msg.contains(String.from("host/owner/repo")), msg.clone())
+  );
+});
 test("parse_package_specifier: full https URL, github.com/ form, ssh remotes", {
   match(
     _git("https://gitlab.com/group/thing.git"),
