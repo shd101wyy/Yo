@@ -94,6 +94,7 @@ _c_len_3 :: (fn(xs : &ArrayList(String)) -> usize)(xs.len());
   get_func_return_label,
   get_func_decreases_expr,
   get_func_refined_params,
+  get_func_param_comptime,
   has_func_assumed_body
 } :: import("../evaluator/types/function.yo");
 // ---------------------------------------------------------------------------
@@ -6914,12 +6915,46 @@ _logic_fn_app_term :: (
     _fail_subset(ctx, `logic function call arity mismatch (${args.len().to_string()} args, ${params.len().to_string()} params)`, at);
     return(Option(VcTerm).None);
   });
+  // A `comptime` parameter is no argument of the definition: the call
+  // reaches the specialization at its value, whose body has that value
+  // folded in (`T.from_int_literal(0)` is `i32(value)` at `value = 0`).
+  // Passing it would need a sort for `comptime_int`, which has none.
+  // The flags are keyed by the generic definition's id; a specialization
+  // reads its base's. An argument of a compile-time-only type
+  // (`comptime_int`, `comptime_float`) can only fill a `comptime` slot.
+  ct_flags := get_func_param_comptime(fid.clone());
+  if(ct_flags.len() == usize(0), {
+    match(
+      specialized_base_of(fid.clone()),
+      .Some(ct_base) => {
+        ct_flags = get_func_param_comptime(ct_base.clone());
+      },
+      .None => ()
+    );
+  });
+  rt_params := ArrayList(String).new();
+  rt_args := ArrayList(AstExpr).new();
+  (cti : usize) = usize(0);
+  while(cti < params.len(), cti = (cti + usize(1)), {
+    ct_arg := args.get_cloned(cti).unwrap();
+    is_ct := (
+      match(ct_flags.get_cloned(cti), .Some(c) => c, .None => false) || match(
+        expr_info_table_get(&ctx.table, ast_expr_id(&ct_arg)),
+        .Some(ct_info) => match(ct_info.ty(), Rc(.ComptimeInt) => true, Rc(.ComptimeFloat) => true, _ => false),
+        .None => false
+      )
+    );
+    if(!is_ct, {
+      rt_params.push(params.get_cloned(cti).unwrap());
+      rt_args.push(args.get_cloned(cti).unwrap());
+    });
+  });
   // The actuals, and each one's sort (from its type, else its term).
   arg_terms := ArrayList(VcTerm).new();
   arg_sorts := ArrayList(VcSort).new();
   (ai : usize) = usize(0);
-  while(ai < args.len(), {
-    a := args.get_cloned(ai).unwrap();
+  while(ai < rt_args.len(), {
+    a := rt_args.get_cloned(ai).unwrap();
     at_t := _expr_term(ctx, &a);
     if(at_t.is_none(), {
       return(Option(VcTerm).None);
@@ -6956,8 +6991,8 @@ _logic_fn_app_term :: (
     saved_mn := ArrayList(String).new();
     saved_mv := ArrayList(Option(VcTerm)).new();
     (mi : usize) = usize(0);
-    while(mi < params.len(), {
-      pn := params.get_cloned(mi).unwrap();
+    while(mi < rt_params.len(), {
+      pn := rt_params.get_cloned(mi).unwrap();
       saved_mn.push(pn.clone());
       saved_mv.push(ctx.vars.get_cloned(pn.clone()));
       ctx.vars.insert(pn, arg_terms.get_cloned(mi).unwrap());
@@ -6986,12 +7021,12 @@ _logic_fn_app_term :: (
     saved_bn := ArrayList(String).new();
     saved_bv := ArrayList(Option(VcTerm)).new();
     (bi : usize) = usize(0);
-    while(bi < params.len(), {
+    while(bi < rt_params.len(), {
       bname := `__yo_gfp${bi.to_string()}`;
       bvar := Rc.new(VcTermNode.Var(name : bname.clone(), sort : arg_sorts.get_cloned(bi).unwrap()));
       binder_names.push(bname);
       binder_terms.push(Rc.clone(bvar));
-      pn2 := params.get_cloned(bi).unwrap();
+      pn2 := rt_params.get_cloned(bi).unwrap();
       saved_bn.push(pn2.clone());
       saved_bv.push(ctx.vars.get_cloned(pn2.clone()));
       ctx.vars.insert(pn2, bvar);
@@ -7021,11 +7056,18 @@ _logic_fn_app_term :: (
       body_t,
       .Some(bt) => {
         lhs := Rc.new(VcTermNode.Ctor(name : fname.clone(), args : binder_terms));
-        triggers := ArrayList(VcTerm).new();
-        triggers.push(Rc.clone(lhs));
-        ctx.axioms.push(
-          Rc.new(VcTermNode.Quant(kind : VcQuantKind.Forall, names : binder_names, sorts : _sorts_copy(&arg_sorts), body : _app2(VcOp.EqOp, &lhs, &bt), triggers : triggers))
-        );
+        // A definition with no runtime parameter (every one was `comptime`)
+        // is a constant: its axiom is the equation itself, since SMT-LIB
+        // has no quantifier over an empty variable list.
+        if(binder_names.len() == usize(0), {
+          ctx.axioms.push(_app2(VcOp.EqOp, &lhs, &bt));
+        }, {
+          triggers := ArrayList(VcTerm).new();
+          triggers.push(Rc.clone(lhs));
+          ctx.axioms.push(
+            Rc.new(VcTermNode.Quant(kind : VcQuantKind.Forall, names : binder_names, sorts : _sorts_copy(&arg_sorts), body : _app2(VcOp.EqOp, &lhs, &bt), triggers : triggers))
+          );
+        });
       },
       .None => {
         return(Option(VcTerm).None);

@@ -202,6 +202,47 @@ test("safe_div over refine(i32, non_zero) proves with no manual requires; a disc
   );
 });
 
+test("a refinement predicate that reads its literal through FromIntLiteral proves", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _load_reports(
+    String.from("./tests/spec/fixtures/valid/refine-from-int-literal.yo"),
+    io,
+    true
+  );
+  // `T.from_int_literal(0)` is spec-transparent: its comptime parameter is
+  // folded into the specialization's body, not passed as an argument
+  // (issues/fixed/2026-12-04-the-verifier-does-not-fold-a-static-trait-call-with-compile-time-arguments.md).
+  assert(
+    reports.len() == usize(2),
+    `recip and caller report, got ${reports.len().to_string()}: [${_reports_dump(&reports)}]`
+  );
+  assert(
+    _count_outcome(&reports, String.from("ok")) == usize(2),
+    `recip proves its division and caller proves refine#1, got: [${_reports_dump(&reports)}]`
+  );
+});
+
+test("two FromIntLiteral values are two constants: x > 0 does not give x > 5", {
+  if(!_have_z3(), {
+    return(());
+  });
+  reports := _load_reports(
+    String.from("./tests/spec/fixtures/negative/refine-from-int-literal-two-values.yo"),
+    io,
+    true
+  );
+  assert(
+    _count_outcome(&reports, String.from("refuted")) == usize(1),
+    `from_pos must refute at the refinement of need_big, got: [${_reports_dump(&reports)}]`
+  );
+  assert(
+    _count_outcome(&reports, String.from("ok")) == usize(2),
+    `need_big and from_six stay ok, got: [${_reports_dump(&reports)}]`
+  );
+});
+
 test("a caller passing an unconstrained value REFUTES at refine#N (the callee stays ok)", {
   if(!_have_z3(), {
     return(());
