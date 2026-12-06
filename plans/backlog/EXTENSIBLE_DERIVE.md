@@ -1,6 +1,6 @@
 # Extensible derivation without macros: shape forms
 
-**Status: Adopted 2026-12-06 (maintainer: M-2–M-4 as recommended; M-1 amended: user traits get the one-word `derive(T, MyTrait)` via RF-2), not started.** Written by Fable 5.2 and adopted with one amendment. Answers the maintainer's question on [`REMOVE_MACROS`](REMOVE_MACROS.md) D-M3 / §3.5: can `derive` be extensible without macros, must macros come back, should `derive` be deleted, or should Yo grow a `go generate`? §9 is the decision record.
+**Status: Adopted 2026-12-06 (maintainer: M-2–M-4 as recommended; M-1 amended: user traits get the one-word `derive(T, MyTrait)` via RF-2, designed in [`RF2_USER_DERIVE`](RF2_USER_DERIVE.md), adopted 2026-12-06), not started.** Written by Fable 5.2 and adopted with one amendment. Answers the maintainer's question on [`REMOVE_MACROS`](REMOVE_MACROS.md) D-M3 / §3.5: can `derive` be extensible without macros, must macros come back, should `derive` be deleted, or should Yo grow a `go generate`? §9 is the decision record.
 
 Related: [`GENERIC_CONTRACT_MODEL`](GENERIC_CONTRACT_MODEL.md) (GCM-3 is the rule on type variables that the forms live under), [`DERIVE_TRAITS`](../reference/DERIVE_TRAITS.md).
 
@@ -12,7 +12,7 @@ Fact base: `origin/develop` `dce824ffb`; binary `yo-e3d-271e3ef99` (v0.2.83, dev
 2. **`derive` is not deleted.** For the builtin list it states an intent with a fixed meaning. A written struct `Eq` that forgets a new field is accepted silently (`b3`), and writing every impl out adds about 5,700 lines (`tools/count.py`).
 3. **No `yo generate`.** A generator needs the type's shape, which only the compiler has, so it is a derive rule that writes its text to a file. It adds a second source of truth and a staleness gate, and it saves typing, which costs a model nothing.
 4. **The mechanism is a small set of builtin *shape forms*** (§3): a form unrolls over the fields of a value at a site where the type's shape is known, calling one bounded generic helper per field. The helper is checked once at its definition; the unrolled calls are ordinary calls checked at the site. This holds under GCM-3 with no `duck` binder. The per-type opt-in is a written `impl` whose body is the form, so the code that runs is named in the file and cannot go stale. RF-2 later abstracts that impl over the type, so the opt-in becomes `derive(T, MyTrait)`.
-5. **`derive(T, UserTrait)` as one word is a planned later stage (RF-2).** The maintainer wants this spelling for a user's own trait (M-1, not as Fable recommended), so the derive list is not closed for good. RF-2 is defined in terms of the shape forms: `derive(T, MyTrait)` instantiates a shape-form template that the trait's author wrote once, for any `T`. That needs a template over a bare type variable, which is not `duck(T)` (contagious, checked per instantiation) but a structural bound that does not exist today (`s2`). Its design is open and has its own round (§4, O6); it is scheduled after RF-1 and does not gate the v0.2.90 freeze.
+5. **`derive(T, UserTrait)` as one word is a planned later stage (RF-2).** The maintainer wants this spelling for a user's own trait (M-1, not as Fable recommended), so the derive list is not closed for good. RF-2 is defined in terms of the shape forms: `derive(T, MyTrait)` instantiates a shape-form template that the trait's author wrote once, for any `T`. That needs a template over a bare type variable, which is not `duck(T)` (contagious, checked per instantiation) but a structural bound. The design round is done: [`RF2_USER_DERIVE`](RF2_USER_DERIVE.md) (adopted 2026-12-06, M-a to M-h) declares the template as a generic impl with the receiver `derive(T)` beside the trait, bounded by the compiler-known `Fields(B)` ("every field type implements `B`"); it needs no trait-valued parameter, so `s2` does not block it. It is scheduled for v0.3.1 to v0.3.2 and does not gate the v0.2.90 freeze.
 
 RM-2 and RM-3 keep their content and their releases. §5 lists the sentences that change.
 
@@ -60,12 +60,12 @@ impl(Line, Total(total : (self -> Type.fold_fields(self, i32(0), total_field))))
 | **RF-0** | This plan, adopted 2026-12-06; `REMOVE_MACROS` D-M3, §3.5 and RM-F point here. A design round beside RM-2 fixes the form set, the callback shape (O1), the enum rules (O2) and the fallible build (O3), and updates this document | S, docs | None |
 | **RF-1a** | `Type.fold_fields`, `Type.variant_index`, `Type.variant_name`: the lowering over RM-2's field and variant walker, the re-anchored E0602 (`f2`), tests, `TYPE_REFLECTION.md` in both languages, the pack | M (about +400, estimated) | RM-2 (the walker), GCM-3 (the rule on type variables) |
 | **RF-1b** | `Type.fold_fields2`, `Type.map_fields`, `Type.build` and its `try` variant; acceptance test: each of the ten builtin derivations rewritten as a shape-form impl gives the same C modulo names | M (about +400, estimated) | RF-1a |
-| **RF-J** | M-2: `ToJson` and `FromJson` become std code over the forms and leave the compiler's table; the builtin list becomes eight | S | RF-1b, a seed that carries the forms |
-| **RF-2** | M-1: `derive(T, MyTrait)` as one word for a user trait, defined in terms of a user-written shape-form template for `MyTrait` instantiated at `T`; the per-field requirement is a structural bound, not `duck` (design open, O6). The design round runs after RF-1a, beside RF-1b | L, design first | RF-1b, a trait-valued parameter in bounds (`s2`) |
+| **RF-J** | M-2: `ToJson` and `FromJson` become std derivations (RF-2) and leave the compiler's table; the builtin list becomes eight, and `derive(T, ToJson)` keeps its spelling | S | RF-2c, a seed that carries RF-2 |
+| **RF-2** | M-1: `derive(T, MyTrait)` as one word for a user trait. Three pieces, per [`RF2_USER_DERIVE`](RF2_USER_DERIVE.md) §6: RF-2a (`Fields(B)` and shape forms on a `derive(T)` receiver), RF-2b (the derivation impl, keyed by trait identity), RF-2c (`derive`'s second source: lookup, privacy and per-field checks, instantiation) | M + M + M to L (about +1,250) | RF-1b, GCM-3, RM-2 |
 
 **Gates for RF-1:** the lowered C of a shape-form impl equals the hand-lowered impl's; `yo verify` gives the same per-function outcome for both; the 300-type probe costs no more than the hand-lowered impl (about 1.6 ms per impl on the probe binary); a form on a bare type variable is the GCM diagnostic.
 
-**Gates for RF-2** are fixed by its design round. At least: the C of `derive(T, MyTrait)` equals the C of the shape-form impl written by hand for `T`; a field that lacks the trait is an error at the `derive` that names the field; the template is checked once at its declaration, with no `duck`.
+**Gates for RF-2** are in [`RF2_USER_DERIVE`](RF2_USER_DERIVE.md) §6. They include: the C of `derive(T, MyTrait)` equals the C of the shape-form impl written by hand for `T`; a field that lacks the trait is an error at the `derive` that names the field; the template is checked once at its declaration, with no `duck`.
 
 ## 5. What changes in `REMOVE_MACROS`
 
@@ -80,8 +80,8 @@ impl(Line, Total(total : (self -> Type.fold_fields(self, i32(0), total_field))))
 | --- | --- |
 | v0.2.86 | RM-2 (unchanged). RF-0's design round runs beside it, docs only |
 | v0.2.87 | RM-3, GCM-3 (unchanged) |
-| v0.2.88–v0.2.89 | RF-1a (v0.2.88), then RF-1b (v0.2.89), if a lane is free. They add surface and delete none, so they do not gate the v0.2.90 freeze; otherwise v0.3.x. The RF-2 design round (O6, via Fable) runs after RF-1a |
-| After RF-1b | RF-J, then RF-2's implementation (v0.3.x unless the design round finds it small enough for v0.2.90). Neither gates the freeze |
+| v0.2.88–v0.2.89 | RF-1a (v0.2.88), then RF-1b (v0.2.89), if a lane is free. They add surface and delete none, so they do not gate the v0.2.90 freeze; otherwise v0.3.x. The RF-2 design round is done ([`RF2_USER_DERIVE`](RF2_USER_DERIVE.md)) |
+| v0.3.1–v0.3.2 | RF-2a and RF-2b, then RF-2c; RF-J one seed after RF-2c, so `ToJson` and `FromJson` keep the spelling `derive(T, ToJson)`. Neither gates the freeze |
 
 ## 7. Probe log (measured, 2026-12-06)
 
@@ -113,7 +113,7 @@ Not probed: the verifier on the hand-lowered form (no Z3 run here; it is RF-1's 
 | **O3** | A fallible build (`FromJson`): a `try` variant of the form, or a helper that returns `Result` folded by the form? | The `try` variant, lowered to `try(f(…))` per field, since `try` is already a builtin form |
 | **O4** | Should the form be spelled as a `Type.` call or as a keyword-like builtin? | `Type.`, beside the reflection family it extends |
 | **O5** | E0602 for an unsatisfied bound points at the callee's `where` clause and gives no call-site note (`f2`). Diagnostic bug or intended? | File it; RF-1a needs the site anchor either way |
-| **O6** | RF-2: what is the structural bound and how does a trait author declare the template that `derive(T, MyTrait)` instantiates? `s2` shows a method bound cannot take a trait as a comptime parameter today | A later Fable round, after RF-1a. Constraints: the template is the shape-form impl a user writes by hand, abstracted over `T`; checked once at its declaration under the bound, not per instantiation; the error for a field that lacks the trait is at the `derive` and names the field; trait identity, not spelling (`REMOVE_MACROS` D8); hygiene (D9); no path around the unsafe gate (`p4`) |
+| **O6** | RF-2: what is the structural bound and how does a trait author declare the template that `derive(T, MyTrait)` instantiates? `s2` shows a method bound cannot take a trait as a comptime parameter today | **Answered** by [`RF2_USER_DERIVE`](RF2_USER_DERIVE.md) (adopted 2026-12-06): `Fields(B)` and a `derive(T)` derivation impl beside the trait. The constraints it met: the template is the shape-form impl a user writes by hand, abstracted over `T`; checked once at its declaration under the bound, not per instantiation; the error for a field that lacks the trait is at the `derive` and names the field; trait identity, not spelling (`REMOVE_MACROS` D8); hygiene (D9); no path around the unsafe gate (`p4`) |
 
 ## 9. Maintainer decisions (2026-12-06)
 
