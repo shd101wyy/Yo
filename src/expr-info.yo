@@ -2134,6 +2134,34 @@ record_future_io_row_unreached :: (fn(call : &AstExpr, method : &String) -> unit
 future_io_row_unreached :: (fn() -> ArrayList(FutureIoRowUnreached))(
   g_future_io_row_unreached.with(m => m.values().cloned().collect(ArrayList(FutureIoRowUnreached)))
 );
+/// A `test(...)` whose trial evaluation failed at some point of its body. The
+/// trial swallows its error (`_trial_eval_test_body`), so nothing after that
+/// point is evaluated: an await there is never recorded as a site and would
+/// stay two-argument without a word. `yo fix --future-io-row` reports the test
+/// with the error instead (issues/fixed/2026-12-06-yo-fix-future-io-row-leaves-every-await-after-a-failed-test-trial-and-reports-nothing.md).
+/// A later evaluation of the same test that succeeds forgets the note.
+FutureIoRowTrialFailure :: struct(module : String, row : u32, column : u32, name : String, message : String);
+derive(FutureIoRowTrialFailure, Clone);
+(g_future_io_row_trial_failures : RefCell(HashMap(String, FutureIoRowTrialFailure))) = RefCell(HashMap(String, FutureIoRowTrialFailure)).new(HashMap(String, FutureIoRowTrialFailure).new());
+/// Note that the trial evaluation of `test_expr` (the test named `name`)
+/// stopped at `message`. Keyed like a site.
+record_future_io_row_trial_failure :: (fn(test_expr : &AstExpr, name : &String, message : &String) -> unit)({
+  tok := ast_expr_token(test_expr);
+  key := `${tok.*.module_path.*}#${tok.*.byte_offset.to_string()}`;
+  g_future_io_row_trial_failures.with_mut({ key, module : tok.*.module_path.*.clone(), row : tok.*.row, column : tok.*.column, name : name.clone(), message : message.clone() }(m) => {
+    _old := m.insert(key, FutureIoRowTrialFailure(module : module, row : row, column : column, name : name, message : message));
+  });
+});
+/// Forget the note for `test_expr`: its trial evaluation succeeded.
+forget_future_io_row_trial_failure :: (fn(test_expr : &AstExpr) -> unit)({
+  tok := ast_expr_token(test_expr);
+  key := `${tok.*.module_path.*}#${tok.*.byte_offset.to_string()}`;
+  _gone := g_future_io_row_trial_failures.with_mut({ key }(m) => m.remove(&key));
+});
+/// The noted tests.
+future_io_row_trial_failures :: (fn() -> ArrayList(FutureIoRowTrialFailure))(
+  g_future_io_row_trial_failures.with(m => m.values().cloned().collect(ArrayList(FutureIoRowTrialFailure)))
+);
 // Method-callee VALUE side-table (parallel to g_method_callee_types). Codegen's
 // generate_other_function_call dispatches via the callee's ExprInfo value, but a
 // method call's callee dot-access has no ExprInfo (recording one is destructive
@@ -3334,7 +3362,7 @@ export(expr_info_closure_function_value, expr_info_set_closure_function_value);
 export(ExprInfoTable, expr_info_table_new, expr_info_table_set, expr_info_table_get, codegen_read_log_set, codegen_read_keys, expr_info_table_retain_keys);
 export(record_method_callee_type, lookup_method_callee_type, record_generic_callee_type, lookup_generic_callee_type);
 export(record_io_builtin_call, lookup_io_builtin_call);
-export(FutureIoRowSite, future_io_row_recording_start, future_io_row_recording, record_future_io_row_site, future_io_row_sites, FutureIoRowUnreached, record_future_io_row_unreached, future_io_row_unreached);
+export(FutureIoRowSite, future_io_row_recording_start, future_io_row_recording, record_future_io_row_site, future_io_row_sites, FutureIoRowUnreached, record_future_io_row_unreached, future_io_row_unreached, FutureIoRowTrialFailure, record_future_io_row_trial_failure, forget_future_io_row_trial_failure, future_io_row_trial_failures);
 export(record_method_callee_value, lookup_method_callee_value, record_local_borrow_step_pin, lookup_local_borrow_step_pin, record_immediate_old_value_drop, lookup_immediate_old_value_drop, record_skipped_operand_drops, clear_skipped_operand_drops, lookup_skipped_operand_drops, note_lent_temporary, lent_temp_token_key, is_lent_temp_token, note_chain_ref_binding, note_chain_ref_leaves, is_chain_ref_binding, is_chain_ref_binding_leaf, record_consume_release, is_consume_release);
 export(register_extern_c_global, is_extern_c_global, get_extern_c_global_types);
 export(register_extern_c_global_alias, extern_c_global_c_name, register_extern_c_module_id, is_extern_c_module_id);

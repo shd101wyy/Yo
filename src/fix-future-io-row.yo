@@ -28,7 +28,7 @@
 { interpolation_body_end } :: import("./utils.yo");
 { _template_scan } :: import("./parser.yo");
 { AstExpr, ast_expr_token } :: import("./expr.yo");
-{ FutureIoRowSite, future_io_row_recording_start, future_io_row_sites, future_io_row_unreached } :: import("./expr-info.yo");
+{ FutureIoRowSite, future_io_row_recording_start, future_io_row_sites, future_io_row_unreached, future_io_row_trial_failures } :: import("./expr-info.yo");
 { mm_load_file, mm_preload_prelude, mm_resolve_entry_abs, resolve_std_path, prefer_entry_std_root, _take_load_error } :: import("./module-manager.yo");
 /// No index.
 _FR_NONE :: usize(4294967295);
@@ -169,6 +169,12 @@ _fr_row_of :: (fn(src : &String, off : usize) -> usize)({
   });
   row
 });
+/// The first line of `message`: a diagnostic's help follows its message on the
+/// next lines, and a report is one line.
+_fr_first_line :: (fn(message : &String) -> String)({
+  lines := message.split(String.from("\n"));
+  match(lines.get_cloned(usize(0)), .Some(l) => l, .None => String.new())
+});
 /// The edits of one site, or a report of why it is left as it is.
 _fr_site_edits :: (
   fn(src : &String, toks : &ArrayList(_FrTok), index : &HashMap(usize, usize), site : &FutureIoRowSite, path : &String, edits : &mut ArrayList(_FrEdit), reports : &mut ArrayList(String)) -> unit
@@ -286,6 +292,21 @@ run_fix_future_io_row :: (fn(files : &ArrayList(String), dry_run : bool, io : Io
     match(
       by_file.get_cloned(&u_file),
       .Some(_) => reports.push(`fix: future-io-row: ${u_file}:${u.row.to_string()}:${u.column.to_string()}: an \`${u.method}\` inside an arm no evaluation reaches (a compile-time condition selects another arm, or this one is false at compile time); rewrite it by hand`),
+      .None => ()
+    );
+  });
+  // A test whose trial evaluation failed is cut at its error: nothing after
+  // it is evaluated, so no await or spawn there is a site. It is reported,
+  // and left as it is.
+  failed_trials := future_io_row_trial_failures();
+  (ft_i : usize) = usize(0);
+  while(ft_i < failed_trials.len(), ft_i = (ft_i + usize(1)), {
+    bad := failed_trials(ft_i).clone();
+    bad_file := _fr_canon(&bad.module, &std_path);
+    bad_message := _fr_first_line(&bad.message);
+    match(
+      by_file.get_cloned(&bad_file),
+      .Some(_) => reports.push(`fix: future-io-row: ${bad_file}:${bad.row.to_string()}:${bad.column.to_string()}: the trial evaluation of test ${bad.name} fails here (${bad_message}); nothing after that point is evaluated, so an await or spawn there is left as it is; rewrite it by hand`),
       .None => ()
     );
   });
