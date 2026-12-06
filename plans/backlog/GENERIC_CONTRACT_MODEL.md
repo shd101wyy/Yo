@@ -70,7 +70,7 @@ counted in the census, decided in GCM-2.
 GCM-1b lands the constants, `Shl(u32)`/`Shr(u32)` (with their `Comptime` twins) on every integer,
 and the supertraits a `where(Self <: ...)` clause accepts today: `BitNot`, `Shl(u32)`, `Shr(u32)`,
 `Hash`, `Copy`, `FromIntLiteral`. The ten `X(Self)` supertraits wait for
-`issues/2026-11-26-a-supertrait-clause-applying-a-parametric-trait-to-self-is-unsatisfiable.md` and a
+`issues/fixed/2026-11-26-a-supertrait-clause-applying-a-parametric-trait-to-self-is-unsatisfiable.md` and a
 seed carrying its fix, because the seed evaluates the prelude; if the fix misses the v0.2.84 cut,
 they slip to v0.2.86. `Integer` does not require `Shl(Self)` as well: two `Shl` bounds on one `T`
 make `x << n` ambiguous (E0604). Whether the integers keep `Shl(Self)` at all is
