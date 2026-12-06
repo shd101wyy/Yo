@@ -1123,6 +1123,25 @@ One flat import namespace per project means one version per dependency name, so 
 
 The token reaches `git` through the environment as an `Authorization` header, never on a command line, and no message prints it. A remote that still asks for a login fails with E1501 saying which variable to set, or that the remote refused the token it was given; an ssh URL (`git@github.com:user/repo.git`) uses your ssh keys instead. Your own git configuration (credential helpers, `url.<base>.insteadOf`) is still consulted. A network fetch that fails for any other reason is tried once more after two seconds.
 
+#### Dependencies in CI
+
+With `yo.lock` committed and the store warm, `yo install --locked` touches the network zero times: every locked tree is found in the store by its hash and re-hashed there. Caching the store between runs, keyed on `yo.lock`, therefore turns a fresh runner's clones into none. In GitHub Actions:
+
+```text
+- uses: actions/cache@v4
+  with:
+    path: |
+      ~/.cache/yo/store
+      ~/AppData/Local/yo/cache/store
+    key: yo-store-${{ runner.os }}-${{ hashFiles('yo.lock') }}
+    restore-keys: yo-store-${{ runner.os }}-
+- run: yo install --locked
+  env:
+    GITHUB_TOKEN: ${{ github.token }}
+```
+
+A restored tree that does not hash to its name is fetched again, so a stale or damaged cache costs a fetch, never a wrong build. The second path is the Windows default cache root; with `YO_CACHE_DIR` set, cache `$YO_CACHE_DIR/store` instead (`yo cache path` prints the root).
+
 ### Path Dependencies (Local)
 
 ```toml
