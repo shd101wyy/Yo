@@ -64,3 +64,10 @@ compiles two such programs, one in each window (N = 36, N = 78). Before the
 fix both fail with the redefinitions (the v0.2.48 seed scores the case
 GOLDEN-DIFF, rc=1). After it both compile, and `cd tests && yo test
 dyn.test.yo --std-path ../std`, which failed on every run, passes 31/31.
+
+**Retired 2026-12-06 (AFA-5a, `plans/backlog/ALLOCATION_FREE_ASYNC.md` §5).**
+A `Dyn` method can no longer return `Impl(Future)` (E0632: one slot cannot
+name the future of every body behind it), so the program the case needs no
+longer type-checks: `yo compile w3.yo` stops at `dyn(Box.new(S0(n : i32(0))))`
+with E0632. The case is deleted where it stops compiling. The fix above
+stays.
