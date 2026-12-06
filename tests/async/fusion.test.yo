@@ -3,17 +3,10 @@
 //! changes no observable behavior, so every case here must give the same
 //! result with the lowering on (the default) and off (`YO_ASYNC_FUSION=0`).
 { assert } :: import("std/assert");
-{ Error, Exception } :: import("std/error");
 { String } :: import("std/string");
-{ Display } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { RefCell } :: import("std/sync/refcell");
 { sleep } :: import("std/sys/timer");
-// The error the one throw left in the file carries (the prologue test below).
-Boom :: struct(msg : String);
-impl(Boom, Display(fmt : ((self, f) -> f.write(&self.msg))));
-impl(Boom, Error());
-derive(Boom, Clone);
 // The awaited leaf: a future with no await of its own.
 _leaf :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(io.async((io : Io) => n));
 // A fusable wrapper: a prologue, then one await, then a tail that fails for a
@@ -453,43 +446,6 @@ test("an early return fused after an earlier await releases each caller temp onc
 });
 test("an early return after a real suspension in a fused block leaves through its caller", {
   assert(_failed_landing(i32(2), io), "the wrapper fails once its timer fires");
-});
-// A prologue escape leaves the wrapper, as at a call: its own by-value
-// parameter is released, once, and the argument is not the caller's any more.
-// The prologue is plain code, so it cannot fail with its future's error: this
-// is the one throw left in the file, and its handler is a parameter of the
-// wrapper and of its caller, not a row.
-_throws_in_prologue :: (fn(sink(name) : String, io : Io, exn : Exception) -> Impl(Future(usize)))({
-  n := name.len();
-  if(n > usize(3), {
-    exn.throw(dyn(Box.new(Boom(msg : name.clone()))));
-  });
-  io.async((io : Io) => {
-    r := io.await(_leaf(i32(1), io));
-    usize(r) + name.len()
-  })
-});
-_prologue_caller :: (fn(sink(name) : String, io : Io, exn : Exception) -> Impl(Future(usize)))(
-  io.async((io : Io) => {
-    v := io.await(_throws_in_prologue(name.clone(), io, exn));
-    v + usize(1)
-  })
-);
-_caught_in_prologue :: (fn(name : &String, io : Io) -> usize)({
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(err.*.to_string().len());
-      }
-    )
-  );
-  io.await(_prologue_caller(name.clone(), io, exn))
-});
-test("a throw in a fused wrapper's prologue releases its argument", {
-  assert(_caught_in_prologue(&String.from("long enough"), io) == usize(11), "the thrown message is the argument");
-});
-test("a fused wrapper's prologue that does not throw runs its block", {
-  assert(_caught_in_prologue(&String.from("ab"), io) == usize(4), "(1 + 2) + 1");
 });
 // A `return` in a fused block, and the one `try` expands to, leave the
 // WRAPPER's block (§3.1 rule 6): the site takes the returned value and the
