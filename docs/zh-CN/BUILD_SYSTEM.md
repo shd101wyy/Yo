@@ -1080,6 +1080,25 @@ Error: no tag of https://github.com/user/utils satisfies every requirement on "u
 
 令牌以 `Authorization` 请求头经由环境变量交给 `git`，从不出现在命令行上，任何消息都不会打印它。仍然要求登录的远端会以 E1501 失败，并说明应设置哪个变量，或说明远端拒绝了所给的令牌；ssh 地址（`git@github.com:user/repo.git`）则改用你的 ssh 密钥。你自己的 git 配置（凭据助手、`url.<base>.insteadOf`）仍然生效。因其他原因失败的网络抓取会在两秒后再试一次。
 
+#### CI 中的依赖
+
+提交了 `yo.lock` 且存储已有内容时，`yo install --locked` 完全不访问网络：每棵锁定的源码树都按哈希在存储中找到，并在那里重新哈希。因此在多次运行之间缓存存储（以 `yo.lock` 为键），就能让全新的运行器不再克隆任何仓库。在 GitHub Actions 中：
+
+```text
+- uses: actions/cache@v4
+  with:
+    path: |
+      ~/.cache/yo/store
+      ~/AppData/Local/yo/cache/store
+    key: yo-store-${{ runner.os }}-${{ hashFiles('yo.lock') }}
+    restore-keys: yo-store-${{ runner.os }}-
+- run: yo install --locked
+  env:
+    GITHUB_TOKEN: ${{ github.token }}
+```
+
+恢复出的源码树若与其名字的哈希不符，会被重新抓取，所以过期或损坏的缓存只会多花一次抓取，绝不会造成错误的构建。第二个路径是 Windows 的默认缓存根目录；设置了 `YO_CACHE_DIR` 时，请改为缓存 `$YO_CACHE_DIR/store`（`yo cache path` 会打印缓存根目录）。
+
 ### 路径依赖（本地）
 
 ```toml
