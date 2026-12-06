@@ -177,7 +177,11 @@ test("trait contract INHERITANCE: the impl's own proof needs the trait's require
     io,
     true
   );
-  assert(reports.len() == usize(2), `the inherited-contract own task + the reflexive variance task, got ${reports.len().to_string()}: [${_reports_dump(&reports)}]`);
+  // One report: the implementation's own task, carrying the inherited
+  // contract. It used to be two: the synthetic `impl-inherits@…` planting
+  // task was the second. The literal holds the contract itself now, and the
+  // variance task skips a literal whose clauses are the trait's own.
+  assert(reports.len() == usize(1), `the implementation's own task alone, got ${reports.len().to_string()}: [${_reports_dump(&reports)}]`);
   (mut(i) : usize) = usize(0);
   while(i < reports.len(), {
     match(
@@ -208,10 +212,14 @@ test("an inherited contract in verify+: the impl's own task reports subset, the 
       reports.get_cloned(i),
       .Some(rp) => {
         assert(!rp.fn_id.contains(String.from("impl-inherits@")), `the literal carries the contract itself, no impl-inherits task: [${_reports_dump(&reports)}]`);
-        if(rp.fn_id.contains(String.from(":18")) && (rp.outcome == "subset"), {
+        // The two tasks are told apart by outcome, not by id row: the
+        // implementation's own task cannot verify its body (outside the
+        // subset, so its asserts stay) and the caller proves from the inherited
+        // `ensures`.
+        if(rp.outcome == "subset-error", {
           own_subset = true;
         });
-        if(rp.fn_id.contains(String.from(":25")) && (rp.outcome == "ok"), {
+        if(rp.outcome == "ok", {
           share_ok = true;
         });
       },
@@ -219,7 +227,8 @@ test("an inherited contract in verify+: the impl's own task reports subset, the 
     );
     i = (i + usize(1));
   });
-  assert(own_subset, `the implementation's own task reports subset (its asserts stay): [${_reports_dump(&reports)}]`);
+  assert(reports.len() == usize(2), `the implementation's own task + share, got ${reports.len().to_string()}: [${_reports_dump(&reports)}]`);
+  assert(own_subset, `the implementation's own task reports subset-error (its asserts stay): [${_reports_dump(&reports)}]`);
   assert(share_ok, `share proves from the inherited ensures: [${_reports_dump(&reports)}]`);
 });
 
@@ -238,7 +247,9 @@ test("a verified caller sees the contract an implementation in a runtime-mode mo
     match(
       reports.get_cloned(i),
       .Some(rp) => {
-        if(rp.fn_id.contains(String.from(":9")) && (rp.outcome == "ok"), {
+        // The implementation lives in a runtime-mode module and gets no task
+        // of its own; the caller's task is the one in the caller's module.
+        if(rp.fn_id.contains(String.from("trait-inherit-cross-module.yo")) && (rp.outcome == "ok"), {
           share_ok = true;
         });
       },
