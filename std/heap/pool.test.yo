@@ -1,0 +1,213 @@
+// `MemoryPool(T)` (plans/backlog/ZIG_STYLE_ALLOCATORS.md A6): header-free
+// create/destroy, slot reuse, growth, exhaustion, in-place drops, and the
+// chunks' round trip through the backing allocator. The pool hands out raw
+// pointers, so this file needs the pragma.
+pragma(Pragma.AllowUnsafe);
+{ assert } :: import("std/assert");
+{ MemoryPool } :: import("./pool");
+{ AllocError, GlobalAllocator } :: import("std/allocator");
+{ String } :: import("std/string");
+{ AtomicUsize, MemoryOrder } :: import("std/sync/atomic");
+// A backing allocator that counts its live blocks and refuses every request
+// once `_BUDGET` blocks have been handed out in total.
+_LIVE := AtomicUsize.new(usize(0));
+_HANDED := AtomicUsize.new(usize(0));
+_BUDGET := AtomicUsize.new(usize(0));
+_budget_alloc :: (fn(ctx : ?*void, size : usize, align : usize) -> ?*void)(
+  cond(
+    (_HANDED.load(MemoryOrder.Acquire) >= _BUDGET.load(MemoryOrder.Acquire)) => .None,
+    true => {
+      _HANDED.fetch_add(usize(1), MemoryOrder.AcqRel);
+      _LIVE.fetch_add(usize(1), MemoryOrder.AcqRel);
+      GlobalAllocator.aligned_alloc(align, size)
+    }
+  )
+);
+_budget_realloc :: (fn(ctx : ?*void, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(.None);
+_budget_free :: (fn(ctx : ?*void, ptr : ?*void, size : usize, align : usize) -> unit)({
+  _LIVE.fetch_sub(usize(1), MemoryOrder.AcqRel);
+  GlobalAllocator.aligned_free(ptr);
+});
+_BUDGET_VTABLE := AllocatorVTable(alloc : _budget_alloc, realloc : _budget_realloc, free : _budget_free);
+// The budget allocator with room for `n` more blocks.
+_budget :: (fn(n : usize) -> Allocator)({
+  _BUDGET.store(_HANDED.load(MemoryOrder.Acquire) + n, MemoryOrder.Release);
+  Allocator(ctx : .None, vtable : addr_of(_BUDGET_VTABLE))
+});
+// Byte distance between two items.
+_gap :: (fn(generic(T : Type), a : *T, b : *T) -> usize)(unsafe.cast(&b, usize) - unsafe.cast(&a, usize));
+// A value whose drop is counted.
+_DROPS := AtomicUsize.new(usize(0));
+Tracked :: struct(id : usize);
+impl(
+  Tracked,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      _DROPS.fetch_add(usize(1), MemoryOrder.AcqRel);
+    })
+  )
+);
+Triple :: struct(a : u64, b : u64, c : u64);
+test("items sit back to back: a slot is the item, with no header", {
+  mut(pool) := MemoryPool(Triple).new();
+  p0 := pool.create(Triple(a : u64(1), b : u64(2), c : u64(3))).unwrap();
+  p1 := pool.create(Triple(a : u64(4), b : u64(5), c : u64(6))).unwrap();
+  p2 := pool.create(Triple(a : u64(7), b : u64(8), c : u64(9))).unwrap();
+  assert(_gap(p0, p1) == size_of(Triple), "the second item follows the first with no gap");
+  assert(_gap(p1, p2) == size_of(Triple), "the third item follows the second with no gap");
+  assert((unsafe(p0.*.a) == u64(1)) && (unsafe(p2.*.c) == u64(9)), "each slot holds its value");
+  assert(unsafe(p1.*.b) == u64(5), "the middle slot holds its value");
+  pool.destroy(p0);
+  pool.destroy(p1);
+  pool.destroy(p2);
+  assert(pool.live() == usize(0), "nothing is live");
+});
+test("an item smaller than a pointer takes a pointer-sized slot", {
+  mut(pool) := MemoryPool(u8).new();
+  a := pool.create(u8(1)).unwrap();
+  b := pool.create(u8(2)).unwrap();
+  assert(_gap(a, b) == size_of(?*void), "a slot is one pointer wide");
+  assert((unsafe(a.*) == u8(1)) && (unsafe(b.*) == u8(2)), "the bytes are kept");
+  pool.destroy(a);
+  pool.destroy(b);
+});
+test("destroy puts the slot first: the next create reuses it", {
+  mut(pool) := MemoryPool(u64).new();
+  a := pool.create(u64(10)).unwrap();
+  b := pool.create(u64(20)).unwrap();
+  pool.destroy(a);
+  c := pool.create(u64(30)).unwrap();
+  assert(c == a, "the freed slot is handed out again");
+  assert(unsafe(c.*) == u64(30), "it holds the new value");
+  assert(unsafe(b.*) == u64(20), "the other item is untouched");
+  assert(pool.live() == usize(2), "two items are live");
+  pool.destroy(b);
+  pool.destroy(c);
+});
+test("a growable pool doubles its capacity, 8 slots first", {
+  mut(pool) := MemoryPool(u64).new();
+  assert(pool.capacity() == usize(0), "a new pool holds no slot");
+  mut(items) := Array(*u64, 20).fill((*u64)(addr_of(_LIVE)));
+  (mut(i) : usize) = usize(0);
+  while(i < usize(20), {
+    items(i) = pool.create(u64(i)).unwrap();
+    cond(
+      (i == usize(0)) => assert(pool.capacity() == usize(8), "the first chunk holds 8"),
+      (i == usize(8)) => assert(pool.capacity() == usize(16), "the second doubles the pool"),
+      (i == usize(16)) => assert(pool.capacity() == usize(32), "the third doubles it again"),
+      true => ()
+    );
+    i = (i + usize(1));
+  });
+  assert(pool.live() == usize(20), "twenty items are live");
+  i = usize(0);
+  while(i < usize(20), {
+    assert(unsafe(items(i).*) == u64(i), "every item keeps its value across growth");
+    pool.destroy(items(i));
+    i = (i + usize(1));
+  });
+  assert(pool.live() == usize(0), "nothing is live");
+  assert(pool.capacity() == usize(32), "the slots stay in the pool");
+});
+test("a bounded pool is exhausted at its capacity and refills on destroy", {
+  mut(pool) := MemoryPool(u64).bounded(usize(2)).unwrap();
+  assert(pool.capacity() == usize(2), "both slots are taken up front");
+  a := pool.create(u64(1)).unwrap();
+  b := pool.create(u64(2)).unwrap();
+  full := pool.create(u64(3));
+  assert(
+    match(full, .Err(AllocError.OutOfMemory) => true, .Ok(_) => false),
+    "a full pool returns OutOfMemory"
+  );
+  pool.destroy(a);
+  c := pool.create(u64(4)).unwrap();
+  assert(c == a, "the freed slot serves the next create");
+  assert(pool.capacity() == usize(2), "a bounded pool never grows");
+  pool.destroy(b);
+  pool.destroy(c);
+  mut(empty) := MemoryPool(u64).bounded(usize(0)).unwrap();
+  assert(
+    match(empty.create(u64(5)), .Err(AllocError.OutOfMemory) => true, .Ok(_) => false),
+    "a pool bounded at zero refuses every create"
+  );
+});
+test("a backing allocator that refuses a chunk is OutOfMemory from create", {
+  live_before := _LIVE.load(MemoryOrder.Acquire);
+  {
+    mut(pool) := MemoryPool(u64).new(alloc : .Some(_budget(usize(1))));
+    mut(items) := Array(*u64, 8).fill((*u64)(addr_of(_LIVE)));
+    (mut(i) : usize) = usize(0);
+    while(i < usize(8), {
+      items(i) = pool.create(u64(i)).unwrap();
+      i = (i + usize(1));
+    });
+    assert(_LIVE.load(MemoryOrder.Acquire) == (live_before + usize(1)), "one chunk came from the backing allocator");
+    assert(
+      match(pool.create(u64(8)), .Err(AllocError.OutOfMemory) => true, .Ok(_) => false),
+      "the second chunk is refused, and so is the create"
+    );
+    i = usize(0);
+    while(i < usize(8), {
+      pool.destroy(items(i));
+      i = (i + usize(1));
+    });
+  };
+  assert(_LIVE.load(MemoryOrder.Acquire) == live_before, "the drop returned the chunk");
+  bounded := MemoryPool(u64).bounded(usize(4), alloc : .Some(_budget(usize(0))));
+  assert(
+    match(bounded, .Err(AllocError.OutOfMemory) => true, .Ok(_) => false),
+    "bounded is OutOfMemory when its chunk is refused"
+  );
+});
+test("every chunk goes back to the backing allocator at the drop", {
+  live_before := _LIVE.load(MemoryOrder.Acquire);
+  {
+    mut(pool) := MemoryPool(u64).new(alloc : .Some(_budget(usize(100))));
+    mut(items) := Array(*u64, 30).fill((*u64)(addr_of(_LIVE)));
+    (mut(i) : usize) = usize(0);
+    while(i < usize(30), {
+      items(i) = pool.create(u64(i)).unwrap();
+      i = (i + usize(1));
+    });
+    assert(_LIVE.load(MemoryOrder.Acquire) == (live_before + usize(3)), "30 items took three chunks: 8, 8 and 16 slots");
+    i = usize(0);
+    while(i < usize(30), {
+      pool.destroy(items(i));
+      i = (i + usize(1));
+    });
+    assert(_LIVE.load(MemoryOrder.Acquire) == (live_before + usize(3)), "destroy keeps the chunks");
+  };
+  assert(_LIVE.load(MemoryOrder.Acquire) == live_before, "the drop freed all three");
+});
+test("destroy drops the value in place; a failed create drops its argument", {
+  drops_before := _DROPS.load(MemoryOrder.Acquire);
+  mut(pool) := MemoryPool(Tracked).bounded(usize(1)).unwrap();
+  t := pool.create(Tracked(id : usize(7))).unwrap();
+  assert(unsafe(t.*.id) == usize(7), "the value moved into its slot");
+  assert(_DROPS.load(MemoryOrder.Acquire) == drops_before, "create drops nothing");
+  refused := pool.create(Tracked(id : usize(8)));
+  assert(
+    match(refused, .Err(AllocError.OutOfMemory) => true, .Ok(_) => false),
+    "the pool is full"
+  );
+  assert(_DROPS.load(MemoryOrder.Acquire) == (drops_before + usize(1)), "the refused value was dropped");
+  pool.destroy(t);
+  assert(_DROPS.load(MemoryOrder.Acquire) == (drops_before + usize(2)), "destroy ran the value's drop");
+});
+test("an item that owns a buffer releases it on destroy", {
+  mut(pool) := MemoryPool(String).new();
+  s := pool.create(String.from("a string long enough to own a heap buffer")).unwrap();
+  assert(unsafe(s.*.len()) == usize(41), "the string is in its slot");
+  pool.destroy(s);
+  assert(pool.live() == usize(0), "nothing is live");
+});
+test("moving the pool keeps its items in place", {
+  mut(pool) := MemoryPool(u64).new();
+  a := pool.create(u64(11)).unwrap();
+  mut(moved) := pool;
+  b := moved.create(u64(12)).unwrap();
+  assert(_gap(a, b) == size_of(u64), "the moved pool carves the next slot of the same chunk");
+  assert(unsafe(a.*) == u64(11), "the first item is untouched");
+  moved.destroy(a);
+  moved.destroy(b);
+});

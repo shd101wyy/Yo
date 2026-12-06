@@ -2,6 +2,9 @@
 
 > **Trued 2026-11-07 (plans audit after VBD):** Status: BACKLOG (2026-10-21), updated 2026-11-07. A0 (interface v2: alignment, sized free) landed, and A2's `--allocator debug` landed as #1580. std/heap is not started and begins with phase C0 (§7), the root `global_allocator` declaration, moved here from ALLOCATOR_PLACEMENT step C when that plan landed (`plans/reference/ALLOCATOR_PLACEMENT.md`). The collector is deleted (decision 48 W6b). Read `with_allocator`/`new_in` as `alloc : .Some(a)`.
 
+**A6 built 2026-12-04 (v0.2.85):** `std/heap/pool.yo`'s `MemoryPool(T)`, as
+§3.10 now reads. The rest of the plan is not started.
+
 **Status: BACKLOG — drafted 2026-10-21 at the maintainer's request** ("I
 was expecting we have real arena … I expect Yo to have all the kinds of
 allocators that Zig supports, such as page_allocator, FixedBufferAllocator,
@@ -385,6 +388,21 @@ is the one allocator that strictly needs version 2's sized `free` (a pool
 has no header to read the size from), which is why it is the last
 library item.
 
+*As built (A6, 2026-12-04):* `std/heap/pool.yo` (VERDICTS-79 Q3's module
+name). `MemoryPool(T).new(alloc : …)` grows by chunks from the backing
+allocator (the global one by default, the containers' argument), 8 slots
+first and then doubling the pool; `bounded(n, alloc : …) -> Result(Self,
+AllocError)` takes all `n` slots in one chunk and never grows.
+`create(self : &mut Self, v : T) -> Result(*T, AllocError)` moves `v` into a
+slot (E-3's shape; no uninitialized `*T` is handed out), and
+`.Err(AllocError.OutOfMemory)` is a full bounded pool or a refused chunk.
+`destroy(self : &mut Self, p : *T)` drops the value in place. A slot is
+`max(size_of(T), size_of(*void))` rounded to `max(align_of(T),
+align_of(*void))`; each chunk carries one header and its owner prefix.
+§2's rule holds: the pool's `Drop` panics while an item is live, then
+returns every chunk. It is not an `Allocator` value: Box placement in a
+pool waits for A1's doors and VERDICTS-79's slot table (§8.8, "A6").
+
 ## 4. The real arena: an origin, not an allocator
 
 ### 4.1 What it is
@@ -469,7 +487,7 @@ The first exists from phase A3; the second from A4.
 | A3 | `ArenaAllocator` over a backing allocator with the three reset modes; `TlsfAllocator` over a region | A1 | reset-while-live panics; `Arc` dropped on another thread into an arena chunk; TLSF's stress harness over a page block |
 | A4 | the real arena (§4): `std/heap/bump.yo`, `alloc` with `TrivialDrop`, `alloc_list`, `alloc_dropping` | REFERENCES_AND_ORIGINS N2 | a dangling arena handle is E0911 at `reset`, at drop and at return; a cycle among arena values frees with the chunks; a tokenizer benchmark against A3's `ArenaAllocator` and the global heap, numbers recorded here |
 | A5 | `SmpAllocator`, go/no-go | A3, CP0's counters | ≥ mimalloc on the compiler's allocation profile, or a freestanding target that needs it; otherwise archived with its numbers |
-| A6 | `MemoryPool(T)` | A0 | header-free create/destroy; pool exhaustion returns `AllocError` |
+| A6 | `MemoryPool(T)` (**built 2026-12-04**, `std/heap/pool.yo`) | A0 | header-free create/destroy; pool exhaustion returns `AllocError` (`std/heap/pool.test.yo`); a pool dropped with a live item panics (cli-case `heap-memory-pool-dropped-with-a-live-item-panics`) |
 
 Each phase is one PR, Generation A where the compiler is touched (C0's
 declaration, A2's flag), library-only otherwise. Docs:
