@@ -226,59 +226,45 @@ result := run(pure_func, .{});
 
 ### Async + effects
 
-`Future` is parameterised by the return type plus zero or more effect
-type arguments. Each effect arg should itself be a struct type (or a
-generic E bound to one), so that callers can pass a struct value
-containing the actual handlers:
+A future has no effect row. `io.await(f)` and `io.spawn(f)` take the future
+alone, and the task runs under the awaiter's `Io` (`ASYNC_AWAIT.md`). So a
+task cannot raise through a handler its awaiter installed: a handler is bound
+to the frame that installs it, and a closure cannot capture one. A task that
+performs an effect installs the handler inside its own body, where the effect
+is used:
 
 ```yo
+{ yield_now } :: import("std/async/waker");
+{ println } :: import("std/fmt");
+{ String } :: import("std/string");
+
 Raise :: (ctl(msg : String) -> i32);
-Ctx :: struct(io : Io, raise : Raise);
 
-// Single bundle (most common)
-fut1 : Impl(Future(i32, Ctx));
-y := io.await(fut1, Ctx(io : io, raise : raise));
-
-// Single-effect future — pass the effect value directly
-fut2 : Impl(Future(i32, Io));
-x := io.await(fut2, io);
-```
-
-The closure passed to `io.async` must pin `e`'s type — the inferencer
-cannot derive it from the bare closure literal. Use `type_of(effects)`
-at top-level call sites, or rely on the enclosing function's annotated
-return type when the closure is inside a function body:
-
-```yo
-effects := .{ raise, log };
-
-// Top-level: annotate e with type_of(effects).
-fut := io.async((e : type_of(effects)) => {
-  e.raise(`err`);
-  e.log(`hello`);
-});
-
-result := io.await(fut, effects);
-```
-
-```yo
-// Inside a function with annotated return type — the return type
-// pins E, so `(e)` without an annotation is fine:
-do_work :: (fn(io : Io) -> Impl(Future(i32, Ctx)))(
-  io.async(e => {
-    e.io.await(some_io_call(...), e.io);
-    e.raise(`failed`)
+checked :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    // Installed in the task's own frame: a handler is bound to the frame that
+    // installs it, and a closure cannot capture one.
+    (raise : Raise) = (
+      msg -> {
+        println(&msg);
+        return(i32(0));
+      }
+    );
+    io.await(yield_now(io));
+    // The handler resumes the task with 0.
+    (raise(`recoverable`) + i32(42))
   })
 );
+
+main :: (fn(io : Io) -> unit)({
+  result := io.await(checked(io));
+  println(`result ${result.to_string()}`);
+});
+export(main);
 ```
 
-Width matching is **strict** — Yo structs are nominal. If a caller
-holds `e : Ctx` but a nested future only needs `Io`, project:
-
-```yo
-// fut needs Io; project to e.io
-result := io.await(fut, e.io);
-```
+A failure one task reports to another is a value: the task returns
+`Result(T, E)` and its awaiter reads the `Err` (`ERROR_HANDLING.md`).
 
 ## Typing rules for control functions
 
@@ -445,8 +431,6 @@ Rules of thumb:
 - **Multi-method effect** (`exn.throw(...)`, `logger.warn(...)`): wrap
   the handlers in a `struct(...)` so the methods share a namespace and
   travel together as one value.
-- **Effect bundle for a Future** (`Future(T, E)`, `generic(E : Type.Struct)`):
-  the bundle is already a struct, so the handlers live as its fields.
 
 The two shapes have the same install-site, escape, and codegen
 semantics. A bare `ctl` value is just a function-typed parameter; a
@@ -571,28 +555,23 @@ standalone, not closures" is the implementation-side statement of the same rule.
   resumed at most once.
 - `unwind(value)` exits the frame that **installed** the handler: the
   function or the `io.async` block whose body the handler literal is written
-  in. Frames in between are unwound through, and so is a task the installer
-  awaits inline (`io.await(task, ctx)`: the task is aborted and the installer
-  exits). **A task started with `io.spawn` is a boundary, not a frame to unwind
-  through:** an `unwind` raised inside it aborts that task
-  (`FutureState.Aborted`) and nothing else. The installer keeps running past
-  its `spawn`, and awaiting the `JoinHandle` returns `.None`, so the installer
-  neither exits nor receives the unwound value. When the installer is an
-  `io.async` block, the value
+  in. Frames in between are unwound through. A task installs its own handler
+  (a closure cannot capture one, and a future carries none), so no unwind
+  crosses a task boundary. When the installer is an `io.async` block, the value
   **resolves that block's future**, so it must have the block's result type:
 
   ```yo
-  guarded := io.async((e : Ctx) => {
+  guarded := io.async((io : Io) => {
     (local : Raise) = (
       msg -> {
         unwind(Result(i32, String).Err(msg));
       }
     );
-    v := e.io.await(may_fail(e.io), Ctx(io : e.io, raise : local));
+    v := may_fail(local, i32(9));
     Result(i32, String).Ok(v)
   });
   // .Err("...") when may_fail raised: the failure is caught per task.
-  r := io.await(guarded, e);
+  r := io.await(guarded);
   ```
 
   A frame that only passes a handler along never catches its unwind, so no
@@ -650,12 +629,11 @@ lib.yo
   parse_or_throw: exn : Exception [ctl]
   tick: io : Io [io]
   run: e : Ctx [io, ctl]
-  later: io : Io [io]; future Ctx [io, ctl]
+  later: io : Io [io]
 ```
 
 A parameter is an effect when its type is, transitively through struct
 fields, a handler record (a struct with a `ctl(...)` field — `Exception`,
-`ResumableException(T)`: kind `ctl`) or the prelude `Io` (kind `io`). A
-returned `Impl(Future(T, E))` reports `E` under `future`, since the awaiter must supply it. `--json` prints one object
+`ResumableException(T)`: kind `ctl`) or the prelude `Io` (kind `io`). `--json` prints one object
 per module: `{"file", "functions": [{"name", "effects": [{"param", "type",
-"via": "param" | "implicit" | "future", "kinds"}]}]}`.
+"via": "param" | "implicit", "kinds"}]}]}`.

@@ -1,33 +1,24 @@
-{ Exception, IoExn } :: import("std/error");
 { Duration } :: import("std/time/duration");
 { sleep } :: import("std/time/sleep");
 // A plain function that awaits: compiled as a SYNCHRONOUS poll loop, which is
 // fine from `main`/a test body but nests the event loop from inside a task.
 _blocking_helper :: (fn(io : Io) -> unit)({
-  io.await(sleep(Duration.from_millis(i64(5)), io), io);
+  io.await(sleep(Duration.from_millis(i64(5)), io));
   ()
 });
-task :: (fn(io : Io) -> Impl(Future(unit, IoExn)))(
-  io.async(e => {
+task :: (fn(io : Io) -> Impl(Future(unit)))(
+  io.async((io : Io) => {
     // Suspend once so the rest of the body runs from the scheduler (a cold
     // start runs inline in `io.spawn`, at the top level, which is not nested).
-    e.io.await(sleep(Duration.from_millis(i64(1)), e.io), e.io);
-    _blocking_helper(e.io);
+    io.await(sleep(Duration.from_millis(i64(1)), io));
+    _blocking_helper(io);
     return(());
   })
 );
 main :: (fn(io : Io) -> unit)({
   // exn is bound here, not taken as a parameter: the runtime provides main
   // with `io : Io` only (safe-mode D7 / the main-signature rule).
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
-  );
-  e := IoExn(io : io, exn : exn);
-  h := io.spawn(task(io), e);
+  h := io.spawn(task(io));
   h.await(io);
   ()
 });

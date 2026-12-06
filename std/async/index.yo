@@ -15,11 +15,11 @@
 //! { join_all, race } :: import("std/async");
 //!
 //! handles := ArrayList(JoinHandle(String)).new();
-//! handles.push(io.spawn(fetch_a(io), io));
-//! handles.push(io.spawn(fetch_b(io), io));
-//! results := io.await(join_all(handles, io), io); // ArrayList(Option(String))
-//! h := io.spawn(fetch_a(io), io);
-//! one := io.await(h.join(io), io); // Option(String), from a task too
+//! handles.push(io.spawn(fetch_a(io)));
+//! handles.push(io.spawn(fetch_b(io)));
+//! results := io.await(join_all(handles, io)); // ArrayList(Option(String))
+//! h := io.spawn(fetch_a(io));
+//! one := io.await(h.join(io)); // Option(String), from a task too
 //! ```
 //!
 //! `timeout` and the two-way `select` take FUTURES (§3.13 A4), so they can
@@ -58,22 +58,22 @@ impl(
   JoinHandle(T),
   /// Wait for the task from INSIDE a task: a future that resolves to the
   /// task's result (`.None` if it was aborted) and suspends the awaiting task
-  /// until then — `io.await(h.join(io), io)`. `h.await(io)` returns the same
+  /// until then — `io.await(h.join(io))`. `h.await(io)` returns the same
   /// `Option(T)` but is a blocking poll of the event loop, which is right in
   /// `main` or any plain `fn` and nests the loop inside an `io.async` body
   /// (`YO_ASYNC_STRICT=1` panics there); `join` is the form for a task. In
-  /// `main`, `io.await(h.join(io), io)` and `h.await(io)` are equivalent.
+  /// `main`, `io.await(h.join(io))` and `h.await(io)` are equivalent.
   ///
   /// Joining CONSUMES the handle (plans/archive/VALUES_BY_DEFAULT.md §3.13 A3): the
   /// future owns it, and the result moves out of the task. A result several
   /// tasks need is joined once and shared (`Rc(T)`, a channel). Aborting the
   /// JOINING task cancels the wait and drops the handle, which detaches the
   /// joined task: it keeps running (abort it first if its work is unwanted).
-  join : (fn(self : Self, io : Io) -> Impl(Future(Option(T), Io)))(
+  join : (fn(self : Self, io : Io) -> Impl(Future(Option(T))))(
     io.async({ self }(io : Io) => {
       w := IO_future.park(io);
       unsafe(__yo_join_wait_add(&w, self.as_ptr()));
-      _w := io.await(w, io);
+      _w := io.await(w);
       // Terminal now: this read returns without driving the loop.
       self.await(io)
     })
@@ -83,15 +83,15 @@ impl(
   generic(T : Type),
   ScopedJoinHandle(T),
   /// Wait for the scoped child: a future that resolves to the child's result
-  /// (`.None` if it was aborted), `io.await(h.join(io), io)`. It consumes
+  /// (`.None` if it was aborted), `io.await(h.join(io))`. It consumes
   /// the handle, which the future holds until the child is terminal:
   /// aborting the joining task aborts the child and waits for it
   /// (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, AFA-4).
-  join : (fn(self : Self, io : Io) -> Impl(Future(Option(T), Io)))(
+  join : (fn(self : Self, io : Io) -> Impl(Future(Option(T))))(
     io.async({ self }(io : Io) => {
       w := IO_future.park(io);
       unsafe(__yo_join_wait_add(&w, self.as_ptr()));
-      _w := io.await(w, io);
+      _w := io.await(w);
       // Terminal now: this read returns without driving the loop.
       __yo_scoped_join_handle_await(self, io)
     })
@@ -123,10 +123,10 @@ _wait_any :: (fn(tasks : &ArrayList(*void), io : Io) -> IoFuture)({
 /// handle is consumed by its join.
 ///
 /// ```yo
-/// results := io.await(join_all(handles, io), io); // ArrayList(Option(T))
+/// results := io.await(join_all(handles, io)); // ArrayList(Option(T))
 /// ```
 join_all :: (
-  fn(generic(T : Type), handles : ArrayList(JoinHandle(T)), io : Io) -> Impl(Future(ArrayList(Option(T)), Io))
+  fn(generic(T : Type), handles : ArrayList(JoinHandle(T)), io : Io) -> Impl(Future(ArrayList(Option(T))))
 )(
   io.async({ handles }(io : Io) => {
     mut(hs) := handles;
@@ -137,7 +137,7 @@ join_all :: (
       match(
         hs.pop(),
         .Some(h) => {
-          r := io.await(h.join(io), io);
+          r := io.await(h.join(io));
           out.push(r);
         },
         .None => ()
@@ -153,16 +153,16 @@ join_all :: (
 /// you). Panics on an empty list.
 ///
 /// ```yo
-/// (w, hs) := io.await(race(handles, io), io);
+/// (w, hs) := io.await(race(handles, io));
 /// ```
 race :: (
-  fn(generic(T : Type), handles : ArrayList(JoinHandle(T)), io : Io) -> Impl(Future(Tuple(usize, ArrayList(JoinHandle(T))), Io))
+  fn(generic(T : Type), handles : ArrayList(JoinHandle(T)), io : Io) -> Impl(Future(Tuple(usize, ArrayList(JoinHandle(T)))))
 )({
   assert(handles.len() > usize(0), "race: empty handle list");
   io.async({ handles }(io : Io) => {
     hs := handles;
     tasks := _task_ptrs(&hs);
-    _w := io.await(_wait_any(&tasks, io), io);
+    _w := io.await(_wait_any(&tasks, io));
     (mut(winner) : Option(usize)) = Option(usize).None;
     (mut(i) : usize) = usize(0);
     while((i < hs.len()) && winner.is_none(), i = (i + usize(1)), {
@@ -178,7 +178,7 @@ race :: (
 /// the list back: `(index, handles)`. Like `race`, the losers keep running
 /// unless aborted (`any_first` aborts them). Panics on an empty list.
 any :: (
-  fn(generic(T : Type), handles : ArrayList(JoinHandle(T)), io : Io) -> Impl(Future(Tuple(Option(usize), ArrayList(JoinHandle(T))), Io))
+  fn(generic(T : Type), handles : ArrayList(JoinHandle(T)), io : Io) -> Impl(Future(Tuple(Option(usize), ArrayList(JoinHandle(T)))))
 )({
   assert(handles.len() > usize(0), "any: empty handle list");
   io.async({ handles }(io : Io) => {
@@ -208,7 +208,7 @@ any :: (
           decided = true;
         },
         true => {
-          _w := io.await(_wait_any(&pending, io), io);
+          _w := io.await(_wait_any(&pending, io));
         }
       );
     });
@@ -220,7 +220,7 @@ any :: (
 /// comes back. The join lets a loser suspended in a cancellable operation be
 /// released here rather than when that operation would have completed.
 _settle :: (
-  fn(generic(T : Type), handles : ArrayList(JoinHandle(T)), winner : Option(usize), io : Io) -> Impl(Future(Option(T), Io))
+  fn(generic(T : Type), handles : ArrayList(JoinHandle(T)), winner : Option(usize), io : Io) -> Impl(Future(Option(T)))
 )(
   io.async({ handles, winner }(io : Io) => {
     mut(hs) := handles;
@@ -232,11 +232,11 @@ _settle :: (
         hs.pop(),
         .Some(h) => cond(
           match(winner, .Some(w) => (hs.len() == w), .None => false) => {
-            out = io.await(h.join(io), io);
+            out = io.await(h.join(io));
           },
           true => {
             h.abort();
-            _lr := io.await(h.join(io), io);
+            _lr := io.await(h.join(io));
           }
         ),
         .None => ()
@@ -259,17 +259,17 @@ _settle :: (
 /// Every loser is aborted AND joined: the join lets a loser suspended in a
 /// cancellable operation be released here rather than when that operation
 /// would have completed.
-race_first :: (fn(generic(T : Type), handles : ArrayList(JoinHandle(T)), io : Io) -> Impl(Future(Option(T), Io)))({
+race_first :: (fn(generic(T : Type), handles : ArrayList(JoinHandle(T)), io : Io) -> Impl(Future(Option(T))))({
   assert(handles.len() > usize(0), "race_first: empty handle list");
-  io.async({ handles }(io : Io) => match(io.await(race(handles, io), io), (w, hs) => io.await(_settle(hs, Option(usize).Some(w), io), io)))
+  io.async({ handles }(io : Io) => match(io.await(race(handles, io)), (w, hs) => io.await(_settle(hs, Option(usize).Some(w), io))))
 });
 /// Resolve to the first handle to COMPLETE and abort the rest — `any` with
 /// the cleanup done for you. `.None` when every handle ended without
 /// completing. It drains the list. Panics on an empty list. See `race_first`
 /// for why this exists.
-any_first :: (fn(generic(T : Type), handles : ArrayList(JoinHandle(T)), io : Io) -> Impl(Future(Option(T), Io)))({
+any_first :: (fn(generic(T : Type), handles : ArrayList(JoinHandle(T)), io : Io) -> Impl(Future(Option(T))))({
   assert(handles.len() > usize(0), "any_first: empty handle list");
-  io.async({ handles }(io : Io) => match(io.await(any(handles, io), io), (decided, hs) => io.await(_settle(hs, decided, io), io)))
+  io.async({ handles }(io : Io) => match(io.await(any(handles, io)), (decided, hs) => io.await(_settle(hs, decided, io))))
 });
 /// A combinator's operand, running as a SCOPED child task (plans/archive/VALUES_BY_DEFAULT.md
 /// §3.13 A4). `timeout` and `select` take futures, and a future may borrow
@@ -319,7 +319,7 @@ _scoped_wait_on :: (fn(generic(U : Type), s : &_Scoped(U), w : &IoFuture) -> uni
 );
 /// A join wait over two scoped tasks: it resolves when either one is
 /// terminal (at once when one already is). The caller awaits it where it is
-/// made: `io.await(_scoped_wait_either(&a, &b, io), io)`.
+/// made: `io.await(_scoped_wait_either(&a, &b, io))`.
 _scoped_wait_either :: (fn(generic(U : Type, V : Type), a : &_Scoped(U), b : &_Scoped(V), io : Io) -> IoFuture)({
   w := IO_future.park(io);
   _scoped_wait_on(a, &w);
@@ -328,7 +328,7 @@ _scoped_wait_either :: (fn(generic(U : Type, V : Type), a : &_Scoped(U), b : &_S
 });
 /// Join the scoped task: its result, or `.None` if it was aborted. Called
 /// once, after which the task is no longer scoped (the join owns it).
-_scoped_join :: (fn(generic(U : Type), s : &mut _Scoped(U), io : Io) -> Impl(Future(Option(U), Io)))(
+_scoped_join :: (fn(generic(U : Type), s : &mut _Scoped(U), io : Io) -> Impl(Future(Option(U))))(
   match(
     s._h.take(),
     .Some(t) => {
@@ -366,7 +366,7 @@ derive(
 /// contract of `std/time/sleep`). Tokio's `time::timeout(d, fut)`.
 ///
 /// ```yo
-/// r := io.await(timeout(rx.recv(io), Duration.from_millis(i64(200)), io), io);
+/// r := io.await(timeout(rx.recv(io), Duration.from_millis(i64(200)), io));
 /// ```
 ///
 /// The operand is a FUTURE, so it may borrow (plans/archive/VALUES_BY_DEFAULT.md
@@ -393,7 +393,7 @@ derive(
 /// existed the timer kept counting and held ~256 bytes per call for the whole
 /// remaining deadline (`issues/fixed/timeout-deadline-timer-future-leak.md`).
 timeout :: (
-  fn(generic(T : Type), fut : Impl(Future(T, Io)), limit : Duration, io : Io) -> Impl(Future(Result(T, TimeoutError), Io))
+  fn(generic(T : Type), fut : Impl(Future(T)), limit : Duration, io : Io) -> Impl(Future(Result(T, TimeoutError)))
 )({
   ms := Rc(u64).new(u64(limit.as_millis()));
   io.async({ fut, ms }(io : Io) => {
@@ -401,19 +401,19 @@ timeout :: (
     // task ends before this future does (see its documentation). The handle
     // is annotated, so its type comes from `T`, not from the spawn
     // (issues/fixed/2026-10-16-awaiting-a-future-parameter-typed-by-a-generic-binder-emits-a-void-pointer-result.md).
-    (h : JoinHandle(T)) = unsafe(io.spawn(fut, io));
+    (h : JoinHandle(T)) = unsafe(io.spawn(fut));
     mut(child) := _scope(h);
     // The deadline is a spawned TASK, not a bare io-timer future: a raw
     // `IoFuture` local would be auto-dropped at scope end while the backend
     // still holds the armed timer (issues/fixed/pending-io-future-local-drop-uaf.md);
     // inside a task the await machinery owns it correctly on every path.
     deadline_fut := io.async((io : Io) => {
-      io.await(IO_timer.sleep(ms.*, io), io);
+      io.await(IO_timer.sleep(ms.*, io));
       return(());
     });
-    mut(deadline) := _scope(io.spawn(deadline_fut, io));
+    mut(deadline) := _scope(io.spawn(deadline_fut));
     // One wait over the operand and the deadline: resolves when either ends.
-    _w := io.await(_scoped_wait_either(&child, &deadline, io), io);
+    _w := io.await(_scoped_wait_either(&child, &deadline, io));
     // Which arm ended the wait — the ONLY place the two failure modes are
     // distinguishable. Afterwards the join reports `.None` for a deadline
     // abort and a self-abort alike.
@@ -427,9 +427,9 @@ timeout :: (
     // immediately (runtime-core.yo `__yo_async_io_cancel`), so the join that
     // follows resolves without waiting for `limit`.
     _scoped_abort(&deadline);
-    _deadline_r := io.await(_scoped_join(&mut deadline, io), io);
+    _deadline_r := io.await(_scoped_join(&mut deadline, io));
     match(
-      io.await(_scoped_join(&mut child, io), io),
+      io.await(_scoped_join(&mut child, io)),
       .Some(v) => .Ok(v),
       .None => cond(
         elapsed => .Err(TimeoutError.Elapsed),
@@ -456,7 +456,7 @@ Selected :: (fn(comptime(A) : Type, comptime(B) : Type) -> comptime(Type))(
 ///
 /// ```yo
 /// match(
-///   io.await(select(rx.recv(io), sleep(u64(50)), io), io),
+///   io.await(select(rx.recv(io), sleep(u64(50)), io)),
 ///   .Some(.First(msg)) => handle(msg),
 ///   .Some(.Second(_)) => println("idle"),
 ///   .None => ()
@@ -470,14 +470,14 @@ Selected :: (fn(comptime(A) : Type, comptime(B) : Type) -> comptime(Type))(
 /// operands borrow. The two may not lend overlapping places when either side
 /// is `&mut` (decision 38 B): `select(s.next(io), s.next(io), io)` is E0910.
 select :: (
-  fn(generic(A : Type, B : Type), first : Impl(Future(A, Io)), second : Impl(Future(B, Io)), io : Io) -> Impl(Future(Option(Selected(A, B)), Io))
+  fn(generic(A : Type, B : Type), first : Impl(Future(A)), second : Impl(Future(B)), io : Io) -> Impl(Future(Option(Selected(A, B))))
 )(
   io.async({ first, second }(io : Io) => {
     // Spawned under `unsafe` as in `timeout`: `_Scoped` keeps either task
     // from outliving this future.
-    (ha : JoinHandle(A)) = unsafe(io.spawn(first, io));
+    (ha : JoinHandle(A)) = unsafe(io.spawn(first));
     mut(a) := _scope(ha);
-    (hb : JoinHandle(B)) = unsafe(io.spawn(second, io));
+    (hb : JoinHandle(B)) = unsafe(io.spawn(second));
     mut(b) := _scope(hb);
     // 0: undecided, 1: the first completed, 2: the second, 3: both aborted.
     (mut(decided) : u8) = u8(0);
@@ -504,7 +504,7 @@ select :: (
           if(sb != FutureState.Aborted, {
             _scoped_wait_on(&b, &w);
           });
-          _w := io.await(w, io);
+          _w := io.await(w);
         }
       );
     });
@@ -516,8 +516,8 @@ select :: (
     if(decided != u8(2), {
       _scoped_abort(&b);
     });
-    ra := io.await(_scoped_join(&mut a, io), io);
-    rb := io.await(_scoped_join(&mut b, io), io);
+    ra := io.await(_scoped_join(&mut a, io));
+    rb := io.await(_scoped_join(&mut b, io));
     cond(
       (decided == u8(1)) => match(ra, .Some(v) => .Some(.First(v)), .None => .None),
       (decided == u8(2)) => match(rb, .Some(v) => .Some(.Second(v)), .None => .None),

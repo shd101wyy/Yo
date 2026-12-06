@@ -15,82 +15,82 @@ fs_dir :: import("std/fs/dir");
 // TempDir
 // ============================================================================
 test("TempDir.new creates a directory", {
-  td := io.await(TempDir.new(io), io).expect("unexpected error");
+  td := io.await(TempDir.new(io)).expect("unexpected error");
   p := td.path().to_string();
   unsafe(printf("  temp dir path = %s\n", p.to_cstr().ptr().unwrap()));
   assert(p.len() > usize(0), "path should not be empty");
   // Verify it exists
-  e := io.await(fs_file.exists(td.path(), io), io);
+  e := io.await(fs_file.exists(td.path(), io));
   assert(e, "temp dir should exist");
   // Remove
-  io.await(td.remove(io), io).expect("unexpected error");
+  io.await(td.remove(io)).expect("unexpected error");
   unsafe(printf("  removed ok\n"));
   // Verify removed
-  e2 := io.await(fs_file.exists(td.path(), io), io);
+  e2 := io.await(fs_file.exists(td.path(), io));
   assert(!e2, "temp dir should not exist after remove");
 });
 test("TempDir.new_in creates in specified parent", {
   tmp := temp_dir();
   parent := Path.new(&tmp);
-  td := io.await(TempDir.new_in(&parent, io), io).expect("unexpected error");
+  td := io.await(TempDir.new_in(&parent, io)).expect("unexpected error");
   p := td.path().to_string();
   unsafe(printf("  temp dir path = %s\n", p.to_cstr().ptr().unwrap()));
   // Path should start with parent (use Path.starts_with for cross-platform segment comparison)
   assert(td.path().starts_with(&parent), "path should start with parent");
-  io.await(td.remove(io), io).expect("unexpected error");
+  io.await(td.remove(io)).expect("unexpected error");
 });
 test("TempDir.remove is idempotent", {
-  td := io.await(TempDir.new(io), io).expect("unexpected error");
-  io.await(td.remove(io), io).expect("unexpected error");
+  td := io.await(TempDir.new(io)).expect("unexpected error");
+  io.await(td.remove(io)).expect("unexpected error");
   // Second remove should succeed (no-op)
-  io.await(td.remove(io), io).expect("unexpected error");
+  io.await(td.remove(io)).expect("unexpected error");
   unsafe(printf("  second remove ok\n"));
 });
 // ============================================================================
 // TempFile
 // ============================================================================
 test("TempFile.new creates a file", {
-  tf := io.await(TempFile.new(io), io).expect("unexpected error");
+  tf := io.await(TempFile.new(io)).expect("unexpected error");
   p := tf.path().to_string();
   unsafe(printf("  temp file path = %s\n", p.to_cstr().ptr().unwrap()));
   assert(p.len() > usize(0), "path should not be empty");
   // Verify it exists
-  e := io.await(fs_file.exists(tf.path(), io), io);
+  e := io.await(fs_file.exists(tf.path(), io));
   assert(e, "temp file should exist");
   // Remove
-  io.await(tf.remove(io), io).expect("unexpected error");
+  io.await(tf.remove(io)).expect("unexpected error");
   unsafe(printf("  removed ok\n"));
   // Verify removed
-  e2 := io.await(fs_file.exists(tf.path(), io), io);
+  e2 := io.await(fs_file.exists(tf.path(), io));
   assert(!e2, "temp file should not exist after remove");
 });
 test("TempFile.new_in creates in specified parent", {
   tmp := temp_dir();
   parent := Path.new(&tmp);
-  tf := io.await(TempFile.new_in(&parent, io), io).expect("unexpected error");
+  tf := io.await(TempFile.new_in(&parent, io)).expect("unexpected error");
   p := tf.path().to_string();
   unsafe(printf("  temp file path = %s\n", p.to_cstr().ptr().unwrap()));
   // Path should start with parent (use Path.starts_with for cross-platform segment comparison)
   assert(tf.path().starts_with(&parent), "path should start with parent");
-  io.await(tf.remove(io), io).expect("unexpected error");
+  io.await(tf.remove(io)).expect("unexpected error");
 });
 test("TempFile.file returns usable File", {
-  tf := io.await(TempFile.new(io), io).expect("unexpected error");
+  tf := io.await(TempFile.new(io)).expect("unexpected error");
   f := tf.file();
   // Write to the file
-  n := io.await(f.write_string(`temp file content`, io), io).expect("unexpected error");
+  n := io.await(f.write_string(`temp file content`, io)).expect("unexpected error");
   unsafe(printf("  wrote %d bytes\n", n));
   // Read it back using the path
-  s := io.await(fs_file.read_to_string(tf.path(), io), io).expect("unexpected error");
+  s := io.await(fs_file.read_to_string(tf.path(), io)).expect("unexpected error");
   unsafe(printf("  read: %s\n", s.to_cstr().ptr().unwrap()));
   assert(s == `temp file content`, "temp file content mismatch");
-  io.await(tf.remove(io), io).expect("unexpected error");
+  io.await(tf.remove(io)).expect("unexpected error");
 });
 test("TempFile.remove is idempotent", {
-  tf := io.await(TempFile.new(io), io).expect("unexpected error");
-  io.await(tf.remove(io), io).expect("unexpected error");
+  tf := io.await(TempFile.new(io)).expect("unexpected error");
+  io.await(tf.remove(io)).expect("unexpected error");
   // Second remove should succeed (no-op)
-  io.await(tf.remove(io), io).expect("unexpected error");
+  io.await(tf.remove(io)).expect("unexpected error");
   unsafe(printf("  second remove ok\n"));
 });
 // ============================================================================
@@ -100,29 +100,29 @@ test("TempFile.remove is idempotent", {
 test("TempDir Drop removes the directory on drop", {
   (mut(p) : Path) = Path.new(``);
   {
-    td := io.await(TempDir.new(io), io).expect("unexpected error");
+    td := io.await(TempDir.new(io)).expect("unexpected error");
     p = td.path();
-    e := io.await(fs_file.exists(&p, io), io);
+    e := io.await(fs_file.exists(&p, io));
     assert(e, "temp dir exists while the TempDir is alive");
   };
-  e2 := io.await(fs_file.exists(&p, io), io);
+  e2 := io.await(fs_file.exists(&p, io));
   assert(!e2, "temp dir is removed by Drop on drop");
 });
 test("TempFile Drop removes the file on drop", {
   (mut(p) : Path) = Path.new(``);
   {
-    tf := io.await(TempFile.new(io), io).expect("unexpected error");
+    tf := io.await(TempFile.new(io)).expect("unexpected error");
     p = tf.path();
-    e := io.await(fs_file.exists(&p, io), io);
+    e := io.await(fs_file.exists(&p, io));
     assert(e, "temp file exists while the TempFile is alive");
   };
-  e2 := io.await(fs_file.exists(&p, io), io);
+  e2 := io.await(fs_file.exists(&p, io));
   assert(!e2, "temp file is removed by Drop on drop");
 });
 test("TempDir Drop after remove is a no-op", {
   {
-    td := io.await(TempDir.new(io), io).expect("unexpected error");
-    io.await(td.remove(io), io).expect("unexpected error");
+    td := io.await(TempDir.new(io)).expect("unexpected error");
+    io.await(td.remove(io)).expect("unexpected error");
   };
   unsafe(printf("  dispose-after-remove ok\n"));
 });

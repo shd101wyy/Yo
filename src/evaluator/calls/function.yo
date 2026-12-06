@@ -5679,7 +5679,7 @@ _reject_global_lend_to_future :: (fn(place : &AstExpr, ctx : &EvalContext, exn :
       format_error_message_with_help(
         ast_expr_token(place),
         `This future borrows \`${ast_expr_to_string(place)}\` across its suspension, and \`${gv.*.name}\` is a mutable module-level binding (\`mut(${gv.*.name})\`, a static or a \`thread_local\`): any task on this thread can reassign or write it while this one waits, so the future could read a value that was already released.`,
-        Option(String).Some(`lend a local copy (\`v := ...; io.await(f(&v, io), io)\`), or read \`${gv.*.name}\` by name inside the future at each use`)
+        Option(String).Some(`lend a local copy (\`v := ...; io.await(f(&v, io))\`), or read \`${gv.*.name}\` by name inside the future at each use`)
       ),
       E_BORROW_ESCAPES
     ),
@@ -5913,7 +5913,7 @@ _reject_lent_place_conflict :: (fn(at : &AstExpr, what : &String, lp : &_LentPla
       format_error_message_with_help(
         ast_expr_token(at),
         `This ${what} \`${ast_expr_to_string(&lp.root)}\`, which an earlier argument of the same call lends to the future the call makes (\`${ast_expr_to_string(lent_arg)}\`): the future holds that borrow from the moment the argument is evaluated until it is awaited, so the place cannot be moved, overwritten or lent \`&mut\` in between.`,
-        Option(String).Some(String.from("compute the argument before the statement (`k := ...; io.await(f(&mut x, k, io), io)`)"))
+        Option(String).Some(String.from("compute the argument before the statement (`k := ...; io.await(f(&mut x, k, io))`)"))
       ),
       E_BORROW_CONFLICT
     ),
@@ -7270,7 +7270,7 @@ _reject_cell_lend_to_future :: (fn(place : &AstExpr, label : &String, mut_throug
 );
 /// Whether a call's result, resolved through the call's env
 /// (`_resolve_some_types_deep`), replaces the result the call computed. A
-/// concrete resolution always does. A wrapper (`Impl(Future(Option(U), Io))`)
+/// concrete resolution always does. A wrapper (`Impl(Future(Option(U)))`)
 /// stays a SomeT when only its carriers resolve; it does too when the rebuild
 /// resolved one of the carriers' binders, since a result that still mentions
 /// the enclosing specialization's own binder keys a second C type
@@ -7340,7 +7340,7 @@ _freshen_io_builtin_callee :: (fn(ft : &TypeValue) -> TypeValue)(
 /// applied to the one other shape that needs it.
 ///
 /// A declaration is evaluated ONCE, so `wrap(generic(R), f : Impl(Fn() -> R),
-/// io) -> Impl(Future(R, Io))` has ONE `R` SomeT object for every
+/// io) -> Impl(Future(R))` has ONE `R` SomeT object for every
 /// instantiation in the program. That is fine as long as every reader gets
 /// `R`'s value by SUBSTITUTING this call's inferred binding into the declared
 /// type — which is what an ordinary generic call does, and why ordinary
@@ -7381,7 +7381,7 @@ _freshen_io_builtin_callee :: (fn(ft : &TypeValue) -> TypeValue)(
 /// bound does not always carry the same `frame_level` as the entry in the
 /// declaration's own `forall_types`. Substituting the forall entry alone then
 /// silently misses exactly the occurrence that matters — measured on
-/// `wrap(generic(R), f : Impl(Fn() -> R), io) -> Impl(Future(R, Io))`, where
+/// `wrap(generic(R), f : Impl(Fn() -> R), io) -> Impl(Future(R))`, where
 /// the freshening fired at every call and the emitted C did not move.
 ///
 /// Matching here is BY NAME, deliberately, and the id is carried alongside
@@ -7637,7 +7637,7 @@ _freshen_generic_closure_callee :: (
       });
       // The read-back side: which of this callee's binders survive into the
       // declared result (nested inside the existential's required traits, which
-      // is where `Impl(Future(R, Io))` carries `R`).
+      // is where `Impl(Future(R))` carries `R`).
       gc_ret_ids := _rre_binder_ids(&gc_res, forall_names);
       if(gc_ret_ids.len() == usize(0), {
         return(Rc.clone(ft));

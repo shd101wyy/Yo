@@ -135,9 +135,9 @@ test("my test", {
 ```yo
 test("Async test", {
   task := io.async((io : Io) => {
-    io.await(yield_now(io), io);
+    io.await(yield_now(io));
   });
-  io.await(task, io);
+  io.await(task);
 });
 ```
 

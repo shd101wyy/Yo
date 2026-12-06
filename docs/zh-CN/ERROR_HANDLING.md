@@ -37,7 +37,7 @@ export(main);
 真实的错误枚举（文件、进程、套接字以及所有 `Reader` 与 `Writer` 用 `IoError`，地址解析
 与域名查询用 `NetError`，以及
 `CryptoError`、`JsonError`、`EncodingError`、`UrlError` 等）。异步函数返回一个
-`Result` 的 future，即 `Impl(Future(Result(T, E), Io))`，用 `io.await(f, io)` 等待。
+`Result` 的 future，即 `Impl(Future(Result(T, E)))`，用 `io.await(f)` 等待。
 
 ## 用 `try` 传播
 
@@ -83,14 +83,14 @@ export(main);
 
 这个提前退出就是普通的 `return(...)`。此处仍存活的局部变量会被释放（操作数已移走的值不会再次释放），
 函数的运行时 `ensures` 也会在它返回的值上检查。在闭包或 `io.async` 体内，`try` 从该闭包或体返回，
-而不是从外围的函数返回；在 `io.async` 体内它也可用于等待得到的结果，即 `try(io.await(f, io))`。
+而不是从外围的函数返回；在 `io.async` 体内它也可用于等待得到的结果，即 `try(io.await(f))`。
 `test(...)` 体不返回值，因此其中不能使用 `try`：请 `match` 该值，或调用 `expect`。
 
 若要就地恢复而不是把失败传递出去，就在调用处 `match`。各分支能看到调用者的局部变量：
 
 ```yo ignore
 entries := match(
-  io.await(read_dir(Path.new(dir.clone()), io), io),
+  io.await(read_dir(Path.new(dir.clone()), io)),
   .Ok(entries) => entries,
   .Err(_) => ArrayList(DirEntry).new()
 );

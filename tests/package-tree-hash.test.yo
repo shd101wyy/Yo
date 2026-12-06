@@ -16,15 +16,15 @@ pragma(Pragma.SkipWasm32Wasi);
 { TreeHash, compute_content_hash, remove_store_tree } :: import("../src/fetch.yo");
 test("compute_content_hash: a tree with a 100755 script has its pinned yo1 value on every host", {
   dir := temp_dir().join(Path.new(String.from("yo_tree_hash_known_answer"))).to_string();
-  if(io.await(exists(Path.new(dir.clone()), io), io), {
-    match(io.await(remove_store_tree(dir.clone(), io), io), .Ok(_) => (), .Err(_) => panic("could not clear the fixture"));
+  if(io.await(exists(Path.new(dir.clone()), io)), {
+    match(io.await(remove_store_tree(dir.clone(), io)), .Ok(_) => (), .Err(_) => panic("could not clear the fixture"));
   });
-  match(io.await(create_dir_all(Path.new(`${dir}/scripts`), io), io), .Ok(_) => (), .Err(_) => panic("create_dir_all failed"));
-  match(io.await(write_string(Path.new(`${dir}/lib.yo`), String.from("v\n"), io), io), .Ok(_) => (), .Err(_) => panic("write lib.yo failed"));
-  match(io.await(write_string(Path.new(`${dir}/scripts/run.sh`), String.from("#!/bin/sh\necho hi\n"), io), io), .Ok(_) => (), .Err(_) => panic("write run.sh failed"));
-  match(io.await(set_permissions(Path.new(`${dir}/scripts/run.sh`), FilePermission(mode : u32(0o755)), io), io), .Ok(_) => (), .Err(_) => panic("chmod failed"));
+  match(io.await(create_dir_all(Path.new(`${dir}/scripts`), io)), .Ok(_) => (), .Err(_) => panic("create_dir_all failed"));
+  match(io.await(write_string(Path.new(`${dir}/lib.yo`), String.from("v\n"), io)), .Ok(_) => (), .Err(_) => panic("write lib.yo failed"));
+  match(io.await(write_string(Path.new(`${dir}/scripts/run.sh`), String.from("#!/bin/sh\necho hi\n"), io)), .Ok(_) => (), .Err(_) => panic("write run.sh failed"));
+  match(io.await(set_permissions(Path.new(`${dir}/scripts/run.sh`), FilePermission(mode : u32(0o755)), io)), .Ok(_) => (), .Err(_) => panic("chmod failed"));
   h := match(
-    io.await(compute_content_hash(&dir, io), io),
+    io.await(compute_content_hash(&dir, io)),
     .Ok(v) => v,
     .Err(err) => {
       panic(`compute_content_hash failed: ${err.to_string()}`);
@@ -34,5 +34,5 @@ test("compute_content_hash: a tree with a 100755 script has its pinned yo1 value
   // sha256 of "<sha256(v\n)>  lib.yo\n<sha256(#!/bin/sh\necho hi\n)>  scripts/run.sh\n".
   assert(h.integrity == "yo1-sha256-ac51724cb2c7b71faa36d3d1d938246685fc277d9530130e248d15ff62836b9f", `yo1 value: ${h.integrity}`);
   assert(h.size == i64(20), "twenty bytes hashed");
-  match(io.await(remove_store_tree(dir.clone(), io), io), .Ok(_) => (), .Err(_) => panic("could not remove the fixture"));
+  match(io.await(remove_store_tree(dir.clone(), io)), .Ok(_) => (), .Err(_) => panic("could not remove the fixture"));
 });
