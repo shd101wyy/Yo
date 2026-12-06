@@ -934,7 +934,7 @@ while(i < rest.len(), i = (i + usize(1)), {
 ```yo
 { assert } :: import("std/assert");
 { yield_now } :: import("std/async/waker");
-import("std/async");
+import("std/async"); // `ScopedJoinHandle` 的 `join` 定义在这个模块里
 
 fill :: (fn(buf : &mut i32, io : Io) -> Impl(Future(unit)))(
   io.async({ buf : &mut buf.* }(io : Io) => {
