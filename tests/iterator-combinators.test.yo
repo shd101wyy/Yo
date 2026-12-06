@@ -908,3 +908,44 @@ test("copied() turns a walk over references into copies", {
   firsts := xs.iter().copied().filter(x => (x.* > i32(3))).collect(ArrayList(i32));
   assert((firsts.len() == usize(1)) && (firsts(usize(0)) == i32(4)), "copied() chains with filter");
 });
+// --- an `Impl(Iterator(Item := i32))` result -------------------------------
+// issues/fixed/2026-11-28-an-impl-iterator-result-is-not-a-for-source-and-its-next-emits-invalid-c.md
+_impl_range :: (fn(start : i32, end_ : i32) -> Impl(Iterator(Item := i32)))(MyRange(start, end_));
+test("an Impl(Iterator) result is a for source", {
+  mut(sum) := i32(0);
+  for(_impl_range(i32(1), i32(5)), v => {
+    sum = (sum + v);
+  });
+  assert(sum == i32(10), "1+2+3+4");
+});
+test("an Impl(Iterator) result steps by next with the bound's Item", {
+  mut(it) := _impl_range(i32(0), i32(3));
+  (first : Option(i32)) = it.next();
+  assert(first == Option(i32).Some(i32(0)), "next is Option(i32)");
+  mut(sum) := i32(0);
+  while(true, {
+    match(
+      it.next(),
+      .Some(v) => {
+        sum = (sum + v);
+      },
+      .None => {
+        break;
+      }
+    );
+  });
+  assert(sum == i32(3), "1+2");
+});
+test("an Impl(Iterator) result takes the blanket adapters and moves", {
+  doubled := _impl_range(i32(1), i32(4)).map(x => (x * i32(2))).collect(ArrayList(i32));
+  assert((doubled.len() == usize(3)) && (doubled(usize(2)) == i32(6)), "map over the result");
+  it := _impl_range(i32(1), i32(4));
+  moved := it;
+  assert(moved.sum() == i32(6), "a moved result still iterates");
+});
+_first_of :: (fn(generic(I : Type, A : Type), it : &mut I, where(I <: Iterator(Item := A))) -> Option(A))(it.next());
+test("an Impl(Iterator) result is a where(I <: Iterator(Item := A)) argument", {
+  mut(it) := _impl_range(i32(7), i32(9));
+  assert(_first_of(&mut it) == Option(i32).Some(i32(7)), "A is the bound's Item");
+  assert(it.next() == Option(i32).Some(i32(8)), "the consumer stepped the same iterator");
+});
