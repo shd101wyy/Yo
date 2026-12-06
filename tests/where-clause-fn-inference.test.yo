@@ -338,3 +338,61 @@ comptime_expect_error({
 comptime_expect_error({
   impl(FormImpl, duck(T), FormMarker());
 }, "and `T` is not one of them (this signature declares no type binder)");
+// A supertrait clause that applies a parameterized trait to `Self`
+// (`where(Self <: A(Self))`) is read at each impl's receiver: `impl(P, B())`
+// requires `A(P)`, not the instantiation over the trait's own `Self` binder
+// (issues/fixed/2026-11-26-a-supertrait-clause-applying-a-parametric-trait-to-self-is-unsatisfiable.md).
+_SsSame :: (fn(comptime(Rhs) : Type) -> comptime(Trait))(
+  trait(same : (fn(lhs : &Self, rhs : &Rhs) -> bool))
+);
+_SsSameSelf :: trait(where(Self <: _SsSame(Self)));
+_SsP :: struct(x : i32);
+impl(_SsP, _SsSame(_SsP)(same : (fn(lhs : &Self, rhs : &Self) -> bool)(lhs.x == rhs.x)));
+impl(_SsP, _SsSameSelf());
+impl(i64, _SsSame(i64)(same : (fn(lhs : &Self, rhs : &Self) -> bool)(lhs.* == rhs.*)));
+impl(i64, _SsSameSelf());
+_ss_same :: (fn(generic(T : Type), a : &T, b : &T, where(T <: _SsSameSelf)) -> bool)(a.same(b));
+// The prelude's parameterized operator traits as supertraits.
+_SsNumber :: trait(where(Self <: (Eq(Self), Ord(Self), Add(Self)(Output := Self))));
+_SsN :: struct(v : i32);
+derive(_SsN, Clone, Copy, Eq(_SsN), Ord(_SsN));
+impl(
+  _SsN,
+  Add(_SsN)(
+    Output : _SsN,
+    (+) : ((lhs, rhs) -> _SsN(v : (lhs.v + rhs.v)))
+  )
+);
+impl(_SsN, _SsNumber());
+impl(i32, _SsNumber());
+_ss_sum_max :: (fn(generic(T : Type), a : T, b : T, where(T <: _SsNumber)) -> bool)(
+  ((a + b) > a) && !(a == b)
+);
+// An associated-type constraint naming `Self` is read at the receiver too,
+// on a trait applied to another type (`Shl(u32)`) and on an unparameterized
+// one (`Neg`).
+_SsShifty :: trait(where(Self <: (Neg(Output := Self), Shl(u32)(Output := Self))));
+impl(_SsN, Neg(Output : _SsN, neg : (self -> _SsN(v : (i32(0) - self.v)))));
+impl(_SsN, Shl(u32)(Output : _SsN, (<<) : ((lhs, rhs) -> _SsN(v : (lhs.v * i32(2))))));
+impl(_SsN, _SsShifty());
+impl(_SsR, Neg(Output : i32, neg : (self -> (i32(0) - self.v))));
+comptime_expect_error(impl(_SsR, _SsShifty()), "required constraint \"Neg\" from trait \"_SsShifty\"'s where clause");
+_ss_shift_neg :: (fn(generic(T : Type), a : T, where(T <: _SsShifty)) -> T)((a << u32(1)).neg());
+// A type that does not implement the constraint at its own receiver is
+// rejected, naming the trait whose where clause requires it.
+_SsQ :: struct(x : i32);
+impl(_SsQ, _SsSame(i32)(same : (fn(lhs : &Self, rhs : &i32) -> bool)(lhs.x == rhs.*)));
+comptime_expect_error(impl(_SsQ, _SsSameSelf()), "rhs : &_SsQ) -> bool)\" from trait \"_SsSameSelf\"'s where clause");
+_SsR :: struct(v : i32);
+impl(_SsR, Add(_SsR)(Output : i32, (+) : ((lhs, rhs) -> (lhs.v + rhs.v))));
+derive(_SsR, Eq(_SsR), Ord(_SsR));
+comptime_expect_error(impl(_SsR, _SsNumber()), "rhs : _SsR) -> Output)\" from trait \"_SsNumber\"'s where clause");
+test("a supertrait clause over a parameterized trait applied to Self", {
+  assert(_ss_same(&_SsP(x : i32(1)), &_SsP(x : i32(1))), "_SsP's _SsSame(_SsP) through _SsSameSelf");
+  assert(!_ss_same(&i64(1), &i64(2)), "i64's _SsSame(i64) through _SsSameSelf");
+  assert(_ss_sum_max(_SsN(v : i32(1)), _SsN(v : i32(2))), "Eq, Ord and Add(Output := Self) at _SsN");
+  assert(_ss_sum_max(i32(1), i32(2)), "Eq, Ord and Add(Output := Self) at i32");
+  assert(_ss_shift_neg(_SsN(v : i32(3))).v == i32(-6), "Neg(Output := Self) and Shl(u32)(Output := Self) at _SsN");
+  comptime_assert(Type.impls(_SsP, _SsSameSelf), "_SsP implements _SsSameSelf");
+  comptime_assert(!Type.impls(_SsQ, _SsSameSelf), "_SsQ's _SsSame(i32) is not _SsSame(_SsQ)");
+});
