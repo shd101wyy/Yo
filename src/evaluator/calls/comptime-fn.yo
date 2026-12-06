@@ -55,7 +55,7 @@ pragma(Pragma.AllowUnsafe);
   in_def_time_trial
 } :: import("../context.yo");
 { evaluate_begin_expression } :: import("../exprs/begin.yo");
-{ note_ctfe_reference_params } :: import("../utils.yo");
+{ note_ctfe_reference_params, generic_bounds_census_on, gbc_unary_op_site } :: import("../utils.yo");
 { format_error_message, YoError } :: import("../../error.yo");
 { Exception } :: import("std/error");
 { reject_fn_pointer_future_result } :: import("../async/await-analysis.yo");
@@ -1026,6 +1026,23 @@ evaluate_comptime_fn_call :: (
     vai = (vai + usize(1));
   });
   if(!collect_ok, {
+    // The generic-bounds census: a unary operator on a value of a type
+    // variable fails here (its callee is a bare operator name).
+    if(generic_bounds_census_on(), {
+      match(
+        function_callee_expr,
+        .Some(gbc_ce) => {
+          if((arg_values.args.len() == usize(1)), {
+            match(
+              arg_values.args.get_cloned(usize(0)),
+              .Some(gbc_ae) => gbc_unary_op_site(gbc_ce, &gbc_ae.arg_type, caller_env, ctx),
+              .None => ()
+            )
+          });
+        },
+        .None => ()
+      )
+    });
     exn.throw(
       dyn(
         Box.new(
