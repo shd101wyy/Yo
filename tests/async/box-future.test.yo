@@ -45,6 +45,27 @@ test("boxes of different bodies fit one slot", {
   b := cond(flag => __yo_box_future_new(slow_two(io)), true => __yo_box_future_new(one(io)));
   assert(io.await(b) == i32(2), "the arm that ran");
 });
+/// Rejection 2 (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, E0630): an
+/// `Impl(Future(T))` slot holds one future, so two arms, a reassigned local
+/// and two returns of one function cannot give it two different ones.
+/// issues/fixed/cond-arms-with-different-impl-future-types-mix-c-pointer-types.md
+test("two different futures cannot flow into one Impl(Future) slot", {
+  (flag : bool) = true;
+  comptime_expect_error(io.await(cond(flag => slow_two(io), true => one(io))), "Two different futures flow into one `Impl(Future(i32))` slot");
+  comptime_expect_error(match(flag, true => one(io), false => slow_two(io)), "Two different futures");
+  comptime_expect_error({
+    mut(f) := one(io);
+    f = slow_two(io);
+  }, "Two different futures");
+  comptime_expect_error(
+    (fn(b : bool, io : Io) -> Impl(Future(i32)))({
+      if(b, return(one(io)));
+      return(slow_two(io));
+    }),
+    "Two different futures"
+  );
+  assert(io.await(cond(flag => one(io), true => one(io))) == i32(1), "one future in both arms");
+});
 test("a box that is never awaited is released", {
   _b := __yo_box_future_new(slow_two(io));
   assert(true, "dropped cold");
