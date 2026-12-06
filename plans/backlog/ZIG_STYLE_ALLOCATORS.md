@@ -3,7 +3,11 @@
 > **Trued 2026-11-07 (plans audit after VBD):** Status: BACKLOG (2026-10-21), updated 2026-11-07. A0 (interface v2: alignment, sized free) landed, and A2's `--allocator debug` landed as #1580. std/heap is not started and begins with phase C0 (§7), the root `global_allocator` declaration, moved here from ALLOCATOR_PLACEMENT step C when that plan landed (`plans/reference/ALLOCATOR_PLACEMENT.md`). The collector is deleted (decision 48 W6b). Read `with_allocator`/`new_in` as `alloc : .Some(a)`.
 
 **A6 built 2026-12-04 (v0.2.85):** `std/heap/pool.yo`'s `MemoryPool(T)`, as
-§3.10 now reads. The rest of the plan is not started.
+§3.10 now reads. **A1's first piece built the same day:** `AllocOps`,
+`Allocator.from` and `Allocator.from_raw` in `std/allocator.yo` (§8), every
+counting allocator in `tests/` and both manuals moved to them, and T6's grep
+gate (`scripts/check-allocator-tables.sh`). The rest of A1 (the `std/heap`
+allocators) and the rest of the plan are not started.
 
 **Status: BACKLOG — drafted 2026-10-21 at the maintainer's request** ("I
 was expecting we have real arena … I expect Yo to have all the kinds of
@@ -482,7 +486,7 @@ The first exists from phase A3; the second from A4.
 | --- | --- | --- | --- |
 | C0 | the root `global_allocator :: <value>` declaration and the `GlobalAlloc` trait; `std/heap/{system,mimalloc,tlsf,debug}.yo` as its first implementors; `--allocator` (compile and build), `--heap-size`, `--debug-heap` and `build.AllocatorKind` deleted (§7) | a seed that carries Generation A (Generation B declares `global_allocator` in `src/main.yo`) | §7.2 |
 | A0 | the allocator interface, version 2 (alignment; sized `free`) — already queued in `VALUES_BY_DEFAULT.md` §6 after V2b; this plan adds nothing to it | V2b | that item's tests |
-| A1 | `AllocOps`, `Allocator.from` and `Allocator.from_raw` in `std/allocator.yo` first (§8, added 2026-12-02). Then `std/heap/`, each allocator an `AllocOps` impl: `PageAllocator`, `FixedBufferAllocator` (+ the thread-safe variant, `StackFallbackAllocator`), `CAllocator`, `FailingAllocator`, `LoggingAllocator`, `ThreadSafeAllocator`; `FixedBufferAllocator` is new (`std/arena` was deleted 2026-10-24, nothing moves) | A0 for page alignment (the rest can land on version 1 with the 16-byte contract) | each allocator's unit tests; every existing counting-allocator test, moved to the doors; a cli-case under `--allocator fixed` using `CAllocator`; §8's gates: a local at `from` is E0923, a chunked build gives one table per implementor (TR3), no `AllocatorVTable(` literal outside `std/allocator.yo` and the one test of the raw literal |
+| A1 | `AllocOps`, `Allocator.from` and `Allocator.from_raw` in `std/allocator.yo` first (§8, added 2026-12-02; **built 2026-12-04**, with the tests and manuals moved and the grep gate). Then `std/heap/`, each allocator an `AllocOps` impl: `PageAllocator`, `FixedBufferAllocator` (+ the thread-safe variant, `StackFallbackAllocator`), `CAllocator`, `FailingAllocator`, `LoggingAllocator`, `ThreadSafeAllocator`; `FixedBufferAllocator` is new (`std/arena` was deleted 2026-10-24, nothing moves) | A0 for page alignment (the rest can land on version 1 with the 16-byte contract) | each allocator's unit tests; every existing counting-allocator test, moved to the doors; a cli-case under `--allocator fixed` using `CAllocator`; §8's gates: a local at `from` is E0923, a chunked build gives one table per implementor (TR3), no `AllocatorVTable(` literal outside `std/allocator.yo` and the one test of the raw literal |
 | A2 | `DebugAllocator`, `--allocator debug`, `yo test --allocator debug` (Z11) | Z4 for sites, optional | the leak gates in the tree switch to it; a double-free and a size-mismatch abort test |
 | A3 | `ArenaAllocator` over a backing allocator with the three reset modes; `TlsfAllocator` over a region | A1 | reset-while-live panics; `Arc` dropped on another thread into an arena chunk; TLSF's stress harness over a page block |
 | A4 | the real arena (§4): `std/heap/bump.yo`, `alloc` with `TrivialDrop`, `alloc_list`, `alloc_dropping` | REFERENCES_AND_ORIGINS N2 | a dangling arena handle is E0911 at `reset`, at drop and at return; a cycle among arena values frees with the chunks; a tokenizer benchmark against A3's `ArenaAllocator` and the global heap, numbers recorded here |
@@ -896,7 +900,11 @@ build the value from an impl, change no layout. T4 corrects one sentence of
 that direction. The maintainer adopted every §8.9 recommendation the same day. Nothing is
 built. A1 builds the allocator half. EX-3 of
 [`USER_DEFINED_IO_EXECUTORS`](USER_DEFINED_IO_EXECUTORS.md) builds the `Io`
-half, and that plan's §15 holds what is specific to `Io`.** The fact base is
+half, and that plan's §15 holds what is specific to `Io`.** **The allocator half is
+built (A1's first piece, 2026-12-04): `std/allocator.yo` declares `AllocOps`;
+the table is built in the private generic `_ops_table`, which infers `T` from
+the state's pointer (an explicit `T` argument is E0603) and casts `ctx` with
+`unsafe.cast` (§8.7, no null test).** The fact base is
 `origin/develop` `1a24acfbc`. *Judgment* marks an assessment.
 
 The maintainer asked, on 2026-12-02:

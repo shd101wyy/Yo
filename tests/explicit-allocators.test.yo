@@ -18,7 +18,7 @@ pragma(Pragma.SkipWasm32Wasi); // the threaded cases need pthreads
 pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
 { ArrayList } :: import("std/collections/array-list");
-{ GlobalAllocator } :: import("std/allocator");
+{ AllocOps, GlobalAllocator } :: import("std/allocator");
 { memcpy } :: import("std/libc/string");
 { Thread } :: import("std/thread");
 { AtomicUsize, MemoryOrder } :: import("std/sync/atomic");
@@ -27,42 +27,43 @@ pragma(Pragma.AllowUnsafe);
 { String, StringBuilder } :: import("std/string");
 // --- the counting allocator -------------------------------------------------
 // `live` is the number of blocks it holds right now. Single-threaded: a test
-// that shares an allocator across threads uses `_SHARED_VTABLE` below.
+// that shares an allocator across threads uses `_SHARED` below.
 _Counts :: struct(live : usize, allocs : usize, frees : usize, reallocs : usize, bytes : usize);
 derive(_Counts, Copy, Clone);
-_count_alloc :: (fn(ctx : ?*void, size : usize, align : usize) -> ?*void)({
-  c := (*_Counts)(ctx.unwrap());
-  unsafe(c.*.allocs = (c.*.allocs + usize(1)));
-  unsafe(c.*.live = (c.*.live + usize(1)));
-  unsafe(c.*.bytes = (c.*.bytes + size));
-  GlobalAllocator.malloc(size)
-});
-_count_realloc :: (fn(ctx : ?*void, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)({
-  c := (*_Counts)(ctx.unwrap());
-  unsafe(c.*.reallocs = (c.*.reallocs + usize(1)));
-  cond(
-    ptr.is_none() => {
-      unsafe(c.*.live = (c.*.live + usize(1)));
-    },
-    true => ()
-  );
-  GlobalAllocator.realloc(ptr, new_size)
-});
-_count_free :: (fn(ctx : ?*void, ptr : ?*void, size : usize, align : usize) -> unit)({
-  c := (*_Counts)(ctx.unwrap());
-  unsafe(c.*.frees = (c.*.frees + usize(1)));
-  cond(
-    ptr.is_some() => {
-      unsafe(c.*.live = (c.*.live - usize(1)));
-    },
-    true => ()
-  );
-  GlobalAllocator.free(ptr);
-});
-_COUNT_VTABLE := AllocatorVTable(alloc : _count_alloc, realloc : _count_realloc, free : _count_free);
+impl(
+  _Counts,
+  AllocOps(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
+      unsafe(state.*.allocs = (state.*.allocs + usize(1)));
+      unsafe(state.*.live = (state.*.live + usize(1)));
+      unsafe(state.*.bytes = (state.*.bytes + size));
+      GlobalAllocator.malloc(size)
+    }),
+    realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)({
+      unsafe(state.*.reallocs = (state.*.reallocs + usize(1)));
+      cond(
+        ptr.is_none() => {
+          unsafe(state.*.live = (state.*.live + usize(1)));
+        },
+        true => ()
+      );
+      GlobalAllocator.realloc(ptr, new_size)
+    }),
+    free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)({
+      unsafe(state.*.frees = (state.*.frees + usize(1)));
+      cond(
+        ptr.is_some() => {
+          unsafe(state.*.live = (state.*.live - usize(1)));
+        },
+        true => ()
+      );
+      GlobalAllocator.free(ptr);
+    })
+  )
+);
 _counts :: (fn() -> _Counts)(_Counts(live : usize(0), allocs : usize(0), frees : usize(0), reallocs : usize(0), bytes : usize(0)));
 // An `Allocator` over `c`, which must outlive every block it hands out.
-_counting :: (fn(c : *_Counts) -> Allocator)(Allocator(ctx : .Some((*void)(c)), vtable : addr_of(_COUNT_VTABLE)));
+_counting :: (fn(c : *_Counts) -> Allocator)(Allocator.from_raw(c));
 _Point :: struct(x : i32, y : i32);
 _Speak :: trait(speak : (fn(self : &Self) -> i32));
 _Dog :: struct(volume : i32);
@@ -152,27 +153,39 @@ test("A Dyn(Trait, Clone) over a placed Rc clones into its allocator, twice", {
 // cell's `alloc` with its own allocator as the thread scope, and the inner
 // box recursed until the stack overflowed
 // (issues/retired/2026-10-21-should-allocator-callbacks-run-outside-the-allocation-scope.md).
-_reent_alloc :: (fn(ctx : ?*void, size : usize, align : usize) -> ?*void)({
-  (inner : Box(Dyn(_Speak))) = dyn(Box.new(_Dog(volume : i32(1))));
-  assert(inner.*.speak() == i32(1), "the callback's own allocation");
-  c := (*_Counts)(ctx.unwrap());
-  unsafe(c.*.allocs = (c.*.allocs + usize(1)));
-  unsafe(c.*.live = (c.*.live + usize(1)));
-  GlobalAllocator.malloc(size)
-});
-_REENT_VTABLE := AllocatorVTable(alloc : _reent_alloc, realloc : _count_realloc, free : _count_free);
+// The reentrant allocator's state: the counts, behind their own type so it
+// can reuse `_Counts`' `realloc` and `free`.
+_Reent :: struct(c : _Counts);
+impl(
+  _Reent,
+  AllocOps(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
+      (inner : Box(Dyn(_Speak))) = dyn(Box.new(_Dog(volume : i32(1))));
+      assert(inner.*.speak() == i32(1), "the callback's own allocation");
+      unsafe(state.*.c.allocs = (state.*.c.allocs + usize(1)));
+      unsafe(state.*.c.live = (state.*.c.live + usize(1)));
+      GlobalAllocator.malloc(size)
+    }),
+    realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(
+      _Counts.realloc(addr_of(state.*.c), ptr, old_size, new_size, align)
+    ),
+    free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)(
+      _Counts.free(addr_of(state.*.c), ptr, size, align)
+    )
+  )
+);
 test("An allocator whose callbacks allocate places Rc, Arc and a Dyn clone without recursing", {
-  counts := _counts();
-  reent := Allocator(ctx : .Some((*void)(addr_of(counts))), vtable : addr_of(_REENT_VTABLE));
+  mut(counts) := _Reent(c : _counts());
+  reent := Allocator.from_raw(addr_of(counts));
   {
     r := Rc.new(i32(1), alloc : .Some(reent));
     a := Arc.new(i32(2), alloc : .Some(reent));
     (d : Box(Dyn(_Speak, Clone))) = dyn(Box.new(_Dog(volume : i32(3)), alloc : .Some(reent)));
     (e : Box(Dyn(_Speak, Clone))) = d.clone();
-    assert(counts.live == usize(4), `four placed cells: ${counts.live}`);
+    assert(counts.c.live == usize(4), `four placed cells: ${counts.c.live}`);
     assert((r.* + a.* + e.*.speak()) == i32(6), "payloads");
   };
-  assert(counts.live == usize(0), `all four went back: ${counts.live}`);
+  assert(counts.c.live == usize(0), `all four went back: ${counts.c.live}`);
 });
 // `Box`'s layout L2 (plans/reference/ALLOCATOR_PLACEMENT.md, "Related: `Box`'s
 // layout", VERDICTS-29): the placed bit is bit 0 of the handle's cell
@@ -334,30 +347,37 @@ test("Allocator.global round-trips and owns its blocks", {
 });
 // A thread-safe counter for the allocator two threads share: the counting
 // allocator above is not.
-_SHARED_LIVE := AtomicUsize.new(usize(0));
-_shared_alloc :: (fn(ctx : ?*void, size : usize, align : usize) -> ?*void)({
-  _SHARED_LIVE.fetch_add(usize(1), MemoryOrder.AcqRel);
-  GlobalAllocator.malloc(size)
-});
-_shared_realloc :: (fn(ctx : ?*void, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)({
-  cond(
-    ptr.is_none() => {
-      _SHARED_LIVE.fetch_add(usize(1), MemoryOrder.AcqRel);
-    },
-    true => ()
-  );
-  GlobalAllocator.realloc(ptr, new_size)
-});
-_shared_free :: (fn(ctx : ?*void, ptr : ?*void, size : usize, align : usize) -> unit)({
-  cond(
-    ptr.is_some() => {
-      _SHARED_LIVE.fetch_sub(usize(1), MemoryOrder.AcqRel);
-    },
-    true => ()
-  );
-  GlobalAllocator.free(ptr);
-});
-_SHARED_VTABLE := AllocatorVTable(alloc : _shared_alloc, realloc : _shared_realloc, free : _shared_free);
+// A static state: `Allocator.from(&_SHARED)` is the safe door, and the type
+// is `Sync` because its one field is an atomic.
+_Shared :: struct(live : AtomicUsize);
+impl(
+  _Shared,
+  AllocOps(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
+      unsafe(state.*.live.fetch_add(usize(1), MemoryOrder.AcqRel));
+      GlobalAllocator.malloc(size)
+    }),
+    realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)({
+      cond(
+        ptr.is_none() => {
+          unsafe(state.*.live.fetch_add(usize(1), MemoryOrder.AcqRel));
+        },
+        true => ()
+      );
+      GlobalAllocator.realloc(ptr, new_size)
+    }),
+    free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)({
+      cond(
+        ptr.is_some() => {
+          unsafe(state.*.live.fetch_sub(usize(1), MemoryOrder.AcqRel));
+        },
+        true => ()
+      );
+      GlobalAllocator.free(ptr);
+    })
+  )
+);
+_SHARED := _Shared(live : AtomicUsize.new(usize(0)));
 // Allocate and free 500 blocks through `a`.
 _churn :: (fn(a : Allocator) -> unit)({
   mut(blocks) := ArrayList(*void).new();
@@ -369,16 +389,75 @@ _churn :: (fn(a : Allocator) -> unit)({
   for(blocks, b => Allocator.free(.Some(b), usize(24), usize(8)));
 });
 test("An Allocator value crosses threads and every release comes back to it", {
-  a := Allocator(ctx : .None, vtable : addr_of(_SHARED_VTABLE));
+  a := Allocator.from(&_SHARED);
   t1 := Thread(unit).spawn(io => _churn(a));
   t2 := Thread(unit).spawn(io => _churn(a));
   t1.join();
   t2.join();
-  assert(_SHARED_LIVE.load(MemoryOrder.Acquire) == usize(0), `live after both workers: ${_SHARED_LIVE.load(MemoryOrder.Acquire)}`);
+  assert(_SHARED.live.load(MemoryOrder.Acquire) == usize(0), `live after both workers: ${_SHARED.live.load(MemoryOrder.Acquire)}`);
   g := Allocator.global();
   t3 := Thread(unit).spawn(io => _churn(g));
   t3.join();
 });
+// ===== The doors: `Allocator.from` and `Allocator.from_raw` (plans/backlog/ZIG_STYLE_ALLOCATORS.md §8) =====
+// A second implementor, and one whose type is not `Sync` (a raw pointer field).
+_Plain :: struct(n : usize);
+impl(
+  _Plain,
+  AllocOps(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)(GlobalAllocator.aligned_alloc(align, size)),
+    realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(.None),
+    free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)(GlobalAllocator.aligned_free(ptr))
+  )
+);
+_Unsync :: struct(p : ?*void);
+impl(
+  _Unsync,
+  AllocOps(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)(GlobalAllocator.aligned_alloc(align, size)),
+    realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(.None),
+    free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)(GlobalAllocator.aligned_free(ptr))
+  )
+);
+_PLAIN := _Plain(n : usize(0));
+mut(_MUT_PLAIN) := _Plain(n : usize(0));
+_UNSYNC := _Unsync(p : .None);
+test("Allocator.from gives one table per implementor, shared with from_raw", {
+  a := Allocator.from(&_SHARED);
+  assert(a.same(Allocator.from(&_SHARED)), "two values over one static state are the same allocator");
+  p := Allocator.from(&_PLAIN);
+  assert(!a.same(p), "two states are two allocators");
+  assert(a.vtable != p.vtable, "two implementors have two tables");
+  mut(local) := _Plain(n : usize(1));
+  r := Allocator.from_raw(addr_of(local));
+  assert(r.vtable == p.vtable, "from_raw uses the implementor's one table");
+  assert(!r.same(p), "a different state is a different allocator");
+  blk := r.alloc(usize(16), usize(16)).unwrap();
+  assert(Allocator.owner_of(blk).same(r), "a block from from_raw's value is owned by it");
+  Allocator.free(.Some(blk), usize(16), usize(16));
+  b := Box.new(i64(5), alloc : .Some(r));
+  assert(b.* == i64(5), "a Box placed through from_raw's value");
+});
+// The safe door takes a static, `Sync` state only.
+comptime_expect_error(
+  (fn() -> unit)({
+    local := _Plain(n : usize(0));
+    _a := Allocator.from(&local);
+  }),
+  "its type is declared over the empty origin `static`"
+);
+comptime_expect_error(
+  (fn() -> unit)({
+    _a := Allocator.from(&_MUT_PLAIN);
+  }),
+  "a mutable module-level binding"
+);
+comptime_expect_error(
+  (fn() -> unit)({
+    _a := Allocator.from(&_UNSYNC);
+  }),
+  "does not implement required trait Sync"
+);
 // ===== clone_in: a copy placed explicitly (plans/reference/ALLOCATOR_PLACEMENT.md B2a) =====
 test("clone_in places a copy in the allocator it names, wherever the source lives", {
   counts := _counts();
@@ -489,35 +568,37 @@ _ledger_put :: (fn(l : *_Ledger, p : ?*void, size : usize, align : usize) -> uni
   unsafe(l.*.n = (l.*.n + usize(1)));
   unsafe(l.*.live = (l.*.live + usize(1)));
 });
-_ledger_alloc :: (fn(ctx : ?*void, size : usize, align : usize) -> ?*void)({
-  l := (*_Ledger)(ctx.unwrap());
-  p := GlobalAllocator.aligned_alloc(align, size);
-  if(p.is_some(), _ledger_put(l, p, size, align));
-  p
-});
-_ledger_realloc :: (fn(ctx : ?*void, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)({
-  l := (*_Ledger)(ctx.unwrap());
-  q := GlobalAllocator.aligned_alloc(align, new_size);
-  match(
-    q,
-    .Some(qp) => {
-      n := cond((old_size < new_size) => old_size, true => new_size);
-      // SAFETY: `ptr` holds `old_size` bytes (the ledger checks it), `qp`
-      // `new_size`.
-      unsafe(memcpy(qp, ptr.unwrap(), n));
-      _ledger_take(l, ptr, old_size, align);
+impl(
+  _Ledger,
+  AllocOps(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
+      p := GlobalAllocator.aligned_alloc(align, size);
+      if(p.is_some(), _ledger_put(state, p, size, align));
+      p
+    }),
+    realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)({
+      q := GlobalAllocator.aligned_alloc(align, new_size);
+      match(
+        q,
+        .Some(qp) => {
+          n := cond((old_size < new_size) => old_size, true => new_size);
+          // SAFETY: `ptr` holds `old_size` bytes (the ledger checks it), `qp`
+          // `new_size`.
+          unsafe(memcpy(qp, ptr.unwrap(), n));
+          _ledger_take(state, ptr, old_size, align);
+          GlobalAllocator.aligned_free(ptr);
+          _ledger_put(state, q, new_size, align);
+        },
+        .None => ()
+      );
+      q
+    }),
+    free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)({
+      _ledger_take(state, ptr, size, align);
       GlobalAllocator.aligned_free(ptr);
-      _ledger_put(l, q, new_size, align);
-    },
-    .None => ()
-  );
-  q
-});
-_ledger_free :: (fn(ctx : ?*void, ptr : ?*void, size : usize, align : usize) -> unit)({
-  _ledger_take((*_Ledger)(ctx.unwrap()), ptr, size, align);
-  GlobalAllocator.aligned_free(ptr);
-});
-_LEDGER_VTABLE := AllocatorVTable(alloc : _ledger_alloc, realloc : _ledger_realloc, free : _ledger_free);
+    })
+  )
+);
 _new_ledger :: (fn() -> _Ledger)(
   _Ledger(
     recs : GlobalAllocator.calloc(_LEDGER_CAP, size_of(_Rec)),
@@ -530,7 +611,7 @@ _new_ledger :: (fn() -> _Ledger)(
 );
 test("Every release tells the allocator the size and alignment the block was allocated with", {
   mut(ledger) := _new_ledger();
-  a := Allocator(ctx : .Some((*void)(addr_of(ledger))), vtable : addr_of(_LEDGER_VTABLE));
+  a := Allocator.from_raw(addr_of(ledger));
   placed := Option(Allocator).Some(a);
   {
     p := Rc.new(_Point(x : i32(3), y : i32(4)), alloc : placed);
@@ -576,7 +657,7 @@ test("Every release tells the allocator the size and alignment the block was all
 });
 test("Allocator.alloc places an over-aligned block and keeps it aligned across realloc", {
   mut(ledger) := _new_ledger();
-  a := Allocator(ctx : .Some((*void)(addr_of(ledger))), vtable : addr_of(_LEDGER_VTABLE));
+  a := Allocator.from_raw(addr_of(ledger));
   p := a.alloc(usize(100), usize(256)).unwrap();
   assert((_addr(.Some(p)) % usize(256)) == usize(0), "256-aligned");
   assert(ledger.max_align == usize(256), "the raw block was asked for the alignment");
@@ -617,53 +698,55 @@ _pool_class :: (fn(size : usize) -> usize)(
     true => _POOL_CLASSES
   )
 );
-_pool_alloc :: (fn(ctx : ?*void, size : usize, align : usize) -> ?*void)({
-  pl := (*_Pool)(ctx.unwrap());
-  c := _pool_class(size);
-  cond(
-    ((c == _POOL_CLASSES) || (align > usize(16))) => {
-      unsafe(pl.*.refused = (pl.*.refused + usize(1)));
-      .None
-    },
-    true => {
-      unsafe(pl.*.allocs(c) = (pl.*.allocs(c) + usize(1)));
-      match(
-        unsafe(pl.*.heads(c)),
-        .Some(h) => {
-          // SAFETY: a free block's first word is the next free block.
-          unsafe(pl.*.heads(c) = (*?*void)(h).*);
-          .Some(h)
+impl(
+  _Pool,
+  AllocOps(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
+      c := _pool_class(size);
+      cond(
+        ((c == _POOL_CLASSES) || (align > usize(16))) => {
+          unsafe(state.*.refused = (state.*.refused + usize(1)));
+          .None
         },
-        .None => GlobalAllocator.malloc(usize(64) << c)
+        true => {
+          unsafe(state.*.allocs(c) = (state.*.allocs(c) + usize(1)));
+          match(
+            unsafe(state.*.heads(c)),
+            .Some(h) => {
+              // SAFETY: a free block's first word is the next free block.
+              unsafe(state.*.heads(c) = (*?*void)(h).*);
+              .Some(h)
+            },
+            .None => GlobalAllocator.malloc(usize(64) << c)
+          )
+        }
       )
-    }
-  )
-});
-_pool_free :: (fn(ctx : ?*void, ptr : ?*void, size : usize, align : usize) -> unit)({
-  pl := (*_Pool)(ctx.unwrap());
-  c := _pool_class(size);
-  unsafe(pl.*.frees(c) = (pl.*.frees(c) + usize(1)));
-  // SAFETY: `ptr` is a block of class `c` (the size says so), at least a word.
-  unsafe((*?*void)(ptr.unwrap()).* = pl.*.heads(c));
-  unsafe(pl.*.heads(c) = ptr);
-});
-_pool_realloc :: (fn(ctx : ?*void, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(
-  cond(
-    (_pool_class(old_size) == _pool_class(new_size)) => ptr,
-    true => match(
-      _pool_alloc(ctx, new_size, align),
-      .Some(q) => {
-        n := cond((old_size < new_size) => old_size, true => new_size);
-        // SAFETY: distinct blocks of at least `n` bytes.
-        unsafe(memcpy(q, ptr.unwrap(), n));
-        _pool_free(ctx, ptr, old_size, align);
-        .Some(q)
-      },
-      .None => .None
-    )
+    }),
+    realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(
+      cond(
+        (_pool_class(old_size) == _pool_class(new_size)) => ptr,
+        true => match(
+          _Pool.alloc(state, new_size, align),
+          .Some(q) => {
+            n := cond((old_size < new_size) => old_size, true => new_size);
+            // SAFETY: distinct blocks of at least `n` bytes.
+            unsafe(memcpy(q, ptr.unwrap(), n));
+            _Pool.free(state, ptr, old_size, align);
+            .Some(q)
+          },
+          .None => .None
+        )
+      )
+    ),
+    free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)({
+      c := _pool_class(size);
+      unsafe(state.*.frees(c) = (state.*.frees(c) + usize(1)));
+      // SAFETY: `ptr` is a block of class `c` (the size says so), at least a word.
+      unsafe((*?*void)(ptr.unwrap()).* = state.*.heads(c));
+      unsafe(state.*.heads(c) = ptr);
+    })
   )
 );
-_POOL_VTABLE := AllocatorVTable(alloc : _pool_alloc, realloc : _pool_realloc, free : _pool_free);
 test("A header-free pool allocator frees by the size it is given", {
   mut(pool) := _Pool(
     heads : Array(?*void, 4)(.None, .None, .None, .None),
@@ -671,7 +754,7 @@ test("A header-free pool allocator frees by the size it is given", {
     frees : Array(usize, 4)(usize(0), usize(0), usize(0), usize(0)),
     refused : usize(0)
   );
-  a := Allocator(ctx : .Some((*void)(addr_of(pool))), vtable : addr_of(_POOL_VTABLE));
+  a := Allocator.from_raw(addr_of(pool));
   placed := Option(Allocator).Some(a);
   mut(round) := usize(0);
   while(round < usize(3), {

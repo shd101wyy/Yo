@@ -247,6 +247,36 @@ _GLOBAL_VTABLE := AllocatorVTable(
   realloc : _global_realloc,
   free : _global_free
 );
+/// The calls behind an `Allocator`, one per `AllocatorVTable` entry with the
+/// same labels and contract, on the allocator's state: `state : *Self` where
+/// the entry has `ctx`. Implementing it needs `pragma(Pragma.AllowUnsafe)`,
+/// because the receiver is a raw pointer. `Allocator.from` and
+/// `Allocator.from_raw` build the `Allocator` value from an implementor, so no
+/// table is written by hand
+/// (`plans/backlog/ZIG_STYLE_ALLOCATORS.md` §8).
+AllocOps :: trait(
+  alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void),
+  realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void),
+  free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)
+);
+// The table of an `AllocOps` implementor: one static `AllocatorVTable` per
+// `T` (inferred from the state's pointer, which is otherwise unused),
+// because the generic body is specialized per type and the `::` value in it
+// is a C static. Each entry casts `ctx` back to `*T` and calls the
+// impl's method. The doors never store `.None` in `ctx`, so the cast is
+// unchecked. (Built in a generic function, not a comptime one:
+// issues/2026-12-02-a-closure-in-a-comptime-function-that-names-its-type-parameter-emits-the-parameter-unresolved.md.)
+_ops_table :: (fn(generic(T : Type), state : *T, where(T <: AllocOps)) -> *AllocatorVTable)({
+  table :: AllocatorVTable(
+    alloc : ((ctx : ?*void, size : usize, align : usize) -> T.alloc(unsafe.cast(&ctx, *T), size, align)),
+    realloc : (
+      (ctx : ?*void, ptr : ?*void, old_size : usize, new_size : usize, align : usize) ->
+        T.realloc(unsafe.cast(&ctx, *T), ptr, old_size, new_size, align)
+    ),
+    free : ((ctx : ?*void, ptr : ?*void, size : usize, align : usize) -> T.free(unsafe.cast(&ctx, *T), ptr, size, align))
+  );
+  addr_of(table)
+});
 // The owner record of a block `Allocator.alloc` returned.
 _prefix_of :: (fn(ptr : *void) -> *_AllocPrefix)(
   // SAFETY: `ptr` came from `Allocator.alloc`/`realloc`, which returned
@@ -274,6 +304,28 @@ impl(
   /// owner prefix like any other; the global allocator's own static surface
   /// (`GlobalAllocator`) never does.
   global : (fn() -> Allocator)(Allocator(ctx : .None, vtable : addr_of(_GLOBAL_VTABLE))),
+  /// The `Allocator` over a state that lives for the whole program: a
+  /// module-level `::` or unmarked `:=` binding (`Allocator.from(&STATE)`).
+  /// A local is rejected (E0923), and so is a `mut` module-level binding
+  /// (E0916). `T` must be `Sync`, because an `Allocator` is `Send` and
+  /// `Sync` and a block may be freed on any thread. The value carries the
+  /// state's address and `T`'s table; two calls for one state give values
+  /// that are `same`.
+  from : (fn(generic(T : Type), state : &(T, static), where(T <: (AllocOps, Sync))) -> Allocator)({
+    // `&(T, static)` reaches C as a pointer, so this is the state's own
+    // address.
+    p := addr_of(state.*);
+    Allocator(ctx : .Some((*void)(p)), vtable : _ops_table(p))
+  }),
+  /// The `Allocator` over a state reached through a raw pointer, for a state
+  /// that is not static (a local, a field). Nothing is checked: the state
+  /// must outlive every block it hands out and every copy of the value, must
+  /// not move while either exists, and must make its calls thread-safe if a
+  /// block or the value can reach another thread
+  /// (`plans/reference/ALLOCATOR_PLACEMENT.md` §11.1).
+  from_raw : (fn(generic(T : Type), state : *T, where(T <: AllocOps)) -> Allocator)(
+    Allocator(ctx : .Some((*void)(state)), vtable : _ops_table(state))
+  ),
   /// Allocate `size` bytes owned by this allocator, aligned to `align` (and
   /// to at least 16). `.None` on failure, including an `align` that is not a
   /// power of two and a size too large to carry the prefix. Release with
@@ -338,6 +390,7 @@ export(
   Layout,
   layout_of,
   AllocError,
+  AllocOps,
   GlobalAllocator,
   ALLOC_PREFIX_SIZE
 );
