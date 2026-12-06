@@ -430,7 +430,7 @@ c := Rc.clone(w); // Rc(i32).clone(w)
 
 ### Associated constants
 
-An `impl` may declare a plain value member beside its methods. It is read off the type, and a generic body can read it off a type parameter. The integer types carry `MIN`, `MAX` and `BITS` this way (`u8.MAX`, `i16.MIN`, `u64.BITS`).
+An `impl` may declare a plain value member beside its methods. It is read off the type, and a generic body can read it off a type parameter. A trait can declare one as well: the integer types carry `MIN`, `MAX` and `BITS` through the `Integer` trait (`u8.MAX`, `i16.MIN`, `u64.BITS`).
 
 A constant declared as a TRAIT member can also appear in a type position of a signature, such as an `Array` length, computed or bare; the projection is resolved for each instantiation. An inherent constant does not resolve in that position yet (`issues/an-inherent-associated-constant-does-not-resolve-as-an-array-length.md`), which is why the prelude declares `BYTES`, the length behind `to_be_bytes`, through its `ByteWidth` trait.
 

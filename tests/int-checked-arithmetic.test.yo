@@ -373,9 +373,9 @@ test("byte conversions round-trip and respect endianness", {
   assert(nb(usize(3)) == u8(255), "i32(-1) is all ones, last byte");
 });
 // === BITS, the shifts it makes expressible, and the remaining arithmetic ===
-// `BITS` is an associated constant beside `MIN`/`MAX`, which is what lets the
-// six shift methods be ONE `where(T <: Integer)` blanket impl instead of ten
-// copies. The width-dependent BIT batteries above stay per-type for a
+// `BITS` is a member of the `Integer` trait beside `MIN`/`MAX`, which is what
+// lets the six shift methods be ONE `where(T <: Integer)` blanket impl instead
+// of ten copies. The width-dependent BIT batteries above stay per-type for a
 // different reason: they need the receiver widened through its own unsigned
 // type, which a blanket body cannot spell.
 test("BITS reports each type's width", {
@@ -429,6 +429,39 @@ test("overflowing_shl and overflowing_shr flag a reduced count", {
   // Discarding set bits is NOT an overflow here — Rust agrees.
   d := i32.MAX.overflowing_shl(u32(1));
   assert(d.1 == false, "losing bits off the top is not flagged");
+});
+// GENERIC_CONTRACT_MODEL GCM-1b: every integer also shifts by a `u32` count,
+// the one count type `Integer` requires, and `MIN`/`MAX`/`BITS` are read
+// through the bound.
+_shl_shr_u32 :: (fn(generic(T : Type), x : T, n : u32, where(T <: Integer)) -> T)((x << n) >> n);
+_not_bound :: (fn(generic(T : Type), x : T, where(T <: Integer)) -> T)(~x);
+_max_bound :: (fn(generic(T : Type), x : T, where(T <: Integer)) -> T)(T.MAX);
+_bits_bound :: (fn(generic(T : Type), x : T, where(T <: Integer)) -> u32)(T.BITS);
+test("every integer shifts by a u32 count, and Integer carries MIN, MAX and BITS", {
+  (n : u32) = u32(3);
+  assert((i8(1) << n) == i8(8), "i8");
+  assert((i16(1) << n) == i16(8), "i16");
+  assert((i32(1) << n) == i32(8), "i32");
+  assert((i64(1) << n) == i64(8), "i64");
+  assert((isize(1) << n) == isize(8), "isize");
+  assert((u8(1) << n) == u8(8), "u8");
+  assert((u16(1) << n) == u16(8), "u16");
+  assert((u32(1) << n) == u32(8), "u32");
+  assert((u64(1) << n) == u64(8), "u64");
+  assert((usize(1) << n) == usize(8), "usize");
+  assert((i8(-64) >> n) == i8(-8), "a signed >> by a u32 count is arithmetic");
+  assert((u8(128) >> n) == u8(16), "an unsigned >> by a u32 count is logical");
+  // The receiver's own type stays a count too, and an untyped literal count
+  // still takes the receiver's type.
+  assert((i8(1) << i8(3)) == i8(8), "a Self count");
+  assert((i8(1) << 3) == i8(8), "a literal count");
+  assert(_shl_shr_u32(i32(5), u32(2)) == i32(5), "a bounded body shifts by u32");
+  assert(_shl_shr_u32(u8(5), u32(2)) == u8(5), "at every width");
+  assert(_not_bound(u8(0)) == u8(255), "BitNot comes from the bound");
+  assert(_max_bound(i16(0)) == i16(32767), "MAX comes from the bound");
+  assert(_bits_bound(u64(0)) == u32(64), "BITS comes from the bound");
+  assert(i64.MIN == i64(-9223372036854775808), "the constants read off the type");
+  assert(isize.MIN < isize(0), "isize.MIN is negative at the target width");
 });
 test("wrapping_pow and overflowing_pow", {
   assert(i32(2).wrapping_pow(u32(10)) == i32(1024), "2^10");
