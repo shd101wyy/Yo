@@ -2208,7 +2208,7 @@ macro_signature_error :: (fn(tok : &Token, form : &String) -> YoError)(
   with_code(
     format_error_message_with_help(
       tok,
-      `Yo has no macro functions: a function cannot take an argument as unevaluated code or return code that replaces its call. ${form} is not part of a function signature.`,
+      `${form} is not part of a function signature: Yo has no macro functions. A function cannot take an argument as unevaluated code or return code that replaces its call.`,
       Option(String).Some(String.from("Write a function for a value computed from its arguments; for an operand that is evaluated only when it is needed, a closure parameter, or a `cond` or `match` arm at the call site. A new control form is a builtin, added to the compiler."))
     ),
     E_MACRO_SIGNATURE
@@ -2224,17 +2224,17 @@ _is_macro_param_label :: (fn(e : &AstExpr) -> bool)(
 /// `...((quote(name) : T))`.
 _reject_macro_variadic :: (fn(e : &AstExpr, exn : Exception) -> unit)(
   if(_is_macro_param_label(e), {
-    exn.throw(dyn(Box.new(macro_signature_error(ast_expr_token(e), String.from("a `quote(...)` variadic parameter")))));
+    exn.throw(dyn(Box.new(macro_signature_error(ast_expr_token(e), String.from("A `quote(...)` variadic parameter")))));
   })
 );
 /// E0011 for a macro function's result in a return slot: `unquote(...)`, the
 /// code that replaced the call, or `quote(...)` on the label or the type.
 _reject_macro_result :: (fn(e : &AstExpr, exn : Exception) -> unit)({
   if(ast_expr_is_fn_call_of(e, "unquote", Option(usize).None), {
-    exn.throw(dyn(Box.new(macro_signature_error(ast_expr_token(e), String.from("an `-> unquote(...)` result")))));
+    exn.throw(dyn(Box.new(macro_signature_error(ast_expr_token(e), String.from("An `-> unquote(...)` result")))));
   });
   if(ast_expr_is_fn_call_of(e, BK_QUOTE, Option(usize).None), {
-    exn.throw(dyn(Box.new(macro_signature_error(ast_expr_token(e), String.from("an `-> quote(...)` result")))));
+    exn.throw(dyn(Box.new(macro_signature_error(ast_expr_token(e), String.from("An `-> quote(...)` result")))));
   });
 });
 /// A borrow in a result slot: the internal `__yo_mut(T)` / `__yo_imm(T)`,
@@ -2500,7 +2500,7 @@ evaluate_function_parameter :: (
       });
       // A macro function's parameter: E0011.
       if(_is_macro_param_label(&lhs_mut), {
-        exn.throw(dyn(Box.new(macro_signature_error(ast_expr_token(&lhs_mut), String.from("a `quote(...)` parameter")))));
+        exn.throw(dyn(Box.new(macro_signature_error(ast_expr_token(&lhs_mut), String.from("A `quote(...)` parameter")))));
       });
       if(!ast_expr_is_atom(&lhs_mut) || !is_valid_variable_name(&lhs_mut), {
         exn.throw(
