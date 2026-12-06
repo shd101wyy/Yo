@@ -183,7 +183,9 @@ It is not a general speedup: the global allocator (mimalloc) is already fast
 on its fast path, so measure before expecting a win.
 
 std ships no arena or fixed-buffer allocator: write the allocator you need as
-in [Writing your own allocator](#writing-your-own-allocator).
+in [Writing your own allocator](#writing-your-own-allocator). For many values of
+one type handled through raw pointers, `MemoryPool(T)` recycles equal slots
+([A pool for one type](#a-pool-for-one-type-memorypool)).
 
 ## Threads and async tasks
 
@@ -329,6 +331,58 @@ no allocator; they take the size and alignment the block was allocated with,
 which they pass on to it. Never pass them a pointer that did not come from
 `Allocator.alloc`/`realloc`, or a size or alignment other than the block's,
 and never release such a block with `GlobalAllocator.free`.
+
+## A pool for one type: `MemoryPool`
+
+`std/heap/pool`'s `MemoryPool(T)` is Zig's `std.heap.MemoryPool`: equal slots
+for values of one type, with no header per item. `create(v)` moves `v` into a
+free slot and returns its address as a `*T`; `destroy(p)` drops the value in
+place and puts the slot back, and the next `create` reuses it. Both are O(1).
+The items are raw pointers, so the file needs `pragma(Pragma.AllowUnsafe);`:
+
+```yo
+pragma(Pragma.AllowUnsafe);
+{ println } :: import("std/fmt");
+{ AllocError } :: import("std/allocator");
+{ MemoryPool } :: import("std/heap/pool");
+
+Node :: struct(value : i64, next : ?*void);
+
+two_nodes :: (fn() -> Result(unit, AllocError))({
+  mut(pool) := try(MemoryPool(Node).bounded(usize(2)));
+  a := try(pool.create(Node(value : i64(1), next : .None)));
+  b := try(pool.create(Node(value : i64(2), next : .Some((*void)(a)))));
+  full := pool.create(Node(value : i64(3), next : .None));
+  println(`${full.is_err()} ${pool.live()}`); // true 2
+  pool.destroy(b);
+  pool.destroy(a);
+  .Ok(())
+});
+
+main :: (fn() -> unit)({
+  match(two_nodes(), .Ok(_) => (), .Err(_) => println("out of memory"));
+});
+export(main);
+```
+
+| Call | What it does |
+| --- | --- |
+| `MemoryPool(T).new(alloc : .Some(a))` | An empty pool that grows by chunks from `a` (the global allocator without the argument): 8 slots first, then each chunk doubles the pool. |
+| `MemoryPool(T).bounded(n, alloc : .Some(a))` | A pool of exactly `n` slots, taken from `a` now; it never grows. `.Err(AllocError.OutOfMemory)` when the chunk is refused. |
+| `pool.create(v)` | Moves `v` into a free slot: `Result(*T, AllocError)`. `.Err(AllocError.OutOfMemory)` when a bounded pool is full or the backing allocator refuses a chunk; `v` is then dropped. |
+| `pool.destroy(p)` | Drops the value at `p` and frees its slot. `p` must come from this pool's `create` and not be destroyed yet. |
+| `pool.live()`, `pool.capacity()` | Items created and not destroyed; slots held, live or free. |
+
+- **A slot is the item.** It is `size_of(T)` bytes, at least a pointer wide,
+  so consecutive items sit back to back. A free slot holds the free list's
+  link. Each chunk carries one small header and its allocator's owner prefix.
+- **Items die before the pool.** Dropping the pool while an item is live
+  panics. The drop returns every chunk to the backing allocator. Moving the
+  pool does not move its items.
+- **Single-threaded.** `create` and `destroy` take `&mut self`. The pool is
+  `Send` when `T` is.
+- **Not an `Allocator`.** A pool has no `allocator()` method, so a `Box` or a
+  container cannot be placed in it.
 
 ## Debugging: the leak report
 
