@@ -25,7 +25,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { replace } :: import("std/mem");
 { RefCell } :: import("std/sync/refcell");
-{ ensure_cache_layout, is_v2_integrity } :: import("./cache.yo");
+{ ensure_cache_layout, is_v2_integrity, same_remote } :: import("./cache.yo");
 { join_all } :: import("std/async");
 {
   fetch_package,
@@ -878,7 +878,7 @@ choose_ref :: (
 /// Does the lock's `entry` (a `git+url#ref` record) still satisfy `reqs`? A
 /// version tag must fit every range; an exact pin must be the recorded ref.
 locked_entry_satisfies :: (fn(entry : &LockEntry, url : &String, reqs : &ArrayList(Requirement)) -> bool)({
-  if(!entry.is_git() || (entry.url() != url.*), return(false));
+  if(!entry.is_git() || !same_remote(entry.url(), url), return(false));
   ref_ := entry.ref();
   (i : usize) = usize(0);
   while(i < reqs.len(), {
@@ -1056,7 +1056,7 @@ _add_requirement :: (
       same := cond(
         (existing.is_path != is_path) => false,
         is_path => (existing.dir == dir),
-        true => ((existing.url == url) && (existing.subdir == subdir))
+        true => (same_remote(&existing.url, &url) && (existing.subdir == subdir))
       );
       if(!same, {
         first_via := if(existing.requirements.len() > usize(0), existing.requirements(usize(0)).requirer.clone(), String.from("<root>"));
@@ -1172,7 +1172,7 @@ _refresh_requested :: (fn(state : &Rc(_State), name : &String) -> bool)(
 _cached_text :: (fn(keys : &ArrayList(String), values : &ArrayList(String), key : &String) -> Option(String))({
   (i : usize) = usize(0);
   while(i < keys.len(), {
-    if(keys(i) == key.*, {
+    if(same_remote(&keys(i), key), {
       return(Option(String).Some(values(i).clone()));
     });
     i = (i + usize(1));
