@@ -88,7 +88,10 @@ trial that fails is often a false positive the test runner compiles fine.
 
 `tests/cli-cases/fix-future-io-row-reports-a-test-body-whose-trial-evaluation-fails` pins the fixed
 behaviour: the test is reported, the three sites before its error are rewritten, the await and the spawn
-after it keep their second argument, and the run exits non-zero.
+after it keep their second argument, and the run exits non-zero. With the stage 1 built from `802d043eb`:
+rc 1, `the trial evaluation of test "a body whose trial evaluation fails" fails here (Variable
+"no_such_function" not found.); nothing after that point is evaluated, so an await or spawn there is
+left as it is; rewrite it by hand`, `made 3 edit(s) in 1 file(s)`.
 
 Before the fix, with a stage 1 of `ff6cb6be8` (the tool without this report), the same fixture gives
 "made 3 edit(s) in 1 file(s)", rc 0, and no report.

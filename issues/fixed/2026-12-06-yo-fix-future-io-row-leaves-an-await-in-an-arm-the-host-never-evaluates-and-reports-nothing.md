@@ -114,5 +114,6 @@ call: its bundle's type is unknown until the arm is evaluated.
 
 `tests/cli-cases/fix-future-io-row-reports-an-await-in-an-arm-no-evaluation-reaches`: an await in an
 `if(false, ...)` arm (false on every host) is reported and left as it is, the three evaluated sites are
-rewritten, rc 1. With the v0.2.84 seed the same fixture gives "made 3 edit(s) in 1 file(s)", rc 0, and the
+rewritten, rc 1 (with the stage 1 built from `802d043eb`: the report, then `made 3 edit(s) in 1
+file(s)`). With the v0.2.84 seed the same fixture gives "made 3 edit(s) in 1 file(s)", rc 0, and the
 await keeps its second argument.
