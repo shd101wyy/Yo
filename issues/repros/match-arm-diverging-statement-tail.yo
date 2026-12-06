@@ -1,0 +1,34 @@
+//! Reproducer of issues/2026-12-06-a-match-arm-block-whose-last-statement-diverges-leaves-its-tail-unevaluated-and-codegen-voids-the-function.md:
+//! a `match` arm block whose `if` continues or returns on every path, then a tail value.
+{ println } :: import("std/fmt");
+{ ArrayList } :: import("std/collections/array-list");
+
+found :: (fn(xs : &ArrayList(i32)) -> i32)({
+  mut(i) := usize(0);
+  while(i < xs.len(), {
+    x := xs.get_cloned(i);
+    i = (i + usize(1));
+    v := match(
+      x,
+      .Some(n) => n,
+      .None => {
+        if(i == usize(1), {
+          continue;
+        }, {
+          return(i32(-1));
+        });
+        i32(7)
+      }
+    );
+    println(&v);
+    return(v);
+  });
+  i32(0)
+});
+
+main :: (fn() -> unit)({
+  mut(xs) := ArrayList(i32).new();
+  xs.push(i32(9));
+  println(&found(&xs));
+});
+export(main);
