@@ -197,14 +197,14 @@ test("aborting a task leaves a task it joins running", {
   });
   hs := io.spawn(shared);
   // The waiter owns the handle: `join` consumes it (§3.13 A3).
-  waiter := io.async({ hs }(io : Io) => io.await(hs.join(io), io));
-  hw := io.spawn(waiter, io);
-  io.await(yield_now(io), io);
+  waiter := io.async({ hs }(io : Io) => io.await(hs.join(io)));
+  hw := io.spawn(waiter);
+  io.await(yield_now(io));
   hw.abort();
   // Aborting the waiter aborted its join, which dropped the handle: the
   // joined task is detached and keeps running.
   assert(hw.await(io).is_none(), "the waiter reads .None");
-  io.await(sleep(u64(60), io), io);
+  io.await(sleep(u64(60), io));
   assert(ran.*.with(cur => cur.*), "the joined task's body ran to the end");
 });
 // ---------------------------------------------------------------------------
@@ -245,14 +245,14 @@ test("a second await of a JoinHandle is E0901", {
   );
   comptime_expect_error(
     _jh_copy :: (fn(io : Io) -> i32)({
-      h := io.spawn(io.async((io : Io) => i32(1)), io);
+      h := io.spawn(io.async((io : Io) => i32(1)));
       g := h;
       _b := h.is_finished();
       match(g.await(io), .Some(v) => v, .None => i32(0))
     }),
     "use of moved value"
   );
-  h := io.spawn(io.async((io : Io) => i32(3)), io);
+  h := io.spawn(io.async((io : Io) => i32(3)));
   assert(h.is_finished(), "the borrowing reads leave the handle usable");
   assert(h.state() == FutureState.Completed, "state borrows");
   assert(match(h.await(io), .Some(v) => (v == i32(3)), .None => false), "the one await reads the result");
@@ -261,13 +261,13 @@ test("a handle moved into join cannot be used after it", {
   comptime_expect_error(
     _jh_after_join :: (fn(io : Io) -> bool)({
       h := io.spawn(io.async((io : Io) => i32(1)));
-      _r := io.await(h.join(io), io);
+      _r := io.await(h.join(io));
       h.is_finished()
     }),
     "use of moved value"
   );
-  h := io.spawn(io.async((io : Io) => i32(4)), io);
-  r := io.await(h.join(io), io);
+  h := io.spawn(io.async((io : Io) => i32(4)));
+  r := io.await(h.join(io));
   assert(match(r, .Some(v) => (v == i32(4)), .None => false), "join consumed the handle and moved the result out");
 });
 (mut(g_jh_res_disposed) : i32) = i32(0);
@@ -298,7 +298,7 @@ test("awaiting a handle moves a move-only result out; a dropped handle releases 
   {
     h := io.spawn(io.async((io : Io) => _JhRes(n : i32(8))));
     match(
-      io.await(h.join(io), io),
+      io.await(h.join(io)),
       .Some(r) => assert(r.n == i32(8), "join moves the result out"),
       .None => assert(false, "the task completed")
     );

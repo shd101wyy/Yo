@@ -162,7 +162,7 @@ test("Test timeout consumes its operand", {
     _timeout_then_await :: (fn(io : Io) -> i32)({
       f := sleepy(i32(1), u64(1), io);
       _r := io.await(timeout(f, Duration.from_millis(i64(200)), io));
-      io.await(f, io)
+      io.await(f)
     }),
     "use of moved value"
   );
@@ -780,7 +780,7 @@ test("Test a hand-written consumer loop over an empty stream", {
 // ---------------------------------------------------------------------------
 // S8. The loop of async iteration, written out (std's `for_await` macro was
 // deleted 2026-10-24, plans/reference/ASYNC_ITERATION_STREAM.md): `while` +
-// `io.await(s.next(io), io)` + `match`, with loop control in the `.Some` arm.
+// `io.await(s.next(io))` + `match`, with loop control in the `.Some` arm.
 // The await is written in the task body, so it suspends the task.
 // ---------------------------------------------------------------------------
 test("Test a stream loop from main", {
@@ -1104,20 +1104,20 @@ test("A4: two operands of one combinator may not lend overlapping places with a 
   mut(c) := _A4Counter(n : i32(0));
   d := _A4Counter(n : i32(0));
   comptime_expect_error(
-    io.await(_a4_both(_a4_bump_after(&mut c, u64(1), io), _a4_bump_after(&mut c, u64(1), io), io), io),
+    io.await(_a4_both(_a4_bump_after(&mut c, u64(1), io), _a4_bump_after(&mut c, u64(1), io), io)),
     "two operands of one combinator may not reach one place with an exclusive side"
   );
   comptime_expect_error(
-    io.await(_a4_both(_a4_read_after(&c, u64(1), io), _a4_bump_after(&mut c, u64(1), io), io), io),
+    io.await(_a4_both(_a4_read_after(&c, u64(1), io), _a4_bump_after(&mut c, u64(1), io), io)),
     "two operands of one combinator may not reach one place with an exclusive side"
   );
   // An operand and a plain `&mut` argument of one place, in either order.
   comptime_expect_error(
-    io.await(_a4_with(_a4_bump_after(&mut c, u64(1), io), &mut c, io), io),
+    io.await(_a4_with(_a4_bump_after(&mut c, u64(1), io), &mut c, io)),
     "two operands of one combinator may not reach one place with an exclusive side"
   );
   comptime_expect_error(
-    io.await(_a4_with_first(&mut c, _a4_bump_after(&mut c, u64(1), io), io), io),
+    io.await(_a4_with_first(&mut c, _a4_bump_after(&mut c, u64(1), io), io)),
     "two operands of one combinator may not reach one place with an exclusive side"
   );
   // A later argument may not overwrite the place an operand lends.
@@ -1126,9 +1126,7 @@ test("A4: two operands of one combinator may not lend overlapping places with a 
       _a4_both(_a4_bump_after(&mut c, u64(1), io), {
         c = _A4Counter(n : i32(7));
         _a4_read_after(&d, u64(0), io)
-      }, io),
-      io
-    ),
+      }, io)),
     "an earlier argument of the same call lends to the future"
   );
   // The bundle of the await is a place, as for any borrowing future (§3.13 A2).
@@ -1146,7 +1144,7 @@ test("A4: a combinator over a borrowing future is itself second-class", {
   comptime_expect_error({
     f := _a4_done(_a4_bump_after(&mut c, u64(1), io), io);
     c.n = i32(5);
-    io.await(f, io)
+    io.await(f)
   }, "Cannot write `c.n` here");
   // A combinator whose callee also borrows a parameter of its own: the
   // parameters its return rule records must not displace the operand's
@@ -1155,12 +1153,12 @@ test("A4: a combinator over a borrowing future is itself second-class", {
     mut(d) := _A4Counter(n : i32(0));
     f2 := _a4_with(_a4_bump_after(&mut c, u64(1), io), &mut d, io);
     c.n = i32(5);
-    io.await(f2, io)
+    io.await(f2)
   }, "Cannot write `c.n` here");
-  comptime_expect_error(io.spawn(_a4_done(_a4_bump_after(&mut c, u64(1), io), io), io), "spawned or moved into a by-value parameter");
-  comptime_expect_error(io.spawn(_a4_bump_after(&mut c, u64(1), io), io), "spawned or moved into a by-value parameter");
+  comptime_expect_error(io.spawn(_a4_done(_a4_bump_after(&mut c, u64(1), io), io)), "spawned or moved into a by-value parameter");
+  comptime_expect_error(io.spawn(_a4_bump_after(&mut c, u64(1), io)), "spawned or moved into a by-value parameter");
   comptime_expect_error(_a4_eat(_a4_bump_after(&mut c, u64(1), io)), "spawned or moved into a by-value parameter");
-  comptime_expect_error(io.await(_a4_plus(_a4_bump_after(&mut c, u64(1), io), i32(1), io), io), "spawned or moved into a by-value parameter");
+  comptime_expect_error(io.await(_a4_plus(_a4_bump_after(&mut c, u64(1), io), i32(1), io)), "spawned or moved into a by-value parameter");
 });
 /// Under `unsafe(...)` in this unsafe-capable file, `io.spawn` accepts a
 /// borrowing future: the code vouches that the task ends before the borrow
@@ -1190,7 +1188,7 @@ test("A4: combinators over borrowing futures inside a task", {
   assert(r == i32(52), "the counter ends at 2, the read-only one at 50");
 });
 /// A combinator that RETURNS its operand's value — the tail form. A binder
-/// that lives only through the `Impl(Future(T, Io))` parameter resolves at
+/// that lives only through the `Impl(Future(T))` parameter resolves at
 /// the specialization, so the awaited result is the call's concrete `T`
 /// (issues/fixed/2026-10-16-awaiting-a-future-parameter-typed-by-a-generic-binder-emits-a-void-pointer-result.md).
 _a4_id :: (fn(generic(T : Type), op : Impl(Future(T)), io : Io) -> Impl(Future(T)))(
@@ -1373,13 +1371,13 @@ test("N3-1: a combinator over a bound borrowing future keeps its places frozen",
     fa := _a4_bump_after(&mut p.a, u64(1), io);
     s := select(fa, _a4_read_after(&p.b, u64(5), io), io);
     p.a.n = i32(7);
-    io.await(s, io)
+    io.await(s)
   }, "Cannot write `p.a.n` here");
   comptime_expect_error({
     fb := _a4_read_after(&p.b, u64(1), io);
     s := select(_a4_bump_after(&mut p.a, u64(5), io), fb, io);
     p.b.n = i32(7);
-    io.await(s, io)
+    io.await(s)
   }, "Cannot write `p.b.n` here");
   fa := _a4_bump_after(&mut p.a, u64(1), io);
   s := select(fa, _a4_read_after(&p.b, u64(300), io), io);
@@ -1390,11 +1388,11 @@ test("N3-1: a combinator over a bound borrowing future keeps its places frozen",
 test("A4: select's two operands may not lend overlapping places with a &mut side (decision 38 B)", {
   mut(c) := _A4Counter(n : i32(0));
   comptime_expect_error(
-    io.await(select(_a4_bump_after(&mut c, u64(1), io), _a4_bump_after(&mut c, u64(1), io), io), io),
+    io.await(select(_a4_bump_after(&mut c, u64(1), io), _a4_bump_after(&mut c, u64(1), io), io)),
     "two operands of one combinator may not reach one place with an exclusive side"
   );
   comptime_expect_error(
-    io.await(select(_a4_read_after(&c, u64(1), io), _a4_bump_after(&mut c, u64(1), io), io), io),
+    io.await(select(_a4_read_after(&c, u64(1), io), _a4_bump_after(&mut c, u64(1), io), io)),
     "two operands of one combinator may not reach one place with an exclusive side"
   );
   // A later argument may not overwrite the place an operand lends.
@@ -1403,9 +1401,7 @@ test("A4: select's two operands may not lend overlapping places with a &mut side
       timeout(_a4_bump_after(&mut c, u64(1), io), {
         c = _A4Counter(n : i32(7));
         Duration.from_millis(i64(5))
-      }, io),
-      io
-    ),
+      }, io)),
     "an earlier argument of the same call lends to the future"
   );
 });
@@ -1414,9 +1410,9 @@ test("A4: timeout over a borrowing future is itself second-class", {
   comptime_expect_error({
     f := timeout(_a4_bump_after(&mut c, u64(1), io), Duration.from_millis(i64(5)), io);
     c.n = i32(5);
-    io.await(f, io)
+    io.await(f)
   }, "Cannot write `c.n` here");
-  comptime_expect_error(io.spawn(timeout(_a4_bump_after(&mut c, u64(1), io), Duration.from_millis(i64(5)), io), io), "spawned or moved into a by-value parameter");
+  comptime_expect_error(io.spawn(timeout(_a4_bump_after(&mut c, u64(1), io), Duration.from_millis(i64(5)), io)), "spawned or moved into a by-value parameter");
 });
 /// `timeout` and `select` inside a task: the lent locals live in the task's
 /// state machine across the combinator's suspension.
@@ -1475,9 +1471,7 @@ test("A4: a combinator specialized for a first-class operand still checks a borr
       _a4_with_k(_a4_bump_after(&mut c, u64(1), io), {
         c = _A4Counter(n : i32(7));
         i32(5)
-      }, io),
-      io
-    ),
+      }, io)),
     "an earlier argument of the same call lends to the future"
   );
   comptime_expect_error(
@@ -1485,15 +1479,13 @@ test("A4: a combinator specialized for a first-class operand still checks a borr
       _a4_with_k(_a4_bump_after(&mut c, u64(1), io), {
         drop(c);
         i32(5)
-      }, io),
-      io
-    ),
+      }, io)),
     "an earlier argument of the same call lends to the future"
   );
   comptime_expect_error({
     f := _a4_with_k(_a4_bump_after(&mut c, u64(1), io), i32(2), io);
     c.n = i32(5);
-    io.await(f, io)
+    io.await(f)
   }, "Cannot write `c.n` here");
   assert(io.await(_a4_with_k(_a4_bump_after(&mut c, u64(1), io), i32(2), io)) == i32(1), "the borrowing operand ran");
   assert(c.n == i32(1), "the operand wrote through its borrow");
