@@ -2,7 +2,7 @@
 
 **Severity:** S3 — a spec that reads a literal through a trait (`T.from_int_literal(0)`) makes its callers' proofs `n/a` instead of `ok`; nothing is wrong at run time, and a trait constant or `T(0)` still proves
 
-**Status:** OPEN
+**Status:** FIXED (GENERIC_CONTRACT_MODEL GCM-1a)
 **Found:** 2026-12-04, GENERIC_CONTRACT_MODEL audit (`plans/backlog/GENERIC_CONTRACT_MODEL.md`, measurement M10).
 **Measured:** published seed `yo 0.2.83`, `yo verify tmp/gcm/fixme.yo --std-path ./std`.
 
@@ -38,3 +38,30 @@ The verifier inlines a callee's body when it is spec-transparent. The body of `f
 ## Fix and test
 
 The fix folds a static trait call whose arguments are all compile-time values to the constant it evaluates to, in the verifier's call walk. It blocks `std/spec`'s move to `from_int_literal` (GCM-1 lists it). A test that fails before the fix and passes after it goes in `tests/spec/`: the file above, expecting `ok` for `recip`. It is added with the fix.
+
+## Resolution
+
+The call does not need a constant fold. A `comptime` parameter makes every call
+reach the specialization at its value: `T.from_int_literal(0)` at `T = i32` calls
+the specialization of `from_int_literal` at `value = 0`, whose body `i32(value)`
+already carries the folded value `0`. The walk failed because
+`_logic_fn_app_term` (`src/verifier/vc.yo`) passed the comptime actual `0` as an
+argument of the uninterpreted definition: `comptime_int` has no SMT sort, so the
+atom fell through to the runtime-name lookup.
+
+A comptime parameter is now not an argument of the definition: the walk drops it
+and its actual, and the specialization's body defines the function. The
+parameter counts as comptime when its flag says so, or when the actual has a
+compile-time-only type (`comptime_int`, `comptime_float`). The flag is read under
+the specialization's id, else under its base's id; the flags are keyed by the
+generic definition. A definition left with no runtime parameter is a constant,
+and its axiom is the equation `f == body` (SMT-LIB has no `forall` over an empty
+variable list). Each value is its own specialization, so `from_int_literal(0)`
+and `from_int_literal(5)` are two constants.
+
+Tests, both asserted by `tests/internal/verifier-refine.test.yo`:
+
+- `tests/spec/fixtures/valid/refine-from-int-literal.yo`: `recip` and `caller`
+  are both `ok`.
+- `tests/spec/fixtures/negative/refine-from-int-literal-two-values.yo`:
+  `x > 0` does not give `x > 5`, so `from_pos` refutes.

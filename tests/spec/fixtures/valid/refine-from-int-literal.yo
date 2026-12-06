@@ -1,0 +1,18 @@
+// A refinement family whose predicate writes its literal through the prelude
+// trait `FromIntLiteral` (plans/backlog/GENERIC_CONTRACT_MODEL.md ruling 3).
+// `T.from_int_literal(0)` reaches the specialization of `from_int_literal` at
+// `value = 0`, whose body is the folded `i32(0)`: the call is spec-transparent,
+// so `recip`'s divisor-nonzero obligation proves from the assumed refinement
+// and `caller` proves `refine#1` from its `requires`
+// (issues/fixed/2026-12-04-the-verifier-does-not-fold-a-static-trait-call-with-compile-time-arguments.md).
+pragma(Pragma.Verify);
+
+Pos :: (fn(comptime(T) : Type, where(T <: (Ord(T), FromIntLiteral))) -> comptime(Type))(
+  refine(T, logic((fn(x : &T) -> bool)(x.* > T.from_int_literal(0))))
+);
+
+recip :: (fn(x : &Pos(i32)) -> i32)(i32(100) / x.*);
+
+caller :: (fn(v : i32, requires(v > i32(0))) -> i32)(recip(&v));
+
+export(caller);
