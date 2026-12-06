@@ -126,17 +126,7 @@ Six lanes, at most four at once
 - Async state machines ([`reference/ASYNC_AWAIT_SITE_FUSION.md`](reference/ASYNC_AWAIT_SITE_FUSION.md)).
 - Safe mode phases 0a–5b.2 ([`backlog/SAFE_MODE.md`](backlog/SAFE_MODE.md)).
 - `Io` is an interface value and the emitted C runtime its native implementation: IO-1a–IO-1c, done (IO-1c ships in v0.2.83) ([`reference/IO_INTERFACE_AND_STD_RUNTIME.md`](reference/IO_INTERFACE_AND_STD_RUNTIME.md)).
-- VALUES_BY_DEFAULT, closed at v0.2.82: every type a value, `Rc`/`Arc`/`Weak` without a collector, references with origins, no compile-time reference counting ([`reference/VALUES_AND_OWNERSHIP.md`](reference/VALUES_AND_OWNERSHIP.md)). Claim (L) is made: the language migration is complete. Claim (S) is not: test 7 passes, but known S1s remain open in safe code (lane A).
-
-The last three VALUES_BY_DEFAULT releases; the campaign record is
-[`archive/VALUES_BY_DEFAULT.md`](archive/VALUES_BY_DEFAULT.md); each release's full scope is in
-[`archive/VBD_RELEASE_SCHEDULE.md`](archive/VBD_RELEASE_SCHEDULE.md).
-
-| Release | Content |
-| --- | --- |
-| v0.2.80 | Published 2026-11-26. The language migration is complete except for the value `str` alias: its deletion (S3b-`str` PR B) is a late rider of this release and is not in v0.2.81. The soundness claim is not made while known S1s stay open |
-| v0.2.81 | Published 2026-11-30. Implicit dup deleted (VERDICTS-70 rows 7–14) and `Rc.strong_count`/`Arc.strong_count` replace the `ref_count` builtin (row 6); owned destructuring consumes its source; `Deref` forwarding deleted; `Display`/`Debug` replace `ToString`, with `${x:spec}` on every `Display` type and a template's literal spec checked at compile time (VERDICTS-78 Q2, Q3 PR 2, to-file item 5); std's Rust alignment S-1–S-4 and S-6; IO-1b and the `wasm32-wasip1` fix; variant patterns (VERDICTS-88); the spec/proof soundness rules ([`SPEC_AND_PROOF`](backlog/SPEC_AND_PROOF.md) PR 0, 1a, 1b); the async allocation baseline ([`ALLOCATION_FREE_ASYNC`](backlog/ALLOCATION_FREE_ASYNC.md) AFA-0); errors as values adopted ([`ERRORS_AS_VALUES`](backlog/ERRORS_AS_VALUES.md) E-0a); reserved binder names (VERDICTS-72 rule (b)). Not in this release: S3b-`str` PR B, the derive `Deref` arms and comptime-proj B (they wait for the v0.2.81 seed), VERDICTS-78 Q3 PR 3, S-5 |
-| v0.2.82 | Published 2026-12-01. Implicit drop deleted (VERDICTS-70 row 15); VBD closes; a run-time `ensures` checked on every `return` (ERRORS_AS_VALUES E-0b, landed); the dead effect code deleted (E-0c, landed); the pieces that waited for the v0.2.81 seed (the derive `Deref` arms, comptime-proj B); VERDICTS-78 Q3 PR 3 (`append_to` and `Format` deleted, landed); S3b-`str` PR B, the value `str` alias deleted and `str`'s `slice_copy` replaced by the `&str` range projection (claim (L), landed). S-5 slipped to v0.2.84 |
+- VALUES_BY_DEFAULT, closed at v0.2.82: every type a value, `Rc`/`Arc`/`Weak` without a collector, references with origins, no compile-time reference counting ([`reference/VALUES_AND_OWNERSHIP.md`](reference/VALUES_AND_OWNERSHIP.md); the campaign record and each release's scope: [`archive/VALUES_BY_DEFAULT.md`](archive/VALUES_BY_DEFAULT.md), [`archive/VBD_RELEASE_SCHEDULE.md`](archive/VBD_RELEASE_SCHEDULE.md)). Claim (L) is made: the language migration is complete. Claim (S) is not: test 7 passes, but known S1s remain open in safe code (lane A).
 
 ## Non-goals
 
