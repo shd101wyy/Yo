@@ -1,0 +1,56 @@
+//! POSIX `<sys/mman.h>` — memory mapping.
+//!
+//! ## Stability
+//!
+//! unstable — a raw C binding, not a Yo design, and POSIX-only: `<sys/mman.h>`
+//! does not exist on Windows, so every import must sit inside a non-Windows
+//! comptime arm. The public surface above it is `std/sys/pages` (`map`,
+//! `unmap`); `std/sys/mmap` reaches `mmap` through the runtime instead. The
+//! macro names are carried into the emitted C, so the C compiler picks their
+//! values: they differ per platform (`MAP_ANONYMOUS` among them).
+//! Additive-by-demand, follows POSIX.
+pragma(Pragma.AllowUnsafe);
+c_include(
+  "<sys/mman.h>",
+  // Memory protection: no access, readable, writable.
+  PROT_NONE : int,
+  PROT_READ : int,
+  PROT_WRITE : int,
+  // Mapping flags: writes are private to this process, and the mapping is
+  // not backed by a file (so it is zero-filled).
+  MAP_PRIVATE : int,
+  MAP_ANONYMOUS : int,
+  // `mmap`'s failure value: `(void *) -1`, which no mapping ever is.
+  MAP_FAILED : ?*void,
+  // Map `length` bytes at `addr` (`.None` lets the system choose), with
+  // `prot` protections and `flags` mapping flags. `fd` and `offset` name the
+  // backing file: `-1` and 0 for an anonymous mapping. `MAP_FAILED` on
+  // failure.
+  mmap :
+    (fn(addr : ?*void, length : usize, prot : int, flags : int, fd : int, offset : long) -> ?*void),
+  // Undo the mapping of `length` bytes at the page-aligned `addr`. 0 on
+  // success, -1 on failure. A mapping may be undone in parts.
+  munmap :
+    (fn(addr : *void, length : usize) -> int),
+  // Linux only (`_GNU_SOURCE`): `mremap` may move the mapping to grow it.
+  MREMAP_MAYMOVE : int,
+  // Linux only: resize the mapping of `old_size` bytes at the page-aligned
+  // `old_address` to `new_size` bytes, moving it when `flags` is
+  // `MREMAP_MAYMOVE`. The C function is variadic; its fifth argument is the
+  // new address `MREMAP_FIXED` asks for, so `.None` is passed for it.
+  // `MAP_FAILED` on failure.
+  mremap :
+    (fn(old_address : *void, old_size : usize, new_size : usize, flags : int, new_address : ?*void) -> ?*void)
+);
+export(
+  PROT_NONE,
+  PROT_READ,
+  PROT_WRITE,
+  MAP_PRIVATE,
+  MAP_ANONYMOUS,
+  MAP_FAILED,
+  mmap,
+  munmap,
+  MREMAP_MAYMOVE,
+  mremap
+);
