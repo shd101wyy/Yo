@@ -247,16 +247,18 @@ throw_rhs_contains_control_flow_expression_error :: (
     true =>
       `Right-hand side contains "${cf_str}" from function.`
   );
-  return(.Err(
-    dyn(
-      Box.new(
-        format_error_message(
-          ast_expr_token(rhs),
-          &error_msg
+  return(
+    .Err(
+      dyn(
+        Box.new(
+          format_error_message(
+            ast_expr_token(rhs),
+            &error_msg
+          )
         )
       )
     )
-  ));
+  );
 });
 // ---------------------------------------------------------------------------
 // resolve_unknown_values_and_some_type_in_type (stub)
@@ -441,17 +443,21 @@ _shared_borrow_param_fix :: (fn(v : &Variable) -> String)(
 /// E0908: a write through the `&T` parameter `v`; `what` names it
 /// (`write \`p.n\``).
 reject_write_through_shared_borrow_param :: (fn(v : &Variable, what : &String, tok : &Token, ctx : &EvalContext) -> Result(unit, AnyError))(
-  .Ok(try(raise_flow_violation(
-    with_code(
-      format_error_message_with_help(
-        tok,
-        `Cannot ${what}: \`${v.*.*.name}\` is a \`&T\` parameter, a read-only borrow of the caller's value.`,
-        Option(String).Some(_shared_borrow_param_fix(v))
-      ),
-      E_WRITE_THROUGH_BORROW
-    ),
-    ctx
-  )))
+  .Ok(
+    try(
+      raise_flow_violation(
+        with_code(
+          format_error_message_with_help(
+            tok,
+            `Cannot ${what}: \`${v.*.*.name}\` is a \`&T\` parameter, a read-only borrow of the caller's value.`,
+            Option(String).Some(_shared_borrow_param_fix(v))
+          ),
+          E_WRITE_THROUGH_BORROW
+        ),
+        ctx
+      )
+    )
+  )
 );
 /// E0918: a write of the compile-time binding `v` (`v :: x`,
 /// `comptime(v) := x`) that runs when the program runs. Every use of such a
@@ -497,11 +503,14 @@ _reject_runtime_write_of_comptime_binding :: (
   entries := ArrayList(TokenAndError).new();
   entries.push(TokenAndError(token : Rc.clone(write_tok.*), error_message : first));
   entries.push(TokenAndError(token : Rc.clone(v.*.*.token), error_message : `"${name}" is defined here:`));
-  try(raise_flow_violation(
-    with_code(format_error_messages_with_help(&entries, Option(String).Some(help)), E_COMPTIME_BINDING_RUNTIME_WRITE),
-    ctx
-  ));
- .Ok(()) });
+  try(
+    raise_flow_violation(
+      with_code(format_error_messages_with_help(&entries, Option(String).Some(help)), E_COMPTIME_BINDING_RUNTIME_WRITE),
+      ctx
+    )
+  );
+  .Ok(())
+});
 /// VALUES_BY_DEFAULT §3.13 audit: the variable a closure or `io.async` body
 /// captured from an enclosing scope that the place `lhs` writes (through
 /// value and collection steps). A `=>` closure captures by value, so after
@@ -533,17 +542,19 @@ _captured_root_of_place :: (fn(lhs : &AstExpr, env : &Environment, ctx : &EvalCo
 /// assignment (`{ x, y } := p` is a binding)
 /// (issues/fixed/2026-11-11-a-tuple-or-array-literal-on-the-left-of-an-assignment-is-accepted-and-assigns-nothing.md).
 _throw_not_a_place :: (fn(lhs : &AstExpr, what : &(str, static)) -> Result(unit, AnyError))(
-  return(.Err(
-    dyn(
-      Box.new(
-        format_error_message_with_help(
-          ast_expr_token(lhs),
-          `Cannot assign to ${what}: it builds a new value, it is not a place.`,
-          Option(String).Some(String.from("Yo has no destructuring assignment: assign each place on its own (`a = x; b = y;`); a swap goes through a temporary (`t := a; a = b; b = t;`)"))
+  return(
+    .Err(
+      dyn(
+        Box.new(
+          format_error_message_with_help(
+            ast_expr_token(lhs),
+            `Cannot assign to ${what}: it builds a new value, it is not a place.`,
+            Option(String).Some(String.from("Yo has no destructuring assignment: assign each place on its own (`a = x; b = y;`); a swap goes through a temporary (`t := a; a = b; b = t;`)"))
+          )
         )
       )
     )
-  ))
+  )
 );
 /// A tuple, array or anonymous-struct literal on the left of `=`, by its
 /// builtin (a named struct literal's callee is a type, judged after the
@@ -589,32 +600,35 @@ _check_capture_borrow_write :: (fn(lhs : &AstExpr, tok : &Token, env : &Environm
       // A `&` match's binding is one too, and the same check judges its
       // writes.
       if(rv.*.is_ref() && !rv.*.is_reassignable() && !(rv.*.is_parameter() && rv.*.is_imm_borrow()) && !rv.*.is_borrow_match_binding(), {
-        try(raise_flow_violation(
-          with_code(
-            format_error_message_with_help(
-              tok,
-              cond(
-                is_shared_reborrow_binding(rv.*.id()) => `Cannot write through \`${rv.*.name}\`: ${shared_reborrow_binding_reason(&rv.*.name)}.`,
-                ref_payload_source(rv.*.id()).is_some() => `Cannot write through \`${rv.*.name}\`: it binds a \`&T\` payload, a read-only borrow of the place the reference names.`,
-                true => `Cannot write through \`${rv.*.name}\`: it is a \`&\` capture, a read-only borrow of the place the closure was given.`
-              ),
-              Option(String).Some(
+        try(
+          raise_flow_violation(
+            with_code(
+              format_error_message_with_help(
+                tok,
                 cond(
-                  is_shared_reborrow_binding(rv.*.id()) => shared_reborrow_binding_help(),
-                  ref_payload_source(rv.*.id()).is_some() => String.from("produce a `&mut T` payload to write the place, or write a local copy"),
-                  true => `capture it \`${rv.*.name} : &mut ...\` to write the place (a non-escaping closure only), or write a local copy`
+                  is_shared_reborrow_binding(rv.*.id()) => `Cannot write through \`${rv.*.name}\`: ${shared_reborrow_binding_reason(&rv.*.name)}.`,
+                  ref_payload_source(rv.*.id()).is_some() => `Cannot write through \`${rv.*.name}\`: it binds a \`&T\` payload, a read-only borrow of the place the reference names.`,
+                  true => `Cannot write through \`${rv.*.name}\`: it is a \`&\` capture, a read-only borrow of the place the closure was given.`
+                ),
+                Option(String).Some(
+                  cond(
+                    is_shared_reborrow_binding(rv.*.id()) => shared_reborrow_binding_help(),
+                    ref_payload_source(rv.*.id()).is_some() => String.from("produce a `&mut T` payload to write the place, or write a local copy"),
+                    true => `capture it \`${rv.*.name} : &mut ...\` to write the place (a non-escaping closure only), or write a local copy`
+                  )
                 )
-              )
+              ),
+              E_WRITE_THROUGH_BORROW
             ),
-            E_WRITE_THROUGH_BORROW
-          ),
-          ctx
-        ));
+            ctx
+          )
+        );
       });
     },
     .None => ()
   );
- .Ok(()) });
+  .Ok(())
+});
 /// The way out E0908 offers for a write into the borrowed binding `bv`.
 _write_through_borrow_fix :: (fn(bv : &Variable) -> String)(
   cond(
@@ -693,9 +707,11 @@ _join_through_mut_self_lend :: (fn(lender : &Variable, rhs : &AstExpr, env : &En
     // A local `&mut` borrow writes what it points to: the target holders'
     // sets grow (`store_through_mut_join`, A25), a whole reference binding's
     // is replaced (§7 P3).
-    .Some(js_info) => .Ok(if(js_info.is_mut, {
-      _ := try(store_through_mut_join(&variable_holder_roots(lender), &lender.*.*.name, rhs, env, ctx));
-    })),
+    .Some(js_info) => .Ok(
+      if(js_info.is_mut, {
+        _ := try(store_through_mut_join(&variable_holder_roots(lender), &lender.*.*.name, rhs, env, ctx));
+      })
+    ),
     .None => .Ok(())
   )
 );
@@ -1087,7 +1103,8 @@ require_raw_ptr_arguments_outlive_written_places :: (
     });
     sk = (sk + usize(1));
   });
- .Ok(()) });
+  .Ok(())
+});
 /// The root binding name of the reference expression `via` (no target of a
 /// store through it), or an empty name.
 _via_root_name :: (fn(via : &AstExpr) -> String)({
@@ -1115,7 +1132,8 @@ _via_root_name :: (fn(via : &AstExpr) -> String)({
 /// widens the holders it reached. Without it `r` keeps its old
 /// flow set and a read of `r` (or of `rp.*.*`) after `v`'s referent dies
 /// goes unchecked.
-_join_through_reborrow_chain :: (fn(lhs : &AstExpr, rhs : &AstExpr, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({ exn := Exception(throw : (err -> unwind(.Err(err))));
+_join_through_reborrow_chain :: (fn(lhs : &AstExpr, rhs : &AstExpr, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({
+  exn := Exception(throw : (err -> unwind(.Err(err))));
   jc_k := deref_chain_depth(lhs);
   if(jc_k < usize(2), {
     return(.Ok(()));
@@ -1158,7 +1176,8 @@ _join_through_reborrow_chain :: (fn(lhs : &AstExpr, rhs : &AstExpr, env : &Envir
     );
     ci = (ci + usize(1));
   });
- .Ok(()) });
+  .Ok(())
+});
 _note_reference_value_store :: (fn(rhs : &AstExpr, rhs_info : &ExprInfo, ctx : &EvalContext) -> unit)({
   if(t_slot_is_borrow(&rhs_info.ty()) && is_reference_read(ast_expr_id(rhs)) && expr_info_converted_runtime_type(rhs_info).is_none(), {
     rv_ty := Option(TypeValue).Some(rhs_info.ty());
@@ -1197,16 +1216,18 @@ _evaluate_reference_field_store_lend :: (fn(rhs : &AstExpr, is_mut : bool, targe
     lend_place_reference_type(&evaluated, &info, is_mut, ctx),
     .Some(t) => t,
     .None => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(rhs),
-              `\`${sig}${ast_place_text(&operand)}\` cannot be stored into \`${_place_source_text(target)}\`: a stored reference lends a binding's place (\`&x\`, \`&x.f\`) or a raw pointer's referent (\`&p.*\`). Bind the place to a local first.`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(rhs),
+                `\`${sig}${ast_place_text(&operand)}\` cannot be stored into \`${_place_source_text(target)}\`: a stored reference lends a binding's place (\`&x\`, \`&x.f\`) or a raw pointer's referent (\`&p.*\`). Bind the place to a local first.`
+              )
             )
           )
         )
-      ))
+      )
     }
   );
   if(is_mut, {
@@ -1588,20 +1609,23 @@ _d1_record_write :: (
   match(
     d1_record_global_write(&gv.*.*.token, gv.*.*.name.clone(), write_tok),
     .Some(reach_loc) => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              write_tok,
-              `Cannot ${how} module-level global '${gv.*.*.name}' (type ${type_to_string(&variable_value_type(gv))})${note}: a closure that runs on another thread reads it (at ${reach_loc}). A module-level binding is one static shared by every thread, so a mutable one may only be touched by one thread. Use thread_local(${gv.*.*.name}) for per-thread state, or an atomic object (AtomicI32, Mutex(T), Arc(T)) for shared state.`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                write_tok,
+                `Cannot ${how} module-level global '${gv.*.*.name}' (type ${type_to_string(&variable_value_type(gv))})${note}: a closure that runs on another thread reads it (at ${reach_loc}). A module-level binding is one static shared by every thread, so a mutable one may only be touched by one thread. Use thread_local(${gv.*.*.name}) for per-thread state, or an atomic object (AtomicI32, Mutex(T), Arc(T)) for shared state.`
+              )
             )
           )
         )
-      ));
+      );
     },
     .None => ()
   );
- .Ok(()) });
+  .Ok(())
+});
 /// Record `place` (the argument bound to `inout` parameter `param_index` of
 /// the call being matched) when it is rooted in an atomic object and the
 /// CALLER's file has no pragma. Nothing is decided here: whether the binding
@@ -1701,7 +1725,8 @@ _d3_judge_borrow_errors :: (
     );
     bi = (bi + usize(1));
   });
- .Ok(()) });
+  .Ok(())
+});
 /// The local-borrow half of `d3_check_pending` (decision 18): a place the
 /// callee writes is a write at the call, and so is a `&mut` reference value
 /// made of the place for a by-value slot (`lends_mut` entries, VERDICTS-57
@@ -1745,14 +1770,16 @@ _d3_judge_local_borrows :: (
               carriers = call_origin_operands(call, ctx);
               carriers_ready = true;
             });
-            try(local_borrow_access_at(
-              &lbp.*,
-              if(entry.lends_mut, LocalBorrowAccess.Exclusive, LocalBorrowAccess.Write),
-              ast_expr_token(&entry.place),
-              &call_activation_token(call, ast_expr_token(&entry.place)),
-              &carriers,
-              ctx
-            ));
+            try(
+              local_borrow_access_at(
+                &lbp.*,
+                if(entry.lends_mut, LocalBorrowAccess.Exclusive, LocalBorrowAccess.Write),
+                ast_expr_token(&entry.place),
+                &call_activation_token(call, ast_expr_token(&entry.place)),
+                &carriers,
+                ctx
+              )
+            );
             try(local_borrow_access(&lbp.*, LocalBorrowAccess.Read, ast_expr_token(&entry.place), ctx));
           }
         },
@@ -1762,7 +1789,8 @@ _d3_judge_local_borrows :: (
     );
     li = (li + usize(1));
   });
- .Ok(()) });
+  .Ok(())
+});
 /// `d3_check_pending` for a callee with no body to read: a `Dyn(Fn)` value or
 /// a function pointer. Its mutation mask is unknown, which counts as `all`, as
 /// an unresolvable body does, so a borrowed value lent to one of its `&mut`
@@ -1781,7 +1809,8 @@ d3_check_pending_unresolved_callee :: (
   all_mask := ParamMutationMask(all : true, deep : ArrayList(bool).new(), shallow : ArrayList(bool).new(), lends_mut : ArrayList(bool).new());
   try(_d3_judge_borrow_errors(pending, Option(ParamMutationMask).Some(all_mask.clone()), callee_text, ctx));
   try(_d3_judge_local_borrows(pending, Option(ParamMutationMask).Some(all_mask), call, ctx));
- .Ok(()) });
+  .Ok(())
+});
 /// D3 (`plans/reference/PARALLELISM_RULES.md`): an `inout` binding rooted in an
 /// atomic object is a data race iff the callee may WRITE through that
 /// parameter. `self : &mut Self` is also Yo's plain by-reference receiver
@@ -1882,16 +1911,18 @@ d3_check_pending :: (
               );
             });
             if(is_write, {
-              return(.Err(
-                dyn(
-                  Box.new(
-                    format_error_message(
-                      ast_expr_token(&entry.place),
-                      `Cannot ${entry.how} ${entry.noun} '${root_text}' (type ${root_type}) in safe code: the callee may write through that mut parameter. Atomic objects shared across threads must use AtomicX / Mutex / RwLock for mutation — take the receiver by value (self : Self) for a read-only method, or wrap the state in Arc(Mutex(T)).`
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      format_error_message(
+                        ast_expr_token(&entry.place),
+                        `Cannot ${entry.how} ${entry.noun} '${root_text}' (type ${root_type}) in safe code: the callee may write through that mut parameter. Atomic objects shared across threads must use AtomicX / Mutex / RwLock for mutation — take the receiver by value (self : Self) for a read-only method, or wrap the state in Arc(Mutex(T)).`
+                      )
                     )
                   )
                 )
-              ));
+              );
             });
           }
         );
@@ -1900,7 +1931,8 @@ d3_check_pending :: (
     );
     i = (i + usize(1));
   });
- .Ok(()) });
+  .Ok(())
+});
 // ---------------------------------------------------------------------------
 // throw_if_write_through_atomic_root
 // ---------------------------------------------------------------------------
@@ -1927,7 +1959,8 @@ throw_if_write_through_atomic_root :: (
     .Some(gv) => try(_d1_record_write(&gv, ast_expr_token(place), how, String.new())),
     .None => ()
   );
- .Ok(()) });
+  .Ok(())
+});
 /// D3's rooted case: `root_expr`, the root of `place`, is an atomic object.
 _throw_if_atomic_object_root :: (
   fn(place : &AstExpr, root_expr : &AstExpr, env : &Environment, how : &String) -> Result(unit, AnyError)
@@ -1935,20 +1968,23 @@ _throw_if_atomic_object_root :: (
   match(
     get_atomic_object_root_type(root_expr, env),
     .Some(atomic_obj_type) => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(place),
-              `Cannot ${how} atomic object '${ast_expr_to_string(root_expr)}' (type ${type_to_string(&atomic_obj_type)}) in safe code. Atomic objects shared across threads must use AtomicX / Mutex / RwLock for mutation. Use Arc(AtomicI32), Arc(Mutex(T)), or Arc(RwLock(T)) instead.`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(place),
+                `Cannot ${how} atomic object '${ast_expr_to_string(root_expr)}' (type ${type_to_string(&atomic_obj_type)}) in safe code. Atomic objects shared across threads must use AtomicX / Mutex / RwLock for mutation. Use Arc(AtomicI32), Arc(Mutex(T)), or Arc(RwLock(T)) instead.`
+              )
             )
           )
         )
-      ));
+      );
     },
     .None => ()
   );
- .Ok(()) });
+  .Ok(())
+});
 /// D3 for a local `&mut` lend of the evaluated `ev_place`: a `&mut` borrow
 /// binding (`m := &mut a.x`) or a `&mut` match scrutinee
 /// (`match(&mut a.x, …)`) lets the code after it write the place, so a place
@@ -1969,7 +2005,8 @@ throw_if_mut_lend_through_atomic_object :: (
   root_expr := get_root_expr_of_place(&bare);
   try(_throw_if_atomic_object_root(&bare, &root_expr, env, &how));
   try(_throw_if_write_through_atomic_hop(&bare, how, ctx));
- .Ok(()) });
+  .Ok(())
+});
 /// D3 for an evaluated place whose atomic object is not its root: a hop
 /// through an `Arc` reached by a field, a tuple element or another cell
 /// (`s.a.* = v`, `t.0.*.n = v`, `r.*.*.n = v`) is the same write as one rooted
@@ -1982,20 +2019,23 @@ _throw_if_write_through_atomic_hop :: (fn(ev_place : &AstExpr, how : String, ctx
     place_cell_hops(ev_place, ctx).atomic_receiver.clone(),
     .Some(r) => {
       r_ty := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&r)), .Some(ri) => type_to_string(&ri.ty()), .None => String.from("?"));
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(ev_place),
-              `Cannot ${how} atomic object '${ast_expr_to_string(&r)}' (type ${r_ty}) in safe code. Atomic objects shared across threads must use AtomicX / Mutex / RwLock for mutation. Use Arc(AtomicI32), Arc(Mutex(T)), or Arc(RwLock(T)) instead.`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(ev_place),
+                `Cannot ${how} atomic object '${ast_expr_to_string(&r)}' (type ${r_ty}) in safe code. Atomic objects shared across threads must use AtomicX / Mutex / RwLock for mutation. Use Arc(AtomicI32), Arc(Mutex(T)), or Arc(RwLock(T)) instead.`
+              )
             )
           )
         )
-      ));
+      );
     },
     .None => ()
   );
- .Ok(()) });
+  .Ok(())
+});
 // ---------------------------------------------------------------------------
 // get_atomic_object_root_type
 // ---------------------------------------------------------------------------
@@ -2071,20 +2111,23 @@ evaluate_assignment :: (
     env_in : &Environment,
     ctx : &mut EvalContext
   ) -> Result(AstExpr, AnyError)
-)({ exn := Exception(throw : (err -> unwind(.Err(err))));
+)({
+  exn := Exception(throw : (err -> unwind(.Err(err))));
   (env : Environment) = Rc.clone(env_in);
   // Validate shape: "=" with exactly 2 args.
   if(!ast_expr_is_fn_call_of(expr, BK_ASSIGN, .Some(usize(2))), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Expected "=" for assignment.`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Expected "=" for assignment.`
+            )
           )
         )
       )
-    ));
+    );
   });
   (lhs : AstExpr) = match(
     expr,
@@ -2137,16 +2180,18 @@ evaluate_assignment :: (
         Rc(.Atom(_, _)) => make_err_expr()
       );
       if(!ast_expr_is_atom(&tl_atom), {
-        return(.Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&tl_name_pos),
-                `"thread_local" takes the variable NAME: write "(thread_local(name) : T) = init;" or "thread_local(name) := init;".`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&tl_name_pos),
+                  `"thread_local" takes the variable NAME: write "(thread_local(name) : T) = init;" or "thread_local(name) := init;".`
+                )
               )
             )
           )
-        ));
+        );
       });
     });
   });
@@ -2244,16 +2289,18 @@ evaluate_assignment :: (
     ctx.is_lhs_of_assignment = saved_is_lhs;
     lhs_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_lhs));
     if(lhs_info_opt.is_none(), {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&lhs),
-              `Failed to evaluate left-hand side of assignment: ${ast_expr_to_string(&lhs)}`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&lhs),
+                `Failed to evaluate left-hand side of assignment: ${ast_expr_to_string(&lhs)}`
+              )
             )
           )
         )
-      ));
+      );
     });
     lhs_info := match(lhs_info_opt, .Some(i) => Rc.clone(i), .None => new_expr_info(&env, t_unit()));
     // A plain FUNCTION CALL is not a place: `f(1) = 2` used to be evaluated and
@@ -2270,16 +2317,18 @@ evaluate_assignment :: (
           expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&lhs_callee)),
           .Some(callee_info) => {
             if(is_function_type(&callee_info.ty()), {
-              return(.Err(
-                dyn(
-                  Box.new(
-                    format_error_message(
-                      ast_expr_token(&lhs),
-                      `Cannot assign to the result of a function call: ${ast_expr_to_string(&lhs)}`
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      format_error_message(
+                        ast_expr_token(&lhs),
+                        `Cannot assign to the result of a function call: ${ast_expr_to_string(&lhs)}`
+                      )
                     )
                   )
                 )
-              ));
+              );
             });
             // A struct literal `P(x : a, y : b)`: its callee is the type.
             if(match(callee_info.value(), .Some(Rc(.TypeVal(_))) => true, _ => false), {
@@ -2311,16 +2360,18 @@ evaluate_assignment :: (
     ctx.expected_type = saved_expected.clone();
     prop_rhs_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&prop_rhs));
     if(prop_rhs_info_opt.is_none(), {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&rhs),
-              `Failed to evaluate right-hand side of assignment: ${ast_expr_to_string(&rhs)}`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&rhs),
+                `Failed to evaluate right-hand side of assignment: ${ast_expr_to_string(&rhs)}`
+              )
             )
           )
         )
-      ));
+      );
     });
     (prop_rhs_info : ExprInfo) = match(
       prop_rhs_info_opt,
@@ -2422,16 +2473,18 @@ evaluate_assignment :: (
           what := cond(bv.*.is_parameter() => "a `&T` parameter", true => "a `match` or `for` binding");
           place_text := _place_source_text(&lhs);
           fix := _write_through_borrow_fix(&bv);
-          try(raise_flow_violation(
-            with_code(
-              format_error_message(
-                ast_expr_token(&lhs),
-                `Cannot write \`${place_text}\`: \`${bv.*.name}\` is ${what}, which borrows its value, and the old value holds data (${type_to_string(&expected_ty)}) that its owner still holds. Writing it would release that data. To change it, ${fix}.`
+          try(
+            raise_flow_violation(
+              with_code(
+                format_error_message(
+                  ast_expr_token(&lhs),
+                  `Cannot write \`${place_text}\`: \`${bv.*.name}\` is ${what}, which borrows its value, and the old value holds data (${type_to_string(&expected_ty)}) that its owner still holds. Writing it would release that data. To change it, ${fix}.`
+                ),
+                E_WRITE_THROUGH_BORROW
               ),
-              E_WRITE_THROUGH_BORROW
-            ),
-            ctx
-          ));
+              ctx
+            )
+          );
         },
         .None => ()
       );
@@ -2506,16 +2559,18 @@ evaluate_assignment :: (
       // to `str`. Without the hint the check below
       // compares `*(u8)` against `str` and rejects
       // `(path : *(u8)) = "…"` — the C-string-literal form.
-      prop_rhs_type = try(_comptime_numeric_into_slot(
-        &prop_rhs_info,
-        &expected_ty,
-        convert_comptime_type_to_runtime_type_with_expected(
-          &prop_rhs_type,
-          Option(TypeValue).Some(Rc.clone(expected_ty)),
-          &env
-        ),
-        ast_expr_token(&prop_rhs)
-      ));
+      prop_rhs_type = try(
+        _comptime_numeric_into_slot(
+          &prop_rhs_info,
+          &expected_ty,
+          convert_comptime_type_to_runtime_type_with_expected(
+            &prop_rhs_type,
+            Option(TypeValue).Some(Rc.clone(expected_ty)),
+            &env
+          ),
+          ast_expr_token(&prop_rhs)
+        )
+      );
       // The helper also stores the result on
       // the rhs's `convertedRuntimeType`. Codegen needs
       // it: generate_comptime_value emits a StrLit as the `__yo_str` struct
@@ -2533,20 +2588,22 @@ evaluate_assignment :: (
     if(!are_types_compatible(&prop_rhs_type, &expected_ty), {
       exp_str := type_to_string(&expected_ty);
       rhs_str := type_to_string(&prop_rhs_type);
-      return(.Err(
-        dyn(
-          Box.new(
-            mark_generic_independent(
-              format_error_message(
-                ast_expr_token(&lhs),
-                `Incompatible types:\n- Expected: ${exp_str}\n- Given   : ${rhs_str}${dyn_upcast_note(&expected_ty, &prop_rhs_type)}`
-              ),
-              &expected_ty,
-              &prop_rhs_type
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              mark_generic_independent(
+                format_error_message(
+                  ast_expr_token(&lhs),
+                  `Incompatible types:\n- Expected: ${exp_str}\n- Given   : ${rhs_str}${dyn_upcast_note(&expected_ty, &prop_rhs_type)}`
+                ),
+                &expected_ty,
+                &prop_rhs_type
+              )
             )
           )
         )
-      ));
+      );
     });
     // Step 5 — Update compile-time value via path_collection
     (is_comptime_only_prop : bool) = false;
@@ -2725,16 +2782,18 @@ evaluate_assignment :: (
                     // An accepted compile-time assignment either takes effect or is
                     // rejected: a lookup miss here used to discard the write silently.
                     if(ev_fi < i64(0), {
-                      return(.Err(
-                        dyn(
-                          Box.new(
-                            format_error_message(
-                              ast_expr_token(&lhs),
-                              `Cannot assign the compile-time payload field "${pc_field_or_idx}": variant ${ev_variant} has no such field.`
+                      return(
+                        .Err(
+                          dyn(
+                            Box.new(
+                              format_error_message(
+                                ast_expr_token(&lhs),
+                                `Cannot assign the compile-time payload field "${pc_field_or_idx}": variant ${ev_variant} has no such field.`
+                              )
                             )
                           )
                         )
-                      ));
+                      );
                     });
                     if(prop_rhs_info.value().is_some(), {
                       pc_rhs_enum := match(prop_rhs_info.value(), .Some(v) => v, .None => Rc.new(EvalValueNode.UnitVal));
@@ -2861,16 +2920,18 @@ evaluate_assignment :: (
     tl_tok := ast_expr_token(&lhs_resolved);
     tl_vars := get_variables_from_env(&env, variable_name.clone());
     if(tl_vars.len() == usize(0), {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              &tl_tok,
-              `Failed to declare thread-local "${variable_name}".`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                &tl_tok,
+                `Failed to declare thread-local "${variable_name}".`
+              )
             )
           )
         )
-      ));
+      );
     });
     // `len() - 1` is only safe past the emptiness throw above — usize
     // underflows.
@@ -2880,28 +2941,32 @@ evaluate_assignment :: (
       .None => make_err_variable(&env)
     );
     if(!tl_var.*.is_module_level(), {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              &tl_tok,
-              `A thread-local must be declared at module level. "${variable_name}" is declared inside a function body, where a per-thread instance has no meaning — use an ordinary local.`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                &tl_tok,
+                `A thread-local must be declared at module level. "${variable_name}" is declared inside a function body, where a per-thread instance has no meaning — use an ordinary local.`
+              )
             )
           )
         )
-      ));
+      );
     });
     if(type_needs_drop(&variable_value_type(&tl_var)), {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              &tl_tok,
-              `A thread-local cannot hold a reference-counted type, and "${variable_name}" has type ${type_to_string(&variable_value_type(&tl_var))}. A thread's instance is released when the thread exits, and the C11 thread-local storage a thread-local lowers to has no hook to run that release — so the value would leak once per thread. Use a reference-counted value owned by the caller and passed in, or a plain (non-RC) type here.`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                &tl_tok,
+                `A thread-local cannot hold a reference-counted type, and "${variable_name}" has type ${type_to_string(&variable_value_type(&tl_var))}. A thread's instance is released when the thread exits, and the C11 thread-local storage a thread-local lowers to has no hook to run that release — so the value would leak once per thread. Use a reference-counted value owned by the caller and passed in, or a plain (non-RC) type here.`
+              )
             )
           )
         )
-      ));
+      );
     });
     register_thread_local(&tl_tok.*.module_path.*, variable_name.clone());
   });
@@ -2926,48 +2991,54 @@ evaluate_assignment :: (
     match(
       mcb_vars.last_cloned(),
       .Some(mcb_v) => if(mcb_v.*.is_module_level() && type_carries_origin(&variable_value_type(&mcb_v)), {
-        return(.Err(
-          dyn(
-            Box.new(
-              no_origin_position_error(
-                &variable_value_type(&mcb_v),
-                &String.from("A module-level binding"),
-                &String.from("no frame owns the places it would borrow, so it may hold no reference."),
-                &String.from("hold the value itself, or bind the reference in the function that owns the place"),
-                ast_expr_token(&lhs_resolved)
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                no_origin_position_error(
+                  &variable_value_type(&mcb_v),
+                  &String.from("A module-level binding"),
+                  &String.from("no frame owns the places it would borrow, so it may hold no reference."),
+                  &String.from("hold the value itself, or bind the reference in the function that owns the place"),
+                  ast_expr_token(&lhs_resolved)
+                )
               )
             )
           )
-        ));
+        );
       }, if(mcb_v.*.is_module_level() && type_is_control_bound(&variable_value_type(&mcb_v)), {
-        return(.Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&lhs_resolved),
-                `Cannot bind a value whose type is control-bound (transitively contains a \`ctl(...) -> ret\` function type) at module level. Module-level bindings outlive every call frame; invoking the contained control-function later would unwind to a dead frame.
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&lhs_resolved),
+                  `Cannot bind a value whose type is control-bound (transitively contains a \`ctl(...) -> ret\` function type) at module level. Module-level bindings outlive every call frame; invoking the contained control-function later would unwind to a dead frame.
 
 Bound type: ${type_to_string(&variable_value_type(&mcb_v))}`
+                )
               )
             )
           )
-        ));
+        );
       })),
       .None => ()
     );
   });
   // Disallow reassignment to "_"
   if(variable_name == "_", {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&lhs_resolved),
-            `Cannot reassign "_". Use ":=" to discard a value, or use a named variable for reassignment.`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&lhs_resolved),
+              `Cannot reassign "_". Use ":=" to discard a value, or use a named variable for reassignment.`
+            )
           )
         )
       )
-    ));
+    );
   });
   // E0408: a write to a run-time binding of the function a `fn` definition
   // is written in, from that definition's body.
@@ -2979,19 +3050,21 @@ Bound type: ${type_to_string(&variable_value_type(&mcb_v))}`
   // Look up the variable.
   vars := get_variables_from_env(&env, &variable_name);
   if(vars.len() == usize(0), {
-    return(.Err(
-      dyn(
-        Box.new(
-          with_code(
-            format_error_message(
-              ast_expr_token(&lhs_resolved),
-              `Variable "${variable_name}" not found.`
-            ),
-            E_VARIABLE_NOT_FOUND
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            with_code(
+              format_error_message(
+                ast_expr_token(&lhs_resolved),
+                `Variable "${variable_name}" not found.`
+              ),
+              E_VARIABLE_NOT_FOUND
+            )
           )
         )
       )
-    ));
+    );
   });
   // The if-check above guarantees vars is non-empty here; the .None arm is unreachable.
   variable := match(vars.last_cloned(), .Some(v) => v, .None => make_err_variable(&env));
@@ -3047,47 +3120,51 @@ Bound type: ${type_to_string(&variable_value_type(&mcb_v))}`
     match(
       variable_slot_type(&variable),
       Rc(.Reference(_, false, _)) => {
-        try(raise_flow_violation(
-          with_code(
-            format_error_message_with_help(
-              ast_expr_token(&lhs_resolved),
-              cond(
-                is_shared_reborrow_binding(variable.*.id()) => `Cannot assign to \`${variable_name}\`: ${shared_reborrow_binding_reason(&variable_name)}.`,
-                true => `Cannot assign to \`${variable_name}\`: \`${variable_name}\` is a \`&\` borrow, which is read-only.`
-              ),
-              Option(String).Some(
+        try(
+          raise_flow_violation(
+            with_code(
+              format_error_message_with_help(
+                ast_expr_token(&lhs_resolved),
                 cond(
-                  is_shared_reborrow_binding(variable.*.id()) => shared_reborrow_binding_help(),
-                  true => `take \`${variable_name} : &mut T\` (or bind \`&mut\`) to write through it, or copy the value into a local and write the copy`
+                  is_shared_reborrow_binding(variable.*.id()) => `Cannot assign to \`${variable_name}\`: ${shared_reborrow_binding_reason(&variable_name)}.`,
+                  true => `Cannot assign to \`${variable_name}\`: \`${variable_name}\` is a \`&\` borrow, which is read-only.`
+                ),
+                Option(String).Some(
+                  cond(
+                    is_shared_reborrow_binding(variable.*.id()) => shared_reborrow_binding_help(),
+                    true => `take \`${variable_name} : &mut T\` (or bind \`&mut\`) to write through it, or copy the value into a local and write the copy`
+                  )
                 )
-              )
+              ),
+              E_WRITE_THROUGH_BORROW
             ),
-            E_WRITE_THROUGH_BORROW
-          ),
-          ctx
-        ));
+            ctx
+          )
+        );
       },
       _ => ()
     );
   });
   if(!variable.*.is_reassignable(), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message_with_help(
-            ast_expr_token(&lhs_resolved),
-            `Cannot reassign "${variable_name}": it is ${if(variable.*.is_parameter(), "a parameter", "an immutable binding")}, which cannot be reassigned.`,
-            Option(String).Some(
-              if(
-                variable.*.is_parameter(),
-                `rebind it to a mutable local and assign that (\`mut(${variable_name}_m) := ${variable_name};\`), or take \`${variable_name} : &mut T\` and write through it if the caller's value should change`,
-                String.from("bind a new name instead")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message_with_help(
+              ast_expr_token(&lhs_resolved),
+              `Cannot reassign "${variable_name}": it is ${if(variable.*.is_parameter(), "a parameter", "an immutable binding")}, which cannot be reassigned.`,
+              Option(String).Some(
+                if(
+                  variable.*.is_parameter(),
+                  `rebind it to a mutable local and assign that (\`mut(${variable_name}_m) := ${variable_name};\`), or take \`${variable_name} : &mut T\` and write through it if the caller's value should change`,
+                  String.from("bind a new name instead")
+                )
               )
             )
           )
         )
       )
-    ));
+    );
   });
   // D1: reassigning a module-level global (not a thread-local) is a write to
   // a static every thread shares. A typed module-level declaration
@@ -3119,16 +3196,18 @@ Bound type: ${type_to_string(&variable_value_type(&mcb_v))}`
   ctx.expected_type = old_expected;
   rhs_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&rhs_evaled));
   if(rhs_info_opt.is_none(), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&rhs),
-            `Failed to evaluate right-hand side of assignment: ${ast_expr_to_string(&rhs)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&rhs),
+              `Failed to evaluate right-hand side of assignment: ${ast_expr_to_string(&rhs)}`
+            )
           )
         )
       )
-    ));
+    );
   });
   rhs_info := match(rhs_info_opt, .Some(i) => Rc.clone(i), .None => new_expr_info(&env, t_unit()));
   try(reject_dyn_place_by_value(ast_expr_id(&rhs_evaled), &String.from("an assignment's value"), ast_expr_token(&rhs)));
@@ -3171,22 +3250,24 @@ Bound type: ${type_to_string(&variable_value_type(&mcb_v))}`
     );
     if(!dgc_proven, {
       dgc_ty_str := type_to_string(&variable_value_type(&variable));
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&lhs_resolved),
-              `Runtime variables with generic function types are not allowed:
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&lhs_resolved),
+                `Runtime variables with generic function types are not allowed:
 ${dgc_ty_str}
 
 Generic functions must be compile-time known to enable monomorphization. Consider using:
 comptime(${variable_name}) : ${dgc_ty_str}
 
 (Carve-out: a ctl handler whose body always unwinds is accepted automatically; the analysis did not see an all-paths-unwind body.)`
+              )
             )
           )
         )
-      ));
+      );
     });
   });
   env_adopt(&env, &rhs_info.env());
@@ -3328,16 +3409,18 @@ comptime(${variable_name}) : ${dgc_ty_str}
     // Expected-type-aware (passing `expectedType: variable.type`):
     // a `comptime_str` assigned to a
     // `*(u8)` / `*(char)` variable becomes that pointer type, not `str`.
-    rhs_type = try(_comptime_numeric_into_slot(
-      &rhs_info,
-      &variable_value_type(&variable),
-      convert_comptime_type_to_runtime_type_with_expected(
-        &rhs_type,
-        Option(TypeValue).Some(variable_value_type(&variable)),
-        &env
-      ),
-      ast_expr_token(&rhs_evaled)
-    ));
+    rhs_type = try(
+      _comptime_numeric_into_slot(
+        &rhs_info,
+        &variable_value_type(&variable),
+        convert_comptime_type_to_runtime_type_with_expected(
+          &rhs_type,
+          Option(TypeValue).Some(variable_value_type(&variable)),
+          &env
+        ),
+        ast_expr_token(&rhs_evaled)
+      )
+    );
     // Same `expr: rhs` side-effect as at the
     // property-assignment site above — see there for why codegen needs it.
     if(is_comptime_int_type(&rhs_info.ty()) || is_comptime_float_type(&rhs_info.ty()) || is_comptime_string_type(&rhs_info.ty()), {
@@ -3401,17 +3484,19 @@ comptime(${variable_name}) : ${dgc_ty_str}
   try(reject_bare_callable_into_dyn_fn(&variable_value_type(&variable), &rhs_type, &rhs, `\`${variable_name}\``, ctx));
   match(
     function_value_slot_mismatch(&variable_value_type(&variable), &rhs_type),
-    .Some(fvs_note) => return(.Err(
-      dyn(
-        Box.new(
-          mark_generic_independent(
-            format_error_message_with_help(ast_expr_token(&lhs_resolved), `Incompatible types:\n- Expected: ${type_to_string(&variable_value_type(&variable))}\n- Given   : ${type_to_string(&rhs_type)}${fvs_note}`, &generic_fn_item_help_for(&variable_value_type(&variable), &rhs_type, &rhs)),
-            &variable_value_type(&variable),
-            &rhs_type
+    .Some(fvs_note) => return(
+      .Err(
+        dyn(
+          Box.new(
+            mark_generic_independent(
+              format_error_message_with_help(ast_expr_token(&lhs_resolved), `Incompatible types:\n- Expected: ${type_to_string(&variable_value_type(&variable))}\n- Given   : ${type_to_string(&rhs_type)}${fvs_note}`, &generic_fn_item_help_for(&variable_value_type(&variable), &rhs_type, &rhs)),
+              &variable_value_type(&variable),
+              &rhs_type
+            )
           )
         )
       )
-    )),
+    ),
     .None => ()
   );
   // O7 for the same route (audit A48): the value's origins fit the slot's.
@@ -3441,21 +3526,23 @@ comptime(${variable_name}) : ${dgc_ty_str}
       ),
       true => generic_fn_item_help_for(&variable_value_type(&variable), &rhs_type, &rhs)
     );
-    return(.Err(
-      dyn(
-        Box.new(
-          mark_generic_independent(
-            format_error_message_with_help(
-              ast_expr_token(&lhs_resolved),
-              `Incompatible types:\n- Expected: ${var_ty_str}\n- Given   : ${rhs_ty_str}${dyn_upcast_note(&variable_value_type(&variable), &rhs_type)}`,
-              &shared_reborrow_help
-            ),
-            &variable_value_type(&variable),
-            &rhs_type
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            mark_generic_independent(
+              format_error_message_with_help(
+                ast_expr_token(&lhs_resolved),
+                `Incompatible types:\n- Expected: ${var_ty_str}\n- Given   : ${rhs_ty_str}${dyn_upcast_note(&variable_value_type(&variable), &rhs_type)}`,
+                &shared_reborrow_help
+              ),
+              &variable_value_type(&variable),
+              &rhs_type
+            )
           )
         )
       )
-    ));
+    );
   });
   // Rule D9: a FUNCTION value bound to a declared `Impl(Fn(...), Send)` takes
   // on the promise the declaration makes, and nothing later re-judges a

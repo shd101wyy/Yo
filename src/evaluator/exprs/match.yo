@@ -339,11 +339,16 @@ _evaluate_guard_block :: (fn(g : &AstExpr, env : &Environment, ctx : &mut EvalCo
   )
 });
 _evaluate_guard_block_inner :: (fn(g : &AstExpr, env : &Environment, ctx : &mut EvalContext, out : &mut ArrayList(AstExpr)) -> unit)({
-  
-  out.push(match(evaluate_begin_expression(g, env, ctx, ArrayList(Variable).new(), false), .Ok(v) => v, .Err(guard_err) => {
+  out.push(
+    match(
+      evaluate_begin_expression(g, env, ctx, ArrayList(Variable).new(), false),
+      .Ok(v) => v,
+      .Err(guard_err) => {
         g_guard_block_err.with_mut({ guard_err }(xs) => xs.push(guard_err));
         return(())
-      }));
+      }
+    )
+  );
 });
 /// Commit, right after the arm's guard is evaluated, every copy the arm's
 /// pattern bindings hold pending (the arm frame sits at `arm_frame` in
@@ -518,18 +523,21 @@ _throw_unmovable_scrutinee :: (fn(scr : &AstExpr, ty : &TypeValue, why : &String
     is_reference_deref => `match through the reference: \`match(${ast_expr_token(&rd).*.value.*}, …)\` binds the payload as a borrow of the referent, and through a \`&mut\` reference its bindings write it`,
     true => `match through a borrow: \`match(&${text}, …)\`, or \`match(&mut ${text}, …)\` to write through the bindings`
   );
-  try(raise_flow_violation(
-    with_code(
-      format_error_message_with_help(
-        _leftmost_token(scr),
-        `Cannot match \`${text}\` by value: its type \`${type_to_string(ty)}\` is not implicitly copyable, so a \`match\` takes it by value and moves it, but ${why}`,
-        Option(String).Some(help)
+  try(
+    raise_flow_violation(
+      with_code(
+        format_error_message_with_help(
+          _leftmost_token(scr),
+          `Cannot match \`${text}\` by value: its type \`${type_to_string(ty)}\` is not implicitly copyable, so a \`match\` takes it by value and moves it, but ${why}`,
+          Option(String).Some(help)
+        ),
+        E_USE_OF_MOVED_VALUE
       ),
-      E_USE_OF_MOVED_VALUE
-    ),
-    ctx
-  ));
- .Ok(()) });
+      ctx
+    )
+  );
+  .Ok(())
+});
 /// E0901 for a `mut(name)` binding of a `&` match whose part holds data the
 /// scrutinee's owner also holds (VERDICTS-28 Q2): the binding is a by-value
 /// copy of its part, and such a value cannot be copied out of the borrow —
@@ -541,14 +549,17 @@ _throw_mut_match_copy :: (fn(b_atom : &AstExpr, ty : &TypeValue, ctx : &EvalCont
   what := if(below_cell, String.from("a `mut(name)` binding below a `Box` (or another cell) of a `&mut` match is a copy of its part, not a place,"), String.from("a `mut(name)` binding of a `&` match copies its part by value,"));
   msg := `use of moved value: cannot copy \`${name}\` out of the match's borrow: ${what} and its type \`${type_to_string(ty)}\` holds data the scrutinee's owner still holds.`;
   help := if(below_cell, `bind \`${name}\` without \`mut\` and write the part through the scrutinee after its last use, or match a value you own`, `bind the reference instead: the same arm without \`mut\` binds \`${name}\` as a reference into the scrutinee, read and written through \`${name}.*\` where the lend allows, or match a value you own`);
-  try(raise_flow_violation(
-    with_code(
-      format_error_message_with_help(ast_expr_token(b_atom), &msg, Option(String).Some(help)),
-      E_USE_OF_MOVED_VALUE
-    ),
-    ctx
-  ));
- .Ok(()) });
+  try(
+    raise_flow_violation(
+      with_code(
+        format_error_message_with_help(ast_expr_token(b_atom), &msg, Option(String).Some(help)),
+        E_USE_OF_MOVED_VALUE
+      ),
+      ctx
+    )
+  );
+  .Ok(())
+});
 /// The first token of `e` as written: the receiver of a `.` access, the
 /// callee of a call.
 _leftmost_token :: (fn(e : &AstExpr) -> Token)(
@@ -609,33 +620,37 @@ _decide_match_mode :: (
       root,
       .None => {
         text := ast_expr_to_string(&scr);
-        return(.Err(
-          dyn(
-            Box.new(
-              format_error_message_with_help(
-                ast_expr_token(&scr),
-                `Cannot match \`&mut ${text}\`: \`&mut\` lends a place, and \`${text}\` is a temporary.`,
-                Option(String).Some(`bind it to a local first (\`t := ${text}; match(&mut t, …)\`), or match it by value`)
-              )
-            )
-          )
-        ));
-      },
-      .Some(rv) => if(_variable_is_imm_borrow(&rv), {
-        return(.Err(
-          dyn(
-            Box.new(
-              with_code(
+        return(
+          .Err(
+            dyn(
+              Box.new(
                 format_error_message_with_help(
                   ast_expr_token(&scr),
-                  `Cannot match \`&mut ${ast_expr_to_string(&scr)}\`: \`${rv.*.name}\` is a \`&\` borrow, which is read-only.`,
-                  Option(String).Some(`match it with \`&${ast_expr_to_string(&scr)}\`, or take \`${rv.*.name}\` as \`${rv.*.name} : &mut T\``)
-                ),
-                E_WRITE_THROUGH_BORROW
+                  `Cannot match \`&mut ${text}\`: \`&mut\` lends a place, and \`${text}\` is a temporary.`,
+                  Option(String).Some(`bind it to a local first (\`t := ${text}; match(&mut t, …)\`), or match it by value`)
+                )
               )
             )
           )
-        ));
+        );
+      },
+      .Some(rv) => if(_variable_is_imm_borrow(&rv), {
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                with_code(
+                  format_error_message_with_help(
+                    ast_expr_token(&scr),
+                    `Cannot match \`&mut ${ast_expr_to_string(&scr)}\`: \`${rv.*.name}\` is a \`&\` borrow, which is read-only.`,
+                    Option(String).Some(`match it with \`&${ast_expr_to_string(&scr)}\`, or take \`${rv.*.name}\` as \`${rv.*.name} : &mut T\``)
+                  ),
+                  E_WRITE_THROUGH_BORROW
+                )
+              )
+            )
+          )
+        );
       })
     );
     return(.Ok(MATCH_MODE_MUT));
@@ -736,18 +751,21 @@ _throw_unmovable_destructure_source :: (fn(src : &AstExpr, ty : &TypeValue, why 
     is_place_expression(src, env) => `destructure a borrow: \`{ … } := &${text}\` (\`&mut ${text}\` to write through the names), or a copy, \`{ … } := ${text}.clone()\``,
     true => `bind it first and destructure a borrow of the binding: \`t := ${text};\` then \`{ … } := &t\`, or a copy, \`{ … } := ${text}.clone()\``
   );
-  try(raise_flow_violation(
-    with_code(
-      format_error_message_with_help(
-        _leftmost_token(src),
-        `Cannot destructure \`${text}\` by value: its type \`${type_to_string(ty)}\` is not implicitly copyable, so the destructuring takes it by value and moves its fields into the names, but ${why}`,
-        Option(String).Some(help)
+  try(
+    raise_flow_violation(
+      with_code(
+        format_error_message_with_help(
+          _leftmost_token(src),
+          `Cannot destructure \`${text}\` by value: its type \`${type_to_string(ty)}\` is not implicitly copyable, so the destructuring takes it by value and moves its fields into the names, but ${why}`,
+          Option(String).Some(help)
+        ),
+        E_USE_OF_MOVED_VALUE
       ),
-      E_USE_OF_MOVED_VALUE
-    ),
-    ctx
-  ));
- .Ok(()) });
+      ctx
+    )
+  );
+  .Ok(())
+});
 /// Decide how `{ a, b } := src` takes its source (VERDICTS-76 Q2): `match`'s
 /// table for a bare scrutinee (`_decide_match_mode`), judged on `src` as
 /// written (`r.*` is a dereference, though it evaluates to `r`'s place) and
@@ -963,17 +981,19 @@ _augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own :
         before_k := own.keeps.len();
         na := try(recur(&alts(ai), ty, in_cell, own, env));
         if((own.unbound.len() > before_u) || (own.keeps.len() > before_k), {
-          return(.Err(
-            dyn(
-              Box.new(
-                format_error_message_with_help(
-                  &own.tok,
-                  `An or-pattern alternative of a consuming \`match\` leaves a part with a drop unbound (\`${pattern_to_string(&alts(ai))}\`): the alternatives would leave different parts to drop when the arm is entered.`,
-                  Option(String).Some(`split the alternatives into arms of their own, bind the part, or match through a borrow (\`match(&x, …)\`)`)
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message_with_help(
+                    &own.tok,
+                    `An or-pattern alternative of a consuming \`match\` leaves a part with a drop unbound (\`${pattern_to_string(&alts(ai))}\`): the alternatives would leave different parts to drop when the arm is entered.`,
+                    Option(String).Some(`split the alternatives into arms of their own, bind the part, or match through a borrow (\`match(&x, …)\`)`)
+                  )
                 )
               )
             )
-          ));
+          );
         });
         new_alts.push(na);
         ai = (ai + usize(1));
@@ -1009,24 +1029,26 @@ _augment_arm_pattern :: (fn(p : &Pattern, ty : &TypeValue, in_cell : bool, own :
           true => match(&sty, .Some(t) => !type_is_bitwise_copy(Rc.clone(t)), .None => false)
         );
         if(bad, {
-          return(.Err(
-            dyn(
-              Box.new(
-                with_code(
-                  format_error_message_with_help(
-                    &atok.*,
-                    cond(
-                      (own.is_mut && sub_borrows) => `\`(${name} := …)\` binds \`${sn}\` inside it, a borrow of a cell's payload, and in a \`mut\` match a write through \`${name}\` would replace the cell while \`${sn}\` still points into it.`,
-                      own.is_mut => `\`(${name} := …)\` binds \`${sn}\` inside it, and in a \`mut\` match both would be \`mut\` places over the same storage.`,
-                      true => `\`(${name} := …)\` takes the whole value, so \`${sn}\` inside it would be a copy, and its type \`${match(sty, .Some(t) => type_to_string(&t), .None => String.from("?"))}\` is not \`Copy\`.`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  with_code(
+                    format_error_message_with_help(
+                      &atok.*,
+                      cond(
+                        (own.is_mut && sub_borrows) => `\`(${name} := …)\` binds \`${sn}\` inside it, a borrow of a cell's payload, and in a \`mut\` match a write through \`${name}\` would replace the cell while \`${sn}\` still points into it.`,
+                        own.is_mut => `\`(${name} := …)\` binds \`${sn}\` inside it, and in a \`mut\` match both would be \`mut\` places over the same storage.`,
+                        true => `\`(${name} := …)\` takes the whole value, so \`${sn}\` inside it would be a copy, and its type \`${match(sty, .Some(t) => type_to_string(&t), .None => String.from("?"))}\` is not \`Copy\`.`
+                      ),
+                      Option(String).Some(`bind only \`${name}\` and match it again, or match through a borrow (\`match(&x, …)\`)`)
                     ),
-                    Option(String).Some(`bind only \`${name}\` and match it again, or match through a borrow (\`match(&x, …)\`)`)
-                  ),
-                  E_USE_OF_MOVED_VALUE
+                    E_USE_OF_MOVED_VALUE
+                  )
                 )
               )
             )
-          ));
+          );
         });
         si = (si + usize(1));
       });
@@ -1144,7 +1166,8 @@ _drop_owned_at_arm_end :: (fn(vs : &ArrayList(Variable), body : &AstExpr, env : 
     );
     i = (i + usize(1));
   });
- .Ok(()) });
+  .Ok(())
+});
 /// A21: a binding a consuming arm still owns is dropped at the arm's end, an
 /// access of its place there — a loan of it still live at that point (a
 /// `&v` stored in a slot declared outside the arm) is E0911
@@ -1164,7 +1187,8 @@ _access_owned_at_arm_end :: (fn(vs : &ArrayList(Variable), arm : &AstExpr, ctx :
       .None => ()
     );
   });
- .Ok(()) });
+  .Ok(())
+});
 /// Evaluate a `match(...)` expression.
 evaluate_match :: (
   fn(
@@ -1172,19 +1196,22 @@ evaluate_match :: (
     env_in : &Environment,
     ctx : &mut EvalContext
   ) -> Result(AstExpr, AnyError)
-)({ exn := Exception(throw : (err -> unwind(.Err(err))));
+)({
+  exn := Exception(throw : (err -> unwind(.Err(err))));
   (env : Environment) = Rc.clone(env_in);
   if(!(ast_expr_is_fn_call_of(expr, BK_MATCH, .None)), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Expected "match"`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Expected "match"`
+            )
           )
         )
       )
-    ))
+    )
   });
   all_args := match(
     expr,
@@ -1192,16 +1219,18 @@ evaluate_match :: (
     Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
   );
   if(all_args.len() < usize(2), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Expected at least 2 arguments for "match", got ${all_args.len()}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Expected at least 2 arguments for "match", got ${all_args.len()}`
+            )
           )
         )
       )
-    ))
+    )
   });
   scrutinee_expr := match(all_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
   // Decision 47: a pattern binds `mut(name)` to make the binding mutable
@@ -1286,31 +1315,35 @@ evaluate_match :: (
     deref_exempt_mark(&scrutinee_expr);
     _retry_scr := try(evaluate_expression_raw(&scrutinee_expr, &env, ctx));
     deref_exempt_clear();
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&scrutinee_expr),
-            `Failed to evaluate the match scrutinee expression: ${ast_expr_to_string(&scrutinee_expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&scrutinee_expr),
+              `Failed to evaluate the match scrutinee expression: ${ast_expr_to_string(&scrutinee_expr)}`
+            )
           )
         )
       )
-    ))
+    )
   });
   scr_info := match(
     scr_info_opt,
     .Some(si) => Rc.clone(si),
     .None => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&scrutinee_expr),
-              `Internal error: no ExprInfo for scrutinee`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&scrutinee_expr),
+                `Internal error: no ExprInfo for scrutinee`
+              )
             )
           )
         )
-      ))
+      )
     }
   );
   env_adopt(&env, &scr_info.env());
@@ -1515,16 +1548,18 @@ evaluate_match :: (
     _ := local_borrow_flow_region_begin();
     arm_i = (arm_i + usize(1));
     if(!(ast_expr_is_fn_call_of(&arm_expr, "=>", .Some(usize(2)))), {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arm_expr),
-              `Expected "=>" for match arm, got ${ast_expr_to_string(&arm_expr)}`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arm_expr),
+                `Expected "=>" for match arm, got ${ast_expr_to_string(&arm_expr)}`
+              )
             )
           )
         )
-      ))
+      )
     });
     (pattern_ast : AstExpr) = match(
       Rc.clone(arm_expr),
@@ -1540,16 +1575,18 @@ evaluate_match :: (
     // with a capture list, which only a closure position accepts (decision
     // 35's parsing rule).
     if(ast_expr_is_capture_list_params(&pattern_ast), {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&pattern_ast),
-              `A match arm's pattern cannot be \`${ast_expr_to_string(&pattern_ast)}\`: \`{ … }(params) => body\` is a closure with a capture list, accepted only where a closure is expected. A record pattern is \`{ x, y } => body\`; to match on a closure's result, call it in the scrutinee.`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&pattern_ast),
+                `A match arm's pattern cannot be \`${ast_expr_to_string(&pattern_ast)}\`: \`{ … }(params) => body\` is a closure with a capture list, accepted only where a closure is expected. A record pattern is \`{ x, y } => body\`; to match on a closure's result, call it in the scrutinee.`
+              )
             )
           )
         )
-      ));
+      );
     });
     // `(p && (g)) => body`: a guard.
     (guard_ast : Option(AstExpr)) = Option(AstExpr).None;
@@ -1574,14 +1611,16 @@ evaluate_match :: (
     // Compile the pattern (its constant tests evaluate in this frame), then
     // bind the names it introduces.
     pc := new_pattern_ctx(ast_expr_id(&arm_expr), ct_known);
-    pat := try(compile_pattern(
-      &pattern_ast,
-      &position_type,
-      cond(ct_known => scrutinee_val_opt.clone(), true => Option(EvalValue).None),
-      &mut pc,
-      &env,
-      ctx
-    ));
+    pat := try(
+      compile_pattern(
+        &pattern_ast,
+        &position_type,
+        cond(ct_known => scrutinee_val_opt.clone(), true => Option(EvalValue).None),
+        &mut pc,
+        &env,
+        ctx
+      )
+    );
     // A consuming or `mut` arm: which bindings own or are places, and (a
     // consuming match over a type with drops) the hidden bindings of the
     // parts the pattern leaves unbound and of the cells it looks through.
@@ -1919,16 +1958,18 @@ evaluate_match :: (
           expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_g)),
           .Some(gi) => {
             if(!(are_types_compatible(&gi.ty(), t_bool())), {
-              return(.Err(
-                dyn(
-                  Box.new(
-                    format_error_message(
-                      ast_expr_token(&g),
-                      `Match guard must be bool, got ${type_to_string(&gi.ty())}`
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      format_error_message(
+                        ast_expr_token(&g),
+                        `Match guard must be bool, got ${type_to_string(&gi.ty())}`
+                      )
                     )
                   )
                 )
-              ))
+              )
             });
             match(
               gi.value(),
@@ -1940,16 +1981,18 @@ evaluate_match :: (
             );
           },
           .None => {
-            return(.Err(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    ast_expr_token(&g),
-                    `Failed to evaluate the match guard: ${ast_expr_to_string(&g)}`
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    format_error_message(
+                      ast_expr_token(&g),
+                      `Failed to evaluate the match guard: ${ast_expr_to_string(&g)}`
+                    )
                   )
                 )
               )
-            ))
+            )
           }
         );
       },
@@ -2140,16 +2183,18 @@ evaluate_match :: (
       });
       body_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_body));
       if(body_info_opt.is_none(), {
-        return(.Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&body_ast),
-                `Expected type for match result expression, got ${ast_expr_to_string(&body_ast)}`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&body_ast),
+                  `Expected type for match result expression, got ${ast_expr_to_string(&body_ast)}`
+                )
               )
             )
           )
-        ))
+        )
       });
       body_info := match(body_info_opt, .Some(bi2) => Rc.clone(bi2), .None => new_expr_info(&env, t_unit()));
       // Trim the arm body's recorded env to the outer depth on a PRIVATE copy:
@@ -2202,16 +2247,18 @@ evaluate_match :: (
           .None => (),
           .Some(et) => {
             if(!(are_types_compatible(&body_info.ty(), &et.ty)), {
-              return(.Err(
-                dyn(
-                  Box.new(
-                    format_error_message(
-                      ast_expr_token(&evaluated_body),
-                      `Incompatible type with expected type:\n- Expected: ${type_to_string(&et.ty)}\n- Actual  : ${type_to_string(&body_info.ty())}`
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      format_error_message(
+                        ast_expr_token(&evaluated_body),
+                        `Incompatible type with expected type:\n- Expected: ${type_to_string(&et.ty)}\n- Actual  : ${type_to_string(&body_info.ty())}`
+                      )
                     )
                   )
                 )
-              ))
+              )
             });
           }
         );
@@ -2264,20 +2311,22 @@ evaluate_match :: (
               if(gadt_gra.len() > usize(0), {
                 refined := _gadt_refined_expected(&ge.ty, &gadt_tca_em, &gadt_gra);
                 if(!(are_types_compatible(&body_info.ty(), &refined)), {
-                  return(.Err(
-                    dyn(
-                      Box.new(
-                        mark_generic_independent(
-                          format_error_message(
-                            ast_expr_token(&evaluated_body),
-                            `GADT type mismatch in branch "${pattern_to_string(&arm.pattern)}":\n- Expected: ${type_to_string(&refined)}\n- Actual  : ${type_to_string(&body_info.ty())}`
-                          ),
-                          &refined,
-                          &body_info.ty()
+                  return(
+                    .Err(
+                      dyn(
+                        Box.new(
+                          mark_generic_independent(
+                            format_error_message(
+                              ast_expr_token(&evaluated_body),
+                              `GADT type mismatch in branch "${pattern_to_string(&arm.pattern)}":\n- Expected: ${type_to_string(&refined)}\n- Actual  : ${type_to_string(&body_info.ty())}`
+                            ),
+                            &refined,
+                            &body_info.ty()
+                          )
                         )
                       )
                     )
-                  ))
+                  )
                 });
               });
               if(result_type_em.is_none(), {
@@ -2310,16 +2359,18 @@ evaluate_match :: (
                 if((((is_comptime_int_type(&rt) || is_comptime_float_type(&rt)) && are_types_compatible(&rt, &body_info.ty()))) || are_types_compatible(&body_info.ty(), &rt_rt), {
                   result_type_em = Option(TypeValue).Some(Rc.clone(body_info.ty()));
                 }, {
-                  return(.Err(
-                    dyn(
-                      Box.new(
-                        format_error_message(
-                          ast_expr_token(&evaluated_body),
-                          `Incompatible types in match branches:\n- Previous: ${type_to_string(&rt)}\n- Current : ${type_to_string(&body_info.ty())}`
+                  return(
+                    .Err(
+                      dyn(
+                        Box.new(
+                          format_error_message(
+                            ast_expr_token(&evaluated_body),
+                            `Incompatible types in match branches:\n- Previous: ${type_to_string(&rt)}\n- Current : ${type_to_string(&body_info.ty())}`
+                          )
                         )
                       )
                     )
-                  ))
+                  )
                 });
               });
             }
@@ -2497,29 +2548,33 @@ evaluate_match :: (
     match(
       arm_reachability(&arms, ui, &position_type, gadt_exact),
       .MatchesNothing(part, _) => {
-        return(.Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                &ua_tok,
-                `Unreachable match arm: ${pattern_to_string(&part)} — no value of type ${type_to_string(&matched_type)} matches it`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  &ua_tok,
+                  `Unreachable match arm: ${pattern_to_string(&part)} — no value of type ${type_to_string(&matched_type)} matches it`
+                )
               )
             )
           )
-        ))
+        )
       },
       .Subsumed(part, whole) => {
         by := cond(whole => "an earlier arm", true => "an earlier arm or an earlier alternative of its or-pattern");
-        return(.Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                &ua_tok,
-                `Unreachable match arm: ${pattern_to_string(&part)} — every value it matches is already matched by ${by}`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  &ua_tok,
+                  `Unreachable match arm: ${pattern_to_string(&part)} — every value it matches is already matched by ${by}`
+                )
               )
             )
           )
-        ))
+        )
       },
       .Covered(part, whole) => {
         what := cond(whole => "match arm", true => "or-pattern alternative");
@@ -2549,16 +2604,18 @@ evaluate_match :: (
       result_type_em = Option(TypeValue).Some(t_never());
     });
     if(has_case_without_cf_em && result_type_em.is_none(), {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              `Failed to determine the type of value from the match.`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(expr),
+                `Failed to determine the type of value from the match.`
+              )
             )
           )
         )
-      ))
+      )
     }, {
       if(result_type_em.is_none(), {
         result_type_em = Option(TypeValue).Some(t_unit());
@@ -2727,30 +2784,34 @@ evaluate_match :: (
   }, {
     // All arms have control flow
     if(control_flows_em.len() == usize(0), {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              `No control flows found but expected some.`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(expr),
+                `No control flows found but expected some.`
+              )
             )
           )
         )
-      ))
+      )
     });
     cond(
       has_control_flow(final_cf_em, .Return) => {
         if(ctx.is_evaluating_function_body_or_async_block.is_none(), {
-          return(.Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(expr),
-                  `All cases in match are returning from function, but not evaluating in function body.`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(expr),
+                    `All cases in match are returning from function, but not evaluating in function body.`
+                  )
                 )
               )
             )
-          ))
+          )
         });
         (ret_type_em : Option(TypeValue)) = Option(TypeValue).None;
         if(return_bodies_em.len() > usize(0), {
@@ -2803,16 +2864,18 @@ evaluate_match :: (
         match(
           ret_type_em,
           .None => {
-            return(.Err(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    ast_expr_token(expr),
-                    `Failed to determine the return type for match statement.`
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    format_error_message(
+                      ast_expr_token(expr),
+                      `Failed to determine the return type for match statement.`
+                    )
                   )
                 )
               )
-            ))
+            )
           },
           .Some(rt) => {
             is_fn_body_em := match(
@@ -2848,16 +2911,18 @@ evaluate_match :: (
       },
       has_control_flow(final_cf_em, .Unwind) => {
         if(ctx.enclosing_function_return_type.is_none(), {
-          return(.Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(expr),
-                  `All cases in match use "unwind", but not inside a function with an enclosing function.`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(expr),
+                    `All cases in match use "unwind", but not inside a function with an enclosing function.`
+                  )
                 )
               )
             )
-          ))
+          )
         });
         esc_ty_em := match(&ctx.enclosing_function_return_type, .Some(t) => Rc.clone(t), .None => t_unit());
         out_esc_em := new_expr_info(&env, &esc_ty_em);
@@ -2869,16 +2934,18 @@ evaluate_match :: (
       },
       has_control_flow(final_cf_em, .Break) => {
         if(ctx.is_evaluating_loop_body.is_none(), {
-          return(.Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(expr),
-                  `All cases in match are breaking from loop, but not inside a loop.`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(expr),
+                    `All cases in match are breaking from loop, but not inside a loop.`
+                  )
                 )
               )
             )
-          ))
+          )
         });
         out_brk_em := new_expr_info(&env, t_unit());
         out_brk_em.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
@@ -2890,16 +2957,18 @@ evaluate_match :: (
       },
       has_control_flow(final_cf_em, .Continue) => {
         if(ctx.is_evaluating_loop_body.is_none(), {
-          return(.Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(expr),
-                  `All cases in match are continuing loop, but not inside a loop.`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(expr),
+                    `All cases in match are continuing loop, but not inside a loop.`
+                  )
                 )
               )
             )
-          ))
+          )
         });
         out_cnt_em := new_expr_info(&env, t_unit());
         out_cnt_em.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));

@@ -610,16 +610,18 @@ evaluate_address_call :: (
     // has none to give.
     if(match(projection_tail_mode(expr), .Some(m) => m, .None => match(value_tail_mode(expr), .Some(vm) => vm, .None => false)) && match(&pr_var, .Some(v) => !t_slot_is_mut_ref(&variable_slot_type(v)), .None => false), {
       pr_tok := ast_expr_token(&pr_name);
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              &pr_tok,
-              `This function returns \`&mut T\`, an exclusive reference, and \`${pr_tok.*.value.*}\` is a \`&\` reference: it cannot be handed out as \`&mut\`.`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                &pr_tok,
+                `This function returns \`&mut T\`, an exclusive reference, and \`${pr_tok.*.value.*}\` is a \`&\` reference: it cannot be handed out as \`&mut\`.`
+              )
             )
           )
         )
-      ));
+      );
     });
   });
   // Phase C structural gate: `addr_of(expr)` produces a raw pointer value
@@ -628,16 +630,18 @@ evaluate_address_call :: (
   // diagnostic points at `addr_of(...)` rather than some downstream use.
   ptok := ast_expr_token(expr);
   if(!ctx.unsafe_context && !is_implicitly_unsafe_capable_file(Option(String).Some(ptok.*.module_path.*.clone())), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            &ptok,
-            `Taking an address with 'addr_of(...)' produces a raw pointer ('*(T)'), which is not available in safe code.\n\nFor in-place mutation of a value, use a 'name : &mut T' parameter on the receiving function (the caller lends with '&mut x'); to read without copying, a 'name : &T' parameter (the caller lends with '&x'). For collections, the safe types (Slice(T), ArrayList(T), HashMap(K, V)) own their interior pointers — don't take an address of an element manually. If this file genuinely needs raw pointers, add 'pragma(Pragma.AllowUnsafe);' at the top.`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              &ptok,
+              `Taking an address with 'addr_of(...)' produces a raw pointer ('*(T)'), which is not available in safe code.\n\nFor in-place mutation of a value, use a 'name : &mut T' parameter on the receiving function (the caller lends with '&mut x'); to read without copying, a 'name : &T' parameter (the caller lends with '&x'). For collections, the safe types (Slice(T), ArrayList(T), HashMap(K, V)) own their interior pointers — don't take an address of an element manually. If this file genuinely needs raw pointers, add 'pragma(Pragma.AllowUnsafe);' at the top.`
+            )
           )
         )
       )
-    ));
+    );
   });
   // Adjust expected type: if expected is a pointer, use the pointee type.
   // Build a FRESH ExpectedTypeCtx — ExpectedTypeCtx is an
@@ -671,16 +675,18 @@ evaluate_address_call :: (
     &arg_info_opt,
     .Some(_) => (),
     .None => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg_expr),
-              String.from("&: failed to evaluate the argument expression for reference.")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg_expr),
+                String.from("&: failed to evaluate the argument expression for reference.")
+              )
             )
           )
         )
-      ));
+      );
     }
   );
   arg_info := match(
@@ -693,16 +699,18 @@ evaluate_address_call :: (
   (cur_env : Environment) = expr_info_adopt_env(&arg_info);
   // Error if the argument is a type value — use * for pointer-to-type.
   if(is_type_value(&arg_info.value()), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&arg_expr),
-            String.from("Cannot create a pointer to a type. Did you mean to use \"*\"?")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&arg_expr),
+              String.from("Cannot create a pointer to a type. Did you mean to use \"*\"?")
+            )
           )
         )
       )
-    ));
+    );
   });
   // A raw pointer and a `&mut` projection's result write the place, so its
   // element accesses dispatch `IndexMut` (decision 34, V2b); a `&`
@@ -737,22 +745,24 @@ evaluate_address_call :: (
         bp_place := ast_place_text(&arg_expr);
         bp_ty := type_to_string(&variable_value_type(&bp));
         bp_what := if(match(Rc.clone(eval_arg), Rc(.Atom(_, _)) => true, _ => false), `\`${bp.*.name}\`, a \`&${bp_ty}\` parameter`, `a place inside \`${bp.*.name}\`, a \`&${bp_ty}\` parameter`);
-        return(.Err(
-          dyn(
-            Box.new(
-              with_code(
-                format_error_message_with_help(
-                  &ptok,
-                  `\`addr_of(${bp_place})\` takes the address of ${bp_what}, and a \`&T\` parameter has no stable address: it is passed as a copy, so the pointer would point at the callee's copy, not at the caller's place, and dangle once the call returns.`,
-                  Option(String).Some(
-                    `for the caller's address, declare the parameter \`${bp.*.name} : *${bp_ty}\` and pass \`addr_of(place)\` at the call, or \`${bp.*.name} : &mut ${bp_ty}\` (passed as a pointer); to read the value, use \`${bp.*.name}\` itself`
-                  )
-                ),
-                E_ADDR_OF_BORROW_PARAM
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                with_code(
+                  format_error_message_with_help(
+                    &ptok,
+                    `\`addr_of(${bp_place})\` takes the address of ${bp_what}, and a \`&T\` parameter has no stable address: it is passed as a copy, so the pointer would point at the callee's copy, not at the caller's place, and dangle once the call returns.`,
+                    Option(String).Some(
+                      `for the caller's address, declare the parameter \`${bp.*.name} : *${bp_ty}\` and pass \`addr_of(place)\` at the call, or \`${bp.*.name} : &mut ${bp_ty}\` (passed as a pointer); to read the value, use \`${bp.*.name}\` itself`
+                    )
+                  ),
+                  E_ADDR_OF_BORROW_PARAM
+                )
               )
             )
           )
-        ));
+        );
       },
       .None => ()
     );
@@ -900,16 +910,18 @@ evaluate_chain_lend :: (fn(expr : &AstExpr, is_mut : bool, env : &Environment, c
     lend_place_reference_type(&evaluated, &info, is_mut, ctx),
     .Some(t) => t,
     .None => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              `\`${if(is_mut, "&mut ", "&")}${ast_place_text(&operand)}\` cannot be a block's or an arm's result: a result lends a binding's place (\`&x\`, \`&x.f\`) or a raw pointer's referent (\`&p.*\`). Bind the place to a local first.`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(expr),
+                `\`${if(is_mut, "&mut ", "&")}${ast_place_text(&operand)}\` cannot be a block's or an arm's result: a result lends a binding's place (\`&x\`, \`&x.f\`) or a raw pointer's referent (\`&p.*\`). Bind the place to a local first.`
+              )
             )
           )
         )
-      ))
+      )
     }
   );
   out := new_expr_info(&expr_info_adopt_env(&info), &lend_ty);

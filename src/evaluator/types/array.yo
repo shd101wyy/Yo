@@ -80,16 +80,18 @@ evaluate_array_type :: (
 )({
   // Verify this is `Array(T, N)` with exactly 2 arguments.
   if(!ast_expr_is_fn_call_of(expr, BK_ARRAY, Option(usize).Some(usize(2))), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Expected "Array(comptime(Type), comptime(usize))" with 2 arguments, like "Array(i32, 10)"\nGot:\n${ast_expr_to_string(expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Expected "Array(comptime(Type), comptime(usize))" with 2 arguments, like "Array(i32, 10)"\nGot:\n${ast_expr_to_string(expr)}`
+            )
           )
         )
       )
-    ));
+    );
   });
   args := match(
     expr,
@@ -102,16 +104,18 @@ evaluate_array_type :: (
   evaluated_elem_type := try(evaluate_expression_raw(&element_type_expr, env, ctx));
   elem_type_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_elem_type));
   if(elem_type_info_opt.is_none(), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&element_type_expr),
-            `Failed to evaluate the element type expression:\n${ast_expr_to_string(&element_type_expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&element_type_expr),
+              `Failed to evaluate the element type expression:\n${ast_expr_to_string(&element_type_expr)}`
+            )
           )
         )
       )
-    ));
+    );
   });
   elem_type_info := match(
     elem_type_info_opt,
@@ -119,16 +123,18 @@ evaluate_array_type :: (
     .None => new_expr_info(env, t_usize()) // unreachable
   );
   if(!is_type_value(&elem_type_info.value()), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&element_type_expr),
-            `Expected type for element type, got:\n${ast_expr_to_string(&element_type_expr)}\n\nIf you are creating an array value with 1 element, please consider adding a "," in the end, like [1,]`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&element_type_expr),
+              `Expected type for element type, got:\n${ast_expr_to_string(&element_type_expr)}\n\nIf you are creating an array value with 1 element, please consider adding a "," in the end, like [1,]`
+            )
           )
         )
       )
-    ));
+    );
   });
   child_type := match(
     elem_type_info.value(),
@@ -136,29 +142,33 @@ evaluate_array_type :: (
       v,
       Rc(.TypeVal(inner)) => Rc.clone(inner),
       _ => {
-        return(.Err(
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&element_type_expr),
+                  `Expected TypeVal for element type`
+                )
+              )
+            )
+          )
+        ) // unreachable
+      }
+    ),
+    .None => {
+      return(
+        .Err(
           dyn(
             Box.new(
               format_error_message(
                 ast_expr_token(&element_type_expr),
-                `Expected TypeVal for element type`
+                `Expected type value for element type`
               )
             )
           )
-        )) // unreachable
-      }
-    ),
-    .None => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&element_type_expr),
-              `Expected type value for element type`
-            )
-          )
         )
-      )) // unreachable
+      ) // unreachable
     }
   );
   // An array's element is stored by value (decision 49, E0619).
@@ -202,16 +212,18 @@ evaluate_array_type :: (
   ctx.expected_type = old_expected;
   len_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_length));
   if(len_info_opt.is_none(), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&length_expr),
-            `Failed to evaluate the length expression:\n${ast_expr_to_string(&length_expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&length_expr),
+              `Failed to evaluate the length expression:\n${ast_expr_to_string(&length_expr)}`
+            )
           )
         )
       )
-    ));
+    );
   });
   len_info := match(
     len_info_opt,
@@ -225,16 +237,18 @@ evaluate_array_type :: (
   // (set further down). Tracked in §5b/§5c of the gap doc.
   len_info.ty();
   if(false, {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(length_expr),
-            `Expected compile-time known value for length, got:\n${ast_expr_to_string(length_expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(length_expr),
+              `Expected compile-time known value for length, got:\n${ast_expr_to_string(length_expr)}`
+            )
           )
         )
       )
-    ));
+    );
   });
   len_value := match(
     len_info.value(),
@@ -259,16 +273,18 @@ evaluate_array_type :: (
       parse_raw_int(&raw),
       .Some(n) => usize(n),
       .None => {
-        return(.Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&length_expr),
-                `Failed to parse array length as integer`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&length_expr),
+                  `Failed to parse array length as integer`
+                )
               )
             )
           )
-        )) // unreachable
+        ) // unreachable
       }
     ),
     Rc(.UnknownVal(_, _)) => {

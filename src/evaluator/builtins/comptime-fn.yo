@@ -54,16 +54,18 @@ evaluate_comptime_fn :: (
     args.get_cloned(usize(0)),
     .Some(a) => a,
     .None => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              &tok,
-              String.from("comptime_fn requires exactly one argument (a function)")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                &tok,
+                String.from("comptime_fn requires exactly one argument (a function)")
+              )
             )
           )
         )
-      ))
+      )
     }
   );
   // Evaluate the argument.
@@ -73,16 +75,18 @@ evaluate_comptime_fn :: (
     arg_info_opt,
     .Some(i) => Rc.clone(i),
     .None => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg_expr),
-              String.from("Failed to evaluate argument to comptime_fn")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg_expr),
+                String.from("Failed to evaluate argument to comptime_fn")
+              )
             )
           )
         )
-      ))
+      )
     }
   );
   // Require a compile-time function value.
@@ -90,29 +94,33 @@ evaluate_comptime_fn :: (
     arg_info.value(),
     .Some(v) => v,
     .None => {
-      return(.Err(
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg_expr),
+                String.from("comptime_fn: argument has no compile-time value")
+              )
+            )
+          )
+        )
+      )
+    }
+  );
+  if(!is_func_val(&arg_val), {
+    return(
+      .Err(
         dyn(
           Box.new(
             format_error_message(
               ast_expr_token(&arg_expr),
-              String.from("comptime_fn: argument has no compile-time value")
+              String.from("comptime_fn requires a function argument")
             )
           )
         )
-      ))
-    }
-  );
-  if(!is_func_val(&arg_val), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&arg_expr),
-            String.from("comptime_fn requires a function argument")
-          )
-        )
       )
-    ));
+    );
   });
   func_type := Rc.clone(arg_info.ty());
   // If already a comptime function, return it unchanged.
@@ -132,16 +140,18 @@ evaluate_comptime_fn :: (
   result_box := match(&func_type, Rc(.Func({ result : rb })) => t_slot_pointee(&rb.*), _ => t_unit());
   // Skip functions with generic parameters — they need specialisation first.
   if(forall_labels.len() > usize(0), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&arg_expr),
-            String.from("comptime_fn: cannot convert a generic (generic) function to comptime")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&arg_expr),
+              String.from("comptime_fn: cannot convert a generic (generic) function to comptime")
+            )
           )
         )
       )
-    ));
+    );
   });
   // Check param types and return type are comptime-compatible.
   n_pt := param_types.len();
@@ -149,42 +159,48 @@ evaluate_comptime_fn :: (
   while(pti < n_pt, {
     pt := match(slot_pointee_at(&param_types, pti), .Some(t) => t, .None => t_unit());
     if(type_prohibits_comptime_modifier(&pt), {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg_expr),
-              String.from("comptime_fn: a parameter type prohibits the comptime modifier")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg_expr),
+                String.from("comptime_fn: a parameter type prohibits the comptime modifier")
+              )
             )
           )
         )
-      ));
+      );
     });
     pti = (pti + usize(1));
   });
   if(type_prohibits_comptime_modifier(&result_box), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&arg_expr),
-            String.from("comptime_fn: return type prohibits the comptime modifier")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&arg_expr),
+              String.from("comptime_fn: return type prohibits the comptime modifier")
+            )
           )
         )
       )
-    ));
+    );
   });
   if(match(create_comptime_function_type(&func_type), .Some(_) => false, .None => true), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&arg_expr),
-            String.from("comptime_fn: return type cannot be promoted to comptime")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&arg_expr),
+              String.from("comptime_fn: return type cannot be promoted to comptime")
+            )
           )
         )
       )
-    ));
+    );
   });
   // Delegate to the shared CTFE analysis — the SAME entry point the nested-function
   // call sites use (evaluator/ctfe/ctfe-analysis.yo). It builds the comptime function
@@ -198,16 +214,18 @@ evaluate_comptime_fn :: (
       .Ok(Rc.clone(expr.*))
     },
     .None => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg_expr),
-              String.from("comptime_fn: Failed to create compile-time version of function. The function body cannot be evaluated at compile time.")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg_expr),
+                String.from("comptime_fn: Failed to create compile-time version of function. The function body cannot be evaluated at compile time.")
+              )
             )
           )
         )
-      ))
+      )
     }
   )
 });

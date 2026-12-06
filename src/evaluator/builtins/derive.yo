@@ -131,13 +131,16 @@ _derive_impl_err_message :: (fn() -> String)(
 _derive_eval_guarded :: (
   fn(step_expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, out : &mut ArrayList(AstExpr)) -> unit
 )({
-  
   push_in_derive_impl();
-  evaluated := match(evaluate_expression_raw(step_expr, env, ctx), .Ok(v) => v, .Err(_err) => {
-        pop_in_derive_impl();
-        _flag_derive_impl_err(_err.*.to_string(), primary_diagnostic_code(&_err));
-        return(());
-      });
+  evaluated := match(
+    evaluate_expression_raw(step_expr, env, ctx),
+    .Ok(v) => v,
+    .Err(_err) => {
+      pop_in_derive_impl();
+      _flag_derive_impl_err(_err.*.to_string(), primary_diagnostic_code(&_err));
+      return(());
+    }
+  );
   pop_in_derive_impl();
   out.push(evaluated);
 });
@@ -354,16 +357,18 @@ call_registered_derive_rule :: (
   if(call_out.len() == usize(0), {
     rule_raw_msg := _derive_impl_err_message();
     _clear_derive_impl_err();
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            &tok,
-            `derive on "${type_to_string(target_type)}": the derive rule failed: ${_derive_strip_error_prefix(&rule_raw_msg)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              &tok,
+              `derive on "${type_to_string(target_type)}": the derive rule failed: ${_derive_strip_error_prefix(&rule_raw_msg)}`
+            )
           )
         )
       )
-    ));
+    );
   });
   call_result := match(call_out.get_cloned(usize(0)), .Some(e) => e, .None => make_err_expr());
   call_info := match(
@@ -377,16 +382,18 @@ call_registered_derive_rule :: (
     // Reached only when the rule returned WITHOUT throwing and still left no
     // comptime value — a rule error now re-raises above with its own message.
     .None => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              &tok,
-              String.from("derive: the derive rule returned no comptime value (and raised no error)")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                &tok,
+                String.from("derive: the derive rule returned no comptime value (and raised no error)")
+              )
             )
           )
         )
-      ))
+      )
     }
   );
   result_expr := match(
@@ -422,19 +429,21 @@ call_registered_derive_rule :: (
     impl_code := g_derive_impl_code.with(_c_first_cloned_str);
     _clear_derive_impl_err();
     msg := _derive_strip_error_prefix(&raw_msg);
-    return(.Err(
-      dyn(
-        Box.new(
-          with_code_carried(
-            format_error_message(
-              &tok,
-              `derive on "${type_to_string(target_type)}" failed: ${msg}`
-            ),
-            &impl_code
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            with_code_carried(
+              format_error_message(
+                &tok,
+                `derive on "${type_to_string(target_type)}" failed: ${msg}`
+              ),
+              &impl_code
+            )
           )
         )
       )
-    ));
+    );
   });
   evaled_result := match(impl_out.get_cloned(usize(0)), .Some(e) => e, .None => make_err_expr());
   result_info := match(
@@ -502,16 +511,18 @@ process_trait_arg :: (
     key_opt,
     .Some(k) => k,
     .None => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              &tok,
-              String.from("derive: trait argument must be a trait name or trait constructor call")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                &tok,
+                String.from("derive: trait argument must be a trait name or trait constructor call")
+              )
             )
           )
         )
-      ))
+      )
     }
   );
   // Look up the registered derive rule.
@@ -524,27 +535,31 @@ process_trait_arg :: (
       // Rust-name hint when it is one (`PartialEq`, `PartialOrd`, ...); the
       // derive_rule() advice is for a trait that exists.
       if(get_variables_from_env(env, &key).len() == usize(0), {
-        return(.Err(
-          dyn(
-            Box.new(
-              with_code(
-                format_error_message_with_help(&tok, `derive: trait \`${key}\` is not defined.`, rust_std_name_hint(&key)),
-                E_VARIABLE_NOT_FOUND
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                with_code(
+                  format_error_message_with_help(&tok, `derive: trait \`${key}\` is not defined.`, rust_std_name_hint(&key)),
+                  E_VARIABLE_NOT_FOUND
+                )
               )
             )
           )
-        ));
+        );
       });
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              &tok,
-              `derive: trait '${key}' does not have a derive rule. Use derive_rule() to register one.`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                &tok,
+                `derive: trait '${key}' does not have a derive rule. Use derive_rule() to register one.`
+              )
             )
           )
         )
-      ))
+      )
     }
   );
   // A bare trait constructor (`derive(P, Eq)`) would be applied to no
@@ -553,17 +568,21 @@ process_trait_arg :: (
   // Look up the rule's Func type (needed to bind the rule fn callably).
   derive_rule_ty := match(get_derive_rule_type(key.clone()), .Some(t) => t, .None => t_unit());
   // Call the registered derive rule.
-  .Ok(try(call_registered_derive_rule(
-    &derive_rule_val,
-    &derive_rule_ty,
-    target_type,
-    target_type_expr,
-    forall_arg_opt,
-    where_arg_opt,
-    trait_arg_expr,
-    env,
-    ctx
-  )))
+  .Ok(
+    try(
+      call_registered_derive_rule(
+        &derive_rule_val,
+        &derive_rule_ty,
+        target_type,
+        target_type_expr,
+        forall_arg_opt,
+        where_arg_opt,
+        trait_arg_expr,
+        env,
+        ctx
+      )
+    )
+  )
 });
 // ---------------------------------------------------------------------------
 // evaluate_derive
@@ -591,11 +610,16 @@ _evaluate_derive_guarded :: (
     out : &mut ArrayList(AstExpr)
   ) -> unit
 )({
-  
-  out.push(match(_evaluate_derive_executing(expr, env, ctx), .Ok(v) => v, .Err(derive_err) => {
+  out.push(
+    match(
+      _evaluate_derive_executing(expr, env, ctx),
+      .Ok(v) => v,
+      .Err(derive_err) => {
         g_derive_eval_err.with_mut({ derive_err }(xs) => xs.push(derive_err));
         return(())
-      }));
+      }
+    )
+  );
 });
 evaluate_derive :: (
   fn(
@@ -655,16 +679,18 @@ _evaluate_derive_executing :: (
     Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
   );
   if(args.len() < usize(2), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            &tok,
-            String.from("derive requires at least 2 arguments: derive(Type, Trait1, ...).")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              &tok,
+              String.from("derive requires at least 2 arguments: derive(Type, Trait1, ...).")
+            )
           )
         )
       )
-    ));
+    );
   });
   (arg_idx : usize) = usize(0);
   (forall_arg_opt : Option(AstExpr)) = Option(AstExpr).None;
@@ -789,16 +815,18 @@ _evaluate_derive_executing :: (
     args.get_cloned(arg_idx),
     .Some(a) => a,
     .None => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              &tok,
-              String.from("derive requires a target type")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                &tok,
+                String.from("derive requires a target type")
+              )
             )
           )
         )
-      ))
+      )
     }
   );
   target_type_expr := target_expr;
@@ -808,16 +836,18 @@ _evaluate_derive_executing :: (
     target_info_opt,
     .Some(i) => Rc.clone(i),
     .None => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              &tok,
-              String.from("derive: failed to evaluate target type")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                &tok,
+                String.from("derive: failed to evaluate target type")
+              )
             )
           )
         )
-      ))
+      )
     }
   );
   // Expect target to be a TypeVal.
@@ -825,28 +855,32 @@ _evaluate_derive_executing :: (
     target_info.value(),
     .Some(Rc(.TypeVal(ty_box))) => Rc.clone(ty_box),
     .Some(_) => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              &tok,
-              String.from("derive: expected a type")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                &tok,
+                String.from("derive: expected a type")
+              )
             )
           )
         )
-      ))
+      )
     },
     .None => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              &tok,
-              String.from("derive: expected a type")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                &tok,
+                String.from("derive: expected a type")
+              )
             )
           )
         )
-      ))
+      )
     }
   );
   // Verify the target is a Struct or EnumT.
@@ -855,16 +889,18 @@ _evaluate_derive_executing :: (
     Rc(.Struct({ id : _ })) => (),
     Rc(.EnumT(_, _, _, _, _, _, _, _, _, _)) => (),
     _ => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              &tok,
-              String.from("derive only works on struct and enum types")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                &tok,
+                String.from("derive only works on struct and enum types")
+              )
             )
           )
         )
-      ));
+      );
     }
   );
   arg_idx = (arg_idx + usize(1));
@@ -887,16 +923,18 @@ _evaluate_derive_executing :: (
   });
   n_args := args.len();
   if(arg_idx >= n_args, {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            &tok,
-            String.from("derive requires at least one trait argument after the target type")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              &tok,
+              String.from("derive requires at least one trait argument after the target type")
+            )
           )
         )
       )
-    ));
+    );
   });
   // Process each trait argument, in order, except `Copy`, which goes last:
   // `Copy` requires `Clone` (plans/reference/VALUES_AND_OWNERSHIP.md decision 36), and its
@@ -921,15 +959,17 @@ _evaluate_derive_executing :: (
   });
   (ta_i : usize) = usize(0);
   while(ta_i < trait_args.len(), {
-    result_env = try(process_trait_arg(
-      match(trait_args.get_cloned(ta_i), .Some(a) => a, .None => make_err_expr()),
-      &target_type,
-      &target_type_expr,
-      &result_env,
-      &forall_arg_opt,
-      &where_arg_opt,
-      ctx
-    ));
+    result_env = try(
+      process_trait_arg(
+        match(trait_args.get_cloned(ta_i), .Some(a) => a, .None => make_err_expr()),
+        &target_type,
+        &target_type_expr,
+        &result_env,
+        &forall_arg_opt,
+        &where_arg_opt,
+        ctx
+      )
+    );
     ta_i = (ta_i + usize(1));
   });
   clear_copy_pending();

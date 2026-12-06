@@ -802,7 +802,8 @@ validate_send_closure_global_reach :: (
     ctx : &EvalContext,
     error_token : &Token
   ) -> Result(unit, AnyError)
-)({ exn := Exception(throw : (err -> unwind(.Err(err))));
+)({
+  exn := Exception(throw : (err -> unwind(.Err(err))));
   d1_note_closure_captures(closure_fid, capture_type);
   // The thread marker the slot requires (`Send` first), or "": D1 covers a
   // `Sync` closure slot as well as a `Send` one (decision 38 E).
@@ -855,7 +856,8 @@ validate_send_closure_global_reach :: (
       .None => ()
     );
   });
- .Ok(()) });
+  .Ok(())
+});
 /// Validate that a closure created for an `Impl(Fn(...), Send, …)` wrapper
 /// satisfies every NON-Fn trait the wrapper requires — the check that makes
 /// the `Send` on `Thread.spawn` / `spawn(pool, …)` mean something. Each
@@ -873,7 +875,8 @@ validate_capture_trait_requirements :: (
     // The closure borrows its captures (`record_closure_capture_verdicts`).
     (borrows_captures : bool) ?= false
   ) -> Result(unit, AnyError)
-)({ exn := Exception(throw : (err -> unwind(.Err(err))));
+)({
+  exn := Exception(throw : (err -> unwind(.Err(err))));
   match(
     wrapper_type,
     Rc(.SomeT({ bounds : rtts_bounds })) => {
@@ -885,12 +888,14 @@ validate_capture_trait_requirements :: (
           trait_name := type_to_string(&trait_type);
           // A borrow capture is never `Send` (decision 38 E).
           if(borrows_captures && (trait_name == "Send"), {
-            try(_raise_capture_trait_violation(
-              ctx,
-              error_token,
-              `This closure does not implement Send: ${_borrowed_captures_offense}. A closure that crosses threads must own its captures: pass it to an owning (sink) parameter, which moves them in.`,
-              code : E_BORROW_ESCAPES
-            ));
+            try(
+              _raise_capture_trait_violation(
+                ctx,
+                error_token,
+                `This closure does not implement Send: ${_borrowed_captures_offense}. A closure that crosses threads must own its captures: pass it to an owning (sink) parameter, which moves them in.`,
+                code : E_BORROW_ESCAPES
+              )
+            );
           });
           // An `FnMut` closure's call is exclusive, and a `Sync` slot may
           // call it from several threads at once (decision 37, N1f): named
@@ -925,17 +930,19 @@ validate_capture_trait_requirements :: (
                           .Some(cb) => {
                             shown := type_to_string(&_captured_var_shown_type(&var_name, &info.ty, &Option(TypeValue).Some(Rc.clone(capture_type))));
                             place := capture_borrow_place_string(&cb);
-                            try(raise_flow_violation(
-                              with_code(
-                                format_error_message_with_help(
-                                  &info.token,
-                                  `Captured variable \`${var_name}\` (type \`${shown}\`) borrows \`${place}\`, and a borrow cannot cross threads: the closure runs on another thread, which may outlive \`${place}\`.`,
-                                  Option(String).Some(String.from("capture the value instead of a borrow: a by-value entry (`{ x }`, `{ v : x.clone() }`) moves or copies it into the closure, and `{ v : r.* }` copies what a reference `r` refers to; or share the value through an `Arc`"))
+                            try(
+                              raise_flow_violation(
+                                with_code(
+                                  format_error_message_with_help(
+                                    &info.token,
+                                    `Captured variable \`${var_name}\` (type \`${shown}\`) borrows \`${place}\`, and a borrow cannot cross threads: the closure runs on another thread, which may outlive \`${place}\`.`,
+                                    Option(String).Some(String.from("capture the value instead of a borrow: a by-value entry (`{ x }`, `{ v : x.clone() }`) moves or copies it into the closure, and `{ v : r.* }` copies what a reference `r` refers to; or share the value through an `Arc`"))
+                                  ),
+                                  E_BORROW_ESCAPES
                                 ),
-                                E_BORROW_ESCAPES
-                              ),
-                              ctx
-                            ));
+                                ctx
+                              )
+                            );
                             return(.Ok(()));
                           },
                           .None => ()
@@ -1005,7 +1012,8 @@ validate_capture_trait_requirements :: (
     },
     _ => ()
   );
- .Ok(()) });
+  .Ok(())
+});
 // ---------------------------------------------------------------------------
 // enrich_captured_variables
 // ---------------------------------------------------------------------------

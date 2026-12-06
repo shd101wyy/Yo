@@ -284,7 +284,8 @@ _append_step_save_drop :: (fn(step : &AstExpr, ctx : &mut EvalContext) -> Result
             si.set_deferred_drop_expressions(Option(ArrayList(AstExpr)).Some(list));
             expr_info_table_set(&ctx.expr_info_table, ast_expr_id(step), &si);
           });
-         .Ok(()) }, .Ok(())),
+          .Ok(())
+        }, .Ok(())),
         .None => .Ok(())
       ),
       .None => .Ok(())
@@ -326,16 +327,18 @@ evaluate_while :: (
   );
   n_args := all_args.len();
   if((n_args != usize(2)) && (n_args != usize(3)), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Expected 2 or 3 arguments for while loop, got ${n_args.to_string()}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Expected 2 or 3 arguments for while loop, got ${n_args.to_string()}`
+            )
           )
         )
       )
-    ));
+    );
   });
   // Extract body and optional step expressions.
   body_idx := cond((n_args == usize(3)) => usize(2), true => usize(1));
@@ -389,26 +392,30 @@ evaluate_while :: (
   // NOTE: Use evaluateBeginExpression here so RC values in the condition are
   // properly managed by the begin-block frame.
   // Evaluate the inner condition expression (without the comptime() wrapper).
-  evaluated_cond_expr := try(evaluate_begin_expression(
-    &inner_cond_expr,
-    &env,
-    ctx,
-    ArrayList(Variable).new(),
-    false
-  ));
+  evaluated_cond_expr := try(
+    evaluate_begin_expression(
+      &inner_cond_expr,
+      &env,
+      ctx,
+      ArrayList(Variable).new(),
+      false
+    )
+  );
   // Require ExprInfo for the condition.
   cond_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_cond_expr));
   if(cond_info_opt.is_none(), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&inner_cond_expr),
-            `Failed to evaluate the condition expression: ${ast_expr_to_string(&inner_cond_expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&inner_cond_expr),
+              `Failed to evaluate the condition expression: ${ast_expr_to_string(&inner_cond_expr)}`
+            )
           )
         )
       )
-    ));
+    );
   });
   cond_info := match(
     cond_info_opt,
@@ -419,16 +426,18 @@ evaluate_while :: (
   );
   // Require bool type for the condition.
   if(!is_bool_type(&cond_info.ty()), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&inner_cond_expr),
-            `Expected bool type for condition expression, got: ${ast_expr_to_string(&inner_cond_expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&inner_cond_expr),
+              `Expected bool type for condition expression, got: ${ast_expr_to_string(&inner_cond_expr)}`
+            )
           )
         )
       )
-    ));
+    );
   });
   // Snapshot the condition value before any potential mutation below.
   condition_value := cond_info.value();
@@ -442,16 +451,18 @@ evaluate_while :: (
   // Enforce comptime() modifier semantics:
   // With comptime(): condition MUST be compile-time known; error if runtime.
   if(is_comptime_modifier && condition_value.is_none(), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&inner_cond_expr),
-            `"while comptime(...)" requires a compile-time known condition, but the condition evaluates to a runtime value.\nRemove the "comptime" modifier to use a runtime while loop: \`while cond, body\`.`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&inner_cond_expr),
+              `"while comptime(...)" requires a compile-time known condition, but the condition evaluates to a runtime value.\nRemove the "comptime" modifier to use a runtime while loop: \`while cond, body\`.`
+            )
           )
         )
       )
-    ));
+    );
   });
   // Without comptime(): if condition happens to be compile-time known, it must
   // be a literal `true`/`false` atom (not a comptime-only variable that can
@@ -477,16 +488,18 @@ evaluate_while :: (
       });
     });
     if(!is_literal_bool, {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&inner_cond_expr),
-              `while loop condition is compile-time known but the \`comptime\` modifier is missing.\nThe condition depends on comptime-only variable(s) that cannot change inside a runtime loop, which will cause an infinite loop.\nUse \`while comptime(cond), body\` to unroll the loop at compile time.`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&inner_cond_expr),
+                `while loop condition is compile-time known but the \`comptime\` modifier is missing.\nThe condition depends on comptime-only variable(s) that cannot change inside a runtime loop, which will cause an infinite loop.\nUse \`while comptime(cond), body\` to unroll the loop at compile time.`
+              )
             )
           )
         )
-      ));
+      );
     });
     // Literal `true`/`false`: convert to runtime type so this is treated as a
     // runtime loop (e.g. `while true` for infinite loops).
@@ -562,16 +575,18 @@ evaluate_while :: (
   // Require ExprInfo for the body.
   body_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_body));
   if(body_info_opt.is_none(), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&body_expr),
-            `Failed to evaluate the body expression: ${ast_expr_to_string(&body_expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&body_expr),
+              `Failed to evaluate the body expression: ${ast_expr_to_string(&body_expr)}`
+            )
           )
         )
       )
-    ));
+    );
   });
   body_info := match(
     body_info_opt,
@@ -645,16 +660,18 @@ evaluate_while :: (
           try(_append_step_save_drop(&eval_step_cont, ctx));
           step_info_cont_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_step_cont));
           if(step_info_cont_opt.is_none(), {
-            return(.Err(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    ast_expr_token(&step_expr_cont),
-                    `Failed to evaluate the step expression: ${ast_expr_to_string(&step_expr_cont)}`
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    format_error_message(
+                      ast_expr_token(&step_expr_cont),
+                      `Failed to evaluate the step expression: ${ast_expr_to_string(&step_expr_cont)}`
+                    )
                   )
                 )
               )
-            ));
+            );
           });
           // Private copy: the loop body is re-evaluated in this env (its blocks pop).
           updated_env_cont = match(step_info_cont_opt, .Some(si) => expr_info_adopt_env(&si), .None => updated_env_cont);
@@ -744,16 +761,18 @@ evaluate_while :: (
   });
   // The while loop body must return unit.
   if(!is_unit_type(&body_info.ty()), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&body_expr),
-            `Expected the while loop body to return unit, but got: ${type_to_string(&body_info.ty())}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&body_expr),
+              `Expected the while loop body to return unit, but got: ${type_to_string(&body_info.ty())}`
+            )
           )
         )
       )
-    ));
+    );
   });
   // Update the environment with the body's post-evaluation state.
   env_adopt(&env, &body_info.env());
@@ -767,16 +786,18 @@ evaluate_while :: (
       try(_append_step_save_drop(&eval_step_s, ctx));
       step_info_s_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_step_s));
       if(step_info_s_opt.is_none(), {
-        return(.Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&step_expr_s),
-                `Failed to evaluate the step expression: ${ast_expr_to_string(&step_expr_s)}`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&step_expr_s),
+                  `Failed to evaluate the step expression: ${ast_expr_to_string(&step_expr_s)}`
+                )
               )
             )
           )
-        ));
+        );
       });
       // Same: private copy of the recorded env.
       env = match(step_info_s_opt, .Some(si) => expr_info_adopt_env(&si), .None => env);

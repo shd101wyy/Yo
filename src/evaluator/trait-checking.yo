@@ -851,19 +851,22 @@ _assoc_synth_env :: (
     env : &Environment
   ) -> Option(Environment)
 )({
-  
   checked := ArrayList(TypePair).new();
-  sr := match(synthesize_types(
-    constraint_ty,
-    env,
-    resolved_ty,
-    env,
-    &mut checked,
-    Option(SynthesizeOptions).None
-  ), .Ok(v) => v, .Err(err) => {
-        err;
-        return(Option(Environment).None);
-      });
+  sr := match(
+    synthesize_types(
+      constraint_ty,
+      env,
+      resolved_ty,
+      env,
+      &mut checked,
+      Option(SynthesizeOptions).None
+    ),
+    .Ok(v) => v,
+    .Err(err) => {
+      err;
+      return(Option(Environment).None);
+    }
+  );
   Option(Environment).Some(Rc.clone(sr.expected_env))
 });
 /// Resolve one associated type (`label`) for `target_type` through the SAME
@@ -3151,20 +3154,23 @@ raise_function_value_origin_mismatch :: (fn(slot : &TypeValue, given : &TypeValu
   });
   match(
     function_value_origin_mismatch(slot, given),
-    .Some(fo_msg) => try(raise_flow_violation(
-      with_code(
-        format_error_message_with_help(
-          at,
-          `${what}: ${fo_msg}`,
-          Option(String).Some(String.from("spell the function's result origin within the slot's (e.g. `-> Option(&(T, a))` for a slot whose result names `a`), or widen the slot's"))
+    .Some(fo_msg) => try(
+      raise_flow_violation(
+        with_code(
+          format_error_message_with_help(
+            at,
+            `${what}: ${fo_msg}`,
+            Option(String).Some(String.from("spell the function's result origin within the slot's (e.g. `-> Option(&(T, a))` for a slot whose result names `a`), or widen the slot's"))
+          ),
+          E_ORIGIN_MISMATCH
         ),
-        E_ORIGIN_MISMATCH
-      ),
-      ctx
-    )),
+        ctx
+      )
+    ),
     .None => ()
   );
- .Ok(()) });
+  .Ok(())
+});
 // ---------------------------------------------------------------------------
 // impl_param_unmet_trait / impl_argument_unmet_trait_message
 // ---------------------------------------------------------------------------
@@ -3594,10 +3600,12 @@ validate_type_availability :: (
   if(type_contains_some_type(ty), {
     return(.Ok(()));
   });
-  .Ok(if(!(type_implements_comptime(ty, env) || type_implements_runtime_full(ty, env)), {
-    msg := `Type `.concat(type_to_string(ty)).concat(` has incompatible field contexts and cannot be used in any evaluation context.`);
-    return(.Err(dyn(Box.new(format_error_message(token, &msg)))));
-  }))
+  .Ok(
+    if(!(type_implements_comptime(ty, env) || type_implements_runtime_full(ty, env)), {
+      msg := `Type `.concat(type_to_string(ty)).concat(` has incompatible field contexts and cannot be used in any evaluation context.`);
+      return(.Err(dyn(Box.new(format_error_message(token, &msg)))));
+    })
+  )
 });
 // ---------------------------------------------------------------------------
 // find_some_type_missing_comptime_constraint

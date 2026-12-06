@@ -167,16 +167,18 @@ evaluate_identifier_and_operator :: (
       // another function of the same module) stays ordinary
       // (issues/fixed/ghost-binding-escape-gate-is-a-process-global-name-set.md).
       if(v.*.is_ghost_binding() && !in_ghost_context(ctx), {
-        return(.Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                &token,
-                `ghost value escapes specification context: '${identifier_string}' is a ghost binding, readable only from contract clauses, ghost(...) code and 'logic' and 'lemma' bodies`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  &token,
+                  `ghost value escapes specification context: '${identifier_string}' is a ghost binding, readable only from contract clauses, ghost(...) code and 'logic' and 'lemma' bodies`
+                )
               )
             )
           )
-        ))
+        )
       });
       v
     },
@@ -327,57 +329,61 @@ evaluate_identifier_and_operator :: (
           not_found_repair = Option(String).None;
           import_repair = Option(String).None;
         });
-        return(.Err(
-          dyn(
-            Box.new(
-              with_code(
-                match(
-                  not_found_repair,
-                  .Some(fix_name) => format_error_message_with_repair(
-                    &token,
-                    `Variable "${identifier_string}" not found.`,
-                    &not_found_help,
-                    fix_name.clone(),
-                    match(not_found_repair_label, .Some(l) => l, .None => `rename to "${fix_name}"`)
-                  ),
-                  .None => match(
-                    import_repair,
-                    .Some(line) => format_error_message_with_repair_at(
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                with_code(
+                  match(
+                    not_found_repair,
+                    .Some(fix_name) => format_error_message_with_repair(
                       &token,
                       `Variable "${identifier_string}" not found.`,
                       &not_found_help,
-                      Span(path : token.*.module_path.*.clone(), row : _first_code_row(&token.*.input.*), col : usize(0), len : usize(0)),
-                      `${line}\n`,
-                      `add ${line}`
+                      fix_name.clone(),
+                      match(not_found_repair_label, .Some(l) => l, .None => `rename to "${fix_name}"`)
                     ),
-                    .None => format_error_message_with_help(
-                      &token,
-                      `Variable "${identifier_string}" not found.`,
-                      &not_found_help
+                    .None => match(
+                      import_repair,
+                      .Some(line) => format_error_message_with_repair_at(
+                        &token,
+                        `Variable "${identifier_string}" not found.`,
+                        &not_found_help,
+                        Span(path : token.*.module_path.*.clone(), row : _first_code_row(&token.*.input.*), col : usize(0), len : usize(0)),
+                        `${line}\n`,
+                        `add ${line}`
+                      ),
+                      .None => format_error_message_with_help(
+                        &token,
+                        `Variable "${identifier_string}" not found.`,
+                        &not_found_help
+                      )
                     )
-                  )
-                ),
-                E_VARIABLE_NOT_FOUND
+                  ),
+                  E_VARIABLE_NOT_FOUND
+                )
               )
             )
           )
-        ))
+        )
       }
     )
   );
   // Check initialization (unless it's a function type or type value — mutual recursion)
   if((variable.*.initialized_at_token() == Option(Token).None) && throw_error_on_undefined, {
     if(!(is_function_type(&variable_value_type(&variable)) || is_type_value(variable.*.value().get(usize(0)))), {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              &token,
-              String.from("Variable \"") + identifier_string + String.from("\" is not initialized")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                &token,
+                String.from("Variable \"") + identifier_string + String.from("\" is not initialized")
+              )
             )
           )
         )
-      ));
+      );
     });
   });
   // A read of a moved value (plans/archive/VALUES_BY_DEFAULT.md §0, §3.4): E0901 at the
@@ -468,17 +474,19 @@ evaluate_identifier_and_operator :: (
     // `&T` parameter, a pattern binding or a capture holds no storage of its
     // own to lend exclusively.
     if(match(self_lend_mode, .Some(m) => m, .None => false) && !variable.*.is_ref(), {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message_with_help(
-              &token,
-              `\`&mut ${variable.*.name}\` lends the reference \`${variable.*.name}\` itself exclusively (a \`&mut &T\`), and \`${variable.*.name}\` is not a local reference binding with storage of its own.`,
-              Option(String).Some(`bind it to a local first (\`mut(r) := ${variable.*.name};\` re-binds the reference), or lend the value it refers to with \`&mut ${variable.*.name}.*\``)
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message_with_help(
+                &token,
+                `\`&mut ${variable.*.name}\` lends the reference \`${variable.*.name}\` itself exclusively (a \`&mut &T\`), and \`${variable.*.name}\` is not a local reference binding with storage of its own.`,
+                Option(String).Some(`bind it to a local first (\`mut(r) := ${variable.*.name};\` re-binds the reference), or lend the value it refers to with \`&mut ${variable.*.name}.*\``)
+              )
             )
           )
         )
-      ));
+      );
     });
     mark_reference_self_place(ast_expr_id(expr));
   });
@@ -740,22 +748,24 @@ raise_fn_definition_capture :: (
         );
       });
       kind := if(outer.*.is_parameter(), "parameter", "local");
-      return(.Err(
-        dyn(
-          Box.new(
-            with_code(
-              format_error_message_with_help(
-                token,
-                `A \`fn\` definition cannot capture outer runtime variables: ${name}.`,
-                Option(String).Some(
-                  `"${name}" is a ${kind} of the enclosing function, and a \`fn\` definition is a compile-time item with no environment. Pass it in as a parameter, or write a closure, which captures: \`f := Impl(Fn(...) -> R)(body)\``
-                )
-              ),
-              E_FN_DEFINITION_CAPTURES
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              with_code(
+                format_error_message_with_help(
+                  token,
+                  `A \`fn\` definition cannot capture outer runtime variables: ${name}.`,
+                  Option(String).Some(
+                    `"${name}" is a ${kind} of the enclosing function, and a \`fn\` definition is a compile-time item with no environment. Pass it in as a parameter, or write a closure, which captures: \`f := Impl(Fn(...) -> R)(body)\``
+                  )
+                ),
+                E_FN_DEFINITION_CAPTURES
+              )
             )
           )
         )
-      ))
+      )
     },
     .None => .Ok(false)
   )

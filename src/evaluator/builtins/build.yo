@@ -800,29 +800,33 @@ _build_extract_string :: (
         if(n < usize(2), .Ok(String.new()), .Ok(raw.substring(usize(1), n - usize(1))))
       },
       _ => {
-        return(.Err(
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(expr),
+                  `Build function: expected comptime_str for "${param}", got non-string`
+                )
+              )
+            )
+          )
+        )
+      }
+    ),
+    .None => {
+      return(
+        .Err(
           dyn(
             Box.new(
               format_error_message(
                 ast_expr_token(expr),
-                `Build function: expected comptime_str for "${param}", got non-string`
+                `Build function: expected comptime_str for "${param}", got undefined`
               )
             )
           )
-        ))
-      }
-    ),
-    .None => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              `Build function: expected comptime_str for "${param}", got undefined`
-            )
-          )
         )
-      ))
+      )
     }
   )
 );
@@ -927,18 +931,21 @@ _build_require_args :: (
   ) -> Result(unit, AnyError)
 )({
   if(args.len() < least, {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `${message}, got ${args.len()}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `${message}, got ${args.len()}`
+            )
           )
         )
       )
-    ));
+    );
   });
- .Ok(()) });
+  .Ok(())
+});
 /// A `BuildArtifact` with every list empty and every flag off — the blank
 /// shape the executable/static-library/shared-library registration paths
 /// start from. `kind` is set by the registry method.
@@ -1046,16 +1053,18 @@ evaluate_yo_build_functions :: (
   });
   if(ast_expr_is_fn_call_of(expr, BF_YO_BUILD_TARGET_PARSE, Option(usize).None), {
     if(args.len() != usize(1), {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              `__yo_build_target_parse expects 1 argument (triple), got ${args.len()}`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(expr),
+                `__yo_build_target_parse expects 1 argument (triple), got ${args.len()}`
+              )
             )
           )
         )
-      ));
+      );
     });
     triple := try(_build_extract_string(&args, usize(0), "triple", expr, ctx));
     parsed := match(
@@ -1102,16 +1111,18 @@ evaluate_yo_build_functions :: (
     env_name := try(_build_extract_string(&args, usize(0), "name", expr, ctx));
     env_default := try(_build_extract_string(&args, usize(1), "default", expr, ctx));
     if(!_under_build(), {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              `"build.env" may only be read while a build file is being evaluated — an ordinary module that read the environment would mean something different under \`yo build\`, \`yo check\`, \`yo test\` and the editor. Declare a \`build.option\` and pass \`-D${env_name}=…\` instead.`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(expr),
+                `"build.env" may only be read while a build file is being evaluated — an ordinary module that read the environment would mean something different under \`yo build\`, \`yo check\`, \`yo test\` and the editor. Declare a \`build.option\` and pass \`-D${env_name}=…\` instead.`
+              )
             )
           )
         )
-      ));
+      );
     });
     looked_up := proc_env.var(env_name.clone()).ok();
     record_env_read(env_name.clone(), match(&looked_up, .Some(v) => v.clone(), .None => String.from("<unset>")));
@@ -1123,16 +1134,18 @@ evaluate_yo_build_functions :: (
     try(_build_require_args(&args, usize(1), String.from("__yo_build_env_is_set expects 1 argument (name)"), expr));
     is_set_name := try(_build_extract_string(&args, usize(0), "name", expr, ctx));
     if(!_under_build(), {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              `"build.env_is_set" may only be read while a build file is being evaluated. Declare a \`build.option\` and pass \`-D${is_set_name}=…\` instead.`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(expr),
+                `"build.env_is_set" may only be read while a build file is being evaluated. Declare a \`build.option\` and pass \`-D${is_set_name}=…\` instead.`
+              )
             )
           )
         )
-      ));
+      );
     });
     is_set_val := proc_env.var(is_set_name.clone()).ok();
     // Recorded exactly like a value read: whether the variable EXISTS is what
@@ -1142,16 +1155,18 @@ evaluate_yo_build_functions :: (
   });
   if(ast_expr_is_fn_call_of(expr, BF_YO_BUILD_DEP_MODULE, Option(usize).None), {
     if(args.len() < usize(2), {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              `__yo_build_dep_module expects 2 arguments (dependency_name, module_name), got ${args.len()}`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(expr),
+                `__yo_build_dep_module expects 2 arguments (dependency_name, module_name), got ${args.len()}`
+              )
             )
           )
         )
-      ));
+      );
     });
     dep_name := try(_build_extract_string(&args, usize(0), "dependency_name", expr, ctx));
     mod_name := try(_build_extract_string(&args, usize(1), "module_name", expr, ctx));
@@ -1390,16 +1405,18 @@ evaluate_yo_build_functions :: (
     });
     return(.Ok(_build_unit_result(expr, env, ctx)));
   });
-  return(.Err(
-    dyn(
-      Box.new(
-        format_error_message(
-          ast_expr_token(expr),
-          `Unknown build function: ${ast_expr_token(expr).*.value.*}`
+  return(
+    .Err(
+      dyn(
+        Box.new(
+          format_error_message(
+            ast_expr_token(expr),
+            `Unknown build function: ${ast_expr_token(expr).*.value.*}`
+          )
         )
       )
     )
-  ))
+  )
 });
 // ---------------------------------------------------------------------------
 // Exports

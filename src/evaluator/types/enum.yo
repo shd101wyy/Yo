@@ -228,7 +228,23 @@ _evaluate_discriminant :: (
     disc_info_opt,
     .Some(i) => Rc.clone(i),
     .None => {
-      return(.Err(
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(discriminant_expr),
+                `Failed to evaluate discriminant value: ${ast_expr_to_string(discriminant_expr)}`
+              )
+            )
+          )
+        )
+      )
+    }
+  );
+  if(disc_info.value().is_none(), {
+    return(
+      .Err(
         dyn(
           Box.new(
             format_error_message(
@@ -237,20 +253,8 @@ _evaluate_discriminant :: (
             )
           )
         )
-      ))
-    }
-  );
-  if(disc_info.value().is_none(), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(discriminant_expr),
-            `Failed to evaluate discriminant value: ${ast_expr_to_string(discriminant_expr)}`
-          )
-        )
       )
-    ));
+    );
   });
   // Must be a comptime integer.
   is_int_lit_val := match(
@@ -259,28 +263,32 @@ _evaluate_discriminant :: (
     .None => false
   );
   if(!is_int_lit_val && !is_comptime_int_type(&disc_info.ty()), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(discriminant_expr),
-            `Enum discriminant must be a compile-time integer, got: ${ast_expr_to_string(discriminant_expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(discriminant_expr),
+              `Enum discriminant must be a compile-time integer, got: ${ast_expr_to_string(discriminant_expr)}`
+            )
           )
         )
       )
-    ));
+    );
   });
   if(!is_int_lit_val, {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(discriminant_expr),
-            `Enum discriminant must be a compile-time known value, got: ${ast_expr_to_string(discriminant_expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(discriminant_expr),
+              `Enum discriminant must be a compile-time known value, got: ${ast_expr_to_string(discriminant_expr)}`
+            )
           )
         )
       )
-    ));
+    );
   });
   raw := match(
     disc_info.value(),
@@ -291,16 +299,18 @@ _evaluate_discriminant :: (
     parse_raw_int(&raw),
     .Some(n) => .Ok(n),
     .None => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(discriminant_expr),
-              `Failed to parse discriminant integer value: ${raw}`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(discriminant_expr),
+                `Failed to parse discriminant integer value: ${raw}`
+              )
             )
           )
         )
-      ))
+      )
     }
   )
 });
@@ -318,16 +328,18 @@ evaluate_enum_type :: (
 )({
   (env : Environment) = Rc.clone(env_in);
   if(!ast_expr_is_fn_call_of(expr, BK_ENUM, Option(usize).None), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Expected "enum", got:\n${ast_expr_to_string(expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Expected "enum", got:\n${ast_expr_to_string(expr)}`
+            )
           )
         )
       )
-    ));
+    );
   });
   // DECLARATION-STABLE id at module level (ctfe_depth == 0): every
   // re-evaluation GENERATION of the same declaration node shares one enum
@@ -454,29 +466,33 @@ evaluate_enum_type :: (
         variant_name_expr := match(eq_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
         discriminant_expr := match(eq_args.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr());
         if(!is_valid_variable_name(&variant_name_expr), {
-          return(.Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&variant_name_expr),
-                  `Expected identifier for enum variant, got:\n${ast_expr_to_string(&variant_name_expr)}`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(&variant_name_expr),
+                    `Expected identifier for enum variant, got:\n${ast_expr_to_string(&variant_name_expr)}`
+                  )
                 )
               )
             )
-          ));
+          );
         });
         variant_name := ast_expr_text(&variant_name_expr).*.clone();
         if(_has_variant(&variant_names, variant_name.clone()), {
-          return(.Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&variant_name_expr),
-                  `Duplicate variant name "${variant_name}" in enum`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(&variant_name_expr),
+                    `Duplicate variant name "${variant_name}" in enum`
+                  )
                 )
               )
             )
-          ));
+          );
         });
         disc := try(_evaluate_discriminant(&discriminant_expr, &env, ctx));
         variant_names.push(variant_name.clone());
@@ -495,16 +511,18 @@ evaluate_enum_type :: (
               ast_expr_is_fn_call_of(&enum_arg, "?=", Option(usize).Some(usize(2)))
           )
       ) => {
-        return(.Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&enum_arg),
-                String.from("Please use \"impl\" block to define members/methods for enum types.")
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&enum_arg),
+                  String.from("Please use \"impl\" block to define members/methods for enum types.")
+                )
               )
             )
           )
-        ));
+        );
       },
       // ---------------------------------------------------------------
       // Plain atom variant (auto-assigned discriminant).
@@ -512,28 +530,32 @@ evaluate_enum_type :: (
       ast_expr_is_atom(&enum_arg) => {
         variant_name := ast_expr_text(&enum_arg).*.clone();
         if(!is_valid_variable_name(&enum_arg), {
-          return(.Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&enum_arg),
-                  `Expected identifier for enum variant, got:\n${ast_expr_to_string(&enum_arg)}`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(&enum_arg),
+                    `Expected identifier for enum variant, got:\n${ast_expr_to_string(&enum_arg)}`
+                  )
                 )
               )
             )
-          ));
+          );
         });
         if(_has_variant(&variant_names, variant_name.clone()), {
-          return(.Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&enum_arg),
-                  `Duplicate variant name "${variant_name}" in enum`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(&enum_arg),
+                    `Duplicate variant name "${variant_name}" in enum`
+                  )
                 )
               )
             )
-          ));
+          );
         });
         variant_names.push(variant_name.clone());
         variant_fields.push(no_types());
@@ -555,42 +577,48 @@ evaluate_enum_type :: (
           custom_disc = Option(i64).Some(d);
         });
         if(ast_expr_is_fn_call_of(&variant_expr, ":", Option(usize).None), {
-          return(.Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&variant_expr),
-                  String.from("Enum variant with : is not implemented yet")
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(&variant_expr),
+                    String.from("Enum variant with : is not implemented yet")
+                  )
                 )
               )
             )
-          ));
+          );
         });
         if(!ast_expr_is_fn_call(&variant_expr) ||
           !is_valid_variable_name(_fn_call_func(&variant_expr)), {
-          return(.Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&variant_expr),
-                  `Expected identifier for enum variant, got:\n${ast_expr_to_string(&variant_expr)}`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(&variant_expr),
+                    `Expected identifier for enum variant, got:\n${ast_expr_to_string(&variant_expr)}`
+                  )
                 )
               )
             )
-          ));
+          );
         });
         variant_name := ast_expr_text(_fn_call_func(&variant_expr)).*.clone();
         if(_has_variant(&variant_names, variant_name.clone()), {
-          return(.Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(_fn_call_func(&variant_expr)),
-                  `Duplicate variant name "${variant_name}" in enum`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(_fn_call_func(&variant_expr)),
+                    `Duplicate variant name "${variant_name}" in enum`
+                  )
                 )
               )
             )
-          ));
+          );
         });
         v_args := _fn_call_args(&variant_expr);
         v_field_types := ArrayList(TypeValue).new();
@@ -617,28 +645,32 @@ evaluate_enum_type :: (
               match(arg_args.get_cloned(usize(0)), .Some(fe) => ast_expr_token(&fe), .None => ast_expr_token(&field_arg)),
               ast_expr_token(&field_arg)
             );
-            return(.Err(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    &err_tok,
-                    `Duplicate field label "${field.label}" in enum variant`
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    format_error_message(
+                      &err_tok,
+                      `Duplicate field label "${field.label}" in enum variant`
+                    )
                   )
                 )
               )
-            ));
+            );
           });
           if(field.assigned_value.is_some(), {
-            return(.Err(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    ast_expr_token(&field_arg),
-                    String.from("Enum variant field cannot have compile-time assigned value.")
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    format_error_message(
+                      ast_expr_token(&field_arg),
+                      String.from("Enum variant field cannot have compile-time assigned value.")
+                    )
                   )
                 )
               )
-            ));
+            );
           });
           // A reference enum outlives any one frame: no `ctl` handler in its
           // payload (the reference-struct rule, types/struct.yo).
@@ -670,16 +702,18 @@ evaluate_enum_type :: (
       gadt_ret,
       .Some(gre) => {
         if(!ast_expr_is_fn_call_of(&gre, BF_RECUR, Option(usize).None), {
-          return(.Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&gre),
-                  `Expected recur(...) for GADT return type, got:\n${ast_expr_to_string(&gre)}`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(&gre),
+                    `Expected recur(...) for GADT return type, got:\n${ast_expr_to_string(&gre)}`
+                  )
                 )
               )
             )
-          ));
+          );
         });
         recur_args := _fn_call_args(&gre);
         this_variant_args := ArrayList(TypeValue).new();
@@ -690,16 +724,18 @@ evaluate_enum_type :: (
           ra_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_ra));
           ra_info := match(ra_info_opt, .Some(ii) => Rc.clone(ii), .None => new_expr_info(&env, Rc.new(TypeValueNode.Unit)));
           if(!is_type_value(&ra_info.value()), {
-            return(.Err(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    ast_expr_token(&ra),
-                    `Expected type for GADT return type argument, got ${ast_expr_to_string(&ra)}`
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    format_error_message(
+                      ast_expr_token(&ra),
+                      `Expected type for GADT return type argument, got ${ast_expr_to_string(&ra)}`
+                    )
                   )
                 )
               )
-            ));
+            );
           });
           ra_ty := match(
             ra_info.value(),
@@ -808,16 +844,18 @@ evaluate_enum_type :: (
         ft := match(vfs.get(fi2), .Some(x) => x, .None => Rc.new(TypeValueNode.Unit));
         visited := ArrayList(String).new();
         if(_type_reaches_root_by_value(&ft, enum_id.clone(), shell_id.clone(), &mut visited), {
-          return(.Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(expr),
-                  `recursive value enum: variant '${vname}' contains the enum itself by value (a path with no reference indirection) — a plain 'enum(...)' would have infinite size. Route the recursion through an indirection (Box, ArrayList, or Rc).`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(expr),
+                    `recursive value enum: variant '${vname}' contains the enum itself by value (a path with no reference indirection) — a plain 'enum(...)' would have infinite size. Route the recursion through an indirection (Box, ArrayList, or Rc).`
+                  )
                 )
               )
             )
-          ));
+          );
         });
         fi2 = (fi2 + usize(1));
       });
@@ -932,16 +970,18 @@ evaluate_enum_type :: (
       va_i = (va_i + usize(1));
     });
     if(fields_have_incompatible_contexts(&va_all_fields), {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              `Type ${type_to_string(&enum_ty)} has incompatible field contexts and cannot be used in any evaluation context.`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(expr),
+                `Type ${type_to_string(&enum_ty)} has incompatible field contexts and cannot be used in any evaluation context.`
+              )
             )
           )
         )
-      ));
+      );
     });
   };
   enum_val := create_type_value(&enum_ty);

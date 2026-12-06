@@ -51,14 +51,17 @@
 _comptime_expect_error_arg_threw :: (
   fn(arg_expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> bool
 )({
-  
   clear_cee_observed_error();
-  _r := match(evaluate_expression_raw(arg_expr, env, ctx), .Ok(v) => v, .Err(_err) => {
-        // The text too, for the expected-text check (a module fn call is fine
-        // in a capture-free handler; see flowability.yo).
-        record_cee_error_message(error_message_text(&_err));
-        return(true);
-      });
+  _r := match(
+    evaluate_expression_raw(arg_expr, env, ctx),
+    .Ok(v) => v,
+    .Err(_err) => {
+      // The text too, for the expected-text check (a module fn call is fine
+      // in a capture-free handler; see flowability.yo).
+      record_cee_error_message(error_message_text(&_err));
+      return(true);
+    }
+  );
   // The non-raw wrapper swallows throws raised beneath it (it has no outer
   // exn); in propagate mode it records them on the observation channel —
   // count that as an observed compile error (see flowability.yo). The caller
@@ -407,16 +410,18 @@ evaluate_comptime_expect_error :: (
         });
         if(!matched, {
           got := match(observed_msgs.get_cloned(usize(0)), .Some(m) => m, .None => String.from("(an error whose text was not recorded)"));
-          return(.Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(expr),
-                  `comptime_expect_error: the expression raised an error, but not the expected one.\n- Expected text: ${want_text}\n- Raised: ${got}`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(expr),
+                    `comptime_expect_error: the expression raised an error, but not the expected one.\n- Expected text: ${want_text}\n- Raised: ${got}`
+                  )
                 )
               )
             )
-          ));
+          );
         });
       },
       .None => ()
@@ -453,16 +458,18 @@ evaluate_comptime_expect_error :: (
     },
     .None => ()
   );
-  return(.Err(
-    dyn(
-      Box.new(
-        format_error_message(
-          ast_expr_token(expr),
-          String.from("Expected compile error, but the expression was evaluated successfully:\n") +
-            ast_expr_to_string(&arg_expr)
+  return(
+    .Err(
+      dyn(
+        Box.new(
+          format_error_message(
+            ast_expr_token(expr),
+            String.from("Expected compile error, but the expression was evaluated successfully:\n") +
+              ast_expr_to_string(&arg_expr)
+          )
         )
       )
     )
-  ))
+  )
 });
 export(evaluate_comptime_expect_error);

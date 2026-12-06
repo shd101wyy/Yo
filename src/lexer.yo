@@ -194,19 +194,21 @@ tokenize_span :: (
         // (issues/fixed/a-run-of-four-dots-lexes-as-one-operator-bypassing-the-closed-set-check.md).
         if(dot_run_len > usize(3), {
           dot_str := dot_sb.to_string();
-          return(.Err(
-            dyn(
-              Box.new(
-                format_lexer_error(
-                  &module_path.*,
-                  &input.*,
-                  line,
-                  col,
-                  `unknown operator in '${dot_str}': Yo has a closed operator set; separate the operators with spaces or parentheses`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_lexer_error(
+                    &module_path.*,
+                    &input.*,
+                    line,
+                    col,
+                    `unknown operator in '${dot_str}': Yo has a closed operator set; separate the operators with spaces or parentheses`
+                  )
                 )
               )
             )
-          ));
+          );
         });
         dot_str := dot_sb.to_string();
         kind := cond(((j - i) == usize(1)) => TokenKind.Dot, true => TokenKind.Operator);
@@ -257,19 +259,21 @@ tokenize_span :: (
             return(.Err(dyn(Box.new(format_lexer_error(&module_path.*, &input.*, line, col + k, String.from(_REMOVED_UNQUOTE_OPERATOR_MESSAGE))))))
           });
           if(tok_len == usize(0), {
-            return(.Err(
-              dyn(
-                Box.new(
-                  format_lexer_error(
-                    &module_path.*,
-                    &input.*,
-                    line,
-                    col + k,
-                    `unknown operator in '${op_str}': Yo has a closed operator set; separate the operators with spaces or parentheses`
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    format_lexer_error(
+                      &module_path.*,
+                      &input.*,
+                      line,
+                      col + k,
+                      `unknown operator in '${op_str}': Yo has a closed operator set; separate the operators with spaces or parentheses`
+                    )
                   )
                 )
               )
-            ))
+            )
           });
           // `&mut` is ONE prefix token (plans/reference/VALUES_AND_OWNERSHIP.md decision
           // 33): a lone `&` that ends the run and is directly followed by
@@ -495,9 +499,11 @@ tokenize_span :: (
               if((chars.get(k + usize(1)).unwrap_or(null_rune)).char == u32(0x75), {
                 match(
                   scan_unicode_escape(&chars, k + usize(1)),
-                  .Bad(msg) => return(.Err(
-                    dyn(Box.new(format_lexer_error(&module_path.*, &input.*, line, col, &msg)))
-                  )),
+                  .Bad(msg) => return(
+                    .Err(
+                      dyn(Box.new(format_lexer_error(&module_path.*, &input.*, line, col, &msg)))
+                    )
+                  ),
                   // A LONE surrogate half is rejected exactly like the braced
                   // form's: the four-digit form spells an astral code point
                   // only as a HIGH half followed by a LOW half, and a half
@@ -526,9 +532,11 @@ tokenize_span :: (
                         paired = prev_escape_high;
                       });
                       if(!paired, {
-                        return(.Err(
-                          dyn(Box.new(format_lexer_error(&module_path.*, &input.*, line, col, surrogate_escape_error_message())))
-                        ));
+                        return(
+                          .Err(
+                            dyn(Box.new(format_lexer_error(&module_path.*, &input.*, line, col, surrogate_escape_error_message())))
+                          )
+                        );
                       });
                     });
                     prev_escape_high = ((cp >= u32(0xD800)) && (cp <= u32(0xDBFF)));
@@ -586,19 +594,21 @@ tokenize_span :: (
         // starts with "unterminated " so the P2 classifier stamps
         // E_UNTERMINATED (E0004) and `yo explain` carries the fix guidance.
         if(!str_closed, {
-          return(.Err(
-            dyn(
-              Box.new(
-                format_lexer_error(
-                  &module_path.*,
-                  &input.*,
-                  line,
-                  col,
-                  `unterminated string literal — the line or file ended before the closing quote; use a backtick template for multiline text`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_lexer_error(
+                    &module_path.*,
+                    &input.*,
+                    line,
+                    col,
+                    `unterminated string literal — the line or file ended before the closing quote; use a backtick template for multiline text`
+                  )
                 )
               )
             )
-          ));
+          );
         });
         val_sb.write_byte(u8(0x22));
         tok_val := val_sb.to_string();
@@ -687,9 +697,11 @@ tokenize_span :: (
                 (nck.char == u32(0x75)) => {
                   match(
                     scan_unicode_escape(&chars, k + usize(1)),
-                    .Bad(msg) => return(.Err(
-                      dyn(Box.new(format_lexer_error(&module_path.*, &input.*, line, col, &msg)))
-                    )),
+                    .Bad(msg) => return(
+                      .Err(
+                        dyn(Box.new(format_lexer_error(&module_path.*, &input.*, line, col, &msg)))
+                      )
+                    ),
                     .Ok(cp, consumed) => {
                       // A `\uXXXX` high surrogate combines with a following
                       // `\uXXXX` low surrogate, as in JSON — that pair is
@@ -719,9 +731,11 @@ tokenize_span :: (
                       // StringLit that re-decoded to the EMPTY string,
                       // losing the whole literal part around it.
                       if((code >= u32(0xD800)) && (code <= u32(0xDFFF)), {
-                        return(.Err(
-                          dyn(Box.new(format_lexer_error(&module_path.*, &input.*, line, col, surrogate_escape_error_message())))
-                        ));
+                        return(
+                          .Err(
+                            dyn(Box.new(format_lexer_error(&module_path.*, &input.*, line, col, surrogate_escape_error_message())))
+                          )
+                        );
                       });
                       cond((code == u32(0x5C)) => ts_sb.write_str("\\\\"), true => ts_sb.write_rune(rune(code)));
                       k = (k + adv);
@@ -977,19 +991,21 @@ tokenize_span :: (
         // `export(exists : _exists)`) keeps working for every importer. The
         // non-ASCII `∀`/`∃` remain rejected (the plan's ASCII-only stance).
         if((id_str == `∀`) || (id_str == `∃`), {
-          return(.Err(
-            dyn(
-              Box.new(
-                format_lexer_error(
-                  &module_path.*,
-                  &input.*,
-                  line,
-                  col,
-                  `\`${id_str}\` is not part of the language — the ASCII spellings are \`forall(...)\` and \`exists(...)\``
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_lexer_error(
+                    &module_path.*,
+                    &input.*,
+                    line,
+                    col,
+                    `\`${id_str}\` is not part of the language — the ASCII spellings are \`forall(...)\` and \`exists(...)\``
+                  )
                 )
               )
             )
-          ));
+          );
         });
         kind := cond(
           (id_str == `true`) => TokenKind.Bool,

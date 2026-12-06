@@ -115,16 +115,18 @@ evaluate_cond :: (
   (env : Environment) = Rc.clone(env_in);
   // Validate that the expression is a cond() call.
   if(!ast_expr_is_fn_call_of(expr, BK_COND, .None), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Expected "cond"`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Expected "cond"`
+            )
           )
         )
       )
-    ));
+    );
   });
   // Extract argument list.
   statements := match(
@@ -134,16 +136,18 @@ evaluate_cond :: (
   );
   statement_count := statements.len();
   if(statement_count == usize(0), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Expected at least one statement in "cond", got 0`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Expected at least one statement in "cond", got 0`
+            )
           )
         )
       )
-    ));
+    );
   });
   // -------------------------------------------------------------------------
   // First pass: parse and validate all cond arms
@@ -154,16 +158,18 @@ evaluate_cond :: (
     statement := match(statements.get_cloned(pi), .Some(s) => s, .None => make_err_expr());
     is_arrow_call := (ast_expr_is_fn_call(&statement) && ast_expr_is_fn_call_of(&statement, "=>", .Some(usize(2))));
     if(!is_arrow_call, {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&statement),
-              `Expected => for cond statement, got ${ast_expr_to_string(&statement)}`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&statement),
+                `Expected => for cond statement, got ${ast_expr_to_string(&statement)}`
+              )
             )
           )
         )
-      ));
+      );
     });
     cond_expr := match(
       Rc.clone(statement),
@@ -225,16 +231,18 @@ evaluate_cond :: (
     // Require that the evaluator produced ExprInfo.
     cond_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_cond_expr));
     if(cond_info_opt.is_none(), {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&evaluated_cond_expr),
-              `Failed to evaluate condition expression: ${ast_expr_to_string(&evaluated_cond_expr)}`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&evaluated_cond_expr),
+                `Failed to evaluate condition expression: ${ast_expr_to_string(&evaluated_cond_expr)}`
+              )
             )
           )
         )
-      ));
+      );
     });
     cond_info := match(
       cond_info_opt,
@@ -250,16 +258,18 @@ evaluate_cond :: (
     // case-selection logic fall through naturally.
     is_unit_fallback := match(&cond_info.ty(), Rc(.Unit) => true, _ => false);
     if(!is_bool_type(&cond_info.ty()) && !is_unit_fallback, {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&evaluated_cond_expr),
-              `Expected bool for cond statement, got ${ast_expr_to_string(&evaluated_cond_expr)} of type ${type_to_string(&cond_info.ty())}${witness_as_bool_note(&evaluated_cond_expr)}`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&evaluated_cond_expr),
+                `Expected bool for cond statement, got ${ast_expr_to_string(&evaluated_cond_expr)} of type ${type_to_string(&cond_info.ty())}${witness_as_bool_note(&evaluated_cond_expr)}`
+              )
             )
           )
         )
-      ));
+      );
     });
     cond_val := cond_info.value();
     updated_case_env := expr_info_adopt_env(&cond_info);
@@ -267,16 +277,18 @@ evaluate_cond :: (
     is_last := (ec_i == (parsed_stmts.len() - usize(1)));
     is_comptime_true := match(cond_val.clone(), .Some(v) => match(v, Rc(.BoolVal(b)) => b, _ => false), .None => false);
     if(is_last && !is_comptime_true, {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&evaluated_cond_expr),
-              `Expect the last condition to be compile-time known "true".`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&evaluated_cond_expr),
+                `Expect the last condition to be compile-time known "true".`
+              )
             )
           )
         )
-      ));
+      );
     });
     evaluated_conds.push(
       EvaluatedCond(
@@ -400,16 +412,18 @@ evaluate_cond :: (
           body_info_opt,
           .Some(bi) => Rc.clone(bi),
           .None => {
-            return(.Err(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    ast_expr_token(&evaluated_body),
-                    `Expected type for cond statement, got ${ast_expr_to_string(&evaluated_body)}`
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    format_error_message(
+                      ast_expr_token(&evaluated_body),
+                      `Expected type for cond statement, got ${ast_expr_to_string(&evaluated_body)}`
+                    )
                   )
                 )
               )
-            ))
+            )
           }
         );
         bodies.push(evaluated_body);
@@ -504,13 +518,15 @@ evaluate_cond :: (
               bir_start_a := branch_init_log_len();
               // The arm runs on some paths only (cluster 4's regions).
               arm_region := local_borrow_flow_region_begin();
-              evaluated_case_body := try(evaluate_begin_expression(
-                &ec_item.case_body_expr,
-                &ec_item.case_env,
-                ctx,
-                ArrayList(Variable).new(),
-                false
-              ));
+              evaluated_case_body := try(
+                evaluate_begin_expression(
+                  &ec_item.case_body_expr,
+                  &ec_item.case_env,
+                  ctx,
+                  ArrayList(Variable).new(),
+                  false
+                )
+              );
               local_borrow_flow_region_end(arm_region);
               push_arm_init_range(&mut arm_ranges, ast_expr_id(&evaluated_case_body), bir_start_a, branch_init_log_len());
               prev_arm_body = Option(AstExpr).Some(Rc.clone(ec_item.case_body_expr));
@@ -545,16 +561,18 @@ evaluate_cond :: (
                   body_einfo_opt,
                   .Some(bi) => Rc.clone(bi),
                   .None => {
-                    return(.Err(
-                      dyn(
-                        Box.new(
-                          format_error_message(
-                            ast_expr_token(&evaluated_case_body),
-                            `Expected type for cond statement, got ${ast_expr_to_string(&evaluated_case_body)}`
+                    return(
+                      .Err(
+                        dyn(
+                          Box.new(
+                            format_error_message(
+                              ast_expr_token(&evaluated_case_body),
+                              `Expected type for cond statement, got ${ast_expr_to_string(&evaluated_case_body)}`
+                            )
                           )
                         )
                       )
-                    ))
+                    )
                   }
                 );
                 bodies.push(Rc.clone(evaluated_case_body));
@@ -590,16 +608,18 @@ evaluate_cond :: (
                       // fallback below; this path needs the explicit widening.
                       runtime_arm_ty := convert_comptime_type_to_runtime_type(&body_einfo.ty(), &body_einfo.env());
                       if(!are_types_compatible(&runtime_arm_ty, &et.ty), {
-                        return(.Err(
-                          dyn(
-                            Box.new(
-                              format_error_message(
-                                ast_expr_token(&evaluated_case_body),
-                                `Incompatible type with expected type:\n- Expected: ${type_to_string(&et.ty)}\n- Actual  : ${type_to_string(&body_einfo.ty())}`
+                        return(
+                          .Err(
+                            dyn(
+                              Box.new(
+                                format_error_message(
+                                  ast_expr_token(&evaluated_case_body),
+                                  `Incompatible type with expected type:\n- Expected: ${type_to_string(&et.ty)}\n- Actual  : ${type_to_string(&body_einfo.ty())}`
+                                )
                               )
                             )
                           )
-                        ));
+                        );
                       });
                     });
                   }
@@ -643,16 +663,18 @@ evaluate_cond :: (
                         }, if(are_types_compatible(&body_einfo.ty(), &runtime_vt_ty), {
                           value_type = Option(ValueTypeState).Some(ValueTypeState(ty : Rc.clone(body_einfo.ty()), env : body_einfo.env()));
                         }, {
-                          return(.Err(
-                            dyn(
-                              Box.new(
-                                format_error_message(
-                                  ast_expr_token(&evaluated_case_body),
-                                  `Incompatible types:\n- Previous: ${type_to_string(&vt.ty)}\n- Current : ${type_to_string(&body_einfo.ty())}`
+                          return(
+                            .Err(
+                              dyn(
+                                Box.new(
+                                  format_error_message(
+                                    ast_expr_token(&evaluated_case_body),
+                                    `Incompatible types:\n- Previous: ${type_to_string(&vt.ty)}\n- Current : ${type_to_string(&body_einfo.ty())}`
+                                  )
                                 )
                               )
                             )
-                          ));
+                          );
                         }));
                       });
                     }
@@ -677,16 +699,18 @@ evaluate_cond :: (
           value_type = Option(ValueTypeState).Some(ValueTypeState(ty : t_never(), env : Rc.clone(env)));
         });
         if(has_case_without_control_flow && value_type.is_none(), {
-          return(.Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(expr),
-                  `Failed to determine the type of value from the cond.`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(expr),
+                    `Failed to determine the type of value from the cond.`
+                  )
                 )
               )
             )
-          ));
+          );
         });
         if(value_type.is_none(), {
           value_type = Option(ValueTypeState).Some(ValueTypeState(ty : t_unit(), env : Rc.clone(env)));
@@ -753,16 +777,18 @@ evaluate_cond :: (
         match(
           runtime_cond_tok.clone(),
           .Some(rc_tok) => if(type_requires_comptime_modifier(convert_comptime_type_to_runtime_type(&vts.ty, &env)), {
-            return(.Err(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    &rc_tok,
-                    `This condition is only known at runtime, but the \`cond\` selects a compile-time-only value of type ${type_to_string(&vts.ty)}. Every condition before the chosen arm must be known at compile time: make it a \`::\` constant or a \`comptime\` parameter.`
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    format_error_message(
+                      &rc_tok,
+                      `This condition is only known at runtime, but the \`cond\` selects a compile-time-only value of type ${type_to_string(&vts.ty)}. Every condition before the chosen arm must be known at compile time: make it a \`::\` constant or a \`comptime\` parameter.`
+                    )
                   )
                 )
               )
-            ));
+            );
           }),
           .None => ()
         );
@@ -789,31 +815,35 @@ evaluate_cond :: (
       }, {
         // All arms have control flow — determine what kind.
         if(control_flows.len() == usize(0), {
-          return(.Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(expr),
-                  `No control flows found but expected some.`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(expr),
+                    `No control flows found but expected some.`
+                  )
                 )
               )
             )
-          ));
+          );
         });
         cond(
           has_control_flow(final_cf, .Return) => {
             // At least one arm returns from a function.
             if(ctx.is_evaluating_function_body_or_async_block.is_none(), {
-              return(.Err(
-                dyn(
-                  Box.new(
-                    format_error_message(
-                      ast_expr_token(expr),
-                      `All cases in cond are returning from function, but not evaluating in function body.`
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      format_error_message(
+                        ast_expr_token(expr),
+                        `All cases in cond are returning from function, but not evaluating in function body.`
+                      )
                     )
                   )
                 )
-              ));
+              );
             });
             // Determine the return type from return-bodies, the function type,
             // or the expected type (in that priority order).
@@ -869,16 +899,18 @@ evaluate_cond :: (
             match(
               return_type,
               .None => {
-                return(.Err(
-                  dyn(
-                    Box.new(
-                      format_error_message(
-                        ast_expr_token(expr),
-                        `Failed to determine the return type for cond statement.`
+                return(
+                  .Err(
+                    dyn(
+                      Box.new(
+                        format_error_message(
+                          ast_expr_token(expr),
+                          `Failed to determine the return type for cond statement.`
+                        )
                       )
                     )
                   )
-                ));
+                );
               },
               .Some(rt) => {
                 is_fn_body := match(
@@ -912,16 +944,18 @@ evaluate_cond :: (
           has_control_flow(final_cf, .Unwind) => {
             // All arms unwind from the enclosing function.
             if(ctx.enclosing_function_return_type.is_none(), {
-              return(.Err(
-                dyn(
-                  Box.new(
-                    format_error_message(
-                      ast_expr_token(expr),
-                      `All cases in cond use "unwind", but not inside a function with an enclosing function.`
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      format_error_message(
+                        ast_expr_token(expr),
+                        `All cases in cond use "unwind", but not inside a function with an enclosing function.`
+                      )
                     )
                   )
                 )
-              ));
+              );
             });
             unwind_ty := match(&ctx.enclosing_function_return_type, .Some(t) => Rc.clone(t), .None => t_unit());
             out_esc_info := new_expr_info(&env, &unwind_ty);
@@ -931,16 +965,18 @@ evaluate_cond :: (
           has_control_flow(final_cf, .Break) => {
             // All arms break from a loop.
             if(ctx.is_evaluating_loop_body.is_none(), {
-              return(.Err(
-                dyn(
-                  Box.new(
-                    format_error_message(
-                      ast_expr_token(expr),
-                      `All cases in cond are breaking from loop, but not inside a loop.`
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      format_error_message(
+                        ast_expr_token(expr),
+                        `All cases in cond are breaking from loop, but not inside a loop.`
+                      )
                     )
                   )
                 )
-              ));
+              );
             });
             out_brk_info := new_expr_info(&env, t_unit());
             out_brk_info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
@@ -950,16 +986,18 @@ evaluate_cond :: (
           has_control_flow(final_cf, .Continue) => {
             // All arms continue a loop.
             if(ctx.is_evaluating_loop_body.is_none(), {
-              return(.Err(
-                dyn(
-                  Box.new(
-                    format_error_message(
-                      ast_expr_token(expr),
-                      `All cases in cond are continuing loop, but not inside a loop.`
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      format_error_message(
+                        ast_expr_token(expr),
+                        `All cases in cond are continuing loop, but not inside a loop.`
+                      )
                     )
                   )
                 )
-              ));
+              );
             });
             out_cnt_info := new_expr_info(&env, t_unit());
             out_cnt_info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));

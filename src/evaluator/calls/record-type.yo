@@ -71,16 +71,18 @@ try_to_implement_module_with_arguments_by_module_type :: (
   n_fields := field_labels.len();
   n_args := arg_exprs.len();
   if(n_args > n_fields, {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(module_expr),
-            String.from("Failed to implement the module. Too many fields provided.")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(module_expr),
+              String.from("Failed to implement the module. Too many fields provided.")
+            )
           )
         )
       )
-    ));
+    );
   });
   // Pre-allocate values and result name/value lists.
   (values : ArrayList(Option(EvalValue))) = ArrayList(Option(EvalValue)).new();
@@ -104,16 +106,18 @@ try_to_implement_module_with_arguments_by_module_type :: (
       arg_expr := match(arg_expr_opt, .Some(a) => Rc.clone(a), .None => Rc.clone(module_expr.*));
       // Each arg must be a `label: value` colon call.
       if(!ast_expr_is_fn_call_of(&arg_expr, ":", .Some(usize(2))), {
-        return(.Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&arg_expr),
-                `Expected member label, but got:\n${ast_expr_to_string(&arg_expr)}`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&arg_expr),
+                  `Expected member label, but got:\n${ast_expr_to_string(&arg_expr)}`
+                )
               )
             )
           )
-        ));
+        );
       });
       // Extract label_sub and value_sub from the `:` call.
       label_sub_opt := match(Rc.clone(arg_expr), Rc(.FnCall(_, _, Rc(args), _, _)) => args.get_cloned(usize(0)), _ => Option(AstExpr).None);
@@ -133,16 +137,18 @@ try_to_implement_module_with_arguments_by_module_type :: (
         }
       );
       if(!ast_expr_is_atom(&label_sub), {
-        return(.Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&label_sub),
-                `Expected identifier for label, got:\n${ast_expr_to_string(&label_sub)}`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&label_sub),
+                  `Expected identifier for label, got:\n${ast_expr_to_string(&label_sub)}`
+                )
               )
             )
           )
-        ));
+        );
       });
       // Parse the label token value.
       label_tok := match(Rc.clone(label_sub), Rc(.Atom(_, tok)) => tok.*.value.*.clone(), _ => String.from(""));
@@ -162,16 +168,18 @@ try_to_implement_module_with_arguments_by_module_type :: (
         li = (li + usize(1));
       });
       if(!label_exists_in_type, {
-        return(.Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&label_sub),
-                `Module member with label "${label_tok}" does not exist in the module type.`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&label_sub),
+                  `Module member with label "${label_tok}" does not exist in the module type.`
+                )
               )
             )
           )
-        ));
+        );
       });
       // Check if this arg matches the current field.
       if(field_label == label_tok, {
@@ -185,16 +193,18 @@ try_to_implement_module_with_arguments_by_module_type :: (
         evaluated_arg := match(evaluated_arg_gout.get_cloned(usize(0)), .Some(evaluated_arg_g) => evaluated_arg_g, .None => make_err_expr());
         arg_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_arg));
         if(arg_info_opt.is_none(), {
-          return(.Err(
-            dyn(
-              Box.new(
-                format_eval_failure(
-                  ast_expr_token(&value_sub),
-                  `Failed to evaluate module member "${field_label}".`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_eval_failure(
+                    ast_expr_token(&value_sub),
+                    `Failed to evaluate module member "${field_label}".`
+                  )
                 )
               )
             )
-          ));
+          );
         });
         arg_info := match(arg_info_opt, .Some(it) => Rc.clone(it), .None => new_expr_info(&caller_env, &field_type));
         try(reject_second_class_escape(&arg_info.ty(), String.from("stored in a module member"), ast_expr_token(&value_sub), ctx));
@@ -202,16 +212,18 @@ try_to_implement_module_with_arguments_by_module_type :: (
         caller_env = expr_info_adopt_env(&arg_info);
         arg_type := Rc.clone(arg_info.ty());
         if(!are_types_compatible(&arg_type, &field_type), {
-          return(.Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&value_sub),
-                  `Type mismatch for the module member "${field_label}":\nExpected: ${type_to_string(&field_type)}\nGot:   ${type_to_string(&arg_type)}`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(&value_sub),
+                    `Type mismatch for the module member "${field_label}":\nExpected: ${type_to_string(&field_type)}\nGot:   ${type_to_string(&arg_type)}`
+                  )
                 )
               )
             )
-          ));
+          );
         });
         // Store the evaluated value at position i.
         values(i) = arg_info.value();
@@ -223,16 +235,18 @@ try_to_implement_module_with_arguments_by_module_type :: (
       j = (j + usize(1));
     }); // end inner loop over argExprs
     if(!found_arg, {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(module_expr),
-              `Module member "${field_label}" is not provided and has no required/default value.`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(module_expr),
+                `Module member "${field_label}" is not provided and has no required/default value.`
+              )
             )
           )
         )
-      ));
+      );
     });
     i = (i + usize(1));
   }); // end outer loop over fields
