@@ -1,0 +1,106 @@
+// LoggingAllocator: each call is one line at the allocator's level, tagged
+// `heap`, and the log's filter drops a line below it. A `Sink` is what makes
+// a record observable (`tests/log-sink-env.test.yo`), and the refused line
+// needs a raw block.
+pragma(Pragma.AllowUnsafe);
+{ assert } :: import("../assert");
+{ ArrayList } :: import("../collections/array-list");
+log :: import("../log");
+{ String } :: import("../string");
+{ RefCell } :: import("../sync/refcell");
+{ FixedBufferAllocator } :: import("./fixed-buffer");
+{ LoggingAllocator } :: import("./logging");
+/// `LEVEL|target|msg`, built the way `_Recorder` builds a row.
+_row :: (fn(l : log.Level, target : &String, msg : &String) -> String)({
+  mut(out) := l.to_string();
+  out.push_str("|");
+  out.push_string(target);
+  out.push_str("|");
+  out.push_string(msg);
+  out
+});
+/// A sink that keeps every record; the installed sink and the test share the
+/// list.
+_Recorder :: struct(
+  lines : Rc(RefCell(ArrayList(String)))
+);
+derive(_Recorder, Clone);
+impl(
+  _Recorder,
+  new : (fn() -> Self)(
+    Self(lines : Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new())))
+  )
+);
+impl(
+  _Recorder,
+  log.Sink(
+    write_line : (fn(self : &mut Self, level : log.Level, target : &String, msg : &String) -> unit)({
+      row := _row(level, target, msg);
+      self.lines.*.with_mut({ row }(l) => l.push(row));
+    })
+  )
+);
+// Install a recorder with the log's filter at `level`; the test reads
+// `r.lines`.
+_install :: (fn(level : log.Level) -> _Recorder)({
+  log.set_level(level);
+  r := _Recorder.new();
+  log.set_sink(dyn(Box.new(r.clone())));
+  r
+});
+_uninstall :: (fn() -> unit)({
+  log.clear_sink();
+  log.set_level(log.Level.Info);
+});
+test("each call is one line at the allocator's level, tagged heap", {
+  r := _install(log.Level.Trace);
+  logging := LoggingAllocator.new(Allocator.global(), log.Level.Debug);
+  {
+    b := Box.new(i32(7), alloc : .Some(logging.allocator()));
+    assert(b.* == i32(7), "the block is served");
+  };
+  _uninstall();
+  assert(r.lines.*.with(l => l.len()) == usize(2), "the allocation and the release");
+  assert(
+    r.lines.*.with(l => (l(usize(0)) == _row(log.Level.Debug, `heap`, `alloc 20 bytes, alignment 16`))),
+    "the allocation line: the raw block's size and alignment"
+  );
+  assert(r.lines.*.with(l => (l(usize(1)) == _row(log.Level.Debug, `heap`, `free 20 bytes, alignment 16`))), "the release line");
+});
+test("a line below the log's filter is dropped", {
+  r := _install(log.Level.Info);
+  logging := LoggingAllocator.new(Allocator.global(), log.Level.Debug);
+  {
+    b := Box.new(i32(7), alloc : .Some(logging.allocator()));
+    consume(b.*);
+  };
+  _uninstall();
+  assert(r.lines.*.with(l => l.len()) == usize(0), "a Debug line is dropped at the Info filter");
+});
+test("a refused call's line says so", {
+  r := _install(log.Level.Trace);
+  mut(buf) := Array(u8, 16).fill(u8(0));
+  fba := FixedBufferAllocator.new(&mut buf.*);
+  logging := LoggingAllocator.new(fba.allocator(), log.Level.Warn);
+  assert(logging.allocator().alloc(usize(200), usize(16)).is_none(), "the child allocator refused the block");
+  _uninstall();
+  assert(r.lines.*.with(l => l.len()) == usize(1), "one line");
+  assert(
+    r.lines.*.with(l => (l(usize(0)) == _row(log.Level.Warn, `heap`, `alloc 216 bytes, alignment 16: refused`))),
+    "the refused line, at the level the allocator was given"
+  );
+});
+test("a reallocation is one line with both sizes", {
+  r := _install(log.Level.Trace);
+  logging := LoggingAllocator.new(Allocator.global(), log.Level.Info);
+  a := logging.allocator();
+  p := a.alloc(usize(16), usize(16)).unwrap();
+  q := Allocator.realloc(p, usize(16), usize(64), usize(16)).unwrap();
+  Allocator.free(.Some(q), usize(64), usize(16));
+  _uninstall();
+  assert(r.lines.*.with(l => l.len()) == usize(3), "alloc, realloc, free");
+  assert(
+    r.lines.*.with(l => (l(usize(1)) == _row(log.Level.Info, `heap`, `realloc 32 bytes to 80 bytes, alignment 16`))),
+    "the reallocation line: the raw sizes before and after"
+  );
+});

@@ -6040,9 +6040,9 @@ lands after V1 step 2, because its resource cells are the unique `Box`
     call the now-borrowing `Reader` defaults;
     `issues/fixed/2026-10-24-a-borrowing-method-future-on-a-ref-receiver-is-rejected-as-a-cell-lend.md`).
     `Thread(V).join()` on a move-only `V` works through the boxed state since
-    P1 (#1584). Also open: an aborted task's by-value captures, which now
+    P1 (#1584). Also open then: an aborted task's by-value captures, which now
     include resources moved into a task
-    (`issues/2026-10-24-an-aborted-task-never-drops-its-by-value-captures.md`).
+    (`issues/fixed/2026-10-24-an-aborted-task-never-drops-its-by-value-captures.md`, found fixed 2026-12-06).
     Review round (2026-10-25): every I/O future borrows its handle (a future
     that copied the descriptor ran on a closed, possibly reused one once the
     handle moved and dropped), so `read`/`write` live in the `Reader`/`Writer`
