@@ -15,7 +15,7 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashSet } :: import("std/collections/hash-set");
-{ Exception, AnyError } :: import("std/error");
+{ AnyError } :: import("std/error");
 { RefCell } :: import("std/sync/refcell");
 { TypeTag } :: import("../types/tags.yo");
 { Token } :: import("../token.yo");
@@ -189,10 +189,10 @@ is_primitive_type_tag :: (fn(t : TypeTag) -> bool)(
 // ---------------------------------------------------------------------------
 // Fatal codegen errors
 // ---------------------------------------------------------------------------
-/// The first fatal or user error codegen raised in this compile. Emitters do
-/// not thread `exn`, so they record the error here and return, and
-/// `compile_module` throws it through its own `exn` after each emission
-/// phase (`raise_codegen_error`), which exits the CLI with rc=1. This slot
+/// The first fatal or user error codegen raised in this compile. Emitters
+/// return no `Result`, so they record the error here and return, and
+/// `compile_module` returns it as its `Err` after each emission phase
+/// (`raise_codegen_error`), which exits the CLI with rc=1. This slot
 /// used to hold the driver's `Exception` itself; a stored handler can
 /// outlive the frame that installed it, so a module-level binding of one is
 /// rejected (plans/backlog/TYPE_SYSTEM_SOUNDNESS.md Phase 5.5).
@@ -210,20 +210,17 @@ _record_codegen_error :: (fn(err : AnyError) -> unit)(
 clear_codegen_error :: (fn() -> unit)({
   g_codegen_error.replace(Option(AnyError).None);
 });
-/// Throw the recorded codegen error, if any, through `exn` (the caller's
-/// handler, alive in the caller's frame).
-raise_codegen_error :: (fn(exn : Exception) -> unit)(
+/// Take the recorded codegen error, if any, as the `Err` of the result
+/// (`compile_module` passes it on with `try`).
+raise_codegen_error :: (fn() -> Result(unit, AnyError))(
   match(
     g_codegen_error.replace(Option(AnyError).None),
-    .Some(err) => {
-      exn.throw(err);
-      ()
-    },
-    .None => ()
+    .Some(err) => .Err(err),
+    .None => .Ok(())
   )
 );
 /// Report a fatal, unrecoverable codegen error. It is recorded
-/// (`g_codegen_error`), the emitter returns, and `compile_module` throws the
+/// (`g_codegen_error`), the emitter returns, and `compile_module` returns the
 /// first recorded error when its emission phase ends: the CLI exits with rc=1.
 ///
 /// P3 ICE wrapper (plans/reference/ERROR_DIAGNOSTICS_OVERHAUL.md §7 P3, D11): every
