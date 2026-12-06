@@ -192,6 +192,10 @@ export(main);
 在参数处，`&String` 不会被转换为 `&str`：`takes` 接受 `&str` 时，`takes(&s)` 是 E0601，它的修复写成
 `takes(s.as_str())`（`yo fix` 会应用它；`&String` 类型的值 `r` 同样变成 `r.as_str()`）。
 
+std 自己的文本参数都是 `&str`：`push_str`、`concat`、`insert_str`、`replace` 的新值、
+`join` 的分隔符、`StringBuilder.write_str` 与 `write_line`，以及 `std/fmt` 的填充函数。
+字面量原样传入（`items.join(", ")`），`String` 借出它的文本（`s.push_str(t.as_str())`）。
+
 这个视图借用该字符串。视图存活期间字符串被冻结：`push_str` 之类的写入、移动或 `drop` 都是 E0911。
 函数可以把它作为从 `&String` 参数借来的 `&str` 返回。它永远不是 `&(str, static)`：该类型的字段、结果、
 带类型标注的局部变量或集合元素都会拒绝它（E0923）。要在字符串消失后保留文本，用 `s.substring(a, b)`
@@ -260,7 +264,7 @@ export(main);
 
 ## 副本、克隆与字节列表
 
-每个修改方法（`push_str`、`push_string`、`push_byte`、`push`、`reserve`、
+每个修改方法（`push_str`、`push_byte`、`push`、`reserve`、
 `clear`、`truncate`、`insert_str`、`insert`、`remove`、`pop`）都接受
 `self : &mut Self` 并就地写入。`String` 独占自己的字节：它是一个值
 （`newtype(_bytes : ArrayList(u8))`），从不共享。`t := s` 会**移动**字符串，之后再使用
@@ -344,7 +348,7 @@ s3 := (*u8)("Hi"); // 或使用指针类型转换获取 C 字符串指针。
 ## String（可增长字符串）
 
 堆分配的可增长 UTF-8 字符串，与 Rust 的 `String` 形态一致。它**不是**不可变的：
-`push_str`、`push_string`、`push_byte`、`push`、`reserve`、`clear`、
+`push_str`、`push_byte`、`push`、`reserve`、`clear`、
 `truncate`、`insert_str`、`insert`、`remove` 和 `pop` 接受 `self : &mut Self`
 并就地修改；而 `+` 之类的运算符仍然产生新字符串。
 

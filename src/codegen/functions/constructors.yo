@@ -76,7 +76,7 @@ _generate_one_constructor :: (fn(type : &TypeValue, c_name : &String, context : 
     return();
   });
   mut(constructor_name) := String.from("__yo_new_");
-  constructor_name.push_string(c_name.clone());
+  constructor_name.push_str(c_name.as_str());
   // Parameter list: "<fieldType> <fieldName>, ..." — a `unit` field has no C
   // member and takes no parameter (the ctor CALL skips the same fields:
   // exprs/other-fn-call.yo, exprs/comptime-value.yo).
@@ -92,9 +92,9 @@ _generate_one_constructor :: (fn(type : &TypeValue, c_name : &String, context : 
           params.push_str(", ");
         });
         any_param = true;
-        params.push_string(get_type_string(&field.ty, &mut context.base));
+        params.push_str(get_type_string(&field.ty, &mut context.base).as_str());
         params.push_str(" ");
-        params.push_string(sanitize_for_c_identifier(field.label.clone(), false));
+        params.push_str(sanitize_for_c_identifier(field.label.clone(), false).as_str());
       }),
       .None => ()
     );
@@ -118,9 +118,9 @@ _generate_one_constructor :: (fn(type : &TypeValue, c_name : &String, context : 
   is_cell := is_cell_primitive_type(type);
   // Signature + malloc.
   mut(sig) := String.from("static ");
-  sig.push_string(c_name.clone());
+  sig.push_str(c_name.as_str());
   sig.push_str("* ");
-  sig.push_string(constructor_name.clone());
+  sig.push_str(constructor_name.as_str());
   sig.push_str("(");
   if(is_cell, {
     sig.push_str("__yo_alloc_scope_t __yo_sc");
@@ -128,15 +128,15 @@ _generate_one_constructor :: (fn(type : &TypeValue, c_name : &String, context : 
       sig.push_str(", ");
     });
   });
-  sig.push_string(&params);
+  sig.push_str(params.as_str());
   sig.push_str(") {");
   context.base.emitter.emit_string_line(&sig);
   mut(alloc) := String.from("  ");
-  alloc.push_string(c_name.clone());
+  alloc.push_str(c_name.as_str());
   alloc.push_str("* obj = (");
-  alloc.push_string(c_name.clone());
+  alloc.push_str(c_name.as_str());
   alloc.push_str("*)");
-  alloc.push_string(if(is_cell, context.base.rc_alloc_in_call(&String.from("__yo_sc"), c_name), `__yo_rc_alloc(sizeof(${c_name}))`));
+  alloc.push_str(if(is_cell, context.base.rc_alloc_in_call(&String.from("__yo_sc"), c_name), `__yo_rc_alloc(sizeof(${c_name}))`).as_str());
   alloc.push_str(";");
   context.base.emitter.emit_string_line(&alloc);
   // RC header.
@@ -154,7 +154,7 @@ _generate_one_constructor :: (fn(type : &TypeValue, c_name : &String, context : 
     .Some(dispose_c_name) => {
       dispose_id := context.base.dispose_type_id_for(if(dispose_ptr, dispose_thunk.clone(), dispose_c_name.clone()));
       line := String.from("  obj->header.type_id = ");
-      line.push_string(dispose_id.to_string());
+      line.push_str(dispose_id.to_string().as_str());
       line.push_str(";");
       context.base.emitter.emit_string_line(&line);
     },
@@ -168,9 +168,9 @@ _generate_one_constructor :: (fn(type : &TypeValue, c_name : &String, context : 
       .Some(field) => if(!is_unit_type(&field.ty), {
         fname := sanitize_for_c_identifier(field.label.clone(), false);
         line := String.from("  obj->");
-        line.push_string(fname.clone());
+        line.push_str(fname.as_str());
         line.push_str(" = ");
-        line.push_string(fname.clone());
+        line.push_str(fname.as_str());
         line.push_str(";");
         context.base.emitter.emit_string_line(&line);
       }),
@@ -244,9 +244,9 @@ _generate_one_ref_enum_constructor_set :: (fn(type : &TypeValue, c_name : &Strin
                 params.push_str(", ");
               });
               flabel := match(labels.get_cloned(pi), .Some(l) => l, .None => String.from(""));
-              params.push_string(get_type_string(&ft, &mut context.base));
+              params.push_str(get_type_string(&ft, &mut context.base).as_str());
               params.push_str(" ");
-              params.push_string(sanitize_for_c_identifier(&flabel, false));
+              params.push_str(sanitize_for_c_identifier(&flabel, false).as_str());
               emitted = (emitted + usize(1));
             }),
             .None => ()

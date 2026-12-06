@@ -237,20 +237,20 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
               // the old value through it — same by-bytes rationale as the
               // `.None` arm below.
               mut(save) := indent.clone();
-              save.push_string(get_variable_type_string(&lhs_type, temp_var_name.clone(), &mut context.base));
+              save.push_str(get_variable_type_string(&lhs_type, temp_var_name.clone(), &mut context.base).as_str());
               save.push_str("; memcpy(&");
-              save.push_string(temp_var_name.clone());
+              save.push_str(temp_var_name.as_str());
               save.push_str(", ");
-              save.push_string(&pp.*);
+              save.push_str(pp.*.as_str());
               save.push_str(", sizeof(");
-              save.push_string(temp_var_name.clone());
+              save.push_str(temp_var_name.as_str());
               save.push_str(")); // Save old value by bytes through the place pointer");
               deferred_save_line = Option(String).Some(save);
               deferred_save_c_name = sanitize_for_c_identifier(&temp_var_name.*, false);
             },
             .None => {
               mut(save) := indent.clone();
-              save.push_string(get_variable_type_string(&lhs_type, temp_var_name.clone(), &mut context.base));
+              save.push_str(get_variable_type_string(&lhs_type, temp_var_name.clone(), &mut context.base).as_str());
               // Copy the bytes, never a typed load: the destination may be
               // uninitialized (a container's next slot, an `unsafe(p.* = v)` into
               // fresh memory), and a typed load of it is undefined behavior for a
@@ -261,11 +261,11 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
               // (issues/fixed/consume-assignment-loads-the-uninitialized-old-value.md,
               // issues/fixed/an-assignments-old-value-save-reads-uninitialized-memory-for-pod-types.md).
               save.push_str("; memcpy(&");
-              save.push_string(temp_var_name.clone());
+              save.push_str(temp_var_name.as_str());
               save.push_str(", &(");
-              save.push_string(lhs_code.clone());
+              save.push_str(lhs_code.as_str());
               save.push_str("), sizeof(");
-              save.push_string(temp_var_name.clone());
+              save.push_str(temp_var_name.as_str());
               save.push_str(")); // Save old value by bytes");
               context.base.emitter.emit_string_line(&save);
               // Put the temp on the block-scope stack, as the typed `T temp = lhs;`
@@ -321,9 +321,9 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
             sm_field,
             .Some(fld) => {
               save_sm.push_str("sm->");
-              save_sm.push_string(&fld);
+              save_sm.push_str(fld.as_str());
               save_sm.push_str(" = ");
-              save_sm.push_string(place_read_code.clone());
+              save_sm.push_str(place_read_code.as_str());
               save_sm.push_str("; // Save old value for deferred drop");
               // The slot is this temp's storage, so it is declared: the
               // scope-end drop of an undeclared minted temp is skipped, which
@@ -332,9 +332,9 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
               declare_c_var_name(&context.base, temp_var_name.clone());
             },
             .None => {
-              save_sm.push_string(get_variable_type_string(&lhs_type, temp_var_name.clone(), &mut context.base));
+              save_sm.push_str(get_variable_type_string(&lhs_type, temp_var_name.clone(), &mut context.base).as_str());
               save_sm.push_str(" = ");
-              save_sm.push_string(place_read_code.clone());
+              save_sm.push_str(place_read_code.as_str());
               save_sm.push_str("; // Save old value for later use (not an sm-> slot)");
             }
           );
@@ -364,7 +364,7 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
     // Same FTT degrade as the scalar arm below.
     if(rhs_code.starts_with("// Failed to transpile"), {
       mut(ftl) := indent.clone();
-      ftl.push_string(&rhs_code);
+      ftl.push_str(rhs_code.as_str());
       context.base.emitter.emit_string_line(&ftl);
       context.current_assignment_save_temp = prev_save_temp;
       return(match(&ei.variable_name(), .Some(v) => sanitize_for_c_identifier(&v.*, false), .None => String.from("")));
@@ -394,16 +394,16 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
     if(is_init, {
       vt := get_variable_type_string(&lhs_type, _call_generate_expr(&lhs, indent.clone(), context), &mut context.base);
       mut(line) := indent.clone();
-      line.push_string(&vt);
+      line.push_str(vt.as_str());
       line.push_str(" = ");
-      line.push_string(&rhs_code);
+      line.push_str(rhs_code.as_str());
       line.push_str(";");
       context.base.emitter.emit_string_line(&line);
     }, {
       mut(line) := indent.clone();
-      line.push_string(place_read_code.clone());
+      line.push_str(place_read_code.as_str());
       line.push_str(" = ");
-      line.push_string(&rhs_code);
+      line.push_str(rhs_code.as_str());
       line.push_str(";");
       context.base.emitter.emit_string_line(&line);
     });
@@ -416,7 +416,7 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
     // as the comment.
     if(rhs_code.starts_with("// Failed to transpile"), {
       mut(ftl) := indent.clone();
-      ftl.push_string(&rhs_code);
+      ftl.push_str(rhs_code.as_str());
       context.base.emitter.emit_string_line(&ftl);
       context.current_assignment_save_temp = prev_save_temp;
       return(match(&ei.variable_name(), .Some(v) => sanitize_for_c_identifier(&v.*, false), .None => String.from("")));
@@ -448,10 +448,10 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
       is_sm_var := match(&context.in_async_state_machine, .Some(_) => lhs_code.starts_with("sm->"), .None => false);
       line := indent.clone();
       if(is_init && !is_sm_var, {
-        line.push_string(&c_type_string);
+        line.push_str(c_type_string.as_str());
         line.push_str(" ");
       });
-      line.push_string(place_read_code.clone());
+      line.push_str(place_read_code.as_str());
       line.push_str(" = ");
       // An `Impl(Future(T, E))` place is the type-erased future interface:
       // a concrete future stored into it is upcast, as at a constructor
@@ -460,7 +460,7 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
       // cell (AFA-2).
       is_future_iface := (type_implements_future(&lhs_type) && c_type_string.ends_with("*"));
       rhs_started := if(is_future_iface, match(context.base.get_expr_info(&rhs), .Some(rhs_ei) => future_start_code(&rhs_ei.ty(), &rhs_code, &mut context.base), .None => rhs_code.clone()), rhs_code.clone());
-      line.push_string(if(is_future_iface, `((${c_type_string})(${rhs_started}))`, rhs_code));
+      line.push_str(if(is_future_iface, `((${c_type_string})(${rhs_started}))`, rhs_code).as_str());
       line.push_str(";");
       context.base.emitter.emit_string_line(&line);
       // The slot owns its new value: clear a move out of the old one.
@@ -474,7 +474,7 @@ generate_assignment :: (fn(expr : &AstExpr, indent : &String, context : &mut Fun
       rhs_is_stmt := match(context.base.get_expr_info(&rhs), .Some(rsi) => !is_temp_variable_name(&rsi.env().module_path().*, rhs_code.clone()), .None => true);
       if((rhs_code.len() > usize(0)) && rhs_is_stmt, {
         mut(ustmt) := indent.clone();
-        ustmt.push_string(&rhs_code);
+        ustmt.push_str(rhs_code.as_str());
         ustmt.push_str(";");
         context.base.emitter.emit_string_line(&ustmt);
       });

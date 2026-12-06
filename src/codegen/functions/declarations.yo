@@ -65,12 +65,12 @@ generate_function_prototype :: (
           param_labels.get_cloned(i),
           .Some(lbl) => if(lbl.len() > usize(0), sanitize_for_c_identifier(lbl.clone(), false), {
             mut(p) := String.from("param");
-            p.push_string(i.to_string());
+            p.push_str(i.to_string().as_str());
             p
           }),
           .None => {
             mut(p) := String.from("param");
-            p.push_string(i.to_string());
+            p.push_str(i.to_string().as_str());
             p
           }
         );
@@ -78,9 +78,9 @@ generate_function_prototype :: (
           is_function_type(&pt) => {
             // Function-pointer parameter: <ret> (*paramN)(<paramTypes>).
             mut(callee) := String.from("(*");
-            callee.push_string(pname.clone());
+            callee.push_str(pname.as_str());
             callee.push_str(")");
-            params.push_string(recur(&pt, &callee, context, Option(String).None, false));
+            params.push_str(recur(&pt, &callee, context, Option(String).None, false).as_str());
           },
           true => {
             is_ref := match(param_is_ref.get(i), .Some(b) => b, .None => false);
@@ -90,16 +90,16 @@ generate_function_prototype :: (
             // it as `((void*)0)`
             // (issues/fixed/inout-unit-receiver-void-ref-spill.md).
             pts := if(is_ref, pointer_c_type_string(&pt, context), get_storage_type_string(&pt, context));
-            params.push_string(&pts);
+            params.push_str(pts.as_str());
             params.push_str(" ");
-            params.push_string(pname.clone());
+            params.push_str(pname.as_str());
           }
         );
         i = (i + usize(1));
       });
       mut(out) := return_type_str.clone();
       out.push_str(" ");
-      out.push_string(c_function_name.clone());
+      out.push_str(c_function_name.as_str());
       out.push_str("(");
       // Closure functions take a generic capture context as the FIRST C parameter;
       // the body casts it to the concrete capture struct.
@@ -109,7 +109,7 @@ generate_function_prototype :: (
           out.push_str(", ");
         });
       });
-      out.push_string(&params);
+      out.push_str(params.as_str());
       out.push_str(")");
       context.current_function_name = prev_cfn;
       out
@@ -117,7 +117,7 @@ generate_function_prototype :: (
     _ => {
       // Not a function type — emit a void() prototype as a safe fallback.
       mut(r) := String.from("void ");
-      r.push_string(c_function_name.clone());
+      r.push_str(c_function_name.as_str());
       r.push_str("(void)");
       r
     }
@@ -167,9 +167,9 @@ _emit_ref_enum_constructor_decls :: (fn(type : &TypeValue, c_name : &String, con
                   params.push_str(", ");
                 });
                 flabel := match(labels.get_cloned(pi), .Some(l) => l, .None => String.from(""));
-                params.push_string(get_type_string(&ft, context));
+                params.push_str(get_type_string(&ft, context).as_str());
                 params.push_str(" ");
-                params.push_string(sanitize_for_c_identifier(&flabel, false));
+                params.push_str(sanitize_for_c_identifier(&flabel, false).as_str());
                 emitted = (emitted + usize(1));
               }),
               .None => ()
@@ -243,18 +243,18 @@ generate_object_constructor_declarations :: (fn(context : &mut CodeGenContext) -
                   params.push_str(", ");
                 });
                 any_param = true;
-                params.push_string(get_type_string(&field.ty, context));
+                params.push_str(get_type_string(&field.ty, context).as_str());
                 params.push_str(" ");
-                params.push_string(sanitize_for_c_identifier(field.label.clone(), false));
+                params.push_str(sanitize_for_c_identifier(field.label.clone(), false).as_str());
               }),
               .None => ()
             );
             pi = (pi + usize(1));
           });
           mut(line) := String.from("static ");
-          line.push_string(entry.c_name.clone());
+          line.push_str(entry.c_name.as_str());
           line.push_str("* __yo_new_");
-          line.push_string(entry.c_name.clone());
+          line.push_str(entry.c_name.as_str());
           line.push_str("(");
           // A cell primitive's constructor takes the allocator first
           // (functions/constructors.yo).
@@ -264,7 +264,7 @@ generate_object_constructor_declarations :: (fn(context : &mut CodeGenContext) -
               line.push_str(", ");
             });
           });
-          line.push_string(&params);
+          line.push_str(params.as_str());
           line.push_str("); // Constructor");
           context.emitter.emit_declaration_string_line(&line);
         });
@@ -769,12 +769,12 @@ fn_value_c_name :: (fn(func_id : &String, context : &mut CodeGenContext) -> Opti
               if(i > usize(0), {
                 args.push_str(", ");
               });
-              args.push_string(
+              args.push_str(
                 match(
                   labels.get(i),
                   .Some(lbl) => if(lbl.len() > usize(0), sanitize_for_c_identifier(lbl.clone(), false), `param${i.to_string()}`),
                   .None => `param${i.to_string()}`
-                )
+                ).as_str()
               );
               i = (i + usize(1));
             });
@@ -840,7 +840,7 @@ generate_function_declaration :: (fn(function_type : &TypeValue, c_function_name
   // triple-underscore name shape the mangler never produces.
   linkage := if(is_extern, String.from("extern "), if(is_exported, String.from(""), String.from("static inline ")));
   line := linkage;
-  line.push_string(&prototype);
+  line.push_str(prototype.as_str());
   line.push_str(";");
   context.emitter.emit_declaration_string_line(&line);
 });

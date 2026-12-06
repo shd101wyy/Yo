@@ -74,7 +74,7 @@ _append_string_vec :: (fn(sb : &mut StringBuilder, xs : &ArrayList(String)) -> u
   n := xs.len();
   (i : usize) = usize(0);
   while(i < n, {
-    match(xs.get_cloned(i), .Some(s) => sb.write_string(&s), .None => ());
+    match(xs.get_cloned(i), .Some(s) => sb.write_str(s.as_str()), .None => ());
     sb.write_str(",");
     i = (i + usize(1));
   });
@@ -83,7 +83,7 @@ _append_strings :: (fn(sb : &mut StringBuilder, xs : &SharedList(String)) -> uni
   n := xs.len();
   (i : usize) = usize(0);
   while(i < n, {
-    match(xs.get(i), .Some(s) => sb.write_string(&s), .None => ());
+    match(xs.get(i), .Some(s) => sb.write_str(s.as_str()), .None => ());
     sb.write_str(",");
     i = (i + usize(1));
   });
@@ -92,7 +92,7 @@ _append_i64s :: (fn(sb : &mut StringBuilder, xs : &SharedList(i64)) -> unit)({
   n := xs.len();
   (i : usize) = usize(0);
   while(i < n, {
-    match(xs.get(i), .Some(v) => sb.write_string(v.to_string()), .None => ());
+    match(xs.get(i), .Some(v) => sb.write_str(v.to_string().as_str()), .None => ());
     sb.write_str(",");
     i = (i + usize(1));
   });
@@ -101,7 +101,7 @@ _append_usizes :: (fn(sb : &mut StringBuilder, xs : &SharedList(usize)) -> unit)
   n := xs.len();
   (i : usize) = usize(0);
   while(i < n, {
-    match(xs.get(i), .Some(v) => sb.write_string(v.to_string()), .None => ());
+    match(xs.get(i), .Some(v) => sb.write_str(v.to_string().as_str()), .None => ());
     sb.write_str(",");
     i = (i + usize(1));
   });
@@ -122,11 +122,11 @@ _append_meta_key :: (fn(sb : &mut StringBuilder, m : &FuncMeta) -> unit)({
   sb.write_str("e");
   // B4-1b: `unwrap_or` consumes its Option (decision 20); `m` is a borrow, so
   // the payload field is cloned out first — cold intern-key building.
-  sb.write_string(m.is_extern.clone().unwrap_or(String.from("")));
+  sb.write_str(m.is_extern.clone().unwrap_or(String.from("")).as_str());
   sb.write_str("x");
-  sb.write_string(m.extern_name.clone().unwrap_or(String.from("")));
+  sb.write_str(m.extern_name.clone().unwrap_or(String.from("")).as_str());
   sb.write_str("v");
-  sb.write_string(m.variadic_label.clone().unwrap_or(String.from("")));
+  sb.write_str(m.variadic_label.clone().unwrap_or(String.from("")).as_str());
   _append_b(sb, m.variadic_comptime);
 });
 // ---------------------------------------------------------------------------
@@ -156,14 +156,14 @@ _append_meta_key :: (fn(sb : &mut StringBuilder, m : &FuncMeta) -> unit)({
 /// nested arguments.
 _ik_node_token :: (fn(tag : &(str, static), sid : &String, tas : &SharedList(TypeValue), depth : usize, abs_depth : usize, visited : &mut HashSet(String)) -> String)({
   tok := String.from(tag);
-  tok.push_string(sid);
+  tok.push_str(sid.as_str());
   (i : usize) = usize(0);
   while(i < tas.len(), {
     match(
       tas.get(i),
       .Some(ta) => {
         tok.push_str("|");
-        tok.push_string(_ik_arg_id(&ta, depth, abs_depth + usize(1), visited));
+        tok.push_str(_ik_arg_id(&ta, depth, abs_depth + usize(1), visited).as_str());
       },
       .None => ()
     );
@@ -224,16 +224,16 @@ _intern_key_into :: (
       Rc(.ExprT) => sb.write_str("X"),
       Rc(.Int(bits, signed)) => {
         sb.write_str("I");
-        sb.write_string(bits.to_string());
+        sb.write_str(bits.to_string().as_str());
         _append_b(sb, signed.*);
       },
       Rc(.Float(bits)) => {
         sb.write_str("F");
-        sb.write_string(bits.to_string());
+        sb.write_str(bits.to_string().as_str());
       },
       Rc(.TypeUni(level)) => {
         sb.write_str("T");
-        sb.write_string(level.to_string());
+        sb.write_str(level.to_string().as_str());
       },
       Rc(.Pointer(pointee)) => {
         sb.write_str("P");
@@ -247,9 +247,9 @@ _intern_key_into :: (
         sb.write_str("A");
         recur(&element.*, sb, depth + usize(1), visited);
         sb.write_str("#");
-        sb.write_string(length.to_string());
+        sb.write_str(length.to_string().as_str());
         sb.write_str("#");
-        sb.write_string(&length_var.*);
+        sb.write_str(length_var.*.as_str());
       },
       Rc(.Tuple(field_labels, field_types)) => {
         sb.write_str("Tup[");
@@ -326,14 +326,14 @@ _intern_key_into :: (
         // other three arms follow the same rule
         // (issues/fixed/the-structural-type-key-merges-nested-empty-id-types.md).
         if((sid.len() > usize(0)) && visited.contains(&tok), {
-          sb.write_string(&tok);
+          sb.write_str(tok.as_str());
         }, {
           visited.insert(tok.clone());
-          sb.write_string(&tok);
+          sb.write_str(tok.as_str());
           sb.write_str("{");
-          sb.write_string(&snm.*);
+          sb.write_str(snm.*.as_str());
           sb.write_str("|");
-          sb.write_string(&cfid.*);
+          sb.write_str(cfid.*.as_str());
           sb.write_str("|");
           _append_b(sb, irs.*);
           _append_b(sb, iar.*);
@@ -369,12 +369,12 @@ _intern_key_into :: (
         // (issues/fixed/a-generic-fns-option-result-at-a-specialized-option-is-a-second-c-type.md).
         tok := _ik_node_token("E:", &eid.*, &etas.*, usize(0), depth, visited);
         if((eid.len() > usize(0)) && visited.contains(&tok), {
-          sb.write_string(&tok);
+          sb.write_str(tok.as_str());
         }, {
           visited.insert(tok.clone());
-          sb.write_string(&tok);
+          sb.write_str(tok.as_str());
           sb.write_str("{");
-          sb.write_string(&enm.*);
+          sb.write_str(enm.*.as_str());
           sb.write_str("|");
           _append_strings(sb, &evns.*);
           sb.write_str("|");
@@ -403,7 +403,7 @@ _intern_key_into :: (
             ivl = (ivl + usize(1));
           });
           sb.write_str("|");
-          sb.write_string(esvn.clone().unwrap_or(String.from("n")));
+          sb.write_str(esvn.clone().unwrap_or(String.from("n")).as_str());
           sb.write_str("|");
           _append_b(sb, eirs.*);
           _append_b(sb, eiar.*);
@@ -427,14 +427,14 @@ _intern_key_into :: (
         tsc := tatn_body.self_constraints();
         tnsc := tatn_body.neg_self_constraints();
         tok := String.from("Tr:");
-        tok.push_string(&tid.*);
+        tok.push_str(tid.*.as_str());
         if((tid.len() > usize(0)) && visited.contains(&tok), {
-          sb.write_string(&tok);
+          sb.write_str(tok.as_str());
         }, {
           visited.insert(tok.clone());
-          sb.write_string(&tok);
+          sb.write_str(tok.as_str());
           sb.write_str("{");
-          sb.write_string(&tnm.*);
+          sb.write_str(tnm.*.as_str());
           sb.write_str("|");
           _append_string_vec(sb, &tatn);
           sb.write_str("|");
@@ -498,16 +498,16 @@ _intern_key_into :: (
         smntt := smrtt_bnd.negative();
         smntl := smrtt_bnd.negative_levels();
         tok := String.from("So:");
-        tok.push_string(&smid.*);
+        tok.push_str(smid.*.as_str());
         if((smid.len() > usize(0)) && visited.contains(&tok), {
-          sb.write_string(&tok);
+          sb.write_str(tok.as_str());
         }, {
           visited.insert(tok.clone());
-          sb.write_string(&tok);
+          sb.write_str(tok.as_str());
           sb.write_str("{");
-          sb.write_string(&smnm.*);
+          sb.write_str(smnm.*.as_str());
           sb.write_str("|");
-          sb.write_string(smfl.to_string());
+          sb.write_str(smfl.to_string().as_str());
           sb.write_str("|");
           recur(&smpt.*, sb, depth + usize(1), visited);
           sb.write_str("|");
@@ -522,7 +522,7 @@ _intern_key_into :: (
           nrl := smrtl.len();
           (irl : usize) = usize(0);
           while(irl < nrl, {
-            match(smrtl.get(irl), .Some(l) => sb.write_string(l.to_string()), .None => ());
+            match(smrtl.get(irl), .Some(l) => sb.write_str(l.to_string().as_str()), .None => ());
             sb.write_str(",");
             irl = (irl + usize(1));
           });
@@ -538,7 +538,7 @@ _intern_key_into :: (
           nnl := smntl.len();
           (inl : usize) = usize(0);
           while(inl < nnl, {
-            match(smntl.get(inl), .Some(l) => sb.write_string(l.to_string()), .None => ());
+            match(smntl.get(inl), .Some(l) => sb.write_str(l.to_string().as_str()), .None => ());
             sb.write_str(",");
             inl = (inl + usize(1));
           });
@@ -565,7 +565,7 @@ _intern_key_into :: (
       },
       Rc(.Union(unm, ufl, uft)) => {
         sb.write_str("Un:");
-        sb.write_string(&unm.*);
+        sb.write_str(unm.*.as_str());
         sb.write_str("[");
         _append_strings(sb, &ufl.*);
         sb.write_str("|");
@@ -616,7 +616,7 @@ _intern_key_into :: (
       },
       Rc(.FnTraitT({ base_name : fnbn, call_param_labels : fncpl, call_param_types : fncpt, call_result : fncr, implicit_labels : fnil, implicit_types : fnit })) => {
         sb.write_str("FT:");
-        sb.write_string(&fnbn.*);
+        sb.write_str(fnbn.*.as_str());
         sb.write_str("[");
         _append_strings(sb, &fncpl.*);
         sb.write_str("|");
@@ -643,7 +643,7 @@ _intern_key_into :: (
       },
       Rc(.FutureTraitT({ base_name : ftbn, output : ftout, effect_labels : ftel, effect_types : ftet })) => {
         sb.write_str("FuT:");
-        sb.write_string(&ftbn.*);
+        sb.write_str(ftbn.*.as_str());
         sb.write_str("[");
         recur(&ftout.*, sb, depth + usize(1), visited);
         sb.write_str("|");
@@ -665,11 +665,11 @@ _intern_key_into :: (
         sb.write_str("R:");
         recur(&inner.*, sb, depth + usize(1), visited);
         sb.write_str("|");
-        sb.write_string(&pfid.*);
+        sb.write_str(pfid.*.as_str());
       },
       Rc(.ExternOpaqueT(_, eo_c)) => {
         sb.write_str("Ex:");
-        sb.write_string(&eo_c.*);
+        sb.write_str(eo_c.*.as_str());
       },
       // The intern table decides node SHARING, so the key carries the
       // origin: two references that differ only in origin are one type for

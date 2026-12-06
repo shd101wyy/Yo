@@ -78,7 +78,7 @@ Tier 1 gate and fails develop's native battery after the merge.
 The campaign's slip came from where the tools cannot look either: a lane
 converted that await by hand because `yo fix --future-io-row` does not find a
 site in an arm the host never evaluates
-(`issues/2026-12-06-yo-fix-future-io-row-leaves-an-await-in-an-arm-the-host-never-evaluates-and-reports-nothing.md`),
+(`issues/fixed/2026-12-06-yo-fix-future-io-row-leaves-an-await-in-an-arm-the-host-never-evaluates-and-reports-nothing.md`),
 and dropped the io-builtin's own `io` argument instead of the await's second
 one.
 
