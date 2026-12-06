@@ -13,7 +13,7 @@
 //!   Only supports pure tests (no Io effects, no struct methods).
 pragma(Pragma.AllowUnsafe);
 { rune, String } :: import("std/string");
-{ AnyError, Error, Exception, IoExn } :: import("std/error");
+{ AnyError, Error, Exception } :: import("std/error");
 { StringBuilder, println, print, eprint, eprintln } :: import("std/fmt");
 { args, current_dir, current_exe, temp_dir } :: import("std/env");
 { stdout, stderr, fflush } :: import("std/libc/stdio");
@@ -6779,21 +6779,19 @@ _check_code_spill :: (fn(path : &String, expected : usize, io : Io) -> Result(un
 /// the ~110 MB of function bodies back in memory at the end), failing unless
 /// exactly the `expected` bytes the emitter spilled were copied.
 _copy_code_spill_into :: (fn(src_path : &String, expected : usize, dst : &File, io : Io) -> Result(unit, AnyError))({
-  exn := Exception(throw : (err -> unwind(.Err(err))));
   chunk := usize(4194304);
-  b := IoExn(io : io, exn : exn);
   src := try(io.await(File.open(Path.new(src_path), .Read, io)));
   buf := (*u8)(valve_malloc(chunk).unwrap());
   (copied : usize) = usize(0);
   (going : bool) = true;
   while(going, {
-    n := match(io.await(src.read(buf, chunk, io)), .Ok(v) => v, .Err(err) => b.exn.throw(dyn(Box.new(err))));
+    n := try(io.await(src.read(buf, chunk, io)));
     if(n == usize(0), {
       going = false;
     }, {
       (done : usize) = usize(0);
       while(done < n, {
-        w := match(io.await(dst.write(buf.add(done), n - done, io)), .Ok(v) => v, .Err(err) => b.exn.throw(dyn(Box.new(err))));
+        w := try(io.await(dst.write(buf.add(done), n - done, io)));
         done = (done + w);
       });
       copied = (copied + n);
