@@ -83,6 +83,7 @@
   FutureValueInfo,
   FrameInfo,
   EmbeddedChild,
+  ScopedSlot,
   SmStructText,
   future_value_info,
   register_future_value,
@@ -952,6 +953,15 @@ _flush_sm_struct :: (fn(name : &String, emitted : &mut HashSet(String), depth : 
       _flush_sm_struct(&children(ci).child.prefix, emitted, depth + usize(1), context);
     });
   });
+  // The cells of the scoped children this frame's `io.spawn_scoped` sites
+  // start in place (AFA-6): a sync child's cell is defined with its block.
+  scoped := match(context.base.frame_scoped_slots.get_cloned(name.clone()), .Some(s) => s, .None => ArrayList(ScopedSlot).new());
+  (mut(si) : usize) = usize(0);
+  while(si < scoped.len(), si = (si + usize(1)), {
+    if(!scoped(si).child.is_sync, {
+      _flush_sm_struct(&scoped(si).child.prefix, emitted, depth + usize(1), context);
+    });
+  });
   emitted.insert(name.clone());
   // The frame's own fields, then its embedded children: one union member per
   // await that starts a child in place, the child's result beside its frame.
@@ -959,6 +969,13 @@ _flush_sm_struct :: (fn(name : &String, emitted : &mut HashSet(String), depth : 
   fields.push(String.from("  int __yo_fs;  // the frame's state: 0 not started, k suspended at await k, -1 completed, -2 escaped"));
   fields.push(String.from("  int __yo_walk;  // locals the abort walk has dropped"));
   fields.extend(text.frame_lines.clone());
+  // One field per `io.spawn_scoped` site: the child's whole cell, after the
+  // extent and owner prefix its release reads (`__yo_scoped_slot_place`).
+  (mut(ssi) : usize) = usize(0);
+  while(ssi < scoped.len(), ssi = (ssi + usize(1)), {
+    sc := scoped(ssi).child.prefix.clone();
+    fields.push(`  _Alignas(${sc.clone()}) unsigned char ${scoped(ssi).member}[__YO_SCOPED_SLOT_SPAN(_Alignof(${sc.clone()})) + sizeof(${sc})];  // a scoped child's task block (AFA-6)`);
+  });
   mut(members) := ArrayList(String).new();
   (mut(mi) : usize) = usize(0);
   while(mi < children.len(), mi = (mi + usize(1)), {
@@ -1767,6 +1784,14 @@ generate_async_block_state_dispose_function :: (
   // A fused site's fields (await-site fusion): released only while the site
   // is live (`_emit_fused_sites_dispose`).
   _emit_fused_sites_dispose(&fused_await_sites(analysis, context), context);
+  // The scoped children's slots (AFA-6): every child has been joined, or
+  // dropped by the abort walk and released, before its frame is.
+  scoped := match(context.base.frame_scoped_slots.get_cloned(struct_name.clone()), .Some(s) => s, .None => ArrayList(ScopedSlot).new());
+  (mut(ssi) : usize) = usize(0);
+  while(ssi < scoped.len(), ssi = (ssi + usize(1)), {
+    sc := scoped(ssi).child.prefix.clone();
+    context.base.emitter.emit_string_line(`  __yo_scoped_slot_release(sm->${scoped(ssi).member}, sizeof(${sc.clone()}), _Alignof(${sc}));`);
+  });
   context.base.emitter.emit_line("}");
   // The cell's dispose: its root frame, then its result.
   context.base.emitter.emit_string_line(`// Dispose function for async block ${async_block_id.clone()} state machine`);
