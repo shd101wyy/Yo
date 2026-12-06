@@ -27,8 +27,8 @@ not a gate.
 | v0.2.85 | E-4c/d, E-6b; AFA-5, AFA-6; STD_RUST_ALIGNMENT P-2 starts; [`ZIG_STYLE_ALLOCATORS`](backlog/ZIG_STYLE_ALLOCATORS.md) A1 and A6; DEFAULT_ON_VERIFICATION S4 starts; [`GENERATORS`](backlog/GENERATORS.md) G-0d; PACKAGE_SOURCES_AND_MIRRORS stage 1 (lock v3 hash, token + retry, CI store cache); GCM-1: the bound check behind a census knob, counted over std, src and tests; `Integer` declares its operations; the verifier folds `from_int_literal`; [`LEXICAL_HANDLERS`](backlog/LEXICAL_HANDLERS.md) LH-0a (plan adopted) and LH-0b (an inherited trait contract is asserted at run time; the S1 fix, landing v0.2.85); [`REMOVE_MACROS`](backlog/REMOVE_MACROS.md) RM-1 (macro definitions and `Pragma.AllowMacroDef` deleted; a macro signature is a coded error; no seed gate) |
 | v0.2.86 | E-5 (errors as values done: `ctl`/`unwind` deleted), E-6c (the row deleted); AFA-7; the generators decision; P-1 and P-4; GCM-2: std and src clean; the missing-bound warning on by default; `duck` enforced and contagious; `yo fix --generic-bounds`; REMOVE_MACROS RM-2 (`derive` a compiler builtin over ten traits, Generation A: the rules stay for the seed) |
 | v0.2.87 | AFA-8; G-1 (the general suspendable body); P-2 and P-1 end; ZIG_STYLE_ALLOCATORS C0 Generation A; GCM-3 (Generation B): an operation no bound provides is an error at the definition; docs state the contract model; REMOVE_MACROS RM-3 (Generation B: `quote`, `Expr`, `derive_rule` deleted; "No macros" enters PHILOSOPHY), RM-4 (the channel rename) |
-| v0.2.88 | AFA-9 if adopted; G-2, G-3, and beside G-2 the `Box(C) <: Coroutine(R)` matcher fix; C0 Generation B, A3; the extended prelude (VERDICTS-78 Q3); P-3 and P-5 if N2 landed (std done); S4 ends, strings in the verifier's subset; GCM-4: abstract verification of a generic body covers its bounds' members; LH-1 (a handler is a trait value, and a performer is proved against the interface's contract, inside GCM-4), LH-2 (observers; yields to G-3, CV-1 and S4) |
-| v0.2.89 | AFA-9 ends; G-4; [`COROUTINES`](backlog/COROUTINES.md) C-1 (with the coroutine benchmarks as its gate), C-3; ZIG_STYLE_ALLOCATORS A4 if N2 landed; LH-3 (the handler literal `impl(closure)`) if its authorship eval LH-E shows a gain, else v0.3.1 |
+| v0.2.88 | AFA-9 if adopted; G-2, G-3, and beside G-2 the `Box(C) <: Coroutine(R)` matcher fix; C0 Generation B, A3; the extended prelude (VERDICTS-78 Q3); P-3 and P-5 if N2 landed (std done); S4 ends, strings in the verifier's subset; GCM-4: abstract verification of a generic body covers its bounds' members; LH-1 (a handler is a trait value, and a performer is proved against the interface's contract, inside GCM-4), LH-2 (observers; yields to G-3, CV-1 and S4); [`EXTENSIBLE_DERIVE`](backlog/EXTENSIBLE_DERIVE.md) RF-1a (shape forms: `Type.fold_fields`, variant index and name) if a lane is free |
+| v0.2.89 | AFA-9 ends; G-4; [`COROUTINES`](backlog/COROUTINES.md) C-1 (with the coroutine benchmarks as its gate), C-3; ZIG_STYLE_ALLOCATORS A4 if N2 landed; LH-3 (the handler literal `impl(closure)`) if its authorship eval LH-E shows a gain, else v0.3.1; EXTENSIBLE_DERIVE RF-1b (`fold_fields2`, `map_fields`, `build`) if a lane is free, and the RF-2 design round |
 | v0.2.90 | C-2, C-4; LH-4 (the resuming tier on `coro`), LH-5 (docs); the 0.3 feature freeze; DEFAULT_ON_VERIFICATION S6a (report by default) if G3/G5/G6 hold |
 | v0.3.0 | A label release after the freeze (~early January 2027): whole-series notes and a docs pass. The soundness claim (S) only if the open S1s are closed, and that is not a gate |
 
@@ -67,8 +67,10 @@ Six lanes, at most four at once
   control mechanism. No macros ([`REMOVE_MACROS`](backlog/REMOVE_MACROS.md), adopted
   2026-12-06): macro definitions deleted in v0.2.85 (RM-1), `derive` a compiler
   builtin over ten traits in v0.2.86 (RM-2), `quote`, `Expr` and `derive_rule`
-  deleted in v0.2.87 (RM-3); user derivation returns later as a reflection
-  mechanism, designed after RM-3, no release; supersedes
+  deleted in v0.2.87 (RM-3); user derivation returns as shape forms
+  ([`EXTENSIBLE_DERIVE`](backlog/EXTENSIBLE_DERIVE.md) RF-1, v0.2.88–89) and then the
+  one-word `derive(T, MyTrait)` (RF-2, after RF-1, v0.3.x; neither gates the
+  freeze); supersedes
   MACRO_AND_ISO_REMOVAL Part C.
 - **B. Runtime.** Allocation-free async ([`ALLOCATION_FREE_ASYNC`](backlog/ALLOCATION_FREE_ASYNC.md);
   AFA-1 and AFA-2 in v0.2.83: future parameters specialized, the await graph
