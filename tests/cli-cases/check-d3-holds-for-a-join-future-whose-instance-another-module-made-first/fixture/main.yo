@@ -1,0 +1,19 @@
+//! The AFA-4c ruling's D3 for the future `join` returns, when the
+//! specialization of `join` it calls was first made by another module: `yo
+//! check` reports it as `yo compile` does.
+_async :: import("std/async");
+{ joins_a_scoped_seven } :: import("./makes-join-first.yo");
+one :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));
+drops_the_join :: (fn(io : Io) -> Impl(Future(unit)))(
+  io.async((io : Io) => {
+    // The module that made the `ScopedJoinHandle(i32)` instance of `join`
+    // first is loaded here, before the call below takes it from the cache.
+    _ := joins_a_scoped_seven;
+    h := io.spawn_scoped(one(io));
+    j := h.join(io);
+  })
+);
+main :: (fn(io : Io) -> unit)({
+  io.await(drops_the_join(io));
+});
+export(main);

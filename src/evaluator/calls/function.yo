@@ -178,7 +178,7 @@ MACRO_DISPATCH_ENABLED :: true;
 { try_to_convert_to_pointer_type } :: import("./pointer-type.yo");
 { CtorMethodImpl, instance_constructor_fid, impls_of_constructor_method, synthesize_impl_binders, first_failed_impl_where } :: import("../values/impl.yo");
 { TypeField, get_struct_fields } :: import("../types/field.yo");
-{ as_str_view_error, _somes_are_closure_forall_args, try_to_call_function_with_arguments, strip_argument_label, apply_call_site_borrow_markers, peeled_lend_marker, judge_lend_at_solved_slot, t9_lend_type, LendSlotSource, lend_needs_place_error, note_lend_solved_binder, lend_solved_binder_note, check_call_site_borrow_marker, _check_reference_argument, _unlabeled_argument, consume_argument_for_parameter, _param_accepts_second_class, check_argument_for_parameter, closure_argument_owned_type, resolve_param_types_from_expected, fn_literal_arg_is_deferred, collect_somes_with_fn_sigs, unresolved_own_binder, forall_binding_now, validate_where_constraints_for_call, reapply_where_clause_exprs_for_call, create_specialization_at_call, reject_runtime_comptime_arguments, runtime_value_for_comptime_param, _type_has_array_len_var, _trial_eval_ret_type_expr, reference_argument_as_referent, _try_call_fn_with_args_trapped } :: import("./helper.yo");
+{ as_str_view_error, _somes_are_closure_forall_args, try_to_call_function_with_arguments, strip_argument_label, apply_call_site_borrow_markers, peeled_lend_marker, judge_lend_at_solved_slot, t9_lend_type, LendSlotSource, lend_needs_place_error, note_lend_solved_binder, lend_solved_binder_note, check_call_site_borrow_marker, _check_reference_argument, _unlabeled_argument, consume_argument_for_parameter, _param_accepts_second_class, check_argument_for_parameter, closure_argument_owned_type, resolve_param_types_from_expected, fn_literal_arg_is_deferred, collect_somes_with_fn_sigs, unresolved_own_binder, forall_binding_now, validate_where_constraints_for_call, reapply_where_clause_exprs_for_call, create_specialization_at_call, reject_runtime_comptime_arguments, runtime_value_for_comptime_param, _type_has_array_len_var, _trial_eval_ret_type_expr, reference_argument_as_referent, _try_call_fn_with_args_trapped, specialized_body_result } :: import("./helper.yo");
 { get_func_type, register_func_type, is_control_fn, get_closure_body_type, is_fnonce_closure_fn, is_fnonce_capture_struct, get_closure_capture_info } :: import("../../function-value.yo");
 { structural_clone_expansion } :: import("../utils/closure.yo");
 { check_spec_context_call, check_contracted_macro_expansion } :: import("../builtins/contracts.yo");
@@ -10378,38 +10378,51 @@ _evaluate_funcval_runtime_call :: (
     // (issues/fixed/future-wrapper-return-shared-across-specializations.md).
     // The spec's body is a fresh-id clone with its own stamp: read that.
     // A result that is the caller's own unbound binder takes no resolution
-    // from the body (the bridge above).
+    // from the body (the bridge above). The stamp is in the table of the module
+    // whose evaluation minted the specialization, and `check` drops that table
+    // when the module finishes: a call in a later module that the cache serves
+    // reads the specialization's own record, so it gets the resolution the call
+    // that minted it got (issues/fixed/2026-12-05-d3-misses-a-dropped-join-future-when-std-async-made-the-same-scoped-handle-instance-first.md).
     if(is_some_type(&resolved_ret) && !_fv_type_vars_are_callers_binders(env, &resolved_ret), {
+      // The body's type, one `SomeT`-with-resolution level unwrapped.
+      (rb_conc : Option(TypeValue)) = Option(TypeValue).None;
       match(
         Rc.clone(spec_fv),
         Rc(.FuncVal(rb_fvd, _)) => match(
           expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&rb_fvd.*.body)),
           .Some(rb_binfo) => {
-            (rb_conc : TypeValue) = Rc.clone(rb_binfo.ty());
+            (rb_body : TypeValue) = Rc.clone(rb_binfo.ty());
             match(
-              some_resolution(&rb_conc),
+              some_resolution(&rb_body),
               .Some(rb_inner) => {
-                rb_conc = rb_inner;
+                rb_body = rb_inner;
               },
               .None => ()
             );
-            if(!is_unit_type(&rb_conc), {
-              await_graph_note_function(func_id_fv, &rb_conc);
-              resolved_ret = t_with_resolution(&resolved_ret, &rb_conc);
-              out_rt.set_ty(Rc.clone(resolved_ret));
-              out_rt.set_value(Option(EvalValue).Some(_call_result_unknown(&resolved_ret, env)));
-              // The result's temp was attached before this re-bridge, with
-              // the first bridge's type: re-type it, or its drops read a
-              // type this call's C does not have. Since an `io.async`
-              // future's value is its captures (AFA-2), the stale type
-              // dropped the value as a cell
-              // (issues/fixed/2026-12-03-a-future-value-is-handled-as-a-cell-where-its-type-is-the-declared-result.md).
-              attach_temp_variable_to_expr(expr, true, ctx);
-            });
+            rb_conc = Option(TypeValue).Some(rb_body);
           },
-          .None => ()
+          .None => {
+            rb_conc = specialized_body_result(&spec_fid);
+          }
         ),
         _ => ()
+      );
+      match(
+        rb_conc,
+        .Some(rb_c) => if(!is_unit_type(&rb_c), {
+          await_graph_note_function(func_id_fv, &rb_c);
+          resolved_ret = t_with_resolution(&resolved_ret, &rb_c);
+          out_rt.set_ty(Rc.clone(resolved_ret));
+          out_rt.set_value(Option(EvalValue).Some(_call_result_unknown(&resolved_ret, env)));
+          // The result's temp was attached before this re-bridge, with
+          // the first bridge's type: re-type it, or its drops read a
+          // type this call's C does not have. Since an `io.async`
+          // future's value is its captures (AFA-2), the stale type
+          // dropped the value as a cell
+          // (issues/fixed/2026-12-03-a-future-value-is-handled-as-a-cell-where-its-type-is-the-declared-result.md).
+          attach_temp_variable_to_expr(expr, true, ctx);
+        }),
+        .None => ()
       );
     });
     spec_callee_info := new_expr_info(env, &spec_ty_fixed);
