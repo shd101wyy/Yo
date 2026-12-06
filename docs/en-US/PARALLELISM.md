@@ -430,14 +430,14 @@ Thread(unit).spawn(io => {
 
 Each OS thread has:
 
-- **Thread-local values**: a non-atomic reference cell (`ref`, `Rc`) never leaves its thread
-- **Non-atomic RC**: Reference counting uses non-atomic operations
+- **Thread-local values**: an `Rc` never leaves its thread
+- **Non-atomic RC**: `Rc` counts its handles with non-atomic operations
 - **Thread-local event loop**: I/O state is `_Thread_local`
 
 This means:
 
-- No data races on reference-counted values (they can't be shared)
-- No atomic overhead for reference counting
+- No data races on an `Rc` (it cannot be sent to another thread)
+- No atomic overhead for `Rc`'s count
 - No garbage-collection pauses: there is no collector
 - No contention on async I/O
 
@@ -496,6 +496,6 @@ val := ch.recv();
 1. **Separation of concerns** - Thread/ThreadPool = execution, Channel = communication
 2. **Send trait** - only Send types can cross thread boundaries
 3. **Thread-local RC** - no cross-thread coordination of non-atomic counts
-4. **Non-atomic RC** - no atomic overhead for thread-local objects
+4. **Non-atomic RC** - no atomic overhead for an `Rc`
 5. **Shared queue, explicit pinning** - an idle pool worker takes the next task; `spawn_on` pins one; a started task never moves
 6. **Per-thread event loop** - each thread gets independent async I/O

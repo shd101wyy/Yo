@@ -105,7 +105,7 @@ impl(Row, Peek(Target : [i32], peek : (fn(self : &Self) -> &Self.Target)(&self.a
 
 #### 值类型与共享单元
 
-**值类型**（栈分配，赋值时复制）：
+**值类型**（栈分配；赋值时 `Copy` 类型被复制，其他类型被移动）：
 
 - 原始类型：`i32`、`bool`、`f32` 等
 - 用 `struct(...)` 定义的结构体

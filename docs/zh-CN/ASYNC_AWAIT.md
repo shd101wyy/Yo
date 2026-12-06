@@ -233,7 +233,7 @@ yield_now()                   // （std/async/waker）创建预完成的 Future�
 9. Future 只 await **一次**：第二次 `io.await`（或 `io.spawn` 之后再 await）是 E0901。`JoinHandle` 也一样：第二次 `await` 或 `join` 是 E0901。多个任务都需要的结果只 join 一次再共享（`Rc(T)`、channel）
 10. 任务 await 期间被中止的 Future 会把中止传播给该任务（见"已中止的 Future"），而中止任务也会中止它正在 await 的 Future
 11. `io.spawn(future, e)` 在返回之前会**内联运行任务直到它的第一个挂起点**；spawn 本身不是调用方的挂起点
-12. 效应包 `e` 在 Future **冷启动时被复制进 Future**（第一次 `io.await` 或 `io.spawn`）；函数体就运行在这个包之下。由于一个包会启动许多 Future，包的每个字段都必须可以隐式复制：只能移动的字段、或没有 `Copy` 的纯数据字段，在 `io.await`/`io.spawn` 处报错（§3.13 A6），计数句柄（`Rc` 或 `Arc` 字段）也一样：效应包不持有任何拥有的值。共享状态通过任务的捕获列表传给任务（`io.async({ st : Rc.clone(st) }(e : Io) => ...)`），或作为效应调用的参数传给处理器。
+12. 效应包 `e` 在 Future **冷启动时被复制进 Future**（第一次 `io.await` 或 `io.spawn`）；函数体就运行在这个包之下。由于一个包会启动许多 Future，包的每个字段都必须可以隐式复制：只能移动的字段、或没有 `Copy` 的纯数据字段，在 `io.await`/`io.spawn` 处报错，计数句柄（`Rc` 或 `Arc` 字段）也一样：效应包不持有任何拥有的值。共享状态通过任务的捕获列表传给任务（`io.async({ st : Rc.clone(st) }(e : Io) => ...)`），或作为效应调用的参数传给处理器。
 
 ### 执行模型
 
@@ -294,7 +294,7 @@ export(main);
 `Future(T)` 可以携带效应行，即任务接收的能力集合。形态为：
 
 ```yo ignore
-Future(T)        // 无效应
+Future(T)        // 效应包为 `Io`
 Future(T, E)     // 携带效应包 E 的 Future，产出 T
 ```
 
@@ -310,8 +310,8 @@ TaskCtx :: struct(io : Io, raise : Raise, log : Log);
 **匹配规则**
 
 1. **按效应包类型相等。** 当 `E1` 与 `E2` 兼容时，`Future(T, E1)` 与
-   `Future(T, E2)` 匹配。不存在「顺序无关的集合匹配」——没有集合，
-   只有一个效应包。
+   `Future(T, E2)` 匹配。效应包是一个类型而不是集合，
+   因此不存在「顺序无关的匹配」。
 2. **`Future(T)` 表示 `Io` 行。** 返回 `io.async((io : Io) => ...)` 的函数
    可以写成 `-> Impl(Future(T))`，也可以写成 `-> Impl(Future(T, Io))`；两种
    写法都被接受，通过 `Future(T)` 类型进行的 await 或 spawn 会把调用处的
@@ -535,7 +535,7 @@ f := io.async((io : Io) => {
   io.await(sleep(u64(50), io), io);
   i32(7)
 });
-// 等待的任务拥有 `f`（捕获列表把它移入，§3.13 A1）。
+// 等待的任务拥有 `f`（捕获列表把它移入）。
 a := io.async({ f }(io : Io) => io.await(f, io));
 ha := io.spawn(a, io);
 io.await(yield_now(io), io);
@@ -549,7 +549,7 @@ assert(ha.await(io).is_none(), "the aborted task reads .None");
 Future 来设置超时，即 `timeout(h.join(io), d, io)`，结果为 `Ok(Option(T))`。到期时它会丢弃
 join Future 以及其中的句柄，从而让任务脱离（detach）：任务会继续运行，与 Tokio 中被丢弃的
 `JoinHandle` 相同。若希望到期时取消这项工作，请直接把工作自己的 Future 交给 `timeout`，而不要
-先 spawn 它。在 §3.13 A4 之前，`timeout` 接受的是 `JoinHandle`，并在到期时 abort 该任务。
+先 spawn 它。
 
 **Future 状态机的状态：**
 
@@ -898,7 +898,7 @@ main :: (fn(io : Io) -> unit)({
 export(main);
 ```
 
-组合器的 Future 于是借用它的操作数所借用的东西，A2 的规则同样适用于它：在创建处被 await，
+组合器的 Future 于是借用它的操作数所借用的东西，借用型 Future 的规则同样适用于它：在创建处被 await，
 不能绑定、存储或 spawn，并且它的 `io.await` 的效应包必须是一个位置。同一调用的两个操作数在
 任一方是 `&mut` 时不能借出重叠的位置（E0910）：`select(s.next(io), s.next(io), io)`
 是错误，而对同一位置的两个 `&` 借用没有问题。
@@ -1697,8 +1697,6 @@ handle.await(io);
 ### 已知限制
 
 1. **效应处理器不是闭包** — 处理器函数是独立的 C 函数，无法捕获外部作用域的变量。请通过显式参数或 `Rc` 传递状态。参见 `docs/en-US/ALGEBRAIC_EFFECTS.md`。
-
-本文档早期版本列出的限制——异步中的三参数 `while`、二元表达式作为异步返回值，以及一个从未有过 issue 记录、也无法复现的"异步 unwind 引用计数双重递减"——都已不存在。参见 `issues/fixed/async-while-3arg-form.md` 和 `issues/fixed/async-sm-result-type-binary-expr.md`。
 
 ## 总结
 

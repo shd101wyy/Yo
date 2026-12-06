@@ -357,8 +357,8 @@ Macro functions use `quote` and `unquote` for code generation. A macro is
 an ordinary comptime function with one or both of two signature flags: a
 `quote(name) : Expr` parameter (the caller's raw AST is bound without
 being evaluated) and an `-> unquote(Expr)` return type (the returned AST
-is spliced into the call site). See `std/prelude.yo` for real examples
-like the `if` macro.
+is spliced into the call site). `if`, `for` and `try` are builtins, not
+macros, and std defines no macros.
 
 - `quote(...)` : Quote an expression
 - `unquote(...)` : Unquote within a quoted expression
@@ -369,8 +369,8 @@ like the `if` macro.
 **Defining a macro requires `pragma(Pragma.AllowMacroDef);`** at the top
 of the file — like `Pragma.AllowUnsafe` for pointer ops, macro definition
 is a per-file opt-in (macros are unhygienic and splice code into their
-callers, so the ability to define them is gated). *Calling* macros (`if`, `for`, collection
-literals) never needs the pragma, and neither does working with quoted
+callers, so the ability to define them is gated). *Calling* a macro never
+needs the pragma, and neither does working with quoted
 `Expr` values in comptime functions (the mechanism `derive_rule` uses).
 
 ```yo
@@ -384,33 +384,15 @@ unless :: (fn(quote(condition) : Expr, quote(do) : Expr) -> unquote(Expr))(
 );
 ```
 
-The prelude's `if` macro is the canonical example (current compilers
-desugar `if(...)` calls to `cond(...)` at parse time, keeping this
-definition as the spec/fallback):
+A call passes its arguments unevaluated, so `do` runs only when the
+condition is false:
 
 ```yo
-if :: (
-  fn(
-    quote(condition) : Expr,
-    quote(then) : Expr,
-    (quote(else) : Expr) ?= quote(())
-  ) -> unquote(Expr)
-)(
-  quote(
-    cond(
-      unquote(condition) => unquote(then),
-      true => unquote(else)
-    )
-  )
-);
-
-// Usage
-if(true, {
-  println("true");
+unless(n > 3, {
+  println("small");
 });
 ```
 
-> std has no `try` macro. Match on the `Result` instead.
 
 ## Compile-Time Evaluation
 

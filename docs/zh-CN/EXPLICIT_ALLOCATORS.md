@@ -101,7 +101,7 @@ make_node :: (fn(name : i32, (alloc : Option(Allocator)) ?= .None) -> Rc(Node))(
   `Box(Dyn(...))`，`dyn(Rc.new(v, alloc : .Some(a)))` 放置一个共享的 `Rc(Dyn(...))`），
 - 插值字符串（用 `StringBuilder.new(alloc : .Some(a))` 构建一个被放置的字符串），
 - 闭包环境，
-- `io.async` 任务的状态机，
+- `io.async` 任务的状态机（`io.spawn(f, io, alloc : .Some(a))` 放置被 spawn 的任务块），
 - 运行时自身的簿记（事件循环结构、线程池）。
 
 `Box.new`、`Rc.new` 和 `Arc.new` 都直接调用 `a` 的 `alloc`。
@@ -185,8 +185,9 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-**任务总是全局的。** `io.async` 任务的状态机位于全局分配器上。任务创建的对象由它们
-自己的创建处决定放置，与其他地方一样。
+**任务默认是全局的，除非 spawn 放置它。** `io.async` 任务的状态机位于全局分配器上；
+`io.spawn(f, io, alloc : .Some(a))` 改为从 `a` 取得冷 Future 的任务块，并在任务释放时把它
+还给 `a`。任务创建的对象由它们自己的创建处决定放置，与其他地方一样。
 
 ## 编写自己的分配器
 

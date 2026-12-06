@@ -331,7 +331,7 @@ comptime_assert(s(3 .. 6) == "中"); // 字节区间
   `ceil_char_boundary`。
 - 想表达"有多少个字符"时，写 `s.chars().count()`；想表达"缓冲区多大"时，写
   `s.len()`。
-- `Content-Length` 这类协议字段数的是字节；如今 `len()` 默认就是正确答案。
+- `Content-Length` 这类协议字段数的是字节，这正是 `len()` 返回的值。
 
 ## 字符串字面量作为 `&str` 或 C 字符串指针
 
@@ -431,7 +431,7 @@ export(main);
 
 由于 `String` 之外的任何东西都不能写它的缓冲区，字节 API 只复制或移动，不出借：
 `to_bytes()` 返回一个独立的 `ArrayList(u8)`；`into_bytes()` 消耗字符串并把缓冲区
-移出（没有其他副本共享时不复制）；`from_bytes(sink(bytes))` / `from_utf8(sink(bytes))`
+移出（不复制）；`from_bytes(sink(bytes))` / `from_utf8(sink(bytes))`
 接管传入的列表。就地读取字节用 `len()`、`byte_at(i)`、`get_byte(i)` 和 `bytes()`；
 运行期的 `String` 没有 `s(i)`（见[元素访问](#元素访问si-与-byte_ati)）。
 

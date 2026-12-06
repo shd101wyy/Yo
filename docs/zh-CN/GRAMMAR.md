@@ -262,11 +262,11 @@ ArgumentList ::= [Expression (',' Expression)*]
 Parameter ::= ParameterLabel ':' ParameterType
 ParameterLabel ::=
   | Identifier                  ;; 按值；类型带符号时为借用
-  | 'sink' '(' Identifier ')'   ;; 按值，并且总是移动（即使是共享类）
+  | 'sink' '(' Identifier ')'   ;; 按值：被调用方拥有该实参
   | 'comptime' '(' Identifier ')' ;; 仅限编译期的参数
   | 'quote' '(' Identifier ')'  ;; 宏参数（接收 AST）
 ParameterType ::=
-  | Type                        ;; 按值：复制（Copy）、移动，或共享句柄（引用类）
+  | Type                        ;; 按值：复制（Copy）或移动
   | '&' Type                    ;; 对调用方值的只读借用
   | '&mut' Type                 ;; 对调用方位置的独占借用（写入落在那里）
 ```

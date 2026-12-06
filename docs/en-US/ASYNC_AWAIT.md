@@ -241,7 +241,7 @@ yield_now(io)                 // (std/async/waker) Create a pending Future compl
 9. A Future is awaited **once**: a second `io.await` (or an await after `io.spawn`) is E0901. So is a `JoinHandle`: a second `await` or `join` is E0901. A result several tasks need is joined once and shared (`Rc(T)`, a channel)
 10. A Future aborted while a task awaits it propagates the abort to that task (see "Aborted Futures"), and aborting the task aborts the Future it awaits
 11. `io.spawn(future, e)` runs the task **inline up to its first suspension point** before returning; spawn is not itself a suspension point of the caller
-12. The effect bundle `e` is **copied into the future at its cold start** (the first `io.await` or `io.spawn`); that is the bundle the body runs under. Because one bundle starts many futures, every bundle field must be implicitly copyable: a move-only field, or plain data without `Copy`, is an error at the `io.await`/`io.spawn` (§3.13 A6), and so is a counted handle (an `Rc` or `Arc` field): a bundle holds no owned value. Shared state reaches a task through its capture list (`io.async({ st : Rc.clone(st) }(e : Io) => ...)`), or a handler as an argument of the effect call.
+12. The effect bundle `e` is **copied into the future at its cold start** (the first `io.await` or `io.spawn`); that is the bundle the body runs under. Because one bundle starts many futures, every bundle field must be implicitly copyable: a move-only field, or plain data without `Copy`, is an error at the `io.await`/`io.spawn`, and so is a counted handle (an `Rc` or `Arc` field): a bundle holds no owned value. Shared state reaches a task through its capture list (`io.async({ st : Rc.clone(st) }(e : Io) => ...)`), or a handler as an argument of the effect call.
 
 ### Execution Model
 
@@ -305,7 +305,7 @@ export(main);
 `Future(T)` can carry an effect row, the bundle of capabilities the task receives. The shape is:
 
 ```yo ignore
-Future(T)        // No effects
+Future(T)        // the bundle is `Io`
 Future(T, E)     // Future yielding T with effect bundle E
 ```
 
@@ -321,8 +321,8 @@ TaskCtx :: struct(io : Io, raise : Raise, log : Log);
 **Matching rules**
 
 1. **Type equality on the bundle.** `Future(T, E1)` matches `Future(T, E2)` when
-   `E1` and `E2` are compatible types. There is no order-independent set matching
-   anymore — there is no set, just one bundle.
+   `E1` and `E2` are compatible types. A bundle is one type, not a set, so there is
+   no order-independent matching.
 2. **`Future(T)` means the row `Io`.** A function returning
    `io.async((io : Io) => ...)` may be typed `-> Impl(Future(T))` or
    `-> Impl(Future(T, Io))`; both spellings are accepted, and an await or
@@ -645,7 +645,7 @@ f := io.async((io : Io) => {
   io.await(sleep(u64(50), io), io);
   i32(7)
 });
-// The awaiting task owns `f` (a capture list moves it in, §3.13 A1).
+// The awaiting task owns `f` (a capture list moves it in).
 a := io.async({ f }(io : Io) => io.await(f, io));
 ha := io.spawn(a, io);
 io.await(yield_now(io), io);
@@ -661,8 +661,7 @@ its join Future, `timeout(h.join(io), d, io)`, which resolves to
 `Ok(Option(T))`. On the deadline that drops the join Future and the handle
 with it, which detaches the task: it keeps running, as a dropped Tokio
 `JoinHandle` does. To have the deadline cancel the work, pass the work's own
-Future to `timeout` instead of spawning it first. Before §3.13 A4, `timeout`
-took the `JoinHandle` and aborted the task on the deadline.
+Future to `timeout` instead of spawning it first.
 
 **Future State Machine States:**
 
@@ -1025,8 +1024,8 @@ main :: (fn(io : Io) -> unit)({
 export(main);
 ```
 
-The combinator's Future then borrows what its operands borrow, so A2's rules
-apply to it: it is awaited where it is made, never bound, stored or spawned,
+The combinator's Future then borrows what its operands borrow, so the rules of
+a borrowing future apply to it: it is awaited where it is made, never bound, stored or spawned,
 and its `io.await` takes a bundle that is a place. Two operands of one call
 may not lend overlapping places when either side is `&mut` (E0910):
 `select(s.next(io), s.next(io), io)` is an error, while two
@@ -1900,12 +1899,6 @@ parameters via `e : E`, and callers inject handlers at `io.await` or
 1. **Effect handlers are not closures** — handler functions are standalone C
    functions and cannot capture variables from the enclosing scope. Pass state
    via explicit parameters or an `Rc`. See `docs/en-US/ALGEBRAIC_EFFECTS.md`.
-
-Limitations listed in earlier revisions of this document — the 3-argument
-`while` in async, a binary expression as an async return value, and an
-"async unwind RC double-decrement" that never had an issue record and does
-not reproduce — are gone. See `issues/fixed/async-while-3arg-form.md` and
-`issues/fixed/async-sm-result-type-binary-expr.md`.
 
 ## Summary
 

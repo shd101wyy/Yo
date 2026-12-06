@@ -280,11 +280,11 @@ prefixed by a borrow sigil, `&` or `&mut`:
 Parameter ::= ParameterLabel ':' ParameterType
 ParameterLabel ::=
   | Identifier                  ;; by value, or borrowed when the type carries a sigil
-  | 'sink' '(' Identifier ')'   ;; by value, and always a move (even of a shared kind)
+  | 'sink' '(' Identifier ')'   ;; by value: the callee owns the argument
   | 'comptime' '(' Identifier ')' ;; compile-time-only parameter
   | 'quote' '(' Identifier ')'  ;; macro parameter (receives the AST)
 ParameterType ::=
-  | Type                        ;; by value: copied (Copy), moved, or a shared handle (reference kinds)
+  | Type                        ;; by value: copied (Copy) or moved
   | '&' Type                    ;; read-only borrow of the caller's value
   | '&mut' Type                 ;; exclusive borrow of a caller place (writes land there)
 ```

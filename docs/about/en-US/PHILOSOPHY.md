@@ -29,7 +29,7 @@ is visible at the call site, so what you see is what runs.
 
 - **No operator precedence** (same-operator chains left-associate; adjacent different operators require explicit parentheses)
 - **No variable shadowing** (similar to Zig)
-- **No garbage collector** (reference counting frees every cell at its last handle; a reference cycle leaks unless a `Weak` breaks it, as in Rust)
+- **No garbage collector** (a value is dropped when its owner goes away; `Rc`/`Arc` free their payload at the last handle, and a cycle of them leaks unless a `Weak` breaks it, as in Rust)
 
 ## Inspiration
 

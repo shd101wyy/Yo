@@ -576,16 +576,16 @@ assert(sum == i32(30), "与 + 配合使用");
 (mut(list) : ArrayList(i32)) = ArrayList(i32).new();
 list.push(i32(42));
 v := list(usize(0)); // 42
-addr_of(list(usize(0))).* = i32(99); // 原地修改
+list(usize(0)) = i32(99); // 原地修改
 ```
 
 #### HashMap(K, V) — `Index(K)`
 
 ```yo
-(map : HashMap(i32, i32)) = HashMap(i32, i32).new();
+(mut(map) : HashMap(i32, i32)) = HashMap(i32, i32).new();
 map.insert(i32(1), i32(100));
 v := map(i32(1)); // 100
-addr_of(map(i32(1))).* = i32(999); // 原地修改
+map(i32(1)) = i32(999); // 原地修改
 // map(i32(99))                 // panic：键不存在
 ```
 
@@ -594,10 +594,10 @@ addr_of(map(i32(1))).* = i32(999); // 原地修改
 #### BTreeMap(K, V) — `Index(K)`
 
 ```yo
-(map : BTreeMap(i32, i32)) = BTreeMap(i32, i32).new();
+(mut(map) : BTreeMap(i32, i32)) = BTreeMap(i32, i32).new();
 map.insert(i32(5), i32(500));
 v := map(i32(5)); // 500
-addr_of(map(i32(5))).* = i32(77); // 原地修改
+map(i32(5)) = i32(77); // 原地修改
 // map(i32(99))                 // panic：键不存在
 ```
 
@@ -606,11 +606,11 @@ addr_of(map(i32(5))).* = i32(77); // 原地修改
 #### Deque(T) — `Index(usize)`
 
 ```yo
-(d : Deque(i32)) = Deque(i32).new();
+(mut(d) : Deque(i32)) = Deque(i32).new();
 d.push_back(i32(10));
 d.push_back(i32(20));
 v := d(usize(0)); // 10
-addr_of(d(usize(0))).* = i32(555); // 原地修改
+d(usize(0)) = i32(555); // 原地修改
 ```
 
 O(1) 随机访问，正确处理环形缓冲区回绕。
