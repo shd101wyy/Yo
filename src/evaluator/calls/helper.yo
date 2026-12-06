@@ -116,7 +116,8 @@ pragma(Pragma.AllowUnsafe);
   type_is_sized,
   unsized_by_value_error,
   is_static_view_slot,
-  is_scoped_join_handle_type
+  is_scoped_join_handle_type,
+  type_holds_scoped_handle
 } :: import("../../types/utils.yo");
 { is_some_type, is_function_type, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_unit_type, is_type_0, is_type_kind, is_void_type, is_type_hierarchy_type, is_type_parameter_type, is_fn_trait_type, is_never_type, is_pointer_type, is_str_reference_type, is_unsized_str_type, is_prelude_io_struct, is_struct_type, is_future_trait_type } :: import("../../types/guards.yo");
 { convert_comptime_type_to_runtime_type_with_expected, get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
@@ -138,7 +139,7 @@ pragma(Pragma.AllowUnsafe);
   type_contains_some_type_for_codegen_param,
   is_escapable_trait
 } :: import("../trait-checking.yo");
-{ is_io_async_call, is_io_await_call, is_io_state_call, is_io_spawn_call, is_io_spawn_scoped_call, is_io_task_start_call, is_scoped_join_handle_await_call, is_join_handle_await_call, await_graph_enter_async, await_graph_leave_async } :: import("../async/await-analysis.yo");
+{ is_io_async_call, is_io_await_call, is_io_state_call, is_io_spawn_call, is_io_spawn_scoped_call, is_io_task_start_call, is_scoped_join_handle_await_call, is_join_handle_await_call, is_box_future_new_call, await_graph_enter_async, await_graph_leave_async, reject_fn_pointer_future_result } :: import("../async/await-analysis.yo");
 {
   EvalValue,
   EvalValueNode,
@@ -1500,7 +1501,11 @@ consume_argument_for_parameter :: (
     /// reference (decision 43 step 3, T9: `slot.replace(&x)` at
     /// `value : T`, `T := &X`): the evaluated argument is the PLACE, and the
     /// value the parameter takes is a reference to it, not the place's value.
-    (param_takes_lend : bool) ?= false
+    (param_takes_lend : bool) ?= false,
+    /// What the call does with a second-class argument it rejects, for the
+    /// diagnostic ("boxed" for a box's operand). Empty: the parameter's own
+    /// move is named.
+    (second_class_how : &(str, static)) ?= ""
   ) -> unit
 )({
   require_expr_not_consumed(evaled_arg, caller_env, ctx, exn);
@@ -1509,8 +1514,17 @@ consume_argument_for_parameter :: (
   // `io.await`'s future and a combinator's future operand are the exceptions
   // (`_param_accepts_second_class`): the future a borrowing body or operand
   // makes is itself second-class, and an await finishes inside the borrow.
+  // A call that names its own move (`second_class_how`) is rejected here as
+  // well: the box's operand "cannot be boxed", as the AFA-4c ruling's D2 says
+  // of a future that holds a scoped task's handle (whose help is to join it
+  // in its frame, so it has no "awaited where it is made").
   if(param_is_owning && !param_is_ct && !second_class_slot, {
-    reject_second_class_escape(&arg_info.ty(), if(is_future_value_type(&arg_info.ty()), String.from("spawned or moved into a by-value parameter (a borrowing future is awaited where it is made)"), String.from("moved into a by-value (`sink`) parameter")), ast_expr_token(actual_arg), ctx, exn);
+    second_class_text := cond(
+      (second_class_how.len() == usize(0)) => if(is_future_value_type(&arg_info.ty()), String.from("spawned or moved into a by-value parameter (a borrowing future is awaited where it is made)"), String.from("moved into a by-value (`sink`) parameter")),
+      type_holds_scoped_handle(&arg_info.ty()) => String.from(second_class_how),
+      true => `${second_class_how} (a borrowing future is awaited where it is made)`
+    );
+    reject_second_class_escape(&arg_info.ty(), &second_class_text, ast_expr_token(actual_arg), ctx, exn);
   });
   // A value with nothing to transfer — no counted payload and implicitly
   // copyable, a `Copy` value — is COPIED into a by-value parameter and stays
@@ -1950,7 +1964,11 @@ check_if_function_parameter_matches_argument :: (
     (second_class_slot : bool) ?= false,
     /// The parameter's slot when it is a `&(str, static)` view
     /// (`is_static_view_slot`, decision 49 S2): it binds as that value.
-    (param_view_slot : Option(TypeValue)) ?= Option(TypeValue).None
+    (param_view_slot : Option(TypeValue)) ?= Option(TypeValue).None,
+    /// What the call does with the second-class argument it rejects, for the
+    /// diagnostic (`consume_argument_for_parameter`): "boxed" for a box's
+    /// operand.
+    (second_class_how : &(str, static)) ?= ""
   ) -> CheckParamResult
 )({
   // Step 1: labels are readability-only (see `strip_argument_label`).
@@ -2036,9 +2054,14 @@ check_if_function_parameter_matches_argument :: (
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaled_arg)),
       .Some(us_info) => match(
         us_info.value(),
-        .Some(Rc(.TypeVal(us_t))) => if(!type_is_sized(&us_t), {
-          exn.throw(dyn(Box.new(unsized_by_value_error(&us_t, &`the type parameter \`${param_label}\``, &Option(String).Some(param_label.clone()), &ast_expr_token(&actual_arg)))));
-        }),
+        .Some(Rc(.TypeVal(us_t))) => {
+          if(!type_is_sized(&us_t), {
+            exn.throw(dyn(Box.new(unsized_by_value_error(&us_t, &`the type parameter \`${param_label}\``, &Option(String).Some(param_label.clone()), &ast_expr_token(&actual_arg)))));
+          });
+          // A type argument `fn(...) -> Impl(Future(...))` (rejection 4,
+          // E0632).
+          reject_fn_pointer_future_result(&us_t, &`the type parameter \`${param_label}\``, ast_expr_token(&actual_arg), exn);
+        },
         _ => ()
       ),
       .None => ()
@@ -2198,7 +2221,7 @@ check_if_function_parameter_matches_argument :: (
     },
     .None => ()
   );
-  consume_argument_for_parameter(&evaled_arg, &actual_arg, &arg_info, param_is_owning, is_ct_only, &caller_env_r, ctx, exn, param_is_sink, second_class_slot, arg_is_t9_lend);
+  consume_argument_for_parameter(&evaled_arg, &actual_arg, &arg_info, param_is_owning, is_ct_only, &caller_env_r, ctx, exn, param_is_sink, second_class_slot, arg_is_t9_lend, second_class_how);
   arg_info.set_ty(arg_ty_as_written);
   // Step 5b: assigned-value check — if the parameter has an assigned value,
   // check that the argument value matches it. This is used for overload
@@ -9546,7 +9569,11 @@ try_to_call_function_with_arguments :: (
           p_sink,
           fn_param_is_ptr_borrow(&norm_func_type2, pi),
           _param_accepts_second_class(expr, &ptype, &ret_b, ft.len() > usize(0), ctx),
-          match(pt.get(pi), .Some(pvs) => if(is_static_view_slot(&pvs), Option(TypeValue).Some(pvs), Option(TypeValue).None), .None => Option(TypeValue).None)
+          match(pt.get(pi), .Some(pvs) => if(is_static_view_slot(&pvs), Option(TypeValue).Some(pvs), Option(TypeValue).None), .None => Option(TypeValue).None),
+          // A box's operand is judged as a box: a future that holds a scoped
+          // task's handle, or a borrowing one, "cannot be boxed" (the AFA-4c
+          // ruling's D2), not "moved into a by-value parameter".
+          if(is_box_future_new_call(expr), "boxed", "")
         );
         _check_reference_argument(
           _unlabeled_argument(match(written_args.get_cloned(pi), .Some(w) => w, .None => Rc.clone(parg))),

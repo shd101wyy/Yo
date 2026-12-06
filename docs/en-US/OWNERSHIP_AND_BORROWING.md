@@ -1149,7 +1149,8 @@ Run tests under `--sanitize address` when a change leans on the borrow rules.
 | match on an owned value | consumes; `match(&x, …)` borrows | default binding modes |
 | closure capture | capture list `{ x, &y, &mut z }` | `move` or inferred |
 | trait object | `Box(Dyn(Trait))`, `Rc(Dyn(Trait))`, `&Dyn(Trait)` | `Box<dyn T>`, `Rc<dyn T>`, `&dyn T` |
-| pinning | none needed: a value never holds a reference into itself | `Pin` |
+| pinning | none needed: a value never holds a reference into itself, and a started future is not a value (`io.await` and `io.spawn` consume it into a place that never moves) | `Pin` |
+| erased future | `BoxFuture(T)`; `BoxFuture.new(f)` | `Pin<Box<dyn Future<Output = T>>>` |
 
 ## Further reading
 

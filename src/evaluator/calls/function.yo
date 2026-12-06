@@ -206,7 +206,7 @@ _call_result_unknown :: (fn(ty : &TypeValue, env : &Environment) -> EvalValue)({
   create_runtime_unknown_val_with_name(ty, &nm)
 });
 { format_error_message, format_error_message_with_help, format_error_message_with_repair, format_error_message_with_repair_at, YoError, primary_diagnostic_path, primary_diagnostic_code, reanchor_primary_at, with_notes_at, with_code, _with_primary_help, _with_primary_subject } :: import("../../error.yo");
-{ E_EXPLICIT_DESTRUCTOR_CALL, E_WRITE_THROUGH_BORROW, E_TRAIT_NOT_IMPLEMENTED, E_INCOMPATIBLE_TYPES, E_GLOBAL_LENT_TO_CALL, E_NOT_CALLABLE, float_method_import_hint, E_NO_MATCHING_CALL, E_AMBIGUOUS_METHOD, E_CANNOT_INFER, E_USE_OF_MOVED_VALUE, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_ORIGIN_MISMATCH, E_TRAIT_MEMBER_UNQUALIFIED, Span } :: import("../../diagnostics.yo");
+{ E_EXPLICIT_DESTRUCTOR_CALL, E_WRITE_THROUGH_BORROW, E_TRAIT_NOT_IMPLEMENTED, E_INCOMPATIBLE_TYPES, E_GLOBAL_LENT_TO_CALL, E_NOT_CALLABLE, float_method_import_hint, E_NO_MATCHING_CALL, E_AMBIGUOUS_METHOD, E_CANNOT_INFER, E_USE_OF_MOVED_VALUE, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_ORIGIN_MISMATCH, E_TRAIT_MEMBER_UNQUALIFIED, E_ALLOC_OF_A_BLOCK, E_SPAWN_SCOPED_OUTSIDE_TASK, E_SPAWN_SCOPED_IN_HANDLER_BODY, Span } :: import("../../diagnostics.yo");
 { require_ref_own_argument_exclusivity, require_valid_ref_argument_places, take_deferred_sibling_rules, raise_flow_violation, flow_violation_error, flag_flow_violation } :: import("../../types/flowability.yo");
 { Exception, AnyError } :: import("std/error");
 { SynthesizeOptions, TypePair, synthesize_types } :: import("../types/synthesizer.yo");
@@ -1263,10 +1263,10 @@ _reject_alloc_of_a_block :: (fn(written : &AstExpr, call : &AstExpr, marker : &S
     return(());
   });
   (msg : String) = cond(
-    (marker.* == "__yo_box_future_new") => String.from("`alloc` cannot place this box: its future is already a block (a boxed or erased future, or an `IoFuture`), and boxing it makes that block the box without allocating"),
-    true => String.from("`alloc` cannot place this task: its future is already a block (a boxed or erased future, or an `IoFuture`), and `io.spawn` makes that block the task without allocating")
+    (marker.* == "__yo_box_future_new") => String.from("`alloc` cannot place this box: its future is already a block (a boxed future or an `IoFuture`), and boxing it makes that block the box without allocating"),
+    true => String.from("`alloc` cannot place this task: its future is already a block (a boxed future or an `IoFuture`), and `io.spawn` makes that block the task without allocating")
   );
-  exn.throw(dyn(Box.new(format_error_message_with_help(ast_expr_token(&at), &msg, Option(String).Some(String.from("place the block where it is made (`__yo_box_future_new(f, alloc : .Some(a))`), or spawn the future before it is boxed"))))));
+  exn.throw(dyn(Box.new(with_code(format_error_message_with_help(ast_expr_token(&at), &msg, Option(String).Some(String.from("place the block where it is made (`BoxFuture.new(f, alloc : .Some(a))`), or spawn the future before it is boxed"))), E_ALLOC_OF_A_BLOCK))));
 });
 _cell_allocator_type :: (fn(at : &Token, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> TypeValue)({
   ty_args := ArrayList(AstExpr).new();
@@ -2720,11 +2720,11 @@ _sai_try_candidate :: (
         // A parameter's type is its slot (`&T` is `Reference(T)`); the
         // argument binds the pointee.
         pt := _sai_normalize_binder_levels(&t_slot_pointee(&pt_raw), &c.binder_names, &c.binder_types);
-        if(_sai_mentions_binder(&pt, &c.binder_names), {
+        if(_sai_mentions_binder(&pt, &c.binder_names) || _sai_future_output_mentions_binder(&pt, &c.binder_names), {
           match(
             _sai_arg_type(args, ai, nodes, tys, env, ctx, exn),
             .Some(arg_ty0) => match(
-              synthesize_impl_binders(&c.binder_names, &c.binder_types, &pt, &_sai_binder_arg_type(args, ai, &pt_raw, &pt, &arg_ty0, nodes, ctx), env),
+              _sai_synthesize_param(c, &pt, &_sai_binder_arg_type(args, ai, &pt_raw, &pt, &arg_ty0, nodes, ctx), env),
               .Some(got) => {
                 (gi : usize) = usize(0);
                 while(gi < got.len(), gi = (gi + usize(1)), {
@@ -2806,6 +2806,34 @@ _sai_try_candidate :: (
     .None => _SaiOutcome.Unbound(binder : match(c.binder_names.get_cloned(usize(0)), .Some(n) => n, .None => String.new()))
   )
 });
+/// Does the parameter type `pt`, an `Impl(Future(X))`, mention one of the
+/// binders `names` in its output `X`? A type variable's bounds are not part
+/// of `_sai_mentions_binder`'s walk, so `f : Impl(Future(T))` reaches the
+/// binder only through its future trait.
+_sai_future_output_mentions_binder :: (fn(pt : &TypeValue, names : &ArrayList(String)) -> bool)(
+  is_some_type(pt) && match(
+    extract_future_trait_from_type(pt),
+    .Some(Rc(.FutureTraitT({ output : fo }))) => _sai_mentions_binder(&fo, names),
+    _ => false
+  )
+);
+/// The bindings one argument of type `given` gives a candidate's binders
+/// through the parameter type `pt`. An `Impl(Future(X))` parameter binds
+/// through the argument's future trait (`extract_future_trait_from_type`,
+/// which follows a future instance's resolution to its `Future(T)`): the
+/// argument's own type carries the trait only through that resolution, so
+/// `BoxFuture.new(f)` binds `T` to `f`'s output.
+_sai_synthesize_param :: (fn(c : &CtorMethodImpl, pt : &TypeValue, given : &TypeValue, env : &Environment) -> Option(ArrayList(Option(TypeValue))))(
+  match(
+    if(is_some_type(pt), extract_future_trait_from_type(pt), Option(TypeValue).None),
+    .Some(pt_fut) => match(
+      extract_future_trait_from_type(given),
+      .Some(given_fut) => synthesize_impl_binders(&c.binder_names, &c.binder_types, &pt_fut, &given_fut, env),
+      .None => synthesize_impl_binders(&c.binder_names, &c.binder_types, pt, given, env)
+    ),
+    .None => synthesize_impl_binders(&c.binder_names, &c.binder_types, pt, given, env)
+  )
+);
 /// The type argument `ai` gives a by-value parameter typed by a bare binder
 /// (`value : T`) of a static call's candidate, `arg_ty` being the type it was
 /// evaluated at with no expected type. A lend `&x` / `&mut x` there is `&X` /
@@ -4680,7 +4708,7 @@ _note_await_graph :: (fn(expr : &AstExpr, ret_ty : &TypeValue, args : &ArrayList
         fut := _unlabeled_argument(&fut_arg);
         match(
           expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&fut)),
-          .Some(fi) => await_graph_note_await(&site, &fi.ty(), &_await_operand_callee(&fut, ctx)),
+          .Some(fi) => await_graph_note_await(&site, &fi.ty(), &_await_operand_callee(&fut, ctx), &tok, &fut),
           .None => ()
         );
       },
@@ -4914,7 +4942,7 @@ _note_scoped_spawn :: (fn(expr : &AstExpr, out_expr : &AstExpr, env : &Environme
   );
   in_async_body := match(&body, .Some(b) => is_io_async_body_site(b), .None => false);
   if(!in_async_body, {
-    exn.throw(dyn(Box.new(format_error_message_with_help(&tok, &String.from("`io.spawn_scoped` starts a child in the calling task's frame, and this call is not inside an `io.async` body"), Option(String).Some(String.from("move the code into an `io.async` body and await it, or use `io.spawn`"))))));
+    exn.throw(dyn(Box.new(with_code(format_error_message_with_help(&tok, &String.from("`io.spawn_scoped` starts a child in the calling task's frame, and this call is not inside an `io.async` body"), Option(String).Some(String.from("move the code into an `io.async` body and await it, or use `io.spawn`"))), E_SPAWN_SCOPED_OUTSIDE_TASK))));
   });
   row_is_io := match(
     &closure_ty,
@@ -4923,7 +4951,7 @@ _note_scoped_spawn :: (fn(expr : &AstExpr, out_expr : &AstExpr, env : &Environme
   );
   catches := match(&body, .Some(b) => (unwind_catches_of_body(b).len() > usize(0)), .None => false);
   if(!row_is_io || catches, {
-    exn.throw(dyn(Box.new(format_error_message_with_help(&tok, &String.from("`io.spawn_scoped` is not available in an `io.async` body that takes a handler bundle or catches an unwind: an unwind through this frame would drop the child's handle without waiting for it"), Option(String).Some(String.from("start the scoped child from a body whose row is `Io`"))))));
+    exn.throw(dyn(Box.new(with_code(format_error_message_with_help(&tok, &String.from("`io.spawn_scoped` is not available in an `io.async` body that takes a handler bundle or catches an unwind: an unwind through this frame would drop the child's handle without waiting for it"), Option(String).Some(String.from("start the scoped child from a body whose row is `Io`"))), E_SPAWN_SCOPED_IN_HANDLER_BODY))));
   });
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(out_expr)),
@@ -7255,29 +7283,6 @@ _adopt_deep_resolution :: (fn(original : &TypeValue, resolved : &TypeValue) -> b
     true => (collect_wrapper_trait_somes(resolved).len() < collect_wrapper_trait_somes(original).len())
   )
 );
-/// The type of a `__yo_box_future_new(f)` call (the erased future,
-/// plans/backlog/ALLOCATION_FREE_ASYNC.md AFA-4): fresh per call, as an
-/// `io.async` result is (`_freshen_io_async_result`), with `f`'s output as its
-/// output's resolution, so the box's C type is the interface of
-/// `Future(<f's output>)` and an await of it yields that type.
-_box_future_result :: (fn(ret : &TypeValue, args : &ArrayList(AstExpr), ctx : &EvalContext) -> TypeValue)({
-  fresh := _freshen_io_async_result(ret);
-  arg_ty := match(
-    args.get_cloned(usize(0)),
-    .Some(a) => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&_unlabeled_argument(&a))), .Some(ai) => Option(TypeValue).Some(Rc.clone(ai.ty())), .None => Option(TypeValue).None),
-    .None => Option(TypeValue).None
-  );
-  output := match(
-    arg_ty,
-    .Some(at) => match(
-      extract_future_trait_from_type(&at),
-      .Some(Rc(.FutureTraitT({ output : o }))) => match(some_resolution(&o), .Some(r) => Option(TypeValue).Some(r), .None => if(is_some_type(&o), Option(TypeValue).None, Option(TypeValue).Some(Rc.clone(o)))),
-      _ => Option(TypeValue).None
-    ),
-    .None => Option(TypeValue).None
-  );
-  match(output, .Some(o) => _with_future_output_resolution(&fresh, &o), .None => fresh)
-});
 /// Per-call whole-callee freshening for io.async: rebuild each FORALL SomeT (`T`, `E`) with a fresh id + no
 /// resolution and substitute it CONSISTENTLY through the callee's param
 /// AND return types. This closes the per-call lineage end-to-end: the action
@@ -10627,6 +10632,42 @@ _probe_operand_type :: (
     .None => ()
   );
 });
+/// The async builtins codegen lowers at their call (`io.async`, `io.await`,
+/// `io.state`, `io.spawn`, `io.spawn_scoped`, the join handles' `await`, the
+/// box): each call records its extern name as the call's io-builtin marker.
+_is_lowered_async_builtin :: (fn(name : &String) -> bool)(
+  (name.* == "__yo_io_async") || (name.* == "__yo_io_await") || (name.* == "__yo_io_state") || (name.* == "__yo_io_spawn") || (name.* == "__yo_io_spawn_scoped") || (name.* == "__yo_join_handle_await") || (name.* == "__yo_scoped_join_handle_await") || (name.* == "__yo_box_future_new")
+);
+/// Is `ty` the type of a builtin codegen lowers at its call?
+_is_lowered_async_builtin_type :: (fn(ty : &TypeValue) -> bool)(
+  match(
+    ty,
+    Rc(.Func({ meta : lbt_m })) => match(&lbt_m.*.*.extern_name, .Some(lbt_n) => _is_lowered_async_builtin(&lbt_n.*), .None => false),
+    _ => false
+  )
+);
+/// Rule D6's sanctioned static member: a member of a type, written through
+/// the type (`BoxFuture.new(f)`, the prelude's `impl(BoxFuture(T), new :
+/// __yo_box_future_new)`), bound to a builtin codegen lowers. Such a call is
+/// the language surface, as `io.await` is, not a runtime entry point.
+_d6_is_builtin_static_member :: (fn(callee_ty : &TypeValue, func_expr : &AstExpr, ctx : &EvalContext) -> bool)({
+  if(!_is_lowered_async_builtin_type(callee_ty), {
+    return(false);
+  });
+  match(
+    func_expr,
+    Rc(.FnCall(_, _, Rc(bsm_args), _, _)) => match(
+      bsm_args.get_cloned(usize(0)),
+      .Some(bsm_recv) => match(
+        expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&bsm_recv)),
+        .Some(bsm_ri) => match(bsm_ri.value(), .Some(Rc(.TypeVal(_))) => true, _ => false),
+        .None => false
+      ),
+      .None => false
+    ),
+    _ => false
+  )
+});
 /// Rule D6: is this callee expression a runtime extern named directly — a
 /// bare identifier (a destructured import), a field of a MODULE value, or a
 /// static member of a TYPE bound to the extern (`Io.native()`, the prelude's
@@ -13484,9 +13525,7 @@ _evaluate_function_call_unanchored :: (
         &iob_ci.ty(),
         Rc(.Func({ meta : iob_m })) => match(
           &iob_m.*.*.extern_name,
-          .Some(iob_en) => if((iob_en.* == "__yo_io_async") || (iob_en.* == "__yo_io_await")
-          || (iob_en.* == "__yo_io_state") || (iob_en.* == "__yo_io_spawn") || (iob_en.* == "__yo_io_spawn_scoped")
-          || (iob_en.* == "__yo_join_handle_await") || (iob_en.* == "__yo_scoped_join_handle_await") || (iob_en.* == "__yo_box_future_new"), {
+          .Some(iob_en) => if(_is_lowered_async_builtin(&iob_en.*), {
             iob_marker = iob_en.clone();
           }),
           .None => ()
@@ -13659,7 +13698,7 @@ _evaluate_function_call_unanchored :: (
     Rc(.Func({ meta : __fm_d6 })) => match(&__fm_d6.*.*.is_extern, .Some(lang) => (lang.* != "c"), .None => false),
     _ => false
   );
-  if(gate_is_extern_runtime && _d6_callee_is_by_name(&func_expr, ctx) && !gate_in_autogen && !is_implicitly_unsafe_capable_file(Option(String).Some(tok.*.module_path.*.clone())), {
+  if(gate_is_extern_runtime && !_d6_is_builtin_static_member(&callee_ty_for_gate, &func_expr, ctx) && _d6_callee_is_by_name(&func_expr, ctx) && !gate_in_autogen && !is_implicitly_unsafe_capable_file(Option(String).Some(tok.*.module_path.*.clone())), {
     exn.throw(
       dyn(
         Box.new(
@@ -16915,9 +16954,6 @@ Fix: wrap the call:
             .None => ()
           );
         });
-        if(is_box_future_new_call(expr), {
-          ret_type_rt = _box_future_result(&ret_type_rt, &args, ctx);
-        });
         if(is_io_await_call(expr), {
           match(
             some_resolution(&ret_type_rt),
@@ -16998,6 +17034,31 @@ Fix: wrap the call:
         _try_find_receiver_method(&evaluated_callee, &callee_env, ctx),
         .Some(fm0) => if(_io_builtin_method_marker(&fm0.method_ty).is_some(), Option(ReceiverMethodResult).None, Option(ReceiverMethodResult).Some(fm0)),
         .None => Option(ReceiverMethodResult).None
+      );
+      // `BoxFuture.new(f)`: once the receiver is inferred (`BoxFuture(T)`),
+      // the member is a builtin codegen lowers (`__yo_box_future_new`), so
+      // the call is evaluated again as the written `BoxFuture(T).new(f)` is:
+      // the builtin's path records its marker and takes an `alloc : a`
+      // placement. The receiver and the arguments inference evaluated are not
+      // evaluated again.
+      match(
+        &method_info_opt0,
+        .Some(lb_m) => if(uc_inf.bound && _is_lowered_async_builtin_type(&lb_m.method_ty), {
+          lb_recv := ast_expr_id(&lb_m.receiver_expr);
+          mark_node_preevaluated(lb_recv);
+          (lb_pi : usize) = usize(0);
+          while(lb_pi < uc_inf.preevaluated.len(), lb_pi = (lb_pi + usize(1)), {
+            match(uc_inf.preevaluated.get(lb_pi), .Some(lb_id) => mark_node_preevaluated(lb_id), .None => ());
+          });
+          lb_out := _evaluate_function_call_unanchored(expr, env, given_type, given_value, ctx, exn);
+          unmark_node_preevaluated(lb_recv);
+          (lb_ui : usize) = usize(0);
+          while(lb_ui < uc_inf.preevaluated.len(), lb_ui = (lb_ui + usize(1)), {
+            match(uc_inf.preevaluated.get(lb_ui), .Some(lb_id) => unmark_node_preevaluated(lb_id), .None => ());
+          });
+          return(lb_out);
+        }),
+        .None => ()
       );
       // A payload retry records the callee as rewritten (`w.m` → `w.*.m`,
       // `note_rewritten_node`): the rest of the call reads it so.
@@ -17685,9 +17746,6 @@ Fix: wrap the call:
               ),
               .None => ()
             );
-          });
-          if(is_box_future_new_call(expr), {
-            ret_type_none = _box_future_result(&ret_type_none, &args, ctx);
           });
           if(is_io_await_call(expr), {
             match(

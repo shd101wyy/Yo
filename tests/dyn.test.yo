@@ -3,8 +3,7 @@ pragma(Pragma.AllowUnsafe);
 { printf, FILE } :: import("std/libc/stdio.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ AnyError, Error } :: import("std/error");
-
+{ AnyError, Error, Exception, IoExn } :: import("std/error");
 { join_all } :: import("std/async");
 { yield_now } :: import("std/async/waker");
 { path_join } :: import("./helper.yo");
@@ -279,38 +278,13 @@ test("Test downcast with multiple concrete types", {
     .None => assert(true)
   );
 });
-// Regression (issues/fixed/dyn-trait-with-future-returning-method-splices-struct-into-vtable.md, C17):
-// a Dyn(trait) whose method returns Impl(Future(..)) — resolving the member's C
-// type minted the Future struct on demand INSIDE the open vtable typedef, and
-// clang rejected the program ("field has incomplete type", "unknown type
-// name"). The vtable now collects its member lines before opening the typedef.
+// A `Dyn(trait)` whose method returns `Impl(Future(...))` is rejected: each
+// implementation's method returns the future of its own body, so the vtable
+// slot has no one result type (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, rule
+// 4).
 AsyncRead :: trait(read : (fn(self : &Self, io : Io) -> Impl(Future(usize))));
-FixedSrc :: struct(n : usize);
-impl(
-  FixedSrc,
-  AsyncRead(
-    read : (fn(self : &Self, io : Io) -> Impl(Future(usize)))(
-      io.async({ n : self.n }(io : Io) => {
-        return(n);
-      })
-    )
-  )
-);
-DynReader :: struct(inner : Box(Dyn(AsyncRead)));
-impl(
-  DynReader,
-  read_twice : (fn(self : &Self, io : Io) -> Impl(Future(usize)))(
-    io.async({ s : &self.* }(io : Io) => {
-      a := io.await(s.inner.*.read(io));
-      b := io.await(s.inner.*.read(io));
-      return(a + b);
-    })
-  )
-);
-test("Dyn(trait) with a Future-returning method dispatches through the vtable", {
-  r := DynReader(inner : dyn(Box.new(FixedSrc(n : usize(21)))));
-  v := io.await(r.read_twice(io));
-  assert(v == usize(42), "two dynamic async reads of 21");
+test("a Dyn(trait) whose method returns Impl(Future) is rejected", {
+  comptime_expect_error(Dyn(AsyncRead), "cannot return `Impl(Future(usize))`");
 });
 // Regression (issues/fixed/dyn-box-dispose-is-emitted-with-an-empty-body.md):
 // `dyn(v)` on a VALUE type boxes `v` through the prelude's
@@ -1574,39 +1548,39 @@ test("a method through a &&Dyn reads its slot's reference flags", {
 // kept as `JoinHandle(T)`. Rejected where the type is formed, in every
 // position (issues/fixed/2026-11-24-dyn-of-a-future-passes-check-and-emits-an-error-comment-into-the-c.md).
 // ---------------------------------------------------------------------------
-_df_one :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));
-_df_two :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+_df_one :: (fn(io : Io) -> Impl(Future(i32, Io)))(io.async((io : Io) => i32(1)));
+_df_two :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
   io.async({ n }(io : Io) => {
-    io.await(yield_now(io));
+    io.await(yield_now(io), io);
     (n + i32(1))
   })
 );
 test("a Dyn that lists Future cannot be made, in every position", {
   f := _df_one(io);
   comptime_expect_error({
-    (d : Dyn(Future(i32))) = dyn(&f);
-    (v : i32) = io.await(d);
+    (d : Dyn(Future(i32, Io))) = dyn(&f);
+    (v : i32) = io.await(d, io);
   }, "cannot be made: `Future` has no vtable slot");
-  comptime_expect_error((fn(d : &Dyn(Future(i32)), io : Io) -> unit)(()), "cannot be made: `Future` has no vtable slot");
-  comptime_expect_error(struct(f : Box(Dyn(Future(i32)))), "cannot be made: `Future` has no vtable slot");
-  comptime_expect_error(ArrayList(Box(Dyn(Future(i32)))).new(), "cannot be made: `Future` has no vtable slot");
+  comptime_expect_error((fn(d : &Dyn(Future(i32, Io)), io : Io) -> unit)(()), "cannot be made: `Future` has no vtable slot");
+  comptime_expect_error(struct(f : Box(Dyn(Future(i32, Io)))), "cannot be made: `Future` has no vtable slot");
+  comptime_expect_error(ArrayList(Box(Dyn(Future(i32, Io)))).new(), "cannot be made: `Future` has no vtable slot");
   comptime_expect_error(Dyn(Future(i32)), "cannot be made: `Future` has no vtable slot");
-  comptime_expect_error(Dyn(Future(i32), Send), "cannot be made: `Future` has no vtable slot");
-  comptime_expect_error(Dyn(Display, !(Future(i32))), "cannot be made: `Future` has no vtable slot");
+  comptime_expect_error(Dyn(Future(i32, Io), Send), "cannot be made: `Future` has no vtable slot");
+  comptime_expect_error(Dyn(Display, !(Future(i32, Io))), "cannot be made: `Future` has no vtable slot");
   assert(true, "every Dyn(Future(...)) rejected at check time");
 });
-test("an Impl(Future) local reassigned to another future names JoinHandle, not Dyn", {
+test("an Impl(Future) local reassigned to another future names BoxFuture, not Dyn", {
   comptime_expect_error({
-    (mut(g) : Impl(Future(i32))) = _df_one(io);
+    (mut(g) : Impl(Future(i32, Io))) = _df_one(io);
     g = _df_two(i32(41), io);
-  }, "spawn each and keep its handle, `JoinHandle(i32)`");
-  assert(true, "E0902 names the JoinHandle");
+  }, "use `BoxFuture(i32)` to hold either");
+  assert(true, "E0630 names the BoxFuture");
 });
 test("several different tasks are kept as JoinHandle(T) and joined", {
   mut(hs) := ArrayList(JoinHandle(i32)).new();
-  hs.push(io.spawn(_df_one(io)));
-  hs.push(io.spawn(_df_two(i32(41), io)));
-  rs := io.await(join_all(hs, io));
+  hs.push(io.spawn(_df_one(io), io));
+  hs.push(io.spawn(_df_two(i32(41), io), io));
+  rs := io.await(join_all(hs, io), io);
   assert(rs.len() == usize(2), "one result per task");
   assert(match(rs(usize(0)), .Some(v) => (v == i32(1)), .None => false), "the sync future's result");
   assert(match(rs(usize(1)), .Some(v) => (v == i32(42)), .None => false), "the state machine's result");

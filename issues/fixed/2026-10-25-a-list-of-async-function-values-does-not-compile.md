@@ -70,3 +70,21 @@ error: incompatible function pointer types passing '…_sync_fut_t *(*)(int32_t,
   constructor) has not been traced. `YO_DEBUG_SWALLOW=1 yo check` on the
   reproducer prints only the usual trial swallows in `std/prelude.yo` and
   `std/collections/array_list.yo`.
+
+## Fix
+
+Fixed 2026-12-05 by ALLOCATION_FREE_ASYNC AFA-5. A function-pointer type whose result is `Impl(Future(T))` is now a check-time error, E0632 (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, rule 4): every function the pointer can hold returns the future of its own body, so the pointer's result has no one type. The rejection runs wherever such a type is written: a type argument (here `ArrayList`'s `T`), a parameter, a binding, a field and a function result. A list of async functions stores functions that return `BoxFuture(T)`.
+
+The reproducer (its imports respelled for today's std) now fails `yo check`:
+
+```text
+error[E0632]: The function-pointer type of `ArrayList`'s type parameter `T` cannot return `Impl(Future(i32))`: every function or payload behind it returns the future of its own body, a type of its own, and one slot cannot name them all
+  --> repro.yo:5:9
+  |
+5 |   fs := ArrayList((fn(x : i32, io : Io) -> Impl(Future(i32, Io)))).new();
+  |         ^^^^^^^^^
+help: return `BoxFuture(i32)`, the erased future (`BoxFuture.new(f)`)
+help: run `yo explain E0632` for more information
+```
+
+Tests: tests/async-await.test.yo ("a Dyn(Fn) or a function-pointer type cannot return an Impl(Future)"), and the cli-case `tests/cli-cases/check-a-function-pointer-cannot-return-an-impl-future`.

@@ -32,11 +32,14 @@ pragma(Pragma.AllowUnsafe);
 { HashSet } :: import("std/collections/hash-set");
 { RefCell } :: import("std/sync/refcell");
 { eprintln } :: import("std/fmt");
+{ Exception } :: import("std/error");
 { type_to_string } :: import("../../types/string.yo");
-{ TokenKind } :: import("../../token.yo");
-{ AstExpr, ast_expr_token, ast_expr_id, ast_expr_is_fn_call, ast_expr_is_fn_call_of, BK_BEGIN, ast_call_args_unmarked } :: import("../../expr.yo");
+{ TokenKind, Token } :: import("../../token.yo");
+{ format_error_message_with_help, with_code } :: import("../../error.yo");
+{ E_TWO_FUTURES_ONE_SLOT, E_ERASED_FUTURE_RESULT } :: import("../../diagnostics.yo");
+{ AstExpr, ast_expr_token, ast_expr_id, ast_expr_is_fn_call, ast_expr_is_fn_call_of, BK_BEGIN, ast_call_args_unmarked, ast_expr_to_string } :: import("../../expr.yo");
 { ExprInfo, ExprInfoTable, expr_info_table_get, lookup_io_builtin_call, lookup_macro_expansion, scope_variables, some_resolution } :: import("../../expr-info.yo");
-{ TypeValue } :: import("../../types/definitions.yo");
+{ TypeValue, t_slot_pointee } :: import("../../types/definitions.yo");
 { codegen_tables_enabled, debug_knob } :: import("../../utils.yo");
 { Variable, Environment, get_variables_from_env } :: import("../../env.yo");
 {
@@ -60,7 +63,7 @@ pragma(Pragma.AllowUnsafe);
   extract_future_trait_from_type,
   type_implements_future
 } :: import("../trait-checking.yo");
-{ is_some_type } :: import("../../types/guards.yo");
+{ is_some_type, is_box_future_type } :: import("../../types/guards.yo");
 // ---------------------------------------------------------------------------
 // AwaitPointExtra — typed side-channel for async-specific fields
 // ---------------------------------------------------------------------------
@@ -167,9 +170,9 @@ _is_builtin_call :: (fn(expr : &AstExpr, marker : &(str, static), spelled : bool
     .None => spelled
   )
 );
-/// Checks if an expression is a `__yo_box_future_new(f)` call: the erased
-/// future's builtin (plans/backlog/ALLOCATION_FREE_ASYNC.md, AFA-4). Only the
-/// recorded marker names it; it has no method spelling.
+/// Checks if an expression is a `BoxFuture.new(f)` call, the erased future's
+/// builtin `__yo_box_future_new` (plans/backlog/ALLOCATION_FREE_ASYNC.md §2).
+/// Only the recorded marker names it.
 is_box_future_new_call :: (fn(expr : &AstExpr) -> bool)(
   _is_builtin_call(expr, "__yo_box_future_new", false)
 );
@@ -771,13 +774,18 @@ get_closure_await_analysis :: (fn(func_id : &String) -> Option(AwaitAnalysisResu
 // ---------------------------------------------------------------------------
 /// One evaluated `io.await`: its source position, the type of the future it
 /// awaits and, when that future is the result of a call, the called
-/// function's id (`""` otherwise).
-AwaitGraphSite :: struct(site : String, operand : TypeValue, callee : String);
+/// function's id (`""` otherwise); the call's token and the operand
+/// expression, for the diagnostic of a cycle (rejection 1); the entry
+/// evaluation that recorded it (`await_graph_begin_entry`).
+AwaitGraphSite :: struct(site : String, operand : TypeValue, callee : String, token : Token, operand_expr : AstExpr, generation : usize);
 derive(AwaitGraphSite, Clone);
 /// One `io.async` instance: the position of its `io.async` call and every
 /// await evaluated in its body, one entry per evaluation (a body evaluated
-/// more than once records each of its awaits more than once).
-AwaitGraphNode :: struct(site : String, awaits : ArrayList(AwaitGraphSite));
+/// more than once records each of its awaits more than once), and the entry
+/// evaluation that last recorded them: a later one replaces them, so an
+/// edited and re-evaluated module (`yo fix`'s passes, the LSP) keeps no
+/// stale await.
+AwaitGraphNode :: struct(site : String, awaits : ArrayList(AwaitGraphSite), generation : usize);
 derive(AwaitGraphNode, Clone);
 /// The await lists of the `io.async` bodies being evaluated, innermost last.
 (g_ag_frames : RefCell(ArrayList(ArrayList(AwaitGraphSite)))) = RefCell(ArrayList(ArrayList(AwaitGraphSite))).new(ArrayList(ArrayList(AwaitGraphSite)).new());
@@ -796,6 +804,18 @@ derive(AwaitGraphNode, Clone);
 /// Every evaluated `io.await`, inside a task's body or not, recorded while
 /// `YO_DEBUG_AWAIT_GRAPH` is set.
 (g_ag_awaits : RefCell(ArrayList(AwaitGraphSite))) = RefCell(ArrayList(AwaitGraphSite)).new(ArrayList(AwaitGraphSite).new());
+/// The current entry evaluation: bumped when a module manager starts
+/// evaluating an entry module.
+(g_ag_generation : RefCell(usize)) = RefCell(usize).new(usize(0));
+/// A module manager starts evaluating an entry module: the awaits it records
+/// belong to a new generation, and a cycle is reported only at an await of
+/// the current one (rejection 1).
+await_graph_begin_entry :: (fn() -> unit)(
+  g_ag_generation.with_mut(g => {
+    g.* = (g.* + usize(1));
+  })
+);
+_ag_current_generation :: (fn() -> usize)(g_ag_generation.with(g => g.*));
 /// Start recording the awaits of an `io.async` body. Returns the depth to
 /// hand back to `await_graph_leave_async`.
 await_graph_enter_async :: (fn() -> usize)(
@@ -826,8 +846,8 @@ await_graph_leave_async :: (fn(depth : usize, expr_id : usize) -> unit)({
 });
 /// Record one evaluated `io.await` at `site` awaiting a future of type
 /// `operand`, the result of a call of `callee` (`""` when it is not a call).
-await_graph_note_await :: (fn(site : &String, operand : &TypeValue, callee : &String) -> unit)({
-  entry := AwaitGraphSite(site : site.clone(), operand : Rc.clone(operand), callee : callee.clone());
+await_graph_note_await :: (fn(site : &String, operand : &TypeValue, callee : &String, token : &Token, operand_expr : &AstExpr) -> unit)({
+  entry := AwaitGraphSite(site : site.clone(), operand : Rc.clone(operand), callee : callee.clone(), token : Rc.clone(token), operand_expr : Rc.clone(operand_expr), generation : _ag_current_generation());
   frame_entry := entry.clone();
   // Only the report reads the list of every await.
   if(debug_knob(`YO_DEBUG_AWAIT_GRAPH`).is_some(), {
@@ -853,8 +873,13 @@ await_graph_note_instance :: (fn(some_id : &String, key : &String, site : &Strin
   g_ag_instance_of.with_mut({ some_owned, key_owned }(m) => m.insert(some_owned, key_owned));
   node_key := key.clone();
   node_site := site.clone();
-  g_ag_nodes.with_mut({ node_key, node_site, awaits }(m) => {
-    node := match(m.remove(&node_key), .Some(n) => n, .None => AwaitGraphNode(site : node_site, awaits : ArrayList(AwaitGraphSite).new()));
+  gen := _ag_current_generation();
+  g_ag_nodes.with_mut({ node_key, node_site, awaits, gen }(m) => {
+    node := match(m.remove(&node_key), .Some(n) => n, .None => AwaitGraphNode(site : node_site, awaits : ArrayList(AwaitGraphSite).new(), generation : gen));
+    if(node.generation != gen, {
+      node.awaits = ArrayList(AwaitGraphSite).new();
+      node.generation = gen;
+    });
     node.awaits.extend(awaits);
     m.insert(node_key, node);
   });
@@ -883,6 +908,135 @@ await_graph_instance_of :: (fn(t : &TypeValue) -> Option(String))({
     );
   });
   Option(String).None
+});
+/// The concrete future a future of type `t` is, for the one-future-per-slot
+/// rule (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, rejection 2), following
+/// its resolution chain: `instance:<key>` for an `io.async` instance,
+/// `erased` for a box, `extern:<C name>` for an extern future (`IoFuture`).
+/// `.None` when `t` is not a future, or when its future is not known yet (a
+/// type variable of a generic body, judged again in each specialization).
+future_slot_identity :: (fn(t : &TypeValue) -> Option(String))({
+  if(extract_future_trait_from_type(t).is_none(), {
+    return(Option(String).None);
+  });
+  if(is_box_future_type(t), {
+    return(Option(String).Some(String.from("erased")));
+  });
+  (cur : TypeValue) = Rc.clone(t);
+  (hops : usize) = usize(0);
+  while(hops < usize(64), hops = (hops + usize(1)), {
+    match(
+      &cur,
+      Rc(.SomeT({ id : sid })) => {
+        match(
+          g_ag_instance_of.with({ sid : &sid.* }(m) => m.get_cloned(sid.clone())),
+          .Some(k) => return(Option(String).Some(`instance:${k}`)),
+          .None => ()
+        );
+      },
+      _ => ()
+    );
+    match(
+      some_resolution(&cur),
+      .Some(Rc(.ExternOpaqueT(_, ec))) => return(Option(String).Some(`extern:${ec.*}`)),
+      .Some(next) => {
+        cur = next;
+      },
+      .None => return(Option(String).None)
+    );
+  });
+  Option(String).None
+});
+/// The output of the future type `t`, written for a diagnostic.
+_future_output_text :: (fn(t : &TypeValue) -> String)(
+  match(
+    extract_future_trait_from_type(t),
+    .Some(Rc(.FutureTraitT({ output : o }))) => match(some_resolution(&o), .Some(r) => type_to_string(&r), .None => type_to_string(&o)),
+    _ => String.from("T")
+  )
+);
+/// Rejection 2 (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, E0630): a future
+/// of type `t` flows, at `tok`, into an `Impl(Future(...))` slot that already
+/// holds another future. `Impl(Future(T))` is one concrete future, as every
+/// `Impl(Trait)` is one type; the erased future that holds either is
+/// `BoxFuture(T)`.
+raise_two_futures_in_one_slot :: (fn(tok : &Token, t : &TypeValue, exn : Exception) -> unit)({
+  out := _future_output_text(t);
+  msg := `Two different futures flow into one \`Impl(Future(${out}))\` slot: \`Impl(Future(${out}))\` is one concrete future, like every \`Impl(Trait)\`, and this one is another`;
+  help := `a slot holds one future; use \`BoxFuture(${out})\` to hold either: \`BoxFuture.new(f)\` for each`;
+  exn.throw(dyn(Box.new(with_code(format_error_message_with_help(tok, &msg, Option(String).Some(help)), E_TWO_FUTURES_ONE_SLOT))));
+});
+/// The result of `t` when it is an `Impl(Future(...))` that names no one
+/// future (no `io.async` instance, extern future or box): the result a `Dyn`
+/// slot or a function-pointer type cannot have (rejection 4 of
+/// plans/backlog/ALLOCATION_FREE_ASYNC.md §2).
+erased_future_result_of :: (fn(result : &TypeValue) -> Option(TypeValue))(
+  if(type_implements_future(result) && future_slot_identity(result).is_none(), Option(TypeValue).Some(Rc.clone(result)), Option(TypeValue).None)
+);
+/// E0632 (rejection 4): a `Dyn` method, a `Dyn(Fn(...))`'s call, or a
+/// function-pointer type returns `Impl(Future(...))`. Each payload or each
+/// function behind the slot returns its own future, of its own type, and the
+/// one slot cannot name them all. `what` names the slot.
+raise_erased_future_result :: (fn(what : &String, result : &TypeValue, tok : &Token, exn : Exception) -> unit)({
+  out := match(extract_future_trait_from_type(result), .Some(Rc(.FutureTraitT({ output : fo }))) => type_to_string(&fo), _ => String.from("T"));
+  msg := `${what.*} cannot return \`Impl(Future(${out}))\`: every function or payload behind it returns the future of its own body, a type of its own, and one slot cannot name them all`;
+  help := `return \`BoxFuture(${out})\`, the erased future (\`BoxFuture.new(f)\`)`;
+  exn.throw(dyn(Box.new(with_code(format_error_message_with_help(tok, &msg, Option(String).Some(help)), E_ERASED_FUTURE_RESULT))));
+});
+/// The result of the function-pointer type `t` (`fn(...) -> R`, not a
+/// closure's `Impl(Fn(...))`) when it is an erased future
+/// (`erased_future_result_of`).
+fn_pointer_erased_future_result :: (fn(t : &TypeValue) -> Option(TypeValue))(
+  match(
+    t,
+    Rc(.Func({ result : fr })) => erased_future_result_of(&t_slot_pointee(&fr.*)),
+    _ => Option(TypeValue).None
+  )
+);
+/// E0632 when `t`, the type written for `what` (a parameter, a result, a
+/// binding, a field, a type argument), is a function-pointer type that
+/// returns `Impl(Future(...))`.
+reject_fn_pointer_future_result :: (fn(t : &TypeValue, what : &String, tok : &Token, exn : Exception) -> unit)(
+  match(
+    fn_pointer_erased_future_result(t),
+    .Some(r) => raise_erased_future_result(&`The function-pointer type of ${what.*}`, &r, tok, exn),
+    .None => ()
+  )
+);
+/// Whether futures of types `a` and `b` are two different futures: both are
+/// known (`future_slot_identity`) and they differ.
+futures_differ :: (fn(a : &TypeValue, b : &TypeValue) -> bool)(
+  match(
+    future_slot_identity(a),
+    .Some(ia) => match(future_slot_identity(b), .Some(ib) => (ia != ib), .None => false),
+    .None => false
+  )
+);
+/// Rejection 2 for the arms of a `cond` or a `match` that reach its join
+/// (`bodies`): every arm that yields a future yields the same one.
+reject_mixed_future_arms :: (fn(bodies : &ArrayList(AstExpr), table : &ExprInfoTable, exn : Exception) -> unit)({
+  (first : Option(String)) = Option(String).None;
+  (i : usize) = usize(0);
+  while(i < bodies.len(), i = (i + usize(1)), {
+    body := Rc.clone(bodies(i));
+    match(
+      expr_info_table_get(table, ast_expr_id(&body)),
+      .Some(info) => match(
+        future_slot_identity(&info.ty()),
+        .Some(id) => match(
+          &first,
+          .None => {
+            first = Option(String).Some(id);
+          },
+          .Some(f) => if(f.* != id, {
+            raise_two_futures_in_one_slot(ast_expr_token(&body), &info.ty(), exn);
+          })
+        ),
+        .None => ()
+      ),
+      .None => ()
+    );
+  });
 });
 /// Record that a call of the function `func_id` returns a future of type
 /// `body_ty` (its body's type).
@@ -1050,6 +1204,129 @@ await_graph_cycles :: (fn() -> ArrayList(ArrayList(String)))({
   });
   out
 });
+/// An unboxed cycle of the await graph, for rejection 1
+/// (plans/backlog/ALLOCATION_FREE_ASYNC.md §2): the await that closes it,
+/// its operand, and the callees around the cycle (`fib -> fib`,
+/// `pong -> ping -> pong`).
+AwaitGraphCycle :: struct(token : Token, operand_expr : AstExpr, chain : ArrayList(String));
+/// What an await's operand names in a cycle's chain: the called function or
+/// method, or the operand itself.
+_ag_operand_name :: (fn(e : &AstExpr) -> String)(
+  match(
+    e,
+    Rc(.FnCall(_, callee, _, _, _)) => ast_expr_to_string(callee),
+    _ => ast_expr_to_string(e)
+  )
+);
+/// Whether await `a` is written before await `b`: by module path, then row,
+/// then column.
+_ag_site_before :: (fn(a : &AwaitGraphSite, b : &AwaitGraphSite) -> bool)(
+  cond(
+    (a.token.*.module_path.* != b.token.*.module_path.*) => (a.token.*.module_path.* < b.token.*.module_path.*),
+    (a.token.*.row != b.token.*.row) => (a.token.*.row < b.token.*.row),
+    true => (a.token.*.column < b.token.*.column)
+  )
+);
+/// The first await of `node` (by site) whose instance is in `members`, with
+/// that instance.
+_ag_edge_into :: (fn(node : &AwaitGraphNode, members : &HashSet(String)) -> Option(AwaitGraphSite))({
+  (best : Option(AwaitGraphSite)) = Option(AwaitGraphSite).None;
+  (i : usize) = usize(0);
+  while(i < node.awaits.len(), i = (i + usize(1)), {
+    a := node.awaits(i).clone();
+    match(
+      _ag_site_instance(&a),
+      .Some(t) => if(members.contains(&t), {
+        better := match(&best, .Some(b) => _ag_site_before(&a, b), .None => true);
+        if(better, {
+          best = Option(AwaitGraphSite).Some(a);
+        });
+      }),
+      .None => ()
+    );
+  });
+  best
+});
+/// The first cycle of the await graph that the current entry evaluation
+/// closes (rejection 1): a frame that would contain its own frame. A
+/// strongly connected component is reported at its first await (by site)
+/// that stays inside it, when that await was recorded by the current
+/// generation, so a directory check reports each cycle at the module that
+/// writes it, once.
+await_graph_next_cycle :: (fn() -> Option(AwaitGraphCycle))({
+  cycles := await_graph_cycles();
+  if(cycles.len() == usize(0), {
+    return(Option(AwaitGraphCycle).None);
+  });
+  nodes := g_ag_nodes.with(m => m.clone());
+  (found : Option(AwaitGraphCycle)) = Option(AwaitGraphCycle).None;
+  (found_first : Option(AwaitGraphSite)) = Option(AwaitGraphSite).None;
+  (ci : usize) = usize(0);
+  while(ci < cycles.len(), ci = (ci + usize(1)), {
+    scc := cycles(ci).clone();
+    members := HashSet(String).new();
+    (mi : usize) = usize(0);
+    while(mi < scc.len(), mi = (mi + usize(1)), {
+      members.insert(scc(mi).clone());
+    });
+    // The closing await: the first by site among the component's awaits
+    // that stay inside it.
+    (edge : Option(AwaitGraphSite)) = Option(AwaitGraphSite).None;
+    (from : String) = String.new();
+    (ki : usize) = usize(0);
+    while(ki < scc.len(), ki = (ki + usize(1)), {
+      match(
+        nodes.get_cloned(scc(ki).clone()),
+        .Some(n) => match(
+          _ag_edge_into(&n, &members),
+          .Some(e) => {
+            better := match(&edge, .Some(b) => _ag_site_before(&e, b), .None => true);
+            if(better, {
+              edge = Option(AwaitGraphSite).Some(e);
+              from = scc(ki).clone();
+            });
+          },
+          .None => ()
+        ),
+        .None => ()
+      );
+    });
+    match(
+      edge,
+      .Some(e) => {
+        current := (e.generation == _ag_current_generation());
+        earlier := match(&found_first, .Some(f) => !_ag_site_before(&e, f), .None => false);
+        if(current && !earlier, {
+          // Walk the cycle from the closing await back to its body.
+          names := ArrayList(String).new();
+          names.push(_ag_operand_name(&e.operand_expr));
+          (cur : Option(String)) = _ag_site_instance(&e);
+          (steps : usize) = usize(0);
+          while((steps < scc.len()) && match(&cur, .Some(c) => (c.* != from), .None => false), steps = (steps + usize(1)), {
+            next := match(&cur, .Some(c) => match(nodes.get_cloned(c.clone()), .Some(n) => _ag_edge_into(&n, &members), .None => Option(AwaitGraphSite).None), .None => Option(AwaitGraphSite).None);
+            match(
+              next,
+              .Some(ne) => {
+                names.push(_ag_operand_name(&ne.operand_expr));
+                cur = _ag_site_instance(&ne);
+              },
+              .None => {
+                cur = Option(String).None;
+              }
+            );
+          });
+          chain := ArrayList(String).new();
+          chain.push(names(names.len() - usize(1)).clone());
+          chain.extend(names);
+          found_first = Option(AwaitGraphSite).Some(e.clone());
+          found = Option(AwaitGraphCycle).Some(AwaitGraphCycle(token : Rc.clone(e.token), operand_expr : Rc.clone(e.operand_expr), chain : chain));
+        });
+      },
+      .None => ()
+    );
+  });
+  found
+});
 /// `part` of `whole` as a percentage with one decimal.
 _ag_percent :: (fn(part : usize, whole : usize) -> String)(
   if(whole == usize(0), String.from("0.0%"), {
@@ -1162,7 +1439,18 @@ export(
   await_graph_note_instance,
   await_graph_note_function,
   await_graph_instance_of,
+  future_slot_identity,
+  futures_differ,
+  raise_two_futures_in_one_slot,
+  reject_mixed_future_arms,
+  erased_future_result_of,
+  raise_erased_future_result,
+  fn_pointer_erased_future_result,
+  reject_fn_pointer_future_result,
   await_graph_cycles,
+  AwaitGraphCycle,
+  await_graph_begin_entry,
+  await_graph_next_cycle,
   print_await_graph_if_requested,
   // Future-trait helpers
   extract_future_trait_from_type,

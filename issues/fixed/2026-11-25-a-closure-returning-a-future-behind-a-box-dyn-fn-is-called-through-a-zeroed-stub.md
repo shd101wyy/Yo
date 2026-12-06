@@ -56,7 +56,7 @@ The cause was in the evaluator, at the closure literal. A closure checked agains
 - The gate also admits an unresolved `Impl(Future(...))` result (`_is_unresolved_impl_future_type`): the closure's body fixes the concrete future, as it fixes an `Impl(Fn(...))` result. The gate's `!ctx.is_inside_io_async_call` condition is unchanged, so the closures of `io.async` itself are not affected.
 - The `Dyn(Fn(...))` call wrappers (`src/codegen/functions/dyn.yo`, all four call arms) upcast a future result: the slot returns the erased interface pointer (`dyn_slot_result_abi_string`), the payload's function its concrete `<block>_sync_fut_t*` / `<block>_state_t*`, and every future starts with `__YO_FUTURE_PREFIX` (`erased_future_result_type_string`).
 
-The same gate fixes `issues/fixed/an-impl-fn-local-returning-a-future-is-declared-as-a-void-pointer.md`, the `Impl(Fn(...) -> Impl(Future(...)))` local. The named-function form (`issues/2026-11-25-a-named-async-fn-behind-a-box-dyn-fn-fails-in-clang.md`) keeps its second error, the `Box.new` specialization's parameter type; the wrapper's return no longer errors.
+The same gate fixes `issues/fixed/an-impl-fn-local-returning-a-future-is-declared-as-a-void-pointer.md`, the `Impl(Fn(...) -> Impl(Future(...)))` local. The named-function form (`issues/fixed/2026-11-25-a-named-async-fn-behind-a-box-dyn-fn-fails-in-clang.md`) keeps its second error, the `Box.new` specialization's parameter type; the wrapper's return no longer errors.
 
 VERDICTS-81 (#2074) plans to reject a `Dyn` method or function-pointer type whose result is `Impl(Future(...))` (AFA-5, returning `BoxFuture` instead). Until then this program runs.
 

@@ -67,6 +67,9 @@ json :: import("std/encoding/json");
   E_CTL_GENERIC_RESUME,
   E_TRAIT_MEMBER_UNQUALIFIED,
   E_DUCK_NOT_A_TYPE_BINDER,
+  E_TWO_FUTURES_ONE_SLOT,
+  E_IMPL_FUTURE_FIELD,
+  E_ERASED_FUTURE_RESULT,
   E_NEVER_FULLY_EVALUATED,
   E_FORWARD_REFERENCE,
   E_MOVED_ON_SOME_PATHS,
@@ -95,6 +98,11 @@ json :: import("std/encoding/json");
   E_ENSURES_ON_UNWINDING_INSTALLER,
   E_TRY_FORM,
   E_TRY_ERROR_NOT_CONVERTIBLE,
+  E_UNBOXED_AWAIT_CYCLE,
+  E_ALLOC_OF_A_BLOCK,
+  E_SCOPED_TASK_NOT_JOINED,
+  E_SPAWN_SCOPED_OUTSIDE_TASK,
+  E_SPAWN_SCOPED_IN_HANDLER_BODY,
   E_COMPTIME_ARGUMENT,
   E_COMPTIME_OVERFLOW,
   E_COMPTIME_DIVISION_BY_ZERO,
@@ -987,6 +995,81 @@ registry_entries :: (fn() -> ArrayList(Explain))({
   );
   out.push(
     _mk_explain(
+      E_UNBOXED_AWAIT_CYCLE,
+      "unboxed recursive await",
+      "未装箱的递归 await",
+      "An `io.async` future awaits itself by value, directly or through other futures, so its frame would contain its own frame.",
+      "`io.async` future 按值 await 自身（直接或经由其他 future），因此它的帧会包含它自己的帧。",
+      "An awaited `io.async` future runs in its awaiter's frame: the child's frame (its captures and the locals it keeps across an await) is built in the parent's await slot. A future that awaits itself, `fib` awaiting `fib`, or `ping` awaiting `pong` awaiting `ping`, would need a frame that contains its own frame, which has no finite size. The diagnostic names the cycle (`fib -> fib`) and is reported at the await that closes it. Box the recursive call: `io.await(BoxFuture.new(fib(n - i32(1), io)))` allocates the inner future's block on its own, one block per level, and `yo fix` writes that repair. A deep or data-dependent recursion is often better written as a loop over a worklist, one future in total.",
+      "被 await 的 `io.async` future 运行在 await 它的帧中：子任务的帧（它的捕获以及跨 await 保留的局部变量）建在父任务的 await 槽里。await 自身的 future（`fib` await `fib`，或 `ping` await `pong` 再 await `ping`）需要一个包含自身的帧，这样的帧没有有限的大小。诊断会写出这个环（`fib -> fib`），并在闭合它的 await 处报告。请把递归调用装箱：`io.await(BoxFuture.new(fib(n - i32(1), io)))` 为内层 future 单独分配一个块，每层一个块，`yo fix` 会写出这个修复。较深或依赖数据的递归通常更适合写成遍历工作列表的循环，总共只需一个 future。",
+      "count :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(\n  io.async({ n }(io : Io) => cond(\n    (n == i32(0)) => i32(0),\n    true => (io.await(count(n - i32(1), io)) + i32(1))\n  ))\n);\nmain :: (fn(io : Io) -> unit)({\n  _r := io.await(count(i32(3), io));\n});\nexport(main);\n",
+      "count :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(\n  io.async({ n }(io : Io) => cond(\n    (n == i32(0)) => i32(0),\n    true => (io.await(BoxFuture.new(count(n - i32(1), io))) + i32(1))\n  ))\n);\nmain :: (fn(io : Io) -> unit)({\n  _r := io.await(count(i32(3), io));\n});\nexport(main);\n",
+      "The boxed call allocates each inner level's block on its own, so no frame contains itself.",
+      "装箱的调用为每个内层单独分配块，因此没有帧包含它自身。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_ALLOC_OF_A_BLOCK,
+      "`alloc` cannot place a block that exists",
+      "`alloc` 无法放置已存在的块",
+      "`alloc` on `io.spawn` or on `BoxFuture.new` whose future is already a block: a box, another erased future, or an `IoFuture`.",
+      "`io.spawn` 或 `BoxFuture.new` 的 `alloc` 所针对的 future 已经是一个块：一个 box、其他被擦除的 future，或 `IoFuture`。",
+      "`alloc : .Some(a)` places the block a cold `io.async` future starts in: `io.spawn` allocates that block in `a`, and `a` takes it back when the task is released. A future that is already a block (a box, another erased future, an `IoFuture`, whose operation was submitted when it was made) needs no allocation: `io.spawn` makes that block the task as it is, so there is nothing for `alloc` to place, and ignoring the argument would break its one promise. Place the block where it is made, `alloc` on the box (`BoxFuture.new(f, alloc : .Some(a))`), or spawn the `io.async` future itself with the `alloc`.",
+      "`alloc : .Some(a)` 放置冷的 `io.async` future 启动时所在的块：`io.spawn` 在 `a` 中分配这个块，任务释放时由 `a` 收回。已经是块的 future（一个 box、其他被擦除的 future，或在创建时就已提交操作的 `IoFuture`）不需要分配：`io.spawn` 直接把这个块变成任务，`alloc` 无物可放；忽略这个参数又会违背它唯一的承诺。请在创建块的地方放置它，即在装箱时给出 `alloc`（`BoxFuture.new(f, alloc : .Some(a))`），或者带着 `alloc` 直接 spawn 那个 `io.async` future。",
+      "one :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));\nmain :: (fn(io : Io) -> unit)({\n  h := io.spawn(BoxFuture.new(one(io)), alloc : .None);\n  _r := h.await(io);\n});\nexport(main);\n",
+      "one :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));\nmain :: (fn(io : Io) -> unit)({\n  h := io.spawn(one(io), alloc : .None);\n  _r := h.await(io);\n});\nexport(main);\n",
+      "`one(io)` is a cold `io.async` future, so the spawn allocates its block and `alloc` decides where.",
+      "`one(io)` 是冷的 `io.async` future，因此 spawn 会分配它的块，并由 `alloc` 决定放在哪里。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_SCOPED_TASK_NOT_JOINED,
+      "scoped task not joined on a path",
+      "作用域任务在某条路径上未被 join",
+      "A value holding a scoped task's handle (`io.spawn_scoped`) is still live at an exit of the block that binds it.",
+      "持有作用域任务句柄（`io.spawn_scoped`）的值在绑定它的块的某个出口处仍然存活。",
+      "A scoped child runs in the frame that started it, and its future may borrow that frame's locals. So the frame must not end while the child can still touch them: on every path out of the block that binds the handle (the end of the block, a `return`, a `break`, a `continue`, a `try` that may return, the end of a statement for an unbound temporary), the handle has been consumed by `io.await(h.join(io))`. To stop work that is no longer wanted, call `h.abort()` first and then join: the join waits until the child's I/O can no longer write into what it borrows. A future that holds the handle (the future `h.join(io)` returns, a block that captured `h`) is awaited the same way. Only an aborted parent drops a handle, in its abort walk, which waits for the child to retire.",
+      "作用域子任务运行在启动它的帧中，它的 future 可以借用该帧的局部变量。因此在子任务仍可能访问它们时，帧不能结束：在离开绑定句柄的块的每条路径上（块的末尾、`return`、`break`、`continue`、可能返回的 `try`，以及未绑定临时值所在语句的末尾），句柄都必须已被 `io.await(h.join(io))` 消耗。若不再需要这项工作，先调用 `h.abort()` 再 join：join 会等到子任务的 I/O 不再能写入它借用的内存。持有句柄的 future（`h.join(io)` 返回的 future、捕获了 `h` 的块）同样需要 await。只有被中止的父任务会在其中止遍历中丢弃句柄，并等待子任务退出。",
+      "{ sleep } :: import(\"std/sys/timer\");\none :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));\nforgets :: (fn(io : Io) -> Impl(Future(unit)))(\n  io.async((io : Io) => {\n    h := io.spawn_scoped(one(io));\n    io.await(sleep(u64(1), io));\n  })\n);\n",
+      "{ sleep } :: import(\"std/sys/timer\");\nimport(\"std/async\");\none :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));\njoins :: (fn(io : Io) -> Impl(Future(unit)))(\n  io.async((io : Io) => {\n    h := io.spawn_scoped(one(io));\n    io.await(sleep(u64(1), io));\n    _r := io.await(h.join(io));\n  })\n);\n",
+      "The handle is joined before the block ends, so the child is finished when the frame goes away.",
+      "句柄在块结束前被 join，因此帧消失时子任务已经结束。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_SPAWN_SCOPED_OUTSIDE_TASK,
+      "`io.spawn_scoped` outside an `io.async` body",
+      "`io.spawn_scoped` 不在 `io.async` 体内",
+      "`io.spawn_scoped` is called in a function that is not an `io.async` body.",
+      "在不是 `io.async` 体的函数中调用了 `io.spawn_scoped`。",
+      "A scoped child starts in the calling task's frame and is joined before that frame ends, so the call is written directly in an `io.async` body: that body is the frame the child belongs to. A plain function, `main` or a closure that is not the body of an `io.async` has no such frame. Move the code into an `io.async` body and await it, or start a task that outlives the frame with `io.spawn`, whose `JoinHandle` can be returned and stored.",
+      "作用域子任务在调用者任务的帧中启动，并在该帧结束前被 join，因此这个调用要直接写在 `io.async` 体中：那个体就是子任务所属的帧。普通函数、`main` 或不是 `io.async` 体的闭包都没有这样的帧。请把代码移入一个 `io.async` 体并 await 它，或者用 `io.spawn` 启动一个比该帧活得更久的任务，它的 `JoinHandle` 可以被返回和存储。",
+      "one :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));\nmain :: (fn(io : Io) -> unit)({\n  h := io.spawn_scoped(one(io));\n  _r := io.await(h.join(io));\n});\nexport(main);\n",
+      "one :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));\nmain :: (fn(io : Io) -> unit)({\n  h := io.spawn(one(io));\n  _r := h.await(io);\n});\nexport(main);\n",
+      "`io.spawn` starts a task with a `JoinHandle`, which a plain function may hold.",
+      "`io.spawn` 启动一个带有 `JoinHandle` 的任务，普通函数可以持有它。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_SPAWN_SCOPED_IN_HANDLER_BODY,
+      "`io.spawn_scoped` in a handler body",
+      "`io.spawn_scoped` 位于处理器体中",
+      "`io.spawn_scoped` is called in an `io.async` body that takes a handler bundle or catches an unwind.",
+      "在接收处理器包或捕获 unwind 的 `io.async` 体中调用了 `io.spawn_scoped`。",
+      "An unwind through a frame leaves it without walking it, so the scoped child's handle would be dropped without the wait that keeps the child from writing into memory the frame borrowed. So a scoped child starts only from an `io.async` body whose row is exactly `Io` and that catches no unwind. Start the child from such a body, and call it from the one that needs the handlers.",
+      "unwind 穿过一个帧时不会遍历它，作用域子任务的句柄会在没有等待的情况下被丢弃，而正是这次等待阻止子任务写入该帧借出的内存。因此作用域子任务只能从行恰好为 `Io`、且不捕获 unwind 的 `io.async` 体中启动。请从这样的体中启动子任务，再由需要处理器的体去调用它。",
+      "Tell :: (fn(x : i32) -> i32);\nTellCtx :: struct(io : Io, tell : Tell);\none :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));\ntells :: (fn(io : Io) -> Impl(Future(i32, TellCtx)))(\n  io.async((ctx : TellCtx) => {\n    h := ctx.io.spawn_scoped(one(ctx.io));\n    match(ctx.io.await(h.join(ctx.io)), .Some(v) => ctx.tell(v), .None => i32(0))\n  })\n);\n",
+      "import(\"std/async\");\none :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));\nscoped :: (fn(io : Io) -> Impl(Future(i32)))(\n  io.async((io : Io) => {\n    h := io.spawn_scoped(one(io));\n    match(io.await(h.join(io)), .Some(v) => v, .None => i32(0))\n  })\n);\n",
+      "The body's row is `Io` and it catches no unwind, so its frame is walked on every exit.",
+      "该体的行是 `Io` 且不捕获 unwind，因此它的帧在每个出口都会被遍历。"
+    )
+  );
+  out.push(
+    _mk_explain(
       E_COMPTIME_ARGUMENT,
       "comptime argument error",
       "comptime 参数错误",
@@ -1418,6 +1501,51 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "show :: (fn(generic(T : Type), x : &T, duck(T)) -> usize)(size_of(T));\nexport(show);\n",
       "`T` is the type binder `generic(T : Type)` declares; `x` is a value parameter.",
       "`T` 是 `generic(T : Type)` 声明的类型参数；`x` 是值参数。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_TWO_FUTURES_ONE_SLOT,
+      "two different futures in one `Impl(Future)` slot",
+      "一个 `Impl(Future)` 位置中有两个不同的 future",
+      "Two arms of a `cond` or `match`, a reassigned local or two `return`s give one `Impl(Future(T))` slot two different futures.",
+      "`cond` 或 `match` 的两个分支、被重新赋值的局部变量或两个 `return` 让同一个 `Impl(Future(T))` 位置接收了两个不同的 future。",
+      "Every `io.async` block is a type of its own: its future holds that block's captures and runs that block's body. `Impl(Future(T))` is one such type, chosen at compile time, as every `Impl(Trait)` is one implementing type. A function returning `Impl(Future(T))` returns the future of one block, a local typed by its first value keeps that type, and a `cond` or `match` yields one type from all its arms. So a slot cannot hold the future of `later` on one path and the future of `quick` on another. Await in each arm, so the arms yield the values; or erase the futures: `BoxFuture(T)` holds any future whose output is `T`, one pointer to a block that carries its own table, made by `BoxFuture.new(f)`. Running tasks are kept as `JoinHandle(T)` (`io.spawn(f)`).",
+      "每个 `io.async` 块都是一个独立的类型：它的 future 持有该块的捕获并运行该块的体。`Impl(Future(T))` 就是这样一个在编译期选定的类型，正如每个 `Impl(Trait)` 都是一个实现类型。返回 `Impl(Future(T))` 的函数返回某一个块的 future，按第一个值确定类型的局部变量保持该类型，`cond` 或 `match` 的所有分支产生同一个类型。因此一个位置不能在一条路径上持有 `later` 的 future、在另一条路径上持有 `quick` 的 future。请在每个分支中 await，让分支产生值；或者擦除这些 future：`BoxFuture(T)` 可以持有任何输出为 `T` 的 future，它是指向一个自带函数表的块的单个指针，由 `BoxFuture.new(f)` 构造。运行中的任务保存为 `JoinHandle(T)`（`io.spawn(f)`）。",
+      "{ yield_now } :: import(\"std/async/waker\");\nquick :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));\nlater :: (fn(io : Io) -> Impl(Future(i32)))(\n  io.async((io : Io) => {\n    io.await(yield_now(io));\n    i32(2)\n  })\n);\npick :: (fn(b : bool, io : Io) -> i32)(io.await(cond(b => later(io), true => quick(io))));\n",
+      "{ yield_now } :: import(\"std/async/waker\");\nquick :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));\nlater :: (fn(io : Io) -> Impl(Future(i32)))(\n  io.async((io : Io) => {\n    io.await(yield_now(io));\n    i32(2)\n  })\n);\npick :: (fn(b : bool, io : Io) -> i32)(io.await(cond(b => BoxFuture.new(later(io)), true => BoxFuture.new(quick(io)))));\n",
+      "`later` and `quick` return two different futures, so one `cond` cannot yield both; boxed, both are one type, `BoxFuture(i32)`.",
+      "`later` 和 `quick` 返回两个不同的 future，一个 `cond` 不能同时产生它们；装箱后两者是同一个类型 `BoxFuture(i32)`。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_IMPL_FUTURE_FIELD,
+      "`Impl(Future)` struct field",
+      "`Impl(Future)` 结构体字段",
+      "A struct field is typed `Impl(Future(T))`, a future whose own type cannot be written.",
+      "结构体字段的类型写成了 `Impl(Future(T))`，而这个 future 自身的类型无法写出。",
+      "A field has one type. `Impl(Future(T))` is the future of one function or one `io.async` block, and that type has no name a field could be written with: a field typed `Impl(Future(T))` would hold whichever future is stored in it, of a different type each time. Store the erased future instead, `BoxFuture(T)` (`BoxFuture.new(f)`), which does not start the future; or start it and store its handle, `JoinHandle(T)` (`io.spawn(f)`). A generic struct whose field is a type parameter can hold one future: its instance names the future's type.",
+      "字段只有一种类型。`Impl(Future(T))` 是某一个函数或某一个 `io.async` 块的 future，这个类型没有可以写进字段的名字：类型为 `Impl(Future(T))` 的字段会持有存入的任意 future，每次都是不同的类型。请改为存储被擦除的 future，即 `BoxFuture(T)`（`BoxFuture.new(f)`），它不会启动 future；或者启动它并存储它的句柄 `JoinHandle(T)`（`io.spawn(f)`）。字段为类型参数的泛型结构体可以持有一个 future：它的实例写出了该 future 的类型。",
+      "Job :: struct(fut : Impl(Future(i32)));\n",
+      "Job :: struct(fut : BoxFuture(i32));\n",
+      "A boxed future has one type, `BoxFuture(i32)`, whatever its body is.",
+      "装箱的 future 只有一种类型 `BoxFuture(i32)`，无论它的体是什么。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_ERASED_FUTURE_RESULT,
+      "`Dyn` or function pointer returning `Impl(Future)`",
+      "返回 `Impl(Future)` 的 `Dyn` 或函数指针",
+      "A `Dyn` method, a `Dyn(Fn(...))` call or a function-pointer type returns `Impl(Future(T))`.",
+      "`Dyn` 的方法、`Dyn(Fn(...))` 的调用或函数指针类型返回 `Impl(Future(T))`。",
+      "A `Dyn` slot and a function pointer each stand for many functions: every payload or function behind them returns the future of its own body, a type of its own, and `Impl(Future(T))` is one type. So a `Dyn(Fn(...) -> Impl(Future(T)))`, a `Dyn(Trait)` whose trait has a method returning `Impl(Future(T))`, and a function-pointer type `fn(...) -> Impl(Future(T))` written for a parameter, a result, a binding, a field or a type argument (`ArrayList(fn(...) -> Impl(Future(T)))`) are rejected. Return the erased future, `BoxFuture(T)` (`BoxFuture.new(f)`), from such a slot; or take the function as `Impl(Fn(...) -> Impl(Future(T)))`, which is one closure or function, specialized at each call, so its result is one future.",
+      "`Dyn` 槽位和函数指针各自代表许多函数：它们背后的每个载荷或函数都返回自己函数体的 future，各有其类型，而 `Impl(Future(T))` 只是一个类型。因此 `Dyn(Fn(...) -> Impl(Future(T)))`、其 trait 含有返回 `Impl(Future(T))` 的方法的 `Dyn(Trait)`，以及为参数、返回值、绑定、字段或类型实参（`ArrayList(fn(...) -> Impl(Future(T)))`）写出的函数指针类型 `fn(...) -> Impl(Future(T))` 都会被拒绝。请让这样的槽位返回被擦除的 future，即 `BoxFuture(T)`（`BoxFuture.new(f)`）；或者把函数写成 `Impl(Fn(...) -> Impl(Future(T)))`，它是一个闭包或函数，在每次调用处特化，因此其结果是一个 future。",
+      "run :: (fn(mk : (fn(io : Io) -> Impl(Future(i32))), io : Io) -> i32)(io.await(mk(io)));\n",
+      "run :: (fn(mk : (fn(io : Io) -> BoxFuture(i32)), io : Io) -> i32)(io.await(mk(io)));\n",
+      "Every function behind the pointer returns one type, `BoxFuture(i32)`, whatever future it boxed.",
+      "指针背后的每个函数都返回同一个类型 `BoxFuture(i32)`，无论它装箱的是哪个 future。"
     )
   );
   // ── Internal codegen (E13xx) and CLI/build/deps (E15xx) ──────────────────
