@@ -13,7 +13,9 @@
 //!     store/sha256/<64 hex>.verified — written after a full hash confirmed the tree
 //!     git/<sha256(url)>.git/   — bare mirrors of the remotes, fetched on demand
 //!     index/<sha256(url)>.tags — the last `git ls-remote --tags` answer per remote
-//!     store.lock               — the flock around store and mirror mutations
+//!     store/.tmp-…             — a tree being checked out and hashed
+//!     store.lock               — the flock around landing a tree and `yo cache gc`
+//!     git/<sha256(url)>.lock   — the flock around fetching into one remote's mirror
 //!     projects                 — the projects `yo install` ran in (for `yo cache gc`)
 //!     versions/                — versioned Yo installations (<version>/)
 //! ```
@@ -175,10 +177,27 @@ tags_index_path :: (fn(cache_root : &String, url : &String) -> String)({
   p.push_str(".tags");
   p
 });
-/// `<cache_root>/store.lock` — held (`flock`) around every store and mirror
-/// mutation, so two installs never extract into the same name at once.
+/// `<cache_root>/store.lock` — held (`flock`) around landing a tree under its
+/// name and around `yo cache gc`, so two installs never land one name at once.
 store_lock_path :: (fn(cache_root : &String) -> String)(
   cache_root.concat(String.from("/store.lock"))
+);
+/// `<cache_root>/git/<sha256(url)>.lock` — held (`flock`) while one remote's
+/// mirror is fetched into and a tree is checked out of it, so two installs
+/// never run `git fetch` into one repository at once while different remotes
+/// are fetched side by side. Swept with its mirror by `yo cache gc`.
+remote_lock_path :: (fn(cache_root : &String, url : &String) -> String)({
+  p := get_git_mirrors_dir(cache_root);
+  p.push_str("/");
+  p.push_string(url_key(url));
+  p.push_str(".lock");
+  p
+});
+/// `<cache_root>/store/.tmp-…` — where a tree is checked out before it is
+/// hashed and renamed into `store/sha256/` (beside it, not in it, so `yo cache
+/// gc` sweeping the store never meets a half-written tree).
+store_staging_prefix :: (fn(cache_root : &String) -> String)(
+  cache_root.concat(String.from("/store/.tmp-"))
 );
 /// `<cache_root>/projects` — one absolute project directory per line, every
 /// project `yo install` has resolved; `yo cache gc` keeps what their locks
@@ -278,6 +297,8 @@ export(
   get_index_dir,
   tags_index_path,
   store_lock_path,
+  remote_lock_path,
+  store_staging_prefix,
   projects_registry_path,
   ensure_cache_layout,
   get_global_versions_cache_dir,
