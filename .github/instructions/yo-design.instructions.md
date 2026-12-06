@@ -179,7 +179,7 @@ Yo the LANGUAGE is still evolving — language-level breaking changes are accept
 
 ## Compile-time only functions must use `comptime` return types
 
-A function that only runs at compile time (build-system functions, macro-like utilities) wraps its return type in `comptime(...)`; otherwise the evaluator treats it as a runtime function. Parameters are `comptime(name) : T`; returns are `-> comptime(Step)`, `-> comptime(unit)`, `-> comptime(str)`.
+A function that only runs at compile time (build-system functions, a `derive_rule`) wraps its return type in `comptime(...)`; otherwise the evaluator treats it as a runtime function. Parameters are `comptime(name) : T`; returns are `-> comptime(Step)`, `-> comptime(unit)`, `-> comptime(str)`.
 
 ```yo
 // WRONG — unit return without comptime means runtime:

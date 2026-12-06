@@ -21,7 +21,7 @@ pragma(Pragma.AllowUnsafe);
 { ExprInfoTable, ExprInfo, expr_info_table_get, is_extern_c_global, extern_c_global_c_name, lookup_method_callee_value, lookup_macro_expansion, expr_info_closure_function_value, expr_info_capture_field_inits, expr_info_dyn_call_trait_values, unsize_reference_mode, get_module_level_init_exprs, expr_info_index_method_value, expr_info_macro_expansion, scope_variables } :: import("../../expr-info.yo");
 { EvalValue, is_func_val, is_struct_val, is_type_value, is_unknown_val } :: import("../../value.yo");
 { t_refine_inner, TypeValue, TypeValueNode, no_types, no_labels, no_type_lists, slot_pointee_at, t_slot_pointee } :: import("../../types/definitions.yo");
-{ is_function_type, is_unit_type, is_dyn_type, is_reference_struct_type, is_reference_enum_type, is_boxed_type, is_expr_type, cell_handle_view, is_dyn_cell_type, unique_box_payload_type, is_some_type } :: import("../../types/guards.yo");
+{ is_function_type, is_unit_type, is_dyn_type, is_reference_struct_type, is_reference_enum_type, is_boxed_type, cell_handle_view, is_dyn_cell_type, unique_box_payload_type, is_some_type } :: import("../../types/guards.yo");
 { is_control_fn, mark_as_effect_record_member, get_func_type, fn_has_specializations } :: import("../../function-value.yo");
 { get_all_some_types, type_contains_rc_cell_or_move_only, type_contains_some_type, type_contains_some_type_deep, func_params_have_raw_some_type, type_is_move_only, is_value_nominal_type } :: import("../../types/utils.yo");
 { CodeGenContext, DynImplEntry, type_key, dyn_impl_key_suffix, c_symbol_name, function_c_name, extern_c_global_matches } :: import("../utils/index.yo");
@@ -361,32 +361,10 @@ _func_val_id :: (fn(v : &EvalValue) -> String)(
 _func_val_body :: (fn(v : &EvalValue) -> AstExpr)(
   match(v, Rc(.FuncVal(__fvd4, _)) => Rc.clone(__fvd4.*.*.body), _ => make_err_expr())
 );
-/// True if any parameter slot in the list holds the `Expr` type (a quoted-AST param) — the
-/// signature of a MACRO (e.g. `if`, `try`: `fn(quote(x) : Expr, …) ->
-/// unquote(Expr)`). Macros are comptime-only (expanded at their call site, see
-/// the macro_expansion ExprInfo), so they must NOT be emitted as C functions
-/// (their Expr params have no C representation → "Unknown type: Expr").
-_any_expr_param :: (fn(tys : &ArrayList(TypeValue)) -> bool)({
-  n := tys.len();
-  (i : usize) = usize(0);
-  (found : bool) = false;
-  while((i < n) && !found, {
-    match(
-      tys.get_cloned(i),
-      .Some(t) => if(is_expr_type(&t_slot_pointee(&t)), {
-        found = true;
-      }),
-      .None => ()
-    );
-    i = (i + usize(1));
-  });
-  found
-});
 /// True when this FuncVal is NOT emittable as a C function: a GENERIC +
 /// UNSPECIALIZED function (registered Func type still carries `generic` params —
-/// unresolved SomeTs crash get_type_string) OR a MACRO (has an `Expr`-typed
-/// param). Codegen skips it and emits only the monomorphizations / macro
-/// expansions the evaluator records.
+/// unresolved SomeTs crash get_type_string). Codegen skips it and emits only
+/// the monomorphizations the evaluator records.
 _is_generic_unspecialized_func :: (fn(v : &EvalValue) -> bool)({
   // A function with any `comptime(...)` param is generic-unspecialized too:
   // its ORIGINAL can never be a
@@ -440,7 +418,7 @@ _is_generic_unspecialized_func :: (fn(v : &EvalValue) -> bool)({
       // resolution is exactly what must not count as concrete here
       // (issues/fixed/forwarded-closure-param-shares-specialization.md).
       has_raw_some := (fn_has_specializations(_func_val_id(v)) && func_params_have_raw_some_type(get_func_type(_func_val_id(v))));
-      has_type_param || has_raw_some || (__fm2.*.forall_labels.len() > usize(0)) || _any_expr_param(&param_types.*.items)
+      has_type_param || has_raw_some || (__fm2.*.forall_labels.len() > usize(0))
     },
     _ => false
   )

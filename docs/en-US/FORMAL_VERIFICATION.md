@@ -622,8 +622,8 @@ A function with an `ensures` may not install a handler whose `unwind(...)`
 leaves it, error `E0932`: the unwound value would reach the caller
 unchecked, by the assert and by the verifier alike. Install the handler in a
 helper function without an `ensures` and call the helper; the `ensures` is
-then checked on the value the helper returns. A `return(...)` or a handler
-that a macro expansion puts in the body counts as written there.
+then checked on the value the helper returns. A `return(...)` that
+`try(...)` puts in the body counts as written there.
 
 The verifier proves the `ensures` at the same exits: at the body's value
 (obligation `ensures#N`) and at each `return(v)` with `v` as the result

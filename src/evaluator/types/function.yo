@@ -54,12 +54,11 @@ pragma(Pragma.AllowUnsafe);
 { EvalContext, ExpectedTypeCtx, force_pending_impls_for_type_name, type_head_name_for_impl_forcing, call_function_value_marker } :: import("../context.yo");
 { EvalValue, EvalValueNode, create_type_value, create_unknown_val, is_type_value, is_runtime_only_unknown_val } :: import("../../value.yo");
 { t_binder_slot, some_t_bounds, TypeValue, TypeValueNode, FuncMeta, shared_list, no_types, no_labels, SharedList, t_maybe_sized_kind, is_maybe_sized_kind, t_slot, t_slot_pointee, slot_pointee_at, t_origin_named, t_origin_elided, t_origin_kind, t_reference_with_origin, is_origin_kind, t_reference, t_slot_is_borrow, type_spells_origin, t_origin_static, t_value_slot, is_static_origin } :: import("../../types/definitions.yo");
-{ t_some_t, t_some_t_with_kind, t_some_t_of_kind, t_type, t_type_1, t_unit, t_expr_t, t_comptime_list, type_has_computed_array_len } :: import("../../types/creators.yo");
+{ t_some_t, t_some_t_with_kind, t_some_t_of_kind, t_type, t_type_1, t_unit, type_has_computed_array_len } :: import("../../types/creators.yo");
 { type_key } :: import("../../types/type-key.yo");
 { is_some_type, is_trait_type, is_function_type, is_type_0, is_type_kind, is_unit_type } :: import("../../types/guards.yo");
 { type_of_type } :: import("../../types/hierarchy.yo");
-{ is_expr_type, is_expr_list_type, is_fn_trait_type, is_type_application_type }
-:: import("../../types/guards.yo");
+{ is_type_application_type } :: import("../../types/guards.yo");
 { are_types_compatible } :: import("../../types/compatibility.yo");
 {
   prohibit_void_type,
@@ -82,7 +81,7 @@ pragma(Pragma.AllowUnsafe);
   unsized_by_value_error
 }
 :: import("../../types/utils.yo");
-{ is_implicitly_unsafe_capable_file, is_macro_def_capable_file, reject_reserved_binder } :: import("../memory-safety.yo");
+{ is_implicitly_unsafe_capable_file, reject_reserved_binder } :: import("../memory-safety.yo");
 { subst_new, subst_add, subst_adopt_own_resolution, substitute, Substitution } :: import("../../types/substitution.yo");
 {
   get_value_of_some_type_from_env,
@@ -90,7 +89,7 @@ pragma(Pragma.AllowUnsafe);
   convert_comptime_type_to_runtime_type_with_expected
 } :: import("../../types/env-lookup.yo");
 { format_error_message, format_error_message_with_help, format_error_message_with_repair_at, with_code, YoError } :: import("../../error.yo");
-{ Span, E_COMPTIME_PARAM_DEFAULT, E_ORIGIN_NAMES_ITSELF, E_LOCAL_BORROW_ESCAPES, E_TRAIT_BOUND_FORM, E_CTL_GENERIC_RESUME } :: import("../../diagnostics.yo");
+{ Span, E_COMPTIME_PARAM_DEFAULT, E_ORIGIN_NAMES_ITSELF, E_LOCAL_BORROW_ESCAPES, E_TRAIT_BOUND_FORM, E_CTL_GENERIC_RESUME, E_MACRO_SIGNATURE } :: import("../../diagnostics.yo");
 { type_to_string } :: import("../../types/string.yo");
 { is_valid_variable_name, check_where_clause_form, check_duck_clause, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type, trait_constructor_params_of, trait_constructor_spelling, trait_as_value_type_error, source_matching_paren_byte, source_span_from_anchor, source_operand_after } :: import("../utils.yo");
 { debug_knob } :: import("../../utils.yo");
@@ -107,8 +106,6 @@ pragma(Pragma.AllowUnsafe);
 /// through the slot and its specializations COLLAPSE across element types
 /// (see refcell.yo's filler block). Inline the literals back once
 /// `SEED_VERSION` carries the ref-spill fix.
-/// `HashMap(String, ArrayList(usize))` (1 use)
-_c_len_1 :: (fn(m : &HashMap(String, ArrayList(usize))) -> usize)(m.len());
 _c_len_2 :: (fn(m : &HashMap(String, bool)) -> usize)(m.len());
 _c_len_3 :: (fn(m : &HashMap(String, ArrayList(Option(EvalValue)))) -> usize)(m.len());
 _c_len_4 :: (fn(m : &HashMap(String, VariadicParamEntry)) -> usize)(m.len());
@@ -120,125 +117,12 @@ _c_len_9 :: (fn(m : &HashMap(String, ArrayList(WhereConstraintEntry))) -> usize)
 _c_len_10 :: (fn(m : &HashMap(String, ArrayList(AstExpr))) -> usize)(m.len());
 _c_len_11 :: (fn(m : &HashMap(String, ArrayList(String))) -> usize)(m.len());
 _c_len_12 :: (fn(m : &HashMap(String, String)) -> usize)(m.len());
-// ---------------------------------------------------------------------------
-// Macro side-tables (folded from former
-// `evaluator/types/macro_registry.yo`).
-//
-// `TypeValue.Func` carries no macro flags, so we side-table the
-// information keyed by `func_id`. A function is treated as a macro
-// if EITHER its return type is `unquote(...)` OR it has at least one
-// quoted parameter.
-// ---------------------------------------------------------------------------
-/// Map from func_id → list of parameter indices that are quoted.
-/// Absent entry means no quoted parameters.
-(g_macro_quoted_param_indices : RefCell(HashMap(String, ArrayList(usize)))) = RefCell(HashMap(String, ArrayList(usize))).new(HashMap(String, ArrayList(usize)).new());
-/// Map from func_id → true if return type is `unquote(...)`.
-/// Absent entry means return is not an unquote.
-(g_macro_return_is_unquote : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
-/// Register the list of quoted parameter indices for a function.
-/// Idempotent: repeated calls overwrite the previous entry.
-register_macro_quoted_params :: (fn(func_id : &String, indices : &ArrayList(usize)) -> unit)({
-  cond(
-    (indices.len() > usize(0)) => {
-      record_owned_func_id(func_id.clone());
-      indices_owned := indices.clone();
-      func_id_owned := func_id.clone();
-      g_macro_quoted_param_indices.with_mut({ indices_owned, func_id_owned }(m) => m.insert(func_id_owned, indices_owned.clone()));
-    },
-    true => ()
-  );
-});
-/// Mark a function as having an `unquote(...)` return type. Idempotent.
-register_macro_return_is_unquote :: (fn(func_id : &String) -> unit)({
-  record_owned_func_id(func_id.clone());
-  func_id_owned := func_id.clone();
-  g_macro_return_is_unquote.with_mut({ func_id_owned }(m) => m.insert(func_id_owned.clone(), true));
-});
-/// Returns the list of quoted parameter indices, or an empty list if none.
-get_macro_quoted_param_indices :: (fn(func_id : &String) -> ArrayList(usize))(
-  match(
-    g_macro_quoted_param_indices.with({ func_id : &func_id.* }(m) => m.get_cloned(func_id.clone())),
-    .Some(idxs) => idxs,
-    .None => ArrayList(usize).new()
-  )
-);
-/// Returns true if the function's return type is `unquote(...)`.
-macro_return_is_unquote :: (fn(func_id : &String) -> bool)(
-  match(
-    g_macro_return_is_unquote.with({ func_id : &func_id.* }(m) => m.get(func_id.clone())),
-    .Some(_) => true,
-    .None => false
-  )
-);
-/// Returns true if the function is a macro (quoted params OR unquote return).
-is_macro_fn :: (fn(func_id : &String) -> bool)(
-  cond(
-    macro_return_is_unquote(func_id) => true,
-    true => match(
-      g_macro_quoted_param_indices.with({ func_id : &func_id.* }(m) => m.get_cloned(func_id.clone())),
-      .Some(idxs) => (idxs.len() > usize(0)),
-      .None => false
-    )
-  )
-);
-/// Returns true if the parameter at `param_index` is quoted for `func_id`.
-is_param_quoted :: (fn(func_id : &String, param_index : usize) -> bool)(
-  match(
-    g_macro_quoted_param_indices.with({ func_id : &func_id.* }(m) => m.get_cloned(func_id.clone())),
-    .Some(idxs) => {
-      (found : bool) = false;
-      (i : usize) = usize(0);
-      n := idxs.len();
-      while((i < n) && !found, {
-        match(
-          idxs.get(i),
-          .Some(idx) => cond(
-            (idx == param_index) => {
-              found = true;
-            },
-            true => ()
-          ),
-          .None => ()
-        );
-        i = (i + usize(1));
-      });
-      found
-    },
-    .None => false
-  )
-);
-/// Copy a macro registration (quoted param indices + unquote-return flag)
-/// from `from_id` to `to_id`. Used to re-key from the `fn(...)`
-/// type-expression id (registered by `evaluate_function_type`) to the
-/// `FuncVal` id, which is what the call site has in hand — the same
-/// two-step as `copy_func_param_defaults` below. No-op when `from_id`
-/// has no entries.
-copy_macro_registration :: (fn(from_id : &String, to_id : &String) -> unit)({
-  match(
-    g_macro_quoted_param_indices.with({ from_id : &from_id.* }(m) => m.get_cloned(from_id.clone())),
-    .Some(idxs) => {
-      to_id_owned := to_id.clone();
-      idxs_owned := idxs.clone();
-      g_macro_quoted_param_indices.with_mut({ to_id_owned, idxs_owned }(m) => m.insert(to_id_owned.clone(), idxs_owned));
-    },
-    .None => ()
-  );
-  match(
-    g_macro_return_is_unquote.with({ from_id : &from_id.* }(m) => m.get(from_id.clone())),
-    .Some(_) => {
-      to_id_owned2 := to_id.clone();
-      g_macro_return_is_unquote.with_mut({ to_id_owned2 }(m) => m.insert(to_id_owned2.clone(), true));
-    },
-    .None => ()
-  );
-});
-// ---------------------------------------------------------------------------
 // Optional-parameter side-table (default-argument support).
 //
 // `TypeValue.Func` carries only parallel `param_labels`/`param_types`
 // arrays — no per-param default info. In src/ this lives on
 // `FunctionParameter.defaultValue`; here we side-table it keyed by
-// `func_id`, like the macro registries above. Index `i` holds
+// `func_id`. Index `i` holds
 // `.Some(value)` when parameter `i` has a `?= default` (and may be
 // omitted at the call site, then bound to `value`) or `.None` when
 // required.
@@ -289,9 +173,8 @@ copy_func_param_defaults :: (fn(from_id : &String, to_id : &String) -> unit)({
 /// FuncVal id via the same two-step as the defaults) → the variadic
 /// parameter's NAME and TYPE. `TypeValue.Func` only keeps the
 /// `has_variadic` presence bit, which loses the binding name the
-/// def-time body evaluation must bring into scope (`...(quote(elems))`
-/// in std/collections/array-list.yo's `array_list` macro — `elems` was
-/// unresolved in the body).
+/// def-time body evaluation must bring into scope (`...(comptime(elems) :
+/// ComptimeList(T))` — `elems` was unresolved in the body).
 VariadicParamEntry :: struct(label : String, ty : TypeValue);
 derive(VariadicParamEntry, Clone);
 (g_func_variadic_params : RefCell(HashMap(String, VariadicParamEntry))) = RefCell(HashMap(String, VariadicParamEntry)).new(HashMap(String, VariadicParamEntry).new());
@@ -996,7 +879,6 @@ FuncParam :: struct(
   /// and the variadic one hold their plain type: those lists carry no mode.
   ty : TypeValue,
   is_compile_time_only : bool,
-  is_quote : bool,
   is_implicit : bool,
   // The parameter's evaluated `?= default` value, or `.None` for a
   // required parameter. Collected into a func-id-keyed side-table (the
@@ -2319,6 +2201,42 @@ _reject_old_result_mode :: (fn(e : &AstExpr, env : &Environment, exn : Exception
   });
   reject_old_mode_spelling(e, exn);
 });
+/// E0011 for a function signature written as a macro function's. `form` names
+/// the piece written: `` `quote(x) : Expr` `` (a parameter) or
+/// `` `-> unquote(Expr)` `` (a result).
+macro_signature_error :: (fn(tok : &Token, form : &String) -> YoError)(
+  with_code(
+    format_error_message_with_help(
+      tok,
+      `Yo has no macro functions: a function cannot take an argument as unevaluated code or return code that replaces its call. ${form} is not part of a function signature.`,
+      Option(String).Some(String.from("Write a function for a value computed from its arguments; for an operand that is evaluated only when it is needed, a closure parameter, or a `cond` or `match` arm at the call site. A new control form is a builtin, added to the compiler."))
+    ),
+    E_MACRO_SIGNATURE
+  )
+);
+/// `quote(x)`, or its `:(x)` alias, where a parameter's label goes: how a
+/// macro function's parameter is written.
+_is_macro_param_label :: (fn(e : &AstExpr) -> bool)(
+  ast_expr_is_fn_call_of(e, BK_QUOTE, Option(usize).None) ||
+    ast_expr_is_fn_call_of(e, BK_COLON, .Some(usize(1)))
+);
+/// E0011 for a macro function's variadic parameter: `...(quote(name))` or
+/// `...((quote(name) : T))`.
+_reject_macro_variadic :: (fn(e : &AstExpr, exn : Exception) -> unit)(
+  if(_is_macro_param_label(e), {
+    exn.throw(dyn(Box.new(macro_signature_error(ast_expr_token(e), String.from("a `quote(...)` variadic parameter")))));
+  })
+);
+/// E0011 for a macro function's result in a return slot: `unquote(...)`, the
+/// code that replaced the call, or `quote(...)` on the label or the type.
+_reject_macro_result :: (fn(e : &AstExpr, exn : Exception) -> unit)({
+  if(ast_expr_is_fn_call_of(e, "unquote", Option(usize).None), {
+    exn.throw(dyn(Box.new(macro_signature_error(ast_expr_token(e), String.from("an `-> unquote(...)` result")))));
+  });
+  if(ast_expr_is_fn_call_of(e, BK_QUOTE, Option(usize).None), {
+    exn.throw(dyn(Box.new(macro_signature_error(ast_expr_token(e), String.from("an `-> quote(...)` result")))));
+  });
+});
 /// A borrow in a result slot: the internal `__yo_mut(T)` / `__yo_imm(T)`,
 /// which `-> &mut T` / `-> &T` are rewritten to at parse time (decision 42).
 /// It makes the function a projection (decision 24).
@@ -2344,7 +2262,6 @@ evaluate_function_parameter :: (
 )({
   (label : Option(String)) = Option(String).None;
   (is_compile_time_only : bool) = is_parameter_comptime_by_default;
-  (is_quote : bool) = false;
   (is_owning_rc_value : bool) = false;
   (is_sink_param : bool) = false;
   (is_param_ref : bool) = false;
@@ -2440,7 +2357,7 @@ evaluate_function_parameter :: (
       )
     );
   });
-  // Process label expression modifiers: comptime, own, quote
+  // Process label expression modifiers: comptime, own
   match(
     lhs_expr,
     .Some(lhs) => {
@@ -2581,36 +2498,9 @@ evaluate_function_parameter :: (
         is_param_ref = true;
         lhs_mut = match(r_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
       });
-      // quote modifier
-      if(ast_expr_is_fn_call_of(&lhs_mut, BK_QUOTE, Option(usize).None), {
-        is_quote = true;
-        q_args := _fn_call_args(&lhs_mut);
-        if(!(q_args.len() == usize(1)), {
-          exn.throw(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&lhs_mut),
-                  `Expected one argument for "quote" (or ":"), got ${q_args.len()}`
-                )
-              )
-            )
-          );
-        });
-        if(is_compile_time_only, {
-          exn.throw(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&lhs_mut),
-                  `Cannot use "comptime" with "quote" (or ":"). "quote" parameters means compile-time only, so "comptime" is redundant.`
-                )
-              )
-            )
-          );
-        });
-        is_compile_time_only = true;
-        lhs_mut = match(q_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
+      // A macro function's parameter: E0011.
+      if(_is_macro_param_label(&lhs_mut), {
+        exn.throw(dyn(Box.new(macro_signature_error(ast_expr_token(&lhs_mut), String.from("a `quote(...)` parameter")))));
       });
       if(!ast_expr_is_atom(&lhs_mut) || !is_valid_variable_name(&lhs_mut), {
         exn.throw(
@@ -3053,21 +2943,6 @@ evaluate_function_parameter :: (
       .None => ()
     );
   });
-  // quote type must be Expr or ExprList
-  if(is_quote &&
-    !is_expr_type(&final_param_type) &&
-      !is_expr_list_type(&final_param_type), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            match(label_expr.clone(), .Some(e) => ast_expr_token(&e), .None => ast_expr_token(expr)),
-            `Expected Expr or ExprList type for "quote" (or ":") parameter, got ${type_to_string(&final_param_type)}`
-          )
-        )
-      )
-    );
-  });
   // Prohibit void type as parameter type
   if(!ctx.is_unsafe_function_type, {
     prohibit_void_type(&final_param_type, match(type_expr.clone(), .Some(e) => ast_expr_token(&e), .None => ast_expr_token(expr)), exn);
@@ -3092,7 +2967,7 @@ evaluate_function_parameter :: (
   // `comptime(x)` parameter follows the same rule (`comptime(imm(x))` borrows,
   // `comptime(mut(x))` is exclusive); the implicit `generic(...)`/`using(...)`
   // parameters are erased and a `Type`-valued one has no mode to speak of.
-  if(!is_parameter_comptime_by_default && !is_quote && !is_param_ref && !is_owning_rc_value && !has_imm_wrapper && !is_type_kind(&final_param_type), {
+  if(!is_parameter_comptime_by_default && !is_param_ref && !is_owning_rc_value && !has_imm_wrapper && !is_type_kind(&final_param_type), {
     is_owning_rc_value = true;
   });
   // Check if variable already exists from where clause or pre-add pass
@@ -3139,7 +3014,6 @@ evaluate_function_parameter :: (
           label_str,
           _param_slot(&final_param_type, is_param_ref, is_owning_rc_value, is_parameter_comptime_by_default, &spelled_origin, &type_expr),
           is_compile_time_only,
-          is_quote,
           false,
           captured_default_value,
           default_value_expr,
@@ -3327,7 +3201,6 @@ evaluate_function_parameter :: (
     label_str,
     _param_slot(&actual_param_type, is_param_ref, is_owning_rc_value, is_parameter_comptime_by_default, &spelled_origin, &type_expr),
     is_compile_time_only,
-    is_quote,
     false,
     captured_default_value,
     default_value_expr,
@@ -4344,7 +4217,6 @@ evaluate_function_parameters :: (
     Rc.new(TypeValueNode.Unit),
     false,
     false,
-    false,
     Option(EvalValue).None,
     Option(AstExpr).None,
     Option(AstExpr).None
@@ -4539,7 +4411,6 @@ evaluate_function_parameters :: (
         param.label.clone(),
         t_slot_pointee(&param.ty),
         true,
-        param.is_quote,
         true,
         Option(EvalValue).None,
         Option(AstExpr).None,
@@ -4964,7 +4835,6 @@ evaluate_function_parameters :: (
       find_variadic = true;
       has_variadic = true;
       (is_vcomptime : bool) = false;
-      (is_vquote : bool) = false;
       (vparam_name : String) = String.from("...");
       (vlabel_expr : AstExpr) = Rc.clone(param_expr);
       (vparam_type : TypeValue) = Rc.new(TypeValueNode.Unit);
@@ -4973,10 +4843,7 @@ evaluate_function_parameters :: (
         // ...((lhsExpr : typeExpr)) — type-annotated variadic.
         //
         // The outer is a *colon pair* `lhs : type`, parsed as
-        // `:(lhs, type)`. The semantic shape is the colon pair, not the
-        // quote macro (quote is only the unary form): with `BK_QUOTE`
-        // and `BK_COLON` as separate constants, the correct spelling
-        // is `BK_COLON.Some(2)`.
+        // `:(lhs, type)`: `BK_COLON` with two arguments.
         if(ast_expr_is_fn_call_of(&varg, BK_COLON, .Some(usize(2))), {
           vlhs_arg := match(_fn_call_args(&varg).get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
           vtype_arg := match(_fn_call_args(&varg).get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr());
@@ -4985,34 +4852,21 @@ evaluate_function_parameters :: (
             vlabel_expr = match(_fn_call_args(&vlhs_arg).get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
             vparam_name = ast_expr_text(&vlabel_expr).*.clone();
           }, {
-            // Inner LHS may be `quote(name)` (literal "quote") or
-            // `:(name)` (unary `:`) — both are the unary quote macro,
-            // semantically interchangeable.
-            vlhs_is_quote := (
-              ast_expr_is_fn_call_of(&vlhs_arg, BK_QUOTE, Option(usize).None) ||
-                ast_expr_is_fn_call_of(&vlhs_arg, BK_COLON, .Some(usize(1)))
-            );
-            if(vlhs_is_quote, {
-              is_vcomptime = true;
-              is_vquote = true;
-              vlabel_expr = match(_fn_call_args(&vlhs_arg).get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
-              vparam_name = ast_expr_text(&vlabel_expr).*.clone();
+            _reject_macro_variadic(&vlhs_arg, exn);
+            if(ast_expr_is_atom(&vlhs_arg) && is_valid_variable_name(&vlhs_arg), {
+              vlabel_expr = Rc.clone(vlhs_arg);
+              vparam_name = ast_expr_text(&vlhs_arg).*.clone();
             }, {
-              if(ast_expr_is_atom(&vlhs_arg) && is_valid_variable_name(&vlhs_arg), {
-                vlabel_expr = Rc.clone(vlhs_arg);
-                vparam_name = ast_expr_text(&vlhs_arg).*.clone();
-              }, {
-                exn.throw(
-                  dyn(
-                    Box.new(
-                      format_error_message(
-                        ast_expr_token(&vlhs_arg),
-                        `Expected a valid variable name for variadic parameter, got ${ast_expr_to_string(&vlhs_arg)}`
-                      )
+              exn.throw(
+                dyn(
+                  Box.new(
+                    format_error_message(
+                      ast_expr_token(&vlhs_arg),
+                      `Expected a valid variable name for variadic parameter, got ${ast_expr_to_string(&vlhs_arg)}`
                     )
                   )
-                );
-              });
+                )
+              );
             });
           });
           // Evaluate type expression
@@ -5042,44 +4896,32 @@ evaluate_function_parameters :: (
             vparam_name = ast_expr_text(&vlabel_expr).*.clone();
             vparam_type = Rc.new(TypeValueNode.ComptimeListT(t_type()));
           }, {
-            // ...(quote(name)) or ...(:(name)) — the unary quote
-            // macro. `:` (unary) aliases `quote` semantically.
-            varg_is_quote := (
-              ast_expr_is_fn_call_of(&varg, BK_QUOTE, Option(usize).None) ||
-                ast_expr_is_fn_call_of(&varg, BK_COLON, .Some(usize(1)))
-            );
-            if(varg_is_quote, {
-              is_vcomptime = true;
-              is_vquote = true;
-              vlabel_expr = match(_fn_call_args(&varg).get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
-              vparam_name = ast_expr_text(&vlabel_expr).*.clone();
-              vparam_type = t_comptime_list(t_expr_t());
+            // ...(quote(name)) or ...(:(name)): a macro function's variadic.
+            _reject_macro_variadic(&varg, exn);
+            if(ast_expr_is_atom(&varg) && is_valid_variable_name(&varg), {
+              vlabel_expr = Rc.clone(varg);
+              vparam_name = ast_expr_text(&varg).*.clone();
+              exn.throw(
+                dyn(
+                  Box.new(
+                    format_error_message(
+                      ast_expr_token(&varg),
+                      String.from("...(param_name) is not supported yet.")
+                    )
+                  )
+                )
+              );
             }, {
-              if(ast_expr_is_atom(&varg) && is_valid_variable_name(&varg), {
-                vlabel_expr = Rc.clone(varg);
-                vparam_name = ast_expr_text(&varg).*.clone();
-                exn.throw(
-                  dyn(
-                    Box.new(
-                      format_error_message(
-                        ast_expr_token(&varg),
-                        String.from("...(param_name) is not supported yet.")
-                      )
+              exn.throw(
+                dyn(
+                  Box.new(
+                    format_error_message(
+                      ast_expr_token(&varg),
+                      `Expected a valid variable name for variadic parameter, got ${ast_expr_to_string(&varg)}`
                     )
                   )
-                );
-              }, {
-                exn.throw(
-                  dyn(
-                    Box.new(
-                      format_error_message(
-                        ast_expr_token(&varg),
-                        `Expected a valid variable name for variadic parameter, got ${ast_expr_to_string(&varg)}`
-                      )
-                    )
-                  )
-                );
-              });
+                )
+              );
             });
           });
         });
@@ -5088,7 +4930,6 @@ evaluate_function_parameters :: (
         vparam_name.clone(),
         Rc.clone(vparam_type),
         is_vcomptime,
-        is_vquote,
         false,
         Option(EvalValue).None,
         Option(AstExpr).None,
@@ -5181,34 +5022,6 @@ evaluate_function_parameters :: (
         pending_constraints = retry_pending_constraints(&pending_constraints, env_mut, ctx, exn);
       });
     });
-  });
-  // Validate ExprList must be last parameter
-  (eli : usize) = usize(0);
-  while(eli < params.len(), {
-    p := match(
-      params.get_cloned(eli),
-      .Some(x) => x,
-      .None => {
-        eli = params.len();
-        break;
-      }
-    );
-    _eli_tok := ast_expr_token(match(param_exprs.get_cloned(eli), .Some(e) => e, .None => make_err_expr()));
-    if(p.is_quote && is_expr_list_type(t_slot_pointee(&p.ty)), {
-      if(!(eli == (params.len() - usize(1))), {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                &_eli_tok,
-                String.from("Expected ExprList type to be the last parameter.")
-              )
-            )
-          )
-        );
-      });
-    });
-    eli = (eli + usize(1));
   });
   // Final retry of pending constraints
   if(pending_constraints.len() > usize(0), {
@@ -5337,13 +5150,12 @@ evaluate_function_type :: (
   // Parse return type
   (return_label : Option(String)) = Option(String).None;
   (is_return_comptime_only : bool) = false;
-  (is_return_unquote : bool) = false;
   (is_return_type_ref : bool) = false;
   (is_return_type_mut_ref : bool) = false;
   // A spelled result origin, `-> &(T, o)` (decision 43 step 2, N1b).
   (return_origin : Option(TypeValue)) = Option(TypeValue).None;
   (return_type_expr : AstExpr) = return_expr;
-  // -> (ret : i32) or -> (comptime(ret) : i32) or -> (unquote(ret) : Expr)
+  // -> (ret : i32) or -> (comptime(ret) : i32)
   if(ast_expr_is_fn_call_of(&return_type_expr, ":", .Some(usize(2))), {
     ret_args := _fn_call_args(&return_type_expr);
     (rl_expr : AstExpr) = match(ret_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
@@ -5352,6 +5164,7 @@ evaluate_function_type :: (
     // (decision 24). The sigil goes on the type, never on the label.
     _reject_old_result_mode(&rl_expr, &env_mut, exn);
     _reject_old_result_mode(&return_type_expr, &env_mut, exn);
+    _reject_macro_result(&return_type_expr, exn);
     if(_is_borrow_result_mode(&rl_expr), {
       exn.throw(
         dyn(
@@ -5394,51 +5207,8 @@ evaluate_function_type :: (
       });
       rl_expr = match(ct_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
     });
-    // unquote modifier: `-> unquote(...)`.
-    rl_is_unquote := ast_expr_is_fn_call_of(&rl_expr, "unquote", Option(usize).None);
-    if(rl_is_unquote, {
-      is_return_unquote = true;
-      uq_args := _fn_call_args(&rl_expr);
-      if(!(uq_args.len() == usize(1)), {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&rl_expr),
-                `Expected one argument for "unquote", got ${uq_args.len()}`
-              )
-            )
-          )
-        );
-      });
-      if(is_return_comptime_only, {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&rl_expr),
-                `Cannot use "comptime" with "unquote". "unquote" return type means compile-time only, so "comptime" is redundant.`
-              )
-            )
-          )
-        );
-      });
-      is_return_comptime_only = true;
-      rl_expr = match(uq_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
-    });
-    // quote on return label is an error
-    if(ast_expr_is_fn_call_of(&rl_expr, BK_QUOTE, Option(usize).None), {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&rl_expr),
-              `To define a macro function, please use "unquote" for the return type, not "quote".`
-            )
-          )
-        )
-      );
-    });
+    // A labeled result slot rejects a macro function's result too.
+    _reject_macro_result(&rl_expr, exn);
     // In a labeled return slot, a `comptime` modifier goes on the LABEL,
     // never on the TYPE: reject `-> (name : comptime(T))`; use
     // `-> (comptime(name) : T)` (or unlabeled `-> comptime(T)`). A borrow
@@ -5471,7 +5241,7 @@ evaluate_function_type :: (
     reject_reserved_binder(ast_expr_token(&rl_expr), ctx, exn);
     return_label = .Some(ast_expr_text(&rl_expr).*.clone());
   }, {
-    // -> i32 or -> comptime(i32) or -> unquote(Expr) or a projection's
+    // -> i32 or -> comptime(i32) or a projection's
     // -> &T / -> &mut T (decision 24).
     _reject_old_result_mode(&return_type_expr, &env_mut, exn);
     if(ast_expr_is_fn_call(&return_type_expr) && _is_borrow_result_mode(&return_type_expr), {
@@ -5504,49 +5274,7 @@ evaluate_function_type :: (
       });
       return_type_expr = match(ct_args2.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
     });
-    rte_is_unquote := ast_expr_is_fn_call_of(&return_type_expr, "unquote", Option(usize).None);
-    if(rte_is_unquote, {
-      is_return_unquote = true;
-      uq_args2 := _fn_call_args(&return_type_expr);
-      if(!(uq_args2.len() == usize(1)), {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&return_type_expr),
-                `Expected one argument for "unquote", got ${uq_args2.len()}`
-              )
-            )
-          )
-        );
-      });
-      if(is_return_comptime_only, {
-        exn.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&return_type_expr),
-                `Cannot use "comptime" with "unquote". "unquote" return type means compile-time only, so "comptime" is redundant.`
-              )
-            )
-          )
-        );
-      });
-      is_return_comptime_only = true;
-      return_type_expr = match(uq_args2.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
-    });
-    if(ast_expr_is_fn_call_of(&return_type_expr, BK_QUOTE, Option(usize).None), {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&return_type_expr),
-              `To define a macro function, please use "unquote" for the return type, not "quote".`
-            )
-          )
-        )
-      );
-    });
+    _reject_macro_result(&return_type_expr, exn);
   });
   // A borrow left after the wrappers were stripped sits under another one
   // (`-> comptime(&T)`, `-> &&T`): only a run-time projection returns a
@@ -5557,7 +5285,7 @@ evaluate_function_type :: (
         Box.new(
           format_error_message(
             ast_expr_token(&return_type_expr),
-            String.from("A borrow result is one `&T` or `&mut T` on a run-time function (a projection): it cannot be nested in `comptime(...)`, `unquote(...)` or another borrow.")
+            String.from("A borrow result is one `&T` or `&mut T` on a run-time function (a projection): it cannot be nested in `comptime(...)` or another borrow.")
           )
         )
       )
@@ -5569,7 +5297,7 @@ evaluate_function_type :: (
         Box.new(
           format_error_message(
             ast_expr_token(&return_type_expr),
-            String.from("A borrow result is one `&T` or `&mut T` on a run-time function (a projection): it cannot be nested in `comptime(...)`, `unquote(...)` or another borrow.")
+            String.from("A borrow result is one `&T` or `&mut T` on a run-time function (a projection): it cannot be nested in `comptime(...)` or another borrow.")
           )
         )
       )
@@ -5730,19 +5458,6 @@ evaluate_function_type :: (
       rci = (rci + usize(1));
     });
   });
-  // unquote return must be Expr type
-  if(is_return_unquote && !is_expr_type(&return_type), {
-    exn.throw(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&return_type_expr),
-            `Expected Expr type for "unquote" return type, got ${type_to_string(&return_type)}`
-          )
-        )
-      )
-    );
-  });
   // Collect where-clause constraints for the call-site re-application side
   // table (see WhereConstraintEntry above) BEFORE popping the parameter frame:
   // a regular `comptime(T) : Type` parameter's constrained SomeT placeholder
@@ -5821,7 +5536,6 @@ evaluate_function_type :: (
   param_type_exprs := ArrayList(Option(AstExpr)).new();
   param_comptime_flags := ArrayList(bool).new();
   param_assigned_values := ArrayList(Option(EvalValue)).new();
-  quoted_param_indices := ArrayList(usize).new();
   while(ppi < params_result.params.len(), {
     pp := match(
       params_result.params.get_cloned(ppi),
@@ -5858,9 +5572,6 @@ evaluate_function_type :: (
     param_type_exprs.push(pp.ty_expr.clone());
     param_comptime_flags.push(pp.is_compile_time_only);
     param_assigned_values.push(pp.assigned_value.clone());
-    if(pp.is_quote, {
-      quoted_param_indices.push(ppi);
-    });
     ppi = (ppi + usize(1));
   });
   // VERDICTS-89 R1: a `ctl` type parameter may appear only as the whole
@@ -6014,33 +5725,6 @@ evaluate_function_type :: (
       params_result.variadic_param.label.clone(),
       &params_result.variadic_param.ty
     );
-  });
-  // Gate macro DEFINITIONS behind `pragma(Pragma.AllowMacroDef);`
-  // (plans/reference/MACRO_POLICY.md Part 2). CALLING macros is ungated, and
-  // `auto-generated://` expansions inherit their caller's policy (see
-  // is_macro_def_capable_file).
-  if((quoted_param_indices.len() > usize(0)) || is_return_unquote, {
-    if(!is_macro_def_capable_file(Option(String).Some(ast_expr_token(expr).*.module_path.*.clone())), {
-      exn.throw(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              String.from("Defining a macro (a 'quote(...)' parameter or an 'unquote(...)' return type) requires 'pragma(Pragma.AllowMacroDef);' at the top of the file.")
-            )
-          )
-        )
-      );
-    });
-  });
-  // Register macro-ness (quoted param indices + unquote return), keyed by
-  // this `fn(...)` type-expression id and re-keyed under the FuncVal id by
-  // `try_to_implement_function_by_function_type` (same two-step as the
-  // defaults table). `TypeValue.Func` does not carry these flags, so they
-  // live in the macro registry above.
-  register_macro_quoted_params(ast_expr_id(expr).to_string(), &quoted_param_indices);
-  if(is_return_unquote, {
-    register_macro_return_is_unquote(ast_expr_id(expr).to_string());
   });
   (ipi : usize) = usize(0);
   while(ipi < params_result.implicit_params.len(), {
@@ -6868,10 +6552,6 @@ purge_function_side_tables :: (fn(ids : &ArrayList(String)) -> unit)({
     match(
       ids.get_cloned(i),
       .Some(id) => {
-        id_r0 := id.clone();
-        _r0 := g_macro_quoted_param_indices.with_mut({ id_r0 }(m) => m.remove(&id_r0));
-        id_r1 := id.clone();
-        _r1 := g_macro_return_is_unquote.with_mut({ id_r1 }(m) => m.remove(&id_r1));
         id_r2 := id.clone();
         _r2 := g_func_param_defaults.with_mut({ id_r2 }(m) => m.remove(&id_r2));
         id_r3 := id.clone();
@@ -6910,7 +6590,7 @@ purge_function_side_tables :: (fn(ids : &ArrayList(String)) -> unit)({
 });
 export(evaluate_function_type, _resolve_some_types_deep);
 /// Total entries across the per-function side tables (the B2 plateau test's probe).
-function_side_table_entry_count :: (fn() -> usize)(g_macro_quoted_param_indices.with(_c_len_1) + g_macro_return_is_unquote.with(_c_len_2) + g_func_param_defaults.with(_c_len_3) + g_func_variadic_params.with(_c_len_4) + g_func_param_assigned_values.with(_c_len_3) + g_func_param_comptime.with(_c_len_5) + g_func_return_type_expr.with(_c_len_6) + g_func_param_default_exprs.with(_c_len_7) + g_func_param_type_exprs.with(_c_len_8) + g_func_where_constraints.with(_c_len_9) + g_func_where_clause_exprs.with(_c_len_10) + g_func_requires_exprs.with(_c_len_10) + g_func_ensures_exprs.with(_c_len_10) + g_func_decreases_expr.with(_c_len_6) + g_func_assumed_body.with(_c_len_2) + g_func_refined_params.with(_c_len_11) + g_func_return_label.with(_c_len_12));
+function_side_table_entry_count :: (fn() -> usize)(g_func_param_defaults.with(_c_len_3) + g_func_variadic_params.with(_c_len_4) + g_func_param_assigned_values.with(_c_len_3) + g_func_param_comptime.with(_c_len_5) + g_func_return_type_expr.with(_c_len_6) + g_func_param_default_exprs.with(_c_len_7) + g_func_param_type_exprs.with(_c_len_8) + g_func_where_constraints.with(_c_len_9) + g_func_where_clause_exprs.with(_c_len_10) + g_func_requires_exprs.with(_c_len_10) + g_func_ensures_exprs.with(_c_len_10) + g_func_decreases_expr.with(_c_len_6) + g_func_assumed_body.with(_c_len_2) + g_func_refined_params.with(_c_len_11) + g_func_return_label.with(_c_len_12));
 export(purge_function_side_tables, function_side_table_entry_count);
 export(SignatureSource, throw_bound_in_kind_slot);
 export(evaluate_function_parameters, is_origin_qualified_reference_expr, evaluate_reference_type, evaluate_origin_argument, reject_annotation_naming_its_binding, _type_origin_names_into);
@@ -6921,15 +6601,6 @@ export(_collect_type_arg_somes);
 export(collect_wrapper_trait_somes, _substitute_wrapper_carriers, _resolve_wrapper_carriers_from_env);
 export(FuncParam, FuncParamsResult, PendingConstraint, ExtractComptimeResult);
 export(_add_where_clause_constraint, _trait_has_receiver);
-export(
-  register_macro_quoted_params,
-  register_macro_return_is_unquote,
-  get_macro_quoted_param_indices,
-  macro_return_is_unquote,
-  is_macro_fn,
-  is_param_quoted,
-  copy_macro_registration
-);
 export(
   register_func_param_defaults,
   copy_func_param_defaults,

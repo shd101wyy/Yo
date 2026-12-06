@@ -256,7 +256,7 @@ ArgumentList ::= [Expression (',' Expression)*]
 ## 函数签名与参数修饰符
 
 参数是 `label : Type`。标签可选地被恰好一个修饰符调用包裹（`sink`、
-`comptime`、`quote`），类型可选地带一个借用符号前缀 `&` 或 `&mut`：
+`comptime`），类型可选地带一个借用符号前缀 `&` 或 `&mut`：
 
 ```abnf
 Parameter ::= ParameterLabel ':' ParameterType
@@ -264,7 +264,6 @@ ParameterLabel ::=
   | Identifier                  ;; 按值；类型带符号时为借用
   | 'sink' '(' Identifier ')'   ;; 按值：被调用方拥有该实参
   | 'comptime' '(' Identifier ')' ;; 仅限编译期的参数
-  | 'quote' '(' Identifier ')'  ;; 宏参数（接收 AST）
 ParameterType ::=
   | Type                        ;; 按值：复制（Copy）或移动
   | '&' Type                    ;; 对调用方值的只读借用

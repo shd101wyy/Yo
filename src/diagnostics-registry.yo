@@ -27,6 +27,7 @@ json :: import("std/encoding/json");
   E_CALL_SYNTAX,
   E_DELETED_SPELLING,
   E_COMPOUND_ASSIGNMENT,
+  E_MACRO_SIGNATURE,
   E_VARIABLE_NOT_FOUND,
   E_ENUM_VARIANT_NOT_FOUND,
   E_MODULE_FIELD_NOT_FOUND,
@@ -308,6 +309,21 @@ registry_entries :: (fn() -> ArrayList(Explain))({
       "main :: (fn() -> unit)({\n  (mut(x) : i32) = i32(4);\n  x = (x + i32(1));\n  _y := x;\n});\nexport(main);\n",
       "`x = (x + i32(1))` assigns the sum; `+=` is not an operator.",
       "`x = (x + i32(1))` 赋值为和；`+=` 不是运算符。"
+    )
+  );
+  out.push(
+    _mk_explain(
+      E_MACRO_SIGNATURE,
+      "a function cannot take or return code",
+      "函数不能接收或返回代码",
+      "No function receives an argument as unevaluated code or returns code that replaces its call: `quote(x) : Expr` and `-> unquote(Expr)` are not function signatures.",
+      "没有函数能以未求值的代码作为参数，也没有函数能返回替换自身调用的代码：`quote(x) : Expr` 和 `-> unquote(Expr)` 不是函数签名。",
+      "A function receives values and returns a value. The code that runs is the code in the file: no function takes its argument as syntax (`quote(x) : Expr`, also written `:(x)`, and `...(quote(xs))` for a variadic) or returns syntax that replaces its call (`-> unquote(...)`, or `-> quote(...)` on the result). Each is this error, at the piece written. What to write instead: a function, for a value computed from its arguments; a closure parameter, or a `cond` or `match` arm at the call site, for an operand that is evaluated only when it is needed, since an arm runs only when it is chosen; and a builtin added to the compiler with a plan, for a new control form. `if(...)`, `for(...)` and `try(...)` are such builtins.",
+      "函数接收值并返回一个值。运行的代码就是文件里写的代码：没有函数以语法形式接收参数（`quote(x) : Expr`，也可写作 `:(x)`，可变参数写作 `...(quote(xs))`），也没有函数返回替换自身调用的语法（`-> unquote(...)`，或结果位置上的 `-> quote(...)`）。每种写法都在所写之处报此错误。替代写法：需要根据参数计算一个值时，写函数；需要操作数只在用到时才求值时，写闭包参数，或在调用处写 `cond` 或 `match` 的分支（分支只在被选中时才运行）；需要新的控制形式时，按计划在编译器中新增内建。`if(...)`、`for(...)` 和 `try(...)` 就是这样的内建。",
+      "double :: (fn(quote(x) : Expr) -> unquote(Expr))(\n  quote((unquote(x) + unquote(x)))\n);\nexport(double);\n",
+      "double :: (fn(x : i32) -> i32)(x + x);\nexport(double);\n",
+      "`double` is an ordinary function: it takes a value and returns one. The `quote(x) : Expr` parameter tries to make it a macro that receives code and returns code.",
+      "`double` 是一个普通函数：接收一个值并返回一个值。`quote(x) : Expr` 参数试图把它写成接收代码并返回代码的宏。"
     )
   );
   out.push(

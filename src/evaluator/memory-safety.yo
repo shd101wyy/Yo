@@ -209,8 +209,8 @@ ownership_builtin_error_message :: (fn(builtin : &String, place : &String) -> St
 
 To share a value, call 'Rc.clone(h)' or 'x.clone()'. These builtins are the compiler's own lowering of copies and drops; a file that genuinely needs one declares 'pragma(Pragma.AllowUnsafe);'.`
 );
-/// Is this module path a compiler-synthesized expansion (macro, derive,
-/// prelude desugaring)? Such URIs are tagged `auto-generated://...`.
+/// Is this module path a compiler-synthesized expansion (a derive rule's
+/// output, a builtin's lowering)? Such URIs are tagged `auto-generated://...`.
 is_auto_generated_expansion :: (fn(module_path : &Option(String)) -> bool)(
   match(
     module_path,
@@ -226,13 +226,6 @@ is_auto_generated_expansion :: (fn(module_path : &Option(String)) -> bool)(
 is_compiler_synthesized_code :: (fn(module_path : &Option(String)) -> bool)(
   is_auto_generated_expansion(module_path) && match(module_path, .Some(mp) => !mp.starts_with(COMPTIME_STRING_CODE_PATH), .None => false)
 );
-/// Is the module path permitted to DEFINE macros (`quote(...)` parameters
-/// / `unquote(...)` return types)? True if the file declared
-/// `pragma(Pragma.AllowMacroDef);`, OR the code is compiler-synthesized
-/// (`auto-generated://` inherits the privileged caller's policy, same as
-/// the unsafe gate). The standard library has no exemption: each std file
-/// that defines a macro declares the pragma like any other file
-/// (plans/reference/MACRO_POLICY.md Part 2).
 /// Lexically absolutize a path for the std-prefix comparison below: strip a
 /// `file://` scheme, then absolutize. Purely lexical — no symlink
 /// resolution — matching how the loaders build std module URIs (a join on
@@ -566,7 +559,8 @@ reject_reserved_definition :: (fn(tok : &Token, ctx : &EvalContext, exn : Except
 /// (`<std>/../src/`), the repository's own build file and scripts
 /// (`<std>/../build.yo`, `<std>/../scripts/`, e.g. `scripts/build-site.yo` in
 /// the release job), a fetched dependency in the store
-/// (`.../store/sha256/...`) and macro expansions. std is NOT exempt: its half
+/// (`.../store/sha256/...`) and compiler-synthesized code
+/// (`auto-generated://`). std is NOT exempt: its half
 /// of Generation B (v0.2.71, `plans/archive/VBD_RELEASE_SCHEDULE.md` §5c
 /// decision 18) marked every written std binding, so a std local that is
 /// written must be `mut`. The module-level rules (E0917 on a global, E0916)
@@ -598,18 +592,6 @@ is_global_mut_rule_exempt :: (fn(mp : &String, std_path : &String) -> bool)(
     }
   )
 );
-is_macro_def_capable_file :: (fn(module_path : &Option(String)) -> bool)(
-  match(
-    module_path,
-    .None => false,
-    .Some(mp) => {
-      if(mp.starts_with(String.from("auto-generated://")), {
-        return(true);
-      });
-      file_has_pragma(Option(String).Some(mp.clone()), Pragma.AllowMacroDef)
-    }
-  )
-);
 /// May code in this module HOLD a raw pointer value (bind, pass, store or
 /// return one — not only dereference it)? True for unsafe-capable files
 /// (`pragma(Pragma.AllowUnsafe)`), for compiler-synthesized expansions
@@ -636,7 +618,7 @@ is_pointer_value_capable_file :: (fn(module_path : &Option(String), std_path : &
 /// std/prelude.yo's runtime/comptime operator pairing (`(-)`/`(!)`/`(~)`
 /// modules, `Call :: (neg, comptime_neg)`), so only the prelude itself —
 /// plus compiler-synthesized `auto-generated://` code, which inherits the
-/// privileged caller's policy like the unsafe and macro gates — passes.
+/// privileged caller's policy like the unsafe gate — passes.
 /// See plans/reference/FUNCTION_OVERLOADING_POLICY.md.
 is_overload_set_capable_file :: (fn(module_path : &Option(String), std_path : &String) -> bool)(
   is_prelude_or_generated_file(module_path, std_path)
@@ -751,7 +733,6 @@ export(
   is_implicitly_unsafe_capable_file,
   is_auto_generated_expansion,
   is_compiler_synthesized_code,
-  is_macro_def_capable_file,
   is_global_mut_rule_exempt,
   is_pointer_value_capable_file,
   is_overload_set_capable_file,
