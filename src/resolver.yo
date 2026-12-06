@@ -2,7 +2,7 @@
 //! §4.3): from the root `yo.toml`, walk the dependency graph — reading each
 //! fetched package's own manifest — decide one ref per package that satisfies
 //! EVERY requirement on it, fetch the trees into the global cache, and
-//! produce the `yo.lock` v2 the compiler resolves imports through.
+//! produce the `yo.lock` v3 the compiler resolves imports through.
 //!
 //! Versions are git tags `vX.Y.Z`; a `version` requirement is a Cargo range
 //! (`^1.2.3` = bare `1.2.3`, `~1.2`, `=1.2.3`, `>=1, <2`, `*`, `1.*`), and a
@@ -25,7 +25,7 @@
 { ArrayList } :: import("std/collections/array-list");
 { replace } :: import("std/mem");
 { RefCell } :: import("std/sync/refcell");
-{ ensure_cache_layout } :: import("./cache.yo");
+{ ensure_cache_layout, is_v2_integrity } :: import("./cache.yo");
 { fetch_package, git_command, git_remote_url, read_tags_index, write_tags_index, record_project } :: import("./fetch.yo");
 {
   LockEntry,
@@ -910,7 +910,11 @@ ResolveOptions :: struct(
   quiet : bool,
   /// Re-fetch a stored tree that no longer hashes to its name (`yo install`)
   /// instead of failing with E1504 (`yo build`) — `fetch_package`'s `repair`.
-  repair_store : bool
+  repair_store : bool,
+  /// Re-hash a v2 lock's trees with the yo1 hash, so the lock is written as
+  /// v3 (`yo install`, `yo update`); `yo build` and `--locked` keep verifying
+  /// the v2 hashes instead and leave the file alone.
+  rewrite_v2_lock : bool
 );
 derive(ResolveOptions, Clone);
 /// One package of the graph while it is being resolved: an element of
@@ -935,6 +939,7 @@ _Package :: struct(
   ref_text : String,
   commit : String,
   integrity : String,
+  size : i64,
   /// The names of the package's own (non-dev) dependencies, once expanded.
   dependencies : ArrayList(String),
   /// The `dir` whose manifest was last expanded ("" = never).
@@ -1061,6 +1066,7 @@ _add_requirement :: (
         ref_text : String.new(),
         commit : String.new(),
         integrity : String.new(),
+        size : i64(0),
         dependencies : ArrayList(String).new(),
         expanded_dir : String.new()
       );
@@ -1341,7 +1347,10 @@ _resolve_package :: (
     });
     from_lock := (reuse && (old_ref == ref_text));
     locked_commit := if(from_lock, Option(String).Some(old_commit.clone()), Option(String).None);
-    expected_integrity := if(from_lock, Option(String).Some(old_integrity.clone()), Option(String).None);
+    // A v2 hash is recomputed as yo1 at the locked commit when the lock is
+    // being rewritten; otherwise the tree is checked against it.
+    rehash_v2 := (is_v2_integrity(&old_integrity) && state.*.options.rewrite_v2_lock && !state.*.options.locked);
+    expected_integrity := if(from_lock && !rehash_v2, Option(String).Some(old_integrity.clone()), Option(String).None);
     fetched := try(
       e.await(
         fetch_package(
@@ -1367,11 +1376,13 @@ _resolve_package :: (
     w_ref := ref_text.clone();
     w_commit := fetched.commit.clone();
     w_integrity := fetched.integrity.clone();
-    state.*.packages.with_mut({ pi, chosen, w_ref, w_commit, w_integrity, new_dir }(ps) => {
+    w_size := fetched.size;
+    state.*.packages.with_mut({ pi, chosen, w_ref, w_commit, w_integrity, w_size, new_dir }(ps) => {
       ps(pi).chosen = Option(ChosenRef).Some(chosen);
       ps(pi).ref_text = w_ref;
       ps(pi).commit = w_commit;
       ps(pi).integrity = w_integrity;
+      ps(pi).size = w_size;
       ps(pi).dir = new_dir;
     });
     try(_expand_package(&state, pi));
@@ -1420,6 +1431,7 @@ _vh_lock_of_packages :: (fn(ps : &ArrayList(_Package)) -> LockFile)({
           source : if(p.is_path, path_source(p.lock_path.clone()), git_source(p.url.clone(), p.ref_text.clone())),
           commit : p.commit.clone(),
           integrity : p.integrity.clone(),
+          size : p.size,
           dependencies : deps
         )
       );

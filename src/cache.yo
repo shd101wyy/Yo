@@ -9,7 +9,7 @@
 //! Cache structure (plans/archive/BUILD_AND_DEPENDENCY_SYSTEM_REDESIGN.md §4.4):
 //! ```
 //!   <cache_root>/
-//!     store/sha256/<64 hex>/   — one extracted package tree per content hash
+//!     store/sha256/<64 hex>/   — one extracted package tree per content hash (yo1-sha256-<hex>)
 //!     store/sha256/<64 hex>.verified — written after a full hash confirmed the tree
 //!     git/<sha256(url)>.git/   — bare mirrors of the remotes, fetched on demand
 //!     index/<sha256(url)>.tags — the last `git ls-remote --tags` answer per remote
@@ -18,7 +18,7 @@
 //!     versions/                — versioned Yo installations (<version>/)
 //! ```
 //!
-//! A package tree is named by the hash of its normalized contents
+//! A package tree is named by the hash of its contents
 //! (`fetch.compute_content_hash`, the lock's `integrity`), so the same tree
 //! reached through two names or two commits is stored once, and a tree whose
 //! contents drift no longer answers to its name.
@@ -77,8 +77,27 @@ get_global_cache_dir :: (fn() -> String)({
 get_context_dir :: (fn(cache_root : &String) -> String)(
   Path.new(cache_root).join(Path.new(String.from("context"))).to_string()
 );
-/// The lock's `integrity` values start with this; the store strips it.
-INTEGRITY_PREFIX :: "sha256-";
+/// The lock's `integrity` values start with this (`fetch.compute_content_hash`,
+/// the yo1 tree hash of lock v3); the store names the tree by the hex after it.
+INTEGRITY_PREFIX :: "yo1-sha256-";
+/// A lock v2 `integrity` (the hash before yo1). Read, and verified with
+/// `fetch.compute_v2_content_hash`, only while the seed writes v2 locks: the
+/// repository's own `yo.lock` stays v2 until `SEED_VERSION` reads v3
+/// (plans/backlog/PACKAGE_SOURCES_AND_MIRRORS.md, stage 1 item 1).
+V2_INTEGRITY_PREFIX :: "sha256-";
+/// Is `integrity` a lock v2 value (`sha256-…`, not `yo1-sha256-…`)?
+is_v2_integrity :: (fn(integrity : &String) -> bool)(
+  integrity.starts_with(V2_INTEGRITY_PREFIX)
+);
+/// The hex digest of a `yo1-sha256-<hex>` or v2 `sha256-<hex>` value, or
+/// `.None` for any other value.
+integrity_hex :: (fn(integrity : &String) -> Option(String))(
+  cond(
+    integrity.starts_with(INTEGRITY_PREFIX) => Option(String).Some(integrity.substring(String.from(INTEGRITY_PREFIX).len(), integrity.len())),
+    is_v2_integrity(integrity) => Option(String).Some(integrity.substring(String.from(V2_INTEGRITY_PREFIX).len(), integrity.len())),
+    true => Option(String).None
+  )
+);
 /// `<cache_root>/store/sha256` — the package trees, one directory per hash.
 get_store_dir :: (fn(cache_root : &String) -> String)(
   cache_root.concat(String.from("/store/sha256"))
@@ -98,16 +117,17 @@ _is_lower_hex :: (fn(s : &String) -> bool)({
   });
   true
 });
-/// The store directory of the tree whose lock `integrity` is `sha256-<64 hex>`
-/// (`<cache_root>/store/sha256/<hex>`), or what is wrong with the value.
+/// The store directory of the tree whose lock `integrity` is
+/// `yo1-sha256-<64 hex>` (or a v2 `sha256-<64 hex>`):
+/// `<cache_root>/store/sha256/<hex>`, or what is wrong with the value.
 /// Pure path arithmetic — the manifest resolver computes it synchronously from
 /// `yo.lock`; the fetcher writes into it.
 store_tree_dir :: (fn(cache_root : &String, integrity : &String) -> Result(String, String))({
-  prefix := String.from(INTEGRITY_PREFIX);
-  if(!integrity.starts_with(prefix.clone()), {
-    return(Result(String, String).Err(`integrity "${integrity}" does not start with "${INTEGRITY_PREFIX}"`));
-  });
-  hex := integrity.substring(prefix.len(), integrity.len());
+  hex := match(
+    integrity_hex(integrity),
+    .Some(h) => h,
+    .None => return(Result(String, String).Err(`integrity "${integrity}" does not start with "${INTEGRITY_PREFIX}"`))
+  );
   if((hex.len() != usize(64)) || !_is_lower_hex(hex.clone()), {
     return(Result(String, String).Err(`integrity "${integrity}" is not "${INTEGRITY_PREFIX}" followed by 64 lowercase hex digits`));
   });
@@ -245,6 +265,9 @@ get_install_version_dir :: (fn(version : &String) -> Option(String))(
 export(
   get_global_cache_dir,
   INTEGRITY_PREFIX,
+  V2_INTEGRITY_PREFIX,
+  is_v2_integrity,
+  integrity_hex,
   get_store_dir,
   get_context_dir,
   store_tree_dir,
