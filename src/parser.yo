@@ -1854,14 +1854,19 @@ impl(
       .None => return(.Err(dyn(Box.new(make_parse_error_raw(&self.module_path.*, `unexpected end of input`))))),
       .Some(t) => t
     );
+    // The Atom arms clone `tok` instead of moving it. An arm that moves a
+    // local of the enclosing function makes a `try` in a sibling arm drop it
+    // twice on its error path (the codegen of the v0.2.84 seed that builds this
+    // tree, issues/2026-12-06-a-try-in-a-cond-arm-drops-a-local-twice-when-a-sibling-arm-moves-it.md),
+    // and this function's error path is every parse error.
     cond(
       // Atom kinds
       ((tok.*.kind == TokenKind.Identifier) || (tok.*.kind == TokenKind.Operator) || (tok.*.kind == TokenKind.Bool) || (tok.*.kind == TokenKind.Integer) || (tok.*.kind == TokenKind.Float) || (tok.*.kind == TokenKind.StringLit) || (tok.*.kind == TokenKind.CharLit)) =>
-        .Ok(ParseResult(expr : Rc.new(AstExprNode.Atom(self.alloc_id(), tok)), index : (idx + usize(1)))),
+        .Ok(ParseResult(expr : Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(tok))), index : (idx + usize(1)))),
       (tok.*.kind == TokenKind.LParen) => .Ok(try(self.parse_paren_expr(idx))),
       (tok.*.kind == TokenKind.LBracket) => .Ok(try(self.parse_array_expr(idx))),
       (tok.*.kind == TokenKind.LCurlyBracket) => .Ok(try(self.parse_curly_bracket_expr(idx))),
-      (tok.*.kind == TokenKind.Dot) => .Ok(ParseResult(expr : Rc.new(AstExprNode.Atom(self.alloc_id(), tok)), index : (idx + usize(1)))),
+      (tok.*.kind == TokenKind.Dot) => .Ok(ParseResult(expr : Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(tok))), index : (idx + usize(1)))),
       (tok.*.kind == TokenKind.TemplateString) => .Ok(try(self.parse_template_string(&tok, idx))),
       true => return(.Err(dyn(Box.new(make_parse_error(&tok, `unexpected token: ${tok.*.value.*}`)))))
     )
@@ -2065,11 +2070,13 @@ impl(
           rhs_args := ArrayList(AstExpr).new();
           rhs_args.push(Rc.clone(primary_expr.*));
           rhs_args.push(rhs);
+          // The clone keeps `tok` this function's: a moved local makes the Dot
+          // arm's `try` error paths drop it twice (see parse_primary).
           .Ok(
             try(
               recur(
                 self,
-                Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(tok))), Rc.new(rhs_args), true, tok)),
+                Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(tok))), Rc.new(rhs_args), true, Rc.clone(tok))),
                 rhs_end
               )
             )
