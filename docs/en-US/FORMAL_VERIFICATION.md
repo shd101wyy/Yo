@@ -97,15 +97,20 @@ impl(
 );
 ```
 
-An impl method declaring **no** contracts of its own **inherits** the
-trait method's — they are registered onto the method value like declared
-ones, spelled with the method's own parameter names and return label (the
-trait's i-th parameter is the method's i-th). The method's body asserts
-them at run time like declared ones, on entry and on every return, so a
-call through the trait, a `Dyn` or a generic bound checks them too; its own
-verify task proves them against its body (a proof that needs the inherited
-`requires` genuinely fails without it). A method written as a closure
-literal and a trait's `?=` default inherit the same way.
+An `impl` method written as a function literal and declaring **no**
+contracts of its own **inherits** the trait method's — they are registered
+onto the method value like declared ones, spelled with the method's own
+parameter names and return label (the trait's i-th parameter is the method's
+i-th). The method's body asserts them at run time like declared ones, on
+entry and on every return, so a call through the trait, a `Dyn` or a generic
+bound checks them too; its own verify task proves them against its body (a
+proof that needs the inherited `requires` genuinely fails without it). A
+method written as a closure literal and a trait's `?=` default inherit the
+same way. A named function bound to the member does not inherit: as
+`get_impl` above, it declares the contract itself, and the variance
+obligations check that contract against the trait's. Binding a named
+function that declares none is an error (E0633), because nothing would check
+the member's contract.
 The variance obligations register as a synthetic
 `impl-variance@module:row:label` verify task — one assert per
 implication, over the impl's parameters with the return label as one

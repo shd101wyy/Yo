@@ -1,8 +1,8 @@
 # A contracted trait member bound to a named function that declares no clause
 
-**Kind:** design question: an open decision, not a defect.
+**Kind:** design question: a decision, not a defect.
 
-**Status:** OPEN. Found 2026-12-05 while fixing `issues/fixed/2026-12-05-an-inherited-trait-contract-is-not-asserted-at-run-time.md`.
+**Status:** DECIDED 2026-12-06: option 1, reject. Implemented as E0633 on `fix/inherited-contract-asserted`. Found 2026-12-05 while fixing `issues/fixed/2026-12-05-an-inherited-trait-contract-is-not-asserted-at-run-time.md`.
 
 ## The shape
 
@@ -27,3 +27,18 @@ Today, in a `verify`/`verify+` module, `register_impl_inheritance_task` plants t
 ## Recommendation
 
 Option 1. It is the explicit choice: the contract is written where the function is defined, and one function has one contract. Option 2 makes a call through the trait and a direct call of the same function behave differently. Option 3 leaves a contract that a caller assumes and nothing checks.
+
+## Decision (2026-12-06)
+
+Option 1, reject. A trait member that carries a contract may not be implemented by a named function that declares no clause: the trait's contract would be silently unasserted at run time, which is the hole of `issues/fixed/2026-12-05-an-inherited-trait-contract-is-not-asserted-at-run-time.md` by another spelling.
+
+It is E0633 at the `impl`'s member, for a concrete and for a generic `impl`, in every mode. The help names both repairs:
+
+- write the member as a function literal in the `impl`. A literal that declares no clause inherits the trait member's contract: its entry and every `return` assert it, and its own verify task proves its body against it;
+- declare the clause on the named function. Its own contract is asserted, and the variance obligations check it against the trait's.
+
+A named function that declares the clause itself stays accepted (`tests/spec/fixtures/valid/trait-variance.yo` is that shape).
+
+With the reject nothing plants a trait's clauses on a clause-less function any more: `register_impl_inheritance_task` and the synthetic `impl-inherits@…` task are deleted, with the contract-table hook that only the planting wrote through. A literal that declares no clause carries the inherited contract itself (`inherited_contract_for`).
+
+Tests: `tests/contracts-inherited.test.yo` (the rejected shape for a concrete and a generic `impl`, and a named function that declares the clause), the cli-case `tests/cli-cases/a-contracted-trait-member-bound-to-a-clause-less-named-function-is-e0633` (the diagnostic and its help), and the registry's example pair for E0633.

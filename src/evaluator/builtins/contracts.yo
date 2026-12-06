@@ -87,13 +87,12 @@
   trait_method_return_label,
   hook_func_requires,
   hook_func_ensures,
-  hook_func_return_label,
-  hook_register_func_contracts
+  hook_func_return_label
 } :: import("../values/type-trait-methods.yo");
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
-{ format_error_message, format_eval_failure, with_code } :: import("../../error.yo");
-{ E_SPEC_CONTEXT_CALL, E_GHOST_STATEMENT_FORM, E_LOGIC_LEMMA_FORM, E_ENSURES_ON_UNWINDING_INSTALLER } :: import("../../diagnostics.yo");
+{ format_error_message, format_eval_failure, format_error_message_with_help, with_code } :: import("../../error.yo");
+{ E_SPEC_CONTEXT_CALL, E_GHOST_STATEMENT_FORM, E_LOGIC_LEMMA_FORM, E_ENSURES_ON_UNWINDING_INSTALLER, E_TRAIT_MEMBER_WITHOUT_CONTRACT } :: import("../../diagnostics.yo");
 { display_module_path, canonical_module_path, debug_knob } :: import("../../utils.yo");
 { Exception } :: import("std/error");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
@@ -2416,181 +2415,59 @@ _all_inherited_clauses :: (fn(xs : &ArrayList(AstExpr)) -> bool)({
   });
   all
 });
-/// V6 task 1 (FORMAL_VERIFICATION.md): trait-contract INHERITANCE at impl
-/// registration. An impl method declaring NO contracts of its own inherits
-/// the trait method's, in two pieces:
-///   1. the trait's clauses are planted under the method FuncVal's id, so
-///      every later consumer — a dispatch call site's requires/ensures
-///      assumptions (`_callee_call_term` reads the callee FuncVal's id) —
-///      carries them. The lambda-written impl shape already gets this copy
-///      through its expected type's `origin_id` (anonymous-function.yo);
-///      this is the named/colon-pair twin.
-///   2. a SYNTHETIC verify task proves the impl's BODY against the trait's
-///      contracts — the method's own task registered at its application,
-///      BEFORE the impl statement ran, with no contracts to assume or
-///      prove.
-/// An earlier draft planted under the fn-TYPE EXPRESSION id, hoping the
-/// application's re-key would carry the clauses to the FuncVal — but the
-/// fn-type evaluation and the assert splice both RE-READ those tables by
-/// that id, so the planted clauses were evaluated inside the trait entry
-/// and tripped the env-sharing defect behind
-/// issues/fixed/trait-impl-method-contract-clauses-corrupt-operator-dispatch.md.
-/// The FuncVal id is never re-read by the evaluator — write-only, safe.
-/// (The lambda shape gets piece 1 from origin_id but not piece 2 — no body
-/// task exists for lambdas; pre-existing, recorded in the plan.)
-register_impl_inheritance_task :: (
+/// A trait member that carries a contract may not be implemented by a
+/// function that declares none (the decision recorded in
+/// issues/fixed/2026-12-05-a-trait-member-bound-to-a-clause-less-named-function.md).
+/// A function literal written in the `impl` entry inherits the member's
+/// clauses when it declares none of its own (`inherited_contract_for`): its
+/// entry and every `return` assert them, and its own verify task proves its
+/// body against them. A named function inherits nothing — its body is its
+/// direct callers' — so bound to a contracted member it would leave the
+/// contract with nothing that checks it. It declares the contract itself,
+/// and `register_impl_variance_task` checks that against the trait's.
+/// `receiver_name` and `trait_name` are `type_to_string`'s renderings, and
+/// `name_tok` the member's label in the `impl` entry.
+reject_clauseless_member_function :: (
   fn(
     trait_id : &String,
     label : &String,
-    method_val : &EvalValue,
-    fn_ty : &TypeValue,
+    member_val : &EvalValue,
+    val_expr : &AstExpr,
+    receiver_name : &String,
+    trait_name : &String,
     name_tok : &Token,
-    env : &Environment,
-    ctx : &mut EvalContext,
     exn : Exception
   ) -> unit
 )({
-  if(!_is_verify_target(&name_tok.*.*.module_path.*), {
-    return(());
-  });
-  __mode := resolve_verify_mode(&name_tok.*.*.module_path.*);
-  if((__mode != "verify") && (__mode != "verify+"), {
-    return(());
-  });
   __t_reqs := trait_method_requires(trait_id.clone(), label.clone());
   __t_enss := trait_method_ensures(trait_id.clone(), label.clone());
   if((__t_reqs.len() == usize(0)) && (__t_enss.len() == usize(0)), {
     return(());
   });
   match(
-    method_val,
-    Rc(.FuncVal(__inh_fvd, _)) => {
-      __fid := __inh_fvd.*.*.func_id.clone();
-      // The impl method declares its own contracts (or already inherits via
-      // the lambda origin-copy — the trait's own nodes, indistinguishable
-      // and needing no inheritance): variance governs, nothing to plant.
+    member_val,
+    Rc(.FuncVal(__cl_fvd, _)) => {
+      __fid := __cl_fvd.*.*.func_id.clone();
+      // The function declares the contract (or inherited it): accepted.
       if((hook_func_requires(__fid.clone()).len() > usize(0)) || (hook_func_ensures(__fid.clone()).len() > usize(0)), {
         return(());
       });
-      __t_ret := trait_method_return_label(trait_id.clone(), label.clone());
-      // 1. Plant the trait's clauses under the FuncVal id (dispatch sites).
-      hook_register_func_contracts(
-        __fid.clone(),
-        trait_method_requires(trait_id.clone(), label.clone()),
-        trait_method_ensures(trait_id.clone(), label.clone()),
-        __t_ret.clone()
+      bound := cond(
+        ast_expr_is_atom(val_expr) => `, \`${ast_expr_text(val_expr).*}\`,`,
+        true => String.new()
       );
-      // 2. The synthetic body-proof task. Params from the method's
-      // registered fn type; the RETURN LABEL is NOT a param — the runner
-      // binds it to the walked body value before proving the ensures.
-      (p_names : ArrayList(String)) = ArrayList(String).new();
-      (p_types : ArrayList(TypeValue)) = ArrayList(TypeValue).new();
-      ret_ty := Rc.new(TypeValueNode.Unit);
-      match(
-        fn_ty,
-        Rc(.Func({ meta : __ihm, param_types : __ihpt, result : __ihres })) => {
-          (pih : usize) = usize(0);
-          while(pih < __ihpt.len(), {
-            match(
-              slot_pointee_at(&__ihpt.*, pih),
-              .Some(pt) => {
-                p_types.push(pt.clone());
-                p_names.push(
-                  match(
-                    __ihm.*.*.param_labels.get(pih),
-                    .Some(pl) => pl.clone(),
-                    .None => String.new()
-                  )
-                );
-              },
-              .None => ()
-            );
-            pih = (pih + usize(1));
-          });
-          ret_ty = t_slot_pointee(&__ihres.*);
-        },
-        _ => ()
-      );
-      pred_env := Rc.clone(env);
-      pred_env.push_frame(false);
-      (bih : usize) = usize(0);
-      while(bih < p_names.len(), {
-        __pn := match(p_names.get_cloned(bih), .Some(x) => x, .None => String.new());
-        __pt := match(p_types.get_cloned(bih), .Some(x) => x, .None => t_unit());
-        if(__pn.len() > usize(0), {
-          add_variable_to_env(
-            &pred_env,
-            __pn.clone(),
-            __pt.clone(),
-            Option(EvalValue).Some(create_unknown_val(__pt.clone())),
-            false,
-            false,
-            false,
-            false,
-            name_tok
-          );
-        });
-        bih = (bih + usize(1));
-      });
-      match(
-        &__t_ret,
-        .Some(rl) => {
-          add_variable_to_env(
-            &pred_env,
-            rl.clone(),
-            ret_ty.clone(),
-            Option(EvalValue).Some(create_unknown_val(ret_ty.clone())),
-            false,
-            false,
-            false,
-            false,
-            name_tok
-          );
-        },
-        .None => ()
-      );
-      evh_reqs := ArrayList(AstExpr).new();
-      (vh : usize) = usize(0);
-      while(vh < __t_reqs.len(), {
-        match(
-          __t_reqs.get_cloned(vh),
-          .Some(p) => evh_reqs.push(evaluated_for_verify(clone_expr_fresh_ids(p.clone()), &pred_env, ctx, exn)),
-          .None => ()
-        );
-        vh = (vh + usize(1));
-      });
-      evh_enss := ArrayList(AstExpr).new();
-      (vh2 : usize) = usize(0);
-      while(vh2 < __t_enss.len(), {
-        match(
-          __t_enss.get_cloned(vh2),
-          .Some(p) => evh_enss.push(evaluated_for_verify(clone_expr_fresh_ids(p.clone()), &pred_env, ctx, exn)),
-          .None => ()
-        );
-        vh2 = (vh2 + usize(1));
-      });
-      pred_env.pop_frame();
-      register_verify_task(
-        VerifyTask(
-          fn_id : `impl-inherits@${display_module_path(&name_tok.*.*.module_path.*)}:${name_tok.*.*.row.to_string()}:${label}`,
-          func_id : __fid.clone(),
-          module_path : name_tok.*.*.module_path.*.clone(),
-          // The FuncVal's body: `wrap_function_body_with_contracts`
-          // returned it UNCHANGED at the application (no contracts were
-          // registered under the fn-type expression id then — and verify
-          // mode suppresses the splice regardless), so this is the raw
-          // body whose ExprInfo the def-time trial stamped.
-          body : __inh_fvd.*.*.body.clone(),
-          param_names : p_names,
-          param_types : p_types,
-          result_type : ret_ty,
-          requires_exprs : evh_reqs,
-          ensures_exprs : evh_enss,
-          return_label : __t_ret,
-          table : ctx.expr_info_table.clone(),
-          mode : __mode.clone(),
-          func_val : Rc.clone(method_val.*),
-          requires_enforced : ArrayList(bool).new()
+      exn.throw(
+        dyn(
+          Box.new(
+            with_code(
+              format_error_message_with_help(
+                name_tok,
+                `Type "${receiver_name.*}" does not implement required trait "${trait_name.*}" as written: member "${label.*}" carries a contract, but the function bound to it${bound} declares none, so nothing would check it`,
+                Option(String).Some(`write the member as a function literal in the \`impl\`, which inherits the trait member's contract, or declare that contract on the function`)
+              ),
+              E_TRAIT_MEMBER_WITHOUT_CONTRACT
+            )
+          )
         )
       );
     },
@@ -2599,9 +2476,8 @@ register_impl_inheritance_task :: (
   ()
 });
 /// Whether two predicate lists are the SAME AST NODES in the same order
-/// (node-id identity) — true when one side is an inheritance planting or
-/// lambda origin-copy of the other, i.e. not independently declared
-/// contracts.
+/// (node-id identity) — true when one side is a lambda origin-copy of the
+/// other, i.e. not independently declared contracts.
 _same_expr_ids :: (fn(a : &ArrayList(AstExpr), b : &ArrayList(AstExpr)) -> bool)(
   cond(
     (a.len() != b.len()) => false,
@@ -3076,10 +2952,11 @@ _conj_exprs :: (fn(preds : &ArrayList(AstExpr), tok : &Token) -> AstExpr)({
 /// predicates must use the impl's parameter and label SPELLINGS; a
 /// mismatch fails loudly in the walk (`unbound runtime name '<p>'`),
 /// which is the honest diagnostic for now. INHERITED contracts are
-/// skipped by node-id identity: an inheritance planting (or the lambda
-/// origin-copy) puts the trait's OWN AST nodes under the FuncVal id, so
-/// both implications would be reflexive — nothing to check (the body
-/// proof is the inherit task's job).
+/// skipped: a literal that declares no clause of its own carries the
+/// trait's clauses (the lambda origin-copy's own nodes, or
+/// `inherited_contract_clauses`' renaming of them), so both implications
+/// would be reflexive — nothing to check (the body proof is the literal's
+/// own task's job).
 register_impl_variance_task :: (
   fn(
     trait_id : &String,
@@ -3109,9 +2986,9 @@ register_impl_variance_task :: (
   if((__i_reqs.len() == usize(0)) && (__i_enss.len() == usize(0)), {
     return(());
   });
-  // INHERITED (this registration's planting, or the lambda origin-copy):
-  // the impl's predicate nodes ARE the trait's own — both implications
-  // reflexive; the body proof is the inherit task's job.
+  // INHERITED (the lambda origin-copy): the impl's predicate nodes ARE the
+  // trait's own — both implications reflexive; the body proof is the
+  // literal's own task's job.
   if(_same_expr_ids(__i_reqs.clone(), __t_reqs.clone()) && _same_expr_ids(__i_enss.clone(), __t_enss.clone()), {
     return(());
   });
@@ -4768,7 +4645,7 @@ export(
   register_verify_task,
   evaluated_for_verify,
   take_verify_tasks,
-  register_impl_inheritance_task,
+  reject_clauseless_member_function,
   prepare_callsite_contracts,
   callsite_contracts_for,
   register_specialized_base,

@@ -49,6 +49,11 @@ impl(
 /// Takes the `?=` default.
 _InhTicker :: struct(b : i64);
 impl(_InhTicker, Ticker(base : (fn(self : &Self) -> i64)(self.b)));
+/// A named function that declares the member's contract.
+_InhNamed :: (fn(self : i32, floor : i64, ensures(t >= floor)) -> (t : i64))(floor);
+impl(i32, Clock(now : _InhNamed));
+/// A generic impl, for the rejected shape.
+_InhBox :: (fn(comptime(T) : Type) -> comptime(Type))(struct(v : T));
 
 _inh_through_dyn :: (fn(clock : &Dyn(Clock), floor : i64) -> i64)(clock.now(floor));
 _inh_through_bound :: (fn(generic(H : Type), clock : &H, floor : i64, where(H <: Clock)) -> i64)(clock.now(floor));
@@ -85,4 +90,24 @@ test("an inherited requires and an early return under an inherited ensures", {
 test("a trait's ?= default owes the member's clause and keeps it", {
   t := _InhTicker(b : i64(5));
   assert(t.next(i64(10)) == i64(15), "default");
+});
+
+test("a named function that declares the member's contract implements it", {
+  (c : i32) = i32(0);
+  assert(c.now(i64(5)) == i64(5), "a named function with the clause");
+});
+
+// A trait member that carries a contract may not be bound to a named function
+// that declares none: nothing would assert it. A literal written in the `impl`
+// inherits the contract; a named function must declare it
+// (issues/fixed/2026-12-05-a-trait-member-bound-to-a-clause-less-named-function.md).
+test("a contracted trait member is not implemented by a function that declares no contract", {
+  comptime_expect_error({
+    _inh_clauseless :: (fn(self : u32, floor : i64) -> i64)(floor);
+    impl(u32, Clock(now : _inh_clauseless));
+  }, "member \"now\" carries a contract, but the function bound to it, `_inh_clauseless`, declares none, so nothing would check it");
+  comptime_expect_error({
+    _inh_gen :: (fn(generic(T : Type), self : &_InhBox(T), floor : i64) -> i64)(floor);
+    impl(generic(T : Type), _InhBox(T), Clock(now : _inh_gen));
+  }, "member \"now\" carries a contract, but the function bound to it, `_inh_gen`, declares none, so nothing would check it");
 });

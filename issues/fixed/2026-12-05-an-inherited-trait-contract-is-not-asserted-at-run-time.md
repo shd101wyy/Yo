@@ -75,12 +75,12 @@ The clauses are fresh nodes spelled with the literal's names: a trait parameter 
 
 `verify+` now reports the implementation's own task (the subset failure keeps the asserts, which now exist), and `f2` stops with `ensures failed: t >= floor` before the division.
 
-## Not covered
+## The shape that cannot inherit
 
-A member bound to a named function that declares no clause (`impl(i32, Clock(now : now_impl))`) is not a literal the trait entry evaluates: its body is shared with direct calls. In `verify`/`verify+` the inheritance task still plants the trait's clauses on it and proves its body; nothing asserts them at run time. Recorded in `issues/questions/2026-12-05-a-trait-member-bound-to-a-clause-less-named-function.md`.
+A member bound to a named function that declares no clause (`impl(i32, Clock(now : now_impl))`) is not a literal the trait entry evaluates, so it cannot inherit: its body is shared with its direct callers. That shape is rejected with E0633. The named function declares the contract itself, or the member is written as a literal (`issues/fixed/2026-12-05-a-trait-member-bound-to-a-clause-less-named-function.md`).
 
 ## Tests
 
 - `tests/cli-cases/contracts-runtime-inherited`: eight programs, each compiled and run. An inheriting implementation called statically, through `&Dyn(Clock)`, from a `where(H <: Clock)` function, with an inherited `requires` under a renamed parameter, as a closure literal, as a `?=` default, and the `f2` shape under `verify+`: each stops at its contract's assert (before the fix all but one ran on, and `f2` divided by zero). An implementation that repeats the clause stops as before.
-- `tests/contracts-inherited.test.yo`: implementations that keep the inherited contract run through each way of calling them, with renamed parameters, a renamed or absent return label, an early return and a default.
+- `tests/contracts-inherited.test.yo`: implementations that keep the inherited contract run through each way of calling them, with renamed parameters, a renamed or absent return label, an early return and a default; a named function that declares the contract implements its member, and one that declares none is rejected, for a concrete and a generic `impl`.
 - `tests/internal/verifier-trait-variance.test.yo`: the `verify+` report names the implementation's own task.

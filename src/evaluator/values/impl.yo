@@ -95,7 +95,7 @@ pragma(Pragma.AllowUnsafe);
   owner_visible_from_current,
   visibility_report_enabled
 } :: import("./type-trait-methods.yo");
-{ register_impl_inheritance_task, register_impl_variance_task, inherited_contract_for } :: import("../builtins/contracts.yo");
+{ reject_clauseless_member_function, register_impl_variance_task, inherited_contract_for } :: import("../builtins/contracts.yo");
 { is_origin_kind, is_static_origin, some_t_bounds, FuncMeta, TypeValue, TypeValueNode, t_refine_inner, no_types, no_flags, shared_list, SharedList, fn_param_mut_ref_at, fn_param_by_value_at, slot_pointee_at, t_slot_pointee, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_result_is_ref, fn_result_origin_names, fn_param_slots, fn_param_in_result_origin, t_slot_is_borrow, t_origin_kind, t_origin_named, t_maybe_sized_kind, is_maybe_sized_kind, fn_result_slot, fn_result_composite_origin_names, fn_param_pointee_in_result_origin, t_slot_is_by_value, trait_t_body } :: import("../../types/definitions.yo");
 { type_to_string, type_key_epoch } :: import("../../types/string.yo");
 { t_unit, t_type, t_some_t, t_some_t_of_kind, t_usize, register_some_binder_kind, clear_some_binder_kind, generate_some_type_id, enum_phantom_positions } :: import("../../types/creators.yo");
@@ -5363,6 +5363,25 @@ _c3_eval_colon_pair :: (
       // and a recorded snapshot is shared between ExprInfos.
       st.env = expr_info_adopt_env(&fi);
       method_val := match(fi.value(), .Some(v) => v, .None => Rc.new(EvalValueNode.UnitVal));
+      // A trait member that carries a contract may not be bound to a named
+      // function that declares none: a literal written here has inherited the
+      // member's clauses, and anything else leaves them with nothing that
+      // asserts them (E0633). Checked before the member is registered, like
+      // the conformance errors above.
+      match(
+        current_trait_ty,
+        .Some(__cl_tt) => reject_clauseless_member_function(
+          &type_id_or_empty(&__cl_tt.*),
+          &method_name,
+          &method_val,
+          &val_expr,
+          &type_to_string(&st.receiver_ty),
+          &type_to_string(&__cl_tt.*),
+          &name_tok,
+          exn
+        ),
+        .None => ()
+      );
       // Make this field visible to later fields' `Self.X`
       // within the SAME trait entry. Only TYPE-valued fields
       // (associated types like `Output : u8`) — `Self.X` never
@@ -5484,30 +5503,17 @@ _c3_eval_colon_pair :: (
         });
       });
       // V6 task 1 (FORMAL_VERIFICATION.md): trait contracts at impl
-      // registration — INHERITANCE first (a clause-less impl method gets
-      // the trait's contracts planted under its FuncVal id for dispatch
-      // sites, plus a synthetic task proving its BODY against them), then
-      // VARIANCE (both sides carrying independently declared contracts
-      // prove trait.requires ⇒ impl.requires and impl.ensures ⇒
-      // trait.ensures). The inheritance planting makes the variance
-      // implications reflexive; the variance gate detects that by node-id
-      // identity and skips.
+      // registration — VARIANCE: both sides carrying independently declared
+      // contracts prove trait.requires ⇒ impl.requires and impl.ensures ⇒
+      // trait.ensures. A literal that inherited the trait's clauses makes
+      // both implications reflexive; the variance gate recognizes it and
+      // skips.
       match(
         current_trait_ty,
         .Some(__var_tt) => {
           match(
             Rc.clone(method_val),
             Rc(.FuncVal(__var_fvd, _)) => {
-              register_impl_inheritance_task(
-                type_id_or_empty(&__var_tt.*),
-                method_name.clone(),
-                &method_val,
-                &fi.ty(),
-                &name_tok,
-                &st.env,
-                ctx,
-                exn
-              );
               register_impl_variance_task(
                 type_id_or_empty(&__var_tt.*),
                 method_name.clone(),
@@ -5665,6 +5671,23 @@ _c2_eval_inner_field :: (
       // and a recorded snapshot is shared between ExprInfos.
       st.env = expr_info_adopt_env(&gfi);
       g_mval := match(gfi.value(), .Some(v) => v, .None => Rc.new(EvalValueNode.UnitVal));
+      // The generic-impl twin of Case 3's check, at the same place: a trait
+      // member that carries a contract may not be bound to a named function
+      // that declares none (E0633).
+      match(
+        &st.current_trait_ty,
+        .Some(g_cl_tt) => reject_clauseless_member_function(
+          &type_id_or_empty(&g_cl_tt.*),
+          &g_mname,
+          &g_mval,
+          &g_val_expr,
+          &type_to_string(&st.receiver_ty),
+          &type_to_string(&g_cl_tt.*),
+          ast_expr_token(&g_name_expr),
+          exn
+        ),
+        .None => ()
+      );
       // Make this field visible to later fields' `Self.X`. TYPE-valued
       // fields only — see the Case 3 counterpart.
       match(
