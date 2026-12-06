@@ -1,0 +1,265 @@
+//! `MemoryPool(T)`: a pool of equal slots for one type, Zig's
+//! `std.heap.MemoryPool`.
+//!
+//! ```yo
+//! pragma(Pragma.AllowUnsafe);
+//! { AllocError } :: import("std/allocator");
+//! { MemoryPool } :: import("std/heap/pool");
+//!
+//! Node :: struct(value : i64, next : ?*void);
+//!
+//! two_nodes :: (fn() -> Result(unit, AllocError))({
+//!   mut(pool) := MemoryPool(Node).new();
+//!   a := try(pool.create(Node(value : i64(1), next : .None)));
+//!   b := try(pool.create(Node(value : i64(2), next : .Some((*void)(a)))));
+//!   pool.destroy(b);
+//!   pool.destroy(a);
+//!   .Ok(())
+//! });
+//! ```
+//!
+//! - **No header per item.** A slot is `size_of(T)` bytes, at least a
+//!   pointer, aligned to `align_of(T)` and at least a pointer's alignment. A
+//!   free slot holds the link of the free list, so the pool keeps nothing
+//!   beside its items. Slots come in chunks from a backing allocator, the
+//!   `alloc` argument (the global allocator without it); each chunk carries
+//!   one small header and the backing allocator's owner prefix.
+//! - **`create` and `destroy` are O(1).** `create(v)` moves `v` into a free
+//!   slot and returns its address; `destroy(p)` drops the value in place and
+//!   puts the slot back at the head of the free list, so the next `create`
+//!   reuses it. A pointer from `create` stays valid until `destroy`, and
+//!   moving the pool does not move its items.
+//! - **Growth and exhaustion.** `new()` grows by chunks that double the
+//!   pool's capacity, 8 slots first. `bounded(n)` takes all `n` slots up
+//!   front and never grows. `create` returns `.Err(AllocError.OutOfMemory)`
+//!   when a bounded pool is full or the backing allocator refuses a chunk.
+//! - **Items die before the pool.** Dropping the pool while an item is live
+//!   panics; destroy every item first. The drop returns every chunk to the
+//!   backing allocator.
+//! - **Single-threaded.** `create` and `destroy` take `&mut self`. A pool
+//!   moves to another thread with its items when `T` is `Send`.
+//! - **Raw pointers.** Items are handed out as `*T`, so a file that uses the
+//!   pool needs `pragma(Pragma.AllowUnsafe);`. Passing `destroy` a pointer
+//!   that this pool's `create` did not return, or one already destroyed, is
+//!   undefined behaviour.
+//!
+//! ## Stability
+//!
+//! unstable — `plans/backlog/ZIG_STYLE_ALLOCATORS.md` A6. The pool is not an
+//! `Allocator` value yet: placing a `Box` in a pool waits for A1's
+//! `AllocOps` doors and the slot-table rule a stateful allocator follows
+//! (`plans/verdicts/VERDICTS-79.md` Q1).
+pragma(Pragma.AllowUnsafe);
+{ AllocError } :: import("../allocator");
+{ panic } :: import("../assert");
+// A free slot: its first word links to the next free slot.
+_FreeSlot :: struct(next : ?*void);
+derive(_FreeSlot, Copy, Clone);
+// The header at the start of every chunk: the next chunk, and this chunk's
+// size in bytes, which the backing allocator is told when the chunk is freed.
+_Chunk :: struct(next : ?*void, bytes : usize);
+derive(_Chunk, Copy, Clone);
+// The slots of a growable pool's first chunk; later chunks double the pool.
+_FIRST_CHUNK_SLOTS :: usize(8);
+// The capacity limit of a growable pool.
+_GROWS :: usize.MAX;
+/// A pool of equal slots for values of type `T` (see the module comment).
+MemoryPool :: (fn(comptime(T) : Type) -> comptime(Type))(
+  struct(
+    _free : ?*void,
+    _chunks : ?*void,
+    _capacity : usize,
+    _live : usize,
+    _limit : usize,
+    _backing : Allocator
+  )
+);
+// SAFETY: the pool owns its chunks and the items in them; no other value
+// reaches them except through the raw pointers `create` returned, whose use
+// is the caller's contract. Moving the pool to another thread moves its items.
+impl(generic(T : Type), where(T <: Send), MemoryPool(T), Send());
+impl(
+  generic(T : Type),
+  MemoryPool(T),
+  // The alignment of a slot: `T`'s, and at least a pointer's.
+  _slot_align : (fn() -> usize)(
+    cond(
+      (align_of(T) > align_of(_FreeSlot)) => align_of(T),
+      true => align_of(_FreeSlot)
+    )
+  ),
+  // The size of a slot: `T`'s, at least a pointer, rounded up to the slot's
+  // alignment.
+  _slot_size : (fn() -> usize)({
+    a := Self._slot_align();
+    raw := cond(
+      (size_of(T) > size_of(_FreeSlot)) => size_of(T),
+      true => size_of(_FreeSlot)
+    );
+    ((((raw + a) - usize(1)) / a) * a)
+  }),
+  // The bytes before a chunk's first slot: the header, rounded up to the
+  // slot's alignment.
+  _chunk_head : (fn() -> usize)({
+    a := Self._slot_align();
+    ((((size_of(_Chunk) + a) - usize(1)) / a) * a)
+  }),
+  // The alignment a chunk is allocated with.
+  _chunk_align : (fn() -> usize)(
+    cond(
+      (Self._slot_align() > align_of(_Chunk)) => Self._slot_align(),
+      true => align_of(_Chunk)
+    )
+  ),
+  /// An empty pool that grows on demand, its chunks in `alloc` (the global
+  /// allocator by default). Allocates nothing until the first `create`.
+  new : (fn((alloc : Option(Allocator)) ?= .None) -> Self)(
+    Self(
+      _free : .None,
+      _chunks : .None,
+      _capacity : usize(0),
+      _live : usize(0),
+      _limit : _GROWS,
+      _backing : alloc.unwrap_or(Allocator.global())
+    )
+  ),
+  /// A pool of exactly `capacity` slots, all taken from `alloc` (the global
+  /// allocator by default) now, in one chunk. It never grows: `create` on a
+  /// full pool is `.Err(AllocError.OutOfMemory)`. `.Err` here when the chunk
+  /// cannot be allocated.
+  bounded : (fn(capacity : usize, (alloc : Option(Allocator)) ?= .None) -> Result(Self, AllocError))({
+    mut(pool) := Self(
+      _free : .None,
+      _chunks : .None,
+      _capacity : usize(0),
+      _live : usize(0),
+      _limit : capacity,
+      _backing : alloc.unwrap_or(Allocator.global())
+    );
+    cond(
+      (capacity > usize(0)) => try(pool._add_chunk(capacity)),
+      true => ()
+    );
+    .Ok(pool)
+  }),
+  /// Move `value` into a free slot and return its address, growing the pool
+  /// when no slot is free. `.Err(AllocError.OutOfMemory)` when a bounded
+  /// pool is full or the backing allocator refuses a chunk; `value` is then
+  /// dropped.
+  create : (fn(self : &mut Self, value : T) -> Result(*T, AllocError))({
+    cond(
+      self._free.is_none() => try(self._grow()),
+      true => ()
+    );
+    match(
+      self._free,
+      .Some(slot) => {
+        // SAFETY: `slot` is a free slot of this pool; its first word is the
+        // free list's link.
+        self._free = unsafe((*_FreeSlot)(slot).*.next);
+        p := (*T)(slot);
+        // SAFETY: a free slot holds no value, so nothing is dropped.
+        unsafe(consume(p.* = value));
+        self._live = (self._live + usize(1));
+        .Ok(p)
+      },
+      .None => .Err(AllocError.OutOfMemory)
+    )
+  }),
+  /// Drop the value at `ptr` in place and return its slot to the pool.
+  /// `ptr` must come from this pool's `create` and not be destroyed yet.
+  destroy : (fn(self : &mut Self, ptr : *T) -> unit)({
+    cond(
+      (self._live == usize(0)) => panic("MemoryPool.destroy: no item of this pool is live"),
+      true => ()
+    );
+    // SAFETY: `ptr` holds a live value this pool handed out (the caller's
+    // contract).
+    unsafe(drop_in_place(ptr));
+    slot := (*_FreeSlot)(ptr);
+    // SAFETY: the slot is dead bytes now, at least a pointer wide and aligned.
+    unsafe(consume(slot.* = _FreeSlot(next : self._free)));
+    self._free = .Some((*void)(slot));
+    self._live = (self._live - usize(1));
+  }),
+  /// The items created and not yet destroyed.
+  live : (fn(self : &Self) -> usize)(self._live),
+  /// The slots the pool holds, live or free.
+  capacity : (fn(self : &Self) -> usize)(self._capacity),
+  // Add a chunk when no slot is free: double the capacity (8 slots first),
+  // up to the limit.
+  _grow : (fn(self : &mut Self) -> Result(unit, AllocError))({
+    room := (self._limit - self._capacity);
+    want := cond(
+      (self._capacity == usize(0)) => _FIRST_CHUNK_SLOTS,
+      true => self._capacity
+    );
+    cond(
+      (room == usize(0)) => .Err(AllocError.OutOfMemory),
+      true => self._add_chunk(cond((want < room) => want, true => room))
+    )
+  }),
+  // Take a chunk of `n` slots (`n > 0`) from the backing allocator and push
+  // its slots onto the free list, the lowest address at the head.
+  _add_chunk : (fn(self : &mut Self, n : usize) -> Result(unit, AllocError))({
+    head := Self._chunk_head();
+    size := Self._slot_size();
+    cond(
+      (n > ((usize.MAX - head) / size)) => .Err(AllocError.OutOfMemory),
+      true => {
+        bytes := (head + (n * size));
+        match(
+          self._backing.alloc(bytes, Self._chunk_align()),
+          .Some(c) => {
+            // SAFETY: `c` is a fresh block of `bytes` bytes, aligned for the
+            // header.
+            unsafe(consume((*_Chunk)(c).* = _Chunk(next : self._chunks, bytes : bytes)));
+            self._chunks = .Some(c);
+            base := (*u8)(c);
+            (mut(i) : usize) = n;
+            while(i > usize(0), {
+              i = (i - usize(1));
+              // SAFETY: slot `i` lies inside the chunk: `head + (i + 1) * size <= bytes`.
+              slot := (*_FreeSlot)(unsafe(base.add(head + (i * size))));
+              unsafe(consume(slot.* = _FreeSlot(next : self._free)));
+              self._free = .Some((*void)(slot));
+            });
+            self._capacity = (self._capacity + n);
+            .Ok(())
+          },
+          .None => .Err(AllocError.OutOfMemory)
+        )
+      }
+    )
+  })
+);
+impl(
+  generic(T : Type),
+  MemoryPool(T),
+  Drop(
+    /// Panics while an item is live; otherwise returns every chunk to the
+    /// backing allocator.
+    drop : (fn(self : &mut Self) -> unit)({
+      cond(
+        (self._live != usize(0)) =>
+          panic(&`MemoryPool dropped while items created from it are live (live items: ${self._live}). Destroy every item before the pool is dropped.`),
+        true => ()
+      );
+      while(self._chunks.is_some(), {
+        match(
+          self._chunks,
+          .Some(c) => {
+            // SAFETY: `c` is a chunk of this pool; its header is live.
+            chunk := unsafe((*_Chunk)(c).*);
+            self._chunks = chunk.next;
+            Allocator.free(.Some(c), chunk.bytes, Self._chunk_align());
+          },
+          .None => ()
+        );
+      });
+      self._free = .None;
+      self._capacity = usize(0);
+    })
+  )
+);
+export(MemoryPool);

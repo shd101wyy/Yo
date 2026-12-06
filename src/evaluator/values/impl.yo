@@ -25,6 +25,8 @@ pragma(Pragma.AllowUnsafe);
 { replace } :: import("std/mem");
 {
   AstExpr,
+  AstExprNode,
+  alloc_global_expr_id,
   ast_expr_token,
   ast_expr_text,
   ast_expr_id,
@@ -43,7 +45,7 @@ pragma(Pragma.AllowUnsafe);
   BK_TUPLE,
   is_maybe_sized_kind_spelling
 } :: import("../../expr.yo");
-{ ExprInfo, new_expr_info, expr_info_table_get, expr_info_table_set, lookup_trait_ctor_fid, lookup_trait_type_args, struct_effective_ctor_fid, take_active_where_trait_ids, restore_active_where_trait_ids, expr_info_adopt_env, some_resolution } :: import("../../expr-info.yo");
+{ ExprInfo, new_expr_info, expr_info_table_get, expr_info_table_set, lookup_trait_ctor_fid, lookup_trait_type_args, struct_effective_ctor_fid, take_active_where_trait_ids, restore_active_where_trait_ids, expr_info_adopt_env, some_resolution, mark_node_preevaluated, unmark_node_preevaluated } :: import("../../expr-info.yo");
 {
   Environment,
   Variable,
@@ -94,18 +96,18 @@ pragma(Pragma.AllowUnsafe);
   visibility_report_enabled
 } :: import("./type-trait-methods.yo");
 { register_impl_inheritance_task, register_impl_variance_task } :: import("../builtins/contracts.yo");
-{ is_origin_kind, is_static_origin, some_t_bounds, FuncMeta, TypeValue, TypeValueNode, t_refine_inner, no_types, no_flags, shared_list, SharedList, fn_param_mut_ref_at, fn_param_by_value_at, slot_pointee_at, t_slot_pointee, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_result_is_ref, fn_result_origin_names, fn_param_slots, fn_param_in_result_origin, t_slot_is_borrow, t_origin_kind, t_origin_named, t_maybe_sized_kind, is_maybe_sized_kind, fn_result_slot, fn_result_composite_origin_names, fn_param_pointee_in_result_origin, t_slot_is_by_value } :: import("../../types/definitions.yo");
+{ is_origin_kind, is_static_origin, some_t_bounds, FuncMeta, TypeValue, TypeValueNode, t_refine_inner, no_types, no_flags, shared_list, SharedList, fn_param_mut_ref_at, fn_param_by_value_at, slot_pointee_at, t_slot_pointee, t_slot_like, fn_param_is_mut_ref, fn_param_is_by_value, fn_param_mut_ref_flags, fn_result_is_ref, fn_result_origin_names, fn_param_slots, fn_param_in_result_origin, t_slot_is_borrow, t_origin_kind, t_origin_named, t_maybe_sized_kind, is_maybe_sized_kind, fn_result_slot, fn_result_composite_origin_names, fn_param_pointee_in_result_origin, t_slot_is_by_value, trait_t_body } :: import("../../types/definitions.yo");
 { type_to_string, type_key_epoch } :: import("../../types/string.yo");
 { t_unit, t_type, t_some_t, t_some_t_of_kind, t_usize, register_some_binder_kind, clear_some_binder_kind, generate_some_type_id, enum_phantom_positions } :: import("../../types/creators.yo");
-{ is_some_type, is_function_type, is_expr_type, is_type_hierarchy_type, is_future_trait_type, is_fn_trait_type, cell_handle_view } :: import("../../types/guards.yo");
+{ is_some_type, is_function_type, is_expr_type, is_type_hierarchy_type, is_future_trait_type, is_fn_trait_type, cell_handle_view, is_type_parameter_type } :: import("../../types/guards.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { is_implicitly_unsafe_capable_file, is_prelude_or_generated_file, is_std_module_path } :: import("../memory-safety.yo");
 { Substitution, subst_new, subst_add, subst_add_len_var, subst_set_self, substitute, _subst_clone } :: import("../../types/substitution.yo");
-{ get_all_some_types, fn_param_origins_narrower, type_mentions_some_type, is_bound_closure_identity, resolve_cell_chain, is_value_nominal_type, note_move_only_possible, bump_trait_impl_epoch, trait_impl_epoch, fn_param_is_ptr_borrow, type_is_sized, type_carries_origin, static_origin_marks_text } :: import("../../types/utils.yo");
+{ get_all_some_types, fn_param_origins_narrower, type_mentions_some_type, type_mentions_some_type_named, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, is_value_nominal_type, note_move_only_possible, bump_trait_impl_epoch, trait_impl_epoch, fn_param_is_ptr_borrow, type_is_sized, type_carries_origin, nominal_has_hidden_origin, static_origin_marks_text } :: import("../../types/utils.yo");
 { type_key, _tk_resolve_arg_slot, TYPE_IDENTITY_CACHE_CAP, type_identity_slot, type_identity_slot_holds, type_identity_cacheable, type_key_memo_check_enabled } :: import("../../types/type-key.yo");
 { stable_func_id, debug_knob, display_module_path, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, parse_raw_int } :: import("../../utils.yo");
-{ register_func_type } :: import("../../function-value.yo");
-{ EvalValue, EvalValueNode, FuncValData, create_type_value, create_unknown_val, lookup_enum_cfid, no_values, shared_values } :: import("../../value.yo");
+{ register_func_type, get_func_type } :: import("../../function-value.yo");
+{ EvalValue, EvalValueNode, FuncValData, create_type_value, create_unknown_val, lookup_enum_cfid, no_values, shared_values, lookup_type_ctor_value } :: import("../../value.yo");
 {
   EvalContext,
   copy_eval_context,
@@ -1588,11 +1590,17 @@ try_match_generic_impl :: (
     enforce_all_where : bool
   ) -> Option(ArrayList(TypeValue))
 )({
-  // 1. Resolve SomeT — if still unresolved, cannot match.
+  // 1. Resolve SomeT — if still unresolved, cannot match. An opaque value
+  // type (`is_opaque_value_type`: an `Impl(...)` result carrying its hidden
+  // concrete type) is no type parameter but a type of its own, known by its
+  // bounds alone: it is matched as itself, so a blanket
+  // `impl(generic(I), where(I <: Iterator), I, ...)` serves an
+  // `Impl(Iterator(...))` result while its hidden type's other impls stay
+  // out of reach.
   (resolved_concrete : TypeValue) = Rc.clone(concrete_type);
   if(is_some_type(concrete_type), {
     resolved := get_value_of_some_type_from_env(env, concrete_type);
-    if(is_some_type(&resolved), {
+    if(is_some_type(&resolved) && !is_opaque_value_type(&resolved), {
       return(Option(ArrayList(TypeValue)).None); // Unresolved type param — cannot match.
     });
     resolved_concrete = resolved;
@@ -4270,6 +4278,196 @@ get_generic_impl_doc_entries :: (
   });
   results
 });
+/// One `where(Self <: X)` constraint of a trait, read at an impl's receiver.
+/// The clause was evaluated with the trait's `Self` binder, so a
+/// parameterized trait applied to it holds the instantiation `A(Self)`, a
+/// different trait (its own id) from the `A(P)` that `P` implements. An
+/// instantiation is its constructor applied to its arguments
+/// (`lookup_trait_ctor_fid`, `lookup_trait_type_args`), so the constraint at
+/// `P` is that constructor applied again with `Self` replaced by `P`; an
+/// associated-type constraint (`Add(Self)(Output := Self)`) is kept, its
+/// types read at `P` likewise. A constraint that names `Self` nowhere, or
+/// whose constructor takes a non-type argument (recorded as a `unit`
+/// placeholder, so it cannot be applied again), is the constraint itself (`.None`).
+_self_constraint_at_receiver :: (
+  fn(
+    constraint : &TypeValue,
+    receiver : &TypeValue,
+    at : &AstExpr,
+    env : &Environment,
+    ctx : &mut EvalContext,
+    exn : Exception
+  ) -> Option(TypeValue)
+)({
+  self_name := String.from("Self");
+  (trait_id, atcl, atct) := match(
+    constraint,
+    Rc(.TraitT({ id : tid, assoc_constraint_labels : cl, assoc_constraint_types : ct })) => (tid.clone(), Rc.clone(cl), Rc.clone(ct)),
+    _ => return(Option(TypeValue).None)
+  );
+  args := match(lookup_trait_type_args(&trait_id), .Some(l) => l, .None => ArrayList(TypeValue).new());
+  (args_name_self : bool) = false;
+  (ni : usize) = usize(0);
+  while(ni < args.len(), ni = (ni + usize(1)), {
+    if(match(args.get_cloned(ni), .Some(t) => type_mentions_some_type_named(&t, &self_name), .None => false), {
+      args_name_self = true;
+    });
+  });
+  (assoc_name_self : bool) = false;
+  (ci : usize) = usize(0);
+  while(ci < atct.len(), ci = (ci + usize(1)), {
+    if(match(atct.get(ci), .Some(t) => type_mentions_some_type_named(&t, &self_name), .None => false), {
+      assoc_name_self = true;
+    });
+  });
+  if(!args_name_self && !assoc_name_self, {
+    return(Option(TypeValue).None);
+  });
+  // `Self` is bound by name at each frame level it occurs at.
+  mut(s) := subst_new();
+  self_occurrences := args.clone();
+  (oi : usize) = usize(0);
+  while(oi < atct.len(), oi = (oi + usize(1)), {
+    match(atct.get(oi), .Some(t) => self_occurrences.push(t), .None => ());
+  });
+  (si : usize) = usize(0);
+  while(si < self_occurrences.len(), si = (si + usize(1)), {
+    occ := match(self_occurrences.get_cloned(si), .Some(t) => t, .None => t_unit());
+    somes := get_all_some_types(&occ);
+    if(is_some_type(&occ), {
+      somes.push(Rc.clone(occ));
+    });
+    (sj : usize) = usize(0);
+    while(sj < somes.len(), sj = (sj + usize(1)), {
+      match(
+        somes.get_cloned(sj),
+        .Some(Rc(.SomeT({ name : sn, frame_level : sl }))) => if(sn == self_name, {
+          subst_add(&mut s, &self_name, sl, receiver);
+        }),
+        _ => ()
+      );
+    });
+  });
+  (base : TypeValue) = Rc.clone(constraint);
+  if(args_name_self, {
+    fid := match(lookup_trait_ctor_fid(&trait_id), .Some(f) => f, .None => return(Option(TypeValue).None));
+    ctor := match(lookup_type_ctor_value(&fid), .Some(v) => v, .None => return(Option(TypeValue).None));
+    ctor_fid := match(&ctor, Rc(.FuncVal(cfv, _)) => cfv.*.*.func_id.clone(), _ => return(Option(TypeValue).None));
+    ctor_params := fn_param_slots(&get_func_type(&ctor_fid));
+    if(ctor_params.len() != args.len(), {
+      return(Option(TypeValue).None);
+    });
+    (pi : usize) = usize(0);
+    while(pi < ctor_params.len(), pi = (pi + usize(1)), {
+      if(!match(ctor_params.get(pi), .Some(p) => is_type_parameter_type(&t_slot_pointee(&p)), .None => false), {
+        return(Option(TypeValue).None);
+      });
+    });
+    tok := ast_expr_token(at);
+    call_args := ArrayList(AstExpr).new();
+    arg_ids := ArrayList(usize).new();
+    (ai : usize) = usize(0);
+    while(ai < args.len(), ai = (ai + usize(1)), {
+      a := match(args.get_cloned(ai), .Some(t) => t, .None => return(Option(TypeValue).None));
+      arg_ty := substitute(&mut s, &a);
+      if(type_mentions_some_type_named(&arg_ty, &self_name), {
+        return(Option(TypeValue).None);
+      });
+      arg_id := alloc_global_expr_id();
+      arg_info := new_expr_info(env, t_type());
+      arg_info.set_value(Option(EvalValue).Some(create_type_value(&arg_ty)));
+      expr_info_table_set(&ctx.expr_info_table, arg_id, &arg_info);
+      call_args.push(Rc.new(AstExprNode.Atom(arg_id, synthetic_token(String.from("__yo_self_constraint_arg"), &env.module_path().*))));
+      arg_ids.push(arg_id);
+    });
+    callee_id := alloc_global_expr_id();
+    callee_info := new_expr_info(env, &get_func_type(&ctor_fid));
+    callee_info.set_value(Option(EvalValue).Some(ctor.clone()));
+    expr_info_table_set(&ctx.expr_info_table, callee_id, &callee_info);
+    call := Rc.new(AstExprNode.FnCall(alloc_global_expr_id(), Rc.new(AstExprNode.Atom(callee_id, synthetic_token(String.from("__yo_self_constraint_ctor"), &env.module_path().*))), Rc.new(call_args), false, tok));
+    mark_node_preevaluated(callee_id);
+    for(&arg_ids, id => mark_node_preevaluated(id.*));
+    ev := evaluate_expression_raw(&call, env, ctx, exn);
+    for(&arg_ids, id => unmark_node_preevaluated(id.*));
+    unmark_node_preevaluated(callee_id);
+    base = match(
+      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ev)),
+      .Some(ti) => match(ti.value(), .Some(Rc(.TypeVal((tv := Rc(.TraitT({ id : _ })))))) => Rc.clone(tv), _ => return(Option(TypeValue).None)),
+      .None => return(Option(TypeValue).None)
+    );
+  });
+  if(atcl.len() == usize(0), {
+    return(Option(TypeValue).Some(base));
+  });
+  at_types := ArrayList(TypeValue).new();
+  (ti : usize) = usize(0);
+  while(ti < atct.len(), ti = (ti + usize(1)), {
+    match(atct.get(ti), .Some(t) => at_types.push(substitute(&mut s, &t)), .None => ());
+  });
+  match(
+    &base,
+    Rc(.TraitT({ name : bn, body : bb, id : bid, is_concrete : bic })) => Option(TypeValue).Some(Rc.new(TypeValueNode.TraitT(bn.clone(), Rc.clone(bb), bid.clone(), bic.clone(), Rc.clone(atcl), shared_list(at_types)))),
+    _ => Option(TypeValue).None
+  )
+});
+/// `trait_ty` with its `where(Self <: …)` constraints read at the impl's
+/// receiver (`_self_constraint_at_receiver`), for the impl-site check. The
+/// trait itself when no constraint changes; otherwise a copy with the same
+/// id and members, used only by that check.
+_trait_at_receiver :: (
+  fn(
+    trait_ty : &TypeValue,
+    receiver : &TypeValue,
+    at : &AstExpr,
+    env : &Environment,
+    ctx : &mut EvalContext,
+    exn : Exception
+  ) -> TypeValue
+)(
+  match(
+    trait_ty,
+    Rc(
+      .TraitT(
+        name : n,
+        body : tb,
+        id : tid,
+        is_concrete : ic,
+        assoc_constraint_labels : atcl,
+        assoc_constraint_types : atct
+      )
+    ) => {
+      (changed : bool) = false;
+      pos := tb.self_constraints();
+      (pi : usize) = usize(0);
+      while(pi < pos.len(), pi = (pi + usize(1)), {
+        c := match(pos.get_cloned(pi), .Some(t) => t, .None => t_unit());
+        match(
+          _self_constraint_at_receiver(&c, receiver, at, env, ctx, exn),
+          .Some(at_c) => {
+            pos(pi) = at_c;
+            changed = true;
+          },
+          .None => ()
+        );
+      });
+      neg := tb.neg_self_constraints();
+      (ni : usize) = usize(0);
+      while(ni < neg.len(), ni = (ni + usize(1)), {
+        c := match(neg.get_cloned(ni), .Some(t) => t, .None => t_unit());
+        match(
+          _self_constraint_at_receiver(&c, receiver, at, env, ctx, exn),
+          .Some(at_c) => {
+            neg(ni) = at_c;
+            changed = true;
+          },
+          .None => ()
+        );
+      });
+      if(!changed, Rc.clone(trait_ty), Rc.new(TypeValueNode.TraitT(n.clone(), trait_t_body(tb.assoc_type_names(), tb.field_labels(), tb.field_types(), pos, neg), tid.clone(), ic.clone(), Rc.clone(atcl), Rc.clone(atct))))
+    },
+    _ => Rc.clone(trait_ty)
+  )
+);
 /// Resolve a trait-name expression to its base `TraitT` TypeValue
 /// by env lookup. Handles both atom names (e.g. `LogicalNot`) and
 /// parametric trait shapes (`ComptimeAdd(comptime_int)` →
@@ -6896,7 +7094,7 @@ evaluate_module_value :: (
               match(
                 g_check_self_constraints_fn,
                 .Some(cf) => match(
-                  &cf(&receiver_ty, &ctt.*, &local_env),
+                  &cf(&receiver_ty, &_trait_at_receiver(&ctt.*, &receiver_ty, &field_expr, &local_env, ctx, exn), &local_env),
                   .Some(sc_v) => {
                     exn.throw(
                       dyn(Box.new(with_code_carried(format_error_message(ast_expr_token(expr), &sc_v.message), &sc_v.code)))
@@ -7568,11 +7766,13 @@ nominal_declares_move_only :: (fn(ty : &TypeValue) -> String)({
 /// that use no root"; O-4): the value nominal `ty` declares `Drop` in an impl
 /// whose `drop` may read the places `ty`'s origins name. Any impl outside std
 /// may (Rust's dropck without `#[may_dangle]`); a std impl only on a type
-/// with an origin parameter of its own (a borrowing guard): std's buffer
-/// containers and cells free their storage and run their elements' drops
-/// without reading through them (`#[may_dangle]`), so `ArrayList(&T)`'s
-/// drop uses no root, while `ArrayList(H(p))` reaches `H`'s own drop through
-/// its element (`type_reaches_user_drop`'s walk).
+/// with an origin parameter of its own (a borrowing guard), spelled
+/// (`G(T, p)`) or elided by a `&` field (`FixedBufferAllocator :: struct(buf :
+/// &mut [u8], …)`, `nominal_has_hidden_origin`): std's buffer containers and
+/// cells free their storage and run their elements' drops without reading
+/// through them (`#[may_dangle]`), so `ArrayList(&T)`'s drop uses no root,
+/// while `ArrayList(H(p))` reaches `H`'s own drop through its element
+/// (`type_reaches_user_drop`'s walk).
 nominal_drop_uses_roots :: (fn(ty : &TypeValue, std_path : &String) -> bool)({
   if(!is_value_nominal_type(ty) || (nominal_declares_move_only(ty) != String.from("Drop")), {
     return(false);
@@ -7599,7 +7799,7 @@ nominal_drop_uses_roots :: (fn(ty : &TypeValue, std_path : &String) -> bool)({
   match(
     owner,
     .Some(o) => cond(
-      (o.is_empty() || is_std_module_path(&o, std_path)) => _type_has_own_origin_argument(ty),
+      (o.is_empty() || is_std_module_path(&o, std_path)) => (_type_has_own_origin_argument(ty) || nominal_has_hidden_origin(ty)),
       true => true
     ),
     .None => false

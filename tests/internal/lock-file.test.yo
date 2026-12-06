@@ -4,11 +4,13 @@ import("std/fmt");
 { assert, panic } :: import("std/assert");
 {
   LOCK_VERSION,
+  LOCK_VERSION_V2,
   LockEntry,
   LockFile,
   git_source,
   path_source,
   parse_lock_file,
+  lock_format_version,
   write_lock_file_content,
   find_lock_entry,
   lock_files_equal
@@ -20,6 +22,7 @@ _entry :: (fn(name : &(str, static), version : &(str, static), source : &String,
     source : source.clone(),
     commit : String.from(commit),
     integrity : String.from(integrity),
+    size : if(integrity.len() > usize(0), i64(7), i64(0)),
     dependencies : ArrayList(String).new()
   )
 );
@@ -37,12 +40,12 @@ _parsed :: (fn(content : &String) -> LockFile)(
 // ---------------------------------------------------------------------------
 // parse_lock_file
 // ---------------------------------------------------------------------------
-test("parse_lock_file: empty string is an empty v2 lock", {
+test("parse_lock_file: empty string is an empty lock", {
   lock := _parsed(String.from(""));
   assert(lock.packages.len() == usize(0), "empty content → no packages");
 });
 test("parse_lock_file: one git package with every field", {
-  content := String.from("version = 2\n\n[[package]]\nname = \"raylib_yo\"\nversion = \"0.0.6\"\nsource = \"git+https://github.com/shd101wyy/raylib_yo#v0.0.6\"\ncommit = \"973b8cb6c1e362839534df8c16a735aa8a684dc9\"\nintegrity = \"sha256-abc\"\ndependencies = [\"utils\"]\n");
+  content := String.from("version = 3\n\n[[package]]\nname = \"raylib_yo\"\nversion = \"0.0.6\"\nsource = \"git+https://github.com/shd101wyy/raylib_yo#v0.0.6\"\ncommit = \"973b8cb6c1e362839534df8c16a735aa8a684dc9\"\nintegrity = \"yo1-sha256-abc\"\nsize = 412345\ndependencies = [\"utils\"]\n");
   lock := _parsed(&content);
   assert(lock.packages.len() == usize(1), "one package");
   p := lock.packages(usize(0)).clone();
@@ -53,12 +56,28 @@ test("parse_lock_file: one git package with every field", {
   assert(p.ref() == "v0.0.6", "ref from source");
   assert(p.path().len() == usize(0), "no path for a git source");
   assert(p.commit == "973b8cb6c1e362839534df8c16a735aa8a684dc9", "commit");
-  assert(p.integrity == "sha256-abc", "integrity");
+  assert(p.integrity == "yo1-sha256-abc", "integrity");
+  assert(p.size == i64(412345), "size");
   assert(p.dependencies.len() == usize(1), "one dependency name");
   assert(p.dependencies(usize(0)) == "utils", "dependency name");
 });
+test("parse_lock_file: a v2 lock is still read (its v2 hash, no size)", {
+  content := String.from("version = 2\n\n[[package]]\nname = \"x\"\nsource = \"git+https://example.com/x#v1.0.0\"\ncommit = \"ccc\"\nintegrity = \"sha256-abc\"\n");
+  lock := _parsed(&content);
+  p := lock.packages(usize(0)).clone();
+  assert(p.integrity == "sha256-abc", "the v2 integrity is kept");
+  assert(p.size == i64(0), "a v2 entry has no size");
+  assert(lock_format_version(&lock) == LOCK_VERSION_V2, "it is written back as v2");
+});
+test("parse_lock_file: a negative size is an error", {
+  match(
+    parse_lock_file(String.from("version = 3\n[[package]]\nname = \"x\"\nsource = \"git+https://x#v1\"\nsize = -1\n")),
+    .Ok(_) => assert(false, "must fail"),
+    .Err(msg) => assert(msg.contains(String.from("size")), `message: ${msg}`)
+  );
+});
 test("parse_lock_file: a path package has only name and source", {
-  content := String.from("version = 2\n[[package]]\nname = \"mylib\"\nsource = \"path+../mylib\"\n");
+  content := String.from("version = 3\n[[package]]\nname = \"mylib\"\nsource = \"path+../mylib\"\n");
   lock := _parsed(&content);
   p := lock.packages(usize(0)).clone();
   assert(!p.is_git(), "not git");
@@ -70,13 +89,13 @@ test("parse_lock_file: a path package has only name and source", {
   assert(p.dependencies.len() == usize(0), "no dependencies");
 });
 test("parse_lock_file: a URL containing '#' keeps the LAST '#' as the ref separator", {
-  content := String.from("version = 2\n[[package]]\nname = \"x\"\nsource = \"git+https://host/a#b/x#main\"\n");
+  content := String.from("version = 3\n[[package]]\nname = \"x\"\nsource = \"git+https://host/a#b/x#main\"\n");
   p := _parsed(&content).packages(usize(0)).clone();
   assert(p.url() == "https://host/a#b/x", "url keeps its own #");
   assert(p.ref() == "main", "ref after the last #");
 });
 test("parse_lock_file: comments and blank lines are fine", {
-  content := String.from("# yo.lock — generated\n\nversion = 2\n\n[[package]]\n# a comment\nname = \"x\"\nsource = \"git+https://example.com/x.git#HEAD\"\ncommit = \"ccc\"\n");
+  content := String.from("# yo.lock — generated\n\nversion = 3\n\n[[package]]\n# a comment\nname = \"x\"\nsource = \"git+https://example.com/x.git#HEAD\"\ncommit = \"ccc\"\n");
   lock := _parsed(&content);
   assert(lock.packages.len() == usize(1), "one package");
   assert(lock.packages(usize(0)).commit == "ccc", "commit");
@@ -87,35 +106,35 @@ test("parse_lock_file: a v1 lock is rejected with a regeneration hint", {
     parse_lock_file(&content),
     .Ok(_) => assert(false, "a v1 lock must not parse as v2"),
     .Err(msg) => {
-      assert(msg.contains(String.from("format version 0 is not 2")), `message names the versions: ${msg}`);
+      assert(msg.contains(String.from("format version 0 is not 3")), `message names the versions: ${msg}`);
       assert(msg.contains(String.from("yo install")), "message says how to regenerate");
     }
   );
 });
 test("parse_lock_file: a future version is rejected", {
   match(
-    parse_lock_file(String.from("version = 3\n")),
-    .Ok(_) => assert(false, "v3 must not parse"),
-    .Err(msg) => assert(msg.contains(String.from("format version 3")), "names the version")
+    parse_lock_file(String.from("version = 4\n")),
+    .Ok(_) => assert(false, "v4 must not parse"),
+    .Err(msg) => assert(msg.contains(String.from("format version 4")), "names the version")
   );
 });
 test("parse_lock_file: a package without a source is an error", {
   match(
-    parse_lock_file(String.from("version = 2\n[[package]]\nname = \"x\"\n")),
+    parse_lock_file(String.from("version = 3\n[[package]]\nname = \"x\"\n")),
     .Ok(_) => assert(false, "must fail"),
     .Err(msg) => assert(msg.contains(String.from("needs name and source")), `message: ${msg}`)
   );
 });
 test("parse_lock_file: an unknown source kind is an error", {
   match(
-    parse_lock_file(String.from("version = 2\n[[package]]\nname = \"x\"\nsource = \"svn+https://x\"\n")),
+    parse_lock_file(String.from("version = 3\n[[package]]\nname = \"x\"\nsource = \"svn+https://x\"\n")),
     .Ok(_) => assert(false, "must fail"),
     .Err(msg) => assert(msg.contains(String.from("unknown source kind")), `message: ${msg}`)
   );
 });
 test("parse_lock_file: malformed TOML is an error", {
   match(
-    parse_lock_file(String.from("version = 2\n[[package\nname = \"x\"\n")),
+    parse_lock_file(String.from("version = 3\n[[package\nname = \"x\"\n")),
     .Ok(_) => assert(false, "must fail"),
     .Err(msg) => assert(msg.starts_with(String.from("yo.lock:")), `message: ${msg}`)
   );
@@ -126,13 +145,13 @@ test("parse_lock_file: malformed TOML is an error", {
 test("write_lock_file_content: an empty lock is the header and the version", {
   out := write_lock_file_content(LockFile.empty());
   assert(out.starts_with(String.from("# yo.lock")), "header comment first");
-  assert(out.contains(String.from("version = 2")), "version line");
+  assert(out.contains(String.from("version = 3")), "version line");
   assert(!out.contains(String.from("[[package]]")), "no packages");
   assert(_parsed(&out).packages.len() == usize(0), "round-trips empty");
 });
 test("write_lock_file_content: round-trips a git package", {
   mut(entries) := ArrayList(LockEntry).new();
-  mut(e) := _entry("mylib", "2.0.0", git_source(String.from("https://github.com/user/mylib.git"), String.from("v2.0.0")), "deadbeef", "sha256-FFFF");
+  mut(e) := _entry("mylib", "2.0.0", git_source(String.from("https://github.com/user/mylib.git"), String.from("v2.0.0")), "deadbeef", "yo1-sha256-FFFF");
   e.dependencies.push(String.from("a"));
   e.dependencies.push(String.from("b"));
   entries.push(e);
@@ -144,7 +163,9 @@ test("write_lock_file_content: round-trips a git package", {
   assert(p.url() == "https://github.com/user/mylib.git", "url");
   assert(p.ref() == "v2.0.0", "ref");
   assert(p.commit == "deadbeef", "commit");
-  assert(p.integrity == "sha256-FFFF", "integrity");
+  assert(p.integrity == "yo1-sha256-FFFF", "integrity");
+  assert(out.contains(String.from("size = 7")), `size line: ${out}`);
+  assert(p.size == i64(7), "size");
   assert(p.dependencies.len() == usize(2), "two dependency names");
   assert((p.dependencies(usize(0)) == "a") && (p.dependencies(usize(1)) == "b"), "dependency names in order");
 });
@@ -155,13 +176,14 @@ test("write_lock_file_content: a path package omits its empty fields", {
   assert(out.contains(String.from("source = \"path+../mylib\"")), "source line");
   assert(!out.contains(String.from("commit =")), "no commit line");
   assert(!out.contains(String.from("integrity =")), "no integrity line");
+  assert(!out.contains(String.from("size =")), "no size line");
   assert(!out.contains(String.from("dependencies =")), "no dependencies line");
   assert(!out.contains(String.from("version = \"")), "no version string");
 });
 test("write_lock_file_content: packages are written sorted by name", {
   mut(entries) := ArrayList(LockEntry).new();
-  entries.push(_entry("zeta", "1.0.0", git_source(String.from("https://z"), String.from("v1.0.0")), "z", "sha256-z"));
-  entries.push(_entry("alpha", "1.0.0", git_source(String.from("https://a"), String.from("v1.0.0")), "a", "sha256-a"));
+  entries.push(_entry("zeta", "1.0.0", git_source(String.from("https://z"), String.from("v1.0.0")), "z", "yo1-sha256-z"));
+  entries.push(_entry("alpha", "1.0.0", git_source(String.from("https://a"), String.from("v1.0.0")), "a", "yo1-sha256-a"));
   entries.push(_entry("mid", "", path_source(String.from("./mid")), "", ""));
   out := write_lock_file_content(_lock_of(&entries));
   za := out.find(String.from("name = \"zeta\"")).unwrap();
@@ -176,7 +198,7 @@ test("write_lock_file_content: packages are written sorted by name", {
 // ---------------------------------------------------------------------------
 test("find_lock_entry: None for an unknown name, the entry otherwise", {
   mut(entries) := ArrayList(LockEntry).new();
-  entries.push(_entry("a", "1.0.0", git_source(String.from("https://a"), String.from("v1.0.0")), "aaa", "sha256-a"));
+  entries.push(_entry("a", "1.0.0", git_source(String.from("https://a"), String.from("v1.0.0")), "aaa", "yo1-sha256-a"));
   lock := _lock_of(&entries);
   match(find_lock_entry(&lock, String.from("unknown")), .Some(_) => assert(false, "expected None"), .None => ());
   match(
@@ -187,26 +209,41 @@ test("find_lock_entry: None for an unknown name, the entry otherwise", {
 });
 test("lock_files_equal: order-insensitive, field-sensitive", {
   mut(a) := ArrayList(LockEntry).new();
-  a.push(_entry("x", "1.0.0", git_source(String.from("https://x"), String.from("v1.0.0")), "x1", "sha256-x"));
+  a.push(_entry("x", "1.0.0", git_source(String.from("https://x"), String.from("v1.0.0")), "x1", "yo1-sha256-x"));
   a.push(_entry("y", "", path_source(String.from("./y")), "", ""));
   mut(b) := ArrayList(LockEntry).new();
   b.push(_entry("y", "", path_source(String.from("./y")), "", ""));
-  b.push(_entry("x", "1.0.0", git_source(String.from("https://x"), String.from("v1.0.0")), "x1", "sha256-x"));
+  b.push(_entry("x", "1.0.0", git_source(String.from("https://x"), String.from("v1.0.0")), "x1", "yo1-sha256-x"));
   assert(lock_files_equal(_lock_of(&a), _lock_of(&b)), "same packages in another order are equal");
   mut(c) := ArrayList(LockEntry).new();
-  c.push(_entry("x", "1.0.0", git_source(String.from("https://x"), String.from("v1.0.0")), "x2", "sha256-x"));
+  c.push(_entry("x", "1.0.0", git_source(String.from("https://x"), String.from("v1.0.0")), "x2", "yo1-sha256-x"));
   c.push(_entry("y", "", path_source(String.from("./y")), "", ""));
   assert(!lock_files_equal(_lock_of(&a), _lock_of(&c)), "a different commit is a different lock");
   mut(d) := ArrayList(LockEntry).new();
-  d.push(_entry("x", "1.0.0", git_source(String.from("https://x"), String.from("v1.0.0")), "x1", "sha256-x"));
+  d.push(_entry("x", "1.0.0", git_source(String.from("https://x"), String.from("v1.0.0")), "x1", "yo1-sha256-x"));
   assert(!lock_files_equal(_lock_of(&a), _lock_of(&d)), "a missing package is a different lock");
   mut(e) := ArrayList(LockEntry).new();
-  mut(ex) := _entry("x", "1.0.0", git_source(String.from("https://x"), String.from("v1.0.0")), "x1", "sha256-x");
+  mut(ex) := _entry("x", "1.0.0", git_source(String.from("https://x"), String.from("v1.0.0")), "x1", "yo1-sha256-x");
   ex.dependencies.push(String.from("y"));
   e.push(ex);
   e.push(_entry("y", "", path_source(String.from("./y")), "", ""));
   assert(!lock_files_equal(_lock_of(&a), _lock_of(&e)), "a different dependency list is a different lock");
+  mut(f) := ArrayList(LockEntry).new();
+  mut(fx) := _entry("x", "1.0.0", git_source(String.from("https://x"), String.from("v1.0.0")), "x1", "yo1-sha256-x");
+  fx.size = i64(8);
+  f.push(fx);
+  f.push(_entry("y", "", path_source(String.from("./y")), "", ""));
+  assert(!lock_files_equal(_lock_of(&a), _lock_of(&f)), "a different size is a different lock");
 });
-test("LOCK_VERSION is 2", {
-  assert(LOCK_VERSION == i64(2), "v2");
+test("lock_format_version: v3 unless an entry still carries a v2 hash", {
+  mut(entries) := ArrayList(LockEntry).new();
+  entries.push(_entry("a", "1.0.0", git_source(String.from("https://a"), String.from("v1.0.0")), "a", "yo1-sha256-a"));
+  entries.push(_entry("p", "", path_source(String.from("./p")), "", ""));
+  assert(lock_format_version(_lock_of(&entries)) == i64(3), "yo1 hashes and a path package: v3");
+  entries.push(_entry("b", "1.0.0", git_source(String.from("https://b"), String.from("v1.0.0")), "b", "sha256-b"));
+  out := write_lock_file_content(_lock_of(&entries));
+  assert(out.contains(String.from("version = 2")), `a v2 hash keeps the v2 header: ${out}`);
+});
+test("LOCK_VERSION is 3", {
+  assert(LOCK_VERSION == i64(3), "v3");
 });

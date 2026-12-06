@@ -161,7 +161,60 @@ export(main);
 它不是通用的提速手段：全局分配器（mimalloc）的快速路径已经很快，在期待提速之前先
 测量。
 
-std 不提供 arena 或固定缓冲区分配器：请按[编写自己的分配器](#编写自己的分配器)写出你需要的分配器。
+std 提供 `FixedBufferAllocator`（[std 的分配器](#std-的分配器stdheap)）；其他分配器请按[编写自己的分配器](#编写自己的分配器)写出你需要的分配器。若要通过裸指针处理大量同一类型的值，`MemoryPool(T)` 会循环使用等大的槽位（[单一类型的对象池](#单一类型的对象池memorypool)）。
+
+## std 的分配器：`std/heap`
+
+`std/heap` 收录基于 `Allocator` 接口实现的分配器，每个分配器一个模块。
+
+### `FixedBufferAllocator`（`std/heap/fixed-buffer`）
+
+在你借给它的缓冲区上分配的 bump 分配器，缓冲区在它的整个生命周期内都被借出：
+
+```yo
+{ FixedBufferAllocator } :: import("std/heap/fixed-buffer");
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+
+main :: (fn() -> unit)({
+  mut(buf) := Array(u8, 4096).fill(u8(0));
+  fba := FixedBufferAllocator.new(&mut buf.*); // `buf` 一直借给 `fba`，直到 `fba` 被 drop
+  {
+    mut(xs) := ArrayList(i32).new(alloc : .Some(fba.allocator()));
+    xs.push(i32(1));
+    b := Box.new(i32(2), alloc : .Some(fba.allocator()));
+    println(`${fba.live_blocks()} blocks, ${fba.used_bytes()} of ${fba.capacity()} bytes, ${xs.len() + usize(b.*)}`);
+  };
+  println(`${fba.live_blocks()} blocks after the scope`); // 0
+});
+export(main);
+```
+
+| 成员 | 作用 |
+| --- | --- |
+| `FixedBufferAllocator.new(buf : &mut [u8]) -> Self` | 在 `buf` 上的分配器。`&mut buf.*` 借出一个 `Array(u8, N)`。 |
+| `allocator(self : &Self) -> Allocator` | 作为 `alloc : .Some(a)` 传入的值。它的副本可以去任何地方，包括其他线程。 |
+| `capacity`、`used_bytes`、`live_blocks`（`self : &Self`） | 缓冲区长度；已使用的字节（包括所有者前缀和对齐填充）；已放置且尚未释放的块数。 |
+| `reset(self : &mut Self)` | 回到空缓冲区。之前构造的 `Allocator` 值仍然有效。 |
+
+- **缓冲区在分配器的整个生命周期内被借出。** 在句柄被 drop 之前，缓冲区不能被读、写或移动（E0911），
+  句柄也不能比缓冲区活得更久：返回它（E0912）、存入外层绑定（E0911）、存入 `Rc`、模块级绑定或线程的捕获（E0909）
+  都是编译错误。句柄本身可以移动。
+- **块先于分配器释放。** 分配器统计自己的块。在仍有块存活时 drop 它会 panic，`reset` 也一样：
+
+  ```text
+  FixedBufferAllocator dropped while blocks placed in it are live (live blocks: 1, bytes: 32). Release every block before the allocator is dropped.
+  ```
+
+  从拥有分配器的函数中返回一个容器，或者 `unwind` 离开该函数时把块留在调用者的列表里，都会以这种方式结束。
+- **比分配器活得更久的 `Allocator` 值会 panic。** 这个值通过票据而不是地址指向分配器。drop 之后，通过它分配会
+  panic（`allocation through a FixedBufferAllocator that was dropped: this Allocator value outlived the
+  allocator it came from`），即使之后的分配器复用了同一个槽位；路由到它的 `realloc` 或 `free` 同样会 panic。
+- **bump 分配。** 每个块占用接下来满足对齐的字节。释放最近的块会归还它的字节；释放其他块在 `reset`
+  之前不会归还任何字节。最近的块原地增长；其他块增长时会移动。缓冲区满时分配器返回 `.None`：被放置的
+  `Box.new` 随即以内存不足 panic，容器的 `try_` 操作报告 `AllocError.OutOfMemory`。
+- **线程安全。** 每个操作都会获取分配器的锁，所以块可以在其他线程上释放，多个线程也可以通过同一个
+  `Allocator` 的副本分配。
 
 ## 线程与异步任务
 
@@ -191,78 +244,89 @@ export(main);
 
 ## 编写自己的分配器
 
-分配器是一个上下文指针加一张包含三个函数的表。这两个类型都在 prelude 中，无需导入；
-它们的方法（`Allocator.global()`、`alloc`、`free` 等）由 `std/allocator` 提供：
+`Allocator` 是两个字：一个上下文指针和一张包含三个函数的表。这两者都不需要手写：
+在分配器的状态类型上实现 `AllocOps`（来自 `std/allocator`），再由一个“门”构造出这个值：
 
-```yo
-AllocatorVTable :: struct(
-  alloc : (fn(ctx : ?*void, size : usize, align : usize) -> ?*void),
-  realloc : (fn(ctx : ?*void, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void),
-  free : (fn(ctx : ?*void, ptr : ?*void, size : usize, align : usize) -> unit)
+```yo ignore
+AllocOps :: trait(
+  alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void),
+  realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void),
+  free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)
 );
-Allocator :: struct(ctx : ?*void, vtable : *AllocatorVTable);
 ```
 
 这是接口第 2 版，即 Zig 的 `std.mem.Allocator` 的调用方式。约定：
 
-- `alloc(ctx, size, align)` 返回至少 `size` 字节、按 `align` 对齐的块，或 `.None`。
+- `alloc(state, size, align)` 返回至少 `size` 字节、按 `align` 对齐的块，或 `.None`。
   `align` 是 2 的幂，至少为 16。
-- `realloc(ctx, ptr, old_size, new_size, align)` 调整由该 vtable 的 `alloc` 以
+- `realloc(state, ptr, old_size, new_size, align)` 调整由该分配器的 `alloc` 以
   `old_size` 字节、`align` 对齐返回的块的大小，保留前 `min(old_size, new_size)` 个
   字节。返回 `.None` 时原块保持不变，仍归调用者所有。
-- `free(ctx, ptr, size, align)` 释放这样的块。`size` 和 `align` 就是该块分配（或最后
+- `free(state, ptr, size, align)` 释放这样的块。`size` 和 `align` 就是该块分配（或最后
   一次重新分配）时的值，所以按尺寸分级的分配器（例如内存池）不需要自己的块头。
 - 块可能在另一个线程上被释放（在那里 drop 的 `Arc`），所以被多个线程共享的分配器
   要让它的 `free` 线程安全。
-- 回调可以分配内存：不带 `alloc` 参数的创建无论在哪里运行都使用全局分配器，因此不会
-  再次调用你的分配器。你交出去的块请从 `GlobalAllocator` 或你自己持有的缓冲区获取，
+- 这些调用可以分配内存：不带 `alloc` 参数的创建无论在哪里运行都使用全局分配器，因此
+  不会再次调用你的分配器。你交出去的块请从 `GlobalAllocator` 或你自己持有的缓冲区获取，
   如下面的示例所示。
+
+有两个门：
+
+| 调用 | 接受 | 检查 |
+| --- | --- | --- |
+| `Allocator.from(&STATE)` | 类型为 `Sync` 的模块级绑定（`::`，或不带 `mut` 的 `:=`） | 编译器拒绝局部变量（E0923）、`mut` 模块级绑定（E0916）以及非 `Sync` 的类型（E0602）。这样的状态与程序同寿，所以值和它的块可以去任何地方。 |
+| `Allocator.from_raw(p)` | 指向任意状态（局部变量、字段）的裸指针 | 不检查。状态必须比它交出的每个块、以及该值的每个副本活得更久，并且在两者存在期间不能移动。 |
+
+每个实现类型只有一张表，两个门共用它，所以同一状态上的两个值是 `same` 的。
 
 你的函数永远看不到所有者前缀：`std/allocator` 向你的 `alloc` 申请前缀
 （`max(16, align)` 字节）加上调用方所需的字节，按 `max(16, align)` 对齐，并自己管理
 前缀。由 `alloc` 参数放置的引用计数单元在所有者前面还多带 16 字节，记录单元的大小和
-对齐供释放使用，所以它的前缀是 `max(32, align)` 字节。实现分配器需要处理裸指针，所以
-文件需要 `pragma(Pragma.AllowUnsafe);`；通过 `alloc` 参数*使用*分配器则不需要。
+对齐供释放使用，所以它的前缀是 `max(32, align)` 字节。实现 `AllocOps` 需要处理裸指针，
+所以文件需要 `pragma(Pragma.AllowUnsafe);`；通过 `alloc` 参数*使用*分配器则不需要，
+`Allocator.from` 也不需要。
 
-一个转发给全局分配器的计数分配器：
+一个转发给全局分配器、状态为局部变量的计数分配器：
 
 ```yo
 pragma(Pragma.AllowUnsafe);
 { println } :: import("std/fmt");
-{ GlobalAllocator } :: import("std/allocator");
+{ AllocOps, GlobalAllocator } :: import("std/allocator");
 { memcpy } :: import("std/libc/string");
 
 Point :: struct(x : i32, y : i32);
-_Counts :: struct(allocs : usize, frees : usize);
+Counts :: struct(allocs : usize, frees : usize);
 
 // 全局分配器的对齐分配族能满足任意对齐，释放时同样会被告知对齐。
-_count_alloc :: (fn(ctx : ?*void, size : usize, align : usize) -> ?*void)({
-  c := (*_Counts)(ctx.unwrap());
-  unsafe(c.*.allocs = (c.*.allocs + usize(1)));
-  GlobalAllocator.aligned_alloc(align, size)
-});
-_count_realloc :: (fn(ctx : ?*void, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(
-  match(
-    GlobalAllocator.aligned_alloc(align, new_size),
-    .Some(q) => {
-      n := cond((old_size < new_size) => old_size, true => new_size);
-      unsafe(memcpy(q, ptr.unwrap(), n));
+impl(
+  Counts,
+  AllocOps(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
+      unsafe(state.*.allocs = (state.*.allocs + usize(1)));
+      GlobalAllocator.aligned_alloc(align, size)
+    }),
+    realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(
+      match(
+        GlobalAllocator.aligned_alloc(align, new_size),
+        .Some(q) => {
+          n := cond((old_size < new_size) => old_size, true => new_size);
+          unsafe(memcpy(q, ptr.unwrap(), n));
+          GlobalAllocator.aligned_free(ptr);
+          .Some(q)
+        },
+        .None => .None
+      )
+    ),
+    free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)({
+      unsafe(state.*.frees = (state.*.frees + usize(1)));
       GlobalAllocator.aligned_free(ptr);
-      .Some(q)
-    },
-    .None => .None
+    })
   )
 );
-_count_free :: (fn(ctx : ?*void, ptr : ?*void, size : usize, align : usize) -> unit)({
-  c := (*_Counts)(ctx.unwrap());
-  unsafe(c.*.frees = (c.*.frees + usize(1)));
-  GlobalAllocator.aligned_free(ptr);
-});
-_COUNT_VTABLE := AllocatorVTable(alloc : _count_alloc, realloc : _count_realloc, free : _count_free);
 
 main :: (fn() -> unit)({
-  counts := _Counts(allocs : usize(0), frees : usize(0));
-  a := Allocator(ctx : .Some((*void)(addr_of(counts))), vtable : addr_of(_COUNT_VTABLE));
+  mut(counts) := Counts(allocs : usize(0), frees : usize(0));
+  a := Allocator.from_raw(addr_of(counts));
   {
     p := Rc.new(Point(x : i32(3), y : i32(4)), alloc : .Some(a));
     println(`${p.*.x}`);
@@ -272,8 +336,9 @@ main :: (fn() -> unit)({
 export(main);
 ```
 
-vtable 必须比它分配出去的每个块活得更久，模块级的 `:=` 绑定满足这一点。上下文也
-一样：这里的 `counts` 一直活到 `main` 返回，而内层代码块已经先释放了 `p`。
+`counts` 一直活到 `main` 返回，而内层代码块已经先释放了 `p`，这正是 `from_raw` 的要求。
+若状态声明在模块级（`COUNTS := …`，用原子计数器使类型成为 `Sync`），则改用
+`Allocator.from(&COUNTS)`，由编译器检查。
 
 ## 底层 `Allocator` API
 
@@ -291,6 +356,48 @@ vtable 必须比它分配出去的每个块活得更久，模块级的 `:=` 绑�
 `realloc` 和 `free` 通过所有者前缀找到分配器，所以不接收分配器参数；它们接收该块分配
 时的大小和对齐，并转告给分配器。不要把不是来自 `Allocator.alloc`/`realloc` 的指针、
 或与该块不符的大小或对齐传给它们，也不要用 `GlobalAllocator.free` 释放这样的块。
+
+## 单一类型的对象池：`MemoryPool`
+
+`std/heap/pool` 的 `MemoryPool(T)` 对应 Zig 的 `std.heap.MemoryPool`：为同一类型的值提供等大的槽位，每个元素不带头部。`create(v)` 把 `v` 移入一个空闲槽位，并以 `*T` 返回其地址；`destroy(p)` 原地析构该值并归还槽位，下一次 `create` 会复用它。两者都是 O(1)。元素是裸指针，所以文件需要 `pragma(Pragma.AllowUnsafe);`：
+
+```yo
+pragma(Pragma.AllowUnsafe);
+{ println } :: import("std/fmt");
+{ AllocError } :: import("std/allocator");
+{ MemoryPool } :: import("std/heap/pool");
+
+Node :: struct(value : i64, next : ?*void);
+
+two_nodes :: (fn() -> Result(unit, AllocError))({
+  mut(pool) := try(MemoryPool(Node).bounded(usize(2)));
+  a := try(pool.create(Node(value : i64(1), next : .None)));
+  b := try(pool.create(Node(value : i64(2), next : .Some((*void)(a)))));
+  full := pool.create(Node(value : i64(3), next : .None));
+  println(`${full.is_err()} ${pool.live()}`); // true 2
+  pool.destroy(b);
+  pool.destroy(a);
+  .Ok(())
+});
+
+main :: (fn() -> unit)({
+  match(two_nodes(), .Ok(_) => (), .Err(_) => println("out of memory"));
+});
+export(main);
+```
+
+| 调用 | 作用 |
+| --- | --- |
+| `MemoryPool(T).new(alloc : .Some(a))` | 一个空池，按块从 `a` 增长（不传参数时为全局分配器）：首块 8 个槽位，之后每块使池容量翻倍。 |
+| `MemoryPool(T).bounded(n, alloc : .Some(a))` | 恰好 `n` 个槽位的池，立即从 `a` 取得，永不增长。块分配被拒绝时为 `.Err(AllocError.OutOfMemory)`。 |
+| `pool.create(v)` | 把 `v` 移入空闲槽位：`Result(*T, AllocError)`。有界池已满或后备分配器拒绝分配块时为 `.Err(AllocError.OutOfMemory)`，此时 `v` 被析构。 |
+| `pool.destroy(p)` | 析构 `p` 处的值并释放其槽位。`p` 必须来自本池的 `create` 且尚未销毁。 |
+| `pool.live()`、`pool.capacity()` | 已创建且未销毁的元素数；持有的槽位数（无论是否在用）。 |
+
+- **槽位就是元素本身。** 槽位大小为 `size_of(T)` 字节，至少一个指针宽，因此相邻元素紧挨排列。空闲槽位存放空闲链表的链接。每个块带一个小头部及其分配器的所有者前缀。
+- **元素先于池消亡。** 在仍有元素存活时析构池会 panic。析构会把每个块归还给后备分配器。移动池不会移动其中的元素。
+- **单线程。** `create` 与 `destroy` 接收 `&mut self`。当 `T` 为 `Send` 时池也是 `Send`。
+- **不是 `Allocator`。** 池没有 `allocator()` 方法，所以不能把 `Box` 或容器放置在其中。
 
 ## 调试：泄漏报告
 
@@ -317,7 +424,7 @@ yo compile main.yo --allocator fixed --debug-heap -o app && ./app
 
 ## 限制
 
-- **std 中没有 arena。** 见[何时使用显式分配器](#何时使用显式分配器)。
+- **std 中没有 arena 分配器。** `std/heap` 只有 `FixedBufferAllocator`（[std 的分配器](#std-的分配器stdheap)）。
 - **超对齐的类型。** `Allocator.alloc`、容器和 `Box.new` 会按载荷的对齐申请，所以分配器
   可以满足任意 2 的幂的对齐，对齐超过 16 的类型的全局 `Box` 由对齐分配族提供。全局的
   `Rc`/`Arc` 单元只按 16 对齐，所以这种类型的 `Rc` 或 `Arc` 必须被放置。目前没有 Yo

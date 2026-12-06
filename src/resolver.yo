@@ -2,7 +2,7 @@
 //! §4.3): from the root `yo.toml`, walk the dependency graph — reading each
 //! fetched package's own manifest — decide one ref per package that satisfies
 //! EVERY requirement on it, fetch the trees into the global cache, and
-//! produce the `yo.lock` v2 the compiler resolves imports through.
+//! produce the `yo.lock` v3 the compiler resolves imports through.
 //!
 //! Versions are git tags `vX.Y.Z`; a `version` requirement is a Cargo range
 //! (`^1.2.3` = bare `1.2.3`, `~1.2`, `=1.2.3`, `>=1, <2`, `*`, `1.*`), and a
@@ -25,8 +25,20 @@
 { ArrayList } :: import("std/collections/array-list");
 { replace } :: import("std/mem");
 { RefCell } :: import("std/sync/refcell");
-{ ensure_cache_layout } :: import("./cache.yo");
-{ fetch_package, git_command, git_remote_url, read_tags_index, write_tags_index, record_project } :: import("./fetch.yo");
+{ ensure_cache_layout, is_v2_integrity, same_remote } :: import("./cache.yo");
+{ join_all } :: import("std/async");
+{
+  fetch_package,
+  commit_of_tag,
+  git_remote_output,
+  is_auth_refusal,
+  auth_refusal_message,
+  remote_failure_detail,
+  git_remote_url,
+  read_tags_index,
+  write_tags_index,
+  record_project
+} :: import("./fetch.yo");
 {
   LockEntry,
   LockFile,
@@ -595,16 +607,19 @@ ls_remote_tags :: (
 )({
   owned_url := url.clone();
   io.async((e : Io) => {
-    mut(cmd) := git_command();
-    cmd = cmd.arg(String.from("ls-remote"));
-    cmd = cmd.arg(String.from("--tags"));
-    cmd = cmd.arg(String.from("--"));
-    cmd = cmd.arg(owned_url.clone());
-    // Nonzero exit (repository not found / not accessible) yields Err below;
-    // spawn failure (git missing) is the outer `.Err`.
-    out := try(e.await(cmd.output(e), e));
+    args := ArrayList(String).new();
+    args.push(String.from("ls-remote"));
+    args.push(String.from("--tags"));
+    args.push(String.from("--"));
+    args.push(owned_url.clone());
+    // Nonzero exit (repository not found / not accessible / a login refused)
+    // yields Err below; spawn failure (git missing) is the outer `.Err`.
+    out := try(e.await(git_remote_output(&owned_url, &args, e), e));
+    if(!out.status.success() && is_auth_refusal(String.from_bytes(out.stderr.clone())), {
+      return(.Ok(Result(String, String).Err(auth_refusal_message(&owned_url))));
+    });
     if(!out.status.success(), {
-      return(.Ok(Result(String, String).Err(`Repository not found or not accessible: ${owned_url}`)));
+      return(.Ok(Result(String, String).Err(`Repository not found or not accessible: ${owned_url} (${remote_failure_detail(&owned_url, &out)})`)));
     });
     .Ok(Result(String, String).Ok(String.from_bytes(out.stdout.clone())))
   })
@@ -619,15 +634,15 @@ resolve_default_branch :: (
 )({
   owned_url := url.clone();
   io.async((e : Io) => {
-    mut(cmd) := git_command();
-    cmd = cmd.arg(String.from("ls-remote"));
-    cmd = cmd.arg(String.from("--symref"));
-    cmd = cmd.arg(String.from("--"));
-    cmd = cmd.arg(&owned_url);
-    cmd = cmd.arg(String.from("HEAD"));
+    args := ArrayList(String).new();
+    args.push(String.from("ls-remote"));
+    args.push(String.from("--symref"));
+    args.push(String.from("--"));
+    args.push(owned_url.clone());
+    args.push(String.from("HEAD"));
     // Nonzero exit (unreachable repo / no HEAD symref) falls back to "main";
     // spawn failure (git missing) is the outer `.Err`.
-    out := try(e.await(cmd.output(e), e));
+    out := try(e.await(git_remote_output(&owned_url, &args, e), e));
     if(!out.status.success(), return(.Ok(String.from("main"))));
     text := String.from_bytes(out.stdout.clone()).trim();
     lines := text.split(String.from("\n"));
@@ -863,7 +878,7 @@ choose_ref :: (
 /// Does the lock's `entry` (a `git+url#ref` record) still satisfy `reqs`? A
 /// version tag must fit every range; an exact pin must be the recorded ref.
 locked_entry_satisfies :: (fn(entry : &LockEntry, url : &String, reqs : &ArrayList(Requirement)) -> bool)({
-  if(!entry.is_git() || (entry.url() != url.*), return(false));
+  if(!entry.is_git() || !same_remote(entry.url(), url), return(false));
   ref_ := entry.ref();
   (i : usize) = usize(0);
   while(i < reqs.len(), {
@@ -910,7 +925,11 @@ ResolveOptions :: struct(
   quiet : bool,
   /// Re-fetch a stored tree that no longer hashes to its name (`yo install`)
   /// instead of failing with E1504 (`yo build`) — `fetch_package`'s `repair`.
-  repair_store : bool
+  repair_store : bool,
+  /// Re-hash a v2 lock's trees with the yo1 hash, so the lock is written as
+  /// v3 (`yo install`, `yo update`); `yo build` and `--locked` keep verifying
+  /// the v2 hashes instead and leave the file alone.
+  rewrite_v2_lock : bool
 );
 derive(ResolveOptions, Clone);
 /// One package of the graph while it is being resolved: an element of
@@ -935,6 +954,7 @@ _Package :: struct(
   ref_text : String,
   commit : String,
   integrity : String,
+  size : i64,
   /// The names of the package's own (non-dev) dependencies, once expanded.
   dependencies : ArrayList(String),
   /// The `dir` whose manifest was last expanded ("" = never).
@@ -1036,7 +1056,7 @@ _add_requirement :: (
       same := cond(
         (existing.is_path != is_path) => false,
         is_path => (existing.dir == dir),
-        true => ((existing.url == url) && (existing.subdir == subdir))
+        true => (same_remote(&existing.url, &url) && (existing.subdir == subdir))
       );
       if(!same, {
         first_via := if(existing.requirements.len() > usize(0), existing.requirements(usize(0)).requirer.clone(), String.from("<root>"));
@@ -1061,6 +1081,7 @@ _add_requirement :: (
         ref_text : String.new(),
         commit : String.new(),
         integrity : String.new(),
+        size : i64(0),
         dependencies : ArrayList(String).new(),
         expanded_dir : String.new()
       );
@@ -1151,7 +1172,7 @@ _refresh_requested :: (fn(state : &Rc(_State), name : &String) -> bool)(
 _cached_text :: (fn(keys : &ArrayList(String), values : &ArrayList(String), key : &String) -> Option(String))({
   (i : usize) = usize(0);
   while(i < keys.len(), {
-    if(keys(i) == key.*, {
+    if(same_remote(&keys(i), key), {
       return(Option(String).Some(values(i).clone()));
     });
     i = (i + usize(1));
@@ -1340,8 +1361,14 @@ _resolve_package :: (
       println(`  ${pkg.name} → ${ref_text} (${how})`);
     });
     from_lock := (reuse && (old_ref == ref_text));
-    locked_commit := if(from_lock, Option(String).Some(old_commit.clone()), Option(String).None);
-    expected_integrity := if(from_lock, Option(String).Some(old_integrity.clone()), Option(String).None);
+    // A tag chosen from the tag list already names its commit there: no
+    // second `ls-remote` for it.
+    tag_commit := if(from_lock, Option(String).None, commit_of_tag(&tags_text, &ref_text));
+    locked_commit := if(from_lock, Option(String).Some(old_commit.clone()), tag_commit);
+    // A v2 hash is recomputed as yo1 at the locked commit when the lock is
+    // being rewritten; otherwise the tree is checked against it.
+    rehash_v2 := (is_v2_integrity(&old_integrity) && state.*.options.rewrite_v2_lock && !state.*.options.locked);
+    expected_integrity := if(from_lock && !rehash_v2, Option(String).Some(old_integrity.clone()), Option(String).None);
     fetched := try(
       e.await(
         fetch_package(
@@ -1367,18 +1394,24 @@ _resolve_package :: (
     w_ref := ref_text.clone();
     w_commit := fetched.commit.clone();
     w_integrity := fetched.integrity.clone();
-    state.*.packages.with_mut({ pi, chosen, w_ref, w_commit, w_integrity, new_dir }(ps) => {
+    w_size := fetched.size;
+    state.*.packages.with_mut({ pi, chosen, w_ref, w_commit, w_integrity, w_size, new_dir }(ps) => {
       ps(pi).chosen = Option(ChosenRef).Some(chosen);
       ps(pi).ref_text = w_ref;
       ps(pi).commit = w_commit;
       ps(pi).integrity = w_integrity;
+      ps(pi).size = w_size;
       ps(pi).dir = new_dir;
     });
     try(_expand_package(&state, pi));
     .Ok(true)
   })
 );
-/// One round over every package (its own async body: one loop with awaits).
+/// One round over every package known when it starts: each is resolved and
+/// fetched as its own task, so independent packages' network round trips
+/// overlap (one thread; the shared state is only touched between awaits). A
+/// package an expansion adds this round is visited by the next one. The
+/// first failure (in package order) is the round's, once every task is done.
 _resolve_round :: (
   fn(
     sink(state) : Rc(_State),
@@ -1386,17 +1419,28 @@ _resolve_round :: (
   ) -> Impl(Future(Result(bool, AnyError), Io))
 )(
   io.async({ state : Rc.clone(state) }(e : Io) => {
-    (changed : bool) = false;
+    count := state.*.packages.with(_packages_len);
+    handles := ArrayList(JoinHandle(Result(bool, AnyError))).new();
     (i : usize) = usize(0);
-    // `packages` may grow during the round (expansion adds packages); the
-    // loop re-reads the length so new entries are visited this round.
-    while(i < state.*.packages.with(_packages_len), {
-      pi := i;
+    while(i < count, {
+      handles.push(e.spawn(_resolve_package(Rc.clone(state), i, e), e));
       i = (i + usize(1));
-      step := try(e.await(_resolve_package(Rc.clone(state), pi, e), e));
+    });
+    outs := e.await(join_all(handles, e), e);
+    (changed : bool) = false;
+    i = usize(0);
+    while(i < count, {
+      step := match(
+        outs.get_cloned(i),
+        .Some(.Some(.Ok(b))) => b,
+        .Some(.Some(.Err(err))) => return(.Err(err)),
+        .Some(.None) => return(.Err(dyn(Box.new(String.from("Error: a dependency's resolution task ended without a result"))))),
+        .None => return(.Err(dyn(Box.new(String.from("Error: a dependency's resolution task ended without a result")))))
+      );
       if(step, {
         changed = true;
       });
+      i = (i + usize(1));
     });
     .Ok(changed)
   })
@@ -1420,6 +1464,7 @@ _vh_lock_of_packages :: (fn(ps : &ArrayList(_Package)) -> LockFile)({
           source : if(p.is_path, path_source(p.lock_path.clone()), git_source(p.url.clone(), p.ref_text.clone())),
           commit : p.commit.clone(),
           integrity : p.integrity.clone(),
+          size : p.size,
           dependencies : deps
         )
       );

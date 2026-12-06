@@ -797,6 +797,23 @@ _type_key_at :: (fn(t : &TypeValue, depth : usize) -> String)(
           .Some(tt) => {
             key.push_str("_");
             key.push_string(recur(&tt, depth + usize(1)));
+            // The bound's `Item := T` bindings type the vtable's slots, so
+            // `Dyn(Iterator(Item := i32))` and `Dyn(Iterator(Item := str))`
+            // are two Dyns.
+            match(
+              &tt,
+              Rc(.TraitT({ assoc_constraint_labels : dk_acl, assoc_constraint_types : dk_act })) => {
+                (dk : usize) = usize(0);
+                while(dk < dk_acl.len(), dk = (dk + usize(1)), {
+                  key.push_str("[");
+                  key.push_string(match(dk_acl.get_cloned(dk), .Some(l) => l, .None => String.new()));
+                  key.push_str("=");
+                  key.push_string(match(dk_act.get(dk), .Some(at) => recur(&at, depth + usize(1)), .None => String.new()));
+                  key.push_str("]");
+                });
+              },
+              _ => ()
+            );
           },
           .None => ()
         );
@@ -1177,6 +1194,34 @@ _stable_identity_at :: (fn(t : &TypeValue, depth : usize) -> String)({
         },
         true => type_to_string(t)
       )
+    },
+    // A Dyn renders as its traits and each trait's spelled `Item := T`
+    // bindings: `type_to_string` spells `Dyn(Iterator)` for every binding,
+    // and collect_type aliased `Dyn(Iterator(Item := bool))` onto the first
+    // `Dyn(Iterator(Item := i32))`'s C type and vtable.
+    Rc(.DynT({ required_trait_types : sd_req, negative_trait_types : sd_neg })) => {
+      out := String.from("Dy#");
+      (sd_i : usize) = usize(0);
+      while(sd_i < (sd_req.len() + sd_neg.len()), sd_i = (sd_i + usize(1)), {
+        sd_t := match(cond((sd_i < sd_req.len()) => sd_req.get(sd_i), true => sd_neg.get(sd_i - sd_req.len())), .Some(x) => x, .None => Rc.new(TypeValueNode.Unit));
+        out.push_str(cond((sd_i < sd_req.len()) => "+", true => "-"));
+        match(
+          &sd_t,
+          Rc(.TraitT({ id : sd_id, assoc_constraint_labels : sd_l, assoc_constraint_types : sd_at })) => {
+            out.push_string(cond((sd_id.len() > usize(0)) => sd_id.clone(), true => type_to_string(&sd_t)));
+            (sd_k : usize) = usize(0);
+            while(sd_k < sd_l.len(), sd_k = (sd_k + usize(1)), {
+              out.push_str("[");
+              out.push_string(match(sd_l.get_cloned(sd_k), .Some(l) => l, .None => String.new()));
+              out.push_str("=");
+              out.push_string(match(sd_at.get(sd_k), .Some(at) => recur(&at, depth + usize(1)), .None => String.new()));
+              out.push_str("]");
+            });
+          },
+          _ => out.push_string(type_to_string(&sd_t))
+        );
+      });
+      out
     },
     _ => type_to_string(t)
   )

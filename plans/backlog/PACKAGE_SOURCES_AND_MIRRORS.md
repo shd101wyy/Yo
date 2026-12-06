@@ -1,11 +1,11 @@
 # Package sources and mirrors: where a dependency's bytes come from
 
 **Status: BACKLOG, adopted by the maintainer 2026-12-02 from the build-system
-audit; stage 0 landed in v0.2.84 (branch `v0284/buildfix`).** Stages 1 and 2 are queued behind it; stages 3
-and 4 start only when their triggers (§3) fire. Nothing here changes the
-manifest surface until stage 1 lands.
+audit; stage 0 landed in v0.2.84 (branch `v0284/buildfix`); stage 1 landed in v0.2.85
+(branches `v0285/pkg1-a-hash` … `v0285/pkg1-e-add`; what it built is under "Stage 1").**
+Stage 2 is next; stages 3 and 4 start only when their triggers (§3) fire.
 
-The dependency surface itself (`yo.toml`, `yo.lock` v2, the resolver, the
+The dependency surface itself (`yo.toml`, `yo.lock` v3, the resolver, the
 content-addressed store, `yo add|install|update`, `yo cache`) is landed and is
 authoritative in
 [`reference/DEPENDENCY_MANAGEMENT.md`](../reference/DEPENDENCY_MANAGEMENT.md)
@@ -83,7 +83,7 @@ Each stage stands alone: no stage needs a service to run before stage 3.
 | Stage | Release | Size | Start trigger |
 | --- | --- | --- | --- |
 | 0. Build correctness | v0.2.84 | S | adopted; starts now |
-| 1. Hash, token, lighter fetches, CI cache | v0.2.85 target | M | stage 0 landed (the hash fix needs the store verified on build) |
+| 1. Hash, token, lighter fetches, CI cache | v0.2.85 (landed) | M | stage 0 landed (the hash fix needs the store verified on build) |
 | 2. `url` sources, mirror chain, export/verify | after stage 1 | L | stage 1's lock v3 hash landed; a mirror must never be trusted before it |
 | 3. Yo-run public mirror | not scheduled | M, plus operations | any one trigger in §4 |
 | 4. Static index and `yo publish` | not scheduled | L | about fifty packages, or discovery/name collisions a real complaint |
@@ -155,8 +155,9 @@ before the fix.
    bytes. New versioned hash `yo1-sha256-…`, built the way Go's `h1:` is
    ([dirhash](https://pkg.go.dev/golang.org/x/mod/sumdb/dirhash)): one line per
    file, `<sha256 of the content>  <path>\n`, sorted, then hashed, over every
-   file including dot-directories, carrying the executable bit, with no CR-LF
-   folding. Identical bytes on Windows come from extracting with
+   file including dot-directories, with no mode bits (a store tree carries none: every
+   file lands `0444` and every directory `0555`, so a tree is a function of its hash on
+   every host), with no CR-LF folding. Identical bytes on Windows come from extracting with
    `-c core.autocrlf=false`, not from normalizing in the hash. The lock becomes
    v3 (it also records the tree's `size`); a v2 hash is recomputed by the next
    `yo install`.
@@ -183,6 +184,31 @@ before the fix.
    `codeberg.org/user/repo` is "Invalid package specifier", reproduced); package
    identity canonicalized (strip `.git` and a trailing `/`, lower-case the host)
    before comparing and before keying a mirror.
+
+Landed (v0.2.85), with what differs from the items above:
+
+- Item 1: `compute_content_hash` (`src/fetch.yo`) is the yo1 hash; `yo.lock` is format 3
+  (`integrity`, `size`). No mode bits, per the 2026-12-04 ruling: a filesystem cannot report
+  git's executable bit on Windows, so the store holds none (files `0444`, directories `0555`),
+  and trees are checked out with `core.symlinks=false` (a link in a tree is a hash error). A
+  format 2 lock is still read and verified with the old hash, and `yo install` rewrites it;
+  that reading goes once the seed writes format 3 (the repository's own `yo.lock` is written
+  by the seed's CI step until then): `plans/backlog/SEED_VERSION_AUTOMATION.md`, 2026-12-04.
+  `issues/fixed/2026-12-02-the-integrity-hash-gives-one-value-to-different-trees.md`.
+- Item 2: the token goes to git as `GIT_CONFIG_*` environment (`http.https://<host>/.extraheader`,
+  Basic `x-access-token:<token>`), never in an argument list. The retry is for network remotes
+  only, and not after a login refusal.
+- Item 3: a new remote is a `git init --bare` repository; `ensure_commit` fetches `--depth 1
+  <url> +<commit>:refs/yo/<commit>` (and `refs/yo/ref/<ref>`, which `--offline` reads), and
+  the full fetch of branches and tags is the fallback. Each remote has its own lock
+  (`git/<key>.lock`, swept with its mirror); locks are polled (`LOCK_NB`), since the resolver's
+  per-round package tasks share one thread. An abbreviated `rev` still works (fetched through
+  the fallback and locked as its full id). The mistyped-tag message does not list the
+  remote's tags. `issues/fixed/2026-12-02-a-mistyped-tag-is-reported-as-an-unfetchable-commit.md`.
+- Item 4: `.github/actions/install-deps` caches `store/` only (mirrors and tag lists are not
+  needed once the trees are there) and passes `GITHUB_TOKEN`.
+- Item 5: `canonical_remote` (`src/cache.yo`) keys every per-remote artifact (`url_key`) and
+  decides "same package"; a local path and a `file://` URL keep their `.git`.
 
 ### Stage 2: sources become interchangeable; still no service to run
 

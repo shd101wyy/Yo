@@ -2,24 +2,35 @@ pragma(Pragma.SkipWasm32Emscripten); // the store-reuse test spawns native git c
 pragma(Pragma.SkipWasm32Wasi); // the store-reuse test spawns native git children
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ DirEntry, FileType, create_dir_all } :: import("std/fs/dir");
+{ DirEntry, FileType, create_dir_all, symlink } :: import("std/fs/dir");
 { write_string, read_to_string, exists } :: import("std/fs/file");
 { symlink_metadata } :: import("std/fs/metadata");
 { Path } :: import("std/path");
-{ temp_dir } :: import("std/env");
+{ temp_dir, env } :: import("std/env");
 { Exception, IoExn } :: import("std/error");
 {
   normalize_line_endings,
   sort_dir_entries,
+  TreeHash,
+  compute_content_hash,
   is_local_git_path,
   git_remote_url,
   commit_from_ls_remote,
+  is_commit_id,
+  commit_of_tag,
+  resolve_git_ref,
+  https_authority,
+  git_token_var,
+  git_auth_for_url,
+  is_auth_refusal,
+  auth_refusal_message,
   fetch_package,
   git_command,
   set_tree_writable,
   remove_store_tree
 } :: import("../../src/fetch.yo");
 { assert, panic } :: import("std/assert");
+{ url_key } :: import("../../src/cache.yo");
 // ---------------------------------------------------------------------------
 // normalize_line_endings
 // ---------------------------------------------------------------------------
@@ -170,6 +181,166 @@ test("commit_from_ls_remote: blank lines are skipped", {
 test("commit_from_ls_remote: empty output is None", {
   assert(_commit_or("", "none") == "none", "nothing to resolve");
 });
+test("is_commit_id: a full 40- or 64-digit hex id only", {
+  assert(is_commit_id(String.from("451ebe4672aa451ebe4672aa451ebe4672aa451e")), "40 hex");
+  assert(is_commit_id(String.from("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")), "64 hex");
+  assert(!is_commit_id(String.from("451ebe4")), "abbreviated");
+  assert(!is_commit_id(String.from("v1.0.0")), "a tag");
+  assert(!is_commit_id(String.from("g51ebe4672aa451ebe4672aa451ebe4672aa451e")), "40 chars, not hex");
+});
+test("commit_of_tag: the tag list names the commit (peeled for an annotated tag)", {
+  text := String.from("d5db8fb1d0850000000000000000000000000000\trefs/tags/v1.0.0\n451ebe4672aa0000000000000000000000000000\trefs/tags/v1.0.0^{}\naaaa000000000000000000000000000000000000\trefs/tags/v1.0.10\nbbbb000000000000000000000000000000000000\trefs/tags/v2.0.0\n");
+  assert(commit_of_tag(&text, String.from("v1.0.0")).unwrap() == "451ebe4672aa0000000000000000000000000000", "annotated: the peeled commit");
+  assert(commit_of_tag(&text, String.from("v2.0.0")).unwrap() == "bbbb000000000000000000000000000000000000", "lightweight");
+  assert(commit_of_tag(&text, String.from("v1.0.1")).is_none(), "a prefix of v1.0.10 is not v1.0.10");
+  assert(commit_of_tag(&text, String.from("v9")).is_none(), "absent");
+});
+// ---------------------------------------------------------------------------
+// Tokens for HTTPS remotes (stage 1 item 2)
+// ---------------------------------------------------------------------------
+test("https_authority: the lower-cased host[:port] of an https URL only", {
+  assert(https_authority(String.from("https://GitHub.com/user/repo")).unwrap() == "github.com", "host lower-cased");
+  assert(https_authority(String.from("https://git.example.org:8443/a/b.git")).unwrap() == "git.example.org:8443", "port kept");
+  assert(https_authority(String.from("https://codeberg.org")).unwrap() == "codeberg.org", "no path");
+  assert(https_authority(String.from("https://user@github.com/a/b")).is_none(), "a URL with its own user gets no token");
+  assert(https_authority(String.from("git@github.com:a/b.git")).is_none(), "scp-style ssh");
+  assert(https_authority(String.from("ssh://git@github.com/a/b")).is_none(), "ssh URL");
+  assert(https_authority(String.from("http://github.com/a/b")).is_none(), "plain http never carries a token");
+  assert(https_authority(String.from("./remote.git")).is_none(), "local path");
+});
+test("git_token_var: YO_GIT_TOKEN_ and the host with non-alphanumerics as _", {
+  assert(git_token_var(String.from("codeberg.org")) == "YO_GIT_TOKEN_CODEBERG_ORG", "codeberg");
+  assert(git_token_var(String.from("git.sr.ht")) == "YO_GIT_TOKEN_GIT_SR_HT", "sourcehut");
+  assert(git_token_var(String.from("git.example.org:8443")) == "YO_GIT_TOKEN_GIT_EXAMPLE_ORG", "the port is not part of the name");
+});
+test("git_auth_for_url: a host token, else GITHUB_TOKEN / GH_TOKEN for github.com, as a Basic extraheader", {
+  _ := env.set_var("YO_GIT_TOKEN_FORGE_TEST_INVALID", "s3cret");
+  match(
+    git_auth_for_url(String.from("https://forge.test.invalid/a/b")),
+    .None => panic("the host token was not picked up"),
+    .Some(a) => {
+      assert(a.config_key == "http.https://forge.test.invalid/.extraheader", `key: ${a.config_key}`);
+      // base64("x-access-token:s3cret")
+      assert(a.header == "Authorization: Basic eC1hY2Nlc3MtdG9rZW46czNjcmV0", `header: ${a.header}`);
+      assert(a.source_var == "YO_GIT_TOKEN_FORGE_TEST_INVALID", "names its variable");
+    }
+  );
+  assert(git_auth_for_url(String.from("https://other.test.invalid/a/b")).is_none(), "no variable, no token");
+  assert(git_auth_for_url(String.from("./forge.test.invalid")).is_none(), "a local path never gets one");
+  _ := env.set_var("GITHUB_TOKEN", "");
+  _ := env.set_var("GH_TOKEN", "gh-tok");
+  match(
+    git_auth_for_url(String.from("https://github.com/user/repo")),
+    .None => panic("GH_TOKEN was not picked up"),
+    .Some(a) => assert(a.source_var == "GH_TOKEN", "an empty GITHUB_TOKEN falls through to GH_TOKEN")
+  );
+  _ := env.set_var("GITHUB_TOKEN", "gha-tok");
+  match(
+    git_auth_for_url(String.from("https://github.com/user/repo")),
+    .None => panic("GITHUB_TOKEN was not picked up"),
+    .Some(a) => assert(a.source_var == "GITHUB_TOKEN", "GITHUB_TOKEN comes first")
+  );
+  assert(git_auth_for_url(String.from("https://gitlab.com/user/repo")).is_none(), "the GitHub variables go to github.com only");
+  _ := env.set_var("GITHUB_TOKEN", "");
+  _ := env.set_var("GH_TOKEN", "");
+});
+test("is_auth_refusal: git's login failures, not other errors", {
+  assert(is_auth_refusal(String.from("fatal: could not read Username for 'https://github.com': terminal prompts disabled\n")), "prompt refused");
+  assert(is_auth_refusal(String.from("remote: Invalid username or password.\nfatal: Authentication failed for 'https://github.com/a/b/'\n")), "bad token");
+  assert(is_auth_refusal(String.from("fatal: unable to access 'https://x/': The requested URL returned error: 403\n")), "403");
+  assert(!is_auth_refusal(String.from("fatal: unable to access 'https://x/': Could not resolve host: x\n")), "DNS");
+  assert(!is_auth_refusal(String.from("fatal: repository '/tmp/nope' does not exist\n")), "missing local repo");
+});
+test("auth_refusal_message: names the variable to set, never a token", {
+  _ := env.set_var("GITHUB_TOKEN", "");
+  _ := env.set_var("GH_TOKEN", "");
+  gh := auth_refusal_message(String.from("https://github.com/a/b"));
+  assert(gh.contains(String.from("set GITHUB_TOKEN")) && gh.contains(String.from("ssh URL")), gh.clone());
+  cb := auth_refusal_message(String.from("https://codeberg.org/a/b"));
+  assert(cb.contains(String.from("set YO_GIT_TOKEN_CODEBERG_ORG")), cb.clone());
+  _ := env.set_var("YO_GIT_TOKEN_FORGE2_TEST_INVALID", "tok-123");
+  sent := auth_refusal_message(String.from("https://forge2.test.invalid/a/b"));
+  assert(sent.contains(String.from("refused the token in YO_GIT_TOKEN_FORGE2_TEST_INVALID")), sent.clone());
+  assert(!sent.contains(String.from("tok-123")), "the token is never printed");
+});
+// ---------------------------------------------------------------------------
+// compute_content_hash — the yo1 tree hash (lock v3)
+// ---------------------------------------------------------------------------
+/// Write each `(path, contents)` pair under a fresh `root/<name>` and return
+/// that directory.
+_ch_tree :: (fn(name : &(str, static), files : &ArrayList(String), io : Io) -> String)({
+  dir := temp_dir().join(Path.new(String.from("yo_ch_trees"))).join(Path.new(String.from(name))).to_string();
+  if(io.await(exists(Path.new(dir.clone()), io), io), {
+    match(io.await(remove_store_tree(dir.clone(), io), io), .Ok(_) => (), .Err(_) => panic("could not clear the fixture"));
+  });
+  (mut(i) : usize) = usize(0);
+  while(i < files.len(), {
+    rel := files(i).clone();
+    contents := files(i + usize(1)).clone();
+    i = (i + usize(2));
+    full := Path.new(`${dir}/${rel}`);
+    parent := match(full.parent(), .Some(pp) => pp, .None => Path.new(dir.clone()));
+    match(io.await(create_dir_all(&parent, io), io), .Ok(_) => (), .Err(_) => panic("create_dir_all failed"));
+    match(io.await(write_string(&full, &contents, io), io), .Ok(_) => (), .Err(_) => panic("write_string failed"));
+  });
+  dir
+});
+_ch_hash :: (fn(dir : &String, io : Io) -> TreeHash)(
+  match(
+    io.await(compute_content_hash(dir, io), io),
+    .Ok(h) => h,
+    .Err(err) => {
+      panic(`compute_content_hash failed: ${err.to_string()}`);
+      TreeHash(integrity : String.new(), size : i64(0))
+    }
+  )
+);
+_ch_files :: (fn(a : &(str, static), b : &(str, static), (c : &(str, static)) ?= "", (d : &(str, static)) ?= "") -> ArrayList(String))({
+  mut(out) := ArrayList(String).new();
+  out.push(String.from(a));
+  out.push(String.from(b));
+  if(c.len() > usize(0), {
+    out.push(String.from(c));
+    out.push(String.from(d));
+  });
+  out
+});
+test("compute_content_hash: the yo1 line format, sorted by path", {
+  // sha256 of "<sha256(X)>  a\n<sha256(Y)>  b\n", computed independently.
+  h := _ch_hash(_ch_tree("ab", _ch_files("b", "Y", "a", "X"), io), io);
+  assert(h.integrity == "yo1-sha256-6a79e43609f2cf938d9dbbd56354df751a0764ad9293c203097e529d69ac8047", `yo1 value: ${h.integrity}`);
+  assert(h.size == i64(2), "size is the hashed bytes");
+});
+test("compute_content_hash: contents cannot imitate a file header", {
+  // `a`=`X`, `b`=`Y` against one file `a`=`Xfile:b\nY`: one value under v2.
+  two := _ch_hash(_ch_tree("forge2", _ch_files("a", "X", "b", "Y"), io), io);
+  one := _ch_hash(_ch_tree("forge1", _ch_files("a", "Xfile:b\nY"), io), io);
+  assert(one.integrity == "yo1-sha256-45e237db9082462bd140ccd64d921a8091d6e53cba54f3b9839a956d37d9279c", `one-file value: ${one.integrity}`);
+  assert(two.integrity != one.integrity, "two trees, two hashes");
+});
+test("compute_content_hash: CR-LF is not folded", {
+  crlf := _ch_hash(_ch_tree("crlf", _ch_files("blob.bin", "A\r\nB"), io), io);
+  lf := _ch_hash(_ch_tree("lf", _ch_files("blob.bin", "A\nB"), io), io);
+  assert(crlf.integrity != lf.integrity, "a binary file's CR is part of its identity");
+  assert(crlf.size == i64(4), "four bytes hashed");
+});
+test("compute_content_hash: a dot-directory is hashed", {
+  one := _ch_hash(_ch_tree("dot1", _ch_files(".h/x", "one", "lib.yo", "v"), io), io);
+  two := _ch_hash(_ch_tree("dot2", _ch_files(".h/x", "two", "lib.yo", "v"), io), io);
+  assert(one.integrity == "yo1-sha256-0625e31f1f530137b007e84d7c1470942f332f09fa1644d8f7788162b71363d4", `dot-dir value: ${one.integrity}`);
+  assert(one.integrity != two.integrity, "a file under .h/ is part of the tree");
+});
+test("compute_content_hash: a symbolic link in a tree is an error", {
+  // `_extract_tree` writes links as plain files (`core.symlinks=false`), so a
+  // link is something written in later, and it would let a read leave the tree.
+  dir := _ch_tree("link", _ch_files("t", "target bytes"), io);
+  match(io.await(symlink(Path.new(String.from("t")), Path.new(`${dir}/l`), io), io), .Ok(_) => (), .Err(_) => panic("symlink failed"));
+  match(
+    io.await(compute_content_hash(&dir, io), io),
+    .Ok(h) => panic(`a tree with a link hashed to ${h.integrity}`),
+    .Err(err) => assert(err.to_string().contains(String.from("symbolic link")), err.to_string())
+  );
+});
 // ---------------------------------------------------------------------------
 // fetch_package store reuse: a mutated inner file is detected
 // ---------------------------------------------------------------------------
@@ -223,6 +394,11 @@ _fm_fixture :: (fn(root : &Path, io : Io, ioexn : IoExn) -> _FmFixture)({
   match(io.await(create_dir_all(Path.new(`${cache}/git`), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
   _FmFixture(repo : repo, cache : cache, sha : sha)
 });
+/// `path`'s permission bits.
+_fm_mode :: (fn(path : &String, io : Io, ioexn : IoExn) -> u32)({
+  md := match(io.await(symlink_metadata(Path.new(path.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  (md.mode() & u32(0o7777))
+});
 /// Is `path`'s owner-write bit clear?
 _fm_read_only :: (fn(path : &String, io : Io, ioexn : IoExn) -> bool)({
   md := match(io.await(symlink_metadata(Path.new(path.clone()), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
@@ -258,6 +434,9 @@ test("fetch_package: a landed tree is read-only; a mutated one is detected and r
   );
   assert(_fm_read_only(`${first.dir}/lib.yo`, io, ioexn), "a landed file is read-only");
   assert(_fm_read_only(&first.dir, io, ioexn), "a landed directory is read-only");
+  // Exact modes: a store tree carries no mode bits of its own.
+  assert(_fm_mode(`${first.dir}/lib.yo`, io, ioexn) == u32(0o444), "a landed file is 0444");
+  assert(_fm_mode(&first.dir, io, ioexn) == u32(0o555), "a landed directory is 0555");
   locked_commit := Option(String).Some(fx.sha.clone());
   locked_integrity := Option(String).Some(first.integrity.clone());
   second := match(
@@ -286,5 +465,88 @@ test("fetch_package: a landed tree is read-only; a mutated one is detected and r
   assert(text.contains(String.from("1.0.0")), "the mutated inner file was re-fetched pristine");
   assert(!text.contains(String.from("9.9.9")), "no mutated byte survives the reuse");
   assert(_fm_read_only(`${third.dir}/lib.yo`, io, ioexn), "the re-fetched tree is read-only again");
+  match(io.await(remove_store_tree(root.to_string(), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+});
+test("resolve_git_ref: a tag the remote lacks is reported as one, not as a commit", {
+  root := temp_dir().join(Path.new(String.from("yo_fm_mistyped_tag")));
+  mk := Exception(
+    throw : (
+      err -> {
+        assert(false, `fixture io failed: ${err.*}`);
+        unwind(());
+      }
+    )
+  );
+  ioexn := IoExn(io : io, exn : mk);
+  fx := _fm_fixture(&root, io, ioexn);
+  match(
+    io.await(resolve_git_ref(fx.repo.clone(), String.from("v9.9.9"), io), io),
+    .Ok(c) => panic(`a missing tag resolved to ${c}`),
+    .Err(err) => {
+      msg := err.to_string();
+      assert(msg.contains(String.from("tag or branch `v9.9.9` not found")), msg.clone());
+      assert(!msg.contains(String.from("commit")), msg.clone());
+    }
+  );
+  // A commit id, full or abbreviated, stands for itself.
+  match(
+    io.await(resolve_git_ref(fx.repo.clone(), fx.sha.substring(usize(0), usize(10)), io), io),
+    .Ok(c) => assert(c == fx.sha.substring(usize(0), usize(10)), "the abbreviated id itself"),
+    .Err(err) => panic(`an abbreviated id failed: ${err.to_string()}`)
+  );
+  match(
+    io.await(resolve_git_ref(fx.repo.clone(), fx.sha.clone(), io), io),
+    .Ok(c) => assert(c == fx.sha, "the commit id itself"),
+    .Err(err) => panic(`a commit id failed: ${err.to_string()}`)
+  );
+  match(io.await(remove_store_tree(root.to_string(), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
+});
+test("fetch_package: one commit is fetched at depth 1 into a bare repository", {
+  root := temp_dir().join(Path.new(String.from("yo_fm_shallow")));
+  mk := Exception(
+    throw : (
+      err -> {
+        assert(false, `fixture io failed: ${err.*}`);
+        unwind(());
+      }
+    )
+  );
+  ioexn := IoExn(io : io, exn : mk);
+  fx := _fm_fixture(&root, io, ioexn);
+  // A second commit: the first must arrive without it.
+  match(io.await(write_string(Path.new(`${fx.repo}/two.yo`), String.from("TWO :: 2;\n"), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  _fm_git(&fx.repo, io, ioexn, "add", "two.yo");
+  _fm_git(&fx.repo, io, ioexn, "commit", "--quiet", "-m two");
+  no_lock := Option(String).None;
+  fetched := match(
+    io.await(
+      fetch_package(fx.cache.clone(), String.from("fmdep"), fx.repo.clone(), fx.sha.clone(), &no_lock, &no_lock, false, false, true, false, io),
+      ioexn.io
+    ),
+    .Ok(v) => v,
+    .Err(err) => ioexn.exn.throw(err)
+  );
+  assert(fetched.commit == fx.sha, "the asked-for commit");
+  assert(!io.await(exists(Path.new(`${fetched.dir}/two.yo`), io), io), "the later commit's file is not in the tree");
+  mut(cnt) := git_command();
+  cnt = cnt.arg(String.from("--git-dir"));
+  cnt = cnt.arg(`${fx.cache}/git/${url_key(&fx.repo)}.git`);
+  cnt = cnt.arg(String.from("rev-list"));
+  cnt = cnt.arg(String.from("--count"));
+  cnt = cnt.arg(String.from("--all"));
+  out := match(io.await(cnt.output(io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(dyn(Box.new(err))));
+  assert(String.from_bytes(out.stdout.clone()).trim() == "1", `the mirror holds one commit: ${String.from_bytes(out.stdout.clone())}`);
+  // An abbreviated rev: not fetchable by its id, so the branches and tags
+  // are fetched; the lock gets the full id.
+  short_rev := fx.sha.substring(usize(0), usize(10));
+  by_short := match(
+    io.await(
+      fetch_package(fx.cache.clone(), String.from("fmdep"), fx.repo.clone(), &short_rev, &no_lock, &no_lock, false, false, true, false, io),
+      ioexn.io
+    ),
+    .Ok(v) => v,
+    .Err(err) => ioexn.exn.throw(err)
+  );
+  assert(by_short.commit == fx.sha, `the full id: ${by_short.commit}`);
   match(io.await(remove_store_tree(root.to_string(), io), ioexn.io), .Ok(v) => v, .Err(err) => ioexn.exn.throw(err));
 });

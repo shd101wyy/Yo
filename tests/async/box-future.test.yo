@@ -8,7 +8,7 @@ pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
 { sleep } :: import("std/time/sleep");
 { Duration } :: import("std/time/duration");
-{ GlobalAllocator } :: import("std/allocator");
+{ AllocOps, GlobalAllocator } :: import("std/allocator");
 
 one :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));
 /// A body that reads its `io`: the box must be given one.
@@ -56,21 +56,23 @@ test("a box cannot hold a future bundled with handlers", {
 /// `alloc : a` places the box's block in `a` (the AFA-4c ruling, Q-A).
 _BoxCounts :: struct(allocs : usize, frees : usize);
 derive(_BoxCounts, Copy, Clone);
-_box_alloc :: (fn(ctx : ?*void, size : usize, align : usize) -> ?*void)({
-  c := (*_BoxCounts)(ctx.unwrap());
-  unsafe(c.*.allocs = (c.*.allocs + usize(1)));
-  GlobalAllocator.malloc(size)
-});
-_box_realloc :: (fn(ctx : ?*void, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(GlobalAllocator.realloc(ptr, new_size));
-_box_free :: (fn(ctx : ?*void, ptr : ?*void, size : usize, align : usize) -> unit)({
-  c := (*_BoxCounts)(ctx.unwrap());
-  unsafe(c.*.frees = (c.*.frees + usize(1)));
-  GlobalAllocator.free(ptr);
-});
-_BOX_VTABLE := AllocatorVTable(alloc : _box_alloc, realloc : _box_realloc, free : _box_free);
+impl(
+  _BoxCounts,
+  AllocOps(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
+      unsafe(state.*.allocs = (state.*.allocs + usize(1)));
+      GlobalAllocator.malloc(size)
+    }),
+    realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(GlobalAllocator.realloc(ptr, new_size)),
+    free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)({
+      unsafe(state.*.frees = (state.*.frees + usize(1)));
+      GlobalAllocator.free(ptr);
+    })
+  )
+);
 test("a box placed by its alloc argument goes back to it", {
   counts := _BoxCounts(allocs : usize(0), frees : usize(0));
-  heap := Allocator(ctx : .Some((*void)(addr_of(counts))), vtable : addr_of(_BOX_VTABLE));
+  heap := Allocator.from_raw(addr_of(counts));
   {
     a := io.await(__yo_box_future_new(slow_two(io), alloc : .Some(heap)));
     h := io.spawn(__yo_box_future_new(one(io), alloc : .Some(heap)));

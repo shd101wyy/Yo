@@ -152,9 +152,9 @@ ys := ArrayList(i32).new(); // 没有参数：全局分配器
 - **默认全局，放置靠参数。** 不带分配器参数的创建使用全局分配器，所以一个调用做什么从不取决于它的调用者。`Box.new`、`Rc.new` 和 `Arc.new` 接受 `alloc : .Some(a)`，容器的 `new` / `with_capacity` 也一样；`clone_in(a)` 放置一个副本。缓冲区之后的每次增长都留在创建它的分配器里。插值字符串、闭包环境以及运行时自己的簿记都使用全局分配器；任务的状态机也是，除非 `io.spawn(f, io, alloc : .Some(a))` 放置它。
 - **传递放置是安全代码。** `Allocator`、`Option(Allocator)` 以及持有它的结构体都是不透明句柄：安全文件可以声明 `(alloc : Option(Allocator)) ?= .None` 并把它传下去。使用句柄的裸字段（`a.alloc(n, align)`）仍然需要该 pragma。
 - **跨线程共享通过 `Allocator` 值。** `Allocator` 是两个字、实现 `Send`，所以只要它自己的回调是线程安全的，一个分配器就可以服务多个线程。
-- **分配器必须比它的块和它的 `Allocator` 值活得更久。** 用户编写的分配器的上下文和 vtable 一直有效，直到它分配出去的每个块都被释放；编译器不检查这项承诺（块仍存活时会 panic 的 `Drop` 是兜底）。`ctx` 指向自身状态的 `AllowUnsafe` 分配器模块还承诺：这个状态比由它构造的每个 `Allocator` 值活得更久。在安全文件中，编译器把这样的值限制在构造它的绑定的作用域内：任何比该绑定活得更久的位置都不接受它，无论是赋值、经引用存储、可以经 `&mut` 参数存储它的调用（`xs.push(a)`、`set(&mut dst, a)`），还是返回。用它放置一个块（`Box.new(v, alloc : .Some(c.allocator()))`）不写入任何位置，因此被接受。状态在由它构造的 `Allocator` 仍被使用时发生移动，这一点不检查。
+- **分配器必须比它的块和它的 `Allocator` 值活得更久。** 用户编写的分配器的状态一直有效，直到它分配出去的每个块都被释放。`Allocator.from(&STATE)` 只接受模块级状态，因此编译器会检查这一点；对 `Allocator.from_raw(p)`，编译器不检查这项承诺（块仍存活时会 panic 的 `Drop` 是兜底）。`ctx` 指向自身状态的 `AllowUnsafe` 分配器模块还承诺：这个状态比由它构造的每个 `Allocator` 值活得更久。在安全文件中，编译器把这样的值限制在构造它的绑定的作用域内：任何比该绑定活得更久的位置都不接受它，无论是赋值、经引用存储、可以经 `&mut` 参数存储它的调用（`xs.push(a)`、`set(&mut dst, a)`），还是返回。用它放置一个块（`Box.new(v, alloc : .Some(c.allocator()))`）不写入任何位置，因此被接受。状态在由它构造的 `Allocator` 仍被使用时发生移动，这一点不检查。
 
-std 不提供 arena 或固定缓冲区分配器；可以基于 `Allocator` 接口自行编写（[EXPLICIT_ALLOCATORS.md](./EXPLICIT_ALLOCATORS.md)）。
+std 的 `FixedBufferAllocator`（`std/heap/fixed-buffer`）把块放在你借给它的缓冲区里；在仍有块存活时被 drop 或 reset，或者某个 `Allocator` 值比它活得更久时，它会 panic。`std/heap/pool` 的 `MemoryPool(T)` 以裸指针形式为同一类型分发等大的槽位，因此需在 pragma 下使用；在仍有元素存活时析构池会 panic。其他分配器可以基于 `Allocator` 接口自行编写（[EXPLICIT_ALLOCATORS.md](./EXPLICIT_ALLOCATORS.md)）。
 
 直接调用 `Allocator.alloc` / `free` 会得到裸指针，因此需要 `pragma(Pragma.AllowUnsafe);`。`alloc` 参数和 `clone_in(a)` 不需要。完整指南（编写自己的分配器、线程、调试）见 [EXPLICIT_ALLOCATORS.md](./EXPLICIT_ALLOCATORS.md)。
 

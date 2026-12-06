@@ -29,7 +29,7 @@
 //! constant, which value substitution in a type position made expressible
 //! (`plans/archive/VALUE_SUBSTITUTION_IN_TYPE_POSITIONS.md`). `usize` and
 //! `isize` therefore HAVE them now, which they could not before: their width
-//! is the target's, and `_USIZE_BYTES` derives it the same way `_USIZE_BITS`
+//! is the target's, and `_USIZE_BYTES` derives it the way `usize.BITS`
 //! derives the bit width. `BYTES` is declared through the `ByteWidth` trait
 //! rather than inherently beside `BITS`, because an inherent associated
 //! constant does not resolve in a length position
@@ -182,10 +182,10 @@ extern(
   __yo_op_bit_xor : (fn(generic(T : Type), x : T, y : T) -> T),
   /// ~
   __yo_op_bit_complement : (fn(generic(T : Type), x : T) -> T),
-  /// <<
-  __yo_op_bit_left_shift : (fn(generic(T : Type), x : T, y : T) -> T),
-  /// >>
-  __yo_op_bit_right_shift : (fn(generic(T : Type), x : T, y : T) -> T),
+  /// << — the count `y` is any integer type (`Shl(u32)` on every integer).
+  __yo_op_bit_left_shift : (fn(generic(T : Type, N : Type), x : T, y : N) -> T),
+  /// >> — the count `y` is any integer type (`Shl(u32)` on every integer).
+  __yo_op_bit_right_shift : (fn(generic(T : Type, N : Type), x : T, y : N) -> T),
   // Ptr related functions
   __yo_ptr_add :
     (fn(generic(T : Type), ptr : &T, offset : usize) -> T),
@@ -1550,15 +1550,6 @@ impl(
 _boolean :: bool;
 export(bool : _boolean);
 /// i8
-impl(
-  i8,
-  MIN : i8(-128),
-  MAX : i8(127),
-  /// The width in bits — Rust's `i8::BITS`. An associated constant, so a
-  /// `where(T <: Integer)` blanket impl can express a WIDTH-dependent
-  /// operation (the shifts below) instead of repeating it ten times.
-  BITS : u32(8)
-);
 impl(i8, Send());
 impl(i8, Sync());
 impl(i8, Comptime());
@@ -1615,6 +1606,22 @@ impl(
 impl(
   i8,
   Shr(i8)(
+    Output : i8,
+    (>>) : ((lhs, rhs) -> __yo_op_bit_right_shift(lhs, rhs))
+  )
+);
+/// A shift count is a `u32`, as in Rust, so `where(T <: Integer)` shifts by
+/// one count type for every integer (GENERIC_CONTRACT_MODEL GCM-1b).
+impl(
+  i8,
+  Shl(u32)(
+    Output : i8,
+    (<<) : ((lhs, rhs) -> __yo_op_bit_left_shift(lhs, rhs))
+  )
+);
+impl(
+  i8,
+  Shr(u32)(
     Output : i8,
     (>>) : ((lhs, rhs) -> __yo_op_bit_right_shift(lhs, rhs))
   )
@@ -1822,6 +1829,26 @@ impl(
 );
 impl(
   i8,
+  ComptimeShl(u32)(
+    Output : i8,
+    (<<) : (
+      (lhs, rhs) ->
+        __yo_comptime_i8_shl(lhs, rhs)
+    )
+  )
+);
+impl(
+  i8,
+  ComptimeShr(u32)(
+    Output : i8,
+    (>>) : (
+      (lhs, rhs) ->
+        __yo_comptime_i8_shr(lhs, rhs)
+    )
+  )
+);
+impl(
+  i8,
   ComptimeBitNot(
     Output : i8,
     (~) : (
@@ -1839,15 +1866,6 @@ impl(
 _i8 :: i8;
 export(i8 : _i8);
 /// i16
-impl(
-  i16,
-  MIN : i16(-32768),
-  MAX : i16(32767),
-  /// The width in bits — Rust's `i16::BITS`. An associated constant, so a
-  /// `where(T <: Integer)` blanket impl can express a WIDTH-dependent
-  /// operation (the shifts below) instead of repeating it ten times.
-  BITS : u32(16)
-);
 impl(i16, Send());
 impl(i16, Sync());
 impl(i16, Comptime());
@@ -1904,6 +1922,20 @@ impl(
 impl(
   i16,
   Shr(i16)(
+    Output : i16,
+    (>>) : ((lhs, rhs) -> __yo_op_bit_right_shift(lhs, rhs))
+  )
+);
+impl(
+  i16,
+  Shl(u32)(
+    Output : i16,
+    (<<) : ((lhs, rhs) -> __yo_op_bit_left_shift(lhs, rhs))
+  )
+);
+impl(
+  i16,
+  Shr(u32)(
     Output : i16,
     (>>) : ((lhs, rhs) -> __yo_op_bit_right_shift(lhs, rhs))
   )
@@ -2111,6 +2143,26 @@ impl(
 );
 impl(
   i16,
+  ComptimeShl(u32)(
+    Output : i16,
+    (<<) : (
+      (lhs, rhs) ->
+        __yo_comptime_i16_shl(lhs, rhs)
+    )
+  )
+);
+impl(
+  i16,
+  ComptimeShr(u32)(
+    Output : i16,
+    (>>) : (
+      (lhs, rhs) ->
+        __yo_comptime_i16_shr(lhs, rhs)
+    )
+  )
+);
+impl(
+  i16,
   ComptimeBitNot(
     Output : i16,
     (~) : (
@@ -2128,15 +2180,6 @@ impl(
 _i16 :: i16;
 export(i16 : _i16);
 /// i32
-impl(
-  i32,
-  MIN : i32(-2147483648),
-  MAX : i32(2147483647),
-  /// The width in bits — Rust's `i32::BITS`. An associated constant, so a
-  /// `where(T <: Integer)` blanket impl can express a WIDTH-dependent
-  /// operation (the shifts below) instead of repeating it ten times.
-  BITS : u32(32)
-);
 impl(i32, Send());
 impl(i32, Sync());
 impl(i32, Comptime());
@@ -2193,6 +2236,20 @@ impl(
 impl(
   i32,
   Shr(i32)(
+    Output : i32,
+    (>>) : ((lhs, rhs) -> __yo_op_bit_right_shift(lhs, rhs))
+  )
+);
+impl(
+  i32,
+  Shl(u32)(
+    Output : i32,
+    (<<) : ((lhs, rhs) -> __yo_op_bit_left_shift(lhs, rhs))
+  )
+);
+impl(
+  i32,
+  Shr(u32)(
     Output : i32,
     (>>) : ((lhs, rhs) -> __yo_op_bit_right_shift(lhs, rhs))
   )
@@ -2268,6 +2325,26 @@ impl(
 impl(
   i32,
   ComptimeShr(i32)(
+    Output : i32,
+    (>>) : (
+      (lhs, rhs) ->
+        __yo_comptime_i32_shr(lhs, rhs)
+    )
+  )
+);
+impl(
+  i32,
+  ComptimeShl(u32)(
+    Output : i32,
+    (<<) : (
+      (lhs, rhs) ->
+        __yo_comptime_i32_shl(lhs, rhs)
+    )
+  )
+);
+impl(
+  i32,
+  ComptimeShr(u32)(
     Output : i32,
     (>>) : (
       (lhs, rhs) ->
@@ -2419,15 +2496,6 @@ impl(
 _i32 :: i32;
 export(i32 : _i32);
 /// i64
-impl(
-  i64,
-  MIN : i64(-9223372036854775808),
-  MAX : i64(9223372036854775807),
-  /// The width in bits — Rust's `i64::BITS`. An associated constant, so a
-  /// `where(T <: Integer)` blanket impl can express a WIDTH-dependent
-  /// operation (the shifts below) instead of repeating it ten times.
-  BITS : u32(64)
-);
 impl(i64, Send());
 impl(i64, Sync());
 impl(i64, Comptime());
@@ -2484,6 +2552,20 @@ impl(
 impl(
   i64,
   Shr(i64)(
+    Output : i64,
+    (>>) : ((lhs, rhs) -> __yo_op_bit_right_shift(lhs, rhs))
+  )
+);
+impl(
+  i64,
+  Shl(u32)(
+    Output : i64,
+    (<<) : ((lhs, rhs) -> __yo_op_bit_left_shift(lhs, rhs))
+  )
+);
+impl(
+  i64,
+  Shr(u32)(
     Output : i64,
     (>>) : ((lhs, rhs) -> __yo_op_bit_right_shift(lhs, rhs))
   )
@@ -2691,6 +2773,26 @@ impl(
 );
 impl(
   i64,
+  ComptimeShl(u32)(
+    Output : i64,
+    (<<) : (
+      (lhs, rhs) ->
+        __yo_comptime_i64_shl(lhs, rhs)
+    )
+  )
+);
+impl(
+  i64,
+  ComptimeShr(u32)(
+    Output : i64,
+    (>>) : (
+      (lhs, rhs) ->
+        __yo_comptime_i64_shr(lhs, rhs)
+    )
+  )
+);
+impl(
+  i64,
   ComptimeBitNot(
     Output : i64,
     (~) : (
@@ -2708,15 +2810,6 @@ impl(
 _i64 :: i64;
 export(i64 : _i64);
 /// u8
-impl(
-  u8,
-  MIN : u8(0),
-  MAX : u8(255),
-  /// The width in bits — Rust's `u8::BITS`. An associated constant, so a
-  /// `where(T <: Integer)` blanket impl can express a WIDTH-dependent
-  /// operation (the shifts below) instead of repeating it ten times.
-  BITS : u32(8)
-);
 impl(u8, Send());
 impl(u8, Sync());
 impl(u8, Comptime());
@@ -2766,6 +2859,20 @@ impl(
 impl(
   u8,
   Shr(u8)(
+    Output : u8,
+    (>>) : ((lhs, rhs) -> __yo_op_bit_right_shift(lhs, rhs))
+  )
+);
+impl(
+  u8,
+  Shl(u32)(
+    Output : u8,
+    (<<) : ((lhs, rhs) -> __yo_op_bit_left_shift(lhs, rhs))
+  )
+);
+impl(
+  u8,
+  Shr(u32)(
     Output : u8,
     (>>) : ((lhs, rhs) -> __yo_op_bit_right_shift(lhs, rhs))
   )
@@ -2963,6 +3070,26 @@ impl(
 );
 impl(
   u8,
+  ComptimeShl(u32)(
+    Output : u8,
+    (<<) : (
+      (lhs, rhs) ->
+        __yo_comptime_u8_shl(lhs, rhs)
+    )
+  )
+);
+impl(
+  u8,
+  ComptimeShr(u32)(
+    Output : u8,
+    (>>) : (
+      (lhs, rhs) ->
+        __yo_comptime_u8_shr(lhs, rhs)
+    )
+  )
+);
+impl(
+  u8,
   ComptimeBitNot(
     Output : u8,
     (~) : (
@@ -2980,15 +3107,6 @@ impl(
 _u8 :: u8;
 export(u8 : _u8);
 /// u16
-impl(
-  u16,
-  MIN : u16(0),
-  MAX : u16(65535),
-  /// The width in bits — Rust's `u16::BITS`. An associated constant, so a
-  /// `where(T <: Integer)` blanket impl can express a WIDTH-dependent
-  /// operation (the shifts below) instead of repeating it ten times.
-  BITS : u32(16)
-);
 impl(u16, Send());
 impl(u16, Sync());
 impl(u16, Comptime());
@@ -3038,6 +3156,20 @@ impl(
 impl(
   u16,
   Shr(u16)(
+    Output : u16,
+    (>>) : ((lhs, rhs) -> __yo_op_bit_right_shift(lhs, rhs))
+  )
+);
+impl(
+  u16,
+  Shl(u32)(
+    Output : u16,
+    (<<) : ((lhs, rhs) -> __yo_op_bit_left_shift(lhs, rhs))
+  )
+);
+impl(
+  u16,
+  Shr(u32)(
     Output : u16,
     (>>) : ((lhs, rhs) -> __yo_op_bit_right_shift(lhs, rhs))
   )
@@ -3235,6 +3367,26 @@ impl(
 );
 impl(
   u16,
+  ComptimeShl(u32)(
+    Output : u16,
+    (<<) : (
+      (lhs, rhs) ->
+        __yo_comptime_u16_shl(lhs, rhs)
+    )
+  )
+);
+impl(
+  u16,
+  ComptimeShr(u32)(
+    Output : u16,
+    (>>) : (
+      (lhs, rhs) ->
+        __yo_comptime_u16_shr(lhs, rhs)
+    )
+  )
+);
+impl(
+  u16,
   ComptimeBitNot(
     Output : u16,
     (~) : (
@@ -3252,15 +3404,6 @@ impl(
 _u16 :: u16;
 export(u16 : _u16);
 /// u32
-impl(
-  u32,
-  MIN : u32(0),
-  MAX : u32(4294967295),
-  /// The width in bits — Rust's `u32::BITS`. An associated constant, so a
-  /// `where(T <: Integer)` blanket impl can express a WIDTH-dependent
-  /// operation (the shifts below) instead of repeating it ten times.
-  BITS : u32(32)
-);
 impl(u32, Send());
 impl(u32, Sync());
 impl(u32, Comptime());
@@ -3524,15 +3667,6 @@ impl(
 _u32 :: u32;
 export(u32 : _u32);
 /// u64
-impl(
-  u64,
-  MIN : u64(0),
-  MAX : u64(18446744073709551615),
-  /// The width in bits — Rust's `u64::BITS`. An associated constant, so a
-  /// `where(T <: Integer)` blanket impl can express a WIDTH-dependent
-  /// operation (the shifts below) instead of repeating it ten times.
-  BITS : u32(64)
-);
 impl(u64, Send());
 impl(u64, Sync());
 impl(u64, Comptime());
@@ -3582,6 +3716,20 @@ impl(
 impl(
   u64,
   Shr(u64)(
+    Output : u64,
+    (>>) : ((lhs, rhs) -> __yo_op_bit_right_shift(lhs, rhs))
+  )
+);
+impl(
+  u64,
+  Shl(u32)(
+    Output : u64,
+    (<<) : ((lhs, rhs) -> __yo_op_bit_left_shift(lhs, rhs))
+  )
+);
+impl(
+  u64,
+  Shr(u32)(
     Output : u64,
     (>>) : ((lhs, rhs) -> __yo_op_bit_right_shift(lhs, rhs))
   )
@@ -3770,6 +3918,26 @@ impl(
 impl(
   u64,
   ComptimeShr(u64)(
+    Output : u64,
+    (>>) : (
+      (lhs, rhs) ->
+        __yo_comptime_u64_shr(lhs, rhs)
+    )
+  )
+);
+impl(
+  u64,
+  ComptimeShl(u32)(
+    Output : u64,
+    (<<) : (
+      (lhs, rhs) ->
+        __yo_comptime_u64_shl(lhs, rhs)
+    )
+  )
+);
+impl(
+  u64,
+  ComptimeShr(u32)(
     Output : u64,
     (>>) : (
       (lhs, rhs) ->
@@ -4197,17 +4365,6 @@ impl(
 _f64 :: f64;
 export(f64 : _f64);
 /// isize
-impl(
-  isize,
-  MIN : cond(
-    (__yo_pointer_size_bits() == 32) => isize(-2147483648),
-    true => isize(-9223372036854775808)
-  ),
-  MAX : cond(
-    (__yo_pointer_size_bits() == 32) => isize(2147483647),
-    true => isize(9223372036854775807)
-  )
-);
 impl(isize, Send());
 impl(isize, Sync());
 impl(isize, Comptime());
@@ -4264,6 +4421,20 @@ impl(
 impl(
   isize,
   Shr(isize)(
+    Output : isize,
+    (>>) : ((lhs, rhs) -> __yo_op_bit_right_shift(lhs, rhs))
+  )
+);
+impl(
+  isize,
+  Shl(u32)(
+    Output : isize,
+    (<<) : ((lhs, rhs) -> __yo_op_bit_left_shift(lhs, rhs))
+  )
+);
+impl(
+  isize,
+  Shr(u32)(
     Output : isize,
     (>>) : ((lhs, rhs) -> __yo_op_bit_right_shift(lhs, rhs))
   )
@@ -4471,6 +4642,26 @@ impl(
 );
 impl(
   isize,
+  ComptimeShl(u32)(
+    Output : isize,
+    (<<) : (
+      (lhs, rhs) ->
+        __yo_comptime_isize_shl(lhs, rhs)
+    )
+  )
+);
+impl(
+  isize,
+  ComptimeShr(u32)(
+    Output : isize,
+    (>>) : (
+      (lhs, rhs) ->
+        __yo_comptime_isize_shr(lhs, rhs)
+    )
+  )
+);
+impl(
+  isize,
   ComptimeBitNot(
     Output : isize,
     (~) : (
@@ -4488,14 +4679,6 @@ impl(
 _isize :: isize;
 export(isize : _isize);
 /// usize
-impl(
-  usize,
-  MIN : usize(0),
-  MAX : cond(
-    (__yo_pointer_size_bits() == 32) => usize(4294967295),
-    true => usize(18446744073709551615)
-  )
-);
 impl(usize, Send());
 impl(usize, Sync());
 impl(usize, Comptime());
@@ -4545,6 +4728,20 @@ impl(
 impl(
   usize,
   Shr(usize)(
+    Output : usize,
+    (>>) : ((lhs, rhs) -> __yo_op_bit_right_shift(lhs, rhs))
+  )
+);
+impl(
+  usize,
+  Shl(u32)(
+    Output : usize,
+    (<<) : ((lhs, rhs) -> __yo_op_bit_left_shift(lhs, rhs))
+  )
+);
+impl(
+  usize,
+  Shr(u32)(
     Output : usize,
     (>>) : ((lhs, rhs) -> __yo_op_bit_right_shift(lhs, rhs))
   )
@@ -4879,6 +5076,26 @@ impl(
 );
 impl(
   usize,
+  ComptimeShl(u32)(
+    Output : usize,
+    (<<) : (
+      (lhs, rhs) ->
+        __yo_comptime_usize_shl(lhs, rhs)
+    )
+  )
+);
+impl(
+  usize,
+  ComptimeShr(u32)(
+    Output : usize,
+    (>>) : (
+      (lhs, rhs) ->
+        __yo_comptime_usize_shr(lhs, rhs)
+    )
+  )
+);
+impl(
+  usize,
   ComptimeBitNot(
     Output : usize,
     (~) : (
@@ -4896,26 +5113,115 @@ impl(
 _usize :: usize;
 export(usize : _usize);
 /**
-* `Integer` — marker for the ten built-in integer types, so the arithmetic
-* below can be written ONCE over `T` instead of ten times per method.
+* `Integer` — the ten built-in integer types, so the arithmetic below can be
+* written ONCE over `T` instead of ten times per method.
 *
-* It exists because those bodies need `T.MIN`/`T.MAX` and ordering, which a
-* `where(T <: Integer)` impl resolves through the type parameter. `f32`/`f64`
-* are deliberately NOT members: float arithmetic saturates to infinity rather
-* than overflowing, so `checked_*` would be meaningless on them.
+* The trait declares what those bodies use: the constants `MIN`, `MAX` and
+* `BITS`, and the supertraits `~`, `<<`/`>>` by a `u32` count, `Hash`, `Copy`
+* and `FromIntLiteral`. `f32`/`f64` are deliberately NOT members: float
+* arithmetic saturates to infinity rather than overflowing, so `checked_*`
+* would be meaningless on them.
 */
-Integer :: trait();
+Integer :: trait(
+  /// The smallest value — Rust's `i32::MIN`.
+  MIN : Self,
+  /// The largest value — Rust's `i32::MAX`.
+  MAX : Self,
+  /// The width in bits — Rust's `i32::BITS`. `usize` and `isize` are 32 bits
+  /// wide on wasm32 and 64 bits wide on every other target.
+  BITS : u32,
+  where(
+    Self <: (
+      BitNot(Output := Self),
+      Shl(u32)(Output := Self),
+      Shr(u32)(Output := Self),
+      Hash,
+      Copy,
+      FromIntLiteral
+    )
+  )
+);
 export(Integer);
-impl(i8, Integer());
-impl(i16, Integer());
-impl(i32, Integer());
-impl(i64, Integer());
-impl(isize, Integer());
-impl(u8, Integer());
-impl(u16, Integer());
-impl(u32, Integer());
-impl(u64, Integer());
-impl(usize, Integer());
+impl(
+  i8,
+  Integer(
+    MIN : i8(-128),
+    MAX : i8(127),
+    BITS : u32(8)
+  )
+);
+impl(
+  i16,
+  Integer(
+    MIN : i16(-32768),
+    MAX : i16(32767),
+    BITS : u32(16)
+  )
+);
+impl(
+  i32,
+  Integer(
+    MIN : i32(-2147483648),
+    MAX : i32(2147483647),
+    BITS : u32(32)
+  )
+);
+impl(
+  i64,
+  Integer(
+    MIN : i64(-9223372036854775808),
+    MAX : i64(9223372036854775807),
+    BITS : u32(64)
+  )
+);
+impl(
+  isize,
+  Integer(
+    MIN : cond((__yo_pointer_size_bits() == 32) => isize(-2147483648), true => isize(-9223372036854775808)),
+    MAX : cond((__yo_pointer_size_bits() == 32) => isize(2147483647), true => isize(9223372036854775807)),
+    BITS : cond((__yo_pointer_size_bits() == 32) => u32(32), true => u32(64))
+  )
+);
+impl(
+  u8,
+  Integer(
+    MIN : u8(0),
+    MAX : u8(255),
+    BITS : u32(8)
+  )
+);
+impl(
+  u16,
+  Integer(
+    MIN : u16(0),
+    MAX : u16(65535),
+    BITS : u32(16)
+  )
+);
+impl(
+  u32,
+  Integer(
+    MIN : u32(0),
+    MAX : u32(4294967295),
+    BITS : u32(32)
+  )
+);
+impl(
+  u64,
+  Integer(
+    MIN : u64(0),
+    MAX : u64(18446744073709551615),
+    BITS : u32(64)
+  )
+);
+impl(
+  usize,
+  Integer(
+    MIN : usize(0),
+    MAX : cond((__yo_pointer_size_bits() == 32) => usize(4294967295), true => usize(18446744073709551615)),
+    BITS : cond((__yo_pointer_size_bits() == 32) => u32(32), true => u32(64))
+  )
+);
 // Wrapping arithmetic (safe mode Phase 3a-i, plans/backlog/SAFE_MODE.md §6). This
 // is the ONLY definition of wrapping_add/sub/mul: a second, loop-based copy in
 // the Integer impl below silently won dispatch (two blanket impls over the same
@@ -5150,7 +5456,7 @@ impl(
   /// the average. `>>` on a signed type is arithmetic in Yo, so the rounding
   /// is toward NEGATIVE infinity — `i64.MIN.midpoint(i64.MAX)` is `-1`.
   midpoint : (fn(self : T, rhs : T) -> T)(
-    (self & rhs) + ((self ^ rhs) >> T(1))
+    (self & rhs) + ((self ^ rhs) >> u32(1))
   ),
   /// The integer square root — the greatest `r` with `r * r <= self`. PANICS
   /// for a negative receiver, which has no real square root.
@@ -5336,7 +5642,7 @@ impl(
   checked_shl : (fn(self : &T, n : u32) -> Option(T))(
     cond(
       (n >= T.BITS) => Option(T).None,
-      true => Option(T).Some(self.* << T(n))
+      true => Option(T).Some(self.* << n)
     )
   ),
   /// `self >> n`, or `.None` when `n` is at or above the type's width.
@@ -5345,17 +5651,17 @@ impl(
   checked_shr : (fn(self : &T, n : u32) -> Option(T))(
     cond(
       (n >= T.BITS) => Option(T).None,
-      true => Option(T).Some(self.* >> T(n))
+      true => Option(T).Some(self.* >> n)
     )
   ),
   /// `self << (n % BITS)` — Rust's `wrapping_shl`. The shift COUNT wraps, not
   /// the value; bits shifted out are still discarded.
   wrapping_shl : (fn(self : &T, n : u32) -> T)(
-    self.* << T(n % T.BITS)
+    self.* << (n % T.BITS)
   ),
   /// `self >> (n % BITS)` — Rust's `wrapping_shr`.
   wrapping_shr : (fn(self : &T, n : u32) -> T)(
-    self.* >> T(n % T.BITS)
+    self.* >> (n % T.BITS)
   ),
   /// `(self.wrapping_shl(n), n >= BITS)` — Rust's `overflowing_shl`. The flag
   /// reports that the COUNT was reduced, not that any bit was lost: a shift
@@ -5534,24 +5840,6 @@ _rotate_left_u64 :: (fn(x : u64, n : u32, bits : u32) -> u64)({
 _rotate_right_u64 :: (fn(x : u64, n : u32, bits : u32) -> u64)(
   _rotate_left_u64(x, (bits - (n % bits)) % bits, bits)
 );
-// ---------------------------------------------------------------------------
-// `usize` / `isize`'s width is TARGET-dependent — 32 on wasm32, 64 on every
-// other supported target — so their `BITS` is DERIVED rather than written as a
-// literal. A hardcoded 64 would make `rotate_left` and `reverse_bits`
-// silently wrong on the wasm legs, which nothing else in the suite catches.
-//
-// `usize.MAX` is all ones, so the width is decided by WHICH all-ones value it
-// is. The 32-bit case is tested FIRST and 64 is the fallback, deliberately:
-// writing `usize(18446744073709551615)` to test for the 64-bit case would be
-// an out-of-range literal — a hard comptime error — on the very targets this
-// is meant to detect.
-// ---------------------------------------------------------------------------
-_USIZE_BITS :: cond((usize.MAX == usize(4294967295)) => u32(32), true => u32(64));
-// `BITS` for the two target-width integers. Declared here rather than beside
-// their `MIN`/`MAX` because this is where `_USIZE_BITS` — the value it must be
-// — is decided.
-impl(usize, BITS : _USIZE_BITS);
-impl(isize, BITS : _USIZE_BITS);
 /// The width in BYTES, as a TRAIT member so it can be read from a TYPE
 /// position — `-> Array(u8, T.BYTES)`. `BITS` is an inherent associated
 /// constant and works in a VALUE position; an inherent constant does NOT
@@ -5740,7 +6028,7 @@ impl(
   checked_next_power_of_two : (fn(self : &T) -> Option(T))(
     cond(
       (self.* <= T(1)) => Option(T).Some(T(1)),
-      (self.* > ((T.MAX >> T(1)) + T(1))) => Option(T).None,
+      (self.* > ((T.MAX >> u32(1)) + T(1))) => Option(T).None,
       true =>
         Option(T).Some(
           T(T.Unsigned(u64(1) << u64(T.BITS - (self.* - T(1)).leading_zeros())))
@@ -5880,7 +6168,7 @@ impl(
 //
 // Their byte conversions are deliberately ABSENT. The return type would be
 // `Array(u8, N)` with N = the target's pointer width in bytes — 4 on wasm32,
-// 8 elsewhere — and a type-level size cannot be derived the way `_USIZE_BITS`
+// 8 elsewhere — and a type-level size cannot be derived the way `usize.BITS`
 // derives a value. Rust has the same target dependence but can spell it
 // behind a cfg; Yo cannot, so rather than hard-code 8 and be silently wrong on
 // the wasm legs, the conversion is not offered. Go through a fixed-width type

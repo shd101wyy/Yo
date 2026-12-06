@@ -32,7 +32,7 @@ pragma(Pragma.AllowUnsafe);
 // Dispose synthesis (collect_dispose_methods) drives the evaluator: these are
 // the normal codegen->evaluator direction (the evaluator is codegen-free, so no
 // import cycle).
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 { Environment, clone_env, variable_value_type } :: import("../../env.yo");
 { EvalContext } :: import("../../evaluator/context.yo");
 { find_methods_from_generic_impls, get_trait_key, get_base_trait_key } :: import("../../evaluator/values/impl.yo");
@@ -1168,8 +1168,11 @@ _destructuring_label_fragment :: (fn(lbl : &String) -> String)(
 /// (so get_drop/dispose_function_for_type resolves it). Shared by the struct-`__yo_drop_glue`
 /// and value-enum drop-glue synthesizers.
 _eval_and_register_rc_method :: (
-  fn(base : &mut CodeGenContext, ctx : &mut EvalContext, module_env : &Environment, info : &ExprInfoTable, exn : Exception, ct : &TypeValue, code : &String, method_label : &String) -> unit
+  fn(base : &mut CodeGenContext, ctx : &mut EvalContext, module_env : &Environment, info : &ExprInfoTable, ct : &TypeValue, code : &String, method_label : &String) -> Result(unit, AnyError)
 )({
+  // The parser and the evaluator still fail through a handler: this one
+  // ends the synthesis with their error as its `Err`.
+  exn := Exception(throw : (err -> unwind(.Err(err))));
   expr := generate_expr_from_code(code.clone(), exn);
   fresh := clone_env(module_env);
   saved_self := ctx.self_type.clone();
@@ -1214,6 +1217,7 @@ _eval_and_register_rc_method :: (
     }),
     .None => ()
   );
+  .Ok(())
 });
 /// The destructor `ct` carries (plans/reference/VALUES_AND_OWNERSHIP.md decision 45):
 /// `"drop"` for a `Drop` impl, `""` for none. A `drop` method counts only when
@@ -1276,7 +1280,7 @@ _destructor_call_code :: (fn() -> String)(String.from("(Self <: Drop).drop(self)
 /// (constructors.yo) resolves via get_dispose_function_for_type, and the runtime drops the
 /// fields on free.
 _synthesize_and_register_dispose :: (
-  fn(base : &mut CodeGenContext, ctx : &mut EvalContext, module_env : &Environment, info : &ExprInfoTable, exn : Exception, ct : &TypeValue) -> unit
+  fn(base : &mut CodeGenContext, ctx : &mut EvalContext, module_env : &Environment, info : &ExprInfoTable, ct : &TypeValue) -> Result(unit, AnyError)
 )({
   // Skip if a __yo_drop_glue is already registered for THIS instantiation (a prior
   // pass). KEY BY type_key (instantiation-precise), NOT the raw struct id: generic
@@ -1321,7 +1325,7 @@ _synthesize_and_register_dispose :: (
       );
       mi = (mi + usize(1));
     });
-    return(());
+    return(.Ok(()));
   });
   // Does this type carry a user `Drop` impl (its RAII destructor)? Containers
   // like ArrayList/HashMap keep their elements in a malloc'd BUFFER the field-walk
@@ -1366,7 +1370,7 @@ _synthesize_and_register_dispose :: (
   });
   // Nothing to drop AND no user destructor → no __yo_drop_glue needed.
   if(!any && !has_user_dispose, {
-    return(());
+    return(.Ok(()));
   });
   // Synthesize the __yo_drop_glue body: call the user destructor first (if any),
   // then drop the RC fields.
@@ -1383,7 +1387,8 @@ _synthesize_and_register_dispose :: (
   body.push_str("()");
   // Synthesize + evaluate the dispose function with `Self` bound to `ct`.
   code := `(fn(${_destructor_receiver(&user_destructor)}) -> unit)({ ${body} })`;
-  _eval_and_register_rc_method(base, ctx, module_env, info, exn, ct, &code, String.from(DROP_GLUE_METHOD_LABEL));
+  try(_eval_and_register_rc_method(base, ctx, module_env, info, ct, &code, String.from(DROP_GLUE_METHOD_LABEL)));
+  .Ok(())
 });
 /// Synthesize + register the auto-derived `__yo_drop_glue` for a concrete reference-
 /// semantics ENUM (`ref(enum(…))`) — the enum counterpart of
@@ -1394,7 +1399,7 @@ _synthesize_and_register_dispose :: (
 /// `type_id = 0` (no dispose dispatch) and the active variant's RC fields leak on
 /// free.
 _synthesize_and_register_enum_dispose :: (
-  fn(base : &mut CodeGenContext, ctx : &mut EvalContext, module_env : &Environment, info : &ExprInfoTable, exn : Exception, ct : &TypeValue) -> unit
+  fn(base : &mut CodeGenContext, ctx : &mut EvalContext, module_env : &Environment, info : &ExprInfoTable, ct : &TypeValue) -> Result(unit, AnyError)
 )({
   // Skip if a __yo_drop_glue is already registered for THIS instantiation (type_key —
   // see _synthesize_and_register_dispose for why not the shared enum id).
@@ -1428,7 +1433,7 @@ _synthesize_and_register_enum_dispose :: (
       );
       mi = (mi + usize(1));
     });
-    return(());
+    return(.Ok(()));
   });
   // User `Drop` destructor: the call goes at the top of the __yo_drop_glue
   // body for ANY SelfType — enums included (the
@@ -1496,7 +1501,7 @@ _synthesize_and_register_enum_dispose :: (
   });
   // Nothing to drop AND no user destructor → no __yo_drop_glue needed.
   if((rc_variants == usize(0)) && !has_user_dispose, {
-    return(());
+    return(.Ok(()));
   });
   body := String.from("");
   if(has_user_dispose, {
@@ -1513,7 +1518,8 @@ _synthesize_and_register_enum_dispose :: (
   body.push_str("()");
   // Synthesize + evaluate the dispose function with `Self` bound to `ct`.
   code := `(fn(${_destructor_receiver(&user_destructor)}) -> unit)({ ${body} })`;
-  _eval_and_register_rc_method(base, ctx, module_env, info, exn, ct, &code, String.from(DROP_GLUE_METHOD_LABEL));
+  try(_eval_and_register_rc_method(base, ctx, module_env, info, ct, &code, String.from(DROP_GLUE_METHOD_LABEL)));
+  .Ok(())
 });
 /// Register the `__yo_drop_glue` of a move-only VALUE type with a user `Drop`
 /// (plans/archive/VALUES_BY_DEFAULT.md §3.4): `(fn(self : &mut Self) -> unit)({ (Self <: Drop).drop(self); () })`.
@@ -1522,7 +1528,7 @@ _synthesize_and_register_enum_dispose :: (
 /// specializes the user `drop` for `ct` (a generic impl included) and
 /// collects it for emission, the same route as the reference types' dispose.
 _synthesize_and_register_value_dispose :: (
-  fn(base : &mut CodeGenContext, ctx : &mut EvalContext, module_env : &Environment, info : &ExprInfoTable, exn : Exception, ct : &TypeValue) -> unit
+  fn(base : &mut CodeGenContext, ctx : &mut EvalContext, module_env : &Environment, info : &ExprInfoTable, ct : &TypeValue) -> Result(unit, AnyError)
 )({
   existing := get_type_trait_methods_by_name(type_key(ct), String.from(DROP_GLUE_METHOD_LABEL));
   if(existing.len() > usize(0), {
@@ -1551,24 +1557,25 @@ _synthesize_and_register_value_dispose :: (
       );
       mi = (mi + usize(1));
     });
-    return(());
+    return(.Ok(()));
   });
   user_destructor := _destructor_method_name(ct, module_env);
   has_user_dispose := !user_destructor.is_empty();
   if(!has_user_dispose, {
-    return(());
+    return(.Ok(()));
   });
-  _eval_and_register_rc_method(base, ctx, module_env, info, exn, ct, `(fn(${_destructor_receiver(&user_destructor)}) -> unit)({ ${_destructor_call_code()}() })`, String.from(DROP_GLUE_METHOD_LABEL));
+  try(_eval_and_register_rc_method(base, ctx, module_env, info, ct, `(fn(${_destructor_receiver(&user_destructor)}) -> unit)({ ${_destructor_call_code()}() })`, String.from(DROP_GLUE_METHOD_LABEL)));
+  .Ok(())
 });
 /// Codegen pass: auto-derive + register the `__yo_drop_glue` method for every concrete RC
 /// struct and ref-enum type that lacks one (and the user destructor of every move-only
 /// value type, `_synthesize_and_register_value_dispose`), so freeing such a value recursively drops its RC fields
 /// (the runtime's type-tag dispose dispatch calls it).
 /// The RC-function synthesis is deferred to this pass (evaluator/types/utils.yo:19), so it
-/// runs here with the live ctx/exn threaded from run_compile. Must run before constructor emission so
+/// runs here with the live ctx threaded from run_compile; an evaluator error is its `Err`. Must run before constructor emission so
 /// get_dispose_function_for_type resolves.
 collect_dispose_methods :: (
-  fn(base : &mut CodeGenContext, ctx : &mut EvalContext, module_env : &Environment, info : &ExprInfoTable, exn : Exception) -> unit
+  fn(base : &mut CodeGenContext, ctx : &mut EvalContext, module_env : &Environment, info : &ExprInfoTable) -> Result(unit, AnyError)
 )({
   // Snapshot the RC struct types needing an auto-derived __yo_drop_glue (registering
   // functions during the walk must not perturb the base.types iterator). Value enums
@@ -1608,12 +1615,13 @@ collect_dispose_methods :: (
   while(ti < nt, {
     ct := match(type_list.get_cloned(ti), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
     cond(
-      is_value_nominal_type(&ct) => _synthesize_and_register_value_dispose(base, ctx, module_env, info, exn, &ct),
-      is_reference_enum_type(&ct) => _synthesize_and_register_enum_dispose(base, ctx, module_env, info, exn, &ct),
-      true => _synthesize_and_register_dispose(base, ctx, module_env, info, exn, &ct)
+      is_value_nominal_type(&ct) => try(_synthesize_and_register_value_dispose(base, ctx, module_env, info, &ct)),
+      is_reference_enum_type(&ct) => try(_synthesize_and_register_enum_dispose(base, ctx, module_env, info, &ct)),
+      true => try(_synthesize_and_register_dispose(base, ctx, module_env, info, &ct))
     );
     ti = (ti + usize(1));
   });
+  .Ok(())
 });
 /// Register find_function_calls_in_expr in its indirection global. Call once.
 register_find_function_calls_in_expr :: (fn() -> unit)({

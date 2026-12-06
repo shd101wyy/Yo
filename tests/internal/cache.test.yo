@@ -5,9 +5,12 @@ import("std/fmt");
   get_global_cache_dir,
   get_store_dir,
   store_tree_dir,
+  is_v2_integrity,
   store_verified_marker,
   get_git_mirrors_dir,
   url_key,
+  canonical_remote,
+  same_remote,
   git_mirror_dir,
   get_index_dir,
   tags_index_path,
@@ -23,37 +26,46 @@ HEX64 :: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 test("get_store_dir: <root>/store/sha256", {
   assert(get_store_dir(String.from("/c")) == "/c/store/sha256", "store dir");
 });
-test("store_tree_dir: sha256-<64 hex> maps to <root>/store/sha256/<hex>", {
-  r := store_tree_dir(String.from("/c"), `sha256-${HEX64}`);
+test("store_tree_dir: yo1-sha256-<64 hex> maps to <root>/store/sha256/<hex>", {
+  r := store_tree_dir(String.from("/c"), `yo1-sha256-${HEX64}`);
   match(
     r,
     .Ok(d) => assert(d == `/c/store/sha256/${HEX64}`, "tree dir is the hex under the store"),
     .Err(m) => panic(`unexpected error: ${m}`)
   );
 });
-test("store_tree_dir: a value without the sha256- prefix is an error naming it", {
+test("store_tree_dir: a lock v2 sha256-<64 hex> maps to the same place", {
+  match(
+    store_tree_dir(String.from("/c"), `sha256-${HEX64}`),
+    .Ok(d) => assert(d == `/c/store/sha256/${HEX64}`, "the v2 tree dir"),
+    .Err(m) => panic(`unexpected error: ${m}`)
+  );
+  assert(is_v2_integrity(`sha256-${HEX64}`), "sha256- is a v2 value");
+  assert(!is_v2_integrity(`yo1-sha256-${HEX64}`), "yo1-sha256- is not");
+});
+test("store_tree_dir: a value without a known prefix is an error naming it", {
   match(
     store_tree_dir(String.from("/c"), String.from(HEX64)),
     .Ok(_) => panic("accepted a bare hex"),
-    .Err(m) => assert(m.contains(String.from("does not start with \"sha256-\"")), &m)
+    .Err(m) => assert(m.contains(String.from("does not start with \"yo1-sha256-\"")), &m)
   );
 });
 test("store_tree_dir: a short hash is an error", {
   match(
-    store_tree_dir(String.from("/c"), String.from("sha256-abc")),
+    store_tree_dir(String.from("/c"), String.from("yo1-sha256-abc")),
     .Ok(_) => panic("accepted a short hash"),
     .Err(m) => assert(m.contains(String.from("64 lowercase hex digits")), &m)
   );
 });
 test("store_tree_dir: uppercase or non-hex digits are an error (no path escape)", {
-  mut(bad) := String.from("sha256-");
+  mut(bad) := String.from("yo1-sha256-");
   bad.push_str("../../../../../../../../../../../../../../../../../../../../../../../../../../../../../../../../////////");
   match(
     store_tree_dir(String.from("/c"), &bad),
     .Ok(_) => panic("accepted a path-escaping value"),
     .Err(m) => assert(m.contains(String.from("64 lowercase hex digits")), &m)
   );
-  mut(upper) := String.from("sha256-");
+  mut(upper) := String.from("yo1-sha256-");
   upper.push_str("0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef");
   match(
     store_tree_dir(String.from("/c"), &upper),
@@ -101,4 +113,16 @@ test("store and versions are children of the cache root", {
   root := get_global_cache_dir();
   assert(get_store_dir(root.clone()).starts_with(root.clone()), "store dir is under cache root");
   assert(get_global_versions_cache_dir().starts_with(&root), "versions dir is under cache root");
+});
+test("canonical_remote: host lower-cased, a trailing / and .git dropped", {
+  assert(canonical_remote(String.from("https://GitHub.com/User/Repo.git/")) == "https://github.com/User/Repo", "https");
+  assert(canonical_remote(String.from("HTTPS://github.com/u/r")) == "https://github.com/u/r", "scheme lower-cased");
+  assert(canonical_remote(String.from("ssh://Git@Example.ORG:2222/a/b.git")) == "ssh://Git@example.org:2222/a/b", "the user name is kept as written");
+  assert(canonical_remote(String.from("git@GitHub.com:u/r.git")) == "git@github.com:u/r", "scp-style");
+  assert(canonical_remote(String.from("./remote.git/")) == "./remote.git", "a local path keeps .git");
+  assert(canonical_remote(String.from("/srv/x.git")) == "/srv/x.git", "absolute path");
+  assert(canonical_remote(String.from("file:///srv/x.git/")) == "file:///srv/x.git", "file:// keeps .git");
+  assert(same_remote(String.from("https://github.com/u/r"), String.from("https://github.com/u/r.git")), "one remote");
+  assert(!same_remote(String.from("https://github.com/u/r"), String.from("https://github.com/u/r2")), "two remotes");
+  assert(url_key(String.from("https://github.com/u/r.git")) == url_key(String.from("https://GITHUB.com/u/r/")), "one key per remote");
 });

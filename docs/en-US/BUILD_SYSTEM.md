@@ -1048,6 +1048,8 @@ A dependency is a table key (its import name, a package name: kebab-case by conv
 
 A git entry pins at most one of `version` / `tag` / `branch` / `rev`; `git` alone follows the remote's default branch. Any other key is an error — a typo never silently means "default branch".
 
+Two spellings of one remote name one package: the scheme and host are compared lower-cased and a trailing `/` and then `.git` are ignored, so `https://GitHub.com/user/repo.git/` and `https://github.com/user/repo` share one lock entry, one mirror and one tag list. A local path keeps its `.git` (there `x.git` and `x` can be different directories).
+
 ### Version ranges
 
 The range grammar is Cargo's:
@@ -1068,7 +1070,7 @@ Pre-release tags (`v1.0.0-rc.1`) are versions, but a range only accepts a pre-re
 yo add shd101wyy/raylib-yo        # latest release tag, written as version = "^X.Y.Z"
 yo add user/json-yo@^1.2          # a range
 yo add user/json-yo@v1.2.0        # an exact tag
-yo add github.com/user/repo       # explicit host; https://… and git@host:path work too
+yo add codeberg.org/user/repo     # any host, as host/owner/repo; https://… and git@host:path work too
 yo add user/mono --path packages/utils --name utils   # a package inside a repository
 yo add user/tool --branch main    # follow a branch
 yo add user/tool --rev 0123abcd   # pin a commit
@@ -1099,7 +1101,7 @@ Error: no tag of https://github.com/user/utils satisfies every requirement on "u
   - json-yo requires version "^1"
 ```
 
-One flat import namespace per project means one version per dependency name, so pin one of them (`tag = "…"`) or raise the other's range. The chosen trees are fetched into the global cache and recorded in `yo.lock`. A lock entry that still satisfies every requirement on it is reused **without touching the network**, so `yo install` is what a fresh checkout runs to get exactly the recorded commits; `yo update` is what moves them. `yo build` runs the same resolution on every build of a project that declares a dependency or has a `yo.lock`: a lock that still satisfies `yo.toml` is used without the network, a manifest that changed is re-resolved and the lock rewritten (as `yo install` would), and a dependency the cache lacks is fetched.
+One flat import namespace per project means one version per dependency name, so pin one of them (`tag = "…"`) or raise the other's range. The chosen trees are fetched into the global cache, one commit each and independent packages at the same time, and recorded in `yo.lock`. A lock entry that still satisfies every requirement on it is reused **without touching the network**, so `yo install` is what a fresh checkout runs to get exactly the recorded commits; `yo update` is what moves them. `yo build` runs the same resolution on every build of a project that declares a dependency or has a `yo.lock`: a lock that still satisfies `yo.toml` is used without the network, a manifest that changed is re-resolved and the lock rewritten (as `yo install` would), and a dependency the cache lacks is fetched.
 
 | flag | meaning |
 | --- | --- |
@@ -1111,6 +1113,36 @@ One flat import namespace per project means one version per dependency name, so 
 `yo build` accepts `--locked`, `--offline` and `--frozen` too, with the same meaning: `yo build --locked` fails with E1503 when `yo.lock` no longer satisfies `yo.toml`, exactly as `yo install --locked` does.
 
 `yo.lock` records the resolved graph — commit it to version control. Entries for packages nothing depends on any more are pruned on the next `yo install`.
+
+#### Authentication and retries
+
+`yo` runs `git` with prompts disabled, so a remote that asks for a login fails instead of waiting for an answer. For an HTTPS remote, `yo` sends a token from the environment when one is set:
+
+| Variable | Sent to |
+| --- | --- |
+| `YO_GIT_TOKEN_<HOST>` | that host; `<HOST>` is the host name upper-cased with every other character as `_` (`YO_GIT_TOKEN_CODEBERG_ORG` for `codeberg.org`) |
+| `GITHUB_TOKEN`, then `GH_TOKEN` | `github.com` (in GitHub Actions, `GITHUB_TOKEN: ${{ github.token }}` in the step's `env`) |
+
+The token reaches `git` through the environment as an `Authorization` header, never on a command line, and no message prints it. A remote that still asks for a login fails with E1501 saying which variable to set, or that the remote refused the token it was given; an ssh URL (`git@github.com:user/repo.git`) uses your ssh keys instead. Your own git configuration (credential helpers, `url.<base>.insteadOf`) is still consulted. A network fetch that fails for any other reason is tried once more after two seconds.
+
+#### Dependencies in CI
+
+With `yo.lock` committed and the store warm, `yo install --locked` touches the network zero times: every locked tree is found in the store by its hash and re-hashed there. Caching the store between runs, keyed on `yo.lock`, therefore turns a fresh runner's clones into none. In GitHub Actions:
+
+```text
+- uses: actions/cache@v4
+  with:
+    path: |
+      ~/.cache/yo/store
+      ~/AppData/Local/yo/cache/store
+    key: yo-store-${{ runner.os }}-${{ hashFiles('yo.lock') }}
+    restore-keys: yo-store-${{ runner.os }}-
+- run: yo install --locked
+  env:
+    GITHUB_TOKEN: ${{ github.token }}
+```
+
+A restored tree that does not hash to its name is fetched again, so a stale or damaged cache costs a fetch, never a wrong build. The second path is the Windows default cache root; with `YO_CACHE_DIR` set, cache `$YO_CACHE_DIR/store` instead (`yo cache path` prints the root).
 
 ### Path Dependencies (Local)
 
@@ -1188,9 +1220,10 @@ The layout under the cache root:
 ~/.cache/yo/
 ├── store/sha256/<hash>/          # one extracted package tree per content hash (the lock's `integrity`), read-only
 ├── store/sha256/<hash>.verified  # written after a full hash confirmed the tree
-├── git/<sha256(url)>.git/        # a bare mirror per remote, fetched incrementally
+├── git/<sha256(url)>.git/        # a bare repository per remote, holding the commits fetched from it
+├── git/<sha256(url)>.lock        # the lock two installs fetching from one remote take turns on
 ├── index/<sha256(url)>.tags      # the last `git ls-remote --tags` answer per remote (the tag source under --offline)
-├── store.lock                    # the lock two concurrent installs take turns on
+├── store.lock                    # the lock held while a tree is renamed into the store
 ├── projects                      # every project `yo install` ran in — what `yo cache gc` keeps
 └── versions/                     # cached Yo toolchains (`yo version`)
 ```
@@ -1206,18 +1239,19 @@ A package tree's name **is** its content hash, so `import("dep")` resolves from 
 
 ### Cache Integrity
 
-`yo.lock` (format version 2) records the resolved graph — one `[[package]]` per dependency, direct or transitive, with the tree's **integrity hash**:
+`yo.lock` (format version 3) records the resolved graph — one `[[package]]` per dependency, direct or transitive, with the tree's **integrity hash**:
 
 ```toml
 # yo.lock — generated by `yo add` / `yo install` / `yo update`; commit this file.
-version = 2
+version = 3
 
 [[package]]
 name = "json-yo"
 version = "1.2.0"
 source = "git+https://github.com/user/json-yo#v1.2.0"
 commit = "abc123..."
-integrity = "sha256-7c19c1..."
+integrity = "yo1-sha256-7c19c1..."
+size = 412345
 dependencies = ["utils"]
 
 [[package]]
@@ -1229,16 +1263,17 @@ name = "utils"
 version = "2.1.3"
 source = "git+https://github.com/user/mono#v2.1.3"
 commit = "def456..."
-integrity = "sha256-9a0b2e..."
+integrity = "yo1-sha256-9a0b2e..."
+size = 88120
 ```
 
-`source` is `git+<url>#<ref>` or `path+<path relative to yo.toml>`; `version` is the semver of a chosen tag (absent for a branch, a commit or a path); `dependencies` lists the package's own dependency names. A path package has no commit or hash — it is live.
+`source` is `git+<url>#<ref>` or `path+<path relative to yo.toml>`; `version` is the semver of a chosen tag (absent for a branch, a commit or a path); `dependencies` lists the package's own dependency names; `size` is the byte count of the hashed tree. A path package has no commit or hash — it is live. A format 2 lock (`sha256-…` hashes) is still read and its trees verified with its own hash; `yo install` rewrites it as format 3, while `yo build` and `--locked` leave it as it is.
 
-1. **At fetch time** — `yo install` brings the commit into the remote's bare mirror (`git clone --mirror` once, `git fetch` after), extracts the tree under a temporary name in the store, walks it and computes a SHA-256 hash of all file names and contents, then renames it to `store/sha256/<hash>`, makes it read-only (files and directories, like Go's module cache) and writes the `.verified` marker. The hash is the lock entry's `integrity`. A fetched tree whose hash disagrees with the lock's is an integrity error — the dependency's history was rewritten, and `yo update <name>` is the way to accept the new tree.
+1. **At fetch time** — `yo install` fetches the one commit it needs into the remote's bare repository (`git fetch --depth 1 <url> <commit>`; a server that will not send a commit by its id gets a full fetch of its branches and tags instead), checks the tree out under a temporary name beside the store, hashes it (below), then renames it to `store/sha256/<hash>`, makes it read-only (files and directories, like Go's module cache) and writes the `.verified` marker. The hash is the lock entry's `integrity`. A fetched tree whose hash disagrees with the lock's is an integrity error — the dependency's history was rewritten, and `yo update <name>` is the way to accept the new tree.
 
 2. **At every use** — a package whose lock entry is reused is looked up by its hash, and the stored tree is re-hashed each time, by `yo install` and by every `yo build` (the `.verified` marker records only that the tree hashed right when it landed). A tree that no longer hashes to its name was written into after it landed: `yo install` removes it and fetches it again; `yo build` stops with E1504 and the repair command (`yo install`) instead of compiling the modified source. The re-hash costs about 60 ms of CPU for a 3.7 MB dependency (markdown-yo, 134 files). `yo cache clean` and `yo cache gc` restore write permission before they delete a tree; to delete one by hand, `chmod -R u+w` it first.
 
-**Cross-platform stability:** the hash normalizes `\r\n` → `\n`, so the same dependency hashes identically on Windows and Linux, and file names are sorted with locale-independent ordering. This follows Zig's model of hashing the extracted content rather than archive bytes.
+**The hash** (`yo1-sha256-…`) is built the way Go's `h1:` module hash is: one line `<SHA-256 of the file's bytes>  <path>\n` per file, the lines sorted by path (byte order), and the SHA-256 of those lines. Every file counts, dot-directories included, with its bytes exactly as they are; a symbolic link in the repository is checked out as a plain file holding its target. Mode bits do not count, and a store tree carries none: every file lands `0444` and every directory `0555`, so a tree is a function of its hash on every host. A dependency's script therefore runs through its interpreter (`sh scripts/x.sh`), never as `./scripts/x.sh`. The same dependency hashes identically on every host because the tree is checked out with `core.autocrlf=false` and `core.eol=lf`, not because the hash folds line endings. This follows Zig's model of hashing the extracted content rather than archive bytes.
 
 ### System Libraries (pkg-config)
 
@@ -1276,7 +1311,8 @@ Specs:
   user/repo                  GitHub shorthand
   user/repo@^1.2             Semver range (^, ~, =, >=, <, *, or a bare version)
   user/repo@v1.2.0           Exact tag
-  github.com/user/repo, https://…, git@host:path
+  host/owner/repo            Any host (codeberg.org/user/repo, git.sr.ht/~user/repo)
+  https://…, git@host:path   A full remote URL
   ./path/to/dep              Local path dependency
 
 Options:

@@ -126,7 +126,7 @@ pragma(Pragma.AllowUnsafe);
 { is_pointer_type, is_dyn_type, is_type_hierarchy_type, is_type_parameter_type, is_comptime_string_type, is_comptime_int_type, is_comptime_float_type, is_some_type, is_array_type, is_function_type, is_function_type_generic, is_expr_list_type, is_comptime_list_type, is_fn_trait_type, is_unit_type, is_primitive_type, is_type_0, is_type_kind, type_decl_module, is_module_type, is_cell_primitive_type, is_counted_handle_type, is_str_reference_type, is_unsized_str_type, str_reference_pointee, unique_box_payload_type, is_prelude_io_struct } :: import("../../types/guards.yo");
 { convert_comptime_type_to_runtime_type, get_value_of_some_type_from_env } :: import("../../types/env-lookup.yo");
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
-{ is_drop_method_name, is_clone_trait_type, type_contains_some_type, type_contains_some_type_deep, is_bound_closure_identity, resolve_cell_chain, type_needs_drop, type_requires_explicit_copy, type_is_bitwise_copy, fn_param_is_ptr_borrow, CaptureBorrow, capture_borrows_exist, collect_type_borrows, register_capture_borrows, capture_struct_borrows, capture_borrow_place_string, is_future_value_type, note_future_origins_exist, note_unreturnable_future, future_origin_names, type_is_second_class, type_carries_origin, origin_value_phase_message, origin_beyond_n2b, origin_beyond_n2b_error, type_lacks_clone, is_static_view_slot, type_spells_checked_static, note_scoped_handle_type, type_holds_scoped_handle } :: import("../../types/utils.yo");
+{ is_drop_method_name, is_clone_trait_type, type_contains_some_type, type_contains_some_type_deep, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, type_needs_drop, type_requires_explicit_copy, type_is_bitwise_copy, fn_param_is_ptr_borrow, CaptureBorrow, capture_borrows_exist, collect_type_borrows, register_capture_borrows, capture_struct_borrows, capture_borrow_place_string, is_future_value_type, note_future_origins_exist, note_unreturnable_future, future_origin_names, type_is_second_class, type_carries_origin, origin_value_phase_message, origin_beyond_n2b, origin_beyond_n2b_error, type_lacks_clone, is_static_view_slot, type_spells_checked_static, note_scoped_handle_type, type_holds_scoped_handle } :: import("../../types/utils.yo");
 { type_to_string } :: import("../../types/string.yo");
 { trait_impl_epoch, type_is_typed_fnmut_closure, closure_fn_trait_of, get_all_some_types, type_mentions_some_type_named, type_somes_all_resolve_concrete, target_integer_type_range, dyn_member_is_method, dyn_member_unsafe_reason, dyn_upcast_note, same_name_note, deref_miss_note, mark_generic_independent, type_mentions_impl_fn_or_future } :: import("../../types/utils.yo");
 { check_literal_fits, comptime_int_value_misfit } :: import("../values/integer.yo");
@@ -8122,6 +8122,20 @@ _scratch_concrete_binding :: (fn(se : &Environment, name : &String) -> Option(Ty
     .None => Option(TypeValue).None
   )
 });
+/// A binder's binding in a structural-inference scratch env when it is an
+/// opaque value type (`is_opaque_value_type`: an `Impl(...)` result), which
+/// `_scratch_concrete_binding` leaves out with the type variables.
+_scratch_opaque_binding :: (fn(se : &Environment, name : &String) -> Option(TypeValue))(
+  match(
+    get_variables_from_env(se, name).last_cloned(),
+    .Some(v) => match(
+      v.*.value().get(usize(0)),
+      .Some(Rc(.TypeVal(t))) => cond(is_opaque_value_type(&t) => Option(TypeValue).Some(Rc.clone(t)), true => Option(TypeValue).None),
+      _ => Option(TypeValue).None
+    ),
+    .None => Option(TypeValue).None
+  )
+);
 /// The `ai`-th parameter's value type as the inline `FuncVal` arm has it
 /// solved before its arguments are read (`slot`): the declared type, the
 /// expected type's resolution (`resolved_param_types`), and for a bare binder
@@ -8241,8 +8255,11 @@ _fv_where_assoc_binding :: (fn(name : &String, where_exprs : &ArrayList(AstExpr)
     if(!ast_expr_is_atom(&lhs), {
       continue;
     });
+    // An opaque target (an `Impl(Iterator(Item := i32))` result) is a type
+    // of its own whose bound spells the associated type, not an unbound
+    // variable.
     match(
-      _scratch_concrete_binding(se, ast_expr_token(&lhs).*.value.*),
+      match(_scratch_concrete_binding(se, ast_expr_token(&lhs).*.value.*), .Some(c) => Option(TypeValue).Some(c), .None => _scratch_opaque_binding(se, ast_expr_token(&lhs).*.value.*)),
       .Some(target) => {
         traits := cond(
           ast_expr_is_fn_call_of(&rhs, BK_TUPLE, Option(usize).None) => match(rhs, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), _ => ArrayList(AstExpr).new()),

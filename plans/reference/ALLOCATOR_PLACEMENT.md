@@ -542,13 +542,96 @@ but each face is written against its own interface.
 
 ### 11.1 Face 1: a placement allocator
 
-A user allocator has three parts: a state struct, three free functions in a module-level vtable, and a method that
-packs `{ctx, vtable}` into an `Allocator`. The implementor's file needs `pragma(Pragma.AllowUnsafe)`, for three
-reasons. `ctx` is a raw `?*void` that the functions cast to `*State`, `addr_of(_VTABLE)` is a raw pointer, and
-writes through `*State` are raw. Nothing else needs the pragma. After A2 (§6), a caller that takes
-`alloc : Option(Allocator)` is safe code.
+**Since `ZIG_STYLE_ALLOCATORS.md` A1 (v0.2.85, §8 of that plan):** a user allocator is a state struct with an
+`AllocOps` impl, one method per vtable entry on `state : *Self`, and a door builds the `Allocator`:
+`Allocator.from(&STATE)` for a module-level `Sync` state (checked: a local is E0923), `Allocator.from_raw(p)` for
+any other (the lifetime contract below). Nobody writes the table; each implementor gets one static table in the
+doors' generic body. The implementor's file needs `pragma(Pragma.AllowUnsafe)` because the receiver is a raw
+pointer and its writes are raw. A caller of `Allocator.from` does not. Checked 2026-12-04 against the tree's std:
 
-**Today (version 1; type-checked 2026-10-25 with v0.2.70 and the tree's std):**
+```yo
+pragma(Pragma.AllowUnsafe);
+{ AllocOps, GlobalAllocator } :: import("std/allocator");
+{ AtomicUsize, MemoryOrder } :: import("std/sync/atomic");
+{ ArrayList } :: import("std/collections/array-list");
+{ assert } :: import("std/assert");
+{ memcpy } :: import("std/libc/string");
+
+// The state. `live` is atomic because `free` can run on any thread.
+Counting :: struct(live : AtomicUsize);
+
+impl(
+  Counting,
+  AllocOps(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)({
+      block := GlobalAllocator.aligned_alloc(align, size); // `size` already includes std's prefix span
+      cond(
+        block.is_some() => {
+          unsafe(state.*.live.fetch_add(usize(1), MemoryOrder.Relaxed));
+        },
+        true => ()
+      );
+      block
+    }),
+    // One family: an `aligned_alloc` block moves by hand, which `old_size` allows.
+    realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(
+      match(
+        GlobalAllocator.aligned_alloc(align, new_size),
+        .Some(fresh) => {
+          unsafe(memcpy(fresh, ptr.unwrap(), cond((old_size < new_size) => old_size, true => new_size)));
+          GlobalAllocator.aligned_free(ptr);
+          .Some(fresh)
+        },
+        .None => .None
+      )
+    ),
+    free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)({
+      cond(
+        ptr.is_some() => {
+          unsafe(state.*.live.fetch_sub(usize(1), MemoryOrder.Relaxed));
+        },
+        true => ()
+      );
+      GlobalAllocator.aligned_free(ptr); // `size` and `align` are exact: a slab or pool needs no header
+    })
+  )
+);
+impl(
+  Counting,
+  new : (fn() -> Self)(Counting(live : AtomicUsize.new(usize(0)))),
+  // A state on the stack: `from_raw`, under the contract below.
+  allocator : (fn(self : &mut Self) -> Allocator)(Allocator.from_raw(addr_of(self.*))),
+  live_blocks : (fn(self : &Self) -> usize)(self.live.load(MemoryOrder.Relaxed))
+);
+impl(
+  Counting,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)(
+      assert(self.live.load(MemoryOrder.Relaxed) == usize(0), "Counting dropped with live blocks")
+    )
+  )
+);
+// A state at module level: the safe door.
+SHARED := Counting.new();
+
+main :: (fn() -> unit)({
+  mut(c) := Counting.new();
+  a := c.allocator();
+  {
+    n := Rc.new(i32(7), alloc : .Some(a));
+    mut(xs) := ArrayList(i32).with_capacity(usize(8), alloc : .Some(a));
+    xs.push(n.*);
+    assert(c.live_blocks() == usize(2), "the cell and the buffer live in `c`");
+  };
+  b := Box.new(i32(8), alloc : .Some(Allocator.from(&SHARED)));
+  assert(SHARED.live_blocks() == usize(1), "the box lives in `SHARED`");
+});
+export(main);
+```
+
+The two examples below are the record of the hand-written table this replaced.
+
+**Version 1 (type-checked 2026-10-25 with v0.2.70 and the tree's std):**
 
 ```yo
 pragma(Pragma.AllowUnsafe);
@@ -672,10 +755,12 @@ exact, and a state that dies with `live != 0` panics at the right place. Locals 
 `c.allocator()` value out of every place that outlives `c` (an assignment, a store through a reference, a call that
 can store it through a `&mut` argument, a return; placement writes no place), since
 `issues/fixed/2026-11-24-an-allocator-value-outlives-its-state-through-a-reference-store-a-call-argument-or-a-push.md`.
-A3's `ArenaAllocator` keeps the same rule, as the deleted `std/arena` did. Origins
-give a compile-time version only to the real arena (`ZIG_STYLE_ALLOCATORS.md` §4), whose handles are not
-`Escapable`. An `Allocator` value is escapable by design, so it never gets one. A generation table is not proposed:
-it was the deleted arena's, and it only turned a dangling pointer into a late panic.
+Origins give a compile-time version only to the real arena (`ZIG_STYLE_ALLOCATORS.md` §4), whose handles are not
+`Escapable`. An `Allocator` value is escapable by design, so it never gets one. A generation table is not proposed
+for a user's allocator: it only turns a dangling pointer into a late panic. std's own non-static allocators
+(`std/heap`'s `FixedBufferAllocator`, and A3's `ArenaAllocator` after it) do keep one, as the deleted `std/arena`
+did: their state sits in a slot of `std/heap/registry.yo`, `ctx` is the slot's ticket, and a stale value panics
+(`plans/verdicts/VERDICTS-79.md` Q1; `ZIG_STYLE_ALLOCATORS.md` §3.2 and §8.6).
 
 **Threads.** `Allocator` is `Send + Sync` unconditionally (`std/prelude.yo:399-400`), and that is a promise the
 implementor makes. `free` and `realloc` can be called on any thread (an `Arc` dropped elsewhere, a container moved
