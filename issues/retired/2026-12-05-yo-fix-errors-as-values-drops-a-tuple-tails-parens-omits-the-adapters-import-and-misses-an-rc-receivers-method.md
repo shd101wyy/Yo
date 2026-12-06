@@ -128,5 +128,15 @@ seed) after these hand edits; none of them is fixed in the tool, which is delete
 11. **A comment that outlives its handler.** The seed-window note "A block, not a bare `e -> unwind(...)`
     body: a seed before v0.2.73 releases a bare body's parameter …" stayed above five `match(…)`s
     whose handler the tool had just removed (`src/evaluator/calls/function.yo` twice, `calls/helper.yo`
-    twice, `values/impl.yo` once). Cosmetic; 158 comments that described a handler, a capture-free
-    `->` body or an `unwind` the file no longer has were rewritten by hand in E-4d.
+    twice, `values/impl.yo` once). Cosmetic; about 160 comments that described a handler, a
+    capture-free `->` body or an `unwind` that their file no longer has were rewritten by hand in E-4d.
+12. **A `throw` inside an `if` arm turns the enclosing block's tail into dead code the tool leaves.**
+    `src/evaluator/types/trait.yo`'s `_parse_trait_where_clauses` had a `match` arm
+    `{ if(c, { …; continue; }, { exn.throw(x); }); new_expr_info(…) }`. The tool rewrote the arm's
+    `throw` as `return(.Err(x))`, so the `if` exited on every path and the tail value that gave the
+    arm its type was never evaluated: `yo check ./src` passed, `yo compile --skip-c-compiler` exited
+    0, and the emitted C voided the whole function with an abort stub (the seed's own defect,
+    `issues/2026-12-06-a-match-arm-block-whose-last-statement-diverges-leaves-its-tail-unevaluated-and-codegen-voids-the-function.md`).
+    E-4d's stage-1 C compile would have failed on it. Fixed by hand: the two exits before the `match`.
+    E-4b's rule ("the dead statements after a throw go", shape `issues/fixed/2026-12-02-…`) looked at
+    the throw's own block only.
