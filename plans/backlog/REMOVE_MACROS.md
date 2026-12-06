@@ -135,7 +135,7 @@ A parameter modifier `quote(name)` and a return `-> unquote(T)` are no longer pa
 
 The layer is deleted whole (D5). Keeping `Expr` "for reflection only" has no consumer: once `derive_rule` and macro definitions are gone, an `Expr` value cannot become code, and nothing in the tree inspects syntax for any other purpose. An inert value type with six builtins and a 275-line constructor is surface a model will reach for and then find leads nowhere.
 
-After RM-3, `quote`, `unquote`, `unquote_splicing`, `gensym`, `Expr`, `ExprList`, `derive_rule`, `DeriveContext`, `comptime_eval` and `macro_expand` are ordinary unbound names, as `ghost_fn` became in #2266. The unbound-name hint table (`src/diagnostics.yo`, beside the `vec` hint at `:825`) gains one line for them: Yo has no macros, and `yo explain` on the D2 code says what to write. The hint for `derive_rule` says: write the `impl` (a shape form); one-word `derive` of a user trait comes with EXTENSIBLE_DERIVE RF-2. It never claims user derivation is impossible (§3.5).
+After RM-3, `quote`, `unquote`, `unquote_splicing`, `gensym`, `Expr`, `ExprList`, `derive_rule`, `DeriveContext`, `comptime_eval` and `macro_expand` are ordinary unbound names, as `ghost_fn` became in #2266. The unbound-name hint table (`src/diagnostics.yo`, beside the `vec` hint at `:825`) gains one line for them: Yo has no macros, and `yo explain` on the D2 code says what to write. The hint for `derive_rule` says: write the `impl`. The hint names only what exists when it ships: RF-1 extends it to "write the `impl` with a shape form", and RF-2 to "`derive(T, MyTrait)` with the trait's derive template" (EXTENSIBLE_DERIVE). It never claims user derivation is impossible (§3.5).
 
 ### 3.3 `derive` is a compiler builtin over a closed list
 
