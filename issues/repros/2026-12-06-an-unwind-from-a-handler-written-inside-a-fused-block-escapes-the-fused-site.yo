@@ -1,0 +1,75 @@
+// issues/2026-12-06-an-unwind-from-a-handler-written-inside-a-fused-block-escapes-the-fused-site.md
+//
+// ALGEBRAIC_EFFECTS.md ("Semantics"): a handler installed in an `io.async`
+// block that unwinds resolves that block's future with the unwound value.
+// `guarded` is a fusable single-await wrapper (plans/reference/
+// ASYNC_AWAIT_SITE_FUSION.md §3.1) whose block installs such a handler and,
+// for a big argument, throws to it; the handler unwinds -1.
+//
+// Awaited by a plain function, spawned, or spawned from inside a task, it
+// reads -1. A task that awaits it inline FUSES the wrapper into its own body,
+// and there the unwind is lost: the task is aborted.
+//
+//   $ yo compile issues/repros/<this file> --std-path ./std --optimize 2 -o /tmp/fz && /tmp/fz; echo rc=$?
+//   direct -1
+//   spawned Some(-1)
+//   spawned from a task -2
+//   inline, the task spawned None          (expected: Some(-2))
+//   unhandled effect unwind escaped to top level   (expected: `inline -2`, then rc=0)
+//   rc=134
+//
+// The same program compiled with YO_ASYNC_FUSION=0 prints the two inline
+// lines as expected and exits 0: the wrapper's own state machine catches its
+// handler's unwind (`emit_sm_unwind_catch`); the fused site does not.
+{ println, Display } :: import("std/fmt");
+{ String } :: import("std/string");
+{ Exception, Error } :: import("std/error");
+Boom :: struct(msg : String);
+impl(Boom, Display(fmt : ((self, f) -> f.write(&self.msg))));
+impl(Boom, Error());
+derive(Boom, Clone);
+_leaf :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => n)
+);
+guarded :: (fn(n : i32, io : Io) -> Impl(Future(i32)))({
+  k := (n + i32(1));
+  io.async((io : Io) => {
+    exn := Exception(
+      throw : (
+        err -> {
+          unwind(i32(-1));
+        }
+      )
+    );
+    r := io.await(_leaf(k, io));
+    cond(
+      (r > i32(100)) => exn.throw(dyn(Box.new(Boom(msg : `too big`)))),
+      true => r
+    )
+  })
+});
+// The body that awaits `guarded` inline (a fused site), doubling what it reads.
+inline_task :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
+    v := io.await(guarded(i32(200), io));
+    (v * i32(2))
+  })
+);
+main :: (fn(io : Io) -> unit)({
+  direct := io.await(guarded(i32(200), io));
+  println(`direct ${direct.to_string()}`);
+  h := io.spawn(guarded(i32(200), io));
+  println(`spawned ${h.await(io).to_string()}`);
+  from_task := io.async((io : Io) => {
+    h2 := io.spawn(guarded(i32(200), io));
+    match(h2.await(io), .Some(v) => (v * i32(2)), .None => i32(-999))
+  });
+  println(`spawned from a task ${io.await(from_task).to_string()}`);
+  // A task that awaited `guarded` inline, spawned: aborted.
+  h3 := io.spawn(inline_task(io));
+  println(`inline, the task spawned ${h3.await(io).to_string()}`);
+  // The same task awaited by this plain function: the unwind escapes.
+  inline := io.await(inline_task(io));
+  println(`inline ${inline.to_string()}`);
+});
+export(main);
