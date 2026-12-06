@@ -137,7 +137,7 @@ find_yo_version_file :: (
   fn(
     start_dir : &Path,
     io : Io
-  ) -> Impl(Future(Option(Path), Io))
+  ) -> Impl(Future(Option(Path)))
 )({
   // The future owns its copy of the start directory, so it borrows nothing
   // from its caller.
@@ -148,7 +148,7 @@ find_yo_version_file :: (
     current := start_owned.clone();
     while(keep_going, {
       candidate := current.join(Path.new(String.from(YO_VERSION_FILE)));
-      found := io.await(exists(&candidate, io), io);
+      found := io.await(exists(&candidate, io));
       if(found, {
         result = .Some(candidate);
         keep_going = false;
@@ -178,16 +178,16 @@ read_yo_version :: (
   fn(
     start_dir : &Path,
     io : Io
-  ) -> Impl(Future(Result(Option(String), AnyError), Io))
+  ) -> Impl(Future(Result(Option(String), AnyError)))
 )({
   start_owned := start_dir.clone();
   io.async({ start_owned }(e : Io) => {
-    path_opt := e.await(find_yo_version_file(&start_owned, e), e);
+    path_opt := e.await(find_yo_version_file(&start_owned, e));
     match(
       path_opt,
       .None => .Ok(Option(String).None),
       .Some(path) => {
-        content := try(e.await(read_to_string(&path, e), e));
+        content := try(e.await(read_to_string(&path, e)));
         match(
           parse_yo_version(&content),
           .Err(msg) => return(.Err(dyn(Box.new(msg)))),

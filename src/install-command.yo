@@ -226,13 +226,13 @@ install_dependencies :: (
     offline : bool,
     verbose : bool,
     io : Io
-  ) -> Impl(Future(Result(LockFile, AnyError), Io))
+  ) -> Impl(Future(Result(LockFile, AnyError)))
 )({
   owned_mode := mode.clone();
   owned_manifest := manifest.clone();
   io.async((e : Io) => {
     options := ResolveOptions(mode : owned_mode.clone(), locked : locked, offline : offline, verbose : verbose, quiet : false, repair_store : true, rewrite_v2_lock : true);
-    lock := try(e.await(resolve_and_fetch(&owned_manifest, options, e), e));
+    lock := try(e.await(resolve_and_fetch(&owned_manifest, options, e)));
     for(&lock.packages, p => {
       where_ := cond(
         p.is_git() => `${p.ref()} (${p.commit.substring(usize(0), usize(12))})`,
@@ -266,7 +266,7 @@ run_add :: (
   fn(
     sink(options) : AddOptions,
     io : Io
-  ) -> Impl(Future(Result(unit, AnyError), Io))
+  ) -> Impl(Future(Result(unit, AnyError)))
 )(
   io.async({ options }(e : Io) => {
     manifest := try(load_project_manifest());
@@ -348,14 +348,14 @@ run_add :: (
       return(.Err(dyn(Box.new(format_coded_error(E_INVALID_PACKAGE_NAME, `${_invalid_package_name_message(&what, &dep_name)}; pass --name <name> to choose a valid one`)))));
     });
     if(is_path, {
-      present := e.await(exists(Path.new(git_url.clone()), e), e);
+      present := e.await(exists(Path.new(git_url.clone()), e));
       if(!present, {
         return(.Err(dyn(Box.new(`Error: Path does not exist: ${git_url}`))));
       });
     });
     if(needs_latest, {
       println(`Resolving latest version for ${dep_name}...`);
-      latest := try(e.await(resolve_latest_tag(git_url.clone(), options.verbose, e), e));
+      latest := try(e.await(resolve_latest_tag(git_url.clone(), options.verbose, e)));
       source = match(
         latest,
         .Err(msg) => return(.Err(dyn(Box.new(format_coded_error(E_DEP_FETCH_FAILED, `${msg}\nEnsure the repository exists and is accessible: ${git_url}`))))),
@@ -382,7 +382,7 @@ run_add :: (
     if(needs_latest && source.is_none(), {
       // No release tags: pin the default branch by name; the lock pins the
       // commit.
-      branch := try(e.await(resolve_default_branch(git_url.clone(), e), e));
+      branch := try(e.await(resolve_default_branch(git_url.clone(), e)));
       source = Option(DependencySource).Some(DependencySource.Git(git_url.clone(), GitRequirement.Branch(branch), git_subdir.clone()));
     });
     // source is Some here: resolved from the tag above, or the needs_latest
@@ -404,13 +404,13 @@ run_add :: (
       }),
       .None => ()
     );
-    text := try(e.await(read_to_string(Path.new(manifest.path.clone()), e), e));
+    text := try(e.await(read_to_string(Path.new(manifest.path.clone()), e)));
     edited := match(
       set_entry(&text, table.clone(), dep_name.clone(), value.clone()),
       .Ok(t) => t,
       .Err(msg) => return(.Err(dyn(Box.new(`Error: ${manifest.path}: ${msg}`))))
     );
-    try(e.await(write_string(Path.new(manifest.path.clone()), &edited, e), e));
+    try(e.await(write_string(Path.new(manifest.path.clone()), &edited, e)));
     println(`Added ${dep_name} = ${value} to [${table}] in ${MANIFEST_FILENAME}`);
     // Re-read: the edit is the source of truth for what gets fetched.
     updated := match(
@@ -418,7 +418,7 @@ run_add :: (
       .Ok(m) => m,
       .Err(err) => return(.Err(dyn(Box.new(`Error: ${err.*.to_string()}`))))
     );
-    _ := try(e.await(install_dependencies(&updated, ResolveMode.Install, false, false, options.verbose, e), e));
+    _ := try(e.await(install_dependencies(&updated, ResolveMode.Install, false, false, options.verbose, e)));
     println(`Done. Import it with import("${dep_name}").`);
     .Ok(())
   })
@@ -433,7 +433,7 @@ run_remove :: (
     name : &String,
     verbose : bool,
     io : Io
-  ) -> Impl(Future(Result(unit, AnyError), Io))
+  ) -> Impl(Future(Result(unit, AnyError)))
 )({
   owned_name := name.clone();
   io.async((e : Io) => {
@@ -441,7 +441,7 @@ run_remove :: (
     if(manifest.find_dependency(owned_name.clone()).is_none(), {
       return(.Err(dyn(Box.new(`Error: ${manifest.path} declares no dependency "${owned_name}"`))));
     });
-    text := try(e.await(read_to_string(Path.new(manifest.path.clone()), e), e));
+    text := try(e.await(read_to_string(Path.new(manifest.path.clone()), e)));
     (edited : String) = text.clone();
     (removed_from : String) = String.new();
     match(
@@ -471,7 +471,7 @@ run_remove :: (
     if(removed_from.len() == usize(0), {
       return(.Err(dyn(Box.new(`Error: ${manifest.path}: could not locate the entry for "${owned_name}"`))));
     });
-    try(e.await(write_string(Path.new(manifest.path.clone()), &edited, e), e));
+    try(e.await(write_string(Path.new(manifest.path.clone()), &edited, e)));
     println(`Removed ${owned_name} from [${removed_from}] in ${MANIFEST_FILENAME}`);
     updated := match(
       load_manifest(manifest.path.clone()),
@@ -479,7 +479,7 @@ run_remove :: (
       .Err(err) => return(.Err(dyn(Box.new(`Error: ${err.*.to_string()}`))))
     );
     // Prunes the lock entry; nothing is fetched that is already cached.
-    _ := try(e.await(install_dependencies(&updated, ResolveMode.Install, false, false, verbose, e), e));
+    _ := try(e.await(install_dependencies(&updated, ResolveMode.Install, false, false, verbose, e)));
     println("Done.");
     .Ok(())
   })
@@ -512,12 +512,12 @@ _bump_ranges_to_latest :: (
     names : &ArrayList(String),
     verbose : bool,
     io : Io
-  ) -> Impl(Future(Result(Manifest, AnyError), Io))
+  ) -> Impl(Future(Result(Manifest, AnyError)))
 )({
   owned_names := names.clone();
   owned_manifest := manifest.clone();
   io.async({ owned_manifest, owned_names, verbose }(e : Io) => {
-    text := try(e.await(read_to_string(Path.new(owned_manifest.path.clone()), e), e));
+    text := try(e.await(read_to_string(Path.new(owned_manifest.path.clone()), e)));
     (edited : String) = text;
     (changed : bool) = false;
     deps := owned_manifest.git_dependencies();
@@ -549,7 +549,7 @@ _bump_ranges_to_latest :: (
       });
       wanted := (named && (range_text.len() > usize(0)));
       if(wanted, {
-        listed := try(e.await(ls_remote_tags(url.clone(), e), e));
+        listed := try(e.await(ls_remote_tags(url.clone(), e)));
         tags_text := match(
           listed,
           .Ok(t) => t,
@@ -586,7 +586,7 @@ _bump_ranges_to_latest :: (
     if(!changed, {
       return(.Ok(owned_manifest));
     });
-    try(e.await(write_string(Path.new(owned_manifest.path.clone()), &edited, e), e));
+    try(e.await(write_string(Path.new(owned_manifest.path.clone()), &edited, e)));
     match(
       load_manifest(owned_manifest.path.clone()),
       .Ok(m) => .Ok(m),
@@ -602,7 +602,7 @@ run_install :: (
   fn(
     sink(options) : InstallOptions,
     io : Io
-  ) -> Impl(Future(Result(unit, AnyError), Io))
+  ) -> Impl(Future(Result(unit, AnyError)))
 )(
   io.async({ options }(e : Io) => {
     manifest := try(load_project_manifest());
@@ -653,7 +653,7 @@ run_install :: (
     (current : Manifest) = manifest;
     if(options.latest, {
       println("Checking for newer releases...");
-      bumped := try(e.await(_bump_ranges_to_latest(&current, &options.names, options.verbose, e), e));
+      bumped := try(e.await(_bump_ranges_to_latest(&current, &options.names, options.verbose, e)));
       current = bumped;
     });
     mode := cond(
@@ -665,7 +665,7 @@ run_install :: (
       println("Updating: re-resolving refs to the latest satisfying commits...");
     });
     println("Resolving dependencies...");
-    _ := try(e.await(install_dependencies(&current, &mode, options.locked, options.offline, options.verbose, e), e));
+    _ := try(e.await(install_dependencies(&current, &mode, options.locked, options.offline, options.verbose, e)));
     println("Done.");
     .Ok(())
   })
