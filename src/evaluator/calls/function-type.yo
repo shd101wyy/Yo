@@ -111,7 +111,6 @@ pragma(Pragma.AllowUnsafe);
 { are_types_compatible, are_types_compatible_invariant } :: import("../../types/compatibility.yo");
 { format_error_message, yo_error_from_diagnostics, YoError, with_code_carried } :: import("../../error.yo");
 { Diagnostic, E_COMPTIME_RUNTIME_BINDING } :: import("../../diagnostics.yo");
-{ Exception, AnyError } :: import("std/error");
 { analyze_ctfe_capability } :: import("../ctfe/ctfe-analysis.yo");
 { panic, assert } :: import("std/assert");
 { RefCell } :: import("std/sync/refcell");
@@ -267,10 +266,10 @@ derive(PendingDefEval, Clone);
 //     DISCARDED.
 //   - the CONCRETE path has NO swallow — a body-eval error is FATAL.
 //
-// `_trial_eval_fn_body`'s handler is a capture-free `->` (it cannot close over
-// the propagating `exn`), so the CONCRETE call site re-raises through this
-// cell instead: the handler flags the formatted message, the flow site checks
-// it after the trial returns (same pattern as flowability.yo's
+// `_trial_eval_fn_body` swallows the body's error (it returns `unit`), so the
+// CONCRETE call site re-raises through this cell instead: the trial's catch
+// flags the formatted message, the flow site checks it after the trial
+// returns (same pattern as flowability.yo's
 // flag_flow_violation). The dg and pending-re-run sites clear it and move on.
 (g_trial_swallow_msg : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
 /// The swallowed error's STRUCTURED diagnostics, written and cleared in
@@ -376,17 +375,16 @@ _trial_eval_fn_body :: (
   // non-def-time) throw can't be mistaken for a violation in THIS body.
   clear_flow_violation();
   _clear_trial_swallow();
-  // The swallow handler is a capture-free `->` effect handler (it cannot close
-  // over a propagating `exn`), so it always swallows. A deliberate
-  // flow-soundness rejection sets `flow_violation_pending()` BEFORE throwing;
-  // the def-time caller re-raises it via the real `exn` after this returns.
+  // The trial swallows every error of the body it evaluates. A deliberate
+  // flow-soundness rejection sets `flow_violation_pending()` BEFORE returning
+  // it; the def-time caller re-raises it to its own caller after this returns.
   // YO_DEBUG_SWALLOW=1 prints every def-time-trial swallowed error to stderr
   // — the fastest way to see WHY a test arm hollows (measure-rule 4's
-  // module-level extraction without the extraction). The handler is a
-  // capture-free `->`, so the gate reads the process env directly.
+  // module-level extraction without the extraction). The catch below prints
+  // only the error, so the gate reads the process env directly.
   // Under YO_DEBUG_SWALLOW, announce WHOSE body is about to be trialled before
-  // running it. The handler below is a capture-free `->` and therefore cannot
-  // capture `body`, so the owner cannot be printed from inside it — and many
+  // running it. The catch below prints only the error, so the owner cannot be
+  // printed from inside it — and many
   // swallowed errors carry a token pointing at line 1, which makes the
   // `[swallow]` line alone unattributable. Any `[swallow]` in the log belongs to
   // the most recent `[trial]` above it.
@@ -1209,7 +1207,7 @@ _rerun_pending_def_evals :: (fn(caller_env : &Environment, ctx : &EvalContext) -
           (!rp_failed && rp_all_filled) => (),
           // Still failing with nothing left to wait for: the body's own
           // error, which the first trial could not tell from a forward
-          // reference. Reported through the filling assignment's `exn`.
+          // reference. Returned as the filling assignment's `.Err`.
           (rp_failed && rp_all_filled) => {
             if(rp_failure.is_none() && !propagate_def_time_errors(), {
               rp_failure = Option(YoError).Some(
@@ -2064,8 +2062,8 @@ Result type: ${type_to_string(&result_box)}`
           // the call-site ExprInfo the stash reads (argument types, callee
           // FuncVal) is exactly what the failed trial did not stamp — so the
           // stash evaluates a contracted callee's predicates against unbound
-          // parameters and raises a SECOND, DERIVED error. It is raised through
-          // the real `exn`, here, BEFORE the fatal re-raise below, so the
+          // parameters and raises a SECOND, DERIVED error. It is raised to the
+          // caller, here, BEFORE the fatal re-raise below, so the
           // derived error is the one the user sees and the real cause is lost.
           //
           // Measured: a contracted spec function called from a runtime body
@@ -2116,10 +2114,10 @@ Result type: ${type_to_string(&result_box)}`
           });
           // Re-raise a deliberate rejection that the trial-eval swallowed
           // (a `name := &mut <non-flowable>` binding, an argument that does
-          // not fit its parameter, … anywhere in the body). The handler is
-          // capture-free so it could not propagate it directly; the raise site
-          // flagged the error instead, and we re-throw that same error, at its
-          // own span, via the real `exn`, flagged again for an enclosing
+          // not fit its parameter, … anywhere in the body). The trial swallows
+          // the error; the raise site flagged it instead, and we re-raise that
+          // same error, at its own span, to the caller, flagged again for an
+          // enclosing
           // trial (`reraise_flow_violation`). Unconditional (NOT under
           // `result_is_ref`) because the enclosing function may return any
           // type — e.g. `fn() -> unit`.
@@ -2143,8 +2141,7 @@ Result type: ${type_to_string(&result_box)}`
           // FATAL: this is the CONCRETE-fn
           // path — a definition-time body-eval error is a compile error, not a
           // silent "Failed to transpile" hollow. Re-raise the swallowed error
-          // via the real exn (the trial handler is capture-free and flagged it
-          // into the cell instead). EXCEPTION: a body that captured a VALUELESS
+          // to the caller (the trial flagged it into the cell instead). EXCEPTION: a body that captured a VALUELESS
           // forward-declared comptime fn (has_fwd_comptime_fn_cap) is an
           // EXPECTED intermediate failure — the bounded re-run above fills it
           // once the declaration is assigned (fn arm 14's mutual recursion).
@@ -2324,7 +2321,7 @@ Result type: ${type_to_string(&result_box)}`
           // `comptime_expect_error` argument eval), a body whose trial-eval THREW
           // — detected by an empty `flow_out`, since `_trial_eval_fn_body` pushes
           // the evaluated body only on success — must NOT be silently swallowed.
-          // Re-raise via the real `exn` so the error reaches the
+          // Re-raise to the caller so the error reaches the
           // `comptime_expect_error` catch. The message is generic:
           // `comptime_expect_error` discards it without inspecting it.
           if(propagate_def_time_errors() && (flow_out.len() == usize(0)), {

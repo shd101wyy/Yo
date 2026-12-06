@@ -54,7 +54,6 @@ import("std/fmt");
 { type_to_string } :: import("../../types/string.yo");
 { format_error_message, format_eval_failure } :: import("../../error.yo");
 { is_valid_variable_name, check_where_clause_form, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type } :: import("../utils.yo");
-{ AnyError, Exception } :: import("std/error");
 { Token } :: import("../../token.yo");
 { evaluate_expression_raw, evaluate_expression_guarded } :: import("../exprs/expr.yo");
 { _add_where_clause_constraint, _trait_has_receiver, get_func_requires_exprs, get_func_ensures_exprs, get_func_return_label, SignatureSource, throw_bound_in_kind_slot } :: import("./function.yo");
@@ -195,9 +194,9 @@ _get_or_create_some_ty_for_trait :: (
     return(.Ok(_SomeTyResolvedResult(new_some_ty, false)));
   });
   // Non-atom LHS: evaluate and extract SomeType. Use the *raw* evaluator
-  // entry point so any throw propagates to the caller's `exn` instead of
-  // panicking via `_evaluate_expression_wrapper`. This lets the trait
-  // retry path swallow failures with a local handler.
+  // entry point so any error propagates to the caller's `Result` instead of
+  // being swallowed by `_evaluate_expression_wrapper`. This lets the trait
+  // retry path swallow failures at its call.
   old_self_type := ctx.self_type.clone();
   ctx.self_type = .Some(Rc.clone(self_type));
   evaluated_lhs := try(evaluate_expression_raw(lhs_expr, env_mut, ctx));
@@ -300,8 +299,8 @@ _apply_single_constraint_for_trait :: (
       .None => Rc.clone(trait_expr.*)
     );
   });
-  // Resolve LHS (use outer exn — hard failure).
-  // The given/using soft-failure pattern generates incomplete C calls.
+  // Resolve LHS (a hard failure: returned with `try`).
+  // The given/using soft-failure pattern generated incomplete C calls.
   (resolved_opt : Option(_SomeTyResolvedResult)) = Option(_SomeTyResolvedResult).None;
   resolved := try(_get_or_create_some_ty_for_trait(lhs_expr, self_type, env_mut, ctx));
   resolved_opt = .Some(resolved);
@@ -312,7 +311,7 @@ _apply_single_constraint_for_trait :: (
       return(.Ok(false));
     }
   );
-  // Evaluate trait expression (use outer exn — hard failure).
+  // Evaluate trait expression (a hard failure: returned with `try`).
   (trait_ty2 : TypeValue) = Rc.new(TypeValueNode.Unit);
   old_self_type := ctx.self_type.clone();
   ctx.self_type = .Some(Rc.clone(self_type));
@@ -452,7 +451,7 @@ _parse_trait_where_clauses :: (
         );
       });
       // Evaluate trait expression
-      // Note: errors propagate via outer exn (collect_pending fallback simplified)
+      // Note: errors propagate to the caller (collect_pending fallback simplified)
       (trait_ty2 : TypeValue) = Rc.new(TypeValueNode.Unit);
       old_self_type := ctx.self_type.clone();
       old_self_trait_type := ctx.self_trait_type.clone();

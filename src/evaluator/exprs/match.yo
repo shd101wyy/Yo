@@ -140,7 +140,6 @@ pragma(Pragma.AllowUnsafe);
   arm_is_classic,
   pattern_const_values
 } :: import("./pattern-compile.yo");
-{ Exception, AnyError } :: import("std/error");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
@@ -1197,7 +1196,6 @@ evaluate_match :: (
     ctx : &mut EvalContext
   ) -> Result(AstExpr, AnyError)
 )({
-  exn := Exception(throw : (err -> unwind(.Err(err))));
   (env : Environment) = Rc.clone(env_in);
   if(!(ast_expr_is_fn_call_of(expr, BK_MATCH, .None)), {
     return(
@@ -1298,16 +1296,16 @@ evaluate_match :: (
   );
   if(!(scr_has_var_name), {
     // RETRY FOR THE REAL DIAGNOSTIC. A place-expression scrutinee is
-    // evaluated above through the exn-LESS `evaluate_expression`, so a
+    // evaluated above through the swallowing `evaluate_expression`, so a
     // failure inside it leaves no ExprInfo and its own diagnostic never
     // reaches this frame — the user then gets this generic message instead of
     // the actual error. Measured 2026-09-16: `match(undefined_thing, …)`
     // reported "Failed to evaluate the match scrutinee expression:
     // undefined_thing" instead of `Variable "undefined_thing" not found.`,
     // while a non-place scrutinee (a call, evaluated through
-    // `evaluate_begin_expression` WITH `exn`) reported its real type error.
+    // the raw `evaluate_begin_expression`) reported its real type error.
     //
-    // Re-evaluate through the exn-carrying entry point so that error throws.
+    // Re-evaluate through the error-returning entry point so that error surfaces.
     // This runs ONLY on a path that is about to fail anyway, so a successful
     // compile is unaffected; if the retry somehow succeeds, the generic
     // message below still fires exactly as before.
@@ -1744,7 +1742,7 @@ evaluate_match :: (
       // value it binds freezes what it borrows for the arm, and a
       // borrowing future cannot be bound at all (§3.13 A2).
       if(!b_ct_known, {
-        match(&_added, .Some(sc_var) => note_second_class_binding(&sc_var.*, &b.ty, ast_expr_token(&b.atom), &env, ctx, exn), .None => ());
+        match(&_added, .Some(sc_var) => try(note_second_class_binding(&sc_var.*, &b.ty, ast_expr_token(&b.atom), &env, ctx)), .None => ());
       });
       match(&lb_scr_source, .Some(lbs) => local_borrow_note_pattern_binding(b.name.clone(), ast_expr_token(&b.atom), &lbs.*), .None => ());
       // A binding of a `match(&x, …)`, or of a reference binding matched
@@ -1776,7 +1774,7 @@ evaluate_match :: (
               // out of the borrow: E0901, never a bitwise copy whose
               // drop would release that data (#1798's hazard).
               if(type_contains_rc_cell_or_move_only(&bind_ty), {
-                _throw_mut_match_copy(&b.atom, &bind_ty, ctx, exn);
+                try(_throw_mut_match_copy(&b.atom, &bind_ty, ctx));
               });
             }, {
               variable_set_is_borrow_match_binding(&bm_var.*, true);

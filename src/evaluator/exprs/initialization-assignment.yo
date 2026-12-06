@@ -188,7 +188,6 @@
 { eprintln } :: import("std/fmt");
 { is_implicitly_unsafe_capable_file, reject_reserved_definition } :: import("../memory-safety.yo");
 { is_io_async_call } :: import("../async/await-analysis.yo");
-{ AnyError, Exception } :: import("std/error");
 // ---------------------------------------------------------------------------
 // evaluate_initialization_assignment
 // ---------------------------------------------------------------------------
@@ -278,7 +277,6 @@ _evaluate_inout_local_binding :: (
     ctx : &mut EvalContext
   ) -> Result(AstExpr, AnyError)
 )({
-  exn := Exception(throw : (err -> unwind(.Err(err))));
   lhs_tok := ast_expr_token(lhs);
   // `y := &place` binds a read-only borrow; `y := &mut place` an exclusive one
   // (plans/reference/VALUES_AND_OWNERSHIP.md decision 18).
@@ -500,7 +498,7 @@ _evaluate_inout_local_binding :: (
   // projection's result, bound as a projection call's is, rooted at `x`.
   if(owner_deref_object(&evaluated_rhs).is_some(), {
     if(is_mut, {
-      call_promote_index_places_for_write(&evaluated_rhs, env, ctx, exn);
+      try(call_promote_index_places_for_write(&evaluated_rhs, env, ctx));
     });
     return(.Ok(try(_bind_projection_result(expr, &name_expr, &ast_rewritten_node(&evaluated_rhs), is_compile_time_only, env, ctx, .None, annotation_origin.clone()))));
   });
@@ -704,7 +702,7 @@ _evaluate_inout_local_binding :: (
     );
     // A `&mut` binding writes the place: its element accesses dispatch
     // `IndexMut` (decision 34, V2b).
-    call_promote_index_places_for_write(&evaluated_rhs, env, ctx, exn);
+    try(call_promote_index_places_for_write(&evaluated_rhs, env, ctx));
     // D3: a place in an atomic object is not lent `&mut` in safe code.
     try(throw_if_mut_lend_through_atomic_object(&evaluated_rhs, env, String.from("borrow `&mut` a place in"), ctx));
     // Decision 46 (E0919): an `Rc`'s payload is read-only through the handle.
@@ -1494,7 +1492,6 @@ _repoint_unadmitted_star :: (
 /// `mut(cur)` node's ExprInfo carries the step: `source_variable` = the step
 /// pin, `macro_expansion` = the cell expression it takes.
 evaluate_local_borrow_repoint :: (fn(expr : &AstExpr, env_in : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
-  exn := Exception(throw : (err -> unwind(.Err(err))));
   (env : Environment) = Rc.clone(env_in);
   args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
   lhs := match(args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
@@ -1683,7 +1680,7 @@ evaluate_local_borrow_repoint :: (fn(expr : &AstExpr, env_in : &Environment, ctx
       .Some(sbv) => try(reject_write_through_shared_borrow_param(&sbv, `borrow \`${local_borrow_place_text(&rhs)}\` with \`&mut\``, ast_expr_token(&rhs), ctx)),
       .None => ()
     );
-    call_promote_index_places_for_write(&evaluated_rhs, &env, ctx, exn);
+    try(call_promote_index_places_for_write(&evaluated_rhs, &env, ctx));
     try(local_borrow_require_writable(&place, local_borrow_root_is_shared_reference(&place, &env), `borrow \`${local_borrow_place_text(&rhs)}\` with \`&mut\``, ast_expr_token(&rhs), ctx));
     try(access_place(&place, LocalBorrowAccess.Exclusive, ast_expr_token(&rhs), &env, ctx));
   });
@@ -2097,7 +2094,6 @@ evaluate_initialization_assignment :: (
     ctx : &mut EvalContext
   ) -> Result(AstExpr, AnyError)
 )({
-  exn := Exception(throw : (err -> unwind(.Err(err))));
   (env : Environment) = Rc.clone(env_in);
   // Validate shape.
   is_const := ast_expr_is_fn_call_of(expr, BK_CONST, .Some(usize(2)));
@@ -2337,8 +2333,8 @@ evaluate_initialization_assignment :: (
     (variant_hint.is_some() && (_rhs_is_bare_variant_literal(&rhs) || is_io_async_call(&rhs))) => variant_hint,
     true => Option(ExpectedTypeCtx).None
   );
-  // Use the exn-threading (raw) evaluator so a compile error in the rhs
-  // propagates to the caller's handler instead of being caught, printed,
+  // Use the error-returning (raw) evaluator so a compile error in the rhs
+  // propagates to the caller as a `Result` instead of being caught, printed,
   // and swallowed by the non-raw `_evaluate_expression_wrapper` (which then
   // continues with a placeholder expr). In particular this lets a test
   // body's trial-evaluation swallow (see `evaluate_test`) actually catch
@@ -2459,7 +2455,7 @@ Bound type: ${type_to_string(&rhs_info.ty())}`
     match(&chain_leaves, .Some(tup_leaves) => note_chain_ref_leaves(tup_leaves), .None => ());
   });
   if(ast_expr_is_atom(&actual_lhs) && !ctx.force_compile_time_bindings && (projection_call_mode_of(&rhs, ctx).is_some() || chain_binds_reference), {
-    return(.Ok(_bind_projection_result(expr, &actual_lhs, &rhs, is_const || (is_implicit || (is_comptime_wrapped || is_thread_local_decl)), &env, ctx, exn)));
+    return(_bind_projection_result(expr, &actual_lhs, &rhs, is_const || (is_implicit || (is_comptime_wrapped || is_thread_local_decl)), &env, ctx));
   });
   // A block/arm-tail value that carries an origin over the block's own local
   // (A12; the reference chain above checks the same in its own binding).

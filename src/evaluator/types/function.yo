@@ -95,7 +95,6 @@ pragma(Pragma.AllowUnsafe);
 { is_valid_variable_name, check_where_clause_form, check_duck_clause, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type, trait_constructor_params_of, trait_constructor_spelling, trait_as_value_type_error, source_matching_paren_byte, source_span_from_anchor, source_operand_after } :: import("../utils.yo");
 { debug_knob } :: import("../../utils.yo");
 { type_implements_trait, TraitCheckResult, resolve_assoc_type_for_target, is_escapable_trait, bound_origin_tie_reason } :: import("../trait-checking.yo");
-{ AnyError, Exception } :: import("std/error");
 { evaluate_expression, evaluate_expression_raw } :: import("../exprs/expr.yo");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
@@ -1776,11 +1775,7 @@ _eval_and_update_env :: (
   )
 });
 /// Pre-pass helper: tries to evaluate a comptime type expr.
-/// Uses outer exn (hard failure) — the `given/unwind` soft-failure pattern is
-/// avoided here because passing a `given` binding via `exn_x` in a call
-/// generates an incomplete C call (missing exn__throw arg).
-/// Since evaluate_expression already panics on errors (via _evaluate_expression_wrapper),
-/// the soft-failure was dead code anyway.
+/// A hard failure: the error is this function's `.Err`.
 _try_eval_comptime_type :: (
   fn(
     type_expr : &AstExpr,
@@ -2878,8 +2873,8 @@ evaluate_function_parameter :: (
   match(
     default_value_expr.clone(),
     .Some(dve) => {
-      // Use raw evaluator path so throws (e.g. propagated from
-      // nested type evaluations) reach the caller's exn cleanly
+      // Use the raw evaluator path so errors (e.g. propagated from
+      // nested type evaluations) reach the caller's `Result` cleanly
       // instead of via the panic wrapper.
       saved_expected := ctx.expected_type.clone();
       ctx.expected_type = match(
@@ -3764,8 +3759,8 @@ apply_single_trait_constraint :: (
               some_ty_opt = .Some(Rc.clone(b));
             }, {
               // Concrete type — validate constraint using validate_concrete_type_constraints.
-              // Use outer exn directly (hard failure) — the given/using soft-failure pattern
-              // generates incomplete C calls (missing exn__throw argument).
+              // A hard failure: returned with `try` (the given/using soft-failure pattern
+              // generated incomplete C calls).
               try(validate_concrete_type_constraints(&b, &unwrapped_trait_expr, original_constraint_expr, env_mut, ctx));
               return(.Ok(true));
             });
@@ -3799,7 +3794,7 @@ apply_single_trait_constraint :: (
     if(is_some_type(&lhs_ty), {
       some_ty_opt = .Some(lhs_ty);
     }, {
-      // Concrete type — use outer exn (hard failure)
+      // Concrete type — a hard failure: returned with `try`
       try(validate_concrete_type_constraints(&lhs_ty, &unwrapped_trait_expr, original_constraint_expr, env_mut, ctx));
       return(.Ok(true));
     });
@@ -3968,8 +3963,8 @@ parse_where_clause_constraints :: (
                 if(is_some_type(&b) && !is_opaque_value_type(&b), {
                   some_ty_opt = .Some(Rc.clone(b));
                 }, {
-                  // Concrete type — use outer exn (hard failure).
-                  // The given/using soft-failure pattern generates incomplete C calls.
+                  // Concrete type — a hard failure: returned with `try`.
+                  // The given/using soft-failure pattern generated incomplete C calls.
                   // collect_pending behavior is simplified: hard failure on constraint violation.
                   is_concrete_type = true;
                   try(validate_concrete_type_constraints(&b, &rhs_expr, &constraint_expr, env_mut, ctx));
@@ -4038,7 +4033,7 @@ parse_where_clause_constraints :: (
       });
     }, {
       // Evaluate LHS expression
-      // Note: errors propagate via outer exn
+      // Note: errors propagate to the caller
       evaluated_lhs := try(evaluate_expression_raw(&lhs_expr, env_mut, ctx));
       lhs_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_lhs));
       lhs_info := match(
@@ -4087,8 +4082,8 @@ parse_where_clause_constraints :: (
         if(is_some_type(&lhs_tv), {
           some_ty_opt = .Some(lhs_tv);
         }, {
-          // Concrete type — use outer exn (hard failure).
-          // The given/using soft-failure pattern generates incomplete C calls.
+          // Concrete type — a hard failure: returned with `try`.
+          // The given/using soft-failure pattern generated incomplete C calls.
           try(validate_concrete_type_constraints(&lhs_tv, &rhs_expr, &constraint_expr, env_mut, ctx));
           skip_constraint = true;
         });
@@ -4139,7 +4134,7 @@ parse_where_clause_constraints :: (
         );
       });
       // Try to evaluate trait expression
-      // Note: errors propagate via outer exn (collect_pending fallback simplified)
+      // Note: errors propagate to the caller (collect_pending fallback simplified)
       (trait_ty2 : TypeValue) = Rc.new(TypeValueNode.Unit);
       evaluated_trait := try(evaluate_expression_raw(&unwrapped_te, env_mut, ctx));
       trait_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_trait));

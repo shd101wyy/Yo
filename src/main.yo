@@ -536,7 +536,7 @@ collect_module_deps :: (
   // Read and parse the imported module
   src_bytes := try(io.await(read(Path.new(abs_path.clone()), io)));
   src := String.from_bytes(src_bytes);
-  mod_exprs := match(parse(&src, mod_base_dir.clone()), .Ok(v) => v, .Err(err) => return(.Err(err)));
+  mod_exprs := try(parse(&src, mod_base_dir.clone()));
   // Recursively collect dependencies of this module first (post-order DFS)
   nm := mod_exprs.len();
   (im : usize) = usize(0);
@@ -5720,7 +5720,7 @@ run_compile :: (
       )
     );
     src := String.from_bytes(src_bytes);
-    exprs := match(parse(&src, input_path.clone()), .Ok(v) => v, .Err(err) => return(.Err(err)));
+    exprs := try(parse(&src, input_path.clone()));
     profile_record_phase(String.from("read+parse entry"), prof_parse_t0.elapsed().as_nanos());
     // Demand-driven module loading. The entry module's eval context reuses the
     // shared ExprInfoTable (created above, also used by the prelude load and every
@@ -6568,7 +6568,7 @@ _module_has_inline_tests :: (fn(path : &String, io : Io) -> Result(bool, AnyErro
   if(!(src.starts_with(String.from("test(")) || src.contains(String.from("\ntest("))), {
     return(.Ok(false));
   });
-  prog := match(parse(&src, path), .Ok(v) => v, .Err(err) => return(.Err(err)));
+  prog := try(parse(&src, path));
   (found : bool) = false;
   (pi : usize) = usize(0);
   while((pi < prog.len()) && !found, {
@@ -7848,8 +7848,8 @@ run_test :: (
     // parsed again, so it must keep what the desugar strips and records by
     // token (decision 47's `mut(name)` and `thread_local(name)`,
     // `desugar_if_calls`); the batch's own parse desugars it.
-    batch_parser := match(Parser.new(&src, &file), .Ok(v) => v, .Err(err) => return(.Err(err)));
-    prog := match(batch_parser.get_program(), .Ok(v) => v, .Err(err) => return(.Err(err)));
+    batch_parser := try(Parser.new(&src, &file));
+    prog := try(batch_parser.get_program());
     tests := ArrayList(TestDecl).new();
     non_test := ArrayList(String).new();
     // The `__yo_` names the parser minted into the AST printed below, which

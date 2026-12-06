@@ -208,7 +208,6 @@ _call_result_unknown :: (fn(ty : &TypeValue, env : &Environment) -> EvalValue)({
 { format_error_message, format_error_message_with_help, format_error_message_with_repair, format_error_message_with_repair_at, YoError, primary_diagnostic_path, primary_diagnostic_code, reanchor_primary_at, with_notes_at, with_code, _with_primary_help, _with_primary_subject } :: import("../../error.yo");
 { E_EXPLICIT_DESTRUCTOR_CALL, E_WRITE_THROUGH_BORROW, E_TRAIT_NOT_IMPLEMENTED, E_INCOMPATIBLE_TYPES, E_GLOBAL_LENT_TO_CALL, E_NOT_CALLABLE, float_method_import_hint, E_NO_MATCHING_CALL, E_AMBIGUOUS_METHOD, E_CANNOT_INFER, E_USE_OF_MOVED_VALUE, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_ORIGIN_MISMATCH, E_TRAIT_MEMBER_UNQUALIFIED, Span } :: import("../../diagnostics.yo");
 { require_ref_own_argument_exclusivity, require_valid_ref_argument_places, take_deferred_sibling_rules, raise_flow_violation, flow_violation_error, flag_flow_violation } :: import("../../types/flowability.yo");
-{ Exception, AnyError } :: import("std/error");
 { SynthesizeOptions, TypePair, synthesize_types } :: import("../types/synthesizer.yo");
 { assert, panic } :: import("std/assert");
 { RefCell } :: import("std/sync/refcell");
@@ -1962,7 +1961,7 @@ _find_receiver_method_of :: (
         );
       },
       .Error({ msg : impl_force_msg }) => {
-        // No `exn` here — the caller's no-method arm throws it.
+        // No error return here — the caller's no-method arm returns it.
         flag_pending_impl_force_error(&impl_force_msg);
       },
       .NoneForced => ()
@@ -7797,7 +7796,7 @@ _func_type_has_closure_or_future_param :: (fn(ft : &TypeValue) -> bool)(
 );
 /// Best-effort structural synthesis for generic inference: synthesize one
 /// declared param type against its arg type into `scratch_env`, SWALLOWING
-/// any synthesis failure (a capture-free `->` exn — inference here is
+/// any synthesis failure (inference here is
 /// best-effort, mirroring the name-match arms around it). The bindings land
 /// in `scratch_env` keyed by SomeT name (the synthesizer adds/updates them
 /// via `_bind_some_type`).
@@ -8698,7 +8697,7 @@ _funcval_bind_foralls :: (
     pre_forall_types : &ArrayList(TypeValue),
     // OUT: binder conflicts (Phase 2.4) — one message per binder that two
     // arguments bind to incompatible types, and the 0-based index of the
-    // argument that disagreed. The caller throws (this helper has no exn).
+    // argument that disagreed. The caller returns them (this helper reports, it does not fail).
     fa_conflicts : &mut ArrayList(String),
     fa_conflict_args : &mut ArrayList(usize)
   ) -> unit
@@ -11998,7 +11997,6 @@ _field_path_root :: (fn(e : &AstExpr) -> Option(AstExpr))({
 _lend_write_back_into :: (
   fn(holder : &Variable, solved : &ArrayList(OriginRootPlace), stored : &ArrayList(AstExpr), at : &Token, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError)
 )({
-  exn := Exception(throw : (err -> unwind(.Err(err))));
   if(param_declared_origin_slot(holder, env, ctx).is_some(), {
     (si : usize) = usize(0);
     while(si < stored.len(), si = (si + usize(1)), {
@@ -12009,7 +12007,7 @@ _lend_write_back_into :: (
   if(solved.len() == usize(0), {
     return(.Ok(()));
   });
-  bind_join_roots_for(holder, solved, at, env, ctx, exn, kill : false);
+  try(bind_join_roots_for(holder, solved, at, env, ctx, kill : false));
   .Ok(())
 });
 /// O-2's `lend_through` (plans/backlog/BORROW_CHECKER_COMPLETENESS.md §3):
@@ -12897,7 +12895,6 @@ _evaluate_function_call_unanchored :: (
     ctx : &mut EvalContext
   ) -> Result(AstExpr, AnyError)
 )({
-  exn := Exception(throw : (err -> unwind(.Err(err))));
   given_type.*;
   tok := ast_expr_token(expr);
   // Decompose the call: func_expr = callee, args = argument list. An
@@ -15439,7 +15436,7 @@ Fix: wrap the call:
             // `&mut`, whose `addr_of` promotes), which a read projection
             // cannot yield (E0908).
             if(match(fv_param_is_ref.get(ai), .Some(r) => r, .None => false), {
-              call_promote_index_places_for_write(&evaled_arg, &arg_eval_env, ctx, exn);
+              try(call_promote_index_places_for_write(&evaled_arg, &arg_eval_env, ctx));
               // Decision 46 (E0919): an `Rc`'s payload is read-only through
               // the handle.
               try(reject_write_through_rc(&evaled_arg, if(match(fv_param_labels.get_cloned(ai), .Some(l) => (l == "self"), .None => false), "mut-recv", "mut-arg"), slot_pointee_at(&resolved_param_types, ai), ctx));
@@ -17601,7 +17598,7 @@ Fix: wrap the call:
           // Attach the call-result temp (attached for
           // EVERY runtime call, methods included). Without it a method call's
           // result has no variable_name, so codegen's effect-unwind check has
-          // no statement position to wrap — `p.get_program(exn)` emitted with
+          // no statement position to wrap — `p.get_program(...)` emitted with
           // NO escape check and a swallowed throw crashed the stage-2 binary
           // (issues/retired/yo-self-stage2-unwind-check-coverage.md).
           attach_temp_variable_to_expr(expr, true, ctx);

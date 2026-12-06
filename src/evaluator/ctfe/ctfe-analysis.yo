@@ -55,7 +55,6 @@ pragma(Pragma.AllowUnsafe);
 { type_prohibits_comptime_modifier } :: import("../../types/utils.yo");
 { evaluate_begin_expression } :: import("../exprs/begin.yo");
 { note_ctfe_reference_params } :: import("../utils.yo");
-{ AnyError, Exception } :: import("std/error");
 { debug_knob } :: import("../../utils.yo");
 /// The result of a successful CTFE analysis. Value and type are kept
 /// separate, so both come back together.
@@ -143,10 +142,8 @@ create_comptime_function_type :: (fn(func_type : &TypeValue) -> Option(TypeValue
 // ---------------------------------------------------------------------------
 /// Attempt to prove the function body evaluates at compile time.
 ///
-/// Errors from body evaluation propagate to the caller through `exn` — there is
-/// deliberately no `given` handler here, which avoids the "ambiguous implicit
-/// parameter" error that arises when two Exception handlers are in the dynamic
-/// effect scope. `analyze_ctfe_capability` supplies the swallowing handler.
+/// An error from body evaluation is this function's `.Err`; nothing here
+/// swallows it. `_try_eval_body_swallowing` is the caller that catches it.
 _eval_body_for_ctfe :: (
   fn(
     func_value : &EvalValue,
@@ -283,11 +280,9 @@ _eval_body_for_ctfe :: (
 /// nested-function call sites: an ordinary runtime helper defined inside a
 /// comptime-executing body is expected to fail this analysis.
 ///
-/// Shape copied from `_trial_eval_fn_body` in `calls/function-type.yo`: the
-/// handler is a capture-free `->` (it cannot close over a propagating `exn`), so
-/// it always swallows, and `unwind` discards the continuation — so the result
-/// comes back through `out`, which stays EMPTY when the analysis was swallowed.
-/// `unwind(())` is valid only because THIS function returns `unit`.
+/// Shape copied from `_trial_eval_fn_body` in `calls/function-type.yo`: every
+/// error is swallowed here, so the result comes back through `out`, which
+/// stays EMPTY when the analysis was swallowed.
 ///
 /// `YO_DEBUG_CTFE_ANALYZE=1` prints every swallowed error.
 _try_eval_body_swallowing :: (

@@ -12,7 +12,6 @@
 //! Restoring full semantics requires a codegen fix for closure capture of outer params.
 { String } :: import("std/string");
 { str_lit_unquote_bytes } :: import("../../utils.yo");
-{ AnyError, Exception } :: import("std/error");
 {
   AstExpr,
   ast_expr_token,
@@ -39,15 +38,9 @@
 { t_unit } :: import("../../types/creators.yo");
 { set_propagate_def_time_errors, propagate_def_time_errors, set_cee_observed_error, clear_cee_observed_error, cee_observed_error, record_cee_error_message, cee_observed_messages } :: import("../../types/flowability.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
-/// Evaluate `arg_expr` and report whether it THREW a compile error. Uses
-/// `evaluate_expression_raw` (which propagates via `exn`) under a LOCAL
-/// `Exception` whose `throw` unwinds this helper with `true`. If the eval
-/// completes without throwing, control reaches the final `false`. This is the
-/// `try_populate_expr_info_table` (main.yo) pattern — a local unwinding exn that
-/// does NOT capture outer params, so it sidesteps the codegen limitation that
-/// disabled the original inline handler. It restores the error-DETECTION
-/// `comptime_expect_error` needs (there is no try/catch + continue in one
-/// frame, hence the bool-returning helper).
+/// Evaluate `arg_expr` and report whether it FAILED with a compile error:
+/// `evaluate_expression_raw` returns the error, and this helper returns `true`
+/// for it. If the eval succeeds, control reaches the final `false`.
 _comptime_expect_error_arg_threw :: (
   fn(arg_expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> bool
 )({
@@ -56,14 +49,13 @@ _comptime_expect_error_arg_threw :: (
     evaluate_expression_raw(arg_expr, env, ctx),
     .Ok(v) => v,
     .Err(_err) => {
-      // The text too, for the expected-text check (a module fn call is fine
-      // in a capture-free handler; see flowability.yo).
+      // The text too, for the expected-text check.
       record_cee_error_message(error_message_text(&_err));
       return(true);
     }
   );
-  // The non-raw wrapper swallows throws raised beneath it (it has no outer
-  // exn); in propagate mode it records them on the observation channel —
+  // The non-raw wrapper swallows errors raised beneath it (it returns no
+  // error); in propagate mode it records them on the observation channel —
   // count that as an observed compile error (see flowability.yo). The caller
   // reads the recorded messages, then clears the channel.
   cee_observed_error()
@@ -97,7 +89,7 @@ evaluate_comptime_expect_error :: (
   // inside a function BODY, which `_trial_eval_fn_body` normally swallows at
   // definition time (the def-eval wall). Without this, those errors never reach
   // the catch below and `comptime_expect_error` wrongly reports success. The flag
-  // is cleared unconditionally on return (the helper's local-unwinding exn returns
+  // is cleared unconditionally on return (the helper's catch returns
   // control here), so no other def-time eval is affected.
   // Snapshot the mutable evaluation state the EXPECTED throw will strand.
   // The single mutable

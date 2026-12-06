@@ -49,7 +49,6 @@ pragma(Pragma.AllowUnsafe);
 { closure_identity_of } :: import("../utils/closure.yo");
 { get_type_trait_methods_for_type, type_id_or_empty, get_trait_default } :: import("./type-trait-methods.yo");
 { find_methods_from_generic_impls, MethodCandidate, _substitute_self_in_method_ty } :: import("./impl.yo");
-{ AnyError, Exception } :: import("std/error");
 { _eval_builtin_args } :: import("../builtins/sizeof.yo");
 /// Build the ordered TraitVal evidence for a DynType over a concrete value
 /// type, resolving each trait method to the concrete type's registered impl
@@ -501,8 +500,8 @@ _require_dyn_traits_implemented :: (
           );
           msg := `Type ${type_to_string(check_ty.clone())} does not implement the trait ${req_str} required by ${type_to_string(dyn_type.clone())}.`;
           // A deliberate user-facing rejection: outside a dry run, flag it on
-          // the flow-violation channel so the def-time caller re-raises it via
-          // the real exn — the def-eval wall otherwise SWALLOWS the throw and
+          // the flow-violation channel so the def-time caller re-raises it —
+          // the def-eval wall otherwise SWALLOWS the error and
           // the enclosing body silently hollows (same pattern as
           // anonymous-function.yo's return-type rejection).
           try(raise_flow_violation(format_error_message(token, &msg), ctx));
@@ -1677,7 +1676,7 @@ _evaluate_dyn_erasure :: (
   );
   // Non-executing path: still type-check the inner expression, then return early.
   // The inner evaluates through the RAW evaluator so its errors reach this
-  // caller's `exn`: the exception-free `evaluate_expression` SWALLOWS a throw
+  // caller's `Result`: the swallowing `evaluate_expression` eats an error
   // (`_evaluate_expression_wrapper`), and a swallowed E0401 inside
   // `dyn(unknown_fn())` left the dyn — and the enclosing fn body — evaluating
   // "cleanly" with no ExprInfo for the payload: `yo check` passed a hollow body,
@@ -1745,7 +1744,7 @@ _evaluate_dyn_erasure :: (
     // temp CONSUMED (`transfer_value_into`).
     // Without this the payload temp keeps its scope-end/escape drop AND the
     // dyn's own `.data` drop also fires — a double-drop of the same object on
-    // every `exn.throw(dyn(format_error_message(...)))` (the startup heap
+    // every error return of `dyn(format_error_message(...))` (the startup heap
     // corruption; see
     // issues/fixed/yo-self-dyn-throw-double-drop.md; repro /tmp/dd.yo).
     match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ne_final_expr)), .Some(sc_ne) => try(reject_second_class_escape(&sc_ne.ty(), String.from("made a `Dyn`"), ast_expr_token(&ne_final_expr), ctx)), .None => ());

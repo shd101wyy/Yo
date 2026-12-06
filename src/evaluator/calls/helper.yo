@@ -261,7 +261,6 @@ pragma(Pragma.AllowUnsafe);
   ClosureCaptureInfo
 } :: import("../../function-value.yo");
 { enrich_captured_variables, create_capture_type_and_value, FuncCapturedVarInfo, alias_closure_some_id, note_closure_for_some_id } :: import("../utils/closure.yo");
-{ Exception, AnyError } :: import("std/error");
 { debug_knob } :: import("../../utils.yo");
 { registration_owner } :: import("../values/type-trait-methods.yo");
 { RefCell } :: import("std/sync/refcell");
@@ -551,7 +550,7 @@ _type_has_array_len_var_d :: (fn(t : &TypeValue, d : usize) -> bool)(
 );
 _type_has_array_len_var :: (fn(t : &TypeValue) -> bool)(_type_has_array_len_var_d(t, usize(0)));
 /// Trial-evaluate a declared return-type EXPR in the mint env (SWALLOWING —
-/// the local `->` exn cannot capture, so a failing eval just leaves `out`
+/// the failing eval's error is caught, so it just leaves `out`
 /// empty). On success pushes the evaluated TypeValue. Re-EVALUATING the
 /// expr (vs substituting the def-era TypeValue) routes generic instantiations
 /// in the return (`*(Pair(K, V))`) through the SAME memoized type-constructor
@@ -1522,7 +1521,6 @@ consume_argument_for_parameter :: (
     (param_takes_lend : bool) ?= false
   ) -> Result(unit, AnyError)
 )({
-  exn := Exception(throw : (err -> unwind(.Err(err))));
   try(require_expr_not_consumed(evaled_arg, caller_env, ctx));
   // Decision 38 A: a second-class value is never moved into a by-value
   // parameter: the callee could keep it past the borrow. `io.async`'s body,
@@ -1553,7 +1551,7 @@ consume_argument_for_parameter :: (
             // copy is E0901 (a borrow, an `inout` binding, a projection, a
             // module-level binding).
             type_requires_explicit_copy(&arg_info.ty()) => {
-              transfer_value_into(evaled_arg, ctx, exn);
+              try(transfer_value_into(evaled_arg, ctx));
             },
             // An `inout` parameter or `name := &mut place` binding names a
             // slot it does not own: the callee gets a copy of the implicitly
@@ -1978,7 +1976,6 @@ check_if_function_parameter_matches_argument :: (
     (param_view_slot : Option(TypeValue)) ?= Option(TypeValue).None
   ) -> Result(CheckParamResult, AnyError)
 )({
-  exn := Exception(throw : (err -> unwind(.Err(err))));
   // Step 1: labels are readability-only (see `strip_argument_label`).
   (actual_arg : AstExpr) = try(strip_argument_label(arg_expr_raw, param_label));
   // Step 2: Evaluate param type in callee_env.
@@ -2078,7 +2075,7 @@ check_if_function_parameter_matches_argument :: (
   // A `&mut` argument or receiver writes the place it names: an element
   // access on it dispatches `IndexMut` (decision 34, V2b).
   if(param_is_ref, {
-    call_promote_index_places_for_write(&evaled_arg, caller_env, ctx, exn);
+    try(call_promote_index_places_for_write(&evaled_arg, caller_env, ctx));
     // Decision 46 (E0919): an `Rc`'s payload is read-only through the handle.
     try(reject_write_through_rc(&evaled_arg, if(param_label.* == "self", "mut-recv", "mut-arg"), Option(TypeValue).Some(Rc.clone(resolved_pt)), ctx));
   });
@@ -2258,7 +2255,7 @@ check_if_function_parameter_matches_argument :: (
           // would silently hollow (rc=0 + "// Failed to transpile") —
           // issues/fixed/yo-self-no-matching-overload-silent-drop.md. Flag it on
           // the flow-violation channel so the def-time caller re-raises it
-          // via the real exn (function-type.yo's flow_violation_pending
+          // to its caller (function-type.yo's flow_violation_pending
           // re-raise). Skipped during trials (checking phase — rejection
           // is HOW candidates are filtered), in cee propagate mode (the
           // throw itself reaches the comptime_expect_error catch), and
@@ -3643,8 +3640,8 @@ _somes_are_closure_forall_args :: (fn(somes : &ArrayList(TypeValue), forall_args
 /// (`_create_specialization_trapped`'s trap pattern), so
 /// `create_specialized_function_inline` can restore the evaluation context
 /// it mutated (ctx.self_type, expected_type, captured_variables, the
-/// where-trait stack, ...) on EVERY exit before re-raising through its real
-/// `exn`. Without the trap, a handler installed far above — a verify-mode
+/// where-trait stack, ...) on EVERY exit before returning its `Result`.
+/// Without the trap, a catcher far above — a verify-mode
 /// callsite-ensures drop (`_callsite_ensures_or_drop`), a definition-time
 /// body-trial swallow — catches the throw directly and the restores are
 /// skipped: the cleared `ctx.self_type` then leaks into every later
@@ -3663,16 +3660,6 @@ _eval_and_check_specialized_body :: (
     out : &mut ArrayList(AstExpr)
   ) -> Option(AnyError)
 )({
-  // A block, not a bare `e -> unwind(...)` body: a seed before v0.2.73
-  // releases a bare body's parameter before the operand reads it
-  // (issues/fixed/2026-10-29-a-handler-whose-body-is-a-bare-unwind-releases-its-parameter-before-the-operand-reads-it.md).
-  spec_trap := Exception(
-    throw : (
-      e -> {
-        unwind(Option(AnyError).Some(e));
-      }
-    )
-  );
   specialized_body := match(
     evaluate_begin_expression(
       cloned_body,
@@ -3682,7 +3669,7 @@ _eval_and_check_specialized_body :: (
       true
     ),
     .Ok(v) => v,
-    .Err(e) => spec_trap.throw(e)
+    .Err(e) => return(Option(AnyError).Some(e))
   );
   out.push(Rc.clone(specialized_body));
   // Result-type check for a SPECIALIZED body (E0604): the concrete
@@ -3712,9 +3699,9 @@ _eval_and_check_specialized_body :: (
       if(!has_any_control_flow(sb_info.control_flow()), {
         // Decision 44: a callable result into `Dyn(Fn(...))` is `dyn(f)`.
         if(!sb_ret_is_ref, {
-          match(reject_bare_callable_result(spec_ret_ty, &sb_ty, cloned_body, ctx), .Ok(v) => v, .Err(e) => spec_trap.throw(e));
+          match(reject_bare_callable_result(spec_ret_ty, &sb_ty, cloned_body, ctx), .Ok(v) => v, .Err(e) => return(Option(AnyError).Some(e)));
         });
-        match(reject_second_class_return(&sb_ty, ast_expr_token(cloned_body), callee_env, ctx), .Ok(v) => v, .Err(e) => spec_trap.throw(e));
+        match(reject_second_class_return(&sb_ty, ast_expr_token(cloned_body), callee_env, ctx), .Ok(v) => v, .Err(e) => return(Option(AnyError).Some(e)));
       });
       // `> usize(0)`, the pre-move guard's direction: skip only while a side
       // still carries an OPEN SomeT (an impl-level binder this call does not
@@ -3731,7 +3718,7 @@ _eval_and_check_specialized_body :: (
       if(!has_any_control_flow(sb_info.control_flow()), {
         match(
           future_view_error(ast_expr_token(cloned_body), &`Function body has type \`${type_to_string(&sb_ty)}\`, but the declared result type is \`${type_to_string(spec_ret_ty)}\`.`, &sb_ty, spec_ret_ty),
-          .Some(sb_fv) => spec_trap.throw(dyn(Box.new(sb_fv))),
+          .Some(sb_fv) => return(Option(AnyError).Some(dyn(Box.new(sb_fv)))),
           .None => ()
         );
       });
@@ -3746,7 +3733,7 @@ _eval_and_check_specialized_body :: (
       // mode noted) is the projection of the lent place: the fat pair
       // it lowers to is the reference result, with no rewrite.
       if(sb_ret_is_ref && !has_any_control_flow(sb_info.control_flow()) && (get_all_some_types(spec_ret_ty).len() == usize(0)) && (get_all_some_types(&sb_ty).len() == usize(0)) && unsize_reference_mode(ast_expr_id(&specialized_body)).is_none() && !are_types_compatible(&sb_ty, &t_ptr(spec_ret_ty)), {
-        spec_trap.throw(dyn(Box.new(format_error_message(projection_tail_diag_token(cloned_body), projection_body_mismatch_message(spec_ret_ty, fn_result_is_mut_ref(func_type), &sb_ty, &specialized_body, ctx)))));
+        return(Option(AnyError).Some(dyn(Box.new(format_error_message(projection_tail_diag_token(cloned_body), projection_body_mismatch_message(spec_ret_ty, fn_result_is_mut_ref(func_type), &sb_ty, &specialized_body, ctx))))));
       });
       if(!sb_skip && !are_types_compatible(&sb_ty, spec_ret_ty), {
         sb_inst := String.new();
@@ -3771,12 +3758,14 @@ _eval_and_check_specialized_body :: (
         if(sb_inst.len() > usize(0), {
           sb_inst.push_str(")");
         });
-        spec_trap.throw(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(cloned_body),
-                `Function body has type \`${type_to_string(&sb_ty)}\`, but the declared result type is \`${type_to_string(spec_ret_ty)}\`${sb_inst}.`
+        return(
+          Option(AnyError).Some(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(cloned_body),
+                  `Function body has type \`${type_to_string(&sb_ty)}\`, but the declared result type is \`${type_to_string(spec_ret_ty)}\`${sb_inst}.`
+                )
               )
             )
           )
@@ -5425,9 +5414,9 @@ create_specialized_function_inline :: (
           push_active_where_trait_ids(&spec_where_ids);
           // The body eval and its result-type checks run under a trap (the
           // `_create_specialization_trapped` pattern): an error unwinds out
-          // of the helper carrying the error, so the context restores below
-          // run on EVERY exit before it is re-raised through the real `exn`.
-          // A handler installed far above — a verify-mode callsite-ensures
+          // of the helper as its `Result`, so the context restores below
+          // run on EVERY exit before it is returned to the caller.
+          // A catcher far above — a verify-mode callsite-ensures
           // drop, a definition-time body-trial swallow — would otherwise
           // catch the throw with this fn's ctx mutations still in place:
           // the `ctx.self_type` cleared by the b1 branch above stayed
@@ -5470,8 +5459,8 @@ create_specialized_function_inline :: (
           );
           spec_stack_r.pop();
           ctx.currently_specializing_function_stack = Option(ArrayList(SpecializingFunctionInfo)).Some(spec_stack_r);
-          // A trapped error re-raises through the real `exn` only NOW, after
-          // the restores: the throw's catcher (a verify-mode callsite-ensures
+          // A trapped error is returned to the caller only NOW, after
+          // the restores: whoever catches it (a verify-mode callsite-ensures
           // drop, a body-trial swallow far above) must not observe this fn's
           // ctx mutations.
           match(

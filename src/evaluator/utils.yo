@@ -141,7 +141,6 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../error.yo");
 { raise_flow_violation } :: import("../types/flowability.yo");
 { suggest_name, Span, E_TYPE_MISMATCH, E_UNSIZED_BY_VALUE, E_INCOMPATIBLE_TYPES, E_USE_OF_MOVED_VALUE, E_MOVED_ON_SOME_PATHS, E_BORROW_ESCAPES, E_BORROW_CONFLICT, E_WRITE_THROUGH_BORROW, E_LOCAL_BORROW_CONFLICT, E_LOCAL_BORROW_ESCAPES, E_CLOSURE_TRAIT_TOO_WEAK, E_BARE_CALLABLE_INTO_DYN, E_GLOBAL_LENT_TO_CALL, E_IMMUTABLE_BINDING_WRITE, E_RC_PAYLOAD_WRITE, E_REFERENCE_READ_WITHOUT_DEREF, E_ORIGIN_MISMATCH, E_TRAIT_BOUND_FORM, E_TRAIT_AS_VALUE_TYPE, E_ARGUMENT_COUNT_MISMATCH, E_CANNOT_INFER, E_DUCK_NOT_A_TYPE_BINDER } :: import("../diagnostics.yo");
-{ AnyError, Exception } :: import("std/error");
 { generate_new_temp_variable_name, is_temp_variable_name, is_any_temp_variable_name, debug_knob, display_module_path, canonical_module_path }
 :: import("../utils.yo");
 { eprintln } :: import("std/fmt");
@@ -1100,7 +1099,7 @@ require_expr_not_consumed :: (
 // expect_expr_to_have_been_evaluated
 // ---------------------------------------------------------------------------
 /// Unreachable placeholder for `expect_expr_to_have_been_evaluated`'s
-/// `.None` branch. `exn.throw` unwinds before this is hit; the call
+/// `.None` branch. The `.Err` return happens before this is hit; the call
 /// only exists so the match arms unify to `ExprInfo`.
 new_expr_info_placeholder_for_unreachable_ :: (fn(_expr : &AstExpr) -> ExprInfo)(
   __yo_panic("unreachable: expect_expr_to_have_been_evaluated placeholder")
@@ -8072,8 +8071,7 @@ _lb_tok_after :: (fn(a : &Token, b : &Token) -> bool)((a.*.*.module_path == b.*.
 /// borrow (decision 18, rule 2). A read conflicts with a live `mut` borrow;
 /// a write, a move or an exclusive borrow with any live borrow.
 local_borrow_access :: (fn(place : &LocalBorrowPlace, kind : &LocalBorrowAccess, tok : &Token, ctx : &EvalContext) -> Result(unit, AnyError))({
-  exn := Exception(throw : (err -> unwind(.Err(err))));
-  .Ok(_local_borrow_access_live(place, kind, tok, tok, Option(ArrayList(AstExpr)).None, ctx, exn))
+  _local_borrow_access_live(place, kind, tok, tok, Option(ArrayList(AstExpr)).None, ctx)
 });
 /// `local_borrow_access` of an access reported at `tok` whose borrows are
 /// judged live just past `live_tok`: a call's `&mut` argument is activated
@@ -8085,8 +8083,7 @@ local_borrow_access :: (fn(place : &LocalBorrowPlace, kind : &LocalBorrowAccess,
 local_borrow_access_at :: (
   fn(place : &LocalBorrowPlace, kind : &LocalBorrowAccess, tok : &Token, live_tok : &Token, carriers : &ArrayList(AstExpr), ctx : &EvalContext) -> Result(unit, AnyError)
 )({
-  exn := Exception(throw : (err -> unwind(.Err(err))));
-  .Ok(_local_borrow_access_live(place, kind, tok, live_tok, Option(ArrayList(AstExpr)).Some(carriers.clone()), ctx, exn))
+  _local_borrow_access_live(place, kind, tok, live_tok, Option(ArrayList(AstExpr)).Some(carriers.clone()), ctx)
 });
 /// `activation`: `.None` judges the borrows live at `tok`; `.Some(carriers)`
 /// those live at a call's activation (`_lb_live_at_activation`).
@@ -9190,7 +9187,6 @@ local_borrow_is_scalar_type :: (fn(t : &TypeValue) -> bool)(
 /// body: it is dropped at the arm's end and at each `return` inside the arm,
 /// as a value kept by one arm of a branch is (`_drop_in_arms_that_keep`).
 drop_owned_match_binding_at_arm_end :: (fn(v : &Variable, body : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError))({
-  exn := Exception(throw : (err -> unwind(.Err(err))));
   if(v.*.*.consumed_at_token().is_some(), {
     return(.Ok(()));
   });
@@ -9198,7 +9194,7 @@ drop_owned_match_binding_at_arm_end :: (fn(v : &Variable, body : &AstExpr, env :
   bodies.push(Rc.clone(body.*));
   toks := ArrayList(Option(Token)).new();
   toks.push(Option(Token).None);
-  _kept := _drop_in_arms_that_keep(v, &bodies, &toks, env, ctx, exn);
+  _kept := try(_drop_in_arms_that_keep(v, &bodies, &toks, env, ctx));
   .Ok(())
 });
 /// Is the variable `v` a closure's capture (a by-value capture field, or an
@@ -13341,7 +13337,6 @@ _capture_store_param_origins :: (fn(variable : &Variable, holder_names : &ArrayL
 /// value holding a place the spelled origin does not name is E0923 at the
 /// assignment (O3's place writes).
 bind_join :: (fn(variable : &Variable, value : &AstExpr, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({
-  exn := Exception(throw : (err -> unwind(.Err(err))));
   // A bare lend RHS (`r = &y`, `r = &mut y`) is the RE-POINT, which has its
   // own machinery (decision 25: the declared place stays frozen, the set is
   // the union over re-points) — not a holder join. Either way the holder's
@@ -13406,7 +13401,7 @@ bind_join :: (fn(variable : &Variable, value : &AstExpr, env : &Environment, ctx
   });
   // The flow join: register each root not already in the holder's set, with
   // the holder's live range recomputed from its binding statement.
-  bind_join_roots_for(variable, &roots, ast_expr_token(value), env, ctx, exn);
+  try(bind_join_roots_for(variable, &roots, ast_expr_token(value), env, ctx));
   .Ok(())
 });
 /// A capture-list borrow's outer place, by the capture binding's
@@ -13588,7 +13583,6 @@ _raise_capture_state_local :: (fn(variable : &Variable, place_text : &String, wh
 /// the stores its body made through the `&mut` captures `cap_ids` join the
 /// outer holders' flow sets, GEN only.
 apply_capture_store_joins :: (fn(cap_ids : &ArrayList(usize), env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({
-  exn := Exception(throw : (err -> unwind(.Err(err))));
   if(cap_ids.len() == usize(0), {
     return(.Ok(()));
   });
@@ -13609,7 +13603,7 @@ apply_capture_store_joins :: (fn(cap_ids : &ArrayList(usize), env : &Environment
         if(debug_knob(`YO_DEBUG_N2B`).is_some(), {
           eprintln(`[n2b] capture-join ${j.outer.*.name}: roots=[${n2b_roots_text(&j.roots)}]`);
         });
-        bind_join_roots_for(&j.outer, &j.roots, &j.at, env, ctx, exn, kill : false);
+        try(bind_join_roots_for(&j.outer, &j.roots, &j.at, env, ctx, kill : false));
       },
       .None => ()
     );
@@ -13624,7 +13618,6 @@ apply_capture_store_joins :: (fn(cap_ids : &ArrayList(usize), env : &Environment
 /// origins the root holder's type spells. A root that is a `&mut`
 /// capture is the outer place (VERDICTS-37 Q3, `_capture_store`).
 place_write_join :: (fn(root : &Variable, value : &AstExpr, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({
-  exn := Exception(throw : (err -> unwind(.Err(err))));
   roots := origin_of(value, env, ctx);
   pv_names := byvalue_param_origin_names(value, env, ctx);
   if((roots.len() == usize(0)) && (pv_names.len() == usize(0)), {
@@ -13646,7 +13639,7 @@ place_write_join :: (fn(root : &Variable, value : &AstExpr, env : &Environment, 
   if(roots.len() == usize(0), {
     return(.Ok(()));
   });
-  bind_join_roots_for(root, &roots, ast_expr_token(value), env, ctx, exn, kill : false);
+  try(bind_join_roots_for(root, &roots, ast_expr_token(value), env, ctx, kill : false));
   .Ok(())
 });
 /// A25/A11 (cluster 4, BCC §5's place-write row): a store through a `&mut`
@@ -13710,7 +13703,6 @@ store_through_mut_join :: (fn(targets : &ArrayList(OriginRootPlace), own : &Stri
 /// each target's root holder, as a store through the reference would
 /// (`store_through_mut_join`). `own` is the reference's own binding.
 flow_write_back_through :: (fn(targets : &ArrayList(OriginRootPlace), own : &String, solved : &ArrayList(OriginRootPlace), at : &Token, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({
-  exn := Exception(throw : (err -> unwind(.Err(err))));
   (ti : usize) = usize(0);
   while(ti < targets.len(), {
     t := targets(ti).clone();
@@ -13721,7 +13713,7 @@ flow_write_back_through :: (fn(targets : &ArrayList(OriginRootPlace), own : &Str
           if(debug_knob(`YO_DEBUG_N2B`).is_some(), {
             eprintln(`[n2b] write-back through ${own} -> ${rv.*.name}: roots=[${n2b_roots_text(solved)}]`);
           });
-          bind_join_roots_for(&rv, solved, at, env, ctx, exn, kill : false);
+          try(bind_join_roots_for(&rv, solved, at, env, ctx, kill : false));
         }),
         .None => ()
       );

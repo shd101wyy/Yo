@@ -122,7 +122,6 @@ pragma(Pragma.AllowUnsafe);
 { stable_func_id, debug_knob } :: import("../../utils.yo");
 { format_error_message, format_error_message_with_help, primary_diagnostic_code, with_code_carried, yo_error_from_diagnostics, YoError } :: import("../../error.yo");
 { Diagnostic } :: import("../../diagnostics.yo");
-{ Exception, AnyError } :: import("std/error");
 {
   register_definition_site_return,
   register_closure_body_type,
@@ -2404,12 +2403,12 @@ evaluate_anonymous_function_implementation :: (
   // def-eval-wall pattern — evaluation gaps must not reject valid
   // bodies). Deliberate rejections surface through three channels:
   //   1. a flow violation flagged inside the body (binding-site checks) is
-  //      re-raised here via the real `exn`;
+  //      re-raised here to this function's caller;
   //   2. under `propagate_def_time_errors()` (a `comptime_expect_error`
   //      argument eval) a swallowed body error is re-raised so the expected
   //      error is observed;
   //   3. the post-eval gates below (unwind-needs-ctl, capture checks) throw
-  //      via the real `exn` directly.
+  //      to this function's caller directly.
   // -------------------------------------------------------------------------
   // Defer body eval on the SOURCE generic count (`forall_param_exprs`), NOT the
   // synthesized type's `forall_labels`. A bare handler `Exception(throw : (err) ->
@@ -3314,8 +3313,8 @@ Result type: ${type_to_string(&decl_result_ty)}`
                 dgc_got_str := type_to_string(&dgc_trial_ty);
                 // A deliberate user-facing rejection: outside a dry-run, flag
                 // it on the flow-violation channel so the def-time caller
-                // re-raises it via the real exn (the wall otherwise swallows
-                // the throw and the enclosing body silently hollows — same
+                // re-raises it to its caller (the wall otherwise swallows
+                // the error and the enclosing body silently hollows — same
                 // pattern as helper.yo Step 5b's no-matching-overload flag).
                 try(
                   raise_flow_violation(

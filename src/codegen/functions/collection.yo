@@ -32,7 +32,6 @@ pragma(Pragma.AllowUnsafe);
 // Dispose synthesis (collect_dispose_methods) drives the evaluator: these are
 // the normal codegen->evaluator direction (the evaluator is codegen-free, so no
 // import cycle).
-{ AnyError, Exception } :: import("std/error");
 { Environment, clone_env, variable_value_type } :: import("../../env.yo");
 { EvalContext } :: import("../../evaluator/context.yo");
 { find_methods_from_generic_impls, get_trait_key, get_base_trait_key } :: import("../../evaluator/values/impl.yo");
@@ -1173,11 +1172,11 @@ _eval_and_register_rc_method :: (
   // The parser and the evaluator still fail through a handler: this one
   // ends the synthesis with their error as its `Err`.
 
-  expr := match(generate_expr_from_code(code.clone()), .Ok(v) => v, .Err(err) => return(.Err(err)));
+  expr := try(generate_expr_from_code(code.clone()));
   fresh := clone_env(module_env);
   saved_self := ctx.self_type.clone();
   ctx.self_type = Option(TypeValue).Some(ct.clone());
-  evaluated := match(evaluate_expression_raw(&expr, &fresh, ctx), .Ok(v) => v, .Err(err) => return(.Err(err)));
+  evaluated := try(evaluate_expression_raw(&expr, &fresh, ctx));
   ctx.self_type = saved_self;
   fv_opt := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)), .Some(ei) => ei.value(), .None => Option(EvalValue).None);
   match(
