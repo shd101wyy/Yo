@@ -122,9 +122,10 @@ pragma(Pragma.AllowUnsafe);
   variable_inout_borrow_root_id,
   variable_value_type,
   variable_set_value_type,
-  variable_slot_type
+  variable_slot_type,
+  get_where_clause_constraints_for_some_type
 } :: import("../env.yo");
-{ get_value_of_some_type_from_env } :: import("../types/env-lookup.yo");
+{ get_value_of_some_type_from_env, get_trait_type_from_env } :: import("../types/env-lookup.yo");
 { Token, TokenKind, TokenData } :: import("../token.yo");
 { EvalContext, ExpectedTypeCtx, LoopBodyCtx, LoopFlowSnapshot, FuncOrAsyncBlockKind, copy_trait_blockers_via_hook, type_head_name_for_impl_forcing, in_ghost_context } :: import("./context.yo");
 { atof } :: import("std/libc/stdlib");
@@ -506,6 +507,718 @@ is_valid_variable_name :: (fn(expr : &AstExpr) -> bool)({
   (ast_expr_is_atom(expr) && (tok.*.kind == TokenKind.Identifier)) ||
     (tok.*.kind == TokenKind.Operator)
   });
+// ---------------------------------------------------------------------------
+// The generic-bounds census (`YO_DEBUG_GENERIC_BOUNDS=census`)
+// ---------------------------------------------------------------------------
+// Sizes the contract model's sweep (plans/backlog/GENERIC_CONTRACT_MODEL.md,
+// GCM-1c). With the knob on, every definition-time trial of a body
+// (`_trial_eval_fn_body`, `_trial_eval_anon_body`) pushes a frame holding the
+// body's site, its env and the bounds its signature declares for each of its
+// type binders, and each site the trial reaches where a type variable is used
+// — an operator, a method, a field or a member read on a value or a type whose
+// type is a type variable, `T(...)`, a numeric conversion, a copy, a call that
+// passes a type variable where the callee requires a bound — prints one line:
+//   [gb] class=<op|method|field|smember|ctor|conv|copy|callee>
+//        verdict=<bound|missing|duck> member=<m> recv=<type> bounds=<declared>
+//        via=<the bound> resolved=<n> direct=<0|1> site=<file:line:col>
+//        owner=<file:line:col>
+// `verdict` is the census's own: `bound` when a declared bound, or one of its
+// supertraits, declares the member (for `copy` and `callee`: when the declared
+// bounds entail the required trait), `missing` when none does, `duck` when the
+// binder is listed in a `duck(...)` clause. `resolved` is what the evaluator
+// found at the site (0: the trial deferred or degraded silently), so a `bound`
+// line with `resolved=0` is a correctly bounded use the trial cannot resolve.
+// `direct=1`: the receiver IS the type variable; `direct=0`: a type built from
+// one (`Option(T)`), judged by what the evaluator resolved. A line prints once
+// per (class, verdict, site). Positions are 1-based.
+// With the knob off nothing is computed: every hook reads `g_gbc_census`.
+(g_gbc_census : bool) = match(
+  debug_knob(`YO_DEBUG_GENERIC_BOUNDS`),
+  .Some(gbc_value) => (gbc_value == "census"),
+  .None => false
+);
+/// Whether `YO_DEBUG_GENERIC_BOUNDS=census` is set.
+generic_bounds_census_on :: (fn() -> bool)(g_gbc_census);
+/// A type binder of a trialled body: the depth of the trial frame that bound
+/// it, the binder's SomeT id, and the bounds its signature declared when that
+/// trial began. A call grants its callee's bounds to the caller's variable, so
+/// the live list of a trial in progress is not the declared one.
+GbcBinder :: struct(depth : usize, id : String, traits : ArrayList(TypeValue));
+derive(GbcBinder, Clone);
+/// One definition-time trial on the census stack: the body's site and its env
+/// (whose frames hold the signature's where-clause constraints).
+GbcFrame :: struct(owner : String, env : Environment);
+derive(GbcFrame, Clone);
+(g_gbc_frames : RefCell(ArrayList(GbcFrame))) = RefCell(ArrayList(GbcFrame)).new(ArrayList(GbcFrame).new());
+(g_gbc_binders : RefCell(ArrayList(GbcBinder))) = RefCell(ArrayList(GbcBinder)).new(ArrayList(GbcBinder).new());
+/// The lines printed, one per (class, verdict, site).
+(g_gbc_printed : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+/// The SomeT ids of the binders a `duck(...)` clause lists.
+(g_gbc_duck : RefCell(HashSet(String))) = RefCell(HashSet(String)).new(HashSet(String).new());
+_gbc_frames_len :: (fn(xs : &ArrayList(GbcFrame)) -> usize)(xs.len());
+/// `file:line:col` of `tok`, 1-based.
+_gbc_pos :: (fn(tok : &Token) -> String)(
+  `${display_module_path(&tok.*.*.module_path.*)}:${(tok.*.*.row + u32(1)).to_string()}:${(tok.*.*.column + u32(1)).to_string()}`
+);
+_gbc_some_id :: (fn(t : &TypeValue) -> String)(
+  match(
+    t,
+    Rc(.SomeT(id, _, _, _, _, _, _)) => id.clone(),
+    _ => String.from("")
+  )
+);
+_gbc_some_name :: (fn(t : &TypeValue) -> String)(
+  match(
+    t,
+    Rc(.SomeT(_, name, _, _, _, _, _)) => name.clone(),
+    _ => String.from("")
+  )
+);
+_gbc_trait_id :: (fn(t : &TypeValue) -> String)(
+  match(
+    t,
+    Rc(.TraitT(_, _, id, _, _, _)) => id.clone(),
+    _ => String.from("")
+  )
+);
+/// A bound's spelling: a named trait's name (`Integer`); the members an
+/// anonymous, parameterized one declares (`{==,!=}` for `Eq(T)`), since its
+/// dump is a page of signatures; otherwise the type.
+_gbc_trait_text :: (fn(t : &TypeValue) -> String)(
+  match(
+    t,
+    Rc(.TraitT(gbc_name, gbc_body, _, _, _, _)) => {
+      gbc_labels := gbc_body.field_labels();
+      cond(
+        (gbc_name.len() > usize(0)) => gbc_name.clone(),
+        (gbc_labels.len() == usize(0)) => String.from("-"),
+        true => {
+          gbc_joined := gbc_labels.join(",");
+          mut(gbc_text) := String.from("{");
+          gbc_text.push_str(gbc_joined.as_str());
+          gbc_text.push_str("}");
+          gbc_text
+        }
+      )
+    },
+    _ => type_to_string(t).replace(" ", String.from(""))
+  )
+);
+/// `s` cut to 48 characters: a compound receiver's type can carry dumps.
+_gbc_short :: (fn(s : String) -> String)(
+  cond(
+    (s.len() > usize(48)) => `${s.substring(usize(0), usize(45))}...`,
+    true => s
+  )
+);
+/// The receiver's spelling on a line, its borrows kept (`&T`): a type
+/// variable's name; a type built from one as its type.
+_gbc_recv_text :: (fn(recv : &TypeValue, direct : usize) -> String)({
+  (cur : TypeValue) = Rc.clone(recv);
+  mut(stars) := String.from("");
+  while(t_slot_is_borrow(&cur), {
+    stars.push_str("&");
+    cur = t_slot_pointee(&cur);
+  });
+  cond(
+    (direct == usize(1)) => `${stars}${_gbc_some_name(&cur)}`,
+    true => `${stars}${_gbc_short(type_to_string(&cur).replace(" ", String.from("")))}`
+  )
+});
+/// Whether the binder `some` is listed in a `duck(...)` clause.
+_gbc_is_duck :: (fn(some : &TypeValue) -> bool)({
+  gbc_id := _gbc_some_id(some);
+  g_gbc_duck.with({ gbc_id }(s) => s.contains(&gbc_id))
+});
+_gbc_traits_text :: (fn(traits : &ArrayList(TypeValue)) -> String)({
+  mut(parts) := ArrayList(String).new();
+  (i : usize) = usize(0);
+  while(i < traits.len(), {
+    match(
+      traits.get_cloned(i),
+      .Some(t) => {
+        // Once per spelling: a bound can be the binder's and the where-clause's.
+        gbc_text := _gbc_trait_text(&t);
+        (gbc_seen : bool) = false;
+        (pi : usize) = usize(0);
+        while((pi < parts.len()) && !gbc_seen, {
+          match(
+            parts.get_cloned(pi),
+            .Some(p) => {
+              if(p == gbc_text, {
+                gbc_seen = true;
+              });
+            },
+            .None => ()
+          );
+          pi = (pi + usize(1));
+        });
+        if(!gbc_seen, {
+          parts.push(gbc_text);
+        });
+      },
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  cond(
+    (parts.len() == usize(0)) => String.from("-"),
+    true => parts.join(String.from(","))
+  )
+});
+/// Push the trial of the body `body` evaluated in `env`. Each type binder an
+/// env frame binds (frame 0 excepted) is recorded with the bounds its
+/// signature declares now: the binder SomeT's own bounds. A frame of many
+/// variables is a module frame (its `Type`-valued bindings are aliases, not
+/// binders) and ends the walk, so a trial costs the few small frames above it.
+gbc_push_frame :: (fn(env : &Environment, body : &AstExpr) -> unit)({
+  depth := g_gbc_frames.with(_gbc_frames_len);
+  (fi : usize) = env.frames_len();
+  (walking : bool) = true;
+  while((fi > usize(1)) && walking, {
+    fi = (fi - usize(1));
+    match(
+      env.frame_at(fi),
+      .Some(frame) => {
+        m := frame.variables_len();
+        if(m > usize(200), {
+          walking = false;
+        }, {
+          (vi : usize) = usize(0);
+          while(vi < m, {
+            match(
+              frame.variable_at(vi),
+              .Some(v) => match(
+                v.*.value().get(usize(0)),
+                .Some(Rc(.TypeVal(Rc(.SomeT(b_id, _, _, _, b_bounds, _, _))))) => _gbc_add_binder(depth, b_id.clone(), b_bounds.required()),
+                _ => ()
+              ),
+              .None => ()
+            );
+            vi = (vi + usize(1));
+          });
+        });
+      },
+      .None => ()
+    );
+  });
+  owner := _gbc_pos(ast_expr_token(body));
+  gbc_env := Rc.clone(env);
+  g_gbc_frames.with_mut({ owner, gbc_env }(xs) => xs.push(GbcFrame(owner : owner, env : gbc_env)));
+  ()
+});
+/// Record binder `id` with `traits` unless a frame already recorded it.
+_gbc_add_binder :: (fn(depth : usize, id : String, traits : ArrayList(TypeValue)) -> unit)({
+  g_gbc_binders.with_mut({ depth, id, traits }(xs) => {
+    (known : bool) = false;
+    n := xs.len();
+    (i : usize) = usize(0);
+    while((i < n) && !known, {
+      match(
+        xs.get_cloned(i),
+        .Some(b) => {
+          if(b.id == id, {
+            known = true;
+          });
+        },
+        .None => ()
+      );
+      i = (i + usize(1));
+    });
+    if(!known, {
+      xs.push(GbcBinder(depth : depth, id : id, traits : traits));
+    });
+    ()
+  })
+});
+/// Pop the innermost trial frame and its binders.
+gbc_pop_frame :: (fn() -> unit)({
+  depth := (g_gbc_frames.with(_gbc_frames_len) - usize(1));
+  _ := g_gbc_frames.with_mut(xs => xs.pop());
+  g_gbc_binders.with_mut({ depth }(xs) => {
+    mut(cut) := xs.len();
+    (i : usize) = xs.len();
+    while(i > usize(0), {
+      i = (i - usize(1));
+      match(
+        xs.get_cloned(i),
+        .Some(b) => {
+          if(b.depth == depth, {
+            cut = i;
+          });
+        },
+        .None => ()
+      );
+    });
+    xs.truncate(cut);
+    ()
+  })
+});
+/// `gbc_pop_frame` for the capture-free swallow handler of a trial (which
+/// cannot read a module-level runtime binding itself).
+gbc_pop_frame_if_on :: (fn() -> unit)({
+  if(g_gbc_census, gbc_pop_frame());
+  ()
+});
+/// Record that the binder `some` is listed in a `duck(...)` clause.
+gbc_note_duck :: (fn(some : &TypeValue) -> unit)({
+  id := _gbc_some_id(some);
+  if(!id.is_empty(), {
+    g_gbc_duck.with_mut({ id }(s) => s.insert(id));
+  });
+  ()
+});
+/// Note the binders the `duck(...)` clause `duck_expr` of a signature lists,
+/// each bound in `env` under its name (a function's or a type constructor's).
+gbc_note_duck_clause :: (fn(duck_expr : &AstExpr, env : &Environment) -> unit)({
+  entries := match(
+    duck_expr,
+    Rc(.FnCall(_, _, Rc(da), _, _)) => da.clone(),
+    Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+  );
+  (i : usize) = usize(0);
+  while(i < entries.len(), {
+    match(
+      entries.get_cloned(i),
+      .Some(e) => match(
+        _duck_entry_name(&e),
+        .Some(name) => match(
+          get_variables_from_env(env, &name).last_cloned(),
+          .Some(v) => match(
+            v.*.value().get(usize(0)),
+            .Some(Rc(.TypeVal(gbc_st))) => gbc_note_duck(&gbc_st),
+            _ => ()
+          ),
+          .None => ()
+        ),
+        .None => ()
+      ),
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  ()
+});
+/// `gbc_note_duck_clause` for an impl header, whose binders are the SomeTs
+/// `somes` parallel to their names.
+gbc_note_duck_impl :: (fn(duck_expr : &AstExpr, names : &ArrayList(String), somes : &ArrayList(TypeValue)) -> unit)({
+  entries := match(
+    duck_expr,
+    Rc(.FnCall(_, _, Rc(da), _, _)) => da.clone(),
+    Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
+  );
+  (i : usize) = usize(0);
+  while(i < entries.len(), {
+    match(
+      entries.get_cloned(i),
+      .Some(e) => match(
+        _duck_entry_name(&e),
+        .Some(name) => {
+          (ni : usize) = usize(0);
+          (hit : bool) = false;
+          while((ni < somes.len()) && !hit, {
+            if(match(names.get_cloned(ni), .Some(n) => (n == name), .None => false), {
+              hit = true;
+              match(
+                somes.get_cloned(ni),
+                .Some(st) => gbc_note_duck(&st),
+                .None => ()
+              );
+            });
+            ni = (ni + usize(1));
+          });
+        },
+        .None => ()
+      ),
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  ()
+});
+/// Whether a site evaluated now is recorded: the knob is on, a definition-time
+/// trial is on the stack, and this is not a specialization re-evaluating
+/// another body (its sites are its own trial's).
+gbc_recording :: (fn(ctx : &EvalContext) -> bool)(
+  g_gbc_census && (g_gbc_frames.with(_gbc_frames_len) > usize(0)) && ctx.currently_specializing_function.is_none()
+);
+/// The site of the outermost trial on the stack (the signature a `duck`
+/// clause would be written on).
+_gbc_owner :: (fn() -> String)(
+  g_gbc_frames.with(_gbc_owner_in)
+);
+_gbc_owner_in :: (fn(xs : &ArrayList(GbcFrame)) -> String)(
+  match(
+    xs.get_cloned(usize(0)),
+    .Some(f) => f.owner.clone(),
+    .None => String.from("-")
+  )
+);
+/// The traits of the binder `id`, as the innermost frame recorded them.
+_gbc_binder_traits :: (fn(xs : &ArrayList(GbcBinder), id : &String) -> Option(GbcBinder))({
+  (out : Option(GbcBinder)) = Option(GbcBinder).None;
+  (i : usize) = xs.len();
+  while((i > usize(0)) && out.is_none(), {
+    i = (i - usize(1));
+    match(
+      xs.get_cloned(i),
+      .Some(b) => {
+        if(b.id == id.*, {
+          out = Option(GbcBinder).Some(b);
+        });
+      },
+      .None => ()
+    );
+  });
+  out
+});
+/// The bounds declared for the type variable `some`: those the innermost
+/// trial recorded for its binder, plus the where-clause constraints that
+/// trial's env holds for it. A trait's `Self` is bounded by the trait itself
+/// (`ctx.self_trait_type`). A variable no trial binds (a specialization's) is
+/// answered by its live bounds: its own, and the env's where-clause ones.
+gbc_declared_bounds :: (fn(env : &Environment, some : &TypeValue, ctx : &EvalContext) -> ArrayList(TypeValue))({
+  mut(out) := ArrayList(TypeValue).new();
+  id := _gbc_some_id(some);
+  binder := g_gbc_binders.with({ id : id.clone() }(xs) => _gbc_binder_traits(xs, &id));
+  match(
+    binder,
+    .Some(b) => {
+      out.append(b.traits.clone());
+      match(
+        g_gbc_frames.with({ b : b.clone() }(xs) => xs.get_cloned(b.depth)),
+        .Some(fr) => match(
+          get_where_clause_constraints_for_some_type(&fr.env, some),
+          .Some(wcc) => out.append(wcc.required_traits()),
+          .None => ()
+        ),
+        .None => ()
+      );
+    },
+    .None => {
+      match(
+        some,
+        Rc(.SomeT(_, _, _, _, bounds, _, _)) => out.append(bounds.required()),
+        _ => ()
+      );
+      match(
+        get_where_clause_constraints_for_some_type(env, some),
+        .Some(wcc) => out.append(wcc.required_traits()),
+        .None => ()
+      );
+    }
+  );
+  if((_gbc_some_name(some) == "Self") && ctx.self_trait_type.is_some(), {
+    match(
+      &ctx.self_trait_type,
+      .Some(stt) => out.push(Rc.clone(stt)),
+      .None => ()
+    );
+  });
+  out
+});
+/// The trait among `bounds`, or one of their supertraits, whose declaration
+/// holds the member `member`: the bound a use of it resolves through.
+gbc_bound_providing :: (fn(bounds : &ArrayList(TypeValue), member : &String) -> Option(TypeValue))({
+  (out : Option(TypeValue)) = Option(TypeValue).None;
+  (i : usize) = usize(0);
+  while((i < bounds.len()) && out.is_none(), {
+    match(
+      bounds.get_cloned(i),
+      .Some(b) => {
+        out = _gbc_trait_declares(&b, member, u32(0));
+      },
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  out
+});
+_gbc_trait_declares :: (fn(t : &TypeValue, member : &String, depth : u32) -> Option(TypeValue))(
+  match(
+    t,
+    Rc(.TraitT(_, body, _, _, _, _)) => {
+      labels := body.field_labels();
+      (found : bool) = false;
+      (li : usize) = usize(0);
+      while((li < labels.len()) && !found, {
+        // Bounds are owned by the loop guard: read in place.
+        if(labels(li) == member.*, {
+          found = true;
+        });
+        li = (li + usize(1));
+      });
+      cond(
+        found => Option(TypeValue).Some(Rc.clone(t)),
+        (depth < u32(8)) => {
+          (sub : Option(TypeValue)) = Option(TypeValue).None;
+          scs := body.self_constraints();
+          (si : usize) = usize(0);
+          while((si < scs.len()) && sub.is_none(), {
+            match(
+              scs.get_cloned(si),
+              .Some(sc) => {
+                sub = recur(&sc, member, depth + u32(1));
+              },
+              .None => ()
+            );
+            si = (si + usize(1));
+          });
+          sub
+        },
+        true => Option(TypeValue).None
+      )
+    },
+    _ => Option(TypeValue).None
+  )
+);
+/// Whether `bounds` entail `wanted`: one of them IS it (by trait id) or has it
+/// as a supertrait.
+gbc_bounds_entail :: (fn(bounds : &ArrayList(TypeValue), wanted : &TypeValue) -> bool)({
+  wanted_id := _gbc_trait_id(wanted);
+  (out : bool) = false;
+  (i : usize) = usize(0);
+  while((i < bounds.len()) && !out, {
+    match(
+      bounds.get_cloned(i),
+      .Some(b) => {
+        out = _gbc_trait_is(&b, wanted_id.clone(), u32(0));
+      },
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  out
+});
+_gbc_trait_is :: (fn(t : &TypeValue, wanted_id : String, depth : u32) -> bool)({
+  tid := _gbc_trait_id(t);
+  if(!tid.is_empty() && (tid == wanted_id), {
+    return(true);
+  });
+  if(depth >= u32(8), {
+    return(false);
+  });
+  match(
+    t,
+    Rc(.TraitT(_, body, _, _, _, _)) => {
+      (out : bool) = false;
+      scs := body.self_constraints();
+      (si : usize) = usize(0);
+      while((si < scs.len()) && !out, {
+        match(
+          scs.get_cloned(si),
+          .Some(sc) => {
+            out = recur(&sc, wanted_id.clone(), depth + u32(1));
+          },
+          .None => ()
+        );
+        si = (si + usize(1));
+      });
+      out
+    },
+    _ => false
+  )
+});
+/// One line of the census, printed once per (class, verdict, site).
+_gbc_print :: (
+  fn(
+    kind : &(str, static),
+    verdict : &String,
+    member : &String,
+    recv : &TypeValue,
+    bounds : &ArrayList(TypeValue),
+    via : &Option(TypeValue),
+    resolved : usize,
+    direct : usize,
+    tok : &Token
+  ) -> unit
+)({
+  site := _gbc_pos(tok);
+  key := `${kind}|${verdict}|${site}`;
+  key_owned := key.clone();
+  if(g_gbc_printed.with_mut({ key_owned }(s) => s.insert(key_owned)), {
+    via_text := match(
+      via,
+      .Some(t) => _gbc_trait_text(t),
+      .None => String.from("-")
+    );
+    member_text := member.replace(" ", String.from(""));
+    recv_text := _gbc_recv_text(recv, direct);
+    eprintln(`[gb] class=${kind} verdict=${verdict} member=${member_text} recv=${recv_text} bounds=${_gbc_traits_text(bounds)} via=${via_text} resolved=${resolved.to_string()} direct=${direct.to_string()} site=${site} owner=${_gbc_owner()}`);
+  });
+  ()
+});
+/// Record a use of `member` on a value or type of type `recv` at `tok` when
+/// `recv` names a type variable: `kind` is `op`, `method`, `field` or
+/// `smember`, and `resolved` is how many candidates the evaluator found.
+/// A type variable is judged against its declared bounds; a type built from
+/// one (`direct=0`) by what the evaluator resolved.
+gbc_member_site :: (
+  fn(
+    kind : &(str, static),
+    member : &String,
+    recv : &TypeValue,
+    env : &Environment,
+    tok : &Token,
+    ctx : &EvalContext,
+    resolved : usize
+  ) -> unit
+)({
+  if(!gbc_recording(ctx), {
+    return(());
+  });
+  (cur : TypeValue) = Rc.clone(recv);
+  while(t_slot_is_borrow(&cur), {
+    cur = t_slot_pointee(&cur);
+  });
+  direct := is_some_type(&cur);
+  if(!direct && (get_all_some_types(&cur).len() == usize(0)), {
+    return(());
+  });
+  bounds := cond(
+    direct => gbc_declared_bounds(env, &cur, ctx),
+    true => ArrayList(TypeValue).new()
+  );
+  (verdict : String) = String.from("missing");
+  mut(via) := Option(TypeValue).None;
+  if(direct, {
+    duck_id := _gbc_some_id(&cur);
+    if(g_gbc_duck.with({ duck_id }(s) => s.contains(&duck_id)), {
+      verdict = String.from("duck");
+    }, {
+      via = gbc_bound_providing(&bounds, member);
+      if(via.is_some(), {
+        verdict = String.from("bound");
+      });
+    });
+  }, {
+    if(resolved > usize(0), {
+      verdict = String.from("bound");
+    });
+  });
+  _gbc_print(kind, &verdict, member, recv, &bounds, &via, resolved, cond(direct => usize(1), true => usize(0)), tok);
+  ()
+});
+/// Record a use no trait provides — `T(...)` (`ctor`), a numeric conversion of
+/// a type variable's value (`conv`) — when `ty` IS a type variable.
+gbc_unprovided_site :: (
+  fn(kind : &(str, static), member : &String, ty : &TypeValue, env : &Environment, tok : &Token, ctx : &EvalContext) -> unit
+)({
+  if(!gbc_recording(ctx) || !is_some_type(ty), {
+    return(());
+  });
+  (verdict : String) = String.from("missing");
+  duck_id := _gbc_some_id(ty);
+  if(g_gbc_duck.with({ duck_id }(s) => s.contains(&duck_id)), {
+    verdict = String.from("duck");
+  });
+  bounds := gbc_declared_bounds(env, ty, ctx);
+  none_via := Option(TypeValue).None;
+  _gbc_print(kind, &verdict, member, ty, &bounds, &none_via, usize(0), usize(1), tok);
+  ()
+});
+/// Record a unary operator on a value of a type variable (`-x`, `!x`, `~x`):
+/// its callee is a bare operator name, which a trial cannot resolve, so the
+/// call fails before any operator lookup. The member a bound provides for a
+/// unary operator is not the operator's symbol: `Neg` declares `neg`,
+/// `LogicalNot` `(!)`, `BitNot` `(~)`.
+gbc_unary_op_site :: (fn(callee : &AstExpr, ty : &TypeValue, env : &Environment, ctx : &EvalContext) -> unit)({
+  if(!gbc_recording(ctx), {
+    return(());
+  });
+  gbc_tok := ast_expr_token(callee);
+  if(!(ast_expr_is_atom(callee) && (gbc_tok.*.kind == TokenKind.Operator)), {
+    return(());
+  });
+  gbc_op := gbc_tok.*.value.*.clone();
+  gbc_sym := `(${gbc_op})`;
+  (gbc_member : String) = gbc_op.clone();
+  if((gbc_op == "-"), {
+    gbc_member = String.from("neg");
+  });
+  bounds := gbc_declared_bounds(env, ty, ctx);
+  mut(candidates) := ArrayList(String).new();
+  candidates.push(gbc_member.clone());
+  candidates.push(gbc_sym);
+  mut(via) := Option(TypeValue).None;
+  (ci : usize) = usize(0);
+  while((ci < candidates.len()) && via.is_none(), {
+    match(
+      candidates.get_cloned(ci),
+      .Some(c) => {
+        via = gbc_bound_providing(&bounds, &c);
+      },
+      .None => ()
+    );
+    ci = (ci + usize(1));
+  });
+  (verdict : String) = String.from("missing");
+  if(via.is_some(), {
+    verdict = String.from("bound");
+  });
+  if(_gbc_is_duck(ty), {
+    verdict = String.from("duck");
+  });
+  gbc_recv := Rc.clone(ty);
+  _gbc_print("op", &verdict, &gbc_op, &gbc_recv, &bounds, &via, usize(0), usize(1), &gbc_tok);
+});
+/// Record a call at `tok` that passes `bound_ty` — the type the callee bound
+/// its type parameter `label` to — where the callee requires `trait_ty`: a
+/// `callee` site when `bound_ty` is one of the caller's type variables. The
+/// verdict is whether the caller's declared bounds for it entail `trait_ty`.
+gbc_callee_site :: (
+  fn(
+    label : &String,
+    trait_ty : &TypeValue,
+    bound_ty : &TypeValue,
+    callee_env : &Environment,
+    tok : &Token,
+    ctx : &EvalContext
+  ) -> unit
+)({
+  if(!gbc_recording(ctx), {
+    return(());
+  });
+  if(!is_some_type(bound_ty), {
+    // A type built from a type variable (`Option(T)` where the callee wants
+    // `where(U <: Clone)`): a blanket impl's where-clause decides, which the
+    // census does not read. The site is listed and not judged.
+    if(get_all_some_types(bound_ty).len() > usize(0), {
+      gbc_indirect := String.from("indirect");
+      gbc_member := `${label} <: ${_gbc_trait_text(trait_ty)}`;
+      gbc_none := ArrayList(TypeValue).new();
+      gbc_via := Option(TypeValue).None;
+      _gbc_print("callee", &gbc_indirect, &gbc_member, bound_ty, &gbc_none, &gbc_via, usize(0), usize(0), tok);
+    });
+    return(());
+  });
+  // The callee's parameter is a SomeT of its own signature until the call
+  // binds it: a binder no trial recorded stands for the caller's argument.
+  (target : TypeValue) = Rc.clone(bound_ty);
+  (target_id : String) = _gbc_some_id(&target);
+  if(g_gbc_binders.with({ target_id : target_id.clone() }(xs) => _gbc_binder_traits(xs, &target_id)).is_none(), {
+    resolved := get_value_of_some_type_from_env(callee_env, &target);
+    if(is_some_type(&resolved), {
+      target = resolved;
+      target_id = _gbc_some_id(&target);
+    });
+  });
+  bounds := gbc_declared_bounds(callee_env, &target, ctx);
+  (verdict : String) = String.from("missing");
+  via := Option(TypeValue).None;
+  if(g_gbc_duck.with({ target_id : target_id.clone() }(s) => s.contains(&target_id)), {
+    verdict = String.from("duck");
+  }, {
+    if(gbc_bounds_entail(&bounds, trait_ty), {
+      verdict = String.from("bound");
+      via = Option(TypeValue).Some(Rc.clone(trait_ty));
+    });
+  });
+  member := `${label} <: ${_gbc_trait_text(trait_ty)}`;
+  _gbc_print("callee", &verdict, &member, &target, &bounds, &via, usize(0), usize(1), tok);
+  ()
+});
+export(generic_bounds_census_on, gbc_push_frame, gbc_pop_frame, gbc_pop_frame_if_on, gbc_note_duck, gbc_note_duck_clause, gbc_note_duck_impl, gbc_member_site, gbc_unprovided_site, gbc_callee_site, gbc_unary_op_site, gbc_declared_bounds, gbc_bounds_entail, gbc_bound_providing, _gbc_some_id, _gbc_pos);
 // ---------------------------------------------------------------------------
 // check_duck_clause
 // ---------------------------------------------------------------------------
@@ -3847,6 +4560,10 @@ place_require_mut :: (fn(place : &AstExpr, tok : &Token, how : &String, handle_o
 /// decision 19). Inert unless the knob is set.
 (g_audit_copy_trait : bool) = debug_knob(`YO_AUDIT_COPY_TRAIT`).is_some();
 audit_copy_trait_enabled :: (fn() -> bool)(g_audit_copy_trait);
+/// Whether the implicit-copy tables are kept and judged: the copy-trait audit
+/// or the generic-bounds census (`YO_DEBUG_GENERIC_BOUNDS=census`, its `copy`
+/// class) is on. Inert otherwise.
+audit_copies_enabled :: (fn() -> bool)(g_audit_copy_trait || g_gbc_census);
 export(owning_param_binding_beside, move_through_sink_shadow, _rc_clone_spelling);
 /// One dup whose source is an owning local, waiting for its frame's epilogue.
 ImplicitCopyPending :: struct(
@@ -3914,9 +4631,56 @@ audit_take_implicit_copy_pending :: (fn(id : usize) -> Option(ArrayList(Implicit
 );
 audit_print_implicit_copy :: (fn(line : &String) -> unit)({
   line_owned := line.clone();
-  if(audit_copy_trait_enabled() && g_implicit_copy_printed.with_mut({ line_owned }(s) => s.insert(line_owned.clone())), {
+  if(audit_copies_enabled() && g_implicit_copy_printed.with_mut({ line_owned }(s) => s.insert(line_owned.clone())), {
     eprintln(line);
   });
+});
+/// The generic-bounds census line for a copy of a value of `ty` held as
+/// `copy_path` copies it: `bound` when every type variable `ty` names is
+/// declared `Copy`.
+_gbc_copy_line :: (fn(site_tok : &Token, ty : &TypeValue, copy_path : &(str, static), env : &Environment, ctx : &EvalContext) -> String)({
+  somes := get_all_some_types(ty);
+  mut(bounds) := ArrayList(TypeValue).new();
+  (all_copy : bool) = (somes.len() > usize(0));
+  (any_duck : bool) = false;
+  copy_trait := get_trait_type_from_env(env, String.from("Copy"));
+  (i : usize) = usize(0);
+  while(i < somes.len(), {
+    match(
+      somes.get_cloned(i),
+      .Some(s) => {
+        if(_gbc_is_duck(&s), {
+          any_duck = true;
+        });
+        sb := gbc_declared_bounds(env, &s, ctx);
+        bounds.append(sb.clone());
+        match(
+          &copy_trait,
+          .Some(ct) => {
+            if(!gbc_bounds_entail(&sb, ct), {
+              all_copy = false;
+            });
+          },
+          .None => {
+            all_copy = false;
+          }
+        );
+      },
+      .None => ()
+    );
+    i = (i + usize(1));
+  });
+  verdict := cond(
+    any_duck => String.from("duck"),
+    all_copy => String.from("bound"),
+    true => String.from("missing")
+  );
+  via := cond(
+    (all_copy && !any_duck) => String.from("Copy"),
+    true => String.from("-")
+  );
+  (gbc_direct : usize) = usize(1);
+  `[gb] class=copy verdict=${verdict} member=${copy_path} recv=${_gbc_recv_text(ty, gbc_direct)} bounds=${_gbc_traits_text(&bounds)} via=${via} resolved=0 direct=${gbc_direct.to_string()} site=${_gbc_pos(site_tok)} owner=${_gbc_owner()}`
 });
 /// How the copy of a value of `ty` is spelled: `Rc`/`Arc` for a handle,
 /// `clone` for a `Clone` value holding one, `derive` for one that is not
@@ -3957,38 +4721,64 @@ _audit_hold_implicit_copy :: (fn(vid : usize, entry : ImplicitCopyPending) -> un
 // ---------------------------------------------------------------------------
 // The knob itself is defined with the copy recorder's documentation above:
 // the shared printer reads it, and a runtime binding must precede its readers.
-/// Record one implicit copy of a plain-data value for `YO_AUDIT_COPY_TRAIT`.
-/// `source` is the copied expression as written: a variable (judged by its
-/// kind), a field read (`a.b`, a copy at once) or anything else (a
-/// temporary, whose copy is a move, and is skipped).
-audit_record_copy_trait :: (
-  fn(
-    site_tok : &Token,
-    ty : &TypeValue,
-    copy_path : &(str, static),
-    env : &Environment,
-    source : &AstExpr,
-    ctx : &EvalContext,
-    /// False for a closure's own captures: `ctx.captured_variables` is then
-    /// the closure being built, not the function the site sits in.
-    in_closure_body_check : bool
-  ) -> unit
+/// Whether the store of `source` can be a copy of a value of a type variable:
+/// a variable, or a field read through a reference binding. A field read
+/// through its owner (`self.v`) moves the field out of it: not a copy.
+gbc_source_is_a_copy :: (fn(source : &AstExpr, env : &Environment) -> bool)({
+  (out : bool) = false;
+  match(
+    source,
+    // `.(base, field)`: the field is an atom (a method callee's second
+    // argument is the call).
+    Rc(.FnCall(_, _, Rc(gbc_args), _, _)) => {
+      if((gbc_args.len() == usize(2)), {
+        match(
+          gbc_args.get_cloned(usize(0)),
+          .Some(gbc_base) => {
+            match(
+              gbc_args.get_cloned(usize(1)),
+              .Some(gbc_field) => {
+                if(ast_expr_is_atom(&gbc_base) && ast_expr_is_atom(&gbc_field), {
+                  match(
+                    find_variable_in_env(env, ast_expr_token(&gbc_base).*.value.*.clone()),
+                    .Some(gbc_v) => {
+                      out = gbc_v.*.is_ref();
+                    },
+                    .None => ()
+                  );
+                });
+              },
+              .None => ()
+            );
+          },
+          .None => ()
+        )
+      });
+    },
+    Rc(.Atom(_, _)) => {
+      out = true;
+    },
+    _ => ()
+  );
+  out
+});
+/// How the copied `source` is held (`audit_record_copy_trait`): its kind and,
+/// for an owning local or a plain parameter (also a `match` binding of a
+/// local), the id of the variable whose frame epilogue judges the copy. `.None`
+/// when the store is not a copy: the source is a temporary (a move), a
+/// compile-time binding, or borrowed storage the copy rules judge elsewhere (a
+/// `match` binding of a temporary, or of a module-level place).
+ImplicitCopySite :: struct(kind : String, pending_id : Option(usize));
+_implicit_copy_source_kind :: (
+  fn(source : &AstExpr, env : &Environment, ctx : &EvalContext, in_closure_body_check : bool) -> Option(ImplicitCopySite)
 )({
-  if(!g_audit_copy_trait || site_tok.*.*.module_path.*.starts_with("auto-generated://") || type_needs_drop(ty) || type_requires_explicit_copy(ty), {
-    return(());
-  });
   // `a.b`, and a dereference `p.*`, which parses as the same dot form.
   is_field_read := ast_expr_is_fn_call_of(source, ".", .Some(usize(2)));
   is_variable := (ast_expr_is_atom(source) && (ast_expr_token(source).*.kind == TokenKind.Identifier));
   if(!is_field_read && !is_variable, {
-    return(());
+    return(Option(ImplicitCopySite).None);
   });
-  needs := copy_trait_blockers_via_hook(ty, env);
-  if(needs.len() == usize(0), {
-    return(());
-  });
-  (kind : String) = String.from("field");
-  (pending_id : Option(usize)) = Option(usize).None;
+  mut(out) := ImplicitCopySite(kind : String.from("field"), pending_id : Option(usize).None);
   if(is_variable, {
     match(
       find_variable_in_env(env, ast_expr_token(source).*.value.*.clone()),
@@ -3997,29 +4787,29 @@ audit_record_copy_trait :: (
         root := g_implicit_copy_match_roots.with({ &v }(m) => m.get_cloned(&v.*.*.id()));
         cond(
           (is_any_temp_variable_name(v.*.name.clone()) || v.*.is_compile_time_only()) => {
-            return(());
+            return(Option(ImplicitCopySite).None);
           },
           v.*.is_module_level() => {
-            kind = String.from("global");
+            out.kind = String.from("global");
           },
           (v.*.is_ref() && !v.*.is_borrow_match_binding()) => {
-            kind = String.from("inout-borrow");
+            out.kind = String.from("inout-borrow");
           },
           captured => {
-            kind = String.from("capture-state");
+            out.kind = String.from("capture-state");
           },
           root.is_some() => match(
             root,
             .Some(r) => cond(
               (r.kind == "temp") => {
-                return(());
+                return(Option(ImplicitCopySite).None);
               },
               (r.kind == "macro") => {
-                kind = String.from("for-element");
+                out.kind = String.from("for-element");
               },
               (r.kind == "local") => {
-                kind = String.from("match-local");
-                pending_id = Option(usize).Some(r.root_id);
+                out.kind = String.from("match-local");
+                out.pending_id = Option(usize).Some(r.root_id);
               },
               true => {
                 // A binding of a `match` over a MODULE-LEVEL place borrows
@@ -4044,24 +4834,105 @@ audit_record_copy_trait :: (
                   .None => false
                 );
                 if(module_borrowed, {
-                  return(());
+                  return(Option(ImplicitCopySite).None);
                 });
-                kind = String.from("match-place");
+                out.kind = String.from("match-place");
               }
             ),
             .None => ()
           ),
           true => {
-            kind = cond(v.*.is_parameter() => String.from("param"), true => String.from("local"));
-            pending_id = Option(usize).Some(v.*.id());
+            out.kind = cond(v.*.is_parameter() => String.from("param"), true => String.from("local"));
+            out.pending_id = Option(usize).Some(v.*.id());
           }
         );
       },
       .None => {
-        kind = String.from("unknown");
+        out.kind = String.from("unknown");
       }
     );
   });
+  Option(ImplicitCopySite).Some(out)
+});
+/// Record one implicit copy of a plain-data value for `YO_AUDIT_COPY_TRAIT`,
+/// or, for the generic-bounds census, one of a value whose type names a type
+/// variable.
+/// `source` is the copied expression as written: a variable (judged by its
+/// kind), a field read (`a.b`, a copy at once) or anything else (a
+/// temporary, whose copy is a move, and is skipped).
+audit_record_copy_trait :: (
+  fn(
+    site_tok : &Token,
+    ty : &TypeValue,
+    copy_path : &(str, static),
+    env : &Environment,
+    source : &AstExpr,
+    ctx : &EvalContext,
+    /// False for a closure's own captures: `ctx.captured_variables` is then
+    /// the closure being built, not the function the site sits in.
+    in_closure_body_check : bool
+  ) -> unit
+)({
+  // `a.b`, and a dereference `p.*`, which parses as the same dot form.
+  is_field_read := ast_expr_is_fn_call_of(source, ".", .Some(usize(2)));
+  is_variable := (ast_expr_is_atom(source) && (ast_expr_token(source).*.kind == TokenKind.Identifier));
+  if(!is_field_read && !is_variable, {
+    return(());
+  });
+  // The generic-bounds census: a copy of a value of a type variable's type is
+  // its `copy` class, held and judged like an audit copy. First, before the
+  // audit's filters: they read a type variable as plain data. The copied
+  // value's type is the source's own, and must BE a type variable's: a `&T`,
+  // a `*T` or a handle to `T` is copied without copying a `T`.
+  if(g_gbc_census && gbc_recording(ctx) && gbc_source_is_a_copy(source, env), {
+    (gbc_ty : TypeValue) = Rc.clone(ty);
+    match(
+      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(source)),
+      .Some(gbc_si) => {
+        if(is_some_type(&gbc_si.ty()), {
+          gbc_ty = Rc.clone(gbc_si.ty());
+        });
+      },
+      .None => ()
+    );
+    if(is_some_type(&gbc_ty), {
+      match(
+        _implicit_copy_source_kind(source, env, ctx, in_closure_body_check),
+        .Some(sk) => {
+          gbc_line := _gbc_copy_line(site_tok, &gbc_ty, copy_path, env, ctx);
+          match(
+            sk.pending_id,
+            .Some(vid) => _audit_hold_implicit_copy(vid, ImplicitCopyPending(line : gbc_line, module_path : site_tok.*.*.module_path.*.clone(), byte_offset : site_tok.*.*.byte_offset)),
+            .None => audit_print_implicit_copy(&gbc_line)
+          );
+        },
+        .None => ()
+      );
+    });
+    return(());
+  });
+  if(site_tok.*.*.module_path.*.starts_with("auto-generated://") || type_needs_drop(ty) || type_requires_explicit_copy(ty), {
+    return(());
+  });
+  if(!g_audit_copy_trait, {
+    return(());
+  });
+  needs := copy_trait_blockers_via_hook(ty, env);
+  if(needs.len() == usize(0), {
+    return(());
+  });
+  (kind : String) = String.from("field");
+  (pending_id : Option(usize)) = Option(usize).None;
+  match(
+    _implicit_copy_source_kind(source, env, ctx, in_closure_body_check),
+    .Some(sk) => {
+      kind = sk.kind.clone();
+      pending_id = sk.pending_id;
+    },
+    .None => {
+      return(());
+    }
+  );
   text := ast_expr_to_string(source);
   shown_text := cond(
     (text.len() > usize(60)) => `${text.substring(usize(0), usize(57))}...`,
@@ -4109,7 +4980,7 @@ transfer_value_into :: (
 )({
   // YO_AUDIT_COPY_TRAIT: a plain-data copy, before any early return (a
   // plain value often has no temp name, and a known value is inlined).
-  if(g_audit_copy_trait, {
+  if(audit_copies_enabled(), {
     match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(rhs)),
       .Some(ct_info) => audit_record_copy_trait(ast_expr_token(rhs), &ct_info.ty(), copy_path, &ct_info.env(), rhs, ctx, true),
@@ -6488,7 +7359,7 @@ export(throw_expr_is_implicit_variable_error);
 export(require_expr_not_consumed);
 export(move_only_help, move_only_type_help, use_of_moved_value_error, moved_value_type, move_captured_explicit_copy_variable, consume_called_fnonce_closure, is_own_fnonce_capture, _owning_param_binding_for_capture_move, transfer_explicit_copy_value);
 export(transfer_value_into);
-export(audit_copy_trait_enabled, audit_record_copy_trait);
+export(audit_copy_trait_enabled, audit_copies_enabled, audit_record_copy_trait);
 export(ImplicitCopyPending, audit_note_match_binding, audit_take_implicit_copy_pending, audit_print_implicit_copy);
 export(attach_temp_variable_to_expr);
 export(find_variable_by_id, variable_is_borrow_parameter, variable_is_future_operand_parameter, variable_id_in_scope);
