@@ -149,3 +149,28 @@ test("a boxed recursion, field, function pointer and Dyn method", {
   (d : Box(Dyn(_Make))) = dyn(Box.new(_MakeTwo(n : i32(0))));
   assert(io.await(d.*.make(io)) == i32(2), "a Dyn method returns a box");
 });
+/// The box's operand is the function's own block: the function still returns
+/// the box (never the block it holds), and a direct call, a function pointer
+/// and a `Dyn` method all see the box's type.
+_boxed_block :: (fn(io : Io) -> BoxFuture(i32))(
+  BoxFuture.new(
+    io.async((io : Io) => {
+      io.await(sleep(Duration.from_millis(i64(1)), io));
+      i32(7)
+    })
+  )
+);
+_MakeThree :: struct(n : i32);
+impl(
+  _MakeThree,
+  _Make(
+    make : (fn(self : &Self, io : Io) -> BoxFuture(i32))(BoxFuture.new(io.async({ n : self.n }(io : Io) => n)))
+  )
+);
+test("a function whose body is the box of its own block", {
+  assert(io.await(_boxed_block(io)) == i32(7), "a direct call");
+  (mut(mk) : (fn(io : Io) -> BoxFuture(i32))) = _boxed_block;
+  assert(io.await(mk(io)) == i32(7), "through a function pointer");
+  (d : Box(Dyn(_Make))) = dyn(Box.new(_MakeThree(n : i32(7))));
+  assert(io.await(d.*.make(io)) == i32(7), "through a Dyn method");
+});
