@@ -26,8 +26,10 @@
 { replace } :: import("std/mem");
 { RefCell } :: import("std/sync/refcell");
 { ensure_cache_layout, is_v2_integrity } :: import("./cache.yo");
+{ join_all } :: import("std/async");
 {
   fetch_package,
+  commit_of_tag,
   git_remote_output,
   is_auth_refusal,
   auth_refusal_message,
@@ -1359,7 +1361,10 @@ _resolve_package :: (
       println(`  ${pkg.name} → ${ref_text} (${how})`);
     });
     from_lock := (reuse && (old_ref == ref_text));
-    locked_commit := if(from_lock, Option(String).Some(old_commit.clone()), Option(String).None);
+    // A tag chosen from the tag list already names its commit there: no
+    // second `ls-remote` for it.
+    tag_commit := if(from_lock, Option(String).None, commit_of_tag(&tags_text, &ref_text));
+    locked_commit := if(from_lock, Option(String).Some(old_commit.clone()), tag_commit);
     // A v2 hash is recomputed as yo1 at the locked commit when the lock is
     // being rewritten; otherwise the tree is checked against it.
     rehash_v2 := (is_v2_integrity(&old_integrity) && state.*.options.rewrite_v2_lock && !state.*.options.locked);
@@ -1402,7 +1407,11 @@ _resolve_package :: (
     .Ok(true)
   })
 );
-/// One round over every package (its own async body: one loop with awaits).
+/// One round over every package known when it starts: each is resolved and
+/// fetched as its own task, so independent packages' network round trips
+/// overlap (one thread; the shared state is only touched between awaits). A
+/// package an expansion adds this round is visited by the next one. The
+/// first failure (in package order) is the round's, once every task is done.
 _resolve_round :: (
   fn(
     sink(state) : Rc(_State),
@@ -1410,17 +1419,28 @@ _resolve_round :: (
   ) -> Impl(Future(Result(bool, AnyError), Io))
 )(
   io.async({ state : Rc.clone(state) }(e : Io) => {
-    (changed : bool) = false;
+    count := state.*.packages.with(_packages_len);
+    handles := ArrayList(JoinHandle(Result(bool, AnyError))).new();
     (i : usize) = usize(0);
-    // `packages` may grow during the round (expansion adds packages); the
-    // loop re-reads the length so new entries are visited this round.
-    while(i < state.*.packages.with(_packages_len), {
-      pi := i;
+    while(i < count, {
+      handles.push(e.spawn(_resolve_package(Rc.clone(state), i, e), e));
       i = (i + usize(1));
-      step := try(e.await(_resolve_package(Rc.clone(state), pi, e), e));
+    });
+    outs := e.await(join_all(handles, e), e);
+    (changed : bool) = false;
+    i = usize(0);
+    while(i < count, {
+      step := match(
+        outs.get_cloned(i),
+        .Some(.Some(.Ok(b))) => b,
+        .Some(.Some(.Err(err))) => return(.Err(err)),
+        .Some(.None) => return(.Err(dyn(Box.new(String.from("Error: a dependency's resolution task ended without a result"))))),
+        .None => return(.Err(dyn(Box.new(String.from("Error: a dependency's resolution task ended without a result")))))
+      );
       if(step, {
         changed = true;
       });
+      i = (i + usize(1));
     });
     .Ok(changed)
   })

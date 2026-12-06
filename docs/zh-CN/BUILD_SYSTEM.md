@@ -1056,7 +1056,7 @@ Error: no tag of https://github.com/user/utils satisfies every requirement on "u
   - json-yo requires version "^1"
 ```
 
-每个项目一个扁平的导入命名空间，意味着每个依赖名只有一个版本，因此请锁定其中一个（`tag = "…"`）或放宽另一个的范围。选出的源码树抓取到全局缓存并记录到 `yo.lock`。仍满足所有需求的锁条目**不访问网络**直接复用，因此新克隆的项目运行 `yo install` 就能得到记录的提交；`yo update` 才会移动它们。对声明了依赖或带有 `yo.lock` 的项目，`yo build` 每次构建都运行同一套解析：仍满足 `yo.toml` 的锁不访问网络直接使用，变化了的清单会被重新解析并改写锁（与 `yo install` 相同），缓存缺失的依赖会被抓取。
+每个项目一个扁平的导入命名空间，意味着每个依赖名只有一个版本，因此请锁定其中一个（`tag = "…"`）或放宽另一个的范围。选出的源码树抓取到全局缓存（每个包只抓一个提交，互不依赖的包同时抓取），并记录到 `yo.lock`。仍满足所有需求的锁条目**不访问网络**直接复用，因此新克隆的项目运行 `yo install` 就能得到记录的提交；`yo update` 才会移动它们。对声明了依赖或带有 `yo.lock` 的项目，`yo build` 每次构建都运行同一套解析：仍满足 `yo.toml` 的锁不访问网络直接使用，变化了的清单会被重新解析并改写锁（与 `yo install` 相同），缓存缺失的依赖会被抓取。
 
 | 标志 | 含义 |
 | --- | --- |
@@ -1156,9 +1156,10 @@ yo cache gc
 ~/.cache/yo/
 ├── store/sha256/<hash>/          # 每个内容哈希（锁的 `integrity`）一棵提取出的包树，只读
 ├── store/sha256/<hash>.verified  # 完整哈希确认该树之后写入
-├── git/<sha256(url)>.git/        # 每个远端一个裸镜像，增量抓取
+├── git/<sha256(url)>.git/        # 每个远端一个裸仓库，保存从它抓取的提交
+├── git/<sha256(url)>.lock        # 从同一远端抓取的两个 install 轮流持有的锁
 ├── index/<sha256(url)>.tags      # 每个远端最近一次 `git ls-remote --tags` 的结果（--offline 下的标签来源）
-├── store.lock                    # 两个并发 install 轮流持有的锁
+├── store.lock                    # 把源码树重命名进存储时持有的锁
 ├── projects                      # 运行过 `yo install` 的所有项目——`yo cache gc` 据此保留
 └── versions/                     # 已缓存的 Yo 工具链（`yo version`）
 ```
@@ -1204,7 +1205,7 @@ size = 88120
 
 `source` 是 `git+<url>#<ref>` 或 `path+<相对 yo.toml 的路径>`；`version` 是所选标签的语义化版本（分支、提交或路径没有）；`dependencies` 列出该包自己的依赖名；`size` 是参与哈希的源码树字节数。路径包没有提交和哈希——它是实时的。格式 2 的锁（`sha256-…` 哈希）仍可读取，其源码树按它自己的哈希校验；`yo install` 会把它改写为格式 3，而 `yo build` 与 `--locked` 保持原样。
 
-1. **抓取时** — `yo install` 把提交拉进远端的裸镜像（首次 `git clone --mirror`，之后 `git fetch`），在存储中以临时名字提取出源码树，对它做哈希（见下文），再重命名为 `store/sha256/<hash>`，设为只读（文件与目录，与 Go 的模块缓存相同）并写入 `.verified` 标记。该哈希就是锁条目的 `integrity`。抓到的树哈希与锁不符则是完整性错误——依赖的历史被重写了，`yo update <name>` 是接受新树的方式。
+1. **抓取时** — `yo install` 只把需要的那一个提交抓进远端的裸仓库（`git fetch --depth 1 <url> <commit>`；不肯按 id 发送提交的服务器则改为完整抓取其分支与标签），在存储旁以临时名字检出源码树，对它做哈希（见下文），再重命名为 `store/sha256/<hash>`，设为只读（文件与目录，与 Go 的模块缓存相同）并写入 `.verified` 标记。该哈希就是锁条目的 `integrity`。抓到的树哈希与锁不符则是完整性错误——依赖的历史被重写了，`yo update <name>` 是接受新树的方式。
 
 2. **每次使用时** — 复用锁条目的包按哈希查找，存储树每次都会重新哈希，`yo install` 如此，每次 `yo build` 也如此（`.verified` 标记只说明该树落地时哈希正确）。不再对应其名字的树在落地后被写入过：`yo install` 会删除并重新抓取它；`yo build` 则以 E1504 和修复命令（`yo install`）停止，而不是编译被改动的源码。重新哈希一个 3.7 MB 的依赖（markdown-yo，134 个文件）约耗 60 ms CPU。`yo cache clean` 与 `yo cache gc` 删除树之前会恢复写权限；手工删除时请先 `chmod -R u+w`。
 
