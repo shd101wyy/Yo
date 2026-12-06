@@ -291,7 +291,7 @@ impl(
   ///
   /// The future borrows the mutex (§3.13 A2): await it where it is made,
   /// `io.await(m.*.lock(io), io)`.
-  lock : (fn(self : &Self, io : Io) -> Impl(Future(unit, Io)))(
+  lock : (fn(self : &Self, io : Io) -> Impl(Future(unit)))(
     io.async({ self : &self.* }(io : Io) => {
       match(
         self._acquire_or_park(io),
@@ -301,7 +301,7 @@ impl(
           // with its cancelled task) gives the place in line, or the handed
           // lock, back.
           mut(claim) := _Claim(_core : Arc.clone(self._core), _ticket : t);
-          io.await(p.wait(io), io);
+          io.await(p.wait(io));
           claim.take();
         }
       );
@@ -320,9 +320,9 @@ impl(
   /// forall `R` and rendered through the global last-writer registry; the
   /// stamp now resolves through the enclosing specialization's env
   /// (issues/fixed/future-wrapper-return-shared-across-specializations.md, C54).
-  with_lock : (fn(generic(R : Type), self : &Self, body : &mut Impl(FnMut(v : &mut T) -> R), io : Io) -> Impl(Future(R, Io)))(
+  with_lock : (fn(generic(R : Type), self : &Self, body : &mut Impl(FnMut(v : &mut T) -> R), io : Io) -> Impl(Future(R)))(
     io.async({ self : &self.*, body : &mut body.* }(io : Io) => {
-      io.await(self.lock(io), io);
+      io.await(self.lock(io));
       // The async lock alone guards the section: the guard is not held while
       // `body` runs, so a long body never blocks another thread's loop in
       // `_acquire_or_park`, and `body` may ask this mutex `is_locked` or

@@ -172,7 +172,7 @@ _TlsIo :: struct(
 );
 derive(_TlsIo, Copy, Clone);
 /// Drain the write BIO (ciphertext OpenSSL produced) into the socket.
-_flush_wbio :: (fn(t : _TlsIo, io : Io) -> Impl(Future(Result(unit, IoError), Io)))(
+_flush_wbio :: (fn(t : _TlsIo, io : Io) -> Impl(Future(Result(unit, IoError))))(
   io.async(e => {
     mut(buf) := ArrayList(u8).with_capacity(_PUMP_CAP());
     buf.resize_with_byte(_PUMP_CAP(), int(0));
@@ -185,7 +185,7 @@ _flush_wbio :: (fn(t : _TlsIo, io : Io) -> Impl(Future(Result(unit, IoError), Io
           (mut(sent) : usize) = usize(0);
           (want : usize) = usize(n);
           while(sent < want, {
-            r := e.await(IO_tcp.stream_write(t._fd, buf.ptr().unwrap().add(sent), want - sent, e), e);
+            r := e.await(IO_tcp.stream_write(t._fd, buf.ptr().unwrap().add(sent), want - sent, e));
             w := usize(try(IoError.check(r)));
             sent = (sent + w);
           });
@@ -235,11 +235,11 @@ _classify :: (fn(e : _TlsIoError) -> IoError)(
   )
 );
 /// Feed one socket read into the read BIO. Returns the byte count (0 = EOF).
-_feed_rbio :: (fn(t : _TlsIo, io : Io) -> Impl(Future(Result(usize, IoError), Io)))(
+_feed_rbio :: (fn(t : _TlsIo, io : Io) -> Impl(Future(Result(usize, IoError))))(
   io.async(e => {
     mut(buf) := ArrayList(u8).with_capacity(_PUMP_CAP());
     buf.resize_with_byte(_PUMP_CAP(), int(0));
-    r := e.await(IO_tcp.recv(t._fd, buf.ptr().unwrap(), _PUMP_CAP(), i32(0), e), e);
+    r := e.await(IO_tcp.recv(t._fd, buf.ptr().unwrap(), _PUMP_CAP(), i32(0), e));
     n := usize(try(IoError.check(r)));
     cond(
       (n > usize(0)) => {
@@ -255,11 +255,11 @@ impl(
   /// Connect to `host:port` and complete a TLS handshake. Certificate
   /// verification and hostname checking are ON (the system trust store via
   /// `SSL_CTX_set_default_verify_paths`); SNI is sent.
-  connect : (fn(host : &String, port : u16, io : Io) -> Impl(Future(Result(TlsStream, AnyError), Io)))({
+  connect : (fn(host : &String, port : u16, io : Io) -> Impl(Future(Result(TlsStream, AnyError))))({
     host_owned := host.clone();
     io.async(e => {
       // 1. TCP.
-      addrs := try(e.await(lookup_host(&host_owned, e), e));
+      addrs := try(e.await(lookup_host(&host_owned, e)));
       cond(
         (addrs.len() == usize(0)) => {
           try(_throw_tls(TlsError.Connect(host : host_owned.clone())));
@@ -267,7 +267,7 @@ impl(
         true => ()
       );
       addr := SocketAddr.new(addrs(usize(0)), port);
-      tcp := try(e.await(TcpStream.connect(addr, e), e));
+      tcp := try(e.await(TcpStream.connect(addr, e)));
       // 2. Backend objects (verify + trust store + SNI + hostname pin are
       // configured inside __yo_tls_ssl_new).
       host_c := match(host_owned.to_cstr_checked(), .Ok(b) => b, .Err(_) => return(.Err(dyn(Box.new(IoError.InvalidInput)))));
@@ -291,7 +291,7 @@ impl(
       (mut(done) : bool) = false;
       while(!done, {
         ret := unsafe(__yo_tls_handshake(ssl));
-        try(e.await(_flush_wbio(t, e), e));
+        try(e.await(_flush_wbio(t, e)));
         (mut(need_read) : bool) = false;
         cond(
           (ret == int(1)) => {
@@ -311,7 +311,7 @@ impl(
           }
         );
         if(need_read, {
-          got := try(e.await(_feed_rbio(t, e), e));
+          got := try(e.await(_feed_rbio(t, e)));
           cond(
             (got == usize(0)) => {
               try(_throw_tls(TlsError.Handshake(detail : `peer closed during handshake`.to_string())));
@@ -330,23 +330,23 @@ impl(
   /// Write a `str`; returns the byte count written. The future borrows the
   /// stream, as every I/O future on it does: the session it drives is freed
   /// when the stream drops.
-  write_str : (fn(self : &Self, data : &str, io : Io) -> Impl(Future(Result(usize, AnyError), Io)))({
+  write_str : (fn(self : &Self, data : &str, io : Io) -> Impl(Future(Result(usize, AnyError))))({
     s := String.from(data);
     io.async({ self : &self.*, s }(e : Io) => {
-      n := try(e.await(_tls_write(self._io(), s.ptr().unwrap(), s.len(), e), e));
+      n := try(e.await(_tls_write(self._io(), s.ptr().unwrap(), s.len(), e)));
       return(.Ok(n));
     })
   }),
   /// Write a `String` (matches TcpStream.write_string); byte count written.
-  write_string : (fn(self : &Self, data : &String, io : Io) -> Impl(Future(Result(usize, AnyError), Io)))(
+  write_string : (fn(self : &Self, data : &String, io : Io) -> Impl(Future(Result(usize, AnyError))))(
     io.async({ self : &self.*, data : &data.* }(e : Io) => {
-      n := try(e.await(_tls_write(self._io(), data.ptr().unwrap(), data.len(), e), e));
+      n := try(e.await(_tls_write(self._io(), data.ptr().unwrap(), data.len(), e)));
       return(.Ok(n));
     })
   ),
   /// Close: best-effort close_notify, then the socket. Frees the OpenSSL
   /// objects — the stream must not be used afterwards.
-  close : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, AnyError), Io)))(
+  close : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, AnyError))))(
     io.async({ self : &self.* }(e : Io) => {
       cond(
         self._cell.*._closed => (),
@@ -355,13 +355,13 @@ impl(
           t := self._io();
           unsafe(consume(st.*._closed = true));
           _sd := unsafe(__yo_tls_shutdown(t._ssl));
-          try(e.await(_flush_wbio(t, e), e));
+          try(e.await(_flush_wbio(t, e)));
           // __yo_tls_free releases both BIOs (owned by the SSL object) and
           // the context.
           unsafe(__yo_tls_free(t._ssl, self._cell.*._ctx));
           // The socket's state sits inside this stream's box: close it
           // through its address (this future borrows the TLS stream).
-          try(e.await(_close_stream_in_place(&self._cell.*._tcp, e), e));
+          try(e.await(_close_stream_in_place(&self._cell.*._tcp, e)));
         }
       );
       return(.Ok(()));
@@ -392,7 +392,7 @@ impl(
   })
 );
 /// Read decrypted bytes into `buf` through the session `t`.
-_tls_read :: (fn(t : _TlsIo, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, _TlsIoError), Io)))({
+_tls_read :: (fn(t : _TlsIo, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, _TlsIoError))))({
   ssl := t._ssl;
   io.async(e => {
     (mut(out) : usize) = usize(0);
@@ -429,10 +429,10 @@ _tls_read :: (fn(t : _TlsIo, buf : *u8, size : usize, io : Io) -> Impl(Future(Re
       // machine — issues/fixed/async-postwhile-multiple-await-ifs.md). WANT_READ
       // (act 1) flushes then feeds; WANT_WRITE (act 2) only flushes.
       if(act > int(0), {
-        try(e.await(_flush_wbio(t, e), e));
+        try(e.await(_flush_wbio(t, e)));
         (mut(got) : usize) = usize(1);
         if(act == int(1), {
-          got = try(e.await(_feed_rbio(t, e), e));
+          got = try(e.await(_feed_rbio(t, e)));
         });
         cond(
           (got == usize(0)) => {
@@ -447,14 +447,14 @@ _tls_read :: (fn(t : _TlsIo, buf : *u8, size : usize, io : Io) -> Impl(Future(Re
   })
 });
 /// Write plaintext through the session `t`; returns the byte count accepted.
-_tls_write :: (fn(t : _TlsIo, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, _TlsIoError), Io)))({
+_tls_write :: (fn(t : _TlsIo, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, _TlsIoError))))({
   ssl := t._ssl;
   io.async(e => {
     (mut(out) : usize) = usize(0);
     (mut(settled) : bool) = false;
     while(!settled, {
       ret := unsafe(__yo_tls_write(ssl, (*void)(buf), int(size)));
-      try(e.await(_flush_wbio(t, e), e));
+      try(e.await(_flush_wbio(t, e)));
       (mut(need_read) : bool) = false;
       cond(
         (ret > int(0)) => {
@@ -475,7 +475,7 @@ _tls_write :: (fn(t : _TlsIo, buf : *u8, size : usize, io : Io) -> Impl(Future(R
         }
       );
       if(need_read, {
-        got := try(e.await(_feed_rbio(t, e), e));
+        got := try(e.await(_feed_rbio(t, e)));
         cond(
           (got == usize(0)) => {
             return(.Err(_TlsIoError.Closed));
@@ -500,8 +500,8 @@ impl(
     /// Read decrypted bytes into `buf`. `.Ok(0)` = the peer closed the
     /// session. A socket failure is its `IoError`; a record OpenSSL rejects
     /// is `.InvalidData` (the OpenSSL text is not carried).
-    read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError), Io)))(
-      io.async({ self : &self.*, buf, size }(io : Io) => match(io.await(_tls_read(self._io(), buf, size, io), io), .Ok(v) => .Ok(v), .Err(err) => .Err(_classify(err))))
+    read : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError))))(
+      io.async({ self : &self.*, buf, size }(io : Io) => match(io.await(_tls_read(self._io(), buf, size, io)), .Ok(v) => .Ok(v), .Err(err) => .Err(_classify(err))))
     )
   )
 );
@@ -512,12 +512,12 @@ impl(
     /// success — SSL_write is all-or-nothing by default).
     /// A failure classifies as `read`'s does; a transport that ends while
     /// the session needs bytes is `.UnexpectedEof`.
-    write : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError), Io)))(
-      io.async({ self : &self.*, buf, size }(io : Io) => match(io.await(_tls_write(self._io(), buf, size, io), io), .Ok(v) => .Ok(v), .Err(err) => .Err(_classify(err))))
+    write : (fn(self : &Self, buf : *u8, size : usize, io : Io) -> Impl(Future(Result(usize, IoError))))(
+      io.async({ self : &self.*, buf, size }(io : Io) => match(io.await(_tls_write(self._io(), buf, size, io)), .Ok(v) => .Ok(v), .Err(err) => .Err(_classify(err))))
     ),
     /// Push the ciphertext OpenSSL has produced to the socket.
-    flush : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, IoError), Io)))(
-      io.async({ self : &self.* }(io : Io) => io.await(_flush_wbio(self._io(), io), io))
+    flush : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, IoError))))(
+      io.async({ self : &self.* }(io : Io) => io.await(_flush_wbio(self._io(), io)))
     )
   )
 );

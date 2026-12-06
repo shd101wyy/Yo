@@ -116,7 +116,7 @@ impl(
   /// Windows takes the non-atomic path described in the module header. Async:
   /// awaited on the event loop, and it resolves to `.Err(IoError)` if
   /// `parent` does not exist, is not writable, or a name cannot be won.
-  new_in : (fn(parent : &Path, io : Io) -> Impl(Future(Result(TempDir, IoError), Io)))({
+  new_in : (fn(parent : &Path, io : Io) -> Impl(Future(Result(TempDir, IoError))))({
     parent_owned := parent.clone();
     io.async(e => {
       // Build template: parent/yo_tmp_XXXXXX
@@ -151,7 +151,7 @@ impl(
   /// `new_in` against the system temporary directory (`env.temp_dir()` —
   /// `TMPDIR` on POSIX, `TEMP`/`TMP` on Windows) — Rust's
   /// `tempfile::TempDir::new`.
-  new : (fn(io : Io) -> Impl(Future(Result(TempDir, IoError), Io)))(
+  new : (fn(io : Io) -> Impl(Future(Result(TempDir, IoError))))(
     TempDir.new_in(temp_dir(), io)
   ),
   /// The directory's real path, as `mkdtemp` resolved it. Stable for the
@@ -168,13 +168,13 @@ impl(
   /// Idempotent: a second call is a no-op, and so is the `Drop` that
   /// follows, because both consult the same `_removed` flag. Async, awaited
   /// on the event loop.
-  remove : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, IoError), Io)))(
+  remove : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, IoError))))(
     io.async({ self : &self.*, io }(e : Io) =>
       cond(
         self._cell.*._removed => .Ok(()),
         true => {
           st := addr_of(self._cell.*);
-          try(e.await(_dir_mod.remove_dir(&Path.new(&self._cell.*._path), io), e));
+          try(e.await(_dir_mod.remove_dir(&Path.new(&self._cell.*._path), io)));
           unsafe(consume(st.*._removed = true));
           .Ok(())
         }
@@ -246,7 +246,7 @@ impl(
   /// temporary is never briefly world-readable. Windows takes the non-atomic
   /// path described in the module header. Async: awaited on the event loop,
   /// and `.Err(IoError)` with the errno on failure.
-  new_in : (fn(parent : &Path, io : Io) -> Impl(Future(Result(TempFile, IoError), Io)))({
+  new_in : (fn(parent : &Path, io : Io) -> Impl(Future(Result(TempFile, IoError))))({
     parent_owned := parent.clone();
     io.async(e => {
       // Build template: parent/yo_tmp_XXXXXX
@@ -278,7 +278,7 @@ impl(
   }),
   /// `new_in` against the system temporary directory (`env.temp_dir()`) —
   /// Rust's `tempfile::NamedTempFile::new`.
-  new : (fn(io : Io) -> Impl(Future(Result(TempFile, IoError), Io)))(
+  new : (fn(io : Io) -> Impl(Future(Result(TempFile, IoError))))(
     TempFile.new_in(temp_dir(), io)
   ),
   /// The open `File` behind this temporary, lent for reading and writing
@@ -301,7 +301,7 @@ impl(
   /// file; Windows does not). Idempotent, and the following `Drop`
   /// becomes a no-op. Async, awaited on the event loop; `.Err(IoError)` if
   /// either step fails.
-  remove : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, IoError), Io)))(
+  remove : (fn(self : &Self, io : Io) -> Impl(Future(Result(unit, IoError))))(
     io.async({ self : &self.*, io }(e : Io) =>
       cond(
         self._cell.*._removed => .Ok(()),
@@ -309,8 +309,8 @@ impl(
           st := addr_of(self._cell.*);
           // The file's state sits inside this temporary's box: close it
           // through its address (this future borrows the temporary).
-          try(e.await(_file_mod._close_file_state(addr_of(self._cell.*._file._cell.*), io), e));
-          try(e.await(_dir_mod.remove_file(&Path.new(&self._cell.*._path), io), e));
+          try(e.await(_file_mod._close_file_state(addr_of(self._cell.*._file._cell.*), io)));
+          try(e.await(_dir_mod.remove_file(&Path.new(&self._cell.*._path), io)));
           unsafe(consume(st.*._removed = true));
           .Ok(())
         }
