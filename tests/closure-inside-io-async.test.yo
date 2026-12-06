@@ -9,16 +9,16 @@
 { String } :: import("std/string");
 { Channel } :: import("std/sync/channel");
 
-leaf :: (fn(io : Io, n : i32) -> Impl(Future(i32, Io)))(io.async((e : Io) => (n + i32(1))));
+leaf :: (fn(io : Io, n : i32) -> Impl(Future(i32)))(io.async((e : Io) => (n + i32(1))));
 // Sync future (no await): the closure captures the enclosing fn's parameter.
-sync_captures_param :: (fn(io : Io, n : i32) -> Impl(Future(i32, Io)))(
+sync_captures_param :: (fn(io : Io, n : i32) -> Impl(Future(i32)))(
   io.async((e : Io) => {
     (f : Impl(Fn(v : i32) -> i32)) = (v => (v + n));
     f(n)
   })
 );
 // Sync future, capture-free closure.
-sync_capture_free :: (fn(io : Io, n : i32) -> Impl(Future(i32, Io)))(
+sync_capture_free :: (fn(io : Io, n : i32) -> Impl(Future(i32)))(
   io.async((e : Io) => {
     (f : Impl(Fn(v : i32) -> i32)) = (v => (v * i32(3)));
     f(n)
@@ -26,27 +26,27 @@ sync_capture_free :: (fn(io : Io, n : i32) -> Impl(Future(i32, Io)))(
 );
 // State machine: an await before the binding, the closure captures the
 // parameter and a local bound after the await.
-sm_captures_param_and_local :: (fn(io : Io, n : i32) -> Impl(Future(i32, Io)))(
+sm_captures_param_and_local :: (fn(io : Io, n : i32) -> Impl(Future(i32)))(
   io.async((e : Io) => {
-    r := e.await(leaf(e, n), e);
+    r := e.await(leaf(e, n));
     (f : Impl(Fn(v : i32) -> i32)) = (v => (v + n + r));
     f(i32(10))
   })
 );
 // State machine, capture-free closure, called after a second await.
-sm_capture_free :: (fn(io : Io, n : i32) -> Impl(Future(i32, Io)))(
+sm_capture_free :: (fn(io : Io, n : i32) -> Impl(Future(i32)))(
   io.async((e : Io) => {
-    r := e.await(leaf(e, n), e);
+    r := e.await(leaf(e, n));
     (f : Impl(Fn(v : i32) -> i32)) = (v => (v * i32(2)));
-    s := e.await(leaf(e, r), e);
+    s := e.await(leaf(e, r));
     f(s)
   })
 );
 // A reference-typed capture: the nested closure owns its copy.
-sm_captures_string :: (fn(io : Io, name : &String) -> Impl(Future(usize, Io)))({
+sm_captures_string :: (fn(io : Io, name : &String) -> Impl(Future(usize)))({
   owned_name := name.clone();
   io.async((e : Io) => {
-    r := e.await(leaf(e, i32(1)), e);
+    r := e.await(leaf(e, i32(1)));
     (f : Impl(Fn(k : usize) -> usize)) = ({ &owned_name }(k) => (k + owned_name.len()));
     f(usize(r))
   })
@@ -76,7 +76,7 @@ relay :: (
     cb : &Impl(Fn() -> T, Send),
     io : Io,
     where(T <: Send)
-  ) -> Impl(Future(T, Io))
+  ) -> Impl(Future(T))
 )(
   io.async((io : Io) => {
     chan := Channel(T).new(usize(1));
@@ -90,25 +90,25 @@ relay :: (
 );
 
 test("a closure local in a sync io.async body captures the fn parameter", {
-  assert(io.await(sync_captures_param(io, i32(1)), io) == i32(2), "f(1) = 1 + 1");
+  assert(io.await(sync_captures_param(io, i32(1))) == i32(2), "f(1) = 1 + 1");
 });
 
 test("a capture-free closure local in a sync io.async body", {
-  assert(io.await(sync_capture_free(io, i32(4)), io) == i32(12), "4 * 3");
+  assert(io.await(sync_capture_free(io, i32(4))) == i32(12), "4 * 3");
 });
 
 test("a closure local in an awaiting io.async body captures a param and a local", {
   // r = 5 + 1 = 6; f(10) = 10 + 5 + 6
-  assert(io.await(sm_captures_param_and_local(io, i32(5)), io) == i32(21), "10 + 5 + 6");
+  assert(io.await(sm_captures_param_and_local(io, i32(5))) == i32(21), "10 + 5 + 6");
 });
 
 test("a capture-free closure local across two awaits", {
   // r = 2, s = 3, f(3) = 6
-  assert(io.await(sm_capture_free(io, i32(1)), io) == i32(6), "(1 + 1 + 1) * 2");
+  assert(io.await(sm_capture_free(io, i32(1))) == i32(6), "(1 + 1 + 1) * 2");
 });
 
 test("a closure local in an awaiting io.async body captures a String", {
-  assert(io.await(sm_captures_string(io, String.from("four")), io) == usize(6), "2 + len(four)");
+  assert(io.await(sm_captures_string(io, String.from("four"))) == usize(6), "2 + len(four)");
 });
 
 test("a closure built inside a closure captures the outer capture", {
@@ -116,5 +116,5 @@ test("a closure built inside a closure captures the outer capture", {
 });
 
 test("an Impl(Fn) parameter captured by a closure inside an io.async block", {
-  assert(io.await(relay(() => i32(42), io), io) == i32(42), "the relayed value");
+  assert(io.await(relay(() => i32(42), io)) == i32(42), "the relayed value");
 });

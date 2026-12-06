@@ -18,7 +18,7 @@ test("Test a task on another thread's loop contends for the same mutex", {
   assert(m.*.try_lock(), "main holds the lock");
   m2 := Arc.clone(m);
   t := Thread(i64).spawn({ m2 : Arc.clone(m2) }(io : Io) => {
-    io.await(m2.*.lock(io), io);
+    io.await(m2.*.lock(io));
     v := (m2.*.get() + i64(10));
     m2.*.set(v);
     m2.*.unlock();
@@ -27,7 +27,7 @@ test("Test a task on another thread's loop contends for the same mutex", {
   // The worker parks on the lock from its own loop; main's unlock wakes it
   // across threads.
   while(m.*.waiter_count() == usize(0), {
-    io.await(sleep(u64(1), io), io);
+    io.await(sleep(u64(1), io));
   });
   m.*.set(i64(1));
   m.*.unlock();
@@ -48,28 +48,27 @@ test("Test the lock is handed FIFO across loops, ahead of a later same-loop wait
   assert(m.*.try_lock(), "main holds the lock");
   mf := Arc.clone(m);
   t := Thread(i64).spawn({ mf : Arc.clone(mf) }(io : Io) => {
-    io.await(mf.*.lock(io), io);
+    io.await(mf.*.lock(io));
     v := ((mf.*.get() * i64(10)) + i64(1));
     mf.*.set(v);
     mf.*.unlock();
     v
   });
   while(m.*.waiter_count() == usize(0), {
-    io.await(sleep(u64(1), io), io);
+    io.await(sleep(u64(1), io));
   });
   ms := Arc.clone(m);
   hs := io.spawn(
     io.async({ ms : Arc.clone(ms) }(io : Io) => {
-      io.await(ms.*.lock(io), io);
+      io.await(ms.*.lock(io));
       v := ((ms.*.get() * i64(10)) + i64(2));
       ms.*.set(v);
       ms.*.unlock();
       return(v);
-    }),
-    io
+    })
   );
   while(m.*.waiter_count() < usize(2), {
-    io.await(sleep(u64(1), io), io);
+    io.await(sleep(u64(1), io));
   });
   m.*.unlock();
   // No suspension since the unlock: the foreign waiter's loop may not have run
@@ -103,11 +102,11 @@ test("Test a waiter cancelled on another thread's loop leaves the queue", {
   t := Thread(bool).spawn({ mf : Arc.clone(mf) }(io : Io) => {
     mw := mf;
     f := io.async({ mw : Arc.clone(mw) }(io : Io) => {
-      io.await(mw.*.lock(io), io);
+      io.await(mw.*.lock(io));
       mw.*.unlock();
       i32(1)
     });
-    r := io.await(timeout(f, Duration.from_millis(i64(20)), io), io);
+    r := io.await(timeout(f, Duration.from_millis(i64(20)), io));
     r.is_err()
   });
   assert(t.join(), "the foreign waiter timed out while parked on the lock");

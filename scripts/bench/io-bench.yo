@@ -36,21 +36,21 @@ ECHO1_ROUNDS :: usize(20000);
 // the client sends then waits for the echo. Every op of every connection is
 // in flight at once, so this is the batching and parking case the
 // sequential ping-pongs above cannot show.
-_echo_side :: (fn(fd : i32, server : bool, rounds : usize, io : Io) -> Impl(Future(i32, Io)))(
+_echo_side :: (fn(fd : i32, server : bool, rounds : usize, io : Io) -> Impl(Future(i32)))(
   io.async((io : Io) => {
     buf := (*u8)(malloc(usize(64)).unwrap());
     (i : usize) = usize(0);
     (bad : i32) = i32(0);
     while(i < rounds, i = (i + usize(1)), {
       if(server, {
-        got := io.await(tcp.recv(fd, buf, usize(64), i32(0), io), io);
+        got := io.await(tcp.recv(fd, buf, usize(64), i32(0), io));
         if(got != i32(32), {
           bad = (bad + i32(1));
         });
-        io.await(tcp.send(fd, buf, usize(32), i32(0), io), io);
+        io.await(tcp.send(fd, buf, usize(32), i32(0), io));
       }, {
-        io.await(tcp.send(fd, buf, usize(32), i32(0), io), io);
-        got := io.await(tcp.recv(fd, buf, usize(64), i32(0), io), io);
+        io.await(tcp.send(fd, buf, usize(32), i32(0), io));
+        got := io.await(tcp.recv(fd, buf, usize(64), i32(0), io));
         if(got != i32(32), {
           bad = (bad + i32(1));
         });
@@ -65,17 +65,17 @@ _echo_side :: (fn(fd : i32, server : bool, rounds : usize, io : Io) -> Impl(Futu
 _nodelay :: (fn(fd : i32, io : Io) -> unit)({
   one := (*i32)(malloc(usize(4)).unwrap());
   one.* = i32(1);
-  io.await(tcp.setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (*u8)(one), u32(4), io), io);
+  io.await(tcp.setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (*u8)(one), u32(4), io));
 });
 // `conns` loopback-TCP connections echoing `rounds` 32-byte messages each, all
 // at once; prints `<key>_us`.
 _echo_bench :: (fn(conns : usize, rounds : usize, key : &(str, static), io : Io) -> unit)({
-  lfd := io.await(tcp.socket(AF_INET, SOCK_STREAM, i32(0), io), io);
+  lfd := io.await(tcp.socket(AF_INET, SOCK_STREAM, i32(0), io));
   laddr := tcp.make_sockaddr_in_loopback(u16(0));
-  if(io.await(tcp.bind(lfd, laddr.buf, laddr.len, io), io) != i32(0), {
+  if(io.await(tcp.bind(lfd, laddr.buf, laddr.len, io)) != i32(0), {
     panic(String.from("bind failed"));
   });
-  io.await(tcp.listen(lfd, i32(1024), io), io);
+  io.await(tcp.listen(lfd, i32(1024), io));
   alen := (*u32)(malloc(usize(4)).unwrap());
   alen.* = laddr.len;
   getsockname(lfd, laddr.buf, alen);
@@ -83,9 +83,9 @@ _echo_bench :: (fn(conns : usize, rounds : usize, key : &(str, static), io : Io)
   fds := ArrayList(i32).new();
   (k : usize) = usize(0);
   while(k < conns, k = (k + usize(1)), {
-    cfd := io.await(tcp.socket(AF_INET, SOCK_STREAM, i32(0), io), io);
+    cfd := io.await(tcp.socket(AF_INET, SOCK_STREAM, i32(0), io));
     caddr := tcp.make_sockaddr_in_loopback(port);
-    if(io.await(tcp.connect(cfd, caddr.buf, caddr.len, io), io) != i32(0), {
+    if(io.await(tcp.connect(cfd, caddr.buf, caddr.len, io)) != i32(0), {
       panic(String.from("connect failed"));
     });
     tcp.free_sockaddr(caddr);
@@ -93,7 +93,7 @@ _echo_bench :: (fn(conns : usize, rounds : usize, key : &(str, static), io : Io)
     peer_len := (*u32)(malloc(usize(4)).unwrap());
     peer_len.* = u32(128);
     peer := (*u8)(malloc(usize(128)).unwrap());
-    sfd := io.await(tcp.accept(lfd, peer, peer_len, io), io);
+    sfd := io.await(tcp.accept(lfd, peer, peer_len, io));
     if(sfd < i32(0), {
       panic(String.from("accept failed"));
     });
@@ -105,8 +105,8 @@ _echo_bench :: (fn(conns : usize, rounds : usize, key : &(str, static), io : Io)
   hs := ArrayList(JoinHandle(i32)).new();
   k = usize(0);
   while(k < fds.len(), k = (k + usize(2)), {
-    hs.push(io.spawn(_echo_side(fds(k + usize(1)), true, rounds, io), io));
-    hs.push(io.spawn(_echo_side(fds(k), false, rounds, io), io));
+    hs.push(io.spawn(_echo_side(fds(k + usize(1)), true, rounds, io)));
+    hs.push(io.spawn(_echo_side(fds(k), false, rounds, io)));
   });
   // `await` consumes the handle (a `JoinHandle` is move-only), so each one is
   // moved out of the list to be awaited.
@@ -123,9 +123,9 @@ _echo_bench :: (fn(conns : usize, rounds : usize, key : &(str, static), io : Io)
   println(`${key}_us ${conc_us} ops ${((conns * rounds) * usize(4))}`);
   k = usize(0);
   while(k < fds.len(), k = (k + usize(1)), {
-    io.await(tcp.close(fds(k), io), io);
+    io.await(tcp.close(fds(k), io));
   });
-  io.await(tcp.close(lfd, io), io);
+  io.await(tcp.close(lfd, io));
   tcp.free_sockaddr(laddr);
 });
 main :: (fn(io : Io) -> unit)({
@@ -144,10 +144,10 @@ main :: (fn(io : Io) -> unit)({
   t0 := Instant.now();
   i := usize(0);
   while(i < ECHO_ROUNDS, {
-    io.await(tcp.send(fd_a, buf, usize(32), i32(0), io), io);
-    io.await(tcp.recv(fd_b, buf, usize(256), i32(0), io), io);
-    io.await(tcp.send(fd_b, buf, usize(32), i32(0), io), io);
-    io.await(tcp.recv(fd_a, buf, usize(256), i32(0), io), io);
+    io.await(tcp.send(fd_a, buf, usize(32), i32(0), io));
+    io.await(tcp.recv(fd_b, buf, usize(256), i32(0), io));
+    io.await(tcp.send(fd_b, buf, usize(32), i32(0), io));
+    io.await(tcp.recv(fd_a, buf, usize(256), i32(0), io));
     i = (i + usize(1));
   });
   pingpong_us := Instant.now().duration_since(t0).as_micros();
@@ -160,11 +160,11 @@ main :: (fn(io : Io) -> unit)({
   i = usize(0);
   while(i < ECHO_ROUNDS, {
     rb := tcp.recv(fd_b, buf, usize(256), i32(0), io);
-    io.await(tcp.send(fd_a, buf, usize(32), i32(0), io), io);
-    io.await(rb, io);
+    io.await(tcp.send(fd_a, buf, usize(32), i32(0), io));
+    io.await(rb);
     ra := tcp.recv(fd_a, buf, usize(256), i32(0), io);
-    io.await(tcp.send(fd_b, buf, usize(32), i32(0), io), io);
-    io.await(ra, io);
+    io.await(tcp.send(fd_b, buf, usize(32), i32(0), io));
+    io.await(ra);
     i = (i + usize(1));
   });
   parked_us := Instant.now().duration_since(t0p).as_micros();
@@ -172,8 +172,8 @@ main :: (fn(io : Io) -> unit)({
   // --- The same socketpair as a two-task echo: libuv's shape (a reader and a
   // writer per end), with no TCP stack under it.
   t0u := Instant.now();
-  hu_s := io.spawn(_echo_side(fd_b, true, ECHO1_ROUNDS, io), io);
-  hu_c := io.spawn(_echo_side(fd_a, false, ECHO1_ROUNDS, io), io);
+  hu_s := io.spawn(_echo_side(fd_b, true, ECHO1_ROUNDS, io));
+  hu_c := io.spawn(_echo_side(fd_a, false, ECHO1_ROUNDS, io));
   if(match(hu_c.await(io), .Some(b) => (b != i32(0)), .None => true), {
     panic(String.from("unix echo client failed"));
   });
@@ -182,8 +182,8 @@ main :: (fn(io : Io) -> unit)({
   });
   uecho_us := Instant.now().duration_since(t0u).as_micros();
   println(`uecho_1_us ${uecho_us} ops ${(ECHO1_ROUNDS * usize(4))}`);
-  io.await(tcp.close(fd_a, io), io);
-  io.await(tcp.close(fd_b, io), io);
+  io.await(tcp.close(fd_a, io));
+  io.await(tcp.close(fd_b, io));
 
   // --- Loopback-TCP echo: one connection, then ECHO_CONNS at once -----------
   _echo_bench(usize(1), ECHO1_ROUNDS, "echo_1", io);
@@ -193,7 +193,7 @@ main :: (fn(io : Io) -> unit)({
   t1 := Instant.now();
   i = usize(0);
   while(i < TIMER_TICKS, {
-    io.await(sleep(u64(0), io), io);
+    io.await(sleep(u64(0), io));
     i = (i + usize(1));
   });
   timer_us := Instant.now().duration_since(t1).as_micros();
@@ -214,8 +214,8 @@ main :: (fn(io : Io) -> unit)({
   t2 := Instant.now();
   i = usize(0);
   while(i < FILE_ITERS, {
-    match(io.await(write_string(&path, &data, io), io), .Ok(_) => (), .Err(_) => return(()));
-    match(io.await(read_to_string(&path, io), io), .Ok(_) => (), .Err(_) => return(()));
+    match(io.await(write_string(&path, &data, io)), .Ok(_) => (), .Err(_) => return(()));
+    match(io.await(read_to_string(&path, io)), .Ok(_) => (), .Err(_) => return(()));
     i = (i + usize(1));
   });
   file_us := Instant.now().duration_since(t2).as_micros();

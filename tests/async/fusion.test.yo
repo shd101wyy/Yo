@@ -14,13 +14,13 @@ impl(Boom, Display(fmt : ((self, f) -> f.write(&self.msg))));
 impl(Boom, Error());
 derive(Boom, Clone);
 // The awaited leaf: a future with no await of its own.
-_leaf :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(io.async((e : Io) => n));
+_leaf :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(io.async((e : Io) => n));
 // A fusable wrapper: a prologue, then one await, then a tail that throws for
 // a big value (the shape of an errno check).
 _checked :: (fn(n : i32, io : Io) -> Impl(Future(i32, IoExn)))({
   k := (n + i32(1));
   io.async(e => {
-    r := e.io.await(_leaf(k, e.io), e.io);
+    r := e.io.await(_leaf(k, e.io));
     cond(
       (r > i32(100)) => e.exn.throw(dyn(Box.new(Boom(msg : `too big: ${r}`)))),
       true => r
@@ -97,7 +97,7 @@ _logged :: (fn(log : &Rc(RefCell(ArrayList(i32))), n : i32, io : Io) -> Impl(Fut
   _p := _log_push(log, i32(2));
   h := Rc.clone(log);
   io.async(e => {
-    r := e.io.await(_leaf(n, e.io), e.io);
+    r := e.io.await(_leaf(n, e.io));
     _q := _log_push(&h, i32(3));
     r
   })
@@ -195,7 +195,7 @@ test("a bound future keeps the ordinary path", {
 _nap :: (fn(ms : u64, io : Io) -> Impl(Future(u64, IoExn)))({
   d := ms;
   io.async(e => {
-    e.io.await(sleep(d, e.io), e.io);
+    e.io.await(sleep(d, e.io));
     d
   })
 });
@@ -215,7 +215,7 @@ test("aborting a task suspended at a fused await cancels the wait", {
     )
   );
   h := io.spawn(_napper(io), IoExn(io : io, exn : exn));
-  io.await(sleep(u64(5), io), io);
+  io.await(sleep(u64(5), io));
   h.abort();
   assert(h.await(io).is_none(), "an aborted task has no result");
 });
@@ -262,65 +262,65 @@ test("a throw two fused blocks deep unwinds to the caller's handler", {
 });
 // A chain of five wrappers: fusion stops at depth 4, and the fifth runs as its
 // own task. The value is the same either way: n + 5.
-_d1 :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+_d1 :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
-    r := e.await(_leaf(n, e), e);
+    r := e.await(_leaf(n, e));
     r + i32(1)
   })
 );
-_d2 :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+_d2 :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
-    r := e.await(_d1(n, e), e);
+    r := e.await(_d1(n, e));
     r + i32(1)
   })
 );
-_d3 :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+_d3 :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
-    r := e.await(_d2(n, e), e);
+    r := e.await(_d2(n, e));
     r + i32(1)
   })
 );
-_d4 :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+_d4 :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
-    r := e.await(_d3(n, e), e);
+    r := e.await(_d3(n, e));
     r + i32(1)
   })
 );
-_d5 :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+_d5 :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
-    r := e.await(_d4(n, e), e);
+    r := e.await(_d4(n, e));
     r + i32(1)
   })
 );
 test("a chain of five fusable wrappers gives its value past the depth limit", {
-  assert(io.await(_d5(i32(10), io), io) == i32(15), "10 + 5");
+  assert(io.await(_d5(i32(10), io)) == i32(15), "10 + 5");
 });
 // Two wrappers that await each other are recursive through the fused path
 // (§3.1 rule 5): codegen must terminate and not fuse the cycle. They are only
 // reached behind a runtime false, since running them never ends.
-_ping :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+_ping :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
-    r := e.await(_pong(n, e), e);
+    r := e.await(_pong(n, e));
     r
   })
 );
-_pong :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+_pong :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
-    r := e.await(_ping(n, e), e);
+    r := e.await(_ping(n, e));
     r
   })
 );
-_maybe_ping :: (fn(go : bool, io : Io) -> Impl(Future(i32, Io)))(
+_maybe_ping :: (fn(go : bool, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
     r := cond(
-      go => e.await(_ping(i32(1), e), e),
+      go => e.await(_ping(i32(1), e)),
       true => i32(0)
     );
     r
   })
 );
 test("mutually recursive wrappers compile, and are not fused into each other", {
-  assert(io.await(_maybe_ping(runtime(i32(0) > i32(1)), io), io) == i32(0), "the cycle is never entered");
+  assert(io.await(_maybe_ping(runtime(i32(0) > i32(1)), io)) == i32(0), "the cycle is never entered");
 });
 // A fused wrapper's names are its own. The wrapper and its block are emitted
 // inside the caller's match arm, and an arm binding is not in their scope,
@@ -381,7 +381,7 @@ test("a caller's arm binding does not shadow a fused wrapper's local", {
 // as the first releases it twice and leaks the argument.
 _len_plus_one :: (fn(sink(name) : String, io : Io) -> Impl(Future(usize, IoExn)))(
   io.async(e => {
-    r := e.io.await(_leaf(i32(1), e.io), e.io);
+    r := e.io.await(_leaf(i32(1), e.io));
     name.len() + usize(r)
   })
 );
@@ -445,7 +445,7 @@ test("a borrowing arm binding does not shadow a fused wrapper's parameter", {
 // scopes that hand a consumed value to the escape paths.
 _throws_taking :: (fn(sink(name) : String, io : Io) -> Impl(Future(usize, IoExn)))(
   io.async(e => {
-    r := e.io.await(_leaf(i32(1), e.io), e.io);
+    r := e.io.await(_leaf(i32(1), e.io));
     cond(
       (r > i32(0)) => e.exn.throw(dyn(Box.new(Boom(msg : name.clone())))),
       true => name.len()
@@ -531,8 +531,8 @@ _land_lent :: (fn(sink(tmp) : String, sink(final_dir) : String, parked : bool, i
 _is_blank :: (fn(s : &String, io : Io) -> Impl(Future(bool, IoExn)))({
   n := s.len();
   io.async(e => {
-    a := e.io.await(_leaf(i32(1), e.io), e.io);
-    b := e.io.await(_leaf(i32(2), e.io), e.io);
+    a := e.io.await(_leaf(i32(1), e.io));
+    b := e.io.await(_leaf(i32(2), e.io));
     (n + usize(a + b)) == usize(0)
   })
 });
@@ -544,7 +544,7 @@ _raise_for :: (fn(text : &String, exn : Exception) -> unit)({
 _throws_lent :: (fn(s : &String, io : Io) -> Impl(Future(unit, IoExn)))({
   owned := s.clone();
   io.async(e => {
-    r := e.io.await(_leaf(i32(1), e.io), e.io);
+    r := e.io.await(_leaf(i32(1), e.io));
     _raise_for(&owned, e.exn);
     ()
   })
@@ -553,7 +553,7 @@ _throws_lent :: (fn(s : &String, io : Io) -> Impl(Future(unit, IoExn)))({
 _parks_then_throws :: (fn(s : &String, io : Io) -> Impl(Future(unit, IoExn)))({
   owned := s.clone();
   io.async(e => {
-    e.io.await(sleep(u64(1), e.io), e.io);
+    e.io.await(sleep(u64(1), e.io));
     _raise_for(&owned, e.exn);
     ()
   })
@@ -589,7 +589,7 @@ _throws_in_prologue :: (fn(sink(name) : String, io : Io, exn : Exception) -> Imp
     exn.throw(dyn(Box.new(Boom(msg : name.clone()))));
   });
   io.async(e => {
-    r := e.io.await(_leaf(i32(1), e.io), e.io);
+    r := e.io.await(_leaf(i32(1), e.io));
     usize(r) + name.len()
   })
 });
@@ -624,56 +624,56 @@ test("a fused wrapper's prologue that does not throw runs its block", {
 _check_nonneg :: (fn(n : i32) -> Result(i32, String))(
   cond((n < i32(0)) => .Err(String.from("negative")), true => .Ok(n))
 );
-_tried :: (fn(n : i32, io : Io) -> Impl(Future(Result(i32, String), Io)))(
+_tried :: (fn(n : i32, io : Io) -> Impl(Future(Result(i32, String))))(
   io.async(e => {
-    r := e.await(_leaf(n, e), e);
+    r := e.await(_leaf(n, e));
     .Ok(try(_check_nonneg(r)) * i32(2))
   })
 );
 // The same after a real suspension: the exit is taken from a resumed state.
-_tried_parked :: (fn(n : i32, io : Io) -> Impl(Future(Result(i32, String), Io)))(
+_tried_parked :: (fn(n : i32, io : Io) -> Impl(Future(Result(i32, String))))(
   io.async(e => {
-    e.await(sleep(u64(1), e), e);
+    e.await(sleep(u64(1), e));
     .Ok(try(_check_nonneg(n)) * i32(2))
   })
 );
 // A caller with another result type.
-_tried_plain :: (fn(n : i32, parked : bool, io : Io) -> Impl(Future(i32, Io)))(
+_tried_plain :: (fn(n : i32, parked : bool, io : Io) -> Impl(Future(i32)))(
   io.async(e => {
     v := cond(
-      parked => match(e.await(_tried_parked(n, e), e), .Ok(x) => x, .Err(_) => i32(-1)),
-      true => match(e.await(_tried(n, e), e), .Ok(x) => x, .Err(_) => i32(-1))
+      parked => match(e.await(_tried_parked(n, e)), .Ok(x) => x, .Err(_) => i32(-1)),
+      true => match(e.await(_tried(n, e)), .Ok(x) => x, .Err(_) => i32(-1))
     );
     v + i32(1)
   })
 );
 // A caller with the same result type.
-_tried_recovering :: (fn(n : i32, io : Io) -> Impl(Future(Result(i32, String), Io)))(
+_tried_recovering :: (fn(n : i32, io : Io) -> Impl(Future(Result(i32, String))))(
   io.async(e => {
-    v := match(e.await(_tried(n, e), e), .Ok(x) => x, .Err(_) => i32(-1));
+    v := match(e.await(_tried(n, e)), .Ok(x) => x, .Err(_) => i32(-1));
     .Ok(v + i32(1))
   })
 );
 test("a try in a fused block leaves the wrapper, not a caller of another result type", {
-  assert(io.await(_tried_plain(i32(4), false, io), io) == i32(9), "(4 * 2) + 1");
-  assert(io.await(_tried_plain(i32(-4), false, io), io) == i32(0), "the error arm, then + 1");
-  assert(io.await(_tried_plain(i32(4), true, io), io) == i32(9), "(4 * 2) + 1, parked");
-  assert(io.await(_tried_plain(i32(-4), true, io), io) == i32(0), "the error arm, then + 1, parked");
+  assert(io.await(_tried_plain(i32(4), false, io)) == i32(9), "(4 * 2) + 1");
+  assert(io.await(_tried_plain(i32(-4), false, io)) == i32(0), "the error arm, then + 1");
+  assert(io.await(_tried_plain(i32(4), true, io)) == i32(9), "(4 * 2) + 1, parked");
+  assert(io.await(_tried_plain(i32(-4), true, io)) == i32(0), "the error arm, then + 1, parked");
 });
 test("a try in a fused block leaves the wrapper, not a caller of the same result type", {
-  r := io.await(_tried_recovering(i32(-4), io), io);
+  r := io.await(_tried_recovering(i32(-4), io));
   assert(match(r, .Ok(v) => (v == i32(0)), .Err(_) => false), "the caller recovers from the wrapper's error");
 });
 // Explicit early `return`s, before and after the await, with a local the
 // early exits release.
-_returns_early :: (fn(n : i32, io : Io) -> Impl(Future(Result(usize, String), Io)))(
+_returns_early :: (fn(n : i32, io : Io) -> Impl(Future(Result(usize, String))))(
   io.async(e => {
     label := String.from("held across the await");
     cond(
       (n < i32(0)) => return(.Err(String.from("before"))),
       true => ()
     );
-    r := e.await(_leaf(n, e), e);
+    r := e.await(_leaf(n, e));
     cond(
       (r > i32(100)) => return(.Err(label.clone())),
       true => ()
@@ -681,19 +681,19 @@ _returns_early :: (fn(n : i32, io : Io) -> Impl(Future(Result(usize, String), Io
     .Ok(label.len() + usize(r))
   })
 );
-_early_caller :: (fn(n : i32, io : Io) -> Impl(Future(usize, Io)))(
+_early_caller :: (fn(n : i32, io : Io) -> Impl(Future(usize)))(
   io.async(e => {
-    v := match(e.await(_returns_early(n, e), e), .Ok(x) => x, .Err(s) => (s.len() + usize(1000)));
+    v := match(e.await(_returns_early(n, e)), .Ok(x) => x, .Err(s) => (s.len() + usize(1000)));
     v + usize(1)
   })
 );
 test("an early return in a fused block leaves the wrapper", {
-  assert(io.await(_early_caller(i32(4), io), io) == usize(26), "(21 + 4) + 1");
-  assert(io.await(_early_caller(i32(-4), io), io) == usize(1007), "the return before the await");
-  assert(io.await(_early_caller(i32(200), io), io) == usize(1022), "the return after the await");
+  assert(io.await(_early_caller(i32(4), io)) == usize(26), "(21 + 4) + 1");
+  assert(io.await(_early_caller(i32(-4), io)) == usize(1007), "the return before the await");
+  assert(io.await(_early_caller(i32(200), io)) == usize(1022), "the return after the await");
 });
 // A closure's own `return` in a fused block leaves only the closure.
-_with_closure :: (fn(n : i32, io : Io) -> Impl(Future(Result(i32, String), Io)))(
+_with_closure :: (fn(n : i32, io : Io) -> Impl(Future(Result(i32, String))))(
   io.async(e => {
     (clamp : Impl(Fn(x : i32) -> i32)) = (
       x => {
@@ -704,7 +704,7 @@ _with_closure :: (fn(n : i32, io : Io) -> Impl(Future(Result(i32, String), Io)))
         x
       }
     );
-    r := e.await(_leaf(n, e), e);
+    r := e.await(_leaf(n, e));
     cond(
       (r > i32(100)) => return(.Err(String.from("big"))),
       true => ()
@@ -712,14 +712,14 @@ _with_closure :: (fn(n : i32, io : Io) -> Impl(Future(Result(i32, String), Io)))
     .Ok(clamp(r) + i32(1))
   })
 );
-_closure_caller :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+_closure_caller :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
   io.async(e => {
-    v := match(e.await(_with_closure(n, e), e), .Ok(x) => x, .Err(s) => i32(s.len()));
+    v := match(e.await(_with_closure(n, e)), .Ok(x) => x, .Err(s) => i32(s.len()));
     v * i32(10)
   })
 );
 test("a closure's return in a fused block leaves the closure, not the block", {
-  assert(io.await(_closure_caller(i32(4), io), io) == i32(50), "(4 + 1) * 10");
-  assert(io.await(_closure_caller(i32(-4), io), io) == i32(10), "the closure returns 0, then (0 + 1) * 10");
-  assert(io.await(_closure_caller(i32(200), io), io) == i32(30), "the block returns .Err(big)");
+  assert(io.await(_closure_caller(i32(4), io)) == i32(50), "(4 + 1) * 10");
+  assert(io.await(_closure_caller(i32(-4), io)) == i32(10), "the closure returns 0, then (0 + 1) * 10");
+  assert(io.await(_closure_caller(i32(200), io)) == i32(30), "the block returns .Err(big)");
 });

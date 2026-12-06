@@ -25,16 +25,16 @@ derive(_Pair, Copy, Clone);
 _Trip :: struct(a : i64, b : i64, c : i64);
 derive(_Trip, Copy, Clone);
 
-_wrap :: (fn(generic(R : Type), f : &Impl(Fn() -> R), io : Io) -> Impl(Future(R, Io)))(
+_wrap :: (fn(generic(R : Type), f : &Impl(Fn() -> R), io : Io) -> Impl(Future(R)))(
   io.async((io : Io) => f())
 );
 
 test("a free generic fn returning Impl(Future(R)) at three different R", {
-  a := io.await(_wrap(() => i32(7), io), io);
+  a := io.await(_wrap(() => i32(7), io));
   assert(a == i32(7), "i32 instantiation");
-  b := io.await(_wrap(() => _Pair(lo : i32(3), hi : i32(5)), io), io);
+  b := io.await(_wrap(() => _Pair(lo : i32(3), hi : i32(5)), io));
   assert((b.lo + b.hi) == i32(8), "value-struct instantiation");
-  c := io.await(_wrap(() => _Trip(a : i64(1), b : i64(2), c : i64(3)), io), io);
+  c := io.await(_wrap(() => _Trip(a : i64(1), b : i64(2), c : i64(3)), io));
   assert((c.a + c.b + c.c) == i64(6), "second, wider value-struct instantiation");
 });
 
@@ -46,26 +46,26 @@ test("a free generic fn returning Impl(Future(R)) at three different R", {
 // `std/thread.yo`'s `spawn_blocking` (declared `generic(T)`) still
 // miscompiling, and renaming its binder — changing nothing else — made it
 // compile and run. `T` is the most natural name there is.
-_wrap_t :: (fn(generic(T : Type), f : &Impl(Fn() -> T), io : Io) -> Impl(Future(T, Io)))(
+_wrap_t :: (fn(generic(T : Type), f : &Impl(Fn() -> T), io : Io) -> Impl(Future(T)))(
   io.async((io : Io) => f())
 );
-_wrap_e :: (fn(generic(E : Type), f : &Impl(Fn() -> E), io : Io) -> Impl(Future(E, Io)))(
+_wrap_e :: (fn(generic(E : Type), f : &Impl(Fn() -> E), io : Io) -> Impl(Future(E)))(
   io.async((io : Io) => f())
 );
 
 test("the binder named T — the prelude's own Future binder name", {
-  a := io.await(_wrap_t(() => i32(7), io), io);
+  a := io.await(_wrap_t(() => i32(7), io));
   assert(a == i32(7), "i32 instantiation");
-  b := io.await(_wrap_t(() => _Pair(lo : i32(3), hi : i32(5)), io), io);
+  b := io.await(_wrap_t(() => _Pair(lo : i32(3), hi : i32(5)), io));
   assert((b.lo + b.hi) == i32(8), "value-struct instantiation");
-  c := io.await(_wrap_t(() => _Trip(a : i64(1), b : i64(2), c : i64(3)), io), io);
+  c := io.await(_wrap_t(() => _Trip(a : i64(1), b : i64(2), c : i64(3)), io));
   assert((c.a + c.b + c.c) == i64(6), "third instantiation");
 });
 
 test("the binder named E — the prelude's own effect-row binder name", {
-  a := io.await(_wrap_e(() => i32(7), io), io);
+  a := io.await(_wrap_e(() => i32(7), io));
   assert(a == i32(7), "i32 instantiation");
-  b := io.await(_wrap_e(() => _Pair(lo : i32(3), hi : i32(5)), io), io);
+  b := io.await(_wrap_e(() => _Pair(lo : i32(3), hi : i32(5)), io));
   assert((b.lo + b.hi) == i32(8), "value-struct instantiation");
 });
 
@@ -75,37 +75,37 @@ impl(
   _Box3,
   // An impl entry with NO `self`: called as `_Box3.run(...)`, which takes a
   // different call arm from the instance-method form below.
-  run : (fn(generic(R : Type), f : &Impl(Fn() -> R), io : Io) -> Impl(Future(R, Io)))(
+  run : (fn(generic(R : Type), f : &Impl(Fn() -> R), io : Io) -> Impl(Future(R)))(
     io.async((io : Io) => f())
   ),
   // The instance-method form. This one ALWAYS worked — it is the canary: it
   // reads the specialization's own freshly-cloned body, so an over-eager fix
   // that un-fixes it would otherwise land silently.
-  run_self : (fn(generic(R : Type), self : Self, f : &Impl(Fn() -> R), io : Io) -> Impl(Future(R, Io)))(
+  run_self : (fn(generic(R : Type), self : Self, f : &Impl(Fn() -> R), io : Io) -> Impl(Future(R)))(
     io.async((io : Io) => f())
   )
 );
 
 test("an impl entry with no self, at two different R", {
-  a := io.await(_Box3.run(() => i32(7), io), io);
+  a := io.await(_Box3.run(() => i32(7), io));
   assert(a == i32(7), "i32 instantiation");
-  b := io.await(_Box3.run(() => _Pair(lo : i32(3), hi : i32(5)), io), io);
+  b := io.await(_Box3.run(() => _Pair(lo : i32(3), hi : i32(5)), io));
   assert((b.lo + b.hi) == i32(8), "value-struct instantiation");
 });
 
 test("the method-call form still works, at two different R", {
   bx := _Box3(tag : i32(1));
-  a := io.await(bx.run_self(() => i32(7), io), io);
+  a := io.await(bx.run_self(() => i32(7), io));
   assert(a == i32(7), "i32 instantiation");
-  b := io.await(bx.run_self(() => _Pair(lo : i32(3), hi : i32(5)), io), io);
+  b := io.await(bx.run_self(() => _Pair(lo : i32(3), hi : i32(5)), io));
   assert((b.lo + b.hi) == i32(8), "value-struct instantiation");
 });
 
 test("an explicit receiver on the method form, at two different R", {
   bx := _Box3(tag : i32(1));
-  a := io.await(_Box3.run_self(bx, () => i32(7), io), io);
+  a := io.await(_Box3.run_self(bx, () => i32(7), io));
   assert(a == i32(7), "i32 instantiation");
-  b := io.await(_Box3.run_self(bx, () => _Pair(lo : i32(3), hi : i32(5)), io), io);
+  b := io.await(_Box3.run_self(bx, () => _Pair(lo : i32(3), hi : i32(5)), io));
   assert((b.lo + b.hi) == i32(8), "value-struct instantiation");
 });
 
@@ -116,24 +116,24 @@ test("an explicit receiver on the method form, at two different R", {
 // Named `T`, the binder also collided with `io.async`'s own `T`: a false
 // E0601, "Cannot unify i32 and Option(T)"
 // (issues/fixed/a-caller-binder-named-t-collides-with-io-async-t.md).
-_wrap_opt_u :: (fn(generic(U : Type), v : &U, io : Io) -> Impl(Future(Option(U), Io)))(
+_wrap_opt_u :: (fn(generic(U : Type), v : &U, io : Io) -> Impl(Future(Option(U))))(
   io.async((io : Io) => Option(U).Some(v.*))
 );
-_wrap_opt_t :: (fn(generic(T : Type), v : &T, io : Io) -> Impl(Future(Option(T), Io)))(
+_wrap_opt_t :: (fn(generic(T : Type), v : &T, io : Io) -> Impl(Future(Option(T))))(
   io.async((io : Io) => Option(T).Some(v.*))
 );
 
 test("a future result containing the binder, at two different U", {
-  a := io.await(_wrap_opt_u(i32(5), io), io);
+  a := io.await(_wrap_opt_u(i32(5), io));
   assert(match(a, .Some(x) => (x == i32(5)), .None => false), "i32 instantiation");
-  b := io.await(_wrap_opt_u(_Pair(lo : i32(3), hi : i32(5)), io), io);
+  b := io.await(_wrap_opt_u(_Pair(lo : i32(3), hi : i32(5)), io));
   assert(match(b, .Some(p) => ((p.lo + p.hi) == i32(8)), .None => false), "value-struct instantiation");
 });
 
 test("a future result containing a binder named T", {
-  a := io.await(_wrap_opt_t(i32(5), io), io);
+  a := io.await(_wrap_opt_t(i32(5), io));
   assert(match(a, .Some(x) => (x == i32(5)), .None => false), "i32 instantiation");
-  b := io.await(_wrap_opt_t(_Pair(lo : i32(3), hi : i32(5)), io), io);
+  b := io.await(_wrap_opt_t(_Pair(lo : i32(3), hi : i32(5)), io));
   assert(match(b, .Some(p) => ((p.lo + p.hi) == i32(8)), .None => false), "value-struct instantiation");
 });
 // The inverse direction: `T` is bound ONLY by a closure whose result is itself
@@ -141,13 +141,13 @@ test("a future result containing a binder named T", {
 _call_it :: (fn(generic(T : Type), f : &Impl(Fn() -> T)) -> T)(f());
 test("a generic T bound by a closure that returns an io.async future", {
   task := _call_it(() => io.async((io : Io) => i32(8)));
-  assert(io.await(task, io) == i32(8), "the future's value");
+  assert(io.await(task) == i32(8), "the future's value");
   pair_task := _call_it(() => io.async((io : Io) => _Pair(lo : i32(2), hi : i32(5))));
-  p := io.await(pair_task, io);
+  p := io.await(pair_task);
   assert((p.lo + p.hi) == i32(7), "a second T");
   // Annotating the binding names the same type and binds the same way.
-  (annotated : Impl(Future(i32, Io))) = _call_it(() => io.async((io : Io) => i32(9)));
-  assert(io.await(annotated, io) == i32(9), "an annotated binding");
+  (annotated : Impl(Future(i32))) = _call_it(() => io.async((io : Io) => i32(9)));
+  assert(io.await(annotated) == i32(9), "an annotated binding");
 });
 // A generic caller that FORWARDS the closure (a generic wrapper calling a
 // generic `f`-taking function): inside the caller's specialization the inner call's
@@ -155,7 +155,7 @@ test("a generic T bound by a closure that returns an io.async future", {
 _forward_it :: (fn(generic(T : Type), f : &Impl(Fn() -> T)) -> T)(_call_it(f));
 test("a generic T bound through a caller that forwards the closure", {
   task := _forward_it(() => io.async((io : Io) => i32(10)));
-  assert(io.await(task, io) == i32(10), "the forwarded future's value");
+  assert(io.await(task) == i32(10), "the forwarded future's value");
   n := _forward_it(() => i32(11));
   assert(n == i32(11), "a value through the same caller");
 });
@@ -172,7 +172,7 @@ _call_with_local :: (fn(generic(T : Type), f : &Impl(Fn() -> T)) -> T)({
 test("a tail temporary keeps each specialization's own return type", {
   p := _call_with_local(() => Rc.new(_ScopeLocal(n : i32(3))));
   task := _call_with_local(() => io.async((io : Io) => i32(8)));
-  assert((p.*.n + io.await(task, io)) == i32(11), "both specializations");
+  assert((p.*.n + io.await(task)) == i32(11), "both specializations");
 });
 // A future stored as an enum payload (`Option(T)` at `T` = a future) emitted
 // the Future interface's on-demand forward declaration INSIDE the variant
@@ -185,7 +185,7 @@ _call_with_slot :: (fn(generic(T : Type), f : &Impl(Fn() -> T)) -> T)({
 });
 test("a future type as an enum payload declares the payload type first", {
   task := _call_with_slot(() => io.async((io : Io) => i32(12)));
-  assert(io.await(task, io) == i32(12), "the future's value");
+  assert(io.await(task) == i32(12), "the future's value");
 });
 // ---------------------------------------------------------------------------
 // A generic function returning `Impl(Future(Result(T, E), Io))` or
@@ -197,7 +197,7 @@ test("a future type as an enum payload declares the payload type first", {
 // ---------------------------------------------------------------------------
 _BareE :: enum(X, Y);
 derive(_BareE, Copy, Clone);
-_bare_future :: (fn(generic(T : Type), v : &Option(T), io : Io) -> Impl(Future(Result(T, _BareE), Io)))({
+_bare_future :: (fn(generic(T : Type), v : &Option(T), io : Io) -> Impl(Future(Result(T, _BareE))))({
   b := Rc(Option(T)).new(v.*);
   io.async((io : Io) => {
     c := b.*;
@@ -212,9 +212,9 @@ _bare_fn :: (fn(generic(T : Type), v : &Option(T)) -> Impl(Fn(k : i32) -> Result
   }
 });
 test("a generic Impl(Future(Result(T, E))) body ending in a bare-variant match", {
-  r := io.await(_bare_future(Option(i32).Some(i32(5)), io), io);
+  r := io.await(_bare_future(Option(i32).Some(i32(5)), io));
   assert(match(r, .Ok(v) => (v == i32(5)), .Err(_) => false), "the Ok payload is the specialized T");
-  r2 := io.await(_bare_future(Option(i32).None, io), io);
+  r2 := io.await(_bare_future(Option(i32).None, io));
   assert(match(r2, .Ok(_) => false, .Err(_) => true), "and the Err arm still works");
 });
 test("a generic Impl(Fn(...) -> Result(T, E)) closure ending in a bare-variant match", {

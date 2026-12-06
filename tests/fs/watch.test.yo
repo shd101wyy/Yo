@@ -22,16 +22,16 @@ dir :: import("std/sys/dir");
 _touch :: (fn(path : &String, content : &String, io : Io) -> unit)({
   c := path.to_cstr();
   p := c.ptr().unwrap();
-  fd := io.await(file.openat(AT_FDCWD, p, O_CREAT | (O_WRONLY | O_TRUNC), i32(0o644), io), io);
+  fd := io.await(file.openat(AT_FDCWD, p, O_CREAT | (O_WRONLY | O_TRUNC), i32(0o644), io));
   assert(fd >= i32(0), "open failed");
   body := content.to_cstr();
-  wr := io.await(file.write(fd, body.ptr().unwrap(), u32(content.len()), u64(0), io), io);
+  wr := io.await(file.write(fd, body.ptr().unwrap(), u32(content.len()), u64(0), io));
   assert(wr >= i32(0), "write failed");
-  io.await(file.close(fd, io), io);
+  io.await(file.close(fd, io));
 });
 _unlink :: (fn(path : &String, io : Io) -> unit)({
   c := path.to_cstr();
-  io.await(dir.unlink(AT_FDCWD, c.ptr().unwrap(), i32(0), io), io);
+  io.await(dir.unlink(AT_FDCWD, c.ptr().unwrap(), i32(0), io));
 });
 test("watch a directory: creating a file produces events, poll drains them", {
   d := temp_dir();
@@ -41,7 +41,7 @@ test("watch a directory: creating a file produces events, poll drains them", {
   assert(w.is_active(), "active after watch()");
   assert(w.pending() == usize(0), "nothing queued yet");
   _touch(&target, String.from("hello"), io);
-  io.await(sleep(u64(250), io), io);
+  io.await(sleep(u64(250), io));
   first := w.poll();
   assert(first.is_some(), "an event was queued for the new file");
   (mut(saw_target) : bool) = false;
@@ -67,7 +67,7 @@ test("next(io) resolves when an event arrives and .None after close", {
   _unlink(&target, io);
   mut(w) := watch(Path.new(&d), WatchOptions.defaults(), io).expect("unexpected error");
   _touch(&target, String.from("x"), io);
-  ev := io.await(w.next(io), io);
+  ev := io.await(w.next(io));
   assert(ev.is_some(), "next resolved with an event");
   // drain whatever else the backend coalesced, then close: next must not hang
   (mut(more) : Option(FsEvent)) = w.poll();
@@ -75,7 +75,7 @@ test("next(io) resolves when an event arrives and .None after close", {
     more = w.poll();
   });
   w.close();
-  after := io.await(w.next(io), io);
+  after := io.await(w.next(io));
   assert(after.is_none(), "closed watcher's next is .None");
   _unlink(&target, io);
 });
@@ -120,9 +120,9 @@ _watch_and_drop :: (fn(p : &String, io : Io) -> bool)({
 _probe_fd :: (fn(path : &String, io : Io) -> i32)({
   c := path.to_cstr();
   p := c.ptr().unwrap();
-  fd := io.await(file.openat(AT_FDCWD, p, O_CREAT | O_WRONLY, i32(0o644), io), io);
+  fd := io.await(file.openat(AT_FDCWD, p, O_CREAT | O_WRONLY, i32(0o644), io));
   assert(fd >= i32(0), "the probe file opened");
-  io.await(file.close(fd, io), io);
+  io.await(file.close(fd, io));
   fd
 });
 // Regression: `Watcher` shipped a `close()` and no `Drop`, so a dropped
@@ -159,7 +159,7 @@ test("a watcher dropped without close() releases its backend handle", {
   _unlink(&target, io);
   mut(w) := watch(Path.new(&d), WatchOptions.defaults(), io).expect("unexpected error");
   _touch(&target, String.from("x"), io);
-  ev := io.await(w.next(io), io);
+  ev := io.await(w.next(io));
   assert(ev.is_some(), "a watcher created after 200 dropped ones still delivers");
   w.close();
   _unlink(&target, io);
@@ -176,10 +176,10 @@ test("a Watcher is a Stream: map + take collects one event name", {
   _unlink(&target, io);
   w := watch(Path.new(&d), WatchOptions.defaults(), io).expect("unexpected error");
   names := w.map(e => e.name.clone()).take(usize(1));
-  h := io.spawn(names.collect(io), io);
+  h := io.spawn(names.collect(io));
   _touch(&target, String.from("x"), io);
   got := match(
-    io.await(timeout(h.join(io), Duration.from_millis(i64(5000)), io), io),
+    io.await(timeout(h.join(io), Duration.from_millis(i64(5000)), io)),
     .Ok(.Some(list)) => list,
     _ => {
       assert(false, "the watcher stream delivered no event inside the deadline");
@@ -208,7 +208,7 @@ test("a recursive watch keeps reporting subdirectory changes after the first bat
 
   d := temp_dir();
   sub := path_join(&d, `yo_watch_sub`);
-  io.await(dir.mkdir(AT_FDCWD, sub.to_cstr().ptr().unwrap(), i32(0o755), io), io);
+  io.await(dir.mkdir(AT_FDCWD, sub.to_cstr().ptr().unwrap(), i32(0o755), io));
   root_target := path_join(&d, `yo_watch_recur_root.txt`);
   sub_target := path_join(&sub, `yo_watch_recur_child.txt`);
   _unlink(&root_target, io);
@@ -218,7 +218,7 @@ test("a recursive watch keeps reporting subdirectory changes after the first bat
   assert(w.is_active(), "recursive watch started");
 
   _touch(&root_target, String.from("one"), io);
-  io.await(sleep(u64(250), io), io);
+  io.await(sleep(u64(250), io));
   (mut(saw_root) : bool) = false;
   mut(cur) := w.poll();
   while(cur.is_some(), {
@@ -231,7 +231,7 @@ test("a recursive watch keeps reporting subdirectory changes after the first bat
   assert(saw_root, "the root-file event was delivered");
 
   _touch(&sub_target, String.from("two"), io);
-  io.await(sleep(u64(250), io), io);
+  io.await(sleep(u64(250), io));
   (mut(saw_child) : bool) = false;
   cur = w.poll();
   while(cur.is_some(), {
@@ -271,13 +271,13 @@ _cpu_ms :: (fn() -> i64)({
 });
 // Awaits directly inside the task (a plain helper like _touch would be a
 // nested blocking await there).
-_touch_later :: (fn(path : &String, io : Io) -> Impl(Future(i32, Io)))({
+_touch_later :: (fn(path : &String, io : Io) -> Impl(Future(i32)))({
   owned_path := path.clone();
   io.async((io : Io) => {
-    _s := io.await(sleep(u64(300), io), io);
+    _s := io.await(sleep(u64(300), io));
     c := owned_path.to_cstr();
-    fd := io.await(file.openat(AT_FDCWD, c.ptr().unwrap(), O_CREAT | (O_WRONLY | O_TRUNC), i32(0o644), io), io);
-    _c := io.await(file.close(fd, io), io);
+    fd := io.await(file.openat(AT_FDCWD, c.ptr().unwrap(), O_CREAT | (O_WRONLY | O_TRUNC), i32(0o644), io));
+    _c := io.await(file.close(fd, io));
     fd
   })
 });
@@ -287,9 +287,9 @@ test("a task waiting in next(io) does not spin the CPU", {
     target := path_join(&d, `yo_watch_idle.txt`);
     _unlink(&target, io);
     mut(w) := watch(Path.new(&d), WatchOptions.defaults(), io).expect("unexpected error");
-    h := io.spawn(_touch_later(&target, io), io);
+    h := io.spawn(_touch_later(&target, io));
     cpu0 := _cpu_ms();
-    ev := io.await(w.next(io), io);
+    ev := io.await(w.next(io));
     cpu := (_cpu_ms() - cpu0);
     println(`  CPU while waiting ~300 ms in next(): ${cpu} ms`);
     assert(ev.is_some(), "next resolved with the late event");
@@ -307,7 +307,7 @@ test("a task waiting in next(io) does not spin the CPU", {
 // between, at most every 50 ms (issues/fixed/macos-fs-watch-rescans-its-directory-on-every-loop-pass.md).
 test("a directory watch does not rescan the directory on every loop pass", {
   d := path_join(temp_dir(), `yo_watch_busy_dir`);
-  _mk := io.await(dir.mkdir(AT_FDCWD, d.to_cstr().ptr().unwrap(), i32(0o755), io), io);
+  _mk := io.await(dir.mkdir(AT_FDCWD, d.to_cstr().ptr().unwrap(), i32(0o755), io));
   (mut(i) : i32) = i32(0);
   while(i < i32(300), i = (i + i32(1)), {
     _touch(path_join(&d, `f${i}`), String.from("x"), io);
@@ -316,7 +316,7 @@ test("a directory watch does not rescan the directory on every loop pass", {
   t0 := _cpu_ms();
   (mut(k) : i32) = i32(0);
   while(k < i32(20000), k = (k + i32(1)), {
-    io.await(yield_now(io), io);
+    io.await(yield_now(io));
   });
   spent := (_cpu_ms() - t0);
   println(`  CPU for 20000 loop passes under a 300-entry directory watch: ${spent} ms`);
@@ -326,5 +326,5 @@ test("a directory watch does not rescan the directory on every loop pass", {
   while(j < i32(300), j = (j + i32(1)), {
     _unlink(path_join(&d, `f${j}`), io);
   });
-  _rm := io.await(dir.unlink(AT_FDCWD, d.to_cstr().ptr().unwrap(), AT_REMOVEDIR, io), io);
+  _rm := io.await(dir.unlink(AT_FDCWD, d.to_cstr().ptr().unwrap(), AT_REMOVEDIR, io));
 });

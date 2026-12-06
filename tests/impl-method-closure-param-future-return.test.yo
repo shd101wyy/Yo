@@ -14,13 +14,13 @@ derive(Counter, Copy, Clone);
 impl(
   Counter,
   // closure param captured by the io.async body
-  apply_async : (fn(self : &Self, f : &Impl(Fn(x : i32) -> i32), io : Io) -> Impl(Future(i32, Io)))(
+  apply_async : (fn(self : &Self, f : &Impl(Fn(x : i32) -> i32), io : Io) -> Impl(Future(i32)))(
     io.async((io : Io) => {
       return(f(self.n));
     })
   ),
   // closure param NOT touched by the body — the collapse was signature-level
-  ignore_async : (fn(self : &Self, f : &Impl(Fn(x : i32) -> i32), io : Io) -> Impl(Future(i32, Io)))(
+  ignore_async : (fn(self : &Self, f : &Impl(Fn(x : i32) -> i32), io : Io) -> Impl(Future(i32)))(
     io.async((io : Io) => {
       return(self.n);
     })
@@ -32,7 +32,7 @@ impl(
     })
   ),
   // closure param in a LATER position
-  apply_k : (fn(self : &Self, k : i32, f : &Impl(Fn(x : i32) -> i32), io : Io) -> Impl(Future(i32, Io)))(
+  apply_k : (fn(self : &Self, k : i32, f : &Impl(Fn(x : i32) -> i32), io : Io) -> Impl(Future(i32)))(
     io.async((io : Io) => {
       return(f(k));
     })
@@ -50,13 +50,13 @@ impl(
   generic(T : Type),
   Holder(T),
   new : (fn(value : &T) -> Self)(Self(_value : value.*)),
-  apply_async_t : (fn(self : &mut Self, body : &Impl(Fn(v : &mut T) -> T), io : Io) -> Impl(Future(T, Io)))(
+  apply_async_t : (fn(self : &mut Self, body : &Impl(Fn(v : &mut T) -> T), io : Io) -> Impl(Future(T)))(
     io.async({ v : &mut self._value, f : &body.* }(io : Io) => {
       r := f(v);
       return(r);
     })
   ),
-  apply_async_r : (fn(generic(R : Type), self : &mut Self, body : &Impl(Fn(v : &mut T) -> R), io : Io) -> Impl(Future(R, Io)))(
+  apply_async_r : (fn(generic(R : Type), self : &mut Self, body : &Impl(Fn(v : &mut T) -> R), io : Io) -> Impl(Future(R)))(
     io.async({ v : &mut self._value, f : &body.* }(io : Io) => {
       r := f(v);
       return(r);
@@ -66,13 +66,13 @@ impl(
 inc :: (fn(x : i32) -> i32)(x + i32(1));
 test("instance method: closure param + Impl(Future) return is a future of the declared type", {
   c := Counter(n : i32(10));
-  a := io.await(c.apply_async(x -> (x * i32(2)), io), io);
+  a := io.await(c.apply_async(x -> (x * i32(2)), io));
   assert(a == i32(20), `apply_async: ${a}`);
-  b := io.await(c.ignore_async(x -> (x * i32(2)), io), io);
+  b := io.await(c.ignore_async(x -> (x * i32(2)), io));
   assert(b == i32(10), `ignore_async: ${b}`);
-  k := io.await(c.apply_k(i32(5), x -> (x + i32(1)), io), io);
+  k := io.await(c.apply_k(i32(5), x -> (x + i32(1)), io));
   assert(k == i32(6), `apply_k: ${k}`);
-  d := io.await(c.apply_async(inc, io), io);
+  d := io.await(c.apply_async(inc, io));
   assert(d == i32(11), `named fn as the closure arg: ${d}`);
 });
 test("instance method: closure param + Impl(Future(T, IoExn)) return awaits under IoExn", {
@@ -95,15 +95,15 @@ test("instance method: closure param + Impl(Display) return", {
 });
 test("generic impl (the original C27 repro): fixed-T and generic-R futures", {
   mut(h) := Holder(i64).new(i64(10));
-  r := io.await(h.apply_async_t(v => (v.* + i64(1)), io), io);
+  r := io.await(h.apply_async_t(v => (v.* + i64(1)), io));
   assert(r == i64(11), `fixed-T future: ${r}`);
-  s := io.await(h.apply_async_r(v => `v=${v}`, io), io);
+  s := io.await(h.apply_async_r(v => `v=${v}`, io));
   assert(s == "v=10", `generic-R future: ${s}`);
 });
 test("two differently-shaped closures through the same method get their own results", {
   c := Counter(n : i32(3));
   base := i32(100);
-  x := io.await(c.apply_async(v => (v + base), io), io);
-  y := io.await(c.apply_async(v -> (v * v), io), io);
+  x := io.await(c.apply_async(v => (v + base), io));
+  y := io.await(c.apply_async(v -> (v * v), io));
   assert((x == i32(103)) && (y == i32(9)), `${x} ${y}`);
 });

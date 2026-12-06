@@ -974,7 +974,7 @@ test("consuming match: inside an io.async body, across an await in the arm", {
     first := match(
       o,
       .Some(f) => {
-        io.await(yield_now(io), io);
+        io.await(yield_now(io));
         _mo_take(f)
       },
       .None => i32(0)
@@ -983,7 +983,7 @@ test("consuming match: inside an io.async body, across an await in the arm", {
     second := match(
       p,
       .Two(a, _) => {
-        io.await(yield_now(io), io);
+        io.await(yield_now(io));
         a.n
       },
       .One(a) => a.n,
@@ -993,7 +993,7 @@ test("consuming match: inside an io.async body, across an await in the arm", {
       cur.* = (first + second);
     });
   });
-  io.await(task, io);
+  io.await(task);
   assert(result.*.with(cur => cur.*) == i32(6), "4 moved across the await, then a.n = 2");
   assert(g_mo_disposed == (before + i32(3)), "f by the callee, b at the arm's entry, a at the arm's end");
   assert(g_mo_sum == (before_sum + i32(9)), "4 + 3 + 2, each once");
@@ -1006,7 +1006,7 @@ test("consuming match: an io.async arm keeps a looked-through cell across an awa
     result_value := match(
       c,
       .Cell(f, Rc(_MoFd(n : k))) => {
-        io.await(yield_now(io), io);
+        io.await(yield_now(io));
         _mo_take(f) + k
       },
       .Empty => i32(0)
@@ -1015,7 +1015,7 @@ test("consuming match: an io.async arm keeps a looked-through cell across an awa
       cur.* = result_value;
     });
   });
-  io.await(task, io);
+  io.await(task);
   assert(result.*.with(cur => cur.*) == i32(3), "f moved after the await, k read through the kept cell");
   assert(g_mo_disposed == (before + i32(2)), "f by the callee, the cell at the arm's end");
 });
@@ -1635,7 +1635,7 @@ test("move-only: in an io.async loop, a `break` or `continue` before a later mov
     while(i < i32(3), {
       i = (i + i32(1));
       f := _MoFd(n : i);
-      io.await(yield_now(io), io);
+      io.await(yield_now(io));
       if(i == i32(2), {
         break;
       });
@@ -1645,7 +1645,7 @@ test("move-only: in an io.async loop, a `break` or `continue` before a later mov
     while(j < i32(3), {
       j = (j + i32(1));
       g := _MoFd(n : (j * i32(10)));
-      io.await(yield_now(io), io);
+      io.await(yield_now(io));
       if(j == i32(2), {
         continue;
       });
@@ -1655,7 +1655,7 @@ test("move-only: in an io.async loop, a `break` or `continue` before a later mov
       cur.* = total;
     });
   });
-  io.await(task, io);
+  io.await(task);
   assert(result.*.with(cur => cur.*) == i32(41), "1, then 10 and 30, reached the callee");
   assert(g_mo_disposed == (before + i32(5)), "1, 10 and 30 by the callee, 2 at the break, 20 at the continue");
 });
@@ -1750,7 +1750,7 @@ test("move-only: in an io.async loop, an exit between a move and a reassignment 
       i = (i + i32(1));
       (mut(f) : _MoFd) = _MoFd(n : i);
       total = (total + _mo_take(f));
-      io.await(yield_now(io), io);
+      io.await(yield_now(io));
       if(i == i32(2), {
         break;
       });
@@ -1761,7 +1761,7 @@ test("move-only: in an io.async loop, an exit between a move and a reassignment 
       cur.* = total;
     });
   });
-  io.await(task, io);
+  io.await(task);
   assert(result.*.with(cur => cur.*) == i32(13), "1 and 10, then 2 before the break");
   assert(g_mo_disposed == (before + i32(3)), "1, 10 and 2, each by the callee once");
   assert(g_mo_sum == i32(13), "nothing disposed twice");
@@ -1785,7 +1785,7 @@ test("move-only: in an io.async loop, an exit inside a binding's own initializer
         },
         true => _MoFd(n : i)
       );
-      io.await(yield_now(io), io);
+      io.await(yield_now(io));
       total = (total + _mo_take(x));
     });
     (mut(j) : i32) = i32(0);
@@ -1797,14 +1797,14 @@ test("move-only: in an io.async loop, an exit inside a binding's own initializer
         },
         true => _MoFd(n : (j * i32(10)))
       );
-      io.await(yield_now(io), io);
+      io.await(yield_now(io));
       total = (total + _mo_take(y));
     });
     result.*.with_mut(cur => {
       cur.* = total;
     });
   });
-  io.await(task, io);
+  io.await(task);
   assert(result.*.with(cur => cur.*) == i32(83), "1, 2, then 10, 30 and 40");
   assert(g_mo_disposed == (before + i32(5)), "five values, each by the callee once");
   assert(g_mo_sum == i32(83), "nothing disposed twice");
@@ -1821,14 +1821,14 @@ test("move-only: in an io.async loop, an exit inside a binding's own initializer
         },
         true => _MoFd(n : i)
       );
-      io.await(yield_now(io), io);
+      io.await(yield_now(io));
       v := _mo_take(x);
       result2.*.with_mut(cur => {
         cur.* = (cur.* + v);
       });
     });
   });
-  io.await(task2, io);
+  io.await(task2);
   assert(result2.*.with(cur => cur.*) == i32(3), "1 and 2 before the return");
   assert(g_mo_disposed == (before2 + i32(2)), "1 and 2, each by the callee once");
   assert(g_mo_sum == i32(3), "nothing disposed twice");
@@ -3494,7 +3494,7 @@ test("move-only: in an io.async loop, a `return` before the `break` path moves a
     f := _MoFd(n : i32(3));
     while(true, {
       i = (i + i32(1));
-      io.await(yield_now(io), io);
+      io.await(yield_now(io));
       if(i == i32(3), {
         _mo_take(f);
         break;
@@ -3510,7 +3510,7 @@ test("move-only: in an io.async loop, a `return` before the `break` path moves a
       cur.* = i;
     });
   });
-  io.await(task, io);
+  io.await(task);
   assert(_mo_shape(result.*.with(cur => cur.*), i32(-2), d0, i32(1), i32(3)), "the return at i == 2 drops the slot local");
 });
 // An aborted task drops what its slots still own. A move on a `break` path
@@ -3523,13 +3523,13 @@ _mo_abort_after :: (fn(shape : i32, k : i32, io : Io) -> unit)({
   h := io.spawn(
     io.async((io : Io) => {
       f := _MoFd(n : k);
-      io.await(yield_now(io), io);
+      io.await(yield_now(io));
       cond(
         (shape == i32(0)) => {
           (mut(i) : i32) = i32(0);
           while(true, {
             i = (i + i32(1));
-            io.await(yield_now(io), io);
+            io.await(yield_now(io));
             if(i == k, {
               _mo_take(f);
               break;
@@ -3554,13 +3554,12 @@ _mo_abort_after :: (fn(shape : i32, k : i32, io : Io) -> unit)({
           });
         }
       );
-      io.await(sleep(u64(50), io), io);
-    }),
-    io
+      io.await(sleep(u64(50), io));
+    })
   );
   (mut(j) : i32) = i32(0);
   while(j < i32(6), {
-    io.await(yield_now(io), io);
+    io.await(yield_now(io));
     j = (j + i32(1));
   });
   h.abort();
@@ -3680,20 +3679,20 @@ test("move-only: a copy error names a generic struct instance as written", {
 // chain's fall-through path only, so the arm the jump reached left the slot
 // owning it too, and the abort dropped it twice
 // (issues/fixed/2026-10-31-an-aborted-task-drops-a-consuming-match-scrutinee-its-arm-moved-out.md).
-_mo_opt_fd :: (fn(io : Io) -> Impl(Future(Option(_MoFd), Io)))(
+_mo_opt_fd :: (fn(io : Io) -> Impl(Future(Option(_MoFd))))(
   io.async((aio : Io) => {
-    aio.await(yield_now(aio), aio);
+    aio.await(yield_now(aio));
     Option(_MoFd).Some(_MoFd(n : i32(4)))
   })
 );
 _mo_take_then_throw :: (fn(io : Io, exn : Exception) -> Impl(Future(i32, IoExn)))(
   io.async((e : IoExn) => {
-    first := e.io.await(_mo_opt_fd(e.io), e.io);
+    first := e.io.await(_mo_opt_fd(e.io));
     match(
       first,
       .None => i32(0),
       .Some(fd) => {
-        e.io.await(yield_now(e.io), e.io);
+        e.io.await(yield_now(e.io));
         e.exn.throw(dyn(Box.new(String.from("abort after the move"))))
       }
     )
@@ -3750,7 +3749,7 @@ _mo_res :: (fn(n : i32) -> Result(_MoFd, i32))(
 _mo_fused_match :: (fn(n : i32, io : Io) -> Impl(Future(i32, IoExn)))(
   io.async(e => {
     fd := match(_mo_res(n), .Ok(b) => b, .Err(_) => e.exn.throw(dyn(Box.new(String.from("not positive")))));
-    e.io.await(yield_now(e.io), e.io);
+    e.io.await(yield_now(e.io));
     fd.n
   })
 );
@@ -3775,7 +3774,7 @@ test("move-only: a wrapper's consuming match fused at two awaits of one task", {
 _mo_fused_exit :: (fn(n : i32, fail : bool, io : Io) -> Impl(Future(i32, IoExn)))(
   io.async(e => {
     fd := match(_mo_res(n), .Ok(b) => b, .Err(_) => e.exn.throw(dyn(Box.new(String.from("not positive")))));
-    e.io.await(yield_now(e.io), e.io);
+    e.io.await(yield_now(e.io));
     if(fail, {
       e.exn.throw(dyn(Box.new(String.from("inside the site"))));
     });
@@ -3863,15 +3862,14 @@ test("move-only: an aborted task does not drop a local it moved", {
   h := io.spawn(
     io.async((io : Io) => {
       f := _MoFd(n : i32(7));
-      io.await(yield_now(io), io);
+      io.await(yield_now(io));
       _n := _mo_take(f);
-      io.await(sleep(u64(50), io), io);
-    }),
-    io
+      io.await(sleep(u64(50), io));
+    })
   );
-  io.await(yield_now(io), io);
-  io.await(yield_now(io), io);
-  io.await(yield_now(io), io);
+  io.await(yield_now(io));
+  io.await(yield_now(io));
+  io.await(yield_now(io));
   h.abort();
   _r := h.await(io);
   assert(g_mo_disposed == (before + i32(1)), `the moved local is dropped once, by its new owner, dropped ${(g_mo_disposed - before).to_string()}`);

@@ -68,16 +68,16 @@ test("std/time's sleep goes through the Io it is handed", {
   mut(c) := _counted(io);
   mut(vt) := _counted_table(io);
   fake := _decorated(addr_of(c), addr_of(vt));
-  io.await(sleep(Duration.from_millis(i64(1)), fake), fake);
+  fake.await(sleep(Duration.from_millis(i64(1)), fake));
   assert(c.sleeps == i32(1), `one sleep through the decorator, got ${c.sleeps}`);
-  io.await(sleep(Duration.from_millis(i64(1)), io), io);
+  io.await(sleep(Duration.from_millis(i64(1)), io));
   assert(c.sleeps == i32(1), "the native io's sleep does not reach it");
 });
 /// Read a file through `fake`: `false` when the read threw (its handler
 /// unwinds out of this function).
 _read_through :: (fn(fake : Io, io : Io) -> bool)({
   p := Path.new(String.from("io-interface-no-such-file"));
-  _s := match(io.await(read_to_string(&p, io), fake), .Ok(v) => v, .Err(err) => return(false));
+  _s := match(fake.await(read_to_string(&p, io)), .Ok(v) => v, .Err(err) => return(false));
   true
 });
 test("std/fs's open goes through the bundle's Io", {
@@ -93,10 +93,9 @@ test("io.spawn and a sync await go through the receiver's table, and forward the
   fake := _decorated(addr_of(c), addr_of(vt));
   h := fake.spawn(
     fake.async((io : Io) => {
-      io.await(IO_future.yield(io), io);
+      io.await(IO_future.yield(io));
       i32(5)
-    }),
-    fake
+    })
   );
   assert(c.spawns == i32(1), `spawn went through the table: ${c.spawns}`);
   v := fake.await(
@@ -104,10 +103,9 @@ test("io.spawn and a sync await go through the receiver's table, and forward the
       p := Park.new(io);
       w := p.waker();
       w.wake();
-      io.await(p.wait(io), io);
+      io.await(p.wait(io));
       i32(2)
-    }),
-    fake
+    })
   );
   assert(c.runs == i32(1), `the sync await drove the loop through run_until: ${c.runs}`);
   assert(c.parks == i32(1), `the task body's Park used the bundle's Io: ${c.parks}`);
@@ -127,7 +125,7 @@ test("a sync await through a field receiver and JoinHandle.await call the handed
   fake := _decorated(addr_of(c), addr_of(vt));
   assert(_sync_await_through_field(fake) == i32(7), "the field receiver's await");
   assert(c.runs == i32(1), `the field receiver's table drove the loop: ${c.runs}`);
-  h := io.spawn(io.async((io : Io) => i32(3)), io);
+  h := io.spawn(io.async((io : Io) => i32(3)));
   assert(c.spawns == i32(0), "a spawn on the native Io does not reach the decorator");
   assert(h.await(fake) == Option(i32).Some(i32(3)), "the task's result");
   assert(c.runs == i32(2), `JoinHandle.await drove the loop through the Io it was handed: ${c.runs}`);

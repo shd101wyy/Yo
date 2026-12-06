@@ -7,28 +7,28 @@
 { println } :: import("std/fmt");
 { Channel } :: import("std/async/channel");
 
-one :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(io.async((io : Io) => (n + i32(1))));
-wrap :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))({
+one :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(io.async((io : Io) => (n + i32(1))));
+wrap :: (fn(n : i32, io : Io) -> Impl(Future(i32)))({
   k := (n + i32(1));
   io.async((io : Io) => {
-    a := io.await(one(k, io), io);
+    a := io.await(one(k, io));
     (a + i32(1))
   })
 });
-two :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+two :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
   io.async((io : Io) => {
-    a := io.await(wrap(n, io), io);
-    b := io.await(wrap(a, io), io);
+    a := io.await(wrap(n, io));
+    b := io.await(wrap(a, io));
     (a + b)
   })
 );
 
 main :: (fn(io : Io) -> unit)({
-  r := io.await(two(i32(1), io), io);
+  r := io.await(two(i32(1), io));
   ch := Channel(i32).new(usize(1));
-  consumer := io.async({ ch : ch.clone() }(io : Io) => match(io.await(ch.recv(io), io), .Some(v) => v, .None => i32(-1)));
-  h := io.spawn(consumer, io);
-  _sent := io.await(ch.send(i32(9), io), io);
+  consumer := io.async({ ch : ch.clone() }(io : Io) => match(io.await(ch.recv(io)), .Some(v) => v, .None => i32(-1)));
+  h := io.spawn(consumer);
+  _sent := io.await(ch.send(i32(9), io));
   got := match(h.await(io), .Some(v) => v, .None => i32(-1));
   println(`result: ${r + got}`);
 });

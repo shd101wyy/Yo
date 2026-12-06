@@ -17,27 +17,27 @@ impl(
 
 // One machine type, created and released 1000 times: from the second task
 // on, each takes the memory the previous one gave back.
-_child :: (fn(s : &String, i : i32, io : Io) -> Impl(Future(i32, Io)))({
+_child :: (fn(s : &String, i : i32, io : Io) -> Impl(Future(i32)))({
   s_owned := s.clone();
   io.async((e : Io) => {
     t := Thing(n : i);
-    e.await(yield_now(e), e);
+    e.await(yield_now(e));
     t.n + i32(s_owned.len())
   })
 });
 // No await: a sync future.
-_leaf :: (fn(i : i32, io : Io) -> Impl(Future(i32, Io)))(io.async((e : Io) => (i + i32(1))));
+_leaf :: (fn(i : i32, io : Io) -> Impl(Future(i32)))(io.async((e : Io) => (i + i32(1))));
 // Suspended in its sleep when it is aborted.
-_sleeper :: (fn(io : Io) -> Impl(Future(i32, Io)))(
+_sleeper :: (fn(io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
     t := Thing(n : i32(1));
-    e.await(sleep(u64(20), e), e);
+    e.await(sleep(u64(20), e));
     t.n
   })
 );
 _spawn_and_abort :: (fn(io : Io) -> unit)({
-  h := io.spawn(_sleeper(io), io);
-  io.await(yield_now(io), io);
+  h := io.spawn(_sleeper(io));
+  io.await(yield_now(io));
   h.abort();
   _r := h.await(io);
 });
@@ -45,7 +45,7 @@ main :: (fn(io : Io) -> unit)({
   (mut(sum) : i32) = i32(0);
   (mut(i) : i32) = i32(0);
   while(i < i32(1000), {
-    sum = (sum + io.await(_child(String.from("ab"), i32(1), io), io));
+    sum = (sum + io.await(_child(String.from("ab"), i32(1), io)));
     i = (i + i32(1));
   });
   disposed := g_disposed;
@@ -53,7 +53,7 @@ main :: (fn(io : Io) -> unit)({
   (mut(leaves) : i32) = i32(0);
   (mut(j) : i32) = i32(0);
   while(j < i32(1000), {
-    leaves = (leaves + io.await(_leaf(j, io), io));
+    leaves = (leaves + io.await(_leaf(j, io)));
     j = (j + i32(1));
   });
   println(`result: leaves ${leaves}`);
@@ -69,7 +69,7 @@ main :: (fn(io : Io) -> unit)({
     (mut(n) : i32) = i32(0);
     (mut(m) : i32) = i32(0);
     while(m < i32(200), {
-      n = (n + tio.await(_leaf(m, tio), tio));
+      n = (n + tio.await(_leaf(m, tio)));
       m = (m + i32(1));
     });
     n

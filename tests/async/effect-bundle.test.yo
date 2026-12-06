@@ -55,17 +55,17 @@ tells :: (fn(io : Io) -> Impl(Future(i32, TellCtx)))(
   io.async((ctx : TellCtx) => ctx.tell(i32(3)))
 );
 /// A view that names no bundle.
-await_view :: (fn(sink(f) : Impl(Future(i32)), io : Io) -> i32)(io.await(f, io));
+await_view :: (fn(sink(f) : Impl(Future(i32)), io : Io) -> i32)(io.await(f));
 /// A spawn through a view that names no bundle.
-spawn_view :: (fn(sink(f) : Impl(Future(i32)), io : Io) -> JoinHandle(i32))(io.spawn(f, io));
+spawn_view :: (fn(sink(f) : Impl(Future(i32)), io : Io) -> JoinHandle(i32))(io.spawn(f));
 /// An `Io`-bundled future, typed with its bundle.
-io_only :: (fn(io : Io) -> Impl(Future(i32, Io)))(io.async((io : Io) => i32(4)));
+io_only :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(4)));
 test("a handler-bundled future cannot be viewed as Future(T)", {
   comptime_expect_error(await_view(tells(io), io), "Name the bundle");
   assert(true, "rejected at check time");
 });
 /// An `Io`-bundled future whose body reads its `io`: it sleeps.
-io_sleeps :: (fn(io : Io) -> Impl(Future(i32, Io)))(
+io_sleeps :: (fn(io : Io) -> Impl(Future(i32)))(
   io.async((io : Io) => {
     io.await(sleep(Duration.from_millis(i64(1)), io));
     i32(5)
@@ -126,15 +126,15 @@ test("a generic fn's bundle-less future result cannot hide a handler bundle", {
   assert(true, "rejected at the instantiation");
 });
 test("an Io-bundled future keeps its bundle in the type", {
-  assert(io.await(io_only(io), io) == i32(4), "awaited through its own type");
-  h := io.spawn(io_only(io), io);
+  assert(io.await(io_only(io)) == i32(4), "awaited through its own type");
+  h := io.spawn(io_only(io));
   assert(match(h.await(io), .Some(v) => v, .None => i32(0)) == i32(4), "spawned with its bundle");
 });
 /// A raw `IoFuture` reads no bundle: it flows into any bundle's type.
-_raw_as_io :: (fn(f : IoFuture) -> Impl(Future(i32, Io)))(f);
+_raw_as_io :: (fn(f : IoFuture) -> Impl(Future(i32)))(f);
 _raw_as_ctx :: (fn(f : IoFuture) -> Impl(Future(i32, TellCtx)))(f);
 test("a raw IoFuture flows into Future(T, Io)", {
-  assert(io.await(_raw_as_io(IO_timer.sleep(u64(0), io)), io) >= i32(0), "an IoFuture viewed with the Io bundle");
+  assert(io.await(_raw_as_io(IO_timer.sleep(u64(0), io))) >= i32(0), "an IoFuture viewed with the Io bundle");
   t :: (fn(x : i32) -> i32)(x);
   assert(io.await(_raw_as_ctx(IO_timer.sleep(u64(0), io)), TellCtx(io : io, tell : t)) >= i32(0), "an IoFuture viewed with a handler bundle");
 });
@@ -142,7 +142,7 @@ test("a raw IoFuture flows into Future(T, Io)", {
 _SleepCtx :: struct(io : Io, n : i32);
 _sleeper :: (fn(io : Io) -> Impl(Future(i32, _SleepCtx)))(
   io.async((ctx : _SleepCtx) => {
-    ctx.io.await(sleep(Duration.from_millis(i64(1)), ctx.io), ctx.io);
+    ctx.io.await(sleep(Duration.from_millis(i64(1)), ctx.io));
     ctx.n
   })
 );

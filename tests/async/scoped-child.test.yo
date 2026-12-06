@@ -42,7 +42,7 @@ IO_future :: import("std/sys/future.yo");
 /// `select` on scoped children: the first operand to complete wins, the
 /// other is aborted, and both are joined before the future resolves.
 _sselect :: (
-  fn(generic(A : Type, B : Type), first : Impl(Future(A, Io)), second : Impl(Future(B, Io)), io : Io) -> Impl(Future(Option(Selected(A, B)), Io))
+  fn(generic(A : Type, B : Type), first : Impl(Future(A)), second : Impl(Future(B)), io : Io) -> Impl(Future(Option(Selected(A, B))))
 )(
   io.async({ first, second }(io : Io) => {
     a := io.spawn_scoped(first);
@@ -91,7 +91,7 @@ _sselect :: (
 );
 /// `timeout` on scoped children: `.Some(v)` when `fut` finishes within
 /// `ms`, `.None` when the deadline fires first and the operand is aborted.
-_stimeout :: (fn(generic(T : Type), fut : Impl(Future(T, Io)), ms : u64, io : Io) -> Impl(Future(Option(T), Io)))(
+_stimeout :: (fn(generic(T : Type), fut : Impl(Future(T)), ms : u64, io : Io) -> Impl(Future(Option(T))))(
   io.async({ fut, ms }(io : Io) => {
     child := io.spawn_scoped(fut);
     deadline := io.spawn_scoped(io.async((io : Io) => io.await(sleep(ms, io))));
@@ -108,33 +108,33 @@ _stimeout :: (fn(generic(T : Type), fut : Impl(Future(T, Io)), ms : u64, io : Io
     io.await(child.join(io))
   })
 );
-_read_into :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32, Io)))(
-  io.async((e : Io) => e.await(file.read(fd, buf, u32(256), u64.MAX, e), e))
+_read_into :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32)))(
+  io.async((e : Io) => e.await(file.read(fd, buf, u32(256), u64.MAX, e)))
 );
-_ready_now :: (fn(io : Io) -> Impl(Future(i32, Io)))(io.async((e : Io) => i32(1)));
-_nap_long :: (fn(io : Io) -> Impl(Future(i32, Io)))(
+_ready_now :: (fn(io : Io) -> Impl(Future(i32)))(io.async((e : Io) => i32(1)));
+_nap_long :: (fn(io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
     e.await(sleep(u64(1000), e));
     i32(0)
   })
 );
 /// `q6h`: the holder awaits a scoped `select` whose read operand is queued.
-_select_holder :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32, Io)))(
+_select_holder :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => match(e.await(_sselect(_read_into(fd, buf, e), _nap_long(e), e)), .Some(_) => i32(1), .None => i32(0)))
 );
 /// `p4`, the join window: the other operand completes at once, so the
 /// `select` has aborted its read and is JOINING it when the holder is
 /// aborted: the join future holds the read's handle as a capture.
-_join_window_holder :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32, Io)))(
+_join_window_holder :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => match(e.await(_sselect(_read_into(fd, buf, e), _ready_now(e), e)), .Some(_) => i32(1), .None => i32(0)))
 );
 /// `p5`: the holder awaits a scoped `timeout` of the read.
-_timeout_holder :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32, Io)))(
+_timeout_holder :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => match(e.await(_stimeout(_read_into(fd, buf, e), u64(1000), e)), .Some(_) => i32(1), .None => i32(0)))
 );
 /// The ruling's §4, item 2: the holder is aborted while it awaits the join of
 /// a child that is mid-read and was not aborted first.
-_joining_holder :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32, Io)))(
+_joining_holder :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
     h := e.spawn_scoped(_read_into(fd, buf, e));
     match(e.await(h.join(e)), .Some(n) => n, .None => i32(-1))
@@ -142,7 +142,7 @@ _joining_holder :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32, Io)))(
 );
 /// A handle captured by an `io.async` body that is aborted before it joins:
 /// the body is asleep when the holder is aborted.
-_captured_holder :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32, Io)))(
+_captured_holder :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
     h := e.spawn_scoped(_read_into(fd, buf, e));
     later := e.async({ h }(e2 : Io) => {
@@ -243,7 +243,7 @@ test("aborting a task whose io.async body holds a scoped handle and has not join
 /// as a task and aborts it; that task's walk drops the handle it captured,
 /// which aborts the child, and `timeout` resolves only once the read has
 /// retired. Data written into the pipe afterwards stays in the pipe.
-_timed_join_holder :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32, Io)))(
+_timed_join_holder :: (fn(fd : i32, buf : *u8, io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
     h := e.spawn_scoped(_read_into(fd, buf, e));
     match(e.await(timeout(h.join(e), Duration.from_millis(i64(5)), e)), .Ok(_) => i32(1), .Err(_) => i32(0))
@@ -301,12 +301,12 @@ test("a timeout of a scoped child's join retires the child's read before it reso
 /// writes into the reader's buffer, which the caller then frees and reuses.
 /// Run unsanitized: AddressSanitizer keeps a freed block out of reuse and
 /// cannot see a kernel write.
-_line_of :: (fn(r : &BufReader(TcpStream), io : Io) -> Impl(Future(bool, Io)))(
+_line_of :: (fn(r : &BufReader(TcpStream), io : Io) -> Impl(Future(bool)))(
   io.async({ r : &r.* }(e : Io) => {
-    match(e.await(r.read_line(e), e), .Ok(got) => got.is_some(), .Err(_) => false)
+    match(e.await(r.read_line(e)), .Ok(got) => got.is_some(), .Err(_) => false)
   })
 );
-_seven :: (fn(io : Io) -> Impl(Future(i32, Io)))(io.async((e : Io) => i32(7)));
+_seven :: (fn(io : Io) -> Impl(Future(i32)))(io.async((e : Io) => i32(7)));
 _filled :: (fn(n : usize) -> ArrayList(u8))({
   mut(b) := ArrayList(u8).with_capacity(n);
   (mut(i) : usize) = usize(0);
@@ -326,15 +326,15 @@ _not_filled :: (fn(b : &ArrayList(u8)) -> usize)({
   bad
 });
 _nested_select_read_does_not_write_after_select :: (fn(io : Io) -> unit)({
-  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io), io).expect("bind");
-  client := io.await(TcpStream.connect(listener.local_addr(), io), io).expect("connect");
-  server0 := io.await(listener.accept(io), io).expect("accept");
+  listener := io.await(TcpListener.bind(SocketAddr.loopback(u16(0)), io)).expect("bind");
+  client := io.await(TcpStream.connect(listener.local_addr(), io)).expect("connect");
+  server0 := io.await(listener.accept(io)).expect("accept");
   mut(server) := Option(TcpStream).Some(server0);
   (mut(total) : usize) = usize(0);
   (mut(k) : i32) = i32(0);
   while(k < i32(20), k = (k + i32(1)), {
     // 32 bytes, no newline: the line read would keep waiting.
-    _w := io.await(client.write_str("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", io), io).expect("write");
+    _w := io.await(client.write_str("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", io)).expect("write");
     io.await(yield_now(io));
     s := match(
       server.take(),
@@ -370,7 +370,7 @@ test("p1: a nested scoped select's aborted line read does not write into the fre
 });
 /// A scoped child borrows its parent's frame: it writes into a local the
 /// parent reads after the join.
-_fills :: (fn(cell : &RefCell(i32), io : Io) -> Impl(Future(unit, Io)))(
+_fills :: (fn(cell : &RefCell(i32), io : Io) -> Impl(Future(unit)))(
   io.async({ cell : &cell.* }(e : Io) => {
     e.await(yield_now(e));
     cell.with_mut(v => {
@@ -378,7 +378,7 @@ _fills :: (fn(cell : &RefCell(i32), io : Io) -> Impl(Future(unit, Io)))(
     });
   })
 );
-_borrowing_parent :: (fn(io : Io) -> Impl(Future(i32, Io)))(
+_borrowing_parent :: (fn(io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
     cell := RefCell(i32).new(i32(0));
     h := e.spawn_scoped(_fills(&cell, e));
@@ -392,13 +392,13 @@ test("a scoped child borrows a local of its parent's frame and is joined before 
 /// The places a scoped child borrows stay frozen while its handle, or the
 /// future its join makes, is live (rule 4), and are free after the join.
 _ScopedCounter :: struct(n : i32);
-_bump_counter :: (fn(c : &mut _ScopedCounter, io : Io) -> Impl(Future(unit, Io)))(
+_bump_counter :: (fn(c : &mut _ScopedCounter, io : Io) -> Impl(Future(unit)))(
   io.async({ c : &mut c.* }(e : Io) => {
     e.await(yield_now(e));
     c.n = (c.n + i32(1));
   })
 );
-_frozen_until_join :: (fn(io : Io) -> Impl(Future(i32, Io)))(
+_frozen_until_join :: (fn(io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
     mut(c) := _ScopedCounter(n : i32(0));
     h := e.spawn_scoped(_bump_counter(&mut c, e));
@@ -413,7 +413,7 @@ test("the places a scoped child borrows are free again after its join", {
 });
 /// A child aborted first and then joined reads `.None`; a finished one its
 /// value.
-_abort_then_join :: (fn(io : Io) -> Impl(Future(i32, Io)))(
+_abort_then_join :: (fn(io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
     fast := e.spawn_scoped(_ready_now(e));
     slow := e.spawn_scoped(_nap_long(e));
@@ -428,7 +428,7 @@ test("a scoped child aborted before its join reads .None; a finished one its val
 });
 /// The diagnostics (the AFA-4c ruling's D2 to D5).
 _maybe :: (fn(ok : bool) -> Result(i32, i32))(if(ok, Result(i32, i32).Ok(i32(1)), Result(i32, i32).Err(i32(0))));
-_escapes :: (fn(io : Io) -> Impl(Future(unit, Io)))(
+_escapes :: (fn(io : Io) -> Impl(Future(unit)))(
   io.async((e : Io) => {
     h := e.spawn_scoped(_ready_now(e));
     _r := e.await(h.join(e));
@@ -442,7 +442,7 @@ test("a scoped child's handle stays in its frame and is joined on every path", {
   }, "not inside an `io.async` body");
   // D2: returned.
   comptime_expect_error({
-    f :: (fn(io : Io) -> Impl(Future(unit, Io)))(
+    f :: (fn(io : Io) -> Impl(Future(unit)))(
       io.async((e : Io) => {
         h := e.spawn_scoped(_ready_now(e));
         hs := ArrayList(ScopedJoinHandle(i32)).new();
@@ -453,7 +453,7 @@ test("a scoped child's handle stays in its frame and is joined on every path", {
   }, "holds a `ScopedJoinHandle`");
   // Rule 4: the child's borrows stay frozen while its handle is live ...
   comptime_expect_error({
-    f :: (fn(io : Io) -> Impl(Future(i32, Io)))(
+    f :: (fn(io : Io) -> Impl(Future(i32)))(
       io.async((e : Io) => {
         mut(c) := _ScopedCounter(n : i32(0));
         h := e.spawn_scoped(_bump_counter(&mut c, e));
@@ -466,7 +466,7 @@ test("a scoped child's handle stays in its frame and is joined on every path", {
   }, "Cannot write `c.n` here");
   // ... and while the future its join makes is.
   comptime_expect_error({
-    f :: (fn(io : Io) -> Impl(Future(i32, Io)))(
+    f :: (fn(io : Io) -> Impl(Future(i32)))(
       io.async((e : Io) => {
         mut(c) := _ScopedCounter(n : i32(0));
         h := e.spawn_scoped(_bump_counter(&mut c, e));
@@ -480,7 +480,7 @@ test("a scoped child's handle stays in its frame and is joined on every path", {
   }, "Cannot write `c.n` here");
   // D3, at every kind of exit.
   comptime_expect_error({
-    f :: (fn(io : Io, early : bool) -> Impl(Future(i32, Io)))(
+    f :: (fn(io : Io, early : bool) -> Impl(Future(i32)))(
       io.async({ early }(e : Io) => {
         h := e.spawn_scoped(_ready_now(e));
         if(early, {
@@ -492,7 +492,7 @@ test("a scoped child's handle stays in its frame and is joined on every path", {
     io.await(f(io, false));
   }, "is still live at this `return`");
   comptime_expect_error({
-    f :: (fn(io : Io) -> Impl(Future(unit, Io)))(
+    f :: (fn(io : Io) -> Impl(Future(unit)))(
       io.async((e : Io) => {
         (mut(i) : i32) = i32(0);
         while(i < i32(3), {
@@ -508,7 +508,7 @@ test("a scoped child's handle stays in its frame and is joined on every path", {
     io.await(f(io));
   }, "is still live at this `break`");
   comptime_expect_error({
-    f :: (fn(io : Io) -> Impl(Future(unit, Io)))(
+    f :: (fn(io : Io) -> Impl(Future(unit)))(
       io.async((e : Io) => {
         (mut(i) : i32) = i32(0);
         while(i < i32(3), {
@@ -524,7 +524,7 @@ test("a scoped child's handle stays in its frame and is joined on every path", {
     io.await(f(io));
   }, "is still live at this `continue`");
   comptime_expect_error({
-    f :: (fn(io : Io, ok : bool) -> Impl(Future(Result(i32, i32), Io)))(
+    f :: (fn(io : Io, ok : bool) -> Impl(Future(Result(i32, i32))))(
       io.async({ ok }(e : Io) => {
         h := e.spawn_scoped(_ready_now(e));
         n := try(_maybe(ok));
@@ -535,7 +535,7 @@ test("a scoped child's handle stays in its frame and is joined on every path", {
     _r := io.await(f(io, true));
   }, "which may return here");
   comptime_expect_error({
-    f :: (fn(io : Io) -> Impl(Future(unit, Io)))(
+    f :: (fn(io : Io) -> Impl(Future(unit)))(
       io.async((e : Io) => {
         e.spawn_scoped(_ready_now(e));
       })
@@ -543,7 +543,7 @@ test("a scoped child's handle stays in its frame and is joined on every path", {
     io.await(f(io));
   }, "the end of this statement");
   comptime_expect_error({
-    f :: (fn(io : Io) -> Impl(Future(unit, Io)))(
+    f :: (fn(io : Io) -> Impl(Future(unit)))(
       io.async((e : Io) => {
         h := e.spawn_scoped(_ready_now(e));
       })
@@ -551,7 +551,7 @@ test("a scoped child's handle stays in its frame and is joined on every path", {
     io.await(f(io));
   }, "the end of its block");
   comptime_expect_error({
-    f :: (fn(io : Io) -> Impl(Future(unit, Io)))(
+    f :: (fn(io : Io) -> Impl(Future(unit)))(
       io.async((e : Io) => {
         h := e.spawn_scoped(_ready_now(e));
         j := h.join(e);
@@ -561,7 +561,7 @@ test("a scoped child's handle stays in its frame and is joined on every path", {
   }, "is dropped here without being awaited");
   // Rule 3: bound once.
   comptime_expect_error({
-    f :: (fn(io : Io) -> Impl(Future(unit, Io)))(
+    f :: (fn(io : Io) -> Impl(Future(unit)))(
       io.async((e : Io) => {
         mut(h) := e.spawn_scoped(_ready_now(e));
         h = e.spawn_scoped(_ready_now(e));
@@ -572,7 +572,7 @@ test("a scoped child's handle stays in its frame and is joined on every path", {
   }, "assigned to an existing place");
   // D2: boxed.
   comptime_expect_error({
-    f :: (fn(io : Io) -> Impl(Future(unit, Io)))(
+    f :: (fn(io : Io) -> Impl(Future(unit)))(
       io.async((e : Io) => {
         h := e.spawn_scoped(_ready_now(e));
         b := __yo_box_future_new(h.join(e));
@@ -586,7 +586,7 @@ test("a scoped child's handle stays in its frame and is joined on every path", {
 /// joined there. No drop of its handle is recorded for an effect escape,
 /// which no frame that holds one can take
 /// (issues/fixed/2026-12-05-a-scoped-handle-bound-in-a-nested-block-is-an-internal-compiler-error.md).
-_nested_scoped :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+_nested_scoped :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
   io.async({ n }(e : Io) => {
     (mut(acc) : i32) = i32(0);
     {
@@ -617,13 +617,13 @@ test("a scoped child bound in a nested block, a loop body or a cond arm is joine
 /// (plans/backlog/ALLOCATION_FREE_ASYNC.md, AFA-6). Rules 3 and 4 make one
 /// child of a site live at a time, so a site in a loop starts each
 /// iteration's child in the same field, after the previous one was joined.
-_after_yield :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+_after_yield :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
   io.async({ n }(e : Io) => {
     e.await(yield_now(e));
     n
   })
 );
-_scoped_in_loop :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+_scoped_in_loop :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
   io.async({ n }(e : Io) => {
     (mut(acc) : i32) = i32(0);
     (mut(i) : i32) = i32(0);
@@ -642,10 +642,10 @@ test("a scoped child started in a loop reuses the frame's field for each iterati
 /// it. It reads Aborting until that resume has released it, so its join, and
 /// an abort walk that drops its handle, resume only after the release: its
 /// bytes are the parent frame's.
-_boxed_nap :: (fn(io : Io) -> Impl(Future(i32, Io)))(
+_boxed_nap :: (fn(io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => e.await(__yo_box_future_new(_nap_long(e))))
 );
-_abort_boxed_then_join :: (fn(io : Io) -> Impl(Future(i32, Io)))(
+_abort_boxed_then_join :: (fn(io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
     h := e.spawn_scoped(_boxed_nap(e));
     h.abort();
@@ -655,7 +655,7 @@ _abort_boxed_then_join :: (fn(io : Io) -> Impl(Future(i32, Io)))(
 test("an aborted scoped child that is owed a resume is joined once it is released", {
   assert(io.await(_abort_boxed_then_join(io)) == i32(-1), "the child was aborted");
 });
-_boxed_nap_holder :: (fn(io : Io) -> Impl(Future(i32, Io)))(
+_boxed_nap_holder :: (fn(io : Io) -> Impl(Future(i32)))(
   io.async((e : Io) => {
     h := e.spawn_scoped(_boxed_nap(e));
     match(e.await(h.join(e)), .Some(v) => v, .None => i32(-1))
@@ -670,7 +670,7 @@ test("an aborted parent's walk waits until the scoped child it aborts is release
 /// A scoped child whose future is its parent's own instance cannot be a
 /// field of the parent's frame (that frame would contain itself): it starts
 /// as its own block.
-_scoped_countdown :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
+_scoped_countdown :: (fn(n : i32, io : Io) -> Impl(Future(i32)))(
   io.async({ n }(e : Io) => cond(
     (n <= i32(0)) => i32(0),
     true => {
