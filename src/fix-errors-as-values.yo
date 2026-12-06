@@ -55,7 +55,7 @@
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
 { println } :: import("std/fmt");
-{ Exception, IoExn } :: import("std/error");
+{ AnyError, Exception, IoExn } :: import("std/error");
 { Path } :: import("std/path");
 { read, write_string } :: import("std/fs/file");
 { Token, TokenKind } :: import("./token.yo");
@@ -1807,7 +1807,7 @@ _ev_state_for :: (fn(f : &_EvFile, st : &mut _EvState) -> unit)({
 /// Returns the files it rewrote (the caller formats them), or throws after
 /// printing what it could not do.
 run_fix_errors_as_values :: (
-  fn(convert_files : &ArrayList(String), caller_files : &ArrayList(String), dry_run : bool, io : Io, exn : Exception) -> ArrayList(String)
+  fn(convert_files : &ArrayList(String), caller_files : &ArrayList(String), dry_run : bool, io : Io) -> Result(ArrayList(String), AnyError)
 )({
   mut(all) := ArrayList(String).new();
   (mut(ci) : usize) = usize(0);
@@ -1825,13 +1825,13 @@ run_fix_errors_as_values :: (
   table := expr_info_table_new();
   mm_set_shared_expr_info_table(&table);
   mm_keep_module_asts();
-  if(!mm_preload_prelude(std_path.clone(), false, io, exn), {
-    exn.throw(dyn(Box.new(`fix: could not load the prelude from ${std_path}`)));
+  if(!try(mm_preload_prelude(std_path.clone(), false, io)), {
+    return(.Err(dyn(Box.new(`fix: could not load the prelude from ${std_path}`))));
   });
   (mut(n_failed) : usize) = usize(0);
   (mut(li) : usize) = usize(0);
   while(li < all.len(), li = (li + usize(1)), {
-    outcome := mm_load_file(all(li).clone(), std_path.clone(), false, io, exn);
+    outcome := try(mm_load_file(all(li).clone(), std_path.clone(), false, io));
     if(!outcome.ok, {
       n_failed = (n_failed + usize(1));
       println(`fix: errors-as-values: ${all(li)} does not evaluate; run \`yo check ${all(li)}\` first`);
@@ -1839,7 +1839,7 @@ run_fix_errors_as_values :: (
     });
   });
   if(n_failed > usize(0), {
-    exn.throw(dyn(Box.new(`fix: ${n_failed.to_string()} file(s) do not evaluate; nothing was rewritten`)));
+    return(.Err(dyn(Box.new(`fix: ${n_failed.to_string()} file(s) do not evaluate; nothing was rewritten`))));
   });
   // Read, lex and resolve each file.
   mut(files) := ArrayList(_EvFile).new();
@@ -1847,8 +1847,8 @@ run_fix_errors_as_values :: (
   (mut(fi) : usize) = usize(0);
   while(fi < all.len(), fi = (fi + usize(1)), {
     abs := _ev_canon(&all(fi), &std_path);
-    src := String.from_bytes(match(io.await(read(Path.new(abs.clone()), io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err)))));
-    toks := match(_ev_lex(&src, &abs), .Some(t) => t, .None => exn.throw(dyn(Box.new(`fix: ${all(fi)} does not lex`))));
+    src := String.from_bytes(match(io.await(read(Path.new(abs.clone()), io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err))))));
+    toks := match(_ev_lex(&src, &abs), .Some(t) => t, .None => return(.Err(dyn(Box.new(`fix: ${all(fi)} does not lex`)))));
     mut(calls) := HashMap(usize, String).new();
     match(
       mm_kept_module_ast(&abs),
@@ -1960,7 +1960,7 @@ run_fix_errors_as_values :: (
         st.reports.push(`fix: errors-as-values: ${st.path}: ${dropped.to_string()} overlapping edit(s) dropped; review this file by hand`);
       });
       if(!dry_run, {
-        match(io.await(write_string(Path.new(st.path.clone()), &out, io)), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
+        match(io.await(write_string(Path.new(st.path.clone()), &out, io)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
       });
       rewritten.push(st.path.clone());
     });
@@ -1989,8 +1989,8 @@ run_fix_errors_as_values :: (
     `fix: errors-as-values: ${verb} ${st.defs.len().to_string()} definition(s) (${n_fallible.to_string()} now return a Result, ${n_adapter.to_string()} with the adapter), ${skipped.len().to_string()} left as they are; ${n_edits.to_string()} edit(s) in ${rewritten.len().to_string()} file(s)`
   );
   if(st.reports.len() > usize(0), {
-    exn.throw(dyn(Box.new(`fix: errors-as-values: ${st.reports.len().to_string()} site(s) need a hand edit; see above`)));
+    return(.Err(dyn(Box.new(`fix: errors-as-values: ${st.reports.len().to_string()} site(s) need a hand edit; see above`))));
   });
-  rewritten
+  .Ok(rewritten)
 });
 export(run_fix_errors_as_values);

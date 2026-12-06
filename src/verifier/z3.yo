@@ -34,7 +34,7 @@ pragma(Pragma.AllowUnsafe);
 { eprintln } :: import("std/fmt");
 { ArrayList } :: import("std/collections/array-list");
 { env, temp_dir } :: import("std/env");
-{ Exception, IoExn } :: import("std/error");
+{ AnyError, Exception, IoExn } :: import("std/error");
 { FetchOptions, fetch_with } :: import("std/http/client");
 { Command } :: import("std/process/command");
 { host_target, is_target_windows, is_target_linux, is_target_macos, arch_triple_str } :: import("../target.yo");
@@ -377,16 +377,16 @@ report_solver_unavailable :: (fn(line : &String) -> unit)({
 /// sync form): straight-line awaits on String values, the shape of
 /// `src/version-cache.yo`'s release fetch.
 fetch_z3_release :: (
-  fn(yo_version : &String, io : Io) -> Impl(Future(Result(String, String), IoExn))
+  fn(yo_version : &String, io : Io) -> Impl(Future(Result(Result(String, String), AnyError), Io))
 )({
   owned_version := yo_version.clone();
-  io.async((e : IoExn) => {
+  io.async((e : Io) => {
     triple := z3_host_triple();
     if(triple.len() == usize(0), {
-      return(Result(String, String).Err(`no Yo release publishes a Z3 build for this host (${host_target().triple})`));
+      return(.Ok(Result(String, String).Err(`no Yo release publishes a Z3 build for this host (${host_target().triple})`)));
     });
     if(!tls_available(), {
-      return(Result(String, String).Err(String.from("TLS is unavailable in this build, and the download needs HTTPS")));
+      return(.Ok(Result(String, String).Err(String.from("TLS is unavailable in this build, and the download needs HTTPS"))));
     });
     root := z3_solvers_root();
     _z3_ensure_dir_sync(&root);
@@ -396,12 +396,12 @@ fetch_z3_release :: (
     opts = opts.with_header(`User-Agent`, `yo-verifier`);
     opts = opts.with_max_redirects(usize(5));
     opts = opts.with_max_response_bytes(usize(268435456));
-    resp := match(e.io.await(fetch_with(url.clone(), &opts, e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(err));
+    resp := match(e.await(fetch_with(url.clone(), &opts, e)), .Ok(v) => v, .Err(err) => return(.Err(err)));
     if(resp.status.is_error(), {
-      return(Result(String, String).Err(`HTTP ${resp.status.to_string()} fetching ${url}`));
+      return(.Ok(Result(String, String).Err(`HTTP ${resp.status.to_string()} fetching ${url}`)));
     });
     if(!_z3_write_file_sync(archive.clone(), &resp.body), {
-      return(Result(String, String).Err(`could not write ${archive}`));
+      return(.Ok(Result(String, String).Err(`could not write ${archive}`)));
     });
     // The archive's one top-level directory is `z3-<pin>-<triple>/`, so it
     // unpacks straight into the solvers root.
@@ -410,47 +410,47 @@ fetch_z3_release :: (
     tc = tc.arg(archive.clone());
     tc = tc.arg(String.from("-C"));
     tc = tc.arg(root.clone());
-    tout := match(e.io.await(tc.output(e.io)), .Ok(v) => v, .Err(err) => e.exn.throw(dyn(Box.new(err))));
+    tout := match(e.await(tc.output(e)), .Ok(v) => v, .Err(err) => return(.Err(dyn(Box.new(err)))));
     _z3_unlink_sync(archive.clone());
     if(!tout.status.success(), {
-      return(Result(String, String).Err(`'tar' could not unpack ${url}`));
+      return(.Ok(Result(String, String).Err(`'tar' could not unpack ${url}`)));
     });
     forget_solver_probe();
     // Another release's asset may carry another pin (`yo version install`):
     // it unpacked under its own `z3-<pin>-<triple>/`, which is where that
     // release's compiler looks.
     if(owned_version != CURRENT_YO_VERSION, {
-      return(Result(String, String).Ok(root));
+      return(.Ok(Result(String, String).Ok(root)));
     });
     bin := z3_binary_path();
     if(!_z3_exists_sync(bin.clone()), {
-      return(Result(String, String).Err(`${url} does not hold ${bin}`));
+      return(.Ok(Result(String, String).Err(`${url} does not hold ${bin}`)));
     });
-    Result(String, String).Ok(bin)
+    .Ok(Result(String, String).Ok(bin))
   })
 });
 /// `fetch_z3_release` as a task with its own swallow handler, so a transport
 /// failure reads as `.Err` instead of failing the caller (`yo build`'s
 /// first-need fetch and `yo version install` must not fail over the solver).
 _z3_fetch_task :: (
-  fn(sink(version) : String, io : Io) -> Impl(Future(Result(String, String), IoExn))
+  fn(sink(version) : String, io : Io) -> Impl(Future(Result(String, String), Io))
 )(
-  io.async((e : IoExn) => {
+  io.async((e : Io) => {
     // The unwind payload must match the future's payload type (see
     // `_git_output_task` in src/build-runner.yo); the task aborts either way.
-    swallow := Exception(throw : (_e -> unwind(Result(String, String).Err(String.new()))));
-    e.io.await(fetch_z3_release(&version, e.io), IoExn(io : e.io, exn : swallow))
+    
+    match(e.await(fetch_z3_release(&version, e), e), .Ok(v) => v, .Err(_e) => return(Result(String, String).Err(String.new())))
   })
 );
 try_fetch_z3_release :: (
-  fn(yo_version : &String, io : Io) -> Impl(Future(Result(String, String), IoExn))
+  fn(yo_version : &String, io : Io) -> Impl(Future(Result(String, String), Io))
 )({
   owned_version := yo_version.clone();
-  io.async((e : IoExn) => {
+  io.async((e : Io) => {
     url := z3_release_asset_url(&owned_version);
     // Spawned and JOINED: `join` reads the task's abort as `.None`.
-    t := e.io.spawn(_z3_fetch_task(owned_version.clone(), e.io), e);
-    out_opt := e.io.await(t.join(e.io));
+    t := e.spawn(_z3_fetch_task(owned_version.clone(), e), e);
+    out_opt := e.await(t.join(e));
     match(
       out_opt,
       .Some(r) => r,
@@ -461,26 +461,25 @@ try_fetch_z3_release :: (
 /// Resolve the solver for `yo verify`: discovery first, then this compiler's
 /// own release asset.
 ensure_z3 :: (
-  fn(io : Io, exn : Exception) -> Impl(Future(String, IoExn))
+  fn(io : Io) -> Impl(Future(Result(String, AnyError), Io))
 )(
-  io.async((e : IoExn) => {
+  io.async((e : Io) => {
     found := discover_z3();
     match(
       found,
       .Some(p) => {
-        return(p);
+        return(.Ok(p));
       },
       .None => ()
     );
     version := String.from(CURRENT_YO_VERSION);
     eprintln(`verify: fetching Z3 ${Z3_VERSION} from ${z3_release_asset_url(&version)}`);
-    fetched := e.io.await(fetch_z3_release(&version, e.io), e);
+    fetched := try(e.await(fetch_z3_release(&version, e), e));
     match(
       fetched,
-      .Ok(p) => p,
+      .Ok(p) => .Ok(p),
       .Err(why) => {
-        e.exn.throw(dyn(Box.new(`verify: could not fetch Z3 ${Z3_VERSION}: ${why}. Set YO_Z3_PATH to an existing z3 binary.`)));
-        String.new()
+        return(.Err(dyn(Box.new(`verify: could not fetch Z3 ${Z3_VERSION}: ${why}. Set YO_Z3_PATH to an existing z3 binary.`))))
       }
     )
   })

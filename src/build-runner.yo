@@ -604,13 +604,13 @@ _evaluate_dependency_build_file :: (
   owned_dep_name := dep_name.clone();
   owned_defines := defines.clone();
   io.async((e : Io) => {
-    e_exn := Exception(throw : (err -> unwind(.Err(err))));
+    
     mut(scratch) := BuildRegistry.new();
     scratch.cli_options = _namespaced_defines(owned_dep_name.clone(), &owned_defines);
     dep_manifest_opt := try(project_manifest(owned_dep_dir.clone()));
     scratch.manifest_fields = _manifest_fields(&dep_manifest_opt);
     saved := swap_build_registry(scratch);
-    outcome := mm_load_yo_file(owned_build_file.clone(), e, e_exn);
+    outcome := match(mm_load_yo_file(owned_build_file.clone(), e), .Ok(v) => v, .Err(err) => return(.Err(err)));
     load_error := _take_load_error();
     evaluated := restore_build_registry(saved);
     if(!outcome.ok, {
@@ -1543,7 +1543,7 @@ _fetch_solver_on_first_need :: (fn(offline : bool, io : Io) -> Impl(Future(Resul
     });
     version := String.from(CURRENT_YO_VERSION);
     eprintln(`verify: fetching Z3 ${Z3_VERSION} from ${z3_release_asset_url(&version)}`);
-    fetched := e.await(try_fetch_z3_release(&version, e), e_bundle);
+    fetched := e.await(try_fetch_z3_release(&version, e), e_bundle.io);
     match(
       fetched,
       .Ok(path) => eprintln(`verify: installed ${path}; the next build proves these modules`),
@@ -3309,14 +3309,14 @@ evaluate_build_file :: (
   owned_defines := defines.clone();
   owned_manifest_opt := manifest_opt.clone();
   io.async({ owned_manifest_opt, owned_build_file, owned_defines }(e : Io) => {
-    e_exn := Exception(throw : (err -> unwind(.Err(err))));
+    
     clear_build_registry();
     // Seed `-Dname=value` overrides BEFORE evaluating: `build.option(...)`
     // reads `cli_options` at evaluation time and returns the override in place
     // of its declared default. The manifest's `[package]` table goes in the
     // same way — `build.manifest.name` reads it during evaluation.
     seed_build_registry(owned_defines.clone(), _manifest_fields(&owned_manifest_opt));
-    outcome := mm_load_yo_file(&owned_build_file, e, e_exn);
+    outcome := match(mm_load_yo_file(&owned_build_file, e), .Ok(v) => v, .Err(err) => return(.Err(err)));
     load_error := _take_load_error();
     // No `mm_reset()` here: the caller resets once, after the manifest's
     // import roots are resolved. Re-loading the prelude after a reset
