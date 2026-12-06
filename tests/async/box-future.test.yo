@@ -107,7 +107,10 @@ test("a box of a box takes no alloc", {
   assert(true, "rejected at check time");
 });
 /// A box holds a future that borrows nothing: `BoxFuture(T)` has no origin,
-/// so a borrowing future stays where it is made (E0909).
+/// so a borrowing future stays where it is made (E0909), rejected as a box
+/// rejects ("cannot be boxed"); a future that holds a scoped task's handle is
+/// rejected the same way (tests/async/scoped-child.test.yo, the AFA-4c
+/// ruling's D2).
 _bump :: (fn(c : &mut i32, io : Io) -> Impl(Future(i32)))(
   io.async({ c : &mut c.* }(io : Io) => {
     io.await(sleep(Duration.from_millis(i64(1)), io));
@@ -117,7 +120,7 @@ _bump :: (fn(c : &mut i32, io : Io) -> Impl(Future(i32)))(
 );
 test("a box holds no borrowing future", {
   mut(x) := i32(1);
-  comptime_expect_error(BoxFuture.new(_bump(&mut x, io)), "cannot be spawned or moved into a by-value parameter");
+  comptime_expect_error(BoxFuture.new(_bump(&mut x, io)), "cannot be boxed (a borrowing future is awaited where it is made)");
   assert(io.await(_bump(&mut x, io)) == i32(2), "awaited where it is made");
 });
 /// The repairs of the slot rejections (E0630–E0632, E0936): a recursive call
