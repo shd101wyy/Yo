@@ -1,0 +1,131 @@
+//! `CAllocator`: the C library's own heap (`malloc`, `realloc`, `free`) as an
+//! `Allocator` value, whatever allocator the program was built with.
+//!
+//! ```yo
+//! { CAllocator } :: import("std/heap/system");
+//! main :: (fn() -> unit)({
+//!   a := CAllocator.allocator();
+//!   b := Box.new(i32(7), alloc : .Some(a)); // a cell on the C heap
+//!   consume(b.*);
+//! });
+//! export(main);
+//! ```
+//!
+//! - **libc, whatever `--allocator` says.** Under `--allocator fixed` and
+//!   `--allocator mimalloc` the global allocator is not the C library's heap:
+//!   the first is one region with a size fixed at build time, the second is
+//!   mimalloc. This allocator reaches libc all the same, so it is the way to
+//!   place a block outside the fixed region.
+//! - **A block carries the owner prefix**, as every `Allocator` block does:
+//!   the pointer handed out is `max(16, align)` bytes past the block libc
+//!   allocated, and the block comes back here when it is released. A buffer
+//!   a C library will `free` itself, or one it `malloc`ed, is exchanged with
+//!   `std/libc`'s `malloc` and `free` directly: those give and take libc's
+//!   own pointer.
+//! - **Two families, as for the global allocator.** An alignment of 16 or
+//!   less takes the plain family (`malloc`, `realloc`, `free`); a larger one
+//!   takes the aligned family (C11 `aligned_alloc` with the size rounded up
+//!   to the alignment, the CRT's `_aligned_malloc` on Windows), which is
+//!   never handed to `realloc`.
+//! - **Thread-safe.** libc's allocation functions are.
+pragma(Pragma.AllowUnsafe);
+{ AllocOps, ALLOC_PREFIX_SIZE } :: import("../allocator");
+{ SIZE_MAX } :: import("../libc/stdint");
+{ memcpy } :: import("../libc/string");
+{ platform, Platform } :: import("../process");
+libc :: import("../libc/stdlib");
+// The C library's calls are `unsafe` at the call site, like any C function.
+// A block of `size` bytes aligned to `align` (a power of two above 16) from
+// the C library's aligned family, or `.None` when the rounding would
+// overflow.
+_c_aligned_alloc :: (fn(align : usize, size : usize) -> ?*void)(
+  cond(
+    (size > (SIZE_MAX - (align - usize(1)))) => .None,
+    true => {
+      rounded := ((((size + align) - usize(1)) / align) * align);
+      cond(
+        (platform == Platform.Windows) => {
+          { _aligned_malloc } :: import("../libc/windows");
+          unsafe(_aligned_malloc(rounded, align))
+        },
+        true => unsafe(libc.aligned_alloc(align, rounded))
+      )
+    }
+  )
+);
+// Release a block of the aligned family.
+_c_aligned_free :: (fn(p : *void) -> unit)(
+  cond(
+    (platform == Platform.Windows) => {
+      { _aligned_free } :: import("../libc/windows");
+      unsafe(_aligned_free(.Some(p)))
+    },
+    true => unsafe(libc.free(.Some(p)))
+  )
+);
+_c_alloc :: (fn(size : usize, align : usize) -> ?*void)(
+  cond(
+    (align <= ALLOC_PREFIX_SIZE) => unsafe(libc.malloc(size)),
+    true => _c_aligned_alloc(align, size)
+  )
+);
+_c_realloc :: (fn(ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(
+  match(
+    ptr,
+    .None => _c_alloc(new_size, align),
+    .Some(p) => cond(
+      (align <= ALLOC_PREFIX_SIZE) => unsafe(libc.realloc(ptr, new_size)),
+      // The aligned family is never handed to `realloc`, which may return a
+      // block without the alignment: the block moves by hand.
+      true => match(
+        _c_aligned_alloc(align, new_size),
+        .Some(q) => {
+          n := cond((old_size < new_size) => old_size, true => new_size);
+          // SAFETY: `p` holds `old_size` bytes and `q` `new_size`; they are
+          // distinct blocks.
+          unsafe(memcpy(q, p, n));
+          _c_aligned_free(p);
+          .Some(q)
+        },
+        .None => .None
+      )
+    )
+  )
+);
+_c_free :: (fn(ptr : ?*void, size : usize, align : usize) -> unit)(
+  match(
+    ptr,
+    .Some(p) => cond(
+      (align <= ALLOC_PREFIX_SIZE) => unsafe(libc.free(ptr)),
+      true => _c_aligned_free(p)
+    ),
+    .None => ()
+  )
+);
+/// The C library's heap as an allocator. It has no state: `allocator()` is
+/// its only member. See the module notes.
+CAllocator :: struct();
+impl(
+  CAllocator,
+  AllocOps(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)(_c_alloc(size, align)),
+    realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(
+      _c_realloc(ptr, old_size, new_size, align)
+    ),
+    free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)(_c_free(ptr, size, align))
+  )
+);
+// SAFETY: libc's allocation functions are thread-safe, and the kind has no
+// state. This is what lets the safe door build the value (T7,
+// plans/backlog/ZIG_STYLE_ALLOCATORS.md §8.3).
+impl(CAllocator, Sync());
+// The state the value is built over: a module-level binding, so it lives as
+// long as the program and the compiler can check that at `Allocator.from`.
+_STATE := CAllocator();
+impl(
+  CAllocator,
+  /// The C library's heap as an `Allocator` value, for `alloc : .Some(a)`.
+  /// Every call gives the same allocator: the values are `same`.
+  allocator : (fn() -> Allocator)(Allocator.from(&_STATE))
+);
+export(CAllocator);

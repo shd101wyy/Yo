@@ -1,0 +1,50 @@
+// CAllocator's rows: blocks come from the C library's heap, in both of its
+// families, and go back to it.
+pragma(Pragma.AllowUnsafe);
+{ assert } :: import("../assert");
+{ ArrayList } :: import("../collections/array-list");
+libc :: import("../libc/stdlib");
+{ CAllocator } :: import("./system");
+_address :: (fn(p : *u8) -> usize)(unsafe(unsafe.cast(&p, usize)));
+test("the value is one allocator, and a block is the C library's own: libc's free takes it", {
+  a := CAllocator.allocator();
+  assert(a.same(CAllocator.allocator()), "every call gives the same allocator");
+  p := a.alloc(usize(100), usize(16)).unwrap();
+  unsafe((*u8)(p).* = u8(5));
+  assert(unsafe((*u8)(p).*) == u8(5), "writable");
+  // The block behind the owner prefix is the pointer libc allocated.
+  raw := unsafe(((*u8)(p)).sub(usize(16)));
+  unsafe(libc.free(.Some((*void)(raw))));
+});
+test("a larger alignment takes the C library's aligned family and comes back through it", {
+  a := CAllocator.allocator();
+  p := a.alloc(usize(100), usize(4096)).unwrap();
+  raw := unsafe(((*u8)(p)).sub(usize(4096)));
+  assert((_address(raw) % usize(4096)) == usize(0), "the block is aligned to 4096");
+  unsafe((*u8)(p).* = u8(6));
+  Allocator.free(.Some(p), usize(100), usize(4096));
+});
+test("realloc keeps the bytes in both directions, and moves a block of the aligned family by hand", {
+  a := CAllocator.allocator();
+  p := a.alloc(usize(16), usize(16)).unwrap();
+  unsafe((*u8)(p).* = u8(7));
+  grown := Allocator.realloc(p, usize(16), usize(4096), usize(16)).unwrap();
+  assert(unsafe((*u8)(grown).*) == u8(7), "grown");
+  shrunk := Allocator.realloc(grown, usize(4096), usize(8), usize(16)).unwrap();
+  assert(unsafe((*u8)(shrunk).*) == u8(7), "shrunk");
+  Allocator.free(.Some(shrunk), usize(8), usize(16));
+  q := a.alloc(usize(16), usize(4096)).unwrap();
+  unsafe((*u8)(q).* = u8(8));
+  bigger := Allocator.realloc(q, usize(16), usize(8192), usize(4096)).unwrap();
+  assert((unsafe((*u8)(bigger).*) == u8(8)) && ((_address(unsafe(((*u8)(bigger)).sub(usize(4096)))) % usize(4096)) == usize(0)), "moved, aligned, bytes kept");
+  Allocator.free(.Some(bigger), usize(8192), usize(4096));
+});
+test("values are placed in it, from the same calls a safe file makes", {
+  a := CAllocator.allocator();
+  {
+    b := Box.new(i32(7), alloc : .Some(a));
+    mut(xs) := ArrayList(i32).new(alloc : .Some(a));
+    xs.push(b.*);
+    assert(xs.get(usize(0)).unwrap_or(i32(0)) == i32(7), "a box and a list on the C heap");
+  };
+});
