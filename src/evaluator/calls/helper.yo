@@ -8093,6 +8093,19 @@ _impl_fn_callee_result :: (fn(callee_ty : &TypeValue, declared : &TypeValue) -> 
     .None => Rc.clone(declared)
   )
 });
+/// The prelude's `Io` struct type, as `env` binds the name; unit when the name
+/// is not bound (a bundle is then never taken for it).
+_prelude_io_type :: (fn(env : &Environment) -> TypeValue)({
+  match(
+    get_variables_from_env(env, &String.from("Io")).last_cloned(),
+    .Some(pit_v) => match(
+      pit_v.*.value().get(usize(0)),
+      .Some(Rc(.TypeVal(pit_ty))) => Rc.clone(pit_ty),
+      _ => t_unit()
+    ),
+    .None => t_unit()
+  )
+});
 try_to_call_function_with_arguments :: (
   fn(
     func_val : &Option(EvalValue),
@@ -9653,6 +9666,9 @@ try_to_call_function_with_arguments :: (
       // are top-level structs, they must share the struct id or the exact
       // field-label list (an anonymous `{ io, exn }` record has IoExn's
       // layout and stays legal, per std/error's documented construction).
+      // A `Future(T)` names no bundle: its row is `Io` (the E-6 ruling), so
+      // the bundle it reads is the prelude's `Io`, and the check is the same
+      // (issues/fixed/2026-12-06-a-future-t-awaited-with-a-struct-bundle-is-accepted-and-segfaults.md).
       // Non-struct/unresolved sides skip — def-time generic bodies re-check
       // at each concrete call.
       if((is_io_await_call(expr) || is_io_task_start_call(expr)) && (arg_vals.len() >= usize(2)), {
@@ -9662,8 +9678,8 @@ try_to_call_function_with_arguments :: (
           extract_future_trait_from_type(&ebc_fut_ty),
           .Some(ebc_ft) => match(
             ebc_ft,
-            Rc(.FutureTraitT({ effect_types : ebc_ets })) => if(ebc_ets.len() == usize(1), {
-              ebc_te := match(ebc_ets.get(usize(0)), .Some(ebc_t0) => ebc_t0, .None => t_unit());
+            Rc(.FutureTraitT({ effect_types : ebc_ets })) => if((ebc_ets.len() == usize(1)) || (ebc_ets.len() == usize(0)), {
+              ebc_te := match(ebc_ets.get(usize(0)), .Some(ebc_t0) => ebc_t0, .None => _prelude_io_type(caller_env));
               match(
                 &ebc_te,
                 Rc(.Struct({ id : ebc_tid, field_labels : ebc_tlabels, field_types : ebc_ttypes })) => match(
