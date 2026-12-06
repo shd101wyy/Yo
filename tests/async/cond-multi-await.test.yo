@@ -10,39 +10,39 @@ pragma(Pragma.SkipWasm32Emscripten); // uses the async runtime end-to-end
 pragma(Pragma.SkipWasm32Wasi);
 pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
-{ Exception, IoExn } :: import("std/error");
+
 { yield_now } :: import("std/async/waker");
 
 Wrap :: struct(v : i32);
-_mk_i32 :: (fn(io : Io) -> Impl(Future(i32, IoExn)))(
+_mk_i32 :: (fn(io : Io) -> Impl(Future(i32)))(
   io.async((io2 : Io) => {
     return(i32(7));
   })
 );
-_mk_wrap :: (fn(io : Io) -> Impl(Future(Wrap, IoExn)))(
+_mk_wrap :: (fn(io : Io) -> Impl(Future(Wrap)))(
   io.async((io2 : Io) => {
     return(Wrap(v : i32(42)));
   })
 );
-_mk_other :: (fn(io : Io) -> Impl(Future(i32, IoExn)))(
+_mk_other :: (fn(io : Io) -> Impl(Future(i32)))(
   io.async((io2 : Io) => {
     return(i32(3));
   })
 );
 // The two arms await differently-shaped futures at position 1 (i32 vs Wrap),
 // and each USES its second await's result.
-_run :: (fn(flag : bool, io : Io) -> Impl(Future(i32, IoExn)))(
-  io.async(e => {
+_run :: (fn(flag : bool, io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
     (mut(out) : i32) = i32(0);
     cond(
       flag => {
-        a := e.io.await(_mk_i32(e.io), e);
-        b := e.io.await(_mk_other(e.io), e);
+        a := io.await(_mk_i32(io));
+        b := io.await(_mk_other(io));
         out = (a + b); // uses the second await (b)
       },
       true => {
-        n := e.io.await(_mk_i32(e.io), e);
-        w := e.io.await(_mk_wrap(e.io), e);
+        n := io.await(_mk_i32(io));
+        w := io.await(_mk_wrap(io));
         out = (n + w.v); // uses the second await (w) — the crash site
       }
     );
@@ -51,20 +51,11 @@ _run :: (fn(flag : bool, io : Io) -> Impl(Future(i32, IoExn)))(
 );
 
 test("second await result is stored in each differently-shaped cond arm", {
-  exn := Exception(
-    throw : (
-      _err -> {
-        assert(false, "unexpected");
-        unwind(());
-      }
-    )
-  );
-  e := IoExn(io : io, exn : exn);
   // The Wrap arm: n(7) + w.v(42) = 49 — used to SIGSEGV (w null).
-  r_http := io.await(_run(false, io), e);
+  r_http := io.await(_run(false, io));
   assert(r_http == i32(49), "Wrap-arm second await (w.v) read correctly");
   // The i32 arm: a(7) + b(3) = 10.
-  r_https := io.await(_run(true, io), e);
+  r_https := io.await(_run(true, io));
   assert(r_https == i32(10), "i32-arm second await (b) read correctly");
 });
 // An await as the CONDITION of a later `cond` arm, with a record local held
@@ -78,24 +69,16 @@ _ready_after_yield :: (fn(io : Io) -> Impl(Future(bool)))(
     true
   })
 );
-_later_arm_await :: (fn(io : Io) -> Impl(Future(i32, IoExn)))(
-  io.async((e : IoExn) => {
+_later_arm_await :: (fn(io : Io) -> Impl(Future(i32)))(
+  io.async((io : Io) => {
     b := _ArmBox(v : i32(7));
     cond(
       runtime(false) => i32(0),
-      e.io.await(_ready_after_yield(e.io)) => b.v,
+      io.await(_ready_after_yield(io)) => b.v,
       true => i32(-1)
     )
   })
 );
 test("an await as a later cond arm's condition, with a record local held across it", {
-  exn := Exception(
-    throw : (
-      _err -> {
-        assert(false, "unexpected");
-        unwind(());
-      }
-    )
-  );
-  assert(io.await(_later_arm_await(io), IoExn(io : io, exn : exn)) == i32(7), "the arm reads the box after the await");
+  assert(io.await(_later_arm_await(io)) == i32(7), "the arm reads the box after the await");
 });

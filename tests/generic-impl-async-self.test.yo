@@ -7,22 +7,22 @@
 // def-era `void*` fields. A NON-generic implementor of the same trait was fine.
 // See issues/fixed/generic-implementor-async-method-awaiting-self-emits-uncompilable-c.md.
 { assert } :: import("std/assert");
-{ IoExn, Exception } :: import("std/error");
+
 { IoError } :: import("std/sys/errors");
 AR :: trait(
-  read : (fn(self : &Self, io : Io) -> Impl(Future(usize, IoExn))),
-  twice : (fn(self : &Self, io : Io) -> Impl(Future(usize, IoExn)))
+  read : (fn(self : &Self, io : Io) -> Impl(Future(usize))),
+  twice : (fn(self : &Self, io : Io) -> Impl(Future(usize)))
 );
 // Trait with a `?=` default of the same awaiting shape (the C16 fix covers the
 // default materialization; this file covers it on a GENERIC implementor).
 ARD :: trait(
-  read_d : (fn(self : &Self, io : Io) -> Impl(Future(usize, IoExn))),
-  (twice_d : (fn(self : &Self, io : Io) -> Impl(Future(usize, IoExn)))) ?=
+  read_d : (fn(self : &Self, io : Io) -> Impl(Future(usize))),
+  (twice_d : (fn(self : &Self, io : Io) -> Impl(Future(usize)))) ?=
     (
       (self, io) ->
-        io.async(e => {
-          a := e.io.await(Self.read_d(self, io), e);
-          b := e.io.await(Self.read_d(self, io), e);
+        io.async((io : Io) => {
+          a := io.await(Self.read_d(self, io));
+          b := io.await(Self.read_d(self, io));
           a + b
         })
     )
@@ -35,11 +35,11 @@ impl(
   generic(T : Type),
   Wrap(T),
   AR(
-    read : (fn(self : &Self, io : Io) -> Impl(Future(usize, IoExn)))(io.async(e => usize(5))),
-    twice : (fn(self : &Self, io : Io) -> Impl(Future(usize, IoExn)))(
-      io.async(e => {
-        a := e.io.await(Self.read(self, io), e);
-        b := e.io.await(Self.read(self, io), e);
+    read : (fn(self : &Self, io : Io) -> Impl(Future(usize)))(io.async(e => usize(5))),
+    twice : (fn(self : &Self, io : Io) -> Impl(Future(usize)))(
+      io.async((io : Io) => {
+        a := io.await(Self.read(self, io));
+        b := io.await(Self.read(self, io));
         a + b
       })
     )
@@ -50,7 +50,7 @@ impl(
   generic(T : Type),
   Wrap(T),
   ARD(
-    read_d : (fn(self : &Self, io : Io) -> Impl(Future(usize, IoExn)))(io.async(e => usize(9)))
+    read_d : (fn(self : &Self, io : Io) -> Impl(Future(usize)))(io.async(e => usize(9)))
   )
 );
 // Non-generic implementor of the same trait — the control that always worked.
@@ -59,11 +59,11 @@ derive(Conc, Copy, Clone);
 impl(
   Conc,
   AR(
-    read : (fn(self : Self, io : Io) -> Impl(Future(usize, IoExn)))(io.async(e => self.k)),
-    twice : (fn(self : Self, io : Io) -> Impl(Future(usize, IoExn)))(
-      io.async(e => {
-        a := e.io.await(Self.read(self, io), e);
-        b := e.io.await(Self.read(self, io), e);
+    read : (fn(self : Self, io : Io) -> Impl(Future(usize)))(io.async(e => self.k)),
+    twice : (fn(self : Self, io : Io) -> Impl(Future(usize)))(
+      io.async((io : Io) => {
+        a := io.await(Self.read(self, io));
+        b := io.await(Self.read(self, io));
         a + b
       })
     )
@@ -77,70 +77,34 @@ impl(
   generic(A : Type, B : Type),
   Pair2(A, B),
   AR(
-    read : (fn(self : &Self, io : Io) -> Impl(Future(usize, IoExn)))(io.async(e => usize(21))),
-    twice : (fn(self : &Self, io : Io) -> Impl(Future(usize, IoExn)))(
-      io.async(e => {
-        a := e.io.await(Self.read(self, io), e);
-        b := e.io.await(Self.read(self, io), e);
+    read : (fn(self : &Self, io : Io) -> Impl(Future(usize)))(io.async(e => usize(21))),
+    twice : (fn(self : &Self, io : Io) -> Impl(Future(usize)))(
+      io.async((io : Io) => {
+        a := io.await(Self.read(self, io));
+        b := io.await(Self.read(self, io));
         a + b
       })
     )
   )
 );
 test("generic implementor: explicit async method awaiting Self method", {
-  t_exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  t_e := IoExn(io : io, exn : t_exn);
   w := Wrap(usize)(v : usize(1));
-  v := io.await(w.twice(io), t_e);
+  v := io.await(w.twice(io));
   assert(v == usize(10), "Wrap(usize).twice: 5 + 5");
 });
 test("generic implementor: awaiting method via trait ?= default", {
-  t_exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  t_e := IoExn(io : io, exn : t_exn);
   w := Wrap(usize)(v : usize(1));
-  v := io.await(w.twice_d(io), t_e);
+  v := io.await(w.twice_d(io));
   assert(v == usize(18), "Wrap(usize).twice_d: 9 + 9");
 });
 test("non-generic implementor control", {
-  t_exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  t_e := IoExn(io : io, exn : t_exn);
   c := Conc(k : usize(4));
-  v := io.await(c.twice(io), t_e);
+  v := io.await(c.twice(io));
   assert(v == usize(8), "Conc.twice: 4 + 4");
 });
 test("two-type-argument generic implementor", {
-  t_exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
-  t_e := IoExn(io : io, exn : t_exn);
   p := Pair2(usize, bool)(a : usize(2), b : true);
-  v := io.await(p.twice(io), t_e);
+  v := io.await(p.twice(io));
   assert(v == usize(42), "Pair2(usize, bool).twice: 21 + 21");
 });
 // A `Self.read(self, ...)` await in a trait default, on a GENERIC implementor

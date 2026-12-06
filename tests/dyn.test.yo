@@ -3,7 +3,8 @@ pragma(Pragma.AllowUnsafe);
 { printf, FILE } :: import("std/libc/stdio.yo");
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
-{ AnyError, Error, Exception, IoExn } :: import("std/error");
+{ AnyError, Error } :: import("std/error");
+
 { join_all } :: import("std/async");
 { yield_now } :: import("std/async/waker");
 { path_join } :: import("./helper.yo");
@@ -283,13 +284,13 @@ test("Test downcast with multiple concrete types", {
 // type minted the Future struct on demand INSIDE the open vtable typedef, and
 // clang rejected the program ("field has incomplete type", "unknown type
 // name"). The vtable now collects its member lines before opening the typedef.
-AsyncRead :: trait(read : (fn(self : &Self, io : Io) -> Impl(Future(usize, IoExn))));
+AsyncRead :: trait(read : (fn(self : &Self, io : Io) -> Impl(Future(usize))));
 FixedSrc :: struct(n : usize);
 impl(
   FixedSrc,
   AsyncRead(
-    read : (fn(self : &Self, io : Io) -> Impl(Future(usize, IoExn)))(
-      io.async({ n : self.n }(e : IoExn) => {
+    read : (fn(self : &Self, io : Io) -> Impl(Future(usize)))(
+      io.async({ n : self.n }(io : Io) => {
         return(n);
       })
     )
@@ -298,25 +299,17 @@ impl(
 DynReader :: struct(inner : Box(Dyn(AsyncRead)));
 impl(
   DynReader,
-  read_twice : (fn(self : &Self, io : Io) -> Impl(Future(usize, IoExn)))(
-    io.async({ s : &self.* }(e : IoExn) => {
-      a := e.io.await(s.inner.*.read(e.io), e);
-      b := e.io.await(s.inner.*.read(e.io), e);
+  read_twice : (fn(self : &Self, io : Io) -> Impl(Future(usize)))(
+    io.async({ s : &self.* }(io : Io) => {
+      a := io.await(s.inner.*.read(io));
+      b := io.await(s.inner.*.read(io));
       return(a + b);
     })
   )
 );
 test("Dyn(trait) with a Future-returning method dispatches through the vtable", {
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
-  );
   r := DynReader(inner : dyn(Box.new(FixedSrc(n : usize(21)))));
-  b := IoExn(io : io, exn : exn);
-  v := io.await(r.read_twice(io), b);
+  v := io.await(r.read_twice(io));
   assert(v == usize(42), "two dynamic async reads of 21");
 });
 // Regression (issues/fixed/dyn-box-dispose-is-emitted-with-an-empty-body.md):
@@ -1592,7 +1585,7 @@ test("a Dyn that lists Future cannot be made, in every position", {
   f := _df_one(io);
   comptime_expect_error({
     (d : Dyn(Future(i32))) = dyn(&f);
-    (v : i32) = io.await(d, io);
+    (v : i32) = io.await(d);
   }, "cannot be made: `Future` has no vtable slot");
   comptime_expect_error((fn(d : &Dyn(Future(i32)), io : Io) -> unit)(()), "cannot be made: `Future` has no vtable slot");
   comptime_expect_error(struct(f : Box(Dyn(Future(i32)))), "cannot be made: `Future` has no vtable slot");
