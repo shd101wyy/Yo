@@ -4,7 +4,7 @@
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { TypeValue, TypeValueNode, no_types, no_labels, slot_pointee_at, t_slot_pointee, t_slot_is_borrow, fn_result_pointee } :: import("../../types/definitions.yo");
-{ is_function_type, is_reference_struct_type, is_cell_primitive_type, is_reference_enum_type, is_unit_type, is_some_type, is_expr_type, is_function_type_hard_generic, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type } :: import("../../types/guards.yo");
+{ is_function_type, is_reference_struct_type, is_cell_primitive_type, is_reference_enum_type, is_unit_type, is_some_type, is_expr_type, is_function_type_hard_generic, is_comptime_int_type, is_comptime_float_type, is_comptime_string_type, is_box_future_type } :: import("../../types/guards.yo");
 { type_contains_some_type, func_params_have_raw_some_type, fn_abi_param_is_ptr } :: import("../../types/utils.yo");
 { type_contains_some_type_for_codegen_param, type_implements_future } :: import("../../evaluator/trait-checking.yo");
 { AstExpr, ast_expr_id, ast_expr_is_fn_call } :: import("../../expr.yo");
@@ -528,6 +528,14 @@ _async_override_return_type :: (
     // output() typed its drain await __yo_io_future_t* while its twins typed
     // the block struct; issues/fixed/build-smoke-hangs-registry-perturbation.md).
     // The body resolution below is per-expr and resolves the true struct.
+    return(Option(String).None);
+  });
+  // A `BoxFuture(T)` result is the box, not the future it holds. An `io.async`
+  // block in the body is the `BoxFuture.new` operand, and the function returns
+  // the box: a pointer whose C type is the signature's own spelling
+  // (`get_type_string`). Following the block declared the function with the
+  // operand's by-value type while its body returned the box.
+  if(is_box_future_type(&ret), {
     return(Option(String).None);
   });
   match(

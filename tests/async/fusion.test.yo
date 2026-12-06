@@ -296,8 +296,10 @@ test("a chain of five fusable wrappers gives its value past the depth limit", {
   assert(io.await(_d5(i32(10), io), io) == i32(15), "10 + 5");
 });
 // Two wrappers that await each other are recursive through the fused path
-// (§3.1 rule 5): codegen must terminate and not fuse the cycle. They are only
-// reached behind a runtime false, since running them never ends.
+// (§3.1 rule 5). The cycle is boxed (an unboxed one is E0936,
+// plans/backlog/ALLOCATION_FREE_ASYNC.md §2): codegen must terminate, fuse
+// `_ping`'s static await of `_pong` at most, and never fuse through the box.
+// They are only reached behind a runtime false, since running them never ends.
 _ping :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
   io.async((e : Io) => {
     r := e.await(_pong(n, e), e);
@@ -306,7 +308,7 @@ _ping :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
 );
 _pong :: (fn(n : i32, io : Io) -> Impl(Future(i32, Io)))(
   io.async((e : Io) => {
-    r := e.await(_ping(n, e), e);
+    r := e.await(BoxFuture.new(_ping(n, e)), e);
     r
   })
 );
