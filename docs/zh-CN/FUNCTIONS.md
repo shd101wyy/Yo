@@ -409,7 +409,7 @@ c := Rc.clone(w); // 即 Rc(i32).clone(w)
 
 ### 关联常量
 
-`impl` 里除了方法，还可以声明普通的值成员。它可以直接从类型上读取，泛型函数体也可以从类型参数上读取。整数类型的 `MIN`、`MAX` 和 `BITS` 就是这样提供的（`u8.MAX`、`i16.MIN`、`u64.BITS`）。
+`impl` 里除了方法，还可以声明普通的值成员。它可以直接从类型上读取，泛型函数体也可以从类型参数上读取。trait 也可以声明这样的常量：整数类型的 `MIN`、`MAX` 和 `BITS` 由 `Integer` trait 提供（`u8.MAX`、`i16.MIN`、`u64.BITS`）。
 
 声明为 **trait 成员**的常量还可以出现在签名的类型位置，例如作为 `Array` 的长度，无论是直接投影还是参与计算；这个投影会针对每次实例化分别求值。固有（inherent）常量目前还不能用在这个位置（`issues/an-inherent-associated-constant-does-not-resolve-as-an-array-length.md`），所以 prelude 把 `to_be_bytes` 所用的长度 `BYTES` 放在 `ByteWidth` trait 里声明。
 
