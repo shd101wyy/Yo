@@ -103,7 +103,7 @@ pragma(Pragma.AllowUnsafe);
 { are_types_compatible, are_types_compatible_exact } :: import("../../types/compatibility.yo");
 { is_implicitly_unsafe_capable_file, is_prelude_or_generated_file, is_std_module_path } :: import("../memory-safety.yo");
 { Substitution, subst_new, subst_add, subst_add_len_var, subst_set_self, substitute, _subst_clone } :: import("../../types/substitution.yo");
-{ get_all_some_types, fn_param_origins_narrower, type_mentions_some_type, type_mentions_some_type_named, is_bound_closure_identity, resolve_cell_chain, is_value_nominal_type, note_move_only_possible, bump_trait_impl_epoch, trait_impl_epoch, fn_param_is_ptr_borrow, type_is_sized, type_carries_origin, static_origin_marks_text } :: import("../../types/utils.yo");
+{ get_all_some_types, fn_param_origins_narrower, type_mentions_some_type, type_mentions_some_type_named, is_bound_closure_identity, is_opaque_value_type, resolve_cell_chain, is_value_nominal_type, note_move_only_possible, bump_trait_impl_epoch, trait_impl_epoch, fn_param_is_ptr_borrow, type_is_sized, type_carries_origin, static_origin_marks_text } :: import("../../types/utils.yo");
 { type_key, _tk_resolve_arg_slot, TYPE_IDENTITY_CACHE_CAP, type_identity_slot, type_identity_slot_holds, type_identity_cacheable, type_key_memo_check_enabled } :: import("../../types/type-key.yo");
 { stable_func_id, debug_knob, display_module_path, OwnedKeys, owned_keys_new, owned_keys_record, owned_keys_take, parse_raw_int } :: import("../../utils.yo");
 { register_func_type, get_func_type } :: import("../../function-value.yo");
@@ -1590,11 +1590,17 @@ try_match_generic_impl :: (
     enforce_all_where : bool
   ) -> Option(ArrayList(TypeValue))
 )({
-  // 1. Resolve SomeT — if still unresolved, cannot match.
+  // 1. Resolve SomeT — if still unresolved, cannot match. An opaque value
+  // type (`is_opaque_value_type`: an `Impl(...)` result carrying its hidden
+  // concrete type) is no type parameter but a type of its own, known by its
+  // bounds alone: it is matched as itself, so a blanket
+  // `impl(generic(I), where(I <: Iterator), I, ...)` serves an
+  // `Impl(Iterator(...))` result while its hidden type's other impls stay
+  // out of reach.
   (resolved_concrete : TypeValue) = Rc.clone(concrete_type);
   if(is_some_type(concrete_type), {
     resolved := get_value_of_some_type_from_env(env, concrete_type);
-    if(is_some_type(&resolved), {
+    if(is_some_type(&resolved) && !is_opaque_value_type(&resolved), {
       return(Option(ArrayList(TypeValue)).None); // Unresolved type param — cannot match.
     });
     resolved_concrete = resolved;

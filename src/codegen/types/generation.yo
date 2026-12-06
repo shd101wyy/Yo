@@ -14,6 +14,7 @@
 { is_unit_type, is_struct_type, is_enum_type, is_tuple_type, is_reference_struct_type, is_newtype_type, is_dyn_type, is_union_type, is_future_trait_type, is_function_type, is_fn_trait_type, is_some_type, is_array_type } :: import("../../types/guards.yo");
 { type_contains_some_type, dyn_member_is_method, dyn_member_unsafe_reason, is_destructor_trait_member } :: import("../../types/utils.yo");
 { some_resolution } :: import("../../expr-info.yo");
+{ trait_member_type_under_bindings } :: import("../../types/substitution.yo");
 { type_to_string } :: import("../../types/string.yo");
 { is_target_windows, is_target_macos } :: import("../../target.yo");
 {
@@ -1759,7 +1760,9 @@ generate_dyn_declaration :: (fn(type : &TypeValue, c_name : &String, context : &
               (fi : usize) = usize(0);
               while(fi < nf, {
                 flabel := match(field_labels.get_cloned(fi), .Some(l) => l, .None => String.from(""));
-                fty := match(field_types.get_cloned(fi), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
+                // The slot's member type under the bound's `Item := T`
+                // bindings: the impls' wrappers return the bound type.
+                fty := trait_member_type_under_bindings(&tt, &match(field_types.get_cloned(fi), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit)));
                 if(!is_destructor_trait_member(&tt, &flabel), {
                   match(
                     _dyn_vtable_method_line(&flabel, &fty, &mut processed, context),
