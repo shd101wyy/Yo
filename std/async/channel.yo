@@ -22,12 +22,11 @@
 //! ch := Channel(i32).new(usize(8));
 //! producer := io.spawn(
 //!   io.async((io : Io) => {
-//!     _s := io.await(ch.send(i32(42), io), io);
+//!     _s := io.await(ch.send(i32(42), io));
 //!     return(());
-//!   }),
-//!   io
+//!   })
 //! );
-//! v := io.await(ch.recv(io), io); // .Some(42)
+//! v := io.await(ch.recv(io)); // .Some(42)
 //! ```
 //!
 //! ## Two APIs over one channel
@@ -49,10 +48,10 @@
 //! rx := Channel(i32).receiver(usize(4)); // channel + its one consumer
 //! {
 //!   tx := rx.sender(); // a counted producer
-//!   io.await(tx.send(i32(1), io), io);
+//!   io.await(tx.send(i32(1), io));
 //! }; // last sender dropped -> closed
-//! io.await(rx.recv(io), io); // .Ok(1)
-//! io.await(rx.recv(io), io); // .Err(Disconnected)
+//! io.await(rx.recv(io)); // .Ok(1)
+//! io.await(rx.recv(io)); // .Err(Disconnected)
 //! ```
 //!
 //! A `Sender` moved into an `io.async` body (`io.async({ tx }(io : Io) => …)`)
@@ -486,7 +485,7 @@ impl(
     io.async({ ch : self._ch.clone() }(io : Io) => {
       // Bound first, matched second: an `io.await` in a match SCRUTINEE is one
       // of the async-body shapes that miscompiles to an empty value.
-      got := io.await(ch.recv(io), io);
+      got := io.await(ch.recv(io));
       match(
         got,
         .Some(v) => Result(T, TryRecvError).Ok(v),
@@ -543,8 +542,8 @@ impl(
   /// ```yo
   /// rx := Channel(i32).receiver(usize(4));
   /// tx := rx.sender();
-  /// _s := io.await(tx.send(i32(1), io), io);
-  /// v := io.await(rx.recv(io), io).unwrap();
+  /// _s := io.await(tx.send(i32(1), io));
+  /// v := io.await(rx.recv(io)).unwrap();
   /// ```
   ///
   /// This is the form to use when the end of the stream matters: each handle
@@ -568,8 +567,8 @@ impl(
   /// match(
   ///   Channel(i32).pair(usize(2)),
   ///   (tx, rx) => {
-  ///     _s := io.await(tx.send(i32(1), io), io);
-  ///     v := io.await(rx.recv(io), io);
+  ///     _s := io.await(tx.send(i32(1), io));
+  ///     v := io.await(rx.recv(io));
   ///   }
   /// );
   /// ```
@@ -584,7 +583,7 @@ impl(
 /// A channel IS an async stream of the values sent to it: `next` is `recv`,
 /// and `recv`'s `.None` (closed AND drained) is exactly the stream's
 /// terminal answer. Registering it means a consumer loop is a combinator
-/// chain — `ch.map(f).take(n)`, `io.await(ch.for_each(f, io), io)` — instead
+/// chain — `ch.map(f).take(n)`, `io.await(ch.for_each(f, io))` — instead
 /// of a `recv`/`try_recv` dance.
 impl(
   generic(T : Type),
