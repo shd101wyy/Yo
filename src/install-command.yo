@@ -95,12 +95,24 @@ _requirement_from_suffix :: (fn(suffix : &String) -> Result(GitRequirement, Stri
     .Err(msg) => Result(GitRequirement, String).Err(`"${suffix}" is neither a tag (v1.2.3) nor a version requirement (^1.2, ~1, >=1, <2, *): ${msg}. Use --branch or --rev for other refs.`)
   )
 });
+/// `host/owner/repo[/…]`: at least three non-empty `/` segments, the first
+/// one a host name (it holds a `.`, as `codeberg.org` and `git.sr.ht` do).
+_is_host_path :: (fn(spec : &String) -> bool)({
+  parts := spec.split(String.from("/"));
+  if(parts.len() < usize(3), return(false));
+  for(&parts, p => {
+    if(p.len() == usize(0), return(false));
+  });
+  parts(usize(0)).contains(String.from("."))
+});
 /// Parse a package specifier.
 ///
 /// Accepted forms:
 /// - `./path` / `../path` / `/abs/path`   → `ParsedPackage.Path`
 /// - `user/repo`                          → GitHub shorthand
-/// - `github.com/user/repo`               → GitHub with explicit host
+/// - `host/owner/repo[/…]`                → `https://host/owner/repo` on any
+///   host (`github.com/user/repo`, `codeberg.org/user/repo`,
+///   `git.sr.ht/~user/repo`): a first segment with a `.` is a host
 /// - `https://host/path[.git]`            → any https/http remote
 /// - `git@host:path[.git]`, `ssh://…`     → ssh remotes, as written
 /// each optionally followed by `@<tag or range>`.
@@ -127,14 +139,14 @@ parse_package_specifier :: (fn(spec : &String) -> Result(ParsedPackage, String))
   );
   url := cond(
     (url_part.starts_with(String.from("https://")) || url_part.starts_with(String.from("http://")) || url_part.starts_with(String.from("ssh://")) || url_part.starts_with(String.from("git@")) || url_part.starts_with(String.from("file://"))) => url_part.clone(),
-    url_part.starts_with(String.from("github.com/")) => String.from("https://").concat(url_part.clone()),
+    _is_host_path(&url_part) => String.from("https://").concat(url_part.clone()),
     true => {
       // Exactly two parts ("user/repo") → GitHub shorthand
       slash_parts := url_part.split(String.from("/"));
       if((slash_parts.len() == usize(2)) && (slash_parts(usize(0)).len() > usize(0)) && (slash_parts(usize(1)).len() > usize(0)), String.from("https://github.com/").concat(url_part.clone()), {
         return(
           Result(ParsedPackage, String).Err(
-            `Invalid package specifier: "${spec}". Use 'user/repo', 'github.com/user/repo', a full URL, or a local path.`
+            `Invalid package specifier: "${spec}". Use 'user/repo' (GitHub), 'host/owner/repo', a full URL, or a local path.`
           )
         );
       })
