@@ -2083,6 +2083,16 @@ future_io_row_recording_start :: (fn() -> unit)({
 });
 /// Whether the evaluator records `FutureIoRowSite`s.
 future_io_row_recording :: (fn() -> bool)(g_future_io_row_on);
+/// A two-argument `a.await(f, b)` / `a.spawn(f, b)` written in a `cond` arm
+/// that no evaluation of that `cond` reaches: a compile-time condition
+/// selects another arm, or its own is false at compile time. The evaluator
+/// records a site when it evaluates the call, so the arm's calls are noted
+/// when the arm is skipped, and `yo fix --future-io-row` reports them
+/// (issues/fixed/2026-12-06-yo-fix-future-io-row-leaves-an-await-in-an-arm-the-host-never-evaluates-and-reports-nothing.md).
+/// An evaluation of the call forgets the note (`record_future_io_row_site`).
+FutureIoRowUnreached :: struct(module : String, row : u32, column : u32, method : String);
+derive(FutureIoRowUnreached, Clone);
+(g_future_io_row_unreached : RefCell(HashMap(String, FutureIoRowUnreached))) = RefCell(HashMap(String, FutureIoRowUnreached)).new(HashMap(String, FutureIoRowUnreached).new());
 /// Record the evaluation of a site; `call` is the `Future(...)` or
 /// `a.await(...)` call. `.None` vetoes it: one evaluation of the call (a
 /// generic body's specialization) reads another bundle, so its `Io` is not
@@ -2111,16 +2121,6 @@ future_io_row_sites :: (fn() -> ArrayList(FutureIoRowSite))(
     out
   })
 );
-/// A two-argument `a.await(f, b)` / `a.spawn(f, b)` written in a `cond` arm
-/// that no evaluation of that `cond` reaches: a compile-time condition
-/// selects another arm, or its own is false at compile time. The evaluator
-/// records a site when it evaluates the call, so the arm's calls are noted
-/// when the arm is skipped, and `yo fix --future-io-row` reports them
-/// (issues/fixed/2026-12-06-yo-fix-future-io-row-leaves-an-await-in-an-arm-the-host-never-evaluates-and-reports-nothing.md).
-/// An evaluation of the call forgets the note (`record_future_io_row_site`).
-FutureIoRowUnreached :: struct(module : String, row : u32, column : u32, method : String);
-derive(FutureIoRowUnreached, Clone);
-(g_future_io_row_unreached : RefCell(HashMap(String, FutureIoRowUnreached))) = RefCell(HashMap(String, FutureIoRowUnreached)).new(HashMap(String, FutureIoRowUnreached).new());
 /// Note `call`, an await or spawn in an arm no evaluation reached. Keyed like
 /// a site.
 record_future_io_row_unreached :: (fn(call : &AstExpr, method : &String) -> unit)({
