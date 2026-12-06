@@ -131,7 +131,6 @@ _try_ctfe_range_ctor :: (
     out : &mut ArrayList(TypeValue)
   ) -> unit
 )({
-  
   ct_args := ArrayList(ArgEntry).new();
   ct_args.push(
     ArgEntry(
@@ -146,15 +145,19 @@ _try_ctfe_range_ctor :: (
     implicit_args : Option(ArrayList(ArgEntry)).None,
     variadic_args : ArrayList(VarArgEntry).new()
   );
-  res := match(evaluate_comptime_fn_call(
-    Option(AstExpr).None,
-    fn_ty,
-    fn_val,
-    &mut ct_av,
-    env,
-    env,
-    ctx
-  ), .Ok(v) => v, .Err(_e) => return(()));
+  res := match(
+    evaluate_comptime_fn_call(
+      Option(AstExpr).None,
+      fn_ty,
+      fn_val,
+      &mut ct_av,
+      env,
+      env,
+      ctx
+    ),
+    .Ok(v) => v,
+    .Err(_e) => return(())
+  );
   match(
     Rc.clone(res.value),
     Rc(.TypeVal(rt)) => if(is_struct_type(rt.clone()), {
@@ -603,29 +606,33 @@ _try_comptime_element_access :: (
         idx_raw.parse(i64).ok(),
         .Some(n) => n,
         .None => {
-          return(.Err(
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(arg_expr),
+                    String.from("Invalid integer literal for array/slice index")
+                  )
+                )
+              )
+            )
+          )
+        }
+      );
+      if(idx_i64 < i64(0), {
+        return(
+          .Err(
             dyn(
               Box.new(
                 format_error_message(
                   ast_expr_token(arg_expr),
-                  String.from("Invalid integer literal for array/slice index")
+                  `Array/slice index out of bounds: ${idx_raw}`
                 )
               )
             )
-          ))
-        }
-      );
-      if(idx_i64 < i64(0), {
-        return(.Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(arg_expr),
-                `Array/slice index out of bounds: ${idx_raw}`
-              )
-            )
           )
-        ));
+        );
       });
       idx_usize := usize(idx_i64);
       // Array branch
@@ -637,51 +644,57 @@ _try_comptime_element_access :: (
             Rc(.ArrayVal(elements)) => {
               arr_len := elements.len();
               if(idx_usize >= arr_len, {
-                return(.Err(
-                  dyn(
-                    Box.new(
-                      format_error_message(
-                        ast_expr_token(arg_expr),
-                        `Array index out of bounds: ${idx_raw}. Expected index in range [0, ${(arr_len - usize(1))}].`
+                return(
+                  .Err(
+                    dyn(
+                      Box.new(
+                        format_error_message(
+                          ast_expr_token(arg_expr),
+                          `Array index out of bounds: ${idx_raw}. Expected index in range [0, ${(arr_len - usize(1))}].`
+                        )
                       )
                     )
                   )
-                ));
+                );
               });
               elem_val := match(
                 elements.get(idx_usize),
                 .Some(ev) => ev,
                 .None => {
-                  return(.Err(
-                    dyn(
-                      Box.new(
-                        format_error_message(
-                          ast_expr_token(arg_expr),
-                          String.from("Array index out of bounds")
+                  return(
+                    .Err(
+                      dyn(
+                        Box.new(
+                          format_error_message(
+                            ast_expr_token(arg_expr),
+                            String.from("Array index out of bounds")
+                          )
                         )
                       )
                     )
-                  ))
+                  )
                 }
               );
               return(
-                .Ok(Option(IndexCallResult).Some(
-                  IndexCallResult(
-                    value : Option(EvalValue).Some(elem_val),
-                    ty : Rc.clone(elem_ty),
-                    ptr_type : t_ptr(&elem_ty),
-                    index_method_type : Option(TypeValue).None,
-                    index_method_value : Option(EvalValue).None,
-                    caller_env : Rc.clone(caller_env),
-                    index : Option(usize).Some(idx_usize),
-                    // comptimeRef: { kind: "array",
-                    // arrayValue, index } makes `arr(i) = v` a comptime place.
-                    // `elements` is the SHARED handle destructured from the
-                    // ArrayVal, so mutation through the ref lands in the
-                    // binding (same as builtins/comptime-index-fns.yo:643).
-                    comptime_ref : Option(ComptimeRef).Some(ComptimeRef.ArrayRef(Rc.clone(elements), idx_usize))
+                .Ok(
+                  Option(IndexCallResult).Some(
+                    IndexCallResult(
+                      value : Option(EvalValue).Some(elem_val),
+                      ty : Rc.clone(elem_ty),
+                      ptr_type : t_ptr(&elem_ty),
+                      index_method_type : Option(TypeValue).None,
+                      index_method_value : Option(EvalValue).None,
+                      caller_env : Rc.clone(caller_env),
+                      index : Option(usize).Some(idx_usize),
+                      // comptimeRef: { kind: "array",
+                      // arrayValue, index } makes `arr(i) = v` a comptime place.
+                      // `elements` is the SHARED handle destructured from the
+                      // ArrayVal, so mutation through the ref lands in the
+                      // binding (same as builtins/comptime-index-fns.yo:643).
+                      comptime_ref : Option(ComptimeRef).Some(ComptimeRef.ArrayRef(Rc.clone(elements), idx_usize))
+                    )
                   )
-                ))
+                )
               );
             },
             _ => ()
@@ -694,34 +707,38 @@ _try_comptime_element_access :: (
     }, {
       // Non-integer comptime value (e.g. UnknownVal) — return unknown element
       unk_val := create_unknown_val(&elem_ty);
-      .Ok(Option(IndexCallResult).Some(
-        IndexCallResult(
-          value : Option(EvalValue).Some(unk_val),
-          ty : Rc.clone(elem_ty),
-          ptr_type : t_ptr(&elem_ty),
-          index_method_type : Option(TypeValue).None,
-          index_method_value : Option(EvalValue).None,
-          caller_env : Rc.clone(caller_env),
-          index : Option(usize).None,
-          comptime_ref : Option(ComptimeRef).None
+      .Ok(
+        Option(IndexCallResult).Some(
+          IndexCallResult(
+            value : Option(EvalValue).Some(unk_val),
+            ty : Rc.clone(elem_ty),
+            ptr_type : t_ptr(&elem_ty),
+            index_method_type : Option(TypeValue).None,
+            index_method_value : Option(EvalValue).None,
+            caller_env : Rc.clone(caller_env),
+            index : Option(usize).None,
+            comptime_ref : Option(ComptimeRef).None
+          )
         )
-      ))
+      )
     }),
     .None => {
       // Runtime index (no comptime value) — convert element type to runtime
       rt_elem_ty := convert_comptime_type_to_runtime_type(&elem_ty, caller_env);
-      .Ok(Option(IndexCallResult).Some(
-        IndexCallResult(
-          value : Option(EvalValue).None,
-          ty : rt_elem_ty,
-          ptr_type : t_ptr(&elem_ty),
-          index_method_type : Option(TypeValue).None,
-          index_method_value : Option(EvalValue).None,
-          caller_env : Rc.clone(caller_env),
-          index : Option(usize).None,
-          comptime_ref : Option(ComptimeRef).None
+      .Ok(
+        Option(IndexCallResult).Some(
+          IndexCallResult(
+            value : Option(EvalValue).None,
+            ty : rt_elem_ty,
+            ptr_type : t_ptr(&elem_ty),
+            index_method_type : Option(TypeValue).None,
+            index_method_value : Option(EvalValue).None,
+            caller_env : Rc.clone(caller_env),
+            index : Option(usize).None,
+            comptime_ref : Option(ComptimeRef).None
+          )
         )
-      ))
+      )
     }
   )
 });
@@ -754,16 +771,18 @@ _try_comptime_array_index :: (
     info_opt,
     .Some(i) => Rc.clone(i),
     .None => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_eval_failure(
-              ast_expr_token(arg_expr),
-              String.from("Failed to evaluate index argument")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_eval_failure(
+                ast_expr_token(arg_expr),
+                String.from("Failed to evaluate index argument")
+              )
             )
           )
         )
-      ))
+      )
     }
   );
   caller_env := expr_info_adopt_env(&info);
@@ -776,13 +795,17 @@ _try_comptime_array_index :: (
     // plans/archive/SLICE_REWORK.md Part C).
     return(.Ok(Option(IndexCallResult).None));
   });
-  .Ok(try(_try_comptime_element_access(
-    arg_expr,
-    &arg_val,
-    array_val,
-    value_type,
-    &caller_env
-  )))
+  .Ok(
+    try(
+      _try_comptime_element_access(
+        arg_expr,
+        &arg_val,
+        array_val,
+        value_type,
+        &caller_env
+      )
+    )
+  )
 });
 // ---------------------------------------------------------------------------
 // _compute_comptime_string_index
@@ -804,59 +827,67 @@ _compute_comptime_string_index :: (
   if(!is_range, {
     // Single character access
     if(!is_int_lit(arg_value), {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(arg_expr),
-              String.from("Expected comptime_int index for comptime string index")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(arg_expr),
+                String.from("Expected comptime_int index for comptime string index")
+              )
             )
           )
         )
-      ));
+      );
     });
     idx_raw := match(arg_value, Rc(.IntLit(r)) => r.clone(), _ => String.from("0"));
     idx_i64 := match(
       idx_raw.parse(i64).ok(),
       .Some(n) => n,
       .None => {
-        return(.Err(
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(arg_expr),
+                  String.from("Invalid integer literal for string index")
+                )
+              )
+            )
+          )
+        )
+      }
+    );
+    if(idx_i64 < i64(0), {
+      return(
+        .Err(
           dyn(
             Box.new(
               format_error_message(
                 ast_expr_token(arg_expr),
-                String.from("Invalid integer literal for string index")
+                `String index out of bounds: ${idx_raw}`
               )
             )
           )
-        ))
-      }
-    );
-    if(idx_i64 < i64(0), {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(arg_expr),
-              `String index out of bounds: ${idx_raw}`
-            )
-          )
         )
-      ));
+      );
     });
     idx_usize := usize(idx_i64);
     str_len := str_value.len();
     if(idx_usize >= str_len, {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(arg_expr),
-              `String index out of bounds: ${idx_raw}. Expected index in range [0, ${(str_len - usize(1))}].`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(arg_expr),
+                `String index out of bounds: ${idx_raw}. Expected index in range [0, ${(str_len - usize(1))}].`
+              )
             )
           )
         )
-      ));
+      );
     });
     // COMPTIME BYTE BASIS (STD_API_AUDIT_D4_PLAN §4 PR 7, O1c): the index is
     // a BYTE offset and must sit on a rune boundary (a mid-rune offset is a
@@ -866,16 +897,18 @@ _compute_comptime_string_index :: (
     // `s(i)` yields the u8 instead; that result-TYPE split predates D4 and is
     // deliberate (docs/en-US/STRINGS.md).
     if(!str_value.is_char_boundary(idx_usize), {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(arg_expr),
-              `String index ${idx_raw} is not on a UTF-8 character boundary`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(arg_expr),
+                `String index ${idx_raw} is not on a UTF-8 character boundary`
+              )
             )
           )
         )
-      ));
+      );
     });
     char_str := str_value.substring(
       idx_usize,
@@ -885,88 +918,100 @@ _compute_comptime_string_index :: (
   });
   // Range access
   if(!is_struct_val(arg_value), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(arg_expr),
-            String.from("Expected comptime Range value for comptime string range index")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(arg_expr),
+              String.from("Expected comptime Range value for comptime string range index")
+            )
           )
         )
       )
-    ));
+    );
   });
   indices_opt := _extract_range_indices(arg_value, is_inclusive);
   range_data := match(
     indices_opt,
     .Some(r) => r,
     .None => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(arg_expr),
-              String.from("Expected numeric start/end in Range for comptime string range index")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(arg_expr),
+                String.from("Expected numeric start/end in Range for comptime string range index")
+              )
             )
           )
         )
-      ))
+      )
     }
   );
   start_idx := range_data.start_idx;
   end_idx := range_data.end_idx;
   str_len := str_value.len();
   if(start_idx > str_len, {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(arg_expr),
-            `String slice start index out of bounds: ${start_idx}. Expected index in range [0, ${str_len}].`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(arg_expr),
+              `String slice start index out of bounds: ${start_idx}. Expected index in range [0, ${str_len}].`
+            )
           )
         )
       )
-    ));
+    );
   });
   if((end_idx < start_idx) || (end_idx > str_len), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(arg_expr),
-            `String slice end index out of bounds: ${end_idx}. Expected index in range [${start_idx}, ${str_len}].`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(arg_expr),
+              `String slice end index out of bounds: ${end_idx}. Expected index in range [${start_idx}, ${str_len}].`
+            )
           )
         )
       )
-    ));
+    );
   });
   // COMPTIME BYTE BASIS (STD_API_AUDIT_D4_PLAN §4 PR 7, O1c): comptime
   // `s(a..b)` slices BYTES, matching the runtime `substring`. Out-of-range is
   // already a compile error above; a mid-rune endpoint is one too, where the
   // runtime `substring` panics.
   if(!str_value.is_char_boundary(start_idx), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(arg_expr),
-            `String slice start index ${start_idx} is not on a UTF-8 character boundary`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(arg_expr),
+              `String slice start index ${start_idx} is not on a UTF-8 character boundary`
+            )
           )
         )
       )
-    ));
+    );
   });
   if(!str_value.is_char_boundary(end_idx), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(arg_expr),
-            `String slice end index ${end_idx} is not on a UTF-8 character boundary`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(arg_expr),
+              `String slice end index ${end_idx} is not on a UTF-8 character boundary`
+            )
           )
         )
       )
-    ));
+    );
   });
   sliced := str_value.substring(start_idx, end_idx);
   .Ok(Rc.new(EvalValueNode.StrLit(_str_quote(&sliced))))
@@ -995,56 +1040,64 @@ _try_comptime_string_index :: (
     info_opt,
     .Some(i) => Rc.clone(i),
     .None => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_eval_failure(
-              ast_expr_token(arg_expr),
-              String.from("Failed to evaluate index argument for comptime string indexing")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_eval_failure(
+                ast_expr_token(arg_expr),
+                String.from("Failed to evaluate index argument for comptime string indexing")
+              )
             )
           )
         )
-      ))
+      )
     }
   );
   arg_val := match(
     info.value(),
     .Some(v) => v,
     .None => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_eval_failure(
-              ast_expr_token(arg_expr),
-              String.from("Failed to evaluate index argument for comptime string indexing")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_eval_failure(
+                ast_expr_token(arg_expr),
+                String.from("Failed to evaluate index argument for comptime string indexing")
+              )
             )
           )
         )
-      ))
+      )
     }
   );
   caller_env := expr_info_adopt_env(&info);
   arg_type := Rc.clone(info.ty());
   range_check := _check_range_type(&arg_type, env, ctx);
-  result_val := try(_compute_comptime_string_index(
-    str_value,
-    &arg_val,
-    arg_expr,
-    range_check.is_range,
-    range_check.is_inclusive
-  ));
+  result_val := try(
+    _compute_comptime_string_index(
+      str_value,
+      &arg_val,
+      arg_expr,
+      range_check.is_range,
+      range_check.is_inclusive
+    )
+  );
   result_ty := Rc.new(TypeValueNode.ComptimeString);
   ptr_result_ty := t_ptr(&result_ty);
-  .Ok(IndexCallResult(
-    value : Option(EvalValue).Some(result_val),
-    ty : result_ty,
-    ptr_type : ptr_result_ty,
-    index_method_type : Option(TypeValue).None,
-    index_method_value : Option(EvalValue).None,
-    caller_env : caller_env,
-    index : Option(usize).None,
-    comptime_ref : Option(ComptimeRef).None
-  ))
+  .Ok(
+    IndexCallResult(
+      value : Option(EvalValue).Some(result_val),
+      ty : result_ty,
+      ptr_type : ptr_result_ty,
+      index_method_type : Option(TypeValue).None,
+      index_method_value : Option(EvalValue).None,
+      caller_env : caller_env,
+      index : Option(usize).None,
+      comptime_ref : Option(ComptimeRef).None
+    )
+  )
 });
 /// A named local that `e` moved, and the token it moved at.
 _MovedLocal :: struct(variable : Variable, at : Token);
@@ -1236,7 +1289,7 @@ _specialize_index_method_trial :: (
   margs := ArrayList(AstExpr).new();
   margs.push(Rc.clone(recv));
   margs.push(Rc.clone(idx_expr.*));
-  
+
   r := match(try_to_call_function_with_arguments(mv, mty, expr, &recv, &margs, caller_env, ctx, true, false, false), .Ok(v) => v, .Err(_err) => return(()));
   match(
     r.specialized_function_value.clone(),
@@ -1539,15 +1592,17 @@ _try_comptime_custom_type_index :: (
   // validation override is what makes the body actually run — see the header.
   ct_saved_validating := ctx.is_validating_function_definition;
   ctx.is_validating_function_definition = false;
-  ct_result := try(evaluate_comptime_fn_call(
-    Option(AstExpr).Some(match(expr, Rc(.FnCall(_, ct_func_slot2, _, _, _)) => Rc.clone(ct_func_slot2.*), Rc(.Atom(_, _)) => Rc.clone(expr.*))),
-    &ct_fn_type,
-    &ct_fn_value,
-    &mut ct_arg_values,
-    &ct_caller_env,
-    &ct_callee_env,
-    ctx
-  ));
+  ct_result := try(
+    evaluate_comptime_fn_call(
+      Option(AstExpr).Some(match(expr, Rc(.FnCall(_, ct_func_slot2, _, _, _)) => Rc.clone(ct_func_slot2.*), Rc(.Atom(_, _)) => Rc.clone(expr.*))),
+      &ct_fn_type,
+      &ct_fn_value,
+      &mut ct_arg_values,
+      &ct_caller_env,
+      &ct_callee_env,
+      ctx
+    )
+  );
   ctx.is_validating_function_definition = ct_saved_validating;
   ct_return_value := Rc.clone(ct_result.value);
   // Also record the RUNTIME index method for codegen.
@@ -1587,18 +1642,20 @@ _try_comptime_custom_type_index :: (
         _ => ()
       );
       return(
-        .Ok(Option(IndexCallResult).Some(
-          IndexCallResult(
-            value : Option(EvalValue).Some(ct_deref),
-            ty : output_ty,
-            ptr_type : ct_ret_type,
-            index_method_type : ct_rt_method_type,
-            index_method_value : ct_rt_method_value,
-            caller_env : ct_caller_env,
-            index : Option(usize).None,
-            comptime_ref : ct_cref
+        .Ok(
+          Option(IndexCallResult).Some(
+            IndexCallResult(
+              value : Option(EvalValue).Some(ct_deref),
+              ty : output_ty,
+              ptr_type : ct_ret_type,
+              index_method_type : ct_rt_method_type,
+              index_method_value : ct_rt_method_value,
+              caller_env : ct_caller_env,
+              index : Option(usize).None,
+              comptime_ref : ct_cref
+            )
           )
-        ))
+        )
       );
     },
     _ => ()
@@ -1607,18 +1664,20 @@ _try_comptime_custom_type_index :: (
   // `__yo_comptime_list_index` that returns the element directly)
   // — propagate `result.comptime_ref` from the
   // comptime function call so `l(0) = v` treats the result as a comptime place.
-  .Ok(Option(IndexCallResult).Some(
-    IndexCallResult(
-      value : Option(EvalValue).Some(ct_return_value),
-      ty : output_ty,
-      ptr_type : ct_ret_type,
-      index_method_type : ct_rt_method_type,
-      index_method_value : ct_rt_method_value,
-      caller_env : ct_caller_env,
-      index : Option(usize).None,
-      comptime_ref : ct_result.comptime_ref.clone()
+  .Ok(
+    Option(IndexCallResult).Some(
+      IndexCallResult(
+        value : Option(EvalValue).Some(ct_return_value),
+        ty : output_ty,
+        ptr_type : ct_ret_type,
+        index_method_type : ct_rt_method_type,
+        index_method_value : ct_rt_method_value,
+        caller_env : ct_caller_env,
+        index : Option(usize).None,
+        comptime_ref : ct_result.comptime_ref.clone()
+      )
     )
-  ))
+  )
 });
 // ---------------------------------------------------------------------------
 // try_to_call_with_index_trait
@@ -1637,34 +1696,39 @@ try_to_call_with_index_trait :: (
     caller_env : &Environment,
     ctx : &mut EvalContext
   ) -> Result(IndexCallResult, AnyError)
-)({ exn := Exception(throw : (err -> unwind(.Err(err))));
+)({
+  exn := Exception(throw : (err -> unwind(.Err(err))));
   // 1. Exactly 1 argument required
   if(arg_exprs.len() != usize(1), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Index trait expects exactly 1 argument, got ${arg_exprs.len()}.`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Index trait expects exactly 1 argument, got ${arg_exprs.len()}.`
+            )
           )
         )
       )
-    ));
+    );
   });
   arg_expr := match(
     arg_exprs.get_cloned(usize(0)),
     .Some(e) => e,
     .None => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              String.from("Index trait: missing argument")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(expr),
+                String.from("Index trait: missing argument")
+              )
             )
           )
         )
-      ))
+      )
     }
   );
   // 2. Extract comptime values from self
@@ -1687,13 +1751,15 @@ try_to_call_with_index_trait :: (
   is_arr_or_slice_ty := is_array_type(value_type);
   // 3. Comptime array/slice path
   if(has_array_or_slice && is_arr_or_slice_ty, {
-    ct_result := try(_try_comptime_array_index(
-      &arg_expr,
-      &array_val,
-      value_type,
-      caller_env,
-      ctx
-    ));
+    ct_result := try(
+      _try_comptime_array_index(
+        &arg_expr,
+        &array_val,
+        value_type,
+        caller_env,
+        ctx
+      )
+    );
     match(
       ct_result,
       .Some(r) => {
@@ -1724,14 +1790,16 @@ try_to_call_with_index_trait :: (
     self_value,
     .Some(sv_ct) => if(!is_unknown_val(&sv_ct.*) && array_val.is_none() && string_raw_opt.is_none(), {
       match(
-        try(_try_comptime_custom_type_index(
-          expr,
-          &arg_expr,
-          &sv_ct.*,
-          value_type,
-          caller_env,
-          ctx
-        )),
+        try(
+          _try_comptime_custom_type_index(
+            expr,
+            &arg_expr,
+            &sv_ct.*,
+            value_type,
+            caller_env,
+            ctx
+          )
+        ),
         .Some(ct_r) => {
           return(.Ok(ct_r));
         },
@@ -1757,16 +1825,18 @@ try_to_call_with_index_trait :: (
     arg_info_opt,
     .Some(i) => Rc.clone(i),
     .None => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_eval_failure(
-              ast_expr_token(&arg_expr),
-              String.from("Failed to evaluate index argument")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_eval_failure(
+                ast_expr_token(&arg_expr),
+                String.from("Failed to evaluate index argument")
+              )
             )
           )
         )
-      ))
+      )
     }
   );
   updated_env := expr_info_adopt_env(&arg_info);
@@ -1779,16 +1849,18 @@ try_to_call_with_index_trait :: (
     );
     result_val := create_unknown_val(&elem_ty);
     return(
-      .Ok(IndexCallResult(
-        value : Option(EvalValue).Some(result_val),
-        ty : Rc.clone(elem_ty),
-        ptr_type : t_ptr(&elem_ty),
-        index_method_type : Option(TypeValue).None,
-        index_method_value : Option(EvalValue).None,
-        caller_env : updated_env,
-        index : Option(usize).None,
-        comptime_ref : Option(ComptimeRef).None
-      ))
+      .Ok(
+        IndexCallResult(
+          value : Option(EvalValue).Some(result_val),
+          ty : Rc.clone(elem_ty),
+          ptr_type : t_ptr(&elem_ty),
+          index_method_type : Option(TypeValue).None,
+          index_method_value : Option(EvalValue).None,
+          caller_env : updated_env,
+          index : Option(usize).None,
+          comptime_ref : Option(ComptimeRef).None
+        )
+      )
     );
   });
   // For custom types: find the index method via trait lookup
@@ -1798,16 +1870,18 @@ try_to_call_with_index_trait :: (
     method_opt,
     .Some(m) => m.clone(),
     .None => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              String.from("Type does not implement Index for the given argument type.")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(expr),
+                String.from("Type does not implement Index for the given argument type.")
+              )
             )
           )
         )
-      ))
+      )
     }
   );
   // The element type: a projection's result, or the pointee of the pre-V2b
@@ -1863,16 +1937,18 @@ try_to_call_with_index_trait :: (
   _record_index_unchecked_twin(value_type, &arg_type, &output_ty, expr, caller_env, ctx, &arg_expr);
   ctx.expected_type = saved_idx_exp;
   spec_method_value := match(spec_out.get_cloned(usize(0)), .Some(sv) => Option(EvalValue).Some(sv), .None => method.method_value.clone());
-  .Ok(IndexCallResult(
-    value : Option(EvalValue).Some(result_val),
-    ty : Rc.clone(output_ty),
-    ptr_type : t_ptr(&output_ty),
-    index_method_type : Option(TypeValue).Some(Rc.clone(method.method_type)),
-    index_method_value : spec_method_value,
-    caller_env : updated_env,
-    index : Option(usize).None,
-    comptime_ref : Option(ComptimeRef).None
-  ))
+  .Ok(
+    IndexCallResult(
+      value : Option(EvalValue).Some(result_val),
+      ty : Rc.clone(output_ty),
+      ptr_type : t_ptr(&output_ty),
+      index_method_type : Option(TypeValue).Some(Rc.clone(method.method_type)),
+      index_method_value : spec_method_value,
+      caller_env : updated_env,
+      index : Option(usize).None,
+      comptime_ref : Option(ComptimeRef).None
+    )
+  )
 });
 // ---------------------------------------------------------------------------
 // _record_index_unchecked_twin
@@ -2035,59 +2111,65 @@ _promote_index_call :: (fn(call : &AstExpr, env : &Environment, ctx : &mut EvalC
     _find_index_mut_method(&recv_ty, &arg_ty, env),
     .Some(m) => m,
     .None => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              &tok,
-              `Cannot write \`${place_text}\`: \`${type_to_string(&recv_ty)}\` implements \`Index\`, whose \`index\` is a read projection (\`-> &Self.Output\`), but not \`IndexMut\`, whose \`index_mut\` (\`self : &mut Self -> &mut Self.Output\`) every write through \`x(i)\` dispatches. Implement \`IndexMut(${type_to_string(&arg_ty)})\` to make the element writable.`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                &tok,
+                `Cannot write \`${place_text}\`: \`${type_to_string(&recv_ty)}\` implements \`Index\`, whose \`index\` is a read projection (\`-> &Self.Output\`), but not \`IndexMut\`, whose \`index_mut\` (\`self : &mut Self -> &mut Self.Output\`) every write through \`x(i)\` dispatches. Implement \`IndexMut(${type_to_string(&arg_ty)})\` to make the element writable.`
+              )
             )
           )
         )
-      ))
+      )
     }
   );
   mut_shape := match(_index_shape_of(&mut_m.method_type, &arg_ty), .Some(sh) => sh, .None => return(.Ok(())));
   if(!(are_types_compatible(&mut_shape.output, &read_shape.output) && are_types_compatible(&read_shape.output, &mut_shape.output)), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            &tok,
-            `Cannot write \`${place_text}\`: \`index_mut\` yields \`${type_to_string(&mut_shape.output)}\` and \`index\` yields \`${type_to_string(&read_shape.output)}\`; \`IndexMut\` and \`Index\` share one \`Output\`.`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              &tok,
+              `Cannot write \`${place_text}\`: \`index_mut\` yields \`${type_to_string(&mut_shape.output)}\` and \`index\` yields \`${type_to_string(&read_shape.output)}\`; \`IndexMut\` and \`Index\` share one \`Output\`.`
+            )
           )
         )
       )
-    ));
+    );
   });
   // `index_mut` takes `self : &mut Self`: the receiver must be a place the
   // caller may write, never a read-only borrow.
   match(
     _index_receiver_root(&recv, env, ctx),
     .Some(rv) => if(variable_is_imm_borrow(&rv), {
-      return(.Err(
-        dyn(
-          Box.new(
-            with_code(
-              cond(
-                // `addr_of` yields a `*T`, which can write the element (Yo has
-                // no const pointer), so it takes the element as a write
-                // (issues/fixed/2026-11-05-addr-of-an-element-through-a-read-only-borrow-is-reported-as-a-write.md).
-                is_addr_of => format_error_message_with_help(
-                  &tok,
-                  `Cannot take \`addr_of(${place_text})\`: it yields a \`*T\`, which can write the element, and \`${rv.*.name}\` is a read-only borrow.`,
-                  Option(String).Some(`to read the element, use it in place: index it (\`${place_text}.f\`), match it through \`&${place_text}\`, or pass \`&${place_text}\` to a \`&T\` parameter; to write it, declare \`${rv.*.name} : &mut T\` (or borrow it with \`&mut\`)`)
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              with_code(
+                cond(
+                  // `addr_of` yields a `*T`, which can write the element (Yo has
+                  // no const pointer), so it takes the element as a write
+                  // (issues/fixed/2026-11-05-addr-of-an-element-through-a-read-only-borrow-is-reported-as-a-write.md).
+                  is_addr_of => format_error_message_with_help(
+                    &tok,
+                    `Cannot take \`addr_of(${place_text})\`: it yields a \`*T\`, which can write the element, and \`${rv.*.name}\` is a read-only borrow.`,
+                    Option(String).Some(`to read the element, use it in place: index it (\`${place_text}.f\`), match it through \`&${place_text}\`, or pass \`&${place_text}\` to a \`&T\` parameter; to write it, declare \`${rv.*.name} : &mut T\` (or borrow it with \`&mut\`)`)
+                  ),
+                  true => format_error_message(
+                    &tok,
+                    `Cannot write \`${place_text}\`: \`IndexMut.index_mut\` takes \`self : &mut Self\`, and \`${rv.*.name}\` is a read-only borrow. Declare it \`${rv.*.name} : &mut T\` (or borrow it with \`&mut\`) to write its elements.`
+                  )
                 ),
-                true => format_error_message(
-                  &tok,
-                  `Cannot write \`${place_text}\`: \`IndexMut.index_mut\` takes \`self : &mut Self\`, and \`${rv.*.name}\` is a read-only borrow. Declare it \`${rv.*.name} : &mut T\` (or borrow it with \`&mut\`) to write its elements.`
-                )
-              ),
-              E_WRITE_THROUGH_BORROW
+                E_WRITE_THROUGH_BORROW
+              )
             )
           )
         )
-      ));
+      );
     }),
     .None => ()
   );
@@ -2107,7 +2189,8 @@ _promote_index_call :: (fn(call : &AstExpr, env : &Environment, ctx : &mut EvalC
   expr_info_set_index_method_type(&info, Option(TypeValue).Some(Rc.clone(mut_m.method_type)));
   expr_info_set_index_method_value(&info, &new_value);
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(call), &info);
- .Ok(()) });
+  .Ok(())
+});
 /// An owner's `.*` (`owner_deref_object`) at a write: VERDICTS-63 decision
 /// 2's split, chosen as `IndexMut` is. The place was dispatched as a read,
 /// `x.deref()`; a write, a `&mut` lend, a `self : &mut Self` receiver and
@@ -2125,19 +2208,21 @@ _promote_owner_deref :: (fn(star : &AstExpr, object : &AstExpr, env : &Environme
     .None => false
   );
   if(!has_deref_mut, {
-    return(.Err(
-      dyn(
-        Box.new(
-          with_code(
-            format_error_message(
-              &tok,
-              `Cannot write \`${place_text}\`: \`${type_to_string(&recv_ty)}\` implements \`Deref\`, whose \`deref\` is a read projection (\`-> &Self.Target\`), but not \`DerefMut\`, whose \`deref_mut\` (\`self : &mut Self -> &mut Self.Target\`) every write through \`.*\` calls. Implement \`DerefMut\` to make the view writable.`
-            ),
-            E_WRITE_THROUGH_BORROW
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            with_code(
+              format_error_message(
+                &tok,
+                `Cannot write \`${place_text}\`: \`${type_to_string(&recv_ty)}\` implements \`Deref\`, whose \`deref\` is a read projection (\`-> &Self.Target\`), but not \`DerefMut\`, whose \`deref_mut\` (\`self : &mut Self -> &mut Self.Target\`) every write through \`.*\` calls. Implement \`DerefMut\` to make the view writable.`
+              ),
+              E_WRITE_THROUGH_BORROW
+            )
           )
         )
       )
-    ))
+    )
   });
   call := make_owner_deref_call(object, &tok, true);
   obj_id := ast_expr_id(object);
@@ -2152,19 +2237,22 @@ _promote_owner_deref :: (fn(star : &AstExpr, object : &AstExpr, env : &Environme
   mut_ty := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&mut_call)), .Some(mi) => Rc.clone(mi.ty()), .None => return(.Ok(())));
   read_ty := Rc.clone(star_info.ty());
   if(!(are_types_compatible(&mut_ty, &read_ty) && are_types_compatible(&read_ty, &mut_ty)), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            &tok,
-            `Cannot write \`${place_text}\`: \`deref_mut\` yields \`${type_to_string(&mut_ty)}\` and \`deref\` yields \`${type_to_string(&read_ty)}\`; \`DerefMut\` and \`Deref\` share one \`Target\`.`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              &tok,
+              `Cannot write \`${place_text}\`: \`deref_mut\` yields \`${type_to_string(&mut_ty)}\` and \`deref\` yields \`${type_to_string(&read_ty)}\`; \`DerefMut\` and \`Deref\` share one \`Target\`.`
+            )
           )
         )
       )
-    ));
+    );
   });
   note_projection_call_deref(star, &mut_call, env, ctx);
- .Ok(()) });
+  .Ok(())
+});
 /// Decision 34's split at a write (V2b): every element access along the
 /// place `place` is written through — the target of `xs(i) = v`, of
 /// `xs(i).f = v`, of `grid(i)(j) = v`, a `&mut` argument or receiver
@@ -2211,19 +2299,21 @@ promote_index_places_for_write :: (fn(place : &AstExpr, env : &Environment, ctx 
         // and arguments were checked as the `&mut` arguments of its call.
         (!pw_infix && projection_call_mode_of(&cur, ctx).is_some()) => {
           if(!match(projection_call_mode_of(&cur, ctx), .Some(pm) => pm, .None => false), {
-            return(.Err(
-              dyn(
-                Box.new(
-                  with_code(
-                    format_error_message(
-                      ast_expr_token(&cur),
-                      `Cannot write \`${ast_expr_to_string(&cur)}\`: \`${ast_expr_to_string(&pw_callee)}\` is a read projection (\`-> &T\`), so the place it yields is read-only. Call a \`&mut\` projection (\`-> &mut T\`, e.g. \`index_mut\`) to write it.`
-                    ),
-                    E_WRITE_THROUGH_BORROW
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    with_code(
+                      format_error_message(
+                        ast_expr_token(&cur),
+                        `Cannot write \`${ast_expr_to_string(&cur)}\`: \`${ast_expr_to_string(&pw_callee)}\` is a read projection (\`-> &T\`), so the place it yields is read-only. Call a \`&mut\` projection (\`-> &mut T\`, e.g. \`index_mut\`) to write it.`
+                      ),
+                      E_WRITE_THROUGH_BORROW
+                    )
                   )
                 )
               )
-            ));
+            );
           });
           Option(AstExpr).None
         },
@@ -2241,7 +2331,8 @@ promote_index_places_for_write :: (fn(place : &AstExpr, env : &Environment, ctx 
       }
     );
   });
- .Ok(()) });
+  .Ok(())
+});
 // ---------------------------------------------------------------------------
 // has_index_impl
 // ---------------------------------------------------------------------------

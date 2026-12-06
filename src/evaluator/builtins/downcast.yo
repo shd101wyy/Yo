@@ -150,17 +150,19 @@ evaluate_downcast :: (
               // The interim `Rc(Dyn)`/`Arc(Dyn)` cell holds the payload in a
               // block that cannot be retyped, so there is no owning downcast
               // of a shared handle (VERDICTS-61 decision 2).
-              return(.Err(
-                dyn(
-                  Box.new(
-                    format_error_message_with_help(
-                      ast_expr_token(&dyn_expr),
-                      &`an owning \`downcast\` of a shared \`${type_to_string(&dyn_type)}\` handle is not available: the cell's block cannot be retyped while another handle may share it`,
-                      &Option(String).Some(`downcast a view of the payload instead: \`downcast(&${ast_expr_to_string(&dyn_expr)}.*, V)\` returns \`Option(&V)\``)
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      format_error_message_with_help(
+                        ast_expr_token(&dyn_expr),
+                        &`an owning \`downcast\` of a shared \`${type_to_string(&dyn_type)}\` handle is not available: the cell's block cannot be retyped while another handle may share it`,
+                        &Option(String).Some(`downcast a view of the payload instead: \`downcast(&${ast_expr_to_string(&dyn_expr)}.*, V)\` returns \`Option(&V)\``)
+                      )
                     )
                   )
                 )
-              ));
+              );
             }),
             .None => ()
           )
@@ -169,28 +171,32 @@ evaluate_downcast :: (
     }
   );
   if(!is_dyn_type(&dyn_type), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&dyn_expr),
-            `downcast expects a Dyn type as first argument, got ${type_to_string(&dyn_type)}.`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&dyn_expr),
+              `downcast expects a Dyn type as first argument, got ${type_to_string(&dyn_type)}.`
+            )
           )
         )
       )
-    ));
+    );
   });
   if(!is_type_value(&type_info.value()), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&expr.*),
-            `downcast expects a type as second argument, got ${type_to_string(&type_info.ty())}.`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&expr.*),
+              `downcast expects a type as second argument, got ${type_to_string(&type_info.ty())}.`
+            )
           )
         )
       )
-    ));
+    );
   });
   type_expr := match(expr, Rc(.FnCall(_, _, Rc(fargs2), _, _)) => match(fargs2.get_cloned(usize(1)), .Some(x) => x, .None => return(.Ok(Rc.clone(expr.*)))), _ => return(.Ok(Rc.clone(expr.*))));
   cur_env = expr_info_adopt_env(&type_info);
@@ -250,19 +256,21 @@ evaluate_downcast :: (
   // Dyn's evidence: the Dyn must list `Clone`. A `ref` object target is the
   // Dyn's data word itself, retained.
   if(!is_reference_struct_type(&target_type) && type_contains_rc_cell_or_move_only(&target_type) && !dyn_type_lists_clone(&dyn_type), {
-    return(.Err(
-      dyn(
-        Box.new(
-          with_code(
-            format_error_message(
-              ast_expr_token(&type_expr),
-              `downcast copies the payload out of the Dyn, which keeps its own, and \`${type_to_string(&target_type)}\` owns what it holds: it is copied with its \`clone\`, so the Dyn must list \`Clone\` (\`${type_to_string(&dyn_type)}\` does not). Downcast from a \`Dyn(..., Clone)\`, such as std/error's \`AnyError\`.`
-            ),
-            E_USE_OF_MOVED_VALUE
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            with_code(
+              format_error_message(
+                ast_expr_token(&type_expr),
+                `downcast copies the payload out of the Dyn, which keeps its own, and \`${type_to_string(&target_type)}\` owns what it holds: it is copied with its \`clone\`, so the Dyn must list \`Clone\` (\`${type_to_string(&dyn_type)}\` does not). Downcast from a \`Dyn(..., Clone)\`, such as std/error's \`AnyError\`.`
+              ),
+              E_USE_OF_MOVED_VALUE
+            )
           )
         )
       )
-    ));
+    );
   });
   // Construct Option(T) — Dyn only wraps object types.
   option_type := create_option_type(&target_type);
@@ -370,16 +378,18 @@ evaluate_upcast :: (
     }
   );
   if(!is_dyn_type(&src_type), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&dyn_expr),
-            `upcast expects a Dyn value as first argument, got ${type_to_string(&src_type)}.`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&dyn_expr),
+              `upcast expects a Dyn value as first argument, got ${type_to_string(&src_type)}.`
+            )
           )
         )
       )
-    ));
+    );
   });
   type_expr := match(expr, Rc(.FnCall(_, _, Rc(fargs2), _, _)) => match(fargs2.get_cloned(usize(1)), .Some(x) => x, .None => return(.Ok(Rc.clone(expr.*)))), _ => return(.Ok(Rc.clone(expr.*))));
   cur_env = expr_info_adopt_env(&type_info);
@@ -389,16 +399,18 @@ evaluate_upcast :: (
     .None => Rc.new(TypeValueNode.Unit)
   );
   if(!is_dyn_type(&target_type), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&type_expr),
-            `upcast expects a Dyn type as second argument, got ${type_to_string(&type_info.ty())}.`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&type_expr),
+              `upcast expects a Dyn type as second argument, got ${type_to_string(&type_info.ty())}.`
+            )
           )
         )
       )
-    ));
+    );
   });
   src_req := match(&src_type, Rc(.DynT({ required_trait_types : r })) => Rc.clone(r), _ => no_types());
   src_neg := match(&src_type, Rc(.DynT({ negative_trait_types : n })) => Rc.clone(n), _ => no_types());
@@ -408,19 +420,21 @@ evaluate_upcast :: (
   while(ri < tgt_req.len(), {
     rt := match(tgt_req.get(ri), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
     if(!_trait_in(&rt, &src_req.*.items), {
-      return(.Err(
-        dyn(
-          Box.new(
-            with_code(
-              format_error_message(
-                ast_expr_token(expr),
-                `upcast cannot add a trait: ${type_to_string(&target_type)} requires ${type_to_string(&rt)}, which ${type_to_string(&src_type)} does not carry.\nAn upcast only drops traits. Call dyn(...) on the concrete value with the traits the destination needs, or downcast(...) first.`
-              ),
-              E_TRAIT_NOT_IMPLEMENTED
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              with_code(
+                format_error_message(
+                  ast_expr_token(expr),
+                  `upcast cannot add a trait: ${type_to_string(&target_type)} requires ${type_to_string(&rt)}, which ${type_to_string(&src_type)} does not carry.\nAn upcast only drops traits. Call dyn(...) on the concrete value with the traits the destination needs, or downcast(...) first.`
+                ),
+                E_TRAIT_NOT_IMPLEMENTED
+              )
             )
           )
         )
-      ));
+      );
     });
     ri = (ri + usize(1));
   });
@@ -428,19 +442,21 @@ evaluate_upcast :: (
   while(ni < tgt_neg.len(), {
     nt := match(tgt_neg.get(ni), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
     if(!_trait_in(&nt, &src_neg.*.items), {
-      return(.Err(
-        dyn(
-          Box.new(
-            with_code(
-              format_error_message(
-                ast_expr_token(expr),
-                `upcast cannot add an exclusion: ${type_to_string(&target_type)} excludes ${type_to_string(&nt)}, which ${type_to_string(&src_type)} does not exclude, so the payload might implement it.`
-              ),
-              E_TRAIT_NOT_IMPLEMENTED
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              with_code(
+                format_error_message(
+                  ast_expr_token(expr),
+                  `upcast cannot add an exclusion: ${type_to_string(&target_type)} excludes ${type_to_string(&nt)}, which ${type_to_string(&src_type)} does not exclude, so the payload might implement it.`
+                ),
+                E_TRAIT_NOT_IMPLEMENTED
+              )
             )
           )
         )
-      ));
+      );
     });
     ni = (ni + usize(1));
   });

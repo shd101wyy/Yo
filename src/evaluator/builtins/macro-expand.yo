@@ -55,16 +55,18 @@ evaluate_macro_expand :: (
   n := args.len();
   // Accept 1 or 2 arguments.
   if((n != usize(1)) && (n != usize(2)), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            &tok,
-            `"macro_expand" expects 1 or 2 arguments, but got ${n}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              &tok,
+              `"macro_expand" expects 1 or 2 arguments, but got ${n}`
+            )
           )
         )
       )
-    ));
+    );
   });
   arg_expr := match(
     args.get_cloned(usize(0)),
@@ -78,30 +80,34 @@ evaluate_macro_expand :: (
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_arg)),
     .Some(i) => i,
     .None => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_eval_failure(
-              ast_expr_token(&arg_expr),
-              `Failed to evaluate the argument expression for "macro_expand"`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_eval_failure(
+                ast_expr_token(&arg_expr),
+                `Failed to evaluate the argument expression for "macro_expand"`
+              )
             )
           )
         )
-      ))
+      )
     }
   );
   cur_env := expr_info_adopt_env(&arg_info);
   if(!is_expr_type(&arg_info.ty()), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&arg_expr),
-            `The argument expression for "macro_expand" must be an Expr value, but got: ${type_to_string(&arg_info.ty())}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&arg_expr),
+              `The argument expression for "macro_expand" must be an Expr value, but got: ${type_to_string(&arg_info.ty())}`
+            )
           )
         )
       )
-    ));
+    );
   });
   // Optional second argument: expansion level cap.
   (max_expansion_level : Option(i64)) = Option(i64).None;
@@ -118,43 +124,49 @@ evaluate_macro_expand :: (
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_level)),
       .Some(i) => i,
       .None => {
-        return(.Err(
-          dyn(
-            Box.new(
-              format_eval_failure(
-                ast_expr_token(&level_arg),
-                `Failed to evaluate the level argument expression for "macro_expand"`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_eval_failure(
+                  ast_expr_token(&level_arg),
+                  `Failed to evaluate the level argument expression for "macro_expand"`
+                )
               )
             )
           )
-        ))
+        )
       }
     );
     if(!is_comptime_int_type(&level_info.ty()), {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&level_arg),
-              `The level argument for "macro_expand" must be a comptime_int value, but got: ${type_to_string(&level_info.ty())}`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&level_arg),
+                `The level argument for "macro_expand" must be a comptime_int value, but got: ${type_to_string(&level_info.ty())}`
+              )
             )
           )
         )
-      ));
+      );
     });
     // Extract the integer value from IntLit.
     lv_opt := level_info.value();
     if(!is_int_lit(match(lv_opt.clone(), .Some(v) => Rc.clone(v), .None => Rc.new(EvalValueNode.UnitVal))), {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&level_arg),
-              `The level argument for "macro_expand" must be a comptime_int value`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&level_arg),
+                `The level argument for "macro_expand" must be a comptime_int value`
+              )
             )
           )
         )
-      ));
+      );
     });
     lv_raw := match(
       lv_opt,
@@ -168,16 +180,18 @@ evaluate_macro_expand :: (
       .None => i64(0)
     );
     if(lv_parsed < i64(0), {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&level_arg),
-              `The level argument for "macro_expand" must be non-negative, but got: ${lv_parsed}`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&level_arg),
+                `The level argument for "macro_expand" must be non-negative, but got: ${lv_parsed}`
+              )
             )
           )
         )
-      ));
+      );
     });
     max_expansion_level = Option(i64).Some(lv_parsed);
   });
@@ -214,13 +228,15 @@ evaluate_macro_expand :: (
             // Errors propagate to the outer exn handler.
             (expanded_ok : bool) = false;
             (expanded_expr : AstExpr) = Rc.clone(current_expr);
-            expanded_expr = try(evaluate_function_call(
-              &current_expr,
-              &current_env,
-              t_unit(),
-              Option(EvalValue).None,
-              ctx
-            ));
+            expanded_expr = try(
+              evaluate_function_call(
+                &current_expr,
+                &current_env,
+                t_unit(),
+                Option(EvalValue).None,
+                ctx
+              )
+            );
             expanded_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&expanded_expr));
             match(
               expanded_info_opt,

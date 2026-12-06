@@ -166,15 +166,18 @@ _try_synthesize_return_type :: (
     env : &Environment
   ) -> bool
 )({
-  
-  _sr := match(synthesize_types(
-    expected_ty,
-    env,
-    given_ty,
-    env,
-    ArrayList(TypePair).new(),
-    Option(SynthesizeOptions).None
-  ), .Ok(v) => v, .Err(_err) => return(false));
+  _sr := match(
+    synthesize_types(
+      expected_ty,
+      env,
+      given_ty,
+      env,
+      ArrayList(TypePair).new(),
+      Option(SynthesizeOptions).None
+    ),
+    .Ok(v) => v,
+    .Err(_err) => return(false)
+  );
   true
 });
 // ---------------------------------------------------------------------------
@@ -217,18 +220,21 @@ _check_keyword_position :: (
   second_last_before_unit := (is_second_last && last_is_unit);
   ok := (is_last || second_last_before_unit);
   if(!ok, {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr_to_eval),
-            `The "${keyword}" keyword can only be used as the last expression.`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr_to_eval),
+              `The "${keyword}" keyword can only be used as the last expression.`
+            )
           )
         )
       )
-    ));
+    );
   });
- .Ok(()) });
+  .Ok(())
+});
 // ---------------------------------------------------------------------------
 // evaluate_begin_expression — main function
 // ---------------------------------------------------------------------------
@@ -606,12 +612,14 @@ _drop_unused_old_value_now :: (fn(stmt : &AstExpr, env : &Environment, ctx : &mu
       .None => .Ok(()),
       .Some(tname) => match(
         get_variables_from_env(env, tname.clone()).last_cloned(),
-        .Some(tv) => .Ok(if(tv.*.is_owning_the_rc_value() && tv.*.consumed_at_token().is_none() && type_requires_explicit_copy(&variable_value_type(&tv)), {
-          drop_expr := try(synthesized_drop_expr(tname));
-          evaluated := try(evaluate_expression_raw(&drop_expr, env, ctx));
-          tv.*.set_consumed_at_token(Option(Token).Some(ast_expr_token(stmt)));
-          record_immediate_old_value_drop(ast_expr_id(stmt), &evaluated);
-        })),
+        .Some(tv) => .Ok(
+          if(tv.*.is_owning_the_rc_value() && tv.*.consumed_at_token().is_none() && type_requires_explicit_copy(&variable_value_type(&tv)), {
+            drop_expr := try(synthesized_drop_expr(tname));
+            evaluated := try(evaluate_expression_raw(&drop_expr, env, ctx));
+            tv.*.set_consumed_at_token(Option(Token).Some(ast_expr_token(stmt)));
+            record_immediate_old_value_drop(ast_expr_id(stmt), &evaluated);
+          })
+        ),
         .None => .Ok(())
       )
     )
@@ -764,7 +772,8 @@ _flush_unjoined_exits :: (fn(ctx : &EvalContext) -> Result(unit, AnyError))({
   });
   xs := g_unjoined_exits.with_mut(xs => replace(xs, ArrayList(_UnjoinedExit).new()));
   match(xs.get_cloned(usize(0)), .Some(u) => try(reject_unjoined_scoped_handle(&u.v, &scoped_handle_exit_phrase(&u.exit), ast_expr_token(&u.exit), ctx)), .None => ());
- .Ok(()) });
+  .Ok(())
+});
 /// Recursively attach `drop_expr` (for `variable`) to every return/unwind in
 /// `expr` where the variable is live-but-not-yet-consumed.
 _attach_early_return_only_drop_to_returns :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : &AstExpr, ctx : &EvalContext) -> unit)(
@@ -1756,21 +1765,25 @@ _reject_brace_block_for_struct :: (fn(expr : &AstExpr, result : Option(TypeValue
     brace_block_field(ast_expr_token(expr)),
     .Some(bb_field) => match(
       &ctx.expected_type,
-      .Some(bb_et) => .Ok(if(is_struct_type(&bb_et.ty) && match(&result, .Some(bb_rt) => !is_struct_type(bb_rt), .None => (bb_field.len() == usize(0))), {
-        written := if(bb_field.len() == usize(0), String.from("{}"), `{ ${bb_field} }`);
-        what := if(bb_field.len() == usize(0), String.from("the empty block (unit)"), `a block that yields \`${bb_field}\``);
-        return(.Err(
-          dyn(
-            Box.new(
-              format_error_message_with_help(
-                ast_expr_token(expr),
-                `Incompatible types: \`${written}\` is ${what}, but \`${type_to_string(&bb_et.ty)}\` is expected here`,
-                Option(String).Some(if(bb_field.len() == usize(0), String.from("the empty record is `.{}`"), `the one-field record is \`.{ ${bb_field} }\``))
+      .Some(bb_et) => .Ok(
+        if(is_struct_type(&bb_et.ty) && match(&result, .Some(bb_rt) => !is_struct_type(bb_rt), .None => (bb_field.len() == usize(0))), {
+          written := if(bb_field.len() == usize(0), String.from("{}"), `{ ${bb_field} }`);
+          what := if(bb_field.len() == usize(0), String.from("the empty block (unit)"), `a block that yields \`${bb_field}\``);
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message_with_help(
+                    ast_expr_token(expr),
+                    `Incompatible types: \`${written}\` is ${what}, but \`${type_to_string(&bb_et.ty)}\` is expected here`,
+                    Option(String).Some(if(bb_field.len() == usize(0), String.from("the empty record is `.{}`"), `the one-field record is \`.{ ${bb_field} }\``))
+                  )
+                )
               )
             )
-          )
-        ));
-      })),
+          );
+        })
+      ),
       .None => .Ok(())
     ),
     .None => .Ok(())
@@ -1834,7 +1847,8 @@ _evaluate_begin_expression_impl :: (
     variables_to_add : &ArrayList(Variable),
     is_evaluating_function_body_begin_block : bool
   ) -> Result(AstExpr, AnyError)
-)({ exn := Exception(throw : (err -> unwind(.Err(err))));
+)({
+  exn := Exception(throw : (err -> unwind(.Err(err))));
   (env : Environment) = Rc.clone(env_in);
   // Extract the list of child expressions from the begin block.
   //
@@ -1980,16 +1994,18 @@ _evaluate_begin_expression_impl :: (
       is_return_expr => {
         try(_check_keyword_position(&expr_to_eval, loop_i, n_args, &begin_args, String.from("return")));
         if(!ctx.is_evaluating_function_body_or_async_block.is_some(), {
-          return(.Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&expr_to_eval),
-                  String.from("The \"return\" keyword can only be used inside a function body or async block.")
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(&expr_to_eval),
+                    String.from("The \"return\" keyword can only be used inside a function body or async block.")
+                  )
                 )
               )
             )
-          ));
+          );
         });
         return_expr = Option(AstExpr).Some(Rc.clone(expr_to_eval));
         if(is_return_unit, {
@@ -2079,16 +2095,18 @@ _evaluate_begin_expression_impl :: (
           audit_origin_totality("return", &evaluated_ret_arg, ctx);
           ret_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_ret_arg));
           if(ret_info_opt.is_none(), {
-            return(.Err(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    ast_expr_token(&ret_arg),
-                    String.from("Return expression is not evaluated correctly.")
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    format_error_message(
+                      ast_expr_token(&ret_arg),
+                      String.from("Return expression is not evaluated correctly.")
+                    )
                   )
                 )
               )
-            ));
+            );
           });
           ret_info := match(ret_info_opt, .Some(ri) => Rc.clone(ri), .None => new_expr_info(&env, Rc.new(TypeValueNode.Unit)));
           // Decision 38 A: a second-class value is never returned.
@@ -2146,16 +2164,18 @@ _evaluate_begin_expression_impl :: (
                         ground_local_references : true
                       );
                       if(!is_flowable_expr(&evaluated_ret_arg, ctx, &ret_slice_opts), {
-                        return(.Err(
-                          dyn(
-                            Box.new(
-                              format_error_message(
-                                ast_expr_token(&ret_arg),
-                                `'return(...)' from a function returning '${type_to_string(&rfb)}' carries a raw pointer in its representation; the returned value must be rooted in caller-owned storage. The returned expression is not flowable:\n  ${ast_expr_to_string(&ret_arg)}`
+                        return(
+                          .Err(
+                            dyn(
+                              Box.new(
+                                format_error_message(
+                                  ast_expr_token(&ret_arg),
+                                  `'return(...)' from a function returning '${type_to_string(&rfb)}' carries a raw pointer in its representation; the returned value must be rooted in caller-owned storage. The returned expression is not flowable:\n  ${ast_expr_to_string(&ret_arg)}`
+                                )
                               )
                             )
                           )
-                        ));
+                        );
                       });
                     });
                   },
@@ -2261,16 +2281,18 @@ _evaluate_begin_expression_impl :: (
       is_break_atom => {
         try(_check_keyword_position(&expr_to_eval, loop_i, n_args, &begin_args, String.from("break")));
         if(!ctx.is_evaluating_loop_body.is_some(), {
-          return(.Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&expr_to_eval),
-                  String.from("The \"break\" keyword can only be used inside a loop.")
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(&expr_to_eval),
+                    String.from("The \"break\" keyword can only be used inside a loop.")
+                  )
                 )
               )
             )
-          ));
+          );
         });
         match(
           &mut ctx.is_evaluating_loop_body,
@@ -2293,16 +2315,18 @@ _evaluate_begin_expression_impl :: (
       is_continue_atom => {
         try(_check_keyword_position(&expr_to_eval, loop_i, n_args, &begin_args, String.from("continue")));
         if(!ctx.is_evaluating_loop_body.is_some(), {
-          return(.Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&expr_to_eval),
-                  String.from("The \"continue\" keyword can only be used inside a loop.")
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(&expr_to_eval),
+                    String.from("The \"continue\" keyword can only be used inside a loop.")
+                  )
                 )
               )
             )
-          ));
+          );
         });
         match(
           &mut ctx.is_evaluating_loop_body,
@@ -2325,16 +2349,18 @@ _evaluate_begin_expression_impl :: (
       is_escape_call => {
         try(_check_keyword_position(&expr_to_eval, loop_i, n_args, &begin_args, String.from("unwind")));
         if(!ctx.enclosing_function_return_type.is_some(), {
-          return(.Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&expr_to_eval),
-                  String.from(UNWIND_WITHOUT_ENCLOSING_FN)
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(&expr_to_eval),
+                    String.from(UNWIND_WITHOUT_ENCLOSING_FN)
+                  )
                 )
               )
             )
-          ));
+          );
         });
         return_expr = Option(AstExpr).Some(Rc.clone(expr_to_eval));
         esc_n_args := match(
@@ -2344,16 +2370,18 @@ _evaluate_begin_expression_impl :: (
         );
         // At most one argument.
         if(esc_n_args > usize(1), {
-          return(.Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&expr_to_eval),
-                  String.from("The \"unwind\" keyword accepts at most one argument.")
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(&expr_to_eval),
+                    String.from("The \"unwind\" keyword accepts at most one argument.")
+                  )
                 )
               )
             )
-          ));
+          );
         });
         enclosing_ret := match(
           &ctx.enclosing_function_return_type,
@@ -2393,16 +2421,18 @@ _evaluate_begin_expression_impl :: (
           ctx.expected_type = old_expected.clone();
           esc_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_esc_arg));
           if(esc_info_opt.is_none(), {
-            return(.Err(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    ast_expr_token(&esc_arg),
-                    String.from("Unwind expression is not evaluated correctly.")
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    format_error_message(
+                      ast_expr_token(&esc_arg),
+                      String.from("Unwind expression is not evaluated correctly.")
+                    )
                   )
                 )
               )
-            ));
+            );
           });
           esc_info := match(esc_info_opt, .Some(ei) => Rc.clone(ei), .None => new_expr_info(&env, Rc.new(TypeValueNode.Unit)));
           // Type-check unwind value against the enclosing return type.
@@ -2539,19 +2569,21 @@ _evaluate_begin_expression_impl :: (
                   String.from("Await it with io.await(...): it borrows, so it cannot be discarded with `_ := ...;` either."),
                   String.from("Handle it (match, ?), await a future with io.await(...), or discard it on purpose with `_ := ...;`.")
                 );
-                return(.Err(
-                  dyn(
-                    Box.new(
-                      with_code(
-                        format_error_message(
-                          ast_expr_token(&evaluated),
-                          `This statement drops ${mu_kind}: its value is never used. ${mu_fix}`
-                        ),
-                        E_DISCARDED_MUST_USE
+                return(
+                  .Err(
+                    dyn(
+                      Box.new(
+                        with_code(
+                          format_error_message(
+                            ast_expr_token(&evaluated),
+                            `This statement drops ${mu_kind}: its value is never used. ${mu_fix}`
+                          ),
+                          E_DISCARDED_MUST_USE
+                        )
                       )
                     )
                   )
-                ));
+                );
               },
               .None => ()
             ),
@@ -2636,16 +2668,18 @@ _evaluate_begin_expression_impl :: (
   // -------------------------------------------------------------------------
   last_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&last_expr));
   if(last_info_opt.is_none(), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&last_expr),
-            `Last expression in "begin" is not evaluated correctly:\n${ast_expr_to_string(&last_expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&last_expr),
+              `Last expression in "begin" is not evaluated correctly:\n${ast_expr_to_string(&last_expr)}`
+            )
           )
         )
       )
-    ));
+    );
   });
   last_info := match(last_info_opt, .Some(li) => Rc.clone(li), .None => new_expr_info(&env, Rc.new(TypeValueNode.Unit)));
   return_type := Rc.clone(last_info.ty());
@@ -2699,16 +2733,18 @@ _evaluate_begin_expression_impl :: (
                     if(!synth_ok, {
                       compat := are_types_compatible(&return_type, &expected_ret);
                       if(!is_some_type(&expected_ret) && !compat, {
-                        return(.Err(
-                          dyn(
-                            Box.new(
-                              format_error_message(
-                                ast_expr_token(&last_expr),
-                                `Return type mismatch. Expected type "${type_to_string(&expected_ret)}", but got "${type_to_string(&return_type)}".`
+                        return(
+                          .Err(
+                            dyn(
+                              Box.new(
+                                format_error_message(
+                                  ast_expr_token(&last_expr),
+                                  `Return type mismatch. Expected type "${type_to_string(&expected_ret)}", but got "${type_to_string(&return_type)}".`
+                                )
                               )
                             )
                           )
-                        ));
+                        );
                       });
                     });
                   },
@@ -2727,16 +2763,18 @@ _evaluate_begin_expression_impl :: (
                 if(!as_synth_ok, {
                   as_compat := are_types_compatible(&return_type, &et.ty);
                   if(!is_some_type(&et.ty) && !as_compat, {
-                    return(.Err(
-                      dyn(
-                        Box.new(
-                          format_error_message(
-                            ast_expr_token(&last_expr),
-                            `Return type mismatch. Expected type "${type_to_string(&et.ty)}", but got "${type_to_string(&return_type)}".`
+                    return(
+                      .Err(
+                        dyn(
+                          Box.new(
+                            format_error_message(
+                              ast_expr_token(&last_expr),
+                              `Return type mismatch. Expected type "${type_to_string(&et.ty)}", but got "${type_to_string(&return_type)}".`
+                            )
                           )
                         )
                       )
-                    ));
+                    );
                   });
                 });
               },
@@ -3411,6 +3449,7 @@ attach_consumed_binding_exit_drops :: (fn(body : &AstExpr, v : &Variable, env : 
     },
     .None => ()
   );
- .Ok(()) });
+  .Ok(())
+});
 export(attach_consumed_binding_exit_drops);
 export(_scope_end_drop_eligible, _m3_token_is_at_or_before);

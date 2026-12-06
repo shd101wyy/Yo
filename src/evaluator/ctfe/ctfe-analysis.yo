@@ -252,13 +252,15 @@ _eval_body_for_ctfe :: (
   // the enclosing runtime function then emitted
   // `// Failed to transpile helper(x)`. Same reasoning as calls/comptime-fn.yo:913-919.
   body_expr := clone_expr_fresh_ids(body_box);
-  evaled := try(evaluate_begin_expression(
-    &body_expr,
-    &ctfe_env,
-    ctx_p,
-    ArrayList(Variable).new(),
-    true
-  ));
+  evaled := try(
+    evaluate_begin_expression(
+      &body_expr,
+      &ctfe_env,
+      ctx_p,
+      ArrayList(Variable).new(),
+      true
+    )
+  );
   // Restore context state.
   ctx_p.is_analyzing_ctfe_capability = saved_analyzing;
   ctx_p.force_compile_time_bindings = saved_force_ct;
@@ -303,24 +305,27 @@ _try_eval_body_swallowing :: (
     out : &mut ArrayList(bool)
   ) -> unit
 )({
-  
-  ok := match(_eval_body_for_ctfe(
-    func_value,
-    param_labels,
-    param_types,
-    body_box,
-    cap_names,
-    cap_tys,
-    cap_vals,
-    func_type,
-    env,
-    ctx_p
-  ), .Ok(v) => v, .Err(_err) => {
-        if(debug_knob(`YO_DEBUG_CTFE_ANALYZE`).is_some(), {
-          eprintln(`[ctfe-analyze] ${_err.*.to_string()}`);
-        });
-        return(());
+  ok := match(
+    _eval_body_for_ctfe(
+      func_value,
+      param_labels,
+      param_types,
+      body_box,
+      cap_names,
+      cap_tys,
+      cap_vals,
+      func_type,
+      env,
+      ctx_p
+    ),
+    .Ok(v) => v,
+    .Err(_err) => {
+      if(debug_knob(`YO_DEBUG_CTFE_ANALYZE`).is_some(), {
+        eprintln(`[ctfe-analyze] ${_err.*.to_string()}`);
       });
+      return(());
+    }
+  );
   out.push(ok);
 });
 // ---------------------------------------------------------------------------

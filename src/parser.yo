@@ -373,16 +373,18 @@ impl(
     ) -> Result(Self, AnyError)
   )({
     toks := try(tokenize_shared(Rc.clone(input_string), Rc.clone(module_path)));
-    .Ok(Parser(
-      input_string : input_string,
-      module_path : module_path,
-      tokens : toks,
-      program : ArrayList(AstExpr).new(),
-      has_template_string : false,
-      next_expr_id : usize(0),
-      bare_groups : HashMap(usize, bool).new(),
-      dotted_groups : HashSet(usize).new()
-    ))
+    .Ok(
+      Parser(
+        input_string : input_string,
+        module_path : module_path,
+        tokens : toks,
+        program : ArrayList(AstExpr).new(),
+        has_template_string : false,
+        next_expr_id : usize(0),
+        bare_groups : HashMap(usize, bool).new(),
+        dotted_groups : HashSet(usize).new()
+      )
+    )
   }),
   new : (
     fn(
@@ -405,16 +407,18 @@ impl(
     ) -> Result(Self, AnyError)
   )({
     toks := try(tokenize_span(Rc.clone(input_string), Rc.clone(module_path), start_byte, end_byte, base_row, base_col, base_char));
-    .Ok(Parser(
-      input_string : input_string,
-      module_path : module_path,
-      tokens : toks,
-      program : ArrayList(AstExpr).new(),
-      has_template_string : false,
-      next_expr_id : usize(0),
-      bare_groups : HashMap(usize, bool).new(),
-      dotted_groups : HashSet(usize).new()
-    ))
+    .Ok(
+      Parser(
+        input_string : input_string,
+        module_path : module_path,
+        tokens : toks,
+        program : ArrayList(AstExpr).new(),
+        has_template_string : false,
+        next_expr_id : usize(0),
+        bare_groups : HashMap(usize, bool).new(),
+        dotted_groups : HashSet(usize).new()
+      )
+    )
   }),
   get_tokens : (fn(self : &Self) -> ArrayList(Token))(self.tokens.clone()),
   alloc_id : (fn(self : &mut Self) -> ExprId)({
@@ -849,15 +853,17 @@ impl(
           sub_parser := match(
             body_origin,
             .Some(o) => cond(
-              (((o.byte + sp.expr_text.len()) <= tok.*.*.input.*.len()) && (tok.*.*.input.*.substring(o.byte, o.byte + sp.expr_text.len()) == sp.expr_text)) => try(Parser.new_span(
-                Rc.clone(tok.*.*.input),
-                Rc.clone(self.module_path),
-                o.byte,
-                o.byte + sp.expr_text.len(),
-                o.row,
-                o.col,
-                o.ch
-              )),
+              (((o.byte + sp.expr_text.len()) <= tok.*.*.input.*.len()) && (tok.*.*.input.*.substring(o.byte, o.byte + sp.expr_text.len()) == sp.expr_text)) => try(
+                Parser.new_span(
+                  Rc.clone(tok.*.*.input),
+                  Rc.clone(self.module_path),
+                  o.byte,
+                  o.byte + sp.expr_text.len(),
+                  o.row,
+                  o.col,
+                  o.ch
+                )
+              ),
               true => try(Parser.new_shared(Rc.new(sp.expr_text.clone()), Rc.clone(self.module_path)))
             ),
             .None => try(Parser.new_shared(Rc.new(sp.expr_text.clone()), Rc.clone(self.module_path)))
@@ -897,16 +903,18 @@ impl(
                   msg := `invalid format spec '${spec_text}' in a template string: '${bad_rune}' does not fit the spec grammar`;
                   help := `expected ${bad.expected} at '${bad_rune}'`;
                   anchor := _spec_anchor_tok(tok, &spec_text, &body_origin, &sp);
-                  return(.Err(
-                    dyn(
-                      Box.new(
-                        with_code(
-                          format_error_message_with_help(&anchor, &msg, Option(String).Some(help)),
-                          E_TEMPLATE_SPEC_INVALID
+                  return(
+                    .Err(
+                      dyn(
+                        Box.new(
+                          with_code(
+                            format_error_message_with_help(&anchor, &msg, Option(String).Some(help)),
+                            E_TEMPLATE_SPEC_INVALID
+                          )
                         )
                       )
                     )
-                  ));
+                  );
                 },
                 .None => ()
               );
@@ -1091,29 +1099,33 @@ impl(
         },
         (curr.*.kind == TokenKind.RParen) => {
           return(
-            .Ok(FnArgsResult(
-              args : args,
-              index : cond(has_whitespace => idx, true => (idx + usize(1)))
-            ))
+            .Ok(
+              FnArgsResult(
+                args : args,
+                index : cond(has_whitespace => idx, true => (idx + usize(1)))
+              )
+            )
           );
         },
         true => {
-          return(.Err(
-            dyn(
-              Box.new(
-                make_parse_error(
-                  &curr,
-                  cond(
-                    has_whitespace => `expected ; to end function call`,
-                    (curr.*.kind == TokenKind.Semicolon) => `expected , or ) in function call: the call's ( is not closed before this ;`,
-                    (curr.*.kind == TokenKind.RBracket) => `expected , or ) in function call: the call's ( is not closed before this ]`,
-                    (curr.*.kind == TokenKind.RCurlyBracket) => `expected , or ) in function call: the call's ( is not closed before this }`,
-                    true => `expected , or ) in function call`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  make_parse_error(
+                    &curr,
+                    cond(
+                      has_whitespace => `expected ; to end function call`,
+                      (curr.*.kind == TokenKind.Semicolon) => `expected , or ) in function call: the call's ( is not closed before this ;`,
+                      (curr.*.kind == TokenKind.RBracket) => `expected , or ) in function call: the call's ( is not closed before this ]`,
+                      (curr.*.kind == TokenKind.RCurlyBracket) => `expected , or ) in function call: the call's ( is not closed before this }`,
+                      true => `expected , or ) in function call`
+                    )
                   )
                 )
               )
             )
-          ))
+          )
         }
       );
     });
@@ -1129,10 +1141,12 @@ impl(
   )({
     fn_tok := ast_expr_token(func);
     fa := try(self.parse_fn_args(index, has_whitespace));
-    .Ok(ParseResult(
-      expr : Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.clone(func.*), Rc.new(fa.args.clone()), false, fn_tok)),
-      index : fa.index
-    ))
+    .Ok(
+      ParseResult(
+        expr : Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.clone(func.*), Rc.new(fa.args.clone()), false, fn_tok)),
+        index : fa.index
+      )
+    )
   }),
   parse_paren_expr : (fn(self : &mut Self, index : usize) -> Result(ParseResult, AnyError))({
     (tok : Token) = match(
@@ -1163,10 +1177,12 @@ impl(
         )
       );
       return(
-        .Ok(ParseResult(
-          expr : Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(unit_tok))), Rc.new(ArrayList(AstExpr).new()), false, unit_tok)),
-          index : (index + usize(2))
-        ))
+        .Ok(
+          ParseResult(
+            expr : Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(unit_tok))), Rc.new(ArrayList(AstExpr).new()), false, unit_tok)),
+            index : (index + usize(2))
+          )
+        )
       );
     });
     pr := try(self.parse_expression(index + usize(1)));
@@ -1253,10 +1269,12 @@ impl(
         input : Rc.clone(tok.*.input)
       )
     );
-    .Ok(ParseResult(
-      expr : Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(func_tok))), Rc.new(args), false, func_tok)),
-      index : (idx + usize(1))
-    ))
+    .Ok(
+      ParseResult(
+        expr : Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(func_tok))), Rc.new(args), false, func_tok)),
+        index : (idx + usize(1))
+      )
+    )
   }),
   parse_array_expr : (fn(self : &mut Self, index : usize) -> Result(ParseResult, AnyError))({
     (tok : Token) = match(
@@ -1352,10 +1370,12 @@ impl(
         input : Rc.clone(tok.*.input)
       )
     );
-    .Ok(ParseResult(
-      expr : Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(func_tok))), Rc.new(args), false, func_tok)),
-      index : (idx + usize(1))
-    ))
+    .Ok(
+      ParseResult(
+        expr : Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(func_tok))), Rc.new(args), false, func_tok)),
+        index : (idx + usize(1))
+      )
+    )
   }),
   is_valid_struct_field_arg : (fn(self : &mut Self, expr : &AstExpr) -> bool)(
     match(
@@ -1518,20 +1538,22 @@ impl(
     match(
       &dot_before,
       .Some(db_tok) => if(!is_comma, {
-        return(.Err(
-          dyn(
-            Box.new(
-              format_error_message_with_repair_at(
-                &tok,
-                &String.from("`.{ ... }` builds a record; a block has no dot"),
-                Option(String).None,
-                Span(path : db_tok.*.*.module_path.*.clone(), row : usize(db_tok.*.*.row), col : usize(db_tok.*.*.column), len : usize(1)),
-                String.new(),
-                String.from("delete the `.` so the braces form a block")
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message_with_repair_at(
+                  &tok,
+                  &String.from("`.{ ... }` builds a record; a block has no dot"),
+                  Option(String).None,
+                  Span(path : db_tok.*.*.module_path.*.clone(), row : usize(db_tok.*.*.row), col : usize(db_tok.*.*.column), len : usize(1)),
+                  String.new(),
+                  String.from("delete the `.` so the braces form a block")
+                )
               )
             )
           )
-        ));
+        );
       }),
       .None => ()
     );
@@ -1593,10 +1615,12 @@ impl(
         }, {
           _old := self.bare_groups.insert(group_id, had_comma);
         });
-        .Ok(ParseResult(
-          expr : Rc.new(AstExprNode.FnCall(group_id, Rc.new(AstExprNode.Atom(self.alloc_id(), anon_tok)), Rc.new(final_args), false, tok)),
-          index : (idx + usize(1))
-        ))
+        .Ok(
+          ParseResult(
+            expr : Rc.new(AstExprNode.FnCall(group_id, Rc.new(AstExprNode.Atom(self.alloc_id(), anon_tok)), Rc.new(final_args), false, tok)),
+            index : (idx + usize(1))
+          )
+        )
       },
       true => {
         // Begin block: begin(e1, e2, ...)
@@ -1612,10 +1636,12 @@ impl(
             input : Rc.clone(tok.*.input)
           )
         );
-        .Ok(ParseResult(
-          expr : Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(begin_tok))), Rc.new(args), false, begin_tok)),
-          index : (idx + usize(1))
-        ))
+        .Ok(
+          ParseResult(
+            expr : Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(begin_tok))), Rc.new(args), false, begin_tok)),
+            index : (idx + usize(1))
+          )
+        )
       }
     )
   }),
@@ -2021,27 +2047,33 @@ impl(
               if(hint.len() > usize(0), {
                 msg = `${msg} ${hint}`;
               });
-              return(.Err(
-                dyn(
-                  Box.new(
-                    make_parse_error(
-                      &tok,
-                      &msg
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      make_parse_error(
+                        &tok,
+                        &msg
+                      )
                     )
                   )
                 )
-              ))
+              )
             }
           )
         }, {
           rhs_args := ArrayList(AstExpr).new();
           rhs_args.push(Rc.clone(primary_expr.*));
           rhs_args.push(rhs);
-          .Ok(try(recur(
-            self,
-            Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(tok))), Rc.new(rhs_args), true, tok)),
-            rhs_end
-          )))
+          .Ok(
+            try(
+              recur(
+                self,
+                Rc.new(AstExprNode.FnCall(self.alloc_id(), Rc.new(AstExprNode.Atom(self.alloc_id(), Rc.clone(tok))), Rc.new(rhs_args), true, tok)),
+                rhs_end
+              )
+            )
+          )
         })
       },
       // Function call without whitespace: `func(arg1, arg2)`
@@ -2200,26 +2232,27 @@ impl(
           edited_runes = (edited_runes + usize(1));
         });
       });
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message_with_repair_at(
-              op,
-              &msg,
-              Option(String).None,
-              Span(path : op.*.*.module_path.*.clone(), row : usize(op.*.*.row), col : usize(op.*.*.column), len : edited_runes),
-              `= (${target_text} ${opv} ${rhs_text})`,
-              `write \`${written}\``
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message_with_repair_at(
+                op,
+                &msg,
+                Option(String).None,
+                Span(path : op.*.*.module_path.*.clone(), row : usize(op.*.*.row), col : usize(op.*.*.column), len : edited_runes),
+                `= (${target_text} ${opv} ${rhs_text})`,
+                `write \`${written}\``
+              )
             )
           )
         )
-      ));
+      );
     });
     return(.Err(dyn(Box.new(make_parse_error(op, &msg)))));
   }),
   /// `parse_expression` at `start`, or `.None` when it does not parse.
   _try_parse_expression : (fn(self : &mut Self, start : usize) -> Option(ParseResult))({
-    
     Option(ParseResult).Some(match(self.parse_expression(start), .Ok(v) => v, .Err(_err) => return(Option(ParseResult).None)))
   }),
   /// The byte just past the last real token of [start, end), or 0 when it
@@ -2414,12 +2447,14 @@ impl(
   reject_double_borrow_sigil : (fn(self : &mut Self, idx : usize, next : usize) -> Result(unit, AnyError))(
     match(
       self.tokens.get_cloned(idx),
-      .Some(t) => .Ok(if((t.*.kind == TokenKind.Operator) && (t.*.value.* == "&&"), {
-        nt_kind := match(self.tokens.get_cloned(next), .Some(n) => n.*.kind, .None => TokenKind.Whitespace);
-        if((nt_kind != TokenKind.Whitespace) && (nt_kind != TokenKind.LParen) && self.token_starts_prefix_operand(next), {
-          return(.Err(dyn(Box.new(make_parse_error(&t, `\`&&\` is logical and, and a borrow of a borrow does not exist: a borrow is a mode a slot spells (\`x : &T\`, \`y := &place\`), not a type another \`&\` could wrap.`)))));
-        });
-      })),
+      .Some(t) => .Ok(
+        if((t.*.kind == TokenKind.Operator) && (t.*.value.* == "&&"), {
+          nt_kind := match(self.tokens.get_cloned(next), .Some(n) => n.*.kind, .None => TokenKind.Whitespace);
+          if((nt_kind != TokenKind.Whitespace) && (nt_kind != TokenKind.LParen) && self.token_starts_prefix_operand(next), {
+            return(.Err(dyn(Box.new(make_parse_error(&t, `\`&&\` is logical and, and a borrow of a borrow does not exist: a borrow is a mode a slot spells (\`x : &T\`, \`y := &place\`), not a type another \`&\` could wrap.`)))));
+          });
+        })
+      ),
       .None => .Ok(())
     )
   ),
@@ -2599,7 +2634,8 @@ impl(
       });
     });
     self.program = exprs;
-   .Ok(()) }),
+    .Ok(())
+  }),
   /// Brace groups, Generation B (plans/reference/BRACE_BLOCKS.md): `.{ … }`
   /// builds a record, `{ names }` on a binding side picks fields, every other
   /// `{ … }` is a block. The parse builds a bare group of fields as a field
@@ -2621,20 +2657,22 @@ impl(
           return(.Ok(Option(AstExpr).Some(try(self._brace_group_as_block(id.*, args, ftok)))));
         });
         if(binder && self.dotted_groups.contains(&id.*), {
-          return(.Err(
-            dyn(
-              Box.new(
-                format_error_message_with_repair_at(
-                  ftok,
-                  &String.from("a field list on the binding side is written without the dot: `{ a }`. `.{ ... }` builds a record value"),
-                  Option(String).None,
-                  Span(path : ftok.*.*.module_path.*.clone(), row : usize(ftok.*.*.row), col : (usize(ftok.*.*.column) - usize(1)), len : usize(1)),
-                  String.new(),
-                  String.from("delete the `.` before `{`")
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message_with_repair_at(
+                    ftok,
+                    &String.from("a field list on the binding side is written without the dot: `{ a }`. `.{ ... }` builds a record value"),
+                    Option(String).None,
+                    Span(path : ftok.*.*.module_path.*.clone(), row : usize(ftok.*.*.row), col : (usize(ftok.*.*.column) - usize(1)), len : usize(1)),
+                    String.new(),
+                    String.from("delete the `.` before `{`")
+                  )
                 )
               )
             )
-          ));
+          );
         });
         head := match(callee, Rc(.Atom(_, ht)) => ht.*.*.value.*.clone(), Rc(.FnCall(_, _, _, _, _)) => String.new());
         n := args.len();
@@ -2700,20 +2738,22 @@ impl(
       );
     });
     if(body.len() == usize(0), {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message_with_repair_at(
-              tok,
-              &String.from("`{ ... }` is a block, and a block separates statements with `;`. A record literal is written `.{ a, b }`"),
-              Option(String).None,
-              Span(path : tok.*.*.module_path.*.clone(), row : usize(tok.*.*.row), col : usize(tok.*.*.column), len : usize(0)),
-              String.from("."),
-              String.from("insert `.` before `{` to build a record")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message_with_repair_at(
+                tok,
+                &String.from("`{ ... }` is a block, and a block separates statements with `;`. A record literal is written `.{ a, b }`"),
+                Option(String).None,
+                Span(path : tok.*.*.module_path.*.clone(), row : usize(tok.*.*.row), col : usize(tok.*.*.column), len : usize(0)),
+                String.from("."),
+                String.from("insert `.` before `{` to build a record")
+              )
             )
           )
         )
-      ));
+      );
     });
     begin_tok := Rc.new(
       TokenData(
@@ -2891,16 +2931,18 @@ _generate_expr_at :: (fn(code : &String, module_path : &String) -> Result(AstExp
       if(gefc_leading_all_imports, {
         return(.Ok(match(exprs.get_cloned(n - usize(1)), .Some(ge) => ge, .None => make_err_expr())));
       });
-      return(.Err(
-        dyn(
-          Box.new(
-            make_parse_error_raw(
-              String.from(""),
-              String.from("generate_expr_from_code: expected exactly 1 expression from parsed code, got: ") + n.to_string()
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              make_parse_error_raw(
+                String.from(""),
+                String.from("generate_expr_from_code: expected exactly 1 expression from parsed code, got: ") + n.to_string()
+              )
             )
           )
         )
-      ))
+      )
     }
   )
 });

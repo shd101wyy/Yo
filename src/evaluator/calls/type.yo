@@ -96,28 +96,32 @@ try_to_call_type_with_arguments :: (
   n_args := arg_exprs.len();
   // Validate argument count.
   if(n_args > n_fields, {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(function_callee_expr),
-            `Failed to call the type. Too many members provided. Expected ${n_fields.to_string()} arguments, got ${n_args.to_string()}.`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(function_callee_expr),
+              `Failed to call the type. Too many members provided. Expected ${n_fields.to_string()} arguments, got ${n_args.to_string()}.`
+            )
           )
         )
       )
-    ));
+    );
   });
   if(is_union_type && !(n_args == usize(1)), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(function_callee_expr),
-            `Failed to call the union type. Expected exactly one argument, got ${n_args.to_string()}.`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(function_callee_expr),
+              `Failed to call the union type. Expected exactly one argument, got ${n_args.to_string()}.`
+            )
           )
         )
       )
-    ));
+    );
   });
   // A type holding a reference beyond N2b (a container or a cell, decision
   // 43 step 3) is named but not built; stop here, before an argument such as
@@ -170,16 +174,18 @@ try_to_call_type_with_arguments :: (
       field_opt,
       .Some(f) => f.clone(),
       .None => {
-        return(.Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&arg_expr),
-                `No field at index ${i.to_string()} in type.`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&arg_expr),
+                  `No field at index ${i.to_string()} in type.`
+                )
               )
             )
           )
-        ))
+        )
       }
     );
     (member_element_position_index : usize) = i;
@@ -205,16 +211,18 @@ try_to_call_type_with_arguments :: (
         }
       );
       if(!ast_expr_is_atom(&label_sub), {
-        return(.Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&label_sub),
-                `Expected identifier for label, got:\n${ast_expr_to_string(&label_sub)}`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&label_sub),
+                  `Expected identifier for label, got:\n${ast_expr_to_string(&label_sub)}`
+                )
               )
             )
           )
-        ));
+        );
       });
       // Look up the label in type_fields.
       label_tok := match(label_sub, Rc(.Atom(_, tok)) => tok.*.value.*.clone(), _ => String.from(""));
@@ -244,16 +252,18 @@ try_to_call_type_with_arguments :: (
             .Some(found_field) => {
               // Cannot label an already-assigned field.
               if(found_field.assigned_value.is_some(), {
-                return(.Err(
-                  dyn(
-                    Box.new(
-                      format_error_message(
-                        ast_expr_token(&value_sub),
-                        `Cannot use label "${found_field.label}" for already assigned value:\n${found_field.label}: ${type_to_string(&found_field.ty)}`
+                return(
+                  .Err(
+                    dyn(
+                      Box.new(
+                        format_error_message(
+                          ast_expr_token(&value_sub),
+                          `Cannot use label "${found_field.label}" for already assigned value:\n${found_field.label}: ${type_to_string(&found_field.ty)}`
+                        )
                       )
                     )
                   )
-                ));
+                );
               });
               member_element_position_index = idx;
               member_element = found_field;
@@ -263,31 +273,35 @@ try_to_call_type_with_arguments :: (
           );
         },
         .None => {
-          return(.Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&value_sub),
-                  `Failed to find "${label_tok}" in the type.`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(&value_sub),
+                    `Failed to find "${label_tok}" in the type.`
+                  )
                 )
               )
             )
-          ));
+          );
         }
       );
     });
     // Check for duplicate labels.
     if(match(checked_indices.get(&member_element_position_index), .Some(_) => true, .None => false), {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&actual_arg_expr),
-              `Type member "${member_element.label}" is already implemented.`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&actual_arg_expr),
+                `Type member "${member_element.label}" is already implemented.`
+              )
             )
           )
         )
-      ));
+      );
     });
     // N2b (decision 43 step 3, T9): a reference-typed FIELD takes a LEND at
     // the constructor — `S(at : &x)` — the marker peeled here (this path has
@@ -302,19 +316,21 @@ try_to_call_type_with_arguments :: (
         &member_element.ty,
         Rc(.Reference(_, t9_fm, _)) => {
           if(t9_is_mut_marker != t9_fm.*, {
-            return(.Err(
-              dyn(
-                Box.new(
-                  with_code(
-                    format_error_message(
-                      ast_expr_token(&actual_arg_expr),
-                      `Field "${member_element.label}" takes \`${type_to_string(&member_element.ty)}\`: lend the place with \`${if(t9_fm.*, "&mut ", "&")}${ast_place_text(ast_expr_strip_borrow_marker(&actual_arg_expr))}\`.`
-                    ),
-                    E_BORROW_MARKER_MISMATCH
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    with_code(
+                      format_error_message(
+                        ast_expr_token(&actual_arg_expr),
+                        `Field "${member_element.label}" takes \`${type_to_string(&member_element.ty)}\`: lend the place with \`${if(t9_fm.*, "&mut ", "&")}${ast_place_text(ast_expr_strip_borrow_marker(&actual_arg_expr))}\`.`
+                      ),
+                      E_BORROW_MARKER_MISMATCH
+                    )
                   )
                 )
               )
-            ));
+            );
           });
           actual_arg_expr = ast_expr_strip_borrow_marker(&actual_arg_expr);
           // `&r` over a reference binding lends `r`'s own storage, a `&&T`
@@ -347,16 +363,18 @@ try_to_call_type_with_arguments :: (
     ctx.expected_type = saved_expected;
     arg_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_arg));
     if(arg_info_opt.is_none(), {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&actual_arg_expr),
-              `Failed to evaluate argument expression:\n${ast_expr_to_string(&actual_arg_expr)}`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&actual_arg_expr),
+                `Failed to evaluate argument expression:\n${ast_expr_to_string(&actual_arg_expr)}`
+              )
             )
           )
         )
-      ));
+      );
     });
     arg_info := match(arg_info_opt, .Some(it) => Rc.clone(it), .None => new_expr_info(&env, &member_element.ty));
     // N2b (decision 43 step 3, T9): the lent place's ARGUMENT type is the
@@ -440,17 +458,19 @@ try_to_call_type_with_arguments :: (
       match(
         get_variables_from_env(&env, ast_expr_token(&evaluated_arg).*.value.*.clone()).last_cloned(),
         .Some(srb_v) => if(is_shared_reborrow_binding(srb_v.*.id()), {
-          try(raise_flow_violation(
-            with_code(
-              format_error_message_with_help(
-                ast_expr_token(&actual_arg_expr),
-                `Cannot store \`${srb_v.*.name}\` in the \`&mut\` field \`${member_element.label}\`: ${shared_reborrow_binding_reason(&srb_v.*.name)}.`,
-                Option(String).Some(shared_reborrow_binding_help())
+          try(
+            raise_flow_violation(
+              with_code(
+                format_error_message_with_help(
+                  ast_expr_token(&actual_arg_expr),
+                  `Cannot store \`${srb_v.*.name}\` in the \`&mut\` field \`${member_element.label}\`: ${shared_reborrow_binding_reason(&srb_v.*.name)}.`,
+                  Option(String).Some(shared_reborrow_binding_help())
+                ),
+                E_WRITE_THROUGH_BORROW
               ),
-              E_WRITE_THROUGH_BORROW
-            ),
-            ctx
-          ));
+              ctx
+            )
+          );
         }),
         .None => ()
       );
@@ -512,19 +532,21 @@ try_to_call_type_with_arguments :: (
       });
       // The same mistake as an argument that does not fit its parameter,
       // so the same code (E0601), whatever the message says.
-      return(.Err(
-        dyn(
-          Box.new(
-            with_code(
-              format_error_message(
-                ast_expr_token(&actual_arg_expr),
-                `Incompatible types for field "${member_element.label}":\n- Expected: ${type_to_string(&member_element.ty)}\n- Given  : ${type_to_string(&arg_type)}${same_name_note(&member_element.ty, &arg_type)}`
-              ),
-              E_INCOMPATIBLE_TYPES
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              with_code(
+                format_error_message(
+                  ast_expr_token(&actual_arg_expr),
+                  `Incompatible types for field "${member_element.label}":\n- Expected: ${type_to_string(&member_element.ty)}\n- Given  : ${type_to_string(&arg_type)}${same_name_note(&member_element.ty, &arg_type)}`
+                ),
+                E_INCOMPATIBLE_TYPES
+              )
             )
           )
         )
-      ));
+      );
     });
     // O7 at a struct field (audit A48): a function value stored in a
     // function-typed field fits its result and parameter origins, which a
@@ -596,12 +618,14 @@ try_to_call_type_with_arguments :: (
       ci = (ci + usize(1));
     });
   });
-  .Ok(TypeCallResult(
-    values : values,
-    path_collection : path_collection_new(),
-    runtime_arg_exprs_in_order : runtime_arg_exprs_in_order,
-    arg_types : arg_types,
-    caller_env : env
-  ))
+  .Ok(
+    TypeCallResult(
+      values : values,
+      path_collection : path_collection_new(),
+      runtime_arg_exprs_in_order : runtime_arg_exprs_in_order,
+      arg_types : arg_types,
+      caller_env : env
+    )
+  )
 });
 export(try_to_call_type_with_arguments);

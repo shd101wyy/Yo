@@ -1679,7 +1679,7 @@ try_match_generic_impl :: (
   });
   // 3. Try synthesize_types(receiver_pattern, unify_env, concrete_type, env).
   //    If it throws, there is no match.
-  
+
   if(debug_knob(`YO_DEBUG_BIND`).is_some(), {
     (tmf_ids : String) = String.from("");
     (tmf_i : usize) = usize(0);
@@ -1718,22 +1718,26 @@ try_match_generic_impl :: (
   // hash_set corpus family, issues/fixed/def-eval-swallow-remaining-roots.md).
   (given_scratch : Environment) = snapshot_env(env);
   given_scratch.push_frame(false);
-  synth_result := match(synthesize_types(
-    &entry.receiver_type_pattern,
-    &unify_env,
-    &resolved_concrete,
-    &given_scratch,
-    &mut checked,
-    &opts
-  ), .Ok(v) => v, .Err(err) => {
-        // Synthesis failed → no match. YO_DEBUG_DISPATCH prints the
-        // swallowed error (capture-free handler, same pattern as the
-        // [swallow] hook) — pairs with the [tm-try] line above it.
-        if(debug_knob(`YO_DEBUG_DISPATCH`).is_some(), {
-          eprintln(`[tm-synth-swallow] ${err.*.to_string()}`);
-        });
-        return(Option(ArrayList(TypeValue)).None);
+  synth_result := match(
+    synthesize_types(
+      &entry.receiver_type_pattern,
+      &unify_env,
+      &resolved_concrete,
+      &given_scratch,
+      &mut checked,
+      &opts
+    ),
+    .Ok(v) => v,
+    .Err(err) => {
+      // Synthesis failed → no match. YO_DEBUG_DISPATCH prints the
+      // swallowed error (capture-free handler, same pattern as the
+      // [swallow] hook) — pairs with the [tm-try] line above it.
+      if(debug_knob(`YO_DEBUG_DISPATCH`).is_some(), {
+        eprintln(`[tm-synth-swallow] ${err.*.to_string()}`);
       });
+      return(Option(ArrayList(TypeValue)).None);
+    }
+  );
   // Where-constraint pass — runs BEFORE the
   // substitution extraction. Checking a constraint with the FULL env-returning
   // type_implements_trait is what BINDS a generic param that appears ONLY in
@@ -2598,22 +2602,25 @@ _throw_if_deref_impl_outside_prelude :: (fn(trait_ty : &Option(TypeValue), recei
   is_open_var := match(t_refine_inner(&target), Rc(.SomeT({ resolution : st_res })) => st_res.is_none(), _ => false);
   if(is_open_var || type_is_sized(&target), {
     has_size := if(is_open_var, `is a type variable, which may have a size`, `has a size`);
-    return(.Err(
-      dyn(
-        Box.new(
-          with_code(
-            format_error_message_with_help(
-              tok,
-              `Cannot implement \`${trait_name}\` for \`${type_to_string(receiver_ty)}\`: its \`Target\` \`${type_to_string(&target)}\` ${has_size}. \`${trait_name}\` outside the prelude is for an owner of unsized content (\`[T]\`, \`str\`, a \`Dyn\`); a wrapper over a sized payload reaches it through its own field or methods.`,
-              Option(String).Some(`name the payload as a field (\`w.inner\`) or give the wrapper methods; to project a view, make the \`Target\` the unsized type the owner holds (\`[T]\`, \`str\`)`)
-            ),
-            E_DEREF_IMPL_SIZED_TARGET
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            with_code(
+              format_error_message_with_help(
+                tok,
+                `Cannot implement \`${trait_name}\` for \`${type_to_string(receiver_ty)}\`: its \`Target\` \`${type_to_string(&target)}\` ${has_size}. \`${trait_name}\` outside the prelude is for an owner of unsized content (\`[T]\`, \`str\`, a \`Dyn\`); a wrapper over a sized payload reaches it through its own field or methods.`,
+                Option(String).Some(`name the payload as a field (\`w.inner\`) or give the wrapper methods; to project a view, make the \`Target\` the unsized type the owner holds (\`[T]\`, \`str\`)`)
+              ),
+              E_DEREF_IMPL_SIZED_TARGET
+            )
           )
         )
       )
-    ));
+    );
   });
- .Ok(()) });
+  .Ok(())
+});
 /// `Acyclic` is derived from a type's structure and never implemented by hand
 /// (decision 48 W6b, plans/archive/WEAK_AND_UNCOLLECTED_RC.md §4): a positive
 /// `impl(T, Acyclic())`, concrete or generic, is an error, like `Escapable`'s.
@@ -2633,18 +2640,21 @@ _throw_if_acyclic_impl :: (fn(trait_ty : &Option(TypeValue), tok : &Token, env :
     .None => false
   );
   if(is_acyclic, {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            tok,
-            `\`Acyclic\` is derived from a type's structure and is never implemented by hand: a type is \`Acyclic\` exactly when no cycle of strong edges is reachable from its values, a \`Weak\`/\`ArcWeak\` edge excluded (docs/en-US/WEAK.md). Break the back edge with \`Weak\` or drop the bound; \`impl(T, !Acyclic)\` still opts out.`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              tok,
+              `\`Acyclic\` is derived from a type's structure and is never implemented by hand: a type is \`Acyclic\` exactly when no cycle of strong edges is reachable from its values, a \`Weak\`/\`ArcWeak\` edge excluded (docs/en-US/WEAK.md). Break the back edge with \`Weak\` or drop the bound; \`impl(T, !Acyclic)\` still opts out.`
+            )
           )
         )
       )
-    ));
+    );
   });
- .Ok(()) });
+  .Ok(())
+});
 /// Is the resolved trait `trait_ty` the trait `name` resolves to in `env`?
 /// Compared by trait key, so an alias (`S :: Send`) is the trait it names.
 _resolved_trait_is :: (fn(trait_ty : &TypeValue, name : &(str, static), env : &Environment) -> bool)(
@@ -2664,33 +2674,38 @@ _throw_if_unimplementable_marker_impl :: (fn(trait_ty : &Option(TypeValue), tok 
     return(.Err(dyn(Box.new(format_error_message(tok, String.from(_SIZED_IS_DERIVED))))));
   });
   if(_resolved_trait_is(&tt, "Escapable", env), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            tok,
-            `\`Escapable\` is derived from a type's structure and is never implemented by hand: a type is \`Escapable\` exactly when it holds no reference and no borrow.`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              tok,
+              `\`Escapable\` is derived from a type's structure and is never implemented by hand: a type is \`Escapable\` exactly when it holds no reference and no borrow.`
+            )
           )
         )
       )
-    ));
+    );
   });
   is_send := _resolved_trait_is(&tt, "Send", env);
   if((is_send || _resolved_trait_is(&tt, "Sync", env)) && !is_implicitly_unsafe_capable_file(Option(String).Some(tok.*.*.module_path.*.clone())), {
     (trait_name : String) = if(is_send, String.from("Send"), String.from("Sync"));
     suffix := if(is_send, String.from("send across threads"), String.from("share across threads"));
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            tok,
-            `Manual 'impl(..., ${trait_name}())' requires pragma(Pragma.AllowUnsafe). Add a '// SAFETY:' comment explaining why the type is safe to ${suffix}.`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              tok,
+              `Manual 'impl(..., ${trait_name}())' requires pragma(Pragma.AllowUnsafe). Add a '// SAFETY:' comment explaining why the type is safe to ${suffix}.`
+            )
           )
         )
       )
-    ));
+    );
   });
- .Ok(()) });
+  .Ok(())
+});
 /// Does the generic entry's trait, with the forall BINDINGS a receiver match
 /// produced substituted in, name the same trait instantiation as `concrete`?
 /// Traits carry no argument list, so the instantiations are compared by
@@ -2767,16 +2782,18 @@ _check_concrete_impl_coherence :: (fn(receiver_ty : &TypeValue, trait_ty : &Type
         match(
           try_match_generic_impl(receiver_ty, &ge, env, true),
           .Some(ge_b) => if(_trait_instances_agree(&ge, &ge_b, trait_ty), {
-            return(.Err(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    tok,
-                    `Trait "${type_to_string(trait_ty)}" is already implemented for type "${type_to_string(receiver_ty)}" by the generic impl at ${ge.site}, which covers it. A type implements a trait at most once; there is no specialization.`
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    format_error_message(
+                      tok,
+                      `Trait "${type_to_string(trait_ty)}" is already implemented for type "${type_to_string(receiver_ty)}" by the generic impl at ${ge.site}, which covers it. A type implements a trait at most once; there is no specialization.`
+                    )
                   )
                 )
               )
-            ));
+            );
           }),
           .None => ()
         );
@@ -2788,7 +2805,8 @@ _check_concrete_impl_coherence :: (fn(receiver_ty : &TypeValue, trait_ty : &Type
   _o7b_note_impl(&base, trait_ty);
   g_concrete_trait_impls.with_mut({ base, receiver_ty : Rc.clone(receiver_ty), site : site.clone(), trait_ty : Rc.clone(trait_ty) }(xs) => xs.push(ConcreteTraitImpl(base_key : base.clone(), receiver_ty : Rc.clone(receiver_ty), trait_ty : Rc.clone(trait_ty), site : site.clone())));
   g_concrete_trait_impl_owners.with_mut(xs => xs.push(registration_owner()));
- .Ok(()) });
+  .Ok(())
+});
 /// A canonical DECLARATION-IDENTITY render of `t`, for the generic-impl
 /// coherence keys: every nominal type contributes the identity
 /// `_nominal_root_identity` computes for a root — the generic constructor's
@@ -2973,16 +2991,18 @@ _check_generic_impl_coherence :: (fn(entry : &GenericImplEntry, env : &Environme
       match(
         note_trait_impl_site(String.from("generic-inherent"), `${inh_shape}\n${f_name}`, &entry.site),
         .Some(prev) => {
-          return(.Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  tok,
-                  `Method "${f_name}" is already defined for type "${shown_receiver}" under the same bounds (first definition: ${prev}). Duplicate inherent method impls are not allowed — use a distinct name, or provide the second signature via a trait.`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    tok,
+                    `Method "${f_name}" is already defined for type "${shown_receiver}" under the same bounds (first definition: ${prev}). Duplicate inherent method impls are not allowed — use a distinct name, or provide the second signature via a trait.`
+                  )
                 )
               )
             )
-          ));
+          );
         },
         .None => ()
       );
@@ -3001,16 +3021,18 @@ _check_generic_impl_coherence :: (fn(entry : &GenericImplEntry, env : &Environme
   match(
     note_trait_impl_site(String.from("generic"), &shape, &entry.site),
     .Some(prev) => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              tok,
-              `Trait "${type_to_string(substitute(&mut shown_w, &entry.trait_type))}" is already implemented for type "${shown_receiver}" (first impl: ${prev}). A type implements a trait at most once.`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                tok,
+                `Trait "${type_to_string(substitute(&mut shown_w, &entry.trait_type))}" is already implemented for type "${shown_receiver}" (first impl: ${prev}). A type implements a trait at most once.`
+              )
             )
           )
         )
-      ));
+      );
     },
     .None => ()
   );
@@ -3022,16 +3044,18 @@ _check_generic_impl_coherence :: (fn(entry : &GenericImplEntry, env : &Environme
         match(
           try_match_generic_impl(&cr.receiver_ty, entry, env, true),
           .Some(cr_b) => if(_trait_instances_agree(entry, &cr_b, &cr.trait_ty), {
-            return(.Err(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    tok,
-                    `Trait "${type_to_string(&cr.trait_ty)}" is already implemented for type "${type_to_string(&cr.receiver_ty)}" (first impl: ${cr.site}), and this generic impl covers it too. A type implements a trait at most once; there is no specialization.`
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    format_error_message(
+                      tok,
+                      `Trait "${type_to_string(&cr.trait_ty)}" is already implemented for type "${type_to_string(&cr.receiver_ty)}" (first impl: ${cr.site}), and this generic impl covers it too. A type implements a trait at most once; there is no specialization.`
+                    )
                   )
                 )
               )
-            ));
+            );
           }),
           .None => ()
         );
@@ -3040,7 +3064,8 @@ _check_generic_impl_coherence :: (fn(entry : &GenericImplEntry, env : &Environme
     );
     ci = (ci + usize(1));
   });
- .Ok(()) });
+  .Ok(())
+});
 /// Negative generic impl registry. Holds
 /// `impl(generic(...), Pattern, !(Trait))` entries (reusing
 /// `GenericImplEntry`, with empty field_* lists — negative impls carry no
@@ -4882,7 +4907,6 @@ _materialize_default_body :: (
     out : &mut ArrayList(AstExpr)
   ) -> unit
 )({
-  
   // A separate preliminary FuncVal for the body-eval context (EvalValue is not
   // Clone and the caller still needs the registered one). Same pattern as
   // anonymous-function.yo's `body_ctx_func_val`.
@@ -4914,14 +4938,18 @@ _materialize_default_body :: (
   // recognises. Evaluated raw, it threw `Variable "return" not found` — once
   // swallowed (the shared default took over), a compile error since the
   // Phase 6 re-raise (tests/async-trait-default-await.test.yo).
-  evaluated := match(call_evaluate_fn_body(body, env, &mut body_ctx), .Ok(v) => v, .Err(_err) => {
-        if(debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {
-          eprintln(`[mat-default-swallow] ${_err.*.to_string()}`);
-        });
-        g_mat_default_err.with_mut(xs => xs.clear());
-        match(downcast(&_err.*, YoError), .Some(ye) => g_mat_default_err.with_mut({ ye : ye.clone() }(xs) => xs.push(ye)), .None => ());
-        return(())
+  evaluated := match(
+    call_evaluate_fn_body(body, env, &mut body_ctx),
+    .Ok(v) => v,
+    .Err(_err) => {
+      if(debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {
+        eprintln(`[mat-default-swallow] ${_err.*.to_string()}`);
       });
+      g_mat_default_err.with_mut(xs => xs.clear());
+      match(downcast(&_err.*, YoError), .Some(ye) => g_mat_default_err.with_mut({ ye : ye.clone() }(xs) => xs.push(ye)), .None => ());
+      return(())
+    }
+  );
   out.push(evaluated);
 });
 /// Evaluate ONE colon-pair member of a concrete (Case 3) impl — the body the
@@ -5061,20 +5089,22 @@ _impl_member_origin_checks :: (fn(actual : &TypeValue, expected : &TypeValue, re
   match(
     fn_result_origin_wider(&po_actual, expected),
     .Some(ro_msg) => {
-      return(.Err(
-        dyn(
-          Box.new(
-            with_code(
-              format_error_message_with_help(
-                name_tok,
-                `Type "${type_to_string(receiver_ty)}" does not implement required trait "${type_to_string(trait_ty)}" as written: member "${method_name}"'s result may point into ${ro_msg}, which the trait's result origin does not name. An impl may declare a narrower result origin than its trait, never a wider one: a call through the trait (a \`Dyn\`, or a generic body) frees the arguments the trait's origin leaves out.`,
-                Option(String).Some(`spell the member's result origin within the trait's, e.g. \`-> &(T, self)\` when the trait's is \`self\``)
-              ),
-              E_ORIGIN_MISMATCH
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              with_code(
+                format_error_message_with_help(
+                  name_tok,
+                  `Type "${type_to_string(receiver_ty)}" does not implement required trait "${type_to_string(trait_ty)}" as written: member "${method_name}"'s result may point into ${ro_msg}, which the trait's result origin does not name. An impl may declare a narrower result origin than its trait, never a wider one: a call through the trait (a \`Dyn\`, or a generic body) frees the arguments the trait's origin leaves out.`,
+                  Option(String).Some(`spell the member's result origin within the trait's, e.g. \`-> &(T, self)\` when the trait's is \`self\``)
+                ),
+                E_ORIGIN_MISMATCH
+              )
             )
           )
         )
-      ));
+      );
     },
     .None => ()
   );
@@ -5084,24 +5114,27 @@ _impl_member_origin_checks :: (fn(actual : &TypeValue, expected : &TypeValue, re
   match(
     fn_param_origins_narrower(&po_actual, expected),
     .Some(po_msg) => {
-      return(.Err(
-        dyn(
-          Box.new(
-            with_code(
-              format_error_message_with_help(
-                name_tok,
-                `Type "${type_to_string(receiver_ty)}" does not implement required trait "${type_to_string(trait_ty)}" as written: member "${method_name}" relates the origins of ${po_msg}, which the trait's signature leaves independent. Parameters are invariant: a call through the trait (a \`Dyn\`, or a generic body) passes arguments whose origins are unrelated, so the member could store one into the other past its scope.`,
-                Option(String).Some(`declare the member's parameters as the trait does (each elided \`&\` its own origin), or relate them in the trait's signature`)
-              ),
-              E_ORIGIN_MISMATCH
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              with_code(
+                format_error_message_with_help(
+                  name_tok,
+                  `Type "${type_to_string(receiver_ty)}" does not implement required trait "${type_to_string(trait_ty)}" as written: member "${method_name}" relates the origins of ${po_msg}, which the trait's signature leaves independent. Parameters are invariant: a call through the trait (a \`Dyn\`, or a generic body) passes arguments whose origins are unrelated, so the member could store one into the other past its scope.`,
+                  Option(String).Some(`declare the member's parameters as the trait does (each elided \`&\` its own origin), or relate them in the trait's signature`)
+                ),
+                E_ORIGIN_MISMATCH
+              )
             )
           )
         )
-      ));
+      );
     },
     .None => ()
   );
- .Ok(()) });
+  .Ok(())
+});
 /// True when an impl member writes its receiver (`self : &mut Self`) where
 /// the trait lends it read-only (`self : &Self`). Receiver forms are otherwise
 /// free (`_with_receiver_mode_of`): a direct call adapts to the impl's own
@@ -5195,16 +5228,18 @@ _c3_eval_colon_pair :: (
     match(
       __dup_site,
       .Some(__prev_site) => {
-        return(.Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                &name_tok,
-                `Method "${method_name}" is already defined for this type (first definition: ${__prev_site}). Duplicate inherent method impls are not allowed — use a distinct name (e.g. a comptime_ prefix), or provide the second signature via a trait.`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  &name_tok,
+                  `Method "${method_name}" is already defined for this type (first definition: ${__prev_site}). Duplicate inherent method impls are not allowed — use a distinct name (e.g. a comptime_ prefix), or provide the second signature via a trait.`
+                )
               )
             )
           )
-        ));
+        );
       },
       .None => ()
     );
@@ -5242,16 +5277,18 @@ _c3_eval_colon_pair :: (
   match(
     current_trait_ty,
     .Some(unk_tt) => if(expected_method_ty.is_none(), {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              &name_tok,
-              `Type "${type_to_string(&st.receiver_ty)}" does not implement required trait "${type_to_string(&unk_tt.*)}" as written: "${method_name}" is not a member of the trait`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                &name_tok,
+                `Type "${type_to_string(&st.receiver_ty)}" does not implement required trait "${type_to_string(&unk_tt.*)}" as written: "${method_name}" is not a member of the trait`
+              )
             )
           )
         )
-      ));
+      );
     }),
     .None => ()
   );
@@ -5282,32 +5319,36 @@ _c3_eval_colon_pair :: (
           .None => (),
           .Some(conf_exp) => {
             if((get_all_some_types(&conf_exp).len() == usize(0)) && (get_all_some_types(&fi.ty()).len() == usize(0)) && !is_type_hierarchy_type(&conf_exp) && !are_types_compatible(_with_receiver_mode_of(&fi.ty(), &conf_exp), &conf_exp), {
-              return(.Err(
-                dyn(
-                  Box.new(
-                    format_error_message(
-                      &name_tok,
-                      `Type "${type_to_string(&st.receiver_ty)}" does not implement required trait "${type_to_string(&conf_tt.*)}" as written: member "${method_name}" has type ${type_to_string(&fi.ty())}, but the trait requires ${type_to_string(&conf_exp)}`
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      format_error_message(
+                        &name_tok,
+                        `Type "${type_to_string(&st.receiver_ty)}" does not implement required trait "${type_to_string(&conf_tt.*)}" as written: member "${method_name}" has type ${type_to_string(&fi.ty())}, but the trait requires ${type_to_string(&conf_exp)}`
+                      )
                     )
                   )
                 )
-              ));
+              );
             });
             try(_impl_member_origin_checks(&fi.ty(), &conf_exp, &st.receiver_ty, &conf_tt.*, &method_name, &name_tok));
             if(_receiver_writes_where_trait_reads(&fi.ty(), &conf_exp), {
-              return(.Err(
-                dyn(
-                  Box.new(
-                    with_code(
-                      format_error_message(
-                        &name_tok,
-                        `Type "${type_to_string(&st.receiver_ty)}" does not implement required trait "${type_to_string(&conf_tt.*)}" as written: member "${method_name}" takes \`self : &mut Self\`, but the trait lends its receiver read-only (\`self : &Self\`). A call through the trait (a \`Dyn\`, or a generic \`T <: ${type_to_string(&conf_tt.*)}\` body) passes a read-only borrow, so the member may not write it: declare \`self : &Self\`.`
-                      ),
-                      E_WRITE_THROUGH_BORROW
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      with_code(
+                        format_error_message(
+                          &name_tok,
+                          `Type "${type_to_string(&st.receiver_ty)}" does not implement required trait "${type_to_string(&conf_tt.*)}" as written: member "${method_name}" takes \`self : &mut Self\`, but the trait lends its receiver read-only (\`self : &Self\`). A call through the trait (a \`Dyn\`, or a generic \`T <: ${type_to_string(&conf_tt.*)}\` body) passes a read-only borrow, so the member may not write it: declare \`self : &Self\`.`
+                        ),
+                        E_WRITE_THROUGH_BORROW
+                      )
                     )
                   )
                 )
-              ));
+              );
             });
           }
         ),
@@ -5324,16 +5365,18 @@ _c3_eval_colon_pair :: (
         .Some(dr_tt) => if((method_name == "drop") && (move_only_declaring_trait_name(&dr_tt.*, &st.env) == "Drop"), {
           dr_mut := match(&fi.ty(), Rc(.Func({ result : _ })) => match(fn_param_mut_ref_at(&fi.ty(), usize(0)), .Some(b) => b, .None => false), _ => true);
           if(!dr_mut, {
-            return(.Err(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    &name_tok,
-                    `Type "${type_to_string(&st.receiver_ty)}" does not implement required trait "Drop" as written: member "drop" has type ${type_to_string(&fi.ty())}, but the trait requires the receiver \`self : &mut Self\` (Rust's \`drop(&mut self)\`): the destructor may write the value it drops.`
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    format_error_message(
+                      &name_tok,
+                      `Type "${type_to_string(&st.receiver_ty)}" does not implement required trait "Drop" as written: member "drop" has type ${type_to_string(&fi.ty())}, but the trait requires the receiver \`self : &mut Self\` (Rust's \`drop(&mut self)\`): the destructor may write the value it drops.`
+                    )
                   )
                 )
               )
-            ));
+            );
           });
         }),
         .None => ()
@@ -5477,24 +5520,28 @@ _c3_eval_colon_pair :: (
           match(
             Rc.clone(method_val),
             Rc(.FuncVal(__var_fvd, _)) => {
-              try(register_impl_inheritance_task(
-                type_id_or_empty(&__var_tt.*),
-                method_name.clone(),
-                &method_val,
-                &fi.ty(),
-                &name_tok,
-                &st.env,
-                ctx
-              ));
-              try(register_impl_variance_task(
-                type_id_or_empty(&__var_tt.*),
-                method_name.clone(),
-                __var_fvd.*.func_id.clone(),
-                &name_tok,
-                &fi.ty(),
-                &st.env,
-                ctx
-              ));
+              try(
+                register_impl_inheritance_task(
+                  type_id_or_empty(&__var_tt.*),
+                  method_name.clone(),
+                  &method_val,
+                  &fi.ty(),
+                  &name_tok,
+                  &st.env,
+                  ctx
+                )
+              );
+              try(
+                register_impl_variance_task(
+                  type_id_or_empty(&__var_tt.*),
+                  method_name.clone(),
+                  __var_fvd.*.func_id.clone(),
+                  &name_tok,
+                  &fi.ty(),
+                  &st.env,
+                  ctx
+                )
+              );
             },
             _ => ()
           );
@@ -5503,7 +5550,8 @@ _c3_eval_colon_pair :: (
       );
     }
   );
- .Ok(()) });
+  .Ok(())
+});
 
 /// Register a Case-2 member into the provisional registry — or, when a sibling's
 /// early reference already registered this member's phase-A entry (same
@@ -5595,7 +5643,8 @@ _c2_eval_direct_field :: (
       });
     }
   );
- .Ok(()) });
+  .Ok(())
+});
 /// Evaluate ONE member inside a generic impl's trait constructor
 /// (`Trait(name : fn_def, ...)`), with the trait's expected field type (Self
 /// substituted to the receiver pattern) and the entry's working bindings.
@@ -5677,7 +5726,8 @@ _c2_eval_inner_field :: (
       });
     }
   );
- .Ok(()) });
+  .Ok(())
+});
 /// Evaluate one pending member (in place from the field loop, or out of order
 /// from `force_in_flight_field`), with its forcing-stack entry pushed so
 /// `try_to_implement_function_by_function_type` publishes the phase-A FuncVal
@@ -5716,13 +5766,15 @@ _run_impl_field_in_place :: (
       pf.is_inner => try(_c2_eval_inner_field(&mut pf, &mut st, (stack_idx, field_idx), ctx)),
       true => try(_c2_eval_direct_field(&mut pf, &mut st, (stack_idx, field_idx), ctx))
     ),
-    true => try(_c3_eval_colon_pair(
-      &pf.colon_expr,
-      cond(pf.is_inner => st.current_trait_ty.clone(), true => Option(TypeValue).None),
-      &mut st,
-      Option(Tuple(usize, usize)).Some((stack_idx, field_idx)),
-      ctx
-    ))
+    true => try(
+      _c3_eval_colon_pair(
+        &pf.colon_expr,
+        cond(pf.is_inner => st.current_trait_ty.clone(), true => Option(TypeValue).None),
+        &mut st,
+        Option(Tuple(usize, usize)).Some((stack_idx, field_idx)),
+        ctx
+      )
+    )
   );
   pf.state = ImplFieldState.Done;
   pop_forcing_def();
@@ -5740,7 +5792,8 @@ _run_impl_field_in_place :: (
     f.result_value = pf_result_value;
     rec.fields(field_idx) = f;
   });
- .Ok(()) });
+  .Ok(())
+});
 /// A forced member's failure, parked by the capture-free handler below.
 (mut(g_field_force_failure) : Option(String)) = Option(String).None;
 _flag_field_force_failure :: (fn(msg : &String) -> unit)({
@@ -5757,7 +5810,6 @@ _take_field_force_failure :: (fn() -> Option(String))({
 /// where a re-entrant miss keeps finding it), and the copy's end state is
 /// written back IN PLACE, so the record keeps what the evaluation wrote.
 _force_field_eval :: (fn(stack_idx : usize, field_idx : usize) -> unit)({
-  
   force_ctx := match(
     impl_in_flight_ctx_copy_at(stack_idx),
     .Some(r) => r,
@@ -5765,10 +5817,14 @@ _force_field_eval :: (fn(stack_idx : usize, field_idx : usize) -> unit)({
       return(());
     }
   );
-  match(_run_impl_field_in_place(stack_idx, field_idx, &mut force_ctx), .Ok(v) => v, .Err(_err) => {
-        _flag_field_force_failure(render_any_error(&_err));
-        return(());
-      });
+  match(
+    _run_impl_field_in_place(stack_idx, field_idx, &mut force_ctx),
+    .Ok(v) => v,
+    .Err(_err) => {
+      _flag_field_force_failure(render_any_error(&_err));
+      return(());
+    }
+  );
   _mutate_impl_in_flight_at(stack_idx, { force_ctx }(rec) => {
     rec.ctx = force_ctx;
   });
@@ -6027,7 +6083,8 @@ _collect_impl_where_constraints :: (
       );
     });
   });
- .Ok(()) });
+  .Ok(())
+});
 /// Stamp the where bound `tr` on the impl generic `st` itself, so CTFE of the
 /// impl HEAD sees it (`Arc(T)` in `impl(generic(T), where(T <: (Send, Sync)),
 /// Arc(T), Send())`). The bounds cell is shared by every holder of the SomeT
@@ -6055,16 +6112,18 @@ evaluate_module_value :: (
   (local_env : Environment) = Rc.clone(env);
   // Verify it's an `impl(...)` call.
   if(!ast_expr_is_fn_call_of(expr, BK_IMPL_LOWER, .None), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Expected "impl", got: ${ast_expr_token(expr).*.value.*}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Expected "impl", got: ${ast_expr_token(expr).*.value.*}`
+            )
           )
         )
       )
-    ));
+    );
   });
   // Extract args from the FnCall.
   args := match(
@@ -6089,16 +6148,18 @@ evaluate_module_value :: (
       Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
     );
     saved_expected := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);
-    result := try(evaluate_anonymous_module_begin_exprs(
-      &begin_exprs,
-      &local_env,
-      ctx,
-      false,
-      false,
-      // Block-scoped bindings stay ordered (plans/reference/LAZY_TOPLEVEL_BINDINGS.md
-      // §4.1 — deferral is a module-FILE mechanism).
-      false
-    ));
+    result := try(
+      evaluate_anonymous_module_begin_exprs(
+        &begin_exprs,
+        &local_env,
+        ctx,
+        false,
+        false,
+        // Block-scoped bindings stay ordered (plans/reference/LAZY_TOPLEVEL_BINDINGS.md
+        // §4.1 — deferral is a module-FILE mechanism).
+        false
+      )
+    );
     ctx.expected_type = saved_expected.clone();
     local_env = Rc.clone(result.env);
     out_info := new_expr_info(&local_env, &result.module_type);
@@ -6750,16 +6811,18 @@ evaluate_module_value :: (
   // Case 3: Non-generic impl — impl(ReceiverType, method1: fn_def, …)
   // ---------------------------------------------------------------------------
   if(n_args < usize(2), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            String.from("impl requires a receiver type and at least one field.")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              String.from("impl requires a receiver type and at least one field.")
+            )
           )
         )
       )
-    ));
+    );
   });
   // Evaluate the receiver type expression to update env.
   receiver_type_expr := match(args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
@@ -6974,16 +7037,18 @@ evaluate_module_value :: (
             return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&field_expr), String.from(_SIZED_IS_DERIVED))))));
           });
           if(ast_expr_is_atom(&neg_head) && (ast_expr_text(&neg_head).* == "Escapable"), {
-            return(.Err(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    ast_expr_token(&field_expr),
-                    `\`Escapable\` is derived from a type's structure and is never implemented by hand: a type is \`Escapable\` exactly when it holds no reference and no borrow.`
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    format_error_message(
+                      ast_expr_token(&field_expr),
+                      `\`Escapable\` is derived from a type's structure and is never implemented by hand: a type is \`Escapable\` exactly when it holds no reference and no borrow.`
+                    )
                   )
                 )
               )
-            ));
+            );
           });
           match(
             try(_try_lookup_trait_type(&neg_head, &local_env, ctx)),
@@ -7009,16 +7074,18 @@ evaluate_module_value :: (
                 _ => false
               );
               if(has_method, {
-                return(.Err(
-                  dyn(
-                    Box.new(
-                      format_error_message(
-                        ast_expr_token(&field_expr),
-                        `Cannot use '!(...)' — negative impls are only allowed for marker traits (traits without methods).`
+                return(
+                  .Err(
+                    dyn(
+                      Box.new(
+                        format_error_message(
+                          ast_expr_token(&field_expr),
+                          `Cannot use '!(...)' — negative impls are only allowed for marker traits (traits without methods).`
+                        )
                       )
                     )
                   )
-                ));
+                );
               });
               if(receiver_type_id != "", {
                 register_negative_impl(receiver_type_id.clone(), get_trait_key(&neg_trait_ty));
@@ -7073,9 +7140,11 @@ evaluate_module_value :: (
                 .Some(cf) => match(
                   &cf(&receiver_ty, &try(_trait_at_receiver(&ctt.*, &receiver_ty, &field_expr, &local_env, ctx)), &local_env),
                   .Some(sc_v) => {
-                    return(.Err(
-                      dyn(Box.new(with_code_carried(format_error_message(ast_expr_token(expr), &sc_v.message), &sc_v.code)))
-                    ));
+                    return(
+                      .Err(
+                        dyn(Box.new(with_code_carried(format_error_message(ast_expr_token(expr), &sc_v.message), &sc_v.code)))
+                      )
+                    );
                   },
                   .None => ()
                 ),
@@ -7092,16 +7161,18 @@ evaluate_module_value :: (
               match(
                 note_trait_impl_site(receiver_type_id.clone(), get_trait_key(&ctt.*), _impl_site_string(&coh_tok)),
                 .Some(coh_prev) => {
-                  return(.Err(
-                    dyn(
-                      Box.new(
-                        format_error_message(
-                          &coh_tok,
-                          `Trait "${type_to_string(&ctt.*)}" is already implemented for type "${type_to_string(&receiver_ty)}" (first impl: ${coh_prev}). A type implements a trait at most once.`
+                  return(
+                    .Err(
+                      dyn(
+                        Box.new(
+                          format_error_message(
+                            &coh_tok,
+                            `Trait "${type_to_string(&ctt.*)}" is already implemented for type "${type_to_string(&receiver_ty)}" (first impl: ${coh_prev}). A type implements a trait at most once.`
+                          )
                         )
                       )
                     )
-                  ));
+                  );
                 },
                 .None => ()
               );
@@ -7311,16 +7382,18 @@ evaluate_module_value :: (
                 // so it must always be provided.
                 if(!d_provided && (is_function_type(&d_ty) || is_type_hierarchy_type(&d_ty) || is_maybe_sized_kind(&d_ty)), {
                   if(!is_function_type(&d_ty) || get_trait_default(dtf_trait_id.clone(), d_label.clone()).is_none(), {
-                    return(.Err(
-                      dyn(
-                        Box.new(
-                          format_error_message(
-                            ast_expr_token(&field_expr),
-                            `Type "${type_to_string(&receiver_ty)}" does not implement required trait "${type_to_string(&ctt2)}": member "${d_label}" is not provided and has no default`
+                    return(
+                      .Err(
+                        dyn(
+                          Box.new(
+                            format_error_message(
+                              ast_expr_token(&field_expr),
+                              `Type "${type_to_string(&receiver_ty)}" does not implement required trait "${type_to_string(&ctt2)}": member "${d_label}" is not provided and has no default`
+                            )
                           )
                         )
                       )
-                    ));
+                    );
                   });
                 });
                 if(!d_provided && is_function_type(&d_ty) && (receiver_type_id != ""), {
@@ -7471,17 +7544,19 @@ evaluate_module_value :: (
                               g_mat_default_err.with(_c_first_yoerror),
                               .Some(d_err) => {
                                 g_mat_default_err.with_mut(xs => xs.clear());
-                                return(.Err(
-                                  dyn(
-                                    Box.new(
-                                      reanchor_primary_at(
-                                        &d_err,
-                                        ast_expr_token(&field_expr),
-                                        `raised in the default body of "${d_label}", which trait ${type_to_string(&ctt2)} gives ${type_to_string(&receiver_ty)} because this impl does not provide it`
+                                return(
+                                  .Err(
+                                    dyn(
+                                      Box.new(
+                                        reanchor_primary_at(
+                                          &d_err,
+                                          ast_expr_token(&field_expr),
+                                          `raised in the default body of "${d_label}", which trait ${type_to_string(&ctt2)} gives ${type_to_string(&receiver_ty)} because this impl does not provide it`
+                                        )
                                       )
                                     )
                                   )
-                                ));
+                                );
                               },
                               .None => ()
                             );
@@ -8171,7 +8246,8 @@ _check_copy_clone_exclusion :: (
     },
     .None => ()
   );
- .Ok(()) });
+  .Ok(())
+});
 /// The generic-impl twin of `_check_copy_clone_exclusion`, for
 /// `impl(generic(...), where(...), Pattern, Trait)`. A generic hand-written
 /// `Clone` is an error only when every instantiation it serves is `Copy`:
@@ -8223,7 +8299,8 @@ _check_generic_copy_clone_exclusion :: (fn(entry : &GenericImplEntry, trait_tok 
     },
     .None => ()
   );
- .Ok(()) });
+  .Ok(())
+});
 /// `_check_generic_copy_clone_exclusion` with its throw captured instead of
 /// unwound, so the caller can undo the registration before re-raising. The
 /// handler is capture-free — the error rides the unwind value out (the
@@ -8232,10 +8309,14 @@ _try_generic_copy_clone_exclusion :: (fn(entry : &GenericImplEntry, trait_tok : 
   // A block, not a bare `e -> unwind(...)` body: a seed before v0.2.73
   // releases a bare body's parameter before the operand reads it
   // (issues/fixed/2026-10-29-a-handler-whose-body-is-a-bare-unwind-releases-its-parameter-before-the-operand-reads-it.md).
-  
-  match(_check_generic_copy_clone_exclusion(entry, trait_tok, ctx), .Ok(v) => v, .Err(e) => {
-        return(Option(AnyError).Some(e));
-      });
+
+  match(
+    _check_generic_copy_clone_exclusion(entry, trait_tok, ctx),
+    .Ok(v) => v,
+    .Err(e) => {
+      return(Option(AnyError).Some(e));
+    }
+  );
   Option(AnyError).None
 });
 /// Is an impl of `trait_ty` written for `ty`'s shape: a concrete impl of
@@ -8509,17 +8590,21 @@ synthesize_impl_binders :: (fn(names : &ArrayList(String), somes : &ArrayList(Ty
     sm := match(somes.get_cloned(ui), .Some(s) => s, .None => t_unit());
     add_variable_to_env(&unify_env, &nm, t_type(), Option(EvalValue).Some(create_type_value(&sm)), true, false, false, false, synthetic_token(&nm, &env.module_path().*));
   });
-  
+
   checked := ArrayList(TypePair).new();
   opts := Option(SynthesizeOptions).None;
   (given_scratch : Environment) = snapshot_env(env);
   given_scratch.push_frame(false);
-  synth := match(synthesize_types(pattern, &unify_env, given, &given_scratch, &mut checked, &opts), .Ok(v) => v, .Err(err) => {
-        if(debug_knob(`YO_DEBUG_DISPATCH`).is_some(), {
-          eprintln(`[sai-synth-swallow] ${err.*.to_string()}`);
-        });
-        return(Option(ArrayList(Option(TypeValue))).None);
+  synth := match(
+    synthesize_types(pattern, &unify_env, given, &given_scratch, &mut checked, &opts),
+    .Ok(v) => v,
+    .Err(err) => {
+      if(debug_knob(`YO_DEBUG_DISPATCH`).is_some(), {
+        eprintln(`[sai-synth-swallow] ${err.*.to_string()}`);
       });
+      return(Option(ArrayList(Option(TypeValue))).None);
+    }
+  );
   out := ArrayList(Option(TypeValue)).new();
   (bi : usize) = usize(0);
   while(bi < names.len(), bi = (bi + usize(1)), {

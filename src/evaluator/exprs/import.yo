@@ -412,55 +412,64 @@ _throw_module_not_found :: (
   // nothing filled it).
   std_dir_modules := lookup_std_modules_under(&module_path_to_import);
   cond(
-    ((cands.len() == usize(1)) && is_literal) => return(.Err(
-      dyn(
-        Box.new(
-          format_error_message_with_repair(
-            ast_expr_token(module_arg),
-            msg,
-            &Option(String).Some(`module file and directory names are kebab-case: did you mean \`import("${cands(usize(0))}")\`?`),
-            &`"${cands(usize(0))}"`,
-            &`import("${cands(usize(0))}")`
+    ((cands.len() == usize(1)) && is_literal) => return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message_with_repair(
+              ast_expr_token(module_arg),
+              msg,
+              &Option(String).Some(`module file and directory names are kebab-case: did you mean \`import("${cands(usize(0))}")\`?`),
+              &`"${cands(usize(0))}"`,
+              &`import("${cands(usize(0))}")`
+            )
           )
         )
       )
-    )),
-    (cands.len() > usize(0)) => return(.Err(
-      dyn(
-        Box.new(
-          format_error_message_with_help(
-            ast_expr_token(module_arg),
-            msg,
-            &Option(String).Some(`module file and directory names are kebab-case; these modules match: ${cands.join(String.from(", "))}`)
+    ),
+    (cands.len() > usize(0)) => return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message_with_help(
+              ast_expr_token(module_arg),
+              msg,
+              &Option(String).Some(`module file and directory names are kebab-case; these modules match: ${cands.join(String.from(", "))}`)
+            )
           )
         )
       )
-    )),
-    module_name_offends(&module_path_to_import) => return(.Err(
-      dyn(
-        Box.new(
-          format_error_message_with_help(
-            ast_expr_token(module_arg),
-            msg,
-            &Option(String).Some(String.from("module file and directory names are kebab-case, and no module matches this path's kebab-case spelling either"))
+    ),
+    module_name_offends(&module_path_to_import) => return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message_with_help(
+              ast_expr_token(module_arg),
+              msg,
+              &Option(String).Some(String.from("module file and directory names are kebab-case, and no module matches this path's kebab-case spelling either"))
+            )
           )
         )
       )
-    )),
-    (std_dir_modules.len() > usize(0)) => return(.Err(
-      dyn(
-        Box.new(
-          format_error_message_with_help(
-            ast_expr_token(module_arg),
-            msg,
-            &Option(String).Some(`"${module_path_to_import}" is a directory of modules, not a module; import one of them: ${std_dir_modules.join(String.from(", "))}`)
+    ),
+    (std_dir_modules.len() > usize(0)) => return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message_with_help(
+              ast_expr_token(module_arg),
+              msg,
+              &Option(String).Some(`"${module_path_to_import}" is a directory of modules, not a module; import one of them: ${std_dir_modules.join(String.from(", "))}`)
+            )
           )
         )
       )
-    )),
+    ),
     true => return(.Err(dyn(Box.new(format_error_message(ast_expr_token(module_arg), msg)))))
   );
- .Ok(()) });
+  .Ok(())
+});
 // ---------------------------------------------------------------------------
 // _build_module_val_from_env
 // ---------------------------------------------------------------------------
@@ -524,16 +533,18 @@ evaluate_import :: (
 )({
   (env : Environment) = Rc.clone(env_in);
   if(!ast_expr_is_fn_call_of(expr, BK_IMPORT, .Some(usize(1))), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            String.from("Expected `import` with exactly 1 argument.")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              String.from("Expected `import` with exactly 1 argument.")
+            )
           )
         )
       )
-    ));
+    );
   });
   // Get the path argument (first arg of the import call).
   module_arg := match(
@@ -542,29 +553,33 @@ evaluate_import :: (
       args.get_cloned(usize(0)),
       .Some(a) => a,
       .None => {
-        return(.Err(
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(expr),
+                  String.from("import: missing path argument.")
+                )
+              )
+            )
+          )
+        )
+      }
+    ),
+    Rc(.Atom(_, _)) => {
+      return(
+        .Err(
           dyn(
             Box.new(
               format_error_message(
                 ast_expr_token(expr),
-                String.from("import: missing path argument.")
+                String.from("import: expected FnCall expression.")
               )
             )
           )
-        ))
-      }
-    ),
-    Rc(.Atom(_, _)) => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              String.from("import: expected FnCall expression.")
-            )
-          )
         )
-      ))
+      )
     }
   );
   // Evaluate the argument — it must yield a comptime string.
@@ -574,16 +589,18 @@ evaluate_import :: (
     arg_info_opt,
     .Some(i) => Rc.clone(i),
     .None => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&module_arg),
-              String.from("import: failed to evaluate module path argument.")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&module_arg),
+                String.from("import: failed to evaluate module path argument.")
+              )
             )
           )
         )
-      ))
+      )
     }
   );
   env_adopt(&env, &arg_info.env());
@@ -594,28 +611,32 @@ evaluate_import :: (
     arg_info.value(),
     .Some(Rc(.StrLit(s))) => s.clone(),
     .Some(_) => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&module_arg),
-              String.from("Expected comptime_str for module path.")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&module_arg),
+                String.from("Expected comptime_str for module path.")
+              )
             )
           )
         )
-      ))
+      )
     },
     .None => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&module_arg),
-              String.from("Expected comptime_str for module path.")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&module_arg),
+                String.from("Expected comptime_str for module path.")
+              )
             )
           )
         )
-      ))
+      )
     }
   );
   // Strip leading and trailing quote characters.
@@ -627,16 +648,18 @@ evaluate_import :: (
   );
   // Disallow importing the prelude.
   if((module_path_to_import == "std/prelude") || (module_path_to_import == "std/prelude.yo"), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&module_arg),
-            String.from("Importing the prelude module is not allowed — it is automatically loaded for every file.")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&module_arg),
+              String.from("Importing the prelude module is not allowed — it is automatically loaded for every file.")
+            )
           )
         )
       )
-    ));
+    );
   });
   // ---------------------------------------------------------------------------
   // Path resolution
@@ -663,32 +686,36 @@ evaluate_import :: (
       p
     },
     .Ambiguous(base) => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&module_arg),
-              `Ambiguous import("${base}": both "${base}.yo" and "${base}/index.yo" exist. Use an explicit path to resolve the ambiguity.)`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&module_arg),
+                `Ambiguous import("${base}": both "${base}.yo" and "${base}/index.yo" exist. Use an explicit path to resolve the ambiguity.)`
+              )
             )
           )
         )
-      ))
+      )
     },
     .NotFound(base) => {
       try(_throw_module_not_found(&module_arg, &module_path_to_import, &`Module not found: tried "${base}.yo" and "${base}/index.yo"`, &current_dir, &ctx.std_path));
       String.from("")
     },
     .Unavailable(name, reason) => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&module_arg),
-              `import("${name}"): ${reason}`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&module_arg),
+                `import("${name}"): ${reason}`
+              )
             )
           )
         )
-      ))
+      )
     }
   );
   // ---------------------------------------------------------------------------

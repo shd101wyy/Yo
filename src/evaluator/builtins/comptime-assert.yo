@@ -75,18 +75,21 @@ _throw_assert_failed :: (
   if(err_msg.len() > usize(0), {
     return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), &err_msg)))));
   }, {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Assertion failed for "comptime_assert":\n${ast_expr_to_string(arg_expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Assertion failed for "comptime_assert":\n${ast_expr_to_string(arg_expr)}`
+            )
           )
         )
       )
-    ));
+    );
   });
- .Ok(()) });
+  .Ok(())
+});
 evaluate_comptime_assert :: (
   fn(
     expr : &AstExpr,
@@ -121,16 +124,18 @@ evaluate_comptime_assert :: (
           arg_info_opt,
           .Some(ai) => {
             if(!is_bool_type(&ai.ty()) && !is_unknown_val(match(ai.value(), .Some(v) => v, .None => Rc.new(EvalValueNode.UnitVal))), {
-              return(.Err(
-                dyn(
-                  Box.new(
-                    format_error_message(
-                      ast_expr_token(&arg_expr),
-                      `Expected bool expression for "comptime_assert", got:\n${ast_expr_to_string(&arg_expr)}\n\nType:\n${String.from("unknown")}`
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      format_error_message(
+                        ast_expr_token(&arg_expr),
+                        `Expected bool expression for "comptime_assert", got:\n${ast_expr_to_string(&arg_expr)}\n\nType:\n${String.from("unknown")}`
+                      )
                     )
                   )
                 )
-              ));
+              );
             });
             // A CONCRETE `false` is a failure however the body is reached.
             // Validation mode used to type-check and return, which made every
@@ -187,45 +192,51 @@ evaluate_comptime_assert :: (
     arg_info_opt,
     .Some(ai) => Rc.clone(ai),
     .None => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg_expr),
-              `Expected bool value for "comptime_assert", got:\n${ast_expr_to_string(&arg_expr)}`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg_expr),
+                `Expected bool value for "comptime_assert", got:\n${ast_expr_to_string(&arg_expr)}`
+              )
             )
           )
         )
-      ))
+      )
     }
   );
   arg_val := match(
     arg_info.value(),
     .Some(v) => v,
     .None => {
-      return(.Err(
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg_expr),
+                `Expected bool value for "comptime_assert", got:\n${ast_expr_to_string(&arg_expr)}`
+              )
+            )
+          )
+        )
+      )
+    }
+  );
+  if(!is_bool_val(&arg_val), {
+    return(
+      .Err(
         dyn(
           Box.new(
             format_error_message(
               ast_expr_token(&arg_expr),
-              `Expected bool value for "comptime_assert", got:\n${ast_expr_to_string(&arg_expr)}`
+              `Expected bool value for "comptime_assert", got:\n${ast_expr_to_string(&arg_expr)}\n\nValue:\n${value_to_string(&arg_val)}${witness_as_bool_note(&arg_expr)}`
             )
           )
         )
-      ))
-    }
-  );
-  if(!is_bool_val(&arg_val), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&arg_expr),
-            `Expected bool value for "comptime_assert", got:\n${ast_expr_to_string(&arg_expr)}\n\nValue:\n${value_to_string(&arg_val)}${witness_as_bool_note(&arg_expr)}`
-          )
-        )
       )
-    ));
+    );
   });
   bool_val := match(arg_val, Rc(.BoolVal(b)) => b, _ => false);
   if(bool_val, {

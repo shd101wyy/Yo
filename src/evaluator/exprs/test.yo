@@ -149,16 +149,18 @@ evaluate_test :: (
   (env : Environment) = Rc.clone(env_in);
   // Validate shape: must be "test" call.
   if(!ast_expr_is_fn_call_of(expr, BK_TEST, .None), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Expected test, got ${ast_expr_to_string(expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Expected test, got ${ast_expr_to_string(expr)}`
+            )
           )
         )
       )
-    ));
+    );
   });
   // test expects exactly 2 arguments: test "name", { body }
   (arg_count : usize) = match(
@@ -167,16 +169,18 @@ evaluate_test :: (
     Rc(.Atom(_, _)) => usize(0)
   );
   if(arg_count != usize(2), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `test expects 2 arguments (name, body), got ${arg_count}. Io is implicitly available via "io" — no using clause needed.`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `test expects 2 arguments (name, body), got ${arg_count}. Io is implicitly available via "io" — no using clause needed.`
+            )
           )
         )
       )
-    ));
+    );
   });
   test_name_expr := match(
     expr,
@@ -192,16 +196,18 @@ evaluate_test :: (
   evaluated_test_name_expr := try(evaluate_expression_raw(&test_name_expr, &env, ctx));
   name_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_test_name_expr));
   if(!name_info_opt.is_some(), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_eval_failure(
-            ast_expr_token(&test_name_expr),
-            `Failed to evaluate test name: ${ast_expr_to_string(&test_name_expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_eval_failure(
+              ast_expr_token(&test_name_expr),
+              `Failed to evaluate test name: ${ast_expr_to_string(&test_name_expr)}`
+            )
           )
         )
       )
-    ));
+    );
   });
   name_info := match(name_info_opt, .Some(i) => Rc.clone(i), .None => new_expr_info(&env, t_unit()));
   // Update env from the name evaluation.
@@ -213,47 +219,53 @@ evaluate_test :: (
     .None => false
   );
   if(!name_is_str_lit, {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&test_name_expr),
-            `Expected string for test name, got ${ast_expr_to_string(&test_name_expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&test_name_expr),
+              `Expected string for test name, got ${ast_expr_to_string(&test_name_expr)}`
+            )
           )
         )
       )
-    ));
+    );
   });
   // Inject `io : Io` into the body scope.
   // The Io module type is looked up from the env.
   io_vars := get_variables_from_env(&env, String.from("Io"));
   n_io := io_vars.len();
   if(n_io == usize(0), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            String.from("Io module not found in environment. Is the prelude loaded?")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              String.from("Io module not found in environment. Is the prelude loaded?")
+            )
           )
         )
       )
-    ));
+    );
   });
   io_module_var := match(
     io_vars.get_cloned(n_io - usize(1)),
     .Some(v) => v,
     .None => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              String.from("Io module not found in environment.")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(expr),
+                String.from("Io module not found in environment.")
+              )
             )
           )
         )
-      ))
+      )
     }
   );
   // Extract the actual module type from Io's TypeVal.

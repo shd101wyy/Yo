@@ -329,13 +329,15 @@ _reject_old_closure_param :: (fn(p : &AstExpr) -> Result(unit, AnyError))({
   if(ast_expr_is_fn_call_of(p, ":", Option(usize).Some(usize(2))), {
     try(reject_old_mode_spelling(match(p, Rc(.FnCall(_, _, Rc(pa), _, _)) => match(pa.get_cloned(usize(0)), .Some(l) => l, .None => Rc.clone(p.*)), Rc(.Atom(_, _)) => Rc.clone(p.*))));
   });
- .Ok(()) });
+  .Ok(())
+});
 _reject_old_closure_param_list :: (fn(ps : &ArrayList(AstExpr)) -> Result(unit, AnyError))({
   (i : usize) = usize(0);
   while(i < ps.len(), i = (i + usize(1)), {
     match(ps.get_cloned(i), .Some(p) => try(_reject_old_closure_param(&p)), .None => ());
   });
- .Ok(()) });
+  .Ok(())
+});
 _reject_old_closure_params :: (fn(decl : &AstExpr) -> Result(unit, AnyError))(
   cond(
     ast_expr_is_fn_call_of(decl, BK_TUPLE, Option(usize).None) => match(
@@ -380,7 +382,8 @@ _reject_reserved_param_name :: (fn(param_expr : &AstExpr, ctx : &EvalContext) ->
     true => Rc.clone(param_expr.*)
   );
   try(reject_reserved_binder(ast_expr_token(&name_expr), ctx));
- .Ok(()) });
+  .Ok(())
+});
 /// Helper: build a Func TypeValue from a FnTraitT TypeValue.
 /// Extracts `call_param_labels`, `call_param_types`, `call_result` from FnTraitT
 /// and wraps them in a no-generic, no-implicit Func.
@@ -393,20 +396,22 @@ _closure_projection_body :: (fn(body : &AstExpr, is_mut : bool) -> Result(AstExp
   match(
     mismatches.get_cloned(usize(0)),
     .Some(mt) => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              &mt,
-              if(
-                is_mut,
-                String.from("This closure returns `&mut T`, so its result is a mutable place: write `&mut place`. A `&place` is a shared borrow and cannot be handed out as `&mut`."),
-                String.from("This closure returns `&T`, so its result is a shared place: write `&place`, not `&mut place`.")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                &mt,
+                if(
+                  is_mut,
+                  String.from("This closure returns `&mut T`, so its result is a mutable place: write `&mut place`. A `&place` is a shared borrow and cannot be handed out as `&mut`."),
+                  String.from("This closure returns `&T`, so its result is a shared place: write `&place`, not `&mut place`.")
+                )
               )
             )
           )
         )
-      ));
+      );
     },
     .None => ()
   );
@@ -631,24 +636,27 @@ _closure_result_origin_check :: (fn(ft : &TypeValue, labels : &ArrayList(String)
     (li : usize) = usize(0);
     while(li < labels.len(), li = (li + usize(1)), {
       if((labels(li) == rn) && !fn_param_in_result_origin(ft, li, &names) && !fn_param_pointee_in_result_origin(ft, li, &names), {
-        return(.Err(
-          dyn(
-            Box.new(
-              with_code(
-                format_error_message_with_help(
-                  ast_expr_token(body),
-                  `The closure's result points into its parameter \`${rn}\`, but the slot it is typed against declares its result \`${type_to_string(&fn_result_slot(ft))}\`, whose origin does not name that parameter. The slot's type is what its callers free their arguments by, so the result may point only into the places its origin lists.`,
-                  Option(String).Some(String.from("return a value built over a parameter the slot's result origin names, or an owned value"))
-                ),
-                E_ORIGIN_MISMATCH
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                with_code(
+                  format_error_message_with_help(
+                    ast_expr_token(body),
+                    `The closure's result points into its parameter \`${rn}\`, but the slot it is typed against declares its result \`${type_to_string(&fn_result_slot(ft))}\`, whose origin does not name that parameter. The slot's type is what its callers free their arguments by, so the result may point only into the places its origin lists.`,
+                    Option(String).Some(String.from("return a value built over a parameter the slot's result origin names, or an owned value"))
+                  ),
+                  E_ORIGIN_MISMATCH
+                )
               )
             )
           )
-        ));
+        );
       });
     });
   });
- .Ok(()) });
+  .Ok(())
+});
 _trial_eval_anon_body :: (
   fn(body : &AstExpr, env : &Environment, ctx : &mut EvalContext, out : &mut ArrayList(AstExpr)) -> unit
 )({
@@ -672,7 +680,7 @@ _trial_eval_anon_body :: (
     dbg_tok0 := ast_expr_token(body);
     eprintln(`[anon-trial] ${dbg_tok0.*.module_path.*}:${dbg_tok0.*.row.to_string()}:${dbg_tok0.*.column.to_string()}`);
   });
-  
+
   // Route the body through evaluate_begin_expression DIRECTLY, for EVERY
   // body shape (a non-begin body is treated as a one-statement begin in
   // place). Twin of the fn-body trial
@@ -688,14 +696,18 @@ _trial_eval_anon_body :: (
   // `Variable "return" not found`, got swallowed here, and shipped as an
   // `abort()` stub with no diagnostic
   // (issues/fixed/resumable-exception-bare-return-handler-body-aborts.md).
-  evaluated := match(evaluate_begin_expression(body, env, ctx, ArrayList(Variable).new(), true), .Ok(v) => v, .Err(_err) => {
-        if(debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {
-          eprintln(`[anon-swallow] ${_err.*.to_string()}`);
-        });
-        _flag_anon_swallow(_err.*.to_string(), primary_diagnostic_code(&_err));
-        _flag_anon_swallow_diags(&_err);
-        return(())
+  evaluated := match(
+    evaluate_begin_expression(body, env, ctx, ArrayList(Variable).new(), true),
+    .Ok(v) => v,
+    .Err(_err) => {
+      if(debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {
+        eprintln(`[anon-swallow] ${_err.*.to_string()}`);
       });
+      _flag_anon_swallow(_err.*.to_string(), primary_diagnostic_code(&_err));
+      _flag_anon_swallow_diags(&_err);
+      return(())
+    }
+  );
   out.push(evaluated);
 });
 /// Unify a declared return type that CONTAINS type variables (`Option(B)`)
@@ -720,7 +732,6 @@ _trial_eval_anon_body :: (
 _synth_nested_return_somes :: (
   fn(ret_ty : &TypeValue, body_ty : &TypeValue, expected_env : &Environment, given_env : &Environment) -> unit
 )({
-  
   nrs_checked := ArrayList(TypePair).new();
   (nrs_opts : Option(SynthesizeOptions)) = Option(SynthesizeOptions).None;
   match(synthesize_types(ret_ty, expected_env, body_ty, given_env, &mut nrs_checked, &nrs_opts), .Ok(v) => v, .Err(_err) => return(()));
@@ -734,7 +745,6 @@ _synth_nested_return_somes :: (
 _trial_eval_annotation_type :: (
   fn(type_expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, out : &mut ArrayList(TypeValue)) -> unit
 )({
-  
   ctx.is_evaluating_function_type = true;
   evaluated := match(evaluate_expression_raw(type_expr, env, ctx), .Ok(v) => v, .Err(_err) => return(()));
   match(
@@ -818,24 +828,26 @@ _check_anon_fn_captures :: (
       mark_fn_unemittable(func_id.clone());
       // E0408, the code a `(fn(...) -> R)(body)` definition's capture
       // carries too (`raise_fn_definition_capture`): one rule, two forms.
-      return(.Err(
-        dyn(
-          Box.new(
-            with_code(
-              format_error_message(
-                tok,
-                `A regular function (using ->) cannot capture outer runtime variables: ${names}.
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              with_code(
+                format_error_message(
+                  tok,
+                  `A regular function (using ->) cannot capture outer runtime variables: ${names}.
 Use a closure (=> syntax) instead, or refactor the handler to not reference outer variables.
 If this is an effect handler (e.g. Exception.throw), the handler type only accepts -> functions:
 handlers are capture-free by design (docs/en-US/ALGEBRAIC_EFFECTS.md), so a handler body may use
 its own parameters and locals, comptime constants, and builtins (panic, unwind) — record the
 outcome after the guarded call instead (e.g. a result the handler unwinds past).`
-              ),
-              E_FN_DEFINITION_CAPTURES
+                ),
+                E_FN_DEFINITION_CAPTURES
+              )
             )
           )
         )
-      ));
+      );
     });
     return(.Ok(()));
   });
@@ -877,20 +889,24 @@ outcome after the guarded call instead (e.g. a result the handler unwinds past).
                             deref_rule_applies(&ci.token, ctx) => `Name it in the capture list: \`{ ${k} }(...) => ...\` copies a \`&T\` reference (the closure then refers to what \`${k}\` refers to), and \`{ ${k} : &mut ${k}.* }(...) => ...\` reborrows a \`&mut T\`.`,
                             true => `Name it in a capture list (\`{ &${k} }(...) => ...\` or \`{ &mut ${k} }(...) => ...\`), which keeps the closure second-class, or read the value into a local first.`
                           );
-                          try(_raise_capture_rejection(
-                            ctx,
-                            &ci.token,
-                            `Cannot capture the borrow '${k}' in a closure implicitly: '${k}' is a local borrow (\`${k} := &place\`, \`${k} := &mut place\`), a second-class borrow of another place, and an implicit capture would copy the borrow into a closure that may outlive it. ${how}`
-                          ));
+                          try(
+                            _raise_capture_rejection(
+                              ctx,
+                              &ci.token,
+                              `Cannot capture the borrow '${k}' in a closure implicitly: '${k}' is a local borrow (\`${k} := &place\`, \`${k} := &mut place\`), a second-class borrow of another place, and an implicit capture would copy the borrow into a closure that may outlive it. ${how}`
+                            )
+                          );
                         });
                         if(!v.*.is_compile_time_only() && type_is_control_bound(&variable_value_type(&v)), {
-                          try(_raise_capture_rejection(
-                            ctx,
-                            &ci.token,
-                            `Closures cannot capture a value of control-bound type. The captured value \`${k}\` has type \`${type_to_string(&variable_value_type(&v))}\` which transitively contains a \`ctl(...) -> ret\` function. Closures can escape their enclosing frame, taking the captured control function with them — which would unwind to a dead install frame.
+                          try(
+                            _raise_capture_rejection(
+                              ctx,
+                              &ci.token,
+                              `Closures cannot capture a value of control-bound type. The captured value \`${k}\` has type \`${type_to_string(&variable_value_type(&v))}\` which transitively contains a \`ctl(...) -> ret\` function. Closures can escape their enclosing frame, taking the captured control function with them — which would unwind to a dead install frame.
 
 Pass \`${k}\` as a regular function parameter instead of capturing it in a closure.`
-                          ));
+                            )
+                          );
                         });
                       }),
                       .None => ()
@@ -907,7 +923,8 @@ Pass \`${k}\` as a regular function parameter instead of capturing it in a closu
       }
     );
   });
- .Ok(()) });
+  .Ok(())
+});
 // ---------------------------------------------------------------------------
 // Capture lists (plans/reference/VALUES_AND_OWNERSHIP.md decisions 35 and 38)
 // ---------------------------------------------------------------------------
@@ -1153,11 +1170,13 @@ _evaluate_capture_list :: (
       // run-time mark is needed. Any other cell, and a `&mut` capture through
       // a handle, stays rejected.
       if(capture_place_crosses_cell(&ev_place, ctx, is_mut), {
-        try(_cap_list_error(
-          ctx,
-          ast_expr_token(&place_e),
-          `A borrow capture cannot reach through an \`Rc\`/\`Arc\` (or any \`ref\` object or pointer dereference): \`${ast_expr_to_string(&place_e)}\` lives in a shared cell, and a closure, which may be copied, cannot hold the cell's run-time borrow mark. Capture the handle and re-derive the place on each call: \`{ &${root_tok.*.value.*} }(...) => ${ast_expr_to_string(&place_e)}...\`.`
-        ));
+        try(
+          _cap_list_error(
+            ctx,
+            ast_expr_token(&place_e),
+            `A borrow capture cannot reach through an \`Rc\`/\`Arc\` (or any \`ref\` object or pointer dereference): \`${ast_expr_to_string(&place_e)}\` lives in a shared cell, and a closure, which may be copied, cannot hold the cell's run-time borrow mark. Capture the handle and re-derive the place on each call: \`{ &${root_tok.*.value.*} }(...) => ${ast_expr_to_string(&place_e)}...\`.`
+          )
+        );
       });
       // §3.13 A2: a future keeps its own copy of a `&T` parameter it borrows
       // (C receives the parameter by value, in the frame the future may
@@ -1382,16 +1401,18 @@ evaluate_anonymous_function_implementation :: (
     Rc(.Atom(_, _)) => usize(0)
   );
   if(n_expr_args != usize(2), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            &tok,
-            `Anonymous function: expected 2 args, got ${n_expr_args}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              &tok,
+              `Anonymous function: expected 2 args, got ${n_expr_args}`
+            )
           )
         )
       )
-    ));
+    );
   });
   param_decl := _get_arg(expr, usize(0));
   body_expr := _get_arg(expr, usize(1));
@@ -1436,16 +1457,18 @@ evaluate_anonymous_function_implementation :: (
     &ctx.expected_type,
     .Some(etc) => Rc.clone(etc.ty),
     .None => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              &tok,
-              `Expected a function type, got:\n${ast_expr_to_string(expr)}`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                &tok,
+                `Expected a function type, got:\n${ast_expr_to_string(expr)}`
+              )
             )
           )
         )
-      ))
+      )
     }
   );
   // For closures passed to generic functions (e.g. io.async), the callee's
@@ -1519,16 +1542,18 @@ evaluate_anonymous_function_implementation :: (
     function_type_opt,
     .Some(ft) => Rc.clone(ft),
     .None => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              &tok,
-              String.from("Anonymous function: expected a Func or Impl(Fn(...)) type")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                &tok,
+                String.from("Anonymous function: expected a Func or Impl(Fn(...)) type")
+              )
             )
           )
         )
-      ))
+      )
     }
   );
   // A closure is not a function pointer. A bare `fn(...)` type (not a `ctl`
@@ -1537,17 +1562,19 @@ evaluate_anonymous_function_implementation :: (
   // (issues/fixed/bare-fn-type-param-accepts-a-closure-then-emits-invalid-c.md).
   // The closure-carrying slot types are `Impl(Fn(...))` and `Dyn(Fn(...))`.
   if(is_creating_closure && match(&expected_ty, Rc(.Func({ meta : bf_m })) => !(bf_m.*.*.is_control), _ => false), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message_with_help(
-            &tok,
-            `Type mismatch: a closure (\`${op_str}\`) cannot be used where the function-pointer type \`${type_to_string(&expected_ty)}\` is expected — a closure carries its captures, a \`fn(...)\` value is a bare code pointer`,
-            Option(String).Some(String.from("declare the slot `Impl(Fn(...))` (monomorphized) or `Dyn(Fn(...))` (boxed), or write a `->` function literal, which captures nothing"))
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message_with_help(
+              &tok,
+              `Type mismatch: a closure (\`${op_str}\`) cannot be used where the function-pointer type \`${type_to_string(&expected_ty)}\` is expected — a closure carries its captures, a \`fn(...)\` value is a bare code pointer`,
+              Option(String).Some(String.from("declare the slot `Impl(Fn(...))` (monomorphized) or `Dyn(Fn(...))` (boxed), or write a `->` function literal, which captures nothing"))
+            )
           )
         )
       )
-    ));
+    );
   });
   // Decision 43 step 3, N2a: a run-time function whose parameter or result
   // holds a reference outside a `&T` slot would hold a value no build makes
@@ -1681,16 +1708,18 @@ evaluate_anonymous_function_implementation :: (
   n_regular := regular_param_exprs.len();
   n_expected := param_labels.len();
   if(n_regular != n_expected, {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            &tok,
-            `Anonymous function: expected ${n_expected} regular parameters, got ${n_regular}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              &tok,
+              `Anonymous function: expected ${n_expected} regular parameters, got ${n_regular}`
+            )
           )
         )
       )
-    ));
+    );
   });
   // -------------------------------------------------------------------------
   // Lambda-annotation-driven generic resolution (closure params): when a
@@ -1813,17 +1842,19 @@ evaluate_anonymous_function_implementation :: (
     ifp_ty := match(slot_pointee_at(&param_types, ifp_i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
     if(_is_unresolved_impl_fn_type(&ifp_ty), {
       ifp_label := match(param_labels.get(ifp_i), .Some(l) => l.clone(), .None => String.from("_"));
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message_with_help(
-              &tok,
-              `A \`${op_str}\` function literal has one body, so its "${ifp_label}" parameter of type ${type_to_string(&ifp_ty)} cannot be specialized per call: the parameter would lower to void* while each call passes the argument closure's own capture struct`,
-              Option(String).Some(String.from("take the parameter as Dyn(Fn(...)) (one boxed calling convention), or write a named fn: a named function specializes its Impl(Fn(...)) parameters per call site"))
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message_with_help(
+                &tok,
+                `A \`${op_str}\` function literal has one body, so its "${ifp_label}" parameter of type ${type_to_string(&ifp_ty)} cannot be specialized per call: the parameter would lower to void* while each call passes the argument closure's own capture struct`,
+                Option(String).Some(String.from("take the parameter as Dyn(Fn(...)) (one boxed calling convention), or write a named fn: a named function specializes its Impl(Fn(...)) parameters per call site"))
+              )
             )
           )
         )
-      ));
+      );
     });
     ifp_i = (ifp_i + usize(1));
   });
@@ -2508,18 +2539,20 @@ evaluate_anonymous_function_implementation :: (
   if(!ctl_force, {
     decl_result_ty := match(&function_type, Rc(.Func({ result : __rr })) => t_slot_pointee(&__rr.*), _ => t_unit());
     if(!in_derive_impl() && type_is_control_bound(&decl_result_ty), {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              &tok,
-              `A function's result type cannot be control-bound (transitively contain a \`ctl(...) -> ret\` function type). A \`ctl\` handler unwinds the frame it is installed in at the throw site; returning one out of its defining function would let it be invoked after that frame is gone. Pass the handler (or the record holding it) downward as a parameter instead.
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                &tok,
+                `A function's result type cannot be control-bound (transitively contain a \`ctl(...) -> ret\` function type). A \`ctl\` handler unwinds the frame it is installed in at the throw site; returning one out of its defining function would let it be invoked after that frame is gone. Pass the handler (or the record holding it) downward as a parameter instead.
 
 Result type: ${type_to_string(&decl_result_ty)}`
+              )
             )
           )
         )
-      ));
+      );
     });
   });
   // NOT inside a comptime_expect_error clone eval (propagate mode): the
@@ -2691,16 +2724,18 @@ Result type: ${type_to_string(&decl_result_ty)}`
         });
         return(.Err(dyn(Box.new(c2_msg))));
       });
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              &tok,
-              String.from("Anonymous function body raised a compile-time error during definition-time evaluation.")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                &tok,
+                String.from("Anonymous function body raised a compile-time error during definition-time evaluation.")
+              )
             )
           )
         )
-      ));
+      );
     });
     // §4 typing rule 1: `unwind` is only
     // valid in a `ctl(...) -> ret` body. A `fn(...) -> ret` body containing
@@ -2714,16 +2749,18 @@ Result type: ${type_to_string(&decl_result_ty)}`
       anon_body_out.get_cloned(usize(0)),
       .Some(anon_eb) => {
         if(evaluated_body_contains_unwind(&anon_eb) && (!fn_type_is_control && !is_creating_closure), {
-          return(.Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  &tok,
-                  String.from("`unwind` is only valid inside a control-function body. This function is declared with `fn(...) -> ret`; change the declared type to `ctl(...) -> ret` if the body needs to unwind.")
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    &tok,
+                    String.from("`unwind` is only valid inside a control-function body. This function is declared with `fn(...) -> ret`; change the declared type to `ctl(...) -> ret` if the body needs to unwind.")
+                  )
                 )
               )
             )
-          ));
+          );
         });
         // The closure's result type against its body (E0604), the check the
         // named-fn path makes in calls/function-type.yo. A closure checked
@@ -2846,20 +2883,22 @@ Result type: ${type_to_string(&decl_result_ty)}`
             rv_concrete := match(&rv_vty, .Some(t) => _is_concrete_resume_type(t), .None => false);
             if((rv_k < rv_returns) || rv_concrete, {
               rv_with := match(&rv_vty, .Some(t) => if(rv_concrete, ` with a value of type \`${type_to_string(t)}\``, String.new()), .None => String.new());
-              return(.Err(
-                dyn(
-                  Box.new(
-                    with_code(
-                      format_error_message_with_help(
-                        ast_expr_token(&rv_e),
-                        `This handler resumes the throw${rv_with}, but its resume type \`${type_to_string(&rv_ret)}\` is chosen by each throw site, so the operation does not resume.`,
-                        Option(String).Some(String.from("end the handler with `unwind(value)`, or with `panic(msg)` when a throw is a bug. To resume with a value, fix the resume type when the handler is built (for `Exception`: install a `ResumableException(T)`)."))
-                      ),
-                      E_CTL_GENERIC_RESUME
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      with_code(
+                        format_error_message_with_help(
+                          ast_expr_token(&rv_e),
+                          `This handler resumes the throw${rv_with}, but its resume type \`${type_to_string(&rv_ret)}\` is chosen by each throw site, so the operation does not resume.`,
+                          Option(String).Some(String.from("end the handler with `unwind(value)`, or with `panic(msg)` when a throw is a bug. To resume with a value, fix the resume type when the handler is built (for `Exception`: install a `ResumableException(T)`)."))
+                        ),
+                        E_CTL_GENERIC_RESUME
+                      )
                     )
                   )
                 )
-              ));
+              );
             });
             rv_k = (rv_k + usize(1));
           });
@@ -3102,11 +3141,13 @@ Result type: ${type_to_string(&decl_result_ty)}`
               .Some(ex_name) => match(
                 ex_caps.get_cloned(ex_name.clone()),
                 .Some(ex_ci) => if(ex_ci.frame_level < cfi, {
-                  try(_cap_list_error(
-                    ctx,
-                    &ex_ci.token,
-                    `The closure's capture list does not name \`${ex_name}\`, and the list is exhaustive: the body may read only the listed captures and module-level items. Add \`${ex_name}\` to the list (\`{ ${ex_name} }\` copies or moves it, \`{ &${ex_name} }\` borrows it).`
-                  ));
+                  try(
+                    _cap_list_error(
+                      ctx,
+                      &ex_ci.token,
+                      `The closure's capture list does not name \`${ex_name}\`, and the list is exhaustive: the body may read only the listed captures and module-level items. Add \`${ex_name}\` to the list (\`{ ${ex_name} }\` copies or moves it, \`{ &${ex_name} }\` borrows it).`
+                    )
+                  );
                 }),
                 .None => ()
               ),
@@ -3276,13 +3317,15 @@ Result type: ${type_to_string(&decl_result_ty)}`
                 // re-raises it via the real exn (the wall otherwise swallows
                 // the throw and the enclosing body silently hollows — same
                 // pattern as helper.yo Step 5b's no-matching-overload flag).
-                try(raise_flow_violation(
-                  format_error_message(
-                    &tok,
-                    `Incompatible function return type for:\n- Expected: ${dgc_exp_str}\n- Given  : ${dgc_got_str}`
-                  ),
-                  ctx
-                ));
+                try(
+                  raise_flow_violation(
+                    format_error_message(
+                      &tok,
+                      `Incompatible function return type for:\n- Expected: ${dgc_exp_str}\n- Given  : ${dgc_got_str}`
+                    ),
+                    ctx
+                  )
+                );
               });
             },
             .None => ()

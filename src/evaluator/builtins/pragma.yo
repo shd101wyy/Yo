@@ -151,16 +151,18 @@ evaluate_pragma :: (
     Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
   );
   if(args.len() != usize(1), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Expected 1 arguments, got ${args.len()}:\n${ast_expr_to_string(expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Expected 1 arguments, got ${args.len()}:\n${ast_expr_to_string(expr)}`
+            )
           )
         )
       )
-    ));
+    );
   });
   arg := match(args.get_cloned(usize(0)), .Some(a) => a, .None => Rc.clone(expr.*));
   // Fast path: the pre-scan already recognized and registered
@@ -194,16 +196,18 @@ evaluate_pragma :: (
   (got_ty_str : String) = String.from("");
   match(
     info_opt,
-    .None => return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&arg),
-            `Failed to evaluate the argument of 'pragma(...)'.`
+    .None => return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&arg),
+              `Failed to evaluate the argument of 'pragma(...)'.`
+            )
           )
         )
       )
-    )),
+    ),
     .Some(info) => {
       arg_env = expr_info_adopt_env(&info);
       got_ty_str = type_to_string(&info.ty());
@@ -218,28 +222,32 @@ evaluate_pragma :: (
   );
   match(
     variant,
-    .None => return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&arg),
-            `'pragma(...)' expects a 'Pragma.X' argument (e.g. 'pragma(Pragma.AllowUnsafe);'). Got value of type ${got_ty_str} from: ${ast_expr_to_string(&arg)}`
-          )
-        )
-      )
-    )),
-    .Some(vname) => match(
-      pragma_kind_from_variant_name(vname.clone()),
-      .None => return(.Err(
+    .None => return(
+      .Err(
         dyn(
           Box.new(
             format_error_message(
               ast_expr_token(&arg),
-              `Unknown 'Pragma' variant '${vname}'. The compiler does not recognize this pragma — make sure the prelude's 'Pragma' enum and 'evaluator/memory-safety.yo' agree on the set of supported variants.`
+              `'pragma(...)' expects a 'Pragma.X' argument (e.g. 'pragma(Pragma.AllowUnsafe);'). Got value of type ${got_ty_str} from: ${ast_expr_to_string(&arg)}`
             )
           )
         )
-      )),
+      )
+    ),
+    .Some(vname) => match(
+      pragma_kind_from_variant_name(vname.clone()),
+      .None => return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg),
+                `Unknown 'Pragma' variant '${vname}'. The compiler does not recognize this pragma — make sure the prelude's 'Pragma' enum and 'evaluator/memory-safety.yo' agree on the set of supported variants.`
+              )
+            )
+          )
+        )
+      ),
       .Some(kind) => {
         tok := ast_expr_token(expr);
         register_file_pragma(&tok.*.module_path.*, kind);

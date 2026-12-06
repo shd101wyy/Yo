@@ -59,16 +59,18 @@ evaluate_raw_pointer_call :: (
   match(
     &info_opt,
     .None => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_eval_failure(
-              ast_expr_token(&arg_expr),
-              `Failed to evaluate the argument expression for pointer:\n${ast_expr_to_string(&arg_expr)}`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_eval_failure(
+                ast_expr_token(&arg_expr),
+                `Failed to evaluate the argument expression for pointer:\n${ast_expr_to_string(&arg_expr)}`
+              )
             )
           )
         )
-      ));
+      );
     },
     .Some(_) => ()
   );
@@ -92,36 +94,40 @@ evaluate_raw_pointer_call :: (
       // is rejected.
       ptok := ast_expr_token(expr);
       if(!ctx.unsafe_context && !is_implicitly_unsafe_capable_file(Option(String).Some(ptok.*.module_path.*.clone())), {
-        return(.Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                &ptok,
-                `Raw pointer types ('*(${type_to_string(&inner_ty)})') are not available in safe code.\n\nUse 'ArrayList(T)' (or 'Array(T, N)') for bounded byte/element storage, 'name : &mut T' parameters for in-place mutation, or wrap the underlying pointer in an 'object' type. If this file genuinely needs raw pointers, add 'pragma(Pragma.AllowUnsafe);' at the top — but consider whether the unsafe surface really belongs in this module.`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  &ptok,
+                  `Raw pointer types ('*(${type_to_string(&inner_ty)})') are not available in safe code.\n\nUse 'ArrayList(T)' (or 'Array(T, N)') for bounded byte/element storage, 'name : &mut T' parameters for in-place mutation, or wrap the underlying pointer in an 'object' type. If this file genuinely needs raw pointers, add 'pragma(Pragma.AllowUnsafe);' at the top — but consider whether the unsafe surface really belongs in this module.`
+                )
               )
             )
           )
-        ));
+        );
       });
       // §4 escape boundary (rule 11): a pointer type cannot have a
       // control-bound pointee. A `ctl(...)` value's lifetime is bound to its
       // install frame; a pointer would let writes-through-indirection escape
       // that frame. Banning the TYPE prevents the construction.
       if(type_is_control_bound(&inner_ty), {
-        return(.Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                &ptok,
-                `Cannot form a pointer to a control-bound type. The pointee transitively contains a \`ctl(...) -> ret\` function value, whose lifetime is bound to its install frame. A pointer would allow writes-through-indirection that escape that frame.
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  &ptok,
+                  `Cannot form a pointer to a control-bound type. The pointee transitively contains a \`ctl(...) -> ret\` function value, whose lifetime is bound to its install frame. A pointer would allow writes-through-indirection that escape that frame.
 
 Pointee type: ${type_to_string(&inner_ty)}
 
 If you need to thread a handler through code, pass it by value (handlers are fn-pointer-sized; copying is free).`
+                )
               )
             )
           )
-        ));
+        );
       });
       ptr_ty := t_ptr(&inner_ty);
       ptr_val := create_type_value(&ptr_ty);
@@ -136,16 +142,18 @@ If you need to thread a handler through code, pass it by value (handlers are fn-
       .Ok(Rc.clone(expr.*))
     },
     true => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&arg_expr),
-              `Cannot create a pointer to a value. Use "addr_of(x)" to create a pointer to a value:\n${ast_expr_to_string(&arg_expr)}`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&arg_expr),
+                `Cannot create a pointer to a value. Use "addr_of(x)" to create a pointer to a value:\n${ast_expr_to_string(&arg_expr)}`
+              )
             )
           )
         )
-      ))
+      )
     }
   )
 });

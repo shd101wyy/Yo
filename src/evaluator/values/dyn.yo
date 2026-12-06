@@ -457,10 +457,12 @@ _require_dyn_traits_implemented :: (
       );
       match(
         dfn_note,
-        .Some(dfn_n) => try(raise_flow_violation(
-          format_error_message(token, `Incompatible types:\n- Expected: ${type_to_string(dyn_type.clone())}\n- Given   : ${type_to_string(fv_payload.clone())}${dfn_n}`),
-          ctx
-        )),
+        .Some(dfn_n) => try(
+          raise_flow_violation(
+            format_error_message(token, `Incompatible types:\n- Expected: ${type_to_string(dyn_type.clone())}\n- Given   : ${type_to_string(fv_payload.clone())}${dfn_n}`),
+            ctx
+          )
+        ),
         .None => ()
       );
     },
@@ -526,7 +528,8 @@ _require_dyn_traits_implemented :: (
     },
     _ => ()
   );
- .Ok(()) });
+  .Ok(())
+});
 /// The first vtable slot of the traits `tys` whose receiver is taken by value,
 /// rendered `Trait.member`; `.None` when every slot borrows its receiver.
 _by_value_self_slot :: (fn(tys : &ArrayList(TypeValue)) -> Option(String))({
@@ -653,7 +656,8 @@ _require_send_dyn_methods_reach_no_global :: (
     );
     ti = (ti + usize(1));
   });
- .Ok(()) });
+  .Ok(())
+});
 /// §3.13 A2 for trait objects: a call through a `Dyn` goes through the
 /// vtable slot, whose type is the trait's declared `Impl(Future(...))`, so the
 /// future it returns cannot carry the borrows the implementation's `io.async`
@@ -703,17 +707,19 @@ _reject_dyn_borrowing_future_methods :: (
               bs.get_cloned(usize(0)),
               .Some(b0) => {
                 mname := match(fnames.get_cloned(fi), .Some(n) => n, .None => String.new());
-                try(raise_flow_violation(
-                  with_code(
-                    format_error_message_with_help(
-                      token,
-                      `\`${type_to_string(value_type)}\` cannot be made a \`${type_to_string(dyn_type)}\`: its method \`${tname}.${mname}\` returns a future that borrows \`${capture_borrow_place_string(&b0)}\`, and a call through a \`Dyn\` goes through the vtable, whose future type carries no borrows, so the caller could bind, store or spawn that future and outlive what it borrows.`,
-                      Option(String).Some(`call the method on the concrete type or through a generic \`Impl(${tname})\` parameter, which carry the borrow, or let the method's \`io.async\` capture what it needs by value`)
+                try(
+                  raise_flow_violation(
+                    with_code(
+                      format_error_message_with_help(
+                        token,
+                        `\`${type_to_string(value_type)}\` cannot be made a \`${type_to_string(dyn_type)}\`: its method \`${tname}.${mname}\` returns a future that borrows \`${capture_borrow_place_string(&b0)}\`, and a call through a \`Dyn\` goes through the vtable, whose future type carries no borrows, so the caller could bind, store or spawn that future and outlive what it borrows.`,
+                        Option(String).Some(`call the method on the concrete type or through a generic \`Impl(${tname})\` parameter, which carry the borrow, or let the method's \`io.async\` capture what it needs by value`)
+                      ),
+                      E_BORROW_ESCAPES
                     ),
-                    E_BORROW_ESCAPES
-                  ),
-                  ctx
-                ));
+                    ctx
+                  )
+                );
               },
               .None => ()
             );
@@ -723,7 +729,8 @@ _reject_dyn_borrowing_future_methods :: (
       _ => ()
     );
   });
- .Ok(()) });
+  .Ok(())
+});
 /// Monomorphize a trait `?=`-default method FuncVal to a concrete receiver.
 /// The registered default is GENERIC over `Self` (e.g. `Error.source ?= (self)
 /// -> .None`, typed `fn(self : &mut Self) -> Option(Dyn(SelfTrait))`); codegen
@@ -1024,21 +1031,24 @@ _reject_dyn_of_dyn :: (fn(ty : &TypeValue, tok : &Token) -> Result(unit, AnyErro
     )
   );
   if(is_dyn_type(ty) || behind_handle, {
-    return(.Err(
-      dyn(
-        Box.new(
-          with_code(
-            format_error_message(
-              tok,
-              `dyn(...) of a value that is already a Dyn (${type_to_string(ty)}): its concrete type is erased, so there is nothing to build a new vtable from.\nUse the value as it is, or upcast(value, Dyn(...)) to keep fewer of its traits.`
-            ),
-            E_TYPE_MISMATCH
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            with_code(
+              format_error_message(
+                tok,
+                `dyn(...) of a value that is already a Dyn (${type_to_string(ty)}): its concrete type is erased, so there is nothing to build a new vtable from.\nUse the value as it is, or upcast(value, Dyn(...)) to keep fewer of its traits.`
+              ),
+              E_TYPE_MISMATCH
+            )
           )
         )
       )
-    ));
+    );
   });
- .Ok(()) });
+  .Ok(())
+});
 _resolve_dyn_trait_values :: (fn(dyn_type : &TypeValue, value_type : &TypeValue, ctx : &mut EvalContext, caller_env : &Environment) -> Result(ArrayList(EvalValue), AnyError))({
   trait_vals := ArrayList(EvalValue).new();
   // Resolve trait methods on the UNDERLYING type when the payload is an Rc.
@@ -1208,32 +1218,36 @@ _dyn_type_from_payload_or_throw :: (
     },
     _ => {
       if(have_payload_ty, {
-        return(.Err(
-          dyn(
-            Box.new(
-              with_code(
-                format_error_message(
-                  expr_tok,
-                  match(
-                    expected_ty,
-                    .Some(et) => `cannot infer the Dyn type of dyn(...) here: the expected type ${type_to_string(&et.*)} is not a Dyn(...).\nAnnotate the value or bind it first — e.g. (x : Dyn(Trait)) = dyn(value) — or pass dyn(value) where a Dyn(...) is expected.`,
-                    .None => `cannot infer the Dyn type of dyn(...) here: this position supplies no expected type.\nAnnotate the value or bind it first — e.g. (x : Dyn(Trait)) = dyn(value) — or pass dyn(value) where a Dyn(...) is expected.`
-                  )
-                ),
-                E_TYPE_MISMATCH
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                with_code(
+                  format_error_message(
+                    expr_tok,
+                    match(
+                      expected_ty,
+                      .Some(et) => `cannot infer the Dyn type of dyn(...) here: the expected type ${type_to_string(&et.*)} is not a Dyn(...).\nAnnotate the value or bind it first — e.g. (x : Dyn(Trait)) = dyn(value) — or pass dyn(value) where a Dyn(...) is expected.`,
+                      .None => `cannot infer the Dyn type of dyn(...) here: this position supplies no expected type.\nAnnotate the value or bind it first — e.g. (x : Dyn(Trait)) = dyn(value) — or pass dyn(value) where a Dyn(...) is expected.`
+                    )
+                  ),
+                  E_TYPE_MISMATCH
+                )
               )
             )
           )
-        ));
+        );
       });
-      .Ok(Rc.new(
-        TypeValueNode.DynT(
-          required_trait_types : no_types(),
-          required_trait_levels : no_levels(),
-          negative_trait_types : no_types(),
-          negative_trait_levels : no_levels()
+      .Ok(
+        Rc.new(
+          TypeValueNode.DynT(
+            required_trait_types : no_types(),
+            required_trait_levels : no_levels(),
+            negative_trait_types : no_types(),
+            negative_trait_levels : no_levels()
+          )
         )
-      ))
+      )
     }
   )
 );
@@ -1264,16 +1278,18 @@ _reject_weaker_closure_into_dyn :: (fn(target : &Option(ExpectedTypeCtx), writte
   );
   value_base := match(extract_fn_trait_from_type(&value_ty), .Some(vf) => match(vf, Rc(.FnTraitT(base_name : vb)) => vb.clone(), _ => String.from("")), .None => String.from(""));
   if(!target_base.is_empty() && (!value_base.is_empty() && !fn_trait_base_serves(&value_base, &target_base)), {
-    try(raise_flow_violation(
-      with_code(
-        format_error_message(
-          tok,
-          `Cannot box an \`${value_base}(...)\` closure as a \`Dyn(${target_base}(...))\`: the closure is an \`${value_base}(...)\` closure, ${fn_trait_call_contract(&value_base)}, and through a \`Dyn(${target_base}(...))\` ${fn_trait_slot_contract(&target_base)}. Box it as \`Dyn(${value_base}(...))\`.`
+    try(
+      raise_flow_violation(
+        with_code(
+          format_error_message(
+            tok,
+            `Cannot box an \`${value_base}(...)\` closure as a \`Dyn(${target_base}(...))\`: the closure is an \`${value_base}(...)\` closure, ${fn_trait_call_contract(&value_base)}, and through a \`Dyn(${target_base}(...))\` ${fn_trait_slot_contract(&target_base)}. Box it as \`Dyn(${value_base}(...))\`.`
+          ),
+          E_CLOSURE_TRAIT_TOO_WEAK
         ),
-        E_CLOSURE_TRAIT_TOO_WEAK
-      ),
-      ctx
-    ));
+        ctx
+      )
+    );
     return(.Ok(()));
   });
   // A closure that is `FnMut` by its `&mut` captures alone, boxed as a
@@ -1281,7 +1297,8 @@ _reject_weaker_closure_into_dyn :: (fn(target : &Option(ExpectedTypeCtx), writte
   if((target_base == "Fn") && (value_base != "FnMut"), {
     match(target, .Some(dt) => try(judge_capture_fnmut_at_fn_slot(tok, &dt.ty, &value_ty, ctx)), .None => ());
   });
- .Ok(()) });
+  .Ok(())
+});
 /// The Dyn a pointer-kind `dyn` builds, read from the type its position
 /// expects: a bare `Dyn(...)` (a `&Dyn` slot's pointee), `&Dyn(...)`,
 /// `&mut Dyn(...)` or `*Dyn(...)`.
@@ -1301,7 +1318,8 @@ _reject_dyn_of_named_handle :: (fn(value_ty : &TypeValue, fresh : bool, tok : &T
   if(!fresh && cell_handle_view(value_ty).is_some(), {
     return(.Err(dyn(Box.new(format_error_message(tok, String.from("`dyn(h)` over a named `Rc`/`Arc` handle is not available: a shared handle cannot be erased in place; write `dyn(Rc.new(v))` to build the shared object here or `dyn(Box.new(v))` to own it"))))));
   });
- .Ok(()) });
+  .Ok(())
+});
 /// A `dyn(v)` payload that is neither a pointer kind nor a handle: a value,
 /// which has no pointer to unsize (decision 49 S3b). A `ref struct` value is
 /// one too: its counted handle is the pointer-sized value a box holds.
@@ -1327,20 +1345,22 @@ _reject_dyn_of_plain_value :: (fn(value_ty : &TypeValue, written : &AstExpr, tok
       String.from("own it, `dyn(Box.new(v))`; share it, `dyn(Rc.new(v))`; or lend a place, `dyn(&v)`")
     )
   );
-  return(.Err(
-    dyn(
-      Box.new(
-        with_code(
-          match(
-            written,
-            Rc(.Atom(_, a_tok)) => format_error_message_with_repair(&a_tok.*, &msg, &Option(String).Some(help.clone()), &`Box.new(${a_tok.*.*.value.*})`, &String.from("own the value in a box: `dyn(Box.new(v))`")),
-            _ => format_error_message_with_help(tok, &msg, &Option(String).Some(help.clone()))
-          ),
-          E_UNSIZING_A_VALUE
+  return(
+    .Err(
+      dyn(
+        Box.new(
+          with_code(
+            match(
+              written,
+              Rc(.Atom(_, a_tok)) => format_error_message_with_repair(&a_tok.*, &msg, &Option(String).Some(help.clone()), &`Box.new(${a_tok.*.*.value.*})`, &String.from("own the value in a box: `dyn(Box.new(v))`")),
+              _ => format_error_message_with_help(tok, &msg, &Option(String).Some(help.clone()))
+            ),
+            E_UNSIZING_A_VALUE
+          )
         )
       )
     )
-  ));
+  );
 });
 /// `dyn(&v)` / `dyn(&mut v)` (plans/reference/VALUES_AND_OWNERSHIP.md decision 49, S1d):
 /// the `&Dyn(...)` / `&mut Dyn(...)` over the lent place `v`, which stays where
@@ -1515,32 +1535,36 @@ _evaluate_dyn_erasure :: (
     expr,
     Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(),
     _ => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              &expr_tok,
-              String.from("evaluate_dyn_value: expected a FnCall expression")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                &expr_tok,
+                String.from("evaluate_dyn_value: expected a FnCall expression")
+              )
             )
           )
         )
-      ))
+      )
     }
   );
   (value_arg : AstExpr) = match(
     args.get_cloned(usize(0)),
     .Some(a) => a,
     .None => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              &expr_tok,
-              String.from("'dyn' requires exactly one argument")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                &expr_tok,
+                String.from("'dyn' requires exactly one argument")
+              )
             )
           )
         )
-      ))
+      )
     }
   );
   // `dyn(Box.new(v))` is `dyn(Rc.new(v))` here, the legacy owning Dyn.
@@ -1756,16 +1780,18 @@ _evaluate_dyn_erasure :: (
     inner_info_opt,
     .Some(i) => Rc.clone(i),
     .None => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              &expr_tok,
-              String.from("evaluate_dyn_value: failed to evaluate inner expression")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                &expr_tok,
+                String.from("evaluate_dyn_value: failed to evaluate inner expression")
+              )
             )
           )
         )
-      ))
+      )
     }
   );
   (value_type : TypeValue) = Rc.clone(inner_info.ty());
@@ -1844,16 +1870,18 @@ _evaluate_dyn_erasure :: (
           t_dyn(rtt.clone(), rtl.clone(), ntt.clone(), ntl.clone())
         },
       _ => {
-        return(.Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                &expr_tok,
-                String.from("'dyn' requires a SomeType (Impl), DynType, or an expected Dyn type context. Concrete types without trait fields are not supported in Phase 3.")
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  &expr_tok,
+                  String.from("'dyn' requires a SomeType (Impl), DynType, or an expected Dyn type context. Concrete types without trait fields are not supported in Phase 3.")
+                )
               )
             )
           )
-        ))
+        )
       }
     )
   );

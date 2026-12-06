@@ -161,21 +161,24 @@ _take_force_failure :: (fn() -> Option(String))({
   r
 });
 _force_eval :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> unit)({
-  
-  match(evaluate_expression_raw(expr, env, ctx), .Ok(v) => v, .Err(_err) => {
-        // Keep the STRUCTURED diagnostics, not only the rendered text.
-        // A forced definition's failure is stored as a String and re-thrown
-        // as a plain error, so every evaluator diagnostic that surfaces
-        // through the lazy-binding path loses its code, span and repair —
-        // measured 2026-09-17: a parse error reached the typed stash with 1
-        // diagnostic while `Variable "countr" not found.` reached it with 0,
-        // which is why `yo fix` could not apply a rename it had already
-        // computed. Stashing here, where the YoError still exists, restores
-        // the typed channel for `yo fix`, `--error-format json` and the LSP.
-        stash_error_diagnostics(&_err);
-        _flag_force_failure(render_any_error(&_err));
-        return(());
-      });
+  match(
+    evaluate_expression_raw(expr, env, ctx),
+    .Ok(v) => v,
+    .Err(_err) => {
+      // Keep the STRUCTURED diagnostics, not only the rendered text.
+      // A forced definition's failure is stored as a String and re-thrown
+      // as a plain error, so every evaluator diagnostic that surfaces
+      // through the lazy-binding path loses its code, span and repair —
+      // measured 2026-09-17: a parse error reached the typed stash with 1
+      // diagnostic while `Variable "countr" not found.` reached it with 0,
+      // which is why `yo fix` could not apply a rename it had already
+      // computed. Stashing here, where the YoError still exists, restores
+      // the typed channel for `yo fix`, `--error-format json` and the LSP.
+      stash_error_diagnostics(&_err);
+      _flag_force_failure(render_any_error(&_err));
+      return(());
+    }
+  );
   ()
 });
 _force_pending_def_impl :: (fn(walk : &ModuleWalk, def : &PendingDef) -> Option(String))({
@@ -312,16 +315,18 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
               return(.Err(dyn(Box.new(match(&def.*.*.failure(), .Some(m) => m.clone(), .None => String.from("definition failed"))))))
             },
             .Forcing => {
-              return(.Err(
-                dyn(
-                  Box.new(
-                    format_error_message(
-                      ast_expr_token(&expr),
-                      `internal error: definition "${def.*.*.name}" reached by the module walk while it is being forced`
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      format_error_message(
+                        ast_expr_token(&expr),
+                        `internal error: definition "${def.*.*.name}" reached by the module walk while it is being forced`
+                      )
                     )
                   )
                 )
-              ))
+              )
             },
             .Unforced => {
               push_forcing_def(&def.*);
@@ -365,31 +370,35 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                       ctx.expected_type = saved_expected.clone();
                       ext_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_ext));
                       if(ext_info_opt.is_none(), {
-                        return(.Err(
-                          dyn(
-                            Box.new(
-                              format_error_message(
-                                ast_expr_token(&ext_mod_expr),
-                                String.from("Failed to evaluate the extended struct expression")
+                        return(
+                          .Err(
+                            dyn(
+                              Box.new(
+                                format_error_message(
+                                  ast_expr_token(&ext_mod_expr),
+                                  String.from("Failed to evaluate the extended struct expression")
+                                )
                               )
                             )
                           )
-                        ));
+                        );
                       });
                       ext_info := match(ext_info_opt, .Some(it) => Rc.clone(it), .None => new_expr_info(&env, Rc.new(TypeValueNode.Unit)));
                       env_adopt(&env, &ext_info.env());
                       ext_mod_type := Rc.clone(ext_info.ty());
                       if(!is_module_type(&ext_mod_type), {
-                        return(.Err(
-                          dyn(
-                            Box.new(
-                              format_error_message(
-                                ast_expr_token(&ext_mod_expr),
-                                `Expected struct type for export, got:\n${type_to_string(&ext_mod_type)}`
+                        return(
+                          .Err(
+                            dyn(
+                              Box.new(
+                                format_error_message(
+                                  ast_expr_token(&ext_mod_expr),
+                                  `Expected struct type for export, got:\n${type_to_string(&ext_mod_type)}`
+                                )
                               )
                             )
                           )
-                        ));
+                        );
                       });
                       // Extract the source-namespace StructVal if available
                       ext_mod_val_opt := match(
@@ -432,19 +441,21 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                                 &ext_mod_type,
                                 Rc(.Struct({ field_labels : efls })) => {
                                   if(_find_field_label_index(&efls.*.*.items, lbl.clone()).is_none(), {
-                                    return(.Err(
-                                      dyn(
-                                        Box.new(
-                                          with_code(
-                                            format_error_message(
-                                              ast_expr_token(&exclude_expr),
-                                              `Label "${lbl}" is not found in the extended module type.`
-                                            ),
-                                            E_MODULE_FIELD_NOT_FOUND
+                                    return(
+                                      .Err(
+                                        dyn(
+                                          Box.new(
+                                            with_code(
+                                              format_error_message(
+                                                ast_expr_token(&exclude_expr),
+                                                `Label "${lbl}" is not found in the extended module type.`
+                                              ),
+                                              E_MODULE_FIELD_NOT_FOUND
+                                            )
                                           )
                                         )
                                       )
-                                    ));
+                                    );
                                   });
                                 },
                                 _ => ()
@@ -467,35 +478,39 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                                   },
                                   .Some(member_expr) => {
                                     if(!ast_expr_is_atom(&member_expr), {
-                                      return(.Err(
-                                        dyn(
-                                          Box.new(
-                                            format_error_message(
-                                              ast_expr_token(&member_expr),
-                                              `Expected identifier for excluded label, got:\n${ast_expr_to_string(&member_expr)}`
+                                      return(
+                                        .Err(
+                                          dyn(
+                                            Box.new(
+                                              format_error_message(
+                                                ast_expr_token(&member_expr),
+                                                `Expected identifier for excluded label, got:\n${ast_expr_to_string(&member_expr)}`
+                                              )
                                             )
                                           )
                                         )
-                                      ));
+                                      );
                                     });
                                     lbl := ast_expr_token(&member_expr).*.value.*.clone();
                                     match(
                                       &ext_mod_type,
                                       Rc(.Struct({ field_labels : efls })) => {
                                         if(_find_field_label_index(&efls.*.*.items, lbl.clone()).is_none(), {
-                                          return(.Err(
-                                            dyn(
-                                              Box.new(
-                                                with_code(
-                                                  format_error_message(
-                                                    ast_expr_token(&member_expr),
-                                                    `Label "${lbl}" is not found in the extended module type.`
-                                                  ),
-                                                  E_MODULE_FIELD_NOT_FOUND
+                                          return(
+                                            .Err(
+                                              dyn(
+                                                Box.new(
+                                                  with_code(
+                                                    format_error_message(
+                                                      ast_expr_token(&member_expr),
+                                                      `Label "${lbl}" is not found in the extended module type.`
+                                                    ),
+                                                    E_MODULE_FIELD_NOT_FOUND
+                                                  )
                                                 )
                                               )
                                             )
-                                          ));
+                                          );
                                         });
                                       },
                                       _ => ()
@@ -507,16 +522,18 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                               });
                             },
                             true => {
-                              return(.Err(
-                                dyn(
-                                  Box.new(
-                                    format_error_message(
-                                      ast_expr_token(&exclude_expr),
-                                      `Expected identifier or tuple for excluded labels, got:\n${ast_expr_to_string(&exclude_expr)}`
+                              return(
+                                .Err(
+                                  dyn(
+                                    Box.new(
+                                      format_error_message(
+                                        ast_expr_token(&exclude_expr),
+                                        `Expected identifier or tuple for excluded labels, got:\n${ast_expr_to_string(&exclude_expr)}`
+                                      )
                                     )
                                   )
                                 )
-                              ));
+                              );
                             }
                           );
                         }
@@ -545,16 +562,18 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                               );
                               // Check for duplicate label
                               if(_find_field_label_index(&field_labels, ext_label.clone()).is_some(), {
-                                return(.Err(
-                                  dyn(
-                                    Box.new(
-                                      format_error_message(
-                                        ast_expr_token(&export_expr),
-                                        `Element "${ext_label}" is already exported in the module.`
+                                return(
+                                  .Err(
+                                    dyn(
+                                      Box.new(
+                                        format_error_message(
+                                          ast_expr_token(&export_expr),
+                                          `Element "${ext_label}" is already exported in the module.`
+                                        )
                                       )
                                     )
                                   )
-                                ));
+                                );
                               });
                               // Get corresponding value from extended ModuleVal
                               ext_val := match(
@@ -588,16 +607,18 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                       cond(
                         ast_expr_is_atom(&export_expr) => {
                           if(!is_valid_variable_name(&export_expr), {
-                            return(.Err(
-                              dyn(
-                                Box.new(
-                                  format_error_message(
-                                    ast_expr_token(&export_expr),
-                                    `Expected identifier for export, got:\n${ast_expr_to_string(&export_expr)}`
+                            return(
+                              .Err(
+                                dyn(
+                                  Box.new(
+                                    format_error_message(
+                                      ast_expr_token(&export_expr),
+                                      `Expected identifier for export, got:\n${ast_expr_to_string(&export_expr)}`
+                                    )
                                   )
                                 )
                               )
-                            ));
+                            );
                           });
                           variable_name = ast_expr_token(&export_expr).*.value.*.clone();
                           given_var_name = variable_name.clone();
@@ -611,53 +632,61 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                           label_expr := match(colon_args.get_cloned(usize(0)), .Some(e) => e, .None => make_err_expr());
                           name_expr := match(colon_args.get_cloned(usize(1)), .Some(e) => e, .None => make_err_expr());
                           if(!ast_expr_is_atom(&label_expr), {
-                            return(.Err(
-                              dyn(
-                                Box.new(
-                                  format_error_message(
-                                    ast_expr_token(&label_expr),
-                                    `Expected identifier for export, got:\n${ast_expr_to_string(&label_expr)}`
+                            return(
+                              .Err(
+                                dyn(
+                                  Box.new(
+                                    format_error_message(
+                                      ast_expr_token(&label_expr),
+                                      `Expected identifier for export, got:\n${ast_expr_to_string(&label_expr)}`
+                                    )
                                   )
                                 )
                               )
-                            ));
+                            );
                           });
                           if(!is_valid_variable_name(&label_expr), {
-                            return(.Err(
-                              dyn(
-                                Box.new(
-                                  format_error_message(
-                                    ast_expr_token(&label_expr),
-                                    `Expected identifier for export, got:\n${ast_expr_to_string(&label_expr)}`
+                            return(
+                              .Err(
+                                dyn(
+                                  Box.new(
+                                    format_error_message(
+                                      ast_expr_token(&label_expr),
+                                      `Expected identifier for export, got:\n${ast_expr_to_string(&label_expr)}`
+                                    )
                                   )
                                 )
                               )
-                            ));
+                            );
                           });
                           variable_name = ast_expr_token(&label_expr).*.value.*.clone();
                           if(!ast_expr_is_atom(&name_expr), {
-                            return(.Err(
-                              dyn(
-                                Box.new(
-                                  format_error_message(
-                                    ast_expr_token(&name_expr),
-                                    `Expected identifier for export, got:\n${ast_expr_to_string(&name_expr)}`
+                            return(
+                              .Err(
+                                dyn(
+                                  Box.new(
+                                    format_error_message(
+                                      ast_expr_token(&name_expr),
+                                      `Expected identifier for export, got:\n${ast_expr_to_string(&name_expr)}`
+                                    )
                                   )
                                 )
                               )
-                            ));
+                            );
                           });
                           if(!is_valid_variable_name(&name_expr), {
-                            return(.Err(
-                              dyn(
-                                Box.new(
-                                  format_error_message(
-                                    ast_expr_token(&name_expr),
-                                    `Expected identifier for export, got:\n${ast_expr_to_string(&name_expr)}`
+                            return(
+                              .Err(
+                                dyn(
+                                  Box.new(
+                                    format_error_message(
+                                      ast_expr_token(&name_expr),
+                                      `Expected identifier for export, got:\n${ast_expr_to_string(&name_expr)}`
+                                    )
                                   )
                                 )
                               )
-                            ));
+                            );
                           });
                           given_var_name = ast_expr_token(&name_expr).*.value.*.clone();
                         },
@@ -678,16 +707,18 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                             return(.Err(dyn(Box.new(fmsg))));
                           },
                           .NotPending => {
-                            return(.Err(
-                              dyn(
-                                Box.new(
-                                  format_error_message(
-                                    ast_expr_token(&export_expr),
-                                    `Variable "${given_var_name}" is not defined in the module.`
+                            return(
+                              .Err(
+                                dyn(
+                                  Box.new(
+                                    format_error_message(
+                                      ast_expr_token(&export_expr),
+                                      `Variable "${given_var_name}" is not defined in the module.`
+                                    )
                                   )
                                 )
                               )
-                            ));
+                            );
                           }
                         );
                       });
@@ -700,41 +731,47 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                           .None => {
                             __yo_panic("unreachable: vars.len() was checked above");
                             return(
-                              .Ok(AnonModuleResult(
-                                module_value : Rc.new(EvalValueNode.UnitVal),
-                                module_type : Rc.new(TypeValueNode.Unit),
-                                env : env,
-                                partial_module_error : Option(String).None
-                              ))
+                              .Ok(
+                                AnonModuleResult(
+                                  module_value : Rc.new(EvalValueNode.UnitVal),
+                                  module_type : Rc.new(TypeValueNode.Unit),
+                                  env : env,
+                                  partial_module_error : Option(String).None
+                                )
+                              )
                             )
                           }
                         )
                       );
                       // Check for duplicate export
                       if(_find_field_label_index(&field_labels, variable_name.clone()).is_some(), {
-                        return(.Err(
-                          dyn(
-                            Box.new(
-                              format_error_message(
-                                ast_expr_token(&export_expr),
-                                `Variable "${variable_name}" is already exported in the module.`
+                        return(
+                          .Err(
+                            dyn(
+                              Box.new(
+                                format_error_message(
+                                  ast_expr_token(&export_expr),
+                                  `Variable "${variable_name}" is already exported in the module.`
+                                )
                               )
                             )
                           )
-                        ));
+                        );
                       });
                       // Only compile-time variables can be exported
                       if(!the_var.*.is_compile_time_only(), {
-                        return(.Err(
-                          dyn(
-                            Box.new(
-                              format_error_message(
-                                ast_expr_token(&export_expr),
-                                `Variable "${given_var_name}" is not a compile-time variable and cannot be exported.`
+                        return(
+                          .Err(
+                            dyn(
+                              Box.new(
+                                format_error_message(
+                                  ast_expr_token(&export_expr),
+                                  `Variable "${given_var_name}" is not a compile-time variable and cannot be exported.`
+                                )
                               )
                             )
                           )
-                        ));
+                        );
                       });
                       the_val := match(the_var.*.value().get(usize(0)), .Some(v) => v, .None => Rc.new(EvalValueNode.UnitVal));
                       // Overload-set gate: an exported `Call` holding a TUPLE of
@@ -756,16 +793,18 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
                               Option(String).Some(ast_expr_token(&export_expr).*.module_path.*.clone()),
                               ctx.std_path.clone()
                             ), {
-                              return(.Err(
-                                dyn(
-                                  Box.new(
-                                    format_error_message(
-                                      ast_expr_token(&export_expr),
-                                      `Function overloading is not supported: "Call" here is a tuple of ${cand_fns.len()} candidates. Bind exactly one function to "Call" (the runtime/comptime operator pairs in std/prelude.yo are the only sanctioned overload sets).`
+                              return(
+                                .Err(
+                                  dyn(
+                                    Box.new(
+                                      format_error_message(
+                                        ast_expr_token(&export_expr),
+                                        `Function overloading is not supported: "Call" here is a tuple of ${cand_fns.len()} candidates. Bind exactly one function to "Call" (the runtime/comptime operator pairs in std/prelude.yo are the only sanctioned overload sets).`
+                                      )
                                     )
                                   )
                                 )
-                              ));
+                              );
                             });
                           }),
                           _ => ()
@@ -928,12 +967,14 @@ _evaluate_anonymous_module_begin_exprs_inner :: (
     )
   );
   module_val := Rc.new(EvalValueNode.StructVal(sns_id.clone(), shared_list(module_names), value_cell_new(module_vals)));
-  .Ok(AnonModuleResult(
-    module_value : module_val,
-    module_type : module_type,
-    env : env,
-    partial_module_error : partial_error
-  ))
+  .Ok(
+    AnonModuleResult(
+      module_value : module_val,
+      module_type : module_type,
+      env : env,
+      partial_module_error : partial_error
+    )
+  )
 });
 // The walker's own error edge. An evaluator error unwinding through the walk
 // would leave its ModuleWalk (and any in-flight forcing entry) on the
@@ -1047,7 +1088,8 @@ _attach_module_init_temp_drops :: (fn(stmt : &AstExpr, env : &Environment, ctx :
       .None => ()
     );
   });
- .Ok(()) });
+  .Ok(())
+});
 /// A `RefCell` rather than a `mut` global: a `mut` global holding a `Dyn` can
 /// be neither lent nor copied (decisions 7 and 18).
 (g_walk_abort : RefCell(Option(AnyError))) = RefCell(Option(AnyError)).new(Option(AnyError).None);
@@ -1066,24 +1108,28 @@ _run_module_walk :: (
     defer_definitions : bool
   ) -> AnonModuleResult
 )({
-  
-  match(_evaluate_anonymous_module_begin_exprs_inner(
-    begin_exprs,
-    init_env,
-    ctx,
-    allow_partial_module,
-    keep_frame_at_end,
-    defer_definitions
-  ), .Ok(v) => v, .Err(err) => {
-        _flag_walk_abort(err);
-        return(AnonModuleResult(
-            module_value : Rc.new(EvalValueNode.UnitVal),
-            module_type : Rc.new(TypeValueNode.Unit),
-            env : new_environment(Rc.new(String.new())),
-            partial_module_error : Option(String).None
-          )
-        );
-      })
+  match(
+    _evaluate_anonymous_module_begin_exprs_inner(
+      begin_exprs,
+      init_env,
+      ctx,
+      allow_partial_module,
+      keep_frame_at_end,
+      defer_definitions
+    ),
+    .Ok(v) => v,
+    .Err(err) => {
+      _flag_walk_abort(err);
+      return(
+        AnonModuleResult(
+          module_value : Rc.new(EvalValueNode.UnitVal),
+          module_type : Rc.new(TypeValueNode.Unit),
+          env : new_environment(Rc.new(String.new())),
+          partial_module_error : Option(String).None
+        )
+      );
+    }
+  )
 });
 /// Evaluate a list of module-body expressions (the body of a `module { ... }` block)
 /// and produce a source-namespace StructVal + Struct type.

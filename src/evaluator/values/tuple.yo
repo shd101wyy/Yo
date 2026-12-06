@@ -106,16 +106,18 @@ evaluate_tuple_element_value :: (
   if(ast_expr_is_fn_call_of(expr, ":", Option(usize).Some(usize(2))), {
     args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
     lhs_expr := match(args.get_cloned(usize(0)), .Some(a) => a, .None => Rc.clone(expr.*));
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(&lhs_expr),
-            String.from("Labelled field is not allowed in tuple value.")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&lhs_expr),
+              String.from("Labelled field is not allowed in tuple value.")
+            )
           )
         )
       )
-    ));
+    );
   });
   // Compute the expected element type from the tuple-shaped expected_type, if any.
   (expected_field_type_opt : Option(TypeValue)) = Option(TypeValue).None;
@@ -133,16 +135,18 @@ evaluate_tuple_element_value :: (
                 ();
               },
               .None => {
-                return(.Err(
-                  dyn(
-                    Box.new(
-                      format_error_message(
-                        ast_expr_token(expr),
-                        `Incompatible types: the tuple has more fields than the expected ${type_to_string(&et.ty)}.`
+                return(
+                  .Err(
+                    dyn(
+                      Box.new(
+                        format_error_message(
+                          ast_expr_token(expr),
+                          `Incompatible types: the tuple has more fields than the expected ${type_to_string(&et.ty)}.`
+                        )
                       )
                     )
                   )
-                ));
+                );
               }
             );
             ();
@@ -153,16 +157,18 @@ evaluate_tuple_element_value :: (
       },
       true => {
         ty_str := type_to_string(&et.ty);
-        return(.Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(expr),
-                `Incompatible types:\n- Expected: ${ty_str}\n- Given   : a tuple literal`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(expr),
+                  `Incompatible types:\n- Expected: ${ty_str}\n- Given   : a tuple literal`
+                )
               )
             )
           )
-        ));
+        );
       }
     ),
     .None => ()
@@ -207,47 +213,53 @@ evaluate_tuple_element_value :: (
     rhs_info_opt,
     .Some(info) => Rc.clone(info),
     .None => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_eval_failure(
-              ast_expr_token(expr),
-              `Failed to evaluate the tuple field: ${ast_expr_to_string(expr)}`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_eval_failure(
+                ast_expr_token(expr),
+                `Failed to evaluate the tuple field: ${ast_expr_to_string(expr)}`
+              )
             )
           )
         )
-      )) // unreachable
+      ) // unreachable
     }
   );
   env_adopt(&env, &rhs_info.env());
   // Reject `type` values stored as tuple elements.
   if(is_type_value(&rhs_info.value()), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Cannot store a type value in tuple, please use module instead:\n  ${ast_expr_to_string(expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Cannot store a type value in tuple, please use module instead:\n  ${ast_expr_to_string(expr)}`
+            )
           )
         )
       )
-    ));
+    );
   });
   // Convert to runtime type unless the expected field type is comptime-only.
   // A lend's type is its reference over the place.
   (lend_ty : Option(TypeValue)) = if(is_lend, lend_place_reference_type(&evaluated_rhs, &rhs_info, lend_is_mut, ctx), Option(TypeValue).None);
   if(is_lend && lend_ty.is_none(), {
     l_place := ast_place_text(&elem_expr);
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `\`${if(lend_is_mut, "&mut ", "&")}${l_place}\` cannot be lent into a tuple: a tuple's reference element lends a binding's place (\`&x\`, \`&x.f\`) or a raw pointer's referent (\`&p.*\`). Bind the place to a local first.`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `\`${if(lend_is_mut, "&mut ", "&")}${l_place}\` cannot be lent into a tuple: a tuple's reference element lends a binding's place (\`&x\`, \`&x.f\`) or a raw pointer's referent (\`&p.*\`). Bind the place to a local first.`
+            )
           )
         )
       )
-    ));
+    );
   });
   // VERDICTS-57 §3.1: a `&mut` lend makes a `&mut` reference value of the
   // place, a write of it (E0911 against a live borrow), and in a callee's
@@ -273,12 +285,14 @@ evaluate_tuple_element_value :: (
     )
   );
   runtime_arg_exprs_in_order.push(evaluated_rhs);
-  .Ok(EvalTupleElementResult(
-    ty : child_type,
-    // A lend is the place's runtime address, never a known value.
-    value : if(is_lend, Option(EvalValue).None, rhs_info.value()),
-    env : env
-  ))
+  .Ok(
+    EvalTupleElementResult(
+      ty : child_type,
+      // A lend is the place's runtime address, never a known value.
+      value : if(is_lend, Option(EvalValue).None, rhs_info.value()),
+      env : env
+    )
+  )
 });
 // Evaluate every element of a tuple value, returning parallel
 // labels/types/values plus the threaded environment.
@@ -297,26 +311,30 @@ evaluate_tuple_elements_value :: (
   (i : usize) = usize(0);
   while(i < args.len(), {
     arg := match(args.get_cloned(i), .Some(a) => a, .None => make_err_expr());
-    result := try(evaluate_tuple_element_value(
-      &arg,
-      i,
-      &env,
-      ctx,
-      &mut runtime_arg_exprs_in_order
-    ));
+    result := try(
+      evaluate_tuple_element_value(
+        &arg,
+        i,
+        &env,
+        ctx,
+        &mut runtime_arg_exprs_in_order
+      )
+    );
     field_labels.push(i.to_string());
     field_types.push(Rc.clone(result.ty));
     values.push(result.value.clone());
     env_adopt(&env, &result.env);
     i = (i + usize(1));
   });
-  .Ok(EvalTupleElementsValueResult(
-    field_labels : field_labels,
-    field_types : field_types,
-    values : values,
-    env : env,
-    runtime_arg_exprs_in_order : runtime_arg_exprs_in_order
-  ))
+  .Ok(
+    EvalTupleElementsValueResult(
+      field_labels : field_labels,
+      field_types : field_types,
+      values : values,
+      env : env,
+      runtime_arg_exprs_in_order : runtime_arg_exprs_in_order
+    )
+  )
 });
 // Evaluate a `tuple(...)` call expression.
 evaluate_tuple_value :: (
@@ -327,16 +345,18 @@ evaluate_tuple_value :: (
   ) -> Result(AstExpr, AnyError)
 )({
   if(!ast_expr_is_fn_call_of(expr, BK_TUPLE, Option(usize).None), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            String.from("Expected tuple, got non-tuple expression")
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              String.from("Expected tuple, got non-tuple expression")
+            )
           )
         )
       )
-    ));
+    );
   });
   args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
   // Empty tuple → unit value.

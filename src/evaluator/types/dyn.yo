@@ -104,19 +104,21 @@ _reject_dyn_slot_name_clash :: (fn(traits : &ArrayList(TypeValue), tok : &Token)
       while(si < seen_names.len(), {
         if(match(seen_names.get_cloned(si), .Some(x) => (x == nm), .None => false), {
           other := match(seen_owner.get_cloned(si), .Some(x) => x, .None => String.new());
-          return(.Err(
-            dyn(
-              Box.new(
-                with_code(
-                  format_error_message(
-                    tok,
-                    `A Dyn cannot hold two methods named "${nm}": both ${other} and ${type_to_string(&tt)} declare one. A Dyn calls its methods by name, so the call could not say which trait it means.\nUse one of the traits in this Dyn, or rename one of the methods.`
-                  ),
-                  E_AMBIGUOUS_METHOD
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  with_code(
+                    format_error_message(
+                      tok,
+                      `A Dyn cannot hold two methods named "${nm}": both ${other} and ${type_to_string(&tt)} declare one. A Dyn calls its methods by name, so the call could not say which trait it means.\nUse one of the traits in this Dyn, or rename one of the methods.`
+                    ),
+                    E_AMBIGUOUS_METHOD
+                  )
                 )
               )
             )
-          ));
+          );
         });
         si = (si + usize(1));
       });
@@ -126,7 +128,8 @@ _reject_dyn_slot_name_clash :: (fn(traits : &ArrayList(TypeValue), tok : &Token)
     });
     ti = (ti + usize(1));
   });
- .Ok(()) });
+  .Ok(())
+});
 /// E0614 for a `Dyn` that lists `Future(...)` (VERDICTS-80): one future is
 /// typed `Impl(Future(T, E))`, several different running tasks are kept as
 /// `JoinHandle(T)`.
@@ -145,16 +148,18 @@ evaluate_dyn_type :: (
   ) -> Result(AstExpr, AnyError)
 )({
   if(!ast_expr_is_fn_call_of(expr, BK_DYN_UPPER, .None), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(expr),
-            `Expected "Dyn", got:\n${ast_expr_to_string(expr)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(expr),
+              `Expected "Dyn", got:\n${ast_expr_to_string(expr)}`
+            )
           )
         )
       )
-    ));
+    );
   });
   args := match(
     expr,
@@ -196,16 +201,18 @@ evaluate_dyn_type :: (
       info_opt,
       .Some(inf) => Rc.clone(inf),
       .None => {
-        return(.Err(
-          dyn(
-            Box.new(
-              format_eval_failure(
-                ast_expr_token(&actual_arg),
-                `Failed to evaluate argument ${(i + usize(1))} of 'Dyn' expression.`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_eval_failure(
+                  ast_expr_token(&actual_arg),
+                  `Failed to evaluate argument ${(i + usize(1))} of 'Dyn' expression.`
+                )
               )
             )
           )
-        ))
+        )
       }
     );
     // Validate it is a TypeVal carrying a TraitT.
@@ -216,42 +223,48 @@ evaluate_dyn_type :: (
       .None => t_i32()
     );
     if(!is_type_value(&trait_info.value()), {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&actual_arg),
-              `Expected a trait type for argument ${(i + usize(1))} of 'Dyn' expression.`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&actual_arg),
+                `Expected a trait type for argument ${(i + usize(1))} of 'Dyn' expression.`
+              )
             )
           )
         )
-      ));
+      );
     });
     // `Dyn(Trait, p)`: a payload bounded by an origin (decision 43,
     // plans/backlog/REFERENCES_AND_ORIGINS.md O4) is first-class storage.
     if(match(&inner_ty, Rc(.OriginSet(_, _)) => true, _ => false), {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&actual_arg),
-              `\`Dyn(Trait, ${ast_expr_to_string(&actual_arg)})\`, a payload bounded by an origin, arrives with first-class storage.`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&actual_arg),
+                `\`Dyn(Trait, ${ast_expr_to_string(&actual_arg)})\`, a payload bounded by an origin, arrives with first-class storage.`
+              )
             )
           )
         )
-      ));
+      );
     });
     if(!is_trait_type(&inner_ty), {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&actual_arg),
-              `Expected a trait type for argument ${(i + usize(1))} of 'Dyn' expression, got:\n${type_to_string(&inner_ty)}`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&actual_arg),
+                `Expected a trait type for argument ${(i + usize(1))} of 'Dyn' expression, got:\n${type_to_string(&inner_ty)}`
+              )
             )
           )
         )
-      ));
+      );
     });
     // `Future` has no vtable slot (VERDICTS-80, E0614): a future is awaited
     // or spawned by value, and is already one pointer to its state machine.
@@ -275,16 +288,18 @@ evaluate_dyn_type :: (
         j = (j + usize(1));
       });
       if(already, {
-        return(.Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&actual_arg),
-                `Trait type ${type_to_string(&inner_ty)} is already included in negative constraints of 'Dyn' expression.`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&actual_arg),
+                  `Trait type ${type_to_string(&inner_ty)} is already included in negative constraints of 'Dyn' expression.`
+                )
               )
             )
           )
-        ));
+        );
       });
       {
         negative_traits.push(inner_ty);
@@ -310,16 +325,18 @@ evaluate_dyn_type :: (
         j = (j + usize(1));
       });
       if(already, {
-        return(.Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&actual_arg),
-                `Trait type ${type_to_string(&inner_ty)} is already included in 'Dyn' expression.`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&actual_arg),
+                  `Trait type ${type_to_string(&inner_ty)} is already included in 'Dyn' expression.`
+                )
               )
             )
           )
-        ));
+        );
       });
       {
         required_traits.push(inner_ty);

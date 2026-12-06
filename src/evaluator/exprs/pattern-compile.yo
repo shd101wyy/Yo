@@ -327,7 +327,8 @@ _reject_positional_rest :: (fn(args : &ArrayList(AstExpr), n_slots : usize, what
     });
   });
   try(_throw_rest_pattern(&dots, help, repair));
- .Ok(()) });
+  .Ok(())
+});
 /// A binding the pattern introduces, collected during compilation and added
 /// to the arm's env frame by the caller once the WHOLE pattern is compiled
 /// (an or-pattern compiles every alternative but binds each name once).
@@ -546,16 +547,18 @@ _bind_subject_and_eval_test :: (
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(test_)),
     .Some(ti) => {
       if(!are_types_compatible(&ti.ty(), t_bool()), {
-        return(.Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(src),
-                `Pattern ${ast_expr_to_string(src)} cannot match a value of type ${type_to_string(position_ty)}: a value pattern is compared with \`==\`, and there is no \`==\` between them that gives a bool.${cond(is_tuple_type(position_ty) => " Write a tuple pattern with one sub-pattern per element instead.", true => "")}`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(src),
+                  `Pattern ${ast_expr_to_string(src)} cannot match a value of type ${type_to_string(position_ty)}: a value pattern is compared with \`==\`, and there is no \`==\` between them that gives a bool.${cond(is_tuple_type(position_ty) => " Write a tuple pattern with one sub-pattern per element instead.", true => "")}`
+                )
               )
             )
           )
-        ));
+        );
       });
     },
     .None => {
@@ -569,19 +572,22 @@ _bind_subject_and_eval_test :: (
       if(!flag_before_test && flow_violation_pending(), {
         clear_flow_violation();
       });
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(src),
-              `Pattern ${ast_expr_to_string(src)} cannot match a value of type ${type_to_string(position_ty)} (no \`==\` between them)`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(src),
+                `Pattern ${ast_expr_to_string(src)} cannot match a value of type ${type_to_string(position_ty)} (no \`==\` between them)`
+              )
             )
           )
         )
-      ));
+      );
     }
   );
- .Ok(()) });
+  .Ok(())
+});
 _next_subject :: (fn(pc : &mut PatternCtx) -> String)({
   name := String.from("__yo_pat_s");
   name.push_string(pc.arm_id.to_string());
@@ -661,24 +667,43 @@ _const_value_of :: (fn(e : &AstExpr, evaluated : &AstExpr, ctx : &EvalContext) -
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(evaluated)),
     .Some(i) => i,
     .None => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(e),
-              `Invalid pattern in match expression: ${ast_expr_to_string(e)}
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(e),
+                `Invalid pattern in match expression: ${ast_expr_to_string(e)}
 Supported patterns: _, a binding name, a compile-time constant, .Variant, .Variant(p, …), .Variant(label : p), .Variant({…}), (p | q), (name := p), (lo..hi), (p && (guard)), (a, b), S(label : p, …), {label : p, …}`
+              )
             )
           )
         )
-      ))
+      )
     }
   );
   match(
     info.value(),
     .Some(v) => {
       if(is_unknown_val(&v), {
-        return(.Err(
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(e),
+                  `Match patterns must be compile-time known values. "${ast_expr_to_string(e)}" is a runtime value.`
+                )
+              )
+            )
+          )
+        )
+      });
+      .Ok(v)
+    },
+    .None => {
+      return(
+        .Err(
           dyn(
             Box.new(
               format_error_message(
@@ -687,21 +712,8 @@ Supported patterns: _, a binding name, a compile-time constant, .Variant, .Varia
               )
             )
           )
-        ))
-      });
-      .Ok(v)
-    },
-    .None => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(e),
-              `Match patterns must be compile-time known values. "${ast_expr_to_string(e)}" is a runtime value.`
-            )
-          )
         )
-      ))
+      )
     }
   )
 });
@@ -781,16 +793,18 @@ _compile_range :: (
       .None => false
     );
     if(!known, {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&b),
-              `Range pattern bounds must be compile-time known values. "${ast_expr_to_string(&b)}" is not.`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&b),
+                `Range pattern bounds must be compile-time known values. "${ast_expr_to_string(&b)}" is not.`
+              )
             )
           )
         )
-      ))
+      )
     });
     bound_vals.push(match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ev)), .Some(bv_info) => bv_info.value(), .None => Option(EvalValue).None));
     bi = (bi + usize(1));
@@ -809,15 +823,17 @@ _compile_range :: (
   );
   test_ := _synth_infix(&tok, "&&", &lower, &upper);
   try(_bind_subject_and_eval_test(subject.clone(), position_ty, value_opt, &test_, e, pc, env, ctx));
-  .Ok(Pattern.Range(
-    src : Rc.clone(e.*),
-    subject : subject,
-    test : test_,
-    ty : Rc.clone(position_ty),
-    lo : match(bound_vals.get_cloned(usize(0)), .Some(v) => v, .None => Option(EvalValue).None),
-    hi : match(bound_vals.get_cloned(usize(1)), .Some(v) => v, .None => Option(EvalValue).None),
-    inclusive : inclusive
-  ))
+  .Ok(
+    Pattern.Range(
+      src : Rc.clone(e.*),
+      subject : subject,
+      test : test_,
+      ty : Rc.clone(position_ty),
+      lo : match(bound_vals.get_cloned(usize(0)), .Some(v) => v, .None => Option(EvalValue).None),
+      hi : match(bound_vals.get_cloned(usize(1)), .Some(v) => v, .None => Option(EvalValue).None),
+      inclusive : inclusive
+    )
+  )
 });
 /// The or-pattern `(a | b | c)` as a flat list of alternatives.
 _flatten_or :: (fn(e : &AstExpr) -> ArrayList(AstExpr))({
@@ -947,32 +963,36 @@ _compile_variant :: (
   name_expr := match(_args_of(head).get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
   vname := _atom_name(&name_expr);
   if(!is_enum_type(&enum_ty), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(e),
-            `Pattern .${vname} needs an enum value to match against, but this position has type ${type_to_string(position_ty_in)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(e),
+              `Pattern .${vname} needs an enum value to match against, but this position has type ${type_to_string(position_ty_in)}`
+            )
           )
         )
       )
-    ))
+    )
   });
   vns := _enum_variant_names(&enum_ty);
   vidx := match(
     _find_str(&vns.*.items, vname.clone()),
     .Some(i) => i,
     .None => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(e),
-              `Enum variant "${vname}" not found in ${type_to_string(&enum_ty)}`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(e),
+                `Enum variant "${vname}" not found in ${type_to_string(&enum_ty)}`
+              )
             )
           )
         )
-      ))
+      )
     }
   );
   field_tys := variant_field_types(&enum_ty, vidx);
@@ -1036,37 +1056,43 @@ _compile_variant :: (
         });
         bi = (bi + usize(1));
       });
-      try(_throw_variant_shape(
-        &name_tok,
-        `Variant "${vname}" has no fields`,
-        `write \`.${vname}\``,
-        cond(binds_nothing => _variant_group_span(&name_tok), true => Option(Span).None),
-        String.new(),
-        `write \`.${vname}\``
-      ));
+      try(
+        _throw_variant_shape(
+          &name_tok,
+          `Variant "${vname}" has no fields`,
+          `write \`.${vname}\``,
+          cond(binds_nothing => _variant_group_span(&name_tok), true => Option(Span).None),
+          String.new(),
+          `write \`.${vname}\``
+        )
+      );
       return(.Ok(Pattern.Wildcard));
     });
   }, {
     if(is_bare, {
-      try(_throw_variant_shape(
-        &name_tok,
-        `Variant "${vname}" has fields (${_backticked_list(&labels.*.items)}); its pattern takes parentheses`,
-        `write \`.${vname}(..)\` to match it whatever its payload, or bind the fields: \`.${vname}(${_comma_list(&labels.*.items)})\``,
-        _after_name_span(&name_tok),
-        String.from("(..)"),
-        `write \`.${vname}(..)\``
-      ));
+      try(
+        _throw_variant_shape(
+          &name_tok,
+          `Variant "${vname}" has fields (${_backticked_list(&labels.*.items)}); its pattern takes parentheses`,
+          `write \`.${vname}(..)\` to match it whatever its payload, or bind the fields: \`.${vname}(${_comma_list(&labels.*.items)})\``,
+          _after_name_span(&name_tok),
+          String.from("(..)"),
+          `write \`.${vname}(..)\``
+        )
+      );
       return(.Ok(Pattern.Wildcard));
     });
     if(listed.len() == usize(0), {
-      try(_throw_variant_shape(
-        &name_tok,
-        `An empty list names none of the fields of variant "${vname}"`,
-        `write \`.${vname}(..)\``,
-        _variant_group_span(&name_tok),
-        String.from("(..)"),
-        `write \`.${vname}(..)\``
-      ));
+      try(
+        _throw_variant_shape(
+          &name_tok,
+          `An empty list names none of the fields of variant "${vname}"`,
+          `write \`.${vname}(..)\``,
+          _variant_group_span(&name_tok),
+          String.from("(..)"),
+          `write \`.${vname}(..)\``
+        )
+      );
       return(.Ok(Pattern.Wildcard));
     });
   });
@@ -1092,14 +1118,16 @@ _compile_variant :: (
     if(!has_labeled && (dparams.len() > usize(0)) && (dparams.len() != arity), {
       fields_word := if(arity == usize(1), "field", "fields");
       subs_word := if(dparams.len() == usize(1), "sub-pattern", "sub-patterns");
-      try(_throw_variant_shape(
-        &name_tok,
-        `Variant "${vname}" has ${arity} ${fields_word} (${_backticked_list(&labels.*.items)}); the pattern has ${dparams.len()} ${subs_word}`,
-        `write one sub-pattern per field, name the fields you need (\`.${vname}(label : p)\`), or write \`.${vname}(..)\` to ignore the payload`,
-        Option(Span).None,
-        String.new(),
-        String.new()
-      ));
+      try(
+        _throw_variant_shape(
+          &name_tok,
+          `Variant "${vname}" has ${arity} ${fields_word} (${_backticked_list(&labels.*.items)}); the pattern has ${dparams.len()} ${subs_word}`,
+          `write one sub-pattern per field, name the fields you need (\`.${vname}(label : p)\`), or write \`.${vname}(..)\` to ignore the payload`,
+          Option(Span).None,
+          String.new(),
+          String.new()
+        )
+      );
       return(.Ok(Pattern.Wildcard));
     });
     // A labeled pattern may name fewer fields than the variant has, never
@@ -1107,14 +1135,16 @@ _compile_variant :: (
     // bound nothing and the extra binder silently read a unit
     // (issues/fixed/a-variant-pattern-mixing-labels-and-positions-skips-the-arity-check.md).
     if(has_labeled && (dparams.len() > arity), {
-      try(_throw_variant_shape(
-        &name_tok,
-        `Variant "${vname}" has ${arity} fields, but the pattern lists ${dparams.len()}`,
-        `name each field at most once, or write \`.${vname}(..)\` to ignore the payload`,
-        Option(Span).None,
-        String.new(),
-        String.new()
-      ));
+      try(
+        _throw_variant_shape(
+          &name_tok,
+          `Variant "${vname}" has ${arity} fields, but the pattern lists ${dparams.len()}`,
+          `name each field at most once, or write \`.${vname}(..)\` to ignore the payload`,
+          Option(Span).None,
+          String.new(),
+          String.new()
+        )
+      );
       return(.Ok(Pattern.Wildcard));
     });
   });
@@ -1132,16 +1162,18 @@ _compile_variant :: (
       label_expr := match(pargs.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
       sub_ast = match(pargs.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr());
       if(!ast_expr_is_atom(&label_expr), {
-        return(.Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&label_expr),
-                `Expected identifier for label in destructuring pattern, got ${ast_expr_to_string(&label_expr)}`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&label_expr),
+                  `Expected identifier for label in destructuring pattern, got ${ast_expr_to_string(&label_expr)}`
+                )
               )
             )
           )
-        ))
+        )
       });
       lbl := _atom_name(&label_expr);
       fidx = match(
@@ -1163,33 +1195,37 @@ _compile_variant :: (
             );
             al = (al + usize(1));
           });
-          return(.Err(
-            dyn(
-              Box.new(
-                with_code(
-                  format_error_message_with_help(
-                    ast_expr_token(&label_expr),
-                    `Label "${lbl}" not found in variant "${vname}". Available labels: ${available}`,
-                    _did_you_mean(lbl.clone(), &labels.*.items)
-                  ),
-                  E_FIELD_NOT_FOUND
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  with_code(
+                    format_error_message_with_help(
+                      ast_expr_token(&label_expr),
+                      `Label "${lbl}" not found in variant "${vname}". Available labels: ${available}`,
+                      _did_you_mean(lbl.clone(), &labels.*.items)
+                    ),
+                    E_FIELD_NOT_FOUND
+                  )
                 )
               )
             )
-          ))
+          )
         }
       );
       if(_find_str(&seen_labels, lbl.clone()).is_some(), {
-        return(.Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&label_expr),
-                `Label "${lbl}" is already destructured`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&label_expr),
+                  `Label "${lbl}" is already destructured`
+                )
               )
             )
           )
-        ))
+        )
       });
       seen_labels.push(lbl.clone());
       expr_info_table_set(
@@ -1200,28 +1236,32 @@ _compile_variant :: (
     }, {
       if(is_curly, {
         if(ast_expr_is_atom_of(&param, "_"), {
-          return(.Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&param),
-                  `Bare "_" inside curly destructuring "{...}" is meaningless. Either omit the field, or write "label: _" to assert presence without binding.`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(&param),
+                    `Bare "_" inside curly destructuring "{...}" is meaningless. Either omit the field, or write "label: _" to assert presence without binding.`
+                  )
                 )
               )
             )
-          ))
+          )
         });
         if(ast_expr_is_fn_call_of(&param, "_", Option(usize).None), {
-          return(.Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&param),
-                  `Nested curly destructuring "{...}" inside another "{...}" is not supported.`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(&param),
+                    `Nested curly destructuring "{...}" inside another "{...}" is not supported.`
+                  )
                 )
               )
             )
-          ))
+          )
         });
         // A bare identifier in a record pattern names the field AND binds it
         // (always a binding — a same-named constant in scope is irrelevant).
@@ -1232,33 +1272,37 @@ _compile_variant :: (
             _find_str(&labels.*.items, lbl.clone()),
             .Some(i) => i,
             .None => {
-              return(.Err(
-                dyn(
-                  Box.new(
-                    with_code(
-                      format_error_message_with_help(
-                        ast_expr_token(&param),
-                        `Label "${lbl}" not found in variant "${vname}"`,
-                        _did_you_mean(lbl.clone(), &labels.*.items)
-                      ),
-                      E_FIELD_NOT_FOUND
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      with_code(
+                        format_error_message_with_help(
+                          ast_expr_token(&param),
+                          `Label "${lbl}" not found in variant "${vname}"`,
+                          _did_you_mean(lbl.clone(), &labels.*.items)
+                        ),
+                        E_FIELD_NOT_FOUND
+                      )
                     )
                   )
                 )
-              ))
+              )
             }
           );
         }, {
-          return(.Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(&param),
-                  `Expected labeled pattern (label: variable) inside curly destructuring "{...}", got ${ast_expr_to_string(&param)}`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(&param),
+                    `Expected labeled pattern (label: variable) inside curly destructuring "{...}", got ${ast_expr_to_string(&param)}`
+                  )
                 )
               )
             )
-          ))
+          )
         });
       });
     });
@@ -1288,15 +1332,17 @@ _compile_variant :: (
     subs.push(sub);
     pi = (pi + usize(1));
   });
-  .Ok(Pattern.Variant(
-    name : vname,
-    idx : vidx,
-    field_idx : field_idx,
-    subs : subs,
-    enum_ty : enum_ty,
-    through_ptr : through_ptr,
-    arity : arity
-  ))
+  .Ok(
+    Pattern.Variant(
+      name : vname,
+      idx : vidx,
+      field_idx : field_idx,
+      subs : subs,
+      enum_ty : enum_ty,
+      through_ptr : through_ptr,
+      arity : arity
+    )
+  )
 });
 /// A name in scope bound to a STRUCT TYPE value — the callee of a named
 /// struct pattern (`Point(x : 0, y)`).
@@ -1336,32 +1382,36 @@ _compile_tuple :: (
   args := _args_of(e);
   elem_tys := _tuple_elem_tys(norm_position_type(position_ty));
   if(elem_tys.len() == usize(0), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(e),
-            `Pattern ${ast_expr_to_string(e)} needs a tuple to match against, but this position has type ${type_to_string(position_ty)}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(e),
+              `Pattern ${ast_expr_to_string(e)} needs a tuple to match against, but this position has type ${type_to_string(position_ty)}`
+            )
           )
         )
       )
-    ))
+    )
   });
   if(_first_rest(&args).is_some(), {
     try(_reject_positional_rest(&args, elem_tys.len(), "element", String.new()));
     return(.Ok(Pattern.Wildcard));
   });
   if(elem_tys.len() != args.len(), {
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message(
-            ast_expr_token(e),
-            `Tuple pattern has ${args.len()} elements, but this position's type ${type_to_string(position_ty)} has ${elem_tys.len()}`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(e),
+              `Tuple pattern has ${args.len()} elements, but this position's type ${type_to_string(position_ty)} has ${elem_tys.len()}`
+            )
           )
         )
       )
-    ))
+    )
   });
   (elem_vals : Option(ValueCell)) = match(
     value_opt,
@@ -1432,49 +1482,55 @@ _compile_struct :: (
       label_expr := match(pargs.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
       sub_ast = match(pargs.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr());
       if(!ast_expr_is_atom(&label_expr), {
-        return(.Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&label_expr),
-                `Expected identifier for label in struct pattern, got ${ast_expr_to_string(&label_expr)}`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&label_expr),
+                  `Expected identifier for label in struct pattern, got ${ast_expr_to_string(&label_expr)}`
+                )
               )
             )
           )
-        ))
+        )
       });
       lbl := _atom_name(&label_expr);
       fidx = match(
         _find_str(&labels.*.items, lbl.clone()),
         .Some(i) => i,
         .None => {
-          return(.Err(
-            dyn(
-              Box.new(
-                with_code(
-                  format_error_message_with_help(
-                    ast_expr_token(&label_expr),
-                    `Label "${lbl}" not found in ${_struct_type_name_for_err(struct_ty, ty_named)}`,
-                    _did_you_mean(lbl.clone(), &labels.*.items)
-                  ),
-                  E_FIELD_NOT_FOUND
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  with_code(
+                    format_error_message_with_help(
+                      ast_expr_token(&label_expr),
+                      `Label "${lbl}" not found in ${_struct_type_name_for_err(struct_ty, ty_named)}`,
+                      _did_you_mean(lbl.clone(), &labels.*.items)
+                    ),
+                    E_FIELD_NOT_FOUND
+                  )
                 )
               )
             )
-          ))
+          )
         }
       );
       if(_find_str(&seen_labels, lbl.clone()).is_some(), {
-        return(.Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&label_expr),
-                `Label "${lbl}" is already destructured`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  ast_expr_token(&label_expr),
+                  `Label "${lbl}" is already destructured`
+                )
               )
             )
           )
-        ))
+        )
       });
       seen_labels.push(lbl.clone());
       expr_info_table_set(
@@ -1499,46 +1555,52 @@ _compile_struct :: (
           _find_str(&labels.*.items, lbl.clone()),
           .Some(i) => i,
           .None => {
-            return(.Err(
-              dyn(
-                Box.new(
-                  with_code(
-                    format_error_message_with_help(
-                      ast_expr_token(&param),
-                      `Label "${lbl}" not found in ${_struct_type_name_for_err(struct_ty, ty_named)}`,
-                      _did_you_mean(lbl.clone(), &labels.*.items)
-                    ),
-                    E_FIELD_NOT_FOUND
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    with_code(
+                      format_error_message_with_help(
+                        ast_expr_token(&param),
+                        `Label "${lbl}" not found in ${_struct_type_name_for_err(struct_ty, ty_named)}`,
+                        _did_you_mean(lbl.clone(), &labels.*.items)
+                      ),
+                      E_FIELD_NOT_FOUND
+                    )
                   )
                 )
               )
-            ))
+            )
           }
         );
         if(_find_str(&seen_labels, lbl.clone()).is_some(), {
-          return(.Err(
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(&param),
+                    `Label "${lbl}" is already destructured`
+                  )
+                )
+              )
+            )
+          )
+        });
+        seen_labels.push(lbl.clone());
+      }, {
+        return(
+          .Err(
             dyn(
               Box.new(
                 format_error_message(
                   ast_expr_token(&param),
-                  `Label "${lbl}" is already destructured`
+                  `Expected a labeled pattern (label: pattern) or a bare field name in a struct pattern, got ${ast_expr_to_string(&param)}`
                 )
               )
             )
-          ))
-        });
-        seen_labels.push(lbl.clone());
-      }, {
-        return(.Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&param),
-                `Expected a labeled pattern (label: pattern) or a bare field name in a struct pattern, got ${ast_expr_to_string(&param)}`
-              )
-            )
           )
-        ))
+        )
       });
     });
     fty := match(field_tys.get(fidx), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
@@ -1665,16 +1727,18 @@ compile_pattern :: (
     name_expr := match(args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
     sub_expr := match(args.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr());
     if(!ast_expr_is_atom(&name_expr) || _is_literal_atom(&name_expr), {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(&name_expr),
-              `Expected a binding name on the left of ":=" in a pattern, got ${ast_expr_to_string(&name_expr)}`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(&name_expr),
+                `Expected a binding name on the left of ":=" in a pattern, got ${ast_expr_to_string(&name_expr)}`
+              )
             )
           )
         )
-      ))
+      )
     });
     nm := _atom_name(&name_expr);
     if(debug_knob(`YO_DEBUG_TMINT`).is_some(), {
@@ -1719,13 +1783,15 @@ compile_pattern :: (
   // bind a variable named `..`.
   if(_is_rest_atom(e), {
     tok := ast_expr_token(e);
-    try(_throw_rest_pattern(
-      e,
-      String.from("write `_`, which matches any value"),
-      Option(Repair).Some(
-        Repair(span : Span(path : tok.*.module_path.*.clone(), row : usize(tok.*.row), col : usize(tok.*.column), len : usize(2)), replacement : String.from("_"), description : String.from("write `_`"), also_at : ArrayList(Span).new())
+    try(
+      _throw_rest_pattern(
+        e,
+        String.from("write `_`, which matches any value"),
+        Option(Repair).Some(
+          Repair(span : Span(path : tok.*.module_path.*.clone(), row : usize(tok.*.row), col : usize(tok.*.column), len : usize(2)), replacement : String.from("_"), description : String.from("write `_`"), also_at : ArrayList(Span).new())
+        )
       )
-    ));
+    );
     return(.Ok(Pattern.Wildcard));
   });
   if(ast_expr_is_atom(e) && !_is_literal_atom(e), {
@@ -1773,17 +1839,19 @@ compile_pattern :: (
       cell_ty := match(position_ty, Rc(.Pointer(p)) => Rc.clone(p), _ => Rc.clone(position_ty));
       if(!_wrapper_position_matches(&cell_ty, &ctor), {
         article := if(ctor.name == "Box", String.from("a"), String.from("an"));
-        return(.Err(
-          dyn(
-            Box.new(
-              format_error_message_with_help(
-                ast_expr_token(e),
-                `Pattern ${ast_expr_to_string(e)} cannot match a value of type ${type_to_string(position_ty)}: \`${ctor.name}(p)\` looks through ${article} \`${ctor.name}\`, and this position is not one.`,
-                Option(String).Some(`match the value itself, without \`${ctor.name}(…)\` around the pattern`)
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message_with_help(
+                  ast_expr_token(e),
+                  `Pattern ${ast_expr_to_string(e)} cannot match a value of type ${type_to_string(position_ty)}: \`${ctor.name}(p)\` looks through ${article} \`${ctor.name}\`, and this position is not one.`,
+                  Option(String).Some(`match the value itself, without \`${ctor.name}(…)\` around the pattern`)
+                )
               )
             )
           )
-        ))
+        )
       });
       inner := match(
         box_inner_type(&cell_ty),
@@ -1826,19 +1894,21 @@ compile_pattern :: (
   // pattern spells the wrapper it crosses (decision 31).
   if(is_pattern_cell_type(position_ty), {
     cell_name := _cell_ctor_name(position_ty);
-    return(.Err(
-      dyn(
-        Box.new(
-          format_error_message_with_help(
-            ast_expr_token(e),
-            `Pattern ${ast_expr_to_string(e)} cannot match a value of type ${type_to_string(position_ty)}: a pattern does not look through a cell implicitly.`,
-            Option(String).Some(
-              `spell the wrapper the pattern crosses: ${cell_name}(${ast_expr_to_string(e)})`
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message_with_help(
+              ast_expr_token(e),
+              `Pattern ${ast_expr_to_string(e)} cannot match a value of type ${type_to_string(position_ty)}: a pattern does not look through a cell implicitly.`,
+              Option(String).Some(
+                `spell the wrapper the pattern crosses: ${cell_name}(${ast_expr_to_string(e)})`
+              )
             )
           )
         )
       )
-    ))
+    )
   });
   // `(a, b)` — a tuple pattern (the parser's BK_TUPLE call).
   if(ast_expr_is_fn_call_of(e, BK_TUPLE, Option(usize).None), {
@@ -1856,29 +1926,35 @@ compile_pattern :: (
         .Some(struct_ty) => {
           pos_struct := norm_position_type(position_ty);
           if(!(is_struct_type(&pos_struct) && are_types_compatible(&struct_ty, &pos_struct)), {
-            return(.Err(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    ast_expr_token(e),
-                    `Pattern ${_struct_type_name_text(&struct_ty)} needs a value of that struct type to match against, but this position has type ${type_to_string(position_ty)}`
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    format_error_message(
+                      ast_expr_token(e),
+                      `Pattern ${_struct_type_name_text(&struct_ty)} needs a value of that struct type to match against, but this position has type ${type_to_string(position_ty)}`
+                    )
                   )
                 )
               )
-            ))
+            )
           });
           return(
-            .Ok(try(_compile_struct(
-              e,
-              &struct_ty,
-              Option(TypeValue).Some(Rc.clone(struct_ty)),
-              _args_of(e),
-              position_ty,
-              value_opt,
-              pc,
-              env,
-              ctx
-            )))
+            .Ok(
+              try(
+                _compile_struct(
+                  e,
+                  &struct_ty,
+                  Option(TypeValue).Some(Rc.clone(struct_ty)),
+                  _args_of(e),
+                  position_ty,
+                  value_opt,
+                  pc,
+                  env,
+                  ctx
+                )
+              )
+            )
           );
         },
         .None => ()
@@ -1891,16 +1967,18 @@ compile_pattern :: (
     if(is_struct_type(&pos_struct), {
       return(.Ok(try(_compile_struct(e, &pos_struct, Option(TypeValue).None, _args_of(e), position_ty, value_opt, pc, env, ctx))));
     }, {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(e),
-              `Pattern ${ast_expr_to_string(e)} needs a struct value to match against, but this position has type ${type_to_string(position_ty)}`
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(e),
+                `Pattern ${ast_expr_to_string(e)} needs a struct value to match against, but this position has type ${type_to_string(position_ty)}`
+              )
             )
           )
         )
-      ))
+      )
     });
   });
   // `(p | q)`
@@ -1927,16 +2005,18 @@ compile_pattern :: (
         },
         .Some(_) => {
           if(!_same_names(&first_names, &alt_names), {
-            return(.Err(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    ast_expr_token(&alt_ast),
-                    `Or-pattern alternatives bind different names: ${_names_to_string(&first_names)} vs ${_names_to_string(&alt_names)}`
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    format_error_message(
+                      ast_expr_token(&alt_ast),
+                      `Or-pattern alternatives bind different names: ${_names_to_string(&first_names)} vs ${_names_to_string(&alt_names)}`
+                    )
                   )
                 )
               )
-            ))
+            )
           });
         }
       );

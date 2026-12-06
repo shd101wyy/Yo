@@ -517,23 +517,27 @@ evaluator_deadline_message :: (fn() -> String)(
   `Yo compilation exceeded the configured time limit (possible evaluator hang).`
 );
 _throw_deadline_error :: (fn() -> Result(unit, AnyError))(
-  return(.Err(
-    dyn(
-      Box.new(evaluator_deadline_message())
+  return(
+    .Err(
+      dyn(
+        Box.new(evaluator_deadline_message())
+      )
     )
-  ))
+  )
 );
 _check_evaluator_deadline :: (fn() -> Result(unit, AnyError))(
-  .Ok(if(_g_eval_deadline_ns != i64(0), {
-    if(_g_eval_deadline_tripped, {
-      try(_throw_deadline_error());
-    });
-    _g_eval_deadline_counter = (_g_eval_deadline_counter + u64(1));
-    if(((_g_eval_deadline_counter & u64(16383)) == u64(0)) && (_monotonic_ns() > _g_eval_deadline_ns), {
-      _g_eval_deadline_tripped = true;
-      try(_throw_deadline_error());
-    });
-  }))
+  .Ok(
+    if(_g_eval_deadline_ns != i64(0), {
+      if(_g_eval_deadline_tripped, {
+        try(_throw_deadline_error());
+      });
+      _g_eval_deadline_counter = (_g_eval_deadline_counter + u64(1));
+      if(((_g_eval_deadline_counter & u64(16383)) == u64(0)) && (_monotonic_ns() > _g_eval_deadline_ns), {
+        _g_eval_deadline_tripped = true;
+        try(_throw_deadline_error());
+      });
+    })
+  )
 );
 /// An `assert(P, ...)` call's PREDICATE is specification (V5): ghost
 /// bindings and the ghost-only quantifier builtins are legal inside it.
@@ -598,7 +602,6 @@ _origin_reference_operand_is_type :: (fn(e : &AstExpr, env : &Environment, ctx :
 /// not a type" (Generation A). The operand is trial-evaluated; the caller
 /// throws either way.
 _borrow_operand_is_type :: (fn(operand : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> bool)({
-  
   ev := match(_evaluate_expression(operand, env, ctx), .Ok(v) => v, .Err(_err) => return(false));
   match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ev)), .Some(ti) => is_type_value(&ti.value()), .None => false)
 });
@@ -627,16 +630,18 @@ _evaluate_expression :: (
         (tok.*.kind == TokenKind.Bool) =>
           .Ok(try(evaluate_boolean_literal(expr, env, ctx))),
         true => {
-          return(.Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  &tok,
-                  `(1) Evaluating the expression (token: ${tok.*.value.*}) is not implemented:\n${ast_expr_to_string(expr)}`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    &tok,
+                    `(1) Evaluating the expression (token: ${tok.*.value.*}) is not implemented:\n${ast_expr_to_string(expr)}`
+                  )
                 )
               )
             )
-          ))
+          )
         }
       )
     },
@@ -808,38 +813,42 @@ _evaluate_expression :: (
         // repair (`ref` -> `Rc`); `atomic(ref(S))` does not, because a
         // one-span edit cannot drop both its head words and the surplus `)`.
         ((__dk_len == usize(6)) && ast_expr_is_fn_call_of(expr, BK_ATOMIC, .None)) => {
-          return(.Err(
-            dyn(
-              Box.new(
-                with_code(
-                  &format_error_message_with_help(
-                    &ast_expr_token(expr),
-                    &String.from("`atomic(...)` was deleted: atomic shared ownership is spelled `Arc(S)`"),
-                    &Option(String).Some(String.from("rewrite `atomic(ref(S))` as `Arc(S)`; share a value across threads as `Arc(T)` (an `Arc(Mutex(T))` when it is mutated), or compose the `std/sync` types over plain values"))
-                  ),
-                  E_DELETED_SPELLING
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  with_code(
+                    &format_error_message_with_help(
+                      &ast_expr_token(expr),
+                      &String.from("`atomic(...)` was deleted: atomic shared ownership is spelled `Arc(S)`"),
+                      &Option(String).Some(String.from("rewrite `atomic(ref(S))` as `Arc(S)`; share a value across threads as `Arc(T)` (an `Arc(Mutex(T))` when it is mutated), or compose the `std/sync` types over plain values"))
+                    ),
+                    E_DELETED_SPELLING
+                  )
                 )
               )
             )
-          ))
+          )
         },
         ((__dk_len == usize(3)) && ast_expr_is_fn_call_of(expr, BK_REF, .None)) => {
-          return(.Err(
-            dyn(
-              Box.new(
-                with_code(
-                  &format_error_message_with_repair(
-                    &ast_expr_token(expr),
-                    &String.from("`ref(...)` was deleted: shared ownership is spelled `Rc(S)`, with a `RefCell` payload when handles mutate it"),
-                    &Option(String).Some(String.from("a single-owner record is a plain `struct(...)` with `self : &mut Self` mutators; data shared on purpose is held as `Rc(T)` at the sharing site, `Arc(T)` across threads")),
-                    &String.from("Rc"),
-                    &String.from("rewrite `ref` as `Rc`; when handles mutate the payload, make it `Rc(RefCell(S))`")
-                  ),
-                  E_DELETED_SPELLING
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  with_code(
+                    &format_error_message_with_repair(
+                      &ast_expr_token(expr),
+                      &String.from("`ref(...)` was deleted: shared ownership is spelled `Rc(S)`, with a `RefCell` payload when handles mutate it"),
+                      &Option(String).Some(String.from("a single-owner record is a plain `struct(...)` with `self : &mut Self` mutators; data shared on purpose is held as `Rc(T)` at the sharing site, `Arc(T)` across threads")),
+                      &String.from("Rc"),
+                      &String.from("rewrite `ref` as `Rc`; when handles mutate the payload, make it `Rc(RefCell(S))`")
+                    ),
+                    E_DELETED_SPELLING
+                  )
                 )
               )
             )
-          ))
+          )
         },
         // The private cell primitives (plans/archive/VALUES_BY_DEFAULT.md §3.5).
         ((__dk_len == usize(9)) && ast_expr_is_fn_call_of(expr, BK_YO_CELL, .None)) =>
@@ -994,16 +1003,18 @@ _evaluate_expression :: (
           if(chain_ref_leaf_is(ast_expr_token(expr)), {
             return(.Ok(try(evaluate_chain_lend(expr, false, env, ctx))));
           });
-          return(.Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(expr),
-                  `\`&${amp_place}\` lends a borrow: it is written as a call argument to a \`&T\` parameter, as a \`match\` scrutinee, as a tuple element, or as a local borrow (\`y := &${amp_place}\`), and is not an expression of its own. Take a raw pointer with \`addr_of(${amp_place})\`; a method receiver is written bare (\`${amp_place}.m()\`).`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(expr),
+                    `\`&${amp_place}\` lends a borrow: it is written as a call argument to a \`&T\` parameter, as a \`match\` scrutinee, as a tuple element, or as a local borrow (\`y := &${amp_place}\`), and is not an expression of its own. Take a raw pointer with \`addr_of(${amp_place})\`; a method receiver is written bare (\`${amp_place}.m()\`).`
+                  )
                 )
               )
             )
-          ))
+          )
         },
         // `addr_of(x)` is today's address-of `&x` (decision 33).
         ((__dk_len == usize(7)) && ast_expr_is_fn_call_of(expr, BF_ADDR_OF, .Some(usize(1)))) =>
@@ -1038,16 +1049,18 @@ _evaluate_expression :: (
           if(chain_ref_leaf_is(ast_expr_token(expr)), {
             return(.Ok(try(evaluate_chain_lend(expr, true, env, ctx))));
           });
-          return(.Err(
-            dyn(
-              Box.new(
-                format_error_message(
-                  ast_expr_token(expr),
-                  `\`&mut x\` lends a place to a \`&mut T\` parameter: it is written as a call argument, a \`match\` scrutinee, a tuple element or a local borrow (\`y := &mut x\`), and is not an expression of its own. Pass the place itself, or take a raw pointer with \`addr_of(x)\`.`
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(expr),
+                    `\`&mut x\` lends a place to a \`&mut T\` parameter: it is written as a call argument, a \`match\` scrutinee, a tuple element or a local borrow (\`y := &mut x\`), and is not an expression of its own. Pass the place itself, or take a raw pointer with \`addr_of(x)\`.`
+                  )
                 )
               )
             )
-          ))
+          )
         },
         ((__dk_len == usize(5)) && ast_expr_is_fn_call_of(expr, BK_TUPLE_TYPE, .None)) =>
           .Ok(try(evaluate_tuple_type(expr, env, ctx))),
@@ -1327,29 +1340,32 @@ _evaluate_expression_wrapper :: (
     ctx : &mut EvalContext
   ) -> AstExpr
 )({
-  
   // Bumped per attempt so a stashed cause cannot be inherited by a LATER
   // generic message: `format_eval_failure` only attaches a cause recorded on
   // the current attempt.
   note_eval_attempt();
-  result := match(_evaluate_expression(expr, env, ctx), .Ok(v) => v, .Err(err) => {
-        // cee observation: in propagate mode (a comptime_expect_error
-        // clone eval) a swallowed throw must still be OBSERVABLE — see
-        // flowability.yo's cee_observed_error channel. The propagate-mode
-        // check lives in note_def_time_swallow (flowability.yo), which keeps this
-        // handler a straight-line call. NOTE the old reason given here — "a BRANCH
-        // in a capture-free handler miscompiles" — is STALE; see the corrected note
-        // on note_def_time_swallow. The real defect was the unwind emitter raising
-        // __yo_effect_escaped before evaluating the argument, fixed 2026-08-07.
-        note_def_time_swallow(&err);
-        // Record the cause for `format_eval_failure`: without this the
-        // caller sees only a missing ExprInfo and reports a generic
-        // "Failed to evaluate X", losing the real diagnostic — 59 of the 105
-        // such messages in src/evaluator sit right after this swallow
-        // (plans/archive/LLM_FRIENDLY_TOOLCHAIN_AND_SYNTAX.md §3).
-        note_swallowed_error(&err);
-        return(make_err_expr());
-      });
+  result := match(
+    _evaluate_expression(expr, env, ctx),
+    .Ok(v) => v,
+    .Err(err) => {
+      // cee observation: in propagate mode (a comptime_expect_error
+      // clone eval) a swallowed throw must still be OBSERVABLE — see
+      // flowability.yo's cee_observed_error channel. The propagate-mode
+      // check lives in note_def_time_swallow (flowability.yo), which keeps this
+      // handler a straight-line call. NOTE the old reason given here — "a BRANCH
+      // in a capture-free handler miscompiles" — is STALE; see the corrected note
+      // on note_def_time_swallow. The real defect was the unwind emitter raising
+      // __yo_effect_escaped before evaluating the argument, fixed 2026-08-07.
+      note_def_time_swallow(&err);
+      // Record the cause for `format_eval_failure`: without this the
+      // caller sees only a missing ExprInfo and reports a generic
+      // "Failed to evaluate X", losing the real diagnostic — 59 of the 105
+      // such messages in src/evaluator sit right after this swallow
+      // (plans/archive/LLM_FRIENDLY_TOOLCHAIN_AND_SYNTAX.md §3).
+      note_swallowed_error(&err);
+      return(make_err_expr());
+    }
+  );
   // Inline _bridge_expr_info to avoid the codegen emitting an
   // `if(__yo_effect_escaped) return NULL` after the call. HashMap ops
   // (ExprInfo table get/set) can leak the escaped flag through GC,
@@ -1542,18 +1558,20 @@ _evaluate_expression_raw_wrapper :: (
         if(is_runtime && _surfaces_raw_pointer(&ri.ty()) && !_is_projection_result_value(&result, ctx), {
           tok := ast_expr_token(&result);
           if(!is_pointer_value_capable_file(Option(String).Some(tok.*.module_path.*.clone()), ctx.std_path.clone()), {
-            return(.Err(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    &tok,
-                    `Raw pointer values are not available in safe code: '${ast_expr_to_string(&result)}' has type '${type_to_string(&ri.ty())}'.
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    format_error_message(
+                      &tok,
+                      `Raw pointer values are not available in safe code: '${ast_expr_to_string(&result)}' has type '${type_to_string(&ri.ty())}'.
 
 To borrow the elements of a collection, iterate it with 'for(&coll, x => ...)' (read-only) or 'for(&mut coll, x => ...)' (in place). If this file genuinely needs raw pointers, declare 'pragma(Pragma.AllowUnsafe);'.`
+                    )
                   )
                 )
               )
-            ));
+            );
           });
         });
       },

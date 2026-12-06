@@ -208,11 +208,16 @@ _soft_evaluated_for_verify :: (
 _soft_evaluated_for_verify_inner :: (
   fn(p : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Option(AstExpr)
 )({
-  
-  Option(AstExpr).Some(match(evaluated_for_verify(p, env, ctx), .Ok(v) => v, .Err(_err) => {
+  Option(AstExpr).Some(
+    match(
+      evaluated_for_verify(p, env, ctx),
+      .Ok(v) => v,
+      .Err(_err) => {
         _flag_pred_eval_failed(_err.*.to_string());
         return(Option(AstExpr).None);
-      }))
+      }
+    )
+  )
 });
 /// E0602 text for a body whose type misses a trait of its `Impl(...)` result.
 _impl_result_unmet_message :: (fn(body_ty : &TypeValue, trait_ty : &TypeValue, result_ty : &TypeValue) -> String)(
@@ -389,7 +394,7 @@ _trial_eval_fn_body :: (
     dbg_tok := ast_expr_token(body);
     eprintln(`[trial] ${dbg_tok.*.module_path.*}:${dbg_tok.*.row.to_string()}:${dbg_tok.*.column.to_string()}`);
   });
-  
+
   // Route the body through evaluate_begin_expression DIRECTLY — with the
   // function-body-begin-block flag set — for
   // EVERY body shape (a non-begin body is wrapped into
@@ -405,14 +410,18 @@ _trial_eval_fn_body :: (
   // no drops at all. Matches the closure path (closure-type.yo:255), which
   // already calls evaluate_begin_expression directly. See
   // issues/fixed/yo-self-tail-expression-arg-temp-drop-missing.md.
-  evaluated := match(evaluate_begin_expression(body, env, ctx, ArrayList(Variable).new(), true), .Ok(v) => v, .Err(_err) => {
-        if(debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {
-          eprintln(`[swallow] ${_err.*.to_string()}`);
-        });
-        _flag_trial_swallow(_err.*.to_string());
-        _flag_trial_swallow_diags(&_err);
-        return(());
+  evaluated := match(
+    evaluate_begin_expression(body, env, ctx, ArrayList(Variable).new(), true),
+    .Ok(v) => v,
+    .Err(_err) => {
+      if(debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {
+        eprintln(`[swallow] ${_err.*.to_string()}`);
       });
+      _flag_trial_swallow(_err.*.to_string());
+      _flag_trial_swallow_diags(&_err);
+      return(());
+    }
+  );
   out.push(evaluated);
 });
 /// The env value for a TYPE-kinded binder — a `comptime(T) : Type` parameter or
@@ -534,7 +543,8 @@ _stash_clause_callsite_contracts :: (fn(clauses : &ArrayList(AstExpr), env : &En
     match(clauses.get_cloned(i), .Some(c) => try(prepare_callsite_contracts(&c, env, ctx)), .None => ());
     i = (i + usize(1));
   });
- .Ok(()) });
+  .Ok(())
+});
 /// trial (types/creators.yo `g_ctor_phantom_positions`). The trial evaluated
 /// the body with each type binder bound to the SomeT in `binder_ids`; when the
 /// body is an enum, a position is phantom when its SomeT occurs in none of
@@ -1294,18 +1304,20 @@ try_to_implement_function_by_function_type :: (
       // (`Impl(Future(...))`) results pass. The `->`/`=>` literal path has
       // the same check (values/anonymous-function.yo).
       if(!(__fm2.*.*.is_control) && !in_derive_impl() && type_is_control_bound(&result_box), {
-        return(.Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                &tok,
-                `A function's result type cannot be control-bound (transitively contain a \`ctl(...) -> ret\` function type). A \`ctl\` handler unwinds the frame it is installed in at the throw site; returning one out of its defining function would let it be invoked after that frame is gone. Pass the handler (or the record holding it) downward as a parameter instead.
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  &tok,
+                  `A function's result type cannot be control-bound (transitively contain a \`ctl(...) -> ret\` function type). A \`ctl\` handler unwinds the frame it is installed in at the throw site; returning one out of its defining function would let it be invoked after that frame is gone. Pass the handler (or the record holding it) downward as a parameter instead.
 
 Result type: ${type_to_string(&result_box)}`
+                )
               )
             )
           )
-        ));
+        );
       });
       // Decision 43 step 3, N2a: a run-time function whose parameter or
       // result holds a reference outside a `&T` slot would hold a value no
@@ -1320,16 +1332,18 @@ Result type: ${type_to_string(&result_box)}`
         Rc(.Atom(_, _)) => usize(0)
       );
       if(body_arg_len != usize(1), {
-        return(.Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                &tok,
-                `Expected 1 argument for function body, got ${body_arg_len.to_string()}`
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  &tok,
+                  `Expected 1 argument for function body, got ${body_arg_len.to_string()}`
+                )
               )
             )
           )
-        ));
+        );
       });
       body_expr_unprojected := match(
         expr,
@@ -1350,20 +1364,22 @@ Result type: ${type_to_string(&result_box)}`
         match(
           proj_mismatches.get_cloned(usize(0)),
           .Some(mt) => {
-            return(.Err(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    &mt,
-                    if(
-                      result_is_mut_ref,
-                      String.from("This function returns `&mut T`, so its result is a mutable place: write `&mut place`. A `&place` is a shared borrow and cannot be handed out as `&mut`."),
-                      String.from("This function returns `&T`, so its result is a shared place: write `&place`, not `&mut place`.")
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    format_error_message(
+                      &mt,
+                      if(
+                        result_is_mut_ref,
+                        String.from("This function returns `&mut T`, so its result is a mutable place: write `&mut place`. A `&place` is a shared borrow and cannot be handed out as `&mut`."),
+                        String.from("This function returns `&T`, so its result is a shared place: write `&place`, not `&mut place`.")
+                      )
                     )
                   )
                 )
               )
-            ));
+            );
           },
           .None => ()
         );
@@ -2272,16 +2288,18 @@ Result type: ${type_to_string(&result_box)}`
                     is_unit_type(&ub_ty) => String.from(" A `{ ... }` block whose last statement ends with `;` has the value `()` — remove the semicolon after the tail expression, or return the value explicitly."),
                     true => String.new()
                   );
-                  return(.Err(
-                    dyn(
-                      Box.new(
-                        format_error_message(
-                          ast_expr_token(&fb),
-                          `Function body has type \`${type_to_string(&ub_ty)}\`, but the declared result type is \`${type_to_string(&result_box)}\`.${ub_hint}`
+                  return(
+                    .Err(
+                      dyn(
+                        Box.new(
+                          format_error_message(
+                            ast_expr_token(&fb),
+                            `Function body has type \`${type_to_string(&ub_ty)}\`, but the declared result type is \`${type_to_string(&result_box)}\`.${ub_hint}`
+                          )
                         )
                       )
                     )
-                  ));
+                  );
                 });
                 // A `comptime_int` body VALUE returned as a fixed-width
                 // integer must fit it — the compatibility above is
@@ -2310,16 +2328,18 @@ Result type: ${type_to_string(&result_box)}`
           // `comptime_expect_error` catch. The message is generic:
           // `comptime_expect_error` discards it without inspecting it.
           if(propagate_def_time_errors() && (flow_out.len() == usize(0)), {
-            return(.Err(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    ast_expr_token(&fb),
-                    String.from("Function body raised a compile-time error during definition-time evaluation.")
+            return(
+              .Err(
+                dyn(
+                  Box.new(
+                    format_error_message(
+                      ast_expr_token(&fb),
+                      String.from("Function body raised a compile-time error during definition-time evaluation.")
+                    )
                   )
                 )
               )
-            ));
+            );
           });
           // (Ref-returning functions are banned at signature evaluation —
           // see types/function.yo — so only the raw-pointer-representation
@@ -2339,16 +2359,18 @@ Result type: ${type_to_string(&result_box)}`
               ground_local_references : true
             );
             if(!is_flowable_expr(&seb, &flow_ctx, &slice_flow_opts), {
-              return(.Err(
-                dyn(
-                  Box.new(
-                    format_error_message(
-                      ast_expr_token(&seb),
-                      `Function returning '${type_to_string(&result_box)}' carries a raw pointer in its representation; the returned value must be rooted in caller-owned storage. The body's final expression is not flowable:\n  ${ast_expr_to_string(&seb)}`
+              return(
+                .Err(
+                  dyn(
+                    Box.new(
+                      format_error_message(
+                        ast_expr_token(&seb),
+                        `Function returning '${type_to_string(&result_box)}' carries a raw pointer in its representation; the returned value must be rooted in caller-owned storage. The body's final expression is not flowable:\n  ${ast_expr_to_string(&seb)}`
+                      )
                     )
                   )
                 )
-              ));
+              );
             });
           });
           // When the declared return type is a SomeType (Impl(...)) with no
@@ -2679,13 +2701,15 @@ Result type: ${type_to_string(&result_box)}`
                       dg_got_str := type_to_string(&dg_trial_ty);
                       // Deliberate user-facing rejection — flagged for the def-time
                       // re-raise (see the anon twin in values/anonymous-function.yo).
-                      try(raise_flow_violation(
-                        format_error_message(
-                          &tok,
-                          `Incompatible function return type for:\n- Expected: ${dg_exp_str}\n- Given  : ${dg_got_str}`
-                        ),
-                        ctx
-                      ));
+                      try(
+                        raise_flow_violation(
+                          format_error_message(
+                            &tok,
+                            `Incompatible function return type for:\n- Expected: ${dg_exp_str}\n- Given  : ${dg_got_str}`
+                          ),
+                          ctx
+                        )
+                      );
                     });
                   },
                   .None => ()
@@ -2699,16 +2723,18 @@ Result type: ${type_to_string(&result_box)}`
       .Ok(Rc.clone(expr.*))
     },
     _ => {
-      return(.Err(
-        dyn(
-          Box.new(
-            format_error_message(
-              ast_expr_token(expr),
-              String.from("try_to_implement_function_by_function_type: expected Func type")
+      return(
+        .Err(
+          dyn(
+            Box.new(
+              format_error_message(
+                ast_expr_token(expr),
+                String.from("try_to_implement_function_by_function_type: expected Func type")
+              )
             )
           )
         )
-      ))
+      )
     }
   )
 );
