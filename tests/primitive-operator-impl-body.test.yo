@@ -12,6 +12,11 @@ impl(i32, Eq(bool)((==) : ((lhs, rhs) -> ((lhs.* > i32(0)) == rhs.*)), (!=) : ((
 impl(u8, Neg(Output : u8, neg : (self -> (u8(100) - self))));
 impl(i32, LogicalNot((!) : (self -> (self > i32(3)))));
 impl(bool, BitNot(Output : i32, (~) : (self -> cond(self => i32(7), true => i32(9)))));
+/// The same operators through a generic body, where the operand's type is
+/// the binder `T` until a call gives it a primitive type.
+_through_neg :: (fn(generic(T : Type), x : T, where(T <: Neg(Output := T))) -> T)(-x);
+_through_not :: (fn(generic(T : Type), x : T, where(T <: LogicalNot)) -> bool)(!x);
+_through_sub :: (fn(generic(T : Type), x : T, y : bool, where(T <: Sub(bool)(Output := T))) -> T)(x - y);
 test("a binary operator impl on a primitive receiver runs its body", {
   (b : bool) = true;
   assert((i32(3) - b) == i32(30), "Sub(bool) on i32: the body, not C's 3 - 1");
@@ -28,11 +33,11 @@ test("a binary operator impl on a primitive receiver runs its body", {
 });
 test("a unary operator impl on a primitive operand runs its body", {
   (x : u8) = u8(5);
-  assert(-(x) == u8(95), "Neg on u8: the body, not C's -5");
+  assert(-x == u8(95), "Neg on u8: the body, not C's -5");
   (z : i32) = i32(5);
-  assert(!(z), "LogicalNot on i32: 5 > 3, not C's !5");
+  assert(!z, "LogicalNot on i32: 5 > 3, not C's !5");
   (t : bool) = true;
-  assert(~(t) == i32(7), "BitNot on bool: the body, not C's ~1");
+  assert(~t == i32(7), "BitNot on bool: the body, not C's ~1");
 });
 test("the prelude's primitive operators keep their C lowering", {
   (a : i32) = i32(7);
@@ -42,8 +47,8 @@ test("the prelude's primitive operators keep their C lowering", {
   assert((a * c) == i32(21), "i32 *");
   assert((a / c) == i32(2), "i32 /");
   assert((a % c) == i32(1), "i32 %");
-  assert(-(a) == (i32(0) - i32(7)), "i32 unary -");
-  assert(~(a) == (i32(0) - i32(8)), "i32 ~");
+  assert(-a == (i32(0) - i32(7)), "i32 unary -");
+  assert(~a == (i32(0) - i32(8)), "i32 ~");
   assert((a << c) == i32(56), "i32 <<");
   assert((a >> i32(1)) == i32(3), "i32 >>");
   assert(((a & c) == i32(3)) && ((a | c) == i32(7)) && ((a ^ c) == i32(4)), "i32 & | ^");
@@ -56,5 +61,15 @@ test("the prelude's primitive operators keep their C lowering", {
   (g : f64) = 0.5;
   assert(((f + g) == 2.0) && ((f * g) == 0.75) && (f > g), "f64 + * >");
   (yes : bool) = true;
-  assert(!(!(yes)) && (yes == true) && (yes != false), "bool ! == !=");
+  assert(!!yes && (yes == true) && (yes != false), "bool ! == !=");
+});
+test("an operator impl on a primitive operand runs its body through a generic body too", {
+  (x : u8) = u8(5);
+  assert(_through_neg(x) == u8(95), "Neg on u8 through a generic body: the body, not C's -5");
+  (z : i32) = i32(5);
+  assert(_through_not(z), "LogicalNot on i32 through a generic body: 5 > 3, not C's !5");
+  (b : bool) = true;
+  assert(_through_sub(i32(3), b) == i32(30), "Sub(bool) on i32 through a generic body: the body, not C's 3 - 1");
+  (a : i32) = i32(7);
+  assert(_through_neg(a) == (i32(0) - i32(7)), "the prelude's Neg on i32 through the same body");
 });

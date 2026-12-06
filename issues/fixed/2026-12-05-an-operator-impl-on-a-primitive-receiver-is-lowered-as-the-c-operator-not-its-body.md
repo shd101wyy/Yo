@@ -88,15 +88,29 @@ it when its body is the builtin applied to its parameters
 (`is_function_value_with_only_builtin_yo_inline_function_call`), or when its
 body forwards its parameters, in order, to a method that does. The forwarded
 call's method is the evaluator's `lookup_method_callee_value`. This is the
-unary case: the operator module's `neg` candidate is
-`{ return(self.neg()); }`. Every other call takes the trait-method path and
-runs the impl's body. All 198 runtime primitive operator impls in
-`std/prelude.yo` are builtin-shaped, so `i32 + i32` and the rest still emit the
-C operator with their overflow and shift checks.
-`YO_DEBUG_OPERATOR_LOWERING=1` reports the verdict per call.
+unary case: the operator module's `neg` candidate is `{ return(self.neg()); }`.
+A block whose one statement is `return(e);` parses with the unit `()` that the
+`;` leaves after it, so the look-through also strips a `begin(return(e), ())`;
+without that (found 2026-12-06, when the last commit was first built),
+`-(a)` on `i32` itself went to the trait-method path.
+
+Every other call takes the trait-method path and runs the impl's body. All 198
+runtime primitive operator impls in `std/prelude.yo` are builtin-shaped, so
+`i32 + i32` and the rest still emit the C operator with their overflow and
+shift checks. `YO_DEBUG_OPERATOR_LOWERING=1` reports the verdict per call.
+
+The defect reached through a generic body as well: with
+`impl(u8, Neg(Output : u8, neg : (self -> (u8(100) - self))))`, a
+`where(T <: Neg(Output := T))` function's `-(x)` printed `251` for `x : u8`,
+and a user `LogicalNot` on `i32` printed C's `!`. The operand's type is the
+binder `T` until a call gives it a primitive one, and the gate then read the
+operand's type as it does anywhere else. These run their bodies now. A
+non-primitive operand never reaches the gates: its operator call always took
+the trait-method path.
 
 Tests: `tests/primitive-operator-impl-body.test.yo` (binary impls with `bool`,
-struct and other-integer right operands, unary `Neg`/`LogicalNot`/`BitNot`, and
-a guard over the prelude's own operators) and the cli-case
-`tests/cli-cases/primitive-operator-lowering` (the verdicts:
-`builtin __yo_op_*` for the prelude's operators, `impl body` for the user's).
+struct and other-integer right operands, unary `Neg`/`LogicalNot`/`BitNot`, a
+guard over the prelude's own operators, and the same impls through a generic
+body) and the cli-case `tests/cli-cases/primitive-operator-lowering` (the
+verdicts: `builtin __yo_op_*` for the prelude's operators, `impl body` for the
+user's).
