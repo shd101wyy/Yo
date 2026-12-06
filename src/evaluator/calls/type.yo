@@ -61,7 +61,7 @@ pragma(Pragma.AllowUnsafe);
 { evaluate_expression, evaluate_expression_raw } :: import("../exprs/expr.yo");
 { format_error_message, format_error_message_with_help, with_code } :: import("../../error.yo");
 { E_INCOMPATIBLE_TYPES, E_ARGUMENT_COUNT_MISMATCH, E_BORROW_MARKER_MISMATCH, E_WRITE_THROUGH_BORROW } :: import("../../diagnostics.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 { debug_knob } :: import("../../utils.yo");
 /// Approximation for `isComptimeOnlyType` (Phase 2 — full version deferred).
 /// Returns true for types whose values only exist at compile time:
@@ -89,15 +89,14 @@ try_to_call_type_with_arguments :: (
     arg_exprs : &ArrayList(AstExpr),
     caller_env : &Environment,
     ctx : &mut EvalContext,
-    is_union_type : bool,
-    exn : Exception
-  ) -> TypeCallResult
+    is_union_type : bool
+  ) -> Result(TypeCallResult, AnyError)
 )({
   n_fields := type_fields.len();
   n_args := arg_exprs.len();
   // Validate argument count.
   if(n_args > n_fields, {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -106,10 +105,10 @@ try_to_call_type_with_arguments :: (
           )
         )
       )
-    );
+    ));
   });
   if(is_union_type && !(n_args == usize(1)), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -118,7 +117,7 @@ try_to_call_type_with_arguments :: (
           )
         )
       )
-    );
+    ));
   });
   // A type holding a reference beyond N2b (a container or a cell, decision
   // 43 step 3) is named but not built; stop here, before an argument such as
@@ -136,7 +135,7 @@ try_to_call_type_with_arguments :: (
           .Some(ci) => match(&ci.value(), .Some(Rc(.TypeVal(ct))) => Rc.clone(ct), _ => Rc.clone(o_f.ty)),
           .None => Rc.clone(o_f.ty)
         );
-        exn.throw(dyn(Box.new(origin_beyond_n2b_error(&o_shown, ast_expr_token(function_callee_expr)))));
+        return(.Err(dyn(Box.new(origin_beyond_n2b_error(&o_shown, ast_expr_token(function_callee_expr))))));
       }),
       .None => ()
     );
@@ -171,7 +170,7 @@ try_to_call_type_with_arguments :: (
       field_opt,
       .Some(f) => f.clone(),
       .None => {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -180,8 +179,7 @@ try_to_call_type_with_arguments :: (
               )
             )
           )
-        );
-        return(TypeCallResult(values : ArrayList(Option(EvalValue)).new(), path_collection : path_collection_new(), runtime_arg_exprs_in_order : ArrayList(AstExpr).new(), arg_types : ArrayList(Option(TypeValue)).new(), caller_env : env));
+        ))
       }
     );
     (member_element_position_index : usize) = i;
@@ -196,20 +194,18 @@ try_to_call_type_with_arguments :: (
         label_sub_opt,
         .Some(s) => Rc.clone(s),
         .None => {
-          exn.throw(dyn(Box.new(format_error_message(ast_expr_token(&arg_expr), `Label arg missing label sub-expr.`))));
-          Rc.clone(arg_expr)
+          return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&arg_expr), `Label arg missing label sub-expr.`)))))
         }
       );
       value_sub := match(
         value_sub_opt,
         .Some(s) => Rc.clone(s),
         .None => {
-          exn.throw(dyn(Box.new(format_error_message(ast_expr_token(&arg_expr), `Label arg missing value sub-expr.`))));
-          arg_expr
+          return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&arg_expr), `Label arg missing value sub-expr.`)))))
         }
       );
       if(!ast_expr_is_atom(&label_sub), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -218,7 +214,7 @@ try_to_call_type_with_arguments :: (
               )
             )
           )
-        );
+        ));
       });
       // Look up the label in type_fields.
       label_tok := match(label_sub, Rc(.Atom(_, tok)) => tok.*.value.*.clone(), _ => String.from(""));
@@ -248,7 +244,7 @@ try_to_call_type_with_arguments :: (
             .Some(found_field) => {
               // Cannot label an already-assigned field.
               if(found_field.assigned_value.is_some(), {
-                exn.throw(
+                return(.Err(
                   dyn(
                     Box.new(
                       format_error_message(
@@ -257,7 +253,7 @@ try_to_call_type_with_arguments :: (
                       )
                     )
                   )
-                );
+                ));
               });
               member_element_position_index = idx;
               member_element = found_field;
@@ -267,7 +263,7 @@ try_to_call_type_with_arguments :: (
           );
         },
         .None => {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -276,13 +272,13 @@ try_to_call_type_with_arguments :: (
                 )
               )
             )
-          );
+          ));
         }
       );
     });
     // Check for duplicate labels.
     if(match(checked_indices.get(&member_element_position_index), .Some(_) => true, .None => false), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -291,7 +287,7 @@ try_to_call_type_with_arguments :: (
             )
           )
         )
-      );
+      ));
     });
     // N2b (decision 43 step 3, T9): a reference-typed FIELD takes a LEND at
     // the constructor — `S(at : &x)` — the marker peeled here (this path has
@@ -306,7 +302,7 @@ try_to_call_type_with_arguments :: (
         &member_element.ty,
         Rc(.Reference(_, t9_fm, _)) => {
           if(t9_is_mut_marker != t9_fm.*, {
-            exn.throw(
+            return(.Err(
               dyn(
                 Box.new(
                   with_code(
@@ -318,7 +314,7 @@ try_to_call_type_with_arguments :: (
                   )
                 )
               )
-            );
+            ));
           });
           actual_arg_expr = ast_expr_strip_borrow_marker(&actual_arg_expr);
           // `&r` over a reference binding lends `r`'s own storage, a `&&T`
@@ -347,11 +343,11 @@ try_to_call_type_with_arguments :: (
     // expected type is the field's). `&r`/`&mut r` lends `r` itself, a
     // `&&T` (§7 P3); the referent is spelled `&r.*`.
     t9_field_is_reference := match(&member_element.ty, Rc(.Reference(_, _, _)) => true, _ => false);
-    evaluated_arg := evaluate_expression_raw(&actual_arg_expr, &env, ctx, exn);
+    evaluated_arg := try(evaluate_expression_raw(&actual_arg_expr, &env, ctx));
     ctx.expected_type = saved_expected;
     arg_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_arg));
     if(arg_info_opt.is_none(), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -360,7 +356,7 @@ try_to_call_type_with_arguments :: (
             )
           )
         )
-      );
+      ));
     });
     arg_info := match(arg_info_opt, .Some(it) => Rc.clone(it), .None => new_expr_info(&env, &member_element.ty));
     // N2b (decision 43 step 3, T9): the lent place's ARGUMENT type is the
@@ -399,7 +395,7 @@ try_to_call_type_with_arguments :: (
     // `Option(&X).Some(&mk())` lends a temporary
     // (issues/fixed/2026-11-27-a-temporary-lent-to-a-by-value-reference-slot-is-e0601-not-a-place-error.md).
     if((t9_is_mut_marker || t9_is_amp_marker) && t9_field_is_reference && t9w_lend_ty.is_none() && !t_slot_is_borrow(&arg_info.ty()) && !is_comptime_string_type(&arg_info.ty()), {
-      lend_needs_place_error(&t9_marker_written, &member_element.label, ctx, exn);
+      try(lend_needs_place_error(&t9_marker_written, &member_element.label, ctx));
     });
     // VERDICTS-57 §3.1: a `&mut` field given a `&mut` reference VALUE (the
     // lend, or a `&mut` reference read stored) makes a `&mut` reference of
@@ -420,7 +416,7 @@ try_to_call_type_with_arguments :: (
       t9w_what := `store \`${local_borrow_place_text(&evaluated_arg)}\` in the \`&mut\` field \`${member_element.label}\``;
       match(
         shared_borrow_param_root_of_place(&evaluated_arg, &env, ctx),
-        .Some(t9w_sbv) => reject_write_through_shared_borrow_param(&t9w_sbv, &t9w_what, &ast_expr_token(&actual_arg_expr), ctx, exn),
+        .Some(t9w_sbv) => try(reject_write_through_shared_borrow_param(&t9w_sbv, &t9w_what, &ast_expr_token(&actual_arg_expr), ctx)),
         .None => ()
       );
       if(local_borrows_active(), {
@@ -430,7 +426,7 @@ try_to_call_type_with_arguments :: (
           // `r` itself, never its referent, as the declaration form's check
           // reads it
           // (issues/fixed/2026-11-14-a-mut-lend-of-a-reference-binding-into-a-mut-ref-ref-field-is-rejected-as-a-write-through-it.md).
-          .Some(t9w_lp) => local_borrow_require_writable(&t9w_lp, local_borrow_root_is_shared_reference(&t9w_lp, &env) && !is_reference_self_place(ast_expr_id(&evaluated_arg)), &t9w_what, &ast_expr_token(&actual_arg_expr), ctx, exn),
+          .Some(t9w_lp) => try(local_borrow_require_writable(&t9w_lp, local_borrow_root_is_shared_reference(&t9w_lp, &env) && !is_reference_self_place(ast_expr_id(&evaluated_arg)), &t9w_what, &ast_expr_token(&actual_arg_expr), ctx)),
           .None => ()
         );
       });
@@ -444,7 +440,7 @@ try_to_call_type_with_arguments :: (
       match(
         get_variables_from_env(&env, ast_expr_token(&evaluated_arg).*.value.*.clone()).last_cloned(),
         .Some(srb_v) => if(is_shared_reborrow_binding(srb_v.*.id()), {
-          raise_flow_violation(
+          try(raise_flow_violation(
             with_code(
               format_error_message_with_help(
                 ast_expr_token(&actual_arg_expr),
@@ -453,9 +449,8 @@ try_to_call_type_with_arguments :: (
               ),
               E_WRITE_THROUGH_BORROW
             ),
-            ctx,
-            exn
-          );
+            ctx
+          ));
         }),
         .None => ()
       );
@@ -463,18 +458,18 @@ try_to_call_type_with_arguments :: (
     if(t9w_made_mut && loans_active(), {
       match(
         local_borrow_place_of(&evaluated_arg, &env, ctx),
-        .Some(ml_lp) => access_place(&ml_lp, LocalBorrowAccess.Exclusive, ast_expr_token(&actual_arg_expr), &env, ctx, exn),
+        .Some(ml_lp) => try(access_place(&ml_lp, LocalBorrowAccess.Exclusive, ast_expr_token(&actual_arg_expr), &env, ctx)),
         .None => ()
       );
     });
     // Decision 44: a callable into a `Dyn(Fn(...))` field is `dyn(f)`.
-    reject_bare_callable_into_dyn_fn(&member_element.ty, &arg_info.ty(), &actual_arg_expr, `field "${member_element.label}"`, ctx, exn);
-    reject_second_class_escape(&arg_info.ty(), String.from("stored in a field of a named type"), ast_expr_token(&actual_arg_expr), ctx, exn);
+    try(reject_bare_callable_into_dyn_fn(&member_element.ty, &arg_info.ty(), &actual_arg_expr, `field "${member_element.label}"`, ctx));
+    try(reject_second_class_escape(&arg_info.ty(), String.from("stored in a field of a named type"), ast_expr_token(&actual_arg_expr), ctx));
     // A reference field stores the place's address (T9): no ownership is
     // copied, so no dup
     // (issues/fixed/2026-11-03-a-place-lent-into-a-reference-field-is-never-dropped.md).
     if(!t9_field_is_reference, {
-      transfer_value_into(&evaluated_arg, ctx, exn, "field-store");
+      try(transfer_value_into(&evaluated_arg, ctx, "field-store"));
     });
     env_adopt(&env, &arg_info.env());
     // Convert comptime type → runtime type unless the field type is comptime-only.
@@ -487,7 +482,7 @@ try_to_call_type_with_arguments :: (
       _is_comptime_only_type_approx(&member_element.ty),
       Rc.clone(arg_info.ty()),
       match(
-        comptime_numeric_slot_type(&arg_info.ty(), &arg_info.value(), &member_element.ty, ast_expr_token(&actual_arg_expr), exn),
+        try(comptime_numeric_slot_type(&arg_info.ty(), &arg_info.value(), &member_element.ty, ast_expr_token(&actual_arg_expr))),
         .Some(fct) => fct,
         .None => convert_comptime_type_to_runtime_type(&arg_info.ty(), &env)
       )
@@ -502,12 +497,12 @@ try_to_call_type_with_arguments :: (
     );
     // `&b` of a `Box(Dyn(T))` into a `&Dyn(T)` field lends the box, not the
     // object (family (d)): E0601 with the `&b.*` help.
-    if(!are_types_compatible(&arg_type, &member_element.ty) && legacy_box_dyn_lend(&member_element.ty, &arg_type, &actual_arg_expr, &ast_expr_token(&actual_arg_expr), &`Field "${member_element.label}"`, ctx, exn), {
+    if(!are_types_compatible(&arg_type, &member_element.ty) && try(legacy_box_dyn_lend(&member_element.ty, &arg_type, &actual_arg_expr, &ast_expr_token(&actual_arg_expr), &`Field "${member_element.label}"`, ctx)), {
       arg_type = Rc.clone(member_element.ty);
     });
     // A generic fn item is instantiated only by a call: a field holds a
     // run-time value.
-    reject_generic_fn_item_at_slot(&member_element.ty, &arg_type, &arg_info.value(), &actual_arg_expr, &ast_expr_token(&actual_arg_expr), exn, true);
+    try(reject_generic_fn_item_at_slot(&member_element.ty, &arg_type, &arg_info.value(), &actual_arg_expr, &ast_expr_token(&actual_arg_expr), true));
     // Type compatibility check.
     if(!are_types_compatible(&arg_type, &member_element.ty), {
       if(in_def_time_trial() && debug_knob(`YO_DEBUG_CTFE`).is_some(), {
@@ -517,7 +512,7 @@ try_to_call_type_with_arguments :: (
       });
       // The same mistake as an argument that does not fit its parameter,
       // so the same code (E0601), whatever the message says.
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             with_code(
@@ -529,12 +524,12 @@ try_to_call_type_with_arguments :: (
             )
           )
         )
-      );
+      ));
     });
     // O7 at a struct field (audit A48): a function value stored in a
     // function-typed field fits its result and parameter origins, which a
     // call through the field trusts.
-    raise_function_value_origin_mismatch(&member_element.ty, &arg_type, &actual_arg_expr, &ast_expr_token(&actual_arg_expr), &`Field "${member_element.label}"`, ctx, exn);
+    try(raise_function_value_origin_mismatch(&member_element.ty, &arg_type, &actual_arg_expr, &ast_expr_token(&actual_arg_expr), &`Field "${member_element.label}"`, ctx));
     // Store the result.
     values(member_element_position_index) = arg_info.value();
     runtime_arg_exprs_in_order(member_element_position_index) = evaluated_arg;
@@ -565,7 +560,7 @@ try_to_call_type_with_arguments :: (
               // mode, and when a flag is already pending.
               // One argument too few: the arity family (E0603).
               mf_msg := `Missing field "${field.label}" in the call to ${ast_expr_to_string(function_callee_expr)}: the field has no default value.`;
-              raise_flow_violation(with_code(format_error_message(ast_expr_token(function_callee_expr), &mf_msg), E_ARGUMENT_COUNT_MISMATCH), ctx, exn);
+              try(raise_flow_violation(with_code(format_error_message(ast_expr_token(function_callee_expr), &mf_msg), E_ARGUMENT_COUNT_MISMATCH), ctx));
             }, {
               // Use default or assigned value.
               default_val := cond(
@@ -601,12 +596,12 @@ try_to_call_type_with_arguments :: (
       ci = (ci + usize(1));
     });
   });
-  TypeCallResult(
+  .Ok(TypeCallResult(
     values : values,
     path_collection : path_collection_new(),
     runtime_arg_exprs_in_order : runtime_arg_exprs_in_order,
     arg_types : arg_types,
     caller_env : env
-  )
+  ))
 });
 export(try_to_call_type_with_arguments);

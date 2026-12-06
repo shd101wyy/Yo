@@ -34,7 +34,7 @@
 } :: import("../trait-checking.yo");
 { get_all_some_types } :: import("../../types/utils.yo");
 { is_some_type } :: import("../../types/guards.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 { Token } :: import("../../token.yo");
 { format_error_message } :: import("../../error.yo");
 { type_to_string } :: import("../../types/string.yo");
@@ -250,12 +250,11 @@ enforce_atomic_object_send :: (
     field_labels : &ArrayList(String),
     field_types : &ArrayList(TypeValue),
     env : &Environment,
-    error_token : &Token,
-    exn : Exception
-  ) -> unit
+    error_token : &Token
+  ) -> Result(unit, AnyError)
 )({
   if(is_implicitly_unsafe_capable_file(Option(String).Some(error_token.*.*.module_path.*.clone())), {
-    return(());
+    return(.Ok(()));
   });
   if(!type_implements_sync(struct_ty, env), {
     (non_send_fields : String) = String.from("");
@@ -284,7 +283,7 @@ enforce_atomic_object_send :: (
     });
     // Throw only when a CONCRETE field is non-Sync (see the note above).
     if(non_send_fields.len() > usize(0), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -293,10 +292,10 @@ enforce_atomic_object_send :: (
             )
           )
         )
-      );
+      ));
     });
   });
-});
+ .Ok(()) });
 export(auto_derive_traits_for_struct_type);
 export(auto_derive_traits_for_enum_type);
 export(auto_derive_traits_for_union_type);

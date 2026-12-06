@@ -37,7 +37,7 @@ pragma(Pragma.AllowUnsafe);
 { transfer_value_into, attach_temp_variable_to_expr } :: import("../utils.yo");
 { stable_type_id } :: import("../../utils.yo");
 { format_error_message, format_eval_failure } :: import("../../error.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 /// Evaluate an anonymous struct literal expression of the form
 /// `_(field1: val1, field2: val2, ...)`.
 ///
@@ -49,9 +49,8 @@ evaluate_anonymous_struct_value :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   (cur_env : Environment) = Rc.clone(env);
   tok := ast_expr_token(expr);
@@ -60,8 +59,7 @@ evaluate_anonymous_struct_value :: (
     expr,
     Rc(.FnCall(_, fb, _, _, _)) => Rc.clone(fb.*),
     Rc(.Atom(_, _)) => {
-      exn.throw(dyn(Box.new(format_error_message(&tok, String.from("evaluate_anonymous_struct_value: expected FnCall")))));
-      make_err_expr()
+      return(.Err(dyn(Box.new(format_error_message(&tok, String.from("evaluate_anonymous_struct_value: expected FnCall"))))))
     }
   );
   is_underscore := (
@@ -72,7 +70,7 @@ evaluate_anonymous_struct_value :: (
     )
   );
   if(!is_underscore, {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -81,7 +79,7 @@ evaluate_anonymous_struct_value :: (
           )
         )
       )
-    );
+    ));
   });
   args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
   // Generate unique struct id. Phase 2: occurrence-indexed at this literal's
@@ -122,7 +120,7 @@ evaluate_anonymous_struct_value :: (
     // something only before a closure's parameters.
     entry_label := if(ast_expr_is_fn_call_of(&arg, ":", Option(usize).Some(usize(2))), match(Rc.clone(arg), Rc(.FnCall(_, _, Rc(ea), _, _)) => match(ea.get_cloned(usize(0)), .Some(l) => l, .None => Rc.clone(arg)), Rc(.Atom(_, _)) => Rc.clone(arg)), Rc.clone(arg));
     if(ast_expr_is_capture_mode_entry(&arg) || ast_expr_is_capture_mode_entry(&entry_label), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -131,7 +129,7 @@ evaluate_anonymous_struct_value :: (
             )
           )
         )
-      );
+      ));
     });
     // Check if arg is a labeled pair `field: val` (infix `:` with 2 args)
     is_labeled := (
@@ -148,7 +146,7 @@ evaluate_anonymous_struct_value :: (
       label_arg_expr = Rc.clone(lae);
       value_expr = match(fa.get_cloned(usize(1)), .Some(a2) => a2, .None => make_err_expr());
       if(!is_valid_variable_name(&lae), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -157,7 +155,7 @@ evaluate_anonymous_struct_value :: (
               )
             )
           )
-        );
+        ));
       });
       lstr := match(lae, Rc(.Atom(_, ltok)) => ltok.*.value.*.clone(), Rc(.FnCall(_, _, _, _, _)) => String.from(""));
       label_opt = Option(String).Some(lstr);
@@ -168,15 +166,15 @@ evaluate_anonymous_struct_value :: (
     evaluated_arg_gout := ArrayList(AstExpr).new();
     evaluated_arg_gerr := evaluate_expression_guarded(&value_expr, &cur_env, ctx, &mut evaluated_arg_gout);
     ctx.self_type = old_self;
-    match(evaluated_arg_gerr, .Some(evaluated_arg_ge) => exn.throw(evaluated_arg_ge), .None => ());
+    match(evaluated_arg_gerr, .Some(evaluated_arg_ge) => return(.Err(evaluated_arg_ge)), .None => ());
     evaluated_arg := match(evaluated_arg_gout.get_cloned(usize(0)), .Some(evaluated_arg_g) => evaluated_arg_g, .None => make_err_expr());
-    transfer_value_into(&evaluated_arg, ctx, exn, "field-store");
+    try(transfer_value_into(&evaluated_arg, ctx, "field-store"));
     // Extract info from expr_info_table
     arg_info := match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_arg)),
       .Some(ei) => ei,
       .None => {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_eval_failure(
@@ -185,8 +183,7 @@ evaluate_anonymous_struct_value :: (
               )
             )
           )
-        );
-        new_expr_info(&cur_env, Rc.new(TypeValueNode.Unit))
+        ))
       }
     );
     cur_env = expr_info_adopt_env(&arg_info);
@@ -315,6 +312,6 @@ evaluate_anonymous_struct_value :: (
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
   // Attach temp variable (no-op stub in Phase 2bk)
   attach_temp_variable_to_expr(expr, true, ctx);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_anonymous_struct_value);

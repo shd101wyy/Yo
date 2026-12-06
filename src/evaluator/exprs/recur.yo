@@ -52,7 +52,7 @@ import("std/fmt");
 { attach_temp_variable_to_expr } :: import("../utils.yo");
 { format_error_message, format_error_message_with_help, with_code } :: import("../../error.yo");
 { E_CLOSURE_TRAIT_TOO_WEAK } :: import("../../diagnostics.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 { evaluate_function_call } :: import("../calls/function.yo");
 { try_to_call_function_with_arguments } :: import("../calls/helper.yo");
 { ArrayList } :: import("std/collections/array-list");
@@ -63,9 +63,8 @@ evaluate_recur :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   // ------------------------------------------------------------------
   // Guard 1: must be inside a function body.
@@ -77,7 +76,7 @@ evaluate_recur :: (
     .Some(bc) => match(bc.kind, .FunctionBody => true, _ => false)
   );
   if(!is_function_body, {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -86,7 +85,7 @@ evaluate_recur :: (
           )
         )
       )
-    );
+    ));
   });
   func_body_ctx := match(
     block_ctx_opt.clone(),
@@ -102,7 +101,7 @@ evaluate_recur :: (
   // Guard 2: must be a recur(...) call.
   // ------------------------------------------------------------------
   if(!ast_expr_is_fn_call_of(expr, BF_RECUR, Option(usize).None), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -111,7 +110,7 @@ evaluate_recur :: (
           )
         )
       )
-    );
+    ));
   });
   // ------------------------------------------------------------------
   // Guard 2b: not in a body that owns its captures. An `FnOnce(...)`
@@ -121,7 +120,7 @@ evaluate_recur :: (
   // or dropped: a second call of a closure that is called once.
   // ------------------------------------------------------------------
   if(ctx.captures_owned_by_body, {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           with_code(
@@ -134,7 +133,7 @@ evaluate_recur :: (
           )
         )
       )
-    );
+    ));
   });
   // ------------------------------------------------------------------
   // Guard 3: func_type must be present.
@@ -142,7 +141,7 @@ evaluate_recur :: (
   match(
     &func_body_ctx.func_type,
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -151,7 +150,7 @@ evaluate_recur :: (
             )
           )
         )
-      );
+      ));
     },
     .Some(_) => ()
   );
@@ -187,7 +186,7 @@ evaluate_recur :: (
       Rc(.FnCall(_, _, Rc(args), _, _)) => args.clone(),
       _ => ArrayList(AstExpr).new()
     );
-    call_result := try_to_call_function_with_arguments(
+    call_result := try(try_to_call_function_with_arguments(
       &function_val_opt,
       &is_evaluating_function_body_of_type,
       expr,
@@ -199,10 +198,8 @@ evaluate_recur :: (
       // isMethodCall
       true,
       // skipSpecialization
-      true,
-      // skipCtfeExecution
-      exn
-    );
+      true
+    ));
     // NOTE: do NOT pop a frame off the caller env here: frames are pushed
     // only on the callee/specialized envs, never on the caller env, so
     // popping here removed the INNERMOST CALLER FRAME — a 3-arg while's
@@ -237,18 +234,17 @@ evaluate_recur :: (
     // Attach a temp variable for RC drop tracking.
     // Stub: no-op for now.
     attach_temp_variable_to_expr(expr, true, ctx);
-    return(Rc.clone(expr.*));
+    return(.Ok(Rc.clone(expr.*)));
   });
   // ------------------------------------------------------------------
   // Normal path: delegate to evaluate_function_call.
   // ------------------------------------------------------------------
-  evaluate_function_call(
+  .Ok(try(evaluate_function_call(
     expr,
     env,
     &is_evaluating_function_body_of_type,
     &func_body_ctx.func_value,
-    ctx,
-    exn
-  )
+    ctx
+  )))
 });
 export(evaluate_recur);

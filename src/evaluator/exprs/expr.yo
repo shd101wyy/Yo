@@ -104,15 +104,11 @@ _evaluate_expression_guarded_inner :: (
     out : &mut ArrayList(AstExpr)
   ) -> unit
 )({
-  guard_exn := Exception(
-    throw : (
-      guard_err -> {
+  
+  out.push(match(evaluate_expression_raw(expr, env, ctx), .Ok(v) => v, .Err(guard_err) => {
         g_guarded_eval_err.with_mut({ guard_err }(xs) => xs.push(guard_err));
-        unwind(())
-      }
-    )
-  );
-  out.push(evaluate_expression_raw(expr, env, ctx, guard_exn));
+        return(())
+      }));
 });
 /// Dispatch an expression through the raw evaluator with a custom exception handler.
 /// Use this when you need to catch compilation errors from evaluation (e.g., `comptime_expect_error`).
@@ -121,15 +117,14 @@ evaluate_expression_raw :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )(
-  match(
+  { exn := Exception(throw : (err -> unwind(.Err(err)))); match(
     g_evaluate_expression_raw,
     .None => __yo_panic("evaluate_expression_raw called before set_evaluate_expression_raw_fn"),
-    .Some(f) => f(expr, env, ctx, exn)
-  )
+    .Some(f) => .Ok(f(expr, env, ctx, exn))
+  ) }
 );
 export(EvaluateExprFn, EvaluateExprRawFn);
 export(set_evaluate_expression_fn, evaluate_expression);

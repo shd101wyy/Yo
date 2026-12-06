@@ -29,14 +29,13 @@ import("std/string");
 { format_error_message, with_code } :: import("../../error.yo");
 { E_VARIABLE_NOT_FOUND } :: import("../../diagnostics.yo");
 { is_valid_variable_name } :: import("../utils.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 evaluate_va_start :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   (args : ArrayList(AstExpr)) = match(
     expr,
@@ -55,7 +54,7 @@ evaluate_va_start :: (
       .Some(arg) => {
         // All arguments must be atom identifiers.
         if(!ast_expr_is_atom(&arg) || !is_valid_variable_name(&arg), {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -64,14 +63,14 @@ evaluate_va_start :: (
                 )
               )
             )
-          );
+          ));
         });
         var_name := ast_expr_text(&arg).*.clone();
         // Arg 0: mark the va_list variable as initialized.
         if(i == usize(0), {
           variables := get_variables_from_env(env, &var_name);
           if(variables.len() == usize(0), {
-            exn.throw(
+            return(.Err(
               dyn(
                 Box.new(
                   with_code(
@@ -83,7 +82,7 @@ evaluate_va_start :: (
                   )
                 )
               )
-            );
+            ));
           });
           variable_opt := variables.last_cloned();
           match(
@@ -119,7 +118,7 @@ evaluate_va_start :: (
         if(i == usize(1), {
           variables := get_variables_from_env(env, &var_name);
           if(variables.len() == usize(0), {
-            exn.throw(
+            return(.Err(
               dyn(
                 Box.new(
                   with_code(
@@ -131,7 +130,7 @@ evaluate_va_start :: (
                   )
                 )
               )
-            );
+            ));
           });
         });
         i = (i + usize(1));
@@ -143,6 +142,6 @@ evaluate_va_start :: (
   // (issues/fixed/2026-11-20-a-side-effecting-builtin-is-deleted-when-its-unit-value-is-bound-or-folded.md).
   info := new_expr_info(env, t_unit());
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_va_start);

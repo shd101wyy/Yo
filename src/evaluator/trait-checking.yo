@@ -18,7 +18,7 @@ pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 { panic } :: import("std/assert");
 { TypeValue, TypeValueNode, FuncMeta, t_refine_inner, no_types, no_labels, SharedList, shared_list, slot_pointee_at, slot_pointees, fn_param_mut_ref_flags, fn_param_by_value_flags, t_slot_pointee, t_slot_is_borrow, t_slot_is_mut_ref, fn_param_slots } :: import("../types/definitions.yo");
 {
@@ -851,24 +851,19 @@ _assoc_synth_env :: (
     env : &Environment
   ) -> Option(Environment)
 )({
-  exn_s := Exception(
-    throw : (
-      err -> {
-        err;
-        unwind(Option(Environment).None);
-      }
-    )
-  );
+  
   checked := ArrayList(TypePair).new();
-  sr := synthesize_types(
+  sr := match(synthesize_types(
     constraint_ty,
     env,
     resolved_ty,
     env,
     &mut checked,
-    Option(SynthesizeOptions).None,
-    exn_s
-  );
+    Option(SynthesizeOptions).None
+  ), .Ok(v) => v, .Err(err) => {
+        err;
+        return(Option(Environment).None);
+      });
   Option(Environment).Some(Rc.clone(sr.expected_env))
 });
 /// The associated type `label` of `trait_type` that a type variable or an
@@ -2637,14 +2632,13 @@ check_type_implements_self_constraints :: (
     target_type : &TypeValue,
     trait_type : &TypeValue,
     env : &Environment,
-    error_token : &Token,
-    exn : Exception
-  ) -> unit
+    error_token : &Token
+  ) -> Result(unit, AnyError)
 )(
   match(
     check_self_constraints_violation_msg(target_type, trait_type, env),
-    .Some(v) => exn.throw(dyn(Box.new(with_code_carried(format_error_message(error_token, &v.message), &v.code)))),
-    .None => ()
+    .Some(v) => return(.Err(dyn(Box.new(with_code_carried(format_error_message(error_token, &v.message), &v.code))))),
+    .None => .Ok(())
   )
 );
 // ---------------------------------------------------------------------------
@@ -3227,14 +3221,14 @@ function_value_origin_mismatch :: (fn(expected : &TypeValue, given : &TypeValue)
 /// names the slot (`Argument for parameter "f"`). A closure LITERAL adopts
 /// the slot's signature, so its own type says nothing here; its body is
 /// judged instead (`_closure_result_origin_check`).
-raise_function_value_origin_mismatch :: (fn(slot : &TypeValue, given : &TypeValue, value : &AstExpr, at : &Token, what : &String, ctx : &EvalContext, exn : Exception) -> unit)({
+raise_function_value_origin_mismatch :: (fn(slot : &TypeValue, given : &TypeValue, value : &AstExpr, at : &Token, what : &String, ctx : &EvalContext) -> Result(unit, AnyError))({
   bare := ast_expr_strip_borrow_marker(value);
   if(ast_expr_is_fn_call_of(&bare, "=>", Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(&bare, "->", Option(usize).Some(usize(2))), {
-    return(());
+    return(.Ok(()));
   });
   match(
     function_value_origin_mismatch(slot, given),
-    .Some(fo_msg) => raise_flow_violation(
+    .Some(fo_msg) => try(raise_flow_violation(
       with_code(
         format_error_message_with_help(
           at,
@@ -3243,12 +3237,11 @@ raise_function_value_origin_mismatch :: (fn(slot : &TypeValue, given : &TypeValu
         ),
         E_ORIGIN_MISMATCH
       ),
-      ctx,
-      exn
-    ),
+      ctx
+    )),
     .None => ()
   );
-});
+ .Ok(()) });
 // ---------------------------------------------------------------------------
 // impl_param_unmet_trait / impl_argument_unmet_trait_message
 // ---------------------------------------------------------------------------
@@ -3672,17 +3665,16 @@ validate_type_availability :: (
   fn(
     ty : &TypeValue,
     env : &Environment,
-    token : &Token,
-    exn : Exception
-  ) -> unit
+    token : &Token
+  ) -> Result(unit, AnyError)
 )({
   if(type_contains_some_type(ty), {
-    return(());
+    return(.Ok(()));
   });
-  if(!(type_implements_comptime(ty, env) || type_implements_runtime_full(ty, env)), {
+  .Ok(if(!(type_implements_comptime(ty, env) || type_implements_runtime_full(ty, env)), {
     msg := `Type `.concat(type_to_string(ty)).concat(` has incompatible field contexts and cannot be used in any evaluation context.`);
-    exn.throw(dyn(Box.new(format_error_message(token, &msg))));
-  })
+    return(.Err(dyn(Box.new(format_error_message(token, &msg)))));
+  }))
 });
 // ---------------------------------------------------------------------------
 // find_some_type_missing_comptime_constraint

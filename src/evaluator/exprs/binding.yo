@@ -49,7 +49,7 @@ import("std/fmt");
 { format_error_message, format_error_message_with_repair, format_error_messages, TokenAndError, YoError, format_eval_failure, with_code } :: import("../../error.yo");
 { E_COMPTIME_RUNTIME_BINDING, E_TRAIT_AS_VALUE_TYPE } :: import("../../diagnostics.yo");
 { type_implements_comptime, type_implements_runtime_full } :: import("../trait-checking.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 { evaluate_expression_raw } :: import("./expr.yo");
 { reject_annotation_naming_its_binding } :: import("../types/function.yo");
 { is_valid_variable_name, in_compile_time_fn_body, reject_malformed_mut_marker, is_bare_trait_type, trait_as_value_type_error } :: import("../utils.yo");
@@ -87,15 +87,14 @@ evaluate_binding :: (
   fn(
     expr : &AstExpr,
     env_in : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> BindingResult
+    ctx : &mut EvalContext
+  ) -> Result(BindingResult, AnyError)
 )({
   // Mutable env that we update from rhs ExprInfo.
   (env : Environment) = Rc.clone(env_in);
   // Validate shape: ":" with exactly 2 args.
   if(!ast_expr_is_fn_call_of(expr, BK_COLON, .Some(usize(2))), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -104,7 +103,7 @@ evaluate_binding :: (
           )
         )
       )
-    );
+    ));
   });
   // Pull lhs and rhs from the FnCall args.
   (lhs_arg : AstExpr) = match(
@@ -125,13 +124,13 @@ evaluate_binding :: (
   });
   if(ast_expr_is_atom(&decl_name), {
     decl_text := ast_expr_text(&decl_name);
-    reject_annotation_naming_its_binding(&rhs, &decl_text.*, &env, exn);
+    try(reject_annotation_naming_its_binding(&rhs, &decl_text.*, &env));
   });
   // Evaluate the rhs to obtain the declared type.
-  evaluated_rhs := evaluate_expression_raw(&rhs, &env, ctx, exn);
+  evaluated_rhs := try(evaluate_expression_raw(&rhs, &env, ctx));
   rhs_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_rhs));
   if(rhs_info_opt.is_none(), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_eval_failure(
@@ -140,14 +139,14 @@ evaluate_binding :: (
           )
         )
       )
-    );
+    ));
   });
   rhs_info := match(rhs_info_opt, .Some(i) => Rc.clone(i), .None => new_expr_info(&env, t_unit()));
   // Update env from rhs evaluation.
   env_adopt(&env, &rhs_info.env());
   // Rhs must evaluate to a TypeValue.
   if(!is_type_value(&rhs_info.value()), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -156,7 +155,7 @@ evaluate_binding :: (
           )
         )
       )
-    );
+    ));
   });
   user_defined_type := match(
     rhs_info.value(),
@@ -174,7 +173,7 @@ evaluate_binding :: (
   match(
     &user_defined_type,
     Rc(.Array(_, _, udt_lvar)) => if(udt_lvar.starts_with("_array_length_"), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -183,21 +182,21 @@ evaluate_binding :: (
             )
           )
         )
-      );
+      ));
     }),
     _ => ()
   );
   // Prohibit void type.
-  prohibit_void_type(&user_defined_type, ast_expr_token(&rhs), exn);
+  try(prohibit_void_type(&user_defined_type, ast_expr_token(&rhs)));
   // Strip optional `comptime(...)` wrapper from lhs.
   (is_compile_time_only : bool) = false;
   (lhs : AstExpr) = lhs_arg;
   // Decision 47: `(mut(name) : T)` and `(comptime(mut(name)) : T)` declare a
   // mutable binding; `desugar_if_calls` stripped the marker and recorded the
   // declared name (`is_mut_binding`). A malformed marker is rejected here.
-  reject_malformed_mut_marker(expr, usize(0), exn);
+  try(reject_malformed_mut_marker(expr, usize(0)));
   if(ast_expr_is_fn_call_of(&lhs, BK_COMPTIME, Option(usize).Some(usize(1))), {
-    reject_malformed_mut_marker(&lhs, usize(0), exn);
+    try(reject_malformed_mut_marker(&lhs, usize(0)));
   });
   if(ast_expr_is_fn_call_of(&lhs, BK_COMPTIME, .None), {
     is_compile_time_only = true;
@@ -207,7 +206,7 @@ evaluate_binding :: (
       Rc(.Atom(_, _)) => usize(0)
     );
     if(n_comptime_args != usize(1), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -216,7 +215,7 @@ evaluate_binding :: (
             )
           )
         )
-      );
+      ));
     });
     lhs = match(
       lhs,
@@ -233,7 +232,7 @@ evaluate_binding :: (
       Rc(.Atom(_, _)) => usize(0)
     );
     if(n_given_args != usize(1), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -242,7 +241,7 @@ evaluate_binding :: (
             )
           )
         )
-      );
+      ));
     });
     is_implicit = true;
     is_compile_time_only = true;
@@ -262,7 +261,7 @@ evaluate_binding :: (
   if(!is_compile_time_only && in_compile_time_fn_body(ctx), {
     b_name := ast_expr_text(&lhs).*.clone();
     b_ty := ast_expr_to_string(&rhs);
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           with_code(
@@ -277,7 +276,7 @@ evaluate_binding :: (
           )
         )
       )
-    );
+    ));
   });
   // A RUNTIME function evaluated at compile time (a `comptime_fn` clone, CTFE
   // capability analysis) runs under `force_compile_time_bindings`; its typed
@@ -288,7 +287,7 @@ evaluate_binding :: (
   // Validate lhs is a valid variable name (identifier or operator).
   if(!is_valid_variable_name(&lhs), {
     lhs_tok_val := ast_expr_text(&lhs).*.clone();
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -297,13 +296,13 @@ evaluate_binding :: (
           )
         )
       )
-    );
+    ));
   });
   // Reserved operators cannot be bound or overloaded
   // (plans/reference/OPERATOR_SET_AND_PRECEDENCE.md Part 1).
   res_tok := ast_expr_token(&lhs);
   if((res_tok.*.kind == TokenKind.Operator) && is_reserved_operator_name(res_tok.*.value.*.clone()), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -312,9 +311,9 @@ evaluate_binding :: (
           )
         )
       )
-    );
+    ));
   });
-  reject_reserved_definition(&res_tok, ctx, exn);
+  try(reject_reserved_definition(&res_tok, ctx));
   // `(x : Tr) = v`, `(x : Tr);` (VERDICTS-84 §4, E0625): a binding has
   // one type. `(P : Tr)` with `P` a type means the impl, `(P <: Tr)`.
   if(!is_compile_time_only && is_bare_trait_type(&user_defined_type), {
@@ -323,7 +322,7 @@ evaluate_binding :: (
     bt_vars := get_variables_from_env(&env, &bt_name);
     names_type := ((bt_vars.len() > usize(0)) && is_type_kind(&variable_value_type(&bt_vars(bt_vars.len() - usize(1)))));
     if(names_type, {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             with_code(
@@ -335,9 +334,9 @@ evaluate_binding :: (
             )
           )
         )
-      );
+      ));
     });
-    exn.throw(dyn(Box.new(trait_as_value_type_error(ast_expr_token(&lhs), &bt_trait, &`the binding \`${bt_name}\``))));
+    return(.Err(dyn(Box.new(trait_as_value_type_error(ast_expr_token(&lhs), &bt_trait, &`the binding \`${bt_name}\``)))));
   });
   // Reject type annotations that require comptime but binding is runtime.
   // Env-aware fallback for COMPOUND comptime-only types — see the twin gate
@@ -355,7 +354,7 @@ evaluate_binding :: (
   );
   if(binding_ct_check && !is_compile_time_only, {
     ty_str := type_to_string(&user_defined_type);
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -364,12 +363,12 @@ evaluate_binding :: (
           )
         )
       )
-    );
+    ));
   });
   // Reject comptime modifier on runtime-only types.
   if(type_prohibits_comptime_modifier(&user_defined_type) && is_compile_time_only, {
     ty_str := type_to_string(&user_defined_type);
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -378,7 +377,7 @@ evaluate_binding :: (
           )
         )
       )
-    );
+    ));
   });
   variable_name := ast_expr_text(&lhs).*.clone();
   // Reject runtime vars with generic function types — DEFERRABLE: exprs/
@@ -387,7 +386,7 @@ evaluate_binding :: (
   // handlers whose body ALWAYS unwinds.
   if(!is_compile_time_only && !g_defer_generic_fn_type_check && (is_function_type(&user_defined_type) && is_function_type_generic(&user_defined_type)), {
     ty_str := type_to_string(&user_defined_type);
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -396,7 +395,7 @@ evaluate_binding :: (
           )
         )
       )
-    );
+    ));
   });
   // Reject mutable runtime vars inside impl blocks.
   is_inside_fn_body := match(
@@ -405,7 +404,7 @@ evaluate_binding :: (
     .None => false
   );
   if(!is_compile_time_only && (!is_inside_fn_body && ctx.is_inside_impl_block), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -414,7 +413,7 @@ evaluate_binding :: (
           )
         )
       )
-    );
+    ));
   });
   // Module-level: runtime var at module scope (not inside a function body).
   is_module_level := (!is_compile_time_only && !is_inside_fn_body);
@@ -444,7 +443,7 @@ evaluate_binding :: (
               error_message : `Variable "${variable_name}" is already defined here (variable shadowing is not allowed):`
             )
           );
-          exn.throw(dyn(Box.new(format_error_messages(&sh_entries))));
+          return(.Err(dyn(Box.new(format_error_messages(&sh_entries)))));
         },
         .None => ()
       );
@@ -497,11 +496,11 @@ evaluate_binding :: (
   expr_info := new_expr_info(&env, t_unit());
   expr_info.set_value(.Some(Rc.new(EvalValueNode.UnitVal)));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &expr_info);
-  BindingResult(
+  .Ok(BindingResult(
     expr : Rc.clone(expr.*),
     variable_expr : lhs,
     variable_name : variable_name
-  )
+  ))
 });
 export(BindingResult, evaluate_binding);
 export(set_defer_generic_fn_type_check);

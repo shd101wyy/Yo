@@ -77,7 +77,7 @@ _is_runtime_numeric :: (fn(t : &TypeValue) -> bool)(
 { EvalValue, EvalValueNode, lookup_enum_cfid, lookup_type_ctor_value, value_to_string } :: import("../../value.yo");
 { get_gadt_type_constructor_args } :: import("./gadt-registry.yo");
 { format_error_message } :: import("../../error.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 { debug_knob } :: import("../../utils.yo");
 { is_bound_closure_identity, resolve_cell_chain, mark_generic_independent } :: import("../../types/utils.yo");
 // ---------------------------------------------------------------------------
@@ -132,9 +132,8 @@ _synthesize_phantom_type_args :: (
     ee : &Environment,
     ge : &Environment,
     checked : &mut ArrayList(TypePair),
-    opts : &Option(SynthesizeOptions),
-    exn : Exception
-  ) -> SynthesizeResult
+    opts : &Option(SynthesizeOptions)
+  ) -> Result(SynthesizeResult, AnyError)
 )({
   (pe : Environment) = Rc.clone(ee);
   (pg : Environment) = Rc.clone(ge);
@@ -144,14 +143,14 @@ _synthesize_phantom_type_args :: (
       if(match(flags.get(j), .Some(b) => b, .None => false), {
         et := match(exp_tas.get(j), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
         gt := match(giv_tas.get(j), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-        r := _synthesize_types_impl(&et, &pe, &gt, &pg, checked, opts, exn);
+        r := try(_synthesize_types_impl(&et, &pe, &gt, &pg, checked, opts));
         pe = Rc.clone(r.expected_env);
         pg = Rc.clone(r.given_env);
       });
       j = (j + usize(1));
     });
   });
-  SynthesizeResult(expected_env : pe, given_env : pg)
+  .Ok(SynthesizeResult(expected_env : pe, given_env : pg))
 });
 synthesize_types :: (
   fn(
@@ -160,11 +159,10 @@ synthesize_types :: (
     given_ty : &TypeValue,
     given_env : &Environment,
     checked : &mut ArrayList(TypePair),
-    opts : &Option(SynthesizeOptions),
-    exn : Exception
-  ) -> SynthesizeResult
+    opts : &Option(SynthesizeOptions)
+  ) -> Result(SynthesizeResult, AnyError)
 )(
-  _synthesize_types_impl(expected_ty, expected_env, given_ty, given_env, checked, opts, exn)
+  .Ok(try(_synthesize_types_impl(expected_ty, expected_env, given_ty, given_env, checked, opts)))
 );
 // ---------------------------------------------------------------------------
 // Helpers
@@ -225,8 +223,7 @@ _bind_some_type :: (
     source_some_id : &String,
     val : &EvalValue,
     ty : &TypeValue,
-    tok : &Option(Token),
-    exn : Exception
+    tok : &Option(Token)
   ) -> unit
 )({
   token := match(tok, .Some(t) => Rc.clone(t.*), .None => synthetic_token(name, &env.module_path().*));
@@ -402,7 +399,7 @@ can_assign_type_hierarchy :: (fn(expected : &TypeValue, given : &TypeValue) -> b
 /// Check if a SomeType (identified by `some_type_id`) occurs anywhere in `ty`.
 /// Prevents infinite types like T = Option(T).
 /// `visited` is a list of type IDs already being checked (prevents cycles).
-_occurs_check :: (fn(some_type_id : &String, some_type_name : &String, ty : &TypeValue, visited : &mut ArrayList(String), exn : Exception) -> bool)({
+_occurs_check :: (fn(some_type_id : &String, some_type_name : &String, ty : &TypeValue, visited : &mut ArrayList(String)) -> Result(bool, AnyError))({
   ty_id := synthesis_type_id(ty);
   // Prevent infinite recursion on cyclic types
   (found_visited : bool) = false;
@@ -425,12 +422,12 @@ _occurs_check :: (fn(some_type_id : &String, some_type_name : &String, ty : &Typ
     });
   };
   if(found_visited, {
-    return(false);
+    return(.Ok(false));
   });
   visited.push(ty_id);
   match(
     ty,
-    Rc(.SomeT(sid, _, _, _, _, _, _)) => (some_type_id.* == sid.*),
+    Rc(.SomeT(sid, _, _, _, _, _, _)) => (.Ok(some_type_id.* == sid.*)),
     Rc(.Struct({ field_types })) => {
       (res : bool) = false;
       i := usize(0);
@@ -443,12 +440,12 @@ _occurs_check :: (fn(some_type_id : &String, some_type_name : &String, ty : &Typ
             break;
           }
         );
-        if(recur(some_type_id, some_type_name, &ft, visited, exn), {
+        if(try(recur(some_type_id, some_type_name, &ft, visited)), {
           res = true;
         });
         i = (i + usize(1));
       });
-      res
+      .Ok(res)
     },
     Rc(.EnumT(_, _, _, variant_fields, _, _, _, _, _, _)) => {
       (res : bool) = false;
@@ -472,14 +469,14 @@ _occurs_check :: (fn(some_type_id : &String, some_type_name : &String, ty : &Typ
               break;
             }
           );
-          if(recur(some_type_id, some_type_name, &ft, visited, exn), {
+          if(try(recur(some_type_id, some_type_name, &ft, visited)), {
             res = true;
           });
           fi = (fi + usize(1));
         });
         vi = (vi + usize(1));
       });
-      res
+      .Ok(res)
     },
     Rc(.Tuple(_, field_types)) => {
       (res : bool) = false;
@@ -493,26 +490,26 @@ _occurs_check :: (fn(some_type_id : &String, some_type_name : &String, ty : &Typ
             break;
           }
         );
-        if(recur(some_type_id, some_type_name, &ft, visited, exn), {
+        if(try(recur(some_type_id, some_type_name, &ft, visited)), {
           res = true;
         });
         i = (i + usize(1));
       });
-      res
+      .Ok(res)
     },
-    Rc(.Array(elem, _, _)) => recur(some_type_id, some_type_name, &elem.*, visited, exn),
-    Rc(.SliceT(sl_elem)) => recur(some_type_id, some_type_name, &sl_elem.*, visited, exn),
-    Rc(.ComptimeListT(child)) => recur(some_type_id, some_type_name, &child.*, visited, exn),
+    Rc(.Array(elem, _, _)) => .Ok(try(recur(some_type_id, some_type_name, &elem.*, visited))),
+    Rc(.SliceT(sl_elem)) => .Ok(try(recur(some_type_id, some_type_name, &sl_elem.*, visited))),
+    Rc(.ComptimeListT(child)) => .Ok(try(recur(some_type_id, some_type_name, &child.*, visited))),
     // Don't check inside pointer types (valid indirection)
-    Rc(.Pointer(_)) => false,
+    Rc(.Pointer(_)) => .Ok(false),
     // A reference is structural: `&T` contains `T`, so `T := &T` is an
     // infinite type. Without this arm a failed overload trial bound a generic
     // body's own `K := &K` (a blanket `impl(generic(T), &T, …)` candidate
     // offering `self : &Self` at `Self := &K` to a receiver place of type
     // `K`), and the binding outlived the trial in the impl's frame
     // (issues/fixed/2026-11-13-a-blanket-hash-impl-over-a-reference-rebinds-a-generic-impls-key-to-a-reference-of-itself.md).
-    Rc(.Reference(ref_pointee, _, _)) => recur(some_type_id, some_type_name, &ref_pointee.*, visited, exn),
-    Rc(.ValueSlot(vs_inner)) => recur(some_type_id, some_type_name, &vs_inner.*, visited, exn),
+    Rc(.Reference(ref_pointee, _, _)) => .Ok(try(recur(some_type_id, some_type_name, &ref_pointee.*, visited))),
+    Rc(.ValueSlot(vs_inner)) => .Ok(try(recur(some_type_id, some_type_name, &vs_inner.*, visited))),
     Rc(.Func({ param_types, implicit_types, result, meta : __fm1 })) => {
       forall_labels := Rc.clone(__fm1.*.*.forall_labels);
       // A generic declared by this Func's OWN signature SHADOWS the
@@ -536,7 +533,7 @@ _occurs_check :: (fn(some_type_id : &String, some_type_name : &String, ty : &Typ
       // sugar name (never a user var), so shadowing it inside a nested Func is
       // sound, like the generic-label shadowing below.
       if(some_type_name.* == "Impl", {
-        return(false);
+        return(.Ok(false));
       });
       {
         (sfi : usize) = usize(0);
@@ -550,7 +547,7 @@ _occurs_check :: (fn(some_type_id : &String, some_type_name : &String, ty : &Typ
             }
           );
           if(fl == some_type_name.*, {
-            return(false);
+            return(.Ok(false));
           });
           sfi = (sfi + usize(1));
         });
@@ -566,21 +563,21 @@ _occurs_check :: (fn(some_type_id : &String, some_type_name : &String, ty : &Typ
             break;
           }
         );
-        if(recur(some_type_id, some_type_name, &pt, visited, exn), {
+        if(try(recur(some_type_id, some_type_name, &pt, visited)), {
           res = true;
         });
         i = (i + usize(1));
       });
       if(!res, {
-        if(recur(some_type_id, some_type_name, &t_slot_pointee(&result.*), visited, exn), {
+        if(try(recur(some_type_id, some_type_name, &t_slot_pointee(&result.*), visited)), {
           res = true;
         });
       });
-      res
+      .Ok(res)
     },
     Rc(.FutureTraitT(_, out_box, _, ets, _)) => {
-      if(recur(some_type_id, some_type_name, &out_box.*, visited, exn), {
-        return(true);
+      if(try(recur(some_type_id, some_type_name, &out_box.*, visited)), {
+        return(.Ok(true));
       });
       (res : bool) = false;
       i := usize(0);
@@ -593,12 +590,12 @@ _occurs_check :: (fn(some_type_id : &String, some_type_name : &String, ty : &Typ
             break;
           }
         );
-        if(recur(some_type_id, some_type_name, &et, visited, exn), {
+        if(try(recur(some_type_id, some_type_name, &et, visited)), {
           res = true;
         });
         i = (i + usize(1));
       });
-      res
+      .Ok(res)
     },
     Rc(.FnTraitT(_, _, call_param_types, call_result, _, _)) => {
       (res : bool) = false;
@@ -612,21 +609,21 @@ _occurs_check :: (fn(some_type_id : &String, some_type_name : &String, ty : &Typ
             break;
           }
         );
-        if(recur(some_type_id, some_type_name, &pt, visited, exn), {
+        if(try(recur(some_type_id, some_type_name, &pt, visited)), {
           res = true;
         });
         i = (i + usize(1));
       });
       if(!res, {
-        if(recur(some_type_id, some_type_name, &call_result.*, visited, exn), {
+        if(try(recur(some_type_id, some_type_name, &call_result.*, visited)), {
           res = true;
         });
       });
-      res
+      .Ok(res)
     },
     Rc(.TypeAppT(constructor, args)) => {
-      if(recur(some_type_id, some_type_name, &constructor.*, visited, exn), {
-        return(true);
+      if(try(recur(some_type_id, some_type_name, &constructor.*, visited)), {
+        return(.Ok(true));
       });
       (res : bool) = false;
       i := usize(0);
@@ -639,12 +636,12 @@ _occurs_check :: (fn(some_type_id : &String, some_type_name : &String, ty : &Typ
             break;
           }
         );
-        if(recur(some_type_id, some_type_name, &arg, visited, exn), {
+        if(try(recur(some_type_id, some_type_name, &arg, visited)), {
           res = true;
         });
         i = (i + usize(1));
       });
-      res
+      .Ok(res)
     },
     Rc(.TraitT(_, field_types_body, _, _, _, _)) => {
       field_types := field_types_body.field_types();
@@ -659,12 +656,12 @@ _occurs_check :: (fn(some_type_id : &String, some_type_name : &String, ty : &Typ
             break;
           }
         );
-        if(recur(some_type_id, some_type_name, &ft, visited, exn), {
+        if(try(recur(some_type_id, some_type_name, &ft, visited)), {
           res = true;
         });
         i = (i + usize(1));
       });
-      res
+      .Ok(res)
     },
     Rc(.Union(_, _, field_types)) => {
       (res : bool) = false;
@@ -678,14 +675,14 @@ _occurs_check :: (fn(some_type_id : &String, some_type_name : &String, ty : &Typ
             break;
           }
         );
-        if(recur(some_type_id, some_type_name, &ft, visited, exn), {
+        if(try(recur(some_type_id, some_type_name, &ft, visited)), {
           res = true;
         });
         i = (i + usize(1));
       });
-      res
+      .Ok(res)
     },
-    _ => false
+    _ => .Ok(false)
   )
 });
 // ---------------------------------------------------------------------------
@@ -739,9 +736,8 @@ _synthesize_implicit_params :: (
     expected_env : &Environment,
     given_env : &Environment,
     checked : &mut ArrayList(TypePair),
-    opts : &Option(SynthesizeOptions),
-    exn : Exception
-  ) -> unit
+    opts : &Option(SynthesizeOptions)
+  ) -> Result(unit, AnyError)
 )({
   n_giv := given_types.len();
   matched_given := ArrayList(bool).new();
@@ -777,7 +773,7 @@ _synthesize_implicit_params :: (
           }
         );
         if(exp_id == synthesis_type_id(&giv_ty), {
-          res := _synthesize_types_impl(&exp_ty, expected_env, &giv_ty, given_env, checked, opts, exn);
+          res := try(_synthesize_types_impl(&exp_ty, expected_env, &giv_ty, given_env, checked, opts));
           env_adopt(&expected_env.*, &res.expected_env);
           env_adopt(&given_env.*, &res.given_env);
           matched_given(gj) = true;
@@ -788,7 +784,7 @@ _synthesize_implicit_params :: (
     });
     ei = (ei + usize(1));
   });
-});
+ .Ok(()) });
 // ---------------------------------------------------------------------------
 // Private helpers for FnTrait and FutureTrait synthesis
 // ---------------------------------------------------------------------------
@@ -800,9 +796,8 @@ _synthesize_fn_traits :: (
     given_ty : &TypeValue,
     given_env : &Environment,
     checked : &mut ArrayList(TypePair),
-    opts : &Option(SynthesizeOptions),
-    exn : Exception
-  ) -> SynthesizeResult
+    opts : &Option(SynthesizeOptions)
+  ) -> Result(SynthesizeResult, AnyError)
 )({
   // Either side may be a `Func` rather than an `FnTraitT`: this helper also
   // synthesizes an `Impl(Fn(...))` (FnTraitT) against a concrete closure `Func`
@@ -857,16 +852,16 @@ _synthesize_fn_traits :: (
         break;
       }
     );
-    res := _synthesize_types_impl(&et, &ee, &gt, &ge, checked, opts, exn);
+    res := try(_synthesize_types_impl(&et, &ee, &gt, &ge, checked, opts));
     ee = Rc.clone(res.expected_env);
     ge = Rc.clone(res.given_env);
     i = (i + usize(1));
   });
   // Synthesize return type
-  res2 := _synthesize_types_impl(&exp_result, &ee, &giv_result, &ge, checked, opts, exn);
+  res2 := try(_synthesize_types_impl(&exp_result, &ee, &giv_result, &ge, checked, opts));
   ee = Rc.clone(res2.expected_env);
   ge = Rc.clone(res2.given_env);
-  SynthesizeResult(expected_env : ee, given_env : ge)
+  .Ok(SynthesizeResult(expected_env : ee, given_env : ge))
 });
 /// Also handles Func + FnTraitT when given_ty is a Func.
 /// (When `given_ty` is a Func, the FnTraitT's call type is synthesized against it.)
@@ -877,22 +872,21 @@ _synthesize_future_traits :: (
     given_ty : &TypeValue,
     given_env : &Environment,
     checked : &mut ArrayList(TypePair),
-    opts : &Option(SynthesizeOptions),
-    exn : Exception
-  ) -> SynthesizeResult
+    opts : &Option(SynthesizeOptions)
+  ) -> Result(SynthesizeResult, AnyError)
 )({
   exp_out := match(expected_ty, Rc(.FutureTraitT(_, out, _, _, _)) => Rc.clone(out), _ => Rc.new(TypeValueNode.Unit));
   giv_out := match(given_ty, Rc(.FutureTraitT(_, out, _, _, _)) => Rc.clone(out), _ => Rc.new(TypeValueNode.Unit));
   (ee : Environment) = Rc.clone(expected_env);
   (ge : Environment) = Rc.clone(given_env);
-  res := _synthesize_types_impl(&exp_out, &ee, &giv_out, &ge, checked, opts, exn);
+  res := try(_synthesize_types_impl(&exp_out, &ee, &giv_out, &ge, checked, opts));
   ee = Rc.clone(res.expected_env);
   ge = Rc.clone(res.given_env);
   // Synthesize effects
   exp_et := match(expected_ty, Rc(.FutureTraitT(_, _, _, ets, _)) => Rc.clone(ets), _ => no_types());
   giv_et := match(given_ty, Rc(.FutureTraitT(_, _, _, ets, _)) => Rc.clone(ets), _ => no_types());
-  _synthesize_implicit_params(&exp_et.*.items, &giv_et.*.items, &ee, &ge, checked, opts, exn);
-  SynthesizeResult(expected_env : ee, given_env : ge)
+  try(_synthesize_implicit_params(&exp_et.*.items, &giv_et.*.items, &ee, &ge, checked, opts));
+  .Ok(SynthesizeResult(expected_env : ee, given_env : ge))
 });
 // ---------------------------------------------------------------------------
 // synthesize_types (public, recursive)
@@ -913,9 +907,8 @@ _synthesize_types_impl :: (
     given_ty : &TypeValue,
     given_env : &Environment,
     checked : &mut ArrayList(TypePair),
-    opts : &Option(SynthesizeOptions),
-    exn : Exception
-  ) -> SynthesizeResult
+    opts : &Option(SynthesizeOptions)
+  ) -> Result(SynthesizeResult, AnyError)
 )({
   exp_id := synthesis_type_id(expected_ty);
   (ee : Environment) = Rc.clone(expected_env);
@@ -923,7 +916,7 @@ _synthesize_types_impl :: (
   giv_id := synthesis_type_id(given_ty);
   // Anti-circularity check
   if(_has_type_pair(checked, &exp_id, &giv_id), {
-    return(SynthesizeResult(expected_env : ee, given_env : ge));
+    return(.Ok(SynthesizeResult(expected_env : ee, given_env : ge)));
   });
   checked.push(TypePair(expected_id : exp_id, given_id : giv_id));
   tok := opts_token(opts, &ee);
@@ -948,15 +941,15 @@ _synthesize_types_impl :: (
     exp_ident := is_bound_closure_identity(&expected_bound);
     giv_ident := is_bound_closure_identity(&given_bound);
     if(exp_ident && giv_ident, {
-      return(_synthesize_types_impl(resolve_cell_chain(&expected_bound), &ee, resolve_cell_chain(&given_bound), &ge, checked, opts, exn));
+      return(.Ok(try(_synthesize_types_impl(resolve_cell_chain(&expected_bound), &ee, resolve_cell_chain(&given_bound), &ge, checked, opts))));
     });
     // One side bound, the other a closure identity: there is no variable to
     // bind, so the bound value must unify with the closure's capture struct.
     if(giv_self_ident && !is_some_type(&expected_bound), {
-      return(_synthesize_types_impl(&expected_bound, &ee, resolve_cell_chain(given_ty), &ge, checked, opts, exn));
+      return(.Ok(try(_synthesize_types_impl(&expected_bound, &ee, resolve_cell_chain(given_ty), &ge, checked, opts))));
     });
     if(exp_self_ident && !is_some_type(&given_bound), {
-      return(_synthesize_types_impl(resolve_cell_chain(expected_ty), &ee, &given_bound, &ge, checked, opts, exn));
+      return(.Ok(try(_synthesize_types_impl(resolve_cell_chain(expected_ty), &ee, &given_bound, &ge, checked, opts))));
     });
     exp_bound_is_some := (is_some_type(&expected_bound) && !exp_ident);
     giv_bound_is_some := (is_some_type(&given_bound) && !giv_ident);
@@ -964,21 +957,21 @@ _synthesize_types_impl :: (
       !exp_bound_is_some => {
         // Expected is bound — use its value to bind given
         val := Rc.new(EvalValueNode.TypeVal(Rc.clone(expected_bound)));
-        _bind_some_type(&ge, match(given_ty, Rc(.SomeT(_, n, _, _, _, _, _)) => n.clone(), _ => ``), match(given_ty, Rc(.SomeT(gid9, _, _, _, _, _, _)) => gid9.clone(), _ => ``), &val, &expected_bound, &tok, exn);
+        _bind_some_type(&ge, match(given_ty, Rc(.SomeT(_, n, _, _, _, _, _)) => n.clone(), _ => ``), match(given_ty, Rc(.SomeT(gid9, _, _, _, _, _, _)) => gid9.clone(), _ => ``), &val, &expected_bound, &tok);
       },
       !giv_bound_is_some => {
         // Given is bound — use its value to bind expected
         val := Rc.new(EvalValueNode.TypeVal(Rc.clone(given_bound)));
-        _bind_some_type(&ee, match(expected_ty, Rc(.SomeT(_, n, _, _, _, _, _)) => n.clone(), _ => ``), match(expected_ty, Rc(.SomeT(eid9, _, _, _, _, _, _)) => eid9.clone(), _ => ``), &val, &given_bound, &tok, exn);
+        _bind_some_type(&ee, match(expected_ty, Rc(.SomeT(_, n, _, _, _, _, _)) => n.clone(), _ => ``), match(expected_ty, Rc(.SomeT(eid9, _, _, _, _, _, _)) => eid9.clone(), _ => ``), &val, &given_bound, &tok);
       },
       (exp_some_id == giv_some_id) => (),
       // Same SomeType — nothing to do
       true => {
         // Both unbound — bind expected to given.type (given is the unification target)
         val := Rc.new(EvalValueNode.TypeVal(Rc.clone(given_ty)));
-        _bind_some_type(&ee, match(expected_ty, Rc(.SomeT(_, n, _, _, _, _, _)) => n.clone(), _ => ``), match(expected_ty, Rc(.SomeT(eid8, _, _, _, _, _, _)) => eid8.clone(), _ => ``), &val, given_ty, &tok, exn);
+        _bind_some_type(&ee, match(expected_ty, Rc(.SomeT(_, n, _, _, _, _, _)) => n.clone(), _ => ``), match(expected_ty, Rc(.SomeT(eid8, _, _, _, _, _, _)) => eid8.clone(), _ => ``), &val, given_ty, &tok);
         val2 := Rc.new(EvalValueNode.TypeVal(Rc.clone(given_ty)));
-        _bind_some_type(&ge, match(given_ty, Rc(.SomeT(_, n, _, _, _, _, _)) => n.clone(), _ => ``), match(given_ty, Rc(.SomeT(gid8, _, _, _, _, _, _)) => gid8.clone(), _ => ``), &val2, given_ty, &tok, exn);
+        _bind_some_type(&ge, match(given_ty, Rc(.SomeT(_, n, _, _, _, _, _)) => n.clone(), _ => ``), match(given_ty, Rc(.SomeT(gid8, _, _, _, _, _, _)) => gid8.clone(), _ => ``), &val2, given_ty, &tok);
       }
     );
     // After unifying, recursively synthesize required trait type parameters
@@ -1016,7 +1009,7 @@ _synthesize_types_impl :: (
                         }
                       );
                       if(is_fn_trait_type(&giv_trait), {
-                        res := _synthesize_fn_traits(&exp_trait, &ee, &giv_trait, &ge, checked, opts, exn);
+                        res := try(_synthesize_fn_traits(&exp_trait, &ee, &giv_trait, &ge, checked, opts));
                         ee = Rc.clone(res.expected_env);
                         ge = Rc.clone(res.given_env);
                         fi = given_traits.len(); // break
@@ -1037,7 +1030,7 @@ _synthesize_types_impl :: (
                         }
                       );
                       if(is_future_trait_type(&giv_trait), {
-                        res := _synthesize_future_traits(&exp_trait, &ee, &giv_trait, &ge, checked, opts, exn);
+                        res := try(_synthesize_future_traits(&exp_trait, &ee, &giv_trait, &ge, checked, opts));
                         ee = Rc.clone(res.expected_env);
                         ge = Rc.clone(res.given_env);
                         fi = given_traits.len(); // break
@@ -1056,13 +1049,13 @@ _synthesize_types_impl :: (
         _ => ()
       );
     });
-    return(SynthesizeResult(expected_env : ee, given_env : ge));
+    return(.Ok(SynthesizeResult(expected_env : ee, given_env : ge)));
   });
   // Case: expected is SomeType (given may be concrete)
   if(is_some_type(expected_ty), {
     // A closure identity is its capture struct (see the both-SomeT case).
     if(is_bound_closure_identity(expected_ty), {
-      return(_synthesize_types_impl(resolve_cell_chain(expected_ty), &ee, given_ty, &ge, checked, opts, exn));
+      return(.Ok(try(_synthesize_types_impl(resolve_cell_chain(expected_ty), &ee, given_ty, &ge, checked, opts))));
     });
     bound := get_value_of_some_type_from_env(&ee, expected_ty);
     exp_id2 := match(expected_ty, Rc(.SomeT(id, _, _, _, _, _, _)) => id.clone(), _ => ``);
@@ -1073,8 +1066,8 @@ _synthesize_types_impl :: (
       // Occurs check
       {
         visited := ArrayList(String).new();
-        if(_occurs_check(&exp_id2, &exp_name, given_ty, &mut visited, exn), {
-          exn.throw(
+        if(try(_occurs_check(&exp_id2, &exp_name, given_ty, &mut visited)), {
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -1083,12 +1076,11 @@ _synthesize_types_impl :: (
                 )
               )
             )
-          );
-          return(SynthesizeResult(expected_env : ee, given_env : ge));
+          ))
         });
       };
       val := Rc.new(EvalValueNode.TypeVal(Rc.clone(given_ty)));
-      _bind_some_type(&ee, &exp_name, &exp_id2, &val, given_ty, &tok, exn);
+      _bind_some_type(&ee, &exp_name, &exp_id2, &val, given_ty, &tok);
       // Recursively synthesize required trait type parameters
       n_et := exp_traits.len();
       (eti : usize) = usize(0);
@@ -1103,12 +1095,12 @@ _synthesize_types_impl :: (
         );
         cond(
           (is_fn_trait_type(&exp_trait) && is_function_type(given_ty)) => {
-            res := _synthesize_fn_traits(&exp_trait, &ee, given_ty, &ge, checked, opts, exn);
+            res := try(_synthesize_fn_traits(&exp_trait, &ee, given_ty, &ge, checked, opts));
             ee = Rc.clone(res.expected_env);
             ge = Rc.clone(res.given_env);
           },
           (is_future_trait_type(&exp_trait) && is_future_trait_type(given_ty)) => {
-            res := _synthesize_future_traits(&exp_trait, &ee, given_ty, &ge, checked, opts, exn);
+            res := try(_synthesize_future_traits(&exp_trait, &ee, given_ty, &ge, checked, opts));
             ee = Rc.clone(res.expected_env);
             ge = Rc.clone(res.given_env);
           },
@@ -1119,32 +1111,32 @@ _synthesize_types_impl :: (
     }, {
       if(!is_some_type(&bound), {
         // Bound to a concrete type — recurse with the bound type
-        res := _synthesize_types_impl(&bound, &ee, given_ty, &ge, checked, opts, exn);
+        res := try(_synthesize_types_impl(&bound, &ee, given_ty, &ge, checked, opts));
         ee = Rc.clone(res.expected_env);
         ge = Rc.clone(res.given_env);
       });
     });
-    return(SynthesizeResult(expected_env : ee, given_env : ge));
+    return(.Ok(SynthesizeResult(expected_env : ee, given_env : ge)));
   });
   // Case: given is SomeType (expected is concrete)
   if(is_some_type(given_ty), {
     if(is_bound_closure_identity(given_ty), {
-      return(_synthesize_types_impl(expected_ty, &ee, resolve_cell_chain(given_ty), &ge, checked, opts, exn));
+      return(.Ok(try(_synthesize_types_impl(expected_ty, &ee, resolve_cell_chain(given_ty), &ge, checked, opts))));
     });
     existing_bound := get_value_of_some_type_from_env(&ge, given_ty);
     giv_id2 := match(given_ty, Rc(.SomeT(id, _, _, _, _, _, _)) => id.clone(), _ => ``);
     giv_name := match(given_ty, Rc(.SomeT(_, n, _, _, _, _, _)) => n.clone(), _ => ``);
     if(!is_some_type(&existing_bound), {
       // Given is already bound — recurse
-      res := _synthesize_types_impl(expected_ty, &ee, &existing_bound, &ge, checked, opts, exn);
+      res := try(_synthesize_types_impl(expected_ty, &ee, &existing_bound, &ge, checked, opts));
       ee = Rc.clone(res.expected_env);
       ge = Rc.clone(res.given_env);
     }, {
       // Occurs check
       {
         visited := ArrayList(String).new();
-        if(_occurs_check(&giv_id2, &giv_name, expected_ty, &mut visited, exn), {
-          exn.throw(
+        if(try(_occurs_check(&giv_id2, &giv_name, expected_ty, &mut visited)), {
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -1153,21 +1145,20 @@ _synthesize_types_impl :: (
                 )
               )
             )
-          );
-          return(SynthesizeResult(expected_env : ee, given_env : ge));
+          ))
         });
       };
       val := Rc.new(EvalValueNode.TypeVal(Rc.clone(expected_ty)));
-      _bind_some_type(&ge, &giv_name, &giv_id2, &val, expected_ty, &tok, exn);
+      _bind_some_type(&ge, &giv_name, &giv_id2, &val, expected_ty, &tok);
     });
-    return(SynthesizeResult(expected_env : ee, given_env : ge));
+    return(.Ok(SynthesizeResult(expected_env : ee, given_env : ge)));
   });
   // Case: Tuple
   if(is_tuple_type(expected_ty) && is_tuple_type(given_ty), {
     exp_fields := match(expected_ty, Rc(.Tuple(_, fts)) => Rc.clone(fts), _ => no_types());
     giv_fields := match(given_ty, Rc(.Tuple(_, fts)) => Rc.clone(fts), _ => no_types());
     if(exp_fields.len() != giv_fields.len(), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             mark_generic_independent(
@@ -1180,7 +1171,7 @@ _synthesize_types_impl :: (
             )
           )
         )
-      );
+      ));
     }, {
       n := exp_fields.len();
       (i : usize) = usize(0);
@@ -1201,13 +1192,13 @@ _synthesize_types_impl :: (
             break;
           }
         );
-        res := _synthesize_types_impl(&et, &ee, &gt, &ge, checked, opts, exn);
+        res := try(_synthesize_types_impl(&et, &ee, &gt, &ge, checked, opts));
         ee = Rc.clone(res.expected_env);
         ge = Rc.clone(res.given_env);
         i = (i + usize(1));
       });
     });
-    return(SynthesizeResult(expected_env : ee, given_env : ge));
+    return(.Ok(SynthesizeResult(expected_env : ee, given_env : ge)));
   });
   // Case : Type.Struct + Struct
   if(is_struct_type(expected_ty) && is_struct_type(given_ty), {
@@ -1294,7 +1285,7 @@ _synthesize_types_impl :: (
           `[unify-struct] exp_id=${exp_id3.clone()} giv_id=${giv_id3.clone()} exp_cfid=${exp_eff_cfid.clone()} giv_cfid=${giv_eff_cfid.clone()} exp_key=${type_key(expected_ty)} giv_key=${type_key(given_ty)} mod=${ee.module_path().*}`
         );
       });
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             mark_generic_independent(
@@ -1307,7 +1298,7 @@ _synthesize_types_impl :: (
             )
           )
         )
-      );
+      ));
     }, {
       exp_ft := match(expected_ty, Rc(.Struct({ field_types : fts })) => Rc.clone(fts), _ => no_types());
       giv_ft := match(given_ty, Rc(.Struct({ field_types : fts })) => Rc.clone(fts), _ => no_types());
@@ -1330,13 +1321,13 @@ _synthesize_types_impl :: (
             break;
           }
         );
-        res := _synthesize_types_impl(&et, &ee, &gt, &ge, checked, opts, exn);
+        res := try(_synthesize_types_impl(&et, &ee, &gt, &ge, checked, opts));
         ee = Rc.clone(res.expected_env);
         ge = Rc.clone(res.given_env);
         i = (i + usize(1));
       });
     });
-    return(SynthesizeResult(expected_env : ee, given_env : ge));
+    return(.Ok(SynthesizeResult(expected_env : ee, given_env : ge)));
   });
   // Case: Enum + Enum
   if(is_enum_type(expected_ty) && is_enum_type(given_ty), {
@@ -1391,7 +1382,7 @@ _synthesize_types_impl :: (
       });
     });
     if((exp_enum_id != giv_enum_id) && !same_enum_ctor && !same_variants, {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             mark_generic_independent(
@@ -1404,7 +1395,7 @@ _synthesize_types_impl :: (
             )
           )
         )
-      );
+      ));
     }, {
       exp_vf := match(&exp_en_ty, Rc(.EnumT(_, _, _, vf, _, _, _, _, _, _)) => Rc.clone(vf), _ => no_type_lists());
       giv_vf := match(&giv_en_ty, Rc(.EnumT(_, _, _, vf, _, _, _, _, _, _)) => Rc.clone(vf), _ => no_type_lists());
@@ -1446,7 +1437,7 @@ _synthesize_types_impl :: (
               break;
             }
           );
-          res := _synthesize_types_impl(&et, &ee, &gt, &ge, checked, opts, exn);
+          res := try(_synthesize_types_impl(&et, &ee, &gt, &ge, checked, opts));
           ee = Rc.clone(res.expected_env);
           ge = Rc.clone(res.given_env);
           fi = (fi + usize(1));
@@ -1478,26 +1469,25 @@ _synthesize_types_impl :: (
       while(tci_sy < tca_n_sy, {
         et_sy := match(exp_tca_sy.get_cloned(tci_sy), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
         gt_sy := match(giv_tca_sy.get_cloned(tci_sy), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-        res_sy := _synthesize_types_impl(&et_sy, &ee, &gt_sy, &ge, checked, opts, exn);
+        res_sy := try(_synthesize_types_impl(&et_sy, &ee, &gt_sy, &ge, checked, opts));
         ee = Rc.clone(res_sy.expected_env);
         ge = Rc.clone(res_sy.given_env);
         tci_sy = (tci_sy + usize(1));
       });
       ep_flags := enum_phantom_positions(&exp_enum_id);
-      ep_res := _synthesize_phantom_type_args(
+      ep_res := try(_synthesize_phantom_type_args(
         match(exp_en_ty, Rc(.EnumT({ type_arguments : ta })) => Rc.clone(ta), _ => no_types()),
         match(giv_en_ty, Rc(.EnumT({ type_arguments : ta })) => Rc.clone(ta), _ => no_types()),
         if(ep_flags.len() > usize(0), ep_flags, enum_phantom_positions(&giv_enum_id)),
         &ee,
         &ge,
         checked,
-        opts,
-        exn
-      );
+        opts
+      ));
       ee = Rc.clone(ep_res.expected_env);
       ge = Rc.clone(ep_res.given_env);
     });
-    return(SynthesizeResult(expected_env : ee, given_env : ge));
+    return(.Ok(SynthesizeResult(expected_env : ee, given_env : ge)));
   });
   // Case: Module + Module (same constructor)
   if(is_module_type(expected_ty) && is_module_type(given_ty), {
@@ -1525,30 +1515,30 @@ _synthesize_types_impl :: (
             break;
           }
         );
-        res := _synthesize_types_impl(&et, &ee, &gt, &ge, checked, opts, exn);
+        res := try(_synthesize_types_impl(&et, &ee, &gt, &ge, checked, opts));
         ee = Rc.clone(res.expected_env);
         ge = Rc.clone(res.given_env);
         i = (i + usize(1));
       });
     });
-    return(SynthesizeResult(expected_env : ee, given_env : ge));
+    return(.Ok(SynthesizeResult(expected_env : ee, given_env : ge)));
   });
   // Case: FutureTraitT + FutureTraitT. Before the TraitT case below:
   // `is_trait_type` is true for the Fn and Future traits too, so that case
   // used to take these pairs, find no trait fields, and bind nothing
   // (issues/fixed/fn-trait-pairs-are-never-synthesized.md).
   if(is_future_trait_type(expected_ty) && is_future_trait_type(given_ty), {
-    res := _synthesize_future_traits(expected_ty, &ee, given_ty, &ge, checked, opts, exn);
+    res := try(_synthesize_future_traits(expected_ty, &ee, given_ty, &ge, checked, opts));
     ee = Rc.clone(res.expected_env);
     ge = Rc.clone(res.given_env);
-    return(SynthesizeResult(expected_env : ee, given_env : ge));
+    return(.Ok(SynthesizeResult(expected_env : ee, given_env : ge)));
   });
   // Case: FnTraitT + FnTraitT
   if(is_fn_trait_type(expected_ty) && is_fn_trait_type(given_ty), {
-    res := _synthesize_fn_traits(expected_ty, &ee, given_ty, &ge, checked, opts, exn);
+    res := try(_synthesize_fn_traits(expected_ty, &ee, given_ty, &ge, checked, opts));
     ee = Rc.clone(res.expected_env);
     ge = Rc.clone(res.given_env);
-    return(SynthesizeResult(expected_env : ee, given_env : ge));
+    return(.Ok(SynthesizeResult(expected_env : ee, given_env : ge)));
   });
   // Case: TraitT + TraitT (same constructor)
   if(is_trait_type(expected_ty) && is_trait_type(given_ty), {
@@ -1576,31 +1566,31 @@ _synthesize_types_impl :: (
             break;
           }
         );
-        res := _synthesize_types_impl(&et, &ee, &gt, &ge, checked, opts, exn);
+        res := try(_synthesize_types_impl(&et, &ee, &gt, &ge, checked, opts));
         ee = Rc.clone(res.expected_env);
         ge = Rc.clone(res.given_env);
         i = (i + usize(1));
       });
     });
-    return(SynthesizeResult(expected_env : ee, given_env : ge));
+    return(.Ok(SynthesizeResult(expected_env : ee, given_env : ge)));
   });
   // Case: Slice + Slice (`[T]`, decision 49): the elements synthesize.
   if(match(expected_ty, Rc(.SliceT(_)) => true, _ => false) && match(given_ty, Rc(.SliceT(_)) => true, _ => false), {
     exp_sl := match(expected_ty, Rc(.SliceT(c)) => Rc.clone(c), _ => Rc.new(TypeValueNode.Unit));
     giv_sl := match(given_ty, Rc(.SliceT(c)) => Rc.clone(c), _ => Rc.new(TypeValueNode.Unit));
-    res := _synthesize_types_impl(&exp_sl, &ee, &giv_sl, &ge, checked, opts, exn);
+    res := try(_synthesize_types_impl(&exp_sl, &ee, &giv_sl, &ge, checked, opts));
     ee = Rc.clone(res.expected_env);
     ge = Rc.clone(res.given_env);
-    return(SynthesizeResult(expected_env : ee, given_env : ge));
+    return(.Ok(SynthesizeResult(expected_env : ee, given_env : ge)));
   });
   // Case: Pointer + Pointer
   if(is_pointer_type(expected_ty) && is_pointer_type(given_ty), {
     exp_child := match(expected_ty, Rc(.Pointer(c)) => Rc.clone(c), _ => Rc.new(TypeValueNode.Unit));
     giv_child := match(given_ty, Rc(.Pointer(c)) => Rc.clone(c), _ => Rc.new(TypeValueNode.Unit));
-    res := _synthesize_types_impl(&exp_child, &ee, &giv_child, &ge, checked, opts, exn);
+    res := try(_synthesize_types_impl(&exp_child, &ee, &giv_child, &ge, checked, opts));
     ee = Rc.clone(res.expected_env);
     ge = Rc.clone(res.given_env);
-    return(SynthesizeResult(expected_env : ee, given_env : ge));
+    return(.Ok(SynthesizeResult(expected_env : ee, given_env : ge)));
   });
   // Case: Reference + Reference of one mode (decision 43 N1f-2): the
   // pointees synthesize, so a blanket `impl(generic(T), &T, Tr)` binds `T`
@@ -1610,10 +1600,10 @@ _synthesize_types_impl :: (
   if(match(exp_ref_mut, .Some(erm2) => match(giv_ref_mut, .Some(grm2) => (erm2 == grm2), .None => false), .None => false), {
     exp_pointee := t_slot_pointee(expected_ty);
     giv_pointee := t_slot_pointee(given_ty);
-    res := _synthesize_types_impl(&exp_pointee, &ee, &giv_pointee, &ge, checked, opts, exn);
+    res := try(_synthesize_types_impl(&exp_pointee, &ee, &giv_pointee, &ge, checked, opts));
     ee = Rc.clone(res.expected_env);
     ge = Rc.clone(res.given_env);
-    return(SynthesizeResult(expected_env : ee, given_env : ge));
+    return(.Ok(SynthesizeResult(expected_env : ee, given_env : ge)));
   });
   // Case: Dyn + Dyn. Each expected trait is synthesized against the given
   // trait of the same kind (the same Fn base, a Future, or the same trait
@@ -1642,19 +1632,19 @@ _synthesize_types_impl :: (
         );
         if(same_kind, {
           paired = true;
-          res := _synthesize_types_impl(&et, &ee, &gt, &ge, checked, opts, exn);
+          res := try(_synthesize_types_impl(&et, &ee, &gt, &ge, checked, opts));
           ee = Rc.clone(res.expected_env);
           ge = Rc.clone(res.given_env);
         });
       });
     });
-    return(SynthesizeResult(expected_env : ee, given_env : ge));
+    return(.Ok(SynthesizeResult(expected_env : ee, given_env : ge)));
   });
   // Case: Array + Array
   if(is_array_type(expected_ty) && is_array_type(given_ty), {
     exp_elem := match(expected_ty, Rc(.Array(e, _, _)) => Rc.clone(e), _ => Rc.new(TypeValueNode.Unit));
     giv_elem := match(given_ty, Rc(.Array(e, _, _)) => Rc.clone(e), _ => Rc.new(TypeValueNode.Unit));
-    res := _synthesize_types_impl(&exp_elem, &ee, &giv_elem, &ge, checked, opts, exn);
+    res := try(_synthesize_types_impl(&exp_elem, &ee, &giv_elem, &ge, checked, opts));
     ee = Rc.clone(res.expected_env);
     ge = Rc.clone(res.given_env);
     // Array LENGTH synthesis: when the
@@ -1691,16 +1681,16 @@ _synthesize_types_impl :: (
     // Concrete-vs-concrete mismatched lengths fail compatibility later
     // (compatibility.yo's Array arm); synthesis itself stays permissive,
     // only binding, never rejecting lengths here.
-    return(SynthesizeResult(expected_env : ee, given_env : ge));
+    return(.Ok(SynthesizeResult(expected_env : ee, given_env : ge)));
   });
   // Case: ComptimeList + ComptimeList
   if(is_comptime_list_type(expected_ty) && is_comptime_list_type(given_ty), {
     exp_elem := match(expected_ty, Rc(.ComptimeListT(e)) => Rc.clone(e), _ => Rc.new(TypeValueNode.Unit));
     giv_elem := match(given_ty, Rc(.ComptimeListT(e)) => Rc.clone(e), _ => Rc.new(TypeValueNode.Unit));
-    res := _synthesize_types_impl(&exp_elem, &ee, &giv_elem, &ge, checked, opts, exn);
+    res := try(_synthesize_types_impl(&exp_elem, &ee, &giv_elem, &ge, checked, opts));
     ee = Rc.clone(res.expected_env);
     ge = Rc.clone(res.given_env);
-    return(SynthesizeResult(expected_env : ee, given_env : ge));
+    return(.Ok(SynthesizeResult(expected_env : ee, given_env : ge)));
   });
   // Case: Func + Func (same generic+param count)
   if(is_function_type(expected_ty) && is_function_type(given_ty), {
@@ -1733,7 +1723,7 @@ _synthesize_types_impl :: (
             break;
           }
         );
-        res := _synthesize_types_impl(&et, &ee, &gt, &ge, checked, opts, exn);
+        res := try(_synthesize_types_impl(&et, &ee, &gt, &ge, checked, opts));
         ee = Rc.clone(res.expected_env);
         ge = Rc.clone(res.given_env);
         fai = (fai + usize(1));
@@ -1758,19 +1748,19 @@ _synthesize_types_impl :: (
             break;
           }
         );
-        res := _synthesize_types_impl(&et, &ee, &gt, &ge, checked, opts, exn);
+        res := try(_synthesize_types_impl(&et, &ee, &gt, &ge, checked, opts));
         ee = Rc.clone(res.expected_env);
         ge = Rc.clone(res.given_env);
         pi = (pi + usize(1));
       });
       // Synthesize implicit params
-      _synthesize_implicit_params(&exp_it.*.items, &giv_it.*.items, &ee, &ge, checked, opts, exn);
+      try(_synthesize_implicit_params(&exp_it.*.items, &giv_it.*.items, &ee, &ge, checked, opts));
       // Synthesize return type
-      res := _synthesize_types_impl(&exp_ret, &ee, &giv_ret, &ge, checked, opts, exn);
+      res := try(_synthesize_types_impl(&exp_ret, &ee, &giv_ret, &ge, checked, opts));
       ee = Rc.clone(res.expected_env);
       ge = Rc.clone(res.given_env);
     });
-    return(SynthesizeResult(expected_env : ee, given_env : ge));
+    return(.Ok(SynthesizeResult(expected_env : ee, given_env : ge)));
   });
   // Case: TypeApplication (a kind-annotated binder applied, `F(A)`) + a
   // NOMINAL instantiation (`Option(i32)`): bind `F` to the instantiation's
@@ -1803,17 +1793,17 @@ _synthesize_types_impl :: (
         hk_ctor,
         .Some(hk_cv) => if(hk_targs.len() == hk_args.len(), {
           hk_kind_ty := match(hk_kind, .Some(k) => Rc.clone(k), .None => Rc.new(TypeValueNode.Unit));
-          _bind_some_type(&ee, &hk_name, &hk_id, &hk_cv, &hk_kind_ty, opts_token(opts, &ee), exn);
+          _bind_some_type(&ee, &hk_name, &hk_id, &hk_cv, &hk_kind_ty, opts_token(opts, &ee));
           (hk_i : usize) = usize(0);
           while(hk_i < hk_args.len(), {
             hk_e := match(hk_args.get(hk_i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
             hk_g := match(hk_targs.get(hk_i), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-            hk_res := _synthesize_types_impl(&hk_e, &ee, &hk_g, &ge, checked, opts, exn);
+            hk_res := try(_synthesize_types_impl(&hk_e, &ee, &hk_g, &ge, checked, opts));
             ee = Rc.clone(hk_res.expected_env);
             ge = Rc.clone(hk_res.given_env);
             hk_i = (hk_i + usize(1));
           });
-          return(SynthesizeResult(expected_env : ee, given_env : ge));
+          return(.Ok(SynthesizeResult(expected_env : ee, given_env : ge)));
         }),
         .None => ()
       ),
@@ -1826,7 +1816,7 @@ _synthesize_types_impl :: (
     giv_con := match(given_ty, Rc(.TypeAppT(c, _)) => Rc.clone(c), _ => Rc.new(TypeValueNode.Unit));
     exp_args := match(expected_ty, Rc(.TypeAppT(_, args)) => Rc.clone(args), _ => no_types());
     giv_args := match(given_ty, Rc(.TypeAppT(_, args)) => Rc.clone(args), _ => no_types());
-    res := _synthesize_types_impl(&exp_con, &ee, &giv_con, &ge, checked, opts, exn);
+    res := try(_synthesize_types_impl(&exp_con, &ee, &giv_con, &ge, checked, opts));
     ee = Rc.clone(res.expected_env);
     ge = Rc.clone(res.given_env);
     n_a := exp_args.len();
@@ -1848,12 +1838,12 @@ _synthesize_types_impl :: (
           break;
         }
       );
-      res2 := _synthesize_types_impl(&et, &ee, &gt, &ge, checked, opts, exn);
+      res2 := try(_synthesize_types_impl(&et, &ee, &gt, &ge, checked, opts));
       ee = Rc.clone(res2.expected_env);
       ge = Rc.clone(res2.given_env);
       ai = (ai + usize(1));
     });
-    return(SynthesizeResult(expected_env : ee, given_env : ge));
+    return(.Ok(SynthesizeResult(expected_env : ee, given_env : ge)));
   });
   // Case: Union + Union
   if(is_union_type(expected_ty) && is_union_type(given_ty), {
@@ -1878,16 +1868,16 @@ _synthesize_types_impl :: (
           break;
         }
       );
-      res := _synthesize_types_impl(&et, &ee, &gt, &ge, checked, opts, exn);
+      res := try(_synthesize_types_impl(&et, &ee, &gt, &ge, checked, opts));
       ee = Rc.clone(res.expected_env);
       ge = Rc.clone(res.given_env);
       i = (i + usize(1));
     });
-    return(SynthesizeResult(expected_env : ee, given_env : ge));
+    return(.Ok(SynthesizeResult(expected_env : ee, given_env : ge)));
   });
   // Case: TypeHierarchy expected with concrete given — valid, no synthesis needed
   if(is_type_hierarchy_type(expected_ty) && !is_type_hierarchy_type(given_ty), {
-    return(SynthesizeResult(expected_env : ee, given_env : ge));
+    return(.Ok(SynthesizeResult(expected_env : ee, given_env : ge)));
   });
   // Fallback: check tag compatibility
   {
@@ -1915,10 +1905,10 @@ _synthesize_types_impl :: (
       && _is_runtime_numeric(expected_ty)
     );
     if(ct_rt_pair || rt_ct_pair, {
-      return(SynthesizeResult(expected_env : ee, given_env : ge));
+      return(.Ok(SynthesizeResult(expected_env : ee, given_env : ge)));
     });
     if(_flow_coercion_without_binders(expected_ty, given_ty, opts), {
-      return(SynthesizeResult(expected_env : ee, given_env : ge));
+      return(.Ok(SynthesizeResult(expected_env : ee, given_env : ge)));
     });
     if(exp_tag != giv_tag, {
       // A RESOLVED SomeT stands for its concrete on either side — an
@@ -1931,7 +1921,7 @@ _synthesize_types_impl :: (
       match(
         giv_resolution,
         .Some(sg_rt2) => {
-          return(recur(expected_ty, &ee, &sg_rt2, &ge, checked, opts, exn));
+          return(.Ok(try(recur(expected_ty, &ee, &sg_rt2, &ge, checked, opts))));
         },
         .None => ()
       );
@@ -1939,11 +1929,11 @@ _synthesize_types_impl :: (
       match(
         exp_resolution,
         .Some(se_rt2) => {
-          return(recur(&se_rt2, &ee, given_ty, &ge, checked, opts, exn));
+          return(.Ok(try(recur(&se_rt2, &ee, given_ty, &ge, checked, opts))));
         },
         .None => ()
       );
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             mark_generic_independent(
@@ -1956,10 +1946,10 @@ _synthesize_types_impl :: (
             )
           )
         )
-      );
+      ));
     });
   };
-  SynthesizeResult(expected_env : ee, given_env : ge)
+  .Ok(SynthesizeResult(expected_env : ee, given_env : ge))
 });
 // ---------------------------------------------------------------------------
 // Exports

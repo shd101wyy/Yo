@@ -95,7 +95,7 @@ pragma(Pragma.AllowUnsafe);
 { is_valid_variable_name, check_where_clause_form, check_duck_clause, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type, trait_constructor_params_of, trait_constructor_spelling, trait_as_value_type_error, source_matching_paren_byte, source_span_from_anchor, source_operand_after } :: import("../utils.yo");
 { debug_knob } :: import("../../utils.yo");
 { type_implements_trait, TraitCheckResult, resolve_assoc_type_for_target, is_escapable_trait, bound_origin_tie_reason } :: import("../trait-checking.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 { evaluate_expression, evaluate_expression_raw } :: import("../exprs/expr.yo");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
@@ -1089,8 +1089,8 @@ _names_contain :: (fn(names : &ArrayList(String), name : &String) -> bool)({
 /// `e` evaluates to a type (a soft trial: a name that does not resolve is
 /// simply not a type).
 _origin_operand_is_type :: (fn(e : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> bool)({
-  trial_exn := Exception(throw : (_err -> unwind(false)));
-  ev := evaluate_expression_raw(e, env, ctx, trial_exn);
+  
+  ev := match(evaluate_expression_raw(e, env, ctx), .Ok(v) => v, .Err(_err) => return(false));
   match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ev)), .Some(ti) => is_type_value(&ti.value()), .None => false)
 });
 /// `static`, the empty origin (decision 49): a reference that borrows no
@@ -1105,22 +1105,22 @@ _is_static_origin_spelling :: (fn(e : &AstExpr) -> bool)(ast_expr_is_atom(e) && 
 /// of them (decision 43 step 2, N1a). In a PARAMETER type an origin names
 /// declared origin parameters only; a parameter's own place is an origin in
 /// the result type. Anything else is an error naming the kind.
-_origin_names_into :: (fn(e : &AstExpr, env : &Environment, ctx : &mut EvalContext, out : &mut ArrayList(String), exn : Exception) -> unit)({
+_origin_names_into :: (fn(e : &AstExpr, env : &Environment, ctx : &mut EvalContext, out : &mut ArrayList(String)) -> Result(unit, AnyError))({
   if(ast_expr_is_fn_call_of(e, BK_TUPLE, Option(usize).None), {
     o_args := _fn_call_args(e);
     (oi : usize) = usize(0);
     while(oi < o_args.len(), {
-      match(o_args.get_cloned(oi), .Some(oa) => _origin_names_into(&oa, env, ctx, out, exn), .None => ());
+      match(o_args.get_cloned(oi), .Some(oa) => try(_origin_names_into(&oa, env, ctx, out)), .None => ());
       oi = (oi + usize(1));
     });
-    return(());
+    return(.Ok(()));
   });
   if(_is_static_origin_spelling(e), {
-    return(());
+    return(.Ok(()));
   });
   o_text := ast_expr_to_string(e);
   if(!ast_expr_is_atom(e) || !is_valid_variable_name(e), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           _origin_error(
@@ -1130,14 +1130,14 @@ _origin_names_into :: (fn(e : &AstExpr, env : &Environment, ctx : &mut EvalConte
           )
         )
       )
-    );
+    ));
   });
   o_name := ast_expr_text(e).*.clone();
   o_vars := get_variables_from_env(env, &o_name);
   o_n := o_vars.len();
   if(o_n == usize(0), {
     if(_origin_operand_is_type(e, env, ctx), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             _origin_error(
@@ -1147,9 +1147,9 @@ _origin_names_into :: (fn(e : &AstExpr, env : &Environment, ctx : &mut EvalConte
             )
           )
         )
-      );
+      ));
     });
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           _origin_error(
@@ -1159,18 +1159,18 @@ _origin_names_into :: (fn(e : &AstExpr, env : &Environment, ctx : &mut EvalConte
           )
         )
       )
-    );
+    ));
   });
-  o_var := match(o_vars.get_cloned(o_n - usize(1)), .Some(v) => v, .None => return(()));
+  o_var := match(o_vars.get_cloned(o_n - usize(1)), .Some(v) => v, .None => return(.Ok(())));
   if(is_origin_kind(&variable_value_type(&o_var)), {
     if(!_names_contain(out, &o_name), {
       out.push(o_name);
     });
-    return(());
+    return(.Ok(()));
   });
   o_is_type := match(o_var.*.value().get(usize(0)), .Some(ov) => match(ov, Rc(.TypeVal(_)) => true, _ => false), .None => false);
   if(o_is_type, {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           _origin_error(
@@ -1180,9 +1180,9 @@ _origin_names_into :: (fn(e : &AstExpr, env : &Environment, ctx : &mut EvalConte
           )
         )
       )
-    );
+    ));
   });
-  exn.throw(
+  return(.Err(
     dyn(
       Box.new(
         _origin_error(
@@ -1192,13 +1192,13 @@ _origin_names_into :: (fn(e : &AstExpr, env : &Environment, ctx : &mut EvalConte
         )
       )
     )
-  );
+  ));
 });
 /// The origin a parameter type `&(T, o)` spells, as an `OriginSet` of names.
-evaluate_param_origin :: (fn(e : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> TypeValue)({
+evaluate_param_origin :: (fn(e : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(TypeValue, AnyError))({
   names := ArrayList(String).new();
-  _origin_names_into(e, env, ctx, &mut names, exn);
-  t_origin_named(&shared_list(names))
+  try(_origin_names_into(e, env, ctx, &mut names));
+  .Ok(t_origin_named(&shared_list(names)))
 });
 /// The root binding of a place written in origin position (`x`, `self` in
 /// `self.value`), or `.None` when `e` is not a name or a field path.
@@ -1218,18 +1218,18 @@ _origin_place_root :: (fn(e : &AstExpr) -> Option(AstExpr))({
 /// bodies and at module level); a union `(a, b)` collects both. A type
 /// definition naming its own fields (`self.f`) is E0924; anything else is an
 /// error naming the kind.
-_type_origin_names_into :: (fn(e : &AstExpr, env : &Environment, ctx : &mut EvalContext, out : &mut ArrayList(String), exn : Exception) -> unit)({
+_type_origin_names_into :: (fn(e : &AstExpr, env : &Environment, ctx : &mut EvalContext, out : &mut ArrayList(String)) -> Result(unit, AnyError))({
   if(ast_expr_is_fn_call_of(e, BK_TUPLE, Option(usize).None), {
     o_args := _fn_call_args(e);
     (oi : usize) = usize(0);
     while(oi < o_args.len(), {
-      match(o_args.get_cloned(oi), .Some(oa) => _type_origin_names_into(&oa, env, ctx, out, exn), .None => ());
+      match(o_args.get_cloned(oi), .Some(oa) => try(_type_origin_names_into(&oa, env, ctx, out)), .None => ());
       oi = (oi + usize(1));
     });
-    return(());
+    return(.Ok(()));
   });
   if(_is_static_origin_spelling(e), {
-    return(());
+    return(.Ok(()));
   });
   o_text := ast_place_text(e);
   root := _origin_place_root(e);
@@ -1238,7 +1238,7 @@ _type_origin_names_into :: (fn(e : &AstExpr, env : &Environment, ctx : &mut Eval
   match(
     root,
     .Some(r) => if((ast_expr_text(&r).* == "self") && (get_variables_from_env(env, String.from("self")).len() == usize(0)), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             with_code(
@@ -1251,12 +1251,12 @@ _type_origin_names_into :: (fn(e : &AstExpr, env : &Environment, ctx : &mut Eval
             )
           )
         )
-      );
+      ));
     }),
     .None => ()
   );
   if(!ast_expr_is_atom(e) || !is_valid_variable_name(e), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           _origin_error(
@@ -1266,14 +1266,14 @@ _type_origin_names_into :: (fn(e : &AstExpr, env : &Environment, ctx : &mut Eval
           )
         )
       )
-    );
+    ));
   });
   o_name := ast_expr_text(e).*.clone();
   (o_vars : ArrayList(Variable)) = get_variables_from_env(env, &o_name);
   if(o_vars.len() == usize(0), {
     // A module-level binding is bound lazily: evaluating the name forces it.
     if(_origin_operand_is_type(e, env, ctx), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             _origin_error(
@@ -1283,13 +1283,13 @@ _type_origin_names_into :: (fn(e : &AstExpr, env : &Environment, ctx : &mut Eval
             )
           )
         )
-      );
+      ));
     });
     o_vars = get_variables_from_env(env, &o_name);
   });
   o_n := o_vars.len();
   if(o_n == usize(0), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           _origin_error(
@@ -1299,13 +1299,13 @@ _type_origin_names_into :: (fn(e : &AstExpr, env : &Environment, ctx : &mut Eval
           )
         )
       )
-    );
+    ));
   });
-  o_var := match(o_vars.get_cloned(o_n - usize(1)), .Some(v) => v, .None => return(()));
+  o_var := match(o_vars.get_cloned(o_n - usize(1)), .Some(v) => v, .None => return(.Ok(())));
   o_value := o_var.*.value().get(usize(0));
   o_is_type := match(o_value.clone(), .Some(Rc(.TypeVal(_))) => !is_origin_kind(&variable_value_type(&o_var)), _ => false);
   if(o_is_type, {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           _origin_error(
@@ -1315,10 +1315,10 @@ _type_origin_names_into :: (fn(e : &AstExpr, env : &Environment, ctx : &mut Eval
           )
         )
       )
-    );
+    ));
   });
   if(match(o_value, .Some(Rc(.FuncVal(_, _))) => true, _ => false), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           _origin_error(
@@ -1328,7 +1328,7 @@ _type_origin_names_into :: (fn(e : &AstExpr, env : &Environment, ctx : &mut Eval
           )
         )
       )
-    );
+    ));
   });
   // An origin parameter in scope, or a binding's place: both are named. A
   // place named in an origin is a use of its binding (the warnings
@@ -1337,47 +1337,47 @@ _type_origin_names_into :: (fn(e : &AstExpr, env : &Environment, ctx : &mut Eval
   if(!_names_contain(out, &o_name), {
     out.push(o_name);
   });
-});
+ .Ok(()) });
 /// E0924 for a binding's annotation that names the binding itself as an
 /// origin, `(xs : ArrayList(&(i32, xs))) = …` (decision 43;
 /// plans/backlog/REFERENCES_AND_ORIGINS.md O1 well-formedness). The binding
 /// is not in scope while its own annotation is read, so without this check
 /// the name is an undeclared origin. An outer binding of the same name
 /// is in scope, and the annotation names THAT place, which is well formed.
-reject_annotation_naming_its_binding :: (fn(ann : &AstExpr, name : &String, env : &Environment, exn : Exception) -> unit)(
-  if(get_variables_from_env(env, name).len() == usize(0), _reject_origin_naming_binding_in(ann, name, exn))
+reject_annotation_naming_its_binding :: (fn(ann : &AstExpr, name : &String, env : &Environment) -> Result(unit, AnyError))(
+  .Ok(if(get_variables_from_env(env, name).len() == usize(0), try(_reject_origin_naming_binding_in(ann, name))))
 );
-_reject_origin_naming_binding_in :: (fn(e : &AstExpr, name : &String, exn : Exception) -> unit)(
+_reject_origin_naming_binding_in :: (fn(e : &AstExpr, name : &String) -> Result(unit, AnyError))(
   match(
     e,
     Rc(.FnCall(_, _, Rc(args), _, _)) => {
       if(is_origin_qualified_reference_expr(e), {
-        match(args.get_cloned(usize(1)), .Some(o) => _reject_origin_union_naming(&o, name, exn), .None => ());
+        match(args.get_cloned(usize(1)), .Some(o) => try(_reject_origin_union_naming(&o, name)), .None => ());
       });
       (ai : usize) = usize(0);
       while(ai < args.len(), {
-        match(args.get_cloned(ai), .Some(a) => _reject_origin_naming_binding_in(&a, name, exn), .None => ());
+        match(args.get_cloned(ai), .Some(a) => try(_reject_origin_naming_binding_in(&a, name)), .None => ());
         ai = (ai + usize(1));
       });
-    },
-    Rc(.Atom(_, _)) => ()
+     .Ok(()) },
+    Rc(.Atom(_, _)) => .Ok(())
   )
 );
 /// One origin position `o` (a name, a field path, or a union `(a, b)`).
-_reject_origin_union_naming :: (fn(o : &AstExpr, name : &String, exn : Exception) -> unit)({
+_reject_origin_union_naming :: (fn(o : &AstExpr, name : &String) -> Result(unit, AnyError))({
   if(ast_expr_is_fn_call_of(o, BK_TUPLE, Option(usize).None), {
     u_args := _fn_call_args(o);
     (ui : usize) = usize(0);
     while(ui < u_args.len(), {
-      match(u_args.get_cloned(ui), .Some(ua) => _reject_origin_union_naming(&ua, name, exn), .None => ());
+      match(u_args.get_cloned(ui), .Some(ua) => try(_reject_origin_union_naming(&ua, name)), .None => ());
       ui = (ui + usize(1));
     });
-    return(());
+    return(.Ok(()));
   });
   match(
     _origin_place_root(o),
     .Some(r) => if(ast_expr_text(&r).* == name.*, {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             with_code(
@@ -1390,25 +1390,25 @@ _reject_origin_union_naming :: (fn(o : &AstExpr, name : &String, exn : Exception
             )
           )
         )
-      );
+      ));
     }),
     .None => ()
   );
-});
+ .Ok(()) });
 /// The argument of a type constructor's `comptime(p) : Origin` parameter
 /// (decision 43 step 3, N2a): `_View(x)`, `Cursor(T, p)`, `Log((x, y))`. It
 /// is read as an origin (`_type_origin_names_into`), never evaluated as a
 /// value: `x` names the place, whatever `x` holds. The result is an
 /// `Origin`-kinded value, `OriginSet` of the names.
-evaluate_origin_argument :: (fn(e : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)({
+evaluate_origin_argument :: (fn(e : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
   names := ArrayList(String).new();
-  _type_origin_names_into(e, env, ctx, &mut names, exn);
+  try(_type_origin_names_into(e, env, ctx, &mut names));
   origin := t_origin_named(&shared_list(names));
   note_origin_types_exist();
   out := new_expr_info(env, &t_origin_kind());
   out.set_value(Option(EvalValue).Some(create_type_value(&origin)));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(e), &out);
-  e.clone()
+  .Ok(e.clone())
 });
 /// `&T`, `&mut T`, `&(T, o)` or `&mut(T, o)` whose first operand is a type,
 /// evaluated in a TYPE position (decision 43 step 3, N2a;
@@ -1417,10 +1417,10 @@ evaluate_origin_argument :: (fn(e : &AstExpr, env : &Environment, ctx : &mut Eva
 /// origin)`; the one-argument form's origin is elided (a fresh origin per
 /// field, O2). A reference to a reference, `&(&T)`, is one too
 /// (plans/backlog/BORROW_CHECKER_COMPLETENESS.md §7 P3).
-evaluate_reference_type :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, is_mut : bool, exn : Exception) -> AstExpr)({
+evaluate_reference_type :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, is_mut : bool) -> Result(AstExpr, AnyError))({
   r_args := _fn_call_args(expr);
   pointee_expr := match(r_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
-  ev := evaluate_expression_raw(&pointee_expr, env, ctx, exn);
+  ev := try(evaluate_expression_raw(&pointee_expr, env, ctx));
   ev_info := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&ev)),
     .Some(i) => i,
@@ -1430,15 +1430,14 @@ evaluate_reference_type :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut E
     ev_info.value(),
     .Some(Rc(.TypeVal(t))) => Rc.clone(t),
     _ => {
-      exn.throw(dyn(Box.new(format_error_message(ast_expr_token(&pointee_expr), `\`${ast_expr_to_string(&pointee_expr)}\` is not a type: a reference type \`&T\` takes a type.`))));
-      Rc.new(TypeValueNode.Unit)
+      return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&pointee_expr), `\`${ast_expr_to_string(&pointee_expr)}\` is not a type: a reference type \`&T\` takes a type.`)))))
     }
   );
   r_env := expr_info_adopt_env(&ev_info);
   origin := cond(
     (r_args.len() == usize(2)) => {
       names := ArrayList(String).new();
-      _type_origin_names_into(match(r_args.get_cloned(usize(1)), .Some(o) => o, .None => make_err_expr()), &r_env, ctx, &mut names, exn);
+      try(_type_origin_names_into(match(r_args.get_cloned(usize(1)), .Some(o) => o, .None => make_err_expr()), &r_env, ctx, &mut names));
       t_origin_named(&shared_list(names))
     },
     true => t_origin_elided()
@@ -1448,7 +1447,7 @@ evaluate_reference_type :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut E
   out := new_expr_info(&r_env, &type_of_type(&ref_ty));
   out.set_value(Option(EvalValue).Some(create_type_value(&ref_ty)));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 /// Collect the origin names a RESULT type `-> &(T, o)` spells into `out`
 /// (decision 43 step 2, N1b; plans/backlog/REFERENCES_AND_ORIGINS.md O1): an
@@ -1465,22 +1464,22 @@ evaluate_reference_type :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut E
 /// `p := o`), so the result points where the receiver's references do
 /// (`projection_call_root_args`, a holder's `origin_of`). A parameter's type
 /// must name it, or no call could determine it.
-_result_origin_names_into :: (fn(e : &AstExpr, params : &FuncParamsResult, env : &Environment, std_path : &String, out : &mut ArrayList(String), exn : Exception) -> unit)({
+_result_origin_names_into :: (fn(e : &AstExpr, params : &FuncParamsResult, env : &Environment, std_path : &String, out : &mut ArrayList(String)) -> Result(unit, AnyError))({
   if(ast_expr_is_fn_call_of(e, BK_TUPLE, Option(usize).None), {
     r_args := _fn_call_args(e);
     (ri : usize) = usize(0);
     while(ri < r_args.len(), {
-      match(r_args.get_cloned(ri), .Some(ra) => _result_origin_names_into(&ra, params, env, std_path, out, exn), .None => ());
+      match(r_args.get_cloned(ri), .Some(ra) => try(_result_origin_names_into(&ra, params, env, std_path, out)), .None => ());
       ri = (ri + usize(1));
     });
-    return(());
+    return(.Ok(()));
   });
   if(_is_static_origin_spelling(e), {
-    return(());
+    return(.Ok(()));
   });
   r_text := ast_expr_to_string(e);
   if(!ast_expr_is_atom(e) || !is_valid_variable_name(e), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           _origin_error(
@@ -1490,7 +1489,7 @@ _result_origin_names_into :: (fn(e : &AstExpr, params : &FuncParamsResult, env :
           )
         )
       )
-    );
+    ));
   });
   r_name := ast_expr_text(e).*.clone();
   match(
@@ -1499,7 +1498,7 @@ _result_origin_names_into :: (fn(e : &AstExpr, params : &FuncParamsResult, env :
       if(!_names_contain(out, &r_name), {
         out.push(r_name);
       });
-      return(());
+      return(.Ok(()));
     }),
     .None => ()
   );
@@ -1509,7 +1508,7 @@ _result_origin_names_into :: (fn(e : &AstExpr, params : &FuncParamsResult, env :
       params.params.get_cloned(rpi),
       .Some(rp) => if(rp.label == r_name, {
         if(!t_slot_is_borrow(&rp.ty), {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 with_code(
@@ -1522,12 +1521,12 @@ _result_origin_names_into :: (fn(e : &AstExpr, params : &FuncParamsResult, env :
                 )
               )
             )
-          );
+          ));
         });
         if(!_names_contain(out, &r_name), {
           out.push(r_name.clone());
         });
-        return(());
+        return(.Ok(()));
       }),
       .None => ()
     );
@@ -1551,7 +1550,7 @@ _result_origin_names_into :: (fn(e : &AstExpr, params : &FuncParamsResult, env :
         opi = (opi + usize(1));
       });
       if(!named, {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               _origin_error(
@@ -1561,20 +1560,20 @@ _result_origin_names_into :: (fn(e : &AstExpr, params : &FuncParamsResult, env :
               )
             )
           )
-        );
+        ));
       });
       ov.*.set_was_read(true);
       if(!_names_contain(out, &r_name), {
         out.push(r_name);
       });
-      return(());
+      return(.Ok(()));
     }),
     .None => ()
   );
   (rfi : usize) = usize(0);
   while(rfi < params.forall_params.len(), {
     if(match(params.forall_params.get_cloned(rfi), .Some(fp) => (fp.label == r_name), .None => false), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             _origin_error(
@@ -1584,11 +1583,11 @@ _result_origin_names_into :: (fn(e : &AstExpr, params : &FuncParamsResult, env :
             )
           )
         )
-      );
+      ));
     });
     rfi = (rfi + usize(1));
   });
-  exn.throw(
+  return(.Err(
     dyn(
       Box.new(
         _origin_error(
@@ -1598,13 +1597,13 @@ _result_origin_names_into :: (fn(e : &AstExpr, params : &FuncParamsResult, env :
         )
       )
     )
-  );
+  ));
 });
 /// The origin a result type `-> &(T, o)` spells, as an `OriginSet` of names.
-evaluate_result_origin :: (fn(e : &AstExpr, params : &FuncParamsResult, env : &Environment, std_path : &String, exn : Exception) -> TypeValue)({
+evaluate_result_origin :: (fn(e : &AstExpr, params : &FuncParamsResult, env : &Environment, std_path : &String) -> Result(TypeValue, AnyError))({
   names := ArrayList(String).new();
-  _result_origin_names_into(e, params, env, std_path, &mut names, exn);
-  t_origin_named(&shared_list(names))
+  try(_result_origin_names_into(e, params, env, std_path, &mut names));
+  .Ok(t_origin_named(&shared_list(names)))
 });
 /// The origin parameter `name` as an origin value: the set naming it.
 _origin_of_name :: (fn(name : &String) -> TypeValue)({
@@ -1665,17 +1664,16 @@ _get_expr_type :: (
   fn(
     expr : &AstExpr,
     env_mut : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> TypeValue
+    ctx : &mut EvalContext
+  ) -> Result(TypeValue, AnyError)
 )({
-  evaluated := evaluate_expression_raw(expr, env_mut, ctx, exn);
+  evaluated := try(evaluate_expression_raw(expr, env_mut, ctx));
   info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated));
   info := match(
     info_opt,
     .Some(i) => Rc.clone(i),
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -1684,12 +1682,11 @@ _get_expr_type :: (
             )
           )
         )
-      );
-      new_expr_info(env_mut, Rc.new(TypeValueNode.Unit))
+      ))
     }
   );
   if(!is_type_value(&info.value()), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -1698,12 +1695,12 @@ _get_expr_type :: (
           )
         )
       )
-    );
+    ));
   });
   match(
     info.value(),
-    .Some(v) => match(v, Rc(.TypeVal(b)) => Rc.clone(b), _ => Rc.new(TypeValueNode.Unit)),
-    .None => Rc.new(TypeValueNode.Unit)
+    .Some(v) => match(v, Rc(.TypeVal(b)) => .Ok(Rc.clone(b)), _ => .Ok(Rc.new(TypeValueNode.Unit))),
+    .None => .Ok(Rc.new(TypeValueNode.Unit))
   )
 });
 /// Evaluate an expression and update env_mut in-place.
@@ -1712,11 +1709,10 @@ _eval_and_update_env :: (
   fn(
     expr : &AstExpr,
     env_mut : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> Option(TypeValue)
+    ctx : &mut EvalContext
+  ) -> Result(Option(TypeValue), AnyError)
 )({
-  evaluated := evaluate_expression_raw(expr, env_mut, ctx, exn);
+  evaluated := try(evaluate_expression_raw(expr, env_mut, ctx));
   info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated));
   match(
     info_opt,
@@ -1724,17 +1720,17 @@ _eval_and_update_env :: (
       env_adopt(&env_mut.*, &info.env());
       if(
         is_type_value(&info.value()),
-        .Some(
+        .Ok(.Some(
           match(
             info.value(),
             .Some(v) => match(v, Rc(.TypeVal(b)) => Rc.clone(b), _ => Rc.new(TypeValueNode.Unit)),
             .None => Rc.new(TypeValueNode.Unit)
           )
-        ),
-        Option(TypeValue).None
+        )),
+        .Ok(Option(TypeValue).None)
       )
     },
-    .None => Option(TypeValue).None
+    .None => .Ok(Option(TypeValue).None)
   )
 });
 /// Pre-pass helper: tries to evaluate a comptime type expr.
@@ -1747,11 +1743,10 @@ _try_eval_comptime_type :: (
   fn(
     type_expr : &AstExpr,
     env_mut : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> Option(TypeValue)
+    ctx : &mut EvalContext
+  ) -> Result(Option(TypeValue), AnyError)
 )(
-  _eval_and_update_env(type_expr, env_mut, ctx, exn)
+  .Ok(try(_eval_and_update_env(type_expr, env_mut, ctx)))
 );
 /// Helper: true when `expr` is the `...` atom (variadic marker).
 /// Extracted as a module-level function to avoid a double-drop codegen bug where
@@ -2197,7 +2192,7 @@ _bound_insertion_repair :: (fn(sig : &SignatureSource, bound : &String) -> Optio
 /// signature's `where(...)`; the second, the bound now there, gives the binder
 /// the kind `Type`. `.None` repair when the source does not read back.
 throw_bound_in_kind_slot :: (
-  fn(msg : &String, anchor : &Token, op : &Token, label : &String, binder : &String, rhs : &AstExpr, sig : &SignatureSource, exn : Exception) -> unit
+  fn(msg : &String, anchor : &Token, op : &Token, label : &String, binder : &String, rhs : &AstExpr, sig : &SignatureSource) -> Result(unit, AnyError)
 )({
   operand := source_operand_after(op);
   bound_text := match(&operand, .Some(t) => t.0.clone(), .None => ast_expr_to_string(rhs));
@@ -2223,7 +2218,7 @@ throw_bound_in_kind_slot :: (
     .Some(r) => format_error_message_with_repair_at(anchor, msg, &Option(String).None, &r.0, &r.1, &r.2),
     .None => format_error_message(anchor, msg)
   );
-  exn.throw(dyn(Box.new(with_code(&err, E_TRAIT_BOUND_FORM))));
+  return(.Err(dyn(Box.new(with_code(&err, E_TRAIT_BOUND_FORM)))));
 });
 /// `Eq(T)`: the trait constructor `name` applied to `arg` for each of its
 /// `n` parameters, the example a diagnostic shows.
@@ -2244,50 +2239,49 @@ _trait_expr_text :: (fn(e : &AstExpr) -> String)(ast_expr_to_string(e));
 /// `generic(T : (A, B))` (VERDICTS-84 §4, E0624): a tuple whose every
 /// element is a trait, in a binder's kind slot. Returns for any other kind.
 _reject_trait_tuple_kind :: (
-  fn(te : &AstExpr, label : &Option(String), colon_tok : &Option(Token), in_generic : bool, sig : &SignatureSource, env_mut : &Environment, ctx : &mut EvalContext, exn : Exception) -> unit
+  fn(te : &AstExpr, label : &Option(String), colon_tok : &Option(Token), in_generic : bool, sig : &SignatureSource, env_mut : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError)
 )({
   if(!ast_expr_is_fn_call_of(te, BK_TUPLE, Option(usize).None), {
-    return(());
+    return(.Ok(()));
   });
   elems := _fn_call_args(te);
   if(elems.len() == usize(0), {
-    return(());
+    return(.Ok(()));
   });
   (k : usize) = usize(0);
   while(k < elems.len(), k = (k + usize(1)), {
-    all_traits := match(_eval_and_update_env(&elems(k), env_mut, ctx, exn), .Some(t) => is_trait_type(&t), .None => false);
+    all_traits := match(try(_eval_and_update_env(&elems(k), env_mut, ctx)), .Some(t) => is_trait_type(&t), .None => false);
     if(!all_traits, {
-      return(());
+      return(.Ok(()));
     });
   });
-  op := match(colon_tok, .Some(t) => Rc.clone(t.*), .None => return(()));
+  op := match(colon_tok, .Some(t) => Rc.clone(t.*), .None => return(.Ok(())));
   l := match(label, .Some(s) => s.clone(), .None => String.from("?"));
   text := match(source_operand_after(&op), .Some(t) => t.0.clone(), .None => ast_expr_to_string(te));
-  throw_bound_in_kind_slot(
+  try(throw_bound_in_kind_slot(
     &`\`${text}\` is a tuple of traits, not a kind. Write \`${_kind_binder_spelling(&l, in_generic)}\` and the bound \`where(${l} <: ${text})\`.`,
     &ast_expr_first_token(te),
     &op,
     &l,
     &l,
     te,
-    sig,
-    exn
-  );
-});
+    sig
+  ));
+ .Ok(()) });
 /// A trait constructor where a kind or a type is read: `generic(T : Eq)` is
 /// E0624, `a : Eq` E0625 (VERDICTS-84 §4). The constructor's arguments are
 /// the author's, so no repair. Returns when `te` is not a trait constructor.
 _reject_trait_constructor_as_type :: (
-  fn(te : &AstExpr, label : &Option(String), is_binder : bool, in_generic : bool, env_mut : &Environment, ctx : &mut EvalContext, exn : Exception) -> unit
+  fn(te : &AstExpr, label : &Option(String), is_binder : bool, in_generic : bool, env_mut : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError)
 )({
-  evaluated := evaluate_expression_raw(te, env_mut, ctx, exn);
-  info := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)), .Some(i) => Rc.clone(i), .None => return(()));
-  params := match(trait_constructor_params_of(&info.value(), &info.ty()), .Some(ps) => ps, .None => return(()));
+  evaluated := try(evaluate_expression_raw(te, env_mut, ctx));
+  info := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)), .Some(i) => Rc.clone(i), .None => return(.Ok(())));
+  params := match(trait_constructor_params_of(&info.value(), &info.ty()), .Some(ps) => ps, .None => return(.Ok(())));
   name := _trait_expr_text(te);
   l := match(label, .Some(s) => s.clone(), .None => String.from("?"));
   applied := trait_constructor_spelling(&name, &params);
   if(is_binder, {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           with_code(
@@ -2299,26 +2293,26 @@ _reject_trait_constructor_as_type :: (
           )
         )
       )
-    );
+    ));
   });
-  exn.throw(dyn(Box.new(trait_as_value_type_error(&ast_expr_first_token(te), &applied, &`the parameter \`${l}\``))));
+  return(.Err(dyn(Box.new(trait_as_value_type_error(&ast_expr_first_token(te), &applied, &`the parameter \`${l}\``)))));
 });
 // ---------------------------------------------------------------------------
 // evaluate_function_parameter
 // ---------------------------------------------------------------------------
 /// `imm(x)` / `mut(x)` / `inout(x)` / `own(x)` on a parameter label: the
 /// deleted spellings of `x : &T` / `x : &mut T` / `sink(x)`, E0009.
-_reject_old_param_mode :: (fn(e : &AstExpr, exn : Exception) -> unit)(reject_old_mode_spelling(e, exn));
+_reject_old_param_mode :: (fn(e : &AstExpr) -> Result(unit, AnyError))(.Ok(try(reject_old_mode_spelling(e))));
 /// `-> imm(T)` / `-> mut(T)` in a result slot: E0009 for the deleted mode
 /// words. `imm` is an ordinary identifier, so `imm(T)` is the deleted word
 /// only while no binding named `imm` is visible (a user type function may
 /// carry the name); `mut` is reserved.
-_reject_old_result_mode :: (fn(e : &AstExpr, env : &Environment, exn : Exception) -> unit)({
+_reject_old_result_mode :: (fn(e : &AstExpr, env : &Environment) -> Result(unit, AnyError))({
   if(ast_expr_is_fn_call_of(e, "imm", Option(usize).Some(usize(1))) && (get_variables_from_env(env, String.from("imm")).len() > usize(0)), {
-    return(());
+    return(.Ok(()));
   });
-  reject_old_mode_spelling(e, exn);
-});
+  try(reject_old_mode_spelling(e));
+ .Ok(()) });
 /// A borrow in a result slot: the internal `__yo_mut(T)` / `__yo_imm(T)`,
 /// which `-> &mut T` / `-> &T` are rewritten to at parse time (decision 42).
 /// It makes the function a projection (decision 24).
@@ -2338,9 +2332,8 @@ evaluate_function_parameter :: (
     is_parameter_comptime_by_default : bool,
     allow_shadowing : bool,
     sig : &SignatureSource,
-    in_generic : bool,
-    exn : Exception
-  ) -> FuncParam
+    in_generic : bool
+  ) -> Result(FuncParam, AnyError)
 )({
   (label : Option(String)) = Option(String).None;
   (is_compile_time_only : bool) = is_parameter_comptime_by_default;
@@ -2371,7 +2364,7 @@ evaluate_function_parameter :: (
       assigned_value_expr = .Some(match(_fn_call_args(&expr_mut).get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr()));
       expr_mut = match(_fn_call_args(&expr_mut).get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
     }, {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -2380,12 +2373,12 @@ evaluate_function_parameter :: (
             )
           )
         )
-      );
+      ));
     });
   });
   // Disallow ":=" in parameter lists
   if(ast_expr_is_fn_call_of(&expr_mut, ":=", .Some(usize(2))), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -2394,7 +2387,7 @@ evaluate_function_parameter :: (
           )
         )
       )
-    );
+    ));
   });
   // Handle default value: (x: i32) ?= 13
   if(ast_expr_is_fn_call_of(&expr_mut, "?=", .Some(usize(2))), {
@@ -2429,7 +2422,7 @@ evaluate_function_parameter :: (
     `Expected an explicit type annotation for function parameter. Use "(name : Type)".`
   );
   if(type_expr.is_none(), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -2438,7 +2431,7 @@ evaluate_function_parameter :: (
           )
         )
       )
-    );
+    ));
   });
   // Process label expression modifiers: comptime, own, quote
   match(
@@ -2448,7 +2441,7 @@ evaluate_function_parameter :: (
       // comptime modifier
       if(ast_expr_is_fn_call_of(&lhs_mut, BK_COMPTIME, Option(usize).None), {
         if(is_parameter_comptime_by_default, {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -2457,12 +2450,12 @@ evaluate_function_parameter :: (
                 )
               )
             )
-          );
+          ));
         });
         is_compile_time_only = true;
         c_args := _fn_call_args(&lhs_mut);
         if(!(c_args.len() == usize(1)), {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -2471,7 +2464,7 @@ evaluate_function_parameter :: (
                 )
               )
             )
-          );
+          ));
         });
         lhs_mut = match(c_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
       });
@@ -2481,13 +2474,13 @@ evaluate_function_parameter :: (
       // falls through to the trailing "Expected identifier" rejection.
       // `own(x)` and `inout(x)`, the deleted spellings of `sink(x)` and
       // `mut(x)`, are rejected naming the new word at every wrapper level.
-      _reject_old_param_mode(&lhs_mut, exn);
+      try(_reject_old_param_mode(&lhs_mut));
       if(ast_expr_is_fn_call_of(&lhs_mut, "sink", Option(usize).None), {
         is_owning_rc_value = true;
         is_sink_param = true;
         o_args := _fn_call_args(&lhs_mut);
         if(!(o_args.len() == usize(1)), {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -2496,11 +2489,11 @@ evaluate_function_parameter :: (
                 )
               )
             )
-          );
+          ));
         });
         lhs_mut = match(o_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
       });
-      _reject_old_param_mode(&lhs_mut, exn);
+      try(_reject_old_param_mode(&lhs_mut));
       // `imm(x)` (plans/reference/VALUES_AND_OWNERSHIP.md decision 30, V3b Generation A):
       // a read-only borrow, which is exactly what a plain parameter means
       // today, so the wrapper is stripped and sets no flag. `fn(x : &T)`
@@ -2509,12 +2502,12 @@ evaluate_function_parameter :: (
       if(ast_expr_is_fn_call_of(&lhs_mut, BK_IMM, Option(usize).None), {
         m_args := _fn_call_args(&lhs_mut);
         if(!(m_args.len() == usize(1)), {
-          exn.throw(
+          return(.Err(
             dyn(Box.new(format_error_message(ast_expr_token(&lhs_mut), `Expected one argument for "imm", got ${m_args.len()}`)))
-          );
+          ));
         });
         if(is_owning_rc_value, {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -2523,12 +2516,12 @@ evaluate_function_parameter :: (
                 )
               )
             )
-          );
+          ));
         });
         lhs_mut = match(m_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
         has_imm_wrapper = true;
         if(ast_expr_is_inout_mode_call(&lhs_mut, Option(usize).None), {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -2537,21 +2530,21 @@ evaluate_function_parameter :: (
                 )
               )
             )
-          );
+          ));
         });
       });
-      _reject_old_param_mode(&lhs_mut, exn);
+      try(_reject_old_param_mode(&lhs_mut));
       // `mut(x)` — strip the wrapper and record the `ref` flag (consumed
       // into the parameter's `&mut T` slot for the flow-soundness check).
       if(ast_expr_is_inout_mode_call(&lhs_mut, Option(usize).None), {
         r_args := _fn_call_args(&lhs_mut);
         if(!(r_args.len() == usize(1)), {
-          exn.throw(
+          return(.Err(
             dyn(Box.new(format_error_message(ast_expr_token(&lhs_mut), `Expected one argument for "mut", got ${r_args.len()}`)))
-          );
+          ));
         });
         if(is_owning_rc_value, {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -2560,14 +2553,14 @@ evaluate_function_parameter :: (
                 )
               )
             )
-          );
+          ));
         });
         if(is_parameter_comptime_by_default, {
           // generic/using params are erased at runtime; they have no callee-
           // side binding for inout to refer to. comptime(inout(...)) is
           // permitted (sets is_compile_time_only above), but generic(inout(...))
           // makes no sense.
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -2576,7 +2569,7 @@ evaluate_function_parameter :: (
                 )
               )
             )
-          );
+          ));
         });
         is_param_ref = true;
         lhs_mut = match(r_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
@@ -2586,7 +2579,7 @@ evaluate_function_parameter :: (
         is_quote = true;
         q_args := _fn_call_args(&lhs_mut);
         if(!(q_args.len() == usize(1)), {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -2595,10 +2588,10 @@ evaluate_function_parameter :: (
                 )
               )
             )
-          );
+          ));
         });
         if(is_compile_time_only, {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -2607,13 +2600,13 @@ evaluate_function_parameter :: (
                 )
               )
             )
-          );
+          ));
         });
         is_compile_time_only = true;
         lhs_mut = match(q_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
       });
       if(!ast_expr_is_atom(&lhs_mut) || !is_valid_variable_name(&lhs_mut), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -2622,9 +2615,9 @@ evaluate_function_parameter :: (
               )
             )
           )
-        );
+        ));
       });
-      reject_reserved_binder(ast_expr_token(&lhs_mut), ctx, exn);
+      try(reject_reserved_binder(ast_expr_token(&lhs_mut), ctx));
       label = .Some(ast_expr_text(&lhs_mut).*.clone());
       label_expr = .Some(lhs_mut);
     },
@@ -2639,22 +2632,21 @@ evaluate_function_parameter :: (
       b_rhs := b_sides(usize(1)).clone();
       b_op := ast_expr_token(&bte);
       b_text := match(source_operand_after(&b_op), .Some(t) => t.0.clone(), .None => ast_expr_to_string(&b_rhs));
-      throw_bound_in_kind_slot(
+      try(throw_bound_in_kind_slot(
         &`A bound is written in \`where(...)\`, not in the binder: write \`${_kind_binder_spelling(&b_label, in_generic)}\` and the bound \`where(${b_label} <: ${b_text})\`.`,
         &b_op,
         &b_op,
         &b_label,
         &b_label,
         &b_rhs,
-        sig,
-        exn
-      );
+        sig
+      ));
     }),
     .None => ()
   );
   // A label is required
   if(label.is_none(), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -2663,11 +2655,11 @@ evaluate_function_parameter :: (
           )
         )
       )
-    );
+    ));
   });
   // Disallow "Self" as label
   if(match(&label, .Some(l) => (l.* == "Self"), .None => false), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -2676,7 +2668,7 @@ evaluate_function_parameter :: (
           )
         )
       )
-    );
+    ));
   });
   // `x : &(T, o)` / `x : &mut(T, o)` (decision 43 step 2, N1a): the
   // two-argument sigil as the whole type of an unwrapped label is the
@@ -2702,7 +2694,7 @@ evaluate_function_parameter :: (
       match(
         so_phase,
         .Some(sp) => {
-          exn.throw(dyn(Box.new(format_error_message(ast_expr_token(&so_te), `\`${ast_expr_to_string(&so_te)}\` cannot be this parameter's type: ${sp}.`))));
+          return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&so_te), `\`${ast_expr_to_string(&so_te)}\` cannot be this parameter's type: ${sp}.`)))));
         },
         .None => ()
       );
@@ -2722,9 +2714,9 @@ evaluate_function_parameter :: (
   match(
     assigned_value_expr,
     .Some(ave) => {
-      av_ty_opt := _eval_and_update_env(&ave, env_mut, ctx, exn);
+      av_ty_opt := try(_eval_and_update_env(&ave, env_mut, ctx));
       if(av_ty_opt.is_none(), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -2733,12 +2725,12 @@ evaluate_function_parameter :: (
               )
             )
           )
-        );
+        ));
       });
       param_type = .Some(t_type());
       assigned_value = .Some(create_type_value(match(av_ty_opt, .Some(t) => Rc.clone(t), .None => Rc.new(TypeValueNode.Unit))));
       if(!is_compile_time_only, {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -2747,7 +2739,7 @@ evaluate_function_parameter :: (
               )
             )
           )
-        );
+        ));
       });
     },
     .None => ()
@@ -2764,12 +2756,12 @@ evaluate_function_parameter :: (
       // `generic(T : (A, B))`: a tuple of traits in the kind slot. A tuple
       // value cannot hold types, so this is read before evaluating it.
       if((is_compile_time_only && !is_parameter_comptime_by_default) || in_generic, {
-        _reject_trait_tuple_kind(&te, &label, &colon_tok, in_generic, sig, env_mut, ctx, exn);
+        try(_reject_trait_tuple_kind(&te, &label, &colon_tok, in_generic, sig, env_mut, ctx));
       });
-      ty_opt := _eval_and_update_env(&te, env_mut, ctx, exn);
+      ty_opt := try(_eval_and_update_env(&te, env_mut, ctx));
       if(ty_opt.is_none(), {
-        _reject_trait_constructor_as_type(&te, &label, (is_compile_time_only && !is_parameter_comptime_by_default) || in_generic, in_generic, env_mut, ctx, exn);
-        exn.throw(
+        try(_reject_trait_constructor_as_type(&te, &label, (is_compile_time_only && !is_parameter_comptime_by_default) || in_generic, in_generic, env_mut, ctx));
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -2778,7 +2770,7 @@ evaluate_function_parameter :: (
               )
             )
           )
-        );
+        ));
       });
       param_type = .Some(match(ty_opt, .Some(t) => Rc.clone(t), .None => Rc.new(TypeValueNode.Unit)));
     }),
@@ -2805,7 +2797,7 @@ evaluate_function_parameter :: (
         .Some(pt) => Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(Rc.clone(pt), Rc.clone(env_mut))),
         .None => saved_expected.clone()
       );
-      evaluated_dve := evaluate_expression_raw(&dve, env_mut, ctx, exn);
+      evaluated_dve := try(evaluate_expression_raw(&dve, env_mut, ctx));
       ctx.expected_type = saved_expected;
       info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_dve));
       match(
@@ -2834,7 +2826,7 @@ evaluate_function_parameter :: (
               // A comptime parameter's placeholder (`?= Lhs`) is
               // not runtime-only and stays legal: the call site decides it.
               if(is_runtime_only_unknown_val(&_dv_val), {
-                exn.throw(dyn(Box.new(_param_default_not_comptime_error(&label, &param_type, &dv_ty, &dve))));
+                return(.Err(dyn(Box.new(_param_default_not_comptime_error(&label, &param_type, &dv_ty, &dve)))));
               });
               match(
                 param_type.clone(),
@@ -2849,7 +2841,7 @@ evaluate_function_parameter :: (
                   // `where` constraints, exactly like an explicitly passed
                   // argument.
                   if(!type_contains_some_type(&pt) && !are_types_compatible(&dv_ty, &pt), {
-                    exn.throw(
+                    return(.Err(
                       dyn(
                         Box.new(
                           format_error_message(
@@ -2858,18 +2850,18 @@ evaluate_function_parameter :: (
                           )
                         )
                       )
-                    );
+                    ));
                   });
                 }
               );
             },
             .None => {
-              exn.throw(dyn(Box.new(_param_default_not_comptime_error(&label, &param_type, &dv_ty, &dve))));
+              return(.Err(dyn(Box.new(_param_default_not_comptime_error(&label, &param_type, &dv_ty, &dve)))));
             }
           );
         },
         .None => {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -2878,7 +2870,7 @@ evaluate_function_parameter :: (
                 )
               )
             )
-          );
+          ));
         }
       );
     },
@@ -2889,7 +2881,7 @@ evaluate_function_parameter :: (
     param_type,
     .Some(pt) => Rc.clone(pt),
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -2898,8 +2890,7 @@ evaluate_function_parameter :: (
             )
           )
         )
-      );
-      Rc.new(TypeValueNode.Unit)
+      ))
     }
   );
   // Raw-view naming gate (plans/archive/SLICE_REWORK.md): a SAFE file may not
@@ -2909,7 +2900,7 @@ evaluate_function_parameter :: (
   if(!ctx.unsafe_context &&
     !is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(expr).*.module_path.*.clone())) &&
       parameter_type_contains_raw_ptr(&final_param_type), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -2918,7 +2909,7 @@ evaluate_function_parameter :: (
           )
         )
       )
-    );
+    ));
   });
   // `Origin` is a kind a signature declares in `generic(...)` (decision 43
   // step 2), or a type constructor declares as `comptime(p) : Origin`
@@ -2928,12 +2919,12 @@ evaluate_function_parameter :: (
   // A by-value parameter holds its value (decision 49, E0619); an unsized
   // type is taken behind a reference (`x : &T`).
   if(!is_compile_time_only && !is_parameter_comptime_by_default && !is_param_ref && !has_imm_wrapper && !t_slot_is_borrow(&final_param_type) && !type_is_sized(&final_param_type), {
-    exn.throw(dyn(Box.new(unsized_by_value_error(&final_param_type, &`the by-value parameter \`${match(&label, .Some(l) => l.clone(), .None => String.from("?"))}\``, &Option(String).None, &match(type_expr.clone(), .Some(e) => ast_expr_token(&e), .None => ast_expr_token(expr))))));
+    return(.Err(dyn(Box.new(unsized_by_value_error(&final_param_type, &`the by-value parameter \`${match(&label, .Some(l) => l.clone(), .None => String.from("?"))}\``, &Option(String).None, &match(type_expr.clone(), .Some(e) => ast_expr_token(&e), .None => ast_expr_token(expr)))))));
   });
   // `?Sized` is a binder's kind (decision 49): only a `generic(...)` binder
   // or a type constructor's `comptime(V)` has one.
   if(is_maybe_sized_kind(&final_param_type) && !is_parameter_comptime_by_default && !is_compile_time_only, {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -2942,10 +2933,10 @@ evaluate_function_parameter :: (
           )
         )
       )
-    );
+    ));
   });
   if(is_origin_kind(&final_param_type) && !is_parameter_comptime_by_default && !is_compile_time_only, {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -2954,7 +2945,7 @@ evaluate_function_parameter :: (
           )
         )
       )
-    );
+    ));
   });
   // A bare trait in the slot (VERDICTS-84 §4): a binder's kind is E0624,
   // a value's type E0625.
@@ -2965,27 +2956,26 @@ evaluate_function_parameter :: (
     if((is_compile_time_only && !is_parameter_comptime_by_default) || in_generic, {
       match(
         &colon_tok,
-        .Some(ct) => throw_bound_in_kind_slot(
+        .Some(ct) => try(throw_bound_in_kind_slot(
           &`\`${bt_text}\` is a trait, not a kind. Write \`${_kind_binder_spelling(&bt_label, in_generic)}\` and the bound \`where(${bt_label} <: ${bt_text})\`.`,
           &ast_expr_first_token(&bt_te),
           ct,
           &bt_label,
           &bt_label,
           &bt_te,
-          sig,
-          exn
-        ),
+          sig
+        )),
         .None => ()
       );
     });
     what := cond(is_parameter_comptime_by_default => `the implicit parameter \`${bt_label}\``, true => `the parameter \`${bt_label}\``);
-    exn.throw(dyn(Box.new(trait_as_value_type_error(&ast_expr_first_token(&bt_te), &bt_text, &what))));
+    return(.Err(dyn(Box.new(trait_as_value_type_error(&ast_expr_first_token(&bt_te), &bt_text, &what)))));
   });
   // Validate comptime + type compatibility
   if(is_compile_time_only &&
     !type_contains_some_type(&final_param_type) &&
       type_prohibits_comptime_modifier(&final_param_type), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -2994,10 +2984,10 @@ evaluate_function_parameter :: (
           )
         )
       )
-    );
+    ));
   });
   if(!is_compile_time_only && type_requires_comptime_modifier(&final_param_type), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -3006,7 +2996,7 @@ evaluate_function_parameter :: (
           )
         )
       )
-    );
+    ));
   });
   // Validate runtime function parameters with generic function types
   if(!is_compile_time_only && is_function_type(&final_param_type), {
@@ -3016,7 +3006,7 @@ evaluate_function_parameter :: (
       _ => false
     );
     if(has_forall, {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -3025,7 +3015,7 @@ evaluate_function_parameter :: (
             )
           )
         )
-      );
+      ));
     });
   });
   // A runtime parameter of a bare function TYPE mentioning an opaque
@@ -3038,7 +3028,7 @@ evaluate_function_parameter :: (
     match(
       fn_type_unrepresentable_impl(&final_param_type),
       .Some(fpi_impl) => {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message_with_help(
@@ -3048,7 +3038,7 @@ evaluate_function_parameter :: (
               )
             )
           )
-        );
+        ));
       },
       .None => ()
     );
@@ -3057,7 +3047,7 @@ evaluate_function_parameter :: (
   if(is_quote &&
     !is_expr_type(&final_param_type) &&
       !is_expr_list_type(&final_param_type), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -3066,17 +3056,17 @@ evaluate_function_parameter :: (
           )
         )
       )
-    );
+    ));
   });
   // Prohibit void type as parameter type
   if(!ctx.is_unsafe_function_type, {
-    prohibit_void_type(&final_param_type, match(type_expr.clone(), .Some(e) => ast_expr_token(&e), .None => ast_expr_token(expr)), exn);
+    try(prohibit_void_type(&final_param_type, match(type_expr.clone(), .Some(e) => ast_expr_token(&e), .None => ast_expr_token(expr))));
   });
   // The spelled origin of `x : &(T, o)`, kind-directed (an error unless `o`
   // names declared origin parameters).
   (spelled_origin : Option(TypeValue)) = match(
     spelled_origin_expr,
-    .Some(soe) => Option(TypeValue).Some(evaluate_param_origin(&soe, env_mut, ctx, exn)),
+    .Some(soe) => Option(TypeValue).Some(try(evaluate_param_origin(&soe, env_mut, ctx))),
     .None => Option(TypeValue).None
   );
   label_str := match(label, .Some(l) => l, .None => String.from("?"));
@@ -3135,7 +3125,7 @@ evaluate_function_parameter :: (
       existing_vars.get_cloned(n_existing - usize(1)),
       .Some(x) => x,
       .None => return(
-        FuncParam(
+        .Ok(FuncParam(
           label_str,
           _param_slot(&final_param_type, is_param_ref, is_owning_rc_value, is_parameter_comptime_by_default, &spelled_origin, &type_expr),
           is_compile_time_only,
@@ -3144,7 +3134,7 @@ evaluate_function_parameter :: (
           captured_default_value,
           default_value_expr,
           type_expr
-        )
+        ))
       )
     );
     top_frame_level := (env_mut.frames_len() - usize(1));
@@ -3323,7 +3313,7 @@ evaluate_function_parameter :: (
     },
     .None => ()
   );
-  FuncParam(
+  .Ok(FuncParam(
     label_str,
     _param_slot(&actual_param_type, is_param_ref, is_owning_rc_value, is_parameter_comptime_by_default, &spelled_origin, &type_expr),
     is_compile_time_only,
@@ -3334,7 +3324,7 @@ evaluate_function_parameter :: (
     type_expr,
     assigned_value,
     is_sink_param
-  )
+  ))
 });
 /// The E0602 text for a concrete type that fails a where-clause bound. When
 /// the type does implement the trait but an associated-type binding differs
@@ -3375,9 +3365,8 @@ validate_concrete_type_constraints :: (
     rhs_expr : &AstExpr,
     constraint_expr : &AstExpr,
     env_mut : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> unit
+    ctx : &mut EvalContext
+  ) -> Result(unit, AnyError)
 )({
   // Collect (trait_expr, is_negated) pairs.
   // Tuple form: (Trait1, Trait2, ...) or single: Trait / !(Trait)
@@ -3392,7 +3381,7 @@ validate_concrete_type_constraints :: (
         .Some(a) => a,
         .None => {
           i = (i + usize(1));
-          return(());
+          return(.Ok(()));
         }
       );
       if(ast_expr_is_fn_call_of(&arg, "!", .Some(usize(1))), {
@@ -3423,18 +3412,18 @@ validate_concrete_type_constraints :: (
       .Some(e) => e,
       .None => {
         j = (j + usize(1));
-        return(());
+        return(.Ok(()));
       }
     );
     (negated : bool) = match(trait_negated.get(j), .Some(b) => b, .None => false);
-    evaled_t := evaluate_expression_raw(&t_expr, env_mut, ctx, exn);
+    evaled_t := try(evaluate_expression_raw(&t_expr, env_mut, ctx));
     info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaled_t));
     evaled_t;
     info := match(
       info_opt,
       .Some(i) => Rc.clone(i),
       .None => {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -3443,18 +3432,17 @@ validate_concrete_type_constraints :: (
               )
             )
           )
-        );
-        new_expr_info(env_mut, t_unit())
+        ))
       }
     );
     env_adopt(&env_mut.*, &info.env());
-    throw_if_bound_rhs_is_not_a_trait(&t_expr, &info.value(), &info.ty(), &_bound_lhs_text(constraint_expr, concrete_type), exn);
+    try(throw_if_bound_rhs_is_not_a_trait(&t_expr, &info.value(), &info.ty(), &_bound_lhs_text(constraint_expr, concrete_type)));
     if(is_type_value(&info.value()), {
       tv := match(
         info.value(),
         .Some(Rc(.TypeVal(b))) => Rc.clone(b),
         .Some(_) => {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -3463,11 +3451,10 @@ validate_concrete_type_constraints :: (
                 )
               )
             )
-          );
-          return(());
+          ))
         },
         .None => {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -3476,12 +3463,11 @@ validate_concrete_type_constraints :: (
                 )
               )
             )
-          );
-          return(());
+          ))
         }
       );
       if(!is_trait_type(&tv), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -3490,7 +3476,7 @@ validate_concrete_type_constraints :: (
               )
             )
           )
-        );
+        ));
       });
       // Rules D4 + D1: a FUNCTION type holds `Send`/`Acyclic` only through
       // its values (what a closure captures, what its code reaches); when
@@ -3502,7 +3488,7 @@ validate_concrete_type_constraints :: (
             match(
               fvm,
               .Some(fvm_o) => {
-                exn.throw(
+                return(.Err(
                   dyn(
                     Box.new(
                       format_error_message(
@@ -3511,7 +3497,7 @@ validate_concrete_type_constraints :: (
                       )
                     )
                   )
-                );
+                ));
               },
               .None => ()
             );
@@ -3537,7 +3523,7 @@ validate_concrete_type_constraints :: (
             tc_res = type_implements_trait(concrete_type, &tv, env_mut);
           },
           .Error({ msg : wc_force_msg }) => {
-            exn.throw(dyn(Box.new(wc_force_msg)));
+            return(.Err(dyn(Box.new(wc_force_msg))));
           },
           .NoneForced => ()
         );
@@ -3546,7 +3532,7 @@ validate_concrete_type_constraints :: (
       env_mut.set_frames(Rc.clone(tc_res.env.frames()));
       if(negated, {
         if(implemented, {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -3555,7 +3541,7 @@ validate_concrete_type_constraints :: (
                 )
               )
             )
-          );
+          ));
         });
       }, {
         // A type an instantiation carries a type variable in — through a
@@ -3575,13 +3561,13 @@ validate_concrete_type_constraints :: (
           // An `Escapable` bound is E0909 (decision 43, O10).
           if(is_escapable_trait(&tv, env_mut), {
             esc_lhs := match(_fn_call_args(constraint_expr).get_cloned(usize(0)), .Some(l) => ast_expr_to_string(&l), .None => type_to_string(concrete_type));
-            exn.throw(dyn(Box.new(escapable_bound_error(concrete_type, &esc_lhs, ast_expr_token(constraint_expr)))));
+            return(.Err(dyn(Box.new(escapable_bound_error(concrete_type, &esc_lhs, ast_expr_token(constraint_expr))))));
           });
-          exn.throw(dyn(Box.new(format_error_message(ast_expr_token(constraint_expr), _unmet_trait_message(concrete_type, &tv, env_mut)))));
+          return(.Err(dyn(Box.new(format_error_message(ast_expr_token(constraint_expr), _unmet_trait_message(concrete_type, &tv, env_mut))))));
         });
       });
     }, {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -3590,11 +3576,11 @@ validate_concrete_type_constraints :: (
             )
           )
         )
-      );
+      ));
     });
     j = (j + usize(1));
   });
-});
+ .Ok(()) });
 /// The left side of the bound `constraint_expr` as written, for a
 /// diagnostic about its right side; the concrete type when it is not a call.
 _bound_lhs_text :: (fn(constraint_expr : &AstExpr, concrete_type : &TypeValue) -> String)(
@@ -3612,9 +3598,8 @@ apply_single_trait_constraint :: (
     trait_expr : &AstExpr,
     original_constraint_expr : &AstExpr,
     env_mut : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> bool
+    ctx : &mut EvalContext
+  ) -> Result(bool, AnyError)
 )({
   // Check if trait expression is negated: !(Trait)
   (is_negated : bool) = false;
@@ -3633,9 +3618,9 @@ apply_single_trait_constraint :: (
     var_name := ast_expr_text(lhs_expr).*.clone();
     existing_vars := get_variables_from_env(env_mut, &var_name);
     if(existing_vars.len() == usize(0), {
-      return(false);
+      return(.Ok(false));
     });
-    last_var := match(existing_vars.last_cloned(), .Some(v) => v, .None => return(false));
+    last_var := match(existing_vars.last_cloned(), .Some(v) => v, .None => return(.Ok(false)));
     match(
       last_var.*.value().get(usize(0)),
       .Some(ev) => {
@@ -3648,33 +3633,33 @@ apply_single_trait_constraint :: (
               // Concrete type — validate constraint using validate_concrete_type_constraints.
               // Use outer exn directly (hard failure) — the given/using soft-failure pattern
               // generates incomplete C calls (missing exn__throw argument).
-              validate_concrete_type_constraints(&b, &unwrapped_trait_expr, original_constraint_expr, env_mut, ctx, exn);
-              return(true);
+              try(validate_concrete_type_constraints(&b, &unwrapped_trait_expr, original_constraint_expr, env_mut, ctx));
+              return(.Ok(true));
             });
           },
           _ => {
-            return(false);
+            return(.Ok(false));
           }
         );
       },
       .None => {
-        return(false);
+        return(.Ok(false));
       }
     );
   }, {
     // Evaluate LHS expression
     (lhs_ty : TypeValue) = Rc.new(TypeValueNode.Unit);
-    evaluated := evaluate_expression_raw(lhs_expr, env_mut, ctx, exn);
+    evaluated := try(evaluate_expression_raw(lhs_expr, env_mut, ctx));
     info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated));
     info := match(
       info_opt,
       .Some(i) => Rc.clone(i),
       .None => {
-        return(false);
+        return(.Ok(false));
       }
     );
     if(!is_type_value(&info.value()), {
-      return(false);
+      return(.Ok(false));
     });
     env_adopt(&env_mut.*, &info.env());
     lhs_ty = match(info.value(), .Some(v) => match(v, Rc(.TypeVal(b)) => Rc.clone(b), _ => Rc.new(TypeValueNode.Unit)), .None => Rc.new(TypeValueNode.Unit));
@@ -3682,36 +3667,36 @@ apply_single_trait_constraint :: (
       some_ty_opt = .Some(lhs_ty);
     }, {
       // Concrete type — use outer exn (hard failure)
-      validate_concrete_type_constraints(&lhs_ty, &unwrapped_trait_expr, original_constraint_expr, env_mut, ctx, exn);
-      return(true);
+      try(validate_concrete_type_constraints(&lhs_ty, &unwrapped_trait_expr, original_constraint_expr, env_mut, ctx));
+      return(.Ok(true));
     });
   });
   some_ty := match(
     some_ty_opt,
     .Some(t) => Rc.clone(t),
     .None => {
-      return(false);
+      return(.Ok(false));
     }
   );
   // Evaluate trait expression (unwrapped)
   (trait_ty : TypeValue) = Rc.new(TypeValueNode.Unit);
-  evaluated_rhs := evaluate_expression_raw(&unwrapped_trait_expr, env_mut, ctx, exn);
+  evaluated_rhs := try(evaluate_expression_raw(&unwrapped_trait_expr, env_mut, ctx));
   info_rhs_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_rhs));
   info_rhs := match(
     info_rhs_opt,
     .Some(i) => Rc.clone(i),
     .None => {
-      return(false);
+      return(.Ok(false));
     }
   );
-  throw_if_bound_rhs_is_not_a_trait(&unwrapped_trait_expr, &info_rhs.value(), &info_rhs.ty(), &ast_expr_to_string(lhs_expr), exn);
+  try(throw_if_bound_rhs_is_not_a_trait(&unwrapped_trait_expr, &info_rhs.value(), &info_rhs.ty(), &ast_expr_to_string(lhs_expr)));
   if(!is_type_value(&info_rhs.value()), {
-    return(false);
+    return(.Ok(false));
   });
   env_adopt(&env_mut.*, &info_rhs.env());
   trait_ty = match(info_rhs.value(), .Some(v) => match(v, Rc(.TypeVal(b)) => Rc.clone(b), _ => Rc.new(TypeValueNode.Unit)), .None => Rc.new(TypeValueNode.Unit));
   if(!is_trait_type(&trait_ty), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -3720,11 +3705,11 @@ apply_single_trait_constraint :: (
           )
         )
       )
-    );
+    ));
   });
   // Check that the trait does not already have a receiver type
   if(_trait_has_receiver(&trait_ty), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -3733,7 +3718,7 @@ apply_single_trait_constraint :: (
           )
         )
       )
-    );
+    ));
   });
   // Rules D4 + D1: a generic parameter instantiated with a FUNCTION's type
   // binds that closure's `Impl(Fn...)` SomeT (or its `fn(...)` type), and a
@@ -3751,7 +3736,7 @@ apply_single_trait_constraint :: (
         match(
           fvm,
           .Some(fvm_o) => {
-            exn.throw(
+            return(.Err(
               dyn(
                 Box.new(
                   format_error_message(
@@ -3760,7 +3745,7 @@ apply_single_trait_constraint :: (
                   )
                 )
               )
-            );
+            ));
           },
           .None => ()
         );
@@ -3777,7 +3762,7 @@ apply_single_trait_constraint :: (
   if(!fvm_judged, {
     _add_where_clause_constraint(&some_ty, &trait_ty, is_negated);
   });
-  true
+  .Ok(true)
 });
 // ---------------------------------------------------------------------------
 // parse_where_clause_constraints
@@ -3790,9 +3775,8 @@ parse_where_clause_constraints :: (
     constraint_exprs : &ArrayList(AstExpr),
     env_mut : &Environment,
     ctx : &mut EvalContext,
-    collect_pending : bool,
-    exn : Exception
-  ) -> ArrayList(PendingConstraint)
+    collect_pending : bool
+  ) -> Result(ArrayList(PendingConstraint), AnyError)
 )({
   pending_traits := ArrayList(PendingConstraint).new();
   (ci : usize) = usize(0);
@@ -3807,7 +3791,7 @@ parse_where_clause_constraints :: (
     );
     ci = (ci + usize(1));
     if(!ast_expr_is_fn_call_of(&constraint_expr, "<:", .Some(usize(2))), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -3816,7 +3800,7 @@ parse_where_clause_constraints :: (
             )
           )
         )
-      );
+      ));
     });
     c_args := _fn_call_args(&constraint_expr);
     lhs_expr := match(c_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
@@ -3833,7 +3817,7 @@ parse_where_clause_constraints :: (
       var_name := ast_expr_text(&lhs_expr).*.clone();
       existing_vars := get_variables_from_env(env_mut, &var_name);
       if(existing_vars.len() > usize(0), {
-        last_v := match(existing_vars.last_cloned(), .Some(v) => v, .None => return(pending_traits));
+        last_v := match(existing_vars.last_cloned(), .Some(v) => v, .None => return(.Ok(pending_traits)));
         match(
           last_v.*.value().get(usize(0)),
           .Some(ev) => {
@@ -3847,12 +3831,12 @@ parse_where_clause_constraints :: (
                   // The given/using soft-failure pattern generates incomplete C calls.
                   // collect_pending behavior is simplified: hard failure on constraint violation.
                   is_concrete_type = true;
-                  validate_concrete_type_constraints(&b, &rhs_expr, &constraint_expr, env_mut, ctx, exn);
+                  try(validate_concrete_type_constraints(&b, &rhs_expr, &constraint_expr, env_mut, ctx));
                   skip_constraint = true;
                 });
               },
               _ => {
-                exn.throw(
+                return(.Err(
                   dyn(
                     Box.new(
                       format_error_message(
@@ -3861,12 +3845,12 @@ parse_where_clause_constraints :: (
                       )
                     )
                   )
-                );
+                ));
               }
             );
           },
           .None => {
-            exn.throw(
+            return(.Err(
               dyn(
                 Box.new(
                   format_error_message(
@@ -3875,14 +3859,14 @@ parse_where_clause_constraints :: (
                   )
                 )
               )
-            );
+            ));
           }
         );
       }, {
         // Create new SomeType for this variable
         top_frame := env_mut.frames_len();
         if(top_frame == usize(0), {
-          return(pending_traits);
+          return(.Ok(pending_traits));
         });
         new_some_ty := t_some_t(&var_name, top_frame - usize(1));
         tv := create_type_value(&new_some_ty);
@@ -3910,13 +3894,13 @@ parse_where_clause_constraints :: (
     }, {
       // Evaluate LHS expression
       // Note: errors propagate via outer exn
-      evaluated_lhs := evaluate_expression_raw(&lhs_expr, env_mut, ctx, exn);
+      evaluated_lhs := try(evaluate_expression_raw(&lhs_expr, env_mut, ctx));
       lhs_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_lhs));
       lhs_info := match(
         lhs_info_opt,
         .Some(i) => Rc.clone(i),
         .None => {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -3925,12 +3909,11 @@ parse_where_clause_constraints :: (
                 )
               )
             )
-          );
-          new_expr_info(env_mut, Rc.new(TypeValueNode.Unit))
+          ))
         }
       );
       if(!is_type_value(&lhs_info.value()), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -3939,7 +3922,7 @@ parse_where_clause_constraints :: (
               )
             )
           )
-        );
+        ));
       });
       env_adopt(&env_mut.*, &lhs_info.env());
       lhs_tv := match(lhs_info.value(), .Some(v) => match(v, Rc(.TypeVal(b)) => Rc.clone(b), _ => Rc.new(TypeValueNode.Unit)), .None => Rc.new(TypeValueNode.Unit));
@@ -3957,7 +3940,7 @@ parse_where_clause_constraints :: (
         }, {
           // Concrete type — use outer exn (hard failure).
           // The given/using soft-failure pattern generates incomplete C calls.
-          validate_concrete_type_constraints(&lhs_tv, &rhs_expr, &constraint_expr, env_mut, ctx, exn);
+          try(validate_concrete_type_constraints(&lhs_tv, &rhs_expr, &constraint_expr, env_mut, ctx));
           skip_constraint = true;
         });
       });
@@ -4009,7 +3992,7 @@ parse_where_clause_constraints :: (
       // Try to evaluate trait expression
       // Note: errors propagate via outer exn (collect_pending fallback simplified)
       (trait_ty2 : TypeValue) = Rc.new(TypeValueNode.Unit);
-      evaluated_trait := evaluate_expression_raw(&unwrapped_te, env_mut, ctx, exn);
+      evaluated_trait := try(evaluate_expression_raw(&unwrapped_te, env_mut, ctx));
       trait_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_trait));
       (skip_iter : bool) = false;
       trait_info := match(
@@ -4017,7 +4000,7 @@ parse_where_clause_constraints :: (
         .Some(i) => Rc.clone(i),
         .None => {
           if(!collect_pending, {
-            exn.throw(
+            return(.Err(
               dyn(
                 Box.new(
                   format_error_message(
@@ -4026,7 +4009,7 @@ parse_where_clause_constraints :: (
                   )
                 )
               )
-            );
+            ));
           });
           pending_traits.push(PendingConstraint(Rc.clone(lhs_expr), Rc.clone(trait_expr_item), Rc.clone(constraint_expr)));
           skip_iter = true;
@@ -4036,10 +4019,10 @@ parse_where_clause_constraints :: (
       if(skip_iter, {
         continue;
       });
-      throw_if_bound_rhs_is_not_a_trait(&unwrapped_te, &trait_info.value(), &trait_info.ty(), &ast_expr_to_string(&lhs_expr), exn);
+      try(throw_if_bound_rhs_is_not_a_trait(&unwrapped_te, &trait_info.value(), &trait_info.ty(), &ast_expr_to_string(&lhs_expr)));
       if(!is_type_value(&trait_info.value()), {
         if(!collect_pending, {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -4048,7 +4031,7 @@ parse_where_clause_constraints :: (
                 )
               )
             )
-          );
+          ));
         });
         pending_traits.push(PendingConstraint(Rc.clone(lhs_expr), trait_expr_item, Rc.clone(constraint_expr)));
         skip_iter = true;
@@ -4059,7 +4042,7 @@ parse_where_clause_constraints :: (
       env_adopt(&env_mut.*, &trait_info.env());
       trait_ty2 = match(trait_info.value(), .Some(v) => match(v, Rc(.TypeVal(b)) => Rc.clone(b), _ => Rc.new(TypeValueNode.Unit)), .None => Rc.new(TypeValueNode.Unit));
       if(!is_trait_type(&trait_ty2), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -4068,10 +4051,10 @@ parse_where_clause_constraints :: (
               )
             )
           )
-        );
+        ));
       });
       if(_trait_has_receiver(&trait_ty2), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -4080,7 +4063,7 @@ parse_where_clause_constraints :: (
               )
             )
           )
-        );
+        ));
       });
       // Record the constraint: TypeApplication LHS → the dedicated
       // type-application table; otherwise directly on the SomeT's ArrayList.
@@ -4104,7 +4087,7 @@ parse_where_clause_constraints :: (
                 match(
                   fvm,
                   .Some(fvm_o) => {
-                    exn.throw(
+                    return(.Err(
                       dyn(
                         Box.new(
                           format_error_message(
@@ -4113,7 +4096,7 @@ parse_where_clause_constraints :: (
                           )
                         )
                       )
-                    );
+                    ));
                   },
                   .None => ()
                 );
@@ -4130,7 +4113,7 @@ parse_where_clause_constraints :: (
       );
     });
   });
-  pending_traits
+  .Ok(pending_traits)
 });
 // ---------------------------------------------------------------------------
 // apply_where_clause_constraints (exported)
@@ -4142,13 +4125,12 @@ apply_where_clause_constraints :: (
   fn(
     constraint_exprs : &ArrayList(AstExpr),
     env_mut : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> unit
+    ctx : &mut EvalContext
+  ) -> Result(unit, AnyError)
 )(
-  if(constraint_exprs.len() == usize(0), (), {
-    _pending := parse_where_clause_constraints(constraint_exprs, env_mut, ctx, false, exn);
-    ()
+  if(constraint_exprs.len() == usize(0), .Ok(()), {
+    _pending := try(parse_where_clause_constraints(constraint_exprs, env_mut, ctx, false));
+    .Ok(())
   })
 );
 // ---------------------------------------------------------------------------
@@ -4161,9 +4143,8 @@ prepare_where_clause_variables :: (
   fn(
     constraint_exprs : &ArrayList(AstExpr),
     env_mut : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> ArrayList(PendingConstraint)
+    ctx : &mut EvalContext
+  ) -> Result(ArrayList(PendingConstraint), AnyError)
 )({
   pending := ArrayList(PendingConstraint).new();
   (ci : usize) = usize(0);
@@ -4218,7 +4199,7 @@ prepare_where_clause_variables :: (
     // Try to evaluate the constraint, collecting pending failures
     one_expr := ArrayList(AstExpr).new();
     one_expr.push(constraint_expr);
-    new_pending := parse_where_clause_constraints(&one_expr, env_mut, ctx, true, exn);
+    new_pending := try(parse_where_clause_constraints(&one_expr, env_mut, ctx, true));
     (pi : usize) = usize(0);
     while(pi < new_pending.len(), {
       pc := match(
@@ -4233,7 +4214,7 @@ prepare_where_clause_variables :: (
       pi = (pi + usize(1));
     });
   });
-  pending
+  .Ok(pending)
 });
 // ---------------------------------------------------------------------------
 // retry_pending_constraints
@@ -4244,9 +4225,8 @@ retry_pending_constraints :: (
   fn(
     pending : &ArrayList(PendingConstraint),
     env_mut : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> ArrayList(PendingConstraint)
+    ctx : &mut EvalContext
+  ) -> Result(ArrayList(PendingConstraint), AnyError)
 )({
   still_pending := ArrayList(PendingConstraint).new();
   (i : usize) = usize(0);
@@ -4260,19 +4240,18 @@ retry_pending_constraints :: (
       }
     );
     i = (i + usize(1));
-    success := apply_single_trait_constraint(
+    success := try(apply_single_trait_constraint(
       &pc.lhs_expr,
       &pc.trait_expr,
       &pc.original_constraint_expr,
       env_mut,
-      ctx,
-      exn
-    );
+      ctx
+    ));
     if(!success, {
       still_pending.push(pc);
     });
   });
-  still_pending
+  .Ok(still_pending)
 });
 /// True for `...(E)` with one identifier argument: the removed effect-row
 /// spread spelling (the variadic `...(comptime(rest) : T)` has a non-atom
@@ -4290,8 +4269,8 @@ _type_mentions_type_var :: (fn(ty : &TypeValue, label : &String) -> bool)({
   found
 });
 /// E0627 at a `ctl` type that uses its type parameter `label` in `site` (VERDICTS-89 R1).
-_throw_ctl_type_param_misuse :: (fn(label : &String, site : String, tok : Token, exn : Exception) -> unit)(
-  exn.throw(
+_throw_ctl_type_param_misuse :: (fn(label : &String, site : String, tok : Token) -> Result(unit, AnyError))(
+  return(.Err(
     dyn(
       Box.new(
         with_code(
@@ -4304,7 +4283,7 @@ _throw_ctl_type_param_misuse :: (fn(label : &String, site : String, tok : Token,
         )
       )
     )
-  )
+  ))
 );
 _is_removed_row_spread :: (fn(e : &AstExpr) -> bool)(
   ast_expr_is_fn_call_of(e, "...", .Some(usize(1))) && match(_fn_call_args(e).get_cloned(usize(0)), .Some(a) => ast_expr_is_atom(&a), .None => false)
@@ -4327,9 +4306,8 @@ evaluate_function_parameters :: (
     param_exprs : &ArrayList(AstExpr),
     list_head : Option(Token),
     env_mut : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> FuncParamsResult
+    ctx : &mut EvalContext
+  ) -> Result(FuncParamsResult, AnyError)
 )({
   env_mut.push_frame(false);
   sig := SignatureSource(head : list_head, params : param_exprs.clone());
@@ -4365,9 +4343,9 @@ evaluate_function_parameters :: (
         // removed `...(E)` spread syntax; an effect row is a
         // `generic(E : Type.Struct)` parameter.
         if(_is_removed_row_spread(&tp_expr), {
-          exn.throw(dyn(Box.new(format_error_message(ast_expr_token(&tp_expr), _removed_effect_row_spread_message(&tp_expr)))));
+          return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&tp_expr), _removed_effect_row_spread_message(&tp_expr))))));
         });
-        param := evaluate_function_parameter(&tp_expr, env_mut, ctx, true, true, &sig, true, exn);
+        param := try(evaluate_function_parameter(&tp_expr, env_mut, ctx, true, true, &sig, true));
         // Duplicate check (over the type and the origin binders: one namespace)
         dup_found := _names_contain(&origin_params, &param.label);
         (di : usize) = usize(0);
@@ -4387,7 +4365,7 @@ evaluate_function_parameters :: (
           di = (di + usize(1));
         });
         if(dup_found, {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -4396,7 +4374,7 @@ evaluate_function_parameters :: (
                 )
               )
             )
-          );
+          ));
         });
         // `generic(p : Origin)` (decision 43 step 2, N1a) is not a type
         // parameter: origins are erased from every identity but the borrow
@@ -4422,7 +4400,7 @@ evaluate_function_parameters :: (
     });
     using_count = (using_count + usize(1));
     if(using_count > usize(1), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -4431,7 +4409,7 @@ evaluate_function_parameters :: (
             )
           )
         )
-      );
+      ));
     });
     using_args := _fn_call_args(&param_expr);
     (uj : usize) = usize(0);
@@ -4441,7 +4419,7 @@ evaluate_function_parameters :: (
       // A `...(E)` spread of an effect row was removed: take the bundle as
       // one parameter `e : E` with `generic(E : Type.Struct)`.
       if(_is_removed_row_spread(&impl_expr), {
-        exn.throw(dyn(Box.new(format_error_message(ast_expr_token(&impl_expr), _removed_effect_row_spread_message(&impl_expr)))));
+        return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&impl_expr), _removed_effect_row_spread_message(&impl_expr))))));
       });
       // Bare types without labels are not allowed
       has_explicit_label := (
@@ -4451,7 +4429,7 @@ evaluate_function_parameters :: (
               ast_expr_is_fn_call_of(&impl_expr, ":=", Option(usize).None)
       );
       if(!has_explicit_label, {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -4460,11 +4438,11 @@ evaluate_function_parameters :: (
               )
             )
           )
-        );
+        ));
       });
-      param := evaluate_function_parameter(&impl_expr, env_mut, ctx, true, true, &sig, false, exn);
+      param := try(evaluate_function_parameter(&impl_expr, env_mut, ctx, true, true, &sig, false));
       if(is_origin_kind(&param.ty), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -4473,7 +4451,7 @@ evaluate_function_parameters :: (
               )
             )
           )
-        );
+        ));
       });
       // Duplicate checks
       (dup_forall : bool) = false;
@@ -4494,7 +4472,7 @@ evaluate_function_parameters :: (
         dfi = (dfi + usize(1));
       });
       if(dup_forall, {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -4503,7 +4481,7 @@ evaluate_function_parameters :: (
               )
             )
           )
-        );
+        ));
       });
       (dup_impl : bool) = false;
       (dii : usize) = usize(0);
@@ -4523,7 +4501,7 @@ evaluate_function_parameters :: (
         dii = (dii + usize(1));
       });
       if(dup_impl, {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -4532,7 +4510,7 @@ evaluate_function_parameters :: (
               )
             )
           )
-        );
+        ));
       });
       // An implicit parameter's list carries no mode: its plain type.
       impl_param := FuncParam(
@@ -4585,7 +4563,7 @@ evaluate_function_parameters :: (
     z_zone := _clause_zone(&z_expr);
     z_name := _clause_name(&z_expr);
     if(z_zone < max_zone, {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -4594,7 +4572,7 @@ evaluate_function_parameters :: (
             )
           )
         )
-      );
+      ));
     });
     if(z_zone > max_zone, {
       max_zone = z_zone;
@@ -4618,7 +4596,7 @@ evaluate_function_parameters :: (
     if(ast_expr_is_fn_call_of(&c_expr, BF_REQUIRES, Option(usize).None), {
       c_args := _fn_call_args(&c_expr);
       if(c_args.len() == usize(0), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -4627,10 +4605,10 @@ evaluate_function_parameters :: (
               )
             )
           )
-        );
+        ));
       });
       if(seen_requires, {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -4639,7 +4617,7 @@ evaluate_function_parameters :: (
               )
             )
           )
-        );
+        ));
       });
       seen_requires = true;
       (cri : usize) = usize(0);
@@ -4658,7 +4636,7 @@ evaluate_function_parameters :: (
     if(ast_expr_is_fn_call_of(&c_expr, BF_ENSURES, Option(usize).None), {
       e_args := _fn_call_args(&c_expr);
       if(e_args.len() == usize(0), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -4667,10 +4645,10 @@ evaluate_function_parameters :: (
               )
             )
           )
-        );
+        ));
       });
       if(seen_ensures, {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -4679,7 +4657,7 @@ evaluate_function_parameters :: (
               )
             )
           )
-        );
+        ));
       });
       seen_ensures = true;
       (cei : usize) = usize(0);
@@ -4698,7 +4676,7 @@ evaluate_function_parameters :: (
     if(ast_expr_is_fn_call_of(&c_expr, BF_DECREASES, Option(usize).None), {
       d_args := _fn_call_args(&c_expr);
       if(d_args.len() == usize(0), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -4707,10 +4685,10 @@ evaluate_function_parameters :: (
               )
             )
           )
-        );
+        ));
       });
       if(seen_decreases, {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -4719,7 +4697,7 @@ evaluate_function_parameters :: (
               )
             )
           )
-        );
+        ));
       });
       seen_decreases = true;
       // One component is the measure itself; several are a LEXICOGRAPHIC
@@ -4734,7 +4712,7 @@ evaluate_function_parameters :: (
     if(ast_expr_is_fn_call_of(&c_expr, BF_ASSUMED, Option(usize).None), {
       a_args := _fn_call_args(&c_expr);
       if(a_args.len() != usize(0), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -4743,10 +4721,10 @@ evaluate_function_parameters :: (
               )
             )
           )
-        );
+        ));
       });
       if(assumed_body, {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -4755,7 +4733,7 @@ evaluate_function_parameters :: (
               )
             )
           )
-        );
+        ));
       });
       assumed_body = true;
       assumed_clause = c_expr;
@@ -4765,7 +4743,7 @@ evaluate_function_parameters :: (
   // V6 task 5: `assumed()` is only meaningful on a CONTRACTED function —
   // there is nothing to assume otherwise. Reject the naked marker.
   if(assumed_body && !seen_requires && !seen_ensures && !seen_decreases, {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -4774,7 +4752,7 @@ evaluate_function_parameters :: (
           )
         )
       )
-    );
+    ));
   });
   // --------------------------------------------------------------------------
   // Pass 3 — pre-add all comptime parameters to env (so where clauses can ref them)
@@ -4810,7 +4788,7 @@ evaluate_function_parameters :: (
         // `?Sized` type-constructor binder finds `V` bound to its SomeT.
         (param_type_opt : Option(TypeValue)) = cond(
           is_maybe_sized_kind_spelling(&info.type_expr) => Option(TypeValue).Some(t_maybe_sized_kind()),
-          true => _try_eval_comptime_type(&info.type_expr, env_mut, ctx, exn)
+          true => try(_try_eval_comptime_type(&info.type_expr, env_mut, ctx))
         );
         if(param_type_opt.is_none(), {
           continue; // Skip — will be handled in main pass
@@ -4871,7 +4849,7 @@ evaluate_function_parameters :: (
   while(duck_pi < param_exprs.len(), duck_pi = (duck_pi + usize(1)), {
     duck_param := match(param_exprs.get_cloned(duck_pi), .Some(e) => e, .None => make_err_expr());
     if(ast_expr_is_fn_call_of(&duck_param, BK_DUCK, Option(usize).None), {
-      check_duck_clause(&duck_param, &signature_type_binders, exn);
+      try(check_duck_clause(&duck_param, &signature_type_binders));
     });
   });
   // --------------------------------------------------------------------------
@@ -4888,7 +4866,7 @@ evaluate_function_parameters :: (
     if(ast_expr_is_fn_call_of(&where_param, BK_WHERE, Option(usize).None), {
       where_args := _fn_call_args(&where_param);
       if(where_args.len() == usize(0), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -4897,9 +4875,9 @@ evaluate_function_parameters :: (
               )
             )
           )
-        );
+        ));
       });
-      check_where_clause_form(&where_param, exn);
+      try(check_where_clause_form(&where_param));
       (wai : usize) = usize(0);
       while(wai < where_args.len(), wai = (wai + usize(1)), {
         match(where_args.get_cloned(wai), .Some(we) => where_clause_exprs.push(we), .None => ());
@@ -4908,7 +4886,7 @@ evaluate_function_parameters :: (
   });
   if(where_clause_exprs.len() > usize(0), {
     // First pass of where clause: create SomeTypes and try constraints
-    pending_constraints = prepare_where_clause_variables(&where_clause_exprs, env_mut, ctx, exn);
+    pending_constraints = try(prepare_where_clause_variables(&where_clause_exprs, env_mut, ctx));
   });
   // --------------------------------------------------------------------------
   // Pass 5 — process regular parameters
@@ -4921,7 +4899,7 @@ evaluate_function_parameters :: (
     // Skip generic (already processed in pass 1)
     if(ast_expr_is_fn_call_of(&param_expr, BK_GENERIC, Option(usize).None), {
       if(!(current_i == usize(0)), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -4930,7 +4908,7 @@ evaluate_function_parameters :: (
               )
             )
           )
-        );
+        ));
       });
       continue;
     });
@@ -5002,7 +4980,7 @@ evaluate_function_parameters :: (
                 vlabel_expr = Rc.clone(vlhs_arg);
                 vparam_name = ast_expr_text(&vlhs_arg).*.clone();
               }, {
-                exn.throw(
+                return(.Err(
                   dyn(
                     Box.new(
                       format_error_message(
@@ -5011,17 +4989,17 @@ evaluate_function_parameters :: (
                       )
                     )
                   )
-                );
+                ));
               });
             });
           });
           // Evaluate type expression
-          vtype_opt := _eval_and_update_env(&vtype_arg, env_mut, ctx, exn);
+          vtype_opt := try(_eval_and_update_env(&vtype_arg, env_mut, ctx));
           vparam_type = match(
             vtype_opt,
             .Some(t) => Rc.clone(t),
             .None => {
-              exn.throw(
+              return(.Err(
                 dyn(
                   Box.new(
                     format_error_message(
@@ -5030,8 +5008,7 @@ evaluate_function_parameters :: (
                     )
                   )
                 )
-              );
-              Rc.new(TypeValueNode.Unit)
+              ))
             }
           );
         }, {
@@ -5058,7 +5035,7 @@ evaluate_function_parameters :: (
               if(ast_expr_is_atom(&varg) && is_valid_variable_name(&varg), {
                 vlabel_expr = Rc.clone(varg);
                 vparam_name = ast_expr_text(&varg).*.clone();
-                exn.throw(
+                return(.Err(
                   dyn(
                     Box.new(
                       format_error_message(
@@ -5067,9 +5044,9 @@ evaluate_function_parameters :: (
                       )
                     )
                   )
-                );
+                ));
               }, {
-                exn.throw(
+                return(.Err(
                   dyn(
                     Box.new(
                       format_error_message(
@@ -5078,7 +5055,7 @@ evaluate_function_parameters :: (
                       )
                     )
                   )
-                );
+                ));
               });
             });
           });
@@ -5128,7 +5105,7 @@ evaluate_function_parameters :: (
     }, {
       // Normal function parameter
       if(find_variadic, {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -5137,9 +5114,9 @@ evaluate_function_parameters :: (
               )
             )
           )
-        );
+        ));
       });
-      param := evaluate_function_parameter(&param_expr, env_mut, ctx, false, true, &sig, false, exn);
+      param := try(evaluate_function_parameter(&param_expr, env_mut, ctx, false, true, &sig, false));
       // Duplicate check
       (dup_p : bool) = false;
       (dpi : usize) = usize(0);
@@ -5164,7 +5141,7 @@ evaluate_function_parameters :: (
         ast_expr_token(&param_expr)
       );
       if(dup_p, {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -5173,12 +5150,12 @@ evaluate_function_parameters :: (
               )
             )
           )
-        );
+        ));
       });
       params.push(param);
       // Retry pending constraints now that we have a new variable
       if(pending_constraints.len() > usize(0), {
-        pending_constraints = retry_pending_constraints(&pending_constraints, env_mut, ctx, exn);
+        pending_constraints = try(retry_pending_constraints(&pending_constraints, env_mut, ctx));
       });
     });
   });
@@ -5196,7 +5173,7 @@ evaluate_function_parameters :: (
     _eli_tok := ast_expr_token(match(param_exprs.get_cloned(eli), .Some(e) => e, .None => make_err_expr()));
     if(p.is_quote && is_expr_list_type(t_slot_pointee(&p.ty)), {
       if(!(eli == (params.len() - usize(1))), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -5205,20 +5182,20 @@ evaluate_function_parameters :: (
               )
             )
           )
-        );
+        ));
       });
     });
     eli = (eli + usize(1));
   });
   // Final retry of pending constraints
   if(pending_constraints.len() > usize(0), {
-    pending_constraints = retry_pending_constraints(&pending_constraints, env_mut, ctx, exn);
+    pending_constraints = try(retry_pending_constraints(&pending_constraints, env_mut, ctx));
     if(pending_constraints.len() > usize(0), {
       failed := match(
         pending_constraints.get_cloned(usize(0)),
         .Some(p) => p,
         .None => return(
-          FuncParamsResult(
+          .Ok(FuncParamsResult(
             params,
             forall_params,
             implicit_params,
@@ -5228,16 +5205,16 @@ evaluate_function_parameters :: (
             requires_exprs,
             ensures_exprs,
             decreases_expr
-          )
+          ))
         )
       );
       // Re-evaluate the failed constraint to get the error message
       one_failed := ArrayList(AstExpr).new();
       one_failed.push(Rc.clone(failed.original_constraint_expr));
-      _retry_errors := parse_where_clause_constraints(&one_failed, env_mut, ctx, false, exn);
+      _retry_errors := try(parse_where_clause_constraints(&one_failed, env_mut, ctx, false));
     });
   });
-  FuncParamsResult(
+  .Ok(FuncParamsResult(
     params,
     forall_params,
     implicit_params,
@@ -5252,7 +5229,7 @@ evaluate_function_parameters :: (
       origin_params.is_empty() => Option(ArrayList(String)).None,
       true => Option(ArrayList(String)).Some(origin_params)
     )
-  )
+  ))
 });
 // Helper to get a param expr for error reporting
 param_exprs_for_error :: (fn(arg_list : &ArrayList(AstExpr), idx : usize) -> Option(AstExpr))(
@@ -5267,12 +5244,11 @@ evaluate_function_type :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   if(!ast_expr_is_fn_call_of(expr, "->", .Some(usize(2))), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -5281,7 +5257,7 @@ evaluate_function_type :: (
           )
         )
       )
-    );
+    ));
   });
   expr_args := _fn_call_args(expr);
   arg_list_expr := match(expr_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
@@ -5294,7 +5270,7 @@ evaluate_function_type :: (
       ast_expr_is_fn_call_of(&arg_list_expr, BK_UNSAFE_FN, Option(usize).None) ||
         ast_expr_is_fn_call_of(&arg_list_expr, BK_CTL, Option(usize).None)
   ), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -5303,7 +5279,7 @@ evaluate_function_type :: (
           )
         )
       )
-    );
+    ));
   });
   // Whether the parameter-list head is `ctl(...)` — this is a control-function
   // type. Captured here (the head expr is only in scope at this point) and
@@ -5331,7 +5307,7 @@ evaluate_function_type :: (
   });
   // Evaluate parameters (pushes a new env frame, doesn't pop it)
   (env_mut : Environment) = Rc.clone(env);
-  params_result := evaluate_function_parameters(&arg_list, Option(Token).Some(ast_expr_token(&arg_list_expr)), &env_mut, ctx, exn);
+  params_result := try(evaluate_function_parameters(&arg_list, Option(Token).Some(ast_expr_token(&arg_list_expr)), &env_mut, ctx));
   // Restore context flag
   ctx.is_evaluating_function_type = prev_is_eval_fn_type;
   // Parse return type
@@ -5350,10 +5326,10 @@ evaluate_function_type :: (
     return_type_expr = match(ret_args.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr());
     // `(name : &T)` / `(name : &mut T)`: a labeled projection result
     // (decision 24). The sigil goes on the type, never on the label.
-    _reject_old_result_mode(&rl_expr, &env_mut, exn);
-    _reject_old_result_mode(&return_type_expr, &env_mut, exn);
+    try(_reject_old_result_mode(&rl_expr, &env_mut));
+    try(_reject_old_result_mode(&return_type_expr, &env_mut));
     if(_is_borrow_result_mode(&rl_expr), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -5362,7 +5338,7 @@ evaluate_function_type :: (
             )
           )
         )
-      );
+      ));
     });
     if(ast_expr_is_fn_call(&return_type_expr) && _is_borrow_result_mode(&return_type_expr), {
       is_return_type_ref = true;
@@ -5373,7 +5349,7 @@ evaluate_function_type :: (
       is_return_type_ref = true;
       is_return_type_mut_ref = ast_expr_is_fn_call_of(&return_type_expr, BK_BORROW_MUT, Option(usize).None);
       ro_args := _fn_call_args(&return_type_expr);
-      return_origin = Option(TypeValue).Some(evaluate_result_origin(match(ro_args.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr()), &params_result, &env_mut, &ctx.std_path, exn));
+      return_origin = Option(TypeValue).Some(try(evaluate_result_origin(match(ro_args.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr()), &params_result, &env_mut, &ctx.std_path)));
       return_type_expr = match(ro_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
     });
     // comptime modifier
@@ -5381,7 +5357,7 @@ evaluate_function_type :: (
       is_return_comptime_only = true;
       ct_args := _fn_call_args(&rl_expr);
       if(!(ct_args.len() == usize(1)), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -5390,7 +5366,7 @@ evaluate_function_type :: (
               )
             )
           )
-        );
+        ));
       });
       rl_expr = match(ct_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
     });
@@ -5400,7 +5376,7 @@ evaluate_function_type :: (
       is_return_unquote = true;
       uq_args := _fn_call_args(&rl_expr);
       if(!(uq_args.len() == usize(1)), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -5409,10 +5385,10 @@ evaluate_function_type :: (
               )
             )
           )
-        );
+        ));
       });
       if(is_return_comptime_only, {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -5421,14 +5397,14 @@ evaluate_function_type :: (
               )
             )
           )
-        );
+        ));
       });
       is_return_comptime_only = true;
       rl_expr = match(uq_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
     });
     // quote on return label is an error
     if(ast_expr_is_fn_call_of(&rl_expr, BK_QUOTE, Option(usize).None), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -5437,7 +5413,7 @@ evaluate_function_type :: (
             )
           )
         )
-      );
+      ));
     });
     // In a labeled return slot, a `comptime` modifier goes on the LABEL,
     // never on the TYPE: reject `-> (name : comptime(T))`; use
@@ -5445,7 +5421,7 @@ evaluate_function_type :: (
     // result was stripped above; the trailing check rejects one nested
     // under another wrapper.
     if(ast_expr_is_fn_call(&return_type_expr) && ast_expr_is_fn_call_of(&return_type_expr, BK_COMPTIME, Option(usize).None), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -5454,10 +5430,10 @@ evaluate_function_type :: (
             )
           )
         )
-      );
+      ));
     });
     if(!is_valid_variable_name(&rl_expr), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -5466,14 +5442,14 @@ evaluate_function_type :: (
             )
           )
         )
-      );
+      ));
     });
-    reject_reserved_binder(ast_expr_token(&rl_expr), ctx, exn);
+    try(reject_reserved_binder(ast_expr_token(&rl_expr), ctx));
     return_label = .Some(ast_expr_text(&rl_expr).*.clone());
   }, {
     // -> i32 or -> comptime(i32) or -> unquote(Expr) or a projection's
     // -> &T / -> &mut T (decision 24).
-    _reject_old_result_mode(&return_type_expr, &env_mut, exn);
+    try(_reject_old_result_mode(&return_type_expr, &env_mut));
     if(ast_expr_is_fn_call(&return_type_expr) && _is_borrow_result_mode(&return_type_expr), {
       is_return_type_ref = true;
       is_return_type_mut_ref = ast_expr_is_inout_mode_call(&return_type_expr, Option(usize).None);
@@ -5484,14 +5460,14 @@ evaluate_function_type :: (
       is_return_type_ref = true;
       is_return_type_mut_ref = ast_expr_is_fn_call_of(&return_type_expr, BK_BORROW_MUT, Option(usize).None);
       ro_args2 := _fn_call_args(&return_type_expr);
-      return_origin = Option(TypeValue).Some(evaluate_result_origin(match(ro_args2.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr()), &params_result, &env_mut, &ctx.std_path, exn));
+      return_origin = Option(TypeValue).Some(try(evaluate_result_origin(match(ro_args2.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr()), &params_result, &env_mut, &ctx.std_path)));
       return_type_expr = match(ro_args2.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
     });
     if(ast_expr_is_fn_call_of(&return_type_expr, BK_COMPTIME, Option(usize).None), {
       is_return_comptime_only = true;
       ct_args2 := _fn_call_args(&return_type_expr);
       if(!(ct_args2.len() == usize(1)), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -5500,7 +5476,7 @@ evaluate_function_type :: (
               )
             )
           )
-        );
+        ));
       });
       return_type_expr = match(ct_args2.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
     });
@@ -5509,7 +5485,7 @@ evaluate_function_type :: (
       is_return_unquote = true;
       uq_args2 := _fn_call_args(&return_type_expr);
       if(!(uq_args2.len() == usize(1)), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -5518,10 +5494,10 @@ evaluate_function_type :: (
               )
             )
           )
-        );
+        ));
       });
       if(is_return_comptime_only, {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -5530,13 +5506,13 @@ evaluate_function_type :: (
               )
             )
           )
-        );
+        ));
       });
       is_return_comptime_only = true;
       return_type_expr = match(uq_args2.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
     });
     if(ast_expr_is_fn_call_of(&return_type_expr, BK_QUOTE, Option(usize).None), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -5545,14 +5521,14 @@ evaluate_function_type :: (
             )
           )
         )
-      );
+      ));
     });
   });
   // A borrow left after the wrappers were stripped sits under another one
   // (`-> comptime(&T)`, `-> &&T`): only a run-time projection returns a
   // borrow, and it returns one level of it.
   if(ast_expr_is_fn_call(&return_type_expr) && _is_borrow_result_mode(&return_type_expr), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -5561,10 +5537,10 @@ evaluate_function_type :: (
           )
         )
       )
-    );
+    ));
   });
   if(is_return_type_ref && is_return_comptime_only, {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -5573,18 +5549,18 @@ evaluate_function_type :: (
           )
         )
       )
-    );
+    ));
   });
   // Evaluate return type expression
   prev_eval_fn := ctx.is_evaluating_function_type;
   ctx.is_evaluating_function_type = true;
-  ret_type_opt := _eval_and_update_env(&return_type_expr, &env_mut, ctx, exn);
+  ret_type_opt := try(_eval_and_update_env(&return_type_expr, &env_mut, ctx));
   ctx.is_evaluating_function_type = prev_eval_fn;
   ret_type_val := match(
     ret_type_opt,
     .Some(t) => Rc.clone(t),
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -5593,18 +5569,17 @@ evaluate_function_type :: (
             )
           )
         )
-      );
-      Rc.new(TypeValueNode.Unit)
+      ))
     }
   );
   // `-> Tr` (VERDICTS-84 §4, E0625): a result has one type.
   if(!is_return_comptime_only && is_bare_trait_type(&ret_type_val), {
-    exn.throw(dyn(Box.new(trait_as_value_type_error(&ast_expr_first_token(&return_type_expr), &_trait_expr_text(&return_type_expr), &String.from("a function's result")))));
+    return(.Err(dyn(Box.new(trait_as_value_type_error(&ast_expr_first_token(&return_type_expr), &_trait_expr_text(&return_type_expr), &String.from("a function's result"))))));
   });
   // `-> &mut &T` (see the parameter rule): a reference to a reference is
   // N1e's.
   if(is_return_type_ref && t_slot_is_borrow(&ret_type_val), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -5613,14 +5588,14 @@ evaluate_function_type :: (
           )
         )
       )
-    );
+    ));
   });
   // Auto-convert comptime-only return types if possible
   (return_type : TypeValue) = ret_type_val;
   if(type_requires_comptime_modifier(&return_type) && !is_return_comptime_only, {
     converted := convert_comptime_type_to_runtime_type(&return_type, &env_mut);
     if(type_requires_comptime_modifier(&converted), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -5629,18 +5604,18 @@ evaluate_function_type :: (
             )
           )
         )
-      );
+      ));
     });
     return_type = converted;
   });
   // Prohibit void return type
   if(!ctx.is_unsafe_function_type, {
-    prohibit_void_type(&return_type, ast_expr_token(&return_type_expr), exn);
+    try(prohibit_void_type(&return_type, ast_expr_token(&return_type_expr)));
   });
   // A by-value result is returned in a value (decision 49, E0619); a
   // projection (`-> &T`) returns the place.
   if(!is_return_comptime_only && !is_return_type_ref && !t_slot_is_borrow(&return_type) && !type_is_sized(&return_type), {
-    exn.throw(dyn(Box.new(unsized_by_value_error(&return_type, &String.from("a by-value result"), &Option(String).None, &ast_expr_token(&return_type_expr)))));
+    return(.Err(dyn(Box.new(unsized_by_value_error(&return_type, &String.from("a by-value result"), &Option(String).None, &ast_expr_token(&return_type_expr))))));
   });
   // A `comptime(p) : Origin` parameter belongs to a type constructor (decision
   // 43 step 3, N2a): the type it returns carries the origin. A function is
@@ -5651,7 +5626,7 @@ evaluate_function_type :: (
       match(
         params_result.params.get_cloned(opi),
         .Some(op) => if(op.is_compile_time_only && is_origin_kind(&op.ty), {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -5660,7 +5635,7 @@ evaluate_function_type :: (
                 )
               )
             )
-          );
+          ));
         }),
         .None => ()
       );
@@ -5674,7 +5649,7 @@ evaluate_function_type :: (
     match(
       fn_type_unrepresentable_impl(&return_type),
       .Some(fri_impl) => {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message_with_help(
@@ -5684,7 +5659,7 @@ evaluate_function_type :: (
               )
             )
           )
-        );
+        ));
       },
       .None => ()
     );
@@ -5692,7 +5667,7 @@ evaluate_function_type :: (
   if(is_return_comptime_only &&
     !type_contains_some_type(&return_type) &&
       type_prohibits_comptime_modifier(&return_type), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -5701,7 +5676,7 @@ evaluate_function_type :: (
           )
         )
       )
-    );
+    ));
   });
   // All params must be comptime if return is comptime
   if(is_return_comptime_only, {
@@ -5716,7 +5691,7 @@ evaluate_function_type :: (
         }
       );
       if(!rp.is_compile_time_only, {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -5725,14 +5700,14 @@ evaluate_function_type :: (
               )
             )
           )
-        );
+        ));
       });
       rci = (rci + usize(1));
     });
   });
   // unquote return must be Expr type
   if(is_return_unquote && !is_expr_type(&return_type), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -5741,7 +5716,7 @@ evaluate_function_type :: (
           )
         )
       )
-    );
+    ));
   });
   // Collect where-clause constraints for the call-site re-application side
   // table (see WhereConstraintEntry above) BEFORE popping the parameter frame:
@@ -5838,7 +5813,7 @@ evaluate_function_type :: (
     // of plans/archive/ATS_STYLE_INDEXED_TYPES.md; the DML "index pattern"
     // rule). Without this rejection the marker would match any length.
     if(type_has_computed_array_len(t_slot_pointee(&pp.ty)), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -5847,7 +5822,7 @@ evaluate_function_type :: (
             )
           )
         )
-      );
+      ));
     });
     param_labels.push(pp.label.clone());
     // The slot: the parameter's mode rides in its type.
@@ -5879,12 +5854,11 @@ evaluate_function_type :: (
             match(
               params_result.params.get_cloned(cg_j),
               .Some(cg_pp) => if(_type_mentions_type_var(&cg_pp.ty, &cg_fp.label), {
-                _throw_ctl_type_param_misuse(
+                try(_throw_ctl_type_param_misuse(
                   &cg_fp.label,
                   `the parameter \`${cg_pp.label}\``,
-                  match(cg_pp.ty_expr.clone(), .Some(cg_te) => ast_expr_token(&cg_te), .None => ast_expr_token(expr)),
-                  exn
-                );
+                  match(cg_pp.ty_expr.clone(), .Some(cg_te) => ast_expr_token(&cg_te), .None => ast_expr_token(expr))
+                ));
               }),
               .None => ()
             );
@@ -5892,7 +5866,7 @@ evaluate_function_type :: (
           });
           cg_whole := match(&return_type, Rc(.SomeT({ name : cg_rn })) => (cg_rn.* == cg_fp.label), _ => false);
           if(!cg_whole && _type_mentions_type_var(&return_type, &cg_fp.label), {
-            _throw_ctl_type_param_misuse(&cg_fp.label, `the result type \`${type_to_string(&return_type)}\``, ast_expr_token(&return_type_expr), exn);
+            try(_throw_ctl_type_param_misuse(&cg_fp.label, `the result type \`${type_to_string(&return_type)}\``, ast_expr_token(&return_type_expr)));
           });
         }),
         .None => ()
@@ -5986,7 +5960,7 @@ evaluate_function_type :: (
             }
           );
           if(_atom_name_occurs(&ep, rl.clone()), {
-            exn.throw(
+            return(.Err(
               dyn(
                 Box.new(
                   format_error_message(
@@ -5995,7 +5969,7 @@ evaluate_function_type :: (
                   )
                 )
               )
-            );
+            ));
           });
           uli = (uli + usize(1));
         });
@@ -6021,7 +5995,7 @@ evaluate_function_type :: (
   // is_macro_def_capable_file).
   if((quoted_param_indices.len() > usize(0)) || is_return_unquote, {
     if(!is_macro_def_capable_file(Option(String).Some(ast_expr_token(expr).*.module_path.*.clone())), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -6030,7 +6004,7 @@ evaluate_function_type :: (
             )
           )
         )
-      );
+      ));
     });
   });
   // Register macro-ness (quoted param indices + unquote return), keyed by
@@ -6186,7 +6160,7 @@ evaluate_function_type :: (
   out_info := new_expr_info(&env_mut, type_of_type(&func_type));
   out_info.set_value(.Some(create_type_value(&func_type)));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 // ---------------------------------------------------------------------------
 // evaluate_function_parameter_type_again

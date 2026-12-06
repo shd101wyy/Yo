@@ -55,7 +55,7 @@ import("std/fmt");
 { evaluate_expression_raw, evaluate_expression_guarded } :: import("../exprs/expr.yo");
 { format_error_message, format_eval_failure, format_error_message_with_help, with_code } :: import("../../error.yo");
 { suggest_name, E_FIELD_NOT_FOUND } :: import("../../diagnostics.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 /// Specialize a trait type by binding associated types via `:=` arguments.
 /// e.g. `Iterator(Item := i32)` — constraint validated but NOT stored in TraitT
 /// (associatedTypeConstraints deferred to Phase 3).
@@ -67,9 +67,8 @@ try_to_specialize_trait_type :: (
     trait_type : &TypeValue,
     arg_exprs : &ArrayList(AstExpr),
     caller_env_in : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> TraitSpecializationResult
+    ctx : &mut EvalContext
+  ) -> Result(TraitSpecializationResult, AnyError)
 )({
   trait_expr.*;
   // Extract field labels and assoc_type_names from TraitT.
@@ -105,7 +104,7 @@ try_to_specialize_trait_type :: (
       }
     );
     if(!ast_expr_is_fn_call_of(&arg, ":=", .Some(usize(2))), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -114,7 +113,7 @@ try_to_specialize_trait_type :: (
             )
           )
         )
-      );
+      ));
     });
     label_sub_opt := match(Rc.clone(arg), Rc(.FnCall(_, _, Rc(args), _, _)) => args.get_cloned(usize(0)), _ => Option(AstExpr).None);
     value_sub_opt := match(Rc.clone(arg), Rc(.FnCall(_, _, Rc(args), _, _)) => args.get_cloned(usize(1)), _ => Option(AstExpr).None);
@@ -122,20 +121,18 @@ try_to_specialize_trait_type :: (
       label_sub_opt,
       .Some(s) => Rc.clone(s),
       .None => {
-        exn.throw(dyn(Box.new(format_error_message(ast_expr_token(&arg), String.from("Missing label in :=")))));
-        Rc.clone(arg)
+        return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&arg), String.from("Missing label in :="))))))
       }
     );
     value_sub := match(
       value_sub_opt,
       .Some(s) => Rc.clone(s),
       .None => {
-        exn.throw(dyn(Box.new(format_error_message(ast_expr_token(&arg), String.from("Missing value in :=")))));
-        arg
+        return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&arg), String.from("Missing value in :="))))))
       }
     );
     if(!ast_expr_is_atom(&label_sub), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -144,7 +141,7 @@ try_to_specialize_trait_type :: (
             )
           )
         )
-      );
+      ));
     });
     label_tok := match(Rc.clone(label_sub), Rc(.Atom(_, tok)) => tok.*.value.*.clone(), _ => String.from(""));
     // Check field exists in the trait.
@@ -164,7 +161,7 @@ try_to_specialize_trait_type :: (
     });
     if(!field_exists, {
       tf_hint := match(suggest_name(label_tok.clone(), &field_labels), .Some(near) => Option(String).Some(`did you mean "${near}"?`), .None => Option(String).None);
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             with_code(
@@ -177,7 +174,7 @@ try_to_specialize_trait_type :: (
             )
           )
         )
-      );
+      ));
     });
     // Check it's an associated type (in assoc_type_names).
     (is_assoc : bool) = false;
@@ -195,7 +192,7 @@ try_to_specialize_trait_type :: (
       ai = (ai + usize(1));
     });
     if(!is_assoc, {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -204,13 +201,13 @@ try_to_specialize_trait_type :: (
             )
           )
         )
-      );
+      ));
     });
     // Evaluate the constraint type expression.
-    evaluated := evaluate_expression_raw(&value_sub, &caller_env, ctx, exn);
+    evaluated := try(evaluate_expression_raw(&value_sub, &caller_env, ctx));
     evaluated_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated));
     if(!match(&evaluated_info_opt, .Some(info) => is_type_value(&info.value()), .None => false), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -219,7 +216,7 @@ try_to_specialize_trait_type :: (
             )
           )
         )
-      );
+      ));
     });
     // Adopt the recorded env by private copy (snapshots are shared between ExprInfos).
     caller_env = match(&evaluated_info_opt, .Some(info) => expr_info_adopt_env(&info.*), .None => caller_env);
@@ -251,7 +248,7 @@ try_to_specialize_trait_type :: (
       },
     _ => Rc.clone(trait_type)
   );
-  TraitSpecializationResult(specialized_trait_type : specialized_trait_type, caller_env : caller_env)
+  .Ok(TraitSpecializationResult(specialized_trait_type : specialized_trait_type, caller_env : caller_env))
 });
 /// Bind `arg_exprs` to the fields of `trait_type` to produce a trait-value instance.
 ///
@@ -264,9 +261,8 @@ try_to_implement_trait_with_arguments_by_trait_type :: (
     trait_type : &TypeValue,
     arg_exprs : &ArrayList(AstExpr),
     caller_env_in : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> TraitTypeCallResult
+    ctx : &mut EvalContext
+  ) -> Result(TraitTypeCallResult, AnyError)
 )({
   // Extract field labels and types from TraitT.
   field_labels := match(
@@ -287,7 +283,7 @@ try_to_implement_trait_with_arguments_by_trait_type :: (
   n_fields := field_labels.len();
   n_args := arg_exprs.len();
   if(n_args > n_fields, {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -296,11 +292,11 @@ try_to_implement_trait_with_arguments_by_trait_type :: (
           )
         )
       )
-    );
+    ));
   });
   // Validate that ReceiverType is set.
   if(ctx.receiver_type.is_none(), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -309,7 +305,7 @@ try_to_implement_trait_with_arguments_by_trait_type :: (
           )
         )
       )
-    );
+    ));
   });
   // Pre-allocate value slots.
   (field_values : ArrayList(Option(EvalValue))) = ArrayList(Option(EvalValue)).new();
@@ -377,7 +373,7 @@ try_to_implement_trait_with_arguments_by_trait_type :: (
       arg_expr := match(arg_expr_opt, .Some(a) => Rc.clone(a), .None => Rc.clone(trait_expr.*));
       // Each arg must be a `label: value` colon call.
       if(!ast_expr_is_fn_call_of(&arg_expr, ":", .Some(usize(2))), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -386,7 +382,7 @@ try_to_implement_trait_with_arguments_by_trait_type :: (
               )
             )
           )
-        );
+        ));
       });
       label_sub_opt := match(Rc.clone(arg_expr), Rc(.FnCall(_, _, Rc(args), _, _)) => args.get_cloned(usize(0)), _ => Option(AstExpr).None);
       value_sub_opt := match(Rc.clone(arg_expr), Rc(.FnCall(_, _, Rc(args), _, _)) => args.get_cloned(usize(1)), _ => Option(AstExpr).None);
@@ -394,20 +390,18 @@ try_to_implement_trait_with_arguments_by_trait_type :: (
         label_sub_opt,
         .Some(s) => Rc.clone(s),
         .None => {
-          exn.throw(dyn(Box.new(format_error_message(ast_expr_token(&arg_expr), String.from("Label arg missing label sub-expr.")))));
-          Rc.clone(arg_expr)
+          return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&arg_expr), String.from("Label arg missing label sub-expr."))))))
         }
       );
       value_sub := match(
         value_sub_opt,
         .Some(s) => Rc.clone(s),
         .None => {
-          exn.throw(dyn(Box.new(format_error_message(ast_expr_token(&arg_expr), String.from("Label arg missing value sub-expr.")))));
-          arg_expr
+          return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&arg_expr), String.from("Label arg missing value sub-expr."))))))
         }
       );
       if(!ast_expr_is_atom(&label_sub), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -416,7 +410,7 @@ try_to_implement_trait_with_arguments_by_trait_type :: (
               )
             )
           )
-        );
+        ));
       });
       label_tok := match(Rc.clone(label_sub), Rc(.Atom(_, tok)) => tok.*.value.*.clone(), _ => String.from(""));
       // Validate label exists in the trait.
@@ -435,7 +429,7 @@ try_to_implement_trait_with_arguments_by_trait_type :: (
         li = (li + usize(1));
       });
       if(!label_exists, {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -444,7 +438,7 @@ try_to_implement_trait_with_arguments_by_trait_type :: (
               )
             )
           )
-        );
+        ));
       });
       if(field_label == label_tok, {
         found_arg = true;
@@ -453,11 +447,11 @@ try_to_implement_trait_with_arguments_by_trait_type :: (
         evaluated_arg_gout := ArrayList(AstExpr).new();
         evaluated_arg_gerr := evaluate_expression_guarded(&value_sub, &caller_env, ctx, &mut evaluated_arg_gout);
         ctx.expected_type = saved_expected;
-        match(evaluated_arg_gerr, .Some(evaluated_arg_ge) => exn.throw(evaluated_arg_ge), .None => ());
+        match(evaluated_arg_gerr, .Some(evaluated_arg_ge) => return(.Err(evaluated_arg_ge)), .None => ());
         evaluated_arg := match(evaluated_arg_gout.get_cloned(usize(0)), .Some(evaluated_arg_g) => evaluated_arg_g, .None => make_err_expr());
         arg_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_arg));
         if(arg_info_opt.is_none(), {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_eval_failure(
@@ -466,15 +460,15 @@ try_to_implement_trait_with_arguments_by_trait_type :: (
                 )
               )
             )
-          );
+          ));
         });
         arg_info := match(arg_info_opt, .Some(it) => Rc.clone(it), .None => new_expr_info(&caller_env, &field_type));
-        reject_second_class_escape(&arg_info.ty(), String.from("stored in a trait implementation"), ast_expr_token(&value_sub), ctx, exn);
-        transfer_value_into(&evaluated_arg, ctx, exn, "field-store");
+        try(reject_second_class_escape(&arg_info.ty(), String.from("stored in a trait implementation"), ast_expr_token(&value_sub), ctx));
+        try(transfer_value_into(&evaluated_arg, ctx, "field-store"));
         caller_env = expr_info_adopt_env(&arg_info);
         arg_type := Rc.clone(arg_info.ty());
         if(!are_types_compatible(&arg_type, &field_type), {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -483,7 +477,7 @@ try_to_implement_trait_with_arguments_by_trait_type :: (
                 )
               )
             )
-          );
+          ));
         });
         // Store the value at position i.
         field_values(i) = arg_info.value();
@@ -495,7 +489,7 @@ try_to_implement_trait_with_arguments_by_trait_type :: (
       j = (j + usize(1));
     }); // end inner arg loop
     if(!found_arg, {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -504,7 +498,7 @@ try_to_implement_trait_with_arguments_by_trait_type :: (
             )
           )
         )
-      );
+      ));
     });
     i = (i + usize(1));
   }); // end outer field loop
@@ -529,7 +523,7 @@ try_to_implement_trait_with_arguments_by_trait_type :: (
   });
   // NOTE: where-clause checking (typeImplementsTraitBool) deferred to Phase 3.
   trait_val := Rc.new(EvalValueNode.TraitVal(trait_name, shared_list(result_names), shared_opt_values(field_values)));
-  TraitTypeCallResult(trait_value : trait_val, caller_env : caller_env)
+  .Ok(TraitTypeCallResult(trait_value : trait_val, caller_env : caller_env))
 });
 export(try_to_specialize_trait_type);
 export(try_to_implement_trait_with_arguments_by_trait_type);

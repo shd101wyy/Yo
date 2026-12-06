@@ -33,7 +33,7 @@
 { is_bool_type } :: import("../../types/guards.yo");
 { format_error_message } :: import("../../error.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 { witness_as_bool_note } :: import("../utils.yo");
 /// Raise the assertion failure, using the optional second argument as the
 /// message. Shared by the executing path and the validation path — a
@@ -45,14 +45,13 @@ _throw_assert_failed :: (
     arg_expr : &AstExpr,
     msg_expr_opt : &Option(AstExpr),
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> unit
+    ctx : &mut EvalContext
+  ) -> Result(unit, AnyError)
 )({
   err_msg := match(
     msg_expr_opt,
     .Some(msg_expr) => {
-      eval_msg := evaluate_expression_raw(&msg_expr.*, env, ctx, exn);
+      eval_msg := try(evaluate_expression_raw(&msg_expr.*, env, ctx));
       msg_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_msg));
       match(
         msg_info_opt,
@@ -74,9 +73,9 @@ _throw_assert_failed :: (
     .None => String.from("")
   );
   if(err_msg.len() > usize(0), {
-    exn.throw(dyn(Box.new(format_error_message(ast_expr_token(expr), &err_msg))));
+    return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), &err_msg)))));
   }, {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -85,16 +84,15 @@ _throw_assert_failed :: (
           )
         )
       )
-    );
+    ));
   });
-});
+ .Ok(()) });
 evaluate_comptime_assert :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   // Extract arg_expr (condition) and optional message_expr.
   (arg_expr_opt : Option(AstExpr)) = match(
@@ -117,13 +115,13 @@ evaluate_comptime_assert :: (
         // `evaluate_expression` made a malformed condition inside a function
         // body pass validation silently — Phase 6 site #16 residue); a def-time
         // trial around the body decides what to raise.
-        evaluated_arg := evaluate_expression_raw(&arg_expr, env, ctx, exn);
+        evaluated_arg := try(evaluate_expression_raw(&arg_expr, env, ctx));
         arg_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_arg));
         match(
           arg_info_opt,
           .Some(ai) => {
             if(!is_bool_type(&ai.ty()) && !is_unknown_val(match(ai.value(), .Some(v) => v, .None => Rc.new(EvalValueNode.UnitVal))), {
-              exn.throw(
+              return(.Err(
                 dyn(
                   Box.new(
                     format_error_message(
@@ -132,7 +130,7 @@ evaluate_comptime_assert :: (
                     )
                   )
                 )
-              );
+              ));
             });
             // A CONCRETE `false` is a failure however the body is reached.
             // Validation mode used to type-check and return, which made every
@@ -151,7 +149,7 @@ evaluate_comptime_assert :: (
               .None => false
             );
             if(is_false, {
-              _throw_assert_failed(expr, &arg_expr, &msg_expr_opt, env, ctx, exn);
+              try(_throw_assert_failed(expr, &arg_expr, &msg_expr_opt, env, ctx));
             });
           },
           .None => ()
@@ -173,23 +171,23 @@ evaluate_comptime_assert :: (
     out_info := new_expr_info(env, &ret_type);
     out_info.set_value(ret_val);
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-    return(Rc.clone(expr.*));
+    return(.Ok(Rc.clone(expr.*)));
   });
   // --- Executing path ---
   arg_expr := match(
     arg_expr_opt,
     .Some(a) => Rc.clone(a),
     .None => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
-  evaluated_arg := evaluate_expression_raw(&arg_expr, env, ctx, exn);
+  evaluated_arg := try(evaluate_expression_raw(&arg_expr, env, ctx));
   arg_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_arg));
   arg_info := match(
     arg_info_opt,
     .Some(ai) => Rc.clone(ai),
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -198,15 +196,14 @@ evaluate_comptime_assert :: (
             )
           )
         )
-      );
-      new_expr_info(env, t_unit())
+      ))
     }
   );
   arg_val := match(
     arg_info.value(),
     .Some(v) => v,
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -215,12 +212,11 @@ evaluate_comptime_assert :: (
             )
           )
         )
-      );
-      Rc.new(EvalValueNode.UnitVal)
+      ))
     }
   );
   if(!is_bool_val(&arg_val), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -229,7 +225,7 @@ evaluate_comptime_assert :: (
           )
         )
       )
-    );
+    ));
   });
   bool_val := match(arg_val, Rc(.BoolVal(b)) => b, _ => false);
   if(bool_val, {
@@ -238,8 +234,8 @@ evaluate_comptime_assert :: (
     out_info.set_value(.Some(Rc.new(EvalValueNode.UnitVal)));
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
   }, {
-    _throw_assert_failed(expr, &arg_expr, &msg_expr_opt, env, ctx, exn);
+    try(_throw_assert_failed(expr, &arg_expr, &msg_expr_opt, env, ctx));
   });
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_comptime_assert);

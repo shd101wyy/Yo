@@ -52,7 +52,7 @@ pragma(Pragma.AllowUnsafe);
 { is_comptime_list_type } :: import("../../types/guards.yo");
 { format_error_message } :: import("../../error.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 // ---------------------------------------------------------------------------
 // Range extraction result.
 // ---------------------------------------------------------------------------
@@ -66,17 +66,16 @@ ci_eval_arg :: (
     arg : &AstExpr,
     env : &Environment,
     ctx : &mut EvalContext,
-    label : &String,
-    exn : Exception
-  ) -> ExprInfo
+    label : &String
+  ) -> Result(ExprInfo, AnyError)
 )({
-  evaluated := evaluate_expression_raw(arg, env, ctx, exn);
+  evaluated := try(evaluate_expression_raw(arg, env, ctx));
   info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated));
   match(
     info_opt,
-    .Some(i) => Rc.clone(i),
+    .Some(i) => .Ok(Rc.clone(i)),
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -85,8 +84,7 @@ ci_eval_arg :: (
             )
           )
         )
-      );
-      new_expr_info(env, Rc.new(TypeValueNode.TypeUni(usize(0))))
+      ))
     }
   )
 });
@@ -249,9 +247,8 @@ ci_eval_list_index :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   self_arg := match(
     expr,
@@ -259,11 +256,11 @@ ci_eval_list_index :: (
       fargs.get_cloned(usize(0)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   idx_arg := match(
@@ -272,16 +269,16 @@ ci_eval_list_index :: (
       fargs.get_cloned(usize(1)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
-  self_info := ci_eval_arg(&self_arg, env, ctx, String.from("Failed to evaluate self for comptime list index"), exn);
+  self_info := try(ci_eval_arg(&self_arg, env, ctx, String.from("Failed to evaluate self for comptime list index")));
   (cur_env : Environment) = expr_info_adopt_env(&self_info);
-  idx_info := ci_eval_arg(&idx_arg, &cur_env, ctx, String.from("Failed to evaluate index for comptime list index"), exn);
+  idx_info := try(ci_eval_arg(&idx_arg, &cur_env, ctx, String.from("Failed to evaluate index for comptime list index")));
   cur_env = expr_info_adopt_env(&idx_info);
   list_ev_opt := ci_resolve_comptime_list(&self_info.value());
   fallback_ty := ci_elem_return_ty(&self_info.ty());
@@ -292,7 +289,7 @@ ci_eval_list_index :: (
         list_ev,
         Rc(.ComptimeListVal(elems)) => Rc.clone(elems),
         _ => {
-          return(Rc.clone(expr.*));
+          return(.Ok(Rc.clone(expr.*)));
         }
       );
       elem_ty := ci_child_of_comptime_list_ty(&self_info.ty());
@@ -306,7 +303,7 @@ ci_eval_list_index :: (
               idx_raw.parse(i64).ok(),
               .Some(n) => n,
               .None => {
-                exn.throw(
+                return(.Err(
                   dyn(
                     Box.new(
                       format_error_message(
@@ -315,12 +312,11 @@ ci_eval_list_index :: (
                       )
                     )
                   )
-                );
-                i64(0)
+                ))
               }
             );
             if(idx_i64 < i64(0), {
-              exn.throw(
+              return(.Err(
                 dyn(
                   Box.new(
                     format_error_message(
@@ -329,12 +325,12 @@ ci_eval_list_index :: (
                     )
                   )
                 )
-              );
+              ));
             });
             idx_usize := usize(idx_i64);
             list_len := list_elems.len();
             if(idx_usize >= list_len, {
-              exn.throw(
+              return(.Err(
                 dyn(
                   Box.new(
                     format_error_message(
@@ -343,13 +339,13 @@ ci_eval_list_index :: (
                     )
                   )
                 )
-              );
+              ));
             });
             elem_val := match(
               list_elems.get(idx_usize),
               .Some(v) => v,
               .None => {
-                exn.throw(
+                return(.Err(
                   dyn(
                     Box.new(
                       format_error_message(
@@ -358,8 +354,7 @@ ci_eval_list_index :: (
                       )
                     )
                   )
-                );
-                Rc.new(EvalValueNode.UnitVal)
+                ))
               }
             );
             out_info.set_value(Option(EvalValue).Some(elem_val));
@@ -380,7 +375,7 @@ ci_eval_list_index :: (
       expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
     }
   );
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 // ---------------------------------------------------------------------------
 // Handler: __yo_comptime_list_index_range / _inclusive
@@ -390,9 +385,8 @@ ci_eval_list_range_index :: (
     expr : &AstExpr,
     env : &Environment,
     ctx : &mut EvalContext,
-    is_inclusive : bool,
-    exn : Exception
-  ) -> AstExpr
+    is_inclusive : bool
+  ) -> Result(AstExpr, AnyError)
 )({
   self_arg := match(
     expr,
@@ -400,11 +394,11 @@ ci_eval_list_range_index :: (
       fargs.get_cloned(usize(0)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   range_arg := match(
@@ -413,16 +407,16 @@ ci_eval_list_range_index :: (
       fargs.get_cloned(usize(1)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
-  self_info := ci_eval_arg(&self_arg, env, ctx, String.from("Failed to evaluate self for comptime list range index"), exn);
+  self_info := try(ci_eval_arg(&self_arg, env, ctx, String.from("Failed to evaluate self for comptime list range index")));
   (cur_env : Environment) = expr_info_adopt_env(&self_info);
-  range_info := ci_eval_arg(&range_arg, &cur_env, ctx, String.from("Failed to evaluate range for comptime list range index"), exn);
+  range_info := try(ci_eval_arg(&range_arg, &cur_env, ctx, String.from("Failed to evaluate range for comptime list range index")));
   cur_env = expr_info_adopt_env(&range_info);
   fallback_ty := ci_list_range_return_ty(&self_info.ty());
   // Fallback when range value is unknown or not a struct.
@@ -435,13 +429,13 @@ ci_eval_list_range_index :: (
     out_info := new_expr_info(&cur_env, &fallback_ty);
     out_info.set_value(Option(EvalValue).Some(create_unknown_val(&fallback_ty)));
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-    return(Rc.clone(expr.*));
+    return(.Ok(Rc.clone(expr.*)));
   });
   range_ev := match(
     range_info.value(),
     .Some(rv) => rv,
     .None => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   range_opt := ci_extract_range_indices(&range_ev, is_inclusive);
@@ -449,7 +443,7 @@ ci_eval_list_range_index :: (
     range_opt,
     .Some(r) => r,
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -458,8 +452,7 @@ ci_eval_list_range_index :: (
             )
           )
         )
-      );
-      CiRange(start_idx : usize(0), end_idx : usize(0))
+      ))
     }
   );
   start_idx := ci_range.start_idx;
@@ -472,14 +465,14 @@ ci_eval_list_range_index :: (
         list_ev,
         Rc(.ComptimeListVal(elems)) => Rc.clone(elems),
         _ => {
-          return(Rc.clone(expr.*));
+          return(.Ok(Rc.clone(expr.*)));
         }
       );
       elem_ty := ci_child_of_comptime_list_ty(&self_info.ty());
       result_ty := t_comptime_list(&elem_ty);
       list_len := list_elems.len();
       if(start_idx > list_len, {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -488,10 +481,10 @@ ci_eval_list_range_index :: (
               )
             )
           )
-        );
+        ));
       });
       if(end_idx < start_idx, {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -500,10 +493,10 @@ ci_eval_list_range_index :: (
               )
             )
           )
-        );
+        ));
       });
       if(end_idx > list_len, {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -512,7 +505,7 @@ ci_eval_list_range_index :: (
               )
             )
           )
-        );
+        ));
       });
       sliced := ArrayList(EvalValue).new();
       (i : usize) = start_idx;
@@ -537,7 +530,7 @@ ci_eval_list_range_index :: (
       expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
     }
   );
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 // ---------------------------------------------------------------------------
 // Handler: __yo_comptime_array_index
@@ -546,9 +539,8 @@ ci_eval_array_index :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   self_arg := match(
     expr,
@@ -556,11 +548,11 @@ ci_eval_array_index :: (
       fargs.get_cloned(usize(0)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   idx_arg := match(
@@ -569,16 +561,16 @@ ci_eval_array_index :: (
       fargs.get_cloned(usize(1)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
-  self_info := ci_eval_arg(&self_arg, env, ctx, String.from("Failed to evaluate self for comptime array/slice index"), exn);
+  self_info := try(ci_eval_arg(&self_arg, env, ctx, String.from("Failed to evaluate self for comptime array/slice index")));
   (cur_env : Environment) = expr_info_adopt_env(&self_info);
-  idx_info := ci_eval_arg(&idx_arg, &cur_env, ctx, String.from("Failed to evaluate index for comptime array/slice index"), exn);
+  idx_info := try(ci_eval_arg(&idx_arg, &cur_env, ctx, String.from("Failed to evaluate index for comptime array/slice index")));
   cur_env = expr_info_adopt_env(&idx_info);
   // ----- Array branch -----
   array_ev_opt := match(
@@ -603,7 +595,7 @@ ci_eval_array_index :: (
                   idx_raw.parse(i64).ok(),
                   .Some(n) => n,
                   .None => {
-                    exn.throw(
+                    return(.Err(
                       dyn(
                         Box.new(
                           format_error_message(
@@ -612,12 +604,11 @@ ci_eval_array_index :: (
                           )
                         )
                       )
-                    );
-                    i64(0)
+                    ))
                   }
                 );
                 if(idx_i64 < i64(0), {
-                  exn.throw(
+                  return(.Err(
                     dyn(
                       Box.new(
                         format_error_message(
@@ -626,12 +617,12 @@ ci_eval_array_index :: (
                         )
                       )
                     )
-                  );
+                  ));
                 });
                 idx_usize := usize(idx_i64);
                 arr_len := elements.len();
                 if(idx_usize >= arr_len, {
-                  exn.throw(
+                  return(.Err(
                     dyn(
                       Box.new(
                         format_error_message(
@@ -640,13 +631,13 @@ ci_eval_array_index :: (
                         )
                       )
                     )
-                  );
+                  ));
                 });
                 elem_val := match(
                   elements.get(idx_usize),
                   .Some(v) => v,
                   .None => {
-                    exn.throw(
+                    return(.Err(
                       dyn(
                         Box.new(
                           format_error_message(
@@ -655,8 +646,7 @@ ci_eval_array_index :: (
                           )
                         )
                       )
-                    );
-                    Rc.new(EvalValueNode.UnitVal)
+                    ))
                   }
                 );
                 out_info.set_value(Option(EvalValue).Some(elem_val));
@@ -680,7 +670,7 @@ ci_eval_array_index :: (
       expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
     }
   );
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 /// A comptime pointer to a fresh cell holding the string literal `quoted`.
 _ci_str_pointer :: (fn(quoted : &String) -> EvalValue)({
@@ -697,9 +687,8 @@ ci_eval_string_index :: (
     env : &Environment,
     ctx : &mut EvalContext,
     is_range : bool,
-    is_inclusive : bool,
-    exn : Exception
-  ) -> AstExpr
+    is_inclusive : bool
+  ) -> Result(AstExpr, AnyError)
 )({
   self_arg := match(
     expr,
@@ -707,11 +696,11 @@ ci_eval_string_index :: (
       fargs.get_cloned(usize(0)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   idx_arg := match(
@@ -720,16 +709,16 @@ ci_eval_string_index :: (
       fargs.get_cloned(usize(1)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
-  self_info := ci_eval_arg(&self_arg, env, ctx, String.from("Failed to evaluate self for comptime string index"), exn);
+  self_info := try(ci_eval_arg(&self_arg, env, ctx, String.from("Failed to evaluate self for comptime string index")));
   (cur_env : Environment) = expr_info_adopt_env(&self_info);
-  idx_info := ci_eval_arg(&idx_arg, &cur_env, ctx, String.from("Failed to evaluate index for comptime string index"), exn);
+  idx_info := try(ci_eval_arg(&idx_arg, &cur_env, ctx, String.from("Failed to evaluate index for comptime string index")));
   cur_env = expr_info_adopt_env(&idx_info);
   // The builtins are declared `-> comptime(*(comptime_str))`, the
   // `ComptimeIndex` protocol's `-> comptime(*(Self.Output))`, like the array
@@ -751,7 +740,7 @@ ci_eval_string_index :: (
   if(!self_is_str, {
     out_info := new_expr_info(&cur_env, &result_ty);
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-    return(Rc.clone(expr.*));
+    return(.Ok(Rc.clone(expr.*)));
   });
   raw := match(self_info.value(), .Some(sv) => match(sv, Rc(.StrLit(r)) => r.clone(), _ => String.new()), .None => String.new());
   unquoted := ci_str_unquote(&raw);
@@ -765,7 +754,7 @@ ci_eval_string_index :: (
     if(!idx_is_known, {
       out_info := new_expr_info(&cur_env, &result_ty);
       expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     });
     idx_raw := match(
       idx_info.value(),
@@ -776,7 +765,7 @@ ci_eval_string_index :: (
       idx_raw.parse(i64).ok(),
       .Some(n) => n,
       .None => {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -785,12 +774,11 @@ ci_eval_string_index :: (
               )
             )
           )
-        );
-        i64(0)
+        ))
       }
     );
     if(idx_i64 < i64(0), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -799,12 +787,12 @@ ci_eval_string_index :: (
             )
           )
         )
-      );
+      ));
     });
     idx_usize := usize(idx_i64);
     str_len := unquoted.len();
     if(idx_usize >= str_len, {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -813,7 +801,7 @@ ci_eval_string_index :: (
             )
           )
         )
-      );
+      ));
     });
     // COMPTIME BYTE BASIS (STD_API_AUDIT_D4_PLAN §4 PR 7, O1c): the index is
     // a BYTE offset and must sit on a rune boundary (a mid-rune offset is a
@@ -823,7 +811,7 @@ ci_eval_string_index :: (
     // `s(i)` yields the u8 instead; that result-TYPE split predates D4 and is
     // deliberate (docs/en-US/STRINGS.md).
     if(!unquoted.is_char_boundary(idx_usize), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -832,7 +820,7 @@ ci_eval_string_index :: (
             )
           )
         )
-      );
+      ));
     });
     char_str := unquoted.substring(
       idx_usize,
@@ -841,7 +829,7 @@ ci_eval_string_index :: (
     out_info := new_expr_info(&cur_env, &result_ty);
     out_info.set_value(Option(EvalValue).Some(_ci_str_pointer(ci_str_quote(&char_str))));
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-    return(Rc.clone(expr.*));
+    return(.Ok(Rc.clone(expr.*)));
   });
   // ----- Range index -----
   range_is_known := match(
@@ -852,13 +840,13 @@ ci_eval_string_index :: (
   if(!range_is_known, {
     out_info := new_expr_info(&cur_env, &result_ty);
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-    return(Rc.clone(expr.*));
+    return(.Ok(Rc.clone(expr.*)));
   });
   range_ev := match(
     idx_info.value(),
     .Some(rv) => rv,
     .None => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   range_opt := ci_extract_range_indices(&range_ev, is_inclusive);
@@ -866,7 +854,7 @@ ci_eval_string_index :: (
     range_opt,
     .Some(r) => r,
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -875,15 +863,14 @@ ci_eval_string_index :: (
             )
           )
         )
-      );
-      CiRange(start_idx : usize(0), end_idx : usize(0))
+      ))
     }
   );
   start_idx := ci_range.start_idx;
   end_idx := ci_range.end_idx;
   str_len := unquoted.len();
   if(start_idx > str_len, {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -892,10 +879,10 @@ ci_eval_string_index :: (
           )
         )
       )
-    );
+    ));
   });
   if(end_idx < start_idx, {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -904,10 +891,10 @@ ci_eval_string_index :: (
           )
         )
       )
-    );
+    ));
   });
   if(end_idx > str_len, {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -916,14 +903,14 @@ ci_eval_string_index :: (
           )
         )
       )
-    );
+    ));
   });
   // COMPTIME BYTE BASIS (STD_API_AUDIT_D4_PLAN §4 PR 7, O1c): comptime
   // `s(a..b)` slices BYTES, matching the runtime `substring`. Out-of-range is
   // already a compile error above; a mid-rune endpoint is one too, where the
   // runtime `substring` panics.
   if(!unquoted.is_char_boundary(start_idx), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -932,10 +919,10 @@ ci_eval_string_index :: (
           )
         )
       )
-    );
+    ));
   });
   if(!unquoted.is_char_boundary(end_idx), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -944,13 +931,13 @@ ci_eval_string_index :: (
           )
         )
       )
-    );
+    ));
   });
   sliced := unquoted.substring(start_idx, end_idx);
   out_info := new_expr_info(&cur_env, &result_ty);
   out_info.set_value(Option(EvalValue).Some(_ci_str_pointer(ci_str_quote(&sliced))));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 // ---------------------------------------------------------------------------
 // Main dispatch function.
@@ -959,32 +946,31 @@ evaluate_yo_comptime_index_functions :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   if(ast_expr_is_fn_call_of(expr, BF_YO_COMPTIME_LIST_INDEX, .None), {
-    return(ci_eval_list_index(expr, env, ctx, exn));
+    return(.Ok(try(ci_eval_list_index(expr, env, ctx))));
   });
   if(ast_expr_is_fn_call_of(expr, BF_YO_COMPTIME_LIST_INDEX_RANGE, .None), {
-    return(ci_eval_list_range_index(expr, env, ctx, false, exn));
+    return(.Ok(try(ci_eval_list_range_index(expr, env, ctx, false))));
   });
   if(ast_expr_is_fn_call_of(expr, BF_YO_COMPTIME_LIST_INDEX_RANGE_INCLUSIVE, .None), {
-    return(ci_eval_list_range_index(expr, env, ctx, true, exn));
+    return(.Ok(try(ci_eval_list_range_index(expr, env, ctx, true))));
   });
   if(ast_expr_is_fn_call_of(expr, BF_COMPTIME_ARRAY_INDEX, .None), {
-    return(ci_eval_array_index(expr, env, ctx, exn));
+    return(.Ok(try(ci_eval_array_index(expr, env, ctx))));
   });
   if(ast_expr_is_fn_call_of(expr, BF_COMPTIME_STRING_INDEX, .None), {
-    return(ci_eval_string_index(expr, env, ctx, false, false, exn));
+    return(.Ok(try(ci_eval_string_index(expr, env, ctx, false, false))));
   });
   if(ast_expr_is_fn_call_of(expr, BF_COMPTIME_STRING_INDEX_RANGE, .None), {
-    return(ci_eval_string_index(expr, env, ctx, true, false, exn));
+    return(.Ok(try(ci_eval_string_index(expr, env, ctx, true, false))));
   });
   if(ast_expr_is_fn_call_of(expr, BF_COMPTIME_STRING_INDEX_RANGE_INCLUSIVE, .None), {
-    return(ci_eval_string_index(expr, env, ctx, true, true, exn));
+    return(.Ok(try(ci_eval_string_index(expr, env, ctx, true, true))));
   });
-  exn.throw(
+  return(.Err(
     dyn(
       Box.new(
         format_error_message(
@@ -993,7 +979,6 @@ evaluate_yo_comptime_index_functions :: (
         )
       )
     )
-  );
-  make_err_expr()
+  ))
 });
 export(evaluate_yo_comptime_index_functions);

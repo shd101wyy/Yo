@@ -25,16 +25,15 @@
 { t_expr_t } :: import("../../types/creators.yo");
 { format_error_message, format_eval_failure } :: import("../../error.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 { TokenKind, Token, TokenData } :: import("../../token.yo");
 { stable_module_id } :: import("../../utils.yo");
 evaluate_gensym :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   // Extract optional prefix argument.
   (args_opt_0 : Option(AstExpr)) = match(
@@ -54,7 +53,7 @@ evaluate_gensym :: (
     .Some(prefix_arg) => {
       // More than 1 argument is an error.
       if(n_args > usize(1), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -63,16 +62,16 @@ evaluate_gensym :: (
               )
             )
           )
-        );
+        ));
       });
       // Evaluate the prefix argument.
-      evaluated_prefix := evaluate_expression_raw(&prefix_arg, env, ctx, exn);
+      evaluated_prefix := try(evaluate_expression_raw(&prefix_arg, env, ctx));
       prefix_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_prefix));
       prefix_info := match(
         prefix_info_opt,
         .Some(pi) => Rc.clone(pi),
         .None => {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_eval_failure(
@@ -81,8 +80,7 @@ evaluate_gensym :: (
                 )
               )
             )
-          );
-          return(Rc.clone(expr.*));
+          ))
         }
       );
       // Prefix must be a comptime string (StrLit).
@@ -90,7 +88,7 @@ evaluate_gensym :: (
         prefix_info.value(),
         .Some(pv) => {
           if(!is_str_lit(&pv), {
-            exn.throw(
+            return(.Err(
               dyn(
                 Box.new(
                   format_error_message(
@@ -99,7 +97,7 @@ evaluate_gensym :: (
                   )
                 )
               )
-            );
+            ));
           });
           // Extract the unquoted prefix string from StrLit.raw.
           match(
@@ -116,7 +114,7 @@ evaluate_gensym :: (
           );
         },
         .None => {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -125,7 +123,7 @@ evaluate_gensym :: (
                 )
               )
             )
-          );
+          ));
         }
       );
     }
@@ -158,6 +156,6 @@ evaluate_gensym :: (
   info := new_expr_info(env, t_expr_t());
   info.set_value(.Some(val));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_gensym);

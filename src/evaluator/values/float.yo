@@ -13,20 +13,19 @@ import("std/fmt");
 { TokenKind } :: import("../../token.yo");
 { t_comptime_float, t_f32, t_f64 } :: import("../../types/creators.yo");
 { is_f32_type, is_f64_type } :: import("../../types/guards.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 { format_error_message } :: import("../../error.yo");
 { parse_raw_float, f64_raw_roundtrip } :: import("../utils.yo");
 evaluate_float_literal :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   tok := ast_expr_token(expr);
   if(!(tok.*.kind == TokenKind.Float), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -35,14 +34,14 @@ evaluate_float_literal :: (
           )
         )
       )
-    );
+    ));
   });
   // Parse to f64, normalize to decimal string
   parsed := match(
     parse_raw_float(&tok.*.value.*),
     .Some(f) => f,
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -51,8 +50,7 @@ evaluate_float_literal :: (
             )
           )
         )
-      );
-      f64(0.0) // unreachable
+      )) // unreachable
     }
   );
   // ROUND-TRIP normalization — `to_string` is C `%g` (six significant
@@ -72,6 +70,6 @@ evaluate_float_literal :: (
   info := new_expr_info(env, &ty);
   info.set_value(.Some(val));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_float_literal);

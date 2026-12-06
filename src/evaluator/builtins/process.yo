@@ -18,7 +18,7 @@
 { TypeValue } :: import("../../types/definitions.yo");
 { t_comptime_string, t_comptime_int } :: import("../../types/creators.yo");
 { format_error_message } :: import("../../error.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 {
   Arch,
   Os,
@@ -33,9 +33,8 @@ evaluate_yo_process_functions :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   // __yo_process_platform — returns the target OS as a comptime string.
   // TARGET, not host.
@@ -51,7 +50,7 @@ evaluate_yo_process_functions :: (
     info := new_expr_info(env, t_comptime_string());
     info.set_value(.Some(val));
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &info);
-    return(Rc.clone(expr.*));
+    return(.Ok(Rc.clone(expr.*)));
   });
   if(ast_expr_is_fn_call_of(expr, BF_YO_PROCESS_ARCH, .Some(usize(0))), {
     tgt := get_current_target();
@@ -61,7 +60,7 @@ evaluate_yo_process_functions :: (
     info := new_expr_info(env, t_comptime_string());
     info.set_value(.Some(val));
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &info);
-    return(Rc.clone(expr.*));
+    return(.Ok(Rc.clone(expr.*)));
   });
   // The pointer size is likewise target-derived — wasm32 is 32-bit while the
   // emitting host is 64-bit, so a host answer would be wrong by a factor of two.
@@ -72,9 +71,9 @@ evaluate_yo_process_functions :: (
     info := new_expr_info(env, t_comptime_int());
     info.set_value(.Some(val));
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &info);
-    return(Rc.clone(expr.*));
+    return(.Ok(Rc.clone(expr.*)));
   });
-  exn.throw(
+  return(.Err(
     dyn(
       Box.new(
         format_error_message(
@@ -83,7 +82,6 @@ evaluate_yo_process_functions :: (
         )
       )
     )
-  );
-  Rc.clone(expr.*)
+  ))
 });
 export(evaluate_yo_process_functions);

@@ -184,11 +184,11 @@ propagate_def_time_errors :: (fn() -> bool)(
 /// candidates are filtered), in `comptime_expect_error` propagate mode (the
 /// throw itself reaches that catch), or when an earlier rejection is pending
 /// (the first one is the one to report).
-raise_flow_violation :: (fn(err : &YoError, ctx : &EvalContext, exn : Exception) -> unit)({
+raise_flow_violation :: (fn(err : &YoError, ctx : &EvalContext) -> Result(unit, AnyError))({
   if(!ctx.is_in_function_call_checking_phase && !propagate_def_time_errors() && !flow_violation_pending(), {
     flag_flow_violation(err);
   });
-  exn.throw(dyn(Box.new(err.clone())));
+  return(.Err(dyn(Box.new(err.clone()))));
 });
 /// Re-raise `err`, the rejection a definition-time trial swallowed, from that
 /// trial's caller: clear the flag the trial left, then raise it again through
@@ -201,10 +201,10 @@ raise_flow_violation :: (fn(err : &YoError, ctx : &EvalContext, exn : Exception)
 /// Clearing without re-flagging lost it there, so an `unwind` type mismatch in
 /// a handler inside an `io.async` body passed `yo check`
 /// (issues/fixed/unwind-type-mismatch-in-an-io-async-body-handler-is-swallowed.md).
-reraise_flow_violation :: (fn(err : &YoError, ctx : &EvalContext, exn : Exception) -> unit)({
+reraise_flow_violation :: (fn(err : &YoError, ctx : &EvalContext) -> Result(unit, AnyError))({
   clear_flow_violation();
-  raise_flow_violation(err, ctx, exn);
-});
+  try(raise_flow_violation(err, ctx));
+ .Ok(()) });
 /// Options refining the base R1–R4 rule.
 FlowOptions :: struct(
   /// Accept a same-frame (non-module) local (the assignment-target checks).
@@ -743,9 +743,8 @@ require_ref_own_argument_exclusivity :: (
     param_is_owning : &ArrayList(bool),
     args : &ArrayList(AstExpr),
     env : &Environment,
-    ctx : &EvalContext,
-    exn : Exception
-  ) -> unit
+    ctx : &EvalContext
+  ) -> Result(unit, AnyError)
 )({
   ref_root_vars := ArrayList(Variable).new();
   ref_root_idxs := ArrayList(usize).new();
@@ -846,7 +845,7 @@ require_ref_own_argument_exclusivity :: (
                           match(
                             args.get_cloned(own_idx),
                             .Some(own_arg) =>
-                              exn.throw(
+                              return(.Err(
                                 dyn(
                                   Box.new(
                                     format_error_message(
@@ -855,7 +854,7 @@ require_ref_own_argument_exclusivity :: (
                                     )
                                   )
                                 )
-                              ),
+                              )),
                             .None => ()
                           );
                         }),
@@ -872,7 +871,7 @@ require_ref_own_argument_exclusivity :: (
     });
     oi = (oi + usize(1));
   });
-});
+ .Ok(()) });
 /// Is `ty` a SHARED handle — a value whose copies all name one object: a
 /// `ref` struct or enum (`Rc`/`Arc` among them), a cell handle
 /// (`cell_handle_view`, V5's `Rc`/`Arc`) or a non-owning `Weak`/`ArcWeak`.
@@ -1082,7 +1081,7 @@ flag_deferred_sibling_rule :: (fn(call_id : usize, label : &String, err : &YoErr
 /// spoken (`borrowed` = the future's capture borrows, already collected by
 /// the caller): drop those a capture names — A2 judged that parameter's
 /// place, both directions — and re-raise the first one no capture names.
-take_deferred_sibling_rules :: (fn(call_id : usize, borrowed : &ArrayList(CaptureBorrow), exn : Exception) -> unit)({
+take_deferred_sibling_rules :: (fn(call_id : usize, borrowed : &ArrayList(CaptureBorrow)) -> Result(unit, AnyError))({
   // Snapshot out, compute OUTSIDE the sink callback, write back: the old
   // body mutated `first_unowned`/`remaining` inside `with_mut`'s by-value
   // callback, which cannot carry mutable captures (B8).
@@ -1137,10 +1136,10 @@ take_deferred_sibling_rules :: (fn(call_id : usize, borrowed : &ArrayList(Captur
   );
   match(
     first_unowned,
-    .Some(m) => exn.throw(dyn(Box.new(m))),
+    .Some(m) => return(.Err(dyn(Box.new(m)))),
     .None => ()
   );
-});
+ .Ok(()) });
 
 /// Reject a ref argument whose place lives inside `container_atom`'s heap
 /// allocation when the callee can REACH that container and free/realloc it
@@ -1183,10 +1182,9 @@ _reject_if_container_reachable :: (
     n : usize,
     env : &Environment,
     ctx : &EvalContext,
-    exn : Exception,
     defer_call_id : &Option(usize),
     defer_label : &String
-  ) -> unit
+  ) -> Result(unit, AnyError)
 )({
   // The synthetic call an index-method specialization trial replays (args =
   // [receiver, index]) is not a user call: its RECEIVER is an index place
@@ -1204,19 +1202,19 @@ _reject_if_container_reachable :: (
     ctx.index_specialization_trial_recv_id,
     .Some(trial_rid) => {
       if(ast_expr_id(ref_arg) == trial_rid, {
-        return(());
+        return(.Ok(()));
       });
     },
     .None => ()
   );
   if(!ast_expr_is_atom(container_atom), {
-    return(());
+    return(.Ok(()));
   });
   cvars := get_variables_from_env(env, ast_expr_text(container_atom).*);
   if(cvars.len() == usize(0), {
-    return(());
+    return(.Ok(()));
   });
-  cvar := match(cvars.last_cloned(), .Some(v) => v, .None => return(()));
+  cvar := match(cvars.last_cloned(), .Some(v) => v, .None => return(.Ok(())));
   cname := ast_expr_text(container_atom).*.clone();
   fix := cond(
     (kind == "index") => String.from("Read the element into a local first (\"xs.get(i)\" copies it, std/mem's \"take(&mut xs(i))\" moves it out), or split the calls."),
@@ -1252,7 +1250,7 @@ _reject_if_container_reachable :: (
     });
   });
   if(root_module, {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -1261,7 +1259,7 @@ _reject_if_container_reachable :: (
           )
         )
       )
-    );
+    ));
   });
   // A fixed-size `Array(N, T)` element lives INLINE in its owner's storage:
   // the buffer cannot be reallocated, and no other value can hold a handle
@@ -1279,7 +1277,7 @@ _reject_if_container_reachable :: (
             ity := resolve_enum_shell(resolve_struct_shell(&t_refine_inner(&idx_info.ty())));
             match(
               ity,
-              Rc(.Array(element : _, length : _)) => return(()),
+              Rc(.Array(element : _, length : _)) => return(.Ok(())),
               _ => ()
             );
           },
@@ -1363,13 +1361,13 @@ _reject_if_container_reachable :: (
         match(
           defer_call_id,
           .Some(did) => flag_deferred_sibling_rule(did.*, defer_label, &message),
-          .None => exn.throw(dyn(Box.new(message)))
+          .None => return(.Err(dyn(Box.new(message))))
         );
       });
     });
     j = (j + usize(1));
   });
-});
+ .Ok(()) });
 require_valid_ref_argument_places :: (
   fn(
     param_is_ref : &ArrayList(bool),
@@ -1379,9 +1377,8 @@ require_valid_ref_argument_places :: (
     param_labels : &ArrayList(String),
     args : &ArrayList(AstExpr),
     env : &Environment,
-    ctx : &EvalContext,
-    exn : Exception
-  ) -> unit
+    ctx : &EvalContext
+  ) -> Result(unit, AnyError)
 )({
   (n : usize) = param_is_ref.len();
   if(args.len() < n, {
@@ -1419,7 +1416,7 @@ require_valid_ref_argument_places :: (
           );
           match(
             container_atom,
-            .Some(catom) => _reject_if_container_reachable(&catom, &arg, i, "index", args, param_is_owning, n, env, ctx, exn, &defer_id, &defer_label),
+            .Some(catom) => try(_reject_if_container_reachable(&catom, &arg, i, "index", args, param_is_owning, n, env, ctx, &defer_id, &defer_label)),
             .None => ()
           );
         }, {
@@ -1468,7 +1465,7 @@ require_valid_ref_argument_places :: (
                 h = (h + usize(1));
               });
               if(has_object_hop && ast_expr_is_atom(&cur), {
-                _reject_if_container_reachable(&cur, &arg, i, "object-hop", args, param_is_owning, n, env, ctx, exn, &defer_id, &defer_label);
+                try(_reject_if_container_reachable(&cur, &arg, i, "object-hop", args, param_is_owning, n, env, ctx, &defer_id, &defer_label));
               });
               // A field of a MODULE-LEVEL root is unsafe when overwriting
               // it through the ref could free heap storage: OBJECT roots
@@ -1488,7 +1485,7 @@ require_valid_ref_argument_places :: (
                         .None => false
                       );
                       if(rv.*.is_module_level() && (root_is_object || ref_type_contains_rc), {
-                        exn.throw(
+                        return(.Err(
                           dyn(
                             Box.new(
                               format_error_message(
@@ -1497,7 +1494,7 @@ require_valid_ref_argument_places :: (
                               )
                             )
                           )
-                        );
+                        ));
                       });
                     },
                     .None => ()
@@ -1511,7 +1508,7 @@ require_valid_ref_argument_places :: (
     });
     i = (i + usize(1));
   });
-});
+ .Ok(()) });
 
 /// Record a def-time swallowed throw for the cee observation channel.
 /// Lives HERE (a plain module fn) rather than inline in the wrapper's `->` handler.

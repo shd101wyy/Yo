@@ -128,37 +128,29 @@ test("is_valid_variable_name: non-operator FnCall is invalid", {
 test("evaluate_binding: (found : bool) — records variable name", {
   set_evaluate_expression_fn(stub_evaluate_type);
   set_evaluate_expression_raw_fn(stub_evaluate_type_raw);
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected error");
-        unwind(());
-      }
-    )
-  );
+  
   mut(ctx) := eval_context_new(String.from("/std"), String.from("test"));
   (env : Environment) = new_environment(Rc.new(String.from("test")));
   env.push_frame(false);
   expr := mk_binding_expr(usize(100), usize(101), "found", usize(102), "bool");
-  result := evaluate_binding(&expr, &env, &mut ctx, exn);
+  result := match(evaluate_binding(&expr, &env, &mut ctx), .Ok(v) => v, .Err(err) => {
+        assert(false, "unexpected error");
+        return(());
+      });
   assert(result.variable_name == String.from("found"), "variable_name");
 });
 test("evaluate_binding: (found : bool) — records ExprInfo with UnitVal", {
   set_evaluate_expression_fn(stub_evaluate_type);
   set_evaluate_expression_raw_fn(stub_evaluate_type_raw);
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected error");
-        unwind(());
-      }
-    )
-  );
+  
   mut(ctx) := eval_context_new(String.from("/std"), String.from("test"));
   (env : Environment) = new_environment(Rc.new(String.from("test")));
   env.push_frame(false);
   expr := mk_binding_expr(usize(110), usize(111), "x", usize(112), "i32");
-  result := evaluate_binding(&expr, &env, &mut ctx, exn);
+  result := match(evaluate_binding(&expr, &env, &mut ctx), .Ok(v) => v, .Err(err) => {
+        assert(false, "unexpected error");
+        return(());
+      });
   info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&result.expr));
   assert(match(&info_opt, .Some(_) => true, .None => false), "ExprInfo not set for binding expr");
   match(
@@ -180,19 +172,15 @@ test("evaluate_binding: (found : bool) — records ExprInfo with UnitVal", {
 test("evaluate_binding: (comptime(n) : i32) — records variable name n", {
   set_evaluate_expression_fn(stub_evaluate_type);
   set_evaluate_expression_raw_fn(stub_evaluate_type_raw);
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected error");
-        unwind(());
-      }
-    )
-  );
+  
   mut(ctx) := eval_context_new(String.from("/std"), String.from("test"));
   (env : Environment) = new_environment(Rc.new(String.from("test")));
   env.push_frame(false);
   expr := mk_comptime_binding(usize(200), usize(201), "n", usize(202), "i32");
-  result := evaluate_binding(&expr, &env, &mut ctx, exn);
+  result := match(evaluate_binding(&expr, &env, &mut ctx), .Ok(v) => v, .Err(err) => {
+        assert(false, "unexpected error");
+        return(());
+      });
   assert(result.variable_name == String.from("n"), "comptime variable_name");
 });
 // ---------------------------------------------------------------------------
@@ -203,18 +191,14 @@ test("evaluate_binding: (comptime(n) : i32) — records variable name n", {
 test_binding_throws :: (fn() -> bool)({
   set_evaluate_expression_fn(stub_evaluate_type);
   set_evaluate_expression_raw_fn(stub_evaluate_type_raw);
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(true);
-      }
-    )
-  );
+  
   mut(ctx) := eval_context_new(String.from("/std"), String.from("test"));
   (env : Environment) = new_environment(Rc.new(String.from("test")));
   env.push_frame(false);
   expr := mk_ident(usize(300), "x");
-  _r := evaluate_binding(&expr, &env, &mut ctx, exn);
+  _r := match(evaluate_binding(&expr, &env, &mut ctx), .Ok(v) => v, .Err(err) => {
+        return(true);
+      });
   false
 });
 test("evaluate_binding: non-colon expr throws", {

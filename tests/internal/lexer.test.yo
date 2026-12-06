@@ -8,7 +8,7 @@
 { assert, panic } :: import("std/assert");
 // Tokenize source, panicking on any lexer error.
 lex_or_panic :: (fn(source : &String, exn : Exception) -> ArrayList(Token))(
-  tokenize(source, `test.yo`, exn)
+  match(tokenize(source, `test.yo`), .Ok(v) => v, .Err(err) => exn.throw(err))
 );
 // Filter out Whitespace tokens.
 non_ws :: (fn(toks : &ArrayList(Token)) -> ArrayList(Token))({
@@ -446,15 +446,11 @@ test("Comma and semicolon", {
 });
 // ─── Comments ────────────────────────────────────────────────────────────────
 test("Single-line comment //", {
-  exn := Exception(
-    throw : (
-      err -> {
+  
+  toks := match(tokenize(`// this is a comment`, `test.yo`), .Ok(v) => v, .Err(err) => {
         assert(false, "unexpected error");
-        unwind(());
-      }
-    )
-  );
-  toks := tokenize(`// this is a comment`, `test.yo`, exn);
+        return(());
+      });
   assert(toks.len() == usize(1), "expected 1 token");
   match(
     toks.get_cloned(usize(0)),
@@ -466,15 +462,11 @@ test("Single-line comment //", {
   );
 });
 test("Outer doc-line comment ///", {
-  exn := Exception(
-    throw : (
-      err -> {
+  
+  toks := match(tokenize(`/// docs`, `test.yo`), .Ok(v) => v, .Err(err) => {
         assert(false, "unexpected error");
-        unwind(());
-      }
-    )
-  );
-  toks := tokenize(`/// docs`, `test.yo`, exn);
+        return(());
+      });
   assert(toks.len() == usize(1), "expected 1 token");
   match(
     toks.get_cloned(usize(0)),
@@ -486,15 +478,11 @@ test("Outer doc-line comment ///", {
   );
 });
 test("Inner doc comment //!", {
-  exn := Exception(
-    throw : (
-      err -> {
+  
+  toks := match(tokenize(`//! inner doc`, `test.yo`), .Ok(v) => v, .Err(err) => {
         assert(false, "unexpected error");
-        unwind(());
-      }
-    )
-  );
-  toks := tokenize(`//! inner doc`, `test.yo`, exn);
+        return(());
+      });
   assert(toks.len() == usize(1), "expected 1 token");
   match(
     toks.get_cloned(usize(0)),
@@ -503,15 +491,11 @@ test("Inner doc comment //!", {
   );
 });
 test("Block comment /* */", {
-  exn := Exception(
-    throw : (
-      err -> {
+  
+  toks := match(tokenize(`/* block */`, `test.yo`), .Ok(v) => v, .Err(err) => {
         assert(false, "unexpected error");
-        unwind(());
-      }
-    )
-  );
-  toks := tokenize(`/* block */`, `test.yo`, exn);
+        return(());
+      });
   assert(toks.len() == usize(1), "expected 1 token");
   match(
     toks.get_cloned(usize(0)),
@@ -523,15 +507,11 @@ test("Block comment /* */", {
   );
 });
 test("Nested block comment", {
-  exn := Exception(
-    throw : (
-      err -> {
+  
+  toks := match(tokenize(`/* outer /* inner */ end */`, `test.yo`), .Ok(v) => v, .Err(err) => {
         assert(false, "unexpected error");
-        unwind(());
-      }
-    )
-  );
-  toks := tokenize(`/* outer /* inner */ end */`, `test.yo`, exn);
+        return(());
+      });
   assert(toks.len() == usize(1), "expected 1 token");
   match(
     toks.get_cloned(usize(0)),
@@ -540,15 +520,11 @@ test("Nested block comment", {
   );
 });
 test("Doc block comment /**", {
-  exn := Exception(
-    throw : (
-      err -> {
+  
+  toks := match(tokenize(`/** doc */`, `test.yo`), .Ok(v) => v, .Err(err) => {
         assert(false, "unexpected error");
-        unwind(());
-      }
-    )
-  );
-  toks := tokenize(`/** doc */`, `test.yo`, exn);
+        return(());
+      });
   assert(toks.len() == usize(1), "expected 1 token");
   match(
     toks.get_cloned(usize(0)),
@@ -558,20 +534,16 @@ test("Doc block comment /**", {
 });
 // ─── Row and column tracking ─────────────────────────────────────────────────
 test("Token row tracking across newlines", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected error");
-        unwind(());
-      }
-    )
-  );
+  
   mut(sb) := StringBuilder.new();
   sb.write_str("hello");
   sb.write_byte(u8(10));
   sb.write_str("world");
   src := sb.to_string();
-  toks := non_ws(tokenize(&src, `test.yo`, exn));
+  toks := non_ws(match(tokenize(&src, `test.yo`), .Ok(v) => v, .Err(err) => {
+        assert(false, "unexpected error");
+        return(());
+      }));
   assert(toks.len() == usize(2), "expected 2 tokens");
   match(
     toks.get_cloned(usize(0)),
@@ -591,15 +563,11 @@ test("Token row tracking across newlines", {
   );
 });
 test("Column offset within a line", {
-  exn := Exception(
-    throw : (
-      err -> {
+  
+  toks := non_ws(match(tokenize(`abc def`, `test.yo`), .Ok(v) => v, .Err(err) => {
         assert(false, "unexpected error");
-        unwind(());
-      }
-    )
-  );
-  toks := non_ws(tokenize(`abc def`, `test.yo`, exn));
+        return(());
+      }));
   assert(toks.len() == usize(2), "expected 2 tokens");
   match(
     toks.get_cloned(usize(0)),
@@ -614,15 +582,11 @@ test("Column offset within a line", {
 });
 // ─── find_matching_bracket ───────────────────────────────────────────────────
 test("find_matching_bracket basic paren", {
-  exn := Exception(
-    throw : (
-      err -> {
+  
+  toks := non_ws(match(tokenize(`(a, b)`, `test.yo`), .Ok(v) => v, .Err(err) => {
         assert(false, "unexpected error");
-        unwind(());
-      }
-    )
-  );
-  toks := non_ws(tokenize(`(a, b)`, `test.yo`, exn));
+        return(());
+      }));
   // indices: 0=(  1=a  2=,  3=b  4=)
   result := find_matching_bracket(&toks, usize(0));
   match(
@@ -632,15 +596,11 @@ test("find_matching_bracket basic paren", {
   );
 });
 test("find_matching_bracket nested parens", {
-  exn := Exception(
-    throw : (
-      err -> {
+  
+  toks := non_ws(match(tokenize(`((a))`, `test.yo`), .Ok(v) => v, .Err(err) => {
         assert(false, "unexpected error");
-        unwind(());
-      }
-    )
-  );
-  toks := non_ws(tokenize(`((a))`, `test.yo`, exn));
+        return(());
+      }));
   // 0=(  1=(  2=a  3=)  4=)
   result := find_matching_bracket(&toks, usize(0));
   match(
@@ -650,15 +610,11 @@ test("find_matching_bracket nested parens", {
   );
 });
 test("find_matching_bracket curly", {
-  exn := Exception(
-    throw : (
-      err -> {
+  
+  toks := non_ws(match(tokenize(`{x}`, `test.yo`), .Ok(v) => v, .Err(err) => {
         assert(false, "unexpected error");
-        unwind(());
-      }
-    )
-  );
-  toks := non_ws(tokenize(`{x}`, `test.yo`, exn));
+        return(());
+      }));
   result := find_matching_bracket(&toks, usize(0));
   match(
     result,
@@ -667,15 +623,11 @@ test("find_matching_bracket curly", {
   );
 });
 test("find_matching_bracket returns None for non-bracket", {
-  exn := Exception(
-    throw : (
-      err -> {
+  
+  toks := non_ws(match(tokenize(`hello`, `test.yo`), .Ok(v) => v, .Err(err) => {
         assert(false, "unexpected error");
-        unwind(());
-      }
-    )
-  );
-  toks := non_ws(tokenize(`hello`, `test.yo`, exn));
+        return(());
+      }));
   result := find_matching_bracket(&toks, usize(0));
   assert(result == .None, "identifier has no matching bracket");
 });
@@ -686,9 +638,8 @@ test("Unterminated string (real newline) raises a lexer diagnostic", {
   // token at the line/file end and let a misdirected "Adjacent different
   // operators" / "unexpected token" surface arbitrarily far from the cause
   // (issues/fixed/multiline-double-quoted-string-parse-error-misleading.md).
-  exn := Exception(
-    throw : (
-      err -> {
+  
+  match(tokenize(`x := "line1\nline2";`, `test.yo`), .Ok(v) => v, .Err(err) => {
         match(
           downcast(&err.*, YoError),
           .Some(ye) => {
@@ -699,17 +650,13 @@ test("Unterminated string (real newline) raises a lexer diagnostic", {
           },
           .None => assert(false, "expected a YoError diagnostic")
         );
-        unwind(());
-      }
-    )
-  );
-  tokenize(`x := "line1\nline2";`, `test.yo`, exn);
+        return(());
+      });
   assert(false, "expected a lexer error to be raised");
 });
 test("Unterminated string at EOF raises the same diagnostic", {
-  exn := Exception(
-    throw : (
-      err -> {
+  
+  match(tokenize(`"unterminated`, `test.yo`), .Ok(v) => v, .Err(err) => {
         match(
           downcast(&err.*, YoError),
           .Some(ye) => {
@@ -719,17 +666,13 @@ test("Unterminated string at EOF raises the same diagnostic", {
           },
           .None => assert(false, "expected a YoError diagnostic")
         );
-        unwind(());
-      }
-    )
-  );
-  tokenize(`"unterminated`, `test.yo`, exn);
+        return(());
+      });
   assert(false, "expected a lexer error to be raised");
 });
 test("Unterminated block comment raises a lexer diagnostic", {
-  exn := Exception(
-    throw : (
-      err -> {
+  
+  match(tokenize(`/* unterminated`, `test.yo`), .Ok(v) => v, .Err(err) => {
         match(
           downcast(&err.*, YoError),
           .Some(ye) => {
@@ -739,44 +682,33 @@ test("Unterminated block comment raises a lexer diagnostic", {
           },
           .None => assert(false, "expected a YoError diagnostic")
         );
-        unwind(());
-      }
-    )
-  );
-  tokenize(`/* unterminated`, `test.yo`, exn);
+        return(());
+      });
   assert(false, "expected a lexer error to be raised");
 });
 test("Unterminated template string raises a lexer diagnostic", {
-  exn := Exception(
-    throw : (
-      err -> {
+  
+  mut(sb) := StringBuilder.new();
+  sb.write_byte(u8(0x60));
+  sb.write_str("unterminated");
+  src := sb.to_string();
+  match(tokenize(&src, `test.yo`), .Ok(v) => v, .Err(err) => {
         match(
           downcast(&err.*, YoError),
           .Some(ye) => assert(ye.to_string().contains(`unterminated template string`), "wrong error message"),
           .None => assert(false, "expected a YoError diagnostic")
         );
-        unwind(());
-      }
-    )
-  );
-  mut(sb) := StringBuilder.new();
-  sb.write_byte(u8(0x60));
-  sb.write_str("unterminated");
-  src := sb.to_string();
-  tokenize(&src, `test.yo`, exn);
+        return(());
+      });
   assert(false, "expected a lexer error to be raised");
 });
 // ─── Bracket token counts for parenthesized expressions ──────────────────────
 test("Tokenize x : (fn() -> i32) yields correct bracket count", {
-  exn := Exception(
-    throw : (
-      err -> {
+  
+  toks := match(tokenize(`x : (fn() -> i32)`, `test.yo`), .Ok(v) => v, .Err(err) => {
         assert(false, "unexpected lexer error");
-        unwind(());
-      }
-    )
-  );
-  toks := tokenize(`x : (fn() -> i32)`, `test.yo`, exn);
+        return(());
+      });
   mut(lp) := usize(0);
   mut(rp) := usize(0);
   mut(i) := usize(0);
@@ -832,35 +764,27 @@ test("forall tokenizes as a plain identifier (V5 activates the quantifier)", {
   );
 });
 test("∀ is rejected with the ASCII-spelling hint", {
-  exn := Exception(
-    throw : (
-      err -> {
+  
+  match(tokenize(`x :: ∀;`, `test.yo`), .Ok(v) => v, .Err(err) => {
         match(
           downcast(&err.*, YoError),
           .Some(ye) => assert(ye.to_string().contains(`\`∀\` is not part of the language — the ASCII spellings are \`forall(...)\` and \`exists(...)\``), "wrong error message"),
           .None => assert(false, "expected a YoError diagnostic")
         );
-        unwind(());
-      }
-    )
-  );
-  tokenize(`x :: ∀;`, `test.yo`, exn);
+        return(());
+      });
   assert(false, "expected a lexer error to be raised");
 });
 test("∃ is rejected with the ASCII-spelling hint", {
-  exn := Exception(
-    throw : (
-      err -> {
+  
+  match(tokenize(`x :: ∃;`, `test.yo`), .Ok(v) => v, .Err(err) => {
         match(
           downcast(&err.*, YoError),
           .Some(ye) => assert(ye.to_string().contains(`\`∃\` is not part of the language — the ASCII spellings are \`forall(...)\` and \`exists(...)\``), "wrong error message"),
           .None => assert(false, "expected a YoError diagnostic")
         );
-        unwind(());
-      }
-    )
-  );
-  tokenize(`x :: ∃;`, `test.yo`, exn);
+        return(());
+      });
   assert(false, "expected a lexer error to be raised");
 });
 test("exists is NOT reserved — tokenizes as a plain identifier", {
@@ -993,14 +917,10 @@ test("closed operator set: retired &+ splits into & and +", {
   );
 });
 test("closed operator set: unknown operator run is a lex error", {
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
-  );
-  _toks := tokenize(`a @@ b`, `test.yo`, exn);
+  
+  _toks := match(tokenize(`a @@ b`, `test.yo`), .Ok(v) => v, .Err(err) => {
+        return(());
+      });
   assert(false, "expected a LexerError for '@@'");
 });
 // ─── Token.byte_offset (D4 PR 3) ─────────────────────────────────────────────
@@ -1150,115 +1070,87 @@ test("BOM-only input tokenizes to an empty stream", {
 // double-quoted literal, which decodes to one: writing it in a template would
 // make this file's own lexing the thing under test.
 test("A non-hex digit in a unicode escape is a lexer error", {
-  exn := Exception(
-    throw : (
-      err -> {
+  
+  match(tokenize(String.from("s :: \"\\uZZZZ\";"), `test.yo`), .Ok(v) => v, .Err(err) => {
         match(
           downcast(&err.*, YoError),
           .Some(ye) => assert(ye.to_string().contains(String.from("invalid unicode escape")), "wrong error message: four-digit form rejects a non-hex rune"),
           .None => assert(false, "expected a YoError diagnostic")
         );
-        unwind(());
-      }
-    )
-  );
-  tokenize(String.from("s :: \"\\uZZZZ\";"), `test.yo`, exn);
+        return(());
+      });
   assert(false, "expected a lexer error to be raised");
 });
 test("A braced unicode escape with no digits is a lexer error", {
-  exn := Exception(
-    throw : (
-      err -> {
+  
+  match(tokenize(String.from("s :: \"\\u{}\";"), `test.yo`), .Ok(v) => v, .Err(err) => {
         match(
           downcast(&err.*, YoError),
           .Some(ye) => assert(ye.to_string().contains(String.from("empty unicode escape")), "wrong error message: empty braces are rejected"),
           .None => assert(false, "expected a YoError diagnostic")
         );
-        unwind(());
-      }
-    )
-  );
-  tokenize(String.from("s :: \"\\u{}\";"), `test.yo`, exn);
+        return(());
+      });
   assert(false, "expected a lexer error to be raised");
 });
 test("A braced unicode escape above 10FFFF is a lexer error", {
-  exn := Exception(
-    throw : (
-      err -> {
+  
+  match(tokenize(String.from("s :: \"\\u{110000}\";"), `test.yo`), .Ok(v) => v, .Err(err) => {
         match(
           downcast(&err.*, YoError),
           .Some(ye) => assert(ye.to_string().contains(String.from("out of range")), "wrong error message: beyond the largest code point"),
           .None => assert(false, "expected a YoError diagnostic")
         );
-        unwind(());
-      }
-    )
-  );
-  tokenize(String.from("s :: \"\\u{110000}\";"), `test.yo`, exn);
+        return(());
+      });
   assert(false, "expected a lexer error to be raised");
 });
 test("A braced unicode escape naming a surrogate is a lexer error", {
-  exn := Exception(
-    throw : (
-      err -> {
+  
+  match(tokenize(String.from("s :: \"\\u{D800}\";"), `test.yo`), .Ok(v) => v, .Err(err) => {
         match(
           downcast(&err.*, YoError),
           .Some(ye) => assert(ye.to_string().contains(String.from("surrogate")), "wrong error message: a lone surrogate is not a scalar value"),
           .None => assert(false, "expected a YoError diagnostic")
         );
-        unwind(());
-      }
-    )
-  );
-  tokenize(String.from("s :: \"\\u{D800}\";"), `test.yo`, exn);
+        return(());
+      });
   assert(false, "expected a lexer error to be raised");
 });
 test("A braced unicode escape with more than six digits is a lexer error", {
-  exn := Exception(
-    throw : (
-      err -> {
+  
+  match(tokenize(String.from("s :: \"\\u{1234567}\";"), `test.yo`), .Ok(v) => v, .Err(err) => {
         match(
           downcast(&err.*, YoError),
           .Some(ye) => assert(ye.to_string().contains(String.from("at most six hex digits")), "wrong error message: seven digits are rejected"),
           .None => assert(false, "expected a YoError diagnostic")
         );
-        unwind(());
-      }
-    )
-  );
-  tokenize(String.from("s :: \"\\u{1234567}\";"), `test.yo`, exn);
+        return(());
+      });
   assert(false, "expected a lexer error to be raised");
 });
 test("A braced unicode escape closed by the string delimiter is a lexer error", {
-  exn := Exception(
-    throw : (
-      err -> {
+  
+  match(tokenize(String.from("s :: \"\\u{41\";"), `test.yo`), .Ok(v) => v, .Err(err) => {
         match(
           downcast(&err.*, YoError),
           .Some(ye) => assert(ye.to_string().contains(String.from("takes hex digits only")), "wrong error message: the closing quote is not a hex digit and not a closing brace"),
           .None => assert(false, "expected a YoError diagnostic")
         );
-        unwind(());
-      }
-    )
-  );
-  tokenize(String.from("s :: \"\\u{41\";"), `test.yo`, exn);
+        return(());
+      });
   assert(false, "expected a lexer error to be raised");
 });
 test("A non-hex digit in a TEMPLATE unicode escape is a lexer error", {
-  exn := Exception(
-    throw : (
-      err -> {
+  
+  match(tokenize(String.from("s :: `\\uZZZZ`;"), `test.yo`), .Ok(v) => v, .Err(err) => {
         match(
           downcast(&err.*, YoError),
           .Some(ye) => assert(ye.to_string().contains(String.from("invalid unicode escape")), "wrong error message: the template path validates too"),
           .None => assert(false, "expected a YoError diagnostic")
         );
-        unwind(());
-      }
-    )
-  );
-  tokenize(String.from("s :: `\\uZZZZ`;"), `test.yo`, exn);
+        return(());
+      });
   assert(false, "expected a lexer error to be raised");
 });
 // The positive side: what must keep lexing. A double-quoted literal keeps its
@@ -1310,9 +1202,8 @@ test("A lone surrogate escape in a template is a lex error", {
   cases.push(String.from("s :: `x\\uD800y`;"));
   cases.push(String.from("s :: `x\\uDC00y`;"));
   for(cases, src => {
-    exn := Exception(
-      throw : (
-        err -> {
+    
+    match(tokenize(&src, `test.yo`), .Ok(v) => v, .Err(err) => {
           match(
             downcast(&err.*, YoError),
             .Some(ye) => assert(
@@ -1321,11 +1212,8 @@ test("A lone surrogate escape in a template is a lex error", {
             ),
             .None => assert(false, "expected a YoError diagnostic")
           );
-          unwind(());
-        }
-      )
-    );
-    tokenize(&src, `test.yo`, exn);
+          return(());
+        });
     assert(false, "expected a lexer error to be raised");
   });
 });
@@ -1341,9 +1229,8 @@ test("A lone surrogate escape in a double-quoted literal is a lex error", {
   cases.push(String.from("s :: \"\\uD83Dx\\uDE00\";"));
   cases.push(String.from("s :: \"\\uD800\\n\\uDC00\";"));
   for(cases, src => {
-    exn := Exception(
-      throw : (
-        err -> {
+    
+    match(tokenize(&src, `test.yo`), .Ok(v) => v, .Err(err) => {
           match(
             downcast(&err.*, YoError),
             .Some(ye) => assert(
@@ -1352,11 +1239,8 @@ test("A lone surrogate escape in a double-quoted literal is a lex error", {
             ),
             .None => assert(false, "expected a YoError diagnostic")
           );
-          unwind(());
-        }
-      )
-    );
-    tokenize(&src, `test.yo`, exn);
+          return(());
+        });
     assert(false, "expected a lexer error to be raised");
   });
 });
@@ -1389,9 +1273,8 @@ test("A run of four dots is a closed-set lex error", {
   // `....` then surfaced as an evaluator "No matching call found for
   // operator ...." instead of a lex error
   // (issues/fixed/a-run-of-four-dots-lexes-as-one-operator-bypassing-the-closed-set-check.md).
-  exn := Exception(
-    throw : (
-      err -> {
+  
+  match(tokenize(String.from("f(x .... y);"), `test.yo`), .Ok(v) => v, .Err(err) => {
         match(
           downcast(&err.*, YoError),
           .Some(ye) => {
@@ -1401,19 +1284,15 @@ test("A run of four dots is a closed-set lex error", {
           },
           .None => assert(false, "expected a YoError diagnostic")
         );
-        unwind(());
-      }
-    )
-  );
-  tokenize(String.from("f(x .... y);"), `test.yo`, exn);
+        return(());
+      });
   assert(false, "expected a lexer error to be raised");
 });
 test("`#(x)` is a lex error naming unquote(x)", {
   // The quote layer has one spelling per operation since 2026-10-10: the
   // `#` operator alias of `unquote` was deleted.
-  exn := Exception(
-    throw : (
-      err -> {
+  
+  match(tokenize(String.from("e :: quote(f(#(x)));"), `test.yo`), .Ok(v) => v, .Err(err) => {
         match(
           downcast(&err.*, YoError),
           .Some(ye) => {
@@ -1422,17 +1301,13 @@ test("`#(x)` is a lex error naming unquote(x)", {
           },
           .None => assert(false, "expected a YoError diagnostic")
         );
-        unwind(());
-      }
-    )
-  );
-  tokenize(String.from("e :: quote(f(#(x)));"), `test.yo`, exn);
+        return(());
+      });
   assert(false, "expected a lexer error to be raised");
 });
 test("`...#(xs)` is a lex error naming unquote_splicing(xs)", {
-  exn := Exception(
-    throw : (
-      err -> {
+  
+  match(tokenize(String.from("e :: quote(f(...#(xs)));"), `test.yo`), .Ok(v) => v, .Err(err) => {
         match(
           downcast(&err.*, YoError),
           .Some(ye) => {
@@ -1441,11 +1316,8 @@ test("`...#(xs)` is a lex error naming unquote_splicing(xs)", {
           },
           .None => assert(false, "expected a YoError diagnostic")
         );
-        unwind(());
-      }
-    )
-  );
-  tokenize(String.from("e :: quote(f(...#(xs)));"), `test.yo`, exn);
+        return(());
+      });
   assert(false, "expected a lexer error to be raised");
 });
 test("A multiline template token carries its START row", {

@@ -31,7 +31,7 @@ pragma(Pragma.AllowUnsafe);
 { TypeValue, TypeValueNode, shared_list } :: import("../../types/definitions.yo");
 { t_unit } :: import("../../types/creators.yo");
 { YoError, format_error_message, format_error_message_with_help, format_error_message_with_repair, take_error_diagnostics, note_diagnostic_of_token } :: import("../../error.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 { Path } :: import("std/path");
 { current_dir : process_current_dir } :: import("std/env");
 { stat } :: import("std/libc/sys/stat");
@@ -401,7 +401,7 @@ renamed_module_candidates :: (
 /// normalization is repaired on the import string; several, or none for a
 /// path that breaks the rule, are named in the help (VERDICTS-67).
 _throw_module_not_found :: (
-  fn(module_arg : &AstExpr, spec : &String, msg : &String, current_dir : &String, std_path : &String, exn : Exception) -> unit
+  fn(module_arg : &AstExpr, spec : &String, msg : &String, current_dir : &String, std_path : &String) -> Result(unit, AnyError)
 )({
   module_path_to_import := spec.clone();
   arg_raw := ast_expr_token(module_arg).*.value.*.clone();
@@ -412,7 +412,7 @@ _throw_module_not_found :: (
   // nothing filled it).
   std_dir_modules := lookup_std_modules_under(&module_path_to_import);
   cond(
-    ((cands.len() == usize(1)) && is_literal) => exn.throw(
+    ((cands.len() == usize(1)) && is_literal) => return(.Err(
       dyn(
         Box.new(
           format_error_message_with_repair(
@@ -424,8 +424,8 @@ _throw_module_not_found :: (
           )
         )
       )
-    ),
-    (cands.len() > usize(0)) => exn.throw(
+    )),
+    (cands.len() > usize(0)) => return(.Err(
       dyn(
         Box.new(
           format_error_message_with_help(
@@ -435,8 +435,8 @@ _throw_module_not_found :: (
           )
         )
       )
-    ),
-    module_name_offends(&module_path_to_import) => exn.throw(
+    )),
+    module_name_offends(&module_path_to_import) => return(.Err(
       dyn(
         Box.new(
           format_error_message_with_help(
@@ -446,8 +446,8 @@ _throw_module_not_found :: (
           )
         )
       )
-    ),
-    (std_dir_modules.len() > usize(0)) => exn.throw(
+    )),
+    (std_dir_modules.len() > usize(0)) => return(.Err(
       dyn(
         Box.new(
           format_error_message_with_help(
@@ -457,10 +457,10 @@ _throw_module_not_found :: (
           )
         )
       )
-    ),
-    true => exn.throw(dyn(Box.new(format_error_message(ast_expr_token(module_arg), msg))))
+    )),
+    true => return(.Err(dyn(Box.new(format_error_message(ast_expr_token(module_arg), msg)))))
   );
-});
+ .Ok(()) });
 // ---------------------------------------------------------------------------
 // _build_module_val_from_env
 // ---------------------------------------------------------------------------
@@ -519,13 +519,12 @@ evaluate_import :: (
   fn(
     expr : &AstExpr,
     env_in : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   (env : Environment) = Rc.clone(env_in);
   if(!ast_expr_is_fn_call_of(expr, BK_IMPORT, .Some(usize(1))), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -534,7 +533,7 @@ evaluate_import :: (
           )
         )
       )
-    );
+    ));
   });
   // Get the path argument (first arg of the import call).
   module_arg := match(
@@ -543,7 +542,7 @@ evaluate_import :: (
       args.get_cloned(usize(0)),
       .Some(a) => a,
       .None => {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -552,12 +551,11 @@ evaluate_import :: (
               )
             )
           )
-        );
-        Rc.clone(expr.*)
+        ))
       }
     ),
     Rc(.Atom(_, _)) => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -566,18 +564,17 @@ evaluate_import :: (
             )
           )
         )
-      );
-      Rc.clone(expr.*)
+      ))
     }
   );
   // Evaluate the argument — it must yield a comptime string.
-  evaluated_arg := evaluate_expression_raw(&module_arg, &env, ctx, exn);
+  evaluated_arg := try(evaluate_expression_raw(&module_arg, &env, ctx));
   arg_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_arg));
   arg_info := match(
     arg_info_opt,
     .Some(i) => Rc.clone(i),
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -586,8 +583,7 @@ evaluate_import :: (
             )
           )
         )
-      );
-      new_expr_info(&env, t_unit())
+      ))
     }
   );
   env_adopt(&env, &arg_info.env());
@@ -598,7 +594,7 @@ evaluate_import :: (
     arg_info.value(),
     .Some(Rc(.StrLit(s))) => s.clone(),
     .Some(_) => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -607,11 +603,10 @@ evaluate_import :: (
             )
           )
         )
-      );
-      String.new()
+      ))
     },
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -620,8 +615,7 @@ evaluate_import :: (
             )
           )
         )
-      );
-      String.new()
+      ))
     }
   );
   // Strip leading and trailing quote characters.
@@ -633,7 +627,7 @@ evaluate_import :: (
   );
   // Disallow importing the prelude.
   if((module_path_to_import == "std/prelude") || (module_path_to_import == "std/prelude.yo"), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -642,7 +636,7 @@ evaluate_import :: (
           )
         )
       )
-    );
+    ));
   });
   // ---------------------------------------------------------------------------
   // Path resolution
@@ -664,12 +658,12 @@ evaluate_import :: (
       // error below rather than a failed read.
       fs_p := p.replace(String.from("file://"), String.new());
       if(!_file_exists_sync(&fs_p) && (renamed_module_candidates(&module_path_to_import, &current_dir, &ctx.std_path).len() > usize(0)), {
-        _throw_module_not_found(&module_arg, &module_path_to_import, &`Module not found: "${fs_p}" does not exist`, &current_dir, &ctx.std_path, exn);
+        try(_throw_module_not_found(&module_arg, &module_path_to_import, &`Module not found: "${fs_p}" does not exist`, &current_dir, &ctx.std_path));
       });
       p
     },
     .Ambiguous(base) => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -678,15 +672,14 @@ evaluate_import :: (
             )
           )
         )
-      );
-      String.from("")
+      ))
     },
     .NotFound(base) => {
-      _throw_module_not_found(&module_arg, &module_path_to_import, &`Module not found: tried "${base}.yo" and "${base}/index.yo"`, &current_dir, &ctx.std_path, exn);
+      try(_throw_module_not_found(&module_arg, &module_path_to_import, &`Module not found: tried "${base}.yo" and "${base}/index.yo"`, &current_dir, &ctx.std_path));
       String.from("")
     },
     .Unavailable(name, reason) => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -695,8 +688,7 @@ evaluate_import :: (
             )
           )
         )
-      );
-      String.from("")
+      ))
     }
   );
   // ---------------------------------------------------------------------------
@@ -755,7 +747,7 @@ evaluate_import :: (
           `Failed to import module "${module_path_to_import}":\n${err_msg}`
         )
       );
-      exn.throw(dyn(Box.new(group)));
+      return(.Err(dyn(Box.new(group))));
     },
     .None => ()
   );
@@ -774,7 +766,7 @@ evaluate_import :: (
   out_info := new_expr_info(&env, &mod_ty);
   out_info.set_value(.Some(mod_val));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_import, resolve_module_path, ModuleResolveResult, _build_module_val_from_env);
 export(set_import_root, set_import_unavailable, clear_import_roots, lookup_import_root, lookup_import_unavailable);

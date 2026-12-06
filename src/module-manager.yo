@@ -2224,16 +2224,12 @@ _eval_module_exprs_capturing_error :: (
     out_tys : &mut ArrayList(TypeValue)
   ) -> bool
 )({
-  local_exn := Exception(
-    throw : (
-      err -> {
+  
+  result := match(evaluate_anonymous_module_begin_exprs(mod_exprs, env, ctx, false, false, true), .Ok(v) => v, .Err(err) => {
         _stash_load_error(render_any_error(&err));
         stash_error_diagnostics(&err);
-        unwind(false)
-      }
-    )
-  );
-  result := evaluate_anonymous_module_begin_exprs(mod_exprs, env, ctx, false, false, true, local_exn);
+        return(false)
+      });
   out.push(Rc.clone(result.module_value));
   out_tys.push(Rc.clone(result.module_type));
   true
@@ -2260,16 +2256,12 @@ _read_source_capturing_error :: (fn(fs_path : &String, out : &mut ArrayList(Arra
 /// Parse `src` as the module `module_path`, capturing a parse error the same
 /// way.
 _parse_capturing_error :: (fn(src : &String, module_path : &String, out : &mut ArrayList(ArrayList(AstExpr))) -> bool)({
-  local_exn := Exception(
-    throw : (
-      err -> {
+  
+  out.push(match(parse(src, module_path), .Ok(v) => v, .Err(err) => {
         _stash_load_error(render_any_error(&err));
         stash_error_diagnostics(&err);
-        unwind(false)
-      }
-    )
-  );
-  out.push(parse(src, module_path, local_exn));
+        return(false)
+      }));
   true
 });
 export(_eval_module_exprs_capturing_error, _take_load_error);
@@ -2615,7 +2607,7 @@ mm_load_prelude_file :: (
     exprs : &ArrayList(AstExpr)
   ) -> Result(bool, AnyError)
 )({
-  local_exn := Exception(throw : (err -> unwind(.Err(err))));
+  
   prelude_env := new_environment(Rc.new(input_path.clone()));
   prelude_ctx := eval_context_new(std_path.clone(), input_path.clone());
   prelude_ctx.is_executing = true;
@@ -2656,15 +2648,14 @@ mm_load_prelude_file :: (
   // env.
   (prelude_per_module_table : bool) = _no_shared_expr_info_table();
   (prelude_mint_mark : usize) = if(prelude_per_module_table, specialization_recording_begin(), usize(0));
-  prelude_result := evaluate_anonymous_module_begin_exprs(
+  prelude_result := match(evaluate_anonymous_module_begin_exprs(
     exprs,
     &prelude_env,
     &mut prelude_ctx,
     false,
     true,
-    true,
-    local_exn
-  );
+    true
+  ), .Ok(v) => v, .Err(err) => return(.Err(err)));
   set_registration_owner(&prev_owner);
   // check: the prelude's table goes with this frame like any module's, and
   // every module calls into it (its operators, its loop machinery).
@@ -3048,7 +3039,7 @@ mm_load_file :: (
     )
   );
   (src : String) = String.from_bytes(src_bytes);
-  exprs := parse(&src, input_path.clone(), local_exn);
+  exprs := match(parse(&src, input_path.clone()), .Ok(v) => v, .Err(err) => local_exn.throw(err));
   _record_static_import_edges(mm_resolve_entry_abs(input_path.clone(), std_path.clone()), &exprs, std_path.clone());
   if(verbose, {
     emit_chatter(`check: parsed ${exprs.len().to_string()} top-level exprs`);

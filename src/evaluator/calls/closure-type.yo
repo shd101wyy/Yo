@@ -59,7 +59,7 @@ pragma(Pragma.AllowUnsafe);
 { Variable, env_adopt } :: import("../../env.yo");
 { format_error_message }
 :: import("../../error.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 { stable_func_id, debug_knob } :: import("../../utils.yo");
 { set_closure_writes_captures } :: import("../utils.yo");
 { closure_literal_is_borrowed } :: import("../context.yo");
@@ -91,10 +91,9 @@ try_to_implement_closure_by_fn_module_type :: (
     fn_module_type : &TypeValue,
     wrapper_type : &TypeValue,
     caller_env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> Option(AstExpr)
-)({
+    ctx : &mut EvalContext
+  ) -> Result(Option(AstExpr), AnyError)
+)({ exn := Exception(throw : (err -> unwind(.Err(err))));
   tok := ast_expr_token(expr);
   // D6: the argument list is read where it is bound (inside each arm) — the
   // ArrayList handle never escapes the match as a copy.
@@ -105,7 +104,7 @@ try_to_implement_closure_by_fn_module_type :: (
   );
   // Validate: FnTrait types expect exactly 1 argument (the closure body).
   if(arg_len != usize(1), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -114,7 +113,7 @@ try_to_implement_closure_by_fn_module_type :: (
           )
         )
       )
-    );
+    ));
   });
   closure_body_expr := match(
     expr,
@@ -284,14 +283,13 @@ try_to_implement_closure_by_fn_module_type :: (
     ctx
   );
   // Evaluate the closure body.
-  evaluated_body := evaluate_begin_expression(
+  evaluated_body := try(evaluate_begin_expression(
     &closure_body_for_eval,
     &env,
     &mut eval_ctx,
     ArrayList(Variable).new(),
-    true,
-    exn
-  );
+    true
+  ));
   // Update env from the evaluated body.
   body_info_opt := expr_info_table_get(&eval_ctx.expr_info_table, ast_expr_id(&evaluated_body));
   match(
@@ -308,7 +306,7 @@ try_to_implement_closure_by_fn_module_type :: (
     .None => t_unit()
   );
   if(!are_types_compatible(&body_ty, &result_type), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -317,7 +315,7 @@ try_to_implement_closure_by_fn_module_type :: (
           )
         )
       )
-    );
+    ));
   });
   // Pop the env frame.
   env.pop_frame();
@@ -354,7 +352,7 @@ try_to_implement_closure_by_fn_module_type :: (
     .Some(vct) => validate_capture_trait_requirements(wrapper_type.clone(), &vct, &captured_vars_with_values_opt, caller_env, ctx, &tok, exn),
     .None => ()
   );
-  validate_send_closure_global_reach(wrapper_type.clone(), closure_id.clone(), &evaluated_body, &capture_ty, caller_env, ctx, &tok, exn);
+  try(validate_send_closure_global_reach(wrapper_type.clone(), closure_id.clone(), &evaluated_body, &capture_ty, caller_env, ctx, &tok));
   // Record the capture struct type + defining frame level by func_id so codegen's
   // generate_function can set the closure-capture context (rewriting captured vars
   // like `k` to `((<cap>*)closure_context)->k`). Mirrors anonymous-function.yo:1068.
@@ -379,6 +377,6 @@ try_to_implement_closure_by_fn_module_type :: (
   expr_info_set_capture_type(&info, &capture_ty);
   expr_info_set_closure_function_value(&info, Option(EvalValue).Some(func_val_pre));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &info);
-  Option(AstExpr).Some(Rc.clone(expr.*))
+  .Ok(Option(AstExpr).Some(Rc.clone(expr.*)))
 });
 export(try_to_implement_closure_by_fn_module_type);

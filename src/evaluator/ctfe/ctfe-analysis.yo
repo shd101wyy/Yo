@@ -55,7 +55,7 @@ pragma(Pragma.AllowUnsafe);
 { type_prohibits_comptime_modifier } :: import("../../types/utils.yo");
 { evaluate_begin_expression } :: import("../exprs/begin.yo");
 { note_ctfe_reference_params } :: import("../utils.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 { debug_knob } :: import("../../utils.yo");
 /// The result of a successful CTFE analysis. Value and type are kept
 /// separate, so both come back together.
@@ -158,9 +158,8 @@ _eval_body_for_ctfe :: (
     cap_vals : &SharedList(EvalValue),
     func_type : &TypeValue,
     env : &Environment,
-    ctx_p : &mut EvalContext,
-    exn : Exception
-  ) -> bool
+    ctx_p : &mut EvalContext
+  ) -> Result(bool, AnyError)
 )({
   // Build a fresh environment: add captured variables, then push a frame.
   (ctfe_env : Environment) = new_environment(Rc.clone(env.module_path()));
@@ -253,14 +252,13 @@ _eval_body_for_ctfe :: (
   // the enclosing runtime function then emitted
   // `// Failed to transpile helper(x)`. Same reasoning as calls/comptime-fn.yo:913-919.
   body_expr := clone_expr_fresh_ids(body_box);
-  evaled := evaluate_begin_expression(
+  evaled := try(evaluate_begin_expression(
     &body_expr,
     &ctfe_env,
     ctx_p,
     ArrayList(Variable).new(),
-    true,
-    exn
-  );
+    true
+  ));
   // Restore context state.
   ctx_p.is_analyzing_ctfe_capability = saved_analyzing;
   ctx_p.force_compile_time_bindings = saved_force_ct;
@@ -270,8 +268,8 @@ _eval_body_for_ctfe :: (
   evaled_info_opt := expr_info_table_get(&ctx_p.expr_info_table, ast_expr_id(&evaled));
   match(
     evaled_info_opt,
-    .Some(info) => match(info.value(), .Some(_) => true, .None => false),
-    .None => false
+    .Some(info) => match(info.value(), .Some(_) => .Ok(true), .None => .Ok(false)),
+    .None => .Ok(false)
   )
 });
 // ---------------------------------------------------------------------------
@@ -305,17 +303,8 @@ _try_eval_body_swallowing :: (
     out : &mut ArrayList(bool)
   ) -> unit
 )({
-  inner_exn := Exception(
-    throw : (
-      _err -> {
-        if(debug_knob(`YO_DEBUG_CTFE_ANALYZE`).is_some(), {
-          eprintln(`[ctfe-analyze] ${_err.*.to_string()}`);
-        });
-        unwind(());
-      }
-    )
-  );
-  ok := _eval_body_for_ctfe(
+  
+  ok := match(_eval_body_for_ctfe(
     func_value,
     param_labels,
     param_types,
@@ -325,9 +314,13 @@ _try_eval_body_swallowing :: (
     cap_vals,
     func_type,
     env,
-    ctx_p,
-    inner_exn
-  );
+    ctx_p
+  ), .Ok(v) => v, .Err(_err) => {
+        if(debug_knob(`YO_DEBUG_CTFE_ANALYZE`).is_some(), {
+          eprintln(`[ctfe-analyze] ${_err.*.to_string()}`);
+        });
+        return(());
+      });
   out.push(ok);
 });
 // ---------------------------------------------------------------------------

@@ -21,24 +21,19 @@ noop_loader :: (fn(_path : &String) -> Option(EvalValue))(
   Option(EvalValue).None
 );
 test("AST reflection: ExprVal.is_atom() returns true for atoms", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected error");
-        unwind(());
-      }
-    )
-  );
+  
   // Raw builtin `__yo_expr_is_atom` — the `.is_atom()` method sugar needs
   // the prelude. 1 only when `42` is an atom AND `(1 + 2)` is not.
   src := String.from("pragma(Pragma.SkipPrelude);\nr :: cond(__yo_expr_is_atom(quote(42)) => cond(__yo_expr_is_atom(quote((1 + 2))) => 0, true => 1), true => 0);\nexport(r);\n");
-  eval := Evaluator.new(
+  eval := match(Evaluator.new(
     String.from("<phase6d1>"),
     String.from("<no-std>"),
     noop_loader,
-    &src,
-    exn
-  );
+    &src
+  ), .Ok(v) => v, .Err(err) => {
+        assert(false, "unexpected error");
+        return(());
+      });
   assert(eval.get_module_error().is_none(), "module_error on is_atom test");
   match(
     eval.get_module_value(),
@@ -91,24 +86,19 @@ test("AST reflection: ExprVal.is_atom() returns true for atoms", {
   );
 });
 test("AST reflection: ExprVal.is_fn_call() returns true for fn calls", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected error");
-        unwind(());
-      }
-    )
-  );
+  
   // Raw builtin `__yo_expr_is_fn_call` (see the SkipPrelude note above).
   // 1 only when `(1 + 2)` is a call AND `42` is not.
   src := String.from("pragma(Pragma.SkipPrelude);\nr :: cond(__yo_expr_is_fn_call(quote((1 + 2))) => cond(__yo_expr_is_fn_call(quote(42)) => 0, true => 1), true => 0);\nexport(r);\n");
-  eval := Evaluator.new(
+  eval := match(Evaluator.new(
     String.from("<phase6d2>"),
     String.from("<no-std>"),
     noop_loader,
-    &src,
-    exn
-  );
+    &src
+  ), .Ok(v) => v, .Err(err) => {
+        assert(false, "unexpected error");
+        return(());
+      });
   assert(eval.get_module_error().is_none(), "module_error on is_fn_call test");
   match(
     eval.get_module_value(),
@@ -161,25 +151,20 @@ test("AST reflection: ExprVal.is_fn_call() returns true for fn calls", {
   );
 });
 test("AST reflection: get_callee and get_args extract structure", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected error");
-        unwind(());
-      }
-    )
-  );
+  
   // Inspects the quoted fn-call expression `(3 + 4)` (FnCall(+, [3, 4])).
   // Raw builtins — `.get_args().len() == 2` needs the prelude. Structure
   // is asserted instead: callee is `+` AND car(args) is `3` → 1.
   src := String.from("pragma(Pragma.SkipPrelude);\ne :: quote((3 + 4));\nv :: cond(__yo_expr_eq(__yo_expr_get_callee(e), quote(+)) => cond(__yo_expr_eq(__yo_comptime_list_car(__yo_expr_get_args(e)), quote(3)) => 1, true => 0), true => 0);\nexport(v);\n");
-  eval := Evaluator.new(
+  eval := match(Evaluator.new(
     String.from("<phase6d3>"),
     String.from("<no-std>"),
     noop_loader,
-    &src,
-    exn
-  );
+    &src
+  ), .Ok(v) => v, .Err(err) => {
+        assert(false, "unexpected error");
+        return(());
+      });
   assert(eval.get_module_error().is_none(), "module_error on arg_count");
   match(
     eval.get_module_value(),

@@ -69,13 +69,13 @@ _fr_append_code_tokens :: (fn(toks : &ArrayList(Token), end : usize, out : &mut 
 /// order: each body is lexed from the file over its own bytes, so its last
 /// token ends at the body's `}`.
 _fr_append_template_bodies :: (fn(tok : &Token, out : &mut ArrayList(_FrTok)) -> Result(unit, AnyError))({
-  exn := Exception(throw : (err -> unwind(.Err(err))));
+  
   scan := _template_scan(tok);
   (bi : usize) = usize(0);
   while(bi < scan.bodies.len(), bi = (bi + usize(1)), {
     from := scan.bodies(bi).byte;
     to := interpolation_body_end(&tok.*.*.input.*, from);
-    body := tokenize_span(Rc.clone(tok.*.*.input), Rc.clone(tok.*.*.module_path), from, to, scan.bodies(bi).row, scan.bodies(bi).col, scan.bodies(bi).ch, exn);
+    body := match(tokenize_span(Rc.clone(tok.*.*.input), Rc.clone(tok.*.*.module_path), from, to, scan.bodies(bi).row, scan.bodies(bi).col, scan.bodies(bi).ch), .Ok(v) => v, .Err(err) => return(.Err(err)));
     try(_fr_append_code_tokens(&body, to, out));
   });
   .Ok(())
@@ -84,7 +84,7 @@ _fr_append_template_bodies :: (fn(tok : &Token, out : &mut ArrayList(_FrTok)) ->
 /// file does not lex or its brackets do not pair.
 _fr_lex :: (fn(src : &String, path : &String) -> Option(ArrayList(_FrTok)))({
   lex_exn := Exception(throw : (_e -> unwind(Option(ArrayList(_FrTok)).None)));
-  all := tokenize(src, path, lex_exn);
+  all := match(tokenize(src, path), .Ok(v) => v, .Err(_e) => lex_exn.throw(_e));
   out := ArrayList(_FrTok).new();
   match(_fr_append_code_tokens(&all, src.len(), &mut out), .Ok(v) => v, .Err(_e) => lex_exn.throw(_e));
   stack := ArrayList(usize).new();
