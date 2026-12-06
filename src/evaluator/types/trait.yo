@@ -462,30 +462,31 @@ _parse_trait_where_clauses :: (
       ctx.self_type = old_self_type;
       ctx.self_trait_type = old_self_trait_type;
       te_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_te));
-      te_info := match(
-        te_info_opt,
-        .Some(i) => Rc.clone(i),
-        .None => {
-          if(collect_pending, {
-            pending_traits.push(_PendingTraitConstraint(Rc.clone(lhs_expr), trait_expr_item, Rc.clone(constraint_expr)));
-            continue;
-          }, {
-            return(
-              .Err(
-                dyn(
-                  Box.new(
-                    format_error_message(
-                      ast_expr_token(&unwrapped_te),
-                      String.from("Expected trait type for right-hand side of where clause constraint.")
-                    )
+      // No ExprInfo for the trait expression: collect the constraint for the
+      // retry pass, or — on that pass — fail.
+      // The two exits stand BEFORE the `match`, so its arms only yield a
+      // value: a value after an `if` that always exits is never evaluated,
+      // and codegen then fails to transpile it
+      // (issues/2026-12-06-a-match-arm-block-whose-last-statement-diverges-leaves-its-tail-unevaluated-and-codegen-voids-the-function.md).
+      if(te_info_opt.is_none(), {
+        if(!collect_pending, {
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  format_error_message(
+                    ast_expr_token(&unwrapped_te),
+                    String.from("Expected trait type for right-hand side of where clause constraint.")
                   )
                 )
               )
-            );
-          });
-          new_expr_info(env_mut, Rc.new(TypeValueNode.Unit))
-        }
-      );
+            )
+          );
+        });
+        pending_traits.push(_PendingTraitConstraint(Rc.clone(lhs_expr), trait_expr_item, Rc.clone(constraint_expr)));
+        continue;
+      });
+      te_info := match(te_info_opt, .Some(i) => Rc.clone(i), .None => new_expr_info(env_mut, Rc.new(TypeValueNode.Unit)));
       try(throw_if_bound_rhs_is_not_a_trait(&unwrapped_te, &te_info.value(), &te_info.ty(), &ast_expr_to_string(&lhs_expr)));
       if(!is_type_value(&te_info.value()), {
         if(collect_pending, {
