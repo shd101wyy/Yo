@@ -14,7 +14,8 @@
 //! with another bundle keeps its spelling). The rewrite edits the source
 //! text, so comments and layout survive; `yo fmt` runs on every rewritten
 //! file afterwards. A site the rewrite cannot place is reported with its
-//! position and left as it is; the run then exits non-zero.
+//! position and left as it is; the run then exits non-zero. A site inside a
+//! template interpolation (`${io.await(f, io)}`) is rewritten like any other.
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
@@ -22,8 +23,10 @@
 { Exception, IoExn } :: import("std/error");
 { Path } :: import("std/path");
 { read, write_string } :: import("std/fs/file");
-{ TokenKind } :: import("./token.yo");
-{ tokenize } :: import("./lexer.yo");
+{ Token, TokenKind } :: import("./token.yo");
+{ tokenize, tokenize_span } :: import("./lexer.yo");
+{ interpolation_body_end } :: import("./utils.yo");
+{ _template_scan } :: import("./parser.yo");
 { AstExpr, ast_expr_token } :: import("./expr.yo");
 { FutureIoRowSite, future_io_row_recording_start, future_io_row_sites } :: import("./expr-info.yo");
 { mm_load_file, mm_preload_prelude, mm_resolve_entry_abs, resolve_std_path, prefer_entry_std_root, _take_load_error } :: import("./module-manager.yo");
@@ -41,21 +44,46 @@ _fr_is_trivia :: (fn(k : TokenKind) -> bool)(
 );
 _fr_is_opener :: (fn(k : TokenKind) -> bool)((k == TokenKind.LParen) || (k == TokenKind.LBracket) || (k == TokenKind.LCurlyBracket));
 _fr_is_closer :: (fn(k : TokenKind) -> bool)((k == TokenKind.RParen) || (k == TokenKind.RBracket) || (k == TokenKind.RCurlyBracket));
+/// The code tokens of `toks`, a lexing of the file over a byte range that ends
+/// at `end`, appended to `out`: trivia is dropped, and each token ends where
+/// the next one starts (the last at `end`). The lexer emits a template string
+/// as ONE token and the parser lexes each `${...}` body from the file on its
+/// own; the body is code with sites of its own (`${io.await(f, io)}`), so the
+/// tokens of its bodies follow a template's.
+_fr_append_code_tokens :: (fn(toks : &ArrayList(Token), end : usize, out : &mut ArrayList(_FrTok), exn : Exception) -> unit)({
+  n := toks.len();
+  (i : usize) = usize(0);
+  while(i < n, i = (i + usize(1)), {
+    t := Rc.clone(toks(i));
+    if(!_fr_is_trivia(t.*.kind), {
+      en := if((i + usize(1)) < n, usize(toks((i + usize(1))).*.byte_offset), end);
+      out.push(_FrTok(kind : t.*.kind, text : t.*.value.*.clone(), start : usize(t.*.byte_offset), end : en, close : _FR_NONE));
+      if(t.*.kind == TokenKind.TemplateString, {
+        _fr_append_template_bodies(&t, out, exn);
+      });
+    });
+  });
+});
+/// The code tokens of every `${...}` body of the template token `tok`, in
+/// order: each body is lexed from the file over its own bytes, so its last
+/// token ends at the body's `}`.
+_fr_append_template_bodies :: (fn(tok : &Token, out : &mut ArrayList(_FrTok), exn : Exception) -> unit)({
+  scan := _template_scan(tok);
+  (bi : usize) = usize(0);
+  while(bi < scan.bodies.len(), bi = (bi + usize(1)), {
+    from := scan.bodies(bi).byte;
+    to := interpolation_body_end(&tok.*.*.input.*, from);
+    body := tokenize_span(Rc.clone(tok.*.*.input), Rc.clone(tok.*.*.module_path), from, to, scan.bodies(bi).row, scan.bodies(bi).col, scan.bodies(bi).ch, exn);
+    _fr_append_code_tokens(&body, to, out, exn);
+  });
+});
 /// The code tokens of `src` with their brackets matched; `.None` when the
 /// file does not lex or its brackets do not pair.
 _fr_lex :: (fn(src : &String, path : &String) -> Option(ArrayList(_FrTok)))({
   lex_exn := Exception(throw : (_e -> unwind(Option(ArrayList(_FrTok)).None)));
   all := tokenize(src, path, lex_exn);
   out := ArrayList(_FrTok).new();
-  n := all.len();
-  (i : usize) = usize(0);
-  while(i < n, i = (i + usize(1)), {
-    t := Rc.clone(all(i));
-    if(!_fr_is_trivia(t.*.kind), {
-      en := if((i + usize(1)) < n, usize(all((i + usize(1))).*.byte_offset), src.len());
-      out.push(_FrTok(kind : t.*.kind, text : t.*.value.*.clone(), start : usize(t.*.byte_offset), end : en, close : _FR_NONE));
-    });
-  });
+  _fr_append_code_tokens(&all, src.len(), &mut out, lex_exn);
   stack := ArrayList(usize).new();
   (j : usize) = usize(0);
   while(j < out.len(), j = (j + usize(1)), {
