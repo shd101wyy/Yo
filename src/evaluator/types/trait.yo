@@ -42,7 +42,8 @@ import("std/fmt");
 :: import("../../expr.yo");
 { new_expr_info, expr_info_table_get, expr_info_table_set } :: import("../../expr-info.yo");
 { Environment, get_variables_from_env, add_variable_to_env, env_adopt } :: import("../../env.yo");
-{ EvalContext, ExpectedTypeCtx } :: import("../context.yo");
+{ EvalContext, ExpectedTypeCtx, InheritedContract } :: import("../context.yo");
+{ inherited_contract_for } :: import("../builtins/contracts.yo");
 { EvalValue, EvalValueNode, create_type_value, create_unknown_val, is_type_value } :: import("../../value.yo");
 { TypeValue, TypeValueNode, trait_t_body, shared_list, no_types, no_labels, t_slot_pointee, t_maybe_sized_kind } :: import("../../types/definitions.yo");
 { t_some_t, t_some_t_of_kind, generate_some_type_id } :: import("../../types/creators.yo");
@@ -848,8 +849,17 @@ _evaluate_trait_field :: (
       old_self_trait_type := ctx.self_trait_type.clone();
       ctx.self_type = .Some(Rc.clone(self_type));
       ctx.self_trait_type = .Some(Rc.clone(trait_ty));
+      // A function value bound to the member implements it: it owes the
+      // member's contract.
+      old_inherited_contract := ctx.inherited_contract.clone();
+      ctx.inherited_contract = match(
+        trait_ty,
+        Rc(.TraitT(_, _, av_tid, _, _, _)) => inherited_contract_for(av_tid, &label_str, &field_expected_ty_opt, ast_expr_id(&av_expr)),
+        _ => Option(InheritedContract).None
+      );
       evaluated_av_gout := ArrayList(AstExpr).new();
       evaluated_av_gerr := evaluate_expression_guarded(&av_expr, env_mut, ctx, &mut evaluated_av_gout);
+      ctx.inherited_contract = old_inherited_contract;
       ctx.expected_type = old_expected_type.clone();
       ctx.self_type = old_self_type;
       ctx.self_trait_type = old_self_trait_type;
@@ -942,8 +952,17 @@ _evaluate_trait_field :: (
       old_self_trait_type := ctx.self_trait_type.clone();
       ctx.self_type = .Some(Rc.clone(self_type));
       ctx.self_trait_type = .Some(Rc.clone(trait_ty));
+      // A `?=` default implements the member it defaults: it owes the
+      // member's contract.
+      old_dv_inherited_contract := ctx.inherited_contract.clone();
+      ctx.inherited_contract = match(
+        trait_ty,
+        Rc(.TraitT(_, _, dv_tid, _, _, _)) => inherited_contract_for(dv_tid, &label_str, &field_expected_ty_opt, ast_expr_id(&dv_expr)),
+        _ => Option(InheritedContract).None
+      );
       evaluated_dv_gout := ArrayList(AstExpr).new();
       evaluated_dv_gerr := evaluate_expression_guarded(&dv_expr, env_mut, ctx, &mut evaluated_dv_gout);
+      ctx.inherited_contract = old_dv_inherited_contract;
       ctx.expected_type = old_expected_type.clone();
       ctx.self_type = old_self_type;
       ctx.self_trait_type = old_self_trait_type;

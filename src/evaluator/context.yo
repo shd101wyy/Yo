@@ -237,6 +237,19 @@ ExpectedTypeCtx :: struct(
   env : Environment
 );
 derive(ExpectedTypeCtx, Clone);
+/// The contract a trait member declares, owed by the function literal that
+/// implements it (`target`, the literal's node id) whether or not the literal
+/// repeats the clauses: an `impl` member's value, or a trait's `?=` default.
+/// The clauses are the trait's own nodes, spelled with the member's parameter
+/// names (`param_labels`) and its return label.
+InheritedContract :: struct(
+  target : ExprId,
+  requires : ArrayList(AstExpr),
+  ensures : ArrayList(AstExpr),
+  return_label : Option(String),
+  param_labels : ArrayList(String)
+);
+derive(InheritedContract, Clone);
 // ---------------------------------------------------------------------------
 // Captured variable info
 // ---------------------------------------------------------------------------
@@ -390,6 +403,10 @@ EvalContext :: (
     /// tail while the borrows it declares inside itself are still registered.
     /// A test block's result is discarded, so its bodies do not arm this.
     (local_borrow_result_chain_tail : Option(ExprId)) ?= Option(ExprId).None,
+    /// The trait member contract the function literal being evaluated owes
+    /// (`InheritedContract`); set by the `impl` entry and the trait default
+    /// around that one literal's evaluation.
+    (inherited_contract : Option(InheritedContract)) ?= Option(InheritedContract).None,
     /// Whether we are inside an `impl(...)` block body.
     is_inside_impl_block : bool,
     /// Variables captured from outer scopes in the current closure / async block.
@@ -2167,6 +2184,7 @@ copy_eval_context :: (fn(ctx : &EvalContext) -> EvalContext)(
     ctfe_depth : ctx.ctfe_depth,
     ctfe_untaken_arm_depth : ctx.ctfe_untaken_arm_depth,
     expected_type : ctx.expected_type.clone(),
+    inherited_contract : ctx.inherited_contract.clone(),
     is_evaluating_function_body_or_async_block : ctx.is_evaluating_function_body_or_async_block.clone(),
     is_inside_impl_block : ctx.is_inside_impl_block,
     captured_variables : _clone_captured_variables(&ctx.captured_variables),
@@ -4414,6 +4432,7 @@ export(
   LoopFlowSnapshot,
   LoopBodyCtx,
   ExpectedTypeCtx,
+  InheritedContract,
   CaptureUsage,
   CapturedVarInfo,
   SpecializingFunctionInfo,
