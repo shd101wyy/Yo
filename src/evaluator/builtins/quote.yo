@@ -42,7 +42,7 @@ pragma(Pragma.AllowUnsafe);
 { is_expr_type, is_expr_list_type } :: import("../../types/guards.yo");
 { format_error_message } :: import("../../error.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 // The quote layer's builtin keyword names. Each operation has one spelling:
 // the `#(x)` / `...#(xs)` operators and the `...unquote(x)` spread were
 // deleted 2026-10-10.
@@ -60,13 +60,12 @@ process_unquotes_in_expr :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   // Atom nodes pass through unchanged.
   if(ast_expr_is_atom(expr), {
-    return(Rc.clone(expr.*));
+    return(.Ok(Rc.clone(expr.*)));
   });
   // --- FnCall processing ---
   match(
@@ -83,21 +82,21 @@ process_unquotes_in_expr :: (
       // tests/codegen-bootstrap/try_macro_assign.yo).
       if(_is_unquote(expr), {
         if(!(args.len() == usize(1)), {
-          return(Rc.clone(expr.*));
+          return(.Ok(Rc.clone(expr.*)));
         });
         arg := match(
           args.get_cloned(usize(0)),
           .Some(a) => a,
           .None => {
-            return(Rc.clone(expr.*));
+            return(.Ok(Rc.clone(expr.*)));
           }
         );
-        eval_arg := evaluate_expression_raw(&arg, env, ctx, exn);
+        eval_arg := try(evaluate_expression_raw(&arg, env, ctx));
         arg_info := match(
           expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_arg)),
           .Some(i) => i,
           .None => {
-            exn.throw(
+            return(.Err(
               dyn(
                 Box.new(
                   format_error_message(
@@ -106,27 +105,25 @@ process_unquotes_in_expr :: (
                   )
                 )
               )
-            );
-            new_expr_info(env, t_expr_t())
+            ))
           }
         );
         val := match(
           arg_info.value(),
           .None => {
-            exn.throw(dyn(Box.new(format_error_message(&tok.*, String.from("unquote: argument must have a compile-time value")))));
-            Rc.new(EvalValueNode.ExprVal(make_err_expr()))
+            return(.Err(dyn(Box.new(format_error_message(&tok.*, String.from("unquote: argument must have a compile-time value"))))))
           },
           .Some(v) => v
         );
         // If type is not Expr but value is unknown → leave original expr in
         if(!is_expr_type(&arg_info.ty()), {
           if(is_unknown_val(&val), {
-            return(Rc.clone(expr.*));
+            return(.Ok(Rc.clone(expr.*)));
           });
-          exn.throw(dyn(Box.new(format_error_message(&tok.*, String.from("unquote: expected Expr type")))));
+          return(.Err(dyn(Box.new(format_error_message(&tok.*, String.from("unquote: expected Expr type"))))));
         });
         if(is_unknown_val(&val), {
-          return(Rc.clone(expr.*));
+          return(.Ok(Rc.clone(expr.*)));
         });
         // FRESH-ID CLONE of the spliced AST — `eb` alone embeds the
         // env-bound ExprVal's nodes (and their ExprInfo keys) into the
@@ -135,14 +132,13 @@ process_unquotes_in_expr :: (
           val,
           Rc(.ExprVal(eb)) => clone_expr_fresh_ids(&eb),
           _ => {
-            exn.throw(dyn(Box.new(format_error_message(&tok.*, String.from("unquote: expected ExprVal")))));
-            make_err_expr()
+            return(.Err(dyn(Box.new(format_error_message(&tok.*, String.from("unquote: expected ExprVal"))))))
           }
         );
-        return(inner_expr);
+        return(.Ok(inner_expr));
       });
       // Case 2: Process func and each arg, expanding unquote_splicing.
-      new_func := recur(&func_box.*, env, ctx, exn);
+      new_func := try(recur(&func_box.*, env, ctx));
       new_args := ArrayList(AstExpr).new();
       i := usize(0);
       n := args.len();
@@ -160,7 +156,7 @@ process_unquotes_in_expr :: (
                 Rc(.FnCall(_, _, Rc(splice_args), _, _)) => match(splice_args.get_cloned(usize(0)), .Some(a) => a, .None => Rc.clone(arg)),
                 Rc(.Atom(_, _)) => Rc.clone(arg)
               );
-              eval_splice := evaluate_expression_raw(&splice_inner, env, ctx, exn);
+              eval_splice := try(evaluate_expression_raw(&splice_inner, env, ctx));
               opt_splice_info := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_splice));
               match(
                 opt_splice_info,
@@ -179,7 +175,7 @@ process_unquotes_in_expr :: (
                         if(is_unknown_val(&splice_val), {
                           new_args.push(Rc.clone(arg));
                         }, {
-                          exn.throw(
+                          return(.Err(
                             dyn(
                               Box.new(
                                 format_error_message(
@@ -188,7 +184,7 @@ process_unquotes_in_expr :: (
                                 )
                               )
                             )
-                          );
+                          ));
                         });
                       }, {
                         if(is_comptime_list_val(&splice_val), {
@@ -226,23 +222,22 @@ process_unquotes_in_expr :: (
                 }
               );
             }, {
-              new_args.push(recur(&arg, env, ctx, exn));
+              new_args.push(try(recur(&arg, env, ctx)));
             });
           }
         );
       });
-      Rc.new(AstExprNode.FnCall(id.*, new_func, Rc.new(new_args), is_infix.*, Rc.clone(tok.*)))
+      .Ok(Rc.new(AstExprNode.FnCall(id.*, new_func, Rc.new(new_args), is_infix.*, Rc.clone(tok.*))))
     },
-    Rc(.Atom(_, _)) => Rc.clone(expr.*)
+    Rc(.Atom(_, _)) => .Ok(Rc.clone(expr.*))
   )
 });
 evaluate_quote :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   arg := match(
     expr,
@@ -250,11 +245,11 @@ evaluate_quote :: (
       fargs.get_cloned(usize(0)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   // Process unquotes inside a FRESH-ID CLONE of the quoted template. The
@@ -264,12 +259,12 @@ evaluate_quote :: (
   // of the same macro — table writes then drop values other holders still
   // reference (intermittent allocator SIGTRAPs). `clone_expr_fresh_ids`
   // gives every expansion fresh ids under the id-keyed table.
-  quoted := process_unquotes_in_expr(clone_expr_fresh_ids(&arg), env, ctx, exn);
+  quoted := try(process_unquotes_in_expr(clone_expr_fresh_ids(&arg), env, ctx));
   // Wrap result in ExprVal and register ExprInfo.
   val := Rc.new(EvalValueNode.ExprVal(quoted));
   out_info := new_expr_info(env, t_expr_t());
   out_info.set_value(Option(EvalValue).Some(val));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(process_unquotes_in_expr, evaluate_quote);

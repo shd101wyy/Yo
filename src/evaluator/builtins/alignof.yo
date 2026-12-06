@@ -27,17 +27,16 @@ pragma(Pragma.AllowUnsafe);
 { get_alignment_of_type } :: import("../../types/utils.yo");
 { format_error_message, format_eval_failure } :: import("../../error.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 evaluate_align_of :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   if(!ast_expr_is_align_of_call(expr, .Some(usize(1))), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -46,7 +45,7 @@ evaluate_align_of :: (
           )
         )
       )
-    );
+    ));
   });
   type_expr := match(
     expr,
@@ -54,20 +53,20 @@ evaluate_align_of :: (
       args.get_cloned(usize(0)),
       .Some(a) => a,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     Rc(.Atom(_, _)) => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
-  evaluated := evaluate_expression_raw(&type_expr, env, ctx, exn);
+  evaluated := try(evaluate_expression_raw(&type_expr, env, ctx));
   info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated));
   info := match(
     info_opt,
     .Some(i) => Rc.clone(i),
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_eval_failure(
@@ -76,8 +75,7 @@ evaluate_align_of :: (
             )
           )
         )
-      );
-      new_expr_info(env, t_usize())
+      ))
     }
   );
   (cur_env : Environment) = expr_info_adopt_env(&info);
@@ -91,7 +89,7 @@ evaluate_align_of :: (
   // An unsized type has no alignment of its own (decision 49, E0619);
   // `align_of_val(r)` measures a value through a reference.
   if(!type_is_sized(&type_to_check), {
-    exn.throw(dyn(Box.new(unsized_by_value_error(&type_to_check, &String.from("`align_of`"), &Option(String).None, &ast_expr_token(&type_expr)))));
+    return(.Err(dyn(Box.new(unsized_by_value_error(&type_to_check, &String.from("`align_of`"), &Option(String).None, &ast_expr_token(&type_expr))))));
   });
   // get_alignment_of_type returns bytes directly.
   align_opt := get_alignment_of_type(&type_to_check);
@@ -111,6 +109,6 @@ evaluate_align_of :: (
     }
   );
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_align_of);

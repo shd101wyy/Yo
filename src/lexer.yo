@@ -1,7 +1,7 @@
 //! Yo lexer — tokenizes Yo source code into tokens.
 { rune, String } :: import("std/string");
 { StringBuilder } :: import("std/fmt");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 { ArrayList } :: import("std/collections/array-list");
 { HashMap } :: import("std/collections/hash-map");
 { TokenKind, Token, is_operator_char, is_identifier_start, is_identifier_continue, intern_token_str, TokenData } :: import("./token.yo");
@@ -65,21 +65,19 @@ _is_one_char_operator :: (fn(s : &String) -> bool)(
 tokenize :: (
   fn(
     input : &String,
-    module_path : &String,
-    exn : Exception
-  ) -> ArrayList(Token)
-)(tokenize_shared(Rc.new(input.clone()), Rc.new(module_path.clone()), exn));
+    module_path : &String
+  ) -> Result(ArrayList(Token), AnyError)
+)(.Ok(try(tokenize_shared(Rc.new(input.clone()), Rc.new(module_path.clone())))));
 /// `tokenize` over cells the caller already holds: every token shares
 /// `input` and `module_path` (`Token.input`).
 tokenize_shared :: (
   fn(
     input : Rc(String),
-    module_path : Rc(String),
-    exn : Exception
-  ) -> ArrayList(Token)
+    module_path : Rc(String)
+  ) -> Result(ArrayList(Token), AnyError)
 )({
   end_byte := input.*.len();
-  tokenize_span(input, module_path, usize(0), end_byte, usize(0), usize(0), usize(0), exn)
+  .Ok(try(tokenize_span(input, module_path, usize(0), end_byte, usize(0), usize(0), usize(0))))
 });
 /// Tokenizes the byte range `[start_byte, end_byte)` of `input` as if it sat
 /// at its real place in the file: the first rune is at `base_row` /
@@ -99,9 +97,8 @@ tokenize_span :: (
     end_byte : usize,
     base_row : usize,
     base_col : usize,
-    base_char : usize,
-    exn : Exception
-  ) -> ArrayList(Token)
+    base_char : usize
+  ) -> Result(ArrayList(Token), AnyError)
 )({
   tokens := ArrayList(Token).new();
   chars := ArrayList(rune).new();
@@ -188,7 +185,7 @@ tokenize_span :: (
         // `...#(xs)` was the operator spelling of `unquote_splicing(xs)`,
         // deleted 2026-10-10 (one spelling per operation): name the word.
         if((dot_run_len == usize(3)) && (next_after_dots.char == u32(0x23)), {
-          exn.throw(dyn(Box.new(format_lexer_error(&module_path.*, &input.*, line, col, String.from(_REMOVED_SPLICE_OPERATOR_MESSAGE)))));
+          return(.Err(dyn(Box.new(format_lexer_error(&module_path.*, &input.*, line, col, String.from(_REMOVED_SPLICE_OPERATOR_MESSAGE))))));
         });
         // A run of four or more dots is not in the closed set: without this
         // check the whole run became ONE Operator token that bypassed the
@@ -197,7 +194,7 @@ tokenize_span :: (
         // (issues/fixed/a-run-of-four-dots-lexes-as-one-operator-bypassing-the-closed-set-check.md).
         if(dot_run_len > usize(3), {
           dot_str := dot_sb.to_string();
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_lexer_error(
@@ -209,7 +206,7 @@ tokenize_span :: (
                 )
               )
             )
-          );
+          ));
         });
         dot_str := dot_sb.to_string();
         kind := cond(((j - i) == usize(1)) => TokenKind.Dot, true => TokenKind.Operator);
@@ -257,11 +254,10 @@ tokenize_span :: (
           // `#(x)` was the operator spelling of `unquote(x)`, deleted
           // 2026-10-10 (one spelling per operation): name the word.
           if((tok_len == usize(0)) && (op_str.substring(k, (k + usize(1))) == "#"), {
-            exn.throw(dyn(Box.new(format_lexer_error(&module_path.*, &input.*, line, col + k, String.from(_REMOVED_UNQUOTE_OPERATOR_MESSAGE)))));
-            break;
+            return(.Err(dyn(Box.new(format_lexer_error(&module_path.*, &input.*, line, col + k, String.from(_REMOVED_UNQUOTE_OPERATOR_MESSAGE))))))
           });
           if(tok_len == usize(0), {
-            exn.throw(
+            return(.Err(
               dyn(
                 Box.new(
                   format_lexer_error(
@@ -273,8 +269,7 @@ tokenize_span :: (
                   )
                 )
               )
-            );
-            break;
+            ))
           });
           // `&mut` is ONE prefix token (plans/reference/VALUES_AND_OWNERSHIP.md decision
           // 33): a lone `&` that ends the run and is directly followed by
@@ -383,7 +378,7 @@ tokenize_span :: (
           );
         });
         if(nesting > usize(0), {
-          exn.throw(dyn(Box.new(format_lexer_error(&module_path.*, &input.*, bc_start_ln, col, `unterminated block comment`))));
+          return(.Err(dyn(Box.new(format_lexer_error(&module_path.*, &input.*, bc_start_ln, col, `unterminated block comment`)))));
         });
         cm_str := cm_sb.to_string();
         tokens.push(Rc.new(TokenData(kind : block_kind, value : Rc.new(cm_str), row : u32(bc_start_ln), column : u32(col), character : u32(char_idx), byte_offset : u32(byte_idx), module_path : Rc.clone(module_path), input : Rc.clone(input))));
@@ -463,7 +458,7 @@ tokenize_span :: (
         });
         char_is_valid := ((utf16_len == usize(1)) || ((utf16_len == usize(2)) && first_is_backslash));
         if(!char_is_valid, {
-          exn.throw(dyn(Box.new(format_lexer_error(&module_path.*, &input.*, line, col, `invalid char literal: expected char to have length 1`))));
+          return(.Err(dyn(Box.new(format_lexer_error(&module_path.*, &input.*, line, col, `invalid char literal: expected char to have length 1`)))));
         });
         val_sb.write_byte(u8(0x27));
         tok_val := val_sb.to_string();
@@ -500,9 +495,9 @@ tokenize_span :: (
               if((chars.get(k + usize(1)).unwrap_or(null_rune)).char == u32(0x75), {
                 match(
                   scan_unicode_escape(&chars, k + usize(1)),
-                  .Bad(msg) => exn.throw(
+                  .Bad(msg) => return(.Err(
                     dyn(Box.new(format_lexer_error(&module_path.*, &input.*, line, col, &msg)))
-                  ),
+                  )),
                   // A LONE surrogate half is rejected exactly like the braced
                   // form's: the four-digit form spells an astral code point
                   // only as a HIGH half followed by a LOW half, and a half
@@ -531,9 +526,9 @@ tokenize_span :: (
                         paired = prev_escape_high;
                       });
                       if(!paired, {
-                        exn.throw(
+                        return(.Err(
                           dyn(Box.new(format_lexer_error(&module_path.*, &input.*, line, col, surrogate_escape_error_message())))
-                        );
+                        ));
                       });
                     });
                     prev_escape_high = ((cp >= u32(0xD800)) && (cp <= u32(0xDBFF)));
@@ -591,7 +586,7 @@ tokenize_span :: (
         // starts with "unterminated " so the P2 classifier stamps
         // E_UNTERMINATED (E0004) and `yo explain` carries the fix guidance.
         if(!str_closed, {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_lexer_error(
@@ -603,7 +598,7 @@ tokenize_span :: (
                 )
               )
             )
-          );
+          ));
         });
         val_sb.write_byte(u8(0x22));
         tok_val := val_sb.to_string();
@@ -692,9 +687,9 @@ tokenize_span :: (
                 (nck.char == u32(0x75)) => {
                   match(
                     scan_unicode_escape(&chars, k + usize(1)),
-                    .Bad(msg) => exn.throw(
+                    .Bad(msg) => return(.Err(
                       dyn(Box.new(format_lexer_error(&module_path.*, &input.*, line, col, &msg)))
-                    ),
+                    )),
                     .Ok(cp, consumed) => {
                       // A `\uXXXX` high surrogate combines with a following
                       // `\uXXXX` low surrogate, as in JSON — that pair is
@@ -724,9 +719,9 @@ tokenize_span :: (
                       // StringLit that re-decoded to the EMPTY string,
                       // losing the whole literal part around it.
                       if((code >= u32(0xD800)) && (code <= u32(0xDFFF)), {
-                        exn.throw(
+                        return(.Err(
                           dyn(Box.new(format_lexer_error(&module_path.*, &input.*, line, col, surrogate_escape_error_message())))
-                        );
+                        ));
                       });
                       cond((code == u32(0x5C)) => ts_sb.write_str("\\\\"), true => ts_sb.write_rune(rune(code)));
                       k = (k + adv);
@@ -783,7 +778,7 @@ tokenize_span :: (
           );
         });
         if(!template_closed, {
-          exn.throw(dyn(Box.new(format_lexer_error(&module_path.*, &input.*, tpl_start_ln, col, `unterminated template string`))));
+          return(.Err(dyn(Box.new(format_lexer_error(&module_path.*, &input.*, tpl_start_ln, col, `unterminated template string`)))));
         });
         ts_val := ts_sb.to_string();
         tokens.push(Rc.new(TokenData(kind : TokenKind.TemplateString, value : Rc.new(ts_val), row : u32(tpl_start_ln), column : u32(col), character : u32(char_idx), byte_offset : u32(byte_idx), module_path : Rc.clone(module_path), input : Rc.clone(input))));
@@ -982,7 +977,7 @@ tokenize_span :: (
         // `export(exists : _exists)`) keeps working for every importer. The
         // non-ASCII `∀`/`∃` remain rejected (the plan's ASCII-only stance).
         if((id_str == `∀`) || (id_str == `∃`), {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_lexer_error(
@@ -994,7 +989,7 @@ tokenize_span :: (
                 )
               )
             )
-          );
+          ));
         });
         kind := cond(
           (id_str == `true`) => TokenKind.Bool,
@@ -1006,12 +1001,11 @@ tokenize_span :: (
       },
       // Unknown character: error
       true => {
-        exn.throw(dyn(Box.new(format_lexer_error(&module_path.*, &input.*, line, col, `unexpected character`))));
-        i = (i + usize(1));
+        return(.Err(dyn(Box.new(format_lexer_error(&module_path.*, &input.*, line, col, `unexpected character`)))))
       }
     );
   });
-  tokens
+  .Ok(tokens)
 });
 // _is_two_char_operator is exported for the formatter: with the closed
 // operator set, two adjacent operator tokens re-lex differently ONLY when

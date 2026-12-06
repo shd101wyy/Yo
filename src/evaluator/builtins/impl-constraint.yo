@@ -35,24 +35,23 @@ pragma(Pragma.AllowUnsafe);
 { generate_some_type_id } :: import("../../types/creators.yo");
 { format_error_message, format_eval_failure } :: import("../../error.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 evaluate_impl_constraint :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   args := match(
     expr,
     Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   if(args.len() == usize(0), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -61,7 +60,7 @@ evaluate_impl_constraint :: (
           )
         )
       )
-    );
+    ));
   });
   required_trait_types := ArrayList(TypeValue).new();
   required_trait_levels := ArrayList(usize).new();
@@ -97,12 +96,12 @@ evaluate_impl_constraint :: (
           false => Rc.clone(arg)
         );
         // Evaluate the trait expression
-        eval_mod := evaluate_expression_raw(&module_expr, &cur_env, ctx, exn);
+        eval_mod := try(evaluate_expression_raw(&module_expr, &cur_env, ctx));
         mod_info := match(
           expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_mod)),
           .Some(info) => info,
           .None => {
-            exn.throw(
+            return(.Err(
               dyn(
                 Box.new(
                   format_eval_failure(
@@ -111,14 +110,13 @@ evaluate_impl_constraint :: (
                   )
                 )
               )
-            );
-            new_expr_info(&cur_env, Rc.new(TypeValueNode.TypeUni(usize(0))))
+            ))
           }
         );
         cur_env = expr_info_adopt_env(&mod_info);
         // Expect a TypeVal containing a trait type
         if(!is_type_value(&mod_info.value()), {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -127,7 +125,7 @@ evaluate_impl_constraint :: (
                 )
               )
             )
-          );
+          ));
         });
         trait_tv := match(
           mod_info.value(),
@@ -136,7 +134,7 @@ evaluate_impl_constraint :: (
           .None => Rc.new(TypeValueNode.TypeUni(usize(0)))
         );
         if(!is_trait_type(&trait_tv), {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -145,7 +143,7 @@ evaluate_impl_constraint :: (
                 )
               )
             )
-          );
+          ));
         });
         // `Concrete(T)` marker: record T as the SomeT's resolved-concrete and
         // keep it OUT of required_trait_types.
@@ -158,7 +156,7 @@ evaluate_impl_constraint :: (
         // issues/fixed/yo-self-io-future-return-type-mismatch.md).
         if(is_concrete_trait_type(&trait_tv), {
           if(concrete_type.is_some(), {
-            exn.throw(
+            return(.Err(
               dyn(
                 Box.new(
                   format_error_message(
@@ -167,7 +165,7 @@ evaluate_impl_constraint :: (
                   )
                 )
               )
-            );
+            ));
           });
           match(
             trait_tv,
@@ -210,6 +208,6 @@ evaluate_impl_constraint :: (
   out_info := new_expr_info(&cur_env, Rc.new(TypeValueNode.TypeUni(usize(0))));
   out_info.set_value(Option(EvalValue).Some(type_val));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_impl_constraint);

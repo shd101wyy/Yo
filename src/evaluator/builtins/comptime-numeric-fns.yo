@@ -39,7 +39,7 @@ pragma(Pragma.AllowUnsafe);
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { parse_raw_float, f64_raw_roundtrip } :: import("../utils.yo");
 { parse_raw_int } :: import("../../utils.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 // ---------------------------------------------------------------------------
 // str_lit_quote: wrap an unquoted string with double-quote chars.
 // ---------------------------------------------------------------------------
@@ -84,7 +84,7 @@ comptime_int_width :: (fn(ty : &TypeValue) -> Option(u32))(
 /// `MIN / -1` and `MIN % -1` trap at run time (the quotient does not fit),
 /// so on constants they are compile errors; the fold used to clamp the
 /// quotient (or trap inside the compiler for i64::MIN).
-_reject_min_by_minus_one :: (fn(a : i64, b : i64, ty : &TypeValue, unsigned_64 : bool, tok : &Token, exn : Exception) -> unit)({
+_reject_min_by_minus_one :: (fn(a : i64, b : i64, ty : &TypeValue, unsigned_64 : bool, tok : &Token) -> Result(unit, AnyError))({
   mn := match(
     target_integer_type_range(ty),
     .Some(r) => if(r.min < i64(0), Option(i64).Some(r.min), Option(i64).None),
@@ -93,7 +93,7 @@ _reject_min_by_minus_one :: (fn(a : i64, b : i64, ty : &TypeValue, unsigned_64 :
   match(
     mn,
     .Some(m) => if(!unsigned_64 && (a == m) && (b == i64(-1)), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -102,11 +102,11 @@ _reject_min_by_minus_one :: (fn(a : i64, b : i64, ty : &TypeValue, unsigned_64 :
             )
           )
         )
-      );
+      ));
     }),
     .None => ()
   );
-});
+ .Ok(()) });
 // ---------------------------------------------------------------------------
 // bit_not_int: bitwise NOT for integer types.
 // For types narrower than 64 bits, XOR with the type mask and sign-extend.
@@ -215,15 +215,14 @@ check_int_overflow :: (
     op_s : &String,
     a : i64,
     b : i64,
-    token : &Token,
-    exn : Exception
-  ) -> unit
+    token : &Token
+  ) -> Result(unit, AnyError)
 )({
   rng := match(
     get_integer_type_range(ty),
     .Some(r) => r,
     .None => {
-      return(());
+      return(.Ok(()));
     }
   );
   // u64 / usize: comptime integers are carried as i64, so every value above
@@ -248,7 +247,7 @@ check_int_overflow :: (
         (op_s.* == "add") => String.from("+"),
         true => String.from("-")
       );
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -259,9 +258,9 @@ check_int_overflow :: (
             )
           )
         )
-      );
+      ));
     });
-    return(());
+    return(.Ok(()));
   });
   out_of_range := cond(
     _i64_op_wrapped(a, b, op_s.clone()) => true,
@@ -275,7 +274,7 @@ check_int_overflow :: (
       (op_s.* == "add") => String.from("+"),
       true => String.from("-")
     );
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -286,9 +285,9 @@ check_int_overflow :: (
           )
         )
       )
-    );
+    ));
   });
-});
+ .Ok(()) });
 // ---------------------------------------------------------------------------
 // make_float_val: create FloatLit, or UnknownVal for C-compatible types.
 // ---------------------------------------------------------------------------
@@ -308,16 +307,15 @@ eval_numeric_arg :: (
   fn(
     arg : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> ExprInfo
+    ctx : &mut EvalContext
+  ) -> Result(ExprInfo, AnyError)
 )({
-  evaluated := evaluate_expression_raw(arg, env, ctx, exn);
+  evaluated := try(evaluate_expression_raw(arg, env, ctx));
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
-    .Some(i) => i,
+    .Some(i) => .Ok(i),
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -326,8 +324,7 @@ eval_numeric_arg :: (
             )
           )
         )
-      );
-      new_expr_info(env, t_comptime_int())
+      ))
     }
   )
 });
@@ -338,9 +335,8 @@ evaluate_yo_comptime_numeric_functions :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   // ---- 1. Extract the function name. -------------------------------------
   fn_name := match(
@@ -427,14 +423,14 @@ evaluate_yo_comptime_numeric_functions :: (
         fargs.get_cloned(usize(0)),
         .Some(a) => a,
         .None => {
-          return(Rc.clone(expr.*));
+          return(.Ok(Rc.clone(expr.*)));
         }
       ),
       _ => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     );
-    lhs_info := eval_numeric_arg(&arg0, env, ctx, exn);
+    lhs_info := try(eval_numeric_arg(&arg0, env, ctx));
     lhs_val := lhs_info.value();
     (cur_env : Environment) = expr_info_adopt_env(&lhs_info);
     (result_val : EvalValue) = Rc.new(EvalValueNode.UnitVal);
@@ -442,7 +438,7 @@ evaluate_yo_comptime_numeric_functions :: (
     cond(
       (op_s == "neg") => {
         if(is_unsigned_integer_type(&numeric_type), {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -451,7 +447,7 @@ evaluate_yo_comptime_numeric_functions :: (
                 )
               )
             )
-          );
+          ));
         }, {
           result_val = match(
             lhs_val,
@@ -483,7 +479,7 @@ evaluate_yo_comptime_numeric_functions :: (
                       .None => (is_comptime_int_type(&numeric_type) && (n == i64.MIN))
                     );
                     if(neg_min, {
-                      exn.throw(
+                      return(.Err(
                         dyn(
                           Box.new(
                             format_error_message(
@@ -492,7 +488,7 @@ evaluate_yo_comptime_numeric_functions :: (
                             )
                           )
                         )
-                      );
+                      ));
                     });
                     make_int_val(i64(0).wrapping_sub(n), &numeric_type)
                   },
@@ -531,7 +527,7 @@ evaluate_yo_comptime_numeric_functions :: (
         );
       },
       true => {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -540,7 +536,7 @@ evaluate_yo_comptime_numeric_functions :: (
               )
             )
           )
-        );
+        ));
       }
     );
     out_info := new_expr_info(&cur_env, &result_ty);
@@ -552,25 +548,25 @@ evaluate_yo_comptime_numeric_functions :: (
       expr,
       Rc(.FnCall(_, _, Rc(fargs), _, _)) => fargs.clone(),
       _ => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     );
     arg0 := match(
       args.get_cloned(usize(0)),
       .Some(a) => a,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     );
     arg1 := match(
       args.get_cloned(usize(1)),
       .Some(a) => a,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     );
-    lhs_info := eval_numeric_arg(&arg0, env, ctx, exn);
-    rhs_info := eval_numeric_arg(&arg1, &lhs_info.env(), ctx, exn);
+    lhs_info := try(eval_numeric_arg(&arg0, env, ctx));
+    rhs_info := try(eval_numeric_arg(&arg1, &lhs_info.env(), ctx));
     lhs_val := lhs_info.value();
     rhs_val := rhs_info.value();
     (cur_env : Environment) = expr_info_adopt_env(&rhs_info);
@@ -602,7 +598,7 @@ evaluate_yo_comptime_numeric_functions :: (
               rhs_f,
               .Some(b) => {
                 if((op_s == "div") && (b == f64(0.0)), {
-                  exn.throw(
+                  return(.Err(
                     dyn(
                       Box.new(
                         with_code(
@@ -614,7 +610,7 @@ evaluate_yo_comptime_numeric_functions :: (
                         )
                       )
                     )
-                  );
+                  ));
                 });
                 f_result := cond(
                   (op_s == "add") => (a + b),
@@ -663,7 +659,7 @@ evaluate_yo_comptime_numeric_functions :: (
           );
         },
         (op_s == "mod") => {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -672,10 +668,10 @@ evaluate_yo_comptime_numeric_functions :: (
                 )
               )
             )
-          );
+          ));
         },
         true => {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -684,7 +680,7 @@ evaluate_yo_comptime_numeric_functions :: (
                 )
               )
             )
-          );
+          ));
         }
       );
     }, {
@@ -738,7 +734,7 @@ evaluate_yo_comptime_numeric_functions :: (
                 );
                 // Check the EXACT result against the type's range before
                 // building the value; `make_int_val` below only CLAMPS.
-                check_int_overflow(n_result, &numeric_type, op_s.clone(), a, b, ast_expr_token(expr), exn);
+                try(check_int_overflow(n_result, &numeric_type, op_s.clone(), a, b, ast_expr_token(expr)));
                 result_val = make_int_val(n_result, &numeric_type);
               },
               .None => {
@@ -757,7 +753,7 @@ evaluate_yo_comptime_numeric_functions :: (
               rhs_n,
               .Some(b) => {
                 if(b == i64(0), {
-                  exn.throw(
+                  return(.Err(
                     dyn(
                       Box.new(
                         with_code(
@@ -769,9 +765,9 @@ evaluate_yo_comptime_numeric_functions :: (
                         )
                       )
                     )
-                  );
+                  ));
                 });
-                _reject_min_by_minus_one(a, b, &numeric_type, unsigned_64, ast_expr_token(expr), exn);
+                try(_reject_min_by_minus_one(a, b, &numeric_type, unsigned_64, ast_expr_token(expr)));
                 result_val = make_int_val(
                   cond(
                     unsigned_64 => i64(u64(a) / u64(b)),
@@ -796,7 +792,7 @@ evaluate_yo_comptime_numeric_functions :: (
               rhs_n,
               .Some(b) => {
                 if(b == i64(0), {
-                  exn.throw(
+                  return(.Err(
                     dyn(
                       Box.new(
                         with_code(
@@ -808,9 +804,9 @@ evaluate_yo_comptime_numeric_functions :: (
                         )
                       )
                     )
-                  );
+                  ));
                 });
-                _reject_min_by_minus_one(a, b, &numeric_type, unsigned_64, ast_expr_token(expr), exn);
+                try(_reject_min_by_minus_one(a, b, &numeric_type, unsigned_64, ast_expr_token(expr)));
                 result_val = make_int_val(
                   cond(
                     unsigned_64 => i64(u64(a) % u64(b)),
@@ -899,7 +895,7 @@ evaluate_yo_comptime_numeric_functions :: (
                 // left shift whose value leaves the i64 is rejected too.
                 sh_w := match(comptime_int_width(&numeric_type), .Some(w) => w, .None => u32(64));
                 if((b < i64(0)) || (b >= i64(sh_w)), {
-                  exn.throw(
+                  return(.Err(
                     dyn(
                       Box.new(
                         format_error_message(
@@ -908,10 +904,10 @@ evaluate_yo_comptime_numeric_functions :: (
                         )
                       )
                     )
-                  );
+                  ));
                 });
                 if((op_s == "shl") && is_comptime_int_type(&numeric_type) && (a != i64(0)) && (((a << b) >> b) != a), {
-                  exn.throw(
+                  return(.Err(
                     dyn(
                       Box.new(
                         format_error_message(
@@ -920,7 +916,7 @@ evaluate_yo_comptime_numeric_functions :: (
                         )
                       )
                     )
-                  );
+                  ));
                 });
                 n_result := cond(
                   (op_s == "shl") => (a << b),
@@ -939,7 +935,7 @@ evaluate_yo_comptime_numeric_functions :: (
           );
         },
         true => {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -948,7 +944,7 @@ evaluate_yo_comptime_numeric_functions :: (
                 )
               )
             )
-          );
+          ));
         }
       );
     });
@@ -956,6 +952,6 @@ evaluate_yo_comptime_numeric_functions :: (
     out_info.set_value(.Some(result_val));
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
   });
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_yo_comptime_numeric_functions);

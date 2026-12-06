@@ -24,7 +24,7 @@ import("std/fmt");
 { EvalContext } :: import("../context.yo");
 { t_i32 } :: import("../../types/creators.yo");
 { convert_comptime_type_to_runtime_type } :: import("../../types/env-lookup.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 { evaluate_expression_raw } :: import("./expr.yo");
 { expr_info_adopt_env } :: import("../../expr-info.yo");
 /// Evaluate `runtime(expr)`. Side-effects only: writes an `ExprInfo` for the
@@ -35,13 +35,12 @@ evaluate_runtime :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   // Validate shape: `runtime` with exactly 1 argument.
   if(!ast_expr_is_fn_call_of(expr, BF_RUNTIME, .Some(usize(1))), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -50,11 +49,11 @@ evaluate_runtime :: (
           )
         )
       )
-    );
+    ));
   });
   // During CTFE analysis, `runtime` always fails the analysis.
   if(ctx.is_analyzing_ctfe_capability, {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -63,7 +62,7 @@ evaluate_runtime :: (
           )
         )
       )
-    );
+    ));
   });
   // Pull arg out of the FnCall.
   arg_expr := match(
@@ -76,13 +75,13 @@ evaluate_runtime :: (
     Rc(.Atom(_, _)) => make_err_expr()
   );
   // Recursively evaluate the argument.
-  evaluated := evaluate_expression_raw(&arg_expr, env, ctx, exn);
+  evaluated := try(evaluate_expression_raw(&arg_expr, env, ctx));
   // Read the evaluated arg's info.
   info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated));
   match(
     &info_opt,
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -91,7 +90,7 @@ evaluate_runtime :: (
             )
           )
         )
-      );
+      ));
     },
     .Some(_) => ()
   );
@@ -113,6 +112,6 @@ evaluate_runtime :: (
   out_info.set_variable_name(arg_info.variable_name());
   out_info.set_source_variable(arg_info.source_variable());
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_runtime);

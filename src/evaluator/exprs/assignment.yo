@@ -209,7 +209,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../utils.yo");
 { parse_raw_int, debug_knob } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 // ---------------------------------------------------------------------------
 // throw_rhs_contains_control_flow_expression_error
 // ---------------------------------------------------------------------------
@@ -226,16 +226,15 @@ pragma(Pragma.AllowUnsafe);
 /// Every other right-hand side keeps `converted`, the type the ordinary
 /// comptime-to-runtime conversion produced.
 _comptime_numeric_into_slot :: (
-  fn(rhs_info : &ExprInfo, slot_ty : &TypeValue, converted : &TypeValue, tok : &Token, exn : Exception) -> TypeValue
+  fn(rhs_info : &ExprInfo, slot_ty : &TypeValue, converted : &TypeValue, tok : &Token) -> Result(TypeValue, AnyError)
 )(
-  match(comptime_numeric_slot_type(&rhs_info.ty(), &rhs_info.value(), slot_ty, tok, exn), .Some(t) => t, .None => Rc.clone(converted))
+  match(try(comptime_numeric_slot_type(&rhs_info.ty(), &rhs_info.value(), slot_ty, tok)), .Some(t) => .Ok(t), .None => .Ok(Rc.clone(converted)))
 );
 throw_rhs_contains_control_flow_expression_error :: (
   fn(
     rhs : &AstExpr,
-    cf : ControlFlowFlags,
-    exn : Exception
-  ) -> unit
+    cf : ControlFlowFlags
+  ) -> Result(unit, AnyError)
 )({
   cf_str := control_flow_to_string(cf);
   error_msg := cond(
@@ -248,7 +247,7 @@ throw_rhs_contains_control_flow_expression_error :: (
     true =>
       `Right-hand side contains "${cf_str}" from function.`
   );
-  exn.throw(
+  return(.Err(
     dyn(
       Box.new(
         format_error_message(
@@ -257,7 +256,7 @@ throw_rhs_contains_control_flow_expression_error :: (
         )
       )
     )
-  );
+  ));
 });
 // ---------------------------------------------------------------------------
 // resolve_unknown_values_and_some_type_in_type (stub)
@@ -441,8 +440,8 @@ _shared_borrow_param_fix :: (fn(v : &Variable) -> String)(
 );
 /// E0908: a write through the `&T` parameter `v`; `what` names it
 /// (`write \`p.n\``).
-reject_write_through_shared_borrow_param :: (fn(v : &Variable, what : &String, tok : &Token, ctx : &EvalContext, exn : Exception) -> unit)(
-  raise_flow_violation(
+reject_write_through_shared_borrow_param :: (fn(v : &Variable, what : &String, tok : &Token, ctx : &EvalContext) -> Result(unit, AnyError))(
+  .Ok(try(raise_flow_violation(
     with_code(
       format_error_message_with_help(
         tok,
@@ -451,9 +450,8 @@ reject_write_through_shared_borrow_param :: (fn(v : &Variable, what : &String, t
       ),
       E_WRITE_THROUGH_BORROW
     ),
-    ctx,
-    exn
-  )
+    ctx
+  )))
 );
 /// E0918: a write of the compile-time binding `v` (`v :: x`,
 /// `comptime(v) := x`) that runs when the program runs. Every use of such a
@@ -474,18 +472,18 @@ reject_write_through_shared_borrow_param :: (fn(v : &Variable, what : &String, t
 /// `mut(a) ::` or `comptime(mut(a)) :=`, E0917 otherwise), and so does the
 /// same write of a runtime value: still E0918.
 _reject_runtime_write_of_comptime_binding :: (
-  fn(v : &Variable, write_tok : &Token, rhs_is_runtime : bool, ctx : &EvalContext, exn : Exception) -> unit
+  fn(v : &Variable, write_tok : &Token, rhs_is_runtime : bool, ctx : &EvalContext) -> Result(unit, AnyError)
 )({
   if(!v.*.*.is_compile_time_only() || ctx.force_compile_time_bindings || ctx.is_analyzing_ctfe_capability || (ctx.ctfe_depth > usize(0)) || fn_ctx_returns_comptime(ctx) || in_compile_time_fn_body(ctx), {
-    return(());
+    return(.Ok(()));
   });
-  sub := match(&ctx.is_evaluating_function_body_or_async_block, .Some(s) => s.clone(), .None => return(()));
+  sub := match(&ctx.is_evaluating_function_body_or_async_block, .Some(s) => s.clone(), .None => return(.Ok(())));
   // A function body's own parameters sit in the top frame of its `eval_env`;
   // an async or test block has none (as in `_captured_root_of_place`).
   own_floor := match(sub.kind, .FunctionBody => (sub.eval_env.frame_count() - usize(1)), _ => sub.eval_env.frame_count());
   outside := (v.*.*.frame_level < own_floor);
   if(!outside && !rhs_is_runtime, {
-    return(());
+    return(.Ok(()));
   });
   name := v.*.*.name.clone();
   // A compile-time binding never carries `is_module_level` (that flag marks
@@ -499,12 +497,11 @@ _reject_runtime_write_of_comptime_binding :: (
   entries := ArrayList(TokenAndError).new();
   entries.push(TokenAndError(token : Rc.clone(write_tok.*), error_message : first));
   entries.push(TokenAndError(token : Rc.clone(v.*.*.token), error_message : `"${name}" is defined here:`));
-  raise_flow_violation(
+  try(raise_flow_violation(
     with_code(format_error_messages_with_help(&entries, Option(String).Some(help)), E_COMPTIME_BINDING_RUNTIME_WRITE),
-    ctx,
-    exn
-  );
-});
+    ctx
+  ));
+ .Ok(()) });
 /// VALUES_BY_DEFAULT §3.13 audit: the variable a closure or `io.async` body
 /// captured from an enclosing scope that the place `lhs` writes (through
 /// value and collection steps). A `=>` closure captures by value, so after
@@ -535,8 +532,8 @@ _captured_root_of_place :: (fn(lhs : &AstExpr, env : &Environment, ctx : &EvalCo
 /// it was a temporary, so the store went nowhere. Yo has no destructuring
 /// assignment (`{ x, y } := p` is a binding)
 /// (issues/fixed/2026-11-11-a-tuple-or-array-literal-on-the-left-of-an-assignment-is-accepted-and-assigns-nothing.md).
-_throw_not_a_place :: (fn(lhs : &AstExpr, what : &(str, static), exn : Exception) -> unit)(
-  exn.throw(
+_throw_not_a_place :: (fn(lhs : &AstExpr, what : &(str, static)) -> Result(unit, AnyError))(
+  return(.Err(
     dyn(
       Box.new(
         format_error_message_with_help(
@@ -546,7 +543,7 @@ _throw_not_a_place :: (fn(lhs : &AstExpr, what : &(str, static), exn : Exception
         )
       )
     )
-  )
+  ))
 );
 /// A tuple, array or anonymous-struct literal on the left of `=`, by its
 /// builtin (a named struct literal's callee is a type, judged after the
@@ -563,7 +560,7 @@ _literal_target_kind :: (fn(lhs : &AstExpr) -> Option(&(str, static)))(
 /// may be frozen by a live capture-list closure (decision 18 rule 2), and an
 /// `imm` capture inside a closure body is read-only (E0908). An `imm`
 /// capture is the one `is_ref` binding that is not reassignable.
-_check_capture_borrow_write :: (fn(lhs : &AstExpr, tok : &Token, env : &Environment, ctx : &EvalContext, exn : Exception) -> unit)({
+_check_capture_borrow_write :: (fn(lhs : &AstExpr, tok : &Token, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({
   (cur : AstExpr) = Rc.clone(lhs.*);
   (walking : bool) = true;
   while(walking, {
@@ -581,7 +578,7 @@ _check_capture_borrow_write :: (fn(lhs : &AstExpr, tok : &Token, env : &Environm
   match(
     root_vars.last_cloned(),
     .Some(rv) => {
-      check_capture_freeze_access(&rv, true, tok, env, ctx, exn);
+      try(check_capture_freeze_access(&rv, true, tok, env, ctx));
       // A projection's `&T` parameter has the same shape (a pointer that is
       // not reassignable, `bind_parameter`'s `is_ptr_borrow`), but it is a
       // `&T` parameter like any other (`is_imm_borrow`): the evaluated-place
@@ -592,7 +589,7 @@ _check_capture_borrow_write :: (fn(lhs : &AstExpr, tok : &Token, env : &Environm
       // A `&` match's binding is one too, and the same check judges its
       // writes.
       if(rv.*.is_ref() && !rv.*.is_reassignable() && !(rv.*.is_parameter() && rv.*.is_imm_borrow()) && !rv.*.is_borrow_match_binding(), {
-        raise_flow_violation(
+        try(raise_flow_violation(
           with_code(
             format_error_message_with_help(
               tok,
@@ -611,14 +608,13 @@ _check_capture_borrow_write :: (fn(lhs : &AstExpr, tok : &Token, env : &Environm
             ),
             E_WRITE_THROUGH_BORROW
           ),
-          ctx,
-          exn
-        );
+          ctx
+        ));
       });
     },
     .None => ()
   );
-});
+ .Ok(()) });
 /// The way out E0908 offers for a write into the borrowed binding `bv`.
 _write_through_borrow_fix :: (fn(bv : &Variable) -> String)(
   cond(
@@ -691,16 +687,16 @@ _is_v2_value_collection_type :: (fn(t : &TypeValue) -> bool)(
 /// A field or element write through `rp` is `place_write_join`'s. Without it
 /// `r` keeps its old flow set and a read of `r` after `v`'s referent dies
 /// goes unchecked. `lender` is `rp`.
-_join_through_mut_self_lend :: (fn(lender : &Variable, rhs : &AstExpr, env : &Environment, ctx : &EvalContext, exn : Exception) -> unit)(
+_join_through_mut_self_lend :: (fn(lender : &Variable, rhs : &AstExpr, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))(
   match(
     local_borrow_info_of_variable(lender),
     // A local `&mut` borrow writes what it points to: the target holders'
     // sets grow (`store_through_mut_join`, A25), a whole reference binding's
     // is replaced (§7 P3).
-    .Some(js_info) => if(js_info.is_mut, {
-      _ := store_through_mut_join(&variable_holder_roots(lender), &lender.*.*.name, rhs, env, ctx, exn);
-    }),
-    .None => ()
+    .Some(js_info) => .Ok(if(js_info.is_mut, {
+      _ := try(store_through_mut_join(&variable_holder_roots(lender), &lender.*.*.name, rhs, env, ctx));
+    })),
+    .None => .Ok(())
   )
 );
 /// The root binding of an element place `recv(i)` of a type that dispatches
@@ -1005,13 +1001,13 @@ _raw_store_callee_is_fn :: (fn(v : &Variable) -> bool)(
 /// `&mut` parameter (a closure literal) is no destination of its own: only
 /// the places its `&mut` loans reach are.
 require_raw_ptr_arguments_outlive_written_places :: (
-  fn(param_is_ref : &ArrayList(bool), call : &AstExpr, args : &ArrayList(AstExpr), callee : &Option(AstExpr), env : &Environment, ctx : &EvalContext, exn : Exception) -> unit
+  fn(param_is_ref : &ArrayList(bool), call : &AstExpr, args : &ArrayList(AstExpr), callee : &Option(AstExpr), env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError)
 )({
   if(args.len() < if(callee.is_some(), usize(1), usize(2)), {
-    return(());
+    return(.Ok(()));
   });
   if(is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(call).*.module_path.*.clone())), {
-    return(());
+    return(.Ok(()));
   });
   // The arguments that can hand the callee a raw pointer.
   sources := ArrayList(usize).new();
@@ -1028,7 +1024,7 @@ require_raw_ptr_arguments_outlive_written_places :: (
     si = (si + usize(1));
   });
   if(sources.len() == usize(0), {
-    return(());
+    return(.Ok(()));
   });
   // The places the callee can write.
   dest_at := ArrayList(usize).new();
@@ -1073,7 +1069,7 @@ require_raw_ptr_arguments_outlive_written_places :: (
     .None => ()
   );
   if(dest_at.len() == usize(0), {
-    return(());
+    return(.Ok(()));
   });
   (sk : usize) = usize(0);
   while(sk < sources.len(), {
@@ -1085,13 +1081,13 @@ require_raw_ptr_arguments_outlive_written_places :: (
         src_ty := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&src)), .Some(ti) => type_to_string(&t_slot_pointee(&ti.ty())), .None => String.from("?"));
         dt := dest_text(dk).clone();
         msg := `Passing '${ast_expr_to_string(&src)}' (type '${src_ty}') to a call that can store it through '${dt}': the value carries a raw pointer in its representation, so it must be rooted in storage that outlives '${dt}'. The argument is not flowable:\n  ${ast_expr_to_string(&src)}\n\nThis would let the pointer outlive its backing storage through '${dt}', a use-after-free.\n\nFlowable sources: a 'comptime' constant or string literal; a local whose scope encloses '${dt}'; a parameter, when '${dt}' is the function's own local or what one of its reference parameters refers to; '.field' on a flowable base; a call returning ref or slice with flowable arguments; or a 'cond'/'match' whose arms are all flowable.`;
-        raise_flow_violation(&format_error_message(ast_expr_token(&src), &msg), ctx, exn);
+        try(raise_flow_violation(&format_error_message(ast_expr_token(&src), &msg), ctx));
       });
       dk = (dk + usize(1));
     });
     sk = (sk + usize(1));
   });
-});
+ .Ok(()) });
 /// The root binding name of the reference expression `via` (no target of a
 /// store through it), or an empty name.
 _via_root_name :: (fn(via : &AstExpr) -> String)({
@@ -1119,15 +1115,15 @@ _via_root_name :: (fn(via : &AstExpr) -> String)({
 /// widens the holders it reached. Without it `r` keeps its old
 /// flow set and a read of `r` (or of `rp.*.*`) after `v`'s referent dies
 /// goes unchecked.
-_join_through_reborrow_chain :: (fn(lhs : &AstExpr, rhs : &AstExpr, env : &Environment, ctx : &EvalContext, exn : Exception) -> unit)({
+_join_through_reborrow_chain :: (fn(lhs : &AstExpr, rhs : &AstExpr, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError))({ exn := Exception(throw : (err -> unwind(.Err(err))));
   jc_k := deref_chain_depth(lhs);
   if(jc_k < usize(2), {
-    return(());
+    return(.Ok(()));
   });
-  jc_base := match(deref_chain_atom(lhs), .Some(b) => b, .None => return(()));
-  jc_start := match(get_variables_from_env(env, ast_expr_token(&jc_base).*.value.*.clone()).last_cloned(), .Some(v) => v, .None => return(()));
+  jc_base := match(deref_chain_atom(lhs), .Some(b) => b, .None => return(.Ok(())));
+  jc_start := match(get_variables_from_env(env, ast_expr_token(&jc_base).*.value.*.clone()).last_cloned(), .Some(v) => v, .None => return(.Ok(())));
   if(!variable_is_reference_binding(&jc_start) || !t_slot_is_borrow(&variable_value_type(&jc_start)), {
-    return(());
+    return(.Ok(()));
   });
   jc_chain := reference_reborrow_chain(&jc_start, jc_k, env);
   // The binding the store replaces is the one `k` links down. More than one
@@ -1152,8 +1148,8 @@ _join_through_reborrow_chain :: (fn(lhs : &AstExpr, rhs : &AstExpr, env : &Envir
       jc_chain.get_cloned(ci),
       .Some(link) => if(!link.holder.*.is_module_level() && !link.holder.*.is_compile_time_only(), {
         cond(
-          ((link.depth == jc_k) && (n_targets == usize(1)) && !jc_is_lend) => bind_join(&link.holder, rhs, env, ctx, exn),
-          ((link.depth == jc_k) && (n_targets == usize(1))) => place_write_join(&link.holder, rhs, env, ctx, exn),
+          ((link.depth == jc_k) && (n_targets == usize(1)) && !jc_is_lend) => try(bind_join(&link.holder, rhs, env, ctx)),
+          ((link.depth == jc_k) && (n_targets == usize(1))) => try(place_write_join(&link.holder, rhs, env, ctx)),
           (jc_roots.len() > usize(0)) => bind_join_roots_for(&link.holder, &jc_roots, ast_expr_token(rhs), env, ctx, exn, kill : false),
           true => ()
         );
@@ -1162,7 +1158,7 @@ _join_through_reborrow_chain :: (fn(lhs : &AstExpr, rhs : &AstExpr, env : &Envir
     );
     ci = (ci + usize(1));
   });
-});
+ .Ok(()) });
 _note_reference_value_store :: (fn(rhs : &AstExpr, rhs_info : &ExprInfo, ctx : &EvalContext) -> unit)({
   if(t_slot_is_borrow(&rhs_info.ty()) && is_reference_read(ast_expr_id(rhs)) && expr_info_converted_runtime_type(rhs_info).is_none(), {
     rv_ty := Option(TypeValue).Some(rhs_info.ty());
@@ -1179,7 +1175,7 @@ _note_reference_value_store :: (fn(rhs : &AstExpr, rhs_info : &ExprInfo, ctx : &
 /// (`&r` on a reference binding `r` lends `r` itself, a `&&T`, §7 P3). A
 /// `&mut` lend writes the place it lends: the place is writable (E0917, D3,
 /// E0919) and the lend is an exclusive access (E0911).
-_evaluate_reference_field_store_lend :: (fn(rhs : &AstExpr, is_mut : bool, target : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)({
+_evaluate_reference_field_store_lend :: (fn(rhs : &AstExpr, is_mut : bool, target : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))({
   operand := ast_expr_strip_borrow_marker(rhs);
   sig := if(is_mut, "&mut ", "&");
   if(ast_expr_is_atom(&operand), {
@@ -1187,22 +1183,21 @@ _evaluate_reference_field_store_lend :: (fn(rhs : &AstExpr, is_mut : bool, targe
   });
   saved_expected := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);
   deref_exempt_mark(&operand);
-  evaluated := evaluate_expression_raw(&operand, env, ctx, exn);
+  evaluated := try(evaluate_expression_raw(&operand, env, ctx));
   deref_exempt_clear();
   ctx.expected_type = saved_expected;
   info := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
     .Some(i) => Rc.clone(i),
     .None => {
-      exn.throw(dyn(Box.new(format_error_message(ast_expr_token(&operand), `${sig}: failed to evaluate the place this lend borrows.`))));
-      return(Rc.clone(rhs.*));
+      return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&operand), `${sig}: failed to evaluate the place this lend borrows.`)))))
     }
   );
   lend_ty := match(
     lend_place_reference_type(&evaluated, &info, is_mut, ctx),
     .Some(t) => t,
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -1211,18 +1206,17 @@ _evaluate_reference_field_store_lend :: (fn(rhs : &AstExpr, is_mut : bool, targe
             )
           )
         )
-      );
-      return(Rc.clone(rhs.*));
+      ))
     }
   );
   if(is_mut, {
-    place_require_mut(&evaluated, &ast_expr_token(&operand), &String.from("lend `&mut` (a store into a reference field)"), true, true, env, ctx, exn);
-    throw_if_mut_lend_through_atomic_object(&evaluated, env, String.from("borrow `&mut` a place in"), ctx, exn);
-    reject_write_through_rc(&evaluated, "mut-borrow", Option(TypeValue).None, ctx, exn);
+    try(place_require_mut(&evaluated, &ast_expr_token(&operand), &String.from("lend `&mut` (a store into a reference field)"), true, true, env, ctx));
+    try(throw_if_mut_lend_through_atomic_object(&evaluated, env, String.from("borrow `&mut` a place in"), ctx));
+    try(reject_write_through_rc(&evaluated, "mut-borrow", Option(TypeValue).None, ctx));
     if(loans_active(), {
       match(
         local_borrow_place_of(&evaluated, env, ctx),
-        .Some(ml_lp) => access_place(&ml_lp, LocalBorrowAccess.Exclusive, ast_expr_token(rhs), env, ctx, exn),
+        .Some(ml_lp) => try(access_place(&ml_lp, LocalBorrowAccess.Exclusive, ast_expr_token(rhs), env, ctx)),
         .None => ()
       );
     });
@@ -1242,7 +1236,7 @@ _evaluate_reference_field_store_lend :: (fn(rhs : &AstExpr, is_mut : bool, targe
   );
   out := new_expr_info(&expr_info_adopt_env(&info), &lend_ty);
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(rhs), &out);
-  Rc.clone(rhs.*)
+  .Ok(Rc.clone(rhs.*))
 });
 /// E0908 for the `inout` arguments of one call, the `self : &mut Self` receiver of
 /// a method call included: the callee writes the place, so a place rooted in
@@ -1586,15 +1580,15 @@ _module_global_root_var :: (
 /// thread reaches the same global (`d1_record_global_write` consults the
 /// reachability walk's registry, and the walk consults this one).
 _d1_record_write :: (
-  fn(gv : &Variable, write_tok : &Token, how : &String, note : &String, exn : Exception) -> unit
+  fn(gv : &Variable, write_tok : &Token, how : &String, note : &String) -> Result(unit, AnyError)
 )({
   if(is_implicitly_unsafe_capable_file(Option(String).Some(write_tok.*.*.module_path.*.clone())), {
-    return(());
+    return(.Ok(()));
   });
   match(
     d1_record_global_write(&gv.*.*.token, gv.*.*.name.clone(), write_tok),
     .Some(reach_loc) => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -1603,11 +1597,11 @@ _d1_record_write :: (
             )
           )
         )
-      );
+      ));
     },
     .None => ()
   );
-});
+ .Ok(()) });
 /// Record `place` (the argument bound to `inout` parameter `param_index` of
 /// the call being matched) when it is rooted in an atomic object and the
 /// CALLER's file has no pragma. Nothing is decided here: whether the binding
@@ -1676,7 +1670,7 @@ d3_record_inout_place :: (
 /// The E0908 half of `d3_check_pending`: each borrowed-value entry the
 /// callee's mask says it writes is an error (or, under the audit, a line).
 _d3_judge_borrow_errors :: (
-  fn(pending : &ArrayList(D3PendingInout), borrow_mask : &Option(ParamMutationMask), callee_fid : &String, ctx : &EvalContext, exn : Exception) -> unit
+  fn(pending : &ArrayList(D3PendingInout), borrow_mask : &Option(ParamMutationMask), callee_fid : &String, ctx : &EvalContext) -> Result(unit, AnyError)
 )({
   (bi : usize) = usize(0);
   while(bi < pending.len(), {
@@ -1697,7 +1691,7 @@ _d3_judge_borrow_errors :: (
               at := ast_expr_token(&entry.place);
               eprintln(`[${tag}] ${at.*.module_path.*}:${(at.*.row + u32(1)).to_string()}:${(at.*.column + u32(1)).to_string()} ${_place_source_text(&entry.place)} -> ${callee_fid} (${entry.root_text}: ${entry.noun}, ${entry.root_type})`);
             }, {
-              raise_flow_violation(with_code(format_error_message(ast_expr_token(&entry.place), &berr.*), E_WRITE_THROUGH_BORROW), ctx, exn);
+              try(raise_flow_violation(with_code(format_error_message(ast_expr_token(&entry.place), &berr.*), E_WRITE_THROUGH_BORROW), ctx));
             });
           });
         },
@@ -1707,7 +1701,7 @@ _d3_judge_borrow_errors :: (
     );
     bi = (bi + usize(1));
   });
-});
+ .Ok(()) });
 /// The local-borrow half of `d3_check_pending` (decision 18): a place the
 /// callee writes is a write at the call, and so is a `&mut` reference value
 /// made of the place for a by-value slot (`lends_mut` entries, VERDICTS-57
@@ -1730,7 +1724,7 @@ _d3_judge_borrow_errors :: (
 /// no mask (`.None`: an unresolved callee) only the `lends_mut` entries are
 /// judged.
 _d3_judge_local_borrows :: (
-  fn(pending : &ArrayList(D3PendingInout), borrow_mask : &Option(ParamMutationMask), call : &AstExpr, ctx : &EvalContext, exn : Exception) -> unit
+  fn(pending : &ArrayList(D3PendingInout), borrow_mask : &Option(ParamMutationMask), call : &AstExpr, ctx : &EvalContext) -> Result(unit, AnyError)
 )({
   (carriers : ArrayList(AstExpr)) = ArrayList(AstExpr).new();
   (carriers_ready : bool) = false;
@@ -1744,23 +1738,22 @@ _d3_judge_local_borrows :: (
           // A `&mut` argument or receiver is an exclusive access of a place
           // a live closure borrows, whatever the callee's body does
           // (`cap_conflict`, audit A32).
-          match(&entry.cap_conflict, .Some(cc) => raise_capture_freeze_conflict(cc, LocalBorrowAccess.Exclusive, ast_expr_token(&entry.place), ctx, exn), .None => ());
+          match(&entry.cap_conflict, .Some(cc) => try(raise_capture_freeze_conflict(cc, LocalBorrowAccess.Exclusive, ast_expr_token(&entry.place), ctx)), .None => ());
           {
-            local_borrow_require_writable(&lbp.*, entry.lb_read_only, entry.how.clone(), ast_expr_token(&entry.place), ctx, exn);
+            try(local_borrow_require_writable(&lbp.*, entry.lb_read_only, entry.how.clone(), ast_expr_token(&entry.place), ctx));
             if(!carriers_ready, {
               carriers = call_origin_operands(call, ctx);
               carriers_ready = true;
             });
-            local_borrow_access_at(
+            try(local_borrow_access_at(
               &lbp.*,
               if(entry.lends_mut, LocalBorrowAccess.Exclusive, LocalBorrowAccess.Write),
               ast_expr_token(&entry.place),
               &call_activation_token(call, ast_expr_token(&entry.place)),
               &carriers,
-              ctx,
-              exn
-            );
-            local_borrow_access(&lbp.*, LocalBorrowAccess.Read, ast_expr_token(&entry.place), ctx, exn);
+              ctx
+            ));
+            try(local_borrow_access(&lbp.*, LocalBorrowAccess.Read, ast_expr_token(&entry.place), ctx));
           }
         },
         .None => ()
@@ -1769,7 +1762,7 @@ _d3_judge_local_borrows :: (
     );
     li = (li + usize(1));
   });
-});
+ .Ok(()) });
 /// `d3_check_pending` for a callee with no body to read: a `Dyn(Fn)` value or
 /// a function pointer. Its mutation mask is unknown, which counts as `all`, as
 /// an unresolvable body does, so a borrowed value lent to one of its `&mut`
@@ -1780,15 +1773,15 @@ _d3_judge_local_borrows :: (
 /// unknown mask is `all`, two-phase as any written `&mut` argument). The D3
 /// atomic entries keep needing a body.
 d3_check_pending_unresolved_callee :: (
-  fn(pending : &ArrayList(D3PendingInout), callee_text : &String, call : &AstExpr, ctx : &EvalContext, exn : Exception) -> unit
+  fn(pending : &ArrayList(D3PendingInout), callee_text : &String, call : &AstExpr, ctx : &EvalContext) -> Result(unit, AnyError)
 )({
   if((pending.len() == usize(0)) || ctx.is_in_function_call_checking_phase, {
-    return(());
+    return(.Ok(()));
   });
   all_mask := ParamMutationMask(all : true, deep : ArrayList(bool).new(), shallow : ArrayList(bool).new(), lends_mut : ArrayList(bool).new());
-  _d3_judge_borrow_errors(pending, Option(ParamMutationMask).Some(all_mask.clone()), callee_text, ctx, exn);
-  _d3_judge_local_borrows(pending, Option(ParamMutationMask).Some(all_mask), call, ctx, exn);
-});
+  try(_d3_judge_borrow_errors(pending, Option(ParamMutationMask).Some(all_mask.clone()), callee_text, ctx));
+  try(_d3_judge_local_borrows(pending, Option(ParamMutationMask).Some(all_mask), call, ctx));
+ .Ok(()) });
 /// D3 (`plans/reference/PARALLELISM_RULES.md`): an `inout` binding rooted in an
 /// atomic object is a data race iff the callee may WRITE through that
 /// parameter. `self : &mut Self` is also Yo's plain by-reference receiver
@@ -1807,10 +1800,10 @@ d3_check_pending_unresolved_callee :: (
 /// CALLER (`d3_record_inout_place`). The summary target is the
 /// specialization when one exists.
 d3_check_pending :: (
-  fn(pending : &ArrayList(D3PendingInout), callee_fid : &String, callee_body : &AstExpr, call : &AstExpr, ctx : &EvalContext, exn : Exception) -> unit
+  fn(pending : &ArrayList(D3PendingInout), callee_fid : &String, callee_body : &AstExpr, call : &AstExpr, ctx : &EvalContext) -> Result(unit, AnyError)
 )({
   if((pending.len() == usize(0)) || ctx.is_in_function_call_checking_phase, {
-    return(());
+    return(.Ok(()));
   });
   (has_borrow : bool) = false;
   (hb : usize) = usize(0);
@@ -1834,8 +1827,8 @@ d3_check_pending :: (
   // files and are exactly the writes this rejects. A mask the analysis cannot
   // resolve (`all`) counts as a write, as it does for D3: `push_str` writes
   // through `ArrayList`'s raw pointers, which the analysis does not follow.
-  _d3_judge_borrow_errors(pending, &borrow_mask, callee_fid, ctx, exn);
-  _d3_judge_local_borrows(pending, &borrow_mask, call, ctx, exn);
+  try(_d3_judge_borrow_errors(pending, &borrow_mask, callee_fid, ctx));
+  try(_d3_judge_local_borrows(pending, &borrow_mask, call, ctx));
   // An `atomic_hop` entry is a candidate only: it counts when its evaluated
   // place passes through an atomic object. Resolve those first, so a call
   // whose candidates all fall away computes no mutation mask.
@@ -1861,7 +1854,7 @@ d3_check_pending :: (
     hop_receivers.push(hop_r);
   });
   if(!needs_mask, {
-    return(());
+    return(.Ok(()));
   });
   mask := match(borrow_mask, .Some(bm) => bm, .None => function_param_mutation_mask(callee_fid, callee_body, &ctx.expr_info_table));
   (i : usize) = usize(0);
@@ -1871,7 +1864,7 @@ d3_check_pending :: (
       .Some(entry) => if(entry.borrow_error.is_none() && (entry.lb_place.is_none() && param_mutation_mask_hits(&mask, entry.param_index)), {
         match(
           &entry.global,
-          .Some(gv) => _d1_record_write(&gv.*, ast_expr_token(&entry.place), entry.how.clone(), String.from(", which the callee may write through"), exn),
+          .Some(gv) => try(_d1_record_write(&gv.*, ast_expr_token(&entry.place), entry.how.clone(), String.from(", which the callee may write through"))),
           .None => {
             (root_text : String) = entry.root_text.clone();
             (root_type : String) = entry.root_type.clone();
@@ -1889,7 +1882,7 @@ d3_check_pending :: (
               );
             });
             if(is_write, {
-              exn.throw(
+              return(.Err(
                 dyn(
                   Box.new(
                     format_error_message(
@@ -1898,7 +1891,7 @@ d3_check_pending :: (
                     )
                   )
                 )
-              );
+              ));
             });
           }
         );
@@ -1907,7 +1900,7 @@ d3_check_pending :: (
     );
     i = (i + usize(1));
   });
-});
+ .Ok(()) });
 // ---------------------------------------------------------------------------
 // throw_if_write_through_atomic_root
 // ---------------------------------------------------------------------------
@@ -1920,29 +1913,29 @@ d3_check_pending :: (
 /// (helper.yo, function.yo) all go through here so the three spellings of one
 /// race get one rule.
 throw_if_write_through_atomic_root :: (
-  fn(place : &AstExpr, env : &Environment, how : &String, exn : Exception) -> unit
+  fn(place : &AstExpr, env : &Environment, how : &String) -> Result(unit, AnyError)
 )({
   if(is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(place).*.module_path.*.clone())), {
-    return(());
+    return(.Ok(()));
   });
   root_expr := get_root_expr_of_place(place);
-  _throw_if_atomic_object_root(place, &root_expr, env, how, exn);
+  try(_throw_if_atomic_object_root(place, &root_expr, env, how));
   // D1: a write rooted in a module-level global (not a thread-local) is a
   // write to a static every thread shares.
   match(
     _module_global_root_var(&root_expr, env),
-    .Some(gv) => _d1_record_write(&gv, ast_expr_token(place), how, String.new(), exn),
+    .Some(gv) => try(_d1_record_write(&gv, ast_expr_token(place), how, String.new())),
     .None => ()
   );
-});
+ .Ok(()) });
 /// D3's rooted case: `root_expr`, the root of `place`, is an atomic object.
 _throw_if_atomic_object_root :: (
-  fn(place : &AstExpr, root_expr : &AstExpr, env : &Environment, how : &String, exn : Exception) -> unit
+  fn(place : &AstExpr, root_expr : &AstExpr, env : &Environment, how : &String) -> Result(unit, AnyError)
 )({
   match(
     get_atomic_object_root_type(root_expr, env),
     .Some(atomic_obj_type) => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -1951,11 +1944,11 @@ _throw_if_atomic_object_root :: (
             )
           )
         )
-      );
+      ));
     },
     .None => ()
   );
-});
+ .Ok(()) });
 /// D3 for a local `&mut` lend of the evaluated `ev_place`: a `&mut` borrow
 /// binding (`m := &mut a.x`) or a `&mut` match scrutinee
 /// (`match(&mut a.x, …)`) lets the code after it write the place, so a place
@@ -1964,32 +1957,32 @@ _throw_if_atomic_object_root :: (
 /// (`&mut a`) lends the handle, not the object behind it: a write through
 /// the borrow is judged where it happens.
 throw_if_mut_lend_through_atomic_object :: (
-  fn(ev_place : &AstExpr, env : &Environment, how : String, ctx : &EvalContext, exn : Exception) -> unit
+  fn(ev_place : &AstExpr, env : &Environment, how : String, ctx : &EvalContext) -> Result(unit, AnyError)
 )({
   if(is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(ev_place).*.module_path.*.clone())), {
-    return(());
+    return(.Ok(()));
   });
   bare := ast_expr_strip_borrow_marker(ev_place);
   if(ast_expr_is_atom(&bare), {
-    return(());
+    return(.Ok(()));
   });
   root_expr := get_root_expr_of_place(&bare);
-  _throw_if_atomic_object_root(&bare, &root_expr, env, &how, exn);
-  _throw_if_write_through_atomic_hop(&bare, how, ctx, exn);
-});
+  try(_throw_if_atomic_object_root(&bare, &root_expr, env, &how));
+  try(_throw_if_write_through_atomic_hop(&bare, how, ctx));
+ .Ok(()) });
 /// D3 for an evaluated place whose atomic object is not its root: a hop
 /// through an `Arc` reached by a field, a tuple element or another cell
 /// (`s.a.* = v`, `t.0.*.n = v`, `r.*.*.n = v`) is the same write as one rooted
 /// in the `Arc` (issues/fixed/2026-10-14-d3-misses-a-write-through-an-arc-that-is-not-the-place-root.md).
-_throw_if_write_through_atomic_hop :: (fn(ev_place : &AstExpr, how : String, ctx : &EvalContext, exn : Exception) -> unit)({
+_throw_if_write_through_atomic_hop :: (fn(ev_place : &AstExpr, how : String, ctx : &EvalContext) -> Result(unit, AnyError))({
   if(is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(ev_place).*.module_path.*.clone())), {
-    return(());
+    return(.Ok(()));
   });
   match(
     place_cell_hops(ev_place, ctx).atomic_receiver.clone(),
     .Some(r) => {
       r_ty := match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&r)), .Some(ri) => type_to_string(&ri.ty()), .None => String.from("?"));
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -1998,11 +1991,11 @@ _throw_if_write_through_atomic_hop :: (fn(ev_place : &AstExpr, how : String, ctx
             )
           )
         )
-      );
+      ));
     },
     .None => ()
   );
-});
+ .Ok(()) });
 // ---------------------------------------------------------------------------
 // get_atomic_object_root_type
 // ---------------------------------------------------------------------------
@@ -2076,14 +2069,13 @@ evaluate_assignment :: (
   fn(
     expr : &AstExpr,
     env_in : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
-)({
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
+)({ exn := Exception(throw : (err -> unwind(.Err(err))));
   (env : Environment) = Rc.clone(env_in);
   // Validate shape: "=" with exactly 2 args.
   if(!ast_expr_is_fn_call_of(expr, BK_ASSIGN, .Some(usize(2))), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -2092,7 +2084,7 @@ evaluate_assignment :: (
           )
         )
       )
-    );
+    ));
   });
   (lhs : AstExpr) = match(
     expr,
@@ -2137,7 +2129,7 @@ evaluate_assignment :: (
       Rc(.FnCall(_, _, Rc(tl_cargs), _, _)) => match(tl_cargs.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr()),
       Rc(.Atom(_, _)) => make_err_expr()
     );
-    if(ast_expr_is_fn_call_of(&tl_name_pos, BK_THREAD_LOCAL, .Some(usize(1))) || ast_expr_is_fn_call_of(&tl_name_pos, BK_COMPTIME, .Some(usize(1))), reject_malformed_mut_marker(&tl_name_pos, usize(0), exn), reject_malformed_mut_marker(&lhs, usize(0), exn));
+    if(ast_expr_is_fn_call_of(&tl_name_pos, BK_THREAD_LOCAL, .Some(usize(1))) || ast_expr_is_fn_call_of(&tl_name_pos, BK_COMPTIME, .Some(usize(1))), try(reject_malformed_mut_marker(&tl_name_pos, usize(0))), try(reject_malformed_mut_marker(&lhs, usize(0))));
     if(ast_expr_is_fn_call_of(&tl_name_pos, BK_THREAD_LOCAL, .Some(usize(1))), {
       tl_atom := match(
         Rc.clone(tl_name_pos),
@@ -2145,7 +2137,7 @@ evaluate_assignment :: (
         Rc(.Atom(_, _)) => make_err_expr()
       );
       if(!ast_expr_is_atom(&tl_atom), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -2154,7 +2146,7 @@ evaluate_assignment :: (
               )
             )
           )
-        );
+        ));
       });
     });
   });
@@ -2176,7 +2168,7 @@ evaluate_assignment :: (
         Rc(.Atom(_, _)) => expr.clone()
       );
       deref_exempt_mark(&rw_name);
-      rw_evaluated := evaluate_expression_raw(&rw_expr, &env, ctx, exn);
+      rw_evaluated := try(evaluate_expression_raw(&rw_expr, &env, ctx));
       deref_exempt_clear();
       match(
         expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&rw_evaluated)),
@@ -2190,7 +2182,7 @@ evaluate_assignment :: (
         },
         .None => ()
       );
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     },
     .None => ()
   );
@@ -2200,11 +2192,11 @@ evaluate_assignment :: (
   // Property / index LHS: x.a = rhs, arr(0) = rhs
   // -----------------------------------------------------------------------
   if(!(is_atom_lhs || is_typed_binding_lhs), {
-    match(_literal_target_kind(&lhs), .Some(lit_what) => _throw_not_a_place(&lhs, lit_what, exn), .None => ());
+    match(_literal_target_kind(&lhs), .Some(lit_what) => try(_throw_not_a_place(&lhs, lit_what)), .None => ());
     // Phase O / D3: forbid writing through an atomic object in safe code —
     // a field (`a.*.n = v`) or an index (`a.*(0) = v`) place alike.
-    throw_if_write_through_atomic_root(&lhs, &env, String.from("write to field of"), exn);
-    _check_capture_borrow_write(&lhs, ast_expr_token(&lhs), &env, ctx, exn);
+    try(throw_if_write_through_atomic_root(&lhs, &env, String.from("write to field of")));
+    try(_check_capture_borrow_write(&lhs, ast_expr_token(&lhs), &env, ctx));
     // Step 1 — Evaluate LHS with is_lhs_of_assignment = true
     saved_expected := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);
     saved_is_lhs := ctx.is_lhs_of_assignment;
@@ -2215,17 +2207,17 @@ evaluate_assignment :: (
     // the field itself, of its reference type (`reference_field_store_mark`,
     // VERDICTS-78 Q1).
     rfs_label := reference_field_store_mark(&lhs);
-    evaluated_lhs := evaluate_expression_raw(&lhs, &env, ctx, exn);
+    evaluated_lhs := try(evaluate_expression_raw(&lhs, &env, ctx));
     match(&rfs_label, .Some(rfs_tok) => reference_field_store_clear(rfs_tok), .None => ());
     local_borrow_clear_receiver();
     // D3 past the root: an inner hop may pass through an atomic object
     // (`s.a.* = v`, `t.0.*.n = v`), which the root check above cannot see.
-    _throw_if_write_through_atomic_hop(&evaluated_lhs, String.from("write to field of"), ctx, exn);
+    try(_throw_if_write_through_atomic_hop(&evaluated_lhs, String.from("write to field of"), ctx));
     // The target is written: its element accesses dispatch `IndexMut`
     // (decision 34, V2b).
     call_promote_index_places_for_write(&evaluated_lhs, &env, ctx, exn);
     // Decision 46 (E0919): an `Rc`'s payload is read-only through the handle.
-    reject_write_through_rc(&evaluated_lhs, "assign", Option(TypeValue).None, ctx, exn);
+    try(reject_write_through_rc(&evaluated_lhs, "assign", Option(TypeValue).None, ctx));
     // Decision 47: a field or element write of a module-level binding writes
     // the binding unless it goes through a `ref` handle the binding holds;
     // a write through a handle is checked against the lends of the places
@@ -2238,10 +2230,10 @@ evaluate_assignment :: (
           gw_path := global_place_path(&evaluated_lhs, ctx);
           gw_tok := ast_expr_token(&lhs);
           if(gw_path.through_handle, {
-            global_note_handle_write(&gw_v, &gw_path, &gw_tok, ctx, exn);
+            try(global_note_handle_write(&gw_v, &gw_path, &gw_tok, ctx));
           }, {
             gw_how := if(ast_expr_is_fn_call_of(&lhs, BF_DOT, Option(usize).Some(usize(2))), String.from("write a field of"), String.from("write an element of"));
-            global_require_mut(&gw_v, &gw_tok, &gw_how, ctx, exn);
+            try(global_require_mut(&gw_v, &gw_tok, &gw_how, ctx));
           });
         }),
         .None => ()
@@ -2252,7 +2244,7 @@ evaluate_assignment :: (
     ctx.is_lhs_of_assignment = saved_is_lhs;
     lhs_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_lhs));
     if(lhs_info_opt.is_none(), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -2261,7 +2253,7 @@ evaluate_assignment :: (
             )
           )
         )
-      );
+      ));
     });
     lhs_info := match(lhs_info_opt, .Some(i) => Rc.clone(i), .None => new_expr_info(&env, t_unit()));
     // A plain FUNCTION CALL is not a place: `f(1) = 2` used to be evaluated and
@@ -2278,7 +2270,7 @@ evaluate_assignment :: (
           expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&lhs_callee)),
           .Some(callee_info) => {
             if(is_function_type(&callee_info.ty()), {
-              exn.throw(
+              return(.Err(
                 dyn(
                   Box.new(
                     format_error_message(
@@ -2287,11 +2279,11 @@ evaluate_assignment :: (
                     )
                   )
                 )
-              );
+              ));
             });
             // A struct literal `P(x : a, y : b)`: its callee is the type.
             if(match(callee_info.value(), .Some(Rc(.TypeVal(_))) => true, _ => false), {
-              _throw_not_a_place(&lhs, "a struct literal", exn);
+              try(_throw_not_a_place(&lhs, "a struct literal"));
             });
           },
           .None => ()
@@ -2303,7 +2295,7 @@ evaluate_assignment :: (
     // An unsized place (`r.* = v` for `r : &mut [T]`, `xs(a..b) = v`) has no
     // value to store whole (decision 49, E0619): write its elements.
     if(!type_is_sized(&expected_ty), {
-      exn.throw(dyn(Box.new(unsized_by_value_error(&expected_ty, &String.from("an assignment's target"), &Option(String).None, &ast_expr_token(&lhs)))));
+      return(.Err(dyn(Box.new(unsized_by_value_error(&expected_ty, &String.from("an assignment's target"), &Option(String).None, &ast_expr_token(&lhs))))));
     });
     // A store into a reference field (VERDICTS-78 Q1): the target is the
     // field itself, typed as its reference (`is_reference_self_place`).
@@ -2315,11 +2307,11 @@ evaluate_assignment :: (
     rfs_lend := (t_slot_is_borrow(&expected_ty) && (rfs_lend_is_mut || ast_expr_is_fn_call_of(&rhs, BF_ADDRESS_OF, Option(usize).Some(usize(1)))));
     // Step 2 — Evaluate RHS with expected type from LHS
     ctx.expected_type = Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : Rc.clone(expected_ty), env : Rc.clone(env)));
-    prop_rhs := if(rfs_lend, _evaluate_reference_field_store_lend(&rhs, rfs_lend_is_mut, &lhs, &env, ctx, exn), evaluate_expression_raw(&rhs, &env, ctx, exn));
+    prop_rhs := if(rfs_lend, try(_evaluate_reference_field_store_lend(&rhs, rfs_lend_is_mut, &lhs, &env, ctx)), try(evaluate_expression_raw(&rhs, &env, ctx)));
     ctx.expected_type = saved_expected.clone();
     prop_rhs_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&prop_rhs));
     if(prop_rhs_info_opt.is_none(), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -2328,7 +2320,7 @@ evaluate_assignment :: (
             )
           )
         )
-      );
+      ));
     });
     (prop_rhs_info : ExprInfo) = match(
       prop_rhs_info_opt,
@@ -2341,14 +2333,14 @@ evaluate_assignment :: (
     // field refers to).
     if(rfs_store && !t_slot_is_borrow(&prop_rhs_info.ty()) && !is_comptime_string_type(&prop_rhs_info.ty()), {
       rfs_tok := match(&rfs_label, .Some(t) => Rc.clone(t), .None => ast_expr_token(&lhs));
-      reject_reference_field_value_store(&_place_source_text(&lhs), &ast_expr_to_string(&rhs), &rfs_tok.*.value.*, &expected_ty, &rfs_tok, ctx, exn);
+      try(reject_reference_field_value_store(&_place_source_text(&lhs), &ast_expr_to_string(&rhs), &rfs_tok.*.value.*, &expected_ty, &rfs_tok, ctx));
     });
     // Step 3 — requireExprNotConsumed, throwExprIsImplicitVariableError, setExprAsNeedsToCallDup
-    require_expr_not_consumed(&prop_rhs, &env, ctx, exn);
+    try(require_expr_not_consumed(&prop_rhs, &env, ctx));
     // E0918: a field or element of a compile-time binding written at runtime.
     match(
       _place_root_variable(&evaluated_lhs, &env, ctx, false),
-      .Some(ct_root) => _reject_runtime_write_of_comptime_binding(&ct_root, ast_expr_token(&get_root_expr_of_place(&lhs)), prop_rhs_info.value().is_none(), ctx, exn),
+      .Some(ct_root) => try(_reject_runtime_write_of_comptime_binding(&ct_root, ast_expr_token(&get_root_expr_of_place(&lhs)), prop_rhs_info.value().is_none(), ctx)),
       .None => ()
     );
     // Decision 47 step 2: a write of a binding below module level, of the
@@ -2356,16 +2348,16 @@ evaluate_assignment :: (
     // needs `mut(name)` (after E0918, which answers a runtime write of a
     // compile-time binding).
     pw_how := if(ast_expr_is_fn_call_of(&lhs, BF_DOT, Option(usize).Some(usize(2))), String.from("write a field of"), String.from("write an element of"));
-    place_require_mut(&evaluated_lhs, &ast_expr_token(&lhs), &pw_how, false, false, &env, ctx, exn);
+    try(place_require_mut(&evaluated_lhs, &ast_expr_token(&lhs), &pw_how, false, false, &env, ctx));
     // A write of the place: E0908 through an `imm` local borrow, E0911 while a
     // borrow of an overlapping place is live (plans/reference/VALUES_AND_OWNERSHIP.md
     // decision 18).
-    local_borrow_write_expr(&evaluated_lhs, `write \`${_place_source_text(&lhs)}\``, ast_expr_token(&lhs), &env, ctx, exn);
-    throw_expr_is_implicit_variable_error(&prop_rhs, &env, ctx, exn);
+    try(local_borrow_write_expr(&evaluated_lhs, `write \`${_place_source_text(&lhs)}\``, ast_expr_token(&lhs), &env, ctx));
+    try(throw_expr_is_implicit_variable_error(&prop_rhs, &env, ctx));
     // Decision 44: a callable into a `Dyn(Fn(...))` field or element is `dyn(f)`.
-    reject_bare_callable_into_dyn_fn(&expected_ty, &prop_rhs_info.ty(), &rhs, `\`${_place_source_text(&lhs)}\``, ctx, exn);
-    reject_second_class_escape(&prop_rhs_info.ty(), String.from("stored in a field or an element"), ast_expr_token(&rhs), ctx, exn);
-    transfer_value_into(&prop_rhs, ctx, exn, "field-store");
+    try(reject_bare_callable_into_dyn_fn(&expected_ty, &prop_rhs_info.ty(), &rhs, `\`${_place_source_text(&lhs)}\``, ctx));
+    try(reject_second_class_escape(&prop_rhs_info.ty(), String.from("stored in a field or an element"), ast_expr_token(&rhs), ctx));
+    try(transfer_value_into(&prop_rhs, ctx, "field-store"));
     // Re-read rhs info after potential mutations by the above helpers.
     prop_rhs_info = match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&prop_rhs)),
@@ -2391,7 +2383,7 @@ evaluate_assignment :: (
         // (function-type.yo), mirroring the simple-variable assignment gate.
         prop_viol_err := format_error_message(ast_expr_token(&rhs), &prop_viol_msg);
         flag_flow_violation(&prop_viol_err);
-        exn.throw(dyn(Box.new(prop_viol_err)));
+        return(.Err(dyn(Box.new(prop_viol_err))));
       });
     });
     // Step 3c — A write into a borrowed copy must not release RC data the
@@ -2430,7 +2422,7 @@ evaluate_assignment :: (
           what := cond(bv.*.is_parameter() => "a `&T` parameter", true => "a `match` or `for` binding");
           place_text := _place_source_text(&lhs);
           fix := _write_through_borrow_fix(&bv);
-          raise_flow_violation(
+          try(raise_flow_violation(
             with_code(
               format_error_message(
                 ast_expr_token(&lhs),
@@ -2438,9 +2430,8 @@ evaluate_assignment :: (
               ),
               E_WRITE_THROUGH_BORROW
             ),
-            ctx,
-            exn
-          );
+            ctx
+          ));
         },
         .None => ()
       );
@@ -2449,7 +2440,7 @@ evaluate_assignment :: (
     // the write would land in the callee's copy (E0908).
     match(
       shared_borrow_param_root_of_place(&evaluated_lhs, &env, ctx),
-      .Some(sbv) => reject_write_through_shared_borrow_param(&sbv, `write \`${_place_source_text(&lhs)}\``, ast_expr_token(&lhs), ctx, exn),
+      .Some(sbv) => try(reject_write_through_shared_borrow_param(&sbv, `write \`${_place_source_text(&lhs)}\``, ast_expr_token(&lhs), ctx)),
       .None => ()
     );
     // VERDICTS-74 rule 2 at a field or element write: a place whose type
@@ -2460,7 +2451,7 @@ evaluate_assignment :: (
     if(ctx.is_evaluating_function_body_or_async_block.is_some() && type_spells_checked_static(&expected_ty), {
       match(
         _static_value_offense(&prop_rhs, &env, ctx),
-        .Some(sw_what) => _static_origin_reject(&_place_source_text(&lhs), &expected_ty, &sw_what, &ast_expr_token(&prop_rhs), ctx, exn),
+        .Some(sw_what) => try(_static_origin_reject(&_place_source_text(&lhs), &expected_ty, &sw_what, &ast_expr_token(&prop_rhs), ctx)),
         .None => ()
       );
     });
@@ -2475,12 +2466,12 @@ evaluate_assignment :: (
       // A place reached through a reference field of a parameter
       // (`arg.out.* = v`) is the caller's, typed by the parameter's
       // declared type part by part (GitHub #2215 Finding 2).
-      param_field_reference_store_check(&evaluated_lhs, &prop_rhs, &env, ctx, exn);
+      try(param_field_reference_store_check(&evaluated_lhs, &prop_rhs, &env, ctx));
       through := cond(
         (deref_chain_depth(&evaluated_lhs) >= usize(2)) => false,
         true => match(
           store_via_mut_reference(&evaluated_lhs, &env, ctx),
-          .Some(via) => store_through_mut_join(&store_via_targets(&via, &env, ctx), &_via_root_name(&via), &prop_rhs, &env, ctx, exn),
+          .Some(via) => try(store_through_mut_join(&store_via_targets(&via, &env, ctx), &_via_root_name(&via), &prop_rhs, &env, ctx)),
           .None => false
         )
       );
@@ -2490,7 +2481,7 @@ evaluate_assignment :: (
           // receiver, which `index_mut` lends `&mut` (A11).
           match(_place_root_variable(&evaluated_lhs, &env, ctx, true), .Some(pr) => Option(Variable).Some(pr), .None => _index_place_root(&evaluated_lhs, &env, ctx)),
           .Some(pj_root) => if(!pj_root.*.is_module_level() && !pj_root.*.is_compile_time_only(), {
-            place_write_join(&pj_root, &prop_rhs, &env, ctx, exn);
+            try(place_write_join(&pj_root, &prop_rhs, &env, ctx));
           }),
           .None => ()
         );
@@ -2501,7 +2492,7 @@ evaluate_assignment :: (
     // (`_join_through_reborrow_chain`). The one-`.*` form is the atom
     // assignment's (`_join_through_mut_self_lend`).
     if(ctx.is_evaluating_function_body_or_async_block.is_some(), {
-      _join_through_reborrow_chain(&evaluated_lhs, &prop_rhs, &env, ctx, exn);
+      try(_join_through_reborrow_chain(&evaluated_lhs, &prop_rhs, &env, ctx));
     });
     if(type_carries_origin(&prop_rhs_info.ty()), {
       audit_origin_totality("place-write", &prop_rhs, ctx);
@@ -2515,7 +2506,7 @@ evaluate_assignment :: (
       // to `str`. Without the hint the check below
       // compares `*(u8)` against `str` and rejects
       // `(path : *(u8)) = "…"` — the C-string-literal form.
-      prop_rhs_type = _comptime_numeric_into_slot(
+      prop_rhs_type = try(_comptime_numeric_into_slot(
         &prop_rhs_info,
         &expected_ty,
         convert_comptime_type_to_runtime_type_with_expected(
@@ -2523,9 +2514,8 @@ evaluate_assignment :: (
           Option(TypeValue).Some(Rc.clone(expected_ty)),
           &env
         ),
-        ast_expr_token(&prop_rhs),
-        exn
-      );
+        ast_expr_token(&prop_rhs)
+      ));
       // The helper also stores the result on
       // the rhs's `convertedRuntimeType`. Codegen needs
       // it: generate_comptime_value emits a StrLit as the `__yo_str` struct
@@ -2539,11 +2529,11 @@ evaluate_assignment :: (
     _note_reference_value_store(&prop_rhs, &prop_rhs_info, ctx);
     // O7 at a field write `h.g = f` (audit A48): the function value fits the
     // field's result and parameter origins, which a call through it trusts.
-    raise_function_value_origin_mismatch(&expected_ty, &prop_rhs_type, &prop_rhs, &ast_expr_token(&lhs), &String.from("The field write"), ctx, exn);
+    try(raise_function_value_origin_mismatch(&expected_ty, &prop_rhs_type, &prop_rhs, &ast_expr_token(&lhs), &String.from("The field write"), ctx));
     if(!are_types_compatible(&prop_rhs_type, &expected_ty), {
       exp_str := type_to_string(&expected_ty);
       rhs_str := type_to_string(&prop_rhs_type);
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             mark_generic_independent(
@@ -2556,7 +2546,7 @@ evaluate_assignment :: (
             )
           )
         )
-      );
+      ));
     });
     // Step 5 — Update compile-time value via path_collection
     (is_comptime_only_prop : bool) = false;
@@ -2735,7 +2725,7 @@ evaluate_assignment :: (
                     // An accepted compile-time assignment either takes effect or is
                     // rejected: a lookup miss here used to discard the write silently.
                     if(ev_fi < i64(0), {
-                      exn.throw(
+                      return(.Err(
                         dyn(
                           Box.new(
                             format_error_message(
@@ -2744,7 +2734,7 @@ evaluate_assignment :: (
                             )
                           )
                         )
-                      );
+                      ));
                     });
                     if(prop_rhs_info.value().is_some(), {
                       pc_rhs_enum := match(prop_rhs_info.value(), .Some(v) => v, .None => Rc.new(EvalValueNode.UnitVal));
@@ -2819,7 +2809,7 @@ evaluate_assignment :: (
     if(!is_comptime_only_prop, {
       attach_temp_variable_to_expr(expr, true, ctx);
     });
-    return(Rc.clone(expr.*));
+    return(.Ok(Rc.clone(expr.*)));
   });
   // ------------------------------------------------------------------
   // Atom / typed-binding LHS path (unchanged from Phase 2v)
@@ -2840,7 +2830,7 @@ evaluate_assignment :: (
       // Typed binding: (x : T) = rhs — defer the generic-fn-type check to
       // the deferred recheck after the RHS eval below.
       set_defer_generic_fn_type_check(true);
-      binding := evaluate_binding(&lhs, &env, ctx, exn);
+      binding := try(evaluate_binding(&lhs, &env, ctx));
       set_defer_generic_fn_type_check(false);
       binding_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&binding.expr));
       match(
@@ -2871,7 +2861,7 @@ evaluate_assignment :: (
     tl_tok := ast_expr_token(&lhs_resolved);
     tl_vars := get_variables_from_env(&env, variable_name.clone());
     if(tl_vars.len() == usize(0), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -2880,7 +2870,7 @@ evaluate_assignment :: (
             )
           )
         )
-      );
+      ));
     });
     // `len() - 1` is only safe past the emptiness throw above — usize
     // underflows.
@@ -2890,7 +2880,7 @@ evaluate_assignment :: (
       .None => make_err_variable(&env)
     );
     if(!tl_var.*.is_module_level(), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -2899,10 +2889,10 @@ evaluate_assignment :: (
             )
           )
         )
-      );
+      ));
     });
     if(type_needs_drop(&variable_value_type(&tl_var)), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -2911,7 +2901,7 @@ evaluate_assignment :: (
             )
           )
         )
-      );
+      ));
     });
     register_thread_local(&tl_tok.*.module_path.*, variable_name.clone());
   });
@@ -2936,7 +2926,7 @@ evaluate_assignment :: (
     match(
       mcb_vars.last_cloned(),
       .Some(mcb_v) => if(mcb_v.*.is_module_level() && type_carries_origin(&variable_value_type(&mcb_v)), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               no_origin_position_error(
@@ -2948,9 +2938,9 @@ evaluate_assignment :: (
               )
             )
           )
-        );
+        ));
       }, if(mcb_v.*.is_module_level() && type_is_control_bound(&variable_value_type(&mcb_v)), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -2961,14 +2951,14 @@ Bound type: ${type_to_string(&variable_value_type(&mcb_v))}`
               )
             )
           )
-        );
+        ));
       })),
       .None => ()
     );
   });
   // Disallow reassignment to "_"
   if(variable_name == "_", {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -2977,19 +2967,19 @@ Bound type: ${type_to_string(&variable_value_type(&mcb_v))}`
           )
         )
       )
-    );
+    ));
   });
   // E0408: a write to a run-time binding of the function a `fn` definition
   // is written in, from that definition's body.
   mut(fdc_idx) := ArrayList(usize).new();
   fdc_found := find_variable_in_env_at(&env, &variable_name, &mut fdc_idx);
-  if(raise_fn_definition_capture(&variable_name, &fdc_found, fdc_idx.get(usize(0)), ast_expr_token(&lhs_resolved), &env, ctx, exn), {
-    return(Rc.clone(expr.*));
+  if(try(raise_fn_definition_capture(&variable_name, &fdc_found, fdc_idx.get(usize(0)), ast_expr_token(&lhs_resolved), &env, ctx)), {
+    return(.Ok(Rc.clone(expr.*)));
   });
   // Look up the variable.
   vars := get_variables_from_env(&env, &variable_name);
   if(vars.len() == usize(0), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           with_code(
@@ -3001,7 +2991,7 @@ Bound type: ${type_to_string(&variable_value_type(&mcb_v))}`
           )
         )
       )
-    );
+    ));
   });
   // The if-check above guarantees vars is non-empty here; the .None arm is unreachable.
   variable := match(vars.last_cloned(), .Some(v) => v, .None => make_err_variable(&env));
@@ -3010,14 +3000,14 @@ Bound type: ${type_to_string(&variable_value_type(&mcb_v))}`
   // and never reaches here, and `r.* = v` arrives exempt.
   is_deref_write := deref_exempt_take(&lhs_resolved);
   if(!is_deref_write && variable_is_reference_binding(&variable) && deref_rule_applies(ast_expr_token(&lhs_resolved), ctx), {
-    reject_reference_without_deref(&variable, ast_expr_token(&lhs_resolved), u8(1), ctx, exn);
+    try(reject_reference_without_deref(&variable, ast_expr_token(&lhs_resolved), u8(1), ctx));
   });
   // `r.* = v` writes through `r`, a use of the reference: after `r` moved
   // (`a := r`, VERDICTS-76 Q1) it is E0901, never a store that revives it.
   if(is_deref_write && variable_is_reference_binding(&variable), {
     match(
       variable.*.consumed_at_token(),
-      .Some(dw_moved_at) => raise_flow_violation(use_of_moved_value_error(variable.*.name.clone(), &moved_value_type(&variable), ast_expr_token(&lhs_resolved), variable_move_note(&variable, &dw_moved_at)), ctx, exn),
+      .Some(dw_moved_at) => try(raise_flow_violation(use_of_moved_value_error(variable.*.name.clone(), &moved_value_type(&variable), ast_expr_token(&lhs_resolved), variable_move_note(&variable, &dw_moved_at)), ctx)),
       .None => ()
     );
   });
@@ -3037,19 +3027,19 @@ Bound type: ${type_to_string(&variable_value_type(&mcb_v))}`
     ast_expr_token(&lhs_resolved),
     ctx
   );
-  check_capture_freeze_access(&variable, true, ast_expr_token(&lhs_resolved), &env, ctx, exn);
+  try(check_capture_freeze_access(&variable, true, ast_expr_token(&lhs_resolved), &env, ctx));
   // An implicit capture is written only where the closure owns its record
   // and is `FnMut`/`FnOnce` (audit A46, E0913). A binding declared without a
   // value (`x : i32;`) holds nothing to copy or release: assigning it is its
   // initialization, which the gate below judges ("defined outside the
   // function body"; issues/fixed/2026-11-14-an-uninitialized-binding-assigned-in-a-closure-reports-e0913-instead-of-the-initialization-error.md).
   if(variable.*.initialized_at_token().is_some(), {
-    reject_implicit_capture_write(&variable, ast_expr_token(&lhs_resolved), &String.from("assign to"), &env, ctx, exn);
+    try(reject_implicit_capture_write(&variable, ast_expr_token(&lhs_resolved), &String.from("assign to"), &env, ctx));
   });
   // Check reassignability. A pattern or destructuring binding is immutable
   // unless declared `mut(name)` there (decision 47): E0917 names the marker.
   if(!variable.*.is_reassignable() && !variable.*.is_parameter() && !variable.*.is_implicit(), {
-    binding_require_mut(&variable, ast_expr_token(&lhs_resolved), &String.from("assign to"), ctx, exn);
+    try(binding_require_mut(&variable, ast_expr_token(&lhs_resolved), &String.from("assign to"), ctx));
   });
   // `r.* = v` through a `&` reference binding (a parameter, a `&` match or `for`
   // payload): the referent is read-only, not the binding re-assigned (E0908).
@@ -3057,7 +3047,7 @@ Bound type: ${type_to_string(&variable_value_type(&mcb_v))}`
     match(
       variable_slot_type(&variable),
       Rc(.Reference(_, false, _)) => {
-        raise_flow_violation(
+        try(raise_flow_violation(
           with_code(
             format_error_message_with_help(
               ast_expr_token(&lhs_resolved),
@@ -3074,15 +3064,14 @@ Bound type: ${type_to_string(&variable_value_type(&mcb_v))}`
             ),
             E_WRITE_THROUGH_BORROW
           ),
-          ctx,
-          exn
-        );
+          ctx
+        ));
       },
       _ => ()
     );
   });
   if(!variable.*.is_reassignable(), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message_with_help(
@@ -3098,7 +3087,7 @@ Bound type: ${type_to_string(&variable_value_type(&mcb_v))}`
           )
         )
       )
-    );
+    ));
   });
   // D1: reassigning a module-level global (not a thread-local) is a write to
   // a static every thread shares. A typed module-level declaration
@@ -3107,11 +3096,11 @@ Bound type: ${type_to_string(&variable_value_type(&mcb_v))}`
   d1_lhs_tok := ast_expr_token(&lhs_resolved);
   d1_is_decl_init := ((d1_lhs_tok.*.row == variable.*.token.*.row) && (d1_lhs_tok.*.column == variable.*.token.*.column) && (d1_lhs_tok.*.module_path == variable.*.token.*.module_path));
   if(variable.*.is_module_level() && !variable.*.is_compile_time_only() && !d1_is_decl_init && !is_thread_local(&d1_lhs_tok.*.module_path.*, variable_name.clone()), {
-    _d1_record_write(&variable, ast_expr_token(&lhs_resolved), String.from("assign to"), String.new(), exn);
+    try(_d1_record_write(&variable, ast_expr_token(&lhs_resolved), String.from("assign to"), String.new()));
   });
   // Decision 47: reassigning a module-level binding needs `mut(name)`.
   if(variable.*.is_module_level() && !variable.*.is_compile_time_only() && !d1_is_decl_init, {
-    global_require_mut(&variable, &d1_lhs_tok, &String.from("assign to"), ctx, exn);
+    try(global_require_mut(&variable, &d1_lhs_tok, &String.from("assign to"), ctx));
   });
   // Evaluate the RHS.
   // Pass the variable type as expected type for coercion hints.
@@ -3126,11 +3115,11 @@ Bound type: ${type_to_string(&variable_value_type(&mcb_v))}`
   // (`_evaluate_reference_field_store_lend`, VERDICTS-78 Q1).
   dw_lend_is_mut := ast_expr_is_fn_call_of(&rhs, BK_BORROW_MUT, Option(usize).Some(usize(1)));
   dw_lend := (is_deref_write && t_slot_is_borrow(&variable_value_type(&variable)) && (dw_lend_is_mut || ast_expr_is_fn_call_of(&rhs, BF_ADDRESS_OF, Option(usize).Some(usize(1)))));
-  (rhs_evaled : AstExpr) = if(dw_lend, _evaluate_reference_field_store_lend(&rhs, dw_lend_is_mut, &lhs_resolved, &env, ctx, exn), evaluate_expression_raw(&rhs, &env, ctx, exn));
+  (rhs_evaled : AstExpr) = if(dw_lend, try(_evaluate_reference_field_store_lend(&rhs, dw_lend_is_mut, &lhs_resolved, &env, ctx)), try(evaluate_expression_raw(&rhs, &env, ctx)));
   ctx.expected_type = old_expected;
   rhs_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&rhs_evaled));
   if(rhs_info_opt.is_none(), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -3139,14 +3128,14 @@ Bound type: ${type_to_string(&variable_value_type(&mcb_v))}`
           )
         )
       )
-    );
+    ));
   });
   rhs_info := match(rhs_info_opt, .Some(i) => Rc.clone(i), .None => new_expr_info(&env, t_unit()));
-  reject_dyn_place_by_value(ast_expr_id(&rhs_evaled), &String.from("an assignment's value"), ast_expr_token(&rhs), exn);
-  reject_dyn_place_by_value(ast_expr_id(&rhs), &String.from("an assignment's value"), ast_expr_token(&rhs), exn);
+  try(reject_dyn_place_by_value(ast_expr_id(&rhs_evaled), &String.from("an assignment's value"), ast_expr_token(&rhs)));
+  try(reject_dyn_place_by_value(ast_expr_id(&rhs), &String.from("an assignment's value"), ast_expr_token(&rhs)));
   // E0918: a compile-time binding reassigned by code that runs at runtime.
   if(is_atom_lhs, {
-    _reject_runtime_write_of_comptime_binding(&variable, ast_expr_token(&lhs_resolved), rhs_info.value().is_none(), ctx, exn);
+    try(_reject_runtime_write_of_comptime_binding(&variable, ast_expr_token(&lhs_resolved), rhs_info.value().is_none(), ctx));
   });
   // Decision 47 step 2: reassigning a binding below module level needs
   // `mut(name)` (after E0918, which answers a runtime write of a compile-time
@@ -3161,7 +3150,7 @@ Bound type: ${type_to_string(&variable_value_type(&mcb_v))}`
       true => has_dominating_branch_init(variable.*.id())
     );
     if(rb_is_write, {
-      binding_require_mut(&variable, &d1_lhs_tok, &String.from("assign to"), ctx, exn);
+      try(binding_require_mut(&variable, &d1_lhs_tok, &String.from("assign to"), ctx));
     });
   });
   // Deferred generic-fn-type check: reject a
@@ -3182,7 +3171,7 @@ Bound type: ${type_to_string(&variable_value_type(&mcb_v))}`
     );
     if(!dgc_proven, {
       dgc_ty_str := type_to_string(&variable_value_type(&variable));
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -3197,7 +3186,7 @@ comptime(${variable_name}) : ${dgc_ty_str}
             )
           )
         )
-      );
+      ));
     });
   });
   env_adopt(&env, &rhs_info.env());
@@ -3224,7 +3213,7 @@ comptime(${variable_name}) : ${dgc_ty_str}
       // real `exn` (function-type.yo), mirroring the `name := &mut place` binding-site.
       viol_err := format_error_message(ast_expr_token(&rhs), &viol_msg);
       flag_flow_violation(&viol_err);
-      exn.throw(dyn(Box.new(viol_err)));
+      return(.Err(dyn(Box.new(viol_err))));
     });
   });
   // Check if the LHS variable was consumed by the RHS (e.g., via own parameter).
@@ -3245,20 +3234,20 @@ comptime(${variable_name}) : ${dgc_ty_str}
     )
   };
   // Check if the RHS variable has been consumed (moved).
-  require_expr_not_consumed(&rhs_evaled, &env, ctx, exn);
+  try(require_expr_not_consumed(&rhs_evaled, &env, ctx));
   // The AFA-4c ruling's rule 3: a value that holds a scoped task's handle is
   // bound once, so one child per `io.spawn_scoped` site is live at a time; a
   // typed declaration `(h : T) = v` is that binding.
   if(!is_typed_binding_lhs && type_holds_scoped_handle(&rhs_info.ty()), {
-    reject_scoped_handle_escape(&String.from("assigned to an existing place (a scoped task is bound once, with `:=`)"), ast_expr_token(&rhs), ctx, exn);
+    try(reject_scoped_handle_escape(&String.from("assigned to an existing place (a scoped task is bound once, with `:=`)"), ast_expr_token(&rhs), ctx));
   });
   // A write of the whole variable (decision 18): through an `imm` local
   // borrow it is E0908; against a live borrow of the variable, E0911. A
   // `mut` borrow's own assignment writes its target, which it holds.
   if(local_borrows_active() && !is_typed_binding_lhs, {
     lb_target := local_borrow_place_of_variable(&variable);
-    local_borrow_require_writable(&lb_target, local_borrow_root_is_shared_reference(&lb_target, &env), `assign to \`${variable_name}\``, ast_expr_token(&lhs_resolved), ctx, exn);
-    local_borrow_access(&lb_target, LocalBorrowAccess.Write, ast_expr_token(&lhs_resolved), ctx, exn);
+    try(local_borrow_require_writable(&lb_target, local_borrow_root_is_shared_reference(&lb_target, &env), `assign to \`${variable_name}\``, ast_expr_token(&lhs_resolved), ctx));
+    try(local_borrow_access(&lb_target, LocalBorrowAccess.Write, ast_expr_token(&lhs_resolved), ctx));
   });
   // O-1's `=` join (plans/backlog/BORROW_CHECKER_COMPLETENESS.md §3): a
   // whole-holder assignment whose target's type carries an origin makes the
@@ -3268,12 +3257,12 @@ comptime(${variable_name}) : ${dgc_ty_str}
   // (`bind_join` leaves a bare lend to the re-point's machinery): it is a
   // place write, which checks the subset a spelled `p` names and GENs.
   if(!variable.*.is_module_level() && !variable.*.is_compile_time_only() && !is_typed_binding_lhs && ctx.is_evaluating_function_body_or_async_block.is_some() && (type_carries_origin(&variable_value_type(&variable)) || type_spells_checked_static(&variable_value_type(&variable))), {
-    if(dw_lend, place_write_join(&variable, &rhs_evaled, &env, ctx, exn), bind_join(&variable, &rhs_evaled, &env, ctx, exn));
+    if(dw_lend, try(place_write_join(&variable, &rhs_evaled, &env, ctx)), try(bind_join(&variable, &rhs_evaled, &env, ctx)));
   });
   // A typed declaration `(h : T) = v` binds `h` as `h := v` does: N2b's
   // binding freeze registers what `v` lends, live to `h`'s last use.
   if(is_typed_binding_lhs && !variable.*.is_module_level() && !variable.*.is_compile_time_only() && ctx.is_evaluating_function_body_or_async_block.is_some() && (type_carries_origin(&variable_value_type(&variable)) || (type_spells_checked_static(&variable_value_type(&variable)) || type_holds_scoped_handle(&variable_value_type(&variable)))), {
-    bind(expr, &rhs_evaled, &variable_name, &variable.*.token, &env, ctx, exn);
+    try(bind(expr, &rhs_evaled, &variable_name, &variable.*.token, &env, ctx));
   });
   // VERDICTS-74 rule 2 at the typed declaration `(l : &(T, static)) = v`
   // with a VALUE right-hand side (the place-lend spelling is checked in
@@ -3283,7 +3272,7 @@ comptime(${variable_name}) : ${dgc_ty_str}
     (mut(td_roots) : ArrayList(OriginRootPlace)) = ArrayList(OriginRootPlace).new();
     _static_value_roots(&rhs_evaled, &env, ctx, &mut td_roots, u32(0));
     td_pv := byvalue_param_origin_names(&rhs_evaled, &env, ctx);
-    _static_join_subset_check(&variable, &variable_slot_type(&variable), &td_roots, &td_pv, &rhs_evaled, &env, ctx, exn);
+    try(_static_join_subset_check(&variable, &variable_slot_type(&variable), &td_roots, &td_pv, &rhs_evaled, &env, ctx));
   });
   if(!variable.*.is_compile_time_only() && type_carries_origin(&variable_value_type(&variable)), {
     if(is_typed_binding_lhs, {
@@ -3297,7 +3286,7 @@ comptime(${variable_name}) : ${dgc_ty_str}
   // scope-end drop for the (owning) LHS binding but no matching dup — every
   // `(x : T) = rhs` / `x = rhs` whose RHS is a borrowed RC value net-releases
   // the caller's object (the stage-2 Environment UAF).
-  transfer_value_into(&rhs_evaled, ctx, exn, "assign");
+  try(transfer_value_into(&rhs_evaled, ctx, "assign"));
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&rhs_evaled)),
     .Some(sc_ri) => if(!variable.*.is_module_level(), {
@@ -3328,7 +3317,7 @@ comptime(${variable_name}) : ${dgc_ty_str}
   if(has_any_control_flow(rhs_info.control_flow()), {
     match(
       rhs_info.control_flow(),
-      .Some(cf) => throw_rhs_contains_control_flow_expression_error(&rhs_evaled, cf, exn),
+      .Some(cf) => try(throw_rhs_contains_control_flow_expression_error(&rhs_evaled, cf)),
       .None => () // unreachable: has_any_control_flow guarantees .Some
     );
   });
@@ -3339,7 +3328,7 @@ comptime(${variable_name}) : ${dgc_ty_str}
     // Expected-type-aware (passing `expectedType: variable.type`):
     // a `comptime_str` assigned to a
     // `*(u8)` / `*(char)` variable becomes that pointer type, not `str`.
-    rhs_type = _comptime_numeric_into_slot(
+    rhs_type = try(_comptime_numeric_into_slot(
       &rhs_info,
       &variable_value_type(&variable),
       convert_comptime_type_to_runtime_type_with_expected(
@@ -3347,9 +3336,8 @@ comptime(${variable_name}) : ${dgc_ty_str}
         Option(TypeValue).Some(variable_value_type(&variable)),
         &env
       ),
-      ast_expr_token(&rhs_evaled),
-      exn
-    );
+      ast_expr_token(&rhs_evaled)
+    ));
     // Same `expr: rhs` side-effect as at the
     // property-assignment site above — see there for why codegen needs it.
     if(is_comptime_int_type(&rhs_info.ty()) || is_comptime_float_type(&rhs_info.ty()) || is_comptime_string_type(&rhs_info.ty()), {
@@ -3362,7 +3350,7 @@ comptime(${variable_name}) : ${dgc_ty_str}
   // store takes that place's address, as an argument does.
   _note_reference_value_store(&rhs_evaled, &rhs_info, ctx);
   if(!is_typed_binding_lhs, {
-    _join_through_mut_self_lend(&variable, &rhs_evaled, &env, ctx, exn);
+    try(_join_through_mut_self_lend(&variable, &rhs_evaled, &env, ctx));
   });
   // Re-fetch variable after RHS evaluation (env may have been updated).
   updated_vars := get_variables_from_env(&env, &variable_name);
@@ -3401,7 +3389,7 @@ comptime(${variable_name}) : ${dgc_ty_str}
           error_message : String.from("First assigned here:")
         )
       );
-      exn.throw(dyn(Box.new(format_error_messages(&ra_entries))));
+      return(.Err(dyn(Box.new(format_error_messages(&ra_entries)))));
     });
   });
   // A closure bound to an `Impl(Fn(...))` slot keeps its own call
@@ -3410,10 +3398,10 @@ comptime(${variable_name}) : ${dgc_ty_str}
   // `Impl(Fn(t : &String) -> usize)` only lends one
   // (`function_value_slot_mismatch`, the rule a call argument meets).
   // Decision 44: a callable into a `Dyn(Fn(...))` variable is `dyn(f)`.
-  reject_bare_callable_into_dyn_fn(&variable_value_type(&variable), &rhs_type, &rhs, `\`${variable_name}\``, ctx, exn);
+  try(reject_bare_callable_into_dyn_fn(&variable_value_type(&variable), &rhs_type, &rhs, `\`${variable_name}\``, ctx));
   match(
     function_value_slot_mismatch(&variable_value_type(&variable), &rhs_type),
-    .Some(fvs_note) => exn.throw(
+    .Some(fvs_note) => return(.Err(
       dyn(
         Box.new(
           mark_generic_independent(
@@ -3423,11 +3411,11 @@ comptime(${variable_name}) : ${dgc_ty_str}
           )
         )
       )
-    ),
+    )),
     .None => ()
   );
   // O7 for the same route (audit A48): the value's origins fit the slot's.
-  raise_function_value_origin_mismatch(&variable_value_type(&variable), &rhs_type, &rhs, &ast_expr_token(&lhs_resolved), &`The write of \`${variable_name}\``, ctx, exn);
+  try(raise_function_value_origin_mismatch(&variable_value_type(&variable), &rhs_type, &rhs, &ast_expr_token(&lhs_resolved), &`The write of \`${variable_name}\``, ctx));
   // A bundled future bound to a bundle-less `Impl(Future(T))` (VERDICTS-68,
   // E0605).
   match(
@@ -3437,7 +3425,7 @@ comptime(${variable_name}) : ${dgc_ty_str}
       &rhs_type,
       &variable_value_type(&variable)
     ),
-    .Some(fv_err) => exn.throw(dyn(Box.new(mark_generic_independent(&fv_err, &variable_value_type(&variable), &rhs_type)))),
+    .Some(fv_err) => return(.Err(dyn(Box.new(mark_generic_independent(&fv_err, &variable_value_type(&variable), &rhs_type))))),
     .None => ()
   );
   // Type-compatibility check.
@@ -3453,7 +3441,7 @@ comptime(${variable_name}) : ${dgc_ty_str}
       ),
       true => generic_fn_item_help_for(&variable_value_type(&variable), &rhs_type, &rhs)
     );
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           mark_generic_independent(
@@ -3467,7 +3455,7 @@ comptime(${variable_name}) : ${dgc_ty_str}
           )
         )
       )
-    );
+    ));
   });
   // Rule D9: a FUNCTION value bound to a declared `Impl(Fn(...), Send)` takes
   // on the promise the declaration makes, and nothing later re-judges a
@@ -3482,7 +3470,7 @@ comptime(${variable_name}) : ${dgc_ty_str}
       // flow check above does).
       bind_err := format_error_message(ast_expr_token(&lhs_resolved), &bind_msg);
       flag_flow_violation(&bind_err);
-      exn.throw(dyn(Box.new(bind_err)));
+      return(.Err(dyn(Box.new(bind_err))));
     },
     .None => ()
   );
@@ -3521,7 +3509,7 @@ comptime(${variable_name}) : ${dgc_ty_str}
               error_message : String.from("Defined here:")
             )
           );
-          exn.throw(dyn(Box.new(format_error_messages(&wl_entries))));
+          return(.Err(dyn(Box.new(format_error_messages(&wl_entries)))));
         });
       },
       .None => ()
@@ -3545,7 +3533,7 @@ comptime(${variable_name}) : ${dgc_ty_str}
                 error_message : String.from("Defined here:")
               )
             );
-            exn.throw(dyn(Box.new(format_error_messages(&of_entries))));
+            return(.Err(dyn(Box.new(format_error_messages(&of_entries)))));
           });
         },
         _ => ()
@@ -3673,7 +3661,7 @@ comptime(${variable_name}) : ${dgc_ty_str}
     if(match(value_to_store, .Some(vts) => match(vts, Rc(.FuncVal(_, _)) => true, _ => false), .None => false), {
       match(
         call_rerun_pending_def_evals(&env, ctx),
-        .Some(rp_err) => exn.throw(dyn(Box.new(rp_err))),
+        .Some(rp_err) => return(.Err(dyn(Box.new(rp_err)))),
         .None => ()
       );
     });
@@ -3712,7 +3700,7 @@ comptime(${variable_name}) : ${dgc_ty_str}
     // is_owning_the_same_rc_value_as optimization argument.)
     attach_temp_variable_to_expr(expr, true, ctx);
   });
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(
   require_raw_ptr_arguments_outlive_written_places,

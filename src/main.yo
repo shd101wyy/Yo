@@ -350,11 +350,7 @@ try_populate_expr_info_table :: (
   // Local exception handler: on any throw from the evaluator, unwind this
   // helper with `.None`. The handler is scoped to this function so the
   // outer compile / test pipeline keeps its own top-level handler intact.
-  local_exn := Exception(
-    throw : (
-      _err -> unwind(Option(ExprInfoTable).None)
-    )
-  );
+  
   // Build a fresh Environment + EvalContext for this compilation. std_path
   // is resolved from `YO_STD` (or `./std` fallback) so the modular import
   // handler can find `std/...` modules. The local exception unwind catches
@@ -367,15 +363,14 @@ try_populate_expr_info_table :: (
   // Drive the module body through the proper evaluator. We discard the
   // returned AnonModuleResult and just keep the table that
   // `ctx.expr_info_table` accumulated as a side effect.
-  _r := evaluate_anonymous_module_begin_exprs(
+  _r := match(evaluate_anonymous_module_begin_exprs(
     exprs,
     &env,
     &mut ctx,
     false,
     false,
-    true,
-    local_exn
-  );
+    true
+  ), .Ok(v) => v, .Err(_err) => return(Option(ExprInfoTable).None));
   Option(ExprInfoTable).Some(ctx.expr_info_table.clone())
 });
 /// Extract the test name string from a `test("name", { body })` expression.
@@ -538,7 +533,7 @@ collect_module_deps :: (
   // Read and parse the imported module
   src_bytes := match(io.await(read(Path.new(abs_path.clone()), io), io), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))));
   src := String.from_bytes(src_bytes);
-  mod_exprs := parse(&src, mod_base_dir.clone(), exn);
+  mod_exprs := match(parse(&src, mod_base_dir.clone()), .Ok(v) => v, .Err(err) => exn.throw(err));
   // Recursively collect dependencies of this module first (post-order DFS)
   nm := mod_exprs.len();
   (im : usize) = usize(0);
@@ -1111,8 +1106,8 @@ _apply_fixes_to_file :: (
 });
 /// `parse`, or `.None` when the file does not parse.
 _parse_or_none :: (fn(src : &String, file : &String) -> Option(ArrayList(AstExpr)))({
-  local_exn := Exception(throw : (_err -> unwind(Option(ArrayList(AstExpr)).None)));
-  Option(ArrayList(AstExpr)).Some(parse(src, file, local_exn))
+  
+  Option(ArrayList(AstExpr)).Some(match(parse(src, file), .Ok(v) => v, .Err(_err) => return(Option(ArrayList(AstExpr)).None)))
 });
 // ── Module file and directory names (plans/archive/KEBAB_CASE_NAMES.md Part C) ──
 /// Paths whose NAMES the naming rule leaves alone even inside a project:
@@ -2238,17 +2233,13 @@ run_fix :: (
 /// string literal naming the pragma (this one does) must not switch the arms
 /// table on. A file that fails to lex answers `true`, the safe side.
 _check_files_may_verify :: (fn(files : &ArrayList(String), exn : Exception) -> bool)({
-  lex_exn := Exception(
-    throw : (
-      err -> {
-        unwind(true);
-      }
-    )
-  );
+  
   (fi : usize) = usize(0);
   while(fi < files.len(), {
     src := String.from_bytes(match(read_file_sync(files(fi).clone()), .Ok(v) => v, .Err(err) => exn.throw(err)));
-    tokens := tokenize(&src, &files(fi), lex_exn);
+    tokens := match(tokenize(&src, &files(fi)), .Ok(v) => v, .Err(err) => {
+        return(true);
+      });
     (code : ArrayList(Token)) = ArrayList(Token).new();
     (ti : usize) = usize(0);
     while(ti < tokens.len(), {
@@ -5723,7 +5714,7 @@ run_compile :: (
       )
     );
     src := String.from_bytes(src_bytes);
-    exprs := parse(&src, input_path.clone(), exn);
+    exprs := match(parse(&src, input_path.clone()), .Ok(v) => v, .Err(err) => exn.throw(err));
     profile_record_phase(String.from("read+parse entry"), prof_parse_t0.elapsed().as_nanos());
     // Demand-driven module loading. The entry module's eval context reuses the
     // shared ExprInfoTable (created above, also used by the prelude load and every
@@ -6578,7 +6569,7 @@ _module_has_inline_tests :: (fn(path : &String, io : Io, exn : Exception) -> boo
   if(!(src.starts_with(String.from("test(")) || src.contains(String.from("\ntest("))), {
     return(false);
   });
-  prog := parse(&src, path, exn);
+  prog := match(parse(&src, path), .Ok(v) => v, .Err(err) => exn.throw(err));
   (found : bool) = false;
   (pi : usize) = usize(0);
   while((pi < prog.len()) && !found, {
@@ -7862,8 +7853,8 @@ run_test :: (
     // parsed again, so it must keep what the desugar strips and records by
     // token (decision 47's `mut(name)` and `thread_local(name)`,
     // `desugar_if_calls`); the batch's own parse desugars it.
-    batch_parser := Parser.new(&src, &file, exn);
-    prog := batch_parser.get_program(exn);
+    batch_parser := match(Parser.new(&src, &file), .Ok(v) => v, .Err(err) => exn.throw(err));
+    prog := match(batch_parser.get_program(), .Ok(v) => v, .Err(err) => exn.throw(err));
     tests := ArrayList(TestDecl).new();
     non_test := ArrayList(String).new();
     // The `__yo_` names the parser minted into the AST printed below, which

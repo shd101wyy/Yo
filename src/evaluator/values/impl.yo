@@ -1671,19 +1671,7 @@ try_match_generic_impl :: (
   });
   // 3. Try synthesize_types(receiver_pattern, unify_env, concrete_type, env).
   //    If it throws, there is no match.
-  exn_match := Exception(
-    throw : (
-      err -> {
-        // Synthesis failed → no match. YO_DEBUG_DISPATCH prints the
-        // swallowed error (capture-free handler, same pattern as the
-        // [swallow] hook) — pairs with the [tm-try] line above it.
-        if(debug_knob(`YO_DEBUG_DISPATCH`).is_some(), {
-          eprintln(`[tm-synth-swallow] ${err.*.to_string()}`);
-        });
-        unwind(Option(ArrayList(TypeValue)).None);
-      }
-    )
-  );
+  
   if(debug_knob(`YO_DEBUG_BIND`).is_some(), {
     (tmf_ids : String) = String.from("");
     (tmf_i : usize) = usize(0);
@@ -1722,15 +1710,22 @@ try_match_generic_impl :: (
   // hash_set corpus family, issues/fixed/def-eval-swallow-remaining-roots.md).
   (given_scratch : Environment) = snapshot_env(env);
   given_scratch.push_frame(false);
-  synth_result := synthesize_types(
+  synth_result := match(synthesize_types(
     &entry.receiver_type_pattern,
     &unify_env,
     &resolved_concrete,
     &given_scratch,
     &mut checked,
-    &opts,
-    exn_match
-  );
+    &opts
+  ), .Ok(v) => v, .Err(err) => {
+        // Synthesis failed → no match. YO_DEBUG_DISPATCH prints the
+        // swallowed error (capture-free handler, same pattern as the
+        // [swallow] hook) — pairs with the [tm-try] line above it.
+        if(debug_knob(`YO_DEBUG_DISPATCH`).is_some(), {
+          eprintln(`[tm-synth-swallow] ${err.*.to_string()}`);
+        });
+        return(Option(ArrayList(TypeValue)).None);
+      });
   // Where-constraint pass — runs BEFORE the
   // substitution extraction. Checking a constraint with the FULL env-returning
   // type_implements_trait is what BINDS a generic param that appears ONLY in
@@ -2544,12 +2539,12 @@ _impl_site_string :: (fn(tok : &Token) -> String)(
 /// trait's — so an alias is caught too. The prelude and a cell handle
 /// (`cell_handle_view`, the shape V5 gives `Rc` and `Arc`) in a
 /// `pragma(Pragma.AllowUnsafe)` file (V5 decision D2) are not checked.
-_throw_if_deref_impl_outside_prelude :: (fn(trait_ty : &Option(TypeValue), receiver_ty : &TypeValue, trait_ctor : &AstExpr, tok : &Token, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> unit)({
+_throw_if_deref_impl_outside_prelude :: (fn(trait_ty : &Option(TypeValue), receiver_ty : &TypeValue, trait_ctor : &AstExpr, tok : &Token, env : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError))({
   if(is_prelude_or_generated_file(Option(String).Some(tok.*.*.module_path.*.clone()), ctx.std_path.clone()), {
-    return(());
+    return(.Ok(()));
   });
   if(cell_handle_view(receiver_ty).is_some() && is_implicitly_unsafe_capable_file(Option(String).Some(tok.*.*.module_path.*.clone())), {
-    return(());
+    return(.Ok(()));
   });
   _is_prelude_trait :: (fn(tt : &TypeValue, name : &(str, static), env : &Environment) -> bool)(
     match(get_trait_type_from_env(env, String.from(name)), .Some(p_tt) => (get_trait_key(&tt.*) == get_trait_key(&p_tt)), .None => false)
@@ -2559,9 +2554,9 @@ _throw_if_deref_impl_outside_prelude :: (fn(trait_ty : &Option(TypeValue), recei
     .Some(tt) => cond(
       _is_prelude_trait(&tt.*, "Deref", env) => String.from("Deref"),
       _is_prelude_trait(&tt.*, "DerefMut", env) => String.from("DerefMut"),
-      true => return(())
+      true => return(.Ok(()))
     ),
-    .None => return(())
+    .None => return(.Ok(()))
   );
   // The impl's `Target : X` member, evaluated as a type.
   (target_expr : Option(AstExpr)) = Option(AstExpr).None;
@@ -2585,17 +2580,17 @@ _throw_if_deref_impl_outside_prelude :: (fn(trait_ty : &Option(TypeValue), recei
     Rc(.Atom(_, _)) => ()
   );
   // No `Target`: the conformance check names the missing member.
-  te := match(target_expr, .Some(e) => Rc.clone(e), .None => return(()));
-  target_ev := evaluate_expression_raw(&te, env, ctx, exn);
+  te := match(target_expr, .Some(e) => Rc.clone(e), .None => return(.Ok(())));
+  target_ev := try(evaluate_expression_raw(&te, env, ctx));
   target := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&target_ev)),
-    .Some(tinfo) => match(tinfo.value(), .Some(Rc(.TypeVal(t))) => Rc.clone(t), _ => return(())),
-    .None => return(())
+    .Some(tinfo) => match(tinfo.value(), .Some(Rc(.TypeVal(t))) => Rc.clone(t), _ => return(.Ok(()))),
+    .None => return(.Ok(()))
   );
   is_open_var := match(t_refine_inner(&target), Rc(.SomeT({ resolution : st_res })) => st_res.is_none(), _ => false);
   if(is_open_var || type_is_sized(&target), {
     has_size := if(is_open_var, `is a type variable, which may have a size`, `has a size`);
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           with_code(
@@ -2608,9 +2603,9 @@ _throw_if_deref_impl_outside_prelude :: (fn(trait_ty : &Option(TypeValue), recei
           )
         )
       )
-    );
+    ));
   });
-});
+ .Ok(()) });
 /// `Acyclic` is derived from a type's structure and never implemented by hand
 /// (decision 48 W6b, plans/archive/WEAK_AND_UNCOLLECTED_RC.md §4): a positive
 /// `impl(T, Acyclic())`, concrete or generic, is an error, like `Escapable`'s.
@@ -2619,7 +2614,7 @@ _throw_if_deref_impl_outside_prelude :: (fn(trait_ty : &Option(TypeValue), recei
 /// `where(T <: Acyclic)` hold for a type that can leak a cycle. The negative
 /// `impl(T, !Acyclic)` stays: it only removes the marker. Checked on the
 /// RESOLVED trait, so an alias is caught too.
-_throw_if_acyclic_impl :: (fn(trait_ty : &Option(TypeValue), tok : &Token, env : &Environment, exn : Exception) -> unit)({
+_throw_if_acyclic_impl :: (fn(trait_ty : &Option(TypeValue), tok : &Token, env : &Environment) -> Result(unit, AnyError))({
   is_acyclic := match(
     trait_ty,
     .Some(tt) => match(
@@ -2630,7 +2625,7 @@ _throw_if_acyclic_impl :: (fn(trait_ty : &Option(TypeValue), tok : &Token, env :
     .None => false
   );
   if(is_acyclic, {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -2639,9 +2634,9 @@ _throw_if_acyclic_impl :: (fn(trait_ty : &Option(TypeValue), tok : &Token, env :
           )
         )
       )
-    );
+    ));
   });
-});
+ .Ok(()) });
 /// Is the resolved trait `trait_ty` the trait `name` resolves to in `env`?
 /// Compared by trait key, so an alias (`S :: Send`) is the trait it names.
 _resolved_trait_is :: (fn(trait_ty : &TypeValue, name : &(str, static), env : &Environment) -> bool)(
@@ -2655,13 +2650,13 @@ _resolved_trait_is :: (fn(trait_ty : &TypeValue, name : &(str, static), env : &E
 /// wrong claim is a data race (THREAD_SAFETY Phase A). The trait's written
 /// name decides nothing: a generic header and an alias reach the same check
 /// (issues/fixed/2026-11-25-a-generic-or-aliased-send-impl-skips-the-allow-unsafe-gate.md).
-_throw_if_unimplementable_marker_impl :: (fn(trait_ty : &Option(TypeValue), tok : &Token, env : &Environment, exn : Exception) -> unit)({
-  tt := match(trait_ty, .Some(t) => Rc.clone(t), .None => return(()));
+_throw_if_unimplementable_marker_impl :: (fn(trait_ty : &Option(TypeValue), tok : &Token, env : &Environment) -> Result(unit, AnyError))({
+  tt := match(trait_ty, .Some(t) => Rc.clone(t), .None => return(.Ok(())));
   if(_resolved_trait_is(&tt, "Sized", env), {
-    exn.throw(dyn(Box.new(format_error_message(tok, String.from(_SIZED_IS_DERIVED)))));
+    return(.Err(dyn(Box.new(format_error_message(tok, String.from(_SIZED_IS_DERIVED))))));
   });
   if(_resolved_trait_is(&tt, "Escapable", env), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -2670,13 +2665,13 @@ _throw_if_unimplementable_marker_impl :: (fn(trait_ty : &Option(TypeValue), tok 
           )
         )
       )
-    );
+    ));
   });
   is_send := _resolved_trait_is(&tt, "Send", env);
   if((is_send || _resolved_trait_is(&tt, "Sync", env)) && !is_implicitly_unsafe_capable_file(Option(String).Some(tok.*.*.module_path.*.clone())), {
     (trait_name : String) = if(is_send, String.from("Send"), String.from("Sync"));
     suffix := if(is_send, String.from("send across threads"), String.from("share across threads"));
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -2685,9 +2680,9 @@ _throw_if_unimplementable_marker_impl :: (fn(trait_ty : &Option(TypeValue), tok 
           )
         )
       )
-    );
+    ));
   });
-});
+ .Ok(()) });
 /// Does the generic entry's trait, with the forall BINDINGS a receiver match
 /// produced substituted in, name the same trait instantiation as `concrete`?
 /// Traits carry no argument list, so the instantiations are compared by
@@ -2750,10 +2745,10 @@ _generic_impl_bucket :: (fn(key : &String) -> ArrayList(GenericImplEntry))({
 /// (`note_trait_impl_site`, checked by the caller), and no registered generic
 /// impl of the same trait instantiation that covers this receiver. Records the
 /// impl for the reverse direction.
-_check_concrete_impl_coherence :: (fn(receiver_ty : &TypeValue, trait_ty : &TypeValue, site : &String, env : &Environment, tok : &Token, exn : Exception) -> unit)({
+_check_concrete_impl_coherence :: (fn(receiver_ty : &TypeValue, trait_ty : &TypeValue, site : &String, env : &Environment, tok : &Token) -> Result(unit, AnyError))({
   base := get_base_trait_key(trait_ty);
   if(base.len() == usize(0), {
-    return(());
+    return(.Ok(()));
   });
   bucket := _generic_impl_bucket(&base);
   (bi : usize) = usize(0);
@@ -2764,7 +2759,7 @@ _check_concrete_impl_coherence :: (fn(receiver_ty : &TypeValue, trait_ty : &Type
         match(
           try_match_generic_impl(receiver_ty, &ge, env, true),
           .Some(ge_b) => if(_trait_instances_agree(&ge, &ge_b, trait_ty), {
-            exn.throw(
+            return(.Err(
               dyn(
                 Box.new(
                   format_error_message(
@@ -2773,7 +2768,7 @@ _check_concrete_impl_coherence :: (fn(receiver_ty : &TypeValue, trait_ty : &Type
                   )
                 )
               )
-            );
+            ));
           }),
           .None => ()
         );
@@ -2785,7 +2780,7 @@ _check_concrete_impl_coherence :: (fn(receiver_ty : &TypeValue, trait_ty : &Type
   _o7b_note_impl(&base, trait_ty);
   g_concrete_trait_impls.with_mut({ base, receiver_ty : Rc.clone(receiver_ty), site : site.clone(), trait_ty : Rc.clone(trait_ty) }(xs) => xs.push(ConcreteTraitImpl(base_key : base.clone(), receiver_ty : Rc.clone(receiver_ty), trait_ty : Rc.clone(trait_ty), site : site.clone())));
   g_concrete_trait_impl_owners.with_mut(xs => xs.push(registration_owner()));
-});
+ .Ok(()) });
 /// A canonical DECLARATION-IDENTITY render of `t`, for the generic-impl
 /// coherence keys: every nominal type contributes the identity
 /// `_nominal_root_identity` computes for a root — the generic constructor's
@@ -2934,7 +2929,7 @@ _generic_impl_trait_site_shape :: (fn(entry : &GenericImplEntry) -> String)({
 /// an overlap (rule 3, the direction `_check_concrete_impl_coherence` cannot
 /// see). An inherent generic impl (no trait) is checked for a duplicate
 /// method under the same receiver pattern and bounds.
-_check_generic_impl_coherence :: (fn(entry : &GenericImplEntry, env : &Environment, tok : &Token, exn : Exception) -> unit)({
+_check_generic_impl_coherence :: (fn(entry : &GenericImplEntry, env : &Environment, tok : &Token) -> Result(unit, AnyError))({
   // Two substitutions of the forall binders: `canon` renames them by
   // position (`$0`, `$1`, …) so two impls that differ only in binder names
   // compare equal, and `shown` strips their constraint lists so a diagnostic
@@ -2970,7 +2965,7 @@ _check_generic_impl_coherence :: (fn(entry : &GenericImplEntry, env : &Environme
       match(
         note_trait_impl_site(String.from("generic-inherent"), `${inh_shape}\n${f_name}`, &entry.site),
         .Some(prev) => {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -2979,13 +2974,13 @@ _check_generic_impl_coherence :: (fn(entry : &GenericImplEntry, env : &Environme
                 )
               )
             )
-          );
+          ));
         },
         .None => ()
       );
       fi = (fi + usize(1));
     });
-    return(());
+    return(.Ok(()));
   });
   // The receiver and the trait key by DECLARATION IDENTITY
   // (`_generic_impl_trait_site_shape` → `_decl_identity_key_of`): the
@@ -2998,7 +2993,7 @@ _check_generic_impl_coherence :: (fn(entry : &GenericImplEntry, env : &Environme
   match(
     note_trait_impl_site(String.from("generic"), &shape, &entry.site),
     .Some(prev) => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -3007,7 +3002,7 @@ _check_generic_impl_coherence :: (fn(entry : &GenericImplEntry, env : &Environme
             )
           )
         )
-      );
+      ));
     },
     .None => ()
   );
@@ -3019,7 +3014,7 @@ _check_generic_impl_coherence :: (fn(entry : &GenericImplEntry, env : &Environme
         match(
           try_match_generic_impl(&cr.receiver_ty, entry, env, true),
           .Some(cr_b) => if(_trait_instances_agree(entry, &cr_b, &cr.trait_ty), {
-            exn.throw(
+            return(.Err(
               dyn(
                 Box.new(
                   format_error_message(
@@ -3028,7 +3023,7 @@ _check_generic_impl_coherence :: (fn(entry : &GenericImplEntry, env : &Environme
                   )
                 )
               )
-            );
+            ));
           }),
           .None => ()
         );
@@ -3037,7 +3032,7 @@ _check_generic_impl_coherence :: (fn(entry : &GenericImplEntry, env : &Environme
     );
     ci = (ci + usize(1));
   });
-});
+ .Ok(()) });
 /// Negative generic impl registry. Holds
 /// `impl(generic(...), Pattern, !(Trait))` entries (reusing
 /// `GenericImplEntry`, with empty field_* lists — negative impls carry no
@@ -4280,9 +4275,8 @@ _try_lookup_trait_type :: (
   fn(
     trait_expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> Option(TypeValue)
+    ctx : &mut EvalContext
+  ) -> Result(Option(TypeValue), AnyError)
 )({
   // Fast path: walk through `Trait(...)` / `Trait(A)(B)` etc. to reach
   // the leftmost atom and look it up directly. This succeeds for
@@ -4331,7 +4325,7 @@ _try_lookup_trait_type :: (
   // so the where-clause-only param `A` was never synthesized and the impl
   // never matched (issues/repros/v5_direct.yo).
   if(atom_result.is_some() && ast_expr_is_atom(trait_expr), {
-    return(atom_result);
+    return(.Ok(atom_result));
   });
   // Parametric traits (e.g. `ComptimeEq(comptime_int)`) are produced by
   // CALLING a trait-constructor function — `ComptimeEq :: (fn(...) ->
@@ -4343,7 +4337,7 @@ _try_lookup_trait_type :: (
   // falls back to `_synthesize_default_func_type`, which mints a fresh
   // SomeT named after each parameter label (e.g. `lhs`) — breaking the
   // later parameter type-compatibility check at the call site.
-  evaluated := evaluate_expression_raw(trait_expr, env, ctx, exn);
+  evaluated := try(evaluate_expression_raw(trait_expr, env, ctx));
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
     .Some(info) => match(
@@ -4352,14 +4346,14 @@ _try_lookup_trait_type :: (
         ev,
         Rc(.TypeVal(tb)) => match(
           tb,
-          Rc(.TraitT(_, _, _, _, _, _)) => Option(TypeValue).Some(Rc.clone(tb)),
-          _ => Option(TypeValue).None
+          Rc(.TraitT(_, _, _, _, _, _)) => .Ok(Option(TypeValue).Some(Rc.clone(tb))),
+          _ => .Ok(Option(TypeValue).None)
         ),
-        _ => Option(TypeValue).None
+        _ => .Ok(Option(TypeValue).None)
       ),
-      .None => Option(TypeValue).None
+      .None => .Ok(Option(TypeValue).None)
     ),
-    .None => Option(TypeValue).None
+    .None => .Ok(Option(TypeValue).None)
   )
 });
 /// Look up the type of a trait field by its label. Returns `.None` if
@@ -4692,18 +4686,7 @@ _materialize_default_body :: (
     out : &mut ArrayList(AstExpr)
   ) -> unit
 )({
-  inner_exn := Exception(
-    throw : (
-      _err -> {
-        if(debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {
-          eprintln(`[mat-default-swallow] ${_err.*.to_string()}`);
-        });
-        g_mat_default_err.with_mut(xs => xs.clear());
-        match(downcast(&_err.*, YoError), .Some(ye) => g_mat_default_err.with_mut({ ye : ye.clone() }(xs) => xs.push(ye)), .None => ());
-        unwind(())
-      }
-    )
-  );
+  
   // A separate preliminary FuncVal for the body-eval context (EvalValue is not
   // Clone and the caller still needs the registered one). Same pattern as
   // anonymous-function.yo's `body_ctx_func_val`.
@@ -4735,7 +4718,14 @@ _materialize_default_body :: (
   // recognises. Evaluated raw, it threw `Variable "return" not found` — once
   // swallowed (the shared default took over), a compile error since the
   // Phase 6 re-raise (tests/async-trait-default-await.test.yo).
-  evaluated := call_evaluate_fn_body(body, env, &mut body_ctx, inner_exn);
+  evaluated := match(call_evaluate_fn_body(body, env, &mut body_ctx), .Ok(v) => v, .Err(_err) => {
+        if(debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {
+          eprintln(`[mat-default-swallow] ${_err.*.to_string()}`);
+        });
+        g_mat_default_err.with_mut(xs => xs.clear());
+        match(downcast(&_err.*, YoError), .Some(ye) => g_mat_default_err.with_mut({ ye : ye.clone() }(xs) => xs.push(ye)), .None => ());
+        return(())
+      });
   out.push(evaluated);
 });
 /// Evaluate ONE colon-pair member of a concrete (Case 3) impl — the body the
@@ -4869,13 +4859,13 @@ fn_result_origin_wider :: (fn(actual : &TypeValue, expected : &TypeValue) -> Opt
 /// related no more than the trait's (O3-3, parameters are invariant). Both
 /// the concrete and the generic impl path call it: a generic impl's member
 /// is reached through a `Dyn` or a generic body as surely as a concrete one's.
-_impl_member_origin_checks :: (fn(actual : &TypeValue, expected : &TypeValue, receiver_ty : &TypeValue, trait_ty : &TypeValue, method_name : &String, name_tok : &Token, exn : Exception) -> unit)({
+_impl_member_origin_checks :: (fn(actual : &TypeValue, expected : &TypeValue, receiver_ty : &TypeValue, trait_ty : &TypeValue, method_name : &String, name_tok : &Token) -> Result(unit, AnyError))({
   // The member's own `Self` read as the receiver, as the trait's is.
   po_actual := _substitute_self_in_method_ty(actual, receiver_ty);
   match(
     fn_result_origin_wider(&po_actual, expected),
     .Some(ro_msg) => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             with_code(
@@ -4888,7 +4878,7 @@ _impl_member_origin_checks :: (fn(actual : &TypeValue, expected : &TypeValue, re
             )
           )
         )
-      );
+      ));
     },
     .None => ()
   );
@@ -4898,7 +4888,7 @@ _impl_member_origin_checks :: (fn(actual : &TypeValue, expected : &TypeValue, re
   match(
     fn_param_origins_narrower(&po_actual, expected),
     .Some(po_msg) => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             with_code(
@@ -4911,11 +4901,11 @@ _impl_member_origin_checks :: (fn(actual : &TypeValue, expected : &TypeValue, re
             )
           )
         )
-      );
+      ));
     },
     .None => ()
   );
-});
+ .Ok(()) });
 /// True when an impl member writes its receiver (`self : &mut Self`) where
 /// the trait lends it read-only (`self : &Self`). Receiver forms are otherwise
 /// free (`_with_receiver_mode_of`): a direct call adapts to the impl's own
@@ -4971,9 +4961,8 @@ _c3_eval_colon_pair :: (
     current_trait_ty : &Option(TypeValue),
     st : &mut ImplInFlight,
     field_at : Option(Tuple(usize, usize)),
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> unit
+    ctx : &mut EvalContext
+  ) -> Result(unit, AnyError)
 )({
   colon_args := match(
     meth_expr,
@@ -5010,7 +4999,7 @@ _c3_eval_colon_pair :: (
     match(
       __dup_site,
       .Some(__prev_site) => {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -5019,7 +5008,7 @@ _c3_eval_colon_pair :: (
               )
             )
           )
-        );
+        ));
       },
       .None => ()
     );
@@ -5057,7 +5046,7 @@ _c3_eval_colon_pair :: (
   match(
     current_trait_ty,
     .Some(unk_tt) => if(expected_method_ty.is_none(), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -5066,7 +5055,7 @@ _c3_eval_colon_pair :: (
             )
           )
         )
-      );
+      ));
     }),
     .None => ()
   );
@@ -5076,7 +5065,7 @@ _c3_eval_colon_pair :: (
     .Some(t) => Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : Rc.clone(t), env : Rc.clone(st.env))),
     .None => Option(ExpectedTypeCtx).None
   );
-  eval_val := evaluate_expression_raw(&val_expr, &st.env, ctx, exn);
+  eval_val := try(evaluate_expression_raw(&val_expr, &st.env, ctx));
   ctx.expected_type = saved2;
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_val)),
@@ -5097,7 +5086,7 @@ _c3_eval_colon_pair :: (
           .None => (),
           .Some(conf_exp) => {
             if((get_all_some_types(&conf_exp).len() == usize(0)) && (get_all_some_types(&fi.ty()).len() == usize(0)) && !is_type_hierarchy_type(&conf_exp) && !are_types_compatible(_with_receiver_mode_of(&fi.ty(), &conf_exp), &conf_exp), {
-              exn.throw(
+              return(.Err(
                 dyn(
                   Box.new(
                     format_error_message(
@@ -5106,11 +5095,11 @@ _c3_eval_colon_pair :: (
                     )
                   )
                 )
-              );
+              ));
             });
-            _impl_member_origin_checks(&fi.ty(), &conf_exp, &st.receiver_ty, &conf_tt.*, &method_name, &name_tok, exn);
+            try(_impl_member_origin_checks(&fi.ty(), &conf_exp, &st.receiver_ty, &conf_tt.*, &method_name, &name_tok));
             if(_receiver_writes_where_trait_reads(&fi.ty(), &conf_exp), {
-              exn.throw(
+              return(.Err(
                 dyn(
                   Box.new(
                     with_code(
@@ -5122,7 +5111,7 @@ _c3_eval_colon_pair :: (
                     )
                   )
                 )
-              );
+              ));
             });
           }
         ),
@@ -5139,7 +5128,7 @@ _c3_eval_colon_pair :: (
         .Some(dr_tt) => if((method_name == "drop") && (move_only_declaring_trait_name(&dr_tt.*, &st.env) == "Drop"), {
           dr_mut := match(&fi.ty(), Rc(.Func({ result : _ })) => match(fn_param_mut_ref_at(&fi.ty(), usize(0)), .Some(b) => b, .None => false), _ => true);
           if(!dr_mut, {
-            exn.throw(
+            return(.Err(
               dyn(
                 Box.new(
                   format_error_message(
@@ -5148,7 +5137,7 @@ _c3_eval_colon_pair :: (
                   )
                 )
               )
-            );
+            ));
           });
         }),
         .None => ()
@@ -5292,26 +5281,24 @@ _c3_eval_colon_pair :: (
           match(
             Rc.clone(method_val),
             Rc(.FuncVal(__var_fvd, _)) => {
-              register_impl_inheritance_task(
+              try(register_impl_inheritance_task(
                 type_id_or_empty(&__var_tt.*),
                 method_name.clone(),
                 &method_val,
                 &fi.ty(),
                 &name_tok,
                 &st.env,
-                ctx,
-                exn
-              );
-              register_impl_variance_task(
+                ctx
+              ));
+              try(register_impl_variance_task(
                 type_id_or_empty(&__var_tt.*),
                 method_name.clone(),
                 __var_fvd.*.func_id.clone(),
                 &name_tok,
                 &fi.ty(),
                 &st.env,
-                ctx,
-                exn
-              );
+                ctx
+              ));
             },
             _ => ()
           );
@@ -5320,7 +5307,7 @@ _c3_eval_colon_pair :: (
       );
     }
   );
-});
+ .Ok(()) });
 
 /// Register a Case-2 member into the provisional registry — or, when a sibling's
 /// early reference already registered this member's phase-A entry (same
@@ -5359,7 +5346,7 @@ _c2_register_member :: (
 /// source order, binds the bare label in the impl env, registers the member
 /// provisionally.
 _c2_eval_direct_field :: (
-  fn(pf : &mut ImplPendingField, st : &mut ImplInFlight, field_at : Tuple(usize, usize), ctx : &mut EvalContext, exn : Exception) -> unit
+  fn(pf : &mut ImplPendingField, st : &mut ImplInFlight, field_at : Tuple(usize, usize), ctx : &mut EvalContext) -> Result(unit, AnyError)
 )({
   mf_colon_args := match(
     Rc.clone(pf.colon_expr),
@@ -5371,7 +5358,7 @@ _c2_eval_direct_field :: (
   mname_tok := ast_expr_token(&mname_expr);
   mname := mname_tok.*.value.*.clone();
   saved3 := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);
-  eval_mval := evaluate_expression_raw(&mval_expr, &st.env, ctx, exn);
+  eval_mval := try(evaluate_expression_raw(&mval_expr, &st.env, ctx));
   ctx.expected_type = saved3;
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_mval)),
@@ -5412,12 +5399,12 @@ _c2_eval_direct_field :: (
       });
     }
   );
-});
+ .Ok(()) });
 /// Evaluate ONE member inside a generic impl's trait constructor
 /// (`Trait(name : fn_def, ...)`), with the trait's expected field type (Self
 /// substituted to the receiver pattern) and the entry's working bindings.
 _c2_eval_inner_field :: (
-  fn(pf : &mut ImplPendingField, st : &mut ImplInFlight, field_at : Tuple(usize, usize), ctx : &mut EvalContext, exn : Exception) -> unit
+  fn(pf : &mut ImplPendingField, st : &mut ImplInFlight, field_at : Tuple(usize, usize), ctx : &mut EvalContext) -> Result(unit, AnyError)
 )({
   g_colon_args := match(
     Rc.clone(pf.colon_expr),
@@ -5442,7 +5429,7 @@ _c2_eval_inner_field :: (
     .Some(t) => Option(ExpectedTypeCtx).Some(ExpectedTypeCtx(ty : Rc.clone(t), env : Rc.clone(st.env))),
     .None => Option(ExpectedTypeCtx).None
   );
-  eval_gval := evaluate_expression_raw(&g_val_expr, &st.env, ctx, exn);
+  eval_gval := try(evaluate_expression_raw(&g_val_expr, &st.env, ctx));
   ctx.expected_type = saved4;
   match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_gval)),
@@ -5474,7 +5461,7 @@ _c2_eval_inner_field :: (
         .Some(g_tt) => match(
           &g_expected,
           .Some(g_exp) => if(is_function_type(&gfi.ty()) && is_function_type(g_exp), {
-            _impl_member_origin_checks(&gfi.ty(), g_exp, &st.receiver_ty, g_tt, &g_mname, ast_expr_token(&g_name_expr), exn);
+            try(_impl_member_origin_checks(&gfi.ty(), g_exp, &st.receiver_ty, g_tt, &g_mname, ast_expr_token(&g_name_expr)));
           }),
           .None => ()
         ),
@@ -5494,7 +5481,7 @@ _c2_eval_inner_field :: (
       });
     }
   );
-});
+ .Ok(()) });
 /// Evaluate one pending member (in place from the field loop, or out of order
 /// from `force_in_flight_field`), with its forcing-stack entry pushed so
 /// `try_to_implement_function_by_function_type` publishes the phase-A FuncVal
@@ -5506,20 +5493,20 @@ _c2_eval_inner_field :: (
 /// the field's results and the entry's env are written back in place at the
 /// end — the same boundaries at which the shared cell used to update.
 _run_impl_field_in_place :: (
-  fn(stack_idx : usize, field_idx : usize, ctx : &mut EvalContext, exn : Exception) -> unit
+  fn(stack_idx : usize, field_idx : usize, ctx : &mut EvalContext) -> Result(unit, AnyError)
 )({
   st := match(
     impl_in_flight_clone_at(stack_idx),
     .Some(r) => r,
     .None => {
-      return(());
+      return(.Ok(()));
     }
   );
   pf := match(
     impl_in_flight_field_clone_at(stack_idx, field_idx),
     .Some(f) => f,
     .None => {
-      return(());
+      return(.Ok(()));
     }
   );
   _mutate_impl_in_flight_at(stack_idx, rec => {
@@ -5530,17 +5517,16 @@ _run_impl_field_in_place :: (
   push_forcing_def(&pf.def);
   cond(
     st.is_generic => cond(
-      pf.is_inner => _c2_eval_inner_field(&mut pf, &mut st, (stack_idx, field_idx), ctx, exn),
-      true => _c2_eval_direct_field(&mut pf, &mut st, (stack_idx, field_idx), ctx, exn)
+      pf.is_inner => try(_c2_eval_inner_field(&mut pf, &mut st, (stack_idx, field_idx), ctx)),
+      true => try(_c2_eval_direct_field(&mut pf, &mut st, (stack_idx, field_idx), ctx))
     ),
-    true => _c3_eval_colon_pair(
+    true => try(_c3_eval_colon_pair(
       &pf.colon_expr,
       cond(pf.is_inner => st.current_trait_ty.clone(), true => Option(TypeValue).None),
       &mut st,
       Option(Tuple(usize, usize)).Some((stack_idx, field_idx)),
-      ctx,
-      exn
-    )
+      ctx
+    ))
   );
   pf.state = ImplFieldState.Done;
   pop_forcing_def();
@@ -5558,7 +5544,7 @@ _run_impl_field_in_place :: (
     f.result_value = pf_result_value;
     rec.fields(field_idx) = f;
   });
-});
+ .Ok(()) });
 /// A forced member's failure, parked by the capture-free handler below.
 (mut(g_field_force_failure) : Option(String)) = Option(String).None;
 _flag_field_force_failure :: (fn(msg : &String) -> unit)({
@@ -5575,14 +5561,7 @@ _take_field_force_failure :: (fn() -> Option(String))({
 /// where a re-entrant miss keeps finding it), and the copy's end state is
 /// written back IN PLACE, so the record keeps what the evaluation wrote.
 _force_field_eval :: (fn(stack_idx : usize, field_idx : usize) -> unit)({
-  inner_exn := Exception(
-    throw : (
-      _err -> {
-        _flag_field_force_failure(render_any_error(&_err));
-        unwind(());
-      }
-    )
-  );
+  
   force_ctx := match(
     impl_in_flight_ctx_copy_at(stack_idx),
     .Some(r) => r,
@@ -5590,7 +5569,10 @@ _force_field_eval :: (fn(stack_idx : usize, field_idx : usize) -> unit)({
       return(());
     }
   );
-  _run_impl_field_in_place(stack_idx, field_idx, &mut force_ctx, inner_exn);
+  match(_run_impl_field_in_place(stack_idx, field_idx, &mut force_ctx), .Ok(v) => v, .Err(_err) => {
+        _flag_field_force_failure(render_any_error(&_err));
+        return(());
+      });
   _mutate_impl_in_flight_at(stack_idx, { force_ctx }(rec) => {
     rec.ctx = force_ctx;
   });
@@ -5754,12 +5736,11 @@ _collect_impl_where_constraints :: (
     forall_some_types : &ArrayList(TypeValue),
     forall_env : &Environment,
     ctx : &mut EvalContext,
-    exn : Exception,
     out_some_types : &mut ArrayList(TypeValue),
     out_traits : &mut ArrayList(TypeValue)
-  ) -> unit
+  ) -> Result(unit, AnyError)
 )({
-  check_where_clause_form(where_expr, exn);
+  try(check_where_clause_form(where_expr));
   where_args := match(
     where_expr,
     Rc(.FnCall(_, _, Rc(wa), _, _)) => wa.clone(),
@@ -5809,7 +5790,7 @@ _collect_impl_where_constraints :: (
             while(rti < rhs_args.len(), {
               re := match(rhs_args.get_cloned(rti), .Some(x) => x, .None => make_err_expr());
               match(
-                _try_lookup_trait_type(&re, forall_env, ctx, exn),
+                try(_try_lookup_trait_type(&re, forall_env, ctx)),
                 .Some(tr) => {
                   out_some_types.push(st.clone());
                   out_traits.push(Rc.clone(tr));
@@ -5830,7 +5811,7 @@ _collect_impl_where_constraints :: (
             });
           }, {
             match(
-              _try_lookup_trait_type(&rhs, forall_env, ctx, exn),
+              try(_try_lookup_trait_type(&rhs, forall_env, ctx)),
               .Some(tr) => {
                 out_some_types.push(st.clone());
                 out_traits.push(Rc.clone(tr));
@@ -5845,12 +5826,12 @@ _collect_impl_where_constraints :: (
         // `Self <: Tr`, `T.Item <: Tr`): the impl would hold with the bound
         // unread (VERDICTS-84 §4, E0624; issues/fixed/2026-11-26-an-impl-where-bound-whose-left-side-is-not-a-binder-is-silently-dropped.md).
         .None => {
-          exn.throw(dyn(Box.new(_impl_bound_not_on_a_binder_error(&lhs, forall_names))));
+          return(.Err(dyn(Box.new(_impl_bound_not_on_a_binder_error(&lhs, forall_names)))));
         }
       );
     });
   });
-});
+ .Ok(()) });
 /// Stamp the where bound `tr` on the impl generic `st` itself, so CTFE of the
 /// impl HEAD sees it (`Arc(T)` in `impl(generic(T), where(T <: (Send, Sync)),
 /// Arc(T), Send())`). The bounds cell is shared by every holder of the SomeT
@@ -5872,14 +5853,13 @@ evaluate_module_value :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   (local_env : Environment) = Rc.clone(env);
   // Verify it's an `impl(...)` call.
   if(!ast_expr_is_fn_call_of(expr, BK_IMPL_LOWER, .None), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -5888,7 +5868,7 @@ evaluate_module_value :: (
           )
         )
       )
-    );
+    ));
   });
   // Extract args from the FnCall.
   args := match(
@@ -5913,7 +5893,7 @@ evaluate_module_value :: (
       Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
     );
     saved_expected := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);
-    result := evaluate_anonymous_module_begin_exprs(
+    result := try(evaluate_anonymous_module_begin_exprs(
       &begin_exprs,
       &local_env,
       ctx,
@@ -5921,15 +5901,14 @@ evaluate_module_value :: (
       false,
       // Block-scoped bindings stay ordered (plans/reference/LAZY_TOPLEVEL_BINDINGS.md
       // §4.1 — deferral is a module-FILE mechanism).
-      false,
-      exn
-    );
+      false
+    ));
     ctx.expected_type = saved_expected.clone();
     local_env = Rc.clone(result.env);
     out_info := new_expr_info(&local_env, &result.module_type);
     out_info.set_value(.Some(Rc.clone(result.module_value)));
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-    return(Rc.clone(expr.*));
+    return(.Ok(Rc.clone(expr.*)));
   });
   // ---------------------------------------------------------------------------
   // Case 2: Generic impl — impl(generic(...), ReceiverType, …)
@@ -6086,11 +6065,11 @@ evaluate_module_value :: (
         .Some(a1) => cond(
           ast_expr_is_fn_call_of(&a1, BK_WHERE, .None) => {
             receiver_arg_idx = (receiver_arg_idx + usize(1));
-            _collect_impl_where_constraints(&a1, &forall_names, &forall_some_types, &forall_env, ctx, exn, &mut impl_where_some_types, &mut impl_where_traits);
+            try(_collect_impl_where_constraints(&a1, &forall_names, &forall_some_types, &forall_env, ctx, &mut impl_where_some_types, &mut impl_where_traits));
           },
           ast_expr_is_fn_call_of(&a1, BK_DUCK, .None) => {
             receiver_arg_idx = (receiver_arg_idx + usize(1));
-            check_duck_clause(&a1, &impl_type_binders, exn);
+            try(check_duck_clause(&a1, &impl_type_binders));
           },
           true => {
             scanning_clauses = false;
@@ -6101,7 +6080,7 @@ evaluate_module_value :: (
     receiver_type_expr2 := match(args.get_cloned(receiver_arg_idx), .Some(a) => a, .None => make_err_expr());
     // Evaluate receiver type with SomeTs in scope.
     saved_expected2 := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);
-    eval_rcv2 := evaluate_expression_raw(&receiver_type_expr2, &forall_env, ctx, exn);
+    eval_rcv2 := try(evaluate_expression_raw(&receiver_type_expr2, &forall_env, ctx));
     ctx.expected_type = saved_expected2;
     (receiver_type_pattern : TypeValue) = t_unit();
     match(
@@ -6210,10 +6189,10 @@ evaluate_module_value :: (
     while(wj < n_args, wj = (wj + usize(1)), {
       w_expr := match(args.get_cloned(wj), .None => make_err_expr(), .Some(e) => e);
       if(ast_expr_is_fn_call_of(&w_expr, BK_WHERE, .None), {
-        _collect_impl_where_constraints(&w_expr, &forall_names, &forall_some_types, &forall_env, ctx, exn, &mut impl_where_some_types, &mut impl_where_traits);
+        try(_collect_impl_where_constraints(&w_expr, &forall_names, &forall_some_types, &forall_env, ctx, &mut impl_where_some_types, &mut impl_where_traits));
       });
       if(ast_expr_is_fn_call_of(&w_expr, BK_DUCK, .None), {
-        check_duck_clause(&w_expr, &impl_type_binders, exn);
+        try(check_duck_clause(&w_expr, &impl_type_binders));
       });
     });
     (fj : usize) = (receiver_arg_idx + usize(1));
@@ -6238,7 +6217,7 @@ evaluate_module_value :: (
         );
         neg_head := match(Rc.clone(neg_inner), Rc(.FnCall(_, fbn, _, _, _)) => Rc.clone(fbn), Rc(.Atom(_, _)) => Rc.clone(neg_inner));
         match(
-          _try_lookup_trait_type(&neg_head, &forall_env, ctx, exn),
+          try(_try_lookup_trait_type(&neg_head, &forall_env, ctx)),
           .Some(neg_trait_ty) => {
             neg_entry := GenericImplEntry(
               get_trait_key(&neg_trait_ty),
@@ -6275,13 +6254,13 @@ evaluate_module_value :: (
                 c2_pf.state,
                 .Done => (),
                 .Failed => {
-                  exn.throw(dyn(Box.new(match(&c2_pf.failure, .Some(m) => m.clone(), .None => String.from("impl member failed")))));
+                  return(.Err(dyn(Box.new(match(&c2_pf.failure, .Some(m) => m.clone(), .None => String.from("impl member failed"))))));
                 },
                 .Forcing => {
-                  exn.throw(dyn(Box.new(format_error_message(ast_expr_token(&mf_expr), `internal error: impl member "${c2_pf.label}" reached by the field loop while it is being forced`))));
+                  return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&mf_expr), `internal error: impl member "${c2_pf.label}" reached by the field loop while it is being forced`)))));
                 },
                 .Unforced => {
-                  _run_impl_field_in_place(c2_stack_i, c2_fi, ctx, exn);
+                  try(_run_impl_field_in_place(c2_stack_i, c2_fi, ctx));
                 }
               );
               // Fresh read: the run (or a sibling force inside it) wrote the
@@ -6325,10 +6304,10 @@ evaluate_module_value :: (
           Rc(.FnCall(_, tfb, _, _, _)) => Rc.clone(tfb),
           Rc(.Atom(_, _)) => make_err_expr()
         );
-        g_trait_ty_opt := _try_lookup_trait_type(&trait_fn_expr2, &forall_env, ctx, exn);
-        _throw_if_deref_impl_outside_prelude(&g_trait_ty_opt, &receiver_type_pattern, &mf_expr, ast_expr_token(&mf_expr), &forall_env, ctx, exn);
-        _throw_if_acyclic_impl(&g_trait_ty_opt, ast_expr_token(&mf_expr), &forall_env, exn);
-        _throw_if_unimplementable_marker_impl(&g_trait_ty_opt, ast_expr_token(&mf_expr), &forall_env, exn);
+        g_trait_ty_opt := try(_try_lookup_trait_type(&trait_fn_expr2, &forall_env, ctx));
+        try(_throw_if_deref_impl_outside_prelude(&g_trait_ty_opt, &receiver_type_pattern, &mf_expr, ast_expr_token(&mf_expr), &forall_env, ctx));
+        try(_throw_if_acyclic_impl(&g_trait_ty_opt, ast_expr_token(&mf_expr), &forall_env));
+        try(_throw_if_unimplementable_marker_impl(&g_trait_ty_opt, ast_expr_token(&mf_expr), &forall_env));
         g_trait_ty := match(&g_trait_ty_opt, .Some(t) => Rc.clone(t), .None => t_unit());
         // `Drop` only on the receivers it accepts, as
         // Case 3 checks through `g_check_self_constraints_fn`; a blanket
@@ -6342,7 +6321,7 @@ evaluate_module_value :: (
             .Some(cof) => match(
               &cof(&receiver_type_pattern, &gtt.*, &forall_env),
               .Some(co_v) => {
-                exn.throw(dyn(Box.new(with_code_carried(format_error_message(ast_expr_token(&mf_expr), &co_v.message), &co_v.code))));
+                return(.Err(dyn(Box.new(with_code_carried(format_error_message(ast_expr_token(&mf_expr), &co_v.message), &co_v.code)))));
               },
               .None => ()
             ),
@@ -6388,13 +6367,13 @@ evaluate_module_value :: (
                     c2_ipf.state,
                     .Done => (),
                     .Failed => {
-                      exn.throw(dyn(Box.new(match(&c2_ipf.failure, .Some(m) => m.clone(), .None => String.from("impl member failed")))));
+                      return(.Err(dyn(Box.new(match(&c2_ipf.failure, .Some(m) => m.clone(), .None => String.from("impl member failed"))))));
                     },
                     .Forcing => {
-                      exn.throw(dyn(Box.new(format_error_message(ast_expr_token(&inner_e2), `internal error: impl member "${c2_ipf.label}" reached by the field loop while it is being forced`))));
+                      return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&inner_e2), `internal error: impl member "${c2_ipf.label}" reached by the field loop while it is being forced`)))));
                     },
                     .Unforced => {
-                      _run_impl_field_in_place(c2_stack_i, c2_ifi, ctx, exn);
+                      try(_run_impl_field_in_place(c2_stack_i, c2_ifi, ctx));
                     }
                   );
                   match(
@@ -6492,7 +6471,7 @@ evaluate_module_value :: (
           // 11. where_constraint_traits
           _impl_site_string(ast_expr_token(expr)) // 12. site
         );
-        _check_generic_impl_coherence(&g_entry, &forall_env, ast_expr_token(expr), exn);
+        try(_check_generic_impl_coherence(&g_entry, &forall_env, ast_expr_token(expr)));
         register_generic_impl(&g_entry);
         note_generic_move_only_impl(&g_entry);
         // The exclusion check must run AFTER registration (at a `Copy` impl
@@ -6507,7 +6486,7 @@ evaluate_module_value :: (
           _try_generic_copy_clone_exclusion(&g_entry, ast_expr_token(&mf_expr), ctx),
           .Some(excl_err) => {
             _undo_generic_impl_registration(&g_entry);
-            exn.throw(excl_err);
+            return(.Err(excl_err));
           },
           .None => ()
         );
@@ -6563,19 +6542,19 @@ evaluate_module_value :: (
       // 11. where_constraint_traits
       _impl_site_string(ast_expr_token(expr)) // 12. site
     );
-    _check_generic_impl_coherence(&entry, &forall_env, ast_expr_token(expr), exn);
+    try(_check_generic_impl_coherence(&entry, &forall_env, ast_expr_token(expr)));
     register_generic_impl(&entry);
     // Return the original local_env (without the generic frame leaked into scope).
     out_info := new_expr_info(&local_env, t_unit());
     out_info.set_value(.Some(Rc.new(EvalValueNode.UnitVal)));
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-    return(Rc.clone(expr.*));
+    return(.Ok(Rc.clone(expr.*)));
   });
   // ---------------------------------------------------------------------------
   // Case 3: Non-generic impl — impl(ReceiverType, method1: fn_def, …)
   // ---------------------------------------------------------------------------
   if(n_args < usize(2), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -6584,12 +6563,12 @@ evaluate_module_value :: (
           )
         )
       )
-    );
+    ));
   });
   // Evaluate the receiver type expression to update env.
   receiver_type_expr := match(args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
   saved_expected := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);
-  eval_receiver := evaluate_expression_raw(&receiver_type_expr, &local_env, ctx, exn);
+  eval_receiver := try(evaluate_expression_raw(&receiver_type_expr, &local_env, ctx));
   ctx.expected_type = saved_expected.clone();
   // Get receiver type name for qualifying method names.
   rcv_tok := ast_expr_token(&receiver_type_expr);
@@ -6694,7 +6673,7 @@ evaluate_module_value :: (
       args.get_cloned(c3_di),
       .Some(c3_de) => if(ast_expr_is_fn_call_of(&c3_de, BK_DUCK, .None), {
         no_binders := ArrayList(String).new();
-        check_duck_clause(&c3_de, &no_binders, exn);
+        try(check_duck_clause(&c3_de, &no_binders));
       }),
       .None => ()
     );
@@ -6796,10 +6775,10 @@ evaluate_module_value :: (
           );
           neg_head := match(Rc.clone(neg_inner), Rc(.FnCall(_, fbn, _, _, _)) => Rc.clone(fbn), Rc(.Atom(_, _)) => Rc.clone(neg_inner));
           if(ast_expr_is_atom(&neg_head) && (ast_expr_text(&neg_head).* == "Sized"), {
-            exn.throw(dyn(Box.new(format_error_message(ast_expr_token(&field_expr), String.from(_SIZED_IS_DERIVED)))));
+            return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&field_expr), String.from(_SIZED_IS_DERIVED))))));
           });
           if(ast_expr_is_atom(&neg_head) && (ast_expr_text(&neg_head).* == "Escapable"), {
-            exn.throw(
+            return(.Err(
               dyn(
                 Box.new(
                   format_error_message(
@@ -6808,10 +6787,10 @@ evaluate_module_value :: (
                   )
                 )
               )
-            );
+            ));
           });
           match(
-            _try_lookup_trait_type(&neg_head, &local_env, ctx, exn),
+            try(_try_lookup_trait_type(&neg_head, &local_env, ctx)),
             .Some(neg_trait_ty) => {
               has_method := match(
                 &neg_trait_ty,
@@ -6834,7 +6813,7 @@ evaluate_module_value :: (
                 _ => false
               );
               if(has_method, {
-                exn.throw(
+                return(.Err(
                   dyn(
                     Box.new(
                       format_error_message(
@@ -6843,7 +6822,7 @@ evaluate_module_value :: (
                       )
                     )
                   )
-                );
+                ));
               });
               if(receiver_type_id != "", {
                 register_negative_impl(receiver_type_id.clone(), get_trait_key(&neg_trait_ty));
@@ -6875,10 +6854,10 @@ evaluate_module_value :: (
             Rc(.FnCall(_, fb, _, _, _)) => Rc.clone(fb),
             Rc(.Atom(_, _)) => make_err_expr()
           );
-          current_trait_ty = _try_lookup_trait_type(&trait_fn_expr, &local_env, ctx, exn);
-          _throw_if_deref_impl_outside_prelude(&current_trait_ty, &receiver_ty, &field_expr, ast_expr_token(&field_expr), &local_env, ctx, exn);
-          _throw_if_acyclic_impl(&current_trait_ty, ast_expr_token(&field_expr), &local_env, exn);
-          _throw_if_unimplementable_marker_impl(&current_trait_ty, ast_expr_token(&field_expr), &local_env, exn);
+          current_trait_ty = try(_try_lookup_trait_type(&trait_fn_expr, &local_env, ctx));
+          try(_throw_if_deref_impl_outside_prelude(&current_trait_ty, &receiver_ty, &field_expr, ast_expr_token(&field_expr), &local_env, ctx));
+          try(_throw_if_acyclic_impl(&current_trait_ty, ast_expr_token(&field_expr), &local_env));
+          try(_throw_if_unimplementable_marker_impl(&current_trait_ty, ast_expr_token(&field_expr), &local_env));
           // Record that this type implements the trait (by its base id) in the
           // type's trait list, so `Type.impls(T, Trait)` resolves by identity at
           // trait-checking step 4 — the impl'd trait is pushed onto the
@@ -6898,9 +6877,9 @@ evaluate_module_value :: (
                 .Some(cf) => match(
                   &cf(&receiver_ty, &ctt.*, &local_env),
                   .Some(sc_v) => {
-                    exn.throw(
+                    return(.Err(
                       dyn(Box.new(with_code_carried(format_error_message(ast_expr_token(expr), &sc_v.message), &sc_v.code)))
-                    );
+                    ));
                   },
                   .None => ()
                 ),
@@ -6913,11 +6892,11 @@ evaluate_module_value :: (
               // first hit, so the second was dead code that looked live
               // (issues/fixed/yo-self-missing-duplicate-impl-checks.md).
               coh_tok := ast_expr_token(&field_expr);
-              _check_copy_clone_exclusion(&receiver_ty, receiver_type_id.clone(), &ctt.*, _impl_site_string(&coh_tok), &coh_tok, &local_env, ctx, exn);
+              try(_check_copy_clone_exclusion(&receiver_ty, receiver_type_id.clone(), &ctt.*, _impl_site_string(&coh_tok), &coh_tok, &local_env, ctx));
               match(
                 note_trait_impl_site(receiver_type_id.clone(), get_trait_key(&ctt.*), _impl_site_string(&coh_tok)),
                 .Some(coh_prev) => {
-                  exn.throw(
+                  return(.Err(
                     dyn(
                       Box.new(
                         format_error_message(
@@ -6926,11 +6905,11 @@ evaluate_module_value :: (
                         )
                       )
                     )
-                  );
+                  ));
                 },
                 .None => ()
               );
-              _check_concrete_impl_coherence(&receiver_ty, &ctt.*, _impl_site_string(&coh_tok), &local_env, &coh_tok, exn);
+              try(_check_concrete_impl_coherence(&receiver_ty, &ctt.*, _impl_site_string(&coh_tok), &local_env, &coh_tok));
               match(
                 g_register_trait_value_fn,
                 .Some(rf) => rf(receiver_type_id.clone(), &ctt.*),
@@ -7046,13 +7025,13 @@ evaluate_module_value :: (
                     c3_pf.state,
                     .Done => (),
                     .Failed => {
-                      exn.throw(dyn(Box.new(match(&c3_pf.failure, .Some(m) => m.clone(), .None => String.from("impl member failed")))));
+                      return(.Err(dyn(Box.new(match(&c3_pf.failure, .Some(m) => m.clone(), .None => String.from("impl member failed"))))));
                     },
                     .Forcing => {
-                      exn.throw(dyn(Box.new(format_error_message(ast_expr_token(&meth_expr), `internal error: impl member "${c3_pf.label}" reached by the field loop while it is being forced`))));
+                      return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&meth_expr), `internal error: impl member "${c3_pf.label}" reached by the field loop while it is being forced`)))));
                     },
                     .Unforced => {
-                      _run_impl_field_in_place(c3_stack_i, c3_fi, ctx, exn);
+                      try(_run_impl_field_in_place(c3_stack_i, c3_fi, ctx));
                     }
                   ),
                   .None => ()
@@ -7064,10 +7043,10 @@ evaluate_module_value :: (
                     impl_in_flight_clone_at(c3_stack_i),
                     .Some(r) => r,
                     .None => {
-                      return(Rc.clone(expr.*));
+                      return(.Ok(Rc.clone(expr.*)));
                     }
                   );
-                  _c3_eval_colon_pair(&meth_expr, &current_trait_ty, &mut c3_direct, Option(Tuple(usize, usize)).None, ctx, exn);
+                  try(_c3_eval_colon_pair(&meth_expr, &current_trait_ty, &mut c3_direct, Option(Tuple(usize, usize)).None, ctx));
                   _mutate_impl_in_flight_at(c3_stack_i, r => {
                     r.env = Rc.clone(c3_direct.env);
                   });
@@ -7136,7 +7115,7 @@ evaluate_module_value :: (
                 // so it must always be provided.
                 if(!d_provided && (is_function_type(&d_ty) || is_type_hierarchy_type(&d_ty) || is_maybe_sized_kind(&d_ty)), {
                   if(!is_function_type(&d_ty) || get_trait_default(dtf_trait_id.clone(), d_label.clone()).is_none(), {
-                    exn.throw(
+                    return(.Err(
                       dyn(
                         Box.new(
                           format_error_message(
@@ -7145,7 +7124,7 @@ evaluate_module_value :: (
                           )
                         )
                       )
-                    );
+                    ));
                   });
                 });
                 if(!d_provided && is_function_type(&d_ty) && (receiver_type_id != ""), {
@@ -7296,7 +7275,7 @@ evaluate_module_value :: (
                               g_mat_default_err.with(_c_first_yoerror),
                               .Some(d_err) => {
                                 g_mat_default_err.with_mut(xs => xs.clear());
-                                exn.throw(
+                                return(.Err(
                                   dyn(
                                     Box.new(
                                       reanchor_primary_at(
@@ -7306,7 +7285,7 @@ evaluate_module_value :: (
                                       )
                                     )
                                   )
-                                );
+                                ));
                               },
                               .None => ()
                             );
@@ -7422,7 +7401,7 @@ evaluate_module_value :: (
   out_info := new_expr_info(&local_env, t_unit());
   out_info.set_value(.Some(Rc.new(EvalValueNode.UnitVal)));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 /// Adapter — `find_methods_from_generic_impls` returns
 /// `ArrayList(MethodCandidate)`, but `env.yo`'s callback slot
@@ -7964,7 +7943,7 @@ _is_hand_written_impl :: (fn(trait_tok : &Token, ctx : &EvalContext) -> bool)(
 /// constructor's token, which tells a derive's (spliced from the prelude)
 /// from a hand-written one.
 _check_copy_clone_exclusion :: (
-  fn(receiver_ty : &TypeValue, receiver_type_id : &String, trait_ty : &TypeValue, site : &String, trait_tok : &Token, env : &Environment, ctx : &EvalContext, exn : Exception) -> unit
+  fn(receiver_ty : &TypeValue, receiver_type_id : &String, trait_ty : &TypeValue, site : &String, trait_tok : &Token, env : &Environment, ctx : &EvalContext) -> Result(unit, AnyError)
 )({
   match(
     _clone_and_copy_traits(env),
@@ -7979,14 +7958,14 @@ _check_copy_clone_exclusion :: (
         site_owned2 := site.clone();
         g_hand_written_clone_sites.with_mut({ site_owned2 }(m) => m.insert(site_owned2.clone(), true));
         if(_implements_via_hook(receiver_ty, &cc.copy_tt, env), {
-          exn.throw(dyn(Box.new(format_error_message(trait_tok, _hand_written_clone_on_copy_msg(receiver_ty, Option(String).None)))));
+          return(.Err(dyn(Box.new(format_error_message(trait_tok, _hand_written_clone_on_copy_msg(receiver_ty, Option(String).None))))));
         });
       });
       if(key == get_trait_key(&cc.copy_tt), {
         match(
           trait_impl_site_of(receiver_type_id, &clone_key),
           .Some(clone_site) => if(g_hand_written_clone_sites.with({ &clone_site }(m) => m.contains_key(clone_site.clone())), {
-            exn.throw(dyn(Box.new(format_error_message(trait_tok, _hand_written_clone_on_copy_msg(receiver_ty, Option(String).Some(clone_site))))));
+            return(.Err(dyn(Box.new(format_error_message(trait_tok, _hand_written_clone_on_copy_msg(receiver_ty, Option(String).Some(clone_site)))))));
           }),
           .None => ()
         );
@@ -7994,7 +7973,7 @@ _check_copy_clone_exclusion :: (
     },
     .None => ()
   );
-});
+ .Ok(()) });
 /// The generic-impl twin of `_check_copy_clone_exclusion`, for
 /// `impl(generic(...), where(...), Pattern, Trait)`. A generic hand-written
 /// `Clone` is an error only when every instantiation it serves is `Copy`:
@@ -8014,7 +7993,7 @@ _check_copy_clone_exclusion :: (
 /// A conditional `Clone` that also serves types that are not `Copy`
 /// (`where(T <: Clone)`, the prelude `Option(T)`'s shape) is allowed: at a
 /// `Copy` instantiation its structural clone reduces to the copy.
-_check_generic_copy_clone_exclusion :: (fn(entry : &GenericImplEntry, trait_tok : &Token, ctx : &EvalContext, exn : Exception) -> unit)({
+_check_generic_copy_clone_exclusion :: (fn(entry : &GenericImplEntry, trait_tok : &Token, ctx : &EvalContext) -> Result(unit, AnyError))({
   env := Rc.clone(entry.definition_env);
   match(
     _clone_and_copy_traits(&env),
@@ -8026,7 +8005,7 @@ _check_generic_copy_clone_exclusion :: (fn(entry : &GenericImplEntry, trait_tok 
         });
         g_hand_written_clone_sites.with_mut({ entry : entry.clone() }(m) => m.insert(entry.site.clone(), true));
         if(_pattern_implements_via_hook(&entry.receiver_type_pattern, &cc.copy_tt, &env), {
-          exn.throw(dyn(Box.new(format_error_message(trait_tok, _hand_written_clone_on_copy_msg(&entry.receiver_type_pattern, Option(String).None)))));
+          return(.Err(dyn(Box.new(format_error_message(trait_tok, _hand_written_clone_on_copy_msg(&entry.receiver_type_pattern, Option(String).None))))));
         });
       });
       if(entry.trait_key == get_base_trait_key(&cc.copy_tt), {
@@ -8036,7 +8015,7 @@ _check_generic_copy_clone_exclusion :: (fn(entry : &GenericImplEntry, trait_tok 
           match(
             bucket.get_cloned(bi),
             .Some(ce) => if(g_hand_written_clone_sites.with({ &ce }(m) => m.contains_key(ce.site.clone())) && _receiver_patterns_could_overlap(&ce.receiver_type_pattern, &entry.receiver_type_pattern) && _pattern_implements_via_hook(&ce.receiver_type_pattern, &cc.copy_tt, &ce.definition_env), {
-              exn.throw(dyn(Box.new(format_error_message(trait_tok, _hand_written_clone_on_copy_msg(&entry.receiver_type_pattern, Option(String).Some(ce.site.clone()))))));
+              return(.Err(dyn(Box.new(format_error_message(trait_tok, _hand_written_clone_on_copy_msg(&entry.receiver_type_pattern, Option(String).Some(ce.site.clone())))))));
             }),
             .None => ()
           );
@@ -8046,7 +8025,7 @@ _check_generic_copy_clone_exclusion :: (fn(entry : &GenericImplEntry, trait_tok 
     },
     .None => ()
   );
-});
+ .Ok(()) });
 /// `_check_generic_copy_clone_exclusion` with its throw captured instead of
 /// unwound, so the caller can undo the registration before re-raising. The
 /// handler is capture-free — the error rides the unwind value out (the
@@ -8055,14 +8034,10 @@ _try_generic_copy_clone_exclusion :: (fn(entry : &GenericImplEntry, trait_tok : 
   // A block, not a bare `e -> unwind(...)` body: a seed before v0.2.73
   // releases a bare body's parameter before the operand reads it
   // (issues/fixed/2026-10-29-a-handler-whose-body-is-a-bare-unwind-releases-its-parameter-before-the-operand-reads-it.md).
-  trap := Exception(
-    throw : (
-      e -> {
-        unwind(Option(AnyError).Some(e));
-      }
-    )
-  );
-  _check_generic_copy_clone_exclusion(entry, trait_tok, ctx, trap);
+  
+  match(_check_generic_copy_clone_exclusion(entry, trait_tok, ctx), .Ok(v) => v, .Err(e) => {
+        return(Option(AnyError).Some(e));
+      });
   Option(AnyError).None
 });
 /// Is an impl of `trait_ty` written for `ty`'s shape: a concrete impl of
@@ -8336,21 +8311,17 @@ synthesize_impl_binders :: (fn(names : &ArrayList(String), somes : &ArrayList(Ty
     sm := match(somes.get_cloned(ui), .Some(s) => s, .None => t_unit());
     add_variable_to_env(&unify_env, &nm, t_type(), Option(EvalValue).Some(create_type_value(&sm)), true, false, false, false, synthetic_token(&nm, &env.module_path().*));
   });
-  exn_synth := Exception(
-    throw : (
-      err -> {
-        if(debug_knob(`YO_DEBUG_DISPATCH`).is_some(), {
-          eprintln(`[sai-synth-swallow] ${err.*.to_string()}`);
-        });
-        unwind(Option(ArrayList(Option(TypeValue))).None);
-      }
-    )
-  );
+  
   checked := ArrayList(TypePair).new();
   opts := Option(SynthesizeOptions).None;
   (given_scratch : Environment) = snapshot_env(env);
   given_scratch.push_frame(false);
-  synth := synthesize_types(pattern, &unify_env, given, &given_scratch, &mut checked, &opts, exn_synth);
+  synth := match(synthesize_types(pattern, &unify_env, given, &given_scratch, &mut checked, &opts), .Ok(v) => v, .Err(err) => {
+        if(debug_knob(`YO_DEBUG_DISPATCH`).is_some(), {
+          eprintln(`[sai-synth-swallow] ${err.*.to_string()}`);
+        });
+        return(Option(ArrayList(Option(TypeValue))).None);
+      });
   out := ArrayList(Option(TypeValue)).new();
   (bi : usize) = usize(0);
   while(bi < names.len(), bi = (bi + usize(1)), {

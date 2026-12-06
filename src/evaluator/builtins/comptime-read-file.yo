@@ -34,7 +34,7 @@
 { file_exists_sync, read_file_sync, find_manifest } :: import("../../manifest.yo");
 { record_input_file, input_hashing_enabled } :: import("../../input-record.yo");
 { sha256_hex } :: import("std/crypto/sha256");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 /// Absolutize against `base` (when relative) and fold `.`/`..` LEXICALLY.
 /// Lexical on purpose: the boundary check below compares prefixes, and a
 /// symlink resolved after the check could still point outside.
@@ -93,11 +93,11 @@ _is_inside :: (fn(root : &String, child : &String) -> bool)({
   child.starts_with(`${root}/`) || child.starts_with(`${root}\\`)
 });
 evaluate_comptime_read_file :: (
-  fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr
+  fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError)
 )({
   args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), _ => ArrayList(AstExpr).new());
   if(args.len() != usize(1), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -106,10 +106,10 @@ evaluate_comptime_read_file :: (
           )
         )
       )
-    );
+    ));
   });
   arg := match(args.get_cloned(usize(0)), .Some(a) => a, .None => Rc.clone(expr.*));
-  evaluated := evaluate_expression_raw(&arg, env, ctx, exn);
+  evaluated := try(evaluate_expression_raw(&arg, env, ctx));
   arg_value := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)),
     .Some(info) => info.value(),
@@ -126,7 +126,7 @@ evaluate_comptime_read_file :: (
         if((n >= usize(2)) && raw.starts_with("\"") && raw.ends_with("\""), raw.substring(usize(1), n - usize(1)), raw.clone())
       },
       _ => {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -135,12 +135,11 @@ evaluate_comptime_read_file :: (
               )
             )
           )
-        );
-        String.new()
+        ))
       }
     ),
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -149,8 +148,7 @@ evaluate_comptime_read_file :: (
             )
           )
         )
-      );
-      String.new()
+      ))
     }
   );
   // Resolve against the IMPORTING FILE's directory (never the process cwd).
@@ -159,7 +157,7 @@ evaluate_comptime_read_file :: (
   resolved := _abs_norm(module_dir.clone(), rel.clone());
   root := _package_root_for(module_dir.clone());
   if(!_is_inside(root.clone(), resolved.clone()), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -168,7 +166,7 @@ evaluate_comptime_read_file :: (
           )
         )
       )
-    );
+    ));
   });
   // A definition-time trial and a CTFE capability probe must not touch the
   // disk: they run with placeholder arguments, so the path they compute is not
@@ -178,7 +176,7 @@ evaluate_comptime_read_file :: (
   (content : String) = String.new();
   if(!is_trial, {
     if(!file_exists_sync(resolved.clone()), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -187,9 +185,9 @@ evaluate_comptime_read_file :: (
             )
           )
         )
-      );
+      ));
     });
-    data_bytes := match(read_file_sync(resolved.clone()), .Ok(v) => v, .Err(err) => exn.throw(err));
+    data_bytes := match(read_file_sync(resolved.clone()), .Ok(v) => v, .Err(err) => return(.Err(err)));
     // Hash before the bytes are moved into the String (`from_bytes(own)`).
     data_hash := cond(
       input_hashing_enabled() => sha256_hex(&data_bytes),
@@ -215,6 +213,6 @@ evaluate_comptime_read_file :: (
     )
   );
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_comptime_read_file);

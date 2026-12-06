@@ -30,7 +30,7 @@ pragma(Pragma.AllowUnsafe);
 { evaluate_function_call } :: import("../calls/function.yo");
 { process_unquotes_in_expr } :: import("./quote.yo");
 { format_error_message, format_eval_failure } :: import("../../error.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 /// Expands a quoted macro expression.
 ///
 /// `macro_expand(quote(expr))` — expand until no more expansion possible.
@@ -41,23 +41,21 @@ evaluate_macro_expand :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   tok := ast_expr_token(expr);
   args := match(
     expr,
     Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(),
     _ => {
-      exn.throw(dyn(Box.new(format_error_message(&tok, String.from("macro_expand: expected FnCall")))));
-      return(Rc.clone(expr.*));
+      return(.Err(dyn(Box.new(format_error_message(&tok, String.from("macro_expand: expected FnCall"))))))
     }
   );
   n := args.len();
   // Accept 1 or 2 arguments.
   if((n != usize(1)) && (n != usize(2)), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -66,21 +64,21 @@ evaluate_macro_expand :: (
           )
         )
       )
-    );
+    ));
   });
   arg_expr := match(
     args.get_cloned(usize(0)),
     .Some(a) => a,
     .None => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
-  eval_arg := evaluate_expression_raw(&arg_expr, env, ctx, exn);
+  eval_arg := try(evaluate_expression_raw(&arg_expr, env, ctx));
   arg_info := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_arg)),
     .Some(i) => i,
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_eval_failure(
@@ -89,13 +87,12 @@ evaluate_macro_expand :: (
             )
           )
         )
-      );
-      return(Rc.clone(expr.*));
+      ))
     }
   );
   cur_env := expr_info_adopt_env(&arg_info);
   if(!is_expr_type(&arg_info.ty()), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -104,7 +101,7 @@ evaluate_macro_expand :: (
           )
         )
       )
-    );
+    ));
   });
   // Optional second argument: expansion level cap.
   (max_expansion_level : Option(i64)) = Option(i64).None;
@@ -113,15 +110,15 @@ evaluate_macro_expand :: (
       args.get_cloned(usize(1)),
       .Some(a) => a,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     );
-    eval_level := evaluate_expression_raw(&level_arg, &cur_env, ctx, exn);
+    eval_level := try(evaluate_expression_raw(&level_arg, &cur_env, ctx));
     level_info := match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_level)),
       .Some(i) => i,
       .None => {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_eval_failure(
@@ -130,12 +127,11 @@ evaluate_macro_expand :: (
               )
             )
           )
-        );
-        return(Rc.clone(expr.*));
+        ))
       }
     );
     if(!is_comptime_int_type(&level_info.ty()), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -144,12 +140,12 @@ evaluate_macro_expand :: (
             )
           )
         )
-      );
+      ));
     });
     // Extract the integer value from IntLit.
     lv_opt := level_info.value();
     if(!is_int_lit(match(lv_opt.clone(), .Some(v) => Rc.clone(v), .None => Rc.new(EvalValueNode.UnitVal))), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -158,7 +154,7 @@ evaluate_macro_expand :: (
             )
           )
         )
-      );
+      ));
     });
     lv_raw := match(
       lv_opt,
@@ -172,7 +168,7 @@ evaluate_macro_expand :: (
       .None => i64(0)
     );
     if(lv_parsed < i64(0), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -181,7 +177,7 @@ evaluate_macro_expand :: (
             )
           )
         )
-      );
+      ));
     });
     max_expansion_level = Option(i64).Some(lv_parsed);
   });
@@ -218,14 +214,13 @@ evaluate_macro_expand :: (
             // Errors propagate to the outer exn handler.
             (expanded_ok : bool) = false;
             (expanded_expr : AstExpr) = Rc.clone(current_expr);
-            expanded_expr = evaluate_function_call(
+            expanded_expr = try(evaluate_function_call(
               &current_expr,
               &current_env,
               t_unit(),
               Option(EvalValue).None,
-              ctx,
-              exn
-            );
+              ctx
+            ));
             expanded_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&expanded_expr));
             match(
               expanded_info_opt,
@@ -265,7 +260,7 @@ evaluate_macro_expand :: (
           });
         });
         // Process unquotes in the final expression.
-        final_expr := process_unquotes_in_expr(&current_expr, &current_env, ctx, exn);
+        final_expr := try(process_unquotes_in_expr(&current_expr, &current_env, ctx));
         out := new_expr_info(&current_env, t_expr_t());
         out.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.ExprVal(final_expr))));
         out.set_path_collection(arg_info.path_collection());
@@ -287,6 +282,6 @@ evaluate_macro_expand :: (
       expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out);
     }
   );
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_macro_expand);

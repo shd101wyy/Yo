@@ -37,7 +37,7 @@ pragma(Pragma.AllowUnsafe);
 { note_move_only_possible } :: import("../../types/utils.yo");
 { type_of_type } :: import("../../types/hierarchy.yo");
 { format_error_message, format_eval_failure } :: import("../../error.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 { ArrayList } :: import("std/collections/array-list");
 // ---------------------------------------------------------------------------
@@ -69,9 +69,8 @@ _resolve_effect_arg :: (
     env : &Environment,
     ctx : &mut EvalContext,
     out_labels : &mut ArrayList(String),
-    out_types : &mut ArrayList(TypeValue),
-    exn : Exception
-  ) -> Environment
+    out_types : &mut ArrayList(TypeValue)
+  ) -> Result(Environment, AnyError)
 )({
   // A `...(E)` spread: one `...` call with one atom argument.
   is_spread := (
@@ -86,7 +85,7 @@ _resolve_effect_arg :: (
     // cannot inject (it reads one bundle), so it is rejected here
     // (plans/archive/ASYNC_IO_API_AUDIT.md F8, decided 2026-10-03).
     is_spread => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -95,18 +94,17 @@ _resolve_effect_arg :: (
             )
           )
         )
-      );
-      Rc.clone(env)
+      ))
     },
     true => {
       // Individual effect type — evaluate it
-      evaluated_expr := evaluate_expression_raw(effect_expr, env, ctx, exn);
+      evaluated_expr := try(evaluate_expression_raw(effect_expr, env, ctx));
       info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_expr));
       match(
         info_opt,
         .Some(info) => {
           if(!is_type_value(&info.value()), {
-            exn.throw(
+            return(.Err(
               dyn(
                 Box.new(
                   format_error_message(
@@ -115,7 +113,7 @@ _resolve_effect_arg :: (
                   )
                 )
               )
-            );
+            ));
           });
           effect_type := match(
             info.value(),
@@ -125,10 +123,10 @@ _resolve_effect_arg :: (
           label := _effect_label_for(&effect_type, effect_expr);
           out_labels.push(label);
           out_types.push(effect_type);
-          expr_info_adopt_env(&info)
+          .Ok(expr_info_adopt_env(&info))
         },
         .None => {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -137,8 +135,7 @@ _resolve_effect_arg :: (
                 )
               )
             )
-          );
-          Rc.clone(env)
+          ))
         }
       )
     }
@@ -174,16 +171,15 @@ evaluate_future_type :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   mut(expr_args) := _future_args(expr);
   // A trailing origin (`Future(T, p)`, `Future(T, E, p)`) is split off first.
   (origin_type : TypeValue) = t_origin_elided();
   last_arg := match(expr_args.last_cloned(), .Some(a) => a, .None => make_err_expr());
   if((expr_args.len() >= usize(2)) && (expr_args.len() <= usize(3)) && _is_origin_operand(&last_arg, env), {
-    o_ev := evaluate_origin_argument(&last_arg, env, ctx, exn);
+    o_ev := try(evaluate_origin_argument(&last_arg, env, ctx));
     origin_type = match(
       expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&o_ev)),
       .Some(oi) => match(oi.value(), .Some(Rc(.TypeVal(ot))) => Rc.clone(ot), _ => t_origin_elided()),
@@ -192,7 +188,7 @@ evaluate_future_type :: (
     _dropped := expr_args.pop();
   });
   if(expr_args.len() == usize(3), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -201,10 +197,10 @@ evaluate_future_type :: (
           )
         )
       )
-    );
+    ));
   });
   if((expr_args.len() < usize(1)) || (expr_args.len() > usize(2)), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -213,17 +209,17 @@ evaluate_future_type :: (
           )
         )
       )
-    );
+    ));
   });
   // Evaluate output type (first arg)
   element_type_expr := match(expr_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
-  evaluated_elem_expr := evaluate_expression_raw(&element_type_expr, env, ctx, exn);
+  evaluated_elem_expr := try(evaluate_expression_raw(&element_type_expr, env, ctx));
   elem_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_elem_expr));
   elem_info := match(
     elem_info_opt,
     .Some(i) => Rc.clone(i),
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_eval_failure(
@@ -232,13 +228,12 @@ evaluate_future_type :: (
             )
           )
         )
-      );
-      new_expr_info(env, Rc.new(TypeValueNode.Unit))
+      ))
     }
   );
   (env_mut : Environment) = expr_info_adopt_env(&elem_info);
   if(!is_type_value(&elem_info.value()), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -247,7 +242,7 @@ evaluate_future_type :: (
           )
         )
       )
-    );
+    ));
   });
   output_type := match(
     elem_info.value(),
@@ -267,7 +262,7 @@ evaluate_future_type :: (
         break;
       }
     );
-    env_mut = _resolve_effect_arg(&effect_expr, &env_mut, ctx, &mut effect_labels, &mut effect_types, exn);
+    env_mut = try(_resolve_effect_arg(&effect_expr, &env_mut, ctx, &mut effect_labels, &mut effect_types));
     ei = (ei + usize(1));
   });
   // `yo fix --future-io-row`: a spelled `Io` row is redundant (E-6a).
@@ -289,6 +284,6 @@ evaluate_future_type :: (
   out_info := new_expr_info(&env_mut, type_of_type(&future_type));
   out_info.set_value(.Some(create_type_value(&future_type)));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_future_type);

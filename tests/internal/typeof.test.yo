@@ -63,18 +63,14 @@ stub_evaluate_raw :: (fn(expr : &AstExpr, env : &Environment, ctx : &mut EvalCon
 test("evaluate_typeof: writes TypeVal(i32) into the side table for typeof(x)", {
   set_evaluate_expression_fn(stub_evaluate);
   set_evaluate_expression_raw_fn(stub_evaluate_raw);
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected error");
-        unwind(());
-      }
-    )
-  );
+  
   mut(ctx) := eval_context_new(String.from("/std"), String.from("test"));
   env := new_environment(Rc.new(String.from("test")));
   call := mk_typeof_call(usize(7), "x", usize(42));
-  result := evaluate_typeof(&call, &env, &mut ctx, exn);
+  result := match(evaluate_typeof(&call, &env, &mut ctx), .Ok(v) => v, .Err(err) => {
+        assert(false, "unexpected error");
+        return(());
+      });
   // Side-effect: typeof's own ExprInfo is set with TypeVal(i32) and meta-type Type.
   info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&result));
   assert(match(&info_opt, .Some(_) => true, .None => false), "typeof did not record an ExprInfo");

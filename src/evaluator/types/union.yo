@@ -26,7 +26,7 @@ import("std/fmt");
 { register_type_decl_module } :: import("../../types/guards.yo");
 { type_of_type } :: import("../../types/hierarchy.yo");
 { format_error_message } :: import("../../error.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 {
   TypeField,
   EvalTypeFieldResult,
@@ -41,13 +41,12 @@ evaluate_union_type :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   (env_mut : Environment) = Rc.clone(env);
   if(!ast_expr_is_fn_call_of(expr, BK_UNION, Option(usize).None), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -56,7 +55,7 @@ evaluate_union_type :: (
           )
         )
       )
-    );
+    ));
   });
   // Phase 2: occurrence-indexed from the declaration's source position —
   // unique per mint like the `random_id` it replaces, but an edit in another
@@ -83,7 +82,7 @@ evaluate_union_type :: (
   (i : usize) = usize(0);
   while(i < args.len(), {
     arg := match(args.get_cloned(i), .Some(a) => a, .None => make_err_expr());
-    result := evaluate_type_field(&arg, i, &env_mut, ctx, "union", exn);
+    result := try(evaluate_type_field(&arg, i, &env_mut, ctx, "union"));
     field := result.field.clone();
     // Check for duplicate labels.
     (dup_idx : usize) = usize(0);
@@ -102,7 +101,7 @@ evaluate_union_type :: (
         match(arg_args.get_cloned(usize(0)), .Some(fe) => ast_expr_token(&fe), .None => ast_expr_token(&arg)),
         ast_expr_token(&arg)
       );
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -111,11 +110,11 @@ evaluate_union_type :: (
             )
           )
         )
-      );
+      ));
     });
     // Union type cannot have default values for fields.
     if(field.default_value.is_some(), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -124,11 +123,11 @@ evaluate_union_type :: (
             )
           )
         )
-      );
+      ));
     });
     // Union fields must be runtime types.
     if(type_is_comptime_only(&field.ty) || !type_implements_runtime(&field.ty), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -137,11 +136,11 @@ evaluate_union_type :: (
             )
           )
         )
-      );
+      ));
     });
     // Union fields cannot contain garbage-collected types.
     if(type_needs_drop(&field.ty), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -150,7 +149,7 @@ evaluate_union_type :: (
             )
           )
         )
-      );
+      ));
     });
     field_labels.push(field.label.clone());
     field_types.push(Rc.clone(field.ty));
@@ -178,6 +177,6 @@ evaluate_union_type :: (
   // Annotate callee (expr.func) with the same info.
   callee_expr := match(expr, Rc(.FnCall(_, fb, _, _, _)) => Rc.clone(fb.*), Rc(.Atom(_, _)) => Rc.clone(expr.*));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&callee_expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_union_type);

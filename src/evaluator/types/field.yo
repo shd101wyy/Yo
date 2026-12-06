@@ -43,7 +43,7 @@ import("std/fmt");
 { doc_comment_lookup_key_from_token } :: import("../utils.yo");
 { is_type_value } :: import("../../value.yo");
 { is_valid_variable_name } :: import("../utils.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 { evaluate_expression, evaluate_expression_raw } :: import("../exprs/expr.yo");
 { HashMap } :: import("std/collections/hash-map");
 { HashSet } :: import("std/collections/hash-set");
@@ -148,9 +148,8 @@ evaluate_type_field :: (
     tuple_field_index : usize,
     env_in : &Environment,
     ctx : &mut EvalContext,
-    for_type : &(str, static),
-    exn : Exception
-  ) -> EvalTypeFieldResult
+    for_type : &(str, static)
+  ) -> Result(EvalTypeFieldResult, AnyError)
 )({
   (env : Environment) = Rc.clone(env_in);
   (label : Option(String)) = Option(String).None;
@@ -177,7 +176,7 @@ evaluate_type_field :: (
       args := match(Rc.clone(expr_), Rc(.FnCall(_, _, Rc(args_), _, _)) => args_.clone(), _ => ArrayList(AstExpr).new());
       lhs_expr := match(args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
       if(!is_valid_variable_name(&lhs_expr), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -186,7 +185,7 @@ evaluate_type_field :: (
               )
             )
           )
-        );
+        ));
       });
       label_expr = Option(AstExpr).Some(Rc.clone(lhs_expr));
       label = Option(String).Some(ast_expr_text(&lhs_expr).*.clone());
@@ -197,7 +196,7 @@ evaluate_type_field :: (
   });
   // Cannot have both default value and assigned value
   if(default_value_expr.is_some() && assigned_value_expr.is_some(), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -206,7 +205,7 @@ evaluate_type_field :: (
           )
         )
       )
-    );
+    ));
   });
   // --- Parse the lhs expr: `x: T`, `comptime(x): T`, or just `comptime(x)` ---
   if(ast_expr_is_fn_call_of(&expr_, ":", Option(usize).Some(usize(2))), {
@@ -217,7 +216,7 @@ evaluate_type_field :: (
     // Check if it's `comptime(x): T`
     if(ast_expr_is_fn_call_of(&lhs_, BK_COMPTIME, Option(usize).Some(usize(1))), {
       if(is_comptime, {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -226,14 +225,14 @@ evaluate_type_field :: (
               )
             )
           )
-        );
+        ));
       });
       is_comptime = true;
       ct_args := match(lhs_, Rc(.FnCall(_, _, Rc(args_), _, _)) => args_.clone(), _ => ArrayList(AstExpr).new());
       lhs_ = match(ct_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
     });
     if(!ast_expr_is_atom(&lhs_) || !is_valid_variable_name(&lhs_), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -242,13 +241,13 @@ evaluate_type_field :: (
             )
           )
         )
-      );
+      ));
     });
     label_expr = Option(AstExpr).Some(Rc.clone(lhs_));
     label = Option(String).Some(ast_expr_text(&lhs_).*.clone());
   }, if(ast_expr_is_fn_call_of(&expr_, BK_COMPTIME, Option(usize).Some(usize(1))), {
     if(is_comptime, {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -257,13 +256,13 @@ evaluate_type_field :: (
             )
           )
         )
-      );
+      ));
     });
     is_comptime = true;
     ct_args := match(Rc.clone(expr_), Rc(.FnCall(_, _, Rc(args_), _, _)) => args_.clone(), _ => ArrayList(AstExpr).new());
     lhs_ := match(ct_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
     if(!ast_expr_is_atom(&lhs_) || !is_valid_variable_name(&lhs_), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -272,7 +271,7 @@ evaluate_type_field :: (
             )
           )
         )
-      );
+      ));
     });
     label_expr = Option(AstExpr).Some(Rc.clone(lhs_));
     label = Option(String).Some(ast_expr_text(&lhs_).*.clone());
@@ -296,7 +295,7 @@ evaluate_type_field :: (
         _ => Option(TypeValue).None
       );
       if(maybe_field_ty.is_none(), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -305,7 +304,7 @@ evaluate_type_field :: (
               )
             )
           )
-        );
+        ));
       });
       expected_tuple_element_type = maybe_field_ty;
     });
@@ -326,13 +325,13 @@ evaluate_type_field :: (
     }, {
       ctx.expected_type = Option(ExpectedTypeCtx).None;
     });
-    evaluated_te := evaluate_expression_raw(&te, &env, ctx, exn);
+    evaluated_te := try(evaluate_expression_raw(&te, &env, ctx));
     ctx.expected_type = old_expected.clone();
     te_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_te));
     te_info := match(te_info_opt, .Some(i) => Rc.clone(i), .None => new_expr_info(&env, Rc.new(TypeValueNode.Unit)));
     env_adopt(&env, &te_info.env());
     if(!is_type_value(&te_info.value()), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -341,7 +340,7 @@ evaluate_type_field :: (
             )
           )
         )
-      );
+      ));
     });
     field_type = match(
       te_info.value(),
@@ -356,7 +355,7 @@ evaluate_type_field :: (
       match(
         match(&field_type, .Some(fft) => fn_type_unrepresentable_impl(&fft.*), .None => Option(TypeValue).None),
         .Some(ffi_impl) => {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message_with_help(
@@ -370,7 +369,7 @@ evaluate_type_field :: (
                 )
               )
             )
-          );
+          ));
         },
         .None => ()
       );
@@ -380,7 +379,7 @@ evaluate_type_field :: (
   if(assigned_value_expr.is_some(), {
     av_expr := match(assigned_value_expr.clone(), .Some(e) => Rc.clone(e), .None => make_err_expr());
     if(!is_comptime, {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -389,7 +388,7 @@ evaluate_type_field :: (
             )
           )
         )
-      );
+      ));
     });
     field_expected_ctx := if(
       field_type.is_some(),
@@ -414,7 +413,7 @@ evaluate_type_field :: (
     old_force_ct := ctx.force_compile_time_bindings;
     // Do not propagate forceCompileTimeBindings when evaluating type field values.
     ctx.force_compile_time_bindings = false;
-    evaluated_av := evaluate_expression_raw(&av_expr, &env, ctx, exn);
+    evaluated_av := try(evaluate_expression_raw(&av_expr, &env, ctx));
     ctx.expected_type = old_expected.clone();
     ctx.force_compile_time_bindings = old_force_ct;
     av_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_av));
@@ -422,7 +421,7 @@ evaluate_type_field :: (
       av_info_opt,
       .Some(i) => Rc.clone(i),
       .None => {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -431,13 +430,12 @@ evaluate_type_field :: (
               )
             )
           )
-        );
-        new_expr_info(&env, Rc.new(TypeValueNode.Unit))
+        ))
       }
     );
     env_adopt(&env, &av_info.env());
     if(av_info.value().is_none(), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -446,7 +444,7 @@ evaluate_type_field :: (
             )
           )
         )
-      );
+      ));
     });
     assigned_value = av_info.value();
     av_type := Rc.clone(av_info.ty());
@@ -455,7 +453,7 @@ evaluate_type_field :: (
     match(
       assigned_value.clone(),
       .Some(avv) => if(is_unknown_val(&avv), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -464,14 +462,14 @@ evaluate_type_field :: (
               )
             )
           )
-        );
+        ));
       }),
       .None => ()
     );
     if(field_expected_ctx.is_some(), {
       ft := match(field_expected_ctx, .Some(e) => Rc.clone(e.ty), .None => Rc.new(TypeValueNode.Unit));
       if(!are_types_compatible(&av_type, &ft), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -480,7 +478,7 @@ evaluate_type_field :: (
               )
             )
           )
-        );
+        ));
       });
       field_type = Option(TypeValue).Some(ft);
     }, {
@@ -510,14 +508,14 @@ evaluate_type_field :: (
       )
     );
     old_expected := replace(&mut ctx.expected_type, field_expected_ctx.clone());
-    evaluated_dv := evaluate_expression_raw(&dv_expr, &env, ctx, exn);
+    evaluated_dv := try(evaluate_expression_raw(&dv_expr, &env, ctx));
     ctx.expected_type = old_expected.clone();
     dv_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_dv));
     dv_info := match(
       dv_info_opt,
       .Some(i) => Rc.clone(i),
       .None => {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -526,13 +524,12 @@ evaluate_type_field :: (
               )
             )
           )
-        );
-        new_expr_info(&env, Rc.new(TypeValueNode.Unit))
+        ))
       }
     );
     env_adopt(&env, &dv_info.env());
     if(dv_info.value().is_none(), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -541,7 +538,7 @@ evaluate_type_field :: (
             )
           )
         )
-      );
+      ));
     });
     default_value = dv_info.value();
     dv_type := Rc.clone(dv_info.ty());
@@ -560,7 +557,7 @@ evaluate_type_field :: (
     match(
       default_value.clone(),
       .Some(dvv) => if(is_unknown_val(&dvv), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -569,14 +566,14 @@ evaluate_type_field :: (
               )
             )
           )
-        );
+        ));
       }),
       .None => ()
     );
     if(field_expected_ctx.is_some(), {
       ft := match(field_expected_ctx, .Some(e) => Rc.clone(e.ty), .None => Rc.new(TypeValueNode.Unit));
       if(!are_types_compatible(&dv_type, &ft), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -585,7 +582,7 @@ evaluate_type_field :: (
               )
             )
           )
-        );
+        ));
       });
       field_type = Option(TypeValue).Some(ft);
     }, {
@@ -594,7 +591,7 @@ evaluate_type_field :: (
   });
   // --- field_type must be resolved by now ---
   if(field_type.is_none(), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -603,12 +600,12 @@ evaluate_type_field :: (
           )
         )
       )
-    );
+    ));
   });
   final_type := match(field_type, .Some(t) => Rc.clone(t), .None => Rc.new(TypeValueNode.Unit));
   // For non-tuple types, a label is required
   if((for_type != "tuple") && label_expr.is_none(), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -617,7 +614,7 @@ evaluate_type_field :: (
           )
         )
       )
-    );
+    ));
   });
   // --- Annotate label_expr in expr_info_table ---
   if(label_expr.is_some(), {
@@ -654,7 +651,7 @@ evaluate_type_field :: (
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &expr_info);
   });
   // --- Prohibit void type ---
-  prohibit_void_type(&final_type, ast_expr_token(expr), exn);
+  try(prohibit_void_type(&final_type, ast_expr_token(expr)));
   // --- Prohibit Impl(Fn(...)) as field type for struct/enum/union ---
   // Runtime size of `Impl(Fn(...))` depends on the concrete closure capture
   // struct; it cannot live in a fixed-size field. Use `Dyn(Fn(...))` instead.
@@ -662,7 +659,7 @@ evaluate_type_field :: (
     if(type_expr.is_some(), {
       te := match(type_expr, .Some(e) => Rc.clone(e), .None => make_err_expr());
       if(ast_expr_is_fn_call_of(&te, BK_IMPL_UPPER, Option(usize).None), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -671,7 +668,7 @@ evaluate_type_field :: (
               )
             )
           )
-        );
+        ));
       });
     });
   });
@@ -706,7 +703,7 @@ evaluate_type_field :: (
     default_value_expr : default_value_expr,
     assigned_value_expr : assigned_value_expr
   );
-  EvalTypeFieldResult(field : field, env : env)
+  .Ok(EvalTypeFieldResult(field : field, env : env))
 });
 export(TypeField, EvalTypeFieldResult);
 export(register_struct_fields, get_struct_fields);

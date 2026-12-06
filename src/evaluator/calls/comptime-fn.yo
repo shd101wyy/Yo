@@ -57,7 +57,7 @@ pragma(Pragma.AllowUnsafe);
 { evaluate_begin_expression } :: import("../exprs/begin.yo");
 { note_ctfe_reference_params } :: import("../utils.yo");
 { format_error_message, YoError } :: import("../../error.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
@@ -815,9 +815,8 @@ evaluate_comptime_fn_call :: (
     arg_values : &mut ArgValues,
     caller_env : &Environment,
     callee_env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> ComptimeFnCallResult
+    ctx : &mut EvalContext
+  ) -> Result(ComptimeFnCallResult, AnyError)
 )({
   // Extract the return type from the function type.
   return_type := match(
@@ -842,7 +841,7 @@ evaluate_comptime_fn_call :: (
                 arg_values.args(us_i).value.clone(),
                 .Some(Rc(.TypeVal(us_t))) => if(!type_is_sized(&us_t), {
                   us_label := match(us_meta.*.*.param_labels.get(us_i), .Some(l) => l, .None => String.from("V"));
-                  exn.throw(dyn(Box.new(unsized_by_value_error(&us_t, &`\`${ast_expr_to_string(&us_callee.*)}\`'s type parameter \`${us_label}\``, &Option(String).Some(us_label.clone()), &ast_expr_token(&us_callee.*)))));
+                  return(.Err(dyn(Box.new(unsized_by_value_error(&us_t, &`\`${ast_expr_to_string(&us_callee.*)}\`'s type parameter \`${us_label}\``, &Option(String).Some(us_label.clone()), &ast_expr_token(&us_callee.*))))));
                 }),
                 _ => ()
               );
@@ -877,15 +876,15 @@ evaluate_comptime_fn_call :: (
           eprintln(`[ctfe-nonfv] fid=${func_id_str}`);
         });
         return(
-          ComptimeFnCallResult(
+          .Ok(ComptimeFnCallResult(
             value : _ctfe_unknown(&return_type, caller_env),
             caller_env : Rc.clone(caller_env),
             callee_env : Rc.clone(callee_env),
             comptime_ref : Option(ComptimeRef).None
-          )
+          ))
         );
       });
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -898,8 +897,7 @@ evaluate_comptime_fn_call :: (
             )
           )
         )
-      );
-      make_err_expr()
+      ))
     }
   );
   // During CTFE capability analysis, return an UnknownVal immediately without
@@ -909,12 +907,12 @@ evaluate_comptime_fn_call :: (
       eprintln(`[ctfe-ana-gate] fid=${func_id_str}`);
     });
     return(
-      ComptimeFnCallResult(
+      .Ok(ComptimeFnCallResult(
         value : _ctfe_unknown(&return_type, caller_env),
         caller_env : Rc.clone(caller_env),
         callee_env : Rc.clone(callee_env),
         comptime_ref : Option(ComptimeRef).None
-      )
+      ))
     );
   });
   // During the function-call CHECKING phase (overload trial dry-runs),
@@ -946,12 +944,12 @@ evaluate_comptime_fn_call :: (
       eprintln(`[ctfe-check-gate] fid=${func_id_str}`);
     });
     return(
-      ComptimeFnCallResult(
+      .Ok(ComptimeFnCallResult(
         value : _ctfe_unknown(&return_type, caller_env),
         caller_env : Rc.clone(caller_env),
         callee_env : Rc.clone(callee_env),
         comptime_ref : Option(ComptimeRef).None
-      )
+      ))
     );
   });
   // Collect all argument values from forall_args, args, and variadic_args.
@@ -1019,7 +1017,7 @@ evaluate_comptime_fn_call :: (
     vai = (vai + usize(1));
   });
   if(!collect_ok, {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -1032,7 +1030,7 @@ evaluate_comptime_fn_call :: (
           )
         )
       )
-    );
+    ));
   });
   if(in_def_time_trial() && debug_knob(`YO_DEBUG_CTFE`).is_some(), {
     (dbge_args : String) = String.from("");
@@ -1108,12 +1106,12 @@ evaluate_comptime_fn_call :: (
       eprintln(`[ctfe-unk-arg] fid=${func_id_str} args=${dbg_args}`);
     });
     return(
-      ComptimeFnCallResult(
+      .Ok(ComptimeFnCallResult(
         value : _ctfe_unknown(&return_type, caller_env),
         caller_env : Rc.clone(caller_env),
         callee_env : Rc.clone(callee_env),
         comptime_ref : Option(ComptimeRef).None
-      )
+      ))
     );
   });
   // A trial-time unknown-arg type-ctor execution must NEVER cache (the
@@ -1304,12 +1302,12 @@ evaluate_comptime_fn_call :: (
       });
       hit_val := _restamp_instance_origins(Rc.clone(cached_val), &all_arg_vals);
       return(
-        ComptimeFnCallResult(
+        .Ok(ComptimeFnCallResult(
           value : hit_val,
           caller_env : Rc.clone(caller_env),
           callee_env : Rc.clone(callee_env),
           comptime_ref : Option(ComptimeRef).None
-        )
+        ))
       );
     },
     .None => ()
@@ -1386,14 +1384,13 @@ evaluate_comptime_fn_call :: (
   // Option(i32)/Option(String) never share identity (SomeT surgery slice 2;
   // see context.yo ctfe_depth).
   ctx.ctfe_depth = (ctx.ctfe_depth + usize(1));
-  evaled_body := evaluate_begin_expression(
+  evaled_body := try(evaluate_begin_expression(
     &body_expr,
     callee_env,
     ctx,
     ArrayList(Variable).new(),
-    true,
-    exn
-  );
+    true
+  ));
   ctx.ctfe_depth = (ctx.ctfe_depth - usize(1));
   // Restore context.
   ctx.is_evaluating_function_body_or_async_block = old_fn_ctx.clone();
@@ -1410,7 +1407,7 @@ evaluate_comptime_fn_call :: (
     .None => {
       // Remove the temp cache entry to avoid leaving a stale placeholder.
       _cfc_drop_at(the_entry_idx, temp_cache_index);
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -1419,8 +1416,7 @@ evaluate_comptime_fn_call :: (
             )
           )
         )
-      );
-      new_expr_info(callee_env, t_unit())
+      ))
     }
   );
   return_value := match(
@@ -1429,7 +1425,7 @@ evaluate_comptime_fn_call :: (
     .None => {
       // Remove the temp cache entry.
       _cfc_drop_at(the_entry_idx, temp_cache_index);
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -1438,8 +1434,7 @@ evaluate_comptime_fn_call :: (
             )
           )
         )
-      );
-      create_unknown_val(&return_type)
+      ))
     }
   );
   // Stamp the returned type with this constructor's func_id.
@@ -1694,12 +1689,12 @@ evaluate_comptime_fn_call :: (
   body_comptime_ref := expr_info_comptime_ref(&body_info);
   // The call's value is out: the executed clone's own metadata is dead.
   purge_executed_clone_metadata(&ctx.expr_info_table, &body_expr, clone_lo, clone_hi);
-  ComptimeFnCallResult(
+  .Ok(ComptimeFnCallResult(
     value : final_return_value,
     caller_env : Rc.clone(caller_env),
     callee_env : out_callee_env,
     comptime_ref : body_comptime_ref
-  )
+  ))
 });
 export(evaluate_comptime_fn_call);
 export(ComptimeFnCallResult);

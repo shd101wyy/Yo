@@ -26,21 +26,20 @@
 { t_unit } :: import("../../types/creators.yo");
 { format_error_message, format_eval_failure } :: import("../../error.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 evaluate_comptime_print :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   // Validate: at least 1 argument
   match(
     expr,
     Rc(.FnCall(_, _, Rc(args), _, _)) => {
       if(args.len() == usize(0), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -49,11 +48,11 @@ evaluate_comptime_print :: (
               )
             )
           )
-        );
+        ));
       });
     },
     Rc(.Atom(_, _)) => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -62,7 +61,7 @@ evaluate_comptime_print :: (
             )
           )
         )
-      );
+      ));
     }
   );
   // Collect evaluated string representations for each argument.
@@ -80,16 +79,16 @@ evaluate_comptime_print :: (
       .Some(a) => a,
       .None => {
         i = args.len();
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     );
-    evaluated := evaluate_expression_raw(&arg_expr, &cur_env, ctx, exn);
+    evaluated := try(evaluate_expression_raw(&arg_expr, &cur_env, ctx));
     info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated));
     info := match(
       info_opt,
       .Some(inf) => Rc.clone(inf),
       .None => {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_eval_failure(
@@ -98,8 +97,7 @@ evaluate_comptime_print :: (
               )
             )
           )
-        );
-        new_expr_info(&cur_env, t_unit())
+        ))
       }
     );
     cur_env = expr_info_adopt_env(&info);
@@ -138,6 +136,6 @@ evaluate_comptime_print :: (
   info := new_expr_info(&cur_env, t_unit());
   info.set_value(.Some(Rc.new(EvalValueNode.UnitVal)));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_comptime_print);

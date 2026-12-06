@@ -8,19 +8,18 @@ import("std/fmt");
 { EvalValue, EvalValueNode } :: import("../../value.yo");
 { TokenKind } :: import("../../token.yo");
 { t_bool } :: import("../../types/creators.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 { format_error_message } :: import("../../error.yo");
 evaluate_boolean_literal :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   tok := ast_expr_token(expr);
   if(!(tok.*.kind == TokenKind.Bool), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -29,13 +28,13 @@ evaluate_boolean_literal :: (
           )
         )
       )
-    );
+    ));
   });
   b := (tok.*.value.* == "true");
   val := Rc.new(EvalValueNode.BoolVal(b));
   info := new_expr_info(env, t_bool());
   info.set_value(.Some(val));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_boolean_literal);

@@ -12,7 +12,7 @@
 //! Restoring full semantics requires a codegen fix for closure capture of outer params.
 { String } :: import("std/string");
 { str_lit_unquote_bytes } :: import("../../utils.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 {
   AstExpr,
   ast_expr_token,
@@ -51,18 +51,14 @@
 _comptime_expect_error_arg_threw :: (
   fn(arg_expr : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> bool
 )({
-  local_exn := Exception(
-    throw : (
-      _err -> {
+  
+  clear_cee_observed_error();
+  _r := match(evaluate_expression_raw(arg_expr, env, ctx), .Ok(v) => v, .Err(_err) => {
         // The text too, for the expected-text check (a module fn call is fine
         // in a capture-free handler; see flowability.yo).
         record_cee_error_message(error_message_text(&_err));
-        unwind(true);
-      }
-    )
-  );
-  clear_cee_observed_error();
-  _r := evaluate_expression_raw(arg_expr, env, ctx, local_exn);
+        return(true);
+      });
   // The non-raw wrapper swallows throws raised beneath it (it has no outer
   // exn); in propagate mode it records them on the observation channel —
   // count that as an observed compile error (see flowability.yo). The caller
@@ -73,9 +69,8 @@ evaluate_comptime_expect_error :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   arg_expr := match(
     expr,
@@ -83,11 +78,11 @@ evaluate_comptime_expect_error :: (
       fargs.get_cloned(usize(0)),
       .Some(a) => a,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   // Evaluate the argument (a CLONE, so a partial/aborted eval doesn't pollute
@@ -390,13 +385,13 @@ evaluate_comptime_expect_error :: (
       expr,
       Rc(.FnCall(_, _, Rc(fargs), _, _)) => fargs.clone(),
       _ => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     );
     match(
       args.get_cloned(usize(1)),
       .Some(want_expr) => {
-        want_eval := evaluate_expression_raw(&want_expr, env, ctx, exn);
+        want_eval := try(evaluate_expression_raw(&want_expr, env, ctx));
         want_text := match(
           expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&want_eval)),
           .Some(wi) => match(wi.value(), .Some(wv) => match(Rc.clone(wv), Rc(.StrLit(raw)) => str_lit_unquote_bytes(&raw), _ => value_to_string(&wv)), .None => String.new()),
@@ -412,7 +407,7 @@ evaluate_comptime_expect_error :: (
         });
         if(!matched, {
           got := match(observed_msgs.get_cloned(usize(0)), .Some(m) => m, .None => String.from("(an error whose text was not recorded)"));
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -421,7 +416,7 @@ evaluate_comptime_expect_error :: (
                 )
               )
             )
-          );
+          ));
         });
       },
       .None => ()
@@ -429,7 +424,7 @@ evaluate_comptime_expect_error :: (
     out_unit := new_expr_info(env, t_unit());
     out_unit.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_unit);
-    return(Rc.clone(expr.*));
+    return(.Ok(Rc.clone(expr.*)));
   });
   // No error was thrown — evaluate optional message argument for a better diagnostic.
   match(
@@ -439,7 +434,7 @@ evaluate_comptime_expect_error :: (
       _ => Option(AstExpr).None
     ),
     .Some(msg_expr) => {
-      eval_msg := evaluate_expression_raw(&msg_expr, env, ctx, exn);
+      eval_msg := try(evaluate_expression_raw(&msg_expr, env, ctx));
       msg_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_msg));
       match(
         msg_info_opt,
@@ -448,7 +443,7 @@ evaluate_comptime_expect_error :: (
             msg_info.value(),
             .Some(v) => {
               err_msg := match(Rc.clone(v), Rc(.StrLit(raw)) => raw.clone(), _ => value_to_string(&v));
-              exn.throw(dyn(Box.new(format_error_message(ast_expr_token(expr), &err_msg))));
+              return(.Err(dyn(Box.new(format_error_message(ast_expr_token(expr), &err_msg)))));
             },
             .None => ()
           );
@@ -458,7 +453,7 @@ evaluate_comptime_expect_error :: (
     },
     .None => ()
   );
-  exn.throw(
+  return(.Err(
     dyn(
       Box.new(
         format_error_message(
@@ -468,7 +463,6 @@ evaluate_comptime_expect_error :: (
         )
       )
     )
-  );
-  make_err_expr()
+  ))
 });
 export(evaluate_comptime_expect_error);

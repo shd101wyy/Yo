@@ -31,7 +31,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../utils.yo");
 { evaluate_expression_guarded } :: import("../exprs/expr.yo");
 { format_error_message, format_eval_failure } :: import("../../error.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 /// Construct an array value from `array_type` and the provided `arg_exprs`.
 ///
 /// Note: `Array(i32, _)` length inference is NOT supported —
@@ -43,16 +43,15 @@ try_to_implement_array_by_array_type :: (
     array_type : &TypeValue,
     arg_exprs : &ArrayList(AstExpr),
     caller_env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   // Extract element type and concrete length from TypeValue.Array.
   elem_type := match(
     array_type,
     Rc(.Array(elem_box, _, _)) => Rc.clone(elem_box),
     _ => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -61,8 +60,7 @@ try_to_implement_array_by_array_type :: (
             )
           )
         )
-      );
-      Rc.new(TypeValueNode.Unit)
+      ))
     }
   );
   expected_len := match(
@@ -91,7 +89,7 @@ try_to_implement_array_by_array_type :: (
       Rc(.FnCall(_, func_box, _, _, _)) => ast_expr_token(&func_box.*),
       Rc(.Atom(_, tok)) => Rc.clone(tok.*)
     );
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -100,7 +98,7 @@ try_to_implement_array_by_array_type :: (
           )
         )
       )
-    );
+    ));
   });
   // Evaluate each argument and collect elements.
   elements := ArrayList(EvalValue).new();
@@ -114,7 +112,7 @@ try_to_implement_array_by_array_type :: (
       arg_exprs.get_cloned(i),
       .Some(a) => a,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     );
     // Evaluate with expected element type set in context.
@@ -122,11 +120,11 @@ try_to_implement_array_by_array_type :: (
     evaluated_arg_gout := ArrayList(AstExpr).new();
     evaluated_arg_gerr := evaluate_expression_guarded(&arg_expr, &env, ctx, &mut evaluated_arg_gout);
     ctx.expected_type = saved_expected;
-    match(evaluated_arg_gerr, .Some(evaluated_arg_ge) => exn.throw(evaluated_arg_ge), .None => ());
+    match(evaluated_arg_gerr, .Some(evaluated_arg_ge) => return(.Err(evaluated_arg_ge)), .None => ());
     evaluated_arg := match(evaluated_arg_gout.get_cloned(usize(0)), .Some(evaluated_arg_g) => evaluated_arg_g, .None => make_err_expr());
     arg_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_arg));
     if(arg_info_opt.is_none(), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_eval_failure(
@@ -135,10 +133,10 @@ try_to_implement_array_by_array_type :: (
             )
           )
         )
-      );
+      ));
     });
     arg_info := match(arg_info_opt, .Some(it) => Rc.clone(it), .None => new_expr_info(&env, &expected_element_type));
-    transfer_value_into(&evaluated_arg, ctx, exn, "element");
+    try(transfer_value_into(&evaluated_arg, ctx, "element"));
     env_adopt(&env, &arg_info.env());
     // For first element: if expected element type is Array with unknown-length child,
     // update expected element type based on actual evaluated type.
@@ -149,7 +147,7 @@ try_to_implement_array_by_array_type :: (
     });
     // Type compatibility check.
     if(!are_types_compatible(&arg_info.ty(), &expected_element_type), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -158,7 +156,7 @@ try_to_implement_array_by_array_type :: (
             )
           )
         )
-      );
+      ));
     });
     // Record the element for codegen either way; whether the ARRAY as a whole
     // is a compile-time constant is decided after the loop.
@@ -201,6 +199,6 @@ try_to_implement_array_by_array_type :: (
     // array-literal path does.
     attach_temp_variable_to_expr(expr, true, ctx);
   });
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(try_to_implement_array_by_array_type);

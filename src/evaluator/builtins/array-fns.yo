@@ -31,14 +31,13 @@ pragma(Pragma.AllowUnsafe);
 { type_to_string } :: import("../../types/string.yo");
 { format_error_message, format_eval_failure } :: import("../../error.yo");
 { evaluate_expression_raw, evaluate_expression_guarded } :: import("../exprs/expr.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 evaluate_yo_array_fill :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   array_type_arg := match(
     expr,
@@ -46,11 +45,11 @@ evaluate_yo_array_fill :: (
       fargs.get_cloned(usize(0)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   fill_value_arg := match(
@@ -59,20 +58,20 @@ evaluate_yo_array_fill :: (
       fargs.get_cloned(usize(1)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   // Evaluate the array type argument (no expected type).
-  eval_at_arg := evaluate_expression_raw(&array_type_arg, env, ctx, exn);
+  eval_at_arg := try(evaluate_expression_raw(&array_type_arg, env, ctx));
   at_info := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_at_arg)),
     .Some(i) => i,
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -81,8 +80,7 @@ evaluate_yo_array_fill :: (
             )
           )
         )
-      );
-      new_expr_info(env, Rc.new(TypeValueNode.TypeUni(usize(0))))
+      ))
     }
   );
   (cur_env : Environment) = expr_info_adopt_env(&at_info);
@@ -96,7 +94,7 @@ evaluate_yo_array_fill :: (
     at_tv_opt,
     .Some(ty) => Rc.clone(ty),
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -105,12 +103,11 @@ evaluate_yo_array_fill :: (
             )
           )
         )
-      );
-      Rc.new(TypeValueNode.TypeUni(usize(0)))
+      ))
     }
   );
   if(!is_array_type(&array_type_tv), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -119,14 +116,14 @@ evaluate_yo_array_fill :: (
           )
         )
       )
-    );
+    ));
   });
   // Destructure Array(element_box, length).
   (element_box, length) := match(
     &array_type_tv,
     Rc(.Array(eb, l, _)) => (Rc.clone(eb), l.*),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   element_type := Rc.clone(element_box);
@@ -135,13 +132,13 @@ evaluate_yo_array_fill :: (
   eval_fv_arg_gout := ArrayList(AstExpr).new();
   eval_fv_arg_gerr := evaluate_expression_guarded(&fill_value_arg, &cur_env, ctx, &mut eval_fv_arg_gout);
   ctx.expected_type = old_expected;
-  match(eval_fv_arg_gerr, .Some(eval_fv_arg_ge) => exn.throw(eval_fv_arg_ge), .None => ());
+  match(eval_fv_arg_gerr, .Some(eval_fv_arg_ge) => return(.Err(eval_fv_arg_ge)), .None => ());
   eval_fv_arg := match(eval_fv_arg_gout.get_cloned(usize(0)), .Some(eval_fv_arg_g) => eval_fv_arg_g, .None => make_err_expr());
   fv_info := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_fv_arg)),
     .Some(i) => i,
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_eval_failure(
@@ -150,14 +147,13 @@ evaluate_yo_array_fill :: (
             )
           )
         )
-      );
-      new_expr_info(&cur_env, &element_type)
+      ))
     }
   );
   cur_env = expr_info_adopt_env(&fv_info);
   // Check type compatibility of fill value with element type.
   if(!are_types_compatible(&fv_info.ty(), &element_type), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -166,14 +162,14 @@ evaluate_yo_array_fill :: (
           )
         )
       )
-    );
+    ));
   });
   // Fill value must be compile-time known.
   fill_value := match(
     fv_info.value(),
     .Some(v) => v,
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -182,8 +178,7 @@ evaluate_yo_array_fill :: (
             )
           )
         )
-      );
-      Rc.new(EvalValueNode.UnitVal)
+      ))
     }
   );
   // If fill value is unknown, return an UnknownVal for the whole array.
@@ -205,6 +200,6 @@ evaluate_yo_array_fill :: (
     out_info.set_value(Option(EvalValue).Some(array_val));
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
   });
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_yo_array_fill);

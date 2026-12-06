@@ -103,15 +103,11 @@ _is_doc :: (fn(doc : &Option(String), expected : &String) -> bool)(
   )
 );
 test("a same-named impl member keeps its own receiver's doc comment", {
-  exn := Exception(
-    throw : (
-      err -> {
+  
+  tokens := match(tokenize(_twin_new_source(), `test.yo`), .Ok(v) => v, .Err(err) => {
         assert(false, "unexpected lexer error");
-        unwind(());
-      }
-    )
-  );
-  tokens := tokenize(_twin_new_source(), `test.yo`, exn);
+        return(());
+      });
   mut(lookup) := build_doc_lookup(extract_doc_comments(&tokens));
   impls := extract_impl_info_from_tokens(&tokens, &mut lookup);
   vs_methods := match(
@@ -137,15 +133,11 @@ test("the impl scan records receiver-qualified doc keys for the registry lookups
   // `build_doc_module`, which merges FIRST — see no token positions, so they
   // read the `Receiver.member` keys the token scan records in the shared
   // lookup map (HashMap is a ref type; the scan writes through).
-  exn := Exception(
-    throw : (
-      err -> {
+  
+  tokens := match(tokenize(_twin_new_source(), `test.yo`), .Ok(v) => v, .Err(err) => {
         assert(false, "unexpected lexer error");
-        unwind(());
-      }
-    )
-  );
-  tokens := tokenize(_twin_new_source(), `test.yo`, exn);
+        return(());
+      });
   mut(lookup) := build_doc_lookup(extract_doc_comments(&tokens));
   extract_impl_info_from_tokens(&tokens, &mut lookup);
   assert(_is_doc(lookup.get_cloned(`Vs.new`), `Make one.`), "a qualified key for Vs.new");
@@ -157,16 +149,12 @@ test("a doc comment separated from the member by a plain note still attaches", {
   // intervening `//` note defeats the position join. The bare-name fallback
   // keeps the extractor's attachment — it skips regular comments — so this
   // shape keeps its doc rather than losing it.
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected lexer error");
-        unwind(());
-      }
-    )
-  );
+  
   source := `impl(\n  Vs,\n  /// Make one.\n  // grouped under construction\n  new : (fn(x : i32) -> Self)(Self(x))\n);\n`;
-  tokens := tokenize(&source, `test.yo`, exn);
+  tokens := match(tokenize(&source, `test.yo`), .Ok(v) => v, .Err(err) => {
+        assert(false, "unexpected lexer error");
+        return(());
+      });
   mut(lookup) := build_doc_lookup(extract_doc_comments(&tokens));
   impls := extract_impl_info_from_tokens(&tokens, &mut lookup);
   vs_methods := match(
@@ -198,7 +186,7 @@ token_module_ :: (fn(source : &String) -> DocModule)({
       }
     )
   );
-  tokens := tokenize(source, `fixture.yo`, lex_exn);
+  tokens := match(tokenize(source, `fixture.yo`), .Ok(v) => v, .Err(err) => lex_exn.throw(err));
   build_doc_module_from_tokens(
     String.from("fixture"),
     String.from("fixture"),

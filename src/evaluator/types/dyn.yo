@@ -42,7 +42,7 @@ import("std/fmt");
 { E_AMBIGUOUS_METHOD, E_DYN_UNCALLABLE } :: import("../../diagnostics.yo");
 { dyn_member_is_method, dyn_member_unsafe_reason, is_clone_trait_type } :: import("../../types/utils.yo");
 { Token } :: import("../../token.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
 /// Returns the canonical id of a trait type for duplicate detection.
 /// Uses the `id` field on `TraitT` when populated; falls back to the
@@ -90,7 +90,7 @@ _dyn_trait_slot_names :: (fn(t : &TypeValue) -> ArrayList(String))({
   out
 });
 /// E0616 when two traits of one `Dyn` give it a vtable slot of the same name.
-_reject_dyn_slot_name_clash :: (fn(traits : &ArrayList(TypeValue), tok : &Token, exn : Exception) -> unit)({
+_reject_dyn_slot_name_clash :: (fn(traits : &ArrayList(TypeValue), tok : &Token) -> Result(unit, AnyError))({
   seen_names := ArrayList(String).new();
   seen_owner := ArrayList(String).new();
   (ti : usize) = usize(0);
@@ -104,7 +104,7 @@ _reject_dyn_slot_name_clash :: (fn(traits : &ArrayList(TypeValue), tok : &Token,
       while(si < seen_names.len(), {
         if(match(seen_names.get_cloned(si), .Some(x) => (x == nm), .None => false), {
           other := match(seen_owner.get_cloned(si), .Some(x) => x, .None => String.new());
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 with_code(
@@ -116,7 +116,7 @@ _reject_dyn_slot_name_clash :: (fn(traits : &ArrayList(TypeValue), tok : &Token,
                 )
               )
             )
-          );
+          ));
         });
         si = (si + usize(1));
       });
@@ -126,27 +126,26 @@ _reject_dyn_slot_name_clash :: (fn(traits : &ArrayList(TypeValue), tok : &Token,
     });
     ti = (ti + usize(1));
   });
-});
+ .Ok(()) });
 /// E0614 for a `Dyn` that lists `Future(...)` (VERDICTS-80): one future is
 /// typed `Impl(Future(T, E))`, several different running tasks are kept as
 /// `JoinHandle(T)`.
-_reject_dyn_of_future :: (fn(future : &TypeValue, output : &TypeValue, tok : &Token, exn : Exception) -> unit)({
+_reject_dyn_of_future :: (fn(future : &TypeValue, output : &TypeValue, tok : &Token) -> Result(unit, AnyError))({
   fs := type_to_string(future);
   ts := type_to_string(output);
   msg := `\`Dyn(${fs})\` cannot be made: \`Future\` has no vtable slot. A future is awaited or spawned by value (\`io.await(f, e)\`, \`io.spawn(f, e)\`), which consumes it, and a \`Dyn\` is unsized and lives behind the pointer that owns it. A future is already one pointer to its state machine.`;
   help := `type one future as \`Impl(${fs})\`: a parameter, a result or a struct field\nhelp: to keep several different tasks in one collection, spawn each and keep its handle: \`ArrayList(JoinHandle(${ts}))\` (\`io.spawn(f, io)\`; \`join_all\` and \`race\` in \`std/async\` take the list)`;
-  exn.throw(dyn(Box.new(with_code(format_error_message_with_help(tok, &msg, &Option(String).Some(help)), E_DYN_UNCALLABLE))));
+  return(.Err(dyn(Box.new(with_code(format_error_message_with_help(tok, &msg, &Option(String).Some(help)), E_DYN_UNCALLABLE)))));
 });
 evaluate_dyn_type :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   if(!ast_expr_is_fn_call_of(expr, BK_DYN_UPPER, .None), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -155,7 +154,7 @@ evaluate_dyn_type :: (
           )
         )
       )
-    );
+    ));
   });
   args := match(
     expr,
@@ -191,13 +190,13 @@ evaluate_dyn_type :: (
       ),
       trait_arg
     );
-    eval_trait := evaluate_expression_raw(&actual_arg, &cur_env, ctx, exn);
+    eval_trait := try(evaluate_expression_raw(&actual_arg, &cur_env, ctx));
     info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_trait));
     trait_info := match(
       info_opt,
       .Some(inf) => Rc.clone(inf),
       .None => {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_eval_failure(
@@ -206,8 +205,7 @@ evaluate_dyn_type :: (
               )
             )
           )
-        );
-        new_expr_info(&cur_env, t_i32())
+        ))
       }
     );
     // Validate it is a TypeVal carrying a TraitT.
@@ -218,7 +216,7 @@ evaluate_dyn_type :: (
       .None => t_i32()
     );
     if(!is_type_value(&trait_info.value()), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -227,12 +225,12 @@ evaluate_dyn_type :: (
             )
           )
         )
-      );
+      ));
     });
     // `Dyn(Trait, p)`: a payload bounded by an origin (decision 43,
     // plans/backlog/REFERENCES_AND_ORIGINS.md O4) is first-class storage.
     if(match(&inner_ty, Rc(.OriginSet(_, _)) => true, _ => false), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -241,10 +239,10 @@ evaluate_dyn_type :: (
             )
           )
         )
-      );
+      ));
     });
     if(!is_trait_type(&inner_ty), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -253,14 +251,14 @@ evaluate_dyn_type :: (
             )
           )
         )
-      );
+      ));
     });
     // `Future` has no vtable slot (VERDICTS-80, E0614): a future is awaited
     // or spawned by value, and is already one pointer to its state machine.
     // A negated `!(Future(...))` is rejected the same way.
     match(
       &inner_ty,
-      Rc(.FutureTraitT(output : fo)) => _reject_dyn_of_future(&inner_ty, &fo.*, ast_expr_token(&actual_arg), exn),
+      Rc(.FutureTraitT(output : fo)) => try(_reject_dyn_of_future(&inner_ty, &fo.*, ast_expr_token(&actual_arg))),
       _ => ()
     );
     cur_env = expr_info_adopt_env(&trait_info);
@@ -277,7 +275,7 @@ evaluate_dyn_type :: (
         j = (j + usize(1));
       });
       if(already, {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -286,7 +284,7 @@ evaluate_dyn_type :: (
               )
             )
           )
-        );
+        ));
       });
       {
         negative_traits.push(inner_ty);
@@ -312,7 +310,7 @@ evaluate_dyn_type :: (
         j = (j + usize(1));
       });
       if(already, {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -321,7 +319,7 @@ evaluate_dyn_type :: (
               )
             )
           )
-        );
+        ));
       });
       {
         required_traits.push(inner_ty);
@@ -378,7 +376,7 @@ evaluate_dyn_type :: (
   // say which impl it means, and the vtable could hold only one of them
   // (issues/fixed/two-traits-sharing-a-method-name-in-one-dyn-emit-a-duplicate-c-wrapper.md).
   // Only SLOTS count — a method a Dyn cannot call (E0614) has none.
-  _reject_dyn_slot_name_clash(&required_traits, ast_expr_token(expr), exn);
+  try(_reject_dyn_slot_name_clash(&required_traits, ast_expr_token(expr)));
   // Phase 2aq deferred: reserved function-name check.
   // Phase 2aq deferred: addRcFunctionsToDynType ARC injection.
   dyn_ty := t_dyn(required_traits, required_levels, negative_traits, negative_levels);
@@ -387,6 +385,6 @@ evaluate_dyn_type :: (
   out_info := new_expr_info(&cur_env, &meta_type);
   out_info.set_value(.Some(dyn_val));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_dyn_type);

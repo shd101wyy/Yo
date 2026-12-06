@@ -36,7 +36,7 @@ import("std/fmt");
 { TypeValue, TypeValueNode } :: import("../../types/definitions.yo");
 { type_of_type } :: import("../../types/hierarchy.yo");
 { format_error_message } :: import("../../error.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 { evaluate_expression, evaluate_expression_raw } :: import("../exprs/expr.yo");
 { is_valid_variable_name } :: import("../utils.yo");
 { ArrayList } :: import("std/collections/array-list");
@@ -57,15 +57,14 @@ evaluate_module_field :: (
     module_field_idx : usize,
     env : &Environment,
     ctx : &mut EvalContext,
-    is_for_module_type : bool,
-    exn : Exception
-  ) -> EvalModuleFieldResult
+    is_for_module_type : bool
+  ) -> Result(EvalModuleFieldResult, AnyError)
 )({
   module_field_idx;
   is_for_module_type;
   // Stub: ?= default value form
   if(ast_expr_is_fn_call_of(expr, "?=", Option(usize).Some(usize(2))), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -74,11 +73,11 @@ evaluate_module_field :: (
           )
         )
       )
-    );
+    ));
   });
   // : form is explicitly disallowed in module fields
   if(ast_expr_is_fn_call_of(expr, "::", Option(usize).Some(usize(2))), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -87,11 +86,11 @@ evaluate_module_field :: (
           )
         )
       )
-    );
+    ));
   });
   // Stub: =/`:=` assigned value forms
   if(ast_expr_is_fn_call_of(expr, "=", Option(usize).Some(usize(2))) || ast_expr_is_fn_call_of(expr, ":=", Option(usize).Some(usize(2))), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -100,11 +99,11 @@ evaluate_module_field :: (
           )
         )
       )
-    );
+    ));
   });
   // Main case: label: type
   if(!ast_expr_is_fn_call_of(expr, ":", Option(usize).Some(usize(2))), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -113,14 +112,14 @@ evaluate_module_field :: (
           )
         )
       )
-    );
+    ));
   });
   args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), Rc(.Atom(_, _)) => ArrayList(AstExpr).new());
   label_expr := match(args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
   type_expr := match(args.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr());
   // Validate label identifier
   if(!is_valid_variable_name(&label_expr), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -129,17 +128,17 @@ evaluate_module_field :: (
           )
         )
       )
-    );
+    ));
   });
   label := ast_expr_text(&label_expr).*.clone();
   (env_mut : Environment) = Rc.clone(env);
   // Evaluate type expression
-  evaluated_te := evaluate_expression_raw(&type_expr, &env_mut, ctx, exn);
+  evaluated_te := try(evaluate_expression_raw(&type_expr, &env_mut, ctx));
   te_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_te));
   te_info := match(te_info_opt, .Some(i) => Rc.clone(i), .None => new_expr_info(&env_mut, Rc.new(TypeValueNode.Unit)));
   env_adopt(&env_mut, &te_info.env());
   if(!is_type_value(&te_info.value()), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -148,7 +147,7 @@ evaluate_module_field :: (
           )
         )
       )
-    );
+    ));
   });
   field_type := match(
     te_info.value(),
@@ -164,6 +163,6 @@ evaluate_module_field :: (
   unit_info := new_expr_info(&env_mut, Rc.new(TypeValueNode.Unit));
   unit_info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &unit_info);
-  EvalModuleFieldResult(label, field_type, env_mut)
+  .Ok(EvalModuleFieldResult(label, field_type, env_mut))
 });
 export(EvalModuleFieldResult, evaluate_module_field);

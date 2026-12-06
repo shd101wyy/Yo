@@ -44,7 +44,7 @@
 { is_comptime_string_type, is_comptime_int_type } :: import("../../types/guards.yo");
 { format_error_message } :: import("../../error.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 // ---------------------------------------------------------------------------
 // Helpers for StrLit quote-stripping / quote-wrapping.
 // ---------------------------------------------------------------------------
@@ -64,17 +64,16 @@ eval_comptime_str_arg :: (
   fn(
     arg : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> ExprInfo
+    ctx : &mut EvalContext
+  ) -> Result(ExprInfo, AnyError)
 )({
-  evaluated := evaluate_expression_raw(arg, env, ctx, exn);
+  evaluated := try(evaluate_expression_raw(arg, env, ctx));
   info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated));
   info := match(
     info_opt,
     .Some(i) => Rc.clone(i),
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -83,12 +82,11 @@ eval_comptime_str_arg :: (
             )
           )
         )
-      );
-      new_expr_info(env, t_comptime_string())
+      ))
     }
   );
   if(!is_comptime_string_type(&info.ty()), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -97,9 +95,9 @@ eval_comptime_str_arg :: (
           )
         )
       )
-    );
+    ));
   });
-  info
+  .Ok(info)
 });
 // ---------------------------------------------------------------------------
 // Helper — evaluate one argument and validate it is comptime_int type.
@@ -108,17 +106,16 @@ eval_comptime_int_arg :: (
   fn(
     arg : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> ExprInfo
+    ctx : &mut EvalContext
+  ) -> Result(ExprInfo, AnyError)
 )({
-  evaluated := evaluate_expression_raw(arg, env, ctx, exn);
+  evaluated := try(evaluate_expression_raw(arg, env, ctx));
   info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated));
   info := match(
     info_opt,
     .Some(i) => Rc.clone(i),
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -127,12 +124,11 @@ eval_comptime_int_arg :: (
             )
           )
         )
-      );
-      new_expr_info(env, t_comptime_int())
+      ))
     }
   );
   if(!is_comptime_int_type(&info.ty()), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -141,23 +137,22 @@ eval_comptime_int_arg :: (
           )
         )
       )
-    );
+    ));
   });
-  info
+  .Ok(info)
 });
 evaluate_yo_comptime_string_functions :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   args := match(
     expr,
     Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   is_unary := (
@@ -171,10 +166,10 @@ evaluate_yo_comptime_string_functions :: (
       args.get_cloned(usize(0)),
       .Some(a) => a,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     );
-    ai := eval_comptime_str_arg(&arg0, env, ctx, exn);
+    ai := try(eval_comptime_str_arg(&arg0, env, ctx));
     (cur_env : Environment) = expr_info_adopt_env(&ai);
     arg_val := ai.value();
     (result_val : EvalValue) = cond(
@@ -211,7 +206,7 @@ evaluate_yo_comptime_string_functions :: (
           .None => create_unknown_val(t_comptime_string())
         ),
       true => {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -220,8 +215,7 @@ evaluate_yo_comptime_string_functions :: (
               )
             )
           )
-        );
-        Rc.new(EvalValueNode.UnitVal)
+        ))
       }
     );
     // Derive the result type from the VALUE'S TYPE — NOT the value tag. For an unknown-valued
@@ -235,7 +229,7 @@ evaluate_yo_comptime_string_functions :: (
     // slice(string, start, end?)
     n_args := args.len();
     if((n_args < usize(2)) || (n_args > usize(3)), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -244,24 +238,24 @@ evaluate_yo_comptime_string_functions :: (
             )
           )
         )
-      );
+      ));
     });
     str_arg := match(
       args.get_cloned(usize(0)),
       .Some(a) => a,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     );
     start_arg := match(
       args.get_cloned(usize(1)),
       .Some(a) => a,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     );
-    str_info := eval_comptime_str_arg(&str_arg, env, ctx, exn);
-    start_info := eval_comptime_int_arg(&start_arg, &str_info.env(), ctx, exn);
+    str_info := try(eval_comptime_str_arg(&str_arg, env, ctx));
+    start_info := try(eval_comptime_int_arg(&start_arg, &str_info.env(), ctx));
     (cur_env : Environment) = expr_info_adopt_env(&start_info);
     // Optional end argument.
     (end_info_opt : Option(ExprInfo)) = if(
@@ -269,7 +263,7 @@ evaluate_yo_comptime_string_functions :: (
       match(
         args.get_cloned(usize(2)),
         .Some(end_arg) => {
-          ei := eval_comptime_int_arg(&end_arg, &cur_env, ctx, exn);
+          ei := try(eval_comptime_int_arg(&end_arg, &cur_env, ctx));
           cur_env = expr_info_adopt_env(&ei);
           .Some(ei)
         },
@@ -325,7 +319,7 @@ evaluate_yo_comptime_string_functions :: (
                   true => end_idx
                 );
                 if(!unquoted.is_char_boundary(start_b), {
-                  exn.throw(
+                  return(.Err(
                     dyn(
                       Box.new(
                         format_error_message(
@@ -334,10 +328,10 @@ evaluate_yo_comptime_string_functions :: (
                         )
                       )
                     )
-                  );
+                  ));
                 });
                 if(!unquoted.is_char_boundary(end_b), {
-                  exn.throw(
+                  return(.Err(
                     dyn(
                       Box.new(
                         format_error_message(
@@ -346,7 +340,7 @@ evaluate_yo_comptime_string_functions :: (
                         )
                       )
                     )
-                  );
+                  ));
                 });
                 sliced := unquoted.substring(start_b, end_b);
                 Rc.new(EvalValueNode.StrLit(str_lit_quote(&sliced)))
@@ -369,18 +363,18 @@ evaluate_yo_comptime_string_functions :: (
       args.get_cloned(usize(0)),
       .Some(a) => a,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     );
     arg1 := match(
       args.get_cloned(usize(1)),
       .Some(a) => a,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     );
-    lhs_info := eval_comptime_str_arg(&arg0, env, ctx, exn);
-    rhs_info := eval_comptime_str_arg(&arg1, &lhs_info.env(), ctx, exn);
+    lhs_info := try(eval_comptime_str_arg(&arg0, env, ctx));
+    rhs_info := try(eval_comptime_str_arg(&arg1, &lhs_info.env(), ctx));
     (cur_env : Environment) = expr_info_adopt_env(&rhs_info);
     lhs_val := lhs_info.value();
     rhs_val := rhs_info.value();
@@ -467,7 +461,7 @@ evaluate_yo_comptime_string_functions :: (
           .None => create_unknown_val(t_bool())
         ),
       true => {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -476,8 +470,7 @@ evaluate_yo_comptime_string_functions :: (
               )
             )
           )
-        );
-        Rc.new(EvalValueNode.UnitVal)
+        ))
       }
     );
     // Derive the result type from the VALUE'S TYPE
@@ -488,6 +481,6 @@ evaluate_yo_comptime_string_functions :: (
     out_info.set_value(.Some(result_val));
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
   }));
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_yo_comptime_string_functions);

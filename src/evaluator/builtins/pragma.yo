@@ -25,7 +25,7 @@ pragma(Pragma.AllowUnsafe);
 { format_error_message } :: import("../../error.yo");
 { register_file_pragma } :: import("../memory-safety.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 // Pragma kinds use the prelude's `Pragma` enum (auto-loaded), not a separate
 // internal type — the compiler is self-hosted, so it reuses the
 // language's own `Pragma`.
@@ -142,9 +142,8 @@ evaluate_pragma :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   args := match(
     expr,
@@ -152,7 +151,7 @@ evaluate_pragma :: (
     Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
   );
   if(args.len() != usize(1), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -161,7 +160,7 @@ evaluate_pragma :: (
           )
         )
       )
-    );
+    ));
   });
   arg := match(args.get_cloned(usize(0)), .Some(a) => a, .None => Rc.clone(expr.*));
   // Fast path: the pre-scan already recognized and registered
@@ -184,18 +183,18 @@ evaluate_pragma :: (
     out0 := new_expr_info(env, t_unit());
     out0.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out0);
-    return(Rc.clone(expr.*));
+    return(.Ok(Rc.clone(expr.*)));
   });
   // Normal path: evaluate the argument, then check it's a Pragma enum
   // variant. Catches typos, misuse, and shadowed `Pragma` names.
-  evaluated := evaluate_expression_raw(&arg, env, ctx, exn);
+  evaluated := try(evaluate_expression_raw(&arg, env, ctx));
   info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated));
   (arg_env : Environment) = Rc.clone(env);
   (variant : Option(String)) = Option(String).None;
   (got_ty_str : String) = String.from("");
   match(
     info_opt,
-    .None => exn.throw(
+    .None => return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -204,7 +203,7 @@ evaluate_pragma :: (
           )
         )
       )
-    ),
+    )),
     .Some(info) => {
       arg_env = expr_info_adopt_env(&info);
       got_ty_str = type_to_string(&info.ty());
@@ -219,7 +218,7 @@ evaluate_pragma :: (
   );
   match(
     variant,
-    .None => exn.throw(
+    .None => return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -228,10 +227,10 @@ evaluate_pragma :: (
           )
         )
       )
-    ),
+    )),
     .Some(vname) => match(
       pragma_kind_from_variant_name(vname.clone()),
-      .None => exn.throw(
+      .None => return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -240,7 +239,7 @@ evaluate_pragma :: (
             )
           )
         )
-      ),
+      )),
       .Some(kind) => {
         tok := ast_expr_token(expr);
         register_file_pragma(&tok.*.module_path.*, kind);
@@ -254,6 +253,6 @@ evaluate_pragma :: (
   out := new_expr_info(&arg_env, t_unit());
   out.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(pre_scan_for_skip_prelude, recognize_pragma_arg, evaluate_pragma);

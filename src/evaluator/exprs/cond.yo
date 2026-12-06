@@ -74,7 +74,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../utils.yo");
 { evaluate_begin_expression } :: import("./begin.yo");
 { evaluate_expression_raw } :: import("./expr.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 // ---------------------------------------------------------------------------
 // Local struct definitions
 // ---------------------------------------------------------------------------
@@ -109,14 +109,13 @@ evaluate_cond :: (
   fn(
     expr : &AstExpr,
     env_in : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   (env : Environment) = Rc.clone(env_in);
   // Validate that the expression is a cond() call.
   if(!ast_expr_is_fn_call_of(expr, BK_COND, .None), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -125,7 +124,7 @@ evaluate_cond :: (
           )
         )
       )
-    );
+    ));
   });
   // Extract argument list.
   statements := match(
@@ -135,7 +134,7 @@ evaluate_cond :: (
   );
   statement_count := statements.len();
   if(statement_count == usize(0), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -144,7 +143,7 @@ evaluate_cond :: (
           )
         )
       )
-    );
+    ));
   });
   // -------------------------------------------------------------------------
   // First pass: parse and validate all cond arms
@@ -155,7 +154,7 @@ evaluate_cond :: (
     statement := match(statements.get_cloned(pi), .Some(s) => s, .None => make_err_expr());
     is_arrow_call := (ast_expr_is_fn_call(&statement) && ast_expr_is_fn_call_of(&statement, "=>", .Some(usize(2))));
     if(!is_arrow_call, {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -164,7 +163,7 @@ evaluate_cond :: (
             )
           )
         )
-      );
+      ));
     });
     cond_expr := match(
       Rc.clone(statement),
@@ -200,7 +199,7 @@ evaluate_cond :: (
       .Some(s) => s,
       .None => {
         done_eval = true;
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     );
     cond_expr := Rc.clone(pstmt.cond_expr);
@@ -216,9 +215,9 @@ evaluate_cond :: (
       // Raw, like the begin arm below: an atom condition's own error (an
       // unbound name) is the diagnostic, not "Failed to evaluate condition".
       ast_expr_is_atom(&cond_expr) =>
-        evaluate_expression_raw(&cond_expr, &case_env, ctx, exn),
+        try(evaluate_expression_raw(&cond_expr, &case_env, ctx)),
       true =>
-        evaluate_begin_expression(&cond_expr, &case_env, ctx, ArrayList(Variable).new(), false, exn)
+        try(evaluate_begin_expression(&cond_expr, &case_env, ctx, ArrayList(Variable).new(), false))
     );
     match(cond_region, .Some(cr) => local_borrow_flow_region_end(cr), .None => ());
     cond_moves.push(if(ec_i > usize(0), cond_condition_moves(&case_env, cond_log_start), ArrayList(CondConditionMove).new()));
@@ -226,7 +225,7 @@ evaluate_cond :: (
     // Require that the evaluator produced ExprInfo.
     cond_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_cond_expr));
     if(cond_info_opt.is_none(), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -235,13 +234,13 @@ evaluate_cond :: (
             )
           )
         )
-      );
+      ));
     });
     cond_info := match(
       cond_info_opt,
       .Some(ci) => Rc.clone(ci),
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     );
     // Require bool type — but tolerate `unit` (from an `UnknownVal`
@@ -251,7 +250,7 @@ evaluate_cond :: (
     // case-selection logic fall through naturally.
     is_unit_fallback := match(&cond_info.ty(), Rc(.Unit) => true, _ => false);
     if(!is_bool_type(&cond_info.ty()) && !is_unit_fallback, {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -260,7 +259,7 @@ evaluate_cond :: (
             )
           )
         )
-      );
+      ));
     });
     cond_val := cond_info.value();
     updated_case_env := expr_info_adopt_env(&cond_info);
@@ -268,7 +267,7 @@ evaluate_cond :: (
     is_last := (ec_i == (parsed_stmts.len() - usize(1)));
     is_comptime_true := match(cond_val.clone(), .Some(v) => match(v, Rc(.BoolVal(b)) => b, _ => false), .None => false);
     if(is_last && !is_comptime_true, {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -277,7 +276,7 @@ evaluate_cond :: (
             )
           )
         )
-      );
+      ));
     });
     evaluated_conds.push(
       EvaluatedCond(
@@ -305,7 +304,7 @@ evaluate_cond :: (
       .Some(c) => c,
       .None => {
         fti_done = true;
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     );
     is_comptime_true_here := match(ec_here.cond_value.clone(), .Some(v) => match(v, Rc(.BoolVal(b)) => b, _ => false), .None => false);
@@ -351,7 +350,7 @@ evaluate_cond :: (
         evaluated_conds.get_cloned(fti_idx),
         .Some(c) => c,
         .None => {
-          return(Rc.clone(expr.*));
+          return(.Ok(Rc.clone(expr.*)));
         }
       );
       cond_expr_true := Rc.clone(ec_true.cond_expr);
@@ -366,7 +365,7 @@ evaluate_cond :: (
         }
       );
       // Evaluate the body. One arm, no join: no branch-init window to record.
-      evaluated_body := evaluate_begin_expression(&case_body_true, &case_env_true, ctx, ArrayList(Variable).new(), false, exn);
+      evaluated_body := try(evaluate_begin_expression(&case_body_true, &case_env_true, ctx, ArrayList(Variable).new(), false));
       body_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_body));
       body_cf := match(&body_info_opt, .Some(bi) => bi.control_flow(), .None => Option(ControlFlowFlags).None);
       if(has_any_control_flow(body_cf), {
@@ -375,7 +374,7 @@ evaluate_cond :: (
           body_info_opt,
           .Some(bi) => Rc.clone(bi),
           .None => {
-            return(Rc.clone(expr.*));
+            return(.Ok(Rc.clone(expr.*)));
           }
         );
         // The arm's value leaves with the control flow (`return(x)` moves
@@ -394,14 +393,14 @@ evaluate_cond :: (
         out_info.set_path_collection(body_info.path_collection());
         out_info.set_control_flow(body_info.control_flow());
         expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }, {
         // No control flow — use this body's type and value.
         body_info := match(
           body_info_opt,
           .Some(bi) => Rc.clone(bi),
           .None => {
-            exn.throw(
+            return(.Err(
               dyn(
                 Box.new(
                   format_error_message(
@@ -410,8 +409,7 @@ evaluate_cond :: (
                   )
                 )
               )
-            );
-            return(Rc.clone(expr.*));
+            ))
           }
         );
         bodies.push(evaluated_body);
@@ -430,7 +428,7 @@ evaluate_cond :: (
         if(body_info.variable_name().is_none(), {
           attach_temp_variable_to_expr(expr, true, ctx);
         });
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       });
     },
     // ---------------------------------------------------------------------
@@ -506,14 +504,13 @@ evaluate_cond :: (
               bir_start_a := branch_init_log_len();
               // The arm runs on some paths only (cluster 4's regions).
               arm_region := local_borrow_flow_region_begin();
-              evaluated_case_body := evaluate_begin_expression(
+              evaluated_case_body := try(evaluate_begin_expression(
                 &ec_item.case_body_expr,
                 &ec_item.case_env,
                 ctx,
                 ArrayList(Variable).new(),
-                false,
-                exn
-              );
+                false
+              ));
               local_borrow_flow_region_end(arm_region);
               push_arm_init_range(&mut arm_ranges, ast_expr_id(&evaluated_case_body), bir_start_a, branch_init_log_len());
               prev_arm_body = Option(AstExpr).Some(Rc.clone(ec_item.case_body_expr));
@@ -548,7 +545,7 @@ evaluate_cond :: (
                   body_einfo_opt,
                   .Some(bi) => Rc.clone(bi),
                   .None => {
-                    exn.throw(
+                    return(.Err(
                       dyn(
                         Box.new(
                           format_error_message(
@@ -557,8 +554,7 @@ evaluate_cond :: (
                           )
                         )
                       )
-                    );
-                    new_expr_info(&ec_item.case_env, t_unit())
+                    ))
                   }
                 );
                 bodies.push(Rc.clone(evaluated_case_body));
@@ -594,7 +590,7 @@ evaluate_cond :: (
                       // fallback below; this path needs the explicit widening.
                       runtime_arm_ty := convert_comptime_type_to_runtime_type(&body_einfo.ty(), &body_einfo.env());
                       if(!are_types_compatible(&runtime_arm_ty, &et.ty), {
-                        exn.throw(
+                        return(.Err(
                           dyn(
                             Box.new(
                               format_error_message(
@@ -603,7 +599,7 @@ evaluate_cond :: (
                               )
                             )
                           )
-                        );
+                        ));
                       });
                     });
                   }
@@ -647,7 +643,7 @@ evaluate_cond :: (
                         }, if(are_types_compatible(&body_einfo.ty(), &runtime_vt_ty), {
                           value_type = Option(ValueTypeState).Some(ValueTypeState(ty : Rc.clone(body_einfo.ty()), env : body_einfo.env()));
                         }, {
-                          exn.throw(
+                          return(.Err(
                             dyn(
                               Box.new(
                                 format_error_message(
@@ -656,7 +652,7 @@ evaluate_cond :: (
                                 )
                               )
                             )
-                          );
+                          ));
                         }));
                       });
                     }
@@ -681,7 +677,7 @@ evaluate_cond :: (
           value_type = Option(ValueTypeState).Some(ValueTypeState(ty : t_never(), env : Rc.clone(env)));
         });
         if(has_case_without_control_flow && value_type.is_none(), {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -690,7 +686,7 @@ evaluate_cond :: (
                 )
               )
             )
-          );
+          ));
         });
         if(value_type.is_none(), {
           value_type = Option(ValueTypeState).Some(ValueTypeState(ty : t_unit(), env : Rc.clone(env)));
@@ -706,7 +702,7 @@ evaluate_cond :: (
             .Some(ci_info) => if(is_comptime_int_type(&ci_info.ty()) && !has_any_control_flow(ci_info.control_flow()), {
               match(
                 ci_info.value(),
-                .Some(ci_v) => match(ci_v, Rc(.IntLit(ci_raw)) => check_comptime_int_value_fits(&ci_raw, &vts.ty, ast_expr_token(&ci_body), exn), _ => ()),
+                .Some(ci_v) => match(ci_v, Rc(.IntLit(ci_raw)) => try(check_comptime_int_value_fits(&ci_raw, &vts.ty, ast_expr_token(&ci_body))), _ => ()),
                 .None => ()
               );
             }),
@@ -733,8 +729,8 @@ evaluate_cond :: (
           );
           fb_i = (fb_i + usize(1));
         });
-        reject_mixed_closure_arms(&filtered_bodies, ctx, exn);
-        env = merge_and_check_envs(&env, &filtered_bodies, group_log_start, &arm_ranges, ctx, exn, Option(AstExpr).Some(Rc.clone(expr.*)));
+        try(reject_mixed_closure_arms(&filtered_bodies, ctx));
+        env = try(merge_and_check_envs(&env, &filtered_bodies, group_log_start, &arm_ranges, ctx, Option(AstExpr).Some(Rc.clone(expr.*))));
         // A value a later condition moved is still owned in an earlier arm
         // that is taken: that arm drops it.
         (cm_k : usize) = usize(1);
@@ -747,7 +743,7 @@ evaluate_cond :: (
                 earlier_bodies.push(Rc.clone(filtered_bodies(eb_i)));
               });
             });
-            drop_cond_condition_moves_in_earlier_arms(&cond_moves(cm_k), &earlier_bodies, &env, expr, ctx, exn);
+            try(drop_cond_condition_moves_in_earlier_arms(&cond_moves(cm_k), &earlier_bodies, &env, expr, ctx));
           });
         });
         // A runtime condition cannot select a compile-time-only value: a
@@ -757,7 +753,7 @@ evaluate_cond :: (
         match(
           runtime_cond_tok.clone(),
           .Some(rc_tok) => if(type_requires_comptime_modifier(convert_comptime_type_to_runtime_type(&vts.ty, &env)), {
-            exn.throw(
+            return(.Err(
               dyn(
                 Box.new(
                   format_error_message(
@@ -766,7 +762,7 @@ evaluate_cond :: (
                   )
                 )
               )
-            );
+            ));
           }),
           .None => ()
         );
@@ -789,11 +785,11 @@ evaluate_cond :: (
         out_info.set_value(result_val);
         expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
         attach_temp_variable_to_expr(expr, true, ctx);
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }, {
         // All arms have control flow — determine what kind.
         if(control_flows.len() == usize(0), {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -802,13 +798,13 @@ evaluate_cond :: (
                 )
               )
             )
-          );
+          ));
         });
         cond(
           has_control_flow(final_cf, .Return) => {
             // At least one arm returns from a function.
             if(ctx.is_evaluating_function_body_or_async_block.is_none(), {
-              exn.throw(
+              return(.Err(
                 dyn(
                   Box.new(
                     format_error_message(
@@ -817,7 +813,7 @@ evaluate_cond :: (
                     )
                   )
                 )
-              );
+              ));
             });
             // Determine the return type from return-bodies, the function type,
             // or the expected type (in that priority order).
@@ -873,7 +869,7 @@ evaluate_cond :: (
             match(
               return_type,
               .None => {
-                exn.throw(
+                return(.Err(
                   dyn(
                     Box.new(
                       format_error_message(
@@ -882,7 +878,7 @@ evaluate_cond :: (
                       )
                     )
                   )
-                );
+                ));
               },
               .Some(rt) => {
                 is_fn_body := match(
@@ -916,7 +912,7 @@ evaluate_cond :: (
           has_control_flow(final_cf, .Unwind) => {
             // All arms unwind from the enclosing function.
             if(ctx.enclosing_function_return_type.is_none(), {
-              exn.throw(
+              return(.Err(
                 dyn(
                   Box.new(
                     format_error_message(
@@ -925,7 +921,7 @@ evaluate_cond :: (
                     )
                   )
                 )
-              );
+              ));
             });
             unwind_ty := match(&ctx.enclosing_function_return_type, .Some(t) => Rc.clone(t), .None => t_unit());
             out_esc_info := new_expr_info(&env, &unwind_ty);
@@ -935,7 +931,7 @@ evaluate_cond :: (
           has_control_flow(final_cf, .Break) => {
             // All arms break from a loop.
             if(ctx.is_evaluating_loop_body.is_none(), {
-              exn.throw(
+              return(.Err(
                 dyn(
                   Box.new(
                     format_error_message(
@@ -944,7 +940,7 @@ evaluate_cond :: (
                     )
                   )
                 )
-              );
+              ));
             });
             out_brk_info := new_expr_info(&env, t_unit());
             out_brk_info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
@@ -954,7 +950,7 @@ evaluate_cond :: (
           has_control_flow(final_cf, .Continue) => {
             // All arms continue a loop.
             if(ctx.is_evaluating_loop_body.is_none(), {
-              exn.throw(
+              return(.Err(
                 dyn(
                   Box.new(
                     format_error_message(
@@ -963,7 +959,7 @@ evaluate_cond :: (
                     )
                   )
                 )
-              );
+              ));
             });
             out_cnt_info := new_expr_info(&env, t_unit());
             out_cnt_info.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
@@ -984,6 +980,6 @@ evaluate_cond :: (
       });
     }
   );
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_cond);

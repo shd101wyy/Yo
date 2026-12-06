@@ -32,7 +32,7 @@ pragma(Pragma.AllowUnsafe);
 { type_needs_drop, type_carries_origin, no_origin_position_error } :: import("../../types/utils.yo");
 { is_type_hierarchy_type } :: import("../../types/guards.yo");
 { format_error_message, format_error_message_with_help, format_eval_failure } :: import("../../error.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 {
   is_implicitly_unsafe_capable_file,
   is_yo_namespace_name,
@@ -48,7 +48,7 @@ pragma(Pragma.AllowUnsafe);
 /// type, that carries an origin is E0909. A `&T` / `&mut T` parameter slot
 /// carries none of its own (its origin is bound per call); its pointee is
 /// what is checked.
-_reject_extern_origin :: (fn(ty : &TypeValue, at : &AstExpr, exn : Exception) -> unit)({
+_reject_extern_origin :: (fn(ty : &TypeValue, at : &AstExpr) -> Result(unit, AnyError))({
   offending := match(
     ty,
     Rc(.Func({ param_types : ps, result : r })) => {
@@ -74,7 +74,7 @@ _reject_extern_origin :: (fn(ty : &TypeValue, at : &AstExpr, exn : Exception) ->
   match(
     offending,
     .Some(o) => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             no_origin_position_error(
@@ -86,18 +86,18 @@ _reject_extern_origin :: (fn(ty : &TypeValue, at : &AstExpr, exn : Exception) ->
             )
           )
         )
-      );
+      ));
     },
     .None => ()
   );
-});
+ .Ok(()) });
 /// E0407 (VERDICTS-72 rule (a)): a member label of `extern(...)` (both ABIs)
 /// or `c_include(...)` that starts with `__yo_` is the compiler's namespace,
 /// and only the std tree (and `auto-generated://` code) may declare one. The
 /// label is read from the member as written, before its type is evaluated,
 /// so the error lands on the label whatever the type says. Shared with
 /// `evaluate_c_include`.
-reject_reserved_ffi_member :: (fn(arg : &AstExpr, ctx : &EvalContext, exn : Exception) -> unit)({
+reject_reserved_ffi_member :: (fn(arg : &AstExpr, ctx : &EvalContext) -> Result(unit, AnyError))({
   label_tok := if(
     ast_expr_is_fn_call(arg),
     match(
@@ -109,19 +109,18 @@ reject_reserved_ffi_member :: (fn(arg : &AstExpr, ctx : &EvalContext, exn : Exce
   );
   label := label_tok.*.value.*.clone();
   if(is_yo_namespace_name(&label) && !may_bind_yo_namespace_name(&label_tok.*.module_path.*, &ctx.std_path), {
-    exn.throw(dyn(Box.new(format_error_message_with_help(&label_tok, &reserved_yo_name_message(&label), &Option(String).Some(reserved_yo_name_help())))));
+    return(.Err(dyn(Box.new(format_error_message_with_help(&label_tok, &reserved_yo_name_message(&label), &Option(String).Some(reserved_yo_name_help()))))));
   });
-});
+ .Ok(()) });
 evaluate_extern :: (
   fn(
     expr : &AstExpr,
     env_in : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   if(!ast_expr_is_fn_call_of(expr, BK_EXTERN, .None), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -130,14 +129,14 @@ evaluate_extern :: (
           )
         )
       )
-    );
+    ));
   });
   // Phase C privilege gate: extern fn declarations are FFI; they bind
   // names to symbols outside the type system's reach. Only files with
   // `pragma(Pragma.AllowUnsafe);` can declare them. User code calls
   // stdlib wrappers instead.
   if(!is_implicitly_unsafe_capable_file(Option(String).Some(ast_expr_token(expr).*.module_path.*.clone())), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -154,7 +153,7 @@ User code should normally call stdlib wrappers (e.g. functions in
           )
         )
       )
-    );
+    ));
   });
   (env : Environment) = Rc.clone(env_in);
   all_args := match(expr, Rc(.FnCall(_, _, Rc(a), _, _)) => a.clone(), _ => ArrayList(AstExpr).new());
@@ -166,7 +165,7 @@ User code should normally call stdlib wrappers (e.g. functions in
   (has_lang_arg : bool) = match(first_arg_opt.clone(), .Some(a) => ast_expr_is_atom(&a), .None => false);
   if(has_lang_arg, {
     lang_arg := match(first_arg_opt, .Some(a) => Rc.clone(a), .None => Rc.clone(expr.*));
-    evaluated_lang := evaluate_expression_raw(&lang_arg, &env, ctx, exn);
+    evaluated_lang := try(evaluate_expression_raw(&lang_arg, &env, ctx));
     lang_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_lang));
     lang_info := match(lang_info_opt, .Some(i) => Rc.clone(i), .None => new_expr_info(&env, t_unit()));
     env_adopt(&env, &lang_info.env());
@@ -176,7 +175,7 @@ User code should normally call stdlib wrappers (e.g. functions in
         v,
         Rc(.StrLit(s)) => s.clone(),
         _ => {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -185,12 +184,11 @@ User code should normally call stdlib wrappers (e.g. functions in
                 )
               )
             )
-          );
-          String.new()
+          ))
         }
       ),
       .None => {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_eval_failure(
@@ -199,8 +197,7 @@ User code should normally call stdlib wrappers (e.g. functions in
               )
             )
           )
-        );
-        String.new()
+        ))
       }
     );
     // Strip surrounding quotes.
@@ -219,7 +216,7 @@ User code should normally call stdlib wrappers (e.g. functions in
       language = String.from("c");
     });
     if(!((lang_lower == "yo") || (lang_lower == "c")), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -228,7 +225,7 @@ User code should normally call stdlib wrappers (e.g. functions in
             )
           )
         )
-      );
+      ));
     });
     field_start = usize(1);
   });
@@ -248,8 +245,8 @@ User code should normally call stdlib wrappers (e.g. functions in
   (field_idx : usize) = usize(0);
   while(args_idx < all_args.len(), {
     arg := match(all_args.get_cloned(args_idx), .Some(a) => a, .None => Rc.clone(expr.*));
-    reject_reserved_ffi_member(&arg, ctx, exn);
-    result := evaluate_module_field(&arg, field_idx, &env, ctx, false, exn);
+    try(reject_reserved_ffi_member(&arg, ctx));
+    result := try(evaluate_module_field(&arg, field_idx, &env, ctx, false));
     // Check for duplicate labels.
     (dup_idx : usize) = usize(0);
     (has_dup : bool) = false;
@@ -270,7 +267,7 @@ User code should normally call stdlib wrappers (e.g. functions in
         ),
         ast_expr_token(&arg)
       );
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -279,7 +276,7 @@ User code should normally call stdlib wrappers (e.g. functions in
             )
           )
         )
-      );
+      ));
     });
     // Stamp the FFI language tag + symbol name onto function field types so
     // the extern-call `unsafe(...)` gate (calls/function.yo) can identify
@@ -325,7 +322,7 @@ User code should normally call stdlib wrappers (e.g. functions in
     );
     // E0909 restated (decision 43 step 3, N2a): an `extern` signature takes
     // no origins. FFI takes raw pointers; a C callee cannot honour a borrow.
-    _reject_extern_origin(&field_ty_with_extern, &arg, exn);
+    try(_reject_extern_origin(&field_ty_with_extern, &arg));
     field_labels.push(result.label.clone());
     field_types.push(Rc.clone(field_ty_with_extern));
     env_adopt(&env, &result.env);
@@ -391,6 +388,6 @@ User code should normally call stdlib wrappers (e.g. functions in
   // Annotate callee (the "extern" func node) with same info.
   callee_expr := match(expr, Rc(.FnCall(_, fb, _, _, _)) => Rc.clone(fb.*), Rc(.Atom(_, _)) => Rc.clone(expr.*));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&callee_expr), &mod_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_extern, reject_reserved_ffi_member);

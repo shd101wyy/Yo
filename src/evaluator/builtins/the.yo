@@ -25,14 +25,13 @@ pragma(Pragma.AllowUnsafe);
 { type_to_string } :: import("../../types/string.yo");
 { format_error_message } :: import("../../error.yo");
 { evaluate_expression_raw, evaluate_expression_guarded } :: import("../exprs/expr.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 evaluate_the :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   type_arg := match(
     expr,
@@ -40,11 +39,11 @@ evaluate_the :: (
       fargs.get_cloned(usize(0)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   value_arg := match(
@@ -53,20 +52,20 @@ evaluate_the :: (
       fargs.get_cloned(usize(1)),
       .Some(x) => x,
       .None => {
-        return(Rc.clone(expr.*));
+        return(.Ok(Rc.clone(expr.*)));
       }
     ),
     _ => {
-      return(Rc.clone(expr.*));
+      return(.Ok(Rc.clone(expr.*)));
     }
   );
   // Evaluate the type expression.
-  eval_type := evaluate_expression_raw(&type_arg, env, ctx, exn);
+  eval_type := try(evaluate_expression_raw(&type_arg, env, ctx));
   type_info := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_type)),
     .Some(i) => i,
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -75,8 +74,7 @@ evaluate_the :: (
             )
           )
         )
-      );
-      new_expr_info(env, t_unit())
+      ))
     }
   );
   cur_env := expr_info_adopt_env(&type_info);
@@ -85,7 +83,7 @@ evaluate_the :: (
     type_info.value(),
     .Some(Rc(.TypeVal(tv))) => Rc.clone(tv),
     .Some(_) => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -94,11 +92,10 @@ evaluate_the :: (
             )
           )
         )
-      );
-      Rc.new(TypeValueNode.Unit)
+      ))
     },
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -107,8 +104,7 @@ evaluate_the :: (
             )
           )
         )
-      );
-      Rc.new(TypeValueNode.Unit)
+      ))
     }
   );
   // Evaluate the value expression with the expected type.
@@ -119,13 +115,13 @@ evaluate_the :: (
   eval_val_gout := ArrayList(AstExpr).new();
   eval_val_gerr := evaluate_expression_guarded(&value_arg, &cur_env, ctx, &mut eval_val_gout);
   ctx.expected_type = saved_expected;
-  match(eval_val_gerr, .Some(eval_val_ge) => exn.throw(eval_val_ge), .None => ());
+  match(eval_val_gerr, .Some(eval_val_ge) => return(.Err(eval_val_ge)), .None => ());
   eval_val := match(eval_val_gout.get_cloned(usize(0)), .Some(eval_val_g) => eval_val_g, .None => make_err_expr());
   val_info := match(
     expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&eval_val)),
     .Some(i) => i,
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -134,14 +130,13 @@ evaluate_the :: (
             )
           )
         )
-      );
-      new_expr_info(&cur_env, t_unit())
+      ))
     }
   );
   cur_env = expr_info_adopt_env(&val_info);
   // Check type compatibility (actual = val_info.ty, expected = expected_type).
   if(!are_types_compatible(&val_info.ty(), &expected_type), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -150,13 +145,13 @@ evaluate_the :: (
           )
         )
       )
-    );
+    ));
   });
   // Return ExprInfo with the explicitly specified type.
   out_info := new_expr_info(&cur_env, &expected_type);
   out_info.set_value(val_info.value());
   out_info.set_path_collection(val_info.path_collection());
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_the);

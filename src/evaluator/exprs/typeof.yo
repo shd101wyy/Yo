@@ -24,7 +24,7 @@ import("std/fmt");
 { t_i32 } :: import("../../types/creators.yo");
 { type_of_type } :: import("../../types/hierarchy.yo");
 { format_error_message, YoError } :: import("../../error.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 { evaluate_expression_raw } :: import("./expr.yo");
 { expr_info_adopt_env } :: import("../../expr-info.yo");
 /// Evaluate `typeof(expr)`. Returns the same FnCall node, with its
@@ -34,13 +34,12 @@ evaluate_typeof :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   // Validate shape: `typeof` with exactly 1 argument.
   if(!ast_expr_is_type_of_call(expr, .Some(usize(1))), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -49,7 +48,7 @@ evaluate_typeof :: (
           )
         )
       )
-    );
+    ));
   });
   // Pull arg out of the FnCall.
   type_expr := match(
@@ -62,13 +61,13 @@ evaluate_typeof :: (
     Rc(.Atom(_, _)) => make_err_expr()
   );
   // Recursively evaluate the argument.
-  evaluated := evaluate_expression_raw(&type_expr, env, ctx, exn);
+  evaluated := try(evaluate_expression_raw(&type_expr, env, ctx));
   // Read its info from the side table.
   info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated));
   match(
     &info_opt,
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -77,7 +76,7 @@ evaluate_typeof :: (
             )
           )
         )
-      );
+      ));
     },
     .Some(_) => ()
   );
@@ -95,6 +94,6 @@ evaluate_typeof :: (
   out_info := new_expr_info(&next_env, &meta_type);
   out_info.set_value(.Some(type_val));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_typeof);

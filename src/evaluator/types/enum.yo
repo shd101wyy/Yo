@@ -55,7 +55,7 @@ import("std/fmt");
 { type_of_type } :: import("../../types/hierarchy.yo");
 { format_error_message } :: import("../../error.yo");
 { type_to_string } :: import("../../types/string.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 { TypeField, EvalTypeFieldResult, evaluate_type_field } :: import("./field.yo");
 { stable_position_id, stable_type_id, stable_decl_key, parse_raw_int } :: import("../../utils.yo");
 { is_valid_variable_name } :: import("../utils.yo");
@@ -219,17 +219,16 @@ _evaluate_discriminant :: (
   fn(
     discriminant_expr : &AstExpr,
     env_in : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> i64
+    ctx : &mut EvalContext
+  ) -> Result(i64, AnyError)
 )({
-  evaluated_disc := evaluate_expression_raw(discriminant_expr, env_in, ctx, exn);
+  evaluated_disc := try(evaluate_expression_raw(discriminant_expr, env_in, ctx));
   disc_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_disc));
   disc_info := match(
     disc_info_opt,
     .Some(i) => Rc.clone(i),
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -238,12 +237,11 @@ _evaluate_discriminant :: (
             )
           )
         )
-      );
-      new_expr_info(env_in, Rc.new(TypeValueNode.Unit))
+      ))
     }
   );
   if(disc_info.value().is_none(), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -252,7 +250,7 @@ _evaluate_discriminant :: (
           )
         )
       )
-    );
+    ));
   });
   // Must be a comptime integer.
   is_int_lit_val := match(
@@ -261,7 +259,7 @@ _evaluate_discriminant :: (
     .None => false
   );
   if(!is_int_lit_val && !is_comptime_int_type(&disc_info.ty()), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -270,10 +268,10 @@ _evaluate_discriminant :: (
           )
         )
       )
-    );
+    ));
   });
   if(!is_int_lit_val, {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -282,7 +280,7 @@ _evaluate_discriminant :: (
           )
         )
       )
-    );
+    ));
   });
   raw := match(
     disc_info.value(),
@@ -291,9 +289,9 @@ _evaluate_discriminant :: (
   );
   match(
     parse_raw_int(&raw),
-    .Some(n) => n,
+    .Some(n) => .Ok(n),
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -302,8 +300,7 @@ _evaluate_discriminant :: (
             )
           )
         )
-      );
-      i64(0)
+      ))
     }
   )
 });
@@ -316,13 +313,12 @@ evaluate_enum_type :: (
     env_in : &Environment,
     ctx : &mut EvalContext,
     is_atomic_rc : bool,
-    force_reference_semantics : bool,
-    exn : Exception
-  ) -> AstExpr
+    force_reference_semantics : bool
+  ) -> Result(AstExpr, AnyError)
 )({
   (env : Environment) = Rc.clone(env_in);
   if(!ast_expr_is_fn_call_of(expr, BK_ENUM, Option(usize).None), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -331,7 +327,7 @@ evaluate_enum_type :: (
           )
         )
       )
-    );
+    ));
   });
   // DECLARATION-STABLE id at module level (ctfe_depth == 0): every
   // re-evaluation GENERATION of the same declaration node shares one enum
@@ -458,7 +454,7 @@ evaluate_enum_type :: (
         variant_name_expr := match(eq_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
         discriminant_expr := match(eq_args.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr());
         if(!is_valid_variable_name(&variant_name_expr), {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -467,11 +463,11 @@ evaluate_enum_type :: (
                 )
               )
             )
-          );
+          ));
         });
         variant_name := ast_expr_text(&variant_name_expr).*.clone();
         if(_has_variant(&variant_names, variant_name.clone()), {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -480,9 +476,9 @@ evaluate_enum_type :: (
                 )
               )
             )
-          );
+          ));
         });
-        disc := _evaluate_discriminant(&discriminant_expr, &env, ctx, exn);
+        disc := try(_evaluate_discriminant(&discriminant_expr, &env, ctx));
         variant_names.push(variant_name.clone());
         variant_fields.push(no_types());
         variant_field_labels.push(no_labels());
@@ -499,7 +495,7 @@ evaluate_enum_type :: (
               ast_expr_is_fn_call_of(&enum_arg, "?=", Option(usize).Some(usize(2)))
           )
       ) => {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -508,7 +504,7 @@ evaluate_enum_type :: (
               )
             )
           )
-        );
+        ));
       },
       // ---------------------------------------------------------------
       // Plain atom variant (auto-assigned discriminant).
@@ -516,7 +512,7 @@ evaluate_enum_type :: (
       ast_expr_is_atom(&enum_arg) => {
         variant_name := ast_expr_text(&enum_arg).*.clone();
         if(!is_valid_variable_name(&enum_arg), {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -525,10 +521,10 @@ evaluate_enum_type :: (
                 )
               )
             )
-          );
+          ));
         });
         if(_has_variant(&variant_names, variant_name.clone()), {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -537,7 +533,7 @@ evaluate_enum_type :: (
                 )
               )
             )
-          );
+          ));
         });
         variant_names.push(variant_name.clone());
         variant_fields.push(no_types());
@@ -555,11 +551,11 @@ evaluate_enum_type :: (
           eq_args := _fn_call_args(&enum_arg);
           variant_expr = match(eq_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
           discriminant_expr := match(eq_args.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr());
-          d := _evaluate_discriminant(&discriminant_expr, &env, ctx, exn);
+          d := try(_evaluate_discriminant(&discriminant_expr, &env, ctx));
           custom_disc = Option(i64).Some(d);
         });
         if(ast_expr_is_fn_call_of(&variant_expr, ":", Option(usize).None), {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -568,11 +564,11 @@ evaluate_enum_type :: (
                 )
               )
             )
-          );
+          ));
         });
         if(!ast_expr_is_fn_call(&variant_expr) ||
           !is_valid_variable_name(_fn_call_func(&variant_expr)), {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -581,11 +577,11 @@ evaluate_enum_type :: (
                 )
               )
             )
-          );
+          ));
         });
         variant_name := ast_expr_text(_fn_call_func(&variant_expr)).*.clone();
         if(_has_variant(&variant_names, variant_name.clone()), {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -594,7 +590,7 @@ evaluate_enum_type :: (
                 )
               )
             )
-          );
+          ));
         });
         v_args := _fn_call_args(&variant_expr);
         v_field_types := ArrayList(TypeValue).new();
@@ -602,7 +598,7 @@ evaluate_enum_type :: (
         (j : usize) = usize(0);
         while(j < v_args.len(), {
           field_arg := match(v_args.get_cloned(j), .Some(a) => a, .None => make_err_expr());
-          result := evaluate_type_field(&field_arg, j, &env, ctx, "enum", exn);
+          result := try(evaluate_type_field(&field_arg, j, &env, ctx, "enum"));
           field := result.field.clone();
           // Check for duplicate labels in this variant.
           (dup_idx : usize) = usize(0);
@@ -621,7 +617,7 @@ evaluate_enum_type :: (
               match(arg_args.get_cloned(usize(0)), .Some(fe) => ast_expr_token(&fe), .None => ast_expr_token(&field_arg)),
               ast_expr_token(&field_arg)
             );
-            exn.throw(
+            return(.Err(
               dyn(
                 Box.new(
                   format_error_message(
@@ -630,10 +626,10 @@ evaluate_enum_type :: (
                   )
                 )
               )
-            );
+            ));
           });
           if(field.assigned_value.is_some(), {
-            exn.throw(
+            return(.Err(
               dyn(
                 Box.new(
                   format_error_message(
@@ -642,16 +638,16 @@ evaluate_enum_type :: (
                   )
                 )
               )
-            );
+            ));
           });
           // A reference enum outlives any one frame: no `ctl` handler in its
           // payload (the reference-struct rule, types/struct.yo).
           if((force_reference_semantics || is_atomic_rc) && type_is_control_bound(&field.ty), {
-            exn.throw(dyn(Box.new(format_error_message(ast_expr_token(&field_arg), control_bound_field_message(&field.label, &field.ty)))));
+            return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&field_arg), control_bound_field_message(&field.label, &field.ty))))));
           });
           // A variant's payload is stored by value (decision 49, E0619).
           if(!type_is_sized(&field.ty), {
-            exn.throw(dyn(Box.new(unsized_by_value_error(&field.ty, &`the payload \`${field.label}\``, &Option(String).None, &ast_expr_token(&field_arg)))));
+            return(.Err(dyn(Box.new(unsized_by_value_error(&field.ty, &`the payload \`${field.label}\``, &Option(String).None, &ast_expr_token(&field_arg))))));
           });
           v_field_types.push(Rc.clone(field.ty));
           v_field_labels.push(field.label.clone());
@@ -674,7 +670,7 @@ evaluate_enum_type :: (
       gadt_ret,
       .Some(gre) => {
         if(!ast_expr_is_fn_call_of(&gre, BF_RECUR, Option(usize).None), {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -683,18 +679,18 @@ evaluate_enum_type :: (
                 )
               )
             )
-          );
+          ));
         });
         recur_args := _fn_call_args(&gre);
         this_variant_args := ArrayList(TypeValue).new();
         (gi : usize) = usize(0);
         while(gi < recur_args.len(), {
           ra := match(recur_args.get_cloned(gi), .Some(a) => a, .None => make_err_expr());
-          evaluated_ra := evaluate_expression_raw(&ra, &env, ctx, exn);
+          evaluated_ra := try(evaluate_expression_raw(&ra, &env, ctx));
           ra_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_ra));
           ra_info := match(ra_info_opt, .Some(ii) => Rc.clone(ii), .None => new_expr_info(&env, Rc.new(TypeValueNode.Unit)));
           if(!is_type_value(&ra_info.value()), {
-            exn.throw(
+            return(.Err(
               dyn(
                 Box.new(
                   format_error_message(
@@ -703,7 +699,7 @@ evaluate_enum_type :: (
                   )
                 )
               )
-            );
+            ));
           });
           ra_ty := match(
             ra_info.value(),
@@ -812,7 +808,7 @@ evaluate_enum_type :: (
         ft := match(vfs.get(fi2), .Some(x) => x, .None => Rc.new(TypeValueNode.Unit));
         visited := ArrayList(String).new();
         if(_type_reaches_root_by_value(&ft, enum_id.clone(), shell_id.clone(), &mut visited), {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -821,7 +817,7 @@ evaluate_enum_type :: (
                 )
               )
             )
-          );
+          ));
         });
         fi2 = (fi2 + usize(1));
       });
@@ -936,7 +932,7 @@ evaluate_enum_type :: (
       va_i = (va_i + usize(1));
     });
     if(fields_have_incompatible_contexts(&va_all_fields), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -945,7 +941,7 @@ evaluate_enum_type :: (
             )
           )
         )
-      );
+      ));
     });
   };
   enum_val := create_type_value(&enum_ty);
@@ -956,6 +952,6 @@ evaluate_enum_type :: (
   // Annotate callee (expr.func) with the same info.
   callee_expr := _fn_call_func(expr);
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&callee_expr), &out_info);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_enum_type, _type_reaches_root_by_value);

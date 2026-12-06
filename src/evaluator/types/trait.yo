@@ -54,7 +54,7 @@ import("std/fmt");
 { type_to_string } :: import("../../types/string.yo");
 { format_error_message, format_eval_failure } :: import("../../error.yo");
 { is_valid_variable_name, check_where_clause_form, throw_if_bound_rhs_is_not_a_trait, is_bare_trait_type } :: import("../utils.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 { Token } :: import("../../token.yo");
 { evaluate_expression_raw, evaluate_expression_guarded } :: import("../exprs/expr.yo");
 { _add_where_clause_constraint, _trait_has_receiver, get_func_requires_exprs, get_func_ensures_exprs, get_func_return_label, SignatureSource, throw_bound_in_kind_slot } :: import("./function.yo");
@@ -110,15 +110,14 @@ _get_or_create_some_ty_for_trait :: (
     lhs_expr : &AstExpr,
     self_type : &TypeValue,
     env_mut : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> _SomeTyResolvedResult
+    ctx : &mut EvalContext
+  ) -> Result(_SomeTyResolvedResult, AnyError)
 )({
   // "Self" case
   if(ast_expr_is_atom(lhs_expr), {
     var_name := ast_expr_text(lhs_expr).*.clone();
     if(var_name == "Self", {
-      return(_SomeTyResolvedResult(Rc.clone(self_type), true));
+      return(.Ok(_SomeTyResolvedResult(Rc.clone(self_type), true)));
     });
     // Look up existing var in env
     existing_vars := get_variables_from_env(env_mut, &var_name);
@@ -127,7 +126,7 @@ _get_or_create_some_ty_for_trait :: (
         existing_vars.last_cloned(),
         .Some(v) => v,
         .None => {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -136,8 +135,7 @@ _get_or_create_some_ty_for_trait :: (
                 )
               )
             )
-          );
-          return(_SomeTyResolvedResult(Rc.new(TypeValueNode.Unit), false));
+          ))
         }
       );
       match(
@@ -147,7 +145,7 @@ _get_or_create_some_ty_for_trait :: (
             ev,
             Rc(.TypeVal(b)) => {
               if(is_some_type(&b), {
-                return(_SomeTyResolvedResult(Rc.clone(b), false));
+                return(.Ok(_SomeTyResolvedResult(Rc.clone(b), false)));
               });
             },
             _ => ()
@@ -159,7 +157,7 @@ _get_or_create_some_ty_for_trait :: (
     // Create a new SomeType
     top_frame := env_mut.frames_len();
     if(top_frame == usize(0), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -168,8 +166,7 @@ _get_or_create_some_ty_for_trait :: (
             )
           )
         )
-      );
-      return(_SomeTyResolvedResult(Rc.new(TypeValueNode.Unit), false));
+      ))
     });
     new_some_ty := t_some_t(&var_name, top_frame - usize(1));
     tv := create_type_value(&new_some_ty);
@@ -191,7 +188,7 @@ _get_or_create_some_ty_for_trait :: (
     lhs_info := new_expr_info(env_mut, type_of_type(&new_some_ty));
     lhs_info.set_value(.Some(tv));
     expr_info_table_set(&ctx.expr_info_table, ast_expr_id(lhs_expr), &lhs_info);
-    return(_SomeTyResolvedResult(new_some_ty, false));
+    return(.Ok(_SomeTyResolvedResult(new_some_ty, false)));
   });
   // Non-atom LHS: evaluate and extract SomeType. Use the *raw* evaluator
   // entry point so any throw propagates to the caller's `exn` instead of
@@ -199,14 +196,14 @@ _get_or_create_some_ty_for_trait :: (
   // retry path swallow failures with a local handler.
   old_self_type := ctx.self_type.clone();
   ctx.self_type = .Some(Rc.clone(self_type));
-  evaluated_lhs := evaluate_expression_raw(lhs_expr, env_mut, ctx, exn);
+  evaluated_lhs := try(evaluate_expression_raw(lhs_expr, env_mut, ctx));
   ctx.self_type = old_self_type;
   lhs_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_lhs));
   lhs_info := match(
     lhs_info_opt,
     .Some(i) => Rc.clone(i),
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -215,12 +212,11 @@ _get_or_create_some_ty_for_trait :: (
             )
           )
         )
-      );
-      new_expr_info(env_mut, Rc.new(TypeValueNode.Unit))
+      ))
     }
   );
   if(!is_type_value(&lhs_info.value()), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -229,7 +225,7 @@ _get_or_create_some_ty_for_trait :: (
           )
         )
       )
-    );
+    ));
   });
   env_adopt(&env_mut.*, &lhs_info.env());
   lhs_tv := match(
@@ -238,7 +234,7 @@ _get_or_create_some_ty_for_trait :: (
     .None => Rc.new(TypeValueNode.Unit)
   );
   if(!is_some_type(&lhs_tv), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -247,9 +243,9 @@ _get_or_create_some_ty_for_trait :: (
           )
         )
       )
-    );
+    ));
   });
-  _SomeTyResolvedResult(lhs_tv, false)
+  .Ok(_SomeTyResolvedResult(lhs_tv, false))
 });
 /// Check whether a where-clause LHS expression is a property access of the
 /// form `Self.X` (or any other compound expression that the evaluator
@@ -280,9 +276,8 @@ _apply_single_constraint_for_trait :: (
     self_type : &TypeValue,
     trait_ty : &TypeValue,
     env_mut : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> bool
+    ctx : &mut EvalContext
+  ) -> Result(bool, AnyError)
 )({
   // Check if negated
   (is_negated : bool) = false;
@@ -298,31 +293,31 @@ _apply_single_constraint_for_trait :: (
   // Resolve LHS (use outer exn — hard failure).
   // The given/using soft-failure pattern generates incomplete C calls.
   (resolved_opt : Option(_SomeTyResolvedResult)) = Option(_SomeTyResolvedResult).None;
-  resolved := _get_or_create_some_ty_for_trait(lhs_expr, self_type, env_mut, ctx, exn);
+  resolved := try(_get_or_create_some_ty_for_trait(lhs_expr, self_type, env_mut, ctx));
   resolved_opt = .Some(resolved);
   res := match(
     resolved_opt,
     .Some(r) => r.clone(),
     .None => {
-      return(false);
+      return(.Ok(false));
     }
   );
   // Evaluate trait expression (use outer exn — hard failure).
   (trait_ty2 : TypeValue) = Rc.new(TypeValueNode.Unit);
   old_self_type := ctx.self_type.clone();
   ctx.self_type = .Some(Rc.clone(self_type));
-  evaluated_te := evaluate_expression_raw(&unwrapped_te, env_mut, ctx, exn);
+  evaluated_te := try(evaluate_expression_raw(&unwrapped_te, env_mut, ctx));
   ctx.self_type = old_self_type;
   te_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_te));
   te_info := match(
     te_info_opt,
     .Some(i) => Rc.clone(i),
     .None => {
-      return(false);
+      return(.Ok(false));
     }
   );
   if(!is_type_value(&te_info.value()), {
-    return(false);
+    return(.Ok(false));
   });
   env_adopt(&env_mut.*, &te_info.env());
   trait_ty2 = match(
@@ -333,10 +328,10 @@ _apply_single_constraint_for_trait :: (
   if(!is_trait_type(&trait_ty2), {
     // Hard error — we got a value but it's not a trait
     // (soft failure is only for eval errors, not type errors)
-    return(false);
+    return(.Ok(false));
   });
   if(_trait_has_receiver(&trait_ty2), {
-    return(false);
+    return(.Ok(false));
   });
   // If this is the Self type, record constraint on the trait type's self_constraints
   if(res.is_self, {
@@ -357,7 +352,7 @@ _apply_single_constraint_for_trait :: (
   });
   // Add constraint to SomeT's required/negative trait lists
   _add_where_clause_constraint(&res.some_ty, &trait_ty2, is_negated);
-  true
+  .Ok(true)
 });
 // ---------------------------------------------------------------------------
 // _parse_trait_where_clauses
@@ -371,9 +366,8 @@ _parse_trait_where_clauses :: (
     trait_ty : &TypeValue,
     collect_pending : bool,
     env_mut : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> ArrayList(_PendingTraitConstraint)
+    ctx : &mut EvalContext
+  ) -> Result(ArrayList(_PendingTraitConstraint), AnyError)
 )({
   pending_traits := ArrayList(_PendingTraitConstraint).new();
   (ci : usize) = usize(0);
@@ -388,7 +382,7 @@ _parse_trait_where_clauses :: (
     );
     ci = (ci + usize(1));
     if(!ast_expr_is_fn_call_of(&constraint_expr, "<:", .Some(usize(2))), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -397,7 +391,7 @@ _parse_trait_where_clauses :: (
             )
           )
         )
-      );
+      ));
     });
     c_args := _fn_call_args(&constraint_expr);
     lhs_expr := match(c_args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
@@ -414,7 +408,7 @@ _parse_trait_where_clauses :: (
       pending_traits.push(_PendingTraitConstraint(lhs_expr, rhs_expr, constraint_expr));
       continue;
     });
-    resolved := _get_or_create_some_ty_for_trait(&lhs_expr, self_type, env_mut, ctx, exn);
+    resolved := try(_get_or_create_some_ty_for_trait(&lhs_expr, self_type, env_mut, ctx));
     res := resolved;
     // Collect RHS trait exprs (single or tuple)
     rhs_trait_exprs := ArrayList(AstExpr).new();
@@ -452,7 +446,7 @@ _parse_trait_where_clauses :: (
       old_self_trait_type := ctx.self_trait_type.clone();
       ctx.self_type = .Some(Rc.clone(self_type));
       ctx.self_trait_type = .Some(Rc.clone(trait_ty));
-      evaluated_te := evaluate_expression_raw(&unwrapped_te, env_mut, ctx, exn);
+      evaluated_te := try(evaluate_expression_raw(&unwrapped_te, env_mut, ctx));
       ctx.self_type = old_self_type;
       ctx.self_trait_type = old_self_trait_type;
       te_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_te));
@@ -464,7 +458,7 @@ _parse_trait_where_clauses :: (
             pending_traits.push(_PendingTraitConstraint(Rc.clone(lhs_expr), trait_expr_item, Rc.clone(constraint_expr)));
             continue;
           }, {
-            exn.throw(
+            return(.Err(
               dyn(
                 Box.new(
                   format_error_message(
@@ -473,18 +467,18 @@ _parse_trait_where_clauses :: (
                   )
                 )
               )
-            );
+            ));
           });
           new_expr_info(env_mut, Rc.new(TypeValueNode.Unit))
         }
       );
-      throw_if_bound_rhs_is_not_a_trait(&unwrapped_te, &te_info.value(), &te_info.ty(), &ast_expr_to_string(&lhs_expr), exn);
+      try(throw_if_bound_rhs_is_not_a_trait(&unwrapped_te, &te_info.value(), &te_info.ty(), &ast_expr_to_string(&lhs_expr)));
       if(!is_type_value(&te_info.value()), {
         if(collect_pending, {
           pending_traits.push(_PendingTraitConstraint(Rc.clone(lhs_expr), trait_expr_item, Rc.clone(constraint_expr)));
           continue;
         }, {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -493,7 +487,7 @@ _parse_trait_where_clauses :: (
                 )
               )
             )
-          );
+          ));
         });
       });
       env_adopt(&env_mut.*, &te_info.env());
@@ -503,7 +497,7 @@ _parse_trait_where_clauses :: (
         .None => Rc.new(TypeValueNode.Unit)
       );
       if(!is_trait_type(&trait_ty2), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -512,10 +506,10 @@ _parse_trait_where_clauses :: (
               )
             )
           )
-        );
+        ));
       });
       if(_trait_has_receiver(&trait_ty2), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -524,7 +518,7 @@ _parse_trait_where_clauses :: (
               )
             )
           )
-        );
+        ));
       });
       // If LHS is Self, record constraint on the trait type
       if(res.is_self, {
@@ -547,7 +541,7 @@ _parse_trait_where_clauses :: (
       _add_where_clause_constraint(&res.some_ty, &trait_ty2, is_neg);
     });
   });
-  pending_traits
+  .Ok(pending_traits)
 });
 /// Apply a list of where-clause constraints but swallow any throws.
 /// Used by the trait-body retry pass so a failed associated-type
@@ -568,18 +562,15 @@ _drop_where_constraint_failures :: (
     ctx : &mut EvalContext
   ) -> unit
 )({
-  retry_exn := Exception(
-    throw : (_err -> unwind(()))
-  );
-  _parse_trait_where_clauses(
+  
+  match(_parse_trait_where_clauses(
     retry_list,
     self_type,
     trait_ty,
     false,
     env_mut,
-    ctx,
-    retry_exn
-  );
+    ctx
+  ), .Ok(v) => v, .Err(_err) => return(()));
 });
 // ---------------------------------------------------------------------------
 // _evaluate_trait_field
@@ -597,9 +588,8 @@ _evaluate_trait_field :: (
     expected_trait_type_opt : &Option(TypeValue),
     env_mut : &Environment,
     ctx : &mut EvalContext,
-    is_for_evaluating_trait_ty : bool,
-    exn : Exception
-  ) -> _TraitFieldResult
+    is_for_evaluating_trait_ty : bool
+  ) -> Result(_TraitFieldResult, AnyError)
 )({
   // Phase 1: detect `?=` outer wrapper
   (default_value_expr_opt : Option(AstExpr)) = Option(AstExpr).None;
@@ -615,7 +605,7 @@ _evaluate_trait_field :: (
     ast_expr_is_fn_call_of(&expr_inner, BK_INIT_ASSIGN, .Some(usize(2))) ||
       ast_expr_is_fn_call_of(&expr_inner, BK_CONST, .Some(usize(2))), {
     if(ast_expr_is_fn_call_of(&expr_inner, BK_CONST, .Some(usize(2))), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -624,7 +614,7 @@ _evaluate_trait_field :: (
             )
           )
         )
-      );
+      ));
     });
     av_args := _fn_call_args(&expr_inner);
     assigned_value_expr_opt = .Some(match(av_args.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr()));
@@ -632,7 +622,7 @@ _evaluate_trait_field :: (
   });
   // Cannot have both default and assigned
   if(default_value_expr_opt.is_some() && assigned_value_expr_opt.is_some(), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -641,7 +631,7 @@ _evaluate_trait_field :: (
           )
         )
       )
-    );
+    ));
   });
   // Phase 3: parse label and type expr
   (label_str : String) = String.from("");
@@ -654,7 +644,7 @@ _evaluate_trait_field :: (
     rhs_type_expr := match(colon_args.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr());
     // `comptime(label) : Type` is forbidden in traits
     if(ast_expr_is_fn_call_of(&lhs_label_expr, BK_COMPTIME, .Some(usize(1))), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -663,10 +653,10 @@ _evaluate_trait_field :: (
             )
           )
         )
-      );
+      ));
     });
     if(!ast_expr_is_atom(&lhs_label_expr) && !is_valid_variable_name(&lhs_label_expr), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -675,7 +665,7 @@ _evaluate_trait_field :: (
             )
           )
         )
-      );
+      ));
     });
     label_str = ast_expr_text(&lhs_label_expr).*.clone();
     label_expr_opt = .Some(lhs_label_expr);
@@ -683,7 +673,7 @@ _evaluate_trait_field :: (
   }, {
     // No colon — check for `comptime(x)` form (forbidden)
     if(ast_expr_is_fn_call_of(&expr_inner, BK_COMPTIME, .Some(usize(1))), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -692,11 +682,11 @@ _evaluate_trait_field :: (
             )
           )
         )
-      );
+      ));
     });
     // Must have default or assigned for no-colon form; e.g. `Output ?= Self`
     if(default_value_expr_opt.is_none() && assigned_value_expr_opt.is_none(), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -705,11 +695,11 @@ _evaluate_trait_field :: (
             )
           )
         )
-      );
+      ));
     });
     // The expr_inner itself is the label
     if(!is_valid_variable_name(&expr_inner), {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -718,7 +708,7 @@ _evaluate_trait_field :: (
             )
           )
         )
-      );
+      ));
     });
     label_str = ast_expr_text(&expr_inner).*.clone();
     label_expr_opt = .Some(expr_inner);
@@ -775,7 +765,7 @@ _evaluate_trait_field :: (
       // `-> &mut T` inout-return ban in evaluate_function_type). The
       // swallowing non-raw form ate that throw, so `comptime_expect_error` on a
       // `trait(... m : (fn(...) -> &mut T))` saw success (tests/ref_return_ban).
-      evaluated_te := evaluate_expression_raw(&type_expr, env_mut, ctx, exn);
+      evaluated_te := try(evaluate_expression_raw(&type_expr, env_mut, ctx));
       ctx.expected_type = old_expected_type.clone();
       ctx.self_type = old_self_type;
       ctx.self_trait_type = old_self_trait_type;
@@ -783,7 +773,7 @@ _evaluate_trait_field :: (
       te_info := match(te_info_opt, .Some(i) => Rc.clone(i), .None => new_expr_info(env_mut, Rc.new(TypeValueNode.Unit)));
       env_adopt(&env_mut.*, &te_info.env());
       if(!is_type_value(&te_info.value()), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -792,7 +782,7 @@ _evaluate_trait_field :: (
               )
             )
           )
-        );
+        ));
       });
       ty := match(
         te_info.value(),
@@ -853,14 +843,14 @@ _evaluate_trait_field :: (
       ctx.expected_type = old_expected_type.clone();
       ctx.self_type = old_self_type;
       ctx.self_trait_type = old_self_trait_type;
-      match(evaluated_av_gerr, .Some(evaluated_av_ge) => exn.throw(evaluated_av_ge), .None => ());
+      match(evaluated_av_gerr, .Some(evaluated_av_ge) => return(.Err(evaluated_av_ge)), .None => ());
       evaluated_av := match(evaluated_av_gout.get_cloned(usize(0)), .Some(evaluated_av_g) => evaluated_av_g, .None => make_err_expr());
       av_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_av));
       av_info := match(
         av_info_opt,
         .Some(i) => Rc.clone(i),
         .None => {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_eval_failure(
@@ -869,8 +859,7 @@ _evaluate_trait_field :: (
                 )
               )
             )
-          );
-          new_expr_info(env_mut, Rc.new(TypeValueNode.Unit))
+          ))
         }
       );
       env_adopt(&env_mut.*, &av_info.env());
@@ -878,7 +867,7 @@ _evaluate_trait_field :: (
         av_info.value(),
         .Some(v) => v,
         .None => {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -887,8 +876,7 @@ _evaluate_trait_field :: (
                 )
               )
             )
-          );
-          Rc.new(EvalValueNode.UnitVal)
+          ))
         }
       );
       // Validate type compatibility if expected type is set
@@ -897,7 +885,7 @@ _evaluate_trait_field :: (
         field_expected_ty_opt,
         .Some(fet) => {
           if(!are_types_compatible(&av_ty, &fet), {
-            exn.throw(
+            return(.Err(
               dyn(
                 Box.new(
                   format_error_message(
@@ -906,7 +894,7 @@ _evaluate_trait_field :: (
                   )
                 )
               )
-            );
+            ));
           });
           field_ty_opt = .Some(Rc.clone(fet));
         },
@@ -947,14 +935,14 @@ _evaluate_trait_field :: (
       ctx.expected_type = old_expected_type.clone();
       ctx.self_type = old_self_type;
       ctx.self_trait_type = old_self_trait_type;
-      match(evaluated_dv_gerr, .Some(evaluated_dv_ge) => exn.throw(evaluated_dv_ge), .None => ());
+      match(evaluated_dv_gerr, .Some(evaluated_dv_ge) => return(.Err(evaluated_dv_ge)), .None => ());
       evaluated_dv := match(evaluated_dv_gout.get_cloned(usize(0)), .Some(evaluated_dv_g) => evaluated_dv_g, .None => make_err_expr());
       dv_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_dv));
       dv_info := match(
         dv_info_opt,
         .Some(i) => Rc.clone(i),
         .None => {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_eval_failure(
@@ -963,8 +951,7 @@ _evaluate_trait_field :: (
                 )
               )
             )
-          );
-          new_expr_info(env_mut, Rc.new(TypeValueNode.Unit))
+          ))
         }
       );
       env_adopt(&env_mut.*, &dv_info.env());
@@ -972,7 +959,7 @@ _evaluate_trait_field :: (
         dv_info.value(),
         .Some(v) => v,
         .None => {
-          exn.throw(
+          return(.Err(
             dyn(
               Box.new(
                 format_error_message(
@@ -981,8 +968,7 @@ _evaluate_trait_field :: (
                 )
               )
             )
-          );
-          Rc.new(EvalValueNode.UnitVal)
+          ))
         }
       );
       // Validate type compatibility
@@ -991,7 +977,7 @@ _evaluate_trait_field :: (
         field_expected_ty_opt,
         .Some(fet) => {
           if(!are_types_compatible(&dv_ty, &fet), {
-            exn.throw(
+            return(.Err(
               dyn(
                 Box.new(
                   format_error_message(
@@ -1000,7 +986,7 @@ _evaluate_trait_field :: (
                   )
                 )
               )
-            );
+            ));
           });
           field_ty_opt = .Some(Rc.clone(fet));
         },
@@ -1017,7 +1003,7 @@ _evaluate_trait_field :: (
     field_ty_opt,
     .Some(ft) => Rc.clone(ft),
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -1026,8 +1012,7 @@ _evaluate_trait_field :: (
             )
           )
         )
-      );
-      Rc.new(TypeValueNode.Unit)
+      ))
     }
   );
   // Set expr info on label_expr
@@ -1085,13 +1070,13 @@ _evaluate_trait_field :: (
       });
     });
   });
-  _TraitFieldResult(
+  .Ok(_TraitFieldResult(
     label_str,
     field_ty,
     assoc_some_ty_opt,
     assigned_val_opt,
     default_val_opt
-  )
+  ))
 });
 // ---------------------------------------------------------------------------
 // evaluate_trait_type
@@ -1101,12 +1086,11 @@ evaluate_trait_type :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   if(!ast_expr_is_fn_call_of(expr, BK_TRAIT, .None), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -1115,7 +1099,7 @@ evaluate_trait_type :: (
           )
         )
       )
-    );
+    ));
   });
   (env_mut : Environment) = Rc.clone(env);
   // Extract trait name from context if available
@@ -1159,7 +1143,7 @@ evaluate_trait_type :: (
     if(ast_expr_is_fn_call_of(&last_arg, BK_WHERE, .None), {
       w_args := _fn_call_args(&last_arg);
       if(w_args.len() == usize(0), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -1168,9 +1152,9 @@ evaluate_trait_type :: (
               )
             )
           )
-        );
+        ));
       });
-      check_where_clause_form(&last_arg, exn);
+      try(check_where_clause_form(&last_arg));
       where_clause_exprs_opt = .Some(w_args);
     });
   });
@@ -1184,15 +1168,14 @@ evaluate_trait_type :: (
         old_self_trait_type := ctx.self_trait_type.clone();
         ctx.self_type = .Some(Rc.clone(self_type));
         ctx.self_trait_type = .Some(Rc.clone(trait_ty));
-        pending_constraints = _parse_trait_where_clauses(
+        pending_constraints = try(_parse_trait_where_clauses(
           &wce,
           &self_type,
           &trait_ty,
           true,
           &env_mut,
-          ctx,
-          exn
-        );
+          ctx
+        ));
         ctx.self_type = old_self_type;
         ctx.self_trait_type = old_self_trait_type;
       });
@@ -1207,7 +1190,7 @@ evaluate_trait_type :: (
     i = (i + usize(1));
     if(ast_expr_is_fn_call_of(&arg, BK_WHERE, .None), {
       if(i != args.len(), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -1216,7 +1199,7 @@ evaluate_trait_type :: (
               )
             )
           )
-        );
+        ));
       });
       continue;
     });
@@ -1230,7 +1213,7 @@ evaluate_trait_type :: (
       ),
       .None => Option(TypeValue).None
     );
-    field_result := _evaluate_trait_field(
+    field_result := try(_evaluate_trait_field(
       &arg,
       field_index,
       &self_type,
@@ -1238,9 +1221,8 @@ evaluate_trait_type :: (
       &expected_trait_type_opt,
       &env_mut,
       ctx,
-      true,
-      exn
-    );
+      true
+    ));
     field_index = (field_index + usize(1));
     // `trait(Item : Tr, ...)` (VERDICTS-84 §4, E0624): an associated type's
     // kind is `Type`, and a bound on it is the trait's `where(Self.Item <: Tr)`.
@@ -1248,16 +1230,15 @@ evaluate_trait_type :: (
       at_rhs := _fn_call_args(&arg)(usize(1)).clone();
       at_label := `Self.${field_result.label}`;
       at_text := ast_expr_to_string(&at_rhs);
-      throw_bound_in_kind_slot(
+      try(throw_bound_in_kind_slot(
         &`An associated type is declared \`${field_result.label} : Type\`, and a bound on it is written in the trait's \`where(${at_label} <: ${at_text})\`.`,
         &ast_expr_first_token(&at_rhs),
         &ast_expr_token(&arg),
         &at_label,
         &field_result.label,
         &at_rhs,
-        &SignatureSource(head : Option(Token).Some(ast_expr_token(expr)), params : args.clone()),
-        exn
-      );
+        &SignatureSource(head : Option(Token).Some(ast_expr_token(expr)), params : args.clone())
+      ));
     });
     // Record a `?=` default method value so a type implementing this trait
     // WITHOUT overriding the method can fall back to it (TraitT itself stores no
@@ -1272,7 +1253,7 @@ evaluate_trait_type :: (
     dup_label := field_result.label.clone();
     is_duplicate := trait_body.*.with({ dup_label }(b) => b.field_labels.contains(&dup_label));
     if(is_duplicate, {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -1281,7 +1262,7 @@ evaluate_trait_type :: (
             )
           )
         )
-      );
+      ));
     });
     member_label := field_result.label.clone();
     member_ty := Rc.clone(field_result.ty);
@@ -1419,7 +1400,7 @@ evaluate_trait_type :: (
                   Rc(.SomeT(id : _, name : vf_mn)) => vf_mn.clone(),
                   _ => type_to_string(&vf_missing)
                 );
-                exn.throw(
+                return(.Err(
                   dyn(
                     Box.new(
                       format_error_message(
@@ -1428,7 +1409,7 @@ evaluate_trait_type :: (
                       )
                     )
                   )
-                );
+                ));
               },
               .None => ()
             );
@@ -1454,6 +1435,6 @@ evaluate_trait_type :: (
     },
     Rc(.Atom(_, _)) => ()
   );
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_trait_type);

@@ -24,7 +24,7 @@ pragma(Pragma.AllowUnsafe);
 { t_unit } :: import("../../types/creators.yo");
 { format_error_message } :: import("../../error.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ Exception } :: import("std/error");
+{ AnyError, Exception } :: import("std/error");
 { RefCell } :: import("std/sync/refcell");
 /// Global registry: trait name → derive rule FuncVal EvalValue, stored
 /// globally because types are immutable enums.
@@ -68,9 +68,8 @@ evaluate_derive_rule :: (
   fn(
     expr : &AstExpr,
     env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )({
   tok := ast_expr_token(expr);
   // Extract args[0] (trait constructor) and args[1] (derive function).
@@ -80,7 +79,7 @@ evaluate_derive_rule :: (
     Rc(.Atom(_, _)) => ArrayList(AstExpr).new()
   );
   if(args.len() < usize(2), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -89,7 +88,7 @@ evaluate_derive_rule :: (
           )
         )
       )
-    );
+    ));
   });
   trait_arg_expr := match(args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr());
   derive_fn_expr := match(args.get_cloned(usize(1)), .Some(a) => a, .None => make_err_expr());
@@ -99,7 +98,7 @@ evaluate_derive_rule :: (
     key_opt,
     .Some(k) => k,
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -108,18 +107,17 @@ evaluate_derive_rule :: (
             )
           )
         )
-      );
-      String.from("")
+      ))
     }
   );
   // Evaluate the derive function argument.
-  evaled_derive_fn := evaluate_expression_raw(&derive_fn_expr, env, ctx, exn);
+  evaled_derive_fn := try(evaluate_expression_raw(&derive_fn_expr, env, ctx));
   derive_fn_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaled_derive_fn));
   derive_fn_info := match(
     derive_fn_info_opt,
     .Some(i) => Rc.clone(i),
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -128,15 +126,14 @@ evaluate_derive_rule :: (
             )
           )
         )
-      );
-      new_expr_info(env, t_unit())
+      ))
     }
   );
   derive_fn_val := match(
     derive_fn_info.value(),
     .Some(v) => v,
     .None => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -145,12 +142,11 @@ evaluate_derive_rule :: (
             )
           )
         )
-      );
-      Rc.new(EvalValueNode.UnitVal)
+      ))
     }
   );
   if(!is_func_val(&derive_fn_val), {
-    exn.throw(
+    return(.Err(
       dyn(
         Box.new(
           format_error_message(
@@ -159,7 +155,7 @@ evaluate_derive_rule :: (
           )
         )
       )
-    );
+    ));
   });
   // Store in the global registry (value + Func type).
   // Owned key/value per sink callback (`with_mut`'s callback).
@@ -171,7 +167,7 @@ evaluate_derive_rule :: (
   out := new_expr_info(env, t_unit());
   out.set_value(Option(EvalValue).Some(Rc.new(EvalValueNode.UnitVal)));
   expr_info_table_set(&ctx.expr_info_table, ast_expr_id(expr), &out);
-  Rc.clone(expr.*)
+  .Ok(Rc.clone(expr.*))
 });
 export(evaluate_derive_rule);
 export(extract_derive_key, get_derive_rule, get_derive_rule_type);

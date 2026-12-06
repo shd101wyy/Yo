@@ -136,7 +136,7 @@ _c_len_3 :: (fn(xs : &ArrayList(PendingDefEval)) -> usize)(xs.len());
 /// measure is the `decreases(M1, M2, ...)` call itself (see the signature
 /// parser): each component is evaluated for its ExprInfo and the call node
 /// is kept, so the verifier reads the components back.
-_evaluated_measure_for_verify :: (fn(dm : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)(
+_evaluated_measure_for_verify :: (fn(dm : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))(
   cond(
     ast_expr_is_fn_call_of(dm, BF_DECREASES, Option(usize).None) => {
       match(
@@ -144,15 +144,15 @@ _evaluated_measure_for_verify :: (fn(dm : &AstExpr, env : &Environment, ctx : &m
         Rc(.FnCall(_, _, Rc(comps), _, _)) => {
           (mci : usize) = usize(0);
           while(mci < comps.len(), {
-            _ := evaluated_for_verify(comps.get_cloned(mci).unwrap(), env, ctx, exn);
+            _ := try(evaluated_for_verify(comps.get_cloned(mci).unwrap(), env, ctx));
             mci = (mci + usize(1));
           });
         },
         Rc(.Atom(_, _)) => ()
       );
-      Rc.clone(dm.*)
+      .Ok(Rc.clone(dm.*))
     },
-    true => evaluated_for_verify(dm, env, ctx, exn)
+    true => .Ok(try(evaluated_for_verify(dm, env, ctx)))
   )
 );
 // V6 task 2: the per-clause predicate-evaluation swallow flag (the
@@ -208,15 +208,11 @@ _soft_evaluated_for_verify :: (
 _soft_evaluated_for_verify_inner :: (
   fn(p : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Option(AstExpr)
 )({
-  soft_exn := Exception(
-    throw : (
-      _err -> {
+  
+  Option(AstExpr).Some(match(evaluated_for_verify(p, env, ctx), .Ok(v) => v, .Err(_err) => {
         _flag_pred_eval_failed(_err.*.to_string());
-        unwind(Option(AstExpr).None);
-      }
-    )
-  );
-  Option(AstExpr).Some(evaluated_for_verify(p, env, ctx, soft_exn))
+        return(Option(AstExpr).None);
+      }))
 });
 /// E0602 text for a body whose type misses a trait of its `Impl(...)` result.
 _impl_result_unmet_message :: (fn(body_ty : &TypeValue, trait_ty : &TypeValue, result_ty : &TypeValue) -> String)(
@@ -393,18 +389,7 @@ _trial_eval_fn_body :: (
     dbg_tok := ast_expr_token(body);
     eprintln(`[trial] ${dbg_tok.*.module_path.*}:${dbg_tok.*.row.to_string()}:${dbg_tok.*.column.to_string()}`);
   });
-  inner_exn := Exception(
-    throw : (
-      _err -> {
-        if(debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {
-          eprintln(`[swallow] ${_err.*.to_string()}`);
-        });
-        _flag_trial_swallow(_err.*.to_string());
-        _flag_trial_swallow_diags(&_err);
-        unwind(());
-      }
-    )
-  );
+  
   // Route the body through evaluate_begin_expression DIRECTLY — with the
   // function-body-begin-block flag set — for
   // EVERY body shape (a non-begin body is wrapped into
@@ -420,7 +405,14 @@ _trial_eval_fn_body :: (
   // no drops at all. Matches the closure path (closure-type.yo:255), which
   // already calls evaluate_begin_expression directly. See
   // issues/fixed/yo-self-tail-expression-arg-temp-drop-missing.md.
-  evaluated := evaluate_begin_expression(body, env, ctx, ArrayList(Variable).new(), true, inner_exn);
+  evaluated := match(evaluate_begin_expression(body, env, ctx, ArrayList(Variable).new(), true), .Ok(v) => v, .Err(_err) => {
+        if(debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {
+          eprintln(`[swallow] ${_err.*.to_string()}`);
+        });
+        _flag_trial_swallow(_err.*.to_string());
+        _flag_trial_swallow_diags(&_err);
+        return(());
+      });
   out.push(evaluated);
 });
 /// The env value for a TYPE-kinded binder — a `comptime(T) : Type` parameter or
@@ -536,13 +528,13 @@ _ctor_binder_some_ids :: (
 });
 /// Record a type constructor's PHANTOM positions from its definition-time
 /// `prepare_callsite_contracts` over each evaluated contract clause.
-_stash_clause_callsite_contracts :: (fn(clauses : &ArrayList(AstExpr), env : &Environment, ctx : &mut EvalContext, exn : Exception) -> unit)({
+_stash_clause_callsite_contracts :: (fn(clauses : &ArrayList(AstExpr), env : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError))({
   (i : usize) = usize(0);
   while(i < clauses.len(), {
-    match(clauses.get_cloned(i), .Some(c) => prepare_callsite_contracts(&c, env, ctx, exn), .None => ());
+    match(clauses.get_cloned(i), .Some(c) => try(prepare_callsite_contracts(&c, env, ctx)), .None => ());
     i = (i + usize(1));
   });
-});
+ .Ok(()) });
 /// trial (types/creators.yo `g_ctor_phantom_positions`). The trial evaluated
 /// the body with each type binder bound to the SomeT in `binder_ids`; when the
 /// body is an enum, a position is phantom when its SomeT occurs in none of
@@ -1246,8 +1238,8 @@ register_rerun_pending_def_evals :: (fn() -> unit)({
   set_evaluate_fn_body_fn(_evaluate_as_fn_body);
 });
 /// `call_evaluate_fn_body`'s implementation (evaluator/context.yo).
-_evaluate_as_fn_body :: (fn(body : &AstExpr, env : &Environment, ctx : &mut EvalContext, exn : Exception) -> AstExpr)(
-  evaluate_begin_expression(body, env, ctx, ArrayList(Variable).new(), true, exn)
+_evaluate_as_fn_body :: (fn(body : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Result(AstExpr, AnyError))(
+  .Ok(try(evaluate_begin_expression(body, env, ctx, ArrayList(Variable).new(), true)))
 );
 /// Register a function body expression against a function type, producing a
 /// typed `FuncVal`.
@@ -1270,9 +1262,8 @@ try_to_implement_function_by_function_type :: (
     expr : &AstExpr,
     function_type : &TypeValue,
     caller_env : &Environment,
-    ctx : &mut EvalContext,
-    exn : Exception
-  ) -> AstExpr
+    ctx : &mut EvalContext
+  ) -> Result(AstExpr, AnyError)
 )(
   match(
     function_type,
@@ -1303,7 +1294,7 @@ try_to_implement_function_by_function_type :: (
       // (`Impl(Future(...))`) results pass. The `->`/`=>` literal path has
       // the same check (values/anonymous-function.yo).
       if(!(__fm2.*.*.is_control) && !in_derive_impl() && type_is_control_bound(&result_box), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -1314,12 +1305,12 @@ Result type: ${type_to_string(&result_box)}`
               )
             )
           )
-        );
+        ));
       });
       // Decision 43 step 3, N2a: a run-time function whose parameter or
       // result holds a reference outside a `&T` slot would hold a value no
       // build makes yet. The `->`/`=>` literal path has the same check.
-      reject_origin_carrying_signature(function_type, &tok, exn);
+      try(reject_origin_carrying_signature(function_type, &tok));
       // Extract the function body from args[0] of the outer call expression.
       // D6: the argument list is read where it is bound (inside each arm) —
       // the ArrayList handle never escapes the match as a copy.
@@ -1329,7 +1320,7 @@ Result type: ${type_to_string(&result_box)}`
         Rc(.Atom(_, _)) => usize(0)
       );
       if(body_arg_len != usize(1), {
-        exn.throw(
+        return(.Err(
           dyn(
             Box.new(
               format_error_message(
@@ -1338,7 +1329,7 @@ Result type: ${type_to_string(&result_box)}`
               )
             )
           )
-        );
+        ));
       });
       body_expr_unprojected := match(
         expr,
@@ -1359,7 +1350,7 @@ Result type: ${type_to_string(&result_box)}`
         match(
           proj_mismatches.get_cloned(usize(0)),
           .Some(mt) => {
-            exn.throw(
+            return(.Err(
               dyn(
                 Box.new(
                   format_error_message(
@@ -1372,7 +1363,7 @@ Result type: ${type_to_string(&result_box)}`
                   )
                 )
               )
-            );
+            ));
           },
           .None => ()
         );
@@ -1408,7 +1399,7 @@ Result type: ${type_to_string(&result_box)}`
       });
       // ERRORS_AS_VALUES E-0b: an `ensures` is a claim about every exit, and
       // a handler that unwinds out of this function exits it unchecked.
-      reject_ensures_on_unwinding_installer(&body_expr_raw, &ck_ensures, exn);
+      try(reject_ensures_on_unwinding_installer(&body_expr_raw, &ck_ensures));
       body_expr := wrap_function_body_with_contracts(
         &body_expr_raw,
         &ck_requires,
@@ -1787,7 +1778,7 @@ Result type: ${type_to_string(&result_box)}`
                     _pred_soft_fail = true;
                   });
                 }, {
-                  evd_reqs.push(evaluated_for_verify(rp.clone(), &pred_env, ctx, exn));
+                  evd_reqs.push(try(evaluated_for_verify(rp.clone(), &pred_env, ctx)));
                 });
               },
               .None => ()
@@ -1813,7 +1804,7 @@ Result type: ${type_to_string(&result_box)}`
                     _pred_soft_fail = true;
                   });
                 }, {
-                  evd_enss.push(evaluated_for_verify(ep.clone(), &pred_env, ctx, exn));
+                  evd_enss.push(try(evaluated_for_verify(ep.clone(), &pred_env, ctx)));
                 });
               },
               .None => ()
@@ -1829,8 +1820,8 @@ Result type: ${type_to_string(&result_box)}`
           // deferred (generic) fn's clauses are soft-evaluated and may be
           // hollow; its call sites are stashed per instance instead.
           if(!should_defer_ft, {
-            _stash_clause_callsite_contracts(&evd_reqs, &pred_env, ctx, exn);
-            _stash_clause_callsite_contracts(&evd_enss, &pred_env, ctx, exn);
+            try(_stash_clause_callsite_contracts(&evd_reqs, &pred_env, ctx));
+            try(_stash_clause_callsite_contracts(&evd_enss, &pred_env, ctx));
           });
           // V6 task 2: the DIAGNOSTIC TRIAL of the deferred (generic)
           // body — evaluate it once with the parameters bound to unknowns
@@ -1857,7 +1848,7 @@ Result type: ${type_to_string(&result_box)}`
               ensures_exprs : evd_enss,
               decreases_expr : match(
                 get_func_decreases_expr(fn_val_id.clone()),
-                .Some(dm) => Option(AstExpr).Some(_evaluated_measure_for_verify(dm.clone(), &pred_env, ctx, exn)),
+                .Some(dm) => Option(AstExpr).Some(try(_evaluated_measure_for_verify(dm.clone(), &pred_env, ctx))),
                 .None => Option(AstExpr).None
               ),
               return_label : get_func_return_label(fn_val_id.clone()),
@@ -2077,7 +2068,7 @@ Result type: ${type_to_string(&result_box)}`
           // stashing.
           __cs_trial_failed := (_trial_swallow_pending() && (flow_out.len() == usize(0)));
           if(_is_verify_target(&tok.*.module_path.*) && ((__cs_mode == "verify") || (__cs_mode == "verify+")) && !__cs_trial_failed, {
-            prepare_callsite_contracts(body_expr_raw.clone(), caller_env, ctx, exn);
+            try(prepare_callsite_contracts(body_expr_raw.clone(), caller_env, ctx));
           });
           if(debug_knob(`YO_DEBUG_SWALLOW`).is_some(), {
             eprintln(`[flow-post] out=${flow_out.len().to_string()} pending=${_trial_swallow_pending().to_string()} fwd=${has_fwd_comptime_fn_cap.to_string()}`);
@@ -2129,7 +2120,7 @@ Result type: ${type_to_string(&result_box)}`
           match(
             flow_violation_error(),
             .Some(viol_err) => {
-              reraise_flow_violation(&viol_err, ctx, exn);
+              try(reraise_flow_violation(&viol_err, ctx));
             },
             .None => ()
           );
@@ -2159,7 +2150,7 @@ Result type: ${type_to_string(&result_box)}`
             match(
               forward_ref_diagnostic(ts_fatal_msg.clone()),
               .Some(ts_fwd_msg) => {
-                exn.throw(dyn(Box.new(format_error_message(ast_expr_token(&fb), &ts_fwd_msg))));
+                return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&fb), &ts_fwd_msg)))));
               },
               .None => ()
             );
@@ -2170,11 +2161,11 @@ Result type: ${type_to_string(&result_box)}`
             match(
               ts_fatal_diags,
               .Some(ts_ds) => {
-                exn.throw(dyn(Box.new(yo_error_from_diagnostics(&ts_ds))));
+                return(.Err(dyn(Box.new(yo_error_from_diagnostics(&ts_ds)))));
               },
               .None => ()
             );
-            exn.throw(dyn(Box.new(ts_fatal_msg)));
+            return(.Err(dyn(Box.new(ts_fatal_msg))));
           });
           // Census (Phase 6): the one concrete-fn swallow that survives, a
           // body waiting for a forward-declared comptime fn.
@@ -2216,16 +2207,16 @@ Result type: ${type_to_string(&result_box)}`
                     if(is_bare_callable_into_dyn_fn(&result_box, &ub_ty), {
                       mark_fn_unemittable(fn_val_id.clone());
                     });
-                    reject_bare_callable_result(&result_box, &ub_ty, &fb, ctx, exn);
+                    try(reject_bare_callable_result(&result_box, &ub_ty, &fb, ctx));
                   });
                   // A generic fn item is instantiated only by a call: a
                   // run-time result cannot carry it uninstantiated.
                   if(!result_is_ref && !result_is_comptime_only && is_uninstantiated_generic_fn(&ub_ty, &ub_info.value()), {
                     mark_fn_unemittable(fn_val_id.clone());
-                    reject_generic_fn_item_at_slot(&result_box, &ub_ty, &ub_info.value(), &ub_body, ast_expr_token(&fb), exn, true);
+                    try(reject_generic_fn_item_at_slot(&result_box, &ub_ty, &ub_info.value(), &ub_body, ast_expr_token(&fb), true));
                   });
                   // Decision 38 A: a second-class value is never returned.
-                  reject_second_class_return(&ub_ty, ast_expr_token(&fb), &flow_env, ctx, exn);
+                  try(reject_second_class_return(&ub_ty, ast_expr_token(&fb), &flow_env, ctx));
                   // A FUNCTION result's marker traits come from the returned
                   // value (rules D4 + D1, `judge_function_argument_markers`).
                   ub_fam := judge_function_argument_markers(&result_box, &ub_ty, &ub_info.value(), &flow_env, ctx);
@@ -2233,7 +2224,7 @@ Result type: ${type_to_string(&result_box)}`
                     &ub_fam.offense,
                     .Some(ub_fo) => {
                       mark_fn_unemittable(fn_val_id.clone());
-                      exn.throw(dyn(Box.new(format_error_message(ast_expr_token(&fb), `The body's value (type ${type_to_string(&ub_ty)}) cannot be returned as ${type_to_string(&result_box)}: ${ub_fo}.`))));
+                      return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&fb), `The body's value (type ${type_to_string(&ub_ty)}) cannot be returned as ${type_to_string(&result_box)}: ${ub_fo}.`)))));
                     },
                     .None => ()
                   );
@@ -2241,7 +2232,7 @@ Result type: ${type_to_string(&result_box)}`
                     impl_param_unmet_trait(&result_box, &ub_ty, &flow_env, ub_fam.judged),
                     .Some(ub_rt) => {
                       mark_fn_unemittable(fn_val_id.clone());
-                      exn.throw(dyn(Box.new(format_error_message(ast_expr_token(&fb), _impl_result_unmet_message(&ub_ty, &ub_rt, &result_box)))));
+                      return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&fb), _impl_result_unmet_message(&ub_ty, &ub_rt, &result_box))))));
                     },
                     .None => ()
                   );
@@ -2257,7 +2248,7 @@ Result type: ${type_to_string(&result_box)}`
                 ub_dyn_lend_body := unsize_reference_mode(ast_expr_id(&ub_body)).is_some();
                 if(!ub_skip && result_is_ref && !ub_dyn_lend_body && !are_types_compatible(&ub_ty, &ub_place_ptr), {
                   mark_fn_unemittable(fn_val_id.clone());
-                  exn.throw(dyn(Box.new(format_error_message(projection_tail_diag_token(&fb), projection_body_mismatch_message(&result_box, result_is_mut_ref, &ub_ty, &ub_body, ctx)))));
+                  return(.Err(dyn(Box.new(format_error_message(projection_tail_diag_token(&fb), projection_body_mismatch_message(&result_box, result_is_mut_ref, &ub_ty, &ub_body, ctx))))));
                 });
                 // A bundled future returned as a bundle-less
                 // `Impl(Future(T))` (VERDICTS-68, E0605).
@@ -2266,7 +2257,7 @@ Result type: ${type_to_string(&result_box)}`
                     future_view_error(ast_expr_token(&fb), &`Function body has type \`${type_to_string(&ub_ty)}\`, but the declared result type is \`${type_to_string(&result_box)}\`.`, &ub_ty, &result_box),
                     .Some(ub_fv) => {
                       mark_fn_unemittable(fn_val_id.clone());
-                      exn.throw(dyn(Box.new(ub_fv)));
+                      return(.Err(dyn(Box.new(ub_fv))));
                     },
                     .None => ()
                   );
@@ -2281,7 +2272,7 @@ Result type: ${type_to_string(&result_box)}`
                     is_unit_type(&ub_ty) => String.from(" A `{ ... }` block whose last statement ends with `;` has the value `()` — remove the semicolon after the tail expression, or return the value explicitly."),
                     true => String.new()
                   );
-                  exn.throw(
+                  return(.Err(
                     dyn(
                       Box.new(
                         format_error_message(
@@ -2290,7 +2281,7 @@ Result type: ${type_to_string(&result_box)}`
                         )
                       )
                     )
-                  );
+                  ));
                 });
                 // A `comptime_int` body VALUE returned as a fixed-width
                 // integer must fit it — the compatibility above is
@@ -2300,7 +2291,7 @@ Result type: ${type_to_string(&result_box)}`
                     match(ub_info.value(), .Some(ub_v) => match(ub_v, Rc(.IntLit(ub_raw)) => comptime_int_value_misfit(&ub_raw, &result_box), _ => Option(String).None), .None => Option(String).None),
                     .Some(ub_fit_msg) => {
                       mark_fn_unemittable(fn_val_id.clone());
-                      exn.throw(dyn(Box.new(format_error_message(ast_expr_token(&fb), &ub_fit_msg))));
+                      return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&fb), &ub_fit_msg)))));
                     },
                     .None => ()
                   );
@@ -2319,7 +2310,7 @@ Result type: ${type_to_string(&result_box)}`
           // `comptime_expect_error` catch. The message is generic:
           // `comptime_expect_error` discards it without inspecting it.
           if(propagate_def_time_errors() && (flow_out.len() == usize(0)), {
-            exn.throw(
+            return(.Err(
               dyn(
                 Box.new(
                   format_error_message(
@@ -2328,7 +2319,7 @@ Result type: ${type_to_string(&result_box)}`
                   )
                 )
               )
-            );
+            ));
           });
           // (Ref-returning functions are banned at signature evaluation —
           // see types/function.yo — so only the raw-pointer-representation
@@ -2348,7 +2339,7 @@ Result type: ${type_to_string(&result_box)}`
               ground_local_references : true
             );
             if(!is_flowable_expr(&seb, &flow_ctx, &slice_flow_opts), {
-              exn.throw(
+              return(.Err(
                 dyn(
                   Box.new(
                     format_error_message(
@@ -2357,7 +2348,7 @@ Result type: ${type_to_string(&result_box)}`
                     )
                   )
                 )
-              );
+              ));
             });
           });
           // When the declared return type is a SomeType (Impl(...)) with no
@@ -2533,7 +2524,7 @@ Result type: ${type_to_string(&result_box)}`
               if(!dg_fv_was, {
                 clear_flow_violation();
               });
-              exn.throw(dyn(Box.new(yo_error_from_diagnostics(&dg_ct_diags))));
+              return(.Err(dyn(Box.new(yo_error_from_diagnostics(&dg_ct_diags)))));
             });
             // P0 (plans/reference/LAZY_TOPLEVEL_BINDINGS.md §4.6): this is the SILENT
             // swallow — but an unbound name that
@@ -2547,7 +2538,7 @@ Result type: ${type_to_string(&result_box)}`
                 .Some(fwd_msg) => {
                   fwd_code := _trial_swallow_code();
                   _clear_trial_swallow();
-                  exn.throw(dyn(Box.new(with_code_carried(format_error_message(ast_expr_token(&body_expr), &fwd_msg), &fwd_code))));
+                  return(.Err(dyn(Box.new(with_code_carried(format_error_message(ast_expr_token(&body_expr), &fwd_msg), &fwd_code)))));
                 },
                 .None => ()
               );
@@ -2581,7 +2572,7 @@ Result type: ${type_to_string(&result_box)}`
                   if(!dg_fv_was, {
                     clear_flow_violation();
                   });
-                  exn.throw(dyn(Box.new(dg_indep)));
+                  return(.Err(dyn(Box.new(dg_indep))));
                 },
                 .None => ()
               );
@@ -2671,14 +2662,14 @@ Result type: ${type_to_string(&result_box)}`
                         &dg_fam.offense,
                         .Some(dg_fo) => {
                           dg_fam_msg := `The body's value (type ${type_to_string(&dg_trial_ty)}) cannot be returned as ${type_to_string(&dg_expected)}: ${dg_fo}.`;
-                          raise_flow_violation(format_error_message(&tok, &dg_fam_msg), ctx, exn);
+                          try(raise_flow_violation(format_error_message(&tok, &dg_fam_msg), ctx));
                         },
                         .None => ()
                       );
                       match(
                         impl_param_unmet_trait(&dg_expected, &dg_trial_ty, &dg_env, dg_fam.judged),
                         .Some(dg_rt) => {
-                          raise_flow_violation(format_error_message(&tok, _impl_result_unmet_message(&dg_trial_ty, &dg_rt, &dg_expected)), ctx, exn);
+                          try(raise_flow_violation(format_error_message(&tok, _impl_result_unmet_message(&dg_trial_ty, &dg_rt, &dg_expected)), ctx));
                         },
                         .None => ()
                       );
@@ -2688,14 +2679,13 @@ Result type: ${type_to_string(&result_box)}`
                       dg_got_str := type_to_string(&dg_trial_ty);
                       // Deliberate user-facing rejection — flagged for the def-time
                       // re-raise (see the anon twin in values/anonymous-function.yo).
-                      raise_flow_violation(
+                      try(raise_flow_violation(
                         format_error_message(
                           &tok,
                           `Incompatible function return type for:\n- Expected: ${dg_exp_str}\n- Given  : ${dg_got_str}`
                         ),
-                        ctx,
-                        exn
-                      );
+                        ctx
+                      ));
                     });
                   },
                   .None => ()
@@ -2706,10 +2696,10 @@ Result type: ${type_to_string(&result_box)}`
           });
         }
       );
-      Rc.clone(expr.*)
+      .Ok(Rc.clone(expr.*))
     },
     _ => {
-      exn.throw(
+      return(.Err(
         dyn(
           Box.new(
             format_error_message(
@@ -2718,8 +2708,7 @@ Result type: ${type_to_string(&result_box)}`
             )
           )
         )
-      );
-      make_err_expr()
+      ))
     }
   )
 );
