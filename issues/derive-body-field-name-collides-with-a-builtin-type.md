@@ -4,6 +4,8 @@
 
 **Status:** open (found 2026-09-09 while adding `EncodingError.UnpairedSurrogate`).
 
+**Planned outcome:** retired at REMOVE_MACROS RM-3 (`plans/verdicts/VERDICTS-99.md`, decided 2026-12-06): `Error` leaves the `derive` list, so the reproducer below has no form left to run. RM-2a keeps a payload field named `unit` as a test of the seven builtin derivations.
+
 ## Symptom
 
 ```

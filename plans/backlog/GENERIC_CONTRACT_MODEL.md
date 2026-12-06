@@ -52,6 +52,7 @@ writes `T.from_int_literal(0)`.
 | GCM-2 | v0.2.86 | std and src at zero; one coded diagnostic, severity warning, on by default; `duck` enforced; `yo fix --generic-bounds` |
 | GCM-3 | v0.2.87 | Generation B: the same code is an error; the warning path is deleted; docs rewritten |
 | GCM-4 | v0.2.88 | the verifier's abstract scope for a generic body covers bound members (today: equality only) |
+| GCM-4 (derived laws) | planned, after RM-3 | the laws of a derived impl: a derived `Eq`, `Hash` or `Ord` has a fixed meaning the verifier can assume without reading the body ([`REMOVE_MACROS`](REMOVE_MACROS.md) Q5, [VERDICTS-99](../verdicts/VERDICTS-99.md) Q6); filed as a plan item when RM-3 lands |
 
 Hard stop for GCM-3: the v0.2.90 freeze. The warning is a sweep instrument, not a deprecation window.
 
