@@ -2090,6 +2090,8 @@ future_io_row_recording :: (fn() -> bool)(g_future_io_row_on);
 record_future_io_row_site :: (fn(call : &AstExpr, site : Option(FutureIoRowSite)) -> unit)({
   tok := ast_expr_token(call);
   key := `${tok.*.module_path.*}#${tok.*.byte_offset.to_string()}`;
+  // The call was evaluated, so it is reached: forget the note that said otherwise.
+  _gone := g_future_io_row_unreached.with_mut({ key }(um) => um.remove(&key));
   g_future_io_row_sites.with_mut({ key, site }(m) => {
     vetoed := match(m.get_cloned(&key), .Some(prev) => prev.is_none(), .None => false);
     if(!vetoed, {
@@ -2108,6 +2110,29 @@ future_io_row_sites :: (fn() -> ArrayList(FutureIoRowSite))(
     });
     out
   })
+);
+/// A two-argument `a.await(f, b)` / `a.spawn(f, b)` written in a `cond` arm
+/// that no evaluation of that `cond` reaches: a compile-time condition
+/// selects another arm, or its own is false at compile time. The evaluator
+/// records a site when it evaluates the call, so the arm's calls are noted
+/// when the arm is skipped, and `yo fix --future-io-row` reports them
+/// (issues/fixed/2026-12-06-yo-fix-future-io-row-leaves-an-await-in-an-arm-the-host-never-evaluates-and-reports-nothing.md).
+/// An evaluation of the call forgets the note (`record_future_io_row_site`).
+FutureIoRowUnreached :: struct(module : String, row : u32, column : u32, method : String);
+derive(FutureIoRowUnreached, Clone);
+(g_future_io_row_unreached : RefCell(HashMap(String, FutureIoRowUnreached))) = RefCell(HashMap(String, FutureIoRowUnreached)).new(HashMap(String, FutureIoRowUnreached).new());
+/// Note `call`, an await or spawn in an arm no evaluation reached. Keyed like
+/// a site.
+record_future_io_row_unreached :: (fn(call : &AstExpr, method : &String) -> unit)({
+  tok := ast_expr_token(call);
+  key := `${tok.*.module_path.*}#${tok.*.byte_offset.to_string()}`;
+  g_future_io_row_unreached.with_mut({ key, module : tok.*.module_path.*.clone(), row : tok.*.row, column : tok.*.column, method : method.clone() }(m) => {
+    _old := m.insert(key, FutureIoRowUnreached(module : module, row : row, column : column, method : method));
+  });
+});
+/// The noted calls no evaluation reached.
+future_io_row_unreached :: (fn() -> ArrayList(FutureIoRowUnreached))(
+  g_future_io_row_unreached.with(m => m.values().cloned().collect(ArrayList(FutureIoRowUnreached)))
 );
 // Method-callee VALUE side-table (parallel to g_method_callee_types). Codegen's
 // generate_other_function_call dispatches via the callee's ExprInfo value, but a
@@ -3309,7 +3334,7 @@ export(expr_info_closure_function_value, expr_info_set_closure_function_value);
 export(ExprInfoTable, expr_info_table_new, expr_info_table_set, expr_info_table_get, codegen_read_log_set, codegen_read_keys, expr_info_table_retain_keys);
 export(record_method_callee_type, lookup_method_callee_type, record_generic_callee_type, lookup_generic_callee_type);
 export(record_io_builtin_call, lookup_io_builtin_call);
-export(FutureIoRowSite, future_io_row_recording_start, future_io_row_recording, record_future_io_row_site, future_io_row_sites);
+export(FutureIoRowSite, future_io_row_recording_start, future_io_row_recording, record_future_io_row_site, future_io_row_sites, FutureIoRowUnreached, record_future_io_row_unreached, future_io_row_unreached);
 export(record_method_callee_value, lookup_method_callee_value, record_local_borrow_step_pin, lookup_local_borrow_step_pin, record_immediate_old_value_drop, lookup_immediate_old_value_drop, record_skipped_operand_drops, clear_skipped_operand_drops, lookup_skipped_operand_drops, note_lent_temporary, lent_temp_token_key, is_lent_temp_token, note_chain_ref_binding, note_chain_ref_leaves, is_chain_ref_binding, is_chain_ref_binding_leaf, record_consume_release, is_consume_release);
 export(register_extern_c_global, is_extern_c_global, get_extern_c_global_types);
 export(register_extern_c_global_alias, extern_c_global_c_name, register_extern_c_module_id, is_extern_c_module_id);
