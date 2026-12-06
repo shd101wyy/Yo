@@ -4689,7 +4689,7 @@ _gbc_copy_line :: (fn(site_tok : &Token, ty : &TypeValue, copy_path : &(str, sta
     (all_copy && !any_duck) => String.from("Copy"),
     true => String.from("-")
   );
-  (gbc_direct : usize) = cond(is_some_type(ty), usize(1), usize(0));
+  (gbc_direct : usize) = usize(1);
   `[gb] class=copy verdict=${verdict} member=${copy_path} recv=${_gbc_recv_text(ty, gbc_direct)} bounds=${_gbc_traits_text(&bounds)} via=${via} resolved=0 direct=${gbc_direct.to_string()} site=${_gbc_pos(site_tok)} owner=${_gbc_owner()}`
 });
 /// How the copy of a value of `ty` is spelled: `Rc`/`Arc` for a handle,
@@ -4889,15 +4889,27 @@ audit_record_copy_trait :: (
   if(!is_field_read && !is_variable, {
     return(());
   });
-  // The generic-bounds census: a copy of a value whose type names a type
-  // variable is its `copy` class, held and judged like an audit copy. First,
-  // before the audit's filters: they read a type variable as plain data.
-  if(g_gbc_census && (get_all_some_types(ty).len() > usize(0)), {
-    if(gbc_recording(ctx) && gbc_source_is_a_copy(source, env), {
+  // The generic-bounds census: a copy of a value of a type variable's type is
+  // its `copy` class, held and judged like an audit copy. First, before the
+  // audit's filters: they read a type variable as plain data. The copied
+  // value's type is the source's own, and must BE a type variable's: a `&T`,
+  // a `*T` or a handle to `T` is copied without copying a `T`.
+  if(g_gbc_census && gbc_recording(ctx) && gbc_source_is_a_copy(source, env), {
+    (gbc_ty : TypeValue) = Rc.clone(ty);
+    match(
+      expr_info_table_get(&ctx.expr_info_table, ast_expr_id(source)),
+      .Some(gbc_si) => {
+        if(is_some_type(&gbc_si.ty()), {
+          gbc_ty = Rc.clone(gbc_si.ty());
+        });
+      },
+      .None => ()
+    );
+    if(is_some_type(&gbc_ty), {
       match(
         _implicit_copy_source_kind(source, env, ctx, in_closure_body_check),
         .Some(sk) => {
-          gbc_line := _gbc_copy_line(site_tok, ty, copy_path, env, ctx);
+          gbc_line := _gbc_copy_line(site_tok, &gbc_ty, copy_path, env, ctx);
           match(
             sk.pending_id,
             .Some(vid) => _audit_hold_implicit_copy(vid, ImplicitCopyPending(line : gbc_line, module_path : site_tok.*.*.module_path.*.clone(), byte_offset : site_tok.*.*.byte_offset)),
