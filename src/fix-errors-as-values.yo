@@ -23,15 +23,15 @@
 //! | Today | After |
 //! | --- | --- |
 //! | a parameter `exn : Exception` | dropped; `T` becomes `Result(T, AnyError)` |
-//! | `-> Impl(Future(T, IoExn))`, `io.async((e : IoExn) => …)` | `-> Impl(Future(Result(T, AnyError), Io))`, `io.async((e : Io) => …)`; `e.io` is `e` |
+//! | `-> Impl(Future(T, IoExn))`, `io.async((e : IoExn) => …)` | `-> Impl(Future(Result(T, AnyError)))`, `io.async((e : Io) => …)`; `e.io` is `e` |
 //! | a tail value `v`, `return(v)` | `.Ok(v)`, `return(.Ok(v))` |
 //! | `exn.throw(x)`, `e.exn.throw(x)` | `return(.Err(x))` |
-//! | `f(a, exn)`, `io.await(g(a, io), e)` | `try(f(a))`, `try(io.await(g(a, io), io))` |
+//! | `f(a, exn)`, `io.await(g(a, io), e)` | `try(f(a))`, `try(e.await(g(a, io)))` |
 //! | `h := Exception(throw : (p -> unwind(V))); r := f(a, h)` | `r := match(f(a), .Ok(v) => v, .Err(p) => return(V))` |
 //! | an unconverted caller's `f(a, exn)` | `match(f(a), .Ok(v) => v, .Err(err) => exn.throw(dyn(Box.new(err))))` |
 //!
 //! A definition whose handler is never used is converted without a
-//! `Result`: the parameter goes (or the row becomes `Io`) and `T` stays.
+//! `Result`: the parameter goes (or the row goes) and `T` stays.
 //!
 //! A converted body that still hands its handler to an unconverted callee,
 //! or uses it inside a nested closure, gets the top-down adapter as its first
@@ -1421,9 +1421,38 @@ _ev_check_one_handler :: (fn(st : &mut _EvState, hi : usize, args : &ArrayList(_
     _ev_report(st, hi, String.from("this call passes the converted handler together with another handler (ERRORS_AS_VALUES §2, invariant 1); rewrite it by hand"));
   });
 });
+/// The text tokens `[a, b)` spell once the edits collected so far are
+/// applied: the edits inside the range are applied to the range's own
+/// substring (an insertion AT an edge is excluded — it belongs to what wraps
+/// the range, not to the range).
+_ev_span_text :: (fn(st : &_EvState, a : usize, b : usize) -> String)({
+  from := st.toks(a).start;
+  to := st.toks((b - usize(1))).end;
+  mut(part) := ArrayList(_EvEdit).new();
+  (mut(i) : usize) = usize(0);
+  while(i < st.edits.len(), i = (i + usize(1)), {
+    e := st.edits(i).clone();
+    if((e.start >= from) && (e.end <= to) && !((e.start == e.end) && ((e.start == from) || (e.start == to))), {
+      part.push(_EvEdit(start : (e.start - from), end : (e.end - from), text : e.text.clone(), rank : e.rank));
+    });
+  });
+  sub := st.src.substring(from, to);
+  (mut(dropped) : usize) = usize(0);
+  _ev_apply(&sub, &mut part, &mut dropped)
+});
+/// Make the receiver of the call whose head is at `hi` (its chain starts at
+/// `cs`) spell `text`: the `Io` of the bundle the call is rewritten to take
+/// as its receiver instead of an argument.
+_ev_await_receiver :: (fn(st : &mut _EvState, cs : usize, hi : usize, text : String) -> unit)({
+  now := _ev_span_text(st, cs, (hi - usize(1)));
+  if(now != text, {
+    _ev_replace(st, cs, (hi - usize(1)), text.clone());
+  });
+});
 /// `X.await(F, B)` / `X.spawn(F, B)` where `F` is a call of the converted
-/// async definition `dix`: `B` becomes its `Io`, and a fallible future's
-/// result is unwrapped for the handler `B` carried.
+/// async definition `dix`: the receiver becomes `B`'s `Io` and the bundle
+/// argument goes (the one-argument call the tree keeps), and a fallible
+/// future's result is unwrapped for the handler `B` carried.
 _ev_await :: (fn(st : &mut _EvState, cs : usize, hi : usize, ce : usize, args : &ArrayList(_EvR), dix : usize, ctx : &_EvCtx) -> unit)({
   d := st.defs(dix).clone();
   fr := args(usize(0)).clone();
@@ -1453,6 +1482,7 @@ _ev_await :: (fn(st : &mut _EvState, cs : usize, hi : usize, ce : usize, args : 
         });
         _EvH.Through(ctx.adapter.clone())
       });
+      _ev_await_receiver(st, cs, hi, btext.clone());
     },
     (_ev_is_ident(st, br.a, "IoExn") && _ev_is_group(st, (br.a + usize(1)), br.b, TokenKind.LParen)) => {
       parts := _ev_split(st, (br.a + usize(2)), (br.b - usize(1)), TokenKind.Comma);
@@ -1475,18 +1505,17 @@ _ev_await :: (fn(st : &mut _EvState, cs : usize, hi : usize, ce : usize, args : 
         return(());
       });
       h = if(d.fallible, _ev_classify_handler(st, &ex_r, ctx), _EvH.Through(String.new()));
-      // Keep only the `io` value.
-      _ev_edit(st, st.toks(br.a).start, st.toks(io_r.a).start, String.new(), i64(0));
-      _ev_edit(st, st.toks((io_r.b - usize(1))).end, st.toks((br.b - usize(1))).end, String.new(), i64(0));
       _ev_walk(st, io_r.a, io_r.b, ctx, false);
+      _ev_await_receiver(st, cs, hi, _ev_span_text(st, io_r.a, io_r.b));
     },
     true => {
       // A bundle value: its `io` and its `exn`.
       _ev_walk(st, br.a, br.b, ctx, false);
-      _ev_edit(st, st.toks((br.b - usize(1))).end, st.toks((br.b - usize(1))).end, String.from(".io"), i64(0));
       h = _EvH.Through(`${btext}.exn`);
+      _ev_await_receiver(st, cs, hi, `${_ev_span_text(st, br.a, br.b)}.io`);
     }
   );
+  _ev_delete_arg(st, args, usize(1));
   if(d.fallible, {
     _ev_wrap_for(st, cs, ce, &h, ctx);
   });
@@ -1625,7 +1654,8 @@ _ev_convert_def :: (fn(st : &mut _EvState, dix : usize, sh : &_EvShape) -> bool)
   if(d.fallible, {
     _ev_wrap(st, fut.t.a, fut.t.b, String.from("Result("), String.from(", AnyError)"), i64(4));
   });
-  _ev_replace(st, fut.row, (fut.row + usize(1)), String.from("Io"));
+  // The row goes with its comma: `Future(T)`, not `Future(T, Io)`.
+  _ev_edit(st, st.toks((fut.row - usize(1))).start, st.toks(fut.row).end, String.new(), i64(0));
   tail := match(_ev_body_tail(st, bo), .Some(t) => t, .None => _EvR(a : bo, b : bo));
   match(
     _ev_async_of(st, &tail),

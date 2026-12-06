@@ -134,11 +134,11 @@ handler-style functions as `Result`-returning ones. A definition in the paths
 is converted when it takes one `exn : Exception` parameter or returns, from an
 `io.async` body (or from a call of another converted function), a future whose
 row is `std/error`'s bundle of an `Io` and an `Exception` (fields `io` and
-`exn`): the parameter goes, or the row becomes `Io` and the
+`exn`): the parameter goes, or the row goes and the
 body's `e.io` is `e`; the result becomes `Result(T, AnyError)` and each tail
 value and `return(v)` becomes `.Ok(v)`; `exn.throw(x)` becomes
 `return(.Err(x))`; a call that passes the handler on becomes `try(f(a))`, and
-`io.await(g(a, io), e)` becomes `try(io.await(g(a, io), io))`. A definition
+`io.await(g(a, io), e)` becomes `try(e.await(g(a, io)))`. A definition
 whose handler is never used keeps its result type and only loses the
 parameter. A local handler whose body ends in `unwind(v)` becomes a `match`
 at each call, `match(f(a), .Ok(x) => x, .Err(p) => return(v))`, and its
