@@ -6,8 +6,10 @@
 §3.10 now reads. **A1's first piece built the same day:** `AllocOps`,
 `Allocator.from` and `Allocator.from_raw` in `std/allocator.yo` (§8), every
 counting allocator in `tests/` and both manuals moved to them, and T6's grep
-gate (`scripts/check-allocator-tables.sh`). The rest of A1 (the `std/heap`
-allocators) and the rest of the plan are not started.
+gate (`scripts/check-allocator-tables.sh`). **A1's second piece built
+2026-12-05:** `std/heap/registry.yo` and `FixedBufferAllocator` (§3.2), its
+ticket passed through `Allocator.from_raw` (§8.6). The other `std/heap`
+allocators and the rest of the plan are not started.
 
 **Status: BACKLOG — drafted 2026-10-21 at the maintainer's request** ("I
 was expecting we have real arena … I expect Yo to have all the kinds of
@@ -99,6 +101,9 @@ request: "does it fit, and how long").** *Judgment* marks an estimate.
   type-erased `{ctx, vtable}` that a block's prefix stores; origins do not
   track it. So a state that dies with a block live must abort at run time,
   as the deleted `std/arena` did, and A1 must say how it knows.
+  *Decided by `plans/verdicts/VERDICTS-79.md` Q1 (adopted 2026-11-24):* the
+  state sits in a slot of `std/heap/registry.yo` and `ctx` is a ticket, so a
+  stale value or a drop with a block live panics (§3.2, §8.6).
 - **A4 needs more than §4.2 says.** Tried on `yo 0.2.77` and a develop
   build: the arena pattern with `&(T, arena)` results checks today (several
   results live at once; `reset` beside a live result is E0911). The planned
@@ -147,8 +152,10 @@ interface for `Allocator` and `Io`, and approved the answer's direction.
   `Allocator` value made by a `.allocator()` method on a state value", that
   method's body is one of the two doors.
 - **The value carries no origin.** `from` accepts a state with the empty
-  origin (`static`) only, and a local is E0923 there. A state on the stack
-  uses `from_raw` and keeps `ALLOCATOR_PLACEMENT.md` §11.1's contract (§8.6).
+  origin (`static`) only, and a local is E0923 there. A std allocator whose
+  state is not static keeps it in a registry slot and passes the ticket to
+  `from_raw` (§3.2, §8.6); a user's state on the stack uses `from_raw` and
+  keeps `ALLOCATOR_PLACEMENT.md` §11.1's contract.
   This corrects one sentence of the approved direction, and the maintainer
   confirmed the correction on 2026-12-02 (§8.9, item 1).
 
@@ -263,32 +270,78 @@ design.
 
 ### 3.1 `PageAllocator`
 
-`mmap`/`munmap` (POSIX), `VirtualAlloc`/`VirtualFree` (Windows),
-`memory.grow` (wasm; no free, as Zig's `wasm_allocator`). Every block is
-page-aligned and page-sized up; `realloc` is `mremap` where it exists and
-copy elsewhere. It is the backing allocator the others default to. It
-needs version 2 for the alignment it promises; before version 2 it can
-exist with the 16-byte contract, which is what blocks §3.10's pools.
-Thread-safe by construction (the kernel's). One module-level value,
-`PAGE_ALLOCATOR`, like Zig's `page_allocator`.
+`mmap`/`munmap` (POSIX), `VirtualAlloc`/`VirtualFree` (Windows), through a
+new `std/sys/pages.yo` (`page_size()`, `map(len) -> ?*u8`, `unmap(ptr, len)`,
+runtime functions over the platform headers: `mmap(MAP_PRIVATE | MAP_ANON)`,
+`VirtualAlloc(MEM_RESERVE | MEM_COMMIT)` / `VirtualFree(MEM_RELEASE)`), not
+`std/sys/mmap.yo`, which returns errno-encoded pointers, maps a file section on
+Windows and mirrors flag values in Yo (VERDICTS-79 Q3). The payload is
+`max(16, align)` bytes past the mapping, so a block is page-aligned only when
+asked for `align = page_size()` (at the cost of one page); an alignment above
+the page size needs over-map-and-trim on POSIX and Zig's reserve, release,
+re-reserve loop on Windows. `realloc` is `mremap` where it exists and copy
+elsewhere. Every other allocator takes its backing allocator as an explicit
+argument; none defaults to this one. Thread-safe by construction (the
+kernel's). A stateless unit type, `PageAllocator.allocator()`, the one
+spelling every allocator has (not a `PAGE_ALLOCATOR` constant), built by the
+safe `Allocator.from` over a module-level state with a `Sync` impl (§8.6). Importing
+`std/heap/page` on wasm is a compile error that says why: both wasm targets
+have a libc whose heap owns `sbrk`, and a second grower under it is unsound.
 
-### 3.2 `FixedBufferAllocator` and `StackFallbackAllocator(N)`
+### 3.2 `FixedBufferAllocator` and `StackFallbackAllocator`
 
-A bump allocator over a caller-provided region: `FixedBufferAllocator.new(buf : &mut Array(u8, N))`
-or over a raw slice under `AllowUnsafe`. `free` reclaims only the most
-recent block (Zig's rule, and the deleted `std/arena`'s); `reset()` is the
-checked reset of §2. `thread_safe_allocator()` is Zig's atomic-bump
-variant. The deleted `std/arena` was this allocator over a region it
-`malloc`ed itself, plus a generation-stamped state table that made a stale
-handle panic instead of touching freed memory. A1 writes the allocator
-new; whether it needs such a table (or an origin, §4) is decided there.
+**Decided by VERDICTS-79 Q1/Q3 (adopted 2026-11-24).** Every stateful
+allocator of §3 keeps its state in a slot of `std/heap/registry.yo`'s
+process-wide table (chunks that double in size and never move or die; a slot
+is never released), and `Allocator.ctx` is a ticket: the slot's index in the
+low half of the word and the generation in the high half. The slot counts the
+blocks handed out and not freed (exact: every free arrives through the owner
+prefix, which stores the ticket). Dropping or resetting the allocator with a
+non-zero count panics; dropping it at zero adds one to the generation, so
+every `Allocator` value and prefix made for it is stale and a vtable call
+through one panics after touching only the slot. Every vtable call, `reset`
+and the drop hold the slot's spinlock. A slot whose generations run out is
+retired. This is the mechanism the deleted `std/arena` had; an address in
+`ctx` is unsound for std because an `Allocator` value can outlive the state
+or watch it move (VERDICTS-79 hazards 2 and 3,
+`issues/fixed/2026-11-24-an-allocator-value-outlives-its-state-through-a-reference-store-a-call-argument-or-a-push.md`).
 
-`StackFallbackAllocator(N)`: an inline `Array(u8, N)` served first, a
-fallback allocator after; Zig's `stackFallback(N, fallback)`. In Yo the
-buffer lives in the owner's value (a struct field), so the allocator state
-is move-only and the `Allocator` value it hands out is valid until the
-state's last use — the place rule the deleted `Arena` handles had (a stale
-`Allocator` reached a released state and panicked).
+`FixedBufferAllocator` (`std/heap/fixed-buffer.yo`) is a bump allocator over
+a BORROWED buffer: `struct(buf : &mut [u8], ticket : usize)` with a `Drop`
+impl that closes the slot. `new(buf : &mut [u8]) -> Self`,
+`allocator(self : &Self) -> Allocator`, `reset(self : &mut Self)`,
+`capacity`, `used_bytes`, `live_blocks`. Freeing the most recent block gives
+its bytes back (Zig's rule); `realloc` grows or shrinks the most recent block
+in place and moves any other that grows. The borrow is what makes it sound:
+the buffer cannot be read, written or moved while the handle lives (E0911,
+through the drop), and the handle cannot be returned past the buffer (E0912),
+stored in an outer slot (E0911), an `Rc`, a global or a thread's captures
+(E0909). The chain: blocks die before the handle (dynamic, the count), the
+handle dies before the buffer (static, the origin). The handle is move-only
+and freely movable. No `abandon()`, no `deinit()`, no
+`thread_safe_allocator()`: the drop is the end, and the lock is not optional.
+
+*As built (2026-11-24, branch `heap/a1-registry-fixed-buffer`; moved onto
+the doors 2026-12-05):* `_FixedBufferKind`, a fieldless type, implements
+`AllocOps`; its `state : *Self` is the ticket, and `allocator()` is
+`Allocator.from_raw` over the ticket, so std/heap writes no table. The static
+half needed one compiler fix. std's dropck exemption
+(`nominal_drop_uses_roots`, `src/evaluator/values/impl.yo`) treated a std
+`Drop` type as a borrowing guard only when it spells an origin parameter, so
+`FixedBufferAllocator`, whose origin is elided by its `&mut [u8]` field, got
+no drop-liveness: the buffer could be written after the handle's last use
+with blocks live, and the handle could be stored in an outer slot. The
+exemption now also counts an elided origin
+(`issues/fixed/2026-11-24-std-dropck-skips-a-std-drop-type-whose-origin-is-elided.md`).
+Row 14 (an aborted task owning the buffer and the handle) is defined: the
+abort drops the task's locals, so the drop check panics while a block the task
+sent out is live (`tests/cli-cases/heap-fixed-buffer-aborted-task-runs-the-drop-check`).
+
+`StackFallbackAllocator`: a buffer served first, a fallback allocator after;
+Zig's `stackFallback(N, fallback)`. It takes a borrowed buffer too,
+`new(buf : &mut [u8], fallback : Allocator) -> Self`, and is not generic in
+`N`: an inline `Array(u8, N)` in a movable value would relocate the bytes
+under live blocks, and nothing could observe it.
 
 ### 3.3 `ArenaAllocator`
 
@@ -353,11 +406,11 @@ A wrapper that writes one line per `alloc`/`realloc`/`free` to a `Writer`
 
 ### 3.8 `ThreadSafeAllocator`
 
-A mutex around any allocator whose `free` is not thread-safe. The landed
-rule, "a block can be freed on another thread, so an allocator shared
-across threads must make its `free` thread-safe", is what makes this
-wrapper necessary for a `FixedBufferAllocator` shared by value across a
-`Thread.spawn`; the arena allocators lock themselves and do not need it.
+**Leaves A1 (VERDICTS-79 Q1).** It was a mutex around an allocator whose
+`free` is not thread-safe, needed for a `FixedBufferAllocator` shared across
+threads. Every std allocator of §3 now holds its registry slot's spinlock in
+every vtable call, so none needs it. A user allocator that is not thread-safe
+can still be wrapped; whether std ships the wrapper for that is left open.
 
 ### 3.9 `TlsfAllocator`, then `SmpAllocator` (measured)
 
@@ -414,7 +467,7 @@ pool waits for A1's doors and VERDICTS-79's slot table (§8.8, "A6").
 ```yo ignore
 { Arena } :: import("std/heap/bump");
 parse :: (fn(src : &String) -> Ast)({
-  mut(arena) := Arena.new(PAGE_ALLOCATOR);            // chunks from any backing allocator
+  mut(arena) := Arena.new(PageAllocator.allocator()); // chunks from any backing allocator
   tokens := tokenize(src, &arena);                    // -> View(Token, arena): a slice of arena memory (§4.4)
   tree := build(tokens, &arena);                      // the root is &(Node(arena), arena); children too
   tree.to_owned()                                     // copies out what outlives the arena
@@ -486,7 +539,7 @@ The first exists from phase A3; the second from A4.
 | --- | --- | --- | --- |
 | C0 | the root `global_allocator :: <value>` declaration and the `GlobalAlloc` trait; `std/heap/{system,mimalloc,tlsf,debug}.yo` as its first implementors; `--allocator` (compile and build), `--heap-size`, `--debug-heap` and `build.AllocatorKind` deleted (§7) | a seed that carries Generation A (Generation B declares `global_allocator` in `src/main.yo`) | §7.2 |
 | A0 | the allocator interface, version 2 (alignment; sized `free`) — already queued in `VALUES_BY_DEFAULT.md` §6 after V2b; this plan adds nothing to it | V2b | that item's tests |
-| A1 | `AllocOps`, `Allocator.from` and `Allocator.from_raw` in `std/allocator.yo` first (§8, added 2026-12-02; **built 2026-12-04**, with the tests and manuals moved and the grep gate). Then `std/heap/`, each allocator an `AllocOps` impl: `PageAllocator`, `FixedBufferAllocator` (+ the thread-safe variant, `StackFallbackAllocator`), `CAllocator`, `FailingAllocator`, `LoggingAllocator`, `ThreadSafeAllocator`; `FixedBufferAllocator` is new (`std/arena` was deleted 2026-10-24, nothing moves) | A0 for page alignment (the rest can land on version 1 with the 16-byte contract) | each allocator's unit tests; every existing counting-allocator test, moved to the doors; a cli-case under `--allocator fixed` using `CAllocator`; §8's gates: a local at `from` is E0923, a chunked build gives one table per implementor (TR3), no `AllocatorVTable(` literal outside `std/allocator.yo` and the one test of the raw literal |
+| A1 | `AllocOps`, `Allocator.from` and `Allocator.from_raw` in `std/allocator.yo` first (§8, added 2026-12-02; **built 2026-12-04**, with the tests and manuals moved and the grep gate). Then `std/heap/`, one module per allocator, no re-exporting `index.yo` (VERDICTS-79 Q3), each allocator an `AllocOps` impl, in four PRs: (1) `registry.yo` + `fixed-buffer.yo` (`FixedBufferAllocator`), rows 1–14, docs, the pack (**built 2026-12-05**); (2) `stack-fallback.yo`, `failing.yo`, `logging.yo` (a slot each); (3) `system.yo` (`CAllocator`) with the `--allocator fixed` cli-case; (4) `std/sys/pages.yo` + `page.yo` (`PageAllocator`), the only PR that touches codegen's runtime. A registry kind's ticket rides `from_raw` over a fieldless kind type; a stateless kind uses `from` (§8.6). No thread-safe variant and no `ThreadSafeAllocator` (§3.8) | A0 for page alignment | each allocator's unit tests; every existing counting-allocator test, moved to the doors; a cli-case under `--allocator fixed` using `CAllocator`; §8's gates: a local at `from` is E0923, a chunked build gives one table per implementor (TR3), no `AllocatorVTable(` literal outside `std/allocator.yo` and the one test of the raw literal |
 | A2 | `DebugAllocator`, `--allocator debug`, `yo test --allocator debug` (Z11) | Z4 for sites, optional | the leak gates in the tree switch to it; a double-free and a size-mismatch abort test |
 | A3 | `ArenaAllocator` over a backing allocator with the three reset modes; `TlsfAllocator` over a region | A1 | reset-while-live panics; `Arc` dropped on another thread into an arena chunk; TLSF's stress harness over a page block |
 | A4 | the real arena (§4): `std/heap/bump.yo`, `alloc` with `TrivialDrop`, `alloc_list`, `alloc_dropping` | REFERENCES_AND_ORIGINS N2 | a dangling arena handle is E0911 at `reset`, at drop and at return; a cycle among arena values frees with the chunks; a tokenizer benchmark against A3's `ArenaAllocator` and the global heap, numbers recorded here |
@@ -976,10 +1029,10 @@ show today's way to build a value:
 | | Decision |
 | --- | --- |
 | **T1** | **`Allocator` and `Io` stay named structs.** Neither becomes `Dyn(AllocOps)` or `Dyn(IoOps)` (§8.5). Layout, field names, size, `Copy`, the `Send`/`Sync` impls and every call site are unchanged |
-| **T2** | **One trait per table, one member per entry, same labels.** The receiver is `state : *Self` where the entry has `ctx : ?*void`, as `GlobalAlloc`'s is (§7.3 C6). Implementing the trait needs the pragma, because its receiver is a raw pointer |
+| **T2** | **One trait per table, one member per entry, same labels.** The receiver is `state : *Self` where the entry has `ctx : ?*void`, as `GlobalAlloc`'s is (§7.3 C6): it is the `ctx` word, for a registry kind a ticket (§8.6). Implementing the trait needs the pragma, because its receiver is a raw pointer |
 | **T3** | **`from` is the safe door**: `Allocator.from(state : &(T, static))` with `T <: AllocOps`. It is a generic std function. Its body builds the table, one `static` instance of the declared table struct per `T`, and packs the state's address with it |
 | **T4** | **The value carries no origin.** The origin of `&state` is checked at `from` and must be empty (`static`); a local is E0923 there. The value stays `Escapable`, so every place that stores one (a block prefix, a task frame, a module-level binding) accepts it as today |
-| **T5** | **`from_raw(state : *T)` is the unsafe door.** It builds the same table from the same impl and checks no lifetime. Its contract is `ALLOCATOR_PLACEMENT.md` §11.1 "Lifetime", unchanged. A state on the stack uses it |
+| **T5** | **`from_raw(state : *T)` is the unsafe door.** It builds the same table from the same impl and checks no lifetime. Its contract is `ALLOCATOR_PLACEMENT.md` §11.1 "Lifetime", unchanged, for a user's state on the stack. A std registry kind passes its ticket through it as the `ctx` word (§8.6) |
 | **T6** | **A hand-written table stays legal under the pragma**, which it already needs. std keeps three: the global table (`_GLOBAL_VTABLE`, whose shape codegen reads), the native `Io` table (emitted C), and the value std rebuilds from a block's prefix. A grep gate holds the rest of `std/` and `tests/` to the doors |
 | **T7** | **`Allocator.from` also requires `T <: Sync`.** `Allocator` is `Send + Sync` unconditionally and `free` can arrive on any thread, so the safe door asks the state's type to say so. A single-threaded state uses `from_raw`, or `ThreadSafeAllocator` (§3.8) |
 | **T8** | **`GlobalAlloc` and `AllocOps` stay two traits.** They are the two interfaces of the 2026-10-25 amendment: an unsized `free` for untagged global blocks, a sized one for placed blocks. One type may implement both |
@@ -1129,16 +1182,25 @@ origin parameter (a hidden one, as any struct with a `&` field has).
 - **A block's prefix needs nothing.** The value it erases has nothing to
   lose: the state is immortal, or the value came through `from_raw`.
 
-**What the door does not cover.** A state that lives on the stack: a
+**What the door does not cover.** A state that is not static: a
 `FixedBufferAllocator` over a borrowed buffer, a `StackFallbackAllocator`, a
 test's counting allocator declared in a function. Its type may carry an origin
-(the buffer's), and its place is a local, so `from` rejects it both ways. It
-uses `from_raw` inside its own `.allocator()` method, as §3 has it today, and
-the rule stays `ALLOCATOR_PLACEMENT.md` §11.1's: the state outlives every
-block and every copy of the value, it does not move, and its `Drop` panics
-with a block live. So A1 still owns the stale-state decision of the
-"Checked 2026-11-15" note above. This amendment removes the hand-written
-table from that decision. It does not remove the lifetime.
+(the buffer's), and its place is a local, so `from` rejects it both ways.
+
+- **std's non-static allocators follow VERDICTS-79 Q1** (ruling of
+  2026-12-05: the tickets decide what `ctx` holds, the doors decide who builds
+  the table). The state lives in a slot of `std/heap/registry.yo`, and `ctx`
+  is the slot's ticket. Each kind implements `AllocOps` on a fieldless type of
+  its own, whose `state : *Self` is the ticket word and is never dereferenced,
+  and its `.allocator()` is `Allocator.from_raw(<the ticket as *Kind>)`. A
+  stale value, and a drop or `reset` with a block live, panic. An address in
+  `ctx` is out for std: VERDICTS-79 measured undefined behaviour from safe code
+  with it (a state that dies under a live value, a moved state splitting its
+  count). A stateless kind (`CAllocator`, `PageAllocator`) uses the safe
+  `from` on a module-level state with a `Sync` impl.
+- **A user's allocator in a pragma file** keeps `ALLOCATOR_PLACEMENT.md`
+  §11.1's contract: the state outlives every block and every copy of the
+  value, it does not move, and its `Drop` panics with a block live.
 
 **Rejected: an origin parameter on `Allocator` alone** (`fba.allocator()`
 typed `Allocator(self)`). It would catch a value that outlives its state,
@@ -1199,7 +1261,7 @@ prepare for it.
 
 | | Risk | Answer |
 | --- | --- | --- |
-| TR1 | **The safe door covers static states only**, so the allocators people write first (a buffer on the stack) still end in `from_raw` and a contract | Stated in §8.6. The door still removes every hand-written table, and it makes a module-level allocator (§3.1's `PAGE_ALLOCATOR`, a counting allocator) safe end to end |
+| TR1 | **The safe door covers static states only**, so the allocators people write first (a buffer on the stack) still end in `from_raw` and a contract | Stated in §8.6. The door still removes every hand-written table, and it makes a module-level allocator (§3.1's `PageAllocator`, a counting allocator) safe end to end |
 | TR2 | **The thread contract is declared, not proved.** A member writes through a raw `state`, so `Sync` on the type is the author's claim | The same claim `impl(Allocator, Sync())` makes for everyone today. T7 moves it to the type that can answer for it |
 | TR3 | **One table per implementor across translation units.** `Allocator.same` compares the `vtable` word; under `--emit-chunks` a table must not be emitted once per chunk | A1 adds a chunked cli-case: two calls of `from` for one `T` in two modules give `same == true` |
 | TR4 | **The table cannot be factored into a comptime function** until the filed codegen issue is fixed (§8.4) | Build it in `from`'s body. `from_raw` shares it through a private generic function |
