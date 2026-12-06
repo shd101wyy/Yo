@@ -152,7 +152,7 @@ pragma(Pragma.AllowUnsafe);
   sync_in_flight_ctx_at,
 } :: import("../context.yo");
 { evaluate_expression_raw } :: import("../exprs/expr.yo");
-{ check_where_clause_form, check_duck_clause } :: import("../utils.yo");
+{ check_where_clause_form, check_duck_clause, generic_bounds_census_on, gbc_note_duck_impl } :: import("../utils.yo");
 { evaluate_anonymous_module_begin_exprs } :: import("./anonymous-module.yo");
 { format_error_message, render_any_error, reanchor_primary_at, YoError, with_code, format_error_message_with_help, with_code_carried } :: import("../../error.yo");
 { E_WRITE_THROUGH_BORROW, E_ORIGIN_MISMATCH, E_DEREF_IMPL_SIZED_TARGET, E_TRAIT_BOUND_FORM } :: import("../../diagnostics.yo");
@@ -6289,6 +6289,8 @@ evaluate_module_value :: (
           ast_expr_is_fn_call_of(&a1, BK_DUCK, .None) => {
             receiver_arg_idx = (receiver_arg_idx + usize(1));
             check_duck_clause(&a1, &impl_type_binders, exn);
+            // The generic-bounds census notes the duck binders.
+            if(generic_bounds_census_on(), gbc_note_duck_impl(&a1, &forall_names, &forall_some_types));
           },
           true => {
             scanning_clauses = false;
@@ -6412,6 +6414,7 @@ evaluate_module_value :: (
       });
       if(ast_expr_is_fn_call_of(&w_expr, BK_DUCK, .None), {
         check_duck_clause(&w_expr, &impl_type_binders, exn);
+        if(generic_bounds_census_on(), gbc_note_duck_impl(&w_expr, &forall_names, &forall_some_types));
       });
     });
     (fj : usize) = (receiver_arg_idx + usize(1));

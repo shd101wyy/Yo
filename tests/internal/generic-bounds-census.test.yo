@@ -1,0 +1,173 @@
+//! `YO_DEBUG_GENERIC_BOUNDS=census`: the generic-bounds census
+//! (`plans/backlog/GENERIC_CONTRACT_MODEL.md`, GCM-1c; the core is the section
+//! "The generic-bounds census" of `src/evaluator/utils.yo`).
+//!
+//! With the knob on, the evaluator prints one `[gb]` line per site where a
+//! generic body's definition-time trial uses a type variable: an operator, a
+//! method, a field, `T.member`, `T(...)`, a numeric conversion, a copy, a call
+//! that passes a type variable where the callee requires a bound. The verdict
+//! is the census's own: `missing` when no declared bound provides the member,
+//! `bound` when one does, `duck` when the binder is listed in a `duck(...)`
+//! clause. The numbers GCM-2's sweep is sized with come from it
+//! (`scripts/soundness/generic-bounds-census.sh`).
+//!
+//! This file spawns the runner's own executable (`YO_EXE`, as
+//! `concurrent-test-runs.test.yo` does) on a tiny fixture with one site per
+//! class and verdict, and asserts the lines; a child with the knob set to
+//! another value prints none.
+pragma(Pragma.SkipWasm32Emscripten); // spawns native child processes
+pragma(Pragma.SkipWasm32Wasi); // spawns native child processes
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+{ env } :: import("std/env");
+{ Exception, IoExn } :: import("std/error");
+{ Command } :: import("std/process/command");
+{ Path } :: import("std/path");
+{ write_string } :: import("std/fs/file");
+{ create_dir_all } :: import("std/fs/dir");
+{ remove_dir_all } :: import("std/fs/walker");
+
+/// One definition per class and verdict; a definition is one site. A trial
+/// swallows what it cannot resolve, so the fixture checks clean either way.
+FIXTURE := `op_missing :: (fn(generic(T : Type), x : T, y : T, where(T <: Eq(T))) -> T)(x + y);
+op_bound :: (fn(generic(T : Type), x : T, y : T, where(T <: Add(T)(Output := T))) -> T)(x + y);
+method_missing :: (fn(generic(T : Type), x : &T) -> T)(x.clone());
+method_bound :: (fn(generic(T : Type), x : &T, where(T <: Clone)) -> T)(x.clone());
+smember_missing :: (fn(generic(T : Type)) -> T)(T.default());
+smember_bound :: (fn(generic(T : Type), where(T <: Default)) -> T)(T.default());
+ctor_missing :: (fn(generic(T : Type)) -> T)(T(0));
+conv_missing :: (fn(generic(T : Type), x : T) -> u64)(u64(x));
+copy_missing :: (fn(generic(T : Type), x : T) -> T)({ y := x; drop(y); x });
+copy_bound :: (fn(generic(T : Type), x : T, where(T <: Copy)) -> T)({ y := x; drop(y); x });
+needs_clone :: (fn(generic(U : Type), u : &U, where(U <: Clone)) -> U)(u.clone());
+callee_missing :: (fn(generic(T : Type), x : T) -> T)(needs_clone(&x));
+callee_bound :: (fn(generic(T : Type), x : T, where(T <: Clone)) -> T)(needs_clone(&x));
+duck_binder :: (fn(generic(T : Type), x : &T, duck(T)) -> T)(x.clone());
+`;
+
+/// Remove a path, tolerating absence (a leftover fixture of a former run must
+/// not fail the setup of THIS run).
+_remove_tolerant :: (fn(path : &String, io : Io) -> unit)({
+  match(
+    io.await(remove_dir_all(Path.new(path.clone()), io), io),
+    .Ok(v) => v,
+    .Err(_e) => {
+      return(());
+    }
+  );
+});
+
+/// Write the fixture under `dir` (created); the fixture's path.
+_write_fixture :: (fn(dir : &String, io : Io, e : IoExn) -> String)({
+  _remove_tolerant(dir, io);
+  match(
+    io.await(create_dir_all(Path.new(dir.clone()), io), e.io),
+    .Ok(v) => v,
+    .Err(err) => e.exn.throw(dyn(Box.new(err)))
+  );
+  fixture := `${dir}/fixture.yo`;
+  match(
+    io.await(write_string(Path.new(fixture.clone()), &FIXTURE, io), e.io),
+    .Ok(v) => v,
+    .Err(err) => e.exn.throw(dyn(Box.new(err)))
+  );
+  fixture
+});
+
+/// `yo check <fixture>` with `YO_DEBUG_GENERIC_BOUNDS` set to `knob`; the
+/// child's stderr. The child inherits this process's environment, so "off" is
+/// spelled with a value the knob does not recognize rather than by unsetting.
+_check_fixture :: (fn(yo_exe : &String, fixture : &String, knob : &String, io : Io, e : IoExn) -> String)({
+  mut(cmd) := Command.new(yo_exe);
+  cmd = cmd.arg(String.from("check"));
+  cmd = cmd.arg(fixture.clone());
+  cmd = cmd.env(String.from("YO_DEBUG_GENERIC_BOUNDS"), knob.clone());
+  match(
+    io.await(cmd.output(io), e.io),
+    .Ok(out) => {
+      text := String.from_bytes(out.stderr.clone());
+      assert(out.status.success(), `the fixture must check: ${text}`);
+      text
+    },
+    .Err(err) => e.exn.throw(dyn(Box.new(err)))
+  )
+});
+
+/// How many `[gb]` lines of `text` carry both `a` and `b`.
+_count :: (fn(text : &String, a : &String, b : &String) -> usize)({
+  mut(n) := usize(0);
+  lines := text.split(String.from("\n"));
+  mut(i) := usize(0);
+  while(i < lines.len(), {
+    line := lines.get_cloned(i).unwrap();
+    if(line.starts_with(String.from("[gb] ")), {
+      if(line.contains(a) && line.contains(b), {
+        n = (n + usize(1));
+      });
+    });
+    i = (i + usize(1));
+  });
+  n
+});
+
+/// The census's lines for the fixture, written under `dir`.
+_census :: (fn(yo_exe : &String, dir : &String, knob : &String, io : Io, e : IoExn) -> String)({
+  fixture := _write_fixture(dir, io, e);
+  text := _check_fixture(yo_exe, &fixture, knob, io, e);
+  _remove_tolerant(dir, io);
+  text
+});
+
+test("YO_DEBUG_GENERIC_BOUNDS=census prints one [gb] line per site, with its verdict", {
+  exn := Exception(
+    throw : (
+      err -> {
+        assert(false, "unexpected I/O error while spawning the checker");
+        unwind(());
+      }
+    )
+  );
+  e := IoExn(io : io, exn : exn);
+  // The runner's own executable, exported so a batch can re-invoke it; it
+  // resolves std the way the parent did.
+  yo_exe_opt := env.var(`YO_EXE`).ok();
+  assert(yo_exe_opt.is_some(), "the runner must export YO_EXE to its batch children");
+  yo_exe := yo_exe_opt.unwrap();
+  dir := `tmp/generic-bounds-census-fixture`;
+  text := _census(&yo_exe, &dir, String.from("census"), io, e);
+  // One line per site of the fixture: 14 definitions that use their binder.
+  assert(_count(&text, String.from("[gb]"), String.from("site=")) == usize(14), `14 lines, got:\n${text}`);
+  assert(_count(&text, String.from("class=op "), String.from("verdict=missing")) == usize(1), `op missing:\n${text}`);
+  assert(_count(&text, String.from("class=op "), String.from("verdict=bound")) == usize(1), `op bound:\n${text}`);
+  assert(_count(&text, String.from("class=method"), String.from("verdict=missing")) == usize(1), `method missing:\n${text}`);
+  assert(_count(&text, String.from("class=method"), String.from("verdict=bound")) == usize(1), `method bound:\n${text}`);
+  assert(_count(&text, String.from("class=smember"), String.from("verdict=missing")) == usize(1), `smember missing:\n${text}`);
+  assert(_count(&text, String.from("class=smember"), String.from("verdict=bound")) == usize(1), `smember bound:\n${text}`);
+  assert(_count(&text, String.from("class=ctor"), String.from("verdict=missing")) == usize(1), `ctor missing:\n${text}`);
+  assert(_count(&text, String.from("class=conv"), String.from("verdict=missing")) == usize(1), `conv missing:\n${text}`);
+  assert(_count(&text, String.from("class=copy"), String.from("verdict=missing")) == usize(1), `copy missing:\n${text}`);
+  assert(_count(&text, String.from("class=copy"), String.from("verdict=bound")) == usize(1), `copy bound:\n${text}`);
+  assert(_count(&text, String.from("class=callee"), String.from("verdict=missing")) == usize(1), `callee missing:\n${text}`);
+  assert(_count(&text, String.from("class=callee"), String.from("verdict=bound")) == usize(1), `callee bound:\n${text}`);
+  assert(_count(&text, String.from("class=method"), String.from("verdict=duck")) == usize(1), `duck:\n${text}`);
+  // The member, and the bound a bounded site resolves through.
+  assert(_count(&text, String.from("class=op "), String.from("member=+ ")) == usize(2), `both operator sites name +:\n${text}`);
+  assert(_count(&text, String.from("verdict=bound "), String.from("via=Add(T)(Output:=T)")) == usize(1), `the bound's name:\n${text}`);
+  assert(_count(&text, String.from("class=method"), String.from("member=clone")) == usize(2), `clone at both method sites:\n${text}`);
+});
+
+test("with the knob not set to census nothing prints", {
+  exn := Exception(
+    throw : (
+      err -> {
+        assert(false, "unexpected I/O error while spawning the checker");
+        unwind(());
+      }
+    )
+  );
+  e := IoExn(io : io, exn : exn);
+  yo_exe := env.var(`YO_EXE`).ok().unwrap();
+  dir := `tmp/generic-bounds-census-fixture`;
+  text := _census(&yo_exe, &dir, String.from("off"), io, e);
+  assert(_count(&text, String.from("[gb]"), String.from("site=")) == usize(0), `no census line:\n${text}`);
+});
