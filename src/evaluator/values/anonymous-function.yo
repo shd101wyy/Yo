@@ -7,7 +7,7 @@
 //! Definition-time body evaluation (the closure-body def-eval wall):
 //! non-generic bodies evaluate at definition time under a function-body
 //! context (captured_variables populated via track_variable_usage),
-//! guarded by the capture-free trial swallow. Post-eval gates:
+//! guarded by the trial swallow. Post-eval gates:
 //! regular-fn-no-capture, §4 rule 1 unwind-needs-ctl, ref-capture +
 //! control-bound-capture rejection.
 //!
@@ -526,8 +526,8 @@ _subst_some_types_from_env :: (fn(ty : &TypeValue, env2 : &Environment, allow : 
 /// Cached `YO_DEBUG_SWALLOW` gate for the closure-body trial channel below.
 (_g_anon_dbg_swallow : bool) = debug_knob(`YO_DEBUG_SWALLOW`).is_some();
 // Anon-closure trial-swallow cell — the twin of calls/function-type.yo's
-// `g_trial_swallow_msg`. The handler below is a capture-free `->` and cannot
-// propagate, so the P0 forward-reference check at the CALLER reads the
+// `g_trial_swallow_msg`. The trial below swallows and returns `unit`, so the
+// P0 forward-reference check at the CALLER reads the
 // message from here (flag/clear/pending/message, same shape).
 (g_anon_swallow_msg : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
 /// The swallowed error's code (a re-raise built from its text carries it).
@@ -568,13 +568,12 @@ _anon_swallow_message :: (fn() -> String)(
   match(g_anon_swallow_msg.with(_c_first_cloned_str), .Some(m) => m.clone(), .None => String.from(""))
 );
 /// Trial-evaluate an anonymous-function body at definition time, swallowing
-/// any eval error. Replicates `_trial_eval_fn_body` (calls/function-type.yo)
-/// — the swallow handler must be a capture-free `->` effect handler, so the
-/// helper cannot be shared by closing over locals; see the def-eval-wall
-/// notes there. On success the evaluated body is pushed to `out`; on error
-/// the swallowing exception unwinds THIS helper (returning unit, `out` stays
-/// empty). A deliberate gate rejection inside the body flags
-/// `flow_violation_pending()` before throwing; the caller re-raises it.
+/// any eval error. Replicates `_trial_eval_fn_body` (calls/function-type.yo);
+/// each kind has its own helper because each flags its own cell; see the
+/// def-eval-wall notes there. On success the evaluated body is pushed to
+/// `out`; on error the trial's `.Err` is flagged and THIS helper returns
+/// (`out` stays empty). A deliberate gate rejection inside the body flags
+/// `flow_violation_pending()` before failing; the caller re-raises it.
 /// The `return(v)` arguments of a body, outside any nested function or
 /// closure: the values a `ctl` handler resumes with. A cond/match arm's `=>`
 /// is a branch, not a boundary.
@@ -673,9 +672,7 @@ _trial_eval_anon_body :: (
   // The `[anon-trial]` gate is a module-level bool, not a per-trial
   // `env.var()`: it runs once per closure definition (a self-compile hits it
   // ~10^5 times) and `var` allocates a `Result(String, VarError)` every call. The
-  // handler re-reads the env directly — it is a capture-free `->` (it cannot
-  // close over a module-level RUNTIME binding either) and only runs on the
-  // error path.
+  // `.Err` arm below reads the same gate and only runs on the error path.
   if(_g_anon_dbg_swallow, {
     dbg_tok0 := ast_expr_token(body);
     eprintln(`[anon-trial] ${dbg_tok0.*.module_path.*}:${dbg_tok0.*.row.to_string()}:${dbg_tok0.*.column.to_string()}`);
@@ -2400,7 +2397,7 @@ evaluate_anonymous_function_implementation :: (
   // (identifier lookup calls `track_variable_usage`). Generic bodies stay
   // deferred (generic params, or a param type carrying SomeTs).
   //
-  // Eval errors are SWALLOWED by the capture-free trial wrapper (the
+  // Eval errors are SWALLOWED by the trial wrapper (the
   // def-eval-wall pattern — evaluation gaps must not reject valid
   // bodies). Deliberate rejections surface through three channels:
   //   1. a flow violation flagged inside the body (binding-site checks) is

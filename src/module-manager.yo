@@ -16,7 +16,7 @@
 // `*(char)` — same reason `main.yo` carries this pragma.
 pragma(Pragma.AllowUnsafe);
 { String } :: import("std/string");
-{ AnyError, Exception } :: import("std/error");
+{ AnyError } :: import("std/error");
 { eprintln } :: import("std/fmt");
 { panic } :: import("std/assert");
 { Path } :: import("std/path");
@@ -144,11 +144,11 @@ _c_len_2 :: (fn(xs : &ArrayList(String)) -> usize)(xs.len());
 /// treats any growth as an internal error (silent contamination of every
 /// later module — issues/fixed/comptime-expect-error-re-pushed-the-module-frame-into-the-prelude-env.md).
 (mut(g_cached_prelude_frame_count) : usize) = usize(0);
-// Demand-driven module loader state (set per load run). The import handler
+// Demand-driven module loader state (set per load run). The import callback
 // `ctx.load_module` has a fixed `(path) -> LoadModuleResult` signature, so the
 // loading context (the std path) is stashed here for the on-demand load path;
-// read, parse and evaluation errors are captured by local handlers and
-// returned, never thrown through a stored handler. This enables CIRCULAR imports: a module is registered as "loading"
+// read, parse and evaluation errors are captured where they occur and
+// returned, never through a stored handler. This enables CIRCULAR imports: a module is registered as "loading"
 // (with its live env) before its body runs, so a cyclic import reads its
 // partial exports instead of failing "module not preloaded".
 (mut(g_loader_std_path) : Option(String)) = Option(String).None;
@@ -192,12 +192,11 @@ _keep_module_ast :: (fn(abs : &String, exprs : &ArrayList(AstExpr)) -> unit)({
 /// No shared table is installed: each module evaluation keeps its own.
 _no_shared_expr_info_table :: (fn() -> bool)(g_shared_expr_info_table.with(_c_is_none_1));
 /// Message slot for a module-eval error captured inside
-/// `_eval_module_exprs_capturing_error`'s handler. Handlers cannot reference
-/// outer runtime variables, but they CAN call module-level FUNCTIONS — so the
-/// handler stashes the message here and the loader takes it after the unwind,
+/// `_eval_module_exprs_capturing_error`: that helper returns only `bool`, so
+/// it stashes the message here and the loader takes it after the return,
 /// surfacing it as `LoadModuleResult.module_error`. That routes a failed
-/// `import("…")` back through the CALLER's exn at the import site
-/// (`evaluate_import` rethrows `module_error`), where `comptime_expect_error`
+/// `import("…")` back to the CALLER as its `.Err` at the import site
+/// (`evaluate_import` fails with `module_error`), where `comptime_expect_error`
 /// can catch it — a module whose top-level eval throws inside
 /// `comptime_expect_error(import("…"))` is an EXPECTED error, not a
 /// driver-fatal one (tests/circular-import.test.yo's circular_error fixture).
@@ -220,10 +219,8 @@ ModuleLoadOutcome :: struct(
 module_load_outcome_ctx :: (fn(sink(outcome) : ModuleLoadOutcome) -> EvalContext)(
   match(outcome, { ok : _ok, module_value : _mv, module_type : _mt, env : _env, ctx : outcome_ctx } => outcome_ctx)
 );
-/// A not-ok outcome with throwaway env/ctx. Written as a FUNCTION because an
-/// effect handler cannot reference outer runtime variables but CAN call a
-/// module-level function — `mm_load_file`'s handler needs to unwind one of
-/// these.
+/// A not-ok outcome with throwaway env/ctx. Written as a FUNCTION so that
+/// `mm_load_file`'s failure exits answer with one of these.
 _failed_outcome :: (fn() -> ModuleLoadOutcome)(
   ModuleLoadOutcome(
     ok : false,
@@ -2207,11 +2204,11 @@ _take_load_error :: (fn() -> Option(String))({
   r
 });
 /// Evaluate a module's top-level exprs, catching any evaluator error locally so
-/// the caller can unregister the currently-loading entry before re-throwing.
-/// Success: pushes the module value to `out`. Failure: the handler STASHES the
-/// rendered diagnostic (handlers cannot capture outer runtime vars, so a module
-/// global is the channel) and unwinds — `out` stays empty, which is the
-/// caller's signal. The owning CLI edge then prints it exactly once (the P1
+/// the caller can unregister the currently-loading entry before re-raising.
+/// Success: pushes the module value to `out`. Failure: the `.Err` arm STASHES
+/// the rendered diagnostic (a module global is the channel) and returns
+/// `false` — `out` stays empty, which is the caller's signal. The owning CLI
+/// edge then prints it exactly once (the P1
 /// single-print rule, plans/reference/ERROR_DIAGNOSTICS_OVERHAUL.md D2): `check` via
 /// `check_single_file`, watch rounds in `check-watch.yo`, `compile` by
 /// re-throwing the stash, the LSP by parsing it into diagnostics.
@@ -2237,10 +2234,10 @@ _eval_module_exprs_capturing_error :: (
   out_tys.push(Rc.clone(result.module_type));
   true
 });
-/// Read `fs_path` without a handler of the loader's own: a read error is
+/// Read `fs_path`, failing softly: a read error is
 /// stashed like an evaluation error and `out` stays empty. The loader used to
 /// keep the driver's `Exception` in a module global for this, and a stored
-/// handler can outlive the frame that installed it
+/// handler could outlive the frame that installed it
 /// (plans/backlog/TYPE_SYSTEM_SOUNDNESS.md Phase 5.5).
 _read_source_capturing_error :: (fn(fs_path : &String, out : &mut ArrayList(ArrayList(u8))) -> bool)(
   match(
@@ -2286,8 +2283,8 @@ export(_eval_module_exprs_capturing_error, _take_load_error);
 /// std_path stashed by `mm_set_loader_context`. Returns
 /// `.Some(error)` when the module's top-level evaluation failed — the caller
 /// (`demand_load_module`) surfaces it as `LoadModuleResult.module_error` so the
-/// error rethrows through the IMPORT SITE's exn (catchable by
-/// `comptime_expect_error`), instead of unwinding the stashed driver exn.
+/// error is returned to the IMPORT SITE as its `.Err` (catchable by
+/// `comptime_expect_error`).
 /// Record `importer`'s import edges from its SOURCE, before anything in it is
 /// evaluated: every `import("<literal>")` call anywhere in the module,
 /// resolved exactly as the evaluator resolves it (`resolve_module_path_ex`
@@ -2476,9 +2473,8 @@ _load_module_at_abs :: (fn(abs : &String) -> Option(String))({
       module_load_end(abs, touch_mark);
       Option(String).None
     },
-    // Root-cause detail printed by the helper's handler (and stashed).
-    // RETURN the error instead of throwing the stashed driver exn: the
-    // import site rethrows it through its own exn, so an import inside
+    // Root-cause detail: the helper stashed it.
+    // RETURN the error: the import site fails with it, so an import inside
     // `comptime_expect_error` is caught as the EXPECTED error.
     .None => Option(String).Some(
       match(
@@ -2960,9 +2956,16 @@ _prelude_load_outcome :: (fn(input_path : &String, std_path : &String) -> Module
     ctx : eval_context_new(std_path.clone(), input_path.clone())
   )
 });
-/// Run the evaluator against a single `.yo` file, catching any thrown evaluator
-/// error via a local exception handler so a directory walk keeps going across
-/// files. `verbose` prints the `check: …` progress chatter.
+/// `mm_load_file`'s failure exit: the rendered error is stashed for the owning
+/// edge to print, and the answer is a failed outcome.
+_load_failed :: (fn(err : &AnyError) -> ModuleLoadOutcome)({
+  _stash_load_error(render_any_error(err));
+  stash_error_diagnostics(err);
+  _failed_outcome()
+});
+/// Run the evaluator against a single `.yo` file, catching any evaluator
+/// error so a directory walk keeps going across files. `verbose` prints the
+/// `check: …` progress chatter.
 ///
 /// The prelude bootstrap is folded in: a cached prelude env is cloned into
 /// every file.
@@ -2974,20 +2977,10 @@ mm_load_file :: (
     io : Io
   ) -> Result(ModuleLoadOutcome, AnyError)
 )({
-  // Local exception handler escapes the function body with a failed outcome.
-  // Effect-handler bodies cannot capture outer runtime vars (per Yo's `->`
-  // rule), so we can't name the file here — the caller logs that from `ok`.
-  // The rendered diagnostic is STASHED, not printed (the P1 single-print
-  // rule, plans/reference/ERROR_DIAGNOSTICS_OVERHAUL.md D2): the owning edge prints.
-  local_exn := Exception(
-    throw : (
-      err -> {
-        _stash_load_error(render_any_error(&err));
-        stash_error_diagnostics(&err);
-        unwind(.Ok(_failed_outcome()))
-      }
-    )
-  );
+  // An evaluator error leaves the function with a failed outcome
+  // (`_load_failed`). The rendered diagnostic is STASHED, not printed (the P1
+  // single-print rule, plans/reference/ERROR_DIAGNOSTICS_OVERHAUL.md D2): the
+  // owning edge prints it, and the caller logs the file from `ok`.
   try(_load_imports_file());
   try(_register_manifest_import_roots(mm_resolve_entry_abs(input_path.clone(), std_path.clone()).replace(String.from("file://"), String.new())));
   // A prelude that is already cached is a HIT — never re-evaluate it. The env
@@ -3048,7 +3041,7 @@ mm_load_file :: (
     )
   );
   (src : String) = String.from_bytes(src_bytes);
-  exprs := match(parse(&src, input_path.clone()), .Ok(v) => v, .Err(err) => local_exn.throw(err));
+  exprs := match(parse(&src, input_path.clone()), .Ok(v) => v, .Err(err) => return(.Ok(_load_failed(&err))));
   _record_static_import_edges(mm_resolve_entry_abs(input_path.clone(), std_path.clone()), &exprs, std_path.clone());
   if(verbose, {
     emit_chatter(`check: parsed ${exprs.len().to_string()} top-level exprs`);
@@ -3057,7 +3050,7 @@ mm_load_file :: (
     if(verbose, {
       emit_chatter(`check: invoking evaluate_anonymous_module_begin_exprs (prelude)`);
     });
-    _pr := match(mm_load_prelude_file(input_path.clone(), std_path.clone(), &exprs), .Ok(v) => v, .Err(err) => local_exn.throw(err));
+    _pr := match(mm_load_prelude_file(input_path.clone(), std_path.clone(), &exprs), .Ok(v) => v, .Err(err) => return(.Ok(_load_failed(&err))));
     if(verbose, {
       emit_chatter(`check: ${input_path} — evaluator OK`);
     });
@@ -3074,9 +3067,9 @@ mm_load_file :: (
   if(verbose, {
     emit_chatter(`check: invoking evaluate_anonymous_module_begin_exprs`);
   });
-  // The demand loader must use the LOCAL exn: a nested import's failure has to
-  // unwind this file's handler, not the driver's.
-  outcome := match(mm_eval_entry_exprs(&entry_abs, std_path.clone(), &exprs), .Ok(v) => v, .Err(err) => local_exn.throw(err));
+  // The demand loader's failure is this FILE's: a nested import's error
+  // becomes its failed outcome, not the driver's error.
+  outcome := match(mm_eval_entry_exprs(&entry_abs, std_path.clone(), &exprs), .Ok(v) => v, .Err(err) => return(.Ok(_load_failed(&err))));
   if(outcome.ok, {
     module_load_end(&entry_abs, entry_touch_mark);
     // The entry is cached like a demand-loaded module, so a later target
@@ -3127,7 +3120,7 @@ mm_preload_prelude :: (
     // self-bootstrap in mm_load_file — gets both.
     pre_outcome := try(mm_load_file(`${std_path}/prelude.yo`, std_path.clone(), verbose, io));
     // Print its diagnostic here, once, at this edge (the P1 single-print rule;
-    // the loader's handlers only stash).
+    // the loader only stashes).
     if(!pre_outcome.ok, {
       ok = false;
       // A TRIPPED DEADLINE outranks whatever error surfaced: once it trips the

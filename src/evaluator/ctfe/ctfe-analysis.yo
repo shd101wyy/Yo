@@ -275,7 +275,7 @@ _eval_body_for_ctfe :: (
 // ---------------------------------------------------------------------------
 // _try_eval_body_swallowing
 // ---------------------------------------------------------------------------
-/// `_eval_body_for_ctfe` under a SWALLOWING exception handler: a function
+/// `_eval_body_for_ctfe` with every error swallowed: a function
 /// that cannot be CTFE'd must leave the
 /// caller untouched rather than fail the whole compile, which matters most at the
 /// nested-function call sites: an ordinary runtime helper defined inside a
@@ -389,11 +389,10 @@ _build_comptime_clone :: (
 /// return its comptime function value + type, otherwise `.None`.
 ///
 /// Swallow-failure semantics: a function that cannot be CTFE'd must leave the
-/// caller untouched rather than fail the compile. The catch is spelled as a
-/// capture-free `->` Exception handler that `unwind`s (the
-/// same swallow idiom as `_trial_eval_fn_body` in `calls/function-type.yo`), so
-/// the result is collected through an out-list — `unwind` discards the
-/// continuation, so a swallowed analysis simply leaves the list empty.
+/// caller untouched rather than fail the compile. The failure is matched
+/// where it is caught (the same swallow idiom as `_trial_eval_fn_body` in
+/// `calls/function-type.yo`), so the result is collected through an
+/// out-list: a swallowed analysis simply leaves the list empty.
 ///
 /// `YO_DEBUG_CTFE_ANALYZE=1` prints each swallowed analysis error.
 analyze_ctfe_capability :: (
@@ -465,14 +464,14 @@ analyze_ctfe_capability :: (
           ok := ArrayList(bool).new();
           // SAVE/RESTORE THE CTFE CONTEXT FLAGS HERE, not only inside
           // `_eval_body_for_ctfe`. That function restores them after the body
-          // evaluation, but a FAILED analysis leaves via the swallow handler's
-          // `unwind`, which discards the continuation — so its restore lines never
+          // evaluation, but a FAILED analysis leaves via the swallow's early
+          // return, which discards the continuation — so its restore lines never
           // run and the context stays in CTFE mode (`is_analyzing_ctfe_capability`,
           // `force_compile_time_bindings`, `is_executing` all left true) for the
           // REST OF THE COMPILE. That leak is invisible until something else is
           // compiled afterwards: it turned tests/fn.test.yo HOLLOW while each of
-          // its 24 tests passed in isolation. `unwind` only unwinds as far as
-          // `_try_eval_body_swallowing`, so restoring here always runs.
+          // its 24 tests passed in isolation. The early return goes no further
+          // than `_try_eval_body_swallowing`, so restoring here always runs.
           (pre_analyzing : bool) = ctx.is_analyzing_ctfe_capability;
           (pre_force_ct : bool) = ctx.force_compile_time_bindings;
           (pre_executing : bool) = ctx.is_executing;

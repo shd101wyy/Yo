@@ -348,7 +348,7 @@ generate_deferred_drop_expressions :: (
 /// Validate that the return type does not contain unresolved SomeType variables
 /// that cannot be inferred from the caller's environment.
 ///
-/// Throws an Exception if a SomeType is found in the return type that has no
+/// Fails if a SomeType is found in the return type that has no
 /// corresponding variable in the env AND is not a Future/Fn impl type.
 ///
 ///
@@ -3455,10 +3455,10 @@ _bake_record_slots :: (fn(ty : &TypeValue) -> TypeValue)(
   )
 );
 /// Containment shell for the mint-side closure-body RE-EVALUATION (see the
-/// call site in create_specialized_function_inline): the swallow handler is a
-/// capture-free `->` unwind, which exits THIS fn only — same pattern as
+/// call site in create_specialized_function_inline): the error is caught
+/// HERE, and the early return exits THIS fn only — same pattern as
 /// function-type.yo's `_trial_eval_fn_body`.
-/// The error `_reeval_closure_body_swallow` ate (capture-free handler, so a
+/// The error `_reeval_closure_body_swallow` ate (the shell returns `unit`, so a
 /// module-level channel), for its caller's re-raise.
 (g_reeval_closure_err : RefCell(ArrayList(YoError))) = RefCell(ArrayList(YoError)).new(ArrayList(YoError).new());
 _reeval_closure_body_swallow :: (
@@ -3637,14 +3637,14 @@ _somes_are_closure_forall_args :: (fn(somes : &ArrayList(TypeValue), forall_args
   true
 });
 /// The specialized body's evaluation plus its result-type checks (E0604),
-/// run under a TRAP: any error unwinds out of THIS fn carrying the error
+/// run under a TRAP: any error is returned from THIS fn carrying the error
 /// (`_create_specialization_trapped`'s trap pattern), so
 /// `create_specialized_function_inline` can restore the evaluation context
 /// it mutated (ctx.self_type, expected_type, captured_variables, the
 /// where-trait stack, ...) on EVERY exit before returning its `Result`.
 /// Without the trap, a catcher far above — a verify-mode
 /// callsite-ensures drop (`_callsite_ensures_or_drop`), a definition-time
-/// body-trial swallow — catches the throw directly and the restores are
+/// body-trial swallow — catches the error directly and the restores are
 /// skipped: the cleared `ctx.self_type` then leaks into every later
 /// evaluation of the file
 /// (issues/fixed/2026-11-18-a-dropped-callsite-ensures-clause-leaks-a-cleared-self-type-into-later-evaluations.md).
@@ -6542,10 +6542,6 @@ _create_specialization_trapped :: (
     out : &mut ArrayList(EvalValue)
   ) -> Option(AnyError)
 )({
-  // A block, not a bare `e -> unwind(...)` body: a seed before v0.2.73
-  // releases a bare body's parameter before the operand reads it
-  // (issues/fixed/2026-10-29-a-handler-whose-body-is-a-bare-unwind-releases-its-parameter-before-the-operand-reads-it.md).
-
   out.push(
     match(
       create_specialized_function_inline(fv, ft, av, callee_env, caller_env, ctx),
@@ -6561,10 +6557,10 @@ _create_specialization_trapped :: (
 /// back, the result to `out` — `_create_specialization_trapped`'s pattern
 /// for the operator dispatch: it threads `Self` = the receiver into the
 /// call by SETTING `ctx.self_type` around it, and an error raised INSIDE
-/// the call (a matched operator whose specialized body throws, e.g. `Rc`'s
+/// the call (a matched operator whose specialized body fails, e.g. `Rc`'s
 /// `==` on a payload without `Eq`) must not skip that restore. The catcher
-/// can be a handler far above (a verify-mode callsite-ensures drop, a
-/// body-trial swallow), and the leaked receiver type then retypes `Self`
+/// can be far above (a verify-mode callsite-ensures drop, a body-trial
+/// swallow), and the leaked receiver type then retypes `Self`
 /// for everything evaluated after it — the second layer of
 /// issues/fixed/2026-11-18-a-dropped-callsite-ensures-clause-leaks-a-cleared-self-type-into-later-evaluations.md.
 _try_call_fn_with_args_trapped :: (
@@ -6582,10 +6578,6 @@ _try_call_fn_with_args_trapped :: (
     out : &mut ArrayList(FuncCallResult)
   ) -> Option(AnyError)
 )({
-  // A block, not a bare `e -> unwind(...)` body: a seed before v0.2.73
-  // releases a bare body's parameter before the operand reads it
-  // (issues/fixed/2026-10-29-a-handler-whose-body-is-a-bare-unwind-releases-its-parameter-before-the-operand-reads-it.md).
-
   out.push(
     match(
       try_to_call_function_with_arguments(
@@ -7391,9 +7383,8 @@ reapply_where_clause_exprs_for_call :: (
 ///
 /// The resolved types are pushed to `out` (which the caller pre-creates empty);
 /// on synthesis failure `out` stays empty and the caller keeps the declared
-/// types. The synthesis runs under a capture-free swallow `Exception` (a `->`
-/// effect handler cannot close over outer variables, so it just unwinds `()` —
-/// the results ride out via `out`, exactly like `_trial_eval_fn_body`).
+/// types. The synthesis swallows its own errors (the results ride out via
+/// `out`, exactly like `_trial_eval_fn_body`).
 resolve_param_types_from_expected :: (
   fn(
     func_type : &TypeValue,
@@ -7415,9 +7406,8 @@ resolve_param_types_from_expected :: (
   if(forall_lbls.len() == usize(0), {
     return(());
   });
-  // Capture-free swallow: on any synthesis error, unwind `()` (the loop that
+  // On any synthesis error, return (the loop that
   // fills `out` runs only after a successful synth, so `out` stays empty).
-
   // Seed every signature SomeT as a self-binding placeholder so
   // `synthesize_types` has a slot to rebind (mirrors the generic-placeholder
   // setup in `try_to_call_function_with_arguments`).
@@ -7493,14 +7483,14 @@ _func_type_has_runtime_some_param :: (fn(t : &TypeValue) -> bool)(
     _ => false
   )
 );
-/// Apply early where-clause constraint exprs under a capture-free SWALLOW
-/// `Exception` (the `_trial_eval_ret_type_expr` idiom). The Step-6c early
+/// Apply early where-clause constraint exprs, SWALLOWING errors
+/// (the `_trial_eval_ret_type_expr` idiom). The Step-6c early
 /// application is strictly ADDITIVE — it exists to bind constraint-derived
 /// generics (`Iterator(Item := A)` → `A`) before the argument loop; when a
 /// constraint's embedded generics are still UnknownVal placeholders the
-/// trait-application eval throws ("Expected type for associated type
-/// constraint"), and that throw must not fail the CALL (measured: the batch
-/// `__yo_user_main` validation pass has no retry, so an escaping throw
+/// trait-application eval fails ("Expected type for associated type
+/// constraint"), and that error must not fail the CALL (measured: the batch
+/// `__yo_user_main` validation pass has no retry, so an escaping error
 /// hollows the whole file; a plain `main` recovers on the later
 /// specialization pass). Validation still happens at Step 8b.
 /// Collect every Atom token value in `e` into `out` (pre-order). Used by the

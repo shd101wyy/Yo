@@ -452,9 +452,9 @@ is_comptime_numeric_fn_call :: (fn(e : &AstExpr) -> bool)(
 // A comptime hang (runaway recursion, a non-converging fixpoint) cannot be
 // interrupted from outside the thread. The runner arms a wall-clock budget
 // before compiling; the dispatch hot path checks it every 16384 calls and
-// throws past it. The throw is NOT one-shot: swallowing layers (trial-eval)
-// may catch it, but every subsequent evaluation re-throws within another
-// 16384 dispatches, so the compile unwinds to completion (as a compile error)
+// fails past it. The error is NOT one-shot: swallowing layers (trial-eval)
+// may catch it, but every subsequent evaluation fails again within another
+// 16384 dispatches, so the compile runs out to completion (as a compile error)
 // instead of hanging forever.
 //
 // The compile runs as a CHILD PROCESS (`main.yo` spawns `self compile` per
@@ -467,14 +467,14 @@ is_comptime_numeric_fn_call :: (fn(e : &AstExpr) -> bool)(
 (mut(_g_eval_deadline_ns) : i64) = i64(0);
 (mut(_g_eval_deadline_counter) : u64) = u64(0);
 // Latched on the first trip. The evaluator has many deliberate SWALLOWING
-// exception handlers (trial evaluation, receiver probing, Call-overload
-// trials); if one of them eats the deadline throw and the next check is
+// layers (trial evaluation, receiver probing, Call-overload
+// trials); if one of them eats the deadline error and the next check is
 // another 16384 dispatches away, the intervening code finishes with a
 // half-evaluated value and reports ITS error instead — e.g. `derive` masking
 // the timeout as "derive rule must return(comptime(Expr)); got Comptime"
 // (issues/fixed/evaluator-deadline-error-swallowed-by-trial-eval.md). Once
-// tripped, throw on EVERY dispatch so a swallow can never outrun the
-// deadline: the first dispatch back in a propagating context rethrows.
+// tripped, fail on EVERY dispatch so a swallow can never outrun the
+// deadline: the first dispatch back in a propagating context fails again.
 (mut(_g_eval_deadline_tripped) : bool) = false;
 _monotonic_ns :: (fn() -> i64)({
   out_s := i64(0);
@@ -1288,9 +1288,10 @@ _evaluate_expression :: (
     }
   )
 });
-/// Non-capturing wrapper that creates a local exception handler.
+/// The swallowing wrapper: an error of the underlying `_evaluate_expression`
+/// becomes an error expr here.
 ///
-/// When the underlying `_evaluate_expression` throws, the previous
+/// When the underlying `_evaluate_expression` fails, the previous
 /// implementation called `panic("evaluate_expression: unexpected
 /// error")` — that aborted the process with `SIGABRT` and discarded
 /// the actual error message, making evaluator coverage gaps look
@@ -1299,8 +1300,8 @@ _evaluate_expression :: (
 /// before aborting, so the user sees the real diagnostic without
 /// extra tooling.
 ///
-/// (Callers that want graceful recovery instead of an abort can
-/// use `_evaluate_expression_raw_wrapper`, which propagates the
+/// (Callers that want to recover from the error can
+/// use `_evaluate_expression_raw_wrapper`, which returns the
 /// error to its caller as a `Result`. `try_populate_expr_info_table`
 /// in `src/main.yo` and the new `run_check` subcommand both
 /// go through that path so they can surface or swallow errors as
@@ -1349,13 +1350,14 @@ _evaluate_expression_wrapper :: (
     .Ok(v) => v,
     .Err(err) => {
       // cee observation: in propagate mode (a comptime_expect_error
-      // clone eval) a swallowed throw must still be OBSERVABLE — see
+      // clone eval) a swallowed error must still be OBSERVABLE — see
       // flowability.yo's cee_observed_error channel. The propagate-mode
       // check lives in note_def_time_swallow (flowability.yo), which keeps this
-      // handler a straight-line call. NOTE the old reason given here — "a BRANCH
-      // in a capture-free handler miscompiles" — is STALE; see the corrected note
-      // on note_def_time_swallow. The real defect was the unwind emitter raising
-      // __yo_effect_escaped before evaluating the argument, fixed 2026-08-07.
+      // arm a straight-line call. NOTE the old reason given here — "a BRANCH
+      // in a capture-free handler miscompiles" — is STALE (the handler is gone);
+      // see the corrected note on note_def_time_swallow. The real defect was the
+      // unwind emitter raising __yo_effect_escaped before evaluating the
+      // argument, fixed 2026-08-07.
       note_def_time_swallow(&err);
       // Record the cause for `format_eval_failure`: without this the
       // caller sees only a missing ExprInfo and reports a generic
@@ -1390,11 +1392,10 @@ _evaluate_expression_wrapper :: (
 });
 /// Concrete-signature wrapper for set_evaluate_expression_raw_fn.
 ///
-/// Forwards the caller's exception handler directly to the underlying
-/// `_evaluate_expression`. This is what lets `try_populate_expr_info_table`
-/// in `src/main.yo` install a `.None`-escape handler and gracefully
-/// fall back when the proper evaluator hits coverage gaps (Stream A in
-/// `plans/archive/BOOTSTRAPPING.md`).
+/// Returns the underlying `_evaluate_expression`'s `Result` to its caller.
+/// This is what lets `try_populate_expr_info_table` in `src/main.yo` match
+/// the error and gracefully fall back when the proper evaluator hits coverage
+/// gaps (Stream A in `plans/archive/BOOTSTRAPPING.md`).
 ///
 /// The previous bootstrap stub delegated to `_evaluate_expression_wrapper`
 /// (which installs its own panic handler), with a comment claiming the

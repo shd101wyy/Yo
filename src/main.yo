@@ -13,7 +13,7 @@
 //!   Only supports pure tests (no Io effects, no struct methods).
 pragma(Pragma.AllowUnsafe);
 { rune, String } :: import("std/string");
-{ AnyError, Error, Exception } :: import("std/error");
+{ AnyError, Error } :: import("std/error");
 { StringBuilder, println, print, eprint, eprintln } :: import("std/fmt");
 { args, current_dir, current_exe, temp_dir } :: import("std/env");
 { stdout, stderr, fflush } :: import("std/libc/stdio");
@@ -10049,14 +10049,16 @@ run_version_cmd :: (
 // (plans/reference/VERSION_MANAGEMENT.md, "Update notice and yo upgrade")
 // ---------------------------------------------------------------------------
 /// The recorded answer in `<cache>/latest.json`, or `.None` when there is
-/// none or it is damaged. Never throws.
+/// none or it is damaged. Never fails.
 _read_update_cache :: (fn(io : Io) -> Option(LatestRelease))({
-  quiet := Exception(throw : (_e -> unwind(Option(LatestRelease).None)));
   path := update_check_cache_path();
   present := io.await(exists(Path.new(&path), io));
   if(!present, return(Option(LatestRelease).None));
-  text := match(io.await(read_to_string(Path.new(&path), io)), .Ok(v) => v, .Err(err) => quiet.throw(dyn(Box.new(err))));
-  decode_latest_release(&text)
+  match(
+    io.await(read_to_string(Path.new(&path), io)),
+    .Ok(text) => decode_latest_release(&text),
+    .Err(_) => Option(LatestRelease).None
+  )
 });
 /// Record an answer; a cache that cannot be written only costs the next
 /// command a refresh.
@@ -10091,7 +10093,6 @@ _argv_wants_machine_output :: (fn(argv : &ArrayList(String)) -> bool)({
 /// Start `yo __update-check` detached: no stdio, not waited for. A failure
 /// to start it is silent; the next command tries again.
 _spawn_update_refresh :: (fn(io : Io) -> unit)({
-  quiet := Exception(throw : (_e -> unwind(())));
   exe := match(current_exe(), .Ok(p) => p.to_string(), .Err(_) => return(()));
   mut(cmd) := Command.new(&exe);
   cmd = cmd.arg(String.from("__update-check"));
@@ -10100,7 +10101,7 @@ _spawn_update_refresh :: (fn(io : Io) -> unit)({
   cmd = cmd.stderr(Stdio.Null);
   // Dropping the `Child` closes nothing it has (all three streams are null)
   // and does not wait: the refresh outlives this command.
-  _child := match(io.await(cmd.spawn(io)), .Ok(v) => v, .Err(err) => quiet.throw(dyn(Box.new(err))));
+  _child := match(io.await(cmd.spawn(io)), .Ok(v) => v, .Err(_) => return(()));
 });
 /// The update notice: at most one line on stderr, read from
 /// `<cache>/latest.json`, never a wait on the network. A missing or stale
@@ -10215,9 +10216,11 @@ run_version_check :: (fn(offline : bool, cwd : &String, io : Io) -> Result(unit,
 /// `.Some(is_symlink)` for a path that exists (a dangling link included),
 /// `.None` when nothing is there.
 _link_kind :: (fn(path : &String, io : Io) -> Option(bool))({
-  quiet := Exception(throw : (_e -> unwind(Option(bool).None)));
-  md := match(io.await(symlink_metadata(Path.new(path.clone()), io)), .Ok(v) => v, .Err(err) => quiet.throw(dyn(Box.new(err))));
-  Option(bool).Some(md.is_symlink())
+  match(
+    io.await(symlink_metadata(Path.new(path.clone()), io)),
+    .Ok(md) => Option(bool).Some(md.is_symlink()),
+    .Err(_) => Option(bool).None
+  )
 });
 /// Point `<prefix>/bin/yo` at `exe` the way the install scripts do: a symlink
 /// replaced atomically (a new link renamed over the old one) on unix, the

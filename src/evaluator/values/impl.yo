@@ -1730,7 +1730,7 @@ try_match_generic_impl :: (
     .Ok(v) => v,
     .Err(err) => {
       // Synthesis failed → no match. YO_DEBUG_DISPATCH prints the
-      // swallowed error (capture-free handler, same pattern as the
+      // swallowed error (matched here, same pattern as the
       // [swallow] hook) — pairs with the [tm-try] line above it.
       if(debug_knob(`YO_DEBUG_DISPATCH`).is_some(), {
         eprintln(`[tm-synth-swallow] ${err.*.to_string()}`);
@@ -4895,7 +4895,7 @@ _substitute_self_in_method_ty :: (
 ///     `return(...)` anywhere in a default body evaluates as an ordinary
 ///     identifier and throws `Variable "return" not found`.
 /// The error `_materialize_default_body`'s swallow ate, for the caller's
-/// re-raise (a module-level channel: the handler is capture-free).
+/// re-raise (a module-level channel: the swallower returns `unit`).
 (g_mat_default_err : RefCell(ArrayList(YoError))) = RefCell(ArrayList(YoError)).new(ArrayList(YoError).new());
 _materialize_default_body :: (
   fn(
@@ -5794,7 +5794,7 @@ _run_impl_field_in_place :: (
   });
   .Ok(())
 });
-/// A forced member's failure, parked by the capture-free handler below.
+/// A forced member's failure, parked by the swallow below.
 (mut(g_field_force_failure) : Option(String)) = Option(String).None;
 _flag_field_force_failure :: (fn(msg : &String) -> unit)({
   g_field_force_failure = Option(String).Some(msg.clone());
@@ -8301,15 +8301,10 @@ _check_generic_copy_clone_exclusion :: (fn(entry : &GenericImplEntry, trait_tok 
   );
   .Ok(())
 });
-/// `_check_generic_copy_clone_exclusion` with its throw captured instead of
-/// unwound, so the caller can undo the registration before re-raising. The
-/// handler is capture-free — the error rides the unwind value out (the
-/// `_try_ctfe_range_ctor` idiom).
+/// `_check_generic_copy_clone_exclusion` with its error returned instead of
+/// propagated, so the caller can undo the registration before re-raising (the
+/// error rides this fn's `Option(AnyError)` out).
 _try_generic_copy_clone_exclusion :: (fn(entry : &GenericImplEntry, trait_tok : &Token, ctx : &EvalContext) -> Option(AnyError))({
-  // A block, not a bare `e -> unwind(...)` body: a seed before v0.2.73
-  // releases a bare body's parameter before the operand reads it
-  // (issues/fixed/2026-10-29-a-handler-whose-body-is-a-bare-unwind-releases-its-parameter-before-the-operand-reads-it.md).
-
   match(
     _check_generic_copy_clone_exclusion(entry, trait_tok, ctx),
     .Ok(v) => v,

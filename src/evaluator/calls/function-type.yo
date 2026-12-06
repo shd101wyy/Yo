@@ -155,9 +155,9 @@ _evaluated_measure_for_verify :: (fn(dm : &AstExpr, env : &Environment, ctx : &m
     true => .Ok(try(evaluated_for_verify(dm, env, ctx)))
   )
 );
-// V6 task 2: the per-clause predicate-evaluation swallow flag (the
-// capture-free-handler pattern — the handler cannot close over locals, so
-// the outcome rides a module global; reset before each clause).
+// V6 task 2: the per-clause predicate-evaluation failure flag (the soft
+// arm has only the error in scope, so its text rides a module global; reset
+// before each clause).
 (mut(g_pred_eval_failed) : bool) = false;
 /// Definition sites whose diagnostics-only deferred trial ran clean (see the
 /// deferred-definition trial in `try_to_implement_function_by_function_type`).
@@ -182,20 +182,14 @@ _flag_pred_eval_failed :: (fn(_msg : &String) -> unit)({
 });
 
 _pred_eval_failed :: (fn() -> bool)(g_pred_eval_failed);
-/// Evaluate one contract predicate for the verifier, SOFTLY: a throw flags
+/// Evaluate one contract predicate for the verifier, SOFTLY: an error flags
 /// `g_pred_eval_failed` and yields `.None` instead of propagating.
 ///
-/// The handler's `unwind` exits the fn that DEFINES it, so it needs a fn of
-/// its own to exit — this one, returning `Option(AstExpr)`. The two call
-/// sites used to define the handler inline, where `unwind(())` exited the
-/// caller (which returns `AstExpr`) with `unit`. That mismatch was swallowed
-/// by the handler's definition-time trial, so the handler compiled to an
-/// abort() stub: a deferred predicate that failed to evaluate killed the
-/// compiler instead of soft-failing
-/// (issues/fixed/unwind-type-mismatch-in-a-handler-is-swallowed.md).
-///
-/// An unwind also skips `evaluated_for_verify`'s own restore of
-/// `ctx.spec_context`, so this fn restores it on both paths.
+/// The `Result` is matched in the inner fn, so its early `return` leaves
+/// that one, not this wrapper, which restores `ctx.spec_context` on both
+/// paths: an error return can skip `evaluated_for_verify`'s own restore.
+/// (The handler this replaces had the same two-fn shape, for the reason in
+/// issues/fixed/unwind-type-mismatch-in-a-handler-is-swallowed.md.)
 _soft_evaluated_for_verify :: (
   fn(p : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> Option(AstExpr)
 )({
@@ -251,19 +245,16 @@ derive(PendingDefEval, Clone);
 (mut(g_rerunning_def_evals) : bool) = false;
 /// Trial-evaluates a definition-time body, non-fatally. On success the
 /// evaluated body is
-/// pushed to `out`; on error the swallowing `Exception` unwinds THIS helper
-/// (returning unit, `out` stays empty). IMPORTANT: the swallow handler unwinds
-/// `()` (unit) — NOT a large value — because `unwind(v)` memcpys `v` into the
-/// fixed 64-byte `__yo_unwind_value` buffer (codegen), so unwinding a large
-/// enum like `Option(AstExpr)` would overflow it. The evaluated body therefore
-/// rides out via the `out` param, not the unwind value.
+/// pushed to `out`; on error the trial's `.Err` is flagged in the swallow
+/// cell and THIS helper returns (`out` stays empty). The evaluated body rides
+/// out via the `out` param.
 // ---------------------------------------------------------------------------
 // Trial-swallow cell — the FATAL-endgame channel.
 //
 // Definition-time body evaluation has TWO dispositions:
 //
-//   - the DEFERRED-GENERIC trial (the `.None` arm of the def-time body eval) wraps
-//     its body eval in a swallowing handler — errors are
+//   - the DEFERRED-GENERIC trial (the `.None` arm of the def-time body eval) runs
+//     its body eval through the swallowing trial — errors are
 //     DISCARDED.
 //   - the CONCRETE path has NO swallow — a body-eval error is FATAL.
 //
@@ -274,7 +265,7 @@ derive(PendingDefEval, Clone);
 // flag_flow_violation). The dg and pending-re-run sites clear it and move on.
 (g_trial_swallow_msg : RefCell(ArrayList(String))) = RefCell(ArrayList(String)).new(ArrayList(String).new());
 /// The swallowed error's STRUCTURED diagnostics, written and cleared in
-/// lockstep with the text above. The trial handler renders the error to text
+/// lockstep with the text above. The trial's `.Err` arm renders the error to text
 /// (`_err.to_string()`), and the re-raise below used to throw that string —
 /// so a body-level evaluator error reached the typed stash as a plain error,
 /// `downcast(err, YoError)` failed, and every structured consumer saw nothing.
@@ -294,7 +285,7 @@ _flag_trial_swallow :: (fn(msg : &String) -> unit)({
   g_trial_swallow_msg.with_mut({ swallowed }(xs) => xs.push(swallowed));
 });
 /// Record the swallowed error's diagnostics. A non-`YoError` (a plain string
-/// thrown by some other layer) carries none, and then every site below
+/// some other layer returns as its error) carries none, and then every site below
 /// behaves exactly as it did before.
 _flag_trial_swallow_diags :: (fn(err : &AnyError) -> unit)({
   g_trial_swallow_diags.with_mut(xs => xs.clear());
@@ -1842,7 +1833,7 @@ Result type: ${type_to_string(&result_box)}`
           // body — evaluate it once with the parameters bound to unknowns
           // of their declared types so the body's nodes get ExprInfo for
           // the abstract walk. Operator dispatch that cannot resolve over
-          // the type variable fails INSIDE the trial's swallow handler
+          // the type variable fails INSIDE the trial, which swallows it
           // (those nodes stay hollow — the WALK reports them loudly as
           // untyped, task 2's loud-failure scope).
           if(should_defer_ft && !is_assumed, {
@@ -2149,9 +2140,9 @@ Result type: ${type_to_string(&result_box)}`
           // Gated on an EMPTY flow_out: `_trial_eval_fn_body` pushes only on
           // success, so a non-empty out means THIS body succeeded and any
           // pending flag is a NESTED trial's leftover (a dg trial inside this
-          // body eval — its handler flags after the nested entry-clear, and
-          // those are discarded). When the outer body itself threw, its
-          // own handler flagged LAST, so the message is the outer error.
+          // body eval — its trial flags after the nested entry-clear, and
+          // those are discarded). When the outer body itself failed, its
+          // own trial flagged LAST, so the message is the outer error.
           if(_trial_swallow_pending() && (flow_out.len() == usize(0)) && !has_fwd_comptime_fn_cap, {
             ts_fatal_msg := _trial_swallow_message();
             // Read BEFORE the clear — the clear empties both channels.
@@ -2515,7 +2506,7 @@ Result type: ${type_to_string(&result_box)}`
             };
             push_active_where_trait_ids(&dg_where_ids);
             dg_prev_trial := set_in_def_time_trial(true);
-            // A swallowed throw strands whatever the body pushed on the forcing
+            // A swallowed error strands whatever the body pushed on the forcing
             // stacks (an impl abandoned inside the body) — truncate back.
             dg_depths := forcing_depths();
             // A trial kept only for its diagnostics (the result mentions no

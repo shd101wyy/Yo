@@ -370,9 +370,9 @@ derive(ReceiverMethodResult, Clone);
 //
 // Returns `.Some(ReceiverMethodResult)` if a method was found, `.None` otherwise.
 // ---------------------------------------------------------------------------
-/// Evaluate a method-call RECEIVER under a capture-free swallow `Exception`,
-/// pushing the evaluated node into `out` on success (the `_trial_eval_fn_body`
-/// out-param idiom — a throw unwinds this helper before the push). Used by
+/// Evaluate a method-call RECEIVER, swallowing any error and pushing the
+/// evaluated node into `out` on success (the `_trial_eval_fn_body`
+/// out-param idiom — an error returns from this helper before the push). Used by
 /// `_try_find_receiver_method` when the receiver has no ExprInfo yet: a
 /// NESTED-access receiver (`e.io.await(...)` — a field access on the effect
 /// record) reaches the dispatch UNEVALUATED, unlike a bare-atom receiver
@@ -384,7 +384,7 @@ _try_eval_receiver_node :: (
     evaluate_expression_raw(arg, env, ctx),
     .Ok(v) => v,
     .Err(_e) => {
-      // Capture-free swallow; YO_DEBUG_CTFE surfaces the error (the same
+      // The error is swallowed; YO_DEBUG_CTFE surfaces it (the same
       // pattern as _trial_eval_fn_body's [swallow] hook).
       if(debug_knob(`YO_DEBUG_CTFE`).is_some(), {
         eprintln(`[rcv-swallow] ${_e.*.to_string()}`);
@@ -3332,8 +3332,8 @@ _resolve_array_length_vars_from_self :: (
     _ => Rc.clone(ty)
   )
 );
-/// Trial-call one Call-overload candidate with CLONED exprs and a swallowing
-/// exception. On success pushes `true` into `ok_out`; a throw unwinds before
+/// Trial-call one Call-overload candidate with CLONED exprs, swallowing any
+/// error. On success pushes `true` into `ok_out`; an error returns before
 /// the push, leaving `ok_out` empty (the `_trial_eval_fn_body` pattern).
 /// The `try_to_call_function_with_arguments` path only type-checks (CTFE
 /// execution lives in the FuncVal arm of `evaluate_function_call`), so
@@ -3389,9 +3389,8 @@ _trial_call_overload_candidate :: (
   });
   trial_err
 });
-/// The trial itself: a failure unwinds out of THIS function (the handler is
-/// created here) with the error it caught, so the caller's purge runs on both
-/// outcomes.
+/// The trial itself: a failure is THIS function's `Option(AnyError)` result
+/// (the error is caught here), so the caller's purge runs on both outcomes.
 _run_overload_trial :: (
   fn(
     fn_val : &EvalValue,
@@ -3404,9 +3403,6 @@ _run_overload_trial :: (
     ok_out : &mut ArrayList(bool)
   ) -> Option(AnyError)
 )({
-  // A block, not a bare `e -> unwind(...)` body (see
-  // `_evaluate_function_call_trapped`).
-
   match(
     try_to_call_function_with_arguments(
       Option(EvalValue).Some(Rc.clone(fn_val.*)),
@@ -3609,12 +3605,11 @@ _select_matching_overload :: (
   // which made a trial's parameter-check rejections (helper.yo Step 5b)
   // indistinguishable from a real call's — the distinction the
   // no-matching-overload user-error flag depends on. Save/restore in THIS
-  // loop (not inside the trial helper) because the trial's swallow handler
-  // unwinds past the helper's own tail on failure — same reason as the
-  // Call-path's placement.
+  // loop (not inside the trial helper) because the trial helper returns its
+  // error before its own tail runs — same reason as the Call-path's placement.
   smo_checking_was := ctx.is_in_function_call_checking_phase;
   ctx.is_in_function_call_checking_phase = true;
-  // A trial that throws while it evaluates an argument unwinds past the code
+  // A trial that fails while it evaluates an argument returns past the code
   // that restores `ctx.expected_type`: the next trial, and the real call after
   // the loop, would see the failed candidate's parameter type as the type the
   // position expects. Each trial starts from, and leaves, the expectation the
@@ -3830,8 +3825,7 @@ _select_matching_overload :: (
 /// re-evaluated its cloned arg exprs INCLUDING macro expansion and CTFE —
 /// exponential in nested operator-call chains (std/glob.yo never
 /// finished). Restored HERE (not inside the per-candidate helper) because
-/// the trial's swallow handler unwinds past that helper's own tail on
-/// failure.
+/// the trial helper returns its error before its own tail runs on failure.
 _trial_call_overload_candidates :: (
   fn(
     cand_vals : &ArrayList(EvalValue),
@@ -10635,13 +10629,13 @@ _operator_reference_operand :: (
 _qb_str_operand_selects_as :: (fn(snd : &TypeValue, param : &TypeValue) -> bool)(
   is_str_reference_type(snd) && match(t_refine_inner(param), Rc(.Str) => true, _ => false)
 );
-/// Evaluate an operator's 2nd operand under a capture-free swallow `Exception`
-/// to read its type for overload selection, WITHOUT aborting the caller on
-/// failure. The selection eval clears the expected type to read the operand's
-/// natural type; a `.Variant`-shorthand operand then cannot resolve (no expected
-/// enum) and throws — here that error is swallowed and `out` stays empty, so the
-/// caller falls back to the first overload (the `->` handler is capture-free, so
-/// it unwinds `()` and the result rides out via `out`, like `_trial_eval_fn_body`).
+/// Evaluate an operator's 2nd operand, swallowing any error, to read its type
+/// for overload selection, WITHOUT failing the caller on failure. The selection
+/// eval clears the expected type to read the operand's natural type; a
+/// `.Variant`-shorthand operand then cannot resolve (no expected enum) and is
+/// an error — here that error is swallowed and `out` stays empty, so the
+/// caller falls back to the first overload (the result rides out via `out`,
+/// like `_trial_eval_fn_body`).
 _try_eval_operand_type :: (
   fn(arg : &AstExpr, env : &Environment, ctx : &mut EvalContext, out : &mut ArrayList(TypeValue)) -> unit
 )({
@@ -10693,7 +10687,7 @@ _restore_move_states :: (fn(saved_vars : &ArrayList(Variable), saved_moves : &Ar
     );
   });
 });
-/// The probe itself: a failure unwinds out of THIS function, so the caller's
+/// The probe itself: a failure returns from THIS function, so the caller's
 /// restore runs on both outcomes.
 _probe_operand_type :: (
   fn(arg : &AstExpr, env : &Environment, ctx : &mut EvalContext, out : &mut ArrayList(TypeValue)) -> unit
@@ -11092,10 +11086,6 @@ _evaluate_function_call_trapped :: (
     out : &mut ArrayList(AstExpr)
   ) -> Option(AnyError)
 )({
-  // A block, not a bare `e -> unwind(...)` body: a seed before v0.2.73
-  // releases a bare body's parameter before the operand reads it
-  // (issues/fixed/2026-10-29-a-handler-whose-body-is-a-bare-unwind-releases-its-parameter-before-the-operand-reads-it.md).
-
   out.push(
     match(
       _evaluate_function_call_unanchored(expr, env, given_type, given_value, ctx),
