@@ -3100,6 +3100,30 @@ specialized_body_result :: (fn(spec_func_id : &String) -> Option(TypeValue))({
   });
   found
 });
+/// The body result a call of the function value `fvd` resolves its result to:
+/// the body stamp's type, one `SomeT`-with-resolution level unwrapped. Every
+/// bridge of a call result reads it through here. The stamp is in the table of
+/// the module whose evaluation evaluated the body, and `check` drops that table
+/// when the module finishes; a call in a later module that the cache serves
+/// reads the specialization's record instead (`specialized_body_result`), so it
+/// gets the resolution the call that minted it got. `.None` when neither holds.
+specialized_body_type :: (fn(ctx : &EvalContext, fvd : &Rc(FuncValData)) -> Option(TypeValue))({
+  match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&fvd.*.*.body)),
+    .Some(bt_info) => {
+      (bt : TypeValue) = Rc.clone(bt_info.ty());
+      match(
+        some_resolution(&bt),
+        .Some(bt_inner) => {
+          bt = bt_inner;
+        },
+        .None => ()
+      );
+      Option(TypeValue).Some(bt)
+    },
+    .None => specialized_body_result(&fvd.*.*.func_id)
+  )
+});
 /// Specializations minted while a recording is open
 /// (`specialization_recording_begin`). `check` gives each demand-loaded module
 /// its own ExprInfo table, so a specialization's evaluated body lives in the
@@ -10939,7 +10963,7 @@ export(_try_call_fn_with_args_trapped);
 forall_binding_now :: (fn(env : &Environment, label : &String) -> Option(TypeValue))(_forall_binding_now(env, label));
 export(closure_argument_owned_type);
 export(forall_binding_now, strip_argument_label, apply_call_site_borrow_markers, peeled_lend_marker, judge_lend_at_solved_slot, t9_lend_type, LendSlotSource, lend_needs_place_error, note_lend_solved_binder, lend_solved_binder_note, check_call_site_borrow_marker, _check_reference_argument, _unlabeled_argument, consume_argument_for_parameter, _param_accepts_second_class, check_argument_for_parameter);
-export(specialization_recording_begin, specialization_recording_take, purge_specialization_caches_owned_by, specialization_cache_count, specialized_body_result, specialization_flat_capture_count, specialization_capture_value_count);
+export(specialization_recording_begin, specialization_recording_take, purge_specialization_caches_owned_by, specialization_cache_count, specialized_body_type, specialization_flat_capture_count, specialization_capture_value_count);
 export(reject_runtime_comptime_arguments, runtime_value_for_comptime_param);
 export(resolve_param_types_from_expected);
 export(check_if_function_parameter_matches_argument, reference_argument_as_referent, as_str_view_error);

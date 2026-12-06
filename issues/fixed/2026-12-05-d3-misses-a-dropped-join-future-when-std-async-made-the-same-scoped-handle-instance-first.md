@@ -71,7 +71,9 @@ The cause first written here, a first computation without the reserved entry, wa
 
 ## Fix
 
-A cached specialization carries its body's result. `SpecializedFunctionCache` (`src/evaluator/context.yo`) gains `body_result`: the evaluated body's type with one `SomeT`-with-resolution level unwrapped, which is what the bridges read from the stamp. `_store_specialization_cache` (`src/evaluator/calls/helper.yo`) records it while the body's stamp is in the minting module's table, and `specialized_body_result` finds it by the specialization's function id. The second bridge reads that record when the stamp is missing, so a call served from the cache in a later module gets the resolution the call that minted it got, and with it the origin.
+A cached specialization carries its body's result. `SpecializedFunctionCache` (`src/evaluator/context.yo`) gains `body_result`: the evaluated body's type with one `SomeT`-with-resolution level unwrapped, which is what the bridges read from the stamp. `_store_specialization_cache` (`src/evaluator/calls/helper.yo`) records it while the body's stamp is in the minting module's table, and `specialized_body_result` finds it by the specialization's function id.
+
+`_evaluate_funcval_runtime_call` (`src/evaluator/calls/function.yo`) bridges a call result to the callee's body in two arms, the inline FuncVal arm's re-bridge and the method-dispatch arm. Both read the body's result through one function now, `specialized_body_type`: the body's stamp when the current table has it, else the cache's record. So a call served from the cache in a later module gets the resolution the call that minted it got, and with it the origin. A first version patched only the first of the two arms, and the new cli case still passed `yo check` on its stage 1: that is how the second was found.
 
 A call whose stamp is present takes the same path as before: `yo compile`, `yo test` and the emitted C do not change.
 
