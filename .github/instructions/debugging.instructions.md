@@ -39,11 +39,11 @@ Function and closure bodies are trial-evaluated at DEFINITION time; a failing tr
 
 ### The reported error is not always the first
 
-After a swallowed trial, a later pass over the now-hollow body can raise a DERIVED error through the real `exn`, pointed at correct code (`issues/fixed/contracted-ghost-fn-called-from-runtime-reports-a-unify-error.md`). Tells:
+After a swallowed trial, a later pass over the now-hollow body can raise a DERIVED error through the real error path (the `.Err` a fallible evaluator function returns since ERRORS_AS_VALUES E-4d), pointed at correct code (`issues/fixed/contracted-ghost-fn-called-from-runtime-reports-a-unify-error.md`). Tells:
 
 - A `[swallow]` whose message is a deliberate rejection, followed by an unrelated error: the rejection is the answer.
 - A `[trial]` with no matching post-trial marker (`[flow-post]` for the `function-type.yo` site): something after the trial threw for real; look there.
-- `check` reports the rejection and `compile` does not: suspect a sentinel key collision. A failed evaluation returns `make_err_expr()` and callers test "no ExprInfo"; ids start at 1 and `expr_info_table_set` refuses id 0 for that reason. A sentinel must never be a key real data can occupy. To find which handler ate an error, instrument every `throw : (...)` handler at once.
+- `check` reports the rejection and `compile` does not: suspect a sentinel key collision. A failed evaluation returns `make_err_expr()` and callers test "no ExprInfo"; ids start at 1 and `expr_info_table_set` refuses id 0 for that reason. A sentinel must never be a key real data can occupy. To find which handler ate an error, instrument every `throw : (...)` handler at once; `src/` installs none since E-4d, so there the `[swallow]` lines above are the trace.
 
 ### Other `YO_DEBUG_*` channels
 
