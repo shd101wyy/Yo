@@ -24,7 +24,7 @@
 { generate_atom } :: import("./atom.yo");
 
 { generate_deferred_drop_expressions, generate_early_return_only_deferred_drop_expressions, has_pending_emittable_drop } :: import("./drop-dup.yo");
-{ is_any_temp_variable_name } :: import("../../utils.yo");
+{ is_any_temp_variable_name, debug_knob } :: import("../../utils.yo");
 { declare_c_var_name, get_type_string, pointer_c_type_string, is_self_named_atom, get_variable_name_for_codegen, get_variable_name_for_codegen_at, get_deferred_drop_target_atom_name, is_deferred_drop_for_closure_capture, sanitize_for_c_identifier, scope_stack_contains, fresh_local_name, future_start_code } :: import("../utils/index.yo");
 { codegen_fatal_expr } :: import("../constants.yo");
 /// The atom a `__yo_drop(x)` drop expression targets.
@@ -375,6 +375,220 @@ _keep_pending_drop :: (fn(drop_expr : &AstExpr, expr : &AstExpr, already : &Hash
     .None => false
   )
 });
+/// The pending drops the scope channel emits at the exit `expr`: those of
+/// `context.pending_deferred_drops` that are live at `expr`
+/// (`_keep_pending_drop`), that the exit expression's own drops did not
+/// release (`already`), and whose C was not emitted on this path yet.
+/// `generate_pending_deferred_drops` emits them; `_drops_released_at_return`
+/// asks for them without emitting.
+_pending_drops_to_emit :: (fn(expr : &AstExpr, already : &HashSet(String), additional_skip : &Option(HashSet(String)), use_env : bool, escaped_result : &Option(String), context : &FunctionGenerationContext) -> ArrayList(AstExpr))({
+  mut(drops_to_emit) := ArrayList(AstExpr).new();
+  match(
+    &context.pending_deferred_drops,
+    .Some(pending) => {
+      n := pending.len();
+      (mut(i) : usize) = usize(0);
+      while(i < n, {
+        match(
+          pending.get_cloned(i),
+          // Emitted-once guard, the same contract as the scope-end flushes
+          // (begin.yo's _emit_deferred_drops, drop-dup.yo's
+          // generate_deferred_drop_expressions): a drop whose C has ALREADY
+          // been emitted at this point released its target — re-emitting it on
+          // an early-exit path frees the value twice. This is reached with a
+          // bare (non-block) arm/body whose value node's drops ride the pending
+          // list (cond.yo/match.yo/while-loop.yo/generation.yo feed them so a
+          // short-circuit operand drops in its branch): the value's may-unwind
+          // call flushes its own argument temps right after the call, BEFORE
+          // its `if (__yo_effect_escaped)` block, so the escape path must not
+          // release them again (a bare `c => raise(make_arg())` arm — the
+          // "unwind argument built by a may-unwind call" test).
+          .Some(de) => if(_keep_pending_drop(&de, expr, already, additional_skip, use_env, context) && !_drop_targets_escaped_result(&de, escaped_result, context) && !context.emitted_deferred_drop_ids.contains(ast_expr_id(&de)), {
+            drops_to_emit.push(de);
+          }),
+          .None => ()
+        );
+        i = (i + usize(1));
+      });
+    },
+    .None => ()
+  );
+  drops_to_emit
+});
+(g_debug_exit_drops : bool) = debug_knob(`YO_DEBUG_EXIT_DROPS`).is_some();
+_xd_list :: (fn(drops : &Option(ArrayList(AstExpr)), context : &FunctionGenerationContext) -> String)({
+  mut(out) := String.from("[");
+  match(
+    drops,
+    .Some(ds) => {
+      n := ds.len();
+      (mut(i) : usize) = usize(0);
+      while(i < n, {
+        match(
+          ds.get_cloned(i),
+          .Some(d) => {
+            if(i > usize(0), {
+              out.push_str(", ");
+            });
+            out.push_str(match(get_deferred_drop_target_atom_name(&d), .Some(nm) => nm, .None => String.from("-")));
+            out.push_str("@");
+            out.push_str(match(_get_deferred_drop_target_variable(&d, context), .Some(v) => v.*.id().to_string(), .None => String.from("-")));
+            out.push_str("#");
+            out.push_str(ast_expr_id(&d).to_string());
+          },
+          .None => ()
+        );
+        i = (i + usize(1));
+      });
+    },
+    .None => ()
+  );
+  out.push_str("]");
+  out
+});
+_xd_keep :: (fn(drop_expr : &AstExpr, expr : &AstExpr, already : &HashSet(String), additional_skip : &Option(HashSet(String)), use_env : bool, context : &FunctionGenerationContext) -> String)({
+  var_name := match(get_deferred_drop_target_atom_name(drop_expr), .Some(vn) => vn, .None => return(String.from("no-name")));
+  if(is_deferred_drop_for_closure_capture(drop_expr, &context.current_closure_captures, sm_owns_fnonce_captures(context)), {
+    return(String.from("closure-capture"));
+  });
+  if(match(&context.current_assignment_save_temp, .Some(sv) => (sv.* == var_name), .None => false), {
+    return(String.from("save-temp"));
+  });
+  if(already.contains(var_name.clone()), {
+    return(String.from("already"));
+  });
+  if(match(additional_skip, .Some(s) => s.contains(var_name.clone()), .None => false), {
+    return(String.from("additional-skip"));
+  });
+  guard_cn := sanitize_for_c_identifier(var_name.clone(), false);
+  if(is_any_temp_variable_name(&var_name) && !context.base.declared_c_var_names.*.with({ &guard_cn }(dn_s) => dn_s.contains(guard_cn.clone())), {
+    return(String.from("undeclared-temp"));
+  });
+  if(!use_env, {
+    match(
+      _get_deferred_drop_target_variable(drop_expr, context),
+      .Some(tvv) => {
+        if(_variable_moved_before_cleanup_point(&tvv, expr), {
+          return(String.from("moved(escape-path)"));
+        });
+        init_after := match(tvv.*.initialized_at_token(), .Some(it) => _variable_initialized_after_cleanup_point(&it, expr), .None => false);
+        if(init_after, {
+          return(String.from("init-after(escape-path)"));
+        });
+      },
+      .None => ()
+    );
+    if(!(is_fnonce_capture_drop(ast_expr_id(drop_expr)) || context.base.declared_scopes.*.with({ &guard_cn }(ds_s) => scope_stack_contains(ds_s, guard_cn.clone()))), {
+      return(String.from("not-in-scope-stack(escape-path)"));
+    });
+    return(String.from("yes"));
+  });
+  env := match(context.base.get_expr_info(expr), .Some(ei) => ei.env(), .None => return(String.from("no-env")));
+  variables := _cleanup_drop_variables(expr, &env, &var_name, drop_expr, context);
+  if(variables.len() == usize(0), {
+    return(String.from("no-variables"));
+  });
+  latest_var := match(_resolve_drop_target_in_scope(drop_expr, &variables, ast_expr_token(expr), context), .Some(v) => v, .None => return(String.from("no-latest")));
+  if(_variable_moved_before_cleanup_point(&latest_var, expr), {
+    return(String.from("moved-before-cleanup"));
+  });
+  c_name := sanitize_for_c_identifier(&var_name, false);
+  if(!is_fnonce_capture_drop(ast_expr_id(drop_expr)) && !_drop_target_is_state_machine_field(&latest_var, var_name.clone(), context) && !context.base.declared_scopes.*.with({ &c_name }(ds_s) => scope_stack_contains(ds_s, c_name)), {
+    return(String.from("not-in-scope-stack"));
+  });
+  match(
+    latest_var.*.initialized_at_token(),
+    .Some(it) => if(_variable_initialized_after_cleanup_point(&it, expr), String.from("init-after"), String.from("yes")),
+    .None => String.from("no-init-token")
+  )
+});
+_xd_keeps :: (fn(expr : &AstExpr, additional_skip : &Option(HashSet(String)), context : &FunctionGenerationContext) -> String)({
+  mut(out) := String.from("[");
+  match(
+    &context.pending_deferred_drops,
+    .Some(pending) => {
+      n := pending.len();
+      (mut(i) : usize) = usize(0);
+      while(i < n, {
+        match(
+          pending.get_cloned(i),
+          .Some(de) => {
+            if(i > usize(0), {
+              out.push_str(", ");
+            });
+            one := Option(AstExpr).Some(de.clone());
+            out.push_str(_xd_list(&one, context));
+            out.push_str(":");
+            out.push_str(_xd_keep(&de, expr, &HashSet(String).new(), additional_skip, true, context));
+          },
+          .None => ()
+        );
+        i = (i + usize(1));
+      });
+    },
+    .None => ()
+  );
+  out.push_str("]");
+  out
+});
+_xd_ret :: (fn(expr : &AstExpr, released : &Option(ArrayList(AstExpr)), additional_skip : &Option(HashSet(String)), context : &FunctionGenerationContext) -> String)({
+  own := match(context.base.get_expr_info(expr), .Some(ei) => _xd_list(&ei.deferred_drop_expressions(), context), .None => String.from("?"));
+  early := match(context.base.get_expr_info(expr), .Some(ei) => _xd_list(&expr_info_early_return_only_deferred_drop_expressions(&ei), context), .None => String.from("?"));
+  `[xd-ret] fn=${context.base.current_function_name} ret=${ast_expr_id(expr)} own=${own} early=${early} released=${_xd_list(released, context)} pending_keeps=${_xd_keeps(expr, additional_skip, context)}`
+});
+/// The drops that release a value at the `return` `expr` through the scope
+/// channel: the return expression's own deferred drops
+/// (`generate_deferred_drop_expressions` flushes them first) and the pending
+/// drops `generate_pending_deferred_drops` flushes right after (`additional_skip`
+/// is the one that flush gets). The pending list carries an arm's own drop of
+/// a local that a sibling arm moved, for every `return` inside that arm.
+_drops_released_at_return :: (fn(expr : &AstExpr, additional_skip : &Option(HashSet(String)), context : &FunctionGenerationContext) -> Option(ArrayList(AstExpr)))({
+  mut(released) := ArrayList(AstExpr).new();
+  already := HashSet(String).new();
+  match(
+    context.base.get_expr_info(expr),
+    .Some(ei) => match(
+      &ei.deferred_drop_expressions(),
+      .Some(drops) => {
+        nd := drops.len();
+        (mut(di) : usize) = usize(0);
+        while(di < nd, {
+          match(
+            drops.get_cloned(di),
+            .Some(d) => {
+              released.push(d.clone());
+              match(
+                get_deferred_drop_target_atom_name(&d),
+                .Some(vn) => {
+                  already.insert(vn);
+                },
+                .None => ()
+              );
+            },
+            .None => ()
+          );
+          di = (di + usize(1));
+        });
+      },
+      .None => ()
+    ),
+    .None => ()
+  );
+  selected := _pending_drops_to_emit(expr, &already, additional_skip, true, &Option(String).None, context);
+  ns := selected.len();
+  (mut(si) : usize) = usize(0);
+  while(si < ns, {
+    match(
+      selected.get_cloned(si),
+      .Some(de) => {
+        released.push(de);
+      },
+      .None => ()
+    );
+    si = (si + usize(1));
+  });
+  Option(ArrayList(AstExpr)).Some(released)
+});
 /// Generate pending deferred drops from enclosing scopes before an early
 /// return (the effect-SM consumed-arg clause is omitted).
 /// `escaped_result` is the C name of the result temp of a call that just
@@ -415,32 +629,7 @@ generate_pending_deferred_drops :: (fn(indent : &String, context : &mut Function
         );
       });
       has_env := match(context.base.get_expr_info(expr), .Some(_) => true, .None => false);
-      use_env := (has_env && !skip_env_check);
-      mut(drops_to_emit) := ArrayList(AstExpr).new();
-      n := pending.len();
-      (mut(i) : usize) = usize(0);
-      while(i < n, {
-        match(
-          pending.get_cloned(i),
-          // Emitted-once guard, the same contract as the scope-end flushes
-          // (begin.yo's _emit_deferred_drops, drop-dup.yo's
-          // generate_deferred_drop_expressions): a drop whose C has ALREADY
-          // been emitted at this point released its target — re-emitting it on
-          // an early-exit path frees the value twice. This is reached with a
-          // bare (non-block) arm/body whose value node's drops ride the pending
-          // list (cond.yo/match.yo/while-loop.yo/generation.yo feed them so a
-          // short-circuit operand drops in its branch): the value's may-unwind
-          // call flushes its own argument temps right after the call, BEFORE
-          // its `if (__yo_effect_escaped)` block, so the escape path must not
-          // release them again (a bare `c => raise(make_arg())` arm — the
-          // "unwind argument built by a may-unwind call" test).
-          .Some(de) => if(_keep_pending_drop(&de, expr, &already, additional_skip, use_env, context) && !_drop_targets_escaped_result(&de, escaped_result, context) && !context.emitted_deferred_drop_ids.contains(ast_expr_id(&de)), {
-            drops_to_emit.push(de);
-          }),
-          .None => ()
-        );
-        i = (i + usize(1));
-      });
+      drops_to_emit := _pending_drops_to_emit(expr, &already, additional_skip, (has_env && !skip_env_check), escaped_result, context);
       if(drops_to_emit.len() > usize(0), {
         mut(msg) := indent.clone();
         msg.push_str(if(is_completion, "// Drop local variables before early completion", "// Drop local variables before early return"));
@@ -964,8 +1153,53 @@ generate_return :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
         },
         .None => ()
       );
+      // Returning a directly-consumed own parameter: the scope channel's flush
+      // below skips its drop, as the value left with the return. A return in a
+      // fused wrapper's block and one in a state machine flush with no skip.
+      returned_own := if(
+        context.fused_site_exit.is_some() || context.in_async_state_machine.is_some(),
+        Option(HashSet(String)).None,
+        if(
+          ast_expr_is_atom(&arg),
+          match(
+            context.base.get_expr_info(&arg),
+            .Some(aei) => {
+              name := ast_expr_text(&arg).*.clone();
+              vars := scope_variables(ast_expr_id(&arg), &aei.env(), name.clone());
+              if(
+                vars.len() == usize(0),
+                Option(HashSet(String)).None,
+                match(
+                  vars.last_cloned(),
+                  .Some(v) => if(v.*.is_owning_the_rc_value(), {
+                    s := HashSet(String).new();
+                    s.insert(name);
+                    Option(HashSet(String)).Some(s)
+                  }, Option(HashSet(String)).None),
+                  .None => Option(HashSet(String)).None
+                )
+              )
+            },
+            .None => Option(HashSet(String)).None
+          ),
+          Option(HashSet(String)).None
+        )
+      );
       generate_deferred_drop_expressions(expr, indent.clone(), context);
-      generate_early_return_only_deferred_drop_expressions(expr, indent.clone(), context);
+      // One release per value at this exit. The early-return-only drops are
+      // attached by the evaluator to a `return` taken before a move, and a
+      // `return` inside an arm that keeps a local its sibling arm moved
+      // carries one whenever the arm's own window does not cover the return's
+      // position — a `try(...)` there places its `return` past the arm's last
+      // token. That arm's own drop of the local rides the pending list, so the
+      // scope channel releases the local here too: the early-return-only drop
+      // of a value the scope channel releases is not emitted
+      // (issues/fixed/2026-12-06-a-try-in-a-cond-arm-drops-a-local-twice-when-a-sibling-arm-moves-it.md).
+      released := _drops_released_at_return(expr, &returned_own, context);
+      if(g_debug_exit_drops, {
+        eprintln(_xd_ret(expr, &released, &returned_own, context));
+      });
+      generate_early_return_only_deferred_drop_expressions(expr, indent.clone(), context, &released);
       // A return in a fused wrapper's block ends the fused site.
       if(context.fused_site_exit.is_some(), {
         generate_pending_deferred_drops(indent.clone(), context, expr, true, false, false, Option(HashSet(String)).None, Option(String).None);
@@ -1016,32 +1250,6 @@ generate_return :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
         },
         .None => ()
       );
-      // Returning a directly-consumed own parameter: skip its pending drop.
-      returned_own := if(
-        ast_expr_is_atom(&arg),
-        match(
-          context.base.get_expr_info(&arg),
-          .Some(aei) => {
-            name := ast_expr_text(&arg).*.clone();
-            vars := scope_variables(ast_expr_id(&arg), &aei.env(), name.clone());
-            if(
-              vars.len() == usize(0),
-              Option(HashSet(String)).None,
-              match(
-                vars.last_cloned(),
-                .Some(v) => if(v.*.is_owning_the_rc_value(), {
-                  s := HashSet(String).new();
-                  s.insert(name);
-                  Option(HashSet(String)).Some(s)
-                }, Option(HashSet(String)).None),
-                .None => Option(HashSet(String)).None
-              )
-            )
-          },
-          .None => Option(HashSet(String)).None
-        ),
-        Option(HashSet(String)).None
-      );
       generate_pending_deferred_drops(indent.clone(), context, expr, false, false, false, &returned_own, Option(String).None);
       if(is_unit, {
         return(String.from("return"));
@@ -1085,7 +1293,12 @@ generate_return :: (fn(expr : &AstExpr, indent : &String, context : &mut Functio
     .None => {
       // Unit return (no argument).
       generate_deferred_drop_expressions(expr, indent.clone(), context);
-      generate_early_return_only_deferred_drop_expressions(expr, indent.clone(), context);
+      // One release per value at this exit, as in the value path above.
+      released := _drops_released_at_return(expr, &Option(HashSet(String)).None, context);
+      if(g_debug_exit_drops, {
+        eprintln(_xd_ret(expr, &released, &Option(HashSet(String)).None, context));
+      });
+      generate_early_return_only_deferred_drop_expressions(expr, indent.clone(), context, &released);
       // A return in a fused wrapper's block ends the fused site; a non-unit
       // block output gets a zeroed value, as a completion does below.
       match(
