@@ -28,8 +28,30 @@ inputs:
     required: false
     default: "yo"
 
+# THE STORE CACHE. Without it every job of every run made an anonymous clone
+# of each dependency from GitHub: sixteen or more per develop push, the
+# traffic GitHub may start refusing without authentication. The store is
+# content-addressed and every tree in it is re-hashed against yo.lock before
+# use, so restoring it is safe; keyed on yo.lock, a hit makes the install
+# below touch the network zero times. `store/` only: mirrors and tag lists are
+# not needed once the trees are there. (plans/backlog/PACKAGE_SOURCES_AND_MIRRORS.md,
+# stage 1 item 4.) Both default cache roots are listed: Linux/macOS and Windows.
+#
+# THE TOKEN. On a miss, `GITHUB_TOKEN` makes the fetch an authenticated one
+# for github.com remotes (a yo that predates token pass-through ignores it).
+
 runs:
   using: "composite"
   steps:
+    - uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cache/yo/store
+          ~/AppData/Local/yo/cache/store
+        key: yo-store-${{ runner.os }}-${{ hashFiles('yo.lock') }}
+        restore-keys: |
+          yo-store-${{ runner.os }}-
     - shell: bash
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
       run: ${{ inputs.yo }} install --locked --verbose
