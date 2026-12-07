@@ -1,6 +1,6 @@
 # The generic-bounds census reports bounded sites as `missing`
 
-**Severity:** S3 — `YO_DEBUG_GENERIC_BOUNDS=census` (a developer instrument, GCM-1c) prints `verdict=missing` for seven shapes of correctly bounded code, so std's census cannot reach zero by adding bounds; GCM-2's on-by-default warning would print the same false diagnostics.
+**Severity:** S3 — `YO_DEBUG_GENERIC_BOUNDS=census` (a developer instrument, GCM-1c) prints `verdict=missing` for eight shapes of correctly bounded code, so std's census cannot reach zero by adding bounds; GCM-2's on-by-default warning would print the same false diagnostics.
 
 **Found:** 2026-12-07, lane v86-gcm2 (GCM-2's std sweep), with the stage 1 of develop `d52db8f1b`. **Status:** OPEN.
 
@@ -27,7 +27,7 @@ Each line below is a site whose bound is declared (positions are the file's):
 [gb] class=copy verdict=missing member=argument recv=Impl bounds=Future(T) ... site=…:93:39
 ```
 
-## The seven shapes
+## The eight shapes
 
 | | shape | the line | why it is bounded |
 | --- | --- | --- | --- |
@@ -37,6 +37,7 @@ Each line below is a site whose bound is declared (positions are the file's):
 | (d) | `HashMap(K, i32).new()` under `where(K <: (Eq(K), Hash))` | `callee … K<:{==,!=} bounds={==,!=},Hash` | The declared `Eq(K)` IS the required trait. `gbc_bounds_entail` compares `_gbc_trait_id`s, and an applied trait constructor (`Eq(K)`, `Ord(K)`) has none, so no applied trait is ever entailed. |
 | (e) | `self.xs(i).1.clone()` under `where(V <: Clone)` | `method clone recv=V bounds=-` | The `V` reached through the receiver's own field type is the struct constructor's binder, whose bounds are empty; the impl's `V`, which declares `Clone`, is not looked up. |
 | (h) | `io.async({ fut }(e : Io) => e.await(fut))`, `fut : Impl(Future(T))` | `copy … dup`/`argument recv=Impl bounds=Future(T)` | The capture moves `fut` into the closure and the body awaits it once. The body's `fut` is read after the capture by byte offset, so the capture is judged a copy (an `Impl(...)` parameter is a type variable to the census). 17 sites in the language tests. |
+| (i) | `e.0` on `e : Tuple(K, V)` in `extend`, whose `where(I <: IntoIterator(Item := Tuple(K, V)))` binds `Item` | `field 0 recv=Item bounds=-` | `Item` is bound to `Tuple(K, V)` by the clause; the census reads the associated-type binder as a type variable with no bounds (`std/collections/hash-map.yo:890`). |
 | (f) | `K.cmp(&a, &b)` with `K` mentioned only in `key : Impl(Fn() -> K)` and `where(K <: Ord(K))` | `smember cmp recv=K bounds=-` | The trial drops the where-bounds of a binder that only an `Impl(Fn ...)` parameter mentions (the plan's fidelity table notes the same for a binder no parameter mentions). |
 
 The repro's (g) (a method of a blanket impl the declared bound entails, `x.twice()` under `where(T <: _Tr)`) also prints `missing`; whether that is a bound use is a design question, filed as
