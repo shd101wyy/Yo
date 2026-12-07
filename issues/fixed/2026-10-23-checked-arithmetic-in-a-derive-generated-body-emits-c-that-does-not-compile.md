@@ -52,7 +52,7 @@ once per checked site and into the trap's message. Every other control byte
 (below 0x20, and 0x7f) is written as a three-digit octal escape. The same
 helper serves the checked index, division and negation guards. A `??/` in a
 path would still be a C trigraph:
-`issues/2026-10-23-a-string-literal-containing-a-trigraph-is-rewritten-by-the-c-compiler.md`.
+`issues/fixed/2026-10-23-a-string-literal-containing-a-trigraph-is-rewritten-by-the-c-compiler.md`.
 
 **Regression test:** `tests/derive.test.yo`, "a derive-generated body with
 checked arithmetic compiles; a `break` drops a live value local". Under the
