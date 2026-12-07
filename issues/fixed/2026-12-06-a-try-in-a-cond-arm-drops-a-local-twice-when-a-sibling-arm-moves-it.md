@@ -152,7 +152,7 @@ E-4d's two parser sites (`parse_primary`, `parse_primary_end`) clone instead of 
 stay for v0.2.85: the release's compiler binary is built by the v0.2.84 seed, which still emits the
 double drop, and beside a moving arm a `try` is now unsafe in the other direction too — in the FINAL
 arm it leaks what this issue freed twice
-(`issues/2026-12-07-a-return-nested-in-a-cond-s-final-arm-leaks-the-local-a-sibling-arm-moved.md`).
+(`issues/fixed/2026-12-07-a-return-nested-in-a-cond-s-final-arm-leaks-the-local-a-sibling-arm-moved.md`).
 Once a compiler with this fix builds the tree and that leak is fixed, the clones can go. The regression
 test is `tests/try-in-a-cond-arm-drop.test.yo` (the reproducer, the `match` shape, the two block-arm
 shapes and the controls); it aborts without ASan too.
@@ -231,7 +231,7 @@ the stage-1 binary the seed built of it (`yo-714d8ca56`) is the final tip's bina
   sweep of that file and passes it, 25/25 with round A's stage 1.)
 - The final-arm leak is NOT fixed by this change, as intended: its reproducer still leaks under the
   fixed binary (`gates/leakmin.lsan-run.txt`, LSan rc 1;
-  `issues/2026-12-07-a-return-nested-in-a-cond-s-final-arm-leaks-the-local-a-sibling-arm-moved.md`).
+  `issues/fixed/2026-12-07-a-return-nested-in-a-cond-s-final-arm-leaks-the-local-a-sibling-arm-moved.md`).
 - `yo fmt --check` (the branch's binary) on every `.yo` file the branch created or modified: rc 0.
 - `scripts/check-embedded-yo.sh <the branch's binary>`: `EMBEDDED_YO: sites=12 failures=0`, rc 0;
   `scripts/check-issue-refs.sh`: rc 0; `python3 scripts/check-docs.py --checks pack,links,parity`: no

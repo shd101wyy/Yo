@@ -5,9 +5,12 @@
 When one arm of a `cond`/`match` moves a local of the enclosing function and the FINAL arm's value holds a
 `return` (a `try(...)` is one), that exit drops nothing: the local and what it owns are never released.
 
+**Status: FIXED (2026-12-08)** by lane v86-bugs (branch `v0286/fix-final-arm-return-leak`): the
+keeping arm's own drop reaches every `return` inside the arm, final or not (`## Fix` below).
+
 - Filed: 2026-12-07 by lane v85-tryarm. Found with the v0.2.84 seed while fixing
   `issues/fixed/2026-12-06-a-try-in-a-cond-arm-drops-a-local-twice-when-a-sibling-arm-moves-it.md`, which is the
-  opposite defect (two drops instead of none) in the other arms of the same `cond`. Status: open. The root cause
+  opposite defect (two drops instead of none) in the other arms of the same `cond`. Status at filing: open. The root cause
   is not isolated (see "What is not known"); no fix is claimed.
 
 ## Reproducer (`issues/repros/2026-12-07-a-return-nested-in-a-cond-s-final-arm-leaks-the-local-a-sibling-arm-moved.yo`)
@@ -140,3 +143,37 @@ Until it is fixed, a `try` (or any nested `return`) in a final `true`/`_` arm be
 is not safe to write: in another arm it freed the local twice
 (`issues/fixed/2026-12-06-a-try-in-a-cond-arm-drops-a-local-twice-when-a-sibling-arm-moves-it.md`), in the
 final one it leaks it.
+
+## Root cause
+
+Both questions above have one answer: the scope channel's pending list does carry the arm's own drop
+to the nested `return` (`cond.yo`'s `_emit_value_arm` feeds it for the final arm as for any other),
+and codegen's pending flush threw it away. `_keep_pending_drop` (`src/codegen/exprs/return.yo`) asks
+`_variable_moved_before_cleanup_point` whether `tok` is moved at the exit, and that reads `tok`'s
+`consumed_at_token`. The join that elaborates the arms' drops (`_drop_in_arms_that_keep`, and the
+"Case 3" join in `src/evaluator/utils.yo`) marks `tok` moved "where the branch ends": the branch's
+LAST token, `_last_token_of(cond)`, which is the last atom in the `cond`, not its closing parenthesis.
+In a final arm whose value holds the `return`, that atom is inside the `return` (`e` in
+`return(.Err(e))`), or before it (a `try` places its expansion's `return` just past its operand's
+last token, `kind` + 4). The exit's last token is then at or after the "move", the drop was judged
+already released, and the exit released nothing. In a non-final arm the branch's last token is in a
+later arm, after the exit: that is why only the final arm leaked, and why `.Ok(try(g(kind)) + i32(0))`
+(an atom after the `try`) did not.
+
+## Fix
+
+The drops `_drop_in_arms_that_keep` adds to a keeping arm are marked (`mark_arm_keep_drop` /
+`is_arm_keep_drop`, `src/expr-info.yo`, beside the `FnOnce` capture-drop marker). Such a drop is on
+the pending list only while its arm is generated, so the exit asking about it is inside the arm, where
+the value is still owned. For a marked drop, `_variable_moved_before_cleanup_point` does not count a
+move recorded at the branch's end (`variable_consumed_at_branch_end`, `src/env.yo`: the
+`consumed_at_token` is the join's `arm_move_end`); a move the flow log kept inside the arm
+(`variable_moved_at_cleanup_point`) still counts. Nothing else changes: the early-return-only drop
+already yields to a drop this channel releases (#2330), so the exit releases `tok` once.
+
+The parser clones of E-4d (`parse_primary`, `parse_primary_end`) can go once a seed carries this fix
+and #2330's.
+
+## Verification
+
+VERIFICATION_PLACEHOLDER
