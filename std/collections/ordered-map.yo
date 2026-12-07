@@ -202,12 +202,13 @@ impl(
   ),
   /// Returns `true` if `key` is present.
   contains_key : (fn(self : &Self, key : &K) -> bool)(self._find_pos(key).is_some()),
-  /// Returns the value for `key`, or `.None`.
-  get : (fn(self : &Self, key : &K) -> Option(V))(
+  /// The value for `key` as a `&` place into the map, or `.None` — Rust's
+  /// `IndexMap::get`.
+  get : (fn(self : &Self, key : &K) -> Option(&V))(
     match(
       self._find_pos(key),
-      .Some(pos) => Option(V).Some((self._entries_ptr().add(pos)).*.1),
-      .None => Option(V).None
+      .Some(pos) => .Some(&self._entries(pos).1),
+      .None => .None
     )
   ),
   /// The value for `key` as a `&mut` place into the map, or `.None` —
@@ -336,42 +337,17 @@ impl(
   index_of : (fn(self : &Self, key : &K) -> Option(usize))(self._find_pos(key)),
   /// The `(key, value)` pair at position `i` in the iteration order, or
   /// `.None` when `i` is out of range — Rust's `IndexMap::get_index`.
-  get_index : (fn(self : &Self, i : usize) -> Option(Tuple(K, V)))(
-    // A clone (`Tuple(K, V) <: Clone`): the list keeps its entry (B8).
-    self._entries.get(i).cloned()
+  get_index : (fn(self : &Self, i : usize) -> Option(Tuple(&K, &V)))(
+    cond(
+      (i >= self._entries.len()) => .None,
+      true => .Some((&self._entries(i).0, &self._entries(i).1))
+    )
   ),
   /// Remove all entries.
   clear : (fn(self : &mut Self) -> unit)({
     self._entries = ArrayList(Tuple(K, V)).new();
     self._index = HashMap(u64, ArrayList(usize)).new();
   })
-);
-/// Decision 20's cloning accessors (plans/reference/VALUES_AND_OWNERSHIP.md): `get` for a
-/// value that is not copied implicitly. The stored value is cloned in place,
-/// never copied out first.
-impl(
-  generic(K : Type, V : Type),
-  where(K <: (Eq(K), Hash), V <: Clone),
-  OrderedMap(K, V),
-  /// A clone of the value for `key`, or `.None`.
-  get_cloned : (fn(self : &Self, key : &K) -> Option(V))(
-    match(
-      self._find_pos(key),
-      .Some(pos) => Option(V).Some((self._entries_ptr().add(pos)).*.1.clone()),
-      .None => Option(V).None
-    )
-  )
-);
-impl(
-  generic(K : Type, V : Type),
-  where(K <: (Eq(K), Hash, Clone), V <: Clone),
-  OrderedMap(K, V),
-  /// A clone of the `(key, value)` pair at position `i` in the iteration
-  /// order, or `.None` when `i` is out of range — `get_index` for a key or
-  /// value that is not copied implicitly.
-  get_index_cloned : (fn(self : &Self, i : usize) -> Option(Tuple(K, V)))(
-    self._entries.get(i).cloned()
-  )
 );
 /// Iterator over the keys of an `OrderedMap` in insertion order.
 OrderedMapIntoKeys :: (

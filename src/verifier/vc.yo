@@ -5666,6 +5666,26 @@ _call_term :: (
   // A method call parses as a call whose CALLEE is the dot-call
   // `.(xs, len)`; the receiver's type, not the call's, says it is a list.
   if(head.* == ".", {
+    // `xs.get(i).copied()` / `xs.get(i).cloned()`: the owned read of a
+    // lending `get` (STD_RUST_ALIGNMENT §3.4). The copy or clone happens in
+    // the callee, invisible to the symbolic value, so the pair is the
+    // TOTAL read of R1 slice 3 typed by the outer call's `Option(T)`.
+    match(
+      _owned_list_get(ctx, e, n),
+      .Some(og) => {
+        recv_t := _expr_term(ctx, &og.recv);
+        if(recv_t.is_none(), {
+          return(Option(VcTerm).None);
+        });
+        len_t := _list_len_term(&og.elem, recv_t.clone().unwrap());
+        idx_t := _expr_term(ctx, &og.index);
+        if(idx_t.is_none(), {
+          return(Option(VcTerm).None);
+        });
+        return(_list_option_term(ctx, e, &info.ty(), &og.elem, recv_t.unwrap(), _idx64(idx_t.unwrap()), &len_t));
+      },
+      .None => ()
+    );
     match(
       _list_receiver(ctx, e),
       .Some(lr) => {
@@ -5686,12 +5706,12 @@ _call_term :: (
         });
         // `xs.get(i)` (R1 slice 3): the TOTAL read — `Some(select)` in
         // bounds, `None` past the end; no obligation (that is the point of
-        // `get` over `xs(i)`). The result's `Option(T)` is a value enum
-        // datatype the walk already declares. `get_cloned` (decision 20's
-        // explicit-copy sibling, B6-a) is modelled the same way: its clone
-        // happens inside the callee, invisible to the symbolic value.
-        if(((lr.method == "get") || (lr.method == "get_cloned")) && (n == usize(1)), {
-          idx_t := _expr_term(ctx, args.get(usize(0)).cloned().unwrap());
+        // `get` over `xs(i)`). `get` lends (`Option(&T)`, STD_RUST_ALIGNMENT
+        // §3.4); its owned forms `xs.get(i).copied()` and `.cloned()` are
+        // modelled below, through the outer call, whose `Option(T)` is a value
+        // enum datatype the walk already declares.
+        if((lr.method == "get") && (n == usize(1)), {
+          idx_t := _expr_term(ctx, args.get_cloned(usize(0)).unwrap());
           if(idx_t.is_none(), {
             return(Option(VcTerm).None);
           });
@@ -5857,6 +5877,48 @@ _two_terms :: (fn(a : &VcTerm, b : &VcTerm) -> ArrayList(VcTerm))({
   out.push(Rc.clone(a));
   out.push(Rc.clone(b));
   out
+});
+/// The list, index and element sort of `xs.get(i).copied()` or
+/// `xs.get(i).cloned()` (no arguments of its own) over a modeled
+/// `ArrayList(T)`, else `.None`.
+OwnedListGet :: struct(recv : AstExpr, index : AstExpr, elem : VcSort);
+_owned_list_get :: (fn(ctx : &mut VcCtx, e : &AstExpr, n : usize) -> Option(OwnedListGet))({
+  if(n != usize(0), {
+    return(Option(OwnedListGet).None);
+  });
+  dot_args := match(
+    e,
+    Rc(.FnCall(_, Rc(.FnCall(_, _, Rc(da), _, _)), _, _, _)) => da.clone(),
+    _ => {
+      return(Option(OwnedListGet).None);
+    }
+  );
+  if(dot_args.len() != usize(2), {
+    return(Option(OwnedListGet).None);
+  });
+  if(!ast_expr_is_atom(&dot_args(usize(1))), {
+    return(Option(OwnedListGet).None);
+  });
+  m := ast_expr_text(&dot_args(usize(1))).*.clone();
+  if((m != "copied") && (m != "cloned"), {
+    return(Option(OwnedListGet).None);
+  });
+  inner := dot_args(usize(0)).clone();
+  inner_args := match(
+    &inner,
+    Rc(.FnCall(_, _, Rc(ia), _, _)) => ia.clone(),
+    _ => {
+      return(Option(OwnedListGet).None);
+    }
+  );
+  if(inner_args.len() != usize(1), {
+    return(Option(OwnedListGet).None);
+  });
+  match(
+    _list_receiver(ctx, &inner),
+    .Some(lr) => if(lr.method == "get", Option(OwnedListGet).Some(OwnedListGet(recv : lr.recv, index : inner_args(usize(0)).clone(), elem : lr.elem)), Option(OwnedListGet).None),
+    .None => Option(OwnedListGet).None
+  )
 });
 /// A method call's receiver when it is a modeled `ArrayList(T)`: the callee
 /// is the dot-call `.(recv, method)` and `recv`'s ExprInfo type is a list.
