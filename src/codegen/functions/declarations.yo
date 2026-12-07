@@ -10,7 +10,7 @@
 { AstExpr, ast_expr_id, ast_expr_is_fn_call } :: import("../../expr.yo");
 { expr_info_async_state_machine_struct_name, lookup_method_callee_value, expr_info_capture_type, some_resolution } :: import("../../expr-info.yo");
 { EvalValue } :: import("../../value.yo");
-{ get_func_type, is_effect_record_member, is_closure_fn, is_io_async_sm_closure, is_fn_unemittable, fn_has_specializations, get_closure_capture_info } :: import("../../function-value.yo");
+{ get_func_type, is_closure_fn, is_io_async_sm_closure, is_fn_unemittable, fn_has_specializations, get_closure_capture_info } :: import("../../function-value.yo");
 { resolve_some_type_to_concrete } :: import("../exprs/closures.yo");
 { is_target_windows } :: import("../../target.yo");
 { CodeGenContext, get_type_string, pointer_c_type_string, get_storage_type_string, sanitize_for_c_identifier, get_runtime_struct_fields, RuntimeStructField, is_function_value_with_only_builtin_yo_inline_function_call, find_returned_async_block, type_key, erased_future_result_type_string, future_start_code_of_c_type } :: import("../utils/index.yo");
@@ -362,8 +362,7 @@ _func_value_body :: (fn(value : &EvalValue) -> Option(AstExpr))(
 ///
 /// Skip when (and `__yo_user_main` is never skipped):
 ///   - skip_unemittable: hard-generic (generic / SomeT param)
-///   - skip1: not an effect-record member, and (hard-generic or
-///     comptime-only result or builtin-inline-only body)
+///   - skip1: hard-generic, comptime-only result or builtin-inline-only body
 ///   - skip2: generic params, or generic return that is not a plain `Impl(...)`
 should_skip_function_codegen :: (fn(func_id : &String, c_name : &String, value : &EvalValue) -> bool)({
   function_type := get_func_type(func_id.clone());
@@ -382,7 +381,6 @@ should_skip_function_codegen :: (fn(func_id : &String, c_name : &String, value :
   if(!is_user_main && is_fn_unemittable(func_id.clone()), {
     return(true);
   });
-  is_erm := is_effect_record_member(func_id.clone());
   // The def-era ORIGINAL of a function the evaluator specialized, whose
   // signature still carries a SomeT param (an `Impl(Fn)` closure param):
   // every call dispatches through a specialization, and the original renders
@@ -390,21 +388,14 @@ should_skip_function_codegen :: (fn(func_id : &String, c_name : &String, value :
   // SomeT's id — dead,
   // and ill-typed once two closure shapes flow through it. Collection skips
   // it where it can, but a module-namespace / registry path may still have
-  // registered it; this gate is the single source of truth. Effect-record
-  // members stay type-erased and emitted, as for the hard-generic skip.
-  if(!is_user_main && !is_erm && (fn_has_specializations(func_id.clone()) && func_params_have_raw_some_type(&function_type)), {
+  // registered it; this gate is the single source of truth.
+  if(!is_user_main && (fn_has_specializations(func_id.clone()) && func_params_have_raw_some_type(&function_type)), {
     return(true);
   });
   ret := _func_result_type(&function_type);
-  // Effect-record members (`Exception(throw : (err) -> unwind(...))` handlers) MUST
-  // be emitted even when hard-generic: their generic params are type-erased to `void*`
-  // and their address is stored as a `void*` fn pointer in the effect record
-  // (`.throw = fn_yo_id_N`). Skipping them leaves that pointer undeclared.
-  // (`skip1`/`skip2` already exempt ERMs;
-  // `skip_unemittable` was the missing exemption.)
-  skip_unemittable := (!is_user_main && (!is_erm && is_function_type_hard_generic(&function_type)));
-  skip1 := (!is_user_main && !is_erm && (is_function_type_hard_generic(&function_type) || _func_result_is_comptime_only(&function_type) || is_function_value_with_only_builtin_yo_inline_function_call(value).is_some()));
-  has_generic_params := (!is_user_main && !is_erm && _func_has_generic_params(&function_type));
+  skip_unemittable := (!is_user_main && is_function_type_hard_generic(&function_type));
+  skip1 := (!is_user_main && (is_function_type_hard_generic(&function_type) || _func_result_is_comptime_only(&function_type) || is_function_value_with_only_builtin_yo_inline_function_call(value).is_some()));
+  has_generic_params := (!is_user_main && _func_has_generic_params(&function_type));
   // Array with an UNRESOLVED length variable (`Array(i32, n)`) has no C
   // rendering (`// Unknown type:` ate the prototype line — array.test
   // batch clang errors); treat it as a generic return like a SomeT one.
@@ -421,7 +412,7 @@ should_skip_function_codegen :: (fn(func_id : &String, c_name : &String, value :
   );
   has_generic_return := (type_contains_some_type_for_codegen_param(&ret, ArrayList(String).new()) || _ret_has_len_var(&ret));
   returns_plain_impl := _returns_plain_impl(&ret);
-  skip2 := (has_generic_params || (has_generic_return && !returns_plain_impl && !is_erm));
+  skip2 := (has_generic_params || (has_generic_return && !returns_plain_impl));
   // A specialization whose RESULT type is a comptime-only type (comptime_int/
   // float/string) is a compile-time function that must NOT be emitted as runtime
   // C. create_specialized
@@ -434,7 +425,7 @@ should_skip_function_codegen :: (fn(func_id : &String, c_name : &String, value :
   // func_id (yo_id_124) is shared across runtime AND comptime specializations
   // (no per-func_id comptime flag distinguishes them), but the per-call resolved
   // RETURN type does. See issues/fixed/yo-self-return-temp-void-someT.md.
-  skip_comptime_result := (!is_user_main && !is_erm && (is_comptime_int_type(&ret) || is_comptime_float_type(&ret) || is_comptime_string_type(&ret)));
+  skip_comptime_result := (!is_user_main && (is_comptime_int_type(&ret) || is_comptime_float_type(&ret) || is_comptime_string_type(&ret)));
   // A closure GENERATION left over from a GENERIC evaluation: its capture
   // struct still mentions an unresolved type variable.
   //
@@ -659,8 +650,7 @@ _return_type_override :: (
 });
 /// The C return-type spelling `func_id`'s PROTOTYPE was emitted with — the same
 /// `override ?? signature` choice `generate_function_declaration` makes, read
-/// off the same three inputs (the registered func type, the entry's body, the
-/// effect-record-member body suppression).
+/// off the same inputs (the registered func type and the entry's body).
 ///
 /// A call site that binds a call's result to a temp must ask THIS rather than
 /// the call expression's own type whenever it emits a STATIC dispatch to a
@@ -681,7 +671,7 @@ emitted_return_type_string :: (
       cond(
         !is_function_type(&ft) => Option(String).None,
         true => {
-          body := if(is_effect_record_member(func_id.clone()), Option(AstExpr).None, _func_value_body(&entry.value));
+          body := _func_value_body(&entry.value);
           Option(String).Some(
             match(
               _return_type_override(&ft, &body, context),
@@ -915,7 +905,7 @@ generate_function_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
             aro_ft := get_func_type(aro_fid.clone());
             aro_ret := _func_result_type(&aro_ft);
             if(type_implements_future(&aro_ret) && !should_skip_function_codegen(aro_fid.clone(), aro_entry.c_name.clone(), &aro_entry.value), {
-              aro_body := if(is_effect_record_member(aro_fid.clone()), Option(AstExpr).None, _func_value_body(&aro_entry.value));
+              aro_body := _func_value_body(&aro_entry.value);
               _aro := _async_override_return_type(&aro_ft, &aro_body, context);
             });
           },
@@ -945,11 +935,9 @@ generate_function_declarations :: (fn(context : &mut CodeGenContext) -> unit)({
           function_type := get_func_type(func_id.clone());
           is_user_main := (c_name == "__yo_user_main");
           body := _func_value_body(&value);
-          is_erm := is_effect_record_member(func_id.clone());
           if(!should_skip_function_codegen(func_id.clone(), c_name.clone(), &value), {
             is_exported := (is_user_main || context.exported_function_labels.contains_key(func_id.clone()));
-            body_for_decl := if(is_erm, Option(AstExpr).None, body);
-            generate_function_declaration(&function_type, c_name.clone(), false, is_exported, &body_for_decl, is_closure_fn(func_id.clone()), context);
+            generate_function_declaration(&function_type, c_name.clone(), false, is_exported, &body, is_closure_fn(func_id.clone()), context);
           });
         },
         .None => ()
