@@ -42,7 +42,7 @@ import("std/fmt");
 } :: import("../../expr-info.yo");
 { Environment, Variable, env_adopt } :: import("../../env.yo");
 { EvalContext, ExpectedTypeCtx } :: import("../context.yo");
-{ EvalValue, EvalValueNode, is_type_value, is_unknown_val, value_cell_new } :: import("../../value.yo");
+{ EvalValue, EvalValueNode, is_type_value, value_contains_unknown, value_cell_new } :: import("../../value.yo");
 { TypeValue, TypeValueNode, shared_list } :: import("../../types/definitions.yo");
 {
   is_tuple_type,
@@ -381,12 +381,14 @@ evaluate_tuple_value :: (
       result.values.get_cloned(k),
       .Some(opt) => match(
         opt,
-        // A runtime element is `Some(UnknownVal)` and must count as NOT
-        // known. Without this, a tuple with a runtime element (e.g.
-        // `(ArrayList(i32).new(), i32(42))` at module level) carries a
-        // TupleVal with an UnknownVal hole, and codegen's comptime short-cut
-        // emits `._0 = /* skip generating value */` — invalid C.
-        .Some(kv) => if(is_unknown_val(&kv), {
+        // A runtime element is `Some(UnknownVal)`, or a shell with an
+        // `UnknownVal` leaf (`(P(x : mk(i32(1)), y : i32(2)), i32(5))`), and
+        // must count as NOT known. Without this, a tuple with a runtime
+        // element (e.g. `(ArrayList(i32).new(), i32(42))` at module level)
+        // carries a TupleVal with an UnknownVal hole, and codegen's comptime
+        // short-cut emits `._0 = /* skip generating value */` — invalid C
+        // (issues/fixed/2026-10-20-an-array-or-tuple-literal-whose-element-holds-a-runtime-field-emits-invalid-c.md).
+        .Some(kv) => if(value_contains_unknown(&kv), {
           all_known = false;
         }),
         .None => {
