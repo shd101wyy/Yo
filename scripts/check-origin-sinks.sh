@@ -152,7 +152,6 @@ match reference payload bindings|$EV/exprs/match.yo|origin_held_by\(
 return and body tail|$EV/exprs/begin.yo|return_check\(
 closure literal capture stores|$EV/values/anonymous-function.yo|apply_capture_store_joins\(
 io.async captures (R-ASYNC)|$EV/calls/function.yo|note_future_roots\(
-macro expansion in the caller's coordinates|$EV/calls/function.yo|local_borrow_enter_macro_site\(
 temporaries (R-TEMP)|$EV/utils.yo|origin_temporary_entry\(
 projection bodies (decision 24)|$EV/calls/helper.yo|projection_body_mismatch_message\(
 "

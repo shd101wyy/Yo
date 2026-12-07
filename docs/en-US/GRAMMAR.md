@@ -273,7 +273,7 @@ ArgumentList ::= [Expression (',' Expression)*]
 ## Function Signatures and Parameter Modifiers
 
 A parameter is `label : Type`. The label is optionally wrapped by ONE
-modifier call (`sink`, `comptime`, `quote`), and the type is optionally
+modifier call (`sink`, `comptime`), and the type is optionally
 prefixed by a borrow sigil, `&` or `&mut`:
 
 ```abnf
@@ -282,7 +282,6 @@ ParameterLabel ::=
   | Identifier                  ;; by value, or borrowed when the type carries a sigil
   | 'sink' '(' Identifier ')'   ;; by value: the callee owns the argument
   | 'comptime' '(' Identifier ')' ;; compile-time-only parameter
-  | 'quote' '(' Identifier ')'  ;; macro parameter (receives the AST)
 ParameterType ::=
   | Type                        ;; by value: copied (Copy) or moved
   | '&' Type                    ;; read-only borrow of the caller's value

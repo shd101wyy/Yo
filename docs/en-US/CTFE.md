@@ -351,48 +351,9 @@ list2 :: quote((1, x, 3)); // tuple (1, x, 3)
 quote((0, unquote_splicing(list.get_args()), 4)); // tuple (0, 1, 2, 3, 4)
 ```
 
-### Macro functions
-
-Macro functions use `quote` and `unquote` for code generation. A macro is
-an ordinary comptime function with one or both of two signature flags: a
-`quote(name) : Expr` parameter (the caller's raw AST is bound without
-being evaluated) and an `-> unquote(Expr)` return type (the returned AST
-is spliced into the call site). `if`, `for` and `try` are builtins, not
-macros, and std defines no macros.
-
 - `quote(...)` : Quote an expression
 - `unquote(...)` : Unquote within a quoted expression
 - `gensym(...)` : Generate unique symbol
-
-`unquote` can only be used within `quote`.
-
-**Defining a macro requires `pragma(Pragma.AllowMacroDef);`** at the top
-of the file — like `Pragma.AllowUnsafe` for pointer ops, macro definition
-is a per-file opt-in (macros are unhygienic and splice code into their
-callers, so the ability to define them is gated). *Calling* a macro never
-needs the pragma, and neither does working with quoted
-`Expr` values in comptime functions (the mechanism `derive_rule` uses).
-
-```yo
-pragma(Pragma.AllowMacroDef);
-
-// Custom macro example — a lazy-body `unless`
-unless :: (fn(quote(condition) : Expr, quote(do) : Expr) -> unquote(Expr))(
-  quote(
-    cond(unquote(condition) => (), true => unquote(do))
-  )
-);
-```
-
-A call passes its arguments unevaluated, so `do` runs only when the
-condition is false:
-
-```yo
-unless(n > 3, {
-  println("small");
-});
-```
-
 
 ## Compile-Time Evaluation
 

@@ -334,44 +334,9 @@ list2 :: quote((1, x, 3)); // 元组 (1, x, 3)
 quote((0, unquote_splicing(list.get_args()), 4)); // 元组 (0, 1, 2, 3, 4)
 ```
 
-### 宏函数
-
-宏函数使用 `quote` 和 `unquote` 进行代码生成。宏就是带有两个签名标记之一
-（或两者）的普通 comptime 函数：`quote(name) : Expr` 参数（调用方的原始
-AST 不经求值直接绑定）和 `-> unquote(Expr)` 返回类型（返回的 AST 拼接回
-调用点）。`if`、`for` 与 `try` 是内置形式而不是宏，std 中没有定义任何宏。
-
 - `quote(...)` : 引用一个表达式
 - `unquote(...)` : 在引用的表达式中取消引用
 - `gensym(...)` : 生成唯一符号
-
-`unquote` 只能在 `quote` 内部使用。
-
-**定义宏需要在文件顶部声明 `pragma(Pragma.AllowMacroDef);`** —— 与指针
-操作的 `Pragma.AllowUnsafe` 一样，定义宏是按文件粒度的显式选择（宏不
-卫生、且会向调用方拼接代码，因此定义能力受门控）。*调用*宏不需要该
-pragma；在 comptime 函数中操作引用的 `Expr` 值（`derive_rule` 使用的机
-制）同样不需要。
-
-```yo
-pragma(Pragma.AllowMacroDef);
-
-// 自定义宏示例 —— 惰性求值 body 的 `unless`
-unless :: (fn(quote(condition) : Expr, quote(do) : Expr) -> unquote(Expr))(
-  quote(
-    cond(unquote(condition) => (), true => unquote(do))
-  )
-);
-```
-
-调用时实参不经求值直接传入，因此只有条件为假时才会执行 `do`：
-
-```yo
-unless(n > 3, {
-  println("small");
-});
-```
-
 
 ## 编译时求值
 
