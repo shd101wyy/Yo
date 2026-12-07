@@ -8,8 +8,7 @@
 //! non-generic bodies evaluate at definition time under a function-body
 //! context (captured_variables populated via track_variable_usage),
 //! guarded by the trial swallow. Post-eval gates:
-//! regular-fn-no-capture, §4 rule 1 unwind-needs-ctl, ref-capture +
-//! control-bound-capture rejection.
+//! regular-fn-no-capture and ref-capture rejection.
 //!
 //! Deliberately not done (the swallow philosophy admits only
 //! deliberately-gated rejections):
@@ -647,7 +646,7 @@ _trial_eval_anon_body :: (
   // begin-wrapped bare-ATOM/field-access bodies, so a body that is a bare
   // CONTROL-FLOW call never reached the begin machinery at all — and `return`
   // is recognised ONLY as a begin statement (there is no `return` entry in the
-  // expression dispatcher, unlike `unwind`). A bare `err -> return(v)` handler
+  // expression dispatcher). A bare `err -> return(v)` literal
   // therefore evaluated `return` as an ordinary identifier, threw
   // `Variable "return" not found`, got swallowed here, and shipped as an
   // `abort()` stub with no diagnostic
@@ -725,9 +724,6 @@ _trial_eval_annotation_type :: (
 ///     `frame_level < outer_frames_len` (params live AT outer_frames_len).
 ///   - non-escape: a closure cannot capture a `ref`
 ///     binding (second-class reference; the closure could outlive the frame).
-///   - §4 rule 4: a closure cannot capture a value of
-///     control-bound type (the captured ctl handler would escape its install
-///     frame with the closure).
 /// `env` still carries the parameter frame; `outer_frames_len` is the frame
 /// count from BEFORE it was pushed.
 /// A closure-capture rejection (rule D8, `plans/reference/PARALLELISM_RULES.md`)
@@ -794,11 +790,7 @@ _check_anon_fn_captures :: (
                 format_error_message(
                   tok,
                   `A regular function (using ->) cannot capture outer runtime variables: ${names}.
-Use a closure (=> syntax) instead, or refactor the handler to not reference outer variables.
-If this is an effect handler (e.g. Exception.throw), the handler type only accepts -> functions:
-handlers are capture-free by design (docs/en-US/ALGEBRAIC_EFFECTS.md), so a handler body may use
-its own parameters and locals, comptime constants, and builtins (panic, unwind) — record the
-outcome after the guarded call instead (e.g. a result the handler unwinds past).`
+Use a closure (=> syntax) instead, or refactor the function to not reference outer variables.`
                 ),
                 E_FN_DEFINITION_CAPTURES
               )
@@ -1398,8 +1390,7 @@ evaluate_anonymous_function_implementation :: (
   // codegen/exprs/comptime-value.yo emits its c_name, while
   // should_skip_function_codegen (codegen/functions/declarations.yo:462, via
   // is_function_type_hard_generic / has_generic_return) suppresses BOTH its
-  // prototype and its body. It also made that file's `comptime_expect_error`
-  // for "lambda with unwind needs an explicit ctl annotation" pass vacuously.
+  // prototype and its body.
   (expected_ty : TypeValue) = match(
     &ctx.expected_type,
     .Some(etc) => Rc.clone(etc.ty),
@@ -1503,8 +1494,8 @@ evaluate_anonymous_function_implementation :: (
       )
     }
   );
-  // A closure is not a function pointer. A bare `fn(...)` type (not a `ctl`
-  // handler type) is a C code pointer; a `=>` closure is a capture struct, so
+  // A closure is not a function pointer. A bare `fn(...)` type is a C code
+  // pointer; a `=>` closure is a capture struct, so
   // checking one against the other emitted C that calls a struct
   // (issues/fixed/bare-fn-type-param-accepts-a-closure-then-emits-invalid-c.md).
   // The closure-carrying slot types are `Impl(Fn(...))` and `Dyn(Fn(...))`.
@@ -1677,9 +1668,8 @@ evaluate_anonymous_function_implementation :: (
   // throughout `function_type` via a per-lambda binding frame that never
   // escapes (pushed here, popped before the capture snapshot below). Without
   // this the registered closure type keeps the live shared `E`; a LATER call
-  // site's resolution of the same declaration-cloned SomeT (E := IoExn in
-  // std/process/command.yo) then poisons this closure's prototype render —
-  // the never-collected IoExn is the rc=-6 `get_type_string` panic family.
+  // site's resolution of the same declaration-cloned SomeT then poisons this
+  // closure's prototype render (the rc=-6 `get_type_string` panic family).
   // -------------------------------------------------------------------------
   if(is_creating_closure, {
     (ann_subst_needed : bool) = false;
@@ -2206,8 +2196,8 @@ evaluate_anonymous_function_implementation :: (
   });
   // Clone taken BEFORE `body_expr` below moves the body into the
   // FuncVal; the definition-time body evaluation further down needs it.
-  // A closure or handler returning a reference (`Fn(...) -> &T`, a `ctl`
-  // operation `-> &T`; decision 43 step 2, N1c) is a projection (decision
+  // A closure returning a reference (`Fn(...) -> &T`; decision 43 step 2,
+  // N1c) is a projection (decision
   // 24): its body yields a place written with the result's sigil, rewritten
   // to the marked `addr_of(place)` as a named projection's is.
   proj_body_raw := if(fn_result_is_ref(&function_type), try(_closure_projection_body(&body_expr, fn_result_is_mut_ref(&function_type))), body_expr.clone());
@@ -2278,9 +2268,8 @@ evaluate_anonymous_function_implementation :: (
   //
   // L3: register with the SOURCE param labels (`actual_param_labels`), NOT the expected
   // type's `meta.param_labels`. The body binds + the atom emitter emits the SOURCE param
-  // name (e.g. `err` from `(err) -> ...`), but a bare handler's `function_type` inherits
-  // the EXPECTED label (e.g. `error` from `Exception.throw : ctl(…, error : AnyError) →
-  // …`). The C prototype is generated from this registered type's `meta.param_labels`, so
+  // name (e.g. `err` from `(err) -> ...`), but a bare literal's `function_type` inherits
+  // the EXPECTED label (e.g. `error` from a slot `fn(error : AnyError) -> …`). The C prototype is generated from this registered type's `meta.param_labels`, so
   // registering the expected label yields "undeclared identifier 'err'" (proto declares
   // `error`, body references `err`). Rebuild a fresh Func with the source labels; leave
   // `function_type` (used below for body-eval + the expr's ExprInfo) untouched.
@@ -2378,17 +2367,15 @@ evaluate_anonymous_function_implementation :: (
   //   2. under `propagate_def_time_errors()` (a `comptime_expect_error`
   //      argument eval) a swallowed body error is re-raised so the expected
   //      error is observed;
-  //   3. the post-eval gates below (unwind-needs-ctl, capture checks) throw
-  //      to this function's caller directly.
+  //   3. the post-eval gates below (capture checks) throw to this
+  //      function's caller directly.
   // -------------------------------------------------------------------------
   // Defer body eval on the SOURCE generic count (`forall_param_exprs`), NOT the
-  // synthesized type's `forall_labels`. A bare handler `Exception(throw : (err) ->
-  // unwind(...))` checked against the expected `ctl(generic(ResumeType), error :
-  // AnyError) -> ResumeType` INHERITS `forall_labels = [ResumeType]` even though its
-  // source declares no generic — keying the defer on `forall_labels` would wrongly skip
-  // evaluating the body, leaving its `unwind` sub-expr UNSTAMPED (→ codegen "// Failed
-  // to transpile unwind(...)"). The env still binds the inherited `forall_labels` below (~line 688)
-  // for bodies that DO reference ResumeType.
+  // synthesized type's `forall_labels`: a bare literal checked against an
+  // expected generic slot INHERITS its `forall_labels` even though its source
+  // declares no generic, and keying the defer on them would skip evaluating
+  // the body. The env still binds the inherited `forall_labels` below for
+  // bodies that DO reference them.
   (should_defer_body : bool) = (forall_param_exprs.len() > usize(0));
   if(!should_defer_body, {
     (sd_i : usize) = usize(0);
@@ -2407,7 +2394,7 @@ evaluate_anonymous_function_implementation :: (
   // so a body that needs it cannot be tried before one. The named-fn path
   // defers on the same flags (`ft_has_ct_param`, calls/function-type.yo); a
   // `comptime(T) : Type` parameter is a type binder, not a value, and does
-  // not count there either. Read BEFORE the io.async / ctl forcing below,
+  // not count there either. Read BEFORE the io.async forcing below,
   // which evaluates SomeT-param bodies too; only for this one is a swallowed
   // error a real type error (Channel 3 below).
   (body_has_ct_param : bool) = false;
@@ -2604,7 +2591,7 @@ evaluate_anonymous_function_implementation :: (
     // (issues/fixed/closure-body-type-errors-are-swallowed-into-a-runtime-abort.md).
     // Gated on an EMPTY out, like the named-fn path: a body that succeeded
     // leaves only a nested trial's leftover flag. Bodies forced for
-    // emission with SomeT parameters (io.async, ctl handlers) keep the
+    // emission with SomeT parameters (io.async bodies) keep the
     // swallow: they are typed again where their parameters resolve.
     if(body_params_concrete && !propagate_def_time_errors() && (_anon_swallow_pending() && (anon_body_out.len() == usize(0))), {
       c3_msg := _anon_swallow_message();
@@ -2660,12 +2647,10 @@ evaluate_anonymous_function_implementation :: (
         // typed the closure `-> i32`, emitted it `-> bool`, and C's implicit
         // conversion printed `1`
         // (issues/fixed/closure-result-type-is-not-checked-against-the-expected-fn-type.md).
-        // Same guards as the named path: a control-flow tail (`return`,
-        // `unwind`) never falls through; a SomeT on either side is resolved
-        // at the call (a generic callee's `Fn(x : T) -> T`, an io.async
-        // `_ret`); `void` and `Type`-kinded results are judged elsewhere. A
-        // ctl handler's result is its resume type, delivered by `return(...)`
-        // (a control-flow tail).
+        // Same guards as the named path: a control-flow tail (`return`)
+        // never falls through; a SomeT on either side is resolved at the
+        // call (a generic callee's `Fn(x : T) -> T`, an io.async `_ret`);
+        // `void` and `Type`-kinded results are judged elsewhere.
         match(
           expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&anon_eb)),
           .Some(cr_info) => {

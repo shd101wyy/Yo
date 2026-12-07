@@ -346,14 +346,9 @@ try_populate_expr_info_table :: (
     module_path : &String
   ) -> Option(ExprInfoTable)
 )({
-  // Local exception handler: on any throw from the evaluator, unwind this
-  // helper with `.None`. The handler is scoped to this function so the
-  // outer compile / test pipeline keeps its own top-level handler intact.
-
   // Build a fresh Environment + EvalContext for this compilation. std_path
   // is resolved from `YO_STD` (or `./std` fallback) so the modular import
-  // handler can find `std/...` modules. The local exception unwind catches
-  // any evaluator coverage gap (e.g. unimplemented HKT/RC features in prelude).
+  // handler can find `std/...` modules.
   env := new_environment(Rc.new(module_path.clone()));
   ctx := eval_context_new(resolve_std_path(), module_path);
   ctx.is_executing = true;
@@ -3422,10 +3417,8 @@ _path_has_extension :: (fn(p : &String) -> bool)({
   // character (path.extname(".bashrc") === "" in Node).
   last_dot > (last_slash + isize(1))
 });
-/// One removal attempt under a swallowing handler (the `unwind` needs its own
-/// fn boundary — the swallowing-probe pattern used throughout this file).
-/// Success is signalled by
-/// the push; a throw of any kind leaves `ok` empty.
+/// One removal attempt. Success is signalled by the push; an error of any
+/// kind leaves `ok` empty.
 _try_remove_once :: (fn(path : &String, io : Io, ok : &mut ArrayList(bool)) -> unit)({
   match(
     io.await(remove_file(Path.new(path.clone()), io)),
@@ -3482,11 +3475,8 @@ _probe_openssl :: (fn(io : Io) -> bool)({
     },
     .None => ()
   );
-  // A probe command that throws (no pkg-config on PATH) means "no OpenSSL
-  // found": the unwind exits THIS fn, so its value is this fn's `bool`. It was
-  // `unwind(())` — a unit where the fn returns bool, swallowed at definition
-  // time into an abort() stub
-  // (issues/fixed/unwind-type-mismatch-in-a-handler-is-swallowed.md).
+  // A probe command that fails (no pkg-config on PATH) means "no OpenSSL
+  // found".
 
   (flags : Option(String)) = Option(String).None;
   mut(probe) := Command.new("pkg-config");
@@ -4193,8 +4183,7 @@ run_warm_selfcheck_compile :: (fn(argv : &ArrayList(String), io : Io) -> Result(
   argv_b.push(String.from("--warm-reuse"));
   // A pass that dies before emitting must not leave the PREVIOUS run's
   // output in place — the comparison would silently read stale C. Remove
-  // only when present: an unwind-swallow handler here would abort this
-  // whole orchestrator silently (the unwind discards its continuation).
+  // only when present.
   if(file_exists_sync(out_a.clone()), {
     _rm_a := try(io.await(remove_file(Path.new(out_a.clone()), io)));
   });
@@ -8518,10 +8507,9 @@ run_test :: (
     );
   });
   if(failed > usize(0), {
-    // Route the nonzero exit through the top-level throw handler (its
-    // `unsafe(exit(int(1)))` runs in the ctl-handler context, which exits
-    // cleanly); a plain exit() here on the normal path aborts under the
-    // self-compiled runtime (SIGABRT in teardown).
+    // Route the nonzero exit through `main`'s `.Err` path; a plain exit()
+    // here on the normal path aborts under the self-compiled runtime
+    // (SIGABRT in teardown).
     return(.Err(dyn(Box.new(`${failed.to_string()} test(s) failed`))));
   });
   .Ok(())
@@ -9332,7 +9320,7 @@ run_update_cmd :: (
 ///   yo build [steps..] [--cc <c>] [-t|--target <triple>] [--sysroot <dir>]
 ///            [--build-file <path>] [--list-steps] [--list-options] [--dry-run] [--verbose|-v]
 /// One watch-mode build round: a full `run_build` whose failure is reported
-/// but never exits the loop (`unwind` returns `false` from THIS fn).
+/// but never exits the loop (a failure returns `false` from THIS fn).
 _build_round_watch :: (fn(opts : &mut BuildOptions, io : Io) -> bool)({
   // §7 step 2: this round's artifact compiles run IN PROCESS against the
   // warm universe (the flag rides on opts into run_build's context).

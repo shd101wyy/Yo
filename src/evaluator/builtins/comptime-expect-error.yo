@@ -3,13 +3,6 @@
 //! Evaluates `comptime_expect_error(expr)` — expects the argument to produce a
 //! compile-time error.  If the argument evaluates without error, this builtin
 //! fails with "Expected compile error, but the expression was evaluated successfully".
-//!
-//! Phase 3 note: The inner exception handler (given/unwind pattern) is temporarily
-//! disabled because the Yo codegen cannot pass `given` bindings via `exn_x` —
-//! the generated C call is missing the exn__throw argument, and the unwind handler
-//! cannot access outer function parameters.  The `comptime_expect_error` builtin
-//! therefore currently panics when the inner expression evaluates without error.
-//! Restoring full semantics requires a codegen fix for closure capture of outer params.
 { String } :: import("std/string");
 { str_lit_unquote_bytes } :: import("../../utils.yo");
 { AnyError } :: import("std/error");
@@ -94,9 +87,9 @@ evaluate_comptime_expect_error :: (
   // Snapshot the mutable evaluation state the EXPECTED throw will strand.
   // The single mutable
   // Environment/EvalContext use push/mutate + restore-on-return, and the
-  // propagating throw UNWINDS PAST those restores — e.g. the expected-error
-  // handler's parameter frame stayed pushed on the module env, so a LATER
-  // `->` handler in the same module resolved its own params into the stale
+  // propagating error RETURNS PAST those restores — e.g. the expected-error
+  // literal's parameter frame stayed pushed on the module env, so a LATER
+  // `->` literal in the same module resolved its own params into the stale
   // frame and was rejected with "cannot capture outer runtime variables"
   // (the algebraic_effects batch FTT). Restore env frame depth + the ctx
   // mode fields after the arg eval, success or throw.
@@ -212,7 +205,6 @@ evaluate_comptime_expect_error :: (
   saved_eval_fn_type := ctx.is_evaluating_function_type;
   saved_unsafe_fn_type := ctx.is_unsafe_function_type;
   saved_unsafe_ctx := ctx.unsafe_context;
-  saved_enclosing_ret := ctx.enclosing_function_return_type.clone();
   saved_where := ctx.is_inside_where_clause;
   saved_lhs := ctx.is_lhs_of_assignment;
   saved_ret_impl := ctx.function_return_impl_concrete_type.clone();
@@ -281,7 +273,6 @@ evaluate_comptime_expect_error :: (
   ctx.is_evaluating_function_type = saved_eval_fn_type;
   ctx.is_unsafe_function_type = saved_unsafe_fn_type;
   ctx.unsafe_context = saved_unsafe_ctx;
-  ctx.enclosing_function_return_type = saved_enclosing_ret;
   ctx.is_inside_where_clause = saved_where;
   ctx.is_lhs_of_assignment = saved_lhs;
   ctx.function_return_impl_concrete_type = saved_ret_impl;

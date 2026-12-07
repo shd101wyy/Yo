@@ -67,7 +67,7 @@ happened); translate the old path when reading older `issues/` and
    version).
 2. **Evaluator seam + registry tests** (1–10 min each — every file that
    imports evaluator internals pays a large Yo-compile cost): assignment,
-   binding, initialization_assignment, open, runtime, typeof, unwind,
+   binding, initialization_assignment, open, runtime, typeof,
    identifier_and_operator, type_of, context, evaluator_index,
    type_trait_methods, await/effect/suspension analyses,
    the three quote/reflection ones (end-to-end through `Evaluator.new`).

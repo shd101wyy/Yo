@@ -22,10 +22,9 @@
 //! cannot go yet because `Condvar.wait` takes the raw handle they hand out —
 //! `Mutex(T)` has no guard to pass instead — so freezing this module waits
 //! on a condvar API that couples to a `Mutex(T)` without exposing its
-//! primitive. There is also no poisoning: a thread that unwinds out of
-//! `body` releases the lock and leaves the data as it was, where Rust
-//! would mark the `Mutex` poisoned. That is a deliberate choice (Yo has no
-//! poisoned state anywhere), not an omission, and it is not what is
+//! primitive. There is also no poisoning: `body` leaves only by returning
+//! (a panic ends the process), so no thread sees data a failed `body` left
+//! behind, which Rust marks by poisoning the `Mutex`. That is not what is
 //! holding the freeze.
 pragma(Pragma.AllowUnsafe);
 {
@@ -155,8 +154,8 @@ _lock_core_unlock :: (fn(c : *_LockCore) -> unit)({
 /// assert(total.with_lock(v => v.*) == i32(1), "one increment");
 /// ```
 ///
-/// There is no poisoning: if `body` unwinds, the lock is released and the
-/// data keeps whatever value it had at that moment.
+/// There is no poisoning: `body` leaves only by returning (a panic ends the
+/// process), and the lock is released when it does.
 ///
 /// **Misuse traps, on every platform** (rule D5 of
 /// `plans/reference/PARALLELISM_RULES.md`): the lock records the thread that
