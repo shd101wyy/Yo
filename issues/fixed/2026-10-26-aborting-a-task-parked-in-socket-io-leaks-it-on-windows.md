@@ -89,9 +89,9 @@ separate files).
   `tests/cross_thread_wake.test.yo` green under `YO_TEST_LEAK_VERDICT=0` — the
   Linux emission does not include this runtime, so those runs guard against
   accidental cross-platform damage only. Without the knob tcp and unix still
-  fail their LeakSanitizer verdict, from the two known open abort-leak issues
-  (`issues/2026-10-22-an-aborted-accept-leaks-its-peer-address-buffers.md`,
-  `issues/2026-10-24-an-aborted-task-never-drops-its-by-value-captures.md`);
+  fail their LeakSanitizer verdict, from the two abort-leak issues known then
+  (`issues/2026-10-22-an-aborted-accept-leaks-its-peer-address-buffers.md`, still open,
+  `issues/fixed/2026-10-24-an-aborted-task-never-drops-its-by-value-captures.md`);
   CI sets the knob for these, and neither leak involves this change.
 - `yo compile --target x86_64-pc-windows-msvc --emit-c` (a sleep-only `main`)
   emits the whole socket runtime into the C: `__yo_win_sock_cancel` 8x,

@@ -1,0 +1,67 @@
+// The page primitives: the page size, mapping and unmapping, a larger
+// alignment, a released tail, and `remap` where it exists. There is no page
+// primitive on wasm, so the file is skipped there.
+pragma(Pragma.AllowUnsafe);
+pragma(Pragma.SkipWasm);
+{ assert, panic } :: import("../assert");
+{ platform, Platform } :: import("../process");
+pages :: import("./pages");
+_address :: (fn(p : *u8) -> usize)(unsafe(unsafe.cast(&p, usize)));
+test("the page size is a power of two, and a mapping is whole zero-filled pages on a boundary", {
+  page := pages.page_size();
+  assert(((page & (page - usize(1))) == usize(0)) && (page > usize(0)), "a power of two");
+  p := pages.map(usize(100)).unwrap();
+  assert((_address(p) % page) == usize(0), "on a page boundary");
+  assert(pages.round_up(usize(100)).unwrap() == page, "one page for 100 bytes");
+  assert(unsafe((*u8)(p).*) == u8(0), "zero-filled");
+  unsafe((*u8)(p).* = u8(9));
+  pages.unmap(p, usize(100));
+  assert(pages.map(usize.MAX - usize(8)).is_none(), "a length that cannot be rounded up is refused");
+});
+test("a larger alignment is served, from one page's worth up to sixteen", {
+  page := pages.page_size();
+  mut(align) := (page * usize(2));
+  while(align <= (page * usize(16)), {
+    q := pages.map_aligned(usize(5000), align).unwrap();
+    assert((_address(q) % align) == usize(0), `aligned to a multiple of ${align}`);
+    assert(unsafe(((*u8)(q).add(usize(4999))).*) == u8(0), "the whole block is mapped and zero");
+    unsafe(((*u8)(q).add(usize(4999))).* = u8(7));
+    assert(unsafe(((*u8)(q).add(usize(4999))).*) == u8(7), "and writable");
+    pages.unmap(q, usize(5000));
+    align = (align * usize(2));
+  });
+});
+test("a released tail is gone and the rest stays", {
+  page := pages.page_size();
+  r := pages.map(page * usize(3)).unwrap();
+  unsafe((*u8)(r).* = u8(5));
+  pages.unmap_tail(r, page * usize(3), page);
+  assert(unsafe((*u8)(r).*) == u8(5), "the first page is still there");
+  pages.unmap(r, page);
+});
+test("remap resizes without a copy where it exists, and is .None elsewhere", {
+  page := pages.page_size();
+  r := pages.map(page * usize(2)).unwrap();
+  unsafe((*u8)(r).* = u8(6));
+  unsafe(((*u8)(r).add((page * usize(2)) - usize(1))).* = u8(8));
+  first := pages.remap(r, page * usize(2), page * usize(5));
+  cond(
+    (platform == Platform.Linux) => {
+      grown := match(
+        first,
+        .Some(g) => g,
+        .None => panic(&"mremap refused a growth of three pages")
+      );
+      assert((unsafe((*u8)(grown).*) == u8(6)) && (unsafe(((*u8)(grown).add((page * usize(2)) - usize(1))).*) == u8(8)), "the bytes followed");
+      assert(unsafe(((*u8)(grown).add(page * usize(4))).*) == u8(0), "the new pages are zero");
+      shrunk := pages.remap(grown, page * usize(5), page).unwrap();
+      assert(unsafe((*u8)(shrunk).*) == u8(6), "and stayed through the shrink");
+      pages.unmap(shrunk, page);
+    },
+    true => {
+      assert(first.is_none(), "no remap here");
+      assert(unsafe((*u8)(r).*) == u8(6), "the mapping is as it was");
+      pages.unmap(r, page * usize(2));
+    }
+  );
+});

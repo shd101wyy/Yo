@@ -1,0 +1,210 @@
+//! `FailingAllocator`: a wrapper over another allocator that refuses every
+//! call from a chosen one on, for testing out-of-memory paths.
+//!
+//! ```yo
+//! { FailingAllocator } :: import("std/heap/failing");
+//! { ArrayList } :: import("std/collections/array-list");
+//! { println } :: import("std/fmt");
+//! main :: (fn() -> unit)({
+//!   // A placed list takes one block when it is made (allocation 0) and
+//!   // grows it by reallocation: its first buffer is reallocation 0.
+//!   failing := FailingAllocator.new(Allocator.global(), usize(1));
+//!   mut(xs) := ArrayList(i32).new(alloc : .Some(failing.allocator()));
+//!   mut(i) := i32(0);
+//!   while(i < i32(5), {
+//!     match(
+//!       xs.try_push(i),
+//!       .Ok(_) => println("pushed"),
+//!       .Err(_) => println("out of memory")
+//!     );
+//!     i = (i + i32(1));
+//!   });
+//!   // pushed, four times; the fifth is reallocation 1: out of memory
+//! });
+//! export(main);
+//! ```
+//!
+//! - **One failure index, two counters.** `alloc` and `realloc` are counted
+//!   separately, each from 0. The call whose number is `fail_index` is
+//!   refused, and so is every later call of that kind: the allocator returns
+//!   `.None`, which a container's `try_` operation reports as
+//!   `AllocError.OutOfMemory` and a placed `Box.new` as a panic. `free` is
+//!   never refused.
+//! - **The child is called directly.** A block comes from the child
+//!   allocator, without a second owner prefix, and belongs to this allocator:
+//!   every release comes back here and is passed on.
+//! - **Blocks die before the allocator.** The allocator counts its blocks.
+//!   Dropping it while one is live panics.
+//! - **A stale `Allocator` value panics.** An `Allocator` from `allocator()`
+//!   names this allocator by a ticket, not by its address. After the drop,
+//!   allocating, reallocating or freeing through it panics, even when a later
+//!   allocator took the same slot. Moving the handle does not invalidate it.
+//! - **Thread-safe.** Every operation takes the allocator's lock. The child
+//!   allocator is called under that lock.
+pragma(Pragma.AllowUnsafe);
+{ AllocOps, GlobalAllocator } :: import("../allocator");
+{ panic } :: import("../assert");
+registry :: import("./registry");
+// The allocator's record, reached through its registry slot: the child
+// allocator, the call each kind refuses at, how many of each kind succeeded,
+// and whether a call was refused yet.
+_Record :: struct(
+  child : Allocator,
+  fail_index : usize,
+  alloc_index : usize,
+  realloc_index : usize,
+  has_induced_failure : bool
+);
+_STALE_ALLOC :: "allocation through a FailingAllocator that was dropped: this Allocator value outlived the allocator it came from";
+_STALE_REALLOC :: "realloc routed to a FailingAllocator that was dropped";
+_STALE_FREE :: "free routed to a FailingAllocator that was dropped";
+_record :: (fn(s : *registry.Slot) -> *_Record)((*_Record)(registry.state_of(s)));
+// Take a raw block from the child: its own vtable, so the block carries this
+// allocator's owner record and none of the child's. Caller holds the slot.
+_child_alloc :: (fn(r : *_Record, size : usize, align : usize) -> ?*void)({
+  child := unsafe(r.*.child);
+  child.vtable.*.alloc(child.ctx, size, align)
+});
+_fail_alloc :: (fn(ticket : usize, size : usize, align : usize) -> ?*void)({
+  s := registry.enter(ticket, _STALE_ALLOC);
+  r := _record(s);
+  p := cond(
+    (unsafe(r.*.alloc_index) == unsafe(r.*.fail_index)) => {
+      unsafe(r.*.has_induced_failure = true);
+      Option(*void).None
+    },
+    true => match(
+      _child_alloc(r, size, align),
+      .Some(q) => {
+        unsafe(r.*.alloc_index = (unsafe(r.*.alloc_index) + usize(1)));
+        registry.count_alloc(s, size);
+        Option(*void).Some(q)
+      },
+      .None => Option(*void).None
+    )
+  );
+  registry.leave(s);
+  p
+});
+_fail_free :: (fn(ticket : usize, ptr : ?*void, size : usize, align : usize) -> unit)(
+  match(
+    ptr,
+    .Some(p) => {
+      s := registry.enter(ticket, _STALE_FREE);
+      child := unsafe(_record(s).*.child);
+      child.vtable.*.free(child.ctx, .Some(p), size, align);
+      registry.count_free(s, size);
+      registry.leave(s);
+    },
+    .None => ()
+  )
+);
+_fail_realloc :: (fn(ticket : usize, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(
+  match(
+    ptr,
+    .None => _fail_alloc(ticket, new_size, align),
+    .Some(p) => {
+      s := registry.enter(ticket, _STALE_REALLOC);
+      r := _record(s);
+      result := cond(
+        (unsafe(r.*.realloc_index) == unsafe(r.*.fail_index)) => {
+          unsafe(r.*.has_induced_failure = true);
+          Option(*void).None
+        },
+        true => {
+          child := unsafe(r.*.child);
+          match(
+            child.vtable.*.realloc(child.ctx, .Some(p), old_size, new_size, align),
+            .Some(q) => {
+              unsafe(r.*.realloc_index = (unsafe(r.*.realloc_index) + usize(1)));
+              registry.count_resize(s, old_size, new_size);
+              Option(*void).Some(q)
+            },
+            .None => Option(*void).None
+          )
+        }
+      );
+      registry.leave(s);
+      result
+    }
+  )
+);
+// The kind as an `AllocOps` implementor. It has no fields: an `Allocator`
+// built by `allocator()` carries the ticket as its `ctx` word, so `state` is
+// the ticket and is never dereferenced (VERDICTS-79 Q1 with the doors of
+// plans/backlog/ZIG_STYLE_ALLOCATORS.md §8).
+_FailingKind :: struct();
+impl(
+  _FailingKind,
+  AllocOps(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)(_fail_alloc(registry.ticket_of(.Some((*void)(state))), size, align)),
+    realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(
+      _fail_realloc(registry.ticket_of(.Some((*void)(state))), ptr, old_size, new_size, align)
+    ),
+    free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)(
+      _fail_free(registry.ticket_of(.Some((*void)(state))), ptr, size, align)
+    )
+  )
+);
+// SAFETY: the kind has no state of its own; the slot it names is locked on
+// every call.
+impl(_FailingKind, Sync());
+/// A wrapper over another allocator that refuses its calls from `fail_index`
+/// on. See the module notes.
+FailingAllocator :: struct(ticket : usize);
+impl(
+  FailingAllocator,
+  /// An allocator over `child` whose call number `fail_index` is refused:
+  /// allocation `fail_index` fails, and so does reallocation `fail_index`,
+  /// each counted from 0, and every later call of that kind with it. `new`
+  /// itself allocates nothing through `child`.
+  new : (fn(child : Allocator, fail_index : usize) -> Self)({
+    r := match(
+      GlobalAllocator.malloc(size_of(_Record)),
+      .Some(m) => (*_Record)(m),
+      .None => panic(&"FailingAllocator.new: out of memory")
+    );
+    // SAFETY: `r` is a fresh block of `size_of(_Record)` bytes.
+    unsafe(
+      r.* = _Record(
+        child : child,
+        fail_index : fail_index,
+        alloc_index : usize(0),
+        realloc_index : usize(0),
+        has_induced_failure : false
+      )
+    );
+    t := registry.open((*void)(r));
+    FailingAllocator(ticket : t)
+  }),
+  /// This allocator as an `Allocator` value, for `alloc : .Some(a)`. Every copy
+  /// names this allocator until it is dropped, wherever the handle moves.
+  allocator : (fn(self : &Self) -> Allocator)(
+    // SAFETY: a ticket is never 0 (indices start at 1), and the kind's calls
+    // read it back as a number, never through the pointer.
+    Allocator.from_raw((*_FailingKind)(registry.ctx_of(self.ticket).unwrap()))
+  ),
+  /// Whether a call was refused yet.
+  has_induced_failure : (fn(self : &Self) -> bool)({
+    s := registry.enter(self.ticket, _STALE_ALLOC);
+    b := unsafe(_record(s).*.has_induced_failure);
+    registry.leave(s);
+    b
+  }),
+  /// Blocks placed through this allocator and not yet freed.
+  live_blocks : (fn(self : &Self) -> usize)({
+    s := registry.enter(self.ticket, _STALE_ALLOC);
+    n := registry.live_of(s);
+    registry.leave(s);
+    n
+  }),
+  /// Panics if a block placed through this allocator is live. Afterwards
+  /// every `Allocator` value made from this allocator is stale.
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      r := registry.close(self.ticket, "FailingAllocator dropped");
+      GlobalAllocator.free(.Some(r));
+    })
+  )
+);
+export(FailingAllocator);

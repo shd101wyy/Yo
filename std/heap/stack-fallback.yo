@@ -1,0 +1,302 @@
+//! `StackFallbackAllocator`: a bump allocator over a buffer the caller lends,
+//! which takes from a fallback allocator whatever the buffer cannot serve.
+//!
+//! ```yo
+//! { StackFallbackAllocator } :: import("std/heap/stack-fallback");
+//! { ArrayList } :: import("std/collections/array-list");
+//! main :: (fn() -> unit)({
+//!   mut(buf) := Array(u8, 1024).fill(u8(0));
+//!   sfa := StackFallbackAllocator.new(&mut buf.*, Allocator.global());
+//!   mut(xs) := ArrayList(i32).new(alloc : .Some(sfa.allocator()));
+//!   xs.push(i32(1));
+//! });
+//! export(main);
+//! ```
+//!
+//! Zig's `stackFallback`: the small allocations of a scope come from its
+//! buffer, the rest from the fallback allocator. Each block takes the next
+//! suitably aligned bytes of the buffer when they fit, and comes from the
+//! fallback allocator otherwise.
+//!
+//! - **The buffer is lent for the allocator's whole life.** While the
+//!   handle lives (through its drop), the buffer cannot be read, written or
+//!   moved, and the handle cannot outlive the buffer: it cannot be returned
+//!   past it, stored in an outer binding, an `Rc` or a global, or sent to a
+//!   thread. These are compile errors (E0911, E0912, E0909).
+//! - **Every block belongs to this allocator**, whichever of the two served
+//!   it: it is released here, and it counts as live here.
+//! - **Bump allocation in the buffer.** A buffer block is carved at the next
+//!   suitably aligned offset; freeing the most recent buffer block gives its
+//!   bytes back, freeing any other gives nothing back until `reset`. The
+//!   alignment padding before a block stays taken until the reset, so a
+//!   block is the most recent one exactly when it ends at `used_bytes()`.
+//!   The most recent buffer block grows or shrinks in place; any other buffer
+//!   block that grows moves, to the buffer or to the fallback allocator. A
+//!   block the fallback allocator served is resized by the fallback
+//!   allocator. When neither can serve a request, the allocator returns
+//!   `.None`.
+//! - **Blocks die before the allocator.** The allocator counts its blocks.
+//!   Dropping it, or calling `reset`, while one is live panics.
+//! - **A stale `Allocator` value panics.** An `Allocator` from `allocator()`
+//!   names this allocator by a ticket, not by its address. After the drop,
+//!   allocating, reallocating or freeing through it panics, even when a later
+//!   allocator took the same slot. Moving the handle does not invalidate it.
+//! - **Thread-safe.** Every operation takes the allocator's lock, so a block
+//!   placed here may be freed on another thread, and several threads may
+//!   allocate through copies of one `Allocator`. The fallback allocator is
+//!   called under that lock.
+pragma(Pragma.AllowUnsafe);
+{ AllocOps, GlobalAllocator } :: import("../allocator");
+{ panic } :: import("../assert");
+{ memcpy } :: import("../libc/string");
+registry :: import("./registry");
+// The allocator's record, reached through its registry slot: the buffer's
+// start and length, the bump offset (a block that ends there is the buffer's
+// most recent one), and the fallback allocator.
+_Record :: struct(base : *u8, len : usize, top : usize, fallback : Allocator);
+_STALE_ALLOC :: "allocation through a StackFallbackAllocator that was dropped: this Allocator value outlived the allocator it came from";
+_STALE_REALLOC :: "realloc routed to a StackFallbackAllocator that was dropped";
+_STALE_FREE :: "free routed to a StackFallbackAllocator that was dropped";
+_record :: (fn(s : *registry.Slot) -> *_Record)((*_Record)(registry.state_of(s)));
+// The offset of the raw block `p` from the buffer's start. The buffer is
+// lent to this allocator alone, so no fallback allocator's block lies in it:
+// an offset below the buffer's length means the block is a buffer block.
+_offset_of :: (fn(r : *_Record, p : *void) -> usize)(
+  registry.address_of(p) - registry.address_of((*void)(unsafe(r.*.base)))
+);
+// Whether `p` is the raw start of a buffer block. A range test, not a
+// subtraction: a fallback allocator's block may lie below the buffer, and the
+// offset of one is not a `usize`.
+_in_buffer :: (fn(r : *_Record, p : *void) -> bool)({
+  base := registry.address_of((*void)(unsafe(r.*.base)));
+  at := registry.address_of(p);
+  (at >= base) && ((at - base) < unsafe(r.*.len))
+});
+// Carve `size` bytes aligned to `align` (a power of two) from the buffer.
+// Caller holds the slot.
+_carve :: (fn(r : *_Record, size : usize, align : usize) -> ?*void)({
+  base := registry.address_of((*void)(unsafe(r.*.base)));
+  len := unsafe(r.*.len);
+  top := unsafe(r.*.top);
+  start := (base + top);
+  pad := ((align - (start & (align - usize(1)))) & (align - usize(1)));
+  cond(
+    ((pad > (len - top)) || (size > (len - top - pad))) => .None,
+    true => {
+      at := (top + pad);
+      unsafe(r.*.top = (at + size));
+      .Some((*void)(unsafe(r.*.base.add(at))))
+    }
+  )
+});
+// Release a buffer block: one that ends at the bump offset is the buffer's
+// most recent, and gives its bytes back. Caller holds the slot.
+_reclaim :: (fn(r : *_Record, p : *void, size : usize) -> unit)({
+  off := _offset_of(r, p);
+  cond(
+    ((off + size) == unsafe(r.*.top)) => {
+      unsafe(r.*.top = off);
+    },
+    true => ()
+  )
+});
+// A raw block from the fallback allocator: its own vtable, so the block
+// carries this allocator's owner record and none of the fallback's. Caller
+// holds the slot.
+_from_fallback :: (fn(r : *_Record, size : usize, align : usize) -> ?*void)({
+  child := unsafe(r.*.fallback);
+  child.vtable.*.alloc(child.ctx, size, align)
+});
+// A block of `size` bytes aligned to `align`: the buffer when it fits, the
+// fallback allocator otherwise. Caller holds the slot.
+_take :: (fn(r : *_Record, size : usize, align : usize) -> ?*void)(
+  match(
+    _carve(r, size, align),
+    .Some(p) => Option(*void).Some(p),
+    .None => _from_fallback(r, size, align)
+  )
+);
+_sfa_alloc :: (fn(ticket : usize, size : usize, align : usize) -> ?*void)({
+  s := registry.enter(ticket, _STALE_ALLOC);
+  p := match(
+    _take(_record(s), size, align),
+    .Some(q) => {
+      registry.count_alloc(s, size);
+      Option(*void).Some(q)
+    },
+    .None => Option(*void).None
+  );
+  registry.leave(s);
+  p
+});
+_sfa_free :: (fn(ticket : usize, ptr : ?*void, size : usize, align : usize) -> unit)(
+  match(
+    ptr,
+    .Some(p) => {
+      s := registry.enter(ticket, _STALE_FREE);
+      r := _record(s);
+      cond(
+        _in_buffer(r, p) => _reclaim(r, p, size),
+        true => {
+          child := unsafe(r.*.fallback);
+          child.vtable.*.free(child.ctx, .Some(p), size, align);
+        }
+      );
+      registry.count_free(s, size);
+      registry.leave(s);
+    },
+    .None => ()
+  )
+);
+// Resize the buffer block `p`. Caller holds the slot, which stays held.
+_resize_in_buffer :: (fn(s : *registry.Slot, r : *_Record, p : *void, old_size : usize, new_size : usize, align : usize) -> ?*void)({
+  off := _offset_of(r, p);
+  is_last := ((off + old_size) == unsafe(r.*.top));
+  cond(
+    // The most recent block grows or shrinks in place.
+    (is_last && (new_size <= (unsafe(r.*.len) - off))) => {
+      unsafe(r.*.top = (off + new_size));
+      registry.count_resize(s, old_size, new_size);
+      Option(*void).Some(p)
+    },
+    // Any other block that shrinks keeps its place; its tail is not given back.
+    (!is_last && (new_size <= old_size)) => {
+      registry.count_resize(s, old_size, new_size);
+      Option(*void).Some(p)
+    },
+    // Any other that grows moves: to the buffer if it fits, to the fallback
+    // allocator otherwise.
+    true => match(
+      _take(r, new_size, align),
+      .Some(q) => {
+        n := cond((old_size < new_size) => old_size, true => new_size);
+        // SAFETY: `p` holds `old_size` bytes and `q` `new_size`; they are
+        // distinct blocks.
+        unsafe(memcpy(q, p, n));
+        _reclaim(r, p, old_size);
+        registry.count_resize(s, old_size, new_size);
+        Option(*void).Some(q)
+      },
+      .None => Option(*void).None
+    )
+  )
+});
+_sfa_realloc :: (fn(ticket : usize, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(
+  match(
+    ptr,
+    .None => _sfa_alloc(ticket, new_size, align),
+    .Some(p) => {
+      s := registry.enter(ticket, _STALE_REALLOC);
+      r := _record(s);
+      result := cond(
+        _in_buffer(r, p) => _resize_in_buffer(s, r, p, old_size, new_size, align),
+        // A fallback allocator's block is resized by the fallback allocator.
+        true => {
+          child := unsafe(r.*.fallback);
+          match(
+            child.vtable.*.realloc(child.ctx, .Some(p), old_size, new_size, align),
+            .Some(q) => {
+              registry.count_resize(s, old_size, new_size);
+              Option(*void).Some(q)
+            },
+            .None => Option(*void).None
+          )
+        }
+      );
+      registry.leave(s);
+      result
+    }
+  )
+);
+// The kind as an `AllocOps` implementor. It has no fields: an `Allocator`
+// built by `allocator()` carries the ticket as its `ctx` word, so `state` is
+// the ticket and is never dereferenced (VERDICTS-79 Q1 with the doors of
+// plans/backlog/ZIG_STYLE_ALLOCATORS.md §8).
+_StackFallbackKind :: struct();
+impl(
+  _StackFallbackKind,
+  AllocOps(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)(_sfa_alloc(registry.ticket_of(.Some((*void)(state))), size, align)),
+    realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(
+      _sfa_realloc(registry.ticket_of(.Some((*void)(state))), ptr, old_size, new_size, align)
+    ),
+    free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)(
+      _sfa_free(registry.ticket_of(.Some((*void)(state))), ptr, size, align)
+    )
+  )
+);
+// SAFETY: the kind has no state of its own; the slot it names is locked on
+// every call.
+impl(_StackFallbackKind, Sync());
+/// A bump allocator over a buffer lent for the allocator's whole life, with
+/// a fallback allocator for what the buffer cannot serve. See the module
+/// notes.
+StackFallbackAllocator :: struct(buf : &mut [u8], ticket : usize);
+impl(
+  StackFallbackAllocator,
+  /// An allocator over `buf`, taking from `fallback` what `buf` cannot
+  /// serve. The buffer stays lent until the allocator is dropped. Panics
+  /// when too many allocators are alive at once (65535 on a 32-bit target).
+  new : (fn(buf : &mut [u8], fallback : Allocator) -> Self)({
+    r := match(
+      GlobalAllocator.malloc(size_of(_Record)),
+      .Some(m) => (*_Record)(m),
+      .None => panic(&"StackFallbackAllocator.new: out of memory")
+    );
+    // SAFETY: `r` is a fresh block of `size_of(_Record)` bytes.
+    unsafe(
+      r.* = _Record(base : __yo_slice_ptr(buf), len : __yo_slice_len(buf), top : usize(0), fallback : fallback)
+    );
+    t := registry.open((*void)(r));
+    StackFallbackAllocator(buf : buf, ticket : t)
+  }),
+  /// This allocator as an `Allocator` value, for `alloc : .Some(a)`. Every copy
+  /// names this allocator until it is dropped, wherever the handle moves.
+  allocator : (fn(self : &Self) -> Allocator)(
+    // SAFETY: a ticket is never 0 (indices start at 1), and the kind's calls
+    // read it back as a number, never through the pointer.
+    Allocator.from_raw((*_StackFallbackKind)(registry.ctx_of(self.ticket).unwrap()))
+  ),
+  /// The buffer's length in bytes.
+  capacity : (fn(self : &Self) -> usize)({
+    s := registry.enter(self.ticket, _STALE_ALLOC);
+    n := unsafe(_record(s).*.len);
+    registry.leave(s);
+    n
+  }),
+  /// Bytes of the buffer in use: the bump offset, alignment padding and owner
+  /// prefixes included. Blocks the fallback allocator served are not in it.
+  used_bytes : (fn(self : &Self) -> usize)({
+    s := registry.enter(self.ticket, _STALE_ALLOC);
+    n := unsafe(_record(s).*.top);
+    registry.leave(s);
+    n
+  }),
+  /// Blocks placed in this allocator and not yet freed, from the buffer and
+  /// from the fallback allocator alike.
+  live_blocks : (fn(self : &Self) -> usize)({
+    s := registry.enter(self.ticket, _STALE_ALLOC);
+    n := registry.live_of(s);
+    registry.leave(s);
+    n
+  }),
+  /// Rewind to an empty buffer. Panics if a block placed in this allocator
+  /// is live, whichever of the two served it. `Allocator` values made before
+  /// the reset stay valid.
+  reset : (fn(self : &mut Self) -> unit)({
+    s := registry.enter(self.ticket, _STALE_ALLOC);
+    registry.require_empty(s, "StackFallbackAllocator.reset", "the reset");
+    r := _record(s);
+    unsafe(r.*.top = usize(0));
+    registry.leave(s);
+  }),
+  /// Panics if a block placed in this allocator is live. Afterwards every
+  /// `Allocator` value made from this allocator is stale.
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      r := registry.close(self.ticket, "StackFallbackAllocator dropped");
+      GlobalAllocator.free(.Some(r));
+    })
+  )
+);
+export(StackFallbackAllocator);

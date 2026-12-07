@@ -85,7 +85,26 @@ c_include(
   // `getpid` (bound in std/process.id's non-Windows arm).
   GetCurrentProcessId : (fn() -> DWORD),
   // Code page constants
-  CP_UTF8 : u32
+  CP_UTF8 : u32,
+  // Virtual memory. VirtualAlloc returns the base of the new region (NULL on
+  // failure): with lpAddress NULL the system chooses where, rounding dwSize
+  // up to the page size and placing the region on an allocation-granularity
+  // boundary. MEM_RESERVE reserves address space without storage,
+  // MEM_COMMIT backs it with storage; both together map it. The memory is
+  // zero-filled.
+  VirtualAlloc : (fn(lpAddress : ?*void, dwSize : usize, flAllocationType : DWORD, flProtect : DWORD) -> ?*void),
+  // VirtualFree: MEM_DECOMMIT releases the storage of dwSize bytes at
+  // lpAddress and keeps the region reserved; MEM_RELEASE releases the whole
+  // region, from its base, with dwSize 0. Non-zero on success.
+  VirtualFree : (fn(lpAddress : ?*void, dwSize : usize, dwFreeType : DWORD) -> BOOL),
+  MEM_COMMIT : DWORD,
+  MEM_RESERVE : DWORD,
+  MEM_DECOMMIT : DWORD,
+  MEM_RELEASE : DWORD,
+  // Page protections: read-write storage, and no access at all (a reserved
+  // page that is not to be used yet).
+  PAGE_READWRITE : DWORD,
+  PAGE_NOACCESS : DWORD
 );
 // CRT low-level I/O (the POSIX-shaped `_`-prefixed MSVCRT functions).
 // NOTE: CRT `_write` deliberately NOT bound here — async-opened file fds
@@ -103,6 +122,17 @@ c_include(
   // _rmdir - remove an EMPTY directory. Returns 0 on success, -1 on error.
   _rmdir : (fn(path : *char) -> int)
 );
+// CRT aligned allocation. C11's `aligned_alloc` is absent from the Windows
+// CRT, which offers this pair instead; `_aligned_free` reads the header
+// `_aligned_malloc` wrote, so the two never part.
+c_include(
+  "<stdlib.h>",
+  // _aligned_malloc - a block of `size` bytes aligned to `alignment` (any
+  // power of two), or NULL.
+  _aligned_malloc : (fn(size : usize, alignment : usize) -> ?*void),
+  // _aligned_free - release a block from `_aligned_malloc`. NULL is a no-op.
+  _aligned_free : (fn(memblock : ?*void) -> unit)
+);
 export(GetCurrentDirectoryW);
 export(SetCurrentDirectoryA);
 export(WideCharToMultiByte);
@@ -114,3 +144,13 @@ export(GetCurrentProcessId);
 export(CP_UTF8);
 export(_unlink);
 export(_rmdir);
+export(_aligned_malloc);
+export(_aligned_free);
+export(VirtualAlloc);
+export(VirtualFree);
+export(MEM_COMMIT);
+export(MEM_RESERVE);
+export(MEM_DECOMMIT);
+export(MEM_RELEASE);
+export(PAGE_READWRITE);
+export(PAGE_NOACCESS);

@@ -1,0 +1,32 @@
+// VERDICTS-79 row 14 with a captured owner: a task captures a
+// FailingAllocator BY VALUE, sends a block placed through it out through a
+// channel, and is aborted while suspended. Aborting the task drops the
+// capture, so the allocator's drop runs with the sent block live and
+// panics. (FixedBufferAllocator and StackFallbackAllocator cannot be
+// captured at all: the buffer they borrow is E0909 in a task's captures.)
+{ FailingAllocator } :: import("std/heap/failing");
+{ Channel } :: import("std/async/channel");
+{ yield_now } :: import("std/async/waker");
+{ println } :: import("std/fmt");
+main :: (fn(io : Io) -> unit)({
+  failing := FailingAllocator.new(Allocator.global(), usize(8));
+  ch := Channel(Box(i32)).new(usize(1));
+  h := io.spawn(
+    io.async({ failing, ch : ch.clone() }(io : Io) => {
+      b := Box.new(i32(7), alloc : .Some(failing.allocator()));
+      _s := io.await(ch.send(b, io));
+      io.await(yield_now(io));
+      println("unreachable: the task finished");
+    })
+  );
+  got := io.await(ch.recv(io));
+  println("received the block; aborting its owner");
+  h.abort();
+  _r := h.await(io);
+  match(
+    got,
+    .Some(b) => println(`unreachable: ${b.*}`),
+    .None => println("no block")
+  );
+});
+export(main);

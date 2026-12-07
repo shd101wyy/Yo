@@ -1,0 +1,314 @@
+//! Pages of virtual memory: the page size, and whole pages mapped and
+//! released, one system call each.
+//!
+//! ```yo
+//! pragma(Pragma.AllowUnsafe);
+//! pages :: import("std/sys/pages");
+//! { println } :: import("std/fmt");
+//! main :: (fn() -> unit)({
+//!   p := pages.map(usize(8192)).unwrap(); // fresh pages, zero-filled
+//!   unsafe((*u8)(p).* = u8(1));
+//!   pages.unmap(p, usize(8192));
+//!   println(`${pages.page_size()}`);
+//! });
+//! export(main);
+//! ```
+//!
+//! `std/heap/page`'s `PageAllocator` is built on this module. `std/sys/mmap`
+//! maps files through the runtime and reports an error inside its pointer;
+//! this module asks for anonymous memory from the platform's own headers:
+//! `mmap(MAP_PRIVATE | MAP_ANONYMOUS)` and `munmap` on POSIX,
+//! `VirtualAlloc(MEM_RESERVE | MEM_COMMIT)` and `VirtualFree(MEM_RELEASE)` on
+//! Windows. The flag names reach the emitted C, so the C compiler picks their
+//! values.
+//!
+//! There is no page primitive on wasm: both wasm targets have a libc heap
+//! that owns `sbrk`, and a second grower under it is unsound. `map` is
+//! `.None` there.
+//!
+//! ## Stability
+//!
+//! unstable — the primitive behind one allocator (`PageAllocator`), whose
+//! surface this is. `page_size()`, `map` and `unmap` are the parts a caller
+//! needs; `map_aligned`, `unmap_tail` and `remap` are what that allocator's
+//! `realloc` needs. A mapping is not an owning value (nothing unmaps it when
+//! a binding dies), and an owning one would change what `map` returns. The
+//! functions hand out raw pointers, so a caller needs
+//! `pragma(Pragma.AllowUnsafe)`; `PageAllocator` needs nothing of the kind.
+pragma(Pragma.AllowUnsafe);
+{ platform, Platform } :: import("../process");
+/// The page size in bytes, a power of two.
+///
+/// On Windows it is the hardware page size of every Windows target, 4096,
+/// known at compile time (as in Zig's `std.heap.page_size_min`). On wasm it
+/// is the wasm page. Elsewhere the system is asked (`sysconf`).
+page_size :: (fn() -> usize)(
+  cond(
+    (platform == Platform.Windows) => usize(4096),
+    ((platform == Platform.Emscripten) || (platform == Platform.Wasi)) => usize(65536),
+    true => {
+      { sysconf, _SC_PAGESIZE } :: import("../libc/unistd");
+      usize(unsafe(sysconf(_SC_PAGESIZE)))
+    }
+  )
+);
+_is_wasm :: (fn() -> bool)((platform == Platform.Emscripten) || (platform == Platform.Wasi));
+/// `len` rounded up to a multiple of the page size. `.None` when that
+/// would overflow `usize`.
+round_up :: (fn(len : usize) -> ?usize)(
+  cond(
+    (len > (usize.MAX - (page_size() - usize(1)))) => .None,
+    true => .Some(((len + page_size()) - usize(1)) & ~(page_size() - usize(1)))
+  )
+);
+// A pointer as a number, for alignment arithmetic, and back.
+_address :: (fn(p : *u8) -> usize)(unsafe(unsafe.cast(&p, usize)));
+_at :: (fn(address : usize) -> *u8)(unsafe(unsafe.cast(&address, *u8)));
+// The POSIX bindings `_map_posix` works through. They are bound where the
+// function is called, in the POSIX arm of `map_aligned`, so `<sys/mman.h>`
+// never reaches another platform's emitted C; the function itself is checked
+// on every platform.
+_Posix :: struct(
+  map : (fn(addr : ?*void, length : usize, prot : int, flags : int, fd : int, offset : long) -> ?*void),
+  unmap : (fn(addr : *void, length : usize) -> int),
+  /// `MAP_FAILED`, which no mapping ever is.
+  failed : *void,
+  /// `PROT_READ | PROT_WRITE`.
+  prot : int,
+  /// `MAP_PRIVATE | MAP_ANONYMOUS`.
+  flags : int
+);
+// The Win32 bindings `_map_windows` works through, bound in the Windows arm
+// of `map_aligned`.
+_Win :: struct(
+  alloc : (fn(lpAddress : ?*void, dwSize : usize, flAllocationType : ulong, flProtect : ulong) -> ?*void),
+  free : (fn(lpAddress : ?*void, dwSize : usize, dwFreeType : ulong) -> int),
+  commit : ulong,
+  reserve : ulong,
+  release : ulong,
+  readwrite : ulong,
+  noaccess : ulong
+);
+// POSIX: `mmap` returns page-aligned memory. For a larger alignment, map
+// enough to hold an aligned start somewhere, then unmap what lies before it
+// and after the `round_up(len)` bytes it needs.
+_map_posix :: (fn(len : usize, align : usize, b : _Posix) -> ?*u8)(
+  cond(
+    (len > (usize.MAX - (align - usize(1)))) => Option(*u8).None,
+    true => {
+      page := page_size();
+      aligned_len := round_up(len).unwrap();
+      // The most that may lie before the aligned start.
+      slack := (align - cond((align < page) => align, true => page));
+      over := cond(
+        (slack <= (aligned_len - len)) => aligned_len,
+        true => round_up(aligned_len + slack).unwrap()
+      );
+      match(
+        unsafe(b.map(.None, over, b.prot, b.flags, -1, long(0))),
+        .Some(q) => cond(
+          (q == b.failed) => Option(*u8).None,
+          true => {
+            start := (*u8)(q);
+            pad := ((align - (_address(start) & (align - usize(1)))) & (align - usize(1)));
+            cond(
+              (pad > usize(0)) => {
+                _ := unsafe(b.unmap((*void)(start), pad));
+                ()
+              },
+              true => ()
+            );
+            result := start.add(pad);
+            // What is left of the mapping ends `pad` bytes earlier than the
+            // one asked for.
+            left := (over - pad);
+            cond(
+              (left > aligned_len) => {
+                _ := unsafe(b.unmap((*void)(unsafe(result.add(aligned_len))), left - aligned_len));
+                ()
+              },
+              true => ()
+            );
+            Option(*u8).Some(result)
+          }
+        ),
+        .None => Option(*u8).None
+      )
+    }
+  )
+);
+// Windows' allocation granularity: `VirtualAlloc` places a region on a
+// multiple of it.
+_GRAIN :: usize(65536);
+// How often `_map_windows` may lose an aligned range to another thread
+// before it gives up.
+_TRIES :: usize(64);
+// Windows: `VirtualAlloc` rounds the length up to the page size and places
+// the region on a multiple of the allocation granularity, which serves any
+// alignment up to it. A larger alignment, or a region that landed off it,
+// takes Zig's route: reserve a range wide enough to hold an aligned start,
+// release it, and take the aligned part at once. Another thread may win that
+// race, so it is tried again.
+_map_windows :: (fn(len : usize, align : usize, b : _Win) -> ?*u8)(
+  cond(
+    (len > (usize.MAX - (align - usize(1)))) => Option(*u8).None,
+    true => {
+      page := page_size();
+      grain := cond((align < _GRAIN) => _GRAIN, true => align);
+      match(
+        unsafe(b.alloc(.None, len, b.commit | b.reserve, b.readwrite)),
+        .Some(q) => cond(
+          ((_address((*u8)(q)) & (grain - usize(1))) == usize(0)) => Option(*u8).Some((*u8)(q)),
+          true => {
+            _ := unsafe(b.free(.Some(q), usize(0), b.release));
+            aligned_len := round_up(len).unwrap();
+            over := ((len + grain) - page);
+            mut(result) := Option(*u8).None;
+            mut(tries) := usize(0);
+            mut(again) := true;
+            while(again, {
+              match(
+                unsafe(b.alloc(.None, over, b.reserve, b.noaccess)),
+                .Some(r) => {
+                  reserved := _address((*u8)(r));
+                  target := ((reserved + (grain - usize(1))) & ~(grain - usize(1)));
+                  _ := unsafe(b.free(.Some(r), usize(0), b.release));
+                  match(
+                    unsafe(b.alloc(.Some((*void)(_at(target))), aligned_len, b.commit | b.reserve, b.readwrite)),
+                    .Some(t) => {
+                      result = Option(*u8).Some((*u8)(t));
+                      again = false;
+                    },
+                    .None => {
+                      tries = (tries + usize(1));
+                      // Another thread took the range first.
+                      cond(
+                        (tries >= _TRIES) => {
+                          again = false;
+                        },
+                        true => ()
+                      );
+                    }
+                  );
+                },
+                .None => {
+                  again = false;
+                }
+              );
+            });
+            result
+          }
+        ),
+        .None => Option(*u8).None
+      )
+    }
+  )
+);
+/// Map `len` bytes of fresh, zero-filled memory at an address that is a
+/// multiple of `align`, a power of two of at least the page size. The
+/// mapping covers `round_up(len)` bytes. `.None` when the system refuses or
+/// the length would overflow.
+map_aligned :: (fn(len : usize, align : usize) -> ?*u8)(
+  cond(
+    _is_wasm() => .None,
+    (platform == Platform.Windows) => {
+      { VirtualAlloc, VirtualFree, MEM_COMMIT, MEM_RESERVE, MEM_RELEASE, PAGE_READWRITE, PAGE_NOACCESS } :: import(
+        "../libc/windows"
+      );
+      _map_windows(
+        len,
+        align,
+        _Win(
+          alloc : VirtualAlloc,
+          free : VirtualFree,
+          commit : MEM_COMMIT,
+          reserve : MEM_RESERVE,
+          release : MEM_RELEASE,
+          readwrite : PAGE_READWRITE,
+          noaccess : PAGE_NOACCESS
+        )
+      )
+    },
+    true => {
+      { mmap, munmap, MAP_FAILED, PROT_READ, PROT_WRITE, MAP_PRIVATE, MAP_ANONYMOUS } :: import("../libc/mman");
+      _map_posix(
+        len,
+        align,
+        _Posix(
+          map : mmap,
+          unmap : munmap,
+          failed : MAP_FAILED.unwrap(),
+          prot : (PROT_READ | PROT_WRITE),
+          flags : (MAP_PRIVATE | MAP_ANONYMOUS)
+        )
+      )
+    }
+  )
+);
+/// Map `len` bytes of fresh, zero-filled memory on a page boundary. The
+/// mapping covers `round_up(len)` bytes. `.None` when the system refuses or
+/// the length would overflow.
+map :: (fn(len : usize) -> ?*u8)(map_aligned(len, page_size()));
+/// Release a mapping from `map` or `map_aligned`, of `round_up(len)` bytes.
+/// Any pointer into it is invalid afterwards.
+unmap :: (fn(p : *u8, len : usize) -> unit)(
+  cond(
+    _is_wasm() => (),
+    (platform == Platform.Windows) => {
+      { VirtualFree, MEM_RELEASE } :: import("../libc/windows");
+      // A region is released whole, from its base, whatever `len` says.
+      _ := unsafe(VirtualFree(.Some((*void)(p)), usize(0), MEM_RELEASE));
+      ()
+    },
+    true => {
+      { munmap } :: import("../libc/mman");
+      _ := unsafe(munmap((*void)(p), round_up(len).unwrap()));
+      ()
+    }
+  )
+);
+/// Give back the pages of a mapping above `new_len` bytes, of the `old_len`
+/// it covered: both multiples of the page size, `new_len` at most `old_len`.
+/// On Windows they are only decommitted; the region stays reserved until
+/// `unmap` releases it.
+unmap_tail :: (fn(p : *u8, old_len : usize, new_len : usize) -> unit)(
+  cond(
+    _is_wasm() => (),
+    (platform == Platform.Windows) => {
+      { VirtualFree, MEM_DECOMMIT } :: import("../libc/windows");
+      _ := unsafe(VirtualFree(.Some((*void)(unsafe(p.add(new_len)))), old_len - new_len, MEM_DECOMMIT));
+      ()
+    },
+    true => {
+      { munmap } :: import("../libc/mman");
+      _ := unsafe(munmap((*void)(unsafe(p.add(new_len))), old_len - new_len));
+      ()
+    }
+  )
+);
+/// Resize the mapping at `p` (of `old_len` bytes) to `new_len` without
+/// copying, in place or by moving it: Linux's `mremap`. `.None` wherever
+/// that does not exist, and whenever the system refuses, in which case the
+/// mapping is as it was. The address returned is page-aligned.
+remap :: (fn(p : *u8, old_len : usize, new_len : usize) -> ?*u8)(
+  cond(
+    (platform != Platform.Linux) => .None,
+    true => {
+      { mremap, MREMAP_MAYMOVE, MAP_FAILED } :: import("../libc/mman");
+      match(
+        unsafe(mremap((*void)(p), old_len, new_len, MREMAP_MAYMOVE, .None)),
+        .Some(q) => cond((q == MAP_FAILED.unwrap()) => .None, true => .Some((*u8)(q))),
+        .None => .None
+      )
+    }
+  )
+);
+export(
+  page_size,
+  round_up,
+  map,
+  map_aligned,
+  unmap,
+  unmap_tail,
+  remap
+);

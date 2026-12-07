@@ -1,0 +1,175 @@
+//! `LoggingAllocator`: a wrapper over another allocator that writes one line
+//! per call to the log (`std/log`), tagged `heap`.
+//!
+//! ```yo
+//! { LoggingAllocator } :: import("std/heap/logging");
+//! log :: import("std/log");
+//! main :: (fn() -> unit)({
+//!   log.set_level(log.Level.Debug);
+//!   logging := LoggingAllocator.new(Allocator.global(), log.Level.Debug);
+//!   {
+//!     b := Box.new(i32(7), alloc : .Some(logging.allocator()));
+//!     consume(b.*);
+//!   };
+//!   // [DEBUG] [heap] alloc 20 bytes, alignment 16
+//!   // [DEBUG] [heap] free 20 bytes, alignment 16
+//! });
+//! export(main);
+//! ```
+//!
+//! - **Where the lines go.** Through `std/log`, so its level filter, its
+//!   output and its sinks apply: at the default filter (`Info`) a line at
+//!   `Debug` is not written. `new` takes the level every line of this
+//!   allocator is logged at.
+//! - **What a line says.** `alloc`, `realloc` or `free`, the sizes and the
+//!   alignment the child allocator is asked for: a raw block's, with the
+//!   owner prefix included. A refused call says so.
+//! - **The child is called directly.** A block comes from the child
+//!   allocator, without a second owner prefix, and belongs to this allocator:
+//!   every release comes back here and is passed on.
+//! - **Blocks die before the allocator.** The allocator counts its blocks.
+//!   Dropping it while one is live panics.
+//! - **A stale `Allocator` value panics.** An `Allocator` from `allocator()`
+//!   names this allocator by a ticket, not by its address. After the drop,
+//!   allocating, reallocating or freeing through it panics, even when a later
+//!   allocator took the same slot. Moving the handle does not invalidate it.
+//! - **Thread-safe.** Every operation takes the allocator's lock, and the
+//!   child allocator is called under it. The line is written after the lock
+//!   is released, so a log sink may free a block placed in this allocator.
+//!   It must not free one placed in a `LoggingAllocator` that has another
+//!   `LoggingAllocator` below it: that lower one writes its line while the
+//!   upper one holds its lock, and waits for the sink.
+pragma(Pragma.AllowUnsafe);
+{ AllocOps, GlobalAllocator } :: import("../allocator");
+{ panic } :: import("../assert");
+log :: import("../log");
+registry :: import("./registry");
+// The allocator's record, reached through its registry slot: the child
+// allocator and the level its lines are logged at.
+_Record :: struct(child : Allocator, level : log.Level);
+_STALE_ALLOC :: "allocation through a LoggingAllocator that was dropped: this Allocator value outlived the allocator it came from";
+_STALE_REALLOC :: "realloc routed to a LoggingAllocator that was dropped";
+_STALE_FREE :: "free routed to a LoggingAllocator that was dropped";
+_record :: (fn(s : *registry.Slot) -> *_Record)((*_Record)(registry.state_of(s)));
+_logging_alloc :: (fn(ticket : usize, size : usize, align : usize) -> ?*void)({
+  s := registry.enter(ticket, _STALE_ALLOC);
+  r := _record(s);
+  child := unsafe(r.*.child);
+  level := unsafe(r.*.level);
+  p := match(
+    child.vtable.*.alloc(child.ctx, size, align),
+    .Some(q) => {
+      registry.count_alloc(s, size);
+      Option(*void).Some(q)
+    },
+    .None => Option(*void).None
+  );
+  registry.leave(s);
+  // Nothing is built for a line the log's filter drops.
+  cond(
+    !log.enabled(level) => (),
+    p.is_some() => log.log_target(level, "heap", `alloc ${size} bytes, alignment ${align}`),
+    true => log.log_target(level, "heap", `alloc ${size} bytes, alignment ${align}: refused`)
+  );
+  p
+});
+_logging_free :: (fn(ticket : usize, ptr : ?*void, size : usize, align : usize) -> unit)(
+  match(
+    ptr,
+    .Some(p) => {
+      s := registry.enter(ticket, _STALE_FREE);
+      child := unsafe(_record(s).*.child);
+      level := unsafe(_record(s).*.level);
+      child.vtable.*.free(child.ctx, .Some(p), size, align);
+      registry.count_free(s, size);
+      registry.leave(s);
+      cond(
+        log.enabled(level) => log.log_target(level, "heap", `free ${size} bytes, alignment ${align}`),
+        true => ()
+      );
+    },
+    .None => ()
+  )
+);
+_logging_realloc :: (fn(ticket : usize, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(
+  match(
+    ptr,
+    .None => _logging_alloc(ticket, new_size, align),
+    .Some(p) => {
+      s := registry.enter(ticket, _STALE_REALLOC);
+      r := _record(s);
+      child := unsafe(r.*.child);
+      level := unsafe(r.*.level);
+      q := match(
+        child.vtable.*.realloc(child.ctx, .Some(p), old_size, new_size, align),
+        .Some(m) => {
+          registry.count_resize(s, old_size, new_size);
+          Option(*void).Some(m)
+        },
+        .None => Option(*void).None
+      );
+      registry.leave(s);
+      cond(
+        !log.enabled(level) => (),
+        q.is_some() => log.log_target(level, "heap", `realloc ${old_size} bytes to ${new_size} bytes, alignment ${align}`),
+        true => log.log_target(level, "heap", `realloc ${old_size} bytes to ${new_size} bytes, alignment ${align}: refused`)
+      );
+      q
+    }
+  )
+);
+// The kind as an `AllocOps` implementor. It has no fields: an `Allocator`
+// built by `allocator()` carries the ticket as its `ctx` word, so `state` is
+// the ticket and is never dereferenced (VERDICTS-79 Q1 with the doors of
+// plans/backlog/ZIG_STYLE_ALLOCATORS.md §8).
+_LoggingKind :: struct();
+impl(
+  _LoggingKind,
+  AllocOps(
+    alloc : (fn(state : *Self, size : usize, align : usize) -> ?*void)(_logging_alloc(registry.ticket_of(.Some((*void)(state))), size, align)),
+    realloc : (fn(state : *Self, ptr : ?*void, old_size : usize, new_size : usize, align : usize) -> ?*void)(
+      _logging_realloc(registry.ticket_of(.Some((*void)(state))), ptr, old_size, new_size, align)
+    ),
+    free : (fn(state : *Self, ptr : ?*void, size : usize, align : usize) -> unit)(
+      _logging_free(registry.ticket_of(.Some((*void)(state))), ptr, size, align)
+    )
+  )
+);
+// SAFETY: the kind has no state of its own; the slot it names is locked on
+// every call.
+impl(_LoggingKind, Sync());
+/// A wrapper over another allocator that logs its calls. See the module
+/// notes.
+LoggingAllocator :: struct(ticket : usize);
+impl(
+  LoggingAllocator,
+  /// An allocator over `child` whose calls are written to the log at `level`
+  /// through `std/log`, tagged `heap`. `new` itself logs nothing.
+  new : (fn(child : Allocator, level : log.Level) -> Self)({
+    r := match(
+      GlobalAllocator.malloc(size_of(_Record)),
+      .Some(m) => (*_Record)(m),
+      .None => panic(&"LoggingAllocator.new: out of memory")
+    );
+    // SAFETY: `r` is a fresh block of `size_of(_Record)` bytes.
+    unsafe(r.* = _Record(child : child, level : level));
+    t := registry.open((*void)(r));
+    LoggingAllocator(ticket : t)
+  }),
+  /// This allocator as an `Allocator` value, for `alloc : .Some(a)`. Every copy
+  /// names this allocator until it is dropped, wherever the handle moves.
+  allocator : (fn(self : &Self) -> Allocator)(
+    // SAFETY: a ticket is never 0 (indices start at 1), and the kind's calls
+    // read it back as a number, never through the pointer.
+    Allocator.from_raw((*_LoggingKind)(registry.ctx_of(self.ticket).unwrap()))
+  ),
+  /// Panics if a block placed through this allocator is live. Afterwards
+  /// every `Allocator` value made from this allocator is stale.
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      r := registry.close(self.ticket, "LoggingAllocator dropped");
+      GlobalAllocator.free(.Some(r));
+    })
+  )
+);
+export(LoggingAllocator);
