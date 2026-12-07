@@ -260,34 +260,6 @@ _name_matches_opt :: (fn(name : &String, opt : &Option(String)) -> bool)(
 /// channel that isolated the DCE'd-tail leak
 /// (issues/fixed/local-binding-of-an-indexed-read-never-releases-its-element.md).
 (g_debug_scope_drops : bool) = debug_knob(`YO_DEBUG_SCOPE_DROPS`).is_some();
-(g_debug_exit_drops : bool) = debug_knob(`YO_DEBUG_EXIT_DROPS`).is_some();
-_xd_tok :: (fn(t : &Token) -> String)(`${t.*.*.row.to_string()}:${t.*.*.column.to_string()}:${t.*.*.character.to_string()}:${t.*.*.value.*}`);
-_xd_moves :: (fn(v : &Variable) -> String)({
-  mut(out) := String.from("[");
-  ms := variable_undone_moves(v);
-  (mut(i) : usize) = usize(0);
-  while(i < ms.len(), {
-    match(
-      ms.get_cloned(i),
-      .Some(mm) => {
-        if(i > usize(0), {
-          out.push_str("; ");
-        });
-        ma := _xd_tok(&mm.moved_at);
-        out.push_str(ma.as_str());
-        out.push_str("..");
-        un := _xd_tok(&mm.until);
-        out.push_str(un.as_str());
-        piece := ` incl=${mm.inclusive.to_string()} after=${mm.after.to_string()} arm_drop=${mm.arm_drop.to_string()}`;
-        out.push_str(piece.as_str());
-      },
-      .None => ()
-    );
-    i = (i + usize(1));
-  });
-  out.push_str("]");
-  out
-});
 /// M1 (plans/archive/YO_SELF_NAMED_LOCAL_DROPS.md): schedule scope-end `__yo_drop` expressions
 /// for owning named-local bindings declared in `frame`, so a begin block's owning
 /// locals are reclaimed at scope exit (previously NO scope-end drops were
@@ -818,12 +790,7 @@ _m3_attach_to_returns :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : 
         // undid — made earlier inside the arm this return sits in, e.g. by the
         // return's own `sink(b)` — already released the value on this path,
         // though the tail's later move is what the variable still shows.
-        (xd_pt : Token) = _m3_last_comparable_token_in_expr(expr, ast_expr_token(expr));
-        (xd_in : bool) = variable_moved_at_cleanup_point(variable, &xd_pt, true);
-        if(g_debug_exit_drops, {
-          eprintln(`[xd-m3] var=${variable.*.*.name} ret=${ast_expr_id(expr).to_string()} point=${_xd_tok(&xd_pt)} in_window=${xd_in.to_string()} consumed=${match(consumed, .Some(ct) => _xd_tok(&ct.*), .None => String.from("-"))} moves=${_xd_moves(variable)}`);
-        });
-        if(!xd_in, {
+        if(!variable_moved_at_cleanup_point(variable, _m3_last_comparable_token_in_expr(expr, ast_expr_token(expr)), true), {
           ref_tok := match(consumed, .Some(ct) => Rc.clone(ct.*), .None => ast_expr_token(expr));
           _attach_if_cleanup_needs_drop(expr, _m3_last_comparable_token_in_expr(expr, &ref_tok), variable, drop_expr, &init_tok, consumed, ctx);
         });

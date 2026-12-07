@@ -18,6 +18,7 @@
 //! For the monomorphized corpus the value type is already concrete, so this is
 //! a no-op; unresolved-SomeT params (Phase-3 generics) need Gap-6 resolution.
 { String } :: import("std/string");
+{ ArrayList } :: import("std/collections/array-list");
 { AstExpr, ast_expr_is_atom, ast_expr_is_fn_call_of, ast_expr_token, ast_expr_text, ast_expr_id, ast_expr_to_string, BF_DROP, DROP_GLUE_METHOD_LABEL } :: import("../../expr.yo");
 { EvalValue } :: import("../../value.yo");
 { TypeValue, no_types, no_labels, slot_pointee_at } :: import("../../types/definitions.yo");
@@ -631,7 +632,6 @@ has_pending_emittable_drop :: (fn(expr : &AstExpr, context : &FunctionGeneration
   )
 );
 (g_debug_scope_drops : bool) = debug_knob(`YO_DEBUG_SCOPE_DROPS`).is_some();
-(g_debug_exit_drops : bool) = debug_knob(`YO_DEBUG_EXIT_DROPS`).is_some();
 
 generate_deferred_drop_expressions :: (
   fn(
@@ -768,20 +768,17 @@ _releases_a_released_value :: (fn(drop_expr : &AstExpr, released : &ArrayList(As
       .Some(other) => {
         other_name := get_deferred_drop_target_atom_name(&other);
         by_name := _same_drop_name(&own_name, &other_name);
-        if(
-          match(
-            own.clone(),
-            .Some(a) => match(
-              _drop_target_id(&other, context),
-              .Some(b) => (a == b),
-              .None => by_name
-            ),
+        if(match(
+          own.clone(),
+          .Some(a) => match(
+            _drop_target_id(&other, context),
+            .Some(b) => (a == b),
             .None => by_name
           ),
-          {
-            found = true;
-          }
-        );
+          .None => by_name
+        ), {
+          found = true;
+        });
       },
       .None => ()
     );
@@ -793,15 +790,15 @@ _releases_a_released_value :: (fn(drop_expr : &AstExpr, released : &ArrayList(As
 /// `return`/`unwind` node, or a `break`/`continue` atom) — M3: the drops of
 /// the consumed locals the exit leaves before their move. Closure-capture
 /// drops are skipped, the rest emitted.
-/// `released` is what the other channels release at the same exit (a
-/// `return`'s own drops and the scope channel's pending drops,
-/// `return.yo`'s `_drops_released_at_return`): an early-return-only drop of a
-/// value they release is not emitted. The evaluator attaches one to every
-/// exit that precedes the move by source position, and a `try(...)` in a
-/// `cond`/`match` arm places its `return` past the arm's last token, although
-/// the arm's own drop of the local its sibling arm moved already rides the
-/// pending list for every `return` inside that arm: both were emitted, and
-/// the local was freed twice
+/// `released` names what the other channels release at the same exit: a
+/// `return`'s own drops and the scope channel's pending drops
+/// (`return.yo`'s `_drops_released_at_return`). An early-return-only drop of
+/// one of those values is not emitted. The evaluator attaches one to every
+/// exit that precedes the move by source position, and a `try(...)` that ends
+/// a `cond`/`match` arm places its `return` past the arm's last token, though
+/// the arm's own drop of the local its sibling arm moved rides the pending
+/// list for every `return` inside that arm: both were emitted and the local
+/// was freed twice
 /// (issues/fixed/2026-12-06-a-try-in-a-cond-arm-drops-a-local-twice-when-a-sibling-arm-moves-it.md).
 generate_early_return_only_deferred_drop_expressions :: (fn(expr : &AstExpr, indent : &String, context : &mut FunctionGenerationContext, (released : &Option(ArrayList(AstExpr))) ?= Option(ArrayList(AstExpr)).None) -> unit)(
   match(
@@ -851,9 +848,6 @@ generate_early_return_only_deferred_drop_expressions :: (fn(expr : &AstExpr, ind
                 .Some(rs) => _releases_a_released_value(&drop_expr, rs, context),
                 .None => false
               );
-              if(g_debug_exit_drops, {
-                eprintln(`[xd-early] target=${match(get_deferred_drop_target_atom_name(&drop_expr), .Some(nm) => nm, .None => String.from("-"))} varid=${match(_drop_target_id(&drop_expr, context), .Some(vi) => vi.to_string(), .None => String.from("-"))} undeclared=${skip_undeclared.to_string()} released_elsewhere=${released_elsewhere.to_string()}`);
-              });
               if(!skip_undeclared && !released_elsewhere, {
                 code := _call_generate_expr(&drop_expr, indent.clone(), context);
                 if(code.len() > usize(0), {
