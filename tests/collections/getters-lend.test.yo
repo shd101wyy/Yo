@@ -1,0 +1,87 @@
+//! The collection getters lend, as Rust's do (STD_RUST_ALIGNMENT §3.4, P-1):
+//! `get`, `first`, `last`, `front`, `back` and `peek` return `Option(&T)`;
+//! the maps' `get` returns `Option(&V)` and their pair getters a
+//! `Tuple(&K, &V)`. `.copied()` and `.cloned()` turn the lend into a value.
+{ assert } :: import("std/assert");
+{ ArrayList } :: import("std/collections/array-list");
+{ Deque } :: import("std/collections/deque");
+{ HashMap } :: import("std/collections/hash-map");
+{ BTreeMap } :: import("std/collections/btree-map");
+{ OrderedMap } :: import("std/collections/ordered-map");
+{ PriorityQueue } :: import("std/collections/priority-queue");
+{ String } :: import("std/string");
+test("ArrayList.get lends a non-Copy element; cloned and copied own it", {
+  mut(names) := ArrayList(String).new();
+  names.push(`ada`);
+  names.push(`bob`);
+  n := match(names.get(usize(1)), .Some(s) => s.len(), .None => usize(0));
+  assert(n == usize(3), "read through the lend, no clone");
+  assert(names.get(usize(2)).is_none(), "out of range: none");
+  mut(c) := names.get(usize(0)).cloned().unwrap();
+  c.push_str("!");
+  assert(names(usize(0)) == `ada`, "the clone is independent of the slot");
+  assert(names.first().cloned() == .Some(`ada`), "first");
+  assert(names.last().cloned() == .Some(`bob`), "last");
+  mut(ints) := ArrayList(i32).new();
+  ints.push(i32(7));
+  assert(ints.get(usize(0)).copied() == .Some(i32(7)), "copied");
+  assert(ArrayList(i32).new().first().is_none(), "empty: none");
+});
+test("a live lend from get freezes the list", {
+  comptime_expect_error({
+    mut(xs) := ArrayList(String).new();
+    xs.push(`a`);
+    r := xs.get(usize(0));
+    xs.push(`b`);
+    consume(r);
+  });
+});
+test("Deque.get, front and back lend", {
+  mut(d) := Deque(String).new();
+  d.push_back(`mid`);
+  d.push_front(`head`);
+  d.push_back(`tail`);
+  assert(d.front().cloned() == .Some(`head`), "front");
+  assert(d.back().cloned() == .Some(`tail`), "back");
+  assert(match(d.get(usize(1)), .Some(s) => (s.* == `mid`), .None => false), "get");
+  assert(d.get(usize(3)).is_none(), "out of range: none");
+});
+test("HashMap.get lends the value; get_key_value lends both", {
+  mut(m) := HashMap(String, String).new();
+  m.insert(`k`, `v`);
+  assert(match(m.get(&`k`), .Some(v) => (v.* == `v`), .None => false), "get");
+  assert(m.get(&`x`).is_none(), "missing key: none");
+  assert(m.get(&`k`).cloned() == .Some(`v`), "cloned");
+  kv := match(m.get_key_value(&`k`), .Some(t) => `${t.0}=${t.1}`, .None => String.new());
+  assert(kv == `k=v`, "get_key_value");
+});
+test("BTreeMap.get and first_key_value lend", {
+  mut(m) := BTreeMap(i32, String).new();
+  m.insert(i32(2), `two`);
+  m.insert(i32(1), `one`);
+  assert(m.get(&i32(2)).cloned() == .Some(`two`), "get");
+  first := match(m.first_key_value(), .Some(t) => t.0.*, .None => i32(0));
+  last := match(m.last_key_value(), .Some(t) => t.1.clone(), .None => String.new());
+  assert(first == i32(1), "first_key_value");
+  assert(last == `two`, "last_key_value");
+});
+test("OrderedMap.get and get_index lend", {
+  mut(m) := OrderedMap(String, i32).new();
+  m.insert(`a`, i32(1));
+  m.insert(`b`, i32(2));
+  assert(m.get(&`b`).copied() == .Some(i32(2)), "get");
+  k := match(m.get_index(usize(0)), .Some(t) => t.0.clone(), .None => String.new());
+  assert(k == `a`, "get_index");
+  assert(m.get_index(usize(2)).is_none(), "out of range: none");
+});
+test("PriorityQueue.peek and Peekable.peek lend", {
+  mut(pq) := PriorityQueue(i32).new();
+  pq.push(i32(3));
+  pq.push(i32(9));
+  assert(pq.peek().copied() == .Some(i32(9)), "the maximum");
+  xs := ArrayList(i32).from([i32(4), i32(5)]);
+  mut(it) := xs.into_iter().peekable();
+  assert(it.peek().copied() == .Some(i32(4)), "peek");
+  assert(it.next() == .Some(i32(4)), "next after peek");
+  assert(it.peek().copied() == .Some(i32(5)), "peek again");
+});
