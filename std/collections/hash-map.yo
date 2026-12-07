@@ -234,7 +234,7 @@ impl(
     )
   }),
   /// The bucket hash of `key` under this map's keys.
-  _hash : (fn(self : &Self, key : &K) -> u64)({
+  _hash : (fn(generic(Q : ?Sized), self : &Self, key : &Q, where(Q <: Hash)) -> u64)({
     mut(h) := DefaultHasher.new_with_keys(self.k0, self.k1);
     key.hash(&mut h);
     h.finish()
@@ -371,7 +371,7 @@ impl(
   /// Bucket holding `key`, or `.None`. Walks the LINEAR probe sequence and
   /// stops at the first `CTRL_EMPTY`, which is what makes `remove` able to
   /// turn a slot back into `EMPTY` only when its successor already is.
-  _find_bucket : (fn(self : &Self, key : &K, hash : u64) -> Option(usize))({
+  _find_bucket : (fn(generic(Q : ?Sized), self : &Self, key : &Q, hash : u64, where(Q <: Equivalent(K))) -> Option(usize))({
     // An unallocated map (capacity 0) holds nothing; h1_hash would divide by 0.
     if(self.capacity == usize(0), {
       return(.None);
@@ -391,8 +391,9 @@ impl(
         (ctrl_byte == h2) => {
           // Compared in place: a copy of the bucket would be E0901 for a
           // move-only `K` or `V`.
+          entry := data_ptr.add(probe_index);
           cond(
-            ((data_ptr.add(probe_index)).*.0 == key.*) => {
+            key.equivalent(&entry.*.0) => {
               return(.Some(probe_index));
             },
             true => ()
@@ -659,7 +660,7 @@ impl(
   /// The value is dup'd for a refcounted `V`; `get_entry_ptr` borrows the
   /// entry instead, and `self(key)` (the `Index` impl) panics on a missing
   /// key rather than answering `.None`.
-  get : (fn(self : &Self, key : &K) -> Option(V))({
+  get : (fn(generic(Q : ?Sized), self : &Self, key : &Q, where(Q <: (Hash, Equivalent(K)))) -> Option(V))({
     hash := self._hash(key);
     bucket_opt := Self._find_bucket(self, key, hash);
     match(
@@ -671,7 +672,7 @@ impl(
   /// The value for `key` as a `&mut` place into the map, or `.None` when the
   /// key is absent — Rust's `get_mut`. The map is frozen while the place is
   /// live, so no `insert` or `remove` can invalidate it.
-  get_mut : (fn(self : &mut Self, key : &K) -> Option(&mut V))({
+  get_mut : (fn(generic(Q : ?Sized), self : &mut Self, key : &Q, where(Q <: (Hash, Equivalent(K)))) -> Option(&mut V))({
     cond(
       (self.capacity == usize(0)) => return(.None),
       true => ()
@@ -723,7 +724,7 @@ impl(
   /// Distinct from `get` whenever the key type has equal-but-distinguishable
   /// values (a case-insensitive string key, say): this returns the key the map
   /// actually holds, not the one used to look it up.
-  get_key_value : (fn(self : &Self, key : &K) -> Option(Tuple(K, V)))({
+  get_key_value : (fn(generic(Q : ?Sized), self : &Self, key : &Q, where(Q <: (Hash, Equivalent(K)))) -> Option(Tuple(K, V)))({
     // A read: it looks the bucket up itself rather than through
     // `get_entry_ptr`, which hands out a writable pointer (`self : &mut Self`).
     cond(
@@ -744,7 +745,7 @@ impl(
   ///
   /// The entry moves out of its bucket, so nothing is copied: a move-only
   /// key or value works.
-  remove_entry : (fn(self : &mut Self, key : &K) -> Option(Tuple(K, V)))({
+  remove_entry : (fn(generic(Q : ?Sized), self : &mut Self, key : &Q, where(Q <: (Hash, Equivalent(K)))) -> Option(Tuple(K, V)))({
     hash := self._hash(key);
     match(
       Self._find_bucket(self, key, hash),
@@ -758,7 +759,7 @@ impl(
   }),
   /// Whether `key` is in the map — O(1) average, and it does not touch the
   /// value, so nothing is dup'd for a refcounted `V`.
-  contains_key : (fn(self : &Self, key : &K) -> bool)({
+  contains_key : (fn(generic(Q : ?Sized), self : &Self, key : &Q, where(Q <: (Hash, Equivalent(K)))) -> bool)({
     hash := self._hash(key);
     bucket_opt := Self._find_bucket(self, key, hash);
     match(
@@ -775,7 +776,7 @@ impl(
   /// miss, which is why they are counted and why a table that is mostly
   /// tombstones is rehashed in place (`_needs_resize`). Entry pointers into
   /// the removed bucket are invalid afterwards.
-  remove : (fn(self : &mut Self, key : &K) -> Option(V))({
+  remove : (fn(generic(Q : ?Sized), self : &mut Self, key : &Q, where(Q <: (Hash, Equivalent(K)))) -> Option(V))({
     hash := self._hash(key);
     bucket_opt := Self._find_bucket(self, key, hash);
     match(

@@ -1228,3 +1228,31 @@ test("HashMap.get_mut writes a non-Copy value in place", {
   );
   assert(m(String.from("k")) == "v!", "the String grew in the map");
 });
+test("A HashMap(String, V) is looked up by a &str: get, get_mut, contains_key, remove, remove_entry (Equivalent)", {
+  { hash_one } :: import("std/hash");
+  assert(hash_one("abc") == hash_one(&String.from("abc")), "str hashes as String");
+  mut(m) := HashMap(String, i32).new();
+  m.insert(`alpha`, i32(1));
+  m.insert(`beta`, i32(2));
+  m.insert(`gamma`, i32(3));
+  assert(m.get("alpha") == .Some(i32(1)), "get takes a literal");
+  key := String.from("beta");
+  assert(m.get(key.as_str()) == .Some(i32(2)), "get takes a String's as_str()");
+  assert(m.get(&key) == .Some(i32(2)), "get still takes a &String (the identity)");
+  assert(m.contains_key("gamma"), "contains_key takes a literal");
+  assert(!m.contains_key("delta"), "a missing &str key");
+  match(
+    m.get_mut("alpha"),
+    .Some(v) => {
+      v.* = i32(10);
+    },
+    .None => assert(false, "get_mut found alpha")
+  );
+  assert(m.get("alpha") == .Some(i32(10)), "get_mut wrote through the &str lookup");
+  assert(m.remove("beta") == .Some(i32(2)), "remove takes a literal");
+  assert(m.remove_entry("gamma").is_some(), "remove_entry takes a literal");
+  assert(m.len() == usize(1), "one entry left");
+  mut(n) := HashMap(i64, i32).new();
+  n.insert(i64(7), i32(70));
+  assert(n.get(&i64(7)) == .Some(i32(70)), "a non-string key looks itself up");
+});
