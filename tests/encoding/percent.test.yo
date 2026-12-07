@@ -10,41 +10,41 @@ utf8 :: import("std/encoding/utf8");
 
 test("unreserved characters pass through untouched", {
   s := `AZaz09-_.~`.to_string();
-  assert(percent.encode(s.clone()) == s, "unreserved set identity");
+  assert(percent.encode(s.as_str()) == s, "unreserved set identity");
 });
 test("reserved and space encode as uppercase %XX", {
-  assert(percent.encode(`a b&c=d`.to_string()) == `a%20b%26c%3Dd`, "space, amp, equals");
-  assert(percent.encode(`/?#[]@`.to_string()) == `%2F%3F%23%5B%5D%40`, "gen-delims all encode");
-  assert(percent.encode(`+`.to_string()) == `%2B`, "+ is encoded, not a space");
+  assert(percent.encode("a b&c=d") == `a%20b%26c%3Dd`, "space, amp, equals");
+  assert(percent.encode("/?#[]@") == `%2F%3F%23%5B%5D%40`, "gen-delims all encode");
+  assert(percent.encode("+") == `%2B`, "+ is encoded, not a space");
 });
 test("multibyte UTF-8 encodes byte-by-byte", {
-  assert(percent.encode(`é`.to_string()) == `%C3%A9`, "two-byte scalar");
-  assert(percent.encode(`你`.to_string()) == `%E4%BD%A0`, "three-byte scalar");
+  assert(percent.encode("é") == `%C3%A9`, "two-byte scalar");
+  assert(percent.encode("你") == `%E4%BD%A0`, "three-byte scalar");
 });
 test("decode round-trips encode, case-insensitively", {
   original := `héllo wörld/?&=+`.to_string();
-  enc := percent.encode(original.clone());
+  enc := percent.encode(original.as_str());
   match(
-    percent.decode(&enc),
+    percent.decode(enc.as_str()),
     .Ok(back) => assert(back == original, "round trip"),
     .Err(_) => assert(false, "round trip must decode")
   );
   match(
-    percent.decode(`%c3%a9`.to_string()),
+    percent.decode("%c3%a9"),
     .Ok(low) => assert(low == `é`, "lowercase hex accepted"),
     .Err(_) => assert(false, "lowercase hex must decode")
   );
 });
 test("plus passes through decode unchanged (RFC 3986, not the form dialect)", {
   match(
-    percent.decode(`a+b`.to_string()),
+    percent.decode("a+b"),
     .Ok(s) => assert(s == `a+b`, "+ stays +"),
     .Err(_) => assert(false, "must decode")
   );
 });
 test("truncated escape reports its index", {
   match(
-    percent.decode(`ab%4`.to_string()),
+    percent.decode("ab%4"),
     .Ok(_) => assert(false, "must fail"),
     .Err(e) => match(
       e,
@@ -53,7 +53,7 @@ test("truncated escape reports its index", {
     )
   );
   match(
-    percent.decode(`ab%`.to_string()),
+    percent.decode("ab%"),
     .Ok(_) => assert(false, "must fail"),
     .Err(e2) => match(
       e2,
@@ -64,7 +64,7 @@ test("truncated escape reports its index", {
 });
 test("invalid hex digit reports index and byte", {
   match(
-    percent.decode(`%GG`.to_string()),
+    percent.decode("%GG"),
     .Ok(_) => assert(false, "must fail"),
     .Err(e) => match(
       e,
@@ -78,7 +78,7 @@ test("invalid hex digit reports index and byte", {
 });
 test("decoded non-UTF-8 is an error for Strings but fine as bytes", {
   match(
-    percent.decode(`%FF%FE`.to_string()),
+    percent.decode("%FF%FE"),
     .Ok(_) => assert(false, "must fail UTF-8 validation"),
     .Err(e) => match(
       e,
@@ -87,7 +87,7 @@ test("decoded non-UTF-8 is an error for Strings but fine as bytes", {
     )
   );
   match(
-    percent.decode_bytes(`%FF%FE`.to_string()),
+    percent.decode_bytes("%FF%FE"),
     .Ok(bytes) => {
       assert(bytes.len() == usize(2), "two raw bytes");
       assert(bytes(usize(0)) == u8(255), "0xFF preserved");
