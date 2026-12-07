@@ -54,6 +54,7 @@ pragma(Pragma.AllowUnsafe);
 { t_unit, t_some_t, t_ptr, resolve_some_binder_kind, t_with_resolution, t_with_func_result, resolve_enum_shell, register_ctor_phantom_positions } :: import("../../types/creators.yo");
 { is_type_0, is_type_kind, is_some_type, is_unit_type, is_void_type, is_function_type, is_type_hierarchy_type, is_comptime_int_type, is_never_type } :: import("../../types/guards.yo");
 { adopt_never_type, is_uninstantiated_generic_fn, reject_generic_fn_item_at_slot, reject_second_class_return, reject_bare_callable_result, projection_body_mismatch_message, future_view_error } :: import("../utils.yo");
+{ generic_bounds_census_on, gbc_push_frame, gbc_pop_frame_if_on } :: import("../utils.yo");
 { comptime_int_value_misfit } :: import("../values/integer.yo");
 {
   wrap_function_body_with_contracts,
@@ -375,6 +376,9 @@ _trial_eval_fn_body :: (
   // non-def-time) throw can't be mistaken for a violation in THIS body.
   clear_flow_violation();
   _clear_trial_swallow();
+  // The generic-bounds census: this trial is a frame (`gbc_push_frame`); the
+  // handler below pops it on the swallow path.
+  if(generic_bounds_census_on(), gbc_push_frame(env, body));
   // The swallow handler is a capture-free `->` effect handler (it cannot close
   // over a propagating `exn`), so it always swallows. A deliberate
   // flow-soundness rejection sets `flow_violation_pending()` BEFORE throwing;
@@ -401,6 +405,7 @@ _trial_eval_fn_body :: (
         });
         _flag_trial_swallow(_err.*.to_string());
         _flag_trial_swallow_diags(&_err);
+        gbc_pop_frame_if_on();
         unwind(());
       }
     )
@@ -421,6 +426,7 @@ _trial_eval_fn_body :: (
   // already calls evaluate_begin_expression directly. See
   // issues/fixed/yo-self-tail-expression-arg-temp-drop-missing.md.
   evaluated := evaluate_begin_expression(body, env, ctx, ArrayList(Variable).new(), true, inner_exn);
+  gbc_pop_frame_if_on();
   out.push(evaluated);
 });
 /// The env value for a TYPE-kinded binder — a `comptime(T) : Type` parameter or
