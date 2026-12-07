@@ -1,0 +1,27 @@
+// issues/2026-12-06-the-generic-bounds-census-prints-no-callee-line-for-a-plain-call-of-a-where-bounded-generic-function.md
+//
+//   YO_DEBUG_GENERIC_BOUNDS=census yo check issues/repros/gcm1c-census-callee-class-plain-call.yo --std-path ./std
+//
+// Every `c_*` body passes its type variable to a callee that requires
+// `where(U <: Clone)`. Each call is a `callee` site of the generic-bounds
+// census (`YO_DEBUG_GENERIC_BOUNDS=census`, GCM-1c) and should print one
+// `[gb] class=callee ...` line; none does.
+{ println } :: import("std/fmt");
+needs_clone :: (fn(generic(U : Type), u : U, where(U <: Clone)) -> U)(u);
+// Expected: `[gb] class=callee verdict=missing` (T declares no Clone).
+c_missing :: (fn(generic(T : Type), x : T) -> T)(needs_clone(x));
+// Expected: `[gb] class=callee verdict=bound via=Clone`.
+c_bound :: (fn(generic(T : Type), x : T, where(T <: Clone)) -> T)(needs_clone(x));
+// Expected: `[gb] class=callee verdict=duck`.
+c_duck :: (fn(generic(T : Type), x : T, duck(T)) -> T)(needs_clone(x));
+// The control: the copy site at the argument and the method site after the
+// call both print, so the trial IS recording when the call is evaluated.
+c_order :: (fn(generic(T : Type), x : &T, where(T <: Clone)) -> T)({
+  a := needs_clone(x.*);
+  b := x.clone();
+  b
+});
+main :: (fn() -> unit)({
+  println("ok");
+});
+export(main);
