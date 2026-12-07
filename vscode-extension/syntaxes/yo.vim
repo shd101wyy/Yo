@@ -63,7 +63,7 @@ syn keyword yoKeyword decreases refine assumed old
 
 " Builtin functions and comptime surface
 syn keyword yoBuiltinFunction sizeof alignof typeid typeof gensym consume dup drop the downcast
-syn keyword yoBuiltinFunction derive derive_rule macro_expand comptime_assert comptime_expect_error
+syn keyword yoBuiltinFunction derive derive_rule comptime_assert comptime_expect_error
 syn keyword yoBuiltinFunction comptime_fn comptime_print comptime_eval comptime_read_file
 syn keyword yoBuiltinFunction comptime_json_parse comptime_toml_parse comptime_list
 syn keyword yoBuiltinFunction quote unquote unquote_splicing and or runtime

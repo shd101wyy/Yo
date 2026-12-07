@@ -165,7 +165,6 @@ pragma(Pragma.AllowUnsafe);
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
 /// generic over its element keeps the variable abstract through the slot, so
 /// uses of the result needing methods fail (see refcell.yo's filler block).
-_c_last_cloned_lbm :: (fn(xs : &ArrayList(LocalBorrowMacroSite)) -> Option(LocalBorrowMacroSite))(xs.last_cloned());
 _c_clone_lbl :: (fn(xs : &ArrayList(_LbLookahead)) -> ArrayList(_LbLookahead))(xs.clone());
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
@@ -184,8 +183,6 @@ _c_len_5 :: (fn(xs : &ArrayList(LocalBorrowInfo)) -> usize)(xs.len());
 _c_len_6 :: (fn(xs : &ArrayList(LocalBorrowPatternBinding)) -> usize)(xs.len());
 /// `ArrayList(LocalBorrowMatchPlace)` (3 uses)
 _c_len_7 :: (fn(xs : &ArrayList(LocalBorrowMatchPlace)) -> usize)(xs.len());
-/// `ArrayList(LocalBorrowMacroSite)` (4 uses)
-_c_len_8 :: (fn(xs : &ArrayList(LocalBorrowMacroSite)) -> usize)(xs.len());
 /// `ArrayList(RefPayloadSource)` (2 uses)
 _c_len_9 :: (fn(xs : &ArrayList(RefPayloadSource)) -> usize)(xs.len());
 /// The roots a reference payload binding's VALUE holds, by variable id: the
@@ -255,13 +252,6 @@ derive(BorrowMatchSourceDecl, Clone);
 /// The `mut` places `match` arms bind over a local borrow (decision 25's
 /// cursor), with their live ranges: rule 4 checks them at an `await`.
 (g_local_borrow_match_places : RefCell(ArrayList(LocalBorrowMatchPlace))) = RefCell(ArrayList(LocalBorrowMatchPlace)).new(ArrayList(LocalBorrowMatchPlace).new());
-/// The macro calls whose expansion is being evaluated, outermost first. An
-/// expansion's `await` carries a token of the macro's own source, so rule 4
-/// judges it at these call sites too; a local borrow the expansion's own
-/// template code declares is live across the whole innermost call
-/// (`_lb_macro_site_of`), so the caller's code inside it (a `for` body) is
-/// checked against it.
-(g_lb_macro_sites : RefCell(ArrayList(LocalBorrowMacroSite))) = RefCell(ArrayList(LocalBorrowMacroSite)).new(ArrayList(LocalBorrowMacroSite).new());
 /// The receiver node a `.` access is about to evaluate as part of a place
 /// chain: its own evaluator reports no access (the chain's outermost node
 /// reports the whole place).
@@ -3637,7 +3627,7 @@ binding_require_mut :: (fn(v : &Variable, tok : &Token, how : &String, ctx : &Ev
   if(is_param_like, {
     what_p := cond(
       v.*.*.is_parameter() => "a parameter, and a parameter",
-      is_macro_elem => "a binding a macro introduces (a `for` element), and such a binding",
+      is_macro_elem => "the `for` loop's element binding, and such a binding",
       true => "a capture-list entry, and a capture-list entry"
     );
     entries.push(TokenAndError(token : Rc.clone(tok.*), error_message : `Cannot ${how} \`${name}\`: it is ${what_p} is immutable.`));
@@ -6552,12 +6542,11 @@ LocalBorrowInfo :: struct(
   /// The binding's name token: the borrow variable's identity.
   decl : Token,
   /// The access tokens after this one (to `end`) are in the live range.
-  /// `decl`, except for a borrow a macro expansion declares in its own
-  /// template code: there it is the macro call's first token
-  /// (`local_borrow_enter_macro_site`).
+  /// `decl`, except for the hidden borrow of a desugared `for`: there it is
+  /// the loop's first token.
   start : Token,
-  /// The macro call whose expansion declared this borrow in its template
-  /// code (so `decl` is in the macro's module), for the E0911 message.
+  /// The `for` loop whose desugaring declared this hidden borrow (so `decl`
+  /// is a synthesized token), for the E0911 message.
   macro_site : Option(Token),
   is_mut : bool,
   /// The declared place, then the places re-points went through. The
@@ -6610,18 +6599,6 @@ derive(LocalBorrowElidedOrigin, Clone);
 /// (issues/fixed/2026-11-06-a-closure-literal-at-a-generic-fnmut-ref-slot-spills-void.md).
 _vh_reference_reads_len :: (fn(m : &HashMap(usize, bool)) -> usize)(m.len());
 _vh_local_borrows_len :: (fn(xs : &ArrayList(LocalBorrowInfo)) -> usize)(xs.len());
-/// The innermost macro call whose expansion declares a borrow named at
-/// `decl`, when `decl` is template code of that macro (another module).
-_lb_macro_site_of :: (fn(decl : &Token) -> Option(LocalBorrowMacroSite))(
-  match(
-    g_lb_macro_sites.with(_c_last_cloned_lbm),
-    .Some(site) => cond(
-      (site.site.*.module_path != decl.*.*.module_path) => Option(LocalBorrowMacroSite).Some(site),
-      true => Option(LocalBorrowMacroSite).None
-    ),
-    .None => Option(LocalBorrowMacroSite).None
-  )
-);
 /// A `match` binding over a local borrow: a place reached from it, which a
 /// re-point may go through (decision 25).
 LocalBorrowPatternBinding :: struct(name : String, decl : Token, borrow : LocalBorrowInfo);
@@ -6629,11 +6606,6 @@ LocalBorrowPatternBinding :: struct(name : String, decl : Token, borrow : LocalB
 /// (`match(cur, .Some(n) => …)`): it points into `borrow`'s place from its
 /// binding `decl` to `end` (its last mention `last_use`).
 LocalBorrowMatchPlace :: struct(name : String, decl : Token, last_use : Token, end : Token, borrow : LocalBorrowInfo);
-/// A macro call at `site` whose expansion is being evaluated, the call's last
-/// token `end`, and the ids of the `.await(…)` calls written in that
-/// expansion (`local_borrow_enter_macro_site`).
-LocalBorrowMacroSite :: struct(site : Token, end : Token, await_ids : ArrayList(usize));
-derive(LocalBorrowMacroSite, Clone);
 /// How an access touches a place.
 LocalBorrowAccess :: enum(Read, Write, Move, Exclusive);
 /// Any local borrow in scope: the fast gate every access hook checks first.
@@ -6645,14 +6617,13 @@ local_borrows_active :: (fn() -> bool)((g_local_borrows.with(_c_len_5) > usize(0
 /// body that joined it, so its entries die with the body, not the block).
 /// The last three are cluster 4's flow state (`local_borrow_flow_restore`):
 /// the region stack, the loop stack and the loops' recorded accesses.
-LocalBorrowMark :: struct(borrows : usize, patterns : usize, match_places : usize, macro_sites : usize, joins : usize, regions : usize, loops : usize, loop_accesses : usize);
+LocalBorrowMark :: struct(borrows : usize, patterns : usize, match_places : usize, joins : usize, regions : usize, loops : usize, loop_accesses : usize);
 derive(LocalBorrowMark, Copy, Clone);
 local_borrows_mark :: (fn() -> LocalBorrowMark)(
   LocalBorrowMark(
     borrows : g_local_borrows.with(_c_len_5),
     patterns : g_local_borrow_patterns.with(_c_len_6),
     match_places : g_local_borrow_match_places.with(_c_len_7),
-    macro_sites : g_lb_macro_sites.with(_c_len_8),
     joins : g_local_borrow_joins.with(_c_len_5),
     regions : g_lb_flow_regions.with(_c_len_usizes),
     loops : g_lb_loops.with(_c_len_lb_loops),
@@ -6675,7 +6646,6 @@ local_borrow_flow_restore :: (fn(mark : LocalBorrowMark) -> unit)({
 });
 derive(LocalBorrowMatchPlace, Clone);
 derive(LocalBorrowPatternBinding, Clone);
-derive(LocalBorrowMacroSite, Clone);
 local_borrows_truncate :: (fn(mark : LocalBorrowMark) -> unit)({
   while(g_local_borrows.with(_c_len_5) > mark.borrows, {
     g_local_borrows.with_mut(xs => xs.pop());
@@ -6687,10 +6657,6 @@ local_borrows_truncate :: (fn(mark : LocalBorrowMark) -> unit)({
   });
   while(g_local_borrow_match_places.with(_c_len_7) > mark.match_places, {
     g_local_borrow_match_places.with_mut(xs => xs.pop());
-    ()
-  });
-  while(g_lb_macro_sites.with(_c_len_8) > mark.macro_sites, {
-    g_lb_macro_sites.with_mut(xs => xs.pop());
     ()
   });
   g_lb_receiver_armed = false;
@@ -7888,20 +7854,17 @@ _lb_raise_conflict :: (
       error_message : `Cannot ${_lb_verb(kind)} \`${_lb_place_text(place)}\` here: \`${info.name}\` borrows \`${ftext}\` with \`${_lb_mode(info)}\` and is still live, and ${rule}${cell_note}.`
     )
   );
-  // The borrowed `for`'s hidden `c := &mut coll`, which a desugared loop
-  // (macro plan B1) or a macro's own code took.
-  is_for_site := match(info.macro_site.clone(), .Some(fs) => for_desugar_site_of(&fs).is_some(), .None => false);
+  // The borrowed `for`'s hidden `c := &mut coll`, which the desugared loop
+  // took.
+  is_for_site := info.macro_site.is_some();
   match(
     info.macro_site.clone(),
     .Some(site) => {
-      // Point at the loop (the call), which it spans.
+      // Point at the loop, which it spans.
       entries.push(
         TokenAndError(
           token : Rc.clone(site),
-          error_message : cond(
-            is_for_site => `this \`for\` loop borrows \`${ftext}\` for its whole extent (its hidden local \`${info.name}\`):`,
-            true => `this macro call borrows \`${ftext}\` for its whole extent (its hidden local \`${info.name}\`):`
-          )
+          error_message : `this \`for\` loop borrows \`${ftext}\` for its whole extent (its hidden local \`${info.name}\`):`
         )
       );
     },
@@ -7955,7 +7918,6 @@ _lb_raise_conflict :: (
   );
   help := cond(
     is_for_site => `the borrow lasts for the whole \`for\` loop: make the access after the loop, or through the element the loop binds (\`x\` in a borrowed \`for(&mut coll, x => ...)\`; to read or grow an \`ArrayList\` or a \`Deque\` in the body, walk \`for(coll.indices(), i => ...)\` with \`coll(i)\` instead)`,
-    info.macro_site.is_some() => `the borrow lasts for the whole macro call: make the access after the call, or through the bindings the macro gives you (in a borrowed \`for(&mut coll, x => ...)\`, the element \`x\`; to read or grow an \`ArrayList\` or a \`Deque\` in the body, walk \`for(coll.indices(), i => ...)\` with \`coll(i)\` instead)`,
     info.is_mut => `make the access after \`${info.name}\`'s last use, or make it through \`${info.name}\``,
     true => `make the access after \`${info.name}\`'s last use, or borrow with \`${info.name} := &mut ...\` to write through the borrow`
   );
@@ -8326,19 +8288,9 @@ local_borrow_note_call :: (fn(tok : &Token, callee_text : &String, ctx : &EvalCo
 /// suspended. `tok` is the await. Neither may a `mut` place a `match` arm
 /// binds over such a borrow (`match(cur, .Some(n) => …)`, which points into
 /// the borrow's place while it lives).
-///
-/// An `await` a macro expansion evaluates carries a token of
-/// the macro's own source, so it is also judged at each macro call being
-/// expanded: a borrow live at the call is taken as live across every await
-/// the expansion makes
-/// (issues/fixed/2026-10-17-a-local-borrow-is-not-checked-across-an-await-a-macro-expands-to.md).
 local_borrow_note_await :: (fn(tok : &Token, ctx : &EvalContext, exn : Exception) -> unit)({
   sites := ArrayList(Token).new();
   sites.push(Rc.clone(tok.*));
-  (si : usize) = usize(0);
-  while(si < g_lb_macro_sites.with(_c_len_8), si = (si + usize(1)), {
-    match(g_lb_macro_sites.with(xs => xs.get_cloned(si)), .Some(ms) => sites.push(Rc.clone(ms.site)), .None => ());
-  });
   (i : usize) = g_local_borrows.with(_c_len_5);
   while(i > usize(0), {
     i = (i - usize(1));
@@ -8431,80 +8383,6 @@ _lb_raise_across_await :: (fn(name : String, info : &LocalBorrowInfo, decl : &To
     ctx,
     exn
   );
-});
-/// The ids of the `<recv>.await(…)` calls written in `e`, into `out`.
-_lb_collect_await_ids :: (fn(e : &AstExpr, out : &mut ArrayList(usize)) -> unit)(
-  match(
-    e,
-    Rc(.Atom(_, _)) => (),
-    Rc(.FnCall(_, callee, Rc(args), _, _)) => {
-      is_await := match(
-        callee,
-        Rc(.FnCall(_, dot, Rc(dargs), is_infix, _)) => (
-          is_infix.* && (dargs.len() == usize(2)) &&
-            match(dot, Rc(.Atom(_, dt)) => (dt.*.*.kind == TokenKind.Dot), Rc(.FnCall(_, _, _, _, _)) => false) && match(
-              dargs.get_cloned(usize(1)),
-              .Some(m) => ast_expr_is_atom_of(&m, "await"),
-              .None => false
-            )
-        ),
-        Rc(.Atom(_, _)) => false
-      );
-      if(is_await, {
-        out.push(ast_expr_id(e));
-      });
-      _lb_collect_await_ids(&callee.*, out);
-      (i : usize) = usize(0);
-      while(i < args.len(), i = (i + usize(1)), {
-        match(args.get_cloned(i), .Some(a) => _lb_collect_await_ids(&a, out), .None => ());
-      });
-    }
-  )
-);
-/// The macro call `call` at `tok` is about to evaluate its `expansion`
-/// (`local_borrow_note_await`). The awaits written in the expansion carry the
-/// macro's own tokens; `local_borrow_is_macro_await` names them. A borrow the
-/// expansion's template declares is live over the whole call
-/// (`local_borrow_register`), which is what makes a `for` body's access of
-/// the borrowed collection E0911: the prelude's `for` takes
-/// `c := &mut coll` in template code, and the body is the caller's code
-/// (plans/reference/VALUES_AND_OWNERSHIP.md decision 39).
-local_borrow_enter_macro_site :: (fn(tok : &Token, call : &AstExpr, expansion : &AstExpr) -> unit)({
-  ids := ArrayList(usize).new();
-  _lb_collect_await_ids(expansion, &mut ids);
-  lbm := LocalBorrowMacroSite(site : Rc.clone(tok.*), end : _last_token_of(call, tok), await_ids : ids.clone());
-  g_lb_macro_sites.with_mut({ lbm }(xs) => xs.push(lbm));
-});
-/// The expansion `local_borrow_enter_macro_site` announced is evaluated.
-local_borrow_leave_macro_site :: (fn() -> unit)({
-  g_lb_macro_sites.with_mut(xs => xs.pop());
-  ()
-});
-/// The call `id` is an `await` written in a macro expansion being evaluated.
-/// Such a call carries the macro's tokens (std's, for a std macro), and a
-/// call in std skips the local-borrow rules, so its caller checks rule 4 for
-/// it (`evaluate_function_call`).
-local_borrow_is_macro_await :: (fn(id : usize) -> bool)({
-  (i : usize) = usize(0);
-  while(i < g_lb_macro_sites.with(_c_len_8), i = (i + usize(1)), {
-    match(
-      g_lb_macro_sites.with(xs => xs.get_cloned(i)),
-      .Some(ms) => {
-        (j : usize) = usize(0);
-        while(j < ms.await_ids.len(), j = (j + usize(1)), {
-          match(
-            ms.await_ids.get(j),
-            .Some(aid) => if(aid == id, {
-              return(true);
-            }),
-            .None => ()
-          );
-        });
-      },
-      .None => ()
-    );
-  });
-  false
 });
 // --- Live ranges -------------------------------------------------------------
 /// The left side of an arrow literal (`=>`, `->`) BINDS the identifier
@@ -8844,33 +8722,22 @@ local_borrow_register :: (
   );
   places := ArrayList(LocalBorrowPlace).new();
   places.push(place.clone());
-  // Declared by a macro expansion's template code: live over the whole
-  // macro call, in the call's coordinates.
+  // Declared by a desugared `for` (macro plan B1): the hidden borrow is
+  // live over the whole loop, in the loop's coordinates.
   (start : Token) = Rc.clone(decl.*);
   (last_use : Token) = Rc.clone(range.last_use);
   (end : Token) = Rc.clone(range.end);
   (macro_site : Option(Token)) = .None;
   match(
-    _lb_macro_site_of(decl),
-    .Some(site) => {
-      start = Rc.clone(site.site);
-      last_use = Rc.clone(site.end);
-      end = Rc.clone(site.end);
-      macro_site = .Some(Rc.clone(site.site));
+    for_desugar_site_of(decl),
+    .Some(for_call) => {
+      for_tok := ast_expr_token(&for_call);
+      start = Rc.clone(for_tok);
+      last_use = _last_token_of(&for_call, &for_tok);
+      end = Rc.clone(last_use);
+      macro_site = .Some(for_tok);
     },
-    // Declared by a desugared `for` (macro plan B1): the hidden borrow is
-    // live over the whole loop, the extent the macro's template borrow had.
-    .None => match(
-      for_desugar_site_of(decl),
-      .Some(for_call) => {
-        for_tok := ast_expr_token(&for_call);
-        start = Rc.clone(for_tok);
-        last_use = _last_token_of(&for_call, &for_tok);
-        end = Rc.clone(last_use);
-        macro_site = .Some(for_tok);
-      },
-      .None => ()
-    )
+    .None => ()
   );
   info := LocalBorrowInfo(
     name : name.clone(),
@@ -15552,9 +15419,6 @@ export(
   local_borrow_write_expr,
   local_borrow_note_call,
   local_borrow_note_await,
-  local_borrow_enter_macro_site,
-  local_borrow_leave_macro_site,
-  local_borrow_is_macro_await,
   local_borrow_note_runtime_call,
   local_borrow_is_scalar_type,
   local_borrow_range_of,
