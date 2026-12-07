@@ -176,4 +176,23 @@ and #2330's.
 
 ## Verification
 
-VERIFICATION_PLACEHOLDER
+Branch `v0286/fix-final-arm-return-leak`, fix commit `cb6da4fd2` on develop `81e9bd694`. Stage 1 built by
+the v0.2.84 seed (`nix develop … yo build --std-path ./std --cc clang`, rc 0). Logs under
+`~/Workspace/Yo-wt/v86-bugs-logs/fix1/`.
+
+- The reproducer, compiled by the stage 1 (`--optimize 2 --sanitize address --allocator system`, LeakSanitizer
+  on): prints `err`, rc 0, no report; plain `--optimize 2`: rc 0. The seed: 33 bytes leaked in 2 allocations.
+- `tests/try-in-a-cond-arm-drop.test.yo` with the stage 1: 9 passed. With the seed: the two new final-arm
+  tests fail (`the final arm's try: dropped once`: the drop counter reads 0), beside the three #2330 tests
+  the seed predates; the new controls (a block arm binding the `try`, a final arm that is the exit) pass.
+- Stage 1 `yo check ./src --std-path ./std`: 270/270; `yo check ./std --std-path ./std`: 197/197;
+  `yo compile src/main.yo --std-path ./std --skip-c-compiler`: rc 0 (three pre-existing unused-variable
+  warnings, none in a changed file).
+- Language files with the stage 1, one `yo test` call each, all rc 0: `try`, `errors-as-values-styles`,
+  `contracts-every-return`, `error`, `error-ergonomics`, `nested-fn-early-return-drop`,
+  `shadowed-binding-early-return-drop`, `loop-body-return-drops`, `short-circuit-drops`,
+  `return-call-clone-arg-drop`, `move-only`, `match-guards`, `deferred-dup-return-single-eval`,
+  `closure-capture-cond-arm`, `closure-capture-conditional-move`, `destructuring-consumes`, `rc` (168),
+  `async-await` (301).
+- `yo fmt --check` with the stage 1 on every changed `.yo` and `.md` file: rc 0;
+  `scripts/check-issue-refs.sh`: rc 0; `scripts/check-embedded-yo.sh <stage 1>`: sites=12 failures=0.
