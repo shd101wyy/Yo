@@ -121,8 +121,8 @@ reproduce anywhere in the language suite. What still leaks under a local leak
 verdict is filed on its own:
 
 - `issues/2026-10-22-an-aborted-accept-leaks-its-peer-address-buffers.md` (S3)
-  and `issues/2026-10-24-an-aborted-task-never-drops-its-by-value-captures.md`
-  (S2): abort paths, the last language-suite failures.
+  and, until v0.2.80, `issues/fixed/2026-10-24-an-aborted-task-never-drops-its-by-value-captures.md`
+  (S2): abort paths, at the time the last language-suite failures.
 - `issues/2026-10-18-four-compile-test-cases-fail-the-local-leak-verdict-on-develop.md`
   (S3): the compiler's own in-process compiles in `tests/internal`
   (`compile.test.yo`, the verifier, LSP and watch tests). Re-measured

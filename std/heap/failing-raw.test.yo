@@ -1,0 +1,62 @@
+// FailingAllocator rows that read raw blocks, which needs the pragma. The
+// safe rows are in `failing.test.yo`.
+pragma(Pragma.AllowUnsafe);
+{ assert } :: import("../assert");
+{ ArrayList } :: import("../collections/array-list");
+{ Thread } :: import("../thread");
+{ FailingAllocator } :: import("./failing");
+test("realloc is counted on its own: the call fail_index counts is refused, and every later one", {
+  failing := FailingAllocator.new(Allocator.global(), usize(2));
+  a := failing.allocator();
+  p := a.alloc(usize(16), usize(16)).unwrap();
+  q := Allocator.realloc(p, usize(16), usize(64), usize(16)).unwrap();
+  r := Allocator.realloc(q, usize(64), usize(96), usize(16)).unwrap();
+  assert(!failing.has_induced_failure(), "allocations succeed while the allocation counter is below the index, and reallocations 0 and 1 passed");
+  assert(Allocator.realloc(r, usize(96), usize(128), usize(16)).is_none(), "reallocation 2 is refused");
+  assert(failing.has_induced_failure(), "a call was refused");
+  assert(Allocator.realloc(r, usize(96), usize(64), usize(16)).is_none(), "and every later one, a shrink included");
+  unsafe((*u8)(r).* = u8(5));
+  assert(unsafe((*u8)(r).*) == u8(5), "the refused block is untouched and still writable");
+  Allocator.free(.Some(r), usize(96), usize(16));
+  assert(failing.live_blocks() == usize(0), "a release is never refused");
+});
+test("threads allocate through copies, and exactly the calls before fail_index succeed", {
+  failing := FailingAllocator.new(Allocator.global(), usize(4));
+  a := failing.allocator();
+  mut(workers) := ArrayList(Thread(usize)).new();
+  mut(i) := usize(0);
+  while(i < usize(8), {
+    workers.push(
+      Thread(usize).spawn({ a }(io : Io) => {
+        mut(won) := usize(0);
+        mut(n) := usize(0);
+        while(n < usize(32), {
+          match(
+            a.alloc(usize(16), usize(16)),
+            .Some(p) => {
+              won = (won + usize(1));
+              Allocator.free(.Some(p), usize(16), usize(16));
+            },
+            .None => ()
+          );
+          n = (n + usize(1));
+        });
+        won
+      })
+    );
+    i = (i + usize(1));
+  });
+  mut(total) := usize(0);
+  while(workers.len() > usize(0), {
+    match(
+      workers.pop(),
+      .Some(w) => {
+        total = (total + w.join());
+      },
+      .None => ()
+    );
+  });
+  assert(total == usize(4), "exactly allocations 0 to 3 succeeded, of 256 attempts");
+  assert(failing.has_induced_failure(), "a call was refused");
+  assert(failing.live_blocks() == usize(0), "every block was released");
+});

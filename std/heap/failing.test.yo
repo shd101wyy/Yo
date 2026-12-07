@@ -1,0 +1,72 @@
+// FailingAllocator from a safe file (no pragma): the out-of-memory paths a
+// container reports. `failing-raw.test.yo` holds the rows that read raw
+// blocks.
+{ assert } :: import("../assert");
+{ ArrayList, ArrayListError } :: import("../collections/array-list");
+{ FixedBufferAllocator } :: import("./fixed-buffer");
+{ FailingAllocator } :: import("./failing");
+_is_out_of_memory :: (fn(r : Result(unit, ArrayListError)) -> bool)(
+  match(
+    r,
+    .Err(e) => match(
+      e,
+      .AllocError(error) => match(error, .OutOfMemory => true),
+      _ => false
+    ),
+    .Ok(_) => false
+  )
+);
+// A placed list takes one block at construction (allocation 0) and grows it
+// by reallocation: the first buffer is reallocation 0.
+_fill :: (fn(xs : &mut ArrayList(i32), from : i32, count : i32) -> unit)({
+  mut(i) := i32(0);
+  while(i < count, {
+    xs.push(from + i);
+    i = (i + i32(1));
+  });
+});
+test("the call fail_index counts is refused, and every later one of that kind", {
+  failing := FailingAllocator.new(Allocator.global(), usize(1));
+  assert(!failing.has_induced_failure(), "nothing refused yet");
+  mut(xs) := ArrayList(i32).new(alloc : .Some(failing.allocator()));
+  _fill(&mut xs, i32(0), i32(4));
+  assert((xs.len() == usize(4)) && !failing.has_induced_failure(), "allocation 0 and reallocation 0 passed: the list's block and its first buffer");
+  assert(_is_out_of_memory(xs.try_push(i32(4))), "the second buffer is reallocation 1: out of memory");
+  assert(failing.has_induced_failure(), "a call was refused");
+  assert(_is_out_of_memory(xs.try_push(i32(5))), "and every later reallocation with it");
+  assert(xs.len() == usize(4), "nothing more was pushed");
+  assert(failing.live_blocks() == usize(1), "the list's block is still placed here");
+});
+test("a block comes from the child allocator and is released to it", {
+  mut(buf) := Array(u8, 512).fill(u8(0));
+  fba := FixedBufferAllocator.new(&mut buf.*);
+  failing := FailingAllocator.new(fba.allocator(), usize(1));
+  {
+    b := Box.new(i32(7), alloc : .Some(failing.allocator()));
+    assert((failing.live_blocks() == usize(1)) && (fba.live_blocks() == usize(1)), "the child holds the block, and the wrapper counts it");
+    assert(b.* == i32(7), "the value is in it");
+  };
+  assert((failing.live_blocks() == usize(0)) && (fba.live_blocks() == usize(0)), "released through the wrapper, to the child");
+});
+test("a refused call leaves nothing with the child allocator, and the block as it was", {
+  mut(buf) := Array(u8, 512).fill(u8(0));
+  fba := FixedBufferAllocator.new(&mut buf.*);
+  failing := FailingAllocator.new(fba.allocator(), usize(1));
+  mut(xs) := ArrayList(i32).new(alloc : .Some(failing.allocator()));
+  _fill(&mut xs, i32(0), i32(4));
+  before := fba.used_bytes();
+  assert(_is_out_of_memory(xs.try_push(i32(4))), "the growth is refused");
+  assert((fba.live_blocks() == usize(1)) && (fba.used_bytes() == before), "the child allocator holds the list's block, as it was");
+  assert((failing.live_blocks() == usize(1)) && (xs.len() == usize(4)), "and the wrapper counts that one");
+});
+test("the handle moved keeps its failure index and its count", {
+  failing := FailingAllocator.new(Allocator.global(), usize(2));
+  a := failing.allocator();
+  b := Box.new(i32(1), alloc : .Some(a));
+  moved := failing;
+  c := Box.new(i32(2), alloc : .Some(a));
+  assert((moved.live_blocks() == usize(2)) && !moved.has_induced_failure(), "allocations 0 and 1 passed, before and after the move");
+  consume(c);
+  consume(b);
+  assert(moved.live_blocks() == usize(0), "both blocks were released into the moved handle's state");
+});

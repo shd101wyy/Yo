@@ -1,0 +1,41 @@
+// CAllocator reaches the C library's heap whatever allocator the program
+// was built with. This one is built with a 64 KiB fixed region; the blocks
+// placed here amount to far more than that.
+pragma(Pragma.AllowUnsafe);
+{ assert } :: import("std/assert");
+{ GlobalAllocator } :: import("std/allocator");
+{ CAllocator } :: import("std/heap/system");
+{ ArrayList } :: import("std/collections/array-list");
+{ println } :: import("std/fmt");
+main :: (fn() -> unit)({
+  a := CAllocator.allocator();
+  assert(a.same(CAllocator.allocator()), "the allocator is one value");
+  // 64 blocks of 1 MiB, filled and read back.
+  mut(sum) := usize(0);
+  mut(i) := usize(0);
+  while(i < usize(64), {
+    block := a.alloc(usize(1048576), usize(16)).unwrap();
+    unsafe((*u8)(block).* = u8(i));
+    sum = (sum + usize(unsafe((*u8)(block).*)));
+    Allocator.free(.Some(block), usize(1048576), usize(16));
+    i = (i + usize(1));
+  });
+  println(`c-allocator: 64 MiB through libc, checksum ${sum}`);
+  // A larger alignment takes the C library's aligned family.
+  page := a.alloc(usize(100), usize(4096)).unwrap();
+  address := unsafe(unsafe.cast(&page, usize));
+  println(`c-allocator: ${((address % usize(4096)) == usize(0))} at an alignment of 4096`);
+  Allocator.free(.Some(page), usize(100), usize(4096));
+  // Placed values, as from a safe file.
+  {
+    b := Box.new(i32(7), alloc : .Some(a));
+    mut(xs) := ArrayList(i32).new(alloc : .Some(a));
+    xs.push(b.*);
+    println(`c-allocator: a box and a list hold ${xs.get(usize(0)).unwrap_or(i32(0))}`);
+  };
+  // The region still serves the global allocator's own blocks.
+  own := GlobalAllocator.malloc(usize(1024)).unwrap();
+  GlobalAllocator.free(.Some(own));
+  println("region: 1 KiB from the fixed region");
+});
+export(main);

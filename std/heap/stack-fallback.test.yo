@@ -1,0 +1,175 @@
+// StackFallbackAllocator from a safe file (no pragma): the rows a safe file
+// can state. `stack-fallback-raw.test.yo` holds the rows that read raw blocks
+// or count what reached the fallback allocator.
+{ assert } :: import("../assert");
+{ ArrayList } :: import("../collections/array-list");
+{ Thread } :: import("../thread");
+{ StackFallbackAllocator } :: import("./stack-fallback");
+test("a block that fits is carved from the buffer, a larger one comes from the fallback", {
+  mut(buf) := Array(u8, 256).fill(u8(0));
+  sfa := StackFallbackAllocator.new(&mut buf.*, Allocator.global());
+  assert(sfa.capacity() == usize(256), "capacity is the buffer's length");
+  assert((sfa.live_blocks() == usize(0)) && (sfa.used_bytes() == usize(0)), "a new allocator is empty");
+  {
+    a := Box.new(i64(7), alloc : .Some(sfa.allocator()));
+    after_a := sfa.used_bytes();
+    assert(after_a > usize(0), "the small block is in the buffer");
+    b := Box.new(Array(u8, 1024).fill(u8(0)), alloc : .Some(sfa.allocator()));
+    assert(sfa.used_bytes() == after_a, "the large block took none of the buffer");
+    assert(sfa.live_blocks() == usize(2), "both blocks are placed in this allocator");
+    assert((a.* == i64(7)) && (b.*.len() == usize(1024)), "both blocks hold their values");
+  };
+  assert(sfa.live_blocks() == usize(0), "dropping both releases both");
+});
+// Blocks of 16 bytes have no alignment padding in front of them once the
+// bump offset is aligned, so the bytes given back are exactly the block's.
+test("the most recent buffer block gives its bytes back when it is released", {
+  mut(buf) := Array(u8, 256).fill(u8(0));
+  sfa := StackFallbackAllocator.new(&mut buf.*, Allocator.global());
+  {
+    a := Box.new(Array(u8, 16).fill(u8(1)), alloc : .Some(sfa.allocator()));
+    after_a := sfa.used_bytes();
+    mut(after_c) := usize(0);
+    {
+      c := Box.new(Array(u8, 16).fill(u8(2)), alloc : .Some(sfa.allocator()));
+      after_c = sfa.used_bytes();
+      assert(after_c > after_a, "the second block follows the first in the buffer");
+      assert((a.* == Array(u8, 16).fill(u8(1))) && (c.* == Array(u8, 16).fill(u8(2))), "both hold their values");
+    };
+    now := sfa.used_bytes();
+    assert((now < after_c) && (now >= after_a), "the most recent block's bytes come back; the first block's stay taken");
+    assert(sfa.live_blocks() == usize(1), "one block is live");
+    {
+      d := Box.new(Array(u8, 16).fill(u8(4)), alloc : .Some(sfa.allocator()));
+      assert((sfa.used_bytes() == after_c) && (d.* == Array(u8, 16).fill(u8(4))), "a block of the same size takes the same bytes again");
+    };
+  };
+  assert(sfa.used_bytes() < usize(16), "the first block's bytes come back last: only the start's alignment padding can remain");
+});
+test("reset at zero rewinds, and an Allocator made before it still allocates", {
+  mut(buf) := Array(u8, 512).fill(u8(0));
+  mut(sfa) := StackFallbackAllocator.new(&mut buf.*, Allocator.global());
+  a := sfa.allocator();
+  {
+    b := Box.new(i32(1), alloc : .Some(a));
+    c := Box.new(i32(2), alloc : .Some(a));
+    assert((b.* + c.*) == i32(3), "two blocks");
+  };
+  assert(sfa.live_blocks() == usize(0), "both blocks released");
+  assert(sfa.used_bytes() > usize(0), "an older block's bytes are not given back before the reset");
+  sfa.reset();
+  assert(sfa.used_bytes() == usize(0), "the reset rewinds the buffer");
+  {
+    f := Box.new(i32(5), alloc : .Some(a));
+    assert((f.* == i32(5)) && (sfa.live_blocks() == usize(1)), "the old Allocator value allocates after the reset");
+  };
+});
+test("the handle moved and moved back keeps its state and its count", {
+  mut(buf) := Array(u8, 512).fill(u8(0));
+  sfa := StackFallbackAllocator.new(&mut buf.*, Allocator.global());
+  a := sfa.allocator();
+  b := Box.new(i32(1), alloc : .Some(a));
+  moved := sfa;
+  c := Box.new(i32(2), alloc : .Some(a));
+  assert(moved.live_blocks() == usize(2), "a block made before the move and one after it, counted together");
+  back := moved;
+  assert(back.allocator().same(a), "the Allocator made before the moves names the same allocator");
+  consume(c);
+  consume(b);
+  assert(back.live_blocks() == usize(0), "both blocks were released into the moved handle's state");
+});
+// Each worker releases its block before taking the next, but the four run out
+// of order, so which of the 800 blocks the buffer serves and which the
+// fallback allocator serves depends on timing. The counts do not.
+test("blocks placed in it are dropped on other threads, and threads allocate through copies", {
+  mut(buf) := Array(u8, 4096).fill(u8(0));
+  sfa := StackFallbackAllocator.new(&mut buf.*, Allocator.global());
+  a := sfa.allocator();
+  {
+    shared := Arc.new(i64(40), alloc : .Some(a));
+    mut(xs) := ArrayList(i64).new(alloc : .Some(a));
+    xs.push(i64(2));
+    assert(sfa.live_blocks() == usize(2), "an Arc cell and a list buffer");
+    t := Thread(i64).spawn({ shared, xs }(io : Io) => (shared.* + xs.get(usize(0)).unwrap_or(i64(0))));
+    assert(t.join() == i64(42), "the thread read both");
+  };
+  assert(sfa.live_blocks() == usize(0), "the thread dropped both into this allocator");
+  mut(workers) := ArrayList(Thread(usize)).new();
+  mut(i) := usize(0);
+  while(i < usize(4), {
+    workers.push(
+      Thread(usize).spawn({ a }(io : Io) => {
+        mut(n) := usize(0);
+        mut(bytes) := usize(0);
+        while(n < usize(200), {
+          {
+            b := Box.new(Array(u8, 64).fill(u8(0)), alloc : .Some(a));
+            bytes = (bytes + b.*.len());
+          };
+          n = (n + usize(1));
+        });
+        bytes
+      })
+    );
+    i = (i + usize(1));
+  });
+  mut(total) := usize(0);
+  while(workers.len() > usize(0), {
+    match(
+      workers.pop(),
+      .Some(w) => {
+        total = (total + w.join());
+      },
+      .None => ()
+    );
+  });
+  assert(total == usize(51200), "every worker allocated and freed 200 blocks of 64 bytes");
+  assert(sfa.live_blocks() == usize(0), "every block came back");
+});
+// The buffer is lent for the allocator's whole life: written after the
+// handle's last textual use, it is still lent, because the handle's drop at
+// the end of the scope uses the loan.
+comptime_expect_error(
+  _write_after_last_use :: (fn() -> unit)({
+    mut(buf) := Array(u8, 64).fill(u8(0));
+    sfa := StackFallbackAllocator.new(&mut buf.*, Allocator.global());
+    _a := sfa.allocator();
+    buf(usize(0)) = u8(9);
+  }),
+  "with `&mut` and is still live"
+);
+// The handle may not outlive the buffer.
+comptime_expect_error(
+  _returned_past_the_buffer :: (fn() -> StackFallbackAllocator)({
+    mut(buf) := Array(u8, 64).fill(u8(0));
+    StackFallbackAllocator.new(&mut buf.*, Allocator.global())
+  }),
+  "Cannot return a value holding"
+);
+comptime_expect_error(
+  _stored_in_an_outer_slot :: (fn() -> unit)({
+    mut(outer) := Option(StackFallbackAllocator).None;
+    {
+      mut(buf) := Array(u8, 64).fill(u8(0));
+      outer = .Some(StackFallbackAllocator.new(&mut buf.*, Allocator.global()));
+    };
+  }),
+  "while `outer` is live to its drop"
+);
+comptime_expect_error(
+  _put_in_an_rc :: (fn() -> unit)({
+    mut(buf) := Array(u8, 64).fill(u8(0));
+    r := Rc.new(StackFallbackAllocator.new(&mut buf.*, Allocator.global()));
+    _ := r.*.capacity();
+  }),
+  "and `StackFallbackAllocator` carries an origin"
+);
+comptime_expect_error(
+  _captured_by_a_thread :: (fn() -> unit)({
+    mut(buf) := Array(u8, 64).fill(u8(0));
+    sfa := StackFallbackAllocator.new(&mut buf.*, Allocator.global());
+    t := Thread(usize).spawn({ sfa }(io : Io) => sfa.capacity());
+    _ := t.join();
+  }),
+  "a borrow cannot cross threads"
+);

@@ -28,6 +28,11 @@ releases it") binds a listener, spawns a task that awaits `accept`, aborts
 that task, and then closes the listener. The test was added for
 `issues/fixed/2026-10-14-windows-af-unix-accept-blocks-the-event-loop.md`.
 
+Still so on 2026-12-06, on v0.2.84 and on the batch-1 union's stage 1 (`integ/v0285-b1` `8341f8109`,
+`--allocator system`, leak verdict on): 7 passed, 1 failed, the same report. These 132 bytes are sometimes read
+as `issues/fixed/2026-10-24-an-aborted-task-never-drops-its-by-value-captures.md`; that one is the capture drop,
+fixed by v0.2.80, and a listener owned by a task aborted on a yield leaks nothing.
+
 ## Root cause
 
 `UnixListener.accept` (`std/net/unix.yo`) takes its peer-address buffers
