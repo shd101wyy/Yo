@@ -7,6 +7,10 @@
 Bumpable :: trait(
   bump : (fn(self : &mut Self, v : u64) -> unit),
   peek : (fn(self : &mut Self) -> u64),
+  // The state through members: a default reaches `Self` only through what
+  // the trait declares (plans/backlog/GENERIC_CONTRACT_MODEL.md).
+  state_of : (fn(self : &Self) -> u64),
+  set_state : (fn(self : &mut Self, v : u64) -> unit),
   // default calling sibling inout methods
   (twice : (fn(self : &mut Self, v : u64) -> unit)) ?=
     (
@@ -15,11 +19,11 @@ Bumpable :: trait(
         self.bump(v);
       }
     ),
-  // default writing a field through self
+  // default writing the state through self, by its members
   (direct : (fn(self : &mut Self, v : u64) -> unit)) ?=
     (
       (self, v) -> {
-        self.state = (self.state + v);
+        self.set_state(self.state_of() + v);
       }
     ),
   // default reading through a sibling
@@ -31,7 +35,7 @@ Bumpable :: trait(
       self.twice(v);
     }),
   // by-value receiver default — the control that always worked
-  (snapshot : (fn(self : &Self) -> u64)) ?= (self -> self.state)
+  (snapshot : (fn(self : &Self) -> u64)) ?= (self -> self.state_of())
 );
 Counter :: struct(state : u64);
 derive(Counter, Copy, Clone);
@@ -41,7 +45,11 @@ impl(
     bump : (fn(self : &mut Self, v : u64) -> unit)({
       self.state = (self.state + v);
     }),
-    peek : (fn(self : &mut Self) -> u64)(self.state)
+    peek : (fn(self : &mut Self) -> u64)(self.state),
+    state_of : (fn(self : &Self) -> u64)(self.state),
+    set_state : (fn(self : &mut Self, v : u64) -> unit)({
+      self.state = v;
+    })
   )
 );
 test("inout(self) default calling sibling inout methods mutates the receiver", {
@@ -66,7 +74,11 @@ impl(
     bump : (fn(self : &mut Self, v : u64) -> unit)({
       self.state = (self.state + v);
     }),
-    peek : (fn(self : &mut Self) -> u64)(self.state)
+    peek : (fn(self : &mut Self) -> u64)(self.state),
+    state_of : (fn(self : &Self) -> u64)(self.state),
+    set_state : (fn(self : &mut Self, v : u64) -> unit)({
+      self.state = v;
+    })
   )
 );
 test("boxed receiver: the same defaults", {
