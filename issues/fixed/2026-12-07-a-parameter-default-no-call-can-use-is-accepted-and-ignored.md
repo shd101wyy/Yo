@@ -1,5 +1,7 @@
 # A parameter default no call can use is accepted and ignored
 
+**Status:** FIXED 2026-12-07 (v0.2.86, `v0286/defaults-d1`).
+
 **Severity:** S3 — a `?=` on a parameter in three positions gives no diagnostic at the declaration and is never applied; a call that relies on it fails with E0603, which names no default.
 
 **Found by:** the probes made for the design question
@@ -83,3 +85,26 @@ A coded error at the `?=` in each of the three positions (rule 5 of the question
 `## Ruling`, step D-1, v0.2.86; the trait requirement case is an error by the maintainer's answer
 to Q2), with registry text in both languages, `yo explain`, and a cli-case; a census shows no
 `?=` in `std/`, `src/` or `tests/` sits in one of them.
+
+## Fix
+
+Rule 5 of the ruling in
+`issues/questions/2026-12-06-should-a-declaration-give-a-parameter-a-default-value.md` (step
+D-1): a parameter `?=` no call can use is E1107 at the `?=`.
+
+- `param_default_in_type_expr` (`src/evaluator/utils.yo`) finds a `?=` parameter inside a `fn(...)`
+  type in a TYPE expression (a `fn(...)` that is the callee of a call is a definition and is not
+  looked into). `evaluate_function_parameter` (a parameter's type), `evaluate_type_field` (a
+  struct, enum, union or tuple field's type) and `_evaluate_trait_field` (a trait requirement)
+  reject it.
+- `evaluate_function_type` rejects a `?=` in a signature that ends in `...`.
+- The trait member default `(m : (fn(...) -> T)) ?= body` is a different `?=` and is untouched.
+- The code is in the registry in both languages (`yo explain E1107`); `yo explain E0603` says a
+  parameter may be omitted only in a call of the name that declares it.
+
+## Verification
+
+- `tests/cli-cases/a-parameter-default-no-call-can-use-is-e1107`: the four positions are E1107; a
+  trait member default checks.
+- Census: the tree binary's `check ./src`, `check ./std` and the touched tests pass, so no `?=` in
+  `src/`, `std/` or `tests/` sits in a rule-5 position.

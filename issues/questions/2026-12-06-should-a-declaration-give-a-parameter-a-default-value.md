@@ -74,7 +74,7 @@ that the prelude declares `(alloc : Option(Allocator)) ?= .None` on them?
   The argument count check reads them by function value id (step 3 of
   `try_to_call_function_with_arguments`, `src/evaluator/calls/helper.yo`), and a
   callee with no function value (an `extern`, a builtin) has none. This is filed
-  as `issues/2026-12-06-a-default-parameter-value-on-an-extern-declaration-is-accepted-and-has-no-effect.md`.
+  as `issues/fixed/2026-12-06-a-default-parameter-value-on-an-extern-declaration-is-accepted-and-has-no-effect.md`.
 
 ## Options
 
@@ -162,7 +162,7 @@ recommendation above is overruled on one point: no interim error for `?=` on an
 5. A parameter `?=` that no call can honor is a coded error at the `?=`: in the
    `fn` type of a parameter or a struct field, on a parameter of a trait method
    requirement, and in a variadic signature. All three are silently accepted today
-   (`issues/2026-12-07-a-parameter-default-no-call-can-use-is-accepted-and-ignored.md`).
+   (`issues/fixed/2026-12-07-a-parameter-default-no-call-can-use-is-accepted-and-ignored.md`).
    The trait member default (`(m : (fn(…) -> T)) ?= body`) is not touched.
 6. The builtins keep their own checks: the AFA-4c ruling's D1 fires on a written
    `alloc` only; `io.spawn_scoped` declares no `alloc`, so passing one stays E0603.
@@ -172,7 +172,7 @@ recommendation above is overruled on one point: no interim error for `?=` on an
 | Step | Release | Content |
 | --- | --- | --- |
 | **D-0** | v0.2.86, first | The verifier binds a call's arguments as the call does: `issues/fixed/2026-12-07-a-requires-naming-a-defaulted-or-labelled-parameter-is-a-false-e0601-under-verify.md` (S2) and `issues/fixed/2026-12-07-a-call-that-omits-a-default-of-an-uncontracted-callee-is-outside-subset.md` (S3), each reproducer a test in `tests/spec/` |
-| **D-1** | v0.2.86 (Generation A), after D-0 | Rules 1–6 in the compiler; the `io.spawn` and `__yo_box_future_new` lowerings read `alloc` from the bound arguments when the declaration has it and keep the label match otherwise; rule 5's error coded, in the registry in both languages and in `yo explain`; `yo explain E0603` corrected; `docs/*/FUNCTIONS.md` and `pack/context.md`. Closes `issues/2026-12-06-a-default-parameter-value-on-an-extern-declaration-is-accepted-and-has-no-effect.md` |
+| **D-1** | v0.2.86 (Generation A), after D-0 | Rules 1–6 in the compiler; the `io.spawn` and `__yo_box_future_new` lowerings read `alloc` from the bound arguments when the declaration has it and keep the label match otherwise; rule 5's error coded, in the registry in both languages and in `yo explain`; `yo explain E0603` corrected; `docs/*/FUNCTIONS.md` and `pack/context.md`. Closes `issues/fixed/2026-12-06-a-default-parameter-value-on-an-extern-declaration-is-accepted-and-has-no-effect.md` |
 | **D-2** | v0.2.87 (Generation B, once `SEED_VERSION` is v0.2.86) | The prelude declares `(alloc : Option(Allocator)) ?= .None` on `__yo_io_spawn` and `__yo_box_future_new`; the label match and its side table are deleted; ALLOCATOR_PLACEMENT rule 2 and ALLOCATION_FREE_ASYNC §2 lose their "the declaration does not list it" sentences; this doc moves out of `questions/`. AFA-6's numbers must not move |
 
 ### The maintainer's answers
