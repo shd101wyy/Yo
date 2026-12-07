@@ -1595,27 +1595,28 @@ test("spare_capacity is None before the first allocation", {
   assert(xs.spare_capacity().is_none(), "nothing allocated, no spare region");
 });
 // ===== Decision 20's accessors (plans/archive/VALUES_BY_DEFAULT.md, V2b B6-a) =====
-// A plain-data element without `Copy`: copied only explicitly, so `get` is
-// E0901 for it and `get_cloned` is the copy.
+// A plain-data element without `Copy`: copied only explicitly, so
+// `get(i).copied()` is rejected for it and `get(i).cloned()` is the copy.
 _AlTag :: struct(n : i32);
 derive(_AlTag, Clone);
-test("get_cloned, first_cloned and last_cloned clone the element in place", {
+test("get, first and last lend; cloned() clones the element in place", {
   mut(names) := ArrayList(String).new();
-  assert(names.get_cloned(usize(0)).is_none(), "empty: none");
-  assert(names.first_cloned().is_none() && names.last_cloned().is_none(), "empty ends: none");
+  assert(names.get(usize(0)).cloned().is_none(), "empty: none");
+  assert(names.first().cloned().is_none() && names.last().cloned().is_none(), "empty ends: none");
   names.push(`ada`);
   names.push(`bob`);
-  mut(c) := names.get_cloned(usize(1)).unwrap();
+  mut(c) := names.get(usize(1)).cloned().unwrap();
   c.push_str("!");
   assert(names(usize(1)) == `bob`, "the clone is independent of the slot");
   assert(c == `bob!`, "the clone took the write");
-  assert(names.first_cloned() == .Some(`ada`), "first");
-  assert(names.last_cloned() == .Some(`bob`), "last");
-  assert(names.get_cloned(usize(2)).is_none(), "out of range: none");
+  assert(names.first().cloned() == .Some(`ada`), "first");
+  assert(names.last().cloned() == .Some(`bob`), "last");
+  assert(names.get(usize(2)).cloned().is_none(), "out of range: none");
   mut(tags) := ArrayList(_AlTag).new();
   tags.push(_AlTag(n : i32(4)));
-  assert(tags.get_cloned(usize(0)).unwrap().n == i32(4), "an explicit-copy element");
-  comptime_expect_error(tags.get(usize(0)), "copied only explicitly");
+  assert(tags.get(usize(0)).cloned().unwrap().n == i32(4), "an explicit-copy element");
+  assert(tags.get(usize(0)).unwrap().n == i32(4), "the lend reads in place");
+  comptime_expect_error(tags.get(usize(0)).copied());
 });
 test("with runs the body on the element in place and returns its result", {
   mut(names) := ArrayList(String).new();

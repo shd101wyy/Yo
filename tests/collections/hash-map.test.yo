@@ -816,8 +816,8 @@ test("get_key_value returns the STORED key beside the value", {
   mut(m) := HashMap(i32, i32).new();
   m.insert(i32(1), i32(10));
   m.insert(i32(2), i32(20));
-  assert(match(m.get_key_value(i32(1)), .Some(e) => ((e.0 == i32(1)) && (e.1 == i32(10))), .None => false), "present key");
-  assert(match(m.get_key_value(i32(2)), .Some(e) => (e.1 == i32(20)), .None => false), "other key");
+  assert(match(m.get_key_value(i32(1)), .Some(e) => ((e.0.* == i32(1)) && (e.1.* == i32(10))), .None => false), "present key");
+  assert(match(m.get_key_value(i32(2)), .Some(e) => (e.1.* == i32(20)), .None => false), "other key");
   assert(match(m.get_key_value(i32(99)), .Some(_) => false, .None => true), "absent key is None");
   assert(m.len() == usize(2), "lookup does not mutate");
 });
@@ -825,11 +825,11 @@ test("remove_entry hands back the entry it removed", {
   mut(m) := HashMap(i32, i32).new();
   m.insert(i32(1), i32(10));
   m.insert(i32(2), i32(20));
-  assert(match(m.remove_entry(i32(1)), .Some(e) => ((e.0 == i32(1)) && (e.1 == i32(10))), .None => false), "returns the entry");
+  assert(match(m.remove_entry(i32(1)), .Some(e) => ((e.0.* == i32(1)) && (e.1.* == i32(10))), .None => false), "returns the entry");
   assert(m.len() == usize(1), "length shrank");
   assert(m.contains_key(i32(1)) == false, "the key is gone");
   assert(match(m.remove_entry(i32(1)), .Some(_) => false, .None => true), "removing twice is None");
-  assert(match(m.remove_entry(i32(2)), .Some(e) => (e.1 == i32(20)), .None => false), "the survivor removes");
+  assert(match(m.remove_entry(i32(2)), .Some(e) => (e.1.* == i32(20)), .None => false), "the survivor removes");
   assert(m.is_empty() == true, "map is empty");
 });
 // ===== Entry API =====
@@ -1142,16 +1142,16 @@ test("A default HashMap stays on the global allocator", {
   assert(m.allocator().is_none(), "global");
 });
 // ===== Decision 20's accessors (plans/archive/VALUES_BY_DEFAULT.md, V2b B6-a) =====
-test("get_cloned and get_key_value_cloned clone in place", {
+test("get(k).cloned() clones in place; get_key_value lends the stored pair", {
   mut(m) := HashMap(String, String).new();
-  assert(m.get(&`k`).cloned().is_none() && m.get_key_value_cloned(&`k`).is_none(), "empty: none");
+  assert(m.get(&`k`).cloned().is_none() && m.get_key_value(&`k`).is_none(), "empty: none");
   m.insert(`k`, `v`);
   mut(c) := m.get(&`k`).cloned().unwrap();
   c.push_str("!");
   assert(m(`k`) == `v`, "the clone is independent");
   assert(m.get(&`absent`).cloned().is_none(), "absent: none");
-  e := m.get_key_value_cloned(&`k`).unwrap();
-  assert((e.0 == `k`) && (e.1 == `v`), "the stored pair");
+  e := m.get_key_value(&`k`).unwrap();
+  assert((e.0.* == `k`) && (e.1.* == `v`), "the stored pair");
 });
 test("keys and values lend a borrowed map; cloned() collects a snapshot", {
   mut(m) := HashMap(String, String).new();

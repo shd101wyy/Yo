@@ -332,18 +332,18 @@ test("OrderedMap index_of and get_index address entries by position", {
   assert(m.index_of(`b`).unwrap() == usize(1), "b is at 1");
   assert(m.index_of(`c`).unwrap() == usize(2), "c is at 2");
   assert(m.index_of(`zzz`).is_none(), "a missing key has no position");
-  e := m.get_index_cloned(usize(1));
+  e := m.get_index(usize(1));
   assert(e.is_some(), "position 1 holds an entry");
-  assert(e.clone().unwrap().0 == `b`, "and it is b");
-  assert(e.unwrap().1 == i32(2), "with b's value");
-  assert(m.get_index_cloned(usize(3)).is_none(), "past the end is .None");
+  assert(e.unwrap().0.* == `b`, "and it is b");
+  assert(m.get_index(usize(1)).unwrap().1.* == i32(2), "with b's value");
+  assert(m.get_index(usize(3)).is_none(), "past the end is .None");
   // The positions follow the mutators.
   m.swap_remove(`a`);
   assert(m.index_of(`c`).unwrap() == usize(0), "c moved into a's slot");
   assert(m.index_of(`b`).unwrap() == usize(1), "b did not move");
   m.remove(`c`);
   assert(m.index_of(`b`).unwrap() == usize(0), "shift-remove pulled b forward");
-  assert(m.get_index_cloned(usize(0)).unwrap().0 == `b`, "and get_index agrees");
+  assert(m.get_index(usize(0)).unwrap().0.* == `b`, "and get_index agrees");
 });
 // A key whose every value hashes alike, so all of a map's positions share
 // ONE bucket of the position index. Each `insert` after the first appends
@@ -434,7 +434,7 @@ test("OrderedMap keys sharing one hash: swap_remove moves the last position", {
   assert(!m.contains_key(&k3), "and its position is forgotten");
   // Empty the map through the shared list, then refill it.
   while(m.len() > usize(0), {
-    first := m.get_index(usize(0)).unwrap().0;
+    first := m.get_index(usize(0)).unwrap().0.*;
     assert(m.swap_remove(&first).is_some(), "each remaining key is removable");
   });
   m.insert(k0, i32(5));
@@ -442,7 +442,7 @@ test("OrderedMap keys sharing one hash: swap_remove moves the last position", {
   assert(m.get(&k0).copied().unwrap() == i32(5), "with the new value");
 });
 // ===== Decision 20's accessors (plans/archive/VALUES_BY_DEFAULT.md, V2b B6-a) =====
-test("get_cloned and get_index_cloned clone in place", {
+test("get(k).cloned() clones in place; get_index lends the pair", {
   mut(m) := OrderedMap(String, String).new();
   m.insert(`a`, `1`);
   m.insert(`b`, `2`);
@@ -450,9 +450,9 @@ test("get_cloned and get_index_cloned clone in place", {
   c.push_str("!");
   assert(m.get(&`b`).cloned() == .Some(`2`), "the clone is independent");
   assert(m.get(&`z`).cloned().is_none(), "absent: none");
-  e := m.get_index_cloned(usize(0)).unwrap();
-  assert((e.0 == `a`) && (e.1 == `1`), "the pair at position 0");
-  assert(m.get_index_cloned(usize(2)).is_none(), "out of range: none");
+  e := m.get_index(usize(0)).unwrap();
+  assert((e.0.* == `a`) && (e.1.* == `1`), "the pair at position 0");
+  assert(m.get_index(usize(2)).is_none(), "out of range: none");
 });
 // ===== B10: a map is a value (plans/archive/VALUES_BY_DEFAULT.md) =====
 test("clone is a deep copy: the clone's writes never reach the source (B10)", {
