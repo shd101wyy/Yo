@@ -13,16 +13,20 @@ tests each with an AddressSanitizer stack-buffer-overflow; the stubs are convert
 
 ## Reproducer (`issues/repros/2026-12-07-a-function-whose-signature-binds-a-generic-is-accepted-for-any-function-typed-parameter.yo`)
 
+ERRORS_AS_VALUES E-5 deleted `Exception` (2026-12-08), so the reproducer now uses the row of the table
+below that needs no handler: a parameter of a struct whose field is a generic function. Re-checked
+with the E-5b stage 1: `yo check` rc 0, and the program prints nothing, rc 0.
+
 ```yo
 { println } :: import("std/fmt");
-{ Exception } :: import("std/error");
 
+Gen :: struct(f : (fn(generic(T : Type), x : T) -> T));
 Callback :: (fn(x : i32) -> Result(i32, i32));
 (mut(g_cb) : Option(Callback)) = Option(Callback).None;
 set_cb :: (fn(f : Callback) -> unit)({
   g_cb = Option(Callback).Some(f);
 });
-wrong :: (fn(x : i32, y : i32, exn : Exception) -> i32)(x);
+wrong :: (fn(x : i32, y : i32, g : Gen) -> i32)(x);
 
 main :: (fn() -> unit)({
   set_cb(wrong);
@@ -30,6 +34,9 @@ main :: (fn() -> unit)({
 });
 export(main);
 ```
+
+The table and the text below were measured with the original reproducer, whose `wrong` took
+`exn : Exception` (a struct whose `throw` field bound `generic(ResumeType)`).
 
 `yo check <file>`: rc 0 (seed v0.2.84 and the E-4d stage 1). `yo compile` + run: prints nothing, rc 0.
 Without the `exn : Exception` parameter the call is rejected:

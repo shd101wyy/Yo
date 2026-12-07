@@ -31,7 +31,7 @@ lib.yo
   parse: -> Result(i32, String) [fallible]
   tick: io : Io [io]
   fill: alloc : Allocator [alloc]
-  later: io : Io [io]
+  later: io : Io [io]; -> Impl(Future(Result(i32, String))) [fallible]
 ```
 
 - prelude 的 `Io` 类型的参数，或带有 `Io` 字段的结构体或枚举类型的参数，种类为

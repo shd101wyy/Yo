@@ -36,7 +36,7 @@ lib.yo
   parse: -> Result(i32, String) [fallible]
   tick: io : Io [io]
   fill: alloc : Allocator [alloc]
-  later: io : Io [io]
+  later: io : Io [io]; -> Impl(Future(Result(i32, String))) [fallible]
 ```
 
 - A parameter of the prelude `Io` type, or of a struct or enum with an `Io`
