@@ -559,8 +559,8 @@ main :: (fn() -> unit)({
   puts one in without dropping the old bits; compare in place (`p.*.key == key`) rather than binding `p.*`.
 - A shared cell (`Rc`, `Arc`) is never move-only. `Drop` on a primitive, tuple or pointer is rejected at
   the `impl`.
-- A recursive enum with `Box(Self)` children is move-only even with `Clone`. `xs.get(i)` of such an element
-  is E0901: read it in place with `xs(i)`, copy with `xs.get_cloned(i)` / `xs(i).clone()`, write with
+- A recursive enum with `Box(Self)` children is move-only even with `Clone`. `xs.get(i)` lends it
+  (`Option(&T)`): read it in place with `xs(i)`, copy with `xs.get(i).cloned()` / `xs(i).clone()`, write with
   `xs.with(i, …)`, lend with `f(&xs(i))`, walk with `for(&xs, …)` / `for(&mut xs, …)`, own with
   `pop`/`remove`. A local element borrow `e := &xs(i)` is rejected: match in place with
   `match(&xs(i), …)` (bindings borrow, nothing is copied). `match(&mut xs(i), …)` is rejected (a temporary).
@@ -793,7 +793,7 @@ for(chain.map(f), y => println(&y)); // an iterator chain as the source
 ```yo ignore
 val := list(usize(0));    // read (panics out of bounds)
 list(usize(0)) = i32(99); // write in place
-o := list.get(usize(0));  // Option(T): a bounds-checked copy (E0901 for a non-Copy element: use get_cloned)
+o := list.get(usize(0));  // Option(&T): a bounds-checked lend; `.copied()` / `.cloned()` own it
 ```
 
 Prefer `xs(i)` / `xs(i) = v` over spelling `.index(i)` / `.index_mut(i)` or `addr_of(xs(i))`; keep

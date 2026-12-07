@@ -208,10 +208,11 @@ the underlying buffer is freed are excluded by construction:
   what `s` borrows; a range of a string literal is `&(str, static)`. A
   `String`'s range, `s.as_str()` and `&s.*` are `&str`s that borrow the
   string.
-- **Element access hands out values, never interior pointers** —
-  `xs.get(i)` returns the element (a copy for `Copy` types, written back with
-  `xs(i) = v`; `xs.get_cloned(i)` for the rest, a second handle for an `Rc` element, which
-  survives container growth). See [OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md#element-access-and-iteration).
+- **Element access lends, never hands out raw pointers** —
+  `xs.get(i)` returns `Option(&T)`, a reference that freezes the list while it
+  is live (`xs.get(i).copied()` copies a `Copy` element out, `xs.get(i).cloned()`
+  clones any other, an `Rc` element as a second handle that survives container
+  growth; a write is `xs(i) = v`). See [OWNERSHIP_AND_BORROWING.md](./OWNERSHIP_AND_BORROWING.md#element-access-and-iteration).
 
 ### Range with `..`
 
