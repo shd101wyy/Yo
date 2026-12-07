@@ -1,27 +1,26 @@
 pragma(Pragma.AllowUnsafe);
 { assert } :: import("std/assert");
-{ Exception } :: import("std/error");
 // Byte-level Reader/Writer traits. These used to live in `std/io/{reader,writer}.yo`
 // and were deleted there (zero implementors outside this file, and the D5 async
 // redesign replaces their shape) — they are kept here because the trait-impl
 // machinery this file exercises (a user trait whose methods take raw `*(u8)`
-// params plus an `Exception`, implemented on a plain struct) has no other test.
+// params, implemented on a plain struct) has no other test.
 Reader :: trait(
   /// Read up to `size` bytes into buffer `buf`.
   /// Returns the number of bytes actually read (0 at end-of-stream).
   read :
     (
-      fn(self : &mut Self, buf : *u8, size : usize, exn : Exception) -> usize
+      fn(self : &mut Self, buf : *u8, size : usize) -> usize
     )
 );
 Writer :: trait(
   /// Write bytes from buffer. Returns number of bytes written.
   write :
-    (fn(self : &mut Self, buf : *u8, size : usize, exn : Exception) -> usize),
+    (fn(self : &mut Self, buf : *u8, size : usize) -> usize),
   /// Flush any buffered data to the underlying destination.
   flush :
     (
-      fn(self : &mut Self, exn : Exception) -> unit
+      fn(self : &mut Self) -> unit
     )
 );
 // Simple fixed-size byte buffer for testing Reader and Writer traits
@@ -40,7 +39,7 @@ impl(
 impl(
   TestBuf,
   Writer(
-    write : (fn(self : &mut Self, buf : *u8, size : usize, exn : Exception) -> usize)({
+    write : (fn(self : &mut Self, buf : *u8, size : usize) -> usize)({
       mut(i) := usize(0);
       while(i < size, i = (i + usize(1)), {
         ((addr_of(self._data(0))).add(self._len + i)).* = (buf.add(i)).*;
@@ -48,7 +47,7 @@ impl(
       self._len = (self._len + size);
       size
     }),
-    flush : (fn(self : &mut Self, exn : Exception) -> unit)(
+    flush : (fn(self : &mut Self) -> unit)(
       ()
     )
   )
@@ -56,7 +55,7 @@ impl(
 impl(
   TestBuf,
   Reader(
-    read : (fn(self : &mut Self, buf : *u8, size : usize, exn : Exception) -> usize)({
+    read : (fn(self : &mut Self, buf : *u8, size : usize) -> usize)({
       available := (self._len - self._pos);
       to_read := cond(
         (size < available) => size,
@@ -72,18 +71,10 @@ impl(
   )
 );
 test("Write and read bytes through traits", {
-  exn := Exception(
-    throw : (
-      err -> {
-        assert(false, "unexpected exception");
-        unwind(());
-      }
-    )
-  );
   mut(buf) := TestBuf.new();
-  written := buf.write((*u8)("Hello"), usize(5), exn);
+  written := buf.write((*u8)("Hello"), usize(5));
   assert(written == usize(5), "should write 5 bytes");
   read_buf := Array(u8, 16).fill(0);
-  n := buf.read(addr_of(read_buf(0)), usize(16), exn);
+  n := buf.read(addr_of(read_buf(0)), usize(16));
   assert(n == usize(5), "should read 5 bytes");
 });

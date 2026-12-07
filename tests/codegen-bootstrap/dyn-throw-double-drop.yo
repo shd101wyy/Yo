@@ -2,18 +2,18 @@
 // evaluator (src/evaluator/values/dyn.yo) must call
 // `transfer_value_into` on the final inner value expr — mirroring TS
 // setExprAsNeedsToCallDup(finalValueExpr) (src/evaluator/values/dyn.ts:321) —
-// so an OWNING payload temp is marked consumed (its scope/escape drop
+// so an OWNING payload temp is marked consumed (its scope/exit drop
 // suppressed; the dyn's own `.data` drop is the single owner) and a BORROWED
 // source gets a deferred dup. Without it, every
-// `exn.throw(dyn(make_err(...)))` double-dropped the payload (the pre-existing
+// `dyn(make_err(...))` passed out of a function double-dropped the payload (the pre-existing
 // stage-2 startup heap corruption). See
 // issues/fixed/yo-self-dyn-throw-double-drop.md. Expected output: "done live=0".
 { Display, println } :: import("std/fmt");
 { String } :: import("std/string");
-{ Error, Exception } :: import("std/error");
+{ Error, AnyError } :: import("std/error");
 // A ref-struct error, counted when made and when dropped, built by a helper
 // call — the format_error_message analog. The dyn(make_err(...)) consumes the
-// fresh call result; the escape path after exn.throw must NOT also drop it.
+// fresh call result; the early return that carries it must NOT also drop it.
 (mut(g_dropped) : i64) = i64(0);
 (mut(g_made) : i64) = i64(0);
 ErrObj :: struct(msg : String, next : Option(Rc(Self)));
@@ -43,23 +43,16 @@ make_err :: (fn(m : &String) -> ErrObj)({
   g_made = (g_made + i64(1));
   ErrObj(msg : m.clone(), next : .None)
 });
-fail_op :: (fn(x : i32, exn : Exception) -> i32)({
-  // extra RC locals so the escape drop list is populated
+fail_op :: (fn(x : i32) -> Result(i32, AnyError))({
+  // extra RC locals so the exit drop list is populated
   note := String.from("context note");
   cond(
-    (x == i32(0)) => exn.throw(dyn(Box.new(make_err(`bad input: ${note}`)))),
-    true => (x + i32(1))
+    (x == i32(0)) => return(.Err(dyn(Box.new(make_err(`bad input: ${note}`))))),
+    true => .Ok(x + i32(1))
   )
 });
 run_once :: (fn(i : i32) -> unit)({
-  exn := Exception(
-    throw : (
-      err -> {
-        unwind(());
-      }
-    )
-  );
-  r := fail_op(i32(0), exn);
+  r := match(fail_op(i32(0)), .Ok(v) => v, .Err(_) => return(()));
   r;
 });
 main :: (fn() -> unit)({

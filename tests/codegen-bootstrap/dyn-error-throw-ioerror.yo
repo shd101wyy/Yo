@@ -1,23 +1,23 @@
 { println } :: import("std/fmt");
 { IoError } :: import("std/sys/errors");
-{ Error, Exception } :: import("std/error");
+{ Error, AnyError } :: import("std/error");
 
-f :: (fn(code : i32, exn : Exception) -> unit)({
+f :: (fn(code : i32) -> Result(unit, AnyError))({
   if(code > i32(0), {
-    exn.throw(dyn(Box.new(IoError.from_errno(code))));
+    return(.Err(dyn(Box.new(IoError.from_errno(code)))));
   });
+  .Ok(())
 });
 
 main :: (fn() -> unit)({
-  exn := Exception(
-    throw : (
-      err -> {
-        println(`caught: ${err.*.to_string()}`);
-        unwind(());
-      }
-    )
+  match(
+    f(i32(2)),
+    .Ok(_) => (),
+    .Err(err) => {
+      println(`caught: ${err.*.to_string()}`);
+      return(());
+    }
   );
-  f(i32(2), exn);
   println(`done`);
 });
 export(main);
