@@ -58,6 +58,7 @@ pragma(Pragma.AllowUnsafe);
 { note_ctfe_reference_params } :: import("../utils.yo");
 { format_error_message, YoError } :: import("../../error.yo");
 { Exception } :: import("std/error");
+{ reject_fn_pointer_future_result } :: import("../async/await-analysis.yo");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete per-payload variants of refcell.yo's generic
 /// fillers: a fn value generic over its element keeps the variable abstract
@@ -840,10 +841,16 @@ evaluate_comptime_fn_call :: (
             if(us_i < arg_values.args.len(), {
               match(
                 arg_values.args(us_i).value.clone(),
-                .Some(Rc(.TypeVal(us_t))) => if(!type_is_sized(&us_t), {
+                .Some(Rc(.TypeVal(us_t))) => {
                   us_label := match(us_meta.*.*.param_labels.get(us_i), .Some(l) => l, .None => String.from("V"));
-                  exn.throw(dyn(Box.new(unsized_by_value_error(&us_t, &`\`${ast_expr_to_string(&us_callee.*)}\`'s type parameter \`${us_label}\``, &Option(String).Some(us_label.clone()), &ast_expr_token(&us_callee.*)))));
-                }),
+                  if(!type_is_sized(&us_t), {
+                    exn.throw(dyn(Box.new(unsized_by_value_error(&us_t, &`\`${ast_expr_to_string(&us_callee.*)}\`'s type parameter \`${us_label}\``, &Option(String).Some(us_label.clone()), &ast_expr_token(&us_callee.*)))));
+                  });
+                  // A type argument `fn(...) -> Impl(Future(...))`
+                  // (rejection 4 of plans/backlog/ALLOCATION_FREE_ASYNC.md
+                  // §2, E0632): `ArrayList((fn(...) -> Impl(Future(T))))`.
+                  reject_fn_pointer_future_result(&us_t, &`\`${ast_expr_to_string(&us_callee.*)}\`'s type parameter \`${us_label}\``, ast_expr_token(&us_callee.*), exn);
+                },
                 _ => ()
               );
             });

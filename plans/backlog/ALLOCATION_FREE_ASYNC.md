@@ -188,7 +188,7 @@ function's one future. These are rejected, each with a one-line fix:
    `Impl(Future(...))`**.
 
 That closes four open issues by one rule: the `cond`-arms S2 and the list of
-async function values (`issues/2026-10-25-a-list-of-async-function-values-does-not-compile.md`),
+async function values (`issues/fixed/2026-10-25-a-list-of-async-function-values-does-not-compile.md`),
 plus VERDICTS-80's `j2` and `j3` (the `Box(Dyn(Fn(...)))` future-result pair
 filed 2026-11-25).
 

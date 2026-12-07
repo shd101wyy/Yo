@@ -50,3 +50,21 @@ two `impl Future`s is a type error).
 
 Await in each arm (`if(b, io.await(later(...), io), io.await(quick(...), io))`),
 or make both arms call the same function.
+
+## Fix
+
+Fixed 2026-12-05 by ALLOCATION_FREE_ASYNC AFA-5. `Impl(Future(T))` is one concrete future per slot, like every `Impl(Trait)` (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, rule 2), so two arms that yield two different futures are now a check-time error, E0630, at the arm whose future differs from the first. The C compiler never sees the mixed pointer types. To hold either future, box each arm (`BoxFuture.new(f)`), or await in each arm.
+
+The reproducer (its imports respelled for today's std) now fails `yo check`:
+
+```text
+error[E0630]: Two different futures flow into one `Impl(Future(i32))` slot: `Impl(Future(i32))` is one concrete future, like every `Impl(Trait)`, and this one is another
+   --> repro.yo:14:42
+   |
+14 |   n := io.await(if(b, later(i32(2), io), quick(i32(2), io)), io);
+   |                                          ^^^^^
+help: a slot holds one future; use `BoxFuture(i32)` to hold either: `BoxFuture.new(f)` for each
+help: run `yo explain E0630` for more information
+```
+
+Tests: tests/async/box-future.test.yo ("two different futures cannot flow into one Impl(Future) slot": `cond`, `match`, a reassigned local and two `return`s), and the cli-case `tests/cli-cases/check-two-futures-cannot-share-one-slot`.

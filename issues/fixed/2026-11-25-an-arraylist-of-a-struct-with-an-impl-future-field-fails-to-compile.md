@@ -46,3 +46,21 @@ The failing body is `ArrayList(Job).with_capacity_in(a, cap)`, called from `Arra
 ## Root cause
 
 Not determined. `YO_DEBUG_SWALLOW=1 yo check` prints several thousand trial-evaluation lines, and the one that kills `with_capacity_in` for `Job` was not isolated. The element type's field is an unresolved `SomeT` (`Impl(Future(i32, Io))`), the same shape that makes `ArrayList(Impl(Future(i32, Io)))` raise E0610 inside `std/collections/array-list.yo` (`issues/retired/2026-11-25-finish-or-retract-the-impl-future-slot-as-the-erased-future.md`).
+
+## Fix
+
+Fixed 2026-12-05 by ALLOCATION_FREE_ASYNC AFA-5. A struct field typed `Impl(Future(T))` is now a check-time error, E0631 (plans/backlog/ALLOCATION_FREE_ASYNC.md §2, rule 3), like any other `Impl` field: a field has one type, and an `Impl(Future(T))` is the one future of a function or an `io.async` block, whose type cannot be written. A cold erased future is stored as `BoxFuture(T)`, a running task as `JoinHandle(T)`.
+
+The reproducer (its imports respelled for today's std) now fails `yo check`:
+
+```text
+error[E0631]: The field `fut` cannot be typed `Impl(Future(i32))`: a field has one type, and `Impl(Future(i32))` is the one future of a function or an `io.async` block, whose type cannot be written
+   --> repro.yo:11:19
+   |
+11 | Job :: struct(fut : Impl(Future(i32, Io)));
+   |                   ^
+help: store a `BoxFuture(i32)` (`BoxFuture.new(f)`), or a `JoinHandle(i32)` for a running task (`io.spawn(f)`)
+help: run `yo explain E0631` for more information
+```
+
+Tests: tests/async-await.test.yo ("an Impl(Future) struct field is rejected"), and the cli-case `tests/cli-cases/check-an-impl-future-field-is-rejected`.
