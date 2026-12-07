@@ -2,13 +2,15 @@
 
 `derive` 是一个编译期内建函数，可以自动为结构体和枚举类型生成特征实现。它的功能类似于 Rust 的 `#[derive(...)]` 属性，但使用函数调用语法。
 
-`std` 中所有可派生特征都是**自宿主的**——派生规则使用 `derive_rule` 机制直接在 Yo 中编写，而非在编译器中硬编码。共有九个：`Eq`、`Hash`、`Clone`、`Ord`、`Default`（`std/prelude`），`Debug`（`std/fmt`），`Error`（`std/error`），以及 `ToJson` / `FromJson`（`std/encoding/json`）。
+`derive` 自己生成七个特征的实现：`Copy`、`Clone`、`Eq`、`Hash`、`Ord`、`Default`（`std/prelude`）以及 `Debug`（`std/fmt`）。这个列表是封闭的；其他任何特征请手写 `impl`。`Error`（`std/error`）和 `ToJson` / `FromJson`（`std/encoding/json`）目前仍由 `std` 通过 `derive_rule` 注册的规则派生（见下文），在之后的版本中会改为手写的实现。
+
+`derive` 按参数所指的是哪个特征来识别它，而不是按拼写：`MyClone :: Clone; derive(P, MyClone);` 派生的就是 `Clone`；而你自己的、恰好也叫 `Hash` 的特征不是 std 的 `Hash`（`derive` 会拒绝它，并提示手写 `impl`）。
 
 ## 基本用法
 
 ```yo
 { assert } :: import("std/assert");
-{ Debug } :: import("std/fmt"); // Debug 的 derive 规则位于 std/fmt
+{ Debug } :: import("std/fmt"); // `Debug` 是 std/fmt 的特征
 Point :: struct(x : i32, y : i32);
 derive(Point, Eq(Point), Hash, Clone, Ord(Point), Debug, Default);
 
@@ -97,7 +99,7 @@ d := (Config <: Default).default();
 // Config(retries : 0, verbose : false, name : "")
 ```
 
-每个字段类型都必须实现 `Default`。字段类型为泛型实例化（如 `ArrayList(i32)`、`Option(T)`）同样可用：派生规则通过结构体自身的字段列表取得字段类型，而非按名称引用，因此实现处无需任何额外的作用域引入。
+每个字段类型都必须实现 `Default`。字段类型为泛型实例化（如 `ArrayList(i32)`、`Option(T)`）同样可用：派生通过结构体自身的字段列表取得字段类型，而非按名称引用，因此实现处无需任何额外的作用域引入。
 
 与 `Option.unwrap_or_default`、`Result.unwrap_or_default` 配合使用。
 
@@ -174,6 +176,18 @@ derive(Shape, Eq(Shape), Clone, Debug);
 ## 要求
 
 结构体或枚举中的每个字段类型必须已经实现了要派生的特征。例如，要 `derive(Point, Eq(Point))`，类型 `i32`（用于 `x` 和 `y`）必须实现 `Eq`。内建类型（`i32`、`u8`、`bool`、`str`、`String` 等）实现了所有标准特征。
+
+## 私有字段
+
+派生的实现会读取每一个字段，派生的 `Clone` 还会用它们构造值。因此带有 `_` 私有字段的类型只能在声明它的模块、或同一目录下的兄弟模块中派生。在其他地方，`derive` 会在 `derive` 处报 `E0405`，并指出该字段：
+
+```yo ignore
+// lib/counter.yo 声明了 `Counter :: struct(name : i32, _count : i32);`
+{ Counter } :: import("./lib/counter.yo");
+derive(Counter, Clone); // error[E0405]: derive: field "_count" of Counter is private to its declaring module, ...
+```
+
+请把 `derive` 写在类型旁边。
 
 ## 递归类型
 
@@ -312,24 +326,19 @@ derive(generic(T1, T2), Pair(T1, T2), where(T1 <: MyEq(T1), T2 <: MyEq(T2)), MyE
 
 `DeriveContext.make_impl` 方法会自动在生成的 impl 中包含 generic/where 子句。
 
-### 规则查找顺序
+### 查找顺序
 
 当调用 `derive(Type, Trait)` 时：
 
-1. **已注册的派生规则**（通过 `derive_rule`）— 在特征类型或其构造函数上首先检查
-2. **编译期函数** — 如果特征参数解析为编译期函数
+1. **七个内建特征之一**，按 `Trait` 所指的特征识别：由编译器生成实现
+2. **已注册的派生规则**（通过 `derive_rule`），按特征的拼写名查找
 3. **错误** — 如果以上都不匹配
 
-### 自宿主标准派生
+### std 中的规则
 
-`std` 中每个可派生特征都使用相同的 `derive_rule` 机制，并且规则都与它所派生的特征放在一起：
+`Error` 由 `std/error.yo` 的规则派生，它是唯一一个一次调用生成两个特征体的规则（`Error` 要求 `Self <: Display`，所以它自己构造 `impl(T, Display(…), Error())` 表达式，而不走 `DeriveContext.make_impl`）。`ToJson` 和 `FromJson` 由 `std/encoding/json.yo` 的规则派生。这些规则用 `comptime_str` 和 `.to_expr()` 以字符串构造实现。
 
-- **Eq、Clone、Hash、Ord、Default** — `std/prelude.yo`
-- **Debug** — `std/fmt/display.yo`。`__derive_debug_body(T)` 构造 `debug_fmt` 的函数体：每个字面部分一次 `f.write_str`，每个字段一次 `debug_fmt(f)` 调用。
-- **Error** — `std/error.yo`。唯一一个一次调用生成**两个**特征体的规则，因为 `Error` 要求 `Self <: Display`；也正因此它自己构造 `impl(T, Display(…), Error())` 表达式，而不走只包一个特征体的 `DeriveContext.make_impl`。
-- **ToJson、FromJson** — `std/encoding/json.yo`
-
-这些实现使用基于字符串的代码生成，通过 `comptime_str` 和 `.to_expr()` 在编译期构建 impl 代码块。
+`std` 仍然保留七个内建特征的规则（`std/prelude.yo`、`std/fmt/display.yo`），因为构建编译器所用的上一个版本要通过它们派生。除非设置 `YO_DERIVE_RULES=1`（用于对比两者），编译器会忽略它们。当下一个版本不再需要它们时，它们会被删除。
 
 ## 类型反射
 

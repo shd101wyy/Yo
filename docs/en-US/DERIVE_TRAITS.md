@@ -2,13 +2,15 @@
 
 `derive` is a compile-time builtin that automatically generates trait implementations for struct and enum types. It works similarly to Rust's `#[derive(...)]` attribute but uses function call syntax.
 
-Every derivable trait in `std` is **self-hosted** — the derive rules are written in Yo using the `derive_rule` mechanism, not hardcoded in the compiler. There are nine: `Eq`, `Hash`, `Clone`, `Ord`, `Default` (`std/prelude`), `Debug` (`std/fmt`), `Error` (`std/error`), and `ToJson` / `FromJson` (`std/encoding/json`).
+`derive` generates the impls of seven traits itself: `Copy`, `Clone`, `Eq`, `Hash`, `Ord`, `Default` (`std/prelude`) and `Debug` (`std/fmt`). The list is closed; for any other trait, write the `impl`. `Error` (`std/error`) and `ToJson` / `FromJson` (`std/encoding/json`) are still derived by rules that `std` registers with `derive_rule` (below); they become written impls in a later release.
+
+`derive` identifies the trait by what its argument names, not by how it is spelled: `MyClone :: Clone; derive(P, MyClone);` derives `Clone`, and a trait of your own that happens to be named `Hash` is not std's `Hash` (`derive` rejects it and says to write the `impl`).
 
 ## Basic Usage
 
 ```yo
 { assert } :: import("std/assert");
-{ Debug } :: import("std/fmt"); // the Debug derive rule lives in std/fmt
+{ Debug } :: import("std/fmt"); // `Debug` is std/fmt's trait
 Point :: struct(x : i32, y : i32);
 derive(Point, Eq(Point), Hash, Clone, Ord(Point), Debug, Default);
 
@@ -97,7 +99,7 @@ d := (Config <: Default).default();
 // Config(retries : 0, verbose : false, name : "")
 ```
 
-Each field type must implement `Default`. Field types that are generic instantiations work too — `ArrayList(i32)`, `Option(T)` and so on — because the rule reaches each field's type through the struct's own field list rather than by naming it, so nothing needs to be in scope at the impl site.
+Each field type must implement `Default`. Field types that are generic instantiations work too — `ArrayList(i32)`, `Option(T)` and so on — because the derivation reaches each field's type through the struct's own field list rather than by naming it, so nothing needs to be in scope at the impl site.
 
 Pairs with `Option.unwrap_or_default` and `Result.unwrap_or_default`.
 
@@ -174,6 +176,18 @@ For fieldless enums, equality and ordering are based on the variant discriminant
 ## Requirements
 
 Each field type in the struct or enum must already implement the trait being derived. For example, to `derive(Point, Eq(Point))`, the types `i32` (used for `x` and `y`) must implement `Eq`. Built-in types (`i32`, `u8`, `bool`, `str`, `String`, etc.) implement all standard traits.
+
+## Private fields
+
+A derived impl reads every field, and a derived `Clone` builds the value from them. So a type with a `_`-private field can be derived only in the module that declares it, or in a sibling module in the same directory. Anywhere else, `derive` is `E0405` at the `derive`, naming the field:
+
+```yo ignore
+// lib/counter.yo declares `Counter :: struct(name : i32, _count : i32);`
+{ Counter } :: import("./lib/counter.yo");
+derive(Counter, Clone); // error[E0405]: derive: field "_count" of Counter is private to its declaring module, ...
+```
+
+Write the `derive` beside the type instead.
 
 ## Recursive types
 
@@ -312,24 +326,19 @@ derive(generic(T1, T2), Pair(T1, T2), where(T1 <: MyEq(T1), T2 <: MyEq(T2)), MyE
 
 The `DeriveContext.make_impl` method automatically includes the generic/where clauses in the generated impl.
 
-### Rule Lookup Order
+### Lookup Order
 
 When `derive(Type, Trait)` is called:
 
-1. **Registered derive rule** (via `derive_rule`) — checked first on the trait type or its constructor function
-2. **Comptime function** — if the trait argument evaluates to a comptime function
-3. **Error** — if none of the above match
+1. **One of the seven builtin traits**, identified by what `Trait` names: the compiler generates the impl
+2. **A registered derive rule** (via `derive_rule`), by the trait's spelled name
+3. **Error** — if neither matches
 
-### Self-Hosted Standard Derives
+### Rules in std
 
-Every derivable trait in `std` uses the same `derive_rule` mechanism, and each rule lives beside the trait it derives:
+`Error` is derived by `std/error.yo`'s rule, the only one that emits two trait bodies from one call (`Error` requires `Self <: Display`, so it builds the `impl(T, Display(…), Error())` expression itself rather than going through `DeriveContext.make_impl`). `ToJson` and `FromJson` are derived by `std/encoding/json.yo`'s rules. These rules build their impls as strings with `comptime_str` and `.to_expr()`.
 
-- **Eq, Clone, Hash, Ord, Default** — `std/prelude.yo`
-- **Debug** — `std/fmt/display.yo`. `__derive_debug_body(T)` builds the `debug_fmt` body: one `f.write_str` per literal part and one `debug_fmt(f)` call per field.
-- **Error** — `std/error.yo`. The only rule that emits TWO trait bodies from one call, because `Error` requires `Self <: Display`; it therefore builds the `impl(T, Display(…), Error())` expression itself rather than going through `DeriveContext.make_impl`, which wraps exactly one.
-- **ToJson, FromJson** — `std/encoding/json.yo`
-
-These implementations use string-based code generation with `comptime_str` and `.to_expr()` to build impl blocks at compile time.
+`std` also still carries rules for the seven builtin traits (`std/prelude.yo`, `std/fmt/display.yo`), because the previous release, which builds the compiler, derives through them. The compiler ignores them unless `YO_DERIVE_RULES=1` is set, which compares the two. They are deleted when the next release no longer needs them.
 
 ## Type Reflection
 

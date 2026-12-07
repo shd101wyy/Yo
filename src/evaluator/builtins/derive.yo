@@ -13,6 +13,7 @@ pragma(Pragma.AllowUnsafe);
 { ArrayList } :: import("std/collections/array-list");
 {
   AstExpr,
+  AstExprNode,
   ast_expr_token,
   ast_expr_id,
   ast_expr_is_fn_call_of,
@@ -26,6 +27,7 @@ pragma(Pragma.AllowUnsafe);
 } :: import("../../expr.yo");
 {
   Environment,
+  Variable,
   add_variable_to_env,
   synthetic_token,
   push_env_frame,
@@ -35,7 +37,7 @@ pragma(Pragma.AllowUnsafe);
   snapshot_env,
   variable_value_type
 } :: import("../../env.yo");
-{ TypeValue, TypeValueNode, t_origin_kind, t_origin_named, t_maybe_sized_kind, shared_list } :: import("../../types/definitions.yo");
+{ TypeValue, TypeValueNode, SharedList, no_labels, no_types, t_origin_kind, t_origin_named, t_maybe_sized_kind, shared_list } :: import("../../types/definitions.yo");
 { t_unit, t_type, t_expr_t, t_comptime_list } :: import("../../types/creators.yo");
 { generate_expr_from_code } :: import("../../parser.yo");
 { EvalValue, EvalValueNode, create_unknown_val_with_name, value_to_string, value_cell_new, create_type_value } :: import("../../value.yo");
@@ -55,13 +57,17 @@ pragma(Pragma.AllowUnsafe);
   with_code,
   with_code_carried
 } :: import("../../error.yo");
-{ rust_std_name_hint, E_VARIABLE_NOT_FOUND, E_ARGUMENT_COUNT_MISMATCH } :: import("../../diagnostics.yo");
+{ rust_std_name_hint, E_VARIABLE_NOT_FOUND, E_ARGUMENT_COUNT_MISMATCH, E_PRIVATE_MEMBER } :: import("../../diagnostics.yo");
 { evaluate_expression, evaluate_expression_raw } :: import("../exprs/expr.yo");
 { check_where_clause_form, trait_constructor_params_of, trait_constructor_spelling } :: import("../utils.yo");
 { extract_derive_key, get_derive_rule, get_derive_rule_type } :: import("./derive-rule.yo");
 { AnyError } :: import("std/error");
 { type_to_string } :: import("../../types/string.yo");
-{ push_copy_pending, clear_copy_pending } :: import("../trait-checking.yo");
+{ push_copy_pending, clear_copy_pending, flip_prelude_env } :: import("../trait-checking.yo");
+{ debug_knob, stable_type_id_owner, canonical_module_path, canonical_module_dir, private_member_blocked } :: import("../../utils.yo");
+{ type_decl_module } :: import("../../types/guards.yo");
+{ is_std_module_path } :: import("../memory-safety.yo");
+{ Token } :: import("../../token.yo");
 { RefCell } :: import("std/sync/refcell");
 /// (seed window) Concrete variants of refcell.yo's fillers: a fn value
 /// generic over its element keeps the variable abstract through the slot, so
@@ -161,6 +167,57 @@ _derive_strip_error_prefix :: (fn(raw_msg : &String) -> String)({
     coded_end.is_some() => raw_msg.substring(coded_end.unwrap() + usize(3), raw_msg.len()),
     true => raw_msg.clone()
   )
+});
+/// Evaluate a generated `impl(...)` (a rule's or a builtin derivation's) in
+/// the caller's environment and return the environment after it.
+_derive_eval_impl :: (
+  fn(result_expr : &AstExpr, target_type : &TypeValue, tok : &Token, caller_env : &Environment, ctx : &mut EvalContext) -> Result(Environment, AnyError)
+)({
+  // Desugar `if(...)` calls in the rule-built impl Expr (quote templates
+  // skip load-time desugaring) so the emitted impl carries `cond` nodes.
+  //
+  // A derive rule's generated `impl(...)` is COMPILER-authored code with no user
+  // to blame, so its evaluation has no business being a swallowing trial.
+  // `evaluate_expression` is the swallowing wrapper — it eats the error
+  // and hands back an error node — which is why `derive(S, Ord(S))` without a
+  // prior `Eq` reported `Variable "S" not found` at S's NEXT use instead of the
+  // unsatisfied `where(Self <: Eq(Rhs))` it actually hit, and why the bare
+  // `derive(Point, Eq)` form (which splices the invalid trait application
+  // `Eq()`) killed the module the same way. Both left `yo check` saying
+  // "evaluator OK".
+  // issues/fixed/derive-ord-without-a-prior-derive-eq-kills-module-evaluation.md
+  // issues/fixed/bare-derive-form-kills-module-eval.md
+  _clear_derive_impl_err();
+  impl_out := ArrayList(AstExpr).new();
+  _derive_eval_guarded(desugar_if_calls(result_expr), caller_env, ctx, &mut impl_out);
+  if(impl_out.len() == usize(0), {
+    raw_msg := _derive_impl_err_message();
+    impl_code := g_derive_impl_code.with(_c_first_cloned_str);
+    _clear_derive_impl_err();
+    msg := _derive_strip_error_prefix(&raw_msg);
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            with_code_carried(
+              format_error_message(
+                tok,
+                `derive on "${type_to_string(target_type)}" failed: ${msg}`
+              ),
+              &impl_code
+            )
+          )
+        )
+      )
+    );
+  });
+  evaled_result := match(impl_out.get_cloned(usize(0)), .Some(e) => e, .None => make_err_expr());
+  result_info := match(
+    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaled_result)),
+    .Some(i) => i,
+    .None => new_expr_info(caller_env, t_unit())
+  );
+  .Ok(expr_info_adopt_env(&result_info))
 });
 // ---------------------------------------------------------------------------
 // call_registered_derive_rule
@@ -402,51 +459,7 @@ call_registered_derive_rule :: (
   // (comptime bindings no longer forced).
   ctx.force_compile_time_bindings = old_force_ct;
   pop_env_frame(caller_env);
-  // Desugar `if(...)` calls in the rule-built impl Expr (quote templates
-  // skip load-time desugaring) so the emitted impl carries `cond` nodes.
-  //
-  // A derive rule's generated `impl(...)` is COMPILER-authored code with no user
-  // to blame, so its evaluation has no business being a swallowing trial.
-  // `evaluate_expression` is the swallowing wrapper — it eats the error
-  // and hands back an error node — which is why `derive(S, Ord(S))` without a
-  // prior `Eq` reported `Variable "S" not found` at S's NEXT use instead of the
-  // unsatisfied `where(Self <: Eq(Rhs))` it actually hit, and why the bare
-  // `derive(Point, Eq)` form (which splices the invalid trait application
-  // `Eq()`) killed the module the same way. Both left `yo check` saying
-  // "evaluator OK".
-  // issues/fixed/derive-ord-without-a-prior-derive-eq-kills-module-evaluation.md
-  // issues/fixed/bare-derive-form-kills-module-eval.md
-  _clear_derive_impl_err();
-  impl_out := ArrayList(AstExpr).new();
-  _derive_eval_guarded(desugar_if_calls(&result_expr), caller_env, ctx, &mut impl_out);
-  if(impl_out.len() == usize(0), {
-    raw_msg := _derive_impl_err_message();
-    impl_code := g_derive_impl_code.with(_c_first_cloned_str);
-    _clear_derive_impl_err();
-    msg := _derive_strip_error_prefix(&raw_msg);
-    return(
-      .Err(
-        dyn(
-          Box.new(
-            with_code_carried(
-              format_error_message(
-                &tok,
-                `derive on "${type_to_string(target_type)}" failed: ${msg}`
-              ),
-              &impl_code
-            )
-          )
-        )
-      )
-    );
-  });
-  evaled_result := match(impl_out.get_cloned(usize(0)), .Some(e) => e, .None => make_err_expr());
-  result_info := match(
-    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaled_result)),
-    .Some(i) => i,
-    .None => new_expr_info(caller_env, t_unit())
-  );
-  .Ok(expr_info_adopt_env(&result_info))
+  .Ok(try(_derive_eval_impl(&result_expr, target_type, &tok, caller_env, ctx)))
 });
 /// `derive(P, Eq)` names a trait constructor without its arguments: `Eq` is a
 /// function from the right-hand type to a trait, and a derive implements the
@@ -482,6 +495,686 @@ _check_derive_trait_constructor_applied :: (
   );
   return(.Err(dyn(Box.new(with_code(&err, E_ARGUMENT_COUNT_MISMATCH)))));
 });
+// ---------------------------------------------------------------------------
+// The builtin derivations (plans/backlog/REMOVE_MACROS.md RM-2; VERDICTS-99)
+//
+// `derive` generates the impl of seven traits itself: `Copy`, `Clone`, `Eq`,
+// `Hash`, `Ord`, `Default` (the prelude's) and `Debug` (`std/fmt`'s). The
+// trait is identified by what its argument names, not by its spelling (D8):
+// `MyClone :: Clone; derive(P, MyClone)` derives `Clone`, and a user trait
+// named `Hash` is not std's. Each generator reads the type's shape through
+// one walker (`_derive_shape_of`) and writes the impl as code the compiler
+// synthesizes (`auto-generated://`, D9): the user's own nodes fill the
+// holes for the target, `generic(...)`, `where(...)` and the trait, and the
+// std names the bodies use are bound under `__yo_derive_*` names, the
+// compiler's namespace, so a user binding cannot capture them.
+//
+// Generation A (D12): std keeps its derive rules for the seed, and
+// `YO_DERIVE_RULES=1` routes the seven through them (the emit-diff
+// baseline). Every other trait still goes through a rule until RM-3.
+// ---------------------------------------------------------------------------
+/// The seven traits `derive` generates (REMOVE_MACROS D7).
+_DeriveTrait :: enum(Copy, Clone, Eq, Hash, Ord, Default, Debug);
+/// One field of a derived struct or of one variant's payload.
+_DeriveField :: struct(name : String, ty : TypeValue);
+/// One enum variant: its name and its payload's fields.
+_DeriveVariant :: struct(name : String, fields : ArrayList(_DeriveField));
+/// A derived type's shape: the one field-and-variant walker every generator
+/// reads (REMOVE_MACROS §3.3), as `Type.get_info` reads it.
+_DeriveShape :: enum(Struct(fields : ArrayList(_DeriveField)), Enum(variants : ArrayList(_DeriveVariant)));
+_derive_fields_of :: (fn(labels : &SharedList(String), types : &SharedList(TypeValue)) -> ArrayList(_DeriveField))({
+  out := ArrayList(_DeriveField).new();
+  (i : usize) = usize(0);
+  while(i < labels.len(), {
+    out.push(
+      _DeriveField(
+        name : match(labels.get_cloned(i), .Some(l) => l, .None => String.new()),
+        ty : match(types.get(i), .Some(t) => t, .None => t_unit())
+      )
+    );
+    i = (i + usize(1));
+  });
+  out
+});
+/// The shape of `ty`, a struct or an enum (`_evaluate_derive_executing` has
+/// rejected every other type).
+_derive_shape_of :: (fn(ty : &TypeValue) -> _DeriveShape)(
+  match(
+    ty,
+    Rc(.EnumT(_, _, variant_names, variant_fields, _, variant_field_labels, _, _, _, _)) => {
+      variants := ArrayList(_DeriveVariant).new();
+      (vi : usize) = usize(0);
+      while(vi < variant_names.len(), {
+        variants.push(
+          _DeriveVariant(
+            name : match(variant_names.get_cloned(vi), .Some(n) => n, .None => String.new()),
+            fields : _derive_fields_of(
+              &match(variant_field_labels.get(vi), .Some(l) => l, .None => no_labels()),
+              &match(variant_fields.get(vi), .Some(f) => f, .None => no_types())
+            )
+          )
+        );
+        vi = (vi + usize(1));
+      });
+      _DeriveShape.Enum(variants)
+    },
+    Rc(.Struct({ field_labels : labels, field_types : types })) => _DeriveShape.Struct(_derive_fields_of(labels, types)),
+    _ => _DeriveShape.Struct(ArrayList(_DeriveField).new())
+  )
+);
+/// A field whose type is a reference (`&T`, `&mut T`; decision 43 step 3),
+/// read off the type's display as the `Clone` rule does: a type-variable
+/// field (`Range(T)`'s `T`) has no other answer.
+_derive_field_is_reference :: (fn(f : &_DeriveField) -> bool)(type_to_string(&f.ty).starts_with(String.from("&")));
+/// `__<prefix>_a, __<prefix>_b`, the payload bindings of one variant arm.
+_derive_bindings :: (fn(prefix : &String, fields : &ArrayList(_DeriveField)) -> String)({
+  parts := ArrayList(String).new();
+  (i : usize) = usize(0);
+  while(i < fields.len(), {
+    parts.push(`__${prefix}_${fields(i).name}`);
+    i = (i + usize(1));
+  });
+  parts.join(", ")
+});
+/// `.V(<lhs bindings>)` for a variant with a payload, `.V` for one without.
+_derive_variant_pattern :: (fn(v : &_DeriveVariant, prefix : &String) -> String)(
+  cond(
+    v.fields.is_empty() => `.${v.name}`,
+    true => `.${v.name}(${_derive_bindings(prefix, &v.fields)})`
+  )
+);
+_derive_clone_members :: (fn(shape : &_DeriveShape) -> String)({
+  body := match(
+    shape,
+    .Struct(fields) => {
+      parts := ArrayList(String).new();
+      (i : usize) = usize(0);
+      while(i < fields.len(), {
+        // A reference field lends the same referent: `&T` is `Copy`, and a
+        // `&mut T` field read through `self : &Self` is a `&` reborrow.
+        parts.push(cond(_derive_field_is_reference(&fields(i)) => `self.${fields(i).name}`, true => `self.${fields(i).name}.clone()`));
+        i = (i + usize(1));
+      });
+      // Through `Self`, never a rendered type name: a display name is not
+      // source for an instantiated generic.
+      `Self(${parts.join(", ")})`
+    },
+    .Enum(variants) => {
+      branches := ArrayList(String).new();
+      (vi : usize) = usize(0);
+      while(vi < variants.len(), {
+        v := variants.index(vi);
+        branches.push(
+          cond(
+            v.fields.is_empty() => `.${v.name} => .${v.name}`,
+            true => {
+              cloned := ArrayList(String).new();
+              (fi : usize) = usize(0);
+              while(fi < v.fields.len(), {
+                cloned.push(cond(_derive_field_is_reference(&v.fields(fi)) => `__v_${v.fields(fi).name}`, true => `__v_${v.fields(fi).name}.clone()`));
+                fi = (fi + usize(1));
+              });
+              `${_derive_variant_pattern(v, &String.from("v"))} => .${v.name}(${cloned.join(", ")})`
+            }
+          )
+        );
+        vi = (vi + usize(1));
+      });
+      `match(self,\n    ${branches.join(",\n    ")}\n  )`
+    }
+  );
+  `clone : (self -> ${body})`
+});
+_derive_eq_members :: (fn(shape : &_DeriveShape) -> String)({
+  body := match(
+    shape,
+    .Struct(fields) => cond(
+      fields.is_empty() => String.from("true"),
+      true => {
+        parts := ArrayList(String).new();
+        (i : usize) = usize(0);
+        while(i < fields.len(), {
+          parts.push(`(lhs.${fields(i).name} == rhs.${fields(i).name})`);
+          i = (i + usize(1));
+        });
+        // One operator: the chain left-associates, as the rule's fold does.
+        parts.join(" && ")
+      }
+    ),
+    .Enum(variants) => {
+      branches := ArrayList(String).new();
+      (vi : usize) = usize(0);
+      while(vi < variants.len(), {
+        v := variants.index(vi);
+        branches.push(
+          cond(
+            v.fields.is_empty() => `.${v.name} => match(rhs, .${v.name} => true, _ => false)`,
+            true => {
+              (cmp : String) = String.new();
+              (fi : usize) = usize(0);
+              while(fi < v.fields.len(), {
+                part := `(__lhs_${v.fields(fi).name} == __rhs_${v.fields(fi).name})`;
+                cmp = cond((fi == usize(0)) => part, true => `(${cmp} && ${part})`);
+                fi = (fi + usize(1));
+              });
+              `${_derive_variant_pattern(v, &String.from("lhs"))} => match(rhs, ${_derive_variant_pattern(v, &String.from("rhs"))} => ${cmp}, _ => false)`
+            }
+          )
+        );
+        vi = (vi + usize(1));
+      });
+      `match(lhs,\n    ${branches.join(",\n    ")}\n  )`
+    }
+  );
+  `(==) : ((lhs, rhs) -> ${body}),\n(!=) : ((lhs, rhs) -> not(lhs.* == rhs.*))`
+});
+_derive_hash_members :: (fn(shape : &_DeriveShape) -> String)({
+  body := match(
+    shape,
+    .Struct(fields) => cond(
+      fields.is_empty() => String.from("{ (); }"),
+      true => {
+        stmts := String.new();
+        (i : usize) = usize(0);
+        while(i < fields.len(), {
+          stmts.push_str(`\n    self.${fields(i).name}.hash(hasher);`.as_str());
+          i = (i + usize(1));
+        });
+        `{${stmts}\n  }`
+      }
+    ),
+    // The variant's index, then its fields: prefix-free because every field
+    // type's own `Hash` is.
+    .Enum(variants) => {
+      branches := ArrayList(String).new();
+      (vi : usize) = usize(0);
+      while(vi < variants.len(), {
+        v := variants.index(vi);
+        branches.push(
+          cond(
+            v.fields.is_empty() => `.${v.name} => hasher.write_u64(u64(${vi.to_string()}))`,
+            true => {
+              stmts := `hasher.write_u64(u64(${vi.to_string()}));`;
+              (fi : usize) = usize(0);
+              while(fi < v.fields.len(), {
+                stmts.push_str(` __v_${v.fields(fi).name}.hash(hasher);`.as_str());
+                fi = (fi + usize(1));
+              });
+              `${_derive_variant_pattern(v, &String.from("v"))} => { ${stmts} }`
+            }
+          )
+        );
+        vi = (vi + usize(1));
+      });
+      `{ match(self,\n    ${branches.join(",\n    ")}\n  ); }`
+    }
+  );
+  `hash : (fn(generic(H : Type), self : &Self, hasher : &mut H, where(H <: __yo_derive_Hasher)) -> unit)(${body})`
+});
+/// The lexicographic `cmp` over `n` operand pairs, each one's own `cmp`
+/// (`Ord`'s total order, so a float field orders the whole value totally).
+_derive_ord_cmp_chain :: (fn(lhs : &ArrayList(String), rhs : &ArrayList(String)) -> String)({
+  (acc : String) = String.new();
+  (k : usize) = usize(0);
+  n := lhs.len();
+  while(k < n, {
+    i := ((n - k) - usize(1));
+    one := `${lhs(i)}.cmp(${rhs(i)})`;
+    acc = cond(acc.is_empty() => one, true => `match(${one}, .Equal => ${acc}, __o => __o)`);
+    k = (k + usize(1));
+  });
+  acc
+});
+/// One `Ord` operator's body over operand pairs: `op` is `<`, `<=`, `>`,
+/// `>=` or `cmp`. `indent` is the arms' indentation.
+_derive_ord_fields_body :: (fn(lhs : &ArrayList(String), rhs : &ArrayList(String), op : &String, indent : &String) -> String)(
+  cond(
+    (op.* == "cmp") => _derive_ord_cmp_chain(lhs, rhs),
+    (lhs.len() == usize(1)) => `(${lhs(usize(0))} ${op} ${rhs(usize(0))})`,
+    true => {
+      branches := ArrayList(String).new();
+      (i : usize) = usize(0);
+      while(i < lhs.len(), {
+        branches.push(
+          cond(
+            (i == (lhs.len() - usize(1))) => `true => (${lhs(i)} ${op} ${rhs(i)})`,
+            true => `(${lhs(i)} != ${rhs(i)}) => (${lhs(i)} ${op} ${rhs(i)})`
+          )
+        );
+        i = (i + usize(1));
+      });
+      sep := `,\n${indent}  `;
+      `cond(\n${indent}  ${branches.join(sep)}\n${indent})`
+    }
+  )
+);
+/// One `Ord` operator's `match` over an enum's variants. Two different
+/// variants compare by declaration order; `cmp` spells that as an `Ordering`.
+_derive_ord_enum_op :: (fn(variants : &ArrayList(_DeriveVariant), op : &String, eq_val : &String) -> String)({
+  other := cond(
+    (op.* == "cmp") => String.from("cond((i32(lhs) < i32(rhs)) => __yo_derive_Ordering.Less, true => __yo_derive_Ordering.Greater)"),
+    true => `(i32(lhs) ${op} i32(rhs))`
+  );
+  branches := ArrayList(String).new();
+  (vi : usize) = usize(0);
+  while(vi < variants.len(), {
+    v := variants.index(vi);
+    branches.push(
+      cond(
+        v.fields.is_empty() => `.${v.name} => match(rhs, .${v.name} => ${eq_val}, _ => ${other})`,
+        true => {
+          lhs := ArrayList(String).new();
+          rhs := ArrayList(String).new();
+          (fi : usize) = usize(0);
+          while(fi < v.fields.len(), {
+            lhs.push(`__lhs_${v.fields(fi).name}`);
+            rhs.push(`__rhs_${v.fields(fi).name}`);
+            fi = (fi + usize(1));
+          });
+          `${_derive_variant_pattern(v, &String.from("lhs"))} => match(rhs, ${_derive_variant_pattern(v, &String.from("rhs"))} => ${_derive_ord_fields_body(&lhs, &rhs, op, &String.from("      "))}, _ => ${other})`
+        }
+      )
+    );
+    vi = (vi + usize(1));
+  });
+  `match(lhs,\n      ${branches.join(",\n      ")}\n    )`
+});
+_derive_ord_members :: (fn(shape : &_DeriveShape) -> String)({
+  ops := ArrayList(String).new();
+  match(
+    shape,
+    .Struct(fields) => cond(
+      fields.is_empty() => {
+        ops.push(String.from("false"));
+        ops.push(String.from("true"));
+        ops.push(String.from("false"));
+        ops.push(String.from("true"));
+        ops.push(String.from("__yo_derive_Ordering.Equal"));
+      },
+      true => {
+        lhs := ArrayList(String).new();
+        rhs := ArrayList(String).new();
+        cmp_rhs := ArrayList(String).new();
+        (i : usize) = usize(0);
+        while(i < fields.len(), {
+          lhs.push(`lhs.${fields(i).name}`);
+          rhs.push(`rhs.${fields(i).name}`);
+          cmp_rhs.push(`&rhs.${fields(i).name}`);
+          i = (i + usize(1));
+        });
+        ops.push(_derive_ord_fields_body(&lhs, &rhs, &String.from("<"), &String.from("    ")));
+        ops.push(_derive_ord_fields_body(&lhs, &rhs, &String.from("<="), &String.from("    ")));
+        ops.push(_derive_ord_fields_body(&lhs, &rhs, &String.from(">"), &String.from("    ")));
+        ops.push(_derive_ord_fields_body(&lhs, &rhs, &String.from(">="), &String.from("    ")));
+        ops.push(_derive_ord_cmp_chain(&lhs, &cmp_rhs));
+      }
+    ),
+    .Enum(variants) => {
+      ops.push(_derive_ord_enum_op(variants, &String.from("<"), &String.from("false")));
+      ops.push(_derive_ord_enum_op(variants, &String.from("<="), &String.from("true")));
+      ops.push(_derive_ord_enum_op(variants, &String.from(">"), &String.from("false")));
+      ops.push(_derive_ord_enum_op(variants, &String.from(">="), &String.from("true")));
+      ops.push(_derive_ord_enum_op(variants, &String.from("cmp"), &String.from("__yo_derive_Ordering.Equal")));
+    }
+  );
+  `(<) : ((lhs, rhs) -> ${ops(usize(0))}),\n(<=) : ((lhs, rhs) -> ${ops(usize(1))}),\n(>) : ((lhs, rhs) -> ${ops(usize(2))}),\n(>=) : ((lhs, rhs) -> ${ops(usize(3))}),\ncmp : ((lhs, rhs) -> ${ops(usize(4))})`
+});
+/// Every field takes its own type's default. The field's type is named by
+/// indexing the struct's own field list, never by rendering it: a display
+/// name is not source for an instantiated generic.
+_derive_default_members :: (fn(fields : &ArrayList(_DeriveField)) -> String)({
+  parts := ArrayList(String).new();
+  (i : usize) = usize(0);
+  while(i < fields.len(), {
+    parts.push(`${fields(i).name} : (Type.get_struct_fields(Self).get(${i.to_string()}).field_type <: __yo_derive_Default).default()`);
+    i = (i + usize(1));
+  });
+  `default : (() -> Self(${parts.join(", ")}))`
+});
+/// `TypeName(field1, field2, …)` for a struct, `TypeName.Variant(…)` for an
+/// enum, each field written through its own `Debug`. The body names no free
+/// identifier: it calls methods (`f.write_str`, each field's `debug_fmt`),
+/// resolved by type. `__yo_fr` holds the frame the fields are written under
+/// (an empty spec, so `${x:>20?}` pads the whole render).
+_derive_debug_members :: (fn(shape : &_DeriveShape, type_name : &String) -> String)({
+  body := match(
+    shape,
+    .Struct(fields) => cond(
+      fields.is_empty() => `f.write_str("${type_name}()")`,
+      true => {
+        out := `{ __yo_fr := f.spec_begin(""); f.write_str("${type_name}(");`;
+        (i : usize) = usize(0);
+        while(i < fields.len(), {
+          if(i > usize(0), {
+            out.push_str(" f.write_str(\", \");");
+          });
+          out.push_str(` self.${fields(i).name}.debug_fmt(f);`.as_str());
+          i = (i + usize(1));
+        });
+        out.push_str(" f.write_str(\")\"); f.spec_end(__yo_fr) }");
+        out
+      }
+    ),
+    .Enum(variants) => {
+      branches := ArrayList(String).new();
+      (vi : usize) = usize(0);
+      while(vi < variants.len(), {
+        v := variants.index(vi);
+        branches.push(
+          cond(
+            v.fields.is_empty() => `.${v.name} => f.write_str("${type_name}.${v.name}")`,
+            true => {
+              out := `{ __yo_fr := f.spec_begin(""); f.write_str("${type_name}.${v.name}(");`;
+              (fi : usize) = usize(0);
+              while(fi < v.fields.len(), {
+                if(fi > usize(0), {
+                  out.push_str(" f.write_str(\", \");");
+                });
+                out.push_str(` __v_${v.fields(fi).name}.debug_fmt(f);`.as_str());
+                fi = (fi + usize(1));
+              });
+              out.push_str(" f.write_str(\")\"); f.spec_end(__yo_fr) }");
+              `${_derive_variant_pattern(v, &String.from("v"))} => ${out}`
+            }
+          )
+        );
+        vi = (vi + usize(1));
+      });
+      `match(self,\n    ${branches.join(",\n    ")}\n  )`
+    }
+  );
+  `debug_fmt : ((self, f) -> ${body})`
+});
+/// The impl's members for `trait`, or the reason it has none.
+_derive_members :: (fn(trait : _DeriveTrait, shape : &_DeriveShape, target_type : &TypeValue) -> Result(String, String))(
+  match(
+    trait,
+    .Copy => .Ok(String.new()),
+    .Clone => .Ok(_derive_clone_members(shape)),
+    .Eq => .Ok(_derive_eq_members(shape)),
+    .Hash => .Ok(_derive_hash_members(shape)),
+    .Ord => .Ok(_derive_ord_members(shape)),
+    // An enum has no canonical default variant: Rust needs `#[default]` to
+    // pick one, and guessing the first would be a silent choice.
+    .Default => match(
+      shape,
+      .Struct(fields) => .Ok(_derive_default_members(fields)),
+      .Enum(_) => .Err(String.from("`Default` derives for a struct only: an enum has no canonical default variant. Write the impl, `impl(E, Default(default : (() -> E.Variant)))`."))
+    ),
+    .Debug => .Ok(_derive_debug_members(shape, &type_to_string(target_type)))
+  )
+);
+/// The std names a generated body uses, each bound under its hidden
+/// `__yo_derive_<name>` name (D9): `Ord`'s `Ordering`, `Hash`'s `Hasher`
+/// bound, `Default`'s per-field `Default` bound.
+_derive_std_names :: (fn(trait : _DeriveTrait) -> ArrayList(String))({
+  names := ArrayList(String).new();
+  match(
+    trait,
+    .Ord => names.push(String.from("Ordering")),
+    .Hash => names.push(String.from("Hasher")),
+    .Default => names.push(String.from("Default")),
+    _ => ()
+  );
+  names
+});
+/// The prelude's environment: the cached one, or `env` itself while the
+/// std prelude is being evaluated (it imports nothing, so nothing else runs
+/// before it is cached).
+_derive_prelude_env :: (fn(env : &Environment, ctx : &EvalContext) -> Option(Environment))(
+  match(
+    flip_prelude_env(),
+    .Some(pe) => Option(Environment).Some(pe),
+    .None => {
+      mp := env.module_path().*.clone();
+      cond(
+        (is_std_module_path(&mp, &ctx.std_path) && canonical_module_path(&mp).ends_with(String.from("/prelude.yo"))) => Option(Environment).Some(Rc.clone(env)),
+        true => Option(Environment).None
+      )
+    }
+  )
+);
+/// The value `name` is bound to in `env`, if any.
+_derive_bound_value :: (fn(env : &Environment, name : &String) -> Option(EvalValue))(
+  match(get_variables_from_env(env, name).last_cloned(), .Some(v) => v.*.value().get(usize(0)), .None => Option(EvalValue).None)
+);
+/// Bind every std name `trait`'s body uses under its hidden name in `env`,
+/// valued from the prelude's own binding.
+_derive_bind_std_names :: (fn(trait : _DeriveTrait, env : &Environment, ctx : &EvalContext, tok : &Token) -> Result(unit, AnyError))({
+  names := _derive_std_names(trait);
+  (i : usize) = usize(0);
+  while(i < names.len(), {
+    hidden := `__yo_derive_${names(i)}`;
+    if(get_variables_from_env(env, &hidden).is_empty(), {
+      prelude_var := match(
+        _derive_prelude_env(env, ctx),
+        .Some(pe) => get_variables_from_env(&pe, &names(i)).last_cloned(),
+        .None => Option(Variable).None
+      );
+      match(
+        prelude_var,
+        .Some(v) => match(
+          v.*.value().get(usize(0)),
+          .Some(val) => add_comptime_var(env, &hidden, &variable_value_type(&v), &val),
+          .None => return(.Err(dyn(Box.new(format_error_message(tok, `derive: the prelude's \`${names(i)}\` has no value here`)))))
+        ),
+        .None => return(.Err(dyn(Box.new(format_error_message(tok, `derive: the prelude's \`${names(i)}\` is not bound here`)))))
+      );
+    });
+    i = (i + usize(1));
+  });
+  .Ok(())
+});
+/// `name` is bound in the prelude to the trait whose id is `trait_id`.
+_derive_is_prelude_trait :: (fn(prelude_env : &Option(Environment), name : &String, trait_id : &String) -> bool)(
+  match(
+    prelude_env,
+    .Some(pe) => match(_derive_bound_value(pe, name), .Some(Rc(.TypeVal(Rc(.TraitT({ id : ref_id }))))) => (ref_id.* == trait_id.*), _ => false),
+    .None => false
+  )
+);
+/// `name` is bound in the prelude to the trait constructor whose function id
+/// is `fid` (`Eq`, `Ord`).
+_derive_is_prelude_ctor :: (fn(prelude_env : &Option(Environment), name : &String, fid : &String) -> bool)(
+  match(
+    prelude_env,
+    .Some(pe) => match(_derive_bound_value(pe, name), .Some(Rc(.FuncVal(ref_fvd, _))) => (ref_fvd.*.*.func_id == fid.*), _ => false),
+    .None => false
+  )
+);
+/// Which of the seven `trait_arg` names, by identity (D8): its head is
+/// evaluated in the caller's scope, and the value must be the prelude's own
+/// trait (`TraitT` id) or trait constructor (`Eq`, `Ord`: the function's
+/// id), or a trait std's `fmt/display.yo` declares as `Debug`.
+_derive_trait_of :: (fn(key : &String, env : &Environment, ctx : &mut EvalContext) -> Option(_DeriveTrait))({
+  head_value := match(
+    generate_expr_from_code(key),
+    .Ok(head) => match(
+      evaluate_expression_raw(&head, env, ctx),
+      .Ok(evaluated) => match(expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated)), .Some(info) => info.value(), .None => Option(EvalValue).None),
+      .Err(_) => Option(EvalValue).None
+    ),
+    .Err(_) => Option(EvalValue).None
+  );
+  prelude_env := _derive_prelude_env(env, ctx);
+  match(
+    head_value,
+    .Some(Rc(.TypeVal(Rc(.TraitT({ name : trait_name, id : trait_id }))))) => cond(
+      _derive_is_prelude_trait(&prelude_env, &String.from("Copy"), trait_id) => Option(_DeriveTrait).Some(.Copy),
+      _derive_is_prelude_trait(&prelude_env, &String.from("Clone"), trait_id) => Option(_DeriveTrait).Some(.Clone),
+      _derive_is_prelude_trait(&prelude_env, &String.from("Hash"), trait_id) => Option(_DeriveTrait).Some(.Hash),
+      _derive_is_prelude_trait(&prelude_env, &String.from("Default"), trait_id) => Option(_DeriveTrait).Some(.Default),
+      ((trait_name.* == "Debug") && _derive_is_std_fmt_trait(trait_id, &prelude_env)) => Option(_DeriveTrait).Some(.Debug),
+      true => Option(_DeriveTrait).None
+    ),
+    .Some(Rc(.FuncVal(fvd, _))) => cond(
+      _derive_is_prelude_ctor(&prelude_env, &String.from("Eq"), &fvd.*.*.func_id) => Option(_DeriveTrait).Some(.Eq),
+      _derive_is_prelude_ctor(&prelude_env, &String.from("Ord"), &fvd.*.*.func_id) => Option(_DeriveTrait).Some(.Ord),
+      true => Option(_DeriveTrait).None
+    ),
+    _ => Option(_DeriveTrait).None
+  )
+});
+/// The trait id `trait_id` was minted by std's `fmt/display.yo`, the
+/// prelude's sibling directory `fmt/`.
+_derive_is_std_fmt_trait :: (fn(trait_id : &String, prelude_env : &Option(Environment)) -> bool)(
+  match(
+    prelude_env,
+    .Some(pe) => match(
+      stable_type_id_owner(trait_id),
+      .Some(owner) => (owner == `${canonical_module_dir(&pe.module_path().*)}/fmt/display.yo`),
+      .None => false
+    ),
+    .None => false
+  )
+);
+/// `template` with every atom named in `holes` replaced by the matching
+/// node of `fills`, which keeps its own nodes. Every other node keeps its id
+/// (a one-expression block shares its tail's id, and the evaluator and
+/// codegen read one record for the two).
+_derive_fill_holes :: (fn(template : &AstExpr, holes : &ArrayList(String), fills : &ArrayList(AstExpr)) -> AstExpr)(
+  match(
+    template,
+    Rc(.Atom(_, tok)) => {
+      (hi : usize) = usize(0);
+      while(hi < holes.len(), {
+        if(tok.*.*.value.* == holes(hi).*, {
+          return(Rc.clone(fills(hi)));
+        });
+        hi = (hi + usize(1));
+      });
+      Rc.clone(template.*)
+    },
+    Rc(.FnCall(id, f, Rc(args), infix, tok)) => {
+      new_args := ArrayList(AstExpr).new();
+      (i : usize) = usize(0);
+      while(i < args.len(), {
+        a := Rc.clone(args(i));
+        new_args.push(recur(&a, holes, fills));
+        i = (i + usize(1));
+      });
+      Rc.new(AstExprNode.FnCall(id.*, recur(&f.*, holes, fills), Rc.new(new_args), infix.*, Rc.clone(tok.*)))
+    }
+  )
+);
+/// The trait node the impl applies: the user's trait argument as written for
+/// `Eq(P)` and `Ord(P)`, and for the other five the trait itself (the
+/// callee of a `Clone()` the user wrote with parentheses).
+_derive_trait_node :: (fn(trait : _DeriveTrait, trait_arg : &AstExpr) -> AstExpr)(
+  match(
+    trait,
+    .Eq => Rc.clone(trait_arg.*),
+    .Ord => Rc.clone(trait_arg.*),
+    _ => match(trait_arg, Rc(.FnCall(_, f, _, _, _)) => Rc.clone(f.*), Rc(.Atom(_, _)) => Rc.clone(trait_arg.*))
+  )
+);
+/// Generate and evaluate `trait`'s impl for `target_type` (the builtin half
+/// of `process_trait_arg`).
+_derive_builtin :: (
+  fn(
+    trait : _DeriveTrait,
+    trait_arg_expr : &AstExpr,
+    target_type : &TypeValue,
+    target_type_expr : &AstExpr,
+    forall_arg_opt : &Option(AstExpr),
+    where_arg_opt : &Option(AstExpr),
+    env : &Environment,
+    ctx : &mut EvalContext
+  ) -> Result(Environment, AnyError)
+)({
+  tok := ast_expr_token(trait_arg_expr);
+  members := match(
+    _derive_members(trait, &_derive_shape_of(target_type), target_type),
+    .Ok(m) => m,
+    .Err(why) => return(.Err(dyn(Box.new(format_error_message(&tok, `derive on "${type_to_string(target_type)}": ${why}`)))))
+  );
+  try(_derive_bind_std_names(trait, env, ctx, &tok));
+  holes := ArrayList(String).new();
+  fills := ArrayList(AstExpr).new();
+  holes.push(String.from("__yo_derive_target"));
+  fills.push(Rc.clone(target_type_expr.*));
+  holes.push(String.from("__yo_derive_trait"));
+  fills.push(_derive_trait_node(trait, trait_arg_expr));
+  // A `where` without a `generic` is not part of the impl, as the rules'
+  // `make_impl` has it.
+  head := match(
+    forall_arg_opt,
+    .Some(g) => {
+      holes.push(String.from("__yo_derive_generic"));
+      fills.push(Rc.clone(g.*));
+      match(
+        where_arg_opt,
+        .Some(w) => {
+          holes.push(String.from("__yo_derive_where"));
+          fills.push(Rc.clone(w.*));
+          String.from("__yo_derive_generic, __yo_derive_target, __yo_derive_where")
+        },
+        .None => String.from("__yo_derive_generic, __yo_derive_target")
+      )
+    },
+    .None => String.from("__yo_derive_target")
+  );
+  template := try(generate_expr_from_code(&`impl(${head}, __yo_derive_trait(${members}))`));
+  .Ok(try(_derive_eval_impl(&_derive_fill_holes(&template, &holes, &fills), target_type, &tok, env, ctx)))
+});
+/// D15 (REMOVE_MACROS; RF2_USER_DERIVE M-h): a derived impl reads, and for
+/// `Clone` builds, every field, so a `derive` of a struct with a
+/// `_`-private field written outside its declaring module (and that
+/// module's same-directory siblings) is E0405 at the `derive`, naming the
+/// field, before any derivation runs.
+_check_derive_field_privacy :: (fn(target_type : &TypeValue, target_type_expr : &AstExpr, derive_tok : &Token) -> Result(unit, AnyError))(
+  match(
+    target_type,
+    Rc(.Struct({ id : sid, field_labels : labels, is_source_namespace : sns })) => {
+      if(sns.*, {
+        return(.Ok(()));
+      });
+      decl := type_decl_module(sid);
+      (i : usize) = usize(0);
+      while(i < labels.len(), {
+        label := labels(i).clone();
+        if(private_member_blocked(&label, &decl, &derive_tok.*.*.module_path.*), {
+          ty_str := type_to_string(target_type);
+          return(
+            .Err(
+              dyn(
+                Box.new(
+                  with_code(
+                    format_error_message(
+                      ast_expr_token(target_type_expr),
+                      `derive: field "${label}" of ${ty_str} is private to its declaring module, and a derived impl reads every field. Write the derive in the module that declares ${ty_str}, or in a sibling in its directory.`
+                    ),
+                    E_PRIVATE_MEMBER
+                  )
+                )
+              )
+            )
+          );
+        });
+        i = (i + usize(1));
+      });
+      .Ok(())
+    },
+    _ => .Ok(())
+  )
+);
+/// `YO_DERIVE_RULES=1` (Generation A, REMOVE_MACROS D12): the seven derive
+/// through std's rules instead of the builtin, the baseline of the emit-diff.
+/// RM-3 deletes the rules and this knob.
+_derive_rules_knob :: (fn() -> bool)(debug_knob(String.from("YO_DERIVE_RULES")).is_some());
+/// `key` spells one of the seven builtin traits.
+_derive_is_builtin_spelling :: (fn(key : &String) -> bool)(
+  (key.* == "Copy") || (key.* == "Clone") || (key.* == "Eq") || (key.* == "Hash") || (key.* == "Ord") || (key.* == "Default") || (key.* == "Debug")
+);
+/// `trait_arg` names `Copy`: by identity, or by spelling when it is not one of
+/// the seven builtin traits (a rule's key).
+_derive_arg_is_copy :: (fn(trait_arg : &AstExpr, env : &Environment, ctx : &mut EvalContext) -> bool)(
+  match(
+    extract_derive_key(trait_arg),
+    .Some(k) => match(_derive_trait_of(&k, env, ctx), .Some(.Copy) => true, .Some(_) => false, .None => (k == "Copy")),
+    .None => false
+  )
+);
 // ---------------------------------------------------------------------------
 // process_trait_arg
 //
@@ -520,6 +1213,35 @@ process_trait_arg :: (
       )
     }
   );
+  // One of the seven: the builtin derivation, unless the Generation A knob
+  // routes it through std's rule.
+  if(!_derive_rules_knob(), {
+    match(
+      _derive_trait_of(&key, env, ctx),
+      .Some(trait) => {
+        // A bare trait constructor (`derive(P, Eq)`): name the trait it
+        // builds at the user's site.
+        try(_check_derive_trait_constructor_applied(trait_arg_expr, &key, target_type_expr, env));
+        return(.Ok(try(_derive_builtin(trait, trait_arg_expr, target_type, target_type_expr, forall_arg_opt, where_arg_opt, env, ctx))));
+      },
+      // A trait of the user's own spelled like one of the seven is not
+      // std's (D8), and std's rule for that spelling must not run on it.
+      .None => if(_derive_is_builtin_spelling(&key) && !get_variables_from_env(env, &key).is_empty() && _derive_prelude_env(env, ctx).is_some(), {
+        return(
+          .Err(
+            dyn(
+              Box.new(
+                format_error_message(
+                  &tok,
+                  `derive: \`${key}\` here is not std's \`${key}\` trait. \`derive\` generates the impls of seven std traits, \`Copy\`, \`Clone\`, \`Eq\`, \`Hash\`, \`Ord\`, \`Default\` and \`Debug\`; for any other trait, write the \`impl\`.`
+                )
+              )
+            )
+          )
+        );
+      })
+    );
+  });
   // Look up the registered derive rule.
   rule_opt := get_derive_rule(&key);
   derive_rule_val := match(
@@ -898,6 +1620,7 @@ _evaluate_derive_executing :: (
       );
     }
   );
+  try(_check_derive_field_privacy(&target_type, &target_type_expr, &tok));
   arg_idx = (arg_idx + usize(1));
   // Check for optional where(...) after target type (only when generic is present).
   is_where_post := match(
@@ -941,7 +1664,7 @@ _evaluate_derive_executing :: (
   while(arg_idx < n_args, {
     trait_arg := match(args.get_cloned(arg_idx), .Some(a) => a, .None => make_err_expr());
     cond(
-      match(extract_derive_key(&trait_arg), .Some(k) => (k == "Copy"), .None => false) => copy_args.push(trait_arg),
+      _derive_arg_is_copy(&trait_arg, &result_env, ctx) => copy_args.push(trait_arg),
       true => trait_args.push(trait_arg)
     );
     arg_idx = (arg_idx + usize(1));

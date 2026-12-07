@@ -88,7 +88,7 @@ export(main);
 
 ```yo
 { assert } :: import("std/assert");
-{ Display, Debug, Formatter } :: import("std/fmt"); // Debug's derive rule is here
+{ Display, Debug, Formatter } :: import("std/fmt"); // derive builds std's Debug too
 { String } :: import("std/string");
 
 Point :: struct(x : i32, y : i32);
