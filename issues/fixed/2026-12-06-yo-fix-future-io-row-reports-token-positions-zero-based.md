@@ -4,9 +4,12 @@
 
 Filed 2026-12-06 by lane v85-e6b (ERRORS_AS_VALUES E-6b), which added the two
 reports (`1cd734e82`, `802d043eb`) and saw their positions while recording
-their cli cases. **Status: OPEN.** The coordinator assigned the fix to the lane
-`v0285/fixeav-tool` (round B), together with
-`issues/2026-12-06-yo-fix-errors-as-values-emits-the-future-io-row-forms-e-6b-retires.md`.
+their cli cases. **Status: FIXED (2026-12-06).** Fixed in the v85-fixeav lane
+(branch `v0285/fixeav-tool`): the two report lines print the 1-based row and
+column, and the two cli cases' `stdout_keep_match` starts at the file name so
+their goldens pin the positions. The coordinator had assigned this fix
+together with the sibling issue about `yo fix --errors-as-values` emitting the
+forms E-6b retires (that one is E-4d's, which retires the tool it names).
 
 ## Reproducer
 
@@ -72,13 +75,19 @@ column 1); every other report adds one before printing them.
 
 ## Fix
 
-Add `usize(1)` to the four.
+`src/fix-future-io-row.yo`'s two report lines add one to the row and column
+before printing them (`u32(1)` — the fields are `u32`; the pattern is
+`src/env.yo`'s `(token.row + u32(1))`), so the unreached-arm report prints
+`main.yo:16:15` for the method call's `.` and the failed-trial report prints
+`main.yo:13:1` for the `test`, matching the 1-based positions of every other
+`fix:` line (`src/main.yo`'s `(lit.row + usize(1))`, the tool's own
+`_fr_row_of`).
 
-## Test
+## Verification
 
-The two cli cases keep only the message after the position (`opts`:
-`stdout_keep_match` starts at "the trial evaluation of test" and at "an
-`await` inside an arm"), so their goldens pass before and after the fix. With
-the fix, start each case's `stdout_keep_match` at the position, so that the
-golden pins `main.yo:13:1` and `main.yo:16:15`: recorded before the fix the
-same golden would pin `12:0` and `15:14`.
+The two cli cases' `opts` `stdout_keep_match` now starts at the file name, so
+their goldens pin the positions: `main.yo:13:1` and `main.yo:16:15`. With the
+0-based prints the first alternative of each pattern matches nothing and the
+kept stdout loses its report line, so the recorded golden fails. Both cases
+also had no goldens at all before this fix (only `cmd`/`fixture`/`opts`): they
+are recorded with the fix.
