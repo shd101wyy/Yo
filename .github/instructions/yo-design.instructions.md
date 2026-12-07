@@ -634,6 +634,16 @@ return(.Err(dyn(Box.new(format_error_message(ast_expr_token(&operand), `${sig}: 
 try(_d3_judge_local_borrows(pending, Option(ParamMutationMask).Some(all_mask), call, ctx));
 ```
 
+### A `try` as the value of an arm drops a moved local twice (the v0.2.84 seed)
+
+Until the seed that builds the tree carries the fix of
+`issues/2026-12-06-a-try-in-a-cond-arm-drops-a-local-twice-when-a-sibling-arm-moves-it.md` (open at E-4d),
+`src/` must not write `try(…)` as the VALUE of a `cond`/`match` arm while a sibling arm moves a local of
+the enclosing function: the error path then drops that local twice (heap corruption; `parse_primary`
+SIGSEGVed on every parse error through a group). Clone instead of moving in the sibling arm, or bind the
+`try` by a statement (`v := try(…)`). A scan of the emitted `yo.c` finds it: a drop glue (`static inline
+void yo_id_N(T* __yo_v_self)`) called twice on one lvalue before one `return`.
+
 ### Function-type re-evaluation during impl specialization
 
 Generic-impl specialization (`src/evaluator/values/impl.yo`; older docs call the pass `reEvaluateFunctionType`) re-evaluates a function type's parameter/return type expressions with concrete substitutions. It must preserve:

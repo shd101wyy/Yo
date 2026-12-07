@@ -3,15 +3,17 @@
 **Severity:** S1 — memory unsafety in generated code: on the error path of a `try` that is the value of
 a `cond`/`match` arm, the compiler emits two drops of a local that another arm of the same `cond` moves.
 The 27-line program below passes `yo check`, compiles with rc 0 and aborts when run (glibc:
-`tcache_thread_shutdown(): unaligned tcache chunk detected`, rc 134, 5 of 5 runs under both
-allocators; under `--sanitize address`: heap-use-after-free in `__yo_decr_rc`). In the compiler it is
+`tcache_thread_shutdown(): unaligned tcache chunk detected`, rc 134, 5 of 5 runs with
+`--allocator system` and 5 of 5 with the default; under `--sanitize address`: heap-use-after-free in
+`__yo_decr_rc`). In the compiler it is
 the path of every parse error through a `(`, `[`, `{` or template group: a stage-1 binary built from
 the first E-4d tree answered `yo check main.yo` on an unclosed `{` with rc 139.
 
 - Filed: 2026-12-06 by lane v85-e4d (ERRORS_AS_VALUES E-4d). Reproduced with the v0.2.84 seed, so it
   predates E-4d; `try` is what E-4 uses for every failure, which is how it reached the parser. The
-  compiler this tree builds has it too: the stage-1 binary of `b2210dac9` compiles the reproducer to
-  the same two drops (ASan: heap-use-after-free). Status: open.
+  compiler this tree builds has it too: the stage-1 binary of `b2210dac9` (E-4c-2's tip, with this
+  tree's `--std-path`) compiles the reproducer to the same two drops (ASan: heap-use-after-free). Status:
+  open.
 - E-4d works around it at its two parser sites by cloning instead of moving (`parse_primary` and
   `parse_primary_end`); the codegen is not changed there.
 
@@ -105,6 +107,12 @@ by the drop node's id, and the two drops are two nodes; the `already` set in
 `generate_pending_deferred_drops` only holds the return expression's own
 `deferred_drop_expressions()`. Which of the two emissions is the wrong one is not settled here.
 
+Two observations for whoever fixes it. The first drop is emitted BEFORE the `return`'s pending drops
+(the line order above), so it is not the arm block's final flush after a `return` that
+`issues/fixed/2026-12-04-a-match-arm-block-ending-in-return-drops-its-bindings-twice.md` removed; and
+the trace shows one flush of the carrier `.Ok(try(g(kind)))`, which accounts for the drop after the
+arm's value on the normal path. No traced flush writes the first line.
+
 ## Controls (the same seed, each with one drop before the `return` and no ASan report)
 
 1. No arm moves `tok` (the `keep(tok)` arm clones instead): clean.
@@ -123,12 +131,14 @@ A scan of an emitted `yo.c` for a drop glue called twice on one lvalue before on
 (`static inline void yo_id_N(T* __yo_v_self)` definitions and their column-0 calls):
 
 - v0.2.84, the reproducer: 1 site.
-- The compiler built from `33dd35a9b` (E-4c-2's tip, before E-4d): 13 sites in 6 functions. Four are
+- The compiler built from `b2210dac9` (E-4c-2's tip, before E-4d): 13 sites in 6 functions. Four are
   this shape, in code E-4b and E-4c converted: `src/doc-command.yo` (`full`, the directory walk at
   line 159: `.Directory => try(recur(&full, files, io))` beside `files.push(full)`, two functions) and
   `src/context-command.yo` (`value`, the option parse at line 292, two returns). The other nine are
-  older forms the scan cannot tell apart (a local listed twice under one comment, a temp dropped on
-  both sides of one); none is known to fail: `yo context --doc` answers its usage error with rc 2.
+  older and sit in the `if (__yo_effect_escaped)` blocks after a call, the unwind propagation only a
+  `throw` reaches and `src/` has none after E-4d (a local listed twice under one comment; a `String`
+  temp dropped on both sides of one). None of the thirteen is known to fail: `yo context --doc` answers
+  its usage error with rc 2.
 - The first E-4d tree (`9e9f2b2e8`): 19 sites — those 13 and 6 in `parse_primary` (4) and
   `parse_primary_end` (2). After the workaround: 0 in `src/parser.yo` emitted alone (6 before).
 
