@@ -23,7 +23,6 @@ import("std/fmt");
   deleted_mode_spelling_error,
   BK_FN,
   BK_UNSAFE_FN,
-  BK_CTL,
   BK_FN_TRAIT,
   BK_FN_ONCE_TRAIT,
   BK_FN_MUT_TRAIT,
@@ -112,7 +111,6 @@ import("std/fmt");
   BF_SET_ADD,
   BF_SET_CONTAINS,
   BF_RUNTIME,
-  BF_UNWIND,
   BF_RECUR,
   BF_DOT,
   BF_COMPTIME_ASSERT,
@@ -265,7 +263,6 @@ _is_deleted_borrow_word :: (fn(e : &AstExpr, with_imm : bool) -> bool)(
 { evaluate_match } :: import("./match.yo");
 { evaluate_property_access } :: import("./property-access.yo");
 { evaluate_begin_expression } :: import("./begin.yo");
-{ evaluate_unwind } :: import("./unwind.yo");
 { evaluate_import } :: import("./import.yo");
 { evaluate_implements } :: import("./implements.yo");
 { evaluate_typeof } :: import("./typeof.yo");
@@ -691,8 +688,7 @@ _evaluate_expression :: (
               ast_expr_is_fn_call(&arg0) &&
                 (
                   ast_expr_is_fn_call_of(&arg0, BK_FN, .None) ||
-                    ast_expr_is_fn_call_of(&arg0, BK_UNSAFE_FN, .None) ||
-                      ast_expr_is_fn_call_of(&arg0, BK_CTL, .None)
+                    ast_expr_is_fn_call_of(&arg0, BK_UNSAFE_FN, .None)
                 )
             ) => {
               is_unsafe := ast_expr_is_fn_call_of(&arg0, BK_UNSAFE_FN, .None);
@@ -1100,8 +1096,6 @@ _evaluate_expression :: (
             ((__dk_len == usize(2)) && ast_expr_is_fn_call_of(expr, BK_OP_OR, .None))
         ) =>
           .Ok(try(evaluate_and_or(expr, env, ctx))),
-        ((__dk_len == usize(6)) && ast_expr_is_fn_call_of(expr, BF_UNWIND, .None)) =>
-          .Ok(try(evaluate_unwind(expr, env, ctx))),
         ((__dk_len == usize(7)) && ast_expr_is_fn_call_of(expr, BF_CONSUME, .None)) =>
           .Ok(try(evaluate_consume(expr, env, ctx))),
         ((__dk_len == usize(3)) && ast_expr_is_fn_call_of(expr, BF_TRY, .None)) =>
@@ -1350,9 +1344,7 @@ _evaluate_expression_wrapper :: (
       // check lives in note_def_time_swallow (flowability.yo), which keeps this
       // arm a straight-line call. NOTE the old reason given here — "a BRANCH
       // in a capture-free handler miscompiles" — is STALE (the handler is gone);
-      // see the corrected note on note_def_time_swallow. The real defect was the
-      // unwind emitter raising __yo_effect_escaped before evaluating the
-      // argument, fixed 2026-08-07.
+      // see the corrected note on note_def_time_swallow.
       note_def_time_swallow(&err);
       // Record the cause for `format_eval_failure`: without this the
       // caller sees only a missing ExprInfo and reports a generic

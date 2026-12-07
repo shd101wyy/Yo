@@ -1073,16 +1073,16 @@ registry_entries :: (fn() -> ArrayList(Explain))({
   out.push(
     _mk_explain(
       E_SPAWN_SCOPED_IN_HANDLER_BODY,
-      "`io.spawn_scoped` in a handler body",
-      "`io.spawn_scoped` 位于处理器体中",
-      "`io.spawn_scoped` is called in an `io.async` body that takes a handler bundle or catches an unwind.",
-      "在接收处理器包或捕获 unwind 的 `io.async` 体中调用了 `io.spawn_scoped`。",
-      "An unwind through a frame leaves it without walking it, so the scoped child's handle would be dropped without the wait that keeps the child from writing into memory the frame borrowed. So a scoped child starts only from an `io.async` body whose row is exactly `Io` and that catches no unwind. Start the child from such a body, and call it from the one that needs the handlers.",
-      "unwind 穿过一个帧时不会遍历它，作用域子任务的句柄会在没有等待的情况下被丢弃，而正是这次等待阻止子任务写入该帧借出的内存。因此作用域子任务只能从行恰好为 `Io`、且不捕获 unwind 的 `io.async` 体中启动。请从这样的体中启动子任务，再由需要处理器的体去调用它。",
+      "`io.spawn_scoped` in a body whose row is not `Io`",
+      "`io.spawn_scoped` 位于行不是 `Io` 的体中",
+      "`io.spawn_scoped` is called in an `io.async` body whose row is not exactly `Io` (it takes a bundle of capabilities).",
+      "在行不恰好是 `Io`（接收能力包）的 `io.async` 体中调用了 `io.spawn_scoped`。",
+      "A scoped child is placed in the frame of the body that starts it, and only a body whose row is exactly `Io` is lowered to such a frame; any other row is still a heap cell. Start the child from a body whose row is `Io`, and call that body from the one that needs the bundle.",
+      "作用域子任务放在启动它的体的帧中，而只有行恰好为 `Io` 的体会被降低为这样的帧；其他行仍是堆单元。请从行为 `Io` 的体中启动子任务，再由需要能力包的体去调用它。",
       "Tell :: (fn(x : i32) -> i32);\nTellCtx :: struct(io : Io, tell : Tell);\none :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));\ntells :: (fn(io : Io) -> Impl(Future(i32, TellCtx)))(\n  io.async((ctx : TellCtx) => {\n    h := ctx.io.spawn_scoped(one(ctx.io));\n    match(ctx.io.await(h.join(ctx.io)), .Some(v) => ctx.tell(v), .None => i32(0))\n  })\n);\n",
       "import(\"std/async\");\none :: (fn(io : Io) -> Impl(Future(i32)))(io.async((io : Io) => i32(1)));\nscoped :: (fn(io : Io) -> Impl(Future(i32)))(\n  io.async((io : Io) => {\n    h := io.spawn_scoped(one(io));\n    match(io.await(h.join(io)), .Some(v) => v, .None => i32(0))\n  })\n);\n",
-      "The body's row is `Io` and it catches no unwind, so its frame is walked on every exit.",
-      "该体的行是 `Io` 且不捕获 unwind，因此它的帧在每个出口都会被遍历。"
+      "The body's row is `Io`, so the child is placed in its frame.",
+      "该体的行是 `Io`，因此子任务放在它的帧中。"
     )
   );
   out.push(

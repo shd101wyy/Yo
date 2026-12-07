@@ -112,7 +112,6 @@ pragma(Pragma.AllowUnsafe);
 { comptime_numeric_slot_type } :: import("../values/integer.yo");
 { evaluate_expression_raw } :: import("./expr.yo");
 { evaluate_binding, set_defer_generic_fn_type_check } :: import("./binding.yo");
-{ all_paths_unwind } :: import("../../expr-traversal.yo");
 {
   reject_dyn_place_by_value,
   require_expr_not_consumed,
@@ -3228,43 +3227,26 @@ Bound type: ${type_to_string(&variable_value_type(&mcb_v))}`
       try(binding_require_mut(&variable, &d1_lhs_tok, &String.from("assign to"), ctx));
     });
   });
-  // Deferred generic-fn-type check: reject a
-  // runtime variable with a GENERIC function type unless the bound lambda's
-  // body provably ALWAYS unwinds — such a ctl handler never delivers its
-  // generic'd return through the C fn pointer, so the ABI mismatch the rule
-  // guards against is moot (the `Exception { throw : ctl(generic(ResumeType),
-  // …) }` shape as a local binding; async_await "unwind in async closure").
+  // A runtime variable with a GENERIC function type is rejected: a generic
+  // function must be known at compile time to be monomorphized.
   if(!variable.*.is_compile_time_only() && (is_function_type(&variable_value_type(&variable)) && is_function_type_generic(&variable_value_type(&variable))), {
-    (dgc_proven : bool) = false;
-    match(
-      rhs_info.value(),
-      .Some(Rc(.FuncVal(dgc_fvd, _))) => {
-        dgc_proven = all_paths_unwind(&dgc_fvd.*.body);
-      },
-      .Some(_) => (),
-      .None => ()
-    );
-    if(!dgc_proven, {
-      dgc_ty_str := type_to_string(&variable_value_type(&variable));
-      return(
-        .Err(
-          dyn(
-            Box.new(
-              format_error_message(
-                ast_expr_token(&lhs_resolved),
-                `Runtime variables with generic function types are not allowed:
+    dgc_ty_str := type_to_string(&variable_value_type(&variable));
+    return(
+      .Err(
+        dyn(
+          Box.new(
+            format_error_message(
+              ast_expr_token(&lhs_resolved),
+              `Runtime variables with generic function types are not allowed:
 ${dgc_ty_str}
 
 Generic functions must be compile-time known to enable monomorphization. Consider using:
-comptime(${variable_name}) : ${dgc_ty_str}
-
-(Carve-out: a ctl handler whose body always unwinds is accepted automatically; the analysis did not see an all-paths-unwind body.)`
-              )
+comptime(${variable_name}) : ${dgc_ty_str}`
             )
           )
         )
-      );
-    });
+      )
+    );
   });
   env_adopt(&env, &rhs_info.env());
   // Slice-flowability at the assignment boundary. When

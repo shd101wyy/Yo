@@ -26,7 +26,6 @@ pragma(Pragma.AllowUnsafe);
   BK_BREAK,
   BK_WHILE,
   BF_DROP,
-  BF_UNWIND,
   BK_ASSIGN,
   BK_INIT_ASSIGN,
   BK_CONST,
@@ -35,7 +34,6 @@ pragma(Pragma.AllowUnsafe);
   BK_MATCH,
   BK_COLON,
   BK_FN,
-  BK_CTL,
   BK_UNSAFE_FN,
   BK_FN_TRAIT,
   BK_FN_ONCE_TRAIT,
@@ -60,8 +58,6 @@ pragma(Pragma.AllowUnsafe);
   expr_info_is_compile_time_only_assignment,
   expr_info_macro_expansion,
   lookup_macro_expansion,
-  expr_info_consumed_variable_drop_expressions,
-  expr_info_set_consumed_variable_drop_expressions,
   expr_info_set_capture_type,
   expr_info_set_comptime_ref,
   expr_info_set_early_return_only_deferred_drop_expressions,
@@ -90,7 +86,6 @@ pragma(Pragma.AllowUnsafe);
 { type_to_string } :: import("../../types/string.yo");
 { is_flowable_expr, flow_options_default, FlowOptions }
 :: import("../../types/flowability.yo");
-{ throw_unwind_type_mismatch, UNWIND_WITHOUT_ENCLOSING_FN } :: import("./unwind.yo");
 { type_representation_contains_raw_ptr, type_needs_drop, type_requires_explicit_copy, type_is_second_class, is_future_value_type, type_carries_origin, type_holds_scoped_handle } :: import("../../types/utils.yo");
 { is_temp_variable_name, is_any_temp_variable_name, debug_knob } :: import("../../utils.yo");
 { eprintln } :: import("std/fmt");
@@ -195,7 +190,7 @@ _expansion_of :: (fn(e : &AstExpr, ei : &ExprInfo) -> Option(AstExpr))(
     .None => lookup_macro_expansion(ast_expr_id(e))
   )
 );
-/// Verify that a control-flow keyword (`return`, `break`, `continue`, `unwind`)
+/// Verify that a control-flow keyword (`return`, `break`, `continue`)
 /// appears only as the last expression in a begin block (or as the second-to-
 /// last when the last is a unit-value `()`).
 ///
@@ -662,7 +657,7 @@ _is_function_boundary_for_early_drop :: (fn(expr : &AstExpr, _ctx : &EvalContext
   // (a new C function boundary) — match-arm `=>` never reach this predicate because
   // the walker handles cond/match arms separately (recursing into their branch
   // PARTS, not the arm node). So treat any arrow as a boundary and STOP: an
-  // enclosing block's early-return drop must never attach to a `return`/`unwind`
+  // enclosing block's early-return drop must never attach to a `return`
   // inside a nested function body (a different C function scope → undeclared temp).
   // Broader than an is_anon/FuncVal check, but sound here: those
   // markers are set only after closure specialization, LATER than this def-time walk, so a
@@ -683,7 +678,7 @@ _is_function_boundary_for_early_drop :: (fn(expr : &AstExpr, _ctx : &EvalContext
 /// `fn(...)`, `ctl(...)`, `unsafe_fn(...)`, `Fn(...)`, `FnOnce(...)` or
 /// `FnMut(...)`: the head of a function signature.
 _is_fn_signature_head :: (fn(e : &AstExpr) -> bool)(
-  ast_expr_is_fn_call_of(e, BK_FN, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_CTL, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_UNSAFE_FN, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_FN_TRAIT, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_FN_ONCE_TRAIT, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_FN_MUT_TRAIT, Option(usize).None)
+  ast_expr_is_fn_call_of(e, BK_FN, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_UNSAFE_FN, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_FN_TRAIT, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_FN_ONCE_TRAIT, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_FN_MUT_TRAIT, Option(usize).None)
 );
 /// A signature with a result type, `fn(...) -> R`: it parses as an `->` infix
 /// call whose left operand is the signature head, so the callee of a function
@@ -705,7 +700,7 @@ _UnjoinedExit :: struct(v : Variable, exit : AstExpr);
 derive(_UnjoinedExit, Clone);
 (g_unjoined_exits : RefCell(ArrayList(_UnjoinedExit))) = RefCell(ArrayList(_UnjoinedExit)).new(ArrayList(_UnjoinedExit).new());
 /// If `variable` is still initialized at `cleanup_point` on the `expr`
-/// return/unwind path, and its init is at-or-before that point which is strictly
+/// return path, and its init is at-or-before that point which is strictly
 /// before its consumption on that path (`consumed`; `.None` when no move lies
 /// ahead of it on the path, see `_m3_consumed_for_arm`), attach `drop_expr`
 /// to `expr`'s early_return_only_deferred_drop_expressions.
@@ -753,18 +748,6 @@ _attach_if_cleanup_needs_drop :: (fn(expr : &AstExpr, cleanup_point : &Token, va
     }
   );
 });
-/// Add `drop` (of `v`, consumed in the block) to the block's effect-escape
-/// drops, unless `v` holds a scoped task's handle: only the abort walk drops
-/// one (the AFA-4c ruling, rule 4), and no effect escape leaves a frame that
-/// holds one, because `io.spawn_scoped` is written only in a body whose row is
-/// `Io` and that catches no unwind (D5). Codegen rejects a handle's drop
-/// (`generate_drop`), so recording it made every block nested in such a body
-/// that bound a handle an internal error.
-_push_escape_drop :: (fn(drops : &mut ArrayList(AstExpr), v : &Variable, drop : &AstExpr) -> unit)(
-  if(!type_holds_scoped_handle(&variable_value_type(v)), {
-    drops.push(Rc.clone(drop.*));
-  })
-);
 /// Report the first exit `_attach_if_cleanup_needs_drop` found since the
 /// last flush (D3), and forget the rest.
 _flush_unjoined_exits :: (fn(ctx : &EvalContext) -> Result(unit, AnyError))({
@@ -775,7 +758,7 @@ _flush_unjoined_exits :: (fn(ctx : &EvalContext) -> Result(unit, AnyError))({
   match(xs.get_cloned(usize(0)), .Some(u) => try(reject_unjoined_scoped_handle(&u.v, &scoped_handle_exit_phrase(&u.exit), ast_expr_token(&u.exit), ctx)), .None => ());
   .Ok(())
 });
-/// Recursively attach `drop_expr` (for `variable`) to every return/unwind in
+/// Recursively attach `drop_expr` (for `variable`) to every return in
 /// `expr` where the variable is live-but-not-yet-consumed.
 _attach_early_return_only_drop_to_returns :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : &AstExpr, ctx : &EvalContext) -> unit)(
   if(variable.*.*.consumed_at_token().is_some(), _m3_attach_to_returns(expr, variable, drop_expr, &variable.*.*.consumed_at_token(), ctx), ())
@@ -785,7 +768,7 @@ _attach_early_return_only_drop_to_returns :: (fn(expr : &AstExpr, variable : &Va
 _m3_attach_to_returns :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : &AstExpr, consumed : &Option(Token), ctx : &EvalContext) -> unit)({
   init_tok := match(variable.*.*.initialized_at_token(), .Some(t) => t, .None => return(()));
   if(ast_expr_is_atom(expr), {
-    if((ast_expr_is_atom_of(expr, BK_RETURN) || ast_expr_is_atom_of(expr, BF_UNWIND)) && !variable_moved_at_cleanup_point(variable, ast_expr_token(expr), true), {
+    if(ast_expr_is_atom_of(expr, BK_RETURN) && !variable_moved_at_cleanup_point(variable, ast_expr_token(expr), true), {
       _attach_if_cleanup_needs_drop(expr, ast_expr_token(expr), variable, drop_expr, &init_tok, consumed, ctx);
     });
     return(());
@@ -793,7 +776,7 @@ _m3_attach_to_returns :: (fn(expr : &AstExpr, variable : &Variable, drop_expr : 
   match(
     expr,
     Rc(.FnCall(_, func, Rc(args), _, _)) => {
-      if(ast_expr_is_fn_call_of(expr, BK_RETURN, Option(usize).None) || ast_expr_is_fn_call_of(expr, BF_UNWIND, Option(usize).None), {
+      if(ast_expr_is_fn_call_of(expr, BK_RETURN, Option(usize).None), {
         // `consumed_at_token` is the variable's LAST move. A move the flow log
         // undid — made earlier inside the arm this return sits in, e.g. by the
         // return's own `sink(b)` — already released the value on this path,
@@ -1049,7 +1032,7 @@ _ICScan :: struct(
   /// A read after the site: the copy is a real copy.
   later : bool,
   /// Every path through the site has ended within the scanned region: it
-  /// left the function (`return`, `unwind`, `panic`), left or restarted the
+  /// left the function (`return`, `panic`), left or restarted the
   /// innermost loop (`break`, `continue`), so nothing after it in the region
   /// reads the copied value.
   done : bool,
@@ -1250,7 +1233,7 @@ _ic_scan :: (fn(e : &AstExpr, v : &Variable, site : &ImplicitCopyPending, acc : 
       });
       // Leaving the function: nothing after a `return` on a path through
       // the site runs.
-      is_exit := (ast_expr_is_fn_call_of(e, BK_RETURN, Option(usize).None) || ast_expr_is_fn_call_of(e, BF_UNWIND, Option(usize).None) || ast_expr_is_fn_call_of(e, "panic", Option(usize).None));
+      is_exit := (ast_expr_is_fn_call_of(e, BK_RETURN, Option(usize).None) || ast_expr_is_fn_call_of(e, "panic", Option(usize).None));
       is_while := ast_expr_is_fn_call_of(e, BK_WHILE, Option(usize).None);
       // Any other call scans its callee and arguments into `acc` itself.
       if(!(is_while || is_exit), {
@@ -1444,7 +1427,7 @@ _schedule_scope_end_drops :: (
   // contains either:
   //  (a) a field/index-write assignment (`x.f = …`, `x(i) = …` — a non-atom assign
   //      LHS): the dup-on-reassign balance isn't ported (M2), so dropping would UAF.
-  //  (b) a control-flow EXIT (`return`/`unwind`/`break`/`continue`): no
+  //  (b) a control-flow EXIT (`return`/`break`/`continue`): no
   //      init-position-filtered early-return drops existed yet (pre-M3),
   //      and the returned value's temp isn't excluded as moved-out (consume — M2),
   //      so scheduling drops on a control-flow block crashes codegen when it emits a
@@ -1679,7 +1662,7 @@ _variant_local_hint :: (
 /// future"), else `.None`: bindings (`:=`, `=`, `::`) bind the value, and a
 /// statement the compiler generated from a string (`auto-generated://`) is no
 /// user's discard.
-/// Does every path through `e` leave it (`return`, `unwind`, `break`,
+/// Does every path through `e` leave it (`return`, `break`,
 /// `continue`)? Such a statement produces no value, so it drops nothing, even
 /// though its type is the type of what it returns: a `cond` whose every arm
 /// is `return(Result(...).Err(v))` types as a `Result`.
@@ -1688,7 +1671,7 @@ _stmt_always_exits :: (fn(e : &AstExpr) -> bool)(
     e,
     Rc(.Atom(_, tok)) => ((tok.*.*.value.* == BK_BREAK) || (tok.*.*.value.* == "continue")),
     Rc(.FnCall(_, _, Rc(args), _, _)) => cond(
-      (ast_expr_is_fn_call_of(e, BK_RETURN, .None) || ast_expr_is_fn_call_of(e, BF_UNWIND, .None)) => true,
+      ast_expr_is_fn_call_of(e, BK_RETURN, .None) => true,
       (ast_expr_is_fn_call_of(e, BK_BREAK, .None) || ast_expr_is_fn_call_of(e, "continue", .None)) => true,
       ast_expr_is_fn_call_of(e, BK_BEGIN, .None) => {
         // `{ a; return(x); }` parses with a trailing `tuple()` after the last
@@ -1983,9 +1966,8 @@ _evaluate_begin_expression_impl :: (
     );
     is_break_atom := (ast_expr_is_atom(&expr_to_eval) && ast_expr_is_atom_of(&expr_to_eval, "break"));
     is_continue_atom := (ast_expr_is_atom(&expr_to_eval) && ast_expr_is_atom_of(&expr_to_eval, "continue"));
-    is_escape_call := ast_expr_is_fn_call_of(&expr_to_eval, BF_UNWIND, .None);
     // An exit: an entry GEN'd before it may leave on it (cluster 4's kill).
-    if(is_return_expr || is_break_atom || is_continue_atom || is_escape_call, {
+    if(is_return_expr || is_break_atom || is_continue_atom, {
       local_borrow_flow_note_exit();
     });
     cond(
@@ -2349,123 +2331,6 @@ _evaluate_begin_expression_impl :: (
         expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&expr_to_eval), &out);
         last_expr = expr_to_eval;
         done = true;
-      },
-      // -------------------------------------------------------------------
-      // unwind(val)
-      // -------------------------------------------------------------------
-      is_escape_call => {
-        try(_check_keyword_position(&expr_to_eval, loop_i, n_args, &begin_args, String.from("unwind")));
-        if(!ctx.enclosing_function_return_type.is_some(), {
-          return(
-            .Err(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    ast_expr_token(&expr_to_eval),
-                    String.from(UNWIND_WITHOUT_ENCLOSING_FN)
-                  )
-                )
-              )
-            )
-          );
-        });
-        return_expr = Option(AstExpr).Some(Rc.clone(expr_to_eval));
-        esc_n_args := match(
-          Rc.clone(expr_to_eval),
-          Rc(.FnCall(_, _, Rc(esc_args0), _, _)) => esc_args0.len(),
-          Rc(.Atom(_, _)) => usize(0)
-        );
-        // At most one argument.
-        if(esc_n_args > usize(1), {
-          return(
-            .Err(
-              dyn(
-                Box.new(
-                  format_error_message(
-                    ast_expr_token(&expr_to_eval),
-                    String.from("The \"unwind\" keyword accepts at most one argument.")
-                  )
-                )
-              )
-            )
-          );
-        });
-        enclosing_ret := match(
-          &ctx.enclosing_function_return_type,
-          .Some(t) => Rc.clone(t),
-          .None => Rc.new(TypeValueNode.Unit)
-        );
-        // Zero-arg `unwind()` — unwind with unit:
-        // type-check unit against the enclosing return type, stamp a
-        // unit-typed ExprInfo carrying the Unwind control flow, and stop the
-        // block. The with-arg path below fed a make_err_expr() into
-        // evaluation here, so `unwind();` never stamped and codegen emitted
-        // "// Failed to transpile unwind();" — the handler then fell
-        // through instead of exiting (tests/algebraic-effects.test.yo
-        // "Test zero-arg unwind exits unit function", the file's one
-        // genuinely failing test).
-        if(esc_n_args == usize(0), {
-          if(!is_some_type(&enclosing_ret) && !are_types_compatible(Rc.new(TypeValueNode.Unit), &enclosing_ret), {
-            try(throw_unwind_type_mismatch(ast_expr_token(&expr_to_eval), &enclosing_ret, Rc.new(TypeValueNode.Unit), ctx));
-          });
-          out_esc0 := new_expr_info(&env, Rc.new(TypeValueNode.Unit));
-          out_esc0.set_control_flow(Option(ControlFlowFlags).Some(control_flow_of(.Unwind)));
-          expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&expr_to_eval), &out_esc0);
-          last_expr = expr_to_eval;
-          done = true;
-        }, {
-          esc_arg := match(
-            Rc.clone(expr_to_eval),
-            Rc(.FnCall(_, _, Rc(args), _, _)) => match(args.get_cloned(usize(0)), .Some(a) => a, .None => make_err_expr()),
-            Rc(.Atom(_, _)) => make_err_expr()
-          );
-          // Propagate the enclosing function's return type as the expected type.
-          old_expected := ctx.expected_type.clone();
-          ctx.expected_type = Option(ExpectedTypeCtx).Some(
-            ExpectedTypeCtx(ty : Rc.clone(enclosing_ret), env : Rc.clone(env))
-          );
-          evaluated_esc_arg := try(evaluate_expression_raw(&esc_arg, &env, ctx));
-          ctx.expected_type = old_expected.clone();
-          esc_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_esc_arg));
-          if(esc_info_opt.is_none(), {
-            return(
-              .Err(
-                dyn(
-                  Box.new(
-                    format_error_message(
-                      ast_expr_token(&esc_arg),
-                      String.from("Unwind expression is not evaluated correctly.")
-                    )
-                  )
-                )
-              )
-            );
-          });
-          esc_info := match(esc_info_opt, .Some(ei) => Rc.clone(ei), .None => new_expr_info(&env, Rc.new(TypeValueNode.Unit)));
-          // Type-check unwind value against the enclosing return type.
-          // Skip when the enclosing return type is an unresolved SomeType.
-          esc_compat := are_types_compatible(&esc_info.ty(), &enclosing_ret);
-          if(!is_some_type(&enclosing_ret) && !esc_compat, {
-            try(throw_unwind_type_mismatch(ast_expr_token(&esc_arg), &enclosing_ret, &esc_info.ty(), ctx));
-          });
-          attach_temp_variable_to_expr(&evaluated_esc_arg, true, ctx);
-          // Same as `return`: adopt the argument's frame list into this
-          // block's own env object, so the pop at the block's end leaves the
-          // caller's env without this block's frame.
-          match(
-            expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&evaluated_esc_arg)),
-            .Some(ei) => env_adopt(&env, &ei.env()),
-            .None => ()
-          );
-          out := new_expr_info(&env, &esc_info.ty());
-          out.set_value(esc_info.value());
-          out.set_control_flow(Option(ControlFlowFlags).Some(control_flow_of(.Unwind)));
-          out.set_path_collection(esc_info.path_collection());
-          out.set_variable_name(esc_info.variable_name());
-          expr_info_table_set(&ctx.expr_info_table, ast_expr_id(&expr_to_eval), &out);
-          last_expr = expr_to_eval;
-          done = true;
-        });
       },
       // -------------------------------------------------------------------
       // Normal expression evaluation
@@ -2857,14 +2722,6 @@ _evaluate_begin_expression_impl :: (
       _ => ()
     );
   });
-  // Escape-path drops for this frame's CONSUMED owning locals, filled by the
-  // M3 driver below (and, for the function-body begin, the parameters-frame
-  // pass) and stamped into the begin ExprInfo's
-  // `consumed_variable_drop_expressions` — the channel codegen's
-  // `__yo_effect_escaped` checks read via
-  // `generate_consumed_var_drops_for_escape`, position-gated to escape points
-  // BEFORE the consumption.
-  (consumed_escape_drops : ArrayList(AstExpr)) = ArrayList(AstExpr).new();
   rv_info_opt := expr_info_table_get(&ctx.expr_info_table, ast_expr_id(&return_value_expr));
   rv_name_opt := match(
     &rv_info_opt,
@@ -3055,9 +2912,9 @@ _evaluate_begin_expression_impl :: (
             .None => ()
           );
           // The CONSUMED captures (a move on some paths) still need a drop on
-          // an exit that precedes the move: an early `return` or an effect
-          // escape — the parameters' treatment below, for the frame the body
-          // owns the same way.
+          // an exit that precedes the move: an early `return` — the
+          // parameters' treatment below, for the frame the body owns the
+          // same way.
           (cci : usize) = usize(0);
           while(cci < cap_fr.variables_len(), {
             match(
@@ -3065,7 +2922,6 @@ _evaluate_begin_expression_impl :: (
               .Some(cv) => if(cv.*.consumed_at_token().is_some() && cv.*.is_owning_the_rc_value() && _variable_can_need_drop_ignoring_consumed(&cv), {
                 c_drop := try(evaluate_expression_raw(try(synthesized_drop_expr(&cv.*.name)), &env, ctx));
                 mark_fnonce_capture_drop(ast_expr_id(&c_drop));
-                _push_escape_drop(&mut consumed_escape_drops, &cv, &c_drop);
                 (cdai : usize) = usize(0);
                 while(cdai < begin_args.len(), {
                   match(begin_args.get_cloned(cdai), .Some(carg) => _attach_early_return_only_drop_to_returns(&carg, &cv, &c_drop, ctx), .None => ());
@@ -3083,19 +2939,12 @@ _evaluate_begin_expression_impl :: (
     });
   });
   // M3 driver: attach early-return-only `__yo_drop`s for CONSUMED (moved-out) owning
-  // locals to each return/unwind preceding consumption, and to each
+  // locals to each return preceding consumption, and to each
   // break/continue that leaves this block before it. Runs
   // before pop_frame. Consumed vars are disjoint from the scope-end drop set.
-  // The SAME evaluated drops also feed `consumed_escape_drops`: an effect
-  // escape (`__yo_effect_escaped`) is a third exit kind neither the scope-end
-  // scheduler (e5 skips consumed vars) nor the return/unwind nodes cover —
-  // the frame returns a dummy that owns nothing, so a consumed local's count
-  // is released by nobody. Codegen's escape checks emit them position-gated
-  // (only at escape points BEFORE the consumption — see
-  // `generate_consumed_var_drops_for_escape`'s moved-before-cleanup gate).
   // A local or parameter of code the compiler parsed from a string
   // (`auto-generated://`: a `derive_rule` body built with `.to_expr()`) is
-  // eligible like a written one. The attach walk and the escape gate order
+  // eligible like a written one. The attach walk orders
   // tokens within ONE stream and decline when the exit and the consumption
   // cannot be ordered, so they need no module-path exemption. One used to
   // sit here, and every early exit of a derive-generated body skipped the drop
@@ -3133,7 +2982,6 @@ _evaluate_begin_expression_impl :: (
             if(eligible && init_ok, {
               drop_expr := try(synthesized_drop_expr(&ev.*.name));
               evaluated := try(evaluate_expression_raw(&drop_expr, &env, ctx));
-              _push_escape_drop(&mut consumed_escape_drops, &ev, &evaluated);
               _m3_note_arg_move_region_in(&begin_args, &ev, ctx);
               (dai : usize) = usize(0);
               ev_init := match(ev.*.initialized_at_token(), .Some(it) => it, .None => Rc.clone(begin_tok));
@@ -3158,13 +3006,11 @@ _evaluate_begin_expression_impl :: (
     },
     .None => ()
   );
-  // The FUNCTION-BODY begin block also collects escape drops for CONSUMED
-  // parameters (one level down, the parameters frame) — an `own(name) : T`
-  // param whose count the body moved out (returned, stored into an inout
-  // field, passed on to another own-arg callee) is released by nobody on an
-  // escape: the callee's dummy result owns nothing and the caller transferred
-  // the count in. Unconsumed own params ride the scope-end list (the params
-  // pass above); these are the consumed complement, mirroring the M3 driver's
+  // The FUNCTION-BODY begin block also attaches early-exit drops for
+  // CONSUMED parameters (one level down, the parameters frame): a by-value
+  // parameter the body moved out is released by nobody on an exit before
+  // the move. Unconsumed parameters ride the scope-end list (the params pass
+  // above); these are the consumed complement, mirroring the M3 driver's
   // eligible set.
   if(is_evaluating_function_body_begin_block && (env.frames_len() >= usize(2)), {
     match(
@@ -3179,7 +3025,6 @@ _evaluate_begin_expression_impl :: (
               if(p_eligible, {
                 p_drop_expr := try(synthesized_drop_expr(&pev.*.name));
                 p_evaluated := try(evaluate_expression_raw(&p_drop_expr, &env, ctx));
-                _push_escape_drop(&mut consumed_escape_drops, &pev, &p_evaluated);
                 _m3_note_arg_move_region_in(&begin_args, &pev, ctx);
                 // An early `return` that precedes the parameter's move must
                 // release it too, as the M3 driver above does for locals: the
@@ -3370,28 +3215,6 @@ _evaluate_begin_expression_impl :: (
       scope_end_drops
     )
   );
-  // Stamp the escape-path drops collected by the M3 driver (and the params
-  // pass) above. Concat AFTER anything a shared-id clone carried (mirroring
-  // `deferred_drop_expressions` above) so neither channel is lost.
-  if(consumed_escape_drops.len() > usize(0), {
-    (escape_drop_list : ArrayList(AstExpr)) = match(
-      expr_info_consumed_variable_drop_expressions(&out_info),
-      .Some(existing_escape_drops) => existing_escape_drops,
-      .None => ArrayList(AstExpr).new()
-    );
-    (dcd_i : usize) = usize(0);
-    while(dcd_i < consumed_escape_drops.len(), {
-      match(
-        consumed_escape_drops.get_cloned(dcd_i),
-        .Some(dcd) => {
-          escape_drop_list.push(dcd);
-        },
-        .None => ()
-      );
-      dcd_i = (dcd_i + usize(1));
-    });
-    expr_info_set_consumed_variable_drop_expressions(&out_info, Option(ArrayList(AstExpr)).Some(escape_drop_list));
-  });
   out_info.set_value(cond(has_runtime_side_effects => Option(EvalValue).None, true => last_info.value()));
   out_info.set_control_flow(last_info.control_flow());
   expr_info_set_comptime_ref(&out_info, expr_info_comptime_ref(&last_info));
@@ -3435,8 +3258,8 @@ _evaluate_begin_expression_impl :: (
 export(is_unit_value_expression);
 export(evaluate_begin_expression);
 /// A binding a consuming `match` arm owns (plans/reference/VALUES_AND_OWNERSHIP.md
-/// decision 26) that the arm's body moved: a `return`, `unwind`, effect
-/// escape, `break` or `continue` before the move still drops it, as the M3
+/// decision 26) that the arm's body moved: a `return`, `break` or
+/// `continue` before the move still drops it, as the M3
 /// driver above does for a block's own consumed locals. The binding lives in the arm's frame, not in
 /// the body block's, so the block's driver never sees it.
 attach_consumed_binding_exit_drops :: (fn(body : &AstExpr, v : &Variable, env : &Environment, ctx : &mut EvalContext) -> Result(unit, AnyError))({
@@ -3447,15 +3270,6 @@ attach_consumed_binding_exit_drops :: (fn(body : &AstExpr, v : &Variable, env : 
   _attach_early_return_only_drop_to_returns(body, v, &evaluated, ctx);
   _attach_consumed_drop_to_loop_exits(body, v, &evaluated, ctx);
   try(_flush_unjoined_exits(ctx));
-  match(
-    expr_info_table_get(&ctx.expr_info_table, ast_expr_id(body)),
-    .Some(bi) => {
-      escape_drops := match(expr_info_consumed_variable_drop_expressions(&bi), .Some(l) => l, .None => ArrayList(AstExpr).new());
-      escape_drops.push(evaluated);
-      expr_info_set_consumed_variable_drop_expressions(&bi, Option(ArrayList(AstExpr)).Some(escape_drops));
-    },
-    .None => ()
-  );
   .Ok(())
 });
 export(attach_consumed_binding_exit_drops);

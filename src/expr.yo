@@ -136,7 +136,6 @@ BF_SLICE_FROM_RAW_PARTS :: "__yo_slice_from_raw_parts";
 BF_TYPE_OF :: "type_of";
 BF_TYPE_ID :: "type_id";
 BF_RUNTIME :: "runtime";
-BF_UNWIND :: "unwind";
 BF_RECUR :: "recur";
 BF_DOT :: ".";
 // Core builtins
@@ -463,7 +462,6 @@ BK_WHERE :: "where"; // `where(T <: Trait)` clause
 BK_DUCK :: "duck";
 BK_FN :: "fn";
 BK_UNSAFE_FN :: "unsafe_fn";
-BK_CTL :: "ctl"; // Control-function type — parallel to `fn`, may contain `unwind`
 BK_FN_TRAIT :: "Fn";
 /// The call-once closure trait (plans/reference/VALUES_AND_OWNERSHIP.md decision 37):
 /// its call consumes the closure.
@@ -625,7 +623,6 @@ builtin_call_head_names :: (fn() -> ArrayList(String))({
   names.push(String.from(BF_COMPTIME_TOML_PARSE));
   names.push(String.from(BF_ASM));
   names.push(String.from(BF_GLOBAL_ASM));
-  names.push(String.from(BF_UNWIND));
   names.push(String.from(BF_CONSUME));
   names.push(String.from(BF_TRY));
   names.push(String.from(BK_QUOTE));
@@ -1128,7 +1125,7 @@ ast_expr_to_string :: (fn(e : &AstExpr) -> String)(
   )
 );
 export(AstExpr, AstExprNode, ExprId, BK_TUPLE, BK_TUPLE_TYPE, BK_ARRAY, BK_SLICE, BK_ARRAY_VAL, BK_BEGIN, BK_IMPORT, BK_ANON_STRUCT, BK_EXPORT);
-export(BF_RUNTIME, BF_UNWIND, BF_RECUR, BF_DOT);
+export(BF_RUNTIME, BF_RECUR, BF_DOT);
 export(BF_SIZE_OF, BF_ALIGN_OF, BF_SIZE_OF_VAL, BF_ALIGN_OF_VAL, BF_UNSIZE, BF_SLICE_LEN, BF_SLICE_PTR, BF_SLICE_FROM_RAW_PARTS, BF_TYPE_OF, BF_TYPE_ID, BF_ADDR_OF, BK_MUT, BK_IMM, BK_BORROW_MUT);
 export(BK_COMPTIME, BK_GIVEN, BK_GENERIC, BK_COLON, BK_ASSIGN, BK_INIT_ASSIGN, BK_CONST, BK_COND, BK_MATCH, BK_THREAD_LOCAL);
 export(BK_WHILE, BK_RETURN, BK_BREAK, BK_TEST);
@@ -1172,7 +1169,7 @@ AtomRoles :: struct(
 /// labels (struct literals, labelled arguments, `impl` methods, `struct` /
 /// `enum` field declarations).
 _is_declaring_callee :: (fn(callee : &String) -> bool)(
-  (callee.* == "fn") || (callee.* == "unsafe_fn") || (callee.* == "ctl") ||
+  (callee.* == "fn") || (callee.* == "unsafe_fn") ||
     (callee.* == "Fn") || (callee.* == "FnMut") || (callee.* == "FnOnce") || (callee.* == "generic") || (callee.* == "given") ||
       (callee.* == "=") || (callee.* == ":=") || (callee.* == "?=")
 );
@@ -1349,7 +1346,7 @@ _fn_literal_decl :: (fn(e : &AstExpr, name : &String) -> Option(Token))(
         Rc(.FnCall(_, _, Rc(ft_args), _, _)) => {
           head := Rc.clone(ft_args(usize(0)));
           cond(
-            (ast_expr_is_fn_call_of(&head, "fn", Option(usize).None) || ast_expr_is_fn_call_of(&head, "unsafe_fn", Option(usize).None) || ast_expr_is_fn_call_of(&head, "ctl", Option(usize).None)) => _decl_atom(&head, name),
+            (ast_expr_is_fn_call_of(&head, "fn", Option(usize).None) || ast_expr_is_fn_call_of(&head, "unsafe_fn", Option(usize).None)) => _decl_atom(&head, name),
             true => Option(Token).None
           )
         },
@@ -1847,7 +1844,7 @@ exprs_are_equal :: (fn(e1 : &AstExpr, e2 : &AstExpr) -> bool)(
 // Expr traversal helpers
 // ---------------------------------------------------------------------------
 /// True if `expr` introduces a new function/closure boundary and should NOT
-/// be recursed into when scanning for unwind/return/await.
+/// be recursed into when scanning for return/await.
 ///
 ///
 /// A simplified port: checks for the `->` and `=>` operators, and the
@@ -1862,19 +1859,13 @@ is_function_boundary_arrow :: (fn(e : &AstExpr) -> bool)(
     },
     Rc(.FnCall(_, Rc(.FnCall(_, Rc(.Atom(_, inner_tok)), _, _, _)), _, _, _)) => {
       iv := inner_tok.*.*.value.*.clone();
-      (iv == BK_FN) || (iv == BK_UNSAFE_FN) || (iv == BK_CTL) || (iv == BK_FN_TRAIT) || (iv == BK_FN_ONCE_TRAIT) || (iv == BK_FN_MUT_TRAIT)
+      (iv == BK_FN) || (iv == BK_UNSAFE_FN) || (iv == BK_FN_TRAIT) || (iv == BK_FN_ONCE_TRAIT) || (iv == BK_FN_MUT_TRAIT)
     },
     Rc(.FnCall(_, _, _, _, _)) => false
   )
 );
-/// Traverse an evaluated expression tree checking for an `unwind` keyword usage.
-/// Skips new function/closure boundaries (`->`, `=>`, function type calls).
-/// Recurses into `cond`/`match` branches without treating branch arrows as
-/// function boundaries.
-///
-// `evaluated_body_contains_unwind` and `expr_tree_contains_return` were
-// relocated to `./expr-traversal.yo`.
-export(BK_FN, BK_UNSAFE_FN, BK_CTL, BK_FN_TRAIT, BK_FN_ONCE_TRAIT, BK_FN_MUT_TRAIT, BK_ATOMIC, BK_STRUCT, BK_NEWTYPE, BK_ENUM, BK_UNION);
+// `expr_tree_contains_return` lives in `./expr-traversal.yo`.
+export(BK_FN, BK_UNSAFE_FN, BK_FN_TRAIT, BK_FN_ONCE_TRAIT, BK_FN_MUT_TRAIT, BK_ATOMIC, BK_STRUCT, BK_NEWTYPE, BK_ENUM, BK_UNION);
 export(BK_TRAIT, BK_IMPL_UPPER, BK_IMPL_LOWER, BK_PTR);
 export(BK_COMPTIME_LIST_TYPE, BK_FUTURE, BK_CONCRETE, BK_DYN_UPPER, BK_DYN_LOWER);
 export(BK_OP_AND, BK_OP_OR, BK_QUOTE, BK_GENSYM, BK_COMPTIME_LIST_VAL, BK_REF, BK_OWN, BK_YO_CELL, BK_YO_ATOMIC_CELL);
@@ -2255,7 +2246,7 @@ _bs_is_name :: (fn(e : &AstExpr) -> bool)(
 _bs_is_param_list_head :: (fn(e : &AstExpr) -> bool)(
   match(
     e,
-    Rc(.FnCall(_, hf, _, h_infix, _)) => (!h_infix.* && (ast_expr_is_atom_of(&hf.*, BK_FN) || ast_expr_is_atom_of(&hf.*, BK_CTL) || ast_expr_is_atom_of(&hf.*, BK_FN_TRAIT) || ast_expr_is_atom_of(&hf.*, BK_FN_ONCE_TRAIT) || ast_expr_is_atom_of(&hf.*, BK_FN_MUT_TRAIT))),
+    Rc(.FnCall(_, hf, _, h_infix, _)) => (!h_infix.* && (ast_expr_is_atom_of(&hf.*, BK_FN) || ast_expr_is_atom_of(&hf.*, BK_FN_TRAIT) || ast_expr_is_atom_of(&hf.*, BK_FN_ONCE_TRAIT) || ast_expr_is_atom_of(&hf.*, BK_FN_MUT_TRAIT))),
     Rc(.Atom(_, _)) => false
   )
 );
