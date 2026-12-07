@@ -199,11 +199,11 @@ constructors declare the `K <: (Eq(K), Hash)` their map field's constructor requ
 `UnsignedCounterpart` (question 1). The ten `X(Self)` supertraits of `Integer` follow once
 `SEED_VERSION` is v0.2.85 (question 3).
 
-Not reachable by bounds: six shapes the census prints `missing` for bounded code
+Not reachable by bounds: seven shapes the census prints `missing` for bounded code
 (`issues/2026-12-07-the-generic-bounds-census-reports-bounded-sites-as-missing.md`: a lent operand,
 a `.*` operand of a borrowing operator, a moved-and-reassigned accumulator, an applied trait such as
 `Eq(K)` at a callee, a type variable reached through the receiver's own field type, a binder only an
-`Impl(Fn ...)` parameter mentions), and the calls between the integer batteries' blanket impls
+`Impl(Fn ...)` parameter mentions, a future captured by an `io.async` closure and awaited once), and the calls between the integer batteries' blanket impls
 (`issues/questions/2026-12-07-does-a-blanket-impl-entailed-by-a-bound-provide-its-members-to-a-generic-body.md`).
 std's zero waits on those census fixes, which are src's.
 
