@@ -5,11 +5,11 @@
 //! * `Path :: ArrayList(String)`; `PathCollection :: ArrayList(ArrayList(String))`.
 //!   This replaces the `PathCollection :: ArrayList(AstExpr)` stub in `evaluator/context.yo`.
 //!
-//! * `ControlFlowFlags :: struct(return_flag, unwind_flag, break_flag, continue_flag : bool)`
+//! * `ControlFlowFlags :: struct(return_flag, break_flag, continue_flag : bool)`
 //!   — flag fields use plain `bool`, where `false` means absent (not `Option(bool)`).
 //!
-//! * `ControlFlowKind` is an enum over the four flow kinds (return / unwind /
-//!   break / continue) for type-safe function parameterisation.
+//! * `ControlFlowKind` is an enum over the three flow kinds (return / break /
+//!   continue) for type-safe function parameterisation.
 //!
 //! * The `ComptimeRef` enum carries the aggregate's `ValueCell` directly (not
 //!   the full EvalValue wrapper), preserving the type invariant. The cell is an
@@ -192,7 +192,7 @@ path_collection_conflicts_with_path_collection :: (
 // ControlFlowKind
 // ---------------------------------------------------------------------------
 /// Discriminator for control-flow flag operations.
-ControlFlowKind :: enum(Return, Unwind, Break, Continue);
+ControlFlowKind :: enum(Return, Break, Continue);
 derive(ControlFlowKind, Clone, Eq(ControlFlowKind), Debug);
 derive(ControlFlowKind, Copy);
 // ---------------------------------------------------------------------------
@@ -200,12 +200,11 @@ derive(ControlFlowKind, Copy);
 // ---------------------------------------------------------------------------
 /// Whether an expression carries control flow.
 /// Multiple flags can be simultaneously true (e.g., a cond where some branches
-/// return and others unwind).
+/// return and others break).
 ///
 /// All fields use `bool` rather than `Option(bool)`; `false` means absent.
 ControlFlowFlags :: struct(
   return_flag : bool,
-  unwind_flag : bool,
   break_flag : bool,
   continue_flag : bool
 );
@@ -216,16 +215,12 @@ derive(ControlFlowFlags, Clone, Copy, Eq(ControlFlowFlags));
 /// in match arms due to a codegen bug (see issues/fixed/struct-literal-in-match-arm-not-assigned.md).
 control_flow_of :: (fn(kind : ControlFlowKind) -> ControlFlowFlags)({
   r := false;
-  e := false;
   b := false;
   c := false;
   match(
     kind,
     .Return => {
       r = true;
-    },
-    .Unwind => {
-      e = true;
     },
     .Break => {
       b = true;
@@ -234,7 +229,7 @@ control_flow_of :: (fn(kind : ControlFlowKind) -> ControlFlowFlags)({
       c = true;
     }
   );
-  ControlFlowFlags(return_flag : r, unwind_flag : e, break_flag : b, continue_flag : c)
+  ControlFlowFlags(return_flag : r, break_flag : b, continue_flag : c)
 });
 /// True if `cf` has the given flag set.
 ///
@@ -253,7 +248,6 @@ has_control_flow :: (fn(cf : Option(ControlFlowFlags), kind : ControlFlowKind) -
   match(
     kind,
     .Return => f.return_flag,
-    .Unwind => f.unwind_flag,
     .Break => f.break_flag,
     .Continue => f.continue_flag
   )
@@ -269,14 +263,13 @@ has_any_control_flow :: (fn(cf : Option(ControlFlowFlags)) -> bool)({
     },
     .Some(x) => x
   );
-  f.return_flag || f.unwind_flag || f.break_flag || f.continue_flag
+  f.return_flag || f.break_flag || f.continue_flag
 });
 /// Union multiple ControlFlowFlags into one (OR of all flags).
 ///
 ///
 merge_control_flows :: (fn(flows : &ArrayList(ControlFlowFlags)) -> ControlFlowFlags)({
   r := false;
-  e := false;
   b := false;
   c := false;
   n := flows.len();
@@ -285,13 +278,10 @@ merge_control_flows :: (fn(flows : &ArrayList(ControlFlowFlags)) -> ControlFlowF
     cf := match(
       flows.get(i),
       .Some(f) => f,
-      .None => ControlFlowFlags(return_flag : false, unwind_flag : false, break_flag : false, continue_flag : false)
+      .None => ControlFlowFlags(return_flag : false, break_flag : false, continue_flag : false)
     );
     if(cf.return_flag, {
       r = true;
-    });
-    if(cf.unwind_flag, {
-      e = true;
     });
     if(cf.break_flag, {
       b = true;
@@ -301,7 +291,7 @@ merge_control_flows :: (fn(flows : &ArrayList(ControlFlowFlags)) -> ControlFlowF
     });
     i = (i + usize(1));
   });
-  ControlFlowFlags(return_flag : r, unwind_flag : e, break_flag : b, continue_flag : c)
+  ControlFlowFlags(return_flag : r, break_flag : b, continue_flag : c)
 });
 /// Format ControlFlowFlags as a `+`-joined string for error messages.
 ///
@@ -310,9 +300,6 @@ control_flow_to_string :: (fn(cf : ControlFlowFlags) -> String)({
   parts := ArrayList(String).new();
   if(cf.return_flag, {
     parts.push(String.from("return"));
-  });
-  if(cf.unwind_flag, {
-    parts.push(String.from("unwind"));
   });
   if(cf.break_flag, {
     parts.push(String.from("break"));
@@ -659,7 +646,7 @@ impl(
 /// shared between consecutive ExprInfos (`expr_info_env_snapshot`), so a caller
 /// that goes on to push frames or bind temps in it must not mutate the shared
 /// object — but the pre-sharing semantics were that those mutations DID land in
-/// this ExprInfo's own env (readers such as the mutation mask and the unwind
+/// this ExprInfo's own env (readers such as the mutation mask and the exit
 /// temp path look names up through `info.env` afterwards). So: take a private
 /// shallow copy, point THIS ExprInfo at it, and hand it out. Other sharers
 /// keep the old snapshot. Emission stays byte-identical to the pre-sharing
@@ -3701,7 +3688,7 @@ export(purge_expr_side_tables, purge_executed_clone_metadata, expr_side_table_en
 /// struct or tuple literal's earlier field, a by-value receiver): the
 /// variable's `consumed_at_token` is the moving argument's own position, but
 /// the call moves it only once every argument is evaluated, so an exit inside
-/// the span (an effect escape, an `unwind`) still owns it. The evaluator's M3
+/// the span (an early `return`, a failed `try`) still owns it. The evaluator's M3
 /// driver records the span (`exprs/begin.yo`); codegen's exit gate consults
 /// it (`codegen/exprs/return.yo`)
 /// (issues/fixed/2026-11-11-a-temporary-argument-leaks-when-a-later-argument-returns-continues-or-unwinds.md).

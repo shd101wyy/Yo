@@ -21,26 +21,25 @@
 { Environment } :: import("../../env.yo");
 { EvalValue } :: import("../../value.yo");
 { TypeValue, no_types, no_labels, slot_pointee_at, t_slot_pointee, fn_result_is_ref } :: import("../../types/definitions.yo");
-{ has_any_control_flow, get_module_level_init_exprs, fid_fully_specialized, expr_info_consumed_variable_drop_expressions, is_module_level_global, module_global_c_suffix, is_thread_local, expr_info_capture_type } :: import("../../expr-info.yo");
+{ has_any_control_flow, get_module_level_init_exprs, fid_fully_specialized, is_module_level_global, module_global_c_suffix, is_thread_local, expr_info_capture_type } :: import("../../expr-info.yo");
 { HollowBodyError, SpecInstantiation, trial_body_site, lookup_generic_trial_error, lookup_spec_instantiation, emitted_block_statements } :: import("../../expr-info.yo");
 { YoError, yo_error_from_diagnostics, note_diagnostic_of_token, format_error_message } :: import("../../error.yo");
 { is_unit_type } :: import("../../types/guards.yo");
 { rc_write_audit_enabled, audit_rc_writes } :: import("../../evaluator/effects/mutation-summary.yo");
 { is_temp_variable_name, debug_knob } :: import("../../utils.yo");
 { is_target_posix, is_target_windows } :: import("../../target.yo");
-{ get_func_type, is_closure_fn, get_closure_capture_info, is_effect_record_member } :: import("../../function-value.yo");
+{ get_func_type, is_closure_fn, get_closure_capture_info } :: import("../../function-value.yo");
 { declare_c_var_name, get_deferred_drop_target_atom_name, push_declared_scope, get_type_string, pointer_c_type_string, get_variable_type_string, sanitize_for_c_identifier, get_variable_name_for_codegen, ChunkRange, get_uses_tls, note_line_position, get_variable_name_for_codegen_at, CodeGenContext, type_key, get_runtime_struct_fields, c_field_name, c_symbol_name, io_vtable_struct_of, entry_param_c_value } :: import("../utils/index.yo");
 { FunctionGenerationContext } :: import("./context.yo");
 { generate_function_prototype, should_skip_function_codegen, _return_type_override } :: import("./declarations.yo");
 { _call_generate_expr } :: import("../exprs/dispatch.yo");
 { resolve_some_type_to_concrete } :: import("../exprs/closures.yo");
 { generate_implicit_return_statement } :: import("../exprs/return.yo");
-{ unwind_origin_id, unwind_catches_of_body } :: import("../../expr-traversal.yo");
 { generate_deferred_drop_expressions } :: import("../exprs/drop-dup.yo");
 { _flush_stmt_lent_temp_drops } :: import("../exprs/begin.yo");
 { t_unit, resolve_struct_shell } :: import("../../types/creators.yo");
 { eprintln } :: import("std/fmt");
-{ collect_unwind_value_ctypes, generate_atomic_gc_runtime_functions } :: import("./gc-runtime.yo");
+{ generate_atomic_gc_runtime_functions } :: import("./gc-runtime.yo");
 { generate_sys_runtime, generate_tls_runtime } :: import("../async/runtime-io-common.yo");
 { generate_async_runtime } :: import("../async/runtime.yo");
 { native_io_entry_c_name } :: import("../async/runtime-core.yo");
@@ -178,31 +177,9 @@ _copy_expr_list :: (fn(opt : &Option(ArrayList(AstExpr))) -> ArrayList(AstExpr))
   );
   out
 });
-/// A ctl handler (effect-record-member fn) can complete its body WITHOUT
-/// `return(...)`/`unwind(...)` — an implicit RESUME WITH UNIT. Its C
-/// signature, rendered from the UNRESOLVED ResumeType SomeT (the erm decl
-/// passes body=None), is a `void*`-family pointer, while the body side
-/// resolves the result to unit and emits a statement tail with NO `return` —
-/// `-Werror=return-type` (PR #275, load-bearing against FTT stubs) rightly
-/// rejects the fall-through. Close it with the unit resume payload, exactly
-/// the value the escaped-branch epilogue already returns. Emitted only when
-/// the signature-side rendering is a pointer, so a genuinely `void` C
-/// signature never gains an illegal return
-/// (issues/fixed/ctl-handler-unit-tail-missing-c-return.md).
-_emit_erm_unit_resume_tail :: (fn(function_type : &TypeValue, indent : &String, context : &mut FunctionGenerationContext) -> unit)({
-  if(!context.is_effect_record_member_function, {
-    return(());
-  });
-  ret_c := match(function_type, Rc(.Func({ result : erm_r })) => get_type_string(&t_slot_pointee(&erm_r.*), &mut context.base), _ => String.from("void"));
-  if(ret_c.ends_with("*"), {
-    erm_line := `${indent.clone()}return (${ret_c.clone()}){0};  // implicit unit resume (ctl handler fall-through)`;
-    context.base.emitter.emit_string_line(&erm_line);
-  });
-});
 /// Generate a function's body with proper return handling.
 generate_function_body :: (fn(body_expr : &AstExpr, function_type : &TypeValue, indent : &String, context : &mut FunctionGenerationContext) -> unit)({
   context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(ArrayList(AstExpr).new());
-  context.consumed_var_pending_drops = Option(ArrayList(AstExpr)).Some(ArrayList(AstExpr).new());
   // Resolve a SomeT result through its concrete resolution BEFORE the unit
   // check, so this agrees with what the PROTOTYPE renders (get_type_string
   // resolves SomeT via its resolution / the global). A closure registered with the
@@ -227,7 +204,6 @@ generate_function_body :: (fn(body_expr : &AstExpr, function_type : &TypeValue, 
         // is_temp/minted-temp check): a not-yet-declared local at an early
         // return is skipped there.
         context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(_copy_expr_list(&ei.deferred_drop_expressions()));
-        context.consumed_var_pending_drops = Option(ArrayList(AstExpr)).Some(_copy_expr_list(expr_info_consumed_variable_drop_expressions(&ei)));
       },
       .None => ()
     );
@@ -446,7 +422,6 @@ generate_function_body :: (fn(body_expr : &AstExpr, function_type : &TypeValue, 
       context.base.get_expr_info(body_expr),
       .Some(bei) => {
         context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(_copy_expr_list(&bei.deferred_drop_expressions()));
-        context.consumed_var_pending_drops = Option(ArrayList(AstExpr)).Some(_copy_expr_list(expr_info_consumed_variable_drop_expressions(&bei)));
       },
       .None => ()
     );
@@ -481,10 +456,6 @@ generate_function_body :: (fn(body_expr : &AstExpr, function_type : &TypeValue, 
       generate_implicit_return_statement(body_expr, indent.clone(), context);
     });
   });
-  // Both body shapes (begin and non-begin) can fall through with a unit tail
-  // in a pointer-returning ctl handler; a path that already returned makes
-  // this unreachable, which is legal C.
-  _emit_erm_unit_resume_tail(function_type, indent.clone(), context);
 });
 (g_debug_fn_origin : bool) = debug_knob(`YO_DEBUG_FN_ORIGIN`).is_some();
 /// The error for a hollow specialization (Phase 6 step 3): what the generic
@@ -544,17 +515,10 @@ generate_function :: (fn(function_value : &EvalValue, c_function_name : &String,
       // verbatim whenever the result implements Future, so every async
       // signature is spelled exactly as before.
       // issues/fixed/a-generic-function-returning-impl-future-t-miscompiles-at-a-second-t.md
-      // The body argument must ALSO match the declaration's. `declarations.yo`
-      // suppresses it for an effect-record member (`body_for_decl := if(is_erm,
-      // None, body)`), because a ctl handler's body result is stashed in
-      // `__yo_unwind_value` rather than returned — so its body's ExprInfo type
-      // is NOT the C return type. Passing the body here regardless made the
-      // definition `void`-vs-value disagree with its own prototype: "conflicting
-      // types for 'fn_yo_id_…'" plus "void function should not return a value",
-      // across tests/async_await, async_generic_param_capture and
-      // generic_impl_async_self. Same helper AND same inputs, or the invariant
-      // is only half restored.
-      decl_body := if(is_effect_record_member(func_id.clone()), Option(AstExpr).None, Option(AstExpr).Some(Rc.clone(body_box)));
+      // The body argument must ALSO match the declaration's
+      // (`declarations.yo`): same helper AND same inputs, or the prototype and
+      // the definition disagree ("conflicting types for 'fn_yo_id_…'").
+      decl_body := Option(AstExpr).Some(Rc.clone(body_box));
       async_override := _return_type_override(&function_type, &decl_body, &mut context.base);
       prototype := generate_function_prototype(&function_type, c_function_name.clone(), &mut context.base, &async_override, is_closure_fn(func_id.clone()));
       is_exported := ((c_function_name.* == "__yo_user_main") || context.base.exported_function_labels.contains_key(func_id.clone()));
@@ -605,19 +569,6 @@ generate_function :: (fn(function_value : &EvalValue, c_function_name : &String,
       // reads context.override_return_type_str) so the returned future is cast to
       // the SM struct, matching the (overridden) signature. Restored after body.
       context.override_return_type_str = async_override;
-      // Track effect-record-member (ctl handler) functions so `unwind(v)` stashes
-      // the unwound value into __yo_unwind_value (for retrieval at the install
-      // site) rather than returning it directly.
-      prev_is_erm := context.is_effect_record_member_function;
-      // Unwind identity: what this function's own `unwind`s target (its body's
-      // origin), and which unwinds it catches (the handlers written in it).
-      prev_unwind_origin := replace(&mut context.current_unwind_origin, Option(String).None);
-      prev_unwind_catches := replace(&mut context.unwind_catches, Option(ArrayList(String)).None);
-      context.current_unwind_origin = Option(String).Some(unwind_origin_id(&body_box));
-      context.unwind_catches = Option(ArrayList(String)).Some(unwind_catches_of_body(&body_box));
-      if(is_effect_record_member(func_id.clone()), {
-        context.is_effect_record_member_function = true;
-      });
       // Closure-capture codegen context: for a marked closure, set the capture
       // struct C name + captured field names + defining frame level so the atom
       // emitter rewrites captured vars (e.g. `base`) to
@@ -643,12 +594,12 @@ generate_function :: (fn(function_value : &EvalValue, c_function_name : &String,
       // declared_c_var_names / _keep_pending_drop): an early-return drop must be
       // suppressed for a var whose C declaration has not yet been emitted at that
       // point (a `x := match(...)` binding emits its declaration AFTER the RHS's
-      // switch, so a `throw` inside the RHS would otherwise drop the not-yet-
+      // switch, so a `return` inside the RHS would otherwise drop the not-yet-
       // declared `x`). Seed it with the parameters, which ARE in scope from entry
       // (they are declared by the prototype, not via get_variable_type_string).
       context.base.declared_c_var_names = Rc.new(RefCell(HashSet(String)).new(HashSet(String).new()));
-      // Also reset the block-scope stack (see declared_scopes / _keep_pending_drop
-      // escape path): the flat base frame is seeded with the parameters, which are
+      // Also reset the block-scope stack (see declared_scopes / _keep_pending_drop's
+      // env-less path): the flat base frame is seeded with the parameters, which are
       // in scope from entry. Body begin-blocks push/pop `"{"`-delimited sub-frames.
       context.base.declared_scopes = Rc.new(RefCell(ArrayList(String)).new(ArrayList(String).new()));
       match(
@@ -692,7 +643,7 @@ generate_function :: (fn(function_value : &EvalValue, c_function_name : &String,
       // drop-emission gate then never treats a declared temp as undeclared and
       // skips its (live-RC) drop. Restored below.
       // Likewise point scope_ref at declared_scopes so each body line pushes/pops
-      // scope frames and records declared names — the escape gate's liveness signal.
+      // scope frames and records declared names — the exit gate's liveness signal.
       prev_emitter_ref := context.base.emitter.declared_ref.clone();
       prev_scope_ref := context.base.emitter.scope_ref.clone();
       context.base.emitter.declared_ref = Option(Rc(RefCell(HashSet(String)))).Some(Rc.clone(context.base.declared_c_var_names));
@@ -707,9 +658,6 @@ generate_function :: (fn(function_value : &EvalValue, c_function_name : &String,
       context.base.current_function_name = prev_name;
       context.current_function_type = prev_type;
       context.override_return_type_str = prev_override;
-      context.is_effect_record_member_function = prev_is_erm;
-      context.current_unwind_origin = prev_unwind_origin;
-      context.unwind_catches = prev_unwind_catches;
       context.base.emitter.clear_yo_line_position();
       context.base.emitter.emit_string_line(String.from("}"));
       // SUPERSEDED-original stub: when EVERY runtime call of this fid produced
@@ -984,7 +932,6 @@ generate_all_functions :: (fn(context : &mut FunctionGenerationContext) -> unit)
   if(get_uses_tls(), {
     generate_tls_runtime(&mut context.base.emitter);
   });
-  collect_unwind_value_ctypes(context);
   generate_atomic_gc_runtime_functions(context);
   // Chunked emission: the constructor/traverse block is routed VERBATIM into
   // the shared header (per-TU `static` copies — constructors are called from
@@ -1470,9 +1417,7 @@ emit_thread_local_accessors :: (
   // Same deferred-drop reset as the module-init helper: the initializer's
   // result is MOVED into the thread-local storage, never dropped.
   saved_pending := replace(&mut context.pending_deferred_drops, Option(ArrayList(AstExpr)).None);
-  saved_consumed := replace(&mut context.consumed_var_pending_drops, Option(ArrayList(AstExpr)).None);
   context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(ArrayList(AstExpr).new());
-  context.consumed_var_pending_drops = Option(ArrayList(AstExpr)).Some(ArrayList(AstExpr).new());
   context.base.emitter.emit_string(String.from("\n// Thread-local lazy accessors (one first touch per thread).\n"));
   (ai : usize) = usize(0);
   while(ai < module_vars.len(), {
@@ -1514,7 +1459,6 @@ emit_thread_local_accessors :: (
     ai = (ai + usize(1));
   });
   context.pending_deferred_drops = saved_pending;
-  context.consumed_var_pending_drops = saved_consumed;
 });
 /// Generate the C `main()` wrapper that calls `__yo_user_main`. On POSIX the
 /// program body runs on a large-stack (1 GiB, YO_MAIN_STACK_MB-overridable)
@@ -1530,13 +1474,11 @@ emit_thread_local_accessors :: (
 generate_main_wrapper :: (fn(context : &mut FunctionGenerationContext, module_vars : &ArrayList(ModuleLevelVarEntry)) -> unit)({
   // Find __yo_user_main and its func_id.
   (main_func_id : String) = String.from("");
-  (main_def_module : String) = String.from("");
   (found : bool) = false;
   for(&context.base.functions, (fid, _e) => {
     match(
       context.base.get_function_entry(fid),
       .Some(entry) => if(entry.c_name == "__yo_user_main", {
-        main_def_module = entry.def_module.clone();
         match(
           Rc.clone(entry.value),
           Rc(.FuncVal(__fvd1, _)) => {
@@ -1554,26 +1496,12 @@ generate_main_wrapper :: (fn(context : &mut FunctionGenerationContext, module_va
     return();
   });
   main_call_args := _main_call_args(&main_func_id, context);
-  // The post-main escaped-unwind belt (safe mode 0a), in two shapes. A REAL
-  // program aborts on a set flag: the async task boundaries and the install-
-  // frame exits all clear it, so a set flag here is a propagation path that
-  // leaked a dirty flag (issues/fixed/effect-unwind-escaping-a-task-or-
-  // main-is-silent.md, issues/effect-install-frame-exit-leaves-the-
-  // escaped-flag-dirty.md). A TEST BATCH main is instead the boundary of
-  // last resort: a test body may DELIBERATELY let an unwind escape to top
-  // level — the suite's abort-this-test idiom when no outer handler exists
-  // ("Mixed unwind and return in effect handler") — so the batch boundary
-  // clears the flag the same way task boundaries already do.
-  // Effect-unwind task aborts still unobserved when the body returns (a bound
-  // handle never awaited keeps its task alive, so no dispose reports it) are
-  // reported here, before the belt (gc-runtime.yo, emit_task_abort_registry).
   // The program body has returned on this thread: free the async runtime's
   // per-thread pools (the continuation free list). Nothing runs
   // `__yo_cleanup_thread` for the main worker thread, and a pooled node left
   // there is what LeakSanitizer reported for every program that awaited
   // synchronously.
-  abort_report := String.from("  __yo_task_abort_report_unobserved();\n  if (__yo_async_thread_exit_hook) __yo_async_thread_exit_hook();\n");
-  test_batch_main := main_def_module.contains(String.from(".yo_selftest_batch_"));
+  thread_exit := String.from("  if (__yo_async_thread_exit_hook) __yo_async_thread_exit_hook();\n");
   // `--allocator debug` (src/codegen/c/allocator-debug.yo): main registers
   // the exit report before anything else can register an atexit handler, so
   // the report runs after the runtime's own cleanup; the program body marks
@@ -1583,29 +1511,6 @@ generate_main_wrapper :: (fn(context : &mut FunctionGenerationContext, module_va
   // YO_ASYNC_STATS=1 (types/generation.yo): read once, before any task runs.
   stats_init := String.from("  __yo_async_stats_init();\n");
   dbg_mark := if(debug_alloc, String.from("  __yo_debug_alloc_main_returned();\n"), String.new());
-  belt_block := cond(
-    test_batch_main =>
-      `  // Test-batch main: boundary of last resort. A test body may deliberately
-  // let an unwind escape to top level (abort-this-test with no outer
-  // handler), so clear the flag instead of aborting; the belt stays fully
-  // armed for real programs.
-  __yo_effect_escaped = 0;
-`,
-    true =>
-      `  // An effect unwind that escaped every handler must not exit silently.
-  // The async task boundaries clear the flag before it can get here (they
-  // convert an unwind into FutureState.Aborted and emit their own
-  // diagnostic), and the install-frame exit path clears it after extracting
-  // the unwind value — so a set flag here means a propagation path leaked a
-  // dirty flag (issues/fixed/effect-unwind-escaping-a-task-or-main-is-
-  // silent.md, issues/effect-install-frame-exit-leaves-the-escaped-flag-
-  // dirty.md).
-  if (__yo_effect_escaped) {
-    fflush(stdout); fprintf(stderr, "unhandled effect unwind escaped to top level\\n");
-    __yo_abort();
-  }
-`
-  );
   // Thread-locals are initialized lazily by their own accessor, never by
   // `__yo_main_module_init` — so a program whose only module-level variables
   // are thread-locals must not emit (or call) an empty init helper.
@@ -1635,9 +1540,7 @@ generate_main_wrapper :: (fn(context : &mut FunctionGenerationContext, module_va
   // dropped — module globals outlive the program body).
   if(has_module_vars, {
     saved_pending := replace(&mut context.pending_deferred_drops, Option(ArrayList(AstExpr)).None);
-    saved_consumed := replace(&mut context.consumed_var_pending_drops, Option(ArrayList(AstExpr)).None);
     context.pending_deferred_drops = Option(ArrayList(AstExpr)).Some(ArrayList(AstExpr).new());
-    context.consumed_var_pending_drops = Option(ArrayList(AstExpr)).Some(ArrayList(AstExpr).new());
     context.base.emitter.emit_string(
       String.from("\n// Module-level mutable variable initialization (runs first).\nstatic void __yo_main_module_init(void) {\n")
     );
@@ -1667,8 +1570,7 @@ generate_main_wrapper :: (fn(context : &mut FunctionGenerationContext, module_va
           // The statement's scope-end flush. In a function body the enclosing
           // begin's epilogue releases an initializer's INTERMEDIATE temps (a
           // String literal materialized to lend `&s` to a call in the
-          // initializer, e.g. `debug_knob(`YO_...`)`); the call emitter
-          // flushes them itself only on its may-unwind arms.
+          // initializer, e.g. `debug_knob(`YO_...`)`).
           // `__yo_main_module_init` has no begin epilogue, so the evaluator
           // attaches the statement's temp drops to the INIT node
           // (`_attach_module_init_temp_drops`) and they are released here —
@@ -1683,14 +1585,9 @@ generate_main_wrapper :: (fn(context : &mut FunctionGenerationContext, module_va
     });
     context.base.emitter.emit_string_line(String.from("}"));
     context.pending_deferred_drops = saved_pending;
-    context.consumed_var_pending_drops = saved_consumed;
   });
   if(is_target_posix(&context.base.target_info), {
-    // The escape check after module init: an
-    // effectful initializer that escapes must not fall through into user
-    // main. Bare `return NULL;`/`return 0;` are fine here (worker is void*,
-    // main is int) — the helper above is where a bare `return;` lives.
-    init_call := if(has_module_vars, String.from("  __yo_main_module_init();\n  if (__yo_effect_escaped) return NULL;\n"), String.new());
+    init_call := if(has_module_vars, String.from("  __yo_main_module_init();\n"), String.new());
     block :=
       `
 // Program body runs on a large-stack worker thread (see generateMainWrapper).
@@ -1698,7 +1595,7 @@ static void* __yo_main_thread_entry(void* __yo_unused_arg) {
   (void)__yo_unused_arg;
 ${init_call}  // Call sync main
   __yo_user_main${main_call_args};
-${abort_report}${belt_block}${dbg_mark}  return NULL;
+${thread_exit}${dbg_mark}  return NULL;
 }
 
 // Main wrapper - runs program body on a worker thread (default 1 GiB stack,
@@ -1730,7 +1627,7 @@ ${dbg_init}${stats_init}  __yo_argc = (int32_t)argc;
 `;
     context.base.emitter.emit_string(&block);
   }, {
-    init_call := if(has_module_vars, String.from("  __yo_main_module_init();\n  if (__yo_effect_escaped) return 0;\n"), String.new());
+    init_call := if(has_module_vars, String.from("  __yo_main_module_init();\n"), String.new());
     // WINDOWS gets the same configurable worker stack the POSIX arm uses.
     // Without it `main` runs on the process default stack — 1 MB on Windows —
     // and YO_MAIN_STACK_MB is silently a no-op there, so the self-hosted
@@ -1745,7 +1642,7 @@ static DWORD WINAPI __yo_main_thread_entry(LPVOID __yo_unused_arg) {
   (void)__yo_unused_arg;
 ${init_call}  // Call sync main
   __yo_user_main${main_call_args};
-${abort_report}${belt_block}${dbg_mark}  return 0;
+${thread_exit}${dbg_mark}  return 0;
 }
 
 // UTF-8 console I/O for the program's lifetime. Yo emits UTF-8 bytes, but a
@@ -1833,7 +1730,7 @@ ${dbg_init}${stats_init}  __yo_argc = (int32_t)argc;
   __yo_args = (Slice_uint8_t_u42_){ .data = (uint8_t**)argv, .length = (size_t)argc };
 ${init_call}  // Call sync main
   __yo_user_main${main_call_args};
-${abort_report}${belt_block}${dbg_mark}${heap_report_call}  return 0;
+${thread_exit}${dbg_mark}${heap_report_call}  return 0;
 }
 `;
       context.base.emitter.emit_string(&block);

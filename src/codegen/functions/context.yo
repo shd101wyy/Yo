@@ -14,7 +14,6 @@
 { CodeGenContext, sanitize_for_c_identifier, scope_stack_contains, fresh_local_name } :: import("../utils/index.yo");
 { Token } :: import("../../token.yo");
 { get_state_machine_field_name } :: import("../async/state-machine-naming.yo");
-{ SmUnwindCatch } :: import("../exprs/async-completion.yo");
 /// One closure parameter slot — a bundle value supplied at io.await/io.spawn time
 /// via `__yo_future_set_bundle(fut, &value)`, stored in a dedicated `__yo_param_<i>`
 /// slot on the SM struct. Defined here (not in exprs/async.yo) so
@@ -147,23 +146,11 @@ FunctionGenerationContext :: struct(
   /// Set when generating an effect-record member function (e.g. an
   /// Exception.throw handler).
   is_effect_record_member_function : bool,
-  /// `unwind_origin_id` of the function being generated: what an `unwind`
-  /// in its body stores into `__yo_unwind_target`.
-  current_unwind_origin : Option(String),
-  /// The handler literals whose `unwind` exits the frame being generated
-  /// (the function, or the async block inside a state machine's resume
-  /// function): the unwinds this frame catches.
-  unwind_catches : Option(ArrayList(String)),
-  /// Set while a state machine whose body installs unwinding handlers is
-  /// generated: how its abort points catch those handlers' unwinds.
-  sm_unwind_catch : Option(SmUnwindCatch),
   /// SSA-renamed variable id → original/canonical id (loop reassignment).
   variable_id_remapping : Option(HashMap(String, String)),
   /// Pending deferred drops from enclosing begin blocks (run before async
   /// completion / early return).
   pending_deferred_drops : Option(ArrayList(AstExpr)),
-  /// Drops for RC vars consumed by return values (emitted on unwind only).
-  consumed_var_pending_drops : Option(ArrayList(AstExpr)),
   /// Variables locally shadowed (e.g. match destructuring) — use the local C
   /// var, not the SM field. Keyed by the SANITIZED C name.
   local_shadowed_variables : Option(HashSet(String)),
@@ -212,15 +199,10 @@ FunctionGenerationContext :: struct(
   /// points must read the ROOT's list to find them. Set by the outermost
   /// short circuit when unset, restored on exit.
   short_circuit_root_node : Option(AstExpr),
-  /// Drop code strings for effect-handler params (emitted before unwind).
-  effect_handler_param_drops : Option(ArrayList(String)),
   /// Baseline pendingDeferredDrops count when entering the current loop body.
   loop_body_drops_baseline_count : Option(usize),
   /// Override C return-type string (body-derived return types).
   override_return_type_str : Option(String),
-  /// C type strings of every non-unit `unwind(value)` argument (sizes the
-  /// unwind-value buffer union).
-  unwind_value_c_types : Option(HashSet(String)),
   /// Set when any io.async/await/spawn is encountered (emit async runtime).
   uses_async : bool,
   /// Set when any thread/worker spawn is found (emit parallelism runtime).
@@ -290,13 +272,7 @@ FunctionGenerationContext :: struct(
   /// fresh ids). Keyed by expr IDENTITY, not target name: two same-named
   /// locals in sibling C scopes are distinct drop exprs and must each emit
   /// once.
-  emitted_deferred_drop_ids : HashSet(usize),
-  /// The `unwind(...)` that is a bare-expression function body (a handler
-  /// `e -> unwind(f(e))`). Its shared-id node carries the function's
-  /// own-parameter drops, which `generate_unwind` emits AFTER evaluating
-  /// the operand, not before it: the operand may read the parameter
-  /// (issues/fixed/2026-10-29-a-handler-whose-body-is-a-bare-unwind-releases-its-parameter-before-the-operand-reads-it.md).
-  unwind_tail_param_drops_id : Option(usize)
+  emitted_deferred_drop_ids : HashSet(usize)
 );
 impl(
   FunctionGenerationContext,
@@ -310,12 +286,8 @@ impl(
       current_closure_capture_type_c_name : Option(String).None,
       current_function_is_closure : false,
       is_effect_record_member_function : false,
-      current_unwind_origin : Option(String).None,
-      unwind_catches : Option(ArrayList(String)).None,
-      sm_unwind_catch : Option(SmUnwindCatch).None,
       variable_id_remapping : Option(HashMap(String, String)).None,
       pending_deferred_drops : Option(ArrayList(AstExpr)).None,
-      consumed_var_pending_drops : Option(ArrayList(AstExpr)).None,
       local_shadowed_variables : Option(HashSet(String)).None,
       shadow_bindings : Option(HashMap(String, ArrayList(ShadowBinding))).None,
       shadow_slots : Option(HashMap(String, String)).None,
@@ -324,10 +296,8 @@ impl(
       short_circuit_handled_drop_var_names : Option(HashSet(String)).None,
       short_circuit_emitted_drop_targets : Option(HashSet(String)).None,
       short_circuit_root_node : Option(AstExpr).None,
-      effect_handler_param_drops : Option(ArrayList(String)).None,
       loop_body_drops_baseline_count : Option(usize).None,
       override_return_type_str : Option(String).None,
-      unwind_value_c_types : Option(HashSet(String)).None,
       uses_async : false,
       uses_parallelism : false,
       in_async_state_machine : Option(InAsyncStateMachine).None,
@@ -342,8 +312,7 @@ impl(
       match_binds_own : false,
       deferred_async_blocks : Option(ArrayList(DeferredAsyncBlock)).None,
       current_assignment_save_temp : Option(String).None,
-      emitted_deferred_drop_ids : HashSet(usize).new(),
-      unwind_tail_param_drops_id : Option(usize).None
+      emitted_deferred_drop_ids : HashSet(usize).new()
     )
   )
 );
