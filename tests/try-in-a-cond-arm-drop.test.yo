@@ -1,0 +1,188 @@
+//! Regression tests: a `try` that is the value of a `cond` or a `match` arm
+//! releases once, on its error path, a local of the enclosing function that a
+//! sibling arm moves. Before the fix that `return` released it twice — the
+//! early-return drop the enclosing body attaches to a `return`, beside the
+//! arm's own drop, which rides codegen's pending list — so the local's `Rc`
+//! field was freed twice (ASan: heap-use-after-free in `__yo_decr_rc`)
+//! (issues/fixed/2026-12-06-a-try-in-a-cond-arm-drops-a-local-twice-when-a-sibling-arm-moves-it.md).
+{ assert } :: import("std/assert");
+{ String } :: import("std/string");
+
+// `g_arm_drops` counts the dropped `_ArmTok` values.
+(mut(g_arm_drops) : i32) = i32(0);
+_ArmTok :: struct(kind : i32, text : Rc(String));
+impl(
+  _ArmTok,
+  Drop(
+    drop : (fn(self : &mut Self) -> unit)({
+      g_arm_drops = (g_arm_drops + i32(1));
+    })
+  )
+);
+_arm_take :: (fn(t : _ArmTok) -> i32)(t.kind);
+_arm_fail :: (fn(kind : i32) -> Result(i32, String))(.Err(String.from("boom")));
+_arm_is_ok :: (fn(r : Result(i32, String), v : i32) -> bool)(match(r, .Ok(x) => (x == v), .Err(_) => false));
+
+/// The arm that moves `tok` is the first one; the `try` arm follows it.
+_arm_moved_first :: (fn(kind : i32) -> Result(i32, String))({
+  tok := _ArmTok(kind : kind, text : Rc.new(String.from("x")));
+  cond(
+    (tok.kind == i32(0)) => .Ok(_arm_take(tok)),
+    (tok.kind == i32(1)) => .Ok(try(_arm_fail(kind))),
+    true => .Ok(0)
+  )
+});
+/// The arm that moves `tok` is the last one.
+_arm_moved_last :: (fn(kind : i32) -> Result(i32, String))({
+  tok := _ArmTok(kind : kind, text : Rc.new(String.from("x")));
+  cond(
+    (tok.kind == i32(0)) => .Ok(try(_arm_fail(kind))),
+    (tok.kind == i32(1)) => .Ok(0),
+    true => .Ok(_arm_take(tok))
+  )
+});
+test("A try that is a cond arm's value drops once, on its error path, the local a sibling arm moves", {
+  g_arm_drops = i32(0);
+  assert(_arm_moved_first(i32(1)).is_err(), "the try arm returns its Err");
+  assert(g_arm_drops == i32(1), "the arm that moves tok is first: dropped once");
+  g_arm_drops = i32(0);
+  assert(_arm_moved_last(i32(0)).is_err(), "the try arm returns its Err");
+  assert(g_arm_drops == i32(1), "the arm that moves tok is last: dropped once");
+});
+
+test("The other arms of that cond drop the local once", {
+  g_arm_drops = i32(0);
+  assert(_arm_is_ok(_arm_moved_first(i32(0)), i32(0)), "the arm that moves tok");
+  assert(g_arm_drops == i32(1), "its callee drops what it was given, once");
+  g_arm_drops = i32(0);
+  assert(_arm_is_ok(_arm_moved_first(i32(2)), i32(0)), "the last arm keeps tok");
+  assert(g_arm_drops == i32(1), "the last arm drops it at its end, once");
+  g_arm_drops = i32(0);
+  assert(_arm_is_ok(_arm_moved_last(i32(1)), i32(0)), "the middle arm keeps tok");
+  assert(g_arm_drops == i32(1), "the middle arm drops it at its end, once");
+  g_arm_drops = i32(0);
+  assert(_arm_is_ok(_arm_moved_last(i32(2)), i32(2)), "the arm that moves tok is last");
+  assert(g_arm_drops == i32(1), "its callee drops what it was given, once");
+});
+
+/// The same three arms in a `match`.
+_arm_match :: (fn(kind : i32) -> Result(i32, String))({
+  tok := _ArmTok(kind : kind, text : Rc.new(String.from("x")));
+  match(
+    kind,
+    0 => .Ok(_arm_take(tok)),
+    1 => .Ok(try(_arm_fail(kind))),
+    _ => .Ok(0)
+  )
+});
+test("A try that is a match arm's value drops once, on its error path, the local a sibling arm moves", {
+  g_arm_drops = i32(0);
+  assert(_arm_match(i32(1)).is_err(), "the try arm returns its Err");
+  assert(g_arm_drops == i32(1), "dropped once");
+  g_arm_drops = i32(0);
+  assert(_arm_is_ok(_arm_match(i32(2)), i32(0)), "the last arm keeps tok");
+  assert(g_arm_drops == i32(1), "the last arm drops it at its end, once");
+});
+
+/// Two block arms: one moves `tok` deep inside a nested `cond`, the other
+/// holds a `try` among its statements and one in its tail (the shape
+/// `src/parser.yo`'s `parse_primary_end` had).
+_arm_blocks :: (fn(kind : i32) -> Result(i32, String))({
+  tok := _ArmTok(kind : kind, text : Rc.new(String.from("x")));
+  cond(
+    (kind < i32(10)) => {
+      a := try(_arm_half(kind));
+      .Ok(try(_arm_later(kind, a)))
+    },
+    (kind < i32(20)) => {
+      x := try(_arm_half(kind));
+      (r : Result(i32, String)) = cond(
+        (x > i32(100)) => .Ok(x),
+        true => .Ok(_arm_take(tok) + x)
+      );
+      .Ok(try(r))
+    },
+    true => .Ok(0)
+  )
+});
+_arm_half :: (fn(kind : i32) -> Result(i32, String))(cond((kind == i32(1)) => .Err(String.from("half")), true => .Ok(kind)));
+_arm_later :: (fn(kind : i32, a : i32) -> Result(i32, String))(cond((kind == i32(2)) => .Err(String.from("later")), true => .Ok(a)));
+test("A try among a block arm's statements drops once the local a sibling block arm moves", {
+  g_arm_drops = i32(0);
+  assert(_arm_blocks(i32(1)).is_err(), "the statement's try returns its Err");
+  assert(g_arm_drops == i32(1), "dropped once");
+});
+test("A try in a block arm's tail drops once the local a sibling block arm moves", {
+  g_arm_drops = i32(0);
+  assert(_arm_blocks(i32(2)).is_err(), "the tail's try returns its Err");
+  assert(g_arm_drops == i32(1), "dropped once");
+  g_arm_drops = i32(0);
+  assert(_arm_is_ok(_arm_blocks(i32(3)), i32(3)), "the block arm's tail");
+  assert(g_arm_drops == i32(1), "dropped once at the arm's end");
+  g_arm_drops = i32(0);
+  assert(_arm_is_ok(_arm_blocks(i32(11)), i32(22)), "the arm that moves tok, deep inside");
+  assert(g_arm_drops == i32(1), "its callee drops what it was given, once");
+  g_arm_drops = i32(0);
+  assert(_arm_is_ok(_arm_blocks(i32(20)), i32(0)), "the last arm keeps tok");
+  assert(g_arm_drops == i32(1), "the last arm drops it at its end, once");
+});
+
+/// The `try` written out where the lowering puts its `return`.
+_arm_by_hand :: (fn(kind : i32) -> Result(i32, String))({
+  tok := _ArmTok(kind : kind, text : Rc.new(String.from("x")));
+  cond(
+    (tok.kind == i32(0)) => .Ok(_arm_take(tok)),
+    (tok.kind == i32(1)) => .Ok({
+      s := _arm_fail(kind);
+      match(s, .Ok(v) => v, .Err(e) => return(.Err(e)))
+    }),
+    true => .Ok(0)
+  )
+});
+/// The `try` bound by a statement.
+_arm_bound :: (fn(kind : i32) -> Result(i32, String))({
+  tok := _ArmTok(kind : kind, text : Rc.new(String.from("x")));
+  cond(
+    (tok.kind == i32(0)) => .Ok(_arm_take(tok)),
+    (tok.kind == i32(1)) => {
+      v := try(_arm_fail(kind));
+      .Ok(v)
+    },
+    true => .Ok(0)
+  )
+});
+/// An explicit `return` in the sibling arm.
+_arm_explicit :: (fn(kind : i32) -> Result(i32, String))({
+  tok := _ArmTok(kind : kind, text : Rc.new(String.from("x")));
+  cond(
+    (tok.kind == i32(0)) => .Ok(_arm_take(tok)),
+    (tok.kind == i32(1)) => return(.Err(String.from("boom"))),
+    true => .Ok(0)
+  )
+});
+/// No arm moves `tok`.
+_arm_unmoved :: (fn(kind : i32) -> Result(i32, String))({
+  tok := _ArmTok(kind : kind, text : Rc.new(String.from("x")));
+  cond(
+    (tok.kind == i32(0)) => .Ok(tok.kind),
+    (tok.kind == i32(1)) => .Ok(try(_arm_fail(kind))),
+    true => .Ok(0)
+  )
+});
+test("The try written out by hand, bound by a statement, an explicit return, and no move still drop the local once", {
+  g_arm_drops = i32(0);
+  assert(_arm_by_hand(i32(1)).is_err(), "written out by hand: the Err");
+  assert(g_arm_drops == i32(1), "written out by hand: dropped once");
+  g_arm_drops = i32(0);
+  assert(_arm_bound(i32(1)).is_err(), "bound by a statement: the Err");
+  assert(g_arm_drops == i32(1), "bound by a statement: dropped once");
+  g_arm_drops = i32(0);
+  assert(_arm_explicit(i32(1)).is_err(), "an explicit return: the Err");
+  assert(g_arm_drops == i32(1), "an explicit return: dropped once");
+  g_arm_drops = i32(0);
+  assert(_arm_unmoved(i32(1)).is_err(), "no arm moves tok: the Err");
+  assert(g_arm_drops == i32(1), "no arm moves tok: dropped once");
+  g_arm_drops = i32(0);
+  assert(_arm_is_ok(_arm_unmoved(i32(2)), i32(0)), "no arm moves tok: the last arm");
+  assert(g_arm_drops == i32(1), "no arm moves tok: the scope end drops it once");
+});
