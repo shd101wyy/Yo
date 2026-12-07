@@ -267,9 +267,9 @@ Yo provides `Rc` (built with `Rc.new`) for heap-allocating value types with auto
 > `Rc(T)` and `Arc(T)` are `Clone` for every `T`, and the
 > clone is always a second handle; a deep copy is `Rc.new(h.*.clone())`. A generic body is judged at each instantiation, so a copy
 > of a `T` that is a handle needs `.clone()` there too (`where(T <: Clone)`).
-> std's generic readers are judged the same way: `ArrayList(Rc(T)).get(i)`
-> and `HashMap.get` copy their element through `T`, so at a handle element
-> the call is E0901, reported at your call with the std location as a note.
+> std's generic readers are judged the same way: a reader that copies its
+> element through `T` (`xs(i)` on an `ArrayList(Rc(T))`) is E0901 at a handle
+> element, reported at your call with the std location as a note.
 > Read handle elements through the accessors that do not copy: `xs(i)` in
 > place, `xs.get(i).cloned()` for a second handle, or `xs.with(i, ...)`.
 >

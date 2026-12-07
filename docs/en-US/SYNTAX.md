@@ -295,7 +295,7 @@ operation can fail falls into one of three tiers:
 | Tier | Mechanism | Examples |
 | --- | --- | --- |
 | Proven | a contract the verifier discharges | `requires(i < self.len())` at a call site |
-| Typed | the failure is in the return type, and the caller must handle it | `list.get(i) -> Option(T)`, `checked_add`, `Result` |
+| Typed | the failure is in the return type, and the caller must handle it | `list.get(i) -> Option(&T)`, `checked_add`, `Result` |
 | Trapped | a deterministic abort with `file:line:col` | the rows of the table below |
 
 | Operation | Behavior |

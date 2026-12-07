@@ -276,7 +276,7 @@ comptime 分支无论顺序如何都会在其具体兄弟分支的类型处汇�
 | 层级 | 机制 | 示例 |
 | --- | --- | --- |
 | 证明 | 由验证器结算的契约 | 调用点上的 `requires(i < self.len())` |
-| 类型 | 失败体现在返回类型中，调用方必须处理 | `list.get(i) -> Option(T)`、`checked_add`、`Result` |
+| 类型 | 失败体现在返回类型中，调用方必须处理 | `list.get(i) -> Option(&T)`、`checked_add`、`Result` |
 | 陷阱 | 带 `file:line:col` 的确定性中止 | 下表各行 |
 
 | 操作 | 行为 |
