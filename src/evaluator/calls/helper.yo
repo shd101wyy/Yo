@@ -44,7 +44,7 @@ pragma(Pragma.AllowUnsafe);
   projection_tail_diag_token,
   alloc_global_expr_id
 } :: import("../../expr.yo");
-{ evaluated_body_contains_unwind, note_io_async_body_site } :: import("../../expr-traversal.yo");
+{ note_io_async_body_site } :: import("../../expr-traversal.yo");
 {
   Environment,
   Variable,
@@ -247,9 +247,6 @@ pragma(Pragma.AllowUnsafe);
 { E_ARGUMENT_LABEL_MISMATCH, E_CLOSURE_TRAIT_TOO_WEAK, E_BORROW_MARKER_MISMATCH, E_INCOMPATIBLE_TYPES, E_SPECIALIZATION_DEPTH, Diagnostic, Span } :: import("../../diagnostics.yo");
 { require_ref_own_argument_exclusivity, require_valid_ref_argument_places, flag_flow_violation, flow_violation_pending, flow_violation_error, propagate_def_time_errors, raise_flow_violation } :: import("../../types/flowability.yo");
 {
-  mark_as_control_fn,
-  is_control_fn,
-  get_definition_site_return,
   get_closure_body_type,
   register_func_type,
   get_func_type,
@@ -6433,13 +6430,6 @@ create_specialized_function_inline :: (
             },
             _ => ()
           );
-          // Detect control functions: set if the original was already a control
-          // function OR if the specialized body contains unwind.
-          parent_is_ctl := is_control_fn(func_id.clone());
-          body_has_unwind := evaluated_body_contains_unwind(&specialized_body);
-          if(parent_is_ctl || body_has_unwind, {
-            mark_as_control_fn(specialized_func_id.clone());
-          });
           // Store in cache
           _store_specialization_cache(
             ctx,
@@ -6863,341 +6853,6 @@ create_specialization_at_call :: (
       .None => .Ok(Rc.new(EvalValueNode.UnitVal))
     )
   )
-});
-// ---------------------------------------------------------------------------
-// evaluate_ctl_function_body_inline
-// ---------------------------------------------------------------------------
-/// Inline-evaluate a control function body to produce a specialized version
-/// with the generic type parameter bound to the concrete call-site type.
-///
-/// Called for control functions (effect handlers that use `unwind`)
-/// when they have generic parameters. This is separate from normal specialization
-/// because the concrete type comes from the CALL SITE's enclosing function return
-/// type (not from the arguments).
-evaluate_ctl_function_body_inline :: (
-  fn(
-    original_func_val : &EvalValue,
-    func_type : &TypeValue,
-    callee_env : &Environment,
-    caller_env : &Environment,
-    ctx : &mut EvalContext
-  ) -> Result(EvalValue, AnyError)
-)({
-  // Extract FuncVal fields individually to avoid tuple destructuring.
-  orig_forall_labels := match(original_func_val, Rc(.FuncVal(__fvd3, _)) => __fvd3.*.*.forall_names.clone(), _ => ArrayList(String).new());
-  orig_params := match(original_func_val, Rc(.FuncVal(__fvd4, _)) => __fvd4.*.*.params.clone(), _ => ArrayList(String).new());
-  orig_param_type_names := match(original_func_val, Rc(.FuncVal(__fvd5, _)) => __fvd5.*.*.param_type_names.clone(), _ => ArrayList(String).new());
-  orig_evidence_params := match(original_func_val, Rc(.FuncVal(__fvd6, _)) => __fvd6.*.*.evidence_params.clone(), _ => ArrayList(String).new());
-  orig_body := match(original_func_val, Rc(.FuncVal(__fvd7, _)) => Rc.clone(__fvd7.*.*.body), _ => make_err_expr());
-  orig_cap_src := match(original_func_val, Rc(.FuncVal(__fvd8, _)) => fv_capture_source(__fvd8.as_ref()), _ => FvCaptureSource.Flat(ArrayList(String).new(), ArrayList(TypeValue).new()));
-  orig_cap_vals := match(original_func_val, Rc(.FuncVal(_, cv)) => Rc.clone(cv), _ => no_values());
-  orig_func_id := match(original_func_val, Rc(.FuncVal(__fvd10, _)) => __fvd10.*.*.func_id.clone(), _ => String.from("__err_ctl"));
-  orig_env_key := match(original_func_val, Rc(.FuncVal(__fvd11, _)) => __fvd11.*.*.env_key, _ => usize(0));
-  // -------------------------------------------------------------------------
-  // Determine concreteTypeForForall from context.
-  // For function-body contexts, it's the enclosing function's return type;
-  // otherwise the callee Func type's own return.
-  // -------------------------------------------------------------------------
-  (concrete_type_for_forall : TypeValue) = match(
-    &ctx.is_evaluating_function_body_or_async_block,
-    .Some(fb_ctx) => match(
-      fb_ctx.kind,
-      .FunctionBody => match(
-        &fb_ctx.func_type,
-        .Some(enclosing_ty) => match(
-          enclosing_ty,
-          Rc(.Func({ result : rb })) => t_slot_pointee(&rb.*),
-          _ => match(func_type, Rc(.Func({ result : rb })) => t_slot_pointee(&rb.*), _ => Rc.new(TypeValueNode.Unit))
-        ),
-        .None => match(func_type, Rc(.Func({ result : rb })) => t_slot_pointee(&rb.*), _ => Rc.new(TypeValueNode.Unit))
-      ),
-      _ => match(func_type, Rc(.Func({ result : rb })) => t_slot_pointee(&rb.*), _ => Rc.new(TypeValueNode.Unit))
-    ),
-    .None => match(func_type, Rc(.Func({ result : rb })) => t_slot_pointee(&rb.*), _ => Rc.new(TypeValueNode.Unit))
-  );
-  // -------------------------------------------------------------------------
-  // Determine enclosing return type from definition-site registry
-  // (unit when no definition-site return was recorded).
-  // -------------------------------------------------------------------------
-  enclosing_return_ty := get_definition_site_return(orig_func_id.clone());
-  // -------------------------------------------------------------------------
-  // Build cache key: <original_func_id>_ctl_<sanitized_type_string>.
-  // -------------------------------------------------------------------------
-  ctl_sig_raw := type_to_string(&concrete_type_for_forall);
-  ctl_sig_san := sanitize_for_sig(&ctl_sig_raw);
-  ctl_func_id := `${orig_func_id}_ctl_${ctl_sig_san}`;
-  // -------------------------------------------------------------------------
-  // Check cache: if we already have a specialization with this _ctl_ func_id,
-  // return it immediately.
-  // -------------------------------------------------------------------------
-  // Build a compile-time arg list containing the concrete type as the sole entry.
-  ctl_ct_args := ArrayList(EvalValue).new();
-  ctl_ct_args.push(create_type_value(&concrete_type_for_forall));
-  cached_result := _find_specialization_cache(
-    ctx,
-    ctl_func_id.clone(),
-    &ctl_ct_args,
-    ArrayList(TypeValue).new()
-  );
-  (found_cached : bool) = false;
-  (cached_val : EvalValue) = Rc.new(EvalValueNode.UnitVal);
-  match(
-    cached_result,
-    .Some(cv2) => {
-      found_cached = true;
-      cached_val = Rc.clone(cv2);
-    },
-    .None => ()
-  );
-  if(found_cached, {
-    return(.Ok(cached_val));
-  });
-  // -------------------------------------------------------------------------
-  // Build specialized env: snapshot callee_env (SHARE the frames — the
-  // snapshot copies only the frame-pointer array) and push a new frame.
-  // All writes below go to the freshly pushed frame, so sharing the parent
-  // frames aliases exactly like a pushed frame would. The old `clone_env`
-  // deep-copied every
-  // frame's variable list per specialization — the top allocation-churn site
-  // of a self-emit (see the handoff doc's memory section).
-  // -------------------------------------------------------------------------
-  specialized_env := snapshot_env(callee_env);
-  _push_frame_res := specialized_env.push_frame(false);
-  // -------------------------------------------------------------------------
-  // Add compile-time bindings from caller's scope that are missing from
-  // specializedEnv (types, modules, traits — not plain function values).
-  // Same injection loop as the spec path's caller-env handling.
-  // -------------------------------------------------------------------------
-  n_caller_frames := caller_env.frames_len();
-  (cfi : usize) = usize(0);
-  while(cfi < n_caller_frames, {
-    match(
-      caller_env.frame_at(cfi),
-      .Some(caller_frame) => {
-        n_vars := caller_frame.variables_len();
-        (vi : usize) = usize(0);
-        while(vi < n_vars, {
-          match(
-            caller_frame.variable_at(vi),
-            .Some(caller_var) => {
-              if(caller_var.*.is_compile_time_only(), {
-                // Skip plain function values (only types, modules, traits need to cross).
-                is_fn_val := match(
-                  caller_var.*.value().get(usize(0)),
-                  .Some(cv3) => match(cv3, Rc(.FuncVal(_, _)) => true, _ => false),
-                  .None => false
-                );
-                if(!is_fn_val, {
-                  existing := get_variables_from_env(&specialized_env, &caller_var.*.name);
-                  if(existing.len() == usize(0), {
-                    _add_caller_var_res := add_variable_to_env(
-                      &specialized_env,
-                      caller_var.*.name.clone(),
-                      &variable_value_type(&caller_var),
-                      caller_var.*.value().get(usize(0)),
-                      true,
-                      false,
-                      false,
-                      caller_var.*.is_implicit(),
-                      &caller_var.*.token
-                    );
-                  });
-                });
-              });
-            },
-            .None => ()
-          );
-          vi = (vi + usize(1));
-        });
-      },
-      .None => ()
-    );
-    cfi = (cfi + usize(1));
-  });
-  // -------------------------------------------------------------------------
-  // Bind each generic parameter to concreteTypeForForall.
-  // -------------------------------------------------------------------------
-  forall_labels := match(
-    func_type,
-    Rc(.Func({ meta : __fm6 })) => Rc.clone(__fm6.*.*.forall_labels),
-    _ => no_labels()
-  );
-  forall_types_list := match(
-    func_type,
-    Rc(.Func({ forall_types : ft })) => Rc.clone(ft),
-    _ => no_types()
-  );
-  n_forall := forall_labels.len();
-  (fi2 : usize) = usize(0);
-  while(fi2 < n_forall, {
-    fl_label := match(forall_labels.get_cloned(fi2), .Some(s) => s, .None => String.from(""));
-    fl_ty := match(forall_types_list.get(fi2), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-    ctl_tok := synthetic_token(fl_label.clone(), &specialized_env.module_path().*);
-    _add_forall_var_res := add_variable_to_env(
-      &specialized_env,
-      fl_label.clone(),
-      &fl_ty,
-      Option(EvalValue).Some(create_type_value(&concrete_type_for_forall)),
-      true,
-      false,
-      false,
-      false,
-      &ctl_tok
-    );
-    fi2 = (fi2 + usize(1));
-  });
-  // -------------------------------------------------------------------------
-  // Build a handler context with modified enclosingFunctionReturnType:
-  // clear the expected type, carry the enclosing return type, switch to a
-  // function-body context over the specialized env, and give it a fresh
-  // functionReturnImplConcreteType array.
-  // -------------------------------------------------------------------------
-  handler_fb_ctx := FuncOrAsyncBlockCtx(
-    kind : FuncOrAsyncBlockKind.FunctionBody,
-    func_type : Option(TypeValue).Some(Rc.clone(func_type)),
-    func_value : Option(EvalValue).Some(Rc.clone(original_func_val.*)),
-    // Snapshot: freeze the entry frame count (see the spec-path ctx above).
-    eval_env : snapshot_env(&specialized_env)
-  );
-  prev_expected_type := replace(&mut ctx.expected_type, Option(ExpectedTypeCtx).None);
-  prev_is_eval_fb := replace(&mut ctx.is_evaluating_function_body_or_async_block, Option(FuncOrAsyncBlockCtx).Some(handler_fb_ctx));
-  prev_enclosing_ret := ctx.enclosing_function_return_type.clone();
-  ctx.enclosing_function_return_type = Option(TypeValue).Some(enclosing_return_ty);
-  mut(prev_impl_concrete) := replace(
-    &mut ctx.function_return_impl_concrete_type,
-    Option(ArrayList(ImplConcreteTypeInfo)).Some(ArrayList(ImplConcreteTypeInfo).new())
-  );
-  // -------------------------------------------------------------------------
-  // Evaluate the body.
-  // -------------------------------------------------------------------------
-  ctl_body := try(
-    evaluate_begin_expression(
-      &orig_body,
-      &specialized_env,
-      ctx,
-      ArrayList(Variable).new(),
-      true
-    )
-  );
-  // Restore context fields.
-  ctx.expected_type = prev_expected_type;
-  ctx.is_evaluating_function_body_or_async_block = prev_is_eval_fb;
-  ctx.enclosing_function_return_type = prev_enclosing_ret;
-  swap(&mut ctx.function_return_impl_concrete_type, &mut prev_impl_concrete);
-  // -------------------------------------------------------------------------
-  // Build the specialized FuncVal (func_id `<orig>_ctl_<sig>`).
-  // -------------------------------------------------------------------------
-  ctl_parent_is_ctl := is_control_fn(orig_func_id.clone());
-  ctl_body_has_unwind := evaluated_body_contains_unwind(&ctl_body);
-  if(ctl_parent_is_ctl || ctl_body_has_unwind, {
-    mark_as_control_fn(ctl_func_id.clone());
-  });
-  // Rebuild captures (same as original + generic type bindings).
-  ctl_cap_names := ArrayList(String).new();
-  ctl_cap_tys := ArrayList(TypeValue).new();
-  ctl_cap_vals := ArrayList(EvalValue).new();
-  // Campaign 2 step 3: inherit the shared handle list + mint one capture
-  // Variable per generic binding (see plans/archive/FUNCVAL_ENV_SHARING.md).
-  (ctl_cap_vars : ArrayList(Variable)) = ArrayList(Variable).new();
-  (ctl_env_key : usize) = usize(0);
-  (ctl_have_vars : bool) = false;
-  n_oc := match(original_func_val, Rc(.FuncVal(__ctl_cnt, _)) => fv_capture_count(__ctl_cnt.as_ref(), &orig_cap_vals), _ => orig_cap_vals.len());
-  // Aligned or flat, as in create_specialized_function_inline.
-  (ctl_aligned : bool) = false;
-  (ctl_prefix : ArrayList(CaptureSlice)) = ArrayList(CaptureSlice).new();
-  match(
-    match(original_func_val, Rc(.FuncVal(__ctl_fvd, _)) => aligned_derived_capture_handles(__ctl_fvd.as_ref(), n_oc), _ => Option(ArrayList(CaptureSlice)).None),
-    .Some(aligned_slices) => {
-      ctl_have_vars = true;
-      ctl_aligned = true;
-      ctl_prefix = aligned_slices;
-    },
-    .None => match(
-      get_funcval_cap_vars(orig_env_key),
-      .Some(pv) => {
-        ctl_have_vars = true;
-        (pvi : usize) = usize(0);
-        while(pvi < pv.len(), {
-          match(
-            pv.get_cloned(pvi),
-            .Some(ph) => {
-              ctl_cap_vars.push(ph);
-            },
-            .None => ()
-          );
-          pvi = (pvi + usize(1));
-        });
-      },
-      .None => ()
-    )
-  );
-  (oci : usize) = usize(0);
-  while(oci < n_oc, {
-    if(!ctl_aligned, {
-      ctl_cap_names.push(fv_source_name(&orig_cap_src, oci));
-      ctl_cap_tys.push(fv_source_ty(&orig_cap_src, oci));
-      ctl_cap_vals.push(match(match(original_func_val, Rc(.FuncVal(__ctl_v, _)) => fv_capture_val(__ctl_v.as_ref(), &orig_cap_vals, oci), _ => orig_cap_vals.get(oci)), .Some(v) => v, .None => Rc.new(EvalValueNode.UnitVal)));
-    });
-    oci = (oci + usize(1));
-  });
-  // Add generic type bindings as extra captures.
-  (fi3 : usize) = usize(0);
-  while(fi3 < n_forall, {
-    fl3 := match(forall_labels.get_cloned(fi3), .Some(s) => s, .None => String.new());
-    ft3 := match(forall_types_list.get(fi3), .Some(t) => t, .None => Rc.new(TypeValueNode.Unit));
-    if(!ctl_aligned, {
-      ctl_cap_names.push(fl3.clone());
-      ctl_cap_tys.push(Rc.clone(ft3));
-      ctl_cap_vals.push(create_type_value(&concrete_type_for_forall));
-    });
-    if(ctl_have_vars, {
-      ctl_cap_vars.push(
-        make_capture_variable(
-          fl3.clone(),
-          &ft3,
-          Option(EvalValue).Some(create_type_value(&concrete_type_for_forall)),
-          &specialized_env.module_path().*
-        )
-      );
-    });
-    fi3 = (fi3 + usize(1));
-  });
-  if(ctl_have_vars, {
-    ctl_env_key = mint_funcval_env_key();
-    register_funcval_cap_slices(ctl_env_key, cap_slices_with_list(&ctl_prefix, &ctl_cap_vars));
-  });
-  ctl_func_val := Rc.new(
-    EvalValueNode.FuncVal(
-      Rc.new(
-        FuncValData(
-          forall_names : orig_forall_labels,
-          params : orig_params,
-          param_type_names : orig_param_type_names,
-          evidence_params : orig_evidence_params,
-          body : orig_body,
-          cap_names : ctl_cap_names,
-          cap_tys : ctl_cap_tys,
-          func_id : ctl_func_id.clone(),
-          env_key : ctl_env_key
-        )
-      ),
-      shared_values(ctl_cap_vals)
-    )
-  );
-  // -------------------------------------------------------------------------
-  // Cache the result.
-  // -------------------------------------------------------------------------
-  // Use ctl_func_id as the cache key with the concrete type as the sole arg.
-  ctl_cache_args := ArrayList(EvalValue).new();
-  ctl_cache_args.push(create_type_value(&concrete_type_for_forall));
-  _store_specialization_cache(
-    ctx,
-    ctl_func_id.clone(),
-    &ctl_cache_args,
-    ArrayList(TypeValue).new(),
-    &ctl_func_val
-  );
-  .Ok(ctl_func_val)
 });
 // ---------------------------------------------------------------------------
 // try_to_call_function_with_arguments
@@ -10374,12 +10029,6 @@ try_to_call_function_with_arguments :: (
             // When the (re-evaluated) return type is compatible with the
             // caller's expected type and the expected type is fully concrete,
             // ADOPT the expected type as the call's return type.
-            // This is what resolves a ctl call's free `ResumeType` result in
-            // statement position (e.g. `exn.throw(...)` as a cond arm under a
-            // unit sibling arm): recording the call as `unit` lets the arm
-            // merge unify; without it the bare SomeT refused to unify and
-            // the def-time body eval of the enclosing closure was swallowed
-            // (io.async callback FTT — the self-capture stage-2 family).
             (ret_for_adopt : TypeValue) = Rc.clone(return_type);
             if(is_some_type(&ret_for_adopt), {
               ret_for_adopt = get_value_of_some_type_from_env(&callee_env_m, &ret_for_adopt);
@@ -10439,61 +10088,6 @@ try_to_call_function_with_arguments :: (
           s10b_i = (s10b_i + usize(1));
         });
         forall_arg_vals = s10b_vals;
-      });
-      // A CONTROL (`ctl`) function whose result stays the generic ResumeType
-      // SomeT (e.g. `Exception.throw : ctl(generic(ResumeType), ...) ->
-      // ResumeType` — a runtime FIELD value, so the ctl-inline path never
-      // runs): resolve the result per CALL SITE — the caller's expected type,
-      // else the enclosing function's return type (the same rule
-      // evaluate_ctl_function_body_inline uses) — carried on the SomeT's
-      // resolved_concrete (the prelude ResumeType is SHARED; a global
-      // registration would collide across calls). Without this the throw's
-      // fn-ptr cast/temp emitted `void*` merge-assigned to i32
-      // (the IoError.check stage-2 family).
-      if(is_some_type(&return_type) && match(func_type, Rc(.Func({ meta : __cfm })) => __cfm.*.*.is_control, _ => false), {
-        (ctl_rt_conc : TypeValue) = match(
-          &ctx.expected_type,
-          .Some(cet) => Rc.clone(cet.ty),
-          .None => Rc.new(TypeValueNode.Unit)
-        );
-        if(is_some_type(&ctl_rt_conc) || is_unit_type(&ctl_rt_conc), {
-          ctl_rt_conc = match(
-            &ctx.is_evaluating_function_body_or_async_block,
-            .Some(cfb) => match(
-              cfb.kind,
-              .FunctionBody => match(
-                &cfb.func_type,
-                .Some(cfty) => match(cfty, Rc(.Func({ result : crb })) => t_slot_pointee(&crb.*), _ => Rc.new(TypeValueNode.Unit)),
-                .None => Rc.new(TypeValueNode.Unit)
-              ),
-              _ => Rc.new(TypeValueNode.Unit)
-            ),
-            .None => Rc.new(TypeValueNode.Unit)
-          );
-        });
-        if(!is_some_type(&ctl_rt_conc) && !is_unit_type(&ctl_rt_conc), {
-          match(
-            Rc.clone(return_type),
-            Rc(.SomeT(ct_id, ct_nm, ct_fl, ct_pt, ct_rtt_bnd, ct_kft, _)) => {
-              ct_rtt := ct_rtt_bnd.required();
-              ct_rtl := ct_rtt_bnd.required_levels();
-              ct_ntt := ct_rtt_bnd.negative();
-              ct_ntl := ct_rtt_bnd.negative_levels();
-              return_type = Rc.new(
-                TypeValueNode.SomeT(
-                  ct_id.clone(),
-                  ct_nm.clone(),
-                  ct_fl,
-                  Rc.clone(ct_pt),
-                  some_t_bounds(ct_rtt, ct_rtl, ct_ntt, ct_ntl),
-                  ct_kft.clone(),
-                  Option(TypeValue).Some(ctl_rt_conc)
-                )
-              );
-            },
-            _ => ()
-          );
-        });
       });
       // ----------------------------------------------------------------
       // Step 11: Process implicit parameters.
@@ -10664,9 +10258,8 @@ try_to_call_function_with_arguments :: (
       // (issues/fixed/uninferable-generic-result-passes-check-and-ices-in-compile.md).
       // Both channels are consulted: a binder resolved only through a resolution
       // chain (`ch.filter(x => …)`'s per-call `F`) is resolved in the result
-      // even though its env slot still holds the marker. A control function's
-      // `ResumeType` is exempt (resolved per call site above), as are externs.
-      if(!callee_is_extern && !(__fm8.*.*.is_control) && !ctx.is_evaluating_function_type, {
+      // even though its env slot still holds the marker. Externs are exempt.
+      if(!callee_is_extern && !ctx.is_evaluating_function_type, {
         s12_own_ids := ArrayList(String).new();
         s12_somes := collect_somes_with_fn_sigs(&ret_b);
         match(&ret_b, Rc(.SomeT(_, _, _, _, _, _, _)) => s12_somes.push(Rc.clone(ret_b)), _ => ());
@@ -10847,83 +10440,6 @@ try_to_call_function_with_arguments :: (
         );
         if(!is_recursive_spec && !mutual_is_some && is_concrete_fv, {
           fv2 := match(func_val, .Some(v) => Rc.clone(v.*), .None => Rc.new(EvalValueNode.UnitVal));
-          // ----------------------------------------------------------------
-          // Ctl function path: a control function with generic params.
-          // Must come before regular specialization to override it.
-          // ----------------------------------------------------------------
-          fv2_func_id := match(
-            Rc.clone(fv2),
-            Rc(.FuncVal(__fvd15, _)) => __fvd15.*.func_id.clone(),
-            _ => String.from("")
-          );
-          is_ctl := is_control_fn(fv2_func_id.clone());
-          has_forall := (fl.len() > usize(0));
-          if(is_ctl && has_forall, {
-            spec_func_val = Option(EvalValue).Some(
-              try(
-                evaluate_ctl_function_body_inline(
-                  &fv2,
-                  func_type,
-                  &callee_env_m,
-                  &caller_env_m,
-                  ctx
-                )
-              )
-            );
-            // The ctl call's RESULT is the generic ResumeType, concrete per
-            // CALL SITE (the enclosing function's return type — the same
-            // derivation evaluate_ctl_function_body_inline uses). Carry it on
-            // the result SomeT's resolved_concrete so codegen types the
-            // fn-ptr cast/temp concretely: `exn.throw(...)` merge-assigned to
-            // an i32 local emitted a `void*` temp ("incompatible pointer to
-            // integer conversion", the IoError.check stage-2 family). The
-            // prelude ResumeType SomeT is SHARED — a global registration
-            // would collide across calls with different resume types; the
-            // per-object field is per-call-safe.
-            if(is_some_type(&return_type), {
-              (ctl_res_conc : TypeValue) = match(
-                &ctx.is_evaluating_function_body_or_async_block,
-                .Some(fb_ctx2) => match(
-                  fb_ctx2.kind,
-                  .FunctionBody => match(
-                    &fb_ctx2.func_type,
-                    .Some(enclosing_ty2) => match(
-                      enclosing_ty2,
-                      Rc(.Func({ result : rb2 })) => t_slot_pointee(&rb2.*),
-                      _ => match(func_type, Rc(.Func({ result : rb2b })) => t_slot_pointee(&rb2b.*), _ => Rc.new(TypeValueNode.Unit))
-                    ),
-                    .None => match(func_type, Rc(.Func({ result : rb2c })) => t_slot_pointee(&rb2c.*), _ => Rc.new(TypeValueNode.Unit))
-                  ),
-                  _ => match(func_type, Rc(.Func({ result : rb2d })) => t_slot_pointee(&rb2d.*), _ => Rc.new(TypeValueNode.Unit))
-                ),
-                .None => match(func_type, Rc(.Func({ result : rb2e })) => t_slot_pointee(&rb2e.*), _ => Rc.new(TypeValueNode.Unit))
-              );
-              if(!is_some_type(&ctl_res_conc) && !is_unit_type(&ctl_res_conc), {
-                match(
-                  Rc.clone(return_type),
-                  Rc(.SomeT(cr_id, cr_nm, cr_fl, cr_pt, cr_rtt_bnd, cr_kft, _)) => {
-                    cr_rtt := cr_rtt_bnd.required();
-                    cr_rtl := cr_rtt_bnd.required_levels();
-                    cr_ntt := cr_rtt_bnd.negative();
-                    cr_ntl := cr_rtt_bnd.negative_levels();
-                    return_type = Rc.new(
-                      TypeValueNode.SomeT(
-                        cr_id.clone(),
-                        cr_nm.clone(),
-                        cr_fl,
-                        Rc.clone(cr_pt),
-                        some_t_bounds(cr_rtt.clone(), cr_rtl.clone(), cr_ntt.clone(), cr_ntl.clone()),
-                        cr_kft.clone(),
-                        Option(TypeValue).Some(ctl_res_conc)
-                      )
-                    );
-                  },
-                  _ => ()
-                );
-              });
-            });
-          });
-          // Regular specialization if ctl path did not produce a result.
           if(spec_func_val.is_none(), {
             try(reject_runtime_comptime_arguments(&fv2, &call_av.args, &tok, ctx));
             spec_func_val = Option(EvalValue).Some(
@@ -11028,4 +10544,3 @@ export(compute_compile_time_signature);
 export(create_specialized_function_inline, create_specialization_at_call);
 export(_type_has_array_len_var);
 export(_trial_eval_ret_type_expr);
-export(evaluate_ctl_function_body_inline);

@@ -58,7 +58,7 @@
 { EvalContext } :: import("../context.yo");
 { EvalValue, value_contains_unknown, is_module_val, is_type_value } :: import("../../value.yo");
 { TypeValue, no_labels, SharedList, no_types, slot_pointee_at, t_slot_is_mut_ref, fn_param_mut_ref_flags, t_refine_inner, fn_param_slots } :: import("../../types/definitions.yo");
-{ get_func_type, is_control_fn, is_closure_fn, get_closure_capture_info } :: import("../../function-value.yo");
+{ get_func_type, is_closure_fn, get_closure_capture_info } :: import("../../function-value.yo");
 { nominal_drop_function, d1_drop_accounting_needed, find_methods_from_generic_impls } :: import("../values/impl.yo");
 { get_type_trait_methods_by_name, type_id_or_empty } :: import("../values/type-trait-methods.yo");
 { is_function_type, is_pointer_type, is_reference_struct_type, is_atomic_reference_struct_type, is_reference_enum_type, cell_handle_view, is_atomic_counted_handle_type, is_prelude_allocator_struct, is_prelude_io_struct } :: import("../../types/guards.yo");
@@ -99,7 +99,7 @@ _c_len_7 :: (fn(xs : &ArrayList(TypeValue)) -> usize)(xs.len());
 /// Builtin heads that are pure structure/control flow: walk the arguments,
 /// the head itself mutates nothing.
 _ms_head_is_safe_recurse :: (fn(h : &String) -> bool)(
-  (h.* == "begin") || (h.* == "cond") || (h.* == "while") || (h.* == "if") || (h.* == "&&") || (h.* == "||") || (h.* == "return") || (h.* == "break") || (h.* == "continue") || (h.* == "clone") || (h.* == "%") || (h.* == "unwind") || (h.* == "recur") || (h.* == "dyn") || (h.* == "runtime") || (h.* == "quote") || (h.* == ":") || (h.* == "consume") || (h.* == "the") || (h.* == "as") || (h.* == ".") || (h.* == "=>") || (h.* == "->") || (h.* == "tuple") || (h.* == "array") || (h.* == "unsafe")
+  (h.* == "begin") || (h.* == "cond") || (h.* == "while") || (h.* == "if") || (h.* == "&&") || (h.* == "||") || (h.* == "return") || (h.* == "break") || (h.* == "continue") || (h.* == "clone") || (h.* == "%") || (h.* == "recur") || (h.* == "dyn") || (h.* == "runtime") || (h.* == "quote") || (h.* == ":") || (h.* == "consume") || (h.* == "the") || (h.* == "as") || (h.* == ".") || (h.* == "=>") || (h.* == "->") || (h.* == "tuple") || (h.* == "array") || (h.* == "unsafe")
 );
 /// RC-DECREMENT primitives. Any of these can release the last reference to
 /// RC storage — including the container-held reference a borrowed projection
@@ -1100,7 +1100,7 @@ _msp_pass_through_head :: (fn(h : &String) -> bool)(
   (h.* == "unsafe") || (h.* == "the") || (h.* == "runtime") || (h.* == "consume") || (h.* == "clone") || (h.* == "dyn") || (h.* == "as") || (h.* == "recur")
 );
 _msp_statement_head :: (fn(h : &String) -> bool)(
-  (h.* == "=") || (h.* == ":=") || (h.* == "::") || (h.* == "return") || (h.* == "break") || (h.* == "continue") || (h.* == "unwind") || (h.* == "while") || (h.* == "&&") || (h.* == "||") || (h.* == "quote")
+  (h.* == "=") || (h.* == ":=") || (h.* == "::") || (h.* == "return") || (h.* == "break") || (h.* == "continue") || (h.* == "while") || (h.* == "&&") || (h.* == "||") || (h.* == "quote")
 );
 /// `YO_DEBUG_BORROW_MASK=1`: name the expression that made a mask `all`.
 _msp_debug_all :: (fn(why : &String, e : &AstExpr) -> unit)({
@@ -1653,9 +1653,6 @@ impl(
         },
         Rc(.FuncVal(fvd, _)) => {
           fid := fvd.*.func_id.clone();
-          if(is_control_fn(fid.clone()), {
-            return(_msp_root(MSP_ROOTED));
-          });
           an := _MsP.analyze(fid.clone(), &fvd.*.body, &ctx.table, &mut ctx.touched);
           if(an.ret.kind == MSP_PARAM, {
             // Storage reachable from the callee's j-th argument.
@@ -1863,7 +1860,7 @@ impl(
                 },
                 _ => ()
               );
-              if(!is_extern && !is_control_fn(fid.clone()), {
+              if(!is_extern, {
                 an := _MsP.analyze(fid.clone(), &fvd.*.body, &ctx.table, &mut ctx.touched);
                 if((an.ret.kind == MSP_FRESH) || (an.ret.kind == MSP_NONE), {
                   return(());
@@ -2370,10 +2367,6 @@ impl(
         Rc(.TypeVal(_)) => (),
         Rc(.FuncVal(fvd, _)) => {
           fid := fvd.*.func_id.clone();
-          if(is_control_fn(fid.clone()), {
-            _MsP.taint_all_args(&func_expr, &args, ctx);
-            return(());
-          });
           an := _MsP.analyze(fid.clone(), &fvd.*.body, &ctx.table, &mut ctx.touched);
           labels := _msp_labels(fid.clone());
           match(
@@ -2881,11 +2874,6 @@ impl(
         },
         Rc(.FuncVal(fvd, _)) => {
           fid := fvd.*.func_id.clone();
-          if(is_control_fn(fid.clone()), {
-            m.all = true;
-            _msp_debug_all(String.from("walk"), e);
-            return(m);
-          });
           (callee_extern : Option(String)) = Option(String).None;
           (cpt : SharedList(TypeValue)) = no_types();
           (cvt : SharedList(TypeValue)) = no_types();
@@ -3089,8 +3077,8 @@ impl(
       ),
       .None => ()
     );
-    // Unresolved callee: runtime closure, dyn dispatch, fn pointer, ctl
-    // parameter — arbitrary code may run.
+    // Unresolved callee: runtime closure, dyn dispatch, fn pointer —
+    // arbitrary code may run.
     m.all = true;
     _msp_debug_all(String.from("walk"), e);
     m
@@ -3365,7 +3353,7 @@ _rcw_walk :: (fn(e : &AstExpr, ctx : &mut _MspCtx, in_closure_in : bool) -> unit
       cfid := fvd.*.func_id.clone();
       match(
         get_func_type(cfid.clone()),
-        Rc(.Func({ param_types : cpts, meta : cm })) => if(cm.*.extern_name.is_none() && !is_control_fn(cfid.clone()), {
+        Rc(.Func({ param_types : cpts, meta : cm })) => if(cm.*.extern_name.is_none(), {
           labels := Rc.clone(cm.*.param_labels);
           match(
             _MsP.argv(e, &func_expr, &args, labels.len(), &ctx.table),

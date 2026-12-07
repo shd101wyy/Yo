@@ -1,16 +1,8 @@
 //! function-value.yo — FunctionValue-adjacent helpers for the self-hosted compiler.
 //!
-//! The `EvalValue.FuncVal` variant defined in
-//! `value.yo` doesn't currently carry the control-function, closure, or
-//! definition-site fields, so this file holds the side-table machinery
-//! that emulates them:
-//!   * `mark_as_control_fn` / `is_control_fn`           — control-fn marker
-//!   * `register_definition_site_return`                — records the
-//!     definition-site enclosing function's return type
-//!   * `get_definition_site_return`                     — accessor with
-//!     a `t_unit()` fallback
-//!
-//! Both registries are keyed by `func_id : String` (the unique function id).
+//! The `EvalValue.FuncVal` variant defined in `value.yo` doesn't carry the
+//! closure or registration fields, so this file holds the side tables that
+//! emulate them, keyed by `func_id : String` (the unique function id).
 { String } :: import("std/string");
 { ArrayList } :: import("std/collections/array-list");
 { eprintln } :: import("std/fmt");
@@ -32,32 +24,12 @@ _c_len_1 :: (fn(m : &HashMap(String, TypeValue)) -> usize)(m.len());
 /// (seed window) See refcell.yo's filler block; concrete K for the `.into_iter()` chain.
 _capture_info_keys :: (fn(m : &HashMap(String, ClosureCaptureInfo)) -> ArrayList(String))(m.keys().cloned().collect(ArrayList(String)));
 // ---------------------------------------------------------------------------
-// Control-function side-table
-// ---------------------------------------------------------------------------
-/// Global map from `func_id` → `true` (only entries for control functions exist).
-(g_control_fn_registry : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
-/// Mark a function as a control function (uses `unwind`).
-/// Idempotent: calling multiple times with the same id is safe.
-mark_as_control_fn :: (fn(func_id : &String) -> unit)({
-  // Owned capture (`with_mut`'s callback is a sink parameter).
-  cf_key := func_id.clone();
-  g_control_fn_registry.with_mut({ cf_key }(m) => m.insert(cf_key, true));
-});
-/// Returns true if the function identified by `func_id` is a control function.
-is_control_fn :: (fn(func_id : &String) -> bool)(
-  match(
-    g_control_fn_registry.with({ func_id : &func_id.* }(m) => m.get(func_id.clone())),
-    .Some(_) => true,
-    .None => false
-  )
-);
-// ---------------------------------------------------------------------------
 // Closure side-table
 // ---------------------------------------------------------------------------
 /// Global map from `func_id` → `true` (only entries for closure functions exist).
 /// The flattened `Func` variant has
 /// no such field, so the marker is side-tabled by id (same pattern as the
-/// control-fn / default-args / func-type registries). Set when an anon-fn is typed
+/// default-args / func-type registries). Set when an anon-fn is typed
 /// as a closure (`evaluator/calls/closure-type.yo`); read by the codegen
 /// function-emission driver to prepend the `void* closure_context` capture param
 (g_closure_fn_registry : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
@@ -258,19 +230,6 @@ get_closure_capture_info :: (fn(func_id : &String) -> Option(ClosureCaptureInfo)
   )
 });
 // ---------------------------------------------------------------------------
-// isEffectRecordMember side-table (codegen)
-// ---------------------------------------------------------------------------
-/// Global map from `func_id` → `true` for functions that are effect-record
-/// members (e.g. `Exception.throw` handlers) and so must be emitted as
-/// standalone C functions. `FuncVal` is an immutable enum variant, so the
-/// mark lives here.
-(g_effect_record_member_registry : RefCell(HashMap(String, bool))) = RefCell(HashMap(String, bool)).new(HashMap(String, bool).new());
-/// Mark a function (by func_id) as an effect-record member. Idempotent.
-mark_as_effect_record_member :: (fn(func_id : &String) -> unit)({
-  func_id_owned := func_id.clone();
-  g_effect_record_member_registry.with_mut({ func_id_owned }(m) => m.insert(func_id_owned.clone(), true));
-});
-// ---------------------------------------------------------------------------
 // isIoAsyncStateMachineClosure side-table (codegen)
 // ---------------------------------------------------------------------------
 /// Global map from `func_id` → `true` for io.async closures whose body is
@@ -312,22 +271,6 @@ register_io_async_closure_fid :: (fn(expr_id : &String, func_id : &String) -> un
 lookup_io_async_closure_fid :: (fn(expr_id : &String) -> Option(String))(
   g_io_async_closure_fid_by_expr.with({ expr_id : &expr_id.* }(m) => m.get_cloned(expr_id.clone()))
 );
-/// Returns true if the function identified by `func_id` is an effect-record member.
-is_effect_record_member :: (fn(func_id : &String) -> bool)(
-  match(
-    g_effect_record_member_registry.with({ func_id : &func_id.* }(m) => m.get(func_id.clone())),
-    .Some(_) => true,
-    .None => false
-  )
-);
-// ---------------------------------------------------------------------------
-// Definition-site enclosing-function return type side-table
-// ---------------------------------------------------------------------------
-/// Global map from `func_id` → return type of the enclosing function at the
-/// definition site. Only the return-type portion is stored, since that is
-/// the only portion `evaluate_ctl_function_body_inline`
-/// (`evaluator/calls/helper.yo`) reads.
-(g_definition_site_return_registry : RefCell(HashMap(String, TypeValue))) = RefCell(HashMap(String, TypeValue)).new(HashMap(String, TypeValue).new());
 /// Global map from `func_id` → the function's own resolved `Func` TypeValue
 /// (the full signature: generic/param/implicit/where types + result + flags).
 /// Codegen needs this to emit a function's C prototype, but the registered
@@ -337,25 +280,6 @@ is_effect_record_member :: (fn(func_id : &String) -> bool)(
 /// (issues/retired/codegen-port-type-model-gaps.md): the function-emission driver
 /// reads `get_func_type(func_id)` to build the prototype.
 (g_func_type_registry : RefCell(HashMap(String, TypeValue))) = RefCell(HashMap(String, TypeValue)).new(HashMap(String, TypeValue).new());
-/// Register the enclosing function's return type at a function's definition site.
-///
-/// Called when creating a FuncVal (in `evaluator/values/anonymous-function.yo`)
-/// if the function is defined inside another function body.
-register_definition_site_return :: (fn(func_id : &String, return_ty : &TypeValue) -> unit)({
-  // Owned capture (`with_mut`'s callback is a sink parameter).
-  dsr_key := func_id.clone();
-  g_definition_site_return_registry.with_mut({ dsr_key, return_ty : Rc.clone(return_ty) }(m) => m.insert(dsr_key, Rc.clone(return_ty)));
-});
-/// Get the enclosing function's return type at a function's definition site.
-/// Returns `t_unit()` if the function was not defined inside another function
-/// body (e.g., top-level definitions, handlers defined in test blocks).
-get_definition_site_return :: (fn(func_id : &String) -> TypeValue)(
-  match(
-    g_definition_site_return_registry.with({ func_id : &func_id.* }(m) => m.get_cloned(func_id.clone())),
-    .Some(ty) => ty,
-    .None => t_unit()
-  )
-);
 /// The CONCRETE type a closure's body evaluated to at DEFINITION time, keyed
 /// by the closure's FuncVal id. Registered by the `=>` lambda path
 /// (evaluator/values/anonymous-function.yo) only when the def-time body eval
@@ -508,8 +432,6 @@ export(mark_fn_unemittable, is_fn_unemittable, mark_fn_ctfe_clone, is_fn_ctfe_cl
 export(purge_function_value_tables);
 export(
   registered_func_type_count,
-  mark_as_control_fn,
-  is_control_fn,
   mark_as_closure_fn,
   is_closure_fn,
   mark_as_fnonce_closure_fn,
@@ -520,14 +442,10 @@ export(
   register_closure_capture_info,
   get_closure_capture_info,
   find_closure_fid_by_capture_struct_id,
-  mark_as_effect_record_member,
   mark_io_async_sm_closure,
   is_io_async_sm_closure,
   register_io_async_closure_fid,
   lookup_io_async_closure_fid,
-  is_effect_record_member,
-  register_definition_site_return,
-  get_definition_site_return,
   register_closure_body_type,
   get_closure_body_type,
   register_func_type,

@@ -34,7 +34,6 @@ pragma(Pragma.AllowUnsafe);
   BK_WHILE,
   BK_MATCH,
   BK_BREAK,
-  BF_UNWIND,
   BK_COLON,
   BK_ASSIGN,
   BK_INIT_ASSIGN,
@@ -42,7 +41,6 @@ pragma(Pragma.AllowUnsafe);
   BK_MUT,
   BK_IMM,
   BK_FN,
-  BK_CTL,
   BK_UNSAFE_FN,
   BK_FN_TRAIT,
   BK_FN_ONCE_TRAIT,
@@ -9442,7 +9440,7 @@ _lb_fn_literal_binds :: (fn(callee : &AstExpr, name : &String) -> bool)(
       fc,
       Rc(.Atom(_, fct)) => cond(
         ((fct.*.*.value.* == "->") && (fargs.len() == usize(2))) => match(fargs.get_cloned(usize(0)), .Some(head) => _lb_fn_literal_binds(&head, name.clone()), .None => false),
-        true => (((fct.*.*.value.* == BK_FN) || (fct.*.*.value.* == BK_CTL) || ((fct.*.*.value.* == BK_UNSAFE_FN) || (fct.*.*.value.* == BK_FN_TRAIT)) || ((fct.*.*.value.* == BK_FN_ONCE_TRAIT) || (fct.*.*.value.* == BK_FN_MUT_TRAIT))) && _lb_any_binds_name(&fargs.*, name.clone()))
+        true => (((fct.*.*.value.* == BK_FN) || ((fct.*.*.value.* == BK_UNSAFE_FN) || (fct.*.*.value.* == BK_FN_TRAIT)) || ((fct.*.*.value.* == BK_FN_ONCE_TRAIT) || (fct.*.*.value.* == BK_FN_MUT_TRAIT))) && _lb_any_binds_name(&fargs.*, name.clone()))
       ),
       Rc(.FnCall(_, _, _, _, _)) => false
     ),
@@ -14979,13 +14977,13 @@ _lb_is_whole_reassign :: (fn(st : &AstExpr, name : &String) -> bool)(
   )
 );
 /// `e` may leave the block it is a statement of (`break`, `continue`,
-/// `return`, `unwind`). Conservative: it also looks inside closure literals.
+/// `return`). Conservative: it also looks inside closure literals.
 _lb_may_exit :: (fn(e : &AstExpr) -> bool)(
   match(
     e,
     Rc(.Atom(_, t)) => ((t.*.*.value.* == BK_BREAK) || (t.*.*.value.* == "continue") || (t.*.*.value.* == BK_RETURN)),
     Rc(.FnCall(_, callee, Rc(args), _, _)) => {
-      if(ast_expr_is_fn_call_of(e, BK_RETURN, Option(usize).None) || ast_expr_is_fn_call_of(e, BF_UNWIND, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_BREAK, Option(usize).None) || ast_expr_is_fn_call_of(e, "continue", Option(usize).None), {
+      if(ast_expr_is_fn_call_of(e, BK_RETURN, Option(usize).None) || ast_expr_is_fn_call_of(e, BK_BREAK, Option(usize).None) || ast_expr_is_fn_call_of(e, "continue", Option(usize).None), {
         return(true);
       });
       if(_lb_may_exit(&callee.*), {

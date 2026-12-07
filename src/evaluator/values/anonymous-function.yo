@@ -119,7 +119,6 @@ pragma(Pragma.AllowUnsafe);
 { Diagnostic } :: import("../../diagnostics.yo");
 { AnyError } :: import("std/error");
 {
-  register_definition_site_return,
   register_closure_body_type,
   register_func_type,
   mark_as_closure_fn,
@@ -2362,29 +2361,6 @@ evaluate_anonymous_function_implementation :: (
   (closure_capture_type : Option(TypeValue)) = Option(TypeValue).None;
   (closure_borrows_captures : bool) = false;
   (closure_body_caps : Option(HashMap(String, CapturedVarInfo))) = Option(HashMap(String, CapturedVarInfo)).None;
-  // Register the definition-site enclosing function's return type: when the
-  // anonymous function is evaluated inside a function-body context, record
-  // the enclosing function's result type for it.
-  match(
-    &ctx.is_evaluating_function_body_or_async_block,
-    .Some(fb_ctx) => match(
-      fb_ctx.kind,
-      .FunctionBody => match(
-        &fb_ctx.func_type,
-        .Some(enclosing_func_ty) => {
-          enclosing_return_ty := match(
-            enclosing_func_ty,
-            Rc(.Func({ result : rb })) => t_slot_pointee(&rb.*),
-            _ => Rc.new(TypeValueNode.Unit)
-          );
-          register_definition_site_return(func_id.clone(), &enclosing_return_ty);
-        },
-        .None => ()
-      ),
-      _ => ()
-    ),
-    .None => ()
-  );
   // -------------------------------------------------------------------------
   // Definition-time body evaluation (closure-body def-eval wall).
   //
